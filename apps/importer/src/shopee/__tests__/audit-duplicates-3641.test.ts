@@ -11,10 +11,14 @@ import {
   findSharedIdMemberSets,
   formatMarkdown,
   formatPairs,
+  formatRekeyPairs,
   normalizeStrongId,
   pickSurvivor,
   planDuplicateGroups,
+  planEmptiedMasters,
   type AuditMaster,
+  type EmptiedMasterCandidate,
+  type ProductMasterState,
 } from '../duplicate-audit.js';
 import { pickPlaceSurvivor, type PlaceIdentityRow } from '../place-identity.js';
 import { parseArgs, runDuplicateAudit } from '../jobs/audit-duplicates.js';
@@ -271,12 +275,13 @@ const SCHEMA: Record<string, string[]> = {
     'item_id',
     'metadata',
     'specifications',
+    'model_key',
   ],
   place_details: ['master_id', 'source_ids', 'province_code', 'address', 'geo_lat', 'geo_lng'],
   reviews: ['id', 'product_id', 'item_id'],
   expert_citations: ['id', 'master_product_id'],
   price_alerts: ['id', 'master_product_id'],
-  products: ['id', 'item_id'],
+  products: ['id', 'item_id', 'platform', 'platform_item_id', 'cluster_id'],
 };
 
 /** The in-memory database refuses a column the real table does not have (the schema above). */
@@ -574,10 +579,158 @@ async function testGoogleIdAndFailures() {
   );
 }
 
+/** DOS/Rate#3681: published masters left with no listing because it moved to another key. */
+function testEmptiedMasters() {
+  const cand = (
+    over: Partial<EmptiedMasterCandidate> & { modelKey: string }
+  ): EmptiedMasterCandidate => ({
+    id: `id-${over.modelKey}`,
+    slug: over.modelKey.replace(/:/g, '-'),
+    sourceListing: null,
+    rekeyedInto: null,
+    ...over,
+  });
+  const state = (modelKey: string, over: Partial<ProductMasterState> = {}): ProductMasterState => ({
+    id: `id-${modelKey}`,
+    modelKey,
+    slug: modelKey.replace(/:/g, '-'),
+    status: 'published',
+    listings: 1,
+    ...over,
+  });
+  const plan = planEmptiedMasters({
+    candidates: [
+      // The #3674 shape: the listing it was created from now sits on the sized key.
+      cand({ modelKey: 'similac:x-2-plus:unknown', sourceListing: 'avakids:1052846000902' }),
+      // No sign of a move: a directory allows a master with no offers, so it is not reported.
+      cand({ modelKey: 'lonely:master:unknown' }),
+      // The source listing is gone from every master: nothing says where it went.
+      cand({ modelKey: 'gone:master:unknown', sourceListing: 'tiki:404' }),
+      // The listing sits on an archived master: a merge into it would leave the page empty.
+      cand({ modelKey: 'to-archived:a:unknown', sourceListing: 'tiki:7' }),
+      // A rekeyed_into marker finds the survivor when no source listing is known.
+      cand({ modelKey: 'marked:old:unknown', rekeyedInto: 'marked:new:unknown' }),
+      // A rekeyed_into survivor with no listing blocks the pair.
+      cand({ modelKey: 'marked:old2:unknown', rekeyedInto: 'marked:empty:unknown' }),
+      // The listing is on the master itself (a stale candidate) and a self marker are ignored.
+      cand({
+        modelKey: 'self:master:unknown',
+        sourceListing: 'tiki:9',
+        rekeyedInto: 'self:master:unknown',
+      }),
+    ],
+    masters: [
+      state('similac:x-2-plus-800g:unknown'),
+      state('archived:holder:unknown', { status: 'archived' }),
+      state('marked:new:unknown'),
+      state('marked:empty:unknown', { listings: 0 }),
+      state('self:master:unknown'),
+    ],
+    listingOwner: new Map([
+      ['avakids:1052846000902', 'id-similac:x-2-plus-800g:unknown'],
+      ['tiki:7', 'id-archived:holder:unknown'],
+      ['tiki:9', 'id-self:master:unknown'],
+    ]),
+  });
+  assert.deepEqual(
+    plan.pairs.map(p => `${p.oldKey}=${p.survivorKey}:${p.via}`),
+    [
+      'marked:old:unknown=marked:new:unknown:rekeyed_into',
+      'similac:x-2-plus:unknown=similac:x-2-plus-800g:unknown:source_listing',
+    ]
+  );
+  assert.deepEqual(
+    plan.blocked.map(b => `${b.oldKey}: ${b.reason}`),
+    [
+      'marked:old2:unknown: the survivor holds no listing either',
+      'to-archived:a:unknown: the survivor is archived',
+    ]
+  );
+  // The report carries the pairs, the markdown lists them, and rekey-pairs prints one per line.
+  const report = buildReport({
+    generatedAt: '2026-12-12T00:00:00Z',
+    masters: [],
+    orphanCitations: { count: 0, masters: 0 },
+    emptied: plan,
+  });
+  assert.deepEqual(report.rekeyPairs, [
+    'marked:old:unknown=marked:new:unknown',
+    'similac:x-2-plus:unknown=similac:x-2-plus-800g:unknown',
+  ]);
+  assert.equal(formatRekeyPairs(report), report.rekeyPairs.join('\n'));
+  const md = formatMarkdown(report);
+  assert.match(md, /emptied by a re-key: 2 \(blocked 2\)/);
+  assert.match(md, /similac:x-2-plus:unknown=similac:x-2-plus-800g:unknown/);
+  assert.match(md, /blocked: to-archived:a:unknown -> archived:holder:unknown/);
+  // Nothing emptied is a clean report and an empty rekey-pairs output.
+  const clean = buildReport({
+    generatedAt: '2026-12-12T00:00:00Z',
+    masters: [],
+    orphanCitations: { count: 0, masters: 0 },
+  });
+  assert.equal(formatRekeyPairs(clean), '');
+  assert.match(formatMarkdown(clean), /emptied by a re-key: 0 \(blocked 0\)/);
+}
+
+async function testEmptiedMastersReader() {
+  const m = (id: string, modelKey: string, status: string, metadata: Row = {}): Row => ({
+    id,
+    slug: modelKey.replace(/:/g, '-'),
+    name: modelKey,
+    entity_type: 'product',
+    status,
+    created_at: '2026-12-01T00:00:00Z',
+    item_id: `item-${id}`,
+    metadata,
+    specifications: {},
+    model_key: modelKey,
+  });
+  const tables: Record<string, Row[]> = {
+    master_products: [
+      m('m1', 'anlene:bao-bi-moi:unknown', 'published', {
+        platform: 'tiki',
+        externalId: '277859727',
+      }),
+      m('m2', 'anlene:vanilla-800g:unknown', 'published'),
+      m('m3', 'solo:no-offers:unknown', 'published', { platform: 'hacom', externalId: 'h-1' }),
+      m('m4', 'old:archived:unknown', 'archived', { platform: 'tiki', externalId: '277859727' }),
+      m('m5', 'num:id:unknown', 'published', { platform: 'avakids', externalId: 1052846000901 }),
+      m('m6', 'num:id-800g:unknown', 'published'),
+      { ...m('m7', 'place:x:standard', 'published'), entity_type: 'place' },
+    ],
+    products: [
+      {
+        id: 'l1',
+        item_id: 'item-m2',
+        platform: 'tiki',
+        platform_item_id: '277859727',
+        cluster_id: 'm2',
+      },
+      {
+        id: 'l2',
+        item_id: 'item-m6',
+        platform: 'avakids',
+        platform_item_id: '1052846000901',
+        cluster_id: 'm6',
+      },
+    ],
+  };
+  const log: string[] = [];
+  const report = await runDuplicateAudit(fakeClient(tables, log), new Date('2026-12-12T00:00:00Z'));
+  // Only the two emptied masters whose listing sits on another published master; the archived
+  // copy and the master with no sign of a move are not reported.
+  assert.deepEqual(report.rekeyPairs, [
+    'anlene:bao-bi-moi:unknown=anlene:vanilla-800g:unknown',
+    'num:id:unknown=num:id-800g:unknown',
+  ]);
+  assert.deepEqual(report.emptiedBlocked, []);
+}
+
 function testArgs() {
   assert.deepEqual(parseArgs([]), { format: 'markdown' });
   assert.deepEqual(parseArgs(['--format', 'json']), { format: 'json' });
   assert.deepEqual(parseArgs(['--format=pairs']), { format: 'pairs' });
+  assert.deepEqual(parseArgs(['--format', 'rekey-pairs']), { format: 'rekey-pairs' });
   assert.throws(() => parseArgs(['--format', 'xml']), /--format must be/);
   assert.throws(() => parseArgs(['--apply']), /Unknown argument/);
 }
@@ -587,7 +740,9 @@ testSurvivorRuleMatchesPlaceRule();
 testGroupingAndVerdicts();
 testSameSetIsOneGroupAndKinds();
 testArgs();
+testEmptiedMasters();
 testPartialOverlapIsOneComponent();
 await testReaderEndToEnd();
 await testGoogleIdAndFailures();
+await testEmptiedMastersReader();
 console.log('✅ audit-duplicates suite passed (DOS/Rate#3641)');

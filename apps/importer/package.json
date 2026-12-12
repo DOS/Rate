@@ -60,6 +60,7 @@
     "start": "node dist/index.js",
     "backfill:specs": "tsx src/shopee/jobs/backfill-specs.ts",
     "audit:duplicates": "tsx src/shopee/jobs/audit-duplicates.ts",
+    "audit:key-specs": "tsx src/shopee/jobs/audit-key-specs.ts",
     "audit:listing-categories": "tsx src/shopee/jobs/audit-listing-categories.ts",
     "audit:variant-mix": "tsx src/shopee/jobs/audit-variant-mix.ts",
     "rekey:previous-slugs": "tsx src/shopee/jobs/rekey-previous-slugs.ts",

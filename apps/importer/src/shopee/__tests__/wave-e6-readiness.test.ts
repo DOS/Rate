@@ -841,7 +841,7 @@ describe('Wave E6 normalization, publish gates, and shipping review guards', () 
       },
       {
         title: 'Màn hình gaming ASUS TUF Gaming VG27AQ3A 27-inch QHD IPS 180Hz',
-        expectedModelKey: 'asus:tuf-gaming-vg27aq3a:unknown',
+        expectedModelKey: 'asus:vg27aq3a:unknown',
         expectedDisplay: { size_inch: 27, type: 'IPS', resolution: 'QHD', refresh_rate_hz: 180 },
         expectedScreenKey: '27" QHD IPS 180Hz',
       },

@@ -130,7 +130,9 @@ test('specs and key specs parse with no field outside the schema, and every grou
     for (const field of ['listings', 'expert_rating', 'expert_review_summary', 'min_price']) {
       assert.ok(!(field in seed), `${where}: synthetic field ${field}`);
     }
-    assert.deepEqual(seed.images, [], where);
+    // Only the Samsung Galaxy Watch seeds carry a photo (DOS/Rate#3677); the others stay empty.
+    if (!seed.model_key.startsWith('samsung:galaxy-watch'))
+      assert.deepEqual(seed.images, [], where);
   }
 });
 
@@ -455,5 +457,35 @@ test('Samsung Galaxy Watch seeds are per variant: the old one-Item keys are gone
   for (const seed of SEEDS.filter(s => s.model_key.startsWith('samsung:galaxy-watch9'))) {
     const hasDate = /2031-07-31/.test(seed.specifications.availability?.status ?? '');
     assert.equal(hasDate, !seed.model_key.includes('-lte:'), seed.model_key);
+  }
+});
+
+test('each Samsung Galaxy Watch seed has one samsung.com/vn gallery photo of its own case size (#3677)', () => {
+  const watches = SEEDS.filter(seed => seed.model_key.startsWith('samsung:galaxy-watch'));
+  assert.equal(watches.length, 8);
+  const byKey = new Map<string, string>();
+  for (const seed of watches) {
+    const where = seed.model_key;
+    assert.equal(seed.images.length, 1, where);
+    const url = seed.images[0]!;
+    assert.match(
+      url,
+      /^https:\/\/images\.samsung\.com\/is\/image\/samsung\/p6pim\/vn\/f2[0-9]{3}\/gallery\/vn-galaxy-watch[89]-l3[0-9]{2}-sm-l3[0-9]{2}[a-z]+-thumb-[0-9]+$/,
+      where
+    );
+    // The photo names the generation of its seed.
+    assert.ok(url.includes(`galaxy-watch${where.includes('watch9') ? 9 : 8}-`), where);
+    byKey.set(where, url);
+  }
+  // 40 mm and 44 mm are different photos; an LTE seed shows the same case as its Bluetooth one.
+  for (const gen of [8, 9]) {
+    const k = (size: number, lte: boolean) =>
+      byKey.get(`samsung:galaxy-watch${gen}-${size}mm${lte ? '-lte' : ''}:32gb`)!;
+    assert.notEqual(k(40, false), k(44, false), `watch${gen}: 40 mm and 44 mm share a photo`);
+    assert.equal(k(44, true), k(44, false), `watch${gen}: 44 mm LTE takes the 44 mm photo`);
+    // The 40 mm model number in the URL matches the page the seed cites for its size.
+    assert.ok(k(40, false).includes(gen === 9 ? '-l340-' : '-l320-'));
+    assert.ok(k(44, false).includes(gen === 9 ? '-l350-' : '-l330-'));
+    assert.ok(k(40, true).includes(gen === 9 ? '-l345-' : '-l325-'));
   }
 });

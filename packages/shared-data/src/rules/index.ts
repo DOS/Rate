@@ -22,3 +22,4 @@ export * from './custom-fields.js';
 export * from './relation-types.js';
 export * from './place-brand.js';
 export * from './offer-freshness.js';
+export * from './required-key-specs.js';

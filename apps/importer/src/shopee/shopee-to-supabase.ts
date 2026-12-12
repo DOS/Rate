@@ -6,7 +6,13 @@
 import crypto from 'node:crypto';
 import dotenv from 'dotenv';
 import { createClient } from '@supabase/supabase-js';
-import { PlaceDetailSchema, type Database, type Json } from '@repo/shared-data';
+import {
+  PlaceDetailSchema,
+  UNKNOWN_VARIANT_KEY,
+  isSizedVariantKey,
+  type Database,
+  type Json,
+} from '@repo/shared-data';
 import { minimumListingPriceVnd } from '@repo/shared-data/rules';
 import {
   MAX_VALID_VND_PRICE,
@@ -22,6 +28,7 @@ import {
   formulaTitleNeedsPack,
   isAccessoryTitle,
   NonNewListingError,
+  detectVariantCondition,
   ORGANIZATION_CATEGORY_SLUGS,
   ProductNormalizer,
   UnkeyableProductTitleError,
@@ -554,6 +561,9 @@ export function hasPopulatedSpecificationGroups(specs: unknown): boolean {
  *  - strips `priceBeforeDiscount` when `<= 0`, `< priceMin`, non-finite, or `> MAX_VALID_VND_PRICE`;
  *  - filters out variant `models` whose `price` is `<= 0`, non-finite, or `> MAX_VALID_VND_PRICE`.
  */
+/** The brand the normalizer gives a title no allowlist entry matched. */
+const UNKNOWN_BRAND = 'Khác';
+
 function cleanOptionalBrand(rawBrand: unknown): string | undefined {
   if (typeof rawBrand !== 'string') return undefined;
   const cleaned = clipCodePoints(stripLoneSurrogates(rawBrand), MAX_BRAND_LENGTH * 4)
@@ -1328,6 +1338,12 @@ export class ShopeeIngestionPipeline {
     if (condition !== 'new') {
       throw new NonNewListingError(product.title, condition);
     }
+    // A listing whose every variant is a returned or defective unit has no condition word in
+    // its title, so the title check passes it (DOS/Rate#3676).
+    const variantCondition = detectVariantCondition(product.models);
+    if (variantCondition !== 'new') {
+      throw new NonNewListingError(product.title, variantCondition);
+    }
 
     // 1. Upsert merchant
     const entityHash = hashEntity(`${platform}:${product.shop.shopId}`);
@@ -1454,7 +1470,31 @@ export class ShopeeIngestionPipeline {
         pageStorageGb !== hintStorageGb &&
         !titleNamesStorage(product.title, hintStorageGb);
       const hintItemId = sanitizeIngestionEntityId(ownProp(hintRow, 'item_id'), 128);
-      if (safeHintId && storageConflict) {
+      // A hint to an Item's `unknown` variant names no size, so no storage can conflict with it: a
+      // page that states one would stay on the placeholder for good (DOS/Rate#3682). Such a page is
+      // matched by its title like a first ingest, which finds the exact sized variant.
+      const unknownHintStatesSize =
+        ownProp(hintRow, 'variant_key') === UNKNOWN_VARIANT_KEY &&
+        // A retired placeholder keeps its own path below (the hint maps to its Item).
+        ownProp(hintRow, 'status') !== 'archived' &&
+        candidate.keyable !== false &&
+        // Only a size the title states: a size the catalog implies (a watch sold in one
+        // storage, `single_size`) is no evidence against the placeholder.
+        candidate.variant_known === true &&
+        candidate.variant_source === 'title' &&
+        isSizedVariantKey(candidate.variant_key);
+      if (safeHintId && unknownHintStatesSize && !storageConflict) {
+        platLogger.info(
+          'ingest.master_hint_unknown_variant',
+          `masterIdHint ${safeHintId} ignored: it is an unknown variant and the page states ${candidate.variant_key}`,
+          { masterId: safeHintId, variantKey: candidate.variant_key }
+        );
+        ignoredHintMasterId = safeHintId;
+        // No Item hint either: the job's Item is the placeholder's, and the title's model may be
+        // another Item (a laptop's RAM is part of its model key: a 24GB MacBook Air is not the
+        // placeholder's 16GB Item), so the Item comes from the title like a first ingest.
+        safeItemIdHint = '';
+      } else if (safeHintId && storageConflict) {
         platLogger.warn(
           'ingest.master_hint_storage_conflict',
           `masterIdHint ${safeHintId} ignored: the page states ${pageStorageGb}GB, the master is ${hintStorageGb}GB`,
@@ -1576,10 +1616,13 @@ export class ShopeeIngestionPipeline {
     // category smartphones on the listing. A new master was just created in the title's own
     // category, so only an existing or kept master is read.
     let listingCategoryId = resolvedCategoryId;
+    // The brand the title gave is the 'Khác' fallback when no allowlist entry matched: the
+    // listing then takes its master's brand (DOS/Rate#3676).
+    let listingBrand: string | undefined = candidate.brand;
     if (masterId && (!isNew || masterId !== resolved.masterId)) {
       const { data: masterCategory, error: masterCategoryErr } = await this.supabase
         .from('master_products')
-        .select('category_id')
+        .select('category_id, brand')
         .eq('id', masterId)
         .maybeSingle();
       if (masterCategoryErr) {
@@ -1591,6 +1634,14 @@ export class ShopeeIngestionPipeline {
         ownProp(masterCategory, 'category_id'),
         128
       );
+      const masterBrand = cleanOptionalBrand(ownProp(masterCategory, 'brand'));
+      if (
+        (listingBrand === undefined || listingBrand === UNKNOWN_BRAND) &&
+        masterBrand !== undefined &&
+        masterBrand !== UNKNOWN_BRAND
+      ) {
+        listingBrand = masterBrand;
+      }
       if (masterCategoryId && masterCategoryId !== resolvedCategoryId) {
         platLogger.warn(
           'ingest.listing_category_follows_master',
@@ -1621,7 +1672,7 @@ export class ShopeeIngestionPipeline {
           platform,
           platform_item_id: product.itemId,
           title: product.title,
-          brand: candidate.brand,
+          brand: listingBrand,
           description: product.description || '',
           price_current: product.priceMin,
           price_min: product.priceMin,

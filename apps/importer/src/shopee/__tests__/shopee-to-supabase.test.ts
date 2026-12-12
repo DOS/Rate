@@ -56,8 +56,16 @@ function createBaseProduct(overrides: Partial<ShopeeProduct> = {}): ShopeeProduc
 interface StubPipelineOptions {
   storedAuthorKeys?: Array<{ review_id: string; author_key: string }>;
   categoriesErr?: { message: string } | null;
-  hintRow?: { id: string; storage_gb?: number | null } | null;
+  hintRow?: {
+    id: string;
+    storage_gb?: number | null;
+    variant_key?: string | null;
+    item_id?: string | null;
+    status?: string | null;
+  } | null;
   hintErr?: { message: string } | null;
+  /** What the master's category and brand read returns (`category_id, brand`). */
+  masterRow?: { category_id: string; brand: string } | null;
   exactMasterRow?: { id: string; name: string; model_key: string } | null;
   recordPriceRpcResult?: { data: string | null; error: { code?: string; message: string } | null };
   latestPriceObs?: Array<{
@@ -164,12 +172,17 @@ function createPipelineStubSupabase(opts: StubPipelineOptions = {}) {
         return {
           select(_cols: string) {
             return {
-              eq(_col: string, val: string) {
+              eq(col: string, val: string) {
                 return {
                   maybeSingle() {
                     return Promise.resolve({
                       data:
-                        opts.exactMasterRow === null ? null : { id: 'item-exact-1', item_key: val },
+                        opts.exactMasterRow === null
+                          ? null
+                          : {
+                              id: col === 'id' ? val : 'item-exact-1',
+                              item_key: col === 'id' ? 'apple:by-id' : val,
+                            },
                       error: null,
                     });
                   },
@@ -224,6 +237,9 @@ function createPipelineStubSupabase(opts: StubPipelineOptions = {}) {
                         data: opts.hintRow ?? null,
                         error: opts.hintErr ?? null,
                       });
+                    }
+                    if (col === 'id' && cols === 'category_id, brand') {
+                      return Promise.resolve({ data: opts.masterRow ?? null, error: null });
                     }
                     if (col === 'id' && cols === 'min_price') {
                       return Promise.resolve({
@@ -692,6 +708,85 @@ async function runTests() {
     );
     assert.equal(nonNewEvents.productUpserts.length, 0, `${title} writes no listing`);
   }
+  // A listing whose every variant is a returned or defective unit is rejected too, though its
+  // title names no condition (DOS/Rate#3676: a Lazada "Galaxy Buds3 Pro" listing with variants
+  // "mở ra có lỗi - chưa qua sử dụng" took the new device's offer slot).
+  const defectiveModels = [
+    {
+      modelId: 'd-1',
+      name: 'Galaxy Buds3 Pro-Interstellar Silver có lỗi khi mở - chưa sử dụng',
+      price: 5497000,
+      stock: 1,
+    },
+    {
+      modelId: 'd-2',
+      name: 'Galaxy Buds3 Pro - Quicksand White, mở ra có lỗi - chưa qua sử dụng',
+      price: 5497000,
+      stock: 1,
+    },
+  ];
+  const { stub: defectiveStub, events: defectiveEvents } = createPipelineStubSupabase({
+    hintRow: { id: 'master-hint-verified' },
+  });
+  await assert.rejects(
+    new ShopeeIngestionPipeline({ supabaseClient: defectiveStub, apiKey: '' }).ingestProduct(
+      createBaseProduct({ models: defectiveModels }),
+      undefined,
+      { masterIdHint: 'master-hint-verified' }
+    ),
+    (err: unknown) => err instanceof NonNewListingError && err.condition === 'like_new_99'
+  );
+  assert.equal(defectiveEvents.productUpserts.length, 0, 'a defective-only listing writes nothing');
+  // One good variant keeps the listing, and "không có lỗi" is a promise, not a defect.
+  for (const models of [
+    [
+      defectiveModels[0]!,
+      { modelId: 'g-1', name: 'Galaxy Buds3 Pro - Silver', price: 3190000, stock: 5 },
+    ],
+    [{ modelId: 'g-2', name: 'Galaxy Buds3 Pro - Silver, không có lỗi', price: 3190000, stock: 5 }],
+    [{ modelId: 'g-3', name: 'Titan Tự Nhiên - 256GB', price: 28990000, stock: 15 }],
+  ]) {
+    const { stub: goodStub, events: goodEvents } = createPipelineStubSupabase({
+      hintRow: { id: 'master-hint-verified' },
+    });
+    await new ShopeeIngestionPipeline({ supabaseClient: goodStub, apiKey: '' }).ingestProduct(
+      createBaseProduct({ models }),
+      undefined,
+      { masterIdHint: 'master-hint-verified' }
+    );
+    assert.equal(goodEvents.productUpserts.length, 1, JSON.stringify(models));
+  }
+  // A listing the title gave the fallback brand "Khác" takes its master's brand; a brand the
+  // title did name stays, and a master brand "Khác" is no brand (DOS/Rate#3676).
+  for (const [title, masterRow, expected] of [
+    [
+      'Sản phẩm thử nghiệm ZZQ-9 chính hãng',
+      { category_id: 'cat-smartphones', brand: 'Selsun' },
+      'Selsun',
+    ],
+    [
+      'Sản phẩm thử nghiệm ZZQ-9 chính hãng',
+      { category_id: 'cat-smartphones', brand: 'Khác' },
+      'Khác',
+    ],
+    ['Sản phẩm thử nghiệm ZZQ-9 chính hãng', null, 'Khác'],
+    [
+      'Điện thoại Apple iPhone 16 Pro Max 256GB Chính hãng VN/A',
+      { category_id: 'cat-smartphones', brand: 'Selsun' },
+      'Apple',
+    ],
+  ] as const) {
+    const { stub: brandStub, events: brandEvents } = createPipelineStubSupabase({
+      hintRow: { id: 'master-hint-verified' },
+      masterRow,
+    });
+    await new ShopeeIngestionPipeline({ supabaseClient: brandStub, apiKey: '' }).ingestProduct(
+      createBaseProduct({ title }),
+      undefined,
+      { masterIdHint: 'master-hint-verified' }
+    );
+    assert.equal(brandEvents.productUpserts[0]?.brand, expected, `${title} / ${masterRow?.brand}`);
+  }
   // Only the title rejects: description boilerplate that reads as non-new (a negation,
   // "99% khách hàng") keeps a new listing (DOS/Rate#1430).
   for (const description of [
@@ -785,6 +880,88 @@ async function runTests() {
   // The master it left gets its stats refreshed too.
   assert.ok(conflictEvents.marketStatsRefreshed.includes('master-hint-512'));
   assert.ok(conflictEvents.marketStatsRefreshed.includes('master-exact-1'));
+
+  // A hint to an Item's `unknown` variant names no size, so it cannot hold a page that states one
+  // (DOS/Rate#3682): the listing is matched by its title and lands on the exact sized master.
+  // Before, the placeholder's missing storage let the hint through for good.
+  const { stub: unknownHintStub, events: unknownHintEvents } = createPipelineStubSupabase({
+    hintRow: { id: 'master-unknown-hint', storage_gb: null, variant_key: 'unknown' },
+  });
+  const unknownHintRes = await new ShopeeIngestionPipeline({
+    supabaseClient: unknownHintStub,
+    apiKey: '',
+  }).ingestProduct(
+    createBaseProduct({
+      title: 'Điện thoại Apple iPhone 16 Pro Max 1TB Chính hãng VN/A',
+      models: [{ modelId: 'm-1', name: 'Titan Tự Nhiên - 1TB', price: 28990000, stock: 15 }],
+    }),
+    undefined,
+    { masterIdHint: 'master-unknown-hint' }
+  );
+  assert.equal(unknownHintRes.masterId, 'master-exact-1', 'a 1TB page leaves the unknown hint');
+  assert.equal(unknownHintEvents.productUpserts[0]?.cluster_id, 'master-exact-1');
+  assert.equal(
+    unknownHintEvents.productUpserts[0]?.variant_source,
+    'title',
+    'the listing now records that its title stated the size'
+  );
+  // The placeholder it left gets its stats refreshed too.
+  assert.ok(unknownHintEvents.marketStatsRefreshed.includes('master-unknown-hint'));
+  assert.ok(unknownHintEvents.marketStatsRefreshed.includes('master-exact-1'));
+  // The caller's Item hint is dropped as well: the Item comes from the title.
+  const { stub: unknownItemStub, events: unknownItemEvents } = createPipelineStubSupabase({
+    hintRow: {
+      id: 'master-unknown-hint',
+      storage_gb: null,
+      variant_key: 'unknown',
+      item_id: 'item-placeholder',
+    },
+  });
+  await new ShopeeIngestionPipeline({ supabaseClient: unknownItemStub, apiKey: '' }).ingestProduct(
+    createBaseProduct({ title: 'Điện thoại Apple iPhone 16 Pro Max 1TB Chính hãng VN/A' }),
+    undefined,
+    { masterIdHint: 'master-unknown-hint', itemIdHint: 'item-placeholder' }
+  );
+  assert.equal(
+    unknownItemEvents.productUpserts[0]?.item_id,
+    'item-exact-1',
+    "the Item comes from the title, not the placeholder's"
+  );
+  // The same page with a hint to an archived unknown master keeps its Item (its own path).
+  const { stub: archivedStub, events: archivedEvents } = createPipelineStubSupabase({
+    hintRow: {
+      id: 'master-unknown-archived',
+      storage_gb: null,
+      variant_key: 'unknown',
+      item_id: 'item-placeholder',
+      status: 'archived',
+    },
+  });
+  await new ShopeeIngestionPipeline({ supabaseClient: archivedStub, apiKey: '' }).ingestProduct(
+    createBaseProduct({ title: 'Điện thoại Apple iPhone 16 Pro Max 1TB Chính hãng VN/A' }),
+    undefined,
+    { masterIdHint: 'master-unknown-archived' }
+  );
+  assert.equal(archivedEvents.productUpserts[0]?.item_id, 'item-placeholder');
+  // A page that states no size, or a hint to a sized master, keeps the hint as before.
+  for (const [title, hintRow] of [
+    ['Điện thoại Apple iPhone 16 Pro Max Chính hãng VN/A', { variant_key: 'unknown' }],
+    // A size the catalog implies (a watch sold in one storage) is not a size the title states.
+    ['Apple Watch SE 3 GPS 40mm viền nhôm dây thể thao 2026', { variant_key: 'unknown' }],
+    [
+      'Điện thoại Apple iPhone 16 Pro Max 1TB Chính hãng VN/A',
+      { variant_key: '1024gb', storage_gb: 1024 },
+    ],
+  ] as const) {
+    const { stub: keepStub } = createPipelineStubSupabase({
+      hintRow: { id: 'master-keep-hint', ...hintRow },
+    });
+    const keepRes = await new ShopeeIngestionPipeline({
+      supabaseClient: keepStub,
+      apiKey: '',
+    }).ingestProduct(createBaseProduct({ title }), undefined, { masterIdHint: 'master-keep-hint' });
+    assert.equal(keepRes.masterId, 'master-keep-hint', title);
+  }
 
   // A size the model is not sold in keys as ':unknown' but still conflicts with a hint to
   // a master of another size (DOS/Rate#1739): a "17e 128GB" page never joins the 256GB master.

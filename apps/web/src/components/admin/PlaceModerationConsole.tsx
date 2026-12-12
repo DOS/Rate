@@ -1,18 +1,43 @@
 'use client';
 
-import { useCallback, useId, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   BsArrowClockwise,
+  BsBuilding,
+  BsCheck2Square,
   BsCheckCircle,
   BsExclamationTriangle,
+  BsGlobe,
   BsImage,
   BsLock,
   BsPatchCheck,
+  BsSearch,
   BsShieldLock,
   BsTrash,
   BsX,
   BsXCircle,
 } from 'react-icons/bs';
+import type {
+  AdminBusinessListingRow,
+  AdminBusinessRow,
+  AdminBusinessTransitionStatus,
+  AdminListingTransitionStatus,
+  BusinessListingStatus,
+  BusinessVerificationStatus,
+} from '@/lib/business-directory';
+import {
+  BUSINESS_LABELS_BY_LOCALE,
+  listingStatusBadgeVariant,
+  normalizeBusinessUiLocale,
+  verificationStatusBadgeVariant,
+} from '@/components/business/business-labels';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
@@ -44,9 +69,28 @@ const CLAIM_STATUS_FILTERS = [
 ] as const;
 type ClaimStatusFilter = (typeof CLAIM_STATUS_FILTERS)[number];
 
-type ActiveTab = 'photos' | 'claims';
+const BUSINESS_STATUS_FILTERS: readonly BusinessVerificationStatus[] = [
+  'pending',
+  'verified',
+  'suspended',
+  'revoked',
+];
 
-interface AdminPlacePhoto {
+const BUSINESS_LISTING_STATUS_FILTERS: readonly BusinessListingStatus[] = [
+  'pending_review',
+  'approved',
+  'rejected',
+  'archived',
+];
+
+type ActiveTab = 'photos' | 'claims' | 'businesses';
+type BusinessSubView = 'businesses' | 'listings';
+
+export type ModerationQueueScope =
+  'photos' | 'claims' | 'businesses' | 'listings';
+export type BatchModerationAction = 'approve' | 'reject';
+
+export interface AdminPlacePhoto {
   readonly id: string;
   readonly place_id: string;
   readonly uploader_display_name: string;
@@ -63,7 +107,7 @@ interface AdminPlacePhoto {
   readonly created_at: string;
 }
 
-interface AdminPlaceClaim {
+export interface AdminPlaceClaim {
   readonly id: string;
   readonly item_id: string;
   readonly merchant_id: string | null;
@@ -78,6 +122,41 @@ interface AdminPlaceClaim {
   readonly metadata: Record<string, unknown> | null;
   readonly created_at: string;
   readonly updated_at: string;
+}
+
+export interface BatchItemOutcome {
+  readonly ok: boolean;
+  readonly authLocked?: boolean;
+  readonly status?: number | null;
+  readonly code?: string | null;
+  readonly error?: string;
+}
+
+export interface BatchItemFailure {
+  readonly id: string;
+  readonly label: string;
+  readonly status: number | null;
+  readonly code: string | null;
+  readonly error: string;
+}
+
+export interface BatchModerationSummary {
+  readonly scope: ModerationQueueScope;
+  readonly action: BatchModerationAction;
+  readonly total: number;
+  readonly succeededIds: readonly string[];
+  readonly failed: readonly BatchItemFailure[];
+  readonly unattemptedCount: number;
+  readonly abortedByAuth: boolean;
+  readonly abortedByCancel: boolean;
+  readonly authErrorMessage: string | null;
+}
+
+interface PendingBatchRequest {
+  readonly scope: ModerationQueueScope;
+  readonly action: BatchModerationAction;
+  readonly ids: readonly string[];
+  readonly labels: readonly string[];
 }
 
 interface ApiErrorPayload {
@@ -102,6 +181,27 @@ interface ModerationCopy {
   readonly refreshingButton: string;
   readonly tabPhotos: string;
   readonly tabClaims: string;
+  readonly tabBusinesses: string;
+  readonly businessSubTabBusinesses: string;
+  readonly businessSubTabListings: string;
+  readonly emptyBusinesses: string;
+  readonly emptyBusinessListings: string;
+  readonly verifyBusinessWithDomainButton: string;
+  readonly verifyBusinessButton: string;
+  readonly suspendBusinessButton: string;
+  readonly domainVerifiedBadge: string;
+  readonly optionalLinkItemIdLabel: string;
+  readonly optionalLinkItemIdPlaceholder: string;
+  readonly listingNotePlaceholder: string;
+  readonly approveListingButton: string;
+  readonly archiveListingButton: string;
+  readonly businessUpdatedSuccess: string;
+  readonly businessListingUpdatedSuccess: string;
+  readonly businessDomainConflictError: string;
+  readonly listingExclusiveRoleConflictError: string;
+  readonly contactLabel: string;
+  readonly taxIdLabel: string;
+  readonly businessDomainLabel: string;
   readonly photoFilterLabels: Record<PhotoFilter, string>;
   readonly claimFilterLabels: Record<ClaimStatusFilter, string>;
   readonly photoStatusLabels: Record<AdminPlacePhoto['status'], string>;
@@ -167,6 +267,50 @@ interface ModerationCopy {
   readonly claimStateConflictError: string;
   readonly sessionLockedNotice: string;
   readonly countLabel: (n: number) => string;
+  readonly searchLabel: string;
+  readonly searchPlaceholder: string;
+  readonly searchClearButton: string;
+  readonly searchClearAria: string;
+  readonly searchMatchCount: (shown: number, total: number) => string;
+  readonly searchEmptyMessage: (query: string) => string;
+  readonly selectAllVisibleButton: string;
+  readonly clearSelectionButton: string;
+  readonly selectedCountLabel: (n: number) => string;
+  readonly selectedCountWithHiddenLabel: (
+    visible: number,
+    total: number
+  ) => string;
+  readonly batchApproveButton: (n: number) => string;
+  readonly batchRejectButton: (n: number) => string;
+  readonly selectItemAria: (label: string) => string;
+  readonly batchDialogApproveTitle: (n: number) => string;
+  readonly batchDialogRejectTitle: (n: number) => string;
+  readonly batchDialogDescription: (
+    scope: ModerationQueueScope,
+    action: BatchModerationAction
+  ) => string;
+  readonly batchNoteLabel: string;
+  readonly batchNotePlaceholder: string;
+  readonly batchConfirmApproveButton: string;
+  readonly batchConfirmRejectButton: string;
+  readonly batchProgressLabel: (completed: number, total: number) => string;
+  readonly batchSummaryAllSucceeded: (
+    action: BatchModerationAction,
+    count: number
+  ) => string;
+  readonly batchSummaryPartialFailure: (
+    succeeded: number,
+    failed: number,
+    total: number
+  ) => string;
+  readonly batchSummaryAuthAborted: (
+    succeeded: number,
+    failed: number,
+    unattempted: number,
+    total: number
+  ) => string;
+  readonly batchMoreItemsLabel: (n: number) => string;
+  readonly batchFailedItemsHeading: string;
 }
 
 const COPY_BY_LOCALE: Record<'vi' | 'en' | 'cs', ModerationCopy> = {
@@ -189,6 +333,31 @@ const COPY_BY_LOCALE: Record<'vi' | 'en' | 'cs', ModerationCopy> = {
     refreshingButton: 'Đang tải...',
     tabPhotos: 'Ảnh địa điểm',
     tabClaims: 'Xác minh chủ địa điểm',
+    tabBusinesses: 'Doanh nghiệp & Listing',
+    businessSubTabBusinesses: 'Hồ sơ doanh nghiệp',
+    businessSubTabListings: 'Mục liên kết (Listings)',
+    emptyBusinesses: 'Không có hồ sơ doanh nghiệp nào trong bộ lọc hiện tại.',
+    emptyBusinessListings:
+      'Không có mục liên kết doanh nghiệp nào trong bộ lọc hiện tại.',
+    verifyBusinessWithDomainButton: 'Xác minh + Tên miền',
+    verifyBusinessButton: 'Xác minh hồ sơ',
+    suspendBusinessButton: 'Tạm đình chỉ',
+    domainVerifiedBadge: 'Tên miền đã xác thực',
+    optionalLinkItemIdLabel: 'Mã UUID mục danh mục (tùy chọn)',
+    optionalLinkItemIdPlaceholder: 'UUID mục danh mục cần gắn (tùy chọn)...',
+    listingNotePlaceholder: 'Ghi chú kiểm duyệt listing (tùy chọn)...',
+    approveListingButton: 'Duyệt mục',
+    archiveListingButton: 'Lưu trữ',
+    businessUpdatedSuccess: 'Đã cập nhật trạng thái doanh nghiệp thành công.',
+    businessListingUpdatedSuccess:
+      'Đã cập nhật trạng thái mục doanh nghiệp thành công.',
+    businessDomainConflictError:
+      'Tên miền này đã được xác minh cho một doanh nghiệp khác (409 DOMAIN_ALREADY_VERIFIED).',
+    listingExclusiveRoleConflictError:
+      'Vai trò độc quyền này đã thuộc về doanh nghiệp khác trên cùng mục (409 EXCLUSIVE_ROLE_CONFLICT).',
+    contactLabel: 'Liên hệ',
+    taxIdLabel: 'Mã số thuế',
+    businessDomainLabel: 'Tên miền chính',
     photoFilterLabels: {
       queue: 'Hàng đợi xử lý',
       pending: 'Chờ duyệt',
@@ -288,6 +457,60 @@ const COPY_BY_LOCALE: Record<'vi' | 'en' | 'cs', ModerationCopy> = {
     sessionLockedNotice:
       'Đã khóa phiên và xóa mã bí mật khỏi bộ nhớ trình duyệt.',
     countLabel: (n) => `${n} mục`,
+    searchLabel: 'Tìm kiếm trong hàng đợi kiểm duyệt',
+    searchPlaceholder:
+      'Lọc theo tên miền, doanh nghiệp, tiêu đề, slug, người gửi...',
+    searchClearButton: 'Xóa bộ lọc',
+    searchClearAria: 'Xóa từ khóa tìm kiếm',
+    searchMatchCount: (shown, total) => `${shown} / ${total} mục khớp`,
+    searchEmptyMessage: (query) =>
+      `Không tìm thấy mục nào khớp với "${query}".`,
+    selectAllVisibleButton: 'Chọn tất cả đang hiển thị',
+    clearSelectionButton: 'Bỏ chọn',
+    selectedCountLabel: (n) => `Đã chọn ${n}`,
+    selectedCountWithHiddenLabel: (visible, total) =>
+      `Đã chọn ${visible} (tổng ${total})`,
+    batchApproveButton: (n) => `Duyệt đã chọn (${n})`,
+    batchRejectButton: (n) => `Từ chối đã chọn (${n})`,
+    selectItemAria: (label) => `Chọn ${label}`,
+    batchDialogApproveTitle: (n) => `Xác nhận duyệt hàng loạt ${n} mục?`,
+    batchDialogRejectTitle: (n) => `Xác nhận từ chối hàng loạt ${n} mục?`,
+    batchDialogDescription: (scope, action) => {
+      if (scope === 'businesses') {
+        return action === 'approve'
+          ? 'Các hồ sơ doanh nghiệp đã chọn sẽ được xác minh hồ sơ (không tự xác thực tên miền; xác thực tên miền thực hiện riêng trên từng dòng).'
+          : 'Các hồ sơ doanh nghiệp đã chọn sẽ chuyển sang trạng thái tạm đình chỉ.';
+      }
+      if (scope === 'claims') {
+        return action === 'approve'
+          ? 'Các yêu cầu xác minh chủ sở hữu đang chờ sẽ được xác minh.'
+          : 'Các yêu cầu xác minh chủ sở hữu đang chờ sẽ bị từ chối.';
+      }
+      if (scope === 'listings') {
+        return action === 'approve'
+          ? 'Các mục liên kết doanh nghiệp đã chọn sẽ được duyệt và hiển thị.'
+          : 'Các mục liên kết doanh nghiệp đã chọn sẽ bị từ chối.';
+      }
+      return action === 'approve'
+        ? 'Các ảnh địa điểm đã chọn sẽ được duyệt và hiển thị công khai.'
+        : 'Các ảnh địa điểm đã chọn sẽ bị từ chối và ẩn khỏi trang địa điểm.';
+    },
+    batchNoteLabel: 'Ghi chú kiểm duyệt chung (tùy chọn)',
+    batchNotePlaceholder: 'Áp dụng cho các mục chưa có ghi chú riêng...',
+    batchConfirmApproveButton: 'Xác nhận duyệt',
+    batchConfirmRejectButton: 'Xác nhận từ chối',
+    batchProgressLabel: (completed, total) =>
+      `Đang xử lý ${completed}/${total}...`,
+    batchSummaryAllSucceeded: (action, count) =>
+      action === 'approve'
+        ? `Đã duyệt thành công ${count} mục.`
+        : `Đã từ chối thành công ${count} mục.`,
+    batchSummaryPartialFailure: (succeeded, failed, total) =>
+      `Hoàn tất xử lý hàng loạt (${total} mục): ${succeeded} thành công, ${failed} thất bại. Các mục lỗi còn lại trong hàng đợi vẫn được giữ chọn.`,
+    batchSummaryAuthAborted: (succeeded, failed, unattempted, total) =>
+      `Phiên bị khóa giữa đợt xử lý (${total} mục): ${succeeded} đã thành công, ${failed} thất bại, ${unattempted} chưa gửi.`,
+    batchMoreItemsLabel: (n) => `... và ${n} mục khác`,
+    batchFailedItemsHeading: 'Chi tiết mục thất bại:',
   },
   en: {
     eyebrow: 'Rate Internal Moderation',
@@ -308,6 +531,29 @@ const COPY_BY_LOCALE: Record<'vi' | 'en' | 'cs', ModerationCopy> = {
     refreshingButton: 'Loading...',
     tabPhotos: 'Place Photos',
     tabClaims: 'Owner Claims',
+    tabBusinesses: 'Businesses & Listings',
+    businessSubTabBusinesses: 'Business Profiles',
+    businessSubTabListings: 'Business Listings',
+    emptyBusinesses: 'No business profiles match this status filter.',
+    emptyBusinessListings: 'No business listings match this status filter.',
+    verifyBusinessWithDomainButton: 'Verify + Domain',
+    verifyBusinessButton: 'Verify Profile',
+    suspendBusinessButton: 'Suspend',
+    domainVerifiedBadge: 'Domain Verified',
+    optionalLinkItemIdLabel: 'Catalog Item UUID (optional)',
+    optionalLinkItemIdPlaceholder: 'Optional catalog item UUID to link...',
+    listingNotePlaceholder: 'Optional moderation note for this listing...',
+    approveListingButton: 'Approve Listing',
+    archiveListingButton: 'Archive',
+    businessUpdatedSuccess: 'Business verification status updated.',
+    businessListingUpdatedSuccess: 'Business listing status updated.',
+    businessDomainConflictError:
+      'This website domain is already verified for another business (409 DOMAIN_ALREADY_VERIFIED).',
+    listingExclusiveRoleConflictError:
+      'Another verified business already holds this exclusive role on the same item (409 EXCLUSIVE_ROLE_CONFLICT).',
+    contactLabel: 'Contact',
+    taxIdLabel: 'Tax ID',
+    businessDomainLabel: 'Primary Domain',
     photoFilterLabels: {
       queue: 'Action queue',
       pending: 'Pending',
@@ -406,6 +652,61 @@ const COPY_BY_LOCALE: Record<'vi' | 'en' | 'cs', ModerationCopy> = {
       'This claim changed concurrently (409). Refresh and try again.',
     sessionLockedNotice: 'Session locked and secret cleared from browser.',
     countLabel: (n) => `${n} ${n === 1 ? 'item' : 'items'}`,
+    searchLabel: 'Search moderation queue',
+    searchPlaceholder:
+      'Filter by domain, business name, listing title, slug, claimant...',
+    searchClearButton: 'Clear',
+    searchClearAria: 'Clear search keyword',
+    searchMatchCount: (shown, total) => `${shown} of ${total} matching`,
+    searchEmptyMessage: (query) => `No items match "${query}".`,
+    selectAllVisibleButton: 'Select All Visible',
+    clearSelectionButton: 'Clear Selection',
+    selectedCountLabel: (n) => `${n} selected`,
+    selectedCountWithHiddenLabel: (visible, total) =>
+      `${visible} selected (${total} total)`,
+    batchApproveButton: (n) => `Approve Selected (${n})`,
+    batchRejectButton: (n) => `Reject Selected (${n})`,
+    selectItemAria: (label) => `Select ${label}`,
+    batchDialogApproveTitle: (n) =>
+      `Approve ${n} selected ${n === 1 ? 'item' : 'items'}?`,
+    batchDialogRejectTitle: (n) =>
+      `Reject ${n} selected ${n === 1 ? 'item' : 'items'}?`,
+    batchDialogDescription: (scope, action) => {
+      if (scope === 'businesses') {
+        return action === 'approve'
+          ? 'Selected business profiles will be verified (profile-only; verify primary domains individually per row).'
+          : 'Selected business profiles will be moved to suspended status.';
+      }
+      if (scope === 'claims') {
+        return action === 'approve'
+          ? 'Selected pending owner claims will be marked verified.'
+          : 'Selected pending owner claims will be rejected.';
+      }
+      if (scope === 'listings') {
+        return action === 'approve'
+          ? 'Selected business listings will be approved.'
+          : 'Selected business listings will be rejected.';
+      }
+      return action === 'approve'
+        ? 'Selected place photos will be approved and published.'
+        : 'Selected place photos will be rejected and hidden from public pages.';
+    },
+    batchNoteLabel: 'Shared moderation note (optional)',
+    batchNotePlaceholder: 'Applied to items without an individual note...',
+    batchConfirmApproveButton: 'Confirm Approve',
+    batchConfirmRejectButton: 'Confirm Reject',
+    batchProgressLabel: (completed, total) =>
+      `Processing ${completed}/${total}...`,
+    batchSummaryAllSucceeded: (action, count) =>
+      action === 'approve'
+        ? `Approved ${count} ${count === 1 ? 'item' : 'items'} successfully.`
+        : `Rejected ${count} ${count === 1 ? 'item' : 'items'} successfully.`,
+    batchSummaryPartialFailure: (succeeded, failed, total) =>
+      `Batch completed (${total} ${total === 1 ? 'item' : 'items'}): ${succeeded} succeeded, ${failed} failed. Any failed items still in this queue remain selected.`,
+    batchSummaryAuthAborted: (succeeded, failed, unattempted, total) =>
+      `Batch stopped because session locked (${total} ${total === 1 ? 'item' : 'items'}): ${succeeded} succeeded, ${failed} failed, ${unattempted} not attempted.`,
+    batchMoreItemsLabel: (n) => `... and ${n} more`,
+    batchFailedItemsHeading: 'Failed items:',
   },
   cs: {
     eyebrow: 'Interní moderace Rate',
@@ -426,6 +727,29 @@ const COPY_BY_LOCALE: Record<'vi' | 'en' | 'cs', ModerationCopy> = {
     refreshingButton: 'Načítání...',
     tabPhotos: 'Fotky míst',
     tabClaims: 'Žádosti majitelů',
+    tabBusinesses: 'Firmy a nabídky',
+    businessSubTabBusinesses: 'Firemní profily',
+    businessSubTabListings: 'Firemní položky',
+    emptyBusinesses: 'Pro tento filtr nejsou žádné firemní profily.',
+    emptyBusinessListings: 'Pro tento filtr nejsou žádné firemní položky.',
+    verifyBusinessWithDomainButton: 'Ověřit + Doménu',
+    verifyBusinessButton: 'Ověřit profil',
+    suspendBusinessButton: 'Pozastavit',
+    domainVerifiedBadge: 'Doména ověřena',
+    optionalLinkItemIdLabel: 'UUID položky katalogu (volitelné)',
+    optionalLinkItemIdPlaceholder: 'Volitelné UUID položky k propojení...',
+    listingNotePlaceholder: 'Volitelná poznámka moderátora...',
+    approveListingButton: 'Schválit položku',
+    archiveListingButton: 'Archivovat',
+    businessUpdatedSuccess: 'Stav ověření firmy byl aktualizován.',
+    businessListingUpdatedSuccess: 'Stav firemní položky byl aktualizován.',
+    businessDomainConflictError:
+      'Tato doména je již ověřena pro jinou firmu (409 DOMAIN_ALREADY_VERIFIED).',
+    listingExclusiveRoleConflictError:
+      'Tato výhradní role je již schválena pro jinou firmu u stejné položky (409 EXCLUSIVE_ROLE_CONFLICT).',
+    contactLabel: 'Kontakt',
+    taxIdLabel: 'DIČ / IČO',
+    businessDomainLabel: 'Hlavní doména',
     photoFilterLabels: {
       queue: 'Ke zpracování',
       pending: 'Čeká na schválení',
@@ -522,6 +846,60 @@ const COPY_BY_LOCALE: Record<'vi' | 'en' | 'cs', ModerationCopy> = {
       'Stav žádosti byl mezitím změněn (409). Obnovte frontu a zkuste to znovu.',
     sessionLockedNotice: 'Relace byla zamčena a klíč byl vymazán z prohlížeče.',
     countLabel: (n) => `${n} položek`,
+    searchLabel: 'Hledat ve frontě moderace',
+    searchPlaceholder:
+      'Filtrovat podle domény, firmy, názvu položky, slugu, žadatele...',
+    searchClearButton: 'Vymazat',
+    searchClearAria: 'Vymazat vyhledávání',
+    searchMatchCount: (shown, total) => `${shown} z ${total} odpovídá`,
+    searchEmptyMessage: (query) =>
+      `Žádné položky neodpovídají dotazu "${query}".`,
+    selectAllVisibleButton: 'Vybrat vše zobrazené',
+    clearSelectionButton: 'Zrušit výběr',
+    selectedCountLabel: (n) => `Vybráno: ${n}`,
+    selectedCountWithHiddenLabel: (visible, total) =>
+      `Vybráno: ${visible} (celkem ${total})`,
+    batchApproveButton: (n) => `Schválit vybrané (${n})`,
+    batchRejectButton: (n) => `Zamítnout vybrané (${n})`,
+    selectItemAria: (label) => `Vybrat ${label}`,
+    batchDialogApproveTitle: (n) => `Schválit ${n} vybraných položek?`,
+    batchDialogRejectTitle: (n) => `Zamítnout ${n} vybraných položek?`,
+    batchDialogDescription: (scope, action) => {
+      if (scope === 'businesses') {
+        return action === 'approve'
+          ? 'Vybrané firemní profily budou ověřeny (pouze profil; ověření domény provádějte jednotlivě u každé firmy).'
+          : 'Vybrané firemní profily budou pozastaveny.';
+      }
+      if (scope === 'claims') {
+        return action === 'approve'
+          ? 'Vybrané čekající žádosti majitelů budou ověřeny.'
+          : 'Vybrané čekající žádosti majitelů budou zamítnuty.';
+      }
+      if (scope === 'listings') {
+        return action === 'approve'
+          ? 'Vybrané firemní položky budou schváleny.'
+          : 'Vybrané firemní položky budou zamítnuty.';
+      }
+      return action === 'approve'
+        ? 'Vybrané fotky míst budou schváleny a zveřejněny.'
+        : 'Vybrané fotky míst budou zamítnuty a skryty.';
+    },
+    batchNoteLabel: 'Společná poznámka moderátora (volitelné)',
+    batchNotePlaceholder: 'Použije se u položek bez vlastní poznámky...',
+    batchConfirmApproveButton: 'Potvrdit schválení',
+    batchConfirmRejectButton: 'Potvrdit zamítnutí',
+    batchProgressLabel: (completed, total) =>
+      `Zpracování ${completed}/${total}...`,
+    batchSummaryAllSucceeded: (action, count) =>
+      action === 'approve'
+        ? `Úspěšně schváleno položek: ${count}.`
+        : `Úspěšně zamítnuto položek: ${count}.`,
+    batchSummaryPartialFailure: (succeeded, failed, total) =>
+      `Dávka dokončena (${total} položek): ${succeeded} úspěšných, ${failed} selhalo. Neúspěšné položky zbývající v této frontě zůstávají vybrané.`,
+    batchSummaryAuthAborted: (succeeded, failed, unattempted, total) =>
+      `Dávka přerušena uzamčením relace (${total} položek): ${succeeded} úspěšných, ${failed} selhalo, ${unattempted} neodesláno.`,
+    batchMoreItemsLabel: (n) => `... a dalších ${n}`,
+    batchFailedItemsHeading: 'Neúspěšné položky:',
   },
 };
 
@@ -583,6 +961,324 @@ function claimStatusBadgeVariant(
   return 'warning';
 }
 
+const EMPTY_SELECTION_BY_SCOPE: Record<
+  ModerationQueueScope,
+  readonly string[]
+> = {
+  photos: [],
+  claims: [],
+  businesses: [],
+  listings: [],
+};
+
+const EMPTY_QUEUE_LOAD_ERROR_BY_SCOPE: Record<ModerationQueueScope, boolean> = {
+  photos: false,
+  claims: false,
+  businesses: false,
+  listings: false,
+};
+
+export function normalizeModerationSearchText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .trim();
+}
+
+export function tokenizeModerationQuery(query: string): readonly string[] {
+  const normalized = normalizeModerationSearchText(query);
+  if (!normalized) return [];
+  return normalized.split(/\s+/).filter((token) => token.length > 0);
+}
+
+function matchesModerationTokens(
+  tokens: readonly string[],
+  fields: readonly (string | null | undefined)[]
+): boolean {
+  if (tokens.length === 0) return true;
+  const parts: string[] = [];
+  for (const field of fields) {
+    if (typeof field === 'string' && field.trim().length > 0) {
+      parts.push(normalizeModerationSearchText(field));
+    }
+  }
+  if (parts.length === 0) return false;
+  const haystack = parts.join(' ');
+  return tokens.every((token) => haystack.includes(token));
+}
+
+export function filterModerationPhotos(
+  photos: readonly AdminPlacePhoto[],
+  query: string
+): readonly AdminPlacePhoto[] {
+  const tokens = tokenizeModerationQuery(query);
+  if (tokens.length === 0) return photos;
+  return photos.filter((photo) =>
+    matchesModerationTokens(tokens, [
+      photo.id,
+      photo.place_id,
+      photo.uploader_display_name,
+      photo.review_id,
+      photo.moderation_reason,
+      photo.source,
+      photo.status,
+      photo.url,
+    ])
+  );
+}
+
+export function filterModerationClaims(
+  claims: readonly AdminPlaceClaim[],
+  query: string
+): readonly AdminPlaceClaim[] {
+  const tokens = tokenizeModerationQuery(query);
+  if (tokens.length === 0) return claims;
+  return claims.filter((claim) =>
+    matchesModerationTokens(tokens, [
+      claim.id,
+      claim.item_id,
+      claim.merchant_id,
+      claim.claimant_user_id,
+      claim.business_email,
+      claim.verification_method,
+      claim.status,
+      claim.reviewed_by,
+      readMetadataString(claim.metadata, 'dns_txt_host'),
+      readMetadataString(claim.metadata, 'website_host'),
+      readMetadataString(claim.metadata, 'evidence_note'),
+      readMetadataString(claim.metadata, 'review_note'),
+      readMetadataString(claim.metadata, 'place_name'),
+      readMetadataString(claim.metadata, 'item_name'),
+      readMetadataString(claim.metadata, 'business_name'),
+      readMetadataString(claim.metadata, 'slug'),
+      readMetadataString(claim.metadata, 'domain'),
+    ])
+  );
+}
+
+export function filterModerationBusinesses(
+  businesses: readonly AdminBusinessRow[],
+  query: string
+): readonly AdminBusinessRow[] {
+  const tokens = tokenizeModerationQuery(query);
+  if (tokens.length === 0) return businesses;
+  return businesses.filter((biz) =>
+    matchesModerationTokens(tokens, [
+      biz.id,
+      biz.slug,
+      biz.name,
+      biz.legal_name,
+      biz.primary_domain,
+      biz.website_url,
+      biz.contact_email,
+      biz.contact_phone,
+      biz.tax_id,
+      biz.description,
+      biz.country_code,
+      biz.primary_type,
+      ...biz.business_roles,
+      biz.verification_status,
+      biz.created_by,
+      biz.verified_by,
+    ])
+  );
+}
+
+export function filterModerationBusinessListings(
+  listings: readonly AdminBusinessListingRow[],
+  query: string
+): readonly AdminBusinessListingRow[] {
+  const tokens = tokenizeModerationQuery(query);
+  if (tokens.length === 0) return listings;
+  return listings.filter((listing) =>
+    matchesModerationTokens(tokens, [
+      listing.id,
+      listing.business_id,
+      listing.business_name,
+      listing.business_domain,
+      listing.item_id,
+      listing.title,
+      listing.category_slug,
+      listing.summary,
+      listing.website_url,
+      listing.address,
+      listing.province,
+      listing.listing_kind,
+      listing.relationship_role,
+      listing.status,
+      listing.moderation_note,
+      listing.created_by,
+      listing.reviewed_by,
+    ])
+  );
+}
+
+export function canApplyPhotoBatchAction(
+  photo: AdminPlacePhoto,
+  action: BatchModerationAction
+): boolean {
+  return action === 'approve'
+    ? photo.status !== 'approved'
+    : photo.status !== 'rejected';
+}
+
+export function canApplyClaimBatchAction(
+  claim: AdminPlaceClaim,
+  _action: BatchModerationAction
+): boolean {
+  return claim.status === 'pending';
+}
+
+export function canApplyBusinessBatchAction(
+  business: AdminBusinessRow,
+  action: BatchModerationAction
+): boolean {
+  return action === 'approve'
+    ? business.verification_status !== 'verified'
+    : business.verification_status !== 'suspended';
+}
+
+export function canApplyListingBatchAction(
+  listing: AdminBusinessListingRow,
+  action: BatchModerationAction
+): boolean {
+  return action === 'approve'
+    ? listing.status !== 'approved'
+    : listing.status !== 'rejected';
+}
+
+export function toggleSelectionId(
+  selectedIds: readonly string[],
+  id: string
+): readonly string[] {
+  if (selectedIds.includes(id)) {
+    return selectedIds.filter((existing) => existing !== id);
+  }
+  return [...selectedIds, id];
+}
+
+export function selectAllVisibleIds(
+  selectedIds: readonly string[],
+  visibleSelectableIds: readonly string[]
+): readonly string[] {
+  const seen = new Set(selectedIds);
+  const next = [...selectedIds];
+  for (const id of visibleSelectableIds) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      next.push(id);
+    }
+  }
+  return next;
+}
+
+export function removeSelectionIds(
+  selectedIds: readonly string[],
+  idsToRemove: readonly string[]
+): readonly string[] {
+  if (idsToRemove.length === 0) return selectedIds;
+  const toRemove = new Set(idsToRemove);
+  return selectedIds.filter((id) => !toRemove.has(id));
+}
+
+export function pruneSelectionIds(
+  selectedIds: readonly string[],
+  existingIds: readonly string[]
+): readonly string[] {
+  if (selectedIds.length === 0) return selectedIds;
+  const existing = new Set(existingIds);
+  const next = selectedIds.filter((id) => existing.has(id));
+  return next.length === selectedIds.length ? selectedIds : next;
+}
+
+export async function runBatchModeration<TItem>(options: {
+  readonly scope: ModerationQueueScope;
+  readonly action: BatchModerationAction;
+  readonly items: readonly TItem[];
+  readonly getId: (item: TItem) => string;
+  readonly getLabel: (item: TItem) => string;
+  readonly executeItem: (item: TItem) => Promise<BatchItemOutcome>;
+  readonly fallbackError: string;
+  readonly onProgress?: (completed: number, total: number) => void;
+  readonly shouldContinue?: () => boolean;
+}): Promise<BatchModerationSummary> {
+  const {
+    scope,
+    action,
+    items,
+    getId,
+    getLabel,
+    executeItem,
+    fallbackError,
+    onProgress,
+    shouldContinue,
+  } = options;
+  const succeededIds: string[] = [];
+  const failed: BatchItemFailure[] = [];
+  let abortedByAuth = false;
+  let abortedByCancel = false;
+  let authErrorMessage: string | null = null;
+
+  for (let i = 0; i < items.length; i += 1) {
+    if (shouldContinue && !shouldContinue()) {
+      abortedByCancel = true;
+      break;
+    }
+    const item = items[i]!;
+    const id = getId(item);
+    const label = getLabel(item);
+    try {
+      const outcome = await executeItem(item);
+      if (outcome.authLocked) {
+        abortedByAuth = true;
+        authErrorMessage = outcome.error || fallbackError;
+        break;
+      }
+      if (outcome.ok) {
+        succeededIds.push(id);
+      } else {
+        failed.push({
+          id,
+          label,
+          status: outcome.status ?? null,
+          code: outcome.code ?? null,
+          error: outcome.error || fallbackError,
+        });
+      }
+    } catch {
+      failed.push({
+        id,
+        label,
+        status: null,
+        code: 'NETWORK_ERROR',
+        error: fallbackError,
+      });
+    }
+    if (shouldContinue && !shouldContinue()) {
+      abortedByCancel = true;
+      break;
+    }
+    onProgress?.(i + 1, items.length);
+  }
+
+  return {
+    scope,
+    action,
+    total: items.length,
+    succeededIds,
+    failed,
+    unattemptedCount: Math.max(
+      0,
+      items.length - succeededIds.length - failed.length
+    ),
+    abortedByAuth,
+    abortedByCancel,
+    authErrorMessage,
+  };
+}
+
 export interface PlaceModerationConsoleProps {
   readonly locale: string;
 }
@@ -591,9 +1287,28 @@ export default function PlaceModerationConsole({
   locale,
 }: PlaceModerationConsoleProps) {
   const copy = resolveCopy(locale);
+  const businessLabels =
+    BUSINESS_LABELS_BY_LOCALE[normalizeBusinessUiLocale(locale)];
   const idPrefix = useId();
   const photosTabRef = useRef<HTMLButtonElement | null>(null);
   const claimsTabRef = useRef<HTMLButtonElement | null>(null);
+  const businessesTabRef = useRef<HTMLButtonElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const sessionGenerationRef = useRef(0);
+  const batchRunningRef = useRef(false);
+  const fetchSeqRef = useRef<Record<ModerationQueueScope, number>>({
+    photos: 0,
+    claims: 0,
+    businesses: 0,
+    listings: 0,
+  });
+
+  useEffect(() => {
+    return () => {
+      sessionGenerationRef.current += 1;
+      batchRunningRef.current = false;
+    };
+  }, []);
 
   const [secretInput, setSecretInput] = useState('');
   const [activeSecret, setActiveSecret] = useState<string | null>(null);
@@ -605,6 +1320,24 @@ export default function PlaceModerationConsole({
   } | null>(null);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('photos');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedIdsByScope, setSelectedIdsByScope] = useState<
+    Record<ModerationQueueScope, readonly string[]>
+  >(EMPTY_SELECTION_BY_SCOPE);
+  const [queueLoadErrorByScope, setQueueLoadErrorByScope] = useState<
+    Record<ModerationQueueScope, boolean>
+  >(EMPTY_QUEUE_LOAD_ERROR_BY_SCOPE);
+  const [pendingBatch, setPendingBatch] = useState<PendingBatchRequest | null>(
+    null
+  );
+  const [batchNoteInput, setBatchNoteInput] = useState('');
+  const [batchRunning, setBatchRunning] = useState(false);
+  const [batchProgress, setBatchProgress] = useState<{
+    readonly completed: number;
+    readonly total: number;
+  } | null>(null);
+  const [batchSummary, setBatchSummary] =
+    useState<BatchModerationSummary | null>(null);
 
   const [photoFilter, setPhotoFilter] = useState<PhotoFilter>('queue');
   const [photos, setPhotos] = useState<readonly AdminPlacePhoto[]>([]);
@@ -626,10 +1359,52 @@ export default function PlaceModerationConsole({
     useState<AdminPlaceClaim | null>(null);
   const [revokeReasonInput, setRevokeReasonInput] = useState('');
 
+  const [businessSubView, setBusinessSubView] =
+    useState<BusinessSubView>('businesses');
+  const [businessFilter, setBusinessFilter] =
+    useState<BusinessVerificationStatus>('pending');
+  const [adminBusinesses, setAdminBusinesses] = useState<
+    readonly AdminBusinessRow[]
+  >([]);
+  const [loadingBusinesses, setLoadingBusinesses] = useState(false);
+  const [businessBusyId, setBusinessBusyId] = useState<string | null>(null);
+
+  const [businessListingFilter, setBusinessListingFilter] =
+    useState<BusinessListingStatus>('pending_review');
+  const [adminBusinessListings, setAdminBusinessListings] = useState<
+    readonly AdminBusinessListingRow[]
+  >([]);
+  const [loadingBusinessListings, setLoadingBusinessListings] = useState(false);
+  const [businessListingNotes, setBusinessListingNotes] = useState<
+    Record<string, string>
+  >({});
+  const [businessListingItemIds, setBusinessListingItemIds] = useState<
+    Record<string, string>
+  >({});
+  const [businessListingBusyId, setBusinessListingBusyId] = useState<
+    string | null
+  >(null);
+
   const lockWithError = useCallback((message: string | null) => {
+    sessionGenerationRef.current += 1;
+    batchRunningRef.current = false;
     setActiveSecret(null);
     setPhotos([]);
     setClaims([]);
+    setAdminBusinesses([]);
+    setAdminBusinessListings([]);
+    setLoadingPhotos(false);
+    setLoadingClaims(false);
+    setLoadingBusinesses(false);
+    setLoadingBusinessListings(false);
+    setSearchQuery('');
+    setSelectedIdsByScope(EMPTY_SELECTION_BY_SCOPE);
+    setQueueLoadErrorByScope(EMPTY_QUEUE_LOAD_ERROR_BY_SCOPE);
+    setPendingBatch(null);
+    setBatchNoteInput('');
+    setBatchRunning(false);
+    setBatchProgress(null);
+    setBatchSummary(null);
     setPreviewPhoto(null);
     setConfirmDeletePhoto(null);
     setConfirmRevokeClaim(null);
@@ -645,7 +1420,12 @@ export default function PlaceModerationConsole({
 
   const fetchPhotosQueue = useCallback(
     async (secret: string, filter: PhotoFilter): Promise<boolean> => {
+      const startGen = sessionGenerationRef.current;
+      const seq = (fetchSeqRef.current.photos += 1);
       setLoadingPhotos(true);
+      setQueueLoadErrorByScope((prev) =>
+        prev.photos ? { ...prev, photos: false } : prev
+      );
       try {
         const res = await fetch(
           `/api/v1/rate/admin/place-photos?filter=${encodeURIComponent(filter)}&limit=50`,
@@ -658,6 +1438,13 @@ export default function PlaceModerationConsole({
             },
           }
         );
+
+        if (
+          sessionGenerationRef.current !== startGen ||
+          fetchSeqRef.current.photos !== seq
+        ) {
+          return false;
+        }
 
         if (res.status === 401) {
           lockWithError(copy.unauthorizedError);
@@ -675,7 +1462,15 @@ export default function PlaceModerationConsole({
             } & ApiErrorPayload)
           | null;
 
+        if (
+          sessionGenerationRef.current !== startGen ||
+          fetchSeqRef.current.photos !== seq
+        ) {
+          return false;
+        }
+
         if (!res.ok || !json?.ok) {
+          setQueueLoadErrorByScope((prev) => ({ ...prev, photos: true }));
           setStatusNotice({
             kind: 'error',
             message: json?.error || copy.genericError,
@@ -687,12 +1482,32 @@ export default function PlaceModerationConsole({
           ? (json.data.photos as AdminPlacePhoto[])
           : [];
         setPhotos(list);
+        setQueueLoadErrorByScope((prev) => ({ ...prev, photos: false }));
+        setSelectedIdsByScope((prev) => ({
+          ...prev,
+          photos: pruneSelectionIds(
+            prev.photos,
+            list.map((item) => item.id)
+          ),
+        }));
         return true;
       } catch {
+        if (
+          sessionGenerationRef.current !== startGen ||
+          fetchSeqRef.current.photos !== seq
+        ) {
+          return false;
+        }
+        setQueueLoadErrorByScope((prev) => ({ ...prev, photos: true }));
         setStatusNotice({ kind: 'error', message: copy.genericError });
         return false;
       } finally {
-        setLoadingPhotos(false);
+        if (
+          sessionGenerationRef.current === startGen &&
+          fetchSeqRef.current.photos === seq
+        ) {
+          setLoadingPhotos(false);
+        }
       }
     },
     [
@@ -705,7 +1520,12 @@ export default function PlaceModerationConsole({
 
   const fetchClaimsQueue = useCallback(
     async (secret: string, status: ClaimStatusFilter): Promise<boolean> => {
+      const startGen = sessionGenerationRef.current;
+      const seq = (fetchSeqRef.current.claims += 1);
       setLoadingClaims(true);
+      setQueueLoadErrorByScope((prev) =>
+        prev.claims ? { ...prev, claims: false } : prev
+      );
       try {
         const res = await fetch(
           `/api/v1/rate/admin/place-claims?status=${encodeURIComponent(status)}&limit=50`,
@@ -718,6 +1538,13 @@ export default function PlaceModerationConsole({
             },
           }
         );
+
+        if (
+          sessionGenerationRef.current !== startGen ||
+          fetchSeqRef.current.claims !== seq
+        ) {
+          return false;
+        }
 
         if (res.status === 401) {
           lockWithError(copy.unauthorizedError);
@@ -735,7 +1562,15 @@ export default function PlaceModerationConsole({
             } & ApiErrorPayload)
           | null;
 
+        if (
+          sessionGenerationRef.current !== startGen ||
+          fetchSeqRef.current.claims !== seq
+        ) {
+          return false;
+        }
+
         if (!res.ok || !json?.ok) {
+          setQueueLoadErrorByScope((prev) => ({ ...prev, claims: true }));
           setStatusNotice({
             kind: 'error',
             message: json?.error || copy.genericError,
@@ -747,12 +1582,235 @@ export default function PlaceModerationConsole({
           ? (json.data.claims as AdminPlaceClaim[])
           : [];
         setClaims(list);
+        setQueueLoadErrorByScope((prev) => ({ ...prev, claims: false }));
+        setSelectedIdsByScope((prev) => ({
+          ...prev,
+          claims: pruneSelectionIds(
+            prev.claims,
+            list.map((item) => item.id)
+          ),
+        }));
         return true;
       } catch {
+        if (
+          sessionGenerationRef.current !== startGen ||
+          fetchSeqRef.current.claims !== seq
+        ) {
+          return false;
+        }
+        setQueueLoadErrorByScope((prev) => ({ ...prev, claims: true }));
         setStatusNotice({ kind: 'error', message: copy.genericError });
         return false;
       } finally {
-        setLoadingClaims(false);
+        if (
+          sessionGenerationRef.current === startGen &&
+          fetchSeqRef.current.claims === seq
+        ) {
+          setLoadingClaims(false);
+        }
+      }
+    },
+    [
+      copy.genericError,
+      copy.notConfiguredError,
+      copy.unauthorizedError,
+      lockWithError,
+    ]
+  );
+
+  const fetchBusinessesQueue = useCallback(
+    async (
+      secret: string,
+      status: BusinessVerificationStatus
+    ): Promise<boolean> => {
+      const startGen = sessionGenerationRef.current;
+      const seq = (fetchSeqRef.current.businesses += 1);
+      setLoadingBusinesses(true);
+      setQueueLoadErrorByScope((prev) =>
+        prev.businesses ? { ...prev, businesses: false } : prev
+      );
+      try {
+        const res = await fetch(
+          `/api/v1/rate/admin/businesses?entity=businesses&status=${encodeURIComponent(status)}&limit=50`,
+          {
+            method: 'GET',
+            cache: 'no-store',
+            redirect: 'error',
+            headers: {
+              'X-Rate-Moderation-Secret': secret,
+            },
+          }
+        );
+
+        if (
+          sessionGenerationRef.current !== startGen ||
+          fetchSeqRef.current.businesses !== seq
+        ) {
+          return false;
+        }
+
+        if (res.status === 401) {
+          lockWithError(copy.unauthorizedError);
+          return false;
+        }
+        if (res.status === 503) {
+          lockWithError(copy.notConfiguredError);
+          return false;
+        }
+
+        const json = (await res.json().catch(() => null)) as
+          | ({
+              readonly ok?: boolean;
+              readonly data?: { businesses?: unknown };
+            } & ApiErrorPayload)
+          | null;
+
+        if (
+          sessionGenerationRef.current !== startGen ||
+          fetchSeqRef.current.businesses !== seq
+        ) {
+          return false;
+        }
+
+        if (!res.ok || !json?.ok) {
+          setQueueLoadErrorByScope((prev) => ({ ...prev, businesses: true }));
+          setStatusNotice({
+            kind: 'error',
+            message: json?.error || copy.genericError,
+          });
+          return false;
+        }
+
+        const list = Array.isArray(json.data?.businesses)
+          ? (json.data.businesses as AdminBusinessRow[])
+          : [];
+        setAdminBusinesses(list);
+        setQueueLoadErrorByScope((prev) => ({ ...prev, businesses: false }));
+        setSelectedIdsByScope((prev) => ({
+          ...prev,
+          businesses: pruneSelectionIds(
+            prev.businesses,
+            list.map((item) => item.id)
+          ),
+        }));
+        return true;
+      } catch {
+        if (
+          sessionGenerationRef.current !== startGen ||
+          fetchSeqRef.current.businesses !== seq
+        ) {
+          return false;
+        }
+        setQueueLoadErrorByScope((prev) => ({ ...prev, businesses: true }));
+        setStatusNotice({ kind: 'error', message: copy.genericError });
+        return false;
+      } finally {
+        if (
+          sessionGenerationRef.current === startGen &&
+          fetchSeqRef.current.businesses === seq
+        ) {
+          setLoadingBusinesses(false);
+        }
+      }
+    },
+    [
+      copy.genericError,
+      copy.notConfiguredError,
+      copy.unauthorizedError,
+      lockWithError,
+    ]
+  );
+
+  const fetchBusinessListingsQueue = useCallback(
+    async (secret: string, status: BusinessListingStatus): Promise<boolean> => {
+      const startGen = sessionGenerationRef.current;
+      const seq = (fetchSeqRef.current.listings += 1);
+      setLoadingBusinessListings(true);
+      setQueueLoadErrorByScope((prev) =>
+        prev.listings ? { ...prev, listings: false } : prev
+      );
+      try {
+        const res = await fetch(
+          `/api/v1/rate/admin/businesses?entity=listings&status=${encodeURIComponent(status)}&limit=50`,
+          {
+            method: 'GET',
+            cache: 'no-store',
+            redirect: 'error',
+            headers: {
+              'X-Rate-Moderation-Secret': secret,
+            },
+          }
+        );
+
+        if (
+          sessionGenerationRef.current !== startGen ||
+          fetchSeqRef.current.listings !== seq
+        ) {
+          return false;
+        }
+
+        if (res.status === 401) {
+          lockWithError(copy.unauthorizedError);
+          return false;
+        }
+        if (res.status === 503) {
+          lockWithError(copy.notConfiguredError);
+          return false;
+        }
+
+        const json = (await res.json().catch(() => null)) as
+          | ({
+              readonly ok?: boolean;
+              readonly data?: { listings?: unknown };
+            } & ApiErrorPayload)
+          | null;
+
+        if (
+          sessionGenerationRef.current !== startGen ||
+          fetchSeqRef.current.listings !== seq
+        ) {
+          return false;
+        }
+
+        if (!res.ok || !json?.ok) {
+          setQueueLoadErrorByScope((prev) => ({ ...prev, listings: true }));
+          setStatusNotice({
+            kind: 'error',
+            message: json?.error || copy.genericError,
+          });
+          return false;
+        }
+
+        const list = Array.isArray(json.data?.listings)
+          ? (json.data.listings as AdminBusinessListingRow[])
+          : [];
+        setAdminBusinessListings(list);
+        setQueueLoadErrorByScope((prev) => ({ ...prev, listings: false }));
+        setSelectedIdsByScope((prev) => ({
+          ...prev,
+          listings: pruneSelectionIds(
+            prev.listings,
+            list.map((item) => item.id)
+          ),
+        }));
+        return true;
+      } catch {
+        if (
+          sessionGenerationRef.current !== startGen ||
+          fetchSeqRef.current.listings !== seq
+        ) {
+          return false;
+        }
+        setQueueLoadErrorByScope((prev) => ({ ...prev, listings: true }));
+        setStatusNotice({ kind: 'error', message: copy.genericError });
+        return false;
+      } finally {
+        if (
+          sessionGenerationRef.current === startGen &&
+          fetchSeqRef.current.listings === seq
+        ) {
+          setLoadingBusinessListings(false);
+        }
       }
     },
     [
@@ -778,6 +1836,8 @@ export default function PlaceModerationConsole({
         const [photosOk, claimsOk] = await Promise.all([
           fetchPhotosQueue(cleaned, photoFilter),
           fetchClaimsQueue(cleaned, claimFilter),
+          fetchBusinessesQueue(cleaned, businessFilter),
+          fetchBusinessListingsQueue(cleaned, businessListingFilter),
         ]);
         if (photosOk && claimsOk) {
           setActiveSecret(cleaned);
@@ -788,8 +1848,12 @@ export default function PlaceModerationConsole({
       }
     },
     [
+      businessFilter,
+      businessListingFilter,
       claimFilter,
       copy.secretRequiredError,
+      fetchBusinessListingsQueue,
+      fetchBusinessesQueue,
       fetchClaimsQueue,
       fetchPhotosQueue,
       photoFilter,
@@ -804,7 +1868,10 @@ export default function PlaceModerationConsole({
 
   const handleSelectPhotoFilter = (nextFilter: PhotoFilter) => {
     setPhotoFilter(nextFilter);
+    setPhotos([]);
+    setSelectedIdsByScope((prev) => ({ ...prev, photos: [] }));
     setStatusNotice(null);
+    setBatchSummary(null);
     if (activeSecret) {
       void fetchPhotosQueue(activeSecret, nextFilter);
     }
@@ -812,19 +1879,382 @@ export default function PlaceModerationConsole({
 
   const handleSelectClaimFilter = (nextStatus: ClaimStatusFilter) => {
     setClaimFilter(nextStatus);
+    setClaims([]);
+    setSelectedIdsByScope((prev) => ({ ...prev, claims: [] }));
     setStatusNotice(null);
+    setBatchSummary(null);
     if (activeSecret) {
       void fetchClaimsQueue(activeSecret, nextStatus);
     }
   };
 
+  const handleSelectBusinessFilter = (
+    nextStatus: BusinessVerificationStatus
+  ) => {
+    setBusinessFilter(nextStatus);
+    setAdminBusinesses([]);
+    setSelectedIdsByScope((prev) => ({ ...prev, businesses: [] }));
+    setStatusNotice(null);
+    setBatchSummary(null);
+    if (activeSecret) {
+      void fetchBusinessesQueue(activeSecret, nextStatus);
+    }
+  };
+
+  const handleSelectBusinessListingFilter = (
+    nextStatus: BusinessListingStatus
+  ) => {
+    setBusinessListingFilter(nextStatus);
+    setAdminBusinessListings([]);
+    setSelectedIdsByScope((prev) => ({ ...prev, listings: [] }));
+    setStatusNotice(null);
+    setBatchSummary(null);
+    if (activeSecret) {
+      void fetchBusinessListingsQueue(activeSecret, nextStatus);
+    }
+  };
+
   const handleRefreshActive = () => {
-    if (!activeSecret) return;
+    if (!activeSecret || batchRunning) return;
     setStatusNotice(null);
     if (activeTab === 'photos') {
       void fetchPhotosQueue(activeSecret, photoFilter);
-    } else {
+    } else if (activeTab === 'claims') {
       void fetchClaimsQueue(activeSecret, claimFilter);
+    } else if (businessSubView === 'businesses') {
+      void fetchBusinessesQueue(activeSecret, businessFilter);
+    } else {
+      void fetchBusinessListingsQueue(activeSecret, businessListingFilter);
+    }
+  };
+
+  const mapClaimError = (
+    status: number,
+    payload: ApiErrorPayload | null
+  ): string => {
+    const code = payload?.code;
+    if (status === 409) {
+      if (code === 'DNS_TXT_NOT_VERIFIED') return copy.claimDnsNotVerifiedError;
+      if (code === 'ALREADY_VERIFIED') return copy.claimAlreadyVerifiedError;
+      if (code === 'INVALID_STATE_TRANSITION') {
+        return copy.claimInvalidTransitionError;
+      }
+      if (code === 'CLAIM_STATE_CONFLICT') return copy.claimStateConflictError;
+    }
+    return payload?.error || copy.genericError;
+  };
+
+  const executeBusinessModerationRequest = async (
+    secret: string,
+    business: AdminBusinessRow,
+    nextStatus: AdminBusinessTransitionStatus,
+    verifyDomain: boolean
+  ): Promise<BatchItemOutcome> => {
+    const res = await fetch('/api/v1/rate/admin/businesses', {
+      method: 'PATCH',
+      cache: 'no-store',
+      redirect: 'error',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Rate-Moderation-Secret': secret,
+      },
+      body: JSON.stringify({
+        entity: 'business',
+        business_id: business.id,
+        status: nextStatus,
+        verify_domain: verifyDomain,
+      }),
+    });
+
+    if (res.status === 401) {
+      return {
+        ok: false,
+        authLocked: true,
+        status: 401,
+        code: 'UNAUTHORIZED',
+        error: copy.unauthorizedError,
+      };
+    }
+    if (res.status === 503) {
+      return {
+        ok: false,
+        authLocked: true,
+        status: 503,
+        code: 'MODERATION_NOT_CONFIGURED',
+        error: copy.notConfiguredError,
+      };
+    }
+
+    const json = (await res.json().catch(() => null)) as ApiErrorPayload | null;
+    if (!res.ok || !json?.ok) {
+      const message =
+        res.status === 409 && json?.code === 'DOMAIN_ALREADY_VERIFIED'
+          ? copy.businessDomainConflictError
+          : json?.error || copy.genericError;
+      return {
+        ok: false,
+        status: res.status,
+        code: json?.code ?? null,
+        error: message,
+      };
+    }
+    return { ok: true };
+  };
+
+  const executeBusinessListingModerationRequest = async (
+    secret: string,
+    listing: AdminBusinessListingRow,
+    nextStatus: AdminListingTransitionStatus,
+    resolvedNote: string
+  ): Promise<BatchItemOutcome> => {
+    const itemId = (businessListingItemIds[listing.id] ?? '').trim();
+    const body: Record<string, unknown> = {
+      entity: 'listing',
+      listing_id: listing.id,
+      status: nextStatus,
+    };
+    if (resolvedNote.length > 0) {
+      body.moderation_note = resolvedNote.slice(0, 1000);
+    }
+    if (itemId.length > 0) {
+      body.item_id = itemId;
+    }
+
+    const res = await fetch('/api/v1/rate/admin/businesses', {
+      method: 'PATCH',
+      cache: 'no-store',
+      redirect: 'error',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Rate-Moderation-Secret': secret,
+      },
+      body: JSON.stringify(body),
+    });
+
+    if (res.status === 401) {
+      return {
+        ok: false,
+        authLocked: true,
+        status: 401,
+        code: 'UNAUTHORIZED',
+        error: copy.unauthorizedError,
+      };
+    }
+    if (res.status === 503) {
+      return {
+        ok: false,
+        authLocked: true,
+        status: 503,
+        code: 'MODERATION_NOT_CONFIGURED',
+        error: copy.notConfiguredError,
+      };
+    }
+
+    const json = (await res.json().catch(() => null)) as ApiErrorPayload | null;
+    if (!res.ok || !json?.ok) {
+      const message =
+        res.status === 409 && json?.code === 'EXCLUSIVE_ROLE_CONFLICT'
+          ? copy.listingExclusiveRoleConflictError
+          : json?.error || copy.genericError;
+      return {
+        ok: false,
+        status: res.status,
+        code: json?.code ?? null,
+        error: message,
+      };
+    }
+    return { ok: true };
+  };
+
+  const executePhotoModerationRequest = async (
+    secret: string,
+    photo: AdminPlacePhoto,
+    action: 'approve' | 'reject' | 'delete',
+    resolvedReason: string
+  ): Promise<BatchItemOutcome> => {
+    const body: Record<string, unknown> = {
+      photo_id: photo.id,
+      action,
+    };
+    if (action === 'reject' && resolvedReason.length > 0) {
+      body.moderation_reason = resolvedReason.slice(0, 500);
+    }
+
+    const res = await fetch('/api/v1/rate/admin/place-photos', {
+      method: 'PATCH',
+      cache: 'no-store',
+      redirect: 'error',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Rate-Moderation-Secret': secret,
+      },
+      body: JSON.stringify(body),
+    });
+
+    if (res.status === 401) {
+      return {
+        ok: false,
+        authLocked: true,
+        status: 401,
+        code: 'UNAUTHORIZED',
+        error: copy.unauthorizedError,
+      };
+    }
+    if (res.status === 503) {
+      return {
+        ok: false,
+        authLocked: true,
+        status: 503,
+        code: 'MODERATION_NOT_CONFIGURED',
+        error: copy.notConfiguredError,
+      };
+    }
+
+    const json = (await res.json().catch(() => null)) as ApiErrorPayload | null;
+    if (!res.ok || !json?.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        code: json?.code ?? null,
+        error: json?.error || copy.genericError,
+      };
+    }
+    return { ok: true };
+  };
+
+  const executeClaimModerationRequest = async (
+    secret: string,
+    claim: AdminPlaceClaim,
+    nextStatus: 'verified' | 'rejected' | 'revoked',
+    resolvedNote: string
+  ): Promise<BatchItemOutcome> => {
+    const body: Record<string, unknown> = {
+      claim_id: claim.id,
+      status: nextStatus,
+    };
+    if (resolvedNote.length > 0) {
+      body.note = resolvedNote.slice(0, 500);
+    }
+
+    const res = await fetch('/api/v1/rate/admin/place-claims', {
+      method: 'PATCH',
+      cache: 'no-store',
+      redirect: 'error',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Rate-Moderation-Secret': secret,
+      },
+      body: JSON.stringify(body),
+    });
+
+    if (res.status === 401) {
+      return {
+        ok: false,
+        authLocked: true,
+        status: 401,
+        code: 'UNAUTHORIZED',
+        error: copy.unauthorizedError,
+      };
+    }
+    if (res.status === 503) {
+      return {
+        ok: false,
+        authLocked: true,
+        status: 503,
+        code: 'MODERATION_NOT_CONFIGURED',
+        error: copy.notConfiguredError,
+      };
+    }
+
+    const json = (await res.json().catch(() => null)) as ApiErrorPayload | null;
+    if (!res.ok || !json?.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        code: json?.code ?? null,
+        error: mapClaimError(res.status, json),
+      };
+    }
+    return { ok: true };
+  };
+
+  const handleModerateBusiness = async (
+    business: AdminBusinessRow,
+    nextStatus: AdminBusinessTransitionStatus,
+    verifyDomain: boolean
+  ) => {
+    if (!activeSecret || businessBusyId || batchRunning) return;
+    setBusinessBusyId(business.id);
+    setStatusNotice(null);
+
+    try {
+      const outcome = await executeBusinessModerationRequest(
+        activeSecret,
+        business,
+        nextStatus,
+        verifyDomain
+      );
+      if (outcome.authLocked) {
+        lockWithError(outcome.error ?? copy.unauthorizedError);
+        return;
+      }
+      if (!outcome.ok) {
+        setStatusNotice({
+          kind: 'error',
+          message: outcome.error || copy.genericError,
+        });
+        return;
+      }
+
+      setStatusNotice({
+        kind: 'success',
+        message: copy.businessUpdatedSuccess,
+      });
+      await fetchBusinessesQueue(activeSecret, businessFilter);
+    } catch {
+      setStatusNotice({ kind: 'error', message: copy.genericError });
+    } finally {
+      setBusinessBusyId(null);
+    }
+  };
+
+  const handleModerateBusinessListing = async (
+    listing: AdminBusinessListingRow,
+    nextStatus: AdminListingTransitionStatus
+  ) => {
+    if (!activeSecret || businessListingBusyId || batchRunning) return;
+    setBusinessListingBusyId(listing.id);
+    setStatusNotice(null);
+
+    try {
+      const note = (businessListingNotes[listing.id] ?? '').trim();
+      const outcome = await executeBusinessListingModerationRequest(
+        activeSecret,
+        listing,
+        nextStatus,
+        note
+      );
+      if (outcome.authLocked) {
+        lockWithError(outcome.error ?? copy.unauthorizedError);
+        return;
+      }
+      if (!outcome.ok) {
+        setStatusNotice({
+          kind: 'error',
+          message: outcome.error || copy.genericError,
+        });
+        return;
+      }
+
+      setStatusNotice({
+        kind: 'success',
+        message: copy.businessListingUpdatedSuccess,
+      });
+      await fetchBusinessListingsQueue(activeSecret, businessListingFilter);
+    } catch {
+      setStatusNotice({ kind: 'error', message: copy.genericError });
+    } finally {
+      setBusinessListingBusyId(null);
     }
   };
 
@@ -832,47 +2262,26 @@ export default function PlaceModerationConsole({
     photo: AdminPlacePhoto,
     action: 'approve' | 'reject' | 'delete'
   ) => {
-    if (!activeSecret || photoBusyId) return;
+    if (!activeSecret || photoBusyId || batchRunning) return;
     setPhotoBusyId(photo.id);
     setStatusNotice(null);
 
     try {
       const reason = (photoReasons[photo.id] ?? '').trim();
-      const body: Record<string, unknown> = {
-        photo_id: photo.id,
+      const outcome = await executePhotoModerationRequest(
+        activeSecret,
+        photo,
         action,
-      };
-      if (action === 'reject' && reason.length > 0) {
-        body.moderation_reason = reason.slice(0, 500);
-      }
-
-      const res = await fetch('/api/v1/rate/admin/place-photos', {
-        method: 'PATCH',
-        cache: 'no-store',
-        redirect: 'error',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Rate-Moderation-Secret': activeSecret,
-        },
-        body: JSON.stringify(body),
-      });
-
-      if (res.status === 401) {
-        lockWithError(copy.unauthorizedError);
+        reason
+      );
+      if (outcome.authLocked) {
+        lockWithError(outcome.error ?? copy.unauthorizedError);
         return;
       }
-      if (res.status === 503) {
-        lockWithError(copy.notConfiguredError);
-        return;
-      }
-
-      const json = (await res
-        .json()
-        .catch(() => null)) as ApiErrorPayload | null;
-      if (!res.ok || !json?.ok) {
+      if (!outcome.ok) {
         setStatusNotice({
           kind: 'error',
-          message: json?.error || copy.genericError,
+          message: outcome.error || copy.genericError,
         });
         return;
       }
@@ -900,68 +2309,31 @@ export default function PlaceModerationConsole({
     }
   };
 
-  const mapClaimError = (
-    status: number,
-    payload: ApiErrorPayload | null
-  ): string => {
-    const code = payload?.code;
-    if (status === 409) {
-      if (code === 'DNS_TXT_NOT_VERIFIED') return copy.claimDnsNotVerifiedError;
-      if (code === 'ALREADY_VERIFIED') return copy.claimAlreadyVerifiedError;
-      if (code === 'INVALID_STATE_TRANSITION') {
-        return copy.claimInvalidTransitionError;
-      }
-      if (code === 'CLAIM_STATE_CONFLICT') return copy.claimStateConflictError;
-    }
-    return payload?.error || copy.genericError;
-  };
-
   const handleClaimAction = async (
     claim: AdminPlaceClaim,
     nextStatus: 'verified' | 'rejected' | 'revoked',
     explicitNote?: string
   ) => {
-    if (!activeSecret || claimBusyId) return;
+    if (!activeSecret || claimBusyId || batchRunning) return;
     setClaimBusyId(claim.id);
     setStatusNotice(null);
 
     try {
       const noteValue = (explicitNote ?? claimNotes[claim.id] ?? '').trim();
-      const body: Record<string, unknown> = {
-        claim_id: claim.id,
-        status: nextStatus,
-      };
-      if (noteValue.length > 0) {
-        body.note = noteValue.slice(0, 500);
-      }
-
-      const res = await fetch('/api/v1/rate/admin/place-claims', {
-        method: 'PATCH',
-        cache: 'no-store',
-        redirect: 'error',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Rate-Moderation-Secret': activeSecret,
-        },
-        body: JSON.stringify(body),
-      });
-
-      if (res.status === 401) {
-        lockWithError(copy.unauthorizedError);
+      const outcome = await executeClaimModerationRequest(
+        activeSecret,
+        claim,
+        nextStatus,
+        noteValue
+      );
+      if (outcome.authLocked) {
+        lockWithError(outcome.error ?? copy.unauthorizedError);
         return;
       }
-      if (res.status === 503) {
-        lockWithError(copy.notConfiguredError);
-        return;
-      }
-
-      const json = (await res
-        .json()
-        .catch(() => null)) as ApiErrorPayload | null;
-      if (!res.ok || !json?.ok) {
+      if (!outcome.ok) {
         setStatusNotice({
           kind: 'error',
-          message: mapClaimError(res.status, json),
+          message: outcome.error || copy.genericError,
         });
         return;
       }
@@ -991,37 +2363,493 @@ export default function PlaceModerationConsole({
   };
 
   const handleTabKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (
-      event.key !== 'ArrowLeft' &&
-      event.key !== 'ArrowRight' &&
-      event.key !== 'Home' &&
-      event.key !== 'End'
-    ) {
+    const order: readonly ActiveTab[] = ['photos', 'claims', 'businesses'];
+    const currentIdx = order.indexOf(activeTab);
+    let nextTab: ActiveTab | null = null;
+    if (event.key === 'Home') {
+      nextTab = 'photos';
+    } else if (event.key === 'End') {
+      nextTab = 'businesses';
+    } else if (event.key === 'ArrowRight') {
+      nextTab = order[(currentIdx + 1) % order.length] ?? 'photos';
+    } else if (event.key === 'ArrowLeft') {
+      nextTab =
+        order[(currentIdx - 1 + order.length) % order.length] ?? 'photos';
+    }
+    if (!nextTab) {
       return;
     }
     event.preventDefault();
-    const nextTab: ActiveTab =
-      event.key === 'Home'
-        ? 'photos'
-        : event.key === 'End'
-          ? 'claims'
-          : activeTab === 'photos'
-            ? 'claims'
-            : 'photos';
     setActiveTab(nextTab);
     if (nextTab === 'photos') {
       photosTabRef.current?.focus();
-    } else {
+    } else if (nextTab === 'claims') {
       claimsTabRef.current?.focus();
+    } else {
+      businessesTabRef.current?.focus();
     }
   };
 
   const photosTabId = `${idPrefix}-tab-photos`;
   const claimsTabId = `${idPrefix}-tab-claims`;
+  const businessesTabId = `${idPrefix}-tab-businesses`;
   const photosPanelId = `${idPrefix}-panel-photos`;
   const claimsPanelId = `${idPrefix}-panel-claims`;
+  const businessesPanelId = `${idPrefix}-panel-businesses`;
+  const searchInputId = `${idPrefix}-search`;
+  const batchNoteInputId = `${idPrefix}-batch-note`;
+
+  const activeScope: ModerationQueueScope =
+    activeTab === 'photos'
+      ? 'photos'
+      : activeTab === 'claims'
+        ? 'claims'
+        : businessSubView === 'businesses'
+          ? 'businesses'
+          : 'listings';
+
   const isLoadingActive =
-    activeTab === 'photos' ? loadingPhotos : loadingClaims;
+    activeScope === 'photos'
+      ? loadingPhotos
+      : activeScope === 'claims'
+        ? loadingClaims
+        : activeScope === 'businesses'
+          ? loadingBusinesses
+          : loadingBusinessListings;
+
+  const activeQueueUnavailable =
+    isLoadingActive || queueLoadErrorByScope[activeScope];
+
+  const isAnySingleBusy = Boolean(
+    photoBusyId || claimBusyId || businessBusyId || businessListingBusyId
+  );
+
+  const filteredPhotos = useMemo(
+    () => filterModerationPhotos(photos, searchQuery),
+    [photos, searchQuery]
+  );
+  const filteredClaims = useMemo(
+    () => filterModerationClaims(claims, searchQuery),
+    [claims, searchQuery]
+  );
+  const filteredBusinesses = useMemo(
+    () => filterModerationBusinesses(adminBusinesses, searchQuery),
+    [adminBusinesses, searchQuery]
+  );
+  const filteredBusinessListings = useMemo(
+    () => filterModerationBusinessListings(adminBusinessListings, searchQuery),
+    [adminBusinessListings, searchQuery]
+  );
+
+  const hasSearchQuery = searchQuery.trim().length > 0;
+  const activeScopeSelectedIds = selectedIdsByScope[activeScope];
+  const activeSelectedSet = useMemo(
+    () => new Set(activeScopeSelectedIds),
+    [activeScopeSelectedIds]
+  );
+
+  const activeTotalCount =
+    activeScope === 'photos'
+      ? photos.length
+      : activeScope === 'claims'
+        ? claims.length
+        : activeScope === 'businesses'
+          ? adminBusinesses.length
+          : adminBusinessListings.length;
+
+  const activeFilteredCount =
+    activeScope === 'photos'
+      ? filteredPhotos.length
+      : activeScope === 'claims'
+        ? filteredClaims.length
+        : activeScope === 'businesses'
+          ? filteredBusinesses.length
+          : filteredBusinessListings.length;
+
+  const visibleSelectableIds = useMemo<readonly string[]>(() => {
+    if (activeScope === 'photos') {
+      return filteredPhotos
+        .filter(
+          (item) =>
+            canApplyPhotoBatchAction(item, 'approve') ||
+            canApplyPhotoBatchAction(item, 'reject')
+        )
+        .map((item) => item.id);
+    }
+    if (activeScope === 'claims') {
+      return filteredClaims
+        .filter(
+          (item) =>
+            canApplyClaimBatchAction(item, 'approve') ||
+            canApplyClaimBatchAction(item, 'reject')
+        )
+        .map((item) => item.id);
+    }
+    if (activeScope === 'businesses') {
+      return filteredBusinesses
+        .filter(
+          (item) =>
+            canApplyBusinessBatchAction(item, 'approve') ||
+            canApplyBusinessBatchAction(item, 'reject')
+        )
+        .map((item) => item.id);
+    }
+    return filteredBusinessListings
+      .filter(
+        (item) =>
+          canApplyListingBatchAction(item, 'approve') ||
+          canApplyListingBatchAction(item, 'reject')
+      )
+      .map((item) => item.id);
+  }, [
+    activeScope,
+    filteredBusinessListings,
+    filteredBusinesses,
+    filteredClaims,
+    filteredPhotos,
+  ]);
+
+  const selectedVisibleCount = useMemo(
+    () => visibleSelectableIds.filter((id) => activeSelectedSet.has(id)).length,
+    [activeSelectedSet, visibleSelectableIds]
+  );
+
+  const allVisibleSelected =
+    visibleSelectableIds.length > 0 &&
+    selectedVisibleCount === visibleSelectableIds.length;
+
+  const getEligibleSelectedTargets = (
+    scope: ModerationQueueScope,
+    action: BatchModerationAction
+  ): {
+    readonly ids: readonly string[];
+    readonly labels: readonly string[];
+  } => {
+    const selected = new Set(selectedIdsByScope[scope]);
+    if (scope === 'photos') {
+      const matched = filteredPhotos.filter(
+        (item) =>
+          selected.has(item.id) && canApplyPhotoBatchAction(item, action)
+      );
+      return {
+        ids: matched.map((item) => item.id),
+        labels: matched.map(
+          (item) => `${item.uploader_display_name} (${item.place_id})`
+        ),
+      };
+    }
+    if (scope === 'claims') {
+      const matched = filteredClaims.filter(
+        (item) =>
+          selected.has(item.id) && canApplyClaimBatchAction(item, action)
+      );
+      return {
+        ids: matched.map((item) => item.id),
+        labels: matched.map((item) => item.business_email ?? item.item_id),
+      };
+    }
+    if (scope === 'businesses') {
+      const matched = filteredBusinesses.filter(
+        (item) =>
+          selected.has(item.id) && canApplyBusinessBatchAction(item, action)
+      );
+      return {
+        ids: matched.map((item) => item.id),
+        labels: matched.map((item) =>
+          item.primary_domain
+            ? `${item.name} (${item.primary_domain})`
+            : item.name
+        ),
+      };
+    }
+    const matched = filteredBusinessListings.filter(
+      (item) =>
+        selected.has(item.id) && canApplyListingBatchAction(item, action)
+    );
+    return {
+      ids: matched.map((item) => item.id),
+      labels: matched.map((item) => item.title),
+    };
+  };
+
+  const approveTargets = getEligibleSelectedTargets(activeScope, 'approve');
+  const rejectTargets = getEligibleSelectedTargets(activeScope, 'reject');
+
+  const handleToggleSelection = (scope: ModerationQueueScope, id: string) => {
+    if (batchRunning || activeQueueUnavailable) return;
+    setSelectedIdsByScope((prev) => ({
+      ...prev,
+      [scope]: toggleSelectionId(prev[scope], id),
+    }));
+  };
+
+  const handleSelectAllVisible = () => {
+    if (
+      batchRunning ||
+      activeQueueUnavailable ||
+      visibleSelectableIds.length === 0
+    ) {
+      return;
+    }
+    setSelectedIdsByScope((prev) => ({
+      ...prev,
+      [activeScope]: selectAllVisibleIds(
+        prev[activeScope],
+        visibleSelectableIds
+      ),
+    }));
+  };
+
+  const handleClearSelection = () => {
+    if (
+      batchRunning ||
+      activeQueueUnavailable ||
+      activeScopeSelectedIds.length === 0
+    ) {
+      return;
+    }
+    setSelectedIdsByScope((prev) => ({
+      ...prev,
+      [activeScope]: [],
+    }));
+  };
+
+  const handleClearSearch = () => {
+    setSearchQuery('');
+    searchInputRef.current?.focus();
+  };
+
+  const handleOpenBatchConfirm = (action: BatchModerationAction) => {
+    if (batchRunning || isAnySingleBusy || activeQueueUnavailable) return;
+    const targets = action === 'approve' ? approveTargets : rejectTargets;
+    if (targets.ids.length === 0) return;
+    setBatchNoteInput('');
+    setPendingBatch({
+      scope: activeScope,
+      action,
+      ids: targets.ids,
+      labels: targets.labels,
+    });
+  };
+
+  const handleConfirmBatch = async () => {
+    if (
+      !activeSecret ||
+      !pendingBatch ||
+      batchRunning ||
+      batchRunningRef.current ||
+      isAnySingleBusy ||
+      activeQueueUnavailable
+    ) {
+      return;
+    }
+    batchRunningRef.current = true;
+    const runGeneration = sessionGenerationRef.current;
+    const isStillActiveSession = () =>
+      sessionGenerationRef.current === runGeneration;
+    const { scope, action, ids } = pendingBatch;
+    const sharedNote = batchNoteInput.trim();
+    const idSet = new Set(ids);
+
+    setBatchRunning(true);
+    setStatusNotice(null);
+    setBatchSummary(null);
+
+    try {
+      let summary: BatchModerationSummary;
+      if (scope === 'photos') {
+        const targetItems = photos.filter((item) => idSet.has(item.id));
+        if (targetItems.length === 0) {
+          setPendingBatch(null);
+          setBatchNoteInput('');
+          return;
+        }
+        setBatchProgress({ completed: 0, total: targetItems.length });
+        summary = await runBatchModeration({
+          scope,
+          action,
+          items: targetItems,
+          getId: (item) => item.id,
+          getLabel: (item) =>
+            `${item.uploader_display_name} (${item.place_id})`,
+          executeItem: (item) => {
+            const rowNote = (photoReasons[item.id] ?? '').trim();
+            return executePhotoModerationRequest(
+              activeSecret,
+              item,
+              action,
+              rowNote || sharedNote
+            );
+          },
+          fallbackError: copy.genericError,
+          shouldContinue: isStillActiveSession,
+          onProgress: (completed, total) => {
+            if (isStillActiveSession()) {
+              setBatchProgress({ completed, total });
+            }
+          },
+        });
+      } else if (scope === 'claims') {
+        const targetItems = claims.filter((item) => idSet.has(item.id));
+        if (targetItems.length === 0) {
+          setPendingBatch(null);
+          setBatchNoteInput('');
+          return;
+        }
+        setBatchProgress({ completed: 0, total: targetItems.length });
+        const nextStatus = action === 'approve' ? 'verified' : 'rejected';
+        summary = await runBatchModeration({
+          scope,
+          action,
+          items: targetItems,
+          getId: (item) => item.id,
+          getLabel: (item) => item.business_email ?? item.item_id,
+          executeItem: (item) => {
+            const rowNote = (claimNotes[item.id] ?? '').trim();
+            return executeClaimModerationRequest(
+              activeSecret,
+              item,
+              nextStatus,
+              rowNote || sharedNote
+            );
+          },
+          fallbackError: copy.genericError,
+          shouldContinue: isStillActiveSession,
+          onProgress: (completed, total) => {
+            if (isStillActiveSession()) {
+              setBatchProgress({ completed, total });
+            }
+          },
+        });
+      } else if (scope === 'businesses') {
+        const targetItems = adminBusinesses.filter((item) =>
+          idSet.has(item.id)
+        );
+        if (targetItems.length === 0) {
+          setPendingBatch(null);
+          setBatchNoteInput('');
+          return;
+        }
+        setBatchProgress({ completed: 0, total: targetItems.length });
+        const nextStatus: AdminBusinessTransitionStatus =
+          action === 'approve' ? 'verified' : 'suspended';
+        summary = await runBatchModeration({
+          scope,
+          action,
+          items: targetItems,
+          getId: (item) => item.id,
+          getLabel: (item) =>
+            item.primary_domain
+              ? `${item.name} (${item.primary_domain})`
+              : item.name,
+          executeItem: (item) =>
+            executeBusinessModerationRequest(
+              activeSecret,
+              item,
+              nextStatus,
+              false
+            ),
+          fallbackError: copy.genericError,
+          shouldContinue: isStillActiveSession,
+          onProgress: (completed, total) => {
+            if (isStillActiveSession()) {
+              setBatchProgress({ completed, total });
+            }
+          },
+        });
+      } else {
+        const targetItems = adminBusinessListings.filter((item) =>
+          idSet.has(item.id)
+        );
+        if (targetItems.length === 0) {
+          setPendingBatch(null);
+          setBatchNoteInput('');
+          return;
+        }
+        setBatchProgress({ completed: 0, total: targetItems.length });
+        const nextStatus: AdminListingTransitionStatus =
+          action === 'approve' ? 'approved' : 'rejected';
+        summary = await runBatchModeration({
+          scope,
+          action,
+          items: targetItems,
+          getId: (item) => item.id,
+          getLabel: (item) => item.title,
+          executeItem: (item) => {
+            const rowNote = (businessListingNotes[item.id] ?? '').trim();
+            return executeBusinessListingModerationRequest(
+              activeSecret,
+              item,
+              nextStatus,
+              rowNote || sharedNote
+            );
+          },
+          fallbackError: copy.genericError,
+          shouldContinue: isStillActiveSession,
+          onProgress: (completed, total) => {
+            if (isStillActiveSession()) {
+              setBatchProgress({ completed, total });
+            }
+          },
+        });
+      }
+
+      if (summary.abortedByCancel || !isStillActiveSession()) {
+        return;
+      }
+
+      if (summary.abortedByAuth) {
+        lockWithError(summary.authErrorMessage ?? copy.unauthorizedError);
+        if (summary.succeededIds.length > 0 || summary.failed.length > 0) {
+          setStatusNotice({
+            kind: 'error',
+            message: copy.batchSummaryAuthAborted(
+              summary.succeededIds.length,
+              summary.failed.length,
+              summary.unattemptedCount,
+              summary.total
+            ),
+          });
+        }
+        return;
+      }
+
+      setSelectedIdsByScope((prev) => ({
+        ...prev,
+        [scope]: removeSelectionIds(prev[scope], summary.succeededIds),
+      }));
+
+      if (scope === 'photos') {
+        await fetchPhotosQueue(activeSecret, photoFilter);
+      } else if (scope === 'claims') {
+        await fetchClaimsQueue(activeSecret, claimFilter);
+      } else if (scope === 'businesses') {
+        await fetchBusinessesQueue(activeSecret, businessFilter);
+      } else {
+        await fetchBusinessListingsQueue(activeSecret, businessListingFilter);
+      }
+
+      if (!isStillActiveSession()) {
+        return;
+      }
+
+      setPendingBatch(null);
+      setBatchNoteInput('');
+      setBatchSummary(summary);
+    } finally {
+      batchRunningRef.current = false;
+      if (isStillActiveSession()) {
+        setBatchRunning(false);
+        setBatchProgress(null);
+      }
+    }
+  };
+
+  const batchDialogSupportsNote =
+    pendingBatch !== null &&
+    (pendingBatch.scope === 'claims' ||
+      pendingBatch.scope === 'listings' ||
+      (pendingBatch.scope === 'photos' && pendingBatch.action === 'reject'));
 
   return (
     <section className="mx-auto w-full max-w-[1200px] px-[16px] py-[32px]! sm:px-[24px]">
@@ -1048,7 +2876,7 @@ export default function PlaceModerationConsole({
               variant="outline"
               size="sm"
               onClick={handleRefreshActive}
-              disabled={isLoadingActive}
+              disabled={isLoadingActive || batchRunning}
               data-testid="moderation-refresh-btn"
             >
               <BsArrowClockwise aria-hidden="true" />
@@ -1175,7 +3003,11 @@ export default function PlaceModerationConsole({
             >
               <BsImage aria-hidden="true" />
               <span>{copy.tabPhotos}</span>
-              <Badge variant="secondary">{photos.length}</Badge>
+              <Badge variant="secondary">
+                {hasSearchQuery
+                  ? `${filteredPhotos.length}/${photos.length}`
+                  : photos.length}
+              </Badge>
             </TabsTrigger>
             <TabsTrigger
               ref={claimsTabRef}
@@ -1187,9 +3019,247 @@ export default function PlaceModerationConsole({
             >
               <BsPatchCheck aria-hidden="true" />
               <span>{copy.tabClaims}</span>
-              <Badge variant="secondary">{claims.length}</Badge>
+              <Badge variant="secondary">
+                {hasSearchQuery
+                  ? `${filteredClaims.length}/${claims.length}`
+                  : claims.length}
+              </Badge>
+            </TabsTrigger>
+            <TabsTrigger
+              ref={businessesTabRef}
+              id={businessesTabId}
+              aria-controls={businessesPanelId}
+              active={activeTab === 'businesses'}
+              onClick={() => setActiveTab('businesses')}
+              data-testid="moderation-tab-businesses"
+            >
+              <BsBuilding aria-hidden="true" />
+              <span>{copy.tabBusinesses}</span>
+              <Badge variant="secondary">
+                {hasSearchQuery
+                  ? `${filteredBusinesses.length + filteredBusinessListings.length}/${adminBusinesses.length + adminBusinessListings.length}`
+                  : adminBusinesses.length + adminBusinessListings.length}
+              </Badge>
             </TabsTrigger>
           </TabsList>
+
+          {/* Client-side keyword search & batch moderation toolbar */}
+          <div className="flex flex-col gap-[12px] rounded-[12px] border-[1px] border-solid border-border-subtle bg-surface p-[12px]">
+            <div
+              className="flex flex-col gap-[8px] sm:flex-row sm:items-center"
+              data-testid="moderation-search-bar"
+            >
+              <label htmlFor={searchInputId} className="sr-only">
+                {copy.searchLabel}
+              </label>
+              <div className="relative flex flex-1 items-center">
+                <BsSearch
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-[12px] text-fg-muted"
+                />
+                <Input
+                  ref={searchInputRef}
+                  id={searchInputId}
+                  type="text"
+                  role="searchbox"
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-label={copy.searchLabel}
+                  placeholder={copy.searchPlaceholder}
+                  value={searchQuery}
+                  onChange={(event) => setSearchQuery(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape' && searchQuery.length > 0) {
+                      event.preventDefault();
+                      handleClearSearch();
+                    }
+                  }}
+                  className="h-9 pl-[34px] pr-[12px] text-[13px]"
+                  data-testid="moderation-search-input"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-[8px]">
+                {hasSearchQuery && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={handleClearSearch}
+                    aria-label={copy.searchClearAria}
+                    data-testid="moderation-search-clear"
+                  >
+                    <BsX aria-hidden="true" />
+                    <span>{copy.searchClearButton}</span>
+                  </Button>
+                )}
+                <span role="status" aria-live="polite" aria-atomic="true">
+                  <Badge
+                    variant="secondary"
+                    data-testid="moderation-search-count"
+                  >
+                    {hasSearchQuery
+                      ? copy.searchMatchCount(
+                          activeFilteredCount,
+                          activeTotalCount
+                        )
+                      : copy.countLabel(activeTotalCount)}
+                  </Badge>
+                </span>
+              </div>
+            </div>
+
+            <div
+              className="flex flex-wrap items-center justify-between gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[10px]"
+              data-testid="moderation-batch-toolbar"
+            >
+              <div className="flex flex-wrap items-center gap-[8px]">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={
+                    batchRunning ||
+                    activeQueueUnavailable ||
+                    visibleSelectableIds.length === 0 ||
+                    allVisibleSelected
+                  }
+                  onClick={handleSelectAllVisible}
+                  data-testid="moderation-select-all-visible"
+                >
+                  <BsCheck2Square aria-hidden="true" />
+                  <span>{copy.selectAllVisibleButton}</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={
+                    batchRunning ||
+                    activeQueueUnavailable ||
+                    activeScopeSelectedIds.length === 0
+                  }
+                  onClick={handleClearSelection}
+                  data-testid="moderation-clear-selection"
+                >
+                  <span>{copy.clearSelectionButton}</span>
+                </Button>
+                <Badge
+                  variant={
+                    activeScopeSelectedIds.length > 0 ? 'brand' : 'secondary'
+                  }
+                  data-testid="moderation-selected-count"
+                >
+                  {activeScopeSelectedIds.length > selectedVisibleCount
+                    ? copy.selectedCountWithHiddenLabel(
+                        selectedVisibleCount,
+                        activeScopeSelectedIds.length
+                      )
+                    : copy.selectedCountLabel(selectedVisibleCount)}
+                </Badge>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-[8px]">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="success"
+                  disabled={
+                    batchRunning ||
+                    isAnySingleBusy ||
+                    activeQueueUnavailable ||
+                    approveTargets.ids.length === 0
+                  }
+                  onClick={() => handleOpenBatchConfirm('approve')}
+                  data-testid="moderation-batch-approve"
+                >
+                  <BsCheckCircle aria-hidden="true" />
+                  <span>
+                    {copy.batchApproveButton(approveTargets.ids.length)}
+                  </span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="warning"
+                  disabled={
+                    batchRunning ||
+                    isAnySingleBusy ||
+                    activeQueueUnavailable ||
+                    rejectTargets.ids.length === 0
+                  }
+                  onClick={() => handleOpenBatchConfirm('reject')}
+                  data-testid="moderation-batch-reject"
+                >
+                  <BsXCircle aria-hidden="true" />
+                  <span>
+                    {copy.batchRejectButton(rejectTargets.ids.length)}
+                  </span>
+                </Button>
+              </div>
+            </div>
+          </div>
+
+          {batchSummary && batchSummary.scope === activeScope && (
+            <div
+              role={batchSummary.failed.length > 0 ? 'alert' : 'status'}
+              data-testid="moderation-batch-summary"
+              className={
+                batchSummary.failed.length > 0
+                  ? 'rounded-[10px] border-[1px] border-solid border-status-warn-fg/35 bg-status-warn-bg px-[14px] py-[12px] text-[13px] text-status-warn-fg'
+                  : 'rounded-[10px] border-[1px] border-solid border-status-good-fg/35 bg-status-good-bg px-[14px] py-[12px] text-[13px] text-status-good-fg'
+              }
+            >
+              <div className="flex items-start justify-between gap-[10px]">
+                <p className="m-[0px]! font-semibold">
+                  {batchSummary.failed.length === 0
+                    ? copy.batchSummaryAllSucceeded(
+                        batchSummary.action,
+                        batchSummary.succeededIds.length
+                      )
+                    : copy.batchSummaryPartialFailure(
+                        batchSummary.succeededIds.length,
+                        batchSummary.failed.length,
+                        batchSummary.total
+                      )}
+                </p>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  aria-label={copy.closeLabel}
+                  onClick={() => setBatchSummary(null)}
+                  className="h-7 w-7"
+                >
+                  <BsX aria-hidden="true" size={18} />
+                </Button>
+              </div>
+              {batchSummary.failed.length > 0 && (
+                <div
+                  className="mt-[8px]"
+                  data-testid="moderation-batch-failures"
+                >
+                  <div className="mb-[4px] text-[12px] font-semibold">
+                    {copy.batchFailedItemsHeading}
+                  </div>
+                  <ul className="m-[0px] flex flex-col gap-[4px] pl-[18px] text-[12px]">
+                    {batchSummary.failed.map((failure) => (
+                      <li key={failure.id}>
+                        <strong className="font-semibold">
+                          {failure.label}
+                        </strong>{' '}
+                        <code className="rate-mono text-[11px] opacity-85">
+                          [{failure.id}]
+                        </code>
+                        {': '}
+                        {failure.error}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
 
           <TabsContent
             id={photosPanelId}
@@ -1209,6 +3279,7 @@ export default function PlaceModerationConsole({
                     variant={photoFilter === filter ? 'primary' : 'outline'}
                     onClick={() => handleSelectPhotoFilter(filter)}
                     aria-pressed={photoFilter === filter}
+                    disabled={batchRunning}
                     data-testid={`photo-filter-${filter}`}
                   >
                     {copy.photoFilterLabels[filter]}
@@ -1216,7 +3287,9 @@ export default function PlaceModerationConsole({
                 ))}
               </div>
               <Badge variant="secondary">
-                {copy.countLabel(photos.length)}
+                {hasSearchQuery
+                  ? copy.searchMatchCount(filteredPhotos.length, photos.length)
+                  : copy.countLabel(photos.length)}
               </Badge>
             </div>
 
@@ -1232,36 +3305,69 @@ export default function PlaceModerationConsole({
                   {copy.emptyPhotos}
                 </CardContent>
               </Card>
+            ) : filteredPhotos.length === 0 ? (
+              <Card data-testid="moderation-search-empty">
+                <CardContent className="flex flex-col items-center gap-[10px] py-[32px] text-center text-[14px] text-fg-secondary">
+                  <p className="m-[0px]!">
+                    {copy.searchEmptyMessage(searchQuery.trim())}
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={handleClearSearch}
+                  >
+                    {copy.searchClearButton}
+                  </Button>
+                </CardContent>
+              </Card>
             ) : (
               <div className="flex flex-col gap-[14px]">
-                {photos.map((photo) => {
-                  const isBusy = photoBusyId === photo.id;
+                {filteredPhotos.map((photo) => {
+                  const isBusy = photoBusyId === photo.id || batchRunning;
+                  const isSelected = selectedIdsByScope.photos.includes(
+                    photo.id
+                  );
                   const reportCount = photo.report_count ?? 0;
                   const safeThumb = isSafeImageUrl(photo.thumb_url)
                     ? photo.thumb_url
                     : '';
+                  const itemLabel = `${photo.uploader_display_name} (${photo.place_id})`;
                   return (
                     <Card key={photo.id} data-testid={`photo-row-${photo.id}`}>
                       <CardContent className="flex flex-col gap-[14px] sm:flex-row">
-                        <button
-                          type="button"
-                          onClick={() => setPreviewPhoto(photo)}
-                          aria-label={copy.previewOpenAria}
-                          className="h-[116px] w-full shrink-0 cursor-pointer overflow-hidden rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[0px] sm:w-[156px]"
-                        >
-                          {safeThumb ? (
-                            <img
-                              src={safeThumb}
-                              alt=""
-                              loading="lazy"
-                              className="h-full w-full object-contain"
-                            />
-                          ) : (
-                            <span className="flex h-full w-full items-center justify-center text-fg-muted">
-                              <BsImage aria-hidden="true" size={24} />
-                            </span>
-                          )}
-                        </button>
+                        <div className="flex items-start gap-[10px]">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            disabled={isBusy}
+                            onChange={() =>
+                              handleToggleSelection('photos', photo.id)
+                            }
+                            aria-label={copy.selectItemAria(itemLabel)}
+                            data-testid={`photo-select-${photo.id}`}
+                            className="mt-[4px] h-[18px] w-[18px] shrink-0 cursor-pointer accent-brand focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setPreviewPhoto(photo)}
+                            aria-label={copy.previewOpenAria}
+                            className="h-[116px] w-full shrink-0 cursor-pointer overflow-hidden rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[0px] sm:w-[156px]"
+                          >
+                            {safeThumb ? (
+                              <img
+                                src={safeThumb}
+                                alt=""
+                                loading="lazy"
+                                className="h-full w-full object-contain"
+                              />
+                            ) : (
+                              <span className="flex h-full w-full items-center justify-center text-fg-muted">
+                                <BsImage aria-hidden="true" size={24} />
+                              </span>
+                            )}
+                          </button>
+                        </div>
 
                         <div className="flex min-w-0 flex-1 flex-col gap-[10px]">
                           <div className="flex flex-wrap items-center gap-[6px]">
@@ -1426,6 +3532,7 @@ export default function PlaceModerationConsole({
                     variant={claimFilter === status ? 'primary' : 'outline'}
                     onClick={() => handleSelectClaimFilter(status)}
                     aria-pressed={claimFilter === status}
+                    disabled={batchRunning}
                     data-testid={`claim-filter-${status}`}
                   >
                     {copy.claimFilterLabels[status]}
@@ -1433,7 +3540,9 @@ export default function PlaceModerationConsole({
                 ))}
               </div>
               <Badge variant="secondary">
-                {copy.countLabel(claims.length)}
+                {hasSearchQuery
+                  ? copy.searchMatchCount(filteredClaims.length, claims.length)
+                  : copy.countLabel(claims.length)}
               </Badge>
             </div>
 
@@ -1449,10 +3558,33 @@ export default function PlaceModerationConsole({
                   {copy.emptyClaims}
                 </CardContent>
               </Card>
+            ) : filteredClaims.length === 0 ? (
+              <Card data-testid="moderation-search-empty">
+                <CardContent className="flex flex-col items-center gap-[10px] py-[32px] text-center text-[14px] text-fg-secondary">
+                  <p className="m-[0px]!">
+                    {copy.searchEmptyMessage(searchQuery.trim())}
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={handleClearSearch}
+                  >
+                    {copy.searchClearButton}
+                  </Button>
+                </CardContent>
+              </Card>
             ) : (
               <div className="flex flex-col gap-[14px]">
-                {claims.map((claim) => {
-                  const isBusy = claimBusyId === claim.id;
+                {filteredClaims.map((claim) => {
+                  const isBusy = claimBusyId === claim.id || batchRunning;
+                  const isSelectable = canApplyClaimBatchAction(
+                    claim,
+                    'approve'
+                  );
+                  const isSelected = selectedIdsByScope.claims.includes(
+                    claim.id
+                  );
                   const dnsHost =
                     readMetadataString(claim.metadata, 'dns_txt_host') ??
                     readMetadataString(claim.metadata, 'website_host');
@@ -1470,12 +3602,24 @@ export default function PlaceModerationConsole({
                   );
                   const isTerminal =
                     claim.status === 'rejected' || claim.status === 'revoked';
+                  const itemLabel = claim.business_email ?? claim.item_id;
 
                   return (
                     <Card key={claim.id} data-testid={`claim-row-${claim.id}`}>
                       <CardContent className="flex flex-col gap-[12px]">
                         <div className="flex flex-wrap items-center justify-between gap-[8px]">
                           <div className="flex flex-wrap items-center gap-[6px]">
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              disabled={isBusy || !isSelectable}
+                              onChange={() =>
+                                handleToggleSelection('claims', claim.id)
+                              }
+                              aria-label={copy.selectItemAria(itemLabel)}
+                              data-testid={`claim-select-${claim.id}`}
+                              className="h-[18px] w-[18px] shrink-0 cursor-pointer accent-brand focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-40"
+                            />
                             <Badge
                               variant={claimStatusBadgeVariant(claim.status)}
                             >
@@ -1673,6 +3817,569 @@ export default function PlaceModerationConsole({
               </div>
             )}
           </TabsContent>
+
+          <TabsContent
+            id={businessesPanelId}
+            aria-labelledby={businessesTabId}
+            active={activeTab === 'businesses'}
+          >
+            <div className="mb-[14px] flex flex-wrap items-center gap-[8px]">
+              <Button
+                type="button"
+                size="sm"
+                variant={
+                  businessSubView === 'businesses' ? 'primary' : 'outline'
+                }
+                aria-pressed={businessSubView === 'businesses'}
+                disabled={batchRunning}
+                onClick={() => setBusinessSubView('businesses')}
+                data-testid="moderation-subtab-businesses"
+              >
+                <BsBuilding aria-hidden="true" />
+                <span>
+                  {copy.businessSubTabBusinesses} (
+                  {hasSearchQuery
+                    ? `${filteredBusinesses.length}/${adminBusinesses.length}`
+                    : adminBusinesses.length}
+                  )
+                </span>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={businessSubView === 'listings' ? 'primary' : 'outline'}
+                aria-pressed={businessSubView === 'listings'}
+                disabled={batchRunning}
+                onClick={() => setBusinessSubView('listings')}
+                data-testid="moderation-subtab-listings"
+              >
+                <span>
+                  {copy.businessSubTabListings} (
+                  {hasSearchQuery
+                    ? `${filteredBusinessListings.length}/${adminBusinessListings.length}`
+                    : adminBusinessListings.length}
+                  )
+                </span>
+              </Button>
+            </div>
+
+            {businessSubView === 'businesses' ? (
+              <>
+                <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[10px]">
+                  <div
+                    className="flex flex-wrap items-center gap-[8px]"
+                    data-testid="business-status-filters"
+                  >
+                    {BUSINESS_STATUS_FILTERS.map((statusKey) => (
+                      <Button
+                        key={statusKey}
+                        type="button"
+                        size="sm"
+                        variant={
+                          businessFilter === statusKey ? 'primary' : 'outline'
+                        }
+                        aria-pressed={businessFilter === statusKey}
+                        disabled={batchRunning}
+                        onClick={() => handleSelectBusinessFilter(statusKey)}
+                      >
+                        {businessLabels.verificationStatuses[statusKey]}
+                      </Button>
+                    ))}
+                  </div>
+                  <Badge variant="secondary">
+                    {hasSearchQuery
+                      ? copy.searchMatchCount(
+                          filteredBusinesses.length,
+                          adminBusinesses.length
+                        )
+                      : copy.countLabel(adminBusinesses.length)}
+                  </Badge>
+                </div>
+
+                {loadingBusinesses ? (
+                  <Card>
+                    <CardContent className="py-[32px] text-center text-[14px] text-fg-secondary">
+                      {copy.loadingQueue}
+                    </CardContent>
+                  </Card>
+                ) : adminBusinesses.length === 0 ? (
+                  <Card>
+                    <CardContent className="py-[32px] text-center text-[14px] text-fg-secondary">
+                      {copy.emptyBusinesses}
+                    </CardContent>
+                  </Card>
+                ) : filteredBusinesses.length === 0 ? (
+                  <Card data-testid="moderation-search-empty">
+                    <CardContent className="flex flex-col items-center gap-[10px] py-[32px] text-center text-[14px] text-fg-secondary">
+                      <p className="m-[0px]!">
+                        {copy.searchEmptyMessage(searchQuery.trim())}
+                      </p>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={handleClearSearch}
+                      >
+                        {copy.searchClearButton}
+                      </Button>
+                    </CardContent>
+                  </Card>
+                ) : (
+                  <div className="flex flex-col gap-[14px]">
+                    {filteredBusinesses.map((biz) => {
+                      const isBusy = businessBusyId === biz.id || batchRunning;
+                      const isSelected = selectedIdsByScope.businesses.includes(
+                        biz.id
+                      );
+                      const itemLabel = biz.primary_domain
+                        ? `${biz.name} (${biz.primary_domain})`
+                        : biz.name;
+                      return (
+                        <Card
+                          key={biz.id}
+                          data-testid={`admin-business-row-${biz.id}`}
+                        >
+                          <CardContent className="flex flex-col gap-[12px]">
+                            <div className="flex flex-wrap items-center justify-between gap-[8px]">
+                              <div className="flex flex-wrap items-center gap-[6px]">
+                                <input
+                                  type="checkbox"
+                                  checked={isSelected}
+                                  disabled={isBusy}
+                                  onChange={() =>
+                                    handleToggleSelection('businesses', biz.id)
+                                  }
+                                  aria-label={copy.selectItemAria(itemLabel)}
+                                  data-testid={`business-select-${biz.id}`}
+                                  className="h-[18px] w-[18px] shrink-0 cursor-pointer accent-brand focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50"
+                                />
+                                <Badge
+                                  variant={verificationStatusBadgeVariant(
+                                    biz.verification_status
+                                  )}
+                                >
+                                  {
+                                    businessLabels.verificationStatuses[
+                                      biz.verification_status
+                                    ]
+                                  }
+                                </Badge>
+                                {biz.domain_verified_at && (
+                                  <Badge variant="info">
+                                    <BsCheckCircle aria-hidden="true" />
+                                    <span>{copy.domainVerifiedBadge}</span>
+                                  </Badge>
+                                )}
+                                {biz.business_roles.map((role) => (
+                                  <Badge key={role} variant="outline">
+                                    {businessLabels.businessTypes[role]}
+                                  </Badge>
+                                ))}
+                              </div>
+                              <span className="text-[14px] font-bold text-fg-primary">
+                                {biz.name}
+                              </span>
+                            </div>
+
+                            <dl className="m-[0px] grid grid-cols-1 gap-x-[16px] gap-y-[6px] text-[13px] sm:grid-cols-2">
+                              {biz.primary_domain && (
+                                <div className="flex items-center gap-[6px]">
+                                  <dt className="inline font-semibold text-fg-secondary">
+                                    {copy.businessDomainLabel}:
+                                  </dt>
+                                  <dd className="rate-mono m-[0px] inline-flex items-center gap-[4px] font-semibold text-fg-primary">
+                                    <BsGlobe
+                                      aria-hidden="true"
+                                      className="text-brand"
+                                    />
+                                    <span>{biz.primary_domain}</span>
+                                  </dd>
+                                </div>
+                              )}
+                              {(biz.contact_email || biz.contact_phone) && (
+                                <div>
+                                  <dt className="inline font-semibold text-fg-secondary">
+                                    {copy.contactLabel}:{' '}
+                                  </dt>
+                                  <dd className="m-[0px] inline text-fg-primary">
+                                    {[biz.contact_email, biz.contact_phone]
+                                      .filter(Boolean)
+                                      .join(' - ')}
+                                  </dd>
+                                </div>
+                              )}
+                              {biz.tax_id && (
+                                <div>
+                                  <dt className="inline font-semibold text-fg-secondary">
+                                    {copy.taxIdLabel}:{' '}
+                                  </dt>
+                                  <dd className="rate-mono m-[0px] inline text-fg-primary">
+                                    {biz.tax_id}
+                                  </dd>
+                                </div>
+                              )}
+                              <div>
+                                <dt className="inline font-semibold text-fg-secondary">
+                                  {copy.createdAtLabel}:{' '}
+                                </dt>
+                                <dd className="m-[0px] inline text-fg-primary">
+                                  {formatTimestamp(biz.created_at, locale)}
+                                </dd>
+                              </div>
+                            </dl>
+
+                            {biz.description && (
+                              <p className="m-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
+                                {biz.description}
+                              </p>
+                            )}
+
+                            <div className="flex flex-wrap items-center gap-[8px]">
+                              {biz.verification_status !== 'verified' && (
+                                <>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="success"
+                                    disabled={isBusy}
+                                    onClick={() =>
+                                      void handleModerateBusiness(
+                                        biz,
+                                        'verified',
+                                        Boolean(biz.primary_domain)
+                                      )
+                                    }
+                                  >
+                                    <BsPatchCheck aria-hidden="true" />
+                                    <span>
+                                      {isBusy
+                                        ? copy.workingButton
+                                        : copy.verifyBusinessWithDomainButton}
+                                    </span>
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={isBusy}
+                                    onClick={() =>
+                                      void handleModerateBusiness(
+                                        biz,
+                                        'verified',
+                                        false
+                                      )
+                                    }
+                                  >
+                                    <span>{copy.verifyBusinessButton}</span>
+                                  </Button>
+                                </>
+                              )}
+                              {biz.verification_status !== 'suspended' && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="warning"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    void handleModerateBusiness(
+                                      biz,
+                                      'suspended',
+                                      false
+                                    )
+                                  }
+                                >
+                                  <span>{copy.suspendBusinessButton}</span>
+                                </Button>
+                              )}
+                              {biz.verification_status !== 'revoked' && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline-primary"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    void handleModerateBusiness(
+                                      biz,
+                                      'revoked',
+                                      false
+                                    )
+                                  }
+                                >
+                                  <BsXCircle aria-hidden="true" />
+                                  <span>{copy.revokeButton}</span>
+                                </Button>
+                              )}
+                            </div>
+                          </CardContent>
+                        </Card>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            ) : (
+              <>
+                <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[10px]">
+                  <div
+                    className="flex flex-wrap items-center gap-[8px]"
+                    data-testid="business-listing-status-filters"
+                  >
+                    {BUSINESS_LISTING_STATUS_FILTERS.map((statusKey) => (
+                      <Button
+                        key={statusKey}
+                        type="button"
+                        size="sm"
+                        variant={
+                          businessListingFilter === statusKey
+                            ? 'primary'
+                            : 'outline'
+                        }
+                        aria-pressed={businessListingFilter === statusKey}
+                        disabled={batchRunning}
+                        onClick={() =>
+                          handleSelectBusinessListingFilter(statusKey)
+                        }
+                      >
+                        {businessLabels.listingStatuses[statusKey]}
+                      </Button>
+                    ))}
+                  </div>
+                  <Badge variant="secondary">
+                    {hasSearchQuery
+                      ? copy.searchMatchCount(
+                          filteredBusinessListings.length,
+                          adminBusinessListings.length
+                        )
+                      : copy.countLabel(adminBusinessListings.length)}
+                  </Badge>
+                </div>
+
+                {loadingBusinessListings ? (
+                  <Card>
+                    <CardContent className="py-[32px] text-center text-[14px] text-fg-secondary">
+                      {copy.loadingQueue}
+                    </CardContent>
+                  </Card>
+                ) : adminBusinessListings.length === 0 ? (
+                  <Card>
+                    <CardContent className="py-[32px] text-center text-[14px] text-fg-secondary">
+                      {copy.emptyBusinessListings}
+                    </CardContent>
+                  </Card>
+                ) : filteredBusinessListings.length === 0 ? (
+                  <Card data-testid="moderation-search-empty">
+                    <CardContent className="flex flex-col items-center gap-[10px] py-[32px] text-center text-[14px] text-fg-secondary">
+                      <p className="m-[0px]!">
+                        {copy.searchEmptyMessage(searchQuery.trim())}
+                      </p>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={handleClearSearch}
+                      >
+                        {copy.searchClearButton}
+                      </Button>
+                    </CardContent>
+                  </Card>
+                ) : (
+                  <div className="flex flex-col gap-[14px]">
+                    {filteredBusinessListings.map((listing) => {
+                      const isBusy =
+                        businessListingBusyId === listing.id || batchRunning;
+                      const isSelected = selectedIdsByScope.listings.includes(
+                        listing.id
+                      );
+                      return (
+                        <Card
+                          key={listing.id}
+                          data-testid={`admin-listing-row-${listing.id}`}
+                        >
+                          <CardContent className="flex flex-col gap-[12px]">
+                            <div className="flex flex-wrap items-center justify-between gap-[8px]">
+                              <div className="flex flex-wrap items-center gap-[6px]">
+                                <input
+                                  type="checkbox"
+                                  checked={isSelected}
+                                  disabled={isBusy}
+                                  onChange={() =>
+                                    handleToggleSelection(
+                                      'listings',
+                                      listing.id
+                                    )
+                                  }
+                                  aria-label={copy.selectItemAria(
+                                    listing.title
+                                  )}
+                                  data-testid={`listing-select-${listing.id}`}
+                                  className="h-[18px] w-[18px] shrink-0 cursor-pointer accent-brand focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50"
+                                />
+                                <Badge
+                                  variant={listingStatusBadgeVariant(
+                                    listing.status
+                                  )}
+                                >
+                                  {
+                                    businessLabels.listingStatuses[
+                                      listing.status
+                                    ]
+                                  }
+                                </Badge>
+                                <Badge variant="brand">
+                                  {
+                                    businessLabels.relationshipRoles[
+                                      listing.relationship_role
+                                    ]
+                                  }
+                                </Badge>
+                                <Badge variant="secondary">
+                                  {
+                                    businessLabels.listingKinds[
+                                      listing.listing_kind
+                                    ]
+                                  }
+                                </Badge>
+                              </div>
+                              <span className="text-[13px] font-semibold text-fg-secondary">
+                                {listing.business_name ?? listing.business_id}
+                                {listing.business_domain
+                                  ? ` (${listing.business_domain})`
+                                  : ''}
+                              </span>
+                            </div>
+
+                            <h3 className="m-[0px]! text-[15px]! font-bold! text-fg-primary!">
+                              {listing.title}
+                            </h3>
+
+                            {listing.summary && (
+                              <p className="m-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
+                                {listing.summary}
+                              </p>
+                            )}
+
+                            <dl className="m-[0px] grid grid-cols-1 gap-x-[16px] gap-y-[6px] text-[12px] sm:grid-cols-2">
+                              {listing.item_id && (
+                                <div className="min-w-0 break-all">
+                                  <dt className="inline font-semibold text-fg-secondary">
+                                    {copy.itemIdLabel}:{' '}
+                                  </dt>
+                                  <dd className="rate-mono m-[0px] inline text-fg-primary">
+                                    {listing.item_id}
+                                  </dd>
+                                </div>
+                              )}
+                              <div>
+                                <dt className="inline font-semibold text-fg-secondary">
+                                  {copy.createdAtLabel}:{' '}
+                                </dt>
+                                <dd className="m-[0px] inline text-fg-primary">
+                                  {formatTimestamp(listing.created_at, locale)}
+                                </dd>
+                              </div>
+                            </dl>
+
+                            <div className="grid grid-cols-1 gap-[8px] sm:grid-cols-2">
+                              <Input
+                                type="text"
+                                aria-label={copy.optionalLinkItemIdLabel}
+                                placeholder={copy.optionalLinkItemIdPlaceholder}
+                                value={
+                                  businessListingItemIds[listing.id] ??
+                                  listing.item_id ??
+                                  ''
+                                }
+                                onChange={(event) =>
+                                  setBusinessListingItemIds((prev) => ({
+                                    ...prev,
+                                    [listing.id]: event.target.value,
+                                  }))
+                                }
+                                disabled={isBusy}
+                                className="h-9 text-[13px]"
+                              />
+                              <Input
+                                type="text"
+                                maxLength={1000}
+                                aria-label={copy.reviewNoteLabel}
+                                placeholder={copy.listingNotePlaceholder}
+                                value={businessListingNotes[listing.id] ?? ''}
+                                onChange={(event) =>
+                                  setBusinessListingNotes((prev) => ({
+                                    ...prev,
+                                    [listing.id]: event.target.value,
+                                  }))
+                                }
+                                disabled={isBusy}
+                                className="h-9 text-[13px]"
+                              />
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-[8px]">
+                              {listing.status !== 'approved' && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="success"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    void handleModerateBusinessListing(
+                                      listing,
+                                      'approved'
+                                    )
+                                  }
+                                >
+                                  <BsCheckCircle aria-hidden="true" />
+                                  <span>
+                                    {isBusy
+                                      ? copy.workingButton
+                                      : copy.approveListingButton}
+                                  </span>
+                                </Button>
+                              )}
+                              {listing.status !== 'rejected' && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="warning"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    void handleModerateBusinessListing(
+                                      listing,
+                                      'rejected'
+                                    )
+                                  }
+                                >
+                                  <BsXCircle aria-hidden="true" />
+                                  <span>{copy.rejectButton}</span>
+                                </Button>
+                              )}
+                              {listing.status !== 'archived' && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline-primary"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    void handleModerateBusinessListing(
+                                      listing,
+                                      'archived'
+                                    )
+                                  }
+                                >
+                                  <span>{copy.archiveListingButton}</span>
+                                </Button>
+                              )}
+                            </div>
+                          </CardContent>
+                        </Card>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            )}
+          </TabsContent>
         </div>
       )}
 
@@ -1857,6 +4564,127 @@ export default function PlaceModerationConsole({
               {confirmRevokeClaim && claimBusyId === confirmRevokeClaim.id
                 ? copy.workingButton
                 : copy.revokeConfirmButton}
+            </span>
+          </Button>
+        </DialogFooter>
+      </Dialog>
+
+      {/* Batch moderation confirmation modal */}
+      <Dialog
+        open={pendingBatch !== null}
+        dismissible={!batchRunning}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && !batchRunning) {
+            setPendingBatch(null);
+            setBatchNoteInput('');
+          }
+        }}
+        data-testid="moderation-batch-confirm-dialog"
+      >
+        <DialogHeader className="flex-row items-start justify-between gap-[12px]">
+          <div className="min-w-0">
+            <DialogTitle>
+              {pendingBatch
+                ? pendingBatch.action === 'approve'
+                  ? copy.batchDialogApproveTitle(pendingBatch.ids.length)
+                  : copy.batchDialogRejectTitle(pendingBatch.ids.length)
+                : ''}
+            </DialogTitle>
+            {pendingBatch && (
+              <DialogDescription>
+                {copy.batchDialogDescription(
+                  pendingBatch.scope,
+                  pendingBatch.action
+                )}
+              </DialogDescription>
+            )}
+          </div>
+          <DialogClose aria-label={copy.closeLabel} disabled={batchRunning}>
+            <BsX aria-hidden="true" size={20} />
+          </DialogClose>
+        </DialogHeader>
+        <div className="min-h-0 flex-1 overflow-y-auto px-[20px] py-[16px]">
+          {pendingBatch && (
+            <ul className="mt-[0px] mb-[14px] flex flex-col gap-[4px] rounded-[8px] border-[1px] border-solid border-border-subtle bg-elevated px-[14px] py-[10px] pl-[26px] text-[12px] text-fg-primary">
+              {pendingBatch.labels.slice(0, 5).map((label, index) => (
+                <li key={pendingBatch.ids[index] ?? index}>{label}</li>
+              ))}
+              {pendingBatch.labels.length > 5 && (
+                <li className="list-none font-medium text-fg-secondary">
+                  {copy.batchMoreItemsLabel(pendingBatch.labels.length - 5)}
+                </li>
+              )}
+            </ul>
+          )}
+
+          {batchDialogSupportsNote && (
+            <div>
+              <label
+                htmlFor={batchNoteInputId}
+                className="mb-[6px] block text-[13px] font-medium text-fg-primary"
+              >
+                {copy.batchNoteLabel}
+              </label>
+              <Input
+                id={batchNoteInputId}
+                type="text"
+                maxLength={500}
+                value={batchNoteInput}
+                onChange={(event) => setBatchNoteInput(event.target.value)}
+                placeholder={copy.batchNotePlaceholder}
+                disabled={batchRunning}
+              />
+            </div>
+          )}
+
+          {batchRunning && batchProgress && (
+            <p
+              role="status"
+              className="mt-[12px]! mb-[0px]! text-[13px] font-medium text-fg-secondary"
+            >
+              {copy.batchProgressLabel(
+                batchProgress.completed,
+                batchProgress.total
+              )}
+            </p>
+          )}
+        </div>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            autoFocus
+            disabled={batchRunning}
+            onClick={() => {
+              setPendingBatch(null);
+              setBatchNoteInput('');
+            }}
+          >
+            {copy.cancelLabel}
+          </Button>
+          <Button
+            type="button"
+            variant={pendingBatch?.action === 'approve' ? 'success' : 'warning'}
+            size="sm"
+            disabled={!pendingBatch || batchRunning}
+            onClick={() => void handleConfirmBatch()}
+            data-testid="moderation-batch-confirm-submit"
+          >
+            {pendingBatch?.action === 'approve' ? (
+              <BsCheckCircle aria-hidden="true" />
+            ) : (
+              <BsXCircle aria-hidden="true" />
+            )}
+            <span>
+              {batchRunning && batchProgress
+                ? copy.batchProgressLabel(
+                    batchProgress.completed,
+                    batchProgress.total
+                  )
+                : pendingBatch?.action === 'approve'
+                  ? copy.batchConfirmApproveButton
+                  : copy.batchConfirmRejectButton}
             </span>
           </Button>
         </DialogFooter>

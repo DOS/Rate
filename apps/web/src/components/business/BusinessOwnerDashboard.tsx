@@ -1,0 +1,2837 @@
+'use client';
+
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import {
+  BsArrowClockwise,
+  BsArrowUpRight,
+  BsBuilding,
+  BsChatSquareText,
+  BsCheckCircle,
+  BsCheckCircleFill,
+  BsExclamationTriangle,
+  BsGlobe,
+  BsImage,
+  BsLayers,
+  BsLink45Deg,
+  BsPatchCheck,
+  BsPencil,
+  BsPlus,
+  BsSendFill,
+  BsShieldCheck,
+  BsX,
+} from 'react-icons/bs';
+import { Link } from '@/lib/navigation';
+import {
+  BUSINESS_TYPES,
+  LISTING_KINDS,
+  LISTING_RELATIONSHIP_ROLES,
+  SELLER_REPLY_MIN,
+  defaultRelationshipRoleForBusinessType,
+  normalizeBusinessDomain,
+  type BusinessListingStatus,
+  type BusinessType,
+  type ListingKind,
+  type ListingRelationshipRole,
+  type OwnerBusinessListing,
+  type OwnerBusinessReviewItem,
+  type OwnerBusinessSummary,
+  type OwnerLegacyClaim,
+} from '@/lib/business-directory';
+import StarRating from '@/components/elementary/StarRating';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardHeader } from '@/components/ui/card';
+import {
+  Dialog,
+  DialogClose,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import {
+  BUSINESS_LABELS_BY_LOCALE,
+  listingStatusBadgeVariant,
+  normalizeBusinessUiLocale,
+  verificationStatusBadgeVariant,
+  type BusinessUiLocale,
+} from './business-labels';
+
+export interface BusinessOwnerDashboardProps {
+  readonly locale: string;
+}
+
+type DashboardTab = 'listings' | 'claims' | 'reviews';
+type ListingStatusFilter = 'all' | BusinessListingStatus;
+
+const LISTING_STATUS_FILTERS: readonly ListingStatusFilter[] = [
+  'all',
+  'draft',
+  'pending_review',
+  'approved',
+  'rejected',
+  'archived',
+];
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+interface ApiErrorPayload {
+  readonly ok?: boolean;
+  readonly error?: string;
+  readonly code?: string;
+}
+
+interface DashboardCopy {
+  readonly eyebrow: string;
+  readonly pageTitle: string;
+  readonly pageSubtitle: string;
+  readonly refreshButton: string;
+  readonly loadingWorkspace: string;
+  readonly unauthTitle: string;
+  readonly unauthSubtitle: string;
+  readonly unauthBenefits: readonly {
+    readonly title: string;
+    readonly description: string;
+  }[];
+  readonly loginCta: string;
+  readonly registerCta: string;
+  readonly directoryCta: string;
+  readonly schemaUnavailableTitle: string;
+  readonly schemaUnavailableDescription: string;
+  readonly emptyWorkspaceTitle: string;
+  readonly emptyWorkspaceDescription: string;
+  readonly createBusinessButton: string;
+  readonly editBusinessButton: string;
+  readonly viewPublicProfile: string;
+  readonly domainVerifiedBadge: string;
+  readonly switcherLabel: string;
+  readonly statTotal: string;
+  readonly statApproved: string;
+  readonly statPending: string;
+  readonly statDraft: string;
+  readonly tabListings: string;
+  readonly tabClaims: string;
+  readonly tabReviews: string;
+  readonly allStatusesLabel: string;
+  readonly createListingButton: string;
+  readonly linkExistingButton: string;
+  readonly loadingListings: string;
+  readonly emptyListings: string;
+  readonly submitForReviewButton: string;
+  readonly editDraftButton: string;
+  readonly archiveButton: string;
+  readonly viewLivePageButton: string;
+  readonly managePhotosButton: string;
+  readonly moderationNoteLabel: string;
+  readonly linkedItemLabel: string;
+  readonly priceLabel: string;
+  readonly emptyClaims: string;
+  readonly linkClaimToBusinessButton: string;
+  readonly claimLinkedBadge: string;
+  readonly claimEmailLabel: string;
+  readonly claimMethodLabel: string;
+  readonly emptyReviews: string;
+  readonly verifyBeforeReplyHint: string;
+  readonly officialReplyLabel: string;
+  readonly replyPlaceholder: string;
+  readonly sendReplyButton: string;
+  readonly updateReplyButton: string;
+  readonly replySavedSuccess: string;
+  readonly replyTooShortError: string;
+  readonly createBusinessDialogTitle: string;
+  readonly editBusinessDialogTitle: string;
+  readonly businessDialogDescription: string;
+  readonly websiteUrlLabel: string;
+  readonly websiteUrlPlaceholder: string;
+  readonly normalizedDomainPreview: (domain: string) => string;
+  readonly invalidDomainPreview: string;
+  readonly businessNameLabel: string;
+  readonly businessNamePlaceholder: string;
+  readonly legalNameLabel: string;
+  readonly legalNamePlaceholder: string;
+  readonly primaryTypeLabel: string;
+  readonly hybridRolesLegend: string;
+  readonly hybridRolesHint: string;
+  readonly contactEmailLabel: string;
+  readonly contactPhoneLabel: string;
+  readonly taxIdLabel: string;
+  readonly descriptionLabel: string;
+  readonly descriptionPlaceholder: string;
+  readonly saveBusinessButton: string;
+  readonly savingButton: string;
+  readonly closeLabel: string;
+  readonly cancelLabel: string;
+  readonly createListingDialogTitle: string;
+  readonly editListingDialogTitle: string;
+  readonly listingDialogDescription: string;
+  readonly listingKindLabel: string;
+  readonly relationshipRoleLabel: string;
+  readonly listingTitleLabel: string;
+  readonly listingTitlePlaceholder: string;
+  readonly categorySlugLabel: string;
+  readonly categorySlugPlaceholder: string;
+  readonly summaryLabel: string;
+  readonly summaryPlaceholder: string;
+  readonly listingWebsiteLabel: string;
+  readonly addressLabel: string;
+  readonly provinceLabel: string;
+  readonly priceVndLabel: string;
+  readonly saveDraftButton: string;
+  readonly submitListingButton: string;
+  readonly saveChangesButton: string;
+  readonly linkItemDialogTitle: string;
+  readonly linkItemDialogDescription: string;
+  readonly itemSlugOrIdLabel: string;
+  readonly itemSlugOrIdPlaceholder: string;
+  readonly optionalTitleLabel: string;
+  readonly confirmLinkButton: string;
+  readonly businessCreatedSuccess: string;
+  readonly businessUpdatedSuccess: string;
+  readonly listingCreatedSuccess: string;
+  readonly listingUpdatedSuccess: string;
+  readonly listingSubmittedSuccess: string;
+  readonly listingArchivedSuccess: string;
+  readonly domainConflictError: string;
+  readonly exclusiveRoleConflictError: string;
+  readonly listingExistsError: string;
+  readonly itemNotFoundError: string;
+  readonly genericError: string;
+  readonly roleReadOnlyHint: string;
+}
+
+const COPY_BY_LOCALE: Record<BusinessUiLocale, DashboardCopy> = {
+  vi: {
+    eyebrow: 'Cổng Doanh nghiệp Rate.vn',
+    pageTitle: 'Bảng điều khiển Chủ doanh nghiệp',
+    pageSubtitle:
+      'Một doanh nghiệp có thể sở hữu và liên kết nhiều sản phẩm, dịch vụ, địa điểm với nhiều vai trò linh hoạt (hãng sản xuất, đại lý, nhà phân phối, đơn vị vận hành).',
+    refreshButton: 'Làm mới',
+    loadingWorkspace: 'Đang tải không gian làm việc doanh nghiệp...',
+    unauthTitle: 'Đăng nhập để quản trị hồ sơ doanh nghiệp trên Rate.vn',
+    unauthSubtitle:
+      'Xác minh thương hiệu qua tên miền website chính thức theo chuẩn Trustpilot, quản lý danh mục mục liên kết và phản hồi trực tiếp khách hàng.',
+    unauthBenefits: [
+      {
+        title: 'Định danh chính thức qua Website',
+        description:
+          'Tên miền website là điểm nhận diện minh bạch giúp khách hàng phân biệt doanh nghiệp thật và trang giả mạo.',
+      },
+      {
+        title: '1 Doanh nghiệp - Nhiều mục & Đa vai trò',
+        description:
+          'Đăng mới hoặc liên kết nhiều sản phẩm, dịch vụ, địa điểm dưới nhiều vai trò: hãng sản xuất, đại lý ủy quyền, nhà phân phối hay đơn vị vận hành.',
+      },
+      {
+        title: 'Phản hồi đánh giá chính thức',
+        description:
+          'Trả lời công khai các đánh giá của khách hàng dưới danh nghĩa doanh nghiệp đã xác minh và quản lý hình ảnh địa điểm.',
+      },
+    ],
+    loginCta: 'Đăng nhập tài khoản',
+    registerCta: 'Tạo tài khoản mới',
+    directoryCta: 'Xem Danh bạ Doanh nghiệp',
+    schemaUnavailableTitle: 'Dịch vụ Cổng Doanh nghiệp đang được đồng bộ',
+    schemaUnavailableDescription:
+      'Cơ sở dữ liệu doanh nghiệp đang hoàn tất triển khai. Vui lòng thử lại sau ít phút.',
+    emptyWorkspaceTitle: 'Bạn chưa có hồ sơ doanh nghiệp nào',
+    emptyWorkspaceDescription:
+      'Tạo hồ sơ doanh nghiệp đầu tiên với tên miền website chính thức để bắt đầu đăng tải hoặc liên kết sản phẩm, dịch vụ và địa điểm.',
+    createBusinessButton: 'Tạo hồ sơ doanh nghiệp',
+    editBusinessButton: 'Sửa hồ sơ',
+    viewPublicProfile: 'Trang công khai',
+    domainVerifiedBadge: 'Tên miền đã xác thực',
+    switcherLabel: 'Chọn doanh nghiệp đang quản lý',
+    statTotal: 'Tổng mục',
+    statApproved: 'Đã duyệt',
+    statPending: 'Chờ duyệt',
+    statDraft: 'Bản nháp',
+    tabListings: 'Mục & Danh sách liên kết',
+    tabClaims: 'Xác minh cũ (Claims)',
+    tabReviews: 'Phản hồi đánh giá',
+    allStatusesLabel: 'Tất cả',
+    createListingButton: 'Tạo mục mới',
+    linkExistingButton: 'Liên kết mục có sẵn',
+    loadingListings: 'Đang tải danh sách mục liên kết...',
+    emptyListings:
+      'Chưa có mục nào trong bộ lọc này. Bạn có thể tạo mục mới hoặc liên kết mục đã có trên Rate.vn.',
+    submitForReviewButton: 'Gửi duyệt',
+    editDraftButton: 'Chỉnh sửa',
+    archiveButton: 'Lưu trữ',
+    viewLivePageButton: 'Xem trang công khai',
+    managePhotosButton: 'Quản lý ảnh',
+    moderationNoteLabel: 'Ghi chú kiểm duyệt',
+    linkedItemLabel: 'Mục danh mục',
+    priceLabel: 'Giá tham khảo',
+    emptyClaims:
+      'Bạn chưa có yêu cầu xác minh địa điểm cũ nào. Nếu đã xác minh trước đây, bạn có thể liên kết ngay vào doanh nghiệp tại đây.',
+    linkClaimToBusinessButton: 'Liên kết vào doanh nghiệp này',
+    claimLinkedBadge: 'Đã liên kết doanh nghiệp',
+    claimEmailLabel: 'Email doanh nghiệp',
+    claimMethodLabel: 'Phương thức',
+    emptyReviews:
+      'Chưa có đánh giá khách hàng nào trên các mục đã duyệt của doanh nghiệp này.',
+    verifyBeforeReplyHint:
+      'Doanh nghiệp cần ở trạng thái Đã xác minh để gửi phản hồi chính thức tới khách hàng.',
+    officialReplyLabel: 'Phản hồi chính thức từ doanh nghiệp',
+    replyPlaceholder: 'Nhập phản hồi chuyên nghiệp gửi khách hàng...',
+    sendReplyButton: 'Gửi phản hồi',
+    updateReplyButton: 'Cập nhật phản hồi',
+    replySavedSuccess: 'Đã lưu phản hồi chính thức của doanh nghiệp.',
+    replyTooShortError: `Phản hồi cần tối thiểu ${SELLER_REPLY_MIN} ký tự.`,
+    createBusinessDialogTitle: 'Đăng ký hồ sơ doanh nghiệp mới',
+    editBusinessDialogTitle: 'Cập nhật hồ sơ doanh nghiệp',
+    businessDialogDescription:
+      'Nhập tên miền website chính thức và chọn các vai trò hoạt động thực tế của doanh nghiệp.',
+    websiteUrlLabel: 'Website chính thức',
+    websiteUrlPlaceholder: 'https://congtycuaban.vn',
+    normalizedDomainPreview: (domain) => `Tên miền định danh: ${domain}`,
+    invalidDomainPreview:
+      'Vui lòng nhập tên miền công khai hợp lệ (không dùng localhost hoặc địa chỉ IP).',
+    businessNameLabel: 'Tên doanh nghiệp / Thương hiệu',
+    businessNamePlaceholder: 'Ví dụ: CellphoneS, Tập đoàn Hòa Phát...',
+    legalNameLabel: 'Tên pháp lý (tùy chọn)',
+    legalNamePlaceholder: 'Công ty TNHH / Cổ phần...',
+    primaryTypeLabel: 'Loại hình chính',
+    hybridRolesLegend: 'Các vai trò hoạt động (chọn nhiều)',
+    hybridRolesHint:
+      'Loại hình chính luôn được giữ trong danh sách vai trò hoạt động.',
+    contactEmailLabel: 'Email liên hệ (tùy chọn)',
+    contactPhoneLabel: 'Số điện thoại (tùy chọn)',
+    taxIdLabel: 'Mã số thuế (tùy chọn)',
+    descriptionLabel: 'Giới thiệu ngắn về doanh nghiệp',
+    descriptionPlaceholder:
+      'Mô tả lĩnh vực kinh doanh, dòng sản phẩm, dịch vụ hoặc chuỗi địa điểm chính...',
+    saveBusinessButton: 'Lưu hồ sơ doanh nghiệp',
+    savingButton: 'Đang lưu...',
+    closeLabel: 'Đóng',
+    cancelLabel: 'Hủy',
+    createListingDialogTitle: 'Tạo mục mới cho doanh nghiệp',
+    editListingDialogTitle: 'Chỉnh sửa mục doanh nghiệp',
+    listingDialogDescription:
+      'Tạo bản nháp hoặc gửi duyệt một sản phẩm, dịch vụ, địa điểm mới thuộc doanh nghiệp của bạn.',
+    listingKindLabel: 'Phân loại mục',
+    relationshipRoleLabel: 'Vai trò của doanh nghiệp với mục này',
+    listingTitleLabel: 'Tên sản phẩm / dịch vụ / địa điểm',
+    listingTitlePlaceholder: 'Ví dụ: Dịch vụ bảo hành chính hãng 24h...',
+    categorySlugLabel: 'Slug danh mục (tùy chọn)',
+    categorySlugPlaceholder: 'smartphones, cafes, restaurants...',
+    summaryLabel: 'Mô tả ngắn',
+    summaryPlaceholder: 'Thông tin nổi bật, phạm vi phục vụ hoặc chính sách...',
+    listingWebsiteLabel: 'URL chi tiết (tùy chọn)',
+    addressLabel: 'Địa chỉ (tùy chọn)',
+    provinceLabel: 'Tỉnh / Thành phố (tùy chọn)',
+    priceVndLabel: 'Giá tham khảo (VND, tùy chọn)',
+    saveDraftButton: 'Lưu nháp',
+    submitListingButton: 'Gửi kiểm duyệt',
+    saveChangesButton: 'Lưu thay đổi',
+    linkItemDialogTitle: 'Liên kết mục đã có trên Rate.vn',
+    linkItemDialogDescription:
+      'Nhập slug hoặc mã UUID của sản phẩm, dịch vụ, địa điểm hiện có để gắn vai trò doanh nghiệp.',
+    itemSlugOrIdLabel: 'Slug hoặc UUID của mục',
+    itemSlugOrIdPlaceholder: 'iphone-16-pro-max hoặc UUID...',
+    optionalTitleLabel: 'Tên hiển thị tùy chỉnh (tùy chọn)',
+    confirmLinkButton: 'Liên kết mục',
+    businessCreatedSuccess:
+      'Đã tạo hồ sơ doanh nghiệp ở trạng thái Chờ duyệt. Quản trị viên sẽ xác minh sớm.',
+    businessUpdatedSuccess: 'Đã cập nhật thông tin doanh nghiệp thành công.',
+    listingCreatedSuccess: 'Đã tạo mục mới cho doanh nghiệp.',
+    listingUpdatedSuccess: 'Đã cập nhật mục thành công.',
+    listingSubmittedSuccess: 'Đã gửi mục lên hàng đợi kiểm duyệt.',
+    listingArchivedSuccess: 'Đã lưu trữ mục khỏi danh sách hoạt động.',
+    domainConflictError:
+      'Tên miền website này đã được xác minh cho một doanh nghiệp khác (409).',
+    exclusiveRoleConflictError:
+      'Vai trò độc quyền này đã thuộc về một doanh nghiệp đã duyệt khác trên cùng mục (409).',
+    listingExistsError:
+      'Doanh nghiệp đã có liên kết với cùng mục và vai trò này (409).',
+    itemNotFoundError: 'Không tìm thấy mục tương ứng trong danh mục Rate.vn.',
+    genericError: 'Không thể thực hiện thao tác. Vui lòng thử lại.',
+    roleReadOnlyHint:
+      'Vai trò thành viên hiện tại của bạn chỉ hỗ trợ xem hoặc phản hồi đánh giá.',
+  },
+  en: {
+    eyebrow: 'Rate.vn Business Portal',
+    pageTitle: 'Business Owner Dashboard',
+    pageSubtitle:
+      'One business workspace can own and link multiple products, services, and places across hybrid roles (manufacturer, brand, authorized seller, distributor, operator).',
+    refreshButton: 'Refresh',
+    loadingWorkspace: 'Loading your business workspace...',
+    unauthTitle: 'Sign in to manage your business profile on Rate.vn',
+    unauthSubtitle:
+      'Anchor your Trustpilot-style identity with your official website domain, manage related listings, and reply officially to customer reviews.',
+    unauthBenefits: [
+      {
+        title: 'Official Website Domain Identity',
+        description:
+          'Your website domain serves as the primary trust anchor so customers immediately recognize the verified organization.',
+      },
+      {
+        title: '1 Business - Many Listings & Hybrid Roles',
+        description:
+          'Submit new entries or link existing products, services, and places with distinct roles such as manufacturer, authorized seller, distributor, or operator.',
+      },
+      {
+        title: 'Official Customer Review Replies',
+        description:
+          'Respond publicly to customer feedback as a verified business and keep your place gallery up to date.',
+      },
+    ],
+    loginCta: 'Sign in',
+    registerCta: 'Create account',
+    directoryCta: 'Browse Business Directory',
+    schemaUnavailableTitle: 'Business Portal is being synced',
+    schemaUnavailableDescription:
+      'The business directory database schema is still rolling out. Please try again in a few minutes.',
+    emptyWorkspaceTitle: 'You do not have a business profile yet',
+    emptyWorkspaceDescription:
+      'Create your first business profile with your official website domain to start submitting or linking products, services, and places.',
+    createBusinessButton: 'Create Business Profile',
+    editBusinessButton: 'Edit Profile',
+    viewPublicProfile: 'Public Profile',
+    domainVerifiedBadge: 'Domain Verified',
+    switcherLabel: 'Select active business',
+    statTotal: 'Total listings',
+    statApproved: 'Approved',
+    statPending: 'Pending review',
+    statDraft: 'Drafts',
+    tabListings: 'Listings & Related Items',
+    tabClaims: 'Legacy Claims',
+    tabReviews: 'Customer Review Replies',
+    allStatusesLabel: 'All',
+    createListingButton: 'Create New Listing',
+    linkExistingButton: 'Link Existing Item',
+    loadingListings: 'Loading business listings...',
+    emptyListings:
+      'No listings match this status filter. Create a new listing or link an existing catalog item.',
+    submitForReviewButton: 'Submit for Review',
+    editDraftButton: 'Edit',
+    archiveButton: 'Archive',
+    viewLivePageButton: 'View Live Page',
+    managePhotosButton: 'Manage Photos',
+    moderationNoteLabel: 'Moderation note',
+    linkedItemLabel: 'Catalog item',
+    priceLabel: 'Reference price',
+    emptyClaims:
+      'You have no legacy place claims yet. Existing verified claims appear here for one-click business linking.',
+    linkClaimToBusinessButton: 'Link to this Business',
+    claimLinkedBadge: 'Linked to business',
+    claimEmailLabel: 'Business email',
+    claimMethodLabel: 'Method',
+    emptyReviews:
+      'No customer reviews found on approved listings for this business yet.',
+    verifyBeforeReplyHint:
+      'Your business profile must be Verified before posting official customer review replies.',
+    officialReplyLabel: 'Official business reply',
+    replyPlaceholder: 'Write an official, helpful reply to this customer...',
+    sendReplyButton: 'Post Reply',
+    updateReplyButton: 'Update Reply',
+    replySavedSuccess: 'Official business reply saved.',
+    replyTooShortError: `Reply must be at least ${SELLER_REPLY_MIN} characters.`,
+    createBusinessDialogTitle: 'Register New Business Profile',
+    editBusinessDialogTitle: 'Update Business Profile',
+    businessDialogDescription:
+      'Provide your official website domain and select every business role your organization holds.',
+    websiteUrlLabel: 'Official Website URL',
+    websiteUrlPlaceholder: 'https://yourcompany.com',
+    normalizedDomainPreview: (domain) => `Normalized domain: ${domain}`,
+    invalidDomainPreview:
+      'Please enter a valid public domain (localhost and IP addresses are not allowed).',
+    businessNameLabel: 'Business / Brand Name',
+    businessNamePlaceholder: 'e.g. CellphoneS, Hoa Phat Group...',
+    legalNameLabel: 'Legal Name (optional)',
+    legalNamePlaceholder: 'Registered legal entity name...',
+    primaryTypeLabel: 'Primary Business Type',
+    hybridRolesLegend: 'Business Roles (select all that apply)',
+    hybridRolesHint:
+      'Your primary business type is always included in the selected roles.',
+    contactEmailLabel: 'Contact Email (optional)',
+    contactPhoneLabel: 'Contact Phone (optional)',
+    taxIdLabel: 'Tax ID (optional)',
+    descriptionLabel: 'Business Description',
+    descriptionPlaceholder:
+      'Describe your products, services, or operated locations...',
+    saveBusinessButton: 'Save Business Profile',
+    savingButton: 'Saving...',
+    closeLabel: 'Close',
+    cancelLabel: 'Cancel',
+    createListingDialogTitle: 'Create New Business Listing',
+    editListingDialogTitle: 'Edit Business Listing',
+    listingDialogDescription:
+      'Save a draft or submit a new product, service, or place under this business.',
+    listingKindLabel: 'Listing Kind',
+    relationshipRoleLabel: 'Relationship Role',
+    listingTitleLabel: 'Listing Title',
+    listingTitlePlaceholder: 'e.g. Official 24h Warranty Service...',
+    categorySlugLabel: 'Category Slug (optional)',
+    categorySlugPlaceholder: 'smartphones, cafes, restaurants...',
+    summaryLabel: 'Summary',
+    summaryPlaceholder: 'Key highlights, service coverage, or offering...',
+    listingWebsiteLabel: 'Listing URL (optional)',
+    addressLabel: 'Address (optional)',
+    provinceLabel: 'Province / City (optional)',
+    priceVndLabel: 'Reference Price (VND, optional)',
+    saveDraftButton: 'Save Draft',
+    submitListingButton: 'Submit for Review',
+    saveChangesButton: 'Save Changes',
+    linkItemDialogTitle: 'Link Existing Catalog Item',
+    linkItemDialogDescription:
+      'Enter the slug or UUID of an existing product, service, or place to attach your business role.',
+    itemSlugOrIdLabel: 'Item Slug or UUID',
+    itemSlugOrIdPlaceholder: 'iphone-16-pro-max or UUID...',
+    optionalTitleLabel: 'Custom Display Title (optional)',
+    confirmLinkButton: 'Link Item',
+    businessCreatedSuccess:
+      'Business profile created with Pending Review status. Moderators will review it shortly.',
+    businessUpdatedSuccess: 'Business profile updated successfully.',
+    listingCreatedSuccess: 'Business listing created.',
+    listingUpdatedSuccess: 'Business listing updated.',
+    listingSubmittedSuccess: 'Listing submitted for moderation review.',
+    listingArchivedSuccess: 'Listing archived.',
+    domainConflictError:
+      'This website domain is already verified for another business (409).',
+    exclusiveRoleConflictError:
+      'This exclusive role is already approved for another business on the same item (409).',
+    listingExistsError:
+      'This business already has a listing with the same item and relationship role (409).',
+    itemNotFoundError: 'No matching catalog item was found on Rate.vn.',
+    genericError: 'Could not complete the request. Please try again.',
+    roleReadOnlyHint:
+      'Your current member role has read or review-reply access only.',
+  },
+  cs: {
+    eyebrow: 'Firemní portál Rate.vn',
+    pageTitle: 'Ovládací panel majitele firmy',
+    pageSubtitle:
+      'Jedna firma může spravovat a propojovat více produktů, služeb a míst v různých rolích (výrobce, značka, prodejce, distributor, provozovatel).',
+    refreshButton: 'Obnovit',
+    loadingWorkspace: 'Načítání firemního prostoru...',
+    unauthTitle: 'Přihlaste se pro správu firemního profilu na Rate.vn',
+    unauthSubtitle:
+      'Propojte identitu firmy s oficiální webovou doménou ve stylu Trustpilot, spravujte položky a odpovídejte na recenze zákazníků.',
+    unauthBenefits: [
+      {
+        title: 'Oficiální identita podle webové domény',
+        description:
+          'Webová doména slouží jako hlavní důvěryhodný prvek pro rozpoznání skutečné firmy.',
+      },
+      {
+        title: '1 firma - více položek a kombinované role',
+        description:
+          'Přidávejte nebo propojujte produkty, služby a místa s rolemi výrobce, autorizovaný prodejce, distributor či provozovatel.',
+      },
+      {
+        title: 'Oficiální odpovědi na recenze',
+        description:
+          'Reagujte veřejně na hodnocení zákazníků jako ověřená firma a udržujte galerii místa aktuální.',
+      },
+    ],
+    loginCta: 'Přihlásit se',
+    registerCta: 'Vytvořit účet',
+    directoryCta: 'Prohlédnout adresář firem',
+    schemaUnavailableTitle: 'Firemní portál se synchronizuje',
+    schemaUnavailableDescription:
+      'Databázové schéma firemních profilů se právě nasazuje. Zkuste to prosím za několik minut.',
+    emptyWorkspaceTitle: 'Zatím nemáte žádný firemní profil',
+    emptyWorkspaceDescription:
+      'Vytvořte svůj první firemní profil s oficiální webovou doménou a začněte přidávat nebo propojovat položky.',
+    createBusinessButton: 'Vytvořit firemní profil',
+    editBusinessButton: 'Upravit profil',
+    viewPublicProfile: 'Veřejný profil',
+    domainVerifiedBadge: 'Doména ověřena',
+    switcherLabel: 'Vyberte aktivní firmu',
+    statTotal: 'Celkem položek',
+    statApproved: 'Schváleno',
+    statPending: 'Čeká na schválení',
+    statDraft: 'Koncepty',
+    tabListings: 'Položky a propojení',
+    tabClaims: 'Starší žádosti (Claims)',
+    tabReviews: 'Odpovědi na recenze',
+    allStatusesLabel: 'Vše',
+    createListingButton: 'Vytvořit novou položku',
+    linkExistingButton: 'Propojit existující položku',
+    loadingListings: 'Načítání firemních položek...',
+    emptyListings:
+      'Tomuto filtru neodpovídají žádné položky. Vytvořte novou nebo propojte existující položku katalogu.',
+    submitForReviewButton: 'Odeslat ke schválení',
+    editDraftButton: 'Upravit',
+    archiveButton: 'Archivovat',
+    viewLivePageButton: 'Otevřít veřejnou stránku',
+    managePhotosButton: 'Správa fotek',
+    moderationNoteLabel: 'Poznámka moderátora',
+    linkedItemLabel: 'Položka katalogu',
+    priceLabel: 'Orientační cena',
+    emptyClaims:
+      'Zatím nemáte žádné starší žádosti o vlastnictví místa. Ověřené žádosti lze zde propojit jedním kliknutím.',
+    linkClaimToBusinessButton: 'Propojit s touto firmou',
+    claimLinkedBadge: 'Propojeno s firmou',
+    claimEmailLabel: 'Firemní e-mail',
+    claimMethodLabel: 'Metoda',
+    emptyReviews:
+      'U schválených položek této firmy zatím nejsou žádné recenze zákazníků.',
+    verifyBeforeReplyHint:
+      'Před odesláním oficiální odpovědi musí mít firma stav Ověřeno.',
+    officialReplyLabel: 'Oficiální odpověď firmy',
+    replyPlaceholder: 'Napište oficiální odpověď zákazníkovi...',
+    sendReplyButton: 'Odeslat odpověď',
+    updateReplyButton: 'Aktualizovat odpověď',
+    replySavedSuccess: 'Oficiální odpověď firmy byla uložena.',
+    replyTooShortError: `Odpověď musí mít alespoň ${SELLER_REPLY_MIN} znaky.`,
+    createBusinessDialogTitle: 'Registrovat nový firemní profil',
+    editBusinessDialogTitle: 'Upravit firemní profil',
+    businessDialogDescription:
+      'Zadejte oficiální webovou doménu a vyberte všechny role, ve kterých vaše firma působí.',
+    websiteUrlLabel: 'Oficiální webová adresa',
+    websiteUrlPlaceholder: 'https://vasefirma.cz',
+    normalizedDomainPreview: (domain) => `Identifikační doména: ${domain}`,
+    invalidDomainPreview:
+      'Zadejte platnou veřejnou doménu (localhost ani IP adresy nejsou povoleny).',
+    businessNameLabel: 'Název firmy / značky',
+    businessNamePlaceholder: 'Např. CellphoneS, Škoda...',
+    legalNameLabel: 'Právní název (volitelné)',
+    legalNamePlaceholder: 'Oficiální název společnosti...',
+    primaryTypeLabel: 'Hlavní typ firmy',
+    hybridRolesLegend: 'Firemní role (lze vybrat více)',
+    hybridRolesHint: 'Hlavní typ firmy je vždy součástí vybraných rolí.',
+    contactEmailLabel: 'Kontaktní e-mail (volitelné)',
+    contactPhoneLabel: 'Telefon (volitelné)',
+    taxIdLabel: 'DIČ / IČO (volitelné)',
+    descriptionLabel: 'Popis firmy',
+    descriptionPlaceholder:
+      'Popište hlavní produkty, služby nebo provozovaná místa...',
+    saveBusinessButton: 'Uložit firemní profil',
+    savingButton: 'Ukládání...',
+    closeLabel: 'Zavřít',
+    cancelLabel: 'Zrušit',
+    createListingDialogTitle: 'Vytvořit novou firemní položku',
+    editListingDialogTitle: 'Upravit firemní položku',
+    listingDialogDescription:
+      'Uložte koncept nebo odešlete ke schválení nový produkt, službu nebo místo.',
+    listingKindLabel: 'Typ položky',
+    relationshipRoleLabel: 'Vztahová role firmy',
+    listingTitleLabel: 'Název položky',
+    listingTitlePlaceholder: 'Např. Autorizovaný servis 24h...',
+    categorySlugLabel: 'Slug kategorie (volitelné)',
+    categorySlugPlaceholder: 'smartphones, cafes, restaurants...',
+    summaryLabel: 'Stručný popis',
+    summaryPlaceholder: 'Hlavní výhody, rozsah služeb nebo nabídky...',
+    listingWebsiteLabel: 'URL položky (volitelné)',
+    addressLabel: 'Adresa (volitelné)',
+    provinceLabel: 'Kraj / Město (volitelné)',
+    priceVndLabel: 'Orientační cena (VND, volitelné)',
+    saveDraftButton: 'Uložit koncept',
+    submitListingButton: 'Odeslat ke schválení',
+    saveChangesButton: 'Uložit změny',
+    linkItemDialogTitle: 'Propojit existující položku katalogu',
+    linkItemDialogDescription:
+      'Zadejte slug nebo UUID existujícího produktu, služby či místa a přiřaďte roli firmy.',
+    itemSlugOrIdLabel: 'Slug nebo UUID položky',
+    itemSlugOrIdPlaceholder: 'iphone-16-pro-max nebo UUID...',
+    optionalTitleLabel: 'Vlastní název (volitelné)',
+    confirmLinkButton: 'Propojit položku',
+    businessCreatedSuccess:
+      'Firemní profil byl vytvořen se stavem Čeká na schválení.',
+    businessUpdatedSuccess: 'Firemní profil byl úspěšně aktualizován.',
+    listingCreatedSuccess: 'Firemní položka byla vytvořena.',
+    listingUpdatedSuccess: 'Firemní položka byla aktualizována.',
+    listingSubmittedSuccess: 'Položka byla odeslána k moderaci.',
+    listingArchivedSuccess: 'Položka byla archivována.',
+    domainConflictError:
+      'Tato webová doména je již ověřena pro jinou firmu (409).',
+    exclusiveRoleConflictError:
+      'Tato výhradní role je již schválena pro jinou firmu u stejné položky (409).',
+    listingExistsError:
+      'Firma již má položku se stejným předmětem a rolí (409).',
+    itemNotFoundError:
+      'V katalogu Rate.vn nebyla nalezena odpovídající položka.',
+    genericError: 'Požadavek se nepodařilo dokončit. Zkuste to prosím znovu.',
+    roleReadOnlyHint:
+      'Vaše současná role člena umožňuje pouze prohlížení nebo odpovědi na recenze.',
+  },
+};
+
+function formatPriceVnd(
+  price: number | null,
+  locale: BusinessUiLocale
+): string {
+  if (price === null || !Number.isFinite(price)) return '-';
+  const tag = locale === 'en' ? 'en-US' : locale === 'cs' ? 'cs-CZ' : 'vi-VN';
+  try {
+    return `${new Intl.NumberFormat(tag).format(price)} VND`;
+  } catch {
+    return `${price} VND`;
+  }
+}
+
+function formatDate(iso: string | null, locale: BusinessUiLocale): string {
+  if (!iso) return '-';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  const tag = locale === 'en' ? 'en-US' : locale === 'cs' ? 'cs-CZ' : 'vi-VN';
+  try {
+    return new Intl.DateTimeFormat(tag, {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+    }).format(date);
+  } catch {
+    return iso;
+  }
+}
+
+function isSafeExternalHttpUrl(url: string | null): url is string {
+  if (!url) return false;
+  const trimmed = url.trim();
+  return trimmed.startsWith('https://') || trimmed.startsWith('http://');
+}
+
+export default function BusinessOwnerDashboard({
+  locale,
+}: BusinessOwnerDashboardProps) {
+  const uiLocale = normalizeBusinessUiLocale(locale);
+  const copy = COPY_BY_LOCALE[uiLocale];
+  const labels = BUSINESS_LABELS_BY_LOCALE[uiLocale];
+  const idPrefix = useId();
+
+  const listingsTabRef = useRef<HTMLButtonElement | null>(null);
+  const claimsTabRef = useRef<HTMLButtonElement | null>(null);
+  const reviewsTabRef = useRef<HTMLButtonElement | null>(null);
+
+  const [authState, setAuthState] = useState<
+    'loading' | 'unauthenticated' | 'schema_unavailable' | 'authenticated'
+  >('loading');
+  const [businesses, setBusinesses] = useState<readonly OwnerBusinessSummary[]>(
+    []
+  );
+  const [legacyClaims, setLegacyClaims] = useState<readonly OwnerLegacyClaim[]>(
+    []
+  );
+  const [reviews, setReviews] = useState<readonly OwnerBusinessReviewItem[]>(
+    []
+  );
+  const [selectedBusinessId, setSelectedBusinessId] = useState<string | null>(
+    null
+  );
+  const [activeTab, setActiveTab] = useState<DashboardTab>('listings');
+
+  const [listings, setListings] = useState<readonly OwnerBusinessListing[]>([]);
+  const [loadingListings, setLoadingListings] = useState(false);
+  const [listingStatusFilter, setListingStatusFilter] =
+    useState<ListingStatusFilter>('all');
+  const [listingBusyId, setListingBusyId] = useState<string | null>(null);
+
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [replyBusyId, setReplyBusyId] = useState<string | null>(null);
+
+  const [notice, setNotice] = useState<{
+    readonly kind: 'success' | 'error' | 'info';
+    readonly message: string;
+  } | null>(null);
+
+  // Business Create/Edit Dialog state
+  const [businessDialogMode, setBusinessDialogMode] = useState<
+    'create' | 'edit' | null
+  >(null);
+  const [bizName, setBizName] = useState('');
+  const [bizLegalName, setBizLegalName] = useState('');
+  const [bizWebsiteUrl, setBizWebsiteUrl] = useState('');
+  const [bizPrimaryType, setBizPrimaryType] = useState<BusinessType>('seller');
+  const [bizRoles, setBizRoles] = useState<readonly BusinessType[]>(['seller']);
+  const [bizContactEmail, setBizContactEmail] = useState('');
+  const [bizContactPhone, setBizContactPhone] = useState('');
+  const [bizTaxId, setBizTaxId] = useState('');
+  const [bizDescription, setBizDescription] = useState('');
+  const [bizSubmitting, setBizSubmitting] = useState(false);
+  const [bizDialogError, setBizDialogError] = useState<string | null>(null);
+
+  // Listing Create/Edit Dialog state
+  const [listingDialogMode, setListingDialogMode] = useState<
+    'create' | 'edit' | null
+  >(null);
+  const [editingListingId, setEditingListingId] = useState<string | null>(null);
+  const [listingKind, setListingKind] = useState<ListingKind>('product');
+  const [listingRole, setListingRole] =
+    useState<ListingRelationshipRole>('seller');
+  const [listingTitle, setListingTitle] = useState('');
+  const [listingCategorySlug, setListingCategorySlug] = useState('');
+  const [listingSummary, setListingSummary] = useState('');
+  const [listingWebsiteUrl, setListingWebsiteUrl] = useState('');
+  const [listingAddress, setListingAddress] = useState('');
+  const [listingProvince, setListingProvince] = useState('');
+  const [listingPriceVnd, setListingPriceVnd] = useState('');
+  const [listingSubmitting, setListingSubmitting] = useState(false);
+  const [listingDialogError, setListingDialogError] = useState<string | null>(
+    null
+  );
+
+  // Link Existing Item Dialog state
+  const [linkDialogOpen, setLinkDialogOpen] = useState(false);
+  const [linkItemInput, setLinkItemInput] = useState('');
+  const [linkRole, setLinkRole] = useState<ListingRelationshipRole>('seller');
+  const [linkTitle, setLinkTitle] = useState('');
+  const [linkSubmitting, setLinkSubmitting] = useState(false);
+  const [linkDialogError, setLinkDialogError] = useState<string | null>(null);
+
+  const selectedBusiness = useMemo(
+    () =>
+      businesses.find((item) => item.id === selectedBusinessId) ??
+      businesses[0] ??
+      null,
+    [businesses, selectedBusinessId]
+  );
+
+  const selectedBusinessReviews = useMemo(() => {
+    if (!selectedBusiness) return [];
+    return reviews.filter((rev) => rev.business_id === selectedBusiness.id);
+  }, [reviews, selectedBusiness]);
+
+  const canManageBusiness =
+    selectedBusiness !== null &&
+    (selectedBusiness.member_role === 'owner' ||
+      selectedBusiness.member_role === 'admin');
+
+  const canManageListings =
+    selectedBusiness !== null &&
+    (selectedBusiness.member_role === 'owner' ||
+      selectedBusiness.member_role === 'admin' ||
+      selectedBusiness.member_role === 'manager');
+
+  const previewDomain = useMemo(() => {
+    if (!bizWebsiteUrl.trim()) return null;
+    return normalizeBusinessDomain(bizWebsiteUrl);
+  }, [bizWebsiteUrl]);
+
+  const mapApiError = useCallback(
+    (status: number, payload: ApiErrorPayload | null): string => {
+      const code = payload?.code;
+      if (status === 409) {
+        if (code === 'DOMAIN_ALREADY_VERIFIED') {
+          return copy.domainConflictError;
+        }
+        if (code === 'EXCLUSIVE_ROLE_CONFLICT') {
+          return copy.exclusiveRoleConflictError;
+        }
+        if (code === 'LISTING_ALREADY_EXISTS') {
+          return copy.listingExistsError;
+        }
+      }
+      if (status === 404 && code === 'ITEM_NOT_FOUND') {
+        return copy.itemNotFoundError;
+      }
+      return payload?.error || copy.genericError;
+    },
+    [
+      copy.domainConflictError,
+      copy.exclusiveRoleConflictError,
+      copy.genericError,
+      copy.itemNotFoundError,
+      copy.listingExistsError,
+    ]
+  );
+
+  const fetchWorkspace = useCallback(
+    async (preferBusinessId?: string | null) => {
+      try {
+        const res = await fetch('/api/v1/rate/business', {
+          method: 'GET',
+          cache: 'no-store',
+          redirect: 'error',
+        });
+
+        if (res.status === 401) {
+          setAuthState('unauthenticated');
+          return;
+        }
+        if (res.status === 503) {
+          setAuthState('schema_unavailable');
+          return;
+        }
+
+        const json = (await res.json().catch(() => null)) as
+          | ({
+              readonly ok?: boolean;
+              readonly data?: {
+                readonly businesses?: OwnerBusinessSummary[];
+                readonly legacy_claims?: OwnerLegacyClaim[];
+                readonly reviews?: OwnerBusinessReviewItem[];
+              };
+            } & ApiErrorPayload)
+          | null;
+
+        if (!res.ok || !json?.ok) {
+          setNotice({
+            kind: 'error',
+            message: mapApiError(res.status, json),
+          });
+          setAuthState('authenticated');
+          return;
+        }
+
+        const nextBusinesses = Array.isArray(json.data?.businesses)
+          ? json.data.businesses
+          : [];
+        const nextClaims = Array.isArray(json.data?.legacy_claims)
+          ? json.data.legacy_claims
+          : [];
+        const nextReviews = Array.isArray(json.data?.reviews)
+          ? json.data.reviews
+          : [];
+
+        setBusinesses(nextBusinesses);
+        setLegacyClaims(nextClaims);
+        setReviews(nextReviews);
+        setAuthState('authenticated');
+
+        setSelectedBusinessId((current) => {
+          if (
+            preferBusinessId &&
+            nextBusinesses.some((b) => b.id === preferBusinessId)
+          ) {
+            return preferBusinessId;
+          }
+          if (current && nextBusinesses.some((b) => b.id === current)) {
+            return current;
+          }
+          return nextBusinesses[0]?.id ?? null;
+        });
+      } catch {
+        setNotice({ kind: 'error', message: copy.genericError });
+        setAuthState('authenticated');
+      }
+    },
+    [copy.genericError, mapApiError]
+  );
+
+  const fetchListingsForBusiness = useCallback(
+    async (businessId: string, statusFilter: ListingStatusFilter) => {
+      setLoadingListings(true);
+      try {
+        const params = new URLSearchParams();
+        params.set('business_id', businessId);
+        if (statusFilter !== 'all') {
+          params.set('status', statusFilter);
+        }
+
+        const res = await fetch(
+          `/api/v1/rate/business/listings?${params.toString()}`,
+          {
+            method: 'GET',
+            cache: 'no-store',
+            redirect: 'error',
+          }
+        );
+
+        if (res.status === 401) {
+          setAuthState('unauthenticated');
+          return;
+        }
+
+        const json = (await res.json().catch(() => null)) as
+          | ({
+              readonly ok?: boolean;
+              readonly data?: { readonly listings?: OwnerBusinessListing[] };
+            } & ApiErrorPayload)
+          | null;
+
+        if (!res.ok || !json?.ok) {
+          setNotice({
+            kind: 'error',
+            message: mapApiError(res.status, json),
+          });
+          setListings([]);
+          return;
+        }
+
+        setListings(
+          Array.isArray(json.data?.listings) ? json.data.listings : []
+        );
+      } catch {
+        setNotice({ kind: 'error', message: copy.genericError });
+      } finally {
+        setLoadingListings(false);
+      }
+    },
+    [copy.genericError, mapApiError]
+  );
+
+  useEffect(() => {
+    void fetchWorkspace();
+  }, [fetchWorkspace]);
+
+  useEffect(() => {
+    if (authState !== 'authenticated') return;
+    if (!selectedBusiness) {
+      setListings([]);
+      return;
+    }
+    void fetchListingsForBusiness(selectedBusiness.id, listingStatusFilter);
+  }, [
+    authState,
+    fetchListingsForBusiness,
+    listingStatusFilter,
+    selectedBusiness,
+  ]);
+
+  const openCreateBusinessDialog = () => {
+    setBizName('');
+    setBizLegalName('');
+    setBizWebsiteUrl('');
+    setBizPrimaryType('seller');
+    setBizRoles(['seller']);
+    setBizContactEmail('');
+    setBizContactPhone('');
+    setBizTaxId('');
+    setBizDescription('');
+    setBizDialogError(null);
+    setBusinessDialogMode('create');
+  };
+
+  const openEditBusinessDialog = () => {
+    if (!selectedBusiness) return;
+    setBizName(selectedBusiness.name);
+    setBizLegalName(selectedBusiness.legal_name ?? '');
+    setBizWebsiteUrl(
+      selectedBusiness.website_url ??
+        (selectedBusiness.primary_domain
+          ? `https://${selectedBusiness.primary_domain}`
+          : '')
+    );
+    setBizPrimaryType(selectedBusiness.primary_type);
+    setBizRoles(
+      selectedBusiness.business_roles.length > 0
+        ? selectedBusiness.business_roles
+        : [selectedBusiness.primary_type]
+    );
+    setBizContactEmail(selectedBusiness.contact_email ?? '');
+    setBizContactPhone(selectedBusiness.contact_phone ?? '');
+    setBizTaxId(selectedBusiness.tax_id ?? '');
+    setBizDescription(selectedBusiness.description ?? '');
+    setBizDialogError(null);
+    setBusinessDialogMode('edit');
+  };
+
+  const handleSelectPrimaryType = (nextType: BusinessType) => {
+    setBizPrimaryType(nextType);
+    setBizRoles((prev) =>
+      prev.includes(nextType) ? prev : [...prev, nextType]
+    );
+  };
+
+  const handleToggleHybridRole = (role: BusinessType) => {
+    if (role === bizPrimaryType) return;
+    setBizRoles((prev) =>
+      prev.includes(role)
+        ? prev.filter((item) => item !== role)
+        : [...prev, role]
+    );
+  };
+
+  const handleSubmitBusiness = async (
+    event: React.FormEvent<HTMLFormElement>
+  ) => {
+    event.preventDefault();
+    if (bizSubmitting || !businessDialogMode) return;
+    setBizSubmitting(true);
+    setBizDialogError(null);
+
+    try {
+      const normalizedRoles = bizRoles.includes(bizPrimaryType)
+        ? bizRoles
+        : [bizPrimaryType, ...bizRoles];
+
+      const payload: Record<string, unknown> = {
+        name: bizName.trim(),
+        legal_name: bizLegalName.trim() || null,
+        primary_type: bizPrimaryType,
+        business_roles: normalizedRoles,
+        website_url: bizWebsiteUrl.trim(),
+        contact_email: bizContactEmail.trim() || null,
+        contact_phone: bizContactPhone.trim() || null,
+        tax_id: bizTaxId.trim() || null,
+        description: bizDescription.trim() || null,
+      };
+
+      const isEdit = businessDialogMode === 'edit' && selectedBusiness !== null;
+      if (isEdit) {
+        payload.business_id = selectedBusiness.id;
+      }
+
+      const res = await fetch('/api/v1/rate/business', {
+        method: isEdit ? 'PATCH' : 'POST',
+        cache: 'no-store',
+        redirect: 'error',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      });
+
+      const json = (await res.json().catch(() => null)) as
+        | ({
+            readonly ok?: boolean;
+            readonly data?: { readonly business?: { readonly id?: string } };
+          } & ApiErrorPayload)
+        | null;
+
+      if (!res.ok || !json?.ok) {
+        setBizDialogError(mapApiError(res.status, json));
+        return;
+      }
+
+      const nextId = json.data?.business?.id ?? selectedBusiness?.id ?? null;
+      setBusinessDialogMode(null);
+      setNotice({
+        kind: 'success',
+        message: isEdit
+          ? copy.businessUpdatedSuccess
+          : copy.businessCreatedSuccess,
+      });
+      await fetchWorkspace(nextId);
+    } catch {
+      setBizDialogError(copy.genericError);
+    } finally {
+      setBizSubmitting(false);
+    }
+  };
+
+  const openCreateListingDialog = () => {
+    if (!selectedBusiness) return;
+    setEditingListingId(null);
+    setListingKind(
+      selectedBusiness.primary_type === 'place_operator'
+        ? 'place'
+        : selectedBusiness.primary_type === 'service_provider'
+          ? 'service'
+          : 'product'
+    );
+    setListingRole(
+      defaultRelationshipRoleForBusinessType(selectedBusiness.primary_type)
+    );
+    setListingTitle('');
+    setListingCategorySlug('');
+    setListingSummary('');
+    setListingWebsiteUrl(selectedBusiness.website_url ?? '');
+    setListingAddress('');
+    setListingProvince('');
+    setListingPriceVnd('');
+    setListingDialogError(null);
+    setListingDialogMode('create');
+  };
+
+  const openEditListingDialog = (listing: OwnerBusinessListing) => {
+    setEditingListingId(listing.id);
+    setListingKind(listing.listing_kind);
+    setListingRole(listing.relationship_role);
+    setListingTitle(listing.title);
+    setListingCategorySlug(listing.category_slug ?? '');
+    setListingSummary(listing.summary ?? '');
+    setListingWebsiteUrl(listing.website_url ?? '');
+    setListingAddress(listing.address ?? '');
+    setListingProvince(listing.province ?? '');
+    setListingPriceVnd(
+      listing.price_vnd !== null ? String(listing.price_vnd) : ''
+    );
+    setListingDialogError(null);
+    setListingDialogMode('edit');
+  };
+
+  const submitListingModal = async (submitForReview: boolean) => {
+    if (!selectedBusiness || listingSubmitting || !listingDialogMode) return;
+    setListingSubmitting(true);
+    setListingDialogError(null);
+
+    try {
+      const parsedPrice =
+        listingPriceVnd.trim().length > 0
+          ? Number.parseInt(listingPriceVnd.trim(), 10)
+          : null;
+
+      if (listingDialogMode === 'create') {
+        const res = await fetch('/api/v1/rate/business/listings', {
+          method: 'POST',
+          cache: 'no-store',
+          redirect: 'error',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            business_id: selectedBusiness.id,
+            listing_kind: listingKind,
+            relationship_role: listingRole,
+            title: listingTitle.trim(),
+            category_slug: listingCategorySlug.trim() || null,
+            summary: listingSummary.trim() || null,
+            website_url: listingWebsiteUrl.trim() || null,
+            address: listingAddress.trim() || null,
+            province: listingProvince.trim() || null,
+            price_vnd:
+              parsedPrice !== null && Number.isFinite(parsedPrice)
+                ? parsedPrice
+                : null,
+            submit_for_review: submitForReview,
+          }),
+        });
+
+        const json = (await res
+          .json()
+          .catch(() => null)) as ApiErrorPayload | null;
+        if (!res.ok || !json?.ok) {
+          setListingDialogError(mapApiError(res.status, json));
+          return;
+        }
+
+        setListingDialogMode(null);
+        setNotice({ kind: 'success', message: copy.listingCreatedSuccess });
+        await Promise.all([
+          fetchWorkspace(selectedBusiness.id),
+          fetchListingsForBusiness(selectedBusiness.id, listingStatusFilter),
+        ]);
+        return;
+      }
+
+      if (!editingListingId) return;
+      const res = await fetch('/api/v1/rate/business/listings', {
+        method: 'PATCH',
+        cache: 'no-store',
+        redirect: 'error',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          listing_id: editingListingId,
+          action: 'update',
+          listing_kind: listingKind,
+          relationship_role: listingRole,
+          title: listingTitle.trim(),
+          category_slug: listingCategorySlug.trim() || null,
+          summary: listingSummary.trim() || null,
+          website_url: listingWebsiteUrl.trim() || null,
+          address: listingAddress.trim() || null,
+          province: listingProvince.trim() || null,
+          price_vnd:
+            parsedPrice !== null && Number.isFinite(parsedPrice)
+              ? parsedPrice
+              : null,
+        }),
+      });
+
+      const json = (await res
+        .json()
+        .catch(() => null)) as ApiErrorPayload | null;
+      if (!res.ok || !json?.ok) {
+        setListingDialogError(mapApiError(res.status, json));
+        return;
+      }
+
+      setListingDialogMode(null);
+      setNotice({ kind: 'success', message: copy.listingUpdatedSuccess });
+      await fetchListingsForBusiness(selectedBusiness.id, listingStatusFilter);
+    } catch {
+      setListingDialogError(copy.genericError);
+    } finally {
+      setListingSubmitting(false);
+    }
+  };
+
+  const openLinkItemDialog = (prefillItemId?: string) => {
+    if (!selectedBusiness) return;
+    setLinkItemInput(prefillItemId ?? '');
+    setLinkRole(
+      defaultRelationshipRoleForBusinessType(selectedBusiness.primary_type)
+    );
+    setLinkTitle('');
+    setLinkDialogError(null);
+    setLinkDialogOpen(true);
+  };
+
+  const handleSubmitLinkItem = async (
+    event: React.FormEvent<HTMLFormElement>
+  ) => {
+    event.preventDefault();
+    if (!selectedBusiness || linkSubmitting) return;
+    setLinkSubmitting(true);
+    setLinkDialogError(null);
+
+    try {
+      const cleaned = linkItemInput.trim();
+      const body: Record<string, unknown> = {
+        business_id: selectedBusiness.id,
+        relationship_role: linkRole,
+        submit_for_review: true,
+      };
+      if (UUID_RE.test(cleaned)) {
+        body.item_id = cleaned;
+      } else {
+        body.item_slug = cleaned;
+      }
+      if (linkTitle.trim()) {
+        body.title = linkTitle.trim();
+      }
+
+      const res = await fetch('/api/v1/rate/business/listings', {
+        method: 'POST',
+        cache: 'no-store',
+        redirect: 'error',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      });
+
+      const json = (await res
+        .json()
+        .catch(() => null)) as ApiErrorPayload | null;
+      if (!res.ok || !json?.ok) {
+        setLinkDialogError(mapApiError(res.status, json));
+        return;
+      }
+
+      setLinkDialogOpen(false);
+      setNotice({ kind: 'success', message: copy.listingCreatedSuccess });
+      await Promise.all([
+        fetchWorkspace(selectedBusiness.id),
+        fetchListingsForBusiness(selectedBusiness.id, listingStatusFilter),
+      ]);
+    } catch {
+      setLinkDialogError(copy.genericError);
+    } finally {
+      setLinkSubmitting(false);
+    }
+  };
+
+  const handleListingQuickAction = async (
+    listing: OwnerBusinessListing,
+    action: 'submit' | 'archive'
+  ) => {
+    if (!selectedBusiness || listingBusyId) return;
+    setListingBusyId(listing.id);
+    setNotice(null);
+
+    try {
+      const res = await fetch('/api/v1/rate/business/listings', {
+        method: 'PATCH',
+        cache: 'no-store',
+        redirect: 'error',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          listing_id: listing.id,
+          action,
+        }),
+      });
+
+      const json = (await res
+        .json()
+        .catch(() => null)) as ApiErrorPayload | null;
+      if (!res.ok || !json?.ok) {
+        setNotice({ kind: 'error', message: mapApiError(res.status, json) });
+        return;
+      }
+
+      setNotice({
+        kind: 'success',
+        message:
+          action === 'submit'
+            ? copy.listingSubmittedSuccess
+            : copy.listingArchivedSuccess,
+      });
+      await Promise.all([
+        fetchWorkspace(selectedBusiness.id),
+        fetchListingsForBusiness(selectedBusiness.id, listingStatusFilter),
+      ]);
+    } catch {
+      setNotice({ kind: 'error', message: copy.genericError });
+    } finally {
+      setListingBusyId(null);
+    }
+  };
+
+  const handleSubmitReviewReply = async (review: OwnerBusinessReviewItem) => {
+    if (!selectedBusiness || replyBusyId) return;
+    const draft = (replyDrafts[review.id] ?? review.seller_reply ?? '').trim();
+    if (draft.length < SELLER_REPLY_MIN) {
+      setNotice({ kind: 'error', message: copy.replyTooShortError });
+      return;
+    }
+
+    setReplyBusyId(review.id);
+    setNotice(null);
+
+    try {
+      const res = await fetch(
+        `/api/v1/rate/business/reviews/${encodeURIComponent(review.id)}/reply`,
+        {
+          method: 'POST',
+          cache: 'no-store',
+          redirect: 'error',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            business_id: selectedBusiness.id,
+            seller_reply: draft,
+          }),
+        }
+      );
+
+      const json = (await res
+        .json()
+        .catch(() => null)) as ApiErrorPayload | null;
+      if (!res.ok || !json?.ok) {
+        setNotice({ kind: 'error', message: mapApiError(res.status, json) });
+        return;
+      }
+
+      setNotice({ kind: 'success', message: copy.replySavedSuccess });
+      await fetchWorkspace(selectedBusiness.id);
+    } catch {
+      setNotice({ kind: 'error', message: copy.genericError });
+    } finally {
+      setReplyBusyId(null);
+    }
+  };
+
+  const handleTabKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const order: readonly DashboardTab[] = ['listings', 'claims', 'reviews'];
+    const idx = order.indexOf(activeTab);
+    let nextTab: DashboardTab | null = null;
+    if (event.key === 'ArrowRight') {
+      nextTab = order[(idx + 1) % order.length] ?? 'listings';
+    } else if (event.key === 'ArrowLeft') {
+      nextTab = order[(idx - 1 + order.length) % order.length] ?? 'listings';
+    } else if (event.key === 'Home') {
+      nextTab = 'listings';
+    } else if (event.key === 'End') {
+      nextTab = 'reviews';
+    }
+    if (!nextTab) return;
+    event.preventDefault();
+    setActiveTab(nextTab);
+    if (nextTab === 'listings') listingsTabRef.current?.focus();
+    else if (nextTab === 'claims') claimsTabRef.current?.focus();
+    else reviewsTabRef.current?.focus();
+  };
+
+  const listingsTabId = `${idPrefix}-tab-listings`;
+  const claimsTabId = `${idPrefix}-tab-claims`;
+  const reviewsTabId = `${idPrefix}-tab-reviews`;
+  const listingsPanelId = `${idPrefix}-panel-listings`;
+  const claimsPanelId = `${idPrefix}-panel-claims`;
+  const reviewsPanelId = `${idPrefix}-panel-reviews`;
+
+  return (
+    <section
+      className="mx-auto w-full max-w-[1200px] px-[16px] py-[28px]! sm:px-[24px] sm:py-[36px]!"
+      data-testid="business-owner-dashboard"
+    >
+      <header className="mb-[24px] flex flex-wrap items-start justify-between gap-[16px]">
+        <div className="min-w-0 flex-1">
+          <div className="mb-[8px] flex items-center gap-[8px]">
+            <Badge variant="brand">
+              <BsBuilding aria-hidden="true" />
+              <span>{copy.eyebrow}</span>
+            </Badge>
+          </div>
+          <h1 className="m-[0px]! text-[26px]! leading-[1.2]! font-bold! text-fg-primary! sm:text-[32px]!">
+            {copy.pageTitle}
+          </h1>
+          <p className="mt-[8px]! mb-[0px]! max-w-[760px] text-[14px]! leading-[1.55]! text-fg-secondary!">
+            {copy.pageSubtitle}
+          </p>
+        </div>
+
+        {authState === 'authenticated' && (
+          <div className="flex flex-wrap items-center gap-[8px]">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void fetchWorkspace(selectedBusiness?.id ?? null)}
+              data-testid="business-refresh-btn"
+            >
+              <BsArrowClockwise aria-hidden="true" />
+              <span>{copy.refreshButton}</span>
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              onClick={openCreateBusinessDialog}
+              data-testid="business-create-btn"
+            >
+              <BsPlus aria-hidden="true" />
+              <span>{copy.createBusinessButton}</span>
+            </Button>
+          </div>
+        )}
+      </header>
+
+      {notice && (
+        <div
+          role={notice.kind === 'error' ? 'alert' : 'status'}
+          data-testid="business-status-notice"
+          className={
+            notice.kind === 'error'
+              ? 'mb-[16px] rounded-[10px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg px-[14px] py-[10px] text-[13px] font-medium text-status-bad-fg'
+              : notice.kind === 'success'
+                ? 'mb-[16px] rounded-[10px] border-[1px] border-solid border-status-good-fg/35 bg-status-good-bg px-[14px] py-[10px] text-[13px] font-medium text-status-good-fg'
+                : 'mb-[16px] rounded-[10px] border-[1px] border-solid border-status-info-fg/35 bg-status-info-bg px-[14px] py-[10px] text-[13px] font-medium text-status-info-fg'
+          }
+        >
+          {notice.message}
+        </div>
+      )}
+
+      {authState === 'loading' && (
+        <Card data-testid="business-loading-card">
+          <CardContent className="py-[40px] text-center text-[14px] text-fg-secondary">
+            {copy.loadingWorkspace}
+          </CardContent>
+        </Card>
+      )}
+
+      {authState === 'schema_unavailable' && (
+        <Card data-testid="business-schema-unavailable-card">
+          <CardContent className="flex flex-col items-center gap-[10px] py-[40px] text-center">
+            <BsExclamationTriangle
+              aria-hidden="true"
+              size={28}
+              className="text-status-warn-fg"
+            />
+            <h2 className="m-[0px]! text-[18px]! font-bold! text-fg-primary!">
+              {copy.schemaUnavailableTitle}
+            </h2>
+            <p className="m-[0px]! max-w-[520px] text-[14px]! text-fg-secondary!">
+              {copy.schemaUnavailableDescription}
+            </p>
+          </CardContent>
+        </Card>
+      )}
+
+      {authState === 'unauthenticated' && (
+        <div
+          className="flex flex-col gap-[20px]"
+          data-testid="business-unauthenticated-state"
+        >
+          <Card>
+            <CardContent className="flex flex-col gap-[16px] py-[28px]!">
+              <div className="flex flex-col gap-[8px]">
+                <h2 className="m-[0px]! text-[20px]! font-bold! text-fg-primary!">
+                  {copy.unauthTitle}
+                </h2>
+                <p className="m-[0px]! max-w-[680px] text-[14px]! leading-[1.55]! text-fg-secondary!">
+                  {copy.unauthSubtitle}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-[10px]">
+                <Link
+                  href="/login"
+                  className="inline-flex h-10 items-center justify-center rounded-[var(--rate-radius-btn)] bg-brand px-4 text-[14px] font-semibold text-brand-fg no-underline transition-colors hover:bg-brand-hover"
+                >
+                  {copy.loginCta}
+                </Link>
+                <Link
+                  href="/register"
+                  className="inline-flex h-10 items-center justify-center rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-default bg-surface px-4 text-[14px] font-semibold text-fg-primary no-underline transition-colors hover:bg-elevated"
+                >
+                  {copy.registerCta}
+                </Link>
+                <Link
+                  href="/businesses"
+                  className="inline-flex h-10 items-center justify-center rounded-[var(--rate-radius-btn)] px-3 text-[14px] font-semibold text-fg-secondary no-underline hover:bg-elevated hover:text-fg-primary"
+                >
+                  {copy.directoryCta}
+                </Link>
+              </div>
+            </CardContent>
+          </Card>
+
+          <div className="grid grid-cols-1 gap-[14px] md:grid-cols-3">
+            {copy.unauthBenefits.map((benefit) => (
+              <Card key={benefit.title}>
+                <CardContent className="flex flex-col gap-[8px]">
+                  <div className="inline-flex h-9 w-9 items-center justify-center rounded-[8px] bg-elevated text-brand">
+                    <BsShieldCheck aria-hidden="true" size={18} />
+                  </div>
+                  <h3 className="m-[0px]! text-[15px]! font-bold! text-fg-primary!">
+                    {benefit.title}
+                  </h3>
+                  <p className="m-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
+                    {benefit.description}
+                  </p>
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {authState === 'authenticated' && businesses.length === 0 && (
+        <Card data-testid="business-empty-workspace">
+          <CardContent className="flex flex-col items-center gap-[12px] py-[44px] text-center">
+            <div className="inline-flex h-12 w-12 items-center justify-center rounded-full bg-elevated text-brand">
+              <BsBuilding aria-hidden="true" size={22} />
+            </div>
+            <h2 className="m-[0px]! text-[20px]! font-bold! text-fg-primary!">
+              {copy.emptyWorkspaceTitle}
+            </h2>
+            <p className="m-[0px]! max-w-[540px] text-[14px]! leading-[1.55]! text-fg-secondary!">
+              {copy.emptyWorkspaceDescription}
+            </p>
+            <Button
+              type="button"
+              variant="primary"
+              onClick={openCreateBusinessDialog}
+            >
+              <BsPlus aria-hidden="true" />
+              <span>{copy.createBusinessButton}</span>
+            </Button>
+          </CardContent>
+        </Card>
+      )}
+
+      {authState === 'authenticated' && selectedBusiness && (
+        <div className="flex flex-col gap-[20px]">
+          {businesses.length > 1 && (
+            <div
+              className="flex flex-wrap items-center gap-[8px]"
+              role="group"
+              aria-label={copy.switcherLabel}
+              data-testid="business-switcher"
+            >
+              {businesses.map((biz) => {
+                const active = biz.id === selectedBusiness.id;
+                return (
+                  <Button
+                    key={biz.id}
+                    type="button"
+                    size="sm"
+                    variant={active ? 'primary' : 'outline'}
+                    aria-pressed={active}
+                    onClick={() => setSelectedBusinessId(biz.id)}
+                  >
+                    <BsGlobe aria-hidden="true" />
+                    <span>{biz.primary_domain ?? biz.name}</span>
+                  </Button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Selected Business Summary Card */}
+          <Card data-testid="business-summary-card">
+            <CardContent className="flex flex-col gap-[16px]">
+              <div className="flex flex-wrap items-start justify-between gap-[12px]">
+                <div className="flex min-w-0 flex-1 flex-col gap-[8px]">
+                  <div className="flex flex-wrap items-center gap-[8px]">
+                    <h2 className="m-[0px]! text-[22px]! font-bold! text-fg-primary!">
+                      {selectedBusiness.name}
+                    </h2>
+                    <Badge
+                      variant={verificationStatusBadgeVariant(
+                        selectedBusiness.verification_status
+                      )}
+                    >
+                      {
+                        labels.verificationStatuses[
+                          selectedBusiness.verification_status
+                        ]
+                      }
+                    </Badge>
+                    {selectedBusiness.domain_verified_at && (
+                      <Badge variant="info">
+                        <BsCheckCircleFill aria-hidden="true" />
+                        <span>{copy.domainVerifiedBadge}</span>
+                      </Badge>
+                    )}
+                    <Badge variant="secondary">
+                      {labels.memberRoles[selectedBusiness.member_role]}
+                    </Badge>
+                  </div>
+
+                  {selectedBusiness.primary_domain && (
+                    <div className="flex flex-wrap items-center gap-[8px] text-[14px] font-semibold text-fg-primary">
+                      <BsGlobe aria-hidden="true" className="text-brand" />
+                      <span className="rate-mono">
+                        {selectedBusiness.primary_domain}
+                      </span>
+                      {isSafeExternalHttpUrl(selectedBusiness.website_url) && (
+                        <a
+                          href={selectedBusiness.website_url}
+                          target="_blank"
+                          rel="noopener noreferrer nofollow"
+                          className="inline-flex items-center gap-[4px] text-[12px] font-medium text-fg-secondary hover:text-brand"
+                        >
+                          <BsArrowUpRight aria-hidden="true" />
+                          <span>{selectedBusiness.website_url}</span>
+                        </a>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-[6px]">
+                    {selectedBusiness.business_roles.map((role) => (
+                      <Badge key={role} variant="outline">
+                        {labels.businessTypes[role]}
+                      </Badge>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-[8px]">
+                  {selectedBusiness.verification_status === 'verified' && (
+                    <Link
+                      href={`/businesses/${selectedBusiness.slug}`}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-default bg-surface px-3 text-[12px] font-semibold text-fg-primary no-underline hover:bg-elevated"
+                    >
+                      <BsPatchCheck aria-hidden="true" />
+                      <span>{copy.viewPublicProfile}</span>
+                    </Link>
+                  )}
+                  {canManageBusiness && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={openEditBusinessDialog}
+                      data-testid="business-edit-btn"
+                    >
+                      <BsPencil aria-hidden="true" />
+                      <span>{copy.editBusinessButton}</span>
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-[10px] sm:grid-cols-4">
+                <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated px-[12px] py-[10px]">
+                  <div className="text-[12px] text-fg-secondary">
+                    {copy.statTotal}
+                  </div>
+                  <div className="rate-tabular text-[20px] font-bold text-fg-primary">
+                    {selectedBusiness.listing_counts.total}
+                  </div>
+                </div>
+                <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated px-[12px] py-[10px]">
+                  <div className="text-[12px] text-fg-secondary">
+                    {copy.statApproved}
+                  </div>
+                  <div className="rate-tabular text-[20px] font-bold text-status-good-fg">
+                    {selectedBusiness.listing_counts.approved}
+                  </div>
+                </div>
+                <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated px-[12px] py-[10px]">
+                  <div className="text-[12px] text-fg-secondary">
+                    {copy.statPending}
+                  </div>
+                  <div className="rate-tabular text-[20px] font-bold text-status-warn-fg">
+                    {selectedBusiness.listing_counts.pending_review}
+                  </div>
+                </div>
+                <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated px-[12px] py-[10px]">
+                  <div className="text-[12px] text-fg-secondary">
+                    {copy.statDraft}
+                  </div>
+                  <div className="rate-tabular text-[20px] font-bold text-fg-primary">
+                    {selectedBusiness.listing_counts.draft}
+                  </div>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* Workspace Tabs */}
+          <TabsList
+            aria-label={copy.pageTitle}
+            onKeyDown={handleTabKeyDown}
+            data-testid="business-workspace-tabs"
+          >
+            <TabsTrigger
+              ref={listingsTabRef}
+              id={listingsTabId}
+              aria-controls={listingsPanelId}
+              active={activeTab === 'listings'}
+              onClick={() => setActiveTab('listings')}
+              data-testid="business-tab-listings"
+            >
+              <BsLayers aria-hidden="true" />
+              <span>{copy.tabListings}</span>
+              <Badge variant="secondary">{listings.length}</Badge>
+            </TabsTrigger>
+            <TabsTrigger
+              ref={claimsTabRef}
+              id={claimsTabId}
+              aria-controls={claimsPanelId}
+              active={activeTab === 'claims'}
+              onClick={() => setActiveTab('claims')}
+              data-testid="business-tab-claims"
+            >
+              <BsLink45Deg aria-hidden="true" />
+              <span>{copy.tabClaims}</span>
+              <Badge variant="secondary">{legacyClaims.length}</Badge>
+            </TabsTrigger>
+            <TabsTrigger
+              ref={reviewsTabRef}
+              id={reviewsTabId}
+              aria-controls={reviewsPanelId}
+              active={activeTab === 'reviews'}
+              onClick={() => setActiveTab('reviews')}
+              data-testid="business-tab-reviews"
+            >
+              <BsChatSquareText aria-hidden="true" />
+              <span>{copy.tabReviews}</span>
+              <Badge variant="secondary">
+                {selectedBusinessReviews.length}
+              </Badge>
+            </TabsTrigger>
+          </TabsList>
+
+          {/* Tab 1: Listings & Related Items */}
+          <TabsContent
+            id={listingsPanelId}
+            aria-labelledby={listingsTabId}
+            active={activeTab === 'listings'}
+          >
+            <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[10px]">
+              <div
+                className="flex flex-wrap items-center gap-[6px]"
+                data-testid="business-listing-status-filters"
+              >
+                {LISTING_STATUS_FILTERS.map((statusKey) => (
+                  <Button
+                    key={statusKey}
+                    type="button"
+                    size="sm"
+                    variant={
+                      listingStatusFilter === statusKey ? 'primary' : 'outline'
+                    }
+                    aria-pressed={listingStatusFilter === statusKey}
+                    onClick={() => setListingStatusFilter(statusKey)}
+                  >
+                    {statusKey === 'all'
+                      ? copy.allStatusesLabel
+                      : labels.listingStatuses[statusKey]}
+                  </Button>
+                ))}
+              </div>
+
+              {canManageListings ? (
+                <div className="flex flex-wrap items-center gap-[8px]">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => openLinkItemDialog()}
+                    data-testid="business-link-item-btn"
+                  >
+                    <BsLink45Deg aria-hidden="true" />
+                    <span>{copy.linkExistingButton}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="primary"
+                    onClick={openCreateListingDialog}
+                    data-testid="business-create-listing-btn"
+                  >
+                    <BsPlus aria-hidden="true" />
+                    <span>{copy.createListingButton}</span>
+                  </Button>
+                </div>
+              ) : (
+                <span className="text-[12px] text-fg-secondary">
+                  {copy.roleReadOnlyHint}
+                </span>
+              )}
+            </div>
+
+            {loadingListings ? (
+              <Card>
+                <CardContent className="py-[32px] text-center text-[14px] text-fg-secondary">
+                  {copy.loadingListings}
+                </CardContent>
+              </Card>
+            ) : listings.length === 0 ? (
+              <Card>
+                <CardContent className="py-[32px] text-center text-[14px] text-fg-secondary">
+                  {copy.emptyListings}
+                </CardContent>
+              </Card>
+            ) : (
+              <div className="flex flex-col gap-[12px]">
+                {listings.map((listing) => {
+                  const isBusy = listingBusyId === listing.id;
+                  const canEdit =
+                    canManageListings &&
+                    (listing.status === 'draft' ||
+                      listing.status === 'rejected');
+                  const canArchive =
+                    canManageListings && listing.status !== 'archived';
+                  return (
+                    <Card
+                      key={listing.id}
+                      data-testid={`business-listing-row-${listing.id}`}
+                    >
+                      <CardContent className="flex flex-col gap-[12px]">
+                        <div className="flex flex-wrap items-start justify-between gap-[10px]">
+                          <div className="flex min-w-0 flex-1 flex-col gap-[6px]">
+                            <div className="flex flex-wrap items-center gap-[6px]">
+                              <Badge
+                                variant={listingStatusBadgeVariant(
+                                  listing.status
+                                )}
+                              >
+                                {labels.listingStatuses[listing.status]}
+                              </Badge>
+                              <Badge variant="brand">
+                                {
+                                  labels.relationshipRoles[
+                                    listing.relationship_role
+                                  ]
+                                }
+                              </Badge>
+                              <Badge variant="secondary">
+                                {labels.listingKinds[listing.listing_kind]}
+                              </Badge>
+                            </div>
+                            <h3 className="m-[0px]! text-[16px]! font-bold! text-fg-primary!">
+                              {listing.title}
+                            </h3>
+                            {listing.summary && (
+                              <p className="m-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
+                                {listing.summary}
+                              </p>
+                            )}
+                          </div>
+
+                          {listing.average_rating !== null && (
+                            <StarRating
+                              value={listing.average_rating}
+                              count={listing.total_reviews}
+                              size="sm"
+                            />
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-x-[16px] gap-y-[4px] text-[12px] text-fg-secondary">
+                          {listing.item_slug && (
+                            <span>
+                              {copy.linkedItemLabel}:{' '}
+                              <span className="rate-mono text-fg-primary">
+                                {listing.item_slug}
+                              </span>
+                            </span>
+                          )}
+                          {listing.price_vnd !== null && (
+                            <span className="rate-tabular">
+                              {copy.priceLabel}:{' '}
+                              <strong className="text-fg-primary">
+                                {formatPriceVnd(listing.price_vnd, uiLocale)}
+                              </strong>
+                            </span>
+                          )}
+                          {listing.province && <span>{listing.province}</span>}
+                        </div>
+
+                        {listing.moderation_note && (
+                          <p className="m-[0px]! rounded-[8px] border-[1px] border-solid border-border-subtle bg-elevated px-[10px] py-[6px] text-[12px]! text-fg-secondary!">
+                            <strong className="text-fg-primary">
+                              {copy.moderationNoteLabel}:{' '}
+                            </strong>
+                            {listing.moderation_note}
+                          </p>
+                        )}
+
+                        <div className="flex flex-wrap items-center gap-[8px]">
+                          {canEdit && (
+                            <>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="primary"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  void handleListingQuickAction(
+                                    listing,
+                                    'submit'
+                                  )
+                                }
+                              >
+                                <BsCheckCircle aria-hidden="true" />
+                                <span>{copy.submitForReviewButton}</span>
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={isBusy}
+                                onClick={() => openEditListingDialog(listing)}
+                              >
+                                <BsPencil aria-hidden="true" />
+                                <span>{copy.editDraftButton}</span>
+                              </Button>
+                            </>
+                          )}
+                          {listing.public_href && (
+                            <>
+                              <Link
+                                href={listing.public_href}
+                                className="inline-flex h-8 items-center gap-1.5 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-default bg-surface px-3 text-[12px] font-semibold text-fg-primary no-underline hover:bg-elevated"
+                              >
+                                <BsArrowUpRight aria-hidden="true" />
+                                <span>{copy.viewLivePageButton}</span>
+                              </Link>
+                              {listing.listing_kind === 'place' && (
+                                <Link
+                                  href={`${listing.public_href}#photos`}
+                                  className="inline-flex h-8 items-center gap-1.5 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-default bg-surface px-3 text-[12px] font-semibold text-fg-primary no-underline hover:bg-elevated"
+                                >
+                                  <BsImage aria-hidden="true" />
+                                  <span>{copy.managePhotosButton}</span>
+                                </Link>
+                              )}
+                            </>
+                          )}
+                          {canArchive && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline-primary"
+                              disabled={isBusy}
+                              onClick={() =>
+                                void handleListingQuickAction(
+                                  listing,
+                                  'archive'
+                                )
+                              }
+                            >
+                              {copy.archiveButton}
+                            </Button>
+                          )}
+                        </div>
+                      </CardContent>
+                    </Card>
+                  );
+                })}
+              </div>
+            )}
+          </TabsContent>
+
+          {/* Tab 2: Legacy Claims */}
+          <TabsContent
+            id={claimsPanelId}
+            aria-labelledby={claimsTabId}
+            active={activeTab === 'claims'}
+          >
+            {legacyClaims.length === 0 ? (
+              <Card>
+                <CardContent className="py-[32px] text-center text-[14px] text-fg-secondary">
+                  {copy.emptyClaims}
+                </CardContent>
+              </Card>
+            ) : (
+              <div className="flex flex-col gap-[12px]">
+                {legacyClaims.map((claim) => (
+                  <Card key={claim.id} data-testid={`legacy-claim-${claim.id}`}>
+                    <CardContent className="flex flex-wrap items-center justify-between gap-[12px]">
+                      <div className="flex min-w-0 flex-1 flex-col gap-[6px]">
+                        <div className="flex flex-wrap items-center gap-[6px]">
+                          <Badge
+                            variant={
+                              claim.status === 'verified'
+                                ? 'success'
+                                : claim.status === 'pending'
+                                  ? 'warning'
+                                  : 'danger'
+                            }
+                          >
+                            {claim.status}
+                          </Badge>
+                          {claim.business_id && (
+                            <Badge variant="info">
+                              {copy.claimLinkedBadge}
+                            </Badge>
+                          )}
+                        </div>
+                        <div className="text-[15px] font-bold text-fg-primary">
+                          {claim.item_name ?? claim.item_slug ?? claim.item_id}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-[16px] gap-y-[4px] text-[12px] text-fg-secondary">
+                          {claim.business_email && (
+                            <span>
+                              {copy.claimEmailLabel}: {claim.business_email}
+                            </span>
+                          )}
+                          <span>
+                            {copy.claimMethodLabel}: {claim.verification_method}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-[8px]">
+                        {claim.public_href && (
+                          <Link
+                            href={claim.public_href}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-default bg-surface px-3 text-[12px] font-semibold text-fg-primary no-underline hover:bg-elevated"
+                          >
+                            {copy.viewLivePageButton}
+                          </Link>
+                        )}
+                        {canManageListings && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="primary"
+                            onClick={() => openLinkItemDialog(claim.item_id)}
+                          >
+                            <BsLink45Deg aria-hidden="true" />
+                            <span>{copy.linkClaimToBusinessButton}</span>
+                          </Button>
+                        )}
+                      </div>
+                    </CardContent>
+                  </Card>
+                ))}
+              </div>
+            )}
+          </TabsContent>
+
+          {/* Tab 3: Customer Review Replies */}
+          <TabsContent
+            id={reviewsPanelId}
+            aria-labelledby={reviewsTabId}
+            active={activeTab === 'reviews'}
+          >
+            {selectedBusiness.verification_status !== 'verified' && (
+              <div className="mb-[14px] rounded-[10px] border-[1px] border-solid border-status-warn-fg/30 bg-status-warn-bg px-[14px] py-[10px] text-[13px] font-medium text-status-warn-fg">
+                {copy.verifyBeforeReplyHint}
+              </div>
+            )}
+
+            {selectedBusinessReviews.length === 0 ? (
+              <Card>
+                <CardContent className="py-[32px] text-center text-[14px] text-fg-secondary">
+                  {copy.emptyReviews}
+                </CardContent>
+              </Card>
+            ) : (
+              <div className="flex flex-col gap-[12px]">
+                {selectedBusinessReviews.map((review) => {
+                  const isBusy = replyBusyId === review.id;
+                  const draftValue =
+                    replyDrafts[review.id] ?? review.seller_reply ?? '';
+                  const canReply =
+                    selectedBusiness.verification_status === 'verified';
+                  return (
+                    <Card
+                      key={review.id}
+                      data-testid={`business-review-row-${review.id}`}
+                    >
+                      <CardHeader className="border-b-[1px] border-solid border-border-subtle pb-[12px]">
+                        <div className="flex flex-wrap items-center justify-between gap-[8px]">
+                          <div className="flex flex-wrap items-center gap-[8px]">
+                            <span className="text-[14px] font-bold text-fg-primary">
+                              {review.author_name}
+                            </span>
+                            <StarRating value={review.rating_star} size="sm" />
+                          </div>
+                          <span className="text-[12px] text-fg-secondary">
+                            {formatDate(review.created_at, uiLocale)}
+                          </span>
+                        </div>
+                        {review.item_name && (
+                          <div className="text-[12px] text-fg-secondary">
+                            {review.public_href ? (
+                              <Link
+                                href={review.public_href}
+                                className="font-medium text-fg-primary hover:text-brand"
+                              >
+                                {review.item_name}
+                              </Link>
+                            ) : (
+                              review.item_name
+                            )}
+                          </div>
+                        )}
+                      </CardHeader>
+                      <CardContent className="flex flex-col gap-[12px]">
+                        {review.comment && (
+                          <p className="m-[0px]! text-[14px]! leading-[1.55]! text-fg-primary!">
+                            {review.comment}
+                          </p>
+                        )}
+
+                        {review.seller_reply && (
+                          <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated px-[12px] py-[10px]">
+                            <div className="mb-[4px] flex flex-wrap items-center justify-between gap-[6px] text-[12px]">
+                              <span className="font-semibold text-fg-primary">
+                                {copy.officialReplyLabel}
+                              </span>
+                              <span className="text-fg-secondary">
+                                {formatDate(review.seller_reply_at, uiLocale)}
+                              </span>
+                            </div>
+                            <p className="m-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
+                              {review.seller_reply}
+                            </p>
+                          </div>
+                        )}
+
+                        <div className="flex flex-col gap-[8px]">
+                          <textarea
+                            rows={3}
+                            maxLength={5000}
+                            aria-label={copy.officialReplyLabel}
+                            placeholder={copy.replyPlaceholder}
+                            disabled={!canReply || isBusy}
+                            value={draftValue}
+                            onChange={(event) =>
+                              setReplyDrafts((prev) => ({
+                                ...prev,
+                                [review.id]: event.target.value,
+                              }))
+                            }
+                            className="w-full rounded-[var(--rate-radius-input)] border-[1px] border-solid border-border-default bg-surface px-[12px] py-[8px] text-[13px] text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50"
+                          />
+                          <div className="flex justify-end">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="primary"
+                              disabled={!canReply || isBusy}
+                              onClick={() =>
+                                void handleSubmitReviewReply(review)
+                              }
+                            >
+                              <BsSendFill aria-hidden="true" />
+                              <span>
+                                {isBusy
+                                  ? copy.savingButton
+                                  : review.seller_reply
+                                    ? copy.updateReplyButton
+                                    : copy.sendReplyButton}
+                              </span>
+                            </Button>
+                          </div>
+                        </div>
+                      </CardContent>
+                    </Card>
+                  );
+                })}
+              </div>
+            )}
+          </TabsContent>
+        </div>
+      )}
+
+      {/* Create / Edit Business Profile Modal */}
+      <Dialog
+        open={businessDialogMode !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setBusinessDialogMode(null);
+        }}
+        className="w-[min(680px,calc(100vw-2rem))]"
+        data-testid="business-profile-dialog"
+      >
+        <DialogHeader className="flex-row items-start justify-between gap-[12px]">
+          <div className="min-w-0">
+            <DialogTitle>
+              {businessDialogMode === 'edit'
+                ? copy.editBusinessDialogTitle
+                : copy.createBusinessDialogTitle}
+            </DialogTitle>
+            <DialogDescription>
+              {copy.businessDialogDescription}
+            </DialogDescription>
+          </div>
+          <DialogClose aria-label={copy.closeLabel}>
+            <BsX aria-hidden="true" size={20} />
+          </DialogClose>
+        </DialogHeader>
+
+        <form
+          onSubmit={handleSubmitBusiness}
+          className="flex min-h-0 flex-1 flex-col"
+        >
+          <div className="flex min-h-0 flex-1 flex-col gap-[14px] overflow-y-auto px-[20px] py-[16px]">
+            <div>
+              <label
+                htmlFor={`${idPrefix}-biz-website`}
+                className="mb-[6px] block text-[13px] font-semibold text-fg-primary"
+              >
+                {copy.websiteUrlLabel} *
+              </label>
+              <Input
+                id={`${idPrefix}-biz-website`}
+                type="url"
+                required
+                value={bizWebsiteUrl}
+                onChange={(event) => setBizWebsiteUrl(event.target.value)}
+                placeholder={copy.websiteUrlPlaceholder}
+                autoComplete="url"
+                data-testid="business-website-input"
+              />
+              {bizWebsiteUrl.trim().length > 0 && (
+                <p
+                  className={
+                    previewDomain
+                      ? 'mt-[6px]! mb-[0px]! text-[12px]! font-medium text-status-good-fg!'
+                      : 'mt-[6px]! mb-[0px]! text-[12px]! font-medium text-status-bad-fg!'
+                  }
+                  data-testid="business-domain-preview"
+                >
+                  {previewDomain
+                    ? copy.normalizedDomainPreview(previewDomain)
+                    : copy.invalidDomainPreview}
+                </p>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 gap-[12px] sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor={`${idPrefix}-biz-name`}
+                  className="mb-[6px] block text-[13px] font-semibold text-fg-primary"
+                >
+                  {copy.businessNameLabel} *
+                </label>
+                <Input
+                  id={`${idPrefix}-biz-name`}
+                  type="text"
+                  required
+                  minLength={2}
+                  maxLength={160}
+                  value={bizName}
+                  onChange={(event) => setBizName(event.target.value)}
+                  placeholder={copy.businessNamePlaceholder}
+                  autoComplete="organization"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor={`${idPrefix}-biz-legal`}
+                  className="mb-[6px] block text-[13px] font-semibold text-fg-primary"
+                >
+                  {copy.legalNameLabel}
+                </label>
+                <Input
+                  id={`${idPrefix}-biz-legal`}
+                  type="text"
+                  maxLength={200}
+                  value={bizLegalName}
+                  onChange={(event) => setBizLegalName(event.target.value)}
+                  placeholder={copy.legalNamePlaceholder}
+                />
+              </div>
+            </div>
+
+            <div>
+              <span className="mb-[6px] block text-[13px] font-semibold text-fg-primary">
+                {copy.primaryTypeLabel} *
+              </span>
+              <div className="flex flex-wrap gap-[6px]">
+                {BUSINESS_TYPES.map((typeOption) => (
+                  <Button
+                    key={typeOption}
+                    type="button"
+                    size="sm"
+                    variant={
+                      bizPrimaryType === typeOption ? 'primary' : 'outline'
+                    }
+                    aria-pressed={bizPrimaryType === typeOption}
+                    onClick={() => handleSelectPrimaryType(typeOption)}
+                  >
+                    {labels.businessTypes[typeOption]}
+                  </Button>
+                ))}
+              </div>
+            </div>
+
+            <fieldset className="m-[0px] rounded-[10px] border-[1px] border-solid border-border-subtle p-[12px]">
+              <legend className="px-[4px] text-[13px] font-semibold text-fg-primary">
+                {copy.hybridRolesLegend}
+              </legend>
+              <p className="mt-[0px]! mb-[8px]! text-[12px]! text-fg-secondary!">
+                {copy.hybridRolesHint}
+              </p>
+              <div className="grid grid-cols-1 gap-[8px] sm:grid-cols-2">
+                {BUSINESS_TYPES.map((roleOption) => {
+                  const checked =
+                    roleOption === bizPrimaryType ||
+                    bizRoles.includes(roleOption);
+                  return (
+                    <label
+                      key={roleOption}
+                      className="flex cursor-pointer items-center gap-[8px] text-[13px] text-fg-primary"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={roleOption === bizPrimaryType}
+                        onChange={() => handleToggleHybridRole(roleOption)}
+                      />
+                      <span>{labels.businessTypes[roleOption]}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </fieldset>
+
+            <div className="grid grid-cols-1 gap-[12px] sm:grid-cols-3">
+              <div>
+                <label
+                  htmlFor={`${idPrefix}-biz-email`}
+                  className="mb-[6px] block text-[13px] font-semibold text-fg-primary"
+                >
+                  {copy.contactEmailLabel}
+                </label>
+                <Input
+                  id={`${idPrefix}-biz-email`}
+                  type="email"
+                  autoComplete="email"
+                  value={bizContactEmail}
+                  onChange={(event) => setBizContactEmail(event.target.value)}
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor={`${idPrefix}-biz-phone`}
+                  className="mb-[6px] block text-[13px] font-semibold text-fg-primary"
+                >
+                  {copy.contactPhoneLabel}
+                </label>
+                <Input
+                  id={`${idPrefix}-biz-phone`}
+                  type="tel"
+                  autoComplete="tel"
+                  value={bizContactPhone}
+                  onChange={(event) => setBizContactPhone(event.target.value)}
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor={`${idPrefix}-biz-tax`}
+                  className="mb-[6px] block text-[13px] font-semibold text-fg-primary"
+                >
+                  {copy.taxIdLabel}
+                </label>
+                <Input
+                  id={`${idPrefix}-biz-tax`}
+                  type="text"
+                  maxLength={64}
+                  value={bizTaxId}
+                  onChange={(event) => setBizTaxId(event.target.value)}
+                />
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor={`${idPrefix}-biz-desc`}
+                className="mb-[6px] block text-[13px] font-semibold text-fg-primary"
+              >
+                {copy.descriptionLabel}
+              </label>
+              <textarea
+                id={`${idPrefix}-biz-desc`}
+                rows={3}
+                maxLength={2000}
+                value={bizDescription}
+                onChange={(event) => setBizDescription(event.target.value)}
+                placeholder={copy.descriptionPlaceholder}
+                className="w-full rounded-[var(--rate-radius-input)] border-[1px] border-solid border-border-default bg-surface px-[12px] py-[8px] text-[13px] text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+              />
+            </div>
+
+            {bizDialogError && (
+              <div
+                role="alert"
+                className="rounded-[8px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg px-[12px] py-[8px] text-[13px] font-medium text-status-bad-fg"
+              >
+                {bizDialogError}
+              </div>
+            )}
+          </div>
+
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setBusinessDialogMode(null)}
+            >
+              {copy.cancelLabel}
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              disabled={bizSubmitting || !previewDomain}
+            >
+              {bizSubmitting ? copy.savingButton : copy.saveBusinessButton}
+            </Button>
+          </DialogFooter>
+        </form>
+      </Dialog>
+
+      {/* Create / Edit Listing Modal */}
+      <Dialog
+        open={listingDialogMode !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setListingDialogMode(null);
+        }}
+        className="w-[min(680px,calc(100vw-2rem))]"
+        data-testid="business-listing-dialog"
+      >
+        <DialogHeader className="flex-row items-start justify-between gap-[12px]">
+          <div className="min-w-0">
+            <DialogTitle>
+              {listingDialogMode === 'edit'
+                ? copy.editListingDialogTitle
+                : copy.createListingDialogTitle}
+            </DialogTitle>
+            <DialogDescription>
+              {copy.listingDialogDescription}
+            </DialogDescription>
+          </div>
+          <DialogClose aria-label={copy.closeLabel}>
+            <BsX aria-hidden="true" size={20} />
+          </DialogClose>
+        </DialogHeader>
+
+        <div className="flex min-h-0 flex-1 flex-col gap-[14px] overflow-y-auto px-[20px] py-[16px]">
+          <div>
+            <span className="mb-[6px] block text-[13px] font-semibold text-fg-primary">
+              {copy.listingKindLabel} *
+            </span>
+            <div className="flex flex-wrap gap-[6px]">
+              {LISTING_KINDS.map((kindOption) => (
+                <Button
+                  key={kindOption}
+                  type="button"
+                  size="sm"
+                  variant={listingKind === kindOption ? 'primary' : 'outline'}
+                  aria-pressed={listingKind === kindOption}
+                  onClick={() => setListingKind(kindOption)}
+                >
+                  {labels.listingKinds[kindOption]}
+                </Button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <span className="mb-[6px] block text-[13px] font-semibold text-fg-primary">
+              {copy.relationshipRoleLabel} *
+            </span>
+            <div className="flex flex-wrap gap-[6px]">
+              {LISTING_RELATIONSHIP_ROLES.map((roleOption) => (
+                <Button
+                  key={roleOption}
+                  type="button"
+                  size="sm"
+                  variant={listingRole === roleOption ? 'primary' : 'outline'}
+                  aria-pressed={listingRole === roleOption}
+                  onClick={() => setListingRole(roleOption)}
+                >
+                  {labels.relationshipRoles[roleOption]}
+                </Button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-[12px] sm:grid-cols-2">
+            <div>
+              <label
+                htmlFor={`${idPrefix}-listing-title`}
+                className="mb-[6px] block text-[13px] font-semibold text-fg-primary"
+              >
+                {copy.listingTitleLabel} *
+              </label>
+              <Input
+                id={`${idPrefix}-listing-title`}
+                type="text"
+                required
+                minLength={2}
+                maxLength={200}
+                value={listingTitle}
+                onChange={(event) => setListingTitle(event.target.value)}
+                placeholder={copy.listingTitlePlaceholder}
+              />
+            </div>
+            <div>
+              <label
+                htmlFor={`${idPrefix}-listing-cat`}
+                className="mb-[6px] block text-[13px] font-semibold text-fg-primary"
+              >
+                {copy.categorySlugLabel}
+              </label>
+              <Input
+                id={`${idPrefix}-listing-cat`}
+                type="text"
+                maxLength={100}
+                value={listingCategorySlug}
+                onChange={(event) => setListingCategorySlug(event.target.value)}
+                placeholder={copy.categorySlugPlaceholder}
+              />
+            </div>
+          </div>
+
+          <div>
+            <label
+              htmlFor={`${idPrefix}-listing-summary`}
+              className="mb-[6px] block text-[13px] font-semibold text-fg-primary"
+            >
+              {copy.summaryLabel}
+            </label>
+            <textarea
+              id={`${idPrefix}-listing-summary`}
+              rows={3}
+              maxLength={2000}
+              value={listingSummary}
+              onChange={(event) => setListingSummary(event.target.value)}
+              placeholder={copy.summaryPlaceholder}
+              className="w-full rounded-[var(--rate-radius-input)] border-[1px] border-solid border-border-default bg-surface px-[12px] py-[8px] text-[13px] text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 gap-[12px] sm:grid-cols-2">
+            <div>
+              <label
+                htmlFor={`${idPrefix}-listing-url`}
+                className="mb-[6px] block text-[13px] font-semibold text-fg-primary"
+              >
+                {copy.listingWebsiteLabel}
+              </label>
+              <Input
+                id={`${idPrefix}-listing-url`}
+                type="url"
+                value={listingWebsiteUrl}
+                onChange={(event) => setListingWebsiteUrl(event.target.value)}
+              />
+            </div>
+            <div>
+              <label
+                htmlFor={`${idPrefix}-listing-price`}
+                className="mb-[6px] block text-[13px] font-semibold text-fg-primary"
+              >
+                {copy.priceVndLabel}
+              </label>
+              <Input
+                id={`${idPrefix}-listing-price`}
+                type="text"
+                inputMode="numeric"
+                value={listingPriceVnd}
+                onChange={(event) => setListingPriceVnd(event.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-[12px] sm:grid-cols-2">
+            <div>
+              <label
+                htmlFor={`${idPrefix}-listing-address`}
+                className="mb-[6px] block text-[13px] font-semibold text-fg-primary"
+              >
+                {copy.addressLabel}
+              </label>
+              <Input
+                id={`${idPrefix}-listing-address`}
+                type="text"
+                maxLength={500}
+                value={listingAddress}
+                onChange={(event) => setListingAddress(event.target.value)}
+              />
+            </div>
+            <div>
+              <label
+                htmlFor={`${idPrefix}-listing-province`}
+                className="mb-[6px] block text-[13px] font-semibold text-fg-primary"
+              >
+                {copy.provinceLabel}
+              </label>
+              <Input
+                id={`${idPrefix}-listing-province`}
+                type="text"
+                maxLength={80}
+                value={listingProvince}
+                onChange={(event) => setListingProvince(event.target.value)}
+              />
+            </div>
+          </div>
+
+          {listingDialogError && (
+            <div
+              role="alert"
+              className="rounded-[8px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg px-[12px] py-[8px] text-[13px] font-medium text-status-bad-fg"
+            >
+              {listingDialogError}
+            </div>
+          )}
+        </div>
+
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setListingDialogMode(null)}
+          >
+            {copy.cancelLabel}
+          </Button>
+          {listingDialogMode === 'create' ? (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={listingSubmitting || !listingTitle.trim()}
+                onClick={() => void submitListingModal(false)}
+              >
+                {copy.saveDraftButton}
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                disabled={listingSubmitting || !listingTitle.trim()}
+                onClick={() => void submitListingModal(true)}
+              >
+                {listingSubmitting
+                  ? copy.savingButton
+                  : copy.submitListingButton}
+              </Button>
+            </>
+          ) : (
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              disabled={listingSubmitting || !listingTitle.trim()}
+              onClick={() => void submitListingModal(false)}
+            >
+              {listingSubmitting ? copy.savingButton : copy.saveChangesButton}
+            </Button>
+          )}
+        </DialogFooter>
+      </Dialog>
+
+      {/* Link Existing Catalog Item Modal */}
+      <Dialog
+        open={linkDialogOpen}
+        onOpenChange={setLinkDialogOpen}
+        className="w-[min(600px,calc(100vw-2rem))]"
+        data-testid="business-link-item-dialog"
+      >
+        <DialogHeader className="flex-row items-start justify-between gap-[12px]">
+          <div className="min-w-0">
+            <DialogTitle>{copy.linkItemDialogTitle}</DialogTitle>
+            <DialogDescription>
+              {copy.linkItemDialogDescription}
+            </DialogDescription>
+          </div>
+          <DialogClose aria-label={copy.closeLabel}>
+            <BsX aria-hidden="true" size={20} />
+          </DialogClose>
+        </DialogHeader>
+
+        <form
+          onSubmit={handleSubmitLinkItem}
+          className="flex min-h-0 flex-1 flex-col"
+        >
+          <div className="flex min-h-0 flex-1 flex-col gap-[14px] overflow-y-auto px-[20px] py-[16px]">
+            <div>
+              <label
+                htmlFor={`${idPrefix}-link-item`}
+                className="mb-[6px] block text-[13px] font-semibold text-fg-primary"
+              >
+                {copy.itemSlugOrIdLabel} *
+              </label>
+              <Input
+                id={`${idPrefix}-link-item`}
+                type="text"
+                required
+                value={linkItemInput}
+                onChange={(event) => setLinkItemInput(event.target.value)}
+                placeholder={copy.itemSlugOrIdPlaceholder}
+              />
+            </div>
+
+            <div>
+              <span className="mb-[6px] block text-[13px] font-semibold text-fg-primary">
+                {copy.relationshipRoleLabel} *
+              </span>
+              <div className="flex flex-wrap gap-[6px]">
+                {LISTING_RELATIONSHIP_ROLES.map((roleOption) => (
+                  <Button
+                    key={roleOption}
+                    type="button"
+                    size="sm"
+                    variant={linkRole === roleOption ? 'primary' : 'outline'}
+                    aria-pressed={linkRole === roleOption}
+                    onClick={() => setLinkRole(roleOption)}
+                  >
+                    {labels.relationshipRoles[roleOption]}
+                  </Button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor={`${idPrefix}-link-title`}
+                className="mb-[6px] block text-[13px] font-semibold text-fg-primary"
+              >
+                {copy.optionalTitleLabel}
+              </label>
+              <Input
+                id={`${idPrefix}-link-title`}
+                type="text"
+                maxLength={200}
+                value={linkTitle}
+                onChange={(event) => setLinkTitle(event.target.value)}
+              />
+            </div>
+
+            {linkDialogError && (
+              <div
+                role="alert"
+                className="rounded-[8px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg px-[12px] py-[8px] text-[13px] font-medium text-status-bad-fg"
+              >
+                {linkDialogError}
+              </div>
+            )}
+          </div>
+
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setLinkDialogOpen(false)}
+            >
+              {copy.cancelLabel}
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              disabled={linkSubmitting || !linkItemInput.trim()}
+            >
+              {linkSubmitting ? copy.savingButton : copy.confirmLinkButton}
+            </Button>
+          </DialogFooter>
+        </form>
+      </Dialog>
+    </section>
+  );
+}

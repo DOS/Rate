@@ -18,6 +18,7 @@
 /** Single-segment pages without `force-dynamic`: cached. The home page `/` is cached too. */
 export const CACHED_STATIC_PAGE_SEGMENTS: readonly string[] = [
   'about-us',
+  'businesses',
   'contact-us',
   'developers',
   'faq',
@@ -38,6 +39,7 @@ export const CACHED_DETAIL_PAGE_SEGMENTS: readonly string[] = [
   'bank-branches',
   'bank-savings',
   'banks',
+  'businesses',
   'cafes',
   'cameras',
   'chains',

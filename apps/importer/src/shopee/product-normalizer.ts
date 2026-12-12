@@ -314,6 +314,10 @@ export const SIZELESS_CATEGORY_SLUGS: ReadonlySet<CanonicalCategorySlug> = new S
   ...WAVE_E6_PRODUCT_CATEGORY_SLUGS,
 ]);
 
+/** Panel and size words a monitor title may put between its series and its model code. */
+const MONITOR_SPEC_SKIP_RE =
+  /^(?:inch(?:es)?|ips|va|tn|fhd|full|hd|qhd|wqhd|uwqhd|dqhd|uhd|4k|2k|5k|6k|8k|\d+hz|\d+(?:[.,]\d+)?ms|hdr\d*|[248]k\d*hz|(?:fhd|qhd|uhd|hd)\d+hz|\d{3,4}p)$/iu;
+
 export type ProductCondition = 'new' | 'like_new_99' | 'used' | 'refurbished';
 
 export interface NormalizedProductCandidate {
@@ -455,6 +459,31 @@ const TRADE_IN_PHRASE = new RegExp(
     TRADE_IN_TO_NEW,
   'gi'
 );
+
+/**
+ * Defect or opened-box words of a variant name: a marketplace seller lists a returned or
+ * damaged unit under the device's name and states it only on the variant ("Galaxy Buds3 Pro
+ * - Quicksand White, mở ra có lỗi - chưa qua sử dụng"). "không có lỗi", "không bị lỗi" and a warranty
+ * condition ("nếu có lỗi 1 đổi 1", "hoàn tiền nếu hàng lỗi") are a promise of a good unit, not a defect.
+ */
+const DEFECTIVE_VARIANT_NAME =
+  /(?<!(?:không|nếu|khi|trường\s*hợp|hoặc|if)\s+)(?:có\s*lỗi|bị\s*lỗi|lỗi\s*khi\s*mở|hàng\s*lỗi|đã\s*mở\s*hộp)/iu;
+
+/**
+ * Condition of a listing from its variant names (DOS/Rate#3676). The title decides first
+ * (`detectProductCondition`); a title with no condition word can still sell only returned or
+ * defective units, named on every variant. A listing with one good variant stays 'new': the
+ * defective variants are then a choice among several.
+ */
+export function detectVariantCondition(models: unknown): ProductCondition {
+  if (!Array.isArray(models) || models.length === 0) return 'new';
+  for (const model of models as unknown[]) {
+    const name =
+      typeof model === 'object' && model !== null ? (model as { name?: unknown }).name : undefined;
+    if (typeof name !== 'string' || !DEFECTIVE_VARIANT_NAME.test(name)) return 'new';
+  }
+  return 'like_new_99';
+}
 
 /**
  * Detect listing physical condition from product title and optional description (Audit C6).
@@ -8854,8 +8883,20 @@ export class ProductNormalizer {
       !ORGANIZATION_CATEGORY_SLUGS.has(categorySlug) &&
       !WAVE_E6_PRODUCT_CATEGORY_SLUGS.has(categorySlug)
     ) {
+      // An iPhone or iPad named as what the product fits is not its brand: "Tai nghe Samsung
+      // Galaxy Buds3 Pro ... cho Android iPhone" is Samsung's, not Apple's (DOS/Rate#3676).
+      const compatAt = identityTitle.search(
+        /(?<![\p{L}\d])(?:cho|for|tương\s*thích(?:\s*với)?|dùng\s*cho|compatible\s*with)\s+(?:android\s*(?:[/,&]|và|and)?\s*)?(?:iphone|ipad|ios)(?![\p{L}\d])/iu
+      );
+      const ownBrandTitle =
+        compatAt > 0 &&
+        /samsung|galaxy|xiaomi|redmi|poco|\bsony\b|w[fh]-1000|xperia|oppo|vivo|realme|lenovo|garmin/i.test(
+          identityTitle.slice(0, compatAt)
+        )
+          ? identityTitle.slice(0, compatAt)
+          : identityTitle;
       // Not the "ipad" in Xiaomi's "Mipad" (DOS/Rate#826).
-      if (/apple|iphone|(?<![a-z])ipad|macbook|airpods/i.test(identityTitle)) brand = 'Apple';
+      if (/apple|iphone|(?<![a-z])ipad|macbook|airpods/i.test(ownBrandTitle)) brand = 'Apple';
       else if (/samsung|galaxy/i.test(identityTitle)) brand = 'Samsung';
       else if (/xiaomi|redmi|poco|\bmi\s*pad\b/i.test(identityTitle)) brand = 'Xiaomi';
       else if (/\bsony\b|w[fh]-1000|w[fh]1000xm|xperia/i.test(identityTitle)) brand = 'Sony';
@@ -9446,22 +9487,53 @@ export class ProductNormalizer {
           // A parenthesised spec list ("(27 inch/FHD/IPS/144Hz/1ms)", "(Full HD/ IPS/
           // 144Hz)") describes the panel and is no part of the model (DOS/Rate#3519).
           .replace(
-            /\(\s*(?:\d{2}(?:[.,]\d)?(?:\s{0,2}(?:"|''|″)|[\s-]{0,3}inch(?:es)?(?![\p{L}\d]))|(?:full\s*hd|fhd|qhd|wqhd|uhd|2k|4k|led|lcd|ips|va|tn|oled|\d{3,4}\s*x\s*\d{3,4})(?![\p{L}\d-]))[^()]*\)/giu,
+            /\(\s*(?:\d{2}(?:[.,]\d{1,2})?(?:\s{0,2}(?:"|''|″)|[\s-]{0,3}inch(?:es)?(?![\p{L}\d]))|(?:full\s*hd|fhd|qhd|wqhd|uhd|2k|4k|led|lcd|ips|va|tn|oled|\d{3,4}\s*x\s*\d{3,4})(?![\p{L}\d-]))(?:[^()]|\([^()]*\))*\)/giu,
             ' '
           )
+          // The list may nest one parenthesis ("1ms (MPRT)") and a colour in parentheses is no
+          // part of the model (DOS/Rate#3688).
+          .replace(/\(\s*(?:đen|trắng|bạc|xám|black|white|silver|grey|gray)\s*\)/giu, ' ')
           .replace(/ {2,}/g, ' ')
           .replace(
-            /^(?:(?:màn\s*hình|man\s*hinh)(?:\s+(?:máy\s*tính|may\s*tinh|pc|gaming|cong|phẳng|đồ\s*họa|đồ\s*hoạ|văn\s*phòng|rời|di\s*động|chuyên\s*đồ\s*họa|chơi\s*game|led|lcd|ips|oled|va|mini\s*led|ultrawide)){0,3}|(?:gaming|ultrawide|computer|pc|curved|oled|4k|2k|portable|ips)\s+monitors?)\s+/iu,
+            /^(?:(?:màn\s*hình|man\s*hinh)(?:\s+(?:máy\s*tính|may\s*tinh|vi\s*tính|vi\s*tinh|pc|gaming|cong|phẳng|đồ\s*họa|đồ\s*hoạ|văn\s*phòng|rời|di\s*động|chuyên\s*đồ\s*họa|chơi\s*game|led|lcd|ips|oled|va|mini\s*led|ultrawide)){0,3}|(?:gaming|ultrawide|computer|pc|curved|oled|4k|2k|portable|ips)\s+monitors?)\s+/iu,
             ''
           )
+          .replace(/^(?:[24-8]k|gaming|ultrawide|curved|portable)\s+monitors?\s+/iu, '')
           .replace(/^[-:|/,\s]+/, '')
           .trim();
         const tokens: string[] = [];
         const rawTokens = cleanedE6.split(/\s+/).filter(Boolean);
         const isMonitorSizeTok = (val: string, nextVal?: string): boolean =>
-          /^\d{2}(?:[.,]\d)?(?:"|''|″|-?inch(?:es)?)?$/i.test(val) &&
+          /^\d{2}(?:[.,]\d{1,2})?(?:"|''|″|-?inch(?:es)?)?$/i.test(val) &&
           (/(?:"|''|″|-?inch(?:es)?)$/i.test(val) ||
             (nextVal !== undefined && /^(?:inch(?:es)?|in)[,;|]?$/i.test(nextVal)));
+        // A monitor model code: letters and digits together, five characters or more ("U2424H",
+        // "LS27HG400EEXXV"), not a spec such as "144Hz" or "1920x1080".
+        const isMonitorModelCodeTok = (val: string): boolean => {
+          const bare = val.replace(/^[([]+|[)\],;]+$/g, '');
+          return (
+            /^(?=[^\s]*\d)(?=[^\s]*\p{L})[\p{L}\d][\p{L}\d-]{4,}$/u.test(bare) &&
+            !/^\d+(?:[.,]\d+)?(?:hz|ms|w|bit|gb|mp)$/iu.test(bare) &&
+            !/^\d{3,4}x\d{3,4}/iu.test(bare) &&
+            // Glued spec words (HDR400, 2K165Hz, FHD75Hz, 1440p) are no model code.
+            !/^(?:hdr\d*|[248]k\d*hz|(?:fhd|qhd|uhd|hd)\d+hz|\d{3,4}p)$/iu.test(bare)
+          );
+        };
+        const hasMonitorModelCodeSoon = (startIdx: number): boolean => {
+          for (let j = startIdx; j < Math.min(rawTokens.length, startIdx + 4); j += 1) {
+            const look = rawTokens[j]!.normalize('NFC');
+            if (isMonitorModelCodeTok(look)) return true;
+            const bare = look.replace(/^[([]+|[)\],;]+$/g, '');
+            if (
+              !MONITOR_SPEC_SKIP_RE.test(bare) &&
+              !isMonitorSizeTok(look, rawTokens[j + 1]) &&
+              !/^(?:inch(?:es)?|in)$/iu.test(bare)
+            ) {
+              return false;
+            }
+          }
+          return false;
+        };
         const hasUpcomingMonitorModelCode = (startIdx: number): boolean => {
           for (let j = startIdx; j < rawTokens.length; j += 1) {
             const look = rawTokens[j]!.normalize('NFC');
@@ -9486,7 +9558,27 @@ export class ProductNormalizer {
             }
             if (/^(?:inch|in)$/i.test(normTok)) continue;
           } else {
+            // A size or a panel spec between the series and the model code ("Dell Pro 21.5"
+            // E2225HM", "Odyssey G4 G40H FHD LS27HG400EEXXV") is skipped, so a title that
+            // states the same model in another order keys the same (DOS/Rate#3688).
+            const specTok = normTok.replace(/^[([]+|[)\],;]+$/g, '');
+            if (
+              !tokens.some(isMonitorModelCodeTok) &&
+              (isMonitorSizeTok(normTok, rawTokens[idx + 1]) ||
+                MONITOR_SPEC_SKIP_RE.test(specTok)) &&
+              hasMonitorModelCodeSoon(idx + 1)
+            ) {
+              if (/^(?:inch(?:es)?|in)$/i.test(rawTokens[idx + 1] ?? '')) idx += 1;
+              continue;
+            }
             if (isMonitorSizeTok(normTok, rawTokens[idx + 1])) {
+              break;
+            }
+            // Once the model code is in, a size glued to a separator ('27"|DisplayPort') ends it.
+            if (
+              tokens.some(isMonitorModelCodeTok) &&
+              (/\|/.test(normTok) || /^\d{2}(?:[.,]\d{1,2})?(?:"|''|″)/.test(normTok))
+            ) {
               break;
             }
             if (
@@ -9499,8 +9591,8 @@ export class ProductNormalizer {
               continue;
             }
             if (
-              /^(?:inch|ips|va|tn|oled|qd-?oled|w-?oled|mini-?led|qled|fhd|full|hd|qhd|wqhd|uwqhd|dqhd|uhd|4k|2k|5k|6k|8k|\d+hz|\d+(?:[.,]\d+)?ms|hdmi|displayport|type-?c|usb-?c|đen|trắng|bạc|xám|chính|bảo|tặng|kèm|\+|\(|\[|\||-)$/iu.test(
-                normTok
+              /^(?:inch|ips|va|tn|oled|qd-?oled|w-?oled|mini-?led|qled|fhd|full|hd|qhd|wqhd|uwqhd|dqhd|uhd|4k|2k|5k|6k|8k|\d+hz|\d+(?:[.,]\d+)?ms|led|wled|lcd|hdmi|displayport|type-?c|usb-?c|đen|trắng|bạc|xám|chính|bảo|tặng|kèm|\+|\(|\[|\||-)$/iu.test(
+                normTok.replace(/^[([]+|[)\],;]+$/g, '') || normTok
               ) ||
               (/^mini$/iu.test(normTok) && /^led$/iu.test(rawTokens[idx + 1] ?? ''))
             ) {
@@ -9508,7 +9600,34 @@ export class ProductNormalizer {
             }
           }
           const cleanTok = trimTrailingCharSet(tok, ',;()[]').replace(/^[([ ]+/g, '');
+          // "LS27D300GAEXXV/27inch": the code ends at the slash.
+          const slashAt = cleanTok.indexOf('/');
+          // Only a size after the slash ends it: "27E1N1300AE/74" is one Philips code.
+          if (
+            slashAt > 0 &&
+            isMonitorModelCodeTok(cleanTok.slice(0, slashAt)) &&
+            /^\d{2}(?:[.,]\d{1,2})?(?:-?inch(?:es)?|in|"|''|″)$/iu.test(cleanTok.slice(slashAt + 1))
+          ) {
+            tokens.push(cleanTok.slice(0, slashAt));
+            break;
+          }
           if (cleanTok) tokens.push(cleanTok);
+        }
+        // Asus titles state the series or leave it out for one monitor ("TUF Gaming VG27AQM5A",
+        // "TUF VG27AQM5A", "VG27AQM5A"; "ProArt Display PA329CRV", "ProArt PA329CRV"): the model
+        // code alone names it, so the series words are no part of the key (DOS/Rate#3688).
+        if (brand === 'Asus' && tokens.some(isMonitorModelCodeTok)) {
+          for (let t = tokens.length - 1; t >= 0; t -= 1) {
+            const lower = tokens[t]!.toLowerCase();
+            const prev = (tokens[t - 1] ?? '').toLowerCase();
+            if (
+              lower === 'tuf' ||
+              (lower === 'gaming' && prev === 'tuf') ||
+              (lower === 'display' && prev === 'proart')
+            ) {
+              tokens.splice(t, 1);
+            }
+          }
         }
         model = tokens.join(' ');
       } else {
@@ -9527,6 +9646,16 @@ export class ProductNormalizer {
           .replace(
             /(?<![\p{L}\d])[A-Z]{2}-\d{3}[A-Z]{0,4}(?:&[A-Z]{2,4}\d{0,2})?(?![\p{L}\d])/gu,
             code => (brand === 'DJI' ? ' ' : code)
+          )
+          // DJI's Osmo Nano order codes have no dash ("ON001&OD001"), and a colour in
+          // parentheses is no part of the model (DOS/Rate#3688).
+          .replace(/(?<![\p{L}\d])[A-Z]{2}\d{3}(?:&[A-Z]{2}\d{3})(?![\p{L}\d])/gu, code =>
+            brand === 'DJI' ? ' ' : code
+          )
+          .replace(/\(\s*(?:đen|trắng|bạc|xám|black|white|silver|grey|gray)\s*\)/giu, ' ')
+          // GoPro writes "Hero13" and "Hero 13" for one camera.
+          .replace(/(?<![\p{L}\d])hero(?=\d{1,2}(?![\p{L}\d]))/giu, code =>
+            brand === 'GoPro' ? `${code} ` : code
           )
           // DJI's own titles join the combo with a separator: "Osmo Action 4 | Standard Combo".
           // The model would stop at the separator and key the body alone (DOS/Rate#3557).
@@ -9548,7 +9677,7 @@ export class ProductNormalizer {
           const normTok = tok.normalize('NFC');
           if (tokens.length > 0) {
             if (
-              /^(?:chính|bảo|tặng|kèm|\(|\[|-|\||\/|4k|8k|full-?frame|aps-?c|\d+(?:[.,]\d+)?mp|hàng|mới)$/iu.test(
+              /^(?:chính|bảo|tặng|kèm|\(|\[|-|\||\/|4k|8k|full-?frame|aps-?c|\d+(?:[.,]\d+)?mp|hàng|mới|camera|máy|quay)$/iu.test(
                 normTok
               )
             ) {

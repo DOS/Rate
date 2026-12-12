@@ -50,6 +50,22 @@ const W8_40 = `${SS}/galaxy-watch8-40mm-silver-bluetooth-sm-l320nzsaxxv/`;
 const W8_44 = `${SS}/galaxy-watch8-44mm-silver-bluetooth-sm-l330nzsaxxv/`;
 const W8_LTE = `${SS}/galaxy-watch8-40mm-silver-lte-sm-l325fzsaxxv/`;
 const W8_US = 'https://www.samsung.com/us/watches/galaxy-watch8/';
+/**
+ * The product-gallery photo each samsung.com/vn page shows for its model number (DOS/Rate#3677).
+ * A Bluetooth and an LTE case look the same, so the 44 mm LTE seed, which has no page of its own,
+ * takes the 44 mm Bluetooth photo.
+ */
+const SSI = 'https://images.samsung.com/is/image/samsung/p6pim/vn';
+const W9_PHOTOS: Readonly<Record<string, string>> = {
+  '40': `${SSI}/f2607/gallery/vn-galaxy-watch9-l340-sm-l340nzkaxxv-thumb-553765869`,
+  '44': `${SSI}/f2607/gallery/vn-galaxy-watch9-l350-sm-l350nzkaxxv-thumb-553765924`,
+  '40-lte': `${SSI}/f2607/gallery/vn-galaxy-watch9-l345-sm-l345fzkaxxv-thumb-553765975`,
+};
+const W8_PHOTOS: Readonly<Record<string, string>> = {
+  '40': `${SSI}/f2507/gallery/vn-galaxy-watch8-l320-sm-l320nzsaxxv-thumb-547653044`,
+  '44': `${SSI}/f2507/gallery/vn-galaxy-watch8-l330-sm-l330nzsaxxv-thumb-547653084`,
+  '40-lte': `${SSI}/f2507/gallery/vn-galaxy-watch8-l325-sm-l325fzsaxxv-thumb-547653119`,
+};
 // Earbud pages.
 const JBL_VN = 'https://vn.jbl.com/in-ear-headphones/LIVEBEAM4.html';
 const MI_LITE = 'https://www.mi.com/vn/product/redmi-buds-8-lite/specs/';
@@ -610,6 +626,8 @@ interface SamsungWatchGeneration {
   >;
   /** The Samsung Vietnam model number per size and connectivity, where a page states one. */
   readonly models: Readonly<Record<string, string | undefined>>;
+  /** The samsung.com/vn gallery photo per size and connectivity (same keys as `models`). */
+  readonly photos: Readonly<Record<string, string>>;
   readonly ltePage: string;
   readonly ltePageSize: 40 | 44;
   readonly availabilityExtra?: string;
@@ -647,6 +665,7 @@ const SAMSUNG_WATCH_GENERATIONS: readonly SamsungWatchGeneration[] = [
     },
     // samsung.com/vn states the 40 mm LTE model (SM-L345) only; no page states the 44 mm LTE one.
     models: { '40': 'SM-L340', '44': 'SM-L350', '40-lte': 'SM-L345' },
+    photos: W9_PHOTOS,
     ltePage: W9_LTE,
     ltePageSize: 40,
     availabilityExtra: 'Security updates until 2031-07-31',
@@ -684,6 +703,7 @@ const SAMSUNG_WATCH_GENERATIONS: readonly SamsungWatchGeneration[] = [
     },
     // samsung.com/vn states the 40 mm LTE model (SM-L325) only; no page states the 44 mm LTE one.
     models: { '40': 'SM-L320', '44': 'SM-L330', '40-lte': 'SM-L325' },
+    photos: W8_PHOTOS,
     ltePage: W8_LTE,
     ltePageSize: 40,
     ramSource: W8_US,
@@ -728,8 +748,9 @@ function samsungGalaxyWatch(
     'regulatory.certifications': lteSource,
   };
   if (g.ramSource) sources['hardware.ram_gb'] = g.ramSource;
+  const photo = g.photos[`${size}${lte ? '-lte' : ''}`] ?? g.photos[String(size)];
   // A Bluetooth seed clears the LTE values an earlier combined seed left on the master.
-  return seed(
+  const watchSeed = seed(
     'smartwatches',
     lte ? SAMSUNG_RETRACTIONS : [...SAMSUNG_RETRACTIONS, ...CELLULAR_FIELDS],
     {
@@ -804,6 +825,7 @@ function samsungGalaxyWatch(
       ],
     }
   );
+  return photo ? { ...watchSeed, images: [photo] } : watchSeed;
 }
 
 const samsungGalaxyWatchSeeds = (): FlagshipDeviceSeed[] =>

@@ -7,6 +7,9 @@
  *       and writes nothing.
  *   ... backfill-custom-fields.ts --only <model_key,...>
  *       Plans only these masters.
+ *   ... backfill-custom-fields.ts --only <model_key,...> --include-non-thin
+ *       Also plans a named master that already shows 3+ spec rows (the required key specs of
+ *       DOS/Rate#3675 can be missing on one). Needs --only; an unscoped run stays thin-only.
  *   ... backfill-custom-fields.ts --apply --expect <n>
  *       Writes `specifications.custom_fields` of exactly the n masters the plan changes; it
  *       stops before the first write when the plan holds another number.
@@ -316,6 +319,11 @@ export interface BackfillCustomFieldsArgs {
   readonly apply: boolean;
   readonly only?: readonly string[];
   readonly expect?: number;
+  /**
+   * With `--only`: also plan a named master that already shows 3+ spec rows. The required key
+   * specs (DOS/Rate#3675) can be missing on a master that is not thin.
+   */
+  readonly includeNonThin?: boolean;
 }
 
 /** Strict, like `backfill-specs`: an unknown argument or a repeat fails instead of widening a run. */
@@ -354,6 +362,7 @@ export function parseBackfillCustomFieldsArgs(argv: readonly string[]): Backfill
   }
 
   let apply = false;
+  let includeNonThin = false;
   let onlyRaw: string | undefined;
   let expectRaw: string | undefined;
   for (let i = 0; i < args.length; i++) {
@@ -361,6 +370,11 @@ export function parseBackfillCustomFieldsArgs(argv: readonly string[]): Backfill
     if (arg === '--apply') {
       if (apply) throw new Error(`${arg} is repeated`);
       apply = true;
+      continue;
+    }
+    if (arg === '--include-non-thin') {
+      if (includeNonThin) throw new Error(`${arg} is repeated`);
+      includeNonThin = true;
       continue;
     }
     if (arg === '--only' || arg === '--expect') {
@@ -375,7 +389,7 @@ export function parseBackfillCustomFieldsArgs(argv: readonly string[]): Backfill
       continue;
     }
     throw new Error(
-      `unknown argument ${JSON.stringify(arg)}: this job takes --apply, --only <model_key,...> and --expect <n>`
+      `unknown argument ${JSON.stringify(arg)}: this job takes --apply, --only <model_key,...>, --include-non-thin (with --only) and --expect <n>`
     );
   }
   let only: string[] | undefined;
@@ -388,6 +402,11 @@ export function parseBackfillCustomFieldsArgs(argv: readonly string[]): Backfill
       throw new Error('--only needs a comma-separated list of model_keys');
     }
   }
+  if (includeNonThin && only === undefined) {
+    throw new Error(
+      '--include-non-thin needs --only <model_key,...>: it never widens an unscoped run'
+    );
+  }
   let expect: number | undefined;
   if (expectRaw !== undefined) {
     if (!/^(0|[1-9]\d{0,5})$/.test(expectRaw)) throw new Error('--expect needs a whole number');
@@ -398,9 +417,19 @@ export function parseBackfillCustomFieldsArgs(argv: readonly string[]): Backfill
   }
   if (!apply && expect !== undefined) {
     // A dry run only reports whether the plan matches; it never needs the number.
-    return { apply, ...(only ? { only } : {}), expect };
+    return {
+      apply,
+      ...(only ? { only } : {}),
+      expect,
+      ...(includeNonThin ? { includeNonThin } : {}),
+    };
   }
-  return { apply, ...(only ? { only } : {}), ...(expect !== undefined ? { expect } : {}) };
+  return {
+    apply,
+    ...(only ? { only } : {}),
+    ...(expect !== undefined ? { expect } : {}),
+    ...(includeNonThin ? { includeNonThin } : {}),
+  };
 }
 
 const isFilled = (v: unknown): boolean => {
@@ -515,7 +544,8 @@ function sanitizeGapListingsForPlan(rawListings: unknown): GapListing[] {
 export function planBackfill(
   masters: readonly MasterRow[],
   listingsByMaster: ReadonlyMap<string, readonly GapListing[]>,
-  only?: readonly string[]
+  only?: readonly string[],
+  options: { includeNonThin?: boolean } = {}
 ): { planned: PlannedMaster[]; thin: PlannedMaster[] } {
   const safeMasters = denseArrayElements<MasterRow>(masters, MAX_CATALOG_ARRAY_ITEMS, true);
   const safeListingsByMaster =
@@ -570,7 +600,7 @@ export function planBackfill(
       ? ((copyOwnPlainTree(rawSpecs) as Record<string, unknown> | undefined) ?? {})
       : {};
     const rowsBefore = countSpecRows(rawSpecs);
-    if (rowsBefore >= MIN_SPEC_ROWS) continue;
+    if (rowsBefore >= MIN_SPEC_ROWS && !(scope && options.includeNonThin === true)) continue;
 
     const storedIsObject = isPlainRecord(rawStored);
     const blocked = rawStored !== undefined && rawStored !== null && !storedIsObject;
@@ -908,7 +938,13 @@ function normalizeBackfillArgs(rawArgs: unknown): BackfillCustomFieldsArgs {
   const rawApply = readOwnPropStrict(rawArgs, 'apply');
   const rawOnly = readOwnPropStrict(rawArgs, 'only');
   const rawExpect = readOwnPropStrict(rawArgs, 'expect');
-  if (rawApply === OWN_PROP_THREW || rawOnly === OWN_PROP_THREW || rawExpect === OWN_PROP_THREW) {
+  const rawNonThin = readOwnPropStrict(rawArgs, 'includeNonThin');
+  if (
+    rawApply === OWN_PROP_THREW ||
+    rawOnly === OWN_PROP_THREW ||
+    rawExpect === OWN_PROP_THREW ||
+    rawNonThin === OWN_PROP_THREW
+  ) {
     throw new Error('runBackfillCustomFields could not read args properties.');
   }
   const apply = rawApply === true;
@@ -940,10 +976,17 @@ function normalizeBackfillArgs(rawArgs: unknown): BackfillCustomFieldsArgs {
     }
     expect = rawExpect;
   }
+  const includeNonThin = rawNonThin === true;
+  if (includeNonThin && only === undefined) {
+    throw new Error(
+      '--include-non-thin needs --only <model_key,...>: it never widens an unscoped run'
+    );
+  }
   return {
     apply,
     ...(only !== undefined ? { only } : {}),
     ...(expect !== undefined ? { expect } : {}),
+    ...(includeNonThin ? { includeNonThin } : {}),
   };
 }
 
@@ -955,6 +998,7 @@ export async function runBackfillCustomFieldsWith(
   const apply = ownProp(safeArgs, 'apply') === true;
   const only = ownProp(safeArgs, 'only') as readonly string[] | undefined;
   const expect = ownProp(safeArgs, 'expect') as number | undefined;
+  const includeNonThin = ownProp(safeArgs, 'includeNonThin') === true;
   const masters = await readMasters(supabase);
   const onlySet = only ? new Set(only) : undefined;
   const scoped = onlySet ? masters.filter(m => onlySet.has(m.model_key)) : masters;
@@ -971,7 +1015,7 @@ export async function runBackfillCustomFieldsWith(
     supabase,
     scoped.map(m => m.id)
   );
-  const { planned, thin } = planBackfill(scoped, listings, only);
+  const { planned, thin } = planBackfill(scoped, listings, only, { includeNonThin });
 
   for (const s of summarizeByCategory(thin)) {
     logger.info(

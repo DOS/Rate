@@ -675,6 +675,7 @@ async function run() {
       stored?: Row | null;
       failOn?: 'stored' | 'kept';
       masterCategory?: string;
+      masterBrand?: string;
     } = {},
     options: { masterIdHint?: string; itemIdHint?: string } = {}
   ) => {
@@ -696,9 +697,15 @@ async function run() {
         const variant = (item.variants ?? []).find(v => v.id === filter(call, 'id'));
         return { data: variant ? { id: variant.id, item_id: variant.item_id } : null, error: null };
       }
-      if (call.table === 'master_products' && call.op === 'select' && call.cols === 'category_id') {
+      if (
+        call.table === 'master_products' &&
+        call.op === 'select' &&
+        call.cols === 'category_id, brand'
+      ) {
         return {
-          data: extra.masterCategory ? { category_id: extra.masterCategory } : null,
+          data: extra.masterCategory
+            ? { category_id: extra.masterCategory, brand: extra.masterBrand ?? null }
+            : null,
           error: null,
         };
       }
@@ -961,7 +968,9 @@ async function run() {
       masterCategory: 'cat-cameras',
     });
     assert.equal(noMaster.listing?.category_id, 'cat-laptops');
-    assert.ok(!noMaster.calls.some(c => c.table === 'master_products' && c.cols === 'category_id'));
+    assert.ok(
+      !noMaster.calls.some(c => c.table === 'master_products' && c.cols === 'category_id, brand')
+    );
 
     // A 1TB page hinted to the Item's 512GB variant: the hint is not applied,
     // the listing is matched under the hint's Item (DOS/Rate#1197).
