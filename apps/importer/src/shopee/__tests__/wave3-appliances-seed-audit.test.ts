@@ -436,7 +436,9 @@ test('the region-code fold is for TVs only: Samsung monitors keep their key, eve
     ['Màn hình Samsung 24 inch LS24HG320KXXV', 'samsung:ls24hg320kxxv:unknown', 'monitors'],
     [
       'Màn hình Samsung Odyssey G4 G40H 25 inch LS25HG400EEXXV',
-      'samsung:odyssey-g4-g40h:unknown',
+      // The size before the code is skipped since #3688: the code stays in the key, as on the
+      // live master samsung:odyssey-g4-g40h-ls25hg400eexxv.
+      'samsung:odyssey-g4-g40h-ls25hg400eexxv:unknown',
       'monitors',
     ],
     [
