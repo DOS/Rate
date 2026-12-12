@@ -1,5 +1,6 @@
 import type { MetadataRoute } from 'next';
 import {
+  isValidPublicBusinessSlug,
   normalizeBusinessDomain,
   type PublicBusinessListing,
   type PublicBusinessProfile,
@@ -22,7 +23,6 @@ const MAX_SITEMAP_URL_LENGTH = 2_048;
 const MAX_SAME_AS_URLS = 4;
 const ARRAY_INDEX_KEY_RE = /^(?:0|[1-9]\d*)$/;
 const CONTROL_CHAR_RE = /[\p{Cc}\p{Cf}]/u;
-const BUSINESS_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
@@ -30,24 +30,6 @@ const UNSAFE_RECORD_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
   'constructor',
   'prototype',
-]);
-
-const UNSAFE_SITEMAP_SLUG_TOKENS: ReadonlySet<string> = new Set([
-  'null',
-  'undefined',
-  'nan',
-  'na',
-  'none',
-  'infinity',
-  '-infinity',
-  'true',
-  'false',
-  '__proto__',
-  'constructor',
-  'prototype',
-  ...Object.getOwnPropertyNames(Object.prototype).map((key) =>
-    key.toLowerCase()
-  ),
 ]);
 
 function hasLoneSurrogate(value: string): boolean {
@@ -245,19 +227,7 @@ function safeRowLastModified(rawUpdatedAt: unknown): Date | undefined {
 }
 
 function isValidSitemapBusinessSlug(rawSlug: unknown): rawSlug is string {
-  if (typeof rawSlug !== 'string') return false;
-  if (
-    !rawSlug ||
-    rawSlug.length > 256 ||
-    /[\s\p{Cc}\p{Cf}]/u.test(rawSlug) ||
-    hasLoneSurrogate(rawSlug)
-  ) {
-    return false;
-  }
-  if (!BUSINESS_SLUG_RE.test(rawSlug)) {
-    return false;
-  }
-  return !UNSAFE_SITEMAP_SLUG_TOKENS.has(rawSlug);
+  return isValidPublicBusinessSlug(rawSlug);
 }
 
 function isSafeSitemapUrl(url: string): boolean {
@@ -368,15 +338,23 @@ export function computeBusinessAggregateRating(
   for (const rawListing of denseArrayItems<unknown>(listings)) {
     if (!isPlainRecord(rawListing)) continue;
 
-    // Only reviews targeting the organization entity itself belong on
-    // Organization.aggregateRating.
+    // Only reviews targeting an organization catalog entity owned by this
+    // business belong on Organization.aggregateRating. Checking
+    // item_entity_type prevents a product/service/place item linked under a
+    // caller-chosen listing_kind from attributing item reviews to the business.
     const status = safeGetOwn(rawListing, 'status');
     const listingKind = safeGetOwn(rawListing, 'listing_kind');
     const relationshipRole = safeGetOwn(rawListing, 'relationship_role');
+    const rawEntityType = safeGetOwn(rawListing, 'item_entity_type');
+    const itemEntityType =
+      typeof rawEntityType === 'string'
+        ? rawEntityType.trim().toLowerCase()
+        : '';
     if (
       status !== 'approved' ||
       listingKind !== 'organization' ||
-      relationshipRole !== 'owner'
+      relationshipRole !== 'owner' ||
+      itemEntityType !== 'organization'
     ) {
       continue;
     }

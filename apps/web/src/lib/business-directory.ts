@@ -500,6 +500,12 @@ export function inferListingKindFromEntityType(
   }
 }
 
+export function isValidPublicBusinessSlug(rawSlug: unknown): rawSlug is string {
+  if (typeof rawSlug !== 'string') return false;
+  if (!rawSlug || rawSlug.length > 255) return false;
+  return SAFE_SLUG_SEGMENT_RE.test(rawSlug);
+}
+
 export function buildPublicItemHref(
   categorySlug: string | null | undefined,
   itemSlug: string | null | undefined

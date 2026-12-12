@@ -33,6 +33,7 @@ import {
   isBusinessVerificationStatus,
   isListingKind,
   isListingRelationshipRole,
+  isValidPublicBusinessSlug,
   normalizeBusinessDomain,
   normalizeBusinessWebsiteUrl,
   type AdminBusinessListingRow,
@@ -810,7 +811,7 @@ export async function listPublicBusinessSitemapRows(
       const { data, error } = await readClient
         .schema('rate')
         .from('businesses')
-        .select('slug, updated_at')
+        .select('slug')
         .eq('verification_status', 'verified')
         .order('verified_at', { ascending: false, nullsFirst: false })
         .order('created_at', { ascending: false })
@@ -827,9 +828,11 @@ export async function listPublicBusinessSitemapRows(
         const rec = raw as Record<string, unknown>;
         const slug = asString(rec.slug);
         if (!slug) continue;
+        // Omit lastModified because a public business profile's displayed
+        // content also changes when listings or linked item ratings update.
         rows.push({
           slug,
-          updated_at: asString(rec.updated_at),
+          updated_at: null,
         });
       }
 
@@ -863,7 +866,7 @@ export async function getPublicBusinessDetail(
   try {
     let businessRow: Record<string, unknown> | null = null;
 
-    if (CATEGORY_SLUG_RE.test(normalizedSlug)) {
+    if (isValidPublicBusinessSlug(normalizedSlug)) {
       const { data, error } = await readClient
         .schema('rate')
         .from('businesses')

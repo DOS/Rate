@@ -28,6 +28,10 @@ import {
 const testDir = dirname(fileURLToPath(import.meta.url));
 const webSrcDir = join(testDir, '..', '..');
 
+function entryPathname(url: string): string {
+  return new URL(url).pathname;
+}
+
 function makeBusiness(
   overrides: Partial<PublicBusinessProfile> = {}
 ): PublicBusinessProfile {
@@ -123,11 +127,11 @@ function createFakeSitemapReadClient(
 }
 
 async function main(): Promise<void> {
-  // 1. staticEntries includes /businesses and honors optional latestBusiness date
+  // 1. staticEntries includes /businesses (host-independent) and honors optional latestBusiness date
   {
     const noDateEntries = staticEntries(null);
     const bizIndexNoDate = noDateEntries.find(
-      (entry) => entry.url === 'https://rate.vn/businesses'
+      (entry) => entryPathname(entry.url) === '/businesses'
     );
     assert.ok(bizIndexNoDate, 'staticEntries(null) must include /businesses');
     assert.equal(
@@ -141,7 +145,7 @@ async function main(): Promise<void> {
     const latestBiz = new Date('2026-12-11T08:30:00.000Z');
     const withDateEntries = staticEntries(null, undefined, latestBiz);
     const bizIndexWithDate = withDateEntries.find(
-      (entry) => entry.url === 'https://rate.vn/businesses'
+      (entry) => entryPathname(entry.url) === '/businesses'
     );
     assert.ok(bizIndexWithDate);
     assert.equal(
@@ -157,7 +161,7 @@ async function main(): Promise<void> {
       revokedDate as unknown as Date
     );
     const bizIndexInvalidDate = invalidDateEntries.find(
-      (entry) => entry.url === 'https://rate.vn/businesses'
+      (entry) => entryPathname(entry.url) === '/businesses'
     );
     assert.ok(bizIndexInvalidDate);
     assert.equal(bizIndexInvalidDate.lastModified, undefined);
@@ -196,8 +200,7 @@ async function main(): Promise<void> {
         'throwing DB client must fall back cleanly to []'
       );
 
-      // Page cap & inner row cap guard: full pages of empty slugs stop at maxPages,
-      // and excess rows in a single response are capped at boundedLimit.
+      // Page cap & inner row cap guard, and unreliable updated_at omitted (null)
       const excessClient = createFakeSitemapReadClient([
         {
           data: [
@@ -215,7 +218,7 @@ async function main(): Promise<void> {
       const cappedRows = await listPublicBusinessSitemapRows(2);
       assert.equal(excessClient.getCalls(), 1);
       assert.deepEqual(cappedRows, [
-        { slug: 'cellphones-com-vn', updated_at: '2026-12-10T00:00:00.000Z' },
+        { slug: 'cellphones-com-vn', updated_at: null },
         { slug: 'fptshop-com-vn', updated_at: null },
       ]);
 
@@ -241,7 +244,6 @@ async function main(): Promise<void> {
       // Page 2+ throw preserves page 1 rows consistently with PostgREST error
       const page1Rows = Array.from({ length: 1_000 }, (_, i) => ({
         slug: `biz-${i}`,
-        updated_at: null,
       }));
       const partialThrowClient = createFakeSitemapReadClient([
         { data: page1Rows, error: null },
@@ -289,13 +291,13 @@ async function main(): Promise<void> {
       assert.ok(Array.isArray(offlineEntries) && offlineEntries.length > 0);
       assert.ok(
         offlineEntries.some(
-          (entry) => entry.url === 'https://rate.vn/businesses'
+          (entry) => entryPathname(entry.url) === '/businesses'
         ),
         'offline sitemap() must still emit /businesses index'
       );
       assert.equal(
         offlineEntries.some((entry) =>
-          entry.url.startsWith('https://rate.vn/businesses/')
+          entryPathname(entry.url).startsWith('/businesses/')
         ),
         false,
         'offline sitemap() must emit zero /businesses/[slug] entries'
@@ -304,31 +306,35 @@ async function main(): Promise<void> {
       // 3b. Catalog read rejects, but businesses read succeeds -> business entries preserved
       const liveBizClient = createFakeSitemapReadClient([
         {
-          data: [
-            {
-              slug: 'cellphones-com-vn',
-              updated_at: '2026-12-11T10:00:00.000Z',
-            },
-          ],
+          data: [{ slug: 'cellphones-com-vn' }, { slug: 'na' }],
           error: null,
         },
       ]);
       setBusinessesTestOverrides({ readClient: liveBizClient.client });
       const partialFallback = await sitemap();
       const bizIndex = partialFallback.find(
-        (entry) => entry.url === 'https://rate.vn/businesses'
+        (entry) => entryPathname(entry.url) === '/businesses'
       );
       const bizDetail = partialFallback.find(
-        (entry) => entry.url === 'https://rate.vn/businesses/cellphones-com-vn'
+        (entry) => entryPathname(entry.url) === '/businesses/cellphones-com-vn'
+      );
+      const routableShortSlug = partialFallback.find(
+        (entry) => entryPathname(entry.url) === '/businesses/na'
       );
       assert.ok(bizIndex, 'partial fallback must include /businesses');
       assert.equal(
-        (bizIndex.lastModified as Date).toISOString(),
-        '2026-12-11T10:00:00.000Z'
+        bizIndex.lastModified,
+        undefined,
+        'omits lastModified when no reliable page-level date exists'
       );
       assert.ok(
         bizDetail,
         'catalog failure must not drop verified business profile entries'
+      );
+      assert.equal(bizDetail.lastModified, undefined);
+      assert.ok(
+        routableShortSlug,
+        'routable lowercase slugs like "na" must be included in sitemap'
       );
     } finally {
       resetBusinessesTestOverrides();
@@ -346,11 +352,11 @@ async function main(): Promise<void> {
         { slug: 'cellphones-com-vn', updated_at: '2026-12-10T12:00:00.000Z' },
         { slug: 'cellphones-com-vn', updated_at: '2026-12-11T12:00:00.000Z' },
         { slug: 'fptshop-com-vn', updated_at: null },
+        { slug: 'na', updated_at: null },
+        { slug: 'none', updated_at: null },
         { slug: 'UpperCase-Slug', updated_at: '2026-12-10T00:00:00.000Z' },
         { slug: '../etc/passwd', updated_at: '2026-12-10T00:00:00.000Z' },
         { slug: '__proto__', updated_at: '2026-12-10T00:00:00.000Z' },
-        { slug: 'constructor', updated_at: '2026-12-10T00:00:00.000Z' },
-        { slug: 'null', updated_at: '2026-12-10T00:00:00.000Z' },
         {
           slug: 'bad</script><script>alert(1)</script>',
           updated_at: '2026-12-10T00:00:00.000Z',
@@ -361,7 +367,7 @@ async function main(): Promise<void> {
       baseUrl: 'https://rate.vn///',
     });
 
-    assert.equal(entries.length, 3);
+    assert.equal(entries.length, 5);
     assert.equal(
       entries[0]?.url,
       'https://rate.vn/businesses/cellphones-com-vn'
@@ -374,8 +380,10 @@ async function main(): Promise<void> {
     assert.equal(entries[0]?.priority, 0.82);
     assert.equal(entries[1]?.url, 'https://rate.vn/businesses/fptshop-com-vn');
     assert.equal(entries[1]?.lastModified, undefined);
-    assert.equal(entries[2]?.url, 'https://rate.vn/businesses/valid-biz');
-    assert.equal(entries[2]?.lastModified, undefined);
+    assert.equal(entries[2]?.url, 'https://rate.vn/businesses/na');
+    assert.equal(entries[3]?.url, 'https://rate.vn/businesses/none');
+    assert.equal(entries[4]?.url, 'https://rate.vn/businesses/valid-biz');
+    assert.equal(entries[4]?.lastModified, undefined);
 
     // Malformed baseUrl falls back to https://rate.vn
     const fallbackBase = buildSitemapBusinessEntries({
@@ -432,12 +440,13 @@ async function main(): Promise<void> {
   {
     const business = makeBusiness();
     const listings = [
-      // Approved organization listing owned by this business -> counted
+      // Approved organization catalog entity owned by this business -> counted
       makeListing({
         id: 'list-org-1',
         item_id: 'item-org-a',
         listing_kind: 'organization',
         relationship_role: 'owner',
+        item_entity_type: 'organization',
         user_rating_weighted: 4.8,
         authentic_review_count: 30,
       }),
@@ -447,6 +456,7 @@ async function main(): Promise<void> {
         item_id: 'item-org-a',
         listing_kind: 'organization',
         relationship_role: 'owner',
+        item_entity_type: 'organization',
         user_rating_weighted: 3.0,
         authentic_review_count: 10,
       }),
@@ -456,10 +466,21 @@ async function main(): Promise<void> {
         item_id: 'item-org-b',
         listing_kind: 'organization',
         relationship_role: 'owner',
+        item_entity_type: 'organization',
         user_rating_weighted: 0,
         average_rating: 4.0,
         authentic_review_count: 0,
         total_reviews: 10,
+      }),
+      // Mismatched item_entity_type ('product') must NOT be attributed even if listing_kind is 'organization'
+      makeListing({
+        id: 'list-mismatched-entity',
+        item_id: 'item-phone-mismatched',
+        listing_kind: 'organization',
+        relationship_role: 'owner',
+        item_entity_type: 'product',
+        user_rating_weighted: 1.5,
+        authentic_review_count: 400,
       }),
       // Product sold by this retailer must NOT be attributed to Organization.aggregateRating
       makeListing({
@@ -467,6 +488,7 @@ async function main(): Promise<void> {
         item_id: 'item-phone',
         listing_kind: 'product',
         relationship_role: 'authorized_seller',
+        item_entity_type: 'product',
         user_rating_weighted: 2.0,
         authentic_review_count: 500,
       }),
@@ -476,6 +498,7 @@ async function main(): Promise<void> {
         item_id: 'item-bad',
         listing_kind: 'organization',
         relationship_role: 'owner',
+        item_entity_type: 'organization',
         user_rating_weighted: 8.6,
         authentic_review_count: 100,
       }),
@@ -531,8 +554,18 @@ async function main(): Promise<void> {
     );
   }
 
-  // 6. Unverified domain sameAs gating, product-only business omits aggregateRating, and strict 5-star guards
+  // 6. Routable slugs ("na"/"none"), unverified domain sameAs gating, and strict 5-star guards
   {
+    // Routable slug "na" keeps its canonical profile URL in Organization & BreadcrumbList
+    const shortSlugGraph = buildBusinessDetailJsonLd({
+      business: makeBusiness({ slug: 'na', name: 'NA Corp' }),
+      listings: [],
+    });
+    const shortOrg = shortSlugGraph['@graph'].find(
+      (node) => node['@type'] === 'Organization'
+    ) as BusinessOrganizationJsonLdNode;
+    assert.equal(shortOrg.url, 'https://rate.vn/businesses/na');
+
     // Unverified domain (domain_verified_at: null) must NOT emit sameAs
     const unverifiedDomainGraph = buildBusinessDetailJsonLd({
       business: makeBusiness({
@@ -542,10 +575,10 @@ async function main(): Promise<void> {
         additional_domains: ['other.vn'],
       }),
       listings: [
-        // Product listing alone must not produce Organization.aggregateRating
         makeListing({
           listing_kind: 'product',
           relationship_role: 'seller',
+          item_entity_type: 'product',
           user_rating_weighted: 4.9,
           authentic_review_count: 150,
         }),
@@ -610,7 +643,7 @@ async function main(): Promise<void> {
     assert.equal(unsafeOrg.sameAs, undefined);
     assert.equal(unsafeOrg.aggregateRating, undefined);
 
-    // Rejects > 5, < 1, 0, non-approved status, and zero reviewCount
+    // Rejects > 5, < 1, 0, non-approved status, non-organization entity, and zero reviewCount
     assert.equal(
       computeBusinessAggregateRating([
         makeListing({ user_rating_weighted: 9.2, authentic_review_count: 50 }),
@@ -624,6 +657,13 @@ async function main(): Promise<void> {
           id: 'pending-org',
           item_id: 'item-pending',
           status: 'pending_review',
+          user_rating_weighted: 4.8,
+          authentic_review_count: 10,
+        }),
+        makeListing({
+          id: 'null-entity-type',
+          item_id: 'item-null-entity',
+          item_entity_type: null,
           user_rating_weighted: 4.8,
           authentic_review_count: 10,
         }),
@@ -665,6 +705,7 @@ async function main(): Promise<void> {
         makeListing({
           listing_kind: 'organization',
           relationship_role: 'owner',
+          item_entity_type: 'organization',
           user_rating_weighted: 4.9,
           authentic_review_count: 12,
         }),
@@ -724,6 +765,14 @@ async function main(): Promise<void> {
     assert.ok(
       detailPageSrc.includes('buildBusinessDetailJsonLd'),
       'businesses/[slug]/page.tsx must use buildBusinessDetailJsonLd'
+    );
+    assert.ok(
+      detailPageSrc.includes('computeBusinessAggregateRating'),
+      'businesses/[slug]/page.tsx must compute visible organization rating from the same source as JSON-LD'
+    );
+    assert.ok(
+      detailPageSrc.includes('data-testid="business-organization-rating"'),
+      'businesses/[slug]/page.tsx must render visible StarRating matching emitted aggregateRating'
     );
     assert.ok(
       detailPageSrc.includes('<JsonLd '),

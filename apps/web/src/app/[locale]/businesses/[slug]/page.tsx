@@ -15,7 +15,10 @@ import {
 import { Link } from '@/lib/navigation';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import JsonLd from '@/components/seo/JsonLd';
-import { buildBusinessDetailJsonLd } from '@/lib/business-seo';
+import {
+  buildBusinessDetailJsonLd,
+  computeBusinessAggregateRating,
+} from '@/lib/business-seo';
 import {
   SITE_URL,
   buildRobotsMetadata,
@@ -215,9 +218,12 @@ export default async function BusinessProfilePage({
   const websiteHref = business.primary_domain
     ? `https://${business.primary_domain}`
     : business.website_url;
+  const organizationRating = computeBusinessAggregateRating(listings);
   const businessJsonLd = buildBusinessDetailJsonLd({
     business,
     listings,
+    ratingValue: organizationRating?.ratingValue ?? null,
+    reviewCount: organizationRating?.reviewCount ?? null,
     homeLabel: copy.homeLabel,
     directoryLabel: copy.directoryLabel,
   });
@@ -283,6 +289,19 @@ export default async function BusinessProfilePage({
                     <p className="mt-[4px] mb-[0px] text-[13px] text-fg-secondary">
                       {copy.legalNameLabel}: {business.legal_name}
                     </p>
+                  )}
+
+                  {organizationRating && (
+                    <div
+                      className="mt-[8px]"
+                      data-testid="business-organization-rating"
+                    >
+                      <StarRating
+                        value={organizationRating.ratingValue}
+                        count={organizationRating.reviewCount}
+                        size="md"
+                      />
+                    </div>
                   )}
 
                   {websiteHref && (
@@ -368,7 +387,10 @@ export default async function BusinessProfilePage({
             >
               {listings.map((listing) => {
                 const effectiveRating =
-                  listing.user_rating_weighted ?? listing.average_rating;
+                  listing.user_rating_weighted != null &&
+                  listing.user_rating_weighted > 0
+                    ? listing.user_rating_weighted
+                    : listing.average_rating;
                 const effectiveReviewCount =
                   listing.authentic_review_count > 0
                     ? listing.authentic_review_count
