@@ -459,11 +459,11 @@ const TRADE_IN_PHRASE = new RegExp(
 /**
  * Defect or opened-box words of a variant name: a marketplace seller lists a returned or
  * damaged unit under the device's name and states it only on the variant ("Galaxy Buds3 Pro
- * - Quicksand White, mở ra có lỗi - chưa qua sử dụng"). "không có lỗi" and "không bị lỗi" are
- * a promise of a good unit, not a defect.
+ * - Quicksand White, mở ra có lỗi - chưa qua sử dụng"). "không có lỗi", "không bị lỗi" and a warranty
+ * condition ("nếu có lỗi 1 đổi 1", "hoàn tiền nếu hàng lỗi") are a promise of a good unit, not a defect.
  */
 const DEFECTIVE_VARIANT_NAME =
-  /(?<!không\s)(?:có\s*lỗi|bị\s*lỗi|lỗi\s*khi\s*mở|hàng\s*lỗi|đã\s*mở\s*hộp)/iu;
+  /(?<!(?:không|nếu|khi|trường\s*hợp|hoặc|if)\s+)(?:có\s*lỗi|bị\s*lỗi|lỗi\s*khi\s*mở|hàng\s*lỗi|đã\s*mở\s*hộp)/iu;
 
 /**
  * Condition of a listing from its variant names (DOS/Rate#3676). The title decides first

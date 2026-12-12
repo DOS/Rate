@@ -87,6 +87,14 @@ test('#3676 detectVariantCondition: only a listing whose every variant is defect
   assert.equal(detectVariantCondition([defective[0], { name: 'Silver' }]), 'new');
   assert.equal(detectVariantCondition([{ name: 'Silver, không có lỗi' }]), 'new');
   assert.equal(detectVariantCondition([{ name: 'Silver, không bị lỗi' }]), 'new');
+  for (const name of [
+    'Bảo hành 12 tháng, nếu có lỗi 1 đổi 1',
+    'Đen - nếu bị lỗi đổi mới trong 7 ngày',
+    'Hoàn tiền nếu hàng lỗi',
+    'Silver, không  có lỗi',
+  ]) {
+    assert.equal(detectVariantCondition([{ name }]), 'new', name);
+  }
   assert.equal(detectVariantCondition([]), 'new');
   assert.equal(detectVariantCondition([{ modelId: 'x' }]), 'new');
   assert.equal(detectVariantCondition(undefined), 'new');
