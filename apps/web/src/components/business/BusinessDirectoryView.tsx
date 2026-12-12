@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useId, useState } from 'react';
+import { useCallback, useId, useRef, useState } from 'react';
 import {
   BsArrowRight,
   BsBuilding,
@@ -32,7 +32,7 @@ export interface BusinessDirectoryViewProps {
   readonly initialTotal: number;
 }
 
-type RoleFilterGroupKey =
+export type RoleFilterGroupKey =
   | 'all'
   | 'manufacturer_brand'
   | 'seller_distributor'
@@ -40,40 +40,52 @@ type RoleFilterGroupKey =
   | 'place_operator'
   | 'developer_contractor';
 
-interface RoleFilterGroup {
+export interface RoleFilterGroup {
   readonly key: RoleFilterGroupKey;
-  readonly apiRole: BusinessType | null;
   readonly matches: readonly BusinessType[];
 }
 
-const ROLE_FILTER_GROUPS: readonly RoleFilterGroup[] = [
-  { key: 'all', apiRole: null, matches: [] },
+export const ROLE_FILTER_GROUPS: readonly RoleFilterGroup[] = [
+  { key: 'all', matches: [] },
   {
     key: 'manufacturer_brand',
-    apiRole: 'manufacturer',
     matches: ['manufacturer', 'brand'],
   },
   {
     key: 'seller_distributor',
-    apiRole: 'seller',
     matches: ['seller', 'distributor'],
   },
   {
     key: 'service_provider',
-    apiRole: 'service_provider',
     matches: ['service_provider'],
   },
   {
     key: 'place_operator',
-    apiRole: 'place_operator',
     matches: ['place_operator'],
   },
   {
     key: 'developer_contractor',
-    apiRole: 'developer_contractor',
     matches: ['developer_contractor'],
   },
 ];
+
+export function buildBusinessDirectoryApiUrl(
+  query: string,
+  group: RoleFilterGroupKey,
+  limit = 36
+): string {
+  const params = new URLSearchParams();
+  const trimmed = query.trim();
+  if (trimmed) params.set('q', trimmed);
+  const groupDef = ROLE_FILTER_GROUPS.find((g) => g.key === group);
+  if (groupDef) {
+    for (const role of groupDef.matches) {
+      params.append('role', role);
+    }
+  }
+  params.set('limit', String(limit));
+  return `/api/v1/rate/businesses?${params.toString()}`;
+}
 
 interface DirectoryCopy {
   readonly eyebrow: string;
@@ -225,27 +237,21 @@ export default function BusinessDirectoryView({
   const [total, setTotal] = useState(initialTotal);
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const requestSeqRef = useRef(0);
 
   const fetchBusinesses = useCallback(
     async (nextQuery: string, nextGroup: RoleFilterGroupKey) => {
+      const requestSeq = ++requestSeqRef.current;
       setLoading(true);
       setErrorMessage(null);
       try {
-        const params = new URLSearchParams();
-        const trimmed = nextQuery.trim();
-        if (trimmed) params.set('q', trimmed);
-        const groupDef = ROLE_FILTER_GROUPS.find((g) => g.key === nextGroup);
-        if (groupDef?.apiRole) {
-          params.set('role', groupDef.apiRole);
-        }
-        params.set('limit', '36');
-
-        const url = `/api/v1/rate/businesses?${params.toString()}`;
+        const url = buildBusinessDirectoryApiUrl(nextQuery, nextGroup);
         const response = await fetch(url, {
           method: 'GET',
           cache: 'no-store',
           redirect: 'error',
         });
+        if (requestSeq !== requestSeqRef.current) return;
         if (!response.ok) {
           setErrorMessage(copy.errorLabel);
           return;
@@ -257,6 +263,7 @@ export default function BusinessDirectoryView({
             total?: number;
           };
         };
+        if (requestSeq !== requestSeqRef.current) return;
         if (!json.ok || !json.data) {
           setErrorMessage(copy.errorLabel);
           return;
@@ -269,9 +276,12 @@ export default function BusinessDirectoryView({
           typeof json.data.total === 'number' ? json.data.total : rows.length
         );
       } catch {
+        if (requestSeq !== requestSeqRef.current) return;
         setErrorMessage(copy.errorLabel);
       } finally {
-        setLoading(false);
+        if (requestSeq === requestSeqRef.current) {
+          setLoading(false);
+        }
       }
     },
     [copy.errorLabel]

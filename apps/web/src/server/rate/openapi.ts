@@ -5100,7 +5100,8 @@ function buildBaseRateOpenApiSpec(
               name: 'role',
               in: 'query',
               required: false,
-              description: 'Filter by multi-role business capability.',
+              description:
+                'Filter by multi-role business capability. May be repeated (e.g. role=manufacturer&role=brand) or comma-separated to match businesses holding at least one requested role.',
               schema: {
                 type: 'string',
                 enum: [
@@ -5114,6 +5115,14 @@ function buildBaseRateOpenApiSpec(
                   'other',
                 ],
               },
+            },
+            {
+              name: 'roles',
+              in: 'query',
+              required: false,
+              description:
+                'Comma-separated business roles (e.g. roles=manufacturer,brand). Matches verified businesses holding at least one requested role.',
+              schema: { type: 'string', maxLength: 256 },
             },
             {
               name: 'limit',

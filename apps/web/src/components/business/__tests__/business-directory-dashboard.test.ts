@@ -6,7 +6,10 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
 
-import BusinessDirectoryView from '../BusinessDirectoryView';
+import BusinessDirectoryView, {
+  ROLE_FILTER_GROUPS,
+  buildBusinessDirectoryApiUrl,
+} from '../BusinessDirectoryView';
 import BusinessOwnerDashboard from '../BusinessOwnerDashboard';
 import {
   generateMetadata as generateDirectoryMetadata,
@@ -16,7 +19,10 @@ import {
   dynamic as portalDynamic,
   generateMetadata as generatePortalMetadata,
 } from '../../../app/[locale]/business/page';
-import type { PublicBusinessProfile } from '@/lib/business-directory';
+import {
+  parseBusinessRoleFilters,
+  type PublicBusinessProfile,
+} from '@/lib/business-directory';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const businessCompDir = join(testDir, '..');
@@ -195,6 +201,57 @@ async function main() {
 
   assert.equal(directoryRevalidate, 300);
   assert.equal(portalDynamic, 'force-dynamic');
+
+  // 1b. Grouped role filter pill URL generation & API parser round-trip (DOS/Rate#3700)
+  const allUrl = new URL(
+    buildBusinessDirectoryApiUrl('', 'all'),
+    'https://rate.vn'
+  );
+  assert.equal(allUrl.pathname, '/api/v1/rate/businesses');
+  assert.deepEqual(allUrl.searchParams.getAll('role'), []);
+  assert.equal(allUrl.searchParams.get('limit'), '36');
+
+  const mfgBrandUrl = new URL(
+    buildBusinessDirectoryApiUrl('', 'manufacturer_brand'),
+    'https://rate.vn'
+  );
+  assert.deepEqual(mfgBrandUrl.searchParams.getAll('role'), [
+    'manufacturer',
+    'brand',
+  ]);
+  assert.equal(mfgBrandUrl.searchParams.get('role'), 'manufacturer');
+
+  const sellerDistUrl = new URL(
+    buildBusinessDirectoryApiUrl('  cellphones.com.vn  ', 'seller_distributor'),
+    'https://rate.vn'
+  );
+  assert.equal(sellerDistUrl.searchParams.get('q'), 'cellphones.com.vn');
+  assert.deepEqual(sellerDistUrl.searchParams.getAll('role'), [
+    'seller',
+    'distributor',
+  ]);
+  assert.equal(sellerDistUrl.searchParams.get('role'), 'seller');
+
+  const serviceUrl = new URL(
+    buildBusinessDirectoryApiUrl('', 'service_provider'),
+    'https://rate.vn'
+  );
+  assert.deepEqual(serviceUrl.searchParams.getAll('role'), [
+    'service_provider',
+  ]);
+
+  for (const group of ROLE_FILTER_GROUPS) {
+    const built = new URL(
+      buildBusinessDirectoryApiUrl('', group.key),
+      'https://rate.vn'
+    );
+    const parsed = parseBusinessRoleFilters(built.searchParams);
+    assert.deepEqual(
+      parsed,
+      { ok: true, roles: group.matches },
+      `Group "${group.key}" URL must round-trip cleanly through parseBusinessRoleFilters`
+    );
+  }
 
   // 2. Source hygiene & security guards on all Business Directory & Dashboard files
   const filesToCheck = [
