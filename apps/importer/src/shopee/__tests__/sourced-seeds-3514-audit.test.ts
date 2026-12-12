@@ -12,10 +12,16 @@ import { KeySpecsSchema, ProductSpecificationsSchema, splitModelKey } from '@rep
 import { applyCategorySpecTemplate } from '@repo/shared-data/rules';
 import { FLAGSHIP_DEVICES_TO_SEED, flagshipSeedsByItem } from '../flagship-seed-data.js';
 import { SOURCED_SEEDS_3514 } from '../flagship-seed-sourced-3514.js';
-import { auditedSpecGroups } from '../jobs/backfill-specs.js';
+import {
+  auditedSpecGroups,
+  parseBackfillSpecsArgs,
+  seedMasterSpecUpdate,
+} from '../jobs/backfill-specs.js';
+import { parsePublishMastersArgs, publishBlockers } from '../jobs/publish-masters.js';
 import { ProductNormalizer, detectCategorySlug } from '../product-normalizer.js';
 import {
   SOURCED_SEED_SETS,
+  evaluateElectronicsDraftPublish,
   isFullySourcedSeed,
   isSourcedSeedModelKey,
   unsourcedSpecGroups,
@@ -202,12 +208,19 @@ test('colours match the colours column, so a seed update writes them (#1955)', (
   }
 });
 
-test('no seed carries a price; only the Tab A11 Wi-Fi seed carries one Samsung picture (#3664)', () => {
+test('no seed carries a price; unpublished seeds carry one official manufacturer picture (#3514, #3664)', () => {
+  const expectedImageHosts: Record<string, RegExp> = {
+    'oppo:a7-pro:128gb': /^https:\/\/www\.oppo\.com\/content\/dam\/oppo_com\//,
+    'samsung:galaxy-tab-s10-fe:256gb': /^https:\/\/images\.samsung\.com\/is\/image\/samsung\//,
+    'samsung:galaxy-tab-a11-wi-fi:64gb': /^https:\/\/images\.samsung\.com\/is\/image\/samsung\//,
+  };
   for (const seed of SEEDS) {
-    if (seed.model_key === 'samsung:galaxy-tab-a11-wi-fi:64gb') {
+    const pattern = expectedImageHosts[seed.model_key];
+    if (pattern) {
       assert.equal(seed.images.length, 1, seed.model_key);
-      assert.match(seed.images[0]!, /^https:\/\/images\.samsung\.com\/is\/image\/samsung\//);
+      assert.match(seed.images[0]!, pattern, seed.model_key);
     } else {
+      assert.equal(seed.model_key, 'apple:ipad-air-m4-13:1024gb', seed.model_key);
       assert.deepEqual(seed.images, [], seed.model_key);
     }
     assert.ok(!('min_price' in seed), seed.model_key);
@@ -270,6 +283,7 @@ test('Tab A11 Wi-Fi keys apart from the LTE model; the Plus and other tablets ar
   // The LTE master keeps its published key.
   for (const lte of [
     'Samsung Galaxy Tab A11 4G 4GB 64GB',
+    'Samsung Galaxy Tab A11 4GB 64GB',
     'Máy Tính Bảng Samsung Galaxy Tab A11 LTE - X135G (4G/64GB/Xám)',
     'Samsung Galaxy Tab A11 4G (4GB+64G) X135G Xám',
   ]) {
@@ -323,4 +337,89 @@ test('the seed deltas the manufacturer pages state are pinned', () => {
   const oppo = by('oppo:a7-pro:128gb');
   assert.equal(oppo.ram_gb, 8);
   assert.equal(oppo.storage_gb, 128);
+});
+
+const UNPUBLISHED_KEYS = [
+  'oppo:a7-pro:128gb',
+  'samsung:galaxy-tab-s10-fe:256gb',
+  'samsung:galaxy-tab-a11-wi-fi:64gb',
+] as const;
+
+test('each unpublished seed passes publish-masters seed mode once drafted with its image and specs', () => {
+  for (const key of UNPUBLISHED_KEYS) {
+    const seed = SEEDS.find(s => s.model_key === key)!;
+    assert.ok(seed, key);
+    const categoryId = `cat-${seed.categorySlug}`;
+    const update = seedMasterSpecUpdate(null, seed);
+    const row = {
+      id: `draft-${seed.slug}`,
+      model_key: seed.model_key,
+      slug: seed.slug,
+      status: 'draft',
+      category_id: categoryId,
+      images: [...seed.images],
+      thumbnail: seed.images[0],
+      specifications: update.specifications as never,
+    };
+    assert.deepEqual(publishBlockers(row, seed, categoryId), [], seed.model_key);
+    assert.ok(
+      publishBlockers({ ...row, images: [], thumbnail: null }, seed, categoryId).length > 0,
+      `${seed.model_key}: a draft with no picture must be refused`
+    );
+  }
+});
+
+test('the #3514 backfill-specs and publish-masters commands parse for the planned keys', () => {
+  const backfill = parseBackfillSpecsArgs([
+    '--only',
+    WAVE_KEYS.join(','),
+    '--insert-missing',
+    '--apply',
+    '--expect',
+    '4',
+    '--expect-inserts',
+    '3',
+  ]);
+  assert.deepEqual([...backfill.only!].sort(), [...WAVE_KEYS].sort());
+  assert.equal(backfill.insertMissing, true);
+  assert.equal(backfill.expect, 4);
+  assert.equal(backfill.expectInserts, 3);
+
+  const publish = parsePublishMastersArgs([
+    '--only',
+    UNPUBLISHED_KEYS.join(','),
+    '--apply',
+    '--expect',
+    '3',
+  ]);
+  assert.equal('crawled' in publish && publish.crawled === true, false);
+  assert.deepEqual(
+    [...(publish as { only: readonly string[] }).only].sort(),
+    [...UNPUBLISHED_KEYS].sort()
+  );
+  assert.equal((publish as { expect?: number }).expect, 3);
+});
+
+test('the publish predicate lets each #3514 seed publish once it has a crawled listing', () => {
+  for (const seed of SEEDS) {
+    const image =
+      seed.images[0] ?? 'https://www.apple.com/v/ipad-air/specs/images/meta/ipad-air_og.png';
+    const decision = evaluateElectronicsDraftPublish({
+      master: { model_key: seed.model_key, category_id: 'cat', images: [image] },
+      publishedCategoryIds: ['cat'],
+      listings: [{ platform: 'cellphones', origin: 'crawl' }],
+    });
+    assert.equal(
+      decision.publishable,
+      true,
+      `${seed.model_key}: ${JSON.stringify(decision.blockers)}`
+    );
+  }
+});
+
+test('flagshipSeedsByItem keeps empty Item images for existing multi-size Items (#3514)', () => {
+  const byKey = new Map(flagshipSeedsByItem().map(item => [item.itemKey, item]));
+  assert.deepEqual(byKey.get('oppo:a7-pro')?.images, []);
+  assert.deepEqual(byKey.get('samsung:galaxy-tab-s10-fe')?.images, []);
+  assert.equal(byKey.get('samsung:galaxy-tab-a11-wi-fi')?.images.length, 1);
 });
