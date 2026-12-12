@@ -1,4 +1,5 @@
 import { collapseRun } from './locale-format';
+import { isValidPublicBusinessSlug } from './business-directory';
 import { isValidComboSlugToken } from './combo-cart-links';
 import {
   MAX_VALID_VND_PRICE,
@@ -1228,7 +1229,20 @@ export type OgTruthCardTarget =
       readonly locale?: string | null;
       readonly format?: OgTruthCardFormat;
       readonly download?: boolean;
+    }
+  | {
+      readonly type: 'business';
+      readonly slug: string;
+      readonly locale?: string | null;
+      readonly format?: OgTruthCardFormat;
+      readonly download?: boolean;
     };
+
+export interface BusinessOgTruthCardPathOptions {
+  readonly locale?: string | null;
+  readonly format?: OgTruthCardFormat;
+  readonly download?: boolean;
+}
 
 const OG_CATALOG_SLUG_REGEX = /^(?=.*[a-zA-Z0-9])[a-zA-Z0-9._-]+$/;
 const OG_VERSUS_SIDE_LEADING_RE = /^[a-zA-Z0-9]/;
@@ -1425,6 +1439,23 @@ export function buildOgTruthCardPath(target: OgTruthCardTarget): string {
       'shippingVnd',
       String(normalizeZero(shippingVnd))
     );
+  } else if (rawType === 'business') {
+    const rawSlug = ownProp(target, 'slug');
+    if (typeof rawSlug !== 'string' || HAS_LONE_SURROGATE_RE.test(rawSlug)) {
+      return SHARE_IMAGE.url;
+    }
+    const cleanSlug = rawSlug
+      .replace(CONTROL_CHARS_GLOBAL_RE, '')
+      .trim()
+      .toLowerCase();
+    if (
+      !isValidPublicBusinessSlug(cleanSlug) ||
+      !isValidOgSlug(cleanSlug, 120)
+    ) {
+      return SHARE_IMAGE.url;
+    }
+    appendQueryParam(queryParts, 'type', 'business');
+    appendQueryParam(queryParts, 'slug', cleanSlug);
   } else {
     return SHARE_IMAGE.url;
   }
@@ -1437,6 +1468,42 @@ export function buildOgTruthCardPath(target: OgTruthCardTarget): string {
     appendQueryParam(queryParts, 'download', '1');
   }
   return `/api/v1/rate/og?${queryParts.join('&')}`;
+}
+
+export function buildBusinessOgTruthCardPath(
+  slug: string,
+  options?: BusinessOgTruthCardPathOptions | string | null
+): string {
+  if (typeof slug !== 'string') return SHARE_IMAGE.url;
+  const target = Object.create(null) as {
+    type: 'business';
+    slug: string;
+    locale?: string;
+    format?: OgTruthCardFormat;
+    download?: boolean;
+  };
+  setOwnProperty(target, 'type', 'business');
+  setOwnProperty(target, 'slug', slug);
+  if (typeof options === 'string') {
+    setOwnProperty(target, 'locale', options);
+  } else if (options !== null && options !== undefined) {
+    if (!isPlainRecord(options)) {
+      return SHARE_IMAGE.url;
+    }
+    const rawLocale = ownProp(options, 'locale');
+    if (typeof rawLocale === 'string') {
+      setOwnProperty(target, 'locale', rawLocale);
+    }
+    const rawFormat = ownProp(options, 'format');
+    if (rawFormat === 'social' || rawFormat === 'og') {
+      setOwnProperty(target, 'format', rawFormat);
+    }
+    const rawDownload = ownProp(options, 'download');
+    if (rawDownload === true) {
+      setOwnProperty(target, 'download', true);
+    }
+  }
+  return buildOgTruthCardPath(target);
 }
 
 export function buildOgTruthCardImage(
