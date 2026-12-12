@@ -15,10 +15,7 @@ import {
 import { Link } from '@/lib/navigation';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import JsonLd from '@/components/seo/JsonLd';
-import {
-  buildBusinessDetailJsonLd,
-  computeBusinessAggregateRating,
-} from '@/lib/business-seo';
+import { buildBusinessDetailJsonLd } from '@/lib/business-seo';
 import {
   SITE_URL,
   buildRobotsMetadata,
@@ -28,7 +25,10 @@ import {
 } from '@/lib/seo';
 import { formatPriceVnd } from '@/lib/locale-format';
 import { getCachedPopulatedCategorySlugs } from '@/server/rate';
-import { getPublicBusinessDetail } from '@/server/rate/businesses';
+import {
+  getPublicBusinessDetail,
+  getPublicBusinessOrganizationRating,
+} from '@/server/rate/businesses';
 import ProductImage from '@/components/elementary/ProductImage';
 import StarRating from '@/components/elementary/StarRating';
 import { Badge } from '@/components/ui/badge';
@@ -218,10 +218,10 @@ export default async function BusinessProfilePage({
   const websiteHref = business.primary_domain
     ? `https://${business.primary_domain}`
     : business.website_url;
-  const organizationRating = computeBusinessAggregateRating(listings);
+  const organizationRating =
+    await getPublicBusinessOrganizationRating(business);
   const businessJsonLd = buildBusinessDetailJsonLd({
     business,
-    listings,
     ratingValue: organizationRating?.ratingValue ?? null,
     reviewCount: organizationRating?.reviewCount ?? null,
     homeLabel: copy.homeLabel,

@@ -19,6 +19,8 @@ import {
 } from '@/lib/business-seo';
 import sitemap, { staticEntries } from '@/app/sitemap';
 import {
+  getPublicBusinessDetail,
+  getPublicBusinessOrganizationRating,
   listPublicBusinessSitemapRows,
   resetBusinessesTestOverrides,
   setBusinessesTestOverrides,
@@ -440,42 +442,52 @@ async function main(): Promise<void> {
   {
     const business = makeBusiness();
     const listings = [
-      // Approved organization catalog entity owned by this business -> counted
+      // Approved organization catalog entity matching business identity -> counted
       makeListing({
         id: 'list-org-1',
         item_id: 'item-org-a',
+        resolved_item_id: 'item-org-a',
+        item_slug: 'cellphones-com-vn',
+        item_name: 'CellphoneS Vietnam',
         listing_kind: 'organization',
         relationship_role: 'owner',
         item_entity_type: 'organization',
         user_rating_weighted: 4.8,
         authentic_review_count: 30,
       }),
-      // Duplicate item_id with fewer reviews must not double-count
+      // Duplicate link via master_product_id resolving to the SAME canonical item must NOT double-count
       makeListing({
-        id: 'list-org-1-dup',
-        item_id: 'item-org-a',
+        id: 'list-org-1-master-dup',
+        item_id: null,
+        master_product_id: 'master-org-a',
+        resolved_item_id: 'item-org-a',
+        item_slug: 'cellphones-com-vn',
+        item_name: 'CellphoneS Vietnam',
         listing_kind: 'organization',
         relationship_role: 'owner',
         item_entity_type: 'organization',
-        user_rating_weighted: 3.0,
-        authentic_review_count: 10,
+        user_rating_weighted: 4.8,
+        authentic_review_count: 30,
       }),
-      // user_rating_weighted = 0 falls back to average_rating when total_reviews > 0
+      // Separately named subsidiary chain owned by the same business must NOT be merged into parent
       makeListing({
-        id: 'list-org-2',
-        item_id: 'item-org-b',
+        id: 'list-org-subsidiary',
+        item_id: 'item-org-sub',
+        resolved_item_id: 'item-org-sub',
+        item_slug: 'dienthoaivui-com-vn',
+        item_name: 'Dien Thoai Vui',
         listing_kind: 'organization',
         relationship_role: 'owner',
         item_entity_type: 'organization',
-        user_rating_weighted: 0,
-        average_rating: 4.0,
-        authentic_review_count: 0,
-        total_reviews: 10,
+        user_rating_weighted: 4.0,
+        authentic_review_count: 50,
       }),
-      // Mismatched item_entity_type ('product') must NOT be attributed even if listing_kind is 'organization'
+      // Mismatched item_entity_type ('product') must NOT be attributed even if slug matches
       makeListing({
         id: 'list-mismatched-entity',
         item_id: 'item-phone-mismatched',
+        item_slug: 'cellphones-com-vn',
+        item_name: 'CellphoneS Vietnam',
         listing_kind: 'organization',
         relationship_role: 'owner',
         item_entity_type: 'product',
@@ -496,6 +508,8 @@ async function main(): Promise<void> {
       makeListing({
         id: 'list-bad-scale',
         item_id: 'item-bad',
+        item_slug: 'cellphones-com-vn',
+        item_name: 'CellphoneS Vietnam',
         listing_kind: 'organization',
         relationship_role: 'owner',
         item_entity_type: 'organization',
@@ -537,14 +551,122 @@ async function main(): Promise<void> {
       'https://cellphones.com.vn/cua-hang',
     ]);
 
-    // Weighted average of (4.8 * 30 + 4.0 * 10) / 40 = 184 / 40 = 4.6
+    // Only the deduplicated self-matching organization item is emitted (30 reviews, not 60 or 80)
     assert.deepEqual(org.aggregateRating, {
       '@type': 'AggregateRating',
-      ratingValue: 4.6,
-      reviewCount: 40,
+      ratingValue: 4.8,
+      reviewCount: 30,
       bestRating: 5,
       worstRating: 1,
     });
+
+    // user_rating_weighted = 0 still falls back to average_rating on an identity-matched org item
+    const fallbackRating = computeBusinessAggregateRating(
+      [
+        makeListing({
+          id: 'list-zero-weighted',
+          item_id: 'item-org-zero-weighted',
+          item_slug: 'other-slug',
+          item_name: 'cellphones   vietnam',
+          listing_kind: 'organization',
+          relationship_role: 'owner',
+          item_entity_type: 'organization',
+          user_rating_weighted: 0,
+          average_rating: 4.2,
+          authentic_review_count: 0,
+          total_reviews: 12,
+        }),
+      ],
+      business
+    );
+    assert.deepEqual(fallbackRating, {
+      '@type': 'AggregateRating',
+      ratingValue: 4.2,
+      reviewCount: 12,
+      bestRating: 5,
+      worstRating: 1,
+    });
+
+    // Parent business owning two separately reviewed subsidiary chains emits NO Organization.aggregateRating
+    const parentBusiness = makeBusiness({
+      slug: 'acme-holdings',
+      name: 'Acme Holdings',
+      legal_name: 'Acme Holdings JSC',
+    });
+    assert.equal(
+      computeBusinessAggregateRating(
+        [
+          makeListing({
+            id: 'sub-1',
+            item_id: 'item-sub-1',
+            item_slug: 'chain-alpha',
+            item_name: 'Chain Alpha',
+            listing_kind: 'organization',
+            relationship_role: 'owner',
+            item_entity_type: 'organization',
+            user_rating_weighted: 4.7,
+            authentic_review_count: 25,
+          }),
+          makeListing({
+            id: 'sub-2',
+            item_id: 'item-sub-2',
+            item_slug: 'chain-beta',
+            item_name: 'Chain Beta',
+            listing_kind: 'organization',
+            relationship_role: 'owner',
+            item_entity_type: 'organization',
+            user_rating_weighted: 3.9,
+            authentic_review_count: 15,
+          }),
+        ],
+        parentBusiness
+      ),
+      undefined,
+      'subsidiary organization reviews must not be attributed to parent business'
+    );
+
+    // Two distinct canonical items that both match identity are ambiguous -> skipped, never blended
+    assert.equal(
+      computeBusinessAggregateRating(
+        [
+          makeListing({
+            id: 'ambig-1',
+            item_id: 'item-ambig-1',
+            item_slug: 'cellphones-com-vn',
+            item_name: 'CellphoneS Vietnam',
+            user_rating_weighted: 4.8,
+            authentic_review_count: 20,
+          }),
+          makeListing({
+            id: 'ambig-2',
+            item_id: 'item-ambig-2',
+            item_slug: 'cellphones-com-vn',
+            item_name: 'CellphoneS Vietnam',
+            user_rating_weighted: 3.2,
+            authentic_review_count: 20,
+          }),
+        ],
+        business
+      ),
+      undefined,
+      'ambiguous multiple distinct canonical organization items must not be blended'
+    );
+
+    // Explicit ratingValue: null must not fall back to listings
+    const explicitNullGraph = buildBusinessDetailJsonLd({
+      business,
+      listings,
+      ratingValue: null,
+      reviewCount: null,
+    });
+    const explicitNullOrg = explicitNullGraph['@graph'].find(
+      (node) => node['@type'] === 'Organization'
+    ) as BusinessOrganizationJsonLdNode;
+    assert.equal(
+      explicitNullOrg.aggregateRating,
+      undefined,
+      'explicit null ratingValue must suppress fallback to listings'
+    );
 
     const serialized = serializeJsonLd(graph);
     assert.equal(
@@ -552,6 +674,230 @@ async function main(): Promise<void> {
       false,
       'Organization JSON-LD must contain zero /10 references'
     );
+  }
+
+  // 5b. getPublicBusinessOrganizationRating loads independently of the 100-row
+  // listing-card window and deduplicates item_id + master_product_id links by
+  // canonical item_id from enrichment
+  {
+    const businessId = '11111111-1111-4111-8111-111111111111';
+    const canonicalItemId = '33333333-3333-4333-8333-333333333333';
+    const masterId = '44444444-4444-4444-8444-444444444444';
+
+    const businessRow = {
+      id: businessId,
+      slug: 'cellphones-com-vn',
+      name: 'CellphoneS Vietnam',
+      legal_name: 'Cong ty TNHH Thuong mai va Dich vu Ky thuat Dieu Phuc',
+      primary_type: 'seller',
+      business_roles: ['seller'],
+      country_code: 'VN',
+      website_url: 'https://cellphones.com.vn',
+      primary_domain: 'cellphones.com.vn',
+      additional_domains: [],
+      logo_url: 'https://cellphones.com.vn/logo.png',
+      description: 'Official retailer.',
+      verification_status: 'verified',
+      domain_verified_at: '2026-12-01T00:00:00.000Z',
+      verified_at: '2026-12-01T00:00:00.000Z',
+      created_at: '2026-12-01T00:00:00.000Z',
+      updated_at: '2026-12-10T00:00:00.000Z',
+    };
+
+    // 105 newer product listings followed by 2 older organization-owner listings
+    // pointing to the SAME canonical item (one via item_id, one via master_product_id)
+    const allListings: Record<string, unknown>[] = [];
+    for (let i = 0; i < 105; i += 1) {
+      allListings.push({
+        id: `55555555-5555-4555-8555-${String(i + 1).padStart(12, '0')}`,
+        business_id: businessId,
+        item_id: null,
+        master_product_id: null,
+        merchant_id: null,
+        listing_kind: 'product',
+        relationship_role: 'seller',
+        title: `Product ${i + 1}`,
+        category_slug: 'dien-thoai',
+        summary: null,
+        website_url: null,
+        address: null,
+        province: null,
+        price_vnd: 10_000_000,
+        status: 'approved',
+        created_at: `2026-12-10T${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}:00.000Z`,
+        updated_at: '2026-12-10T00:00:00.000Z',
+      });
+    }
+    allListings.push(
+      {
+        id: '66666666-6666-4666-8666-666666666661',
+        business_id: businessId,
+        item_id: canonicalItemId,
+        master_product_id: null,
+        merchant_id: null,
+        listing_kind: 'organization',
+        relationship_role: 'owner',
+        title: 'CellphoneS Vietnam',
+        category_slug: 'retailers',
+        summary: null,
+        website_url: 'https://cellphones.com.vn',
+        address: null,
+        province: null,
+        price_vnd: null,
+        status: 'approved',
+        created_at: '2026-12-01T00:00:00.000Z',
+        updated_at: '2026-12-01T00:00:00.000Z',
+      },
+      {
+        id: '66666666-6666-4666-8666-666666666662',
+        business_id: businessId,
+        item_id: null,
+        master_product_id: masterId,
+        merchant_id: null,
+        listing_kind: 'organization',
+        relationship_role: 'owner',
+        title: 'CellphoneS Vietnam (Master Link)',
+        category_slug: 'retailers',
+        summary: null,
+        website_url: 'https://cellphones.com.vn',
+        address: null,
+        province: null,
+        price_vnd: null,
+        status: 'approved',
+        created_at: '2026-12-01T00:00:00.000Z',
+        updated_at: '2026-12-01T00:00:00.000Z',
+      }
+    );
+
+    const itemsTable = [
+      {
+        id: canonicalItemId,
+        slug: 'cellphones-com-vn',
+        name: 'CellphoneS Vietnam',
+        entity_type: 'organization',
+        category_id: null,
+        thumbnail: null,
+        average_rating: 4.7,
+        user_rating_weighted: 4.7,
+        authentic_review_count: 20,
+        total_reviews: 20,
+        min_price: null,
+      },
+    ];
+    const mastersTable = [
+      {
+        id: masterId,
+        item_id: canonicalItemId,
+        slug: 'cellphones-com-vn',
+        name: 'CellphoneS Vietnam',
+        entity_type: 'organization',
+        category_id: null,
+        thumbnail: null,
+        average_rating: 4.7,
+        user_rating_weighted: 4.7,
+        authentic_review_count: 20,
+        total_reviews: 20,
+        min_price: null,
+      },
+    ];
+
+    const createTableQuery = (table: string) => {
+      const filters: Array<(row: Record<string, unknown>) => boolean> = [];
+      let limitCount: number | null = null;
+      let rangeBounds: readonly [number, number] | null = null;
+
+      const resolveRows = () => {
+        const source =
+          table === 'businesses'
+            ? [businessRow]
+            : table === 'business_listings'
+              ? allListings
+              : table === 'items'
+                ? itemsTable
+                : table === 'master_products'
+                  ? mastersTable
+                  : [];
+        let rows = source.filter((r) => filters.every((fn) => fn(r)));
+        if (rangeBounds) {
+          rows = rows.slice(rangeBounds[0], rangeBounds[1] + 1);
+        } else if (limitCount !== null) {
+          rows = rows.slice(0, limitCount);
+        }
+        return rows;
+      };
+
+      const query = {
+        select: () => query,
+        eq: (col: string, val: unknown) => {
+          filters.push((row) => row[col] === val);
+          return query;
+        },
+        in: (col: string, vals: readonly unknown[]) => {
+          const allowed = new Set(vals);
+          filters.push((row) => allowed.has(row[col]));
+          return query;
+        },
+        order: () => query,
+        limit: (n: number) => {
+          limitCount = n;
+          return query;
+        },
+        range: (from: number, to: number) => {
+          rangeBounds = [from, to];
+          return query;
+        },
+        maybeSingle: async () => ({
+          data: resolveRows()[0] ?? null,
+          error: null,
+        }),
+        then: (
+          resolve: (value: { data: unknown; error: null }) => void,
+          reject?: (err: unknown) => void
+        ) =>
+          Promise.resolve({ data: resolveRows(), error: null }).then(
+            resolve,
+            reject
+          ),
+      };
+      return query;
+    };
+
+    const mockClient = {
+      schema: () => ({
+        from: (table: string) => createTableQuery(table),
+      }),
+    } as unknown as BusinessesClient;
+
+    setBusinessesTestOverrides({ readClient: mockClient });
+    try {
+      const detail = await getPublicBusinessDetail('cellphones-com-vn');
+      assert.ok(detail);
+      assert.equal(
+        detail.listings.length,
+        100,
+        'listing-card window is capped at the 100 newest rows'
+      );
+      assert.equal(
+        detail.listings.some((l) => l.listing_kind === 'organization'),
+        false,
+        'older organization listing fell outside the 100-row card window'
+      );
+
+      const rating = await getPublicBusinessOrganizationRating(detail.business);
+      assert.deepEqual(
+        rating,
+        {
+          '@type': 'AggregateRating',
+          ratingValue: 4.7,
+          reviewCount: 20,
+          bestRating: 5,
+          worstRating: 1,
+        },
+        'organization rating must remain intact past 100 unrelated listings and deduplicate master/item links to 20 (not 40) reviews'
+      );
+    } finally {
+      resetBusinessesTestOverrides();
+    }
   }
 
   // 6. Routable slugs ("na"/"none"), unverified domain sameAs gating, and strict 5-star guards
@@ -645,36 +991,42 @@ async function main(): Promise<void> {
 
     // Rejects > 5, < 1, 0, non-approved status, non-organization entity, and zero reviewCount
     assert.equal(
-      computeBusinessAggregateRating([
-        makeListing({ user_rating_weighted: 9.2, authentic_review_count: 50 }),
-        makeListing({
-          id: 'low',
-          item_id: 'item-low',
-          user_rating_weighted: 0.5,
-          authentic_review_count: 10,
-        }),
-        makeListing({
-          id: 'pending-org',
-          item_id: 'item-pending',
-          status: 'pending_review',
-          user_rating_weighted: 4.8,
-          authentic_review_count: 10,
-        }),
-        makeListing({
-          id: 'null-entity-type',
-          item_id: 'item-null-entity',
-          item_entity_type: null,
-          user_rating_weighted: 4.8,
-          authentic_review_count: 10,
-        }),
-        makeListing({
-          id: 'zero-reviews',
-          item_id: 'item-zero',
-          user_rating_weighted: 4.5,
-          authentic_review_count: 0,
-          total_reviews: 0,
-        }),
-      ]),
+      computeBusinessAggregateRating(
+        [
+          makeListing({
+            user_rating_weighted: 9.2,
+            authentic_review_count: 50,
+          }),
+          makeListing({
+            id: 'low',
+            item_id: 'item-low',
+            user_rating_weighted: 0.5,
+            authentic_review_count: 10,
+          }),
+          makeListing({
+            id: 'pending-org',
+            item_id: 'item-pending',
+            status: 'pending_review',
+            user_rating_weighted: 4.8,
+            authentic_review_count: 10,
+          }),
+          makeListing({
+            id: 'null-entity-type',
+            item_id: 'item-null-entity',
+            item_entity_type: null,
+            user_rating_weighted: 4.8,
+            authentic_review_count: 10,
+          }),
+          makeListing({
+            id: 'zero-reviews',
+            item_id: 'item-zero',
+            user_rating_weighted: 4.5,
+            authentic_review_count: 0,
+            total_reviews: 0,
+          }),
+        ],
+        makeBusiness()
+      ),
       undefined
     );
 
@@ -703,6 +1055,7 @@ async function main(): Promise<void> {
       }),
       listings: [
         makeListing({
+          item_slug: 'cellphones-com-vn',
           listing_kind: 'organization',
           relationship_role: 'owner',
           item_entity_type: 'organization',
@@ -767,8 +1120,8 @@ async function main(): Promise<void> {
       'businesses/[slug]/page.tsx must use buildBusinessDetailJsonLd'
     );
     assert.ok(
-      detailPageSrc.includes('computeBusinessAggregateRating'),
-      'businesses/[slug]/page.tsx must compute visible organization rating from the same source as JSON-LD'
+      detailPageSrc.includes('getPublicBusinessOrganizationRating'),
+      'businesses/[slug]/page.tsx must load organization rating independently of the listing-card limit'
     );
     assert.ok(
       detailPageSrc.includes('data-testid="business-organization-rating"'),

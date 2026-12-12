@@ -132,6 +132,7 @@ export interface PublicBusinessListing {
   readonly id: string;
   readonly business_id: string;
   readonly item_id: string | null;
+  readonly resolved_item_id?: string | null;
   readonly master_product_id: string | null;
   readonly merchant_id: string | null;
   readonly listing_kind: ListingKind;

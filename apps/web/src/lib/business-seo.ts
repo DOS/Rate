@@ -315,20 +315,86 @@ export function buildSitemapBusinessEntries(
   return entries;
 }
 
+export interface BusinessIdentityInput {
+  readonly slug?: string | null;
+  readonly name?: string | null;
+  readonly legal_name?: string | null;
+}
+
+function normalizeIdentitySlug(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim().toLowerCase();
+  return trimmed ? trimmed : null;
+}
+
+function normalizeIdentityText(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const cleaned = cleanJsonLdText(value, 200);
+  if (!cleaned) return null;
+  const normalized = cleaned
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+  return normalized ? normalized : null;
+}
+
+function matchesBusinessIdentity(
+  rawListing: Record<string, unknown>,
+  identity: {
+    readonly slug: string | null;
+    readonly names: ReadonlySet<string>;
+  }
+): boolean {
+  const itemSlug = normalizeIdentitySlug(safeGetOwn(rawListing, 'item_slug'));
+  if (identity.slug && itemSlug && itemSlug === identity.slug) {
+    return true;
+  }
+
+  const itemName = normalizeIdentityText(safeGetOwn(rawListing, 'item_name'));
+  if (itemName && identity.names.has(itemName)) {
+    return true;
+  }
+
+  return false;
+}
+
 /**
- * Aggregates ratings from approved organization-owned listings that directly
- * represent the business itself (`listing_kind === 'organization'` and
- * `relationship_role === 'owner'`), strictly on the 5-star scale
- * (`bestRating: 5`, `worstRating: 1`, `ratingValue` in `[1, 5]`).
+ * Resolves a business's own `Organization.aggregateRating` strictly on the
+ * 5-star scale (`bestRating: 5`, `worstRating: 1`, `ratingValue` in `[1, 5]`)
+ * from an approved organization catalog item owned by and explicitly matching
+ * the business's identity (`slug`, `name`, or `legal_name`).
  *
- * Product, service, place, or third-party seller listings are intentionally
- * excluded so reviews of a shared product are never attributed to a retailer's
- * `Organization.aggregateRating`.
+ * Product, service, place, third-party seller, and separately named subsidiary
+ * organization listings are excluded so their reviews remain on their own
+ * listing cards and are never attributed to the parent `Organization`.
+ * Duplicate links to the same canonical item (via `item_id` and
+ * `master_product_id`) deduplicate to a single catalog entity; if multiple
+ * distinct canonical items match, attribution is skipped rather than blended.
  */
 export function computeBusinessAggregateRating(
-  listings: readonly PublicBusinessListing[] | null | undefined
+  listings: readonly PublicBusinessListing[] | null | undefined,
+  business?: BusinessIdentityInput | Record<string, unknown> | null
 ): AggregateRatingJsonLdNode | undefined {
-  if (!safeIsArray(listings)) return undefined;
+  if (!safeIsArray(listings) || !isPlainRecord(business)) return undefined;
+
+  const businessSlug = normalizeIdentitySlug(safeGetOwn(business, 'slug'));
+  const businessNames = new Set<string>();
+  const normalizedName = normalizeIdentityText(safeGetOwn(business, 'name'));
+  if (normalizedName) businessNames.add(normalizedName);
+  const normalizedLegalName = normalizeIdentityText(
+    safeGetOwn(business, 'legal_name')
+  );
+  if (normalizedLegalName) businessNames.add(normalizedLegalName);
+
+  if (!businessSlug && businessNames.size === 0) {
+    return undefined;
+  }
+
+  const identity = {
+    slug: businessSlug,
+    names: businessNames,
+  };
 
   const bestByEntityKey = new Map<
     string,
@@ -338,10 +404,8 @@ export function computeBusinessAggregateRating(
   for (const rawListing of denseArrayItems<unknown>(listings)) {
     if (!isPlainRecord(rawListing)) continue;
 
-    // Only reviews targeting an organization catalog entity owned by this
-    // business belong on Organization.aggregateRating. Checking
-    // item_entity_type prevents a product/service/place item linked under a
-    // caller-chosen listing_kind from attributing item reviews to the business.
+    // Only reviews targeting an organization catalog entity owned by and
+    // matching this business's own identity belong on Organization.aggregateRating.
     const status = safeGetOwn(rawListing, 'status');
     const listingKind = safeGetOwn(rawListing, 'listing_kind');
     const relationshipRole = safeGetOwn(rawListing, 'relationship_role');
@@ -354,7 +418,8 @@ export function computeBusinessAggregateRating(
       status !== 'approved' ||
       listingKind !== 'organization' ||
       relationshipRole !== 'owner' ||
-      itemEntityType !== 'organization'
+      itemEntityType !== 'organization' ||
+      !matchesBusinessIdentity(rawListing, identity)
     ) {
       continue;
     }
@@ -399,10 +464,14 @@ export function computeBusinessAggregateRating(
     const effectiveCount = authenticCount > 0 ? authenticCount : totalCount;
     if (effectiveCount <= 0) continue;
 
+    const resolvedItemId = safeGetOwn(rawListing, 'resolved_item_id');
     const itemId = safeGetOwn(rawListing, 'item_id');
     const masterId = safeGetOwn(rawListing, 'master_product_id');
     const listingId = safeGetOwn(rawListing, 'id');
     const dedupeKey =
+      (typeof resolvedItemId === 'string' && resolvedItemId.trim()
+        ? `item:${resolvedItemId.trim()}`
+        : null) ??
       (typeof itemId === 'string' && itemId.trim()
         ? `item:${itemId.trim()}`
         : null) ??
@@ -424,29 +493,15 @@ export function computeBusinessAggregateRating(
     }
   }
 
-  let weightedSum = 0;
-  let totalReviews = 0;
-  for (const entry of bestByEntityKey.values()) {
-    const nextTotal = totalReviews + entry.count;
-    if (!Number.isSafeInteger(nextTotal)) break;
-    weightedSum += entry.rating * entry.count;
-    totalReviews = nextTotal;
-  }
-
-  if (totalReviews <= 0 || !Number.isFinite(weightedSum)) {
+  // Only emit when a single unambiguous catalog entity represents the business.
+  if (bestByEntityKey.size !== 1) {
     return undefined;
   }
 
-  const weightedRating = weightedSum / totalReviews;
-  if (
-    !Number.isFinite(weightedRating) ||
-    weightedRating < 1 ||
-    weightedRating > 5
-  ) {
-    return undefined;
-  }
+  const [entry] = bestByEntityKey.values();
+  if (!entry) return undefined;
 
-  return buildAggregateRatingJsonLd(weightedRating, totalReviews);
+  return buildAggregateRatingJsonLd(entry.rating, entry.count);
 }
 
 function safeHttpsLogoUrl(rawLogo: unknown): string | null {
@@ -565,6 +620,8 @@ export function buildBusinessDetailJsonLd(
 
   const rawRatingValue = record ? safeGetOwn(record, 'ratingValue') : undefined;
   const rawReviewCount = record ? safeGetOwn(record, 'reviewCount') : undefined;
+  const hasExplicitRatingInput =
+    rawRatingValue !== undefined || rawReviewCount !== undefined;
   const explicitAggregate =
     typeof rawRatingValue === 'number' &&
     Number.isFinite(rawRatingValue) &&
@@ -574,11 +631,12 @@ export function buildBusinessDetailJsonLd(
       : undefined;
 
   const rawListings = record ? safeGetOwn(record, 'listings') : undefined;
-  const aggregateRating =
-    explicitAggregate ??
-    computeBusinessAggregateRating(
-      rawListings as readonly PublicBusinessListing[] | null | undefined
-    );
+  const aggregateRating = hasExplicitRatingInput
+    ? explicitAggregate
+    : computeBusinessAggregateRating(
+        rawListings as readonly PublicBusinessListing[] | null | undefined,
+        business
+      );
 
   const safeHomeLabel =
     cleanJsonLdText(
