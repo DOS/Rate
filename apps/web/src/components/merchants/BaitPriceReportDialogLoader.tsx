@@ -61,7 +61,11 @@ export default function BaitPriceReportDialogLoader({
     let cancelled = false;
     const cached = localeCache.get(safeLocale);
     if (cached) {
-      setLoaded({ locale: safeLocale, messages: cached });
+      setLoaded((prev) =>
+        prev?.locale === safeLocale && prev.messages === cached
+          ? prev
+          : { locale: safeLocale, messages: cached }
+      );
       return;
     }
     void loadBaitReportMessages(safeLocale)

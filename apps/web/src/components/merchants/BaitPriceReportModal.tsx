@@ -427,7 +427,8 @@ function BaitPriceReportDialogWithIntl(
   props: Omit<BaitPriceReportDialogProps, 'messages'>
 ) {
   const t = useTranslations('baitReport');
-  return <BaitPriceReportDialogCore {...props} t={(key) => t(key)} />;
+  const translate = useCallback((key: string) => t(key), [t]);
+  return <BaitPriceReportDialogCore {...props} t={translate} />;
 }
 
 export function BaitPriceReportDialog({

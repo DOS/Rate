@@ -144,14 +144,18 @@ function MerchantShareAuditButtonCore({
   const handleCopyMerchantMarkdown = async () => {
     if (typeof window === 'undefined') return;
     try {
-      if (!navigator.clipboard?.writeText) return;
+      const clipboard = navigator.clipboard;
+      if (!clipboard?.writeText && !clipboard?.write) return;
       const runtimeUrl = `${window.location.origin}${window.location.pathname}`;
       const preRendered = readSafeOwnProp(auditProps, 'preRenderedMarkdown');
-      let md = '';
+      let syncMd = '';
       if (typeof preRendered === 'string' && preRendered.trim().length > 0) {
-        md = resolvePreRenderedMerchantAuditMarkdown(preRendered, runtimeUrl);
+        syncMd = resolvePreRenderedMerchantAuditMarkdown(
+          preRendered,
+          runtimeUrl
+        );
       } else if (translateMarkdown) {
-        md = buildMerchantAuditMarkdown(
+        syncMd = buildMerchantAuditMarkdown(
           auditProps,
           translateMarkdown,
           runtimeUrl
@@ -160,13 +164,51 @@ function MerchantShareAuditButtonCore({
         const locale = normalizeAuditLocale(
           readSafeOwnProp(auditProps, 'locale')
         );
-        const translator =
-          cachedTranslators[locale] ??
-          (await loadMerchantAuditTranslator(locale));
-        md = buildMerchantAuditMarkdown(auditProps, translator, runtimeUrl);
+        const cached = cachedTranslators[locale];
+        if (cached) {
+          syncMd = buildMerchantAuditMarkdown(auditProps, cached, runtimeUrl);
+        }
       }
-      if (!md) return;
-      await navigator.clipboard.writeText(md);
+
+      if (syncMd) {
+        if (!clipboard.writeText) return;
+        await clipboard.writeText(syncMd);
+      } else {
+        const locale = normalizeAuditLocale(
+          readSafeOwnProp(auditProps, 'locale')
+        );
+        const mdPromise = loadMerchantAuditTranslator(locale).then((fn) =>
+          buildMerchantAuditMarkdown(auditProps, fn, runtimeUrl)
+        );
+        if (
+          typeof ClipboardItem !== 'undefined' &&
+          typeof clipboard.write === 'function'
+        ) {
+          try {
+            // Invoke clipboard.write synchronously with a Promise-backed Blob so
+            // Safari/iOS WebKit preserves transient user activation across the
+            // lazy locale chunk fetch on a cold first tap.
+            await clipboard.write([
+              new ClipboardItem({
+                'text/plain': mdPromise.then((text) => {
+                  if (!text) throw new Error('empty');
+                  return new Blob([text], { type: 'text/plain' });
+                }),
+              }),
+            ]);
+          } catch {
+            if (!clipboard.writeText) return;
+            const md = await mdPromise;
+            if (!md) return;
+            await clipboard.writeText(md);
+          }
+        } else {
+          if (!clipboard.writeText) return;
+          const md = await mdPromise;
+          if (!md) return;
+          await clipboard.writeText(md);
+        }
+      }
       if (!mountedRef.current) return;
       setCopiedMd(true);
       if (copiedMdTimerRef.current !== null) {
@@ -266,6 +308,7 @@ function MerchantShareAuditButtonCore({
         size="sm"
         wrap
         onPointerEnter={preloadMarkdownLocale}
+        onTouchStart={preloadMarkdownLocale}
         onFocus={preloadMarkdownLocale}
         onClick={handleCopyMerchantMarkdown}
         title={labels[0]}

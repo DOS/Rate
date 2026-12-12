@@ -341,7 +341,7 @@ function resolvePluralCategory(
   locale: 'vi' | 'en' | 'cs',
   count: number
 ): 'one' | 'few' | 'other' {
-  if (locale === 'vi') return 'other';
+  if (locale === 'vi' || !Number.isInteger(count)) return 'other';
   if (count === 1) return 'one';
   if (locale === 'cs' && count >= 2 && count <= 4) return 'few';
   return 'other';
@@ -396,13 +396,12 @@ export function createMerchantAuditTranslator(
         const varName = expr.slice(0, comma).trim();
         const rest = expr.slice(comma + 1).trim();
         const rawVal = Object.hasOwn(values, varName) ? values[varName] : 0;
-        const count =
-          typeof rawVal === 'number' && Number.isFinite(rawVal)
-            ? rawVal
-            : Number(rawVal) || 0;
+        const parsedCount =
+          typeof rawVal === 'number' ? rawVal : Number(rawVal);
+        const count = Number.isFinite(parsedCount) ? parsedCount : 0;
         if (rest.startsWith('plural,')) {
           const formsBody = rest.slice('plural,'.length);
-          const forms: Record<string, string> = {};
+          const forms = new Map<string, string>();
           let p = 0;
           while (p < formsBody.length) {
             while (p < formsBody.length && /\s/.test(formsBody[p] ?? '')) {
@@ -418,11 +417,14 @@ export function createMerchantAuditTranslator(
               else if (formsBody[q] === '}') d -= 1;
               q += 1;
             }
-            forms[formName] = formsBody.slice(braceOpen + 1, q - 1);
+            if (d !== 0) break;
+            if (formName) {
+              forms.set(formName, formsBody.slice(braceOpen + 1, q - 1));
+            }
             p = q;
           }
           const cat = resolvePluralCategory(locale, count);
-          const chosen = forms[cat] ?? forms.other ?? '';
+          const chosen = forms.get(cat) ?? forms.get('other') ?? '';
           const formatted = formatCount(count);
           out += chosen.replace(/#/g, () => formatted);
         }

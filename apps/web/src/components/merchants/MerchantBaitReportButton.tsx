@@ -97,12 +97,17 @@ export default function MerchantBaitReportButton({
       <button
         ref={triggerButtonRef}
         type="button"
+        aria-busy={dialogState.open && !DialogLoader ? true : undefined}
         onClick={() =>
-          setDialogState({
-            open: true,
-            productId: null,
-            listedPriceVnd: null,
-          })
+          setDialogState((prev) =>
+            prev.open
+              ? prev
+              : {
+                  open: true,
+                  productId: null,
+                  listedPriceVnd: null,
+                }
+          )
         }
         data-testid="merchant-report-bait-btn"
         className={styles.baitBtn}

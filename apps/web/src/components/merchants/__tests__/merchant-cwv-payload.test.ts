@@ -162,7 +162,7 @@ describe('Merchant Detail CWV HTML payload guards (DOS/Rate#3741)', () => {
     }
   });
 
-  it('renders MerchantShareAuditButton with pre-rendered props without NextIntlClientProvider', () => {
+  it('renders MerchantShareAuditButton with lean locale + labels props without NextIntlClientProvider', () => {
     const labels: MerchantShareAuditLabelsTuple = [
       'Copy Markdown audit',
       'Copy Markdown',
@@ -320,7 +320,37 @@ describe('Merchant Detail CWV HTML payload guards (DOS/Rate#3741)', () => {
     );
   });
 
-  it('keeps ClientMessages, AnalyzerText, react-icons/bs, Link, and preRenderedMarkdown out of merchants/[id]/page.tsx', () => {
+  it('guards createMerchantAuditTranslator against non-finite counts, fractional cs plurals, malformed braces, and prototype keys', () => {
+    const csFn = createMerchantAuditTranslator('cs', merchantAuditCs);
+    assert.equal(
+      csFn('mdProductsLine', { count: 'Infinity' }),
+      '- **Sledované standardizované modely:** 0 modelů'
+    );
+    assert.equal(
+      csFn('mdProductsLine', { count: 2.5 }),
+      '- **Sledované standardizované modely:** 2,5 modelů'
+    );
+    const edgeFn = createMerchantAuditTranslator('en', {
+      mdHeading: '{name} {count, plural, __proto__ {bad} other {# ok}}',
+      mdUrlLine: '{count, plural, other {unclosed',
+      mdProductsLine: '{count, plural, other {unclosed}}',
+    });
+    assert.equal(
+      edgeFn('mdHeading', { name: 'Shop {count}', count: 3 }),
+      'Shop {count} 3 ok'
+    );
+    assert.equal(
+      edgeFn('mdUrlLine', { count: 2 }),
+      '{count, plural, other {unclosed'
+    );
+    assert.equal(edgeFn('mdProductsLine', { count: 2 }), 'unclosed');
+    const missingCloseFn = createMerchantAuditTranslator('en', {
+      mdProductsLine: '{count, plural, other {a {b}}}',
+    });
+    assert.equal(missingCloseFn('mdProductsLine', { count: 2 }), 'a {b}');
+  });
+
+  it('keeps ClientMessages, AnalyzerText, bulky react-icons/bs glyphs, Link, and preRenderedMarkdown out of merchants/[id]/page.tsx', () => {
     const pageSrc = readFileSync(
       resolve(WEB_ROOT, 'src/app/[locale]/merchants/[id]/page.tsx'),
       'utf8'
