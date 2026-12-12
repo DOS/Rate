@@ -1,0 +1,3759 @@
+import 'server-only';
+import { randomBytes } from 'node:crypto';
+import type { NextRequest } from 'next/server';
+import {
+  ADMIN_BUSINESS_TRANSITION_STATUSES,
+  ADMIN_LISTING_TRANSITION_STATUSES,
+  BUSINESS_DESCRIPTION_MAX,
+  BUSINESS_EMAIL_MAX,
+  BUSINESS_LEGAL_NAME_MAX,
+  BUSINESS_LISTING_STATUSES,
+  BUSINESS_NAME_MAX,
+  BUSINESS_PHONE_MAX,
+  BUSINESS_TAX_ID_MAX,
+  BUSINESS_TYPES,
+  BUSINESS_VERIFICATION_STATUSES,
+  EXCLUSIVE_LISTING_ROLES,
+  LISTING_ADDRESS_MAX,
+  LISTING_CATEGORY_SLUG_MAX,
+  LISTING_KINDS,
+  LISTING_MAX_PRICE_VND,
+  LISTING_MODERATION_NOTE_MAX,
+  LISTING_PROVINCE_MAX,
+  LISTING_RELATIONSHIP_ROLES,
+  LISTING_SUMMARY_MAX,
+  LISTING_TITLE_MAX,
+  SELLER_REPLY_MAX,
+  SELLER_REPLY_MIN,
+  buildBusinessSlug,
+  buildPublicItemHref,
+  inferListingKindFromEntityType,
+  isBusinessListingStatus,
+  isBusinessType,
+  isBusinessVerificationStatus,
+  isListingKind,
+  isListingRelationshipRole,
+  normalizeBusinessDomain,
+  normalizeBusinessWebsiteUrl,
+  type AdminBusinessListingRow,
+  type AdminBusinessRow,
+  type AdminBusinessTransitionStatus,
+  type AdminListingTransitionStatus,
+  type BusinessListingStatus,
+  type BusinessMemberRole,
+  type BusinessType,
+  type BusinessVerificationStatus,
+  type ListingKind,
+  type OwnerBusinessListing,
+  type OwnerBusinessListingCounts,
+  type OwnerBusinessReviewItem,
+  type OwnerBusinessSummary,
+  type OwnerLegacyClaim,
+  type PublicBusinessDetail,
+  type PublicBusinessListing,
+  type PublicBusinessProfile,
+} from '@/lib/business-directory';
+import { BoundedSlidingWindowRateLimiter } from './api-handler';
+import {
+  getPlacePhotosAdminClient,
+  getPlacePhotosReadClient,
+  isSchemaUnavailableError,
+  isValidUuid,
+  sanitizePlacePhotoText,
+  verifyPlacePhotoAdminSecret,
+  type PlacePhotosAdminClient,
+} from './place-photos';
+import {
+  authenticateRateRequest,
+  type AuthenticatedRateRequest,
+  type RejectedRateRequest,
+} from './request-auth';
+
+export {
+  ADMIN_BUSINESS_TRANSITION_STATUSES,
+  ADMIN_LISTING_TRANSITION_STATUSES,
+  BUSINESS_LISTING_STATUSES,
+  BUSINESS_TYPES,
+  BUSINESS_VERIFICATION_STATUSES,
+  EXCLUSIVE_LISTING_ROLES,
+  LISTING_KINDS,
+  LISTING_RELATIONSHIP_ROLES,
+  buildBusinessSlug,
+  normalizeBusinessDomain,
+  normalizeBusinessWebsiteUrl,
+};
+
+export type BusinessesClient = PlacePhotosAdminClient;
+
+export interface BusinessesTestOverrides {
+  adminClient?: BusinessesClient | null;
+  readClient?: BusinessesClient | null;
+  authenticate?: (
+    request: Request,
+    action: string,
+    headers?: Record<string, string>
+  ) => Promise<AuthenticatedRateRequest | RejectedRateRequest>;
+}
+
+const ALLOWED_PROD_WEB_ORIGINS: ReadonlySet<string> = new Set([
+  'https://rate.vn',
+  'https://www.rate.vn',
+]);
+const ALLOWED_DEV_WEB_ORIGINS: ReadonlySet<string> = new Set([
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+]);
+
+const EMAIL_RE =
+  /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i;
+const COUNTRY_CODE_RE = /^[A-Z]{2}$/;
+const CATEGORY_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const SAFE_LOGO_URL_RE = /^https:\/\/[^\s]+$/i;
+const SAFE_SEARCH_FILTER_RE = /[^a-zA-Z0-9\p{L}\s._-]/gu;
+
+const PUBLIC_BUSINESS_COLUMNS =
+  'id, slug, name, legal_name, primary_type, business_roles, country_code, website_url, primary_domain, additional_domains, logo_url, description, verification_status, domain_verified_at, verified_at, created_at, updated_at';
+
+const OWNER_BUSINESS_COLUMNS =
+  'id, slug, name, legal_name, primary_type, business_roles, country_code, website_url, primary_domain, additional_domains, contact_email, contact_phone, tax_id, logo_url, description, verification_status, domain_verified_at, verified_at, created_at, updated_at';
+
+const ADMIN_BUSINESS_COLUMNS =
+  'id, slug, name, legal_name, primary_type, business_roles, country_code, website_url, primary_domain, contact_email, contact_phone, tax_id, description, verification_status, domain_verified_at, verified_at, verified_by, created_by, created_at, updated_at';
+
+const PUBLIC_LISTING_COLUMNS =
+  'id, business_id, item_id, master_product_id, merchant_id, listing_kind, relationship_role, title, category_slug, summary, website_url, address, province, price_vnd, status, created_at, updated_at';
+
+const OWNER_LISTING_COLUMNS =
+  'id, business_id, item_id, master_product_id, merchant_id, claim_id, listing_kind, relationship_role, title, category_slug, summary, website_url, address, province, price_vnd, status, moderation_note, reviewed_at, created_at, updated_at';
+
+const ADMIN_LISTING_COLUMNS =
+  'id, business_id, item_id, master_product_id, merchant_id, claim_id, listing_kind, relationship_role, title, category_slug, summary, website_url, address, province, price_vnd, status, moderation_note, reviewed_by, reviewed_at, created_by, created_at, updated_at';
+
+const OWNER_ADMIN_ROLES: ReadonlySet<BusinessMemberRole> = new Set([
+  'owner',
+  'admin',
+]);
+const LISTING_MANAGER_ROLES: ReadonlySet<BusinessMemberRole> = new Set([
+  'owner',
+  'admin',
+  'manager',
+]);
+const REPLY_RESPONDER_ROLES: ReadonlySet<BusinessMemberRole> = new Set([
+  'owner',
+  'admin',
+  'manager',
+  'responder',
+]);
+
+let testOverrides: BusinessesTestOverrides | null = null;
+
+function createBusinessMutationLimiter() {
+  return new BoundedSlidingWindowRateLimiter({
+    windowMs: 10 * 60_000,
+    maxRequests: 15,
+    maxBuckets: 5_000,
+  });
+}
+
+function createListingMutationLimiter() {
+  return new BoundedSlidingWindowRateLimiter({
+    windowMs: 10 * 60_000,
+    maxRequests: 30,
+    maxBuckets: 5_000,
+  });
+}
+
+function createReviewReplyLimiter() {
+  return new BoundedSlidingWindowRateLimiter({
+    windowMs: 10 * 60_000,
+    maxRequests: 30,
+    maxBuckets: 5_000,
+  });
+}
+
+let businessMutationLimiter = createBusinessMutationLimiter();
+let listingMutationLimiter = createListingMutationLimiter();
+let reviewReplyLimiter = createReviewReplyLimiter();
+
+export function setBusinessesTestOverrides(
+  overrides: BusinessesTestOverrides | null
+): void {
+  testOverrides = overrides;
+}
+
+export function resetBusinessesTestOverrides(): void {
+  testOverrides = null;
+}
+
+export function resetBusinessesRateLimitersForTests(): void {
+  businessMutationLimiter = createBusinessMutationLimiter();
+  listingMutationLimiter = createListingMutationLimiter();
+  reviewReplyLimiter = createReviewReplyLimiter();
+}
+
+export function checkBusinessMutationRateLimit(userId: string): {
+  allowed: boolean;
+  retryAfterSeconds: number;
+} {
+  return {
+    allowed: businessMutationLimiter.allow(`biz-mutate:${userId}`),
+    retryAfterSeconds: 60,
+  };
+}
+
+export function checkBusinessListingMutationRateLimit(userId: string): {
+  allowed: boolean;
+  retryAfterSeconds: number;
+} {
+  return {
+    allowed: listingMutationLimiter.allow(`biz-listing-mutate:${userId}`),
+    retryAfterSeconds: 60,
+  };
+}
+
+export function checkBusinessReviewReplyRateLimit(userId: string): {
+  allowed: boolean;
+  retryAfterSeconds: number;
+} {
+  return {
+    allowed: reviewReplyLimiter.allow(`biz-review-reply:${userId}`),
+    retryAfterSeconds: 60,
+  };
+}
+
+export function getBusinessesReadClient(): BusinessesClient | null {
+  if (testOverrides && 'readClient' in testOverrides) {
+    return testOverrides.readClient ?? null;
+  }
+  if (testOverrides && 'adminClient' in testOverrides) {
+    return testOverrides.adminClient ?? null;
+  }
+  return getPlacePhotosReadClient();
+}
+
+export function getBusinessesAdminClient(): BusinessesClient | null {
+  if (testOverrides && 'adminClient' in testOverrides) {
+    return testOverrides.adminClient ?? null;
+  }
+  return getPlacePhotosAdminClient();
+}
+
+export async function authenticateBusinessUser(
+  request: Request,
+  action: string,
+  headers: Record<string, string>
+): Promise<AuthenticatedRateRequest | RejectedRateRequest> {
+  if (testOverrides?.authenticate) {
+    return testOverrides.authenticate(request, action, headers);
+  }
+  return authenticateRateRequest(request, action, headers);
+}
+
+export function verifyBusinessAdminSecret(request: NextRequest): {
+  configured: boolean;
+  authorized: boolean;
+} {
+  return verifyPlacePhotoAdminSecret(request);
+}
+
+function isAllowedWebOrigin(origin: string): boolean {
+  if (ALLOWED_PROD_WEB_ORIGINS.has(origin)) return true;
+  if (
+    process.env.NODE_ENV !== 'production' &&
+    ALLOWED_DEV_WEB_ORIGINS.has(origin)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function buildBusinessApiResponseHeaders(
+  request: NextRequest,
+  methods: string,
+  options?: { readonly publicCache?: boolean }
+): {
+  headers: Record<string, string>;
+  origin: string | null;
+  originAllowed: boolean;
+} {
+  const rawOrigin = request.headers.get('origin');
+  const origin = rawOrigin ? sanitizePlacePhotoText(rawOrigin, 256) : null;
+  const originAllowed = origin === null || isAllowedWebOrigin(origin);
+
+  const headers: Record<string, string> = {
+    'Cache-Control': options?.publicCache
+      ? 'public, s-maxage=120, stale-while-revalidate=300'
+      : 'private, no-store',
+    Vary: 'Origin',
+  };
+
+  if (origin !== null && originAllowed) {
+    headers['Access-Control-Allow-Origin'] = origin;
+    headers['Access-Control-Allow-Credentials'] = 'true';
+    headers['Access-Control-Allow-Methods'] = methods;
+    headers['Access-Control-Allow-Headers'] =
+      'Content-Type, Authorization, X-Rate-Moderation-Secret, X-Rate-Revalidate-Token';
+  }
+
+  return { headers, origin, originAllowed };
+}
+
+function asString(value: unknown): string | null {
+  return typeof value === 'string' && value.trim().length > 0
+    ? value.trim()
+    : null;
+}
+
+function asFiniteNumber(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value.trim());
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
+}
+
+function normalizeBusinessRolesInput(
+  primaryType: BusinessType,
+  rawRoles: unknown
+): BusinessType[] {
+  const unique = new Set<BusinessType>([primaryType]);
+  if (Array.isArray(rawRoles)) {
+    for (const item of rawRoles) {
+      if (isBusinessType(item)) {
+        unique.add(item);
+      }
+    }
+  }
+  return Array.from(unique);
+}
+
+function parsePgErrorCode(error: unknown): string {
+  if (!error || typeof error !== 'object') return '';
+  const code = (error as Record<string, unknown>).code;
+  return typeof code === 'string' ? code.toUpperCase() : '';
+}
+
+function parsePgErrorDetails(error: unknown): string {
+  if (!error || typeof error !== 'object') return '';
+  const rec = error as Record<string, unknown>;
+  const parts = [rec.message, rec.details, rec.hint, rec.constraint].filter(
+    (part): part is string => typeof part === 'string'
+  );
+  return parts.join(' ').toLowerCase();
+}
+
+function toMemberRole(value: unknown): BusinessMemberRole {
+  if (
+    value === 'owner' ||
+    value === 'admin' ||
+    value === 'manager' ||
+    value === 'responder'
+  ) {
+    return value;
+  }
+  return 'responder';
+}
+
+function toPublicBusinessProfile(
+  raw: Record<string, unknown>,
+  approvedListingCount = 0
+): PublicBusinessProfile | null {
+  const id = asString(raw.id);
+  const slug = asString(raw.slug);
+  const name = asString(raw.name);
+  if (!id || !slug || !name) return null;
+
+  const primaryType = isBusinessType(raw.primary_type)
+    ? raw.primary_type
+    : 'other';
+  const businessRoles = normalizeBusinessRolesInput(
+    primaryType,
+    raw.business_roles
+  );
+  const verificationStatus = isBusinessVerificationStatus(
+    raw.verification_status
+  )
+    ? raw.verification_status
+    : 'pending';
+  const additionalDomains = Array.isArray(raw.additional_domains)
+    ? raw.additional_domains.filter((d): d is string => typeof d === 'string')
+    : [];
+
+  return {
+    id,
+    slug,
+    name,
+    legal_name: asString(raw.legal_name),
+    primary_type: primaryType,
+    business_roles: businessRoles,
+    country_code: asString(raw.country_code) ?? 'VN',
+    website_url: asString(raw.website_url),
+    primary_domain: asString(raw.primary_domain),
+    additional_domains: additionalDomains,
+    logo_url: asString(raw.logo_url),
+    description: asString(raw.description),
+    verification_status: verificationStatus,
+    domain_verified_at: asString(raw.domain_verified_at),
+    verified_at: asString(raw.verified_at),
+    approved_listing_count: Math.max(0, Math.round(approvedListingCount)),
+    created_at: asString(raw.created_at) ?? new Date(0).toISOString(),
+    updated_at: asString(raw.updated_at) ?? new Date(0).toISOString(),
+  };
+}
+
+interface EnrichedItemMeta {
+  readonly id: string;
+  readonly slug: string | null;
+  readonly name: string | null;
+  readonly entity_type: string | null;
+  readonly category_slug: string | null;
+  readonly thumbnail: string | null;
+  readonly average_rating: number | null;
+  readonly user_rating_weighted: number | null;
+  readonly authentic_review_count: number;
+  readonly total_reviews: number;
+  readonly min_price: number | null;
+}
+
+async function fetchEnrichedItemMetaMap(
+  client: BusinessesClient,
+  itemIds: readonly string[],
+  masterProductIds: readonly string[]
+): Promise<{
+  byItemId: Map<string, EnrichedItemMeta>;
+  byMasterId: Map<string, EnrichedItemMeta>;
+}> {
+  const byItemId = new Map<string, EnrichedItemMeta>();
+  const byMasterId = new Map<string, EnrichedItemMeta>();
+  const cleanItemIds = Array.from(new Set(itemIds.filter(isValidUuid)));
+  const cleanMasterIds = Array.from(
+    new Set(masterProductIds.filter(isValidUuid))
+  );
+
+  if (cleanItemIds.length === 0 && cleanMasterIds.length === 0) {
+    return { byItemId, byMasterId };
+  }
+
+  const categoryIds = new Set<string>();
+  const rawItems: Array<Record<string, unknown>> = [];
+  const rawMasters: Array<Record<string, unknown>> = [];
+
+  if (cleanItemIds.length > 0) {
+    try {
+      const { data, error } = await client
+        .schema('rate')
+        .from('items')
+        .select(
+          'id, slug, name, entity_type, category_id, thumbnail, average_rating, user_rating_weighted, authentic_review_count, total_reviews, min_price'
+        )
+        .in('id', cleanItemIds);
+      if (!error && Array.isArray(data)) {
+        for (const row of data) {
+          if (row && typeof row === 'object') {
+            const rec = row as Record<string, unknown>;
+            rawItems.push(rec);
+            if (typeof rec.category_id === 'string' && rec.category_id) {
+              categoryIds.add(rec.category_id);
+            }
+          }
+        }
+      }
+    } catch {
+      // Fail-open enrichment
+    }
+  }
+
+  if (cleanMasterIds.length > 0) {
+    try {
+      const { data, error } = await client
+        .schema('rate')
+        .from('master_products')
+        .select(
+          'id, item_id, slug, name, entity_type, category_id, thumbnail, average_rating, user_rating_weighted, authentic_review_count, total_reviews, min_price'
+        )
+        .in('id', cleanMasterIds);
+      if (!error && Array.isArray(data)) {
+        for (const row of data) {
+          if (row && typeof row === 'object') {
+            const rec = row as Record<string, unknown>;
+            rawMasters.push(rec);
+            if (typeof rec.category_id === 'string' && rec.category_id) {
+              categoryIds.add(rec.category_id);
+            }
+          }
+        }
+      }
+    } catch {
+      // Fail-open enrichment
+    }
+  }
+
+  const categorySlugById = new Map<string, string>();
+  if (categoryIds.size > 0) {
+    try {
+      const { data, error } = await client
+        .schema('rate')
+        .from('categories')
+        .select('id, slug')
+        .in('id', Array.from(categoryIds));
+      if (!error && Array.isArray(data)) {
+        for (const row of data) {
+          if (
+            row &&
+            typeof row === 'object' &&
+            typeof (row as Record<string, unknown>).id === 'string' &&
+            typeof (row as Record<string, unknown>).slug === 'string'
+          ) {
+            categorySlugById.set(
+              (row as Record<string, unknown>).id as string,
+              (row as Record<string, unknown>).slug as string
+            );
+          }
+        }
+      }
+    } catch {
+      // Fail-open enrichment
+    }
+  }
+
+  const buildMeta = (rec: Record<string, unknown>): EnrichedItemMeta | null => {
+    const id = asString(rec.id);
+    if (!id) return null;
+    const catId = asString(rec.category_id);
+    return {
+      id,
+      slug: asString(rec.slug),
+      name: asString(rec.name),
+      entity_type: asString(rec.entity_type),
+      category_slug: catId ? (categorySlugById.get(catId) ?? null) : null,
+      thumbnail: asString(rec.thumbnail),
+      average_rating: asFiniteNumber(rec.average_rating),
+      user_rating_weighted: asFiniteNumber(rec.user_rating_weighted),
+      authentic_review_count: Math.max(
+        0,
+        Math.round(asFiniteNumber(rec.authentic_review_count) ?? 0)
+      ),
+      total_reviews: Math.max(
+        0,
+        Math.round(asFiniteNumber(rec.total_reviews) ?? 0)
+      ),
+      min_price: asFiniteNumber(rec.min_price),
+    };
+  };
+
+  for (const rec of rawItems) {
+    const meta = buildMeta(rec);
+    if (meta) byItemId.set(meta.id, meta);
+  }
+  for (const rec of rawMasters) {
+    const meta = buildMeta(rec);
+    if (meta) {
+      byMasterId.set(meta.id, meta);
+      const linkedItemId = asString(rec.item_id);
+      if (linkedItemId && !byItemId.has(linkedItemId)) {
+        byItemId.set(linkedItemId, meta);
+      }
+    }
+  }
+
+  return { byItemId, byMasterId };
+}
+
+function toPublicBusinessListing(
+  raw: Record<string, unknown>,
+  enrichment: {
+    byItemId: Map<string, EnrichedItemMeta>;
+    byMasterId: Map<string, EnrichedItemMeta>;
+  }
+): PublicBusinessListing | null {
+  const id = asString(raw.id);
+  const businessId = asString(raw.business_id);
+  const title = asString(raw.title);
+  if (!id || !businessId || !title) return null;
+
+  const itemId = asString(raw.item_id);
+  const masterId = asString(raw.master_product_id);
+  const merchantId = asString(raw.merchant_id);
+  const itemMeta =
+    (itemId ? enrichment.byItemId.get(itemId) : undefined) ??
+    (masterId ? enrichment.byMasterId.get(masterId) : undefined) ??
+    null;
+
+  const listingCategorySlug = asString(raw.category_slug);
+  const resolvedCategorySlug =
+    itemMeta?.category_slug ?? listingCategorySlug ?? null;
+  const resolvedItemSlug = itemMeta?.slug ?? null;
+  const publicHref = buildPublicItemHref(
+    resolvedCategorySlug,
+    resolvedItemSlug
+  );
+
+  return {
+    id,
+    business_id: businessId,
+    item_id: itemId,
+    master_product_id: masterId,
+    merchant_id: merchantId,
+    listing_kind: isListingKind(raw.listing_kind)
+      ? raw.listing_kind
+      : 'product',
+    relationship_role: isListingRelationshipRole(raw.relationship_role)
+      ? raw.relationship_role
+      : 'owner',
+    title,
+    category_slug: listingCategorySlug,
+    summary: asString(raw.summary),
+    website_url: asString(raw.website_url),
+    address: asString(raw.address),
+    province: asString(raw.province),
+    price_vnd: asFiniteNumber(raw.price_vnd),
+    status: isBusinessListingStatus(raw.status) ? raw.status : 'draft',
+    item_slug: resolvedItemSlug,
+    item_name: itemMeta?.name ?? null,
+    item_entity_type: itemMeta?.entity_type ?? null,
+    item_category_slug: itemMeta?.category_slug ?? null,
+    item_thumbnail: itemMeta?.thumbnail ?? null,
+    average_rating: itemMeta?.average_rating ?? null,
+    user_rating_weighted: itemMeta?.user_rating_weighted ?? null,
+    authentic_review_count: itemMeta?.authentic_review_count ?? 0,
+    total_reviews: itemMeta?.total_reviews ?? 0,
+    min_price: itemMeta?.min_price ?? null,
+    public_href: publicHref,
+    created_at: asString(raw.created_at) ?? new Date(0).toISOString(),
+    updated_at: asString(raw.updated_at) ?? new Date(0).toISOString(),
+  };
+}
+
+function toOwnerBusinessListing(
+  raw: Record<string, unknown>,
+  enrichment: {
+    byItemId: Map<string, EnrichedItemMeta>;
+    byMasterId: Map<string, EnrichedItemMeta>;
+  }
+): OwnerBusinessListing | null {
+  const base = toPublicBusinessListing(raw, enrichment);
+  if (!base) return null;
+  return {
+    ...base,
+    claim_id: asString(raw.claim_id),
+    moderation_note: asString(raw.moderation_note),
+    reviewed_at: asString(raw.reviewed_at),
+  };
+}
+
+// =============================================================================
+// 1. Public Read Functions (Fail-Open, Least-Privilege Anon Client)
+// =============================================================================
+
+export interface ListPublicBusinessesOptions {
+  readonly q?: string | null;
+  readonly type?: BusinessType | null;
+  readonly role?: BusinessType | null;
+  readonly limit?: number;
+  readonly offset?: number;
+}
+
+export async function listPublicBusinesses(
+  options: ListPublicBusinessesOptions = {}
+): Promise<{
+  readonly businesses: readonly PublicBusinessProfile[];
+  readonly total: number;
+}> {
+  const readClient = getBusinessesReadClient();
+  if (!readClient) {
+    return { businesses: [], total: 0 };
+  }
+
+  const limit = Math.max(1, Math.min(Math.round(options.limit ?? 24), 50));
+  const offset = Math.max(0, Math.round(options.offset ?? 0));
+  const rawQuery = typeof options.q === 'string' ? options.q.trim() : '';
+  const normalizedDomainQuery = rawQuery
+    ? normalizeBusinessDomain(rawQuery)
+    : null;
+  const cleanTextQuery = rawQuery
+    .replace(SAFE_SEARCH_FILTER_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 100);
+
+  try {
+    let query = readClient
+      .schema('rate')
+      .from('businesses')
+      .select(PUBLIC_BUSINESS_COLUMNS, { count: 'exact' })
+      .eq('verification_status', 'verified');
+
+    if (options.type && isBusinessType(options.type)) {
+      query = query.eq('primary_type', options.type);
+    }
+
+    if (options.role && isBusinessType(options.role)) {
+      query = query.contains('business_roles', [options.role]);
+    }
+
+    if (cleanTextQuery) {
+      const escaped = cleanTextQuery.replace(/[%_,]/g, '');
+      if (escaped) {
+        const domainTerm = normalizedDomainQuery
+          ? normalizedDomainQuery.replace(/[%_,]/g, '')
+          : escaped;
+        query = query.or(
+          `primary_domain.ilike.%${domainTerm}%,name.ilike.%${escaped}%,slug.ilike.%${escaped}%`
+        );
+      }
+    }
+
+    const { data, count, error } = await query
+      .order('verified_at', { ascending: false, nullsFirst: false })
+      .order('created_at', { ascending: false })
+      .range(offset, offset + limit - 1);
+
+    if (error || !Array.isArray(data)) {
+      return { businesses: [], total: 0 };
+    }
+
+    const rows = (data as unknown[]).filter(
+      (row): row is Record<string, unknown> =>
+        Boolean(row) && typeof row === 'object'
+    );
+    const businessIds = rows
+      .map((row) => asString(row.id))
+      .filter((id): id is string => Boolean(id));
+
+    const listingCountByBusiness = new Map<string, number>();
+    if (businessIds.length > 0) {
+      try {
+        const { data: listingRows, error: listingErr } = await readClient
+          .schema('rate')
+          .from('business_listings')
+          .select('business_id')
+          .in('business_id', businessIds)
+          .eq('status', 'approved');
+        if (!listingErr && Array.isArray(listingRows)) {
+          for (const row of listingRows) {
+            const bid =
+              row && typeof row === 'object'
+                ? asString((row as Record<string, unknown>).business_id)
+                : null;
+            if (bid) {
+              listingCountByBusiness.set(
+                bid,
+                (listingCountByBusiness.get(bid) ?? 0) + 1
+              );
+            }
+          }
+        }
+      } catch {
+        // Fail-open listing count
+      }
+    }
+
+    const businesses = rows
+      .map((row) => {
+        const bid = asString(row.id) ?? '';
+        return toPublicBusinessProfile(
+          row,
+          listingCountByBusiness.get(bid) ?? 0
+        );
+      })
+      .filter((item): item is PublicBusinessProfile => item !== null);
+
+    return {
+      businesses,
+      total:
+        typeof count === 'number' && Number.isFinite(count)
+          ? count
+          : businesses.length,
+    };
+  } catch {
+    return { businesses: [], total: 0 };
+  }
+}
+
+export async function getPublicBusinessDetail(
+  slugOrDomain: string
+): Promise<PublicBusinessDetail | null> {
+  const readClient = getBusinessesReadClient();
+  if (!readClient) return null;
+
+  const trimmed =
+    typeof slugOrDomain === 'string'
+      ? decodeURIComponent(slugOrDomain).trim()
+      : '';
+  if (!trimmed || trimmed.length > 255) return null;
+
+  const normalizedSlug = trimmed.toLowerCase();
+  const normalizedDomain = normalizeBusinessDomain(trimmed);
+
+  try {
+    let businessRow: Record<string, unknown> | null = null;
+
+    if (CATEGORY_SLUG_RE.test(normalizedSlug)) {
+      const { data, error } = await readClient
+        .schema('rate')
+        .from('businesses')
+        .select(PUBLIC_BUSINESS_COLUMNS)
+        .eq('verification_status', 'verified')
+        .eq('slug', normalizedSlug)
+        .maybeSingle();
+      if (!error && data && typeof data === 'object') {
+        businessRow = data as Record<string, unknown>;
+      }
+    }
+
+    if (!businessRow && normalizedDomain) {
+      const { data, error } = await readClient
+        .schema('rate')
+        .from('businesses')
+        .select(PUBLIC_BUSINESS_COLUMNS)
+        .eq('verification_status', 'verified')
+        .eq('primary_domain', normalizedDomain)
+        .maybeSingle();
+      if (!error && data && typeof data === 'object') {
+        businessRow = data as Record<string, unknown>;
+      }
+    }
+
+    if (!businessRow) return null;
+    const businessId = asString(businessRow.id);
+    if (!businessId) return null;
+
+    const { data: rawListings, error: listingsError } = await readClient
+      .schema('rate')
+      .from('business_listings')
+      .select(PUBLIC_LISTING_COLUMNS)
+      .eq('business_id', businessId)
+      .eq('status', 'approved')
+      .order('created_at', { ascending: false })
+      .limit(100);
+
+    const listingRecords =
+      !listingsError && Array.isArray(rawListings)
+        ? (rawListings as unknown[]).filter(
+            (row): row is Record<string, unknown> =>
+              Boolean(row) && typeof row === 'object'
+          )
+        : [];
+
+    const enrichment = await fetchEnrichedItemMetaMap(
+      readClient,
+      listingRecords
+        .map((r) => asString(r.item_id))
+        .filter((v): v is string => Boolean(v)),
+      listingRecords
+        .map((r) => asString(r.master_product_id))
+        .filter((v): v is string => Boolean(v))
+    );
+
+    const listings = listingRecords
+      .map((row) => toPublicBusinessListing(row, enrichment))
+      .filter((item): item is PublicBusinessListing => item !== null);
+
+    const business = toPublicBusinessProfile(businessRow, listings.length);
+    if (!business) return null;
+
+    return { business, listings };
+  } catch {
+    return null;
+  }
+}
+
+// =============================================================================
+// 2. Authenticated Owner Workspace Functions
+// =============================================================================
+
+export type ServiceError = {
+  readonly ok: false;
+  readonly status: 400 | 401 | 403 | 404 | 409 | 500 | 503;
+  readonly code: string;
+  readonly error: string;
+};
+
+function emptyListingCounts(): OwnerBusinessListingCounts {
+  return {
+    total: 0,
+    draft: 0,
+    pending_review: 0,
+    approved: 0,
+    rejected: 0,
+    archived: 0,
+  };
+}
+
+async function getActiveMembership(
+  client: BusinessesClient,
+  businessId: string,
+  userId: string
+): Promise<
+  | { readonly ok: true; readonly role: BusinessMemberRole }
+  | { readonly ok: false; readonly schemaUnavailable: boolean }
+> {
+  try {
+    const { data, error } = await client
+      .schema('rate')
+      .from('business_members')
+      .select('role, status')
+      .eq('business_id', businessId)
+      .eq('user_id', userId)
+      .eq('status', 'active')
+      .maybeSingle();
+    if (error) {
+      return {
+        ok: false,
+        schemaUnavailable: isSchemaUnavailableError(error),
+      };
+    }
+    if (!data || typeof data !== 'object') {
+      return { ok: false, schemaUnavailable: false };
+    }
+    return {
+      ok: true,
+      role: toMemberRole((data as Record<string, unknown>).role),
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      schemaUnavailable: isSchemaUnavailableError(error),
+    };
+  }
+}
+
+export async function getOwnerBusinessWorkspace(
+  adminClient: BusinessesClient,
+  userId: string
+): Promise<
+  | {
+      readonly ok: true;
+      readonly businesses: readonly OwnerBusinessSummary[];
+      readonly legacy_claims: readonly OwnerLegacyClaim[];
+      readonly reviews: readonly OwnerBusinessReviewItem[];
+    }
+  | ServiceError
+> {
+  try {
+    const { data: memberRows, error: memberError } = await adminClient
+      .schema('rate')
+      .from('business_members')
+      .select('business_id, role, status')
+      .eq('user_id', userId)
+      .eq('status', 'active');
+
+    if (memberError) {
+      if (isSchemaUnavailableError(memberError)) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'schema_unavailable',
+          error: 'Business profiles schema is not available yet.',
+        };
+      }
+      return {
+        ok: false,
+        status: 500,
+        code: 'WORKSPACE_QUERY_FAILED',
+        error: 'Failed to load business memberships.',
+      };
+    }
+
+    const roleByBusinessId = new Map<string, BusinessMemberRole>();
+    const businessIds: string[] = [];
+    if (Array.isArray(memberRows)) {
+      for (const row of memberRows) {
+        if (!row || typeof row !== 'object') continue;
+        const bid = asString((row as Record<string, unknown>).business_id);
+        if (!bid) continue;
+        businessIds.push(bid);
+        roleByBusinessId.set(
+          bid,
+          toMemberRole((row as Record<string, unknown>).role)
+        );
+      }
+    }
+
+    const businesses: OwnerBusinessSummary[] = [];
+    const verifiedBusinessIds = new Set<string>();
+    const listingByItemId = new Map<
+      string,
+      { businessId: string; listingId: string; title: string }
+    >();
+
+    if (businessIds.length > 0) {
+      const [{ data: bizRows, error: bizError }, { data: listingRows }] =
+        await Promise.all([
+          adminClient
+            .schema('rate')
+            .from('businesses')
+            .select(OWNER_BUSINESS_COLUMNS)
+            .in('id', businessIds)
+            .order('created_at', { ascending: false }),
+          adminClient
+            .schema('rate')
+            .from('business_listings')
+            .select('id, business_id, item_id, title, status')
+            .in('business_id', businessIds),
+        ]);
+
+      if (bizError) {
+        if (isSchemaUnavailableError(bizError)) {
+          return {
+            ok: false,
+            status: 503,
+            code: 'schema_unavailable',
+            error: 'Business profiles schema is not available yet.',
+          };
+        }
+        return {
+          ok: false,
+          status: 500,
+          code: 'BUSINESS_QUERY_FAILED',
+          error: 'Failed to load businesses.',
+        };
+      }
+
+      const countsByBiz = new Map<
+        string,
+        {
+          total: number;
+          draft: number;
+          pending_review: number;
+          approved: number;
+          rejected: number;
+          archived: number;
+        }
+      >();
+
+      if (Array.isArray(listingRows)) {
+        for (const row of listingRows) {
+          if (!row || typeof row !== 'object') continue;
+          const rec = row as Record<string, unknown>;
+          const bid = asString(rec.business_id);
+          if (!bid) continue;
+          const counts = countsByBiz.get(bid) ?? {
+            total: 0,
+            draft: 0,
+            pending_review: 0,
+            approved: 0,
+            rejected: 0,
+            archived: 0,
+          };
+          counts.total += 1;
+          const status = isBusinessListingStatus(rec.status)
+            ? rec.status
+            : 'draft';
+          counts[status] += 1;
+          countsByBiz.set(bid, counts);
+
+          const itemId = asString(rec.item_id);
+          const listingId = asString(rec.id);
+          if (status === 'approved' && itemId && listingId) {
+            listingByItemId.set(itemId, {
+              businessId: bid,
+              listingId,
+              title: asString(rec.title) ?? '',
+            });
+          }
+        }
+      }
+
+      if (Array.isArray(bizRows)) {
+        for (const row of bizRows) {
+          if (!row || typeof row !== 'object') continue;
+          const rec = row as Record<string, unknown>;
+          const id = asString(rec.id);
+          const slug = asString(rec.slug);
+          const name = asString(rec.name);
+          if (!id || !slug || !name) continue;
+          const primaryType = isBusinessType(rec.primary_type)
+            ? rec.primary_type
+            : 'other';
+          const verificationStatus = isBusinessVerificationStatus(
+            rec.verification_status
+          )
+            ? rec.verification_status
+            : 'pending';
+          if (verificationStatus === 'verified') {
+            verifiedBusinessIds.add(id);
+          }
+
+          businesses.push({
+            id,
+            slug,
+            name,
+            legal_name: asString(rec.legal_name),
+            primary_type: primaryType,
+            business_roles: normalizeBusinessRolesInput(
+              primaryType,
+              rec.business_roles
+            ),
+            country_code: asString(rec.country_code) ?? 'VN',
+            website_url: asString(rec.website_url),
+            primary_domain: asString(rec.primary_domain),
+            additional_domains: Array.isArray(rec.additional_domains)
+              ? rec.additional_domains.filter(
+                  (d): d is string => typeof d === 'string'
+                )
+              : [],
+            contact_email: asString(rec.contact_email),
+            contact_phone: asString(rec.contact_phone),
+            tax_id: asString(rec.tax_id),
+            logo_url: asString(rec.logo_url),
+            description: asString(rec.description),
+            verification_status: verificationStatus,
+            domain_verified_at: asString(rec.domain_verified_at),
+            verified_at: asString(rec.verified_at),
+            member_role: roleByBusinessId.get(id) ?? 'responder',
+            listing_counts: countsByBiz.get(id) ?? emptyListingCounts(),
+            created_at: asString(rec.created_at) ?? new Date(0).toISOString(),
+            updated_at: asString(rec.updated_at) ?? new Date(0).toISOString(),
+          });
+        }
+      }
+    }
+
+    // Load user's legacy business_claims (fail-open if table/column not migrated).
+    const legacyClaims: OwnerLegacyClaim[] = [];
+    try {
+      const { data: claimRows, error: claimErr } = await adminClient
+        .schema('rate')
+        .from('business_claims')
+        .select(
+          'id, item_id, merchant_id, business_id, business_email, verification_method, status, verified_at, created_at'
+        )
+        .eq('claimant_user_id', userId)
+        .order('created_at', { ascending: false })
+        .limit(50);
+
+      if (!claimErr && Array.isArray(claimRows) && claimRows.length > 0) {
+        const claimRecords = (claimRows as unknown[]).filter(
+          (r): r is Record<string, unknown> =>
+            Boolean(r) && typeof r === 'object'
+        );
+        const claimEnrichment = await fetchEnrichedItemMetaMap(
+          adminClient,
+          claimRecords
+            .map((r) => asString(r.item_id))
+            .filter((v): v is string => Boolean(v)),
+          []
+        );
+        for (const rec of claimRecords) {
+          const id = asString(rec.id);
+          const itemId = asString(rec.item_id);
+          if (!id || !itemId) continue;
+          const statusRaw = asString(rec.status);
+          const status =
+            statusRaw === 'verified' ||
+            statusRaw === 'rejected' ||
+            statusRaw === 'revoked'
+              ? statusRaw
+              : 'pending';
+          const meta = claimEnrichment.byItemId.get(itemId) ?? null;
+          legacyClaims.push({
+            id,
+            item_id: itemId,
+            merchant_id: asString(rec.merchant_id),
+            business_id: asString(rec.business_id),
+            business_email: asString(rec.business_email),
+            verification_method:
+              asString(rec.verification_method) ?? 'manual_docs',
+            status,
+            verified_at: asString(rec.verified_at),
+            created_at: asString(rec.created_at) ?? new Date(0).toISOString(),
+            item_slug: meta?.slug ?? null,
+            item_name: meta?.name ?? null,
+            item_category_slug: meta?.category_slug ?? null,
+            public_href: buildPublicItemHref(
+              meta?.category_slug ?? null,
+              meta?.slug ?? null
+            ),
+          });
+        }
+      }
+    } catch {
+      // Fail-open legacy claims
+    }
+
+    // Load recent customer reviews on verified businesses' approved linked items.
+    const reviews: OwnerBusinessReviewItem[] = [];
+    const verifiedItemIds = Array.from(listingByItemId.entries())
+      .filter(([, entry]) => verifiedBusinessIds.has(entry.businessId))
+      .map(([itemId]) => itemId);
+
+    if (verifiedItemIds.length > 0) {
+      try {
+        const [{ data: reviewRows, error: revErr }, reviewEnrichment] =
+          await Promise.all([
+            adminClient
+              .schema('rate')
+              .from('reviews')
+              .select(
+                'id, item_id, author_name, rating_star, comment, seller_reply, seller_reply_at, created_at'
+              )
+              .in('item_id', verifiedItemIds.slice(0, 50))
+              .order('created_at', { ascending: false })
+              .limit(40),
+            fetchEnrichedItemMetaMap(adminClient, verifiedItemIds, []),
+          ]);
+
+        if (!revErr && Array.isArray(reviewRows)) {
+          for (const row of reviewRows) {
+            if (!row || typeof row !== 'object') continue;
+            const rec = row as Record<string, unknown>;
+            const id = asString(rec.id);
+            const itemId = asString(rec.item_id);
+            if (!id || !itemId) continue;
+            const mapping = listingByItemId.get(itemId);
+            if (!mapping) continue;
+            const meta = reviewEnrichment.byItemId.get(itemId) ?? null;
+            reviews.push({
+              id,
+              business_id: mapping.businessId,
+              listing_id: mapping.listingId,
+              item_id: itemId,
+              item_name: meta?.name ?? (mapping.title || null),
+              public_href: buildPublicItemHref(
+                meta?.category_slug ?? null,
+                meta?.slug ?? null
+              ),
+              author_name: asString(rec.author_name) ?? 'Rate Member',
+              rating_star: Math.max(
+                1,
+                Math.min(5, asFiniteNumber(rec.rating_star) ?? 5)
+              ),
+              comment: asString(rec.comment),
+              seller_reply: asString(rec.seller_reply),
+              seller_reply_at: asString(rec.seller_reply_at),
+              created_at: asString(rec.created_at),
+            });
+          }
+        }
+      } catch {
+        // Fail-open reviews inbox
+      }
+    }
+
+    return {
+      ok: true,
+      businesses,
+      legacy_claims: legacyClaims,
+      reviews,
+    };
+  } catch (error) {
+    if (isSchemaUnavailableError(error)) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'schema_unavailable',
+        error: 'Business profiles schema is not available yet.',
+      };
+    }
+    return {
+      ok: false,
+      status: 500,
+      code: 'WORKSPACE_QUERY_FAILED',
+      error: 'Failed to load business workspace.',
+    };
+  }
+}
+
+export interface CreateOwnerBusinessInput {
+  readonly name: unknown;
+  readonly legal_name?: unknown;
+  readonly primary_type: unknown;
+  readonly business_roles?: unknown;
+  readonly website_url: unknown;
+  readonly country_code?: unknown;
+  readonly contact_email?: unknown;
+  readonly contact_phone?: unknown;
+  readonly tax_id?: unknown;
+  readonly description?: unknown;
+  readonly logo_url?: unknown;
+}
+
+export async function createOwnerBusiness(
+  adminClient: BusinessesClient,
+  userId: string,
+  input: CreateOwnerBusinessInput
+): Promise<
+  { readonly ok: true; readonly business: OwnerBusinessSummary } | ServiceError
+> {
+  const name =
+    typeof input.name === 'string'
+      ? sanitizePlacePhotoText(input.name, BUSINESS_NAME_MAX)
+      : '';
+  if (name.length < 2) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_BUSINESS_NAME',
+      error: 'Business name must be between 2 and 160 characters.',
+    };
+  }
+
+  if (!isBusinessType(input.primary_type)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_BUSINESS_TYPE',
+      error: 'Invalid primary_type.',
+    };
+  }
+  const primaryType = input.primary_type;
+
+  if (
+    input.business_roles !== undefined &&
+    (!Array.isArray(input.business_roles) ||
+      input.business_roles.some((r) => !isBusinessType(r)))
+  ) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_BUSINESS_ROLES',
+      error: 'Invalid business_roles array.',
+    };
+  }
+  const businessRoles = normalizeBusinessRolesInput(
+    primaryType,
+    input.business_roles
+  );
+
+  if (typeof input.website_url !== 'string' || !input.website_url.trim()) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_WEBSITE_URL',
+      error: 'A valid public business website URL is required.',
+    };
+  }
+  const normalizedSite = normalizeBusinessWebsiteUrl(input.website_url);
+  if (!normalizedSite) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_WEBSITE_URL',
+      error:
+        'Website URL must contain a valid public domain (no IP addresses or localhost).',
+    };
+  }
+
+  const countryRaw =
+    typeof input.country_code === 'string' && input.country_code.trim()
+      ? input.country_code.trim().toUpperCase()
+      : 'VN';
+  if (!COUNTRY_CODE_RE.test(countryRaw)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_COUNTRY_CODE',
+      error: 'country_code must be a 2-letter ISO code (e.g. VN, US, CZ).',
+    };
+  }
+
+  const legalName =
+    typeof input.legal_name === 'string' && input.legal_name.trim()
+      ? sanitizePlacePhotoText(input.legal_name, BUSINESS_LEGAL_NAME_MAX)
+      : null;
+  if (legalName !== null && legalName.length < 2) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_LEGAL_NAME',
+      error: 'legal_name must be at least 2 characters when provided.',
+    };
+  }
+
+  const contactEmail =
+    typeof input.contact_email === 'string' && input.contact_email.trim()
+      ? sanitizePlacePhotoText(
+          input.contact_email.toLowerCase(),
+          BUSINESS_EMAIL_MAX
+        )
+      : null;
+  if (contactEmail !== null && !EMAIL_RE.test(contactEmail)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_CONTACT_EMAIL',
+      error: 'Invalid contact_email format.',
+    };
+  }
+
+  const contactPhone =
+    typeof input.contact_phone === 'string' && input.contact_phone.trim()
+      ? sanitizePlacePhotoText(input.contact_phone, BUSINESS_PHONE_MAX)
+      : null;
+
+  const taxId =
+    typeof input.tax_id === 'string' && input.tax_id.trim()
+      ? sanitizePlacePhotoText(input.tax_id, BUSINESS_TAX_ID_MAX)
+      : null;
+
+  const description =
+    typeof input.description === 'string' && input.description.trim()
+      ? sanitizePlacePhotoText(input.description, BUSINESS_DESCRIPTION_MAX)
+      : null;
+
+  const logoUrl =
+    typeof input.logo_url === 'string' && input.logo_url.trim()
+      ? sanitizePlacePhotoText(input.logo_url, 500)
+      : null;
+  if (logoUrl !== null && !SAFE_LOGO_URL_RE.test(logoUrl)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_LOGO_URL',
+      error: 'logo_url must be a valid https:// URL.',
+    };
+  }
+
+  try {
+    // Reject if another verified business already owns this normalized primary_domain.
+    const { data: existingVerified, error: domainCheckErr } = await adminClient
+      .schema('rate')
+      .from('businesses')
+      .select('id')
+      .eq('primary_domain', normalizedSite.domain)
+      .eq('verification_status', 'verified')
+      .limit(1);
+
+    if (domainCheckErr) {
+      if (isSchemaUnavailableError(domainCheckErr)) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'schema_unavailable',
+          error: 'Business profiles schema is not available yet.',
+        };
+      }
+      return {
+        ok: false,
+        status: 500,
+        code: 'DOMAIN_CHECK_FAILED',
+        error: 'Could not check domain availability.',
+      };
+    }
+
+    if (Array.isArray(existingVerified) && existingVerified.length > 0) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'DOMAIN_ALREADY_VERIFIED',
+        error: `A verified business already exists for domain ${normalizedSite.domain}.`,
+      };
+    }
+
+    const baseSlug = buildBusinessSlug(name, normalizedSite.domain);
+    let createdRow: Record<string, unknown> | null = null;
+    let lastError: unknown = null;
+
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const slug =
+        attempt === 0
+          ? baseSlug
+          : `${baseSlug.slice(0, 72)}-${randomBytes(3).toString('hex')}`;
+
+      const { data, error } = await adminClient
+        .schema('rate')
+        .from('businesses')
+        .insert({
+          slug,
+          name,
+          legal_name: legalName,
+          primary_type: primaryType,
+          business_roles: businessRoles,
+          country_code: countryRaw,
+          website_url: normalizedSite.url,
+          primary_domain: normalizedSite.domain,
+          contact_email: contactEmail,
+          contact_phone: contactPhone,
+          tax_id: taxId,
+          logo_url: logoUrl,
+          description,
+          verification_status: 'pending',
+          created_by: userId,
+        })
+        .select(OWNER_BUSINESS_COLUMNS)
+        .single();
+
+      if (!error && data && typeof data === 'object') {
+        createdRow = data as Record<string, unknown>;
+        break;
+      }
+
+      lastError = error;
+      if (isSchemaUnavailableError(error)) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'schema_unavailable',
+          error: 'Business profiles schema is not available yet.',
+        };
+      }
+
+      const pgCode = parsePgErrorCode(error);
+      const details = parsePgErrorDetails(error);
+      if (pgCode === '23505' && details.includes('verified_domain')) {
+        return {
+          ok: false,
+          status: 409,
+          code: 'DOMAIN_ALREADY_VERIFIED',
+          error: `A verified business already exists for domain ${normalizedSite.domain}.`,
+        };
+      }
+      if (pgCode === '23505' && details.includes('slug')) {
+        continue;
+      }
+      break;
+    }
+
+    if (!createdRow) {
+      if (isSchemaUnavailableError(lastError)) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'schema_unavailable',
+          error: 'Business profiles schema is not available yet.',
+        };
+      }
+      return {
+        ok: false,
+        status: 500,
+        code: 'BUSINESS_CREATE_FAILED',
+        error: 'Could not create business profile.',
+      };
+    }
+
+    const businessId = asString(createdRow.id);
+    if (!businessId) {
+      return {
+        ok: false,
+        status: 500,
+        code: 'BUSINESS_CREATE_FAILED',
+        error: 'Created business is missing an id.',
+      };
+    }
+
+    // Atomically create the caller's owner membership; roll back business if this fails.
+    const { error: memberInsertErr } = await adminClient
+      .schema('rate')
+      .from('business_members')
+      .insert({
+        business_id: businessId,
+        user_id: userId,
+        role: 'owner',
+        status: 'active',
+      });
+
+    if (memberInsertErr) {
+      try {
+        await adminClient
+          .schema('rate')
+          .from('businesses')
+          .delete()
+          .eq('id', businessId);
+      } catch {
+        // Best-effort rollback
+      }
+      if (isSchemaUnavailableError(memberInsertErr)) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'schema_unavailable',
+          error: 'Business members schema is not available yet.',
+        };
+      }
+      return {
+        ok: false,
+        status: 500,
+        code: 'BUSINESS_MEMBER_CREATE_FAILED',
+        error: 'Failed to assign owner membership; business creation reverted.',
+      };
+    }
+
+    const summary: OwnerBusinessSummary = {
+      id: businessId,
+      slug: asString(createdRow.slug) ?? baseSlug,
+      name: asString(createdRow.name) ?? name,
+      legal_name: asString(createdRow.legal_name),
+      primary_type: primaryType,
+      business_roles: businessRoles,
+      country_code: asString(createdRow.country_code) ?? countryRaw,
+      website_url: asString(createdRow.website_url) ?? normalizedSite.url,
+      primary_domain:
+        asString(createdRow.primary_domain) ?? normalizedSite.domain,
+      additional_domains: [],
+      contact_email: asString(createdRow.contact_email),
+      contact_phone: asString(createdRow.contact_phone),
+      tax_id: asString(createdRow.tax_id),
+      logo_url: asString(createdRow.logo_url),
+      description: asString(createdRow.description),
+      verification_status: 'pending',
+      domain_verified_at: null,
+      verified_at: null,
+      member_role: 'owner',
+      listing_counts: emptyListingCounts(),
+      created_at: asString(createdRow.created_at) ?? new Date().toISOString(),
+      updated_at: asString(createdRow.updated_at) ?? new Date().toISOString(),
+    };
+
+    return { ok: true, business: summary };
+  } catch (error) {
+    if (isSchemaUnavailableError(error)) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'schema_unavailable',
+        error: 'Business profiles schema is not available yet.',
+      };
+    }
+    return {
+      ok: false,
+      status: 500,
+      code: 'BUSINESS_CREATE_FAILED',
+      error: 'Could not create business profile.',
+    };
+  }
+}
+
+export interface UpdateOwnerBusinessInput {
+  readonly business_id: unknown;
+  readonly name?: unknown;
+  readonly legal_name?: unknown;
+  readonly primary_type?: unknown;
+  readonly business_roles?: unknown;
+  readonly website_url?: unknown;
+  readonly country_code?: unknown;
+  readonly contact_email?: unknown;
+  readonly contact_phone?: unknown;
+  readonly tax_id?: unknown;
+  readonly description?: unknown;
+  readonly logo_url?: unknown;
+}
+
+export async function updateOwnerBusiness(
+  adminClient: BusinessesClient,
+  userId: string,
+  input: UpdateOwnerBusinessInput
+): Promise<
+  { readonly ok: true; readonly business: OwnerBusinessSummary } | ServiceError
+> {
+  const businessId =
+    typeof input.business_id === 'string' ? input.business_id.trim() : '';
+  if (!isValidUuid(businessId)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_BUSINESS_ID',
+      error: 'Invalid business_id.',
+    };
+  }
+
+  const membership = await getActiveMembership(adminClient, businessId, userId);
+  if (!membership.ok) {
+    if (membership.schemaUnavailable) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'schema_unavailable',
+        error: 'Business profiles schema is not available yet.',
+      };
+    }
+    return {
+      ok: false,
+      status: 403,
+      code: 'BUSINESS_FORBIDDEN',
+      error: 'You do not have access to this business.',
+    };
+  }
+
+  if (!OWNER_ADMIN_ROLES.has(membership.role)) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'BUSINESS_ADMIN_REQUIRED',
+      error: 'Only business owners or admins can edit the business profile.',
+    };
+  }
+
+  try {
+    const { data: currentRow, error: currentErr } = await adminClient
+      .schema('rate')
+      .from('businesses')
+      .select(OWNER_BUSINESS_COLUMNS)
+      .eq('id', businessId)
+      .maybeSingle();
+
+    if (currentErr) {
+      if (isSchemaUnavailableError(currentErr)) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'schema_unavailable',
+          error: 'Business profiles schema is not available yet.',
+        };
+      }
+      return {
+        ok: false,
+        status: 500,
+        code: 'BUSINESS_QUERY_FAILED',
+        error: 'Failed to load business profile.',
+      };
+    }
+
+    if (!currentRow || typeof currentRow !== 'object') {
+      return {
+        ok: false,
+        status: 404,
+        code: 'BUSINESS_NOT_FOUND',
+        error: 'Business not found.',
+      };
+    }
+
+    const current = currentRow as Record<string, unknown>;
+    const currentPrimaryType = isBusinessType(current.primary_type)
+      ? current.primary_type
+      : 'other';
+    const currentDomain = asString(current.primary_domain);
+    const currentVerification = isBusinessVerificationStatus(
+      current.verification_status
+    )
+      ? current.verification_status
+      : 'pending';
+
+    // Explicitly build allowlisted update payload: NEVER allow self-promoting verification_status or verified timestamps.
+    const updates: Record<string, unknown> = {};
+
+    if (input.name !== undefined) {
+      const name =
+        typeof input.name === 'string'
+          ? sanitizePlacePhotoText(input.name, BUSINESS_NAME_MAX)
+          : '';
+      if (name.length < 2) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_BUSINESS_NAME',
+          error: 'Business name must be between 2 and 160 characters.',
+        };
+      }
+      updates.name = name;
+    }
+
+    if (input.legal_name !== undefined) {
+      if (input.legal_name === null || input.legal_name === '') {
+        updates.legal_name = null;
+      } else if (typeof input.legal_name === 'string') {
+        const cleaned = sanitizePlacePhotoText(
+          input.legal_name,
+          BUSINESS_LEGAL_NAME_MAX
+        );
+        if (cleaned.length < 2) {
+          return {
+            ok: false,
+            status: 400,
+            code: 'INVALID_LEGAL_NAME',
+            error: 'legal_name must be at least 2 characters.',
+          };
+        }
+        updates.legal_name = cleaned;
+      } else {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_LEGAL_NAME',
+          error: 'Invalid legal_name.',
+        };
+      }
+    }
+
+    let nextPrimaryType = currentPrimaryType;
+    if (input.primary_type !== undefined) {
+      if (!isBusinessType(input.primary_type)) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_BUSINESS_TYPE',
+          error: 'Invalid primary_type.',
+        };
+      }
+      nextPrimaryType = input.primary_type;
+      updates.primary_type = nextPrimaryType;
+    }
+
+    if (
+      input.business_roles !== undefined ||
+      input.primary_type !== undefined
+    ) {
+      if (
+        input.business_roles !== undefined &&
+        (!Array.isArray(input.business_roles) ||
+          input.business_roles.some((r) => !isBusinessType(r)))
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_BUSINESS_ROLES',
+          error: 'Invalid business_roles array.',
+        };
+      }
+      updates.business_roles = normalizeBusinessRolesInput(
+        nextPrimaryType,
+        input.business_roles ?? current.business_roles
+      );
+    }
+
+    if (input.website_url !== undefined) {
+      if (typeof input.website_url !== 'string' || !input.website_url.trim()) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_WEBSITE_URL',
+          error: 'A valid public business website URL is required.',
+        };
+      }
+      const normalizedSite = normalizeBusinessWebsiteUrl(input.website_url);
+      if (!normalizedSite) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_WEBSITE_URL',
+          error:
+            'Website URL must contain a valid public domain (no IP addresses or localhost).',
+        };
+      }
+      if (normalizedSite.domain !== currentDomain) {
+        const { data: conflictRows } = await adminClient
+          .schema('rate')
+          .from('businesses')
+          .select('id')
+          .eq('primary_domain', normalizedSite.domain)
+          .eq('verification_status', 'verified')
+          .neq('id', businessId)
+          .limit(1);
+        if (Array.isArray(conflictRows) && conflictRows.length > 0) {
+          return {
+            ok: false,
+            status: 409,
+            code: 'DOMAIN_ALREADY_VERIFIED',
+            error: `A verified business already exists for domain ${normalizedSite.domain}.`,
+          };
+        }
+        // Changing primary domain invalidates any previous domain verification timestamp.
+        updates.domain_verified_at = null;
+      }
+      updates.website_url = normalizedSite.url;
+      updates.primary_domain = normalizedSite.domain;
+    }
+
+    if (input.country_code !== undefined) {
+      const code =
+        typeof input.country_code === 'string'
+          ? input.country_code.trim().toUpperCase()
+          : '';
+      if (!COUNTRY_CODE_RE.test(code)) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_COUNTRY_CODE',
+          error: 'country_code must be a 2-letter ISO code.',
+        };
+      }
+      updates.country_code = code;
+    }
+
+    if (input.contact_email !== undefined) {
+      if (input.contact_email === null || input.contact_email === '') {
+        updates.contact_email = null;
+      } else if (typeof input.contact_email === 'string') {
+        const cleaned = sanitizePlacePhotoText(
+          input.contact_email.toLowerCase(),
+          BUSINESS_EMAIL_MAX
+        );
+        if (!EMAIL_RE.test(cleaned)) {
+          return {
+            ok: false,
+            status: 400,
+            code: 'INVALID_CONTACT_EMAIL',
+            error: 'Invalid contact_email format.',
+          };
+        }
+        updates.contact_email = cleaned;
+      }
+    }
+
+    if (input.contact_phone !== undefined) {
+      updates.contact_phone =
+        typeof input.contact_phone === 'string' && input.contact_phone.trim()
+          ? sanitizePlacePhotoText(input.contact_phone, BUSINESS_PHONE_MAX)
+          : null;
+    }
+
+    if (input.tax_id !== undefined) {
+      updates.tax_id =
+        typeof input.tax_id === 'string' && input.tax_id.trim()
+          ? sanitizePlacePhotoText(input.tax_id, BUSINESS_TAX_ID_MAX)
+          : null;
+    }
+
+    if (input.description !== undefined) {
+      updates.description =
+        typeof input.description === 'string' && input.description.trim()
+          ? sanitizePlacePhotoText(input.description, BUSINESS_DESCRIPTION_MAX)
+          : null;
+    }
+
+    if (input.logo_url !== undefined) {
+      if (input.logo_url === null || input.logo_url === '') {
+        updates.logo_url = null;
+      } else if (typeof input.logo_url === 'string') {
+        const cleaned = sanitizePlacePhotoText(input.logo_url, 500);
+        if (!SAFE_LOGO_URL_RE.test(cleaned)) {
+          return {
+            ok: false,
+            status: 400,
+            code: 'INVALID_LOGO_URL',
+            error: 'logo_url must be a valid https:// URL.',
+          };
+        }
+        updates.logo_url = cleaned;
+      }
+    }
+
+    if (Object.keys(updates).length === 0) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'NO_CHANGES',
+        error: 'No valid updatable fields were provided.',
+      };
+    }
+
+    const { data: updatedRow, error: updateErr } = await adminClient
+      .schema('rate')
+      .from('businesses')
+      .update(updates)
+      .eq('id', businessId)
+      .select(OWNER_BUSINESS_COLUMNS)
+      .single();
+
+    if (updateErr) {
+      if (isSchemaUnavailableError(updateErr)) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'schema_unavailable',
+          error: 'Business profiles schema is not available yet.',
+        };
+      }
+      if (parsePgErrorCode(updateErr) === '23505') {
+        return {
+          ok: false,
+          status: 409,
+          code: 'DOMAIN_ALREADY_VERIFIED',
+          error: 'Another verified business already owns this domain.',
+        };
+      }
+      return {
+        ok: false,
+        status: 500,
+        code: 'BUSINESS_UPDATE_FAILED',
+        error: 'Could not update business profile.',
+      };
+    }
+
+    const rec = (updatedRow ?? current) as Record<string, unknown>;
+    const resolvedType = isBusinessType(rec.primary_type)
+      ? rec.primary_type
+      : currentPrimaryType;
+
+    return {
+      ok: true,
+      business: {
+        id: businessId,
+        slug: asString(rec.slug) ?? asString(current.slug) ?? '',
+        name: asString(rec.name) ?? asString(current.name) ?? '',
+        legal_name: asString(rec.legal_name),
+        primary_type: resolvedType,
+        business_roles: normalizeBusinessRolesInput(
+          resolvedType,
+          rec.business_roles
+        ),
+        country_code: asString(rec.country_code) ?? 'VN',
+        website_url: asString(rec.website_url),
+        primary_domain: asString(rec.primary_domain),
+        additional_domains: Array.isArray(rec.additional_domains)
+          ? rec.additional_domains.filter(
+              (d): d is string => typeof d === 'string'
+            )
+          : [],
+        contact_email: asString(rec.contact_email),
+        contact_phone: asString(rec.contact_phone),
+        tax_id: asString(rec.tax_id),
+        logo_url: asString(rec.logo_url),
+        description: asString(rec.description),
+        verification_status: isBusinessVerificationStatus(
+          rec.verification_status
+        )
+          ? rec.verification_status
+          : currentVerification,
+        domain_verified_at: asString(rec.domain_verified_at),
+        verified_at: asString(rec.verified_at),
+        member_role: membership.role,
+        listing_counts: emptyListingCounts(),
+        created_at: asString(rec.created_at) ?? new Date(0).toISOString(),
+        updated_at: asString(rec.updated_at) ?? new Date().toISOString(),
+      },
+    };
+  } catch (error) {
+    if (isSchemaUnavailableError(error)) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'schema_unavailable',
+        error: 'Business profiles schema is not available yet.',
+      };
+    }
+    return {
+      ok: false,
+      status: 500,
+      code: 'BUSINESS_UPDATE_FAILED',
+      error: 'Could not update business profile.',
+    };
+  }
+}
+
+// =============================================================================
+// 3. Authenticated Owner Listings Management
+// =============================================================================
+
+export async function listOwnerBusinessListings(
+  adminClient: BusinessesClient,
+  userId: string,
+  options: {
+    readonly businessId: string;
+    readonly status?: BusinessListingStatus | null;
+  }
+): Promise<
+  | { readonly ok: true; readonly listings: readonly OwnerBusinessListing[] }
+  | ServiceError
+> {
+  if (!isValidUuid(options.businessId)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_BUSINESS_ID',
+      error: 'Invalid business_id.',
+    };
+  }
+
+  const membership = await getActiveMembership(
+    adminClient,
+    options.businessId,
+    userId
+  );
+  if (!membership.ok) {
+    if (membership.schemaUnavailable) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'schema_unavailable',
+        error: 'Business listings schema is not available yet.',
+      };
+    }
+    return {
+      ok: false,
+      status: 403,
+      code: 'BUSINESS_FORBIDDEN',
+      error: 'You do not have access to this business.',
+    };
+  }
+
+  try {
+    let query = adminClient
+      .schema('rate')
+      .from('business_listings')
+      .select(OWNER_LISTING_COLUMNS)
+      .eq('business_id', options.businessId);
+
+    if (options.status && isBusinessListingStatus(options.status)) {
+      query = query.eq('status', options.status);
+    }
+
+    const { data, error } = await query
+      .order('updated_at', { ascending: false })
+      .limit(100);
+
+    if (error) {
+      if (isSchemaUnavailableError(error)) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'schema_unavailable',
+          error: 'Business listings schema is not available yet.',
+        };
+      }
+      return {
+        ok: false,
+        status: 500,
+        code: 'LISTINGS_QUERY_FAILED',
+        error: 'Failed to load business listings.',
+      };
+    }
+
+    const rows = Array.isArray(data)
+      ? (data as unknown[]).filter(
+          (row): row is Record<string, unknown> =>
+            Boolean(row) && typeof row === 'object'
+        )
+      : [];
+
+    const enrichment = await fetchEnrichedItemMetaMap(
+      adminClient,
+      rows
+        .map((r) => asString(r.item_id))
+        .filter((v): v is string => Boolean(v)),
+      rows
+        .map((r) => asString(r.master_product_id))
+        .filter((v): v is string => Boolean(v))
+    );
+
+    const listings = rows
+      .map((row) => toOwnerBusinessListing(row, enrichment))
+      .filter((item): item is OwnerBusinessListing => item !== null);
+
+    return { ok: true, listings };
+  } catch (error) {
+    if (isSchemaUnavailableError(error)) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'schema_unavailable',
+        error: 'Business listings schema is not available yet.',
+      };
+    }
+    return {
+      ok: false,
+      status: 500,
+      code: 'LISTINGS_QUERY_FAILED',
+      error: 'Failed to load business listings.',
+    };
+  }
+}
+
+export interface CreateOwnerBusinessListingInput {
+  readonly business_id: unknown;
+  readonly item_id?: unknown;
+  readonly item_slug?: unknown;
+  readonly listing_kind?: unknown;
+  readonly relationship_role: unknown;
+  readonly title?: unknown;
+  readonly category_slug?: unknown;
+  readonly summary?: unknown;
+  readonly website_url?: unknown;
+  readonly address?: unknown;
+  readonly province?: unknown;
+  readonly price_vnd?: unknown;
+  readonly submit_for_review?: unknown;
+}
+
+export async function createOwnerBusinessListing(
+  adminClient: BusinessesClient,
+  userId: string,
+  input: CreateOwnerBusinessListingInput
+): Promise<
+  { readonly ok: true; readonly listing: OwnerBusinessListing } | ServiceError
+> {
+  const businessId =
+    typeof input.business_id === 'string' ? input.business_id.trim() : '';
+  if (!isValidUuid(businessId)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_BUSINESS_ID',
+      error: 'Invalid business_id.',
+    };
+  }
+
+  const membership = await getActiveMembership(adminClient, businessId, userId);
+  if (!membership.ok) {
+    if (membership.schemaUnavailable) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'schema_unavailable',
+        error: 'Business listings schema is not available yet.',
+      };
+    }
+    return {
+      ok: false,
+      status: 403,
+      code: 'BUSINESS_FORBIDDEN',
+      error: 'You do not have access to this business.',
+    };
+  }
+
+  if (!LISTING_MANAGER_ROLES.has(membership.role)) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'BUSINESS_MANAGER_REQUIRED',
+      error:
+        'Only owners, admins, or managers can create or link business listings.',
+    };
+  }
+
+  if (!isListingRelationshipRole(input.relationship_role)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_RELATIONSHIP_ROLE',
+      error: 'Invalid relationship_role.',
+    };
+  }
+  const relationshipRole = input.relationship_role;
+
+  const rawItemId =
+    typeof input.item_id === 'string' ? input.item_id.trim() : '';
+  const rawItemSlug =
+    typeof input.item_slug === 'string'
+      ? input.item_slug.trim().toLowerCase()
+      : '';
+  const isLinkMode = Boolean(rawItemId || rawItemSlug);
+
+  if (rawItemId && !isValidUuid(rawItemId)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_ITEM_ID',
+      error: 'Invalid item_id.',
+    };
+  }
+  if (rawItemSlug && !CATEGORY_SLUG_RE.test(rawItemSlug)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_ITEM_SLUG',
+      error: 'Invalid item_slug.',
+    };
+  }
+
+  let resolvedItemId: string | null = null;
+  let resolvedMasterId: string | null = null;
+  let resolvedCategorySlug: string | null = null;
+  let resolvedTitle =
+    typeof input.title === 'string'
+      ? sanitizePlacePhotoText(input.title, LISTING_TITLE_MAX)
+      : '';
+  let resolvedListingKind: ListingKind = isListingKind(input.listing_kind)
+    ? input.listing_kind
+    : 'product';
+  let resolvedClaimId: string | null = null;
+  let autoApproved = false;
+
+  try {
+    if (isLinkMode) {
+      let itemQuery = adminClient
+        .schema('rate')
+        .from('items')
+        .select('id, slug, name, entity_type, category_id');
+      itemQuery = rawItemId
+        ? itemQuery.eq('id', rawItemId)
+        : itemQuery.eq('slug', rawItemSlug);
+
+      const { data: itemRow, error: itemErr } = await itemQuery.maybeSingle();
+      if (itemErr) {
+        if (isSchemaUnavailableError(itemErr)) {
+          return {
+            ok: false,
+            status: 503,
+            code: 'schema_unavailable',
+            error: 'Catalog items schema is not available yet.',
+          };
+        }
+        return {
+          ok: false,
+          status: 500,
+          code: 'ITEM_LOOKUP_FAILED',
+          error: 'Could not look up catalog item.',
+        };
+      }
+      if (!itemRow || typeof itemRow !== 'object') {
+        return {
+          ok: false,
+          status: 404,
+          code: 'ITEM_NOT_FOUND',
+          error: 'Catalog item not found.',
+        };
+      }
+
+      const itemRec = itemRow as Record<string, unknown>;
+      resolvedItemId = asString(itemRec.id);
+      if (!resolvedItemId) {
+        return {
+          ok: false,
+          status: 404,
+          code: 'ITEM_NOT_FOUND',
+          error: 'Catalog item not found.',
+        };
+      }
+
+      if (!resolvedTitle) {
+        resolvedTitle = sanitizePlacePhotoText(
+          asString(itemRec.name) ?? asString(itemRec.slug) ?? 'Catalog Item',
+          LISTING_TITLE_MAX
+        );
+      }
+
+      if (!isListingKind(input.listing_kind)) {
+        resolvedListingKind = inferListingKindFromEntityType(
+          asString(itemRec.entity_type)
+        );
+      }
+
+      const catId = asString(itemRec.category_id);
+      if (catId) {
+        const { data: catRow } = await adminClient
+          .schema('rate')
+          .from('categories')
+          .select('slug')
+          .eq('id', catId)
+          .maybeSingle();
+        if (catRow && typeof catRow === 'object') {
+          resolvedCategorySlug = asString(
+            (catRow as Record<string, unknown>).slug
+          );
+        }
+      }
+
+      // Resolve master_product_id if present.
+      const { data: masterRow } = await adminClient
+        .schema('rate')
+        .from('master_products')
+        .select('id')
+        .eq('item_id', resolvedItemId)
+        .limit(1)
+        .maybeSingle();
+      if (masterRow && typeof masterRow === 'object') {
+        resolvedMasterId = asString((masterRow as Record<string, unknown>).id);
+      }
+
+      // Auto-approve ONLY if caller ALREADY holds an active verified business_claims row
+      // for this exact item_id AND this business is verified.
+      const [{ data: bizRow }, { data: verifiedClaimRow }] = await Promise.all([
+        adminClient
+          .schema('rate')
+          .from('businesses')
+          .select('verification_status')
+          .eq('id', businessId)
+          .maybeSingle(),
+        adminClient
+          .schema('rate')
+          .from('business_claims')
+          .select('id, status')
+          .eq('item_id', resolvedItemId)
+          .eq('claimant_user_id', userId)
+          .eq('status', 'verified')
+          .limit(1)
+          .maybeSingle(),
+      ]);
+
+      const bizVerified =
+        bizRow &&
+        typeof bizRow === 'object' &&
+        (bizRow as Record<string, unknown>).verification_status === 'verified';
+      const verifiedClaimId =
+        verifiedClaimRow && typeof verifiedClaimRow === 'object'
+          ? asString((verifiedClaimRow as Record<string, unknown>).id)
+          : null;
+
+      if (verifiedClaimId) {
+        resolvedClaimId = verifiedClaimId;
+        if (bizVerified) {
+          autoApproved = true;
+        }
+      }
+    } else {
+      if (!isListingKind(input.listing_kind)) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_LISTING_KIND',
+          error: 'Invalid listing_kind.',
+        };
+      }
+      resolvedListingKind = input.listing_kind;
+    }
+
+    if (resolvedTitle.length < 2) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_LISTING_TITLE',
+        error: 'Listing title must be between 2 and 200 characters.',
+      };
+    }
+
+    if (typeof input.category_slug === 'string' && input.category_slug.trim()) {
+      const catSlug = sanitizePlacePhotoText(
+        input.category_slug.toLowerCase(),
+        LISTING_CATEGORY_SLUG_MAX
+      );
+      if (!CATEGORY_SLUG_RE.test(catSlug)) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_CATEGORY_SLUG',
+          error: 'Invalid category_slug format.',
+        };
+      }
+      resolvedCategorySlug = catSlug;
+    }
+
+    const summary =
+      typeof input.summary === 'string' && input.summary.trim()
+        ? sanitizePlacePhotoText(input.summary, LISTING_SUMMARY_MAX)
+        : null;
+
+    let websiteUrl: string | null = null;
+    if (typeof input.website_url === 'string' && input.website_url.trim()) {
+      const normalized = normalizeBusinessWebsiteUrl(input.website_url);
+      if (!normalized) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_WEBSITE_URL',
+          error: 'Listing website_url must be a valid public http(s) URL.',
+        };
+      }
+      websiteUrl = normalized.url;
+    }
+
+    const address =
+      typeof input.address === 'string' && input.address.trim()
+        ? sanitizePlacePhotoText(input.address, LISTING_ADDRESS_MAX)
+        : null;
+
+    const province =
+      typeof input.province === 'string' && input.province.trim()
+        ? sanitizePlacePhotoText(input.province, LISTING_PROVINCE_MAX)
+        : null;
+
+    let priceVnd: number | null = null;
+    if (
+      input.price_vnd !== undefined &&
+      input.price_vnd !== null &&
+      input.price_vnd !== ''
+    ) {
+      const parsedPrice = asFiniteNumber(input.price_vnd);
+      if (
+        parsedPrice === null ||
+        !Number.isInteger(parsedPrice) ||
+        parsedPrice < 0 ||
+        parsedPrice > LISTING_MAX_PRICE_VND
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_PRICE_VND',
+          error: `price_vnd must be an integer between 0 and ${LISTING_MAX_PRICE_VND}.`,
+        };
+      }
+      priceVnd = parsedPrice;
+    }
+
+    const submitForReview = input.submit_for_review !== false;
+    const status: BusinessListingStatus = autoApproved
+      ? 'approved'
+      : submitForReview
+        ? 'pending_review'
+        : 'draft';
+
+    const { data: insertedRow, error: insertErr } = await adminClient
+      .schema('rate')
+      .from('business_listings')
+      .insert({
+        business_id: businessId,
+        item_id: resolvedItemId,
+        master_product_id: resolvedMasterId,
+        claim_id: resolvedClaimId,
+        listing_kind: resolvedListingKind,
+        relationship_role: relationshipRole,
+        title: resolvedTitle,
+        category_slug: resolvedCategorySlug,
+        summary,
+        website_url: websiteUrl,
+        address,
+        province,
+        price_vnd: priceVnd,
+        status,
+        created_by: userId,
+      })
+      .select(OWNER_LISTING_COLUMNS)
+      .single();
+
+    if (insertErr) {
+      if (isSchemaUnavailableError(insertErr)) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'schema_unavailable',
+          error: 'Business listings schema is not available yet.',
+        };
+      }
+      if (parsePgErrorCode(insertErr) === '23505') {
+        const details = parsePgErrorDetails(insertErr);
+        if (details.includes('exclusive_role')) {
+          return {
+            ok: false,
+            status: 409,
+            code: 'EXCLUSIVE_ROLE_CONFLICT',
+            error: `Another verified business already holds the exclusive ${relationshipRole} role for this item.`,
+          };
+        }
+        return {
+          ok: false,
+          status: 409,
+          code: 'LISTING_ALREADY_EXISTS',
+          error:
+            'This business already has an active listing with the same item and relationship role.',
+        };
+      }
+      return {
+        ok: false,
+        status: 500,
+        code: 'LISTING_CREATE_FAILED',
+        error: 'Could not create business listing.',
+      };
+    }
+
+    if (resolvedClaimId) {
+      try {
+        await adminClient
+          .schema('rate')
+          .from('business_claims')
+          .update({ business_id: businessId })
+          .eq('id', resolvedClaimId)
+          .is('business_id', null);
+      } catch {
+        // Non-fatal linkage update
+      }
+    }
+
+    const row = insertedRow as Record<string, unknown>;
+    const enrichment = await fetchEnrichedItemMetaMap(
+      adminClient,
+      resolvedItemId ? [resolvedItemId] : [],
+      resolvedMasterId ? [resolvedMasterId] : []
+    );
+    const listing = toOwnerBusinessListing(row, enrichment);
+    if (!listing) {
+      return {
+        ok: false,
+        status: 500,
+        code: 'LISTING_CREATE_FAILED',
+        error: 'Created listing payload is incomplete.',
+      };
+    }
+
+    return { ok: true, listing };
+  } catch (error) {
+    if (isSchemaUnavailableError(error)) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'schema_unavailable',
+        error: 'Business listings schema is not available yet.',
+      };
+    }
+    return {
+      ok: false,
+      status: 500,
+      code: 'LISTING_CREATE_FAILED',
+      error: 'Could not create business listing.',
+    };
+  }
+}
+
+export interface UpdateOwnerBusinessListingInput {
+  readonly listing_id: unknown;
+  readonly action?: unknown;
+  readonly listing_kind?: unknown;
+  readonly relationship_role?: unknown;
+  readonly title?: unknown;
+  readonly category_slug?: unknown;
+  readonly summary?: unknown;
+  readonly website_url?: unknown;
+  readonly address?: unknown;
+  readonly province?: unknown;
+  readonly price_vnd?: unknown;
+}
+
+export async function updateOwnerBusinessListing(
+  adminClient: BusinessesClient,
+  userId: string,
+  input: UpdateOwnerBusinessListingInput
+): Promise<
+  { readonly ok: true; readonly listing: OwnerBusinessListing } | ServiceError
+> {
+  const listingId =
+    typeof input.listing_id === 'string' ? input.listing_id.trim() : '';
+  if (!isValidUuid(listingId)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_LISTING_ID',
+      error: 'Invalid listing_id.',
+    };
+  }
+
+  try {
+    const { data: currentRow, error: currentErr } = await adminClient
+      .schema('rate')
+      .from('business_listings')
+      .select(OWNER_LISTING_COLUMNS)
+      .eq('id', listingId)
+      .maybeSingle();
+
+    if (currentErr) {
+      if (isSchemaUnavailableError(currentErr)) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'schema_unavailable',
+          error: 'Business listings schema is not available yet.',
+        };
+      }
+      return {
+        ok: false,
+        status: 500,
+        code: 'LISTING_QUERY_FAILED',
+        error: 'Could not load listing.',
+      };
+    }
+
+    if (!currentRow || typeof currentRow !== 'object') {
+      return {
+        ok: false,
+        status: 404,
+        code: 'LISTING_NOT_FOUND',
+        error: 'Listing not found.',
+      };
+    }
+
+    const current = currentRow as Record<string, unknown>;
+    const businessId = asString(current.business_id);
+    if (!businessId) {
+      return {
+        ok: false,
+        status: 404,
+        code: 'LISTING_NOT_FOUND',
+        error: 'Listing not found.',
+      };
+    }
+
+    const membership = await getActiveMembership(
+      adminClient,
+      businessId,
+      userId
+    );
+    if (!membership.ok || !LISTING_MANAGER_ROLES.has(membership.role)) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'BUSINESS_MANAGER_REQUIRED',
+        error: 'You do not have permission to edit listings for this business.',
+      };
+    }
+
+    const currentStatus: BusinessListingStatus = isBusinessListingStatus(
+      current.status
+    )
+      ? current.status
+      : 'draft';
+    const action = typeof input.action === 'string' ? input.action.trim() : '';
+
+    const updates: Record<string, unknown> = {};
+
+    if (action === 'archive') {
+      if (currentStatus === 'archived') {
+        return {
+          ok: false,
+          status: 409,
+          code: 'INVALID_STATE_TRANSITION',
+          error: 'Listing is already archived.',
+        };
+      }
+      updates.status = 'archived';
+    } else if (action === 'submit') {
+      if (currentStatus !== 'draft' && currentStatus !== 'rejected') {
+        return {
+          ok: false,
+          status: 409,
+          code: 'INVALID_STATE_TRANSITION',
+          error: 'Only draft or rejected listings can be submitted for review.',
+        };
+      }
+      updates.status = 'pending_review';
+      updates.moderation_note = null;
+    } else if (action !== '' && action !== 'update') {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_ACTION',
+        error: 'Action must be "update", "submit", or "archive".',
+      };
+    }
+
+    const hasFieldEdits =
+      input.title !== undefined ||
+      input.listing_kind !== undefined ||
+      input.relationship_role !== undefined ||
+      input.category_slug !== undefined ||
+      input.summary !== undefined ||
+      input.website_url !== undefined ||
+      input.address !== undefined ||
+      input.province !== undefined ||
+      input.price_vnd !== undefined;
+
+    if (hasFieldEdits) {
+      if (currentStatus !== 'draft' && currentStatus !== 'rejected') {
+        return {
+          ok: false,
+          status: 409,
+          code: 'LISTING_NOT_EDITABLE',
+          error: 'Only draft or rejected listings can be edited.',
+        };
+      }
+
+      if (input.title !== undefined) {
+        const title =
+          typeof input.title === 'string'
+            ? sanitizePlacePhotoText(input.title, LISTING_TITLE_MAX)
+            : '';
+        if (title.length < 2) {
+          return {
+            ok: false,
+            status: 400,
+            code: 'INVALID_LISTING_TITLE',
+            error: 'Listing title must be between 2 and 200 characters.',
+          };
+        }
+        updates.title = title;
+      }
+
+      if (input.listing_kind !== undefined) {
+        if (!isListingKind(input.listing_kind)) {
+          return {
+            ok: false,
+            status: 400,
+            code: 'INVALID_LISTING_KIND',
+            error: 'Invalid listing_kind.',
+          };
+        }
+        updates.listing_kind = input.listing_kind;
+      }
+
+      if (input.relationship_role !== undefined) {
+        if (!isListingRelationshipRole(input.relationship_role)) {
+          return {
+            ok: false,
+            status: 400,
+            code: 'INVALID_RELATIONSHIP_ROLE',
+            error: 'Invalid relationship_role.',
+          };
+        }
+        updates.relationship_role = input.relationship_role;
+      }
+
+      if (input.category_slug !== undefined) {
+        if (input.category_slug === null || input.category_slug === '') {
+          updates.category_slug = null;
+        } else if (typeof input.category_slug === 'string') {
+          const catSlug = sanitizePlacePhotoText(
+            input.category_slug.toLowerCase(),
+            LISTING_CATEGORY_SLUG_MAX
+          );
+          if (!CATEGORY_SLUG_RE.test(catSlug)) {
+            return {
+              ok: false,
+              status: 400,
+              code: 'INVALID_CATEGORY_SLUG',
+              error: 'Invalid category_slug format.',
+            };
+          }
+          updates.category_slug = catSlug;
+        }
+      }
+
+      if (input.summary !== undefined) {
+        updates.summary =
+          typeof input.summary === 'string' && input.summary.trim()
+            ? sanitizePlacePhotoText(input.summary, LISTING_SUMMARY_MAX)
+            : null;
+      }
+
+      if (input.website_url !== undefined) {
+        if (input.website_url === null || input.website_url === '') {
+          updates.website_url = null;
+        } else if (typeof input.website_url === 'string') {
+          const normalized = normalizeBusinessWebsiteUrl(input.website_url);
+          if (!normalized) {
+            return {
+              ok: false,
+              status: 400,
+              code: 'INVALID_WEBSITE_URL',
+              error: 'Listing website_url must be a valid public http(s) URL.',
+            };
+          }
+          updates.website_url = normalized.url;
+        }
+      }
+
+      if (input.address !== undefined) {
+        updates.address =
+          typeof input.address === 'string' && input.address.trim()
+            ? sanitizePlacePhotoText(input.address, LISTING_ADDRESS_MAX)
+            : null;
+      }
+
+      if (input.province !== undefined) {
+        updates.province =
+          typeof input.province === 'string' && input.province.trim()
+            ? sanitizePlacePhotoText(input.province, LISTING_PROVINCE_MAX)
+            : null;
+      }
+
+      if (input.price_vnd !== undefined) {
+        if (input.price_vnd === null || input.price_vnd === '') {
+          updates.price_vnd = null;
+        } else {
+          const parsedPrice = asFiniteNumber(input.price_vnd);
+          if (
+            parsedPrice === null ||
+            !Number.isInteger(parsedPrice) ||
+            parsedPrice < 0 ||
+            parsedPrice > LISTING_MAX_PRICE_VND
+          ) {
+            return {
+              ok: false,
+              status: 400,
+              code: 'INVALID_PRICE_VND',
+              error: `price_vnd must be an integer between 0 and ${LISTING_MAX_PRICE_VND}.`,
+            };
+          }
+          updates.price_vnd = parsedPrice;
+        }
+      }
+    }
+
+    if (Object.keys(updates).length === 0) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'NO_CHANGES',
+        error: 'No valid listing changes were provided.',
+      };
+    }
+
+    const { data: updatedRow, error: updateErr } = await adminClient
+      .schema('rate')
+      .from('business_listings')
+      .update(updates)
+      .eq('id', listingId)
+      .select(OWNER_LISTING_COLUMNS)
+      .single();
+
+    if (updateErr) {
+      if (isSchemaUnavailableError(updateErr)) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'schema_unavailable',
+          error: 'Business listings schema is not available yet.',
+        };
+      }
+      if (parsePgErrorCode(updateErr) === '23505') {
+        return {
+          ok: false,
+          status: 409,
+          code: 'LISTING_ALREADY_EXISTS',
+          error:
+            'A listing with this item and relationship role already exists.',
+        };
+      }
+      return {
+        ok: false,
+        status: 500,
+        code: 'LISTING_UPDATE_FAILED',
+        error: 'Could not update listing.',
+      };
+    }
+
+    const rec = updatedRow as Record<string, unknown>;
+    const itemId = asString(rec.item_id);
+    const masterId = asString(rec.master_product_id);
+    const enrichment = await fetchEnrichedItemMetaMap(
+      adminClient,
+      itemId ? [itemId] : [],
+      masterId ? [masterId] : []
+    );
+    const listing = toOwnerBusinessListing(rec, enrichment);
+    if (!listing) {
+      return {
+        ok: false,
+        status: 500,
+        code: 'LISTING_UPDATE_FAILED',
+        error: 'Updated listing payload is incomplete.',
+      };
+    }
+
+    return { ok: true, listing };
+  } catch (error) {
+    if (isSchemaUnavailableError(error)) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'schema_unavailable',
+        error: 'Business listings schema is not available yet.',
+      };
+    }
+    return {
+      ok: false,
+      status: 500,
+      code: 'LISTING_UPDATE_FAILED',
+      error: 'Could not update listing.',
+    };
+  }
+}
+
+// =============================================================================
+// 4. Verified Business Official Review Reply
+// =============================================================================
+
+export async function replyToBusinessReview(
+  adminClient: BusinessesClient,
+  userId: string,
+  reviewId: string,
+  input: { readonly business_id?: unknown; readonly seller_reply: unknown }
+): Promise<
+  | {
+      readonly ok: true;
+      readonly review: {
+        readonly id: string;
+        readonly seller_reply: string;
+        readonly seller_reply_at: string;
+      };
+    }
+  | ServiceError
+> {
+  if (!isValidUuid(reviewId)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_REVIEW_ID',
+      error: 'Invalid reviewId.',
+    };
+  }
+
+  const businessId =
+    typeof input.business_id === 'string' ? input.business_id.trim() : '';
+  if (businessId && !isValidUuid(businessId)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_BUSINESS_ID',
+      error: 'Invalid business_id.',
+    };
+  }
+
+  const cleanReply =
+    typeof input.seller_reply === 'string'
+      ? sanitizePlacePhotoText(input.seller_reply, SELLER_REPLY_MAX)
+      : '';
+  if (cleanReply.length < SELLER_REPLY_MIN) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_SELLER_REPLY',
+      error: `seller_reply must be between ${SELLER_REPLY_MIN} and ${SELLER_REPLY_MAX} characters.`,
+    };
+  }
+
+  try {
+    const { data: reviewRow, error: reviewErr } = await adminClient
+      .schema('rate')
+      .from('reviews')
+      .select('id, item_id, product_id')
+      .eq('id', reviewId)
+      .maybeSingle();
+
+    if (reviewErr) {
+      if (isSchemaUnavailableError(reviewErr)) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'schema_unavailable',
+          error: 'Reviews schema is not available yet.',
+        };
+      }
+      return {
+        ok: false,
+        status: 500,
+        code: 'REVIEW_QUERY_FAILED',
+        error: 'Failed to load review.',
+      };
+    }
+
+    if (!reviewRow || typeof reviewRow !== 'object') {
+      return {
+        ok: false,
+        status: 404,
+        code: 'REVIEW_NOT_FOUND',
+        error: 'Review not found.',
+      };
+    }
+
+    const reviewRec = reviewRow as Record<string, unknown>;
+    let reviewItemId = asString(reviewRec.item_id);
+    const reviewProductId = asString(reviewRec.product_id);
+    const reviewMasterProductId: string | null = reviewProductId;
+    let reviewMerchantId: string | null = null;
+
+    if (reviewProductId) {
+      const { data: prodRow } = await adminClient
+        .schema('rate')
+        .from('products')
+        .select('item_id, merchant_id')
+        .eq('id', reviewProductId)
+        .maybeSingle();
+      if (prodRow && typeof prodRow === 'object') {
+        const prodRec = prodRow as Record<string, unknown>;
+        if (!reviewItemId) reviewItemId = asString(prodRec.item_id);
+        reviewMerchantId = asString(prodRec.merchant_id);
+      }
+    }
+
+    let authorized = false;
+
+    if (businessId) {
+      const membership = await getActiveMembership(
+        adminClient,
+        businessId,
+        userId
+      );
+      if (!membership.ok) {
+        if (membership.schemaUnavailable) {
+          return {
+            ok: false,
+            status: 503,
+            code: 'schema_unavailable',
+            error: 'Business profiles schema is not available yet.',
+          };
+        }
+        return {
+          ok: false,
+          status: 403,
+          code: 'BUSINESS_FORBIDDEN',
+          error: 'You are not an active member of this business.',
+        };
+      }
+      if (!REPLY_RESPONDER_ROLES.has(membership.role)) {
+        return {
+          ok: false,
+          status: 403,
+          code: 'BUSINESS_RESPONDER_REQUIRED',
+          error: 'Your role cannot post official business replies.',
+        };
+      }
+
+      const { data: bizRow } = await adminClient
+        .schema('rate')
+        .from('businesses')
+        .select('verification_status')
+        .eq('id', businessId)
+        .maybeSingle();
+      if (
+        !bizRow ||
+        typeof bizRow !== 'object' ||
+        (bizRow as Record<string, unknown>).verification_status !== 'verified'
+      ) {
+        return {
+          ok: false,
+          status: 403,
+          code: 'BUSINESS_NOT_VERIFIED',
+          error: 'Only verified businesses can post official review replies.',
+        };
+      }
+
+      const { data: approvedListings } = await adminClient
+        .schema('rate')
+        .from('business_listings')
+        .select('item_id, master_product_id, merchant_id')
+        .eq('business_id', businessId)
+        .eq('status', 'approved');
+
+      if (Array.isArray(approvedListings)) {
+        for (const row of approvedListings) {
+          if (!row || typeof row !== 'object') continue;
+          const rec = row as Record<string, unknown>;
+          const lItem = asString(rec.item_id);
+          const lMaster = asString(rec.master_product_id);
+          const lMerchant = asString(rec.merchant_id);
+          if (
+            (reviewItemId && lItem === reviewItemId) ||
+            (reviewMasterProductId && lMaster === reviewMasterProductId) ||
+            (reviewMerchantId && lMerchant === reviewMerchantId)
+          ) {
+            authorized = true;
+            break;
+          }
+        }
+      }
+    }
+
+    // Fallback: verified business_claims for the exact item or merchant.
+    if (!authorized && (reviewItemId || reviewMerchantId)) {
+      let claimQuery = adminClient
+        .schema('rate')
+        .from('business_claims')
+        .select('id')
+        .eq('claimant_user_id', userId)
+        .eq('status', 'verified');
+      if (reviewItemId) {
+        claimQuery = claimQuery.eq('item_id', reviewItemId);
+      } else if (reviewMerchantId) {
+        claimQuery = claimQuery.eq('merchant_id', reviewMerchantId);
+      }
+      const { data: claimRows } = await claimQuery.limit(1);
+      if (Array.isArray(claimRows) && claimRows.length > 0) {
+        authorized = true;
+      }
+    }
+
+    if (!authorized) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'REVIEW_REPLY_FORBIDDEN',
+        error:
+          'You need a verified business with an approved listing (or verified claim) for this item to reply.',
+      };
+    }
+
+    const replyAt = new Date().toISOString();
+    const { data: updatedReview, error: updateErr } = await adminClient
+      .schema('rate')
+      .from('reviews')
+      .update({
+        seller_reply: cleanReply,
+        seller_reply_at: replyAt,
+      })
+      .eq('id', reviewId)
+      .select('id, seller_reply, seller_reply_at')
+      .single();
+
+    if (updateErr) {
+      if (isSchemaUnavailableError(updateErr)) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'schema_unavailable',
+          error: 'Reviews schema is not available yet.',
+        };
+      }
+      return {
+        ok: false,
+        status: 500,
+        code: 'REVIEW_REPLY_FAILED',
+        error: 'Could not save official business reply.',
+      };
+    }
+
+    const updatedRec = (updatedReview ?? {}) as Record<string, unknown>;
+    return {
+      ok: true,
+      review: {
+        id: asString(updatedRec.id) ?? reviewId,
+        seller_reply: asString(updatedRec.seller_reply) ?? cleanReply,
+        seller_reply_at: asString(updatedRec.seller_reply_at) ?? replyAt,
+      },
+    };
+  } catch (error) {
+    if (isSchemaUnavailableError(error)) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'schema_unavailable',
+        error: 'Reviews schema is not available yet.',
+      };
+    }
+    return {
+      ok: false,
+      status: 500,
+      code: 'REVIEW_REPLY_FAILED',
+      error: 'Could not save official business reply.',
+    };
+  }
+}
+
+// =============================================================================
+// 5. Admin Moderation Functions
+// =============================================================================
+
+export async function listAdminBusinesses(
+  adminClient: BusinessesClient,
+  options: {
+    readonly status?: BusinessVerificationStatus | null;
+    readonly limit?: number;
+  } = {}
+): Promise<
+  | { readonly ok: true; readonly businesses: readonly AdminBusinessRow[] }
+  | ServiceError
+> {
+  const limit = Math.max(1, Math.min(Math.round(options.limit ?? 50), 100));
+  try {
+    let query = adminClient
+      .schema('rate')
+      .from('businesses')
+      .select(ADMIN_BUSINESS_COLUMNS);
+    if (options.status && isBusinessVerificationStatus(options.status)) {
+      query = query.eq('verification_status', options.status);
+    }
+    const { data, error } = await query
+      .order('created_at', { ascending: false })
+      .limit(limit);
+
+    if (error) {
+      if (isSchemaUnavailableError(error)) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'schema_unavailable',
+          error: 'Business profiles schema is not available yet.',
+        };
+      }
+      return {
+        ok: false,
+        status: 500,
+        code: 'ADMIN_BUSINESSES_QUERY_FAILED',
+        error: 'Failed to list businesses.',
+      };
+    }
+
+    const rows = Array.isArray(data) ? data : [];
+    const businesses: AdminBusinessRow[] = [];
+    for (const row of rows) {
+      if (!row || typeof row !== 'object') continue;
+      const rec = row as Record<string, unknown>;
+      const id = asString(rec.id);
+      const slug = asString(rec.slug);
+      const name = asString(rec.name);
+      if (!id || !slug || !name) continue;
+      const primaryType = isBusinessType(rec.primary_type)
+        ? rec.primary_type
+        : 'other';
+      businesses.push({
+        id,
+        slug,
+        name,
+        legal_name: asString(rec.legal_name),
+        primary_type: primaryType,
+        business_roles: normalizeBusinessRolesInput(
+          primaryType,
+          rec.business_roles
+        ),
+        country_code: asString(rec.country_code) ?? 'VN',
+        website_url: asString(rec.website_url),
+        primary_domain: asString(rec.primary_domain),
+        contact_email: asString(rec.contact_email),
+        contact_phone: asString(rec.contact_phone),
+        tax_id: asString(rec.tax_id),
+        description: asString(rec.description),
+        verification_status: isBusinessVerificationStatus(
+          rec.verification_status
+        )
+          ? rec.verification_status
+          : 'pending',
+        domain_verified_at: asString(rec.domain_verified_at),
+        verified_at: asString(rec.verified_at),
+        verified_by: asString(rec.verified_by),
+        created_by: asString(rec.created_by) ?? '',
+        created_at: asString(rec.created_at) ?? new Date(0).toISOString(),
+        updated_at: asString(rec.updated_at) ?? new Date(0).toISOString(),
+      });
+    }
+
+    return { ok: true, businesses };
+  } catch (error) {
+    if (isSchemaUnavailableError(error)) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'schema_unavailable',
+        error: 'Business profiles schema is not available yet.',
+      };
+    }
+    return {
+      ok: false,
+      status: 500,
+      code: 'ADMIN_BUSINESSES_QUERY_FAILED',
+      error: 'Failed to list businesses.',
+    };
+  }
+}
+
+export async function listAdminBusinessListings(
+  adminClient: BusinessesClient,
+  options: {
+    readonly status?: BusinessListingStatus | null;
+    readonly limit?: number;
+  } = {}
+): Promise<
+  | { readonly ok: true; readonly listings: readonly AdminBusinessListingRow[] }
+  | ServiceError
+> {
+  const limit = Math.max(1, Math.min(Math.round(options.limit ?? 50), 100));
+  try {
+    let query = adminClient
+      .schema('rate')
+      .from('business_listings')
+      .select(ADMIN_LISTING_COLUMNS);
+    if (options.status && isBusinessListingStatus(options.status)) {
+      query = query.eq('status', options.status);
+    }
+    const { data, error } = await query
+      .order('updated_at', { ascending: false })
+      .limit(limit);
+
+    if (error) {
+      if (isSchemaUnavailableError(error)) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'schema_unavailable',
+          error: 'Business listings schema is not available yet.',
+        };
+      }
+      return {
+        ok: false,
+        status: 500,
+        code: 'ADMIN_LISTINGS_QUERY_FAILED',
+        error: 'Failed to list business listings.',
+      };
+    }
+
+    const rows = Array.isArray(data)
+      ? (data as unknown[]).filter(
+          (row): row is Record<string, unknown> =>
+            Boolean(row) && typeof row === 'object'
+        )
+      : [];
+
+    const bizIds = Array.from(
+      new Set(
+        rows
+          .map((r) => asString(r.business_id))
+          .filter((id): id is string => Boolean(id))
+      )
+    );
+    const bizMetaMap = new Map<
+      string,
+      { name: string | null; domain: string | null }
+    >();
+    if (bizIds.length > 0) {
+      const { data: bizRows } = await adminClient
+        .schema('rate')
+        .from('businesses')
+        .select('id, name, primary_domain')
+        .in('id', bizIds);
+      if (Array.isArray(bizRows)) {
+        for (const b of bizRows) {
+          if (!b || typeof b !== 'object') continue;
+          const rec = b as Record<string, unknown>;
+          const bid = asString(rec.id);
+          if (bid) {
+            bizMetaMap.set(bid, {
+              name: asString(rec.name),
+              domain: asString(rec.primary_domain),
+            });
+          }
+        }
+      }
+    }
+
+    const listings: AdminBusinessListingRow[] = [];
+    for (const rec of rows) {
+      const id = asString(rec.id);
+      const businessId = asString(rec.business_id);
+      const title = asString(rec.title);
+      if (!id || !businessId || !title) continue;
+      const bizMeta = bizMetaMap.get(businessId);
+      listings.push({
+        id,
+        business_id: businessId,
+        business_name: bizMeta?.name ?? null,
+        business_domain: bizMeta?.domain ?? null,
+        item_id: asString(rec.item_id),
+        master_product_id: asString(rec.master_product_id),
+        merchant_id: asString(rec.merchant_id),
+        claim_id: asString(rec.claim_id),
+        listing_kind: isListingKind(rec.listing_kind)
+          ? rec.listing_kind
+          : 'product',
+        relationship_role: isListingRelationshipRole(rec.relationship_role)
+          ? rec.relationship_role
+          : 'owner',
+        title,
+        category_slug: asString(rec.category_slug),
+        summary: asString(rec.summary),
+        website_url: asString(rec.website_url),
+        address: asString(rec.address),
+        province: asString(rec.province),
+        price_vnd: asFiniteNumber(rec.price_vnd),
+        status: isBusinessListingStatus(rec.status) ? rec.status : 'draft',
+        moderation_note: asString(rec.moderation_note),
+        reviewed_by: asString(rec.reviewed_by),
+        reviewed_at: asString(rec.reviewed_at),
+        created_by: asString(rec.created_by) ?? '',
+        created_at: asString(rec.created_at) ?? new Date(0).toISOString(),
+        updated_at: asString(rec.updated_at) ?? new Date(0).toISOString(),
+      });
+    }
+
+    return { ok: true, listings };
+  } catch (error) {
+    if (isSchemaUnavailableError(error)) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'schema_unavailable',
+        error: 'Business listings schema is not available yet.',
+      };
+    }
+    return {
+      ok: false,
+      status: 500,
+      code: 'ADMIN_LISTINGS_QUERY_FAILED',
+      error: 'Failed to list business listings.',
+    };
+  }
+}
+
+export async function moderateAdminBusiness(
+  adminClient: BusinessesClient,
+  input: {
+    readonly businessId: string;
+    readonly status: AdminBusinessTransitionStatus;
+    readonly verifyDomain?: boolean;
+    readonly reviewedBy?: string | null;
+  }
+): Promise<
+  { readonly ok: true; readonly business: AdminBusinessRow } | ServiceError
+> {
+  if (!isValidUuid(input.businessId)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_BUSINESS_ID',
+      error: 'Invalid business_id.',
+    };
+  }
+
+  try {
+    const { data: existing, error: fetchErr } = await adminClient
+      .schema('rate')
+      .from('businesses')
+      .select(ADMIN_BUSINESS_COLUMNS)
+      .eq('id', input.businessId)
+      .maybeSingle();
+
+    if (fetchErr) {
+      if (isSchemaUnavailableError(fetchErr)) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'schema_unavailable',
+          error: 'Business profiles schema is not available yet.',
+        };
+      }
+      return {
+        ok: false,
+        status: 500,
+        code: 'ADMIN_BUSINESS_MODERATE_FAILED',
+        error: 'Could not load business.',
+      };
+    }
+
+    if (!existing || typeof existing !== 'object') {
+      return {
+        ok: false,
+        status: 404,
+        code: 'BUSINESS_NOT_FOUND',
+        error: 'Business not found.',
+      };
+    }
+
+    const now = new Date().toISOString();
+    const updates: Record<string, unknown> = {
+      verification_status: input.status,
+      verified_by: input.reviewedBy ?? 'admin',
+    };
+    if (input.status === 'verified') {
+      updates.verified_at = now;
+      if (input.verifyDomain) {
+        updates.domain_verified_at = now;
+      }
+    }
+
+    const { data: updated, error: updateErr } = await adminClient
+      .schema('rate')
+      .from('businesses')
+      .update(updates)
+      .eq('id', input.businessId)
+      .select(ADMIN_BUSINESS_COLUMNS)
+      .single();
+
+    if (updateErr) {
+      if (isSchemaUnavailableError(updateErr)) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'schema_unavailable',
+          error: 'Business profiles schema is not available yet.',
+        };
+      }
+      if (parsePgErrorCode(updateErr) === '23505') {
+        return {
+          ok: false,
+          status: 409,
+          code: 'DOMAIN_ALREADY_VERIFIED',
+          error: 'Another verified business already owns this primary domain.',
+        };
+      }
+      return {
+        ok: false,
+        status: 500,
+        code: 'ADMIN_BUSINESS_MODERATE_FAILED',
+        error: 'Could not update business verification status.',
+      };
+    }
+
+    const rec = updated as Record<string, unknown>;
+    const primaryType = isBusinessType(rec.primary_type)
+      ? rec.primary_type
+      : 'other';
+
+    return {
+      ok: true,
+      business: {
+        id: asString(rec.id) ?? input.businessId,
+        slug: asString(rec.slug) ?? '',
+        name: asString(rec.name) ?? '',
+        legal_name: asString(rec.legal_name),
+        primary_type: primaryType,
+        business_roles: normalizeBusinessRolesInput(
+          primaryType,
+          rec.business_roles
+        ),
+        country_code: asString(rec.country_code) ?? 'VN',
+        website_url: asString(rec.website_url),
+        primary_domain: asString(rec.primary_domain),
+        contact_email: asString(rec.contact_email),
+        contact_phone: asString(rec.contact_phone),
+        tax_id: asString(rec.tax_id),
+        description: asString(rec.description),
+        verification_status: input.status,
+        domain_verified_at: asString(rec.domain_verified_at),
+        verified_at: asString(rec.verified_at),
+        verified_by: asString(rec.verified_by),
+        created_by: asString(rec.created_by) ?? '',
+        created_at: asString(rec.created_at) ?? new Date(0).toISOString(),
+        updated_at: asString(rec.updated_at) ?? now,
+      },
+    };
+  } catch (error) {
+    if (isSchemaUnavailableError(error)) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'schema_unavailable',
+        error: 'Business profiles schema is not available yet.',
+      };
+    }
+    return {
+      ok: false,
+      status: 500,
+      code: 'ADMIN_BUSINESS_MODERATE_FAILED',
+      error: 'Could not update business verification status.',
+    };
+  }
+}
+
+export async function moderateAdminBusinessListing(
+  adminClient: BusinessesClient,
+  input: {
+    readonly listingId: string;
+    readonly status: AdminListingTransitionStatus;
+    readonly moderationNote?: string | null;
+    readonly itemId?: string | null;
+    readonly reviewedBy?: string | null;
+  }
+): Promise<
+  | { readonly ok: true; readonly listing: AdminBusinessListingRow }
+  | ServiceError
+> {
+  if (!isValidUuid(input.listingId)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_LISTING_ID',
+      error: 'Invalid listing_id.',
+    };
+  }
+
+  if (input.itemId && !isValidUuid(input.itemId)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_ITEM_ID',
+      error: 'Invalid item_id.',
+    };
+  }
+
+  try {
+    const { data: existing, error: fetchErr } = await adminClient
+      .schema('rate')
+      .from('business_listings')
+      .select(ADMIN_LISTING_COLUMNS)
+      .eq('id', input.listingId)
+      .maybeSingle();
+
+    if (fetchErr) {
+      if (isSchemaUnavailableError(fetchErr)) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'schema_unavailable',
+          error: 'Business listings schema is not available yet.',
+        };
+      }
+      return {
+        ok: false,
+        status: 500,
+        code: 'ADMIN_LISTING_MODERATE_FAILED',
+        error: 'Could not load listing.',
+      };
+    }
+
+    if (!existing || typeof existing !== 'object') {
+      return {
+        ok: false,
+        status: 404,
+        code: 'LISTING_NOT_FOUND',
+        error: 'Listing not found.',
+      };
+    }
+
+    const now = new Date().toISOString();
+    const updates: Record<string, unknown> = {
+      status: input.status,
+      reviewed_by: input.reviewedBy ?? 'admin',
+      reviewed_at: now,
+    };
+    if (input.moderationNote !== undefined) {
+      updates.moderation_note = input.moderationNote
+        ? sanitizePlacePhotoText(
+            input.moderationNote,
+            LISTING_MODERATION_NOTE_MAX
+          )
+        : null;
+    }
+    if (input.itemId) {
+      updates.item_id = input.itemId;
+    }
+
+    const { data: updated, error: updateErr } = await adminClient
+      .schema('rate')
+      .from('business_listings')
+      .update(updates)
+      .eq('id', input.listingId)
+      .select(ADMIN_LISTING_COLUMNS)
+      .single();
+
+    if (updateErr) {
+      if (isSchemaUnavailableError(updateErr)) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'schema_unavailable',
+          error: 'Business listings schema is not available yet.',
+        };
+      }
+      if (parsePgErrorCode(updateErr) === '23505') {
+        return {
+          ok: false,
+          status: 409,
+          code: 'EXCLUSIVE_ROLE_CONFLICT',
+          error:
+            'Another approved listing already holds this exclusive relationship role for the target item.',
+        };
+      }
+      return {
+        ok: false,
+        status: 500,
+        code: 'ADMIN_LISTING_MODERATE_FAILED',
+        error: 'Could not moderate business listing.',
+      };
+    }
+
+    const rec = updated as Record<string, unknown>;
+    return {
+      ok: true,
+      listing: {
+        id: asString(rec.id) ?? input.listingId,
+        business_id: asString(rec.business_id) ?? '',
+        business_name: null,
+        business_domain: null,
+        item_id: asString(rec.item_id),
+        master_product_id: asString(rec.master_product_id),
+        merchant_id: asString(rec.merchant_id),
+        claim_id: asString(rec.claim_id),
+        listing_kind: isListingKind(rec.listing_kind)
+          ? rec.listing_kind
+          : 'product',
+        relationship_role: isListingRelationshipRole(rec.relationship_role)
+          ? rec.relationship_role
+          : 'owner',
+        title: asString(rec.title) ?? '',
+        category_slug: asString(rec.category_slug),
+        summary: asString(rec.summary),
+        website_url: asString(rec.website_url),
+        address: asString(rec.address),
+        province: asString(rec.province),
+        price_vnd: asFiniteNumber(rec.price_vnd),
+        status: input.status,
+        moderation_note: asString(rec.moderation_note),
+        reviewed_by: asString(rec.reviewed_by),
+        reviewed_at: asString(rec.reviewed_at),
+        created_by: asString(rec.created_by) ?? '',
+        created_at: asString(rec.created_at) ?? new Date(0).toISOString(),
+        updated_at: asString(rec.updated_at) ?? now,
+      },
+    };
+  } catch (error) {
+    if (isSchemaUnavailableError(error)) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'schema_unavailable',
+        error: 'Business listings schema is not available yet.',
+      };
+    }
+    return {
+      ok: false,
+      status: 500,
+      code: 'ADMIN_LISTING_MODERATE_FAILED',
+      error: 'Could not moderate business listing.',
+    };
+  }
+}

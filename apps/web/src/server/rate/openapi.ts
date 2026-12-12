@@ -5061,6 +5061,542 @@ function buildBaseRateOpenApiSpec(
           },
         },
       },
+      '/api/v1/rate/businesses': {
+        get: {
+          operationId: 'listPublicBusinesses',
+          summary: 'Search verified businesses in the public directory',
+          description:
+            'Searches verified business profiles anchored by primary website domain, business name, primary type, or hybrid business role. Returns non-PII public fields and approved listing counts.',
+          tags: ['Catalog'],
+          parameters: [
+            {
+              name: 'q',
+              in: 'query',
+              required: false,
+              description:
+                'Search query matched against normalized primary_domain, business name, or slug.',
+              schema: { type: 'string', maxLength: 100 },
+            },
+            {
+              name: 'type',
+              in: 'query',
+              required: false,
+              description: 'Filter by primary business type.',
+              schema: {
+                type: 'string',
+                enum: [
+                  'manufacturer',
+                  'brand',
+                  'seller',
+                  'distributor',
+                  'service_provider',
+                  'place_operator',
+                  'developer_contractor',
+                  'other',
+                ],
+              },
+            },
+            {
+              name: 'role',
+              in: 'query',
+              required: false,
+              description: 'Filter by multi-role business capability.',
+              schema: {
+                type: 'string',
+                enum: [
+                  'manufacturer',
+                  'brand',
+                  'seller',
+                  'distributor',
+                  'service_provider',
+                  'place_operator',
+                  'developer_contractor',
+                  'other',
+                ],
+              },
+            },
+            {
+              name: 'limit',
+              in: 'query',
+              required: false,
+              description:
+                'Maximum verified businesses to return (1-50, default 24).',
+              schema: { type: 'integer', minimum: 1, maximum: 50, default: 24 },
+            },
+            {
+              name: 'offset',
+              in: 'query',
+              required: false,
+              description: 'Pagination offset (default 0).',
+              schema: { type: 'integer', minimum: 0, default: 0 },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'Verified businesses matching the query.',
+            },
+            '400': errorResponse('Invalid type or role filter.'),
+          },
+        },
+      },
+      '/api/v1/rate/businesses/{slug}': {
+        get: {
+          operationId: 'getPublicBusinessProfile',
+          summary:
+            'Get a verified public business profile by slug or primary domain',
+          description:
+            'Resolves a verified business profile by canonical slug or normalized website primary_domain, along with its approved related items and listings.',
+          tags: ['Catalog'],
+          parameters: [
+            {
+              name: 'slug',
+              in: 'path',
+              required: true,
+              description:
+                'Business canonical slug (e.g. cellphones-com-vn) or normalized website domain (e.g. cellphones.com.vn).',
+              schema: { type: 'string', maxLength: 255 },
+            },
+          ],
+          responses: {
+            '200': {
+              description:
+                'Verified business profile and approved related listings.',
+            },
+            '400': errorResponse('Invalid business slug or domain.'),
+            '404': errorResponse('Verified business not found.'),
+          },
+        },
+      },
+      '/api/v1/rate/business': {
+        get: {
+          operationId: 'getOwnerBusinessWorkspace',
+          summary:
+            'Get authenticated business owner workspaces and legacy claims',
+          description:
+            'Returns all businesses where the authenticated user is an active member, listing counts by status, legacy business claims, and recent customer reviews on verified listings.',
+          tags: ['Platform Telemetry'],
+          security: [{ SupabaseAuth: [] }],
+          responses: {
+            '200': {
+              description: 'Authenticated owner business workspace payload.',
+            },
+            '401': errorResponse('Authentication required.'),
+            '503': errorResponse('Business profiles schema unavailable.'),
+          },
+        },
+        post: {
+          operationId: 'createOwnerBusiness',
+          summary: 'Create a new multi-role business profile',
+          description:
+            'Creates a pending business profile anchored on a normalized website primary_domain and atomically adds the caller as an active owner member.',
+          tags: ['Platform Telemetry'],
+          security: [{ SupabaseAuth: [] }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['name', 'primary_type', 'website_url'],
+                  properties: {
+                    name: { type: 'string', maxLength: 160 },
+                    legal_name: { type: ['string', 'null'], maxLength: 200 },
+                    primary_type: {
+                      type: 'string',
+                      enum: [
+                        'manufacturer',
+                        'brand',
+                        'seller',
+                        'distributor',
+                        'service_provider',
+                        'place_operator',
+                        'developer_contractor',
+                        'other',
+                      ],
+                    },
+                    business_roles: {
+                      type: 'array',
+                      items: { type: 'string' },
+                    },
+                    website_url: { type: 'string', maxLength: 500 },
+                    country_code: { type: 'string', maxLength: 2 },
+                    contact_email: { type: ['string', 'null'], maxLength: 320 },
+                    contact_phone: { type: ['string', 'null'], maxLength: 40 },
+                    tax_id: { type: ['string', 'null'], maxLength: 64 },
+                    description: { type: ['string', 'null'], maxLength: 2000 },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '201': {
+              description: 'Created pending business profile.',
+            },
+            '400': errorResponse('Invalid business profile input.'),
+            '401': errorResponse('Authentication required.'),
+            '409': errorResponse(
+              'Verified business already exists for this domain.'
+            ),
+            '429': errorResponse('Business mutation rate limit exceeded.'),
+            '503': errorResponse('Business profiles schema unavailable.'),
+          },
+        },
+        patch: {
+          operationId: 'updateOwnerBusiness',
+          summary: 'Update an existing business profile',
+          description:
+            'Updates safe profile fields for a business where the caller is an active owner or admin. Cannot self-promote verification status or domain verification timestamps.',
+          tags: ['Platform Telemetry'],
+          security: [{ SupabaseAuth: [] }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['business_id'],
+                  properties: {
+                    business_id: { type: 'string', format: 'uuid' },
+                    name: { type: 'string', maxLength: 160 },
+                    legal_name: { type: ['string', 'null'], maxLength: 200 },
+                    primary_type: { type: 'string' },
+                    business_roles: {
+                      type: 'array',
+                      items: { type: 'string' },
+                    },
+                    website_url: { type: 'string', maxLength: 500 },
+                    country_code: { type: 'string', maxLength: 2 },
+                    contact_email: { type: ['string', 'null'], maxLength: 320 },
+                    contact_phone: { type: ['string', 'null'], maxLength: 40 },
+                    tax_id: { type: ['string', 'null'], maxLength: 64 },
+                    description: { type: ['string', 'null'], maxLength: 2000 },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description: 'Updated business profile.',
+            },
+            '400': errorResponse('Invalid update payload.'),
+            '401': errorResponse('Authentication required.'),
+            '403': errorResponse('Owner or admin role required.'),
+            '404': errorResponse('Business not found.'),
+            '409': errorResponse(
+              'Domain already verified by another business.'
+            ),
+            '503': errorResponse('Business profiles schema unavailable.'),
+          },
+        },
+      },
+      '/api/v1/rate/business/listings': {
+        get: {
+          operationId: 'listOwnerBusinessListings',
+          summary:
+            'List all listings for a business owned or managed by caller',
+          description:
+            'Returns business listings enriched with linked catalog item stats and public URLs for an active member of business_id.',
+          tags: ['Platform Telemetry'],
+          security: [{ SupabaseAuth: [] }],
+          parameters: [
+            {
+              name: 'business_id',
+              in: 'query',
+              required: true,
+              description: 'UUID of the target business.',
+              schema: { type: 'string', format: 'uuid' },
+            },
+            {
+              name: 'status',
+              in: 'query',
+              required: false,
+              description: 'Optional listing status filter.',
+              schema: {
+                type: 'string',
+                enum: [
+                  'draft',
+                  'pending_review',
+                  'approved',
+                  'rejected',
+                  'archived',
+                ],
+              },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'List of business listings.',
+            },
+            '400': errorResponse('Invalid business_id or status filter.'),
+            '401': errorResponse('Authentication required.'),
+            '403': errorResponse('Active business membership required.'),
+            '503': errorResponse('Business listings schema unavailable.'),
+          },
+        },
+        post: {
+          operationId: 'createOwnerBusinessListing',
+          summary:
+            'Create a new business listing or link an existing catalog item',
+          description:
+            'Creates a draft/pending_review listing submission or links an existing catalog item by item_id or item_slug. Auto-approves only when the business is verified and the caller already holds a verified business_claim for that exact item.',
+          tags: ['Platform Telemetry'],
+          security: [{ SupabaseAuth: [] }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['business_id', 'relationship_role'],
+                  properties: {
+                    business_id: { type: 'string', format: 'uuid' },
+                    item_id: { type: 'string', format: 'uuid' },
+                    item_slug: { type: 'string', maxLength: 160 },
+                    listing_kind: {
+                      type: 'string',
+                      enum: [
+                        'product',
+                        'service',
+                        'place',
+                        'organization',
+                        'digital',
+                      ],
+                    },
+                    relationship_role: {
+                      type: 'string',
+                      enum: [
+                        'owner',
+                        'manufacturer',
+                        'brand_owner',
+                        'authorized_seller',
+                        'seller',
+                        'distributor',
+                        'operator',
+                        'service_provider',
+                        'developer',
+                        'contractor',
+                      ],
+                    },
+                    title: { type: 'string', maxLength: 200 },
+                    category_slug: { type: ['string', 'null'], maxLength: 100 },
+                    summary: { type: ['string', 'null'], maxLength: 2000 },
+                    website_url: { type: ['string', 'null'], maxLength: 500 },
+                    address: { type: ['string', 'null'], maxLength: 500 },
+                    province: { type: ['string', 'null'], maxLength: 80 },
+                    price_vnd: { type: ['integer', 'null'], minimum: 0 },
+                    submit_for_review: { type: 'boolean' },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '201': {
+              description: 'Created or linked business listing.',
+            },
+            '400': errorResponse('Invalid listing input.'),
+            '401': errorResponse('Authentication required.'),
+            '403': errorResponse('Owner, admin, or manager role required.'),
+            '404': errorResponse('Target catalog item not found.'),
+            '409': errorResponse(
+              'Duplicate business listing or exclusive relationship role conflict.'
+            ),
+            '429': errorResponse('Listing mutation rate limit exceeded.'),
+            '503': errorResponse('Business listings schema unavailable.'),
+          },
+        },
+        patch: {
+          operationId: 'updateOwnerBusinessListing',
+          summary:
+            'Update a draft/rejected listing, submit for review, or archive',
+          description:
+            'Allows active owners, admins, or managers to edit draft/rejected listings, submit drafts for review, or archive listings.',
+          tags: ['Platform Telemetry'],
+          security: [{ SupabaseAuth: [] }],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['listing_id'],
+                  properties: {
+                    listing_id: { type: 'string', format: 'uuid' },
+                    action: {
+                      type: 'string',
+                      enum: ['update', 'submit', 'archive'],
+                    },
+                    listing_kind: { type: 'string' },
+                    relationship_role: { type: 'string' },
+                    title: { type: 'string', maxLength: 200 },
+                    category_slug: { type: ['string', 'null'], maxLength: 100 },
+                    summary: { type: ['string', 'null'], maxLength: 2000 },
+                    website_url: { type: ['string', 'null'], maxLength: 500 },
+                    address: { type: ['string', 'null'], maxLength: 500 },
+                    province: { type: ['string', 'null'], maxLength: 80 },
+                    price_vnd: { type: ['integer', 'null'], minimum: 0 },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description: 'Updated business listing.',
+            },
+            '400': errorResponse('Invalid listing update.'),
+            '401': errorResponse('Authentication required.'),
+            '403': errorResponse('Owner, admin, or manager role required.'),
+            '404': errorResponse('Listing not found.'),
+            '409': errorResponse('Invalid listing state transition.'),
+            '503': errorResponse('Business listings schema unavailable.'),
+          },
+        },
+      },
+      '/api/v1/rate/business/reviews/{reviewId}/reply': {
+        post: {
+          operationId: 'replyToBusinessReview',
+          summary:
+            'Post or update an official verified business reply to a review',
+          description:
+            'Allows active members of a verified business with an approved listing (or verified business claim) matching the target review item/product/merchant to write seller_reply and seller_reply_at.',
+          tags: ['Reviews'],
+          security: [{ SupabaseAuth: [] }],
+          parameters: [
+            {
+              name: 'reviewId',
+              in: 'path',
+              required: true,
+              description: 'UUID of the target review.',
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['seller_reply'],
+                  properties: {
+                    business_id: { type: 'string', format: 'uuid' },
+                    seller_reply: { type: 'string', maxLength: 5000 },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description: 'Updated review with official business reply.',
+            },
+            '400': errorResponse('Invalid reviewId or seller_reply.'),
+            '401': errorResponse('Authentication required.'),
+            '403': errorResponse(
+              'Verified business with approved listing or verified claim required.'
+            ),
+            '404': errorResponse('Review not found.'),
+            '429': errorResponse('Review reply rate limit exceeded.'),
+            '503': errorResponse('Reviews schema unavailable.'),
+          },
+        },
+      },
+      '/api/v1/rate/admin/businesses': {
+        get: {
+          operationId: 'listAdminBusinessesAndListings',
+          summary: 'List businesses or business listings for admin moderation',
+          description:
+            'Protected by timing-safe moderation secret (`RATE_MODERATION_ADMIN_SECRET` or `RATE_REVALIDATE_SECRET`). Lists pending/verified/suspended/revoked businesses or business listings.',
+          tags: ['Platform Telemetry'],
+          parameters: [
+            {
+              name: 'entity',
+              in: 'query',
+              required: false,
+              description: 'Entity queue to list: businesses or listings.',
+              schema: {
+                type: 'string',
+                enum: ['businesses', 'listings'],
+                default: 'businesses',
+              },
+            },
+            {
+              name: 'status',
+              in: 'query',
+              required: false,
+              description: 'Optional status filter for the selected entity.',
+              schema: { type: 'string' },
+            },
+            {
+              name: 'limit',
+              in: 'query',
+              required: false,
+              description: 'Maximum rows to return (1-100, default 50).',
+              schema: {
+                type: 'integer',
+                minimum: 1,
+                maximum: 100,
+                default: 50,
+              },
+            },
+          ],
+          responses: {
+            '200': {
+              description:
+                'Moderation queue for businesses or business listings.',
+            },
+            '400': errorResponse('Invalid entity or status filter.'),
+            '401': errorResponse('Unauthorized moderation token.'),
+            '503': errorResponse('Moderation secret not configured.'),
+          },
+        },
+        patch: {
+          operationId: 'moderateAdminBusinessOrListing',
+          summary:
+            'Verify/suspend/revoke a business or approve/reject/archive a listing',
+          description:
+            'Protected by timing-safe moderation secret (`RATE_MODERATION_ADMIN_SECRET` or `RATE_REVALIDATE_SECRET`). Moderates businesses or business listings and returns 409 on unique verified domain or exclusive role conflicts.',
+          tags: ['Platform Telemetry'],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['entity', 'status'],
+                  properties: {
+                    entity: { type: 'string', enum: ['business', 'listing'] },
+                    business_id: { type: 'string', format: 'uuid' },
+                    listing_id: { type: 'string', format: 'uuid' },
+                    status: { type: 'string' },
+                    verify_domain: { type: 'boolean' },
+                    moderation_note: {
+                      type: ['string', 'null'],
+                      maxLength: 1000,
+                    },
+                    item_id: { type: ['string', 'null'], format: 'uuid' },
+                    reviewed_by: { type: 'string', maxLength: 120 },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description: 'Moderated business or listing record.',
+            },
+            '400': errorResponse('Invalid entity, id, or status.'),
+            '401': errorResponse('Unauthorized moderation token.'),
+            '404': errorResponse('Business or listing not found.'),
+            '409': errorResponse(
+              'Duplicate verified domain or exclusive listing role conflict.'
+            ),
+            '503': errorResponse('Moderation secret or schema unavailable.'),
+          },
+        },
+      },
       '/api/v1/rate/admin/place-claims': {
         get: {
           operationId: 'listAdminPlaceClaims',
