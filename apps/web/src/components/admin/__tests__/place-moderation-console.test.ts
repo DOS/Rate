@@ -5,7 +5,29 @@ import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
-import PlaceModerationConsole from '../PlaceModerationConsole';
+import PlaceModerationConsole, {
+  canApplyBusinessBatchAction,
+  canApplyClaimBatchAction,
+  canApplyListingBatchAction,
+  canApplyPhotoBatchAction,
+  filterModerationBusinessListings,
+  filterModerationBusinesses,
+  filterModerationClaims,
+  filterModerationPhotos,
+  normalizeModerationSearchText,
+  pruneSelectionIds,
+  removeSelectionIds,
+  runBatchModeration,
+  selectAllVisibleIds,
+  toggleSelectionId,
+  tokenizeModerationQuery,
+  type AdminPlaceClaim,
+  type AdminPlacePhoto,
+} from '../PlaceModerationConsole';
+import type {
+  AdminBusinessListingRow,
+  AdminBusinessRow,
+} from '../../../lib/business-directory';
 import {
   dynamic as moderationDynamic,
   generateMetadata as generateModerationMetadata,
@@ -189,17 +211,535 @@ async function main() {
     "'X-Rate-Moderation-Secret'",
     '/api/v1/rate/admin/place-photos',
     '/api/v1/rate/admin/place-claims',
+    '/api/v1/rate/admin/businesses',
     'DNS_TXT_NOT_VERIFIED',
     'ALREADY_VERIFIED',
     'INVALID_STATE_TRANSITION',
     "from '@/components/ui/dialog'",
     "from '@/components/ui/tabs'",
+    'moderation-search-input',
+    'moderation-search-clear',
+    'moderation-search-count',
+    'moderation-batch-toolbar',
+    'moderation-select-all-visible',
+    'moderation-clear-selection',
+    'moderation-batch-approve',
+    'moderation-batch-reject',
+    'moderation-batch-confirm-dialog',
+    'moderation-batch-summary',
+    'moderation-batch-failures',
   ]) {
     assert.ok(
       consoleSrc.includes(requiredToken),
       `PlaceModerationConsole.tsx must include ${requiredToken}`
     );
   }
+
+  // 3. Keyword search normalization and client-side filtering across Photos, Claims, Businesses, and Listings (DOS/Rate#3694).
+  assert.equal(
+    normalizeModerationSearchText('  Cà Phê Điện Máy  '),
+    'ca phe dien may',
+    'normalizeModerationSearchText must fold Vietnamese diacritics and trim'
+  );
+  assert.deepEqual(
+    tokenizeModerationQuery('  acme.vn   Đà Nẵng  '),
+    ['acme.vn', 'da', 'nang'],
+    'tokenizeModerationQuery must split multi-token queries cleanly'
+  );
+
+  const samplePhotos: readonly AdminPlacePhoto[] = [
+    {
+      id: 'photo-1',
+      place_id: 'place-highlands-q1',
+      uploader_display_name: 'Nguyễn Văn An',
+      source: 'owner',
+      review_id: null,
+      url: 'https://cdn.rate.vn/photos/1.jpg',
+      thumb_url: 'https://cdn.rate.vn/photos/1-thumb.jpg',
+      width: 1200,
+      height: 800,
+      status: 'pending',
+      is_primary: true,
+      moderation_reason: null,
+      report_count: 0,
+      created_at: '2026-12-01T10:00:00Z',
+    },
+    {
+      id: 'photo-2',
+      place_id: 'place-pho-thin-hn',
+      uploader_display_name: 'Trần Bình',
+      source: 'review',
+      review_id: 'rev-889',
+      url: 'https://cdn.rate.vn/photos/2.jpg',
+      thumb_url: 'https://cdn.rate.vn/photos/2-thumb.jpg',
+      width: 800,
+      height: 600,
+      status: 'approved',
+      is_primary: false,
+      moderation_reason: 'Blurry storefront sign',
+      report_count: 2,
+      created_at: '2026-12-02T10:00:00Z',
+    },
+    {
+      id: 'photo-3',
+      place_id: 'place-highlands-q3',
+      uploader_display_name: 'Le Minh',
+      source: 'review',
+      review_id: 'rev-901',
+      url: 'https://cdn.rate.vn/photos/3.jpg',
+      thumb_url: 'https://cdn.rate.vn/photos/3-thumb.jpg',
+      width: 1000,
+      height: 750,
+      status: 'rejected',
+      is_primary: false,
+      moderation_reason: 'Duplicate upload',
+      report_count: 0,
+      created_at: '2026-12-03T10:00:00Z',
+    },
+  ];
+
+  assert.equal(
+    filterModerationPhotos(samplePhotos, '').length,
+    3,
+    'Empty photo search returns all items'
+  );
+  assert.deepEqual(
+    filterModerationPhotos(samplePhotos, 'nguyen van an').map((p) => p.id),
+    ['photo-1'],
+    'Photo search matches diacritic-folded uploader name'
+  );
+  assert.deepEqual(
+    filterModerationPhotos(samplePhotos, 'highlands review').map((p) => p.id),
+    ['photo-3'],
+    'Photo search supports multi-token matching across place_id and source'
+  );
+  assert.deepEqual(
+    filterModerationPhotos(samplePhotos, 'storefront').map((p) => p.id),
+    ['photo-2'],
+    'Photo search matches moderation_reason'
+  );
+  assert.equal(
+    filterModerationPhotos(samplePhotos, 'nonexistent-keyword').length,
+    0,
+    'Non-matching photo search returns empty list'
+  );
+
+  const sampleClaims: readonly AdminPlaceClaim[] = [
+    {
+      id: 'claim-1',
+      item_id: 'item-cafe-01',
+      merchant_id: null,
+      claimant_user_id: 'user-owner-1',
+      business_email: 'owner@acme-coffee.vn',
+      verification_method: 'dns_txt',
+      status: 'pending',
+      verified_at: null,
+      revoked_at: null,
+      reviewed_by: null,
+      metadata: {
+        dns_txt_host: 'acme-coffee.vn',
+        slug: 'acme-coffee-saigon',
+        evidence_note: 'Published TXT record',
+      },
+      created_at: '2026-12-01T10:00:00Z',
+      updated_at: '2026-12-01T10:00:00Z',
+    },
+    {
+      id: 'claim-2',
+      item_id: 'item-tech-02',
+      merchant_id: 'm-2',
+      claimant_user_id: 'user-owner-2',
+      business_email: 'admin@beta-store.com',
+      verification_method: 'domain_email',
+      status: 'verified',
+      verified_at: '2026-12-02T11:00:00Z',
+      revoked_at: null,
+      reviewed_by: 'mod-1',
+      metadata: {
+        website_host: 'beta-store.com',
+        place_name: 'Beta Flagship Store',
+      },
+      created_at: '2026-12-02T10:00:00Z',
+      updated_at: '2026-12-02T11:00:00Z',
+    },
+  ];
+
+  assert.deepEqual(
+    filterModerationClaims(sampleClaims, 'acme-coffee.vn').map((c) => c.id),
+    ['claim-1'],
+    'Claim search matches domain / DNS host'
+  );
+  assert.deepEqual(
+    filterModerationClaims(sampleClaims, 'acme-coffee-saigon').map((c) => c.id),
+    ['claim-1'],
+    'Claim search matches metadata slug'
+  );
+  assert.deepEqual(
+    filterModerationClaims(sampleClaims, 'beta flagship').map((c) => c.id),
+    ['claim-2'],
+    'Claim search matches metadata place_name'
+  );
+  assert.deepEqual(
+    filterModerationClaims(sampleClaims, 'user-owner-2').map((c) => c.id),
+    ['claim-2'],
+    'Claim search matches claimant_user_id'
+  );
+
+  const sampleBusinesses: readonly AdminBusinessRow[] = [
+    {
+      id: 'biz-1',
+      slug: 'dien-may-xanh',
+      name: 'Điện Máy Xanh',
+      legal_name: 'Công ty Cổ phần Điện Máy Xanh',
+      primary_type: 'seller',
+      business_roles: ['seller', 'distributor'],
+      country_code: 'VN',
+      website_url: 'https://dienmayxanh.com',
+      primary_domain: 'dienmayxanh.com',
+      contact_email: 'contact@dienmayxanh.com',
+      contact_phone: '18001061',
+      tax_id: '0303217354',
+      description: 'Consumer electronics retailer',
+      verification_status: 'pending',
+      domain_verified_at: null,
+      verified_at: null,
+      verified_by: null,
+      created_by: 'user-1',
+      created_at: '2026-12-01T08:00:00Z',
+      updated_at: '2026-12-01T08:00:00Z',
+    },
+    {
+      id: 'biz-2',
+      slug: 'pho-gia-truyen-hn',
+      name: 'Phở Gia Truyền Hà Nội',
+      legal_name: null,
+      primary_type: 'place_operator',
+      business_roles: ['place_operator'],
+      country_code: 'VN',
+      website_url: 'https://phogiatruyen.vn',
+      primary_domain: 'phogiatruyen.vn',
+      contact_email: 'hello@phogiatruyen.vn',
+      contact_phone: null,
+      tax_id: null,
+      description: 'Traditional beef noodle restaurant',
+      verification_status: 'verified',
+      domain_verified_at: '2026-12-02T08:00:00Z',
+      verified_at: '2026-12-02T08:00:00Z',
+      verified_by: 'mod-1',
+      created_by: 'user-2',
+      created_at: '2026-12-02T08:00:00Z',
+      updated_at: '2026-12-02T08:00:00Z',
+    },
+  ];
+
+  assert.deepEqual(
+    filterModerationBusinesses(sampleBusinesses, 'dien may xanh').map(
+      (b) => b.id
+    ),
+    ['biz-1'],
+    'Business search matches Vietnamese name without diacritics'
+  );
+  assert.deepEqual(
+    filterModerationBusinesses(sampleBusinesses, 'phogiatruyen.vn').map(
+      (b) => b.id
+    ),
+    ['biz-2'],
+    'Business search matches primary_domain'
+  );
+  assert.deepEqual(
+    filterModerationBusinesses(sampleBusinesses, 'pho-gia-truyen-hn').map(
+      (b) => b.id
+    ),
+    ['biz-2'],
+    'Business search matches slug'
+  );
+  assert.deepEqual(
+    filterModerationBusinesses(sampleBusinesses, '0303217354').map((b) => b.id),
+    ['biz-1'],
+    'Business search matches tax_id'
+  );
+
+  const sampleListings: readonly AdminBusinessListingRow[] = [
+    {
+      id: 'listing-1',
+      business_id: 'biz-1',
+      business_name: 'Điện Máy Xanh',
+      business_domain: 'dienmayxanh.com',
+      item_id: 'item-tv-1',
+      master_product_id: null,
+      merchant_id: null,
+      claim_id: null,
+      listing_kind: 'product',
+      relationship_role: 'authorized_seller',
+      title: 'Sony Bravia OLED 65-inch',
+      category_slug: 'dien-tu-tivi',
+      summary: 'Official warranty TV listing',
+      website_url: 'https://dienmayxanh.com/tivi/sony-oled',
+      address: null,
+      province: 'Ho Chi Minh',
+      price_vnd: 35_000_000,
+      status: 'pending_review',
+      moderation_note: null,
+      reviewed_by: null,
+      reviewed_at: null,
+      created_by: 'user-1',
+      created_at: '2026-12-01T09:00:00Z',
+      updated_at: '2026-12-01T09:00:00Z',
+    },
+    {
+      id: 'listing-2',
+      business_id: 'biz-2',
+      business_name: 'Phở Gia Truyền Hà Nội',
+      business_domain: 'phogiatruyen.vn',
+      item_id: null,
+      master_product_id: null,
+      merchant_id: null,
+      claim_id: null,
+      listing_kind: 'place',
+      relationship_role: 'owner',
+      title: 'Chi nhánh Hoàn Kiếm',
+      category_slug: 'am-thuc-nha-hang',
+      summary: 'Old quarter flagship',
+      website_url: null,
+      address: '49 Bat Dan, Hoan Kiem',
+      province: 'Ha Noi',
+      price_vnd: null,
+      status: 'approved',
+      moderation_note: null,
+      reviewed_by: 'mod-1',
+      reviewed_at: '2026-12-02T09:00:00Z',
+      created_by: 'user-2',
+      created_at: '2026-12-02T09:00:00Z',
+      updated_at: '2026-12-02T09:00:00Z',
+    },
+  ];
+
+  assert.deepEqual(
+    filterModerationBusinessListings(sampleListings, 'bravia dienmayxanh').map(
+      (l) => l.id
+    ),
+    ['listing-1'],
+    'Listing search matches title + business_domain'
+  );
+  assert.deepEqual(
+    filterModerationBusinessListings(sampleListings, 'chi nhanh hoan kiem').map(
+      (l) => l.id
+    ),
+    ['listing-2'],
+    'Listing search matches diacritic-folded Vietnamese title'
+  );
+  assert.deepEqual(
+    filterModerationBusinessListings(sampleListings, 'am-thuc-nha-hang').map(
+      (l) => l.id
+    ),
+    ['listing-2'],
+    'Listing search matches category_slug'
+  );
+
+  // 4. Multi-select state helpers and batch action eligibility guards.
+  let selection: readonly string[] = [];
+  selection = toggleSelectionId(selection, 'a');
+  selection = toggleSelectionId(selection, 'b');
+  assert.deepEqual(
+    selection,
+    ['a', 'b'],
+    'toggleSelectionId adds IDs in order'
+  );
+  selection = toggleSelectionId(selection, 'a');
+  assert.deepEqual(selection, ['b'], 'toggleSelectionId removes selected ID');
+
+  selection = selectAllVisibleIds(selection, ['b', 'c', 'd']);
+  assert.deepEqual(
+    selection,
+    ['b', 'c', 'd'],
+    'selectAllVisibleIds merges visible IDs without duplicating'
+  );
+
+  selection = removeSelectionIds(selection, ['b', 'd']);
+  assert.deepEqual(
+    selection,
+    ['c'],
+    'removeSelectionIds removes succeeded items while preserving remaining selected items'
+  );
+
+  selection = pruneSelectionIds(
+    ['c', 'gone-1', 'still-here'],
+    ['still-here', 'c']
+  );
+  assert.deepEqual(
+    selection,
+    ['c', 'still-here'],
+    'pruneSelectionIds drops stale IDs absent from refreshed queue'
+  );
+
+  assert.equal(canApplyPhotoBatchAction(samplePhotos[0]!, 'approve'), true);
+  assert.equal(canApplyPhotoBatchAction(samplePhotos[0]!, 'reject'), true);
+  assert.equal(canApplyPhotoBatchAction(samplePhotos[1]!, 'approve'), false);
+  assert.equal(canApplyPhotoBatchAction(samplePhotos[1]!, 'reject'), true);
+  assert.equal(canApplyPhotoBatchAction(samplePhotos[2]!, 'approve'), true);
+  assert.equal(canApplyPhotoBatchAction(samplePhotos[2]!, 'reject'), false);
+
+  assert.equal(canApplyClaimBatchAction(sampleClaims[0]!, 'approve'), true);
+  assert.equal(canApplyClaimBatchAction(sampleClaims[0]!, 'reject'), true);
+  assert.equal(canApplyClaimBatchAction(sampleClaims[1]!, 'approve'), false);
+  assert.equal(canApplyClaimBatchAction(sampleClaims[1]!, 'reject'), false);
+
+  assert.equal(
+    canApplyBusinessBatchAction(sampleBusinesses[0]!, 'approve'),
+    true
+  );
+  assert.equal(
+    canApplyBusinessBatchAction(sampleBusinesses[0]!, 'reject'),
+    true
+  );
+  assert.equal(
+    canApplyBusinessBatchAction(sampleBusinesses[1]!, 'approve'),
+    false
+  );
+  assert.equal(
+    canApplyBusinessBatchAction(sampleBusinesses[1]!, 'reject'),
+    true
+  );
+
+  assert.equal(canApplyListingBatchAction(sampleListings[0]!, 'approve'), true);
+  assert.equal(canApplyListingBatchAction(sampleListings[0]!, 'reject'), true);
+  assert.equal(
+    canApplyListingBatchAction(sampleListings[1]!, 'approve'),
+    false
+  );
+  assert.equal(canApplyListingBatchAction(sampleListings[1]!, 'reject'), true);
+
+  // 5. Batch execution: all-success, partial-failure (preserving failed selection & untouched unselected items), and 401 auth abort.
+  const progressLog: Array<readonly [number, number]> = [];
+  const executionOrder: string[] = [];
+  const allOkSummary = await runBatchModeration({
+    scope: 'photos',
+    action: 'approve',
+    items: [samplePhotos[0]!, samplePhotos[2]!],
+    getId: (item) => item.id,
+    getLabel: (item) => item.uploader_display_name,
+    executeItem: async (item) => {
+      executionOrder.push(item.id);
+      return { ok: true };
+    },
+    fallbackError: 'Generic error',
+    onProgress: (completed, total) => progressLog.push([completed, total]),
+  });
+
+  assert.equal(allOkSummary.scope, 'photos');
+  assert.equal(allOkSummary.action, 'approve');
+  assert.equal(allOkSummary.total, 2);
+  assert.deepEqual(allOkSummary.succeededIds, ['photo-1', 'photo-3']);
+  assert.deepEqual(allOkSummary.failed, []);
+  assert.equal(allOkSummary.abortedByAuth, false);
+  assert.equal(allOkSummary.authErrorMessage, null);
+  assert.deepEqual(executionOrder, ['photo-1', 'photo-3']);
+  assert.deepEqual(progressLog, [
+    [1, 2],
+    [2, 2],
+  ]);
+
+  // Partial failure test: 4 selected items (2 succeed, 1 returns 409 conflict, 1 throws network error),
+  // while 1 unselected item ('item-unselected') is never touched.
+  const batchItems = [
+    { id: 'c1', label: 'ok-1@example.com' },
+    { id: 'c2', label: 'dns-missing@example.com' },
+    { id: 'c3', label: 'network-fail@example.com' },
+    { id: 'c4', label: 'ok-2@example.com' },
+  ] as const;
+  const selectedBeforeBatch: readonly string[] = ['c1', 'c2', 'c3', 'c4'];
+  const partialSummary = await runBatchModeration({
+    scope: 'claims',
+    action: 'reject',
+    items: batchItems,
+    getId: (item) => item.id,
+    getLabel: (item) => item.label,
+    executeItem: async (item) => {
+      if (item.id === 'c2') {
+        return {
+          ok: false,
+          status: 409,
+          code: 'CLAIM_STATE_CONFLICT',
+          error: 'Claim changed concurrently (409).',
+        };
+      }
+      if (item.id === 'c3') {
+        throw new Error('Network offline');
+      }
+      return { ok: true };
+    },
+    fallbackError: 'Request failed.',
+  });
+
+  assert.equal(partialSummary.total, 4);
+  assert.deepEqual(partialSummary.succeededIds, ['c1', 'c4']);
+  assert.equal(partialSummary.failed.length, 2);
+  assert.deepEqual(partialSummary.failed[0], {
+    id: 'c2',
+    label: 'dns-missing@example.com',
+    status: 409,
+    code: 'CLAIM_STATE_CONFLICT',
+    error: 'Claim changed concurrently (409).',
+  });
+  assert.deepEqual(partialSummary.failed[1], {
+    id: 'c3',
+    label: 'network-fail@example.com',
+    status: null,
+    code: 'NETWORK_ERROR',
+    error: 'Request failed.',
+  });
+  assert.equal(partialSummary.abortedByAuth, false);
+
+  const selectedAfterPartial = removeSelectionIds(
+    selectedBeforeBatch,
+    partialSummary.succeededIds
+  );
+  assert.deepEqual(
+    selectedAfterPartial,
+    ['c2', 'c3'],
+    'Failed items must remain selected while succeeded items are cleared and unselected items remain unselected'
+  );
+
+  // Auth lock abort test (401 stops immediately without calling remaining items).
+  const attemptedAfterAuth: string[] = [];
+  const authAbortSummary = await runBatchModeration({
+    scope: 'businesses',
+    action: 'approve',
+    items: [
+      { id: 'b1', label: 'Biz 1' },
+      { id: 'b2', label: 'Biz 2' },
+      { id: 'b3', label: 'Biz 3' },
+    ],
+    getId: (item) => item.id,
+    getLabel: (item) => item.label,
+    executeItem: async (item) => {
+      attemptedAfterAuth.push(item.id);
+      if (item.id === 'b2') {
+        return {
+          ok: false,
+          authLocked: true,
+          status: 401,
+          code: 'UNAUTHORIZED',
+          error: 'Invalid moderation secret (401).',
+        };
+      }
+      return { ok: true };
+    },
+    fallbackError: 'Request failed.',
+  });
+
+  assert.equal(authAbortSummary.abortedByAuth, true);
+  assert.equal(
+    authAbortSummary.authErrorMessage,
+    'Invalid moderation secret (401).'
+  );
+  assert.deepEqual(authAbortSummary.succeededIds, ['b1']);
+  assert.deepEqual(authAbortSummary.failed, []);
+  assert.deepEqual(
+    attemptedAfterAuth,
+    ['b1', 'b2'],
+    'Batch execution must stop immediately on 401/503 without sending remaining items'
+  );
 
   assert.ok(
     pageSrc.includes('robots: { index: false, follow: false }'),
