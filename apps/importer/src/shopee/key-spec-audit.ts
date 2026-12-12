@@ -94,6 +94,7 @@ export function buildKeySpecReport(input: {
     const missing = missingRequiredKeySpecs({
       categorySlug: m.categorySlug,
       brand: m.brand,
+      modelKey: m.modelKey,
       keySpecs: m.keySpecs,
       customFields: m.customFields,
     });
