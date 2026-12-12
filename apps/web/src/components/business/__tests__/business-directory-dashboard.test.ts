@@ -154,6 +154,93 @@ async function main() {
     );
     assert.match(emptyDirHtml, /data-testid="business-directory-empty"/);
 
+    // 1a. WCAG 2.4.4 + 2.5.3 Label in Name for Business Directory card CTA links
+    // across vi, en, and cs with multiple businesses (DOS/Rate#3712)
+    const multiBusinesses: readonly PublicBusinessProfile[] = [
+      SAMPLE_BUSINESSES[0]!,
+      {
+        ...SAMPLE_BUSINESSES[0]!,
+        id: '22222222-2222-4222-8222-222222223712',
+        slug: 'vinfastauto-com',
+        name: 'VinFast Auto',
+        primary_type: 'manufacturer',
+        business_roles: ['manufacturer', 'brand'],
+        primary_domain: 'vinfastauto.com',
+        website_url: 'https://vinfastauto.com',
+      },
+    ];
+    const multiDirHtml = renderWithIntl(
+      locale,
+      React.createElement(BusinessDirectoryView, {
+        locale,
+        initialBusinesses: multiBusinesses,
+        initialTotal: multiBusinesses.length,
+      })
+    );
+    const expectedVisibleCta: Record<'vi' | 'en' | 'cs', string> = {
+      vi: 'Xem hồ sơ & mục liên kết',
+      en: 'View profile & related items',
+      cs: 'Zobrazit profil a položky',
+    };
+    const visibleCta = expectedVisibleCta[locale];
+    const decodeHtmlEntities = (value: string) =>
+      value
+        .replace(/&amp;/g, '&')
+        .replace(/&#x27;/g, "'")
+        .replace(/&quot;/g, '"');
+    const ctaAriaMatches = [
+      ...multiDirHtml.matchAll(/<a\b([^>]*)><span>([^<]+)<\/span>/g),
+    ]
+      .map((match) => {
+        const attrs = match[1] ?? '';
+        const text = decodeHtmlEntities(match[2] ?? '');
+        const href = /\bhref="([^"]+)"/.exec(attrs)?.[1] ?? '';
+        const ariaLabel = /\baria-label="([^"]+)"/.exec(attrs)?.[1] ?? '';
+        return {
+          href,
+          text,
+          ariaLabel: decodeHtmlEntities(ariaLabel),
+        };
+      })
+      .filter(
+        (entry) =>
+          entry.href.includes('/businesses/') && entry.text === visibleCta
+      );
+    assert.equal(
+      ctaAriaMatches.length,
+      multiBusinesses.length,
+      `${locale}: every business card CTA link must render an item-qualified aria-label`
+    );
+    const seenAriaLabels = new Set<string>();
+    for (let i = 0; i < multiBusinesses.length; i += 1) {
+      const biz = multiBusinesses[i]!;
+      const { ariaLabel, text: renderedText } = ctaAriaMatches[i]!;
+      assert.equal(renderedText, visibleCta);
+      assert.ok(
+        ariaLabel.startsWith(visibleCta),
+        `${locale}: CTA aria-label ("${ariaLabel}") must start with visible text "${visibleCta}" (WCAG 2.5.3)`
+      );
+      assert.ok(
+        ariaLabel.includes(biz.name),
+        `${locale}: CTA aria-label ("${ariaLabel}") must include business name "${biz.name}" (WCAG 2.4.4)`
+      );
+      assert.ok(
+        ariaLabel.length > visibleCta.length,
+        `${locale}: CTA aria-label must add context beyond visible text`
+      );
+      seenAriaLabels.add(ariaLabel);
+    }
+    assert.equal(
+      seenAriaLabels.size,
+      multiBusinesses.length,
+      `${locale}: distinct business cards must have unique CTA aria-labels`
+    );
+    assert.match(
+      multiDirHtml,
+      /<search aria-label="[^"]+"/,
+      `${locale}: BusinessDirectoryView <search> landmark must carry an aria-label`
+    );
+
     const dashHtml = renderWithIntl(
       locale,
       React.createElement(BusinessOwnerDashboard, { locale })
@@ -473,6 +560,39 @@ async function main() {
         );
       }
     }
+  }
+
+  // 2a. Profile page listing CTA aria-label wiring & WCAG 2.5.3 Label in Name guard (DOS/Rate#3712)
+  const profilePageSrc = readFileSync(
+    join(webSrcDir, 'app/[locale]/businesses/[slug]/page.tsx'),
+    'utf8'
+  );
+  assert.match(
+    profilePageSrc,
+    /aria-label=\{copy\.viewItemPageAria\(/,
+    'businesses/[slug]/page.tsx must wire copy.viewItemPageAria onto internal listing CTA links'
+  );
+  assert.match(
+    profilePageSrc,
+    /aria-label=\{copy\.externalListingLinkAria\(/,
+    'businesses/[slug]/page.tsx must wire copy.externalListingLinkAria onto external listing CTA links'
+  );
+  for (const [visible, ariaPrefix] of [
+    ['Xem trang đánh giá trên Rate.vn', 'Xem trang đánh giá trên Rate.vn cho '],
+    ['View on Rate.vn', 'View on Rate.vn for '],
+    ['Zobrazit na Rate.vn', 'Zobrazit na Rate.vn: '],
+    ['Xem liên kết website', 'Xem liên kết website của '],
+    ['Visit listing link', 'Visit listing link for '],
+    ['Otevřít odkaz nabídky', 'Otevřít odkaz nabídky: '],
+  ] as const) {
+    assert.ok(
+      ariaPrefix.startsWith(visible),
+      `Expected aria prefix "${ariaPrefix}" to start with visible text "${visible}"`
+    );
+    assert.ok(
+      profilePageSrc.includes(ariaPrefix),
+      `businesses/[slug]/page.tsx must define Label-in-Name aria template starting with "${ariaPrefix}"`
+    );
   }
 
   console.warn(

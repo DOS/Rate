@@ -68,7 +68,9 @@ interface ProfileCopy {
   readonly relatedItemsCount: (n: number) => string;
   readonly emptyListings: string;
   readonly viewItemPage: string;
+  readonly viewItemPageAria: (name: string) => string;
   readonly externalListingLink: string;
+  readonly externalListingLinkAria: (name: string) => string;
   readonly ownerCtaText: string;
   readonly ownerCtaButton: string;
   readonly legalNameLabel: string;
@@ -92,7 +94,9 @@ const PROFILE_COPY_BY_LOCALE: Record<BusinessUiLocale, ProfileCopy> = {
     emptyListings:
       'Doanh nghiệp này chưa có sản phẩm, dịch vụ hoặc địa điểm liên kết công khai.',
     viewItemPage: 'Xem trang đánh giá trên Rate.vn',
+    viewItemPageAria: (name) => `Xem trang đánh giá trên Rate.vn cho ${name}`,
     externalListingLink: 'Xem liên kết website',
+    externalListingLinkAria: (name) => `Xem liên kết website của ${name}`,
     ownerCtaText: 'Bạn đại diện cho doanh nghiệp này?',
     ownerCtaButton: 'Mở Bảng điều khiển Doanh nghiệp',
     legalNameLabel: 'Tên pháp lý',
@@ -116,7 +120,9 @@ const PROFILE_COPY_BY_LOCALE: Record<BusinessUiLocale, ProfileCopy> = {
     emptyListings:
       'This verified business does not have any public approved listings yet.',
     viewItemPage: 'View on Rate.vn',
+    viewItemPageAria: (name) => `View on Rate.vn for ${name}`,
     externalListingLink: 'Visit listing link',
+    externalListingLinkAria: (name) => `Visit listing link for ${name}`,
     ownerCtaText: 'Represent this business?',
     ownerCtaButton: 'Open Business Owner Dashboard',
     legalNameLabel: 'Legal name',
@@ -140,7 +146,9 @@ const PROFILE_COPY_BY_LOCALE: Record<BusinessUiLocale, ProfileCopy> = {
     emptyListings:
       'Tato ověřená firma zatím nemá žádné veřejně schválené položky.',
     viewItemPage: 'Zobrazit na Rate.vn',
+    viewItemPageAria: (name) => `Zobrazit na Rate.vn: ${name}`,
     externalListingLink: 'Otevřít odkaz nabídky',
+    externalListingLinkAria: (name) => `Otevřít odkaz nabídky: ${name}`,
     ownerCtaText: 'Zastupujete tuto firmu?',
     ownerCtaButton: 'Otevřít firemní panel',
     legalNameLabel: 'Právní název',
@@ -420,6 +428,7 @@ export default async function BusinessProfilePage({
                     ? listing.authentic_review_count
                     : listing.total_reviews;
                 const effectivePrice = listing.min_price ?? listing.price_vnd;
+                const listingDisplayName = listing.item_name ?? listing.title;
 
                 return (
                   <Card
@@ -520,6 +529,9 @@ export default async function BusinessProfilePage({
                           {listing.public_href ? (
                             <Link
                               href={listing.public_href}
+                              aria-label={copy.viewItemPageAria(
+                                listingDisplayName
+                              )}
                               className="inline-flex items-center gap-[5px] text-[13px] font-semibold text-ink-primary no-underline hover:underline"
                             >
                               <span>{copy.viewItemPage}</span>
@@ -530,6 +542,9 @@ export default async function BusinessProfilePage({
                               href={listing.website_url}
                               target="_blank"
                               rel="noopener noreferrer nofollow"
+                              aria-label={copy.externalListingLinkAria(
+                                listingDisplayName
+                              )}
                               className="inline-flex items-center gap-[5px] text-[13px] font-semibold text-ink-primary no-underline hover:underline"
                             >
                               <span>{copy.externalListingLink}</span>

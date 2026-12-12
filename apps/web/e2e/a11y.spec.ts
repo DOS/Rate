@@ -22,6 +22,8 @@ const PAGES: { path: string; status?: number }[] = [
   },
   { path: '/merchants' },
   { path: '/merchants/11111111-1111-4111-8111-111111111111' },
+  { path: '/businesses' },
+  { path: '/businesses/e2e-verified-retail-vn' },
   { path: '/leaderboard' },
   { path: '/deals' },
   { path: '/inspect' },
@@ -284,3 +286,68 @@ test('watchlist conditional controls name their item', async ({ page }) => {
   }
   expect(new Set(dealLabels.map(([, label]) => label)).size).toBe(slugs.length);
 });
+
+// DOS/Rate#3712: Business Directory (/businesses) and profile (/businesses/[slug])
+// card CTA links qualify their visible text with the business or listing name so
+// screen-reader link lists distinguish cards (WCAG 2.4.4) while starting with the
+// exact visible label for voice control (WCAG 2.5.3 Label in Name).
+const BUSINESS_CTA_CASES: readonly {
+  readonly path: string;
+  readonly expectedName: string;
+  readonly visibleByLocale: Record<'vi' | 'en' | 'cs', string>;
+}[] = [
+  {
+    path: '/businesses',
+    expectedName: 'E2E Verified Retail Vietnam',
+    visibleByLocale: {
+      vi: 'Xem hồ sơ & mục liên kết',
+      en: 'View profile & related items',
+      cs: 'Zobrazit profil a položky',
+    },
+  },
+  {
+    path: '/businesses/e2e-verified-retail-vn',
+    expectedName: 'iPhone 16 Pro Max 256GB',
+    visibleByLocale: {
+      vi: 'Xem trang đánh giá trên Rate.vn',
+      en: 'View on Rate.vn',
+      cs: 'Zobrazit na Rate.vn',
+    },
+  },
+];
+
+for (const lang of ['vi', 'en', 'cs'] as const) {
+  for (const { path, expectedName, visibleByLocale } of BUSINESS_CTA_CASES) {
+    test(`business card CTA links satisfy WCAG 2.4.4 and 2.5.3 on ${path} (${lang})`, async ({
+      page,
+      baseURL,
+    }) => {
+      test.setTimeout(90_000);
+      await page
+        .context()
+        .addCookies([{ name: 'NEXT_LOCALE', value: lang, url: baseURL! }]);
+      await page.goto(path);
+      await page.waitForLoadState('networkidle');
+      const visibleText = visibleByLocale[lang];
+      const matches = await page.evaluate((target) => {
+        const out: { text: string; ariaLabel: string; href: string }[] = [];
+        for (const a of document.querySelectorAll('a[href]')) {
+          const own = (a.textContent ?? '').replace(/\s+/g, ' ').trim();
+          if (own !== target) continue;
+          out.push({
+            text: own,
+            ariaLabel: a.getAttribute('aria-label') ?? '',
+            href: a.getAttribute('href') ?? '',
+          });
+        }
+        return out;
+      }, visibleText);
+      expect(matches.length).toBeGreaterThan(0);
+      for (const { text, ariaLabel } of matches) {
+        expect(ariaLabel.startsWith(text)).toBe(true);
+        expect(ariaLabel.length).toBeGreaterThan(text.length);
+        expect(ariaLabel).toContain(expectedName);
+      }
+    });
+  }
+}
