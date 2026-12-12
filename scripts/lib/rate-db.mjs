@@ -22,6 +22,90 @@ export const NOT_REPLAYED = new Map([
   ],
 ]);
 
+export const BUSINESS_PROFILES_MIGRATION =
+  '20270103230000_rate_business_profiles_and_listings.sql';
+
+// Exact production shape of rate.business_claims from DOS/DOS.Me
+// 20270102000000_rate_sellers_views_reviews_gamification_main_sync.sql
+// (not yet mirrored into DOS/Rate because its sellers rating criteria are not
+// yet synced into packages/shared-data). Applied conditionally right before
+// 20270103230000_rate_business_profiles_and_listings.sql only when
+// rate.business_claims does not exist yet.
+export const BUSINESS_CLAIMS_PREREQ_SQL = `
+CREATE TABLE IF NOT EXISTS rate.business_claims (
+  id                      uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  item_id                 uuid NOT NULL REFERENCES rate.items(id) ON DELETE CASCADE,
+  merchant_id             uuid REFERENCES rate.merchants(id) ON DELETE SET NULL,
+  claimant_user_id        uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  business_email          text,
+  verification_method     text NOT NULL DEFAULT 'domain_email',
+  verification_token_hash text,
+  status                  text NOT NULL DEFAULT 'pending',
+  verified_at             timestamptz,
+  revoked_at              timestamptz,
+  reviewed_by             text,
+  metadata                jsonb NOT NULL DEFAULT '{}'::jsonb,
+  created_at              timestamptz NOT NULL DEFAULT now(),
+  updated_at              timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT business_claims_method_check CHECK (
+    verification_method IN ('domain_email', 'dns_txt', 'platform_oauth', 'manual_docs')
+  ),
+  CONSTRAINT business_claims_status_check CHECK (
+    status IN ('pending', 'verified', 'rejected', 'revoked')
+  ),
+  CONSTRAINT business_claims_email_len CHECK (
+    business_email IS NULL OR char_length(business_email) <= 320
+  ),
+  CONSTRAINT business_claims_metadata_object CHECK (jsonb_typeof(metadata) = 'object')
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_rate_business_claims_verified_item
+  ON rate.business_claims (item_id)
+  WHERE status = 'verified';
+
+CREATE INDEX IF NOT EXISTS idx_rate_business_claims_item
+  ON rate.business_claims (item_id, status);
+
+CREATE INDEX IF NOT EXISTS idx_rate_business_claims_claimant
+  ON rate.business_claims (claimant_user_id, status);
+
+CREATE INDEX IF NOT EXISTS idx_rate_business_claims_merchant
+  ON rate.business_claims (merchant_id)
+  WHERE merchant_id IS NOT NULL;
+
+ALTER TABLE rate.business_claims ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE rate.business_claims FROM PUBLIC, anon, authenticated, authenticator, rate_worker, service_role;
+GRANT SELECT (
+  id,
+  item_id,
+  merchant_id,
+  claimant_user_id,
+  business_email,
+  verification_method,
+  status,
+  verified_at,
+  revoked_at,
+  created_at,
+  updated_at
+) ON TABLE rate.business_claims TO authenticated;
+GRANT ALL ON TABLE rate.business_claims TO service_role;
+
+DROP POLICY IF EXISTS "Business claimants can view own claims" ON rate.business_claims;
+CREATE POLICY "Business claimants can view own claims"
+  ON rate.business_claims
+  FOR SELECT
+  TO authenticated
+  USING (claimant_user_id = (SELECT auth.uid()));
+
+DROP POLICY IF EXISTS "Service role manages business_claims" ON rate.business_claims;
+CREATE POLICY "Service role manages business_claims"
+  ON rate.business_claims
+  FOR ALL
+  TO service_role
+  USING (true)
+  WITH CHECK (true);
+`;
+
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F-\u009F]/;
 // eslint-disable-next-line no-control-regex
@@ -596,6 +680,19 @@ export function startRateDb(config) {
     CREATE TABLE dosafe.threat_intel (entity_hash text, risk_score int, category text, source text);`);
 
   for (const m of migrations) {
+    if (
+      m.name === BUSINESS_PROFILES_MIGRATION &&
+      sql(`SELECT to_regclass('rate.business_claims') IS NULL;`) === 't'
+    ) {
+      try {
+        sql(BUSINESS_CLAIMS_PREREQ_SQL);
+      } catch (err) {
+        const msg = sanitizeErrorText(err instanceof Error ? err.message : '');
+        throw new Error(
+          `${m.name} prerequisite (rate.business_claims) failed: ${msg}`
+        );
+      }
+    }
     for (let pass = 1; pass <= passes; pass++) {
       try {
         sql(m.sql);

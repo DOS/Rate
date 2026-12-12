@@ -666,6 +666,7 @@ export interface ListPublicBusinessesOptions {
   readonly q?: string | null;
   readonly type?: BusinessType | null;
   readonly role?: BusinessType | null;
+  readonly roles?: readonly BusinessType[] | null;
   readonly limit?: number;
   readonly offset?: number;
 }
@@ -678,6 +679,29 @@ export async function listPublicBusinesses(
 }> {
   const readClient = getBusinessesReadClient();
   if (!readClient) {
+    return { businesses: [], total: 0 };
+  }
+
+  const requestedRoles = new Set<BusinessType>();
+  let hasRoleFilterInput = false;
+
+  if (options.role != null && String(options.role).trim() !== '') {
+    hasRoleFilterInput = true;
+    if (isBusinessType(options.role)) {
+      requestedRoles.add(options.role);
+    }
+  }
+  if (Array.isArray(options.roles) && options.roles.length > 0) {
+    hasRoleFilterInput = true;
+    for (const candidate of options.roles) {
+      if (isBusinessType(candidate)) {
+        requestedRoles.add(candidate);
+      }
+    }
+  }
+
+  const validRoles = Array.from(requestedRoles);
+  if (hasRoleFilterInput && validRoles.length === 0) {
     return { businesses: [], total: 0 };
   }
 
@@ -704,8 +728,8 @@ export async function listPublicBusinesses(
       query = query.eq('primary_type', options.type);
     }
 
-    if (options.role && isBusinessType(options.role)) {
-      query = query.contains('business_roles', [options.role]);
+    if (validRoles.length > 0) {
+      query = query.overlaps('business_roles', validRoles);
     }
 
     if (cleanTextQuery) {

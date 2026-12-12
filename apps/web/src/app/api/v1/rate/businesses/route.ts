@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { isBusinessType, type BusinessType } from '@/lib/business-directory';
+import {
+  isBusinessType,
+  parseBusinessRoleFilters,
+  type BusinessType,
+} from '@/lib/business-directory';
 import {
   buildBusinessApiResponseHeaders,
   listPublicBusinesses,
@@ -30,7 +34,6 @@ export async function GET(request: NextRequest) {
   const sp = request.nextUrl.searchParams;
   const q = sp.get('q')?.trim() ?? '';
   const rawType = sp.get('type')?.trim() ?? '';
-  const rawRole = sp.get('role')?.trim() ?? '';
 
   let type: BusinessType | null = null;
   if (rawType) {
@@ -47,20 +50,18 @@ export async function GET(request: NextRequest) {
     type = rawType;
   }
 
-  let role: BusinessType | null = null;
-  if (rawRole) {
-    if (!isBusinessType(rawRole)) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error: 'Invalid business role filter',
-          code: 'INVALID_ROLE',
-        },
-        { status: 400, headers }
-      );
-    }
-    role = rawRole;
+  const parsedRoles = parseBusinessRoleFilters(sp);
+  if (!parsedRoles.ok) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: 'Invalid business role filter',
+        code: 'INVALID_ROLE',
+      },
+      { status: 400, headers }
+    );
   }
+  const roles = parsedRoles.roles.length > 0 ? parsedRoles.roles : null;
 
   const parsedLimit = Number.parseInt(sp.get('limit') ?? '24', 10);
   const limit = Number.isFinite(parsedLimit)
@@ -73,7 +74,7 @@ export async function GET(request: NextRequest) {
   const result = await listPublicBusinesses({
     q: q || null,
     type,
-    role,
+    roles,
     limit,
     offset,
   });

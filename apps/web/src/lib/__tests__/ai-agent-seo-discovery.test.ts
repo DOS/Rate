@@ -174,6 +174,8 @@ async function main() {
 
     const expectedAllow = [
       '/',
+      '/businesses',
+      '/businesses/',
       '/llms.txt',
       '/llms-full.txt',
       '/.well-known/mcp.json',
@@ -188,11 +190,18 @@ async function main() {
       '/login',
       '/account',
       '/admin',
+      '/business$',
+      '/business/',
+      '/business?',
       '/watchlist',
       '/api/watchlist',
       '/api/alerts',
       '/api/v1/auth',
       '/api/csp-report',
+      '/api/v1/rate/admin',
+      '/api/v1/rate/business$',
+      '/api/v1/rate/business/',
+      '/api/v1/rate/business?',
       '/api/v1/rate/revalidate',
       '/api/v1/rate/watchlist/unsubscribe',
     ];

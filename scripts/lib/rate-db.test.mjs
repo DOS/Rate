@@ -5,6 +5,8 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {
+  BUSINESS_CLAIMS_PREREQ_SQL,
+  BUSINESS_PROFILES_MIGRATION,
   NOT_REPLAYED,
   docker,
   readMigrations,
@@ -52,6 +54,19 @@ test('readMigrations reads repo migrations by default', () => {
     assert.equal(NOT_REPLAYED.has(m.name), false);
     assert.equal(typeof m.sql, 'string');
   }
+  assert.ok(
+    migrations.some((m) => m.name === BUSINESS_PROFILES_MIGRATION),
+    `expected ${BUSINESS_PROFILES_MIGRATION} to be present in repo migrations`
+  );
+  assert.match(
+    BUSINESS_CLAIMS_PREREQ_SQL,
+    /CREATE TABLE IF NOT EXISTS rate\.business_claims/
+  );
+  assert.match(BUSINESS_CLAIMS_PREREQ_SQL, /ENABLE ROW LEVEL SECURITY/);
+  assert.doesNotMatch(
+    BUSINESS_CLAIMS_PREREQ_SQL,
+    /GRANT\s+SELECT[\s\S]*verification_token_hash/
+  );
 });
 
 test('readMigrations rejects non-string, empty, control-char, null-byte, and lone-surrogate paths', () => {

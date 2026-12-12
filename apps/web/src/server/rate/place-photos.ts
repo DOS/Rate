@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { NextRequest } from 'next/server';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { createLogger, serializeError } from '@/lib/logger';
 import {
   PLACE_PHOTO_STORAGE_BUCKET,
   buildPlacePhotoPublicUrl,
@@ -59,6 +60,8 @@ const LONE_SURROGATE_GLOBAL_RE =
 export interface PlacePhotoApiItem {
   readonly id: string;
   readonly place_id: string;
+  readonly place_title?: string | null;
+  readonly place_slug?: string | null;
   readonly uploader_display_name: string;
   readonly source: PlacePhotoSource;
   readonly review_id: string | null;
@@ -72,6 +75,185 @@ export interface PlacePhotoApiItem {
   readonly is_own?: boolean;
   readonly moderation_reason?: string | null;
   readonly report_count?: number;
+}
+
+export interface PlaceSummary {
+  readonly place_title: string | null;
+  readonly place_slug: string | null;
+}
+
+export interface BatchLookupPlaceSummariesOptions {
+  readonly timeoutMs?: number;
+}
+
+const placeLookupLog = createLogger('server.place-lookup');
+const PLACE_LOOKUP_CHUNK_SIZE = 100;
+const DEFAULT_PLACE_LOOKUP_TIMEOUT_MS = 2500;
+
+function sanitizeCatalogMetadataText(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const noSurrogates = HAS_LONE_SURROGATE_RE.test(value)
+    ? value.replace(LONE_SURROGATE_GLOBAL_RE, '')
+    : value;
+  const cleaned = noSurrogates.replace(CONTROL_CHARS_GLOBAL_RE, ' ').trim();
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+/**
+ * Batch-resolve place title and slug from `rate.master_products` (by place_id)
+ * or `rate.items` (by item_id) using deduplicated chunked `in(...)` queries
+ * (a single query for up to 100 unique IDs) guarded by a bounded timeout.
+ * Soft lookup errors, timeouts, or missing rows never throw; callers fall back to nulls.
+ */
+export async function batchLookupPlaceSummaries(
+  client: PlacePhotosAdminClient,
+  table: 'master_products' | 'items',
+  ids: readonly string[],
+  options?: BatchLookupPlaceSummariesOptions
+): Promise<Map<string, PlaceSummary>> {
+  const summaries = new Map<string, PlaceSummary>();
+  const seenLower = new Set<string>();
+  const uniqueIds: string[] = [];
+
+  for (const rawId of ids) {
+    if (typeof rawId !== 'string') continue;
+    const trimmed = rawId.trim();
+    if (!isValidUuid(trimmed)) continue;
+    const key = trimmed.toLowerCase();
+    if (seenLower.has(key)) continue;
+    seenLower.add(key);
+    uniqueIds.push(key);
+  }
+
+  if (uniqueIds.length === 0) {
+    return summaries;
+  }
+
+  const requestedTimeout = options?.timeoutMs;
+  const timeoutMs =
+    typeof requestedTimeout === 'number' &&
+    Number.isFinite(requestedTimeout) &&
+    requestedTimeout > 0
+      ? requestedTimeout
+      : DEFAULT_PLACE_LOOKUP_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
+
+  for (let i = 0; i < uniqueIds.length; i += PLACE_LOOKUP_CHUNK_SIZE) {
+    const chunk = uniqueIds.slice(i, i + PLACE_LOOKUP_CHUNK_SIZE);
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      placeLookupLog.warn(
+        'timed out while enriching admin queue with place metadata',
+        {
+          table,
+          idCount: chunk.length,
+          timeoutMs,
+        }
+      );
+      break;
+    }
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const controller = new AbortController();
+      const baseQuery = client
+        .schema('rate')
+        .from(table)
+        .select('id, name, slug')
+        .in('id', chunk);
+
+      const queryWithAbort =
+        baseQuery &&
+        typeof (baseQuery as { abortSignal?: unknown }).abortSignal ===
+          'function'
+          ? (
+              baseQuery as {
+                abortSignal: (signal: AbortSignal) => typeof baseQuery;
+              }
+            ).abortSignal(controller.signal)
+          : baseQuery;
+
+      const queryPromise = Promise.resolve(queryWithAbort).then(
+        (res) => ({ kind: 'result' as const, res }),
+        (error: unknown) => ({ kind: 'error' as const, error })
+      );
+
+      const timeoutPromise = new Promise<{ readonly kind: 'timeout' }>(
+        (resolve) => {
+          timer = setTimeout(() => {
+            controller.abort();
+            resolve({ kind: 'timeout' });
+          }, remainingMs);
+        }
+      );
+
+      const outcome = await Promise.race([queryPromise, timeoutPromise]);
+
+      if (outcome.kind === 'timeout') {
+        placeLookupLog.warn(
+          'timed out while enriching admin queue with place metadata',
+          {
+            table,
+            idCount: chunk.length,
+            timeoutMs,
+          }
+        );
+        break;
+      }
+
+      if (outcome.kind === 'error') {
+        placeLookupLog.warn(
+          'unexpected error while enriching admin queue with place metadata',
+          {
+            table,
+            idCount: chunk.length,
+            error: serializeError(outcome.error),
+          }
+        );
+        continue;
+      }
+
+      const { data, error } = outcome.res;
+      if (error) {
+        placeLookupLog.warn(
+          'soft lookup failed while enriching admin queue with place metadata',
+          {
+            table,
+            idCount: chunk.length,
+            error: serializeError(error),
+          }
+        );
+        continue;
+      }
+
+      for (const raw of Array.isArray(data) ? data : []) {
+        if (!raw || typeof raw !== 'object') continue;
+        const rec = raw as Record<string, unknown>;
+        const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+        if (!id) continue;
+
+        summaries.set(id.toLowerCase(), {
+          place_title: sanitizeCatalogMetadataText(rec.name),
+          place_slug: sanitizeCatalogMetadataText(rec.slug),
+        });
+      }
+    } catch (error) {
+      placeLookupLog.warn(
+        'unexpected error while enriching admin queue with place metadata',
+        {
+          table,
+          idCount: chunk.length,
+          error: serializeError(error),
+        }
+      );
+    } finally {
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+    }
+  }
+
+  return summaries;
 }
 
 export function isValidUuid(value: unknown): value is string {

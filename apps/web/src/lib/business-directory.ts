@@ -320,6 +320,58 @@ export function isBusinessType(value: unknown): value is BusinessType {
   );
 }
 
+const MAX_ROLE_FILTER_PARAMS = 32;
+const MAX_ROLE_FILTER_PARAM_LENGTH = 256;
+const MAX_ROLE_FILTER_TOKENS = 32;
+
+export type ParseBusinessRoleFiltersResult =
+  | { readonly ok: true; readonly roles: readonly BusinessType[] }
+  | { readonly ok: false; readonly invalidValue: string };
+
+/**
+ * Parses and strictly validates role filters from `role` (single, repeated, or
+ * comma-separated) and `roles` (comma-separated or repeated) query parameters.
+ * Rejects any unknown value, empty comma-delimited token, or oversized input
+ * without forwarding untrusted strings to PostgREST.
+ */
+export function parseBusinessRoleFilters(
+  searchParams: URLSearchParams
+): ParseBusinessRoleFiltersResult {
+  const rawParams = [
+    ...searchParams.getAll('role'),
+    ...searchParams.getAll('roles'),
+  ];
+
+  if (rawParams.length > MAX_ROLE_FILTER_PARAMS) {
+    return { ok: false, invalidValue: 'too_many_role_params' };
+  }
+
+  const uniqueRoles = new Set<BusinessType>();
+  let tokenCount = 0;
+
+  for (const raw of rawParams) {
+    if (raw.length > MAX_ROLE_FILTER_PARAM_LENGTH) {
+      return { ok: false, invalidValue: raw.slice(0, 64) };
+    }
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+
+    for (const segment of trimmed.split(',')) {
+      const token = segment.trim();
+      tokenCount += 1;
+      if (tokenCount > MAX_ROLE_FILTER_TOKENS) {
+        return { ok: false, invalidValue: token || 'too_many_role_tokens' };
+      }
+      if (!isBusinessType(token)) {
+        return { ok: false, invalidValue: token };
+      }
+      uniqueRoles.add(token);
+    }
+  }
+
+  return { ok: true, roles: Array.from(uniqueRoles) };
+}
+
 export function isListingKind(value: unknown): value is ListingKind {
   return (
     typeof value === 'string' &&

@@ -9,6 +9,8 @@ const LONE_SURROGATE_RE =
 
 const EXPECTED_ALLOW_PATHS = [
   '/',
+  '/businesses',
+  '/businesses/',
   '/llms.txt',
   '/llms-full.txt',
   '/.well-known/mcp.json',
@@ -24,11 +26,18 @@ const EXPECTED_PRIVATE_DISALLOW_PATHS = [
   '/login',
   '/account',
   '/admin',
+  '/business$',
+  '/business/',
+  '/business?',
   '/watchlist',
   '/api/watchlist',
   '/api/alerts',
   '/api/v1/auth',
   '/api/csp-report',
+  '/api/v1/rate/admin',
+  '/api/v1/rate/business$',
+  '/api/v1/rate/business/',
+  '/api/v1/rate/business?',
   '/api/v1/rate/revalidate',
   '/api/v1/rate/watchlist/unsubscribe',
 ];
@@ -47,6 +56,58 @@ const EXPECTED_USER_AGENTS = [
   'Google-Extended',
   'Applebot-Extended',
 ];
+
+function toRuleArray(value: string | string[] | undefined): string[] {
+  if (typeof value === 'string') return [value];
+  return Array.isArray(value) ? value : [];
+}
+
+function escapeRegExpLiteral(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Matches a single RFC 9309 path pattern (supporting `*` wildcards and trailing
+ * `$` end-of-URL anchor) against a request path+query string.
+ */
+function matchesRfc9309Pattern(pattern: string, pathAndQuery: string): boolean {
+  if (!pattern) return false;
+  const hasEndAnchor = pattern.endsWith('$');
+  const body = hasEndAnchor ? pattern.slice(0, -1) : pattern;
+  const regexBody = body.split('*').map(escapeRegExpLiteral).join('.*');
+  const regex = new RegExp(`^${regexBody}${hasEndAnchor ? '$' : ''}`);
+  return regex.test(pathAndQuery);
+}
+
+/**
+ * Evaluates RFC 9309 Section 2.2.2 longest-match Allow/Disallow resolution for
+ * a single user-agent rule group. Equal-length Allow and Disallow matches
+ * resolve to allowed.
+ */
+function isAllowedByRfc9309Rule(
+  rule: { allow?: string | string[]; disallow?: string | string[] },
+  pathAndQuery: string
+): boolean {
+  let longestAllow = -1;
+  for (const pattern of toRuleArray(rule.allow)) {
+    if (matchesRfc9309Pattern(pattern, pathAndQuery)) {
+      longestAllow = Math.max(longestAllow, Buffer.byteLength(pattern, 'utf8'));
+    }
+  }
+
+  let longestDisallow = -1;
+  for (const pattern of toRuleArray(rule.disallow)) {
+    if (matchesRfc9309Pattern(pattern, pathAndQuery)) {
+      longestDisallow = Math.max(
+        longestDisallow,
+        Buffer.byteLength(pattern, 'utf8')
+      );
+    }
+  }
+
+  if (longestDisallow === -1) return true;
+  return longestAllow >= longestDisallow;
+}
 
 function assertCanonicalFallbackSitemap(
   sitemap: MetadataRoute.Robots['sitemap'],
@@ -136,6 +197,78 @@ async function main(): Promise<void> {
       prodRules.some((entry) => entry.userAgent === 'MistralAI-User'),
       'MistralAI-User must be allowed in production robots()'
     );
+
+    // 2b. RFC 9309 longest-match precedence checks across wildcard and all AI crawlers
+    // Sanity-check the RFC 9309 matcher itself against an unscoped /business prefix bug
+    assert.equal(
+      isAllowedByRfc9309Rule(
+        { allow: ['/'], disallow: ['/business'] },
+        '/businesses/acme-corp'
+      ),
+      false,
+      'RFC 9309 matcher must catch unscoped Disallow: /business blocking /businesses/acme-corp'
+    );
+    assert.equal(
+      isAllowedByRfc9309Rule(
+        { allow: ['/', '/businesses'], disallow: ['/business'] },
+        '/businesses/acme-corp'
+      ),
+      true,
+      'RFC 9309 matcher must honor longer Allow: /businesses over Disallow: /business'
+    );
+
+    const expectedAllowedBusinessPaths = [
+      '/businesses',
+      '/businesses/',
+      '/businesses/acme-corp',
+      '/businesses/sample',
+      '/businesses?q=acme&type=brand',
+      '/api/v1/rate/businesses',
+      '/api/v1/rate/businesses/acme-corp',
+      '/api/v1/rate/businesses?q=acme',
+    ];
+    const expectedDisallowedPrivatePaths = [
+      '/business',
+      '/business/',
+      '/business/settings',
+      '/business/settings?tab=profile',
+      '/business?tab=listings',
+      '/admin',
+      '/admin/moderation',
+      '/api/v1/rate/admin',
+      '/api/v1/rate/admin/',
+      '/api/v1/rate/admin/businesses',
+      '/api/v1/rate/admin/place-claims',
+      '/api/v1/rate/admin?status=pending',
+      '/api/v1/rate/business',
+      '/api/v1/rate/business/',
+      '/api/v1/rate/business/profile',
+      '/api/v1/rate/business/listings',
+      '/api/v1/rate/business/reviews',
+      '/api/v1/rate/business?tab=reviews',
+    ];
+
+    for (const rule of prodRules) {
+      const label = Array.isArray(rule.userAgent)
+        ? rule.userAgent.join(',')
+        : (rule.userAgent ?? '*');
+
+      for (const publicPath of expectedAllowedBusinessPaths) {
+        assert.equal(
+          isAllowedByRfc9309Rule(rule, publicPath),
+          true,
+          `${label}: public path ${publicPath} must be ALLOWED under RFC 9309`
+        );
+      }
+
+      for (const privatePath of expectedDisallowedPrivatePaths) {
+        assert.equal(
+          isAllowedByRfc9309Rule(rule, privatePath),
+          false,
+          `${label}: private path ${privatePath} must be DISALLOWED under RFC 9309`
+        );
+      }
+    }
 
     assertCanonicalFallbackSitemap(prod.sitemap, 'production canonical');
 

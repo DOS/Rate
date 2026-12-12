@@ -47,6 +47,12 @@ import {
   resolveListingPriceCurrency,
 } from './rate-domain-core';
 import { formatPlaceKindLabel } from './place-details';
+import {
+  isBusinessType,
+  isValidPublicBusinessSlug,
+  normalizeBusinessDomain,
+  type BusinessType,
+} from './business-directory';
 
 const TOTAL_TRACKED_PLATFORMS = 22;
 
@@ -409,11 +415,26 @@ export interface ComboTruthCardData {
   readonly snapshotTimestampIso: string;
 }
 
+export interface BusinessTruthCardData {
+  readonly type: 'business';
+  readonly slug: string;
+  readonly name: string;
+  readonly primaryDomain: string | null;
+  readonly primaryType: BusinessType;
+  readonly countryCode: string;
+  readonly isDomainVerified: boolean;
+  readonly approvedListingCount: number;
+  readonly approvedListingCountCapped?: boolean;
+  readonly ratingValue5: number | null;
+  readonly reviewCount: number;
+}
+
 export type OgTruthCardData =
   | ProductTruthCardData
   | VersusTruthCardData
   | DealsTruthCardData
-  | ComboTruthCardData;
+  | ComboTruthCardData
+  | BusinessTruthCardData;
 
 export type ParsedOgTruthCardQuery =
   | {
@@ -445,6 +466,13 @@ export type ParsedOgTruthCardQuery =
       readonly minTrust: number;
       readonly maxStores: number;
       readonly shippingVnd: number;
+      readonly locale: OgTruthCardLocale;
+      readonly format: OgTruthCardFormat;
+      readonly download: boolean;
+    }
+  | {
+      readonly type: 'business';
+      readonly slug: string;
       readonly locale: OgTruthCardLocale;
       readonly format: OgTruthCardFormat;
       readonly download: boolean;
@@ -505,7 +533,8 @@ export function parseOgTruthCardQuery(
     rawType !== 'product' &&
     rawType !== 'versus' &&
     rawType !== 'deals' &&
-    rawType !== 'combo'
+    rawType !== 'combo' &&
+    rawType !== 'business'
   ) {
     return null;
   }
@@ -522,21 +551,23 @@ export function parseOgTruthCardQuery(
   const allowedKeys =
     rawType === 'product'
       ? new Set(['type', 'slug', 'variant', 'locale', 'format', 'download'])
-      : rawType === 'versus'
-        ? new Set(['type', 'versus', 'locale', 'format', 'download'])
-        : rawType === 'combo'
-          ? new Set([
-              'type',
-              'items',
-              'officialOnly',
-              'minTrust',
-              'maxStores',
-              'shippingVnd',
-              'locale',
-              'format',
-              'download',
-            ])
-          : new Set(['type', 'locale', 'format', 'download']);
+      : rawType === 'business'
+        ? new Set(['type', 'slug', 'locale', 'format', 'download'])
+        : rawType === 'versus'
+          ? new Set(['type', 'versus', 'locale', 'format', 'download'])
+          : rawType === 'combo'
+            ? new Set([
+                'type',
+                'items',
+                'officialOnly',
+                'minTrust',
+                'maxStores',
+                'shippingVnd',
+                'locale',
+                'format',
+                'download',
+              ])
+            : new Set(['type', 'locale', 'format', 'download']);
 
   const seenKeys = new Set<string>();
   for (const [key, val] of searchParams.entries()) {
@@ -598,6 +629,24 @@ export function parseOgTruthCardQuery(
       type: 'product',
       slug: rawSlug,
       variant,
+      locale,
+      format,
+      download,
+    };
+  }
+
+  if (rawType === 'business') {
+    const rawSlug = searchParams.get('slug');
+    if (
+      typeof rawSlug !== 'string' ||
+      !isValidPublicBusinessSlug(rawSlug) ||
+      !isValidOgSlug(rawSlug, 120)
+    ) {
+      return null;
+    }
+    return {
+      type: 'business',
+      slug: rawSlug,
       locale,
       format,
       download,
@@ -985,6 +1034,66 @@ interface OgCopyDict {
   readonly comboPlanAvgTrust: (score: string) => string;
   readonly comboPlanBreakdown: (subtotal: string, shipping: string) => string;
   readonly comboFooterNote: (stamp: string) => string;
+  readonly headerBusiness: string;
+  readonly businessVerifiedBadge: string;
+  readonly businessDomainVerifiedPill: string;
+  readonly businessRatingBoxLabel: string;
+  readonly businessProfileBoxLabel: string;
+  readonly businessReviewsCount: (count: number, formatted: string) => string;
+  readonly businessUnratedHeadline: string;
+  readonly businessUnratedSubtitle: string;
+  readonly businessListingsCountPill: (
+    count: number,
+    formatted: string
+  ) => string;
+  readonly businessDirectoryPill: string;
+}
+
+const OG_BUSINESS_TYPE_LABELS: Readonly<
+  Record<OgTruthCardLocale, Readonly<Record<BusinessType, string>>>
+> = {
+  vi: {
+    manufacturer: 'Nhà sản xuất',
+    brand: 'Thương hiệu',
+    seller: 'Nhà bán lẻ',
+    distributor: 'Nhà phân phối',
+    service_provider: 'Nhà cung cấp dịch vụ',
+    place_operator: 'Đơn vị vận hành địa điểm',
+    developer_contractor: 'Chủ đầu tư & Nhà thầu',
+    other: 'Doanh nghiệp đã xác minh',
+  },
+  en: {
+    manufacturer: 'Manufacturer',
+    brand: 'Brand',
+    seller: 'Retail Seller',
+    distributor: 'Distributor',
+    service_provider: 'Service Provider',
+    place_operator: 'Place Operator',
+    developer_contractor: 'Developer & Contractor',
+    other: 'Verified Business',
+  },
+  cs: {
+    manufacturer: 'Výrobce',
+    brand: 'Značka',
+    seller: 'Prodejce',
+    distributor: 'Distributor',
+    service_provider: 'Poskytovatel služeb',
+    place_operator: 'Provozovatel místa',
+    developer_contractor: 'Developer a dodavatel',
+    other: 'Ověřená firma',
+  },
+};
+
+export function resolveOgBusinessTypeLabel(
+  primaryType: unknown,
+  locale: OgTruthCardLocale
+): string {
+  const safeLocale: OgTruthCardLocale =
+    locale === 'en' || locale === 'cs' ? locale : 'vi';
+  const safeType: BusinessType = isBusinessType(primaryType)
+    ? primaryType
+    : 'other';
+  return OG_BUSINESS_TYPE_LABELS[safeLocale][safeType];
 }
 
 const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
@@ -1085,6 +1194,17 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
       stamp
         ? `${stamp} - Đã lọc giá mồi & hết hàng`
         : 'Dữ liệu độc lập - Đã lọc giá mồi & hết hàng',
+    headerBusiness: 'DANH BẠ DOANH NGHIỆP ĐÃ XÁC MINH',
+    businessVerifiedBadge: 'Doanh nghiệp đã xác minh',
+    businessDomainVerifiedPill: 'Tên miền đã xác thực',
+    businessRatingBoxLabel: 'ĐÁNH GIÁ TỔ CHỨC (THANG 5 SAO)',
+    businessProfileBoxLabel: 'HỒ SƠ DOANH NGHIỆP CÔNG KHAI',
+    businessReviewsCount: (_count, formatted) => `${formatted} đánh giá`,
+    businessUnratedHeadline: 'Chưa đủ đánh giá',
+    businessUnratedSubtitle: 'Hồ sơ doanh nghiệp minh bạch trên Rate.vn',
+    businessListingsCountPill: (_count, formatted) =>
+      `${formatted} mục liên kết đã duyệt`,
+    businessDirectoryPill: 'Hồ sơ xác minh độc lập',
   },
   en: {
     headerAudit22: `VERIFIED ACROSS ${TOTAL_TRACKED_PLATFORMS} RETAIL CHAINS`,
@@ -1186,6 +1306,18 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
       stamp
         ? `${stamp} - Bait & sold-out filtered`
         : 'Independent data - Bait & sold-out filtered',
+    headerBusiness: 'VERIFIED BUSINESS DIRECTORY',
+    businessVerifiedBadge: 'Verified Business',
+    businessDomainVerifiedPill: 'Domain Verified',
+    businessRatingBoxLabel: 'ORGANIZATION RATING (5-STAR SCALE)',
+    businessProfileBoxLabel: 'PUBLIC BUSINESS PROFILE',
+    businessReviewsCount: (count, formatted) =>
+      count === 1 ? '1 review' : `${formatted} reviews`,
+    businessUnratedHeadline: 'Not enough ratings yet',
+    businessUnratedSubtitle: 'Transparent business profile on Rate.vn',
+    businessListingsCountPill: (count, formatted) =>
+      count === 1 ? '1 approved listing' : `${formatted} approved listings`,
+    businessDirectoryPill: 'Independent verified profile',
   },
   cs: {
     headerAudit22: `OVĚŘENO NAPŘÍČ ${TOTAL_TRACKED_PLATFORMS} OBCHODY`,
@@ -1286,6 +1418,17 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
       stamp
         ? `${stamp} - Ověřená dostupnost`
         : 'Nezávislá data - Ověřená dostupnost',
+    headerBusiness: 'OVĚŘENÝ ADRESÁŘ FIREM',
+    businessVerifiedBadge: 'Ověřená firma',
+    businessDomainVerifiedPill: 'Ověřená doména',
+    businessRatingBoxLabel: 'HODNOCENÍ ORGANIZACE (5HVĚZDIČKOVÁ ŠKÁLA)',
+    businessProfileBoxLabel: 'VEŘEJNÝ PROFIL FIRMY',
+    businessReviewsCount: (_count, formatted) => `${formatted} hodnocení`,
+    businessUnratedHeadline: 'Zatím málo hodnocení',
+    businessUnratedSubtitle: 'Transparentní profil firmy na Rate.vn',
+    businessListingsCountPill: (count, formatted) =>
+      `${formatted} ${csPlural(count, 'schválená položka', 'schválené položky', 'schválených položek')}`,
+    businessDirectoryPill: 'Nezávisle ověřený profil',
   },
 };
 
@@ -3005,6 +3148,340 @@ function renderComboCardElement(
   );
 }
 
+function renderBusinessCardElement(
+  data: BusinessTruthCardData,
+  locale: OgTruthCardLocale,
+  isPortrait: boolean
+) {
+  const copy = OG_COPY[locale];
+  const safeSlug = isValidPublicBusinessSlug(data.slug) ? data.slug : '';
+  const safeDomain =
+    typeof data.primaryDomain === 'string'
+      ? sanitizeOgCardText(
+          normalizeBusinessDomain(data.primaryDomain) ?? '',
+          80
+        )
+      : '';
+  const businessTypeLabel = resolveOgBusinessTypeLabel(
+    data.primaryType,
+    locale
+  );
+  const originalName = typeof data.name === 'string' ? data.name : '';
+  const hadOriginalLetters = /\p{L}/u.test(originalName);
+  const rawName = sanitizeOgCardText(data.name, isPortrait ? 90 : 72);
+  const hasDrawableTitle =
+    Boolean(rawName) &&
+    (/\p{L}/u.test(rawName) || (!hadOriginalLetters && /\p{N}/u.test(rawName)));
+  const safeName = hasDrawableTitle
+    ? rawName
+    : safeDomain ||
+      sanitizeOgCardText(ogSlugWords(safeSlug), isPortrait ? 90 : 72) ||
+      'Rate.vn';
+  const eyebrowCandidate = sanitizeOgCardText(
+    businessTypeLabel.toUpperCase(),
+    40
+  );
+  const eyebrowLabel =
+    eyebrowCandidate.toUpperCase() === safeName.toUpperCase()
+      ? ''
+      : eyebrowCandidate;
+
+  const safeCountryCode =
+    typeof data.countryCode === 'string' &&
+    /^[A-Z]{2}$/.test(data.countryCode.trim().toUpperCase())
+      ? data.countryCode.trim().toUpperCase()
+      : '';
+
+  const safeListingCount = clampSafeCount(data.approvedListingCount);
+  const safeReviewCount = clampSafeCount(data.reviewCount);
+  const hasValidRating5 =
+    typeof data.ratingValue5 === 'number' &&
+    Number.isFinite(data.ratingValue5) &&
+    data.ratingValue5 >= 1 &&
+    data.ratingValue5 <= 5 &&
+    safeReviewCount > 0;
+  const ratingStr = hasValidRating5
+    ? formatOgScore5(data.ratingValue5 as number, locale)
+    : '';
+
+  const formattedListingCount = data.approvedListingCountCapped
+    ? `${formatNumber(safeListingCount, locale)}+`
+    : formatNumber(safeListingCount, locale);
+  const listingCountText = copy.businessListingsCountPill(
+    data.approvedListingCountCapped ? safeListingCount + 1 : safeListingCount,
+    formattedListingCount
+  );
+  const reviewsCountText =
+    ratingStr && safeReviewCount > 0
+      ? copy.businessReviewsCount(
+          safeReviewCount,
+          formatNumber(safeReviewCount, locale)
+        )
+      : copy.businessUnratedSubtitle;
+
+  const canonicalPath = safeSlug ? `/businesses/${safeSlug}` : '/businesses';
+
+  return (
+    <div
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        justifyContent: 'space-between',
+        width: '100%',
+        height: '100%',
+        backgroundColor: '#0f1113',
+        backgroundImage:
+          'radial-gradient(circle at 88% 14%, rgba(52, 211, 153, 0.16), transparent 44%), radial-gradient(circle at 12% 88%, rgba(255, 46, 41, 0.14), transparent 44%)',
+        color: '#f8fafc',
+        padding: isPortrait ? '64px 56px' : '44px 56px',
+        boxSizing: 'border-box',
+        overflow: 'hidden',
+      }}
+    >
+      {renderHeaderBar({
+        eyebrow: copy.headerBusiness,
+        badgeText: copy.businessVerifiedBadge,
+        badgeTone: 'green',
+        isPortrait,
+      })}
+
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          gap: isPortrait ? 28 : 18,
+          width: '100%',
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: isPortrait ? 12 : 8,
+          }}
+        >
+          {eyebrowLabel ? (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 12,
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  color: '#FF2E29',
+                  fontSize: isPortrait ? 22 : 17,
+                  fontWeight: 800,
+                  letterSpacing: '0.08em',
+                }}
+              >
+                {eyebrowLabel}
+              </div>
+              {safeCountryCode ? (
+                <div
+                  style={{
+                    display: 'flex',
+                    background: 'rgba(255, 255, 255, 0.08)',
+                    border: '1px solid rgba(255, 255, 255, 0.18)',
+                    color: '#cbd5e1',
+                    borderRadius: 9999,
+                    padding: '2px 10px',
+                    fontSize: isPortrait ? 17 : 14,
+                    fontWeight: 700,
+                  }}
+                >
+                  {safeCountryCode}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          <div
+            style={{
+              display: 'flex',
+              color: '#ffffff',
+              fontSize: isPortrait ? 52 : 44,
+              fontWeight: 800,
+              lineHeight: 1.16,
+              letterSpacing: '-0.02em',
+            }}
+          >
+            {safeName}
+          </div>
+
+          {safeDomain && safeDomain.toLowerCase() !== safeName.toLowerCase() ? (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 12,
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  color: '#93c5fd',
+                  fontSize: isPortrait ? 28 : 22,
+                  fontWeight: 700,
+                }}
+              >
+                {safeDomain}
+              </div>
+            </div>
+          ) : null}
+        </div>
+
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: isPortrait ? 16 : 10,
+            background: '#161a1e',
+            border: '1.5px solid rgba(255, 255, 255, 0.12)',
+            borderRadius: 22,
+            padding: isPortrait ? '34px 36px' : '22px 30px',
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              color: '#94a3b8',
+              fontSize: isPortrait ? 20 : 16,
+              fontWeight: 700,
+              letterSpacing: '0.05em',
+            }}
+          >
+            {sanitizeOgCardText(
+              ratingStr
+                ? copy.businessRatingBoxLabel
+                : copy.businessProfileBoxLabel,
+              90
+            )}
+          </div>
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: isPortrait ? 'column' : 'row',
+              alignItems: isPortrait
+                ? 'flex-start'
+                : ratingStr
+                  ? 'center'
+                  : 'baseline',
+              justifyContent: 'space-between',
+              gap: isPortrait ? 12 : 20,
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                flexShrink: 0,
+                color: ratingStr ? '#34d399' : '#cbd5e1',
+                fontSize: ratingStr
+                  ? isPortrait
+                    ? 58
+                    : 48
+                  : isPortrait
+                    ? 32
+                    : 28,
+                fontWeight: 800,
+                letterSpacing: '-0.02em',
+              }}
+            >
+              {ratingStr ? (
+                <OgStarRating
+                  score={ratingStr}
+                  iconSize={isPortrait ? 48 : 40}
+                  gap={isPortrait ? 14 : 12}
+                />
+              ) : (
+                sanitizeOgCardText(copy.businessUnratedHeadline, 60)
+              )}
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                color: '#cbd5e1',
+                fontSize: isPortrait ? 24 : 20,
+                fontWeight: 600,
+              }}
+            >
+              {sanitizeOgCardText(reviewsCountText, 85)}
+            </div>
+          </div>
+        </div>
+
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: isPortrait ? 'column' : 'row',
+            flexWrap: 'wrap',
+            gap: isPortrait ? 16 : 12,
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              background: 'rgba(96, 165, 250, 0.14)',
+              border: '1.5px solid rgba(96, 165, 250, 0.42)',
+              color: '#93c5fd',
+              borderRadius: 14,
+              padding: isPortrait ? '16px 24px' : '10px 18px',
+              fontSize: isPortrait ? 24 : 19,
+              fontWeight: 700,
+            }}
+          >
+            {sanitizeOgCardText(listingCountText, 72)}
+          </div>
+
+          {data.isDomainVerified ? (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                background: 'rgba(52, 211, 153, 0.14)',
+                border: '1.5px solid rgba(52, 211, 153, 0.45)',
+                color: '#34d399',
+                borderRadius: 14,
+                padding: isPortrait ? '16px 24px' : '10px 18px',
+                fontSize: isPortrait ? 24 : 19,
+                fontWeight: 700,
+              }}
+            >
+              {sanitizeOgCardText(copy.businessDomainVerifiedPill, 72)}
+            </div>
+          ) : null}
+
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              background: 'rgba(192, 132, 252, 0.14)',
+              border: '1.5px solid rgba(192, 132, 252, 0.42)',
+              color: '#d8b4fe',
+              borderRadius: 14,
+              padding: isPortrait ? '16px 24px' : '10px 18px',
+              fontSize: isPortrait ? 24 : 19,
+              fontWeight: 700,
+            }}
+          >
+            {sanitizeOgCardText(copy.businessDirectoryPill, 72)}
+          </div>
+        </div>
+      </div>
+
+      {renderFooterBar({
+        canonicalPath,
+        note: copy.footerIndependent,
+        isPortrait,
+      })}
+    </div>
+  );
+}
+
 export function buildOgTruthCardElement(
   card: OgTruthCardData,
   format: OgTruthCardFormat = 'og',
@@ -3013,6 +3490,9 @@ export function buildOgTruthCardElement(
   const isPortrait = format === 'social';
   if (card.type === 'product') {
     return renderProductCardElement(card, locale, isPortrait);
+  }
+  if (card.type === 'business') {
+    return renderBusinessCardElement(card, locale, isPortrait);
   }
   if (card.type === 'versus') {
     return renderVersusCardElement(card, locale, isPortrait);
@@ -3046,13 +3526,15 @@ function createOgTruthCardResponse(
   const baseToken =
     card.type === 'product'
       ? sanitizeOgFileToken(card.slug)
-      : card.type === 'versus'
-        ? sanitizeOgFileToken(card.versusSlug)
-        : card.type === 'combo'
-          ? sanitizeOgFileToken(
-              `combo-${card.items.map((item) => item.slug).join('-')}`
-            )
-          : 'deal-radar';
+      : card.type === 'business'
+        ? sanitizeOgFileToken(`business-${card.slug}`)
+        : card.type === 'versus'
+          ? sanitizeOgFileToken(card.versusSlug)
+          : card.type === 'combo'
+            ? sanitizeOgFileToken(
+                `combo-${card.items.map((item) => item.slug).join('-')}`
+              )
+            : 'deal-radar';
   const suffix = format === 'social' ? '-4x5' : '';
   const disposition = options?.download === true ? 'attachment' : 'inline';
   const filename = `rate-truth-card-${baseToken}${suffix}.png`;
