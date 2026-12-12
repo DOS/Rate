@@ -79,6 +79,7 @@ import {
   formatTelecomProviderTypeLabel,
 } from '@/lib/service-provider-type-format';
 import {
+  MAX_VALID_VND_PRICE,
   resolveCompareEffectiveUserRating,
   resolveMarketplaceAverageRating5,
   resolveStoredRatingScore,
@@ -1911,13 +1912,16 @@ export async function ProductDetailView({
     !isNonRetailEntity &&
     effectiveCurrency !== 'PCT' &&
     !isServiceCategorySlug(categorySlug) &&
-    !isWaveE3CategorySlug(categorySlug);
+    !isWaveE3CategorySlug(categorySlug) &&
+    Number.isFinite(currentMinPrice) &&
+    currentMinPrice > 0 &&
+    currentMinPrice <= MAX_VALID_VND_PRICE;
   const showPriceWatch = isItemGroup
     ? itemVariants.some(
         (v) =>
           freshMarketStats(productMarketStats(v.product), v.offers).minPrice > 0
       )
-    : !isNonRetailEntity && currentMinPrice > 0;
+    : !isOrganization && heroStats.minPrice > 0;
   const compactProductPoints = compactProductPointsForClient(
     productPointsData.rows
   );
@@ -1944,6 +1948,7 @@ export async function ProductDetailView({
       }
       options={{
         categorySlug,
+        reviewCategorySlug: reviewCategory,
         hasOffersOrHistory,
         showValueCalculator,
         lazySizes,

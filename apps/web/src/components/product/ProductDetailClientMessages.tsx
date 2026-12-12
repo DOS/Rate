@@ -72,12 +72,25 @@ const REVERSE_RELATIONS_PREFIXES = [
 
 const WATCHLIST_SHARED_PREFIX = 'quickToggle';
 
+// Legacy v1 criterion keys that may appear on older reviews (including page 2+
+// loaded on demand via JReviewsSection pagination) and map onto category keys.
+const LEGACY_REVIEW_CRITERION_KEYS = [
+  'performance',
+  'display',
+  'screen',
+  'camera',
+  'battery',
+  'value',
+] as const;
+
 export interface ProductDetailMessageOptions {
-  /** Canonical category slug for narrowing `reviews.pointCrit_*` labels. */
+  /** Canonical route category slug for narrowing `reviews.pointCrit_*` labels. */
   readonly categorySlug?: string | null;
+  /** Authoritative DB review category slug when it differs from `categorySlug`. */
+  readonly reviewCategorySlug?: string | null;
   /** True when `ProductOffersExplorer` or `PriceHistorySection` can render. */
   readonly hasOffersOrHistory?: boolean;
-  /** True when `DeferredValueCalculator` / `ProductValueCalculator` can render. */
+  /** True when `DeferredProductValueCalculator` / `ProductValueCalculator` can render. */
   readonly showValueCalculator?: boolean;
   /** True when `ItemLazySizePanel` is rendered for multi-size items. */
   readonly lazySizes?: boolean;
@@ -93,12 +106,50 @@ export interface ProductDetailMessageOptions {
   readonly extraPointCriterionKeys?: readonly (string | null | undefined)[];
 }
 
-function isPlainRecord(value: unknown): value is Messages {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
     return false;
   }
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
+}
+
+function isPlainRecord(value: unknown): value is Messages {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    if (proto === Object.prototype || proto === null) return true;
+    return (
+      typeof proto === 'object' &&
+      Object.getPrototypeOf(proto) === Object.prototype &&
+      !Object.hasOwn(proto, 'constructor')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function safeOwnEntries(obj: Messages): Array<[string, unknown]> {
+  let keys: string[];
+  try {
+    keys = Object.keys(obj);
+  } catch {
+    return [];
+  }
+  const entries: Array<[string, unknown]> = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (UNSAFE_KEYS.has(key)) continue;
+    try {
+      if (!Object.hasOwn(obj, key)) continue;
+      entries.push([key, obj[key]]);
+    } catch {
+      continue;
+    }
+  }
+  return entries;
 }
 
 function startsWithAny(key: string, prefixes: readonly string[]): boolean {
@@ -110,7 +161,12 @@ function startsWithAny(key: string, prefixes: readonly string[]): boolean {
 
 function shouldKeepProductDetailKey(
   key: string,
-  options: ProductDetailMessageOptions
+  flags: {
+    keepOffersOrHistory: boolean;
+    showValueCalculator: boolean;
+    lazySizes: boolean;
+    hasReverseRelations: boolean;
+  }
 ): boolean {
   if (
     ALWAYS_PRODUCT_DETAIL_EXACT.has(key) ||
@@ -119,23 +175,23 @@ function shouldKeepProductDetailKey(
     return true;
   }
   if (
-    options.hasOffersOrHistory &&
+    flags.keepOffersOrHistory &&
     (OFFERS_HISTORY_EXACT.has(key) ||
       startsWithAny(key, OFFERS_HISTORY_PREFIXES))
   ) {
     return true;
   }
   if (
-    options.showValueCalculator &&
+    flags.showValueCalculator &&
     (VALUE_CALC_EXACT.has(key) || startsWithAny(key, VALUE_CALC_PREFIXES))
   ) {
     return true;
   }
-  if (options.lazySizes && LAZY_SIZES_EXACT.has(key)) {
+  if (flags.lazySizes && LAZY_SIZES_EXACT.has(key)) {
     return true;
   }
   if (
-    options.hasReverseRelations &&
+    flags.hasReverseRelations &&
     startsWithAny(key, REVERSE_RELATIONS_PREFIXES)
   ) {
     return true;
@@ -144,40 +200,81 @@ function shouldKeepProductDetailKey(
 }
 
 function collectAllowedPointCriterionMsgKeys(
-  categorySlug: string | null | undefined,
-  extraKeys: readonly (string | null | undefined)[] | undefined
+  categorySlugs: readonly (string | null | undefined)[],
+  extraKeys: unknown
 ): ReadonlySet<string> | null {
-  const cleanCat =
-    typeof categorySlug === 'string' ? categorySlug.trim().toLowerCase() : '';
-  if (!cleanCat || !hasRatingCriteria(cleanCat)) {
+  const registeredCats: string[] = [];
+  for (let i = 0; i < categorySlugs.length; i += 1) {
+    const raw = categorySlugs[i];
+    const clean = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+    if (clean && hasRatingCriteria(clean) && !registeredCats.includes(clean)) {
+      registeredCats.push(clean);
+    }
+  }
+  if (registeredCats.length === 0) {
     return null;
   }
+
   const allowed = new Set<string>();
-  const addKey = (rawKey: string | null | undefined) => {
-    const normalized = normalizePointCriterionKey(rawKey);
-    if (!normalized) return;
-    const msgKey = pointCriterionMessageKey(normalized);
-    if (msgKey) allowed.add(msgKey);
-    const legacyMapped = mapLegacyPointCriterionKey(normalized, cleanCat);
-    if (legacyMapped) {
-      const mappedMsgKey = pointCriterionMessageKey(legacyMapped);
-      if (mappedMsgKey) allowed.add(mappedMsgKey);
+  const addKeyForCat = (cat: string, rawKey: string | null | undefined) => {
+    const normalized = normalizePointCriterionKey(rawKey, cat);
+    if (normalized) {
+      const msgKey = pointCriterionMessageKey(normalized);
+      if (msgKey) allowed.add(msgKey);
+      const legacyMapped = mapLegacyPointCriterionKey(cat, normalized);
+      if (legacyMapped) {
+        const mappedMsgKey = pointCriterionMessageKey(legacyMapped);
+        if (mappedMsgKey) allowed.add(mappedMsgKey);
+      }
+    }
+    const rawNormalized = normalizePointCriterionKey(rawKey);
+    if (rawNormalized) {
+      const rawMsgKey = pointCriterionMessageKey(rawNormalized);
+      if (rawMsgKey) allowed.add(rawMsgKey);
+      const rawLegacyMapped = mapLegacyPointCriterionKey(cat, rawNormalized);
+      if (rawLegacyMapped) {
+        const mappedMsgKey = pointCriterionMessageKey(rawLegacyMapped);
+        if (mappedMsgKey) allowed.add(mappedMsgKey);
+      }
     }
   };
 
-  for (const criterion of getRatingCriteria(cleanCat)) {
-    addKey(criterion.key);
-  }
-  for (const version of getRatingCriteriaVersions(cleanCat)) {
-    for (const criterion of getRatingCriteria(cleanCat, version)) {
-      addKey(criterion.key);
+  for (const cat of registeredCats) {
+    for (const criterion of getRatingCriteria(cat)) {
+      addKeyForCat(cat, criterion.key);
+    }
+    for (const version of getRatingCriteriaVersions(cat)) {
+      for (const criterion of getRatingCriteria(cat, version)) {
+        addKeyForCat(cat, criterion.key);
+      }
+    }
+    for (const legacyKey of LEGACY_REVIEW_CRITERION_KEYS) {
+      addKeyForCat(cat, legacyKey);
     }
   }
-  if (extraKeys) {
-    for (let i = 0; i < extraKeys.length; i += 1) {
-      addKey(extraKeys[i]);
+
+  if (safeIsArray(extraKeys)) {
+    let length = 0;
+    try {
+      length = extraKeys.length;
+    } catch {
+      length = 0;
+    }
+    for (let i = 0; i < length; i += 1) {
+      let item: unknown;
+      try {
+        if (!Object.hasOwn(extraKeys, i)) continue;
+        item = extraKeys[i];
+      } catch {
+        continue;
+      }
+      if (typeof item !== 'string') continue;
+      for (const cat of registeredCats) {
+        addKeyForCat(cat, item);
+      }
     }
   }
+
   return allowed;
 }
 
@@ -188,25 +285,44 @@ function collectAllowedPointCriterionMsgKeys(
  */
 export function pruneProductDetailClientMessages(
   picked: Messages,
-  options: ProductDetailMessageOptions = {}
+  options?: ProductDetailMessageOptions | null
 ): Messages {
   if (!isPlainRecord(picked)) return {};
+  const safeOptions: ProductDetailMessageOptions = isPlainRecord(options)
+    ? (options as ProductDetailMessageOptions)
+    : {};
+
+  // A lazily loaded size panel can dynamically mount ProductOffersExplorer,
+  // PriceHistorySection, and PriceWatchButton when a user switches sizes.
+  const lazySizes = Boolean(safeOptions.lazySizes);
+  const keepOffersOrHistory = Boolean(
+    safeOptions.hasOffersOrHistory || lazySizes
+  );
+  const keepPriceWatch = Boolean(safeOptions.showPriceWatch || lazySizes);
+  const showValueCalculator = Boolean(safeOptions.showValueCalculator);
+  const hasReverseRelations = Boolean(safeOptions.hasReverseRelations);
+  const showChainBranches = Boolean(safeOptions.showChainBranches);
+  const showSocialSignals = Boolean(safeOptions.showSocialSignals);
 
   const out: Messages = {};
-  for (const [ns, val] of Object.entries(picked)) {
-    if (UNSAFE_KEYS.has(ns)) continue;
-
-    if (ns === 'saleState' && !options.lazySizes) continue;
-    if (ns === 'priceVerdict' && !options.hasOffersOrHistory) continue;
-    if (ns === 'socialSignals' && !options.showSocialSignals) continue;
-    if (ns === 'chainBranches' && !options.showChainBranches) continue;
-    if (ns === 'bankDetail' && !options.hasReverseRelations) continue;
+  for (const [ns, val] of safeOwnEntries(picked)) {
+    if (ns === 'saleState' && !lazySizes) continue;
+    if (ns === 'priceVerdict' && !keepOffersOrHistory) continue;
+    if (ns === 'socialSignals' && !showSocialSignals) continue;
+    if (ns === 'chainBranches' && !showChainBranches) continue;
+    if (ns === 'bankDetail' && !hasReverseRelations) continue;
 
     if (ns === 'productDetail' && isPlainRecord(val)) {
       const filtered: Messages = {};
-      for (const [key, msg] of Object.entries(val)) {
-        if (UNSAFE_KEYS.has(key)) continue;
-        if (shouldKeepProductDetailKey(key, options)) {
+      for (const [key, msg] of safeOwnEntries(val)) {
+        if (
+          shouldKeepProductDetailKey(key, {
+            keepOffersOrHistory,
+            showValueCalculator,
+            lazySizes,
+            hasReverseRelations,
+          })
+        ) {
           filtered[key] = msg;
         }
       }
@@ -214,10 +330,9 @@ export function pruneProductDetailClientMessages(
       continue;
     }
 
-    if (ns === 'watchlist' && !options.showPriceWatch && isPlainRecord(val)) {
+    if (ns === 'watchlist' && !keepPriceWatch && isPlainRecord(val)) {
       const filtered: Messages = {};
-      for (const [key, msg] of Object.entries(val)) {
-        if (UNSAFE_KEYS.has(key)) continue;
+      for (const [key, msg] of safeOwnEntries(val)) {
         if (key.startsWith(WATCHLIST_SHARED_PREFIX)) {
           filtered[key] = msg;
         }
@@ -230,13 +345,12 @@ export function pruneProductDetailClientMessages(
 
     if (ns === 'reviews' && isPlainRecord(val)) {
       const allowedPointKeys = collectAllowedPointCriterionMsgKeys(
-        options.categorySlug,
-        options.extraPointCriterionKeys
+        [safeOptions.reviewCategorySlug, safeOptions.categorySlug],
+        safeOptions.extraPointCriterionKeys
       );
       if (allowedPointKeys) {
         const filtered: Messages = {};
-        for (const [key, msg] of Object.entries(val)) {
-          if (UNSAFE_KEYS.has(key)) continue;
+        for (const [key, msg] of safeOwnEntries(val)) {
           if (key.startsWith('pointCrit_') && !allowedPointKeys.has(key)) {
             continue;
           }

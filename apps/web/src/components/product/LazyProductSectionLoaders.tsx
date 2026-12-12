@@ -1,6 +1,6 @@
 'use client';
 
-import React, { Suspense, type ComponentProps } from 'react';
+import React, { Suspense, type ComponentProps, type ReactNode } from 'react';
 import type ChainBranchesSection from '@/components/item/ChainBranchesSection';
 import type ReverseRelatedItemsSection from '@/components/item/ReverseRelatedItemsSection';
 import type PlaceGooglePhotos from '@/components/product/PlaceGooglePhotos';
@@ -41,11 +41,29 @@ const InnerItemVariantPanels = React.lazy(
   () => import('@/components/product/item/ItemVariantPanels')
 );
 
+function findSafeDefaultPanel(panels: unknown, defaultKey: string): ReactNode {
+  try {
+    if (!Array.isArray(panels)) return null;
+    for (let i = 0; i < panels.length; i += 1) {
+      if (!Object.hasOwn(panels, i)) continue;
+      const item = panels[i] as { key?: unknown; node?: ReactNode } | null;
+      if (item && typeof item === 'object' && item.key === defaultKey) {
+        return item.node ?? null;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export function LazyReverseRelatedItemsSection(
   props: ComponentProps<typeof ReverseRelatedItemsSection>
 ) {
   return (
-    <Suspense fallback={null}>
+    <Suspense
+      fallback={<div id="related-portfolio-section" aria-busy="true" />}
+    >
       <InnerReverseRelatedItemsSection {...props} />
     </Suspense>
   );
@@ -55,7 +73,7 @@ export function LazyChainBranchesSection(
   props: ComponentProps<typeof ChainBranchesSection>
 ) {
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<div id="chain-branches-section" aria-busy="true" />}>
       <InnerChainBranchesSection {...props} />
     </Suspense>
   );
@@ -85,7 +103,7 @@ export function LazyItemVariantPicker(
   props: ComponentProps<typeof ItemVariantPicker>
 ) {
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<div aria-busy="true" className="min-h-[40px]" />}>
       <InnerItemVariantPicker {...props} />
     </Suspense>
   );
@@ -94,8 +112,7 @@ export function LazyItemVariantPicker(
 export function LazyItemVariantPanels(
   props: ComponentProps<typeof ItemVariantPanels>
 ) {
-  const defaultPanel =
-    props.panels.find((panel) => panel.key === props.defaultKey)?.node ?? null;
+  const defaultPanel = findSafeDefaultPanel(props.panels, props.defaultKey);
   return (
     <Suspense fallback={defaultPanel}>
       <InnerItemVariantPanels {...props} />

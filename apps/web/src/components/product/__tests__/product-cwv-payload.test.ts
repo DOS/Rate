@@ -9,6 +9,7 @@ import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '@/lib/client-messages';
 import {
+  EMPTY_RADAR_SIGNAL,
   isMultiPlatformFloor,
   radarCsvCells,
   radarExportFields,
@@ -16,6 +17,7 @@ import {
   type RadarSignal,
 } from '@/lib/deal-radar-format';
 import { selectProductPoints } from '@/lib/product-points-display';
+import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain-core';
 import DeferredProductValueCalculator from '../DeferredValueCalculator';
 import {
   compactProductPointsForClient,
@@ -113,6 +115,41 @@ function run() {
         );
       }
     }
+
+    // lazySizes: true implies offers/history, priceVerdict, saleState, and PriceWatchButton keys
+    const lazyOnly = pruneProductDetailClientMessages(basePicked, {
+      lazySizes: true,
+      hasOffersOrHistory: false,
+      showPriceWatch: false,
+    });
+    const lazyPd = lazyOnly.productDetail as Record<string, unknown>;
+    for (const childFile of [
+      'components/product/item/ItemLazySizePanel.tsx',
+      'components/leaderboard/ProductOffersExplorer.tsx',
+      'components/price-history/PriceHistorySection.tsx',
+    ]) {
+      for (const key of extractStaticProductDetailKeys(childFile)) {
+        assert.ok(
+          Object.hasOwn(lazyPd, key),
+          `${locale}: lazySizes must keep productDetail.${key} for ${childFile}`
+        );
+      }
+    }
+    assert.ok(
+      Object.hasOwn(lazyOnly, 'saleState'),
+      `${locale}: lazySizes must keep saleState`
+    );
+    assert.ok(
+      Object.hasOwn(lazyOnly, 'priceVerdict'),
+      `${locale}: lazySizes must keep priceVerdict`
+    );
+    const lazyWl = lazyOnly.watchlist as Record<string, unknown>;
+    assert.ok(
+      Object.hasOwn(lazyWl, 'btnWatch') &&
+        Object.hasOwn(lazyWl, 'editorTitle') &&
+        Object.hasOwn(lazyWl, 'saveTargetBtn'),
+      `${locale}: lazySizes must keep PriceWatchButton watchlist keys`
+    );
 
     // Reverse relation dynamic keys (relatedReverse_*)
     const withReverse = pruneProductDetailClientMessages(basePicked, {
@@ -213,6 +250,26 @@ function run() {
       `${locale}: hotel pointCrit_room_quality omitted on smartphone`
     );
 
+    // Earbuds legacy mapping (screen -> sound, camera -> anc) + reviewCategorySlug union
+    const earbudsPruned = pruneProductDetailClientMessages(basePicked, {
+      categorySlug: 'smartphones',
+      reviewCategorySlug: 'earbuds',
+      extraPointCriterionKeys: ['screen', 'camera'],
+    });
+    const earbudsReviews = earbudsPruned.reviews as Record<string, unknown>;
+    assert.ok(
+      Object.hasOwn(earbudsReviews, 'pointCrit_sound'),
+      `${locale}: earbuds legacy screen -> pointCrit_sound kept`
+    );
+    assert.ok(
+      Object.hasOwn(earbudsReviews, 'pointCrit_anc'),
+      `${locale}: earbuds legacy camera -> pointCrit_anc kept`
+    );
+    assert.ok(
+      Object.hasOwn(earbudsReviews, 'pointCrit_comfort'),
+      `${locale}: earbuds criterion pointCrit_comfort kept`
+    );
+
     // Non-retail page without offers, value calc, price watch, or social signals
     const nonRetailPruned = pruneProductDetailClientMessages(basePicked, {
       categorySlug: 'unknown-cat',
@@ -235,12 +292,37 @@ function run() {
     assert.ok(Object.hasOwn(fallbackReviews, 'pointCrit_cooling'));
   }
 
-  // Prototype-pollution & null safety
+  // Prototype-pollution, options=null, and revoked Proxy safety
   assert.deepEqual(
     pruneProductDetailClientMessages(
       null as unknown as Record<string, unknown>
     ),
     {}
+  );
+  const { proxy: revokedMsgProxy, revoke: revokeMsg } = Proxy.revocable({}, {});
+  revokeMsg();
+  assert.deepEqual(
+    pruneProductDetailClientMessages(
+      revokedMsgProxy as Record<string, unknown>
+    ),
+    {}
+  );
+  const polluted = JSON.parse(
+    '{"__proto__":{"polluted":1},"constructor":{"x":1},"productDetail":{"__proto__":{"bad":1},"exportMenu":"Export"}}'
+  ) as Record<string, unknown>;
+  const cleaned = pruneProductDetailClientMessages(polluted, null);
+  assert.equal(Object.hasOwn(cleaned, '__proto__'), false);
+  assert.equal(Object.hasOwn(cleaned, 'constructor'), false);
+  assert.equal(
+    (cleaned.productDetail as Record<string, unknown>).exportMenu,
+    'Export'
+  );
+  assert.equal(
+    Object.hasOwn(
+      cleaned.productDetail as Record<string, unknown>,
+      '__proto__'
+    ),
+    false
   );
 
   // 2. compactRadarSignalForClient preserves all client behavior while stripping bloat
@@ -309,7 +391,47 @@ function run() {
     'compacted radarSignal must be less than half the serialized size'
   );
 
-  // 3. compactProductPointsForClient strips master_id & first_seen cleanly
+  // Additional radar verdicts: fake_sale_trap, none with spreadPct, currency PCT, null/revoked
+  const fakeTrapCompact = compactRadarSignalForClient({
+    verdict: 'fake_sale_trap',
+    currency: 'PCT',
+    savingsPct: 0,
+    fakeMarkupPct: 28.4,
+    spreadPct: 12.1,
+    genuineDeal: null,
+    fakeSaleTrap: {
+      merchantName: 'Trap',
+    } as unknown as RadarSignal['fakeSaleTrap'],
+    priceSpread: null,
+  });
+  assert.equal(fakeTrapCompact.verdict, 'fake_sale_trap');
+  assert.equal(fakeTrapCompact.currency, 'PCT');
+  assert.equal(fakeTrapCompact.fakeMarkupPct, 28.4);
+  assert.equal(fakeTrapCompact.fakeSaleTrap, null);
+  assert.equal(fakeTrapCompact.genuineDeal, null);
+
+  const spreadOnlyCompact = compactRadarSignalForClient({
+    verdict: 'none',
+    savingsPct: 0,
+    fakeMarkupPct: 0,
+    spreadPct: 18.5,
+    genuineDeal: null,
+    fakeSaleTrap: null,
+    priceSpread: { spreadPct: 18.5 } as unknown as RadarSignal['priceSpread'],
+  });
+  assert.equal(spreadOnlyCompact.verdict, 'none');
+  assert.equal(spreadOnlyCompact.spreadPct, 18.5);
+  assert.equal(spreadOnlyCompact.priceSpread, null);
+
+  assert.deepEqual(compactRadarSignalForClient(null), EMPTY_RADAR_SIGNAL);
+  const { proxy: revokedRadar, revoke: revokeRadar } = Proxy.revocable({}, {});
+  revokeRadar();
+  assert.deepEqual(
+    compactRadarSignalForClient(revokedRadar as RadarSignal),
+    EMPTY_RADAR_SIGNAL
+  );
+
+  // 3. compactProductPointsForClient strips master_id & first_seen and handles sparse/null/revoked
   const rawPoints = [
     {
       id: 'pt-1',
@@ -336,8 +458,16 @@ function run() {
     selectProductPoints(rawPoints, { categorySlug: 'smartphones' })
   );
   assert.deepEqual(compactProductPointsForClient(null), []);
+  // Sparse array + null element safety
+  const sparsePoints = new Array(5);
+  sparsePoints[0] = null;
+  sparsePoints[3] = rawPoints[0];
+  assert.equal(compactProductPointsForClient(sparsePoints).length, 1);
+  const { proxy: revokedArr, revoke: revokeArr } = Proxy.revocable([], {});
+  revokeArr();
+  assert.deepEqual(compactProductPointsForClient(revokedArr), []);
 
-  // 4. DeferredProductValueCalculator SSR renders clean skeleton placeholder
+  // 4. DeferredProductValueCalculator SSR renders clean skeleton for valid price & null for invalid price
   const skeletonHtml = renderToStaticMarkup(
     React.createElement(DeferredProductValueCalculator, {
       placeholderEyebrow: 'Value Efficiency',
@@ -359,6 +489,29 @@ function run() {
   );
   assert.doesNotMatch(skeletonHtml, /\/10/);
   assert.doesNotMatch(skeletonHtml, /[\u2013\u2014]/);
+
+  // Non-positive or out-of-range price renders nothing (zero phantom skeleton / CLS)
+  for (const invalidPrice of [0, -100, Number.NaN, MAX_VALID_VND_PRICE + 1]) {
+    const emptyHtml = renderToStaticMarkup(
+      React.createElement(DeferredProductValueCalculator, {
+        placeholderEyebrow: 'Value Efficiency',
+        placeholderHeading: '2-Year Cost Calculator',
+        productName: 'Out of Stock Phone',
+        brand: 'Apple',
+        categorySlug: 'smartphones',
+        minPriceVnd: invalidPrice,
+        maxPriceVnd: 0,
+        userScore5: 4.8,
+        expertScore10: 9.2,
+        valueCriterionScore5: 4.5,
+      })
+    );
+    assert.equal(
+      emptyHtml,
+      '',
+      `DeferredProductValueCalculator must render null for minPriceVnd=${invalidPrice}`
+    );
+  }
 
   console.log('Product Detail CWV payload tests passed');
 }
