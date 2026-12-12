@@ -1675,9 +1675,6 @@ export async function ProductDetailView({
   if (displayUserRating > 0 || expertRating10 != null) {
     speakableSelectors.push('.rate-pdv-hero-score');
   }
-  if (heroAboutSummary) {
-    speakableSelectors.push('.rate-pdv-about');
-  }
   if (
     (!isOrganization && heroStats.minPrice > 0 && heroStats.sellerCount > 0) ||
     (isPlace && Boolean(heroPlacePriceFormatted))
@@ -1686,7 +1683,9 @@ export async function ProductDetailView({
   }
 
   const productMeta =
-    product.metadata && typeof product.metadata === 'object'
+    product.metadata &&
+    typeof product.metadata === 'object' &&
+    !Array.isArray(product.metadata)
       ? (product.metadata as Record<string, unknown>)
       : null;
   const sameAsCandidates: Array<string | null | undefined> = [];
@@ -1694,7 +1693,10 @@ export async function ProductDetailView({
     if (typeof value === 'string') {
       sameAsCandidates.push(value);
     } else if (Array.isArray(value)) {
-      for (const entry of value) {
+      const cap = Math.min(value.length, 16);
+      for (let i = 0; i < cap; i += 1) {
+        if (!Object.hasOwn(value, i)) continue;
+        const entry = value[i];
         if (typeof entry === 'string') sameAsCandidates.push(entry);
       }
     }
@@ -1704,7 +1706,6 @@ export async function ProductDetailView({
   if (productMeta) {
     pushSameAsCandidate(productMeta.official_website);
     pushSameAsCandidate(productMeta.official_url);
-    pushSameAsCandidate(productMeta.website);
     pushSameAsCandidate(productMeta.wikipedia_url);
     pushSameAsCandidate(productMeta.wikidata_url);
     pushSameAsCandidate(productMeta.same_as);
@@ -1717,11 +1718,16 @@ export async function ProductDetailView({
     'updated_at' in placeDetail
       ? (placeDetail as { updated_at?: string | null }).updated_at
       : null;
+  const webPageDescription =
+    typeof structuredDataEntityNode.description === 'string' &&
+    structuredDataEntityNode.description.trim()
+      ? structuredDataEntityNode.description
+      : productDescription;
   const structuredDataGraph = buildProductDetailJsonLd({
     canonicalUrl,
     locale: normalizeRateLocale(locale),
     name: displayName,
-    description: productDescription,
+    description: webPageDescription,
     breadcrumbs: [
       { name: t('breadcrumbHome'), item: 'https://rate.vn' },
       {

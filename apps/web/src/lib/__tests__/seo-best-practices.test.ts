@@ -221,6 +221,7 @@ describe('SEO 2026 best practices (DOS/Rate#3284)', () => {
         worstRating: 1,
       });
       assert.equal(buildAggregateRatingJsonLd(0, 10), undefined);
+      assert.equal(buildAggregateRatingJsonLd(0.5, 10), undefined);
       assert.equal(buildAggregateRatingJsonLd(-1, 10), undefined);
       assert.equal(buildAggregateRatingJsonLd(5.1, 10), undefined);
       assert.equal(buildAggregateRatingJsonLd(8.5, 10), undefined);
@@ -425,6 +426,7 @@ describe('SEO 2026 best practices (DOS/Rate#3284)', () => {
         'https://evil.example/smartphones',
         '//evil.example/smartphones',
         '/smartphones/../admin',
+        '/smartphones/%2e%2e/admin',
         '\\smartphones',
         'javascript:alert(1)',
         'https://user:pass@rate.vn/smartphones',
@@ -507,12 +509,12 @@ describe('SEO 2026 best practices (DOS/Rate#3284)', () => {
           '2026-11-10T08:00:00.000Z',
           '2026-12-09T12:30:00.000Z',
           '2099-01-01T00:00:00.000Z',
+          'foo 2026',
           'not-a-date',
         ],
         speakableSelectors: [
           'h1',
           '.rate-pdv-hero-score',
-          '.rate-pdv-about',
           '.rate-pdv-price-line',
           '<script>alert(1)</script>',
         ],
@@ -521,7 +523,11 @@ describe('SEO 2026 best practices (DOS/Rate#3284)', () => {
           'https://www.apple.com/iphone-16-pro/',
           'https://en.wikipedia.org/wiki/IPhone_16_Pro',
           'https://rate.vn/smartphones/iphone-16-pro-max',
+          'https://rate.vn./smartphones/iphone-16-pro-max',
+          'https://www.rate.vn./about-us',
           'https://www.rate.vn/about-us',
+          'https://example.com:8443/non-standard-port',
+          'http://1.2.3.4/raw-ip',
           'http://127.0.0.1/internal',
           'javascript:alert(1)',
         ],
@@ -556,12 +562,7 @@ describe('SEO 2026 best practices (DOS/Rate#3284)', () => {
       });
       assert.deepEqual(webPage.speakable, {
         '@type': 'SpeakableSpecification',
-        cssSelector: [
-          'h1',
-          '.rate-pdv-hero-score',
-          '.rate-pdv-about',
-          '.rate-pdv-price-line',
-        ],
+        cssSelector: ['h1', '.rate-pdv-hero-score', '.rate-pdv-price-line'],
       });
 
       assert.equal(
@@ -599,14 +600,16 @@ describe('SEO 2026 best practices (DOS/Rate#3284)', () => {
       assert.equal(zeroWebPage.dateModified, undefined);
       assert.deepEqual(zeroWebPage.speakable, {
         '@type': 'SpeakableSpecification',
-        cssSelector: ['h1', '.rate-pdv-about', '.rate-pdv-price-line'],
+        cssSelector: ['h1'],
       });
 
       const nonFiveStarDoc = buildProductDetailJsonLd({
         canonicalUrl: `${SITE_URL}/smartphones/bad-scale`,
         name: 'Bad Scale Phone',
         entityNode: {
+          '@context': 'https://schema.org',
           '@type': 'Product',
+          '@id': 'https://evil.example/hijack#id',
           name: 'Bad Scale Phone',
           url: `${SITE_URL}/smartphones/bad-scale`,
           aggregateRating: {
@@ -616,6 +619,19 @@ describe('SEO 2026 best practices (DOS/Rate#3284)', () => {
             bestRating: 10,
             worstRating: 1,
           },
+          review: [
+            {
+              '@type': 'Review',
+              author: { '@type': 'Person', name: 'Bad Reviewer' },
+              reviewRating: {
+                '@type': 'Rating',
+                ratingValue: 9,
+                bestRating: 10,
+                worstRating: 1,
+              },
+              reviewBody: 'Invalid 10-scale review.',
+            },
+          ],
           sameAs: ['https://example.com/official'],
         },
         sameAs: ['https://en.wikipedia.org/wiki/Example'],
@@ -627,13 +643,94 @@ describe('SEO 2026 best practices (DOS/Rate#3284)', () => {
         (n) => n['@type'] === 'Product'
       )!;
       assert.equal(
+        badScaleProduct['@context'],
+        undefined,
+        'must strip nested @context from entityNode inside @graph'
+      );
+      assert.equal(
+        badScaleProduct['@id'],
+        `${SITE_URL}/smartphones/bad-scale#product`,
+        'must reject off-origin entityNode @id'
+      );
+      assert.equal(
         badScaleProduct.aggregateRating,
         undefined,
         'must strip any aggregateRating violating the strict 5-star scale'
       );
+      assert.equal(
+        badScaleProduct.review,
+        undefined,
+        'must strip any review violating the strict 5-star scale'
+      );
       assert.deepEqual(badScaleProduct.sameAs, [
         'https://example.com/official',
         'https://en.wikipedia.org/wiki/Example',
+      ]);
+
+      // Preserves ratingCount on Place/Organization nodes even when reviewCount is 0
+      const placeDoc = buildProductDetailJsonLd({
+        canonicalUrl: `${SITE_URL}/restaurants/pho-10`,
+        name: 'Pho 10',
+        entityNode: {
+          '@type': 'Restaurant',
+          '@id': `${SITE_URL}/restaurants/pho-10#webpage`,
+          name: 'Pho 10',
+          url: `${SITE_URL}/restaurants/pho-10`,
+          aggregateRating: {
+            '@type': 'AggregateRating',
+            ratingValue: 4.7,
+            reviewCount: 0,
+            ratingCount: 18,
+            bestRating: 5,
+            worstRating: 1,
+          },
+        },
+      });
+      const placeGraph = placeDoc['@graph'] as Array<Record<string, unknown>>;
+      const placeNode = placeGraph.find((n) => n['@type'] === 'Restaurant')!;
+      assert.equal(
+        placeNode['@id'],
+        `${SITE_URL}/restaurants/pho-10#entity`,
+        'must reject @id colliding with #webpage'
+      );
+      assert.deepEqual(placeNode.aggregateRating, {
+        '@type': 'AggregateRating',
+        ratingValue: 4.7,
+        ratingCount: 18,
+        bestRating: 5,
+        worstRating: 1,
+      });
+
+      // Empty {} entityNode falls back cleanly to a typed Product node
+      const emptyEntityDoc = buildProductDetailJsonLd({
+        canonicalUrl: `${SITE_URL}/smartphones/fallback-product`,
+        name: 'Fallback Product',
+        entityNode: {},
+        images: [
+          'https://cdn.example.com/phone.webp',
+          'https://user:pass@evil.example/x.png',
+          {
+            '@type': 'ImageObject',
+            url: 'https://cdn.example.com/hero.png',
+            get boom() {
+              throw new Error('image getter');
+            },
+          },
+        ],
+      });
+      const emptyEntityGraph = emptyEntityDoc['@graph'] as Array<
+        Record<string, unknown>
+      >;
+      const fallbackProduct = emptyEntityGraph.find(
+        (n) => n['@type'] === 'Product'
+      )!;
+      assert.ok(fallbackProduct, 'empty entityNode must fall back to Product');
+      assert.deepEqual(fallbackProduct.image, [
+        'https://cdn.example.com/phone.webp',
+        {
+          '@type': 'ImageObject',
+          url: 'https://cdn.example.com/hero.png',
+        },
       ]);
     });
 
@@ -674,6 +771,11 @@ describe('SEO 2026 best practices (DOS/Rate#3284)', () => {
       assert.deepEqual(product.sameAs, [
         'https://www.samsung.com/vn/smartphones/',
       ]);
+      assert.equal(
+        product.name,
+        'Safe Product',
+        'must strip lone surrogates from entityNode.name'
+      );
       assert.equal(
         serializeJsonLd(doc).includes('</script>'),
         false,

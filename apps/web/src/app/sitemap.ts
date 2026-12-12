@@ -1384,17 +1384,26 @@ export function buildSitemapProductEntries(
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const businessesPromise = listPublicBusinessSitemapRows().catch(() => []);
 
+  const newestEntryDate = (
+    entries: MetadataRoute.Sitemap
+  ): Date | undefined => {
+    let newest: Date | undefined;
+    for (const entry of entries) {
+      const candidate = safeValidDate(entry.lastModified);
+      if (candidate) {
+        newest = newestOf(newest, candidate);
+      }
+    }
+    return newest;
+  };
+
   const buildBusinessFallback = async (): Promise<MetadataRoute.Sitemap> => {
     const rawBusinesses = await businessesPromise;
     const fallbackBusinessEntries = buildSitemapBusinessEntries({
       businesses: rawBusinesses,
       baseUrl,
     });
-    const latestBusiness = rawBusinesses.reduce<Date | undefined>(
-      (acc, business) =>
-        newestOf(acc, safeRowLastModified(business.updated_at)),
-      undefined
-    );
+    const latestBusiness = newestEntryDate(fallbackBusinessEntries);
     return capSitemapEntries(
       [
         ...staticEntries(null, undefined, latestBusiness),
@@ -1620,17 +1629,13 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       baseUrl,
     });
 
-    // A reduce, not a spread: one argument per merchant/business could overflow the stack.
+    // A reduce, not a spread: one argument per merchant could overflow the stack.
     const latestMerchant = rowMerchants.reduce<Date | undefined>(
       (acc, merchant) =>
         newestOf(acc, safeRowLastModified(merchant.updated_at)),
       undefined
     );
-    const latestBusiness = rawBusinesses.reduce<Date | undefined>(
-      (acc, business) =>
-        newestOf(acc, safeRowLastModified(business.updated_at)),
-      undefined
-    );
+    const latestBusiness = newestEntryDate(businessEntries);
     const staticList = staticEntries(dates, latestMerchant, latestBusiness);
     const remainingCapacity = Math.max(
       0,
