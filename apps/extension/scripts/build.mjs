@@ -259,6 +259,21 @@ export function validateManifestObject(manifest) {
   return manifest;
 }
 
+export function validateManifestPackageVersionParity(manifest, pkg) {
+  assertPlainSafeObject(manifest, 'manifest');
+  assertPlainSafeObject(pkg, 'package.json');
+  const manifestVersion = safeReadOwnProperty(manifest, 'version', 'manifest');
+  validateSafePath(manifestVersion, 'manifest.version');
+  const packageVersion = safeReadOwnProperty(pkg, 'version', 'package.json');
+  validateSafePath(packageVersion, 'package.json.version');
+  if (manifestVersion !== packageVersion) {
+    throw new Error(
+      `Version mismatch between package.json (${truncateSurrogateSafe(packageVersion, 40)}) and manifest.json (${truncateSurrogateSafe(manifestVersion, 40)})`
+    );
+  }
+  return manifestVersion;
+}
+
 export function validateEntryPoints(entryPoints, srcRoot) {
   validateSafePath(srcRoot, 'srcRoot');
   const keys = assertPlainSafeObject(entryPoints, 'entryPoints');
@@ -409,6 +424,23 @@ export async function buildExtension(options = {}) {
     );
   }
   validateManifestObject(parsedManifest);
+
+  const pkgSrc = resolveWithinRoot(rootDir, 'package.json', 'package.json');
+  const rawPkg = fsModule.readFileSync(pkgSrc, 'utf8');
+  if (hasLoneSurrogate(rawPkg)) {
+    throw new Error('package.json contains lone UTF-16 surrogates');
+  }
+  let parsedPkg;
+  try {
+    parsedPkg = JSON.parse(rawPkg);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `Invalid package.json: ${truncateSurrogateSafe(detail, 120)}`
+    );
+  }
+  validateManifestPackageVersionParity(parsedManifest, parsedPkg);
+
   fsModule.copyFileSync(manifestSrc, manifestDest);
 
   // 2. Copy the official Rate star icons (resized from the brand logo) into dist/icons/
