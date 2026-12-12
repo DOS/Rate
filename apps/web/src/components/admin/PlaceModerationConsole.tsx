@@ -3,8 +3,10 @@
 import { useCallback, useId, useRef, useState } from 'react';
 import {
   BsArrowClockwise,
+  BsBuilding,
   BsCheckCircle,
   BsExclamationTriangle,
+  BsGlobe,
   BsImage,
   BsLock,
   BsPatchCheck,
@@ -13,6 +15,20 @@ import {
   BsX,
   BsXCircle,
 } from 'react-icons/bs';
+import type {
+  AdminBusinessListingRow,
+  AdminBusinessRow,
+  AdminBusinessTransitionStatus,
+  AdminListingTransitionStatus,
+  BusinessListingStatus,
+  BusinessVerificationStatus,
+} from '@/lib/business-directory';
+import {
+  BUSINESS_LABELS_BY_LOCALE,
+  listingStatusBadgeVariant,
+  normalizeBusinessUiLocale,
+  verificationStatusBadgeVariant,
+} from '@/components/business/business-labels';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
@@ -44,7 +60,22 @@ const CLAIM_STATUS_FILTERS = [
 ] as const;
 type ClaimStatusFilter = (typeof CLAIM_STATUS_FILTERS)[number];
 
-type ActiveTab = 'photos' | 'claims';
+const BUSINESS_STATUS_FILTERS: readonly BusinessVerificationStatus[] = [
+  'pending',
+  'verified',
+  'suspended',
+  'revoked',
+];
+
+const BUSINESS_LISTING_STATUS_FILTERS: readonly BusinessListingStatus[] = [
+  'pending_review',
+  'approved',
+  'rejected',
+  'archived',
+];
+
+type ActiveTab = 'photos' | 'claims' | 'businesses';
+type BusinessSubView = 'businesses' | 'listings';
 
 interface AdminPlacePhoto {
   readonly id: string;
@@ -102,6 +133,27 @@ interface ModerationCopy {
   readonly refreshingButton: string;
   readonly tabPhotos: string;
   readonly tabClaims: string;
+  readonly tabBusinesses: string;
+  readonly businessSubTabBusinesses: string;
+  readonly businessSubTabListings: string;
+  readonly emptyBusinesses: string;
+  readonly emptyBusinessListings: string;
+  readonly verifyBusinessWithDomainButton: string;
+  readonly verifyBusinessButton: string;
+  readonly suspendBusinessButton: string;
+  readonly domainVerifiedBadge: string;
+  readonly optionalLinkItemIdLabel: string;
+  readonly optionalLinkItemIdPlaceholder: string;
+  readonly listingNotePlaceholder: string;
+  readonly approveListingButton: string;
+  readonly archiveListingButton: string;
+  readonly businessUpdatedSuccess: string;
+  readonly businessListingUpdatedSuccess: string;
+  readonly businessDomainConflictError: string;
+  readonly listingExclusiveRoleConflictError: string;
+  readonly contactLabel: string;
+  readonly taxIdLabel: string;
+  readonly businessDomainLabel: string;
   readonly photoFilterLabels: Record<PhotoFilter, string>;
   readonly claimFilterLabels: Record<ClaimStatusFilter, string>;
   readonly photoStatusLabels: Record<AdminPlacePhoto['status'], string>;
@@ -189,6 +241,31 @@ const COPY_BY_LOCALE: Record<'vi' | 'en' | 'cs', ModerationCopy> = {
     refreshingButton: 'Đang tải...',
     tabPhotos: 'Ảnh địa điểm',
     tabClaims: 'Xác minh chủ địa điểm',
+    tabBusinesses: 'Doanh nghiệp & Listing',
+    businessSubTabBusinesses: 'Hồ sơ doanh nghiệp',
+    businessSubTabListings: 'Mục liên kết (Listings)',
+    emptyBusinesses: 'Không có hồ sơ doanh nghiệp nào trong bộ lọc hiện tại.',
+    emptyBusinessListings:
+      'Không có mục liên kết doanh nghiệp nào trong bộ lọc hiện tại.',
+    verifyBusinessWithDomainButton: 'Xác minh + Tên miền',
+    verifyBusinessButton: 'Xác minh hồ sơ',
+    suspendBusinessButton: 'Tạm đình chỉ',
+    domainVerifiedBadge: 'Tên miền đã xác thực',
+    optionalLinkItemIdLabel: 'Mã UUID mục danh mục (tùy chọn)',
+    optionalLinkItemIdPlaceholder: 'UUID mục danh mục cần gắn (tùy chọn)...',
+    listingNotePlaceholder: 'Ghi chú kiểm duyệt listing (tùy chọn)...',
+    approveListingButton: 'Duyệt mục',
+    archiveListingButton: 'Lưu trữ',
+    businessUpdatedSuccess: 'Đã cập nhật trạng thái doanh nghiệp thành công.',
+    businessListingUpdatedSuccess:
+      'Đã cập nhật trạng thái mục doanh nghiệp thành công.',
+    businessDomainConflictError:
+      'Tên miền này đã được xác minh cho một doanh nghiệp khác (409 DOMAIN_ALREADY_VERIFIED).',
+    listingExclusiveRoleConflictError:
+      'Vai trò độc quyền này đã thuộc về doanh nghiệp khác trên cùng mục (409 EXCLUSIVE_ROLE_CONFLICT).',
+    contactLabel: 'Liên hệ',
+    taxIdLabel: 'Mã số thuế',
+    businessDomainLabel: 'Tên miền chính',
     photoFilterLabels: {
       queue: 'Hàng đợi xử lý',
       pending: 'Chờ duyệt',
@@ -308,6 +385,29 @@ const COPY_BY_LOCALE: Record<'vi' | 'en' | 'cs', ModerationCopy> = {
     refreshingButton: 'Loading...',
     tabPhotos: 'Place Photos',
     tabClaims: 'Owner Claims',
+    tabBusinesses: 'Businesses & Listings',
+    businessSubTabBusinesses: 'Business Profiles',
+    businessSubTabListings: 'Business Listings',
+    emptyBusinesses: 'No business profiles match this status filter.',
+    emptyBusinessListings: 'No business listings match this status filter.',
+    verifyBusinessWithDomainButton: 'Verify + Domain',
+    verifyBusinessButton: 'Verify Profile',
+    suspendBusinessButton: 'Suspend',
+    domainVerifiedBadge: 'Domain Verified',
+    optionalLinkItemIdLabel: 'Catalog Item UUID (optional)',
+    optionalLinkItemIdPlaceholder: 'Optional catalog item UUID to link...',
+    listingNotePlaceholder: 'Optional moderation note for this listing...',
+    approveListingButton: 'Approve Listing',
+    archiveListingButton: 'Archive',
+    businessUpdatedSuccess: 'Business verification status updated.',
+    businessListingUpdatedSuccess: 'Business listing status updated.',
+    businessDomainConflictError:
+      'This website domain is already verified for another business (409 DOMAIN_ALREADY_VERIFIED).',
+    listingExclusiveRoleConflictError:
+      'Another verified business already holds this exclusive role on the same item (409 EXCLUSIVE_ROLE_CONFLICT).',
+    contactLabel: 'Contact',
+    taxIdLabel: 'Tax ID',
+    businessDomainLabel: 'Primary Domain',
     photoFilterLabels: {
       queue: 'Action queue',
       pending: 'Pending',
@@ -426,6 +526,29 @@ const COPY_BY_LOCALE: Record<'vi' | 'en' | 'cs', ModerationCopy> = {
     refreshingButton: 'Načítání...',
     tabPhotos: 'Fotky míst',
     tabClaims: 'Žádosti majitelů',
+    tabBusinesses: 'Firmy a nabídky',
+    businessSubTabBusinesses: 'Firemní profily',
+    businessSubTabListings: 'Firemní položky',
+    emptyBusinesses: 'Pro tento filtr nejsou žádné firemní profily.',
+    emptyBusinessListings: 'Pro tento filtr nejsou žádné firemní položky.',
+    verifyBusinessWithDomainButton: 'Ověřit + Doménu',
+    verifyBusinessButton: 'Ověřit profil',
+    suspendBusinessButton: 'Pozastavit',
+    domainVerifiedBadge: 'Doména ověřena',
+    optionalLinkItemIdLabel: 'UUID položky katalogu (volitelné)',
+    optionalLinkItemIdPlaceholder: 'Volitelné UUID položky k propojení...',
+    listingNotePlaceholder: 'Volitelná poznámka moderátora...',
+    approveListingButton: 'Schválit položku',
+    archiveListingButton: 'Archivovat',
+    businessUpdatedSuccess: 'Stav ověření firmy byl aktualizován.',
+    businessListingUpdatedSuccess: 'Stav firemní položky byl aktualizován.',
+    businessDomainConflictError:
+      'Tato doména je již ověřena pro jinou firmu (409 DOMAIN_ALREADY_VERIFIED).',
+    listingExclusiveRoleConflictError:
+      'Tato výhradní role je již schválena pro jinou firmu u stejné položky (409 EXCLUSIVE_ROLE_CONFLICT).',
+    contactLabel: 'Kontakt',
+    taxIdLabel: 'DIČ / IČO',
+    businessDomainLabel: 'Hlavní doména',
     photoFilterLabels: {
       queue: 'Ke zpracování',
       pending: 'Čeká na schválení',
@@ -591,9 +714,12 @@ export default function PlaceModerationConsole({
   locale,
 }: PlaceModerationConsoleProps) {
   const copy = resolveCopy(locale);
+  const businessLabels =
+    BUSINESS_LABELS_BY_LOCALE[normalizeBusinessUiLocale(locale)];
   const idPrefix = useId();
   const photosTabRef = useRef<HTMLButtonElement | null>(null);
   const claimsTabRef = useRef<HTMLButtonElement | null>(null);
+  const businessesTabRef = useRef<HTMLButtonElement | null>(null);
 
   const [secretInput, setSecretInput] = useState('');
   const [activeSecret, setActiveSecret] = useState<string | null>(null);
@@ -626,10 +752,38 @@ export default function PlaceModerationConsole({
     useState<AdminPlaceClaim | null>(null);
   const [revokeReasonInput, setRevokeReasonInput] = useState('');
 
+  const [businessSubView, setBusinessSubView] =
+    useState<BusinessSubView>('businesses');
+  const [businessFilter, setBusinessFilter] =
+    useState<BusinessVerificationStatus>('pending');
+  const [adminBusinesses, setAdminBusinesses] = useState<
+    readonly AdminBusinessRow[]
+  >([]);
+  const [loadingBusinesses, setLoadingBusinesses] = useState(false);
+  const [businessBusyId, setBusinessBusyId] = useState<string | null>(null);
+
+  const [businessListingFilter, setBusinessListingFilter] =
+    useState<BusinessListingStatus>('pending_review');
+  const [adminBusinessListings, setAdminBusinessListings] = useState<
+    readonly AdminBusinessListingRow[]
+  >([]);
+  const [loadingBusinessListings, setLoadingBusinessListings] = useState(false);
+  const [businessListingNotes, setBusinessListingNotes] = useState<
+    Record<string, string>
+  >({});
+  const [businessListingItemIds, setBusinessListingItemIds] = useState<
+    Record<string, string>
+  >({});
+  const [businessListingBusyId, setBusinessListingBusyId] = useState<
+    string | null
+  >(null);
+
   const lockWithError = useCallback((message: string | null) => {
     setActiveSecret(null);
     setPhotos([]);
     setClaims([]);
+    setAdminBusinesses([]);
+    setAdminBusinessListings([]);
     setPreviewPhoto(null);
     setConfirmDeletePhoto(null);
     setConfirmRevokeClaim(null);
@@ -763,6 +917,129 @@ export default function PlaceModerationConsole({
     ]
   );
 
+  const fetchBusinessesQueue = useCallback(
+    async (
+      secret: string,
+      status: BusinessVerificationStatus
+    ): Promise<boolean> => {
+      setLoadingBusinesses(true);
+      try {
+        const res = await fetch(
+          `/api/v1/rate/admin/businesses?entity=businesses&status=${encodeURIComponent(status)}&limit=50`,
+          {
+            method: 'GET',
+            cache: 'no-store',
+            redirect: 'error',
+            headers: {
+              'X-Rate-Moderation-Secret': secret,
+            },
+          }
+        );
+
+        if (res.status === 401) {
+          lockWithError(copy.unauthorizedError);
+          return false;
+        }
+        if (res.status === 503) {
+          lockWithError(copy.notConfiguredError);
+          return false;
+        }
+
+        const json = (await res.json().catch(() => null)) as
+          | ({
+              readonly ok?: boolean;
+              readonly data?: { businesses?: unknown };
+            } & ApiErrorPayload)
+          | null;
+
+        if (!res.ok || !json?.ok) {
+          setStatusNotice({
+            kind: 'error',
+            message: json?.error || copy.genericError,
+          });
+          return false;
+        }
+
+        const list = Array.isArray(json.data?.businesses)
+          ? (json.data.businesses as AdminBusinessRow[])
+          : [];
+        setAdminBusinesses(list);
+        return true;
+      } catch {
+        setStatusNotice({ kind: 'error', message: copy.genericError });
+        return false;
+      } finally {
+        setLoadingBusinesses(false);
+      }
+    },
+    [
+      copy.genericError,
+      copy.notConfiguredError,
+      copy.unauthorizedError,
+      lockWithError,
+    ]
+  );
+
+  const fetchBusinessListingsQueue = useCallback(
+    async (secret: string, status: BusinessListingStatus): Promise<boolean> => {
+      setLoadingBusinessListings(true);
+      try {
+        const res = await fetch(
+          `/api/v1/rate/admin/businesses?entity=listings&status=${encodeURIComponent(status)}&limit=50`,
+          {
+            method: 'GET',
+            cache: 'no-store',
+            redirect: 'error',
+            headers: {
+              'X-Rate-Moderation-Secret': secret,
+            },
+          }
+        );
+
+        if (res.status === 401) {
+          lockWithError(copy.unauthorizedError);
+          return false;
+        }
+        if (res.status === 503) {
+          lockWithError(copy.notConfiguredError);
+          return false;
+        }
+
+        const json = (await res.json().catch(() => null)) as
+          | ({
+              readonly ok?: boolean;
+              readonly data?: { listings?: unknown };
+            } & ApiErrorPayload)
+          | null;
+
+        if (!res.ok || !json?.ok) {
+          setStatusNotice({
+            kind: 'error',
+            message: json?.error || copy.genericError,
+          });
+          return false;
+        }
+
+        const list = Array.isArray(json.data?.listings)
+          ? (json.data.listings as AdminBusinessListingRow[])
+          : [];
+        setAdminBusinessListings(list);
+        return true;
+      } catch {
+        setStatusNotice({ kind: 'error', message: copy.genericError });
+        return false;
+      } finally {
+        setLoadingBusinessListings(false);
+      }
+    },
+    [
+      copy.genericError,
+      copy.notConfiguredError,
+      copy.unauthorizedError,
+      lockWithError,
+    ]
+  );
+
   const unlockWithSecret = useCallback(
     async (candidateSecret: string) => {
       const cleaned = candidateSecret.trim();
@@ -778,6 +1055,8 @@ export default function PlaceModerationConsole({
         const [photosOk, claimsOk] = await Promise.all([
           fetchPhotosQueue(cleaned, photoFilter),
           fetchClaimsQueue(cleaned, claimFilter),
+          fetchBusinessesQueue(cleaned, businessFilter),
+          fetchBusinessListingsQueue(cleaned, businessListingFilter),
         ]);
         if (photosOk && claimsOk) {
           setActiveSecret(cleaned);
@@ -788,8 +1067,12 @@ export default function PlaceModerationConsole({
       }
     },
     [
+      businessFilter,
+      businessListingFilter,
       claimFilter,
       copy.secretRequiredError,
+      fetchBusinessListingsQueue,
+      fetchBusinessesQueue,
       fetchClaimsQueue,
       fetchPhotosQueue,
       photoFilter,
@@ -818,13 +1101,163 @@ export default function PlaceModerationConsole({
     }
   };
 
+  const handleSelectBusinessFilter = (
+    nextStatus: BusinessVerificationStatus
+  ) => {
+    setBusinessFilter(nextStatus);
+    setStatusNotice(null);
+    if (activeSecret) {
+      void fetchBusinessesQueue(activeSecret, nextStatus);
+    }
+  };
+
+  const handleSelectBusinessListingFilter = (
+    nextStatus: BusinessListingStatus
+  ) => {
+    setBusinessListingFilter(nextStatus);
+    setStatusNotice(null);
+    if (activeSecret) {
+      void fetchBusinessListingsQueue(activeSecret, nextStatus);
+    }
+  };
+
   const handleRefreshActive = () => {
     if (!activeSecret) return;
     setStatusNotice(null);
     if (activeTab === 'photos') {
       void fetchPhotosQueue(activeSecret, photoFilter);
-    } else {
+    } else if (activeTab === 'claims') {
       void fetchClaimsQueue(activeSecret, claimFilter);
+    } else if (businessSubView === 'businesses') {
+      void fetchBusinessesQueue(activeSecret, businessFilter);
+    } else {
+      void fetchBusinessListingsQueue(activeSecret, businessListingFilter);
+    }
+  };
+
+  const handleModerateBusiness = async (
+    business: AdminBusinessRow,
+    nextStatus: AdminBusinessTransitionStatus,
+    verifyDomain: boolean
+  ) => {
+    if (!activeSecret || businessBusyId) return;
+    setBusinessBusyId(business.id);
+    setStatusNotice(null);
+
+    try {
+      const res = await fetch('/api/v1/rate/admin/businesses', {
+        method: 'PATCH',
+        cache: 'no-store',
+        redirect: 'error',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Rate-Moderation-Secret': activeSecret,
+        },
+        body: JSON.stringify({
+          entity: 'business',
+          business_id: business.id,
+          status: nextStatus,
+          verify_domain: verifyDomain,
+        }),
+      });
+
+      if (res.status === 401) {
+        lockWithError(copy.unauthorizedError);
+        return;
+      }
+      if (res.status === 503) {
+        lockWithError(copy.notConfiguredError);
+        return;
+      }
+
+      const json = (await res
+        .json()
+        .catch(() => null)) as ApiErrorPayload | null;
+      if (!res.ok || !json?.ok) {
+        const message =
+          res.status === 409 && json?.code === 'DOMAIN_ALREADY_VERIFIED'
+            ? copy.businessDomainConflictError
+            : json?.error || copy.genericError;
+        setStatusNotice({ kind: 'error', message });
+        return;
+      }
+
+      setStatusNotice({
+        kind: 'success',
+        message: copy.businessUpdatedSuccess,
+      });
+      await fetchBusinessesQueue(activeSecret, businessFilter);
+    } catch {
+      setStatusNotice({ kind: 'error', message: copy.genericError });
+    } finally {
+      setBusinessBusyId(null);
+    }
+  };
+
+  const handleModerateBusinessListing = async (
+    listing: AdminBusinessListingRow,
+    nextStatus: AdminListingTransitionStatus
+  ) => {
+    if (!activeSecret || businessListingBusyId) return;
+    setBusinessListingBusyId(listing.id);
+    setStatusNotice(null);
+
+    try {
+      const note = (businessListingNotes[listing.id] ?? '').trim();
+      const itemId = (businessListingItemIds[listing.id] ?? '').trim();
+      const body: Record<string, unknown> = {
+        entity: 'listing',
+        listing_id: listing.id,
+        status: nextStatus,
+      };
+      if (note.length > 0) {
+        body.moderation_note = note.slice(0, 1000);
+      }
+      if (itemId.length > 0) {
+        body.item_id = itemId;
+      }
+
+      const res = await fetch('/api/v1/rate/admin/businesses', {
+        method: 'PATCH',
+        cache: 'no-store',
+        redirect: 'error',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Rate-Moderation-Secret': activeSecret,
+        },
+        body: JSON.stringify(body),
+      });
+
+      if (res.status === 401) {
+        lockWithError(copy.unauthorizedError);
+        return;
+      }
+      if (res.status === 503) {
+        lockWithError(copy.notConfiguredError);
+        return;
+      }
+
+      const json = (await res
+        .json()
+        .catch(() => null)) as ApiErrorPayload | null;
+      if (!res.ok || !json?.ok) {
+        const message =
+          res.status === 409 && json?.code === 'EXCLUSIVE_ROLE_CONFLICT'
+            ? copy.listingExclusiveRoleConflictError
+            : json?.error || copy.genericError;
+        setStatusNotice({ kind: 'error', message });
+        return;
+      }
+
+      setStatusNotice({
+        kind: 'success',
+        message: copy.businessListingUpdatedSuccess,
+      });
+      await fetchBusinessListingsQueue(activeSecret, businessListingFilter);
+    } catch {
+      setStatusNotice({ kind: 'error', message: copy.genericError });
+    } finally {
+      setBusinessListingBusyId(null);
     }
   };
 
@@ -991,37 +1424,47 @@ export default function PlaceModerationConsole({
   };
 
   const handleTabKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (
-      event.key !== 'ArrowLeft' &&
-      event.key !== 'ArrowRight' &&
-      event.key !== 'Home' &&
-      event.key !== 'End'
-    ) {
+    const order: readonly ActiveTab[] = ['photos', 'claims', 'businesses'];
+    const currentIdx = order.indexOf(activeTab);
+    let nextTab: ActiveTab | null = null;
+    if (event.key === 'Home') {
+      nextTab = 'photos';
+    } else if (event.key === 'End') {
+      nextTab = 'businesses';
+    } else if (event.key === 'ArrowRight') {
+      nextTab = order[(currentIdx + 1) % order.length] ?? 'photos';
+    } else if (event.key === 'ArrowLeft') {
+      nextTab =
+        order[(currentIdx - 1 + order.length) % order.length] ?? 'photos';
+    }
+    if (!nextTab) {
       return;
     }
     event.preventDefault();
-    const nextTab: ActiveTab =
-      event.key === 'Home'
-        ? 'photos'
-        : event.key === 'End'
-          ? 'claims'
-          : activeTab === 'photos'
-            ? 'claims'
-            : 'photos';
     setActiveTab(nextTab);
     if (nextTab === 'photos') {
       photosTabRef.current?.focus();
-    } else {
+    } else if (nextTab === 'claims') {
       claimsTabRef.current?.focus();
+    } else {
+      businessesTabRef.current?.focus();
     }
   };
 
   const photosTabId = `${idPrefix}-tab-photos`;
   const claimsTabId = `${idPrefix}-tab-claims`;
+  const businessesTabId = `${idPrefix}-tab-businesses`;
   const photosPanelId = `${idPrefix}-panel-photos`;
   const claimsPanelId = `${idPrefix}-panel-claims`;
+  const businessesPanelId = `${idPrefix}-panel-businesses`;
   const isLoadingActive =
-    activeTab === 'photos' ? loadingPhotos : loadingClaims;
+    activeTab === 'photos'
+      ? loadingPhotos
+      : activeTab === 'claims'
+        ? loadingClaims
+        : businessSubView === 'businesses'
+          ? loadingBusinesses
+          : loadingBusinessListings;
 
   return (
     <section className="mx-auto w-full max-w-[1200px] px-[16px] py-[32px]! sm:px-[24px]">
@@ -1188,6 +1631,20 @@ export default function PlaceModerationConsole({
               <BsPatchCheck aria-hidden="true" />
               <span>{copy.tabClaims}</span>
               <Badge variant="secondary">{claims.length}</Badge>
+            </TabsTrigger>
+            <TabsTrigger
+              ref={businessesTabRef}
+              id={businessesTabId}
+              aria-controls={businessesPanelId}
+              active={activeTab === 'businesses'}
+              onClick={() => setActiveTab('businesses')}
+              data-testid="moderation-tab-businesses"
+            >
+              <BsBuilding aria-hidden="true" />
+              <span>{copy.tabBusinesses}</span>
+              <Badge variant="secondary">
+                {adminBusinesses.length + adminBusinessListings.length}
+              </Badge>
             </TabsTrigger>
           </TabsList>
 
@@ -1671,6 +2128,478 @@ export default function PlaceModerationConsole({
                   );
                 })}
               </div>
+            )}
+          </TabsContent>
+
+          <TabsContent
+            id={businessesPanelId}
+            aria-labelledby={businessesTabId}
+            active={activeTab === 'businesses'}
+          >
+            <div className="mb-[14px] flex flex-wrap items-center gap-[8px]">
+              <Button
+                type="button"
+                size="sm"
+                variant={
+                  businessSubView === 'businesses' ? 'primary' : 'outline'
+                }
+                aria-pressed={businessSubView === 'businesses'}
+                onClick={() => setBusinessSubView('businesses')}
+                data-testid="moderation-subtab-businesses"
+              >
+                <BsBuilding aria-hidden="true" />
+                <span>
+                  {copy.businessSubTabBusinesses} ({adminBusinesses.length})
+                </span>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={businessSubView === 'listings' ? 'primary' : 'outline'}
+                aria-pressed={businessSubView === 'listings'}
+                onClick={() => setBusinessSubView('listings')}
+                data-testid="moderation-subtab-listings"
+              >
+                <span>
+                  {copy.businessSubTabListings} ({adminBusinessListings.length})
+                </span>
+              </Button>
+            </div>
+
+            {businessSubView === 'businesses' ? (
+              <>
+                <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[10px]">
+                  <div
+                    className="flex flex-wrap items-center gap-[8px]"
+                    data-testid="business-status-filters"
+                  >
+                    {BUSINESS_STATUS_FILTERS.map((statusKey) => (
+                      <Button
+                        key={statusKey}
+                        type="button"
+                        size="sm"
+                        variant={
+                          businessFilter === statusKey ? 'primary' : 'outline'
+                        }
+                        aria-pressed={businessFilter === statusKey}
+                        onClick={() => handleSelectBusinessFilter(statusKey)}
+                      >
+                        {businessLabels.verificationStatuses[statusKey]}
+                      </Button>
+                    ))}
+                  </div>
+                  <Badge variant="secondary">
+                    {copy.countLabel(adminBusinesses.length)}
+                  </Badge>
+                </div>
+
+                {loadingBusinesses ? (
+                  <Card>
+                    <CardContent className="py-[32px] text-center text-[14px] text-fg-secondary">
+                      {copy.loadingQueue}
+                    </CardContent>
+                  </Card>
+                ) : adminBusinesses.length === 0 ? (
+                  <Card>
+                    <CardContent className="py-[32px] text-center text-[14px] text-fg-secondary">
+                      {copy.emptyBusinesses}
+                    </CardContent>
+                  </Card>
+                ) : (
+                  <div className="flex flex-col gap-[14px]">
+                    {adminBusinesses.map((biz) => {
+                      const isBusy = businessBusyId === biz.id;
+                      return (
+                        <Card
+                          key={biz.id}
+                          data-testid={`admin-business-row-${biz.id}`}
+                        >
+                          <CardContent className="flex flex-col gap-[12px]">
+                            <div className="flex flex-wrap items-center justify-between gap-[8px]">
+                              <div className="flex flex-wrap items-center gap-[6px]">
+                                <Badge
+                                  variant={verificationStatusBadgeVariant(
+                                    biz.verification_status
+                                  )}
+                                >
+                                  {
+                                    businessLabels.verificationStatuses[
+                                      biz.verification_status
+                                    ]
+                                  }
+                                </Badge>
+                                {biz.domain_verified_at && (
+                                  <Badge variant="info">
+                                    <BsCheckCircle aria-hidden="true" />
+                                    <span>{copy.domainVerifiedBadge}</span>
+                                  </Badge>
+                                )}
+                                {biz.business_roles.map((role) => (
+                                  <Badge key={role} variant="outline">
+                                    {businessLabels.businessTypes[role]}
+                                  </Badge>
+                                ))}
+                              </div>
+                              <span className="text-[14px] font-bold text-fg-primary">
+                                {biz.name}
+                              </span>
+                            </div>
+
+                            <dl className="m-[0px] grid grid-cols-1 gap-x-[16px] gap-y-[6px] text-[13px] sm:grid-cols-2">
+                              {biz.primary_domain && (
+                                <div className="flex items-center gap-[6px]">
+                                  <dt className="inline font-semibold text-fg-secondary">
+                                    {copy.businessDomainLabel}:
+                                  </dt>
+                                  <dd className="rate-mono m-[0px] inline-flex items-center gap-[4px] font-semibold text-fg-primary">
+                                    <BsGlobe
+                                      aria-hidden="true"
+                                      className="text-brand"
+                                    />
+                                    <span>{biz.primary_domain}</span>
+                                  </dd>
+                                </div>
+                              )}
+                              {(biz.contact_email || biz.contact_phone) && (
+                                <div>
+                                  <dt className="inline font-semibold text-fg-secondary">
+                                    {copy.contactLabel}:{' '}
+                                  </dt>
+                                  <dd className="m-[0px] inline text-fg-primary">
+                                    {[biz.contact_email, biz.contact_phone]
+                                      .filter(Boolean)
+                                      .join(' - ')}
+                                  </dd>
+                                </div>
+                              )}
+                              {biz.tax_id && (
+                                <div>
+                                  <dt className="inline font-semibold text-fg-secondary">
+                                    {copy.taxIdLabel}:{' '}
+                                  </dt>
+                                  <dd className="rate-mono m-[0px] inline text-fg-primary">
+                                    {biz.tax_id}
+                                  </dd>
+                                </div>
+                              )}
+                              <div>
+                                <dt className="inline font-semibold text-fg-secondary">
+                                  {copy.createdAtLabel}:{' '}
+                                </dt>
+                                <dd className="m-[0px] inline text-fg-primary">
+                                  {formatTimestamp(biz.created_at, locale)}
+                                </dd>
+                              </div>
+                            </dl>
+
+                            {biz.description && (
+                              <p className="m-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
+                                {biz.description}
+                              </p>
+                            )}
+
+                            <div className="flex flex-wrap items-center gap-[8px]">
+                              {biz.verification_status !== 'verified' && (
+                                <>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="success"
+                                    disabled={isBusy}
+                                    onClick={() =>
+                                      void handleModerateBusiness(
+                                        biz,
+                                        'verified',
+                                        Boolean(biz.primary_domain)
+                                      )
+                                    }
+                                  >
+                                    <BsPatchCheck aria-hidden="true" />
+                                    <span>
+                                      {isBusy
+                                        ? copy.workingButton
+                                        : copy.verifyBusinessWithDomainButton}
+                                    </span>
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={isBusy}
+                                    onClick={() =>
+                                      void handleModerateBusiness(
+                                        biz,
+                                        'verified',
+                                        false
+                                      )
+                                    }
+                                  >
+                                    <span>{copy.verifyBusinessButton}</span>
+                                  </Button>
+                                </>
+                              )}
+                              {biz.verification_status !== 'suspended' && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="warning"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    void handleModerateBusiness(
+                                      biz,
+                                      'suspended',
+                                      false
+                                    )
+                                  }
+                                >
+                                  <span>{copy.suspendBusinessButton}</span>
+                                </Button>
+                              )}
+                              {biz.verification_status !== 'revoked' && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline-primary"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    void handleModerateBusiness(
+                                      biz,
+                                      'revoked',
+                                      false
+                                    )
+                                  }
+                                >
+                                  <BsXCircle aria-hidden="true" />
+                                  <span>{copy.revokeButton}</span>
+                                </Button>
+                              )}
+                            </div>
+                          </CardContent>
+                        </Card>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            ) : (
+              <>
+                <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[10px]">
+                  <div
+                    className="flex flex-wrap items-center gap-[8px]"
+                    data-testid="business-listing-status-filters"
+                  >
+                    {BUSINESS_LISTING_STATUS_FILTERS.map((statusKey) => (
+                      <Button
+                        key={statusKey}
+                        type="button"
+                        size="sm"
+                        variant={
+                          businessListingFilter === statusKey
+                            ? 'primary'
+                            : 'outline'
+                        }
+                        aria-pressed={businessListingFilter === statusKey}
+                        onClick={() =>
+                          handleSelectBusinessListingFilter(statusKey)
+                        }
+                      >
+                        {businessLabels.listingStatuses[statusKey]}
+                      </Button>
+                    ))}
+                  </div>
+                  <Badge variant="secondary">
+                    {copy.countLabel(adminBusinessListings.length)}
+                  </Badge>
+                </div>
+
+                {loadingBusinessListings ? (
+                  <Card>
+                    <CardContent className="py-[32px] text-center text-[14px] text-fg-secondary">
+                      {copy.loadingQueue}
+                    </CardContent>
+                  </Card>
+                ) : adminBusinessListings.length === 0 ? (
+                  <Card>
+                    <CardContent className="py-[32px] text-center text-[14px] text-fg-secondary">
+                      {copy.emptyBusinessListings}
+                    </CardContent>
+                  </Card>
+                ) : (
+                  <div className="flex flex-col gap-[14px]">
+                    {adminBusinessListings.map((listing) => {
+                      const isBusy = businessListingBusyId === listing.id;
+                      return (
+                        <Card
+                          key={listing.id}
+                          data-testid={`admin-listing-row-${listing.id}`}
+                        >
+                          <CardContent className="flex flex-col gap-[12px]">
+                            <div className="flex flex-wrap items-center justify-between gap-[8px]">
+                              <div className="flex flex-wrap items-center gap-[6px]">
+                                <Badge
+                                  variant={listingStatusBadgeVariant(
+                                    listing.status
+                                  )}
+                                >
+                                  {
+                                    businessLabels.listingStatuses[
+                                      listing.status
+                                    ]
+                                  }
+                                </Badge>
+                                <Badge variant="brand">
+                                  {
+                                    businessLabels.relationshipRoles[
+                                      listing.relationship_role
+                                    ]
+                                  }
+                                </Badge>
+                                <Badge variant="secondary">
+                                  {
+                                    businessLabels.listingKinds[
+                                      listing.listing_kind
+                                    ]
+                                  }
+                                </Badge>
+                              </div>
+                              <span className="text-[13px] font-semibold text-fg-secondary">
+                                {listing.business_name ?? listing.business_id}
+                                {listing.business_domain
+                                  ? ` (${listing.business_domain})`
+                                  : ''}
+                              </span>
+                            </div>
+
+                            <h3 className="m-[0px]! text-[15px]! font-bold! text-fg-primary!">
+                              {listing.title}
+                            </h3>
+
+                            {listing.summary && (
+                              <p className="m-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
+                                {listing.summary}
+                              </p>
+                            )}
+
+                            <dl className="m-[0px] grid grid-cols-1 gap-x-[16px] gap-y-[6px] text-[12px] sm:grid-cols-2">
+                              {listing.item_id && (
+                                <div className="min-w-0 break-all">
+                                  <dt className="inline font-semibold text-fg-secondary">
+                                    {copy.itemIdLabel}:{' '}
+                                  </dt>
+                                  <dd className="rate-mono m-[0px] inline text-fg-primary">
+                                    {listing.item_id}
+                                  </dd>
+                                </div>
+                              )}
+                              <div>
+                                <dt className="inline font-semibold text-fg-secondary">
+                                  {copy.createdAtLabel}:{' '}
+                                </dt>
+                                <dd className="m-[0px] inline text-fg-primary">
+                                  {formatTimestamp(listing.created_at, locale)}
+                                </dd>
+                              </div>
+                            </dl>
+
+                            <div className="grid grid-cols-1 gap-[8px] sm:grid-cols-2">
+                              <Input
+                                type="text"
+                                aria-label={copy.optionalLinkItemIdLabel}
+                                placeholder={copy.optionalLinkItemIdPlaceholder}
+                                value={
+                                  businessListingItemIds[listing.id] ??
+                                  listing.item_id ??
+                                  ''
+                                }
+                                onChange={(event) =>
+                                  setBusinessListingItemIds((prev) => ({
+                                    ...prev,
+                                    [listing.id]: event.target.value,
+                                  }))
+                                }
+                                disabled={isBusy}
+                                className="h-9 text-[13px]"
+                              />
+                              <Input
+                                type="text"
+                                maxLength={1000}
+                                aria-label={copy.reviewNoteLabel}
+                                placeholder={copy.listingNotePlaceholder}
+                                value={businessListingNotes[listing.id] ?? ''}
+                                onChange={(event) =>
+                                  setBusinessListingNotes((prev) => ({
+                                    ...prev,
+                                    [listing.id]: event.target.value,
+                                  }))
+                                }
+                                disabled={isBusy}
+                                className="h-9 text-[13px]"
+                              />
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-[8px]">
+                              {listing.status !== 'approved' && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="success"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    void handleModerateBusinessListing(
+                                      listing,
+                                      'approved'
+                                    )
+                                  }
+                                >
+                                  <BsCheckCircle aria-hidden="true" />
+                                  <span>
+                                    {isBusy
+                                      ? copy.workingButton
+                                      : copy.approveListingButton}
+                                  </span>
+                                </Button>
+                              )}
+                              {listing.status !== 'rejected' && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="warning"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    void handleModerateBusinessListing(
+                                      listing,
+                                      'rejected'
+                                    )
+                                  }
+                                >
+                                  <BsXCircle aria-hidden="true" />
+                                  <span>{copy.rejectButton}</span>
+                                </Button>
+                              )}
+                              {listing.status !== 'archived' && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline-primary"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    void handleModerateBusinessListing(
+                                      listing,
+                                      'archived'
+                                    )
+                                  }
+                                >
+                                  <span>{copy.archiveListingButton}</span>
+                                </Button>
+                              )}
+                            </div>
+                          </CardContent>
+                        </Card>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
             )}
           </TabsContent>
         </div>
