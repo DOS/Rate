@@ -1202,6 +1202,44 @@ async function main() {
     'samsung-galaxy-s25-ultra-256gb',
   ]);
 
+  // Unkeyed legacy master (item_slug set, variant_key null, excluded from item_variants chips)
+  // must preserve Detail's raw-slug fallback on Hub too instead of collapsing to the bare Item slug.
+  const legacyUnkeyedMaster = {
+    ...retailProducts[0]!,
+    id: 'legacy-master-01',
+    slug: 'legacy-phone-retail-edition',
+    item_slug: 'legacy-phone',
+    variant_key: null,
+    default_variant_id: 'legacy-v256',
+    item_variants: [
+      { id: 'legacy-v256', variant_key: '256gb', storage_gb: 256 },
+      { id: 'legacy-v512', variant_key: '512gb', storage_gb: 512 },
+    ],
+  } as unknown as ItemCatalogRow;
+  const legacyPreviews = buildLeaderboardHubPreviews(
+    [[legacyUnkeyedMaster, variantRowDefault]],
+    'en',
+    {}
+  );
+  assert.equal(legacyPreviews[0]?.items[0]?.variantKey, undefined);
+  assert.equal(legacyPreviews[0]?.items[0]?.variantCount, 2);
+  const legacyHubTokens = buildHubPreviewCompareEntries(legacyPreviews[0]!).map(
+    (e) => e.token
+  );
+  const legacyDetailTokens = resolveLeaderboardCompareEntries([
+    { product: legacyUnkeyedMaster },
+    { product: variantRowDefault },
+  ]).map((e) => e.token);
+  assert.deepEqual(
+    legacyHubTokens,
+    legacyDetailTokens,
+    'Unkeyed legacy master on Hub must match Detail raw-slug fallback'
+  );
+  assert.deepEqual(legacyHubTokens, [
+    'legacy-phone-retail-edition',
+    'samsung-galaxy-s25-ultra',
+  ]);
+
   // WCAG 2.5.3 Label-in-Name check on rendered Compare Top CTAs across vi / en / cs
   for (const [loc, expectedHubPrefix, expectedDetailPrefix] of [
     ['vi', 'So sánh top 2', 'So sánh top 3 ngành này'],

@@ -664,15 +664,18 @@ export function resolveLeaderboardCompareEntries(
             ? pinned
             : rawSlug || token;
       } else if (
-        typeof product.variant_key === 'string' &&
-        product.variant_key.trim() &&
-        (Number(product.variant_count) > 1 ||
-          Boolean(product.default_variant_id && product.id))
+        Number(product.variant_count) > 1 ||
+        Boolean(product.default_variant_id && product.id)
       ) {
-        const pinned = `${canonical}@${product.variant_key.trim().toLowerCase()}`;
-        token = LEADERBOARD_COMPARE_PIN_RE.test(pinned)
-          ? pinned
-          : rawSlug || token;
+        const rawKey =
+          typeof product.variant_key === 'string'
+            ? product.variant_key.trim().toLowerCase()
+            : '';
+        const pinned = rawKey ? `${canonical}@${rawKey}` : '';
+        token =
+          pinned && LEADERBOARD_COMPARE_PIN_RE.test(pinned)
+            ? pinned
+            : rawSlug || token;
       }
     }
 
@@ -2533,15 +2536,34 @@ export default function LeaderboardExplorer({
         3
       );
       if (entries.length >= 2) {
+        const categoryLabel =
+          tabBySlug.get(preview.slug)?.label ?? preview.slug;
+        const label =
+          entries.length >= 3
+            ? t('compareTop3ShortBtn')
+            : t('compareTop2ShortBtn');
+        const ariaLabel = t('compareTopAria', {
+          label,
+          category: categoryLabel,
+        });
         return {
           category: preview.slug,
-          categoryLabel: tabBySlug.get(preview.slug)?.label ?? preview.slug,
+          categoryLabel,
           entries,
+          label,
+          ariaLabel,
         };
       }
     }
     return null;
-  }, [filteredHubPreviews, resolvedItemSlugBySlug, tabBySlug]);
+  }, [filteredHubPreviews, resolvedItemSlugBySlug, tabBySlug, t]);
+
+  const detailCompareLabel =
+    top3Compare.length >= 3 ? copy.compareTop3Btn : copy.compareTop2Btn;
+  const detailCompareAria = t('compareTopAria', {
+    label: detailCompareLabel,
+    category: activeCategoryTab?.label ?? activeCategory,
+  });
 
   const renderDualRatingBadges = (
     entry: Pick<
@@ -2665,36 +2687,25 @@ export default function LeaderboardExplorer({
                 {t('hubSectionSubtitle')}
               </p>
             </div>
-            {hubHeaderCompare &&
-              (() => {
-                const hubCompareLabel =
-                  hubHeaderCompare.entries.length >= 3
-                    ? t('compareTop3ShortBtn')
-                    : t('compareTop2ShortBtn');
-                const hubCompareAria = t('compareTopAria', {
-                  label: hubCompareLabel,
-                  category: hubHeaderCompare.categoryLabel,
-                });
-                return (
-                  <div className={styles.hubHeaderAction}>
-                    <Button variant="primary" size="sm" wrap asChild>
-                      <Link
-                        href={leaderboardCompareHref(
-                          hubHeaderCompare.entries,
-                          hubHeaderCompare.category,
-                          'cat'
-                        )}
-                        aria-label={hubCompareAria}
-                        title={hubCompareAria}
-                        data-testid="leaderboard-hub-compare-top-cta"
-                      >
-                        <BsArrowLeftRight aria-hidden="true" />
-                        <span>{hubCompareLabel}</span>
-                      </Link>
-                    </Button>
-                  </div>
-                );
-              })()}
+            {hubHeaderCompare && (
+              <div className={styles.hubHeaderAction}>
+                <Button variant="primary" size="sm" wrap asChild>
+                  <Link
+                    href={leaderboardCompareHref(
+                      hubHeaderCompare.entries,
+                      hubHeaderCompare.category,
+                      'cat'
+                    )}
+                    aria-label={hubHeaderCompare.ariaLabel}
+                    title={hubHeaderCompare.ariaLabel}
+                    data-testid="leaderboard-hub-compare-top-cta"
+                  >
+                    <BsArrowLeftRight aria-hidden="true" />
+                    <span>{hubHeaderCompare.label}</span>
+                  </Link>
+                </Button>
+              </div>
+            )}
           </div>
 
           {filteredHubPreviews.length > 0 ? (
@@ -2933,33 +2944,22 @@ export default function LeaderboardExplorer({
                 >
                   JSON
                 </Button>
-                {top3Compare.length >= 2 &&
-                  (() => {
-                    const detailCompareLabel =
-                      top3Compare.length >= 3
-                        ? copy.compareTop3Btn
-                        : copy.compareTop2Btn;
-                    return (
-                      <Button variant="primary" size="sm" wrap asChild>
-                        <Link
-                          href={leaderboardCompareHref(
-                            top3Compare,
-                            activeCategory,
-                            'cat'
-                          )}
-                          aria-label={t('compareTopAria', {
-                            label: detailCompareLabel,
-                            category:
-                              activeCategoryTab?.label ?? activeCategory,
-                          })}
-                          data-testid="leaderboard-compare-top-cta"
-                        >
-                          <BsArrowLeftRight aria-hidden="true" />
-                          <span>{detailCompareLabel}</span>
-                        </Link>
-                      </Button>
-                    );
-                  })()}
+                {top3Compare.length >= 2 && (
+                  <Button variant="primary" size="sm" wrap asChild>
+                    <Link
+                      href={leaderboardCompareHref(
+                        top3Compare,
+                        activeCategory,
+                        'cat'
+                      )}
+                      aria-label={detailCompareAria}
+                      data-testid="leaderboard-compare-top-cta"
+                    >
+                      <BsArrowLeftRight aria-hidden="true" />
+                      <span>{detailCompareLabel}</span>
+                    </Link>
+                  </Button>
+                )}
               </div>
             </div>
 

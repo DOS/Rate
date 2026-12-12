@@ -839,14 +839,15 @@ export function buildLeaderboardHubPreviews(
           }
         }
         const rawVariantCountValue = safeGetOwn(entry.product, 'variant_count');
-        const rawVariantCount =
+        const parsedVariantCount =
           typeof rawVariantCountValue === 'number' &&
           Number.isFinite(rawVariantCountValue) &&
           rawVariantCountValue > 0
             ? Math.trunc(rawVariantCountValue)
-            : itemVariants && itemVariants.length > 0
-              ? itemVariants.length
-              : null;
+            : 0;
+        const itemVariantsCount = itemVariants ? itemVariants.length : 0;
+        const rawVariantCount =
+          Math.max(parsedVariantCount, itemVariantsCount) || null;
         const rawDefaultVariantId = safeGetOwn(
           entry.product,
           'default_variant_id'
