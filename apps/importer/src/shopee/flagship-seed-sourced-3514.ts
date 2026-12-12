@@ -5,10 +5,15 @@ import { SOURCED_SEEDS_WAVE2_TABLETS } from './flagship-seed-sourced-wave2-table
 
 /**
  * Sourced seeds for the sized masters the #3492 drafts were missing (DOS/Rate#3514). Spec-only,
- * like every seed: no listing, price, merchant or review, `images: []` (except the Tab A11 Wi-Fi
- * seed, which carries one Samsung Vietnam gallery picture since #3664). Each seed reuses the
- * sourced seed of the sibling storage size and changes only what the manufacturer's pages tie to
- * the size, so every spec group keeps the source URL it already has.
+ * like every seed: no listing, price, merchant or review. The three seeds that still need to be
+ * inserted as drafts and published via `publish-masters --only` (`oppo:a7-pro:128gb`,
+ * `samsung:galaxy-tab-s10-fe:256gb`, `samsung:galaxy-tab-a11-wi-fi:64gb`) each carry one verified
+ * official manufacturer picture because `publish-masters` seed mode refuses a seed with no image
+ * (DOS/Rate#1756, #3664). `apple:ipad-air-m4-13:1024gb` keeps `images: []` from `ipadAir(13, 1024)`
+ * because its master is already published on Production with crawled images and a scoped
+ * `backfill-specs` update must not overwrite them. Each seed reuses the sourced seed of the
+ * sibling storage size and changes only what the manufacturer's pages tie to the size, so every
+ * spec group keeps the source URL it already has.
  *
  * - `apple:ipad-air-m4-13:1024gb`: `ipadAir(13, 1024)`. Apple's Vietnam, US and support pages
  *   state one spec set for every storage (12GB unified memory, 8-core CPU, 9-core GPU, 616 g,
@@ -56,6 +61,11 @@ function oppoA7Pro128(): FlagshipDeviceSeed {
     ),
     ram_gb: 8,
     storage_gb: 128,
+    // One picture, OPPO Vietnam's own og:image for A7 Pro 5G: `publish-masters` seed mode refuses
+    // a seed with no image (DOS/Rate#1756, #3514).
+    images: [
+      'https://www.oppo.com/content/dam/oppo_com/common/mkt/v2-2/oppo-a7-pro-serice-en/list-page/a7-pro/480-600-blue.png',
+    ],
     key_specs: { ...base.key_specs, ram: '8GB', storage: '128GB' },
     specifications: {
       ...base.specifications,
@@ -98,6 +108,11 @@ function galaxyTabS10Fe256(): FlagshipDeviceSeed {
     description: base.description.replace('8GB/128GB', '12GB/256GB'),
     ram_gb: 12,
     storage_gb: 256,
+    // One picture, Samsung Vietnam's own gallery image of SKU SM-X520NLBEXXV: `publish-masters`
+    // seed mode refuses a seed with no image (DOS/Rate#1756, #3514).
+    images: [
+      'https://images.samsung.com/is/image/samsung/p6pim/vn/sm-x520nlbexxv/gallery/vn-galaxy-tab-s10-fe-sm-x526-sm-x520nlbexxv-thumb-545766200',
+    ],
     key_specs: { ...base.key_specs, ram: '12GB', storage: '256GB' },
     specifications: {
       ...base.specifications,
