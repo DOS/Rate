@@ -4,6 +4,7 @@ import {
   GoogleStopError,
   MAX_DISTANCE_M,
   createGoogleSearch,
+  assertSomeSearchSucceeded,
   createResolveClient,
   distanceMeters,
   namesAgree,
@@ -11,6 +12,7 @@ import {
   pickCandidate,
   runResolve,
   type PlaceIdStore,
+  type ResolvePlan,
   type PlaceRow,
   type SearchCandidate,
   type SearchFn,
@@ -159,6 +161,53 @@ describe('resolve google place ids (DOS/Rate#3575)', () => {
       assert.ok(!(error instanceof GoogleStopError), 'a plain 400 is a failed place, not a stop');
       return true;
     });
+  });
+
+  it('stops on an expired key and on the message-only form, not on a malformed query', async () => {
+    const answer = (body: unknown) =>
+      (async () => new Response(JSON.stringify(body), { status: 400 })) as unknown as typeof fetch;
+    for (const body of [
+      { error: { status: 'INVALID_ARGUMENT', details: [{ reason: 'API_KEY_EXPIRED' }] } },
+      {
+        error: {
+          status: 'INVALID_ARGUMENT',
+          message: 'API key not valid. Please pass a valid API key.',
+        },
+      },
+    ]) {
+      await assert.rejects(
+        createGoogleSearch('k', answer(body))(place('cafe:a', 'x')),
+        GoogleStopError
+      );
+    }
+    await assert.rejects(
+      createGoogleSearch(
+        'k',
+        answer({ error: { status: 'INVALID_ARGUMENT', message: 'Invalid text query.' } })
+      )(place('cafe:a', 'x')),
+      error => !(error instanceof GoogleStopError)
+    );
+  });
+
+  it('exits red only when every search of the run failed', () => {
+    const p = place('cafe:a', 'x');
+    const plan = (over: Partial<ResolvePlan>): ResolvePlan => ({
+      considered: 3,
+      searched: 3,
+      writes: [],
+      noMatch: [],
+      ambiguous: [],
+      failed: [],
+      stoppedEarly: null,
+      ...over,
+    });
+    const f = { place: p, reason: 'timeout' };
+    assert.throws(() => assertSomeSearchSucceeded(plan({ failed: [f, f, f] })), /all 3 search/);
+    assert.doesNotThrow(() => assertSomeSearchSucceeded(plan({ searched: 0 })));
+    assert.doesNotThrow(() => assertSomeSearchSucceeded(plan({ failed: [f, f] })));
+    assert.doesNotThrow(() =>
+      assertSomeSearchSucceeded(plan({ searched: 3, failed: [f, f], stoppedEarly: 'x' }))
+    );
   });
 
   it('--only pins the places and fails on a key that is not there', async () => {

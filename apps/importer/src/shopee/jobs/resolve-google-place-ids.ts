@@ -473,6 +473,13 @@ export async function runResolve(
   return { dryRun: false, plan, written, skipped };
 }
 
+/** Every search of a run failed: no verdict on the places, so the run must not look green. */
+export function assertSomeSearchSucceeded(plan: ResolvePlan): void {
+  if (plan.searched > 0 && plan.failed.length === plan.searched) {
+    throw new Error(`all ${plan.searched} search(es) failed: see the failed lines above`);
+  }
+}
+
 export function formatResolvePlan(plan: ResolvePlan): string {
   const lines = [
     `places without a Google place id: ${plan.considered}; searched: ${plan.searched}`,
@@ -560,10 +567,7 @@ if (isDirectExecution) {
     const args = parseResolveArgs(process.argv.slice(2));
     const result = await resolveGooglePlaceIds(args);
     process.stdout.write(`${formatResolvePlan(result.plan)}\n`);
-    // Every search failed: no verdict on the places, so the run must not look green.
-    if (result.plan.searched > 0 && result.plan.failed.length === result.plan.searched) {
-      throw new Error(`all ${result.plan.searched} search(es) failed: see the failed lines above`);
-    }
+    assertSomeSearchSucceeded(result.plan);
     if (result.dryRun) {
       process.stdout.write(
         `dry run: nothing written; to apply: --apply --expect ${result.plan.writes.length}\n`
