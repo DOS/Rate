@@ -14,6 +14,7 @@ import {
 import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
+import { pickClientMessages } from '../../../lib/client-messages';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const webSrcDir = join(testDir, '..', '..', '..');
@@ -543,6 +544,8 @@ async function main() {
       return {
         setRequestLocale: () => {},
         getLocale: async () => activeLocale,
+        getMessages: async () =>
+          messagesForLocale(activeLocale) as unknown as Record<string, unknown>,
         getTranslations: async (opts?: {
           locale?: string;
           namespace?: string;
@@ -737,9 +740,20 @@ async function main() {
       const el = await Home({ params: Promise.resolve({ locale }) });
       const html = renderToStaticMarkup(
         React.createElement(
-          AppRouterContext.Provider,
-          { value: mockRouter },
-          el
+          IntlProvider,
+          {
+            locale,
+            messages: pickClientMessages(
+              messagesForLocale(locale) as unknown as Record<string, unknown>,
+              'shared'
+            ),
+            timeZone: 'Asia/Ho_Chi_Minh',
+          },
+          React.createElement(
+            AppRouterContext.Provider,
+            { value: mockRouter },
+            el
+          )
         )
       );
 
