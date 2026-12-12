@@ -665,6 +665,7 @@ test('Object.prototype and Array.prototype pollution cannot leak into compare se
     'slugs',
     'cat',
     'category',
+    'empty',
     'variant.first',
     'variant.acme@256gb',
     'error',
@@ -697,6 +698,11 @@ test('Object.prototype and Array.prototype pollution cannot leak into compare se
     });
     Object.defineProperty(Object.prototype, 'category', {
       value: 'tablets',
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(Object.prototype, 'empty', {
+      value: '1',
       configurable: true,
       writable: true,
     });
@@ -797,4 +803,62 @@ test('Object.prototype and Array.prototype pollution cannot leak into compare se
       delete (Array.prototype as unknown as Record<number, unknown>)[0];
     }
   }
+});
+
+test('explicit empty=1 preserves cleared state without auto-seeding while tokenless visits auto-seed top 3 (DOS/Rate#3723)', async () => {
+  const cleared = await getComparePageSelection({
+    category: 'smartphones',
+    empty: '1',
+  });
+  assert.equal(cleared.hasExplicitSlugs, false);
+  assert.equal(cleared.hasExplicitEmpty, true);
+  assert.equal(cleared.activeCategory, 'smartphones');
+  assert.deepEqual(cleared.initialProducts, []);
+
+  const clearedTrue = await getComparePageSelection({
+    category: 'tablets',
+    empty: 'true',
+  });
+  assert.equal(clearedTrue.hasExplicitEmpty, true);
+  assert.equal(clearedTrue.activeCategory, 'tablets');
+  assert.deepEqual(clearedTrue.initialProducts, []);
+
+  // Explicit slugs always override empty=1.
+  const explicitOverride = await getComparePageSelection({
+    slugs: 'first,last',
+    empty: '1',
+  });
+  assert.equal(explicitOverride.hasExplicitSlugs, true);
+  assert.equal(explicitOverride.hasExplicitEmpty, false);
+  assert.deepEqual(
+    explicitOverride.initialProducts.map((row) => row.slug),
+    ['first', 'last']
+  );
+
+  // When default smartphones category has 0 items and no explicit category was requested,
+  // auto-seed falls back gracefully to the first populated category (fails open if < 3).
+  catalogOverride = [
+    master('pad-1tb', 'brand:pad:1024gb', 'published', 'tablets'),
+    master('tab', 'brand:tab:standard', 'published', 'tablets'),
+  ];
+  const fallbackPopulated = await getComparePageSelection({});
+  assert.equal(fallbackPopulated.hasExplicitEmpty, false);
+  assert.equal(fallbackPopulated.activeCategory, 'tablets');
+  assert.deepEqual(
+    fallbackPopulated.initialProducts.map((row) => row.slug),
+    ['pad-1tb', 'tab']
+  );
+
+  // When an explicit category has 0 items, keep that category and fail open with [].
+  const explicitEmptyCategory = await getComparePageSelection({
+    category: 'laptops',
+  });
+  assert.equal(explicitEmptyCategory.activeCategory, 'laptops');
+  assert.deepEqual(explicitEmptyCategory.initialProducts, []);
+
+  // When entire catalog is empty, fail open cleanly with [].
+  catalogOverride = [];
+  const emptyCatalog = await getComparePageSelection({});
+  assert.equal(emptyCatalog.activeCategory, 'smartphones');
+  assert.deepEqual(emptyCatalog.initialProducts, []);
 });

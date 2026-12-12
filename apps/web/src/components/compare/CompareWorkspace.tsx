@@ -4,10 +4,12 @@ import React, {
   Suspense,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
 } from 'react';
+import { flushSync } from 'react-dom';
 import { useSearchParams } from 'next/navigation';
 import { useTranslations } from 'next-intl';
 import type { IconType } from 'react-icons';
@@ -117,7 +119,14 @@ import {
   groupCompareCategoryChips,
   type CompareCategoryGroupKey,
 } from './category-chips';
-import PhoneCollapsible from '@/components/product/PhoneCollapsible';
+import CompareStickyHeader, {
+  type CompareStickyHeaderItem,
+} from './CompareStickyHeader';
+import {
+  computeSyncedScrollLeft,
+  isStickyHeaderInRange,
+  sliceProgressiveSpecGroups,
+} from './compare-v5-helpers';
 import styles from './CompareWorkspace.module.css';
 import {
   computeWatchlistTargetPrice,
@@ -186,6 +195,7 @@ interface CompareWorkspaceProps {
   catalogCandidates: MasterProduct[];
   initialCategory?: CanonicalCategorySlug;
   hasExplicitSlugs?: boolean;
+  hasExplicitEmpty?: boolean;
   locale?: string;
   /** RATE_ITEM_MODEL on: variant slug to Item slug, for versus links. */
   itemSlugBySlug?: Readonly<Record<string, string>>;
@@ -2494,6 +2504,7 @@ export default function CompareWorkspace({
   catalogCandidates,
   initialCategory = 'smartphones',
   hasExplicitSlugs = false,
+  hasExplicitEmpty = false,
   locale = 'vi',
   itemSlugBySlug,
   layout = 'compare',
@@ -2549,7 +2560,22 @@ export default function CompareWorkspace({
   const [replaceIndex, setReplaceIndex] = useState<number | null>(null);
   const [showDiffOnly, setShowDiffOnly] = useState(false);
   const [highlightWinners, setHighlightWinners] = useState(true);
+  const [specsExpanded, setSpecsExpanded] = useState(false);
+  const [isPrinting, setIsPrinting] = useState(false);
+  const [stickyHeaderVisible, setStickyHeaderVisible] = useState(false);
+  const [stickyTopOffset, setStickyTopOffset] = useState(73);
   const [copiedLink, setCopiedLink] = useState(false);
+  const specMatrixId = useId();
+  const specCollapseBtnRef = useRef<HTMLButtonElement | null>(null);
+  const specCollapseRafRef = useRef<number | null>(null);
+  const wasSpecsExpandedRef = useRef(false);
+  const shouldScrollOnCollapseRef = useRef(false);
+  const prevSyncedCategoryRef = useRef<CanonicalCategorySlug>(activeCategory);
+  const matrixCardRef = useRef<HTMLDivElement | null>(null);
+  const tableScrollRef = useRef<HTMLDivElement | null>(null);
+  const stickyScrollRef = useRef<HTMLDivElement | null>(null);
+  const scrollSyncSourceRef = useRef<'table' | 'sticky' | null>(null);
+  const scrollSyncRafRef = useRef<number | null>(null);
   const [weightMode, setWeightMode] =
     useState<ActiveWeightMode>(initialWeightMode);
   const [categoryWeights, setCategoryWeights] =
@@ -2860,26 +2886,259 @@ export default function CompareWorkspace({
 
   // No row that every column leaves empty, and with `showDiffOnly` no row
   // where every column agrees (DOS/Rate#1186).
-  const visibleSpecGroups = specGroups
-    .map((group) => ({
-      ...group,
-      rows: group.rows.filter((row) =>
-        compareRowIsShown(
-          // The text the cells show, where "N/A" becomes "-", localized
-          // part by part as the cells do (DOS/Rate#1392).
-          products.map((p) =>
-            row.renderLocalizedCell
-              ? row.renderLocalizedCell(p).text
-              : compareCellShownText(
-                  (row.screenValue ?? row.renderCell ?? row.renderValue)(p),
-                  locale
-                )
+  const visibleSpecGroups = useMemo(
+    () =>
+      specGroups
+        .map((group) => ({
+          ...group,
+          rows: group.rows.filter((row) =>
+            compareRowIsShown(
+              // The text the cells show, where "N/A" becomes "-", localized
+              // part by part as the cells do (DOS/Rate#1392).
+              products.map((p) =>
+                row.renderLocalizedCell
+                  ? row.renderLocalizedCell(p).text
+                  : compareCellShownText(
+                      (row.screenValue ?? row.renderCell ?? row.renderValue)(p),
+                      locale
+                    )
+              ),
+              showDiffOnly
+            )
           ),
-          showDiffOnly
-        )
+        }))
+        .filter((group) => group.rows.length > 0),
+    [specGroups, products, locale, showDiffOnly]
+  );
+
+  const progressiveSpecs = useMemo(
+    () =>
+      sliceProgressiveSpecGroups(
+        visibleSpecGroups,
+        specsExpanded || isPrinting
       ),
-    }))
-    .filter((group) => group.rows.length > 0);
+    [visibleSpecGroups, specsExpanded, isPrinting]
+  );
+
+  // Expand all filtered spec rows synchronously for Print / Save-as-PDF while
+  // keeping the initial on-screen DOM bounded (DOS/Rate#3723).
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleBeforePrint = () => {
+      flushSync(() => setIsPrinting(true));
+    };
+    const handleAfterPrint = () => {
+      setIsPrinting(false);
+    };
+    const mediaQuery =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia('print')
+        : null;
+    const handleMediaChange = (event: MediaQueryListEvent) => {
+      if (event.matches) {
+        flushSync(() => setIsPrinting(true));
+      } else {
+        setIsPrinting(false);
+      }
+    };
+    window.addEventListener('beforeprint', handleBeforePrint);
+    window.addEventListener('afterprint', handleAfterPrint);
+    mediaQuery?.addEventListener?.('change', handleMediaChange);
+    return () => {
+      window.removeEventListener('beforeprint', handleBeforePrint);
+      window.removeEventListener('afterprint', handleAfterPrint);
+      mediaQuery?.removeEventListener?.('change', handleMediaChange);
+    };
+  }, []);
+
+  const handleToggleSpecsExpanded = useCallback(() => {
+    shouldScrollOnCollapseRef.current = true;
+    setSpecsExpanded((prev) => !prev);
+  }, []);
+
+  useEffect(() => {
+    const wasExpanded = wasSpecsExpandedRef.current;
+    wasSpecsExpandedRef.current = specsExpanded;
+    const shouldScroll = shouldScrollOnCollapseRef.current;
+    shouldScrollOnCollapseRef.current = false;
+    if (!wasExpanded || specsExpanded || !shouldScroll) return;
+    if (typeof requestAnimationFrame !== 'function') return;
+    if (specCollapseRafRef.current !== null) {
+      cancelAnimationFrame(specCollapseRafRef.current);
+    }
+    specCollapseRafRef.current = requestAnimationFrame(() => {
+      specCollapseRafRef.current = null;
+      specCollapseBtnRef.current?.scrollIntoView({ block: 'nearest' });
+    });
+    return () => {
+      if (specCollapseRafRef.current !== null) {
+        cancelAnimationFrame(specCollapseRafRef.current);
+        specCollapseRafRef.current = null;
+      }
+    };
+  }, [specsExpanded]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollSyncRafRef.current !== null) {
+        cancelAnimationFrame(scrollSyncRafRef.current);
+        scrollSyncRafRef.current = null;
+      }
+    };
+  }, []);
+
+  const syncHorizontalScroll = useCallback((source: 'table' | 'sticky') => {
+    if (
+      scrollSyncSourceRef.current !== null &&
+      scrollSyncSourceRef.current !== source
+    ) {
+      return;
+    }
+    const fromEl =
+      source === 'table' ? tableScrollRef.current : stickyScrollRef.current;
+    const toEl =
+      source === 'table' ? stickyScrollRef.current : tableScrollRef.current;
+    if (!fromEl || !toEl) return;
+
+    scrollSyncSourceRef.current = source;
+    const nextLeft = computeSyncedScrollLeft(
+      fromEl.scrollLeft,
+      fromEl.scrollWidth - fromEl.clientWidth,
+      toEl.scrollWidth - toEl.clientWidth
+    );
+    if (Math.abs(toEl.scrollLeft - nextLeft) > 1) {
+      toEl.scrollLeft = nextLeft;
+    }
+    if (scrollSyncRafRef.current !== null) {
+      cancelAnimationFrame(scrollSyncRafRef.current);
+    }
+    if (typeof requestAnimationFrame === 'function') {
+      scrollSyncRafRef.current = requestAnimationFrame(() => {
+        scrollSyncRafRef.current = null;
+        scrollSyncSourceRef.current = null;
+      });
+    } else {
+      scrollSyncSourceRef.current = null;
+    }
+  }, []);
+
+  const handleTableHorizontalScroll = useCallback(() => {
+    syncHorizontalScroll('table');
+  }, [syncHorizontalScroll]);
+
+  const handleStickyHorizontalScroll = useCallback(() => {
+    syncHorizontalScroll('sticky');
+  }, [syncHorizontalScroll]);
+
+  useEffect(() => {
+    if (products.length === 0) {
+      setStickyHeaderVisible(false);
+      return;
+    }
+    if (typeof window === 'undefined') return;
+
+    const matrixEl = matrixCardRef.current;
+    const theadEl = tableScrollRef.current?.querySelector('thead') ?? null;
+    if (!matrixEl || !theadEl) {
+      setStickyHeaderVisible(false);
+      return;
+    }
+
+    let rafId: number | null = null;
+    const navEl = document.querySelector<HTMLElement>('[data-sticky-element]');
+    let cachedNavbarHeight: number | null = null;
+    const resolveNavbarHeight = () => {
+      if (cachedNavbarHeight !== null) return cachedNavbarHeight;
+      const targetNav =
+        navEl && navEl.isConnected
+          ? navEl
+          : document.querySelector<HTMLElement>('[data-sticky-element]');
+      const measured = targetNav?.getBoundingClientRect().height ?? 0;
+      cachedNavbarHeight =
+        Number.isFinite(measured) && measured >= 44 && measured <= 120
+          ? Math.round(measured)
+          : window.innerWidth >= 992
+            ? 73
+            : 64;
+      return cachedNavbarHeight;
+    };
+
+    const evaluateSticky = () => {
+      const navbarHeight = resolveNavbarHeight();
+      const headRect = theadEl.getBoundingClientRect();
+      const matrixRect = matrixEl.getBoundingClientRect();
+      const shouldShow = isStickyHeaderInRange({
+        headerSentinelBottom: headRect.bottom,
+        matrixBottom: matrixRect.bottom,
+        navbarHeight,
+      });
+      setStickyTopOffset((prev) =>
+        prev === navbarHeight ? prev : navbarHeight
+      );
+      setStickyHeaderVisible((prev) =>
+        prev === shouldShow ? prev : shouldShow
+      );
+    };
+
+    const scheduleEvaluate = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        evaluateSticky();
+      });
+    };
+
+    const handleResize = () => {
+      cachedNavbarHeight = null;
+      scheduleEvaluate();
+    };
+
+    evaluateSticky();
+
+    let observer: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== 'undefined') {
+      observer = new IntersectionObserver(scheduleEvaluate, {
+        threshold: [0, 0.25, 0.5, 1],
+      });
+      observer.observe(theadEl);
+      observer.observe(matrixEl);
+    }
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(handleResize);
+      resizeObserver.observe(matrixEl);
+      if (navEl) {
+        resizeObserver.observe(navEl);
+      }
+    }
+
+    window.addEventListener('scroll', scheduleEvaluate, { passive: true });
+    window.addEventListener('resize', handleResize, { passive: true });
+
+    return () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+      observer?.disconnect();
+      resizeObserver?.disconnect();
+      window.removeEventListener('scroll', scheduleEvaluate);
+      window.removeEventListener('resize', handleResize);
+    };
+  }, [
+    products.length,
+    activeCategory,
+    progressiveSpecs.shownRows,
+    specsExpanded,
+    showDiffOnly,
+    weightMode,
+    showWeightSliders,
+  ]);
+
+  useEffect(() => {
+    if (!stickyHeaderVisible) return;
+    syncHorizontalScroll('table');
+  }, [stickyHeaderVisible, products.length, syncHorizontalScroll]);
 
   // A spec group's heading in the page's language, for the table and the
   // exports alike (DOS/Rate#1529); a watch's cellular heading has no "5G"
@@ -3043,7 +3302,7 @@ export default function CompareWorkspace({
   // Sync local products state when server initialProducts prop updates (e.g. Back/Forward navigation)
   useEffect(() => {
     const first = initialProducts[0];
-    if (!first && !hasExplicitSlugs) return;
+    if (!first && !hasExplicitSlugs && !hasExplicitEmpty) return;
     const cat = first ? getMasterProductCategorySlug(first) : initialCategory;
     cancelPendingCompareReplaceFocus(
       replaceFocusTimerRef,
@@ -3052,6 +3311,15 @@ export default function CompareWorkspace({
     activeReplaceIndexRef.current = null;
     setReplaceIndex(null);
     setActiveCategory(cat);
+    if (prevSyncedCategoryRef.current !== cat) {
+      prevSyncedCategoryRef.current = cat;
+      shouldScrollOnCollapseRef.current = false;
+      setSpecsExpanded(false);
+    }
+    if (hasExplicitEmpty && initialProducts.length === 0) {
+      setProducts([]);
+      return;
+    }
     const sameCat = initialProducts.filter(
       (p) => getMasterProductCategorySlug(p) === cat
     );
@@ -3070,6 +3338,7 @@ export default function CompareWorkspace({
     initialProducts,
     initialCategory,
     hasExplicitSlugs,
+    hasExplicitEmpty,
     catalogCandidates,
     itemSlugBySlug,
   ]);
@@ -3079,7 +3348,7 @@ export default function CompareWorkspace({
     if (restoredTrayRef.current) return;
     restoredTrayRef.current = true;
 
-    if (!hasExplicitSlugs) {
+    if (!hasExplicitSlugs && !hasExplicitEmpty) {
       const restored = resolveCompareTrayRestore(
         getCompareTray(),
         catalogCandidates,
@@ -3117,7 +3386,14 @@ export default function CompareWorkspace({
     // Otherwise only show the page's defaults or a shared ?slugs= list: the
     // tray changes on the visitor's own edits (syncSelection), never on load,
     // so it does not follow them site-wide or lose what they saved (#714).
-  }, [hasExplicitSlugs, catalogCandidates, itemSlugBySlug, layout, router]);
+  }, [
+    hasExplicitSlugs,
+    hasExplicitEmpty,
+    catalogCandidates,
+    itemSlugBySlug,
+    layout,
+    router,
+  ]);
 
   // Sync URL and localStorage tray whenever compared products change (always locked to 1 category)
   const syncSelection = (
@@ -3134,6 +3410,7 @@ export default function CompareWorkspace({
       versusSlugMap
     );
     clearReplaceMode();
+    prevSyncedCategoryRef.current = targetCat;
     setActiveCategory(targetCat);
     setProducts(sameCategoryProducts);
     setCompareTray(
@@ -3153,7 +3430,7 @@ export default function CompareWorkspace({
     const slugsCsv = sameCategoryProducts.map((p) => p.slug).join(',');
     const baseQuery = slugsCsv
       ? `?slugs=${slugsCsv}`
-      : `?category=${targetCat}`;
+      : `?category=${targetCat}&empty=1`;
     let finalQuery = baseQuery;
     if (targetCat !== activeCategory || sameCategoryProducts.length < 2) {
       const nextDefaults = defaultCategoryWeights(targetCat);
@@ -3176,6 +3453,7 @@ export default function CompareWorkspace({
     clearReplaceMode();
     setSearchQuery('');
     setDropdownOpen(false);
+    setSpecsExpanded(false);
     const nextDefaults = pickCompareCategoryDefaults(
       catalogCandidates,
       nextCat,
@@ -4831,6 +5109,63 @@ export default function CompareWorkspace({
     </>
   );
 
+  const emptySeedDefaults = useMemo(
+    () =>
+      pickCompareCategoryDefaults(
+        catalogCandidates,
+        activeCategory,
+        versusSlugMap,
+        3
+      ),
+    [catalogCandidates, activeCategory, versusSlugMap]
+  );
+
+  const stickyHeaderItems = useMemo<CompareStickyHeaderItem[]>(
+    () =>
+      products.map((p) => {
+        const colCatSlug = getMasterProductCategorySlug(p);
+        const isColOrganization = isCompareOrganizationEntity(p);
+        const colCur = resolveListingPriceCurrency({
+          categorySlug: colCatSlug,
+          metadata: p.metadata,
+        });
+        const formattedPrice = isColOrganization
+          ? ''
+          : formatComparePriceVnd(p.min_price, locale, colCur, colCatSlug);
+        const href = getMasterProductHref({
+          ...p,
+          slug:
+            lookupCompareOwnSlug(versusSlugMap, p.slug) ||
+            catalogRowSlug(p as ItemCatalogRow),
+          metadata: {
+            ...(p.metadata &&
+            typeof p.metadata === 'object' &&
+            !Array.isArray(p.metadata)
+              ? p.metadata
+              : {}),
+            category_slug: colCatSlug,
+          },
+        });
+        const expertShown5 = resolveCompareExpertRating5Shown(p);
+        return {
+          id: p.id,
+          slug: p.slug,
+          name: p.name,
+          href,
+          reviewsHref: `${href}#jreviews-section`,
+          reviewsTitle: t('readReviewsAndScoreBtn'),
+          thumbUrl: resolveProductImageUrl(p.slug, productImageUrl(p)),
+          categorySlug: colCatSlug,
+          priceFormatted:
+            formattedPrice && formattedPrice !== '-' ? formattedPrice : null,
+          userRating: getEffectiveRating(p),
+          reviewCount: p.authentic_review_count || p.total_reviews || 0,
+          expertRating10: expertShown5 != null ? expertShown5 * 2 : null,
+        };
+      }),
+    [products, locale, versusSlugMap, t]
+  );
+
   const matrixBlock = (
     <>
       {/* Empty State if 0 products */}
@@ -4845,6 +5180,21 @@ export default function CompareWorkspace({
             {t('emptyMatrixDesc', { unit: activeCategoryMeta.unitLabel })}
           </p>
           <div className="flex flex-wrap justify-center gap-[8px]">
+            {emptySeedDefaults.length >= 2 && (
+              <Button
+                type="button"
+                variant="primary"
+                wrap
+                data-testid="compare-empty-seed-top3-btn"
+                className="min-h-[44px] sm:min-h-9"
+                onClick={() => syncSelection(emptySeedDefaults, activeCategory)}
+              >
+                {t('compareTop3Btn', {
+                  count: emptySeedDefaults.length,
+                  unit: activeCategoryMeta.unitLabel,
+                })}
+              </Button>
+            )}
             {categoryLockedCandidates.slice(0, 3).map((c) => (
               <Button
                 key={c.slug}
@@ -4872,253 +5222,252 @@ export default function CompareWorkspace({
           </div>
         </Card>
       ) : (
-        <Card className={`rate-card p-[16px] md:p-[24px] ${styles.matrixCard}`}>
-          {/* Phone card header (DOS/Rate#2337): the table header is clipped
+        <div ref={matrixCardRef}>
+          <CompareStickyHeader
+            visible={stickyHeaderVisible}
+            topOffsetPx={stickyTopOffset}
+            categoryLabel={activeCategoryMeta.label}
+            comparingCountLabel={t('stickyHeaderComparingCount', {
+              count: products.length,
+              unit: activeCategoryMeta.unitLabel,
+            })}
+            stickyHintLabel={t('stickyHeaderHint')}
+            ariaLabel={t('stickyHeaderAria')}
+            unratedLabel={t('unratedShort')}
+            removeTitle={t('removeDeviceTitle')}
+            removeAriaLabel={(name) => t('removeDeviceAria', { name })}
+            items={stickyHeaderItems}
+            onRemove={handleRemoveProduct}
+            scrollRef={stickyScrollRef}
+            onScroll={handleStickyHorizontalScroll}
+          />
+          <Card
+            className={`rate-card p-[16px] md:p-[24px] ${styles.matrixCard}`}
+          >
+            {/* Phone card header (DOS/Rate#2337): the table header is clipped
               below 992px, so the Replace, Remove and Add controls get their
               own compact cards here. Desktop keeps the compact sticky table header. */}
-          <ul
-            className="m-[0px]! mb-[16px]! grid! list-none! gap-[8px] p-[0px]! min-[992px]:hidden!"
-            data-testid="compare-phone-cards"
-            aria-label={t('phoneCardsLabel')}
-          >
-            {products.map((p, idx) => {
-              const cardReplaceA11y = resolveCompareReplaceButtonA11y(t, {
-                productName: p.name,
-                isReplacing: activeReplaceIndex === idx,
-              });
-              const cardReviewCount =
-                p.authentic_review_count || p.total_reviews || 0;
-              return (
-                <li
-                  key={p.id}
-                  data-testid="compare-phone-card"
-                  className="flex flex-col gap-[8px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[8px]"
-                >
-                  <div className="flex items-center gap-[8px]">
-                    <div className="flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[4px]">
-                      <ProductImage
-                        src={resolveProductImageUrl(p.slug, productImageUrl(p))}
-                        alt=""
-                        className="max-h-[44px] max-w-[44px] object-contain"
-                        fallback={
-                          <ImagePlaceholder
-                            category={getMasterProductCategorySlug(p)}
-                          />
-                        }
-                      />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <IntentLink
-                        href={getMasterProductHref({
-                          ...p,
-                          slug:
-                            lookupCompareOwnSlug(versusSlugMap, p.slug) ||
-                            catalogRowSlug(p as ItemCatalogRow),
-                          metadata: {
-                            ...(p.metadata &&
-                            typeof p.metadata === 'object' &&
-                            !Array.isArray(p.metadata)
-                              ? p.metadata
-                              : {}),
-                            category_slug: getMasterProductCategorySlug(p),
-                          },
-                        })}
-                        data-slot="link"
-                        className="block break-words font-bold text-fg-primary no-underline hover:text-crimson"
-                      >
-                        {p.name}
-                      </IntentLink>
-                      <div className="mt-[4px]">
-                        <StarRating
-                          value={getEffectiveRating(p)}
-                          count={cardReviewCount}
-                          size="sm"
-                          variant="single"
-                          emptyLabel={t('unratedShort')}
+            <ul
+              className="m-[0px]! mb-[16px]! grid! list-none! gap-[8px] p-[0px]! min-[992px]:hidden!"
+              data-testid="compare-phone-cards"
+              aria-label={t('phoneCardsLabel')}
+            >
+              {products.map((p, idx) => {
+                const cardReplaceA11y = resolveCompareReplaceButtonA11y(t, {
+                  productName: p.name,
+                  isReplacing: activeReplaceIndex === idx,
+                });
+                const cardReviewCount =
+                  p.authentic_review_count || p.total_reviews || 0;
+                return (
+                  <li
+                    key={p.id}
+                    data-testid="compare-phone-card"
+                    className="flex flex-col gap-[8px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[8px]"
+                  >
+                    <div className="flex items-center gap-[8px]">
+                      <div className="flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[4px]">
+                        <ProductImage
+                          src={resolveProductImageUrl(
+                            p.slug,
+                            productImageUrl(p)
+                          )}
+                          alt=""
+                          className="max-h-[44px] max-w-[44px] object-contain"
+                          fallback={
+                            <ImagePlaceholder
+                              category={getMasterProductCategorySlug(p)}
+                            />
+                          }
                         />
                       </div>
+                      <div className="min-w-0 flex-1">
+                        <IntentLink
+                          href={getMasterProductHref({
+                            ...p,
+                            slug:
+                              lookupCompareOwnSlug(versusSlugMap, p.slug) ||
+                              catalogRowSlug(p as ItemCatalogRow),
+                            metadata: {
+                              ...(p.metadata &&
+                              typeof p.metadata === 'object' &&
+                              !Array.isArray(p.metadata)
+                                ? p.metadata
+                                : {}),
+                              category_slug: getMasterProductCategorySlug(p),
+                            },
+                          })}
+                          data-slot="link"
+                          className="block break-words font-bold text-fg-primary no-underline hover:text-crimson"
+                        >
+                          {p.name}
+                        </IntentLink>
+                        <div className="mt-[4px]">
+                          <StarRating
+                            value={getEffectiveRating(p)}
+                            count={cardReviewCount}
+                            size="sm"
+                            variant="single"
+                            emptyLabel={t('unratedShort')}
+                          />
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveProduct(p.slug)}
+                        className={`rate-remove-target ${removeBtnCls}`}
+                        title={t('removeDeviceTitle')}
+                        aria-label={t('removeDeviceAria', { name: p.name })}
+                      >
+                        <span className={removeDotCls} aria-hidden="true">
+                          ×
+                        </span>
+                      </button>
                     </div>
-                    <button
+                    <Button
                       type="button"
-                      onClick={() => handleRemoveProduct(p.slug)}
-                      className={`rate-remove-target ${removeBtnCls}`}
-                      title={t('removeDeviceTitle')}
-                      aria-label={t('removeDeviceAria', { name: p.name })}
+                      variant={
+                        cardReplaceA11y.ariaPressed ? 'secondary' : 'outline'
+                      }
+                      size="sm"
+                      wrap
+                      className="min-h-[44px]"
+                      data-compare-slot-trigger="replace"
+                      aria-pressed={cardReplaceA11y.ariaPressed}
+                      aria-label={cardReplaceA11y.ariaLabel}
+                      onClick={() => handleStartReplace(idx)}
+                      title={t('replaceDeviceTitle', {
+                        unit: activeCategoryMeta.unitLabel,
+                      })}
                     >
-                      <span className={removeDotCls} aria-hidden="true">
-                        ×
-                      </span>
-                    </button>
-                  </div>
+                      {cardReplaceA11y.visibleLabel}
+                    </Button>
+                  </li>
+                );
+              })}
+              {products.length < MAX_COMPARE_ITEMS && (
+                <li data-testid="compare-phone-add-card">
                   <Button
                     type="button"
-                    variant={
-                      cardReplaceA11y.ariaPressed ? 'secondary' : 'outline'
-                    }
-                    size="sm"
+                    variant="outline"
                     wrap
-                    className="min-h-[44px]"
-                    data-compare-slot-trigger="replace"
-                    aria-pressed={cardReplaceA11y.ariaPressed}
-                    aria-label={cardReplaceA11y.ariaLabel}
-                    onClick={() => handleStartReplace(idx)}
-                    title={t('replaceDeviceTitle', {
-                      unit: activeCategoryMeta.unitLabel,
-                    })}
+                    className="min-h-[44px] w-full"
+                    data-compare-slot-trigger="add"
+                    onClick={() => {
+                      clearReplaceMode();
+                      setDropdownOpen(true);
+                      searchInputRef.current?.focus();
+                    }}
+                    title={resolveCompareAddSlotAriaLabel(
+                      t,
+                      activeCategoryMeta.unitLabel
+                    )}
                   >
-                    {cardReplaceA11y.visibleLabel}
+                    <span aria-hidden="true">+ </span>
+                    {t('addCategorySlotTitle', {
+                      category: activeCategoryMeta.label,
+                    })}
                   </Button>
                 </li>
-              );
-            })}
-            {products.length < MAX_COMPARE_ITEMS && (
-              <li data-testid="compare-phone-add-card">
-                <Button
-                  type="button"
-                  variant="outline"
-                  wrap
-                  className="min-h-[44px] w-full"
-                  data-compare-slot-trigger="add"
-                  onClick={() => {
-                    clearReplaceMode();
-                    setDropdownOpen(true);
-                    searchInputRef.current?.focus();
-                  }}
-                  title={resolveCompareAddSlotAriaLabel(
-                    t,
-                    activeCategoryMeta.unitLabel
-                  )}
-                >
-                  <span aria-hidden="true">+ </span>
-                  {t('addCategorySlotTitle', {
-                    category: activeCategoryMeta.label,
-                  })}
-                </Button>
-              </li>
-            )}
-          </ul>
+              )}
+            </ul>
 
-          <PhoneCollapsible
-            mode="fade"
-            collapsible={visibleSpecGroups.length > 2}
-            showMoreLabel={t('showAllSpecsBtn')}
-            showLessLabel={t('collapseSpecsBtn')}
-          >
-            <TableContainer
-              role="region"
-              tabIndex={0}
-              aria-label={t('matrixHeaderSubtitle', {
-                count: products.length,
-                unit: activeCategoryMeta.unitLabel,
-              })}
-              className={`${styles.tableWrap} min-[992px]:overflow-x-clip min-[992px]:overflow-y-visible`}
+            <div
+              id={specMatrixId}
+              data-collapsible-mode="fade"
+              data-spec-collapsed={
+                progressiveSpecs.isCollapsible && !specsExpanded
+                  ? 'true'
+                  : 'false'
+              }
+              className={`${styles.specFadeWrap}${
+                progressiveSpecs.isCollapsible && !specsExpanded
+                  ? ` ${styles.specFadeCollapsed}`
+                  : ''
+              }`}
             >
-              <table className={styles.specMatrix}>
-                {/* Compact Sticky Product Column Headers (~104px, no empty 3rd/4th placeholder column) */}
-                <thead className="bg-elevated">
-                  <tr>
-                    <th className={`${styles.metaTh} ${styles.stickyTh}`}>
-                      <div className="rate-eyebrow mb-[4px]">
-                        {activeCategoryMeta.label}
-                      </div>
-                      <div className="text-[13px] font-bold text-fg-primary">
-                        {t('matrixHeaderSubtitle', {
-                          count: products.length,
-                          unit: activeCategoryMeta.unitLabel,
-                        })}
-                      </div>
-                      <div className="text-[13px] font-normal text-fg-secondary">
-                        {t('stickyHeaderHint')}
-                      </div>
-                    </th>
+              <TableContainer
+                ref={tableScrollRef}
+                onScroll={handleTableHorizontalScroll}
+                role="region"
+                tabIndex={0}
+                aria-label={t('matrixHeaderSubtitle', {
+                  count: products.length,
+                  unit: activeCategoryMeta.unitLabel,
+                })}
+                className={styles.tableWrap}
+              >
+                <table className={styles.specMatrix}>
+                  {/* Compact Product Column Headers (~104px, no empty 3rd/4th placeholder column) */}
+                  <thead className="bg-elevated">
+                    <tr>
+                      <th className={styles.metaTh}>
+                        <div className="rate-eyebrow mb-[4px]">
+                          {activeCategoryMeta.label}
+                        </div>
+                        <div className="text-[13px] font-bold text-fg-primary">
+                          {t('matrixHeaderSubtitle', {
+                            count: products.length,
+                            unit: activeCategoryMeta.unitLabel,
+                          })}
+                        </div>
+                        <div className="text-[13px] font-normal text-fg-secondary">
+                          {t('stickyHeaderHint')}
+                        </div>
+                      </th>
 
-                    {products.map((p, idx) => {
-                      const thumb = resolveProductImageUrl(
-                        p.slug,
-                        productImageUrl(p)
-                      );
-                      const colCatSlug = getMasterProductCategorySlug(p);
-                      const isColOrganization = isCompareOrganizationEntity(p);
-                      const colCur = resolveListingPriceCurrency({
-                        categorySlug: colCatSlug,
-                        metadata: p.metadata,
-                      });
-                      const minPriceFormatted = isColOrganization
-                        ? ''
-                        : formatComparePriceVnd(
-                            p.min_price,
-                            locale,
-                            colCur,
-                            colCatSlug
-                          );
-                      const replaceA11y = resolveCompareReplaceButtonA11y(t, {
-                        productName: p.name,
-                        isReplacing: activeReplaceIndex === idx,
-                      });
-                      const userRating = getEffectiveRating(p);
-                      // The shown stars, rounded once like the table row (#2203).
-                      const expertShown5 = resolveCompareExpertRating5Shown(p);
-                      const expertRating =
-                        expertShown5 != null ? expertShown5 * 2 : null;
-                      const reviewCount =
-                        p.authentic_review_count || p.total_reviews || 0;
+                      {products.map((p, idx) => {
+                        const thumb = resolveProductImageUrl(
+                          p.slug,
+                          productImageUrl(p)
+                        );
+                        const colCatSlug = getMasterProductCategorySlug(p);
+                        const isColOrganization =
+                          isCompareOrganizationEntity(p);
+                        const colCur = resolveListingPriceCurrency({
+                          categorySlug: colCatSlug,
+                          metadata: p.metadata,
+                        });
+                        const minPriceFormatted = isColOrganization
+                          ? ''
+                          : formatComparePriceVnd(
+                              p.min_price,
+                              locale,
+                              colCur,
+                              colCatSlug
+                            );
+                        const replaceA11y = resolveCompareReplaceButtonA11y(t, {
+                          productName: p.name,
+                          isReplacing: activeReplaceIndex === idx,
+                        });
+                        const userRating = getEffectiveRating(p);
+                        // The shown stars, rounded once like the table row (#2203).
+                        const expertShown5 =
+                          resolveCompareExpertRating5Shown(p);
+                        const expertRating =
+                          expertShown5 != null ? expertShown5 * 2 : null;
+                        const reviewCount =
+                          p.authentic_review_count || p.total_reviews || 0;
 
-                      return (
-                        <th
-                          key={p.id}
-                          className={`${styles.prodTh} ${styles.stickyTh}`}
-                        >
-                          <div className={styles.compactHead}>
-                            <div className={styles.compactThumb}>
-                              <ProductImage
-                                src={thumb}
-                                alt={p.name}
-                                className={styles.compactThumbImg}
-                                fallback={
-                                  <ImagePlaceholder
-                                    category={getMasterProductCategorySlug(p)}
-                                  />
-                                }
-                              />
-                            </div>
+                        return (
+                          <th key={p.id} className={styles.prodTh}>
+                            <div className={styles.compactHead}>
+                              <div className={styles.compactThumb}>
+                                <ProductImage
+                                  src={thumb}
+                                  alt={p.name}
+                                  className={styles.compactThumbImg}
+                                  fallback={
+                                    <ImagePlaceholder
+                                      category={getMasterProductCategorySlug(p)}
+                                    />
+                                  }
+                                />
+                              </div>
 
-                            <div className={styles.compactBody}>
-                              <IntentLink
-                                href={getMasterProductHref({
-                                  ...p,
-                                  slug:
-                                    lookupCompareOwnSlug(
-                                      versusSlugMap,
-                                      p.slug
-                                    ) || catalogRowSlug(p as ItemCatalogRow),
-                                  metadata: {
-                                    ...(p.metadata &&
-                                    typeof p.metadata === 'object' &&
-                                    !Array.isArray(p.metadata)
-                                      ? p.metadata
-                                      : {}),
-                                    category_slug:
-                                      getMasterProductCategorySlug(p),
-                                  },
-                                })}
-                                data-slot="link"
-                                className={styles.compactTitle}
-                                title={p.name}
-                              >
-                                <span className={styles.compactTitleText}>
-                                  {p.name}
-                                </span>
-                              </IntentLink>
-
-                              <div className={styles.compactMetaRow}>
-                                {!isColOrganization &&
-                                  minPriceFormatted !== '-' && (
-                                    <span className={styles.compactPrice}>
-                                      {minPriceFormatted}
-                                    </span>
-                                  )}
+                              <div className={styles.compactBody}>
                                 <IntentLink
-                                  href={`${getMasterProductHref({
+                                  href={getMasterProductHref({
                                     ...p,
                                     slug:
                                       lookupCompareOwnSlug(
@@ -5134,103 +5483,377 @@ export default function CompareWorkspace({
                                       category_slug:
                                         getMasterProductCategorySlug(p),
                                     },
-                                  })}#jreviews-section`}
+                                  })}
                                   data-slot="link"
-                                  className="inline-flex min-h-[24px] items-center no-underline"
-                                  title={t('readReviewsAndScoreBtn')}
+                                  className={styles.compactTitle}
+                                  title={p.name}
                                 >
-                                  <StarRating
-                                    value={userRating}
-                                    count={reviewCount}
-                                    size="sm"
-                                    variant="single"
-                                    emptyLabel={t('unratedShort')}
-                                  />
-                                </IntentLink>
-                                {expertRating != null && (
-                                  <ExpertStarRating
-                                    score10={expertRating}
-                                    size="sm"
-                                    variant="single"
-                                    compactLabel
-                                  />
-                                )}
-                              </div>
-
-                              <div
-                                className={`rate-compare-head-actions ${styles.compactActionsRow}`}
-                              >
-                                <Button
-                                  type="button"
-                                  variant={
-                                    replaceA11y.ariaPressed
-                                      ? 'secondary'
-                                      : 'outline'
-                                  }
-                                  size="sm"
-                                  className={styles.compactReplaceBtn}
-                                  data-compare-slot-trigger="replace"
-                                  aria-pressed={replaceA11y.ariaPressed}
-                                  aria-label={replaceA11y.ariaLabel}
-                                  onClick={() => handleStartReplace(idx)}
-                                  title={t('replaceDeviceTitle', {
-                                    unit: activeCategoryMeta.unitLabel,
-                                  })}
-                                >
-                                  {replaceA11y.visibleLabel}
-                                </Button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleRemoveProduct(p.slug)}
-                                  className={`rate-remove-target ${styles.desktopRemoveBtn}`}
-                                  title={t('removeDeviceTitle')}
-                                  aria-label={t('removeDeviceAria', {
-                                    name: p.name,
-                                  })}
-                                >
-                                  <span
-                                    className={removeDotCls}
-                                    aria-hidden="true"
-                                  >
-                                    ×
+                                  <span className={styles.compactTitleText}>
+                                    {p.name}
                                   </span>
-                                </button>
-                              </div>
+                                </IntentLink>
 
-                              {hasActiveCompareWeights &&
-                                (() => {
-                                  const customEntry =
-                                    customCompareScoresById.get(p.id);
-                                  const customVal =
-                                    customEntry?.customScore5 ?? null;
-                                  const isCustomWinner =
-                                    highlightWinners &&
-                                    customVal !== null &&
-                                    customCompareWinner !== null &&
-                                    !customCompareWinner.isTie &&
-                                    customCompareWinner.scoredCount >= 2 &&
-                                    customCompareWinner.winnerIds.has(p.id);
-                                  return (
-                                    <div
-                                      data-testid="compare-col-custom-score"
-                                      className={`rate-tabular rounded-[8px] border-[1px] border-solid px-[6px] py-[2px] text-[13px] font-semibold ${
-                                        isCustomWinner
-                                          ? 'border-status-good-fg/30 bg-status-good-bg text-status-good-fg'
-                                          : 'border-border-subtle bg-elevated text-fg-primary'
-                                      }`}
+                                <div className={styles.compactMetaRow}>
+                                  {!isColOrganization &&
+                                    minPriceFormatted !== '-' && (
+                                      <span className={styles.compactPrice}>
+                                        {minPriceFormatted}
+                                      </span>
+                                    )}
+                                  <IntentLink
+                                    href={`${getMasterProductHref({
+                                      ...p,
+                                      slug:
+                                        lookupCompareOwnSlug(
+                                          versusSlugMap,
+                                          p.slug
+                                        ) ||
+                                        catalogRowSlug(p as ItemCatalogRow),
+                                      metadata: {
+                                        ...(p.metadata &&
+                                        typeof p.metadata === 'object' &&
+                                        !Array.isArray(p.metadata)
+                                          ? p.metadata
+                                          : {}),
+                                        category_slug:
+                                          getMasterProductCategorySlug(p),
+                                      },
+                                    })}#jreviews-section`}
+                                    data-slot="link"
+                                    className="inline-flex min-h-[24px] items-center no-underline"
+                                    title={t('readReviewsAndScoreBtn')}
+                                  >
+                                    <StarRating
+                                      value={userRating}
+                                      count={reviewCount}
+                                      size="sm"
+                                      variant="single"
+                                      emptyLabel={t('unratedShort')}
+                                    />
+                                  </IntentLink>
+                                  {expertRating != null && (
+                                    <ExpertStarRating
+                                      score10={expertRating}
+                                      size="sm"
+                                      variant="single"
+                                      compactLabel
+                                    />
+                                  )}
+                                </div>
+
+                                <div
+                                  className={`rate-compare-head-actions ${styles.compactActionsRow}`}
+                                >
+                                  <Button
+                                    type="button"
+                                    variant={
+                                      replaceA11y.ariaPressed
+                                        ? 'secondary'
+                                        : 'outline'
+                                    }
+                                    size="sm"
+                                    className={styles.compactReplaceBtn}
+                                    data-compare-slot-trigger="replace"
+                                    aria-pressed={replaceA11y.ariaPressed}
+                                    aria-label={replaceA11y.ariaLabel}
+                                    onClick={() => handleStartReplace(idx)}
+                                    title={t('replaceDeviceTitle', {
+                                      unit: activeCategoryMeta.unitLabel,
+                                    })}
+                                  >
+                                    {replaceA11y.visibleLabel}
+                                  </Button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveProduct(p.slug)}
+                                    className={`rate-remove-target ${styles.desktopRemoveBtn}`}
+                                    title={t('removeDeviceTitle')}
+                                    aria-label={t('removeDeviceAria', {
+                                      name: p.name,
+                                    })}
+                                  >
+                                    <span
+                                      className={removeDotCls}
+                                      aria-hidden="true"
                                     >
-                                      {t('yourCustomScoreLabel')}:{' '}
-                                      {customVal !== null ? (
+                                      ×
+                                    </span>
+                                  </button>
+                                </div>
+
+                                {hasActiveCompareWeights &&
+                                  (() => {
+                                    const customEntry =
+                                      customCompareScoresById.get(p.id);
+                                    const customVal =
+                                      customEntry?.customScore5 ?? null;
+                                    const isCustomWinner =
+                                      highlightWinners &&
+                                      customVal !== null &&
+                                      customCompareWinner !== null &&
+                                      !customCompareWinner.isTie &&
+                                      customCompareWinner.scoredCount >= 2 &&
+                                      customCompareWinner.winnerIds.has(p.id);
+                                    return (
+                                      <div
+                                        data-testid="compare-col-custom-score"
+                                        className={`rate-tabular rounded-[8px] border-[1px] border-solid px-[6px] py-[2px] text-[13px] font-semibold ${
+                                          isCustomWinner
+                                            ? 'border-status-good-fg/30 bg-status-good-bg text-status-good-fg'
+                                            : 'border-border-subtle bg-elevated text-fg-primary'
+                                        }`}
+                                      >
+                                        {t('yourCustomScoreLabel')}:{' '}
+                                        {customVal !== null ? (
+                                          <StarRating
+                                            value={customVal}
+                                            digits={2}
+                                            size="sm"
+                                            variant="single"
+                                          />
+                                        ) : (
+                                          t('criterionNoData')
+                                        )}
+                                        {isCustomWinner && (
+                                          <Badge
+                                            variant="success"
+                                            className="ml-[4px]"
+                                          >
+                                            {t('bestBadge')}
+                                          </Badge>
+                                        )}
+                                      </div>
+                                    );
+                                  })()}
+                              </div>
+                            </div>
+                          </th>
+                        );
+                      })}
+                    </tr>
+                  </thead>
+
+                  <tbody>
+                    {hasActiveCompareWeights && (
+                      <tr data-testid="compare-custom-score-row">
+                        <td className={`${tdLabelCls} text-fg-primary!`}>
+                          <div>{t('yourCustomScoreLabel')}</div>
+                          <div className="font-normal text-fg-secondary">
+                            {activeComparePresetTitle}
+                          </div>
+                        </td>
+                        {products.map((p) => {
+                          const customVal =
+                            customCompareScoresById.get(p.id)?.customScore5 ??
+                            null;
+                          const isCustomWinner =
+                            highlightWinners &&
+                            customVal !== null &&
+                            customCompareWinner !== null &&
+                            !customCompareWinner.isTie &&
+                            customCompareWinner.scoredCount >= 2 &&
+                            customCompareWinner.winnerIds.has(p.id);
+                          return (
+                            <td
+                              key={`custom-score-${p.id}`}
+                              className={`rate-tabular ${
+                                isCustomWinner
+                                  ? tdWinnerCls
+                                  : customVal !== null
+                                    ? `${tdBaseCls} font-semibold text-fg-primary`
+                                    : `${tdBaseCls} text-fg-secondary`
+                              }`}
+                            >
+                              {customVal !== null ? (
+                                <StarRating
+                                  value={customVal}
+                                  digits={2}
+                                  size="sm"
+                                  variant="single"
+                                />
+                              ) : (
+                                t('criterionNoData')
+                              )}
+                              {isCustomWinner && (
+                                <Badge variant="success" className="ml-[4px]">
+                                  {t('bestBadge')}
+                                </Badge>
+                              )}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    )}
+                    {!isNonRetailCategory && (
+                      <tr data-testid="compare-radar-row">
+                        <td className={tdLabelCls}>
+                          {t('radarRowMatrixTitle')}
+                        </td>
+                        {products.map((p) => {
+                          const sig = getRadarSignal(radarIndex, p.slug);
+                          if (sig.verdict === 'none') {
+                            return (
+                              <td
+                                key={`radar-${p.id}`}
+                                className={`${tdBaseCls} text-fg-secondary`}
+                              >
+                                {t('radarStableMedian')}
+                              </td>
+                            );
+                          }
+                          return (
+                            <td
+                              key={`radar-${p.id}`}
+                              className={
+                                sig.verdict === 'genuine_deal'
+                                  ? tdWinnerCls
+                                  : tdDangerCls
+                              }
+                            >
+                              {sig.verdict === 'genuine_deal'
+                                ? t(
+                                    isMultiPlatformFloor(sig.genuineDeal)
+                                      ? 'radarGenuineFloor'
+                                      : 'radarBelowMedian',
+                                    {
+                                      pct: formatDecimal(
+                                        sig.savingsPct,
+                                        locale,
+                                        1
+                                      ),
+                                      platform: (
+                                        sig.genuineDeal?.platform ?? ''
+                                      ).toUpperCase(),
+                                    }
+                                  )
+                                : t('radarFakeMarkup', {
+                                    pct: formatDecimal(
+                                      sig.fakeMarkupPct,
+                                      locale,
+                                      1
+                                    ),
+                                  })}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    )}
+                    {progressiveSpecs.groups.map((group) => {
+                      const visibleRows = group.rows;
+                      const totalCols = products.length + 1;
+                      const groupTitle = groupHeading(group);
+
+                      return (
+                        <React.Fragment key={group.id}>
+                          <tr>
+                            <td
+                              colSpan={totalCols}
+                              className={styles.groupRowTd}
+                            >
+                              <group.icon
+                                aria-hidden="true"
+                                className="mr-[8px] inline-block align-[-2px]"
+                              />
+                              {groupTitle}
+                            </td>
+                          </tr>
+
+                          {visibleRows.map((row) => {
+                            // Compute best numeric value across compared products if applicable
+                            let bestNumeric: number | null = null;
+                            if (
+                              highlightWinners &&
+                              products.length > 1 &&
+                              row.numericValue
+                            ) {
+                              const nums = products
+                                .map((p) => row.numericValue?.(p) ?? null)
+                                .filter(
+                                  (n): n is number =>
+                                    n !== null && !Number.isNaN(n)
+                                );
+                              if (nums.length >= 2) {
+                                const uniqueNums = new Set(nums);
+                                if (uniqueNums.size > 1) {
+                                  bestNumeric =
+                                    row.higherIsBetter === false
+                                      ? Math.min(...nums)
+                                      : Math.max(...nums);
+                                }
+                              }
+                            }
+
+                            return (
+                              <tr key={row.id}>
+                                <td className={`${tdLabelCls} font-medium`}>
+                                  {row.label}
+                                </td>
+                                {products.map((p) => {
+                                  const numVal = row.numericValue?.(p) ?? null;
+                                  const isWinner =
+                                    bestNumeric !== null &&
+                                    numVal !== null &&
+                                    numVal === bestNumeric;
+
+                                  return (
+                                    <td
+                                      key={`${row.id}-${p.id}`}
+                                      className={
+                                        isWinner
+                                          ? tdWinnerCls
+                                          : `${tdBaseCls} text-fg-primary`
+                                      }
+                                    >
+                                      {/* Screen-only cells: stars for both the
+                                    buyer and the expert rating; exports keep
+                                    renderValue (#1528, #2062). */}
+                                      {row.id === 'expert_rating' ? (
                                         <StarRating
-                                          value={customVal}
-                                          digits={2}
+                                          value={resolveCompareExpertRating5Shown(
+                                            p
+                                          )}
                                           size="sm"
                                           variant="single"
+                                          tone="expert"
+                                          emptyLabel="-"
                                         />
+                                      ) : row.screenValue ? (
+                                        row.screenValue(p)
+                                      ) : row.id === 'rating_weighted' ? (
+                                        <StarRating
+                                          value={getEffectiveRating(p)}
+                                          count={
+                                            p.authentic_review_count ||
+                                            p.total_reviews ||
+                                            0
+                                          }
+                                          size="sm"
+                                          variant="single"
+                                          emptyLabel={t('valNoReviews')}
+                                        />
+                                      ) : row.renderLocalizedCell ? (
+                                        (() => {
+                                          const localized =
+                                            row.renderLocalizedCell(p);
+                                          return (
+                                            <ContentText
+                                              text={localized.text}
+                                              lang={localized.lang}
+                                              locale={locale}
+                                            />
+                                          );
+                                        })()
                                       ) : (
-                                        t('criterionNoData')
+                                        <CompareCellText
+                                          segments={compareCellSegments(
+                                            (row.renderCell ?? row.renderValue)(
+                                              p
+                                            )
+                                          )}
+                                          locale={locale}
+                                        />
                                       )}
-                                      {isCustomWinner && (
+                                      {isWinner && (
                                         <Badge
                                           variant="success"
                                           className="ml-[4px]"
@@ -5238,252 +5861,48 @@ export default function CompareWorkspace({
                                           {t('bestBadge')}
                                         </Badge>
                                       )}
-                                    </div>
+                                    </td>
                                   );
-                                })()}
-                            </div>
-                          </div>
-                        </th>
+                                })}
+                              </tr>
+                            );
+                          })}
+                        </React.Fragment>
                       );
                     })}
-                  </tr>
-                </thead>
-
-                <tbody>
-                  {hasActiveCompareWeights && (
-                    <tr data-testid="compare-custom-score-row">
-                      <td className={`${tdLabelCls} text-fg-primary!`}>
-                        <div>{t('yourCustomScoreLabel')}</div>
-                        <div className="font-normal text-fg-secondary">
-                          {activeComparePresetTitle}
-                        </div>
-                      </td>
-                      {products.map((p) => {
-                        const customVal =
-                          customCompareScoresById.get(p.id)?.customScore5 ??
-                          null;
-                        const isCustomWinner =
-                          highlightWinners &&
-                          customVal !== null &&
-                          customCompareWinner !== null &&
-                          !customCompareWinner.isTie &&
-                          customCompareWinner.scoredCount >= 2 &&
-                          customCompareWinner.winnerIds.has(p.id);
-                        return (
-                          <td
-                            key={`custom-score-${p.id}`}
-                            className={`rate-tabular ${
-                              isCustomWinner
-                                ? tdWinnerCls
-                                : customVal !== null
-                                  ? `${tdBaseCls} font-semibold text-fg-primary`
-                                  : `${tdBaseCls} text-fg-secondary`
-                            }`}
-                          >
-                            {customVal !== null ? (
-                              <StarRating
-                                value={customVal}
-                                digits={2}
-                                size="sm"
-                                variant="single"
-                              />
-                            ) : (
-                              t('criterionNoData')
-                            )}
-                            {isCustomWinner && (
-                              <Badge variant="success" className="ml-[4px]">
-                                {t('bestBadge')}
-                              </Badge>
-                            )}
-                          </td>
-                        );
+                  </tbody>
+                </table>
+              </TableContainer>
+            </div>
+            {progressiveSpecs.isCollapsible && (
+              <div className={styles.specCollapseFooter}>
+                <Button
+                  ref={specCollapseBtnRef}
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="compare-spec-collapse-btn"
+                  aria-expanded={specsExpanded}
+                  aria-controls={specMatrixId}
+                  className={styles.specCollapseBtn}
+                  onClick={handleToggleSpecsExpanded}
+                >
+                  {specsExpanded
+                    ? t('collapseSpecsBtn')
+                    : t('showMoreSpecsBtn', {
+                        count: progressiveSpecs.hiddenRows,
                       })}
-                    </tr>
-                  )}
-                  {!isNonRetailCategory && (
-                    <tr data-testid="compare-radar-row">
-                      <td className={tdLabelCls}>{t('radarRowMatrixTitle')}</td>
-                      {products.map((p) => {
-                        const sig = getRadarSignal(radarIndex, p.slug);
-                        if (sig.verdict === 'none') {
-                          return (
-                            <td
-                              key={`radar-${p.id}`}
-                              className={`${tdBaseCls} text-fg-secondary`}
-                            >
-                              {t('radarStableMedian')}
-                            </td>
-                          );
-                        }
-                        return (
-                          <td
-                            key={`radar-${p.id}`}
-                            className={
-                              sig.verdict === 'genuine_deal'
-                                ? tdWinnerCls
-                                : tdDangerCls
-                            }
-                          >
-                            {sig.verdict === 'genuine_deal'
-                              ? t(
-                                  isMultiPlatformFloor(sig.genuineDeal)
-                                    ? 'radarGenuineFloor'
-                                    : 'radarBelowMedian',
-                                  {
-                                    pct: formatDecimal(
-                                      sig.savingsPct,
-                                      locale,
-                                      1
-                                    ),
-                                    platform: (
-                                      sig.genuineDeal?.platform ?? ''
-                                    ).toUpperCase(),
-                                  }
-                                )
-                              : t('radarFakeMarkup', {
-                                  pct: formatDecimal(
-                                    sig.fakeMarkupPct,
-                                    locale,
-                                    1
-                                  ),
-                                })}
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  )}
-                  {visibleSpecGroups.map((group) => {
-                    const visibleRows = group.rows;
-                    const totalCols = products.length + 1;
-                    const groupTitle = groupHeading(group);
-
-                    return (
-                      <React.Fragment key={group.id}>
-                        <tr>
-                          <td colSpan={totalCols} className={styles.groupRowTd}>
-                            <group.icon
-                              aria-hidden="true"
-                              className="mr-[8px] inline-block align-[-2px]"
-                            />
-                            {groupTitle}
-                          </td>
-                        </tr>
-
-                        {visibleRows.map((row) => {
-                          // Compute best numeric value across compared products if applicable
-                          let bestNumeric: number | null = null;
-                          if (
-                            highlightWinners &&
-                            products.length > 1 &&
-                            row.numericValue
-                          ) {
-                            const nums = products
-                              .map((p) => row.numericValue?.(p) ?? null)
-                              .filter(
-                                (n): n is number =>
-                                  n !== null && !Number.isNaN(n)
-                              );
-                            if (nums.length >= 2) {
-                              const uniqueNums = new Set(nums);
-                              if (uniqueNums.size > 1) {
-                                bestNumeric =
-                                  row.higherIsBetter === false
-                                    ? Math.min(...nums)
-                                    : Math.max(...nums);
-                              }
-                            }
-                          }
-
-                          return (
-                            <tr key={row.id}>
-                              <td className={`${tdLabelCls} font-medium`}>
-                                {row.label}
-                              </td>
-                              {products.map((p) => {
-                                const numVal = row.numericValue?.(p) ?? null;
-                                const isWinner =
-                                  bestNumeric !== null &&
-                                  numVal !== null &&
-                                  numVal === bestNumeric;
-
-                                return (
-                                  <td
-                                    key={`${row.id}-${p.id}`}
-                                    className={
-                                      isWinner
-                                        ? tdWinnerCls
-                                        : `${tdBaseCls} text-fg-primary`
-                                    }
-                                  >
-                                    {/* Screen-only cells: stars for both the
-                                    buyer and the expert rating; exports keep
-                                    renderValue (#1528, #2062). */}
-                                    {row.id === 'expert_rating' ? (
-                                      <StarRating
-                                        value={resolveCompareExpertRating5Shown(
-                                          p
-                                        )}
-                                        size="sm"
-                                        variant="single"
-                                        tone="expert"
-                                        emptyLabel="-"
-                                      />
-                                    ) : row.screenValue ? (
-                                      row.screenValue(p)
-                                    ) : row.id === 'rating_weighted' ? (
-                                      <StarRating
-                                        value={getEffectiveRating(p)}
-                                        count={
-                                          p.authentic_review_count ||
-                                          p.total_reviews ||
-                                          0
-                                        }
-                                        size="sm"
-                                        variant="single"
-                                        emptyLabel={t('valNoReviews')}
-                                      />
-                                    ) : row.renderLocalizedCell ? (
-                                      (() => {
-                                        const localized =
-                                          row.renderLocalizedCell(p);
-                                        return (
-                                          <ContentText
-                                            text={localized.text}
-                                            lang={localized.lang}
-                                            locale={locale}
-                                          />
-                                        );
-                                      })()
-                                    ) : (
-                                      <CompareCellText
-                                        segments={compareCellSegments(
-                                          (row.renderCell ?? row.renderValue)(p)
-                                        )}
-                                        locale={locale}
-                                      />
-                                    )}
-                                    {isWinner && (
-                                      <Badge
-                                        variant="success"
-                                        className="ml-[4px]"
-                                      >
-                                        {t('bestBadge')}
-                                      </Badge>
-                                    )}
-                                  </td>
-                                );
-                              })}
-                            </tr>
-                          );
-                        })}
-                      </React.Fragment>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </TableContainer>
-          </PhoneCollapsible>
-        </Card>
+                  <BsChevronDown
+                    aria-hidden="true"
+                    className={`${styles.specCollapseChevron}${
+                      specsExpanded ? ` ${styles.specCollapseChevronOpen}` : ''
+                    }`}
+                  />
+                </Button>
+              </div>
+            )}
+          </Card>
+        </div>
       )}
     </>
   );

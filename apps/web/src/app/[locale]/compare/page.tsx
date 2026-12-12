@@ -120,6 +120,7 @@ export default async function ComparePhonesPage({
       activeCategory,
       initialProducts,
       hasExplicitSlugs,
+      hasExplicitEmpty = false,
       resolvedSelection,
     },
     populatedCategorySlugs,
@@ -231,6 +232,7 @@ export default async function ComparePhonesPage({
                   )}
                   initialCategory={activeCategory}
                   hasExplicitSlugs={hasExplicitSlugs}
+                  hasExplicitEmpty={hasExplicitEmpty}
                   locale={locale}
                   {...(itemSlugBySlug ? { itemSlugBySlug } : {})}
                 />
