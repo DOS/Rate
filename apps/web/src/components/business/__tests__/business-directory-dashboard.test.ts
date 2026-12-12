@@ -184,11 +184,16 @@ async function main() {
       cs: 'Zobrazit profil a položky',
     };
     const visibleCta = expectedVisibleCta[locale];
+    const htmlEntityMap: Record<string, string> = {
+      '&amp;': '&',
+      '&#x27;': "'",
+      '&quot;': '"',
+    };
     const decodeHtmlEntities = (value: string) =>
-      value
-        .replace(/&amp;/g, '&')
-        .replace(/&#x27;/g, "'")
-        .replace(/&quot;/g, '"');
+      value.replace(
+        /&amp;|&#x27;|&quot;/g,
+        (entity) => htmlEntityMap[entity] ?? entity
+      );
     const ctaAriaMatches = [
       ...multiDirHtml.matchAll(/<a\b([^>]*)><span>([^<]+)<\/span>/g),
     ]
