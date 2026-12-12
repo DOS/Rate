@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createClient } from '@supabase/supabase-js';
 import {
   REVIEWER_PROFILE_PUBLIC_SELECT,
   computeRankProgress,
   getPublicReviewerProfile,
   identityLevelKey,
   initiateExpertClaim,
+  isExpertClaimEnabled,
   isMissingReviewerSchemaError,
   isValidReviewerSlug,
+  resetReviewerProfilesTestOverrides,
   resolveReviewWeight,
+  setReviewerProfilesTestOverrides,
 } from '../reviewer-profiles';
 
 test('isValidReviewerSlug accepts clean slugs and rejects invalid/unsafe inputs', () => {
@@ -387,90 +391,375 @@ test('initiateExpertClaim validates input and fails open with 503 when claim tab
     },
   };
 
-  const callerMissingTable = {
+  const forbiddenCallerRateClient = {
+    from(table: string) {
+      throw new Error(
+        `FORBIDDEN: caller.rateClient.from(${table}) must not be used for expert claim writes`
+      );
+    },
+  };
+
+  const caller = {
     userId: 'user-1',
-    rateClient: {
-      from() {
-        return {
-          insert() {
-            return {
-              select() {
-                return {
-                  async single() {
-                    return { data: null, error: { code: 'PGRST205' } };
-                  },
-                };
-              },
-            };
-          },
-        };
-      },
-    } as never,
+    rateClient: forbiddenCallerRateClient as never,
+  };
+
+  const adminMissingTable = {
+    from() {
+      return {
+        insert() {
+          return {
+            select() {
+              return {
+                async single() {
+                  return { data: null, error: { code: 'PGRST205' } };
+                },
+              };
+            },
+          };
+        },
+      };
+    },
   };
 
   const badMethod = await initiateExpertClaim(
-    callerMissingTable,
+    caller,
     'rtings',
     { method: 'invalid' },
-    { publicClient: expertPublicClient }
+    { publicClient: expertPublicClient, adminClient: adminMissingTable }
   );
   assert.equal(badMethod.status, 400);
 
   const mismatchDomain = await initiateExpertClaim(
-    callerMissingTable,
+    caller,
     'rtings',
     { method: 'email_domain', contactEmail: 'editor@other.com' },
-    { publicClient: expertPublicClient }
+    { publicClient: expertPublicClient, adminClient: adminMissingTable }
   );
   assert.equal(mismatchDomain.status, 400);
   assert.equal(mismatchDomain.code, 'DOMAIN_MISMATCH');
 
-  const pendingSchema = await initiateExpertClaim(
-    callerMissingTable,
+  const unconfiguredAdmin = await initiateExpertClaim(
+    caller,
     'rtings',
     { method: 'email_domain', contactEmail: 'editor@rtings.com' },
-    { publicClient: expertPublicClient }
+    { publicClient: expertPublicClient, adminClient: null }
+  );
+  assert.equal(unconfiguredAdmin.ok, false);
+  assert.equal(unconfiguredAdmin.status, 503);
+  assert.equal(unconfiguredAdmin.code, 'CLAIM_SCHEMA_PENDING');
+
+  const pendingSchema = await initiateExpertClaim(
+    caller,
+    'rtings',
+    { method: 'email_domain', contactEmail: 'editor@rtings.com' },
+    {
+      publicClient: expertPublicClient,
+      adminClient: adminMissingTable,
+      flagEnabled: true,
+    }
   );
   assert.equal(pendingSchema.ok, false);
   assert.equal(pendingSchema.status, 503);
   assert.equal(pendingSchema.code, 'CLAIM_SCHEMA_PENDING');
 
-  const callerSuccess = {
-    userId: 'user-1',
-    rateClient: {
-      from() {
-        return {
-          insert() {
-            return {
-              select() {
-                return {
-                  async single() {
-                    return {
-                      data: {
-                        id: 'claim-123',
-                        created_at: '2026-12-10T01:00:00Z',
-                      },
-                      error: null,
-                    };
-                  },
-                };
-              },
-            };
-          },
-        };
-      },
-    } as never,
+  let insertedPayload: Record<string, unknown> | null = null;
+  const adminSuccess = {
+    from(table: string) {
+      assert.equal(table, 'expert_claim_requests');
+      return {
+        insert(payload: Record<string, unknown>) {
+          insertedPayload = payload;
+          return {
+            select() {
+              return {
+                async single() {
+                  return {
+                    data: {
+                      id: 'claim-123',
+                      created_at: '2026-12-10T01:00:00Z',
+                    },
+                    error: null,
+                  };
+                },
+              };
+            },
+          };
+        },
+      };
+    },
   };
 
-  const dnsOk = await initiateExpertClaim(
-    callerSuccess,
+  // Even if table exists, disabled rollout flag must fail closed with 503 without inserting
+  const flagClosed = await initiateExpertClaim(
+    caller,
     'rtings',
     { method: 'dns_txt', domain: 'rtings.com' },
-    { publicClient: expertPublicClient }
+    {
+      publicClient: expertPublicClient,
+      adminClient: adminSuccess,
+      flagEnabled: false,
+    }
+  );
+  assert.equal(flagClosed.ok, false);
+  assert.equal(flagClosed.status, 503);
+  assert.equal(flagClosed.code, 'CLAIM_SCHEMA_PENDING');
+  assert.equal(
+    insertedPayload,
+    null,
+    'POST claim must not insert when RATE_EXPERT_CLAIM_ENABLED is off'
+  );
+
+  const dnsOk = await initiateExpertClaim(
+    caller,
+    'rtings',
+    { method: 'dns_txt', domain: 'rtings.com' },
+    {
+      publicClient: expertPublicClient,
+      adminClient: adminSuccess,
+      flagEnabled: true,
+    }
   );
   assert.equal(dnsOk.ok, true);
   assert.equal(dnsOk.status, 200);
   assert.equal(dnsOk.claim?.txtRecordHint, 'rate-expert-verify=rtings');
+  assert.equal(
+    (insertedPayload as Record<string, unknown> | null)?.claimant_user_id,
+    'user-1'
+  );
+});
+
+test('isExpertClaimEnabled fails closed unless rollout flag AND full column write contract are ready', async () => {
+  resetReviewerProfilesTestOverrides();
+
+  // Fails closed when rollout flag is off, even if table returns 200
+  const seenSelectCols: string[] = [];
+  const readyClient = {
+    from(table: string) {
+      assert.equal(table, 'expert_claim_requests');
+      return {
+        select(cols: string) {
+          seenSelectCols.push(cols);
+          return {
+            async limit() {
+              return { data: [], error: null };
+            },
+          };
+        },
+      };
+    },
+  };
+  assert.equal(
+    await isExpertClaimEnabled({ client: readyClient, flagEnabled: false }),
+    false,
+    'Must fail closed when RATE_EXPERT_CLAIM_ENABLED is not enabled'
+  );
+  assert.equal(
+    seenSelectCols.length,
+    0,
+    'Must not probe DB when capability flag is off'
+  );
+
+  assert.equal(
+    await isExpertClaimEnabled({ client: null, flagEnabled: true }),
+    false
+  );
+
+  const missingTableClient = {
+    from(table: string) {
+      assert.equal(table, 'expert_claim_requests');
+      return {
+        select() {
+          return {
+            async limit() {
+              return {
+                data: null,
+                error: { code: 'PGRST205', message: 'table not found' },
+              };
+            },
+          };
+        },
+      };
+    },
+  };
+  assert.equal(
+    await isExpertClaimEnabled({
+      client: missingTableClient,
+      flagEnabled: true,
+    }),
+    false
+  );
+
+  // Partial rollout missing required insert columns (42703) must fail closed
+  const partialColumnsClient = {
+    from(table: string) {
+      assert.equal(table, 'expert_claim_requests');
+      return {
+        select(cols: string) {
+          assert.ok(
+            cols.includes('claimant_user_id') &&
+              cols.includes('verification_target'),
+            'Probe must verify full write-contract columns, not only id'
+          );
+          return {
+            async limit() {
+              return {
+                data: null,
+                error: {
+                  code: '42703',
+                  message: 'column claimant_user_id does not exist',
+                },
+              };
+            },
+          };
+        },
+      };
+    },
+  };
+  assert.equal(
+    await isExpertClaimEnabled({
+      client: partialColumnsClient,
+      flagEnabled: true,
+    }),
+    false
+  );
+
+  const throwingClient = {
+    from() {
+      throw new Error('network down');
+    },
+  };
+  assert.equal(
+    await isExpertClaimEnabled({ client: throwingClient, flagEnabled: true }),
+    false
+  );
+
+  assert.equal(
+    await isExpertClaimEnabled({ client: readyClient, flagEnabled: true }),
+    true
+  );
+  assert.ok(
+    seenSelectCols[0]?.includes('claimant_user_id') &&
+      seenSelectCols[0]?.includes('profile_slug') &&
+      seenSelectCols[0]?.includes('verification_target'),
+    'Enabled probe must check full write-contract column list'
+  );
+
+  // Undefined query response must fail closed (false), never fail open
+  const undefinedResultClient = {
+    from() {
+      return {
+        select() {
+          return {
+            async limit() {
+              return undefined;
+            },
+          };
+        },
+      };
+    },
+  };
+  assert.equal(
+    await isExpertClaimEnabled({
+      client: undefinedResultClient,
+      flagEnabled: true,
+    }),
+    false
+  );
+
+  // Explicit { client: null } must NOT be overridden by claimEnabled test override
+  setReviewerProfilesTestOverrides({ claimEnabled: true });
+  assert.equal(await isExpertClaimEnabled(), true);
+  assert.equal(
+    await isExpertClaimEnabled({ client: null, flagEnabled: true }),
+    false
+  );
+  resetReviewerProfilesTestOverrides();
+});
+
+test('isExpertClaimEnabled uses a GET probe on real @supabase/supabase-js so missing-table 404 PGRST205 fails closed', async () => {
+  resetReviewerProfilesTestOverrides();
+
+  const seenMethods: string[] = [];
+  const seenUrls: string[] = [];
+  const missingTableSupabase = createClient(
+    'https://stub.supabase.test',
+    'service-role-test-key',
+    {
+      global: {
+        fetch: (async (input, init) => {
+          seenMethods.push((init?.method ?? 'GET').toUpperCase());
+          seenUrls.push(String(input));
+          return new Response(
+            JSON.stringify({
+              code: 'PGRST205',
+              message:
+                "Could not find the table 'rate.expert_claim_requests' in the schema cache",
+            }),
+            {
+              status: 404,
+              headers: { 'Content-Type': 'application/json' },
+            }
+          );
+        }) as typeof globalThis.fetch,
+      },
+    }
+  ).schema('rate');
+
+  assert.equal(
+    await isExpertClaimEnabled({
+      client: missingTableSupabase,
+      flagEnabled: true,
+    }),
+    false
+  );
+  assert.deepEqual(
+    seenMethods,
+    ['GET'],
+    'Probe must use GET (not HEAD) so PostgREST 404 PGRST205 is never masked as 204'
+  );
+  assert.ok(
+    seenUrls[0]?.includes('claimant_user_id'),
+    'GET probe URL must select full write-contract columns'
+  );
+
+  // Unexpected 204 with empty body (data: null, error: null) must also fail closed
+  const empty204Supabase = createClient(
+    'https://stub.supabase.test',
+    'service-role-test-key',
+    {
+      global: {
+        fetch: (async () =>
+          new Response(null, { status: 204 })) as typeof globalThis.fetch,
+      },
+    }
+  ).schema('rate');
+  assert.equal(
+    await isExpertClaimEnabled({
+      client: empty204Supabase,
+      flagEnabled: true,
+    }),
+    false
+  );
+
+  // Provisioned table returning HTTP 200 JSON array enables claim form when flag is on
+  const readySupabase = createClient(
+    'https://stub.supabase.test',
+    'service-role-test-key',
+    {
+      global: {
+        fetch: (async () =>
+          new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })) as typeof globalThis.fetch,
+      },
+    }
+  ).schema('rate');
+  assert.equal(
+    await isExpertClaimEnabled({ client: readySupabase, flagEnabled: true }),
+    true
+  );
 });
 
 test('getPublicReviewerProfile loads live achievement_definitions columns (title_en, title_vi, xp_reward)', async () => {

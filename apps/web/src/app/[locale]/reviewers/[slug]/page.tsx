@@ -5,6 +5,7 @@ import { normalizeRateLocale } from '@/lib/rate-i18n';
 import { getCachedPopulatedCategorySlugs } from '@/server/rate';
 import {
   getPublicReviewerProfile,
+  isExpertClaimEnabled,
   isValidReviewerSlug,
 } from '@/server/rate/reviewer-profiles';
 import PageShell from '../../components/page-shell';
@@ -86,13 +87,18 @@ export default async function ReviewerProfilePage({
     notFound();
   }
 
+  const claimEnabled =
+    profile.profileKind === 'external_expert'
+      ? await isExpertClaimEnabled().catch(() => false)
+      : false;
+
   return (
     <ClientMessages scope="reviewers">
       <PageShell
         locale={locale}
         populatedCategorySlugs={populatedCategorySlugs}
       >
-        <ReviewerProfileClient profile={profile} />
+        <ReviewerProfileClient profile={profile} claimEnabled={claimEnabled} />
       </PageShell>
     </ClientMessages>
   );

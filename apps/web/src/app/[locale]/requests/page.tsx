@@ -1,12 +1,12 @@
 import type { Metadata } from 'next';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
-import {
-  SITE_URL as CANONICAL_SITE_URL,
-  defaultOpenGraph,
-} from '@/lib/seo';
+import { SITE_URL as CANONICAL_SITE_URL, defaultOpenGraph } from '@/lib/seo';
 import { getCachedPopulatedCategorySlugs } from '@/server/rate';
-import { listReviewRequests } from '@/server/rate/review-requests';
+import {
+  isReviewRequestsWriteAvailable,
+  listReviewRequests,
+} from '@/server/rate/review-requests';
 import ClientMessages from '@/components/providers/ClientMessages';
 import ReviewRequestsClient from '@/components/requests/ReviewRequestsClient';
 import PageShell from '../components/page-shell';
@@ -61,10 +61,14 @@ export default async function ReviewRequestsPage({ params }: PageProps) {
   const { locale } = await params;
   setRequestLocale(locale);
 
-  const [requestsResult, populatedCategorySlugs] = await Promise.all([
-    listReviewRequests({ sort: 'hot', limit: 24 }),
-    getCachedPopulatedCategorySlugs().catch(() => []),
-  ]);
+  const [requestsResult, populatedCategorySlugs, writeReady] =
+    await Promise.all([
+      listReviewRequests({ sort: 'hot', limit: 24 }),
+      getCachedPopulatedCategorySlugs().catch(() => []),
+      isReviewRequestsWriteAvailable().catch(() => false),
+    ]);
+
+  const writesEnabled = requestsResult.schemaReady && writeReady;
 
   return (
     <ClientMessages scope="requests">
@@ -78,6 +82,7 @@ export default async function ReviewRequestsPage({ params }: PageProps) {
           initialTopRespondents={requestsResult.topRespondents}
           initialSort={requestsResult.sort}
           schemaReady={requestsResult.schemaReady}
+          writesEnabled={writesEnabled}
         />
       </PageShell>
     </ClientMessages>

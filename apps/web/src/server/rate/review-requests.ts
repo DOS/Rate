@@ -1,4 +1,6 @@
 import 'server-only';
+import { randomBytes } from 'node:crypto';
+import { NextResponse } from 'next/server';
 import { getRateClient } from '@/lib/rate-api';
 import { createLogger } from '@/lib/logger';
 import {
@@ -11,6 +13,13 @@ import {
   type ReviewRequestSort,
   type ReviewRequestStatus,
 } from '@/lib/review-requests-shared';
+import { BoundedSlidingWindowRateLimiter } from './api-handler';
+import { getPlacePhotosAdminClient } from './place-photos';
+import {
+  authenticateRateRequest,
+  type AuthenticatedRateRequest,
+  type RejectedRateRequest,
+} from './request-auth';
 
 export {
   MAX_REQUEST_BOUNTY,
@@ -68,6 +77,7 @@ interface PostgrestQueryBuilder {
     options?: { count?: 'exact' | 'planned' | 'estimated'; head?: boolean }
   ) => PostgrestQueryBuilder;
   insert: (values: Record<string, unknown>) => PostgrestQueryBuilder;
+  update?: (values: Record<string, unknown>) => PostgrestQueryBuilder;
   delete: () => PostgrestQueryBuilder;
   eq: (column: string, value: unknown) => PostgrestQueryBuilder;
   gt: (column: string, value: unknown) => PostgrestQueryBuilder;
@@ -81,8 +91,7 @@ interface PostgrestQueryBuilder {
   single: () => Promise<PostgrestLikeResult>;
   then: <TResult1 = PostgrestLikeResult, TResult2 = never>(
     onfulfilled?:
-      | ((value: PostgrestLikeResult) => TResult1 | PromiseLike<TResult1>)
-      | null,
+      ((value: PostgrestLikeResult) => TResult1 | PromiseLike<TResult1>) | null,
     onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
   ) => Promise<TResult1 | TResult2>;
 }
@@ -91,9 +100,240 @@ export interface ReviewRequestsSchemaClient {
   from: (table: string) => PostgrestQueryBuilder;
 }
 
+export interface ReviewRequestCallerUserMetadata {
+  readonly email?: string | null;
+  readonly email_confirmed_at?: string | null;
+  readonly phone_confirmed_at?: string | null;
+  readonly user_metadata?: Record<string, unknown> | null;
+}
+
 export interface ReviewRequestCaller {
   readonly userId: string;
-  readonly rateClient: unknown;
+  readonly email?: string | null;
+  readonly user?: ReviewRequestCallerUserMetadata | null;
+  /** Ignored for writes; mutations always execute via the server admin client. */
+  readonly rateClient?: unknown;
+}
+
+export interface ReviewRequestsTestOverrides {
+  adminClient?: ReviewRequestsSchemaClient | null;
+  readClient?: ReviewRequestsSchemaClient | null;
+  authenticate?: (
+    request: Request,
+    action: string,
+    headers?: Record<string, string>
+  ) => Promise<AuthenticatedRateRequest | RejectedRateRequest>;
+}
+
+const MAX_SLUG_PROVISION_ATTEMPTS = 5;
+const PROFILE_DISPLAY_NAME_MAX = 80;
+const PROFILE_SLUG_PREFIX_MAX = 32;
+const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_GLOBAL_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const UNSAFE_SLUG_PREFIXES = new Set([
+  '__proto__',
+  'proto',
+  'constructor',
+  'prototype',
+  'rate-member',
+]);
+
+let testOverrides: ReviewRequestsTestOverrides | null = null;
+const WRITE_CAPABILITY_CACHE_TTL_MS = 60_000;
+let writeCapabilityCache: {
+  readonly enabled: boolean;
+  readonly expiresAt: number;
+} | null = null;
+
+function createReviewRequestCreateLimiter() {
+  return new BoundedSlidingWindowRateLimiter({
+    windowMs: 10 * 60_000,
+    maxRequests: 10,
+    maxBuckets: 5_000,
+  });
+}
+
+function createReviewRequestWatchLimiter() {
+  return new BoundedSlidingWindowRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 30,
+    maxBuckets: 5_000,
+  });
+}
+
+function createReviewRequestMyWatchesLimiter() {
+  return new BoundedSlidingWindowRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 60,
+    maxBuckets: 5_000,
+  });
+}
+
+let reviewRequestCreateLimiter = createReviewRequestCreateLimiter();
+let reviewRequestWatchLimiter = createReviewRequestWatchLimiter();
+let reviewRequestMyWatchesLimiter = createReviewRequestMyWatchesLimiter();
+
+export function setReviewRequestsTestOverrides(
+  overrides: ReviewRequestsTestOverrides | null
+): void {
+  testOverrides = overrides;
+  writeCapabilityCache = null;
+}
+
+export function resetReviewRequestsTestOverrides(): void {
+  testOverrides = null;
+  writeCapabilityCache = null;
+}
+
+export function resetReviewRequestsRateLimitersForTests(): void {
+  reviewRequestCreateLimiter = createReviewRequestCreateLimiter();
+  reviewRequestWatchLimiter = createReviewRequestWatchLimiter();
+  reviewRequestMyWatchesLimiter = createReviewRequestMyWatchesLimiter();
+}
+
+export function checkReviewRequestCreateRateLimit(userId: string): {
+  allowed: boolean;
+  retryAfterSeconds: number;
+} {
+  return {
+    allowed: reviewRequestCreateLimiter.allow(
+      `review-request-create:${userId}`
+    ),
+    retryAfterSeconds: 600,
+  };
+}
+
+export function checkReviewRequestWatchRateLimit(userId: string): {
+  allowed: boolean;
+  retryAfterSeconds: number;
+} {
+  return {
+    allowed: reviewRequestWatchLimiter.allow(`review-request-watch:${userId}`),
+    retryAfterSeconds: 60,
+  };
+}
+
+export function checkReviewRequestMyWatchesRateLimit(userId: string): {
+  allowed: boolean;
+  retryAfterSeconds: number;
+} {
+  return {
+    allowed: reviewRequestMyWatchesLimiter.allow(
+      `review-request-my-watches:${userId}`
+    ),
+    retryAfterSeconds: 60,
+  };
+}
+
+function isAnonymousAuthUser(user: unknown): boolean {
+  if (typeof user !== 'object' || user === null) return false;
+  if (!Object.prototype.hasOwnProperty.call(user, 'is_anonymous')) {
+    return false;
+  }
+  return (user as { is_anonymous?: unknown }).is_anonymous === true;
+}
+
+export async function authenticateReviewRequestUser(
+  request: Request,
+  action: string,
+  headers?: Record<string, string>
+): Promise<AuthenticatedRateRequest | RejectedRateRequest> {
+  const auth = testOverrides?.authenticate
+    ? await testOverrides.authenticate(request, action, headers)
+    : await authenticateRateRequest(request, action, headers);
+  if (!auth.ok) {
+    return auth;
+  }
+  if (isAnonymousAuthUser(auth.user)) {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        {
+          ok: false,
+          code: 'ANONYMOUS_NOT_ALLOWED',
+          error: `Sign in with a full Rate account to ${action}.`,
+        },
+        {
+          status: 403,
+          headers: {
+            ...headers,
+            'Cache-Control': 'private, no-store',
+          },
+        }
+      ),
+    };
+  }
+  return auth;
+}
+
+export function getReviewRequestsAdminClient(): ReviewRequestsSchemaClient | null {
+  if (testOverrides && 'adminClient' in testOverrides) {
+    return testOverrides.adminClient ?? null;
+  }
+  const baseAdmin = getPlacePhotosAdminClient();
+  if (!baseAdmin) return null;
+  return asSchemaClient(baseAdmin.schema('rate'));
+}
+
+/**
+ * Verifies with a short-TTL cached, non-mutating bounded GET probe using the
+ * actual server admin (`service_role`) credentials that `reviewer_profile_bindings`
+ * is reachable before SSR displays the review request form. Fails closed (`false`)
+ * if admin credentials are missing, revoked, or the binding table is unavailable.
+ */
+export async function isReviewRequestsWriteAvailable(deps?: {
+  client?: ReviewRequestsSchemaClient | null;
+  bypassCache?: boolean;
+}): Promise<boolean> {
+  const canUseCache =
+    deps?.client === undefined && !deps?.bypassCache && testOverrides === null;
+
+  const now = Date.now();
+  if (
+    canUseCache &&
+    writeCapabilityCache &&
+    writeCapabilityCache.expiresAt > now
+  ) {
+    return writeCapabilityCache.enabled;
+  }
+
+  const adminClient =
+    deps?.client !== undefined ? deps.client : getReviewRequestsAdminClient();
+  if (!adminClient) {
+    if (canUseCache) {
+      writeCapabilityCache = {
+        enabled: false,
+        expiresAt: now + WRITE_CAPABILITY_CACHE_TTL_MS,
+      };
+    }
+    return false;
+  }
+
+  try {
+    const res = await adminClient
+      .from('reviewer_profile_bindings')
+      .select('profile_id')
+      .limit(1);
+    const enabled = Boolean(res && !res.error && Array.isArray(res.data));
+    if (canUseCache) {
+      writeCapabilityCache = {
+        enabled,
+        expiresAt: now + WRITE_CAPABILITY_CACHE_TTL_MS,
+      };
+    }
+    return enabled;
+  } catch {
+    if (canUseCache) {
+      writeCapabilityCache = {
+        enabled: false,
+        expiresAt: now + WRITE_CAPABILITY_CACHE_TTL_MS,
+      };
+    }
+    return false;
+  }
 }
 
 export interface ListReviewRequestsOptions {
@@ -112,10 +352,23 @@ export interface ListReviewRequestsResult {
 }
 
 export type CreateReviewRequestResult =
-  | { readonly ok: true; readonly request: ReviewRequestItem }
+  | {
+      readonly ok: true;
+      readonly request: ReviewRequestItem;
+      readonly watching: boolean;
+    }
   | {
       readonly ok: false;
       readonly status: 400 | 401 | 403 | 503;
+      readonly code: string;
+      readonly error: string;
+    };
+
+export type ListCallerWatchedRequestIdsResult =
+  | { readonly ok: true; readonly watchedIds: readonly string[] }
+  | {
+      readonly ok: false;
+      readonly status: 400 | 401 | 503;
       readonly code: string;
       readonly error: string;
     };
@@ -143,16 +396,143 @@ type ResolveCallerProfileResult =
       readonly error: string;
     };
 
+function isUniqueViolationError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const code = (error as PostgrestLikeError).code;
+  return typeof code === 'string' && code.trim() === '23505';
+}
+
+function isForeignKeyViolationError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const code = (error as PostgrestLikeError).code;
+  return typeof code === 'string' && code.trim() === '23503';
+}
+
+function cleanPlainText(raw: string, maxLen: number): string {
+  const sliced = raw
+    .replace(CONTROL_CHARS_GLOBAL_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+  const noSurrogates = HAS_LONE_SURROGATE_RE.test(sliced)
+    ? sliced.replace(LONE_SURROGATE_GLOBAL_RE, '')
+    : sliced;
+  return noSurrogates.trim();
+}
+
+function collectCallerEmailLocalVariants(
+  caller: Pick<ReviewRequestCaller, 'email' | 'user'>
+): ReadonlySet<string> {
+  const variants = new Set<string>();
+  const rawEmails = [caller.email, caller.user?.email];
+  for (const raw of rawEmails) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim().toLowerCase();
+    const atIdx = trimmed.indexOf('@');
+    if (atIdx <= 0) continue;
+    const local = trimmed.slice(0, atIdx);
+    const base = local.includes('+')
+      ? local.slice(0, local.indexOf('+'))
+      : local;
+    for (const part of [local, base]) {
+      const cleaned = cleanPlainText(
+        part,
+        PROFILE_DISPLAY_NAME_MAX
+      ).toLowerCase();
+      if (cleaned) variants.add(cleaned);
+      const spaced = cleanPlainText(
+        part.replace(/[._-]+/g, ' '),
+        PROFILE_DISPLAY_NAME_MAX
+      ).toLowerCase();
+      if (spaced) variants.add(spaced);
+    }
+  }
+  return variants;
+}
+
+/**
+ * Derives a PII-safe public display_name for auto-provisioned baseline profiles.
+ * Uses only explicit non-email public name metadata (`display_name`, `full_name`,
+ * `name`). Rejects email-shaped values AND values matching the caller's email
+ * local part (since signup helpers can default `full_name` to the email local
+ * part, which may be a phone number or employee ID); falls back to `'Rate Member'`.
+ */
+export function deriveBaselineReviewerDisplayName(
+  caller: Pick<ReviewRequestCaller, 'email' | 'user'>
+): string {
+  const emailLocalVariants = collectCallerEmailLocalVariants(caller);
+  const meta = caller.user?.user_metadata;
+  if (meta && typeof meta === 'object' && !Array.isArray(meta)) {
+    for (const key of ['display_name', 'full_name', 'name']) {
+      const candidate = Object.prototype.hasOwnProperty.call(meta, key)
+        ? meta[key]
+        : undefined;
+      if (typeof candidate !== 'string') continue;
+      if (candidate.includes('@')) continue;
+      const cleaned = cleanPlainText(candidate, PROFILE_DISPLAY_NAME_MAX);
+      if (cleaned.length < 2) continue;
+      const normalizedKey = cleaned.toLowerCase();
+      const spacedKey = cleanPlainText(
+        cleaned.replace(/[._-]+/g, ' '),
+        PROFILE_DISPLAY_NAME_MAX
+      ).toLowerCase();
+      if (
+        emailLocalVariants.has(normalizedKey) ||
+        emailLocalVariants.has(spacedKey)
+      ) {
+        continue;
+      }
+      return cleaned;
+    }
+  }
+
+  return 'Rate Member';
+}
+
+/**
+ * Generates a unique, constraint-compliant, PII-safe reviewer profile slug
+ * (`^[a-z0-9]+(?:-[a-z0-9]+)*$`, <= 80 chars) without embedding `user_id` or email.
+ */
+export function buildBaselineReviewerSlug(displayName: string): string {
+  const ascii = displayName
+    .replace(/[đĐ]/g, 'd')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .replace(/-{2,}/g, '-')
+    .slice(0, PROFILE_SLUG_PREFIX_MAX)
+    .replace(/-+$/g, '');
+
+  const prefix = !ascii || UNSAFE_SLUG_PREFIXES.has(ascii) ? 'member' : ascii;
+  const suffix = randomBytes(4).toString('hex');
+  return `${prefix}-${suffix}`;
+}
+
+function parseOptionalIsoTimestamp(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 64) return null;
+  const parsed = Date.parse(trimmed);
+  return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
+}
+
 /**
  * Server-only helper for authenticated write mutations (`createReviewRequest`,
- * `toggleReviewRequestWatch`). Never called from public GET/SSR reads, and
- * `user_id` / `reviewer_profile_bindings` are never returned to callers.
+ * `toggleReviewRequestWatch`). Uses the server admin (`service_role`) client
+ * strictly scoped to `caller.userId`, and auto-provisions a baseline
+ * `rate_member` profile + binding on first write with race-safe `23505` recovery.
+ * Never called from public GET/SSR reads, and `user_id` /
+ * `reviewer_profile_bindings` are never returned to callers.
  */
 async function resolveCallerProfileId(
-  client: ReviewRequestsSchemaClient,
-  userId: string
+  adminClient: ReviewRequestsSchemaClient,
+  caller: Pick<ReviewRequestCaller, 'userId' | 'email' | 'user'>
 ): Promise<ResolveCallerProfileResult> {
-  if (!userId || !userId.trim()) {
+  const normalizedUserId =
+    typeof caller.userId === 'string' ? caller.userId.trim() : '';
+  if (!normalizedUserId) {
     return {
       ok: false,
       status: 403,
@@ -160,53 +540,246 @@ async function resolveCallerProfileId(
       error: 'A reviewer profile is required to perform this action.',
     };
   }
-  const bindingRes = await client
-    .from('reviewer_profile_bindings')
-    .select('profile_id')
-    .eq('user_id', userId.trim())
-    .maybeSingle();
 
-  if (bindingRes.error) {
-    if (isMissingReviewRequestsSchemaError(bindingRes.error)) {
+  const lookupExistingBinding = async (): Promise<
+    | { readonly kind: 'found'; readonly profileId: string }
+    | { readonly kind: 'missing' }
+    | { readonly kind: 'error'; readonly response: ResolveCallerProfileResult }
+  > => {
+    const bindingRes = await adminClient
+      .from('reviewer_profile_bindings')
+      .select('profile_id')
+      .eq('user_id', normalizedUserId)
+      .maybeSingle();
+
+    if (bindingRes.error) {
+      if (isMissingReviewRequestsSchemaError(bindingRes.error)) {
+        return {
+          kind: 'error',
+          response: {
+            ok: false,
+            status: 503,
+            code: 'SCHEMA_NOT_READY',
+            error:
+              'Review requests are temporarily unavailable while database migration is rolling out.',
+          },
+        };
+      }
+      log.warn('resolveCallerProfileId lookup error', {
+        code: bindingRes.error.code,
+      });
+      return {
+        kind: 'error',
+        response: {
+          ok: false,
+          status: 503,
+          code: 'WRITE_UNAVAILABLE',
+          error:
+            'Unable to verify reviewer profile right now. Please try again.',
+        },
+      };
+    }
+
+    const rawProfileId =
+      bindingRes.data &&
+      typeof bindingRes.data === 'object' &&
+      'profile_id' in bindingRes.data
+        ? (bindingRes.data as Record<string, unknown>).profile_id
+        : null;
+    const profileId =
+      typeof rawProfileId === 'string' ? rawProfileId.trim() : '';
+    if (profileId) {
+      return { kind: 'found', profileId };
+    }
+    return { kind: 'missing' };
+  };
+
+  const existing = await lookupExistingBinding();
+  if (existing.kind === 'found') {
+    return { ok: true, profileId: existing.profileId };
+  }
+  if (existing.kind === 'error') {
+    return existing.response;
+  }
+
+  // First write by a signed-in user without a reviewer_profile_bindings row:
+  // auto-provision a baseline rate_member profile and bind it to caller.userId.
+  const displayName = deriveBaselineReviewerDisplayName(caller);
+  const emailVerifiedAt = parseOptionalIsoTimestamp(
+    caller.user?.email_confirmed_at
+  );
+  const phoneVerifiedAt = parseOptionalIsoTimestamp(
+    caller.user?.phone_confirmed_at
+  );
+  const identityLevel = phoneVerifiedAt ? 2 : emailVerifiedAt ? 1 : 0;
+
+  let createdProfileId = '';
+  for (let attempt = 0; attempt < MAX_SLUG_PROVISION_ATTEMPTS; attempt += 1) {
+    const slug = buildBaselineReviewerSlug(displayName);
+    const profileRes = await adminClient
+      .from('reviewer_profiles')
+      .insert({
+        slug,
+        display_name: displayName,
+        profile_kind: 'rate_member',
+        identity_level: identityLevel,
+        is_public: true,
+      })
+      .select('id')
+      .single();
+
+    if (profileRes.error) {
+      if (isUniqueViolationError(profileRes.error)) {
+        continue;
+      }
+      if (isMissingReviewRequestsSchemaError(profileRes.error)) {
+        return {
+          ok: false,
+          status: 503,
+          code: 'SCHEMA_NOT_READY',
+          error:
+            'Review requests are temporarily unavailable while database migration is rolling out.',
+        };
+      }
+      log.warn('resolveCallerProfileId profile provision error', {
+        code: profileRes.error.code,
+      });
       return {
         ok: false,
         status: 503,
-        code: 'SCHEMA_NOT_READY',
+        code: 'WRITE_UNAVAILABLE',
         error:
-          'Review requests are temporarily unavailable while database migration is rolling out.',
+          'Unable to initialize reviewer profile right now. Please try again.',
       };
     }
-    log.warn('resolveCallerProfileId lookup error', {
-      code: bindingRes.error.code,
-    });
+
+    const rawId =
+      profileRes.data &&
+      typeof profileRes.data === 'object' &&
+      'id' in profileRes.data
+        ? (profileRes.data as Record<string, unknown>).id
+        : null;
+    if (typeof rawId === 'string' && rawId.trim()) {
+      createdProfileId = rawId.trim();
+    }
+    break;
+  }
+
+  if (!createdProfileId) {
     return {
       ok: false,
       status: 503,
       code: 'WRITE_UNAVAILABLE',
-      error: 'Unable to verify reviewer profile right now. Please try again.',
+      error:
+        'Unable to initialize reviewer profile right now. Please try again.',
     };
   }
 
-  const rawProfileId =
-    bindingRes.data &&
-    typeof bindingRes.data === 'object' &&
-    'profile_id' in bindingRes.data
-      ? (bindingRes.data as Record<string, unknown>).profile_id
-      : null;
+  const cleanupOrphanProfile = async () => {
+    try {
+      const cleanupRes = await adminClient
+        .from('reviewer_profiles')
+        .delete()
+        .eq('id', createdProfileId);
+      if (cleanupRes.error) {
+        log.warn('resolveCallerProfileId orphan profile cleanup failed', {
+          code: cleanupRes.error.code,
+        });
+      }
+    } catch {
+      log.warn('resolveCallerProfileId orphan profile cleanup threw');
+    }
+  };
 
-  const profileId =
-    typeof rawProfileId === 'string' ? rawProfileId.trim() : '';
-
-  if (!profileId) {
-    return {
-      ok: false,
-      status: 403,
-      code: 'PROFILE_REQUIRED',
-      error: 'A reviewer profile is required to perform this action.',
-    };
+  const bindingPayload: Record<string, unknown> = {
+    profile_id: createdProfileId,
+    user_id: normalizedUserId,
+  };
+  if (emailVerifiedAt) {
+    bindingPayload.email_verified_at = emailVerifiedAt;
+  }
+  if (phoneVerifiedAt) {
+    bindingPayload.phone_verified_at = phoneVerifiedAt;
   }
 
-  return { ok: true, profileId };
+  const resolveBindingInsertFailure = async (
+    failure: unknown
+  ): Promise<ResolveCallerProfileResult> => {
+    // Both thrown transport errors and resolved PostgREST fetch failures
+    // (`{ error, status: 0 }`) can occur AFTER PostgreSQL already committed.
+    // Always verify binding ownership before deleting `createdProfileId` so we
+    // never cascade-delete a committed profile or requests created under it.
+    try {
+      const verify = await lookupExistingBinding();
+      if (verify.kind === 'found') {
+        if (verify.profileId === createdProfileId) {
+          return { ok: true, profileId: createdProfileId };
+        }
+        await cleanupOrphanProfile();
+        return { ok: true, profileId: verify.profileId };
+      }
+      if (verify.kind === 'missing') {
+        await cleanupOrphanProfile();
+        if (isMissingReviewRequestsSchemaError(failure)) {
+          return {
+            ok: false,
+            status: 503,
+            code: 'SCHEMA_NOT_READY',
+            error:
+              'Review requests are temporarily unavailable while database migration is rolling out.',
+          };
+        }
+        if (
+          typeof failure === 'object' &&
+          failure !== null &&
+          'code' in failure
+        ) {
+          log.warn('resolveCallerProfileId binding insert error', {
+            code: (failure as PostgrestLikeError).code,
+          });
+        } else {
+          log.warn('resolveCallerProfileId binding insert failed');
+        }
+        return {
+          ok: false,
+          status: 503,
+          code: 'WRITE_UNAVAILABLE',
+          error:
+            'Unable to initialize reviewer profile right now. Please try again.',
+        };
+      }
+      // Lookup returned an error: defer cleanup because commit state is unknown.
+      return verify.response;
+    } catch {
+      log.warn(
+        'resolveCallerProfileId binding verify failed; deferring cleanup'
+      );
+      return {
+        ok: false,
+        status: 503,
+        code: 'WRITE_UNAVAILABLE',
+        error:
+          'Unable to initialize reviewer profile right now. Please try again.',
+      };
+    }
+  };
+
+  let bindRes: PostgrestLikeResult;
+  try {
+    bindRes = await adminClient
+      .from('reviewer_profile_bindings')
+      .insert(bindingPayload)
+      .select('profile_id')
+      .single();
+  } catch (err) {
+    return resolveBindingInsertFailure(err);
+  }
+
+  if (!bindRes.error) {
+    return { ok: true, profileId: createdProfileId };
+  }
+
+  return resolveBindingInsertFailure(bindRes.error);
 }
 
 function asSchemaClient(raw: unknown): ReviewRequestsSchemaClient | null {
@@ -221,9 +794,14 @@ function asSchemaClient(raw: unknown): ReviewRequestsSchemaClient | null {
   return null;
 }
 
-function getSafePublicClient(override?: unknown): ReviewRequestsSchemaClient | null {
+function getSafePublicClient(
+  override?: unknown
+): ReviewRequestsSchemaClient | null {
   if (override !== undefined) {
     return asSchemaClient(override);
+  }
+  if (testOverrides && 'readClient' in testOverrides) {
+    return testOverrides.readClient ?? null;
   }
   try {
     return asSchemaClient(getRateClient());
@@ -240,7 +818,10 @@ export function isMissingReviewRequestsSchemaError(
   if (typeof error !== 'object' || error === null) return false;
   const err = error as PostgrestLikeError;
   if (err.status === 404) return true;
-  if (typeof err.code === 'string' && MISSING_SCHEMA_CODES.has(err.code.toUpperCase())) {
+  if (
+    typeof err.code === 'string' &&
+    MISSING_SCHEMA_CODES.has(err.code.toUpperCase())
+  ) {
     return true;
   }
   if (typeof err.message === 'string') {
@@ -284,7 +865,9 @@ function normalizeStatus(raw: unknown): ReviewRequestStatus {
   return 'open';
 }
 
-function normalizeProfileRow(raw: unknown): PublicReviewerProfileSummary | null {
+function normalizeProfileRow(
+  raw: unknown
+): PublicReviewerProfileSummary | null {
   if (typeof raw !== 'object' || raw === null) return null;
   const row = raw as Record<string, unknown>;
   const id = typeof row.id === 'string' ? row.id.trim() : '';
@@ -297,10 +880,23 @@ function normalizeProfileRow(raw: unknown): PublicReviewerProfileSummary | null 
       ? row.rank_tier.trim().toLowerCase()
       : 'bronze';
   const level = Math.max(1, toSafeInt(row.level, 1));
-  const identityLevel =
-    typeof row.identity_level === 'string' && row.identity_level.trim()
-      ? row.identity_level.trim().toLowerCase()
-      : 'basic';
+  let identityLevel = 'unverified';
+  if (typeof row.identity_level === 'string' && row.identity_level.trim()) {
+    identityLevel = row.identity_level.trim().toLowerCase();
+  } else if (
+    typeof row.identity_level === 'number' &&
+    Number.isFinite(row.identity_level)
+  ) {
+    const levelInt = Math.trunc(row.identity_level);
+    identityLevel =
+      levelInt >= 3
+        ? 'vneid'
+        : levelInt === 2
+          ? 'phone'
+          : levelInt === 1
+            ? 'email'
+            : 'unverified';
+  }
 
   return {
     id,
@@ -463,7 +1059,10 @@ export async function listReviewRequests(
             row !== null &&
             typeof (row as Record<string, unknown>).requester_profile_id ===
               'string'
-              ? ((row as Record<string, unknown>).requester_profile_id as string).trim()
+              ? (
+                  (row as Record<string, unknown>)
+                    .requester_profile_id as string
+                ).trim()
               : ''
           )
           .filter(Boolean)
@@ -536,8 +1135,10 @@ export async function listReviewRequests(
 }
 
 /**
- * Creates a review request using the authenticated caller's RLS-scoped client.
- * Returns a clean 503 when migration tables are not yet deployed.
+ * Creates a review request via the server admin (`service_role`) client,
+ * strictly scoped to the authenticated caller's `userId`.
+ * Fails closed with 503 when the server admin client is unconfigured or tables
+ * are not yet deployed.
  */
 export async function createReviewRequest(
   caller: ReviewRequestCaller,
@@ -553,24 +1154,110 @@ export async function createReviewRequest(
     };
   }
 
-  const client = asSchemaClient(caller.rateClient);
-  if (!client) {
+  if (validated.data.bounty_rate > 0) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'BOUNTY_NOT_ENABLED',
+      error:
+        'RATE bounties require escrow lock and are not enabled yet. Submit with bounty_rate: 0.',
+    };
+  }
+
+  const adminClient = getReviewRequestsAdminClient();
+  if (!adminClient) {
     return {
       ok: false,
       status: 503,
-      code: 'SCHEMA_NOT_READY',
+      code: 'WRITE_UNAVAILABLE',
       error: 'Review requests are temporarily unavailable.',
     };
   }
 
   try {
-    const resolvedProfile = await resolveCallerProfileId(client, caller.userId);
+    // Pre-validate optional foreign-key references (`item_id`, `category_slug`)
+    // BEFORE auto-provisioning a public `reviewer_profiles` row so a rejected
+    // request never publishes a reviewer profile for a first-time caller.
+    if (validated.data.item_id) {
+      const itemRes = await adminClient
+        .from('items')
+        .select('id')
+        .eq('id', validated.data.item_id)
+        .eq('status', 'published')
+        .maybeSingle();
+      if (itemRes.error) {
+        if (isMissingReviewRequestsSchemaError(itemRes.error)) {
+          return {
+            ok: false,
+            status: 503,
+            code: 'SCHEMA_NOT_READY',
+            error:
+              'Review requests are temporarily unavailable while database migration is rolling out.',
+          };
+        }
+        log.warn('createReviewRequest item reference lookup error', {
+          code: itemRes.error.code,
+        });
+        return {
+          ok: false,
+          status: 503,
+          code: 'WRITE_UNAVAILABLE',
+          error: 'Unable to submit review request right now. Please try again.',
+        };
+      }
+      if (!itemRes.data) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_REFERENCE',
+          error: 'Invalid item_id or category_slug.',
+        };
+      }
+    }
+
+    if (validated.data.category_slug) {
+      const categoryRes = await adminClient
+        .from('categories')
+        .select('slug')
+        .eq('slug', validated.data.category_slug)
+        .maybeSingle();
+      if (categoryRes.error) {
+        if (isMissingReviewRequestsSchemaError(categoryRes.error)) {
+          return {
+            ok: false,
+            status: 503,
+            code: 'SCHEMA_NOT_READY',
+            error:
+              'Review requests are temporarily unavailable while database migration is rolling out.',
+          };
+        }
+        log.warn('createReviewRequest category reference lookup error', {
+          code: categoryRes.error.code,
+        });
+        return {
+          ok: false,
+          status: 503,
+          code: 'WRITE_UNAVAILABLE',
+          error: 'Unable to submit review request right now. Please try again.',
+        };
+      }
+      if (!categoryRes.data) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_REFERENCE',
+          error: 'Invalid item_id or category_slug.',
+        };
+      }
+    }
+
+    const resolvedProfile = await resolveCallerProfileId(adminClient, caller);
     if (!resolvedProfile.ok) {
       return resolvedProfile;
     }
     const { profileId } = resolvedProfile;
 
-    const insertRes = await client
+    const insertRes = await adminClient
       .from('review_requests')
       .insert({
         requester_profile_id: profileId,
@@ -585,6 +1272,14 @@ export async function createReviewRequest(
       .single();
 
     if (insertRes.error) {
+      if (isForeignKeyViolationError(insertRes.error)) {
+        return {
+          ok: false,
+          status: 400,
+          code: 'INVALID_REFERENCE',
+          error: 'Invalid item_id or category_slug.',
+        };
+      }
       if (isMissingReviewRequestsSchemaError(insertRes.error)) {
         return {
           ok: false,
@@ -606,7 +1301,7 @@ export async function createReviewRequest(
     }
 
     const profilesById = new Map<string, PublicReviewerProfileSummary>();
-    const profileRes = await client
+    const profileRes = await adminClient
       .from('reviewer_profiles')
       .select(REVIEWER_PROFILE_PUBLIC_COLUMNS)
       .eq('id', profileId)
@@ -628,30 +1323,227 @@ export async function createReviewRequest(
       };
     }
 
-    return { ok: true, request: normalized };
+    // Seed the requester as the initial watcher inside the per-request watch
+    // lock and ALWAYS reconcile `review_requests.watcher_count` from live rows
+    // so neither seed failures nor concurrent watches during creation can leave
+    // the stored count drifted.
+    let watching = false;
+    let finalRequest = normalized;
+    await withRequestWatchLock(normalized.id, async () => {
+      try {
+        const seedWatchRes = await adminClient
+          .from('review_request_watchers')
+          .insert({
+            request_id: normalized.id,
+            profile_id: profileId,
+          });
+        if (!seedWatchRes.error || isUniqueViolationError(seedWatchRes.error)) {
+          watching = true;
+        } else {
+          log.warn('createReviewRequest initial watcher seed error', {
+            code: seedWatchRes.error.code,
+          });
+        }
+      } catch {
+        log.warn('createReviewRequest initial watcher seed threw');
+      }
+
+      const reconciledCount = await syncReviewRequestWatcherCount(
+        adminClient,
+        normalized.id,
+        null
+      );
+      if (typeof reconciledCount === 'number') {
+        finalRequest = {
+          ...normalized,
+          watcher_count: reconciledCount,
+        };
+      } else if (!watching) {
+        finalRequest = {
+          ...normalized,
+          watcher_count: 0,
+        };
+      }
+    });
+
+    return { ok: true, request: finalRequest, watching };
   } catch (err) {
-    if (!isMissingReviewRequestsSchemaError(err)) {
-      log.warn('createReviewRequest exception', {
-        error: err instanceof Error ? err.message : String(err),
-      });
+    if (isMissingReviewRequestsSchemaError(err)) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'SCHEMA_NOT_READY',
+        error:
+          'Review requests are temporarily unavailable while database migration is rolling out.',
+      };
     }
+    log.warn('createReviewRequest exception', {
+      error: err instanceof Error ? err.message : String(err),
+    });
     return {
       ok: false,
       status: 503,
-      code: 'SCHEMA_NOT_READY',
-      error:
-        'Review requests are temporarily unavailable while database migration is rolling out.',
+      code: 'WRITE_UNAVAILABLE',
+      error: 'Unable to submit review request right now. Please try again.',
     };
   }
 }
 
+const MAX_WATCHER_COUNT_CAS_ATTEMPTS = 6;
+const pendingRequestWatchLocks = new Map<string, Promise<void>>();
+
 /**
- * Toggles the authenticated caller's watch (+1) on a review request.
- * Returns a clean 503 when migration tables are not yet deployed.
+ * Serializes concurrent watch mutations and watcher_count syncs targeting the
+ * same `requestId` within this server instance.
+ */
+async function withRequestWatchLock<T>(
+  requestId: string,
+  fn: () => Promise<T>
+): Promise<T> {
+  const previous = pendingRequestWatchLocks.get(requestId) ?? Promise.resolve();
+  let releaseCurrent: () => void = () => {};
+  const current = new Promise<void>((resolve) => {
+    releaseCurrent = resolve;
+  });
+  const chained = previous.then(() => current);
+  pendingRequestWatchLocks.set(requestId, chained);
+
+  await previous;
+  try {
+    return await fn();
+  } finally {
+    releaseCurrent();
+    if (pendingRequestWatchLocks.get(requestId) === chained) {
+      pendingRequestWatchLocks.delete(requestId);
+    }
+  }
+}
+
+/**
+ * Synchronizes `review_requests.watcher_count` to the authoritative count in
+ * `review_request_watchers` using a compare-and-swap (CAS) loop on the stored
+ * `watcher_count` column plus a post-CAS exact count verification.
+ * Always reads stored `watcher_count` AFTER the watcher row mutation and
+ * re-checks live exact count after every successful CAS update so opposing
+ * concurrent watch/unwatch calls (even across separate instances) cannot leave
+ * a stale ABA value persisted in `review_requests.watcher_count`.
+ */
+async function syncReviewRequestWatcherCount(
+  adminClient: ReviewRequestsSchemaClient,
+  requestId: string,
+  initialStoredCount: number | null
+): Promise<number | null> {
+  let expectedStoredCount = initialStoredCount;
+  let lastExactCount: number | null = null;
+
+  for (let attempt = 0; attempt < MAX_WATCHER_COUNT_CAS_ATTEMPTS; attempt++) {
+    if (expectedStoredCount === null) {
+      const currentRes = await adminClient
+        .from('review_requests')
+        .select('watcher_count')
+        .eq('id', requestId)
+        .maybeSingle();
+      if (currentRes.error) {
+        log.warn('syncReviewRequestWatcherCount stored count read error', {
+          code: currentRes.error.code,
+        });
+        return lastExactCount;
+      }
+      if (!currentRes.data || typeof currentRes.data !== 'object') {
+        return lastExactCount;
+      }
+      const rawStored = (currentRes.data as Record<string, unknown>)
+        .watcher_count;
+      expectedStoredCount =
+        typeof rawStored === 'number' && Number.isFinite(rawStored)
+          ? Math.max(0, Math.trunc(rawStored))
+          : 0;
+    }
+
+    const exactCountRes = await adminClient
+      .from('review_request_watchers')
+      .select('profile_id', { count: 'exact', head: true })
+      .eq('request_id', requestId);
+
+    if (exactCountRes.error || typeof exactCountRes.count !== 'number') {
+      if (exactCountRes.error) {
+        log.warn('toggleReviewRequestWatch watcher count read error', {
+          code: exactCountRes.error.code,
+        });
+      }
+      return lastExactCount;
+    }
+
+    const nextCount = Math.max(0, Math.trunc(exactCountRes.count));
+    lastExactCount = nextCount;
+    if (nextCount === expectedStoredCount) {
+      return nextCount;
+    }
+
+    const requestsTable = adminClient.from('review_requests');
+    if (typeof requestsTable.update !== 'function') {
+      return nextCount;
+    }
+
+    const updateRes = await requestsTable
+      .update({ watcher_count: nextCount })
+      .eq('id', requestId)
+      .eq('watcher_count', expectedStoredCount)
+      .select('watcher_count');
+
+    if (updateRes.error) {
+      log.warn('toggleReviewRequestWatch watcher_count sync error', {
+        code: updateRes.error.code,
+      });
+      return lastExactCount;
+    }
+
+    if (Array.isArray(updateRes.data) && updateRes.data.length > 0) {
+      // Post-CAS confirmation: re-read authoritative watcher count AFTER our
+      // CAS commit. If an opposing concurrent mutation committed before this
+      // CAS write (ABA race across instances), the post-CAS live count will
+      // differ from `nextCount` and the loop repairs it immediately.
+      const verifyCountRes = await adminClient
+        .from('review_request_watchers')
+        .select('profile_id', { count: 'exact', head: true })
+        .eq('request_id', requestId);
+      if (!verifyCountRes.error && typeof verifyCountRes.count === 'number') {
+        const verifiedCount = Math.max(0, Math.trunc(verifyCountRes.count));
+        lastExactCount = verifiedCount;
+        if (verifiedCount === nextCount) {
+          return verifiedCount;
+        }
+        expectedStoredCount = nextCount;
+        continue;
+      }
+      return nextCount;
+    }
+    // Zero rows updated: another concurrent toggle updated watcher_count first.
+    // Loop and re-read both stored and exact counts before retrying CAS.
+    expectedStoredCount = null;
+  }
+
+  return lastExactCount;
+}
+
+export interface ToggleReviewRequestWatchOptions {
+  /**
+   * Optional explicit target watch state (`true` = idempotently watch,
+   * `false` = idempotently unwatch). When omitted, toggles current state.
+   */
+  readonly desiredWatch?: boolean;
+}
+
+/**
+ * Updates or toggles the authenticated caller's watch (+1) on a review request
+ * via the server admin (`service_role`) client, strictly scoped to
+ * `caller.userId`, verifying the target request exists before provisioning any
+ * public profile, and synchronizing `review_requests.watcher_count` via CAS.
  */
 export async function toggleReviewRequestWatch(
   caller: ReviewRequestCaller,
-  requestId: string
+  requestId: string,
+  options?: ToggleReviewRequestWatchOptions
 ): Promise<ToggleReviewRequestWatchResult> {
   if (!isValidUuid(requestId)) {
     return {
@@ -662,12 +1554,12 @@ export async function toggleReviewRequestWatch(
     };
   }
 
-  const client = asSchemaClient(caller.rateClient);
-  if (!client) {
+  const adminClient = getReviewRequestsAdminClient();
+  if (!adminClient) {
     return {
       ok: false,
       status: 503,
-      code: 'SCHEMA_NOT_READY',
+      code: 'WRITE_UNAVAILABLE',
       error: 'Review request watching is temporarily unavailable.',
     };
   }
@@ -675,21 +1567,16 @@ export async function toggleReviewRequestWatch(
   const normalizedId = requestId.trim().toLowerCase();
 
   try {
-    const resolvedProfile = await resolveCallerProfileId(client, caller.userId);
-    if (!resolvedProfile.ok) {
-      return resolvedProfile;
-    }
-    const { profileId } = resolvedProfile;
-
-    const existingRes = await client
-      .from('review_request_watchers')
-      .select('request_id')
-      .eq('request_id', normalizedId)
-      .eq('profile_id', profileId)
+    // Check target request existence BEFORE provisioning a public reviewer
+    // profile so stale links / 404s never publish an unnecessary profile row.
+    const targetRes = await adminClient
+      .from('review_requests')
+      .select('id, watcher_count')
+      .eq('id', normalizedId)
       .maybeSingle();
 
-    if (existingRes.error) {
-      if (isMissingReviewRequestsSchemaError(existingRes.error)) {
+    if (targetRes.error) {
+      if (isMissingReviewRequestsSchemaError(targetRes.error)) {
         return {
           ok: false,
           status: 503,
@@ -698,8 +1585,8 @@ export async function toggleReviewRequestWatch(
             'Review request watching is temporarily unavailable while database migration is rolling out.',
         };
       }
-      log.warn('toggleReviewRequestWatch lookup error', {
-        code: existingRes.error.code,
+      log.warn('toggleReviewRequestWatch target lookup error', {
+        code: targetRes.error.code,
       });
       return {
         ok: false,
@@ -709,88 +1596,383 @@ export async function toggleReviewRequestWatch(
       };
     }
 
-    let watching: boolean;
-    if (existingRes.data) {
-      const delRes = await client
-        .from('review_request_watchers')
-        .delete()
-        .eq('request_id', normalizedId)
-        .eq('profile_id', profileId);
-      if (delRes.error) {
-        if (isMissingReviewRequestsSchemaError(delRes.error)) {
-          return {
-            ok: false,
-            status: 503,
-            code: 'SCHEMA_NOT_READY',
-            error:
-              'Review request watching is temporarily unavailable while database migration is rolling out.',
-          };
-        }
-        return {
-          ok: false,
-          status: 503,
-          code: 'WATCH_UNAVAILABLE',
-          error: 'Unable to update watch status right now.',
-        };
-      }
-      watching = false;
-    } else {
-      const insRes = await client.from('review_request_watchers').insert({
-        request_id: normalizedId,
-        profile_id: profileId,
-      });
-      if (insRes.error) {
-        if (isMissingReviewRequestsSchemaError(insRes.error)) {
-          return {
-            ok: false,
-            status: 503,
-            code: 'SCHEMA_NOT_READY',
-            error:
-              'Review request watching is temporarily unavailable while database migration is rolling out.',
-          };
-        }
-        return {
-          ok: false,
-          status: 503,
-          code: 'WATCH_UNAVAILABLE',
-          error: 'Unable to update watch status right now.',
-        };
-      }
-      watching = true;
+    if (!targetRes.data) {
+      return {
+        ok: false,
+        status: 404,
+        code: 'REQUEST_NOT_FOUND',
+        error: 'Review request not found.',
+      };
     }
 
-    const countRes = await client
-      .from('review_requests')
-      .select('watcher_count')
-      .eq('id', normalizedId)
-      .maybeSingle();
-
-    const watcherCount =
-      !countRes.error &&
-      countRes.data &&
-      typeof countRes.data === 'object' &&
-      'watcher_count' in countRes.data
-        ? toSafeInt((countRes.data as Record<string, unknown>).watcher_count, 0)
+    const rawInitialCount =
+      typeof targetRes.data === 'object' && 'watcher_count' in targetRes.data
+        ? (targetRes.data as Record<string, unknown>).watcher_count
+        : null;
+    const initialStoredCount =
+      typeof rawInitialCount === 'number' && Number.isFinite(rawInitialCount)
+        ? Math.max(0, Math.trunc(rawInitialCount))
         : null;
 
-    return {
-      ok: true,
-      requestId: normalizedId,
-      watching,
-      watcherCount,
-    };
-  } catch (err) {
-    if (!isMissingReviewRequestsSchemaError(err)) {
-      log.warn('toggleReviewRequestWatch exception', {
-        error: err instanceof Error ? err.message : String(err),
-      });
+    // For an explicit unwatch (`desiredWatch === false`), never provision a new
+    // public reviewer profile if the caller has no binding yet: they cannot be
+    // watching the request, so return a clean no-op `watching: false`.
+    let profileId: string;
+    if (options?.desiredWatch === false) {
+      const normalizedUserId =
+        typeof caller.userId === 'string' ? caller.userId.trim() : '';
+      if (!normalizedUserId || !isValidUuid(normalizedUserId)) {
+        return {
+          ok: false,
+          status: 403,
+          code: 'PROFILE_REQUIRED',
+          error: 'Sign in with a valid Rate account to manage watches.',
+        };
+      }
+      const existingBinding = await adminClient
+        .from('reviewer_profile_bindings')
+        .select('profile_id')
+        .eq('user_id', normalizedUserId)
+        .maybeSingle();
+      if (existingBinding.error) {
+        if (isMissingReviewRequestsSchemaError(existingBinding.error)) {
+          return {
+            ok: false,
+            status: 503,
+            code: 'SCHEMA_NOT_READY',
+            error:
+              'Review request watching is temporarily unavailable while database migration is rolling out.',
+          };
+        }
+        return {
+          ok: false,
+          status: 503,
+          code: 'WATCH_UNAVAILABLE',
+          error: 'Unable to update watch status right now.',
+        };
+      }
+      const boundId =
+        existingBinding.data &&
+        typeof existingBinding.data === 'object' &&
+        'profile_id' in existingBinding.data &&
+        typeof (existingBinding.data as Record<string, unknown>).profile_id ===
+          'string'
+          ? (
+              (existingBinding.data as Record<string, unknown>)
+                .profile_id as string
+            ).trim()
+          : '';
+      if (!boundId) {
+        return {
+          ok: true,
+          requestId: normalizedId,
+          watching: false,
+          watcherCount: initialStoredCount,
+        };
+      }
+      profileId = boundId;
+    } else {
+      const resolvedProfile = await resolveCallerProfileId(adminClient, caller);
+      if (!resolvedProfile.ok) {
+        return resolvedProfile;
+      }
+      profileId = resolvedProfile.profileId;
     }
+
+    return await withRequestWatchLock(normalizedId, async () => {
+      let shouldWatch: boolean;
+      if (typeof options?.desiredWatch === 'boolean') {
+        shouldWatch = options.desiredWatch;
+      } else {
+        const existingRes = await adminClient
+          .from('review_request_watchers')
+          .select('request_id')
+          .eq('request_id', normalizedId)
+          .eq('profile_id', profileId)
+          .maybeSingle();
+
+        if (existingRes.error) {
+          if (isMissingReviewRequestsSchemaError(existingRes.error)) {
+            return {
+              ok: false,
+              status: 503,
+              code: 'SCHEMA_NOT_READY',
+              error:
+                'Review request watching is temporarily unavailable while database migration is rolling out.',
+            };
+          }
+          log.warn('toggleReviewRequestWatch lookup error', {
+            code: existingRes.error.code,
+          });
+          return {
+            ok: false,
+            status: 503,
+            code: 'WATCH_UNAVAILABLE',
+            error: 'Unable to update watch status right now.',
+          };
+        }
+        shouldWatch = !existingRes.data;
+      }
+
+      let watching: boolean;
+      if (!shouldWatch) {
+        const delRes = await adminClient
+          .from('review_request_watchers')
+          .delete()
+          .eq('request_id', normalizedId)
+          .eq('profile_id', profileId);
+        if (delRes.error) {
+          if (isMissingReviewRequestsSchemaError(delRes.error)) {
+            return {
+              ok: false,
+              status: 503,
+              code: 'SCHEMA_NOT_READY',
+              error:
+                'Review request watching is temporarily unavailable while database migration is rolling out.',
+            };
+          }
+          return {
+            ok: false,
+            status: 503,
+            code: 'WATCH_UNAVAILABLE',
+            error: 'Unable to update watch status right now.',
+          };
+        }
+        watching = false;
+      } else {
+        const insRes = await adminClient
+          .from('review_request_watchers')
+          .insert({
+            request_id: normalizedId,
+            profile_id: profileId,
+          });
+        if (insRes.error) {
+          if (isUniqueViolationError(insRes.error)) {
+            watching = true;
+          } else if (isForeignKeyViolationError(insRes.error)) {
+            return {
+              ok: false,
+              status: 404,
+              code: 'REQUEST_NOT_FOUND',
+              error: 'Review request not found.',
+            };
+          } else if (isMissingReviewRequestsSchemaError(insRes.error)) {
+            return {
+              ok: false,
+              status: 503,
+              code: 'SCHEMA_NOT_READY',
+              error:
+                'Review request watching is temporarily unavailable while database migration is rolling out.',
+            };
+          } else {
+            return {
+              ok: false,
+              status: 503,
+              code: 'WATCH_UNAVAILABLE',
+              error: 'Unable to update watch status right now.',
+            };
+          }
+        } else {
+          watching = true;
+        }
+      }
+
+      // Pass `null` so syncReviewRequestWatcherCount always reads the current
+      // stored count AFTER our row mutation (never relying on pre-mutation state).
+      const watcherCount = await syncReviewRequestWatcherCount(
+        adminClient,
+        normalizedId,
+        null
+      );
+
+      return {
+        ok: true,
+        requestId: normalizedId,
+        watching,
+        watcherCount,
+      };
+    });
+  } catch (err) {
+    if (isMissingReviewRequestsSchemaError(err)) {
+      return {
+        ok: false,
+        status: 503,
+        code: 'SCHEMA_NOT_READY',
+        error:
+          'Review request watching is temporarily unavailable while database migration is rolling out.',
+      };
+    }
+    log.warn('toggleReviewRequestWatch exception', {
+      error: err instanceof Error ? err.message : String(err),
+    });
     return {
       ok: false,
       status: 503,
-      code: 'SCHEMA_NOT_READY',
-      error:
-        'Review request watching is temporarily unavailable while database migration is rolling out.',
+      code: 'WATCH_UNAVAILABLE',
+      error: 'Unable to update watch status right now. Please try again.',
+    };
+  }
+}
+
+const MAX_MY_WATCHES_REQUEST_IDS = 100;
+
+/**
+ * Returns the subset of `requestIds` currently watched by the signed-in caller
+ * (`caller.userId`), without provisioning a reviewer profile if none exists yet.
+ * Private caller-only read; never returns `profile_id` or `user_id`.
+ */
+export async function listCallerWatchedRequestIds(
+  caller: Pick<ReviewRequestCaller, 'userId'>,
+  rawIds: unknown
+): Promise<ListCallerWatchedRequestIdsResult> {
+  if (!Array.isArray(rawIds)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_IDS',
+      error: 'Provide ids as an array of up to 100 review request UUIDs.',
+    };
+  }
+
+  if (rawIds.length > MAX_MY_WATCHES_REQUEST_IDS) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_IDS',
+      error: `Provide at most ${MAX_MY_WATCHES_REQUEST_IDS} review request UUIDs.`,
+    };
+  }
+
+  const normalizedIds: string[] = [];
+  const seen = new Set<string>();
+  for (const item of rawIds) {
+    if (typeof item !== 'string' || !isValidUuid(item)) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_IDS',
+        error: 'Every entry in ids must be a valid review request UUID.',
+      };
+    }
+    const id = item.trim().toLowerCase();
+    if (!seen.has(id)) {
+      seen.add(id);
+      normalizedIds.push(id);
+    }
+  }
+
+  if (normalizedIds.length === 0) {
+    return { ok: true, watchedIds: [] };
+  }
+
+  const normalizedUserId =
+    typeof caller.userId === 'string' ? caller.userId.trim() : '';
+  if (!normalizedUserId || !isValidUuid(normalizedUserId)) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'UNAUTHENTICATED',
+      error: 'Sign in to view your watched review requests.',
+    };
+  }
+
+  const adminClient = getReviewRequestsAdminClient();
+  if (!adminClient) {
+    return {
+      ok: false,
+      status: 503,
+      code: 'WRITE_UNAVAILABLE',
+      error: 'Review request watches are temporarily unavailable.',
+    };
+  }
+
+  try {
+    const bindingRes = await adminClient
+      .from('reviewer_profile_bindings')
+      .select('profile_id')
+      .eq('user_id', normalizedUserId)
+      .maybeSingle();
+
+    if (bindingRes.error) {
+      log.warn('listCallerWatchedRequestIds binding lookup error', {
+        code: bindingRes.error.code,
+      });
+      return {
+        ok: false,
+        status: 503,
+        code: isMissingReviewRequestsSchemaError(bindingRes.error)
+          ? 'SCHEMA_NOT_READY'
+          : 'WATCH_LOOKUP_UNAVAILABLE',
+        error: 'Unable to read watch status right now.',
+      };
+    }
+
+    const profileId =
+      bindingRes.data &&
+      typeof bindingRes.data === 'object' &&
+      'profile_id' in bindingRes.data &&
+      typeof (bindingRes.data as Record<string, unknown>).profile_id ===
+        'string'
+        ? (
+            (bindingRes.data as Record<string, unknown>).profile_id as string
+          ).trim()
+        : '';
+
+    if (!profileId) {
+      return { ok: true, watchedIds: [] };
+    }
+
+    const watchRes = await adminClient
+      .from('review_request_watchers')
+      .select('request_id')
+      .eq('profile_id', profileId)
+      .in('request_id', normalizedIds);
+
+    if (watchRes.error) {
+      log.warn('listCallerWatchedRequestIds watchers lookup error', {
+        code: watchRes.error.code,
+      });
+      return {
+        ok: false,
+        status: 503,
+        code: isMissingReviewRequestsSchemaError(watchRes.error)
+          ? 'SCHEMA_NOT_READY'
+          : 'WATCH_LOOKUP_UNAVAILABLE',
+        error: 'Unable to read watch status right now.',
+      };
+    }
+
+    const watchedIds: string[] = [];
+    if (Array.isArray(watchRes.data)) {
+      for (const row of watchRes.data) {
+        if (
+          row &&
+          typeof row === 'object' &&
+          'request_id' in row &&
+          typeof (row as Record<string, unknown>).request_id === 'string'
+        ) {
+          const id = ((row as Record<string, unknown>).request_id as string)
+            .trim()
+            .toLowerCase();
+          if (seen.has(id)) {
+            watchedIds.push(id);
+          }
+        }
+      }
+    }
+
+    return { ok: true, watchedIds };
+  } catch (err) {
+    log.warn('listCallerWatchedRequestIds exception', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return {
+      ok: false,
+      status: 503,
+      code: isMissingReviewRequestsSchemaError(err)
+        ? 'SCHEMA_NOT_READY'
+        : 'WATCH_LOOKUP_UNAVAILABLE',
+      error: 'Unable to read watch status right now.',
     };
   }
 }

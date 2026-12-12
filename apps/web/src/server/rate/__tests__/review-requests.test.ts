@@ -2,21 +2,32 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  buildBaselineReviewerSlug,
   createReviewRequest,
+  deriveBaselineReviewerDisplayName,
+  isReviewRequestsWriteAvailable,
   isValidUuid,
+  listCallerWatchedRequestIds,
   listReviewRequests,
   normalizeRequestSort,
   parseRequestSourceUrl,
+  resetReviewRequestsRateLimitersForTests,
+  resetReviewRequestsTestOverrides,
   sanitizeRequestInput,
+  setReviewRequestsTestOverrides,
   toggleReviewRequestWatch,
+  type ReviewRequestsSchemaClient,
 } from '../review-requests';
 
-function makeErrorClient(error: Record<string, unknown>) {
+function makeErrorClient(
+  error: Record<string, unknown>
+): ReviewRequestsSchemaClient {
   const result = Promise.resolve({ data: null, error, count: null });
   const builder: Record<string, unknown> = {};
   const chainMethods = [
     'select',
     'insert',
+    'update',
     'delete',
     'eq',
     'gt',
@@ -32,6 +43,21 @@ function makeErrorClient(error: Record<string, unknown>) {
   builder.then = result.then.bind(result);
   return {
     from: () => builder,
+  } as unknown as ReviewRequestsSchemaClient;
+}
+
+/**
+ * Sentinel user-scoped client that throws if ANY write/read method is invoked on it.
+ * Proves that write mutations strictly use the server admin (service_role) client
+ * rather than `caller.rateClient` (DOS/Rate#3710).
+ */
+function makeForbiddenCallerRateClient(): unknown {
+  return {
+    from(table: string) {
+      throw new Error(
+        `FORBIDDEN: caller.rateClient.from(${table}) must never be called for service-role-only writes`
+      );
+    },
   };
 }
 
@@ -55,7 +81,10 @@ function makeErrorClient(error: Record<string, unknown>) {
   const encodedControls = parseRequestSourceUrl(
     'https://shopee.vn/Sony%00WH%07-1000XM6'
   );
-  assert.ok(encodedControls, 'URL with percent-encoded controls should parse safely');
+  assert.ok(
+    encodedControls,
+    'URL with percent-encoded controls should parse safely'
+  );
   assert.equal(
     /\p{Cc}/u.test(encodedControls.suggestedTitle),
     false,
@@ -180,11 +209,15 @@ async function runAsyncTests() {
   const missingTableErrors = [
     { code: 'PGRST205', message: 'Could not find the table in schema cache' },
     { status: 404, message: 'Not Found' },
-    { code: '42P01', message: 'relation "rate.review_requests" does not exist' },
+    {
+      code: '42P01',
+      message: 'relation "rate.review_requests" does not exist',
+    },
   ];
 
   for (const err of missingTableErrors) {
     const client = makeErrorClient(err);
+    setReviewRequestsTestOverrides({ adminClient: client });
 
     const listed = await listReviewRequests({ sort: 'hot', client });
     assert.equal(listed.ok, true);
@@ -193,8 +226,11 @@ async function runAsyncTests() {
     assert.equal(listed.totalOpenCount, 0);
 
     const created = await createReviewRequest(
-      { userId: '00000000-0000-0000-0000-000000000001', rateClient: client },
-      { requested_title: 'Breville Barista Express', bounty_rate: 20 }
+      {
+        userId: '00000000-0000-0000-0000-000000000001',
+        rateClient: makeForbiddenCallerRateClient(),
+      },
+      { requested_title: 'Breville Barista Express', bounty_rate: 0 }
     );
     assert.equal(created.ok, false);
     if (!created.ok) {
@@ -203,7 +239,10 @@ async function runAsyncTests() {
     }
 
     const watched = await toggleReviewRequestWatch(
-      { userId: '00000000-0000-0000-0000-000000000001', rateClient: client },
+      {
+        userId: '00000000-0000-0000-0000-000000000001',
+        rateClient: makeForbiddenCallerRateClient(),
+      },
       '11111111-2222-3333-4444-555555555555'
     );
     assert.equal(watched.ok, false);
@@ -212,12 +251,58 @@ async function runAsyncTests() {
       assert.equal(watched.code, 'SCHEMA_NOT_READY');
     }
   }
+  resetReviewRequestsTestOverrides();
+
+  // Fail closed with 503 WRITE_UNAVAILABLE when server admin client is unconfigured
+  {
+    setReviewRequestsTestOverrides({ adminClient: null });
+    const created = await createReviewRequest(
+      {
+        userId: '00000000-0000-0000-0000-000000000001',
+        rateClient: makeForbiddenCallerRateClient(),
+      },
+      { requested_title: 'Breville Barista Express', bounty_rate: 0 }
+    );
+    assert.equal(created.ok, false);
+    if (!created.ok) {
+      assert.equal(created.status, 503);
+      assert.equal(created.code, 'WRITE_UNAVAILABLE');
+    }
+
+    // Unbacked bounty_rate > 0 must be rejected with 400 BOUNTY_NOT_ENABLED before touching DB
+    const unbackedBounty = await createReviewRequest(
+      {
+        userId: '00000000-0000-0000-0000-000000000001',
+        rateClient: makeForbiddenCallerRateClient(),
+      },
+      { requested_title: 'Breville Barista Express', bounty_rate: 1000 }
+    );
+    assert.equal(unbackedBounty.ok, false);
+    if (!unbackedBounty.ok) {
+      assert.equal(unbackedBounty.status, 400);
+      assert.equal(unbackedBounty.code, 'BOUNTY_NOT_ENABLED');
+    }
+
+    const watched = await toggleReviewRequestWatch(
+      {
+        userId: '00000000-0000-0000-0000-000000000001',
+        rateClient: makeForbiddenCallerRateClient(),
+      },
+      '11111111-2222-3333-4444-555555555555'
+    );
+    assert.equal(watched.ok, false);
+    if (!watched.ok) {
+      assert.equal(watched.status, 503);
+      assert.equal(watched.code, 'WRITE_UNAVAILABLE');
+    }
+    resetReviewRequestsTestOverrides();
+  }
 
   // Invalid UUID on watch returns 400
   const invalidWatch = await toggleReviewRequestWatch(
     {
       userId: '00000000-0000-0000-0000-000000000001',
-      rateClient: makeErrorClient({ code: 'PGRST205' }),
+      rateClient: makeForbiddenCallerRateClient(),
     },
     'bad-id'
   );
@@ -226,12 +311,84 @@ async function runAsyncTests() {
     assert.equal(invalidWatch.status, 400);
   }
 
+  // 5b. PII-safe display_name and slug derivation (never leaks raw email or user_id)
+  {
+    assert.equal(
+      deriveBaselineReviewerDisplayName({
+        email: 'secret.person+tag@company.vn',
+        user: { user_metadata: { full_name: 'Nguyễn Minh Khoa' } },
+      }),
+      'Nguyễn Minh Khoa'
+    );
+    // Email stored in user_metadata.full_name must NOT leak local part or domain -> neutral fallback
+    const fromMetaEmail = deriveBaselineReviewerDisplayName({
+      email: 'fallback@example.com',
+      user: { user_metadata: { full_name: '0901234567+work@secret-corp.vn' } },
+    });
+    assert.equal(fromMetaEmail, 'Rate Member');
+
+    // Email local part mirrored into user_metadata.full_name (e.g. by signup fallback) must ALSO be rejected
+    assert.equal(
+      deriveBaselineReviewerDisplayName({
+        email: '0901234567@corp.vn',
+        user: { user_metadata: { full_name: '0901234567' } },
+      }),
+      'Rate Member'
+    );
+    assert.equal(
+      deriveBaselineReviewerDisplayName({
+        email: 'linh.pham+tag@gmail.com',
+        user: { user_metadata: { full_name: 'linh.pham' } },
+      }),
+      'Rate Member'
+    );
+
+    // Only login email provided -> NEVER publish local part (may contain phone/employee ID)
+    const fromEmail = deriveBaselineReviewerDisplayName({
+      email: 'linh.pham+promo@gmail.com',
+    });
+    assert.equal(fromEmail, 'Rate Member');
+
+    // Empty caller -> safe fallback
+    assert.equal(
+      deriveBaselineReviewerDisplayName({ email: 'a@b.co' }),
+      'Rate Member'
+    );
+    assert.equal(deriveBaselineReviewerDisplayName({}), 'Rate Member');
+
+    // Slug format & Vietnamese diacritic normalization
+    const vnSlug = buildBaselineReviewerSlug('Nguyễn Đắc Minh');
+    assert.match(vnSlug, /^nguyen-dac-minh-[0-9a-f]{8}$/);
+    assert.ok(vnSlug.length <= 80);
+
+    const defaultSlug = buildBaselineReviewerSlug('Rate Member');
+    assert.match(defaultSlug, /^member-[0-9a-f]{8}$/);
+
+    const unsafeSlug = buildBaselineReviewerSlug('__proto__');
+    assert.match(unsafeSlug, /^member-[0-9a-f]{8}$/);
+
+    // Surrogate-pair truncation boundary: emoji spanning UTF-16 index 79-80 must not leave a trailing lone surrogate
+    const boundaryName = deriveBaselineReviewerDisplayName({
+      user: { user_metadata: { full_name: `${'A'.repeat(79)}🔥` } },
+    });
+    assert.equal(boundaryName, 'A'.repeat(79));
+    assert.equal(
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(
+        boundaryName
+      ),
+      false,
+      'Display name must never end with a lone UTF-16 surrogate'
+    );
+  }
+
   // Guard: public listReviewRequests must never query reviewer_profile_bindings or user_id
   const source = readFileSync(
     join(__dirname, '..', 'review-requests.ts'),
     'utf8'
   );
-  const listFnStart = source.indexOf('export async function listReviewRequests');
+  const listFnStart = source.indexOf(
+    'export async function listReviewRequests'
+  );
   const createFnStart = source.indexOf(
     'export async function createReviewRequest'
   );
@@ -248,21 +405,32 @@ async function runAsyncTests() {
     'Public listReviewRequests must never reference user_id'
   );
 
-  // 6. Per-user profile_id scoping on createReviewRequest & toggleReviewRequestWatch
+  // 6. Service-role admin writes, profile auto-provisioning, race handling & watcher_count sync
   interface RecordedCall {
     table: string;
-    op: 'select' | 'insert' | 'delete';
+    op: 'select' | 'insert' | 'update' | 'delete';
+    selectOpts?: { count?: string; head?: boolean };
     payload?: Record<string, unknown>;
     eqs: Array<[string, unknown]>;
   }
 
-  function makeStatefulWriteClient(opts: {
+  function makeStatefulAdminClient(opts: {
     bindingProfileId: string | null;
+    winningProfileIdOnRace?: string;
+    failProfileSlugConflictTimes?: number;
+    failBindingInsertError?: Record<string, unknown>;
+    requestExists?: boolean;
     existingWatcher: boolean;
     failCountRead?: boolean;
     watcherCountAfter?: number;
+    insertWatchError?: Record<string, unknown>;
   }) {
     const calls: RecordedCall[] = [];
+    let currentBindingProfileId = opts.bindingProfileId;
+    let remainingSlugConflicts = opts.failProfileSlugConflictTimes ?? 0;
+    let provisionedProfile: Record<string, unknown> | null = null;
+    let profileSeq = 0;
+
     return {
       calls,
       client: {
@@ -271,33 +439,95 @@ async function runAsyncTests() {
           calls.push(call);
           const execute = () => {
             if (table === 'reviewer_profile_bindings') {
-              return Promise.resolve({
-                data: opts.bindingProfileId
-                  ? { profile_id: opts.bindingProfileId }
-                  : null,
-                error: null,
-              });
+              if (call.op === 'select') {
+                return Promise.resolve({
+                  data: currentBindingProfileId
+                    ? { profile_id: currentBindingProfileId }
+                    : null,
+                  error: null,
+                });
+              }
+              if (call.op === 'insert') {
+                if (opts.failBindingInsertError) {
+                  if (
+                    opts.failBindingInsertError.code === '23505' &&
+                    opts.winningProfileIdOnRace
+                  ) {
+                    currentBindingProfileId = opts.winningProfileIdOnRace;
+                  }
+                  return Promise.resolve({
+                    data: null,
+                    error: opts.failBindingInsertError,
+                  });
+                }
+                const pid = String(call.payload?.profile_id ?? '');
+                currentBindingProfileId = pid;
+                return Promise.resolve({
+                  data: { profile_id: pid },
+                  error: null,
+                });
+              }
             }
+
             if (table === 'reviewer_profiles') {
+              if (call.op === 'insert') {
+                if (remainingSlugConflicts > 0) {
+                  remainingSlugConflicts -= 1;
+                  return Promise.resolve({
+                    data: null,
+                    error: {
+                      code: '23505',
+                      message:
+                        'duplicate key value violates unique constraint "reviewer_profiles_slug_key"',
+                    },
+                  });
+                }
+                profileSeq += 1;
+                const newId = `77777777-8888-4999-8aaa-00000000000${profileSeq}`;
+                provisionedProfile = {
+                  id: newId,
+                  slug: call.payload?.slug,
+                  display_name: call.payload?.display_name,
+                  rank_tier: 'bronze',
+                  level: 1,
+                  identity_level: call.payload?.identity_level ?? 0,
+                };
+                return Promise.resolve({
+                  data: { id: newId },
+                  error: null,
+                });
+              }
+              if (call.op === 'delete') {
+                return Promise.resolve({ data: null, error: null });
+              }
+              const lookupId = call.eqs.find(([c]) => c === 'id')?.[1];
+              if (provisionedProfile && provisionedProfile.id === lookupId) {
+                return Promise.resolve({
+                  data: provisionedProfile,
+                  error: null,
+                });
+              }
               return Promise.resolve({
-                data: opts.bindingProfileId
+                data: currentBindingProfileId
                   ? {
-                      id: opts.bindingProfileId,
+                      id: currentBindingProfileId,
                       slug: 'minh-khoa',
                       display_name: 'Minh Khoa N.',
                       rank_tier: 'gold',
                       level: 14,
-                      identity_level: 'phone',
+                      identity_level: 2,
                     }
                   : null,
                 error: null,
               });
             }
+
             if (table === 'review_requests' && call.op === 'insert') {
               return Promise.resolve({
                 data: {
                   id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
-                  requester_profile_id: call.payload?.requester_profile_id ?? null,
+                  requester_profile_id:
+                    call.payload?.requester_profile_id ?? null,
                   item_id: null,
                   requested_title: call.payload?.requested_title ?? 'Untitled',
                   source_url: call.payload?.source_url ?? null,
@@ -312,19 +542,42 @@ async function runAsyncTests() {
                 error: null,
               });
             }
+
             if (table === 'review_requests' && call.op === 'select') {
-              if (opts.failCountRead) {
-                return Promise.resolve({
-                  data: null,
-                  error: { code: '57014', message: 'statement timeout' },
-                });
+              if (opts.requestExists === false) {
+                return Promise.resolve({ data: null, error: null });
               }
               return Promise.resolve({
-                data: { watcher_count: opts.watcherCountAfter ?? 5 },
+                data: {
+                  id: '11111111-2222-3333-4444-555555555555',
+                  watcher_count: 1,
+                },
                 error: null,
               });
             }
+
+            if (table === 'review_requests' && call.op === 'update') {
+              return Promise.resolve({
+                data: [{ watcher_count: call.payload?.watcher_count ?? 0 }],
+                error: null,
+              });
+            }
+
             if (table === 'review_request_watchers') {
+              if (call.op === 'select' && call.selectOpts?.head) {
+                if (opts.failCountRead) {
+                  return Promise.resolve({
+                    data: null,
+                    error: { code: '57014', message: 'statement timeout' },
+                    count: null,
+                  });
+                }
+                return Promise.resolve({
+                  data: null,
+                  error: null,
+                  count: opts.watcherCountAfter ?? 5,
+                });
+              }
               if (call.op === 'select') {
                 return Promise.resolve({
                   data: opts.existingWatcher
@@ -333,17 +586,33 @@ async function runAsyncTests() {
                   error: null,
                 });
               }
+              if (call.op === 'insert' && opts.insertWatchError) {
+                return Promise.resolve({
+                  data: null,
+                  error: opts.insertWatchError,
+                });
+              }
               return Promise.resolve({ data: null, error: null });
             }
+
             return Promise.resolve({ data: null, error: null });
           };
 
           const builder: Record<string, unknown> = {
-            select() {
+            select(
+              _cols: string,
+              selectOpts?: { count?: string; head?: boolean }
+            ) {
+              if (selectOpts) call.selectOpts = selectOpts;
               return builder;
             },
             insert(values: Record<string, unknown>) {
               call.op = 'insert';
+              call.payload = values;
+              return builder;
+            },
+            update(values: Record<string, unknown>) {
+              call.op = 'update';
               call.payload = values;
               return builder;
             },
@@ -370,7 +639,7 @@ async function runAsyncTests() {
           };
           return builder;
         },
-      },
+      } as unknown as ReviewRequestsSchemaClient,
     };
   }
 
@@ -378,54 +647,576 @@ async function runAsyncTests() {
   const profileId = '99999999-8888-7777-6666-555555555555';
   const requestId = '11111111-2222-3333-4444-555555555555';
 
-  // 6a. createReviewRequest sets requester_profile_id and enriches requester
+  // 6a. createReviewRequest uses admin client (never caller.rateClient), sets requester_profile_id, and seeds initial watcher
   {
-    const mock = makeStatefulWriteClient({
+    const mock = makeStatefulAdminClient({
       bindingProfileId: profileId,
       existingWatcher: false,
     });
+    setReviewRequestsTestOverrides({ adminClient: mock.client });
+
     const res = await createReviewRequest(
-      { userId, rateClient: mock.client },
-      { requested_title: 'Breville Barista Express', bounty_rate: 50 }
+      { userId, rateClient: makeForbiddenCallerRateClient() },
+      { requested_title: 'Breville Barista Express', bounty_rate: 0 }
     );
     assert.equal(res.ok, true);
     if (res.ok) {
       assert.equal(res.request.requester_profile_id, profileId);
       assert.ok(res.request.requester, 'requester should be populated on 201');
       assert.equal(res.request.requester?.slug, 'minh-khoa');
+      assert.equal(res.request.requester?.identity_level, 'phone');
     }
     const insertCall = mock.calls.find(
       (c) => c.table === 'review_requests' && c.op === 'insert'
     );
     assert.equal(insertCall?.payload?.requester_profile_id, profileId);
+
+    const seedWatchCall = mock.calls.find(
+      (c) => c.table === 'review_request_watchers' && c.op === 'insert'
+    );
+    assert.deepEqual(seedWatchCall?.payload, {
+      request_id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+      profile_id: profileId,
+    });
+    resetReviewRequestsTestOverrides();
   }
 
-  // 6b. Missing reviewer_profile_bindings returns 403 PROFILE_REQUIRED
+  // 6b. Missing reviewer_profile_bindings auto-provisions baseline rate_member profile + binding (with slug conflict retry)
   {
-    const mock = makeStatefulWriteClient({
+    const mock = makeStatefulAdminClient({
       bindingProfileId: null,
+      failProfileSlugConflictTimes: 1,
       existingWatcher: false,
     });
+    setReviewRequestsTestOverrides({ adminClient: mock.client });
+
     const res = await createReviewRequest(
-      { userId, rateClient: mock.client },
+      {
+        userId,
+        email: 'lan.anh+vip@example.com',
+        user: {
+          email: 'lan.anh+vip@example.com',
+          email_confirmed_at: '2026-12-01T00:00:00Z',
+          user_metadata: {},
+        },
+        rateClient: makeForbiddenCallerRateClient(),
+      },
       { requested_title: 'Breville Barista Express' }
+    );
+    assert.equal(res.ok, true);
+    const profileInserts = mock.calls.filter(
+      (c) => c.table === 'reviewer_profiles' && c.op === 'insert'
+    );
+    assert.equal(
+      profileInserts.length,
+      2,
+      'Should retry profile insert once on 23505 slug collision'
+    );
+    const createdPayload = profileInserts[1]?.payload;
+    assert.equal(createdPayload?.profile_kind, 'rate_member');
+    assert.equal(createdPayload?.display_name, 'Rate Member');
+    assert.equal(createdPayload?.identity_level, 1);
+    assert.match(String(createdPayload?.slug), /^member-[0-9a-f]{8}$/);
+    assert.equal(String(createdPayload?.display_name).includes('@'), false);
+    assert.equal(String(createdPayload?.slug).includes('lan'), false);
+    assert.equal(String(createdPayload?.slug).includes('@'), false);
+
+    const bindInsert = mock.calls.find(
+      (c) => c.table === 'reviewer_profile_bindings' && c.op === 'insert'
+    );
+    assert.equal(bindInsert?.payload?.user_id, userId);
+    assert.equal(
+      bindInsert?.payload?.email_verified_at,
+      '2026-12-01T00:00:00.000Z'
+    );
+    resetReviewRequestsTestOverrides();
+  }
+
+  // 6b-race. Concurrent 23505 on reviewer_profile_bindings cleans up orphan profile and re-selects winning binding
+  {
+    const winningProfileId = '88888888-7777-4666-8555-444444444444';
+    const mock = makeStatefulAdminClient({
+      bindingProfileId: null,
+      winningProfileIdOnRace: winningProfileId,
+      failBindingInsertError: {
+        code: '23505',
+        message:
+          'duplicate key value violates unique constraint "reviewer_profile_bindings_user_id_key"',
+      },
+      existingWatcher: false,
+    });
+    setReviewRequestsTestOverrides({ adminClient: mock.client });
+
+    const res = await createReviewRequest(
+      {
+        userId,
+        email: 'race@example.com',
+        rateClient: makeForbiddenCallerRateClient(),
+      },
+      { requested_title: 'Concurrent Review Request' }
+    );
+    assert.equal(res.ok, true);
+    if (res.ok) {
+      assert.equal(res.request.requester_profile_id, winningProfileId);
+    }
+    const orphanCleanup = mock.calls.find(
+      (c) => c.table === 'reviewer_profiles' && c.op === 'delete'
+    );
+    assert.ok(
+      orphanCleanup,
+      'Orphan reviewer_profiles row must be deleted after 23505 binding race'
+    );
+    assert.deepEqual(orphanCleanup?.eqs, [
+      ['id', '77777777-8888-4999-8aaa-000000000001'],
+    ]);
+    resetReviewRequestsTestOverrides();
+  }
+
+  // 6b-3. Foreign key violation (23503) on invalid item_id / category_slug maps to 400 INVALID_REFERENCE (not 503)
+  {
+    const fkClient = {
+      from(table: string) {
+        const q: Record<string, unknown> = {
+          select: () => q,
+          insert: () => q,
+          eq: () => q,
+          async maybeSingle() {
+            if (table === 'reviewer_profile_bindings') {
+              return { data: { profile_id: profileId }, error: null };
+            }
+            return { data: null, error: null };
+          },
+          async single() {
+            if (table === 'review_requests') {
+              return {
+                data: null,
+                error: {
+                  code: '23503',
+                  message: 'violates foreign key constraint',
+                },
+              };
+            }
+            return { data: null, error: null };
+          },
+        };
+        return q;
+      },
+    } as unknown as ReviewRequestsSchemaClient;
+    setReviewRequestsTestOverrides({ adminClient: fkClient });
+
+    const fkRes = await createReviewRequest(
+      { userId, rateClient: makeForbiddenCallerRateClient() },
+      {
+        requested_title: 'Product with invalid category',
+        category_slug: 'nonexistent-category',
+      }
+    );
+    assert.equal(fkRes.ok, false);
+    if (!fkRes.ok) {
+      assert.equal(fkRes.status, 400);
+      assert.equal(fkRes.code, 'INVALID_REFERENCE');
+    }
+    resetReviewRequestsTestOverrides();
+  }
+
+  // 6b-4. Thrown binding insert still cleans up orphan profile and returns 503 WRITE_UNAVAILABLE (not SCHEMA_NOT_READY)
+  {
+    const deletedProfileIds: string[] = [];
+    const throwingBindClient = {
+      from(table: string) {
+        let mode: 'select' | 'insert' | 'delete' = 'select';
+        const q: Record<string, unknown> = {
+          select: () => q,
+          insert: () => {
+            mode = 'insert';
+            return q;
+          },
+          delete: () => {
+            mode = 'delete';
+            return q;
+          },
+          eq: (_col: string, val: unknown) => {
+            if (table === 'reviewer_profiles' && mode === 'delete') {
+              deletedProfileIds.push(String(val));
+            }
+            return q;
+          },
+          async maybeSingle() {
+            return { data: null, error: null };
+          },
+          async single() {
+            if (table === 'reviewer_profiles') {
+              return {
+                data: { id: 'orphan-profile-id-throw' },
+                error: null,
+              };
+            }
+            if (table === 'reviewer_profile_bindings') {
+              throw new Error('transient network timeout');
+            }
+            return { data: null, error: null };
+          },
+          then(onfulfilled?: (v: unknown) => unknown) {
+            return Promise.resolve({ data: null, error: null }).then(
+              onfulfilled
+            );
+          },
+        };
+        return q;
+      },
+    } as unknown as ReviewRequestsSchemaClient;
+    setReviewRequestsTestOverrides({ adminClient: throwingBindClient });
+
+    const res = await createReviewRequest(
+      { userId, rateClient: makeForbiddenCallerRateClient() },
+      { requested_title: 'Transient binding throw test' }
     );
     assert.equal(res.ok, false);
     if (!res.ok) {
-      assert.equal(res.status, 403);
-      assert.equal(res.code, 'PROFILE_REQUIRED');
+      assert.equal(res.status, 503);
+      assert.equal(res.code, 'WRITE_UNAVAILABLE');
     }
+    assert.deepEqual(deletedProfileIds, ['orphan-profile-id-throw']);
+    resetReviewRequestsTestOverrides();
   }
 
-  // 6c. toggleReviewRequestWatch (watch) inserts with profile_id and preserves watcherCount: null on count read failure
+  // 6b-5. Ambiguous transport throw where binding ACTUALLY committed keeps the profile and succeeds (never cascade-deletes!)
   {
-    const mock = makeStatefulWriteClient({
+    const deletedProfileIds: string[] = [];
+    let bindingSelectCount = 0;
+    const committedOnThrowClient = {
+      from(table: string) {
+        let mode: 'select' | 'insert' | 'delete' = 'select';
+        const q: Record<string, unknown> = {
+          select: () => q,
+          insert: () => {
+            mode = 'insert';
+            return q;
+          },
+          delete: () => {
+            mode = 'delete';
+            return q;
+          },
+          eq: (_col: string, val: unknown) => {
+            if (table === 'reviewer_profiles' && mode === 'delete') {
+              deletedProfileIds.push(String(val));
+            }
+            return q;
+          },
+          async maybeSingle() {
+            if (table === 'reviewer_profile_bindings') {
+              bindingSelectCount += 1;
+              // 1st lookup: not found before insert; 2nd lookup after throw: committed!
+              if (bindingSelectCount === 1) {
+                return { data: null, error: null };
+              }
+              return {
+                data: { profile_id: 'committed-profile-id' },
+                error: null,
+              };
+            }
+            if (table === 'reviewer_profiles') {
+              return {
+                data: {
+                  id: 'committed-profile-id',
+                  slug: 'member-deadbeef',
+                  display_name: 'Rate Member',
+                  rank_tier: 'bronze',
+                  level: 1,
+                  identity_level: 0,
+                },
+                error: null,
+              };
+            }
+            return { data: null, error: null };
+          },
+          async single() {
+            if (table === 'reviewer_profiles') {
+              return { data: { id: 'committed-profile-id' }, error: null };
+            }
+            if (table === 'reviewer_profile_bindings') {
+              throw new Error('socket hang up after DB commit');
+            }
+            if (table === 'review_requests') {
+              return {
+                data: {
+                  id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+                  requester_profile_id: 'committed-profile-id',
+                  item_id: null,
+                  requested_title: 'Committed binding recovery test',
+                  source_url: null,
+                  category_slug: null,
+                  question_note: null,
+                  bounty_rate: 0,
+                  watcher_count: 1,
+                  status: 'open',
+                  fulfilled_review_id: null,
+                  created_at: '2026-12-12T00:00:00.000Z',
+                },
+                error: null,
+              };
+            }
+            return { data: null, error: null };
+          },
+          then(onfulfilled?: (v: unknown) => unknown) {
+            return Promise.resolve({ data: null, error: null }).then(
+              onfulfilled
+            );
+          },
+        };
+        return q;
+      },
+    } as unknown as ReviewRequestsSchemaClient;
+    setReviewRequestsTestOverrides({ adminClient: committedOnThrowClient });
+
+    const res = await createReviewRequest(
+      { userId, rateClient: makeForbiddenCallerRateClient() },
+      { requested_title: 'Committed binding recovery test' }
+    );
+    assert.equal(res.ok, true);
+    if (res.ok) {
+      assert.equal(res.request.requester_profile_id, 'committed-profile-id');
+      assert.equal(res.watching, true);
+    }
+    assert.deepEqual(
+      deletedProfileIds,
+      [],
+      'Committed profile must NEVER be deleted after an ambiguous transport throw'
+    );
+    resetReviewRequestsTestOverrides();
+  }
+
+  // 6b-5b. Resolved PostgREST fetch failure ({ error, status: 0 }, non-throwing) where binding ACTUALLY committed ALSO keeps profile!
+  {
+    const deletedProfileIds: string[] = [];
+    let bindingSelectCount = 0;
+    const resolvedFetchFailClient = {
+      from(table: string) {
+        let mode: 'select' | 'insert' | 'delete' = 'select';
+        const q: Record<string, unknown> = {
+          select: () => q,
+          insert: () => {
+            mode = 'insert';
+            return q;
+          },
+          delete: () => {
+            mode = 'delete';
+            return q;
+          },
+          eq: (_col: string, val: unknown) => {
+            if (table === 'reviewer_profiles' && mode === 'delete') {
+              deletedProfileIds.push(String(val));
+            }
+            return q;
+          },
+          async maybeSingle() {
+            if (table === 'reviewer_profile_bindings') {
+              bindingSelectCount += 1;
+              if (bindingSelectCount === 1) {
+                return { data: null, error: null };
+              }
+              return {
+                data: { profile_id: 'committed-after-status-0' },
+                error: null,
+              };
+            }
+            if (table === 'reviewer_profiles') {
+              return {
+                data: {
+                  id: 'committed-after-status-0',
+                  slug: 'member-cafebabe',
+                  display_name: 'Rate Member',
+                  rank_tier: 'bronze',
+                  level: 1,
+                  identity_level: 0,
+                },
+                error: null,
+              };
+            }
+            return { data: null, error: null };
+          },
+          async single() {
+            if (table === 'reviewer_profiles') {
+              return {
+                data: { id: 'committed-after-status-0' },
+                error: null,
+              };
+            }
+            if (table === 'reviewer_profile_bindings') {
+              // PostgREST resolves fetch errors as `{ data: null, error, status: 0 }` without throwing
+              return {
+                data: null,
+                error: { status: 0, message: 'TypeError: fetch failed' },
+              };
+            }
+            if (table === 'review_requests') {
+              return {
+                data: {
+                  id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+                  requester_profile_id: 'committed-after-status-0',
+                  item_id: null,
+                  requested_title: 'Resolved fetch error recovery test',
+                  source_url: null,
+                  category_slug: null,
+                  question_note: null,
+                  bounty_rate: 0,
+                  watcher_count: 1,
+                  status: 'open',
+                  fulfilled_review_id: null,
+                  created_at: '2026-12-12T00:00:00.000Z',
+                },
+                error: null,
+              };
+            }
+            return { data: null, error: null };
+          },
+          then(onfulfilled?: (v: unknown) => unknown) {
+            return Promise.resolve({ data: null, error: null }).then(
+              onfulfilled
+            );
+          },
+        };
+        return q;
+      },
+    } as unknown as ReviewRequestsSchemaClient;
+    setReviewRequestsTestOverrides({ adminClient: resolvedFetchFailClient });
+
+    const res = await createReviewRequest(
+      { userId, rateClient: makeForbiddenCallerRateClient() },
+      { requested_title: 'Resolved fetch error recovery test' }
+    );
+    assert.equal(res.ok, true);
+    if (res.ok) {
+      assert.equal(
+        res.request.requester_profile_id,
+        'committed-after-status-0'
+      );
+    }
+    assert.deepEqual(
+      deletedProfileIds,
+      [],
+      'Committed profile must NEVER be deleted on resolved PostgREST fetch failure'
+    );
+    resetReviewRequestsTestOverrides();
+  }
+
+  // 6b-7. Explicit unwatch (desiredWatch: false) for an unbound user is a clean no-op without provisioning a public reviewer profile
+  {
+    const requestId = '11111111-1111-4111-8111-111111111111';
+    const insertedTables: string[] = [];
+    const unboundUnwatchClient = {
+      from(table: string) {
+        const q: Record<string, unknown> = {
+          select: () => q,
+          insert: () => {
+            insertedTables.push(table);
+            return q;
+          },
+          eq: () => q,
+          async maybeSingle() {
+            if (table === 'review_requests') {
+              return {
+                data: { id: requestId, watcher_count: 3 },
+                error: null,
+              };
+            }
+            if (table === 'reviewer_profile_bindings') {
+              return { data: null, error: null };
+            }
+            return { data: null, error: null };
+          },
+        };
+        return q;
+      },
+    } as unknown as ReviewRequestsSchemaClient;
+    setReviewRequestsTestOverrides({ adminClient: unboundUnwatchClient });
+
+    const res = await toggleReviewRequestWatch(
+      { userId, rateClient: makeForbiddenCallerRateClient() },
+      requestId,
+      { desiredWatch: false }
+    );
+    assert.equal(res.ok, true);
+    if (res.ok) {
+      assert.equal(res.watching, false);
+      assert.equal(res.watcherCount, 3);
+    }
+    assert.deepEqual(
+      insertedTables,
+      [],
+      'Explicit unwatch for an unbound user must never insert into reviewer_profiles or reviewer_profile_bindings'
+    );
+    resetReviewRequestsTestOverrides();
+  }
+
+  // 6b-8. listCallerWatchedRequestIds returns 503 SCHEMA_NOT_READY on 42501 permission denied instead of empty 200
+  {
+    const deniedAdminClient = {
+      from() {
+        const q: Record<string, unknown> = {
+          select: () => q,
+          eq: () => q,
+          in: () => q,
+          async maybeSingle() {
+            return {
+              data: null,
+              error: {
+                code: '42501',
+                message:
+                  'permission denied for table reviewer_profile_bindings',
+              },
+            };
+          },
+        };
+        return q;
+      },
+    } as unknown as ReviewRequestsSchemaClient;
+    setReviewRequestsTestOverrides({ adminClient: deniedAdminClient });
+
+    const res = await listCallerWatchedRequestIds({ userId }, [
+      '11111111-1111-4111-8111-111111111111',
+    ]);
+    assert.equal(res.ok, false);
+    if (!res.ok) {
+      assert.equal(res.status, 503);
+      assert.equal(res.code, 'SCHEMA_NOT_READY');
+    }
+    resetReviewRequestsTestOverrides();
+  }
+
+  // 6b-6. Initial watcher seed failure reports watching=false and reconciles watcher_count to 0
+  {
+    const mock = makeStatefulAdminClient({
+      bindingProfileId: profileId,
+      existingWatcher: false,
+      insertWatchError: { code: '57014', message: 'statement timeout' },
+      watcherCountAfter: 0,
+    });
+    setReviewRequestsTestOverrides({ adminClient: mock.client });
+
+    const res = await createReviewRequest(
+      { userId, rateClient: makeForbiddenCallerRateClient() },
+      { requested_title: 'Seed watch failure test' }
+    );
+    assert.equal(res.ok, true);
+    if (res.ok) {
+      assert.equal(res.watching, false);
+      assert.equal(res.request.watcher_count, 0);
+    }
+    resetReviewRequestsTestOverrides();
+  }
+
+  // 6c. toggleReviewRequestWatch (watch) inserts via admin client, syncs watcher_count, and preserves null on count read failure
+  {
+    const mock = makeStatefulAdminClient({
       bindingProfileId: profileId,
       existingWatcher: false,
       failCountRead: true,
     });
+    setReviewRequestsTestOverrides({ adminClient: mock.client });
+
     const res = await toggleReviewRequestWatch(
-      { userId, rateClient: mock.client },
+      { userId, rateClient: makeForbiddenCallerRateClient() },
       requestId
     );
     assert.equal(res.ok, true);
@@ -438,7 +1229,10 @@ async function runAsyncTests() {
       );
     }
     const lookupCall = mock.calls.find(
-      (c) => c.table === 'review_request_watchers' && c.op === 'select'
+      (c) =>
+        c.table === 'review_request_watchers' &&
+        c.op === 'select' &&
+        !c.selectOpts?.head
     );
     assert.deepEqual(lookupCall?.eqs, [
       ['request_id', requestId],
@@ -451,17 +1245,20 @@ async function runAsyncTests() {
       request_id: requestId,
       profile_id: profileId,
     });
+    resetReviewRequestsTestOverrides();
   }
 
-  // 6d. toggleReviewRequestWatch (unwatch) scopes delete by both request_id and profile_id
+  // 6d. toggleReviewRequestWatch (unwatch) scopes delete by request_id + profile_id and updates review_requests.watcher_count
   {
-    const mock = makeStatefulWriteClient({
+    const mock = makeStatefulAdminClient({
       bindingProfileId: profileId,
       existingWatcher: true,
       watcherCountAfter: 46,
     });
+    setReviewRequestsTestOverrides({ adminClient: mock.client });
+
     const res = await toggleReviewRequestWatch(
-      { userId, rateClient: mock.client },
+      { userId, rateClient: makeForbiddenCallerRateClient() },
       requestId
     );
     assert.equal(res.ok, true);
@@ -476,8 +1273,577 @@ async function runAsyncTests() {
       ['request_id', requestId],
       ['profile_id', profileId],
     ]);
+    const syncUpdate = mock.calls.find(
+      (c) => c.table === 'review_requests' && c.op === 'update'
+    );
+    assert.deepEqual(syncUpdate?.payload, { watcher_count: 46 });
+    assert.deepEqual(syncUpdate?.eqs, [
+      ['id', requestId],
+      ['watcher_count', 1],
+    ]);
+    resetReviewRequestsTestOverrides();
   }
 
+  // 6e. toggleReviewRequestWatch returns 404 BEFORE provisioning a public profile for an unbound user
+  {
+    const mock = makeStatefulAdminClient({
+      bindingProfileId: null,
+      requestExists: false,
+      existingWatcher: false,
+    });
+    setReviewRequestsTestOverrides({ adminClient: mock.client });
+
+    const res = await toggleReviewRequestWatch(
+      { userId, rateClient: makeForbiddenCallerRateClient() },
+      requestId
+    );
+    assert.equal(res.ok, false);
+    if (!res.ok) {
+      assert.equal(res.status, 404);
+      assert.equal(res.code, 'REQUEST_NOT_FOUND');
+    }
+    assert.equal(
+      mock.calls.some(
+        (c) =>
+          c.table === 'reviewer_profiles' ||
+          c.table === 'reviewer_profile_bindings'
+      ),
+      false,
+      'Nonexistent watch target (404) must never provision a public reviewer profile'
+    );
+    resetReviewRequestsTestOverrides();
+  }
+
+  // 6e-cas. Concurrent watcher_count CAS miss retries and NEVER overwrites newer count (3) with stale count (2)
+  {
+    let storedWatcherCount = 1;
+    let exactCountRead = 0;
+    const attemptedUpdates: Array<{ set: number; expected: number }> = [];
+    const casClient = {
+      from(table: string) {
+        let mode: 'select' | 'insert' | 'update' = 'select';
+        let selectOpts: { head?: boolean } | undefined;
+        let payload: Record<string, unknown> | null = null;
+        const eqs: Array<[string, unknown]> = [];
+        const run = async () => {
+          if (table === 'review_requests' && mode === 'select') {
+            return {
+              data: { id: requestId, watcher_count: storedWatcherCount },
+              error: null,
+            };
+          }
+          if (table === 'reviewer_profile_bindings') {
+            return { data: { profile_id: profileId }, error: null };
+          }
+          if (table === 'review_request_watchers' && mode === 'select') {
+            if (selectOpts?.head) {
+              exactCountRead += 1;
+              if (exactCountRead === 1) {
+                // Simulate concurrent writer updating storedWatcherCount to 3 before our CAS update lands
+                storedWatcherCount = 3;
+                return { data: null, error: null, count: 2 };
+              }
+              return { data: null, error: null, count: 3 };
+            }
+            return { data: null, error: null };
+          }
+          if (table === 'review_request_watchers' && mode === 'insert') {
+            return { data: null, error: null };
+          }
+          if (table === 'review_requests' && mode === 'update') {
+            const expected = Number(
+              eqs.find(([c]) => c === 'watcher_count')?.[1]
+            );
+            const next = Number(payload?.watcher_count);
+            attemptedUpdates.push({ set: next, expected });
+            if (storedWatcherCount === expected) {
+              storedWatcherCount = next;
+              return { data: [{ watcher_count: next }], error: null };
+            }
+            // CAS miss: 0 rows updated
+            return { data: [], error: null };
+          }
+          return { data: null, error: null };
+        };
+        const q: Record<string, unknown> = {
+          select(_cols: string, opts?: { head?: boolean }) {
+            selectOpts = opts;
+            return q;
+          },
+          insert(v: Record<string, unknown>) {
+            mode = 'insert';
+            payload = v;
+            return q;
+          },
+          update(v: Record<string, unknown>) {
+            mode = 'update';
+            payload = v;
+            return q;
+          },
+          eq(c: string, v: unknown) {
+            eqs.push([c, v]);
+            return q;
+          },
+          maybeSingle: () => run(),
+          single: () => run(),
+          then(onfulfilled?: (v: unknown) => unknown) {
+            return run().then(onfulfilled);
+          },
+        };
+        return q;
+      },
+    } as unknown as ReviewRequestsSchemaClient;
+    setReviewRequestsTestOverrides({ adminClient: casClient });
+
+    const res = await toggleReviewRequestWatch(
+      { userId, rateClient: makeForbiddenCallerRateClient() },
+      requestId
+    );
+    assert.equal(res.ok, true);
+    if (res.ok) {
+      assert.equal(res.watching, true);
+      assert.equal(res.watcherCount, 3);
+    }
+    assert.equal(
+      storedWatcherCount,
+      3,
+      'Stale watcher_count=2 must never overwrite newer watcher_count=3'
+    );
+    assert.deepEqual(attemptedUpdates, [{ set: 2, expected: 1 }]);
+    resetReviewRequestsTestOverrides();
+  }
+
+  // 6e-aba. Cross-instance ABA watch/unwatch race (delayed CAS 1->2 after unwatch drops live count back to 1) is detected by post-CAS verification and repaired to 1
+  {
+    let storedWatcherCount = 1;
+    let exactCountRead = 0;
+    const attemptedUpdates: Array<{ set: number; expected: number }> = [];
+    const abaClient = {
+      from(table: string) {
+        let mode: 'select' | 'insert' | 'update' = 'select';
+        let selectOpts: { head?: boolean } | undefined;
+        let payload: Record<string, unknown> | null = null;
+        const eqs: Array<[string, unknown]> = [];
+        const run = async () => {
+          if (table === 'review_requests' && mode === 'select') {
+            return {
+              data: { id: requestId, watcher_count: storedWatcherCount },
+              error: null,
+            };
+          }
+          if (table === 'reviewer_profile_bindings') {
+            return { data: { profile_id: profileId }, error: null };
+          }
+          if (table === 'review_request_watchers' && mode === 'select') {
+            if (selectOpts?.head) {
+              exactCountRead += 1;
+              // Read 1 (before CAS): live count is 2 while stored is 1.
+              // Another instance unwatches before CAS commits, dropping live
+              // count back to 1 while stored stays 1 -> our delayed CAS 1->2
+              // succeeds, then post-CAS verify (Read 2) observes 1 !== 2 and
+              // triggers a repair CAS 2->1; Read 3 confirms 1 === 1.
+              return {
+                data: null,
+                error: null,
+                count: exactCountRead === 1 ? 2 : 1,
+              };
+            }
+            return { data: null, error: null };
+          }
+          if (table === 'review_request_watchers' && mode === 'insert') {
+            return { data: null, error: null };
+          }
+          if (table === 'review_requests' && mode === 'update') {
+            const expected = Number(
+              eqs.find(([c]) => c === 'watcher_count')?.[1]
+            );
+            const next = Number(payload?.watcher_count);
+            attemptedUpdates.push({ set: next, expected });
+            if (storedWatcherCount === expected) {
+              storedWatcherCount = next;
+              return { data: [{ watcher_count: next }], error: null };
+            }
+            return { data: [], error: null };
+          }
+          return { data: null, error: null };
+        };
+        const q: Record<string, unknown> = {
+          select(_cols: string, opts?: { head?: boolean }) {
+            selectOpts = opts;
+            return q;
+          },
+          insert(v: Record<string, unknown>) {
+            mode = 'insert';
+            payload = v;
+            return q;
+          },
+          update(v: Record<string, unknown>) {
+            mode = 'update';
+            payload = v;
+            return q;
+          },
+          eq(c: string, v: unknown) {
+            eqs.push([c, v]);
+            return q;
+          },
+          maybeSingle: () => run(),
+          single: () => run(),
+          then(onfulfilled?: (v: unknown) => unknown) {
+            return run().then(onfulfilled);
+          },
+        };
+        return q;
+      },
+    } as unknown as ReviewRequestsSchemaClient;
+    setReviewRequestsTestOverrides({ adminClient: abaClient });
+
+    const res = await toggleReviewRequestWatch(
+      { userId, rateClient: makeForbiddenCallerRateClient() },
+      requestId,
+      { desiredWatch: true }
+    );
+    assert.equal(res.ok, true);
+    if (res.ok) {
+      assert.equal(res.watching, true);
+      assert.equal(res.watcherCount, 1);
+    }
+    assert.equal(
+      storedWatcherCount,
+      1,
+      'Post-CAS verification must repair ABA stale overwrite (1->2) back to 1'
+    );
+    assert.deepEqual(attemptedUpdates, [
+      { set: 2, expected: 1 },
+      { set: 1, expected: 2 },
+    ]);
+    resetReviewRequestsTestOverrides();
+  }
+
+  // 6e-ref. createReviewRequest rejects nonexistent/unpublished item_id, invalid category_slug, and percent-expanded >2048 URL BEFORE provisioning a public reviewer profile
+  {
+    const touchedTables: string[] = [];
+    const seenItemEqs: Array<[string, unknown]> = [];
+    const missingRefClient = {
+      from(table: string) {
+        touchedTables.push(table);
+        const q: Record<string, unknown> = {
+          select: () => q,
+          insert: () => q,
+          eq(col: string, val: unknown) {
+            if (table === 'items') seenItemEqs.push([col, val]);
+            return q;
+          },
+          async maybeSingle() {
+            return { data: null, error: null };
+          },
+          async single() {
+            return { data: null, error: null };
+          },
+        };
+        return q;
+      },
+    } as unknown as ReviewRequestsSchemaClient;
+    setReviewRequestsTestOverrides({ adminClient: missingRefClient });
+
+    const badItemRes = await createReviewRequest(
+      {
+        userId,
+        email: 'first@example.com',
+        user: { user_metadata: { full_name: 'Private Name' } },
+        rateClient: makeForbiddenCallerRateClient(),
+      },
+      {
+        requested_title: 'Test stale or draft item_id',
+        item_id: '22222222-2222-4222-8222-222222222222',
+      }
+    );
+    assert.equal(badItemRes.ok, false);
+    if (!badItemRes.ok) {
+      assert.equal(badItemRes.status, 400);
+      assert.equal(badItemRes.code, 'INVALID_REFERENCE');
+    }
+    assert.deepEqual(
+      touchedTables,
+      ['items'],
+      'Invalid or draft item_id must fail before provisioning reviewer_profiles or bindings'
+    );
+    assert.deepEqual(
+      seenItemEqs,
+      [
+        ['id', '22222222-2222-4222-8222-222222222222'],
+        ['status', 'published'],
+      ],
+      'Item reference lookup must enforce status = published'
+    );
+
+    touchedTables.length = 0;
+    const badCatRes = await createReviewRequest(
+      {
+        userId,
+        email: 'first@example.com',
+        user: { user_metadata: { full_name: 'Private Name' } },
+        rateClient: makeForbiddenCallerRateClient(),
+      },
+      {
+        requested_title: 'Test invalid category_slug',
+        category_slug: 'nonexistent-category',
+      }
+    );
+    assert.equal(badCatRes.ok, false);
+    if (!badCatRes.ok) {
+      assert.equal(badCatRes.status, 400);
+      assert.equal(badCatRes.code, 'INVALID_REFERENCE');
+    }
+    assert.deepEqual(
+      touchedTables,
+      ['categories'],
+      'Invalid category_slug must fail before provisioning reviewer_profiles or bindings'
+    );
+
+    // Unicode URL under 2,048 raw chars whose percent-encoded href exceeds 2,048 must return 400 before touching DB
+    touchedTables.length = 0;
+    const expandedUnicodeUrl = `https://example.com/${'ệ'.repeat(300)}`;
+    assert.ok(expandedUnicodeUrl.length < 2048);
+    assert.ok(new URL(expandedUnicodeUrl).href.length > 2048);
+    assert.equal(parseRequestSourceUrl(expandedUnicodeUrl), null);
+    const expandedUrlRes = await createReviewRequest(
+      {
+        userId,
+        email: 'first@example.com',
+        user: { user_metadata: { full_name: 'Private Name' } },
+        rateClient: makeForbiddenCallerRateClient(),
+      },
+      {
+        requested_title: 'Unicode URL overflow',
+        source_url: expandedUnicodeUrl,
+      }
+    );
+    assert.equal(expandedUrlRes.ok, false);
+    if (!expandedUrlRes.ok) {
+      assert.equal(expandedUrlRes.status, 400);
+      assert.equal(expandedUrlRes.code, 'INVALID_INPUT');
+    }
+    assert.deepEqual(
+      touchedTables,
+      [],
+      'Percent-expanded >2048 URL must be rejected before any DB call or profile provisioning'
+    );
+    resetReviewRequestsTestOverrides();
+  }
+
+  // 6e-create-race. createReviewRequest reconciles watcher_count even after successful initial seed (concurrent watch during create)
+  {
+    let storedCount = 1;
+    const concurrentCreateClient = {
+      from(table: string) {
+        let mode: 'select' | 'insert' | 'update' = 'select';
+        let selectOpts: { head?: boolean } | undefined;
+        let payload: Record<string, unknown> | null = null;
+        const eqs: Array<[string, unknown]> = [];
+        const run = async () => {
+          if (table === 'reviewer_profile_bindings') {
+            return { data: { profile_id: profileId }, error: null };
+          }
+          if (table === 'review_requests' && mode === 'insert') {
+            return {
+              data: {
+                id: requestId,
+                requester_profile_id: profileId,
+                item_id: null,
+                requested_title: 'Concurrent watch on create',
+                source_url: null,
+                category_slug: null,
+                question_note: null,
+                bounty_rate: 0,
+                watcher_count: 1,
+                status: 'open',
+                fulfilled_review_id: null,
+                created_at: '2026-12-12T00:00:00.000Z',
+              },
+              error: null,
+            };
+          }
+          if (table === 'reviewer_profiles' && mode === 'select') {
+            return { data: null, error: null };
+          }
+          if (table === 'review_request_watchers' && mode === 'insert') {
+            return { data: null, error: null };
+          }
+          if (table === 'review_requests' && mode === 'select') {
+            return { data: { watcher_count: storedCount }, error: null };
+          }
+          if (
+            table === 'review_request_watchers' &&
+            mode === 'select' &&
+            selectOpts?.head
+          ) {
+            // Another user watched before our seed finished -> 2 live watchers
+            return { data: null, error: null, count: 2 };
+          }
+          if (table === 'review_requests' && mode === 'update') {
+            const expected = Number(
+              eqs.find(([c]) => c === 'watcher_count')?.[1]
+            );
+            const next = Number(payload?.watcher_count);
+            if (storedCount === expected) {
+              storedCount = next;
+              return { data: [{ watcher_count: next }], error: null };
+            }
+            return { data: [], error: null };
+          }
+          return { data: null, error: null };
+        };
+        const q: Record<string, unknown> = {
+          select(_cols: string, opts?: { head?: boolean }) {
+            selectOpts = opts;
+            return q;
+          },
+          insert(v: Record<string, unknown>) {
+            mode = 'insert';
+            payload = v;
+            return q;
+          },
+          update(v: Record<string, unknown>) {
+            mode = 'update';
+            payload = v;
+            return q;
+          },
+          eq(c: string, v: unknown) {
+            eqs.push([c, v]);
+            return q;
+          },
+          maybeSingle: () => run(),
+          single: () => run(),
+          then(onfulfilled?: (v: unknown) => unknown) {
+            return run().then(onfulfilled);
+          },
+        };
+        return q;
+      },
+    } as unknown as ReviewRequestsSchemaClient;
+    setReviewRequestsTestOverrides({ adminClient: concurrentCreateClient });
+
+    const res = await createReviewRequest(
+      { userId, rateClient: makeForbiddenCallerRateClient() },
+      { requested_title: 'Concurrent watch on create' }
+    );
+    assert.equal(res.ok, true);
+    if (res.ok) {
+      assert.equal(res.watching, true);
+      assert.equal(res.request.watcher_count, 2);
+    }
+    assert.equal(
+      storedCount,
+      2,
+      'createReviewRequest must reconcile watcher_count to 2 when another user watched during creation'
+    );
+    resetReviewRequestsTestOverrides();
+  }
+
+  // 6e-probe. isReviewRequestsWriteAvailable probes reviewer_profile_bindings and fails closed on revoked credentials
+  {
+    assert.equal(await isReviewRequestsWriteAvailable({ client: null }), false);
+    const revokedClient = {
+      from() {
+        const q: Record<string, unknown> = {
+          select: () => q,
+          async limit() {
+            return {
+              data: null,
+              error: { code: '42501', message: 'permission denied' },
+            };
+          },
+        };
+        return q;
+      },
+    } as unknown as ReviewRequestsSchemaClient;
+    assert.equal(
+      await isReviewRequestsWriteAvailable({ client: revokedClient }),
+      false
+    );
+    const okClient = {
+      from(table: string) {
+        assert.equal(table, 'reviewer_profile_bindings');
+        const q: Record<string, unknown> = {
+          select: () => q,
+          async limit() {
+            return { data: [], error: null };
+          },
+        };
+        return q;
+      },
+    } as unknown as ReviewRequestsSchemaClient;
+    assert.equal(
+      await isReviewRequestsWriteAvailable({ client: okClient }),
+      true
+    );
+  }
+
+  // 6g. listCallerWatchedRequestIds returns watched IDs for bound caller and empty (without provisioning) for unbound caller
+  {
+    const unboundCalls: string[] = [];
+    const unboundClient = {
+      from(table: string) {
+        unboundCalls.push(table);
+        const q: Record<string, unknown> = {
+          select: () => q,
+          eq: () => q,
+          in: () => q,
+          async maybeSingle() {
+            return { data: null, error: null };
+          },
+        };
+        return q;
+      },
+    } as unknown as ReviewRequestsSchemaClient;
+    setReviewRequestsTestOverrides({ adminClient: unboundClient });
+
+    const unboundRes = await listCallerWatchedRequestIds({ userId }, [
+      requestId,
+    ]);
+    assert.equal(unboundRes.ok, true);
+    if (unboundRes.ok) {
+      assert.deepEqual(unboundRes.watchedIds, []);
+    }
+    assert.deepEqual(
+      unboundCalls,
+      ['reviewer_profile_bindings'],
+      'Unbound caller lookup must not provision a reviewer profile'
+    );
+
+    const invalidIdsRes = await listCallerWatchedRequestIds({ userId }, [
+      'not-a-uuid',
+    ]);
+    assert.equal(invalidIdsRes.ok, false);
+    if (!invalidIdsRes.ok) {
+      assert.equal(invalidIdsRes.status, 400);
+    }
+    resetReviewRequestsTestOverrides();
+  }
+
+  // 6f. toggleReviewRequestWatch handles concurrent 23505 insert idempotently
+  {
+    const mock = makeStatefulAdminClient({
+      bindingProfileId: profileId,
+      existingWatcher: false,
+      insertWatchError: { code: '23505', message: 'duplicate key' },
+      watcherCountAfter: 3,
+    });
+    setReviewRequestsTestOverrides({ adminClient: mock.client });
+
+    const res = await toggleReviewRequestWatch(
+      { userId, rateClient: makeForbiddenCallerRateClient() },
+      requestId
+    );
+    assert.equal(res.ok, true);
+    if (res.ok) {
+      assert.equal(res.watching, true);
+      assert.equal(res.watcherCount, 3);
+    }
+    resetReviewRequestsTestOverrides();
+  }
+
+  resetReviewRequestsRateLimitersForTests();
   console.log('✅ review-requests server suite passed');
 }
 
