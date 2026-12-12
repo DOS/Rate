@@ -282,15 +282,20 @@ function createOwnerReviews(): OwnerBusinessReviewItem[] {
   ];
 }
 
+interface AllowedStatusRule {
+  readonly status: number;
+  readonly urlPattern: RegExp;
+}
+
 function attachErrorCollectors(
   page: Page,
-  options?: { allowed404UrlPatterns?: readonly RegExp[] }
+  options?: { allowedStatusRules?: readonly AllowedStatusRule[] }
 ) {
   const pageErrors: string[] = [];
   const consoleErrors: string[] = [];
   const unexpectedHttpErrors: string[] = [];
-  let allowed404Count = 0;
-  const allowed404Patterns = options?.allowed404UrlPatterns ?? [];
+  const allowedStatusCounts = new Map<number, number>();
+  const allowedRules = options?.allowedStatusRules ?? [];
 
   page.on('pageerror', (err) => pageErrors.push(err.message));
   page.on('console', (msg) => {
@@ -303,10 +308,14 @@ function attachErrorCollectors(
     if (status < 400) return;
     const url = res.url();
     if (
-      status === 404 &&
-      allowed404Patterns.some((pattern) => pattern.test(url))
+      allowedRules.some(
+        (rule) => rule.status === status && rule.urlPattern.test(url)
+      )
     ) {
-      allowed404Count += 1;
+      allowedStatusCounts.set(
+        status,
+        (allowedStatusCounts.get(status) ?? 0) + 1
+      );
       return;
     }
     unexpectedHttpErrors.push(`${status} ${url}`);
@@ -315,11 +324,16 @@ function attachErrorCollectors(
   function assertNoUnexpectedErrors() {
     expect(pageErrors).toEqual([]);
     expect(unexpectedHttpErrors).toEqual([]);
-    let remainingAllowed404Logs = allowed404Count;
+    const remaining = new Map(allowedStatusCounts);
     const unexpectedConsoleErrors = consoleErrors.filter((msg) => {
-      if (/status of 404\b/i.test(msg) && remainingAllowed404Logs > 0) {
-        remainingAllowed404Logs -= 1;
-        return false;
+      const match = /status of (\d{3})\b/i.exec(msg);
+      if (match) {
+        const code = Number(match[1]);
+        const budget = remaining.get(code) ?? 0;
+        if (budget > 0) {
+          remaining.set(code, budget - 1);
+          return false;
+        }
       }
       return true;
     });
@@ -379,6 +393,7 @@ async function assertFiveStarOnlyRatings(page: Page, label: string) {
 async function assertOpaqueAccessibleDialog(dialog: Locator) {
   await expect(dialog).toBeVisible();
   await expect(dialog).toHaveAttribute('open', '');
+  expect(await dialog.evaluate((el) => el.matches('dialog:modal'))).toBe(true);
   await expect(dialog).not.toHaveAttribute('role', 'dialog');
   await expect(dialog).not.toHaveAttribute('aria-modal', 'true');
 
@@ -420,7 +435,7 @@ test.describe('Business Directory (/businesses & /businesses/[slug])', () => {
     page,
     baseURL,
   }) => {
-    const { pageErrors, consoleErrors } = attachErrorCollectors(page);
+    const errors = attachErrorCollectors(page);
     await page.setViewportSize({ width: 1280, height: 900 });
 
     for (const locale of ['en', 'vi'] as const) {
@@ -445,8 +460,7 @@ test.describe('Business Directory (/businesses & /businesses/[slug])', () => {
       await assertFiveStarOnlyRatings(page, `/businesses (${locale})`);
     }
 
-    expect(pageErrors).toEqual([]);
-    expect(consoleErrors).toEqual([]);
+    errors.assertNoUnexpectedErrors();
   });
 
   test('supports domain search, clear search, role filter pills, and card navigation to /businesses/[slug]', async ({
@@ -457,16 +471,23 @@ test.describe('Business Directory (/businesses & /businesses/[slug])', () => {
     // because the throwaway DB does not yet include rate.businesses, only 404s on
     // our mocked business profile slugs are expected here.
     const errors = attachErrorCollectors(page, {
-      allowed404UrlPatterns: [
-        /\/businesses\/(?:cellphones-com-vn|vinfastauto-com)\b/,
+      allowedStatusRules: [
+        {
+          status: 404,
+          urlPattern: /\/businesses\/(?:cellphones-com-vn|vinfastauto-com)\b/,
+        },
       ],
     });
     await page.setViewportSize({ width: 1280, height: 900 });
     await setLocaleCookie(page, baseURL, 'en');
 
     const requests: Array<{ q: string | null; role: string | null }> = [];
-    await page.route('**/api/v1/rate/businesses?*', async (route) => {
+    await page.route('**/api/v1/rate/businesses*', async (route) => {
       const url = new URL(route.request().url());
+      if (!url.pathname.endsWith('/api/v1/rate/businesses')) {
+        await route.continue();
+        return;
+      }
       const q = url.searchParams.get('q');
       const role = url.searchParams.get('role');
       requests.push({ q, role });
@@ -506,9 +527,14 @@ test.describe('Business Directory (/businesses & /businesses/[slug])', () => {
 
     expect((await page.goto('/businesses'))?.status()).toBe(200);
 
-    // Trigger mocked directory load via All role pill.
-    await page.getByTestId('business-role-filter-all').click();
-    await expect(page.getByTestId('business-directory-grid')).toBeVisible();
+    // Trigger mocked directory load via All role pill (retry in case SSR button
+    // is clicked before React hydration completes).
+    await expect(async () => {
+      await page.getByTestId('business-role-filter-all').click();
+      await expect(page.getByTestId('business-directory-grid')).toBeVisible({
+        timeout: 1_500,
+      });
+    }).toPass({ timeout: 15_000 });
     await expect(
       page.getByTestId('business-card-cellphones-com-vn')
     ).toBeVisible();
@@ -522,7 +548,21 @@ test.describe('Business Directory (/businesses & /businesses/[slug])', () => {
       page.getByTestId('business-card-cellphones-com-vn')
     ).toContainText('14 related listings');
 
-    // Filter by Manufacturers & Brands role pill.
+    // Filter by single-role Service Providers pill and assert exact API param.
+    const servicePill = page.getByTestId(
+      'business-role-filter-service_provider'
+    );
+    await servicePill.click();
+    await expect(servicePill).toHaveAttribute('aria-pressed', 'true');
+    await expect(
+      page.getByTestId('business-card-cellphones-com-vn')
+    ).toBeVisible();
+    await expect(page.getByTestId('business-card-vinfastauto-com')).toHaveCount(
+      0
+    );
+    expect(requests.at(-1)).toEqual({ q: null, role: 'service_provider' });
+
+    // Filter by Manufacturers & Brands role pill and assert visible result set.
     const mfgPill = page.getByTestId('business-role-filter-manufacturer_brand');
     await mfgPill.click();
     await expect(mfgPill).toHaveAttribute('aria-pressed', 'true');
@@ -532,7 +572,6 @@ test.describe('Business Directory (/businesses & /businesses/[slug])', () => {
     await expect(
       page.getByTestId('business-card-cellphones-com-vn')
     ).toHaveCount(0);
-    expect(requests.at(-1)).toEqual({ q: null, role: 'manufacturer' });
 
     // Reset filter to All, then search by website domain.
     await page.getByTestId('business-role-filter-all').click();
@@ -568,6 +607,10 @@ test.describe('Business Directory (/businesses & /businesses/[slug])', () => {
     errors.assertNoUnexpectedErrors();
 
     // Restore list and verify card profile link navigates cleanly to /businesses/[slug].
+    // Note: /businesses/[slug] is an RSC page reading rate.businesses server-side.
+    // Until the DOS-Me rate.businesses migration is mirrored and seeded in
+    // apps/web/e2e/seed.sql, navigating to a mocked slug fails open cleanly to
+    // Next.js notFound() with zero uncaught errors and 5-star-only output.
     await page.getByRole('button', { name: 'Clear search query' }).click();
     const profileLink = page
       .getByTestId('business-card-cellphones-com-vn')
@@ -577,8 +620,7 @@ test.describe('Business Directory (/businesses & /businesses/[slug])', () => {
     await profileLink.click();
     await page.waitForURL(/\/businesses\/cellphones-com-vn$/);
 
-    // Wait for page settle and verify zero uncaught errors and 5-star compliance.
-    await page.waitForLoadState('networkidle');
+    await expect(page.locator('main')).toBeVisible();
     await assertFiveStarOnlyRatings(page, '/businesses/cellphones-com-vn');
     errors.assertNoUnexpectedErrors();
   });
@@ -590,7 +632,9 @@ test.describe('Business Directory (/businesses & /businesses/[slug])', () => {
   }) => {
     const slug = 'nonexistent-e2e-business-3692';
     const errors = attachErrorCollectors(page, {
-      allowed404UrlPatterns: [new RegExp(`/businesses/${slug}\\b`)],
+      allowedStatusRules: [
+        { status: 404, urlPattern: new RegExp(`/businesses/${slug}\\b`) },
+      ],
     });
     await setLocaleCookie(page, baseURL, 'en');
 
@@ -619,7 +663,11 @@ test.describe('Business Owner Dashboard (/business)', () => {
     page,
     baseURL,
   }) => {
-    const { pageErrors, consoleErrors } = attachErrorCollectors(page);
+    const errors = attachErrorCollectors(page, {
+      allowedStatusRules: [
+        { status: 401, urlPattern: /\/api\/v1\/rate\/business(?:\?|$)/ },
+      ],
+    });
     await page.setViewportSize({ width: 1280, height: 900 });
     await setLocaleCookie(page, baseURL, 'en');
 
@@ -653,11 +701,7 @@ test.describe('Business Owner Dashboard (/business)', () => {
     await expect(unauth.locator('a[href*="/businesses"]')).toBeVisible();
 
     await assertFiveStarOnlyRatings(page, '/business unauthenticated');
-    expect(pageErrors).toEqual([]);
-    const unexpectedConsoleErrors = consoleErrors.filter(
-      (msg) => !/status of 401\b/i.test(msg)
-    );
-    expect(unexpectedConsoleErrors).toEqual([]);
+    errors.assertNoUnexpectedErrors();
   });
 
   test('renders empty authenticated workspace and creates a business profile via opaque dialog', async ({
@@ -665,13 +709,15 @@ test.describe('Business Owner Dashboard (/business)', () => {
     baseURL,
   }) => {
     const errors = attachErrorCollectors(page, {
-      allowed404UrlPatterns: [/\/businesses\/acme-tech-vn\b/],
+      allowedStatusRules: [
+        { status: 404, urlPattern: /\/businesses\/acme-tech-vn\b/ },
+      ],
     });
     await page.setViewportSize({ width: 1280, height: 900 });
     await setLocaleCookie(page, baseURL, 'en');
 
     let businesses: OwnerBusinessSummary[] = [];
-    let createdPayload: Record<string, unknown> | null = null;
+    const createdPayloads: Array<Record<string, unknown>> = [];
 
     await page.route('**/api/v1/rate/business', async (route) => {
       const method = route.request().method();
@@ -691,10 +737,14 @@ test.describe('Business Owner Dashboard (/business)', () => {
         return;
       }
       if (method === 'POST') {
-        createdPayload = route.request().postDataJSON() as Record<
+        const createdPayload = route.request().postDataJSON() as Record<
           string,
           unknown
         >;
+        createdPayloads.push(createdPayload);
+        const postedRoles = Array.isArray(createdPayload.business_roles)
+          ? (createdPayload.business_roles as OwnerBusinessSummary['business_roles'])
+          : [];
         const created: OwnerBusinessSummary = {
           id: BIZ_CREATED_ID,
           slug: 'acme-tech-vn',
@@ -703,10 +753,12 @@ test.describe('Business Owner Dashboard (/business)', () => {
             typeof createdPayload.legal_name === 'string'
               ? createdPayload.legal_name
               : null,
-          primary_type: 'manufacturer',
-          business_roles: ['manufacturer', 'seller'],
+          primary_type:
+            (createdPayload.primary_type as OwnerBusinessSummary['primary_type']) ??
+            'manufacturer',
+          business_roles: postedRoles,
           country_code: 'VN',
-          website_url: 'https://www.acme-tech.vn/about',
+          website_url: String(createdPayload.website_url ?? ''),
           primary_domain: 'acme-tech.vn',
           additional_domains: [],
           contact_email: null,
@@ -779,9 +831,15 @@ test.describe('Business Owner Dashboard (/business)', () => {
     await dialog
       .getByRole('button', { name: 'Manufacturer', exact: true })
       .click();
-    await dialog
-      .getByRole('checkbox', { name: 'Retail Seller', exact: true })
-      .check();
+    // Toggle an initially unchecked secondary role (Distributor) so the
+    // multi-role checkbox state transition is genuinely exercised.
+    const distributorCheckbox = dialog.getByRole('checkbox', {
+      name: 'Distributor',
+      exact: true,
+    });
+    await expect(distributorCheckbox).not.toBeChecked();
+    await distributorCheckbox.check();
+    await expect(distributorCheckbox).toBeChecked();
     await dialog.getByRole('button', { name: 'Save Business Profile' }).click();
 
     await expect(dialog).not.toBeVisible();
@@ -794,11 +852,18 @@ test.describe('Business Owner Dashboard (/business)', () => {
     await expect(page.getByTestId('business-summary-card')).toContainText(
       'acme-tech.vn'
     );
-    expect(createdPayload).toMatchObject({
+    await expect(page.getByTestId('business-summary-card')).toContainText(
+      'Distributor'
+    );
+    expect(createdPayloads).toHaveLength(1);
+    expect(createdPayloads[0]).toMatchObject({
       name: 'Acme Tech Vietnam',
       primary_type: 'manufacturer',
       website_url: 'https://www.acme-tech.vn/about',
     });
+    expect(createdPayloads[0]?.business_roles).toEqual(
+      expect.arrayContaining(['manufacturer', 'seller', 'distributor'])
+    );
 
     await assertFiveStarOnlyRatings(page, '/business create flow');
     errors.assertNoUnexpectedErrors();
@@ -809,8 +874,11 @@ test.describe('Business Owner Dashboard (/business)', () => {
     baseURL,
   }) => {
     const errors = attachErrorCollectors(page, {
-      allowed404UrlPatterns: [
-        /\/businesses\/(?:cellphones-com-vn|vinfastauto-com)\b/,
+      allowedStatusRules: [
+        {
+          status: 404,
+          urlPattern: /\/businesses\/(?:cellphones-com-vn|vinfastauto-com)\b/,
+        },
       ],
     });
     await page.setViewportSize({ width: 1280, height: 900 });
@@ -864,6 +932,29 @@ test.describe('Business Owner Dashboard (/business)', () => {
           string,
           unknown
         >;
+        const isLinkedItem =
+          typeof payload.item_id === 'string' ||
+          typeof payload.item_slug === 'string';
+        // Mirror createOwnerBusinessListing required-field validation so broken
+        // client payloads fail loudly instead of silently getting defaults.
+        if (
+          typeof payload.relationship_role !== 'string' ||
+          payload.relationship_role.trim() === '' ||
+          (!isLinkedItem &&
+            (typeof payload.listing_kind !== 'string' ||
+              payload.listing_kind.trim() === ''))
+        ) {
+          await route.fulfill({
+            status: 400,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              ok: false,
+              error: 'Missing required listing_kind or relationship_role',
+              code: 'VALIDATION_ERROR',
+            }),
+          });
+          return;
+        }
         listingPosts.push(payload);
         const bizId = String(payload.business_id ?? BIZ_CELLPHONES_ID);
         const created: OwnerBusinessListing = {
@@ -873,12 +964,12 @@ test.describe('Business Owner Dashboard (/business)', () => {
           master_product_id: null,
           merchant_id: null,
           claim_id: null,
-          listing_kind:
-            (payload.listing_kind as OwnerBusinessListing['listing_kind']) ??
-            'service',
+          listing_kind: isLinkedItem
+            ? ((payload.listing_kind as OwnerBusinessListing['listing_kind']) ??
+              'product')
+            : (payload.listing_kind as OwnerBusinessListing['listing_kind']),
           relationship_role:
-            (payload.relationship_role as OwnerBusinessListing['relationship_role']) ??
-            'service_provider',
+            payload.relationship_role as OwnerBusinessListing['relationship_role'],
           title: String(payload.title ?? payload.item_slug ?? 'New Listing'),
           category_slug:
             typeof payload.category_slug === 'string'
@@ -922,6 +1013,18 @@ test.describe('Business Owner Dashboard (/business)', () => {
     await page.route(
       `**/api/v1/rate/business/reviews/${REVIEW_OWNER_ID}/reply`,
       async (route) => {
+        if (route.request().method() !== 'POST') {
+          await route.fulfill({
+            status: 405,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              ok: false,
+              error: 'Method not allowed',
+              code: 'METHOD_NOT_ALLOWED',
+            }),
+          });
+          return;
+        }
         const payload = route.request().postDataJSON() as Record<
           string,
           unknown
@@ -958,11 +1061,14 @@ test.describe('Business Owner Dashboard (/business)', () => {
       page.getByTestId(`business-listing-row-${LISTING_APPROVED_ID}`)
     ).toBeVisible();
 
-    // Approved listing rating must render on the 5-star scale only.
+    // Approved listing rating must render visible stars on the 5-star scale only
+    // while the Listings tab is active.
     const listingRow = page.getByTestId(
       `business-listing-row-${LISTING_APPROVED_ID}`
     );
     await expect(listingRow.locator('.rate-stars-value')).toHaveText('4.5');
+    await expect(listingRow.locator('.rate-stars svg').first()).toBeVisible();
+    await assertFiveStarOnlyRatings(page, '/business listings tab');
 
     // Switch to second business and back.
     await switcher.getByRole('button', { name: 'vinfastauto.com' }).click();
@@ -979,14 +1085,18 @@ test.describe('Business Owner Dashboard (/business)', () => {
 
     // Filter listings by Draft status and back to All.
     const statusFilters = page.getByTestId('business-listing-status-filters');
-    await statusFilters.getByRole('button', { name: 'Draft' }).click();
+    await statusFilters
+      .getByRole('button', { name: 'Draft', exact: true })
+      .click();
     await expect(
       page.getByTestId(`business-listing-row-${LISTING_DRAFT_ID}`)
     ).toBeVisible();
     await expect(
       page.getByTestId(`business-listing-row-${LISTING_APPROVED_ID}`)
     ).toHaveCount(0);
-    await statusFilters.getByRole('button', { name: 'All' }).click();
+    await statusFilters
+      .getByRole('button', { name: 'All', exact: true })
+      .click();
     await expect(
       page.getByTestId(`business-listing-row-${LISTING_APPROVED_ID}`)
     ).toBeVisible();
@@ -1003,9 +1113,14 @@ test.describe('Business Owner Dashboard (/business)', () => {
     await expect(page.getByTestId('business-status-notice')).toContainText(
       'Business listing created.'
     );
+    await expect(
+      page.getByTestId(`business-listing-row-${LISTING_NEW_ID}-1`)
+    ).toContainText('Official 24h Warranty Service');
     expect(listingPosts[0]).toMatchObject({
       business_id: BIZ_CELLPHONES_ID,
       title: 'Official 24h Warranty Service',
+      listing_kind: expect.any(String),
+      relationship_role: expect.any(String),
       submit_for_review: false,
     });
 
@@ -1018,9 +1133,13 @@ test.describe('Business Owner Dashboard (/business)', () => {
       .fill('samsung-galaxy-s25-ultra-256gb');
     await linkDialog.getByRole('button', { name: 'Link Item' }).click();
     await expect(linkDialog).not.toBeVisible();
+    await expect(
+      page.getByTestId(`business-listing-row-${LISTING_NEW_ID}-2`)
+    ).toContainText('samsung-galaxy-s25-ultra-256gb');
     expect(listingPosts[1]).toMatchObject({
       business_id: BIZ_CELLPHONES_ID,
       item_slug: 'samsung-galaxy-s25-ultra-256gb',
+      relationship_role: expect.any(String),
       submit_for_review: true,
     });
 
@@ -1037,23 +1156,23 @@ test.describe('Business Owner Dashboard (/business)', () => {
     );
     await expect(reviewRow).toBeVisible();
     await expect(reviewRow.locator('.rate-stars-value')).toHaveText('4.0');
+    await expect(reviewRow.locator('.rate-stars svg').first()).toBeVisible();
 
-    await reviewRow
-      .getByLabel('Official business reply')
-      .fill('Thank you for choosing CellphoneS Vietnam!');
+    const replyText = 'Thank you for choosing CellphoneS Vietnam!';
+    await reviewRow.getByLabel('Official business reply').fill(replyText);
     await reviewRow.getByRole('button', { name: 'Post Reply' }).click();
     await expect(page.getByTestId('business-status-notice')).toContainText(
       'Official business reply saved.'
     );
-    await expect(reviewRow).toContainText(
-      'Thank you for choosing CellphoneS Vietnam!'
-    );
+    // Scope assertion to the published read-only <p> block (distinct from the
+    // controlled <textarea> draft) so it proves the refreshed reply rendered.
+    await expect(reviewRow.locator('p', { hasText: replyText })).toBeVisible();
     expect(replyPosts[0]).toEqual({
       business_id: BIZ_CELLPHONES_ID,
-      seller_reply: 'Thank you for choosing CellphoneS Vietnam!',
+      seller_reply: replyText,
     });
 
-    await assertFiveStarOnlyRatings(page, '/business authenticated workspace');
+    await assertFiveStarOnlyRatings(page, '/business reviews tab');
     errors.assertNoUnexpectedErrors();
   });
 });

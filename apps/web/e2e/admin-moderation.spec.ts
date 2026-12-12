@@ -9,9 +9,10 @@ import type {
 
 const MOCK_ADMIN_SECRET = 'e2e-test-moderation-secret';
 const MOCK_PHOTO_PATH = '/__e2e-mock-place-photo.png';
-// Minimal 1x1 PNG bytes so thumbnail and preview <img> tags load hermetically.
+// Spec-compliant CRC-verified 1x1 RGB PNG (#FF2E29) so thumbnail and preview
+// <img> tags load and decode hermetically.
 const ONE_BY_ONE_PNG = Buffer.from(
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=',
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4r6cJAAOGAVdhftilAAAAAElFTkSuQmCC',
   'base64'
 );
 
@@ -171,16 +172,102 @@ function createFixtures() {
   return { photos, claims, businesses, listings };
 }
 
-function attachErrorCollectors(page: Page) {
+interface AllowedStatusRule {
+  readonly status: number;
+  readonly urlPattern: RegExp;
+}
+
+function attachErrorCollectors(
+  page: Page,
+  options?: { allowedStatusRules?: readonly AllowedStatusRule[] }
+) {
   const pageErrors: string[] = [];
   const consoleErrors: string[] = [];
+  const unexpectedHttpErrors: string[] = [];
+  const allowedStatusCounts = new Map<number, number>();
+  const allowedRules = options?.allowedStatusRules ?? [];
+
   page.on('pageerror', (err) => pageErrors.push(err.message));
   page.on('console', (msg) => {
     if (msg.type() === 'error') {
       consoleErrors.push(msg.text());
     }
   });
-  return { pageErrors, consoleErrors };
+  page.on('response', (res) => {
+    const status = res.status();
+    if (status < 400) return;
+    const url = res.url();
+    if (
+      allowedRules.some(
+        (rule) => rule.status === status && rule.urlPattern.test(url)
+      )
+    ) {
+      allowedStatusCounts.set(
+        status,
+        (allowedStatusCounts.get(status) ?? 0) + 1
+      );
+      return;
+    }
+    unexpectedHttpErrors.push(`${status} ${url}`);
+  });
+
+  function assertNoUnexpectedErrors() {
+    expect(pageErrors).toEqual([]);
+    expect(unexpectedHttpErrors).toEqual([]);
+    const remaining = new Map(allowedStatusCounts);
+    const unexpectedConsoleErrors = consoleErrors.filter((msg) => {
+      const match = /status of (\d{3})\b/i.exec(msg);
+      if (match) {
+        const code = Number(match[1]);
+        const budget = remaining.get(code) ?? 0;
+        if (budget > 0) {
+          remaining.set(code, budget - 1);
+          return false;
+        }
+      }
+      return true;
+    });
+    expect(unexpectedConsoleErrors).toEqual([]);
+  }
+
+  return {
+    pageErrors,
+    consoleErrors,
+    unexpectedHttpErrors,
+    assertNoUnexpectedErrors,
+  };
+}
+
+async function assertSecretAbsentFromStorageAndUrls(
+  page: Page,
+  secret: string,
+  requestUrls: readonly string[]
+) {
+  expect(page.url()).not.toContain(secret);
+  for (const url of requestUrls) {
+    expect(url).not.toContain(secret);
+  }
+  const storageDump = await page.evaluate(() => ({
+    local: JSON.stringify(localStorage),
+    session: JSON.stringify(sessionStorage),
+  }));
+  expect(storageDump.local).not.toContain(secret);
+  expect(storageDump.session).not.toContain(secret);
+}
+
+// Guard against clicking the SSR-rendered unlock form before React hydrates
+// (a pre-hydration submit triggers native GET form navigation).
+async function unlockConsoleWithSecret(page: Page, secret: string) {
+  await expect(async () => {
+    const input = page.getByTestId('moderation-secret-input');
+    if (await input.isVisible()) {
+      await input.fill(secret);
+      await page.getByTestId('moderation-unlock-submit').click();
+    }
+    await expect(page.getByTestId('moderation-tabs')).toBeVisible({
+      timeout: 2_000,
+    });
+  }).toPass({ timeout: 15_000 });
 }
 
 async function setEnglishLocale(page: Page, baseURL: string | undefined) {
@@ -196,6 +283,7 @@ async function setEnglishLocale(page: Page, baseURL: string | undefined) {
 async function assertOpaqueAccessibleDialog(dialog: Locator) {
   await expect(dialog).toBeVisible();
   await expect(dialog).toHaveAttribute('open', '');
+  expect(await dialog.evaluate((el) => el.matches('dialog:modal'))).toBe(true);
   await expect(dialog).not.toHaveAttribute('role', 'dialog');
   await expect(dialog).not.toHaveAttribute('aria-modal', 'true');
 
@@ -236,6 +324,7 @@ async function assertOpaqueAccessibleDialog(dialog: Locator) {
 async function mockAdminModerationApi(page: Page) {
   const fixtures = createFixtures();
   const seenSecretHeaders: string[] = [];
+  const seenRequestUrls: string[] = [];
   const patchPayloads: Array<{ path: string; body: Record<string, unknown> }> =
     [];
 
@@ -250,6 +339,7 @@ async function mockAdminModerationApi(page: Page) {
   const requireSecret = async (
     route: Parameters<Parameters<Page['route']>[1]>[0]
   ) => {
+    seenRequestUrls.push(route.request().url());
     const secret = route.request().headers()['x-rate-moderation-secret'] ?? '';
     seenSecretHeaders.push(secret);
     if (secret !== MOCK_ADMIN_SECRET) {
@@ -292,27 +382,45 @@ async function mockAdminModerationApi(page: Page) {
       patchPayloads.push({ path: 'place-photos', body });
       const idx = fixtures.photos.findIndex((p) => p.id === body.photo_id);
       const currentPhoto = idx >= 0 ? fixtures.photos[idx] : undefined;
+      let updatedPhoto: MockPhoto | null = null;
       if (currentPhoto) {
         if (body.action === 'delete') {
           fixtures.photos.splice(idx, 1);
-        } else if (body.action === 'approve') {
-          fixtures.photos[idx] = {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              ok: true,
+              data: { id: body.photo_id, deleted: true },
+            }),
+          });
+          return;
+        }
+        if (body.action === 'approve') {
+          // Real place-photos PATCH updates status while preserving report_count.
+          updatedPhoto = {
             ...currentPhoto,
             status: 'approved',
-            report_count: 0,
+            moderation_reason: null,
           };
+          fixtures.photos[idx] = updatedPhoto;
         } else if (body.action === 'reject') {
-          fixtures.photos[idx] = {
+          updatedPhoto = {
             ...currentPhoto,
             status: 'rejected',
-            report_count: 0,
+            is_primary: false,
+            moderation_reason:
+              typeof body.moderation_reason === 'string'
+                ? body.moderation_reason
+                : 'Rejected by moderator',
           };
+          fixtures.photos[idx] = updatedPhoto;
         }
       }
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ ok: true, data: { id: body.photo_id } }),
+        body: JSON.stringify({ ok: true, data: { photo: updatedPhoto } }),
       });
       return;
     }
@@ -338,19 +446,21 @@ async function mockAdminModerationApi(page: Page) {
       patchPayloads.push({ path: 'place-claims', body });
       const idx = fixtures.claims.findIndex((c) => c.id === body.claim_id);
       const currentClaim = idx >= 0 ? fixtures.claims[idx] : undefined;
+      let updatedClaim: MockClaim | null = null;
       if (currentClaim) {
         const nextStatus = body.status as MockClaim['status'];
-        fixtures.claims[idx] = {
+        updatedClaim = {
           ...currentClaim,
           status: nextStatus,
           revoked_at:
             nextStatus === 'revoked' ? '2026-12-12T03:00:00.000Z' : null,
         };
+        fixtures.claims[idx] = updatedClaim;
       }
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ ok: true, data: { id: body.claim_id } }),
+        body: JSON.stringify({ ok: true, data: { claim: updatedClaim } }),
       });
       return;
     }
@@ -395,38 +505,62 @@ async function mockAdminModerationApi(page: Page) {
           (b) => b.id === body.business_id
         );
         const currentBusiness = idx >= 0 ? fixtures.businesses[idx] : undefined;
+        let updatedBusiness: AdminBusinessRow | null = null;
         if (currentBusiness) {
-          fixtures.businesses[idx] = {
+          updatedBusiness = {
             ...currentBusiness,
             verification_status:
               body.status as AdminBusinessRow['verification_status'],
             domain_verified_at:
               body.verify_domain === true ? '2026-12-12T03:00:00.000Z' : null,
           };
+          fixtures.businesses[idx] = updatedBusiness;
         }
-      } else if (body.entity === 'listing') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            ok: true,
+            data: { business: updatedBusiness },
+          }),
+        });
+        return;
+      }
+      if (body.entity === 'listing') {
         const idx = fixtures.listings.findIndex(
           (l) => l.id === body.listing_id
         );
         const currentListing = idx >= 0 ? fixtures.listings[idx] : undefined;
+        let updatedListing: AdminBusinessListingRow | null = null;
         if (currentListing) {
-          fixtures.listings[idx] = {
+          updatedListing = {
             ...currentListing,
             status: body.status as AdminBusinessListingRow['status'],
           };
+          fixtures.listings[idx] = updatedListing;
         }
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ ok: true, data: { listing: updatedListing } }),
+        });
+        return;
       }
       await route.fulfill({
-        status: 200,
+        status: 400,
         contentType: 'application/json',
-        body: JSON.stringify({ ok: true, data: {} }),
+        body: JSON.stringify({
+          ok: false,
+          error: 'Unknown moderation entity',
+          code: 'INVALID_ENTITY',
+        }),
       });
       return;
     }
     await route.continue();
   });
 
-  return { fixtures, seenSecretHeaders, patchPayloads };
+  return { fixtures, seenSecretHeaders, seenRequestUrls, patchPayloads };
 }
 
 test.describe('Admin Moderation Console (/admin/moderation)', () => {
@@ -434,11 +568,20 @@ test.describe('Admin Moderation Console (/admin/moderation)', () => {
     page,
     baseURL,
   }) => {
-    const { pageErrors, consoleErrors } = attachErrorCollectors(page);
+    const errors = attachErrorCollectors(page, {
+      allowedStatusRules: [
+        {
+          status: 401,
+          urlPattern:
+            /\/api\/v1\/rate\/admin\/(?:place-photos|place-claims|businesses)\b/,
+        },
+      ],
+    });
     await page.setViewportSize({ width: 1280, height: 900 });
     await setEnglishLocale(page, baseURL);
 
-    const { seenSecretHeaders } = await mockAdminModerationApi(page);
+    const { seenSecretHeaders, seenRequestUrls } =
+      await mockAdminModerationApi(page);
 
     const res = await page.goto('/admin/moderation');
     expect(res?.status()).toBe(200);
@@ -458,10 +601,14 @@ test.describe('Admin Moderation Console (/admin/moderation)', () => {
     );
 
     // Submitting blank secret triggers client-side error without calling API.
-    await page.getByTestId('moderation-unlock-submit').click();
-    await expect(page.getByTestId('moderation-auth-error')).toContainText(
-      'Please enter the moderation secret.'
-    );
+    // Retry click in case the SSR form had not yet hydrated on first click.
+    await expect(async () => {
+      await page.getByTestId('moderation-unlock-submit').click();
+      await expect(page.getByTestId('moderation-auth-error')).toContainText(
+        'Please enter the moderation secret.',
+        { timeout: 1_500 }
+      );
+    }).toPass({ timeout: 15_000 });
     expect(seenSecretHeaders).toEqual([]);
 
     // Submitting an invalid secret receives 401 and keeps console locked.
@@ -474,39 +621,30 @@ test.describe('Admin Moderation Console (/admin/moderation)', () => {
     expect(seenSecretHeaders.length).toBeGreaterThanOrEqual(1);
     expect(seenSecretHeaders.every((val) => val === 'wrong-secret')).toBe(true);
 
-    // Secret must never appear in URL or browser storage.
-    expect(page.url()).not.toContain('wrong-secret');
-    const storageDump = await page.evaluate(() => ({
-      local: JSON.stringify(localStorage),
-      session: JSON.stringify(sessionStorage),
-    }));
-    expect(storageDump.local).not.toContain('wrong-secret');
-    expect(storageDump.session).not.toContain('wrong-secret');
-
-    expect(pageErrors).toEqual([]);
-    const unexpectedConsoleErrors = consoleErrors.filter(
-      (msg) => !/status of 401\b/i.test(msg)
+    // Secret must never appear in page URL, request URLs, or browser storage.
+    await assertSecretAbsentFromStorageAndUrls(
+      page,
+      'wrong-secret',
+      seenRequestUrls
     );
-    expect(unexpectedConsoleErrors).toEqual([]);
+    errors.assertNoUnexpectedErrors();
   });
 
   test('unlocks with mocked secret, switches across Photos, Claims, and Businesses tabs, and verifies opaque dialogs', async ({
     page,
     baseURL,
   }) => {
-    const { pageErrors, consoleErrors } = attachErrorCollectors(page);
+    const errors = attachErrorCollectors(page);
     await page.setViewportSize({ width: 1280, height: 900 });
     await setEnglishLocale(page, baseURL);
 
-    const { seenSecretHeaders, patchPayloads } =
+    const { seenSecretHeaders, seenRequestUrls, patchPayloads } =
       await mockAdminModerationApi(page);
 
     expect((await page.goto('/admin/moderation'))?.status()).toBe(200);
-    await page.getByTestId('moderation-secret-input').fill(MOCK_ADMIN_SECRET);
-    await page.getByTestId('moderation-unlock-submit').click();
+    await unlockConsoleWithSecret(page, MOCK_ADMIN_SECRET);
 
     // Unlocked workspace shows all three tabs and session controls.
-    await expect(page.getByTestId('moderation-tabs')).toBeVisible();
     await expect(page.getByTestId('moderation-unlock-card')).toHaveCount(0);
     await expect(page.getByTestId('moderation-refresh-btn')).toBeVisible();
     await expect(page.getByTestId('moderation-lock-btn')).toBeVisible();
@@ -515,34 +653,60 @@ test.describe('Admin Moderation Console (/admin/moderation)', () => {
       true
     );
 
+    // Secret must never be persisted to storage or URLs even WHILE unlocked.
+    await assertSecretAbsentFromStorageAndUrls(
+      page,
+      MOCK_ADMIN_SECRET,
+      seenRequestUrls
+    );
+
     // Tab 1: Place Photos active by default, verify preview & delete dialogs.
     const photosTab = page.getByTestId('moderation-tab-photos');
     await expect(photosTab).toHaveAttribute('aria-selected', 'true');
     const photoRow = page.getByTestId(`photo-row-${PHOTO_PENDING_ID}`);
     await expect(photoRow).toBeVisible();
     await expect(photoRow).toContainText('Lan Anh');
+    await expect(photoRow).toContainText('Pending');
 
-    // Open full-size photo preview modal and verify opaque dialog accessibility.
+    // Open full-size photo preview modal and verify opaque dialog + decoded image.
     await photoRow
       .getByRole('button', { name: 'Open full-size photo preview' })
       .click();
     const previewDialog = page.getByTestId('moderation-photo-preview-dialog');
     await assertOpaqueAccessibleDialog(previewDialog);
+    const previewImg = previewDialog.locator('img').first();
+    await expect(previewImg).toBeVisible();
+    await expect
+      .poll(() =>
+        previewImg.evaluate((img) => ({
+          complete: (img as HTMLImageElement).complete,
+          naturalWidth: (img as HTMLImageElement).naturalWidth,
+          naturalHeight: (img as HTMLImageElement).naturalHeight,
+        }))
+      )
+      .toEqual({ complete: true, naturalWidth: 1, naturalHeight: 1 });
     await previewDialog.getByRole('button', { name: 'Close' }).first().click();
     await expect(previewDialog).not.toBeVisible();
 
     // Open permanent delete confirmation modal and cancel safely.
-    await photoRow.getByRole('button', { name: 'Delete' }).click();
+    await photoRow.getByRole('button', { name: 'Delete', exact: true }).click();
     const deleteDialog = page.getByTestId('moderation-delete-photo-dialog');
     await assertOpaqueAccessibleDialog(deleteDialog);
-    await deleteDialog.getByRole('button', { name: 'Cancel' }).click();
+    await deleteDialog
+      .getByRole('button', { name: 'Cancel', exact: true })
+      .click();
     await expect(deleteDialog).not.toBeVisible();
 
-    // Approve pending photo and confirm PATCH payload + feedback banner.
-    await photoRow.getByRole('button', { name: 'Approve' }).click();
+    // Approve pending photo and confirm PATCH payload + refreshed queue state
+    // (real backend preserves report_count > 0 so row remains visible as Approved).
+    await photoRow
+      .getByRole('button', { name: 'Approve', exact: true })
+      .click();
     await expect(page.getByTestId('moderation-status-notice')).toContainText(
       'Photo approved and published.'
     );
+    await expect(photoRow).toContainText('Approved');
+    await expect(photoRow).toContainText('1 report');
     expect(patchPayloads.at(-1)).toEqual({
       path: 'place-photos',
       body: { photo_id: PHOTO_PENDING_ID, action: 'approve' },
@@ -561,7 +725,9 @@ test.describe('Admin Moderation Console (/admin/moderation)', () => {
     await page.getByTestId('claim-filter-verified').click();
     const verifiedClaimRow = page.getByTestId(`claim-row-${CLAIM_VERIFIED_ID}`);
     await expect(verifiedClaimRow).toBeVisible();
-    await verifiedClaimRow.getByRole('button', { name: 'Revoke' }).click();
+    await verifiedClaimRow
+      .getByRole('button', { name: 'Revoke', exact: true })
+      .click();
     const revokeDialog = page.getByTestId('moderation-revoke-claim-dialog');
     await assertOpaqueAccessibleDialog(revokeDialog);
     await revokeDialog
@@ -572,6 +738,7 @@ test.describe('Admin Moderation Console (/admin/moderation)', () => {
     await expect(page.getByTestId('moderation-status-notice')).toContainText(
       'Owner claim revoked.'
     );
+    await expect(verifiedClaimRow).toHaveCount(0);
     expect(patchPayloads.at(-1)).toEqual({
       path: 'place-claims',
       body: {
@@ -596,6 +763,7 @@ test.describe('Admin Moderation Console (/admin/moderation)', () => {
     await expect(page.getByTestId('moderation-status-notice')).toContainText(
       'Business verification status updated.'
     );
+    await expect(bizRow).toHaveCount(0);
     expect(patchPayloads.at(-1)).toEqual({
       path: 'businesses',
       body: {
@@ -619,6 +787,7 @@ test.describe('Admin Moderation Console (/admin/moderation)', () => {
     await expect(page.getByTestId('moderation-status-notice')).toContainText(
       'Business listing status updated.'
     );
+    await expect(listingRow).toHaveCount(0);
     expect(patchPayloads.at(-1)).toEqual({
       path: 'businesses',
       body: {
@@ -636,37 +805,31 @@ test.describe('Admin Moderation Console (/admin/moderation)', () => {
       'Session locked'
     );
 
-    // Secret must never be persisted to storage or URL.
-    expect(page.url()).not.toContain(MOCK_ADMIN_SECRET);
-    const storageDump = await page.evaluate(() => ({
-      local: JSON.stringify(localStorage),
-      session: JSON.stringify(sessionStorage),
-    }));
-    expect(storageDump.local).not.toContain(MOCK_ADMIN_SECRET);
-    expect(storageDump.session).not.toContain(MOCK_ADMIN_SECRET);
-
-    expect(pageErrors).toEqual([]);
-    expect(consoleErrors).toEqual([]);
+    await assertSecretAbsentFromStorageAndUrls(
+      page,
+      MOCK_ADMIN_SECRET,
+      seenRequestUrls
+    );
+    errors.assertNoUnexpectedErrors();
   });
 
-  test('keeps moderation dialogs opaque and keyboard-dismissible in dark mode', async ({
+  test('keeps moderation dialogs opaque and keyboard-dismissible in dark mode, and re-locks on reload', async ({
     page,
     baseURL,
   }) => {
-    const { pageErrors, consoleErrors } = attachErrorCollectors(page);
+    const errors = attachErrorCollectors(page);
     await page.emulateMedia({ colorScheme: 'dark' });
     await page.setViewportSize({ width: 1280, height: 900 });
     await setEnglishLocale(page, baseURL);
 
-    await mockAdminModerationApi(page);
+    const { seenRequestUrls } = await mockAdminModerationApi(page);
 
     expect((await page.goto('/admin/moderation'))?.status()).toBe(200);
-    await page.getByTestId('moderation-secret-input').fill(MOCK_ADMIN_SECRET);
-    await page.getByTestId('moderation-unlock-submit').click();
+    await unlockConsoleWithSecret(page, MOCK_ADMIN_SECRET);
 
     const photoRow = page.getByTestId(`photo-row-${PHOTO_PENDING_ID}`);
     await expect(photoRow).toBeVisible();
-    await photoRow.getByRole('button', { name: 'Delete' }).click();
+    await photoRow.getByRole('button', { name: 'Delete', exact: true }).click();
 
     const deleteDialog = page.getByTestId('moderation-delete-photo-dialog');
     await assertOpaqueAccessibleDialog(deleteDialog);
@@ -675,7 +838,17 @@ test.describe('Admin Moderation Console (/admin/moderation)', () => {
     await page.keyboard.press('Escape');
     await expect(deleteDialog).not.toBeVisible();
 
-    expect(pageErrors).toEqual([]);
-    expect(consoleErrors).toEqual([]);
+    // Reloading without clicking Lock Session must return to the unlock gate
+    // because the secret stays strictly in React memory.
+    await assertSecretAbsentFromStorageAndUrls(
+      page,
+      MOCK_ADMIN_SECRET,
+      seenRequestUrls
+    );
+    expect((await page.reload())?.status()).toBe(200);
+    await expect(page.getByTestId('moderation-unlock-card')).toBeVisible();
+    await expect(page.getByTestId('moderation-tabs')).toHaveCount(0);
+
+    errors.assertNoUnexpectedErrors();
   });
 });
