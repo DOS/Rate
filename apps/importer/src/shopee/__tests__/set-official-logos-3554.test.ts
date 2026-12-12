@@ -584,3 +584,29 @@ test('#3665 pinned logo: an organization that already has a picture keeps it, an
   );
   assert.equal(noDep.writes[0]?.logoUrl, 'https://hdbank.com.vn/logo.png');
 });
+
+test('#3665 pinned logo: no key is both pinned and excluded, and --only plans a pinned organization', async () => {
+  for (const key of Object.keys(PINNED_LOGOS)) {
+    assert.equal(EXCLUDED_ORGS[key], undefined, `${key} is pinned and excluded`);
+  }
+  const hd = org('banks:hdbank:standard', 'HDBank', 'https://hdbank.com.vn');
+  const other = org('banks:acb:standard', 'ACB', 'https://acb.com.vn');
+  const { store } = fakeStore([hd, other]);
+  const asked: string[] = [];
+  const plan = await planLogos(
+    store,
+    {
+      ...picker({}),
+      pickPinned: async url => {
+        asked.push(url);
+        return { logo: picked(url, 'pinned'), candidates: 1, rejected: [] };
+      },
+    },
+    ['banks:hdbank:standard']
+  );
+  assert.equal(asked.length, 1);
+  assert.deepEqual(
+    plan.writes.map(w => w.modelKey),
+    ['banks:hdbank:standard']
+  );
+});
