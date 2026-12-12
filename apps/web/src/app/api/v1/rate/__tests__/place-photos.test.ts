@@ -10,6 +10,7 @@ import {
 } from '@/lib/rate-domain-core';
 import { buildPlacePhotoPublicUrl } from '@/lib/place-photo-urls';
 import {
+  batchLookupPlaceSummaries,
   getPlacePhotosAdminClient,
   resetPlacePhotoRateLimitersForTests,
   resetPlacePhotosTestOverrides,
@@ -79,7 +80,12 @@ interface ReportRow {
 
 interface FakeState {
   places: Set<string>;
-  masterProducts: Array<{ id: string; item_id: string | null }>;
+  masterProducts: Array<{
+    id: string;
+    item_id: string | null;
+    name?: string | null;
+    slug?: string | null;
+  }>;
   verifiedClaims: Array<{
     item_id: string;
     claimant_user_id: string;
@@ -96,6 +102,9 @@ interface FakeState {
   reports: ReportRow[];
   storageObjects: Map<string, Buffer>;
   schemaMissing: boolean;
+  masterProductsLookupError?:
+    { code?: string; message: string } | 'throw' | null;
+  masterProductsInLookups?: Array<readonly unknown[]>;
 }
 
 function createFakeAdminClient(state: FakeState): PlacePhotosAdminClient {
@@ -145,6 +154,20 @@ function createFakeAdminClient(state: FakeState): PlacePhotosAdminClient {
     };
 
     const run = async (expectSingle?: 'single' | 'maybeSingle') => {
+      if (
+        table === 'master_products' &&
+        mode === 'select' &&
+        state.masterProductsLookupError
+      ) {
+        if (state.masterProductsLookupError === 'throw') {
+          throw new Error('simulated master_products network failure');
+        }
+        return {
+          data: null,
+          error: state.masterProductsLookupError,
+          count: null,
+        };
+      }
       if (
         state.schemaMissing &&
         (table === 'place_photos' || table === 'place_photo_reports')
@@ -316,6 +339,9 @@ function createFakeAdminClient(state: FakeState): PlacePhotosAdminClient {
         return builder;
       },
       in(col: string, vals: readonly unknown[]) {
+        if (table === 'master_products' && col === 'id') {
+          state.masterProductsInLookups?.push([...vals]);
+        }
         filters.push((row) => vals.includes(row[col]));
         return builder;
       },
@@ -1398,5 +1424,340 @@ describe('place-photos API & allowlist (DOS/Rate#3576)', () => {
       false,
       `markdown-view.ts must not reference ${legacyKeyEnv}`
     );
+  });
+
+  it('enriches GET /admin/place-photos with place_title and place_slug via a single batched lookup and falls back cleanly on missing rows or soft errors (DOS/Rate#3699)', async () => {
+    const SECOND_PLACE_ID = '55555555-5555-4555-8555-555555555555';
+    const MISSING_PLACE_ID = '66666666-6666-4666-8666-666666666666';
+
+    state.masterProducts = [
+      {
+        id: PLACE_ID,
+        item_id: PLACE_ITEM_ID,
+        name: 'Phở Gia Truyền Bát Đàn',
+        slug: 'pho-gia-truyen-bat-dan',
+      },
+      {
+        id: SECOND_PLACE_ID,
+        item_id: OTHER_PLACE_ITEM_ID,
+        name: 'Cà Phê Giảng Hà Nội',
+        slug: 'ca-phe-giang-ha-noi',
+      },
+    ];
+    state.masterProductsInLookups = [];
+
+    // 1. Empty queue performs zero master_products lookups
+    const emptyRes = await getAdminPhotos(
+      new NextRequest('http://localhost/api/v1/rate/admin/place-photos', {
+        headers: { 'X-Rate-Moderation-Secret': ADMIN_SECRET },
+      })
+    );
+    assert.equal(emptyRes.status, 200);
+    assertPrivateNoStore(emptyRes, 'admin GET empty 200');
+    assert.equal(state.masterProductsInLookups.length, 0);
+
+    // 2. Populate 4 pending photos across 2 existing places (with duplicates) and 1 missing place
+    const makePhoto = (
+      id: string,
+      placeId: string,
+      createdAt: string
+    ): PhotoRow => ({
+      id,
+      place_id: placeId,
+      uploader_id: USER_A,
+      uploader_display_name: 'Alice Reviewer',
+      source: 'review',
+      review_id: null,
+      storage_path: `${placeId}/${id}.webp`,
+      thumb_storage_path: `${placeId}/${id}_thumb.webp`,
+      width: 1200,
+      height: 800,
+      size_bytes: 40_000,
+      mime_type: 'image/webp',
+      status: 'pending',
+      moderation_reason: null,
+      moderated_by: null,
+      moderated_at: null,
+      is_primary: false,
+      rights_granted_at: createdAt,
+      report_count: 0,
+      created_at: createdAt,
+      updated_at: createdAt,
+    });
+
+    state.photos.push(
+      makePhoto(
+        '77777777-7777-4777-8777-777777777701',
+        PLACE_ID,
+        '2026-12-01T10:00:00.000Z'
+      ),
+      makePhoto(
+        '77777777-7777-4777-8777-777777777702',
+        PLACE_ID,
+        '2026-12-01T10:01:00.000Z'
+      ),
+      makePhoto(
+        '77777777-7777-4777-8777-777777777703',
+        SECOND_PLACE_ID,
+        '2026-12-01T10:02:00.000Z'
+      ),
+      makePhoto(
+        '77777777-7777-4777-8777-777777777704',
+        MISSING_PLACE_ID,
+        '2026-12-01T10:03:00.000Z'
+      )
+    );
+
+    // 3. Unauthorized request on a populated queue is rejected before any DB enrichment lookup
+    const unauthRes = await getAdminPhotos(
+      new NextRequest(
+        'http://localhost/api/v1/rate/admin/place-photos?filter=pending',
+        {
+          headers: { 'X-Rate-Moderation-Secret': 'invalid-secret' },
+        }
+      )
+    );
+    assert.equal(unauthRes.status, 401);
+    assertPrivateNoStore(unauthRes, 'admin GET unauthorized 401');
+    assert.equal(state.masterProductsInLookups.length, 0);
+
+    const enrichedRes = await getAdminPhotos(
+      new NextRequest(
+        'http://localhost/api/v1/rate/admin/place-photos?filter=pending',
+        {
+          headers: { 'X-Rate-Moderation-Secret': ADMIN_SECRET },
+        }
+      )
+    );
+    assert.equal(enrichedRes.status, 200);
+    assertPrivateNoStore(enrichedRes, 'admin GET enriched 200');
+
+    // Exactly ONE batched lookup with deduplicated place IDs (no N+1)
+    assert.equal(state.masterProductsInLookups.length, 1);
+    assert.deepEqual(state.masterProductsInLookups[0], [
+      PLACE_ID,
+      SECOND_PLACE_ID,
+      MISSING_PLACE_ID,
+    ]);
+
+    const enrichedJson = (await enrichedRes.json()) as {
+      ok: boolean;
+      data: {
+        photos: Array<{
+          id: string;
+          place_id: string;
+          place_title: string | null;
+          place_slug: string | null;
+          uploader_display_name: string;
+        }>;
+      };
+    };
+    assert.equal(enrichedJson.ok, true);
+    assert.equal(enrichedJson.data.photos.length, 4);
+    assert.equal(
+      enrichedJson.data.photos[0]?.place_title,
+      'Phở Gia Truyền Bát Đàn'
+    );
+    assert.equal(
+      enrichedJson.data.photos[0]?.place_slug,
+      'pho-gia-truyen-bat-dan'
+    );
+    assert.equal(
+      enrichedJson.data.photos[1]?.place_title,
+      'Phở Gia Truyền Bát Đàn'
+    );
+    assert.equal(
+      enrichedJson.data.photos[1]?.place_slug,
+      'pho-gia-truyen-bat-dan'
+    );
+    assert.equal(
+      enrichedJson.data.photos[2]?.place_title,
+      'Cà Phê Giảng Hà Nội'
+    );
+    assert.equal(
+      enrichedJson.data.photos[2]?.place_slug,
+      'ca-phe-giang-ha-noi'
+    );
+    assert.equal(enrichedJson.data.photos[3]?.place_title, null);
+    assert.equal(enrichedJson.data.photos[3]?.place_slug, null);
+    assert.equal(enrichedJson.data.photos[3]?.place_id, MISSING_PLACE_ID);
+
+    // 4. Soft lookup DB error falls back gracefully to null place_title/place_slug without failing HTTP 200
+    state.masterProductsLookupError = {
+      code: '57014',
+      message: 'statement timeout on master_products',
+    };
+    const softErrorRes = await getAdminPhotos(
+      new NextRequest(
+        'http://localhost/api/v1/rate/admin/place-photos?filter=pending',
+        {
+          headers: { 'X-Rate-Moderation-Secret': ADMIN_SECRET },
+        }
+      )
+    );
+    assert.equal(softErrorRes.status, 200);
+    assertPrivateNoStore(softErrorRes, 'admin GET soft error 200');
+    const softErrorJson = (await softErrorRes.json()) as {
+      ok: boolean;
+      data: {
+        photos: Array<{
+          id: string;
+          place_title: string | null;
+          place_slug: string | null;
+        }>;
+      };
+    };
+    assert.equal(softErrorJson.ok, true);
+    assert.equal(softErrorJson.data.photos.length, 4);
+    for (const photo of softErrorJson.data.photos) {
+      assert.equal(photo.place_title, null);
+      assert.equal(photo.place_slug, null);
+    }
+
+    // 5. Unexpected thrown exception during place lookup also degrades softly to null fields
+    state.masterProductsLookupError = 'throw';
+    const thrownRes = await getAdminPhotos(
+      new NextRequest(
+        'http://localhost/api/v1/rate/admin/place-photos?filter=pending',
+        {
+          headers: { 'X-Rate-Moderation-Secret': ADMIN_SECRET },
+        }
+      )
+    );
+    assert.equal(thrownRes.status, 200);
+    assertPrivateNoStore(thrownRes, 'admin GET thrown lookup error 200');
+    const thrownJson = (await thrownRes.json()) as {
+      ok: boolean;
+      data: {
+        photos: Array<{
+          place_title: string | null;
+          place_slug: string | null;
+        }>;
+      };
+    };
+    assert.equal(thrownJson.ok, true);
+    assert.equal(thrownJson.data.photos.length, 4);
+    for (const photo of thrownJson.data.photos) {
+      assert.equal(photo.place_title, null);
+      assert.equal(photo.place_slug, null);
+    }
+  });
+
+  it('handles batchLookupPlaceSummaries edge cases: invalid UUIDs, case/whitespace canonicalization, long slugs + emoji, >100 chunking, and abort timeout (DOS/Rate#3699)', async () => {
+    const longSlug = `branch-${'a'.repeat(215)}`;
+    const emojiTitle = `${'Coffee '.repeat(28)}☕️🍜`;
+    const id1 = '11111111-1111-4111-8111-111111111101';
+    const id2 = '22222222-2222-4222-8222-222222222202';
+
+    state.masterProducts = [
+      {
+        id: id1,
+        item_id: null,
+        name: emojiTitle,
+        slug: longSlug,
+      },
+      {
+        id: id2,
+        item_id: null,
+        name: '  \u0000\u0007   ',
+        slug: '\t\n',
+      },
+    ];
+    state.masterProductsInLookups = [];
+
+    const client = createFakeAdminClient(state);
+    const summaries = await batchLookupPlaceSummaries(
+      client,
+      'master_products',
+      [`  ${id1.toUpperCase()}  `, id1, 'not-a-uuid', '', id2.toUpperCase()]
+    );
+
+    assert.equal(state.masterProductsInLookups.length, 1);
+    assert.deepEqual(state.masterProductsInLookups[0], [id1, id2]);
+    assert.deepEqual(summaries.get(id1), {
+      place_title: emojiTitle,
+      place_slug: longSlug,
+    });
+    assert.deepEqual(summaries.get(id2), {
+      place_title: null,
+      place_slug: null,
+    });
+
+    // Chunking > 100 unique UUIDs into bounded batches of 100
+    const manyIds: string[] = [];
+    for (let i = 1; i <= 105; i += 1) {
+      const hex = i.toString(16).padStart(12, '0');
+      manyIds.push(`33333333-3333-4333-8333-${hex}`);
+    }
+    state.masterProducts = manyIds.map((id, idx) => ({
+      id,
+      item_id: null,
+      name: `Place ${idx + 1}`,
+      slug: `place-${idx + 1}`,
+    }));
+    state.masterProductsInLookups = [];
+
+    const chunked = await batchLookupPlaceSummaries(
+      client,
+      'master_products',
+      manyIds
+    );
+    assert.equal(state.masterProductsInLookups.length, 2);
+    assert.equal(state.masterProductsInLookups[0]?.length, 100);
+    assert.equal(state.masterProductsInLookups[1]?.length, 5);
+    assert.equal(chunked.size, 105);
+    const lastId = manyIds[104];
+    assert.ok(lastId);
+    assert.equal(chunked.get(lastId)?.place_slug, 'place-105');
+
+    // Hanging lookup respects timeoutMs and aborts via AbortSignal without failing
+    let aborted = false;
+    const hangingClient = {
+      schema() {
+        return {
+          from() {
+            return {
+              select() {
+                return {
+                  in() {
+                    const builder = {
+                      abortSignal(signal: AbortSignal) {
+                        signal.addEventListener('abort', () => {
+                          aborted = true;
+                        });
+                        return builder;
+                      },
+                      then(
+                        _resolve: (v: unknown) => void,
+                        reject?: (e: unknown) => void
+                      ) {
+                        // Never resolves until aborted; rejects on abort to test unhandled rejection safety
+                        setTimeout(() => {
+                          if (aborted && reject) {
+                            reject(new Error('aborted'));
+                          }
+                        }, 5);
+                      },
+                    };
+                    return builder;
+                  },
+                };
+              },
+            };
+          },
+        };
+      },
+    } as unknown as PlacePhotosAdminClient;
+
+    const started = Date.now();
+    const timedOut = await batchLookupPlaceSummaries(
+      hangingClient,
+      'master_products',
+      [id1],
+      { timeoutMs: 25 }
+    );
+    assert.equal(timedOut.size, 0);
+    assert.equal(aborted, true);
+    assert.ok(Date.now() - started < 1000);
   });
 });

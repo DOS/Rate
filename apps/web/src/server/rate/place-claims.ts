@@ -5,6 +5,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { createLogger, serializeError } from '@/lib/logger';
 import { BoundedSlidingWindowRateLimiter } from './api-handler';
 import {
+  batchLookupPlaceSummaries,
   getPlacePhotosAdminClient,
   getPlacePhotosReadClient,
   isLegacyApiKeyDisabledError,
@@ -98,6 +99,8 @@ const USER_SCOPED_CLAIM_SELECT_COLUMNS =
 export interface PlaceClaimApiItem {
   readonly id: string;
   readonly item_id: string;
+  readonly place_title?: string | null;
+  readonly place_slug?: string | null;
   readonly merchant_id: string | null;
   readonly claimant_user_id?: string;
   readonly business_email: string | null;
@@ -1214,16 +1217,31 @@ export async function listAdminPlaceClaims(
       };
     }
 
-    const claims: PlaceClaimApiItem[] = [];
+    const rawClaims: PlaceClaimApiItem[] = [];
     for (const raw of Array.isArray(data) ? data : []) {
       if (!raw || typeof raw !== 'object') continue;
       const item = toPlaceClaimApiItem(raw as Record<string, unknown>, {
         includeClaimantUserId: true,
       });
       if (item) {
-        claims.push(item);
+        rawClaims.push(item);
       }
     }
+
+    const placeSummaries = await batchLookupPlaceSummaries(
+      client,
+      'items',
+      rawClaims.map((claim) => claim.item_id)
+    );
+
+    const claims: PlaceClaimApiItem[] = rawClaims.map((claim) => {
+      const summary = placeSummaries.get(claim.item_id.trim().toLowerCase());
+      return {
+        ...claim,
+        place_title: summary?.place_title ?? null,
+        place_slug: summary?.place_slug ?? null,
+      };
+    });
 
     return { ok: true, claims };
   } catch (error) {
