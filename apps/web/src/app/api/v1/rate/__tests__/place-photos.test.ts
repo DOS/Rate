@@ -10,6 +10,7 @@ import {
 } from '@/lib/rate-domain-core';
 import { buildPlacePhotoPublicUrl } from '@/lib/place-photo-urls';
 import {
+  batchLookupPlaceSummaries,
   getPlacePhotosAdminClient,
   resetPlacePhotoRateLimitersForTests,
   resetPlacePhotosTestOverrides,
@@ -1455,17 +1456,7 @@ describe('place-photos API & allowlist (DOS/Rate#3576)', () => {
     assertPrivateNoStore(emptyRes, 'admin GET empty 200');
     assert.equal(state.masterProductsInLookups.length, 0);
 
-    // 2. Unauthorized request is rejected before any DB enrichment lookup
-    const unauthRes = await getAdminPhotos(
-      new NextRequest('http://localhost/api/v1/rate/admin/place-photos', {
-        headers: { 'X-Rate-Moderation-Secret': 'invalid-secret' },
-      })
-    );
-    assert.equal(unauthRes.status, 401);
-    assertPrivateNoStore(unauthRes, 'admin GET unauthorized 401');
-    assert.equal(state.masterProductsInLookups.length, 0);
-
-    // 3. Populate 4 pending photos across 2 existing places (with duplicates) and 1 missing place
+    // 2. Populate 4 pending photos across 2 existing places (with duplicates) and 1 missing place
     const makePhoto = (
       id: string,
       placeId: string,
@@ -1516,6 +1507,19 @@ describe('place-photos API & allowlist (DOS/Rate#3576)', () => {
         '2026-12-01T10:03:00.000Z'
       )
     );
+
+    // 3. Unauthorized request on a populated queue is rejected before any DB enrichment lookup
+    const unauthRes = await getAdminPhotos(
+      new NextRequest(
+        'http://localhost/api/v1/rate/admin/place-photos?filter=pending',
+        {
+          headers: { 'X-Rate-Moderation-Secret': 'invalid-secret' },
+        }
+      )
+    );
+    assert.equal(unauthRes.status, 401);
+    assertPrivateNoStore(unauthRes, 'admin GET unauthorized 401');
+    assert.equal(state.masterProductsInLookups.length, 0);
 
     const enrichedRes = await getAdminPhotos(
       new NextRequest(
@@ -1637,5 +1641,123 @@ describe('place-photos API & allowlist (DOS/Rate#3576)', () => {
       assert.equal(photo.place_title, null);
       assert.equal(photo.place_slug, null);
     }
+  });
+
+  it('handles batchLookupPlaceSummaries edge cases: invalid UUIDs, case/whitespace canonicalization, long slugs + emoji, >100 chunking, and abort timeout (DOS/Rate#3699)', async () => {
+    const longSlug = `branch-${'a'.repeat(215)}`;
+    const emojiTitle = `${'Coffee '.repeat(28)}☕️🍜`;
+    const id1 = '11111111-1111-4111-8111-111111111101';
+    const id2 = '22222222-2222-4222-8222-222222222202';
+
+    state.masterProducts = [
+      {
+        id: id1,
+        item_id: null,
+        name: emojiTitle,
+        slug: longSlug,
+      },
+      {
+        id: id2,
+        item_id: null,
+        name: '  \u0000\u0007   ',
+        slug: '\t\n',
+      },
+    ];
+    state.masterProductsInLookups = [];
+
+    const client = createFakeAdminClient(state);
+    const summaries = await batchLookupPlaceSummaries(
+      client,
+      'master_products',
+      [`  ${id1.toUpperCase()}  `, id1, 'not-a-uuid', '', id2.toUpperCase()]
+    );
+
+    assert.equal(state.masterProductsInLookups.length, 1);
+    assert.deepEqual(state.masterProductsInLookups[0], [id1, id2]);
+    assert.deepEqual(summaries.get(id1), {
+      place_title: emojiTitle,
+      place_slug: longSlug,
+    });
+    assert.deepEqual(summaries.get(id2), {
+      place_title: null,
+      place_slug: null,
+    });
+
+    // Chunking > 100 unique UUIDs into bounded batches of 100
+    const manyIds: string[] = [];
+    for (let i = 1; i <= 105; i += 1) {
+      const hex = i.toString(16).padStart(12, '0');
+      manyIds.push(`33333333-3333-4333-8333-${hex}`);
+    }
+    state.masterProducts = manyIds.map((id, idx) => ({
+      id,
+      item_id: null,
+      name: `Place ${idx + 1}`,
+      slug: `place-${idx + 1}`,
+    }));
+    state.masterProductsInLookups = [];
+
+    const chunked = await batchLookupPlaceSummaries(
+      client,
+      'master_products',
+      manyIds
+    );
+    assert.equal(state.masterProductsInLookups.length, 2);
+    assert.equal(state.masterProductsInLookups[0]?.length, 100);
+    assert.equal(state.masterProductsInLookups[1]?.length, 5);
+    assert.equal(chunked.size, 105);
+    const lastId = manyIds[104];
+    assert.ok(lastId);
+    assert.equal(chunked.get(lastId)?.place_slug, 'place-105');
+
+    // Hanging lookup respects timeoutMs and aborts via AbortSignal without failing
+    let aborted = false;
+    const hangingClient = {
+      schema() {
+        return {
+          from() {
+            return {
+              select() {
+                return {
+                  in() {
+                    const builder = {
+                      abortSignal(signal: AbortSignal) {
+                        signal.addEventListener('abort', () => {
+                          aborted = true;
+                        });
+                        return builder;
+                      },
+                      then(
+                        _resolve: (v: unknown) => void,
+                        reject?: (e: unknown) => void
+                      ) {
+                        // Never resolves until aborted; rejects on abort to test unhandled rejection safety
+                        setTimeout(() => {
+                          if (aborted && reject) {
+                            reject(new Error('aborted'));
+                          }
+                        }, 5);
+                      },
+                    };
+                    return builder;
+                  },
+                };
+              },
+            };
+          },
+        };
+      },
+    } as unknown as PlacePhotosAdminClient;
+
+    const started = Date.now();
+    const timedOut = await batchLookupPlaceSummaries(
+      hangingClient,
+      'master_products',
+      [id1],
+      { timeoutMs: 25 }
+    );
+    assert.equal(timedOut.size, 0);
+    assert.equal(aborted, true);
+    assert.ok(Date.now() - started < 1000);
   });
 });

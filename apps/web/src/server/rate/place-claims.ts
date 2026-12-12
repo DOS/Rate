@@ -1235,7 +1235,7 @@ export async function listAdminPlaceClaims(
     );
 
     const claims: PlaceClaimApiItem[] = rawClaims.map((claim) => {
-      const summary = placeSummaries.get(claim.item_id.toLowerCase());
+      const summary = placeSummaries.get(claim.item_id.trim().toLowerCase());
       return {
         ...claim,
         place_title: summary?.place_title ?? null,

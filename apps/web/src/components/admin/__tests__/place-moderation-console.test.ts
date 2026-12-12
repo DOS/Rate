@@ -354,6 +354,11 @@ async function main() {
     ['22222222-2222-4222-8222-222222222202'],
     'Photo search matches place_slug (DOS/Rate#3699)'
   );
+  assert.deepEqual(
+    filterModerationPhotos(samplePhotos, '/pho-bo-ha-noi').map((p) => p.id),
+    ['22222222-2222-4222-8222-222222222202'],
+    'Photo search matches displayed /place_slug copied from card (DOS/Rate#3699)'
+  );
   assert.equal(
     filterModerationPhotos(samplePhotos, 'nonexistent-keyword').length,
     0,
@@ -436,15 +441,22 @@ async function main() {
     ['44444444-4444-4444-8444-444444444401'],
     'Claim search matches place_slug (DOS/Rate#3699)'
   );
+  assert.deepEqual(
+    filterModerationClaims(sampleClaims, '/tiem-ca-phe-binh-minh').map(
+      (c) => c.id
+    ),
+    ['44444444-4444-4444-8444-444444444401'],
+    'Claim search matches displayed /place_slug copied from card (DOS/Rate#3699)'
+  );
 
   // Place title/slug display formatting and SSR rendering (DOS/Rate#3699)
   assert.deepEqual(
     formatModerationPlaceDisplay({
       place_title: '  Cà Phê Sài Gòn  ',
-      place_slug: '  ca-phe-sai-gon ',
+      place_slug: '  /ca-phe-sai-gon ',
     }),
     { title: 'Cà Phê Sài Gòn', slug: 'ca-phe-sai-gon' },
-    'formatModerationPlaceDisplay trims valid title and slug'
+    'formatModerationPlaceDisplay trims valid title and strips leading slashes from slug'
   );
   assert.deepEqual(
     formatModerationPlaceDisplay({ place_title: '   ', place_slug: null }),
@@ -459,8 +471,30 @@ async function main() {
 
   assert.equal(
     formatModerationPhotoLabel(firstPhoto),
-    'Nguyễn Văn An (Cà Phê Sài Gòn)',
-    'formatModerationPhotoLabel prefers place_title when present'
+    'Nguyễn Văn An (Cà Phê Sài Gòn /ca-phe-sai-gon)',
+    'formatModerationPhotoLabel includes place_title and /place_slug to distinguish same-named branches'
+  );
+  assert.equal(
+    formatModerationPhotoLabel({
+      ...firstPhoto,
+      place_slug: null,
+    }),
+    'Nguyễn Văn An (Cà Phê Sài Gòn - aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01)',
+    'formatModerationPhotoLabel appends place_id when title is present without slug'
+  );
+  assert.notEqual(
+    formatModerationPhotoLabel({
+      ...firstPhoto,
+      place_title: 'Cafe Yen',
+      place_slug: 'cafe-yen-q1',
+    }),
+    formatModerationPhotoLabel({
+      ...firstPhoto,
+      place_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb99',
+      place_title: 'Cafe Yen',
+      place_slug: 'cafe-yen-q3',
+    }),
+    'formatModerationPhotoLabel keeps same-named branches distinct in batch confirmations'
   );
   assert.equal(
     formatModerationPhotoLabel(thirdPhoto),
@@ -469,8 +503,17 @@ async function main() {
   );
   assert.equal(
     formatModerationClaimLabel(firstClaim),
-    'Tiệm Cà Phê Bình Minh (owner@acme-coffee.vn)',
-    'formatModerationClaimLabel combines place_title and business_email when both present'
+    'Tiệm Cà Phê Bình Minh /tiem-ca-phe-binh-minh (owner@acme-coffee.vn)',
+    'formatModerationClaimLabel combines place_title, /place_slug, and business_email'
+  );
+  assert.equal(
+    formatModerationClaimLabel({
+      ...firstClaim,
+      place_slug: null,
+      business_email: null,
+    }),
+    'Tiệm Cà Phê Bình Minh - cccccccc-cccc-4ccc-8ccc-cccccccccc01',
+    'formatModerationClaimLabel appends item_id when slug and email are null so same-named branches stay distinct'
   );
   assert.equal(
     formatModerationClaimLabel(secondClaim),

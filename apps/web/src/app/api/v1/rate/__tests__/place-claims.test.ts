@@ -1690,17 +1690,7 @@ describe('place-claims API (DOS/Rate#3619)', () => {
     assertPrivateNoStore(emptyRes, 'admin claims GET empty 200');
     assert.equal(state.itemsInLookups.length, 0);
 
-    // 2. Unauthorized request returns 401 before touching DB
-    const unauthRes = await getAdminClaims(
-      new NextRequest('http://localhost/api/v1/rate/admin/place-claims', {
-        headers: { 'X-Rate-Moderation-Secret': 'bad-secret' },
-      })
-    );
-    assert.equal(unauthRes.status, 401);
-    assertPrivateNoStore(unauthRes, 'admin claims GET 401');
-    assert.equal(state.itemsInLookups.length, 0);
-
-    // 3. Seed 4 pending claims: 2 sharing PLACE_ITEM_ID, 1 for NO_WEBSITE_ITEM_ID, 1 referencing missing item
+    // 2. Seed 4 pending claims: 2 sharing PLACE_ITEM_ID, 1 for NO_WEBSITE_ITEM_ID, 1 referencing missing item
     const makeClaim = (
       id: string,
       itemId: string,
@@ -1749,6 +1739,19 @@ describe('place-claims API (DOS/Rate#3619)', () => {
         '2026-12-01T10:03:00.000Z'
       )
     );
+
+    // 3. Unauthorized request on a populated queue returns 401 before touching DB enrichment
+    const unauthRes = await getAdminClaims(
+      new NextRequest(
+        'http://localhost/api/v1/rate/admin/place-claims?status=pending',
+        {
+          headers: { 'X-Rate-Moderation-Secret': 'bad-secret' },
+        }
+      )
+    );
+    assert.equal(unauthRes.status, 401);
+    assertPrivateNoStore(unauthRes, 'admin claims GET 401');
+    assert.equal(state.itemsInLookups.length, 0);
 
     const enrichedRes = await getAdminClaims(
       new NextRequest(

@@ -133,7 +133,7 @@ export async function GET(request: NextRequest) {
   );
 
   const photos: PlacePhotoApiItem[] = rawPhotos.map((photo) => {
-    const summary = placeSummaries.get(photo.place_id.toLowerCase());
+    const summary = placeSummaries.get(photo.place_id.trim().toLowerCase());
     return {
       ...photo,
       place_title: summary?.place_title ?? null,

@@ -1019,20 +1019,22 @@ export function filterModerationPhotos(
 ): readonly AdminPlacePhoto[] {
   const tokens = tokenizeModerationQuery(query);
   if (tokens.length === 0) return photos;
-  return photos.filter((photo) =>
-    matchesModerationTokens(tokens, [
+  return photos.filter((photo) => {
+    const { slug } = formatModerationPlaceDisplay(photo);
+    return matchesModerationTokens(tokens, [
       photo.id,
       photo.place_id,
       photo.place_title,
       photo.place_slug,
+      slug ? `/${slug}` : null,
       photo.uploader_display_name,
       photo.review_id,
       photo.moderation_reason,
       photo.source,
       photo.status,
       photo.url,
-    ])
-  );
+    ]);
+  });
 }
 
 export function filterModerationClaims(
@@ -1041,12 +1043,14 @@ export function filterModerationClaims(
 ): readonly AdminPlaceClaim[] {
   const tokens = tokenizeModerationQuery(query);
   if (tokens.length === 0) return claims;
-  return claims.filter((claim) =>
-    matchesModerationTokens(tokens, [
+  return claims.filter((claim) => {
+    const { slug } = formatModerationPlaceDisplay(claim);
+    return matchesModerationTokens(tokens, [
       claim.id,
       claim.item_id,
       claim.place_title,
       claim.place_slug,
+      slug ? `/${slug}` : null,
       claim.merchant_id,
       claim.claimant_user_id,
       claim.business_email,
@@ -1062,8 +1066,8 @@ export function filterModerationClaims(
       readMetadataString(claim.metadata, 'business_name'),
       readMetadataString(claim.metadata, 'slug'),
       readMetadataString(claim.metadata, 'domain'),
-    ])
-  );
+    ]);
+  });
 }
 
 export function formatModerationPlaceDisplay(item: {
@@ -1074,26 +1078,39 @@ export function formatModerationPlaceDisplay(item: {
     typeof item.place_title === 'string' && item.place_title.trim().length > 0
       ? item.place_title.trim()
       : null;
-  const slug =
-    typeof item.place_slug === 'string' && item.place_slug.trim().length > 0
-      ? item.place_slug.trim()
-      : null;
+  const rawSlug =
+    typeof item.place_slug === 'string'
+      ? item.place_slug.trim().replace(/^\/+/, '')
+      : '';
+  const slug = rawSlug.length > 0 ? rawSlug : null;
   return { title, slug };
 }
 
+function formatModerationPlaceIdentity(
+  item: {
+    readonly place_title?: string | null;
+    readonly place_slug?: string | null;
+  },
+  fallbackId: string
+): string | null {
+  const { title, slug } = formatModerationPlaceDisplay(item);
+  if (title && slug) return `${title} /${slug}`;
+  if (title) return `${title} - ${fallbackId}`;
+  if (slug) return `/${slug}`;
+  return null;
+}
+
 export function formatModerationPhotoLabel(photo: AdminPlacePhoto): string {
-  const { title, slug } = formatModerationPlaceDisplay(photo);
-  const placeLabel = title ?? slug ?? photo.place_id;
-  return `${photo.uploader_display_name} (${placeLabel})`;
+  const placeIdentity = formatModerationPlaceIdentity(photo, photo.place_id);
+  return `${photo.uploader_display_name} (${placeIdentity ?? photo.place_id})`;
 }
 
 export function formatModerationClaimLabel(claim: AdminPlaceClaim): string {
-  const { title, slug } = formatModerationPlaceDisplay(claim);
-  const placeLabel = title ?? slug;
-  if (placeLabel && claim.business_email) {
-    return `${placeLabel} (${claim.business_email})`;
+  const placeIdentity = formatModerationPlaceIdentity(claim, claim.item_id);
+  if (placeIdentity && claim.business_email) {
+    return `${placeIdentity} (${claim.business_email})`;
   }
-  return placeLabel ?? claim.business_email ?? claim.item_id;
+  return placeIdentity ?? claim.business_email ?? claim.item_id;
 }
 
 export interface ModerationPlaceSummaryProps {
