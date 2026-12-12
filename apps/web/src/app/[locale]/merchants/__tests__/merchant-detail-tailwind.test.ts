@@ -7,6 +7,7 @@ import zlib from 'node:zlib';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createTranslator, NextIntlClientProvider } from 'next-intl';
+import { pickClientMessages } from '../../../../lib/client-messages';
 import {
   AppRouterContext,
   type AppRouterInstance,
@@ -555,7 +556,18 @@ async function main() {
         React.createElement(
           AppRouterContext.Provider,
           { value: mockRouter },
-          el
+          React.createElement(
+            IntlProvider,
+            {
+              locale,
+              messages: pickClientMessages(
+                messagesForLocale(locale) as unknown as Record<string, unknown>,
+                'shared'
+              ),
+              timeZone: 'Asia/Ho_Chi_Minh',
+            },
+            el
+          )
         )
       );
     };

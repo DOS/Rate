@@ -236,7 +236,10 @@
     font-variant-numeric: tabular-nums;
     cursor: pointer;
     white-space: nowrap;
-    transition: background-color 150ms, border-color 150ms, color 150ms;
+    transition:
+      background-color 150ms,
+      border-color 150ms,
+      color 150ms;
   }
 
   .tabBar button:hover {
@@ -550,6 +553,15 @@
     align-items: center;
     justify-content: center;
     font-size: 18px;
+  }
+
+  .imgFb::before {
+    content: '';
+    width: 18px;
+    height: 18px;
+    border: 1.5px solid currentColor;
+    border-radius: 4px;
+    opacity: 0.6;
   }
 
   .m {
@@ -921,12 +933,20 @@
   }
 
   .radarGood {
-    border-color: color-mix(in srgb, var(--rate-status-good-fg) 25%, transparent);
+    border-color: color-mix(
+      in srgb,
+      var(--rate-status-good-fg) 25%,
+      transparent
+    );
     background: var(--rate-status-good-bg);
   }
 
   .radarBad {
-    border-color: color-mix(in srgb, var(--rate-status-bad-fg) 25%, transparent);
+    border-color: color-mix(
+      in srgb,
+      var(--rate-status-bad-fg) 25%,
+      transparent
+    );
     background: var(--rate-status-bad-bg);
   }
 
@@ -1112,7 +1132,8 @@
   .baitBox {
     margin-bottom: 14px;
     border-radius: var(--rate-radius-btn);
-    border: 1px solid color-mix(in srgb, var(--rate-status-warn-fg) 35%, transparent);
+    border: 1px solid
+      color-mix(in srgb, var(--rate-status-warn-fg) 35%, transparent);
     background: var(--rate-status-warn-bg);
     padding: 10px 12px;
     font-size: 13px;
