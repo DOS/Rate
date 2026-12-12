@@ -335,9 +335,11 @@ export function ItemSizePriceStrip({
   return (
     <PriceStrip>
       <PriceStripHeader>
-        <PriceStripLabel>
-          {t('priceReferenceLabel', { count: sellerCount })}
-        </PriceStripLabel>
+        {sellerCount > 0 && (
+          <PriceStripLabel>
+            {t('priceReferenceLabel', { count: sellerCount })}
+          </PriceStripLabel>
+        )}
         <PriceStripRow>
           <PriceStripValue>
             {minPrice > 0 ? (
