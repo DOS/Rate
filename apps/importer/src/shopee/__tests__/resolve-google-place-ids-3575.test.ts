@@ -205,7 +205,7 @@ describe('resolve google place ids (DOS/Rate#3575)', () => {
   });
 
   it('reaches the database with the secret key or the rate_worker sign-in, and with nothing else', async () => {
-    const missing = /rate_worker|RATE_WORKER_PASSWORD/;
+    const missing = /Missing SUPABASE_URL .*RATE_WORKER_PASSWORD, in environment/;
     await assert.rejects(createResolveClient({}), missing);
     await assert.rejects(
       createResolveClient({

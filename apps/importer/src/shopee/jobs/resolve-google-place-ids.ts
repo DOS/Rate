@@ -17,8 +17,8 @@
  *
  * Credentials: Google's key in GOOGLE_PLACES_SERVER_KEY. The database is reached either with
  * SUPABASE_SECRET_KEY (a local run) or, as in DOS/Rate-Services Actions, with SUPABASE_PUBLISHABLE_KEY plus
- * the rate_worker sign-in (RATE_WORKER_EMAIL and RATE_WORKER_PASSWORD): that role reads the places and may
- * only update `place_details`, and the job refuses to run as any other role.
+ * the rate_worker sign-in (RATE_WORKER_EMAIL and RATE_WORKER_PASSWORD): that role reads the places and the job
+ * only ever writes `place_details`, and it refuses to run as any other role.
  *
  * Usage (from apps/importer, with the target database's env and GOOGLE_PLACES_SERVER_KEY loaded):
  *   pnpm exec tsx src/shopee/jobs/resolve-google-place-ids.ts                       (dry run: counts, samples, the lists)
