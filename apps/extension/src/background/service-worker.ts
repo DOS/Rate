@@ -1935,10 +1935,6 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
         try {
           const settings = await getSettings();
           const apiBaseUrl = normalizeAllowedApiBaseUrl(settings.apiBaseUrl);
-          const extVersion =
-            typeof chrome?.runtime?.getManifest === 'function'
-              ? String(chrome.runtime.getManifest()?.version || '2.0.1')
-              : '2.0.1';
           const endpoint = `${apiBaseUrl}/api/v1/rate/merchants/${encodeURIComponent(merchantId)}/bait-report`;
           const payload: Record<string, unknown> = {
             action,
@@ -1963,7 +1959,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
             redirect: 'error',
             headers: {
               'Content-Type': 'application/json',
-              'X-Rate-Extension-Version': extVersion,
+              'X-Rate-Extension-Version': EXTENSION_VERSION,
             },
             body: JSON.stringify(payload),
             signal: controller.signal,
@@ -2036,7 +2032,6 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
             reply({ ok: false, status: 400, error: 'Invalid API base URL' });
             return;
           }
-          const extVersion = chrome.runtime.getManifest()?.version || '2.0.1';
           const endpoint = `${apiBaseUrl}/api/v1/rate/products/${encodeURIComponent(masterId)}/social-link`;
           const res = await fetch(endpoint, {
             method: 'POST',
@@ -2044,7 +2039,7 @@ if (typeof chrome !== 'undefined' && chrome.runtime) {
             redirect: 'error',
             headers: {
               'Content-Type': 'application/json',
-              'X-Rate-Extension-Version': extVersion,
+              'X-Rate-Extension-Version': EXTENSION_VERSION,
             },
             body: JSON.stringify({ url: targetUrl }),
             signal: controller.signal,

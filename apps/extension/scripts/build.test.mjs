@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { validateDistForWebStore } from './pack.mjs';
 import {
   DEFAULT_ICON_SIZES,
+  DEFAULT_ROOT_DIR,
   MAX_ICON_SIZE,
   assertPlainSafeObject,
   buildExtension,
@@ -22,6 +23,7 @@ import {
   validateEntryPoints,
   validateIconSizes,
   validateManifestObject,
+  validateManifestPackageVersionParity,
   validateRelativePath,
   validateSafePath,
 } from './build.mjs';
@@ -273,6 +275,10 @@ test('buildExtension builds into isolated temp root without touching repo dist',
         icons: { 16: 'icons/icon-16.png' },
       })
     );
+    fs.writeFileSync(
+      path.join(tmpRoot, 'package.json'),
+      JSON.stringify({ name: '@repo/extension', version: '1.0.0' })
+    );
     fs.writeFileSync(path.join(tmpRoot, 'assets', 'icons', 'icon-16.png'), 'png16');
     fs.writeFileSync(
       path.join(tmpRoot, 'src', '_locales', 'vi', 'messages.json'),
@@ -374,4 +380,213 @@ test('validateDistForWebStore accepts clean MV3 dist and rejects forbidden files
   } finally {
     fs.rmSync(tmpDist, { recursive: true, force: true });
   }
+});
+
+test('validateManifestPackageVersionParity enforces exact version match and rejects malformed inputs', () => {
+  assert.equal(
+    validateManifestPackageVersionParity(
+      { version: '2.0.1' },
+      { version: '2.0.1' }
+    ),
+    '2.0.1'
+  );
+  assert.throws(
+    () =>
+      validateManifestPackageVersionParity(
+        { version: '2.0.1' },
+        { version: '2.1.0' }
+      ),
+    /Version mismatch between package\.json \(2\.1\.0\) and manifest\.json \(2\.0\.1\)/
+  );
+  assert.throws(
+    () => validateManifestPackageVersionParity({ version: '2.0.1' }, {}),
+    TypeError
+  );
+  assert.throws(
+    () =>
+      validateManifestPackageVersionParity(
+        { version: '2.0.1' },
+        JSON.parse('{"version":"2.0.1","__proto__":{}}')
+      ),
+    /forbidden prototype key/
+  );
+});
+
+test('buildExtension rejects mismatched or malformed package.json version', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ext-parity-fail-'));
+  try {
+    fs.mkdirSync(path.join(tmpRoot, 'assets', 'icons'), { recursive: true });
+    fs.mkdirSync(path.join(tmpRoot, 'src', '_locales', 'vi'), {
+      recursive: true,
+    });
+    fs.mkdirSync(path.join(tmpRoot, 'src', 'sidepanel'), { recursive: true });
+    fs.mkdirSync(path.join(tmpRoot, 'src', 'onboarding'), { recursive: true });
+
+    fs.writeFileSync(
+      path.join(tmpRoot, 'manifest.json'),
+      JSON.stringify({
+        manifest_version: 3,
+        name: 'Test Ext',
+        version: '2.0.1',
+        icons: { 16: 'icons/icon-16.png' },
+      })
+    );
+    fs.writeFileSync(
+      path.join(tmpRoot, 'package.json'),
+      JSON.stringify({ name: '@repo/extension', version: '2.0.0' })
+    );
+
+    await assert.rejects(
+      () =>
+        buildExtension({
+          rootDir: tmpRoot,
+          iconSizes: [16],
+          esbuildBuild: async () => {},
+          logger: { log: () => {} },
+        }),
+      /Version mismatch between package\.json \(2\.0\.0\) and manifest\.json \(2\.0\.1\)/
+    );
+
+    fs.writeFileSync(path.join(tmpRoot, 'package.json'), '{bad json');
+    await assert.rejects(
+      () =>
+        buildExtension({
+          rootDir: tmpRoot,
+          iconSizes: [16],
+          esbuildBuild: async () => {},
+          logger: { log: () => {} },
+        }),
+      /Invalid package\.json/
+    );
+
+    fs.rmSync(path.join(tmpRoot, 'package.json'));
+    await assert.rejects(
+      () =>
+        buildExtension({
+          rootDir: tmpRoot,
+          iconSizes: [16],
+          esbuildBuild: async () => {},
+          logger: { log: () => {} },
+        }),
+      /ENOENT/
+    );
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('workspace extension version parity holds across package.json, manifest.json, built dist, store doc, and service-worker.ts', async () => {
+  const semverRe = /^\d+\.\d+\.\d+(?:\.\d+)?$/;
+  const pkg = JSON.parse(
+    fs.readFileSync(path.join(DEFAULT_ROOT_DIR, 'package.json'), 'utf8')
+  );
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(DEFAULT_ROOT_DIR, 'manifest.json'), 'utf8')
+  );
+
+  assert.match(pkg.version, semverRe);
+  assert.match(manifest.version, semverRe);
+  assert.equal(
+    validateManifestPackageVersionParity(manifest, pkg),
+    manifest.version
+  );
+
+  // Verify buildExtension preserves exact version parity into dist/manifest.json
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ext-parity-build-'));
+  try {
+    fs.mkdirSync(path.join(tmpRoot, 'assets', 'icons'), { recursive: true });
+    fs.mkdirSync(path.join(tmpRoot, 'src', '_locales', 'vi'), {
+      recursive: true,
+    });
+    fs.mkdirSync(path.join(tmpRoot, 'src', 'sidepanel'), { recursive: true });
+    fs.mkdirSync(path.join(tmpRoot, 'src', 'onboarding'), { recursive: true });
+
+    fs.copyFileSync(
+      path.join(DEFAULT_ROOT_DIR, 'manifest.json'),
+      path.join(tmpRoot, 'manifest.json')
+    );
+    fs.copyFileSync(
+      path.join(DEFAULT_ROOT_DIR, 'package.json'),
+      path.join(tmpRoot, 'package.json')
+    );
+    fs.writeFileSync(
+      path.join(tmpRoot, 'assets', 'icons', 'icon-16.png'),
+      'png16'
+    );
+    fs.writeFileSync(
+      path.join(tmpRoot, 'src', '_locales', 'vi', 'messages.json'),
+      '{"extName":{"message":"Rate.vn"}}'
+    );
+    fs.writeFileSync(
+      path.join(tmpRoot, 'src', 'sidepanel', 'sidepanel.html'),
+      '<html></html>'
+    );
+    fs.writeFileSync(
+      path.join(tmpRoot, 'src', 'onboarding', 'onboarding.html'),
+      '<html></html>'
+    );
+
+    const built = await buildExtension({
+      rootDir: tmpRoot,
+      iconSizes: [16],
+      esbuildBuild: async () => {},
+      logger: { log: () => {} },
+    });
+    const builtDistManifest = JSON.parse(
+      fs.readFileSync(path.join(built.distDir, 'manifest.json'), 'utf8')
+    );
+    assert.equal(builtDistManifest.version, manifest.version);
+    assert.equal(builtDistManifest.version, pkg.version);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+
+  // Keep store listing metadata aligned with exact manifest version
+  const storeDoc = fs.readFileSync(
+    path.join(DEFAULT_ROOT_DIR, 'CHROMEWEBSTORE.md'),
+    'utf8'
+  );
+  const currentVersionMatch = storeDoc.match(
+    /^- \*\*Current Version:\*\*[ \t]*([^\r\n]+)$/m
+  );
+  assert.ok(
+    currentVersionMatch,
+    'Expected CHROMEWEBSTORE.md to declare "- **Current Version:** <version>"'
+  );
+  assert.equal(
+    currentVersionMatch[1].trim(),
+    manifest.version,
+    `Expected CHROMEWEBSTORE.md Current Version to equal ${manifest.version}`
+  );
+
+  // Verify service-worker.ts derives X-Rate-Extension-Version strictly from EXTENSION_VERSION (manifest-backed, no hardcoded release semver fallback)
+  const workerSource = fs.readFileSync(
+    path.join(DEFAULT_ROOT_DIR, 'src', 'background', 'service-worker.ts'),
+    'utf8'
+  );
+  assert.ok(
+    workerSource.includes('chrome.runtime.getManifest().version'),
+    'service-worker.ts must read chrome.runtime.getManifest().version'
+  );
+  const allHeaderMatches =
+    workerSource.match(/'X-Rate-Extension-Version'\s*:/g) ?? [];
+  const unifiedHeaderMatches =
+    workerSource.match(
+      /'X-Rate-Extension-Version'\s*:\s*EXTENSION_VERSION\s*(?=,|\}|$)/gm
+    ) ?? [];
+  assert.ok(
+    unifiedHeaderMatches.length >= 3,
+    `Expected >= 3 unified X-Rate-Extension-Version headers, found ${unifiedHeaderMatches.length}`
+  );
+  assert.equal(
+    allHeaderMatches.length,
+    unifiedHeaderMatches.length,
+    'Every X-Rate-Extension-Version header in service-worker.ts must use EXTENSION_VERSION'
+  );
+  assert.ok(
+    !/getManifest\(\)\?\.version\s*\|\|\s*['"]\d+\.\d+\.\d+['"]/.test(
+      workerSource
+    ),
+    'service-worker.ts must not hardcode a release semver fallback for getManifest().version'
+  );
 });

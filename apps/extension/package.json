@@ -9,7 +9,7 @@
     "lint": "eslint . --max-warnings 0",
     "build": "tsc --project tsconfig.json --noEmit && node scripts/build.mjs",
     "package:zip": "pnpm run build && node scripts/pack.mjs",
-    "test": "tsx --tsconfig ../web/tsconfig.test.json src/test-extension-pipeline.ts && tsx --tsconfig ../web/tsconfig.test.json src/extension-display-name.test.ts && tsx --tsconfig ../web/tsconfig.test.json src/extension-runtime-guards.test.ts && tsx --tsconfig ../web/tsconfig.test.json src/extension-security-guards.test.ts"
+    "test": "tsx --tsconfig ../web/tsconfig.test.json src/test-extension-pipeline.ts && tsx --tsconfig ../web/tsconfig.test.json src/extension-display-name.test.ts && tsx --tsconfig ../web/tsconfig.test.json src/extension-runtime-guards.test.ts && tsx --tsconfig ../web/tsconfig.test.json src/extension-security-guards.test.ts && node --test scripts/build.test.mjs"
   },
   "dependencies": {
     "@repo/shared-data": "workspace:*"
