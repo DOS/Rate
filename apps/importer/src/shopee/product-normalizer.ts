@@ -9733,6 +9733,18 @@ export class ProductNormalizer {
         (brand === 'Lenovo' && /\bX1\b/i.test(modelTitle)) ||
         (brand === 'MSI' && /\b(?:GT\d{2,3}|Titan\s+\d{2})\b/i.test(modelTitle));
       let hasProductCode = false;
+      // A title that opens with a generic product noun and names no model in its first four
+      // words ("Máy Tăm Nước Không Dây Philips HX3806") keeps its words up to the model
+      // code, not four: the four-word cut made every such title the same "may-tam-nuoc-khong"
+      // key (DOS/Rate#3656). A title with a digit in its first four words, or with the brand
+      // right after the noun ("Máy Samsung Galaxy S24", "Bộ Samsung Galaxy Buds2 Pro"), keys
+      // as before.
+      const genericNounTitle =
+        GENERIC_PRODUCT_NOUN_RE.test((rawTokens[0] ?? '').normalize('NFC')) &&
+        !rawTokens.slice(0, 4).some(t => /\d/.test(t)) &&
+        (brand === 'Khác' ||
+          (rawTokens[1] ?? '').normalize('NFC').toLowerCase() !==
+            brand.normalize('NFC').toLowerCase());
       // A model whose first word only starts with a stop word ("GPSMAP") keeps two
       // words, as it keyed before (DOS/Rate#1429): "GPSMAP 67", not its description.
       let maxModelTokens = Infinity;
@@ -9827,15 +9839,8 @@ export class ProductNormalizer {
         // A trailing "Plus" word is part of the model even past the 4-token cap,
         // so "Redmi Note 13 Pro Plus" keys like "Redmi Note 13 Pro+" (#597); so is
         // "Max" after "Pro": "Redmi Note 17 Pro Max" is not the Pro (DOS/Rate#815).
-        // A title that opens with a generic product noun and has no digit yet keeps its words
-        // up to its model code (or eight words), not four: the four-word cut made every
-        // "Máy Tăm Nước Không Dây <brand> <code>" the same "may-tam-nuoc-khong" key
-        // (DOS/Rate#3656). A "không" is never cut from the word that completes it
-        // ("không dây", "không chổi than").
-        const genericNounTitle =
-          modelTokens.length > 0 &&
-          GENERIC_PRODUCT_NOUN_RE.test(modelTokens[0]!.normalize('NFC')) &&
-          !modelTokens.some(t => /\d/.test(t));
+        // A generic noun title keeps eight words (see genericNounTitle), and a "không" is
+        // never cut from the word that completes it ("không dây", "không chổi than").
         const tokenCap = genericNounTitle
           ? GENERIC_PRODUCT_MODEL_CAP
           : categorySlug === 'earbuds'
@@ -9843,8 +9848,9 @@ export class ProductNormalizer {
             : 4;
         const lastModelToken = (modelTokens[modelTokens.length - 1] ?? '').normalize('NFC');
         const completesNegation =
-          (/^kh[oô]ng$/iu.test(lastModelToken) && /^(?:d[aâ]y|ch[oổ]i)[,;]?$/iu.test(tok)) ||
-          (/^ch[oổ]i$/iu.test(lastModelToken) && /^than[,;]?$/iu.test(tok));
+          genericNounTitle &&
+          ((/^kh[oô]ng$/iu.test(lastModelToken) && /^(?:d[aâ]y|ch[oổ]i)[,;]?$/iu.test(tok)) ||
+            (/^ch[oổ]i$/iu.test(lastModelToken) && /^than[,;]?$/iu.test(tok)));
         if (
           modelTokens.length >= tokenCap &&
           !completesNegation &&
@@ -10018,8 +10024,8 @@ export class ProductNormalizer {
         // The brand is the key's own first part: a generic noun title that names it again
         // ("... Không Dây Philips HX3806") does not repeat it in the model (DOS/Rate#3656).
         if (
+          genericNounTitle &&
           modelTokens.length > 0 &&
-          GENERIC_PRODUCT_NOUN_RE.test(modelTokens[0]!.normalize('NFC')) &&
           brand !== 'Khác' &&
           tok.normalize('NFC').toLowerCase() === brand.normalize('NFC').toLowerCase()
         ) {
@@ -10031,12 +10037,7 @@ export class ProductNormalizer {
         if (endsAfterBoundary) break;
         // The model code ends a generic noun title ("... Philips HX3806"): what follows it
         // (colour, packaging, shop words) names no other model (DOS/Rate#3656).
-        if (
-          GENERIC_PRODUCT_NOUN_RE.test(modelTokens[0]!.normalize('NFC')) &&
-          modelTokens.length > 1 &&
-          /\d/.test(tok) &&
-          /\p{L}/u.test(tok)
-        ) {
+        if (genericNounTitle && modelTokens.length > 1 && /\d/.test(tok) && /\p{L}/u.test(tok)) {
           break;
         }
       }

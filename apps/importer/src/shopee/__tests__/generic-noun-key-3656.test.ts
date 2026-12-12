@@ -111,3 +111,45 @@ test('the brand is not repeated inside the model of a generic noun title', () =>
     'locknlock:may-tam-nuoc-khong-day-cordless-oral-irrigator:unknown'
   );
 });
+
+test('a noun title that already names its model within four words keys as before', () => {
+  // Keys written before DOS/Rate#3656; none may move (the reviewer's drift cases).
+  const before: Array<[string, string, string]> = [
+    ['Bếp từ Sunhouse SHB9100', 'unknown', 'sunhouse:bep-tu-sunhouse-shb9100:unknown'],
+    ['Loa JBL Charge 5 Bluetooth', 'unknown', 'jbl:loa-jbl-charge-5:unknown'],
+    [
+      'Loa Samsung HW-Q990D hỗ trợ: Apple AirPlay 2',
+      'unknown',
+      'samsung:loa-samsung-hw-q990d:unknown',
+    ],
+    ['Máy ảnh Sony ZV-1 Mark II', 'smartphones', 'sony:may-anh-sony-zv-1:unknown'],
+    [
+      'Máy Samsung Galaxy S24 Ultra 5G 256GB',
+      'smartphones',
+      'samsung:may-samsung-galaxy-s24:256gb',
+    ],
+    // the brand right after the noun is a phone or earbud line, not an appliance title
+    ['Máy Xiaomi Redmi Note 13 Pro Plus', 'smartphones', 'xiaomi:may-xiaomi-redmi-note:unknown'],
+    ['Bộ Samsung Galaxy Buds2 Pro', 'earbuds', 'samsung:bo-samsung-galaxy-buds2-pro:unknown'],
+  ];
+  for (const [title, category, expected] of before) {
+    const key = keyOf(title, category)!;
+    assert.equal(
+      key.split(':').slice(0, 2).join(':'),
+      expected.split(':').slice(0, 2).join(':'),
+      title
+    );
+  }
+});
+
+test('a title that does not open with a generic noun keeps a cut "không" as before', () => {
+  assert.equal(keyOf('Cây Hút Bụi Không Dây Xiaomi G11')!.split(':')[1], 'cay-hut-bui-khong');
+});
+
+test('words after the model code are not part of a noun title key', () => {
+  assert.equal(
+    keyOf('Máy Tăm Nước Philips HX3806 Travel Case Bundle Set'),
+    keyOf('Máy Tăm Nước Philips HX3806')
+  );
+  assert.equal(keyOf('Máy Tăm Nước Philips HX3806')!.split(':')[1], 'may-tam-nuoc-hx3806');
+});
