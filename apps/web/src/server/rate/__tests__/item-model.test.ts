@@ -1216,6 +1216,16 @@ async function main() {
       )
     );
   const soldOutStripHtml = renderStrip(0, 0);
+  // DOS/Rate#3681: with no seller the "(0 sources)" reference label is not shown, the
+  // empty-state text is.
+  assert.equal(
+    soldOutStripHtml.includes('Market reference price range'),
+    false
+  );
+  assert.equal(
+    soldOutStripHtml.includes(enMessages.productDetail.priceNoneInStock),
+    true
+  );
   assert.equal(soldOutStripHtml.includes(enMessages.watchlist.btnWatch), false);
   assert.equal(soldOutStripHtml.includes('All-time low:'), false);
   assert.equal(soldOutStripHtml.includes('data-slot="badge"'), false);
@@ -1239,6 +1249,7 @@ async function main() {
     true
   );
   const pricedStripHtml = renderStrip(21_990_000, 20_990_000);
+  assert.equal(pricedStripHtml.includes('2 tracked sources'), true);
   assert.equal(pricedStripHtml.includes(enMessages.watchlist.btnWatch), true);
   assert.equal(
     pricedStripHtml.includes(

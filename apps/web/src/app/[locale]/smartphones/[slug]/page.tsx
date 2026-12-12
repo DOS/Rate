@@ -1459,9 +1459,11 @@ export async function ProductDetailView({
     return (
       <PriceStrip>
         <PriceStripHeader>
-          <PriceStripLabel>
-            {t('priceReferenceLabel', { count: v.stats.sellerCount })}
-          </PriceStripLabel>
+          {v.stats.sellerCount > 0 && (
+            <PriceStripLabel>
+              {t('priceReferenceLabel', { count: v.stats.sellerCount })}
+            </PriceStripLabel>
+          )}
           <PriceStripRow>
             <PriceStripValue>
               {v.stats.minPrice > 0 ? (

@@ -297,6 +297,100 @@ export function planDuplicateGroups(masters: readonly AuditMaster[]): DuplicateG
     );
 }
 
+/** A published product master with no listing: where its listing went is what the audit looks for. */
+export interface EmptiedMasterCandidate {
+  readonly id: string;
+  readonly modelKey: string;
+  readonly slug: string;
+  /** `platform:externalId` of the listing the master was created from (`metadata`), or null. */
+  readonly sourceListing: string | null;
+  /** `metadata.rekeyed_into`: the model key a re-key moved the master's listings to, or null. */
+  readonly rekeyedInto: string | null;
+}
+
+/** A product master of any status, with how many listings it holds. */
+export interface ProductMasterState {
+  readonly id: string;
+  readonly modelKey: string;
+  readonly slug: string;
+  readonly status: string;
+  readonly listings: number;
+}
+
+export interface EmptiedMaster {
+  readonly oldKey: string;
+  readonly oldSlug: string;
+  readonly survivorKey: string;
+  readonly survivorSlug: string;
+  /** How the survivor was found: the source listing now sits on it, or a `rekeyed_into` marker. */
+  readonly via: 'source_listing' | 'rekeyed_into';
+}
+
+export interface EmptiedMasterBlocked {
+  readonly oldKey: string;
+  readonly survivorKey: string;
+  readonly reason: string;
+}
+
+export interface EmptiedMasterPlan {
+  readonly pairs: readonly EmptiedMaster[];
+  readonly blocked: readonly EmptiedMasterBlocked[];
+}
+
+/**
+ * Published product masters left with no listing because their listing moved to another master
+ * (DOS/Rate#3681, found by DOS/Rate#3674: a re-key added a size to the key and left the first
+ * master and its Item published and empty). A master with no listing and no sign of a move is not
+ * reported: a directory allows a master with no offers. The survivor is the master that now holds
+ * the listing (or the `rekeyed_into` key); a survivor that is not published, or holds no listing
+ * itself, blocks the pair, as a merge into it would leave the page empty too.
+ */
+export function planEmptiedMasters(input: {
+  candidates: readonly EmptiedMasterCandidate[];
+  masters: readonly ProductMasterState[];
+  /** `platform:externalId` -> id of the master that holds that listing now. */
+  listingOwner: ReadonlyMap<string, string>;
+}): EmptiedMasterPlan {
+  const byId = new Map(input.masters.map(m => [m.id, m]));
+  const byKey = new Map(input.masters.map(m => [m.modelKey, m]));
+  const pairs: EmptiedMaster[] = [];
+  const blocked: EmptiedMasterBlocked[] = [];
+  for (const c of input.candidates) {
+    let survivor: ProductMasterState | undefined;
+    let via: EmptiedMaster['via'] = 'source_listing';
+    const ownerId = c.sourceListing ? input.listingOwner.get(c.sourceListing) : undefined;
+    if (ownerId !== undefined && ownerId !== c.id) survivor = byId.get(ownerId);
+    if (!survivor && c.rekeyedInto && c.rekeyedInto !== c.modelKey) {
+      survivor = byKey.get(c.rekeyedInto);
+      via = 'rekeyed_into';
+    }
+    if (!survivor || survivor.id === c.id) continue;
+    if (survivor.status !== 'published') {
+      blocked.push({
+        oldKey: c.modelKey,
+        survivorKey: survivor.modelKey,
+        reason: `the survivor is ${survivor.status || 'not published'}`,
+      });
+    } else if (survivor.listings === 0) {
+      blocked.push({
+        oldKey: c.modelKey,
+        survivorKey: survivor.modelKey,
+        reason: 'the survivor holds no listing either',
+      });
+    } else {
+      pairs.push({
+        oldKey: c.modelKey,
+        oldSlug: c.slug,
+        survivorKey: survivor.modelKey,
+        survivorSlug: survivor.slug,
+        via,
+      });
+    }
+  }
+  const byOld = (a: { oldKey: string }, b: { oldKey: string }) => a.oldKey.localeCompare(b.oldKey);
+  return { pairs: pairs.sort(byOld), blocked: blocked.sort(byOld) };
+}
+
 export interface OrphanCitations {
   /** Expert citations that point at an archived master. */
   readonly count: number;
@@ -316,6 +410,11 @@ export interface DuplicateAuditReport {
   /** The same for `has_content` groups: needs a decision before it is applied. */
   readonly pairsNeedingDecision: readonly string[];
   readonly orphanCitations: OrphanCitations;
+  /** Published masters emptied by a re-key, each with its survivor (DOS/Rate#3681). */
+  readonly emptiedMasters: readonly EmptiedMaster[];
+  readonly emptiedBlocked: readonly EmptiedMasterBlocked[];
+  /** `old_key=survivor_key` for `rekey-previous-slugs --pairs`: the merge path of the re-key job. */
+  readonly rekeyPairs: readonly string[];
 }
 
 const pairLines = (groups: readonly DuplicateGroup[], verdict: Verdict): string[] =>
@@ -328,8 +427,10 @@ export function buildReport(input: {
   masters: readonly AuditMaster[];
   orphanCitations: OrphanCitations;
   groups?: readonly DuplicateGroup[];
+  emptied?: EmptiedMasterPlan;
 }): DuplicateAuditReport {
   const groups = input.groups ?? planDuplicateGroups(input.masters);
+  const emptied = input.emptied ?? { pairs: [], blocked: [] };
   const scanned: Record<EntityKind, number> = { place: 0, product: 0, organization: 0 };
   const carrying: Partial<Record<StrongIdKind, number>> = {};
   for (const m of input.masters) {
@@ -347,6 +448,9 @@ export function buildReport(input: {
     pairs: pairLines(groups, 'clear_cut'),
     pairsNeedingDecision: pairLines(groups, 'has_content'),
     orphanCitations: input.orphanCitations,
+    emptiedMasters: emptied.pairs,
+    emptiedBlocked: emptied.blocked,
+    rekeyPairs: emptied.pairs.map(p => `${p.oldKey}=${p.survivorKey}`),
   };
 }
 
@@ -390,6 +494,29 @@ export function formatMarkdown(report: DuplicateAuditReport): string {
     }
     lines.push('');
   }
+  lines.push(
+    `Published product masters emptied by a re-key: ${report.emptiedMasters.length} (blocked ${report.emptiedBlocked.length}).`,
+    ''
+  );
+  if (report.emptiedMasters.length > 0) {
+    lines.push('## Emptied masters (listing moved to another key)', '');
+    for (const e of report.emptiedMasters) {
+      lines.push(`- ${e.oldSlug} has no listing; it sits on ${e.survivorSlug} (${e.via})`);
+    }
+    lines.push(
+      '',
+      '## Pairs for rekey-previous-slugs --pairs (`old_key=survivor_key`)',
+      '',
+      '```',
+      ...report.rekeyPairs,
+      '```',
+      ''
+    );
+  }
+  for (const b of report.emptiedBlocked) {
+    lines.push(`- blocked: ${b.oldKey} -> ${b.survivorKey}: ${b.reason}`);
+  }
+  if (report.emptiedBlocked.length > 0) lines.push('');
   lines.push('## Pairs for place-merges-apply (clear-cut places, `copy=survivor`)', '', '```');
   lines.push(...report.pairs, '```', '');
   if (report.pairsNeedingDecision.length > 0) {
@@ -401,4 +528,9 @@ export function formatMarkdown(report: DuplicateAuditReport): string {
 
 export function formatPairs(report: DuplicateAuditReport): string {
   return report.pairs.join('\n');
+}
+
+/** `old_key=survivor_key` per line: the input of `rekey-previous-slugs --pairs` (comma-join it). */
+export function formatRekeyPairs(report: DuplicateAuditReport): string {
+  return report.rekeyPairs.join('\n');
 }

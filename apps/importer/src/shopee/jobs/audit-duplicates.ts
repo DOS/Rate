@@ -17,7 +17,9 @@
  *
  * Usage (from apps/importer, with the target database's env loaded):
  *   pnpm exec tsx src/shopee/jobs/audit-duplicates.ts [--format markdown|json|pairs]
- * `pairs` prints only the clear-cut place pairs, one `copy=survivor` per line.
+ * `pairs` prints only the clear-cut place pairs, one `copy=survivor` per line. `rekey-pairs` prints
+ * `old_key=survivor_key` per line for the published product masters left with no listing because
+ * their listing moved to another key (DOS/Rate#3681): the input of `rekey-previous-slugs --pairs`.
  */
 import { pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
@@ -27,10 +29,14 @@ import {
   findSharedIdMemberSets,
   formatMarkdown,
   formatPairs,
+  formatRekeyPairs,
   PLACE_SOURCE_ID_KINDS,
   planDuplicateGroups,
+  planEmptiedMasters,
   type AuditMaster,
   type DuplicateAuditReport,
+  type EmptiedMasterCandidate,
+  type ProductMasterState,
   type EntityKind,
   type OrphanCitations,
   type StrongIdKind,
@@ -50,7 +56,7 @@ const ENTITY_KINDS: readonly EntityKind[] = ['place', 'product', 'organization']
 const GTIN_KEYS = ['gtin', 'gtin8', 'gtin12', 'gtin13', 'gtin14', 'ean', 'ean13', 'barcode'];
 const SITE_KEYS = ['website', 'officialsite', 'officialwebsite', 'official_website', 'domain'];
 
-export type OutputFormat = 'markdown' | 'json' | 'pairs';
+export type OutputFormat = 'markdown' | 'json' | 'pairs' | 'rekey-pairs';
 
 export function parseArgs(argv: readonly string[]): { format: OutputFormat } {
   let format: OutputFormat = 'markdown';
@@ -58,8 +64,15 @@ export function parseArgs(argv: readonly string[]): { format: OutputFormat } {
     const arg = argv[i]!;
     const value = arg.startsWith('--format=') ? arg.slice('--format='.length) : argv[i + 1];
     if (arg === '--format' || arg.startsWith('--format=')) {
-      if (value !== 'markdown' && value !== 'json' && value !== 'pairs') {
-        throw new Error(`--format must be markdown, json or pairs, got ${JSON.stringify(value)}`);
+      if (
+        value !== 'markdown' &&
+        value !== 'json' &&
+        value !== 'pairs' &&
+        value !== 'rekey-pairs'
+      ) {
+        throw new Error(
+          `--format must be markdown, json, pairs or rekey-pairs, got ${JSON.stringify(value)}`
+        );
       }
       format = value;
       if (arg === '--format') i += 1;
@@ -353,6 +366,77 @@ export async function readOrphanCitations(supabase: RateSupabaseClient): Promise
   return { count, masters: withCitation.size };
 }
 
+/**
+ * Product masters of every status with their listing counts, the published ones with no listing
+ * as candidates, and who holds each listing now (DOS/Rate#3681). A listing is a `products` row;
+ * `cluster_id` is the master it sits on, and a master's `metadata` names the listing it was
+ * created from (`platform`, `externalId`).
+ */
+export async function readEmptiedMasterInputs(supabase: RateSupabaseClient): Promise<{
+  candidates: EmptiedMasterCandidate[];
+  masters: ProductMasterState[];
+  listingOwner: Map<string, string>;
+}> {
+  const rows = await readAll('product masters', (from, to) =>
+    supabase
+      .from('master_products')
+      .select('id, slug, model_key, status, entity_type, metadata')
+      .eq('entity_type', 'product')
+      .order('id')
+      .range(from, to)
+  );
+  const listings = await readAll('listing owners', (from, to) =>
+    supabase
+      .from('products')
+      .select('id, platform, platform_item_id, cluster_id')
+      .order('id')
+      .range(from, to)
+  );
+  const listingOwner = new Map<string, string>();
+  const listingCount = new Map<string, number>();
+  for (const l of listings) {
+    const owner = str(l, 'cluster_id');
+    if (owner === '') continue;
+    listingCount.set(owner, (listingCount.get(owner) ?? 0) + 1);
+    const platform = str(l, 'platform');
+    const external = str(l, 'platform_item_id');
+    if (platform !== '' && external !== '') listingOwner.set(`${platform}:${external}`, owner);
+  }
+  const masters: ProductMasterState[] = [];
+  const candidates: EmptiedMasterCandidate[] = [];
+  for (const r of rows) {
+    const id = str(r, 'id');
+    const modelKey = str(r, 'model_key');
+    if (id === '' || modelKey === '') continue;
+    const state: ProductMasterState = {
+      id,
+      modelKey,
+      slug: str(r, 'slug'),
+      status: str(r, 'status'),
+      listings: listingCount.get(id) ?? 0,
+    };
+    masters.push(state);
+    if (state.status !== 'published' || state.listings > 0) continue;
+    const meta = obj(r, 'metadata');
+    const platform = typeof meta.platform === 'string' ? meta.platform : '';
+    const external =
+      typeof meta.externalId === 'string' || typeof meta.externalId === 'number'
+        ? String(meta.externalId)
+        : '';
+    candidates.push({
+      id,
+      modelKey,
+      slug: state.slug,
+      sourceListing: platform !== '' && external !== '' ? `${platform}:${external}` : null,
+      rekeyedInto:
+        typeof meta.rekeyed_into === 'string' && meta.rekeyed_into !== ''
+          ? meta.rekeyed_into
+          : null,
+    });
+  }
+  return { candidates, masters, listingOwner };
+}
+
 export async function runDuplicateAudit(
   supabase: RateSupabaseClient,
   now: Date = new Date()
@@ -370,15 +454,17 @@ export async function runDuplicateAudit(
     return c ? { ...r.audit, ...c } : r.audit;
   });
   const orphanCitations = await readOrphanCitations(supabase);
+  const emptied = planEmptiedMasters(await readEmptiedMasterInputs(supabase));
   const report = buildReport({
     generatedAt: now.toISOString(),
     masters,
     orphanCitations,
     groups: planDuplicateGroups(masters),
+    emptied,
   });
   logger.info(
     'audit_duplicates.done',
-    `${report.groups.length} group(s) from ${masters.length} published master(s): ${report.counts.clear_cut} clear-cut, ${report.counts.has_content} with content, ${report.counts.not_provably_same} not provably the same; ${orphanCitations.count} orphan citation(s)`
+    `${report.groups.length} group(s) from ${masters.length} published master(s): ${report.counts.clear_cut} clear-cut, ${report.counts.has_content} with content, ${report.counts.not_provably_same} not provably the same; ${orphanCitations.count} orphan citation(s); ${report.emptiedMasters.length} published master(s) emptied by a re-key`
   );
   return report;
 }
@@ -411,7 +497,9 @@ if (isDirectExecution) {
         ? JSON.stringify(report, null, 2)
         : format === 'pairs'
           ? formatPairs(report)
-          : formatMarkdown(report);
+          : format === 'rekey-pairs'
+            ? formatRekeyPairs(report)
+            : formatMarkdown(report);
     process.stdout.write(`${text}\n`);
   })().catch((err: unknown) => {
     logger.error(
