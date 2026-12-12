@@ -402,6 +402,26 @@ describe('Merchant Detail CWV HTML payload guards (DOS/Rate#3741)', () => {
       /className=\{styles\.imgFb\}[^>]*>[\s\S]{0,160}<BsBoxSeam/,
       'listing image fallback must use CSS-only placeholder instead of repeated inline SVG'
     );
+    assert.ok(
+      pageSrc.includes("scamTone === 'bad' ? 'bg-status-bad-bg' : undefined"),
+      'merchant-scam-badge must retain bg-status-bad-bg class on bad DOSafe tone for E2E parity'
+    );
+
+    const cssSrc = readFileSync(
+      resolve(
+        WEB_ROOT,
+        'src/app/[locale]/merchants/[id]/merchant-profile.module.css'
+      ),
+      'utf8'
+    );
+    assert.ok(
+      cssSrc.includes('@media (forced-colors: active)'),
+      'CSS-masked MerchantIcon must preserve forced-colors rendering'
+    );
+    assert.ok(
+      !cssSrc.includes('--rate-accent-primary'),
+      'merchant-profile.module.css must use defined --rate-focus-ring instead of --rate-accent-primary'
+    );
   });
 
   it('forbids em-dashes and en-dashes across all new merchant CWV modules', () => {

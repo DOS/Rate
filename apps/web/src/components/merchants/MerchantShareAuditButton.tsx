@@ -171,8 +171,20 @@ function MerchantShareAuditButtonCore({
       }
 
       if (syncMd) {
-        if (!clipboard.writeText) return;
-        await clipboard.writeText(syncMd);
+        if (typeof clipboard.writeText === 'function') {
+          await clipboard.writeText(syncMd);
+        } else if (
+          typeof ClipboardItem !== 'undefined' &&
+          typeof clipboard.write === 'function'
+        ) {
+          await clipboard.write([
+            new ClipboardItem({
+              'text/plain': new Blob([syncMd], { type: 'text/plain' }),
+            }),
+          ]);
+        } else {
+          return;
+        }
       } else {
         const locale = normalizeAuditLocale(
           readSafeOwnProp(auditProps, 'locale')

@@ -1031,15 +1031,17 @@ export default async function MerchantProfilePage({
                   </div>
                 </div>
                 <nav aria-label={t('jumpNavAria')}>
-                  <a href="#mer-reviews">
+                  <a href="#mer-reviews" data-slot="link">
                     {merchant.recent_reviews.length > 0
                       ? t('jumpNavReviews', {
                           count: merchant.recent_reviews.length,
                         })
                       : t('jumpNavReviewsEmpty')}
                   </a>
-                  <a href="#mer-info">{t('jumpNavInfo')}</a>
-                  <a href="#mer-products">
+                  <a href="#mer-info" data-slot="link">
+                    {t('jumpNavInfo')}
+                  </a>
+                  <a href="#mer-products" data-slot="link">
                     {t('jumpNavProducts', { count: totalListings })}
                   </a>
                 </nav>
@@ -1401,6 +1403,9 @@ export default async function MerchantProfilePage({
                     data-v={scamBadgeVariant}
                     data-testid="merchant-scam-badge"
                     data-tone={scamTone}
+                    className={
+                      scamTone === 'bad' ? 'bg-status-bad-bg' : undefined
+                    }
                   >
                     {dosafeScore == null
                       ? t('scamRiskBadgeNoData')
@@ -1502,7 +1507,7 @@ export default async function MerchantProfilePage({
                       href="/deals"
                       data-slot="button"
                       data-v="op"
-                      className="min-h-[44px]"
+                      className="min-h-[44px] sm:min-h-9"
                     >
                       {t('openRadar10PlatformsBtn')}
                     </a>
@@ -2067,6 +2072,7 @@ export default async function MerchantProfilePage({
                     {storeOutbound && storeHost ? (
                       <a
                         href={storeOutbound.href}
+                        data-slot="link"
                         target="_blank"
                         rel={
                           storeOutbound.isAffiliate
@@ -2186,7 +2192,7 @@ export default async function MerchantProfilePage({
                   {similarMerchants.map((sim) => (
                     <div key={sim.id} className={styles.sr}>
                       <div>
-                        <a href={`/merchants/${sim.id}`}>
+                        <a href={`/merchants/${sim.id}`} data-slot="link">
                           <ContentText text={sim.name} locale={locale} />
                         </a>
                         <StarRating

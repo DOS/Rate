@@ -25,6 +25,12 @@
     mask: var(--ic-m) no-repeat center / contain;
   }
 
+  @media (forced-colors: active) {
+    .ic {
+      forced-color-adjust: none;
+    }
+  }
+
   .ic[data-i='shield'] {
     --ic-m: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 1.5 2.5 3.8v4c0 3.3 2.3 5.8 5.5 6.7 3.2-.9 5.5-3.4 5.5-6.7v-4z'/%3E%3Cpath d='m5.5 8 1.8 1.8 3.2-3.3'/%3E%3C/svg%3E");
   }
@@ -213,7 +219,7 @@
 
   .mp > nav a:hover {
     color: var(--rate-fg-primary);
-    text-decoration: underline;
+    text-decoration: underline !important;
   }
 
   /* Layout grid */
@@ -420,7 +426,7 @@
   }
 
   .baitBtn:focus-visible {
-    outline: 2px solid var(--rate-accent-primary);
+    outline: 2px solid var(--rate-focus-ring);
     outline-offset: 2px;
   }
 
@@ -621,7 +627,7 @@
 
   .tabBar button:focus-visible,
   .filterReset:focus-visible {
-    outline: 2px solid var(--rate-brand);
+    outline: 2px solid var(--rate-focus-ring);
     outline-offset: 2px;
   }
 
@@ -741,7 +747,7 @@
   }
 
   .pcGrid ul {
-    margin: 4px 0 0;
+    margin: 4px 0 0 !important;
     padding-left: 16px;
     font-size: 12.5px;
     color: var(--rate-fg-secondary);
@@ -789,7 +795,7 @@
     border-radius: 10px;
     border: 1px solid var(--rate-border-subtle);
     background: var(--rate-bg-elevated);
-    margin: 0 0 14px;
+    margin: 0 0 14px !important;
   }
 
   .infoGrid > div {
@@ -802,11 +808,11 @@
 
   .infoGrid dt {
     color: var(--rate-fg-secondary);
-    margin: 0;
+    margin: 0 !important;
   }
 
   .infoGrid dd {
-    margin: 0;
+    margin: 0 !important;
     text-align: right;
     font-weight: 600;
     color: var(--rate-fg-primary);
@@ -888,11 +894,13 @@
 
   .radarGrid > div > div:first-child > :first-child {
     display: block;
+    min-height: 24px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     padding: 2px 0;
     font-size: 13px;
+    line-height: 20px;
     font-weight: 700;
     color: var(--rate-fg-primary);
     text-decoration: none;
@@ -1395,7 +1403,7 @@
   }
 
   .claim > ul {
-    margin: 8px 0 12px;
+    margin: 8px 0 12px !important;
     padding: 0;
     list-style: none;
     display: flex;
