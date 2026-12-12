@@ -100,6 +100,9 @@ function fakeStore(masters: SplitMaster[], listings: SplitListing[]) {
     async findItemByKey() {
       return null;
     },
+    async itemHasPublishedMaster() {
+      return true;
+    },
     async findMasterBySlug() {
       return null;
     },

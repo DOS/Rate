@@ -42,8 +42,10 @@
  * creates a master). The master is what the crawler would seed from that title: the same brand,
  * model, name, slug and specs, with the source master's category. Its Item is found or created by
  * the `trg_master_products_sync_item` trigger from the first two key parts; an archived Item, an
- * Item of another category, a slug another master holds, another brand, and a key that is already
- * held block. Existing masters and Items are never renamed, archived or deleted. The snapshot
+ * Item with no category or another category or entity type, a published Item with no published
+ * master (the trigger would draft it), a slug another master holds (or two created masters share),
+ * another brand, and a key that is already held block. After a run that stopped midway, a re-run
+ * finds the created drafts: add `--allow-draft` to move onto them. Existing masters and Items are never renamed, archived or deleted. The snapshot
  * (written first, with the planned master ids) lists `created_masters`, so a revert deletes the
  * created drafts (and the Items they created, when no other master uses them) and moves the
  * listings back. Publishing a created master stays with the publish-on-content flow.
@@ -220,6 +222,7 @@ export interface SplitItem {
   readonly name: string;
   readonly status: string;
   readonly category_id: string | null;
+  readonly entity_type?: string | null;
 }
 
 /** The master the crawler would seed from a title: what a created target is named from. */
@@ -282,6 +285,8 @@ export interface SplitStore {
   /** The slug of a category ('' when unknown), for the normalizer. */
   categorySlug(categoryId: string): Promise<string | null>;
   findItemByKey(itemKey: string): Promise<SplitItem | null>;
+  /** Whether the Item has a published master (the trigger drafts an Item that has none). */
+  itemHasPublishedMaster(itemId: string): Promise<boolean>;
   findMasterBySlug(slug: string): Promise<SplitMaster | null>;
   /**
    * Inserts the draft master (never an upsert: a master that appeared since the plan fails the
@@ -448,8 +453,24 @@ export async function planSplit(
       const itemKey = key.split(':').slice(0, 2).join(':');
       const item = await store.findItemByKey(itemKey);
       if (item?.status === 'archived') return `the Item ${itemKey} is archived`;
-      if (item?.category_id && from.category_id && item.category_id !== from.category_id) {
-        return `the Item ${itemKey} is in another category`;
+      if (item) {
+        // The trigger rewrites an Item a new draft master joins when its category is empty, its
+        // entity type differs, or it has no published master: none of that is allowed.
+        if (!item.category_id) return `the Item ${itemKey} has no category`;
+        if (from.category_id && item.category_id !== from.category_id) {
+          return `the Item ${itemKey} is in another category`;
+        }
+        if ((item.entity_type ?? 'product') !== (from.entity_type ?? 'product')) {
+          return `the Item ${itemKey} has another entity type than ${from.model_key}`;
+        }
+        if (item.status === 'published' && !(await store.itemHasPublishedMaster(item.id))) {
+          return `the Item ${itemKey} is published without a published master: joining it would draft it`;
+        }
+      }
+      for (const other of created.values()) {
+        if (typeof other !== 'string' && other.seed.slug === seed.slug) {
+          return `the slug ${seed.slug} is also planned for ${other.master.model_key}`;
+        }
       }
       const master: SplitMaster = {
         id: (deps.newId ?? randomUUID)(),
@@ -1034,13 +1055,23 @@ export function createSupabaseSplitStore(supabase: RateSupabaseClient): SplitSto
     async findItemByKey(itemKey) {
       const { data, error } = await supabase
         .from('items')
-        .select('id, item_key, slug, name, status, category_id')
+        .select('id, item_key, slug, name, status, category_id, entity_type')
         .eq('item_key', itemKey)
         .limit(2);
       if (error) throw new Error(`read items: ${describeDbError(error)}`);
       const rows = (data ?? []) as unknown as SplitItem[];
       if (rows.length > 1) throw new Error(`items has more than one row for ${itemKey}`);
       return rows[0] ?? null;
+    },
+    async itemHasPublishedMaster(itemId) {
+      const { data, error } = await supabase
+        .from('master_products')
+        .select('id')
+        .eq('item_id', itemId)
+        .eq('status', 'published')
+        .limit(1);
+      if (error) throw new Error(`read master_products: ${describeDbError(error)}`);
+      return (data ?? []).length > 0;
     },
     async findMasterBySlug(slug) {
       const { data, error } = await supabase

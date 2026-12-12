@@ -80,7 +80,7 @@ interface Fake {
   masters: SplitMaster[];
   state: Array<{ -readonly [K in keyof SplitListing]: SplitListing[K] }>;
   items: SplitItem[];
-  hooks: { failCreate?: boolean; wrongId?: boolean };
+  hooks: { failCreate?: boolean; failCreateAfter?: number; wrongId?: boolean };
   created: NewMasterRow[];
 }
 
@@ -133,12 +133,17 @@ function fake(
     async findItemByKey(key) {
       return f.items.find(i => i.item_key === key) ?? null;
     },
+    async itemHasPublishedMaster(itemId) {
+      return f.masters.some(m => m.item_id === itemId && m.status === 'published');
+    },
     async findMasterBySlug(slug) {
       return f.masters.find(m => m.slug === slug) ?? null;
     },
     async createMaster(row) {
       f.log.push(`create:${row.seed.model_key}:${row.id}`);
-      if (f.hooks.failCreate) throw new Error('insert refused');
+      if (f.hooks.failCreate || (f.hooks.failCreateAfter ?? Infinity) <= f.created.length) {
+        throw new Error('insert refused');
+      }
       f.created.push(row);
       const itemKey = row.seed.model_key.split(':').slice(0, 2).join(':');
       let item = f.items.find(i => i.item_key === itemKey);
@@ -712,6 +717,97 @@ test('a created master the trigger gave no Item stops the run before the moves',
     /item none/
   );
   assert.equal(f.log.filter(l => l.startsWith('move:')).length, 0);
+});
+
+test('the Item guard: no category, another entity type, published without a published master', async () => {
+  const item = (over: Partial<SplitItem>): SplitItem => ({
+    id: 'i-24',
+    item_key: 'apple:macbook-air-m5-13-24gb-ram',
+    slug: 's',
+    name: 'n',
+    status: 'draft',
+    category_id: 'cat-laptops',
+    entity_type: 'product',
+    ...over,
+  });
+  const reason = async (over: Partial<SplitItem>) => {
+    const f = fake([listing('a', { title: `${NEW24} a` })], [oldMaster], [item(over)]);
+    const plan = await planSplit(
+      f.store,
+      keyOf,
+      { ...dry, moves: [{ listingId: 'a', newKey: NEW24 }] },
+      deps()
+    );
+    return plan.blocked[0]?.reason ?? 'planned';
+  };
+  assert.match(await reason({ category_id: null }), /has no category/);
+  assert.match(await reason({ entity_type: 'service' }), /another entity type/);
+  assert.match(
+    await reason({ status: 'published' }),
+    /published without a published master: joining it would draft it/
+  );
+  assert.equal(await reason({}), 'planned');
+  // A published Item that has a published master is joined.
+  const f = fake(
+    [listing('a', { title: `${NEW24} a` })],
+    [
+      oldMaster,
+      { ...oldMaster, id: 'm-pub', model_key: 'apple:x:1tb', slug: 'x', item_id: 'i-24' },
+    ],
+    [item({ status: 'published' })]
+  );
+  const plan = await planSplit(
+    f.store,
+    keyOf,
+    { ...dry, moves: [{ listingId: 'a', newKey: NEW24 }] },
+    deps()
+  );
+  assert.equal(plan.creates.length, 1);
+});
+
+test('two planned masters with one slug block the second before anything is written', async () => {
+  const f = fake(three());
+  const clash = (t: string): SplitSeed | null => {
+    const key = titleKey(t);
+    return key.startsWith('apple:') ? seedFor(key, { slug: 'same-slug' }) : null;
+  };
+  const plan = await planSplit(f.store, keyOf, dry, { seedOf: clash, newId: ids() });
+  assert.equal(plan.creates.length, 1);
+  assert.ok(plan.blocked.some(b => /also planned for/.test(b.reason!)));
+});
+
+test('masters created before a later insert fails stay listed; a re-run needs --allow-draft', async () => {
+  const f = fake(three());
+  f.hooks.failCreateAfter = 1;
+  await assert.rejects(
+    runSplit(
+      f.store,
+      keyOf,
+      { ...dry, apply: true, expect: 3 },
+      { ...deps(), writeSnapshot: async () => 'snap.json' }
+    ),
+    /create master apple:macbook-air-m5-13-32gb-ram:1024gb: insert refused \(created so far: apple:macbook-air-m5-13-24gb-ram:1024gb; no listing moved\)/
+  );
+  assert.equal(f.log.filter(l => l.startsWith('move:')).length, 0);
+  assert.ok(
+    f.log.some(l => l.startsWith('refresh:new-1:')),
+    'the created master is refreshed'
+  );
+  // Recovery: the first draft now exists, so it needs --allow-draft; the second is created.
+  f.hooks.failCreateAfter = undefined;
+  const blocked = await planSplit(f.store, keyOf, dry, deps());
+  assert.match(
+    blocked.blocked[0]!.reason!,
+    /is draft, not published \(--allow-draft takes a draft one\)/
+  );
+  const again = await runSplit(
+    f.store,
+    keyOf,
+    { ...dry, allowDraft: true, apply: true, expect: 3 },
+    { ...deps(), writeSnapshot: async () => 'snap2.json' }
+  );
+  assert.equal(again.written, 3);
+  assert.equal(again.createdMasters!.length, 1);
 });
 
 console.log('split-listings-create-targets-3660.test.ts passed');
