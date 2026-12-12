@@ -369,6 +369,74 @@ export const PINNED_LOGOS: Readonly<
     url: 'https://hdbank.com.vn/asset/images/logo.svg',
     note: 'the site header logo (206x72); the page declares only a campaign banner as og:image',
   },
+  'hosting-providers:tinohost:standard': {
+    url: 'https://tino.vn/apple-icon.png?apple-icon.0x7lakmm9nkac.png',
+    note: "the site's own apple-touch icon (TinoHost cloud mark)",
+  },
+  'chains:trung-nguyen-legend:standard': {
+    url: 'https://trungnguyenlegend.com/wp-content/uploads/2025/05/logo_sp_trungnguyenlegend.png',
+    note: 'the header logo of trungnguyenlegend.com',
+  },
+  'chains:vus:standard': {
+    url: 'https://vus.edu.vn/webroot/css/images/apple-touch-icon.png?v=2',
+    note: "the site's own apple-touch icon (VUS red disc)",
+  },
+  'banks:shinhan-bank-vietnam:standard': {
+    url: 'https://shinhan.com.vn/public/themes/shinhan/img/2-apple-icon-180x180.png',
+    note: "the site's own apple-touch icon (Shinhan symbol)",
+  },
+  'chains:the-coffee-house:standard': {
+    url: 'https://thecoffeehouse.com/icon/tch-app-icon.png',
+    note: "the site's own app icon (The Coffee House wordmark tile)",
+  },
+  'chains:ielts-fighter:standard': {
+    url: 'https://static.ebomb.edu.vn/ielts-fighter/images/apple-touch-icon.png',
+    note: "the apple-touch icon the IELTS Fighter page declares, on its operator's CDN",
+  },
+  'telecom-providers:vnpt:standard': {
+    url: 'https://vnpt.vn/apple-touch-icon.png',
+    note: "the site's own apple-touch icon (VNPT symbol)",
+  },
+  're-pm:pmc-viet-nam:standard': {
+    url: 'https://pmcweb.vn/wp-content/uploads/Logo-PMC.jpg',
+    note: 'the logo the site declares in its JSON-LD',
+  },
+  'chains:starbucks:standard': {
+    url: 'https://starbucks.vn/assets/images/touch-icon-iphone4.png',
+    note: "the site's own touch icon (the siren)",
+  },
+  'chains:westcoast-dental:standard': {
+    url: 'https://westcoastinternational.com/wp-content/uploads/revslider/SAC-2020/westcoast-logo1.png',
+    note: 'the logo the site declares in its JSON-LD',
+  },
+  'hosting-providers:vinahost:standard': {
+    url: 'https://static.vinahost.vn/wp-content/uploads/2021/06/vinahost.png',
+    note: 'the site header logo',
+  },
+  're-pm:visaho:standard': {
+    url: 'https://visaho.vn/images/config/vsh-logo_1768528070.png',
+    note: 'the site header logo',
+  },
+  're-dev:phat-dat-pdr:standard': {
+    url: 'https://www.phatdat.com.vn/wp-content/logo-footer.png',
+    note: 'the site footer logo',
+  },
+  'chains:lobster-bay:standard': {
+    url: 'https://cdn.hstatic.net/themes/1000166699/1001421643/14/logo.png',
+    note: 'the header logo of lobsterbay.vn, on its shop platform CDN',
+  },
+  'chains:elite-fitness:standard': {
+    url: 'https://elitefitness.com.vn/wp-content/uploads/2026/03/Logo-Elite-Fitness.png',
+    note: 'the logo the site declares in its JSON-LD',
+  },
+  'chains:de-re-song-duong:standard': {
+    url: 'https://songduong.com/wp-content/uploads/2024/05/Logo-SD.png',
+    note: 'the site header logo',
+  },
+  're-con:sol-ec:standard': {
+    url: 'https://solenc.vn/assets/images/SOL_EnC-Logo(RGB).png',
+    note: 'the site header logo',
+  },
 };
 
 export interface OrgReport {

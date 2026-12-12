@@ -610,3 +610,18 @@ test('#3665 pinned logo: no key is both pinned and excluded, and --only plans a 
     ['banks:hdbank:standard']
   );
 });
+
+test('#3669 pinned logos: every pin is an https url on its own, for an organization key, with a note', () => {
+  const urls = new Set<string>();
+  for (const [key, pin] of Object.entries(PINNED_LOGOS)) {
+    assert.match(key, /^[a-z0-9-]+:[a-z0-9-]+:standard$/, `${key} is not an organization key`);
+    const u = new URL(pin.url);
+    assert.equal(u.protocol, 'https:', `${key} pin is not https`);
+    assert.ok(!u.username && !u.password, `${key} pin carries credentials`);
+    assert.ok(pin.note.trim().length > 10, `${key} pin has no note`);
+    assert.equal(urls.has(pin.url), false, `${key} shares its pin url with another organization`);
+    urls.add(pin.url);
+    assert.equal(EXCLUDED_ORGS[key], undefined, `${key} is pinned and excluded`);
+  }
+  assert.ok(Object.keys(PINNED_LOGOS).length >= 18);
+});
