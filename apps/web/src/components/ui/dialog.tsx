@@ -189,10 +189,7 @@ function DialogTitle({
     <h2
       id={id ?? ctx?.titleId}
       data-slot="dialog-title"
-      className={cn(
-        'm-[0px] text-[18px] leading-snug font-bold text-fg-primary',
-        className
-      )}
+      className={cn(styles.title, className)}
       {...props}
     >
       {children}
@@ -210,10 +207,7 @@ function DialogDescription({
     <p
       id={id ?? ctx?.descriptionId}
       data-slot="dialog-description"
-      className={cn(
-        'm-[0px] text-[14px] leading-relaxed text-fg-secondary',
-        className
-      )}
+      className={cn(styles.description, className)}
       {...props}
     />
   );

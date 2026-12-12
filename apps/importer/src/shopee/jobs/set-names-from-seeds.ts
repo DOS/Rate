@@ -57,6 +57,7 @@ import { resolveBackfillSupabaseTarget } from '../paging.js';
 import { cleanPlaceDisplayName, stripSellerClaim } from '../display-name-cleanup.js';
 import { createImporterLogger } from '../logger.js';
 import { onlyHint } from '../only-filter.js';
+import { findRenamedKeys } from '../renamed-keys.js';
 import { scopeSupabaseToRate, type RateSupabaseClient } from '../types.js';
 
 const logger = createImporterLogger('SetNamesFromSeedsJob');
@@ -387,6 +388,8 @@ export interface NameWrite {
 export interface NameSkip {
   readonly key: string;
   readonly reason: string;
+  /** The key has no master, but a master was re-keyed from it: its live key(s) (DOS/Rate#3652). */
+  readonly renamedTo?: readonly string[];
 }
 
 export interface NamePlan {
@@ -664,7 +667,34 @@ export async function planNames(
       writes.push({ table: 'master_products', id: masterId, key, from: masterName, to });
     plannedNames.set(to, key);
   }
-  return { writes, skipped, notes };
+  return { writes, skipped: await withRenamedKeys(supabase, skipped), notes };
+}
+
+/** A skip for a key no master holds says what the key became, when a re-key renamed it (DOS/Rate#3652). */
+const NO_MASTER_REASONS = [
+  'no master with this model key',
+  'not a seed model key',
+  'not a place or product master',
+];
+
+async function withRenamedKeys(supabase: unknown, skipped: NameSkip[]): Promise<NameSkip[]> {
+  const stale = skipped.filter(s => NO_MASTER_REASONS.some(r => s.reason.startsWith(r)));
+  if (stale.length === 0) return skipped;
+  const renamed = await findRenamedKeys(
+    supabase as RateSupabaseClient,
+    stale.map(s => s.key)
+  );
+  if (renamed.size === 0) return skipped;
+  return skipped.map(s => {
+    const live = renamed.get(s.key);
+    return live && live.length > 0 && stale.includes(s)
+      ? {
+          key: s.key,
+          reason: `no master with this model key: it was renamed to ${live.join(', ')}; use that key`,
+          renamedTo: live,
+        }
+      : s;
+  });
 }
 
 /* -------------------------------------------------------------------------- */
@@ -865,11 +895,11 @@ export async function setNamesFromSeedsWith(
     const unknown = plan.skipped
       .filter(
         s =>
-          s.reason === 'no master with this model key' ||
+          s.reason.startsWith('no master with this model key') ||
           s.reason.startsWith('not a seed model key') ||
           s.reason.startsWith('not a place or product master')
       )
-      .map(s => s.key);
+      .map(s => (s.renamedTo ? `${s.key} (renamed to ${s.renamedTo.join(', ')})` : s.key));
     if (unknown.length > 0) {
       throw new Error(`--only names no seed master: ${unknown.join(', ')}`);
     }

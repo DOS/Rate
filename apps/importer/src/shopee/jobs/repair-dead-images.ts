@@ -18,7 +18,8 @@ import { pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
 import { resolveBackfillSupabaseTarget } from '../paging.js';
 import { createImporterLogger } from '../logger.js';
-import { assertOnlyKnown, normalizeOnlyList, onlyHint, parseOnlyList } from '../only-filter.js';
+import { normalizeOnlyList, onlyHint, parseOnlyList } from '../only-filter.js';
+import { assertOnlyKnownWithRenames } from '../renamed-keys.js';
 import {
   probeImageUrlDetailed,
   planMasterImages,
@@ -394,7 +395,8 @@ export async function planDeadImageRepairs(
     }>;
   });
   if (only !== undefined) {
-    assertOnlyKnown(
+    await assertOnlyKnownWithRenames(
+      supabase,
       only,
       masters.flatMap(m => {
         const k = isPlainRecord(m) ? readOwnString(m, 'model_key') : null;

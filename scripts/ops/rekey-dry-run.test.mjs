@@ -1238,6 +1238,13 @@ test('a service master is skipped, not re-keyed by the product normalizer', () =
 // [old key, key the audit proposed, listing titles]: every one is held back.
 const HELD_SAMPLE = [
   [
+    // DOS/Rate#3656: the new key only cuts the whole-name key short.
+    'locknlock:may-tam-nuoc-khong-day-cordless-oral-irrigator:unknown',
+    'locknlock:may-tam-nuoc-khong:unknown',
+    ['Máy Tăm Nước Không Dây LocknLock Cordless Oral Irrigator'],
+    'truncated',
+  ],
+  [
     'fitobimbi:siro-an-ngon-appetito-ho-tro-tang-cuong-tieu-hoa:unknown',
     'khac:siro-an-ngon-appetito:unknown',
     [
@@ -1488,4 +1495,103 @@ test('a code that starts with digits and ends in a unit letter is still a code (
     ]),
     'model-code'
   );
+});
+
+test('a truncating proposal is held only for a whole-name stored key (DOS/Rate#3656)', () => {
+  const whole =
+    'locknlock:may-tam-nuoc-khong-day-cordless-oral-irrigator:unknown';
+  assert.equal(
+    heldReason(whole, 'locknlock:may-tam-nuoc-khong:unknown', []),
+    'truncated'
+  );
+  // the same words with a model code after them are not a cut
+  assert.equal(
+    heldReason(
+      whole,
+      'locknlock:may-tam-nuoc-khong-day-cordless-oral-irrigator-enr156:unknown',
+      []
+    ),
+    null
+  );
+  // a shorter key that is not the first words of the stored one is not this rule's case
+  assert.equal(
+    heldReason(whole, 'locknlock:may-tam-nuoc-irrigator:unknown', []),
+    null
+  );
+  // a stored key of fewer than six words is no whole-name key
+  assert.equal(
+    heldReason(
+      'daikin:1-chieu-inverter-15hp:unknown',
+      'daikin:1-chieu-inverter:unknown',
+      []
+    ),
+    null
+  );
+  // an unchanged key is not a truncation
+  assert.equal(heldReason(whole, whole, []), null);
+});
+
+test('the truncated hold needs the same brand, a non-empty key and six words (DOS/Rate#3656)', () => {
+  // a brand fix whose model is the first words of a whole-name key is still proposed
+  assert.equal(
+    heldReason(
+      'khac:iphone-15-pro-max-chinh-hang-vn-a:unknown',
+      'apple:iphone-15-pro-max:unknown',
+      []
+    ),
+    null
+  );
+  assert.equal(
+    heldReason(
+      'apple:iphone-air-sieu-mong-nhe-chinh-hang:unknown',
+      'samsung:iphone-air:unknown',
+      []
+    ),
+    null
+  );
+  const whole =
+    'locknlock:may-tam-nuoc-khong-day-cordless-oral-irrigator:unknown';
+  assert.equal(heldReason(whole, 'locknlock::unknown', []), null);
+  // five words is no whole-name key, six is
+  assert.equal(
+    heldReason(
+      'a:one-two-three-four-five:unknown',
+      'a:one-two-three:unknown',
+      []
+    ),
+    null
+  );
+  assert.equal(
+    heldReason(
+      'a:one-two-three-four-five-six:unknown',
+      'a:one-two-three:unknown',
+      []
+    ),
+    'truncated'
+  );
+});
+
+test('the printed plan marks a truncated hold', () => {
+  const plan = planRekeys({
+    masters: [
+      {
+        id: 'm1',
+        model_key:
+          'locknlock:may-tam-nuoc-khong-day-cordless-oral-irrigator:unknown',
+        status: 'published',
+        entity_type: 'product',
+      },
+    ],
+    listings: [
+      {
+        id: 'l1',
+        master_id: 'm1',
+        key: 'locknlock:may-tam-nuoc-khong:unknown',
+        title: 'Máy Tăm Nước Không Dây LocknLock Cordless Oral Irrigator',
+      },
+    ],
+    priceRows: [],
+  });
+  assert.deepEqual(plan.changes, []);
+  assert.ok(formatPlan(plan).some((l) => /^locknlock:.*\[truncated/.test(l)));
 });

@@ -6,11 +6,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   MIN_SHORT_SIDE,
+  OG_MAX_SIDE,
   brandTokensOf,
   extractLogoCandidates,
   isAggregatorHost,
   judgeLogo,
   pickLogo,
+  pickPinnedLogo,
   registrableHost,
   sniffImage,
   type FetchedImage,
@@ -139,8 +141,9 @@ test('#3554 judge: an og:image is a logo only when it is near square or its name
     reason: 'not-a-logo',
   });
   assert.equal(
-    judgeLogo(image('https://a.vn/share/logo-wide.png', png(1200, 300)), 'og-image').ok,
-    true
+    judgeLogo(image('https://a.vn/share/logo-wide.png', png(560, 140)), 'og-image').ok,
+    true,
+    'a small wordmark strip whose name says logo is a logo'
   );
   // 1200x630 is the share-card size: a logo placed on a banner is no logo, whatever the name says.
   assert.deepEqual(
@@ -492,4 +495,66 @@ test('#3554 candidates: an escaped ampersand is decoded once, not twice', () => 
     []
   );
   assert.equal(c[0]?.url, 'https://a.vn/i.png?a=1&lt;b');
+});
+
+test('#3665 judge: a big og:image is a banner even when its file name says logo (HDBank seoLogo.png)', () => {
+  assert.deepEqual(
+    judgeLogo(image('https://hdbank.com.vn/asset/images/seoLogo.png', png(835, 835)), 'og-image', [
+      'hdbank',
+    ]),
+    { ok: false, reason: 'not-a-logo' }
+  );
+  assert.deepEqual(
+    judgeLogo(image('https://a.vn/share/logo-wide.png', png(1200, 300)), 'og-image'),
+    { ok: false, reason: 'not-a-logo' }
+  );
+  // The limit is the long side: 600 passes, 601 does not.
+  assert.equal(
+    judgeLogo(image('https://a.vn/share/logo.png', png(OG_MAX_SIDE, OG_MAX_SIDE)), 'og-image').ok,
+    true
+  );
+  assert.deepEqual(
+    judgeLogo(
+      image('https://a.vn/share/logo.png', png(OG_MAX_SIDE + 1, OG_MAX_SIDE + 1)),
+      'og-image'
+    ),
+    { ok: false, reason: 'not-a-logo' }
+  );
+  // The same big picture is fine from a source that is a logo by nature.
+  assert.equal(judgeLogo(image('https://a.vn/img/logo.png', png(835, 835)), 'page-logo').ok, true);
+});
+
+test('#3665 pinned: a hand-picked logo is judged for safety, not for size', async () => {
+  const small = svg('', '');
+  const smallDeclared = new TextEncoder().encode(
+    '<svg width="206" height="72" viewBox="0 0 206 72" xmlns="http://www.w3.org/2000/svg"><path d="M0 0h10v10z"/></svg>'
+  );
+  assert.deepEqual(judgeLogo(image('https://a.vn/l.svg', smallDeclared), 'jsonld'), {
+    ok: false,
+    reason: 'too-small',
+  });
+  assert.equal(judgeLogo(image('https://a.vn/l.svg', smallDeclared), 'pinned').ok, true);
+  assert.equal(judgeLogo(image('https://a.vn/l.svg', small), 'pinned').ok, true);
+  assert.deepEqual(
+    judgeLogo(image('https://a.vn/l.svg', svg('<script>alert(1)</script>')), 'pinned'),
+    { ok: false, reason: 'unsafe-svg' }
+  );
+  assert.deepEqual(judgeLogo(image('https://a.vn/img/no-image.png', png(300, 300)), 'pinned'), {
+    ok: false,
+    reason: 'placeholder',
+  });
+  const fetched = async (url: string) => image(url, smallDeclared);
+  const ok = await pickPinnedLogo('https://a.vn/l.svg', 'https://a.vn/', { fetchImage: fetched });
+  assert.equal(ok.logo?.source, 'pinned');
+  assert.equal(ok.logo?.sameSite, true);
+  const http = await pickPinnedLogo('http://a.vn/l.svg', 'https://a.vn/', {
+    fetchImage: async () => image('http://a.vn/l.svg', smallDeclared),
+  });
+  assert.equal(http.logo, null);
+  assert.equal(http.rejected[0]?.reason, 'insecure');
+  const agg = await pickPinnedLogo('https://seeklogo.com/x.svg', 'https://a.vn/', {
+    fetchImage: fetched,
+  });
+  assert.equal(agg.logo, null);
+  assert.equal(agg.rejected[0]?.reason, 'aggregator');
 });

@@ -89,6 +89,20 @@ offer count and price never gate publishing; they only change what the page disp
   places, `copy=survivor` pairs for `place-merges-apply`; it also counts expert citations on
   archived masters. Formats: `--format markdown|json|pairs`. Exit 0 whatever it finds. The report
   says how many masters carry each id kind, so a kind with no data is not read as "clean".
+- `src/shopee/jobs/audit-listing-categories.ts` (`pnpm audit:listing-categories`, DOS/Rate#3658):
+  read-only report of listings whose category differs from their master's (a camera listed under
+  smartphones), by category pair, with the listing ids and the fix. Formats:
+  `--format markdown|json|ids`. Exit 0 whatever it finds. Since #3658 the ingest also stores a
+  listing under the category of the master it links to.
+- `src/shopee/jobs/audit-variant-mix.ts` (`pnpm audit:variant-mix`, DOS/Rate#3670): read-only
+  report of masters whose linked listings, keyed again from their titles with today's
+  normalizer, land on 2 or more distinct keys (mixed RAM, storage, size or Wi-Fi/LTE, the #3608
+  case). Per master: the keys with their listing counts, the dimension that differs and a
+  `pnpm run split:listings --from <key> --moves ...` dry-run line. Options: `--format markdown|json|moves`,
+  `--status published|all` (default published), `--category <slug>`. A listing that states no
+  variant (unkeyed, or storage `unknown`) never forms a group or a move, and a listing pinned by
+  hand (`variant_source = manual`) is left out too, so a master whose listings all key to an
+  unknown variant (most TVs and monitors) is never reported. Exit 0 whatever it finds.
 - `src/shopee/jobs/publish-masters.ts --crawled`: at least 1 `origin = 'crawl'` listing in the
   expected currency, any stock state or price.
 - No job may set a published master or Item to `draft` or `archived` because of stock, offers or

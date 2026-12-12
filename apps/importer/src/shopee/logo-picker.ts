@@ -5,8 +5,9 @@
  *   1. `logo` of a JSON-LD node (schema.org Organization and its kin);
  *   2. `itemprop="logo"` in the markup;
  *   3. the site's own header logo image (`<img>` whose class, id, alt or file name says "logo");
- *   4. `og:image` / `twitter:image`, only when it is a logo (its file name says so, or it is
- *      close to square), because most sites put a banner there;
+ *   4. `og:image` / `twitter:image`, only when it is a logo: small (OG_MAX_SIDE) AND its file name
+ *      says so, or it is close to square, because most sites put a banner there (a big picture
+ *      named "seoLogo" is still a banner: DOS/Rate#3665);
  *   5. `apple-touch-icon`, the largest first;
  *   6. the largest declared icon / favicon (`sizes`),
  * A candidate is fetched and judged; the first one that passes wins. Third-party logo sites and
@@ -22,7 +23,14 @@
  */
 
 export type LogoSource =
-  'jsonld' | 'itemprop' | 'page-logo' | 'og-image' | 'apple-touch-icon' | 'icon';
+  | 'jsonld'
+  | 'itemprop'
+  | 'page-logo'
+  | 'og-image'
+  | 'apple-touch-icon'
+  | 'icon'
+  /** A logo URL a person picked by hand for an organization (PINNED_LOGOS in the job). */
+  | 'pinned';
 
 export interface LogoCandidate {
   readonly url: string;
@@ -91,6 +99,8 @@ export const MAX_ASPECT = 5;
 /** A raster file smaller than this is a pixel, a spacer or a stub, not a logo. */
 export const MIN_RASTER_BYTES = 400;
 export const MAX_CANDIDATES = 12;
+/** An og:image longer than this on its long side is a share banner, not a logo (DOS/Rate#3665). */
+export const OG_MAX_SIDE = 600;
 /** A logo hotlinked at a 1.5 MB file is not a logo: the fetch reads this much and no more. */
 export const MAX_LOGO_BYTES = 1_500_000;
 
@@ -648,10 +658,15 @@ export function judgeLogo(
     if (info.width <= 1 || info.height <= 1) return { ok: false, reason: 'placeholder' };
     const short = Math.min(info.width, info.height);
     const long = Math.max(info.width, info.height);
-    if (short < MIN_SHORT_SIDE) return { ok: false, reason: 'too-small' };
+    // A pinned logo was looked at by a person: its size is theirs to judge (an SVG's declared size
+    // is only its viewBox, not a resolution).
+    if (short < MIN_SHORT_SIDE && source !== 'pinned') return { ok: false, reason: 'too-small' };
     if (long / short > MAX_ASPECT) return { ok: false, reason: 'too-wide' };
     if (source === 'og-image') {
       const name = image.url.split(/[?#]/)[0]!.split('/').pop() ?? '';
+      // A share picture is big; a logo placed there is small. A big og:image is a banner whatever
+      // its file name says ("seoLogo.png" of HDBank is 835x835 with a campaign on it): DOS/Rate#3665.
+      if (long > OG_MAX_SIDE) return { ok: false, reason: 'not-a-logo' };
       const namesLogo = /logo|brand|biểu|bieu|thuong-?hieu/i.test(name);
       // A banner or a stock share picture is no logo. An og:image counts only when its file name
       // says "logo", or carries the organization's name and the picture is near square.
@@ -739,4 +754,17 @@ export async function pickLogo(
     };
   }
   return { logo: null, rejected, candidates: candidates.length };
+}
+
+/**
+ * A logo URL that a person picked by hand: it still has to be https, a safe image of an accepted
+ * format, not an aggregator's, and not a placeholder (the same judging as any candidate, except
+ * that its size is not refused). `siteUrl` only tells whether it sits on the organization's own domain.
+ */
+export function pickPinnedLogo(
+  url: string,
+  siteUrl: string,
+  deps: PickDeps
+): Promise<LogoPickResult> {
+  return pickLogo([{ url, source: 'pinned', sizeHint: 0 }], siteUrl, deps);
 }

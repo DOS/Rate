@@ -48,6 +48,7 @@ import { FLAGSHIP_DEVICES_TO_SEED, type FlagshipDeviceSeed } from '../flagship-s
 import { fetchByKey, resolveBackfillSupabaseTarget } from '../paging.js';
 import { createImporterLogger } from '../logger.js';
 import { onlyHint } from '../only-filter.js';
+import { findRenamedKeys, listKeysWithRenames } from '../renamed-keys.js';
 import {
   BANK_BRANCH_PLACE_CATEGORY_SLUGS,
   HOSPITAL_CLINIC_PLACE_CATEGORY_SLUGS,
@@ -1964,17 +1965,26 @@ export async function runCrawledPublish(
     const missingKeys = [...cfg.only]
       .filter(k => !foundModelKeys.has(k))
       .sort(compareStringsDeterministic);
+    // A key that matches no master may be one a re-key renamed (DOS/Rate#3652).
+    const renamed = await findRenamedKeys(supabase, missingKeys);
     for (const missingKey of missingKeys) {
+      const live = renamed.get(missingKey);
       blocked.push({
         id: null,
         model_key: missingKey,
         categorySlug: null,
-        reasons: ['no master row'],
+        reasons: [
+          live && live.length > 0
+            ? `no master row (renamed to ${live.join(', ')})`
+            : 'no master row',
+        ],
       });
     }
     // An apply never goes on without a key it was told to publish (DOS/Rate#3558); a dry run reports it.
     if (cfg.apply && missingKeys.length > 0) {
-      throw new Error(`--only names no master: ${missingKeys.join(', ')}: nothing written`);
+      throw new Error(
+        `--only names no master: ${await listKeysWithRenames(supabase, missingKeys)}: nothing written`
+      );
     }
   }
 

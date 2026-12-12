@@ -11,8 +11,14 @@
  *
  * Cost: the field mask asks for `places.id,places.displayName,places.location`, which is the Text Search
  * Pro tier, not the IDs Only SKU (the name and the location are what make the 250 m and name check
- * possible). One call per place, about 1,650 for the catalog, inside Google's free monthly allowance for
- * that tier and in any case under the Maps startup credit of the `rate-places` project.
+ * possible; JOY and the PO kept Pro on 2026-12-11). One call per place: 1,679 places on Production on
+ * 2026-12-11 (published, with coordinates, no id yet), inside Google's free 5,000 calls a month for that
+ * tier and in any case under the Maps startup credit of the `rate-places` project.
+ *
+ * Credentials: Google's key in GOOGLE_PLACES_SERVER_KEY. The database is reached either with
+ * SUPABASE_SECRET_KEY (a local run) or, as in DOS/Rate-Services Actions, with SUPABASE_PUBLISHABLE_KEY plus
+ * the rate_worker sign-in (RATE_WORKER_EMAIL and RATE_WORKER_PASSWORD): that role reads the places and the job
+ * only ever writes `place_details`, and it refuses to run as any other role.
  *
  * Usage (from apps/importer, with the target database's env and GOOGLE_PLACES_SERVER_KEY loaded):
  *   pnpm exec tsx src/shopee/jobs/resolve-google-place-ids.ts                       (dry run: counts, samples, the lists)
@@ -30,6 +36,8 @@ import { pathToFileURL } from 'node:url';
 import dotenv from 'dotenv';
 import { createImporterLogger } from '../logger.js';
 import type { RateSupabaseClient } from '../types.js';
+import { resolveBackfillSupabaseTarget } from '../paging.js';
+import { scopeSupabaseToRate } from '../types.js';
 import { createRateSupabaseClientFromEnv, describeDbError } from './rekey-previous-slugs.js';
 
 const logger = createImporterLogger('ResolveGooglePlaceIdsJob');
@@ -227,6 +235,15 @@ export function createGoogleSearch(key: string, fetchImpl: typeof fetch = fetch)
     });
     if (response.status === 429 || response.status === 401 || response.status === 403) {
       throw new GoogleStopError(`Google answered ${response.status}: quota, key or permission`);
+    }
+    // A deleted, expired or restricted key is answered with 400 (INVALID_ARGUMENT, reason API_KEY_INVALID or
+    // API_KEY_EXPIRED), not 401: stop at once too, so such a run cannot end as a green list of failures.
+    if (response.status === 400) {
+      const detail = await response.text().catch(() => '');
+      if (/API_KEY_[A-Z_]+|API key (not valid|expired)/i.test(detail)) {
+        throw new GoogleStopError('Google answered 400: the API key is invalid or expired');
+      }
+      throw new Error('Google answered 400');
     }
     if (!response.ok) throw new Error(`Google answered ${response.status}`);
     const body = (await response.json()) as { places?: unknown };
@@ -446,7 +463,21 @@ export async function runResolve(
     if (await store.setPlaceId(w.place.masterId, w.googlePlaceId)) written++;
     else skipped.push(`${w.place.modelKey} (changed since the plan)`);
   }
+  // Every write refused (for example row-level security stopping the role) must not end as a green
+  // "applied: 0": the run did not do what --expect promised.
+  if (written === 0 && plan.writes.length > 0) {
+    throw new Error(
+      `0 of ${plan.writes.length} place(s) were written: every update was refused or the rows changed since the plan`
+    );
+  }
   return { dryRun: false, plan, written, skipped };
+}
+
+/** Every search of a run failed: no verdict on the places, so the run must not look green. */
+export function assertSomeSearchSucceeded(plan: ResolvePlan): void {
+  if (plan.searched > 0 && plan.failed.length === plan.searched) {
+    throw new Error(`all ${plan.searched} search(es) failed: see the failed lines above`);
+  }
 }
 
 export function formatResolvePlan(plan: ResolvePlan): string {
@@ -472,11 +503,55 @@ export function formatResolvePlan(plan: ResolvePlan): string {
   return lines.join('\n');
 }
 
+/**
+ * The database client: the secret key when the environment has one, else the rate_worker sign-in of
+ * the scheduled workflows (publishable key, worker email and password). `signOut` is a no-op for the
+ * secret key.
+ */
+export async function createResolveClient(
+  env: NodeJS.ProcessEnv = process.env
+): Promise<{ client: RateSupabaseClient; signOut: () => Promise<void> }> {
+  if ((env.SUPABASE_SECRET_KEY || env.SUPABASE_KEY || '').trim()) {
+    return { client: await createRateSupabaseClientFromEnv(), signOut: async () => undefined };
+  }
+  const rawUrl = env.SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_URL || '';
+  const key = (env.SUPABASE_PUBLISHABLE_KEY || env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '').trim();
+  const email = (env.RATE_WORKER_EMAIL || '').trim();
+  const password = env.RATE_WORKER_PASSWORD || '';
+  if (!rawUrl.trim() || !key || !email || !password) {
+    throw new Error(
+      'Missing SUPABASE_URL and SUPABASE_SECRET_KEY, or SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, RATE_WORKER_EMAIL and RATE_WORKER_PASSWORD, in environment.'
+    );
+  }
+  const { url } = resolveBackfillSupabaseTarget(rawUrl);
+  const { createClient } = await import('@supabase/supabase-js');
+  const raw = createClient(url, key, { auth: { persistSession: false } });
+  const { data: auth, error } = await raw.auth.signInWithPassword({ email, password });
+  if (error || !auth.session) {
+    throw new Error(`Sign-in as the rate_worker user failed: ${error?.message ?? 'no session'}`);
+  }
+  const role = (auth.user?.role ?? '').trim();
+  if (role !== 'rate_worker') {
+    await raw.auth.signOut().catch(() => undefined);
+    throw new Error(`The signed-in user has role '${role}', not rate_worker; refusing to run.`);
+  }
+  return {
+    client: scopeSupabaseToRate(raw),
+    signOut: async () => {
+      await raw.auth.signOut().catch(() => undefined);
+    },
+  };
+}
+
 export async function resolveGooglePlaceIds(args: ResolveArgs): Promise<ResolveResult> {
   const key = (process.env.GOOGLE_PLACES_SERVER_KEY ?? '').trim();
   if (!key) throw new Error('GOOGLE_PLACES_SERVER_KEY is not set in the environment.');
-  const store = createSupabasePlaceIdStore(await createRateSupabaseClientFromEnv());
-  return runResolve(store, createGoogleSearch(key), args);
+  const { client, signOut } = await createResolveClient();
+  try {
+    return await runResolve(createSupabasePlaceIdStore(client), createGoogleSearch(key), args);
+  } finally {
+    await signOut();
+  }
 }
 
 const isDirectExecution =
@@ -492,6 +567,7 @@ if (isDirectExecution) {
     const args = parseResolveArgs(process.argv.slice(2));
     const result = await resolveGooglePlaceIds(args);
     process.stdout.write(`${formatResolvePlan(result.plan)}\n`);
+    assertSomeSearchSucceeded(result.plan);
     if (result.dryRun) {
       process.stdout.write(
         `dry run: nothing written; to apply: --apply --expect ${result.plan.writes.length}\n`

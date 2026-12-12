@@ -969,6 +969,36 @@ describe('place-photos API & allowlist (DOS/Rate#3576)', () => {
     };
     assert.equal(pubJson.data.own_photo_count, 0);
 
+    // Admin filter=rejected lists the rejected photo; filter=approved excludes it
+    const rejectedFilterRes = await getAdminPhotos(
+      new NextRequest(
+        'http://localhost/api/v1/rate/admin/place-photos?filter=rejected',
+        {
+          headers: { 'X-Rate-Moderation-Secret': ADMIN_SECRET },
+        }
+      )
+    );
+    assert.equal(rejectedFilterRes.status, 200);
+    const rejectedFilterJson = (await rejectedFilterRes.json()) as {
+      data: { photos: Array<{ id: string; status: string }> };
+    };
+    assert.equal(rejectedFilterJson.data.photos.length, 1);
+    assert.equal(rejectedFilterJson.data.photos[0]?.status, 'rejected');
+
+    const approvedFilterRes = await getAdminPhotos(
+      new NextRequest(
+        'http://localhost/api/v1/rate/admin/place-photos?filter=approved',
+        {
+          headers: { 'X-Rate-Moderation-Secret': ADMIN_SECRET },
+        }
+      )
+    );
+    assert.equal(approvedFilterRes.status, 200);
+    const approvedFilterJson = (await approvedFilterRes.json()) as {
+      data: { photos: Array<{ id: string }> };
+    };
+    assert.equal(approvedFilterJson.data.photos.length, 0);
+
     // Admin delete removes row and storage objects
     const adminDelete = await patchAdminPhoto(
       new NextRequest('http://localhost/api/v1/rate/admin/place-photos', {

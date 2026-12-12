@@ -46,6 +46,7 @@ import {
   hitsBrand,
   isAggregatorHost,
   pickLogo,
+  pickPinnedLogo,
   type LogoPickResult,
   type LogoRejection,
   type LogoSource,
@@ -354,12 +355,96 @@ export const EXCLUDED_ORGS: Readonly<Record<string, string>> = {
   're-dev:van-phu-invest:standard': 'the header logo is white on transparent: invisible on white',
 };
 
+/**
+ * Logos picked by hand for organizations whose site gives the picker nothing right (DOS/Rate#3665):
+ * the key is the organization's model key, the URL an https picture on the organization's own site
+ * that a person looked at. It is judged like any candidate (https, a safe image, no aggregator, no
+ * placeholder; its size is not refused) and recorded with `via: pinned`. An organization that
+ * already has a picture keeps it.
+ */
+export const PINNED_LOGOS: Readonly<
+  Record<string, { readonly url: string; readonly note: string }>
+> = {
+  'banks:hdbank:standard': {
+    url: 'https://hdbank.com.vn/asset/images/logo.svg',
+    note: 'the site header logo (206x72); the page declares only a campaign banner as og:image',
+  },
+  'hosting-providers:tinohost:standard': {
+    url: 'https://tino.vn/apple-icon.png?apple-icon.0x7lakmm9nkac.png',
+    note: "the site's own apple-touch icon (TinoHost cloud mark)",
+  },
+  'chains:trung-nguyen-legend:standard': {
+    url: 'https://trungnguyenlegend.com/wp-content/uploads/2025/05/logo_sp_trungnguyenlegend.png',
+    note: 'the header logo of trungnguyenlegend.com',
+  },
+  'chains:vus:standard': {
+    url: 'https://vus.edu.vn/webroot/css/images/apple-touch-icon.png?v=2',
+    note: "the site's own apple-touch icon (VUS red disc)",
+  },
+  'banks:shinhan-bank-vietnam:standard': {
+    url: 'https://shinhan.com.vn/public/themes/shinhan/img/2-apple-icon-180x180.png',
+    note: "the site's own apple-touch icon (Shinhan symbol)",
+  },
+  'chains:the-coffee-house:standard': {
+    url: 'https://thecoffeehouse.com/icon/tch-app-icon.png',
+    note: "the site's own app icon (The Coffee House wordmark tile)",
+  },
+  'chains:ielts-fighter:standard': {
+    url: 'https://static.ebomb.edu.vn/ielts-fighter/images/apple-touch-icon.png',
+    note: "the apple-touch icon the IELTS Fighter page declares, on its operator's CDN",
+  },
+  'telecom-providers:vnpt:standard': {
+    url: 'https://vnpt.vn/apple-touch-icon.png',
+    note: "the site's own apple-touch icon (VNPT symbol)",
+  },
+  're-pm:pmc-viet-nam:standard': {
+    url: 'https://pmcweb.vn/wp-content/uploads/Logo-PMC.jpg',
+    note: 'the logo the site declares in its JSON-LD',
+  },
+  'chains:starbucks:standard': {
+    url: 'https://starbucks.vn/assets/images/touch-icon-iphone4.png',
+    note: "the site's own touch icon (the siren)",
+  },
+  'chains:westcoast-dental:standard': {
+    url: 'https://westcoastinternational.com/wp-content/uploads/revslider/SAC-2020/westcoast-logo1.png',
+    note: 'the logo the site declares in its JSON-LD',
+  },
+  'hosting-providers:vinahost:standard': {
+    url: 'https://static.vinahost.vn/wp-content/uploads/2021/06/vinahost.png',
+    note: 'the site header logo',
+  },
+  're-pm:visaho:standard': {
+    url: 'https://visaho.vn/images/config/vsh-logo_1768528070.png',
+    note: 'the site header logo',
+  },
+  're-dev:phat-dat-pdr:standard': {
+    url: 'https://www.phatdat.com.vn/wp-content/logo-footer.png',
+    note: 'the site footer logo',
+  },
+  'chains:lobster-bay:standard': {
+    url: 'https://cdn.hstatic.net/themes/1000166699/1001421643/14/logo.png',
+    note: 'the header logo of lobsterbay.vn, on its shop platform CDN',
+  },
+  'chains:elite-fitness:standard': {
+    url: 'https://elitefitness.com.vn/wp-content/uploads/2026/03/Logo-Elite-Fitness.png',
+    note: 'the logo the site declares in its JSON-LD',
+  },
+  'chains:de-re-song-duong:standard': {
+    url: 'https://songduong.com/wp-content/uploads/2024/05/Logo-SD.png',
+    note: 'the site header logo',
+  },
+  're-con:sol-ec:standard': {
+    url: 'https://solenc.vn/assets/images/SOL_EnC-Logo(RGB).png',
+    note: 'the site header logo',
+  },
+};
+
 export interface OrgReport {
   readonly modelKey: string;
   readonly name: string;
   readonly site: string | null;
   /** Where the site came from: the organization's stored `source_url`, or the websites of its own branches. */
-  readonly siteSource?: 'source_url' | 'branch-websites';
+  readonly siteSource?: 'source_url' | 'branch-websites' | 'pinned';
   readonly outcome: OrgOutcome;
   readonly logo?: PickedLogo;
   readonly rejected: LogoPickResult['rejected'];
@@ -402,6 +487,12 @@ export interface PlanDeps {
     /** The page could be read. */
     readonly reachable: boolean;
   }>;
+  /** Judges a hand-pinned logo URL (PINNED_LOGOS); without it the pins are ignored. */
+  readonly pickPinned?: (
+    logoUrl: string,
+    siteUrl: string | null,
+    brandTokens: readonly string[]
+  ) => Promise<LogoPickResult>;
   readonly now?: () => Date;
 }
 
@@ -580,6 +671,30 @@ export async function planLogos(
   }
   // The logo of each organization: its own picture if it has one, else the one found on its site.
   const reports = await mapLimit(neededOrgs, FETCH_CONCURRENCY, async (org): Promise<OrgReport> => {
+    const pin = PINNED_LOGOS[org.model_key];
+    if (pin && deps.pickPinned && !pictureOf(org)?.startsWith('https://')) {
+      const pinTokens = brandTokensOf(org.name, org.brand, org.model_key.split(':')[1] ?? '');
+      const result = await deps.pickPinned(pin.url, siteOf(org), pinTokens);
+      if (result.logo) {
+        return {
+          modelKey: org.model_key,
+          name: org.name,
+          site: siteOf(org),
+          siteSource: 'pinned',
+          outcome: 'logo',
+          logo: result.logo,
+          rejected: result.rejected,
+        };
+      }
+      return {
+        modelKey: org.model_key,
+        name: org.name,
+        site: siteOf(org),
+        siteSource: 'pinned',
+        outcome: 'no-usable-logo',
+        rejected: result.rejected,
+      };
+    }
     if (EXCLUDED_ORGS[org.model_key]) {
       return {
         modelKey: org.model_key,
@@ -1273,10 +1388,26 @@ export async function pickForSiteOverNetwork(
   return { result, reachable: true };
 }
 
+/** Judges a hand-pinned logo URL over the real network. */
+export async function pickPinnedOverNetwork(
+  logoUrl: string,
+  siteUrl: string | null,
+  brandTokens: readonly string[] = []
+): Promise<LogoPickResult> {
+  return pickPinnedLogo(logoUrl, siteUrl ?? logoUrl, {
+    brandTokens,
+    fetchImage: async url => {
+      const got = await fetchImageBytes(url);
+      return got ? { url: got.url, contentType: got.contentType, bytes: got.bytes } : null;
+    },
+  });
+}
+
 export async function setOfficialLogos(args: LogoArgs): Promise<LogoResult> {
   const store = createSupabaseLogoStore(await createRateSupabaseClientFromEnv());
   return runLogos(store, args, {
     pickForSite: pickForSiteOverNetwork,
+    pickPinned: pickPinnedOverNetwork,
     writeSnapshot: createLogoSnapshotWriter(args.snapshotDir ?? DEFAULT_SNAPSHOT_DIR),
     announce: line => process.stdout.write(`${line}\n`),
   });
