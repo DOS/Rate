@@ -35,6 +35,20 @@ import ClientMessages from '@/components/providers/ClientMessages';
 // worker revalidates its cache tags (DOS/Rate#491).
 export const revalidate = 300;
 
+function buildDevelopersSeoTitle(baseTitle: string): string {
+  return baseTitle.includes('Rate.vn API') &&
+    baseTitle.includes('Rate.vn MCP Server')
+    ? baseTitle
+    : `Rate.vn API & Rate.vn MCP Server - ${baseTitle}`;
+}
+
+function buildDevelopersSeoDescription(baseDesc: string): string {
+  return baseDesc.includes('Rate.vn API') &&
+    baseDesc.includes('Rate.vn MCP Server')
+    ? baseDesc
+    : `${baseDesc} Rate.vn API & Rate.vn MCP Server (/api/mcp, /.well-known/mcp.json, /api/v1/rate/openapi.json).`;
+}
+
 export async function generateMetadata({
   params,
 }: {
@@ -42,9 +56,11 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const { locale } = await params;
   const t = await getTranslations({ locale, namespace: 'developers' });
+  const seoTitle = buildDevelopersSeoTitle(t('seoTitle'));
+  const seoDescription = buildDevelopersSeoDescription(t('seoDesc'));
   return {
-    title: t('seoTitle'),
-    description: t('seoDesc'),
+    title: seoTitle,
+    description: seoDescription,
     alternates: {
       canonical: 'https://rate.vn/developers',
     },
@@ -407,8 +423,8 @@ export default async function DevelopersPage({
         <JsonLd
           data={developersWebApiJsonLd({
             locale,
-            name: t('seoTitle'),
-            description: t('seoDesc'),
+            name: buildDevelopersSeoTitle(t('seoTitle')),
+            description: buildDevelopersSeoDescription(t('seoDesc')),
             homeLabel: tNav('home'),
             developersLabel: tNav('developers'),
           })}
@@ -428,13 +444,14 @@ export default async function DevelopersPage({
                 <h1 className="mb-[12px]! text-[clamp(1.75rem,3vw,2.5rem)]! leading-[1.15]! font-bold! tracking-[-0.02em] text-fg-primary!">
                   {t('heroTitlePrefix')}{' '}
                   <span className="text-ink-primary">
-                    {t('heroTitleHighlight')}
+                    Rate.vn API &amp; Rate.vn MCP Server (
+                    {t('heroTitleHighlight')})
                   </span>
                 </h1>
                 <p className="mb-[20px]! max-w-[740px] text-[17px] leading-[1.6]! text-fg-secondary!">
                   {t('heroDescPrefix')}{' '}
-                  <code className="font-mono text-ink-primary">rate.*</code>.{' '}
-                  {t('heroDescSuffix')}
+                  <code className="font-mono text-ink-primary">rate.*</code>{' '}
+                  (Rate.vn API &amp; Rate.vn MCP Server). {t('heroDescSuffix')}
                 </p>
                 <div className="flex flex-wrap items-center gap-[8px]">
                   <Button variant="primary" size="sm" wrap asChild>

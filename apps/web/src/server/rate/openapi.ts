@@ -155,6 +155,20 @@ function rateLimitedResponse(
         description: 'Seconds to wait before retrying.',
         schema: { type: 'integer', example: retryAfterSeconds },
       },
+      'RateLimit-Limit': {
+        description:
+          'Maximum requests permitted in the active rate-limit window.',
+        schema: { type: 'integer', example: 60 },
+      },
+      'RateLimit-Remaining': {
+        description:
+          'Remaining requests in the active rate-limit window (0 on 429).',
+        schema: { type: 'integer', example: 0 },
+      },
+      'RateLimit-Reset': {
+        description: 'Seconds until the active rate-limit window resets.',
+        schema: { type: 'integer', example: retryAfterSeconds },
+      },
     },
   };
 }
@@ -438,6 +452,20 @@ export interface RateOpenApiDocument {
     version: string;
     summary: string;
     description: string;
+    'x-versioning-policy': {
+      strategy: 'url_path_major_version';
+      currentMajor: 'v1';
+      basePath: '/api/v1/rate';
+      compatibilityGuarantee: string;
+      breakingChangeNoticeDays: number;
+      deprecationHeaders: readonly ['Deprecation', 'Sunset', 'Link'];
+      rateLimitHeaders: readonly [
+        'RateLimit-Limit',
+        'RateLimit-Remaining',
+        'RateLimit-Reset',
+        'Retry-After',
+      ];
+    };
     license: {
       name: string;
       url: string;
@@ -603,7 +631,22 @@ function buildBaseRateOpenApiSpec(
       summary:
         'Standardized Category Specs, Price History, Deal Radar & AI Review Auditing API',
       description:
-        'OpenAPI 3.1 specification for the Rate.vn REST API v1. The website, the Rate browser extension (22 Vietnamese marketplaces and retailers) and open e-commerce research all use these endpoints.',
+        'OpenAPI 3.1 specification for the Rate.vn REST API v1. The website, the Rate browser extension (22 Vietnamese marketplaces and retailers), the Rate.vn MCP Server, and open e-commerce research all use these endpoints. Versioning & Deprecation Policy: all endpoints use explicit URL-path major versioning (`/api/v1/rate/*`). Changes within `v1` are strictly additive and backwards-compatible (optional query parameters and additive JSON fields only). Breaking changes require a new major path (`/api/v2/rate/*`) and at least 180 days of advance notice communicated via RFC 8594 `Deprecation` and `Sunset` response headers plus `Link: <...>; rel="successor-version"`. Public routes also advertise RFC `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset` headers (and `Retry-After` on HTTP 429).',
+      'x-versioning-policy': {
+        strategy: 'url_path_major_version',
+        currentMajor: 'v1',
+        basePath: '/api/v1/rate',
+        compatibilityGuarantee:
+          'Strictly additive backwards-compatible evolution within /api/v1/rate/*; breaking changes launch under a new major path prefix.',
+        breakingChangeNoticeDays: 180,
+        deprecationHeaders: ['Deprecation', 'Sunset', 'Link'],
+        rateLimitHeaders: [
+          'RateLimit-Limit',
+          'RateLimit-Remaining',
+          'RateLimit-Reset',
+          'Retry-After',
+        ],
+      },
       license: {
         name: 'MIT Open-Core License',
         url: 'https://github.com/DOS/Rate',
@@ -1286,7 +1329,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Render a clean, bounded Markdown view for negotiable public Rate.vn routes',
           description:
-            'Renders a token-efficient Markdown representation (`text/markdown; charset=utf-8`) for negotiable public Rate.vn routes (`/`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/contact-us`, `/{category}`, `/{category}/{slug}`), backed strictly by cached server loaders and static locale catalogs. Also served transparently via `Accept: text/markdown` content negotiation in the proxy.',
+            'Renders a token-efficient Markdown representation (`text/markdown; charset=utf-8`) for negotiable public Rate.vn routes (`/`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/contact-us`, `/{category}`, `/{category}/{slug}`), backed strictly by cached server loaders and static locale catalogs. Also served transparently via `Accept: text/markdown` content negotiation in the proxy, including agent-friendly HTTP 404 Markdown responses for nonexistent paths.',
           tags: ['Products & Specs'],
           parameters: [
             {
@@ -1294,7 +1337,7 @@ function buildBaseRateOpenApiSpec(
               in: 'query',
               required: true,
               description:
-                'Canonical public Rate.vn route path to render (e.g. `/`, `/deals`, `/inspect`, `/compare`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/contact-us`, `/smartphones/apple-iphone-16-pro-max-256gb`, `/merchants/anker.vn`, `/compare/iphone-16-vs-galaxy-s25`).',
+                'Canonical public Rate.vn route path to render (e.g. `/`, `/businesses`, `/businesses/cellphones-com-vn`, `/deals`, `/inspect`, `/compare`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/contact-us`, `/smartphones/apple-iphone-16-pro-max-256gb`, `/merchants/anker.vn`, `/compare/iphone-16-vs-galaxy-s25`).',
               schema: { type: 'string', maxLength: 512 },
             },
             {
@@ -1341,9 +1384,29 @@ function buildBaseRateOpenApiSpec(
               },
             },
             '400': errorResponse('Invalid or non-negotiable path parameter.'),
-            '404': errorResponse(
-              'Requested product, comparison, or merchant entity not found.'
-            ),
+            '404': {
+              description:
+                'Agent-friendly HTTP 404 Markdown document (`text/markdown; charset=utf-8`) when the requested product, business, comparison, or merchant entity is not found.',
+              headers: {
+                Vary: {
+                  description:
+                    'Indicates content negotiation varies on `Accept`.',
+                  schema: { type: 'string', example: 'Accept' },
+                },
+                'X-Robots-Tag': {
+                  description: 'Prevents indexing of 404 Markdown responses.',
+                  schema: { type: 'string', example: 'noindex' },
+                },
+              },
+              content: {
+                'text/markdown': {
+                  schema: { type: 'string' },
+                },
+                'application/json': {
+                  schema: { $ref: '#/components/schemas/ApiError' },
+                },
+              },
+            },
             '500': errorResponse('Failed to render Markdown view.'),
           },
         },
@@ -2762,6 +2825,28 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description: 'Quarantine validation and enqueue status.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    required: ['accepted', 'quarantinedForWorker'],
+                    properties: {
+                      accepted: { type: 'boolean', example: true },
+                      quarantinedForWorker: { type: 'boolean', example: true },
+                      jobState: {
+                        type: 'string',
+                        enum: ['queued', 'duplicate', 'queue_error', 'skipped'],
+                      },
+                      jobId: { type: ['string', 'null'] },
+                      reason: { type: ['string', 'null'] },
+                    },
+                    additionalProperties: true,
+                  },
+                },
+              }),
             },
             '400': errorResponse(
               'Rejected by Zero-Trust Quarantine Validator. The body adds `details` (the validation issues).'
@@ -3648,8 +3733,8 @@ function buildBaseRateOpenApiSpec(
               'More than 5 reviews by this user in 24 hours.',
               86_400
             ),
-            '502': { description: 'The review could not be stored.' },
-            '503': { description: 'Review submission is not deployed here.' },
+            '502': errorResponse('The review could not be stored.'),
+            '503': errorResponse('Review submission is not deployed here.'),
           },
         },
       },
@@ -3880,6 +3965,23 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description: 'Updated helpful/report counters for the review.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'reviewId', 'voteType'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  mode: { type: 'string' },
+                  reviewId: { type: 'string', format: 'uuid' },
+                  voteType: {
+                    type: 'string',
+                    enum: ['up', 'down', 'report', 'clear'],
+                  },
+                  upvotes: { type: 'integer', minimum: 0 },
+                  downvotes: { type: 'integer', minimum: 0 },
+                  reports: { type: 'integer', minimum: 0 },
+                  helpfulnessWeight: { type: 'number' },
+                },
+              }),
             },
             '400': errorResponse(
               'Invalid review id or body (`code: "INVALID_VOTE_ACTION"`, or `"INVALID_REPORT_REASON"` for a report whose reason is present but unknown; an absent reason defaults to `spam`), or the database rejected the vote (`code: "VOTE_REJECTED"`).'
@@ -3942,6 +4044,26 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description:
                 'Claim request recorded in `pending` state with verification target details.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'claim'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  claim: {
+                    type: 'object',
+                    properties: {
+                      id: { type: 'string', format: 'uuid' },
+                      slug: { type: 'string' },
+                      method: {
+                        type: 'string',
+                        enum: ['email_domain', 'dns_txt'],
+                      },
+                      status: { type: 'string', example: 'pending' },
+                      verificationTarget: { type: ['string', 'null'] },
+                    },
+                  },
+                },
+              }),
             },
             '400': errorResponse(
               'Invalid slug, verification method, email/domain format, or domain mismatch.'
@@ -3992,6 +4114,17 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description:
                 '`ids`: owned community review UUIDs among the requested IDs.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'ids'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  ids: {
+                    type: 'array',
+                    items: { type: 'string', format: 'uuid' },
+                  },
+                },
+              }),
             },
             '400': errorResponse('`ids` is not a list of up to 200 UUIDs.'),
             '401': errorResponse('Missing or invalid bearer token.'),
@@ -4088,6 +4221,15 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description:
                 'Review deleted (`{ ok: true, id, masterProductId }`).',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'id'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  id: { type: 'string', format: 'uuid' },
+                  masterProductId: { type: ['string', 'null'], format: 'uuid' },
+                },
+              }),
             },
             '400': errorResponse('Invalid review ID.'),
             '401': errorResponse('Missing or invalid bearer token.'),
@@ -4127,6 +4269,28 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description:
                 "`values`: `{ id, score, gaps }` for each of the caller's own reviews that has a score.",
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'values'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  values: {
+                    type: 'array',
+                    items: {
+                      type: 'object',
+                      required: ['id', 'score', 'gaps'],
+                      properties: {
+                        id: { type: 'string', format: 'uuid' },
+                        score: { type: 'number', minimum: 0, maximum: 100 },
+                        gaps: {
+                          type: 'array',
+                          items: { type: 'string' },
+                        },
+                      },
+                    },
+                  },
+                },
+              }),
             },
             '400': errorResponse('`ids` is not a list of up to 100 uuids.'),
             '401': errorResponse('Missing or invalid bearer token.'),
@@ -4869,6 +5033,20 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description: 'OpenAPI 3.1.0 JSON document.',
+              content: jsonBody({
+                type: 'object',
+                required: ['openapi', 'info', 'paths'],
+                properties: {
+                  openapi: { type: 'string', example: '3.1.0' },
+                  info: { type: 'object', additionalProperties: true },
+                  servers: {
+                    type: 'array',
+                    items: { type: 'object', additionalProperties: true },
+                  },
+                  paths: { type: 'object', additionalProperties: true },
+                  components: { type: 'object', additionalProperties: true },
+                },
+              }),
             },
             '500': errorResponse('Failed to build OpenAPI specification.'),
           },
@@ -4885,6 +5063,20 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description: 'OpenAPI 3.1.0 JSON document.',
+              content: jsonBody({
+                type: 'object',
+                required: ['openapi', 'info', 'paths'],
+                properties: {
+                  openapi: { type: 'string', example: '3.1.0' },
+                  info: { type: 'object', additionalProperties: true },
+                  servers: {
+                    type: 'array',
+                    items: { type: 'object', additionalProperties: true },
+                  },
+                  paths: { type: 'object', additionalProperties: true },
+                  components: { type: 'object', additionalProperties: true },
+                },
+              }),
             },
             '500': errorResponse('Failed to build OpenAPI specification.'),
           },
@@ -4909,6 +5101,29 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description: 'Approved place photos and optional caller uploads.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    required: ['photos'],
+                    properties: {
+                      photos: {
+                        type: 'array',
+                        items: { type: 'object', additionalProperties: true },
+                      },
+                      own_photo_count: { type: 'integer', minimum: 0 },
+                      my_photos: {
+                        type: 'array',
+                        items: { type: 'object', additionalProperties: true },
+                      },
+                    },
+                    additionalProperties: true,
+                  },
+                },
+              }),
             },
             '400': errorResponse('Invalid place UUID.'),
           },
@@ -4931,6 +5146,29 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '201': {
               description: 'Photo processed and uploaded.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    required: ['photo'],
+                    properties: {
+                      photo: {
+                        type: 'object',
+                        properties: {
+                          id: { type: 'string', format: 'uuid' },
+                          status: { type: 'string' },
+                          url: { type: 'string', format: 'uri' },
+                          thumbnail_url: { type: 'string', format: 'uri' },
+                        },
+                        additionalProperties: true,
+                      },
+                    },
+                  },
+                },
+              }),
             },
             '400': errorResponse(
               'Invalid multipart upload, missing rights grant, or invalid image.'
@@ -4972,6 +5210,20 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description: 'Updated place photo record.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    required: ['photo'],
+                    properties: {
+                      photo: { type: 'object', additionalProperties: true },
+                    },
+                  },
+                },
+              }),
             },
             '400': errorResponse('Invalid payload or photo not approved.'),
             '401': errorResponse('Authentication required.'),
@@ -5005,6 +5257,21 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description: 'Photo deleted.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    required: ['deleted', 'id'],
+                    properties: {
+                      deleted: { type: 'boolean', example: true },
+                      id: { type: 'string', format: 'uuid' },
+                    },
+                  },
+                },
+              }),
             },
             '401': errorResponse('Authentication required.'),
             '403': errorResponse('Only the uploader or admin can delete.'),
@@ -5039,6 +5306,24 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '201': {
               description: 'Report recorded.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    required: ['reported', 'photo_id', 'reason'],
+                    properties: {
+                      reported: { type: 'boolean', example: true },
+                      photo_id: { type: 'string', format: 'uuid' },
+                      reason: { type: 'string' },
+                      report_count: { type: 'integer', minimum: 1 },
+                    },
+                    additionalProperties: true,
+                  },
+                },
+              }),
             },
             '400': errorResponse('Invalid reason or note length.'),
             '401': errorResponse('Authentication required.'),
@@ -5069,6 +5354,31 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description:
                 'Place ownership verification status and optional caller claim.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    required: [
+                      'place_id',
+                      'has_verified_owner',
+                      'is_verified_owner',
+                    ],
+                    properties: {
+                      place_id: { type: 'string', format: 'uuid' },
+                      has_verified_owner: { type: 'boolean' },
+                      is_verified_owner: { type: 'boolean' },
+                      website_host: { type: ['string', 'null'] },
+                      my_claim: {
+                        type: ['object', 'null'],
+                        additionalProperties: true,
+                      },
+                    },
+                  },
+                },
+              }),
             },
             '400': errorResponse('Invalid place UUID.'),
             '401': errorResponse(
@@ -5123,6 +5433,21 @@ function buildBaseRateOpenApiSpec(
             '201': {
               description:
                 'Pending ownership claim created (with one-time `dns_txt_record` for `dns_txt`).',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    required: ['claim'],
+                    properties: {
+                      claim: { type: 'object', additionalProperties: true },
+                      dns_txt_record: { type: ['string', 'null'] },
+                    },
+                  },
+                },
+              }),
             },
             '400': errorResponse(
               'Invalid payload, invalid email, missing place website, or email domain mismatch.'
@@ -5157,6 +5482,20 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description:
                 'DNS TXT record verified and claim promoted to verified.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    required: ['claim'],
+                    properties: {
+                      claim: { type: 'object', additionalProperties: true },
+                    },
+                  },
+                },
+              }),
             },
             '400': errorResponse('Invalid place UUID.'),
             '401': errorResponse('Authentication required.'),
@@ -5278,6 +5617,48 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description: 'Verified businesses matching the query.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    required: ['businesses', 'total', 'limit', 'offset'],
+                    properties: {
+                      businesses: {
+                        type: 'array',
+                        items: {
+                          type: 'object',
+                          properties: {
+                            id: { type: 'string', format: 'uuid' },
+                            slug: { type: 'string' },
+                            name: { type: 'string' },
+                            legal_name: { type: ['string', 'null'] },
+                            primary_type: { type: 'string' },
+                            business_roles: {
+                              type: 'array',
+                              items: { type: 'string' },
+                            },
+                            country_code: { type: 'string' },
+                            primary_domain: { type: ['string', 'null'] },
+                            website_url: { type: ['string', 'null'] },
+                            verification_status: { type: 'string' },
+                            approved_listing_count: {
+                              type: 'integer',
+                              minimum: 0,
+                            },
+                          },
+                          additionalProperties: true,
+                        },
+                      },
+                      total: { type: 'integer', minimum: 0 },
+                      limit: { type: 'integer', minimum: 1 },
+                      offset: { type: 'integer', minimum: 0 },
+                    },
+                  },
+                },
+              }),
             },
             '400': errorResponse('Invalid type or role filter.'),
           },
@@ -5305,6 +5686,24 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description:
                 'Verified business profile and approved related listings.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    required: ['business', 'listings'],
+                    properties: {
+                      business: { type: 'object', additionalProperties: true },
+                      listings: {
+                        type: 'array',
+                        items: { type: 'object', additionalProperties: true },
+                      },
+                    },
+                  },
+                },
+              }),
             },
             '400': errorResponse('Invalid business slug or domain.'),
             '404': errorResponse('Verified business not found.'),
@@ -5323,6 +5722,31 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description: 'Authenticated owner business workspace payload.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    properties: {
+                      businesses: {
+                        type: 'array',
+                        items: { type: 'object', additionalProperties: true },
+                      },
+                      legacy_claims: {
+                        type: 'array',
+                        items: { type: 'object', additionalProperties: true },
+                      },
+                      reviews: {
+                        type: 'array',
+                        items: { type: 'object', additionalProperties: true },
+                      },
+                    },
+                    additionalProperties: true,
+                  },
+                },
+              }),
             },
             '401': errorResponse('Authentication required.'),
             '503': errorResponse('Business profiles schema unavailable.'),
@@ -5376,6 +5800,20 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '201': {
               description: 'Created pending business profile.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    properties: {
+                      business: { type: 'object', additionalProperties: true },
+                    },
+                    additionalProperties: true,
+                  },
+                },
+              }),
             },
             '400': errorResponse('Invalid business profile input.'),
             '401': errorResponse('Authentication required.'),
@@ -5423,6 +5861,20 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description: 'Updated business profile.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    properties: {
+                      business: { type: 'object', additionalProperties: true },
+                    },
+                    additionalProperties: true,
+                  },
+                },
+              }),
             },
             '400': errorResponse('Invalid update payload.'),
             '401': errorResponse('Authentication required.'),
@@ -5472,6 +5924,23 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description: 'List of business listings.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    properties: {
+                      listings: {
+                        type: 'array',
+                        items: { type: 'object', additionalProperties: true },
+                      },
+                    },
+                    additionalProperties: true,
+                  },
+                },
+              }),
             },
             '400': errorResponse('Invalid business_id or status filter.'),
             '401': errorResponse('Authentication required.'),
@@ -5539,6 +6008,20 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '201': {
               description: 'Created or linked business listing.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    properties: {
+                      listing: { type: 'object', additionalProperties: true },
+                    },
+                    additionalProperties: true,
+                  },
+                },
+              }),
             },
             '400': errorResponse('Invalid listing input.'),
             '401': errorResponse('Authentication required.'),
@@ -5589,6 +6072,20 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description: 'Updated business listing.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    properties: {
+                      listing: { type: 'object', additionalProperties: true },
+                    },
+                    additionalProperties: true,
+                  },
+                },
+              }),
             },
             '400': errorResponse('Invalid listing update.'),
             '401': errorResponse('Authentication required.'),
@@ -5635,6 +6132,31 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description: 'Updated review with official business reply.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    required: ['review'],
+                    properties: {
+                      review: {
+                        type: 'object',
+                        properties: {
+                          id: { type: 'string', format: 'uuid' },
+                          seller_reply: { type: 'string' },
+                          seller_reply_at: {
+                            type: 'string',
+                            format: 'date-time',
+                          },
+                        },
+                        additionalProperties: true,
+                      },
+                    },
+                  },
+                },
+              }),
             },
             '400': errorResponse('Invalid reviewId or seller_reply.'),
             '401': errorResponse('Authentication required.'),
@@ -5690,6 +6212,14 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description:
                 'Moderation queue for businesses or business listings.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: { type: 'object', additionalProperties: true },
+                },
+              }),
             },
             '400': errorResponse('Invalid entity or status filter.'),
             '401': errorResponse('Unauthorized moderation token.'),
@@ -5730,6 +6260,14 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description: 'Moderated business or listing record.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: { type: 'object', additionalProperties: true },
+                },
+              }),
             },
             '400': errorResponse('Invalid entity, id, or status.'),
             '401': errorResponse('Unauthorized moderation token.'),
@@ -5770,6 +6308,23 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description: 'List of place ownership claims.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    required: ['claims'],
+                    properties: {
+                      claims: {
+                        type: 'array',
+                        items: { type: 'object', additionalProperties: true },
+                      },
+                    },
+                  },
+                },
+              }),
             },
             '400': errorResponse('Invalid status filter.'),
             '401': errorResponse('Unauthorized moderation token.'),
@@ -5805,6 +6360,20 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description: 'Updated place ownership claim.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    required: ['claim'],
+                    properties: {
+                      claim: { type: 'object', additionalProperties: true },
+                    },
+                  },
+                },
+              }),
             },
             '400': errorResponse('Invalid claim_id or status.'),
             '401': errorResponse('Unauthorized moderation token.'),
@@ -5826,6 +6395,23 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description: 'Moderation queue entries.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    required: ['photos'],
+                    properties: {
+                      photos: {
+                        type: 'array',
+                        items: { type: 'object', additionalProperties: true },
+                      },
+                    },
+                  },
+                },
+              }),
             },
             '401': errorResponse('Unauthorized moderation token.'),
             '503': errorResponse('Moderation secret not configured.'),
@@ -5840,6 +6426,25 @@ function buildBaseRateOpenApiSpec(
           responses: {
             '200': {
               description: 'Moderation action applied.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    properties: {
+                      photo: {
+                        type: ['object', 'null'],
+                        additionalProperties: true,
+                      },
+                      deleted: { type: 'boolean' },
+                      id: { type: 'string', format: 'uuid' },
+                    },
+                    additionalProperties: true,
+                  },
+                },
+              }),
             },
             '400': errorResponse('Invalid photo_id or action.'),
             '401': errorResponse('Unauthorized moderation token.'),
@@ -5897,6 +6502,23 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description:
                 'Successfully invalidated requested cache tags and paths.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    required: ['revalidated'],
+                    properties: {
+                      revalidated: { type: 'boolean', example: true },
+                      tags: { type: 'array', items: { type: 'string' } },
+                      paths: { type: 'array', items: { type: 'string' } },
+                      revalidatedAt: { type: 'string', format: 'date-time' },
+                    },
+                  },
+                },
+              }),
             },
             '400': errorResponse(
               'Malformed JSON or empty revalidation target lists.'
@@ -5904,10 +6526,9 @@ function buildBaseRateOpenApiSpec(
             '401': errorResponse(
               'Missing or invalid `RATE_REVALIDATE_SECRET` token.'
             ),
-            '503': {
-              description:
-                'Revalidation is not configured on this deployment (`RATE_REVALIDATE_SECRET` unset).',
-            },
+            '503': errorResponse(
+              'Revalidation is not configured on this deployment (`RATE_REVALIDATE_SECRET` unset).'
+            ),
           },
         },
       },
@@ -5922,10 +6543,58 @@ function buildBaseRateOpenApiSpec(
             '200': {
               description:
                 'Service is healthy: `status: "ok"`, `checks.database: "ok"`.',
+              content: jsonBody({
+                type: 'object',
+                required: [
+                  'status',
+                  'service',
+                  'version',
+                  'timestamp',
+                  'checks',
+                ],
+                properties: {
+                  status: { type: 'string', enum: ['ok'] },
+                  service: { type: 'string', example: 'rate-web' },
+                  version: { type: 'string' },
+                  timestamp: { type: 'string', format: 'date-time' },
+                  commit: { type: ['string', 'null'] },
+                  checks: {
+                    type: 'object',
+                    required: ['database'],
+                    properties: {
+                      database: { type: 'string', enum: ['ok'] },
+                    },
+                  },
+                },
+              }),
             },
             '503': {
               description:
                 'The database cannot be read: `status: "degraded"`, `checks.database: "error"`. The cause is logged server-side, not returned.',
+              content: jsonBody({
+                type: 'object',
+                required: [
+                  'status',
+                  'service',
+                  'version',
+                  'timestamp',
+                  'checks',
+                ],
+                properties: {
+                  status: { type: 'string', enum: ['degraded'] },
+                  service: { type: 'string', example: 'rate-web' },
+                  version: { type: 'string' },
+                  timestamp: { type: 'string', format: 'date-time' },
+                  commit: { type: ['string', 'null'] },
+                  checks: {
+                    type: 'object',
+                    required: ['database'],
+                    properties: {
+                      database: { type: 'string', enum: ['error'] },
+                    },
+                  },
+                },
+              }),
             },
           },
         },

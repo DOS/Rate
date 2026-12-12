@@ -2,8 +2,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import {
   BoundedSlidingWindowRateLimiter,
   PUBLIC_API_CORS_HEADERS,
+  buildPublicPolicyRateLimitHeaders,
+  buildRateLimitHeaders,
   extractClientRateLimitKey,
   jsonApiError,
+  type RateLimitCheckResult,
   rateLimitExceededResponse,
 } from '@/server/rate/api-handler';
 import {
@@ -263,12 +266,16 @@ export async function OPTIONS() {
  * multi-store combo cart optimization, and evaluates live verified safe merchant badges.
  */
 export async function GET(request: NextRequest) {
+  let rateLimitCheck: RateLimitCheckResult | null = null;
   try {
     const clientIp = extractClientRateLimitKey(safeRequestHeaders(request));
-    if (!comboCartRateLimiter.allow(clientIp)) {
+    rateLimitCheck = comboCartRateLimiter.check(clientIp);
+    if (!rateLimitCheck.allowed) {
       return rateLimitExceededResponse(
         'Rate limit exceeded. Maximum 60 combo-cart requests per minute.',
-        NO_STORE_CORS_HEADERS
+        NO_STORE_CORS_HEADERS,
+        60,
+        rateLimitCheck
       );
     }
 
@@ -293,7 +300,13 @@ export async function GET(request: NextRequest) {
               : 'Invalid combo-cart query',
           code: 'INVALID_QUERY',
         },
-        { status: 400, headers: NO_STORE_CORS_HEADERS }
+        {
+          status: 400,
+          headers: {
+            ...NO_STORE_CORS_HEADERS,
+            ...buildRateLimitHeaders(rateLimitCheck),
+          },
+        }
       );
     }
 
@@ -317,7 +330,13 @@ export async function GET(request: NextRequest) {
               ? sanitizeLoneSurrogates(rawCode)
               : 'INVALID_QUERY',
         },
-        { status: 400, headers: NO_STORE_CORS_HEADERS }
+        {
+          status: 400,
+          headers: {
+            ...NO_STORE_CORS_HEADERS,
+            ...buildRateLimitHeaders(rateLimitCheck),
+          },
+        }
       );
     }
 
@@ -330,6 +349,7 @@ export async function GET(request: NextRequest) {
         status: 200,
         headers: {
           ...PUBLIC_API_CORS_HEADERS,
+          ...buildPublicPolicyRateLimitHeaders(rateLimitCheck.limit, 60),
           'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
         },
       }
@@ -339,7 +359,12 @@ export async function GET(request: NextRequest) {
       500,
       'Failed to optimize combo cart',
       safeIsError(error) ? error : undefined,
-      NO_STORE_CORS_HEADERS
+      {
+        ...NO_STORE_CORS_HEADERS,
+        ...(rateLimitCheck
+          ? buildRateLimitHeaders(rateLimitCheck)
+          : buildPublicPolicyRateLimitHeaders(60, 60)),
+      }
     );
   }
 }

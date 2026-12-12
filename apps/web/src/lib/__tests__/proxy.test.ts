@@ -601,13 +601,15 @@ async function main() {
   }
 
   const expectedLinkHeader =
-    '</.well-known/api-catalog>; rel="api-catalog", </llms.txt>; rel="alternate"; type="text/plain", </llms-full.txt>; rel="alternate"; type="text/plain", </opensearch.xml>; rel="search"; type="application/opensearchdescription+xml"';
+    '</.well-known/api-catalog>; rel="api-catalog", </.well-known/mcp.json>; rel="mcp", </llms.txt>; rel="alternate"; type="text/plain", </llms-full.txt>; rel="alternate"; type="text/plain", </opensearch.xml>; rel="search"; type="application/opensearchdescription+xml"';
 
-  // DOS/Rate#2688, #2703: Accept: text/markdown negotiates clean Markdown rewrites on
+  // DOS/Rate#2688, #2703, #3729: Accept: text/markdown negotiates clean Markdown rewrites on
   // negotiable public paths, while browsers / HTML / RSC / prefetch keep HTML
   // with Vary: Accept and HTTP Link discovery headers.
   for (const [negotiablePath, cookieLocale, expectedLocale] of [
     ['/', undefined, 'vi'],
+    ['/businesses', undefined, 'vi'],
+    ['/businesses/cellphones-com-vn', 'en', 'en'],
     ['/deals', 'en', 'en'],
     ['/compare', undefined, 'vi'],
     ['/compare', 'en', 'en'],
@@ -749,6 +751,119 @@ async function main() {
       rewrite.includes('/api/v1/rate/markdown'),
       false,
       `${label} must not rewrite to /api/v1/rate/markdown`
+    );
+  }
+
+  // DOS/Rate#3729: Agent-friendly Markdown 404 for nonexistent paths with Accept: text/markdown,
+  // while known HTML-only routes and browser Accept: text/html keep normal Next.js behavior.
+  for (const nonexistentPath of [
+    '/__nonexistent-agent-probe',
+    '/does-not-exist/nested-route',
+    '/businesses/INVALID..SLUG',
+  ]) {
+    const md404Res = await proxy(
+      new NextRequest(`https://rate.vn${nonexistentPath}`, {
+        headers: {
+          host: 'rate.vn',
+          'x-forwarded-proto': 'https',
+          accept: 'text/markdown',
+          'accept-language': 'en-US,en;q=0.9',
+        },
+      })
+    );
+    assert.equal(
+      md404Res.status,
+      404,
+      `${nonexistentPath} with Accept: text/markdown must return HTTP 404`
+    );
+    assert.equal(
+      md404Res.headers.get('content-type'),
+      'text/markdown; charset=utf-8',
+      `${nonexistentPath} Markdown 404 must set text/markdown content-type`
+    );
+    assert.equal(
+      md404Res.headers.get('vary'),
+      'Accept, Accept-Language',
+      `${nonexistentPath} Markdown 404 must set Vary: Accept, Accept-Language`
+    );
+    assert.equal(md404Res.headers.get('cache-control'), 'no-store');
+    assert.equal(md404Res.headers.get('x-robots-tag'), 'noindex');
+    assert.equal(md404Res.headers.get('link'), expectedLinkHeader);
+    const md404Body = await md404Res.text();
+    assert.ok(md404Body.length > 20, 'Markdown 404 body must be non-trivial');
+    for (const discoveryLink of [
+      'https://rate.vn/llms.txt',
+      'https://rate.vn/sitemap.xml',
+      'https://rate.vn/developers',
+      'https://rate.vn/api/v1/rate/openapi.json',
+      'https://rate.vn/.well-known/mcp.json',
+    ]) {
+      assert.ok(
+        md404Body.includes(discoveryLink),
+        `Markdown 404 body must link ${discoveryLink}`
+      );
+    }
+
+    const headMd404Res = localeProxy(
+      new NextRequest(`https://rate.vn${nonexistentPath}`, {
+        method: 'HEAD',
+        headers: {
+          host: 'rate.vn',
+          'x-forwarded-proto': 'https',
+          accept: 'text/markdown',
+        },
+      })
+    );
+    assert.equal(headMd404Res.status, 404);
+    assert.equal(
+      headMd404Res.headers.get('content-type'),
+      'text/markdown; charset=utf-8'
+    );
+    assert.equal(await headMd404Res.text(), '');
+
+    const browser404Res = localeProxy(
+      new NextRequest(`https://rate.vn${nonexistentPath}`, {
+        headers: {
+          host: 'rate.vn',
+          'x-forwarded-proto': 'https',
+          accept:
+            'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        },
+      })
+    );
+    assert.equal(
+      browser404Res.status,
+      200,
+      `${nonexistentPath} with browser Accept: text/html must pass through to Next.js 404`
+    );
+    assert.notEqual(
+      browser404Res.headers.get('content-type'),
+      'text/markdown; charset=utf-8'
+    );
+  }
+
+  // Known HTML-only pages must NOT be converted to 404 under Accept: text/markdown.
+  for (const htmlOnlyPath of [
+    '/login',
+    '/watchlist',
+    '/rewards',
+    '/requests',
+    '/business',
+    '/reviewers/tech-reviewer',
+  ]) {
+    const htmlOnlyRes = localeProxy(
+      new NextRequest(`https://rate.vn${htmlOnlyPath}`, {
+        headers: {
+          host: 'rate.vn',
+          'x-forwarded-proto': 'https',
+          accept: 'text/markdown',
+        },
+      })
+    );
+    assert.notEqual(
+      htmlOnlyRes.status,
+      404,
+      `known HTML-only route ${htmlOnlyPath} must not return Markdown 404`
     );
   }
 
@@ -1066,7 +1181,10 @@ async function main() {
       'Perplexity-User',
       'MistralAI-User',
       'Google-Extended',
+      'Applebot',
       'Applebot-Extended',
+      'Amazonbot',
+      'Meta-ExternalAgent',
     ];
     assert.deepEqual(prodRobots.rules, [
       {
