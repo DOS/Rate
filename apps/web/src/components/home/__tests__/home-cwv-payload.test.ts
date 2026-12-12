@@ -13,9 +13,11 @@ import {
   toHeroProductSuggestions,
   type HeroProductSuggestion,
 } from '../../../lib/hero-products';
+import { formatProductDisplayTitle } from '../../../lib/product-display-title';
 import HomeHeroMessages, {
   pickHomeHeroClientMessages,
 } from '../HomeHeroMessages';
+import HomeHeroMessagesProvider from '../HomeHeroMessagesProvider';
 import { compactHomeHeroProducts } from '../compact-hero-products';
 import {
   HomeCategoryIcon,
@@ -120,11 +122,40 @@ function HeroTranslationProbe() {
   const tStar = useTranslations('starRating');
   const tCompare = useTranslations('compare');
   const tDeals = useTranslations('deals');
+  const tWatchlist = useTranslations('watchlist');
   return React.createElement(
     'div',
     { 'data-testid': 'hero-probe' },
-    `${tHero('searchPlaceholder')}|${tVerdict('labelFake')}|${tVerdict('explainNormal', { current: '10', median: '12' })}|${tStar('aria', { value: '4.5' })}|${tCompare('quickToggleAddBtn')}|${tDeals('radarBadgeGenuine')}`
+    `${tHero('searchPlaceholder')}|${tVerdict('labelFake')}|${tVerdict('explainNormal', { current: '10', median: '12' })}|${tStar('aria', { value: '4.5' })}|${tCompare('quickToggleAddBtn')}|${tDeals('radarBadgeGenuine')}|${tWatchlist('quickToggleBtnUnwatched')}`
   );
+}
+
+function OverlapNamespaceProbe() {
+  const tCompare = useTranslations('compare');
+  return React.createElement(
+    'div',
+    null,
+    `${tCompare('quickToggleAddBtn')}|${tCompare('extraKey')}`
+  );
+}
+
+function renderWithZeroConsoleErrors(element: React.ReactElement): string {
+  const errors: unknown[] = [];
+  const origError = console.error;
+  console.error = (...args: unknown[]) => {
+    errors.push(args);
+    origError(...args);
+  };
+  try {
+    return renderToStaticMarkup(element);
+  } finally {
+    console.error = origError;
+    assert.equal(
+      errors.length,
+      0,
+      `Expected zero console.error / MISSING_MESSAGE calls during render (got ${errors.length})`
+    );
+  }
 }
 
 function runTests() {
@@ -150,9 +181,10 @@ function runTests() {
       `${locale}: product-detail priceVerdict.o* keys must be omitted from homepage payload`
     );
 
-    // Verify HomeHeroMessages merges delta on top of LocaleLayout's shared messages.
+    // Verify HomeHeroMessages merges delta on top of LocaleLayout's shared messages
+    // with zero MISSING_MESSAGE / FORMATTING_ERROR warnings.
     const sharedMessages = pickClientMessages(fullMessages, 'shared');
-    const html = renderToStaticMarkup(
+    const html = renderWithZeroConsoleErrors(
       React.createElement(
         IntlProvider,
         {
@@ -175,6 +207,7 @@ function runTests() {
     const verdictNs = fullMessages.priceVerdict as Record<string, string>;
     const compareNs = fullMessages.compare as Record<string, string>;
     const dealsNs = fullMessages.deals as Record<string, string>;
+    const watchlistNs = fullMessages.watchlist as Record<string, string>;
     assert.ok(
       html.includes(heroNs.searchPlaceholder!),
       `${locale}: heroSearch.searchPlaceholder must resolve from HomeHeroMessages delta`
@@ -184,6 +217,14 @@ function runTests() {
       `${locale}: priceVerdict.labelFake must resolve from HomeHeroMessages delta`
     );
     assert.ok(
+      html.includes('10') && html.includes('12'),
+      `${locale}: priceVerdict.explainNormal must interpolate arguments`
+    );
+    assert.ok(
+      html.includes('4.5'),
+      `${locale}: starRating.aria must resolve from inherited parent provider`
+    );
+    assert.ok(
       html.includes(compareNs.quickToggleAddBtn!),
       `${locale}: compare.quickToggleAddBtn must inherit from parent LocaleLayout provider`
     );
@@ -191,19 +232,36 @@ function runTests() {
       html.includes(dealsNs.radarBadgeGenuine!),
       `${locale}: deals.radarBadgeGenuine must inherit from parent LocaleLayout provider`
     );
-    assert.equal(
-      html.includes('heroSearch.searchPlaceholder') ||
-        html.includes('compare.quickToggleAddBtn') ||
-        html.includes('deals.radarBadgeGenuine'),
-      false,
-      `${locale}: no translation key fallback strings may appear`
+    assert.ok(
+      html.includes(watchlistNs.quickToggleBtnUnwatched!),
+      `${locale}: watchlist.quickToggleBtnUnwatched must inherit from parent LocaleLayout provider`
     );
   }
+
+  // Verify HomeHeroMessagesProvider merges overlapping namespaces without
+  // clobbering parent keys and ignores non-object messages safely.
+  const overlapHtml = renderWithZeroConsoleErrors(
+    React.createElement(
+      IntlProvider,
+      {
+        locale: 'en',
+        messages: { compare: { quickToggleAddBtn: 'Compare' } },
+        timeZone: 'Asia/Ho_Chi_Minh',
+      },
+      React.createElement(
+        HomeHeroMessagesProvider,
+        { messages: { compare: { extraKey: 'Merged' } } },
+        React.createElement(OverlapNamespaceProbe)
+      )
+    )
+  );
+  assert.ok(overlapHtml.includes('Compare|Merged'));
 
   assert.deepEqual(pickHomeHeroClientMessages({}), {});
 
   // 2. compactHomeHeroProducts strips null/zero/redundant fields while preserving
-  //    display-title fields, #3518 authentic_review_count=0, currency, and non-product entity_type.
+  //    model, model_key, display-title parity, #3518 authentic_review_count=0,
+  //    numeric strings, currency, and non-product entity_type.
   const inputProducts: HeroProductSuggestion[] = [
     {
       id: 'prod-1',
@@ -235,7 +293,7 @@ function runTests() {
       slug: 'pho-ha-noi',
       name: 'Pho Ha Noi',
       brand: 'Pho',
-      model: 'Ha Noi',
+      model: 'Pho Ha Noi',
       model_key: 'pho-ha-noi',
       entity_type: 'place',
       min_price: 55_000,
@@ -250,14 +308,32 @@ function runTests() {
       key_specs: {},
       metadata: { category_slug: 'restaurants' },
       specifications: {
-        category_slug: 'restaurants',
+        category_slug: 'cafes',
         custom_fields: { size_inch: 55 },
       },
+    },
+    {
+      id: 'tv-1',
+      slug: 'samsung-ua55du7700',
+      name: 'Smart Tivi Samsung 4K 55 inch UA55DU7700',
+      brand: 'Samsung',
+      model: 'Smart Tivi Samsung 4K 55 inch UA55DU7700',
+      model_key: 'samsung-ua55du7700',
+      entity_type: 'product',
+      min_price: 11_990_000,
+      merchant_count: 2,
+      rating_score: 4.7,
+      average_rating: 4.7,
+      authentic_review_count: 5,
+      images: [],
+      key_specs: {},
+      metadata: { category_slug: 'tvs' },
+      specifications: { category_slug: 'tvs' },
     },
   ];
 
   const compacted = compactHomeHeroProducts(inputProducts);
-  assert.equal(compacted.length, 2);
+  assert.equal(compacted.length, 3);
 
   const first = compacted[0]!;
   assert.equal(
@@ -283,27 +359,83 @@ function runTests() {
   assert.equal(
     'specifications' in first,
     false,
-    'redundant specifications omitted when category_slug matches metadata'
+    'redundant specifications omitted only when category_slug matches metadata'
   );
 
   const second = compacted[1]!;
   assert.equal(second.entity_type, 'place');
   assert.equal(second.price_unit, 'bowl');
   assert.equal(second.currency, 'VND');
-  assert.equal('model_key' in second, false, 'model_key equal to slug omitted');
+  assert.equal(
+    second.model_key,
+    'pho-ha-noi',
+    'model_key equal to slug must stay preserved for HeroSearchInspector haystack search'
+  );
+  assert.equal(
+    second.model,
+    'Pho Ha Noi',
+    'model equal to name must stay preserved'
+  );
   assert.equal('key_specs' in second, false, 'empty key_specs omitted');
   assert.equal('authentic_review_count' in second, false);
   assert.deepEqual(second.images, ['https://cdn.example.com/pho.jpg']);
   assert.deepEqual(second.specifications, {
-    category_slug: 'restaurants',
+    category_slug: 'cafes',
     custom_fields: { size_inch: 55 },
   });
 
-  // Round-trip through toHeroProductSuggestions preserves both entries cleanly.
+  // Verify TV display title parity when model === name (P1 regression guard).
+  const tvOriginal = inputProducts[2]!;
+  const tvCompacted = compacted[2]!;
+  for (const locale of ['vi', 'en', 'cs'] as const) {
+    assert.equal(
+      formatProductDisplayTitle(tvCompacted, locale, { categorySlug: 'tvs' }),
+      formatProductDisplayTitle(tvOriginal, locale, { categorySlug: 'tvs' }),
+      `${locale}: compacted TV must produce identical display title to uncompacted row`
+    );
+  }
+
+  // Defensive edge cases: numeric strings, Infinity/NaN, mismatched specs slug, non-arrays.
+  assert.deepEqual(
+    compactHomeHeroProducts(
+      null as unknown as readonly HeroProductSuggestion[]
+    ),
+    []
+  );
+  const edgeCompacted = compactHomeHeroProducts([
+    null as unknown as HeroProductSuggestion,
+    {
+      id: 'edge-1',
+      slug: 'edge-1',
+      name: 'Edge Item',
+      brand: 'Edge',
+      model: 'Edge 1',
+      model_key: 'edge-1',
+      images: [],
+      merchant_count: 0,
+      key_specs: {},
+      min_price: '4500000' as unknown as number,
+      rating_score: Number.POSITIVE_INFINITY,
+      average_rating: '4.4' as unknown as number,
+      authentic_review_count: '0' as unknown as number,
+      metadata: { category_slug: 'smartphones' },
+      specifications: { category_slug: 'tablets' },
+    },
+  ]);
+  assert.equal(edgeCompacted.length, 1);
+  assert.equal(edgeCompacted[0]?.min_price, 4_500_000);
+  assert.equal('rating_score' in edgeCompacted[0]!, false);
+  assert.equal(edgeCompacted[0]?.average_rating, 4.4);
+  assert.equal(edgeCompacted[0]?.authentic_review_count, 0);
+  assert.deepEqual(edgeCompacted[0]?.specifications, {
+    category_slug: 'tablets',
+  });
+
+  // Round-trip through toHeroProductSuggestions preserves entries cleanly.
   const roundTripped = toHeroProductSuggestions(
     compacted as unknown as Parameters<typeof toHeroProductSuggestions>[0]
   );
-  assert.equal(roundTripped.length, 2);
+  assert.equal(roundTripped.length, 3);
   assert.equal(roundTripped[0]?.slug, 'phone-1');
   assert.equal(roundTripped[0]?.authentic_review_count, 0);
   assert.equal(roundTripped[1]?.entity_type, 'place');

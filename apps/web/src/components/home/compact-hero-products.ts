@@ -1,38 +1,80 @@
 import type { HeroProductSuggestion } from '@/lib/hero-products';
 
-function isNonEmptyRecord(value: unknown): value is Record<string, unknown> {
-  return (
-    value !== null &&
-    typeof value === 'object' &&
-    !Array.isArray(value) &&
-    Object.keys(value).length > 0
-  );
+const UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function isNonEmptyPlainRecord(
+  value: unknown
+): value is Record<string, unknown> {
+  return isPlainRecord(value) && Object.keys(value).length > 0;
+}
+
+function parseFiniteNumber(value: unknown): number | null {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return null;
+    return Object.is(value, -0) ? 0 : value;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed || trimmed.length > 32 || RADIX_PREFIX_RE.test(trimmed)) {
+      return null;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) return null;
+    return Object.is(parsed, -0) ? 0 : parsed;
+  }
+  return null;
 }
 
 /**
  * Strips null, zero, undefined, and redundant fields from HeroProductSuggestion
  * rows before crossing the RSC boundary into HeroSearchInspector (DOS/Rate#3742).
- * `sanitizeHeroProductSuggestions` restores defaults cleanly on the client.
+ * Always preserves non-empty `model` and `model_key` so client display titles
+ * and autocomplete haystack matching stay identical to uncompacted rows.
  */
 export function compactHomeHeroProducts(
   suggestions: readonly HeroProductSuggestion[]
 ): HeroProductSuggestion[] {
-  return suggestions.map((item) => {
+  if (!Array.isArray(suggestions)) return [];
+
+  const compacted: HeroProductSuggestion[] = [];
+  for (const item of suggestions) {
+    if (!isPlainRecord(item)) continue;
     const out: Record<string, unknown> = {
       id: item.id,
       slug: item.slug,
       name: item.name,
     };
-    if (item.brand) out.brand = item.brand;
-    if (item.model && item.model !== item.name) out.model = item.model;
-    if (item.model_key && item.model_key !== item.slug) {
+    if (typeof item.brand === 'string' && item.brand !== '') {
+      out.brand = item.brand;
+    }
+    if (typeof item.model === 'string' && item.model !== '') {
+      out.model = item.model;
+    }
+    if (typeof item.model_key === 'string' && item.model_key !== '') {
       out.model_key = item.model_key;
     }
-    if (item.variant_name) out.variant_name = item.variant_name;
+    if (typeof item.variant_name === 'string' && item.variant_name !== '') {
+      out.variant_name = item.variant_name;
+    }
 
-    if (isNonEmptyRecord(item.key_specs)) {
+    if (isNonEmptyPlainRecord(item.key_specs)) {
       const compactKeySpecs: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(item.key_specs)) {
+        if (UNSAFE_KEYS.has(k)) continue;
         if (typeof v === 'string' && v.trim() !== '') {
           compactKeySpecs[k] = v;
         }
@@ -42,16 +84,15 @@ export function compactHomeHeroProducts(
       }
     }
 
-    if (typeof item.storage_gb === 'number' && item.storage_gb > 0) {
-      out.storage_gb = item.storage_gb;
+    const storageGb = parseFiniteNumber(item.storage_gb);
+    if (storageGb !== null && storageGb > 0) {
+      out.storage_gb = storageGb;
     }
-    if (
-      typeof item.screen_size_inch === 'number' &&
-      item.screen_size_inch > 0
-    ) {
-      out.screen_size_inch = item.screen_size_inch;
+    const screenSizeInch = parseFiniteNumber(item.screen_size_inch);
+    if (screenSizeInch !== null && screenSizeInch > 0) {
+      out.screen_size_inch = screenSizeInch;
     }
-    if (item.thumbnail) {
+    if (typeof item.thumbnail === 'string' && item.thumbnail !== '') {
       out.thumbnail = item.thumbnail;
     }
     if (
@@ -61,36 +102,40 @@ export function compactHomeHeroProducts(
     ) {
       out.images = item.images;
     }
-    if (typeof item.min_price === 'number' && item.min_price > 0) {
-      out.min_price = item.min_price;
+    const minPrice = parseFiniteNumber(item.min_price);
+    if (minPrice !== null && minPrice > 0) {
+      out.min_price = minPrice;
     }
-    if (typeof item.merchant_count === 'number' && item.merchant_count > 0) {
-      out.merchant_count = item.merchant_count;
+    const merchantCount = parseFiniteNumber(item.merchant_count);
+    if (merchantCount !== null && merchantCount > 0) {
+      out.merchant_count = merchantCount;
     }
-    if (typeof item.rating_score === 'number' && item.rating_score > 0) {
-      out.rating_score = item.rating_score;
+    const ratingScore = parseFiniteNumber(item.rating_score);
+    if (ratingScore !== null && ratingScore > 0) {
+      out.rating_score = ratingScore;
     }
-    if (
-      typeof item.user_rating_weighted === 'number' &&
-      item.user_rating_weighted > 0
-    ) {
-      out.user_rating_weighted = item.user_rating_weighted;
+    const userRatingWeighted = parseFiniteNumber(item.user_rating_weighted);
+    if (userRatingWeighted !== null && userRatingWeighted > 0) {
+      out.user_rating_weighted = userRatingWeighted;
     }
-    const hasPositiveAverage =
-      typeof item.average_rating === 'number' && item.average_rating > 0;
+    const averageRating = parseFiniteNumber(item.average_rating);
+    const hasPositiveAverage = averageRating !== null && averageRating > 0;
     if (hasPositiveAverage) {
-      out.average_rating = item.average_rating;
+      out.average_rating = averageRating;
     }
-    if (typeof item.total_reviews === 'number' && item.total_reviews > 0) {
-      out.total_reviews = item.total_reviews;
+    const totalReviews = parseFiniteNumber(item.total_reviews);
+    if (totalReviews !== null && totalReviews > 0) {
+      out.total_reviews = totalReviews;
     }
     // Preserve explicit 0 authentic_review_count when average_rating > 0 so
     // the client keeps the #3518 unrated guard intact.
+    const authenticReviewCount = parseFiniteNumber(item.authentic_review_count);
     if (
-      typeof item.authentic_review_count === 'number' &&
-      (item.authentic_review_count > 0 || hasPositiveAverage)
+      authenticReviewCount !== null &&
+      (authenticReviewCount > 0 ||
+        (authenticReviewCount === 0 && hasPositiveAverage))
     ) {
-      out.authentic_review_count = item.authentic_review_count;
+      out.authentic_review_count = authenticReviewCount;
     }
     if (
       item.entity_type === 'service' ||
@@ -99,37 +144,52 @@ export function compactHomeHeroProducts(
     ) {
       out.entity_type = item.entity_type;
     }
-    if (item.currency) out.currency = item.currency;
-    if (item.price_unit) out.price_unit = item.price_unit;
+    if (typeof item.currency === 'string' && item.currency !== '') {
+      out.currency = item.currency;
+    }
+    if (typeof item.price_unit === 'string' && item.price_unit !== '') {
+      out.price_unit = item.price_unit;
+    }
 
-    const hasMetaCategory =
-      isNonEmptyRecord(item.metadata) &&
-      typeof item.metadata.category_slug === 'string' &&
-      item.metadata.category_slug.trim() !== '';
-    const hasSpecsCategory =
-      isNonEmptyRecord(item.specifications) &&
-      typeof item.specifications.category_slug === 'string' &&
-      item.specifications.category_slug.trim() !== '';
+    const metaCategory =
+      isNonEmptyPlainRecord(item.metadata) &&
+      typeof item.metadata.category_slug === 'string'
+        ? item.metadata.category_slug.trim()
+        : '';
+    const specsCategory =
+      isNonEmptyPlainRecord(item.specifications) &&
+      typeof item.specifications.category_slug === 'string'
+        ? item.specifications.category_slug.trim()
+        : '';
 
-    if (isNonEmptyRecord(item.metadata)) {
+    if (isNonEmptyPlainRecord(item.metadata)) {
       out.metadata = item.metadata;
     }
-    if (isNonEmptyRecord(item.specifications)) {
+    if (isNonEmptyPlainRecord(item.specifications)) {
       // Avoid duplicating category_slug in both metadata and specifications
-      // when specifications carries no other display-title fields.
+      // only when both carry the exact same category_slug and specifications
+      // has no other display-title fields.
       const specKeys = Object.keys(item.specifications);
       if (!(
-        hasMetaCategory &&
+        metaCategory !== '' &&
+        specsCategory === metaCategory &&
         specKeys.length === 1 &&
         specKeys[0] === 'category_slug'
       )) {
         out.specifications = item.specifications;
       }
     }
-    if (!hasMetaCategory && !hasSpecsCategory && item.category_id) {
+    if (
+      metaCategory === '' &&
+      specsCategory === '' &&
+      typeof item.category_id === 'string' &&
+      item.category_id !== ''
+    ) {
       out.category_id = item.category_id;
     }
 
-    return out as unknown as HeroProductSuggestion;
-  });
+    compacted.push(out as unknown as HeroProductSuggestion);
+  }
+
+  return compacted;
 }

@@ -1482,152 +1482,158 @@ export default async function Home({
             </div>
 
             <div className="grid grid-cols-1 gap-[24px] md:grid-cols-2 lg:grid-cols-3">
-              {featuredGridProducts.map((storedItem) => {
-                // An earbud card carries no RAM, storage or screen chip
-                // (DOS/Rate#1142).
-                const item = applyCategorySpecTemplate(
-                  getMasterProductCategorySlug(storedItem, catSlugById),
-                  storedItem
-                );
-                const homeCatSlug = getMasterProductCategorySlug(
-                  item,
-                  catSlugById
-                );
-                const displayName = formatProductDisplayTitle(item, locale, {
-                  categorySlug: homeCatSlug,
-                });
-                const thumb = productImageUrl(item);
-                const keySpecs = item.key_specs || {};
-                const productHref = getMasterProductHref(
-                  { ...item, slug: catalogRowSlug(item) },
-                  catSlugById
-                );
-                const rawUser = resolveCompareEffectiveUserRating(item);
-                const expertScore = resolveCompareExpertRating10(item);
-                const specs: ProductCardSpec[] = [];
-                const tvSizeInch =
-                  homeCatSlug === 'tvs' ? resolveTvScreenSizeInch(item) : null;
-                const screenSpecLabel = keySpecs.screen
-                  ? localizeSpecValue(String(keySpecs.screen), locale)
-                  : tvSizeInch !== null
-                    ? `${formatPlainNumber(tvSizeInch, locale)}"`
-                    : '';
-                if (screenSpecLabel) {
-                  specs.push({
-                    key: 'screen',
-                    icon: (
-                      <HomeIcon
-                        name={
-                          homeCatSlug === 'tvs'
-                            ? 'tv'
-                            : homeCatSlug === 'monitors'
-                              ? 'display'
-                              : 'phone'
-                        }
-                      />
-                    ),
-                    label: screenSpecLabel,
+              {featuredGridProducts.length > 0 &&
+                featuredGridProducts.map((storedItem) => {
+                  // An earbud card carries no RAM, storage or screen chip
+                  // (DOS/Rate#1142).
+                  const item = applyCategorySpecTemplate(
+                    getMasterProductCategorySlug(storedItem, catSlugById),
+                    storedItem
+                  );
+                  const homeCatSlug = getMasterProductCategorySlug(
+                    item,
+                    catSlugById
+                  );
+                  const displayName = formatProductDisplayTitle(item, locale, {
+                    categorySlug: homeCatSlug,
                   });
-                }
-                if (keySpecs.chip) {
-                  specs.push({
-                    key: 'chip',
-                    icon: <HomeIcon name="cpu" />,
-                    label: localizeSpecValue(String(keySpecs.chip), locale),
-                  });
-                }
-                if (keySpecs.battery) {
-                  specs.push({
-                    key: 'battery',
-                    icon: <HomeIcon name="batteryHalf" />,
-                    label: localizeSpecValue(String(keySpecs.battery), locale),
-                  });
-                }
+                  const thumb = productImageUrl(item);
+                  const keySpecs = item.key_specs || {};
+                  const productHref = getMasterProductHref(
+                    { ...item, slug: catalogRowSlug(item) },
+                    catSlugById
+                  );
+                  const rawUser = resolveCompareEffectiveUserRating(item);
+                  const expertScore = resolveCompareExpertRating10(item);
+                  const specs: ProductCardSpec[] = [];
+                  const tvSizeInch =
+                    homeCatSlug === 'tvs'
+                      ? resolveTvScreenSizeInch(item)
+                      : null;
+                  const screenSpecLabel = keySpecs.screen
+                    ? localizeSpecValue(String(keySpecs.screen), locale)
+                    : tvSizeInch !== null
+                      ? `${formatPlainNumber(tvSizeInch, locale)}"`
+                      : '';
+                  if (screenSpecLabel) {
+                    specs.push({
+                      key: 'screen',
+                      icon: (
+                        <HomeIcon
+                          name={
+                            homeCatSlug === 'tvs'
+                              ? 'tv'
+                              : homeCatSlug === 'monitors'
+                                ? 'display'
+                                : 'phone'
+                          }
+                        />
+                      ),
+                      label: screenSpecLabel,
+                    });
+                  }
+                  if (keySpecs.chip) {
+                    specs.push({
+                      key: 'chip',
+                      icon: <HomeIcon name="cpu" />,
+                      label: localizeSpecValue(String(keySpecs.chip), locale),
+                    });
+                  }
+                  if (keySpecs.battery) {
+                    specs.push({
+                      key: 'battery',
+                      icon: <HomeIcon name="batteryHalf" />,
+                      label: localizeSpecValue(
+                        String(keySpecs.battery),
+                        locale
+                      ),
+                    });
+                  }
 
-                const homePlaceSummary =
-                  homePlaceDetailsByMaster.get(item.id) ?? null;
-                const homePlaceLoc = homePlaceSummary
-                  ? formatPlaceLocationBadge(
-                      homePlaceSummary.district_code,
-                      homePlaceSummary.province_code,
-                      locale
-                    )
-                  : null;
-                const cardPricing = resolveCardPricePair({
-                  masterMinPrice: item.min_price,
-                  masterMaxPrice: item.max_price,
-                  placeSummary: homePlaceSummary,
-                });
-                const cardSaleState = cardPricing.fromPlace
-                  ? saleStateOfMaster({
-                      min_price:
-                        cardPricing.minPrice > 0
-                          ? cardPricing.minPrice
-                          : cardPricing.maxPrice,
-                      metadata: item.metadata,
-                      specifications: item.specifications,
-                    })
-                  : saleStateOfMaster(item);
-
-                return (
-                  <div key={item.id}>
-                    <ProductCard
-                      slug={item.slug}
-                      href={productHref}
-                      sizeChips={itemSizeChips(
-                        storedItem,
-                        productHref,
-                        formatStorageLabel
-                      )}
-                      hasMultipleVariantPrices={hasDistinctVariantPrices(
-                        storedItem
-                      )}
-                      categoryPath={
-                        productHref.replace(`/${catalogRowSlug(item)}`, '') ||
-                        '/smartphones'
-                      }
-                      name={displayName}
-                      brand={item.brand}
-                      thumbnail={thumb ?? null}
-                      imageFallbacks={imageCandidates(
-                        item.thumbnail,
-                        item.images
-                      ).filter((url) => url !== thumb)}
-                      tags={[
-                        ...(homePlaceSummary?.price_tier
-                          ? [homePlaceSummary.price_tier]
-                          : []),
-                        ...(homePlaceSummary?.cuisine
-                          ? [homePlaceSummary.cuisine]
-                          : []),
-                        ...(homePlaceLoc ? [homePlaceLoc] : []),
-                        item.ram_gb ? `${item.ram_gb}GB RAM` : '',
-                        item.storage_gb ? `${item.storage_gb}GB` : '',
-                      ].filter(Boolean)}
-                      specs={specs}
-                      userScore={rawUser > 0 ? rawUser : null}
-                      reviewCount={Number(
-                        item.authentic_review_count || item.total_reviews || 0
-                      )}
-                      expertScore={expertScore}
-                      radarSignal={getRadarSignal(radarIndex, item.slug)}
-                      minPrice={cardPricing.minPrice}
-                      maxPrice={cardPricing.maxPrice}
-                      currency={resolveListingPriceCurrency({
-                        categorySlug: getMasterProductCategorySlug(
-                          item,
-                          catSlugById
-                        ),
+                  const homePlaceSummary =
+                    homePlaceDetailsByMaster.get(item.id) ?? null;
+                  const homePlaceLoc = homePlaceSummary
+                    ? formatPlaceLocationBadge(
+                        homePlaceSummary.district_code,
+                        homePlaceSummary.province_code,
+                        locale
+                      )
+                    : null;
+                  const cardPricing = resolveCardPricePair({
+                    masterMinPrice: item.min_price,
+                    masterMaxPrice: item.max_price,
+                    placeSummary: homePlaceSummary,
+                  });
+                  const cardSaleState = cardPricing.fromPlace
+                    ? saleStateOfMaster({
+                        min_price:
+                          cardPricing.minPrice > 0
+                            ? cardPricing.minPrice
+                            : cardPricing.maxPrice,
                         metadata: item.metadata,
-                      })}
-                      priceUnit={homePlaceSummary?.price_unit ?? null}
-                      merchantCount={item.merchant_count || 0}
-                      saleState={cardSaleState}
-                      entityType={item.entity_type}
-                    />
-                  </div>
-                );
-              })}
+                        specifications: item.specifications,
+                      })
+                    : saleStateOfMaster(item);
+
+                  return (
+                    <div key={item.id}>
+                      <ProductCard
+                        slug={item.slug}
+                        href={productHref}
+                        sizeChips={itemSizeChips(
+                          storedItem,
+                          productHref,
+                          formatStorageLabel
+                        )}
+                        hasMultipleVariantPrices={hasDistinctVariantPrices(
+                          storedItem
+                        )}
+                        categoryPath={
+                          productHref.replace(`/${catalogRowSlug(item)}`, '') ||
+                          '/smartphones'
+                        }
+                        name={displayName}
+                        brand={item.brand}
+                        thumbnail={thumb ?? null}
+                        imageFallbacks={imageCandidates(
+                          item.thumbnail,
+                          item.images
+                        ).filter((url) => url !== thumb)}
+                        tags={[
+                          ...(homePlaceSummary?.price_tier
+                            ? [homePlaceSummary.price_tier]
+                            : []),
+                          ...(homePlaceSummary?.cuisine
+                            ? [homePlaceSummary.cuisine]
+                            : []),
+                          ...(homePlaceLoc ? [homePlaceLoc] : []),
+                          item.ram_gb ? `${item.ram_gb}GB RAM` : '',
+                          item.storage_gb ? `${item.storage_gb}GB` : '',
+                        ].filter(Boolean)}
+                        specs={specs}
+                        userScore={rawUser > 0 ? rawUser : null}
+                        reviewCount={Number(
+                          item.authentic_review_count || item.total_reviews || 0
+                        )}
+                        expertScore={expertScore}
+                        radarSignal={getRadarSignal(radarIndex, item.slug)}
+                        minPrice={cardPricing.minPrice}
+                        maxPrice={cardPricing.maxPrice}
+                        currency={resolveListingPriceCurrency({
+                          categorySlug: getMasterProductCategorySlug(
+                            item,
+                            catSlugById
+                          ),
+                          metadata: item.metadata,
+                        })}
+                        priceUnit={homePlaceSummary?.price_unit ?? null}
+                        merchantCount={item.merchant_count || 0}
+                        saleState={cardSaleState}
+                        entityType={item.entity_type}
+                      />
+                    </div>
+                  );
+                })}
             </div>
 
             {/* Section 2.5: Popular 1v1 Head-to-Head Flagship Showdowns (#58) */}

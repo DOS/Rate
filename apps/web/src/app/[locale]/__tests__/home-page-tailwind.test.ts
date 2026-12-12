@@ -572,24 +572,6 @@ async function main() {
           React.createElement('main', { id: 'main-content' }, children),
       };
     }
-    if (req === '@/components/providers/ClientMessages') {
-      return {
-        __esModule: true,
-        default: ({ children }: { children: React.ReactNode }) =>
-          React.createElement(
-            IntlProvider,
-            {
-              locale: activeLocale,
-              messages: messagesForLocale(activeLocale) as unknown as Record<
-                string,
-                unknown
-              >,
-              timeZone: 'Asia/Ho_Chi_Minh',
-            },
-            children
-          ),
-      };
-    }
     if (req === '@/lib/navigation') {
       return {
         Link: ({
@@ -738,23 +720,39 @@ async function main() {
     for (const locale of LOCALES) {
       activeLocale = locale;
       const el = await Home({ params: Promise.resolve({ locale }) });
-      const html = renderToStaticMarkup(
-        React.createElement(
-          IntlProvider,
-          {
-            locale,
-            messages: pickClientMessages(
-              messagesForLocale(locale) as unknown as Record<string, unknown>,
-              'shared'
-            ),
-            timeZone: 'Asia/Ho_Chi_Minh',
-          },
+      const intlErrors: unknown[] = [];
+      const origConsoleError = console.error;
+      console.error = (...args: unknown[]) => {
+        intlErrors.push(args);
+        origConsoleError(...args);
+      };
+      let html = '';
+      try {
+        html = renderToStaticMarkup(
           React.createElement(
-            AppRouterContext.Provider,
-            { value: mockRouter },
-            el
+            IntlProvider,
+            {
+              locale,
+              messages: pickClientMessages(
+                messagesForLocale(locale) as unknown as Record<string, unknown>,
+                'shared'
+              ),
+              timeZone: 'Asia/Ho_Chi_Minh',
+            },
+            React.createElement(
+              AppRouterContext.Provider,
+              { value: mockRouter },
+              el
+            )
           )
-        )
+        );
+      } finally {
+        console.error = origConsoleError;
+      }
+      assert.equal(
+        intlErrors.length,
+        0,
+        `${locale}: homepage SSR must not emit MISSING_MESSAGE or console.error warnings`
       );
 
       assertValidHeadingHierarchy(extractHeadingLevels(html), `${locale} home`);
