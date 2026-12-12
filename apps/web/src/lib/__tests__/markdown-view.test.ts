@@ -133,6 +133,27 @@ function assertCleanMarkdown(md: string, label: string) {
   );
 }
 
+function assertCleanNotFoundMarkdown(md: string, label: string) {
+  assert.ok(md.length > 20, `${label}: body length must exceed 20 chars`);
+  assert.ok(md.includes('Requested Path: '), `${label}: Requested Path`);
+  assert.ok(md.includes('Observed At: '), `${label}: Observed At`);
+  assert.equal(
+    /[\u2013\u2014]/.test(md),
+    false,
+    `${label}: must contain zero em-dashes or en-dashes`
+  );
+  assert.doesNotMatch(
+    md,
+    /(?:<!doctype|<html\b|<body\b)/i,
+    `${label}: must not contain HTML markup`
+  );
+  assert.doesNotMatch(
+    md,
+    /(?:\d+(?:[.,]\d+)?\s*\/\s*10(?:\.0)?\b|\bout of 10\b|\bthang (?:điểm )?10\b)/i,
+    `${label}: must never display 10-point ratings`
+  );
+}
+
 function extractMarkdownUrls(md: string): Set<string> {
   return new Set(Array.from(md.matchAll(/https:\/\/[^\s)>`]+/g), (m) => m[0]));
 }
@@ -1915,8 +1936,23 @@ async function runTests() {
       )
     );
     assert.equal(negNotFoundRes.status, 404);
+    assert.equal(
+      negNotFoundRes.headers.get('content-type'),
+      'text/markdown; charset=utf-8'
+    );
+    assert.equal(negNotFoundRes.headers.get('vary'), 'Accept');
     assert.equal(negNotFoundRes.headers.get('x-robots-tag'), 'noindex');
     assert.equal(negNotFoundRes.headers.get('cache-control'), 'no-store');
+    const negNotFoundBody = await negNotFoundRes.text();
+    assertCleanNotFoundMarkdown(negNotFoundBody, 'Negotiated 404 Markdown');
+    assert.ok(negNotFoundBody.length > 20);
+    assert.ok(negNotFoundBody.includes('https://rate.vn/llms.txt'));
+    assert.ok(negNotFoundBody.includes('https://rate.vn/sitemap.xml'));
+    assert.ok(negNotFoundBody.includes('https://rate.vn/developers'));
+    assert.ok(
+      negNotFoundBody.includes('https://rate.vn/api/v1/rate/openapi.json')
+    );
+    assert.ok(negNotFoundBody.includes('https://rate.vn/.well-known/mcp.json'));
 
     // Direct /api/v1/rate/markdown with spoofed '1', wrong-path, or wrong-locale
     // tokens MUST be rejected and still emit X-Robots-Tag: noindex.
@@ -2434,6 +2470,172 @@ async function runTests() {
         merchantItemBody.includes('apple-iphone-16-256gb'),
         false,
         'merchant route active listing must not emit variant slug'
+      );
+
+      // 4) DOS/Rate#3729: Business directory & profile Markdown Truth Cards
+      const {
+        renderBusinessDetailMarkdown,
+        renderBusinessesDirectoryMarkdown,
+        renderNotFoundMarkdown,
+      } = await import('@/lib/markdown-view');
+
+      assert.equal(normalizeMarkdownPath('/businesses'), '/businesses');
+      assert.equal(normalizeMarkdownPath('/Businesses'), '/businesses');
+      assert.equal(
+        normalizeMarkdownPath('/businesses/cellphones-com-vn'),
+        '/businesses/cellphones-com-vn'
+      );
+      assert.equal(
+        normalizeMarkdownPath('/Businesses/Cellphones-Com-Vn'),
+        '/businesses/cellphones-com-vn'
+      );
+      assert.equal(normalizeMarkdownPath('/businesses/INVALID..SLUG'), null);
+
+      const sampleBusiness = {
+        id: '55555555-5555-4555-8555-000000000001',
+        slug: 'cellphones-com-vn',
+        name: 'CellphoneS Vietnam',
+        legal_name: 'CellphoneS Trading JSC',
+        primary_type: 'seller' as const,
+        business_roles: ['seller' as const, 'distributor' as const],
+        country_code: 'VN',
+        website_url: 'https://cellphones.com.vn',
+        primary_domain: 'cellphones.com.vn',
+        additional_domains: [],
+        logo_url: null,
+        description: 'Authorized electronics retailer in Vietnam.',
+        verification_status: 'verified' as const,
+        domain_verified_at: FIXED_OBSERVED_AT,
+        verified_at: FIXED_OBSERVED_AT,
+        approved_listing_count: 2,
+        created_at: FIXED_OBSERVED_AT,
+        updated_at: FIXED_OBSERVED_AT,
+        // Extra private keys must never leak into Markdown output
+        contact_email: 'private-secret@cellphones.com.vn',
+        contact_phone: '+84-999-888-777',
+        tax_id: 'TAX-SECRET-012345',
+        moderation_note: 'INTERNAL MODERATION SECRET',
+      };
+
+      const bizDirMd = renderBusinessesDirectoryMarkdown({
+        locale: 'en',
+        observedAt: FIXED_OBSERVED_AT,
+        businesses: [sampleBusiness],
+        total: 1,
+      });
+      assertCleanMarkdown(bizDirMd, 'Businesses directory Markdown');
+      assert.ok(bizDirMd.includes('https://rate.vn/businesses'));
+      assert.ok(
+        bizDirMd.includes('https://rate.vn/businesses/cellphones-com-vn')
+      );
+      assert.ok(bizDirMd.includes('CellphoneS Vietnam'));
+      assert.equal(
+        bizDirMd.includes('private-secret@cellphones.com.vn'),
+        false
+      );
+      assert.equal(bizDirMd.includes('TAX-SECRET-012345'), false);
+      assert.equal(bizDirMd.includes('INTERNAL MODERATION SECRET'), false);
+
+      const bizDetailMd = renderBusinessDetailMarkdown({
+        locale: 'en',
+        observedAt: FIXED_OBSERVED_AT,
+        detail: {
+          business: sampleBusiness,
+          listings: [
+            {
+              id: '66666666-6666-4666-8666-000000000001',
+              business_id: sampleBusiness.id,
+              item_id: itemIdIphone,
+              master_product_id: var256Id,
+              merchant_id: null,
+              listing_kind: 'product',
+              relationship_role: 'authorized_seller',
+              title: 'Apple iPhone 16',
+              category_slug: 'smartphones',
+              summary: 'Official VN/A stock',
+              website_url: 'https://cellphones.com.vn/iphone-16',
+              address: null,
+              province: null,
+              price_vnd: 21_990_000,
+              status: 'approved',
+              item_slug: 'apple-iphone-16',
+              item_name: 'Apple iPhone 16',
+              item_entity_type: 'product',
+              item_category_slug: 'smartphones',
+              item_thumbnail: null,
+              average_rating: 4.6,
+              user_rating_weighted: 4.6,
+              authentic_review_count: 18,
+              total_reviews: 20,
+              min_price: 21_990_000,
+              public_href: '/smartphones/apple-iphone-16',
+              created_at: FIXED_OBSERVED_AT,
+              updated_at: FIXED_OBSERVED_AT,
+            },
+            {
+              id: '66666666-6666-4666-8666-000000000002',
+              business_id: sampleBusiness.id,
+              item_id: null,
+              master_product_id: null,
+              merchant_id: null,
+              listing_kind: 'product',
+              relationship_role: 'seller',
+              title: 'Unreviewed Accessory',
+              category_slug: 'earbuds',
+              summary: null,
+              website_url: null,
+              address: null,
+              province: null,
+              price_vnd: 490_000,
+              status: 'approved',
+              item_slug: null,
+              item_name: null,
+              item_entity_type: null,
+              item_category_slug: null,
+              item_thumbnail: null,
+              average_rating: 5.0,
+              user_rating_weighted: 5.0,
+              authentic_review_count: 0,
+              total_reviews: 0,
+              min_price: null,
+              public_href: null,
+              created_at: FIXED_OBSERVED_AT,
+              updated_at: FIXED_OBSERVED_AT,
+            },
+          ],
+        },
+      });
+      assertCleanMarkdown(bizDetailMd, 'Business detail Markdown');
+      assert.ok(bizDetailMd.includes('★ 4.6/5'));
+      assert.ok(
+        bizDetailMd.includes(
+          '| Unreviewed Accessory | earbuds | seller | N/A | 0 |'
+        ),
+        'Zero-review listing must display N/A instead of unbacked stars'
+      );
+      assert.equal(
+        bizDetailMd.includes('private-secret@cellphones.com.vn'),
+        false
+      );
+      assert.equal(bizDetailMd.includes('+84-999-888-777'), false);
+      assert.equal(bizDetailMd.includes('TAX-SECRET-012345'), false);
+      assert.equal(bizDetailMd.includes('INTERNAL MODERATION SECRET'), false);
+
+      const standalone404Md = renderNotFoundMarkdown({
+        path: '/__nonexistent-agent-probe` https://evil.example \uD800',
+        locale: 'en',
+        observedAt: FIXED_OBSERVED_AT,
+      });
+      assertCleanNotFoundMarkdown(standalone404Md, 'Standalone 404 Markdown');
+      assert.ok(standalone404Md.includes('# 404 - Page Not Found'));
+      assert.ok(
+        standalone404Md.includes(
+          'Requested Path: `/__nonexistent-agent-probe https://evil.example`'
+        ),
+        '404 path must strip backticks and lone surrogates inside inline code span'
+      );
+      assert.ok(
+        standalone404Md.includes('https://rate.vn/.well-known/mcp.json')
       );
     } finally {
       globalThis.fetch = outerMockFetch;

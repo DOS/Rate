@@ -58,7 +58,10 @@ const AI_SEARCH_AND_CITATION_CRAWLERS = [
   'Perplexity-User',
   'MistralAI-User',
   'Google-Extended',
+  'Applebot',
   'Applebot-Extended',
+  'Amazonbot',
+  'Meta-ExternalAgent',
 ] as const;
 
 function stripTrailingSlashes(value: string): string {

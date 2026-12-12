@@ -7,10 +7,13 @@ import {
 import { applyCategorySpecTemplate } from '@repo/shared-data/rules';
 import {
   PUBLIC_API_CORS_HEADERS,
+  buildPublicPolicyRateLimitHeaders,
+  buildRateLimitHeaders,
   extractClientRateLimitKey,
   inspectRateLimitResponse,
   inspectRateLimiter,
   jsonApiError,
+  type RateLimitCheckResult,
   withPublicReviewRisk,
   parseBoundedStringParam,
   withPublicOfferReviewRisk,
@@ -230,13 +233,13 @@ export async function OPTIONS() {
  * Live Offers, Fake Discount Analysis, JReviews Authenticity Summary, and Merchant Dual Risk Score.
  */
 export async function GET(request: NextRequest) {
+  let rateLimitCheck: RateLimitCheckResult | null = null;
   try {
-    if (
-      !inspectRateLimiter.allow(
-        extractClientRateLimitKey(safeRequestHeaders(request))
-      )
-    ) {
-      return inspectRateLimitResponse(PUBLIC_API_ERROR_HEADERS);
+    rateLimitCheck = inspectRateLimiter.check(
+      extractClientRateLimitKey(safeRequestHeaders(request))
+    );
+    if (!rateLimitCheck.allowed) {
+      return inspectRateLimitResponse(PUBLIC_API_ERROR_HEADERS, rateLimitCheck);
     }
     const sp = sanitizeSearchParams(request.nextUrl.searchParams);
     const locale = safeDisplayLocale(request);
@@ -250,7 +253,10 @@ export async function GET(request: NextRequest) {
         400,
         'Missing query parameter ?q= or ?url=',
         undefined,
-        PUBLIC_API_ERROR_HEADERS
+        {
+          ...PUBLIC_API_ERROR_HEADERS,
+          ...buildRateLimitHeaders(rateLimitCheck),
+        }
       );
     }
 
@@ -260,7 +266,10 @@ export async function GET(request: NextRequest) {
         500,
         'Failed to lookup product or shop URL',
         undefined,
-        PUBLIC_API_ERROR_HEADERS
+        {
+          ...PUBLIC_API_ERROR_HEADERS,
+          ...buildRateLimitHeaders(rateLimitCheck),
+        }
       );
     }
 
@@ -361,6 +370,7 @@ export async function GET(request: NextRequest) {
         status: 200,
         headers: {
           ...PUBLIC_API_CORS_HEADERS,
+          ...buildPublicPolicyRateLimitHeaders(30, 60),
           'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=120',
         },
       }
@@ -370,7 +380,12 @@ export async function GET(request: NextRequest) {
       500,
       'Failed to lookup product or shop URL',
       safeIsError(error) ? error : undefined,
-      PUBLIC_API_ERROR_HEADERS
+      {
+        ...PUBLIC_API_ERROR_HEADERS,
+        ...(rateLimitCheck
+          ? buildRateLimitHeaders(rateLimitCheck)
+          : buildPublicPolicyRateLimitHeaders(30, 60)),
+      }
     );
   }
 }

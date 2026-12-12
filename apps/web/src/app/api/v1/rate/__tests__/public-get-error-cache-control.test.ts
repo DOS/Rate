@@ -260,8 +260,10 @@ async function testExtensionLookup() {
   assert.equal(res429.headers.get('retry-after'), '60');
   assert.equal(
     res429.headers.get('access-control-expose-headers'),
-    'Retry-After'
+    'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset'
   );
+  assert.equal(res429.headers.get('ratelimit-limit'), '60');
+  assert.equal(res429.headers.get('ratelimit-remaining'), '0');
   const body429 = (await res429.json()) as { ok: boolean; code?: string };
   assert.equal(body429.ok, false);
   assert.equal(body429.code, 'RATE_LIMIT_EXCEEDED');

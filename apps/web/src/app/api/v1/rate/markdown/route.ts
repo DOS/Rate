@@ -22,6 +22,11 @@ import {
   splitComparePinToken,
 } from '@/server/rate/api-handler';
 import { resolveApiItemContext } from '@/server/rate/item-api';
+import {
+  getPublicBusinessDetail,
+  getPublicBusinessOrganizationRating,
+  listPublicBusinesses,
+} from '@/server/rate/businesses';
 import { resolveVersusPlan } from '@/server/rate/item-compare';
 import {
   compareTarget,
@@ -53,6 +58,8 @@ import {
   isMarkdownNegotiablePath,
   normalizeMarkdownPath,
   renderAboutMarkdown,
+  renderBusinessDetailMarkdown,
+  renderBusinessesDirectoryMarkdown,
   renderCategoryMarkdown,
   renderCompareHubMarkdown,
   renderContactUsMarkdown,
@@ -64,6 +71,7 @@ import {
   renderLeaderboardMarkdown,
   renderMerchantMarkdown,
   renderMerchantsDirectoryMarkdown,
+  renderNotFoundMarkdown,
   renderPrivacyPolicyMarkdown,
   renderProductMarkdown,
   renderVersusMarkdown,
@@ -336,11 +344,43 @@ function markdownResponse(
   });
 }
 
-function notFoundResponse(message: string): NextResponse {
-  return NextResponse.json(
-    { ok: false, error: sanitizeLoneSurrogates(message), code: 'NOT_FOUND' },
-    { status: 404, headers: MARKDOWN_ERROR_HEADERS }
+function notFoundResponse(
+  message: string,
+  options: {
+    path: string;
+    locale: string;
+    observedAt: string;
+  }
+): NextResponse {
+  const safeBody = sanitizeLoneSurrogates(
+    renderNotFoundMarkdown({
+      path: options.path,
+      locale: options.locale,
+      observedAt: options.observedAt,
+      reason: message,
+    })
   );
+  const headers: Record<string, string> = {};
+  const errKeys = Object.keys(MARKDOWN_ERROR_HEADERS);
+  for (let i = 0; i < errKeys.length; i += 1) {
+    const key = errKeys[i]!;
+    if (Object.hasOwn(MARKDOWN_ERROR_HEADERS, key)) {
+      setOwnProperty(headers, key, MARKDOWN_ERROR_HEADERS[key]);
+    }
+  }
+  setOwnProperty(headers, 'Content-Type', 'text/markdown; charset=utf-8');
+  setOwnProperty(
+    headers,
+    'Content-Signal',
+    'ai-train=yes, search=yes, ai-input=yes'
+  );
+  const tokenEstimate = Math.max(1, Math.ceil(safeBody.length / 4));
+  setOwnProperty(
+    headers,
+    'X-Markdown-Tokens',
+    String(normalizeZero(tokenEstimate))
+  );
+  return new NextResponse(safeBody, { status: 404, headers });
 }
 
 async function resolveVersusPairForMarkdown(
@@ -766,6 +806,50 @@ export async function GET(request: NextRequest) {
       );
     }
 
+    if (cleanPath === '/businesses') {
+      const result = await listPublicBusinesses({ limit: 25, offset: 0 });
+      const businesses = collectDenseArrayItems<
+        (typeof result.businesses)[number]
+      >(result.businesses);
+      return markdownResponse(
+        renderBusinessesDirectoryMarkdown({
+          locale,
+          observedAt,
+          businesses,
+          total: result.total,
+        }),
+        { isNegotiated, isCookieCustomized }
+      );
+    }
+
+    if (cleanPath.startsWith('/businesses/')) {
+      const businessSlug = cleanPath.slice('/businesses/'.length);
+      const detail = await getPublicBusinessDetail(businessSlug);
+      if (!detail) {
+        return notFoundResponse('Verified business not found', {
+          path: cleanPath,
+          locale,
+          observedAt,
+        });
+      }
+      const organizationRating = await getPublicBusinessOrganizationRating(
+        detail.business
+      ).catch(() => null);
+      const canonicalBusinessPath = `/businesses/${encodeURIComponent(
+        sanitizeLoneSurrogates(detail.business.slug)
+      )}`;
+      return markdownResponse(
+        renderBusinessDetailMarkdown({
+          locale,
+          observedAt,
+          canonicalPath: canonicalBusinessPath,
+          detail,
+          organizationRating,
+        }),
+        { isNegotiated, isCookieCustomized }
+      );
+    }
+
     if (cleanPath === '/merchants') {
       const rawMerchants = await getCachedMerchantsList({
         sort: 'trust_desc',
@@ -787,7 +871,11 @@ export async function GET(request: NextRequest) {
       const merchantSlug = cleanPath.slice('/merchants/'.length);
       const profile = await getCachedMerchantProfileById(merchantSlug);
       if (!profile) {
-        return notFoundResponse('Merchant not found');
+        return notFoundResponse('Merchant not found', {
+          path: cleanPath,
+          locale,
+          observedAt,
+        });
       }
       const denseListings = collectDenseArrayItems<
         NonNullable<typeof profile.listings>[number]
@@ -832,18 +920,30 @@ export async function GET(request: NextRequest) {
       const versusPart = cleanPath.slice('/compare/'.length);
       const vsParts = versusPart.split('-vs-');
       if (vsParts.length !== 2 || !vsParts[0] || !vsParts[1]) {
-        return notFoundResponse('Invalid comparison pair');
+        return notFoundResponse('Invalid comparison pair', {
+          path: cleanPath,
+          locale,
+          observedAt,
+        });
       }
       const pair = await resolveVersusPairForMarkdown(vsParts[0], vsParts[1]);
       if (!pair) {
-        return notFoundResponse('Comparison products not found');
+        return notFoundResponse('Comparison products not found', {
+          path: cleanPath,
+          locale,
+          observedAt,
+        });
       }
       const rawCompared = await getCachedCompareMasterProducts(pair.join(','));
       const compared =
         collectDenseArrayItems<(typeof rawCompared)[number]>(rawCompared);
       const [orderedA, orderedB] = inPairOrder(compared, pair);
       if (!orderedA || !orderedB) {
-        return notFoundResponse('Comparison products not found');
+        return notFoundResponse('Comparison products not found', {
+          path: cleanPath,
+          locale,
+          observedAt,
+        });
       }
       const categorySlug = getMasterProductCategorySlug(orderedA);
       const prodA = applyCategorySpecTemplate(categorySlug, orderedA);
@@ -926,11 +1026,19 @@ export async function GET(request: NextRequest) {
         itemContext ? itemContext.selected.slug : slugSeg
       );
       if (!storedProduct) {
-        return notFoundResponse('Product not found');
+        return notFoundResponse('Product not found', {
+          path: cleanPath,
+          locale,
+          observedAt,
+        });
       }
       const resolvedCategory = getMasterProductCategorySlug(storedProduct);
       if (resolvedCategory !== categorySeg) {
-        return notFoundResponse('Product not found in category');
+        return notFoundResponse('Product not found in category', {
+          path: cleanPath,
+          locale,
+          observedAt,
+        });
       }
       const product = applyCategorySpecTemplate(
         resolvedCategory,

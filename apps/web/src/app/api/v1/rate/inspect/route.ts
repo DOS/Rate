@@ -15,10 +15,13 @@ import {
 } from '@/server/rate/extension';
 import {
   PUBLIC_API_CORS_HEADERS,
+  buildPublicPolicyRateLimitHeaders,
+  buildRateLimitHeaders,
   extractClientRateLimitKey,
   inspectRateLimitResponse,
   inspectRateLimiter,
   jsonApiError,
+  type RateLimitCheckResult,
   withPublicReviewRisk,
   parseBoundedStringParam,
   parseOptionalVndPriceParam,
@@ -248,13 +251,13 @@ export async function OPTIONS() {
  * and accessory gatekeeper check.
  */
 export async function GET(request: NextRequest) {
+  let rateLimitCheck: RateLimitCheckResult | null = null;
   try {
-    if (
-      !inspectRateLimiter.allow(
-        extractClientRateLimitKey(safeRequestHeaders(request))
-      )
-    ) {
-      return inspectRateLimitResponse(PUBLIC_API_ERROR_HEADERS);
+    rateLimitCheck = inspectRateLimiter.check(
+      extractClientRateLimitKey(safeRequestHeaders(request))
+    );
+    if (!rateLimitCheck.allowed) {
+      return inspectRateLimitResponse(PUBLIC_API_ERROR_HEADERS, rateLimitCheck);
     }
     const sp = sanitizeSearchParams(request.nextUrl.searchParams);
     const locale = safeDisplayLocale(request);
@@ -268,18 +271,19 @@ export async function GET(request: NextRequest) {
         400,
         'Missing query parameter ?q= or ?url=',
         undefined,
-        PUBLIC_API_ERROR_HEADERS
+        {
+          ...PUBLIC_API_ERROR_HEADERS,
+          ...buildRateLimitHeaders(rateLimitCheck),
+        }
       );
     }
 
     const inspection = await getCachedInspectProductOrShopUrl(rawQuery);
     if (!isPlainRecord(inspection)) {
-      return jsonApiError(
-        500,
-        'Failed to inspect URL or query',
-        undefined,
-        PUBLIC_API_ERROR_HEADERS
-      );
+      return jsonApiError(500, 'Failed to inspect URL or query', undefined, {
+        ...PUBLIC_API_ERROR_HEADERS,
+        ...buildRateLimitHeaders(rateLimitCheck),
+      });
     }
 
     const rawMasterProduct = isPlainRecord(inspection.masterProduct)
@@ -432,6 +436,7 @@ export async function GET(request: NextRequest) {
         status: 200,
         headers: {
           ...PUBLIC_API_CORS_HEADERS,
+          ...buildPublicPolicyRateLimitHeaders(30, 60),
           'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=120',
         },
       }
@@ -441,7 +446,12 @@ export async function GET(request: NextRequest) {
       500,
       'Failed to inspect URL or query',
       safeIsError(error) ? error : undefined,
-      PUBLIC_API_ERROR_HEADERS
+      {
+        ...PUBLIC_API_ERROR_HEADERS,
+        ...(rateLimitCheck
+          ? buildRateLimitHeaders(rateLimitCheck)
+          : buildPublicPolicyRateLimitHeaders(30, 60)),
+      }
     );
   }
 }

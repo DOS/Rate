@@ -61,7 +61,10 @@ import {
   type BusinessSitemapRowInput,
 } from '@/lib/business-seo';
 import type { AggregateRatingJsonLdNode } from '@/lib/seo';
-import { BoundedSlidingWindowRateLimiter } from './api-handler';
+import {
+  BoundedSlidingWindowRateLimiter,
+  PUBLIC_API_RATE_LIMIT_HEADERS,
+} from './api-handler';
 import {
   getPlacePhotosAdminClient,
   getPlacePhotosReadClient,
@@ -293,6 +296,13 @@ export function buildBusinessApiResponseHeaders(
       ? 'public, s-maxage=120, stale-while-revalidate=300'
       : 'private, no-store',
     Vary: 'Origin',
+    ...(options?.publicCache
+      ? {
+          ...PUBLIC_API_RATE_LIMIT_HEADERS,
+          'Access-Control-Expose-Headers':
+            'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
+        }
+      : {}),
   };
 
   if (origin !== null && originAllowed) {

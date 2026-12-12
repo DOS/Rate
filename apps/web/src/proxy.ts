@@ -19,9 +19,11 @@ import {
   MARKDOWN_COOKIE_LOCALE_HEADER,
   MARKDOWN_NEGOTIATED_HEADER,
   createMarkdownNegotiationProof,
+  isKnownHtmlOnlyPagePath,
   isMarkdownNegotiablePath,
   normalizeMarkdownPath,
   prefersMarkdownAccept,
+  renderNotFoundMarkdown,
   resolvePreferredMarkdownLocale,
 } from './lib/markdown-view';
 import { routing } from './lib/navigation';
@@ -336,7 +338,7 @@ async function refreshSupabaseSession(
 }
 
 const API_DISCOVERY_LINK_HEADER =
-  '</.well-known/api-catalog>; rel="api-catalog", </llms.txt>; rel="alternate"; type="text/plain", </llms-full.txt>; rel="alternate"; type="text/plain", </opensearch.xml>; rel="search"; type="application/opensearchdescription+xml"';
+  '</.well-known/api-catalog>; rel="api-catalog", </.well-known/mcp.json>; rel="mcp", </llms.txt>; rel="alternate"; type="text/plain", </llms-full.txt>; rel="alternate"; type="text/plain", </opensearch.xml>; rel="search"; type="application/opensearchdescription+xml"';
 
 export function appendVaryHeader(
   response: Pick<NextResponse, 'headers'>,
@@ -490,14 +492,20 @@ export function localeProxy(req: NextRequest): NextResponse {
     (routing.locales as readonly string[]).includes(cookieLocale!);
 
   // Content negotiation for AI agents: serve Markdown when Accept explicitly
-  // prefers text/markdown over text/html on negotiable public routes.
+  // prefers text/markdown over text/html on negotiable public routes, and
+  // return an agent-friendly Markdown 404 for nonexistent paths.
   const isGetOrHead = req.method === 'GET' || req.method === 'HEAD';
   const isRscOrPrefetch =
     req.headers.get('rsc') === '1' ||
     Boolean(req.headers.get('next-router-prefetch'));
-  const cleanNegotiablePath =
-    isGetOrHead && !isRscOrPrefetch ? normalizeMarkdownPath(pathname) : null;
-  if (cleanNegotiablePath && prefersMarkdownAccept(req.headers.get('accept'))) {
+  const wantsMarkdown =
+    isGetOrHead &&
+    !isRscOrPrefetch &&
+    prefersMarkdownAccept(req.headers.get('accept'));
+  const cleanNegotiablePath = wantsMarkdown
+    ? normalizeMarkdownPath(pathname)
+    : null;
+  if (wantsMarkdown && cleanNegotiablePath) {
     const acceptLanguageHeader = req.headers.get('accept-language');
     const markdownLocale = hasValidCookieLocale
       ? cookieLocale!
@@ -523,6 +531,7 @@ export function localeProxy(req: NextRequest): NextResponse {
       const negotiableSegments = cleanNegotiablePath.slice(1).split('/');
       if (
         negotiableSegments.length === 2 &&
+        negotiableSegments[0] !== 'businesses' &&
         negotiableSegments[0] !== 'compare' &&
         negotiableSegments[0] !== 'merchants'
       ) {
@@ -559,6 +568,41 @@ export function localeProxy(req: NextRequest): NextResponse {
       `<${CANONICAL_RATE_ORIGIN}${cleanNegotiablePath}>; rel="canonical"`
     );
     return markdownResponse;
+  }
+
+  if (wantsMarkdown && !isKnownHtmlOnlyPagePath(pathname)) {
+    const acceptLanguageHeader = req.headers.get('accept-language');
+    const markdownLocale = hasValidCookieLocale
+      ? cookieLocale!
+      : resolvePreferredMarkdownLocale(
+          acceptLanguageHeader,
+          routing.defaultLocale
+        );
+    const body = renderNotFoundMarkdown({
+      path: pathname,
+      locale: markdownLocale,
+      observedAt: new Date().toISOString(),
+    });
+    const tokenEstimate = Math.max(1, Math.ceil(body.length / 4));
+    const notFoundMarkdownResponse = new NextResponse(
+      req.method === 'HEAD' ? null : body,
+      {
+        status: 404,
+        headers: {
+          'Content-Type': 'text/markdown; charset=utf-8',
+          'Content-Signal': 'ai-train=yes, search=yes, ai-input=yes',
+          'X-Markdown-Tokens': String(tokenEstimate),
+          'Cache-Control': 'no-store',
+          'X-Robots-Tag': 'noindex',
+        },
+      }
+    );
+    appendVaryHeader(notFoundMarkdownResponse, 'Accept');
+    if (!hasValidCookieLocale) {
+      appendVaryHeader(notFoundMarkdownResponse, 'Accept-Language');
+    }
+    appendLinkHeader(notFoundMarkdownResponse, API_DISCOVERY_LINK_HEADER);
+    return notFoundMarkdownResponse;
   }
 
   if (!hasValidCookieLocale) {
@@ -612,10 +656,19 @@ export async function proxy(req: NextRequest): Promise<NextResponse> {
   const isMarkdownRewrite = Boolean(
     rewriteTarget && rewriteTarget.includes('/api/v1/rate/markdown')
   );
+  const isMarkdownNotFound =
+    response.status === 404 &&
+    Boolean(
+      response.headers
+        .get('content-type')
+        ?.toLowerCase()
+        .startsWith('text/markdown')
+    );
   // Redirects and stateless API / AI discovery routes skip cookie session refresh.
   if (
     isDirectNonLocalePath(req.nextUrl.pathname) ||
     isMarkdownRewrite ||
+    isMarkdownNotFound ||
     (response.status >= 300 && response.status < 400)
   ) {
     return response;

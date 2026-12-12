@@ -46,6 +46,14 @@ import {
   formatRatingCount,
   formatRatingValue,
 } from '@/lib/rating-display';
+import {
+  isValidPublicBusinessSlug,
+  type PublicBusinessDetail,
+  type PublicBusinessListing,
+  type PublicBusinessProfile,
+} from '@/lib/business-directory';
+import { computeBusinessAggregateRating } from '@/lib/business-seo';
+import { safeExternalHttpUrl, type AggregateRatingJsonLdNode } from '@/lib/seo';
 import { listingCountForSaleState, saleStateOfMaster } from '@/lib/sale-state';
 import type {
   CrossPlatformDealRadarItem,
@@ -270,6 +278,7 @@ function isValidMarkdownComparePin(raw: string): boolean {
 
 const STATIC_NEGOTIABLE_PATHS = new Set([
   '/',
+  '/businesses',
   '/deals',
   '/inspect',
   '/leaderboard',
@@ -282,9 +291,57 @@ const STATIC_NEGOTIABLE_PATHS = new Set([
   '/contact-us',
 ]);
 
+const KNOWN_HTML_ONLY_EXACT_PATHS = new Set([
+  '/admin/moderation',
+  '/business',
+  '/forgot-password',
+  '/login',
+  '/privacy',
+  '/register',
+  '/requests',
+  '/rewards',
+  '/terms',
+  '/terms-of-service',
+  '/terms-of-services',
+  '/two-factor-auth',
+  '/watchlist',
+]);
+
+/**
+ * Returns true for real App Router HTML-only page routes that do not yet have a
+ * Markdown Truth Card renderer so `Accept: text/markdown` does not misclassify
+ * them as 404 Not Found.
+ */
+export function isKnownHtmlOnlyPagePath(pathname: string): boolean {
+  if (typeof pathname !== 'string' || !pathname.startsWith('/')) return false;
+  if (
+    pathname.length > 512 ||
+    /[\p{Cc}?#\\]/u.test(pathname) ||
+    pathname.includes('..') ||
+    pathname.includes('%')
+  ) {
+    return false;
+  }
+  const trimmed = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+  const lower = trimmed.toLowerCase();
+  if (KNOWN_HTML_ONLY_EXACT_PATHS.has(lower)) {
+    return true;
+  }
+  const segments = trimmed.slice(1).split('/');
+  if (
+    segments.length === 2 &&
+    segments[0]!.toLowerCase() === 'reviewers' &&
+    isValidMarkdownSlug(segments[1]!, 120)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Normalizes and validates whether a pathname supports Markdown content negotiation:
- * `/`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`,
+ * `/`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`,
+ * `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`,
  * `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/contact-us`,
  * `/{category}`, `/{category}/{slug}`.
  */
@@ -314,20 +371,27 @@ export function normalizeMarkdownPath(pathname: string): string | null {
     return null;
   }
 
-  if (STATIC_NEGOTIABLE_PATHS.has(trimmed)) {
-    return trimmed;
+  if (STATIC_NEGOTIABLE_PATHS.has(lower)) {
+    return lower;
   }
 
   const segments = trimmed.slice(1).split('/');
   if (segments.some((s) => s.length === 0)) return null;
 
   if (segments.length === 1) {
-    const cat = segments[0]!;
+    const cat = segments[0]!.toLowerCase();
     return isCanonicalCategorySlug(cat) ? `/${cat}` : null;
   }
 
   if (segments.length === 2) {
-    const [head, tail] = [segments[0]!, segments[1]!];
+    const head = segments[0]!.toLowerCase();
+    const tail = segments[1]!;
+    if (head === 'businesses') {
+      const normalizedBusinessSlug = tail.toLowerCase();
+      return isValidPublicBusinessSlug(normalizedBusinessSlug)
+        ? `/businesses/${normalizedBusinessSlug}`
+        : null;
+    }
     if (head === 'merchants') {
       return isValidMarkdownSlug(tail, 120) ? `/merchants/${tail}` : null;
     }
@@ -365,15 +429,25 @@ function ownProp(obj: Record<string, unknown>, key: string): unknown {
   return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
 }
 
+const LONE_UTF16_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+function stripLoneUtf16Surrogates(value: string): string {
+  return value.replace(LONE_UTF16_SURROGATE_RE, '');
+}
+
 function sanitizeMarkdownPlain(raw: unknown, maxLen = 240): string {
   if (raw == null) return '';
   const text = typeof raw === 'string' ? raw : String(raw);
-  return text
+  const preBounded =
+    text.length > maxLen * 4 ? text.slice(0, maxLen * 4) : text;
+  const sliced = preBounded
     .replace(/\p{Cc}+/gu, ' ')
     .replace(/[\u2013\u2014]/g, '-')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, maxLen);
+  return stripLoneUtf16Surrogates(sliced).trim();
 }
 
 export function escapeMarkdownText(raw: unknown, maxLen = 240): string {
@@ -425,10 +499,12 @@ function formatExpertMarkdownStars(
 }
 
 function finalizeMarkdown(lines: readonly string[]): string {
-  const raw = `${lines
-    .join('\n')
-    .replace(/[\u2013\u2014]/g, '-')
-    .trimEnd()}\n`;
+  const raw = `${stripLoneUtf16Surrogates(
+    lines
+      .join('\n')
+      .replace(/[\u2013\u2014]/g, '-')
+      .trimEnd()
+  )}\n`;
   if (Buffer.byteLength(raw, 'utf8') <= MAX_MARKDOWN_OUTPUT_BYTES) {
     return raw;
   }
@@ -517,7 +593,8 @@ export function renderHomeMarkdown(input: RenderHomeMarkdownInput): string {
     `- MCP Server (Streamable HTTP): ${CANONICAL_RATE_ORIGIN}/api/mcp`,
     `- Deal Radar: ${CANONICAL_RATE_ORIGIN}/deals`,
     `- Leaderboard: ${CANONICAL_RATE_ORIGIN}/leaderboard`,
-    `- Merchants Directory: ${CANONICAL_RATE_ORIGIN}/merchants`
+    `- Merchants Directory: ${CANONICAL_RATE_ORIGIN}/merchants`,
+    `- Verified Businesses Directory: ${CANONICAL_RATE_ORIGIN}/businesses`
   );
 
   return finalizeMarkdown(lines);
@@ -1354,19 +1431,19 @@ export function renderDevelopersMarkdown(
     `Observed At: ${observedAt}`,
     ...(subtitle ? ['', subtitle] : []),
     '',
-    '## Public APIs & AI Discovery',
+    '## Public APIs & AI Discovery (Rate.vn API & Rate.vn MCP Server)',
     '',
-    `- Rate REST API v1 Base: ${CANONICAL_RATE_ORIGIN}/api/v1/rate`,
+    `- Rate.vn API (REST v1 Base): ${CANONICAL_RATE_ORIGIN}/api/v1/rate`,
     `- OpenAPI 3.1.0 Specification: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
     `- API Catalog (RFC 9727): ${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
-    `- MCP Server (Streamable HTTP): ${CANONICAL_RATE_ORIGIN}/api/mcp`,
+    `- Rate.vn MCP Server (Streamable HTTP): ${CANONICAL_RATE_ORIGIN}/api/mcp`,
     `- MCP Server Card: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
     `- Concise AI Guide: ${CANONICAL_RATE_ORIGIN}/llms.txt`,
     `- Full AI Digest: ${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
     '',
     '## Content Negotiation & Localization',
     '',
-    '- HTTP Content Negotiation (`Accept: text/markdown`): Negotiable public routes (`/`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/contact-us`, `/{category}`, `/{category}/{slug}`) serve `text/markdown; charset=utf-8` with `Vary: Accept, Accept-Language`, `Content-Signal`, `X-Markdown-Tokens`, and canonical `Link` headers (direct `/api/v1/rate/markdown` requests retain `X-Robots-Tag: noindex`).',
+    '- HTTP Content Negotiation (`Accept: text/markdown`): Negotiable public routes (`/`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/contact-us`, `/{category}`, `/{category}/{slug}`) serve `text/markdown; charset=utf-8` with `Vary: Accept, Accept-Language`, `Content-Signal`, `X-Markdown-Tokens`, and canonical `Link` headers (direct `/api/v1/rate/markdown` requests retain `X-Robots-Tag: noindex`). Nonexistent paths requested with `Accept: text/markdown` return HTTP 404 `text/markdown; charset=utf-8` with discovery links.',
     `- Direct Markdown Endpoint: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path={route}&locale=vi|en|cs`,
     '- Supported Locales: `?locale=vi|en|cs` (`vi` default, `en`, `cs`).',
     '',
@@ -1711,6 +1788,318 @@ export function renderContactUsMarkdown(
     `- [Developers & REST API v1](${CANONICAL_RATE_ORIGIN}/developers)`,
     `- [Privacy Policy](${CANONICAL_RATE_ORIGIN}/privacy-policy)`,
     `- [Verified Merchants Directory](${CANONICAL_RATE_ORIGIN}/merchants)`,
+    ''
+  );
+
+  return finalizeMarkdown(lines);
+}
+
+export interface RenderNotFoundMarkdownInput {
+  path?: string | null;
+  locale?: SupportedRateLocale | string | null;
+  observedAt: string;
+  reason?: string | null;
+}
+
+/**
+ * Renders a concise, agent-friendly HTTP 404 Markdown response guiding AI
+ * agents and crawlers to canonical discovery endpoints.
+ */
+export function renderNotFoundMarkdown(
+  input: RenderNotFoundMarkdownInput
+): string {
+  const locale = normalizeRateLocale(input.locale);
+  const observedAt = sanitizeMarkdownPlain(input.observedAt, 64);
+  const requestedPath =
+    sanitizeMarkdownPlain(input.path || '/', 200).replace(/`/g, '') || '/';
+  const reason = escapeMarkdownText(input.reason, 240);
+
+  const lines: string[] = [
+    '# 404 - Page Not Found',
+    '',
+    `Requested Path: \`${requestedPath}\``,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    '',
+    reason ||
+      'The requested Rate.vn page or entity could not be found. It may have moved, been removed, or never existed.',
+    '',
+    '## AI Discovery & Canonical Endpoints',
+    '',
+    `- Concise AI Guide: ${CANONICAL_RATE_ORIGIN}/llms.txt`,
+    `- Full AI Digest: ${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
+    `- XML Sitemap: ${CANONICAL_RATE_ORIGIN}/sitemap.xml`,
+    `- Rate.vn API & MCP Developers Portal: ${CANONICAL_RATE_ORIGIN}/developers`,
+    `- OpenAPI 3.1.0 Specification: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
+    `- MCP Server Card: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
+    `- API Catalog (RFC 9727): ${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
+    `- Verified Businesses Directory: ${CANONICAL_RATE_ORIGIN}/businesses`,
+    `- Verified Merchants Directory: ${CANONICAL_RATE_ORIGIN}/merchants`,
+    `- Rate.vn Home: ${CANONICAL_RATE_ORIGIN}/`,
+    '',
+  ];
+
+  return finalizeMarkdown(lines);
+}
+
+export interface RenderBusinessesDirectoryMarkdownInput {
+  locale?: SupportedRateLocale | string | null;
+  observedAt: string;
+  businesses: readonly PublicBusinessProfile[];
+  total?: number;
+}
+
+/**
+ * Renders the public Verified Businesses Directory (`/businesses`) as a Markdown
+ * Truth Card using strictly public business profile columns.
+ */
+export function renderBusinessesDirectoryMarkdown(
+  input: RenderBusinessesDirectoryMarkdownInput
+): string {
+  const locale = normalizeRateLocale(input.locale);
+  const observedAt = sanitizeMarkdownPlain(input.observedAt, 64);
+  const rows = input.businesses.slice(0, 25);
+  const totalCount =
+    typeof input.total === 'number' &&
+    Number.isFinite(input.total) &&
+    input.total >= rows.length
+      ? Math.trunc(input.total)
+      : rows.length;
+
+  const lines: string[] = [
+    '# Rate.vn - Verified Businesses Directory',
+    '',
+    `Canonical URL: ${CANONICAL_RATE_ORIGIN}/businesses`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    `Published Businesses: ${formatRatingCount(totalCount, locale)}`,
+    '',
+    'Verified brands, retailers, service providers, and organizations on Rate.vn with domain-checked identities and approved catalog listings. All ratings across Rate.vn are displayed strictly on the 5-star scale (`★ X.X/5`).',
+    '',
+    '## Verified Businesses',
+    '',
+  ];
+
+  if (rows.length === 0) {
+    lines.push('No verified businesses found.', '');
+  } else {
+    lines.push(
+      '| Business | Type | Verification | Country | Approved Listings | Domain |',
+      '| --- | --- | --- | --- | --- | --- |'
+    );
+    for (const biz of rows) {
+      const name = escapeMarkdownText(biz.name, 100);
+      const safeSlug = isValidPublicBusinessSlug(biz.slug) ? biz.slug : '';
+      const cellName = safeSlug
+        ? `[${name}](${safeRateCanonicalUrl(`/businesses/${safeSlug}`)})`
+        : name;
+      const typeLabel = escapeMarkdownText(biz.primary_type, 32) || 'business';
+      const verification =
+        escapeMarkdownText(biz.verification_status, 32) || 'verified';
+      const country = escapeMarkdownText(biz.country_code, 8) || 'VN';
+      const listingCount = formatRatingCount(
+        Math.max(0, Math.trunc(biz.approved_listing_count || 0)),
+        locale
+      );
+      const domain = biz.primary_domain
+        ? escapeMarkdownText(biz.primary_domain, 120)
+        : 'N/A';
+      lines.push(
+        `| ${cellName} | ${typeLabel} | ${verification} | ${country} | ${listingCount} | ${domain} |`
+      );
+    }
+    lines.push('');
+  }
+
+  lines.push(
+    '## Related APIs & Discovery',
+    '',
+    `- Public Businesses REST Endpoint: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/businesses`,
+    `- Business Detail REST Endpoint: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/businesses/{slug}`,
+    `- OpenAPI 3.1.0 Specification: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
+    `- Concise AI Guide: ${CANONICAL_RATE_ORIGIN}/llms.txt`,
+    ''
+  );
+
+  return finalizeMarkdown(lines);
+}
+
+function formatBusinessListingStars5(
+  listing: PublicBusinessListing,
+  locale: SupportedRateLocale
+): string {
+  const authenticCount =
+    typeof listing.authentic_review_count === 'number' &&
+    Number.isFinite(listing.authentic_review_count) &&
+    listing.authentic_review_count > 0
+      ? Math.trunc(listing.authentic_review_count)
+      : 0;
+  if (authenticCount <= 0) return 'N/A';
+  const rawWeighted = listing.user_rating_weighted;
+  const hasWeighted =
+    typeof rawWeighted === 'number' &&
+    Number.isFinite(rawWeighted) &&
+    rawWeighted !== 0;
+  const rawScore = hasWeighted
+    ? rawWeighted
+    : typeof listing.average_rating === 'number' &&
+        Number.isFinite(listing.average_rating)
+      ? listing.average_rating
+      : null;
+  if (rawScore === null || rawScore < 1 || rawScore > 5) return 'N/A';
+  return formatMarkdownStars5(rawScore, locale);
+}
+
+export interface RenderBusinessDetailMarkdownInput {
+  locale?: SupportedRateLocale | string | null;
+  observedAt: string;
+  canonicalPath?: string;
+  detail: PublicBusinessDetail;
+  organizationRating?: AggregateRatingJsonLdNode | null;
+}
+
+/**
+ * Renders a verified business profile (`/businesses/{slug}`) as a Markdown
+ * Truth Card with strict 5-star ratings, zero-review safety, and public-only
+ * fields (no private contact or moderation columns).
+ */
+export function renderBusinessDetailMarkdown(
+  input: RenderBusinessDetailMarkdownInput
+): string {
+  const locale = normalizeRateLocale(input.locale);
+  const observedAt = sanitizeMarkdownPlain(input.observedAt, 64);
+  const { business, listings } = input.detail;
+  const safeSlug = isValidPublicBusinessSlug(business.slug)
+    ? business.slug
+    : '';
+  const canonicalUrl = safeRateCanonicalUrl(
+    input.canonicalPath ||
+      (safeSlug ? `/businesses/${safeSlug}` : '/businesses')
+  );
+  const aggregate =
+    input.organizationRating ??
+    computeBusinessAggregateRating(listings, business);
+  const safeWebsiteUrl = safeExternalHttpUrl(business.website_url);
+  const roles =
+    Array.isArray(business.business_roles) && business.business_roles.length > 0
+      ? business.business_roles
+          .map((role) => escapeMarkdownText(role, 32))
+          .filter(Boolean)
+          .join(', ')
+      : escapeMarkdownText(business.primary_type, 32);
+
+  const lines: string[] = [
+    `# ${escapeMarkdownText(business.name, 140)}`,
+    '',
+    `Canonical URL: ${canonicalUrl}`,
+    `Verification Status: ${escapeMarkdownText(business.verification_status, 32)}`,
+    `Primary Type: ${escapeMarkdownText(business.primary_type, 32)}`,
+    `Business Roles: ${roles || 'business'}`,
+    `Country: ${escapeMarkdownText(business.country_code, 8) || 'VN'}`,
+    ...(business.legal_name
+      ? [`Legal Name: ${escapeMarkdownText(business.legal_name, 180)}`]
+      : []),
+    ...(business.primary_domain
+      ? [`Primary Domain: ${escapeMarkdownText(business.primary_domain, 120)}`]
+      : []),
+    ...(safeWebsiteUrl
+      ? [`Official Website: ${sanitizeMarkdownPlain(safeWebsiteUrl, 240)}`]
+      : []),
+    ...(business.verified_at
+      ? [`Verified At: ${sanitizeMarkdownPlain(business.verified_at, 64)}`]
+      : []),
+    `Approved Listings: ${formatRatingCount(Math.max(0, Math.trunc(business.approved_listing_count || 0)), locale)}`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    '',
+  ];
+
+  if (business.description) {
+    lines.push(
+      '## Overview',
+      '',
+      escapeMarkdownText(business.description, 1000),
+      ''
+    );
+  }
+
+  lines.push('## Verified Rating Summary (5-Star Scale)', '');
+  if (aggregate) {
+    lines.push(
+      `- Aggregate Buyer Rating: ${formatMarkdownStars5(aggregate.ratingValue, locale)} (${formatRatingCount(aggregate.reviewCount, locale)} authentic reviews)`
+    );
+  } else {
+    lines.push('- Aggregate Buyer Rating: N/A (0 verified reviews)');
+  }
+  lines.push(
+    `- Domain Verified: ${business.domain_verified_at ? 'Yes' : 'No'}`,
+    ''
+  );
+
+  const visibleListings = listings.slice(0, 20);
+  lines.push('## Approved Listings', '');
+  if (visibleListings.length === 0) {
+    lines.push('No approved listings published for this business yet.', '');
+  } else {
+    lines.push(
+      '| Listing | Category | Role | Buyer Rating | Authentic Reviews | Price |',
+      '| --- | --- | --- | --- | --- | --- |'
+    );
+    for (const listing of visibleListings) {
+      const title = escapeMarkdownText(listing.item_name || listing.title, 100);
+      const cellTitle = listing.public_href
+        ? `[${title}](${safeRateCanonicalUrl(listing.public_href)})`
+        : title;
+      const categorySlug =
+        listing.item_category_slug || listing.category_slug || '';
+      const categoryCell = categorySlug
+        ? escapeMarkdownText(categorySlug, 48)
+        : escapeMarkdownText(listing.listing_kind, 32);
+      const roleCell = escapeMarkdownText(listing.relationship_role, 32);
+      const ratingCell = formatBusinessListingStars5(listing, locale);
+      const authenticReviewCount =
+        typeof listing.authentic_review_count === 'number' &&
+        Number.isFinite(listing.authentic_review_count) &&
+        listing.authentic_review_count > 0
+          ? Math.trunc(listing.authentic_review_count)
+          : 0;
+      const reviewCell = formatRatingCount(authenticReviewCount, locale);
+      const numericPrice =
+        typeof listing.min_price === 'number' &&
+        Number.isFinite(listing.min_price) &&
+        listing.min_price > 0
+          ? listing.min_price
+          : typeof listing.price_vnd === 'number' &&
+              Number.isFinite(listing.price_vnd) &&
+              listing.price_vnd > 0
+            ? listing.price_vnd
+            : null;
+      const currency = resolveListingPriceCurrency({
+        categorySlug: categorySlug || undefined,
+      });
+      const priceCell =
+        numericPrice !== null
+          ? formatListingPrice(numericPrice, currency, locale, {
+              categorySlug: categorySlug || undefined,
+            })
+          : 'N/A';
+      lines.push(
+        `| ${cellTitle} | ${categoryCell} | ${roleCell} | ${ratingCell} | ${reviewCell} | ${priceCell} |`
+      );
+    }
+    lines.push('');
+  }
+
+  lines.push(
+    '## Related Links',
+    '',
+    `- [Verified Businesses Directory](${CANONICAL_RATE_ORIGIN}/businesses)`,
+    ...(safeSlug
+      ? [
+          `- Business Detail REST API: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/businesses/${safeSlug}`,
+        ]
+      : []),
+    `- [Rate.vn Developers & API](${CANONICAL_RATE_ORIGIN}/developers)`,
     ''
   );
 
