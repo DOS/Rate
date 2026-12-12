@@ -1,3 +1,4 @@
+import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 
 // /leaderboard is cached with the default Multi-Leaderboard Hub; the browser
@@ -50,9 +51,7 @@ test('plain /leaderboard renders the Multi-Leaderboard Hub and drills into a cat
   await expect(selectedTab(page)).toContainText('Tất cả bảng xếp hạng');
 
   // Drill down from a Hub card into single-category view
-  const firstOpenBtn = page
-    .locator('[data-testid^="hub-open-"]')
-    .first();
+  const firstOpenBtn = page.locator('[data-testid^="hub-open-"]').first();
   await expect(firstOpenBtn).toBeVisible();
   await firstOpenBtn.click();
 
@@ -153,5 +152,123 @@ test('leaderboard uses unified 8px button radius and fits 320px in cs', async ({
   expect(radii.length).toBeGreaterThan(3);
   for (const radius of radii) {
     expect(radius).toBe('8px');
+  }
+});
+
+test('V5 Hub renders 2-column desktop grid, 1-column mobile grid, and Compare Top CTA', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto('/leaderboard');
+  await expect(page.getByTestId('leaderboard-hub-view')).toBeVisible();
+
+  // Desktop 2-column hub grid
+  const desktopCols = await page
+    .getByTestId('leaderboard-hub-grid')
+    .evaluate(
+      (el) =>
+        getComputedStyle(el)
+          .gridTemplateColumns.trim()
+          .split(/\s+/)
+          .filter(Boolean).length
+    );
+  expect(desktopCols).toBe(2);
+
+  // Hub header Compare Top CTA navigates to /compare with valid slugs
+  const hubCompareCta = page.getByTestId('leaderboard-hub-compare-top-cta');
+  await expect(hubCompareCta).toBeVisible();
+  const hubHref = await hubCompareCta.getAttribute('href');
+  expect(hubHref).toMatch(/^\/compare\?cat=[^&]+&slugs=[^,]+,[^,]+/);
+
+  // Mobile 1-column hub grid
+  await page.setViewportSize({ width: 375, height: 812 });
+  const mobileCols = await page
+    .getByTestId('leaderboard-hub-grid')
+    .evaluate(
+      (el) =>
+        getComputedStyle(el)
+          .gridTemplateColumns.trim()
+          .split(/\s+/)
+          .filter(Boolean).length
+    );
+  expect(mobileCols).toBe(1);
+});
+
+test('CategoryPickerPopover stays opaque in both light and dark themes', async ({
+  page,
+}) => {
+  const expectedSurfaceByTheme: Record<'light' | 'dark', string> = {
+    light: 'rgb(255, 255, 255)',
+    dark: 'rgb(18, 22, 31)',
+  };
+  for (const theme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme: theme });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/leaderboard');
+    await expect(page.locator('html')).toHaveAttribute('data-bs-theme', theme);
+    await page.getByTestId('category-picker-trigger').click();
+    const popover = page.getByTestId('category-picker-popover');
+    await expect(popover).toBeVisible();
+
+    const bg = await popover.evaluate(
+      (el) => getComputedStyle(el).backgroundColor
+    );
+    expect(bg, `${theme} popover bg`).toBe(expectedSurfaceByTheme[theme]);
+  }
+});
+
+test('V5 detail podium highlights Rank 1, renders dual 5-star badges, Compare Top CTA, and passes axe AA in light and dark themes', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  for (const theme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme: theme });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/leaderboard?cat=smartphones');
+    await expect(page.locator('html')).toHaveAttribute('data-bs-theme', theme);
+
+    const rank1 = page.getByTestId('leaderboard-podium-rank-1');
+    await expect(rank1).toBeVisible();
+    await expect(rank1).toHaveClass(/\bis-rank-1\b/);
+    const rank1Styles = await rank1.evaluate((el) => {
+      const cs = getComputedStyle(el);
+      return {
+        backgroundImage: cs.backgroundImage,
+        borderTopWidth: cs.borderTopWidth,
+      };
+    });
+    expect(rank1Styles.backgroundImage, `${theme} rank 1 gradient`).toContain(
+      'linear-gradient'
+    );
+    expect(rank1Styles.borderTopWidth, `${theme} rank 1 border`).not.toBe(
+      '0px'
+    );
+
+    // Dual 5-star badges inside Rank 1 podium (never /10)
+    const dualBadges = rank1.getByTestId('leaderboard-dual-badges');
+    await expect(dualBadges).toBeVisible();
+    const dualText = await dualBadges.innerText();
+    expect(dualText).not.toMatch(/\/\s*10|thang 10/i);
+
+    // Detail Compare Top CTA links to /compare with slugs
+    const compareCta = page.getByTestId('leaderboard-compare-top-cta');
+    await expect(compareCta).toBeVisible();
+    const compareHref = await compareCta.getAttribute('href');
+    expect(compareHref).toMatch(
+      /^\/compare\?cat=smartphones&slugs=[^,]+,[^,]+/
+    );
+
+    // WCAG 2.2 AA scan
+    const { violations } = await new AxeBuilder({ page })
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+      .analyze();
+    const summary = violations.map(
+      (v) =>
+        `${v.impact} ${v.id}: ${v.nodes
+          .slice(0, 3)
+          .map((n) => n.target.join(' '))
+          .join(' | ')}`
+    );
+    expect(summary, `${theme} axe violations`).toEqual([]);
   }
 });
