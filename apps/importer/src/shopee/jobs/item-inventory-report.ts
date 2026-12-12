@@ -396,8 +396,12 @@ export const itemSlugOf = (slug: string): string =>
 export const itemNameOf = (name: string): string =>
   typeof name === 'string' ? sanitizeUtf16(name).replace(VARIANT_NAME_SUFFIX, '') : '';
 
-/** What the normalizer keys a bare title as, with no marketplace SKUs to help it. */
-export function normalizedKeyOf(normalizer: ProductNormalizer, title: string): string {
+/** What the normalizer makes of a bare title, with no marketplace SKUs to help it. */
+export function normalizedCandidateOf(
+  normalizer: ProductNormalizer,
+  title: string,
+  categorySlug?: string | null
+): unknown {
   const normalizeFn = resolveObjectMethod<(product: ShopeeProduct) => unknown>(
     normalizer,
     'normalize'
@@ -428,8 +432,14 @@ export function normalizedKeyOf(normalizer: ProductNormalizer, title: string): s
     attributes: [],
     shop,
     reviews: [],
+    ...(categorySlug ? { categorySlug } : {}),
   }) as ShopeeProduct;
-  const result = normalizeFn(raw);
+  return normalizeFn(raw);
+}
+
+/** What the normalizer keys a bare title as, with no marketplace SKUs to help it. */
+export function normalizedKeyOf(normalizer: ProductNormalizer, title: string): string {
+  const result = normalizedCandidateOf(normalizer, title);
   const modelKey = readOwnString(result, 'model_key');
   return modelKey !== null ? sanitizeUtf16(modelKey) : '';
 }

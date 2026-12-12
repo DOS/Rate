@@ -26,6 +26,8 @@ const STATUS_WRITER_ALLOWLIST: Readonly<Record<string, string>> = {
   'shopee/jobs/audit-electronics-drafts.ts': 'read-only audit: builds a draft row to explain it',
   'shopee/jobs/rekey-previous-slugs.ts': 'archives the loser of a place or key merge (identity)',
   'shopee/jobs/set-master-status.ts': 'operator names each slug; no rule picks the masters',
+  'shopee/jobs/split-listings.ts':
+    '--create-targets inserts the missing target of an operator-named move as a draft (never demotes one)',
 };
 
 /** A status write: an object literal or CLI value that sets a master or Item to draft/archived. */
