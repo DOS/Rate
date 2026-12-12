@@ -535,3 +535,127 @@ VALUES
    'E2E Rated Restaurant', 'e2e-rated-restaurant', 0, 0, 0, 2.2, 9, 3.1, 'published',
    '{"category_slug": "restaurants"}',
    timestamptz '2026-01-01 00:00:00+00', timestamptz '2026-01-01 00:00:00+00');
+
+-- Verified public business + approved linked rated listing for hermetic
+-- /businesses and /businesses/[slug] SSR E2E coverage (DOS/Rate#3701).
+-- Includes a hidden draft listing and a pending business to verify RLS and
+-- public status filtering end-to-end without affecting any other spec.
+INSERT INTO auth.users (id, email, email_confirmed_at, is_anonymous)
+VALUES (
+  '99999999-9999-4999-8999-999999993701',
+  'e2e-business-seed@rate.example',
+  timestamptz '2026-12-01 00:00:00+00',
+  false
+)
+ON CONFLICT (id) DO NOTHING;
+
+INSERT INTO rate.businesses (
+  id, slug, name, legal_name, primary_type, business_roles, country_code,
+  website_url, primary_domain, description, verification_status,
+  domain_verified_at, verified_at, verified_by, created_by, created_at, updated_at
+)
+VALUES
+  (
+    '11111111-1111-4111-8111-111111113701',
+    'e2e-verified-retail-vn',
+    'E2E Verified Retail Vietnam',
+    'E2E Verified Retail Trading JSC',
+    'seller',
+    ARRAY['seller', 'distributor', 'service_provider']::text[],
+    'VN',
+    'https://e2e-retail.vn',
+    'e2e-retail.vn',
+    'Authorized E2E technology retailer and official warranty center anchored by its domain.',
+    'verified',
+    timestamptz '2026-12-01 00:00:00+00',
+    timestamptz '2026-12-01 00:00:00+00',
+    'e2e-seed',
+    '99999999-9999-4999-8999-999999993701',
+    timestamptz '2026-12-01 00:00:00+00',
+    timestamptz '2026-12-01 00:00:00+00'
+  ),
+  (
+    '11111111-1111-4111-8111-111111113702',
+    'e2e-pending-business-vn',
+    'E2E Pending Business Vietnam',
+    'E2E Pending Trading LLC',
+    'manufacturer',
+    ARRAY['manufacturer', 'brand']::text[],
+    'VN',
+    'https://e2e-pending.vn',
+    'e2e-pending.vn',
+    'Unverified pending business that must stay hidden from public directory and profile routes.',
+    'pending',
+    NULL,
+    NULL,
+    NULL,
+    '99999999-9999-4999-8999-999999993701',
+    timestamptz '2026-12-01 00:00:00+00',
+    timestamptz '2026-12-01 00:00:00+00'
+  )
+ON CONFLICT (id) DO NOTHING;
+
+INSERT INTO rate.business_members (id, business_id, user_id, role, status)
+VALUES (
+  '22222222-2222-4222-8222-222222223701',
+  '11111111-1111-4111-8111-111111113701',
+  '99999999-9999-4999-8999-999999993701',
+  'owner',
+  'active'
+)
+ON CONFLICT (id) DO NOTHING;
+
+-- Approved listing links master_product_id (leaving item_id NULL so enrichment
+-- resolves the canonical variant slug /smartphones/iphone-16-pro-max-256gb,
+-- stored min_price, and refreshed 4.5-star rating in both default and
+-- --item-model E2E runs).
+INSERT INTO rate.business_listings (
+  id, business_id, item_id, master_product_id, merchant_id,
+  listing_kind, relationship_role, title, category_slug, summary,
+  website_url, province, price_vnd, status, reviewed_by, reviewed_at,
+  created_by, created_at, updated_at
+)
+VALUES
+  (
+    '44444444-4444-4444-8444-444444443701',
+    '11111111-1111-4111-8111-111111113701',
+    NULL,
+    '22222222-2222-4222-8222-222222222221',
+    '11111111-1111-4111-8111-111111111111',
+    'product',
+    'authorized_seller',
+    'iPhone 16 Pro Max 256GB Official VN/A',
+    'smartphones',
+    'Official Vietnamese warranty with nationwide service coverage.',
+    'https://e2e-retail.vn/iphone-16-pro-max',
+    'Ho Chi Minh City',
+    28990000,
+    'approved',
+    'e2e-seed',
+    timestamptz '2026-12-02 00:00:00+00',
+    '99999999-9999-4999-8999-999999993701',
+    timestamptz '2026-12-02 00:00:00+00',
+    timestamptz '2026-12-02 00:00:00+00'
+  ),
+  (
+    '44444444-4444-4444-8444-444444443702',
+    '11111111-1111-4111-8111-111111113701',
+    NULL,
+    NULL,
+    NULL,
+    'service',
+    'service_provider',
+    'Hidden Draft E2E Listing',
+    'repair-services',
+    'Draft listing that must never leak to public visitors.',
+    'https://e2e-retail.vn/draft-service',
+    'Hanoi',
+    990000,
+    'draft',
+    NULL,
+    NULL,
+    '99999999-9999-4999-8999-999999993701',
+    timestamptz '2026-12-02 00:00:00+00',
+    timestamptz '2026-12-02 00:00:00+00'
+  )
+ON CONFLICT (id) DO NOTHING;

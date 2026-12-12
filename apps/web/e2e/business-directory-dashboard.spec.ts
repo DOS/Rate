@@ -15,6 +15,11 @@ import type {
 const TEN_POINT_TEXT =
   /(?<![\d/.,])\d+(?:[.,]\d+)?\s*\/\s*10(?![\d/])|out of 10\b|10-point|thang 10/i;
 
+const SEEDED_VERIFIED_SLUG = 'e2e-verified-retail-vn';
+const SEEDED_PENDING_SLUG = 'e2e-pending-business-vn';
+const SEEDED_APPROVED_LISTING_ID = '44444444-4444-4444-8444-444444443701';
+const SEEDED_DRAFT_LISTING_ID = '44444444-4444-4444-8444-444444443702';
+
 const BIZ_CELLPHONES_ID = '11111111-1111-4111-8111-111111113692';
 const BIZ_VINFAST_ID = '22222222-2222-4222-8222-222222223692';
 const BIZ_CREATED_ID = '33333333-3333-4333-8333-333333333692';
@@ -468,8 +473,8 @@ test.describe('Business Directory (/businesses & /businesses/[slug])', () => {
     baseURL,
   }) => {
     // Next.js prefetches <Link href="/businesses/<slug>"> cards on viewport entry;
-    // because the throwaway DB does not yet include rate.businesses, only 404s on
-    // our mocked business profile slugs are expected here.
+    // cellphones-com-vn and vinfastauto-com are mocked-only slugs absent from
+    // the throwaway DB, so 404s on those two profile routes are expected here.
     const errors = attachErrorCollectors(page, {
       allowedStatusRules: [
         {
@@ -528,16 +533,17 @@ test.describe('Business Directory (/businesses & /businesses/[slug])', () => {
     expect((await page.goto('/businesses'))?.status()).toBe(200);
 
     // Trigger mocked directory load via All role pill (retry in case SSR button
-    // is clicked before React hydration completes).
+    // is clicked before React hydration completes; wait on a mocked-only card
+    // since SSR already renders the seeded business grid).
     await expect(async () => {
       await page.getByTestId('business-role-filter-all').click();
-      await expect(page.getByTestId('business-directory-grid')).toBeVisible({
+      await expect(
+        page.getByTestId('business-card-cellphones-com-vn')
+      ).toBeVisible({
         timeout: 1_500,
       });
     }).toPass({ timeout: 15_000 });
-    await expect(
-      page.getByTestId('business-card-cellphones-com-vn')
-    ).toBeVisible();
+    await expect(page.getByTestId('business-directory-grid')).toBeVisible();
     await expect(
       page.getByTestId('business-card-vinfastauto-com')
     ).toBeVisible();
@@ -607,10 +613,9 @@ test.describe('Business Directory (/businesses & /businesses/[slug])', () => {
     errors.assertNoUnexpectedErrors();
 
     // Restore list and verify card profile link navigates cleanly to /businesses/[slug].
-    // Note: /businesses/[slug] is an RSC page reading rate.businesses server-side.
-    // Until the DOS-Me rate.businesses migration is mirrored and seeded in
-    // apps/web/e2e/seed.sql, navigating to a mocked slug fails open cleanly to
-    // Next.js notFound() with zero uncaught errors and 5-star-only output.
+    // Note: cellphones-com-vn is a mocked-only slug not seeded in rate.businesses,
+    // so navigating to it verifies fail-open Next.js notFound() behavior; real SSR
+    // rendering of a seeded verified business is covered in the dedicated test below.
     await page.getByRole('button', { name: 'Clear search query' }).click();
     const profileLink = page
       .getByTestId('business-card-cellphones-com-vn')
@@ -625,35 +630,175 @@ test.describe('Business Directory (/businesses & /businesses/[slug])', () => {
     errors.assertNoUnexpectedErrors();
   });
 
-  test('/businesses/[slug] fails open cleanly with noindex 404 when slug is absent', async ({
+  test('renders seeded verified business profile SSR on /businesses/[slug] with domain, badges, linked rated listing, and 5-star ratings', async ({
     page,
     request,
     baseURL,
   }) => {
-    const slug = 'nonexistent-e2e-business-3692';
+    // Real unmocked SSR + API check against the throwaway E2E Postgres DB
+    // seeded by apps/web/e2e/seed.sql (DOS/Rate#3701).
+    const errors = attachErrorCollectors(page);
+    await page.setViewportSize({ width: 1280, height: 900 });
+
+    // 1. Public list & detail APIs expose the verified business + approved listing
+    //    and hide both the pending business and draft listing via RLS.
+    const listRes = await request.get('/api/v1/rate/businesses');
+    expect(listRes.status()).toBe(200);
+    const listJson = (await listRes.json()) as {
+      ok?: boolean;
+      data?: { businesses?: PublicBusinessProfile[] };
+    };
+    expect(listJson.ok).toBe(true);
+    const listedSlugs = (listJson.data?.businesses ?? []).map((b) => b.slug);
+    expect(listedSlugs).toContain(SEEDED_VERIFIED_SLUG);
+    expect(listedSlugs).not.toContain(SEEDED_PENDING_SLUG);
+
+    const detailRes = await request.get(
+      `/api/v1/rate/businesses/${SEEDED_VERIFIED_SLUG}`
+    );
+    expect(detailRes.status()).toBe(200);
+    const detailJson = (await detailRes.json()) as {
+      ok?: boolean;
+      data?: {
+        business?: PublicBusinessProfile;
+        listings?: Array<{ id: string; status: string }>;
+      };
+    };
+    expect(detailJson.ok).toBe(true);
+    expect(detailJson.data?.business?.primary_domain).toBe('e2e-retail.vn');
+    expect(detailJson.data?.listings?.map((l) => l.id)).toEqual([
+      SEEDED_APPROVED_LISTING_ID,
+    ]);
+
+    const pendingApiRes = await request.get(
+      `/api/v1/rate/businesses/${SEEDED_PENDING_SLUG}`
+    );
+    expect(pendingApiRes.status()).toBe(404);
+
+    // 2. Navigate from unmocked /businesses SSR directory into /businesses/[slug].
+    await setLocaleCookie(page, baseURL, 'en');
+    const dirRes = await page.goto('/businesses');
+    expect(dirRes?.status()).toBe(200);
+
+    const seededCard = page.getByTestId(
+      `business-card-${SEEDED_VERIFIED_SLUG}`
+    );
+    await expect(seededCard).toBeVisible();
+    await expect(seededCard).toContainText('E2E Verified Retail Vietnam');
+    await expect(seededCard).toContainText('e2e-retail.vn');
+    await expect(seededCard).toContainText('1 related listing');
+    await expect(
+      page.getByTestId(`business-card-${SEEDED_PENDING_SLUG}`)
+    ).toHaveCount(0);
+
+    await seededCard
+      .locator(`a[href*="/businesses/${SEEDED_VERIFIED_SLUG}"]`)
+      .first()
+      .click();
+    await page.waitForURL(new RegExp(`/businesses/${SEEDED_VERIFIED_SLUG}$`));
+    await expect(page.getByTestId('business-profile-page')).toBeVisible();
+
+    // 3. Assert real SSR profile page in both English and Vietnamese.
+    for (const locale of ['en', 'vi'] as const) {
+      await setLocaleCookie(page, baseURL, locale);
+      const profileRes = await page.goto(`/businesses/${SEEDED_VERIFIED_SLUG}`);
+      expect(
+        profileRes?.status(),
+        `/businesses/${SEEDED_VERIFIED_SLUG} (${locale})`
+      ).toBe(200);
+      await expect(page.locator('html')).toHaveAttribute('lang', locale);
+
+      const profilePage = page.getByTestId('business-profile-page');
+      await expect(profilePage).toBeVisible();
+      await expect(profilePage.locator('h1')).toHaveText(
+        'E2E Verified Retail Vietnam'
+      );
+      await expect(profilePage).toContainText(
+        'E2E Verified Retail Trading JSC'
+      );
+      await expect(profilePage).toContainText(
+        locale === 'en' ? 'Verified Business' : 'Doanh nghiệp đã xác minh'
+      );
+      await expect(profilePage).toContainText(
+        locale === 'en' ? 'Domain Verified' : 'Tên miền đã xác thực'
+      );
+
+      const domainLink = page.getByTestId('business-primary-domain-link');
+      await expect(domainLink).toBeVisible();
+      await expect(domainLink).toContainText('e2e-retail.vn');
+      await expect(domainLink).toHaveAttribute('href', 'https://e2e-retail.vn');
+
+      // Approved linked listing renders with real catalog link and 5-star rating;
+      // draft listing stays hidden.
+      await expect(
+        page.getByTestId('business-related-listings-grid')
+      ).toBeVisible();
+      const listingCard = page.getByTestId(
+        `business-listing-card-${SEEDED_APPROVED_LISTING_ID}`
+      );
+      await expect(listingCard).toBeVisible();
+      await expect(listingCard).toContainText('iPhone 16 Pro Max 256GB');
+      await expect(
+        listingCard
+          .locator('a[href*="/smartphones/iphone-16-pro-max-256gb"]')
+          .first()
+      ).toBeVisible();
+      await expect(listingCard.locator('.rate-stars-value')).toHaveText(
+        locale === 'vi' ? '4,5' : '4.5'
+      );
+      await expect(
+        listingCard.locator('.rate-stars svg').first()
+      ).toBeVisible();
+      await expect(
+        page.getByTestId(`business-listing-card-${SEEDED_DRAFT_LISTING_ID}`)
+      ).toHaveCount(0);
+
+      await assertFiveStarOnlyRatings(
+        page,
+        `/businesses/${SEEDED_VERIFIED_SLUG} (${locale})`
+      );
+    }
+
+    errors.assertNoUnexpectedErrors();
+  });
+
+  test('/businesses/[slug] fails open cleanly with noindex 404 when slug is absent or unverified', async ({
+    page,
+    request,
+    baseURL,
+  }) => {
+    const hiddenSlugs = [
+      'nonexistent-e2e-business-3692',
+      SEEDED_PENDING_SLUG,
+    ] as const;
     const errors = attachErrorCollectors(page, {
-      allowedStatusRules: [
-        { status: 404, urlPattern: new RegExp(`/businesses/${slug}\\b`) },
-      ],
+      allowedStatusRules: hiddenSlugs.map((slug) => ({
+        status: 404,
+        urlPattern: new RegExp(`/businesses/${slug}\\b`),
+      })),
     });
     await setLocaleCookie(page, baseURL, 'en');
 
-    const apiRes = await request.get(`/api/v1/rate/businesses/${slug}`);
-    expect(apiRes.status()).toBe(404);
-    const apiJson = (await apiRes.json()) as { ok?: boolean; code?: string };
-    expect(apiJson.ok).toBe(false);
-    expect(apiJson.code).toBe('BUSINESS_NOT_FOUND');
+    for (const slug of hiddenSlugs) {
+      const apiRes = await request.get(`/api/v1/rate/businesses/${slug}`);
+      expect(apiRes.status(), `/api/v1/rate/businesses/${slug}`).toBe(404);
+      const apiJson = (await apiRes.json()) as { ok?: boolean; code?: string };
+      expect(apiJson.ok).toBe(false);
+      expect(apiJson.code).toBe('BUSINESS_NOT_FOUND');
 
-    const pageRes = await page.goto(`/businesses/${slug}`);
-    expect(pageRes?.status()).toBe(404);
-    const robotsMetaContents = await page
-      .locator('meta[name="robots"]')
-      .evaluateAll((els) => els.map((el) => el.getAttribute('content') ?? ''));
-    expect(robotsMetaContents.length).toBeGreaterThan(0);
-    for (const content of robotsMetaContents) {
-      expect(content).toMatch(/noindex/i);
+      const pageRes = await page.goto(`/businesses/${slug}`);
+      expect(pageRes?.status(), `/businesses/${slug}`).toBe(404);
+      const robotsMetaContents = await page
+        .locator('meta[name="robots"]')
+        .evaluateAll((els) =>
+          els.map((el) => el.getAttribute('content') ?? '')
+        );
+      expect(robotsMetaContents.length).toBeGreaterThan(0);
+      for (const content of robotsMetaContents) {
+        expect(content).toMatch(/noindex/i);
+      }
+      await assertFiveStarOnlyRatings(page, `/businesses/${slug}`);
     }
-    await assertFiveStarOnlyRatings(page, `/businesses/${slug}`);
     errors.assertNoUnexpectedErrors();
   });
 });
