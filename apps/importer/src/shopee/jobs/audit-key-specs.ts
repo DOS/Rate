@@ -189,7 +189,8 @@ export async function runKeySpecAudit(
   now: Date = new Date()
 ): Promise<KeySpecAudit> {
   const masters = await readRuleMasters(supabase);
-  // First pass: which custom-field masters miss a key at all (the cheap check, no listings).
+  // First pass: which custom-field masters miss a key at all (the cheap check, no listings;
+  // with no plan yet every one of them reads as not fillable, so both lists are candidates).
   const firstPass = buildKeySpecReport({
     generatedAt: now.toISOString(),
     masters,
@@ -254,7 +255,7 @@ if (isDirectExecution) {
         ? JSON.stringify({ ...report, pinnedPlan: { only, expect } }, null, 2)
         : format === 'only'
           ? only
-          : formatKeySpecMarkdown(report, report.onlyKeys.length > 0 ? { only, expect } : null);
+          : formatKeySpecMarkdown(report);
     process.stdout.write(`${text}\n`);
   })().catch((err: unknown) => {
     logger.error(

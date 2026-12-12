@@ -145,10 +145,25 @@ export function buildKeySpecReport(input: {
 
 const mdRow = (cells: ReadonlyArray<string | number>) => `| ${cells.join(' | ')} |`;
 
-export function formatKeySpecMarkdown(
-  report: KeySpecReport,
-  pin: { readonly only: string; readonly expect: number } | null
-): string {
+/** Most keys in one pinned `--only` (the job rejects an argument over 65,536 characters). */
+export const PIN_BATCH_SIZE = 400;
+
+/**
+ * The pinned plan as batches of at most `PIN_BATCH_SIZE` model keys. Each fillable master gains
+ * at least one required key, so a batch changes exactly as many masters as it names: that is its
+ * `--expect`. A key with whitespace would be rejected by the job and is left out.
+ */
+export function pinBatches(onlyKeys: readonly string[]): { only: string; expect: number }[] {
+  const keys = onlyKeys.filter(k => k !== '' && !/[\s,]/u.test(k));
+  const out: { only: string; expect: number }[] = [];
+  for (let i = 0; i < keys.length; i += PIN_BATCH_SIZE) {
+    const batch = keys.slice(i, i + PIN_BATCH_SIZE);
+    out.push({ only: batch.join(','), expect: batch.length });
+  }
+  return out;
+}
+
+export function formatKeySpecMarkdown(report: KeySpecReport): string {
   const lines: string[] = [];
   lines.push(`# Required key specs coverage (${report.generatedAt.slice(0, 10)})`, '');
   lines.push(
@@ -170,15 +185,21 @@ export function formatKeySpecMarkdown(
     `Fillable now from the masters' own sources (titles, listing metadata, \`custom:*\` attributes): ${report.fillable.length}. Not fillable (no source states it): ${report.unfillable.length}. Need a sourced seed (key_specs): ${report.needsSeed.length}.`,
     ''
   );
-  if (pin) {
+  const batches = pinBatches(report.onlyKeys);
+  if (batches.length > 0) {
     lines.push(
       '## Pinned backfill plan (Rate-Services: dry run first, then apply with the same --expect)',
-      '',
-      '```',
-      `backfill-custom-fields --only ${pin.only} --include-non-thin --expect ${pin.expect}`,
-      '```',
       ''
     );
+    batches.forEach((b, i) => {
+      if (batches.length > 1) lines.push(`Batch ${i + 1} of ${batches.length}:`);
+      lines.push(
+        '```',
+        `backfill-custom-fields --only ${b.only} --include-non-thin --expect ${b.expect}`,
+        '```',
+        ''
+      );
+    });
   }
   const section = (
     title: string,

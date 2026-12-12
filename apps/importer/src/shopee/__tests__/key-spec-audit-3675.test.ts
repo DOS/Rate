@@ -7,9 +7,13 @@ import { describe, it } from 'node:test';
 import {
   buildKeySpecReport,
   formatKeySpecMarkdown,
+  pinBatches,
+  PIN_BATCH_SIZE,
   requiredKeysFilledBy,
   type KeySpecMaster,
 } from '../key-spec-audit.js';
+import { GAP_FILL_KEYS_BY_CATEGORY, GAP_KEY_ALIASES } from '../custom-field-gap.js';
+import { REQUIRED_KEY_SPECS_BY_CATEGORY } from '@repo/shared-data/rules';
 import { parseArgs, runKeySpecAudit } from '../jobs/audit-key-specs.js';
 import {
   parseBackfillCustomFieldsArgs,
@@ -77,6 +81,53 @@ describe('requiredKeysFilledBy', () => {
     // A key the plan adds but the master does not miss, or an unrelated key, fills nothing.
     assert.deepEqual(requiredKeysFilledBy('refrigerators', ['inverter'], ['capacity_liters']), []);
     assert.deepEqual(requiredKeysFilledBy('places', ['x'], ['x']), []);
+  });
+});
+
+describe('pinBatches', () => {
+  it('splits a long plan so no --only argument exceeds the job limit', () => {
+    const keys = Array.from({ length: PIN_BATCH_SIZE * 2 + 5 }, (_, i) => `brand:model-${i}:std`);
+    const batches = pinBatches(keys);
+    assert.deepEqual(
+      batches.map(b => b.expect),
+      [PIN_BATCH_SIZE, PIN_BATCH_SIZE, 5]
+    );
+    for (const b of batches) assert.ok(b.only.length < 65_536);
+    assert.equal(
+      batches
+        .map(b => b.only)
+        .join(',')
+        .split(',').length,
+      keys.length
+    );
+  });
+
+  it('leaves out a key the job would reject', () => {
+    assert.deepEqual(pinBatches(['a:b:c', 'has space', 'x,y', '']), [{ only: 'a:b:c', expect: 1 }]);
+    assert.deepEqual(pinBatches([]), []);
+  });
+});
+
+describe('the required keys stay in step with the gap-fill keys', () => {
+  it('every custom_fields key is a gap-fill key of its category and aliases are known', () => {
+    for (const [slug, rule] of Object.entries(REQUIRED_KEY_SPECS_BY_CATEGORY)) {
+      if (rule.store !== 'custom_fields') continue;
+      const allowed = GAP_FILL_KEYS_BY_CATEGORY[slug];
+      assert.ok(allowed, `${slug} has gap-fill keys`);
+      for (const spec of rule.keys) {
+        assert.ok(allowed.includes(spec.key), `${slug}.${spec.key} is a gap-fill key`);
+        for (const alias of spec.aliases ?? []) {
+          // Either the alias pair is in GAP_KEY_ALIASES, or it is another gap-fill key of the
+          // category (capacity_btu states the size hp_rating states).
+          const paired =
+            GAP_KEY_ALIASES[alias] === spec.key ||
+            GAP_KEY_ALIASES[spec.key] === alias ||
+            allowed.includes(alias) ||
+            allowed.includes(GAP_KEY_ALIASES[alias] ?? '');
+          assert.ok(paired, `${slug}.${spec.key} alias ${alias} is known`);
+        }
+      }
+    }
   });
 });
 
@@ -155,11 +206,11 @@ describe('buildKeySpecReport', () => {
   });
 
   it('renders the markdown with the pinned plan only when there is one', () => {
-    const md = formatKeySpecMarkdown(report, { only: 'fridge:fillable', expect: 1 });
+    const md = formatKeySpecMarkdown(report);
     assert.match(md, /3 miss a required key \(a report, not a publishing gate\)/);
     assert.match(md, /backfill-custom-fields --only fridge:fillable --include-non-thin --expect 1/);
     assert.match(md, /tab:samsung-noram \(tablets\): missing ram/);
-    assert.doesNotMatch(formatKeySpecMarkdown(report, null), /Pinned backfill plan/);
+    assert.doesNotMatch(formatKeySpecMarkdown({ ...report, onlyKeys: [] }), /Pinned backfill plan/);
   });
 });
 
