@@ -22,6 +22,12 @@ export interface RequiredKeySpec {
    * missing it (Apple does not publish RAM).
    */
   readonly notPublishedByMaker?: readonly string[];
+  /**
+   * Model keys that are exempt for this key, each with the reason. For a master whose official
+   * page does not give one value: the maker sells that storage variant in several RAM sizes, so
+   * any single value would be a guess.
+   */
+  readonly notStatedForModelKeys?: Readonly<Record<string, string>>;
 }
 
 export interface RequiredKeySpecRule {
@@ -31,6 +37,22 @@ export interface RequiredKeySpecRule {
 
 const APPLE_NO_RAM = ['apple'] as const;
 
+/**
+ * Phones whose official page sells the stored storage variant in more than one RAM size
+ * (checked 2026-12-12 on the maker's Vietnam page; the seed leaves the RAM out on purpose).
+ */
+const RAM_SOLD_IN_SEVERAL_SIZES: Readonly<Record<string, string>> = {
+  'honor:600:256gb': 'honor.com/vn lists 8GB+256GB and 12GB+256GB',
+  'honor:x9d:256gb': 'honor.com/vn lists 8GB+256GB and 12GB+256GB',
+  'oppo:a7-pro:256gb': 'oppo.com/vn lists 6GB+256GB and 8GB+256GB',
+  'samsung:galaxy-a27:128gb':
+    'Samsung Vietnam sells SM-A276B in 6GB/128GB and 8GB/128GB',
+  'samsung:galaxy-a37:128gb':
+    'samsung.com/vn lists 128GB with 6GB and with 8GB',
+  'xiaomi:redmi-note-17-pro:256gb':
+    'mi.com/vn lists 6GB+256GB, 8GB+256GB and 12GB+256GB',
+};
+
 // The table is a plain const that is exported below: the browser-safety test in
 // shared-data.test.ts scans each exported statement of the compiled file for import specifiers,
 // and a string literal inside an `export const` initializer would read as one.
@@ -39,7 +61,11 @@ const REQUIRED_KEY_SPECS: Record<string, RequiredKeySpecRule> = {
     store: 'key_specs',
     keys: [
       { key: 'chip' },
-      { key: 'ram', notPublishedByMaker: APPLE_NO_RAM },
+      {
+        key: 'ram',
+        notPublishedByMaker: APPLE_NO_RAM,
+        notStatedForModelKeys: RAM_SOLD_IN_SEVERAL_SIZES,
+      },
       { key: 'storage' },
       { key: 'battery' },
     ],
@@ -64,7 +90,12 @@ const REQUIRED_KEY_SPECS: Record<string, RequiredKeySpecRule> = {
   },
   smartwatches: {
     store: 'key_specs',
-    keys: [{ key: 'screen' }, { key: 'battery' }, { key: 'chip' }],
+    // Huawei's Vietnam watch pages state no chip (checked 2026-12-12 on seven models).
+    keys: [
+      { key: 'screen' },
+      { key: 'battery' },
+      { key: 'chip', notPublishedByMaker: ['huawei'] },
+    ],
   },
   earbuds: { store: 'key_specs', keys: [{ key: 'battery' }] },
   refrigerators: {
@@ -156,6 +187,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
 export function missingRequiredKeySpecs(input: {
   categorySlug: string;
   brand?: string | null;
+  modelKey?: string | null;
   keySpecs?: unknown;
   customFields?: unknown;
 }): string[] {
@@ -167,6 +199,7 @@ export function missingRequiredKeySpecs(input: {
     rule.store === 'key_specs' ? input.keySpecs : input.customFields;
   const record = isRecord(source) ? source : {};
   const brand = (input.brand ?? '').trim().toLowerCase();
+  const modelKey = (input.modelKey ?? '').trim();
   const missing: string[] = [];
   for (const spec of rule.keys) {
     const names = [spec.key, ...(spec.aliases ?? [])];
@@ -175,6 +208,13 @@ export function missingRequiredKeySpecs(input: {
     )
       continue;
     if (brand !== '' && spec.notPublishedByMaker?.includes(brand)) continue;
+    if (
+      modelKey !== '' &&
+      spec.notStatedForModelKeys &&
+      Object.hasOwn(spec.notStatedForModelKeys, modelKey)
+    ) {
+      continue;
+    }
     missing.push(spec.key);
   }
   return missing;

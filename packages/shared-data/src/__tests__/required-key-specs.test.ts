@@ -111,6 +111,63 @@ function testMakerDoesNotPublish(): void {
   );
 }
 
+function testExceptionsForWhatTheMakerDoesNotState(): void {
+  const noRam = { chip: 'x', storage: '256GB', battery: 'b' };
+  // A phone sold in several RAM sizes for one storage variant: exempt by model key only.
+  assert.deepEqual(
+    missingRequiredKeySpecs({
+      categorySlug: 'smartphones',
+      brand: 'Honor',
+      modelKey: 'honor:600:256gb',
+      keySpecs: noRam,
+    }),
+    []
+  );
+  assert.deepEqual(
+    missingRequiredKeySpecs({
+      categorySlug: 'smartphones',
+      brand: 'Honor',
+      modelKey: 'honor:600:512gb',
+      keySpecs: noRam,
+    }),
+    ['ram']
+  );
+  assert.deepEqual(
+    missingRequiredKeySpecs({
+      categorySlug: 'smartphones',
+      brand: 'Honor',
+      keySpecs: noRam,
+    }),
+    ['ram']
+  );
+  assert.deepEqual(
+    missingRequiredKeySpecs({
+      categorySlug: 'smartphones',
+      modelKey: '__proto__',
+      keySpecs: noRam,
+    }),
+    ['ram']
+  );
+  // Huawei's watch pages state no chip; another maker still needs one.
+  const watch = { screen: 's', battery: 'b' };
+  assert.deepEqual(
+    missingRequiredKeySpecs({
+      categorySlug: 'smartwatches',
+      brand: 'Huawei',
+      keySpecs: watch,
+    }),
+    []
+  );
+  assert.deepEqual(
+    missingRequiredKeySpecs({
+      categorySlug: 'smartwatches',
+      brand: 'Garmin',
+      keySpecs: watch,
+    }),
+    ['chip']
+  );
+}
+
 function testCustomFieldCategories(): void {
   // `false` is a stated fact ("no inverter"); aliases count.
   assert.deepEqual(
@@ -178,6 +235,7 @@ function testUnknownCategoryAndHostileInput(): void {
 testRuleShape();
 testKeySpecsCategories();
 testMakerDoesNotPublish();
+testExceptionsForWhatTheMakerDoesNotState();
 testCustomFieldCategories();
 testUnknownCategoryAndHostileInput();
 console.log('required-key-specs tests passed');
