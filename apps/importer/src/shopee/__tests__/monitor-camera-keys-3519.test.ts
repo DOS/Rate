@@ -55,7 +55,8 @@ test('#3519 monitors: "27 inch," with a comma still ends the model, and a pipe n
 test('#3519 monitors: other lines key by name and code, not by their spec list', () => {
   assert.equal(
     monitor('Màn hình Asus TUF VG279QE5A (27 inch/FHD/IPS/146Hz/1ms/loa)'),
-    'asus:tuf-vg279qe5a:unknown'
+    // The Asus series words are no part of the key since DOS/Rate#3688.
+    'asus:vg279qe5a:unknown'
   );
   assert.equal(
     monitor(
