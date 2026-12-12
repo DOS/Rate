@@ -61,6 +61,7 @@ interface StubPipelineOptions {
     storage_gb?: number | null;
     variant_key?: string | null;
     item_id?: string | null;
+    status?: string | null;
   } | null;
   hintErr?: { message: string } | null;
   /** What the master's category and brand read returns (`category_id, brand`). */
@@ -171,12 +172,17 @@ function createPipelineStubSupabase(opts: StubPipelineOptions = {}) {
         return {
           select(_cols: string) {
             return {
-              eq(_col: string, val: string) {
+              eq(col: string, val: string) {
                 return {
                   maybeSingle() {
                     return Promise.resolve({
                       data:
-                        opts.exactMasterRow === null ? null : { id: 'item-exact-1', item_key: val },
+                        opts.exactMasterRow === null
+                          ? null
+                          : {
+                              id: col === 'id' ? val : 'item-exact-1',
+                              item_key: col === 'id' ? 'apple:by-id' : val,
+                            },
                       error: null,
                     });
                   },
@@ -916,10 +922,32 @@ async function runTests() {
     undefined,
     { masterIdHint: 'master-unknown-hint', itemIdHint: 'item-placeholder' }
   );
-  assert.notEqual(unknownItemEvents.productUpserts[0]?.item_id, 'item-placeholder');
+  assert.equal(
+    unknownItemEvents.productUpserts[0]?.item_id,
+    'item-exact-1',
+    "the Item comes from the title, not the placeholder's"
+  );
+  // The same page with a hint to an archived unknown master keeps its Item (its own path).
+  const { stub: archivedStub, events: archivedEvents } = createPipelineStubSupabase({
+    hintRow: {
+      id: 'master-unknown-archived',
+      storage_gb: null,
+      variant_key: 'unknown',
+      item_id: 'item-placeholder',
+      status: 'archived',
+    },
+  });
+  await new ShopeeIngestionPipeline({ supabaseClient: archivedStub, apiKey: '' }).ingestProduct(
+    createBaseProduct({ title: 'Điện thoại Apple iPhone 16 Pro Max 1TB Chính hãng VN/A' }),
+    undefined,
+    { masterIdHint: 'master-unknown-archived' }
+  );
+  assert.equal(archivedEvents.productUpserts[0]?.item_id, 'item-placeholder');
   // A page that states no size, or a hint to a sized master, keeps the hint as before.
   for (const [title, hintRow] of [
     ['Điện thoại Apple iPhone 16 Pro Max Chính hãng VN/A', { variant_key: 'unknown' }],
+    // A size the catalog implies (a watch sold in one storage) is not a size the title states.
+    ['Apple Watch SE 3 GPS 40mm viền nhôm dây thể thao 2026', { variant_key: 'unknown' }],
     [
       'Điện thoại Apple iPhone 16 Pro Max 1TB Chính hãng VN/A',
       { variant_key: '1024gb', storage_gb: 1024 },
