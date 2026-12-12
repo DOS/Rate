@@ -556,7 +556,10 @@ async function main() {
           ),
       };
     }
-    if (req === '@/components/providers/ClientMessages') {
+    if (
+      req === '@/components/providers/ClientMessages' ||
+      req === '@/components/product/ProductDetailClientMessages'
+    ) {
       return {
         __esModule: true,
         default: ({ children }: { children: React.ReactNode }) =>
@@ -604,7 +607,10 @@ async function main() {
           React.createElement('div', { 'data-testid': 'offers-explorer' }),
       };
     }
-    if (req === '@/components/leaderboard/ProductValueCalculator') {
+    if (
+      req === '@/components/leaderboard/ProductValueCalculator' ||
+      req === '@/components/product/DeferredValueCalculator'
+    ) {
       return {
         __esModule: true,
         default: () =>

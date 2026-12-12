@@ -1,5 +1,4 @@
 import type { Metadata } from 'next';
-import dynamic from 'next/dynamic';
 import { resolveEntityMetaDescription } from '@/lib/entity-meta-description';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { Link } from '@/lib/navigation';
@@ -33,11 +32,15 @@ import {
   withoutCurrentItemPeers,
 } from '@/lib/item-page';
 import { localizeColorNames } from '@/lib/color-names';
-import ItemVariantPicker from '@/components/product/item/ItemVariantPicker';
-import ItemVariantPanels from '@/components/product/item/ItemVariantPanels';
-import ItemLazySizePanel, {
-  type ItemSizePanelKind,
-} from '@/components/product/item/ItemLazySizePanel';
+import type { ItemSizePanelKind } from '@/components/product/item/ItemLazySizePanel';
+import {
+  LazyChainBranchesSection as ChainBranchesSection,
+  LazyItemLazySizePanel as ItemLazySizePanel,
+  LazyItemVariantPanels as ItemVariantPanels,
+  LazyItemVariantPicker as ItemVariantPicker,
+  LazyPlaceGooglePhotos as PlaceGooglePhotos,
+  LazyReverseRelatedItemsSection as ReverseRelatedItemsSection,
+} from '@/components/product/LazyProductSectionLoaders';
 import { shouldLazyLoadSizes } from '@/lib/item-size-panel';
 import {
   getCachedChainBranches,
@@ -66,7 +69,6 @@ import {
 } from '@/lib/rate-api';
 import { imageCandidates } from '@/lib/image-placeholder';
 import ImagePlaceholder from '@/components/elementary/ImagePlaceholder';
-import PlaceGooglePhotos from '@/components/product/PlaceGooglePhotos';
 import { loadPlacePhotoBridge } from '@/server/rate/place-photo-bridge-loader';
 import ProductImage from '@/components/elementary/ProductImage';
 import ProductHeroGallery from '@/components/product/ProductHeroGallery';
@@ -208,7 +210,7 @@ import {
   deviceImageSrcSet,
 } from '@/lib/device-images';
 import ProductShareAuditButton from '@/components/leaderboard/ProductShareAuditButton';
-import ProductValueCalculator from '@/components/leaderboard/ProductValueCalculator';
+import DeferredProductValueCalculator from '@/components/product/DeferredValueCalculator';
 import ProductOffersExplorer, {
   type OfferStoreBrandTile,
 } from '@/components/leaderboard/ProductOffersExplorer';
@@ -219,11 +221,6 @@ import PlaceDetailsSection, {
 import PlacePhotoGallerySection from '@/components/places/PlacePhotoGallerySection';
 import specStyles from '@/components/product/SpecsSection.module.css';
 import RelatedItemsFields from '@/components/item/RelatedItemsFields';
-import ReverseRelatedItemsSection from '@/components/item/ReverseRelatedItemsSection';
-
-const ChainBranchesSection = dynamic(
-  () => import('@/components/item/ChainBranchesSection')
-);
 import { EMPTY_CHAIN_BRANCHES_PAYLOAD } from '@/lib/chain-branches';
 import { EMPTY_ITEM_RELATIONS } from '@/lib/item-relations';
 
@@ -270,7 +267,11 @@ import {
 } from '@/lib/place-details';
 import { localizeVietnamCityNames } from '@/lib/vietnam-city-names';
 import { pickEffectivePriceCandidates } from '@/lib/effective-price';
-import ClientMessages from '@/components/providers/ClientMessages';
+import ProductDetailClientMessages from '@/components/product/ProductDetailClientMessages';
+import {
+  compactProductPointsForClient,
+  compactRadarSignalForClient,
+} from '@/components/product/compact-client-props';
 import {
   applyCategorySpecTemplate,
   getCategorySpecTemplate,
@@ -937,16 +938,20 @@ export async function ProductDetailView({
   const peerRadarIndex: RadarIndex = new Map(
     relatedCompetitors.map((peer, i) => [
       peer.slug,
-      computeProductRadarSignal(
-        peer,
-        (competitorOffers[i] ?? []).filter((o) => isOfferCurrent(o))
+      compactRadarSignalForClient(
+        computeProductRadarSignal(
+          peer,
+          (competitorOffers[i] ?? []).filter((o) => isOfferCurrent(o))
+        )
       ),
     ])
   );
 
   // A sold-out listing's last price is no deal (DOS/Rate#1141).
   const inStockOffers = offers.filter((o) => isOfferCurrent(o));
-  const radarSignal = computeProductRadarSignal(product, inStockOffers);
+  const radarSignal = compactRadarSignalForClient(
+    computeProductRadarSignal(product, inStockOffers)
+  );
   // The Item page's name and "from" price span its sizes.
   const formattedProductName = formatProductDisplayTitle(product, locale, {
     categorySlug,
@@ -1407,7 +1412,7 @@ export async function ProductDetailView({
     product: withFormattedDisplayName(v.product, locale, { categorySlug }),
     offers: v.offers,
     priceHistory: v.priceHistory,
-    radarSignal: v.radarSignal,
+    radarSignal: compactRadarSignalForClient(v.radarSignal),
     minPrice: productMarketStats(v.product).minPrice,
     emptyText:
       v.product.id === product.id ? pageEmptyOffersText : t('noOffersYet'),
@@ -1543,7 +1548,7 @@ export async function ProductDetailView({
       product: withFormattedDisplayName(v.product, locale, { categorySlug }),
       offers: v.offers,
       priceHistory: v.priceHistory,
-      radarSignal: v.radarSignal,
+      radarSignal: compactRadarSignalForClient(v.radarSignal),
       stats,
       saleState: sizeSaleState,
       saleStateKey:
@@ -1892,8 +1897,44 @@ export async function ProductDetailView({
     loading: t('googlePhotosLoading'),
     none: t('googlePhotosNone'),
   };
+  const hasReverseRelations =
+    itemRelations.reverse.length > 0 ||
+    itemRelations.reverse_stats.some((s) => s.item_count > 0);
+  const showChainBranches =
+    (isChainEntity || isBankEntity) &&
+    (chainBranches.total > 0 || chainBranches.branches.length > 0);
+  const hasOffersOrHistory =
+    !isNonRetailEntity ||
+    (!isOrganization && offers.length > 0) ||
+    (!isOrganization && Boolean(itemPage && itemPage.unknownOffers.length > 0));
+  const showValueCalculator =
+    !isNonRetailEntity &&
+    effectiveCurrency !== 'PCT' &&
+    !isServiceCategorySlug(categorySlug) &&
+    !isWaveE3CategorySlug(categorySlug);
+  const showPriceWatch = isItemGroup
+    ? itemVariants.some(
+        (v) =>
+          freshMarketStats(productMarketStats(v.product), v.offers).minPrice > 0
+      )
+    : !isNonRetailEntity && currentMinPrice > 0;
+  const compactProductPoints = compactProductPointsForClient(
+    productPointsData.rows
+  );
+  const extraPointCriterionKeys: string[] = [];
+  for (const row of compactProductPoints) {
+    if (row.criterion_key) extraPointCriterionKeys.push(row.criterion_key);
+  }
+  for (const rev of reviews) {
+    if (rev.criteria_ratings && typeof rev.criteria_ratings === 'object') {
+      for (const k of Object.keys(rev.criteria_ratings)) {
+        extraPointCriterionKeys.push(k);
+      }
+    }
+  }
+
   return (
-    <ClientMessages
+    <ProductDetailClientMessages
       scope={
         isChainEntity
           ? 'chainDetail'
@@ -1901,6 +1942,17 @@ export async function ProductDetailView({
             ? 'bankDetail'
             : 'productDetail'
       }
+      options={{
+        categorySlug,
+        hasOffersOrHistory,
+        showValueCalculator,
+        lazySizes,
+        hasReverseRelations,
+        showChainBranches,
+        showPriceWatch,
+        showSocialSignals: true,
+        extraPointCriterionKeys,
+      }}
     >
       <PageShell
         locale={locale}
@@ -2706,7 +2758,7 @@ export async function ProductDetailView({
                   initialNextCursor={reviewPage.nextCursor}
                   totalReviewCount={reviewPage.totalCount}
                   summary={reviewSummary}
-                  productPoints={productPointsData.rows}
+                  productPoints={compactProductPoints}
                   productPointsReviewCount={productPointsData.reviewCount}
                   radarSignal={radarSignal}
                   useReviewFormV2={
@@ -2796,17 +2848,18 @@ export async function ProductDetailView({
                 )}
 
               {/* Interactive Value Efficiency & 2-Year Ownership Calculator (#62) */}
-              {!isNonRetailEntity &&
-                effectiveCurrency !== 'PCT' &&
-                !isServiceCategorySlug(categorySlug) &&
-                !isWaveE3CategorySlug(categorySlug) &&
+              {showValueCalculator &&
                 (() => {
                   const lbScored = scoreMasterProductForLeaderboard(
                     product,
                     'combined'
                   );
                   return (
-                    <ProductValueCalculator
+                    <DeferredProductValueCalculator
+                      placeholderEyebrow={t('valueCalcEyebrow')}
+                      placeholderHeading={t('valueCalcHeading', {
+                        name: formattedProductName,
+                      })}
                       productName={formattedProductName}
                       brand={product.brand}
                       categorySlug={categorySlug}
@@ -3627,7 +3680,7 @@ export async function ProductDetailView({
         </div>
         <CompareTrayBar />
       </PageShell>
-    </ClientMessages>
+    </ProductDetailClientMessages>
   );
 }
 
