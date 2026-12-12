@@ -7,6 +7,7 @@ import {
 import {
   PLACE_PHOTO_BUCKET,
   PLACE_PHOTO_MODERATION_REASON_MAX,
+  batchLookupPlaceSummaries,
   buildPlacePhotosResponseHeaders,
   getPlacePhotosAdminClient,
   isSchemaUnavailableError,
@@ -114,16 +115,31 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const photos: PlacePhotoApiItem[] = [];
+  const rawPhotos: PlacePhotoApiItem[] = [];
   for (const raw of Array.isArray(data) ? data : []) {
     if (!raw || typeof raw !== 'object') continue;
     const item = toPlacePhotoApiItem(raw as Record<string, unknown>, {
       includeModeration: true,
     });
     if (item) {
-      photos.push(item);
+      rawPhotos.push(item);
     }
   }
+
+  const placeSummaries = await batchLookupPlaceSummaries(
+    adminClient,
+    'master_products',
+    rawPhotos.map((photo) => photo.place_id)
+  );
+
+  const photos: PlacePhotoApiItem[] = rawPhotos.map((photo) => {
+    const summary = placeSummaries.get(photo.place_id.toLowerCase());
+    return {
+      ...photo,
+      place_title: summary?.place_title ?? null,
+      place_slug: summary?.place_slug ?? null,
+    };
+  });
 
   return NextResponse.json(
     { ok: true, data: { photos } },

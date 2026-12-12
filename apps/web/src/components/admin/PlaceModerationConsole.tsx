@@ -93,6 +93,8 @@ export type BatchModerationAction = 'approve' | 'reject';
 export interface AdminPlacePhoto {
   readonly id: string;
   readonly place_id: string;
+  readonly place_title?: string | null;
+  readonly place_slug?: string | null;
   readonly uploader_display_name: string;
   readonly source: 'owner' | 'review';
   readonly review_id: string | null;
@@ -110,6 +112,8 @@ export interface AdminPlacePhoto {
 export interface AdminPlaceClaim {
   readonly id: string;
   readonly item_id: string;
+  readonly place_title?: string | null;
+  readonly place_slug?: string | null;
   readonly merchant_id: string | null;
   readonly claimant_user_id?: string;
   readonly business_email: string | null;
@@ -1019,6 +1023,8 @@ export function filterModerationPhotos(
     matchesModerationTokens(tokens, [
       photo.id,
       photo.place_id,
+      photo.place_title,
+      photo.place_slug,
       photo.uploader_display_name,
       photo.review_id,
       photo.moderation_reason,
@@ -1039,6 +1045,8 @@ export function filterModerationClaims(
     matchesModerationTokens(tokens, [
       claim.id,
       claim.item_id,
+      claim.place_title,
+      claim.place_slug,
       claim.merchant_id,
       claim.claimant_user_id,
       claim.business_email,
@@ -1055,6 +1063,91 @@ export function filterModerationClaims(
       readMetadataString(claim.metadata, 'slug'),
       readMetadataString(claim.metadata, 'domain'),
     ])
+  );
+}
+
+export function formatModerationPlaceDisplay(item: {
+  readonly place_title?: string | null;
+  readonly place_slug?: string | null;
+}): { readonly title: string | null; readonly slug: string | null } {
+  const title =
+    typeof item.place_title === 'string' && item.place_title.trim().length > 0
+      ? item.place_title.trim()
+      : null;
+  const slug =
+    typeof item.place_slug === 'string' && item.place_slug.trim().length > 0
+      ? item.place_slug.trim()
+      : null;
+  return { title, slug };
+}
+
+export function formatModerationPhotoLabel(photo: AdminPlacePhoto): string {
+  const { title, slug } = formatModerationPlaceDisplay(photo);
+  const placeLabel = title ?? slug ?? photo.place_id;
+  return `${photo.uploader_display_name} (${placeLabel})`;
+}
+
+export function formatModerationClaimLabel(claim: AdminPlaceClaim): string {
+  const { title, slug } = formatModerationPlaceDisplay(claim);
+  const placeLabel = title ?? slug;
+  if (placeLabel && claim.business_email) {
+    return `${placeLabel} (${claim.business_email})`;
+  }
+  return placeLabel ?? claim.business_email ?? claim.item_id;
+}
+
+export interface ModerationPlaceSummaryProps {
+  readonly placeTitle?: string | null;
+  readonly placeSlug?: string | null;
+  readonly fallbackId: string;
+  readonly fallbackLabel: string;
+  readonly testId?: string;
+}
+
+export function ModerationPlaceSummary({
+  placeTitle,
+  placeSlug,
+  fallbackId,
+  fallbackLabel,
+  testId,
+}: ModerationPlaceSummaryProps) {
+  const { title, slug } = formatModerationPlaceDisplay({
+    place_title: placeTitle,
+    place_slug: placeSlug,
+  });
+
+  if (!title && !slug) {
+    return (
+      <div
+        className="flex min-w-0 flex-wrap items-baseline gap-x-[6px] gap-y-[2px] text-[13px]"
+        data-testid={testId}
+      >
+        <span className="font-semibold text-fg-secondary">
+          {fallbackLabel}:
+        </span>
+        <span className="rate-mono break-all text-fg-primary">
+          {fallbackId}
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="flex min-w-0 flex-wrap items-baseline gap-x-[8px] gap-y-[2px]"
+      data-testid={testId}
+    >
+      {title && (
+        <h3 className="m-[0px]! text-[15px]! leading-[1.35]! font-bold! text-fg-primary!">
+          {title}
+        </h3>
+      )}
+      {slug && (
+        <code className="rate-mono break-all text-[12px] text-fg-secondary">
+          /{slug}
+        </code>
+      )}
+    </div>
   );
 }
 
@@ -2533,9 +2626,7 @@ export default function PlaceModerationConsole({
       );
       return {
         ids: matched.map((item) => item.id),
-        labels: matched.map(
-          (item) => `${item.uploader_display_name} (${item.place_id})`
-        ),
+        labels: matched.map((item) => formatModerationPhotoLabel(item)),
       };
     }
     if (scope === 'claims') {
@@ -2545,7 +2636,7 @@ export default function PlaceModerationConsole({
       );
       return {
         ids: matched.map((item) => item.id),
-        labels: matched.map((item) => item.business_email ?? item.item_id),
+        labels: matched.map((item) => formatModerationClaimLabel(item)),
       };
     }
     if (scope === 'businesses') {
@@ -2670,8 +2761,7 @@ export default function PlaceModerationConsole({
           action,
           items: targetItems,
           getId: (item) => item.id,
-          getLabel: (item) =>
-            `${item.uploader_display_name} (${item.place_id})`,
+          getLabel: (item) => formatModerationPhotoLabel(item),
           executeItem: (item) => {
             const rowNote = (photoReasons[item.id] ?? '').trim();
             return executePhotoModerationRequest(
@@ -2703,7 +2793,7 @@ export default function PlaceModerationConsole({
           action,
           items: targetItems,
           getId: (item) => item.id,
-          getLabel: (item) => item.business_email ?? item.item_id,
+          getLabel: (item) => formatModerationClaimLabel(item),
           executeItem: (item) => {
             const rowNote = (claimNotes[item.id] ?? '').trim();
             return executeClaimModerationRequest(
@@ -3332,7 +3422,11 @@ export default function PlaceModerationConsole({
                   const safeThumb = isSafeImageUrl(photo.thumb_url)
                     ? photo.thumb_url
                     : '';
-                  const itemLabel = `${photo.uploader_display_name} (${photo.place_id})`;
+                  const photoPlace = formatModerationPlaceDisplay(photo);
+                  const hasPhotoPlaceMeta = Boolean(
+                    photoPlace.title || photoPlace.slug
+                  );
+                  const itemLabel = formatModerationPhotoLabel(photo);
                   return (
                     <Card key={photo.id} data-testid={`photo-row-${photo.id}`}>
                       <CardContent className="flex flex-col gap-[14px] sm:flex-row">
@@ -3396,6 +3490,14 @@ export default function PlaceModerationConsole({
                             )}
                           </div>
 
+                          <ModerationPlaceSummary
+                            placeTitle={photo.place_title}
+                            placeSlug={photo.place_slug}
+                            fallbackId={photo.place_id}
+                            fallbackLabel={copy.placeIdLabel}
+                            testId={`photo-place-summary-${photo.id}`}
+                          />
+
                           <dl className="m-[0px] grid grid-cols-1 gap-x-[16px] gap-y-[6px] text-[13px] sm:grid-cols-2">
                             <div>
                               <dt className="inline font-semibold text-fg-secondary">
@@ -3413,14 +3515,16 @@ export default function PlaceModerationConsole({
                                 {photo.width} x {photo.height}
                               </dd>
                             </div>
-                            <div className="min-w-0 break-all">
-                              <dt className="inline font-semibold text-fg-secondary">
-                                {copy.placeIdLabel}:{' '}
-                              </dt>
-                              <dd className="rate-mono m-[0px] inline text-fg-primary">
-                                {photo.place_id}
-                              </dd>
-                            </div>
+                            {hasPhotoPlaceMeta && (
+                              <div className="min-w-0 break-all">
+                                <dt className="inline font-semibold text-fg-secondary">
+                                  {copy.placeIdLabel}:{' '}
+                                </dt>
+                                <dd className="rate-mono m-[0px] inline text-fg-primary">
+                                  {photo.place_id}
+                                </dd>
+                              </div>
+                            )}
                             <div>
                               <dt className="inline font-semibold text-fg-secondary">
                                 {copy.createdAtLabel}:{' '}
@@ -3602,7 +3706,11 @@ export default function PlaceModerationConsole({
                   );
                   const isTerminal =
                     claim.status === 'rejected' || claim.status === 'revoked';
-                  const itemLabel = claim.business_email ?? claim.item_id;
+                  const claimPlace = formatModerationPlaceDisplay(claim);
+                  const hasClaimPlaceMeta = Boolean(
+                    claimPlace.title || claimPlace.slug
+                  );
+                  const itemLabel = formatModerationClaimLabel(claim);
 
                   return (
                     <Card key={claim.id} data-testid={`claim-row-${claim.id}`}>
@@ -3644,15 +3752,25 @@ export default function PlaceModerationConsole({
                           </span>
                         </div>
 
+                        <ModerationPlaceSummary
+                          placeTitle={claim.place_title}
+                          placeSlug={claim.place_slug}
+                          fallbackId={claim.item_id}
+                          fallbackLabel={copy.itemIdLabel}
+                          testId={`claim-place-summary-${claim.id}`}
+                        />
+
                         <dl className="m-[0px] grid grid-cols-1 gap-x-[16px] gap-y-[6px] text-[13px] sm:grid-cols-2">
-                          <div className="min-w-0 break-all">
-                            <dt className="inline font-semibold text-fg-secondary">
-                              {copy.itemIdLabel}:{' '}
-                            </dt>
-                            <dd className="rate-mono m-[0px] inline text-fg-primary">
-                              {claim.item_id}
-                            </dd>
-                          </div>
+                          {hasClaimPlaceMeta && (
+                            <div className="min-w-0 break-all">
+                              <dt className="inline font-semibold text-fg-secondary">
+                                {copy.itemIdLabel}:{' '}
+                              </dt>
+                              <dd className="rate-mono m-[0px] inline text-fg-primary">
+                                {claim.item_id}
+                              </dd>
+                            </div>
+                          )}
                           {claim.claimant_user_id && (
                             <div className="min-w-0 break-all">
                               <dt className="inline font-semibold text-fg-secondary">
@@ -4410,7 +4528,7 @@ export default function PlaceModerationConsole({
           {previewPhoto && isSafeImageUrl(previewPhoto.url) && (
             <img
               src={previewPhoto.url}
-              alt={`${previewPhoto.uploader_display_name} - ${previewPhoto.place_id}`}
+              alt={`${previewPhoto.uploader_display_name} - ${formatModerationPlaceDisplay(previewPhoto).title ?? formatModerationPlaceDisplay(previewPhoto).slug ?? previewPhoto.place_id}`}
               className="mx-auto max-h-[65dvh] w-auto max-w-full rounded-[10px] border-[1px] border-solid border-border-subtle object-contain"
             />
           )}
@@ -4511,7 +4629,7 @@ export default function PlaceModerationConsole({
         <div className="min-h-0 flex-1 overflow-y-auto px-[20px] py-[16px]">
           {confirmRevokeClaim && (
             <p className="mt-[0px]! mb-[12px]! text-[13px]! font-semibold text-fg-primary!">
-              {confirmRevokeClaim.business_email ?? confirmRevokeClaim.item_id}
+              {formatModerationClaimLabel(confirmRevokeClaim)}
             </p>
           )}
           <label

@@ -6,6 +6,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import PlaceModerationConsole, {
+  ModerationPlaceSummary,
   canApplyBusinessBatchAction,
   canApplyClaimBatchAction,
   canApplyListingBatchAction,
@@ -14,6 +15,9 @@ import PlaceModerationConsole, {
   filterModerationBusinesses,
   filterModerationClaims,
   filterModerationPhotos,
+  formatModerationClaimLabel,
+  formatModerationPhotoLabel,
+  formatModerationPlaceDisplay,
   normalizeModerationSearchText,
   pruneSelectionIds,
   removeSelectionIds,
@@ -262,6 +266,8 @@ async function main() {
     {
       id: '11111111-1111-4111-8111-111111111101',
       place_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01',
+      place_title: 'Cà Phê Sài Gòn',
+      place_slug: 'ca-phe-sai-gon',
       uploader_display_name: 'Nguyễn Văn An',
       source: 'owner',
       review_id: null,
@@ -279,6 +285,8 @@ async function main() {
     {
       id: '22222222-2222-4222-8222-222222222202',
       place_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb02',
+      place_title: 'Phở Bò Hà Nội',
+      place_slug: 'pho-bo-ha-noi',
       uploader_display_name: 'Trần Bình',
       source: 'review',
       review_id: '99999999-9999-4999-8999-999999999889',
@@ -296,6 +304,8 @@ async function main() {
     {
       id: '33333333-3333-4333-8333-333333333303',
       place_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa03',
+      place_title: null,
+      place_slug: null,
       uploader_display_name: 'Le Minh',
       source: 'review',
       review_id: '99999999-9999-4999-8999-999999999901',
@@ -334,6 +344,16 @@ async function main() {
     ['22222222-2222-4222-8222-222222222202'],
     'Photo search matches moderation_reason'
   );
+  assert.deepEqual(
+    filterModerationPhotos(samplePhotos, 'ca phe sai gon').map((p) => p.id),
+    ['11111111-1111-4111-8111-111111111101'],
+    'Photo search matches diacritic-folded place_title (DOS/Rate#3699)'
+  );
+  assert.deepEqual(
+    filterModerationPhotos(samplePhotos, 'pho-bo-ha-noi').map((p) => p.id),
+    ['22222222-2222-4222-8222-222222222202'],
+    'Photo search matches place_slug (DOS/Rate#3699)'
+  );
   assert.equal(
     filterModerationPhotos(samplePhotos, 'nonexistent-keyword').length,
     0,
@@ -344,6 +364,8 @@ async function main() {
     {
       id: '44444444-4444-4444-8444-444444444401',
       item_id: 'cccccccc-cccc-4ccc-8ccc-cccccccccc01',
+      place_title: 'Tiệm Cà Phê Bình Minh',
+      place_slug: 'tiem-ca-phe-binh-minh',
       merchant_id: null,
       claimant_user_id: 'dddddddd-dddd-4ddd-8ddd-dddddddddd01',
       business_email: 'owner@acme-coffee.vn',
@@ -363,6 +385,8 @@ async function main() {
     {
       id: '55555555-5555-4555-8555-555555555502',
       item_id: 'cccccccc-cccc-4ccc-8ccc-cccccccccc02',
+      place_title: null,
+      place_slug: null,
       merchant_id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeee02',
       claimant_user_id: 'dddddddd-dddd-4ddd-8ddd-dddddddddd02',
       business_email: 'admin@beta-store.com',
@@ -399,6 +423,121 @@ async function main() {
     filterModerationClaims(sampleClaims, 'dddddddddd02').map((c) => c.id),
     ['55555555-5555-4555-8555-555555555502'],
     'Claim search matches claimant_user_id'
+  );
+  assert.deepEqual(
+    filterModerationClaims(sampleClaims, 'binh minh').map((c) => c.id),
+    ['44444444-4444-4444-8444-444444444401'],
+    'Claim search matches diacritic-folded place_title (DOS/Rate#3699)'
+  );
+  assert.deepEqual(
+    filterModerationClaims(sampleClaims, 'tiem-ca-phe-binh-minh').map(
+      (c) => c.id
+    ),
+    ['44444444-4444-4444-8444-444444444401'],
+    'Claim search matches place_slug (DOS/Rate#3699)'
+  );
+
+  // Place title/slug display formatting and SSR rendering (DOS/Rate#3699)
+  assert.deepEqual(
+    formatModerationPlaceDisplay({
+      place_title: '  Cà Phê Sài Gòn  ',
+      place_slug: '  ca-phe-sai-gon ',
+    }),
+    { title: 'Cà Phê Sài Gòn', slug: 'ca-phe-sai-gon' },
+    'formatModerationPlaceDisplay trims valid title and slug'
+  );
+  assert.deepEqual(
+    formatModerationPlaceDisplay({ place_title: '   ', place_slug: null }),
+    { title: null, slug: null },
+    'formatModerationPlaceDisplay treats whitespace-only title as null'
+  );
+  const firstPhoto = samplePhotos[0];
+  const thirdPhoto = samplePhotos[2];
+  const firstClaim = sampleClaims[0];
+  const secondClaim = sampleClaims[1];
+  assert.ok(firstPhoto && thirdPhoto && firstClaim && secondClaim);
+
+  assert.equal(
+    formatModerationPhotoLabel(firstPhoto),
+    'Nguyễn Văn An (Cà Phê Sài Gòn)',
+    'formatModerationPhotoLabel prefers place_title when present'
+  );
+  assert.equal(
+    formatModerationPhotoLabel(thirdPhoto),
+    'Le Minh (aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa03)',
+    'formatModerationPhotoLabel falls back to place_id UUID when title and slug are null'
+  );
+  assert.equal(
+    formatModerationClaimLabel(firstClaim),
+    'Tiệm Cà Phê Bình Minh (owner@acme-coffee.vn)',
+    'formatModerationClaimLabel combines place_title and business_email when both present'
+  );
+  assert.equal(
+    formatModerationClaimLabel(secondClaim),
+    'admin@beta-store.com',
+    'formatModerationClaimLabel falls back to business_email when place_title and place_slug are null'
+  );
+  assert.equal(
+    formatModerationClaimLabel({
+      ...secondClaim,
+      business_email: null,
+    }),
+    'cccccccc-cccc-4ccc-8ccc-cccccccccc02',
+    'formatModerationClaimLabel falls back to item_id when place fields and email are null'
+  );
+
+  const enrichedSummaryHtml = renderToStaticMarkup(
+    React.createElement(ModerationPlaceSummary, {
+      placeTitle: 'Cà Phê Sài Gòn',
+      placeSlug: 'ca-phe-sai-gon',
+      fallbackId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01',
+      fallbackLabel: 'Place ID',
+      testId: 'photo-place-summary-1',
+    })
+  );
+  assert.ok(
+    enrichedSummaryHtml.includes('Cà Phê Sài Gòn'),
+    'ModerationPlaceSummary renders enriched place_title'
+  );
+  assert.ok(
+    enrichedSummaryHtml.includes('/ca-phe-sai-gon'),
+    'ModerationPlaceSummary renders enriched place_slug with leading slash'
+  );
+  assert.ok(
+    !enrichedSummaryHtml.includes('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01'),
+    'ModerationPlaceSummary omits fallback UUID in header when title or slug is present'
+  );
+
+  const slugOnlySummaryHtml = renderToStaticMarkup(
+    React.createElement(ModerationPlaceSummary, {
+      placeTitle: null,
+      placeSlug: 'orphan-slug-only',
+      fallbackId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa02',
+      fallbackLabel: 'Place ID',
+    })
+  );
+  assert.ok(
+    slugOnlySummaryHtml.includes('/orphan-slug-only'),
+    'ModerationPlaceSummary renders slug cleanly even when title is null'
+  );
+  assert.ok(
+    !slugOnlySummaryHtml.includes('<h3'),
+    'ModerationPlaceSummary does not render an empty heading when title is null'
+  );
+
+  const fallbackSummaryHtml = renderToStaticMarkup(
+    React.createElement(ModerationPlaceSummary, {
+      placeTitle: null,
+      placeSlug: null,
+      fallbackId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa03',
+      fallbackLabel: 'Place ID',
+      testId: 'photo-place-summary-3',
+    })
+  );
+  assert.ok(
+    fallbackSummaryHtml.includes('Place ID:') &&
+      fallbackSummaryHtml.includes('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa03'),
+    'ModerationPlaceSummary falls back to labeled UUID when title and slug are null'
   );
 
   const sampleBusinesses: readonly AdminBusinessRow[] = [

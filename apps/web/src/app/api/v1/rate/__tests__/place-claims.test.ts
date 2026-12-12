@@ -55,6 +55,7 @@ interface ClaimRow {
 interface FakeState {
   places: Array<{ master_id: string; website: string | null }>;
   masterProducts: Array<{ id: string; item_id: string | null }>;
+  items?: Array<{ id: string; name: string | null; slug: string | null }>;
   claims: ClaimRow[];
   subscriptions?: Array<{
     item_id: string;
@@ -62,6 +63,8 @@ interface FakeState {
     claim_id: string | null;
   }>;
   onBeforeClaimUpdate?: () => void;
+  itemsLookupError?: { code?: string; message: string } | 'throw' | null;
+  itemsInLookups?: Array<readonly unknown[]>;
 }
 
 function projectRow(
@@ -98,6 +101,9 @@ function createFakeAdminClient(state: FakeState): PlaceClaimsAdminClient {
       if (table === 'master_products') {
         return state.masterProducts as unknown as Record<string, unknown>[];
       }
+      if (table === 'items') {
+        return (state.items ?? []) as unknown as Record<string, unknown>[];
+      }
       if (table === 'business_claims') {
         return state.claims as unknown as Record<string, unknown>[];
       }
@@ -111,6 +117,13 @@ function createFakeAdminClient(state: FakeState): PlaceClaimsAdminClient {
     };
 
     const run = async (expectSingle?: 'single' | 'maybeSingle') => {
+      if (table === 'items' && mode === 'select' && state.itemsLookupError) {
+        if (state.itemsLookupError === 'throw') {
+          throw new Error('simulated items lookup network error');
+        }
+        return { data: null, error: state.itemsLookupError };
+      }
+
       if (mode === 'insert' && table === 'business_claims' && payload) {
         const now = new Date().toISOString();
         const row: ClaimRow = {
@@ -246,6 +259,13 @@ function createFakeAdminClient(state: FakeState): PlaceClaimsAdminClient {
       },
       eq(col: string, val: unknown) {
         filters.push((row) => row[col] === val);
+        return builder;
+      },
+      in(col: string, vals: readonly unknown[]) {
+        if (table === 'items' && col === 'id') {
+          state.itemsInLookups?.push([...vals]);
+        }
+        filters.push((row) => vals.includes(row[col]));
         return builder;
       },
       neq(col: string, val: unknown) {
@@ -1638,5 +1658,214 @@ describe('place-claims API (DOS/Rate#3619)', () => {
     assert.equal(jsonFallbackMyClaim.ok, true);
     assert.equal(jsonFallbackMyClaim.data.my_claim?.id, claimId);
     assert.equal(jsonFallbackMyClaim.data.is_verified_owner, false);
+  });
+
+  it('enriches GET /admin/place-claims with place_title and place_slug via a single batched items lookup and falls back cleanly on missing rows or soft errors (DOS/Rate#3699)', async () => {
+    const MISSING_ITEM_ID = '77777777-7777-4777-8777-777777777777';
+
+    state.items = [
+      {
+        id: PLACE_ITEM_ID,
+        name: 'Phở Hà Nội Chính Hiệu',
+        slug: 'pho-ha-noi-chinh-hieu',
+      },
+      {
+        id: NO_WEBSITE_ITEM_ID,
+        name: 'Bún Chả Hàng Quạt',
+        slug: 'bun-cha-hang-quat',
+      },
+    ];
+    state.itemsInLookups = [];
+
+    // 1. Empty claims list performs zero items lookups
+    const emptyRes = await getAdminClaims(
+      new NextRequest(
+        'http://localhost/api/v1/rate/admin/place-claims?status=pending',
+        {
+          headers: { 'X-Rate-Moderation-Secret': ADMIN_SECRET },
+        }
+      )
+    );
+    assert.equal(emptyRes.status, 200);
+    assertPrivateNoStore(emptyRes, 'admin claims GET empty 200');
+    assert.equal(state.itemsInLookups.length, 0);
+
+    // 2. Unauthorized request returns 401 before touching DB
+    const unauthRes = await getAdminClaims(
+      new NextRequest('http://localhost/api/v1/rate/admin/place-claims', {
+        headers: { 'X-Rate-Moderation-Secret': 'bad-secret' },
+      })
+    );
+    assert.equal(unauthRes.status, 401);
+    assertPrivateNoStore(unauthRes, 'admin claims GET 401');
+    assert.equal(state.itemsInLookups.length, 0);
+
+    // 3. Seed 4 pending claims: 2 sharing PLACE_ITEM_ID, 1 for NO_WEBSITE_ITEM_ID, 1 referencing missing item
+    const makeClaim = (
+      id: string,
+      itemId: string,
+      email: string,
+      createdAt: string
+    ): ClaimRow => ({
+      id,
+      item_id: itemId,
+      merchant_id: null,
+      claimant_user_id: USER_A,
+      business_email: email,
+      verification_method: 'manual_docs',
+      verification_token_hash: 'hidden-token-hash',
+      status: 'pending',
+      verified_at: null,
+      revoked_at: null,
+      reviewed_by: null,
+      metadata: { evidence_note: 'Submitted business license' },
+      created_at: createdAt,
+      updated_at: createdAt,
+    });
+
+    state.claims.push(
+      makeClaim(
+        '66666666-6666-4666-8666-666666666601',
+        PLACE_ITEM_ID,
+        'owner1@phohanoi.vn',
+        '2026-12-01T10:00:00.000Z'
+      ),
+      makeClaim(
+        '66666666-6666-4666-8666-666666666602',
+        PLACE_ITEM_ID,
+        'owner2@phohanoi.vn',
+        '2026-12-01T10:01:00.000Z'
+      ),
+      makeClaim(
+        '66666666-6666-4666-8666-666666666603',
+        NO_WEBSITE_ITEM_ID,
+        'owner@buncha.vn',
+        '2026-12-01T10:02:00.000Z'
+      ),
+      makeClaim(
+        '66666666-6666-4666-8666-666666666604',
+        MISSING_ITEM_ID,
+        'deleted@example.vn',
+        '2026-12-01T10:03:00.000Z'
+      )
+    );
+
+    const enrichedRes = await getAdminClaims(
+      new NextRequest(
+        'http://localhost/api/v1/rate/admin/place-claims?status=pending',
+        {
+          headers: { 'X-Rate-Moderation-Secret': ADMIN_SECRET },
+        }
+      )
+    );
+    assert.equal(enrichedRes.status, 200);
+    assertPrivateNoStore(enrichedRes, 'admin claims GET enriched 200');
+
+    // Exactly ONE batched lookup with deduplicated item IDs (no N+1)
+    assert.equal(state.itemsInLookups.length, 1);
+    assert.deepEqual(state.itemsInLookups[0], [
+      PLACE_ITEM_ID,
+      NO_WEBSITE_ITEM_ID,
+      MISSING_ITEM_ID,
+    ]);
+
+    const enrichedJson = (await enrichedRes.json()) as {
+      ok: boolean;
+      data: {
+        claims: Array<
+          Record<string, unknown> & {
+            id: string;
+            item_id: string;
+            place_title: string | null;
+            place_slug: string | null;
+          }
+        >;
+      };
+    };
+    assert.equal(enrichedJson.ok, true);
+    assert.equal(enrichedJson.data.claims.length, 4);
+    for (const row of enrichedJson.data.claims) {
+      assert.equal('verification_token_hash' in row, false);
+    }
+    assert.equal(
+      enrichedJson.data.claims[0]?.place_title,
+      'Phở Hà Nội Chính Hiệu'
+    );
+    assert.equal(
+      enrichedJson.data.claims[0]?.place_slug,
+      'pho-ha-noi-chinh-hieu'
+    );
+    assert.equal(
+      enrichedJson.data.claims[1]?.place_title,
+      'Phở Hà Nội Chính Hiệu'
+    );
+    assert.equal(
+      enrichedJson.data.claims[1]?.place_slug,
+      'pho-ha-noi-chinh-hieu'
+    );
+    assert.equal(enrichedJson.data.claims[2]?.place_title, 'Bún Chả Hàng Quạt');
+    assert.equal(enrichedJson.data.claims[2]?.place_slug, 'bun-cha-hang-quat');
+    assert.equal(enrichedJson.data.claims[3]?.place_title, null);
+    assert.equal(enrichedJson.data.claims[3]?.place_slug, null);
+    assert.equal(enrichedJson.data.claims[3]?.item_id, MISSING_ITEM_ID);
+
+    // 4. Soft lookup DB error degrades cleanly to null place_title/place_slug with HTTP 200
+    state.itemsLookupError = {
+      code: '57014',
+      message: 'statement timeout on items',
+    };
+    const softErrorRes = await getAdminClaims(
+      new NextRequest(
+        'http://localhost/api/v1/rate/admin/place-claims?status=pending',
+        {
+          headers: { 'X-Rate-Moderation-Secret': ADMIN_SECRET },
+        }
+      )
+    );
+    assert.equal(softErrorRes.status, 200);
+    assertPrivateNoStore(softErrorRes, 'admin claims GET soft error 200');
+    const softErrorJson = (await softErrorRes.json()) as {
+      ok: boolean;
+      data: {
+        claims: Array<{
+          place_title: string | null;
+          place_slug: string | null;
+        }>;
+      };
+    };
+    assert.equal(softErrorJson.ok, true);
+    assert.equal(softErrorJson.data.claims.length, 4);
+    for (const claim of softErrorJson.data.claims) {
+      assert.equal(claim.place_title, null);
+      assert.equal(claim.place_slug, null);
+    }
+
+    // 5. Thrown error during items lookup also falls back softly to null fields
+    state.itemsLookupError = 'throw';
+    const thrownRes = await getAdminClaims(
+      new NextRequest(
+        'http://localhost/api/v1/rate/admin/place-claims?status=pending',
+        {
+          headers: { 'X-Rate-Moderation-Secret': ADMIN_SECRET },
+        }
+      )
+    );
+    assert.equal(thrownRes.status, 200);
+    assertPrivateNoStore(thrownRes, 'admin claims GET thrown error 200');
+    const thrownJson = (await thrownRes.json()) as {
+      ok: boolean;
+      data: {
+        claims: Array<{
+          place_title: string | null;
+          place_slug: string | null;
+        }>;
+      };
+    };
+    assert.equal(thrownJson.ok, true);
+    assert.equal(thrownJson.data.claims.length, 4);
+    for (const claim of thrownJson.data.claims) {
+      assert.equal(claim.place_title, null);
+      assert.equal(claim.place_slug, null);
+    }
   });
 });

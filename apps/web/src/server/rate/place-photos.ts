@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { NextRequest } from 'next/server';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { createLogger, serializeError } from '@/lib/logger';
 import {
   PLACE_PHOTO_STORAGE_BUCKET,
   buildPlacePhotoPublicUrl,
@@ -59,6 +60,8 @@ const LONE_SURROGATE_GLOBAL_RE =
 export interface PlacePhotoApiItem {
   readonly id: string;
   readonly place_id: string;
+  readonly place_title?: string | null;
+  readonly place_slug?: string | null;
   readonly uploader_display_name: string;
   readonly source: PlacePhotoSource;
   readonly review_id: string | null;
@@ -72,6 +75,95 @@ export interface PlacePhotoApiItem {
   readonly is_own?: boolean;
   readonly moderation_reason?: string | null;
   readonly report_count?: number;
+}
+
+export interface PlaceSummary {
+  readonly place_title: string | null;
+  readonly place_slug: string | null;
+}
+
+const placeLookupLog = createLogger('server.place-lookup');
+const PLACE_SUMMARY_TEXT_MAX = 200;
+
+/**
+ * Batch-resolve place title and slug from `rate.master_products` (by place_id)
+ * or `rate.items` (by item_id) in a single `in(...)` query.
+ * Soft lookup errors or missing rows never throw; callers fall back to nulls.
+ */
+export async function batchLookupPlaceSummaries(
+  client: PlacePhotosAdminClient,
+  table: 'master_products' | 'items',
+  ids: readonly string[]
+): Promise<Map<string, PlaceSummary>> {
+  const summaries = new Map<string, PlaceSummary>();
+  const seenLower = new Set<string>();
+  const uniqueIds: string[] = [];
+
+  for (const rawId of ids) {
+    if (typeof rawId !== 'string') continue;
+    const trimmed = rawId.trim();
+    if (!isValidUuid(trimmed)) continue;
+    const key = trimmed.toLowerCase();
+    if (seenLower.has(key)) continue;
+    seenLower.add(key);
+    uniqueIds.push(trimmed);
+  }
+
+  if (uniqueIds.length === 0) {
+    return summaries;
+  }
+
+  try {
+    const { data, error } = await client
+      .schema('rate')
+      .from(table)
+      .select('id, name, slug')
+      .in('id', uniqueIds);
+
+    if (error) {
+      placeLookupLog.warn(
+        'soft lookup failed while enriching admin queue with place metadata',
+        {
+          table,
+          idCount: uniqueIds.length,
+          error: serializeError(error),
+        }
+      );
+      return summaries;
+    }
+
+    for (const raw of Array.isArray(data) ? data : []) {
+      if (!raw || typeof raw !== 'object') continue;
+      const rec = raw as Record<string, unknown>;
+      const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+      if (!id) continue;
+
+      const title =
+        typeof rec.name === 'string'
+          ? sanitizePlacePhotoText(rec.name, PLACE_SUMMARY_TEXT_MAX)
+          : '';
+      const slug =
+        typeof rec.slug === 'string'
+          ? sanitizePlacePhotoText(rec.slug, PLACE_SUMMARY_TEXT_MAX)
+          : '';
+
+      summaries.set(id.toLowerCase(), {
+        place_title: title || null,
+        place_slug: slug || null,
+      });
+    }
+  } catch (error) {
+    placeLookupLog.warn(
+      'unexpected error while enriching admin queue with place metadata',
+      {
+        table,
+        idCount: uniqueIds.length,
+        error: serializeError(error),
+      }
+    );
+  }
+
+  return summaries;
 }
 
 export function isValidUuid(value: unknown): value is string {
