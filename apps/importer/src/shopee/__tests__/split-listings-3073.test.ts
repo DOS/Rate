@@ -93,6 +93,22 @@ function fakeStore(masters: SplitMaster[], listings: SplitListing[]) {
       if (hooks.failRefresh === masterId) throw new Error('rpc down');
       refreshed.push(masterId);
     },
+    // --create-targets has its own tests (split-listings-create-targets-3660.test.ts).
+    async categorySlug() {
+      return null;
+    },
+    async findItemByKey() {
+      return null;
+    },
+    async itemHasPublishedMaster() {
+      return true;
+    },
+    async findMasterBySlug() {
+      return null;
+    },
+    async createMaster() {
+      throw new Error('this store creates no master');
+    },
   };
   return { store, writes, refreshed, state, hooks };
 }
