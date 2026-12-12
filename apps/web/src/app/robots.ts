@@ -12,6 +12,8 @@ const CONTROL_OR_FORMAT_RE = /[\p{Cc}\p{Cf}\uFFFD]/u;
 
 const PUBLIC_ALLOW_PATHS = [
   '/',
+  '/businesses',
+  '/businesses/',
   '/llms.txt',
   '/llms-full.txt',
   '/.well-known/mcp.json',
@@ -27,11 +29,20 @@ const PRIVATE_DISALLOW_PATHS = [
   '/login',
   '/account',
   '/admin',
+  // Scope private /business portal rules so they never prefix-match /businesses.
+  '/business$',
+  '/business/',
+  '/business?',
   '/watchlist',
   '/api/watchlist',
   '/api/alerts',
   '/api/v1/auth',
   '/api/csp-report',
+  '/api/v1/rate/admin',
+  // Scope private owner workspace API rules so they never prefix-match /api/v1/rate/businesses.
+  '/api/v1/rate/business$',
+  '/api/v1/rate/business/',
+  '/api/v1/rate/business?',
   '/api/v1/rate/revalidate',
   '/api/v1/rate/watchlist/unsubscribe',
 ];
