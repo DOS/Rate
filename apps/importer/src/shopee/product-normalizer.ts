@@ -9738,11 +9738,42 @@ export class ProductNormalizer {
       // right after the noun ("Máy Samsung Galaxy S24", "Bộ Samsung Galaxy Buds2 Pro"), keys
       // as before.
       const genericShape =
+        categorySlug !== 'earbuds' &&
         GENERIC_PRODUCT_NOUN_RE.test((rawTokens[0] ?? '').normalize('NFC')) &&
         !rawTokens.slice(0, 4).some(t => /\d/.test(t)) &&
         (brand === 'Khác' ||
           (rawTokens[1] ?? '').normalize('NFC').toLowerCase() !==
             brand.normalize('NFC').toLowerCase());
+      // The tokens from `from` that spell the brand (as the brand detection reads it: its
+      // aliases, also across spaces), or 0.
+      const brandAliases =
+        brand === 'Khác'
+          ? []
+          : [...AUDIO_BRAND_PATTERNS, ...ALL_APPLIANCE_BRAND_PATTERNS, ...WAVE_E3_BRAND_PATTERNS]
+              .filter(([, name]) => name === brand)
+              .map(([pattern]) => pattern);
+      const brandSpanAt = (from: number): number => {
+        if (brand === 'Khác') return 0;
+        for (let words = 3; words >= 1; words--) {
+          const text = rawTokens
+            .slice(from, from + words)
+            .join(' ')
+            .replace(/[,;]+$/, '');
+          if (!text) continue;
+          if (text.normalize('NFC').toLowerCase() === brand.normalize('NFC').toLowerCase()) {
+            return words;
+          }
+          if (
+            brandAliases.some(pattern => {
+              const m = pattern.exec(text);
+              return m !== null && m[0].length === text.length;
+            })
+          ) {
+            return words;
+          }
+        }
+        return 0;
+      };
       const collectModelTokens = (genericNounTitle: boolean): string[] => {
         const modelTokens: string[] = [];
         let hasProductCode = false;
@@ -10038,12 +10069,10 @@ export class ProductNormalizer {
           }
           // The brand is the key's own first part: a generic noun title that names it again
           // ("... Không Dây Philips HX3806") does not repeat it in the model (DOS/Rate#3656).
-          if (
-            genericNounTitle &&
-            modelTokens.length > 0 &&
-            brand !== 'Khác' &&
-            tok.normalize('NFC').toLowerCase() === brand.normalize('NFC').toLowerCase()
-          ) {
+          const brandWords = genericNounTitle && modelTokens.length > 0 ? brandSpanAt(i) : 0;
+          if (brandWords > 0) {
+            // Every spelling of the brand goes, also the spaced "Lock & Lock" (three tokens).
+            i += brandWords - 1;
             if (endsAfterBoundary) break;
             continue;
           }

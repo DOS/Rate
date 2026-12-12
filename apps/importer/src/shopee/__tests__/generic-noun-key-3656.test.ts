@@ -182,3 +182,24 @@ test('a cut inside "không dây" is completed even when the cap would end it', (
     'loa-bluetooth-khong-day-charge-5'
   );
 });
+
+test('every spelling of the brand is dropped, also the spaced one', () => {
+  const want = 'may-tam-nuoc-khong-day-enr156';
+  for (const brand of ['LocknLock', 'Lock&Lock', 'Lock & Lock', 'Lock and Lock']) {
+    assert.equal(keyOf(`Máy Tăm Nước Không Dây ${brand} ENR156`)!.split(':')[1], want, brand);
+  }
+});
+
+test('an earbud title never takes the generic noun path', () => {
+  assert.equal(
+    keyOf('Bộ Tai Nghe Không Dây JBL Live Pro 2', 'earbuds'),
+    'jbl:bo-tai-nghe-khong-day-jbl:unknown'
+  );
+});
+
+test('a "không" at the eight-word cap still takes its "dây"', () => {
+  assert.equal(
+    keyOf('Máy Tăm Nước Cầm Tay Mini 5 Xiaomi Không Dây')!.split(':')[1],
+    'may-tam-nuoc-cam-tay-mini-5-khong-day'
+  );
+});
