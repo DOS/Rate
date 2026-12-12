@@ -10,6 +10,8 @@ import {
   isMainModule,
   parseNumericBound,
   parseRunnerArgs,
+  resolveConcurrency,
+  runWithConcurrency,
   sanitizeOutputText,
   sharedDataStaleReason,
 } from '../../../scripts/run-unit-tests.mjs';
@@ -30,10 +32,19 @@ const parseArgs = parseRunnerArgs as (argv: unknown) => {
   ok: boolean;
   list?: boolean;
   filters?: string[];
-  concurrency?: number;
+  concurrency?: number | null;
   timeoutMs?: number | null;
   error?: string;
 };
+const resolveConc = resolveConcurrency as (
+  explicit: unknown,
+  cpuCount?: unknown
+) => number;
+const runConcurrent = runWithConcurrency as <T, R>(
+  items: T[],
+  concurrency: number | null,
+  worker: (item: T, index: number) => Promise<R>
+) => Promise<R[]>;
 const parseBound = parseNumericBound as (
   raw: unknown,
   options: unknown
@@ -60,7 +71,7 @@ const reason = incompleteReason as (input: {
 }) => string | null;
 const isNodeTest = importsNodeTest as (source: string) => boolean;
 
-function main() {
+async function main() {
   console.log('🧪 unit runner completion marker suite (DOS/Rate#2909)');
 
   // The last "passed" / ✅ / 🎉 console line wins, cut at its first `${`.
@@ -235,14 +246,14 @@ function main() {
     ok: true,
     list: false,
     filters: [],
-    concurrency: 1,
+    concurrency: null,
     timeoutMs: null,
   });
   assert.deepEqual(parseArgs(['--list', 'seo', 'plural']), {
     ok: true,
     list: true,
     filters: ['seo', 'plural'],
-    concurrency: 1,
+    concurrency: null,
     timeoutMs: null,
   });
   assert.deepEqual(
@@ -260,28 +271,128 @@ function main() {
     ok: true,
     list: true,
     filters: [],
-    concurrency: 1,
+    concurrency: null,
     timeoutMs: null,
   });
   assert.deepEqual(parseArgs(['--', '--timeout=5000', 'seo']), {
     ok: true,
     list: false,
     filters: ['seo'],
-    concurrency: 1,
+    concurrency: null,
     timeoutMs: 5000,
   });
   assert.deepEqual(parseArgs(['--', '--', '--literal']), {
     ok: true,
     list: false,
     filters: ['--literal'],
-    concurrency: 1,
+    concurrency: null,
     timeoutMs: null,
   });
+
+  // DOS/Rate#3738: auto concurrency scales safely and runWithConcurrency preserves order
+  assert.equal(resolveConc(null, 1), 1);
+  assert.equal(resolveConc(null, 4), 4);
+  assert.equal(resolveConc(null, 18), 6);
+  assert.equal(resolveConc(undefined, 0), 1);
+  assert.equal(resolveConc(undefined, -0), 1);
+  assert.equal(resolveConc(1, 18), 1);
+  assert.equal(resolveConc(8, 4), 8);
+  assert.throws(() => resolveConc(0, 4), RangeError);
+  assert.throws(() => resolveConc(-0, 4), RangeError);
+  assert.throws(() => resolveConc(33, 4), RangeError);
+  assert.throws(() => resolveConc(Number.NaN, 4), RangeError);
+
+  let activeWorkers = 0;
+  let peakWorkers = 0;
+  const concurrentOut = await runConcurrent(
+    [30, 10, 20, 5, 15],
+    2,
+    async (ms, idx) => {
+      activeWorkers += 1;
+      if (activeWorkers > peakWorkers) peakWorkers = activeWorkers;
+      await new Promise((r) => setTimeout(r, ms));
+      activeWorkers -= 1;
+      return `${idx}:${ms}`;
+    }
+  );
+  assert.equal(peakWorkers, 2);
+  assert.deepEqual(concurrentOut, ['0:30', '1:10', '2:20', '3:5', '4:15']);
+  assert.deepEqual(await runConcurrent([], 4, async () => 'never'), []);
 
   const revokedArr = Proxy.revocable<unknown[]>([], {});
   revokedArr.revoke();
   const revokedObj = Proxy.revocable<Record<string, unknown>>({}, {});
   revokedObj.revoke();
+  const revokedFn = Proxy.revocable(() => Promise.resolve('ok'), {});
+  revokedFn.revoke();
+
+  await assert.rejects(
+    runConcurrent(null as unknown as unknown[], 2, async () => 1),
+    TypeError
+  );
+  await assert.rejects(
+    runConcurrent(revokedArr.proxy, 2, async () => 1),
+    TypeError
+  );
+  await assert.rejects(
+    runConcurrent([1], 2, revokedFn.proxy as unknown as () => Promise<unknown>),
+    TypeError
+  );
+  const throwingLenProxy = new Proxy<unknown[]>([], {
+    get(target, prop, receiver) {
+      if (prop === 'length') throw new Error('boom-len');
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  await assert.rejects(
+    runConcurrent(throwingLenProxy, 2, async () => 1),
+    TypeError
+  );
+  const hugeLenProxy = new Proxy<unknown[]>([], {
+    get(target, prop, receiver) {
+      if (prop === 'length') return 1_000_000;
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  await assert.rejects(
+    runConcurrent(hugeLenProxy, 2, async () => 1),
+    RangeError
+  );
+  const throwingItemArr: unknown[] = ['ok'];
+  Object.defineProperty(throwingItemArr, 1, {
+    enumerable: true,
+    get() {
+      throw new RangeError('boom-elem');
+    },
+  });
+  let startedBeforeGetterError = 0;
+  await assert.rejects(
+    runConcurrent(throwingItemArr, 2, async () => {
+      startedBeforeGetterError += 1;
+      return 1;
+    }),
+    TypeError
+  );
+  assert.equal(startedBeforeGetterError, 0);
+
+  let pulledAfterError = 0;
+  let siblingSettled = false;
+  await assert.rejects(
+    runConcurrent([0, 1, 2, 3, 4], 2, async (item) => {
+      pulledAfterError += 1;
+      if (item === 0) throw new Error('worker-boom');
+      await new Promise((r) => setTimeout(r, 20));
+      siblingSettled = true;
+      return item;
+    }),
+    /worker-boom/
+  );
+  assert.equal(siblingSettled, true, 'waits for in-flight sibling to settle');
+  assert.equal(
+    pulledAfterError,
+    2,
+    'stops pulling new items once a worker rejects'
+  );
 
   for (const badArgv of [null, undefined, 'seo', 42, {}, revokedArr.proxy]) {
     assert.equal(parseArgs(badArgv).ok, false);
@@ -462,4 +573,7 @@ function main() {
   console.log('✅ unit runner completion marker suite passed (DOS/Rate#2909)');
 }
 
-main();
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

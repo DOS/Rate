@@ -3,7 +3,8 @@
  * Runs the importer's tests (DOS/Rate#2600). Every `*.test.ts` under `src/` is discovered, so a
  * PR that adds a test never edits `package.json` and a merge cannot drop one from the run.
  *
- * Each file runs in its own process, in sorted order, as the old hand-chained script did:
+ * Each file runs in its own isolated process (bounded parallel worker pool by default, or
+ * sequential with `--concurrency=1`):
  * - a file that imports `node:test` runs under `tsx --test`;
  * - an older script-style file (plain asserts at module level) runs under `tsx`.
  * `EXTRA_SCRIPTS` lists the few suites whose names do not end in `.test.ts`.
@@ -21,8 +22,11 @@
  *   pnpm test -- <substring>  run the files whose path contains the substring
  *   node Scripts/run-tests.mjs --list   print the files and their mode, run nothing
  */
-import { spawnSync } from 'node:child_process';
+import { constants as bufferConstants } from 'node:buffer';
+import { spawn } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { availableParallelism } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
@@ -47,8 +51,19 @@ const MAX_PATH_LENGTH = 4096;
 const MAX_WALK_DEPTH = 32;
 const MAX_ERROR_TEXT_LENGTH = 512;
 const MAX_CONCURRENCY = 32;
+const DEFAULT_MAX_AUTO_CONCURRENCY = 6;
 const MAX_TIMEOUT_MS = 3_600_000;
-const DEFAULT_MAX_BUFFER = 512 * 1024 * 1024;
+const KILL_GRACE_MS = 5_000;
+const EXIT_DRAIN_GRACE_MS = 250;
+const SHUTDOWN_POLL_MS = 50;
+const OVERFLOW_EXCERPT_BYTES = 64 * 1024;
+const MAX_ITEMS = 100_000;
+const MAX_ALLOWED_BUFFER = bufferConstants.MAX_STRING_LENGTH;
+const DEFAULT_MAX_BUFFER = Math.min(256 * 1024 * 1024, MAX_ALLOWED_BUFFER);
+const IS_POSIX = process.platform !== 'win32';
+const activeChildren = new Set();
+let signalHandlersInstalled = false;
+let shuttingDown = false;
 
 function hasLoneSurrogate(value) {
   for (let i = 0; i < value.length; i += 1) {
@@ -149,9 +164,7 @@ function validateSafePath(value, label) {
 /** Sanitize arbitrary error or output text for logging with surrogate-pair-safe truncation. */
 export function sanitizeOutputText(value, maxLen = MAX_ERROR_TEXT_LENGTH) {
   if (!isSafeIntInRange(maxLen, 0, Number.MAX_SAFE_INTEGER)) {
-    throw new RangeError(
-      'sanitizeOutputText maxLen must be a safe non-negative integer'
-    );
+    throw new RangeError('sanitizeOutputText maxLen must be a safe non-negative integer');
   }
   let raw = '';
   if (typeof value === 'string') {
@@ -209,11 +222,7 @@ export function parseNumericBound(raw, options) {
     return { ok: true, value: raw };
   }
   if (typeof raw === 'string') {
-    if (
-      !isSafeStringValue(raw, 32) ||
-      !UNSIGNED_INT_RE.test(raw) ||
-      raw.length > 16
-    ) {
+    if (!isSafeStringValue(raw, 32) || !UNSIGNED_INT_RE.test(raw) || raw.length > 16) {
       return {
         ok: false,
         error: `${name} must be a base-10 integer between ${min} and ${max}`,
@@ -263,7 +272,7 @@ export function parseRunnerArgs(argv) {
   }
 
   let list = false;
-  let concurrency = 1;
+  let concurrency = null;
   let timeoutMs = null;
   let optionsEnded = false;
   const filters = [];
@@ -293,10 +302,7 @@ export function parseRunnerArgs(argv) {
       list = true;
       continue;
     }
-    if (
-      !optionsEnded &&
-      (arg === '--concurrency' || arg.startsWith('--concurrency='))
-    ) {
+    if (!optionsEnded && (arg === '--concurrency' || arg.startsWith('--concurrency='))) {
       let rawValue;
       if (arg === '--concurrency') {
         if (i + 1 >= len) {
@@ -364,6 +370,101 @@ export function parseRunnerArgs(argv) {
   return { ok: true, list, filters, concurrency, timeoutMs };
 }
 
+/**
+ * Resolve effective worker concurrency: honors an explicit `--concurrency`
+ * override, otherwise scales with host CPUs capped to avoid oversubscribing
+ * local machines or destabilizing timing-sensitive unit tests.
+ */
+export function resolveConcurrency(explicit, cpuCount = availableParallelism()) {
+  if (explicit !== null && explicit !== undefined) {
+    const bound = parseNumericBound(explicit, {
+      name: 'concurrency',
+      min: 1,
+      max: MAX_CONCURRENCY,
+      fallback: 1,
+    });
+    if (!bound.ok) {
+      throw new RangeError(bound.error);
+    }
+    return bound.value;
+  }
+  const safeCpus = isSafeIntInRange(cpuCount, 1, Number.MAX_SAFE_INTEGER) ? cpuCount : 1;
+  return Math.min(safeCpus, DEFAULT_MAX_AUTO_CONCURRENCY);
+}
+
+/**
+ * Run an async worker across all items with bounded concurrency, preserving
+ * input index order in the returned array. Validates and snapshots `items`
+ * upfront; if a worker rejects unexpectedly, stops pulling new items, waits
+ * for in-flight workers to settle, and rethrows the first error.
+ */
+export async function runWithConcurrency(items, concurrency, worker) {
+  let isArr = false;
+  try {
+    isArr = Array.isArray(items);
+  } catch {
+    throw new TypeError('items must be an array');
+  }
+  if (!isArr || hasForbiddenOwnKey(items)) {
+    throw new TypeError('items must be a clean array');
+  }
+  if (typeof worker !== 'function') {
+    throw new TypeError('worker must be a function');
+  }
+  try {
+    Reflect.ownKeys(worker);
+  } catch {
+    throw new TypeError('worker must be a valid function');
+  }
+  let len;
+  try {
+    len = items.length;
+  } catch {
+    throw new TypeError('items length getter threw');
+  }
+  if (!isSafeIntInRange(len, 0, MAX_ITEMS)) {
+    throw new RangeError(`items length must be a safe integer between 0 and ${MAX_ITEMS}`);
+  }
+  const effective = resolveConcurrency(concurrency);
+  const snapshot = new Array(len);
+  for (let i = 0; i < len; i += 1) {
+    try {
+      snapshot[i] = items[i];
+    } catch {
+      throw new TypeError(`item getter at index ${i} threw`);
+    }
+  }
+  if (len === 0) return [];
+
+  const limit = Math.min(effective, len);
+  const results = new Array(len);
+  let nextIndex = 0;
+  let aborted = false;
+  let hasError = false;
+  let firstError;
+
+  const runWorker = async () => {
+    while (!aborted && nextIndex < len) {
+      const current = nextIndex;
+      nextIndex += 1;
+      try {
+        results[current] = await worker(snapshot[current], current);
+      } catch (err) {
+        if (!hasError) {
+          hasError = true;
+          firstError = err;
+        }
+        aborted = true;
+        return;
+      }
+    }
+  };
+
+  await Promise.allSettled(Array.from({ length: limit }, () => runWorker()));
+  if (hasError) throw firstError;
+  return results;
+}
+
 /** Filter a run plan safely against validated substring filters. */
 export function filterPlan(plan, filters) {
   let planIsArr = false;
@@ -374,12 +475,7 @@ export function filterPlan(plan, filters) {
   } catch {
     throw new TypeError('plan and filters must be arrays');
   }
-  if (
-    !planIsArr ||
-    !filtersIsArr ||
-    hasForbiddenOwnKey(plan) ||
-    hasForbiddenOwnKey(filters)
-  ) {
+  if (!planIsArr || !filtersIsArr || hasForbiddenOwnKey(plan) || hasForbiddenOwnKey(filters)) {
     throw new TypeError('plan and filters must be clean arrays');
   }
   let planLen;
@@ -426,10 +522,7 @@ export function filterPlan(plan, filters) {
     if (!fileProp.ok || !isSafeStringValue(fileProp.value, MAX_PATH_LENGTH)) {
       throw new TypeError(`invalid plan step file at index ${i}`);
     }
-    if (
-      safeFilters.length === 0 ||
-      safeFilters.some(f => fileProp.value.includes(f))
-    ) {
+    if (safeFilters.length === 0 || safeFilters.some(f => fileProp.value.includes(f))) {
       matched.push(step);
     }
   }
@@ -471,10 +564,7 @@ export function discoverTests(base = root, dir = 'src') {
   }
   const resolvedBase = path.resolve(base);
   const resolvedDir = path.resolve(resolvedBase, dir);
-  if (
-    resolvedDir !== resolvedBase &&
-    !resolvedDir.startsWith(`${resolvedBase}${path.sep}`)
-  ) {
+  if (resolvedDir !== resolvedBase && !resolvedDir.startsWith(`${resolvedBase}${path.sep}`)) {
     throw new RangeError('dir must stay within base');
   }
   const found = [];
@@ -518,13 +608,252 @@ export function buildPlan(base = root) {
   );
 }
 
-function main(argv) {
+/** Resolve the tsx CLI entrypoint installed under apps/importer once per run. */
+function resolveTsxCli() {
+  const importerRequire = createRequire(path.join(root, 'package.json'));
+  return importerRequire.resolve('tsx/cli');
+}
+
+function isProcessGroupAlive(pid) {
+  if (!IS_POSIX || !isSafeIntInRange(pid, 1, Number.MAX_SAFE_INTEGER)) {
+    return false;
+  }
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+function signalChildTree(child, signal) {
+  if (IS_POSIX && isSafeIntInRange(child.pid, 1, Number.MAX_SAFE_INTEGER)) {
+    try {
+      process.kill(-child.pid, signal);
+      return;
+    } catch {
+      // Fall back to direct child signal if the process group already exited.
+    }
+  }
+  try {
+    child.kill(signal);
+  } catch {
+    // Ignore if child already exited.
+  }
+}
+
+function hasLiveChildGroups(tracked) {
+  for (const child of tracked) {
+    if (IS_POSIX) {
+      if (isProcessGroupAlive(child.pid)) return true;
+    } else if (child.exitCode === null && child.signalCode === null) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function installSignalHandlers() {
+  if (signalHandlersInstalled) return;
+  signalHandlersInstalled = true;
+  for (const [signal, exitCode] of [
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+  ]) {
+    process.on(signal, () => {
+      const tracked = [...activeChildren];
+      if (shuttingDown) {
+        for (const child of tracked) signalChildTree(child, 'SIGKILL');
+        process.exit(exitCode);
+      }
+      shuttingDown = true;
+      for (const child of tracked) signalChildTree(child, signal);
+      const deadline = Date.now() + KILL_GRACE_MS;
+      const poll = () => {
+        if (!hasLiveChildGroups(tracked)) {
+          process.exit(exitCode);
+        }
+        if (Date.now() >= deadline) {
+          for (const child of tracked) signalChildTree(child, 'SIGKILL');
+          process.exit(exitCode);
+        }
+        setTimeout(poll, SHUTDOWN_POLL_MS);
+      };
+      poll();
+    });
+  }
+}
+
+function decodeChunksSafe(chunks) {
+  if (chunks.length === 0) return '';
+  try {
+    return Buffer.concat(chunks).toString('utf8');
+  } catch {
+    return '';
+  }
+}
+
+function decodeTailExcerpt(chunks, maxBytes = OVERFLOW_EXCERPT_BYTES) {
+  if (chunks.length === 0) return '';
+  const kept = [];
+  let remaining = maxBytes;
+  for (let i = chunks.length - 1; i >= 0 && remaining > 0; i -= 1) {
+    const chunk = chunks[i];
+    if (chunk.length <= remaining) {
+      kept.push(chunk);
+      remaining -= chunk.length;
+    } else {
+      kept.push(chunk.subarray(chunk.length - remaining));
+      remaining = 0;
+    }
+  }
+  kept.reverse();
+  return decodeChunksSafe(kept);
+}
+
+/**
+ * Spawn a single test command asynchronously with piped stdio, maxBuffer guard,
+ * and optional timeout.
+ */
+function runStepAsync(command, args, rawTimeoutMs) {
+  const safeTimeoutMs = isSafeIntInRange(rawTimeoutMs, 1, MAX_TIMEOUT_MS) ? rawTimeoutMs : null;
+
+  return new Promise(resolvePromise => {
+    const startedAt = performance.now();
+    // Piped and relayed, not inherited: the output is read for the completion line below.
+    // detached on POSIX puts tsx and its grandchild node process in their own process group
+    // so timeout/maxBuffer/SIGINT terminates the entire tree cleanly.
+    const child = spawn(command, args, {
+      cwd: root,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: IS_POSIX,
+    });
+    activeChildren.add(child);
+
+    const stdoutChunks = [];
+    const stderrChunks = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let stdoutOverflowed = false;
+    let stderrOverflowed = false;
+    let settled = false;
+    let timedOut = false;
+    let bufferExceeded = false;
+    let timeoutTimer = null;
+    let killTimer = null;
+    let exitDrainTimer = null;
+
+    const destroyStreams = () => {
+      try {
+        child.stdout?.destroy();
+      } catch {
+        // Ignore stream cleanup errors.
+      }
+      try {
+        child.stderr?.destroy();
+      } catch {
+        // Ignore stream cleanup errors.
+      }
+    };
+
+    const terminateChild = () => {
+      signalChildTree(child, 'SIGTERM');
+      if (!killTimer) {
+        killTimer = setTimeout(() => {
+          signalChildTree(child, 'SIGKILL');
+          destroyStreams();
+          activeChildren.delete(child);
+        }, KILL_GRACE_MS);
+        // Keep killTimer ref'd while a timed-out/overflowed POSIX process group
+        // may still have stubborn descendants; cleared early once group is gone.
+      }
+    };
+
+    const finish = (status, signal, error) => {
+      if (settled) return;
+      settled = true;
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+      if (exitDrainTimer) clearTimeout(exitDrainTimer);
+      const groupStillAlive =
+        IS_POSIX && (timedOut || bufferExceeded) && isProcessGroupAlive(child.pid);
+      if (!groupStillAlive) {
+        activeChildren.delete(child);
+        if (killTimer) clearTimeout(killTimer);
+      }
+      const durationMs = Math.round(performance.now() - startedAt);
+      resolvePromise({
+        status,
+        signal,
+        error,
+        timedOut,
+        bufferExceeded,
+        durationMs,
+        stdout: stdoutOverflowed ? decodeTailExcerpt(stdoutChunks) : decodeChunksSafe(stdoutChunks),
+        stderr: stderrOverflowed ? decodeTailExcerpt(stderrChunks) : decodeChunksSafe(stderrChunks),
+      });
+    };
+
+    if (safeTimeoutMs !== null) {
+      timeoutTimer = setTimeout(() => {
+        timedOut = true;
+        terminateChild();
+      }, safeTimeoutMs);
+      timeoutTimer.unref();
+    }
+
+    child.stdout.on('data', chunk => {
+      if (stdoutOverflowed || bufferExceeded) return;
+      stdoutBytes += chunk.length;
+      if (stdoutBytes > DEFAULT_MAX_BUFFER) {
+        stdoutOverflowed = true;
+        bufferExceeded = true;
+        terminateChild();
+        return;
+      }
+      stdoutChunks.push(chunk);
+    });
+
+    child.stderr.on('data', chunk => {
+      if (stderrOverflowed || bufferExceeded) return;
+      stderrBytes += chunk.length;
+      if (stderrBytes > DEFAULT_MAX_BUFFER) {
+        stderrOverflowed = true;
+        bufferExceeded = true;
+        terminateChild();
+        return;
+      }
+      stderrChunks.push(chunk);
+    });
+
+    child.on('error', error => {
+      finish(null, null, error);
+    });
+
+    child.on('exit', (code, signal) => {
+      if ((timedOut || bufferExceeded) && !exitDrainTimer) {
+        // Keep exitDrainTimer ref'd so the event loop cannot exit before
+        // finish() reports the timeout/maxBuffer failure.
+        exitDrainTimer = setTimeout(() => {
+          destroyStreams();
+          finish(code, signal, null);
+        }, EXIT_DRAIN_GRACE_MS);
+      }
+    });
+
+    child.on('close', (code, signal) => {
+      finish(code, signal, null);
+    });
+  });
+}
+
+async function main(argv) {
   const parsed = parseRunnerArgs(argv);
   if (!parsed.ok) {
     console.error(`invalid arguments: ${sanitizeOutputText(parsed.error)}`);
     return 1;
   }
   const { list, filters, timeoutMs } = parsed;
+  const concurrency = resolveConcurrency(parsed.concurrency);
   const plan = filterPlan(buildPlan(), filters);
   if (plan.length === 0) {
     console.error(`no test file matches ${JSON.stringify(filters)}`);
@@ -535,39 +864,73 @@ function main(argv) {
     console.log(`${plan.length} file(s)`);
     return 0;
   }
-  const failed = [];
-  plan.forEach((step, index) => {
-    console.log(`\n==> [${index + 1}/${plan.length}] ${step.file}`);
-    // Piped and relayed, not inherited: the output is read for the completion line below.
-    const spawnOptions = {
-      cwd: root,
-      stdio: ['inherit', 'pipe', 'pipe'],
-      encoding: 'utf8',
-      maxBuffer: DEFAULT_MAX_BUFFER,
-      ...(timeoutMs !== null ? { timeout: timeoutMs } : {}),
-    };
-    const result = spawnSync(step.command, step.args, spawnOptions);
+
+  let tsxCli = null;
+  if (plan.some(step => step.command === 'tsx')) {
+    try {
+      tsxCli = resolveTsxCli();
+    } catch (err) {
+      console.error(`could not resolve tsx/cli: ${sanitizeOutputText(err)}`);
+      return 1;
+    }
+  }
+
+  installSignalHandlers();
+
+  const effectiveWorkers = Math.min(concurrency, plan.length);
+  console.log(`Running ${plan.length} test file(s) with concurrency=${effectiveWorkers}...`);
+
+  let completed = 0;
+  const outcomes = await runWithConcurrency(plan, effectiveWorkers, async step => {
+    if (shuttingDown) {
+      return { file: step.file, passed: false };
+    }
+    const command = step.command === 'tsx' ? process.execPath : step.command;
+    const args = step.command === 'tsx' ? [tsxCli, ...step.args] : step.args;
+    const result = await runStepAsync(command, args, timeoutMs);
+    completed += 1;
+    console.log(`\n==> [${completed}/${plan.length}] ${step.file} (${result.durationMs}ms)`);
     if (result.stdout) process.stdout.write(result.stdout);
     if (result.stderr) process.stderr.write(result.stderr);
-    if (result.status !== 0) {
-      failed.push(step.file);
+    if (result.timedOut) {
+      console.error(`==> FAIL ${step.file} (timed out after ${timeoutMs}ms)`);
+      return { file: step.file, passed: false };
+    }
+    if (result.bufferExceeded) {
+      console.error(`==> FAIL ${step.file} (exceeded maxBuffer)`);
+      return { file: step.file, passed: false };
+    }
+    if (result.error || result.status !== 0) {
       console.error(
         `==> FAIL ${step.file}${result.error ? ` (${sanitizeOutputText(result.error)})` : ` (exit ${result.status ?? result.signal})`}`
       );
-      return;
+      return { file: step.file, passed: false };
     }
-    if (step.mode === 'plain-node-test') return;
-    const source = readFileSync(path.join(root, step.file), 'utf8');
+    if (step.mode === 'plain-node-test') {
+      return { file: step.file, passed: true };
+    }
+    let source;
+    try {
+      source = readFileSync(path.join(root, step.file), 'utf8');
+    } catch (err) {
+      console.error(
+        `==> FAIL ${step.file} (could not read source for completion check: ${sanitizeOutputText(err)})`
+      );
+      return { file: step.file, passed: false };
+    }
     const reason = incompleteReason({
       source,
-      streams: [result.stdout ?? '', result.stderr ?? ''],
+      streams: [result.stdout, result.stderr],
       nodeTest: importsNodeTest(source),
     });
     if (reason) {
-      failed.push(step.file);
       console.error(`==> FAIL ${step.file} ${reason}`);
+      return { file: step.file, passed: false };
     }
+    return { file: step.file, passed: true };
   });
+
+  const failed = outcomes.filter(entry => !entry.passed).map(entry => entry.file);
   if (failed.length > 0) {
     console.error(`\n${failed.length} of ${plan.length} test file(s) failed:`);
     for (const file of failed) console.error(`  - ${file}`);
@@ -578,5 +941,13 @@ function main(argv) {
 }
 
 if (isMainModule()) {
-  process.exit(main(process.argv.slice(2)));
+  main(process.argv.slice(2)).then(
+    code => {
+      process.exitCode = code;
+    },
+    err => {
+      console.error(sanitizeOutputText(err));
+      process.exitCode = 1;
+    }
+  );
 }
