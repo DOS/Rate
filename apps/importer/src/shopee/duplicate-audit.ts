@@ -342,7 +342,9 @@ export interface EmptiedMasterPlan {
  * (DOS/Rate#3681, found by DOS/Rate#3674: a re-key added a size to the key and left the first
  * master and its Item published and empty). A master with no listing and no sign of a move is not
  * reported: a directory allows a master with no offers. The survivor is the master that now holds
- * the listing (or the `rekeyed_into` key); a survivor that is not published, or holds no listing
+ * the listing (or the `rekeyed_into` key); the survivor is whoever holds the listing, so a listing
+ * mis-clustered onto an unrelated master gives a wrong pair: read each pair before `--apply
+ * --expect`. A survivor that is not published, or holds no listing
  * itself, blocks the pair, as a merge into it would leave the page empty too.
  */
 export function planEmptiedMasters(input: {
