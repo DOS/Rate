@@ -123,8 +123,15 @@ export function selectSimilarMerchants(
     return [];
   }
 
-  const currentId = current.id.trim().toLowerCase();
-  const currentPlatform = current.platform.trim().toLowerCase();
+  const currentId =
+    typeof current?.id === 'string' ? current.id.trim().toLowerCase() : '';
+  const currentPlatform =
+    typeof current?.platform === 'string'
+      ? current.platform.trim().toLowerCase()
+      : '';
+  if (!currentId || !currentPlatform) {
+    return [];
+  }
   const seen = new Set<string>([currentId]);
 
   const scored: Array<{
