@@ -546,6 +546,14 @@ export function buildMerchantAuditCsv(
   return `\uFEFF${headers.map(escapeCsvCell).join(',')}\n${row.map(escapeCsvCell).join(',')}`;
 }
 
+export function buildMerchantAuditCsvBlob(
+  props: MerchantShareAuditButtonProps
+): Blob {
+  return new Blob([buildMerchantAuditCsv(props)], {
+    type: 'text/csv;charset=utf-8;',
+  });
+}
+
 export function buildMerchantAuditJson(
   props: MerchantShareAuditButtonProps,
   exportedAt = new Date().toISOString()

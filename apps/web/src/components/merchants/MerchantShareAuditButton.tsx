@@ -5,6 +5,7 @@ import { useTranslations } from 'next-intl';
 import styles from '@/app/[locale]/merchants/[id]/merchant-profile.module.css';
 import {
   buildMerchantAuditCsv,
+  buildMerchantAuditCsvBlob,
   buildMerchantAuditJson,
   buildMerchantAuditMarkdown,
   computeAuthenticReviewPercentage,
@@ -262,8 +263,7 @@ function MerchantShareAuditButtonCore({
     if (typeof window === 'undefined') return;
     let objectUrl: string | null = null;
     try {
-      const csvContent = buildMerchantAuditCsv(auditProps);
-      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const blob = buildMerchantAuditCsvBlob(auditProps);
       objectUrl = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = objectUrl;

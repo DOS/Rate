@@ -66,7 +66,7 @@ export default function MerchantBaitReportButton({
   }, []);
 
   const handleClose = useCallback(() => {
-    setDialogState({ open: false, productId: null, listedPriceVnd: null });
+    setDialogState((prev) => (prev.open ? { ...prev, open: false } : prev));
     queueMicrotask(() => {
       triggerButtonRef.current?.focus();
     });
@@ -99,15 +99,7 @@ export default function MerchantBaitReportButton({
         type="button"
         aria-busy={dialogState.open && !DialogLoader ? true : undefined}
         onClick={() =>
-          setDialogState((prev) =>
-            prev.open
-              ? prev
-              : {
-                  open: true,
-                  productId: null,
-                  listedPriceVnd: null,
-                }
-          )
+          setDialogState((prev) => (prev.open ? prev : { ...prev, open: true }))
         }
         data-testid="merchant-report-bait-btn"
         className={styles.baitBtn}
