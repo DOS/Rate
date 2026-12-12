@@ -22,6 +22,7 @@ import {
   formulaTitleNeedsPack,
   isAccessoryTitle,
   NonNewListingError,
+  detectVariantCondition,
   ORGANIZATION_CATEGORY_SLUGS,
   ProductNormalizer,
   UnkeyableProductTitleError,
@@ -554,6 +555,9 @@ export function hasPopulatedSpecificationGroups(specs: unknown): boolean {
  *  - strips `priceBeforeDiscount` when `<= 0`, `< priceMin`, non-finite, or `> MAX_VALID_VND_PRICE`;
  *  - filters out variant `models` whose `price` is `<= 0`, non-finite, or `> MAX_VALID_VND_PRICE`.
  */
+/** The brand the normalizer gives a title no allowlist entry matched. */
+const UNKNOWN_BRAND = 'Khác';
+
 function cleanOptionalBrand(rawBrand: unknown): string | undefined {
   if (typeof rawBrand !== 'string') return undefined;
   const cleaned = clipCodePoints(stripLoneSurrogates(rawBrand), MAX_BRAND_LENGTH * 4)
@@ -1328,6 +1332,12 @@ export class ShopeeIngestionPipeline {
     if (condition !== 'new') {
       throw new NonNewListingError(product.title, condition);
     }
+    // A listing whose every variant is a returned or defective unit has no condition word in
+    // its title, so the title check passes it (DOS/Rate#3676).
+    const variantCondition = detectVariantCondition(product.models);
+    if (variantCondition !== 'new') {
+      throw new NonNewListingError(product.title, variantCondition);
+    }
 
     // 1. Upsert merchant
     const entityHash = hashEntity(`${platform}:${product.shop.shopId}`);
@@ -1576,10 +1586,13 @@ export class ShopeeIngestionPipeline {
     // category smartphones on the listing. A new master was just created in the title's own
     // category, so only an existing or kept master is read.
     let listingCategoryId = resolvedCategoryId;
+    // The brand the title gave is the 'Khác' fallback when no allowlist entry matched: the
+    // listing then takes its master's brand (DOS/Rate#3676).
+    let listingBrand: string | undefined = candidate.brand;
     if (masterId && (!isNew || masterId !== resolved.masterId)) {
       const { data: masterCategory, error: masterCategoryErr } = await this.supabase
         .from('master_products')
-        .select('category_id')
+        .select('category_id, brand')
         .eq('id', masterId)
         .maybeSingle();
       if (masterCategoryErr) {
@@ -1591,6 +1604,14 @@ export class ShopeeIngestionPipeline {
         ownProp(masterCategory, 'category_id'),
         128
       );
+      const masterBrand = cleanOptionalBrand(ownProp(masterCategory, 'brand'));
+      if (
+        (listingBrand === undefined || listingBrand === UNKNOWN_BRAND) &&
+        masterBrand !== undefined &&
+        masterBrand !== UNKNOWN_BRAND
+      ) {
+        listingBrand = masterBrand;
+      }
       if (masterCategoryId && masterCategoryId !== resolvedCategoryId) {
         platLogger.warn(
           'ingest.listing_category_follows_master',
@@ -1621,7 +1642,7 @@ export class ShopeeIngestionPipeline {
           platform,
           platform_item_id: product.itemId,
           title: product.title,
-          brand: candidate.brand,
+          brand: listingBrand,
           description: product.description || '',
           price_current: product.priceMin,
           price_min: product.priceMin,

@@ -457,6 +457,31 @@ const TRADE_IN_PHRASE = new RegExp(
 );
 
 /**
+ * Defect or opened-box words of a variant name: a marketplace seller lists a returned or
+ * damaged unit under the device's name and states it only on the variant ("Galaxy Buds3 Pro
+ * - Quicksand White, mở ra có lỗi - chưa qua sử dụng"). "không có lỗi" and "không bị lỗi" are
+ * a promise of a good unit, not a defect.
+ */
+const DEFECTIVE_VARIANT_NAME =
+  /(?<!không\s)(?:có\s*lỗi|bị\s*lỗi|lỗi\s*khi\s*mở|hàng\s*lỗi|đã\s*mở\s*hộp)/iu;
+
+/**
+ * Condition of a listing from its variant names (DOS/Rate#3676). The title decides first
+ * (`detectProductCondition`); a title with no condition word can still sell only returned or
+ * defective units, named on every variant. A listing with one good variant stays 'new': the
+ * defective variants are then a choice among several.
+ */
+export function detectVariantCondition(models: unknown): ProductCondition {
+  if (!Array.isArray(models) || models.length === 0) return 'new';
+  for (const model of models as unknown[]) {
+    const name =
+      typeof model === 'object' && model !== null ? (model as { name?: unknown }).name : undefined;
+    if (typeof name !== 'string' || !DEFECTIVE_VARIANT_NAME.test(name)) return 'new';
+  }
+  return 'like_new_99';
+}
+
+/**
  * Detect listing physical condition from product title and optional description (Audit C6).
  * Strips promotional trade-in phrases ("thu cũ đổi mới", "thu máy cũ lên đời") before matching
  * so new retail listings offering trade-in programs are not misclassified as used devices; a
@@ -8854,8 +8879,20 @@ export class ProductNormalizer {
       !ORGANIZATION_CATEGORY_SLUGS.has(categorySlug) &&
       !WAVE_E6_PRODUCT_CATEGORY_SLUGS.has(categorySlug)
     ) {
+      // An iPhone or iPad named as what the product fits is not its brand: "Tai nghe Samsung
+      // Galaxy Buds3 Pro ... cho Android iPhone" is Samsung's, not Apple's (DOS/Rate#3676).
+      const compatAt = identityTitle.search(
+        /(?<![\p{L}\d])(?:cho|for|tương\s*thích(?:\s*với)?|dùng\s*cho|compatible\s*with)\s+(?:android\s*(?:[/,&]|và|and)?\s*)?(?:iphone|ipad|ios)(?![\p{L}\d])/iu
+      );
+      const ownBrandTitle =
+        compatAt > 0 &&
+        /samsung|galaxy|xiaomi|redmi|poco|\bsony\b|w[fh]-1000|xperia|oppo|vivo|realme|lenovo|garmin/i.test(
+          identityTitle.slice(0, compatAt)
+        )
+          ? identityTitle.slice(0, compatAt)
+          : identityTitle;
       // Not the "ipad" in Xiaomi's "Mipad" (DOS/Rate#826).
-      if (/apple|iphone|(?<![a-z])ipad|macbook|airpods/i.test(identityTitle)) brand = 'Apple';
+      if (/apple|iphone|(?<![a-z])ipad|macbook|airpods/i.test(ownBrandTitle)) brand = 'Apple';
       else if (/samsung|galaxy/i.test(identityTitle)) brand = 'Samsung';
       else if (/xiaomi|redmi|poco|\bmi\s*pad\b/i.test(identityTitle)) brand = 'Xiaomi';
       else if (/\bsony\b|w[fh]-1000|w[fh]1000xm|xperia/i.test(identityTitle)) brand = 'Sony';

@@ -58,6 +58,8 @@ interface StubPipelineOptions {
   categoriesErr?: { message: string } | null;
   hintRow?: { id: string; storage_gb?: number | null } | null;
   hintErr?: { message: string } | null;
+  /** What the master's category and brand read returns (`category_id, brand`). */
+  masterRow?: { category_id: string; brand: string } | null;
   exactMasterRow?: { id: string; name: string; model_key: string } | null;
   recordPriceRpcResult?: { data: string | null; error: { code?: string; message: string } | null };
   latestPriceObs?: Array<{
@@ -224,6 +226,9 @@ function createPipelineStubSupabase(opts: StubPipelineOptions = {}) {
                         data: opts.hintRow ?? null,
                         error: opts.hintErr ?? null,
                       });
+                    }
+                    if (col === 'id' && cols === 'category_id, brand') {
+                      return Promise.resolve({ data: opts.masterRow ?? null, error: null });
                     }
                     if (col === 'id' && cols === 'min_price') {
                       return Promise.resolve({
@@ -691,6 +696,85 @@ async function runTests() {
         err.condition === condition
     );
     assert.equal(nonNewEvents.productUpserts.length, 0, `${title} writes no listing`);
+  }
+  // A listing whose every variant is a returned or defective unit is rejected too, though its
+  // title names no condition (DOS/Rate#3676: a Lazada "Galaxy Buds3 Pro" listing with variants
+  // "mở ra có lỗi - chưa qua sử dụng" took the new device's offer slot).
+  const defectiveModels = [
+    {
+      modelId: 'd-1',
+      name: 'Galaxy Buds3 Pro-Interstellar Silver có lỗi khi mở - chưa sử dụng',
+      price: 5497000,
+      stock: 1,
+    },
+    {
+      modelId: 'd-2',
+      name: 'Galaxy Buds3 Pro - Quicksand White, mở ra có lỗi - chưa qua sử dụng',
+      price: 5497000,
+      stock: 1,
+    },
+  ];
+  const { stub: defectiveStub, events: defectiveEvents } = createPipelineStubSupabase({
+    hintRow: { id: 'master-hint-verified' },
+  });
+  await assert.rejects(
+    new ShopeeIngestionPipeline({ supabaseClient: defectiveStub, apiKey: '' }).ingestProduct(
+      createBaseProduct({ models: defectiveModels }),
+      undefined,
+      { masterIdHint: 'master-hint-verified' }
+    ),
+    (err: unknown) => err instanceof NonNewListingError && err.condition === 'like_new_99'
+  );
+  assert.equal(defectiveEvents.productUpserts.length, 0, 'a defective-only listing writes nothing');
+  // One good variant keeps the listing, and "không có lỗi" is a promise, not a defect.
+  for (const models of [
+    [
+      defectiveModels[0]!,
+      { modelId: 'g-1', name: 'Galaxy Buds3 Pro - Silver', price: 3190000, stock: 5 },
+    ],
+    [{ modelId: 'g-2', name: 'Galaxy Buds3 Pro - Silver, không có lỗi', price: 3190000, stock: 5 }],
+    [{ modelId: 'g-3', name: 'Titan Tự Nhiên - 256GB', price: 28990000, stock: 15 }],
+  ]) {
+    const { stub: goodStub, events: goodEvents } = createPipelineStubSupabase({
+      hintRow: { id: 'master-hint-verified' },
+    });
+    await new ShopeeIngestionPipeline({ supabaseClient: goodStub, apiKey: '' }).ingestProduct(
+      createBaseProduct({ models }),
+      undefined,
+      { masterIdHint: 'master-hint-verified' }
+    );
+    assert.equal(goodEvents.productUpserts.length, 1, JSON.stringify(models));
+  }
+  // A listing the title gave the fallback brand "Khác" takes its master's brand; a brand the
+  // title did name stays, and a master brand "Khác" is no brand (DOS/Rate#3676).
+  for (const [title, masterRow, expected] of [
+    [
+      'Sản phẩm thử nghiệm ZZQ-9 chính hãng',
+      { category_id: 'cat-smartphones', brand: 'Selsun' },
+      'Selsun',
+    ],
+    [
+      'Sản phẩm thử nghiệm ZZQ-9 chính hãng',
+      { category_id: 'cat-smartphones', brand: 'Khác' },
+      'Khác',
+    ],
+    ['Sản phẩm thử nghiệm ZZQ-9 chính hãng', null, 'Khác'],
+    [
+      'Điện thoại Apple iPhone 16 Pro Max 256GB Chính hãng VN/A',
+      { category_id: 'cat-smartphones', brand: 'Selsun' },
+      'Apple',
+    ],
+  ] as const) {
+    const { stub: brandStub, events: brandEvents } = createPipelineStubSupabase({
+      hintRow: { id: 'master-hint-verified' },
+      masterRow,
+    });
+    await new ShopeeIngestionPipeline({ supabaseClient: brandStub, apiKey: '' }).ingestProduct(
+      createBaseProduct({ title }),
+      undefined,
+      { masterIdHint: 'master-hint-verified' }
+    );
+    assert.equal(brandEvents.productUpserts[0]?.brand, expected, `${title} / ${masterRow?.brand}`);
   }
   // Only the title rejects: description boilerplate that reads as non-new (a negation,
   // "99% khách hàng") keeps a new listing (DOS/Rate#1430).
