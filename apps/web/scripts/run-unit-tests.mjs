@@ -55,12 +55,15 @@ const DEFAULT_MAX_AUTO_CONCURRENCY = 6;
 const MAX_TIMEOUT_MS = 3_600_000;
 const KILL_GRACE_MS = 5_000;
 const EXIT_DRAIN_GRACE_MS = 250;
+const SHUTDOWN_POLL_MS = 50;
+const OVERFLOW_EXCERPT_BYTES = 64 * 1024;
 const MAX_ITEMS = 100_000;
 const MAX_ALLOWED_BUFFER = bufferConstants.MAX_STRING_LENGTH;
 const DEFAULT_MAX_BUFFER = Math.min(256 * 1024 * 1024, MAX_ALLOWED_BUFFER);
 const IS_POSIX = process.platform !== 'win32';
 const activeChildren = new Set();
 let signalHandlersInstalled = false;
+let shuttingDown = false;
 
 function hasLoneSurrogate(value) {
   for (let i = 0; i < value.length; i += 1) {
@@ -708,6 +711,18 @@ function resolveTsxCli() {
   return importerRequire.resolve('tsx/cli');
 }
 
+function isProcessGroupAlive(pid) {
+  if (!IS_POSIX || !isSafeIntInRange(pid, 1, Number.MAX_SAFE_INTEGER)) {
+    return false;
+  }
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
 function signalChildTree(child, signal) {
   if (IS_POSIX && isSafeIntInRange(child.pid, 1, Number.MAX_SAFE_INTEGER)) {
     try {
@@ -724,6 +739,17 @@ function signalChildTree(child, signal) {
   }
 }
 
+function hasLiveChildGroups(tracked) {
+  for (const child of tracked) {
+    if (IS_POSIX) {
+      if (isProcessGroupAlive(child.pid)) return true;
+    } else if (child.exitCode === null && child.signalCode === null) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function installSignalHandlers() {
   if (signalHandlersInstalled) return;
   signalHandlersInstalled = true;
@@ -731,11 +757,26 @@ function installSignalHandlers() {
     ['SIGINT', 130],
     ['SIGTERM', 143],
   ]) {
-    process.once(signal, () => {
-      for (const child of activeChildren) {
-        signalChildTree(child, signal);
+    process.on(signal, () => {
+      const tracked = [...activeChildren];
+      if (shuttingDown) {
+        for (const child of tracked) signalChildTree(child, 'SIGKILL');
+        process.exit(exitCode);
       }
-      process.exit(exitCode);
+      shuttingDown = true;
+      for (const child of tracked) signalChildTree(child, signal);
+      const deadline = Date.now() + KILL_GRACE_MS;
+      const poll = () => {
+        if (!hasLiveChildGroups(tracked)) {
+          process.exit(exitCode);
+        }
+        if (Date.now() >= deadline) {
+          for (const child of tracked) signalChildTree(child, 'SIGKILL');
+          process.exit(exitCode);
+        }
+        setTimeout(poll, SHUTDOWN_POLL_MS);
+      };
+      poll();
     });
   }
 }
@@ -747,6 +788,24 @@ function decodeChunksSafe(chunks) {
   } catch {
     return '';
   }
+}
+
+function decodeTailExcerpt(chunks, maxBytes = OVERFLOW_EXCERPT_BYTES) {
+  if (chunks.length === 0) return '';
+  const kept = [];
+  let remaining = maxBytes;
+  for (let i = chunks.length - 1; i >= 0 && remaining > 0; i -= 1) {
+    const chunk = chunks[i];
+    if (chunk.length <= remaining) {
+      kept.push(chunk);
+      remaining -= chunk.length;
+    } else {
+      kept.push(chunk.subarray(chunk.length - remaining));
+      remaining = 0;
+    }
+  }
+  kept.reverse();
+  return decodeChunksSafe(kept);
 }
 
 /**
@@ -809,6 +868,8 @@ function runTsxFileAsync(tsxCli, file, rawOptions = {}) {
     const stderrChunks = [];
     let stdoutBytes = 0;
     let stderrBytes = 0;
+    let stdoutOverflowed = false;
+    let stderrOverflowed = false;
     let settled = false;
     let timedOut = false;
     let bufferExceeded = false;
@@ -835,18 +896,26 @@ function runTsxFileAsync(tsxCli, file, rawOptions = {}) {
         killTimer = setTimeout(() => {
           signalChildTree(child, 'SIGKILL');
           destroyStreams();
+          activeChildren.delete(child);
         }, KILL_GRACE_MS);
-        killTimer.unref();
+        // Keep killTimer ref'd while a timed-out/overflowed POSIX process group
+        // may still have stubborn descendants; cleared early once group is gone.
       }
     };
 
     const finish = (status, signal, error) => {
       if (settled) return;
       settled = true;
-      activeChildren.delete(child);
       if (timeoutTimer) clearTimeout(timeoutTimer);
-      if (killTimer) clearTimeout(killTimer);
       if (exitDrainTimer) clearTimeout(exitDrainTimer);
+      const groupStillAlive =
+        IS_POSIX &&
+        (timedOut || bufferExceeded) &&
+        isProcessGroupAlive(child.pid);
+      if (!groupStillAlive) {
+        activeChildren.delete(child);
+        if (killTimer) clearTimeout(killTimer);
+      }
       const durationMs = Math.round(performance.now() - startedAt);
       resolvePromise({
         status,
@@ -855,8 +924,12 @@ function runTsxFileAsync(tsxCli, file, rawOptions = {}) {
         timedOut,
         bufferExceeded,
         durationMs,
-        stdout: bufferExceeded ? '' : decodeChunksSafe(stdoutChunks),
-        stderr: bufferExceeded ? '' : decodeChunksSafe(stderrChunks),
+        stdout: stdoutOverflowed
+          ? decodeTailExcerpt(stdoutChunks)
+          : decodeChunksSafe(stdoutChunks),
+        stderr: stderrOverflowed
+          ? decodeTailExcerpt(stderrChunks)
+          : decodeChunksSafe(stderrChunks),
       });
     };
 
@@ -869,9 +942,10 @@ function runTsxFileAsync(tsxCli, file, rawOptions = {}) {
     }
 
     child.stdout.on('data', (chunk) => {
-      if (bufferExceeded) return;
+      if (stdoutOverflowed || bufferExceeded) return;
       stdoutBytes += chunk.length;
       if (stdoutBytes > maxBuffer) {
+        stdoutOverflowed = true;
         bufferExceeded = true;
         terminateChild();
         return;
@@ -880,9 +954,10 @@ function runTsxFileAsync(tsxCli, file, rawOptions = {}) {
     });
 
     child.stderr.on('data', (chunk) => {
-      if (bufferExceeded) return;
+      if (stderrOverflowed || bufferExceeded) return;
       stderrBytes += chunk.length;
       if (stderrBytes > maxBuffer) {
+        stderrOverflowed = true;
         bufferExceeded = true;
         terminateChild();
         return;
@@ -896,11 +971,12 @@ function runTsxFileAsync(tsxCli, file, rawOptions = {}) {
 
     child.on('exit', (code, signal) => {
       if ((timedOut || bufferExceeded) && !exitDrainTimer) {
+        // Keep exitDrainTimer ref'd so the event loop cannot exit before
+        // finish() reports the timeout/maxBuffer failure.
         exitDrainTimer = setTimeout(() => {
           destroyStreams();
           finish(code, signal, null);
         }, EXIT_DRAIN_GRACE_MS);
-        exitDrainTimer.unref();
       }
     });
 
@@ -970,6 +1046,9 @@ async function main(argv) {
     files,
     effectiveWorkers,
     async (file) => {
+      if (shuttingDown) {
+        return { file, passed: false };
+      }
       const result = await runTsxFileAsync(tsxCli, file, {
         timeoutMs: timeoutMs ?? undefined,
       });
@@ -1043,11 +1122,11 @@ async function main(argv) {
 if (isMainModule()) {
   main(process.argv.slice(2)).then(
     (code) => {
-      process.exit(code);
+      process.exitCode = code;
     },
     (err) => {
       console.error(sanitizeOutputText(err));
-      process.exit(1);
+      process.exitCode = 1;
     }
   );
 }
