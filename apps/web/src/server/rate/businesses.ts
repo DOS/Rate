@@ -53,6 +53,10 @@ import {
   type PublicBusinessListing,
   type PublicBusinessProfile,
 } from '@/lib/business-directory';
+import {
+  BUSINESS_SITEMAP_MAX_ENTRIES,
+  type BusinessSitemapRowInput,
+} from '@/lib/business-seo';
 import { BoundedSlidingWindowRateLimiter } from './api-handler';
 import {
   getPlacePhotosAdminClient,
@@ -768,6 +772,68 @@ export async function listPublicBusinesses(
     };
   } catch {
     return { businesses: [], total: 0 };
+  }
+}
+
+export async function listPublicBusinessSitemapRows(
+  limit: number = BUSINESS_SITEMAP_MAX_ENTRIES
+): Promise<readonly BusinessSitemapRowInput[]> {
+  const readClient = getBusinessesReadClient();
+  if (!readClient) {
+    return [];
+  }
+
+  const boundedLimit =
+    typeof limit !== 'number' || Number.isNaN(limit)
+      ? BUSINESS_SITEMAP_MAX_ENTRIES
+      : limit <= 0
+        ? 0
+        : Math.min(Math.floor(limit), BUSINESS_SITEMAP_MAX_ENTRIES);
+  if (boundedLimit <= 0) {
+    return [];
+  }
+
+  const PAGE_SIZE = 1_000;
+  const rows: BusinessSitemapRowInput[] = [];
+  let offset = 0;
+
+  try {
+    while (rows.length < boundedLimit) {
+      const pageLimit = Math.min(PAGE_SIZE, boundedLimit - rows.length);
+      const { data, error } = await readClient
+        .schema('rate')
+        .from('businesses')
+        .select('slug, updated_at')
+        .eq('verification_status', 'verified')
+        .order('verified_at', { ascending: false, nullsFirst: false })
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: true })
+        .range(offset, offset + pageLimit - 1);
+
+      if (error || !Array.isArray(data)) {
+        return offset === 0 ? [] : rows;
+      }
+
+      for (const raw of data) {
+        if (!raw || typeof raw !== 'object') continue;
+        const rec = raw as Record<string, unknown>;
+        const slug = asString(rec.slug);
+        if (!slug) continue;
+        rows.push({
+          slug,
+          updated_at: asString(rec.updated_at),
+        });
+      }
+
+      if (data.length < pageLimit) {
+        break;
+      }
+      offset += data.length;
+    }
+
+    return rows;
+  } catch {
+    return [];
   }
 }
 

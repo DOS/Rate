@@ -32,6 +32,8 @@ import {
   type SitemapLastModified,
 } from '@/lib/sitemap-lastmod';
 import { staticPageLastModified } from '@/lib/static-page-lastmod';
+import { buildSitemapBusinessEntries } from '@/lib/business-seo';
+import { listPublicBusinessSitemapRows } from '@/server/rate/businesses';
 
 const log = createLogger('sitemap');
 const DEFAULT_SITEMAP_BASE_URL = 'https://rate.vn';
@@ -260,10 +262,12 @@ const SITEMAP_PER_CATEGORY_PAIR_CANDIDATE_WINDOW = 12;
 
 // Which change time a fixed page carries (DOS/Rate#786): 'catalog' pages show
 // the newest product change, 'merchants' the newest product or store change,
-// a category slug the newest change in that category, and null pages (info
-// and tools) a fixed content date from static-page-lastmod.ts (DOS/Rate#3148):
-// Google trusts lastmod only when it is accurate, and the render time is not.
-type StaticDate = 'catalog' | 'merchants' | CanonicalCategorySlug | null;
+// 'businesses' the newest verified business change, a category slug the newest
+// change in that category, and null pages (info and tools) a fixed content date
+// from static-page-lastmod.ts (DOS/Rate#3148): Google trusts lastmod only when
+// it is accurate, and the render time is not.
+type StaticDate =
+  'catalog' | 'merchants' | 'businesses' | CanonicalCategorySlug | null;
 
 const STATIC_PAGES: Array<{
   path: string;
@@ -323,6 +327,12 @@ const STATIC_PAGES: Array<{
     priority: 0.88,
   },
   {
+    path: '/businesses',
+    date: 'businesses',
+    changeFrequency: 'daily',
+    priority: 0.86,
+  },
+  {
     path: '/compare',
     date: 'catalog',
     changeFrequency: 'daily',
@@ -354,7 +364,8 @@ const STATIC_PAGES: Array<{
 
 export function staticEntries(
   dates: SitemapLastModified | null,
-  latestMerchant?: Date
+  latestMerchant?: Date,
+  latestBusiness?: Date
 ): MetadataRoute.Sitemap {
   const safeDates = isPlainRecord(dates) ? dates : null;
   const rawByCategory = safeDates ? safeGetOwn(safeDates, 'byCategory') : null;
@@ -364,6 +375,7 @@ export function staticEntries(
   const rawLatest = safeDates ? safeGetOwn(safeDates, 'latest') : undefined;
   const latest = safeValidDate(rawLatest);
   const safeLatestMerchant = safeValidDate(latestMerchant);
+  const safeLatestBusiness = safeValidDate(latestBusiness);
 
   const populatedWavePages = VALID_LEADERBOARD_CATEGORIES.filter(
     (cat) =>
@@ -394,6 +406,8 @@ export function staticEntries(
       } catch {
         lastModified = undefined;
       }
+    } else if (date === 'businesses') {
+      lastModified = safeLatestBusiness;
     } else if (safeDates) {
       if (date === 'catalog') {
         lastModified = latest;
@@ -1366,12 +1380,29 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     // Product and merchant URLs come from the whole catalogue; the curated
     // 1v1 battles seed from the global top batch and backfill any populated
     // category truncated by the 500-row cap.
-    const [rawRows, rawGlobalProducts] = await Promise.all([
+    const [rawRows, rawGlobalProducts, rawBusinesses] = await Promise.all([
       getCachedSitemapRows(),
       getCachedMasterProducts({ categorySlug: 'all', limit: 500 }),
+      listPublicBusinessSitemapRows().catch(() => []),
     ]);
     if (!isPlainRecord(rawRows)) {
-      return capSitemapEntries(staticEntries(null), SITEMAP_MAX_TOTAL_URLS);
+      const fallbackBusinessEntries = buildSitemapBusinessEntries({
+        businesses: rawBusinesses,
+        baseUrl,
+      });
+      const fallbackLatestBusiness = fallbackBusinessEntries.reduce<
+        Date | undefined
+      >(
+        (acc, entry) => newestOf(acc, safeValidDate(entry.lastModified)),
+        undefined
+      );
+      return capSitemapEntries(
+        [
+          ...staticEntries(null, undefined, fallbackLatestBusiness),
+          ...fallbackBusinessEntries,
+        ],
+        SITEMAP_MAX_TOTAL_URLS
+      );
     }
 
     const rawRowProducts = denseArrayItems<unknown>(
@@ -1572,19 +1603,29 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       });
     }
 
+    const businessEntries = buildSitemapBusinessEntries({
+      businesses: rawBusinesses,
+      baseUrl,
+    });
+    const latestBusiness = businessEntries.reduce<Date | undefined>(
+      (acc, entry) => newestOf(acc, safeValidDate(entry.lastModified)),
+      undefined
+    );
+
     // A reduce, not a spread: one argument per merchant could overflow the stack.
     const latestMerchant = rowMerchants.reduce<Date | undefined>(
       (acc, merchant) =>
         newestOf(acc, safeRowLastModified(merchant.updated_at)),
       undefined
     );
-    const staticList = staticEntries(dates, latestMerchant);
+    const staticList = staticEntries(dates, latestMerchant, latestBusiness);
     const remainingCapacity = Math.max(
       0,
       SITEMAP_MAX_TOTAL_URLS -
         staticList.length -
         productEntries.length -
-        merchantEntries.length
+        merchantEntries.length -
+        businessEntries.length
     );
     const versusEntries = buildSitemapVersusEntries({
       products: candidateProducts,
@@ -1597,7 +1638,13 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     });
 
     return capSitemapEntries(
-      [...staticList, ...productEntries, ...versusEntries, ...merchantEntries],
+      [
+        ...staticList,
+        ...productEntries,
+        ...versusEntries,
+        ...merchantEntries,
+        ...businessEntries,
+      ],
       SITEMAP_MAX_TOTAL_URLS
     );
   } catch (err) {
