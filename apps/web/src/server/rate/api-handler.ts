@@ -398,11 +398,39 @@ export function withPublicOfferReviewRisk<
   return safeOffer as T;
 }
 
+export function buildPublicPolicyRateLimitHeaders(
+  limit: number,
+  windowSeconds = 60
+): Record<string, string> {
+  const safeLimit =
+    typeof limit === 'number' && Number.isFinite(limit) && limit >= 1
+      ? Math.min(100_000, Math.trunc(limit))
+      : 60;
+  const safeWindow =
+    typeof windowSeconds === 'number' &&
+    Number.isFinite(windowSeconds) &&
+    windowSeconds >= 1
+      ? Math.min(86_400, Math.trunc(windowSeconds))
+      : 60;
+  return {
+    'RateLimit-Limit': String(safeLimit),
+    'RateLimit-Remaining': String(safeLimit),
+    'RateLimit-Reset': String(safeWindow),
+    'RateLimit-Policy': `${safeLimit};w=${safeWindow}`,
+  };
+}
+
+export const PUBLIC_API_RATE_LIMIT_HEADERS: Record<string, string> =
+  buildPublicPolicyRateLimitHeaders(120, 60);
+
 export const PUBLIC_API_CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, OPTIONS',
   'Access-Control-Allow-Headers':
     'Content-Type, Authorization, X-Rate-Extension-Version',
+  'Access-Control-Expose-Headers':
+    'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
+  ...PUBLIC_API_RATE_LIMIT_HEADERS,
 };
 
 const DB_INTERNAL_ERROR_REGEX =
@@ -1328,6 +1356,43 @@ export interface SlidingWindowRateLimiterOptions {
   maxBuckets?: number;
 }
 
+export interface RateLimitCheckResult {
+  readonly allowed: boolean;
+  readonly limit: number;
+  readonly remaining: number;
+  readonly resetSeconds: number;
+}
+
+/**
+ * Formats standard RFC `RateLimit-*` response headers from a rate-limit state.
+ */
+export function buildRateLimitHeaders(result: {
+  readonly limit: number;
+  readonly remaining: number;
+  readonly resetSeconds: number;
+}): Record<string, string> {
+  const safeLimit =
+    typeof result.limit === 'number' &&
+    Number.isFinite(result.limit) &&
+    result.limit >= 1
+      ? Math.min(100_000, Math.floor(result.limit))
+      : 60;
+  const safeRemaining =
+    typeof result.remaining === 'number' && Number.isFinite(result.remaining)
+      ? Math.max(0, Math.min(safeLimit, Math.floor(result.remaining)))
+      : 0;
+  const safeReset =
+    typeof result.resetSeconds === 'number' &&
+    Number.isFinite(result.resetSeconds)
+      ? Math.max(1, Math.min(86_400, Math.ceil(result.resetSeconds)))
+      : 60;
+  return {
+    'RateLimit-Limit': String(safeLimit),
+    'RateLimit-Remaining': String(safeRemaining),
+    'RateLimit-Reset': String(safeReset),
+  };
+}
+
 export class BoundedSlidingWindowRateLimiter {
   private readonly buckets = new Map<
     string,
@@ -1376,7 +1441,7 @@ export class BoundedSlidingWindowRateLimiter {
     }
   }
 
-  public allow(clientKey: string, now = Date.now()): boolean {
+  public check(clientKey: string, now = Date.now()): RateLimitCheckResult {
     const safeNow =
       typeof now === 'number' && Number.isFinite(now) ? now : Date.now();
     const normalizedKey =
@@ -1388,13 +1453,27 @@ export class BoundedSlidingWindowRateLimiter {
         : '') || 'anon';
     const existing = this.buckets.get(normalizedKey);
     if (existing && safeNow < existing.windowResetAt) {
+      const resetSeconds = Math.max(
+        1,
+        Math.ceil((existing.windowResetAt - safeNow) / 1000)
+      );
       if (existing.count >= this.maxRequests) {
-        return false;
+        return {
+          allowed: false,
+          limit: this.maxRequests,
+          remaining: 0,
+          resetSeconds,
+        };
       }
       existing.count += 1;
       this.buckets.delete(normalizedKey);
       this.buckets.set(normalizedKey, existing);
-      return true;
+      return {
+        allowed: true,
+        limit: this.maxRequests,
+        remaining: Math.max(0, this.maxRequests - existing.count),
+        resetSeconds,
+      };
     }
 
     if (existing) {
@@ -1414,7 +1493,16 @@ export class BoundedSlidingWindowRateLimiter {
       count: 1,
       windowResetAt: safeNow + this.windowMs,
     });
-    return true;
+    return {
+      allowed: true,
+      limit: this.maxRequests,
+      remaining: Math.max(0, this.maxRequests - 1),
+      resetSeconds: Math.max(1, Math.ceil(this.windowMs / 1000)),
+    };
+  }
+
+  public allow(clientKey: string, now = Date.now()): boolean {
+    return this.check(clientKey, now).allowed;
   }
 }
 
@@ -1702,7 +1790,11 @@ export function rateLimitExceededResponse(
   message: string,
   headers: Record<string, string>,
   /** The limit's window: the longest wait before a retry can pass. */
-  retryAfterSeconds = 60
+  retryAfterSeconds = 60,
+  rateLimit?: {
+    readonly limit?: number;
+    readonly resetSeconds?: number;
+  }
 ): NextResponse {
   const cleanedMessage =
     typeof message === 'string' ? stripLoneSurrogates(message) : '';
@@ -1717,12 +1809,52 @@ export function rateLimitExceededResponse(
   const mergedHeaders = withDefaultNoStoreHeader(headers);
   for (const key of Object.keys(mergedHeaders)) {
     const lower = key.toLowerCase();
-    if (lower === 'retry-after' || lower === 'access-control-expose-headers') {
+    if (
+      lower === 'ratelimit-limit' ||
+      lower === 'ratelimit-remaining' ||
+      lower === 'ratelimit-reset' ||
+      lower === 'ratelimit-policy' ||
+      lower === 'retry-after' ||
+      lower === 'access-control-expose-headers'
+    ) {
       delete mergedHeaders[key];
     }
   }
-  setOwnProperty(mergedHeaders, 'Retry-After', String(safeRetryAfterSeconds));
-  setOwnProperty(mergedHeaders, 'Access-Control-Expose-Headers', 'Retry-After');
+  const effectiveResetSeconds =
+    typeof rateLimit?.resetSeconds === 'number' &&
+    Number.isFinite(rateLimit.resetSeconds) &&
+    rateLimit.resetSeconds >= 1
+      ? Math.min(86_400, Math.trunc(rateLimit.resetSeconds))
+      : safeRetryAfterSeconds;
+  const rlHeaders = buildRateLimitHeaders({
+    limit:
+      typeof rateLimit?.limit === 'number' && Number.isFinite(rateLimit.limit)
+        ? rateLimit.limit
+        : 60,
+    remaining: 0,
+    resetSeconds: effectiveResetSeconds,
+  });
+  setOwnProperty(
+    mergedHeaders,
+    'RateLimit-Limit',
+    rlHeaders['RateLimit-Limit']
+  );
+  setOwnProperty(
+    mergedHeaders,
+    'RateLimit-Remaining',
+    rlHeaders['RateLimit-Remaining']
+  );
+  setOwnProperty(
+    mergedHeaders,
+    'RateLimit-Reset',
+    rlHeaders['RateLimit-Reset']
+  );
+  setOwnProperty(mergedHeaders, 'Retry-After', String(effectiveResetSeconds));
+  setOwnProperty(
+    mergedHeaders,
+    'Access-Control-Expose-Headers',
+    'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset'
+  );
   return NextResponse.json(
     { ok: false, error: safeMessage, code: 'RATE_LIMIT_EXCEEDED' },
     {
@@ -1734,11 +1866,20 @@ export function rateLimitExceededResponse(
 
 /** The 429 the inspection routes answer past `inspectRateLimiter`. */
 export function inspectRateLimitResponse(
-  headers: Record<string, string>
+  headers: Record<string, string>,
+  rateLimit?: {
+    readonly limit?: number;
+    readonly resetSeconds?: number;
+  }
 ): NextResponse {
   return rateLimitExceededResponse(
     'Rate limit exceeded. Maximum 30 inspections per minute.',
-    headers
+    headers,
+    60,
+    {
+      limit: rateLimit?.limit ?? 30,
+      resetSeconds: rateLimit?.resetSeconds ?? 60,
+    }
   );
 }
 

@@ -1,0 +1,163 @@
+/**
+ * Pure helpers for Compare V5 interactive polish (DOS/Rate#3723):
+ * - Progressive spec-group row slicing (bounded DOM + hidden count)
+ * - Floating sticky comparison header visibility bounds
+ * - Synchronized horizontal scroll offset computation
+ */
+
+export const INITIAL_VISIBLE_SPEC_ROWS = 8;
+export const DEFAULT_STICKY_MIN_VISIBLE_MATRIX_PX = 120;
+
+export interface ProgressiveSpecGroupLike<TRow = unknown> {
+  readonly rows: readonly TRow[];
+}
+
+export interface ProgressiveSpecSliceResult<
+  TGroup extends ProgressiveSpecGroupLike,
+> {
+  readonly groups: TGroup[];
+  readonly totalRows: number;
+  readonly shownRows: number;
+  readonly hiddenRows: number;
+  readonly isCollapsible: boolean;
+}
+
+/**
+ * Slices spec groups down to `maxInitialRows` total rows when collapsed so the
+ * comparison matrix stays scannable and DOM size stays bounded, while keeping
+ * group headers aligned with their visible rows.
+ */
+export function sliceProgressiveSpecGroups<
+  TGroup extends ProgressiveSpecGroupLike,
+>(
+  groups: readonly TGroup[],
+  expanded: boolean,
+  maxInitialRows = INITIAL_VISIBLE_SPEC_ROWS
+): ProgressiveSpecSliceResult<TGroup> {
+  if (!Array.isArray(groups) || groups.length === 0) {
+    return {
+      groups: [],
+      totalRows: 0,
+      shownRows: 0,
+      hiddenRows: 0,
+      isCollapsible: false,
+    };
+  }
+
+  const limit =
+    Number.isFinite(maxInitialRows) && maxInitialRows > 0
+      ? Math.floor(maxInitialRows)
+      : INITIAL_VISIBLE_SPEC_ROWS;
+
+  let totalRows = 0;
+  for (const group of groups) {
+    if (group && Array.isArray(group.rows)) {
+      totalRows += group.rows.length;
+    }
+  }
+
+  const isCollapsible = totalRows > limit;
+
+  if (expanded || !isCollapsible) {
+    return {
+      groups: groups.filter(
+        (group) => group && Array.isArray(group.rows) && group.rows.length > 0
+      ),
+      totalRows,
+      shownRows: totalRows,
+      hiddenRows: 0,
+      isCollapsible,
+    };
+  }
+
+  const sliced: TGroup[] = [];
+  let remaining = limit;
+  let shownRows = 0;
+
+  for (const group of groups) {
+    if (remaining <= 0) break;
+    if (!group || !Array.isArray(group.rows) || group.rows.length === 0) {
+      continue;
+    }
+    if (group.rows.length <= remaining) {
+      sliced.push(group);
+      shownRows += group.rows.length;
+      remaining -= group.rows.length;
+    } else {
+      sliced.push({
+        ...group,
+        rows: group.rows.slice(0, remaining),
+      });
+      shownRows += remaining;
+      remaining = 0;
+    }
+  }
+
+  return {
+    groups: sliced,
+    totalRows,
+    shownRows,
+    hiddenRows: Math.max(0, totalRows - shownRows),
+    isCollapsible: true,
+  };
+}
+
+/**
+ * Determines whether the floating sticky comparison header should be active
+ * given the viewport positions of the header sentinel and matrix bottom.
+ */
+export function isStickyHeaderInRange(params: {
+  readonly headerSentinelBottom: number;
+  readonly matrixBottom: number;
+  readonly navbarHeight: number;
+  readonly minVisibleMatrixPx?: number;
+}): boolean {
+  const {
+    headerSentinelBottom,
+    matrixBottom,
+    navbarHeight,
+    minVisibleMatrixPx = DEFAULT_STICKY_MIN_VISIBLE_MATRIX_PX,
+  } = params;
+  if (
+    !Number.isFinite(headerSentinelBottom) ||
+    !Number.isFinite(matrixBottom) ||
+    !Number.isFinite(navbarHeight) ||
+    !Number.isFinite(minVisibleMatrixPx)
+  ) {
+    return false;
+  }
+  const safeNavbarHeight = Math.max(0, navbarHeight);
+  const safeMinVisible = Math.max(0, minVisibleMatrixPx);
+  return (
+    headerSentinelBottom <= safeNavbarHeight &&
+    matrixBottom > safeNavbarHeight + safeMinVisible
+  );
+}
+
+/**
+ * Computes the synchronized horizontal scrollLeft offset between the
+ * comparison matrix and the floating sticky header on narrow viewports.
+ */
+export function computeSyncedScrollLeft(
+  sourceScrollLeft: number,
+  sourceMaxScroll: number,
+  targetMaxScroll: number
+): number {
+  if (
+    !Number.isFinite(sourceScrollLeft) ||
+    !Number.isFinite(sourceMaxScroll) ||
+    !Number.isFinite(targetMaxScroll) ||
+    sourceMaxScroll <= 0 ||
+    targetMaxScroll <= 0
+  ) {
+    return 0;
+  }
+  const clampedSource = Math.min(
+    Math.max(0, sourceScrollLeft),
+    sourceMaxScroll
+  );
+  if (Math.abs(sourceMaxScroll - targetMaxScroll) <= 2) {
+    return Math.round(Math.min(clampedSource, targetMaxScroll));
+  }
+  return Math.round((clampedSource / sourceMaxScroll) * targetMaxScroll);
+}

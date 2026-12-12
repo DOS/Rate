@@ -54,7 +54,10 @@ const EXPECTED_USER_AGENTS = [
   'Perplexity-User',
   'MistralAI-User',
   'Google-Extended',
+  'Applebot',
   'Applebot-Extended',
+  'Amazonbot',
+  'Meta-ExternalAgent',
 ];
 
 function toRuleArray(value: string | string[] | undefined): string[] {
@@ -188,15 +191,19 @@ async function main(): Promise<void> {
       );
     }
 
-    // Verify Perplexity-User and MistralAI-User are explicitly present
-    assert.ok(
-      prodRules.some((entry) => entry.userAgent === 'Perplexity-User'),
-      'Perplexity-User must be allowed in production robots()'
-    );
-    assert.ok(
-      prodRules.some((entry) => entry.userAgent === 'MistralAI-User'),
-      'MistralAI-User must be allowed in production robots()'
-    );
+    // Verify 2026 AI search & citation crawlers are explicitly present
+    for (const bot of [
+      'Perplexity-User',
+      'MistralAI-User',
+      'Applebot',
+      'Amazonbot',
+      'Meta-ExternalAgent',
+    ]) {
+      assert.ok(
+        prodRules.some((entry) => entry.userAgent === bot),
+        `${bot} must be allowed in production robots()`
+      );
+    }
 
     // 2b. RFC 9309 longest-match precedence checks across wildcard and all AI crawlers
     // Sanity-check the RFC 9309 matcher itself against an unscoped /business prefix bug

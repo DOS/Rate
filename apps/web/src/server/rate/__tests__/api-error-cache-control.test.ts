@@ -128,8 +128,9 @@ async function testErrorResponseHelpers() {
   assert.equal(default429.headers.get('retry-after'), '120');
   assert.equal(
     default429.headers.get('access-control-expose-headers'),
-    'Retry-After'
+    'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset'
   );
+  assert.equal(default429.headers.get('ratelimit-limit'), '60');
   assert.deepEqual(await default429.json(), {
     ok: false,
     error: 'Too many requests',
@@ -315,8 +316,93 @@ async function main() {
   try {
     await testErrorResponseHelpers();
     await testRoute400Responses();
+
+    // DOS/Rate#3729: Standard RFC RateLimit-* headers on public API helpers & 429 responses
+    const {
+      BoundedSlidingWindowRateLimiter,
+      PUBLIC_API_CORS_HEADERS,
+      PUBLIC_API_RATE_LIMIT_HEADERS,
+      buildRateLimitHeaders,
+      rateLimitExceededResponse,
+    } = await import('@/server/rate/api-handler');
+    const { buildBusinessApiResponseHeaders } =
+      await import('@/server/rate/businesses');
+
+    assert.equal(PUBLIC_API_CORS_HEADERS['RateLimit-Limit'], '120');
+    assert.equal(PUBLIC_API_CORS_HEADERS['RateLimit-Remaining'], '120');
+    assert.equal(PUBLIC_API_CORS_HEADERS['RateLimit-Reset'], '60');
+    assert.equal(PUBLIC_API_CORS_HEADERS['RateLimit-Policy'], '120;w=60');
+    assert.deepEqual(
+      buildRateLimitHeaders({ limit: 30, remaining: 29, resetSeconds: 45 }),
+      {
+        'RateLimit-Limit': '30',
+        'RateLimit-Remaining': '29',
+        'RateLimit-Reset': '45',
+      }
+    );
+
+    const limiter = new BoundedSlidingWindowRateLimiter({
+      windowMs: 60_000,
+      maxRequests: 2,
+    });
+    const check1 = limiter.check('198.51.100.10', 1_000_000);
+    assert.deepEqual(check1, {
+      allowed: true,
+      limit: 2,
+      remaining: 1,
+      resetSeconds: 60,
+    });
+    const check2 = limiter.check('198.51.100.10', 1_010_000);
+    assert.deepEqual(check2, {
+      allowed: true,
+      limit: 2,
+      remaining: 0,
+      resetSeconds: 50,
+    });
+    const check3 = limiter.check('198.51.100.10', 1_015_000);
+    assert.deepEqual(check3, {
+      allowed: false,
+      limit: 2,
+      remaining: 0,
+      resetSeconds: 45,
+    });
+
+    const limitedRes = rateLimitExceededResponse(
+      'Too many requests',
+      PUBLIC_API_CORS_HEADERS,
+      60,
+      check3
+    );
+    assert.equal(limitedRes.status, 429);
+    assert.equal(limitedRes.headers.get('ratelimit-limit'), '2');
+    assert.equal(limitedRes.headers.get('ratelimit-remaining'), '0');
+    assert.equal(limitedRes.headers.get('ratelimit-reset'), '45');
+    assert.equal(limitedRes.headers.get('retry-after'), '45');
+    assert.equal(
+      limitedRes.headers.get('access-control-expose-headers'),
+      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset'
+    );
+
+    const bizPublicHeaders = buildBusinessApiResponseHeaders(
+      new NextRequest('https://rate.vn/api/v1/rate/businesses'),
+      'GET, OPTIONS',
+      { publicCache: true }
+    );
+    assert.equal(
+      bizPublicHeaders.headers['RateLimit-Limit'],
+      PUBLIC_API_RATE_LIMIT_HEADERS['RateLimit-Limit']
+    );
+    assert.equal(
+      bizPublicHeaders.headers['RateLimit-Remaining'],
+      PUBLIC_API_RATE_LIMIT_HEADERS['RateLimit-Remaining']
+    );
+    assert.equal(
+      bizPublicHeaders.headers['RateLimit-Reset'],
+      PUBLIC_API_RATE_LIMIT_HEADERS['RateLimit-Reset']
+    );
+
     console.warn(
-      'All API error helper and route 400 Cache-Control tests passed (#2650).'
+      'All API error helper, RateLimit-* header, and route 400 Cache-Control tests passed (#2650, #3729).'
     );
   } finally {
     if (originalSupabaseUrl === undefined) {

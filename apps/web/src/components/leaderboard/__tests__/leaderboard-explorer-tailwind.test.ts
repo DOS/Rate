@@ -17,8 +17,14 @@ import { pickClientMessages } from '../../../lib/client-messages';
 import type { ItemCatalogRow } from '../../../lib/item-directory';
 import { scoreMasterProductForLeaderboard } from '../../../lib/leaderboard-engine';
 import LeaderboardExplorer, {
+  buildHubPreviewCompareEntries,
+  hasAuthenticLeaderboardUserRating,
+  isLeaderboardEntryEligibleForCriterion,
   resolveCriteriaToneClass,
+  resolveLeaderboardCompareEntries,
+  resolveLeaderboardUserEmptyCopy,
 } from '../LeaderboardExplorer';
+import { buildLeaderboardHubPreviews } from '../../../server/rate/leaderboard-rows';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const webSrcDir = join(testDir, '..', '..', '..');
@@ -802,6 +808,521 @@ async function main() {
     false,
     'Rows without criteria must omit any nested elevated criteria box'
   );
+
+  // 5. V5 Leaderboard visual upgrade assertions (DOS/Rate#3724):
+  //    podium Rank 1 highlight (is-rank-1), side-by-side dual 5-star badges
+  //    (respecting 0 authentic reviews per #3518), adaptive Compare Top 3/2 CTA
+  //    (Hub + Detail), 2-column desktop Hub grid, and opaque CategoryPickerPopover.
+  assert.equal(hasAuthenticLeaderboardUserRating(4.8, 12), true);
+  assert.equal(hasAuthenticLeaderboardUserRating(4.8, 0), false);
+  assert.equal(hasAuthenticLeaderboardUserRating(0, 12), false);
+  assert.equal(hasAuthenticLeaderboardUserRating(null, 12), false);
+  assert.equal(hasAuthenticLeaderboardUserRating(4.5, -1), false);
+  assert.equal(hasAuthenticLeaderboardUserRating(Number.NaN, 10), false);
+
+  const hubCompareEntries = buildHubPreviewCompareEntries({
+    items: [
+      {
+        id: 'h1',
+        slug: 'iphone-16-pro-max-256gb',
+        itemSlug: 'iphone-16-pro-max',
+        name: 'iPhone 16 Pro Max',
+        brand: 'Apple',
+        productHref: '/smartphones/iphone-16-pro-max',
+        thumbnail: '',
+        userScore5: 4.9,
+        expertScore10: 9.4,
+        authenticCount: 120,
+        priceText: null,
+      },
+      {
+        id: 'h2',
+        slug: 'galaxy-s25-ultra-256gb',
+        itemSlug: 'galaxy-s25-ultra',
+        name: 'Galaxy S25 Ultra',
+        brand: 'Samsung',
+        productHref: '/smartphones/galaxy-s25-ultra',
+        thumbnail: '',
+        userScore5: 4.8,
+        expertScore10: 9.2,
+        authenticCount: 80,
+        priceText: null,
+      },
+      {
+        id: 'h3',
+        slug: 'xiaomi-15-ultra-512gb',
+        itemSlug: 'xiaomi-15-ultra',
+        name: 'Xiaomi 15 Ultra',
+        brand: 'Xiaomi',
+        productHref: '/smartphones/xiaomi-15-ultra',
+        thumbnail: '',
+        userScore5: 4.7,
+        expertScore10: 9.0,
+        authenticCount: 40,
+        priceText: null,
+      },
+    ],
+  });
+  assert.deepEqual(
+    hubCompareEntries.map((e) => e.token),
+    ['iphone-16-pro-max', 'galaxy-s25-ultra', 'xiaomi-15-ultra'],
+    'buildHubPreviewCompareEntries must prefer canonical itemSlug for top 3 items'
+  );
+
+  // Rank 1 highlight + dual 5-star badges + Compare Top 3 CTA in Detail view
+  for (const locale of LOCALES) {
+    const v5DetailHtml = renderExplorer(locale, {
+      products: retailProducts,
+      categoryCounts,
+      locale,
+      initialCategory: 'smartphones',
+    });
+    assert.ok(
+      v5DetailHtml.includes('data-testid="leaderboard-podium-rank-1"') &&
+        v5DetailHtml.includes('is-rank-1'),
+      `${locale}: Rank 1 podium card must include is-rank-1 highlight and test id`
+    );
+    assert.ok(
+      v5DetailHtml.includes('data-testid="leaderboard-dual-badges"') &&
+        v5DetailHtml.includes('data-testid="dual-badge-user"') &&
+        v5DetailHtml.includes('data-testid="dual-badge-expert"'),
+      `${locale}: Detail podium/rows must render dual 5-star User + Expert badges`
+    );
+    assert.ok(
+      v5DetailHtml.includes('data-testid="leaderboard-compare-top-cta"') &&
+        v5DetailHtml.includes(
+          '/compare?cat=smartphones&amp;slugs=iphone-16-pro-max,samsung-galaxy-s25-ultra,xiaomi-15-ultra'
+        ),
+      `${locale}: Detail view with >=3 products must link Compare Top 3 CTA to /compare?cat=...&slugs=...`
+    );
+    assertFiveStarRule(v5DetailHtml, `${locale}: V5 Detail SSR`);
+  }
+
+  // Adaptive Compare Top 2 CTA (2 items) and hidden when < 2 items
+  const twoProductHtml = renderExplorer('en', {
+    products: retailProducts.slice(0, 2),
+    categoryCounts: { smartphones: 2 },
+    locale: 'en',
+    initialCategory: 'smartphones',
+  });
+  assert.ok(
+    twoProductHtml.includes('data-testid="leaderboard-compare-top-cta"') &&
+      twoProductHtml.includes('Compare top 2 in category') &&
+      !twoProductHtml.includes('Compare top 3 in category'),
+    'Detail view with 2 items must adapt CTA copy to Compare top 2'
+  );
+
+  const oneProductHtml = renderExplorer('en', {
+    products: retailProducts.slice(0, 1),
+    categoryCounts: { smartphones: 1 },
+    locale: 'en',
+    initialCategory: 'smartphones',
+  });
+  assert.equal(
+    oneProductHtml.includes('data-testid="leaderboard-compare-top-cta"'),
+    false,
+    'Detail view with <2 items must hide Compare Top CTA'
+  );
+
+  // Hub header Compare Top 3 / Top 2 / hidden (<2 items)
+  const hub3Html = renderExplorer('en', {
+    products: retailProducts,
+    categoryCounts,
+    hubPreviews: [
+      {
+        ...sampleHubPreviews[0]!,
+        items: [
+          ...sampleHubPreviews[0]!.items,
+          {
+            id: 'sm-3',
+            slug: 'xiaomi-15-ultra-512gb',
+            name: 'Xiaomi 15 Ultra 512GB',
+            brand: 'Xiaomi',
+            productHref: '/smartphones/xiaomi-15-ultra-512gb',
+            thumbnail: '/img/devices/xiaomi-15-ultra.jpg',
+            userScore5: 4.7,
+            expertScore10: 9.0,
+            authenticCount: 60,
+            priceText: '24.990.000 ₫',
+          },
+        ],
+      },
+    ],
+    initialView: 'hub',
+    locale: 'en',
+  });
+  assert.ok(
+    hub3Html.includes('data-testid="leaderboard-hub-compare-top-cta"') &&
+      hub3Html.includes('Compare top 3') &&
+      hub3Html.includes(
+        '/compare?cat=smartphones&amp;slugs=iphone-16-pro-max,samsung-galaxy-s25-ultra,xiaomi-15-ultra'
+      ),
+    'Hub header with >=3 items must render Compare top 3 CTA linking to /compare'
+  );
+
+  const hub2Html = renderExplorer('en', {
+    products: retailProducts,
+    categoryCounts,
+    hubPreviews: sampleHubPreviews,
+    initialView: 'hub',
+    locale: 'en',
+  });
+  assert.ok(
+    hub2Html.includes('data-testid="leaderboard-hub-compare-top-cta"') &&
+      hub2Html.includes('Compare top 2') &&
+      !hub2Html.includes('Compare top 3'),
+    'Hub header with 2 items must adapt CTA copy to Compare top 2'
+  );
+
+  const hub1Html = renderExplorer('en', {
+    products: retailProducts,
+    categoryCounts,
+    hubPreviews: [
+      {
+        ...sampleHubPreviews[0]!,
+        items: sampleHubPreviews[0]!.items.slice(0, 1),
+      },
+    ],
+    initialView: 'hub',
+    locale: 'en',
+  });
+  assert.equal(
+    hub1Html.includes('data-testid="leaderboard-hub-compare-top-cta"'),
+    false,
+    'Hub header with <2 items must hide Compare Top CTA'
+  );
+
+  // JOY #3518 rule: 0 authentic reviews must hide green user star, show honest copy,
+  // and be excluded from `user` criterion rankings.
+  assert.equal(
+    resolveLeaderboardUserEmptyCopy(0, 'No authentic reviews', 'unrated'),
+    'No authentic reviews'
+  );
+  assert.equal(
+    resolveLeaderboardUserEmptyCopy(15, 'No authentic reviews', 'unrated'),
+    'unrated'
+  );
+  assert.equal(
+    isLeaderboardEntryEligibleForCriterion(
+      {
+        userScore5: 4.8,
+        authenticCount: 0,
+        expertScore10: 8.6,
+        combinedScore5: 4.3,
+        activeScore5: 4.8,
+      },
+      'user'
+    ),
+    false,
+    'Zero-review entry must be excluded from user criterion ranking even with stored userScore5'
+  );
+  assert.equal(
+    isLeaderboardEntryEligibleForCriterion(
+      {
+        userScore5: 4.8,
+        authenticCount: 5,
+        expertScore10: null,
+        combinedScore5: 4.8,
+        activeScore5: 4.8,
+      },
+      'user'
+    ),
+    true,
+    'Authentic-reviewed entry must remain eligible for user criterion ranking'
+  );
+
+  const zeroReviewProducts: ItemCatalogRow[] = [
+    {
+      ...retailProducts[0]!,
+      id: 'zero-rev-1',
+      slug: 'zero-review-phone',
+      name: 'Zero Review Flagship',
+      user_rating_weighted: 4.8,
+      average_rating: 4.8,
+      total_reviews: 0,
+      authentic_review_count: 0,
+      expert_rating: 8.6,
+    } as unknown as ItemCatalogRow,
+  ];
+  const zeroRevHtml = renderExplorer('en', {
+    products: zeroReviewProducts,
+    categoryCounts: { smartphones: 1 },
+    locale: 'en',
+    initialCategory: 'smartphones',
+  });
+  assert.ok(
+    zeroRevHtml.includes('data-testid="dual-badge-user-empty"') &&
+      zeroRevHtml.includes('No authentic reviews') &&
+      zeroRevHtml.includes('data-testid="dual-badge-expert"') &&
+      !zeroRevHtml.includes('data-testid="dual-badge-user"'),
+    '0 authentic reviews must hide user star badge, show honest no-reviews copy, and preserve expert 5-star badge'
+  );
+  assertFiveStarRule(zeroRevHtml, 'en: 0 authentic reviews SSR');
+
+  // Authentic reviews present (>0) but missing numeric user score must NOT say "No authentic reviews"
+  const missingScoreWithReviewsHtml = renderExplorer('en', {
+    products: [
+      {
+        ...retailProducts[0]!,
+        id: 'missing-score-1',
+        slug: 'missing-score-phone',
+        name: 'Missing Score Flagship',
+        rating_score: 0,
+        user_rating_weighted: 0,
+        average_rating: 0,
+        total_reviews: 12,
+        authentic_review_count: 12,
+        expert_rating: 8.6,
+      } as unknown as ItemCatalogRow,
+    ],
+    categoryCounts: { smartphones: 1 },
+    locale: 'en',
+    initialCategory: 'smartphones',
+  });
+  assert.ok(
+    missingScoreWithReviewsHtml.includes(
+      'data-testid="dual-badge-user-empty"'
+    ) &&
+      missingScoreWithReviewsHtml.includes('unrated') &&
+      !missingScoreWithReviewsHtml.includes('No authentic reviews'),
+    'Missing numeric user score with >0 authentic reviews must render unrated copy rather than denying reviews exist'
+  );
+
+  // User-only Detail row (no expert score) must omit dual-badge-expert
+  const userOnlyDetailHtml = renderExplorer('en', {
+    products: [
+      {
+        ...retailProducts[0]!,
+        id: 'user-only-1',
+        slug: 'user-only-phone',
+        name: 'User Only Flagship',
+        expert_rating: null,
+      } as unknown as ItemCatalogRow,
+    ],
+    categoryCounts: { smartphones: 1 },
+    locale: 'en',
+    initialCategory: 'smartphones',
+  });
+  assert.ok(
+    userOnlyDetailHtml.includes('data-testid="dual-badge-user"') &&
+      !userOnlyDetailHtml.includes('data-testid="dual-badge-expert"'),
+    'User-only Detail card must omit dual-badge-expert instead of rendering an empty box'
+  );
+
+  // Expert tile visual label must carry aria-hidden="true" so sr-only label announces once
+  assert.ok(
+    zeroRevHtml.includes('aria-hidden="true">Expert</span>'),
+    'Expert dual-badge visual label must be aria-hidden to avoid duplicate screen-reader announcement'
+  );
+
+  // Hub row with 0 authentic reviews + stale userScore5 + no expert score must hide star and show honest copy
+  const zeroRevHubHtml = renderExplorer('en', {
+    products: [],
+    categoryCounts: { smartphones: 1 },
+    hubPreviews: [
+      {
+        slug: 'smartphones',
+        totalCount: 1,
+        viewCount: 0,
+        activityScore: 5,
+        items: [
+          {
+            id: 'hub-zero-1',
+            slug: 'zero-review-hub-phone',
+            name: 'Zero Review Hub Phone',
+            brand: 'Test',
+            productHref: '/smartphones/zero-review-hub-phone',
+            thumbnail: '',
+            userScore5: 4.8,
+            expertScore10: null,
+            authenticCount: 0,
+            priceText: null,
+          },
+        ],
+      },
+    ],
+    initialView: 'hub',
+    locale: 'en',
+  });
+  assert.ok(
+    zeroRevHubHtml.includes('data-testid="hub-no-authentic-reviews"') &&
+      zeroRevHubHtml.includes('No authentic reviews') &&
+      !zeroRevHubHtml.includes('data-rating="4.8"'),
+    'Hub row with 0 authentic reviews and stale userScore5 must hide user star and render honest no-reviews copy'
+  );
+
+  // buildLeaderboardHubPreviews + Hub/Detail variant pinning parity
+  const variantRow512 = {
+    ...retailProducts[0]!,
+    id: 'var-512',
+    slug: 'iphone-16-pro-max-512gb',
+    item_slug: '  iphone-16-pro-max  ',
+    variant_key: '512gb',
+    variant_count: 2,
+    default_variant_id: 'var-256',
+  } as unknown as ItemCatalogRow;
+  const variantRowDefault = {
+    ...retailProducts[1]!,
+    id: 'var-s25-256',
+    slug: 'samsung-galaxy-s25-ultra-256gb',
+    item_slug: 'samsung-galaxy-s25-ultra',
+    variant_key: '256gb',
+    variant_count: 2,
+    default_variant_id: 'var-s25-256',
+  } as unknown as ItemCatalogRow;
+  const builtPreviews = buildLeaderboardHubPreviews(
+    [[variantRow512, variantRowDefault]],
+    'en',
+    {}
+  );
+  assert.equal(builtPreviews[0]?.items[0]?.itemSlug, 'iphone-16-pro-max');
+  assert.equal(builtPreviews[0]?.items[0]?.variantKey, '512gb');
+  const hubPinnedTokens = buildHubPreviewCompareEntries(
+    builtPreviews[0]!,
+    null
+  ).map((e) => e.token);
+  const hubPinnedWithItemTokens = buildHubPreviewCompareEntries(
+    builtPreviews[0]!
+  ).map((e) => e.token);
+  const detailPinnedTokens = resolveLeaderboardCompareEntries([
+    { product: variantRow512 },
+    { product: variantRowDefault },
+  ]).map((e) => e.token);
+  assert.deepEqual(
+    hubPinnedWithItemTokens,
+    detailPinnedTokens,
+    'Hub and Detail Compare CTAs must resolve identical variant-pinned tokens'
+  );
+  assert.deepEqual(hubPinnedWithItemTokens, [
+    'iphone-16-pro-max@512gb',
+    'samsung-galaxy-s25-ultra',
+  ]);
+  assert.deepEqual(hubPinnedTokens, [
+    'iphone-16-pro-max-512gb',
+    'samsung-galaxy-s25-ultra-256gb',
+  ]);
+
+  // Unkeyed legacy master (item_slug set, variant_key null, excluded from item_variants chips)
+  // must preserve Detail's raw-slug fallback on Hub too instead of collapsing to the bare Item slug.
+  const legacyUnkeyedMaster = {
+    ...retailProducts[0]!,
+    id: 'legacy-master-01',
+    slug: 'legacy-phone-retail-edition',
+    item_slug: 'legacy-phone',
+    variant_key: null,
+    default_variant_id: 'legacy-v256',
+    item_variants: [
+      { id: 'legacy-v256', variant_key: '256gb', storage_gb: 256 },
+      { id: 'legacy-v512', variant_key: '512gb', storage_gb: 512 },
+    ],
+  } as unknown as ItemCatalogRow;
+  const legacyPreviews = buildLeaderboardHubPreviews(
+    [[legacyUnkeyedMaster, variantRowDefault]],
+    'en',
+    {}
+  );
+  assert.equal(legacyPreviews[0]?.items[0]?.variantKey, undefined);
+  assert.equal(legacyPreviews[0]?.items[0]?.variantCount, 2);
+  const legacyHubTokens = buildHubPreviewCompareEntries(legacyPreviews[0]!).map(
+    (e) => e.token
+  );
+  const legacyDetailTokens = resolveLeaderboardCompareEntries([
+    { product: legacyUnkeyedMaster },
+    { product: variantRowDefault },
+  ]).map((e) => e.token);
+  assert.deepEqual(
+    legacyHubTokens,
+    legacyDetailTokens,
+    'Unkeyed legacy master on Hub must match Detail raw-slug fallback'
+  );
+  assert.deepEqual(legacyHubTokens, [
+    'legacy-phone-retail-edition',
+    'samsung-galaxy-s25-ultra',
+  ]);
+
+  // WCAG 2.5.3 Label-in-Name check on rendered Compare Top CTAs across vi / en / cs
+  for (const [loc, expectedHubPrefix, expectedDetailPrefix] of [
+    ['vi', 'So sánh top 2', 'So sánh top 3 ngành này'],
+    ['en', 'Compare top 2', 'Compare top 3 in category'],
+    ['cs', 'Porovnat top 2', 'Porovnat Top 3 v kategorii'],
+  ] as const) {
+    const locHubHtml = renderExplorer(loc, {
+      products: retailProducts,
+      categoryCounts,
+      hubPreviews: sampleHubPreviews,
+      initialView: 'hub',
+      locale: loc,
+    });
+    assert.ok(
+      locHubHtml.includes(`aria-label="${expectedHubPrefix} `),
+      `${loc}: Hub Compare CTA aria-label must start with visible label "${expectedHubPrefix}"`
+    );
+    const locDetailHtml = renderExplorer(loc, {
+      products: retailProducts,
+      categoryCounts,
+      locale: loc,
+      initialCategory: 'smartphones',
+    });
+    assert.ok(
+      locDetailHtml.includes(`aria-label="${expectedDetailPrefix} `),
+      `${loc}: Detail Compare CTA aria-label must start with visible label "${expectedDetailPrefix}"`
+    );
+  }
+
+  // CSS Module guards: opaque CategoryPickerPopover + 2-col Hub grid + Rank 1 light/dark glow
+  const explorerCss = readFileSync(
+    join(webSrcDir, 'components/leaderboard/LeaderboardExplorer.module.css'),
+    'utf8'
+  );
+  const pickerCss = readFileSync(
+    join(webSrcDir, 'components/leaderboard/CategoryPickerPopover.module.css'),
+    'utf8'
+  );
+  assert.ok(
+    explorerCss.includes('grid-template-columns: repeat(2, minmax(0, 1fr))') &&
+      explorerCss.includes('.podiumRank1') &&
+      explorerCss.includes(
+        ":global(:root[data-bs-theme='dark']) .podiumRank1"
+      ) &&
+      explorerCss.includes('.dualBadgeUser') &&
+      explorerCss.includes('.dualBadgeExpert'),
+    'LeaderboardExplorer.module.css must define 2-col hub grid, light/dark Rank 1 highlight, and dual badges'
+  );
+  assert.ok(
+    pickerCss.includes('opacity: 1') &&
+      pickerCss.includes('var(--rate-bg-surface, #ffffff)') &&
+      pickerCss.includes('var(--rate-bg-surface, #12161f)'),
+    'CategoryPickerPopover.module.css must guarantee opaque backgrounds in light and dark themes'
+  );
+
+  // Zero em-dashes / en-dashes in new locale keys across vi / en / cs
+  for (const [loc, msgs] of [
+    ['vi', viMessages],
+    ['en', enMessages],
+    ['cs', csMessages],
+  ] as const) {
+    const lb = msgs.leaderboard as Record<string, string>;
+    for (const key of [
+      'compareTop2Btn',
+      'compareTop3ShortBtn',
+      'compareTop2ShortBtn',
+      'compareTopAria',
+      'dualBadgeUserLabel',
+      'dualBadgeExpertLabel',
+      'noAuthenticReviews',
+    ]) {
+      const val = lb[key];
+      assert.ok(
+        typeof val === 'string' && val.length > 0,
+        `${loc}.leaderboard.${key} must exist`
+      );
+      assert.equal(
+        /[\u2013\u2014]|&[mn]dash;/i.test(val),
+        false,
+        `${loc}.leaderboard.${key} must not contain em/en-dashes`
+      );
+    }
+  }
 
   console.warn('  ✅ LeaderboardExplorer Tailwind CSS v4 suite passed');
 }

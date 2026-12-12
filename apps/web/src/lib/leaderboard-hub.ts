@@ -76,6 +76,10 @@ export function getCategoryMacroGroup(
 export interface LeaderboardHubPreviewItem {
   readonly id: string;
   readonly slug: string;
+  readonly itemSlug?: string | null;
+  readonly variantKey?: string | null;
+  readonly variantCount?: number | null;
+  readonly defaultVariantId?: string | null;
   readonly name: string;
   readonly brand: string;
   readonly productHref: string;

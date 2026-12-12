@@ -1620,6 +1620,7 @@ async function main() {
       ?.description ?? ''
   );
   for (const routeToken of [
+    '/businesses',
     '/compare',
     '/inspect',
     '/developers',
@@ -1637,9 +1638,72 @@ async function main() {
       `/api/v1/rate/markdown path parameter description must list ${routeToken}`
     );
   }
+  assert.ok(
+    markdownGet.responses['404']?.content?.['text/markdown']?.schema,
+    '/api/v1/rate/markdown 404 response must document text/markdown schema'
+  );
+
+  // DOS/Rate#3729: OpenAPI response schema coverage >= 80% + explicit versioning policy
+  let totalResponses = 0;
+  let responsesWithSchema = 0;
+  let total2xx = 0;
+  let twoXxWithSchema = 0;
+  for (const [, methods] of Object.entries(spec.paths)) {
+    for (const [, op] of Object.entries(methods)) {
+      for (const [status, response] of Object.entries(op.responses)) {
+        totalResponses += 1;
+        const hasSchema = Boolean(
+          response.content &&
+          Object.values(response.content).some(
+            (media) =>
+              media && typeof media.schema === 'object' && media.schema !== null
+          )
+        );
+        if (hasSchema) responsesWithSchema += 1;
+        if (status.startsWith('2')) {
+          total2xx += 1;
+          if (hasSchema) twoXxWithSchema += 1;
+        }
+      }
+    }
+  }
+  const totalCoverage =
+    totalResponses > 0 ? responsesWithSchema / totalResponses : 0;
+  const twoXxCoverage = total2xx > 0 ? twoXxWithSchema / total2xx : 0;
+  assert.ok(
+    totalCoverage >= 0.8,
+    `OpenAPI total response schema coverage must be >= 80%, got ${(totalCoverage * 100).toFixed(1)}% (${responsesWithSchema}/${totalResponses})`
+  );
+  assert.ok(
+    twoXxCoverage >= 0.8,
+    `OpenAPI 2xx response schema coverage must be >= 80%, got ${(twoXxCoverage * 100).toFixed(1)}% (${twoXxWithSchema}/${total2xx})`
+  );
+  assert.match(spec.info.description, /Versioning & Deprecation Policy/i);
+  assert.match(spec.info.description, /Deprecation/);
+  assert.match(spec.info.description, /Sunset/);
+  assert.equal(
+    spec.info['x-versioning-policy'].strategy,
+    'url_path_major_version'
+  );
+  assert.equal(spec.info['x-versioning-policy'].currentMajor, 'v1');
+  assert.ok(
+    spec.info['x-versioning-policy'].rateLimitHeaders.includes(
+      'RateLimit-Limit'
+    )
+  );
+  assert.ok(
+    spec.info['x-versioning-policy'].rateLimitHeaders.includes(
+      'RateLimit-Remaining'
+    )
+  );
+  assert.ok(
+    spec.info['x-versioning-policy'].rateLimitHeaders.includes(
+      'RateLimit-Reset'
+    )
+  );
 
   console.warn(
-    '✅ OpenAPI ReviewItem schema & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552)'
+    `✅ OpenAPI ReviewItem schema, >=80% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729)`
   );
 }
 

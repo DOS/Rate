@@ -10,10 +10,13 @@ import {
 } from '@/server/rate';
 import {
   BoundedSlidingWindowRateLimiter,
+  buildPublicPolicyRateLimitHeaders,
+  buildRateLimitHeaders,
   extractClientRateLimitKey,
   jsonApiError,
   parseBoundedStringParam,
   parseOptionalVndPriceParam,
+  type RateLimitCheckResult,
   withPublicReviewRisk,
   withPublicOfferReviewRisk,
   rateLimitExceededResponse,
@@ -24,6 +27,9 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, X-Rate-Extension-Version',
+  'Access-Control-Expose-Headers':
+    'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
+  ...buildPublicPolicyRateLimitHeaders(60, 60),
 };
 
 const ERROR_HEADERS = {
@@ -295,13 +301,17 @@ export async function OPTIONS() {
  * - mode: 'pill' (lightweight summary for Shadow DOM badge) | 'full' (complete history & reviews for Side Panel)
  */
 export async function GET(request: NextRequest) {
+  let rateLimitCheck: RateLimitCheckResult | null = null;
   try {
     const clientIp = safeExtractClientIp(request);
-    if (!lookupRateLimiter.allow(clientIp)) {
+    rateLimitCheck = lookupRateLimiter.check(clientIp);
+    if (!rateLimitCheck.allowed) {
       // The same 429 as /lookup and /inspect (DOS/Rate#1377).
       return rateLimitExceededResponse(
         'Rate limit exceeded. Maximum 60 lookup requests per minute.',
-        ERROR_HEADERS
+        ERROR_HEADERS,
+        60,
+        rateLimitCheck
       );
     }
 
@@ -341,7 +351,13 @@ export async function GET(request: NextRequest) {
             'At least one of ?url=, ?title=, or ?externalId= must be provided.',
           capabilities: EXTENSION_CAPABILITY_MATRIX,
         },
-        { status: 400, headers: ERROR_HEADERS }
+        {
+          status: 400,
+          headers: {
+            ...ERROR_HEADERS,
+            ...buildRateLimitHeaders(rateLimitCheck),
+          },
+        }
       );
     }
 
@@ -480,6 +496,7 @@ export async function GET(request: NextRequest) {
         status: 200,
         headers: {
           ...CORS_HEADERS,
+          ...buildPublicPolicyRateLimitHeaders(rateLimitCheck.limit, 60),
           'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=120',
         },
       }
@@ -489,7 +506,12 @@ export async function GET(request: NextRequest) {
       500,
       'Failed to lookup extension product',
       toSafeError(error),
-      ERROR_HEADERS
+      {
+        ...ERROR_HEADERS,
+        ...(rateLimitCheck
+          ? buildRateLimitHeaders(rateLimitCheck)
+          : buildPublicPolicyRateLimitHeaders(60, 60)),
+      }
     );
   }
 }

@@ -150,6 +150,7 @@ import { NavTabLink, NavTabs } from '@/components/ui/tabs';
 import {
   absoluteUrl,
   buildOgTruthCardImage,
+  buildProductDetailJsonLd,
   buildProductNotesItemList,
   buildVerifiedReviewJsonLdNodes,
   cleanJsonLdText,
@@ -1196,178 +1197,148 @@ export async function ProductDetailView({
         )
       : null;
 
-  const structuredDataGraph = {
-    '@context': 'https://schema.org',
-    '@graph': [
-      {
-        '@type': 'BreadcrumbList',
-        itemListElement: [
-          {
-            '@type': 'ListItem',
-            position: 1,
-            name: t('breadcrumbHome'),
-            item: 'https://rate.vn',
-          },
-          {
-            '@type': 'ListItem',
-            position: 2,
-            name: localizedCategoryLabel,
-            item: `https://rate.vn${categoryBasePath}`,
-          },
-          {
-            '@type': 'ListItem',
-            position: 3,
+  const structuredDataEntityNode: Record<string, unknown> = isPlace
+    ? buildPlaceStructuredData({
+        name: displayName,
+        categorySlug,
+        canonicalUrl,
+        imageUrl: mainImage ? absoluteUrl(mainImage) : null,
+        description: productDescription,
+        placeDetail,
+        ratingValue: displayUserRating,
+        ratingCount: authenticCount,
+        itemRelations,
+        ...(positiveNotes ? { positiveNotes } : {}),
+        ...(negativeNotes ? { negativeNotes } : {}),
+        ...(jsonLdReviews.length > 0 ? { review: jsonLdReviews } : {}),
+      })
+    : isOrganization
+      ? (() => {
+          const rawFoundingYear =
+            specs?.custom_fields?.founded_year ??
+            specs?.custom_fields?.established_year;
+          return buildOrganizationStructuredData({
             name: displayName,
-            item: canonicalUrl,
-          },
-        ],
-      },
-      isPlace
-        ? buildPlaceStructuredData({
-            name: displayName,
-            categorySlug,
             canonicalUrl,
+            schemaType: isBankEntity ? 'BankOrCreditUnion' : 'Organization',
             imageUrl: mainImage ? absoluteUrl(mainImage) : null,
             description: productDescription,
-            placeDetail,
+            officialWebsite:
+              typeof specs?.custom_fields?.official_website === 'string'
+                ? specs.custom_fields.official_website
+                : null,
+            telephone:
+              typeof specs?.custom_fields?.hotline === 'string'
+                ? specs.custom_fields.hotline
+                : null,
+            foundingYear:
+              typeof rawFoundingYear === 'number'
+                ? rawFoundingYear
+                : typeof rawFoundingYear === 'string' && rawFoundingYear.trim()
+                  ? Number(rawFoundingYear.trim())
+                  : null,
+            headquarters:
+              typeof specs?.custom_fields?.headquarters === 'string'
+                ? specs.custom_fields.headquarters
+                : typeof specs?.custom_fields?.headquarters_city === 'string'
+                  ? specs.custom_fields.headquarters_city
+                  : null,
             ratingValue: displayUserRating,
             ratingCount: authenticCount,
             itemRelations,
             ...(positiveNotes ? { positiveNotes } : {}),
             ...(negativeNotes ? { negativeNotes } : {}),
             ...(jsonLdReviews.length > 0 ? { review: jsonLdReviews } : {}),
-          })
-        : isOrganization
-          ? (() => {
-              const rawFoundingYear =
-                specs?.custom_fields?.founded_year ??
-                specs?.custom_fields?.established_year;
-              return buildOrganizationStructuredData({
-                name: displayName,
-                canonicalUrl,
-                schemaType: isBankEntity ? 'BankOrCreditUnion' : 'Organization',
-                imageUrl: mainImage ? absoluteUrl(mainImage) : null,
-                description: productDescription,
-                officialWebsite:
-                  typeof specs?.custom_fields?.official_website === 'string'
-                    ? specs.custom_fields.official_website
-                    : null,
-                telephone:
-                  typeof specs?.custom_fields?.hotline === 'string'
-                    ? specs.custom_fields.hotline
-                    : null,
-                foundingYear:
-                  typeof rawFoundingYear === 'number'
-                    ? rawFoundingYear
-                    : typeof rawFoundingYear === 'string' &&
-                        rawFoundingYear.trim()
-                      ? Number(rawFoundingYear.trim())
-                      : null,
-                headquarters:
-                  typeof specs?.custom_fields?.headquarters === 'string'
-                    ? specs.custom_fields.headquarters
-                    : typeof specs?.custom_fields?.headquarters_city ===
-                        'string'
-                      ? specs.custom_fields.headquarters_city
-                      : null,
-                ratingValue: displayUserRating,
-                ratingCount: authenticCount,
-                itemRelations,
-                ...(positiveNotes ? { positiveNotes } : {}),
-                ...(negativeNotes ? { negativeNotes } : {}),
-                ...(jsonLdReviews.length > 0 ? { review: jsonLdReviews } : {}),
-              });
-            })()
-          : isServiceEntity
-            ? {
-                '@type': 'Service',
-                name: displayName,
-                ...(product.brand
-                  ? {
-                      provider: {
-                        '@type': 'Organization',
-                        name: product.brand,
-                      },
-                    }
-                  : {}),
-                serviceType: localizedCategoryLabel,
-                url: canonicalUrl,
-                description: productDescription,
-                ...(jsonLdProductImages.length > 0
-                  ? { image: jsonLdProductImages }
-                  : {}),
-                ...(heroStats.minPrice > 0 && effectiveCurrency === 'VND'
-                  ? {
-                      offers: {
-                        '@type': 'AggregateOffer',
-                        priceCurrency: 'VND',
-                        lowPrice: heroStats.minPrice,
-                        highPrice: heroStats.maxPrice,
-                        offerCount: Math.max(1, heroStats.sellerCount),
-                        ...(heroStats.sellerCount > 0
-                          ? { availability: 'https://schema.org/InStock' }
-                          : {}),
-                      },
-                    }
-                  : {}),
-                ...(aggregateRating ? { aggregateRating } : {}),
-                ...(positiveNotes ? { positiveNotes } : {}),
-                ...(negativeNotes ? { negativeNotes } : {}),
-                ...(jsonLdReviews.length > 0 ? { review: jsonLdReviews } : {}),
-                ...buildItemRelationStructuredDataLinks({
-                  schemaType: 'Service',
-                  itemRelations,
-                  selfUrl: canonicalUrl,
-                  sourceCategorySlug: categorySlug,
-                }),
-              }
-            : (itemGroupNode ?? {
-                '@type': 'Product',
-                name: formattedProductName,
-                brand: {
-                  '@type': 'Brand',
-                  name: product.brand,
-                },
-                ...(cleanCategoryLabel ? { category: cleanCategoryLabel } : {}),
-                url: canonicalUrl,
-                description: productDescription,
-                ...(jsonLdProductImages.length > 0
-                  ? { image: jsonLdProductImages }
-                  : {}),
-                // Only with a buyable VND price: a lowPrice of 0 or PCT rate is not a VND offer.
-                ...(currentMinPrice > 0 && effectiveCurrency === 'VND'
-                  ? {
-                      offers: {
-                        '@type': 'AggregateOffer',
-                        priceCurrency: 'VND',
-                        lowPrice: currentMinPrice,
-                        highPrice: marketStats.maxPrice,
-                        // Sellers, like "N nơi bán": one store's several listings of
-                        // the model are one offer to a shopper.
-                        offerCount: sellerCount,
-                        availability: 'https://schema.org/InStock',
-                        ...(isPhysicalProduct
-                          ? { itemCondition: 'https://schema.org/NewCondition' }
-                          : {}),
-                        ...(verifiedJsonLdOffers.length > 0
-                          ? { offers: verifiedJsonLdOffers }
-                          : {}),
-                      },
-                    }
-                  : {}),
-                ...(aggregateRating ? { aggregateRating } : {}),
-                ...(positiveNotes ? { positiveNotes } : {}),
-                ...(negativeNotes ? { negativeNotes } : {}),
-                ...(jsonLdReviews.length > 0 ? { review: jsonLdReviews } : {}),
-                ...buildItemRelationStructuredDataLinks({
-                  schemaType: 'Product',
-                  itemRelations,
-                  selfUrl: canonicalUrl,
-                  sourceCategorySlug: categorySlug,
-                }),
-              }),
-    ],
-  };
+          });
+        })()
+      : isServiceEntity
+        ? {
+            '@type': 'Service',
+            name: displayName,
+            ...(product.brand
+              ? {
+                  provider: {
+                    '@type': 'Organization',
+                    name: product.brand,
+                  },
+                }
+              : {}),
+            serviceType: localizedCategoryLabel,
+            url: canonicalUrl,
+            description: productDescription,
+            ...(jsonLdProductImages.length > 0
+              ? { image: jsonLdProductImages }
+              : {}),
+            ...(heroStats.minPrice > 0 && effectiveCurrency === 'VND'
+              ? {
+                  offers: {
+                    '@type': 'AggregateOffer',
+                    priceCurrency: 'VND',
+                    lowPrice: heroStats.minPrice,
+                    highPrice: heroStats.maxPrice,
+                    offerCount: Math.max(1, heroStats.sellerCount),
+                    ...(heroStats.sellerCount > 0
+                      ? { availability: 'https://schema.org/InStock' }
+                      : {}),
+                  },
+                }
+              : {}),
+            ...(aggregateRating ? { aggregateRating } : {}),
+            ...(positiveNotes ? { positiveNotes } : {}),
+            ...(negativeNotes ? { negativeNotes } : {}),
+            ...(jsonLdReviews.length > 0 ? { review: jsonLdReviews } : {}),
+            ...buildItemRelationStructuredDataLinks({
+              schemaType: 'Service',
+              itemRelations,
+              selfUrl: canonicalUrl,
+              sourceCategorySlug: categorySlug,
+            }),
+          }
+        : (itemGroupNode ?? {
+            '@type': 'Product',
+            name: formattedProductName,
+            brand: {
+              '@type': 'Brand',
+              name: product.brand,
+            },
+            ...(cleanCategoryLabel ? { category: cleanCategoryLabel } : {}),
+            url: canonicalUrl,
+            description: productDescription,
+            ...(jsonLdProductImages.length > 0
+              ? { image: jsonLdProductImages }
+              : {}),
+            // Only with a buyable VND price: a lowPrice of 0 or PCT rate is not a VND offer.
+            ...(currentMinPrice > 0 && effectiveCurrency === 'VND'
+              ? {
+                  offers: {
+                    '@type': 'AggregateOffer',
+                    priceCurrency: 'VND',
+                    lowPrice: currentMinPrice,
+                    highPrice: marketStats.maxPrice,
+                    // Sellers, like "N nơi bán": one store's several listings of
+                    // the model are one offer to a shopper.
+                    offerCount: sellerCount,
+                    availability: 'https://schema.org/InStock',
+                    ...(isPhysicalProduct
+                      ? { itemCondition: 'https://schema.org/NewCondition' }
+                      : {}),
+                    ...(verifiedJsonLdOffers.length > 0
+                      ? { offers: verifiedJsonLdOffers }
+                      : {}),
+                  },
+                }
+              : {}),
+            ...(aggregateRating ? { aggregateRating } : {}),
+            ...(positiveNotes ? { positiveNotes } : {}),
+            ...(negativeNotes ? { negativeNotes } : {}),
+            ...(jsonLdReviews.length > 0 ? { review: jsonLdReviews } : {}),
+            ...buildItemRelationStructuredDataLinks({
+              schemaType: 'Product',
+              itemRelations,
+              selfUrl: canonicalUrl,
+              sourceCategorySlug: categorySlug,
+            }),
+          });
 
   // Neutral Market Price Reference Strip targets
   const renderPriceHistory = (v: {
@@ -1699,6 +1670,82 @@ export async function ProductDetailView({
       ? product.expert_review_summary.trim()
       : null) ||
     (keySpecLine && keySpecLine.trim() ? keySpecLine.trim() : null);
+
+  const speakableSelectors: string[] = ['h1'];
+  if (displayUserRating > 0 || expertRating10 != null) {
+    speakableSelectors.push('.rate-pdv-hero-score');
+  }
+  if (
+    (!isOrganization && heroStats.minPrice > 0 && heroStats.sellerCount > 0) ||
+    (isPlace && Boolean(heroPlacePriceFormatted))
+  ) {
+    speakableSelectors.push('.rate-pdv-price-line');
+  }
+
+  const productMeta =
+    product.metadata &&
+    typeof product.metadata === 'object' &&
+    !Array.isArray(product.metadata)
+      ? (product.metadata as Record<string, unknown>)
+      : null;
+  const sameAsCandidates: Array<string | null | undefined> = [];
+  const pushSameAsCandidate = (value: unknown) => {
+    if (typeof value === 'string') {
+      sameAsCandidates.push(value);
+    } else if (Array.isArray(value)) {
+      const cap = Math.min(value.length, 16);
+      for (let i = 0; i < cap; i += 1) {
+        if (!Object.hasOwn(value, i)) continue;
+        const entry = value[i];
+        if (typeof entry === 'string') sameAsCandidates.push(entry);
+      }
+    }
+  };
+  pushSameAsCandidate(placeDetail?.website);
+  pushSameAsCandidate(specs?.custom_fields?.official_website);
+  if (productMeta) {
+    pushSameAsCandidate(productMeta.official_website);
+    pushSameAsCandidate(productMeta.official_url);
+    pushSameAsCandidate(productMeta.wikipedia_url);
+    pushSameAsCandidate(productMeta.wikidata_url);
+    pushSameAsCandidate(productMeta.same_as);
+    pushSameAsCandidate(productMeta.sameAs);
+  }
+
+  const placeUpdatedAt =
+    placeDetail &&
+    typeof placeDetail === 'object' &&
+    'updated_at' in placeDetail
+      ? (placeDetail as { updated_at?: string | null }).updated_at
+      : null;
+  const webPageDescription =
+    typeof structuredDataEntityNode.description === 'string' &&
+    structuredDataEntityNode.description.trim()
+      ? structuredDataEntityNode.description
+      : productDescription;
+  const structuredDataGraph = buildProductDetailJsonLd({
+    canonicalUrl,
+    locale: normalizeRateLocale(locale),
+    name: displayName,
+    description: webPageDescription,
+    breadcrumbs: [
+      { name: t('breadcrumbHome'), item: 'https://rate.vn' },
+      {
+        name: localizedCategoryLabel,
+        item: `https://rate.vn${categoryBasePath}`,
+      },
+      { name: displayName, item: canonicalUrl },
+    ],
+    updatedAtCandidates: [
+      itemPage?.item.updated_at,
+      product.updated_at,
+      placeUpdatedAt,
+      ...itemVariants.map((v) => v.product.updated_at),
+    ],
+    speakableSelectors,
+    sameAs: sameAsCandidates,
+    entityNode: structuredDataEntityNode,
+  });
 
   // Server-rendered sidebar data (Mockup v5, DOS/Rate#3427): capped strictly
   // to stay well within the product HTML budget with 0 KB new client JS.

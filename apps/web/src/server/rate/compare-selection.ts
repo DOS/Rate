@@ -715,21 +715,42 @@ export async function getComparePageSelection(params: CompareSearchParams) {
     category: readFirstOwnString(paramsMap.get('category')),
     cat: readFirstOwnString(paramsMap.get('cat')),
   });
-  const defaultCategory = isCanonicalCategorySlug(categoryParam)
-    ? categoryParam
-    : 'smartphones';
+  const hasExplicitCategory = isCanonicalCategorySlug(categoryParam);
+  const defaultCategory = hasExplicitCategory ? categoryParam : 'smartphones';
   const firstProduct = products.length > 0 ? products[0] : undefined;
-  const activeCategory = firstProduct
+  const hasExplicitSlugs = tokens.length > 0;
+  const rawEmptyParam = readFirstOwnString(paramsMap.get('empty'));
+  const hasExplicitEmpty =
+    !hasExplicitSlugs &&
+    (rawEmptyParam === '1' || rawEmptyParam?.toLowerCase() === 'true');
+  let activeCategory = firstProduct
     ? safeProductCategorySlug(firstProduct)
     : defaultCategory;
-  const hasExplicitSlugs = tokens.length > 0;
-  const initialProducts = hasExplicitSlugs
-    ? products
-    : catalogCandidates
+  let initialProducts: ItemCatalogRow[];
+  if (hasExplicitSlugs) {
+    initialProducts = products;
+  } else if (hasExplicitEmpty) {
+    initialProducts = [];
+  } else {
+    const categoryDefaults = catalogCandidates
+      .filter((product) => safeProductCategorySlug(product) === activeCategory)
+      .slice(0, 3);
+    if (
+      categoryDefaults.length === 0 &&
+      !hasExplicitCategory &&
+      catalogCandidates.length > 0
+    ) {
+      const fallbackCategory = safeProductCategorySlug(catalogCandidates[0]!);
+      activeCategory = fallbackCategory;
+      initialProducts = catalogCandidates
         .filter(
-          (product) => safeProductCategorySlug(product) === activeCategory
+          (product) => safeProductCategorySlug(product) === fallbackCategory
         )
         .slice(0, 3);
+    } else {
+      initialProducts = categoryDefaults;
+    }
+  }
   return {
     catalogCandidates,
     rawCandidateSlugs: rawCatalogCandidates
@@ -738,6 +759,7 @@ export async function getComparePageSelection(params: CompareSearchParams) {
     activeCategory,
     initialProducts,
     hasExplicitSlugs,
+    hasExplicitEmpty,
     resolvedSelection,
   };
 }

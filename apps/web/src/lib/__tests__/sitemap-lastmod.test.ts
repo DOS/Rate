@@ -2343,6 +2343,43 @@ async function main() {
     resetRateClientForTests();
   }
 
+  // DOS/Rate#3728: /requests is included in STATIC_PAGES with catalog lastModified
+  // (omitted when dates is null) and /businesses uses real latestBusiness date only.
+  {
+    const { staticEntries } = await import('../../app/sitemap');
+    const withoutDates = staticEntries(null);
+    const requestsNoDate = withoutDates.find(
+      (entry) => new URL(entry.url).pathname === '/requests'
+    );
+    assert.ok(requestsNoDate, 'staticEntries(null) must include /requests');
+    assert.equal(
+      requestsNoDate.lastModified,
+      undefined,
+      '/requests must omit lastModified when catalog dates are unavailable'
+    );
+
+    const latestBusiness = new Date('2026-12-09T10:00:00.000Z');
+    const withDates = staticEntries(dates, undefined, latestBusiness);
+    const requestsWithDate = withDates.find(
+      (entry) => new URL(entry.url).pathname === '/requests'
+    );
+    assert.ok(requestsWithDate?.lastModified instanceof Date);
+    assert.equal(
+      requestsWithDate.lastModified.toISOString(),
+      dates.latest?.toISOString(),
+      '/requests must carry catalog lastModified when catalog dates exist'
+    );
+    const businessesWithDate = withDates.find(
+      (entry) => new URL(entry.url).pathname === '/businesses'
+    );
+    assert.ok(businessesWithDate?.lastModified instanceof Date);
+    assert.equal(
+      businessesWithDate.lastModified.toISOString(),
+      latestBusiness.toISOString(),
+      '/businesses must carry latest verified business updated_at when present'
+    );
+  }
+
   console.warn('✅ Sitemap lastmod & 1v1 versus guards suite passed');
 }
 

@@ -6761,8 +6761,35 @@ async function runMcpTestSuite() {
     );
   }
 
+  // DOS/Rate#3729: Explicit ## When to Use Rate.vn & /businesses docs in /llms.txt
+  const llmsTxtDoc = buildRateLlmsTxt();
+  assert.ok(
+    llmsTxtDoc.includes('## When to Use Rate.vn'),
+    '/llms.txt must include explicit ## When to Use Rate.vn section'
+  );
+  const llmsUrls = new Set(
+    Array.from(llmsTxtDoc.matchAll(/https:\/\/[^\s)>`]+/g), (m) => m[0])
+  );
+  assert.ok(
+    llmsUrls.has('https://rate.vn/businesses'),
+    '/llms.txt must link https://rate.vn/businesses'
+  );
+  assert.ok(
+    llmsTxtDoc.includes('/businesses/{slug}'),
+    '/llms.txt must document /businesses/{slug}'
+  );
+  assert.ok(
+    llmsTxtDoc.includes('/api/v1/rate/businesses'),
+    '/llms.txt must document /api/v1/rate/businesses'
+  );
+  assert.equal(
+    /[\u2013\u2014]/.test(llmsTxtDoc),
+    false,
+    '/llms.txt must contain zero em-dashes or en-dashes'
+  );
+
   console.warn(
-    '  ✅ Rate Shopping MCP Server v1.1.0 (/api/mcp), /llms.txt & /.well-known/mcp.json suite passed (#1896)'
+    '  ✅ Rate Shopping MCP Server v1.1.0 (/api/mcp), /llms.txt & /.well-known/mcp.json suite passed (#1896, #3729)'
   );
 }
 

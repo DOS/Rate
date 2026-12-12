@@ -38,6 +38,7 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
 
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
+const HAS_CONTROL_CHAR_RE = /\p{Cc}/u;
 const WHITESPACE_GLOBAL_RE = /\s+/g;
 const HAS_WHITESPACE_RE = /\s/;
 const HAS_LONE_SURROGATE_RE =
@@ -48,7 +49,7 @@ const DANGLING_JOINER_RE = /(?<!\s)\s+(vs|và|-|\+|\||:)$/u;
 const INCH_WORD_RE = /^(?:inch|in)$/iu;
 const LEADING_SLASHES_RE = /^\/+/;
 const HTTP_SCHEME_PREFIX_RE = /^https?:\/\//i;
-const DOT_DOT_SEGMENT_RE = /(?:^|\/)\.\.(?:\/|$)/;
+const DOT_DOT_SEGMENT_RE = /(?:^|\/)(?:\.|%2e){2}(?:\/|$)/i;
 const IPV4_HOST_RE = /^\d+(?:\.\d+){3}$/;
 const LOCAL_HOST_SUFFIX_RE = /\.(?:local|internal|localhost)$/i;
 const DISALLOWED_OG_SLUG_CHARS_RE = /[\s\p{Cc}\p{Cf}]/u;
@@ -255,7 +256,7 @@ export function buildAggregateRatingJsonLd(
   if (
     typeof ratingValue !== 'number' ||
     !Number.isFinite(ratingValue) ||
-    ratingValue <= 0 ||
+    ratingValue < 1 ||
     ratingValue > 5 ||
     typeof reviewCount !== 'number' ||
     !Number.isSafeInteger(reviewCount) ||
@@ -1077,10 +1078,14 @@ const SITE_KNOWS_ABOUT_EN = [
   'Price history verification',
   'E-commerce fake discount detection',
   'Vietnamese retail market comparison',
+  'Product reviews and price comparison',
 ] as const;
 
+const DEFAULT_SITE_ORG_DESCRIPTION =
+  'Independent product reviews, verified price history, and retail comparison platform for Vietnam.';
+
 /**
- * Organization and WebSite JSON-LD for the home page (DOS/Rate#738).
+ * Organization and WebSite JSON-LD for the home page (DOS/Rate#738, #3728).
  * `knowsAbout` is free text, so the home page passes it in the page language
  * (`rate.seo.knowsAbout1..4`, DOS/Rate#2797); without it the English list is used.
  */
@@ -1091,6 +1096,7 @@ export function siteJsonLd(
 ) {
   const safeLocale = locale === 'en' || locale === 'cs' ? locale : 'vi';
   const safeDescription = cleanJsonLdText(description, 500);
+  const safeOrgDescription = safeDescription || DEFAULT_SITE_ORG_DESCRIPTION;
   const safeKnowsAbout: string[] = [];
   forEachOwnArrayItem(knowsAbout, (rawEntry) => {
     const cleanEntry = cleanJsonLdText(rawEntry, 200);
@@ -1116,10 +1122,15 @@ export function siteJsonLd(
         '@id': organizationId,
         name: 'Rate.vn',
         url: SITE_URL,
+        description: safeOrgDescription,
         logo: absoluteUrl('/icon.png'),
         sameAs: ['https://github.com/DOS/Rate'],
         publishingPrinciples: `${SITE_URL}/about-us`,
         areaServed: 'VN',
+        address: {
+          '@type': 'PostalAddress',
+          addressCountry: 'VN',
+        },
         contactPoint: {
           '@type': 'ContactPoint',
           contactType: 'customer support',
@@ -2546,6 +2557,568 @@ export function buildMerchantDetailJsonLd(input: MerchantDetailJsonLdInput) {
   const graph: Array<BreadcrumbListNode | typeof onlineStoreNode> = [];
   if (breadcrumb) appendItem(graph, breadcrumb);
   appendItem(graph, onlineStoreNode);
+  return {
+    '@context': 'https://schema.org' as const,
+    '@graph': graph,
+  };
+}
+
+const PRODUCT_DETAIL_DATE_MIN_MS = Date.UTC(2020, 0, 1);
+const PRODUCT_DETAIL_DATE_FUTURE_TOLERANCE_MS = 24 * 60 * 60 * 1000;
+const ISO_DATE_PREFIX_RE = /^\d{4}-\d{2}-\d{2}(?:$|[T\s])/;
+const SAFE_SPEAKABLE_SELECTOR_RE = /^[a-zA-Z0-9_.\-#[\]="'\s,:-]+$/;
+const MAX_SPEAKABLE_SELECTORS = 8;
+const MAX_SAME_AS_URLS = 8;
+
+function parseSafeProductDateMs(raw: unknown): number | null {
+  let ms = Number.NaN;
+  if (typeof raw === 'string') {
+    if (HAS_LONE_SURROGATE_RE.test(raw) || HAS_CONTROL_CHAR_RE.test(raw)) {
+      return null;
+    }
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 64 || !ISO_DATE_PREFIX_RE.test(trimmed)) {
+      return null;
+    }
+    ms = Date.parse(trimmed);
+  } else if (raw !== null && typeof raw === 'object') {
+    try {
+      if (Object.prototype.toString.call(raw) !== '[object Date]') return null;
+      ms = Date.prototype.getTime.call(raw);
+    } catch {
+      return null;
+    }
+  } else {
+    return null;
+  }
+  if (!Number.isFinite(ms)) return null;
+  if (ms < PRODUCT_DETAIL_DATE_MIN_MS) return null;
+  if (ms > Date.now() + PRODUCT_DETAIL_DATE_FUTURE_TOLERANCE_MS) return null;
+  return ms;
+}
+
+function resolveProductDateModified(
+  dateModified: unknown,
+  updatedAtCandidates: unknown
+): string | undefined {
+  let newestMs = parseSafeProductDateMs(dateModified);
+  let inspected = 0;
+  forEachOwnArrayItem(updatedAtCandidates, (candidate) => {
+    inspected += 1;
+    const ms = parseSafeProductDateMs(candidate);
+    if (ms !== null && (newestMs === null || ms > newestMs)) {
+      newestMs = ms;
+    }
+    if (inspected >= 64) return false;
+  });
+  return newestMs !== null ? new Date(newestMs).toISOString() : undefined;
+}
+
+function sanitizeSpeakableSelectors(raw: unknown): string[] {
+  if (raw === undefined || raw === null) {
+    return ['h1'];
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  let inspected = 0;
+  forEachOwnArrayItem(raw, (entry) => {
+    inspected += 1;
+    if (typeof entry === 'string') {
+      const cleaned = sanitizeLoneSurrogates(entry)
+        .replace(CONTROL_CHARS_GLOBAL_RE, '')
+        .replace(WHITESPACE_GLOBAL_RE, ' ')
+        .trim();
+      if (
+        cleaned.length > 0 &&
+        cleaned.length <= 120 &&
+        SAFE_SPEAKABLE_SELECTOR_RE.test(cleaned) &&
+        !seen.has(cleaned)
+      ) {
+        seen.add(cleaned);
+        appendItem(out, cleaned);
+      }
+    }
+    if (out.length >= MAX_SPEAKABLE_SELECTORS || inspected >= 32) {
+      return false;
+    }
+  });
+  if (out.length === 0) {
+    appendItem(out, 'h1');
+  }
+  return out;
+}
+
+function isRateSelfHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase().replace(TRAILING_DOTS_RE, '');
+  return lower === 'rate.vn' || lower.endsWith('.rate.vn');
+}
+
+function sanitizeStrictExternalUrl(
+  raw: unknown,
+  options: { requireHttps: boolean; rejectRateSelf: boolean }
+): string | null {
+  if (typeof raw !== 'string') return null;
+  if (HAS_LONE_SURROGATE_RE.test(raw) || HAS_CONTROL_CHAR_RE.test(raw)) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 500 || HAS_WHITESPACE_RE.test(trimmed)) {
+    return null;
+  }
+  const safeUrl = safeExternalHttpUrl(trimmed);
+  if (!safeUrl || safeUrl.length > 500) return null;
+  try {
+    const parsed = new URL(safeUrl);
+    if (options.requireHttps && parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password || parsed.port) return null;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      !host ||
+      host.startsWith('.') ||
+      host.endsWith('.') ||
+      host.includes('..') ||
+      IPV4_HOST_RE.test(host)
+    ) {
+      return null;
+    }
+    if (options.rejectRateSelf && isRateSelfHostname(host)) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function collectExternalSameAsUrls(sources: readonly unknown[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const pushCandidate = (candidate: unknown): boolean => {
+    if (out.length >= MAX_SAME_AS_URLS) return false;
+    const safeUrl = sanitizeStrictExternalUrl(candidate, {
+      requireHttps: false,
+      rejectRateSelf: true,
+    });
+    if (!safeUrl || seen.has(safeUrl)) return true;
+    seen.add(safeUrl);
+    appendItem(out, safeUrl);
+    return out.length < MAX_SAME_AS_URLS;
+  };
+
+  for (let i = 0; i < sources.length; i += 1) {
+    const source = sources[i];
+    if (typeof source === 'string') {
+      if (!pushCandidate(source)) break;
+    } else if (safeIsArray(source)) {
+      let inspected = 0;
+      forEachOwnArrayItem(source, (entry) => {
+        inspected += 1;
+        if (!pushCandidate(entry) || inspected >= 32) return false;
+      });
+    }
+    if (out.length >= MAX_SAME_AS_URLS) break;
+  }
+  return out;
+}
+
+type EntityAggregateRatingNode =
+  | AggregateRatingJsonLdNode
+  | {
+      readonly '@type': 'AggregateRating';
+      readonly ratingValue: number;
+      readonly ratingCount: number;
+      readonly bestRating: 5;
+      readonly worstRating: 1;
+    };
+
+function sanitizeEntityAggregateRating(
+  raw: unknown
+): EntityAggregateRatingNode | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  const bestRating = ownProp(raw, 'bestRating');
+  const worstRating = ownProp(raw, 'worstRating');
+  if (bestRating !== undefined && bestRating !== 5) return undefined;
+  if (worstRating !== undefined && worstRating !== 1) return undefined;
+  const ratingValue = ownProp(raw, 'ratingValue');
+  const rawReviewCount = ownProp(raw, 'reviewCount');
+  const rawRatingCount = ownProp(raw, 'ratingCount');
+
+  const fromReviewCount = buildAggregateRatingJsonLd(
+    ratingValue,
+    rawReviewCount
+  );
+  if (fromReviewCount) return fromReviewCount;
+
+  const fromRatingCount = buildAggregateRatingJsonLd(
+    ratingValue,
+    rawRatingCount
+  );
+  if (fromRatingCount) {
+    return {
+      '@type': 'AggregateRating',
+      ratingValue: fromRatingCount.ratingValue,
+      ratingCount: fromRatingCount.reviewCount,
+      bestRating: 5,
+      worstRating: 1,
+    };
+  }
+  return undefined;
+}
+
+function sanitizeEntityImageEntry(
+  raw: unknown
+): string | Record<string, unknown> | null {
+  if (typeof raw === 'string') {
+    return sanitizeStrictExternalUrl(raw, {
+      requireHttps: true,
+      rejectRateSelf: false,
+    });
+  }
+  if (!isPlainRecord(raw)) return null;
+  const imgUrl = sanitizeStrictExternalUrl(ownProp(raw, 'url'), {
+    requireHttps: true,
+    rejectRateSelf: false,
+  });
+  if (!imgUrl) return null;
+  const out: Record<string, unknown> = {
+    '@type': 'ImageObject',
+    url: imgUrl,
+  };
+  const caption = cleanJsonLdText(ownProp(raw, 'caption'), 200);
+  if (caption) setOwnProperty(out, 'caption', caption);
+  const width = ownProp(raw, 'width');
+  if (typeof width === 'number' && Number.isSafeInteger(width) && width > 0) {
+    setOwnProperty(out, 'width', normalizeZero(width));
+  }
+  const height = ownProp(raw, 'height');
+  if (
+    typeof height === 'number' &&
+    Number.isSafeInteger(height) &&
+    height > 0
+  ) {
+    setOwnProperty(out, 'height', normalizeZero(height));
+  }
+  return out;
+}
+
+function resolveEntityNodeId(
+  rawId: unknown,
+  rawType: unknown,
+  canonicalUrl: string
+): string {
+  const suffix =
+    rawType === 'Product' || rawType === 'ProductGroup'
+      ? '#product'
+      : '#entity';
+  const fallbackId = `${canonicalUrl}${suffix}`;
+  if (typeof rawId === 'string') {
+    if (HAS_LONE_SURROGATE_RE.test(rawId) || HAS_CONTROL_CHAR_RE.test(rawId)) {
+      return fallbackId;
+    }
+    const cleaned = rawId.trim();
+    if (
+      cleaned.length > 0 &&
+      cleaned.length <= 500 &&
+      /^https:\/\//i.test(cleaned) &&
+      !HAS_WHITESPACE_RE.test(cleaned)
+    ) {
+      try {
+        const parsed = new URL(cleaned);
+        if (
+          parsed.protocol === 'https:' &&
+          parsed.origin === SITE_URL &&
+          !parsed.username &&
+          !parsed.password &&
+          !parsed.port
+        ) {
+          const normalized = parsed.toString();
+          if (
+            normalized.length <= 500 &&
+            normalized !== `${canonicalUrl}#webpage` &&
+            normalized !== `${SITE_URL}/#website` &&
+            normalized !== `${SITE_URL}/#organization`
+          ) {
+            return normalized;
+          }
+        }
+      } catch {
+        // Fall through to deterministic canonical fragment id.
+      }
+    }
+  }
+  return fallbackId;
+}
+
+function sanitizeNestedVariantNodes(rawVariants: unknown): unknown[] {
+  const out: unknown[] = [];
+  let inspected = 0;
+  forEachOwnArrayItem(rawVariants, (entry) => {
+    inspected += 1;
+    if (isPlainRecord(entry)) {
+      const cloned: Record<string, unknown> = {};
+      let keys: string[] = [];
+      try {
+        keys = Object.keys(entry);
+      } catch {
+        keys = [];
+      }
+      for (let i = 0; i < keys.length; i += 1) {
+        const key = keys[i]!;
+        if (UNSAFE_KEYS.has(key) || key === '@context') continue;
+        const val = ownProp(entry, key);
+        if (val !== undefined) {
+          setOwnProperty(cloned, key, val);
+        }
+      }
+      if (ownProp(cloned, 'aggregateRating') !== undefined) {
+        const safeAgg = sanitizeEntityAggregateRating(
+          ownProp(cloned, 'aggregateRating')
+        );
+        if (safeAgg) setOwnProperty(cloned, 'aggregateRating', safeAgg);
+        else delete cloned.aggregateRating;
+      }
+      if (ownProp(cloned, 'review') !== undefined) {
+        const safeReviews = sanitizeVerifiedReviewJsonLdNodes(
+          ownProp(cloned, 'review'),
+          5
+        );
+        if (safeReviews.length > 0)
+          setOwnProperty(cloned, 'review', safeReviews);
+        else delete cloned.review;
+      }
+      appendItem(out, cloned);
+    }
+    if (inspected >= 64) return false;
+  });
+  return out;
+}
+
+export interface ProductDetailJsonLdInput {
+  readonly canonicalUrl: string;
+  readonly locale?: string | null;
+  readonly name: string;
+  readonly description?: string | null;
+  readonly breadcrumbs?: readonly BreadcrumbListInputItem[] | null;
+  readonly dateModified?: string | Date | null;
+  readonly updatedAtCandidates?:
+    readonly (string | Date | null | undefined)[] | null;
+  readonly speakableSelectors?: readonly string[] | null;
+  readonly sameAs?: readonly (string | null | undefined)[] | null;
+  readonly entityNode?: Readonly<Record<string, unknown>> | null;
+  readonly brand?: string | null;
+  readonly category?: string | null;
+  readonly images?: readonly unknown[] | null;
+  readonly ratingValue?: number | null;
+  readonly reviewCount?: number | null;
+  readonly reviews?: readonly JsonLdReviewInput[] | null;
+}
+
+/**
+ * Build Schema.org `@graph` JSON-LD for a product/entity detail page combining
+ * `BreadcrumbList`, `WebPage` (with `dateModified` and `SpeakableSpecification`),
+ * and the primary entity (`Product`, `ProductGroup`, `Service`, `Place`, or
+ * `Organization`) with sanitized `sameAs` links and strict 5-star ratings
+ * (DOS/Rate#3728).
+ */
+export function buildProductDetailJsonLd(input: ProductDetailJsonLdInput) {
+  const record = isPlainRecord(input) ? input : null;
+  const rawLocale = record ? ownProp(record, 'locale') : undefined;
+  const safeLocale: SupportedSeoLocale =
+    rawLocale === 'en' || rawLocale === 'cs' ? rawLocale : 'vi';
+  const rawCanonical = record ? ownProp(record, 'canonicalUrl') : undefined;
+  const canonicalUrl = normalizeCanonicalSiteUrl(
+    typeof rawCanonical === 'string' ? rawCanonical : ''
+  );
+  const safeName = cleanJsonLdText(
+    record ? ownProp(record, 'name') : undefined,
+    200
+  );
+  const safeDescription = cleanJsonLdText(
+    record ? ownProp(record, 'description') : undefined,
+    500
+  );
+  const safeDateModified = resolveProductDateModified(
+    record ? ownProp(record, 'dateModified') : undefined,
+    record ? ownProp(record, 'updatedAtCandidates') : undefined
+  );
+  const safeSpeakableSelectors = sanitizeSpeakableSelectors(
+    record ? ownProp(record, 'speakableSelectors') : undefined
+  );
+  const rawSameAs = record ? ownProp(record, 'sameAs') : undefined;
+  const rawBreadcrumbs = record ? ownProp(record, 'breadcrumbs') : undefined;
+  const breadcrumb = safeIsArray(rawBreadcrumbs)
+    ? buildBreadcrumbListNode(
+        rawBreadcrumbs as readonly BreadcrumbListInputItem[]
+      )
+    : null;
+
+  const rawEntityNode = record ? ownProp(record, 'entityNode') : undefined;
+  const rawEntityType = isPlainRecord(rawEntityNode)
+    ? cleanJsonLdText(ownProp(rawEntityNode, '@type'), 80)
+    : '';
+  let entityNode: Record<string, unknown>;
+  let entityId: string;
+
+  if (isPlainRecord(rawEntityNode) && rawEntityType.length > 0) {
+    const cloned: Record<string, unknown> = {};
+    let keys: string[] = [];
+    try {
+      keys = Object.keys(rawEntityNode);
+    } catch {
+      keys = [];
+    }
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i]!;
+      if (UNSAFE_KEYS.has(key) || key === '@context') continue;
+      const val = ownProp(rawEntityNode, key);
+      if (val !== undefined) {
+        setOwnProperty(cloned, key, val);
+      }
+    }
+    setOwnProperty(cloned, '@type', rawEntityType);
+    if (typeof ownProp(cloned, 'name') === 'string') {
+      const cleanedName = cleanJsonLdText(ownProp(cloned, 'name'), 200);
+      if (cleanedName) setOwnProperty(cloned, 'name', cleanedName);
+      else if (safeName) setOwnProperty(cloned, 'name', safeName);
+    }
+    if (typeof ownProp(cloned, 'description') === 'string') {
+      const cleanedDesc = cleanJsonLdText(ownProp(cloned, 'description'), 500);
+      if (cleanedDesc) setOwnProperty(cloned, 'description', cleanedDesc);
+      else delete cloned.description;
+    }
+    if (typeof ownProp(cloned, 'category') === 'string') {
+      const cleanedCat = cleanJsonLdText(ownProp(cloned, 'category'), 120);
+      if (cleanedCat) setOwnProperty(cloned, 'category', cleanedCat);
+      else delete cloned.category;
+    }
+
+    entityId = resolveEntityNodeId(
+      ownProp(cloned, '@id'),
+      rawEntityType,
+      canonicalUrl
+    );
+    setOwnProperty(cloned, '@id', entityId);
+
+    const existingAgg = ownProp(cloned, 'aggregateRating');
+    if (existingAgg !== undefined) {
+      const safeAgg = sanitizeEntityAggregateRating(existingAgg);
+      if (safeAgg) {
+        setOwnProperty(cloned, 'aggregateRating', safeAgg);
+      } else {
+        delete cloned.aggregateRating;
+      }
+    }
+
+    const existingReviews = ownProp(cloned, 'review');
+    if (existingReviews !== undefined) {
+      const safeReviews = sanitizeVerifiedReviewJsonLdNodes(existingReviews, 5);
+      if (safeReviews.length > 0) {
+        setOwnProperty(cloned, 'review', safeReviews);
+      } else {
+        delete cloned.review;
+      }
+    }
+
+    if (
+      rawEntityType === 'ProductGroup' &&
+      safeIsArray(ownProp(cloned, 'hasVariant'))
+    ) {
+      setOwnProperty(
+        cloned,
+        'hasVariant',
+        sanitizeNestedVariantNodes(ownProp(cloned, 'hasVariant'))
+      );
+    }
+
+    const mergedSameAs = collectExternalSameAsUrls([
+      ownProp(cloned, 'sameAs'),
+      rawSameAs,
+    ]);
+    if (mergedSameAs.length > 0) {
+      setOwnProperty(cloned, 'sameAs', mergedSameAs);
+    } else {
+      delete cloned.sameAs;
+    }
+
+    entityNode = cloned;
+  } else {
+    entityId = `${canonicalUrl}#product`;
+    const safeBrand = cleanJsonLdText(
+      record ? ownProp(record, 'brand') : undefined,
+      120
+    );
+    const safeCategory = cleanJsonLdText(
+      record ? ownProp(record, 'category') : undefined,
+      120
+    );
+    const rawImages = record ? ownProp(record, 'images') : undefined;
+    const safeImages: Array<string | Record<string, unknown>> = [];
+    if (safeIsArray(rawImages)) {
+      const candidates = readOwnArrayItems(rawImages, 12);
+      for (let i = 0; i < candidates.length; i += 1) {
+        const safeImg = sanitizeEntityImageEntry(candidates[i]);
+        if (safeImg) appendItem(safeImages, safeImg);
+      }
+    }
+    const aggregateRating = buildAggregateRatingJsonLd(
+      record ? ownProp(record, 'ratingValue') : undefined,
+      record ? ownProp(record, 'reviewCount') : undefined
+    );
+    const rawReviews = record ? ownProp(record, 'reviews') : undefined;
+    const safeReviews = safeIsArray(rawReviews)
+      ? buildVerifiedReviewJsonLdNodes(
+          rawReviews as readonly JsonLdReviewInput[],
+          3
+        )
+      : [];
+    const safeSameAs = collectExternalSameAsUrls([rawSameAs]);
+
+    entityNode = {
+      '@type': 'Product',
+      '@id': entityId,
+      name: safeName,
+      url: canonicalUrl,
+      ...(safeBrand
+        ? {
+            brand: {
+              '@type': 'Brand',
+              name: safeBrand,
+            },
+          }
+        : {}),
+      ...(safeCategory ? { category: safeCategory } : {}),
+      ...(safeDescription ? { description: safeDescription } : {}),
+      ...(safeImages.length > 0 ? { image: safeImages } : {}),
+      ...(aggregateRating ? { aggregateRating } : {}),
+      ...(safeReviews.length > 0 ? { review: safeReviews } : {}),
+      ...(safeSameAs.length > 0 ? { sameAs: safeSameAs } : {}),
+    };
+  }
+
+  const webPageNode = {
+    '@type': 'WebPage' as const,
+    '@id': `${canonicalUrl}#webpage`,
+    url: canonicalUrl,
+    name: safeName,
+    ...(safeDescription ? { description: safeDescription } : {}),
+    inLanguage: safeLocale,
+    isPartOf: { '@id': `${SITE_URL}/#website` },
+    publisher: { '@id': `${SITE_URL}/#organization` },
+    mainEntity: { '@id': entityId },
+    ...(safeDateModified ? { dateModified: safeDateModified } : {}),
+    speakable: {
+      '@type': 'SpeakableSpecification' as const,
+      cssSelector: safeSpeakableSelectors,
+    },
+  };
+
+  const graph: Array<
+    BreadcrumbListNode | typeof webPageNode | Record<string, unknown>
+  > = [];
+  if (breadcrumb) appendItem(graph, breadcrumb);
+  appendItem(graph, webPageNode);
+  appendItem(graph, entityNode);
+
   return {
     '@context': 'https://schema.org' as const,
     '@graph': graph,
