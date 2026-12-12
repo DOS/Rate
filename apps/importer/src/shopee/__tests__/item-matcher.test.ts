@@ -670,7 +670,12 @@ async function run() {
     mode: 'item' | 'nullable_variant',
     title: string,
     item: ItemDb,
-    extra: { hint?: Row | null; stored?: Row | null; failOn?: 'stored' | 'kept' } = {},
+    extra: {
+      hint?: Row | null;
+      stored?: Row | null;
+      failOn?: 'stored' | 'kept';
+      masterCategory?: string;
+    } = {},
     options: { masterIdHint?: string; itemIdHint?: string } = {}
   ) => {
     const db = createDb(call => {
@@ -690,6 +695,12 @@ async function run() {
         if (extra.failOn === 'kept') return { data: null, error: { message: 'boom' } };
         const variant = (item.variants ?? []).find(v => v.id === filter(call, 'id'));
         return { data: variant ? { id: variant.id, item_id: variant.item_id } : null, error: null };
+      }
+      if (call.table === 'master_products' && call.op === 'select' && call.cols === 'category_id') {
+        return {
+          data: extra.masterCategory ? { category_id: extra.masterCategory } : null,
+          error: null,
+        };
       }
       if (
         call.table === 'master_products' &&
@@ -930,6 +941,27 @@ async function run() {
     );
     assert.equal(live.listing?.cluster_id, ZENBOOK_1TB.id);
     assert.equal(live.listing?.variant_source, 'title');
+
+    // The listing follows its master's category, not the title's (DOS/Rate#3658): a title that
+    // reads as a laptop but is linked to a cameras master is stored under cameras.
+    const sameCategory = await ingest('item', 'Laptop ASUS Zenbook S 14 UX5406AA 1TB', zenbook, {
+      masterCategory: 'cat-laptops',
+    });
+    assert.equal(sameCategory.listing?.category_id, 'cat-laptops');
+    const otherCategory = await ingest('item', 'Laptop ASUS Zenbook S 14 UX5406AA 1TB', zenbook, {
+      masterCategory: 'cat-cameras',
+    });
+    assert.equal(otherCategory.listing?.cluster_id, ZENBOOK_1TB.id);
+    assert.equal(otherCategory.listing?.category_id, 'cat-cameras');
+    // A master with no category row to read leaves the title's category.
+    const noMasterCategory = await ingest('item', 'Laptop ASUS Zenbook S 14 UX5406AA 1TB', zenbook);
+    assert.equal(noMasterCategory.listing?.category_id, 'cat-laptops');
+    // No master (nullable variant, bare title): the title's category stays, nothing is read.
+    const noMaster = await ingest('nullable_variant', bareTitle, zenbook, {
+      masterCategory: 'cat-cameras',
+    });
+    assert.equal(noMaster.listing?.category_id, 'cat-laptops');
+    assert.ok(!noMaster.calls.some(c => c.table === 'master_products' && c.cols === 'category_id'));
 
     // A 1TB page hinted to the Item's 512GB variant: the hint is not applied,
     // the listing is matched under the hint's Item (DOS/Rate#1197).

@@ -1570,6 +1570,37 @@ export class ShopeeIngestionPipeline {
     );
     await report?.('master');
 
+    // The listing sits in its master's category (DOS/Rate#3658). The title's category is only
+    // a guess, and a title that names none defaults to smartphones: a DJI action camera, a
+    // Sony headphone or a Tiki shampoo linked to a cameras, earbuds or cosmetics master kept
+    // category smartphones on the listing. A new master was just created in the title's own
+    // category, so only an existing or kept master is read.
+    let listingCategoryId = resolvedCategoryId;
+    if (masterId && (!isNew || masterId !== resolved.masterId)) {
+      const { data: masterCategory, error: masterCategoryErr } = await this.supabase
+        .from('master_products')
+        .select('category_id')
+        .eq('id', masterId)
+        .maybeSingle();
+      if (masterCategoryErr) {
+        throw new Error(
+          `Failed to read the category of master ${masterId}${errorDetail(masterCategoryErr)}`
+        );
+      }
+      const masterCategoryId = sanitizeIngestionEntityId(
+        ownProp(masterCategory, 'category_id'),
+        128
+      );
+      if (masterCategoryId && masterCategoryId !== resolvedCategoryId) {
+        platLogger.warn(
+          'ingest.listing_category_follows_master',
+          `Listing category ${resolvedCategoryId ?? '(none)'} from the title differs from master ${masterId}'s ${masterCategoryId}: using the master's`,
+          { masterId, titleCategorySlug: targetCategorySlug, titleCategoryId: resolvedCategoryId }
+        );
+        listingCategoryId = masterCategoryId;
+      }
+    }
+
     const itemColumns: { item_id?: string | null; variant_source?: string | null } = {};
     // A kept variant with no Item clears a stale item_id rather than leave it.
     if (itemId || itemIdFromKeptVariant) itemColumns.item_id = itemId;
@@ -1586,7 +1617,7 @@ export class ShopeeIngestionPipeline {
           ...itemColumns,
           merchant_id: merchantId,
           cluster_id: masterId,
-          category_id: resolvedCategoryId,
+          category_id: listingCategoryId,
           platform,
           platform_item_id: product.itemId,
           title: product.title,
