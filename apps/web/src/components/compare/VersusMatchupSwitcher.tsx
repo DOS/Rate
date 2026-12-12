@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState, useTransition } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import { BsLightningCharge } from 'react-icons/bs';
 import { useRouter } from '@/lib/navigation';
@@ -262,6 +262,14 @@ export default function VersusMatchupSwitcher({
   const router = useRouter();
   const [slugA, setSlugA] = useState<string>(currentSlugA);
   const [slugB, setSlugB] = useState<string>(currentSlugB);
+  const [isPending, startTransition] = useTransition();
+
+  // Keep controlled select values synced across client-side matchup transitions
+  // and browser back/forward navigation without remount flicker.
+  useEffect(() => {
+    setSlugA(currentSlugA);
+    setSlugB(currentSlugB);
+  }, [currentSlugA, currentSlugB]);
 
   const sameCategoryPeers = useMemo(() => {
     if (!Array.isArray(catalogCandidates)) return [];
@@ -302,11 +310,31 @@ export default function VersusMatchupSwitcher({
     targetHref && targetHref !== currentHref
   );
 
+  // Prefetch the selected matchup route as soon as the user picks a new pair
+  // so launching the 1v1 transition feels immediate without layout jump.
+  useEffect(() => {
+    if (!canLaunchMatchup || !isDifferentFromCurrent || !targetHref) return;
+    try {
+      router.prefetch(targetHref);
+    } catch {
+      // Ignore prefetch errors in restricted or test environments.
+    }
+  }, [canLaunchMatchup, isDifferentFromCurrent, router, targetHref]);
+
   const handleLaunchMatchup = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canLaunchMatchup || !targetHref) return;
+    if (
+      !canLaunchMatchup ||
+      !isDifferentFromCurrent ||
+      !targetHref ||
+      isPending
+    ) {
+      return;
+    }
     startNavigationProgress(targetHref);
-    router.push(targetHref);
+    startTransition(() => {
+      router.push(targetHref, { scroll: false });
+    });
   };
 
   if (sameCategoryPeers.length < 2 || !canLaunchMatchup) {
@@ -314,7 +342,14 @@ export default function VersusMatchupSwitcher({
   }
 
   return (
-    <Card className="mt-[12px] border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)]! p-[16px]">
+    <Card
+      data-testid="versus-matchup-switcher"
+      data-switching={isPending ? 'true' : 'false'}
+      aria-busy={isPending}
+      className={`mt-[12px] border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)]! p-[16px] transition-opacity duration-150 motion-reduce:transition-none ${
+        isPending ? 'opacity-80' : 'opacity-100'
+      }`}
+    >
       <form onSubmit={handleLaunchMatchup}>
         <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px]">
           <div className="flex items-center gap-[6px] text-[13px] font-semibold text-fg-primary">
@@ -333,6 +368,7 @@ export default function VersusMatchupSwitcher({
               size="sm"
               aria-label={t('selectDeviceAAria')}
               value={effectiveSlugA}
+              disabled={isPending}
               onChange={(e) => setSlugA(e.target.value)}
               className="min-h-[44px] py-[6px] sm:min-h-9"
             >
@@ -371,6 +407,7 @@ export default function VersusMatchupSwitcher({
               size="sm"
               aria-label={t('selectDeviceBAria')}
               value={effectiveSlugB}
+              disabled={isPending}
               onChange={(e) => setSlugB(e.target.value)}
               className="min-h-[44px] py-[6px] sm:min-h-9"
             >
@@ -410,10 +447,12 @@ export default function VersusMatchupSwitcher({
               variant="primary"
               size="sm"
               wrap
-              disabled={!canLaunchMatchup || !isDifferentFromCurrent}
+              disabled={
+                !canLaunchMatchup || !isDifferentFromCurrent || isPending
+              }
               className="min-h-[44px] w-full sm:min-h-9"
             >
-              {t('launch1v1Btn')}
+              {isPending ? t('switchingMatchupBtn') : t('launch1v1Btn')}
             </Button>
           </div>
         </div>
