@@ -4725,8 +4725,9 @@ async function runTests() {
     const allVersionHeaders =
       workerSource.match(/'X-Rate-Extension-Version'\s*:/g) ?? [];
     const unifiedVersionHeaders =
-      workerSource.match(/'X-Rate-Extension-Version': EXTENSION_VERSION/g) ??
-      [];
+      workerSource.match(
+        /'X-Rate-Extension-Version'\s*:\s*EXTENSION_VERSION\s*(?=,|\}|$)/gm
+      ) ?? [];
     assert.equal(unifiedVersionHeaders.length, 3);
     assert.equal(allVersionHeaders.length, unifiedVersionHeaders.length);
     assert.ok(

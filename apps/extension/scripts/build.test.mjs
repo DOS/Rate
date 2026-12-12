@@ -571,7 +571,9 @@ test('workspace extension version parity holds across package.json, manifest.jso
   const allHeaderMatches =
     workerSource.match(/'X-Rate-Extension-Version'\s*:/g) ?? [];
   const unifiedHeaderMatches =
-    workerSource.match(/'X-Rate-Extension-Version': EXTENSION_VERSION/g) ?? [];
+    workerSource.match(
+      /'X-Rate-Extension-Version'\s*:\s*EXTENSION_VERSION\s*(?=,|\}|$)/gm
+    ) ?? [];
   assert.ok(
     unifiedHeaderMatches.length >= 3,
     `Expected >= 3 unified X-Rate-Extension-Version headers, found ${unifiedHeaderMatches.length}`
