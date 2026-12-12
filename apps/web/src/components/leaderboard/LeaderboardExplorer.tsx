@@ -384,6 +384,68 @@ function hasFinitePositiveScore(score: number | null | undefined): boolean {
   return typeof score === 'number' && Number.isFinite(score) && score > 0;
 }
 
+/**
+ * Only show a user star score when at least one authentic review backs it
+ * (DOS/Rate#3518 / #3724): zero-review entries must never show a bogus star.
+ */
+export function hasAuthenticLeaderboardUserRating(
+  userScore5: number | null | undefined,
+  authenticCount: number | null | undefined
+): boolean {
+  return (
+    hasFinitePositiveScore(userScore5) &&
+    typeof authenticCount === 'number' &&
+    Number.isFinite(authenticCount) &&
+    authenticCount > 0
+  );
+}
+
+/**
+ * Distinguishes zero authentic reviews from a missing numeric user score when
+ * authentic reviews already exist (DOS/Rate#3724).
+ */
+export function resolveLeaderboardUserEmptyCopy(
+  authenticCount: number | null | undefined,
+  noReviewsCopy: string,
+  unratedCopy: string
+): string {
+  return typeof authenticCount === 'number' &&
+    Number.isFinite(authenticCount) &&
+    authenticCount > 0
+    ? unratedCopy
+    : noReviewsCopy;
+}
+
+/**
+ * Determines whether a scored leaderboard entry is eligible to appear under
+ * the active criterion (aligning `user` with #3518 authentic-review gating).
+ */
+export function isLeaderboardEntryEligibleForCriterion(
+  entry: {
+    readonly userScore5: number;
+    readonly authenticCount: number;
+    readonly expertScore10: number | null;
+    readonly combinedScore5: number;
+    readonly activeScore5: number;
+  },
+  criterion: CategoryLeaderboardCriterionKey,
+  hasActivePersonaWeights = false
+): boolean {
+  if (criterion === 'expert' && entry.expertScore10 == null) {
+    return false;
+  }
+  if (
+    criterion === 'user' &&
+    !hasAuthenticLeaderboardUserRating(entry.userScore5, entry.authenticCount)
+  ) {
+    return false;
+  }
+  if (criterion === 'combined' && !hasActivePersonaWeights) {
+    return entry.combinedScore5 > 0;
+  }
+  return entry.activeScore5 > 0;
+}
+
 export function resolveCriteriaToneClass(val: number | null): string {
   if (val == null || !Number.isFinite(val) || val <= 0) return '';
   if (val >= 4.3) return styles.toneExcellent ?? '';
@@ -629,6 +691,28 @@ export function resolveLeaderboardCompareSlugs(
 ): string[] {
   return resolveLeaderboardCompareEntries(entries, itemSlugBySlug, limit).map(
     (entry) => entry.token
+  );
+}
+
+/** Resolve top-N compare entries directly from a Hub preview category card. */
+export function buildHubPreviewCompareEntries(
+  preview: Pick<LeaderboardHubCategoryPreview, 'items'>,
+  itemSlugBySlug?: Readonly<Record<string, string>> | null,
+  limit = 3
+): LeaderboardCompareEntry[] {
+  return resolveLeaderboardCompareEntries(
+    preview.items.map((item) => ({
+      product: {
+        id: item.id,
+        slug: item.slug,
+        item_slug: item.itemSlug ?? undefined,
+        variant_key: item.variantKey ?? undefined,
+        variant_count: item.variantCount ?? undefined,
+        default_variant_id: item.defaultVariantId ?? undefined,
+      },
+    })),
+    itemSlugBySlug,
+    limit
   );
 }
 
@@ -1608,6 +1692,7 @@ export default function LeaderboardExplorer({
       yourCustomScoreLabel: t('yourCustomScoreLabel'),
       officialScoreKeepNote: t('officialScoreKeepNote'),
       compareTop3Btn: t('compareTop3Btn'),
+      compareTop2Btn: t('compareTop2Btn'),
       searchPlaceholder: t('searchPlaceholder'),
       allBrands: t('allBrands'),
       priceAll: t('priceAll'),
@@ -1850,7 +1935,12 @@ export default function LeaderboardExplorer({
           hasActivePersonaWeights &&
           (activeCriterion === 'combined'
             ? base.combinedScore5 > 0
-            : base.activeScore5 > 0)
+            : activeCriterion === 'user'
+              ? hasAuthenticLeaderboardUserRating(
+                  base.userScore5,
+                  base.authenticCount
+                )
+              : base.activeScore5 > 0)
         ) {
           const customRes = computeCustomWeightedScore5(
             activeCategory,
@@ -1868,20 +1958,13 @@ export default function LeaderboardExplorer({
         }
         return base;
       })
-      .filter((entry) => {
-        if (activeCriterion === 'expert' && entry.expertScore10 == null) {
-          return false;
-        }
-        if (activeCriterion === 'user' && entry.userScore5 <= 0) {
-          return false;
-        }
-        // The overall view keeps a product with an expert score but no
-        // rating yet, after every rated one (D3).
-        if (activeCriterion === 'combined' && !hasActivePersonaWeights) {
-          return entry.combinedScore5 > 0;
-        }
-        return entry.activeScore5 > 0;
-      });
+      .filter((entry) =>
+        isLeaderboardEntryEligibleForCriterion(
+          entry,
+          activeCriterion,
+          hasActivePersonaWeights
+        )
+      );
 
     // Ranked by the score as shown, so equal-looking scores never rank by
     // a hidden decimal; the composite breaks the tie (D3).
@@ -2442,6 +2525,96 @@ export default function LeaderboardExplorer({
   const activeCategoryTab = tabBySlug.get(activeCategory);
   const ActiveCategoryIcon = activeCategoryTab?.icon;
 
+  const hubHeaderCompare = useMemo(() => {
+    for (const preview of filteredHubPreviews) {
+      const entries = buildHubPreviewCompareEntries(
+        preview,
+        resolvedItemSlugBySlug,
+        3
+      );
+      if (entries.length >= 2) {
+        return {
+          category: preview.slug,
+          categoryLabel: tabBySlug.get(preview.slug)?.label ?? preview.slug,
+          entries,
+        };
+      }
+    }
+    return null;
+  }, [filteredHubPreviews, resolvedItemSlugBySlug, tabBySlug]);
+
+  const renderDualRatingBadges = (
+    entry: Pick<
+      RankedProductEntry,
+      'userScore5' | 'authenticCount' | 'expertScore10'
+    >
+  ) => {
+    const hasAuthenticUser = hasAuthenticLeaderboardUserRating(
+      entry.userScore5,
+      entry.authenticCount
+    );
+    const hasExpert = hasFinitePositiveScore(entry.expertScore10);
+    return (
+      <div
+        className={`${styles.dualBadgeGrid} ${
+          hasExpert ? '' : styles.dualBadgeGridSingle
+        }`}
+        data-testid="leaderboard-dual-badges"
+      >
+        {hasAuthenticUser ? (
+          <div
+            className={`${styles.dualBadgeTile} ${styles.dualBadgeUser}`}
+            data-testid="dual-badge-user"
+          >
+            <span className={styles.dualBadgeLabel}>
+              {t('dualBadgeUserLabel')}
+            </span>
+            <StarRating
+              value={entry.userScore5}
+              count={entry.authenticCount}
+              size="sm"
+              variant="single"
+              tone="auto"
+            />
+          </div>
+        ) : (
+          <div
+            className={`${styles.dualBadgeTile} ${styles.dualBadgeEmpty}`}
+            data-testid="dual-badge-user-empty"
+          >
+            <span className={styles.dualBadgeLabel}>
+              {t('dualBadgeUserLabel')}
+            </span>
+            <span className={styles.dualBadgeEmptyText}>
+              {resolveLeaderboardUserEmptyCopy(
+                entry.authenticCount,
+                t('noAuthenticReviews'),
+                t('unratedShort')
+              )}
+            </span>
+          </div>
+        )}
+        {hasExpert && (
+          <div
+            className={`${styles.dualBadgeTile} ${styles.dualBadgeExpert}`}
+            data-testid="dual-badge-expert"
+          >
+            <span className={styles.dualBadgeLabel} aria-hidden="true">
+              {t('dualBadgeExpertLabel')}
+            </span>
+            <ExpertStarRating
+              score10={entry.expertScore10}
+              size="sm"
+              variant="single"
+              compactLabel
+              className={styles.dualBadgeExpertInner}
+            />
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div>
       <Suspense fallback={null}>
@@ -2484,12 +2657,44 @@ export default function LeaderboardExplorer({
           </Card>
 
           <div className={styles.hubHeader}>
-            <h2 className="m-[0px]! mb-[4px]! text-[20px]! leading-[1.35]! font-bold! text-fg-primary!">
-              {t('hubSectionTitle')}
-            </h2>
-            <p className="m-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
-              {t('hubSectionSubtitle')}
-            </p>
+            <div className={styles.hubHeaderText}>
+              <h2 className="m-[0px]! mb-[4px]! text-[20px]! leading-[1.35]! font-bold! text-fg-primary!">
+                {t('hubSectionTitle')}
+              </h2>
+              <p className="m-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
+                {t('hubSectionSubtitle')}
+              </p>
+            </div>
+            {hubHeaderCompare &&
+              (() => {
+                const hubCompareLabel =
+                  hubHeaderCompare.entries.length >= 3
+                    ? t('compareTop3ShortBtn')
+                    : t('compareTop2ShortBtn');
+                const hubCompareAria = t('compareTopAria', {
+                  label: hubCompareLabel,
+                  category: hubHeaderCompare.categoryLabel,
+                });
+                return (
+                  <div className={styles.hubHeaderAction}>
+                    <Button variant="primary" size="sm" wrap asChild>
+                      <Link
+                        href={leaderboardCompareHref(
+                          hubHeaderCompare.entries,
+                          hubHeaderCompare.category,
+                          'cat'
+                        )}
+                        aria-label={hubCompareAria}
+                        title={hubCompareAria}
+                        data-testid="leaderboard-hub-compare-top-cta"
+                      >
+                        <BsArrowLeftRight aria-hidden="true" />
+                        <span>{hubCompareLabel}</span>
+                      </Link>
+                    </Button>
+                  </div>
+                );
+              })()}
           </div>
 
           {filteredHubPreviews.length > 0 ? (
@@ -2576,10 +2781,10 @@ export default function LeaderboardExplorer({
                               </span>
                             </IntentLink>
                             <div className={styles.hubItemMeta}>
-                              {(hasFinitePositiveScore(item.userScore5) ||
-                                !hasFinitePositiveScore(
-                                  item.expertScore10
-                                )) && (
+                              {hasAuthenticLeaderboardUserRating(
+                                item.userScore5,
+                                item.authenticCount
+                              ) ? (
                                 <StarRating
                                   value={item.userScore5}
                                   count={item.authenticCount}
@@ -2588,7 +2793,20 @@ export default function LeaderboardExplorer({
                                   tone="auto"
                                   emptyLabel={t('unratedShort')}
                                 />
-                              )}
+                              ) : !hasFinitePositiveScore(
+                                  item.expertScore10
+                                ) ? (
+                                <span
+                                  className={styles.hubNoReviews}
+                                  data-testid="hub-no-authentic-reviews"
+                                >
+                                  {resolveLeaderboardUserEmptyCopy(
+                                    item.authenticCount,
+                                    t('noAuthenticReviews'),
+                                    t('unratedShort')
+                                  )}
+                                </span>
+                              ) : null}
                               {hasFinitePositiveScore(item.expertScore10) && (
                                 <ExpertStarRating
                                   score10={item.expertScore10}
@@ -2715,20 +2933,33 @@ export default function LeaderboardExplorer({
                 >
                   JSON
                 </Button>
-                {top3Compare.length >= 2 && (
-                  <Button variant="primary" size="sm" wrap asChild>
-                    <Link
-                      href={leaderboardCompareHref(
-                        top3Compare,
-                        activeCategory,
-                        'cat'
-                      )}
-                    >
-                      <BsArrowLeftRight aria-hidden="true" />
-                      <span>{copy.compareTop3Btn}</span>
-                    </Link>
-                  </Button>
-                )}
+                {top3Compare.length >= 2 &&
+                  (() => {
+                    const detailCompareLabel =
+                      top3Compare.length >= 3
+                        ? copy.compareTop3Btn
+                        : copy.compareTop2Btn;
+                    return (
+                      <Button variant="primary" size="sm" wrap asChild>
+                        <Link
+                          href={leaderboardCompareHref(
+                            top3Compare,
+                            activeCategory,
+                            'cat'
+                          )}
+                          aria-label={t('compareTopAria', {
+                            label: detailCompareLabel,
+                            category:
+                              activeCategoryTab?.label ?? activeCategory,
+                          })}
+                          data-testid="leaderboard-compare-top-cta"
+                        >
+                          <BsArrowLeftRight aria-hidden="true" />
+                          <span>{detailCompareLabel}</span>
+                        </Link>
+                      </Button>
+                    );
+                  })()}
               </div>
             </div>
 
@@ -3096,18 +3327,12 @@ export default function LeaderboardExplorer({
                   return (
                     <div key={entry.product.id}>
                       <Card
+                        data-testid={`leaderboard-podium-rank-${idx + 1}`}
+                        data-rank={idx + 1}
                         className={
                           idx === 0
-                            ? 'flex h-full flex-col justify-between p-[16px] md:p-[24px]'
-                            : 'flex h-full flex-col justify-between border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)]! p-[16px] md:p-[24px]'
-                        }
-                        style={
-                          idx === 0
-                            ? {
-                                background: 'rgba(245, 158, 11, 0.10)',
-                                border: '1.5px solid rgba(245, 158, 11, 0.55)',
-                              }
-                            : undefined
+                            ? `is-rank-1 ${styles.podiumCard} ${styles.podiumRank1} flex h-full flex-col justify-between p-[16px] md:p-[24px]`
+                            : `${styles.podiumCard} flex h-full flex-col justify-between border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)]! p-[16px] md:p-[24px]`
                         }
                       >
                         <div>
@@ -3186,34 +3411,15 @@ export default function LeaderboardExplorer({
                                 />
                               </div>
                             )}
-                            {(hasActivePersonaWeights ||
-                              hasFinitePositiveScore(entry.userScore5) ||
-                              !hasFinitePositiveScore(entry.expertScore10)) && (
-                              <div className={styles.podiumScoreRow}>
-                                {hasActivePersonaWeights && (
-                                  <span
-                                    className="text-[0.8125rem] font-semibold text-fg-secondary"
-                                    data-testid="leaderboard-podium-official-label"
-                                  >
-                                    {copy.officialRateScoreLabel}:
-                                  </span>
-                                )}
-                                <StarRating
-                                  value={entry.userScore5}
-                                  count={entry.authenticCount}
-                                  size="sm"
-                                  emptyLabel={t('unratedShort')}
-                                />
-                              </div>
+                            {hasActivePersonaWeights && (
+                              <span
+                                className="text-[0.8125rem] font-semibold text-fg-secondary"
+                                data-testid="leaderboard-podium-official-label"
+                              >
+                                {copy.officialRateScoreLabel}:
+                              </span>
                             )}
-                            {hasFinitePositiveScore(entry.expertScore10) && (
-                              <div className={styles.podiumScoreRow}>
-                                <ExpertStarRating
-                                  score10={entry.expertScore10}
-                                  size="sm"
-                                />
-                              </div>
-                            )}
+                            {renderDualRatingBadges(entry)}
                           </div>
 
                           {/* Mini Category-Driven Criteria Bars */}
@@ -3593,7 +3799,7 @@ export default function LeaderboardExplorer({
                     {/* 5-Criteria JReviews Breakdown */}
                     <div className="md:col-span-7 lg:col-span-4">
                       <div>
-                        <div className="flex flex-wrap items-center gap-[8px]">
+                        <div className={styles.rowDualWrap}>
                           {hasActivePersonaWeights && (
                             <span
                               className="text-[13px] font-semibold text-fg-secondary"
@@ -3602,20 +3808,7 @@ export default function LeaderboardExplorer({
                               {copy.officialRateScoreLabel}:
                             </span>
                           )}
-                          {(hasActivePersonaWeights ||
-                            hasFinitePositiveScore(entry.userScore5) ||
-                            !hasFinitePositiveScore(entry.expertScore10)) && (
-                            <StarRating
-                              value={entry.userScore5}
-                              count={entry.authenticCount}
-                              size="sm"
-                              emptyLabel={t('userUnrated')}
-                            />
-                          )}
-                          <ExpertStarRating
-                            score10={entry.expertScore10}
-                            size="sm"
-                          />
+                          {renderDualRatingBadges(entry)}
                         </div>
                         {shownCriteria.length > 0 && (
                           <div className={styles.rowCriteriaGrid}>

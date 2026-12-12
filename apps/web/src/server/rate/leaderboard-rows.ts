@@ -813,18 +813,65 @@ export function buildLeaderboardHubPreviews(
 
     const items: LeaderboardHubPreviewItem[] = scored
       .slice(0, HUB_PREVIEW_TOP_N)
-      .map((entry) => ({
-        id: entry.product.id,
-        slug: entry.slug,
-        name: entry.name,
-        brand: entry.brand,
-        productHref: entry.productHref,
-        thumbnail: entry.thumbnail,
-        userScore5: entry.userScore5,
-        expertScore10: entry.expertScore10,
-        authenticCount: entry.authenticReviewCount,
-        priceText: formatHubPreviewPrice(entry.product, slug, safeLocale),
-      }));
+      .map((entry) => {
+        const rawItemSlug = safeGetOwn(entry.product, 'item_slug');
+        const itemSlug =
+          typeof rawItemSlug === 'string' && rawItemSlug.trim()
+            ? rawItemSlug.trim()
+            : null;
+        const rawVariantKey = safeGetOwn(entry.product, 'variant_key');
+        let variantKey =
+          typeof rawVariantKey === 'string' && rawVariantKey.trim()
+            ? rawVariantKey.trim()
+            : null;
+        const rawItemVariants = safeGetOwn(entry.product, 'item_variants');
+        const itemVariants = Array.isArray(rawItemVariants)
+          ? rawItemVariants
+          : null;
+        if (!variantKey && itemVariants) {
+          for (const variant of itemVariants) {
+            if (safeGetOwn(variant, 'id') !== entry.product.id) continue;
+            const matchedKey = safeGetOwn(variant, 'variant_key');
+            if (typeof matchedKey === 'string' && matchedKey.trim()) {
+              variantKey = matchedKey.trim();
+              break;
+            }
+          }
+        }
+        const rawVariantCountValue = safeGetOwn(entry.product, 'variant_count');
+        const rawVariantCount =
+          typeof rawVariantCountValue === 'number' &&
+          Number.isFinite(rawVariantCountValue) &&
+          rawVariantCountValue > 0
+            ? Math.trunc(rawVariantCountValue)
+            : itemVariants && itemVariants.length > 0
+              ? itemVariants.length
+              : null;
+        const rawDefaultVariantId = safeGetOwn(
+          entry.product,
+          'default_variant_id'
+        );
+        const defaultVariantId =
+          typeof rawDefaultVariantId === 'string' && rawDefaultVariantId.trim()
+            ? rawDefaultVariantId.trim()
+            : null;
+        return {
+          id: entry.product.id,
+          slug: entry.slug,
+          itemSlug,
+          ...(variantKey ? { variantKey } : {}),
+          ...(rawVariantCount != null ? { variantCount: rawVariantCount } : {}),
+          ...(defaultVariantId ? { defaultVariantId } : {}),
+          name: entry.name,
+          brand: entry.brand,
+          productHref: entry.productHref,
+          thumbnail: entry.thumbnail,
+          userScore5: entry.userScore5,
+          expertScore10: entry.expertScore10,
+          authenticCount: entry.authenticReviewCount,
+          priceText: formatHubPreviewPrice(entry.product, slug, safeLocale),
+        };
+      });
 
     const rawViews = safeGetOwn(viewCounts as Record<string, unknown>, slug);
     const viewCount =

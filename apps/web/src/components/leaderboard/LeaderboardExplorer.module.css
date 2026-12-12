@@ -25,7 +25,21 @@
   }
 
   .hubHeader {
-    margin-bottom: 14px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 12px 16px;
+    margin-bottom: 16px;
+  }
+
+  .hubHeaderText {
+    min-width: 0;
+    flex: 1 1 280px;
+  }
+
+  .hubHeaderAction {
+    flex-shrink: 0;
   }
 
   .hubGrid {
@@ -43,12 +57,21 @@
   .hubCard {
     background-color: var(--rate-bg-surface);
     border: 1px solid var(--rate-border-subtle);
-    border-radius: 12px;
+    border-radius: 14px;
     padding: 16px;
     display: flex;
     flex-direction: column;
     gap: 0;
+    height: 100%;
     min-width: 0;
+    transition:
+      border-color 0.16s ease,
+      box-shadow 0.16s ease;
+  }
+
+  .hubCard:hover {
+    border-color: var(--rate-border-strong);
+    box-shadow: 0 8px 22px -12px rgba(15, 23, 42, 0.16);
   }
 
   .hubCardHead {
@@ -187,6 +210,12 @@
     color: var(--rate-fg-secondary);
   }
 
+  .hubNoReviews {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--rate-fg-secondary);
+  }
+
   .hubPrice {
     font-weight: 700;
     font-size: 13px;
@@ -219,7 +248,7 @@
   .podiumScores {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 8px;
     margin-bottom: 12px;
   }
 
@@ -228,6 +257,54 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 6px;
+  }
+
+  .dualBadgeGrid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    width: 100%;
+  }
+
+  .dualBadgeGridSingle {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .dualBadgeTile {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 4px;
+    min-width: 0;
+    min-height: 58px;
+    padding: 8px 10px;
+    border-radius: 10px;
+    border: 1px solid var(--rate-border-subtle);
+  }
+
+  .dualBadgeLabel {
+    font-size: 10.5px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .dualBadgeEmptyText {
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.3;
+    color: var(--rate-fg-secondary);
+  }
+
+  .rowDualWrap {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-width: 340px;
   }
 
   .podiumCriteria {
@@ -360,4 +437,100 @@
 .tonePoor :global(.rate-stars:not(.is-empty)),
 .toneBad :global(.rate-stars:not(.is-empty)) {
   --rate-star-on: var(--criteria-tone-color);
+}
+
+/* Unlayered V5 podium Rank 1 highlight and dual 5-star square badges (DOS/Rate#3724). */
+.podiumCard {
+  border-radius: 14px;
+  transition:
+    transform 0.18s ease,
+    box-shadow 0.18s ease,
+    border-color 0.18s ease;
+}
+
+:global(:root:not([data-bs-theme='dark'])) .podiumRank1 {
+  background: linear-gradient(180deg, #fffbeb 0%, #ffffff 74%);
+  border: 1.5px solid #d97706;
+  box-shadow:
+    0 12px 28px -8px rgba(217, 119, 6, 0.28),
+    0 0 0 1px rgba(245, 158, 11, 0.24);
+}
+
+:global(:root[data-bs-theme='dark']) .podiumRank1 {
+  background: linear-gradient(180deg, rgba(245, 158, 11, 0.16) 0%, #12161f 74%);
+  border: 1.5px solid rgba(245, 158, 11, 0.72);
+  box-shadow:
+    0 14px 32px -6px rgba(245, 158, 11, 0.22),
+    0 0 0 1px rgba(245, 158, 11, 0.2);
+}
+
+@media (min-width: 1024px) {
+  .podiumRank1 {
+    transform: translateY(-4px);
+  }
+}
+
+:global(:root:not([data-bs-theme='dark'])) .dualBadgeUser {
+  background-color: #ecfdf5;
+  border-color: rgba(20, 108, 67, 0.28);
+}
+
+:global(:root:not([data-bs-theme='dark'])) .dualBadgeUser .dualBadgeLabel {
+  color: #146c43;
+}
+
+:global(:root[data-bs-theme='dark']) .dualBadgeUser {
+  background-color: #12241f;
+  border-color: rgba(52, 211, 153, 0.34);
+}
+
+:global(:root[data-bs-theme='dark']) .dualBadgeUser .dualBadgeLabel {
+  color: #34d399;
+}
+
+:global(:root:not([data-bs-theme='dark'])) .dualBadgeExpert {
+  background-color: #eef2ff;
+  border-color: rgba(79, 70, 229, 0.28);
+}
+
+:global(:root:not([data-bs-theme='dark'])) .dualBadgeExpert .dualBadgeLabel {
+  color: #4f46e5;
+}
+
+:global(:root[data-bs-theme='dark']) .dualBadgeExpert {
+  background-color: #1a1e36;
+  border-color: rgba(165, 180, 252, 0.34);
+}
+
+:global(:root[data-bs-theme='dark']) .dualBadgeExpert .dualBadgeLabel {
+  color: #a5b4fc;
+}
+
+:global(:root:not([data-bs-theme='dark'])) .dualBadgeEmpty {
+  background-color: #f1f5f9;
+  border-color: #cbd5e1;
+}
+
+:global(:root:not([data-bs-theme='dark'])) .dualBadgeEmpty .dualBadgeLabel {
+  color: #475569;
+}
+
+:global(:root[data-bs-theme='dark']) .dualBadgeEmpty {
+  background-color: #181d29;
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+:global(:root[data-bs-theme='dark']) .dualBadgeEmpty .dualBadgeLabel {
+  color: #a3b0c2;
+}
+
+:global(:root:not([data-bs-theme='dark']))
+  .dualBadgeExpert
+  .dualBadgeExpertInner,
+:global(:root[data-bs-theme='dark']) .dualBadgeExpert .dualBadgeExpertInner {
+  background-color: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  color: var(--rate-fg-primary);
 }
