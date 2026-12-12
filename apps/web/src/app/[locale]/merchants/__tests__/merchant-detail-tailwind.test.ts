@@ -7,6 +7,7 @@ import zlib from 'node:zlib';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createTranslator, NextIntlClientProvider } from 'next-intl';
+import { pickClientMessages } from '../../../../lib/client-messages';
 import {
   AppRouterContext,
   type AppRouterInstance,
@@ -418,17 +419,19 @@ async function main() {
     'merchants/[id]/page.tsx JSX must use semantic CSS tokens instead of hardcoded hex colors'
   );
 
-  // Decorative Bs* icons keep aria-hidden="true".
-  const iconTags = pageSrc.match(/<Bs[A-Z]\w*[\s\S]*?\/>/g) ?? [];
+  // Decorative icons keep aria-hidden="true" (MerchantIcon always sets aria-hidden="true").
+  const spriteIconTags = pageSrc.match(/<SpriteIcon\b[\s\S]*?\/>/g) ?? [];
+  const bsIconTags = pageSrc.match(/<Bs[A-Z]\w*[\s\S]*?\/>/g) ?? [];
+  const merchantIconTags = pageSrc.match(/<MerchantIcon\b[\s\S]*?\/>/g) ?? [];
   assert.ok(
-    iconTags.length >= 6,
-    'merchants/[id]/page.tsx must render Bs* icons'
+    spriteIconTags.length + bsIconTags.length + merchantIconTags.length >= 6,
+    'merchants/[id]/page.tsx must render decorative SpriteIcon / Bs* / MerchantIcon glyphs'
   );
-  for (const tag of iconTags) {
+  for (const tag of [...spriteIconTags, ...bsIconTags]) {
     assert.match(
       tag,
       /\baria-hidden="true"/,
-      `Icon missing aria-hidden: ${tag}`
+      `Decorative icon missing aria-hidden: ${tag}`
     );
   }
 
@@ -502,24 +505,6 @@ async function main() {
           React.createElement('main', { id: 'main-content' }, children),
       };
     }
-    if (req === '@/components/providers/ClientMessages') {
-      return {
-        __esModule: true,
-        default: ({ children }: { children: React.ReactNode }) =>
-          React.createElement(
-            IntlProvider,
-            {
-              locale: activeLocale,
-              messages: messagesForLocale(activeLocale) as unknown as Record<
-                string,
-                unknown
-              >,
-              timeZone: 'Asia/Ho_Chi_Minh',
-            },
-            children
-          ),
-      };
-    }
     if (req === '@/server/rate') {
       return {
         getCachedMerchantProfileById: async () => activeMerchant,
@@ -555,7 +540,18 @@ async function main() {
         React.createElement(
           AppRouterContext.Provider,
           { value: mockRouter },
-          el
+          React.createElement(
+            IntlProvider,
+            {
+              locale,
+              messages: pickClientMessages(
+                messagesForLocale(locale) as unknown as Record<string, unknown>,
+                'shared'
+              ),
+              timeZone: 'Asia/Ho_Chi_Minh',
+            },
+            el
+          )
         )
       );
     };
@@ -688,6 +684,61 @@ async function main() {
             `${locale}: no-data rendered class "${cls}" must not contain legacy Bootstrap pattern: ${patternLabel}`
           );
         }
+      }
+
+      // Server-rendered analyzer reasons (DOS/Rate#3741): templated copy translates
+      // across vi/en/cs, while untranslated Vietnamese free text strips control
+      // chars and carries lang="vi" + originalVietnamese notice in en/cs.
+      const analyzerMerchant = makeRichMerchant();
+      analyzerMerchant.recent_reviews = [
+        {
+          ...analyzerMerchant.recent_reviews[0]!,
+          id: 'rev-template',
+          reason: 'Đánh giá chi tiết, hợp lệ từ người dùng thực tế.',
+        },
+        {
+          ...analyzerMerchant.recent_reviews[1]!,
+          id: 'rev-freetext-vi',
+          reason: 'Khách khen đóng gói\u0007 kỹ và giao hàng nhanh.',
+        },
+      ];
+      const analyzerHtml = await renderPage(
+        locale,
+        analyzerMerchant,
+        makeDealRadar()
+      );
+      assert.ok(
+        analyzerHtml.includes(messages.analyzerCopy.reasonAuthentic),
+        `${locale}: templated analyzer reason must render localized copy`
+      );
+      assert.ok(
+        !analyzerHtml.includes('\u0007'),
+        `${locale}: analyzer reason must strip control characters`
+      );
+      if (locale === 'vi') {
+        assert.ok(
+          analyzerHtml.includes('Khách khen đóng gói kỹ và giao hàng nhanh.'),
+          'vi: free-text Vietnamese analyzer reason renders directly'
+        );
+        assert.ok(
+          !analyzerHtml.includes(
+            '<span lang="vi">Khách khen đóng gói kỹ và giao hàng nhanh.</span>'
+          ),
+          'vi: does not wrap Vietnamese reason in redundant lang="vi"'
+        );
+      } else {
+        assert.ok(
+          analyzerHtml.includes(
+            '<span lang="vi">Khách khen đóng gói kỹ và giao hàng nhanh.</span>'
+          ),
+          `${locale}: free-text Vietnamese analyzer reason must carry lang="vi"`
+        );
+        assert.ok(
+          analyzerHtml.includes(
+            `(${messages.analyzerCopy.originalVietnamese})`
+          ),
+          `${locale}: free-text Vietnamese analyzer reason must include originalVietnamese notice`
+        );
       }
 
       if (locale === 'vi') {
