@@ -17,8 +17,15 @@ import { normalizeRateLocale } from '@/lib/rate-i18n';
 import JsonLd from '@/components/seo/JsonLd';
 import { buildBusinessDetailJsonLd } from '@/lib/business-seo';
 import {
+  OG_TRUTH_CARD_HEIGHT,
+  OG_TRUTH_CARD_WIDTH,
+  SHARE_IMAGE,
   SITE_URL,
+  absoluteUrl,
+  buildBusinessOgTruthCardPath,
   buildRobotsMetadata,
+  cleanJsonLdText,
+  defaultTwitterCard,
   fitDescription,
   fitTitle,
   pageOpenGraph,
@@ -175,6 +182,17 @@ export async function generateMetadata({
       copy.metaDescFallback(business.name, business.primary_domain)
   );
   const canonicalUrl = `${SITE_URL}/businesses/${encodeURIComponent(business.slug)}`;
+  const ogCardPath = buildBusinessOgTruthCardPath(business.slug, lang);
+  const ogImage =
+    ogCardPath === SHARE_IMAGE.url
+      ? SHARE_IMAGE
+      : {
+          url: absoluteUrl(ogCardPath),
+          width: OG_TRUTH_CARD_WIDTH,
+          height: OG_TRUTH_CARD_HEIGHT,
+          type: 'image/png' as const,
+          alt: cleanJsonLdText(title, 160) || 'Rate.vn',
+        };
 
   return {
     title,
@@ -189,7 +207,13 @@ export async function generateMetadata({
       },
     },
     robots: buildRobotsMetadata(),
-    openGraph: pageOpenGraph(lang, canonicalUrl),
+    openGraph: {
+      ...pageOpenGraph(lang, canonicalUrl),
+      title,
+      description,
+      images: [ogImage],
+    },
+    twitter: defaultTwitterCard(ogImage),
   };
 }
 

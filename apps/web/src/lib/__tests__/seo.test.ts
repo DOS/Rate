@@ -21,6 +21,7 @@ import {
   SOCIAL_TRUTH_CARD_WIDTH,
   absoluteUrl,
   buildBreadcrumbListNode,
+  buildBusinessOgTruthCardPath,
   buildMerchantDetailJsonLd,
   buildOgTruthCardImage,
   buildOgTruthCardPath,
@@ -1025,6 +1026,7 @@ function main() {
   );
   for (const nonComboSearch of [
     'type=product&slug=iphone-17',
+    'type=business&slug=cellphones-com-vn',
     'type=versus&versus=iphone-17-vs-galaxy-s26',
     'type=deals',
   ]) {
@@ -1069,7 +1071,7 @@ function main() {
     );
   }
 
-  // Verify metadata wiring on product detail, compare/[versus], and deals pages
+  // Verify metadata wiring on product detail, compare/[versus], deals, and business profile pages
   for (const relPage of [
     '../../app/[locale]/smartphones/[slug]/page.tsx',
     '../../app/[locale]/compare/[versus]/page.tsx',
@@ -1082,6 +1084,85 @@ function main() {
       `${relPage} must wire buildOgTruthCardImage and defaultTwitterCard`
     );
   }
+
+  // DOS/Rate#3707: Business Directory profile OG truth card path & metadata wiring
+  assert.equal(
+    buildBusinessOgTruthCardPath('cellphones-com-vn'),
+    '/api/v1/rate/og?type=business&slug=cellphones-com-vn&locale=vi'
+  );
+  assert.equal(
+    buildBusinessOgTruthCardPath('CellphoneS-Com-Vn', 'en'),
+    '/api/v1/rate/og?type=business&slug=cellphones-com-vn&locale=en'
+  );
+  assert.equal(
+    buildBusinessOgTruthCardPath('cellphones-com-vn', {
+      locale: 'cs',
+      format: 'social',
+      download: true,
+    }),
+    '/api/v1/rate/og?type=business&slug=cellphones-com-vn&locale=cs&format=social&download=1'
+  );
+  for (const badBizSlug of [
+    '',
+    '../bad',
+    'cellphones.com.vn',
+    '__proto__',
+    'constructor',
+    '0000',
+    'bad\uD800slug',
+  ]) {
+    assert.equal(
+      buildBusinessOgTruthCardPath(badBizSlug, 'vi'),
+      SHARE_IMAGE.url,
+      `buildBusinessOgTruthCardPath must fail closed for ${JSON.stringify(badBizSlug)}`
+    );
+  }
+  const { proxy: revokedBizOpts, revoke: revokeBizOpts } = Proxy.revocable(
+    { locale: 'en' },
+    {}
+  );
+  revokeBizOpts();
+  for (const badOpts of [
+    new Date(),
+    ['en'],
+    revokedBizOpts,
+    123,
+  ] as unknown[]) {
+    assert.equal(
+      buildBusinessOgTruthCardPath(
+        'cellphones-com-vn',
+        badOpts as unknown as Parameters<typeof buildBusinessOgTruthCardPath>[1]
+      ),
+      SHARE_IMAGE.url,
+      'buildBusinessOgTruthCardPath must fail closed on non-plain or revoked options'
+    );
+  }
+  const throwingBizOpts = Object.defineProperty({ locale: 'en' }, 'format', {
+    enumerable: true,
+    get() {
+      throw new Error('throwing format getter');
+    },
+  });
+  assert.equal(
+    buildBusinessOgTruthCardPath(
+      'cellphones-com-vn',
+      throwingBizOpts as unknown as Parameters<
+        typeof buildBusinessOgTruthCardPath
+      >[1]
+    ),
+    '/api/v1/rate/og?type=business&slug=cellphones-com-vn&locale=en',
+    'buildBusinessOgTruthCardPath must ignore throwing option getters safely'
+  );
+  const businessPageSrc = readFileSync(
+    new URL('../../app/[locale]/businesses/[slug]/page.tsx', import.meta.url),
+    'utf8'
+  );
+  assert.ok(
+    businessPageSrc.includes('buildBusinessOgTruthCardPath(') &&
+      businessPageSrc.includes('defaultTwitterCard(') &&
+      businessPageSrc.includes('images: [ogImage]'),
+    'businesses/[slug]/page.tsx must wire buildBusinessOgTruthCardPath into openGraph.images and twitter'
+  );
 
   // DOS/Rate#2255: the watchlist is a personal list that a crawler sees empty: noindex, but
   // followable, and not in the sitemap (sitemap-lastmod.test.ts checks the sitemap itself).
