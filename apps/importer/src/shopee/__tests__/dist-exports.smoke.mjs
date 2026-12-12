@@ -28,6 +28,8 @@ for (const name of [
   'resolveItemModelMode',
   'UnkeyableProductTitleError',
   'NonNewListingError',
+  'BrandMismatchError',
+  'brandsConflict',
   'evaluateElectronicsDraftPublish',
   'isDraftPublishable',
   'isSourcedSeedModelKey',

@@ -38,6 +38,13 @@ import {
   PLACE_CATEGORY_SLUGS,
 } from './product-normalizer.js';
 import { EntityMatcher, sanitizeHttpUrl, type ItemMatchResult } from './entity-matcher.js';
+import {
+  BrandMismatchError,
+  brandsConflict,
+  isUnknownBrand,
+  resolveOfferBrandForMatch,
+  resolveRowBrand,
+} from './brand-mismatch.js';
 import { effectiveProvinceCode } from './place-province.js';
 import { warnPlaceIdentityDuplicates } from './place-identity-db.js';
 import { resolveItemModelMode, type ItemModelMode } from './item-model-flag.js';
@@ -561,9 +568,6 @@ export function hasPopulatedSpecificationGroups(specs: unknown): boolean {
  *  - strips `priceBeforeDiscount` when `<= 0`, `< priceMin`, non-finite, or `> MAX_VALID_VND_PRICE`;
  *  - filters out variant `models` whose `price` is `<= 0`, non-finite, or `> MAX_VALID_VND_PRICE`.
  */
-/** The brand the normalizer gives a title no allowlist entry matched. */
-const UNKNOWN_BRAND = 'Khác';
-
 function cleanOptionalBrand(rawBrand: unknown): string | undefined {
   if (typeof rawBrand !== 'string') return undefined;
   const cleaned = clipCodePoints(stripLoneSurrogates(rawBrand), MAX_BRAND_LENGTH * 4)
@@ -1414,9 +1418,10 @@ export class ShopeeIngestionPipeline {
     let hinted: ItemMatchResult | null = null;
     // undefined = leave the stored variant_source as it is.
     let hintedVariantSource: ItemMatchResult['variantSource'] | undefined;
-    // A hinted master left on a storage conflict: its stats follow the move if
+    // A hinted master left on a storage or brand conflict: its stats follow the move if
     // the stored listing row does not carry a different previous cluster.
     let ignoredHintMasterId: string | null = null;
+    let ignoredHintBrandConflict = false;
     let safeItemIdHint =
       typeof optItemIdHint === 'string'
         ? (sanitizeIngestionEntityId(optItemIdHint, 128) ?? '')
@@ -1425,10 +1430,11 @@ export class ShopeeIngestionPipeline {
       typeof optMasterIdHint === 'string'
         ? (sanitizeIngestionEntityId(optMasterIdHint, 128) ?? '')
         : '';
+    const offerBrand = resolveOfferBrandForMatch(candidate.brand, product.brand);
     if (safeMasterIdHint) {
       const { data: hintData, error: hintErr } = await this.supabase
         .from('master_products')
-        .select('id, specifications, storage_gb, status, item_id, variant_key')
+        .select('id, specifications, storage_gb, status, item_id, variant_key, brand, model_key')
         .eq('id', safeMasterIdHint)
         .maybeSingle();
       if (hintErr) {
@@ -1448,6 +1454,12 @@ export class ShopeeIngestionPipeline {
           { masterId: safeMasterIdHint, platformItemId: product.itemId }
         );
       }
+      const hintBrand =
+        resolveRowBrand(ownProp(hintRow, 'brand'), ownProp(hintRow, 'model_key')) ?? undefined;
+      // An offer carrying a concrete brand never links to a hinted master of a different
+      // concrete brand (DOS/Rate#3676). Unknown/generic offer brands ("Khác", empty, etc.)
+      // pass through.
+      const brandConflict = Boolean(safeHintId && brandsConflict(offerBrand, hintBrand));
       // The page states a storage the hinted master does not have (a 1TB page
       // hinted to the 512GB master): the hint is not applied and the listing is
       // matched like any other (DOS/Rate#1197). A page with no stated storage,
@@ -1483,7 +1495,22 @@ export class ShopeeIngestionPipeline {
         candidate.variant_known === true &&
         candidate.variant_source === 'title' &&
         isSizedVariantKey(candidate.variant_key);
-      if (safeHintId && unknownHintStatesSize && !storageConflict) {
+      if (safeHintId && brandConflict) {
+        platLogger.warn(
+          'ingest.master_hint_brand_conflict',
+          `masterIdHint ${safeHintId} ignored: offer brand "${offerBrand ?? ''}" conflicts with master brand "${hintBrand ?? ''}"`,
+          {
+            masterId: safeHintId,
+            offerBrand,
+            masterBrand: hintBrand,
+            platformItemId: product.itemId,
+          }
+        );
+        ignoredHintMasterId = safeHintId;
+        ignoredHintBrandConflict = true;
+        // Clear any caller Item hint too so the offer does not bind onto the foreign-brand Item.
+        safeItemIdHint = '';
+      } else if (safeHintId && unknownHintStatesSize && !storageConflict) {
         platLogger.info(
           'ingest.master_hint_unknown_variant',
           `masterIdHint ${safeHintId} ignored: it is an unknown variant and the page states ${candidate.variant_key}`,
@@ -1538,26 +1565,10 @@ export class ShopeeIngestionPipeline {
         }
       }
     }
-    const resolved =
-      hinted ??
-      (await this.matcher.resolveItemAndVariant(
-        candidate,
-        resolvedCategoryId || undefined,
-        product.title,
-        { itemIdHint: safeItemIdHint || null }
-      ));
-    const { isNew } = resolved;
-    let itemId = resolved.itemId;
-    let masterId = resolved.masterId;
-    let variantSourceToWrite = hinted ? hintedVariantSource : resolved.variantSource;
-    // The variant and Item the listing had before this crawl, so their stats follow a move.
-    let previousClusterId: string | null = null;
-    let previousItemId: string | null = null;
-    // True when itemId comes from a kept variant: then it is written even when null.
-    let itemIdFromKeptVariant = false;
-    // A variant set by hand is evidence, never undone by a later page that just
-    // does not state the size (design doc 4.4): only listing evidence
-    // (variant_source set) may move it.
+
+    // Read the stored listing row BEFORE EntityMatcher runs so a repurposed manual pin
+    // rejects before creating an orphaned master/Item or burning an AI enrichment call,
+    // and an evidence-backed link to a conflicting brand can cleanly move (DOS/Rate#3676).
     const { data: stored, error: storedErr } = await this.supabase
       .from('products')
       .select('cluster_id, variant_source, item_id')
@@ -1568,17 +1579,106 @@ export class ShopeeIngestionPipeline {
       throw new Error(`Failed to read the stored listing variant: ${storedErr.message}`);
     }
     const storedClusterId = sanitizeIngestionEntityId(ownProp(stored, 'cluster_id'), 128);
-    previousClusterId = storedClusterId ?? ignoredHintMasterId;
-    previousItemId = sanitizeIngestionEntityId(ownProp(stored, 'item_id'), 128);
-    // A hand-set variant always stays. A variant backed by listing evidence stays
-    // when this crawl has none; a `legacy` or NULL-source link (e.g. a #1105
-    // fuzzy link) does not. A caller hint is not overridden.
+    // The variant and Item the listing had before this crawl, so their stats follow a move.
+    const previousClusterId: string | null = storedClusterId ?? ignoredHintMasterId;
+    const previousItemId: string | null = sanitizeIngestionEntityId(
+      ownProp(stored, 'item_id'),
+      128
+    );
     const storedSource = ownProp(stored, 'variant_source');
-    const keepStored =
+
+    const readMasterCategoryAndBrand = async (
+      id: string
+    ): Promise<{ categoryId: string | null; brand: string | undefined }> => {
+      const { data: masterMeta, error: masterMetaErr } = await this.supabase
+        .from('master_products')
+        .select('category_id, brand')
+        .eq('id', id)
+        .maybeSingle();
+      if (masterMetaErr) {
+        throw new Error(`Failed to read the category of master ${id}${errorDetail(masterMetaErr)}`);
+      }
+      return {
+        categoryId: sanitizeIngestionEntityId(ownProp(masterMeta, 'category_id'), 128) || null,
+        brand: cleanOptionalBrand(ownProp(masterMeta, 'brand')),
+      };
+    };
+
+    const cachedMasterMeta = new Map<
+      string,
+      { categoryId: string | null; brand: string | undefined }
+    >();
+    const getMasterMeta = async (id: string) => {
+      const existing = cachedMasterMeta.get(id);
+      if (existing) return existing;
+      const loaded = await readMasterCategoryAndBrand(id);
+      cachedMasterMeta.set(id, loaded);
+      return loaded;
+    };
+
+    let storedBrandConflicts = false;
+    if (
       !hinted &&
+      storedClusterId &&
       (storedSource === 'manual' ||
-        (!resolved.variantSource &&
-          (storedSource === 'title' || storedSource === 'sku' || storedSource === 'single_size')));
+        storedSource === 'title' ||
+        storedSource === 'sku' ||
+        storedSource === 'single_size')
+    ) {
+      if (ignoredHintBrandConflict && storedClusterId === ignoredHintMasterId) {
+        storedBrandConflicts = true;
+      } else if (!isUnknownBrand(offerBrand)) {
+        const storedMeta = await getMasterMeta(storedClusterId);
+        storedBrandConflicts = brandsConflict(offerBrand, storedMeta.brand);
+      }
+      if (storedSource === 'manual' && storedBrandConflicts) {
+        const storedMeta = await getMasterMeta(storedClusterId);
+        platLogger.warn(
+          'ingest.brand_mismatch_rejected',
+          `Offer brand "${offerBrand ?? ''}" conflicts with master ${storedClusterId}'s brand "${storedMeta.brand ?? ''}": refusing to link`,
+          {
+            masterId: storedClusterId,
+            offerBrand,
+            masterBrand: storedMeta.brand,
+            platformItemId: product.itemId,
+          }
+        );
+        throw new BrandMismatchError(offerBrand ?? '', storedMeta.brand ?? '', storedClusterId);
+      }
+    }
+
+    const keepManualStored = Boolean(!hinted && storedClusterId && storedSource === 'manual');
+    const resolved: ItemMatchResult = hinted
+      ? hinted
+      : keepManualStored
+        ? {
+            masterId: storedClusterId,
+            itemId: previousItemId,
+            isNew: false,
+            variantSource: null,
+          }
+        : await this.matcher.resolveItemAndVariant(
+            candidate,
+            resolvedCategoryId || undefined,
+            product.title,
+            { itemIdHint: safeItemIdHint || null, offerBrand: offerBrand ?? null }
+          );
+    const { isNew } = resolved;
+    let itemId = resolved.itemId;
+    let masterId = resolved.masterId;
+    let variantSourceToWrite = hinted ? hintedVariantSource : resolved.variantSource;
+    // True when itemId comes from a kept variant: then it is written even when null.
+    let itemIdFromKeptVariant = false;
+    // A hand-set variant always stays (unless its brand conflicts, already rejected above).
+    // A variant backed by listing evidence stays when this crawl has none and brands do not
+    // conflict; a `legacy` or NULL-source link (e.g. a #1105 fuzzy link) does not. A caller
+    // hint is not overridden.
+    const keepStored =
+      keepManualStored ||
+      (!hinted &&
+        !storedBrandConflicts &&
+        !resolved.variantSource &&
+        (storedSource === 'title' || storedSource === 'sku' || storedSource === 'single_size'));
     if (storedClusterId && keepStored) {
       masterId = storedClusterId;
       variantSourceToWrite = undefined;
@@ -1603,12 +1703,6 @@ export class ShopeeIngestionPipeline {
       itemId = keptItemId;
       itemIdFromKeptVariant = true;
     }
-    platLogger.info(
-      'ingest.master_resolved',
-      `Master Product ${hinted ? 'LINKED (caller hint)' : isNew ? 'CREATED' : 'LINKED'}: ID = ${masterId ?? '(no variant)'}`,
-      { masterId, itemId, isNew, hinted: Boolean(hinted) }
-    );
-    await report?.('master');
 
     // The listing sits in its master's category (DOS/Rate#3658). The title's category is only
     // a guess, and a title that names none defaults to smartphones: a DJI action camera, a
@@ -1620,25 +1714,19 @@ export class ShopeeIngestionPipeline {
     // listing then takes its master's brand (DOS/Rate#3676).
     let listingBrand: string | undefined = candidate.brand;
     if (masterId && (!isNew || masterId !== resolved.masterId)) {
-      const { data: masterCategory, error: masterCategoryErr } = await this.supabase
-        .from('master_products')
-        .select('category_id, brand')
-        .eq('id', masterId)
-        .maybeSingle();
-      if (masterCategoryErr) {
-        throw new Error(
-          `Failed to read the category of master ${masterId}${errorDetail(masterCategoryErr)}`
+      const { categoryId: masterCategoryId, brand: masterBrand } = await getMasterMeta(masterId);
+      if (brandsConflict(offerBrand, masterBrand)) {
+        platLogger.warn(
+          'ingest.brand_mismatch_rejected',
+          `Offer brand "${offerBrand ?? ''}" conflicts with master ${masterId}'s brand "${masterBrand ?? ''}": refusing to link`,
+          { masterId, offerBrand, masterBrand, platformItemId: product.itemId }
         );
+        throw new BrandMismatchError(offerBrand ?? '', masterBrand ?? '', masterId);
       }
-      const masterCategoryId = sanitizeIngestionEntityId(
-        ownProp(masterCategory, 'category_id'),
-        128
-      );
-      const masterBrand = cleanOptionalBrand(ownProp(masterCategory, 'brand'));
       if (
-        (listingBrand === undefined || listingBrand === UNKNOWN_BRAND) &&
+        isUnknownBrand(listingBrand) &&
         masterBrand !== undefined &&
-        masterBrand !== UNKNOWN_BRAND
+        !isUnknownBrand(masterBrand)
       ) {
         listingBrand = masterBrand;
       }
@@ -1650,7 +1738,34 @@ export class ShopeeIngestionPipeline {
         );
         listingCategoryId = masterCategoryId;
       }
+    } else if (!masterId && itemId && !isUnknownBrand(offerBrand)) {
+      // Defense-in-depth for RATE_ITEM_MODEL=nullable_variant: guard the Item brand even when
+      // no master variant was selected (DOS/Rate#3676).
+      const { data: itemMeta, error: itemMetaErr } = await this.supabase
+        .from('items')
+        .select('brand, item_key')
+        .eq('id', itemId)
+        .maybeSingle();
+      if (itemMetaErr) {
+        throw new Error(`Failed to read the brand of Item ${itemId}${errorDetail(itemMetaErr)}`);
+      }
+      const itemBrand = resolveRowBrand(ownProp(itemMeta, 'brand'), ownProp(itemMeta, 'item_key'));
+      if (brandsConflict(offerBrand, itemBrand)) {
+        platLogger.warn(
+          'ingest.brand_mismatch_rejected',
+          `Offer brand "${offerBrand ?? ''}" conflicts with Item ${itemId}'s brand "${itemBrand ?? ''}": refusing to link`,
+          { itemId, offerBrand, itemBrand, platformItemId: product.itemId }
+        );
+        throw new BrandMismatchError(offerBrand ?? '', itemBrand ?? '', itemId);
+      }
     }
+
+    platLogger.info(
+      'ingest.master_resolved',
+      `Master Product ${hinted ? 'LINKED (caller hint)' : isNew ? 'CREATED' : 'LINKED'}: ID = ${masterId ?? '(no variant)'}`,
+      { masterId, itemId, isNew, hinted: Boolean(hinted) }
+    );
+    await report?.('master');
 
     const itemColumns: { item_id?: string | null; variant_source?: string | null } = {};
     // A kept variant with no Item clears a stale item_id rather than leave it.

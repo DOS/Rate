@@ -19,6 +19,7 @@ import {
   platformReviewIdFor,
 } from '../shopee-to-supabase.js';
 import { NonNewListingError, UnkeyableProductTitleError } from '../product-normalizer.js';
+import { BrandMismatchError } from '../brand-mismatch.js';
 import type { RateSupabaseClient, ShopeeProduct, ShopeeReview } from '../types.js';
 
 function createBaseProduct(overrides: Partial<ShopeeProduct> = {}): ShopeeProduct {
@@ -756,8 +757,8 @@ async function runTests() {
     );
     assert.equal(goodEvents.productUpserts.length, 1, JSON.stringify(models));
   }
-  // A listing the title gave the fallback brand "Khác" takes its master's brand; a brand the
-  // title did name stays, and a master brand "Khác" is no brand (DOS/Rate#3676).
+  // A listing the title gave the fallback brand "Khác" takes its master's brand; a compatible
+  // concrete brand the title did name stays, and a master brand "Khác" is no brand (DOS/Rate#3676).
   for (const [title, masterRow, expected] of [
     [
       'Sản phẩm thử nghiệm ZZQ-9 chính hãng',
@@ -772,7 +773,12 @@ async function runTests() {
     ['Sản phẩm thử nghiệm ZZQ-9 chính hãng', null, 'Khác'],
     [
       'Điện thoại Apple iPhone 16 Pro Max 256GB Chính hãng VN/A',
-      { category_id: 'cat-smartphones', brand: 'Selsun' },
+      { category_id: 'cat-smartphones', brand: 'Apple Inc.' },
+      'Apple',
+    ],
+    [
+      'Điện thoại Apple iPhone 16 Pro Max 256GB Chính hãng VN/A',
+      { category_id: 'cat-smartphones', brand: 'Khác' },
       'Apple',
     ],
   ] as const) {
@@ -786,6 +792,23 @@ async function runTests() {
       { masterIdHint: 'master-hint-verified' }
     );
     assert.equal(brandEvents.productUpserts[0]?.brand, expected, `${title} / ${masterRow?.brand}`);
+  }
+  // A listing carrying a concrete brand that disagrees with the master's concrete brand is
+  // rejected and writes no product row (DOS/Rate#3676).
+  {
+    const { stub: mismatchStub, events: mismatchEvents } = createPipelineStubSupabase({
+      hintRow: { id: 'master-hint-verified' },
+      masterRow: { category_id: 'cat-smartphones', brand: 'Selsun' },
+    });
+    await assert.rejects(
+      new ShopeeIngestionPipeline({ supabaseClient: mismatchStub, apiKey: '' }).ingestProduct(
+        createBaseProduct({ title: 'Điện thoại Apple iPhone 16 Pro Max 256GB Chính hãng VN/A' }),
+        undefined,
+        { masterIdHint: 'master-hint-verified' }
+      ),
+      (err: unknown) => err instanceof BrandMismatchError && err.code === 'BRAND_MISMATCH'
+    );
+    assert.equal(mismatchEvents.productUpserts.length, 0, 'brand mismatch writes no listing');
   }
   // Only the title rejects: description boilerplate that reads as non-new (a negation,
   // "99% khách hàng") keeps a new listing (DOS/Rate#1430).
