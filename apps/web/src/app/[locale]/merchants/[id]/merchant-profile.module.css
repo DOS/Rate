@@ -1129,6 +1129,26 @@
     color: var(--rate-fg-primary);
   }
 
+  .baitBtn {
+    display: inline-flex;
+    cursor: pointer;
+    align-items: center;
+    gap: 6px;
+    border-radius: var(--rate-radius-btn);
+    border: 1px solid
+      color-mix(in srgb, var(--rate-status-warn-fg) 40%, transparent);
+    background: var(--rate-status-warn-bg);
+    padding: 6px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--rate-status-warn-fg);
+    transition: border-color 150ms;
+  }
+
+  .baitBtn:hover {
+    border-color: var(--rate-status-warn-fg);
+  }
+
   .baitBox {
     margin-bottom: 14px;
     border-radius: var(--rate-radius-btn);

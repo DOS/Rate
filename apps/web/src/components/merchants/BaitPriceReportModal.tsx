@@ -26,6 +26,8 @@ export interface BaitPriceReportDialogProps {
   productTitle?: string | null;
   listedPriceVnd?: number | null;
   onClose: () => void;
+  /** Optional pre-loaded `baitReport` message map so lazy loaders avoid mounting a nested NextIntlClientProvider. */
+  messages?: Readonly<Record<string, string>>;
 }
 
 export interface BaitPriceReportModalProps {
@@ -48,15 +50,17 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-export function BaitPriceReportDialog({
+function BaitPriceReportDialogCore({
   merchantId,
   merchantName,
   productId = null,
   productTitle = null,
   listedPriceVnd = null,
   onClose,
-}: BaitPriceReportDialogProps) {
-  const t = useTranslations('baitReport');
+  t,
+}: Omit<BaitPriceReportDialogProps, 'messages'> & {
+  readonly t: (key: string) => string;
+}) {
   const dialogId = useId();
   const [reason, setReason] = useState<BaitReportReason>(
     'messaged_out_of_stock'
@@ -417,6 +421,28 @@ export function BaitPriceReportDialog({
       </DialogFooter>
     </Dialog>
   );
+}
+
+function BaitPriceReportDialogWithIntl(
+  props: Omit<BaitPriceReportDialogProps, 'messages'>
+) {
+  const t = useTranslations('baitReport');
+  return <BaitPriceReportDialogCore {...props} t={(key) => t(key)} />;
+}
+
+export function BaitPriceReportDialog({
+  messages,
+  ...rest
+}: BaitPriceReportDialogProps) {
+  const translateFromMap = useCallback(
+    (key: string) =>
+      messages && Object.hasOwn(messages, key) ? (messages[key] ?? key) : key,
+    [messages]
+  );
+  if (messages) {
+    return <BaitPriceReportDialogCore {...rest} t={translateFromMap} />;
+  }
+  return <BaitPriceReportDialogWithIntl {...rest} />;
 }
 
 export function BaitPriceReportModal({

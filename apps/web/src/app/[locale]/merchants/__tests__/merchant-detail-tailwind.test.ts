@@ -419,17 +419,19 @@ async function main() {
     'merchants/[id]/page.tsx JSX must use semantic CSS tokens instead of hardcoded hex colors'
   );
 
-  // Decorative Bs* icons keep aria-hidden="true".
-  const iconTags = pageSrc.match(/<Bs[A-Z]\w*[\s\S]*?\/>/g) ?? [];
+  // Decorative icons keep aria-hidden="true" (MerchantIcon always sets aria-hidden="true").
+  const spriteIconTags = pageSrc.match(/<SpriteIcon\b[\s\S]*?\/>/g) ?? [];
+  const bsIconTags = pageSrc.match(/<Bs[A-Z]\w*[\s\S]*?\/>/g) ?? [];
+  const merchantIconTags = pageSrc.match(/<MerchantIcon\b[\s\S]*?\/>/g) ?? [];
   assert.ok(
-    iconTags.length >= 6,
-    'merchants/[id]/page.tsx must render Bs* icons'
+    spriteIconTags.length + bsIconTags.length + merchantIconTags.length >= 6,
+    'merchants/[id]/page.tsx must render decorative SpriteIcon / Bs* / MerchantIcon glyphs'
   );
-  for (const tag of iconTags) {
+  for (const tag of [...spriteIconTags, ...bsIconTags]) {
     assert.match(
       tag,
       /\baria-hidden="true"/,
-      `Icon missing aria-hidden: ${tag}`
+      `Decorative icon missing aria-hidden: ${tag}`
     );
   }
 

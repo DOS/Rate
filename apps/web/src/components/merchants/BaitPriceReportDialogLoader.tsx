@@ -1,7 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { NextIntlClientProvider } from 'next-intl';
+import { useEffect, useRef, useState } from 'react';
 import {
   BaitPriceReportDialog,
   type BaitPriceReportDialogProps,
@@ -38,6 +37,8 @@ export interface BaitPriceReportDialogLoaderProps extends BaitPriceReportDialogP
  * Dynamically loaded dialog host for `/merchants/[id]` so the native `<Dialog>`
  * chunk and the 25-key `baitReport` translation bundle stay out of initial SSR
  * HTML and mobile JS until a visitor actually opens the modal (DOS/Rate#3741).
+ * Passes `messages` directly without importing `NextIntlClientProvider` so the
+ * shared `next-intl` client chunk stays tree-shaken across all routes.
  */
 export default function BaitPriceReportDialogLoader({
   locale,
@@ -75,19 +76,13 @@ export default function BaitPriceReportDialogLoader({
     };
   }, [safeLocale]);
 
-  const providerMessages = useMemo(
-    () =>
-      loaded && loaded.locale === safeLocale
-        ? { baitReport: loaded.messages }
-        : null,
-    [loaded, safeLocale]
-  );
-
-  if (!providerMessages) return null;
+  if (!loaded || loaded.locale !== safeLocale) return null;
 
   return (
-    <NextIntlClientProvider locale={safeLocale} messages={providerMessages}>
-      <BaitPriceReportDialog {...dialogProps} onClose={onClose} />
-    </NextIntlClientProvider>
+    <BaitPriceReportDialog
+      {...dialogProps}
+      messages={loaded.messages}
+      onClose={onClose}
+    />
   );
 }

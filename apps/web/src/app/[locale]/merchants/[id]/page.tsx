@@ -5,7 +5,6 @@ import { notFound } from 'next/navigation';
 import { discountVerdictCopy } from '@/lib/discount-verdict-copy';
 import { formatSoldCount, hasSoldCount } from '@/lib/sold-count';
 import { analyzerCopy } from '@/lib/analyzer-copy';
-import { Link } from '@/lib/navigation';
 import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import StoreBadge, { StoreLogoIcon } from '@/components/elementary/StoreBadge';
@@ -45,11 +44,8 @@ import RadarBadge from '@/components/radar/RadarBadge';
 import PageShell from '../../components/page-shell';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import MerchantShareAuditButton from '@/components/merchants/MerchantShareAuditButton';
-import {
-  buildMerchantAuditMarkdown,
-  MERCHANT_AUDIT_PROFILE_URL_PLACEHOLDER,
-  type MerchantShareAuditLabelsTuple,
-} from '@/components/merchants/merchant-audit-export';
+import type { MerchantShareAuditLabelsTuple } from '@/components/merchants/merchant-audit-export';
+import { MerchantIcon } from '@/components/merchants/MerchantIcon';
 import MerchantListingsOverflow from '@/components/merchants/MerchantListingsOverflow';
 import MerchantStarDistribution from '@/components/merchants/MerchantStarDistribution';
 import MerchantReviewFilterTabs from '@/components/merchants/MerchantReviewFilterTabs';
@@ -61,14 +57,7 @@ import {
   getSimilarMerchantsForProfile,
   normalizeReviewStarBucket,
 } from './merchant-v5-data';
-import {
-  BsArrowDownCircle,
-  BsBoxSeam,
-  BsCheckCircleFill,
-  BsExclamationTriangle,
-  BsPeopleFill,
-  BsShieldCheck,
-} from 'react-icons/bs';
+import { BsPeopleFill } from 'react-icons/bs';
 import { SpriteIcon } from '@/components/elementary/IconSprite';
 import { isPendingReview, sanitizeSellerReply } from '@/lib/review-display';
 import {
@@ -930,26 +919,6 @@ export default async function MerchantProfilePage({
     t('shareCopyUrl'),
     t('shareCopiedUrl'),
   ];
-  const preRenderedAuditMarkdown = buildMerchantAuditMarkdown(
-    {
-      merchantName: merchant.name,
-      platform: merchant.platform,
-      platformShopId: merchant.platform_shop_id,
-      isOfficial: merchant.is_official,
-      trustScore,
-      trustLevelLabel,
-      dosafeRiskScore: dosafeScore,
-      reviewSeedingRiskScore: reviewRiskScore,
-      authenticReviews: brk.authentic_count,
-      totalReviews: brk.total_reviews,
-      flaggedReviews: flaggedReviewsCount,
-      productCount: merchant.product_count,
-      genuineDealCount: merchantGenuineDeals.length,
-      fakeSaleTrapCount: merchantFakeTraps.length,
-    },
-    (key, values) => t(key, values),
-    MERCHANT_AUDIT_PROFILE_URL_PLACEHOLDER
-  );
 
   return (
     <PageShell locale={locale} populatedCategorySlugs={populatedCategorySlugs}>
@@ -1009,12 +978,18 @@ export default async function MerchantProfilePage({
                       />
                       {isClaimedBusiness ? (
                         <Badge variant="success">
-                          <BsCheckCircleFill aria-hidden="true" />
+                          <SpriteIcon
+                            name="patchCheckFill"
+                            aria-hidden="true"
+                          />
                           {t('verifiedBusinessBadge')}
                         </Badge>
                       ) : merchant.is_official ? (
                         <Badge variant="success">
-                          <BsCheckCircleFill aria-hidden="true" />
+                          <SpriteIcon
+                            name="patchCheckFill"
+                            aria-hidden="true"
+                          />
                           {t('officialMallLabel')}
                         </Badge>
                       ) : (
@@ -1057,10 +1032,7 @@ export default async function MerchantProfilePage({
                         </span>
                       )}
                       <span className={styles.heroStat}>
-                        <BsBoxSeam
-                          aria-hidden="true"
-                          className="text-ink-success"
-                        />
+                        <MerchantIcon name="box" className="text-ink-success" />
                         <strong>
                           {t('modelsCountUnit', {
                             count: merchant.product_count,
@@ -1347,7 +1319,7 @@ export default async function MerchantProfilePage({
                                   />
                                 </div>
                                 {revProductHref ? (
-                                  <Link
+                                  <a
                                     href={revProductHref}
                                     data-slot="link"
                                     className={styles.revLnk}
@@ -1356,7 +1328,7 @@ export default async function MerchantProfilePage({
                                       text={revProductTitle}
                                       locale={locale}
                                     />
-                                  </Link>
+                                  </a>
                                 ) : (
                                   <div className={styles.mutedSm}>
                                     <ContentText
@@ -1461,8 +1433,8 @@ export default async function MerchantProfilePage({
                 <div className={styles.cardHead}>
                   <div>
                     <h2 className={`${styles.cardH2} text-fg-primary!`}>
-                      <BsShieldCheck
-                        aria-hidden="true"
+                      <MerchantIcon
+                        name="shield"
                         className="text-ink-success"
                       />
                       {t('businessInfoTitle')}
@@ -1579,9 +1551,7 @@ export default async function MerchantProfilePage({
                       className={`${styles.tblBtn} min-h-[44px]`}
                       asChild
                     >
-                      <IntentLink href="/deals">
-                        {t('openRadar10PlatformsBtn')}
-                      </IntentLink>
+                      <a href="/deals">{t('openRadar10PlatformsBtn')}</a>
                     </Button>
                   </div>
 
@@ -1603,17 +1573,17 @@ export default async function MerchantProfilePage({
                           >
                             <div className={styles.radarInfo}>
                               {dealProductHref ? (
-                                <Link
+                                <a
                                   href={dealProductHref}
                                   data-slot="link"
                                   className={styles.radarLnk}
                                 >
-                                  <BsArrowDownCircle aria-hidden="true" />
+                                  <MerchantIcon name="arrowDown" />
                                   {localizedDealProductName(g, locale)}
-                                </Link>
+                                </a>
                               ) : (
                                 <span className={styles.radarLnk}>
-                                  <BsArrowDownCircle aria-hidden="true" />
+                                  <MerchantIcon name="arrowDown" />
                                   {localizedDealProductName(g, locale)}
                                 </span>
                               )}
@@ -1660,17 +1630,17 @@ export default async function MerchantProfilePage({
                           >
                             <div className={styles.radarInfo}>
                               {trapProductHref ? (
-                                <Link
+                                <a
                                   href={trapProductHref}
                                   data-slot="link"
                                   className={styles.radarLnk}
                                 >
-                                  <BsExclamationTriangle aria-hidden="true" />
+                                  <MerchantIcon name="alert" />
                                   {localizedDealProductName(tItem, locale)}
-                                </Link>
+                                </a>
                               ) : (
                                 <span className={styles.radarLnk}>
-                                  <BsExclamationTriangle aria-hidden="true" />
+                                  <MerchantIcon name="alert" />
                                   {localizedDealProductName(tItem, locale)}
                                 </span>
                               )}
@@ -1886,7 +1856,7 @@ export default async function MerchantProfilePage({
                                   {item.master_product && masterProductHref ? (
                                     <div>
                                       <div className={styles.m}>
-                                        <Link
+                                        <a
                                           href={masterProductHref}
                                           data-slot="link"
                                           className={styles.lnk}
@@ -1894,7 +1864,7 @@ export default async function MerchantProfilePage({
                                           {item.master_product.display_names?.[
                                             toFormatLocale(locale)
                                           ] ?? item.master_product.name}
-                                        </Link>
+                                        </a>
                                         {(listingRadarSignal.verdict !==
                                           'none' ||
                                           listingRadarSignal.spreadPct >=
@@ -2019,9 +1989,9 @@ export default async function MerchantProfilePage({
                                         className={styles.tblBtn}
                                         asChild
                                       >
-                                        <Link href={masterReviewsHref}>
+                                        <a href={masterReviewsHref}>
                                           {t('viewReviewsAndPricesBtn')}
-                                        </Link>
+                                        </a>
                                       </Button>
                                     )}
                                     <Button
@@ -2082,7 +2052,7 @@ export default async function MerchantProfilePage({
               >
                 <div className={styles.sHead}>
                   <span className={styles.sHeadTitle} data-tone={scamTone}>
-                    <BsShieldCheck aria-hidden="true" />
+                    <MerchantIcon name="shield" />
                     {t('sidebarScoreboxTitle')}
                   </span>
                   <Badge variant={scamBadgeVariant}>
@@ -2167,8 +2137,8 @@ export default async function MerchantProfilePage({
                     productCount={merchant.product_count}
                     genuineDealCount={merchantGenuineDeals.length}
                     fakeSaleTrapCount={merchantFakeTraps.length}
+                    locale={locale}
                     labels={shareAuditLabels}
-                    preRenderedMarkdown={preRenderedAuditMarkdown}
                   />
                 </div>
               </Card>
@@ -2270,12 +2240,12 @@ export default async function MerchantProfilePage({
                       className={styles.btnFull}
                       asChild
                     >
-                      <IntentLink
+                      <a
                         href={`/businesses/${linkedBusiness.slug}`}
                         data-testid="merchant-verified-business-link"
                       >
                         {t('viewVerifiedBusinessCta')}
-                      </IntentLink>
+                      </a>
                     </Button>
                   </div>
                 )}
@@ -2297,9 +2267,7 @@ export default async function MerchantProfilePage({
                       className={styles.btnFull}
                       asChild
                     >
-                      <IntentLink href="/contact-us">
-                        {t('claimedCta')}
-                      </IntentLink>
+                      <a href="/contact-us">{t('claimedCta')}</a>
                     </Button>
                   </>
                 ) : (
@@ -2322,9 +2290,7 @@ export default async function MerchantProfilePage({
                       className={styles.btnFull}
                       asChild
                     >
-                      <IntentLink href="/contact-us">
-                        {t('claimCta')}
-                      </IntentLink>
+                      <a href="/contact-us">{t('claimCta')}</a>
                     </Button>
                   </>
                 )}
@@ -2342,12 +2308,12 @@ export default async function MerchantProfilePage({
                   {similarMerchants.map((sim) => (
                     <div key={sim.id} className={styles.sRow}>
                       <div className={styles.flex1}>
-                        <IntentLink
+                        <a
                           href={`/merchants/${sim.id}`}
                           className={styles.simLink}
                         >
                           <ContentText text={sim.name} locale={locale} />
-                        </IntentLink>
+                        </a>
                         <StarRating
                           value={sim.ratingStar}
                           count={
@@ -2376,13 +2342,13 @@ export default async function MerchantProfilePage({
                     <div key={deal.key} className={styles.sRow}>
                       <div className={styles.flex1}>
                         {deal.href ? (
-                          <IntentLink
+                          <a
                             href={deal.href}
                             data-slot="link"
                             className={styles.sideLnk}
                           >
                             <ContentText text={deal.title} locale={locale} />
-                          </IntentLink>
+                          </a>
                         ) : (
                           <div className={styles.sideLnk}>
                             <ContentText text={deal.title} locale={locale} />

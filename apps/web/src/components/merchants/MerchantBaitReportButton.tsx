@@ -7,6 +7,7 @@ import {
   useState,
   type ComponentType,
 } from 'react';
+import styles from '@/app/[locale]/merchants/[id]/merchant-profile.module.css';
 import type { BaitPriceReportDialogLoaderProps } from './BaitPriceReportDialogLoader';
 
 const UUID_REGEX =
@@ -104,7 +105,7 @@ export default function MerchantBaitReportButton({
           })
         }
         data-testid="merchant-report-bait-btn"
-        className="inline-flex cursor-pointer items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-status-warn-fg/40 bg-status-warn-bg px-[10px] py-[6px] text-[12px] font-semibold text-status-warn-fg transition-colors hover:border-status-warn-fg"
+        className={styles.baitBtn}
       >
         {buttonLabel}
       </button>

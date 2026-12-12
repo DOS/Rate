@@ -4,11 +4,20 @@ import { resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { createTranslator } from 'next-intl';
 import { baitReport as baitReportVi } from '../bait-report-locale-vi';
 import { baitReport as baitReportEn } from '../bait-report-locale-en';
 import { baitReport as baitReportCs } from '../bait-report-locale-cs';
+import { merchantAuditMessages as merchantAuditVi } from '../merchant-audit-locale-vi';
+import { merchantAuditMessages as merchantAuditEn } from '../merchant-audit-locale-en';
+import { merchantAuditMessages as merchantAuditCs } from '../merchant-audit-locale-cs';
+import { MerchantIcon, type MerchantIconName } from '../MerchantIcon';
+import { BaitPriceReportDialog } from '../BaitPriceReportModal';
 import MerchantBaitReportButton from '../MerchantBaitReportButton';
-import { readSafeOwnProp } from '../merchant-audit-export';
+import {
+  createMerchantAuditTranslator,
+  readSafeOwnProp,
+} from '../merchant-audit-export';
 import MerchantShareAuditButton, {
   buildMerchantAuditMarkdown,
   MERCHANT_AUDIT_PROFILE_URL_PLACEHOLDER,
@@ -20,17 +29,137 @@ const WEB_ROOT = resolve(import.meta.dirname, '../../../..');
 
 function readLocaleJson(locale: 'vi' | 'en' | 'cs'): {
   baitReport: Record<string, string>;
+  merchants: Record<string, string>;
 } {
   return JSON.parse(
     readFileSync(resolve(WEB_ROOT, `locales/${locale}.json`), 'utf8')
-  ) as { baitReport: Record<string, string> };
+  ) as {
+    baitReport: Record<string, string>;
+    merchants: Record<string, string>;
+  };
+}
+
+function pickKeys(
+  source: Record<string, string>,
+  keys: readonly string[]
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const key of keys) {
+    out[key] = source[key] ?? '';
+  }
+  return out;
 }
 
 describe('Merchant Detail CWV HTML payload guards (DOS/Rate#3741)', () => {
-  it('keeps lean bait-report locale modules in exact parity with locales/*.json', () => {
+  it('keeps lean bait-report and merchant-audit locale modules in exact parity with locales/*.json', () => {
     assert.deepEqual(baitReportVi, readLocaleJson('vi').baitReport);
     assert.deepEqual(baitReportEn, readLocaleJson('en').baitReport);
     assert.deepEqual(baitReportCs, readLocaleJson('cs').baitReport);
+
+    const auditKeys = Object.keys(merchantAuditVi);
+    assert.deepEqual(
+      merchantAuditVi,
+      pickKeys(readLocaleJson('vi').merchants, auditKeys)
+    );
+    assert.deepEqual(
+      merchantAuditEn,
+      pickKeys(readLocaleJson('en').merchants, auditKeys)
+    );
+    assert.deepEqual(
+      merchantAuditCs,
+      pickKeys(readLocaleJson('cs').merchants, auditKeys)
+    );
+  });
+
+  it('matches next-intl createTranslator output byte-for-byte across vi, en, and cs plural counts', () => {
+    const localeMaps = {
+      vi: merchantAuditVi,
+      en: merchantAuditEn,
+      cs: merchantAuditCs,
+    } as const;
+    const sampleCounts = [0, 1, 2, 3, 4, 5, 11, 42, 1234] as const;
+
+    for (const locale of ['vi', 'en', 'cs'] as const) {
+      const leanTranslator = createMerchantAuditTranslator(
+        locale,
+        localeMaps[locale]
+      );
+      const intlTranslator = createTranslator({
+        locale,
+        messages: {
+          merchants: localeMaps[locale] as Record<string, string>,
+        },
+        namespace: 'merchants',
+      });
+
+      for (const count of sampleCounts) {
+        const props = {
+          merchantName: 'Alpha Mobile',
+          platform: 'shopee',
+          platformShopId: 'alpha-1',
+          isOfficial: count % 2 === 0,
+          trustScore: count === 0 ? null : 88,
+          trustLevelLabel: 'High trust',
+          dosafeRiskScore: count === 0 ? null : 5,
+          reviewSeedingRiskScore: count === 0 ? null : 10,
+          authenticReviews: count,
+          totalReviews: count * 2,
+          flaggedReviews: count,
+          productCount: count,
+          genuineDealCount: count,
+          fakeSaleTrapCount: count,
+        };
+        const expected = buildMerchantAuditMarkdown(
+          props,
+          (key, values) => intlTranslator(key, values),
+          'https://rate.vn/merchants/alpha-1'
+        );
+        const actual = buildMerchantAuditMarkdown(
+          props,
+          leanTranslator,
+          'https://rate.vn/merchants/alpha-1'
+        );
+        assert.equal(
+          actual,
+          expected,
+          `locale=${locale} count=${count}: lean audit translator must match next-intl`
+        );
+      }
+    }
+  });
+
+  it('renders BaitPriceReportDialog with direct messages without NextIntlClientProvider', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(BaitPriceReportDialog, {
+        merchantId: 'shop-1',
+        merchantName: 'Alpha Mobile',
+        messages: baitReportEn,
+        onClose: () => {},
+      })
+    );
+    assert.match(html, /data-testid="bait-report-modal"/);
+    assert.ok(html.includes(baitReportEn.baitReportModalTitle));
+    assert.ok(html.includes(baitReportEn.baitReportSubmit));
+  });
+
+  it('renders all MerchantIcon variants with aria-hidden="true"', () => {
+    const names: readonly MerchantIconName[] = [
+      'shield',
+      'box',
+      'arrowDown',
+      'alert',
+    ];
+    for (const name of names) {
+      const html = renderToStaticMarkup(
+        React.createElement(MerchantIcon, { name })
+      );
+      assert.match(html, /^<svg\b/);
+      assert.match(html, /\baria-hidden="true"/);
+      assert.ok(
+        html.length < 350,
+        `MerchantIcon(${name}) must stay compact (<350 bytes), got ${html.length}`
+      );
+    }
   });
 
   it('renders MerchantShareAuditButton with pre-rendered props without NextIntlClientProvider', () => {
@@ -78,8 +207,8 @@ describe('Merchant Detail CWV HTML payload guards (DOS/Rate#3741)', () => {
         totalReviews: 100,
         flaggedReviews: 10,
         productCount: 42,
+        locale: 'en',
         labels,
-        preRenderedMarkdown: template,
       })
     );
 
@@ -96,17 +225,19 @@ describe('Merchant Detail CWV HTML payload guards (DOS/Rate#3741)', () => {
       !resolved.includes(MERCHANT_AUDIT_PROFILE_URL_PLACEHOLDER),
       'placeholder must be substituted with runtime URL'
     );
-    assert.ok(
-      resolved.includes('https://rate.vn/merchants/alpha-1'),
-      'resolved markdown must include sanitized runtime URL'
+    assert.equal(
+      resolved.split('\n').at(-1),
+      'mdUrlLine:https://rate.vn/merchants/alpha-1',
+      'resolved markdown must include sanitized runtime URL on mdUrlLine'
     );
 
     const withDollarToken = resolvePreRenderedMerchantAuditMarkdown(
       template,
       'https://rate.vn/merchants/shop-$&-1'
     );
-    assert.ok(
-      withDollarToken.includes('https://rate.vn/merchants/shop-$&-1'),
+    assert.equal(
+      withDollarToken.split('\n').at(-1),
+      'mdUrlLine:https://rate.vn/merchants/shop-$&-1',
       'replacement must not interpret $& as regex replacement pattern'
     );
 
@@ -114,8 +245,9 @@ describe('Merchant Detail CWV HTML payload guards (DOS/Rate#3741)', () => {
       template,
       'javascript:alert(1)'
     );
-    assert.ok(
-      rejected.includes('https://rate.vn/merchants'),
+    assert.equal(
+      rejected.split('\n').at(-1),
+      'mdUrlLine:https://rate.vn/merchants',
       'unsafe runtime URLs must fall back to canonical merchants URL'
     );
   });
@@ -188,7 +320,7 @@ describe('Merchant Detail CWV HTML payload guards (DOS/Rate#3741)', () => {
     );
   });
 
-  it('keeps ClientMessages, AnalyzerText, and inline listing fallback SVG out of merchants/[id]/page.tsx', () => {
+  it('keeps ClientMessages, AnalyzerText, react-icons/bs, Link, and preRenderedMarkdown out of merchants/[id]/page.tsx', () => {
     const pageSrc = readFileSync(
       resolve(WEB_ROOT, 'src/app/[locale]/merchants/[id]/page.tsx'),
       'utf8'
@@ -204,12 +336,24 @@ describe('Merchant Detail CWV HTML payload guards (DOS/Rate#3741)', () => {
       'merchants/[id]/page.tsx must render review analyzer reasons on the server'
     );
     assert.ok(
+      !pageSrc.includes('BsShieldCheck') &&
+        !pageSrc.includes('BsBoxSeam') &&
+        !pageSrc.includes('BsCheckCircleFill') &&
+        !pageSrc.includes('BsArrowDownCircle') &&
+        !pageSrc.includes('BsExclamationTriangle'),
+      'merchants/[id]/page.tsx must use compact MerchantIcon / SpriteIcon instead of bulky react-icons/bs glyphs'
+    );
+    assert.ok(
+      !pageSrc.includes("from '@/lib/navigation'"),
+      'merchants/[id]/page.tsx must avoid client Link wrappers on cookie-only internal routes'
+    );
+    assert.ok(
       pageSrc.includes('MerchantBaitReportButton'),
       'merchants/[id]/page.tsx must use the lazy MerchantBaitReportButton'
     );
     assert.ok(
-      pageSrc.includes('preRenderedMarkdown={preRenderedAuditMarkdown}'),
-      'merchants/[id]/page.tsx must pass preRenderedMarkdown to MerchantShareAuditButton'
+      !pageSrc.includes('preRenderedMarkdown='),
+      'merchants/[id]/page.tsx must load Markdown audit locale strings lazily instead of serializing preRenderedMarkdown in SSR'
     );
     assert.ok(
       pageSrc.includes('labels={shareAuditLabels}'),
@@ -226,7 +370,11 @@ describe('Merchant Detail CWV HTML payload guards (DOS/Rate#3741)', () => {
     const files = [
       'src/app/[locale]/merchants/[id]/page.tsx',
       'src/app/[locale]/merchants/[id]/merchant-profile.module.css',
+      'src/components/merchants/MerchantIcon.tsx',
       'src/components/merchants/merchant-audit-export.ts',
+      'src/components/merchants/merchant-audit-locale-vi.ts',
+      'src/components/merchants/merchant-audit-locale-en.ts',
+      'src/components/merchants/merchant-audit-locale-cs.ts',
       'src/components/merchants/MerchantShareAuditButton.tsx',
       'src/components/merchants/MerchantBaitReportButton.tsx',
       'src/components/merchants/BaitPriceReportDialogLoader.tsx',

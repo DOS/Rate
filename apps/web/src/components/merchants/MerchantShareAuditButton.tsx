@@ -8,6 +8,7 @@ import {
   buildMerchantAuditJson,
   buildMerchantAuditMarkdown,
   computeAuthenticReviewPercentage,
+  createMerchantAuditTranslator,
   MERCHANT_AUDIT_PROFILE_URL_PLACEHOLDER,
   readSafeOwnProp,
   resolvePreRenderedMerchantAuditMarkdown,
@@ -39,6 +40,52 @@ export {
   type MerchantShareAuditButtonProps,
   type MerchantShareAuditLabelsTuple,
 };
+
+type SupportedAuditLocale = 'vi' | 'en' | 'cs';
+
+const cachedTranslators: Partial<
+  Record<SupportedAuditLocale, MerchantAuditTranslateFn>
+> = {};
+const inflightTranslators: Partial<
+  Record<SupportedAuditLocale, Promise<MerchantAuditTranslateFn>>
+> = {};
+
+function normalizeAuditLocale(rawLocale: unknown): SupportedAuditLocale {
+  return rawLocale === 'en' || rawLocale === 'cs' ? rawLocale : 'vi';
+}
+
+function loadMerchantAuditTranslator(
+  rawLocale: unknown
+): Promise<MerchantAuditTranslateFn> {
+  const locale = normalizeAuditLocale(rawLocale);
+  const existing = cachedTranslators[locale];
+  if (existing) return Promise.resolve(existing);
+  const inflight = inflightTranslators[locale];
+  if (inflight) return inflight;
+
+  const loader =
+    locale === 'en'
+      ? import('./merchant-audit-locale-en')
+      : locale === 'cs'
+        ? import('./merchant-audit-locale-cs')
+        : import('./merchant-audit-locale-vi');
+
+  const promise = loader
+    .then((mod) => {
+      const fn = createMerchantAuditTranslator(
+        locale,
+        mod.merchantAuditMessages
+      );
+      cachedTranslators[locale] = fn;
+      return fn;
+    })
+    .finally(() => {
+      delete inflightTranslators[locale];
+    });
+
+  inflightTranslators[locale] = promise;
+  return promise;
+}
 
 function MerchantShareAuditButtonCore({
   auditProps,
@@ -82,22 +129,42 @@ function MerchantShareAuditButtonCore({
   );
   const downloadFileBase = `rate-merchant-${sanitizeMerchantDownloadSlug(safePlatform, 'platform')}-${sanitizeMerchantDownloadSlug(safeShopId, 'shop')}`;
 
+  const preloadMarkdownLocale = () => {
+    if (translateMarkdown) return;
+    const preRendered = readSafeOwnProp(auditProps, 'preRenderedMarkdown');
+    if (typeof preRendered === 'string' && preRendered.trim().length > 0) {
+      return;
+    }
+    const loc = readSafeOwnProp(auditProps, 'locale');
+    void loadMerchantAuditTranslator(loc).catch(() => {
+      // Retry on click if background preload fails
+    });
+  };
+
   const handleCopyMerchantMarkdown = async () => {
     if (typeof window === 'undefined') return;
     try {
       if (!navigator.clipboard?.writeText) return;
       const runtimeUrl = `${window.location.origin}${window.location.pathname}`;
       const preRendered = readSafeOwnProp(auditProps, 'preRenderedMarkdown');
-      const md =
-        typeof preRendered === 'string' && preRendered.trim().length > 0
-          ? resolvePreRenderedMerchantAuditMarkdown(preRendered, runtimeUrl)
-          : translateMarkdown
-            ? buildMerchantAuditMarkdown(
-                auditProps,
-                translateMarkdown,
-                runtimeUrl
-              )
-            : '';
+      let md = '';
+      if (typeof preRendered === 'string' && preRendered.trim().length > 0) {
+        md = resolvePreRenderedMerchantAuditMarkdown(preRendered, runtimeUrl);
+      } else if (translateMarkdown) {
+        md = buildMerchantAuditMarkdown(
+          auditProps,
+          translateMarkdown,
+          runtimeUrl
+        );
+      } else {
+        const locale = normalizeAuditLocale(
+          readSafeOwnProp(auditProps, 'locale')
+        );
+        const translator =
+          cachedTranslators[locale] ??
+          (await loadMerchantAuditTranslator(locale));
+        md = buildMerchantAuditMarkdown(auditProps, translator, runtimeUrl);
+      }
       if (!md) return;
       await navigator.clipboard.writeText(md);
       if (!mountedRef.current) return;
@@ -198,6 +265,8 @@ function MerchantShareAuditButtonCore({
         variant="primary"
         size="sm"
         wrap
+        onPointerEnter={preloadMarkdownLocale}
+        onFocus={preloadMarkdownLocale}
         onClick={handleCopyMerchantMarkdown}
         title={labels[0]}
       >
@@ -261,16 +330,16 @@ function MerchantShareAuditButtonWithIntl(
 export default function MerchantShareAuditButton(
   props: MerchantShareAuditButtonProps
 ) {
-  const { labels, preRenderedMarkdown } = props;
-  if (
+  const { labels, preRenderedMarkdown, locale } = props;
+  const hasLabels =
     Array.isArray(labels) &&
     labels.length === 6 &&
-    labels.every(
-      (item) => typeof item === 'string' && item.trim().length > 0
-    ) &&
-    typeof preRenderedMarkdown === 'string' &&
-    preRenderedMarkdown.trim().length > 0
-  ) {
+    labels.every((item) => typeof item === 'string' && item.trim().length > 0);
+  const hasMarkdownSource =
+    (typeof preRenderedMarkdown === 'string' &&
+      preRenderedMarkdown.trim().length > 0) ||
+    (typeof locale === 'string' && locale.trim().length > 0);
+  if (hasLabels && hasMarkdownSource) {
     return <MerchantShareAuditButtonCore auditProps={props} labels={labels} />;
   }
   return <MerchantShareAuditButtonWithIntl {...props} />;

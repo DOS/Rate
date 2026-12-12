@@ -219,6 +219,8 @@ export interface MerchantShareAuditButtonProps {
   readonly productCount: number;
   readonly genuineDealCount?: number;
   readonly fakeSaleTrapCount?: number;
+  /** Optional active locale (`vi` | `en` | `cs`) for lazy Markdown export without SSR i18n payload. */
+  readonly locale?: string;
   /** Optional server-translated button labels to avoid client-side `merchants` i18n payload. */
   readonly labels?: MerchantShareAuditLabelsTuple;
   /** Optional server-rendered Markdown audit template using MERCHANT_AUDIT_PROFILE_URL_PLACEHOLDER. */
@@ -334,6 +336,102 @@ export type MerchantAuditTranslateFn = (
     | 'mdUrlLine',
   values?: Record<string, string | number>
 ) => string;
+
+function resolvePluralCategory(
+  locale: 'vi' | 'en' | 'cs',
+  count: number
+): 'one' | 'few' | 'other' {
+  if (locale === 'vi') return 'other';
+  if (count === 1) return 'one';
+  if (locale === 'cs' && count >= 2 && count <= 4) return 'few';
+  return 'other';
+}
+
+/**
+ * Lightweight ICU formatter for the 17 merchant audit Markdown keys (simple
+ * `{var}` placeholders plus `{var, plural, one {...} few {...} other {...}}`),
+ * avoiding a client-side `createTranslator` import from `next-intl` that would
+ * bloat the shared i18n chunk across every route (DOS/Rate#3741).
+ */
+export function createMerchantAuditTranslator(
+  locale: 'vi' | 'en' | 'cs',
+  messages: Readonly<Record<string, string>>
+): MerchantAuditTranslateFn {
+  const numFmt =
+    typeof Intl !== 'undefined' ? new Intl.NumberFormat(locale) : null;
+  const formatCount = (n: number) => (numFmt ? numFmt.format(n) : String(n));
+
+  return (key, values) => {
+    const raw = Object.hasOwn(messages, key) ? (messages[key] ?? '') : '';
+    if (!values || !raw) return raw;
+    let out = '';
+    let idx = 0;
+    while (idx < raw.length) {
+      const open = raw.indexOf('{', idx);
+      if (open === -1) {
+        out += raw.slice(idx);
+        break;
+      }
+      out += raw.slice(idx, open);
+      // Scan balanced braces so nested plural forms (`one {# model} other {...}`) parse cleanly.
+      let depth = 1;
+      let cursor = open + 1;
+      while (cursor < raw.length && depth > 0) {
+        const ch = raw[cursor];
+        if (ch === '{') depth += 1;
+        else if (ch === '}') depth -= 1;
+        cursor += 1;
+      }
+      if (depth !== 0) {
+        out += raw.slice(open);
+        break;
+      }
+      const expr = raw.slice(open + 1, cursor - 1);
+      const comma = expr.indexOf(',');
+      if (comma === -1) {
+        const varName = expr.trim();
+        const val = Object.hasOwn(values, varName) ? values[varName] : '';
+        out += String(val ?? '');
+      } else {
+        const varName = expr.slice(0, comma).trim();
+        const rest = expr.slice(comma + 1).trim();
+        const rawVal = Object.hasOwn(values, varName) ? values[varName] : 0;
+        const count =
+          typeof rawVal === 'number' && Number.isFinite(rawVal)
+            ? rawVal
+            : Number(rawVal) || 0;
+        if (rest.startsWith('plural,')) {
+          const formsBody = rest.slice('plural,'.length);
+          const forms: Record<string, string> = {};
+          let p = 0;
+          while (p < formsBody.length) {
+            while (p < formsBody.length && /\s/.test(formsBody[p] ?? '')) {
+              p += 1;
+            }
+            const braceOpen = formsBody.indexOf('{', p);
+            if (braceOpen === -1) break;
+            const formName = formsBody.slice(p, braceOpen).trim();
+            let d = 1;
+            let q = braceOpen + 1;
+            while (q < formsBody.length && d > 0) {
+              if (formsBody[q] === '{') d += 1;
+              else if (formsBody[q] === '}') d -= 1;
+              q += 1;
+            }
+            forms[formName] = formsBody.slice(braceOpen + 1, q - 1);
+            p = q;
+          }
+          const cat = resolvePluralCategory(locale, count);
+          const chosen = forms[cat] ?? forms.other ?? '';
+          const formatted = formatCount(count);
+          out += chosen.replace(/#/g, () => formatted);
+        }
+      }
+      idx = cursor;
+    }
+    return out;
+  };
+}
 
 export function buildMerchantAuditMarkdown(
   props: MerchantShareAuditButtonProps,
