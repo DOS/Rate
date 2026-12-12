@@ -3,13 +3,13 @@ import { notFound } from 'next/navigation';
 import { setRequestLocale } from 'next-intl/server';
 import {
   BsArrowLeft,
-  BsBoxArrowUpRight,
+  BsArrowUpRight,
   BsBuilding,
   BsCheckCircleFill,
   BsGeoAlt,
-  BsGlobe2,
+  BsGlobe,
   BsLayers,
-  BsPatchCheckFill,
+  BsPatchCheck,
   BsShieldCheck,
 } from 'react-icons/bs';
 import { Link } from '@/lib/navigation';
@@ -246,7 +246,7 @@ export default async function BusinessProfilePage({
                 <div className="min-w-0 flex-1">
                   <div className="mb-[6px] flex flex-wrap items-center gap-[6px]">
                     <Badge variant="success">
-                      <BsPatchCheckFill aria-hidden="true" />
+                      <BsPatchCheck aria-hidden="true" />
                       <span>{copy.verifiedBusinessBadge}</span>
                     </Badge>
                     {business.domain_verified_at && (
@@ -277,12 +277,12 @@ export default async function BusinessProfilePage({
                         className="inline-flex items-center gap-[8px] rounded-[8px] border-[1px] border-solid border-border-strong bg-elevated px-[12px] py-[7px] text-[14px] font-semibold text-fg-primary no-underline transition-colors hover:border-ink-primary hover:text-ink-primary"
                         data-testid="business-primary-domain-link"
                       >
-                        <BsGlobe2
+                        <BsGlobe
                           aria-hidden="true"
                           className="text-ink-primary"
                         />
                         <span>{business.primary_domain ?? websiteHref}</span>
-                        <BsBoxArrowUpRight
+                        <BsArrowUpRight
                           aria-hidden="true"
                           size={12}
                           className="text-fg-secondary"
@@ -460,7 +460,7 @@ export default async function BusinessProfilePage({
                               className="inline-flex items-center gap-[5px] text-[13px] font-semibold text-ink-primary no-underline hover:underline"
                             >
                               <span>{copy.viewItemPage}</span>
-                              <BsBoxArrowUpRight aria-hidden="true" size={12} />
+                              <BsArrowUpRight aria-hidden="true" size={12} />
                             </Link>
                           ) : listing.website_url ? (
                             <a
@@ -470,7 +470,7 @@ export default async function BusinessProfilePage({
                               className="inline-flex items-center gap-[5px] text-[13px] font-semibold text-ink-primary no-underline hover:underline"
                             >
                               <span>{copy.externalListingLink}</span>
-                              <BsBoxArrowUpRight aria-hidden="true" size={12} />
+                              <BsArrowUpRight aria-hidden="true" size={12} />
                             </a>
                           ) : null}
                         </div>

@@ -5,9 +5,9 @@ import {
   BsArrowRight,
   BsBuilding,
   BsCheckCircleFill,
-  BsGlobe2,
+  BsGlobe,
   BsLayers,
-  BsPatchCheckFill,
+  BsPatchCheck,
   BsSearch,
   BsX,
 } from 'react-icons/bs';
@@ -303,7 +303,7 @@ export default function BusinessDirectoryView({
           <div className="flex flex-col gap-[10px]">
             <div className="flex flex-wrap items-center gap-[8px]">
               <Badge variant="brand">
-                <BsPatchCheckFill aria-hidden="true" />
+                <BsPatchCheck aria-hidden="true" />
                 <span>{copy.eyebrow}</span>
               </Badge>
             </div>
@@ -447,7 +447,7 @@ export default function BusinessDirectoryView({
           data-testid="business-directory-empty"
         >
           <CardContent className="flex flex-col items-center gap-[12px] px-[20px] py-[40px] text-center">
-            <BsGlobe2 aria-hidden="true" size={32} className="text-fg-muted" />
+            <BsGlobe aria-hidden="true" size={32} className="text-fg-muted" />
             <h2 className="m-[0px] text-[1.125rem] font-bold text-fg-primary">
               {copy.emptyTitle}
             </h2>
@@ -478,7 +478,7 @@ export default function BusinessDirectoryView({
                   {/* Website Domain Anchor (Trustpilot identity factor) */}
                   <div className="flex flex-wrap items-center justify-between gap-[8px]">
                     <span className="inline-flex min-w-0 items-center gap-[6px] rounded-[8px] border-[1px] border-solid border-border-subtle bg-elevated px-[10px] py-[5px] text-[13px] font-semibold text-fg-primary">
-                      <BsGlobe2
+                      <BsGlobe
                         aria-hidden="true"
                         className="shrink-0 text-ink-primary"
                       />

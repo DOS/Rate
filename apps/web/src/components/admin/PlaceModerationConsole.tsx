@@ -6,7 +6,7 @@ import {
   BsBuilding,
   BsCheckCircle,
   BsExclamationTriangle,
-  BsGlobe2,
+  BsGlobe,
   BsImage,
   BsLock,
   BsPatchCheck,
@@ -2252,7 +2252,7 @@ export default function PlaceModerationConsole({
                                     {copy.businessDomainLabel}:
                                   </dt>
                                   <dd className="rate-mono m-[0px] inline-flex items-center gap-[4px] font-semibold text-fg-primary">
-                                    <BsGlobe2
+                                    <BsGlobe
                                       aria-hidden="true"
                                       className="text-brand"
                                     />

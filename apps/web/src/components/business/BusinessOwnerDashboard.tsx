@@ -10,20 +10,20 @@ import {
 } from 'react';
 import {
   BsArrowClockwise,
-  BsBoxArrowUpRight,
+  BsArrowUpRight,
   BsBuilding,
-  BsChatLeftText,
+  BsChatSquareText,
   BsCheckCircle,
   BsCheckCircleFill,
   BsExclamationTriangle,
-  BsGlobe2,
+  BsGlobe,
   BsImage,
   BsLayers,
   BsLink45Deg,
-  BsPatchCheckFill,
-  BsPencilSquare,
-  BsPlusLg,
-  BsSend,
+  BsPatchCheck,
+  BsPencil,
+  BsPlus,
+  BsSendFill,
   BsShieldCheck,
   BsX,
 } from 'react-icons/bs';
@@ -1468,7 +1468,7 @@ export default function BusinessOwnerDashboard({
               onClick={openCreateBusinessDialog}
               data-testid="business-create-btn"
             >
-              <BsPlusLg aria-hidden="true" />
+              <BsPlus aria-hidden="true" />
               <span>{copy.createBusinessButton}</span>
             </Button>
           </div>
@@ -1592,7 +1592,7 @@ export default function BusinessOwnerDashboard({
               variant="primary"
               onClick={openCreateBusinessDialog}
             >
-              <BsPlusLg aria-hidden="true" />
+              <BsPlus aria-hidden="true" />
               <span>{copy.createBusinessButton}</span>
             </Button>
           </CardContent>
@@ -1619,7 +1619,7 @@ export default function BusinessOwnerDashboard({
                     aria-pressed={active}
                     onClick={() => setSelectedBusinessId(biz.id)}
                   >
-                    <BsGlobe2 aria-hidden="true" />
+                    <BsGlobe aria-hidden="true" />
                     <span>{biz.primary_domain ?? biz.name}</span>
                   </Button>
                 );
@@ -1660,7 +1660,7 @@ export default function BusinessOwnerDashboard({
 
                   {selectedBusiness.primary_domain && (
                     <div className="flex flex-wrap items-center gap-[8px] text-[14px] font-semibold text-fg-primary">
-                      <BsGlobe2 aria-hidden="true" className="text-brand" />
+                      <BsGlobe aria-hidden="true" className="text-brand" />
                       <span className="rate-mono">
                         {selectedBusiness.primary_domain}
                       </span>
@@ -1671,7 +1671,7 @@ export default function BusinessOwnerDashboard({
                           rel="noopener noreferrer nofollow"
                           className="inline-flex items-center gap-[4px] text-[12px] font-medium text-fg-secondary hover:text-brand"
                         >
-                          <BsBoxArrowUpRight aria-hidden="true" />
+                          <BsArrowUpRight aria-hidden="true" />
                           <span>{selectedBusiness.website_url}</span>
                         </a>
                       )}
@@ -1693,7 +1693,7 @@ export default function BusinessOwnerDashboard({
                       href={`/businesses/${selectedBusiness.slug}`}
                       className="inline-flex h-8 items-center gap-1.5 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-default bg-surface px-3 text-[12px] font-semibold text-fg-primary no-underline hover:bg-elevated"
                     >
-                      <BsPatchCheckFill aria-hidden="true" />
+                      <BsPatchCheck aria-hidden="true" />
                       <span>{copy.viewPublicProfile}</span>
                     </Link>
                   )}
@@ -1705,7 +1705,7 @@ export default function BusinessOwnerDashboard({
                       onClick={openEditBusinessDialog}
                       data-testid="business-edit-btn"
                     >
-                      <BsPencilSquare aria-hidden="true" />
+                      <BsPencil aria-hidden="true" />
                       <span>{copy.editBusinessButton}</span>
                     </Button>
                   )}
@@ -1787,7 +1787,7 @@ export default function BusinessOwnerDashboard({
               onClick={() => setActiveTab('reviews')}
               data-testid="business-tab-reviews"
             >
-              <BsChatLeftText aria-hidden="true" />
+              <BsChatSquareText aria-hidden="true" />
               <span>{copy.tabReviews}</span>
               <Badge variant="secondary">
                 {selectedBusinessReviews.length}
@@ -1843,7 +1843,7 @@ export default function BusinessOwnerDashboard({
                     onClick={openCreateListingDialog}
                     data-testid="business-create-listing-btn"
                   >
-                    <BsPlusLg aria-hidden="true" />
+                    <BsPlus aria-hidden="true" />
                     <span>{copy.createListingButton}</span>
                   </Button>
                 </div>
@@ -1976,7 +1976,7 @@ export default function BusinessOwnerDashboard({
                                 disabled={isBusy}
                                 onClick={() => openEditListingDialog(listing)}
                               >
-                                <BsPencilSquare aria-hidden="true" />
+                                <BsPencil aria-hidden="true" />
                                 <span>{copy.editDraftButton}</span>
                               </Button>
                             </>
@@ -1987,7 +1987,7 @@ export default function BusinessOwnerDashboard({
                                 href={listing.public_href}
                                 className="inline-flex h-8 items-center gap-1.5 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-default bg-surface px-3 text-[12px] font-semibold text-fg-primary no-underline hover:bg-elevated"
                               >
-                                <BsBoxArrowUpRight aria-hidden="true" />
+                                <BsArrowUpRight aria-hidden="true" />
                                 <span>{copy.viewLivePageButton}</span>
                               </Link>
                               {listing.listing_kind === 'place' && (
@@ -2212,7 +2212,7 @@ export default function BusinessOwnerDashboard({
                                 void handleSubmitReviewReply(review)
                               }
                             >
-                              <BsSend aria-hidden="true" />
+                              <BsSendFill aria-hidden="true" />
                               <span>
                                 {isBusy
                                   ? copy.savingButton
