@@ -258,6 +258,60 @@ function main() {
     'dialog-sheet.module.css must contain zero hardcoded hex colors'
   );
 
+  // 4b. Unlayered surface opacity & heading scale guards (DOS/Rate#3654).
+  assert.match(
+    dialogSheetCode,
+    /dialog\.surface\[open\]::backdrop\s*\{[^}]*rgb\(0\s+0\s+0\s*\/\s*0\.72\)/,
+    'dialog-sheet.module.css must darken dialog.surface[open]::backdrop to rgb(0 0 0 / 0.72)'
+  );
+
+  const layerComponentsStart = dialogSheetCode.indexOf('@layer components');
+  assert.ok(
+    layerComponentsStart !== -1,
+    'dialog-sheet.module.css must keep @layer components block'
+  );
+  let layerDepth = 0;
+  let layerEnd = -1;
+  for (
+    let i = dialogSheetCode.indexOf('{', layerComponentsStart);
+    i < dialogSheetCode.length;
+    i += 1
+  ) {
+    if (dialogSheetCode[i] === '{') layerDepth += 1;
+    else if (dialogSheetCode[i] === '}') {
+      layerDepth -= 1;
+      if (layerDepth === 0) {
+        layerEnd = i;
+        break;
+      }
+    }
+  }
+  assert.ok(
+    layerEnd > layerComponentsStart,
+    'dialog-sheet.module.css @layer components block must be balanced'
+  );
+  const unlayeredDialogCss = dialogSheetCode.slice(layerEnd + 1);
+  assert.match(
+    unlayeredDialogCss,
+    /dialog\.surface,\s*dialog\.surface\[open\]\s*\{[^}]*background-color:\s*var\(--rate-bg-surface\);[^}]*background-image:\s*none;[^}]*isolation:\s*isolate;/,
+    'dialog-sheet.module.css must enforce opaque var(--rate-bg-surface) and isolation: isolate on unlayered dialog.surface / dialog.surface[open]'
+  );
+  assert.match(
+    unlayeredDialogCss,
+    /\.title\s*\{[^}]*margin:\s*0;[^}]*font-size:\s*1\.125rem;[^}]*color:\s*var\(--rate-fg-primary\);/,
+    'dialog-sheet.module.css must define unlayered .title with 1.125rem (18px) font-size to beat legacy style.scss h2'
+  );
+  assert.match(
+    readFileSync(join(uiDir, 'dialog.tsx'), 'utf8'),
+    /data-slot="dialog-title"[\s\S]*?styles\.title/,
+    'dialog.tsx DialogTitle must apply styles.title'
+  );
+  assert.match(
+    readFileSync(join(uiDir, 'sheet.tsx'), 'utf8'),
+    /data-slot="sheet-title"[\s\S]*?styles\.title/,
+    'sheet.tsx SheetTitle must apply styles.title'
+  );
+
   // 5. CSS module guards: select.module.css
   const selectCss = readFileSync(join(uiDir, 'select.module.css'), 'utf8');
   const selectCssCode = stripComments(selectCss);

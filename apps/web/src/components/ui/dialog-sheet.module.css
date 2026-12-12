@@ -20,7 +20,7 @@
   dialog.surface::backdrop {
     overflow: hidden;
     overscroll-behavior: contain;
-    background: rgb(0 0 0 / 0);
+    background-color: rgb(0 0 0 / 0);
     transition-property: background-color, display, overlay;
     transition-duration: 0.2s;
     transition-timing-function: ease-out;
@@ -28,10 +28,10 @@
   }
 
   dialog.surface[open]::backdrop {
-    background: rgb(0 0 0 / 0.52);
+    background-color: rgb(0 0 0 / 0.72);
 
     @starting-style {
-      background: rgb(0 0 0 / 0);
+      background-color: rgb(0 0 0 / 0);
     }
   }
 
@@ -160,4 +160,30 @@
       transition-duration: 0.1s;
     }
   }
+}
+
+/* Unlayered cascade guards: legacy style.scss is unlayered and outranks
+   @layer components and @layer utilities, so modal surface paint and heading
+   typography sit unlayered to guarantee opaque dark-mode surfaces and 18px titles. */
+dialog.surface,
+dialog.surface[open] {
+  background-color: var(--rate-bg-surface);
+  background-image: none;
+  color: var(--rate-fg-primary);
+  isolation: isolate;
+}
+
+.title {
+  margin: 0;
+  font-size: 1.125rem;
+  line-height: 1.35;
+  font-weight: 700;
+  color: var(--rate-fg-primary);
+}
+
+.description {
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  color: var(--rate-fg-secondary);
 }

@@ -85,6 +85,10 @@ export async function GET(request: NextRequest) {
     query = query.eq('status', 'pending');
   } else if (filterParam === 'reported') {
     query = query.gt('report_count', 0);
+  } else if (filterParam === 'approved') {
+    query = query.eq('status', 'approved');
+  } else if (filterParam === 'rejected') {
+    query = query.eq('status', 'rejected');
   } else {
     query = query.or('status.eq.pending,report_count.gt.0');
   }
