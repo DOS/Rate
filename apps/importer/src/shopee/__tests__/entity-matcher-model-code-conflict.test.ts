@@ -27,7 +27,7 @@ const passthroughEnricher = {
   enrichCandidate: async <T>(candidate: T) => candidate,
 } as unknown as AiSpecEnricher;
 
-function createListing(title: string): ShopeeProduct {
+function createListing(title: string, categorySlug?: string): ShopeeProduct {
   return {
     itemId: 'item-900001',
     shopId: 'shop-888',
@@ -53,6 +53,7 @@ function createListing(title: string): ShopeeProduct {
     },
     reviews: [],
     url: 'https://shopee.vn/product/shop-888/item-900001',
+    ...(categorySlug ? { categorySlug } : {}),
   };
 }
 
@@ -438,4 +439,278 @@ test('DOS/Rate#2618: stripGiftSuffix keeps Vietnamese parity and stays linear on
       );
     }
   }
+});
+
+test('DOS/Rate#3493: hyphenated numeric-body SKUs (RAP-3001 vs RAP-3002D) detect conflicts cleanly', () => {
+  assert.deepEqual(extractModelCodeTokens('Máy lọc không khí 2 mặt ROLER RAP-3001'), ['rap3001']);
+  assert.deepEqual(extractModelCodeTokens('Máy lọc không khí 2 mặt ROLER RAP-3002D'), ['rap3002d']);
+  assert.deepEqual(extractModelCodeTokens('ROLER RAP-3001-W'), ['rap3001']);
+  assert.deepEqual(extractModelCodeTokens('ROLER RAP-3001-WH'), ['rap3001']);
+  assert.deepEqual(extractModelCodeTokens('ROLER RAP-3001-BK'), ['rap3001']);
+  assert.deepEqual(extractModelCodeTokens('ROLER RAP-3001-VN3'), ['rap3001']);
+  assert.deepEqual(extractModelCodeTokens('Máy làm mát Koolman KM-4500'), ['km4500']);
+  assert.deepEqual(extractModelCodeTokens('Máy tiệt trùng Moaz BéBé MB-002'), ['mb002']);
+
+  const numericSkuConflicts: ReadonlyArray<readonly [string, string]> = [
+    ['Máy lọc không khí 2 mặt ROLER RAP-3001', 'Máy lọc không khí 2 mặt ROLER RAP-3002D'],
+    ['Máy lọc không khí 2 mặt ROLER RAP-3002D', 'Máy lọc không khí 2 mặt ROLER RAP-3001'],
+    ['Máy lọc không khí ROLER RAP-3001-WH', 'Máy lọc không khí ROLER RAP-3002D'],
+    ['Máy lọc không khí ROLER RAP-3001', 'Máy lọc không khí ROLER RAP-3001D'],
+    ['Máy giặt sấy mini DOUX DX-1335', 'Máy giặt sấy mini DOUX DX-1336'],
+    ['Brother TN-1010 Toner', 'Brother TN-2060 Toner'],
+    ['Brother TN-2060 Toner', 'Brother TN-2385 Toner'],
+    ['Máy in Brother DCP-1511', 'Máy in Brother DCP-1514'],
+    ['Nồi chiên không dầu Philips HD-9200', 'Nồi chiên không dầu Philips HD-9270'],
+    ['Nồi chiên không dầu Sunhouse SHD-7720', 'Nồi chiên không dầu Sunhouse SHD-7721'],
+    ['Máy hút bụi Panasonic MC-3300', 'Máy hút bụi Panasonic MC-3310'],
+    // 3-part tokens whose 3rd part is itself a model code keep falling through to per-part extraction
+    ['Laptop Zen-500-G14', 'Laptop Zen-500-G16'],
+    ['Laptop Kat-150-B13V', 'Laptop Kat-150-B12V'],
+  ];
+
+  for (const [titleA, titleB] of numericSkuConflicts) {
+    const conflict = detectFuzzyIdentityConflict({ title: titleA }, { name: titleB });
+    assert.equal(
+      conflict?.kind,
+      'model_code',
+      `Expected model_code conflict for "${titleA}" vs "${titleB}"`
+    );
+  }
+
+  // Key fallback when match.name carries no model code
+  assert.equal(
+    detectFuzzyIdentityConflict(
+      { title: 'Máy lọc không khí 2 mặt ROLER RAP-3001' },
+      { name: 'Roler Air Purifier', key: 'roler:rap-3002d:unknown' }
+    )?.kind,
+    'model_code'
+  );
+  assert.equal(
+    detectFuzzyIdentityConflict(
+      { title: 'Máy lọc không khí 2 mặt ROLER RAP-3002D' },
+      { name: 'Roler Air Purifier', key: 'roler:rap-3001:unknown' }
+    )?.kind,
+    'model_code'
+  );
+
+  // Compatible hyphenated / unhyphenated / color-and-region variants stay compatible
+  const compatibleNumericPairs: ReadonlyArray<readonly [string, string]> = [
+    ['Máy lọc không khí ROLER RAP-3001', 'Roler RAP3001'],
+    ['Máy lọc không khí ROLER RAP-3001', 'Roler RAP-3001-W'],
+    ['Máy lọc không khí ROLER RAP-3001', 'Roler RAP-3001-WH'],
+    ['Máy lọc không khí ROLER RAP-3001', 'Roler RAP-3001-BK'],
+    ['Máy lọc không khí ROLER RAP-3001', 'Roler RAP-3001-VN'],
+    ['Máy lọc không khí ROLER RAP-3001', 'Roler RAP-3001-VN3'],
+    ['Microsoft LifeCam HD-3000', 'Webcam Microsoft LifeCam HD3000'],
+  ];
+  for (const [titleA, titleB] of compatibleNumericPairs) {
+    assert.equal(
+      detectFuzzyIdentityConflict({ title: titleA }, { name: titleB }),
+      null,
+      `Did not expect conflict for "${titleA}" vs "${titleB}"`
+    );
+  }
+});
+
+test('DOS/Rate#3493: non-SKU hyphenated specs, units, tiers, packaging, and years never emit model codes', () => {
+  const nonSkuInputs = [
+    // Units, specs, sizes, resolutions, memory, storage, energy, currency
+    'inch-55',
+    'ram-16',
+    'ram-512',
+    'rom-256',
+    'ssd-512',
+    'hdd-1000',
+    'gb-256',
+    'tb-2',
+    'ddr-5',
+    'usb-4',
+    'usb-300',
+    'wi-fi',
+    'wi-fi-6',
+    'hdr-400',
+    'hdr-1000',
+    'hd-480',
+    'hd-720',
+    'hd-720-p',
+    'hd-1080',
+    'hd-1080-p',
+    'hd-1080-tv',
+    'hd-1080-led',
+    'hd-1080-pro',
+    'hd-1080-cam',
+    'hd-1080-60hz',
+    'hd-1440-p',
+    'hd-2160-p',
+    'full-hd-1080',
+    'spf-50',
+    'spf-100',
+    'uv-400',
+    'iso-3200',
+    'dpi-3200',
+    'mah-5000',
+    'btu-9000',
+    'rpm-1200',
+    'hz-144',
+    'ip-68',
+    'cat-6',
+    'bt-5',
+    'ups-1000-va',
+    'psu-650-w',
+    'vnd-500000',
+    'usd-100',
+    'eur-200',
+    // Generations, tiers, packaging, Vietnamese words, places
+    'gen-2',
+    'gen-12',
+    'gen-200',
+    'pro-14',
+    'pro-500',
+    'air-15',
+    'max-100',
+    'pack-2',
+    'pack-100',
+    'set-100',
+    'box-200',
+    'so-3',
+    'so-300',
+    'hop-100',
+    'goi-200',
+    'tui-500',
+    'lon-800',
+    'tra-500-g',
+    'bia-300-gsm',
+    'bia-330-can',
+    'oyo-619',
+    // Vietnamese words with leading diacritics must not trim into bogus ASCII prefixes
+    'Ống-100',
+    'Đen-300',
+    'Đun-1800',
+    'Đai-300',
+    'Ảnh-500',
+    'Đèn100',
+    // Calendar years (standalone and hyphenated)
+    '2025',
+    '2026',
+    'tv-2025',
+    'air-2024',
+    'pro-2026',
+    'rap-2025',
+    'dx-2026',
+    'the-1954',
+    // Measurement tuples (<prefix>-<digits>-<unit> and combined <digits><unit>)
+    'abc-500-ml',
+    'abc-256-gb',
+    'abc-5000-mah',
+    'abc-9000-btu',
+    'abc-144-hz',
+    'abc-800-gr',
+    'abc-3200-dpi',
+    'abc-500-ppm',
+    'abc-500-kwh',
+    'abc-500-gram',
+    'abc-500-watt',
+    'abc-220-volt',
+    'abc-1000-iu',
+    'abc-500-kcal',
+    'abc-100-vien',
+    'abc-500-64gb',
+    'abc-500-100w',
+    'abc-500-60hz',
+    'abc-500-500g',
+    // Numeric ranges, single-letter prefixes, too-short/too-long digits, 4+ hyphen parts
+    'abc-300-400',
+    'a-3001',
+    'ab-12',
+    'ab-1234567',
+    'rap-3001-a-vn',
+  ];
+
+  for (const token of nonSkuInputs) {
+    assert.deepEqual(
+      extractModelCodeTokens(token),
+      [],
+      `Expected "${token}" not to emit a model code`
+    );
+  }
+
+  // Fuzzy comparisons carrying only these non-SKU hyphenated tokens must not falsely conflict
+  assert.equal(
+    detectFuzzyIdentityConflict(
+      { title: 'Laptop Pro-14 Gen-2 RAM-512 SSD-256 Wi-Fi-6 2025' },
+      { name: 'Laptop Pro-16 Gen-3 RAM-256 SSD-512 Wi-Fi-7 2026' }
+    ),
+    null
+  );
+  assert.equal(
+    detectFuzzyIdentityConflict(
+      { title: 'Kem chống nắng SPF-50 UV-400' },
+      { name: 'Kem chống nắng SPF-100 Pack-2' }
+    ),
+    null
+  );
+});
+
+test('DOS/Rate#3493: EntityMatcher rejects roler:rap-3002d when matching ROLER RAP-3001 and picks compatible fallback', async () => {
+  const title = 'Máy lọc không khí 2 mặt ROLER RAP-3001';
+  const candidate = normalizer.normalize(createListing(title, 'air-purifiers'));
+  assert.equal(candidate.brand, 'Roler');
+  assert.equal(candidate.slug, 'roler-rap-3001');
+
+  const itemDb = createFakeDb({
+    matchItem: [
+      {
+        item_id: 'item-roler-3002d',
+        item_key: 'roler:rap-3002d',
+        name: 'Roler RAP-3002D',
+        similarity: 0.86,
+      },
+    ],
+  });
+  const itemRes = await new EntityMatcher(itemDb.client, passthroughEnricher, {
+    itemModel: 'item',
+  }).resolveItemAndVariant(candidate, undefined, title);
+  assert.equal(itemRes.isNew, true);
+  assert.notEqual(itemRes.itemId, 'item-roler-3002d');
+
+  // If #1 is roler:rap-3002d (0.86) and #2 is compatible roler:rap-3001 (0.76), matcher picks #2
+  const fallbackDb = createFakeDb({
+    matchItem: [
+      {
+        item_id: 'item-roler-3002d',
+        item_key: 'roler:rap-3002d',
+        name: 'Roler RAP-3002D',
+        similarity: 0.86,
+      },
+      {
+        item_id: 'item-roler-3001',
+        item_key: 'roler:rap-3001',
+        name: 'Roler RAP-3001',
+        similarity: 0.76,
+      },
+    ],
+    variants: [{ id: 'master-roler-3001', variant_key: 'unknown', status: 'draft' }],
+  });
+  const fallbackRes = await new EntityMatcher(fallbackDb.client, passthroughEnricher, {
+    itemModel: 'item',
+  }).resolveItemAndVariant(candidate, undefined, title);
+  assert.equal(fallbackRes.itemId, 'item-roler-3001');
+  assert.equal(fallbackRes.masterId, 'master-roler-3001');
+  assert.equal(fallbackRes.isNew, false);
+
+  const masterDb = createFakeDb({
+    matchMaster: [
+      {
+        master_id: 'master-roler-3002d',
+        name: 'Roler RAP-3002D',
+        model_key: 'roler:rap-3002d:unknown',
+        similarity: 0.86,
+      },
+    ],
+  });
+  const masterRes = await new EntityMatcher(masterDb.client, passthroughEnricher, {
+    itemModel: 'item',
+  }).resolveOrCreateMasterProduct(candidate, undefined, title);
+  assert.equal(masterRes.isNew, true);
+  assert.notEqual(masterRes.masterId, 'master-roler-3002d');
 });
