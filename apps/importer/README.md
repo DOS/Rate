@@ -89,6 +89,11 @@ offer count and price never gate publishing; they only change what the page disp
   places, `copy=survivor` pairs for `place-merges-apply`; it also counts expert citations on
   archived masters. Formats: `--format markdown|json|pairs`. Exit 0 whatever it finds. The report
   says how many masters carry each id kind, so a kind with no data is not read as "clean".
+- `src/shopee/jobs/audit-listing-categories.ts` (`pnpm audit:listing-categories`, DOS/Rate#3658):
+  read-only report of listings whose category differs from their master's (a camera listed under
+  smartphones), by category pair, with the listing ids and the fix. Formats:
+  `--format markdown|json|ids`. Exit 0 whatever it finds. Since #3658 the ingest also stores a
+  listing under the category of the master it links to.
 - `src/shopee/jobs/publish-masters.ts --crawled`: at least 1 `origin = 'crawl'` listing in the
   expected currency, any stock state or price.
 - No job may set a published master or Item to `draft` or `archived` because of stock, offers or
