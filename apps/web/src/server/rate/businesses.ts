@@ -33,6 +33,7 @@ import {
   isBusinessVerificationStatus,
   isListingKind,
   isListingRelationshipRole,
+  isValidPublicBusinessSlug,
   normalizeBusinessDomain,
   normalizeBusinessWebsiteUrl,
   type AdminBusinessListingRow,
@@ -53,6 +54,13 @@ import {
   type PublicBusinessListing,
   type PublicBusinessProfile,
 } from '@/lib/business-directory';
+import {
+  BUSINESS_SITEMAP_MAX_ENTRIES,
+  computeBusinessAggregateRating,
+  type BusinessIdentityInput,
+  type BusinessSitemapRowInput,
+} from '@/lib/business-seo';
+import type { AggregateRatingJsonLdNode } from '@/lib/seo';
 import { BoundedSlidingWindowRateLimiter } from './api-handler';
 import {
   getPlacePhotosAdminClient,
@@ -404,6 +412,7 @@ function toPublicBusinessProfile(
 
 interface EnrichedItemMeta {
   readonly id: string;
+  readonly canonical_item_id: string | null;
   readonly slug: string | null;
   readonly name: string | null;
   readonly entity_type: string | null;
@@ -517,12 +526,16 @@ async function fetchEnrichedItemMetaMap(
     }
   }
 
-  const buildMeta = (rec: Record<string, unknown>): EnrichedItemMeta | null => {
+  const buildMeta = (
+    rec: Record<string, unknown>,
+    source: 'item' | 'master'
+  ): EnrichedItemMeta | null => {
     const id = asString(rec.id);
     if (!id) return null;
     const catId = asString(rec.category_id);
     return {
       id,
+      canonical_item_id: source === 'item' ? id : asString(rec.item_id),
       slug: asString(rec.slug),
       name: asString(rec.name),
       entity_type: asString(rec.entity_type),
@@ -543,11 +556,11 @@ async function fetchEnrichedItemMetaMap(
   };
 
   for (const rec of rawItems) {
-    const meta = buildMeta(rec);
+    const meta = buildMeta(rec, 'item');
     if (meta) byItemId.set(meta.id, meta);
   }
   for (const rec of rawMasters) {
-    const meta = buildMeta(rec);
+    const meta = buildMeta(rec, 'master');
     if (meta) {
       byMasterId.set(meta.id, meta);
       const linkedItemId = asString(rec.item_id);
@@ -589,10 +602,13 @@ function toPublicBusinessListing(
     resolvedItemSlug
   );
 
+  const resolvedItemId = itemId ?? itemMeta?.canonical_item_id ?? null;
+
   return {
     id,
     business_id: businessId,
     item_id: itemId,
+    resolved_item_id: resolvedItemId,
     master_product_id: masterId,
     merchant_id: merchantId,
     listing_kind: isListingKind(raw.listing_kind)
@@ -771,6 +787,78 @@ export async function listPublicBusinesses(
   }
 }
 
+export async function listPublicBusinessSitemapRows(
+  limit: number = BUSINESS_SITEMAP_MAX_ENTRIES
+): Promise<readonly BusinessSitemapRowInput[]> {
+  const readClient = getBusinessesReadClient();
+  if (!readClient) {
+    return [];
+  }
+
+  const boundedLimit =
+    typeof limit !== 'number' || Number.isNaN(limit)
+      ? BUSINESS_SITEMAP_MAX_ENTRIES
+      : limit <= 0
+        ? 0
+        : Math.min(Math.floor(limit), BUSINESS_SITEMAP_MAX_ENTRIES);
+  if (boundedLimit <= 0) {
+    return [];
+  }
+
+  const PAGE_SIZE = 1_000;
+  const maxPages = Math.ceil(boundedLimit / PAGE_SIZE);
+  const rows: BusinessSitemapRowInput[] = [];
+  let offset = 0;
+  let pagesFetched = 0;
+
+  try {
+    while (
+      rows.length < boundedLimit &&
+      offset < boundedLimit &&
+      pagesFetched < maxPages
+    ) {
+      const pageLimit = Math.min(PAGE_SIZE, boundedLimit - offset);
+      pagesFetched += 1;
+      const { data, error } = await readClient
+        .schema('rate')
+        .from('businesses')
+        .select('slug')
+        .eq('verification_status', 'verified')
+        .order('verified_at', { ascending: false, nullsFirst: false })
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: true })
+        .range(offset, offset + pageLimit - 1);
+
+      if (error || !Array.isArray(data)) {
+        return offset === 0 ? [] : rows;
+      }
+
+      for (const raw of data) {
+        if (rows.length >= boundedLimit) break;
+        if (!raw || typeof raw !== 'object') continue;
+        const rec = raw as Record<string, unknown>;
+        const slug = asString(rec.slug);
+        if (!slug) continue;
+        // Omit lastModified because a public business profile's displayed
+        // content also changes when listings or linked item ratings update.
+        rows.push({
+          slug,
+          updated_at: null,
+        });
+      }
+
+      if (data.length < pageLimit) {
+        break;
+      }
+      offset += data.length;
+    }
+
+    return rows;
+  } catch {
+    return offset === 0 ? [] : rows;
+  }
+}
+
 export async function getPublicBusinessDetail(
   slugOrDomain: string
 ): Promise<PublicBusinessDetail | null> {
@@ -789,7 +877,7 @@ export async function getPublicBusinessDetail(
   try {
     let businessRow: Record<string, unknown> | null = null;
 
-    if (CATEGORY_SLUG_RE.test(normalizedSlug)) {
+    if (isValidPublicBusinessSlug(normalizedSlug)) {
       const { data, error } = await readClient
         .schema('rate')
         .from('businesses')
@@ -854,6 +942,87 @@ export async function getPublicBusinessDetail(
     if (!business) return null;
 
     return { business, listings };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Loads a verified business's own organization `AggregateRating` independently
+ * of the 100-row listing-card window in `getPublicBusinessDetail`, so adding
+ * newer product/service/place listings never hides the business's rating.
+ */
+export async function getPublicBusinessOrganizationRating(
+  business: BusinessIdentityInput & { readonly id: string }
+): Promise<AggregateRatingJsonLdNode | null> {
+  const readClient = getBusinessesReadClient();
+  if (!readClient || !isValidUuid(business.id)) {
+    return null;
+  }
+
+  const PAGE_SIZE = 100;
+  const MAX_ORG_LISTINGS = 200;
+  const maxPages = Math.ceil(MAX_ORG_LISTINGS / PAGE_SIZE);
+  const listingRecords: Record<string, unknown>[] = [];
+  let offset = 0;
+  let pagesFetched = 0;
+
+  try {
+    while (
+      listingRecords.length < MAX_ORG_LISTINGS &&
+      offset < MAX_ORG_LISTINGS &&
+      pagesFetched < maxPages
+    ) {
+      const pageLimit = Math.min(PAGE_SIZE, MAX_ORG_LISTINGS - offset);
+      pagesFetched += 1;
+      const { data, error } = await readClient
+        .schema('rate')
+        .from('business_listings')
+        .select(PUBLIC_LISTING_COLUMNS)
+        .eq('business_id', business.id)
+        .eq('status', 'approved')
+        .eq('listing_kind', 'organization')
+        .eq('relationship_role', 'owner')
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: true })
+        .range(offset, offset + pageLimit - 1);
+
+      if (error || !Array.isArray(data)) {
+        return null;
+      }
+
+      for (const row of data) {
+        if (listingRecords.length >= MAX_ORG_LISTINGS) break;
+        if (row && typeof row === 'object') {
+          listingRecords.push(row as Record<string, unknown>);
+        }
+      }
+
+      if (data.length < pageLimit) {
+        break;
+      }
+      offset += data.length;
+    }
+
+    if (listingRecords.length === 0) {
+      return null;
+    }
+
+    const enrichment = await fetchEnrichedItemMetaMap(
+      readClient,
+      listingRecords
+        .map((r) => asString(r.item_id))
+        .filter((v): v is string => Boolean(v)),
+      listingRecords
+        .map((r) => asString(r.master_product_id))
+        .filter((v): v is string => Boolean(v))
+    );
+
+    const orgListings = listingRecords
+      .map((row) => toPublicBusinessListing(row, enrichment))
+      .filter((item): item is PublicBusinessListing => item !== null);
+
+    return computeBusinessAggregateRating(orgListings, business) ?? null;
   } catch {
     return null;
   }

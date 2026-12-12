@@ -132,6 +132,7 @@ export interface PublicBusinessListing {
   readonly id: string;
   readonly business_id: string;
   readonly item_id: string | null;
+  readonly resolved_item_id?: string | null;
   readonly master_product_id: string | null;
   readonly merchant_id: string | null;
   readonly listing_kind: ListingKind;
@@ -498,6 +499,12 @@ export function inferListingKindFromEntityType(
     default:
       return 'product';
   }
+}
+
+export function isValidPublicBusinessSlug(rawSlug: unknown): rawSlug is string {
+  if (typeof rawSlug !== 'string') return false;
+  if (!rawSlug || rawSlug.length > 255) return false;
+  return SAFE_SLUG_SEGMENT_RE.test(rawSlug);
 }
 
 export function buildPublicItemHref(

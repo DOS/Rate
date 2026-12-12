@@ -32,6 +32,8 @@ import {
   type SitemapLastModified,
 } from '@/lib/sitemap-lastmod';
 import { staticPageLastModified } from '@/lib/static-page-lastmod';
+import { buildSitemapBusinessEntries } from '@/lib/business-seo';
+import { listPublicBusinessSitemapRows } from '@/server/rate/businesses';
 
 const log = createLogger('sitemap');
 const DEFAULT_SITEMAP_BASE_URL = 'https://rate.vn';
@@ -260,8 +262,9 @@ const SITEMAP_PER_CATEGORY_PAIR_CANDIDATE_WINDOW = 12;
 
 // Which change time a fixed page carries (DOS/Rate#786): 'catalog' pages show
 // the newest product change, 'merchants' the newest product or store change,
-// a category slug the newest change in that category, and null pages (info
-// and tools) a fixed content date from static-page-lastmod.ts (DOS/Rate#3148):
+// a category slug the newest change in that category, and null pages (info,
+// tools, and directories without a single reliable lastmod) look up a fixed
+// content date from static-page-lastmod.ts (DOS/Rate#3148) or omit lastmod:
 // Google trusts lastmod only when it is accurate, and the render time is not.
 type StaticDate = 'catalog' | 'merchants' | CanonicalCategorySlug | null;
 
@@ -321,6 +324,12 @@ const STATIC_PAGES: Array<{
     date: 'merchants',
     changeFrequency: 'daily',
     priority: 0.88,
+  },
+  {
+    path: '/businesses',
+    date: null,
+    changeFrequency: 'daily',
+    priority: 0.86,
   },
   {
     path: '/compare',
@@ -1362,16 +1371,31 @@ export function buildSitemapProductEntries(
 }
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
+  const businessesPromise = listPublicBusinessSitemapRows().catch(() => []);
+
+  const buildBusinessFallback = async (): Promise<MetadataRoute.Sitemap> => {
+    const rawBusinesses = await businessesPromise;
+    const fallbackBusinessEntries = buildSitemapBusinessEntries({
+      businesses: rawBusinesses,
+      baseUrl,
+    });
+    return capSitemapEntries(
+      [...staticEntries(null), ...fallbackBusinessEntries],
+      SITEMAP_MAX_TOTAL_URLS
+    );
+  };
+
   try {
     // Product and merchant URLs come from the whole catalogue; the curated
     // 1v1 battles seed from the global top batch and backfill any populated
     // category truncated by the 500-row cap.
-    const [rawRows, rawGlobalProducts] = await Promise.all([
+    const [rawRows, rawGlobalProducts, rawBusinesses] = await Promise.all([
       getCachedSitemapRows(),
       getCachedMasterProducts({ categorySlug: 'all', limit: 500 }),
+      businessesPromise,
     ]);
     if (!isPlainRecord(rawRows)) {
-      return capSitemapEntries(staticEntries(null), SITEMAP_MAX_TOTAL_URLS);
+      return buildBusinessFallback();
     }
 
     const rawRowProducts = denseArrayItems<unknown>(
@@ -1572,6 +1596,11 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       });
     }
 
+    const businessEntries = buildSitemapBusinessEntries({
+      businesses: rawBusinesses,
+      baseUrl,
+    });
+
     // A reduce, not a spread: one argument per merchant could overflow the stack.
     const latestMerchant = rowMerchants.reduce<Date | undefined>(
       (acc, merchant) =>
@@ -1583,8 +1612,9 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       0,
       SITEMAP_MAX_TOTAL_URLS -
         staticList.length -
-        productEntries.length -
-        merchantEntries.length
+        businessEntries.length -
+        merchantEntries.length -
+        productEntries.length
     );
     const versusEntries = buildSitemapVersusEntries({
       products: candidateProducts,
@@ -1596,12 +1626,20 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       maxTotalVersusUrls: Math.min(SITEMAP_MAX_VERSUS_URLS, remainingCapacity),
     });
 
+    // Place bounded directory entries ahead of large product/versus lists so
+    // protocol tail capping never silently drops verified business profiles.
     return capSitemapEntries(
-      [...staticList, ...productEntries, ...versusEntries, ...merchantEntries],
+      [
+        ...staticList,
+        ...businessEntries,
+        ...merchantEntries,
+        ...productEntries,
+        ...versusEntries,
+      ],
       SITEMAP_MAX_TOTAL_URLS
     );
   } catch (err) {
     log.error('sitemap dynamic entries failed', { error: serializeError(err) });
-    return capSitemapEntries(staticEntries(null), SITEMAP_MAX_TOTAL_URLS);
+    return buildBusinessFallback();
   }
 }

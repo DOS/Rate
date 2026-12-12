@@ -14,6 +14,8 @@ import {
 } from 'react-icons/bs';
 import { Link } from '@/lib/navigation';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
+import JsonLd from '@/components/seo/JsonLd';
+import { buildBusinessDetailJsonLd } from '@/lib/business-seo';
 import {
   SITE_URL,
   buildRobotsMetadata,
@@ -23,7 +25,10 @@ import {
 } from '@/lib/seo';
 import { formatPriceVnd } from '@/lib/locale-format';
 import { getCachedPopulatedCategorySlugs } from '@/server/rate';
-import { getPublicBusinessDetail } from '@/server/rate/businesses';
+import {
+  getPublicBusinessDetail,
+  getPublicBusinessOrganizationRating,
+} from '@/server/rate/businesses';
 import ProductImage from '@/components/elementary/ProductImage';
 import StarRating from '@/components/elementary/StarRating';
 import { Badge } from '@/components/ui/badge';
@@ -43,6 +48,8 @@ export function generateStaticParams(): { slug: string }[] {
 }
 
 interface ProfileCopy {
+  readonly homeLabel: string;
+  readonly directoryLabel: string;
   readonly backToDirectory: string;
   readonly verifiedBusinessBadge: string;
   readonly domainVerifiedBadge: string;
@@ -64,6 +71,8 @@ interface ProfileCopy {
 
 const PROFILE_COPY_BY_LOCALE: Record<BusinessUiLocale, ProfileCopy> = {
   vi: {
+    homeLabel: 'Trang chủ',
+    directoryLabel: 'Danh bạ Doanh nghiệp',
     backToDirectory: 'Quay lại Danh bạ Doanh nghiệp',
     verifiedBusinessBadge: 'Doanh nghiệp đã xác minh',
     domainVerifiedBadge: 'Tên miền đã xác thực',
@@ -85,6 +94,8 @@ const PROFILE_COPY_BY_LOCALE: Record<BusinessUiLocale, ProfileCopy> = {
       `Hồ sơ doanh nghiệp đã xác minh ${name}${domain ? ` (${domain})` : ''} cùng các sản phẩm, dịch vụ và địa điểm liên kết trên Rate.vn.`,
   },
   en: {
+    homeLabel: 'Home',
+    directoryLabel: 'Business Directory',
     backToDirectory: 'Back to Business Directory',
     verifiedBusinessBadge: 'Verified Business',
     domainVerifiedBadge: 'Domain Verified',
@@ -107,6 +118,8 @@ const PROFILE_COPY_BY_LOCALE: Record<BusinessUiLocale, ProfileCopy> = {
       `Verified business profile for ${name}${domain ? ` (${domain})` : ''} and its approved related products, services, and venues on Rate.vn.`,
   },
   cs: {
+    homeLabel: 'Domů',
+    directoryLabel: 'Adresář firem',
     backToDirectory: 'Zpět do adresáře firem',
     verifiedBusinessBadge: 'Ověřená firma',
     domainVerifiedBadge: 'Ověřená doména',
@@ -205,9 +218,19 @@ export default async function BusinessProfilePage({
   const websiteHref = business.primary_domain
     ? `https://${business.primary_domain}`
     : business.website_url;
+  const organizationRating =
+    await getPublicBusinessOrganizationRating(business);
+  const businessJsonLd = buildBusinessDetailJsonLd({
+    business,
+    ratingValue: organizationRating?.ratingValue ?? null,
+    reviewCount: organizationRating?.reviewCount ?? null,
+    homeLabel: copy.homeLabel,
+    directoryLabel: copy.directoryLabel,
+  });
 
   return (
     <PageShell locale={lang} populatedCategorySlugs={populatedCategorySlugs}>
+      <JsonLd data={businessJsonLd} />
       <section
         className="mx-auto flex w-full max-w-[1160px] flex-col gap-[24px] px-[16px] py-[28px] sm:px-[24px]"
         data-testid="business-profile-page"
@@ -266,6 +289,19 @@ export default async function BusinessProfilePage({
                     <p className="mt-[4px] mb-[0px] text-[13px] text-fg-secondary">
                       {copy.legalNameLabel}: {business.legal_name}
                     </p>
+                  )}
+
+                  {organizationRating && (
+                    <div
+                      className="mt-[8px]"
+                      data-testid="business-organization-rating"
+                    >
+                      <StarRating
+                        value={organizationRating.ratingValue}
+                        count={organizationRating.reviewCount}
+                        size="md"
+                      />
+                    </div>
                   )}
 
                   {websiteHref && (
@@ -351,7 +387,10 @@ export default async function BusinessProfilePage({
             >
               {listings.map((listing) => {
                 const effectiveRating =
-                  listing.user_rating_weighted ?? listing.average_rating;
+                  listing.user_rating_weighted != null &&
+                  listing.user_rating_weighted > 0
+                    ? listing.user_rating_weighted
+                    : listing.average_rating;
                 const effectiveReviewCount =
                   listing.authentic_review_count > 0
                     ? listing.authentic_review_count
