@@ -3,6 +3,9 @@ import { applyCategorySpecTemplate } from '@repo/shared-data/rules';
 import {
   RATE_CACHE_TAGS,
   computeProductRadarSignal,
+  getCachedChainBranchCountsBatch,
+  getCachedChainBranches,
+  getCachedChainSectorFacets,
   getCachedCompareMasterProducts,
   getCachedFilteredReviewCountsByMaster,
   getCachedItemRelations,
@@ -17,11 +20,15 @@ import {
   getCrossPlatformDealRadar,
   getMasterProductCategorySlug,
   getMasterProductHref,
+  resolvePublishedChainItemBySlug,
   withRateDataCache,
 } from '@/server/rate';
 import {
+  BoundedSlidingWindowRateLimiter,
   PUBLIC_API_CORS_HEADERS,
   SUPPORTED_PLATFORM_SLUGS,
+  buildRateLimitHeaders,
+  extractClientRateLimitKey,
   jsonApiError,
   splitComparePinToken,
 } from '@/server/rate/api-handler';
@@ -71,6 +78,7 @@ import {
   renderBusinessesDirectoryMarkdown,
   renderCategoriesDirectoryMarkdown,
   renderCategoryMarkdown,
+  renderChainsDirectoryMarkdown,
   renderCompareHubMarkdown,
   renderContactUsMarkdown,
   renderDealsMarkdown,
@@ -143,6 +151,10 @@ const UUID_ENTITY_ID_RE =
 const PLACE_DETAIL_MARKDOWN_SELECT =
   'master_id, place_key, branch_group_key, geo_lat, geo_lng, geohash7, address, province_code, district_code, price_min, price_max, price_tier, price_unit, opening_hours, phone, website, cuisine, star_rating, overture_confidence, created_at, updated_at';
 const MAX_PLACE_PRICE_VND = 10_000_000_000;
+const markdownDirectRateLimiter = new BoundedSlidingWindowRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 120,
+});
 
 function sanitizeMarkdownUuid(value: unknown): string | null {
   if (typeof value !== 'string') return null;
@@ -668,6 +680,30 @@ export async function GET(request: NextRequest) {
         isCookieCustomized
       );
 
+    if (!isNegotiated) {
+      let safeHeaders: Headers;
+      try {
+        safeHeaders = request.headers;
+      } catch {
+        safeHeaders = new Headers();
+      }
+      const rateLimitCheck = markdownDirectRateLimiter.check(
+        extractClientRateLimitKey(safeHeaders)
+      );
+      if (!rateLimitCheck.allowed) {
+        return jsonApiError(
+          429,
+          'Too many Markdown API requests. Please retry shortly.',
+          undefined,
+          {
+            ...MARKDOWN_ERROR_HEADERS,
+            ...buildRateLimitHeaders(rateLimitCheck),
+            'Retry-After': String(Math.max(1, rateLimitCheck.resetSeconds)),
+          }
+        );
+      }
+    }
+
     const observedAt = new Date().toISOString();
     const localeMessages = readLocaleMessages(locale);
 
@@ -755,6 +791,66 @@ export async function GET(request: NextRequest) {
           isNegotiated,
           isCookieCustomized,
           ...(stats === null ? { cacheControl: 'no-store' } : {}),
+        }
+      );
+    }
+
+    if (cleanPath === '/chains') {
+      const [rawChainProducts, sectorFacets] = await Promise.all([
+        getCachedMasterProducts({
+          categorySlug: 'chains',
+          limit: 100,
+          sort: 'rating_desc',
+        }),
+        getCachedChainSectorFacets().catch(() => null),
+      ]);
+      const denseChains =
+        collectDenseArrayItems<(typeof rawChainProducts)[number]>(
+          rawChainProducts
+        );
+      const groupedChains = collectDenseArrayItems<
+        (typeof denseChains)[number]
+      >(await groupCatalogRowsByItem(denseChains));
+      const chainSlugs: string[] = [];
+      const seenChainSlugs = new Set<string>();
+      for (let i = 0; i < groupedChains.length; i += 1) {
+        const entry = groupedChains[i];
+        if (!isPlainRecord(entry)) continue;
+        const rawItemSlug = readOwnProperty(entry, 'item_slug');
+        const rawSlug = readOwnProperty(entry, 'slug');
+        const candidateSlug =
+          typeof rawItemSlug === 'string' && rawItemSlug.trim()
+            ? rawItemSlug.trim().toLowerCase()
+            : typeof rawSlug === 'string'
+              ? rawSlug.trim().toLowerCase()
+              : '';
+        if (candidateSlug && !seenChainSlugs.has(candidateSlug)) {
+          seenChainSlugs.add(candidateSlug);
+          appendItem(chainSlugs, sanitizeLoneSurrogates(candidateSlug));
+        }
+      }
+      const branchCounts =
+        chainSlugs.length > 0
+          ? await getCachedChainBranchCountsBatch(chainSlugs).catch(() => null)
+          : {};
+      const chainsMeta = localeMessages.catalog?.meta?.chains;
+      return markdownResponse(
+        renderChainsDirectoryMarkdown({
+          locale,
+          observedAt,
+          title: chainsMeta?.titleDefault || undefined,
+          subtitle: chainsMeta?.description || undefined,
+          chains: groupedChains,
+          sectors: sectorFacets,
+          branchCountsBySlug: branchCounts,
+          totalCount: groupedChains.length,
+        }),
+        {
+          isNegotiated,
+          isCookieCustomized,
+          ...(sectorFacets === null || branchCounts === null
+            ? { cacheControl: 'no-store' }
+            : {}),
         }
       );
     }
@@ -1368,26 +1464,60 @@ export async function GET(request: NextRequest) {
           : '';
       const relationItemId = cleanContextItemId || cleanStoredItemId || null;
 
+      const isChainCategory = resolvedCategory === 'chains';
       let placeEnrichmentFailed = false;
-      const [rawOffers, reviewSummary, placeDetail, itemRelations] =
-        await Promise.all([
-          isNonRetail
-            ? Promise.resolve<MerchantOffer[]>([])
-            : getCachedMasterProductOffers(product.id),
-          getCachedMasterProductReviewSummary(product.id).catch(() => null),
-          isPlace
-            ? getCachedMarkdownPlaceDetail(storedProduct.id).catch(() => {
-                placeEnrichmentFailed = true;
+      let chainEnrichmentFailed = false;
+      const resolvedChainItemId =
+        isChainCategory && !relationItemId
+          ? await resolvePublishedChainItemBySlug(slugSeg)
+              .then((rec) => {
+                const rawId = isPlainRecord(rec)
+                  ? readOwnProperty(rec, 'id')
+                  : undefined;
+                return typeof rawId === 'string' && rawId.trim()
+                  ? sanitizeLoneSurrogates(rawId).trim()
+                  : null;
+              })
+              .catch(() => {
+                chainEnrichmentFailed = true;
                 return null;
               })
-            : Promise.resolve(null),
-          isPlace && relationItemId
-            ? getCachedItemRelations(relationItemId).catch(() => {
-                placeEnrichmentFailed = true;
-                return null;
-              })
-            : Promise.resolve(null),
-        ]);
+          : relationItemId;
+
+      const [
+        rawOffers,
+        reviewSummary,
+        placeDetail,
+        itemRelations,
+        chainBranches,
+      ] = await Promise.all([
+        isNonRetail
+          ? Promise.resolve<MerchantOffer[]>([])
+          : getCachedMasterProductOffers(product.id),
+        getCachedMasterProductReviewSummary(product.id).catch(() => null),
+        isPlace
+          ? getCachedMarkdownPlaceDetail(storedProduct.id).catch(() => {
+              placeEnrichmentFailed = true;
+              return null;
+            })
+          : Promise.resolve(null),
+        isPlace && relationItemId
+          ? getCachedItemRelations(relationItemId).catch(() => {
+              placeEnrichmentFailed = true;
+              return null;
+            })
+          : Promise.resolve(null),
+        isChainCategory && resolvedChainItemId
+          ? getCachedChainBranches(resolvedChainItemId, {
+              limit: 15,
+              offset: 0,
+              sort: 'rating_desc',
+            }).catch(() => {
+              chainEnrichmentFailed = true;
+              return null;
+            })
+          : Promise.resolve(null),
+      ]);
       const offers = collectDenseArrayItems<MerchantOffer>(rawOffers);
 
       const priceHistory: MasterProductPriceHistorySummary | null = isNonRetail
@@ -1454,12 +1584,15 @@ export async function GET(request: NextRequest) {
           radarSignal,
           placeDetail,
           itemRelations,
+          chainBranches,
           variants,
         }),
         {
           isNegotiated,
           isCookieCustomized,
-          ...(placeEnrichmentFailed ? { cacheControl: 'no-store' } : {}),
+          ...(placeEnrichmentFailed || chainEnrichmentFailed
+            ? { cacheControl: 'no-store' }
+            : {}),
         }
       );
     }

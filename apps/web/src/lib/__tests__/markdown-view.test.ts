@@ -19,6 +19,8 @@ import {
   renderAboutMarkdown,
   verifyMarkdownNegotiationProof,
   renderCategoryMarkdown,
+  renderChainBranchesMarkdown,
+  renderChainsDirectoryMarkdown,
   renderCompareHubMarkdown,
   renderContactUsMarkdown,
   renderDealsMarkdown,
@@ -2767,13 +2769,241 @@ async function runTests() {
       assert.ok(fallbackTermsMd.includes('# Terms of Service'));
       assert.equal(fallbackTermsMd.includes('Inherited Title'), false);
       assert.equal(fallbackTermsMd.includes('Must not leak'), false);
-      assert.equal(isKnownHtmlOnlyPagePath('/chains'), true);
-      assert.equal(isKnownHtmlOnlyPagePath('/chains/fpt-shop'), true);
+      assert.equal(isKnownHtmlOnlyPagePath('/chains'), false);
+      assert.equal(isKnownHtmlOnlyPagePath('/chains/fpt-shop'), false);
+      assert.equal(isMarkdownNegotiablePath('/chains'), true);
+      assert.equal(isMarkdownNegotiablePath('/chains/fpt-shop'), true);
       assert.equal(isKnownHtmlOnlyPagePath('/reviewers/tech%20reviewer'), true);
       assert.equal(
         isKnownHtmlOnlyPagePath('/__nonexistent-agent-probe'),
         false
       );
+
+      // DOS/Rate#3803: /chains directory & /chains/[slug] Markdown parity
+      const chainHighlands = makeProduct({
+        id: 'chain-highlands-id',
+        slug: 'highlands-coffee',
+        name: 'Highlands Coffee',
+        brand: 'Highlands Coffee',
+        category_id: 'cat-chains',
+        rating_score: 4.54,
+        user_rating_weighted: 4.54,
+        average_rating: 4.5,
+        total_reviews: 420,
+        authentic_review_count: 390,
+        expert_rating: 8.4,
+        metadata: {
+          category_slug: 'chains',
+          sector: 'fnb',
+          item_id: 'item-chain-highlands',
+        },
+        specifications: { category_slug: 'chains' },
+      });
+      const chainBranchesFixture = {
+        total: 2,
+        provinces: [
+          { code: 'ho-chi-minh', label: 'TP. Ho Chi Minh', count: 2 },
+        ],
+        districts: [{ code: 'quan-1', label: 'Quan 1', count: 2 }],
+        branches: [
+          {
+            id: 'branch-1',
+            slug: 'highlands-coffee-dong-khoi',
+            name: 'Highlands Coffee Dong Khoi',
+            category_slug: 'cafes',
+            province_code: 'ho-chi-minh',
+            district_code: 'quan-1',
+            address: '123 Dong Khoi, Quan 1',
+            average_rating: 4.6,
+            rating_score: 4.62,
+            total_reviews: 88,
+            authentic_review_count: 80,
+            expert_rating: 4.6,
+            href: '/cafes/highlands-coffee-dong-khoi',
+          },
+          {
+            id: 'branch-2',
+            slug: 'highlands-coffee-nguyen-hue',
+            name: 'Highlands Coffee Nguyen Hue',
+            category_slug: 'cafes',
+            province_code: 'ho-chi-minh',
+            district_code: 'quan-1',
+            address: '45 Nguyen Hue, Quan 1',
+            average_rating: 4.4,
+            rating_score: 4.44,
+            total_reviews: 51,
+            authentic_review_count: 48,
+            expert_rating: 8.4,
+            href: '/cafes/highlands-coffee-nguyen-hue',
+          },
+        ],
+      };
+
+      const chainsDirMd = renderChainsDirectoryMarkdown({
+        locale: 'en',
+        observedAt: FIXED_OBSERVED_AT,
+        chains: [chainHighlands],
+        totalCount: 1,
+        sectors: [
+          {
+            sector_slug: 'fnb',
+            sector_name: 'F&B',
+            chain_count: 1,
+            branch_count: 2,
+          },
+        ],
+        branchCountsBySlug: { 'highlands-coffee': 2 },
+      });
+      assert.ok(chainsDirMd.includes('# Rate.vn - Brand Chains Directory'));
+      assert.ok(chainsDirMd.includes('https://rate.vn/chains'));
+      assert.ok(chainsDirMd.includes('https://rate.vn/categories'));
+      assert.ok(chainsDirMd.includes('Highlands Coffee'));
+      assert.ok(
+        chainsDirMd.includes('https://rate.vn/chains/highlands-coffee')
+      );
+      assert.ok(chainsDirMd.includes('https://rate.vn/chains?sector=fnb'));
+      assert.ok(chainsDirMd.includes('2'));
+      assert.ok(chainsDirMd.includes('★ 4.5/5'));
+      assert.equal(/(?:\/\s?10(?:\.0)?\b|out of 10)/i.test(chainsDirMd), false);
+      assert.equal(/[\u2013\u2014]/.test(chainsDirMd), false);
+
+      const chainBranchesMd = renderChainBranchesMarkdown({
+        locale: 'en',
+        observedAt: FIXED_OBSERVED_AT,
+        chain: {
+          slug: 'highlands-coffee',
+          name: 'Highlands Coffee',
+          categorySlug: 'chains',
+        },
+        payload: chainBranchesFixture as never,
+      });
+      assert.ok(
+        chainBranchesMd.includes('# Highlands Coffee - Branches Directory')
+      );
+      assert.ok(
+        chainBranchesMd.includes('https://rate.vn/chains/highlands-coffee')
+      );
+      assert.ok(
+        chainBranchesMd.includes(
+          'https://rate.vn/cafes/highlands-coffee-dong-khoi'
+        )
+      );
+      assert.ok(chainBranchesMd.includes('★ 4.6/5'));
+      assert.ok(chainBranchesMd.includes('★ 4.2/5'));
+      assert.equal(chainBranchesMd.includes('★ 2.3/5'), false);
+      assert.equal(
+        /(?:\/\s?10(?:\.0)?\b|out of 10)/i.test(chainBranchesMd),
+        false
+      );
+      assert.equal(/[\u2013\u2014]/.test(chainBranchesMd), false);
+
+      // Adversarial check on renderCategoryMarkdown: throwing getters & crafted merchant_count
+      const hostileCategoryProd = makeProduct({
+        id: 'hostile-cat-prod',
+        slug: 'hostile-phone',
+        name: 'Hostile Phone',
+        brand: 'Acme',
+        merchant_count:
+          '5 | [injected](https://evil.example)' as unknown as number,
+      });
+      Object.defineProperty(hostileCategoryProd, 'poison_getter', {
+        enumerable: true,
+        get() {
+          throw new Error('must not throw during renderCategoryMarkdown');
+        },
+      });
+      const hostileCatMd = renderCategoryMarkdown({
+        locale: 'en',
+        observedAt: FIXED_OBSERVED_AT,
+        categorySlug: 'smartphones',
+        products: [hostileCategoryProd],
+        totalCount: Number.NaN,
+      });
+      assert.ok(hostileCatMd.includes('Hostile Phone'));
+      assert.equal(hostileCatMd.includes('evil.example'), false);
+      assert.equal(hostileCatMd.includes('NaN'), false);
+
+      const chainDetailMd = renderProductMarkdown({
+        product: chainHighlands,
+        categorySlug: 'chains',
+        offers: [],
+        priceHistory: null,
+        reviewSummary: null,
+        chainBranches: chainBranchesFixture as never,
+        observedAt: FIXED_OBSERVED_AT,
+        locale: 'en',
+      });
+      assert.ok(chainDetailMd.includes('## Published Branches & Coverage'));
+      assert.equal(
+        chainDetailMd.includes('## Price Truth & Verified Offers'),
+        false
+      );
+      assert.ok(
+        chainDetailMd.includes(
+          'https://rate.vn/cafes/highlands-coffee-dong-khoi'
+        )
+      );
+      assert.ok(chainDetailMd.includes('★ 4.5/5'));
+      assert.equal(
+        /(?:\/\s?10(?:\.0)?\b|out of 10)/i.test(chainDetailMd),
+        false
+      );
+      assert.equal(/[\u2013\u2014]/.test(chainDetailMd), false);
+
+      // Route-level test for GET /api/v1/rate/markdown?path=/chains
+      const prevChainsFetch = globalThis.fetch;
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const urlStr =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.href
+              : input.url;
+        if (urlStr.includes('/rest/v1/categories')) {
+          return new Response(
+            JSON.stringify([
+              { id: 'cat-chains', slug: 'chains', name: 'Chains' },
+            ]),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (
+          urlStr.includes('/rest/v1/rpc/search_master_products') ||
+          urlStr.includes('/rest/v1/master_products')
+        ) {
+          return new Response(JSON.stringify([chainHighlands]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch;
+      try {
+        const chainsRouteRes = await getMarkdownRoute(
+          new NextRequest(
+            'https://rate.vn/api/v1/rate/markdown?path=/chains&locale=en',
+            { headers: { 'x-forwarded-for': '198.51.100.83' } }
+          )
+        );
+        assert.equal(chainsRouteRes.status, 200);
+        assert.equal(
+          chainsRouteRes.headers.get('content-type'),
+          'text/markdown; charset=utf-8'
+        );
+        const chainsRouteBody = await chainsRouteRes.text();
+        assert.ok(chainsRouteBody.includes('Brand Chains'));
+        assert.ok(chainsRouteBody.includes('https://rate.vn/chains'));
+        assert.equal(
+          /(?:\/\s?10(?:\.0)?\b|out of 10)/i.test(chainsRouteBody),
+          false
+        );
+        assert.equal(/[\u2013\u2014]/.test(chainsRouteBody), false);
+      } finally {
+        globalThis.fetch = prevChainsFetch;
+      }
     } finally {
       globalThis.fetch = outerMockFetch;
     }
