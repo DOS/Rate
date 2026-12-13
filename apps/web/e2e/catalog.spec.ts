@@ -214,10 +214,11 @@ test('locale prefix redirects and switches the language', async ({ page }) => {
   expect(cookies.find((c) => c.name === 'NEXT_LOCALE')?.value).toBe('en');
 });
 
-// The directory renders stores in pages of 48 instead of one card per store
-// up front (1100+ seeded), and "show more" appends the next page.
+// The /merchants Shop Lookup renders curated highlights up front instead of
+// all 1100+ seeded stores, and "Browse all" / "Show more" expands progressively.
 test('merchant directory renders stores progressively', async ({ page }) => {
   await page.goto('/merchants');
+  await page.waitForLoadState('networkidle');
   const cardLinks = () =>
     page
       .locator('a[href^="/merchants/"]')
@@ -227,7 +228,7 @@ test('merchant directory renders stores progressively', async ({ page }) => {
   const first = await cardLinks();
   expect(first).toBeGreaterThan(0);
   expect(first).toBeLessThanOrEqual(48);
-  await page.getByRole('button', { name: /Xem thêm/ }).click();
+  await page.getByRole('button', { name: /Xem tất cả|Xem thêm/ }).click();
   await expect.poll(cardLinks).toBeGreaterThan(first);
 });
 

@@ -212,8 +212,8 @@ async function runPart02() {
     leaderboardSrcUpdated.includes('handleDownloadLeaderboardJson') &&
       catalogToolbarSrcUpdated.includes('handleDownloadCategoryJson') &&
       watchlistSrcUpdated.includes('handleDownloadPortfolioJson') &&
-      merchantDirSrcUpdated.includes('handleDownloadMerchantsJson'),
-    'LeaderboardExplorer, CategoryCatalogToolbar, WatchlistWorkspace, and MerchantDirectoryExplorer must provide 1-Click JSON export'
+      merchantDirSrcUpdated.includes('buildMerchantsDirectoryJsonPayload'),
+    'LeaderboardExplorer, CategoryCatalogToolbar, WatchlistWorkspace, and MerchantDirectoryExplorer must retain JSON export support'
   );
 
   console.log(

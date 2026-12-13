@@ -15,12 +15,15 @@ import { escapeCsvCell } from '@/lib/csv-safe';
 import { MAX_VALID_VND_PRICE, type MerchantSummary } from '@/lib/rate-domain';
 import {
   MERCHANT_PAGE_SIZE,
+  MULTI_SELLER_MARKETPLACE_PLATFORMS,
+  getPopulatedMarketplacePlatforms,
   merchantDirectoryFilterParams,
   type MerchantDirectoryFilters,
   type MerchantDirectorySummary,
   type MerchantRiskTier,
   type MerchantSeedingTier,
   type MerchantSortOption,
+  type MultiSellerMarketplacePlatform,
 } from '@/lib/merchant-directory';
 import {
   DEFAULT_MERCHANT_DIRECTORY_URL_STATE,
@@ -60,7 +63,6 @@ import {
   BsShield,
   BsShieldCheck,
   BsShieldExclamation,
-  BsShop,
   BsSortDown,
 } from 'react-icons/bs';
 
@@ -96,11 +98,43 @@ import { Select } from '@/components/ui/select';
 // Rows per request when an export collects every matching store.
 const EXPORT_PAGE_SIZE = 500;
 export const MAX_MERCHANT_EXPORT_PAGES = 20;
+export const CURATED_HIGHLIGHTS_LIMIT = 8;
 const MAX_DIRECTORY_ITEMS = 2_000;
 const MAX_DIRECTORY_COUNT = 10_000_000;
 const MAX_DIRECTORY_PLATFORMS = 100;
 const DIRECTORY_CONTROL_CHARS_RE = /\p{Cc}+/gu;
 const UNSAFE_ID_CHAR_RE = /[/?#\\\s]/;
+const MARKETPLACE_DISPLAY_LABELS: Readonly<
+  Record<MultiSellerMarketplacePlatform, string>
+> = {
+  shopee: 'Shopee',
+  lazada: 'Lazada',
+  tiki: 'Tiki',
+  tiktok: 'TikTok',
+};
+// Direct 1P retail chain slugs kept only for backward-compatible URL deep-link
+// parsing (?platform=tgdd, etc.). They are never rendered as marketplace filter
+// pills on /merchants (DOS/Rate#3783).
+const DIRECT_RETAIL_CHAIN_PLATFORMS = [
+  'cellphones',
+  'tgdd',
+  'fptshop',
+  'hoangha',
+  'didongviet',
+  'phongvu',
+  'dienmayxanh',
+  'topzone',
+  'gearvn',
+  'nguyenkim',
+  'shopdunk',
+  'hacom',
+  'clickbuy',
+  'viettelstore',
+  'pico',
+  'mediamart',
+  'memoryzone',
+  'anphatpc',
+] as const;
 const ALLOWED_RISK_TIERS: ReadonlySet<string> = new Set([
   'all',
   'safe',
@@ -186,14 +220,49 @@ export function sanitizeMerchantDirectorySearchQuery(
   return sanitizeInlineText(value, maxLen, true);
 }
 
+/**
+ * Detects an http(s) URL pasted into the Shop Lookup search input so the UI
+ * can offer a direct 1-click link to /inspect?url=... (DOS/Rate#3783).
+ */
+export function extractInspectableShopUrl(query: unknown): string | null {
+  return sanitizeMerchantDirectoryExternalUrl(query);
+}
+
+/**
+ * Selects the compact curated preview slice for the default unfiltered
+ * /merchants view instead of dumping the entire directory up front (#3783).
+ */
+export function selectCuratedMerchantHighlights(
+  items: readonly MerchantDirectoryExplorerItem[],
+  maxItems = CURATED_HIGHLIGHTS_LIMIT
+): MerchantDirectoryExplorerItem[] {
+  const safeMax =
+    typeof maxItems === 'number' && Number.isFinite(maxItems) && maxItems >= 1
+      ? Math.min(Math.floor(maxItems), MAX_DIRECTORY_ITEMS)
+      : CURATED_HIGHLIGHTS_LIMIT;
+  const highlights: MerchantDirectoryExplorerItem[] = [];
+  forEachOwnArrayEntry(items, MAX_DIRECTORY_ITEMS, (entry) => {
+    if (!isPlainRecord(entry)) return;
+    highlights.push(entry as MerchantDirectoryExplorerItem);
+    if (highlights.length >= safeMax) return false;
+  });
+  return highlights;
+}
+
+const LIVE_SEARCH_URL_PREFIX_RE = /^\s*https?:\/\//i;
+const MAX_LIVE_URL_INPUT_LEN = 2_048;
+
 function sanitizeLiveSearchInput(value: unknown, maxLen = 200): string {
   if (typeof value !== 'string') return '';
-  const bounded = sliceUtf16Safe(value, maxLen * 4);
+  const effectiveMax = LIVE_SEARCH_URL_PREFIX_RE.test(value)
+    ? Math.max(maxLen, MAX_LIVE_URL_INPUT_LEN)
+    : maxLen;
+  const bounded = sliceUtf16Safe(value, effectiveMax * 4);
   const cleaned = stripLoneSurrogates(bounded).replace(
     DIRECTORY_CONTROL_CHARS_RE,
     ''
   );
-  return sliceUtf16Safe(cleaned, maxLen);
+  return sliceUtf16Safe(cleaned, effectiveMax);
 }
 
 export function sanitizeMerchantDirectoryCount(
@@ -1265,6 +1334,10 @@ interface MerchantDirectoryExplorerProps {
   readonly initialRadarPayload?: CrossPlatformDealRadarResponse | null;
   /** SSR/unit-test fixture override (#1883). */
   readonly initialVerifiedSafeOnly?: boolean;
+  /** SSR/unit-test fixture override (#3783). */
+  readonly initialQuery?: string;
+  /** SSR/unit-test fixture override (#3783). */
+  readonly initialBrowseAll?: boolean;
 }
 
 export { cancelUnreadResponseBody };
@@ -1328,12 +1401,15 @@ export default function MerchantDirectoryExplorer({
   summary,
   initialRadarPayload,
   initialVerifiedSafeOnly = false,
+  initialQuery = DEFAULT_MERCHANT_DIRECTORY_URL_STATE.query,
+  initialBrowseAll = false,
 }: MerchantDirectoryExplorerProps) {
   const t = useTranslations('merchants');
   const locale = useLocale();
-  const [query, setQuery] = useState(
-    DEFAULT_MERCHANT_DIRECTORY_URL_STATE.query
+  const [query, setQuery] = useState(() =>
+    sanitizeLiveSearchInput(initialQuery)
   );
+  const [browseAll, setBrowseAll] = useState(initialBrowseAll);
   const [platform, setPlatform] = useState(
     DEFAULT_MERCHANT_DIRECTORY_URL_STATE.platform
   );
@@ -1371,17 +1447,11 @@ export default function MerchantDirectoryExplorer({
     () => sanitizeMerchantDirectorySummary(summary),
     [summary]
   );
-  const [copiedMerchantsMd, setCopiedMerchantsMd] = useState(false);
   const mountedRef = useRef(true);
-  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      if (copiedTimerRef.current !== null) {
-        clearTimeout(copiedTimerRef.current);
-        copiedTimerRef.current = null;
-      }
     };
   }, []);
   const [openSafeDetailsIds, setOpenSafeDetailsIds] = useState<Set<string>>(
@@ -1467,25 +1537,6 @@ export default function MerchantDirectoryExplorer({
       }
     }
   };
-  /** Every store matching the current filters, for the exports. */
-  const fetchAllMatching = async (): Promise<
-    MerchantDirectoryExplorerItem[]
-  > => {
-    const all: MerchantDirectoryExplorerItem[] = [];
-    for (let pageIdx = 0; pageIdx < MAX_MERCHANT_EXPORT_PAGES; pageIdx += 1) {
-      const offset = pageIdx * EXPORT_PAGE_SIZE;
-      const page = await fetchDirectoryPage(filters, offset, EXPORT_PAGE_SIZE);
-      all.push(...page.items);
-      if (page.items.length < EXPORT_PAGE_SIZE || all.length >= page.matched) {
-        break;
-      }
-    }
-    // Pages can come from different cache snapshots: drop repeats.
-    const unique = [...new Map(all.map((m) => [m.id, m])).values()];
-    return verifiedSafeOnly
-      ? filterVerifiedSafeDirectoryMerchants(unique, radarPayload)
-      : unique;
-  };
   const radarPayload = useDealRadarPayload(initialRadarPayload);
 
   const badgeByMerchantId = useMemo(() => {
@@ -1512,10 +1563,6 @@ export default function MerchantDirectoryExplorer({
 
   const labels = useMemo(
     () => ({
-      totalMerchants: t('totalMerchants'),
-      officialMalls: t('officialMalls'),
-      highTrustShops: t('highTrustShops'),
-      avgTrustScore: t('avgTrustScore'),
       searchPlaceholder: t('searchPlaceholder'),
       allPlatforms: t('allPlatforms'),
       platformFilterAria: t('platformFilterAria'),
@@ -1536,9 +1583,6 @@ export default function MerchantDirectoryExplorer({
       seedingAll: t('seedingAll'),
       seedingLow: t('seedingLow'),
       seedingElevated: t('seedingElevated'),
-      copyMdBtn: t('copyMdBtn'),
-      copiedMdBtn: t('copiedMdBtn'),
-      exportCsvBtn: t('exportCsvBtn'),
       sortLabel: t('sortLabel'),
       sortTrust: t('sortTrust'),
       sortProducts: t('sortProducts'),
@@ -1568,6 +1612,12 @@ export default function MerchantDirectoryExplorer({
       emptyTitle: t('emptyTitle'),
       emptySubtitle: t('emptySubtitle'),
       inspectUrlCta: t('inspectUrlCta'),
+      highlightsTitle: t('lookupHighlightsTitle'),
+      resultsTitle: t('lookupResultsTitle'),
+      riskWatchlistBtn: t('lookupRiskWatchlistBtn'),
+      collapsePreviewBtn: t('lookupCollapsePreviewBtn'),
+      urlDetectedHint: t('lookupUrlDetectedHint'),
+      inspectPastedUrlCta: t('lookupInspectPastedUrlCta'),
     }),
     [t]
   );
@@ -1577,30 +1627,19 @@ export default function MerchantDirectoryExplorer({
     [safeSummary.platformCounts]
   );
 
-  const availablePlatforms = useMemo(() => {
-    const base = [
-      'shopee',
-      'lazada',
-      'tiki',
-      'tiktok',
-      'cellphones',
-      'tgdd',
-      'fptshop',
-      'hoangha',
-      'didongviet',
-      'phongvu',
-      'dienmayxanh',
-      'topzone',
-      'gearvn',
-      'nguyenkim',
-      'shopdunk',
-      'hacom',
-      'clickbuy',
-      'viettelstore',
-      'pico',
-      'mediamart',
-      'memoryzone',
-      'anphatpc',
+  // Real multi-seller marketplaces with count > 0 only for rendered pills
+  // (hides 0-count marketplaces like tiktok=0 and excludes 1P retail chains).
+  const marketplacePlatforms = useMemo(
+    () => getPopulatedMarketplacePlatforms(platformCounts),
+    [platformCounts]
+  );
+
+  // Full known platform list kept for backward-compatible URL deep links
+  // (?platform=cellphones, etc.) without rendering 1P chains as filter pills.
+  const validUrlPlatforms = useMemo(() => {
+    const base: string[] = [
+      ...MULTI_SELLER_MARKETPLACE_PLATFORMS,
+      ...DIRECT_RETAIL_CHAIN_PLATFORMS,
     ];
     for (const p of platformCounts.keys()) {
       if (!base.includes(p)) base.push(p);
@@ -1668,7 +1707,7 @@ export default function MerchantDirectoryExplorer({
         }
 
         const parsed = parseMerchantDirectoryUrlState(searchStr, {
-          validPlatforms: availablePlatforms,
+          validPlatforms: validUrlPlatforms,
         });
         const parsedKey = JSON.stringify(parsed);
         if (parsedKey !== latestUrlStateKeyRef.current) {
@@ -1679,7 +1718,7 @@ export default function MerchantDirectoryExplorer({
         // Ignore malformed URL search or restricted location environments.
       }
     },
-    [availablePlatforms, applyUrlFilters]
+    [validUrlPlatforms, applyUrlFilters]
   );
 
   useEffect(() => {
@@ -1704,155 +1743,48 @@ export default function MerchantDirectoryExplorer({
   }, [urlStateKey, urlState]);
 
   const hasActiveFilters = !isDefaultMerchantDirectoryUrlState(urlState);
+  const pastedShopUrl = useMemo(
+    () => extractInspectableShopUrl(query),
+    [query]
+  );
+  const isCuratedPreview = !hasActiveFilters && !browseAll;
+  const cardsToRender = useMemo(
+    () =>
+      isCuratedPreview
+        ? selectCuratedMerchantHighlights(
+            displayedMerchants,
+            CURATED_HIGHLIGHTS_LIMIT
+          )
+        : displayedMerchants,
+    [isCuratedPreview, displayedMerchants]
+  );
 
   const handleReset = () => {
     applyUrlFilters(DEFAULT_MERCHANT_DIRECTORY_URL_STATE);
+    setBrowseAll(false);
+  };
+
+  const handleBrowseAll = () => {
+    setBrowseAll(true);
+    if (
+      visibleMerchants.length < Math.min(MERCHANT_PAGE_SIZE, matchedCount) &&
+      !loadingMore
+    ) {
+      void handleShowMore();
+    }
   };
 
   const getMerchantRadarStats = (m: MerchantDirectoryExplorerItem) =>
     safeSelectMerchantRadarStats(radarPayload, m);
-
-  const buildMerchantsMarkdown = (
-    filteredMerchants: readonly MerchantDirectoryExplorerItem[]
-  ) =>
-    buildMerchantsDirectoryMarkdown({
-      merchants: filteredMerchants,
-      radarPayload,
-      t: (key, values) => t(key, values),
-      locale,
-    });
-
-  const handleCopyMerchantsMarkdown = async () => {
-    if (typeof navigator === 'undefined') return;
-    let clipboard: MerchantClipboardTarget | undefined;
-    try {
-      clipboard = navigator.clipboard;
-    } catch {
-      return;
-    }
-    const copied = await copyMerchantsMarkdownWithClipboard({
-      matchedCount,
-      fetchAllMatching,
-      buildMarkdown: buildMerchantsMarkdown,
-      clipboard,
-      createClipboardItem:
-        typeof ClipboardItem !== 'undefined'
-          ? (blobPromise) => new ClipboardItem({ 'text/plain': blobPromise })
-          : undefined,
-    });
-    if (copied && mountedRef.current) {
-      if (copiedTimerRef.current !== null) {
-        clearTimeout(copiedTimerRef.current);
-      }
-      setCopiedMerchantsMd(true);
-      copiedTimerRef.current = setTimeout(() => {
-        copiedTimerRef.current = null;
-        if (mountedRef.current) {
-          setCopiedMerchantsMd(false);
-        }
-      }, 2500);
-    }
-  };
-
-  const handleDownloadMerchantsCsv = async () => {
-    if (typeof document === 'undefined' || matchedCount === 0) return;
-    let filteredMerchants: MerchantDirectoryExplorerItem[];
-    try {
-      filteredMerchants = await fetchAllMatching();
-    } catch {
-      return;
-    }
-    if (filteredMerchants.length === 0) return;
-    const csvContent = buildMerchantsDirectoryCsv({
-      merchants: filteredMerchants,
-      radarPayload,
-    });
-    triggerMerchantDirectoryDownload(
-      csvContent,
-      'text/csv;charset=utf-8;',
-      `rate-merchants-audit-${new Date().toISOString().slice(0, 10)}.csv`
-    );
-  };
-
-  const handleDownloadMerchantsJson = async () => {
-    if (typeof document === 'undefined' || matchedCount === 0) return;
-    let filteredMerchants: MerchantDirectoryExplorerItem[];
-    try {
-      filteredMerchants = await fetchAllMatching();
-    } catch {
-      return;
-    }
-    if (filteredMerchants.length === 0) return;
-    const payload = buildMerchantsDirectoryJsonPayload({
-      merchants: filteredMerchants,
-      radarPayload,
-    });
-    triggerMerchantDirectoryDownload(
-      JSON.stringify(payload, null, 2),
-      'application/json;charset=utf-8;',
-      `rate-merchants-audit-${new Date().toISOString().slice(0, 10)}.json`
-    );
-  };
 
   return (
     <div>
       <Suspense fallback={null}>
         <FiltersFromUrl onSearchChange={handleUrlSearchChange} />
       </Suspense>
-      {/* KPI Summary Strip */}
-      <div className="mb-[24px] grid grid-cols-2 gap-[12px] md:grid-cols-4 md:gap-[16px]">
-        <Card className="h-full p-[16px] shadow-xs">
-          <div className="text-[13px] text-fg-secondary">
-            {labels.totalMerchants}
-          </div>
-          <div className="rate-tabular mt-[4px] flex items-center gap-[8px] text-[22px] font-bold text-fg-primary">
-            <BsShop aria-hidden="true" className="shrink-0 text-ink-primary" />
-            <span>{summaryStats.total}</span>
-          </div>
-        </Card>
-        <Card className="h-full p-[16px] shadow-xs">
-          <div className="text-[13px] text-fg-secondary">
-            {labels.officialMalls}
-          </div>
-          <div className="rate-tabular mt-[4px] flex items-center gap-[8px] text-[22px] font-bold text-ink-success">
-            <BsCheckCircleFill aria-hidden="true" className="shrink-0" />
-            <span>{summaryStats.official}</span>
-          </div>
-        </Card>
-        <Card className="h-full p-[16px] shadow-xs">
-          <div className="text-[13px] text-fg-secondary">
-            {labels.highTrustShops}
-          </div>
-          <div
-            className="rate-tabular mt-[4px] flex items-center gap-[8px] text-[22px] font-bold text-ink-primary"
-            data-testid="merchant-safe-count"
-          >
-            <BsShieldCheck aria-hidden="true" className="shrink-0" />
-            <span>{summaryStats.safe}</span>
-          </div>
-        </Card>
-        <Card className="h-full p-[16px] shadow-xs">
-          <div className="text-[13px] text-fg-secondary">
-            {labels.avgTrustScore}
-          </div>
-          {/* No store with a trust score: no average (DOS/Rate#1484). */}
-          {summaryStats.avgTrust == null ? (
-            <div className="mt-[6px] text-[15px] text-fg-secondary">
-              {labels.trustNoData}
-            </div>
-          ) : (
-            <div className="rate-tabular mt-[4px] text-[22px] font-bold text-fg-primary">
-              {summaryStats.avgTrust}
-              <span className="text-[15px] font-normal text-fg-secondary">
-                /100
-              </span>
-            </div>
-          )}
-        </Card>
-      </div>
 
-      {/* Interactive Filter & Search Controls */}
-      <Card className="mb-[24px] p-[16px] shadow-xs sm:p-[24px]">
+      {/* Search-First Lookup & Marketplace Controls */}
+      <Card className="mb-[20px] p-[16px] shadow-xs sm:p-[20px]">
         <div className="grid grid-cols-1 items-center gap-[12px] md:grid-cols-2 lg:grid-cols-12">
           {/* Search Input */}
           <div className="md:col-span-2 lg:col-span-6">
@@ -1929,7 +1861,31 @@ export default function MerchantDirectoryExplorer({
           </div>
         </div>
 
-        {/* Platform Rail + Official Toggle + Seeding Risk Filter */}
+        {/* Direct Inspect CTA when a URL is pasted into Lookup */}
+        {pastedShopUrl && (
+          <div
+            className="mt-[12px] flex flex-wrap items-center justify-between gap-[10px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-elevated px-[12px] py-[10px]"
+            data-testid="merchant-lookup-url-banner"
+          >
+            <p className="m-[0px]! text-[13px]! leading-[1.4]! text-fg-secondary!">
+              {labels.urlDetectedHint}
+            </p>
+            <Button
+              variant="primary"
+              size="sm"
+              wrap
+              className="min-h-[44px] shrink-0 sm:min-h-9"
+              asChild
+            >
+              <Link href={`/inspect?url=${encodeURIComponent(pastedShopUrl)}`}>
+                <BsSearch aria-hidden="true" />
+                {labels.inspectPastedUrlCta}
+              </Link>
+            </Button>
+          </div>
+        )}
+
+        {/* Real Marketplaces Only + Compact Trust Filters */}
         <div className="mt-[12px] border-t-[1px] border-solid border-border-subtle pt-[12px]">
           {/* Each filter exposes its pressed choice, not only its colour
               (DOS/Rate#1069). */}
@@ -1948,7 +1904,7 @@ export default function MerchantDirectoryExplorer({
             >
               {labels.allPlatforms} ({summaryStats.total})
             </Button>
-            {availablePlatforms.map((p) => {
+            {marketplacePlatforms.map((p) => {
               const count = platformCounts.get(p) ?? 0;
               return (
                 <Button
@@ -1956,13 +1912,13 @@ export default function MerchantDirectoryExplorer({
                   type="button"
                   variant={platform === p ? 'primary' : 'outline'}
                   size="sm"
-                  className="min-h-[44px] shrink-0 gap-[6px] whitespace-nowrap uppercase sm:min-h-9"
+                  className="min-h-[44px] shrink-0 gap-[6px] whitespace-nowrap sm:min-h-9"
                   aria-pressed={platform === p}
                   onClick={() => setPlatform(p)}
                 >
                   <StoreLogoIcon platform={p} size="2xs" />
                   <span>
-                    {p} ({count})
+                    {MARKETPLACE_DISPLAY_LABELS[p]} ({count})
                   </span>
                 </Button>
               );
@@ -2029,43 +1985,12 @@ export default function MerchantDirectoryExplorer({
             </div>
 
             <div className="flex flex-wrap items-center gap-[8px]">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                wrap
-                className="min-h-[44px] sm:min-h-9"
-                onClick={handleCopyMerchantsMarkdown}
-                data-testid="copy-merchants-md-btn"
-              >
-                {copiedMerchantsMd ? labels.copiedMdBtn : labels.copyMdBtn}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                wrap
-                className="min-h-[44px] sm:min-h-9"
-                onClick={handleDownloadMerchantsCsv}
-                data-testid="download-merchants-csv-btn"
-              >
-                {labels.exportCsvBtn}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                wrap
-                className="min-h-[44px] sm:min-h-9"
-                onClick={handleDownloadMerchantsJson}
-                data-testid="download-merchants-json-btn"
-              >
-                JSON
-              </Button>
-              <span className="ml-[4px] text-[13px] text-fg-secondary">
+              <span className="text-[13px] text-fg-secondary">
                 {labels.showingCount}{' '}
                 <strong className="text-fg-primary">
-                  {displayedMatchedCount}
+                  {isCuratedPreview
+                    ? cardsToRender.length
+                    : displayedMatchedCount}
                 </strong>{' '}
                 {labels.ofCount} {summaryStats.total} {labels.merchantsUnit}
               </span>
@@ -2087,6 +2012,53 @@ export default function MerchantDirectoryExplorer({
           </div>
         </div>
       </Card>
+
+      {/* Section Header (preserves h1 -> h2 -> h3 order across all states) */}
+      <div className="mb-[14px] flex flex-wrap items-center justify-between gap-[10px]">
+        <div>
+          <h2 className="m-[0px]! text-[18px]! leading-[1.3]! font-bold! text-fg-primary!">
+            {isCuratedPreview ? labels.highlightsTitle : labels.resultsTitle}
+          </h2>
+          {isCuratedPreview && matchedCount > cardsToRender.length && (
+            <p className="mt-[2px]! mb-[0px]! text-[13px]! leading-[1.4]! text-fg-secondary!">
+              {t('lookupHighlightsSubtitle', {
+                shown: cardsToRender.length,
+                total: summaryStats.total || matchedCount,
+              })}
+            </p>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-[8px]">
+          <Button
+            type="button"
+            variant={riskTier === 'warning' ? 'primary' : 'outline'}
+            size="sm"
+            wrap
+            className="min-h-[44px] sm:min-h-9"
+            aria-pressed={riskTier === 'warning'}
+            onClick={() =>
+              setRiskTier(riskTier === 'warning' ? 'all' : 'warning')
+            }
+            data-testid="merchant-risk-watchlist-btn"
+          >
+            <BsShieldExclamation aria-hidden="true" />
+            {labels.riskWatchlistBtn}
+          </Button>
+          {!isCuratedPreview && browseAll && !hasActiveFilters && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              wrap
+              className="min-h-[44px] sm:min-h-9"
+              onClick={() => setBrowseAll(false)}
+              data-testid="merchant-collapse-preview-btn"
+            >
+              {labels.collapsePreviewBtn}
+            </Button>
+          )}
+        </div>
+      </div>
 
       {/* Results Grid */}
       {displayedMatchedCount === 0 ? (
@@ -2145,6 +2117,9 @@ export default function MerchantDirectoryExplorer({
             >
               <Link
                 href={(() => {
+                  if (pastedShopUrl) {
+                    return `/inspect?url=${encodeURIComponent(pastedShopUrl)}`;
+                  }
                   const safeQuery = sanitizeMerchantDirectorySearchQuery(query);
                   return safeQuery
                     ? `/inspect?q=${encodeURIComponent(safeQuery)}`
@@ -2160,7 +2135,7 @@ export default function MerchantDirectoryExplorer({
       ) : (
         <>
           <div className="grid grid-cols-1 gap-[20px] lg:grid-cols-2 lg:gap-[24px]">
-            {displayedMerchants.map((merchant) => {
+            {cardsToRender.map((merchant) => {
               const dosafeDisplay = merchantDirectoryDosafeDisplay(merchant);
               const reviewDisplay =
                 merchantDirectoryReviewRiskDisplay(merchant);
@@ -2569,7 +2544,7 @@ export default function MerchantDirectoryExplorer({
               );
             })}
           </div>
-          {matchedCount > visibleMerchants.length && (
+          {isCuratedPreview && matchedCount > cardsToRender.length ? (
             <div className="mt-[24px] text-center">
               <Button
                 type="button"
@@ -2577,14 +2552,34 @@ export default function MerchantDirectoryExplorer({
                 size="sm"
                 wrap
                 className="min-h-[44px] sm:min-h-9"
-                onClick={handleShowMore}
+                onClick={handleBrowseAll}
                 disabled={loadingMore}
+                data-testid="merchant-browse-all-btn"
               >
-                {t('showMoreMerchants', {
-                  count: matchedCount - visibleMerchants.length,
+                {t('lookupBrowseAllBtn', {
+                  total: summaryStats.total || matchedCount,
                 })}
               </Button>
             </div>
+          ) : (
+            !isCuratedPreview &&
+            matchedCount > visibleMerchants.length && (
+              <div className="mt-[24px] text-center">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  wrap
+                  className="min-h-[44px] sm:min-h-9"
+                  onClick={handleShowMore}
+                  disabled={loadingMore}
+                >
+                  {t('showMoreMerchants', {
+                    count: matchedCount - visibleMerchants.length,
+                  })}
+                </Button>
+              </div>
+            )
           )}
         </>
       )}
