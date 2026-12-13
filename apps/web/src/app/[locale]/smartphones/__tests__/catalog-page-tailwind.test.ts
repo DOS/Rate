@@ -454,10 +454,11 @@ async function main() {
     'smartphones/page.tsx must use Tailwind utilities instead of inline style objects'
   );
 
-  // Verify ! overrides on unlayered style.scss heading/paragraph elements.
+  // Verify ! overrides on unlayered style.scss heading/paragraph/list elements and compact hero (DOS/Rate#3792).
   for (const token of [
-    'mt-[0px]! mb-[8px]! text-[clamp(1.75rem,3.2vw,2.5rem)]!',
-    'mb-[0px]! max-w-[760px] text-[16px]! leading-[1.6]! text-fg-secondary!',
+    'py-[16px]! text-fg-primary md:py-[20px]!',
+    'm-[0px]! flex list-none flex-wrap items-center gap-[8px] p-[0px]!',
+    'm-[0px]! min-w-0 text-[clamp(1.25rem,2vw,1.625rem)]! leading-[1.2]! font-bold! tracking-[-0.02em]! text-fg-primary!',
     'm-[0px]! text-[16px]! leading-[1.4]! font-semibold! text-fg-primary!',
     'mt-[0px]! mb-[8px]! text-[20px]! leading-[1.3]! font-bold! text-fg-primary!',
     'mb-[16px]! text-[15px]! leading-[1.6]! text-fg-secondary!',
@@ -466,6 +467,17 @@ async function main() {
     assert.ok(
       jsxSrc.includes(token),
       `smartphones/page.tsx must counter unlayered style.scss rules with ${token}`
+    );
+  }
+  for (const removedHeroToken of [
+    'pt-[3.5rem]!',
+    'pb-[4.5rem]!',
+    '-mt-[16px]',
+  ]) {
+    assert.equal(
+      jsxSrc.includes(removedHeroToken),
+      false,
+      `smartphones/page.tsx compact hero must remove legacy token ${removedHeroToken}`
     );
   }
 
@@ -532,6 +544,11 @@ async function main() {
   let activeLocale: Locale = 'vi';
   let activeProducts = makeSampleProducts();
   let activeTotalUnfiltered = 24;
+  let activeBrands: { name: string; count: number }[] = [
+    { name: 'Apple', count: 8 },
+    { name: 'Samsung', count: 8 },
+    { name: 'Xiaomi', count: 8 },
+  ];
   let activeRadar: ReturnType<typeof makeCategoryDealRadar> | null =
     makeCategoryDealRadar();
 
@@ -712,11 +729,7 @@ async function main() {
       return {
         getCachedCategoryDirectoryFacets: async () => ({
           totalUnfiltered: activeTotalUnfiltered,
-          brands: [
-            { name: 'Apple', count: 8 },
-            { name: 'Samsung', count: 8 },
-            { name: 'Xiaomi', count: 8 },
-          ],
+          brands: activeBrands,
           categories: [
             { id: 'cat-smartphones', slug: 'smartphones', name: 'Smartphones' },
           ],
@@ -795,6 +808,11 @@ async function main() {
     for (const locale of LOCALES) {
       activeProducts = makeSampleProducts();
       activeTotalUnfiltered = 24;
+      activeBrands = [
+        { name: 'Apple', count: 8 },
+        { name: 'Samsung', count: 8 },
+        { name: 'Xiaomi', count: 8 },
+      ];
       activeRadar = makeCategoryDealRadar();
 
       // A. Filtered catalog with chips + pagination (page=2) + deal radar + IntentLinks.
@@ -811,6 +829,11 @@ async function main() {
 
       for (const hook of [
         'id="main-content"',
+        'data-testid="catalog-hero"',
+        'data-testid="breadcrumb"',
+        'data-testid="catalog-hero-stats"',
+        'aria-current="page"',
+        'py-[16px]! text-fg-primary md:py-[20px]!',
         'class="rate-catalog-section"',
         'data-slot="card"',
         'data-slot="input"',
@@ -836,6 +859,33 @@ async function main() {
           `${locale}: rendered catalog SSR HTML must include ${hook}`
         );
       }
+
+      // Compact catalog hero omits verbose subtitle paragraph and eyebrow while keeping subtitle in JSON-LD (#3792).
+      const heroStart = richHtml.indexOf('data-testid="catalog-hero"');
+      const heroEnd = richHtml.indexOf('id="catalog-search-q"');
+      assert.ok(
+        heroStart > -1 && heroEnd > heroStart,
+        `${locale}: compact hero must render before the search bar`
+      );
+      const heroMarkup = richHtml.slice(heroStart, heroEnd);
+      assert.equal(
+        /<p[\s>]/i.test(heroMarkup),
+        false,
+        `${locale}: compact catalog hero must not render a verbose subtitle <p>`
+      );
+      assert.equal(
+        heroMarkup.includes('rate-eyebrow'),
+        false,
+        `${locale}: compact catalog hero must not render .rate-eyebrow`
+      );
+      assert.ok(
+        heroMarkup.includes('min-h-[24px]'),
+        `${locale}: catalog hero breadcrumb link must keep 24px touch target`
+      );
+      assert.ok(
+        heroMarkup.includes('<ol class="m-[0px]!'),
+        `${locale}: catalog hero breadcrumb list must override style.scss`
+      );
 
       // Landmarks: main, aside, section, nav (pagination), and BreadcrumbList/CollectionPage/ItemList JSON-LD.
       const jsonLdBlocks = extractJsonLdObjects(richHtml);
@@ -947,21 +997,16 @@ async function main() {
       });
       assert.equal(page1List?.['@id'], 'https://rate.vn/smartphones#itemlist');
 
-      // Verify ! overrides on rendered h1, h2, h3, p tags.
+      // Verify ! overrides on rendered h1 and h2 tags (hero omits <p>; empty state <p> verified below).
       const h1Tag = findOpeningTagSlice(richHtml, 'h1');
       assert.ok(
-        h1Tag?.includes('mt-[0px]!'),
-        `${locale}: h1 must carry mt-[0px]!`
+        h1Tag?.includes('m-[0px]!'),
+        `${locale}: h1 must carry m-[0px]!`
       );
       const h2Tag = findOpeningTagSlice(richHtml, 'h2');
       assert.ok(
         h2Tag?.includes('m-[0px]!'),
         `${locale}: h2 must carry m-[0px]!`
-      );
-      const pTag = findOpeningTagSlice(richHtml, 'p');
-      assert.ok(
-        pTag?.includes('text-fg-secondary!'),
-        `${locale}: p must carry text-fg-secondary!`
       );
 
       // Heading hierarchy: h1 -> h2 -> h3.
@@ -993,6 +1038,11 @@ async function main() {
       const emptyFilteredHtml = await renderCatalog(locale, {
         q: 'nonexistent',
       });
+      const emptyPTag = findOpeningTagSlice(emptyFilteredHtml, 'p');
+      assert.ok(
+        emptyPTag?.includes('text-fg-secondary!'),
+        `${locale}: empty state p must carry text-fg-secondary!`
+      );
       assertValidHeadingHierarchy(
         extractHeadingLevels(emptyFilteredHtml),
         `${locale} empty filtered catalog`
@@ -1025,13 +1075,29 @@ async function main() {
         `${locale}: a search with no result emits no ItemList`
       );
 
-      // C. Empty syncing state (totalUnfiltered === 0).
+      // C. Empty syncing state (totalUnfiltered === 0, brands === []).
       activeProducts = [];
       activeTotalUnfiltered = 0;
+      activeBrands = [];
       const emptySyncHtml = await renderCatalog(locale, {});
       assert.ok(
         emptySyncHtml.includes('href="/leaderboard"'),
         `${locale}: empty syncing state links to /leaderboard`
+      );
+      const emptyHeroStart = emptySyncHtml.indexOf(
+        'data-testid="catalog-hero"'
+      );
+      const emptyHeroEnd = emptySyncHtml.indexOf('id="catalog-search-q"');
+      const emptyHeroMarkup = emptySyncHtml.slice(emptyHeroStart, emptyHeroEnd);
+      assert.ok(
+        emptyHeroMarkup.includes('data-testid="catalog-hero-stats"') &&
+          emptyHeroMarkup.includes('data-slot="badge"'),
+        `${locale}: empty syncing hero keeps item count stats and directory badge`
+      );
+      assert.equal(
+        emptyHeroMarkup.includes('text-ink-success'),
+        false,
+        `${locale}: empty syncing hero omits brand count when brands is empty`
       );
       for (const cls of extractHtmlClasses(emptySyncHtml)) {
         assertNoLegacyBootstrap(cls, `${locale} empty syncing class`);
@@ -1062,10 +1128,24 @@ async function main() {
         `${locale}: empty category emits no ItemList`
       );
 
-      // D. Chains & Banks strips.
+      // D. Chains & Banks strips (organization catalogs omit redundant brand count).
       activeProducts = makeSampleProducts();
       activeTotalUnfiltered = 3;
+      activeBrands = [
+        { name: 'Apple', count: 1 },
+        { name: 'Samsung', count: 1 },
+        { name: 'Xiaomi', count: 1 },
+      ];
       const chainsHtml = await renderCatalog(locale, {}, 'chains', '/chains');
+      const chainsHeroMarkup = chainsHtml.slice(
+        chainsHtml.indexOf('data-testid="catalog-hero"'),
+        chainsHtml.indexOf('id="catalog-search-q"')
+      );
+      assert.equal(
+        chainsHeroMarkup.includes('text-ink-success'),
+        false,
+        `${locale}: organization catalog hero omits redundant brand/organization sub-count`
+      );
       assert.ok(
         chainsHtml.includes('data-testid="chains-sector-strip"'),
         `${locale}: chains catalog renders sector strip`
@@ -1097,6 +1177,26 @@ async function main() {
       );
       for (const cls of extractHtmlClasses(banksHtml)) {
         assertNoLegacyBootstrap(cls, `${locale} banks class`);
+      }
+
+      // Cafes (places directory) also inherits the compact hero + directory-aware stats (#3792).
+      const cafesHtml = await renderCatalog(locale, {}, 'cafes', '/cafes');
+      assert.ok(
+        cafesHtml.includes('data-testid="catalog-hero"') &&
+          cafesHtml.includes('data-testid="catalog-hero-stats"') &&
+          cafesHtml.includes('data-testid="breadcrumb"'),
+        `${locale}: cafes catalog inherits compact hero, breadcrumb, and stats`
+      );
+      const cafesGraph =
+        (extractJsonLdObjects(cafesHtml)[0]?.['@graph'] as
+          Record<string, unknown>[] | undefined) ?? [];
+      assert.equal(
+        cafesGraph.find((n) => n['@type'] === 'CollectionPage')?.url,
+        'https://rate.vn/cafes',
+        `${locale}: cafes CollectionPage uses cookie-only canonical URL`
+      );
+      for (const cls of extractHtmlClasses(cafesHtml)) {
+        assertNoLegacyBootstrap(cls, `${locale} cafes class`);
       }
 
       // E. Compact SSR HTML gzip budget check on default vi /smartphones load.

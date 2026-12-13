@@ -500,3 +500,96 @@ test('catalog results links stay inside a 375px screen (#2199)', async ({
   expect(metrics.scrollWidth).toBeLessThanOrEqual(375);
   for (const right of metrics.links) expect(right).toBeLessThanOrEqual(375);
 });
+
+// DOS/Rate#3792: compact obsidian catalog header shared across 32+ category routes
+// keeps h1, breadcrumb, inline summary stats, and JSON-LD intact while lifting
+// search, filters, and top items above the fold across 390px / 768px / 1280px.
+for (const route of [
+  '/smartphones',
+  '/laptops',
+  '/chains',
+  '/cafes',
+] as const) {
+  test(`compact catalog hero stays sleek on ${route} across viewports (#3792)`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    expect((await page.goto(route))?.status(), route).toBe(200);
+    await page.evaluate(() => document.fonts.ready);
+
+    const hero = page.getByTestId('catalog-hero');
+    await expect(hero, `${route} hero`).toBeVisible();
+    await expect(hero.getByRole('heading', { level: 1 })).toBeVisible();
+    await expect(hero.getByTestId('breadcrumb')).toBeVisible();
+    await expect(hero.getByTestId('catalog-hero-stats')).toBeVisible();
+    await expect(hero.locator('.rate-eyebrow')).toHaveCount(0);
+    await expect(hero.locator('p')).toHaveCount(0);
+
+    const heroBox = await hero.boundingBox();
+    expect(heroBox, `${route} desktop hero box`).not.toBeNull();
+    expect(heroBox!.height, `${route} desktop hero height`).toBeLessThanOrEqual(
+      140
+    );
+
+    const searchInput = page.locator('#catalog-search-q');
+    await expect(searchInput, `${route} search input`).toBeVisible();
+    const searchBox = await searchInput.boundingBox();
+    expect(searchBox, `${route} search input box`).not.toBeNull();
+    expect(
+      searchBox!.y,
+      `${route} search input stays above the fold`
+    ).toBeLessThan(320);
+
+    // JSON-LD keeps BreadcrumbList + CollectionPage with non-empty description.
+    const jsonLd = await page.evaluate(() => {
+      const scripts = Array.from(
+        document.querySelectorAll('script[type="application/ld+json"]')
+      );
+      return scripts
+        .map((s) => {
+          try {
+            return JSON.parse(s.textContent ?? '{}') as Record<string, unknown>;
+          } catch {
+            return null;
+          }
+        })
+        .filter((x): x is Record<string, unknown> => x !== null);
+    });
+    const graph = jsonLd.flatMap((block) =>
+      Array.isArray(block['@graph'])
+        ? (block['@graph'] as Record<string, unknown>[])
+        : [block]
+    );
+    const breadcrumb = graph.find((n) => n['@type'] === 'BreadcrumbList');
+    const collection = graph.find((n) => n['@type'] === 'CollectionPage');
+    expect(breadcrumb, `${route} BreadcrumbList JSON-LD`).toBeTruthy();
+    expect(collection, `${route} CollectionPage JSON-LD`).toBeTruthy();
+    expect(
+      typeof collection?.description === 'string' &&
+        collection.description.length > 0,
+      `${route} CollectionPage description preserved`
+    ).toBe(true);
+
+    // Responsive check across tablet (768px) and mobile (390px)
+    for (const width of [768, 390] as const) {
+      await page.setViewportSize({ width, height: 844 });
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth
+      );
+      expect(overflow, `${route} ${width}px overflow`).toBeLessThanOrEqual(
+        width
+      );
+      if (width === 390) {
+        const crumbLink = hero
+          .locator('nav[data-testid="breadcrumb"] a')
+          .first();
+        const crumbBox = await crumbLink.boundingBox();
+        expect(crumbBox, `${route} mobile breadcrumb link`).not.toBeNull();
+        expect(
+          crumbBox!.height,
+          `${route} mobile breadcrumb touch target >= 24px`
+        ).toBeGreaterThanOrEqual(24);
+      }
+    }
+  });
+}
