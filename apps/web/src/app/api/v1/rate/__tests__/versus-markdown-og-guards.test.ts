@@ -12,7 +12,11 @@
 import assert from 'node:assert/strict';
 import { NextRequest } from 'next/server';
 import { createHoleWatch } from '@/lib/__tests__/sparse-guard';
-import { BoundedSlidingWindowRateLimiter } from '@/server/rate/api-handler';
+import {
+  BoundedSlidingWindowRateLimiter,
+  SUPPORTED_PLATFORM_SLUGS,
+} from '@/server/rate/api-handler';
+import { localeProxy } from '@/proxy';
 
 process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://stub.supabase.test';
 process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-test-key';
@@ -355,6 +359,100 @@ async function run() {
         false,
         'leaderboard markdown must not display /10 ratings'
       );
+    }
+
+    // Deals markdown forwards validated cat and platform filters and falls back safely to "all"
+    {
+      const filteredReq = new NextRequest(
+        'https://rate.vn/api/v1/rate/markdown?path=/deals&cat=LAPTOPS&platform=SHOPEE&locale=en'
+      );
+      const filteredRes = await markdownMod.GET(filteredReq);
+      assert.equal(filteredRes.status, 200);
+      assert.equal(
+        filteredRes.headers.get('content-type'),
+        'text/markdown; charset=utf-8'
+      );
+      const filteredMd = await filteredRes.text();
+      assert.equal(HAS_LONE_SURROGATE_RE.test(filteredMd), false);
+      assert.ok(
+        filteredMd.includes('- Category Filter: laptops'),
+        'deals markdown must forward validated cat filter'
+      );
+      assert.ok(
+        filteredMd.includes('- Platform Filter: shopee'),
+        'deals markdown must forward validated platform filter'
+      );
+      assert.equal(
+        /\d+(?:[.,]\d+)?\s*\/\s*10\b/.test(filteredMd),
+        false,
+        'deals markdown must not display /10 ratings'
+      );
+
+      for (const adversarialDealsQuery of [
+        'path=/deals&cat=__proto__&platform=constructor&locale=en',
+        'path=/deals&cat=invalid-category&platform=unknown-mall&locale=en',
+        'path=/deals&cat=laptops\uD800&platform=shopee\uDC00&locale=en',
+        'path=/deals&cat=laptops%0d%0a&platform=shopee%00&locale=en',
+        'path=/deals&cat=lap%00tops&platform=sho%00pee&locale=en',
+        `path=/deals&cat=${'a'.repeat(65)}&platform=${'b'.repeat(65)}&locale=en`,
+      ]) {
+        const advReq = new NextRequest(
+          `https://rate.vn/api/v1/rate/markdown?${adversarialDealsQuery}`
+        );
+        const advRes = await markdownMod.GET(advReq);
+        assert.equal(advRes.status, 200);
+        const advMd = await advRes.text();
+        assert.equal(HAS_LONE_SURROGATE_RE.test(advMd), false);
+        assert.ok(
+          advMd.includes('- Category Filter: all'),
+          `adversarial deals query (${adversarialDealsQuery}) must fall back to Category Filter: all`
+        );
+        assert.ok(
+          advMd.includes('- Platform Filter: all'),
+          `adversarial deals query (${adversarialDealsQuery}) must fall back to Platform Filter: all`
+        );
+      }
+
+      // Repeated cat params use first value; non-retail canonical slugs short-circuit safely to 0 deals.
+      {
+        const repeatedReq = new NextRequest(
+          'https://rate.vn/api/v1/rate/markdown?path=/deals&cat=laptops&cat=smartphones&locale=en'
+        );
+        const repeatedRes = await markdownMod.GET(repeatedReq);
+        assert.equal(repeatedRes.status, 200);
+        const repeatedMd = await repeatedRes.text();
+        assert.ok(repeatedMd.includes('- Category Filter: laptops'));
+
+        const placeCatReq = new NextRequest(
+          'https://rate.vn/api/v1/rate/markdown?path=/deals&cat=restaurants&locale=en'
+        );
+        const placeCatRes = await markdownMod.GET(placeCatReq);
+        assert.equal(placeCatRes.status, 200);
+        const placeCatMd = await placeCatRes.text();
+        assert.ok(placeCatMd.includes('- Category Filter: restaurants'));
+        assert.ok(placeCatMd.includes('- Genuine Deals Found: 0'));
+      }
+
+      // Parity guard: proxy /deals forwarding accepts every platform in SUPPORTED_PLATFORM_SLUGS.
+      for (const platformSlug of SUPPORTED_PLATFORM_SLUGS) {
+        const res = localeProxy(
+          new NextRequest(
+            `https://rate.vn/deals?platform=${encodeURIComponent(platformSlug)}`,
+            {
+              headers: {
+                host: 'rate.vn',
+                'x-forwarded-proto': 'https',
+                accept: 'text/markdown',
+              },
+            }
+          )
+        );
+        assert.equal(
+          res.headers.get('x-middleware-rewrite'),
+          `https://rate.vn/api/v1/rate/markdown?path=%2Fdeals&locale=vi&platform=${platformSlug}`,
+          `proxy must forward supported platform "${platformSlug}" on /deals`
+        );
+      }
     }
 
     // Versus markdown route preserves 5-star policy and strips lone surrogates
