@@ -1329,7 +1329,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Render a clean, bounded Markdown view for negotiable public Rate.vn routes',
           description:
-            'Renders a token-efficient Markdown representation (`text/markdown; charset=utf-8`) for negotiable public Rate.vn routes (`/`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/contact-us`, `/{category}`, `/{category}/{slug}`), backed strictly by cached server loaders and static locale catalogs. Also served transparently via `Accept: text/markdown` content negotiation in the proxy, including agent-friendly HTTP 404 Markdown responses for nonexistent paths.',
+            'Renders a token-efficient Markdown representation (`text/markdown; charset=utf-8`) for negotiable public Rate.vn routes (`/`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, `/{category}/{slug}`), backed strictly by cached server loaders and static locale catalogs. Also served transparently via `Accept: text/markdown` content negotiation in the proxy, including agent-friendly HTTP 404 Markdown responses for nonexistent paths.',
           tags: ['Products & Specs'],
           parameters: [
             {
@@ -1337,7 +1337,7 @@ function buildBaseRateOpenApiSpec(
               in: 'query',
               required: true,
               description:
-                'Canonical public Rate.vn route path to render (e.g. `/`, `/businesses`, `/businesses/cellphones-com-vn`, `/deals`, `/inspect`, `/compare`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/contact-us`, `/smartphones/apple-iphone-16-pro-max-256gb`, `/merchants/anker.vn`, `/compare/iphone-16-vs-galaxy-s25`).',
+                'Canonical public Rate.vn route path to render (e.g. `/`, `/businesses`, `/businesses/cellphones-com-vn`, `/deals`, `/inspect`, `/compare`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/smartphones/apple-iphone-16-pro-max-256gb`, `/merchants/anker.vn`, `/compare/iphone-16-vs-galaxy-s25`).',
               schema: { type: 'string', maxLength: 512 },
             },
             {

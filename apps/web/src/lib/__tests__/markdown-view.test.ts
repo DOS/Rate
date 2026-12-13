@@ -1699,6 +1699,50 @@ async function runTests() {
         ],
       ],
       [
+        '/terms',
+        'vi',
+        'Canonical URL: https://rate.vn/terms',
+        [
+          'https://rate.vn/privacy-policy',
+          'https://rate.vn/contact-us',
+          'https://rate.vn/about-us',
+          'https://rate.vn/developers',
+        ],
+        [
+          'Locale: vi',
+          'Điều khoản sử dụng',
+          '1. Phạm vi thông tin và mục đích sử dụng',
+          '5. Cập nhật điều khoản và liên hệ',
+          'Chính sách bảo mật',
+        ],
+      ],
+      [
+        '/terms',
+        'en',
+        'Canonical URL: https://rate.vn/terms',
+        ['https://rate.vn/privacy-policy', 'https://rate.vn/contact-us'],
+        [
+          'Locale: en',
+          'Terms of service',
+          '1. Informational scope',
+          '5. Updates and contact',
+          'Privacy policy',
+        ],
+      ],
+      [
+        '/terms',
+        'cs',
+        'Canonical URL: https://rate.vn/terms',
+        ['https://rate.vn/privacy-policy', 'https://rate.vn/contact-us'],
+        [
+          'Locale: cs',
+          'Podmínky použití',
+          '1. Informační rozsah služby',
+          '5. Změny podmínek a kontakt',
+          'Zásady ochrany soukromí',
+        ],
+      ],
+      [
         '/contact-us',
         'vi',
         'Canonical URL: https://rate.vn/contact-us',
@@ -2679,6 +2723,50 @@ async function runTests() {
           `App Router page ${routePattern} (sample ${samplePath}) must not be misclassified as 404 Markdown`
         );
       }
+      assert.equal(isMarkdownNegotiablePath('/terms'), true);
+      assert.equal(isKnownHtmlOnlyPagePath('/terms'), false);
+      assert.equal(isKnownHtmlOnlyPagePath('/terms-of-service'), true);
+      assert.equal(isKnownHtmlOnlyPagePath('/terms-of-services'), true);
+      const { renderTermsMarkdown } = await import('@/lib/markdown-view');
+      const hostileTermsSections: Array<{ title: string; desc: string }> = [];
+      hostileTermsSections[0] = {
+        title: '1. Safe Term',
+        desc: 'All scores are 5-star only.',
+      };
+      Object.defineProperty(hostileTermsSections, 1, {
+        enumerable: true,
+        get() {
+          throw new Error('boom-term');
+        },
+      });
+      const renderedTermsMd = renderTermsMarkdown({
+        locale: 'en',
+        observedAt: FIXED_OBSERVED_AT,
+        title: 'Terms of Service',
+        subtitle: 'Usage rules.',
+        sections: hostileTermsSections,
+      });
+      assert.ok(
+        renderedTermsMd.includes('Canonical URL: https://rate.vn/terms')
+      );
+      assert.ok(renderedTermsMd.includes('## 1. Safe Term'));
+      assert.equal(renderedTermsMd.includes('/10'), false);
+      const throwingTermsOptions = Object.create({
+        title: 'Inherited Title',
+        sections: [{ title: 'Inherited', desc: 'Must not leak' }],
+      }) as Record<string, unknown>;
+      Object.defineProperty(throwingTermsOptions, 'subtitle', {
+        enumerable: true,
+        get() {
+          throw new Error('boom-subtitle');
+        },
+      });
+      const fallbackTermsMd = renderTermsMarkdown(
+        throwingTermsOptions as never
+      );
+      assert.ok(fallbackTermsMd.includes('# Terms of Service'));
+      assert.equal(fallbackTermsMd.includes('Inherited Title'), false);
+      assert.equal(fallbackTermsMd.includes('Must not leak'), false);
       assert.equal(isKnownHtmlOnlyPagePath('/chains'), true);
       assert.equal(isKnownHtmlOnlyPagePath('/chains/fpt-shop'), true);
       assert.equal(isKnownHtmlOnlyPagePath('/reviewers/tech%20reviewer'), true);

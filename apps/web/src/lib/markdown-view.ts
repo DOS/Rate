@@ -300,6 +300,7 @@ const STATIC_NEGOTIABLE_PATHS = new Set([
   '/faq',
   '/about-us',
   '/privacy-policy',
+  '/terms',
   '/contact-us',
 ]);
 
@@ -313,7 +314,6 @@ const KNOWN_HTML_ONLY_EXACT_PATHS = new Set([
   '/register',
   '/requests',
   '/rewards',
-  '/terms',
   '/terms-of-service',
   '/terms-of-services',
   '/two-factor-auth',
@@ -374,7 +374,7 @@ export function isKnownHtmlOnlyPagePath(pathname: string): boolean {
  * Normalizes and validates whether a pathname supports Markdown content negotiation:
  * `/`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`,
  * `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`,
- * `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/contact-us`,
+ * `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`,
  * `/{category}`, `/{category}/{slug}`.
  */
 export function normalizeMarkdownPath(pathname: string): string | null {
@@ -2396,6 +2396,119 @@ export function renderPrivacyPolicyMarkdown(
     `- [Developers & REST API v1](${CANONICAL_RATE_ORIGIN}/developers)`,
     `- [Contact & Reporting](${CANONICAL_RATE_ORIGIN}/contact-us)`,
     `- [About Rate.vn](${CANONICAL_RATE_ORIGIN}/about-us)`,
+    `- [Terms of Service](${CANONICAL_RATE_ORIGIN}/terms)`,
+    ''
+  );
+
+  return finalizeMarkdown(lines);
+}
+
+export interface RenderTermsMarkdownSection {
+  title: string;
+  desc: string;
+}
+
+export interface RenderTermsMarkdownInput {
+  locale?: SupportedRateLocale | string | null;
+  observedAt: string;
+  title: string;
+  subtitle: string;
+  sections: readonly RenderTermsMarkdownSection[];
+  notes?: readonly RenderTermsMarkdownSection[];
+}
+
+function safeOwnOptionProp(obj: unknown, key: string): unknown {
+  if (!obj || typeof obj !== 'object') return undefined;
+  try {
+    return Object.hasOwn(obj, key)
+      ? (obj as Record<string, unknown>)[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function renderTermsMarkdown(options: RenderTermsMarkdownInput): string {
+  const rawLocale = safeOwnOptionProp(options, 'locale');
+  const locale = normalizeRateLocale(
+    typeof rawLocale === 'string' ? rawLocale : undefined
+  );
+  const rawObservedAt = safeOwnOptionProp(options, 'observedAt');
+  const observedAt = sanitizeMarkdownPlain(
+    typeof rawObservedAt === 'string' ? rawObservedAt : '',
+    64
+  );
+  const rawTitle = safeOwnOptionProp(options, 'title');
+  const title =
+    escapeMarkdownText(typeof rawTitle === 'string' ? rawTitle : '', 200) ||
+    'Terms of Service';
+  const rawSubtitle = safeOwnOptionProp(options, 'subtitle');
+  const subtitle = escapeMarkdownText(
+    typeof rawSubtitle === 'string' ? rawSubtitle : '',
+    800
+  );
+
+  const lines: string[] = [
+    `# ${title}`,
+    '',
+    `Canonical URL: ${CANONICAL_RATE_ORIGIN}/terms`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    ...(subtitle ? ['', subtitle] : []),
+    '',
+  ];
+
+  const appendSections = (rawList: unknown, descLimit: number) => {
+    if (!Array.isArray(rawList)) return;
+    let rawLength = 0;
+    try {
+      rawLength =
+        typeof rawList.length === 'number' &&
+        Number.isSafeInteger(rawList.length) &&
+        rawList.length > 0
+          ? rawList.length
+          : 0;
+    } catch {
+      return;
+    }
+    const limit = Math.min(rawLength, 32);
+    for (let i = 0; i < limit; i += 1) {
+      let item: unknown;
+      try {
+        item = Object.hasOwn(rawList, i) ? rawList[i] : undefined;
+      } catch {
+        continue;
+      }
+      if (!item || typeof item !== 'object') continue;
+      const rawItemTitle = safeOwnOptionProp(item, 'title');
+      const rawItemDesc = safeOwnOptionProp(item, 'desc');
+      const sectionTitle = escapeMarkdownText(
+        typeof rawItemTitle === 'string' ? rawItemTitle : '',
+        200
+      );
+      const sectionDesc = escapeMarkdownText(
+        typeof rawItemDesc === 'string' ? rawItemDesc : '',
+        descLimit
+      );
+      if (!sectionTitle && !sectionDesc) continue;
+      lines.push(
+        `## ${sectionTitle || 'Terms'}`,
+        '',
+        ...(sectionDesc ? [sectionDesc, ''] : [])
+      );
+    }
+  };
+
+  appendSections(safeOwnOptionProp(options, 'sections'), 4000);
+  appendSections(safeOwnOptionProp(options, 'notes'), 1500);
+
+  lines.push(
+    '## Related Links',
+    '',
+    `- [Privacy Policy](${CANONICAL_RATE_ORIGIN}/privacy-policy)`,
+    `- [Contact & Reporting](${CANONICAL_RATE_ORIGIN}/contact-us)`,
+    `- [About Rate.vn](${CANONICAL_RATE_ORIGIN}/about-us)`,
+    `- [Developers & REST API v1](${CANONICAL_RATE_ORIGIN}/developers)`,
     ''
   );
 

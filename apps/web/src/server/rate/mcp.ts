@@ -9034,7 +9034,7 @@ export function buildRateLlmsTxt(): string {
       `- [OpenSearch 1.1 Site Search Descriptor](${CANONICAL_RATE_ORIGIN}/opensearch.xml): Browser and agent site-search template (\`${CANONICAL_RATE_ORIGIN}/inspect?q={searchTerms}\`) for inspecting products, URLs, and stores.`,
       `- [RFC 9116 Vulnerability Disclosure Policy (security.txt)](${CANONICAL_RATE_ORIGIN}/.well-known/security.txt): Responsible security disclosure contact and policy.`,
       `- [Web App Manifest](${CANONICAL_RATE_ORIGIN}/manifest.webmanifest): Progressive Web App metadata, icons, and display configuration.`,
-      '- Markdown Content Negotiation (`Accept: text/markdown` & `GET /api/v1/rate/markdown`): Request `Accept: text/markdown` on `/`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/contact-us`, `/{category}`, or `/{category}/{slug}` (or query `GET https://rate.vn/api/v1/rate/markdown?path=/&locale=vi|en|cs`) for token-efficient Markdown views with canonical URLs, `Observed At` timestamps, VND pricing, and 5-star ratings. Nonexistent paths requested with `Accept: text/markdown` return HTTP 404 `text/markdown; charset=utf-8` with discovery links.',
+      '- Markdown Content Negotiation (`Accept: text/markdown` & `GET /api/v1/rate/markdown`): Request `Accept: text/markdown` on `/`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, or `/{category}/{slug}` (or query `GET https://rate.vn/api/v1/rate/markdown?path=/&locale=vi|en|cs`) for token-efficient Markdown views with canonical URLs, `Observed At` timestamps, VND pricing, and 5-star ratings. Nonexistent paths requested with `Accept: text/markdown` return HTTP 404 `text/markdown; charset=utf-8` with discovery links.',
       '',
     ].join('\n')
   );
@@ -9158,7 +9158,7 @@ export function buildRateLlmsFullTxt(): string {
       '  - `/businesses` and `/businesses/{slug}` (verified business directory and domain-checked business profile Truth Cards)',
       '  - `/merchants` and `/merchants/{slug}` (merchant trust profiles, risk scores, active listings)',
       '  - `/compare` and `/compare/{versus}` (comparison hub with REST/MCP discovery and head-to-head 1v1 comparison with 5-star scores)',
-      '  - `/developers`, `/faq`, `/about-us`, `/privacy-policy`, and `/contact-us` (API docs, methodology FAQ, mission, privacy policy, and reporting/contact)',
+      '  - `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, and `/contact-us` (API docs, methodology FAQ, mission, privacy policy, terms of service, and reporting/contact)',
       '  - `/{category}` and `/{category}/{slug}` (category listings and product price truth + 6-axis review summary)',
       `- Direct endpoint: \`GET ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path=/smartphones/apple-iphone-16-pro-max-256gb&locale=en\``,
       '- Response headers: `Content-Type: text/markdown; charset=utf-8`, `Vary: Accept, Accept-Language`, `Content-Signal: ai-train=yes, search=yes, ai-input=yes`, `X-Markdown-Tokens` (direct `/api/v1/rate/markdown` requests also emit `X-Robots-Tag: noindex`).',

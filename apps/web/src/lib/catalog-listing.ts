@@ -4,6 +4,7 @@ import type {
 } from './rate-api';
 import {
   MAX_TITLE_LENGTH,
+  defaultTwitterCard,
   fitDescription,
   fitTitle,
   pageOpenGraph,
@@ -469,7 +470,9 @@ export function catalogPaginatedMetadata(options: {
     : undefined;
   const rawCanonicalUrl = safeOwnProp(options, 'canonicalUrl');
   const canonicalUrl =
-    typeof rawCanonicalUrl === 'string' ? rawCanonicalUrl : undefined;
+    typeof rawCanonicalUrl === 'string'
+      ? rawCanonicalUrl.trim() || undefined
+      : undefined;
   const rawTotalItems = safeOwnProp(options, 'totalItems');
   const totalItems =
     typeof rawTotalItems === 'number' ? rawTotalItems : undefined;
@@ -488,10 +491,20 @@ export function catalogPaginatedMetadata(options: {
     totalItems,
     pageSize,
   });
+  const hasSocialTitle = title.trim().length > 0;
+  const hasSocialDescription = description.trim().length > 0;
   const openGraph = canonicalUrl
     ? {
         ...pageOpenGraph(locale, canonicalUrl),
-        ...(isPaginated ? { title, description } : {}),
+        ...(hasSocialTitle ? { title } : {}),
+        ...(hasSocialDescription ? { description } : {}),
+      }
+    : undefined;
+  const twitter = openGraph
+    ? {
+        ...defaultTwitterCard(openGraph.images[0]),
+        ...(hasSocialTitle ? { title } : {}),
+        ...(hasSocialDescription ? { description } : {}),
       }
     : undefined;
 
@@ -501,6 +514,7 @@ export function catalogPaginatedMetadata(options: {
     title,
     description,
     ...(openGraph ? { openGraph } : {}),
+    ...(twitter ? { twitter } : {}),
     ...(robots ? { robots } : {}),
   };
 }

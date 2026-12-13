@@ -73,7 +73,6 @@ import {
 import {
   cleanJsonLdText,
   normalizeCanonicalSiteUrl,
-  pageOpenGraph,
   SITE_URL,
 } from '@/lib/seo';
 import {
@@ -190,6 +189,7 @@ export async function generateMetadata({
         : t('meta.smartphones.titleDefault'),
     baseDescription: t('meta.smartphones.description'),
     rawSearch: resolvedSearch,
+    canonicalUrl,
   });
 
   return {
@@ -198,15 +198,8 @@ export async function generateMetadata({
     alternates: {
       canonical: canonicalUrl,
     },
-    openGraph: {
-      ...pageOpenGraph(locale, canonicalUrl),
-      ...(paginatedMeta.isPaginated
-        ? {
-            title: paginatedMeta.title,
-            description: paginatedMeta.description,
-          }
-        : {}),
-    },
+    openGraph: paginatedMeta.openGraph,
+    twitter: paginatedMeta.twitter,
     ...(robots ? { robots } : {}),
   };
 }
