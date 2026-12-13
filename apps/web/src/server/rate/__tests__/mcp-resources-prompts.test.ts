@@ -14,6 +14,7 @@ import { BoundedSlidingWindowRateLimiter } from '../api-handler';
 import {
   MCP_PROMPT_DEFINITIONS,
   MCP_RESOURCE_DEFINITIONS,
+  MCP_RESOURCE_TEMPLATE_DEFINITIONS,
   MCP_RESOURCE_URI_CATALOG_CATEGORIES,
   MCP_RESOURCE_URI_LLMS_TXT,
   MCP_RESOURCE_URI_TRUST_MODEL,
@@ -143,7 +144,7 @@ async function main() {
     -32602
   );
 
-  // resources/templates/list returns empty list and rejects cursor
+  // resources/templates/list returns the 4 canonical dynamic templates and rejects cursor
   const templatesRes = await handleMcpHttpPost(
     makeMcpRequest({
       jsonrpc: '2.0',
@@ -159,7 +160,7 @@ async function main() {
         result: { resourceTemplates: unknown[] };
       }
     ).result.resourceTemplates,
-    []
+    MCP_RESOURCE_TEMPLATE_DEFINITIONS
   );
 
   const templatesCursorRes = await handleMcpHttpPost(
@@ -1039,6 +1040,12 @@ async function main() {
       `/llms.txt must list ${resDef.uri}`
     );
   }
+  for (const templateDef of MCP_RESOURCE_TEMPLATE_DEFINITIONS) {
+    assert.ok(
+      llmsText.includes(templateDef.uriTemplate),
+      `/llms.txt must list ${templateDef.uriTemplate}`
+    );
+  }
   for (const promptDef of MCP_PROMPT_DEFINITIONS) {
     assert.ok(
       llmsText.includes(promptDef.name),
@@ -1061,6 +1068,12 @@ async function main() {
       `/llms-full.txt must list ${resDef.uri}`
     );
   }
+  for (const templateDef of MCP_RESOURCE_TEMPLATE_DEFINITIONS) {
+    assert.ok(
+      llmsFullText.includes(templateDef.uriTemplate),
+      `/llms-full.txt must list ${templateDef.uriTemplate}`
+    );
+  }
   for (const promptDef of MCP_PROMPT_DEFINITIONS) {
     assert.ok(
       llmsFullText.includes(promptDef.name),
@@ -1076,6 +1089,7 @@ async function main() {
       prompts: { listChanged: boolean };
     };
     resources: Array<{ uri: string }>;
+    resourceTemplates: Array<{ uriTemplate: string }>;
     prompts: Array<{ name: string }>;
   };
   assert.deepEqual(wellKnown.capabilities, {
@@ -1086,6 +1100,10 @@ async function main() {
   assert.deepEqual(
     wellKnown.resources.map((r) => r.uri),
     MCP_RESOURCE_DEFINITIONS.map((r) => r.uri)
+  );
+  assert.deepEqual(
+    wellKnown.resourceTemplates.map((t) => t.uriTemplate),
+    MCP_RESOURCE_TEMPLATE_DEFINITIONS.map((t) => t.uriTemplate)
   );
   assert.deepEqual(
     wellKnown.prompts.map((p) => p.name),

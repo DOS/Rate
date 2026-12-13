@@ -2417,10 +2417,10 @@
     "btnMcpDocs": "MCP & /llms.txt cho AI agent",
     "authPublicMcp": "Công khai chỉ đọc (giới hạn theo IP)",
     "cacheNoStoreMcp": "no-store (đọc qua withRateDataCache)",
-    "ep20Params": "Body JSON-RPC 2.0: initialize, ping, tools/list, tools/call (<= 16 KB)",
-    "ep20Summary": "Máy chủ MCP qua HTTP không trạng thái, cung cấp 11 công cụ chỉ đọc trên 22 sàn tại Việt Nam kèm trích dẫn nguồn rate.vn.",
+    "ep20Params": "Body JSON-RPC 2.0: initialize, ping, tools/list, tools/call, resources/list, resources/templates/list, resources/read, prompts/list, prompts/get (<= 16 KB)",
+    "ep20Summary": "Máy chủ MCP qua HTTP không trạng thái, cung cấp 14 công cụ chỉ đọc và 4 mẫu tài nguyên động trên 22 sàn tại Việt Nam kèm trích dẫn nguồn rate.vn.",
     "ep21Params": "Không có tham số",
-    "ep21Summary": "Tệp mô tả tự động nhận diện máy chủ MCP (phiên bản giao thức 2025-06-18, địa chỉ HTTP, giới hạn tần suất và danh sách công cụ).",
+    "ep21Summary": "Tệp mô tả tự động nhận diện máy chủ MCP (phiên bản giao thức 2025-06-18, địa chỉ HTTP, giới hạn tần suất, công cụ, tài nguyên, mẫu tài nguyên động và prompt).",
     "ep22Params": "Không có tham số",
     "ep22Summary": "Tài liệu ngữ cảnh Markdown gọn nhẹ (/llms.txt) cho trợ lý AI và trình đọc web về 22 sàn bán lẻ, mọi ngành hàng được hỗ trợ, mô hình tin cậy đánh giá 6 trục và bộ công cụ MCP.",
     "ep23Params": "items (2 đến 5 slug), officialOnly (0|1), minTrust (0..100), maxStores (1..5), shippingVnd, locale (vi|en|cs)",
@@ -2437,7 +2437,7 @@
     "mcpBtnLlmsTxt": "Mở /llms.txt",
     "mcpBtnWellKnown": "Xem /.well-known/mcp.json",
     "mcpGuardNote": "Chốt an toàn chỉ đọc: JSON-RPC 2.0 qua POST /api/mcp, kích thước body <= 16 KB, tối đa 10 kết quả mỗi lần gọi, giới hạn tần suất theo IP (60 yêu cầu/phút, 30 lần kiểm tra URL/phút), bắt buộc đính kèm canonical_citation_url và mốc thời gian observed_at trên mọi mục trả về.",
-    "mcpToolsHeading": "11 công cụ MCP chỉ đọc",
+    "mcpToolsHeading": "14 công cụ MCP chỉ đọc",
     "mcpReadOnlyBadge": "Chỉ đọc",
     "mcpConfigHeading": "Cấu hình kết nối nhanh",
     "mcpClientConfigLabel": ".mcp.json / .cursor/mcp.json / claude_desktop_config.json / DOSClaw",
@@ -2453,7 +2453,10 @@
       "get_chain_branches": "Tra cứu chuỗi thương hiệu hoặc ngân hàng đã xuất bản theo slug để lấy danh sách chi nhánh phân trang (limit 1 đến 50, offset 0 đến 500), lọc theo tỉnh/quận, điểm 5 sao và số lượng chi nhánh.",
       "get_place_location_facets": "Trả về số lượng mục theo tỉnh thành và quận huyện tại Việt Nam cho một danh mục địa điểm chuẩn (như nhà hàng, quán cà phê, khách sạn, dự án bất động sản hoặc chi nhánh ngân hàng), có thể lọc theo tỉnh.",
       "get_item_relations": "Tra cứu mục hoặc slug danh mục đã xuất bản để lấy các quan hệ item_relations đi ra và đi vào (part_of_chain, developed_by, built_by, managed_by, issued_by, made_by, provided_by) kèm nhãn bản địa hóa và điểm 5 sao.",
-      "get_bank_type_facets": "Trả về số lượng phân loại bank_type chuẩn (state_owned, joint_stock, foreign, digital_bank) kèm nhãn song ngữ EN/VI cho các ngân hàng đã xuất bản."
+      "get_bank_type_facets": "Trả về số lượng phân loại bank_type chuẩn (state_owned, joint_stock, foreign, digital_bank) kèm nhãn song ngữ EN/VI cho các ngân hàng đã xuất bản.",
+      "search_verified_businesses": "Tìm kiếm doanh nghiệp công khai đã xác minh tên miền theo từ khóa, vai trò doanh nghiệp, mã quốc gia ISO 2 ký tự và giới hạn (1 đến 10) kèm số mục đã duyệt, không lộ thông tin liên hệ riêng tư.",
+      "get_business_profile": "Tra cứu hồ sơ doanh nghiệp công khai đã xác minh theo slug gồm vai trò, trạng thái xác minh, trang web, danh sách sản phẩm hoặc dịch vụ đã duyệt và điểm đánh giá tổng hợp 5 sao.",
+      "get_merchant_trust_profile": "Tra cứu trực tiếp hồ sơ độ tin cậy gian hàng theo id hoặc slug (không cần đường dẫn tin bán), trả về điểm rủi ro lừa đảo DOSafe, rủi ro đánh giá AI, điểm gian hàng 5 sao và các tin bán đã xác minh."
     }
   },
   "staticPages": {

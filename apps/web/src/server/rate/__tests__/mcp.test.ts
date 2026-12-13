@@ -689,7 +689,7 @@ async function runMcpTestSuite() {
   const listJson = (await listRes.json()) as {
     result: { tools: typeof MCP_TOOL_DEFINITIONS };
   };
-  assert.equal(listJson.result.tools.length, 11);
+  assert.equal(listJson.result.tools.length, 14);
   assert.deepEqual(
     listJson.result.tools.map((t) => t.name),
     [
@@ -704,6 +704,9 @@ async function runMcpTestSuite() {
       'get_place_location_facets',
       'get_item_relations',
       'get_bank_type_facets',
+      'search_verified_businesses',
+      'get_business_profile',
+      'get_merchant_trust_profile',
     ]
   );
   for (const tool of listJson.result.tools) {
@@ -1591,6 +1594,13 @@ async function runMcpTestSuite() {
     'get_place_location_facets',
     'get_item_relations',
     'get_bank_type_facets',
+    'search_verified_businesses',
+    'get_business_profile',
+    'get_merchant_trust_profile',
+    'rate://product/{category}/{slug}',
+    'rate://merchant/{id}',
+    'rate://business/{slug}',
+    'rate://versus/{slugA}-vs-{slugB}',
     '38 Canonical Categories',
     'Wave E6',
     '/api/v1/rate/chains/{slug}/branches',
@@ -1606,7 +1616,7 @@ async function runMcpTestSuite() {
     'cellular',
     'multimedia',
     'regulatory',
-    '9 product-bearing tools',
+    '10 localized tools',
     'display_name',
     '`locale` (`vi`, `en`, `cs`; defaults to `vi`)',
     'while keeping raw `name` unchanged',
@@ -2084,7 +2094,7 @@ async function runMcpTestSuite() {
   assert.equal(wkJson.url, 'https://rate.vn/api/mcp');
   assert.equal(wkJson.endpoints.mcp, 'https://rate.vn/api/mcp');
   assert.equal(wkJson.endpoints.transport, 'streamable-http');
-  assert.equal(wkJson.tools.length, 11);
+  assert.equal(wkJson.tools.length, 14);
   assert.deepEqual(
     wkJson.tools.map((t) => t.name),
     [
@@ -2099,6 +2109,9 @@ async function runMcpTestSuite() {
       'get_place_location_facets',
       'get_item_relations',
       'get_bank_type_facets',
+      'search_verified_businesses',
+      'get_business_profile',
+      'get_merchant_trust_profile',
     ]
   );
 

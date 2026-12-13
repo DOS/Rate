@@ -34,14 +34,21 @@ import {
   type MasterProductFilterParams,
   type MasterProductPriceHistorySummary,
   type MerchantOffer,
+  type MerchantProfileDetail,
   type RateItem,
   type ReviewAnalysisSummary,
   type ReviewItem,
   type UrlInspectionResult,
 } from '@/lib/rate-api';
-import { radarExportFields } from '@/lib/deal-radar';
+import { EMPTY_RADAR_SIGNAL, radarExportFields } from '@/lib/deal-radar';
 import { getCategoryFilterSchema } from '@/lib/category-filters';
-import { compareTarget, lookupSlugAnyCase } from '@/lib/item-compare';
+import {
+  compareTarget,
+  inPairOrder,
+  isParseableVersusPair,
+  lookupSlugAnyCase,
+  versusHref,
+} from '@/lib/item-compare';
 import {
   categoryCriteriaForSlug,
   displayedScore5,
@@ -74,6 +81,7 @@ import {
   WAVE_E4_PLACE_CATEGORY_SLUGS,
   WAVE_E5_PLACE_CATEGORY_SLUGS,
   isCanonicalCategorySlug,
+  isNonRetailCategoryOrEntity,
   isOrganizationCategorySlug,
   isPlaceCategorySlug,
   isServiceCategorySlug,
@@ -81,6 +89,27 @@ import {
   resolveCompareExpertRating5Shown,
   resolveListingPriceCurrency,
 } from '@/lib/rate-domain';
+import {
+  BUSINESS_TYPES,
+  isBusinessType,
+  isValidPublicBusinessSlug,
+  type BusinessType,
+  type PublicBusinessDetail,
+  type PublicBusinessListing,
+  type PublicBusinessProfile,
+} from '@/lib/business-directory';
+import { computeBusinessAggregateRating } from '@/lib/business-seo';
+import {
+  renderBusinessDetailMarkdown,
+  renderMerchantMarkdown,
+  renderProductMarkdown,
+  renderVersusMarkdown,
+} from '@/lib/markdown-view';
+import {
+  knownDosafeRiskScore,
+  reviewRiskScoreOrNull,
+} from '@/lib/merchant-risk-tone';
+import { type AggregateRatingJsonLdNode } from '@/lib/seo';
 import { roundScore } from '@/lib/rating-display';
 import { listingCountForSaleState, saleStateOfMaster } from '@/lib/sale-state';
 import {
@@ -175,6 +204,13 @@ import {
   getCachedCategorySlugById,
   getCachedItemVariants,
 } from './item-route';
+import {
+  getPublicBusinessDetail,
+  getPublicBusinessOrganizationRating,
+  listPublicBusinesses,
+  type ListPublicBusinessesOptions,
+} from './businesses';
+import { getItemSlugsFor } from './item-directory';
 
 export const CANONICAL_RATE_ORIGIN = 'https://rate.vn';
 export const MCP_LATEST_PROTOCOL_VERSION = '2025-06-18';
@@ -530,7 +566,7 @@ const MCP_CATEGORY_COVERAGE_TEXT = `${MCP_SUPPORTED_CATEGORY_COUNT} categories: 
 const MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT =
   'For category-filtered tools (search_verified_catalog, get_genuine_deals), a category with no published items yet returns empty results; compare_devices_by_use_case returns its insufficient-products error (ok: false, isError: true) when fewer than two requested slugs resolve.';
 
-export const MCP_SERVER_INSTRUCTIONS = `Read-only Vietnamese shopping intelligence across 22 retail platforms and ${MCP_CATEGORY_COVERAGE_TEXT} ${MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT} Always cite canonical_citation_url (https://rate.vn/...) and freshness timestamps (observed_at / price_observed_at) when presenting prices, specifications, combo-cart store plans (including verified_safe audit_scope), or 6-axis review trust verdicts to users. Sold-out and implausibly low bait-price listings are excluded from market floor calculations. Effective price estimates are reference estimates (is_reference_estimate: true) rather than binding retailer quotes.`;
+export const MCP_SERVER_INSTRUCTIONS = `Read-only Vietnamese shopping intelligence across 22 retail platforms and ${MCP_CATEGORY_COVERAGE_TEXT} ${MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT} Supports verified business directory/profile lookups (search_verified_businesses, get_business_profile), direct merchant trust audits (get_merchant_trust_profile), and 4 dynamic Markdown resource templates (rate://product/{category}/{slug}, rate://merchant/{id}, rate://business/{slug}, rate://versus/{slugA}-vs-{slugB}). Always cite canonical_citation_url (https://rate.vn/...) and freshness timestamps (observed_at / price_observed_at) when presenting prices, specifications, combo-cart store plans (including verified_safe audit_scope), or 6-axis review trust verdicts to users. Sold-out and implausibly low bait-price listings are excluded from market floor calculations. Effective price estimates are reference estimates (is_reference_estimate: true) rather than binding retailer quotes.`;
 
 const MCP_CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -1267,6 +1303,121 @@ const GetItemRelationsInputSchema = z.strictObject({
 
 const GetBankTypeFacetsInputSchema = z.strictObject({});
 
+const BUSINESS_ROLE_ENUM_TUPLE = [...BUSINESS_TYPES] as [
+  BusinessType,
+  ...BusinessType[],
+];
+
+const SearchVerifiedBusinessesInputSchema = z.strictObject({
+  query: z
+    .string()
+    .trim()
+    .min(1)
+    .max(100)
+    .refine(
+      (v) => !/[\p{Cc}\p{Cf}\uFFFD]/u.test(v) && v === toWellFormedString(v),
+      'Invalid business search query'
+    )
+    .optional()
+    .describe(
+      'Optional business name, legal name, slug, or verified domain keyword.'
+    ),
+  role: z
+    .enum(BUSINESS_ROLE_ENUM_TUPLE)
+    .optional()
+    .describe(
+      `Optional public business role filter (${BUSINESS_TYPES.join(', ')}).`
+    ),
+  country: z
+    .string()
+    .trim()
+    .regex(
+      /^[A-Za-z]{2}$/,
+      'Country must be a 2-letter ISO 3166-1 alpha-2 code (for example "VN", "US", "CZ")'
+    )
+    .transform((v) => v.toUpperCase())
+    .optional()
+    .describe(
+      'Optional 2-letter ISO 3166-1 alpha-2 country code filter (for example "VN", "US", "CZ").'
+    ),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(MAX_MCP_RESULT_ITEMS)
+    .default(5)
+    .describe(
+      'Maximum number of verified businesses to return (1 to 10, default 5).'
+    ),
+});
+
+const GetBusinessProfileInputSchema = z.strictObject({
+  slug: z
+    .string()
+    .trim()
+    .min(1)
+    .max(80)
+    .transform((v) => v.toLowerCase())
+    .refine(
+      (v) => isValidPublicBusinessSlug(v) && !isUnsafeObjectKey(v),
+      'Invalid verified business slug'
+    )
+    .describe(
+      'Canonical Rate.vn verified business slug (for example "fpt-retail", "cellphones").'
+    ),
+});
+
+const GetMerchantTrustProfileInputSchema = z
+  .strictObject({
+    id: z
+      .string()
+      .trim()
+      .min(1)
+      .max(120)
+      .refine(
+        (v) => isValidSlugToken(v, 120) && !isUnsafeObjectKey(v),
+        'Invalid merchant id'
+      )
+      .optional()
+      .describe(
+        'Rate.vn merchant UUID or identifier (provide either id or slug).'
+      ),
+    slug: z
+      .string()
+      .trim()
+      .min(1)
+      .max(120)
+      .refine(
+        (v) => isValidSlugToken(v, 120) && !isUnsafeObjectKey(v),
+        'Invalid merchant slug'
+      )
+      .optional()
+      .describe(
+        'Canonical Rate.vn merchant slug (for example "cellphones-official", "fpt-shop"; provide either id or slug).'
+      ),
+    locale: MCP_LOCALE_FIELD,
+  })
+  .superRefine((v, ctx) => {
+    if (v.id === undefined && v.slug === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['id'],
+        message: 'Provide either merchant id or merchant slug',
+      });
+    }
+    if (
+      v.id !== undefined &&
+      v.slug !== undefined &&
+      v.id.toLowerCase() !== v.slug.toLowerCase()
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['slug'],
+        message: 'Provide either id or slug (not conflicting values for both)',
+      });
+    }
+  });
+
 type McpToolName =
   | 'search_verified_catalog'
   | 'get_22_store_offers_and_price_truth'
@@ -1278,7 +1429,10 @@ type McpToolName =
   | 'get_chain_branches'
   | 'get_place_location_facets'
   | 'get_item_relations'
-  | 'get_bank_type_facets';
+  | 'get_bank_type_facets'
+  | 'search_verified_businesses'
+  | 'get_business_profile'
+  | 'get_merchant_trust_profile';
 
 interface McpToolAnnotations {
   title: string;
@@ -1411,7 +1565,84 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
     inputSchema: exportToolInputJsonSchema(GetBankTypeFacetsInputSchema),
     annotations: READ_ONLY_ANNOTATIONS('Get Bank Type Facets'),
   },
+  {
+    name: 'search_verified_businesses',
+    title: 'Search Verified Businesses',
+    description:
+      'Search domain-verified public businesses on Rate.vn by optional query, business role (manufacturer, brand, seller, distributor, service_provider, place_operator, developer_contractor, other), 2-letter ISO country code, and bounded limit (1 to 10). Returns strictly public verification metadata, approved listing counts, and canonical rate.vn URLs with zero PII.',
+    inputSchema: exportToolInputJsonSchema(SearchVerifiedBusinessesInputSchema),
+    annotations: READ_ONLY_ANNOTATIONS('Search Verified Businesses'),
+  },
+  {
+    name: 'get_business_profile',
+    title: 'Get Verified Business Profile',
+    description:
+      'Fetch a domain-verified public business profile on Rate.vn by canonical slug, returning business roles, verification status, website, approved catalog listings (max 10), 5-star aggregate rating, and canonical citation URL with zero private contact data.',
+    inputSchema: exportToolInputJsonSchema(GetBusinessProfileInputSchema),
+    annotations: READ_ONLY_ANNOTATIONS('Get Verified Business Profile'),
+  },
+  {
+    name: 'get_merchant_trust_profile',
+    title: 'Get Merchant Trust Profile',
+    description:
+      'Look up a Rate.vn storefront trust profile directly by merchant id or slug (without requiring a listing URL), returning DOSafe scam risk, AI review manipulation score (null when unanalyzed), 5-star store rating, verified listings (max 10) with optional localized display_name, and canonical citation URL.',
+    inputSchema: exportToolInputJsonSchema(GetMerchantTrustProfileInputSchema),
+    annotations: READ_ONLY_ANNOTATIONS('Get Merchant Trust Profile'),
+  },
 ] as const;
+
+export const MCP_RESOURCE_TEMPLATE_URI_PRODUCT =
+  'rate://product/{category}/{slug}' as const;
+export const MCP_RESOURCE_TEMPLATE_URI_MERCHANT =
+  'rate://merchant/{id}' as const;
+export const MCP_RESOURCE_TEMPLATE_URI_BUSINESS =
+  'rate://business/{slug}' as const;
+export const MCP_RESOURCE_TEMPLATE_URI_VERSUS =
+  'rate://versus/{slugA}-vs-{slugB}' as const;
+
+export interface McpResourceTemplateDefinition {
+  uriTemplate: string;
+  name: string;
+  title: string;
+  description: string;
+  mimeType: string;
+}
+
+export const MCP_RESOURCE_TEMPLATE_DEFINITIONS: readonly McpResourceTemplateDefinition[] =
+  [
+    {
+      uriTemplate: MCP_RESOURCE_TEMPLATE_URI_PRODUCT,
+      name: 'product-truth-card',
+      title: 'Rate.vn Product & Item Truth Card (Markdown)',
+      description:
+        'Read-only Markdown Truth Card for a canonical Rate.vn product, service, place, or organization ({category}/{slug}) with 5-star ratings, verified 22-store floor prices, 6-axis review trust summary, and canonical citation URL.',
+      mimeType: 'text/markdown',
+    },
+    {
+      uriTemplate: MCP_RESOURCE_TEMPLATE_URI_MERCHANT,
+      name: 'merchant-trust-profile',
+      title: 'Rate.vn Merchant Trust Profile (Markdown)',
+      description:
+        'Read-only Markdown Trust Profile for a Rate.vn storefront ({id} or slug) showing DOSafe scam risk, AI review manipulation score, 5-star store rating, and verified listings.',
+      mimeType: 'text/markdown',
+    },
+    {
+      uriTemplate: MCP_RESOURCE_TEMPLATE_URI_BUSINESS,
+      name: 'verified-business-profile',
+      title: 'Rate.vn Verified Business Profile (Markdown)',
+      description:
+        'Read-only Markdown profile for a domain-verified Rate.vn business ({slug}) with public business roles, verification status, approved catalog listings, and 5-star aggregate rating.',
+      mimeType: 'text/markdown',
+    },
+    {
+      uriTemplate: MCP_RESOURCE_TEMPLATE_URI_VERSUS,
+      name: 'versus-comparison-truth-card',
+      title: 'Rate.vn Head-to-Head Versus Comparison (Markdown)',
+      description:
+        'Read-only Markdown head-to-head comparison for two same-category Rate.vn slugs ({slugA}-vs-{slugB}) with 5-star buyer/expert/criteria scores and verified floor prices.',
+      mimeType: 'text/markdown',
+    },
+  ] as const;
 
 export const MCP_RESOURCE_URI_LLMS_TXT = 'rate://llms.txt' as const;
 export const MCP_RESOURCE_URI_CATALOG_CATEGORIES =
@@ -1548,9 +1779,10 @@ export const MCP_PROMPT_DEFINITIONS: readonly McpPromptDefinition[] = [
   },
 ] as const;
 
-const MCP_RESOURCE_URI_MAX_LENGTH = 256;
+const MCP_RESOURCE_URI_MAX_LENGTH = 264;
 const MCP_RESOURCE_URI_SYNTAX_RE =
-  /^rate:\/\/[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)*$/;
+  /^rate:\/\/[a-z0-9][a-z0-9._-]*(?:\/[a-zA-Z0-9][a-zA-Z0-9._-]*)*$/;
+const MCP_RESOURCE_READ_ALLOWED_PARAMS = new Set(['uri', '_meta']);
 const MCP_PROMPT_NAME_MAX_LENGTH = 64;
 const MCP_PROMPT_ARG_RAW_MAX_LENGTH = 512;
 const MCP_PROMPT_BIDI_AND_FORMAT_RE =
@@ -1717,7 +1949,834 @@ type McpResourceReadOutcome =
   | { kind: 'invalid_params'; message: string }
   | { kind: 'not_found'; uri: string };
 
-function resolveMcpResourceRead(rawUri: unknown): McpResourceReadOutcome {
+function clampRiskOrTrustScore(raw: unknown): number | null {
+  const num = toSafeFiniteNumberOrNull(raw);
+  if (num === null) return null;
+  if (num < 0) return 0;
+  if (num > 100) return 100;
+  return num;
+}
+
+function resolveSafeMerchantRiskBundle(
+  merchantProfile: MerchantProfileDetail
+): {
+  dosafeRiskScore: number | null;
+  reviewRiskScore: number | null;
+  riskScore: number | null;
+  trustScore: number | null;
+} {
+  const dosafeRiskScore = clampRiskOrTrustScore(
+    knownDosafeRiskScore(merchantProfile)
+  );
+  const reviewRiskScore = clampRiskOrTrustScore(
+    reviewRiskScoreOrNull(merchantProfile)
+  );
+  if (dosafeRiskScore === null && reviewRiskScore === null) {
+    return {
+      dosafeRiskScore: null,
+      reviewRiskScore: null,
+      riskScore: null,
+      trustScore: null,
+    };
+  }
+  const rec = merchantProfile as unknown as Record<string, unknown>;
+  return {
+    dosafeRiskScore,
+    reviewRiskScore,
+    riskScore: clampRiskOrTrustScore(safeGetOwn(rec, 'risk_score')),
+    trustScore: clampRiskOrTrustScore(safeGetOwn(rec, 'trust_score')),
+  };
+}
+
+function sanitizeMerchantProfileForMarkdown(
+  rawProfile: Record<string, unknown>
+): { profile: MerchantProfileDetail; listingSlugs: string[] } {
+  const rawMerchant = rawProfile as unknown as MerchantProfileDetail;
+  const riskBundle = resolveSafeMerchantRiskBundle(rawMerchant);
+  const rawListings = denseArrayElements<unknown>(
+    safeGetOwn(rawProfile, 'listings'),
+    15
+  ).filter((entry): entry is Record<string, unknown> => isPlainRecord(entry));
+
+  const listingSlugs: string[] = [];
+  const safeListings: MerchantProfileDetail['listings'] = rawListings.map(
+    (entry) => {
+      const rawMaster = safeGetOwn(entry, 'master_product');
+      const masterRec = isPlainRecord(rawMaster) ? rawMaster : null;
+      const masterSlug = masterRec
+        ? safeStringOrEmpty(safeGetOwn(masterRec, 'slug'))
+        : '';
+      if (masterSlug) listingSlugs.push(masterSlug);
+      const rawDiscount = safeGetOwn(entry, 'discount_analysis');
+      const discountRec = isPlainRecord(rawDiscount) ? rawDiscount : null;
+      return {
+        id: sanitizeMcpPublicText(safeGetOwn(entry, 'id'), 80),
+        platform: sanitizeMcpPublicText(safeGetOwn(entry, 'platform'), 40),
+        platform_item_id: sanitizeMcpPublicText(
+          safeGetOwn(entry, 'platform_item_id'),
+          80
+        ),
+        title: sanitizeMcpPublicText(safeGetOwn(entry, 'title'), 200),
+        price_current:
+          toSafeFiniteNumberOrNull(safeGetOwn(entry, 'price_current')) ?? 0,
+        price_original: toSafeFiniteNumberOrNull(
+          safeGetOwn(entry, 'price_original')
+        ),
+        currency: normalizePriceCurrency(
+          safeStringOrNull(safeGetOwn(entry, 'currency'))
+        ),
+        stock: toSafeNonNegativeInt(safeGetOwn(entry, 'stock'), 0),
+        historical_sold: toSafeNonNegativeInt(
+          safeGetOwn(entry, 'historical_sold'),
+          0
+        ),
+        historical_sold_display: safeStringOrNull(
+          safeGetOwn(entry, 'historical_sold_display')
+        ),
+        rating_star:
+          toSafeFiniteNumberOrNull(safeGetOwn(entry, 'rating_star')) ?? 0,
+        rating_count: toSafeNonNegativeInt(
+          safeGetOwn(entry, 'rating_count'),
+          0
+        ),
+        url: sanitizeExternalOfferUrl(safeGetOwn(entry, 'url')) ?? '',
+        image: sanitizeExternalOfferUrl(safeGetOwn(entry, 'image')),
+        availability:
+          (safeStringOrNull(safeGetOwn(entry, 'availability')) as
+            MerchantProfileDetail['listings'][number]['availability'] | null) ??
+          null,
+        master_product:
+          masterRec && masterSlug
+            ? {
+                id: sanitizeMcpPublicText(safeGetOwn(masterRec, 'id'), 80),
+                slug: sanitizeMcpPublicText(masterSlug, 120),
+                name: sanitizeMcpPublicText(safeGetOwn(masterRec, 'name'), 200),
+                brand: sanitizeMcpPublicText(
+                  safeGetOwn(masterRec, 'brand'),
+                  80
+                ),
+                category_slug: sanitizeMcpPublicText(
+                  safeGetOwn(masterRec, 'category_slug'),
+                  64
+                ),
+                market_min_price:
+                  toSafeFiniteNumberOrNull(
+                    safeGetOwn(masterRec, 'market_min_price')
+                  ) ?? 0,
+                market_max_price:
+                  toSafeFiniteNumberOrNull(
+                    safeGetOwn(masterRec, 'market_max_price')
+                  ) ?? 0,
+                merchant_count: toSafeNonNegativeInt(
+                  safeGetOwn(masterRec, 'merchant_count'),
+                  0
+                ),
+              }
+            : null,
+        discount_analysis: discountRec
+          ? ({
+              verdict: sanitizeMcpPublicText(
+                safeGetOwn(discountRec, 'verdict'),
+                40
+              ),
+              savings_vs_median_pct: toSafeFiniteNumberOrNull(
+                safeGetOwn(discountRec, 'savings_vs_median_pct')
+              ),
+              median_price: toSafeFiniteNumberOrNull(
+                safeGetOwn(discountRec, 'median_price')
+              ),
+            } as unknown as MerchantProfileDetail['listings'][number]['discount_analysis'])
+          : null,
+      };
+    }
+  );
+
+  const rawBreakdown = safeGetOwn(rawProfile, 'review_risk_breakdown');
+  const breakdownRec = isPlainRecord(rawBreakdown) ? rawBreakdown : null;
+  const safeBreakdown: MerchantProfileDetail['review_risk_breakdown'] = {
+    total_reviews: breakdownRec
+      ? toSafeNonNegativeInt(safeGetOwn(breakdownRec, 'total_reviews'), 0)
+      : 0,
+    authentic_count: breakdownRec
+      ? toSafeNonNegativeInt(safeGetOwn(breakdownRec, 'authentic_count'), 0)
+      : 0,
+    coin_spam_count: breakdownRec
+      ? toSafeNonNegativeInt(safeGetOwn(breakdownRec, 'coin_spam_count'), 0)
+      : 0,
+    seeding_fake_count: breakdownRec
+      ? toSafeNonNegativeInt(safeGetOwn(breakdownRec, 'seeding_fake_count'), 0)
+      : 0,
+    sabotage_or_bombing_count: breakdownRec
+      ? toSafeNonNegativeInt(
+          safeGetOwn(breakdownRec, 'sabotage_or_bombing_count'),
+          0
+        )
+      : 0,
+    suspicious_ratio_pct: breakdownRec
+      ? (toSafeFiniteNumberOrNull(
+          safeGetOwn(breakdownRec, 'suspicious_ratio_pct')
+        ) ?? 0)
+      : 0,
+  };
+
+  const rawSlug = safeStringOrNull(safeGetOwn(rawProfile, 'slug'));
+  const rawLocation = safeStringOrNull(safeGetOwn(rawProfile, 'location'));
+  const safeProfile: MerchantProfileDetail = {
+    id: sanitizeMcpPublicText(safeGetOwn(rawProfile, 'id'), 120),
+    platform: sanitizeMcpPublicText(safeGetOwn(rawProfile, 'platform'), 40),
+    platform_shop_id: sanitizeMcpPublicText(
+      safeGetOwn(rawProfile, 'platform_shop_id'),
+      120
+    ),
+    name: sanitizeMcpPublicText(safeGetOwn(rawProfile, 'name'), 160),
+    slug: rawSlug ? sanitizeMcpPublicText(rawSlug, 120) : null,
+    url: sanitizeExternalOfferUrl(safeGetOwn(rawProfile, 'url')),
+    is_official: safeBoolean(safeGetOwn(rawProfile, 'is_official')),
+    rating_star: toSafeFiniteNumberOrNull(
+      safeGetOwn(rawProfile, 'rating_star')
+    ),
+    follower_count: toSafeNonNegativeInt(
+      safeGetOwn(rawProfile, 'follower_count'),
+      0
+    ),
+    location: rawLocation ? sanitizeMcpPublicText(rawLocation, 120) : null,
+    dosafe_risk_score: riskBundle.dosafeRiskScore ?? 0,
+    dosafe_risk_known: riskBundle.dosafeRiskScore !== null,
+    review_risk_score: riskBundle.reviewRiskScore ?? 0,
+    risk_score: riskBundle.riskScore,
+    trust_score: riskBundle.trustScore,
+    product_count: toSafeNonNegativeInt(
+      safeGetOwn(rawProfile, 'product_count'),
+      safeListings.length
+    ),
+    min_price: toSafeFiniteNumberOrNull(safeGetOwn(rawProfile, 'min_price')),
+    max_price: toSafeFiniteNumberOrNull(safeGetOwn(rawProfile, 'max_price')),
+    review_risk_breakdown: safeBreakdown,
+    updated_at: resolveValidIsoTimestamp(safeGetOwn(rawProfile, 'updated_at')),
+    listings: safeListings,
+    recent_reviews: [],
+  };
+  return { profile: safeProfile, listingSlugs };
+}
+
+function sanitizeBusinessDetailForMarkdown(
+  businessRec: Record<string, unknown>,
+  rawListings: unknown,
+  fallbackSlug: string,
+  snapshotAt: string
+): PublicBusinessDetail | null {
+  if (safeGetOwn(businessRec, 'verification_status') !== 'verified') {
+    return null;
+  }
+  const candidateSlug = safeStringOrEmpty(safeGetOwn(businessRec, 'slug'))
+    .trim()
+    .toLowerCase();
+  const safeSlug =
+    isValidPublicBusinessSlug(candidateSlug) &&
+    !isUnsafeObjectKey(candidateSlug)
+      ? candidateSlug
+      : fallbackSlug;
+  const rawPrimaryType = safeGetOwn(businessRec, 'primary_type');
+  const primaryType: BusinessType = isBusinessType(rawPrimaryType)
+    ? rawPrimaryType
+    : 'other';
+  const roles = sanitizeBusinessRoles(
+    safeGetOwn(businessRec, 'business_roles'),
+    primaryType
+  );
+  const additionalDomains = denseArrayElements<unknown>(
+    safeGetOwn(businessRec, 'additional_domains'),
+    32
+  )
+    .map((entry) => sanitizePublicDomainHost(entry))
+    .filter((entry): entry is string => entry !== null)
+    .slice(0, 10);
+
+  const safeListings: PublicBusinessListing[] = denseArrayElements<unknown>(
+    rawListings,
+    100
+  )
+    .filter(
+      (entry): entry is Record<string, unknown> =>
+        isPlainRecord(entry) && safeGetOwn(entry, 'status') === 'approved'
+    )
+    .map((rec) => {
+      const rawCat = safeStringOrNull(safeGetOwn(rec, 'category_slug'));
+      const rawItemCat = safeStringOrNull(
+        safeGetOwn(rec, 'item_category_slug')
+      );
+      const rawSummary = safeStringOrNull(safeGetOwn(rec, 'summary'));
+      const rawAddress = safeStringOrNull(safeGetOwn(rec, 'address'));
+      const rawProvince = safeStringOrNull(safeGetOwn(rec, 'province'));
+      const rawItemSlug = safeStringOrNull(safeGetOwn(rec, 'item_slug'));
+      const rawItemName = safeStringOrNull(safeGetOwn(rec, 'item_name'));
+      const rawItemEntity = safeStringOrNull(
+        safeGetOwn(rec, 'item_entity_type')
+      );
+      const rawPublicHref = safeStringOrNull(safeGetOwn(rec, 'public_href'));
+      return {
+        id: sanitizeMcpPublicText(safeGetOwn(rec, 'id'), 80),
+        business_id: sanitizeMcpPublicText(safeGetOwn(rec, 'business_id'), 80),
+        item_id: safeStringOrNull(safeGetOwn(rec, 'item_id'))
+          ? sanitizeMcpPublicText(safeGetOwn(rec, 'item_id'), 80)
+          : null,
+        master_product_id: safeStringOrNull(
+          safeGetOwn(rec, 'master_product_id')
+        )
+          ? sanitizeMcpPublicText(safeGetOwn(rec, 'master_product_id'), 80)
+          : null,
+        merchant_id: safeStringOrNull(safeGetOwn(rec, 'merchant_id'))
+          ? sanitizeMcpPublicText(safeGetOwn(rec, 'merchant_id'), 80)
+          : null,
+        listing_kind: sanitizeMcpPublicText(
+          safeGetOwn(rec, 'listing_kind'),
+          32
+        ) as PublicBusinessListing['listing_kind'],
+        relationship_role: sanitizeMcpPublicText(
+          safeGetOwn(rec, 'relationship_role'),
+          32
+        ) as PublicBusinessListing['relationship_role'],
+        title: sanitizeMcpPublicText(safeGetOwn(rec, 'title'), 200),
+        category_slug: rawCat ? sanitizeMcpPublicText(rawCat, 64) : null,
+        summary: rawSummary ? sanitizeMcpPublicText(rawSummary, 300) : null,
+        website_url: sanitizeExternalOfferUrl(safeGetOwn(rec, 'website_url')),
+        address: rawAddress ? sanitizeMcpPublicText(rawAddress, 200) : null,
+        province: rawProvince ? sanitizeMcpPublicText(rawProvince, 80) : null,
+        price_vnd: toSafeFiniteNumberOrNull(safeGetOwn(rec, 'price_vnd')),
+        status: 'approved',
+        item_slug: rawItemSlug ? sanitizeMcpPublicText(rawItemSlug, 120) : null,
+        item_name: rawItemName ? sanitizeMcpPublicText(rawItemName, 200) : null,
+        item_entity_type: rawItemEntity
+          ? sanitizeMcpPublicText(rawItemEntity, 32)
+          : null,
+        item_category_slug: rawItemCat
+          ? sanitizeMcpPublicText(rawItemCat, 64)
+          : null,
+        item_thumbnail: sanitizeExternalOfferUrl(
+          safeGetOwn(rec, 'item_thumbnail')
+        ),
+        average_rating: toSafeFiniteNumberOrNull(
+          safeGetOwn(rec, 'average_rating')
+        ),
+        user_rating_weighted: toSafeFiniteNumberOrNull(
+          safeGetOwn(rec, 'user_rating_weighted')
+        ),
+        authentic_review_count: toSafeNonNegativeInt(
+          safeGetOwn(rec, 'authentic_review_count'),
+          0
+        ),
+        total_reviews: toSafeNonNegativeInt(
+          safeGetOwn(rec, 'total_reviews'),
+          0
+        ),
+        min_price: toSafeFiniteNumberOrNull(safeGetOwn(rec, 'min_price')),
+        public_href:
+          rawPublicHref &&
+          rawPublicHref.startsWith('/') &&
+          !rawPublicHref.startsWith('//') &&
+          !rawPublicHref.includes('..')
+            ? sanitizeMcpPublicText(rawPublicHref, 200)
+            : null,
+        created_at:
+          resolveValidIsoTimestamp(safeGetOwn(rec, 'created_at')) ?? snapshotAt,
+        updated_at:
+          resolveValidIsoTimestamp(safeGetOwn(rec, 'updated_at')) ?? snapshotAt,
+      };
+    });
+
+  const rawLegalName = safeStringOrNull(safeGetOwn(businessRec, 'legal_name'));
+  const rawDesc = safeStringOrNull(safeGetOwn(businessRec, 'description'));
+  const safeBusiness: PublicBusinessProfile = {
+    id: sanitizeMcpPublicText(safeGetOwn(businessRec, 'id'), 80),
+    slug: safeSlug,
+    name: sanitizeMcpPublicText(
+      safeStringOrEmpty(safeGetOwn(businessRec, 'name')) || safeSlug,
+      160
+    ),
+    legal_name: rawLegalName ? sanitizeMcpPublicText(rawLegalName, 200) : null,
+    primary_type: primaryType,
+    business_roles: roles,
+    country_code:
+      sanitizePublicBusinessCountryCode(
+        safeGetOwn(businessRec, 'country_code')
+      ) ?? 'VN',
+    website_url: sanitizeExternalOfferUrl(
+      safeGetOwn(businessRec, 'website_url')
+    ),
+    primary_domain: sanitizePublicDomainHost(
+      safeGetOwn(businessRec, 'primary_domain')
+    ),
+    additional_domains: additionalDomains,
+    logo_url: sanitizeExternalOfferUrl(safeGetOwn(businessRec, 'logo_url')),
+    description: rawDesc ? sanitizeMcpPublicText(rawDesc, 500) : null,
+    verification_status: 'verified',
+    domain_verified_at: resolveValidIsoTimestamp(
+      safeGetOwn(businessRec, 'domain_verified_at')
+    ),
+    verified_at: resolveValidIsoTimestamp(
+      safeGetOwn(businessRec, 'verified_at')
+    ),
+    approved_listing_count: Math.max(
+      safeListings.length,
+      toSafeNonNegativeInt(safeGetOwn(businessRec, 'approved_listing_count'), 0)
+    ),
+    created_at:
+      resolveValidIsoTimestamp(safeGetOwn(businessRec, 'created_at')) ??
+      snapshotAt,
+    updated_at:
+      resolveValidIsoTimestamp(safeGetOwn(businessRec, 'updated_at')) ??
+      snapshotAt,
+  };
+  return { business: safeBusiness, listings: safeListings };
+}
+
+async function resolveDynamicProductResourceRead(
+  rawUri: string,
+  segments: readonly string[],
+  readers: McpDataReaders
+): Promise<McpResourceReadOutcome> {
+  if (segments.length !== 3) {
+    return {
+      kind: 'invalid_params',
+      message:
+        'Invalid params: rate://product/{category}/{slug} requires exactly category and slug segments',
+    };
+  }
+  const category = segments[1]!;
+  const slug = segments[2]!;
+  if (!isCanonicalCategorySlug(category)) {
+    return {
+      kind: 'invalid_params',
+      message: `Invalid params: unknown Rate.vn category "${sanitizeMcpPublicText(category, 64)}"`,
+    };
+  }
+  if (!isValidSlugToken(slug, 120) || isUnsafeObjectKey(slug)) {
+    return {
+      kind: 'invalid_params',
+      message: 'Invalid params: invalid product slug in resource URI',
+    };
+  }
+
+  let targetSlug = slug;
+  if (readers.resolveCompareTokenTarget) {
+    const resolved = await readers
+      .resolveCompareTokenTarget(slug)
+      .catch(() => ({ variantSlug: null, itemId: null }));
+    if (resolved.variantSlug && isValidSlugToken(resolved.variantSlug, 120)) {
+      targetSlug = resolved.variantSlug;
+    }
+  }
+
+  let product = await readers.getCachedMasterProductBySlug(targetSlug);
+  if (!product && targetSlug !== slug) {
+    product = await readers.getCachedMasterProductBySlug(slug);
+  }
+  if (!product && slug.toLowerCase() !== slug) {
+    product = await readers.getCachedMasterProductBySlug(slug.toLowerCase());
+  }
+  if (!product || !isPlainRecord(product)) {
+    return { kind: 'not_found', uri: rawUri };
+  }
+
+  const resolvedCategory = getMasterProductCategorySlug(product);
+  if (resolvedCategory !== category) {
+    return { kind: 'not_found', uri: rawUri };
+  }
+
+  const normalizedProduct = applyCategorySpecTemplate(
+    resolvedCategory,
+    product
+  );
+  const snapshotAt = safeNowIso(readers);
+  const observedAt = resolveProductObservedAt(
+    normalizedProduct,
+    snapshotAt
+  ).observedAt;
+  const nonRetail = isNonRetailCategoryOrEntity(
+    resolvedCategory,
+    normalizedProduct.entity_type
+  );
+
+  const [rawOffers, reviewSummary, itemSlugs] = await Promise.all([
+    nonRetail
+      ? Promise.resolve([] as MerchantOffer[])
+      : readers
+          .getCachedMasterProductOffers(normalizedProduct.id)
+          .catch(() => [] as MerchantOffer[]),
+    readers
+      .getCachedMasterProductReviewSummary(normalizedProduct.id)
+      .catch(() => null),
+    readers.getItemSlugsFor
+      ? readers.getItemSlugsFor([normalizedProduct.slug]).catch(() => null)
+      : Promise.resolve(null),
+  ]);
+  const offers = denseArrayElements<unknown>(rawOffers, 200).filter(
+    (entry): entry is MerchantOffer => isPlainRecord(entry)
+  );
+  const priceHistory = nonRetail
+    ? null
+    : await readers
+        .getCachedMasterProductPriceHistory(normalizedProduct.id, offers)
+        .catch(() => null);
+  const radarSignal = nonRetail
+    ? EMPTY_RADAR_SIGNAL
+    : computeProductRadarSignal(normalizedProduct, offers);
+  const resolvedItemSlug =
+    isPlainRecord(itemSlugs) &&
+    typeof safeGetOwn(itemSlugs, normalizedProduct.slug) === 'string'
+      ? (safeGetOwn(itemSlugs, normalizedProduct.slug) as string)
+      : null;
+
+  const markdown = renderProductMarkdown({
+    locale: 'en',
+    observedAt,
+    product: normalizedProduct,
+    categorySlug: resolvedCategory,
+    itemSlug: resolvedItemSlug,
+    offers,
+    priceHistory,
+    reviewSummary,
+    radarSignal,
+  });
+
+  return {
+    kind: 'ok',
+    content: {
+      uri: rawUri,
+      mimeType: 'text/markdown',
+      text: toWellFormedString(markdown),
+    },
+  };
+}
+
+async function resolveDynamicMerchantResourceRead(
+  rawUri: string,
+  segments: readonly string[],
+  readers: McpDataReaders
+): Promise<McpResourceReadOutcome> {
+  if (segments.length !== 2) {
+    return {
+      kind: 'invalid_params',
+      message:
+        'Invalid params: rate://merchant/{id} requires exactly one merchant id or slug segment',
+    };
+  }
+  const merchantId = segments[1]!;
+  if (!isValidSlugToken(merchantId, 120) || isUnsafeObjectKey(merchantId)) {
+    return {
+      kind: 'invalid_params',
+      message: 'Invalid params: invalid merchant id or slug in resource URI',
+    };
+  }
+
+  const readMerchant =
+    readers.getCachedMerchantProfileById ??
+    DEFAULT_MCP_READERS.getCachedMerchantProfileById!;
+  let rawProfile = await readMerchant(merchantId);
+  if (!isPlainRecord(rawProfile) && merchantId.toLowerCase() !== merchantId) {
+    rawProfile = await readMerchant(merchantId.toLowerCase());
+  }
+  if (!isPlainRecord(rawProfile)) {
+    return { kind: 'not_found', uri: rawUri };
+  }
+
+  const { profile: safeProfile, listingSlugs } =
+    sanitizeMerchantProfileForMarkdown(rawProfile);
+  const snapshotAt = safeNowIso(readers);
+  const observedAt = safeProfile.updated_at ?? snapshotAt;
+  const readItemSlugs = readers.getItemSlugsFor;
+  const itemSlugs =
+    readItemSlugs && listingSlugs.length > 0
+      ? await readItemSlugs(listingSlugs).catch(() => null)
+      : null;
+
+  const markdown = renderMerchantMarkdown({
+    locale: 'en',
+    observedAt,
+    profile: safeProfile,
+    itemSlugs,
+  });
+
+  return {
+    kind: 'ok',
+    content: {
+      uri: rawUri,
+      mimeType: 'text/markdown',
+      text: toWellFormedString(markdown),
+    },
+  };
+}
+
+async function resolveDynamicBusinessResourceRead(
+  rawUri: string,
+  segments: readonly string[],
+  readers: McpDataReaders
+): Promise<McpResourceReadOutcome> {
+  if (segments.length !== 2) {
+    return {
+      kind: 'invalid_params',
+      message:
+        'Invalid params: rate://business/{slug} requires exactly one verified business slug segment',
+    };
+  }
+  const slug = segments[1]!;
+  if (!isValidPublicBusinessSlug(slug) || isUnsafeObjectKey(slug)) {
+    return {
+      kind: 'invalid_params',
+      message: 'Invalid params: invalid verified business slug in resource URI',
+    };
+  }
+
+  const readBusinessDetail =
+    readers.getPublicBusinessDetail ??
+    DEFAULT_MCP_READERS.getPublicBusinessDetail!;
+  const detail = await readBusinessDetail(slug);
+  if (!isPlainRecord(detail)) {
+    return { kind: 'not_found', uri: rawUri };
+  }
+  const businessRec = safeGetOwn(detail, 'business');
+  if (!isPlainRecord(businessRec)) {
+    return { kind: 'not_found', uri: rawUri };
+  }
+
+  const snapshotAt = safeNowIso(readers);
+  const safeDetail = sanitizeBusinessDetailForMarkdown(
+    businessRec,
+    safeGetOwn(detail, 'listings'),
+    slug,
+    snapshotAt
+  );
+  if (!safeDetail) {
+    return { kind: 'not_found', uri: rawUri };
+  }
+
+  const readOrgRating =
+    readers.getPublicBusinessOrganizationRating ??
+    DEFAULT_MCP_READERS.getPublicBusinessOrganizationRating!;
+  const orgRating = await readOrgRating(safeDetail.business).catch(() => null);
+  const observedAt =
+    safeDetail.business.updated_at ||
+    safeDetail.business.verified_at ||
+    snapshotAt;
+
+  const markdown = renderBusinessDetailMarkdown({
+    locale: 'en',
+    observedAt,
+    canonicalPath: `/businesses/${safeDetail.business.slug}`,
+    detail: safeDetail,
+    organizationRating: orgRating,
+  });
+
+  return {
+    kind: 'ok',
+    content: {
+      uri: rawUri,
+      mimeType: 'text/markdown',
+      text: toWellFormedString(markdown),
+    },
+  };
+}
+
+async function resolveDynamicVersusResourceRead(
+  rawUri: string,
+  segments: readonly string[],
+  readers: McpDataReaders
+): Promise<McpResourceReadOutcome> {
+  if (segments.length !== 2) {
+    return {
+      kind: 'invalid_params',
+      message:
+        'Invalid params: rate://versus/{slugA}-vs-{slugB} requires a single comparison pair segment',
+    };
+  }
+  const pairSegment = segments[1]!;
+  const lowerPair = pairSegment.toLowerCase();
+  const firstVsIdx = lowerPair.indexOf('-vs-');
+  if (firstVsIdx <= 0 || lowerPair.indexOf('-vs-', firstVsIdx + 1) !== -1) {
+    return {
+      kind: 'invalid_params',
+      message:
+        'Invalid params: versus URI must match rate://versus/{slugA}-vs-{slugB} with two distinct slugs',
+    };
+  }
+  const rawSlugA = pairSegment.slice(0, firstVsIdx);
+  const rawSlugB = pairSegment.slice(firstVsIdx + 4);
+  if (
+    !isValidSlugToken(rawSlugA, 120) ||
+    !isValidSlugToken(rawSlugB, 120) ||
+    isUnsafeObjectKey(rawSlugA) ||
+    isUnsafeObjectKey(rawSlugB) ||
+    !isParseableVersusPair(rawSlugA, rawSlugB)
+  ) {
+    return {
+      kind: 'invalid_params',
+      message:
+        'Invalid params: versus URI slugs must be valid canonical identifiers',
+    };
+  }
+  if (rawSlugA.toLowerCase() === rawSlugB.toLowerCase()) {
+    return {
+      kind: 'invalid_params',
+      message:
+        'Invalid params: versus comparison requires two distinct product slugs',
+    };
+  }
+
+  let resolvedSlugA = rawSlugA;
+  let resolvedSlugB = rawSlugB;
+  let resolvedItemIdA: string | null = null;
+  let resolvedItemIdB: string | null = null;
+  if (readers.resolveCompareTokenTarget) {
+    const [resA, resB] = await Promise.all([
+      readers
+        .resolveCompareTokenTarget(rawSlugA)
+        .catch(() => ({ variantSlug: null, itemId: null })),
+      readers
+        .resolveCompareTokenTarget(rawSlugB)
+        .catch(() => ({ variantSlug: null, itemId: null })),
+    ]);
+    if (resA.variantSlug && isValidSlugToken(resA.variantSlug, 120)) {
+      resolvedSlugA = resA.variantSlug;
+    }
+    if (resB.variantSlug && isValidSlugToken(resB.variantSlug, 120)) {
+      resolvedSlugB = resB.variantSlug;
+    }
+    resolvedItemIdA = resA.itemId;
+    resolvedItemIdB = resB.itemId;
+  }
+  if (
+    resolvedSlugA.toLowerCase() === resolvedSlugB.toLowerCase() ||
+    (resolvedItemIdA !== null && resolvedItemIdA === resolvedItemIdB)
+  ) {
+    return {
+      kind: 'invalid_params',
+      message:
+        'Invalid params: versus comparison requires two distinct items (cannot compare variants of the same item)',
+    };
+  }
+
+  const pair: [string, string] = [resolvedSlugA, resolvedSlugB];
+  const rawCompared = await readers.getCachedCompareMasterProducts(
+    pair.join(',')
+  );
+  const compared = denseArrayElements<unknown>(rawCompared, 8).filter(
+    (p): p is MasterProduct => isPlainRecord(p)
+  );
+  let [orderedA, orderedB] = inPairOrder(compared, pair);
+  if (!orderedA) {
+    let fallbackA = await readers.getCachedMasterProductBySlug(resolvedSlugA);
+    if (!fallbackA && resolvedSlugA.toLowerCase() !== resolvedSlugA) {
+      fallbackA = await readers.getCachedMasterProductBySlug(
+        resolvedSlugA.toLowerCase()
+      );
+    }
+    if (isPlainRecord(fallbackA)) orderedA = fallbackA;
+  }
+  if (!orderedB) {
+    let fallbackB = await readers.getCachedMasterProductBySlug(resolvedSlugB);
+    if (!fallbackB && resolvedSlugB.toLowerCase() !== resolvedSlugB) {
+      fallbackB = await readers.getCachedMasterProductBySlug(
+        resolvedSlugB.toLowerCase()
+      );
+    }
+    if (isPlainRecord(fallbackB)) orderedB = fallbackB;
+  }
+  if (!orderedA || !orderedB || orderedA.id === orderedB.id) {
+    return { kind: 'not_found', uri: rawUri };
+  }
+
+  const catA = getMasterProductCategorySlug(orderedA);
+  const catB = getMasterProductCategorySlug(orderedB);
+  if (catA !== catB) {
+    return {
+      kind: 'invalid_params',
+      message:
+        'Invalid params: versus comparison requires two items in the same canonical category',
+    };
+  }
+
+  const prodA = applyCategorySpecTemplate(catA, orderedA);
+  const prodB = applyCategorySpecTemplate(catB, orderedB);
+  const [filteredReviewCounts, itemSlugs] = await Promise.all([
+    readers
+      .getCachedFilteredReviewCountsByMaster()
+      .catch(() => ({}) as FilteredReviewCountsByMaster),
+    readers.getItemSlugsFor
+      ? readers.getItemSlugsFor([prodA.slug, prodB.slug]).catch(() => null)
+      : Promise.resolve(null),
+  ]);
+  const safeItemSlugs = isPlainRecord(itemSlugs)
+    ? (itemSlugs as Record<string, string>)
+    : null;
+  const itemSlugA =
+    safeItemSlugs && typeof safeGetOwn(safeItemSlugs, prodA.slug) === 'string'
+      ? (safeGetOwn(safeItemSlugs, prodA.slug) as string)
+      : null;
+  const itemSlugB =
+    safeItemSlugs && typeof safeGetOwn(safeItemSlugs, prodB.slug) === 'string'
+      ? (safeGetOwn(safeItemSlugs, prodB.slug) as string)
+      : null;
+  const canonicalVersusPath = versusHref(prodA.slug, prodB.slug, safeItemSlugs);
+  if (
+    (itemSlugA !== null &&
+      itemSlugB !== null &&
+      itemSlugA.toLowerCase() === itemSlugB.toLowerCase()) ||
+    canonicalVersusPath === '/compare'
+  ) {
+    return {
+      kind: 'invalid_params',
+      message:
+        'Invalid params: versus comparison requires two distinct items (cannot compare variants of the same item)',
+    };
+  }
+
+  const safeFilteredCounts: FilteredReviewCountsByMaster = isPlainRecord(
+    filteredReviewCounts
+  )
+    ? filteredReviewCounts
+    : {};
+  const prodAWithItem = itemSlugA ? { ...prodA, item_slug: itemSlugA } : prodA;
+  const prodBWithItem = itemSlugB ? { ...prodB, item_slug: itemSlugB } : prodB;
+  const scoreA = scoreMasterProductForLeaderboard(
+    prodAWithItem,
+    'combined',
+    safeFilteredCounts
+  );
+  const scoreB = scoreMasterProductForLeaderboard(
+    prodBWithItem,
+    'combined',
+    safeFilteredCounts
+  );
+  const snapshotAt = safeNowIso(readers);
+  const obsA = resolveProductObservedAt(prodA, snapshotAt).observedAt;
+  const obsB = resolveProductObservedAt(prodB, snapshotAt).observedAt;
+  const observedAt = Date.parse(obsA) >= Date.parse(obsB) ? obsA : obsB;
+
+  const markdown = renderVersusMarkdown({
+    locale: 'en',
+    observedAt,
+    canonicalPath: canonicalVersusPath,
+    categorySlug: catA,
+    productA: prodA,
+    productB: prodB,
+    scoreA,
+    scoreB,
+  });
+
+  return {
+    kind: 'ok',
+    content: {
+      uri: rawUri,
+      mimeType: 'text/markdown',
+      text: toWellFormedString(markdown),
+    },
+  };
+}
+
+async function resolveMcpResourceRead(
+  rawUri: unknown,
+  readers: McpDataReaders
+): Promise<McpResourceReadOutcome> {
   if (typeof rawUri !== 'string') {
     return {
       kind: 'invalid_params',
@@ -1739,11 +2798,27 @@ function resolveMcpResourceRead(rawUri: unknown): McpResourceReadOutcome {
         'Invalid params: resource uri must be a canonical rate:// resource URI without whitespace, control characters, or path traversal',
     };
   }
-  const reader = MCP_RESOURCE_READERS.get(rawUri);
-  if (!reader) {
-    return { kind: 'not_found', uri: rawUri };
+  const staticReader = MCP_RESOURCE_READERS.get(rawUri);
+  if (staticReader) {
+    return { kind: 'ok', content: staticReader() };
   }
-  return { kind: 'ok', content: reader() };
+
+  const segments = rawUri.slice('rate://'.length).split('/');
+  const resourceKind = segments[0];
+  if (resourceKind === 'product') {
+    return resolveDynamicProductResourceRead(rawUri, segments, readers);
+  }
+  if (resourceKind === 'merchant') {
+    return resolveDynamicMerchantResourceRead(rawUri, segments, readers);
+  }
+  if (resourceKind === 'business') {
+    return resolveDynamicBusinessResourceRead(rawUri, segments, readers);
+  }
+  if (resourceKind === 'versus') {
+    return resolveDynamicVersusResourceRead(rawUri, segments, readers);
+  }
+
+  return { kind: 'not_found', uri: rawUri };
 }
 
 function sanitizeMcpPromptArgString(
@@ -2154,7 +3229,7 @@ function resolveMcpPromptGet(
         '',
         'Workflow Steps:',
         `1. If \`merchant_query\` is a supported Vietnamese retailer or Rate.vn URL, call \`audit_listing_url\` with \`url\` and \`locale: "${locale}"\` to inspect fake-discount verdicts, accessory bait gatekeeper flags, DOSafe scam risk, and AI review manipulation risk.`,
-        `2. If \`merchant_query\` is a brand, chain, or storefront name/slug, call \`search_verified_catalog\` (and \`get_22_store_offers_and_price_truth\`, \`get_chain_branches\`, or \`get_item_relations\` as relevant) to inspect live offers, merchant risk metrics, and verified branch/entity relations.`,
+        `2. If \`merchant_query\` is a storefront id/slug or verified business name/slug, call \`get_merchant_trust_profile\`, \`search_verified_businesses\`, or \`get_business_profile\` (or read \`${MCP_RESOURCE_TEMPLATE_URI_MERCHANT}\` / \`${MCP_RESOURCE_TEMPLATE_URI_BUSINESS}\`, plus \`search_verified_catalog\` or \`get_chain_branches\` as relevant) to inspect DOSafe trust metrics, verified domains, and approved listings.`,
         `3. Optionally read MCP resource \`${MCP_RESOURCE_URI_TRUST_MODEL}\` for exact definitions of the 6-axis Review Trust Model v2, Bayesian smoothing, and DOSafe dual risk scores.`,
         '4. Deliver a clear trust verdict covering DOSafe scam risk (`dosafe_risk_score`) and AI review manipulation risk (`review_risk_score`) - clearly distinguishing unanalyzed `null` from verified safe - plus filtered noise review counts, EU Omnibus price-baseline check, and 5-star ratings (`★ X.X/5`).',
         '',
@@ -2242,6 +3317,19 @@ export interface McpDataReaders {
   ) => Promise<PlaceLocationFacetsPayload>;
   getCachedItemBySlug?: (slug: string) => Promise<RateItem | null>;
   getCachedItemRelations?: (itemId: string) => Promise<ItemRelationsPayload>;
+  listPublicBusinesses?: (options?: ListPublicBusinessesOptions) => Promise<{
+    readonly businesses: readonly PublicBusinessProfile[];
+    readonly total: number;
+  }>;
+  getPublicBusinessDetail?: (
+    slugOrDomain: string
+  ) => Promise<PublicBusinessDetail | null>;
+  getPublicBusinessOrganizationRating?: (
+    business: PublicBusinessProfile
+  ) => Promise<AggregateRatingJsonLdNode | null>;
+  getItemSlugsFor?: (
+    slugs: readonly string[]
+  ) => Promise<Record<string, string> | null>;
   nowIso?: () => string;
 }
 
@@ -2316,6 +3404,10 @@ const DEFAULT_MCP_READERS: McpDataReaders = {
   getPlaceLocationFacets: getCachedPlaceLocationFacets,
   getCachedItemBySlug,
   getCachedItemRelations,
+  listPublicBusinesses,
+  getPublicBusinessDetail,
+  getPublicBusinessOrganizationRating,
+  getItemSlugsFor: (slugs) => getItemSlugsFor(slugs),
   nowIso: () => new Date().toISOString(),
 };
 
@@ -5466,6 +6558,576 @@ async function executeGetItemRelations(
   });
 }
 
+function sanitizeBusinessRoles(
+  rawRoles: unknown,
+  primaryType: BusinessType
+): BusinessType[] {
+  const out: BusinessType[] = [];
+  const seen = new Set<BusinessType>();
+  for (const item of denseArrayElements<unknown>(rawRoles, 32)) {
+    if (isBusinessType(item) && !seen.has(item)) {
+      seen.add(item);
+      out.push(item);
+    }
+  }
+  if (!seen.has(primaryType)) {
+    out.unshift(primaryType);
+  }
+  return out;
+}
+
+function sanitizePublicBusinessCountryCode(raw: unknown): string | null {
+  const code = safeStringOrEmpty(raw).trim().toUpperCase();
+  return /^[A-Z]{2}$/.test(code) ? code : null;
+}
+
+function sanitizePublicDomainHost(raw: unknown): string | null {
+  const host = safeStringOrEmpty(raw).trim().toLowerCase();
+  if (!host || host.length > 253) return null;
+  if (!/^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/.test(host)) return null;
+  if (!host.includes('.') || host.includes('..')) return null;
+  return host;
+}
+
+function formatPublicBusinessSummary(
+  rawBusiness: Record<string, unknown>,
+  snapshotAt: string,
+  includeExtendedFields = false
+): Record<string, unknown> | null {
+  if (safeGetOwn(rawBusiness, 'verification_status') !== 'verified') {
+    return null;
+  }
+  const rawSlug = safeStringOrEmpty(safeGetOwn(rawBusiness, 'slug'))
+    .trim()
+    .toLowerCase();
+  if (!isValidPublicBusinessSlug(rawSlug) || isUnsafeObjectKey(rawSlug)) {
+    return null;
+  }
+  const rawPrimaryType = safeGetOwn(rawBusiness, 'primary_type');
+  const primaryType: BusinessType = isBusinessType(rawPrimaryType)
+    ? rawPrimaryType
+    : 'other';
+  const roles = sanitizeBusinessRoles(
+    safeGetOwn(rawBusiness, 'business_roles'),
+    primaryType
+  );
+  const rawName = safeStringOrEmpty(safeGetOwn(rawBusiness, 'name'));
+  const rawLegalName = safeStringOrNull(safeGetOwn(rawBusiness, 'legal_name'));
+  const domainVerifiedAt = resolveValidIsoTimestamp(
+    safeGetOwn(rawBusiness, 'domain_verified_at')
+  );
+  const verifiedAt = resolveValidIsoTimestamp(
+    safeGetOwn(rawBusiness, 'verified_at')
+  );
+  const updatedAt = resolveValidIsoTimestamp(
+    safeGetOwn(rawBusiness, 'updated_at')
+  );
+  const canonicalUrl = buildCanonicalRateUrl(`/businesses/${rawSlug}`);
+
+  const summary: Record<string, unknown> = {
+    id: sanitizeMcpPublicText(safeGetOwn(rawBusiness, 'id'), 80),
+    slug: rawSlug,
+    name: sanitizeMcpPublicText(rawName || rawSlug, 160),
+    legal_name: rawLegalName ? sanitizeMcpPublicText(rawLegalName, 200) : null,
+    primary_type: primaryType,
+    business_roles: roles,
+    country_code: sanitizePublicBusinessCountryCode(
+      safeGetOwn(rawBusiness, 'country_code')
+    ),
+    website_url: sanitizeExternalOfferUrl(
+      safeGetOwn(rawBusiness, 'website_url')
+    ),
+    primary_domain: sanitizePublicDomainHost(
+      safeGetOwn(rawBusiness, 'primary_domain')
+    ),
+    verification_status: 'verified',
+    domain_verified: domainVerifiedAt !== null,
+    domain_verified_at: domainVerifiedAt,
+    verified_at: verifiedAt,
+    approved_listing_count: toSafeNonNegativeInt(
+      safeGetOwn(rawBusiness, 'approved_listing_count'),
+      0
+    ),
+    canonical_citation_url: canonicalUrl,
+    observed_at: updatedAt ?? verifiedAt ?? snapshotAt,
+  };
+
+  if (includeExtendedFields) {
+    const rawDesc = safeStringOrNull(safeGetOwn(rawBusiness, 'description'));
+    const additionalDomains = denseArrayElements<unknown>(
+      safeGetOwn(rawBusiness, 'additional_domains'),
+      32
+    )
+      .map((entry) => sanitizePublicDomainHost(entry))
+      .filter((entry): entry is string => entry !== null)
+      .slice(0, 10);
+    setOwnProperty(
+      summary,
+      'description',
+      rawDesc ? sanitizeMcpPublicText(rawDesc, 500) : null
+    );
+    setOwnProperty(
+      summary,
+      'logo_url',
+      sanitizeExternalOfferUrl(safeGetOwn(rawBusiness, 'logo_url'))
+    );
+    setOwnProperty(summary, 'additional_domains', additionalDomains);
+  }
+
+  return summary;
+}
+
+const BUSINESS_COUNTRY_FILTER_FETCH_LIMIT = 50;
+const BUSINESS_COUNTRY_FILTER_MAX_PAGES = 10;
+
+async function executeSearchVerifiedBusinesses(
+  rawArgs: z.infer<typeof SearchVerifiedBusinessesInputSchema>,
+  readers: McpDataReaders
+): Promise<McpToolCallResult> {
+  const snapshotAt = safeNowIso(readers);
+  const readBusinesses =
+    readers.listPublicBusinesses ?? DEFAULT_MCP_READERS.listPublicBusinesses!;
+  const hasCountryFilter = rawArgs.country !== undefined;
+  const fetchLimit = hasCountryFilter
+    ? BUSINESS_COUNTRY_FILTER_FETCH_LIMIT
+    : rawArgs.limit;
+  const maxPages = hasCountryFilter ? BUSINESS_COUNTRY_FILTER_MAX_PAGES : 1;
+
+  const sanitized: Record<string, unknown>[] = [];
+  const seenSlugs = new Set<string>();
+  let upstreamTotal = 0;
+  let droppedCount = 0;
+  let exhausted = false;
+
+  for (let page = 0; page < maxPages; page += 1) {
+    const offset = page * fetchLimit;
+    const rawResult = await readBusinesses({
+      q: rawArgs.query,
+      role: rawArgs.role,
+      limit: fetchLimit,
+      offset,
+    });
+    const resultRecord = safePlainRecordOrEmpty(rawResult);
+    const rawList = denseArrayElements<unknown>(
+      safeGetOwn(resultRecord, 'businesses'),
+      fetchLimit
+    );
+    if (page === 0) {
+      upstreamTotal = toSafeNonNegativeInt(
+        safeGetOwn(resultRecord, 'total'),
+        rawList.length
+      );
+    }
+
+    for (let i = 0; i < rawList.length; i += 1) {
+      const entry = rawList[i];
+      if (!isPlainRecord(entry)) {
+        droppedCount += 1;
+        continue;
+      }
+      const formatted = formatPublicBusinessSummary(entry, snapshotAt, false);
+      if (!formatted) {
+        droppedCount += 1;
+        continue;
+      }
+      const slugKey = safeStringOrEmpty(safeGetOwn(formatted, 'slug'));
+      if (slugKey && seenSlugs.has(slugKey)) continue;
+      if (slugKey) seenSlugs.add(slugKey);
+      if (
+        hasCountryFilter &&
+        safeGetOwn(formatted, 'country_code') !== rawArgs.country
+      ) {
+        continue;
+      }
+      sanitized.push(formatted);
+    }
+
+    if (
+      rawList.length < fetchLimit ||
+      offset + rawList.length >= upstreamTotal
+    ) {
+      exhausted = true;
+      break;
+    }
+    if (hasCountryFilter && sanitized.length > rawArgs.limit) {
+      break;
+    }
+  }
+
+  const bounded = sanitized.slice(0, rawArgs.limit);
+  const scanTruncated = hasCountryFilter && !exhausted;
+  const total: number | null = exhausted
+    ? sanitized.length
+    : hasCountryFilter
+      ? null
+      : Math.max(bounded.length, upstreamTotal - droppedCount);
+  const totalIsExact = exhausted || (!hasCountryFilter && droppedCount === 0);
+  const hasMore = exhausted
+    ? sanitized.length > bounded.length
+    : hasCountryFilter
+      ? true
+      : (total ?? 0) > bounded.length;
+
+  return buildToolCallResult({
+    ok: true,
+    tool: 'search_verified_businesses',
+    filters: {
+      query: rawArgs.query ?? null,
+      role: rawArgs.role ?? null,
+      country: rawArgs.country ?? null,
+      limit: rawArgs.limit,
+    },
+    count: bounded.length,
+    total,
+    total_is_exact: totalIsExact,
+    scan_truncated: scanTruncated,
+    has_more: hasMore,
+    businesses: bounded,
+    canonical_citation_url: `${CANONICAL_RATE_ORIGIN}/businesses`,
+    observed_at: snapshotAt,
+  });
+}
+
+async function executeGetBusinessProfile(
+  rawArgs: z.infer<typeof GetBusinessProfileInputSchema>,
+  readers: McpDataReaders
+): Promise<McpToolCallResult> {
+  const snapshotAt = safeNowIso(readers);
+  const readBusinessDetail =
+    readers.getPublicBusinessDetail ??
+    DEFAULT_MCP_READERS.getPublicBusinessDetail!;
+  const detail = await readBusinessDetail(rawArgs.slug);
+  const detailRecord = isPlainRecord(detail) ? detail : null;
+  const businessRec = detailRecord
+    ? safeGetOwn(detailRecord, 'business')
+    : null;
+
+  const formattedBusiness = isPlainRecord(businessRec)
+    ? formatPublicBusinessSummary(businessRec, snapshotAt, true)
+    : null;
+  if (!formattedBusiness) {
+    return buildToolCallResult({
+      ok: true,
+      tool: 'get_business_profile',
+      found: false,
+      slug: rawArgs.slug,
+      business: null,
+      aggregate_rating_5: null,
+      approved_listing_count: 0,
+      approved_listings: [],
+      canonical_citation_url: `${CANONICAL_RATE_ORIGIN}/businesses`,
+      observed_at: snapshotAt,
+    });
+  }
+
+  const safeDetail = sanitizeBusinessDetailForMarkdown(
+    businessRec as Record<string, unknown>,
+    safeGetOwn(detailRecord!, 'listings'),
+    rawArgs.slug,
+    snapshotAt
+  );
+  const approvedRawListings = safeDetail ? safeDetail.listings : [];
+  const businessProfile = safeDetail
+    ? safeDetail.business
+    : (businessRec as unknown as PublicBusinessProfile);
+
+  const readOrgRating =
+    readers.getPublicBusinessOrganizationRating ??
+    DEFAULT_MCP_READERS.getPublicBusinessOrganizationRating!;
+  const orgRating = await readOrgRating(businessProfile).catch(() => null);
+  const fallbackRating = computeBusinessAggregateRating(
+    approvedRawListings,
+    businessProfile
+  );
+  const resolvedAgg = orgRating ?? fallbackRating ?? null;
+  const aggRec = isPlainRecord(resolvedAgg) ? resolvedAgg : null;
+  const rawAggValue = aggRec
+    ? toSafeFiniteNumberOrNull(safeGetOwn(aggRec, 'ratingValue'))
+    : null;
+  const rawAggCount = aggRec
+    ? toSafeNonNegativeInt(safeGetOwn(aggRec, 'reviewCount'), 0)
+    : 0;
+  const aggregateRating5 =
+    rawAggValue !== null &&
+    rawAggValue > 0 &&
+    rawAggValue <= 5 &&
+    rawAggCount > 0
+      ? {
+          rating_5: roundScore(rawAggValue),
+          rating_display: `★ ${roundScore(rawAggValue).toFixed(1)}/5`,
+          authentic_review_count: rawAggCount,
+        }
+      : null;
+
+  const approvedListings = approvedRawListings
+    .slice(0, MAX_MCP_RESULT_ITEMS)
+    .map((listing) => {
+      const rec = listing as unknown as Record<string, unknown>;
+      const rawCat =
+        safeStringOrNull(safeGetOwn(rec, 'item_category_slug')) ??
+        safeStringOrNull(safeGetOwn(rec, 'category_slug'));
+      const categorySlug =
+        rawCat && isCanonicalCategorySlug(rawCat) ? rawCat : null;
+      const itemSlug = safeStringOrNull(safeGetOwn(rec, 'item_slug'));
+      const rawPublicHref = safeStringOrNull(safeGetOwn(rec, 'public_href'));
+      const listingCitationUrl = rawPublicHref
+        ? buildCanonicalRateUrl(rawPublicHref)
+        : categorySlug && itemSlug && isValidSlugToken(itemSlug, 120)
+          ? buildCategoryItemCitationUrl(categorySlug, itemSlug)
+          : (safeGetOwn(formattedBusiness, 'canonical_citation_url') as string);
+      const authenticReviewCount = toSafeNonNegativeInt(
+        safeGetOwn(rec, 'authentic_review_count'),
+        0
+      );
+      const buyerRating5 =
+        authenticReviewCount > 0
+          ? resolveDisplayFiveStarRating(
+              toSafeFiniteNumberOrNull(safeGetOwn(rec, 'user_rating_weighted')),
+              toSafeFiniteNumberOrNull(safeGetOwn(rec, 'average_rating'))
+            )
+          : null;
+      const minPrice = toSafeFiniteNumberOrNull(safeGetOwn(rec, 'min_price'));
+      const priceVnd = toSafeFiniteNumberOrNull(safeGetOwn(rec, 'price_vnd'));
+      const rawItemId = safeStringOrNull(safeGetOwn(rec, 'item_id'));
+      const rawEntityType = safeStringOrNull(
+        safeGetOwn(rec, 'item_entity_type')
+      );
+      return {
+        id: sanitizeMcpPublicText(safeGetOwn(rec, 'id'), 80),
+        item_id: rawItemId ? sanitizeMcpPublicText(rawItemId, 80) : null,
+        slug: itemSlug ? sanitizeMcpPublicText(itemSlug, 120) : null,
+        title: sanitizeMcpPublicText(
+          safeStringOrEmpty(safeGetOwn(rec, 'title')) ||
+            safeStringOrEmpty(safeGetOwn(rec, 'item_name')),
+          200
+        ),
+        category: categorySlug,
+        entity_type: rawEntityType
+          ? sanitizeMcpPublicText(rawEntityType, 32)
+          : null,
+        listing_kind: sanitizeMcpPublicText(
+          safeGetOwn(rec, 'listing_kind'),
+          32
+        ),
+        relationship_role: sanitizeMcpPublicText(
+          safeGetOwn(rec, 'relationship_role'),
+          32
+        ),
+        buyer_rating_5: buyerRating5,
+        buyer_rating_display:
+          buyerRating5 !== null ? `★ ${buyerRating5.toFixed(1)}/5` : null,
+        authentic_review_count: authenticReviewCount,
+        min_price_vnd:
+          minPrice !== null && minPrice > 0
+            ? minPrice
+            : priceVnd !== null && priceVnd > 0
+              ? priceVnd
+              : null,
+        province: safeStringOrNull(safeGetOwn(rec, 'province'))
+          ? sanitizeMcpPublicText(safeGetOwn(rec, 'province'), 80)
+          : null,
+        canonical_citation_url: listingCitationUrl,
+      };
+    });
+
+  const approvedCount = Math.max(
+    approvedRawListings.length,
+    toSafeNonNegativeInt(
+      safeGetOwn(formattedBusiness, 'approved_listing_count'),
+      0
+    )
+  );
+  setOwnProperty(formattedBusiness, 'approved_listing_count', approvedCount);
+
+  return buildToolCallResult({
+    ok: true,
+    tool: 'get_business_profile',
+    found: true,
+    slug: safeGetOwn(formattedBusiness, 'slug'),
+    business: formattedBusiness,
+    aggregate_rating_5: aggregateRating5,
+    approved_listing_count: approvedCount,
+    approved_listings_returned: approvedListings.length,
+    approved_listings: approvedListings,
+    canonical_citation_url: safeGetOwn(
+      formattedBusiness,
+      'canonical_citation_url'
+    ),
+    observed_at: safeGetOwn(formattedBusiness, 'observed_at'),
+  });
+}
+
+async function executeGetMerchantTrustProfile(
+  rawArgs: z.infer<typeof GetMerchantTrustProfileInputSchema>,
+  readers: McpDataReaders
+): Promise<McpToolCallResult> {
+  const locale = normalizeRateLocale(rawArgs.locale);
+  const snapshotAt = safeNowIso(readers);
+  const identifier = rawArgs.id ?? rawArgs.slug!;
+  const readMerchant =
+    readers.getCachedMerchantProfileById ??
+    DEFAULT_MCP_READERS.getCachedMerchantProfileById!;
+  let rawProfile = await readMerchant(identifier);
+  if (!isPlainRecord(rawProfile) && identifier.toLowerCase() !== identifier) {
+    rawProfile = await readMerchant(identifier.toLowerCase());
+  }
+  if (!isPlainRecord(rawProfile)) {
+    return buildToolCallResult({
+      ok: true,
+      tool: 'get_merchant_trust_profile',
+      found: false,
+      query: {
+        id: rawArgs.id ?? null,
+        slug: rawArgs.slug ?? null,
+      },
+      merchant: null,
+      listings: [],
+      listing_count: 0,
+      canonical_citation_url: `${CANONICAL_RATE_ORIGIN}/merchants`,
+      observed_at: snapshotAt,
+    });
+  }
+
+  const merchantProfile = rawProfile as unknown as MerchantProfileDetail;
+  const publicProfile = withPublicReviewRisk(merchantProfile);
+  const profileRec = publicProfile as unknown as Record<string, unknown>;
+  const safeId = sanitizeMcpPublicText(safeGetOwn(profileRec, 'id'), 120);
+  const rawSlug = safeStringOrNull(safeGetOwn(profileRec, 'slug'));
+  const safeSlug = rawSlug ? sanitizeMcpPublicText(rawSlug, 120) : null;
+  const canonicalUrl = buildSafeMerchantCitationUrl(
+    safeId || safeSlug,
+    `${CANONICAL_RATE_ORIGIN}/merchants`
+  );
+  const observedAt =
+    resolveValidIsoTimestamp(safeGetOwn(profileRec, 'updated_at')) ??
+    snapshotAt;
+  const { dosafeRiskScore, reviewRiskScore, riskScore, trustScore } =
+    resolveSafeMerchantRiskBundle(merchantProfile);
+  const storeRating5 = resolveDisplayFiveStarRating(
+    toSafeFiniteNumberOrNull(safeGetOwn(profileRec, 'rating_star'))
+  );
+  const rawLocation = safeStringOrNull(safeGetOwn(profileRec, 'location'));
+  const rawListings = denseArrayElements<unknown>(
+    safeGetOwn(profileRec, 'listings'),
+    200
+  ).filter((entry): entry is Record<string, unknown> => isPlainRecord(entry));
+
+  const listings = rawListings.slice(0, MAX_MCP_RESULT_ITEMS).map((entry) => {
+    const rawMaster = safeGetOwn(entry, 'master_product');
+    const master = isPlainRecord(rawMaster) ? rawMaster : null;
+    const rawCategory = master
+      ? safeStringOrNull(safeGetOwn(master, 'category_slug'))
+      : null;
+    const categorySlug =
+      rawCategory && isCanonicalCategorySlug(rawCategory) ? rawCategory : null;
+    const masterSlug = master
+      ? safeStringOrNull(safeGetOwn(master, 'slug'))
+      : null;
+    const masterName = master
+      ? safeStringOrEmpty(safeGetOwn(master, 'name'))
+      : '';
+    const title = sanitizeMcpPublicText(
+      safeStringOrEmpty(safeGetOwn(entry, 'title')) || masterName,
+      200
+    );
+    const rawDisplayNames = master ? safeGetOwn(master, 'display_names') : null;
+    const localizedDisplayName = isPlainRecord(rawDisplayNames)
+      ? safeStringOrNull(safeGetOwn(rawDisplayNames, locale))
+      : null;
+    const displayName = localizedDisplayName
+      ? sanitizeMcpPublicText(localizedDisplayName, 240)
+      : master && masterSlug
+        ? sanitizeMcpDisplayName(
+            {
+              slug: masterSlug,
+              name: masterName || title,
+              brand: safeStringOrNull(safeGetOwn(master, 'brand')),
+              category_slug: categorySlug,
+            },
+            locale,
+            categorySlug
+          )
+        : title;
+    const rawDiscount = safeGetOwn(entry, 'discount_analysis');
+    const discountRec = isPlainRecord(rawDiscount) ? rawDiscount : null;
+    const rawVerdict = discountRec
+      ? safeStringOrNull(safeGetOwn(discountRec, 'verdict'))
+      : null;
+    const listingRating5 = resolveDisplayFiveStarRating(
+      toSafeFiniteNumberOrNull(safeGetOwn(entry, 'rating_star'))
+    );
+    const listingCitationUrl =
+      categorySlug && masterSlug && isValidSlugToken(masterSlug, 120)
+        ? buildCategoryItemCitationUrl(categorySlug, masterSlug)
+        : canonicalUrl;
+    return {
+      id: sanitizeMcpPublicText(safeGetOwn(entry, 'id'), 80),
+      title,
+      display_name: displayName,
+      master_slug: masterSlug ? sanitizeMcpPublicText(masterSlug, 120) : null,
+      category: categorySlug,
+      price_current: toSafeFiniteNumberOrNull(
+        safeGetOwn(entry, 'price_current')
+      ),
+      currency: normalizePriceCurrency(
+        safeStringOrNull(safeGetOwn(entry, 'currency'))
+      ),
+      rating_5: listingRating5,
+      rating_display:
+        listingRating5 !== null ? `★ ${listingRating5.toFixed(1)}/5` : null,
+      rating_count: toSafeNonNegativeInt(safeGetOwn(entry, 'rating_count'), 0),
+      discount_verdict: rawVerdict
+        ? sanitizeMcpPublicText(rawVerdict, 40)
+        : null,
+      listing_url: sanitizeExternalOfferUrl(safeGetOwn(entry, 'url')),
+      canonical_citation_url: listingCitationUrl,
+    };
+  });
+
+  const merchantPayload = {
+    id: safeId,
+    slug: safeSlug,
+    name: sanitizeMcpPublicText(safeGetOwn(profileRec, 'name'), 160),
+    platform: sanitizeMcpPublicText(safeGetOwn(profileRec, 'platform'), 40),
+    is_official: safeBoolean(safeGetOwn(profileRec, 'is_official')),
+    location: rawLocation ? sanitizeMcpPublicText(rawLocation, 120) : null,
+    store_url: sanitizeExternalOfferUrl(safeGetOwn(profileRec, 'url')),
+    store_rating_5: storeRating5,
+    store_rating_display:
+      storeRating5 !== null ? `★ ${storeRating5.toFixed(1)}/5` : null,
+    follower_count: toSafeNonNegativeInt(
+      safeGetOwn(profileRec, 'follower_count'),
+      0
+    ),
+    product_count: toSafeNonNegativeInt(
+      safeGetOwn(profileRec, 'product_count'),
+      rawListings.length
+    ),
+    dosafe_risk_score: dosafeRiskScore,
+    review_risk_score: reviewRiskScore,
+    risk_score: riskScore,
+    trust_score: trustScore,
+    canonical_citation_url: canonicalUrl,
+    observed_at: observedAt,
+  };
+
+  return buildToolCallResult({
+    ok: true,
+    tool: 'get_merchant_trust_profile',
+    found: true,
+    query: {
+      id: rawArgs.id ?? null,
+      slug: rawArgs.slug ?? null,
+    },
+    merchant: merchantPayload,
+    listing_count: rawListings.length,
+    listings_returned: listings.length,
+    listings,
+    canonical_citation_url: canonicalUrl,
+    observed_at: observedAt,
+  });
+}
+
 class JsonPayloadGuardError extends Error {
   public readonly rpcCode: number;
   constructor(rpcCode: number, message: string) {
@@ -5974,6 +7636,10 @@ function resolveMcpReaders(customReaders: unknown): McpDataReaders {
     'getPlaceLocationFacets',
     'getCachedItemBySlug',
     'getCachedItemRelations',
+    'listPublicBusinesses',
+    'getPublicBusinessDetail',
+    'getPublicBusinessOrganizationRating',
+    'getItemSlugsFor',
     'nowIso',
   ];
 
@@ -6100,6 +7766,34 @@ function resolveMcpReaders(customReaders: unknown): McpDataReaders {
       typeof safeGetOwn(customReaders, 'getCachedBankTypeFacets') !== 'function'
     ) {
       setOwnProperty(readers, 'getCachedBankTypeFacets', async () => []);
+    }
+    if (
+      typeof safeGetOwn(customReaders, 'listPublicBusinesses') !== 'function'
+    ) {
+      setOwnProperty(readers, 'listPublicBusinesses', async () => ({
+        businesses: [],
+        total: 0,
+      }));
+    }
+    if (
+      typeof safeGetOwn(customReaders, 'getPublicBusinessDetail') !== 'function'
+    ) {
+      setOwnProperty(readers, 'getPublicBusinessDetail', async () => null);
+    }
+    if (
+      typeof safeGetOwn(
+        customReaders,
+        'getPublicBusinessOrganizationRating'
+      ) !== 'function'
+    ) {
+      setOwnProperty(
+        readers,
+        'getPublicBusinessOrganizationRating',
+        async () => null
+      );
+    }
+    if (typeof safeGetOwn(customReaders, 'getItemSlugsFor') !== 'function') {
+      setOwnProperty(readers, 'getItemSlugsFor', async () => null);
     }
   }
 
@@ -6477,7 +8171,7 @@ export async function handleMcpHttpPost(
       return jsonRpcResultResponse(
         requestId,
         {
-          resourceTemplates: [],
+          resourceTemplates: MCP_RESOURCE_TEMPLATE_DEFINITIONS,
         },
         activeProtocolVersion
       );
@@ -6495,39 +8189,69 @@ export async function handleMcpHttpPost(
           activeProtocolVersion
         );
       }
+      const paramKeys = Object.keys(rawParams);
+      for (let i = 0; i < paramKeys.length; i += 1) {
+        const key = paramKeys[i]!;
+        if (
+          isUnsafeObjectKey(key) ||
+          !MCP_RESOURCE_READ_ALLOWED_PARAMS.has(key)
+        ) {
+          return jsonRpcErrorResponse(
+            200,
+            requestId,
+            -32602,
+            `Invalid params: unexpected resources/read parameter "${sanitizeMcpPublicText(key, 64)}"`,
+            undefined,
+            undefined,
+            activeProtocolVersion
+          );
+        }
+      }
       const rawUri = Object.hasOwn(rawParams, 'uri')
         ? rawParams.uri
         : undefined;
-      const resourceOutcome = resolveMcpResourceRead(rawUri);
-      if (resourceOutcome.kind === 'invalid_params') {
+      try {
+        const resourceOutcome = await resolveMcpResourceRead(rawUri, readers);
+        if (resourceOutcome.kind === 'invalid_params') {
+          return jsonRpcErrorResponse(
+            200,
+            requestId,
+            -32602,
+            resourceOutcome.message,
+            undefined,
+            undefined,
+            activeProtocolVersion
+          );
+        }
+        if (resourceOutcome.kind === 'not_found') {
+          return jsonRpcErrorResponse(
+            200,
+            requestId,
+            -32002,
+            `Resource not found: ${sanitizeMcpPublicText(resourceOutcome.uri, 128)}`,
+            { uri: resourceOutcome.uri },
+            undefined,
+            activeProtocolVersion
+          );
+        }
+        return jsonRpcResultResponse(
+          requestId,
+          {
+            contents: [resourceOutcome.content],
+          },
+          activeProtocolVersion
+        );
+      } catch {
         return jsonRpcErrorResponse(
           200,
           requestId,
-          -32602,
-          resourceOutcome.message,
+          -32603,
+          'Temporary service error while reading verified resource. Please retry shortly.',
           undefined,
           undefined,
           activeProtocolVersion
         );
       }
-      if (resourceOutcome.kind === 'not_found') {
-        return jsonRpcErrorResponse(
-          200,
-          requestId,
-          -32002,
-          `Resource not found: ${sanitizeMcpPublicText(resourceOutcome.uri, 128)}`,
-          { uri: resourceOutcome.uri },
-          undefined,
-          activeProtocolVersion
-        );
-      }
-      return jsonRpcResultResponse(
-        requestId,
-        {
-          contents: [resourceOutcome.content],
-        },
-        activeProtocolVersion
-      );
     }
 
     if (method === 'prompts/list') {
@@ -6940,6 +8664,81 @@ export async function handleMcpHttpPost(
             );
           }
 
+          case 'search_verified_businesses': {
+            const parsed =
+              SearchVerifiedBusinessesInputSchema.safeParse(safeToolArgs);
+            if (!parsed.success) {
+              return jsonRpcErrorResponse(
+                200,
+                requestId,
+                -32602,
+                formatZodIssuesForMcp(parsed.error.issues),
+                undefined,
+                undefined,
+                activeProtocolVersion
+              );
+            }
+            const result = await executeSearchVerifiedBusinesses(
+              parsed.data,
+              readers
+            );
+            return jsonRpcResultResponse(
+              requestId,
+              result as unknown as Record<string, unknown>,
+              activeProtocolVersion
+            );
+          }
+
+          case 'get_business_profile': {
+            const parsed =
+              GetBusinessProfileInputSchema.safeParse(safeToolArgs);
+            if (!parsed.success) {
+              return jsonRpcErrorResponse(
+                200,
+                requestId,
+                -32602,
+                formatZodIssuesForMcp(parsed.error.issues),
+                undefined,
+                undefined,
+                activeProtocolVersion
+              );
+            }
+            const result = await executeGetBusinessProfile(
+              parsed.data,
+              readers
+            );
+            return jsonRpcResultResponse(
+              requestId,
+              result as unknown as Record<string, unknown>,
+              activeProtocolVersion
+            );
+          }
+
+          case 'get_merchant_trust_profile': {
+            const parsed =
+              GetMerchantTrustProfileInputSchema.safeParse(safeToolArgs);
+            if (!parsed.success) {
+              return jsonRpcErrorResponse(
+                200,
+                requestId,
+                -32602,
+                formatZodIssuesForMcp(parsed.error.issues),
+                undefined,
+                undefined,
+                activeProtocolVersion
+              );
+            }
+            const result = await executeGetMerchantTrustProfile(
+              parsed.data,
+              readers
+            );
+            return jsonRpcResultResponse(
+              requestId,
+              result as unknown as Record<string, unknown>,
+              activeProtocolVersion
+            );
+          }
+
           default:
             return jsonRpcErrorResponse(
               200,
@@ -7050,6 +8849,13 @@ export function buildRateWellKnownMcpDescriptor(): Record<string, unknown> {
       description: resource.description,
       mimeType: resource.mimeType,
     })),
+    resourceTemplates: MCP_RESOURCE_TEMPLATE_DEFINITIONS.map((template) => ({
+      uriTemplate: template.uriTemplate,
+      name: template.name,
+      title: template.title,
+      description: template.description,
+      mimeType: template.mimeType,
+    })),
     prompts: MCP_PROMPT_DEFINITIONS.map((prompt) => ({
       name: prompt.name,
       title: prompt.title,
@@ -7152,7 +8958,7 @@ export function buildRateLlmsTxt(): string {
       '',
       '### Read-Only MCP Tools (`POST /api/mcp`)',
       '',
-      'The 9 product-bearing tools (`search_verified_catalog`, `get_22_store_offers_and_price_truth`, `compare_devices_by_use_case`, `audit_listing_url`, `get_genuine_deals`, `optimize_combo_cart`, `calculate_effective_price`, `get_chain_branches`, `get_item_relations`) accept optional `locale` (`vi`, `en`, `cs`; defaults to `vi`) and return an additive canonical `display_name` while keeping raw `name` unchanged.',
+      'The 10 localized tools (`search_verified_catalog`, `get_22_store_offers_and_price_truth`, `compare_devices_by_use_case`, `audit_listing_url`, `get_genuine_deals`, `optimize_combo_cart`, `calculate_effective_price`, `get_chain_branches`, `get_item_relations`, `get_merchant_trust_profile`) accept optional `locale` (`vi`, `en`, `cs`; defaults to `vi`) and return an additive canonical `display_name` while keeping raw `name` unchanged.',
       '',
       '1. `search_verified_catalog`: Search normalized products and items across all 38 category slugs (see "38 Canonical Categories" below) with brand, price floor/ceiling (VND, or PCT rates for `bank-savings`), place location (`province`, `district`), chain `sector`, `bankType`, and rating sort (`limit <= 10`). Excludes sold-out and implausibly low bait-price listings. A category with no published items yet returns empty results.',
       '2. `get_22_store_offers_and_price_truth`: Fetch verified in-stock offers across all 22 Vietnamese retail platforms, historical floor/median price truth, Deal Radar fake-sale flags, Bayesian rating (`k = 3`, prior `4.2`), and 6-axis Review Trust Model v2 summary for a product slug (`limit <= 10`).',
@@ -7165,12 +8971,22 @@ export function buildRateLlmsTxt(): string {
       '9. `get_place_location_facets`: Return Vietnam `province` and `district` item counts for any of the 12 Place categories (`restaurants`, `cafes`, `hotels`, `homestays`, `dental-clinics`, `gyms-fitness`, `spas-aesthetics`, `english-centers`, `real-estate-projects`, `bank-branches`, `hospitals-clinics`, `schools`), with optional `province` filtering.',
       '10. `get_item_relations`: Resolve a published Item or catalog slug and return outgoing and incoming `item_relations` (`part_of_chain`, `developed_by`, `built_by`, `managed_by`, `issued_by`, `made_by`, `provided_by`) with localized relation labels, 5-star normalized ratings, reverse stats, and canonical item URLs.',
       '11. `get_bank_type_facets`: Return canonical `bank_type` classification counts (`state_owned`, `joint_stock`, `foreign`, `digital_bank`) with localized English and Vietnamese labels for published bank organizations on Rate.vn.',
+      '12. `search_verified_businesses`: Search domain-verified public businesses by optional `query`, `role`, 2-letter ISO `country`, and `limit` (1..10) with zero private contact data.',
+      '13. `get_business_profile`: Fetch a verified public business profile by `slug` with roles, verification status, website, approved listings (max 10), and 5-star aggregate rating.',
+      '14. `get_merchant_trust_profile`: Direct merchant trust lookup by `id` or `slug` returning DOSafe scam risk, AI review risk (`null` when unanalyzed), 5-star store rating, and verified listings.',
       '',
       '### Read-Only MCP Resources (`resources/list`, `resources/read`)',
       '',
       `- \`${MCP_RESOURCE_URI_LLMS_TXT}\` (\`text/markdown\`): Concise Rate.vn agent guide, canonical URLs, and endpoint/tool map.`,
       `- \`${MCP_RESOURCE_URI_CATALOG_CATEGORIES}\` (\`application/json\`): Canonical 38-category catalog, entity types (\`product\`, \`service\`, \`place\`, \`organization\`), and canonical URL patterns.`,
       `- \`${MCP_RESOURCE_URI_TRUST_MODEL}\` (\`text/markdown\`): Rate.vn Review Trust Model v2 (6 axes), Bayesian smoothing, Wilson ranking, 5-star display scale, and DOSafe dual merchant risk.`,
+      '',
+      '### Dynamic MCP Resource Templates (`resources/templates/list`, `resources/read`)',
+      '',
+      `- \`${MCP_RESOURCE_TEMPLATE_URI_PRODUCT}\` (\`text/markdown\`): Markdown Truth Card for a canonical product/item with 5-star ratings and 22-store floor prices.`,
+      `- \`${MCP_RESOURCE_TEMPLATE_URI_MERCHANT}\` (\`text/markdown\`): Markdown Trust Profile for a Rate.vn storefront by \`id\` or \`slug\`.`,
+      `- \`${MCP_RESOURCE_TEMPLATE_URI_BUSINESS}\` (\`text/markdown\`): Markdown profile for a domain-verified Rate.vn business by \`slug\`.`,
+      `- \`${MCP_RESOURCE_TEMPLATE_URI_VERSUS}\` (\`text/markdown\`): Head-to-head Markdown comparison for two same-category Rate.vn slugs.`,
       '',
       '### MCP Workflow Prompts (`prompts/list`, `prompts/get`)',
       '',
@@ -7212,7 +9028,7 @@ export function buildRateLlmsTxt(): string {
       '',
       '## AI Discovery & Markdown Content Negotiation',
       '',
-      '- [Full AI Knowledge Digest (/llms-full.txt)](https://rate.vn/llms-full.txt): Comprehensive Markdown reference covering all 11 MCP tools, 38 categories, strict 5-star rating policy, 6-axis Review Trust Model v2, Price Truth engine, REST API v1, and Markdown content negotiation.',
+      `- [Full AI Knowledge Digest (/llms-full.txt)](https://rate.vn/llms-full.txt): Comprehensive Markdown reference covering all ${MCP_TOOL_DEFINITIONS.length} MCP tools, ${MCP_RESOURCE_TEMPLATE_DEFINITIONS.length} dynamic resource templates, 38 categories, strict 5-star rating policy, 6-axis Review Trust Model v2, Price Truth engine, REST API v1, and Markdown content negotiation.`,
       '- [RFC 9727 API Catalog](https://rate.vn/.well-known/api-catalog): Machine-readable JSON linkset (`application/linkset+json`) linking OpenAPI, developer docs, health status, MCP descriptor, `/llms.txt`, and `/llms-full.txt`.',
       '- [XML Sitemap](https://rate.vn/sitemap.xml): Canonical URLs and last-modified timestamps for published items, categories, and merchants.',
       `- [OpenSearch 1.1 Site Search Descriptor](${CANONICAL_RATE_ORIGIN}/opensearch.xml): Browser and agent site-search template (\`${CANONICAL_RATE_ORIGIN}/inspect?q={searchTerms}\`) for inspecting products, URLs, and stores.`,
@@ -7279,7 +9095,7 @@ export function buildRateLlmsFullTxt(): string {
       `- Descriptor: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
       `- Supported Protocol Versions: ${SUPPORTED_MCP_PROTOCOL_VERSIONS.map((v) => `\`${v}\``).join(', ')}`,
       `- Limits: Public read-only, no API key required, body <= ${MAX_MCP_BODY_BYTES} bytes, max ${MAX_MCP_RESULT_ITEMS} items per call, ${MCP_RATE_LIMIT_MAX_REQUESTS} req/min per IP.`,
-      '- Localization: The 9 product-bearing tools accept optional `locale` (`vi`, `en`, `cs`; defaults to `vi`) and add localized `display_name` while preserving raw `name`.',
+      '- Localization: The 10 localized tools accept optional `locale` (`vi`, `en`, `cs`; defaults to `vi`) and add localized `display_name` while preserving raw `name`.',
       '',
       ...toolDetails,
       '',
@@ -7288,6 +9104,13 @@ export function buildRateLlmsFullTxt(): string {
       ...MCP_RESOURCE_DEFINITIONS.map(
         (resource) =>
           `- \`${resource.uri}\` (\`${resource.mimeType}\`) - ${resource.title}: ${resource.description}`
+      ),
+      '',
+      '### Dynamic MCP Resource Templates (`resources/templates/list`, `resources/read`)',
+      '',
+      ...MCP_RESOURCE_TEMPLATE_DEFINITIONS.map(
+        (template) =>
+          `- \`${template.uriTemplate}\` (\`${template.mimeType}\`) - ${template.title}: ${template.description}`
       ),
       '',
       '### MCP Workflow Prompts (`prompts/list`, `prompts/get`)',
