@@ -18,6 +18,7 @@ import {
 } from '@/server/rate';
 import {
   PUBLIC_API_CORS_HEADERS,
+  SUPPORTED_PLATFORM_SLUGS,
   jsonApiError,
   splitComparePinToken,
 } from '@/server/rate/api-handler';
@@ -102,6 +103,7 @@ type LocaleMessagesEntry =
   (typeof LOCALE_MESSAGES)[keyof typeof LOCALE_MESSAGES];
 
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const HAS_CONTROL_CHAR_RE = /\p{Cc}/u;
 const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
@@ -730,9 +732,39 @@ export async function GET(request: NextRequest) {
     }
 
     if (cleanPath === '/deals') {
+      const rawCatParam = searchParams.get('cat');
+      const cleanedCat =
+        rawCatParam !== null &&
+        rawCatParam.length <= 64 &&
+        !HAS_LONE_SURROGATE_RE.test(rawCatParam) &&
+        !HAS_CONTROL_CHAR_RE.test(rawCatParam)
+          ? rawCatParam.trim().toLowerCase()
+          : '';
+      const dealsCategory: CanonicalCategorySlug | 'all' =
+        cleanedCat &&
+        !UNSAFE_KEYS.has(cleanedCat) &&
+        isCanonicalCategorySlug(cleanedCat)
+          ? cleanedCat
+          : 'all';
+
+      const rawPlatformParam = searchParams.get('platform');
+      const cleanedPlatform =
+        rawPlatformParam !== null &&
+        rawPlatformParam.length <= 64 &&
+        !HAS_LONE_SURROGATE_RE.test(rawPlatformParam) &&
+        !HAS_CONTROL_CHAR_RE.test(rawPlatformParam)
+          ? rawPlatformParam.trim().toLowerCase()
+          : '';
+      const dealsPlatform =
+        cleanedPlatform &&
+        !UNSAFE_KEYS.has(cleanedPlatform) &&
+        SUPPORTED_PLATFORM_SLUGS.has(cleanedPlatform)
+          ? cleanedPlatform
+          : 'all';
+
       const radar = await getCrossPlatformDealRadar({
-        categorySlug: 'all',
-        platform: 'all',
+        categorySlug: dealsCategory,
+        platform: dealsPlatform,
         limit: 15,
       });
       return markdownResponse(

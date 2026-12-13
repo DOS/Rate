@@ -487,6 +487,11 @@ async function main() {
       expectedCookie,
       `${prefixed} persists NEXT_LOCALE=${expectedCookie}`
     );
+    assert.equal(
+      res.headers.get('link'),
+      null,
+      `${prefixed} 308 redirect must not emit discovery Link headers`
+    );
   }
 
   // Linear-time guard against ReDoS across all compiled matchers (growth ratio, DOS/Rate#3117).
@@ -522,6 +527,10 @@ async function main() {
     '/LLMS-FULL.TXT',
     '/.well-known/mcp.json',
     '/.WELL-KNOWN/mcp.json',
+    '/.well-known/agent-card.json',
+    '/.WELL-KNOWN/agent-card.json',
+    '/.well-known/ai-plugin.json',
+    '/.WELL-KNOWN/ai-plugin.json',
     '/.well-known/api-catalog',
     '/.WELL-KNOWN/api-catalog',
     '/api/mcp',
@@ -601,7 +610,7 @@ async function main() {
   }
 
   const expectedLinkHeader =
-    '</.well-known/api-catalog>; rel="api-catalog", </.well-known/mcp.json>; rel="mcp", </llms.txt>; rel="alternate"; type="text/plain", </llms-full.txt>; rel="alternate"; type="text/plain", </opensearch.xml>; rel="search"; type="application/opensearchdescription+xml"';
+    '</.well-known/api-catalog>; rel="api-catalog", </.well-known/mcp.json>; rel="mcp", </.well-known/agent-card.json>; rel="agent-card", </llms.txt>; rel="alternate"; type="text/plain", </llms-full.txt>; rel="alternate"; type="text/plain", </opensearch.xml>; rel="search"; type="application/opensearchdescription+xml"';
 
   // DOS/Rate#2688, #2703, #3729: Accept: text/markdown negotiates clean Markdown rewrites on
   // negotiable public paths, while browsers / HTML / RSC / prefetch keep HTML
@@ -691,8 +700,101 @@ async function main() {
     );
     assert.equal(
       htmlRes.headers.get('link'),
+      `${expectedLinkHeader}, <https://rate.vn${negotiablePath}>; rel="alternate"; type="text/markdown"`,
+      `${negotiablePath} HTML response carries API discovery + Markdown alternate Link header`
+    );
+  }
+
+  // Normalized HTML Markdown alternate Link header on trailing-slash / mixed-case paths,
+  // and omission of Markdown alternate Link header on non-negotiable HTML pages.
+  for (const [rawPath, expectedCleanPath] of [
+    ['/DEALS/', '/deals'],
+    ['/Smartphones/nokia-8.1/', '/smartphones/nokia-8.1'],
+    ['/Businesses/Cellphones-Com-Vn/', '/businesses/cellphones-com-vn'],
+  ] as const) {
+    const htmlRes = localeProxy(
+      new NextRequest(`https://rate.vn${rawPath}`, {
+        headers: {
+          host: 'rate.vn',
+          'x-forwarded-proto': 'https',
+          accept: 'text/html',
+        },
+      })
+    );
+    assert.equal(
+      htmlRes.headers.get('link'),
+      `${expectedLinkHeader}, <https://rate.vn${expectedCleanPath}>; rel="alternate"; type="text/markdown"`,
+      `${rawPath} HTML response emits normalized Markdown alternate Link header`
+    );
+  }
+
+  // HTML Markdown alternate Link preserves validated resource-selecting query
+  // params (leaderboard cat/criterion, deals cat/platform, product ?v=) and
+  // strips tracking, unknown, default, or unsafe params.
+  for (const [rawUrl, expectedAlternateHref] of [
+    [
+      'https://rate.vn/leaderboard?cat=laptops&criterion=camera',
+      'https://rate.vn/leaderboard?cat=laptops&criterion=camera',
+    ],
+    [
+      'https://rate.vn/LEADERBOARD/?cat=LAPTOPS&criterion=CAMERA&utm_source=x',
+      'https://rate.vn/leaderboard?cat=laptops&criterion=camera',
+    ],
+    [
+      'https://rate.vn/leaderboard?cat=__proto__&criterion=evil%0d%0a',
+      'https://rate.vn/leaderboard',
+    ],
+    [
+      'https://rate.vn/deals?cat=laptops&platform=shopee&utm_source=ai',
+      'https://rate.vn/deals?cat=laptops&platform=shopee',
+    ],
+    [
+      'https://rate.vn/deals?cat=all&platform=unknown&foo=bar',
+      'https://rate.vn/deals',
+    ],
+    [
+      'https://rate.vn/smartphones/nokia-8.1?v=128GB&utm_medium=ref',
+      'https://rate.vn/smartphones/nokia-8.1?v=128gb',
+    ],
+    [
+      'https://rate.vn/smartphones/nokia-8.1?v=../bad&cat=laptops',
+      'https://rate.vn/smartphones/nokia-8.1',
+    ],
+  ] as const) {
+    const htmlRes = localeProxy(
+      new NextRequest(rawUrl, {
+        headers: {
+          host: 'rate.vn',
+          'x-forwarded-proto': 'https',
+          accept: 'text/html',
+        },
+      })
+    );
+    assert.equal(
+      htmlRes.headers.get('link'),
+      `${expectedLinkHeader}, <${expectedAlternateHref}>; rel="alternate"; type="text/markdown"`,
+      `${rawUrl} HTML response preserves validated Markdown alternate query params`
+    );
+  }
+
+  for (const nonNegotiableHtmlPath of [
+    '/login',
+    '/watchlist',
+    '/__nonexistent-agent-probe',
+  ]) {
+    const htmlRes = localeProxy(
+      new NextRequest(`https://rate.vn${nonNegotiableHtmlPath}`, {
+        headers: {
+          host: 'rate.vn',
+          'x-forwarded-proto': 'https',
+          accept: 'text/html',
+        },
+      })
+    );
+    assert.equal(
+      htmlRes.headers.get('link'),
       expectedLinkHeader,
-      `${negotiablePath} HTML response carries API discovery Link header`
+      `${nonNegotiableHtmlPath} HTML response must not emit a Markdown alternate Link header`
     );
   }
 
@@ -1073,18 +1175,90 @@ async function main() {
     `${expectedLinkHeader}, <https://rate.vn/leaderboard>; rel="canonical"`
   );
 
-  const nonLbQueryRes = localeProxy(
-    new NextRequest('https://rate.vn/deals?cat=laptops&criterion=camera', {
-      headers: {
-        host: 'rate.vn',
-        'x-forwarded-proto': 'https',
-        accept: 'text/markdown',
-      },
-    })
+  // /deals forwards validated lowercase cat and platform only on /deals
+  // (normalizing case/trailing slash, verifying HMAC proof + HEAD support,
+  // and omitting criterion, default "all", unknown, and unsafe inputs).
+  for (const [dealsReqUrl, method] of [
+    [
+      'https://rate.vn/deals?cat=laptops&platform=shopee&criterion=camera',
+      'GET',
+    ],
+    ['https://rate.vn/DEALS/?cat=LAPTOPS&platform=SHOPEE', 'GET'],
+    ['https://rate.vn/deals?cat=LAPTOPS&platform=SHOPEE', 'HEAD'],
+  ] as const) {
+    const dealsFilterRes = localeProxy(
+      new NextRequest(dealsReqUrl, {
+        method,
+        headers: {
+          host: 'rate.vn',
+          'x-forwarded-proto': 'https',
+          accept: 'text/markdown',
+        },
+      })
+    );
+    assert.equal(
+      dealsFilterRes.headers.get('x-middleware-rewrite'),
+      'https://rate.vn/api/v1/rate/markdown?path=%2Fdeals&locale=vi&cat=laptops&platform=shopee',
+      `${method} ${dealsReqUrl} must normalize and forward cat + platform`
+    );
+    assert.equal(
+      dealsFilterRes.headers.get('link'),
+      `${expectedLinkHeader}, <https://rate.vn/deals>; rel="canonical"`
+    );
+    assert.equal(
+      verifyMarkdownNegotiationProof(
+        dealsFilterRes.headers.get(
+          `x-middleware-request-${MARKDOWN_NEGOTIATED_HEADER}`
+        ),
+        '/deals',
+        'vi',
+        false
+      ),
+      true,
+      `${method} ${dealsReqUrl} must attach a valid HMAC negotiation proof`
+    );
+  }
+
+  for (const omittedDealsUrl of [
+    'https://rate.vn/deals?cat=all&platform=all',
+    'https://rate.vn/deals?cat=unknown-cat&platform=unknown-mall',
+    'https://rate.vn/deals?cat=toString&platform=valueOf',
+    'https://rate.vn/deals?cat=__proto__&platform=constructor',
+    'https://rate.vn/deals?cat=prototype&platform=   ',
+    'https://rate.vn/deals?cat=laptops%0d%0a&platform=shopee%00',
+    `https://rate.vn/deals?cat=${'a'.repeat(65)}&platform=${'b'.repeat(65)}`,
+  ]) {
+    const res = localeProxy(
+      new NextRequest(omittedDealsUrl, {
+        headers: {
+          host: 'rate.vn',
+          'x-forwarded-proto': 'https',
+          accept: 'text/markdown',
+        },
+      })
+    );
+    assert.equal(
+      res.headers.get('x-middleware-rewrite'),
+      'https://rate.vn/api/v1/rate/markdown?path=%2Fdeals&locale=vi',
+      `${omittedDealsUrl} must omit invalid, default, or unsafe /deals query params`
+    );
+  }
+
+  const nonFilterQueryRes = localeProxy(
+    new NextRequest(
+      'https://rate.vn/compare?cat=laptops&criterion=camera&platform=shopee',
+      {
+        headers: {
+          host: 'rate.vn',
+          'x-forwarded-proto': 'https',
+          accept: 'text/markdown',
+        },
+      }
+    )
   );
   assert.equal(
-    nonLbQueryRes.headers.get('x-middleware-rewrite'),
-    'https://rate.vn/api/v1/rate/markdown?path=%2Fdeals&locale=vi'
+    nonFilterQueryRes.headers.get('x-middleware-rewrite'),
+    'https://rate.vn/api/v1/rate/markdown?path=%2Fcompare&locale=vi'
   );
 
   // Category/item product routes forward valid ?v= while keeping canonical Link header
