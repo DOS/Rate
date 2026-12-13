@@ -42,16 +42,35 @@ for (const [index, path] of LIMITED_PATHS.entries()) {
     const id = 1 + Math.floor(Math.random() * 250);
     const client = `198.51.${100 + index * 10 + testInfo.retry}.${id}`;
     const headers = { 'x-forwarded-for': client };
+    const startedAt = performance.now();
     for (let i = 0; i < 30; i++) {
       const res = await request.get(path, { headers });
       expect(res.status(), `request ${i + 1}`).toBe(400);
     }
     const limited = await request.get(path, { headers });
+    const elapsedMs = Math.max(0, performance.now() - startedAt);
     expect(limited.status()).toBe(429);
-    expect(limited.headers()['retry-after']).toBe('60');
-    expect(limited.headers()['access-control-expose-headers']).toContain(
-      'Retry-After'
+
+    // Retry-After and RateLimit-Reset report the remaining seconds in the 60s
+    // window (`Math.ceil((windowResetAt - now) / 1000)`), so 31 sequential HTTP
+    // requests under CI load can legitimately tick below 60s (DOS/Rate#3802).
+    const retryAfterHeader = limited.headers()['retry-after'];
+    expect(retryAfterHeader).toMatch(/^[1-9]\d*$/);
+    const retryAfterSeconds = Number(retryAfterHeader);
+    const minExpectedReset = Math.min(
+      60,
+      Math.max(1, 60 - Math.ceil(elapsedMs / 1000) - 1)
     );
+    expect(retryAfterSeconds).toBeGreaterThanOrEqual(minExpectedReset);
+    expect(retryAfterSeconds).toBeLessThanOrEqual(60);
+
+    expect(limited.headers()['ratelimit-limit']).toBe('30');
+    expect(limited.headers()['ratelimit-remaining']).toBe('0');
+    expect(limited.headers()['ratelimit-reset']).toBe(retryAfterHeader);
+    expect(limited.headers()['cache-control']).toBe('no-store');
+    const exposedHeaders = limited.headers()['access-control-expose-headers'];
+    expect(exposedHeaders).toContain('Retry-After');
+    expect(exposedHeaders).toContain('RateLimit-Reset');
     expect(await limited.json()).toEqual({
       ok: false,
       error: 'Rate limit exceeded. Maximum 30 inspections per minute.',
