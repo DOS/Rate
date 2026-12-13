@@ -355,21 +355,28 @@ async function testBehavioralCacheHeaders() {
   assertGetNoStoreError(resGet404BySlug, 404, 'GET 404 by slug');
 
   // 4. GET 429 -> Cache-Control: no-store + Retry-After: 60
-  let resGet429: Response | null = null;
-  for (let i = 0; i < 61; i += 1) {
-    const res = await GET(
-      new NextRequest('http://localhost/api/v1/rate/reviews', {
-        headers: { 'x-forwarded-for': '198.51.100.251' },
-      })
-    );
-    if (res.status === 429) {
-      resGet429 = res;
-      break;
+  const originalNow = Date.now;
+  const pinnedNow = originalNow();
+  Date.now = () => pinnedNow;
+  try {
+    let resGet429: Response | null = null;
+    for (let i = 0; i < 61; i += 1) {
+      const res = await GET(
+        new NextRequest('http://localhost/api/v1/rate/reviews', {
+          headers: { 'x-forwarded-for': '198.51.100.251' },
+        })
+      );
+      if (res.status === 429) {
+        resGet429 = res;
+        break;
+      }
     }
+    assert.ok(resGet429, 'GET: expected 429 after 60 requests');
+    assertGetNoStoreError(resGet429, 429, 'GET 429');
+    assert.equal(resGet429.headers.get('retry-after'), '60');
+  } finally {
+    Date.now = originalNow;
   }
-  assert.ok(resGet429, 'GET: expected 429 after 60 requests');
-  assertGetNoStoreError(resGet429, 429, 'GET 429');
-  assert.equal(resGet429.headers.get('retry-after'), '60');
 
   // 5. GET 500 catch path -> Cache-Control: no-store
   const brokenGetReq = {

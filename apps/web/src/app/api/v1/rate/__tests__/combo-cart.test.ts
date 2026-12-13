@@ -1236,35 +1236,56 @@ async function main() {
     assert.equal(missingBody.data.multiStoreOptimal, null);
 
     // 8. Rate limit 60 req/min per IP -> 61st returns 429 with Retry-After and no-store
+    // Pin Date.now so parallel CI CPU load cannot tick resetSeconds from 60 down to 59.
     const rateLimitIp = '198.51.100.240';
-    for (let i = 0; i < 60; i++) {
-      const r = await GET(
+    const originalNow = Date.now;
+    let pinnedNow = originalNow();
+    Date.now = () => pinnedNow;
+    try {
+      for (let i = 0; i < 60; i++) {
+        const r = await GET(
+          new NextRequest(
+            'http://localhost/api/v1/rate/combo-cart?items=apple-iphone-16,apple-airpods-pro-2-usb-c',
+            { headers: { 'x-forwarded-for': rateLimitIp } }
+          )
+        );
+        assert.equal(r.status, 200, `request ${i + 1} should succeed`);
+      }
+      const limitedRes = await GET(
         new NextRequest(
           'http://localhost/api/v1/rate/combo-cart?items=apple-iphone-16,apple-airpods-pro-2-usb-c',
           { headers: { 'x-forwarded-for': rateLimitIp } }
         )
       );
-      assert.equal(r.status, 200, `request ${i + 1} should succeed`);
+      assert.equal(limitedRes.status, 429);
+      assert.equal(limitedRes.headers.get('retry-after'), '60');
+      assert.equal(limitedRes.headers.get('ratelimit-reset'), '60');
+      assert.equal(limitedRes.headers.get('cache-control'), 'no-store');
+      assert.match(
+        limitedRes.headers.get('access-control-expose-headers') ?? '',
+        /Retry-After/
+      );
+      const limitedJson = (await limitedRes.json()) as {
+        ok: boolean;
+        code?: string;
+      };
+      assert.equal(limitedJson.ok, false);
+      assert.equal(limitedJson.code, 'RATE_LIMIT_EXCEEDED');
+
+      // Advancing the pinned clock ticks Retry-After and RateLimit-Reset down deterministically
+      pinnedNow += 5_000;
+      const tickedRes = await GET(
+        new NextRequest(
+          'http://localhost/api/v1/rate/combo-cart?items=apple-iphone-16,apple-airpods-pro-2-usb-c',
+          { headers: { 'x-forwarded-for': rateLimitIp } }
+        )
+      );
+      assert.equal(tickedRes.status, 429);
+      assert.equal(tickedRes.headers.get('retry-after'), '55');
+      assert.equal(tickedRes.headers.get('ratelimit-reset'), '55');
+    } finally {
+      Date.now = originalNow;
     }
-    const limitedRes = await GET(
-      new NextRequest(
-        'http://localhost/api/v1/rate/combo-cart?items=apple-iphone-16,apple-airpods-pro-2-usb-c',
-        { headers: { 'x-forwarded-for': rateLimitIp } }
-      )
-    );
-    assert.equal(limitedRes.status, 429);
-    assert.equal(limitedRes.headers.get('retry-after'), '60');
-    assert.equal(limitedRes.headers.get('cache-control'), 'no-store');
-    assert.match(
-      limitedRes.headers.get('access-control-expose-headers') ?? '',
-      /Retry-After/
-    );
-    const limitedJson = (await limitedRes.json()) as {
-      ok: boolean;
-      code?: string;
-    };
-    assert.equal(limitedJson.ok, false);
-    assert.equal(limitedJson.code, 'RATE_LIMIT_EXCEEDED');
 
     // 9. OpenAPI sync check
     const spec = buildRateOpenApiSpec('https://rate.vn');

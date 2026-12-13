@@ -653,19 +653,26 @@ async function testInspectRateLimit() {
         headers: { 'x-forwarded-for': ip },
       })
     );
-  for (let i = 0; i < 30; i++) {
-    const res = await ask(i % 2 ? inspect : lookup, '198.51.100.20');
-    assert.notEqual(res.status, 429, `request ${i + 1}`);
+  const originalNow = Date.now;
+  const pinnedNow = originalNow();
+  Date.now = () => pinnedNow;
+  try {
+    for (let i = 0; i < 30; i++) {
+      const res = await ask(i % 2 ? inspect : lookup, '198.51.100.20');
+      assert.notEqual(res.status, 429, `request ${i + 1}`);
+    }
+    const limited = await ask(inspect, '198.51.100.20');
+    assert.equal(limited.status, 429);
+    assert.equal(limited.headers.get('retry-after'), '60');
+    assert.equal((await ask(lookup, '198.51.100.20')).status, 429);
+    assert.notEqual(
+      (await ask(inspect, '198.51.100.21')).status,
+      429,
+      'another client is not limited'
+    );
+  } finally {
+    Date.now = originalNow;
   }
-  const limited = await ask(inspect, '198.51.100.20');
-  assert.equal(limited.status, 429);
-  assert.equal(limited.headers.get('retry-after'), '60');
-  assert.equal((await ask(lookup, '198.51.100.20')).status, 429);
-  assert.notEqual(
-    (await ask(inspect, '198.51.100.21')).status,
-    429,
-    'another client is not limited'
-  );
   console.warn('  ✅ Inspect and lookup are rate-limited per client IP');
 }
 
@@ -693,22 +700,32 @@ async function testExtensionRateLimit() {
         headers: { 'x-forwarded-for': ip },
       })
     );
-  for (let i = 0; i < 60; i++) {
-    assert.notEqual((await lookupAt('198.51.100.30')).status, 429);
+  const originalNow = Date.now;
+  const pinnedNow = originalNow();
+  Date.now = () => pinnedNow;
+  try {
+    for (let i = 0; i < 60; i++) {
+      assert.notEqual((await lookupAt('198.51.100.30')).status, 429);
+    }
+    await expectLimited(await lookupAt('198.51.100.30'), 'extension lookup');
+    const ingestAt = (ip: string) =>
+      ingest.POST(
+        new NextRequest('http://localhost/api/v1/rate/extension/ingest', {
+          method: 'POST',
+          headers: {
+            'x-forwarded-for': ip,
+            'content-type': 'application/json',
+          },
+          body: '{}',
+        })
+      );
+    for (let i = 0; i < 15; i++) {
+      assert.notEqual((await ingestAt('198.51.100.31')).status, 429);
+    }
+    await expectLimited(await ingestAt('198.51.100.31'), 'extension ingest');
+  } finally {
+    Date.now = originalNow;
   }
-  await expectLimited(await lookupAt('198.51.100.30'), 'extension lookup');
-  const ingestAt = (ip: string) =>
-    ingest.POST(
-      new NextRequest('http://localhost/api/v1/rate/extension/ingest', {
-        method: 'POST',
-        headers: { 'x-forwarded-for': ip, 'content-type': 'application/json' },
-        body: '{}',
-      })
-    );
-  for (let i = 0; i < 15; i++) {
-    assert.notEqual((await ingestAt('198.51.100.31')).status, 429);
-  }
-  await expectLimited(await ingestAt('198.51.100.31'), 'extension ingest');
   console.warn(
     '  ✅ The extension routes answer 429 with a code and Retry-After'
   );
