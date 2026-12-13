@@ -25,6 +25,7 @@ import {
   normalizeBusinessUiLocale,
   type BusinessUiLocale,
 } from './business-labels';
+import BusinessLogoImage from './BusinessLogoImage';
 
 export interface BusinessDirectoryViewProps {
   readonly locale: string;
@@ -545,16 +546,11 @@ export default function BusinessDirectoryView({
 
                   {/* Business Name */}
                   <div className="flex items-start gap-[12px]">
-                    {biz.logo_url && (
-                      <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-[8px] border-[1px] border-solid border-border-subtle bg-surface p-[4px]">
-                        <img
-                          src={biz.logo_url}
-                          alt={biz.name}
-                          data-rate-image=""
-                          className="max-h-full max-w-full object-contain"
-                        />
-                      </div>
-                    )}
+                    <BusinessLogoImage
+                      name={biz.name}
+                      logoUrl={biz.logo_url}
+                      size="md"
+                    />
                     <div className="min-w-0 flex-1">
                       <h2 className="m-[0px] text-[1.0625rem] leading-[1.3] font-bold text-fg-primary">
                         <Link

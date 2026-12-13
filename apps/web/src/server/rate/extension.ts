@@ -54,6 +54,7 @@ import {
   resolveListingPriceCurrency,
 } from '../../lib/rate-domain-core';
 import { parseFiniteDecimalInput } from './api-handler';
+import { sanitizeMerchantLogoUrl } from '../../lib/merchant-logo';
 import {
   computeProductStandingInCategory,
   type ProductLeaderboardBadgeInfo,
@@ -794,6 +795,9 @@ function normalizeMerchantProfileRecord(raw: unknown): MerchantSummary | null {
     'review_risk_breakdown',
     copySafeOwnRecord(ownProp(raw, 'review_risk_breakdown'))
   );
+  if (Object.hasOwn(out, 'logo_url')) {
+    setOwnProperty(out, 'logo_url', sanitizeMerchantLogoUrl(out.logo_url));
+  }
   return out as unknown as MerchantSummary;
 }
 

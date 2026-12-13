@@ -52,6 +52,7 @@ import {
   type LocalizedDisplayNames,
 } from '@/lib/product-display-title';
 import { displayedScore5 } from '@/lib/rating-display';
+import { extractMerchantLogoUrl } from './merchant-logo';
 import {
   EXPERT_CITATION_PUBLIC_SELECT,
   isExpertCitationsMissingSchemaError,
@@ -4821,6 +4822,7 @@ export async function getMerchantsList(
         (m.platform === 'shopee' && m.platform_shop_id
           ? `https://shopee.vn/shop/${m.platform_shop_id}`
           : null),
+      logo_url: extractMerchantLogoUrl(m),
       is_official: isStrictOfferOfficialFlag(m.is_official),
       rating_star:
         m.rating_star != null ? toSafeStarRating5(m.rating_star) : null,
@@ -5413,6 +5415,7 @@ export async function getMerchantProfileBase(
       (merchantRow.platform === 'shopee' && merchantRow.platform_shop_id
         ? `https://shopee.vn/shop/${merchantRow.platform_shop_id}`
         : null),
+    logo_url: extractMerchantLogoUrl(merchantRow),
     is_official: isStrictOfferOfficialFlag(merchantRow.is_official),
     rating_star:
       merchantRow.rating_star != null
