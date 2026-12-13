@@ -12,18 +12,27 @@ import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
 import type { CrossPlatformDealRadarResponse } from '../../../lib/deal-radar';
 import {
-  DEFAULT_DEALS_URL_STATE,
+  DEALS_BUDGET_STEP_VND,
+  DEALS_MAX_BUDGET_VND,
+  DEALS_MIN_BUDGET_VND,
   DEALS_PAGE_SIZE,
+  DEFAULT_DEALS_MAX_BUDGET_VND,
+  DEFAULT_DEALS_URL_STATE,
   MAX_DEALS_SEARCH_QUERY_LENGTH,
   MAX_DEALS_URL_PAGE,
   buildDealsUrlHref,
+  formatDealsUrlSearch,
   hasDealsUrlParams,
   isDefaultDealsUrlState,
   mergeDealsSearchParams,
+  normalizeDealsUrlState,
   parseDealsUrlParams,
+  sanitizeDealsBudget,
   syncDealsHistory,
 } from '../../../lib/deals-url';
-import DealFinderWorkspace from '../DealFinderWorkspace';
+import DealFinderWorkspace, {
+  resolveDealsResetState,
+} from '../DealFinderWorkspace';
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const webSrcDir = path.resolve(testDir, '../../..');
@@ -116,13 +125,14 @@ function testUrlParserAndSerializer() {
   // 1. Valid parsing across string, URLSearchParams, and Next.js searchParams Record.
   assert.deepEqual(
     parseDealsUrlParams(
-      '?cat=SMARTPHONES&persona=GAMING&saleMode=genuine_sale_drops&sort=price_asc&q=%20iPhone%00%20%2016%20&page=3'
+      '?cat=SMARTPHONES&persona=GAMING&saleMode=genuine_sale_drops&sort=price_asc&budget=20000000&q=%20iPhone%00%20%2016%20&page=3'
     ),
     {
       cat: 'smartphones',
       persona: 'gaming',
       saleMode: 'genuine_sale_drops',
       sort: 'price_asc',
+      budget: 20_000_000,
       q: 'iPhone 16',
       page: 3,
     }
@@ -134,6 +144,7 @@ function testUrlParserAndSerializer() {
       persona: 'endurance',
       saleMode: 'inflated_presale_warnings',
       sort: 'spread_desc',
+      budget: ['22500000', '10000000'],
       q: '  MacBook   Pro ',
       page: '2',
     }),
@@ -142,10 +153,137 @@ function testUrlParserAndSerializer() {
       persona: 'endurance',
       saleMode: 'inflated_presale_warnings',
       sort: 'spread_desc',
+      budget: 22_500_000,
       q: 'MacBook Pro',
       page: 2,
     }
   );
+
+  // 1b. Budget bounds, clamping, snapping, malformed inputs, and default omission.
+  assert.equal(DEALS_MIN_BUDGET_VND, 5_000_000);
+  assert.equal(DEALS_MAX_BUDGET_VND, 65_000_000);
+  assert.equal(DEALS_BUDGET_STEP_VND, 2_500_000);
+  assert.equal(DEFAULT_DEALS_MAX_BUDGET_VND, 65_000_000);
+
+  // Valid exact slider steps
+  assert.equal(sanitizeDealsBudget(5_000_000), 5_000_000);
+  assert.equal(sanitizeDealsBudget('20000000'), 20_000_000);
+  assert.equal(sanitizeDealsBudget('  25000000\u0007 '), 25_000_000);
+  assert.equal(sanitizeDealsBudget(65_000_000), 65_000_000);
+
+  // Clamping below min and above max
+  assert.equal(parseDealsUrlParams('?budget=1000000').budget, 5_000_000);
+  assert.equal(parseDealsUrlParams('?budget=4999999').budget, 5_000_000);
+  assert.equal(parseDealsUrlParams('?budget=80000000').budget, 65_000_000);
+  assert.equal(parseDealsUrlParams('?budget=999999999999').budget, 65_000_000);
+
+  // Snapping to nearest 2_500_000 step
+  assert.equal(parseDealsUrlParams('?budget=6000000').budget, 5_000_000);
+  assert.equal(parseDealsUrlParams('?budget=18000000').budget, 17_500_000);
+  assert.equal(parseDealsUrlParams('?budget=19000000').budget, 20_000_000);
+  assert.equal(parseDealsUrlParams('?budget=16250000').budget, 17_500_000);
+  assert.equal(parseDealsUrlParams('?budget=63000000').budget, 62_500_000);
+  assert.equal(parseDealsUrlParams('?budget=64000000').budget, 65_000_000);
+
+  // Malformed, non-positive, non-integer, or non-finite inputs fall back to default ceiling
+  for (const badBudget of [
+    '',
+    '   ',
+    '0',
+    '-0',
+    '-5000000',
+    '+20000000',
+    '20000000.5',
+    '2e7',
+    '0x1312d00',
+    '20_000_000',
+    '20,000,000',
+    '20000000vnd',
+    'NaN',
+    'Infinity',
+    '-Infinity',
+    'abc',
+    '999999999999999999999999999',
+  ]) {
+    assert.equal(
+      parseDealsUrlParams(`?budget=${encodeURIComponent(badBudget)}`).budget,
+      DEFAULT_DEALS_MAX_BUDGET_VND,
+      `malformed ?budget=${badBudget} must fall back to default ceiling`
+    );
+  }
+  for (const badNumericBudget of [
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    0,
+    -0,
+    -20_000_000,
+    20_000_000.5,
+  ]) {
+    const res = sanitizeDealsBudget(badNumericBudget);
+    assert.equal(res, DEFAULT_DEALS_MAX_BUDGET_VND);
+    assert.equal(Object.is(res, -0), false);
+  }
+
+  // Duplicate ?budget= query params take first value across string and URLSearchParams
+  assert.equal(
+    parseDealsUrlParams('?budget=20000000&budget=10000000').budget,
+    20_000_000
+  );
+  assert.equal(
+    parseDealsUrlParams(new URLSearchParams('budget=20000000&budget=10000000'))
+      .budget,
+    20_000_000
+  );
+  assert.equal(
+    parseDealsUrlParams('?budget=invalid&budget=20000000').budget,
+    DEFAULT_DEALS_MAX_BUDGET_VND
+  );
+  assert.equal(
+    parseDealsUrlParams(new URLSearchParams('budget=invalid&budget=20000000'))
+      .budget,
+    DEFAULT_DEALS_MAX_BUDGET_VND
+  );
+
+  // formatDealsUrlSearch omits default ceiling and formats non-default budgets cleanly
+  assert.equal(formatDealsUrlSearch(DEFAULT_DEALS_URL_STATE), '');
+  assert.equal(formatDealsUrlSearch({ budget: 65_000_000 }), '');
+  assert.equal(formatDealsUrlSearch({ budget: 80_000_000 }), '');
+  assert.equal(formatDealsUrlSearch({ budget: 64_000_000 }), '');
+  assert.equal(
+    formatDealsUrlSearch({ cat: 'laptops', budget: 20_000_000 }),
+    '?cat=laptops&budget=20000000'
+  );
+  assert.equal(
+    formatDealsUrlSearch({ budget: 18_000_000 }),
+    '?budget=17500000'
+  );
+  assert.equal(formatDealsUrlSearch({ budget: 1_000_000 }), '?budget=5000000');
+
+  // Round-trip URL serialization and parsing
+  const roundTripInput = {
+    cat: 'laptops' as const,
+    persona: 'gaming' as const,
+    saleMode: 'genuine_sale_drops' as const,
+    sort: 'price_asc' as const,
+    budget: 22_500_000,
+    q: 'ASUS ROG',
+    page: 2,
+  };
+  const roundTripSearch = formatDealsUrlSearch(roundTripInput);
+  assert.equal(
+    roundTripSearch,
+    '?cat=laptops&persona=gaming&saleMode=genuine_sale_drops&sort=price_asc&budget=22500000&q=ASUS+ROG&page=2'
+  );
+  assert.deepEqual(
+    parseDealsUrlParams(roundTripSearch),
+    normalizeDealsUrlState(roundTripInput)
+  );
+  assert.equal(
+    isDefaultDealsUrlState({ ...DEFAULT_DEALS_URL_STATE, budget: 20_000_000 }),
+    false
+  );
+  assert.equal(hasDealsUrlParams('?budget=20000000'), true);
 
   // 2. XSS / control chars / prototype-pollution / non-retail categories / invalid bounds fall back cleanly.
   assert.deepEqual(
@@ -256,7 +394,7 @@ function testUrlParserAndSerializer() {
     syncDealsHistory(
       {
         pathname: '/deals',
-        search: '?cat=all&page=1&sort=best_value',
+        search: '?cat=all&budget=65000000&page=1&sort=best_value',
         hash: '',
       },
       mockHistory,
@@ -265,6 +403,139 @@ function testUrlParserAndSerializer() {
     true
   );
   assert.equal(replaceCalls[1]?.url, '/deals');
+
+  // Updating budget writes ?budget=...; snapping canonicalizes; resetting removes ?budget=...
+  assert.equal(
+    syncDealsHistory(
+      { pathname: '/deals', search: '?cat=laptops', hash: '' },
+      mockHistory,
+      { ...DEFAULT_DEALS_URL_STATE, cat: 'laptops', budget: 20_000_000 }
+    ),
+    true
+  );
+  assert.equal(replaceCalls[2]?.url, '/deals?cat=laptops&budget=20000000');
+
+  assert.equal(
+    syncDealsHistory(
+      { pathname: '/deals', search: '?budget=18000000', hash: '' },
+      mockHistory,
+      { ...DEFAULT_DEALS_URL_STATE, budget: 18_000_000 }
+    ),
+    true
+  );
+  assert.equal(replaceCalls[3]?.url, '/deals?budget=17500000');
+
+  assert.equal(
+    syncDealsHistory(
+      {
+        pathname: '/deals',
+        search: '?budget=20000000&budget=10000000',
+        hash: '',
+      },
+      mockHistory,
+      { ...DEFAULT_DEALS_URL_STATE, budget: 20_000_000 }
+    ),
+    true
+  );
+  assert.equal(replaceCalls[4]?.url, '/deals?budget=20000000');
+
+  // Workspace reset behavior: campaign-only reset preserves budget; full reset clears budget & removes param.
+  const activeFilteredState = {
+    cat: 'laptops' as const,
+    persona: 'gaming' as const,
+    saleMode: 'genuine_sale_drops' as const,
+    sort: 'price_asc' as const,
+    budget: 20_000_000,
+    q: 'asus',
+    page: 2,
+  };
+  const campaignOnlyReset = resolveDealsResetState(activeFilteredState, true);
+  assert.deepEqual(campaignOnlyReset, {
+    ...activeFilteredState,
+    saleMode: 'all',
+    page: 1,
+  });
+
+  // Hostile / malformed inputs to resolveDealsResetState fail closed cleanly
+  const revokedReset = Proxy.revocable({}, {});
+  revokedReset.revoke();
+  const throwingResetState: Record<string, unknown> = {
+    saleMode: 'genuine_sale_drops',
+  };
+  Object.defineProperty(throwingResetState, 'budget', {
+    enumerable: true,
+    get() {
+      throw new Error('budget getter boom');
+    },
+  });
+  assert.deepEqual(resolveDealsResetState(null, true), DEFAULT_DEALS_URL_STATE);
+  assert.deepEqual(
+    resolveDealsResetState(undefined, true),
+    DEFAULT_DEALS_URL_STATE
+  );
+  assert.deepEqual(
+    resolveDealsResetState(
+      revokedReset.proxy as Partial<typeof activeFilteredState>,
+      true
+    ),
+    DEFAULT_DEALS_URL_STATE
+  );
+  assert.deepEqual(
+    resolveDealsResetState(
+      new Date() as unknown as Partial<typeof activeFilteredState>,
+      true
+    ),
+    DEFAULT_DEALS_URL_STATE
+  );
+  assert.deepEqual(
+    resolveDealsResetState(
+      throwingResetState as Partial<typeof activeFilteredState>,
+      false
+    ),
+    DEFAULT_DEALS_URL_STATE
+  );
+  // Non-boolean truthy hasBaseDeals fails closed to full reset
+  assert.deepEqual(
+    resolveDealsResetState(activeFilteredState, 'false' as unknown as boolean),
+    {
+      ...DEFAULT_DEALS_URL_STATE,
+      persona: 'gaming',
+    }
+  );
+  assert.deepEqual(
+    resolveDealsResetState(activeFilteredState, {} as unknown as boolean),
+    {
+      ...DEFAULT_DEALS_URL_STATE,
+      persona: 'gaming',
+    }
+  );
+
+  const fullBudgetReset = resolveDealsResetState(activeFilteredState, false);
+  assert.deepEqual(fullBudgetReset, {
+    ...DEFAULT_DEALS_URL_STATE,
+    persona: 'gaming',
+  });
+  assert.equal(
+    syncDealsHistory(
+      {
+        pathname: '/deals',
+        search: '?cat=laptops&budget=20000000&q=asus',
+        hash: '',
+      },
+      mockHistory,
+      resolveDealsResetState(
+        {
+          ...DEFAULT_DEALS_URL_STATE,
+          cat: 'laptops',
+          budget: 20_000_000,
+          q: 'asus',
+        },
+        false
+      )
+    ),
+    true
+  );
+  assert.equal(replaceCalls[5]?.url, '/deals');
 }
 
 function testSsrAcrossLocalesAndUrlInit() {
@@ -495,6 +766,63 @@ function testSsrAcrossLocalesAndUrlInit() {
       pagedHtml.includes('Alpha Phone 15'),
       `${locale}: SSR page=2 renders items past the first 12`
     );
+
+    // Budget SSR via initialUrlState hydrates slider value and filters products above ceiling.
+    const budgetHtml = renderToStaticMarkup(
+      React.createElement(
+        IntlProvider,
+        { locale, messages, timeZone: 'Asia/Ho_Chi_Minh' },
+        React.createElement(DealFinderWorkspace, {
+          products,
+          dealRadar: radarPayload,
+          initialUrlState: {
+            budget: 20_000_000,
+          },
+        })
+      )
+    );
+    assert.ok(
+      budgetHtml.includes('data-testid="deals-budget-slider"'),
+      `${locale}: SSR renders budget slider`
+    );
+    assert.ok(
+      budgetHtml.includes('min="5000000"') &&
+        budgetHtml.includes('max="65000000"') &&
+        budgetHtml.includes('step="2500000"') &&
+        budgetHtml.includes('value="20000000"'),
+      `${locale}: SSR budget slider reflects shared bounds and initialUrlState.budget`
+    );
+    assert.ok(
+      budgetHtml.includes('iPhone 16 Pro Max 256GB'),
+      `${locale}: SSR budget=20_000_000 includes deals within ceiling (15_000_000)`
+    );
+    assert.ok(
+      !budgetHtml.includes('Alpha Phone 15'),
+      `${locale}: SSR budget=20_000_000 excludes deals above ceiling (29_000_000)`
+    );
+
+    // Low budget SSR (5_000_000) renders empty state when no product fits.
+    const emptyBudgetHtml = renderToStaticMarkup(
+      React.createElement(
+        IntlProvider,
+        { locale, messages, timeZone: 'Asia/Ho_Chi_Minh' },
+        React.createElement(DealFinderWorkspace, {
+          products,
+          dealRadar: radarPayload,
+          initialUrlState: {
+            budget: 5_000_000,
+          },
+        })
+      )
+    );
+    assert.ok(
+      !emptyBudgetHtml.includes('id="rate-ranked-deals"'),
+      `${locale}: SSR budget=5_000_000 hides ranked grid when no deals fit`
+    );
+    assert.ok(
+      emptyBudgetHtml.includes('value="5000000"'),
+      `${locale}: SSR budget=5_000_000 hydrates slider at lower bound`
+    );
   }
 }
 
@@ -546,6 +874,7 @@ function testSourceContracts() {
   // SSR searchParams wiring on deals/page.tsx
   for (const token of [
     "export const dynamic = 'force-dynamic';",
+    "const canonicalUrl = 'https://rate.vn/deals';",
     'parseDealsUrlParams',
     'initialUrlState={initialUrlState}',
     'mainClassName="bg-canvas"',
@@ -556,10 +885,15 @@ function testSourceContracts() {
     assert.ok(pageSrc.includes(token), `deals/page.tsx must include ${token}`);
   }
 
-  // Two-way URL sync, shadcn/ui primitives, input contrast, and unlayered ! overrides
+  // Two-way URL sync, shared budget constants, shadcn/ui primitives, input contrast, and unlayered ! overrides
   for (const token of [
     'parseDealsUrlParams',
     'syncDealsHistory',
+    'DEALS_MIN_BUDGET_VND',
+    'DEALS_MAX_BUDGET_VND',
+    'DEALS_BUDGET_STEP_VND',
+    'DEFAULT_DEALS_MAX_BUDGET_VND',
+    'sanitizeDealsBudget',
     'FiltersFromUrl',
     '<Input',
     'placeholder:text-fg-muted!',
@@ -573,6 +907,7 @@ function testSourceContracts() {
     'min-h-[44px] sm:min-h-9',
     'data-testid="deals-category-group"',
     'data-testid="deals-export-menu"',
+    'data-testid="deals-budget-slider"',
     'mt-[0px]! mb-[0px]!',
     'list-none!',
   ]) {

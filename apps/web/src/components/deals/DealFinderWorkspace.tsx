@@ -36,7 +36,11 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import {
+  DEALS_BUDGET_STEP_VND,
+  DEALS_MAX_BUDGET_VND,
+  DEALS_MIN_BUDGET_VND,
   DEALS_PAGE_SIZE,
+  DEFAULT_DEALS_MAX_BUDGET_VND,
   DEFAULT_DEALS_URL_STATE,
   type DealsPersonaKey,
   type DealsSortOption,
@@ -44,6 +48,7 @@ import {
   hasDealsUrlParams,
   normalizeDealsUrlState,
   parseDealsUrlParams,
+  sanitizeDealsBudget,
   syncDealsHistory,
 } from '@/lib/deals-url';
 import type { MasterProduct } from '@repo/shared-data';
@@ -1538,6 +1543,32 @@ export function buildDealsMarkdown(params: {
 }
 
 /**
+ * Computes the next `/deals` URL filter state when the empty-state reset CTA
+ * is clicked: clears only the seasonal campaign filter when non-campaign deals
+ * exist, or resets budget and catalog filters back to canonical defaults.
+ */
+export function resolveDealsResetState(
+  current: Partial<DealsUrlState> | null | undefined,
+  hasBaseDeals: boolean
+): DealsUrlState {
+  const safe = normalizeDealsUrlState(current);
+  if (
+    safe.saleMode !== DEFAULT_DEALS_URL_STATE.saleMode &&
+    hasBaseDeals === true
+  ) {
+    return {
+      ...safe,
+      saleMode: DEFAULT_DEALS_URL_STATE.saleMode,
+      page: DEFAULT_DEALS_URL_STATE.page,
+    };
+  }
+  return {
+    ...DEFAULT_DEALS_URL_STATE,
+    persona: safe.persona,
+  };
+}
+
+/**
  * Reports the URL's query string from useSearchParams inside its Suspense
  * boundary so DealFinderWorkspace remains SSR-safe in unit tests and pages.
  */
@@ -1585,6 +1616,9 @@ export default function DealFinderWorkspace({
     sort:
       (readSafeOwnProp(initialUrlState, 'sort') as
         DealsSortOption | undefined) ?? DEFAULT_DEALS_URL_STATE.sort,
+    budget:
+      (readSafeOwnProp(initialUrlState, 'budget') as number | undefined) ??
+      DEFAULT_DEALS_MAX_BUDGET_VND,
     q:
       (readSafeOwnProp(initialUrlState, 'q') as string | undefined) ??
       DEFAULT_DEALS_URL_STATE.q,
@@ -1604,7 +1638,9 @@ export default function DealFinderWorkspace({
   const [sortBy, setSortBy] = useState<DealsSortOption>(
     resolvedInitialState.sort
   );
-  const [maxBudgetVnd, setMaxBudgetVnd] = useState<number>(65_000_000);
+  const [maxBudgetVnd, setMaxBudgetVnd] = useState<number>(
+    resolvedInitialState.budget
+  );
   const [searchQuery, setSearchQuery] = useState<string>(
     resolvedInitialState.q
   );
@@ -1657,10 +1693,19 @@ export default function DealFinderWorkspace({
       persona: chosenPersona,
       saleMode: campaignFilter,
       sort: sortBy,
+      budget: maxBudgetVnd,
       q: searchQuery,
       page,
     }),
-    [categoryFilter, chosenPersona, campaignFilter, sortBy, searchQuery, page]
+    [
+      categoryFilter,
+      chosenPersona,
+      campaignFilter,
+      sortBy,
+      maxBudgetVnd,
+      searchQuery,
+      page,
+    ]
   );
   const urlStateKey = JSON.stringify(normalizeDealsUrlState(urlState));
   const latestUrlStateKeyRef = useRef(urlStateKey);
@@ -1677,6 +1722,7 @@ export default function DealFinderWorkspace({
     setPersona(next.persona);
     setCampaignFilter(next.saleMode);
     setSortBy(next.sort);
+    setMaxBudgetVnd(next.budget);
     setSearchQuery(next.q);
     setPage(next.page);
   }, []);
@@ -1744,31 +1790,37 @@ export default function DealFinderWorkspace({
   const visibleCount = page * DEALS_PAGE_SIZE;
 
   const handleCategoryChange = (slug: CanonicalCategorySlug | 'all') => {
+    pendingUrlApplyKeyRef.current = null;
     setCategoryFilter(slug);
     setPage(1);
   };
 
   const handlePersonaChange = (nextPersona: PersonaKey) => {
+    pendingUrlApplyKeyRef.current = null;
     setPersona(nextPersona);
     setPage(1);
   };
 
   const handleCampaignChange = (mode: SeasonalSaleFilterMode) => {
+    pendingUrlApplyKeyRef.current = null;
     setCampaignFilter(mode);
     setPage(1);
   };
 
   const handleBudgetChange = (nextBudget: number) => {
-    setMaxBudgetVnd(sanitizeDealFinderBudgetVnd(nextBudget));
+    pendingUrlApplyKeyRef.current = null;
+    setMaxBudgetVnd(sanitizeDealsBudget(nextBudget));
     setPage(1);
   };
 
   const handleSearchChange = (nextQuery: string) => {
+    pendingUrlApplyKeyRef.current = null;
     setSearchQuery(nextQuery);
     setPage(1);
   };
 
   const handleSortChange = (nextSort: DealsSortOption) => {
+    pendingUrlApplyKeyRef.current = null;
     setSortBy(nextSort);
     setPage(1);
   };
@@ -2428,13 +2480,14 @@ export default function DealFinderWorkspace({
             </div>
             <input
               type="range"
-              min={5_000_000}
-              max={65_000_000}
-              step={2_500_000}
+              min={DEALS_MIN_BUDGET_VND}
+              max={DEALS_MAX_BUDGET_VND}
+              step={DEALS_BUDGET_STEP_VND}
               value={maxBudgetVnd}
               onChange={(e) => handleBudgetChange(Number(e.target.value))}
               className="h-9 w-full cursor-pointer accent-brand"
               aria-label={t('maxBudgetAria')}
+              data-testid="deals-budget-slider"
             />
           </div>
         </div>
@@ -2925,18 +2978,11 @@ export default function DealFinderWorkspace({
             wrap
             className="min-h-[44px] sm:min-h-9"
             onClick={() => {
+              pendingUrlApplyKeyRef.current = null;
               focusCardIndex.current = 0;
-              if (campaignFilter !== 'all' && baseRankedDeals.length > 0) {
-                setCampaignFilter('all');
-                setPage(1);
-                return;
-              }
-              setMaxBudgetVnd(65_000_000);
-              setCategoryFilter('all');
-              setCampaignFilter('all');
-              setSortBy('best_value');
-              setSearchQuery('');
-              setPage(1);
+              applyUrlState(
+                resolveDealsResetState(urlState, baseRankedDeals.length > 0)
+              );
             }}
           >
             {campaignFilter !== 'all' && baseRankedDeals.length > 0
@@ -3146,6 +3192,7 @@ export default function DealFinderWorkspace({
                 className="min-h-[44px] sm:min-h-9"
                 aria-controls="rate-ranked-deals"
                 onClick={() => {
+                  pendingUrlApplyKeyRef.current = null;
                   focusCardIndex.current = visibleCount;
                   setPage((prev) => prev + 1);
                 }}
