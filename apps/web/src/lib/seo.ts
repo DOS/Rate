@@ -2476,12 +2476,16 @@ export function safeExternalHttpUrl(raw: unknown): string | null {
     if (
       !host ||
       host === 'localhost' ||
+      host === 'localhost.localdomain' ||
       host === '0.0.0.0' ||
       host === '::1' ||
       host === '[::1]' ||
       host.endsWith('.local') ||
+      host.endsWith('.localdomain') ||
       host.endsWith('.internal') ||
       host.endsWith('.localhost') ||
+      host.endsWith('.lan') ||
+      host.endsWith('.home.arpa') ||
       host.startsWith('127.') ||
       host.startsWith('10.') ||
       host.startsWith('192.168.') ||
@@ -3689,6 +3693,197 @@ export function buildProductDetailJsonLd(input: ProductDetailJsonLdInput) {
   > = [];
   if (breadcrumb) appendItem(graph, breadcrumb);
   appendItem(graph, webPageNode);
+  appendItem(graph, entityNode);
+
+  return {
+    '@context': 'https://schema.org' as const,
+    '@graph': graph,
+  };
+}
+
+const PUBLIC_EXTERNAL_DOMAIN_RE =
+  /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
+/**
+ * Validate a public HTTPS URL (such as an avatar or publisher logo) for
+ * Open Graph, Twitter cards, and JSON-LD. Rejects non-HTTPS schemes,
+ * embedded credentials, ports, IP literals, localhost/private hosts,
+ * whitespace, control characters, and lone surrogates.
+ */
+export function sanitizePublicHttpsUrl(raw: unknown): string | null {
+  return sanitizeStrictExternalUrl(raw, {
+    requireHttps: true,
+    rejectRateSelf: false,
+  });
+}
+
+/**
+ * Convert a public external domain (e.g. `rtings.com`) into a validated HTTPS
+ * origin URL for `Organization.sameAs`. Rejects paths, ports, credentials,
+ * IP literals, localhost/private domains, and `rate.vn` self-references.
+ */
+export function sanitizeExternalDomainUrl(rawDomain: unknown): string | null {
+  if (typeof rawDomain !== 'string') return null;
+  if (
+    HAS_LONE_SURROGATE_RE.test(rawDomain) ||
+    HAS_CONTROL_CHAR_RE.test(rawDomain)
+  ) {
+    return null;
+  }
+  const normalized = rawDomain.trim().toLowerCase();
+  if (
+    !normalized ||
+    normalized.length > 253 ||
+    HAS_WHITESPACE_RE.test(normalized) ||
+    !PUBLIC_EXTERNAL_DOMAIN_RE.test(normalized)
+  ) {
+    return null;
+  }
+  return sanitizeStrictExternalUrl(`https://${normalized}`, {
+    requireHttps: true,
+    rejectRateSelf: true,
+  });
+}
+
+export interface ReviewerProfileJsonLdInput {
+  readonly slug: string;
+  readonly locale?: string | null;
+  readonly displayName: string;
+  readonly pageTitle?: string | null;
+  readonly description?: string | null;
+  readonly homeLabel?: string | null;
+  readonly profileKind?: string | null;
+  readonly hasExpertSource?: boolean;
+  readonly avatarUrl?: string | null;
+  readonly bio?: string | null;
+  readonly expertSourceName?: string | null;
+  readonly expertSourceDomain?: string | null;
+}
+
+/**
+ * Build Schema.org `@graph` JSON-LD for `/reviewers/[slug]` combining
+ * `BreadcrumbList` (Home -> Profile), `ProfilePage`, and the profile's
+ * `mainEntity` (`Organization` for external/verified expert publications with
+ * `expertSource`, or `Person` for Rate members) using strictly sanitized
+ * public fields with zero PII (DOS/Rate#3778).
+ */
+export function buildReviewerProfileJsonLd(input: ReviewerProfileJsonLdInput) {
+  const record = isPlainRecord(input) ? input : null;
+  const rawLocale = record ? ownProp(record, 'locale') : undefined;
+  const safeLocale: SupportedSeoLocale =
+    rawLocale === 'en' || rawLocale === 'cs' ? rawLocale : 'vi';
+
+  const rawSlug = record ? ownProp(record, 'slug') : undefined;
+  const cleanedSlug =
+    typeof rawSlug === 'string' && !HAS_LONE_SURROGATE_RE.test(rawSlug)
+      ? rawSlug.replace(CONTROL_CHARS_GLOBAL_RE, '').trim()
+      : '';
+  const hasSafeSlug =
+    cleanedSlug.length > 0 &&
+    cleanedSlug.length <= 120 &&
+    cleanedSlug !== '.' &&
+    !HAS_WHITESPACE_RE.test(cleanedSlug) &&
+    !cleanedSlug.includes('/') &&
+    !cleanedSlug.includes('\\') &&
+    !cleanedSlug.includes('..') &&
+    !cleanedSlug.includes('?') &&
+    !cleanedSlug.includes('#') &&
+    !cleanedSlug.includes('%');
+  const candidateCanonicalUrl = hasSafeSlug
+    ? normalizeCanonicalSiteUrl(`/reviewers/${encodeURIComponent(cleanedSlug)}`)
+    : SITE_URL;
+  const canonicalUrl = candidateCanonicalUrl.startsWith(
+    `${SITE_URL}/reviewers/`
+  )
+    ? candidateCanonicalUrl
+    : SITE_URL;
+
+  const safeDisplayName =
+    cleanJsonLdText(record ? ownProp(record, 'displayName') : undefined, 160) ||
+    cleanJsonLdText(cleanedSlug, 120) ||
+    'Reviewer';
+  const safePageTitle =
+    cleanJsonLdText(record ? ownProp(record, 'pageTitle') : undefined, 200) ||
+    safeDisplayName;
+  const safeDescription = cleanJsonLdText(
+    record ? ownProp(record, 'description') : undefined,
+    500
+  );
+  const safeBio = cleanJsonLdText(
+    record ? ownProp(record, 'bio') : undefined,
+    400
+  );
+  const safeAvatarUrl = sanitizePublicHttpsUrl(
+    record ? ownProp(record, 'avatarUrl') : undefined
+  );
+  const safeExpertSourceName = cleanJsonLdText(
+    record ? ownProp(record, 'expertSourceName') : undefined,
+    160
+  );
+  const safeExpertDomainUrl = sanitizeExternalDomainUrl(
+    record ? ownProp(record, 'expertSourceDomain') : undefined
+  );
+  const rawProfileKind = record ? ownProp(record, 'profileKind') : undefined;
+  const isKnownExpertProfile =
+    rawProfileKind === 'external_expert' ||
+    rawProfileKind === 'verified_expert';
+  const hasExpertSource = record && ownProp(record, 'hasExpertSource') === true;
+  const isOrganization =
+    rawProfileKind !== 'rate_member' &&
+    (isKnownExpertProfile ||
+      hasExpertSource ||
+      Boolean(safeExpertSourceName || safeExpertDomainUrl));
+
+  const entityId = `${canonicalUrl}#entity`;
+  const entityNode = isOrganization
+    ? {
+        '@type': 'Organization' as const,
+        '@id': entityId,
+        name: safeDisplayName,
+        url: canonicalUrl,
+        ...(safeBio ? { description: safeBio } : {}),
+        ...(safeAvatarUrl ? { logo: safeAvatarUrl, image: safeAvatarUrl } : {}),
+        ...(safeExpertDomainUrl ? { sameAs: [safeExpertDomainUrl] } : {}),
+      }
+    : {
+        '@type': 'Person' as const,
+        '@id': entityId,
+        name: safeDisplayName,
+        url: canonicalUrl,
+        ...(safeBio ? { description: safeBio } : {}),
+        ...(safeAvatarUrl ? { image: safeAvatarUrl } : {}),
+      };
+
+  const defaultHomeLabel =
+    safeLocale === 'vi' ? 'Trang chủ' : safeLocale === 'cs' ? 'Domů' : 'Home';
+  const safeHomeLabel =
+    cleanJsonLdText(record ? ownProp(record, 'homeLabel') : undefined, 80) ||
+    defaultHomeLabel;
+  const breadcrumb =
+    canonicalUrl !== SITE_URL
+      ? buildBreadcrumbListNode([
+          { name: safeHomeLabel, item: SITE_URL },
+          { name: safeDisplayName, item: canonicalUrl },
+        ])
+      : undefined;
+
+  const profilePageNode = {
+    '@type': 'ProfilePage' as const,
+    '@id': `${canonicalUrl}#webpage`,
+    url: canonicalUrl,
+    name: safePageTitle,
+    ...(safeDescription ? { description: safeDescription } : {}),
+    inLanguage: safeLocale,
+    isPartOf: { '@id': `${SITE_URL}/#website` },
+    publisher: { '@id': `${SITE_URL}/#organization` },
+    mainEntity: { '@id': entityId },
+  };
+
+  const graph: Array<
+    BreadcrumbListNode | typeof profilePageNode | typeof entityNode
+  > = [];
+  if (breadcrumb) appendItem(graph, breadcrumb);
+  appendItem(graph, profilePageNode);
   appendItem(graph, entityNode);
 
   return {

@@ -156,6 +156,22 @@ const categorySlugs = [
   'schools',
 ] as const;
 
+function extractCatalogPaginatedArg(src: string): string | null {
+  const marker = 'catalogPaginatedMetadata({';
+  const start = src.indexOf(marker);
+  if (start < 0) return null;
+  let depth = 0;
+  for (let i = start + marker.length - 1; i < src.length; i += 1) {
+    const ch = src[i];
+    if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return src.slice(start + marker.length - 1, i + 1);
+    }
+  }
+  return null;
+}
+
 for (const slug of categorySlugs) {
   const src = fs.readFileSync(path.join(localeDir, slug, 'page.tsx'), 'utf8');
   assert.match(
@@ -167,6 +183,21 @@ for (const slug of categorySlugs) {
     src,
     /catalogPaginatedMetadata\(/,
     `app/[locale]/${slug}/page.tsx must call catalogPaginatedMetadata in generateMetadata`
+  );
+  const paginatedArg = extractCatalogPaginatedArg(src);
+  assert.ok(
+    paginatedArg !== null && /\bcanonicalUrl\b/.test(paginatedArg),
+    `app/[locale]/${slug}/page.tsx must pass canonicalUrl inside catalogPaginatedMetadata({ ... })`
+  );
+  assert.match(
+    src,
+    /openGraph:\s*paginatedMeta\.openGraph/,
+    `app/[locale]/${slug}/page.tsx must wire openGraph: paginatedMeta.openGraph`
+  );
+  assert.match(
+    src,
+    /twitter:\s*paginatedMeta\.twitter/,
+    `app/[locale]/${slug}/page.tsx must wire twitter: paginatedMeta.twitter`
   );
   assert.match(
     src,
@@ -273,6 +304,14 @@ for (const locale of ['vi', 'en', 'cs'] as const) {
     assert.equal(p1.title, baseCountTitle);
     assert.equal(p1.description, baseDescription);
     assert.equal(p1.robots, undefined);
+    assert.equal(p1.openGraph?.title, p1.title);
+    assert.equal(p1.openGraph?.description, p1.description);
+    assert.equal(p1.openGraph?.url, `https://rate.vn/${slug}`);
+    assert.equal(p1.twitter?.card, 'summary_large_image');
+    assert.equal(p1.twitter?.site, '@rate_vn');
+    assert.equal(p1.twitter?.title, p1.title);
+    assert.equal(p1.twitter?.description, p1.description);
+    assert.deepEqual(p1.twitter?.images, p1.openGraph?.images);
 
     for (const pageNum of [2, 500] as const) {
       const expectedLabel = formatCatalogPageLabel(pageNum, locale);
@@ -311,6 +350,11 @@ for (const locale of ['vi', 'en', 'cs'] as const) {
           pN.openGraph?.url,
           `https://rate.vn/${slug}?page=${pageNum}`
         );
+        assert.equal(pN.twitter?.card, 'summary_large_image');
+        assert.equal(pN.twitter?.site, '@rate_vn');
+        assert.equal(pN.twitter?.title, pN.title);
+        assert.equal(pN.twitter?.description, pN.description);
+        assert.deepEqual(pN.twitter?.images, pN.openGraph?.images);
       }
     }
 
@@ -467,6 +511,27 @@ assert.deepEqual(catalogPaginatedMetadata(null as never), {
   title: '',
   description: '',
 });
+const blankCanonicalMeta = catalogPaginatedMetadata({
+  locale: 'en',
+  baseTitle: '   ',
+  baseDescription: '   ',
+  rawSearch: {},
+  canonicalUrl: '   ',
+});
+assert.equal(blankCanonicalMeta.openGraph, undefined);
+assert.equal(blankCanonicalMeta.twitter, undefined);
+const blankSocialMeta = catalogPaginatedMetadata({
+  locale: 'en',
+  baseTitle: '   ',
+  baseDescription: '   ',
+  rawSearch: {},
+  canonicalUrl: 'https://rate.vn/smartphones',
+});
+assert.equal(blankSocialMeta.openGraph?.url, 'https://rate.vn/smartphones');
+assert.equal('title' in (blankSocialMeta.openGraph ?? {}), false);
+assert.equal('description' in (blankSocialMeta.openGraph ?? {}), false);
+assert.equal('title' in (blankSocialMeta.twitter ?? {}), false);
+assert.equal('description' in (blankSocialMeta.twitter ?? {}), false);
 
 // Linear-growth ReDoS check (DOS/Rate#3117) for title/description/search helpers on 50k spaces.
 const adversarialCatalogInputs: Array<(spaces: string) => string> = [
@@ -585,6 +650,38 @@ async function runCategoryGenerateMetadataSuite() {
 
     assert.notEqual(p1.title, p2.title);
     assert.notEqual(p1.description, p2.description);
+    assert.equal(
+      (p1.twitter as Record<string, unknown> | undefined)?.card,
+      'summary_large_image'
+    );
+    assert.equal(
+      (p1.twitter as Record<string, unknown> | undefined)?.title,
+      p1.title
+    );
+    assert.equal(
+      (p1.twitter as Record<string, unknown> | undefined)?.description,
+      p1.description
+    );
+    assert.deepEqual(
+      (p1.twitter as Record<string, unknown> | undefined)?.images,
+      (p1.openGraph as Record<string, unknown> | undefined)?.images
+    );
+    assert.equal(
+      (p2.twitter as Record<string, unknown> | undefined)?.card,
+      'summary_large_image'
+    );
+    assert.equal(
+      (p2.twitter as Record<string, unknown> | undefined)?.title,
+      p2.title
+    );
+    assert.equal(
+      (p2.twitter as Record<string, unknown> | undefined)?.description,
+      p2.description
+    );
+    assert.deepEqual(
+      (p2.twitter as Record<string, unknown> | undefined)?.images,
+      (p2.openGraph as Record<string, unknown> | undefined)?.images
+    );
     assert.ok(String(p2.title).includes('Trang 2'));
     assert.ok(String(p2.description).startsWith('Trang 2: '));
     assert.equal(
