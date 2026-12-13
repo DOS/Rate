@@ -76,6 +76,7 @@ import {
   MAX_TITLE_LENGTH,
   buildMerchantDetailJsonLd,
   defaultOpenGraph,
+  defaultTwitterCard,
   fitTitle,
   fitDescription,
   shortenName,
@@ -544,6 +545,13 @@ export async function generateMetadata({
     locale
   );
 
+  const openGraph = {
+    ...defaultOpenGraph(normalizeRateLocale(locale)),
+    title: fullTitle,
+    description,
+    url: canonicalUrl,
+  };
+
   return {
     // The store name first; the platform, the site name, then the score
     // give way to fit a search result (DOS/Rate#782). The share card keeps
@@ -563,11 +571,11 @@ export async function generateMetadata({
     alternates: {
       canonical: canonicalUrl,
     },
-    openGraph: {
-      ...defaultOpenGraph(normalizeRateLocale(locale)),
+    openGraph,
+    twitter: {
+      ...defaultTwitterCard(openGraph.images[0]),
       title: fullTitle,
       description,
-      url: canonicalUrl,
     },
   };
 }
