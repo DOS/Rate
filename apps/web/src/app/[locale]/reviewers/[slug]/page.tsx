@@ -34,26 +34,27 @@ export function generateStaticParams(): { slug: string }[] {
 type PageParams = Promise<{ locale: string; slug: string }>;
 
 function resolveSafeExpertDomainHost(
-  rawDomain: string | null | undefined,
-  safeSlug: string
-): string {
+  rawDomain: string | null | undefined
+): string | null {
   const safeUrl = sanitizeExternalDomainUrl(rawDomain);
   if (safeUrl) {
     try {
       return new URL(safeUrl).hostname;
     } catch {
-      // Fall through to slug fallback.
+      return null;
     }
   }
-  return `${safeSlug}.com`;
+  return null;
 }
 
 function buildReviewerSeoCopy(
   profile: PublicReviewerProfile,
-  safeSlug: string,
   t: Awaited<ReturnType<typeof getTranslations<'reviewers'>>>
 ): { isExpert: boolean; title: string; description: string } {
   const isExpert = profile.profileKind !== 'rate_member';
+  const safeExpertDomainHost = isExpert
+    ? resolveSafeExpertDomainHost(profile.expertSource?.domain)
+    : null;
   const title = isExpert
     ? t('metaExpertTitle', { name: profile.displayName })
     : t('metaMemberTitle', { name: profile.displayName });
@@ -61,13 +62,12 @@ function buildReviewerSeoCopy(
   const description =
     cleanBio ||
     (isExpert
-      ? t('metaExpertDescription', {
-          name: profile.displayName,
-          domain: resolveSafeExpertDomainHost(
-            profile.expertSource?.domain,
-            safeSlug
-          ),
-        })
+      ? safeExpertDomainHost
+        ? t('metaExpertDescription', {
+            name: profile.displayName,
+            domain: safeExpertDomainHost,
+          })
+        : t('metaExpertDescriptionNoDomain', { name: profile.displayName })
       : t('metaMemberDescription', { name: profile.displayName }));
   return { isExpert, title, description };
 }
@@ -97,11 +97,7 @@ export async function generateMetadata({
   }
 
   const safeSlug = isValidReviewerSlug(profile.slug) ? profile.slug : slug;
-  const { isExpert, title, description } = buildReviewerSeoCopy(
-    profile,
-    safeSlug,
-    t
-  );
+  const { isExpert, title, description } = buildReviewerSeoCopy(profile, t);
   const alternates = buildHreflangAlternates(
     `/reviewers/${encodeURIComponent(safeSlug)}`
   );
@@ -114,8 +110,7 @@ export async function generateMetadata({
     : SHARE_IMAGE;
   const openGraph = {
     ...pageOpenGraph(lang, alternates.canonical),
-    type: (isExpert && profile.expertSource ? 'website' : 'profile') as
-      'website' | 'profile',
+    type: (isExpert ? 'website' : 'profile') as 'website' | 'profile',
     title,
     description,
     images: [ogImage],
@@ -165,7 +160,7 @@ export default async function ReviewerProfilePage({
       : false;
 
   const safeSlug = isValidReviewerSlug(profile.slug) ? profile.slug : slug;
-  const { title, description } = buildReviewerSeoCopy(profile, safeSlug, t);
+  const { title, description } = buildReviewerSeoCopy(profile, t);
   let homeLabel = lang === 'vi' ? 'Trang chủ' : lang === 'cs' ? 'Domů' : 'Home';
   if (tNav) {
     try {

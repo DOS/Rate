@@ -3762,6 +3762,7 @@
     "metaMemberDescription": "Hồ sơ đánh giá thật, hạng XP uy tín và đóng góp của {name} trên Rate.vn.",
     "metaExpertTitle": "{name} - Hồ sơ chuyên gia | Rate.vn",
     "metaExpertDescription": "Điểm đo kiểm và đánh giá chuyên gia từ {name} ({domain}) trên Rate.vn.",
+    "metaExpertDescriptionNoDomain": "Điểm đo kiểm và đánh giá chuyên gia từ {name} trên Rate.vn.",
     "rank": {
       "bronze": "Đồng",
       "silver": "Bạc",

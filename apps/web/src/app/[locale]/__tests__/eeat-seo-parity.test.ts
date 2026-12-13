@@ -645,7 +645,7 @@ describe('E-E-A-T & social card SEO parity (DOS/Rate#3778)', () => {
       assert.equal('logo' in personEntity, false);
       assert.equal('sameAs' in personEntity, false);
 
-      // 5b. Expert with whitespace bio + hostile expertSource.domain falls back cleanly
+      // 5b. Expert with whitespace bio + hostile expertSource.domain uses domain-free copy (never invents .com)
       mockReviewer = makeReviewerProfile({
         slug: 'hostile-lab',
         displayName: 'Hostile Lab',
@@ -661,16 +661,66 @@ describe('E-E-A-T & social card SEO parity (DOS/Rate#3778)', () => {
           categoryCount: 1,
         },
       });
+      const expectedHostileDesc =
+        'Independent lab scores and expert reviews from Hostile Lab on Rate.vn.';
       const hostileExpertMeta = await reviewerMod.generateMetadata({
         params: Promise.resolve({ locale: 'en', slug: 'hostile-lab' }),
       });
+      assert.equal(hostileExpertMeta.description, expectedHostileDesc);
       assert.equal(
-        String(hostileExpertMeta.description).includes('javascript:'),
-        false
+        (hostileExpertMeta.openGraph as Record<string, unknown>).description,
+        expectedHostileDesc
       );
-      assert.ok(
-        String(hostileExpertMeta.description).includes('hostile-lab.com')
+      assert.equal(
+        (hostileExpertMeta.twitter as Record<string, unknown>).description,
+        expectedHostileDesc
       );
+      const hostileHtml = renderToStaticMarkup(
+        await reviewerMod.default({
+          params: Promise.resolve({ locale: 'en', slug: 'hostile-lab' }),
+        })
+      );
+      const hostileGraph = assertCleanGraph(
+        extractJsonLdScripts(hostileHtml)[0]!,
+        '/reviewers/hostile-lab'
+      );
+      assert.equal(hostileGraph[1]!.description, expectedHostileDesc);
+      assert.equal(hostileGraph[2]!['@type'], 'Organization');
+      assert.equal('sameAs' in hostileGraph[2]!, false);
+
+      // 5c. Expert publication stays Organization + website when expertSource lookup returns null
+      for (const kind of ['external_expert', 'verified_expert'] as const) {
+        mockReviewer = makeReviewerProfile({
+          slug: 'degraded-lab',
+          displayName: 'Degraded Lab',
+          profileKind: kind,
+          bio: null,
+          expertSource: null,
+          recentExpertScores: [],
+        });
+        const expectedDegradedDesc =
+          'Independent lab scores and expert reviews from Degraded Lab on Rate.vn.';
+        const degradedMeta = await reviewerMod.generateMetadata({
+          params: Promise.resolve({ locale: 'en', slug: 'degraded-lab' }),
+        });
+        const degradedOg = degradedMeta.openGraph as Record<string, unknown>;
+        assert.equal(degradedOg.type, 'website');
+        assert.equal(degradedMeta.description, expectedDegradedDesc);
+        assert.equal(degradedOg.description, expectedDegradedDesc);
+
+        const degradedHtml = renderToStaticMarkup(
+          await reviewerMod.default({
+            params: Promise.resolve({ locale: 'en', slug: 'degraded-lab' }),
+          })
+        );
+        const degradedGraph = assertCleanGraph(
+          extractJsonLdScripts(degradedHtml)[0]!,
+          `/reviewers/degraded-lab (${kind})`
+        );
+        assert.equal(degradedGraph[1]!.description, expectedDegradedDesc);
+        assert.equal(degradedGraph[2]!['@type'], 'Organization');
+        assert.equal('sameAs' in degradedGraph[2]!, false);
+      }
 
       // 6. Invalid slug or missing profile stays noindex/nofollow
       mockReviewer = null;

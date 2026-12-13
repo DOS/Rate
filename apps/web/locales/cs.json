@@ -3762,6 +3762,7 @@
     "metaMemberDescription": "Skutečné recenze, Trust XP hodnost a příspěvky uživatele {name} na Rate.vn.",
     "metaExpertTitle": "{name} - Profil experta | Rate.vn",
     "metaExpertDescription": "Nezávislé testy a expertní hodnocení od {name} ({domain}) na Rate.vn.",
+    "metaExpertDescriptionNoDomain": "Nezávislé testy a expertní hodnocení od {name} na Rate.vn.",
     "rank": {
       "bronze": "Bronzová",
       "silver": "Stříbrná",

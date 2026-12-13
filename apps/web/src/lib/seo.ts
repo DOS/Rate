@@ -3824,10 +3824,15 @@ export function buildReviewerProfileJsonLd(input: ReviewerProfileJsonLdInput) {
     record ? ownProp(record, 'expertSourceDomain') : undefined
   );
   const rawProfileKind = record ? ownProp(record, 'profileKind') : undefined;
+  const isKnownExpertProfile =
+    rawProfileKind === 'external_expert' ||
+    rawProfileKind === 'verified_expert';
   const hasExpertSource = record && ownProp(record, 'hasExpertSource') === true;
   const isOrganization =
     rawProfileKind !== 'rate_member' &&
-    (hasExpertSource || Boolean(safeExpertSourceName || safeExpertDomainUrl));
+    (isKnownExpertProfile ||
+      hasExpertSource ||
+      Boolean(safeExpertSourceName || safeExpertDomainUrl));
 
   const entityId = `${canonicalUrl}#entity`;
   const entityNode = isOrganization
