@@ -7,6 +7,7 @@ const MAX_CSP_REPORT_URI_LENGTH = 512;
 const MAX_CSP_REPORT_GROUP_LENGTH = 64;
 const MAX_CSP_ORIGIN_URL_LENGTH = 2048;
 const MAX_CSP_SAMPLE_RATE_LENGTH = 64;
+const MAX_CSP_FLAG_LENGTH = 16;
 
 const CSP_NONCE_RE = /^[A-Za-z0-9+/_-]+={0,2}$/;
 const QUOTED_CSP_HASH_RE = /^'(sha(?:256|384|512)-[A-Za-z0-9+/_-]+={0,2})'$/;
@@ -93,7 +94,7 @@ function denseArrayElements(value: unknown, maxItems: number): unknown[] {
   return out;
 }
 
-function readOwnEnv(key: string): string | undefined {
+export function readOwnEnv(key: string): string | undefined {
   if (typeof process === 'undefined' || process === null) {
     return undefined;
   }
@@ -192,7 +193,14 @@ export interface CspReportSamplingOptions {
 
 export interface ContentSecurityPolicyOptions {
   dev?: boolean;
+  /**
+   * True only on Vercel preview deployments (`VERCEL_ENV=preview`) so the
+   * preview toolbar (`https://vercel.live`) can load without weakening production.
+   */
+  preview?: boolean;
   supabaseUrl?: string;
+  /** Optional Sentry client DSN; only its http(s) origin is added to `connect-src`. */
+  sentryDsn?: string;
   report?: boolean;
   scriptHashes?: readonly string[];
   reportUri?: string;
@@ -215,35 +223,63 @@ export interface InlineScriptPolicyOptions {
 }
 
 /**
- * Content Security Policy for the pages (DOS/Rate#1311). The proxy sends it as
- * `Content-Security-Policy-Report-Only` with a fresh nonce per request, and puts
- * the same header on the request so Next.js adds the nonce to its own scripts.
- * Enforce it (rename the header) only after a clean report window.
+ * Content Security Policy for the pages (DOS/Rate#1311, DOS/Rate#3793). The
+ * proxy enforces `Content-Security-Policy` by default with a fresh nonce per
+ * request on dynamic pages, and puts the same header on the request so Next.js
+ * attaches the nonce to its own scripts. Set `RATE_CSP_REPORT_ONLY=1` for an
+ * emergency rollback to `Content-Security-Policy-Report-Only`.
  *
- * - `script-src`: the nonce plus `'strict-dynamic'`, so a script the nonced
- *   Next.js runtime loads (chunks, `/_vercel/*` analytics if added) is allowed
- *   and no other inline or injected script is. JSON-LD blocks
- *   (`type="application/ld+json"`) are data, not scripts, and need nothing.
- * - Cached (ISR or static) pages are rendered once, without a nonce, so the nonce
- *   policy would flag every one of their scripts. They get the same policy with
- *   `script-src 'self' 'unsafe-inline'` (`cached: true`, routes in csp-routes.ts),
- *   which their HTML satisfies; ISR stays (DOS/Rate#1348).
+ * - `script-src`: the nonce, the theme init script hash, and `'strict-dynamic'`
+ *   on per-request pages, so Next.js runtime chunks and same-origin `/_vercel/*`
+ *   scripts are allowed while injected inline or cross-origin scripts are blocked.
+ *   JSON-LD blocks (`type="application/ld+json"`) are data, not scripts.
+ * - Cached (ISR or static) pages are rendered once, without a nonce, so they
+ *   receive `script-src 'self' 'unsafe-inline'` plus `script-src-attr 'none'`
+ *   (`cached: true`, routes in csp-routes.ts), keeping ISR fast (DOS/Rate#1348).
  * - Styles stay `'unsafe-inline'`: React `style` attributes and Next.js inline
  *   styles have no nonce.
  * - Images come from any HTTPS shop CDN (as `images.remotePatterns`).
- * - `connect-src` adds the Supabase project for the browser auth client.
+ * - `connect-src` adds the Supabase project (and optional Sentry ingest origin).
  */
-export const CSP_HEADER = 'Content-Security-Policy-Report-Only';
+export const CSP_ENFORCE_HEADER = 'Content-Security-Policy';
+export const CSP_REPORT_ONLY_HEADER = 'Content-Security-Policy-Report-Only';
+export const CSP_HEADER = CSP_ENFORCE_HEADER;
+
+/**
+ * True only when `RATE_CSP_REPORT_ONLY` is explicitly enabled (`1` or `true`).
+ * Fails closed to `false` (enforce mode) on any unset, malformed, or hostile value.
+ */
+export function isCspReportOnlyMode(raw?: unknown): boolean {
+  const value = raw === undefined ? readOwnEnv('RATE_CSP_REPORT_ONLY') : raw;
+  if (
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    value.length > MAX_CSP_FLAG_LENGTH
+  ) {
+    return false;
+  }
+  if (hasControlOrLoneSurrogate(value)) {
+    return false;
+  }
+  const normalized = value.trim().toLowerCase();
+  return normalized === '1' || normalized === 'true';
+}
+
+/** Resolves the active CSP header name: enforced by default, report-only on rollback flag. */
+export function resolveCspHeader(
+  raw?: unknown
+): typeof CSP_ENFORCE_HEADER | typeof CSP_REPORT_ONLY_HEADER {
+  return isCspReportOnlyMode(raw) ? CSP_REPORT_ONLY_HEADER : CSP_ENFORCE_HEADER;
+}
 
 /**
  * The enforced static policy, sent as a header by next.config.mjs on every
- * path the proxy does not serve. A page must not carry an enforcing
- * Content-Security-Policy header at all: Next.js copies the proxy's response
- * headers onto the request, Vercel does the same with next.config.mjs
- * headers, and Next.js reads the nonce from an enforcing request header
- * before the report-only one. This policy has no script-src, so the pages
- * lost their nonce (DOS/Rate#1345). Pages get PAGE_META_CSP in a <meta> tag
- * instead, and X-Frame-Options keeps them from being framed.
+ * path the proxy does not serve. Non-proxied paths (`/api/*`, `/_next/*`,
+ * static files) keep this static header while proxied pages receive the full
+ * per-route policy from `proxy.ts` (avoiding a nonce-less `next.config.mjs`
+ * header overwriting the proxy's per-request nonce, DOS/Rate#1345). Pages also
+ * carry `PAGE_META_CSP` in a `<meta>` tag as defense-in-depth (and as a floor
+ * during any `RATE_CSP_REPORT_ONLY=1` rollback).
  */
 export const STATIC_CSP =
   "frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none';";
@@ -254,8 +290,10 @@ export const STATIC_CSP =
  * frame-ancestors, which a <meta> policy ignores, it limits scripts to this
  * origin plus inline ones, never another host or `eval`, and workers to this
  * origin or `blob:` (Sentry Replay). `'unsafe-inline'` stays because ISR pages
- * are cached without a per-request nonce (DOS/Rate#1323); the strict nonce
- * policy stays report-only. Next.js does not read a nonce from a <meta> tag.
+ * are cached without a per-request nonce (DOS/Rate#1323), while `proxy.ts`
+ * enforces the full per-route header policy (strict nonce on dynamic pages,
+ * `script-src-attr 'none'` on cached pages, DOS/Rate#3793). Next.js does not
+ * read a nonce from a `<meta>` tag.
  *
  * - `dev`: React Refresh evaluates code.
  * - `preview`: the Vercel toolbar on preview deployments loads from vercel.live.
@@ -298,10 +336,9 @@ export const REPORTING_ENDPOINTS_HEADER = 'Reporting-Endpoints';
 
 /**
  * The share of page views that carry a report endpoint (`CSP_REPORT_SAMPLE_RATE`, 0 to 1).
- * One page view with the strict nonce policy reports every inline script it holds (60 to 80
- * POSTs, each a function call), so the policy is measured on a sample: the report-only
- * policy itself is unchanged on every page, only the endpoint is left off when a view is
- * not sampled (DOS/Rate#2239).
+ * Sampling keeps report-endpoint traffic bounded while leaving the active CSP
+ * directives identical on every page; only the report endpoint is omitted when
+ * a view is not sampled (DOS/Rate#2239, DOS/Rate#3793).
  */
 export const DEFAULT_CSP_REPORT_SAMPLE_RATE = 0.1;
 
@@ -368,21 +405,32 @@ export function shouldSendCspReports(
 }
 
 /**
- * The `Reporting-Endpoints` header value naming the report groups of the page's two
- * policies: the strict nonce policy (`csp`) or, for a cached page, its own policy
- * (`csp-cached`), and the measured inline-script policy (`csp-inline`).
+ * The `Reporting-Endpoints` header value naming the report group(s) of the page's
+ * CSP: the strict nonce policy (`csp`) or, for a cached page, its own policy
+ * (`csp-cached`), plus the measured inline-script policy (`csp-inline`) only when
+ * `includeInline` is explicitly true (report-only rollback mode).
  */
 export function buildReportingEndpoints(
-  options: { cached?: boolean } = {}
+  options: { cached?: boolean; includeInline?: boolean } = {}
 ): string {
-  const cached =
-    isPlainRecord(options) && safeGetOwn(options, 'cached') === true;
-  return [
+  const safeOptions = isPlainRecord(options) ? options : null;
+  const cached = safeOptions
+    ? safeGetOwn(safeOptions, 'cached') === true
+    : false;
+  const includeInline = safeOptions
+    ? safeGetOwn(safeOptions, 'includeInline') === true
+    : false;
+  const endpoints = [
     cached
       ? `${CSP_CACHED_REPORT_GROUP}="${CSP_REPORT_PATH}?policy=${CSP_CACHED_POLICY_TAG}"`
       : `${CSP_REPORT_GROUP}="${CSP_REPORT_PATH}"`,
-    `${CSP_INLINE_REPORT_GROUP}="${CSP_REPORT_PATH}?policy=${CSP_INLINE_POLICY_TAG}"`,
-  ].join(', ');
+  ];
+  if (includeInline) {
+    endpoints.push(
+      `${CSP_INLINE_REPORT_GROUP}="${CSP_REPORT_PATH}?policy=${CSP_INLINE_POLICY_TAG}"`
+    );
+  }
+  return endpoints.join(', ');
 }
 
 /**
@@ -406,8 +454,14 @@ export function createCspNonce(): string {
   return btoa(binary);
 }
 
-/** The origin of an http(s) URL, or null. */
-function originOf(url: unknown): string | null {
+/**
+ * The origin of an http(s) URL, or null. Set `allowUsername: true` for Sentry
+ * DSNs so the public-key username is stripped via `parsed.origin`.
+ */
+function originOf(
+  url: unknown,
+  { allowUsername = false }: { allowUsername?: boolean } = {}
+): string | null {
   if (
     typeof url !== 'string' ||
     url.length === 0 ||
@@ -422,7 +476,7 @@ function originOf(url: unknown): string | null {
     const parsed = new URL(url);
     if (
       (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
-      parsed.username ||
+      (!allowUsername && parsed.username) ||
       parsed.password ||
       parsed.origin === 'null'
     ) {
@@ -446,21 +500,42 @@ export function buildContentSecurityPolicy(
 ): string {
   const safeOptions = isPlainRecord(options) ? options : null;
   const dev = safeOptions ? safeGetOwn(safeOptions, 'dev') === true : false;
+  const preview = safeOptions
+    ? safeGetOwn(safeOptions, 'preview') === true
+    : false;
+  const cached = safeOptions
+    ? safeGetOwn(safeOptions, 'cached') === true
+    : false;
+  // Vercel Toolbar loads from `vercel.live` on cached preview pages. Dynamic
+  // preview pages keep strict nonce + `'strict-dynamic'` parity with production
+  // (where host allowlists in `script-src` are ignored by `'strict-dynamic'`).
+  const allowVercelToolbar = preview && cached;
   const report = safeOptions
     ? safeGetOwn(safeOptions, 'report') !== false
     : true;
   const supabase = safeOptions
     ? originOf(safeGetOwn(safeOptions, 'supabaseUrl'))
     : null;
+  const sentry = safeOptions
+    ? originOf(safeGetOwn(safeOptions, 'sentryDsn'), { allowUsername: true })
+    : null;
   const connect = ["'self'"];
+  const pushUniqueConnect = (entry: string) => {
+    if (!connect.includes(entry)) connect.push(entry);
+  };
   if (supabase) {
-    connect.push(supabase, supabase.replace(/^http/, 'ws'));
+    pushUniqueConnect(supabase);
+    pushUniqueConnect(supabase.replace(/^http/, 'ws'));
   }
-  if (dev) connect.push('ws:');
+  if (sentry) {
+    pushUniqueConnect(sentry);
+  }
+  if (allowVercelToolbar) {
+    pushUniqueConnect('https://vercel.live');
+    pushUniqueConnect('wss://ws-us3.pusher.com');
+  }
+  if (dev) pushUniqueConnect('ws:');
 
-  const cached = safeOptions
-    ? safeGetOwn(safeOptions, 'cached') === true
-    : false;
   const safeNonce = sanitizeCspNonce(nonce);
   // On a per-request page the theme script in <head> runs before paint and is
   // allowed by its hash (DOS/Rate#1435). A cached page has no hash: `'unsafe-inline'`.
@@ -469,6 +544,7 @@ export function buildContentSecurityPolicy(
     // A cached page is rendered once, without a nonce: its inline Next.js flight scripts
     // can only be allowed as a class, and `'strict-dynamic'` would ignore `'unsafe-inline'`.
     script.push("'unsafe-inline'");
+    if (allowVercelToolbar) script.push('https://vercel.live');
   } else {
     if (safeNonce) {
       script.push(`'nonce-${safeNonce}'`);
@@ -493,6 +569,15 @@ export function buildContentSecurityPolicy(
   // React Refresh evaluates code in development.
   if (dev) script.push("'unsafe-eval'");
 
+  const style = ["'self'", "'unsafe-inline'"];
+  const font = ["'self'", 'data:'];
+  const frame = ["'self'"];
+  if (allowVercelToolbar) {
+    style.push('https://vercel.live');
+    font.push('https://vercel.live', 'https://assets.vercel.com');
+    frame.push('https://vercel.live');
+  }
+
   const reportUri =
     (safeOptions
       ? sanitizeCspReportUri(safeGetOwn(safeOptions, 'reportUri'))
@@ -509,14 +594,14 @@ export function buildContentSecurityPolicy(
     "default-src 'self'",
     `script-src ${script.join(' ')}`,
     // Inline scripts stay allowed on a cached page, event-handler attributes do not: an
-    // injected `onerror=` still reports, as it does under the strict policy (where
+    // injected `onerror=` still blocks and reports, as it does under the strict policy (where
     // script-src-attr falls back to the nonce list).
     ...(cached ? ["script-src-attr 'none'"] : []),
-    "style-src 'self' 'unsafe-inline'",
+    `style-src ${style.join(' ')}`,
     "img-src 'self' data: blob: https:",
-    "font-src 'self' data:",
+    `font-src ${font.join(' ')}`,
     `connect-src ${connect.join(' ')}`,
-    "frame-src 'self'",
+    `frame-src ${frame.join(' ')}`,
     "worker-src 'self' blob:",
     "manifest-src 'self'",
     "frame-ancestors 'self'",
