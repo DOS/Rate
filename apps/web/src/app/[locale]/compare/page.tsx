@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
-import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
+import type { MasterProduct } from '@repo/shared-data';
+import JsonLd from '@/components/seo/JsonLd';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import {
@@ -13,10 +14,20 @@ import {
 } from '@/server/rate';
 import { getItemSlugsFor } from '@/server/rate/item-directory';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
+import type { CanonicalCategorySlug } from '@/lib/rate-api';
+import { buildPopular1v1BattlesForCategory } from '@/lib/leaderboard-engine';
+import { isParseableVersusPair, versusHref } from '@/lib/item-compare';
+import { catalogRowSlug } from '@/lib/item-directory';
 import {
+  SITE_URL,
+  buildBreadcrumbListNode,
+  buildSummaryItemListNode,
+  cleanJsonLdText,
   defaultOpenGraph,
+  defaultTwitterCard,
   fitTitle,
   fitDescription,
+  isValidOgSlug,
   pageOpenGraph,
 } from '@/lib/seo';
 import CompareWorkspace from '@/components/compare/CompareWorkspace';
@@ -70,6 +81,12 @@ export async function generateMetadata({
         t('compareMetaDescWithNames', { names }),
         lang
       );
+      const openGraph = {
+        ...defaultOpenGraph(lang),
+        title: fullTitle,
+        description,
+        url: canonicalUrl,
+      };
       return {
         // The names come first; the fixed text, then the site name, give way
         // to fit a search result (DOS/Rate#777). The share card keeps the
@@ -83,26 +100,138 @@ export async function generateMetadata({
         alternates: {
           canonical: canonicalUrl,
         },
-        openGraph: {
-          ...defaultOpenGraph(lang),
+        openGraph,
+        twitter: {
+          ...defaultTwitterCard(openGraph.images[0]),
           title: fullTitle,
           description,
-          url: canonicalUrl,
         },
         ...(robots ? { robots } : {}),
       };
     }
   }
 
+  const defaultTitle = t('compareMetaDefaultTitle');
+  const defaultDescription = t('compareMetaDefaultDesc');
+  const defaultOpenGraphMeta = {
+    ...pageOpenGraph(lang, canonicalUrl),
+    title: defaultTitle,
+    description: defaultDescription,
+  };
+
   return {
-    title: t('compareMetaDefaultTitle'),
-    description: t('compareMetaDefaultDesc'),
+    title: defaultTitle,
+    description: defaultDescription,
     alternates: {
       canonical: canonicalUrl,
     },
-    openGraph: pageOpenGraph(lang, canonicalUrl),
+    openGraph: defaultOpenGraphMeta,
+    twitter: {
+      ...defaultTwitterCard(defaultOpenGraphMeta.images[0]),
+      title: defaultTitle,
+      description: defaultDescription,
+    },
     ...(robots ? { robots } : {}),
   };
+}
+
+function isSafeCompareHubSideSlug(slug: string): boolean {
+  return (
+    Boolean(slug) &&
+    /^[a-zA-Z0-9]/.test(slug) &&
+    isValidOgSlug(slug) &&
+    !slug.toLowerCase().includes('-vs-')
+  );
+}
+
+function resolveCompareHubSideSlug(
+  product: MasterProduct,
+  itemSlugBySlug: Readonly<Record<string, string>> | null
+): string | null {
+  const slug = typeof product?.slug === 'string' ? product.slug.trim() : '';
+  if (!slug) return null;
+  const rawMapped =
+    itemSlugBySlug && Object.hasOwn(itemSlugBySlug, slug)
+      ? itemSlugBySlug[slug]
+      : undefined;
+  const candidates = [
+    typeof rawMapped === 'string' ? rawMapped.trim() : '',
+    catalogRowSlug(product).trim(),
+    slug,
+  ];
+  for (const candidate of candidates) {
+    if (isSafeCompareHubSideSlug(candidate)) return candidate;
+  }
+  return null;
+}
+
+function buildCompareHubPopularPairItems(
+  candidates: readonly MasterProduct[],
+  category: CanonicalCategorySlug,
+  itemSlugBySlug: Readonly<Record<string, string>> | null
+): Array<{ name: string; url: string }> {
+  if (candidates.length < 2) return [];
+  const seenItemKeys = new Set<string>();
+  const uniqueCandidates: MasterProduct[] = [];
+  const resolvedSlugMap = Object.create(null) as Record<string, string>;
+  for (const product of candidates) {
+    const slug = typeof product?.slug === 'string' ? product.slug.trim() : '';
+    if (!slug) continue;
+    const cleanedName = cleanJsonLdText(product?.name, 95);
+    if (!cleanedName) continue;
+    const effectiveSlug = resolveCompareHubSideSlug(product, itemSlugBySlug);
+    if (!effectiveSlug) continue;
+    const dedupeKey = effectiveSlug.toLowerCase();
+    if (seenItemKeys.has(dedupeKey)) continue;
+    seenItemKeys.add(dedupeKey);
+    resolvedSlugMap[slug] = effectiveSlug;
+    uniqueCandidates.push(
+      effectiveSlug !== slug
+        ? ({ ...product, item_slug: effectiveSlug } as MasterProduct)
+        : product
+    );
+  }
+  if (uniqueCandidates.length < 2) return [];
+
+  const battles = buildPopular1v1BattlesForCategory(
+    uniqueCandidates,
+    category,
+    5
+  );
+  const seenUrls = new Set<string>();
+  const items: Array<{ name: string; url: string }> = [];
+  for (const battle of battles) {
+    const slugA = battle.productA.slug;
+    const slugB = battle.productB.slug;
+    if (!slugA || !slugB) continue;
+    const nameA = cleanJsonLdText(battle.productA.name, 95);
+    const nameB = cleanJsonLdText(battle.productB.name, 95);
+    if (!nameA || !nameB) continue;
+    const href = versusHref(slugA, slugB, resolvedSlugMap);
+    const versusSlug = href.replace(/^\/compare\//, '');
+    const parts = versusSlug.split('-vs-');
+    if (parts.length !== 2) continue;
+    const [sideA, sideB] = parts;
+    if (
+      !sideA ||
+      !sideB ||
+      !isSafeCompareHubSideSlug(sideA) ||
+      !isSafeCompareHubSideSlug(sideB) ||
+      sideA.toLowerCase() === sideB.toLowerCase() ||
+      !isParseableVersusPair(sideA, sideB)
+    ) {
+      continue;
+    }
+    const url = `${SITE_URL}${href}`;
+    const urlKey = url.toLowerCase();
+    if (seenUrls.has(urlKey)) continue;
+    seenUrls.add(urlKey);
+    items.push({
+      name: `${nameA} vs ${nameB}`,
+      url,
+    });
+  }
+  return items;
 }
 
 export default async function ComparePhonesPage({
@@ -143,24 +272,69 @@ export default async function ComparePhonesPage({
     ? { ...rawItemSlugBySlug, ...baseItemSlugBySlug }
     : null;
 
+  const scoredCandidates = catalogCandidates.map(withScoringSpecs);
+  const formattedCandidates = scoredCandidates.map((p) =>
+    withFormattedDisplayName(p, lang, {
+      categorySlug: getMasterProductCategorySlug(p),
+    })
+  );
+
+  let compareHubStructuredData: Record<string, unknown> | null = null;
+  if (!hasExplicitSlugs) {
+    const canonicalUrl = `${SITE_URL}/compare`;
+    const itemListId = `${canonicalUrl}#itemlist`;
+    const hubName = cleanJsonLdText(t('compareMetaDefaultTitle'), 200);
+    const hubDescription = cleanJsonLdText(t('compareMetaDefaultDesc'), 500);
+    const breadcrumbNode = buildBreadcrumbListNode([
+      { name: t('breadcrumbHome'), item: SITE_URL },
+      { name: t('breadcrumbCompare'), item: canonicalUrl },
+    ]);
+    const popularPairItems = buildCompareHubPopularPairItems(
+      formattedCandidates,
+      activeCategory,
+      itemSlugBySlug
+    );
+    const popularPairsItemList =
+      popularPairItems.length > 0
+        ? buildSummaryItemListNode({
+            name: hubName,
+            description: hubDescription,
+            items: popularPairItems,
+            maxItems: 5,
+          })
+        : null;
+    const hasPopularPairs =
+      popularPairsItemList !== null && popularPairsItemList.numberOfItems > 0;
+    const collectionPageNode = {
+      '@type': 'CollectionPage' as const,
+      '@id': `${canonicalUrl}#webpage`,
+      url: canonicalUrl,
+      name: hubName,
+      ...(hubDescription ? { description: hubDescription } : {}),
+      inLanguage: lang,
+      isPartOf: { '@id': `${SITE_URL}/#website` },
+      publisher: { '@id': `${SITE_URL}/#organization` },
+      ...(hasPopularPairs ? { mainEntity: { '@id': itemListId } } : {}),
+    };
+    compareHubStructuredData = {
+      '@context': 'https://schema.org',
+      '@graph': [
+        ...(breadcrumbNode ? [breadcrumbNode] : []),
+        collectionPageNode,
+        ...(hasPopularPairs
+          ? [{ '@id': itemListId, ...popularPairsItemList }]
+          : []),
+      ],
+    };
+  }
+
   return (
     <ClientMessages scope="compare">
       <PageShell
         locale={locale}
         populatedCategorySlugs={populatedCategorySlugs}
       >
-        {!hasExplicitSlugs && (
-          <StaticPageJsonLd
-            locale={locale}
-            type="WebPage"
-            path="/compare"
-            namespace="compare"
-            titleKey="compareMetaDefaultTitle"
-            descriptionKey="compareMetaDefaultDesc"
-            breadcrumb
-            breadcrumbLabel={t('breadcrumbCompare')}
-          />
-        )}
+        {compareHubStructuredData && <JsonLd data={compareHubStructuredData} />}
         <div className="min-h-screen bg-canvas py-[24px] md:py-[48px]">
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
             {/* Header & Breadcrumb */}
@@ -214,30 +388,21 @@ export default async function ComparePhonesPage({
               </div>
             </div>
 
-            {(() => {
-              const scoredCandidates = catalogCandidates.map(withScoringSpecs);
-              return (
-                <CompareWorkspace
-                  initialProducts={initialProducts.map((p) =>
-                    withFormattedDisplayName(p, lang, {
-                      categorySlug: getMasterProductCategorySlug(p),
-                    })
-                  )}
-                  // Ranking fields only: an added product gets its full
-                  // sheet from the page the selection navigates to (#1515).
-                  catalogCandidates={scoredCandidates.map((p) =>
-                    withFormattedDisplayName(p, lang, {
-                      categorySlug: getMasterProductCategorySlug(p),
-                    })
-                  )}
-                  initialCategory={activeCategory}
-                  hasExplicitSlugs={hasExplicitSlugs}
-                  hasExplicitEmpty={hasExplicitEmpty}
-                  locale={locale}
-                  {...(itemSlugBySlug ? { itemSlugBySlug } : {})}
-                />
-              );
-            })()}
+            <CompareWorkspace
+              initialProducts={initialProducts.map((p) =>
+                withFormattedDisplayName(p, lang, {
+                  categorySlug: getMasterProductCategorySlug(p),
+                })
+              )}
+              // Ranking fields only: an added product gets its full
+              // sheet from the page the selection navigates to (#1515).
+              catalogCandidates={formattedCandidates}
+              initialCategory={activeCategory}
+              hasExplicitSlugs={hasExplicitSlugs}
+              hasExplicitEmpty={hasExplicitEmpty}
+              locale={locale}
+              {...(itemSlugBySlug ? { itemSlugBySlug } : {})}
+            />
           </div>
         </div>
       </PageShell>
