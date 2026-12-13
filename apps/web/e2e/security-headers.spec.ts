@@ -31,10 +31,14 @@ for (const path of PATHS) {
         expect(csp).toContain(directive);
       }
     } else {
-      // A page carries no enforcing policy header, which would hide the
-      // report-only nonce from Next.js; the static policy is in a <meta> tag
-      // and X-Frame-Options stops framing (DOS/Rate#1345).
-      expect(headers['content-security-policy']).toBeUndefined();
+      // Proxied pages enforce the full CSP header from proxy.ts (DOS/Rate#3793)
+      // and keep PAGE_META_CSP in a <meta> tag as defense-in-depth.
+      const csp = headers['content-security-policy'] ?? '';
+      expect(csp).toBeTruthy();
+      expect(headers['content-security-policy-report-only']).toBeUndefined();
+      for (const directive of ["frame-ancestors 'self'", ...pageDirectives]) {
+        expect(csp).toContain(directive);
+      }
       const html = await res.text();
       const meta = html.match(
         /<meta http-equiv="Content-Security-Policy" content="([^"]*)"/
@@ -47,31 +51,25 @@ for (const path of PATHS) {
   });
 }
 
-// The report-only nonce reaches the render of a page rendered per request:
+// The enforced nonce reaches the render of a page rendered per request:
 // every nonced script carries the nonce of its own response, and the next
-// request gets another one (DOS/Rate#1345). Cached (ISR) pages have no nonce, so
-// they get a policy without one (below, DOS/Rate#1348). The category page (force-dynamic, #491) is covered
-// too (DOS/Rate#1427). The live cause of #1345 (Vercel copying config
-// headers onto the request) does not exist under `next start`, so this
-// checks the hand-off, not that cause.
+// request gets another one (DOS/Rate#1345, DOS/Rate#3793). Cached (ISR) pages
+// have no nonce, so they get a policy without one (below, DOS/Rate#1348).
 for (const path of ['/inspect', '/smartphones', '/login']) {
   test(`csp nonce on ${path} matches its header`, async ({ request }) => {
     const seen = new Set<string>();
     for (let i = 0; i < 2; i++) {
       const res = await request.get(path);
       expect(res.status()).toBe(200);
-      const policy = res.headers()['content-security-policy-report-only'] ?? '';
+      const policy = res.headers()['content-security-policy'] ?? '';
+      expect(res.headers()['content-security-policy-report-only']).toBeUndefined();
       const nonce = policy.match(/script-src [^;]*'nonce-([^']+)'/)?.[1];
       expect(nonce).toBeTruthy();
-      // The measured inline-script policy rides in the same header, after the
-      // nonce one, so the nonce above is still the first script-src
-      // (DOS/Rate#1323).
-      expect(policy.split(', ')).toHaveLength(2);
       expect(res.headers()['reporting-endpoints']).toBe(
-        'csp="/api/csp-report", csp-inline="/api/csp-report?policy=inline"'
+        'csp="/api/csp-report"'
       );
       expect(policy).toMatch(
-        /, script-src 'self' 'unsafe-inline'; worker-src 'self' blob:; report-uri \/api\/csp-report\?policy=inline; report-to csp-inline$/
+        /; report-uri \/api\/csp-report; report-to csp$/
       );
       const html = await res.text();
       const attrs = [...html.matchAll(/<script[^>]* nonce="([^"]+)"/g)].map(
@@ -85,9 +83,9 @@ for (const path of ['/inspect', '/smartphones', '/login']) {
   });
 }
 
-// DOS/Rate#1348: a cached (ISR) page is rendered once, so its HTML has no nonce. Its
-// report-only policy asks for none, and its scripts raise no report-only
-// script-src violation either (they used to raise 56 to 79 per view).
+// DOS/Rate#1348, DOS/Rate#3793: a cached (ISR) page is rendered once, so its
+// HTML has no nonce. Its enforced policy asks for none, blocks inline event
+// handler attributes, and raises no script-src violation.
 for (const path of [
   '/',
   '/about-us',
@@ -99,7 +97,8 @@ for (const path of [
     request,
   }) => {
     const res = await request.get(path);
-    const policy = res.headers()['content-security-policy-report-only'] ?? '';
+    const policy = res.headers()['content-security-policy'] ?? '';
+    expect(res.headers()['content-security-policy-report-only']).toBeUndefined();
     expect(policy).toMatch(
       /^default-src 'self'; script-src 'self' 'unsafe-inline'; /
     );

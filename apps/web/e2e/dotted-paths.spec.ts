@@ -77,11 +77,13 @@ for (const path of DOTTED_DYNAMIC_PAGES) {
   }) => {
     const res = await request.get(path, { maxRedirects: 0 });
     expect(res.status(), path).toBe(404);
-    expect(res.headers()['content-security-policy'], path).toBeUndefined();
-    const reportOnly =
-      res.headers()['content-security-policy-report-only'] ?? '';
-    expect(reportOnly, path).toMatch(/script-src 'self' 'unsafe-inline';/);
-    expect(reportOnly, path).not.toMatch(/nonce-|strict-dynamic/);
+    expect(
+      res.headers()['content-security-policy-report-only'],
+      path
+    ).toBeUndefined();
+    const policy = res.headers()['content-security-policy'] ?? '';
+    expect(policy, path).toMatch(/script-src 'self' 'unsafe-inline';/);
+    expect(policy, path).not.toMatch(/nonce-|strict-dynamic/);
   });
 }
 
@@ -100,7 +102,10 @@ test('unsorted dotted versus slug reaches VersusComparePage and 308s to canonica
       .map(({ value }) => new URL(value, baseURL).pathname)
   );
   expect([...targets]).toEqual(['/compare/nokia-7.2-vs-nokia-8.1']);
-  expect(res.headers()['content-security-policy']).toBeUndefined();
+  expect(res.headers()['content-security-policy'] ?? '').toMatch(
+    /script-src 'self' 'unsafe-inline';/
+  );
+  expect(res.headers()['content-security-policy-report-only']).toBeUndefined();
 });
 
 for (const [prefixedPath, cleanPath, locale, expectedH1, expectedTitle] of [

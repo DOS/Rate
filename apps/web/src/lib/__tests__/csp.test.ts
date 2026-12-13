@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 
 Object.assign(globalThis, { AsyncLocalStorage });
 
-// The report-only Content Security Policy (DOS/Rate#1311): a nonce per request on
-// both the request (for Next.js) and the response, a script-src with no inline
-// allowance, and a report endpoint that only logs.
+// Enforced Content Security Policy (DOS/Rate#1311, DOS/Rate#3793): a fresh nonce
+// per dynamic request on both the forwarded request (for Next.js) and the response,
+// cached ISR routes with script-src-attr 'none', emergency rollback via
+// RATE_CSP_REPORT_ONLY=1, and a sampled report endpoint.
 
 process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://abc.supabase.co';
 // Every page view is in the report sample unless a test says otherwise (DOS/Rate#2239).
@@ -20,13 +21,83 @@ async function main() {
     buildReportingEndpoints,
     createCspNonce,
     cspReportSampleRate,
+    isCspReportOnlyMode,
+    resolveCspHeader,
     shouldSendCspReports,
+    CSP_ENFORCE_HEADER,
     CSP_HEADER,
+    CSP_REPORT_ONLY_HEADER,
     DEFAULT_CSP_REPORT_SAMPLE_RATE,
     REPORTING_ENDPOINTS_HEADER,
     PAGE_META_CSP,
     STATIC_CSP,
   } = await import('../csp');
+
+  assert.equal(CSP_ENFORCE_HEADER, 'Content-Security-Policy');
+  assert.equal(CSP_REPORT_ONLY_HEADER, 'Content-Security-Policy-Report-Only');
+  assert.equal(CSP_HEADER, CSP_ENFORCE_HEADER, 'enforced by default (#3793)');
+  assert.equal(isCspReportOnlyMode(undefined), false);
+  assert.equal(isCspReportOnlyMode(''), false);
+  assert.equal(isCspReportOnlyMode('0'), false);
+  assert.equal(isCspReportOnlyMode('false'), false);
+  assert.equal(isCspReportOnlyMode('yes'), false);
+  assert.equal(isCspReportOnlyMode('1\u0000'), false);
+  assert.equal(isCspReportOnlyMode('1\uD800'), false);
+  assert.equal(isCspReportOnlyMode('1'), true);
+  assert.equal(isCspReportOnlyMode(' true '), true);
+  assert.equal(isCspReportOnlyMode('TRUE'), true);
+  assert.equal(resolveCspHeader(undefined), CSP_ENFORCE_HEADER);
+  assert.equal(resolveCspHeader('0'), CSP_ENFORCE_HEADER);
+  assert.equal(resolveCspHeader('1'), CSP_REPORT_ONLY_HEADER);
+  assert.equal(resolveCspHeader('true'), CSP_REPORT_ONLY_HEADER);
+
+  // Sentry DSN adds only its http(s) origin (never the public-key username) to connect-src.
+  const withSentry = buildContentSecurityPolicy('n0nce', {
+    supabaseUrl: 'https://abc.supabase.co/rest/v1',
+    sentryDsn: 'https://publicKey123@o456.ingest.us.sentry.io/789',
+  });
+  assert.match(
+    withSentry,
+    /connect-src 'self' https:\/\/abc\.supabase\.co wss:\/\/abc\.supabase\.co https:\/\/o456\.ingest\.us\.sentry\.io;/
+  );
+  assert.doesNotMatch(withSentry, /publicKey123/);
+  // Hostile or password-bearing Sentry DSNs are ignored.
+  for (const badDsn of [
+    'javascript:alert(1)',
+    'https://user:pass@o456.ingest.sentry.io/1',
+    'https://key@o456.ingest.sentry.io/1; script-src *',
+    'https://key@o456.ingest.sentry.io/1\uD800',
+  ]) {
+    assert.match(
+      buildContentSecurityPolicy('n0nce', { sentryDsn: badDsn }),
+      /connect-src 'self';/
+    );
+  }
+
+  // Preview mode allows Vercel Toolbar hosts without affecting production defaults.
+  const previewCached = buildContentSecurityPolicy('', {
+    cached: true,
+    preview: true,
+  });
+  assert.match(
+    previewCached,
+    /script-src 'self' 'unsafe-inline' https:\/\/vercel\.live;/
+  );
+  assert.match(
+    previewCached,
+    /style-src 'self' 'unsafe-inline' https:\/\/vercel\.live;/
+  );
+  assert.match(
+    previewCached,
+    /font-src 'self' data: https:\/\/vercel\.live https:\/\/assets\.vercel\.com;/
+  );
+  assert.match(
+    previewCached,
+    /connect-src 'self' https:\/\/vercel\.live wss:\/\/ws-us3\.pusher\.com;/
+  );
+  assert.match(previewCached, /frame-src 'self' https:\/\/vercel\.live;/);
+  const prodCached = buildContentSecurityPolicy('', { cached: true });
+  assert.doesNotMatch(prodCached, /vercel\.live|pusher\.com|assets\.vercel/);
 
   const a = createCspNonce();
   const b = createCspNonce();
@@ -120,6 +191,10 @@ async function main() {
   assert.deepEqual(others(cachedPolicy), others(policy));
   assert.equal(
     buildReportingEndpoints({ cached: true }),
+    'csp-cached="/api/csp-report?policy=cached"'
+  );
+  assert.equal(
+    buildReportingEndpoints({ cached: true, includeInline: true }),
     'csp-cached="/api/csp-report?policy=cached", csp-inline="/api/csp-report?policy=inline"'
   );
   assert.equal(
@@ -168,7 +243,7 @@ async function main() {
     /^default-src 'self'; script-src 'self' 'nonce-n0nce' /
   );
 
-  // The proxy: the same policy on the response and on the forwarded request.
+  // The proxy: the same enforced policy on the response and on the forwarded request.
   const { NextRequest } = await import('next/server');
   const { localeProxy } = await import('../../proxy');
   const res = localeProxy(
@@ -177,11 +252,16 @@ async function main() {
     })
   );
   const sent = res.headers.get(CSP_HEADER);
-  assert.ok(sent, 'pages carry the report-only policy');
-  // A sampled view names both report groups for the Reporting API (DOS/Rate#2239).
+  assert.ok(sent, 'pages carry the enforced CSP policy');
+  assert.equal(
+    res.headers.get(CSP_REPORT_ONLY_HEADER),
+    null,
+    'enforce mode does not emit report-only header'
+  );
+  // A sampled view names the active policy report group for the Reporting API.
   assert.equal(
     res.headers.get(REPORTING_ENDPOINTS_HEADER),
-    'csp="/api/csp-report", csp-inline="/api/csp-report?policy=inline"'
+    'csp="/api/csp-report"'
   );
   assert.equal(
     res.headers.get(REPORTING_ENDPOINTS_HEADER),
@@ -204,8 +284,7 @@ async function main() {
     unsampledCsp.replace(/'nonce-[^']+'/, "'nonce-N'"),
     sent
       .replace(/'nonce-[^']+'/, "'nonce-N'")
-      .replace(/; report-uri [^,;]+; report-to csp(?=,)/, '')
-      .replace(/; report-uri [^,;]+; report-to csp-inline$/, ''),
+      .replace(/; report-uri [^,;]+; report-to csp$/, ''),
     'the policy itself is the same with or without the report endpoint'
   );
 
@@ -257,25 +336,18 @@ async function main() {
     sent,
     'Next.js reads the same nonce from the request'
   );
-  // Both report-only policies in the one header, the nonce one first, so Next.js
-  // still finds the nonce (it reads the first script-src); the measured inline
-  // policy reports with its own tag (DOS/Rate#1323).
-  const policies = sent.split(', ');
-  assert.equal(policies.length, 2, 'two report-only policies');
-  assert.match(policies[0]!, /^default-src 'self'; script-src 'self' 'nonce-/);
-  assert.equal(
-    policies[1],
-    "script-src 'self' 'unsafe-inline'; worker-src 'self' blob:; report-uri /api/csp-report?policy=inline; report-to csp-inline"
-  );
+  // Single enforced policy in default mode; buildReportOnlyCsp keeps two
+  // comma-joined policies for RATE_CSP_REPORT_ONLY=1 rollback.
+  assert.equal(sent.split(', ').length, 1, 'single enforced policy');
   const { getScriptNonceFromHeader } = (await import(
     'next/dist/server/app-render/get-script-nonce-from-header' as string
   )) as { getScriptNonceFromHeader: (header: string) => string | undefined };
-  const nonce = /'nonce-([A-Za-z0-9+/=]+)'/.exec(policies[0]!)?.[1];
+  const nonce = /'nonce-([A-Za-z0-9+/=]+)'/.exec(sent)?.[1];
   assert.ok(nonce);
   assert.equal(
     getScriptNonceFromHeader(sent),
     nonce,
-    'Next.js extracts the per-request nonce from the combined header'
+    'Next.js extracts the per-request nonce from the enforced header'
   );
   assert.equal(
     getScriptNonceFromHeader(buildReportOnlyCsp('n0nce', { dev: true })),
@@ -286,33 +358,76 @@ async function main() {
     /, script-src 'self' 'unsafe-inline' 'unsafe-eval'; worker-src/,
     'development keeps eval in the measured policy too'
   );
+  // Emergency rollback via RATE_CSP_REPORT_ONLY=1 switches back to report-only.
+  const prevRollback = process.env.RATE_CSP_REPORT_ONLY;
+  process.env.RATE_CSP_REPORT_ONLY = '1';
+  try {
+    const rollbackRes = localeProxy(
+      new NextRequest('https://rate.vn/smartphones', {
+        headers: {
+          host: 'rate.vn',
+          'x-forwarded-proto': 'https',
+          'content-security-policy': "script-src 'nonce-chosen'",
+        },
+      })
+    );
+    const roSent = rollbackRes.headers.get(CSP_REPORT_ONLY_HEADER);
+    assert.ok(roSent, 'rollback mode emits report-only header');
+    assert.equal(
+      rollbackRes.headers.get(CSP_ENFORCE_HEADER),
+      null,
+      'rollback mode sets no enforcing header'
+    );
+    assert.equal(
+      rollbackRes.headers.get('x-middleware-request-content-security-policy'),
+      null,
+      'rollback mode strips client-supplied enforcing header'
+    );
+    assert.equal(
+      rollbackRes.headers.get(
+        `x-middleware-request-${CSP_REPORT_ONLY_HEADER.toLowerCase()}`
+      ),
+      roSent
+    );
+    const roPolicies = roSent.split(', ');
+    assert.equal(
+      roPolicies.length,
+      2,
+      'rollback mode keeps both report-only policies'
+    );
+    assert.equal(
+      rollbackRes.headers.get(REPORTING_ENDPOINTS_HEADER),
+      'csp="/api/csp-report", csp-inline="/api/csp-report?policy=inline"'
+    );
+  } finally {
+    if (prevRollback === undefined) delete process.env.RATE_CSP_REPORT_ONLY;
+    else process.env.RATE_CSP_REPORT_ONLY = prevRollback;
+  }
   const fs = await import('node:fs');
   const path = await import('node:path');
-  // No enforcing policy header on a page: Next.js copies the proxy's response
-  // headers onto the request, where it would hide the nonce (DOS/Rate#1345).
-  assert.equal(
-    res.headers.get('content-security-policy'),
-    null,
-    'nothing is enforced by header on a page'
-  );
-  // A client-sent enforcing policy does not reach the render either.
+  // A client-sent CSP header (enforcing or report-only) never injects its nonce.
   const spoofed = localeProxy(
     new NextRequest('https://rate.vn/smartphones', {
       headers: {
         host: 'rate.vn',
         'x-forwarded-proto': 'https',
         'content-security-policy': "script-src 'nonce-chosen'",
+        'content-security-policy-report-only': "script-src 'nonce-chosen-ro'",
       },
     })
   );
+  const spoofedForwarded = spoofed.headers.get(
+    'x-middleware-request-content-security-policy'
+  );
+  assert.ok(spoofedForwarded);
+  assert.doesNotMatch(spoofedForwarded, /nonce-chosen/);
   assert.equal(
-    spoofed.headers.get('x-middleware-request-content-security-policy'),
+    spoofed.headers.get(
+      'x-middleware-request-content-security-policy-report-only'
+    ),
     null
   );
-  assert.doesNotMatch(
-    spoofed.headers.get('x-middleware-override-headers') ?? '',
-    /(^|,)content-security-policy(,|$)/
-  );
+  assert.equal(spoofedForwarded, spoofed.headers.get(CSP_HEADER));
   assert.doesNotMatch(STATIC_CSP, /script-src|default-src/);
   const metaDirective = (policy: string, name: string) =>
     policy
@@ -1031,6 +1146,9 @@ async function main() {
     inlineScripts: true,
     inline: true,
     supabaseUrl: 'https://evil.example',
+    sentryDsn: 'https://key@evil-sentry.example/1',
+    cached: true,
+    includeInline: true,
     reportTo: 'evil-group',
     reportUri: '/evil-report',
     rate: 1,
@@ -1066,6 +1184,11 @@ async function main() {
     assert.equal(
       buildReportOnlyCsp('n0nce', Object.create(null)),
       defaultReportOnlyCsp
+    );
+    assert.equal(buildReportingEndpoints({}), 'csp="/api/csp-report"');
+    assert.equal(
+      buildReportingEndpoints(Object.create(null)),
+      'csp="/api/csp-report"'
     );
     assert.equal(shouldSendCspReports({} as unknown as number), false);
     assert.equal(
@@ -1380,7 +1503,7 @@ async function main() {
     );
   }
 
-  console.warn('  ✅ report-only CSP with a per-request nonce (#1311)');
+  console.warn('  ✅ enforced CSP with a per-request nonce (#1311, #3793)');
 }
 
 main().catch((err) => {

@@ -355,11 +355,11 @@ async function main() {
       // Its reports are tagged apart from the strict policy's.
       assert.match(
         policy,
-        /report-uri \/api\/csp-report\?policy=cached; report-to csp-cached, /
+        /report-uri \/api\/csp-report\?policy=cached; report-to csp-cached$/
       );
       assert.equal(
         endpoints,
-        'csp-cached="/api/csp-report?policy=cached", csp-inline="/api/csp-report?policy=inline"',
+        'csp-cached="/api/csp-report?policy=cached"',
         `${p} names the cached report group`
       );
     } else {
@@ -368,10 +368,10 @@ async function main() {
         /script-src-attr/,
         `${p} falls back to script-src`
       );
-      assert.match(policy, /report-uri \/api\/csp-report; report-to csp, /);
+      assert.match(policy, /report-uri \/api\/csp-report; report-to csp$/);
       assert.equal(
         endpoints,
-        'csp="/api/csp-report", csp-inline="/api/csp-report?policy=inline"',
+        'csp="/api/csp-report"',
         `${p} names the strict report group`
       );
       assert.match(
@@ -385,8 +385,11 @@ async function main() {
       policy,
       `${p} forwards the same policy to Next.js`
     );
-    // The measured inline-script policy follows on every page (DOS/Rate#1323).
-    assert.match(policy, /, script-src 'self' 'unsafe-inline'; worker-src /);
+    assert.equal(
+      res.headers.get('content-security-policy-report-only'),
+      null,
+      `${p} does not emit report-only header in enforce mode`
+    );
   }
   if (previousRate === undefined) delete process.env.CSP_REPORT_SAMPLE_RATE;
   else process.env.CSP_REPORT_SAMPLE_RATE = previousRate;
@@ -415,33 +418,29 @@ async function main() {
       `https://rate.vn/${expectedLocale}${p}`,
       `${p} rewrites to /${expectedLocale}${p}`
     );
-    const reportOnly = res.headers.get(CSP_HEADER);
-    assert.ok(reportOnly, `${p} carries report-only CSP header`);
+    const enforced = res.headers.get(CSP_HEADER);
+    assert.ok(enforced, `${p} carries enforced CSP header`);
     // These are cached (ISR) pages: their HTML has no nonce, so the policy must not
     // demand one (DOS/Rate#1348).
     assert.match(
-      reportOnly,
+      enforced,
       /^default-src 'self'; script-src 'self' 'unsafe-inline'; /,
       `${p} is cached: the policy its HTML satisfies`
     );
-    assert.doesNotMatch(
-      reportOnly,
-      /nonce-|strict-dynamic/,
-      `${p} has no nonce`
-    );
+    assert.doesNotMatch(enforced, /nonce-|strict-dynamic/, `${p} has no nonce`);
     assert.equal(
       res.headers.get(`x-middleware-request-${CSP_HEADER.toLowerCase()}`),
-      reportOnly,
-      `${p} forwards the same report-only CSP to Next.js`
+      enforced,
+      `${p} forwards the same enforced CSP to Next.js`
     );
     assert.equal(
-      res.headers.get('content-security-policy'),
+      res.headers.get('content-security-policy-report-only'),
       null,
-      `${p} sets no enforcing CSP header on the response`
+      `${p} sets no report-only CSP header in enforce mode`
     );
-    assert.equal(
-      res.headers.get('x-middleware-request-content-security-policy'),
-      null,
+    assert.doesNotMatch(
+      res.headers.get('x-middleware-request-content-security-policy') ?? '',
+      /nonce-attacker/,
       `${p} strips any client-supplied enforcing CSP header`
     );
   }
