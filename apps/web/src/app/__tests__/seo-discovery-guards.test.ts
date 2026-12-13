@@ -62,8 +62,8 @@ async function main(): Promise<void> {
     );
     assert.equal(sitemapMod.revalidate, 3600);
     assert.equal(sitemapMod.SITEMAP_MAX_TOTAL_URLS, 50_000);
-    assert.equal(sitemapMod.SITEMAP_MAX_VERSUS_URLS, 1_000);
-    assert.equal(sitemapMod.SITEMAP_MAX_VERSUS_PAIRS_PER_CATEGORY, 10);
+    assert.equal(sitemapMod.SITEMAP_MAX_VERSUS_URLS, 2_500);
+    assert.equal(sitemapMod.SITEMAP_MAX_VERSUS_PAIRS_PER_CATEGORY, 25);
 
     const robotsExports = Object.keys(robotsMod).sort();
     assert.deepEqual(
