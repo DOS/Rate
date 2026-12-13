@@ -341,14 +341,17 @@ function main() {
     'compiled CSS must omit pruned selectors'
   );
 
+  const styleScssNoComments = styleScss
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/^\s*\/\/.*$/gm, '');
   assert.doesNotMatch(
-    styleScss,
-    /^section\s*\{/m,
+    styleScssNoComments,
+    /(?:^|[{},;])\s*section\s*[,{]/m,
     'style.scss must not define an unlayered section rule (keep default section padding in tailwind.css @layer bootstrap-reboot; DOS/Rate#3798)'
   );
   assert.doesNotMatch(
     compiled.css,
-    /(?:^|[},])section\{/,
+    /(?:^|[{},;])section(?=[,{])/,
     'compiled style.scss must not emit an unlayered section rule (DOS/Rate#3798)'
   );
 

@@ -14,7 +14,44 @@ const bootstrapScssPath = join(scssDir, 'bootstrap.scss');
 const pdvPagePath = join(styleDir, '../[locale]/smartphones/[slug]/page.tsx');
 
 const LAYER_ORDER_RE =
-  /@layer\s+theme,\s*bootstrap-reboot,\s*components,\s*utilities;/;
+  /^@layer\s+theme,\s*bootstrap-reboot,\s*components,\s*utilities;/m;
+
+function stripComments(source: string, stripLineComments = false): string {
+  const withoutBlock = source.replace(/\/\*[\s\S]*?\*\//g, '');
+  return stripLineComments
+    ? withoutBlock.replace(/^\s*\/\/.*$/gm, '')
+    : withoutBlock;
+}
+
+function assertLayerOrderPrecedesBlocks(
+  label: string,
+  source: string,
+  stripLineComments = false
+): void {
+  const stripped = stripComments(source, stripLineComments);
+  const orderMatch = stripped.match(LAYER_ORDER_RE);
+  assert.ok(
+    orderMatch && typeof orderMatch.index === 'number',
+    `${label} must declare @layer theme, bootstrap-reboot, components, utilities;`
+  );
+  const orderIndex = orderMatch.index;
+
+  const firstImport = stripped.match(/^@import\b/m);
+  if (firstImport && typeof firstImport.index === 'number') {
+    assert.ok(
+      orderIndex < firstImport.index,
+      `${label} must declare @layer order before the first @import`
+    );
+  }
+
+  const firstLayerBlock = stripped.match(/^@layer\s+[a-z-]+\s*\{/m);
+  if (firstLayerBlock && typeof firstLayerBlock.index === 'number') {
+    assert.ok(
+      orderIndex < firstLayerBlock.index,
+      `${label} must declare @layer order before the first @layer block`
+    );
+  }
+}
 
 describe('Section default padding cascade layer guard (DOS/Rate#3798)', () => {
   const tailwindCss = readFileSync(tailwindCssPath, 'utf8');
@@ -22,21 +59,14 @@ describe('Section default padding cascade layer guard (DOS/Rate#3798)', () => {
   const bootstrapScss = readFileSync(bootstrapScssPath, 'utf8');
   const pdvPage = readFileSync(pdvPagePath, 'utf8');
 
-  it('declares matching @layer order with bootstrap-reboot below components and utilities', () => {
-    assert.match(
-      tailwindCss,
-      LAYER_ORDER_RE,
-      'tailwind.css must declare @layer theme, bootstrap-reboot, components, utilities;'
-    );
-    assert.match(
-      bootstrapScss,
-      LAYER_ORDER_RE,
-      'bootstrap.scss must declare the exact same @layer order as tailwind.css'
-    );
+  it('declares matching @layer order before any @import or @layer block', () => {
+    assertLayerOrderPrecedesBlocks('tailwind.css', tailwindCss);
+    assertLayerOrderPrecedesBlocks('bootstrap.scss', bootstrapScss, true);
   });
 
   it('layers legacy section { padding: 80px 0 80px; } inside @layer bootstrap-reboot in tailwind.css', () => {
-    const rebootBlockMatch = tailwindCss.match(
+    const tailwindNoComments = stripComments(tailwindCss);
+    const rebootBlockMatch = tailwindNoComments.match(
       /@layer\s+bootstrap-reboot\s*\{([\s\S]*?)\n\}/
     );
     assert.ok(
@@ -47,33 +77,34 @@ describe('Section default padding cascade layer guard (DOS/Rate#3798)', () => {
 
     assert.match(
       rebootBody,
-      /(?:^|\n)\s*section\s*\{[\s\S]*?padding:\s*80px\s+0\s+80px;[\s\S]*?\}/,
+      /(?:^|\n)\s*section\s*\{[^}]*padding:\s*80px\s+0\s+80px;[^}]*\}/,
       '@layer bootstrap-reboot must keep legacy section { padding: 80px 0 80px; } below @layer utilities'
     );
 
-    // Ensure no unlayered top-level section rule exists in tailwind.css outside @layer blocks.
-    const withoutReboot = tailwindCss.replace(
+    // Ensure no unlayered or non-reboot section rule exists in tailwind.css.
+    const withoutReboot = tailwindNoComments.replace(
       /@layer\s+bootstrap-reboot\s*\{[\s\S]*?\n\}/g,
       ''
     );
     assert.doesNotMatch(
       withoutReboot,
-      /^section\s*\{/m,
-      'tailwind.css must not define an unlayered section rule'
+      /(?:^|[{},;])\s*section\s*[,{]/m,
+      'tailwind.css must not define a section rule outside @layer bootstrap-reboot'
     );
   });
 
   it('emits zero unlayered section rules from style.scss and its Sass partials', () => {
+    const styleScssNoComments = stripComments(styleScss, true);
     assert.doesNotMatch(
-      styleScss,
-      /^section\s*\{/m,
+      styleScssNoComments,
+      /(?:^|[{},;])\s*section\s*[,{]/m,
       'style.scss must not contain an unlayered section rule'
     );
 
     const compiled = sass.compile(styleScssPath, { style: 'compressed' });
     assert.doesNotMatch(
       compiled.css,
-      /(?:^|[},])section\{/,
+      /(?:^|[{},;])section(?=[,{])/,
       'compiled style.scss must not emit an unlayered section rule that overrides Tailwind utilities'
     );
   });
