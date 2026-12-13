@@ -243,30 +243,37 @@ async function testExtensionLookup() {
   );
 
   // 429: exhaust 60 req/min limit for dedicated IP and preserve Retry-After
-  let res429: Response | null = null;
-  for (let i = 0; i < 61; i += 1) {
-    const res = await GET(
-      new NextRequest('http://localhost/api/v1/rate/extension/lookup', {
-        headers: { 'x-forwarded-for': '198.51.100.250' },
-      })
-    );
-    if (res.status === 429) {
-      res429 = res;
-      break;
+  const originalNow = Date.now;
+  const pinnedNow = originalNow();
+  Date.now = () => pinnedNow;
+  try {
+    let res429: Response | null = null;
+    for (let i = 0; i < 61; i += 1) {
+      const res = await GET(
+        new NextRequest('http://localhost/api/v1/rate/extension/lookup', {
+          headers: { 'x-forwarded-for': '198.51.100.250' },
+        })
+      );
+      if (res.status === 429) {
+        res429 = res;
+        break;
+      }
     }
+    assert.ok(res429, 'extension/lookup: expected 429 after 60 requests');
+    assertNoStoreErrorHeaders(res429, 429, 'extension/lookup 429');
+    assert.equal(res429.headers.get('retry-after'), '60');
+    assert.equal(
+      res429.headers.get('access-control-expose-headers'),
+      'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset'
+    );
+    assert.equal(res429.headers.get('ratelimit-limit'), '60');
+    assert.equal(res429.headers.get('ratelimit-remaining'), '0');
+    const body429 = (await res429.json()) as { ok: boolean; code?: string };
+    assert.equal(body429.ok, false);
+    assert.equal(body429.code, 'RATE_LIMIT_EXCEEDED');
+  } finally {
+    Date.now = originalNow;
   }
-  assert.ok(res429, 'extension/lookup: expected 429 after 60 requests');
-  assertNoStoreErrorHeaders(res429, 429, 'extension/lookup 429');
-  assert.equal(res429.headers.get('retry-after'), '60');
-  assert.equal(
-    res429.headers.get('access-control-expose-headers'),
-    'Retry-After, RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset'
-  );
-  assert.equal(res429.headers.get('ratelimit-limit'), '60');
-  assert.equal(res429.headers.get('ratelimit-remaining'), '0');
-  const body429 = (await res429.json()) as { ok: boolean; code?: string };
-  assert.equal(body429.ok, false);
-  assert.equal(body429.code, 'RATE_LIMIT_EXCEEDED');
 
   // 500: catch path emits no-store
   const origError = console.error;

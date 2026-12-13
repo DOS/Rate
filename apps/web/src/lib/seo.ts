@@ -2186,6 +2186,7 @@ export function staticPageJsonLd(input: {
   readonly description: string;
   readonly locale: string;
   readonly faq?: readonly FaqEntry[];
+  readonly speakableSelectors?: readonly string[] | null;
 }) {
   const record = isPlainRecord(input) ? input : null;
   const rawLocale = record ? ownProp(record, 'locale') : undefined;
@@ -2221,6 +2222,10 @@ export function staticPageJsonLd(input: {
       : 'WebPage';
   const type: StaticPageType =
     baseType === 'FAQPage' && mainEntity.length === 0 ? 'WebPage' : baseType;
+  const safeSpeakableSelectors = sanitizeSpeakableSelectors(
+    record ? ownProp(record, 'speakableSelectors') : undefined,
+    false
+  );
   return {
     '@context': 'https://schema.org',
     '@type': type,
@@ -2235,6 +2240,14 @@ export function staticPageJsonLd(input: {
     isPartOf: { '@id': `${SITE_URL}/#website` },
     publisher: { '@id': `${SITE_URL}/#organization` },
     ...(type === 'FAQPage' ? { mainEntity } : {}),
+    ...(safeSpeakableSelectors.length > 0
+      ? {
+          speakable: {
+            '@type': 'SpeakableSpecification' as const,
+            cssSelector: safeSpeakableSelectors,
+          },
+        }
+      : {}),
   };
 }
 
@@ -2490,6 +2503,8 @@ export interface MerchantDetailJsonLdInput {
   readonly name: string;
   readonly description?: string | null;
   readonly externalUrl?: string | null;
+  readonly logoUrl?: string | null;
+  readonly imageUrl?: string | null;
   readonly homeLabel: string;
   readonly merchantsLabel: string;
   readonly ratingStar?: number | null;
@@ -2500,7 +2515,7 @@ export interface MerchantDetailJsonLdInput {
 
 /**
  * Build Schema.org `@graph` JSON-LD for a merchant profile page combining
- * `BreadcrumbList` and hardened `OnlineStore` (DOS/Rate#2714, #2989).
+ * `BreadcrumbList` and hardened `OnlineStore` (DOS/Rate#2714, #2989, #3763).
  */
 export function buildMerchantDetailJsonLd(input: MerchantDetailJsonLdInput) {
   const record = isPlainRecord(input) ? input : null;
@@ -2528,6 +2543,21 @@ export function buildMerchantDetailJsonLd(input: MerchantDetailJsonLdInput) {
   const safeSameAs = safeExternalHttpUrl(
     record ? ownProp(record, 'externalUrl') : undefined
   );
+  const rawLogoUrl = record ? ownProp(record, 'logoUrl') : undefined;
+  const rawImageUrl = record ? ownProp(record, 'imageUrl') : undefined;
+  const safeLogo = sanitizeStrictExternalUrl(rawLogoUrl, {
+    requireHttps: true,
+    rejectRateSelf: false,
+  });
+  const safeImage = sanitizeStrictExternalUrl(rawImageUrl, {
+    requireHttps: true,
+    rejectRateSelf: false,
+  });
+  const imageUrlAbsent =
+    rawImageUrl === undefined ||
+    rawImageUrl === null ||
+    (typeof rawImageUrl === 'string' && rawImageUrl.trim() === '');
+  const resolvedImage = safeImage ?? (imageUrlAbsent ? safeLogo : null);
   const rawRatingStar = record ? ownProp(record, 'ratingStar') : undefined;
   const rawTotalReviews = record ? ownProp(record, 'totalReviews') : undefined;
   const aggregateRating = buildAggregateRatingJsonLd(
@@ -2566,6 +2596,8 @@ export function buildMerchantDetailJsonLd(input: MerchantDetailJsonLdInput) {
     url: canonicalUrl,
     areaServed: 'VN' as const,
     ...(safeDescription ? { description: safeDescription } : {}),
+    ...(safeLogo ? { logo: safeLogo } : {}),
+    ...(resolvedImage ? { image: resolvedImage } : {}),
     ...(safeSameAs ? { sameAs: [safeSameAs] } : {}),
     ...(aggregateRating ? { aggregateRating } : {}),
     ...(safeReviews.length > 0 ? { review: safeReviews } : {}),
@@ -2589,6 +2621,11 @@ const OFFER_PRICE_VALID_MAX_LEAD_MS = 366 * 24 * 60 * 60 * 1000;
 const ISO_DATE_PREFIX_RE = /^\d{4}-\d{2}-\d{2}(?:$|[T\s])/;
 const ISO_DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const SAFE_SPEAKABLE_SELECTOR_RE = /^[a-zA-Z0-9_.\-#[\]="'\s,:-]+$/;
+const SPEAKABLE_TYPE_TOKEN_RE = /^[a-zA-Z][a-zA-Z0-9-]*/;
+const SPEAKABLE_CLASS_OR_ID_TOKEN_RE =
+  /^[.#](?:[a-zA-Z_]|-[a-zA-Z_])[a-zA-Z0-9_-]*/;
+const SPEAKABLE_ATTR_TOKEN_RE =
+  /^\[[a-zA-Z_][a-zA-Z0-9_-]*(?:=(?:"[^"[\]]*"|'[^'[\]]*'|[a-zA-Z0-9_-]+))?\]/;
 const MAX_SPEAKABLE_SELECTORS = 8;
 const MAX_SAME_AS_URLS = 8;
 
@@ -2948,26 +2985,65 @@ function resolveProductDateModified(
   return newestMs !== null ? new Date(newestMs).toISOString() : undefined;
 }
 
-function sanitizeSpeakableSelectors(raw: unknown): string[] {
+function isValidSpeakableCompoundSelector(token: string): boolean {
+  if (!token) return false;
+  let offset = 0;
+  const typeMatch = SPEAKABLE_TYPE_TOKEN_RE.exec(token);
+  if (typeMatch) {
+    offset = typeMatch[0].length;
+  }
+  while (offset < token.length) {
+    const rest = token.slice(offset);
+    const nextMatch =
+      SPEAKABLE_CLASS_OR_ID_TOKEN_RE.exec(rest) ??
+      SPEAKABLE_ATTR_TOKEN_RE.exec(rest);
+    if (!nextMatch) return false;
+    offset += nextMatch[0].length;
+  }
+  return offset > 0 && offset === token.length;
+}
+
+function isValidSpeakableSelector(selector: string): boolean {
+  if (
+    !selector ||
+    selector.length > 120 ||
+    !SAFE_SPEAKABLE_SELECTOR_RE.test(selector)
+  ) {
+    return false;
+  }
+  const groups = selector.split(',');
+  for (const group of groups) {
+    const trimmedGroup = group.trim();
+    if (!trimmedGroup) return false;
+    const compounds = trimmedGroup.split(' ');
+    for (const compound of compounds) {
+      if (!isValidSpeakableCompoundSelector(compound)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function sanitizeSpeakableSelectors(
+  raw: unknown,
+  fallbackToDefault = true
+): string[] {
   if (raw === undefined || raw === null) {
-    return ['h1'];
+    return fallbackToDefault ? ['h1'] : [];
   }
   const seen = new Set<string>();
   const out: string[] = [];
   let inspected = 0;
   forEachOwnArrayItem(raw, (entry) => {
     inspected += 1;
-    if (typeof entry === 'string') {
-      const cleaned = sanitizeLoneSurrogates(entry)
-        .replace(CONTROL_CHARS_GLOBAL_RE, '')
-        .replace(WHITESPACE_GLOBAL_RE, ' ')
-        .trim();
-      if (
-        cleaned.length > 0 &&
-        cleaned.length <= 120 &&
-        SAFE_SPEAKABLE_SELECTOR_RE.test(cleaned) &&
-        !seen.has(cleaned)
-      ) {
+    if (
+      typeof entry === 'string' &&
+      !HAS_LONE_SURROGATE_RE.test(entry) &&
+      !HAS_CONTROL_CHAR_RE.test(entry)
+    ) {
+      const cleaned = entry.replace(WHITESPACE_GLOBAL_RE, ' ').trim();
+      if (isValidSpeakableSelector(cleaned) && !seen.has(cleaned)) {
         seen.add(cleaned);
         appendItem(out, cleaned);
       }
@@ -2976,7 +3052,7 @@ function sanitizeSpeakableSelectors(raw: unknown): string[] {
       return false;
     }
   });
-  if (out.length === 0) {
+  if (out.length === 0 && fallbackToDefault) {
     appendItem(out, 'h1');
   }
   return out;
@@ -3000,9 +3076,11 @@ function sanitizeStrictExternalUrl(
     return null;
   }
   const safeUrl = safeExternalHttpUrl(trimmed);
-  if (!safeUrl || safeUrl.length > 500) return null;
+  if (!safeUrl) return null;
   try {
-    const parsed = new URL(safeUrl);
+    const parsed = new URL(trimmed);
+    const serialized = parsed.toString();
+    if (serialized.length > 500 || serialized !== safeUrl) return null;
     if (options.requireHttps && parsed.protocol !== 'https:') return null;
     if (parsed.username || parsed.password || parsed.port) return null;
     const host = parsed.hostname.toLowerCase();
@@ -3018,7 +3096,7 @@ function sanitizeStrictExternalUrl(
     if (options.rejectRateSelf && isRateSelfHostname(host)) {
       return null;
     }
-    return parsed.toString();
+    return serialized;
   } catch {
     return null;
   }

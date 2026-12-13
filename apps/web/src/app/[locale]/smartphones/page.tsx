@@ -70,7 +70,12 @@ import {
   catalogRobotsMetadata,
   isPlainListing,
 } from '@/lib/catalog-listing';
-import { absoluteUrl, pageOpenGraph, SITE_URL } from '@/lib/seo';
+import {
+  cleanJsonLdText,
+  normalizeCanonicalSiteUrl,
+  pageOpenGraph,
+  SITE_URL,
+} from '@/lib/seo';
 import {
   buildRadarIndex,
   slimRadarForSlugs,
@@ -216,7 +221,7 @@ export function catalogCanonicalUrl(
   rawSearch: SearchParamsInput
 ): string {
   const page = Math.floor(Number(getSingleParam(rawSearch.page)));
-  const base = `https://rate.vn${basePath}`;
+  const base = normalizeCanonicalSiteUrl(basePath);
   return Number.isFinite(page) && page > 1 && page <= 500
     ? `${base}?page=${page}`
     : base;
@@ -1073,6 +1078,14 @@ export async function CategoryCatalogContent({
   const categoryLabel = tNav.has(categorySlug)
     ? tNav(categorySlug as 'smartphones')
     : categorySlug;
+  const canonicalBase = normalizeCanonicalSiteUrl(basePath);
+  const canonicalUrl = catalogCanonicalUrl(basePath, rawSearch);
+  const safeLocale = locale === 'en' || locale === 'cs' ? locale : 'vi';
+  const collectionName =
+    cleanJsonLdText(schema.categoryTitle, 200) ||
+    cleanJsonLdText(categoryLabel, 200);
+  const collectionDescription = cleanJsonLdText(schema.categorySubtitle, 500);
+  const itemListId = `${canonicalUrl}#itemlist`;
   const structuredData = {
     '@context': 'https://schema.org',
     '@graph': [
@@ -1089,9 +1102,22 @@ export async function CategoryCatalogContent({
             '@type': 'ListItem',
             position: 2,
             name: categoryLabel,
-            item: absoluteUrl(basePath),
+            item: canonicalBase,
           },
         ],
+      },
+      {
+        '@type': 'CollectionPage',
+        '@id': `${canonicalUrl}#webpage`,
+        url: canonicalUrl,
+        name: collectionName,
+        ...(collectionDescription
+          ? { description: collectionDescription }
+          : {}),
+        inLanguage: safeLocale,
+        isPartOf: { '@id': `${SITE_URL}/#website` },
+        publisher: { '@id': `${SITE_URL}/#organization` },
+        ...(products.length > 0 ? { mainEntity: { '@id': itemListId } } : {}),
       },
       // No ItemList while nothing is listed: an empty list is not valid structured
       // data (DOS/Rate#3166).
@@ -1099,6 +1125,7 @@ export async function CategoryCatalogContent({
         ? [
             {
               '@type': 'ItemList',
+              '@id': itemListId,
               name: categoryLabel,
               // The whole category, only while no search or filter narrows it: the
               // exact size of a filtered list is not read (DOS/Rate#2254).
@@ -1109,7 +1136,7 @@ export async function CategoryCatalogContent({
                 '@type': 'ListItem',
                 position: (page - 1) * CATALOG_PAGE_SIZE + index + 1,
                 name: formatProductDisplayTitle(item, locale, { categorySlug }),
-                url: absoluteUrl(`${basePath}/${catalogRowSlug(item)}`),
+                url: `${canonicalBase}/${catalogRowSlug(item)}`,
               })),
             },
           ]

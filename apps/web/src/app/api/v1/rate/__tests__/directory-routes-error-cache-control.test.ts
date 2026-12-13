@@ -225,29 +225,36 @@ async function testBehavioralErrorCacheControl() {
   // 2. inspect/route.ts: OPTIONS, 400, 429, 500, 200
   assertOptionsCorsUnchanged(await inspectRoute.OPTIONS(), 'inspect OPTIONS');
 
-  const inspect400 = await inspectRoute.GET(
-    new NextRequest('https://rate.vn/api/v1/rate/inspect', {
-      headers: { 'x-forwarded-for': '198.51.100.241' },
-    })
-  );
-  assertNoStoreErrorResponse(inspect400, 400, 'inspect 400 missing query');
-
-  // Exhaust 30 req/min limit for 198.51.100.241 (1 already used above, 29 more -> 30).
-  for (let i = 0; i < 29; i += 1) {
-    const r = await inspectRoute.GET(
+  const originalInspectNow = Date.now;
+  const pinnedInspectNow = originalInspectNow();
+  Date.now = () => pinnedInspectNow;
+  try {
+    const inspect400 = await inspectRoute.GET(
       new NextRequest('https://rate.vn/api/v1/rate/inspect', {
         headers: { 'x-forwarded-for': '198.51.100.241' },
       })
     );
-    assert.equal(r.status, 400);
+    assertNoStoreErrorResponse(inspect400, 400, 'inspect 400 missing query');
+
+    // Exhaust 30 req/min limit for 198.51.100.241 (1 already used above, 29 more -> 30).
+    for (let i = 0; i < 29; i += 1) {
+      const r = await inspectRoute.GET(
+        new NextRequest('https://rate.vn/api/v1/rate/inspect', {
+          headers: { 'x-forwarded-for': '198.51.100.241' },
+        })
+      );
+      assert.equal(r.status, 400);
+    }
+    const inspect429 = await inspectRoute.GET(
+      new NextRequest('https://rate.vn/api/v1/rate/inspect', {
+        headers: { 'x-forwarded-for': '198.51.100.241' },
+      })
+    );
+    assertNoStoreErrorResponse(inspect429, 429, 'inspect 429');
+    assert.equal(inspect429.headers.get('retry-after'), '60');
+  } finally {
+    Date.now = originalInspectNow;
   }
-  const inspect429 = await inspectRoute.GET(
-    new NextRequest('https://rate.vn/api/v1/rate/inspect', {
-      headers: { 'x-forwarded-for': '198.51.100.241' },
-    })
-  );
-  assertNoStoreErrorResponse(inspect429, 429, 'inspect 429');
-  assert.equal(inspect429.headers.get('retry-after'), '60');
 
   const inspect500 = await inspectRoute.GET(
     makeThrowingNextUrlRequest('https://rate.vn/api/v1/rate/inspect?q=iphone', {
@@ -270,28 +277,35 @@ async function testBehavioralErrorCacheControl() {
   // 3. lookup/route.ts: OPTIONS, 400, 429, 500, 200
   assertOptionsCorsUnchanged(await lookupRoute.OPTIONS(), 'lookup OPTIONS');
 
-  const lookup400 = await lookupRoute.GET(
-    new NextRequest('https://rate.vn/api/v1/rate/lookup', {
-      headers: { 'x-forwarded-for': '198.51.100.243' },
-    })
-  );
-  assertNoStoreErrorResponse(lookup400, 400, 'lookup 400 missing query');
-
-  for (let i = 0; i < 29; i += 1) {
-    const r = await lookupRoute.GET(
+  const originalLookupNow = Date.now;
+  const pinnedLookupNow = originalLookupNow();
+  Date.now = () => pinnedLookupNow;
+  try {
+    const lookup400 = await lookupRoute.GET(
       new NextRequest('https://rate.vn/api/v1/rate/lookup', {
         headers: { 'x-forwarded-for': '198.51.100.243' },
       })
     );
-    assert.equal(r.status, 400);
+    assertNoStoreErrorResponse(lookup400, 400, 'lookup 400 missing query');
+
+    for (let i = 0; i < 29; i += 1) {
+      const r = await lookupRoute.GET(
+        new NextRequest('https://rate.vn/api/v1/rate/lookup', {
+          headers: { 'x-forwarded-for': '198.51.100.243' },
+        })
+      );
+      assert.equal(r.status, 400);
+    }
+    const lookup429 = await lookupRoute.GET(
+      new NextRequest('https://rate.vn/api/v1/rate/lookup', {
+        headers: { 'x-forwarded-for': '198.51.100.243' },
+      })
+    );
+    assertNoStoreErrorResponse(lookup429, 429, 'lookup 429');
+    assert.equal(lookup429.headers.get('retry-after'), '60');
+  } finally {
+    Date.now = originalLookupNow;
   }
-  const lookup429 = await lookupRoute.GET(
-    new NextRequest('https://rate.vn/api/v1/rate/lookup', {
-      headers: { 'x-forwarded-for': '198.51.100.243' },
-    })
-  );
-  assertNoStoreErrorResponse(lookup429, 429, 'lookup 429');
-  assert.equal(lookup429.headers.get('retry-after'), '60');
 
   const lookup500 = await lookupRoute.GET(
     makeThrowingNextUrlRequest('https://rate.vn/api/v1/rate/lookup?q=iphone', {

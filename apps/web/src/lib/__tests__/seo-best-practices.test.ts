@@ -1195,5 +1195,354 @@ describe('SEO 2026 best practices (DOS/Rate#3284)', () => {
         },
       });
     });
+
+    it('emits validated SpeakableSpecification on staticPageJsonLd only when non-empty safe selectors are provided (#3763)', () => {
+      const withoutSpeakable = staticPageJsonLd({
+        type: 'FAQPage',
+        path: '/faq',
+        name: 'FAQ',
+        description: 'Frequently asked questions',
+        locale: 'vi',
+        faq: [{ question: 'Q1', answer: 'A1' }],
+      });
+      assert.equal('speakable' in withoutSpeakable, false);
+
+      const withValidSpeakable = staticPageJsonLd({
+        type: 'FAQPage',
+        path: '/faq',
+        name: 'FAQ',
+        description: 'Frequently asked questions',
+        locale: 'en',
+        faq: [{ question: 'Q1', answer: 'A1' }],
+        speakableSelectors: [
+          'h1',
+          '.rate-faq-question',
+          '.rate-faq-answer',
+          '.rate-faq-question',
+          '<script>alert(1)</script>',
+          'div > span',
+          '   ',
+        ],
+      });
+      assert.deepEqual(withValidSpeakable.speakable, {
+        '@type': 'SpeakableSpecification',
+        cssSelector: ['h1', '.rate-faq-question', '.rate-faq-answer'],
+      });
+
+      for (const badSelectors of [
+        [],
+        null,
+        [
+          '<bad>',
+          'div > p',
+          '   ',
+          'x'.repeat(121),
+          '.',
+          '#',
+          ',',
+          '---',
+          '[]',
+          '[[[',
+          '"""',
+          '===',
+          '123',
+          '.123',
+          'h1,',
+          ',h1',
+          'h1\u0000',
+          '.rate-\uD800faq',
+        ],
+      ] as const) {
+        const doc = staticPageJsonLd({
+          type: 'FAQPage',
+          path: '/faq',
+          name: 'FAQ',
+          description: 'Frequently asked questions',
+          locale: 'cs',
+          faq: [{ question: 'Q1', answer: 'A1' }],
+          speakableSelectors: badSelectors,
+        });
+        assert.equal(
+          'speakable' in doc,
+          false,
+          `Expected speakable to be omitted for ${JSON.stringify(badSelectors)}`
+        );
+      }
+
+      // Prototype-inherited speakableSelectors and throwing getters must be ignored.
+      const inheritedInput = Object.assign(
+        Object.create({ speakableSelectors: ['h1'] }),
+        {
+          type: 'WebPage' as const,
+          path: '/about-us',
+          name: 'About',
+          description: 'About Rate',
+          locale: 'vi',
+        }
+      );
+      assert.equal('speakable' in staticPageJsonLd(inheritedInput), false);
+
+      const throwingInput = {
+        type: 'WebPage' as const,
+        path: '/about-us',
+        name: 'About',
+        description: 'About Rate',
+        locale: 'vi',
+      };
+      Object.defineProperty(throwingInput, 'speakableSelectors', {
+        enumerable: true,
+        get() {
+          throw new Error('boom-speakable');
+        },
+      });
+      assert.equal('speakable' in staticPageJsonLd(throwingInput), false);
+
+      // Sparse arrays and revoked Proxies must never throw or leak invalid entries.
+      const sparseSelectors: string[] = [];
+      sparseSelectors[3] = '.rate-faq-answer';
+      const sparseDoc = staticPageJsonLd({
+        type: 'FAQPage',
+        path: '/faq',
+        name: 'FAQ',
+        description: 'Frequently asked questions',
+        locale: 'vi',
+        faq: [{ question: 'Q1', answer: 'A1' }],
+        speakableSelectors: sparseSelectors,
+      });
+      assert.deepEqual(sparseDoc.speakable, {
+        '@type': 'SpeakableSpecification',
+        cssSelector: ['.rate-faq-answer'],
+      });
+
+      const { proxy: revokedStatic, revoke: revokeStatic } = Proxy.revocable(
+        {
+          type: 'FAQPage' as const,
+          path: '/faq',
+          name: 'FAQ',
+          description: 'FAQ',
+          locale: 'vi',
+          speakableSelectors: ['h1'],
+        },
+        {}
+      );
+      revokeStatic();
+      assert.doesNotThrow(() => staticPageJsonLd(revokedStatic));
+      assert.equal('speakable' in staticPageJsonLd(revokedStatic), false);
+    });
+
+    it('enriches buildMerchantDetailJsonLd OnlineStore with strictly validated HTTPS logo/image without LocalBusiness-only currenciesAccepted (#3763)', () => {
+      // Absent logoUrl/imageUrl: omits logo/image and LocalBusiness-only currenciesAccepted.
+      const plainDoc = buildMerchantDetailJsonLd({
+        id: 'merchant-no-logo',
+        name: 'Plain Merchant',
+        homeLabel: 'Home',
+        merchantsLabel: 'Merchants',
+      });
+      const plainStore = plainDoc['@graph'].find(
+        (n) => n['@type'] === 'OnlineStore'
+      ) as Record<string, unknown>;
+      assert.equal(plainStore.areaServed, 'VN');
+      assert.equal('currenciesAccepted' in plainStore, false);
+      assert.equal('logo' in plainStore, false);
+      assert.equal('image' in plainStore, false);
+
+      // Valid HTTPS logoUrl only: populates both logo and image.
+      const logoOnlyDoc = buildMerchantDetailJsonLd({
+        id: 'merchant-logo-only',
+        name: 'Logo Merchant',
+        homeLabel: 'Home',
+        merchantsLabel: 'Merchants',
+        logoUrl: 'https://cdn.example.vn/stores/logo.png',
+      });
+      const logoOnlyStore = logoOnlyDoc['@graph'].find(
+        (n) => n['@type'] === 'OnlineStore'
+      ) as Record<string, unknown>;
+      assert.equal(logoOnlyStore.areaServed, 'VN');
+      assert.equal('currenciesAccepted' in logoOnlyStore, false);
+      assert.equal(
+        logoOnlyStore.logo,
+        'https://cdn.example.vn/stores/logo.png'
+      );
+      assert.equal(
+        logoOnlyStore.image,
+        'https://cdn.example.vn/stores/logo.png'
+      );
+
+      // Valid HTTPS imageUrl only: populates image without fabricating logo.
+      const imageOnlyDoc = buildMerchantDetailJsonLd({
+        id: 'merchant-image-only',
+        name: 'Image Merchant',
+        homeLabel: 'Home',
+        merchantsLabel: 'Merchants',
+        imageUrl: 'https://cdn.example.vn/stores/hero.webp',
+      });
+      const imageOnlyStore = imageOnlyDoc['@graph'].find(
+        (n) => n['@type'] === 'OnlineStore'
+      ) as Record<string, unknown>;
+      assert.equal('logo' in imageOnlyStore, false);
+      assert.equal(
+        imageOnlyStore.image,
+        'https://cdn.example.vn/stores/hero.webp'
+      );
+
+      // Both valid logoUrl and imageUrl: preserves distinct values.
+      const bothDoc = buildMerchantDetailJsonLd({
+        id: 'merchant-both',
+        name: 'Both Merchant',
+        homeLabel: 'Home',
+        merchantsLabel: 'Merchants',
+        logoUrl: 'https://rate.vn/img/merchant-logo.png',
+        imageUrl: 'https://cdn.example.vn/stores/cover.jpg',
+      });
+      const bothStore = bothDoc['@graph'].find(
+        (n) => n['@type'] === 'OnlineStore'
+      ) as Record<string, unknown>;
+      assert.equal(bothStore.logo, 'https://rate.vn/img/merchant-logo.png');
+      assert.equal(bothStore.image, 'https://cdn.example.vn/stores/cover.jpg');
+
+      // Explicit invalid imageUrl is rejected and omitted even when logoUrl is valid,
+      // while empty/whitespace-only imageUrl is treated as absent and falls back to logoUrl.
+      const badImageDoc = buildMerchantDetailJsonLd({
+        id: 'merchant-bad-img',
+        name: 'Bad Image Merchant',
+        homeLabel: 'Home',
+        merchantsLabel: 'Merchants',
+        logoUrl: 'https://cdn.example.vn/stores/logo.png',
+        imageUrl: 'javascript:alert(1)',
+      });
+      const badImageStore = badImageDoc['@graph'].find(
+        (n) => n['@type'] === 'OnlineStore'
+      ) as Record<string, unknown>;
+      assert.equal(
+        badImageStore.logo,
+        'https://cdn.example.vn/stores/logo.png'
+      );
+      assert.equal('image' in badImageStore, false);
+
+      for (const blankImage of ['', '   ']) {
+        const blankImgDoc = buildMerchantDetailJsonLd({
+          id: 'merchant-blank-img',
+          name: 'Blank Image Merchant',
+          homeLabel: 'Home',
+          merchantsLabel: 'Merchants',
+          logoUrl: 'https://cdn.example.vn/stores/logo.png',
+          imageUrl: blankImage,
+        });
+        const blankImgStore = blankImgDoc['@graph'].find(
+          (n) => n['@type'] === 'OnlineStore'
+        ) as Record<string, unknown>;
+        assert.equal(
+          blankImgStore.logo,
+          'https://cdn.example.vn/stores/logo.png'
+        );
+        assert.equal(
+          blankImgStore.image,
+          'https://cdn.example.vn/stores/logo.png'
+        );
+      }
+
+      // Rejects HTTP, relative, protocol-relative, private IPs, credentials, ports, control chars, lone surrogates, overlong URLs.
+      for (const unsafe of [
+        'http://cdn.example.vn/logo.png',
+        '/img/logo.png',
+        '//cdn.example.vn/logo.png',
+        'javascript:alert(1)',
+        'data:image/png;base64,AAAA',
+        'https://localhost/logo.png',
+        'https://127.0.0.1/logo.png',
+        'https://10.0.0.1/logo.png',
+        'https://192.168.1.1/logo.png',
+        'https://169.254.169.254/logo.png',
+        'https://8.8.8.8/logo.png',
+        'https://[::1]/logo.png',
+        'https://user:pass@cdn.example.vn/logo.png',
+        'https://cdn.example.vn:8443/logo.png',
+        'https://cdn.example.vn/logo\u0000.png',
+        'https://cdn.example.vn/logo\uD800.png',
+        `https://cdn.example.vn/${'a'.repeat(500)}.png`,
+        `https://cdn.example.vn/${'ế'.repeat(60)}.png`,
+      ]) {
+        const doc = buildMerchantDetailJsonLd({
+          id: 'merchant-unsafe',
+          name: 'Unsafe Merchant',
+          homeLabel: 'Home',
+          merchantsLabel: 'Merchants',
+          logoUrl: unsafe,
+          imageUrl: unsafe,
+        });
+        const store = doc['@graph'].find(
+          (n) => n['@type'] === 'OnlineStore'
+        ) as Record<string, unknown>;
+        assert.equal(
+          'logo' in store,
+          false,
+          `Expected unsafe logoUrl ${JSON.stringify(unsafe)} to be omitted`
+        );
+        assert.equal(
+          'image' in store,
+          false,
+          `Expected unsafe imageUrl ${JSON.stringify(unsafe)} to be omitted`
+        );
+      }
+
+      // Prototype-inherited logoUrl/imageUrl and throwing getters must be ignored.
+      const protoInput = Object.assign(
+        Object.create({
+          logoUrl: 'https://inherited.example/logo.png',
+          imageUrl: 'https://inherited.example/image.png',
+        }),
+        {
+          id: 'merchant-proto',
+          name: 'Proto Merchant',
+          homeLabel: 'Home',
+          merchantsLabel: 'Merchants',
+        }
+      );
+      const protoStore = buildMerchantDetailJsonLd(protoInput)['@graph'].find(
+        (n) => n['@type'] === 'OnlineStore'
+      ) as Record<string, unknown>;
+      assert.equal('logo' in protoStore, false);
+      assert.equal('image' in protoStore, false);
+
+      const getterInput: Record<string, unknown> = {
+        id: 'merchant-getter',
+        name: 'Getter Merchant',
+        homeLabel: 'Home',
+        merchantsLabel: 'Merchants',
+      };
+      Object.defineProperty(getterInput, 'logoUrl', {
+        enumerable: true,
+        get() {
+          throw new Error('boom-logo');
+        },
+      });
+      Object.defineProperty(getterInput, 'imageUrl', {
+        enumerable: true,
+        get() {
+          throw new Error('boom-image');
+        },
+      });
+      const getterStore = buildMerchantDetailJsonLd(getterInput as never)[
+        '@graph'
+      ].find((n) => n['@type'] === 'OnlineStore') as Record<string, unknown>;
+      assert.equal('logo' in getterStore, false);
+      assert.equal('image' in getterStore, false);
+      assert.equal(getterStore.areaServed, 'VN');
+      assert.equal('currenciesAccepted' in getterStore, false);
+
+      const { proxy: revokedMerchant, revoke: revokeMerchant } =
+        Proxy.revocable(
+          {
+            id: 'merchant-revoked',
+            name: 'Revoked Merchant',
+            homeLabel: 'Home',
+            merchantsLabel: 'Merchants',
+            logoUrl: 'https://cdn.example.vn/stores/logo.png',
+          },
+          {}
+        );
+      revokeMerchant();
+      assert.doesNotThrow(() => buildMerchantDetailJsonLd(revokedMerchant));
+    });
   });
 });

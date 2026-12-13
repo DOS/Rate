@@ -254,9 +254,9 @@ const baseUrl = normalizeSitemapBaseUrl(env.APP_PUBLIC_URL);
 
 export const revalidate = 3600;
 export const SITEMAP_MAX_TOTAL_URLS = 50_000;
-export const SITEMAP_MAX_VERSUS_URLS = 1_000;
-export const SITEMAP_MAX_VERSUS_PAIRS_PER_CATEGORY = 10;
-const SITEMAP_CATEGORY_CANDIDATE_FETCH_LIMIT = 20;
+export const SITEMAP_MAX_VERSUS_URLS = 2_500;
+export const SITEMAP_MAX_VERSUS_PAIRS_PER_CATEGORY = 25;
+const SITEMAP_CATEGORY_CANDIDATE_FETCH_LIMIT = 30;
 const SITEMAP_BACKFILL_CONCURRENCY = 6;
 const SITEMAP_PER_CATEGORY_PAIR_CANDIDATE_WINDOW = 12;
 
@@ -457,6 +457,7 @@ function isValidMasterVersusSlug(slug: string): boolean {
 export interface BuildSitemapVersusEntriesOptions {
   readonly products: readonly MasterProduct[];
   readonly itemSlugs?: ReadonlyMap<string, string> | null;
+  readonly variantsByItemSlug?: ReadonlyMap<string, readonly string[]> | null;
   readonly categorySlugById?: ReadonlyMap<string, string> | null;
   readonly dates?: SitemapLastModified | null;
   readonly baseUrl?: string;
@@ -670,6 +671,12 @@ export function buildSitemapVersusEntries(
   const itemSlugs = safeIsMap<string, string>(rawItemSlugs)
     ? rawItemSlugs
     : null;
+  const rawVariantsByItemSlug = safeGetOwn(options, 'variantsByItemSlug');
+  const variantsByItemSlug = safeIsMap<string, readonly string[]>(
+    rawVariantsByItemSlug
+  )
+    ? rawVariantsByItemSlug
+    : null;
   const rawCategorySlugById = safeGetOwn(options, 'categorySlugById');
   const categorySlugById = safeIsMap<string, string>(rawCategorySlugById)
     ? rawCategorySlugById
@@ -751,9 +758,10 @@ export function buildSitemapVersusEntries(
 
     const seenItemKeys = new Set<string>();
     const seenSideKeys = new Set<string>();
+    const categoryItemImageByKey = new Map<string, string>();
     const sideByVariantSlug = new Map<
       string,
-      { side: string; mappedItemSlug?: string }
+      { side: string; mappedItemSlug?: string; imageUrl?: string }
     >();
     const categoryCandidates: MasterProduct[] = [];
 
@@ -801,6 +809,18 @@ export function buildSitemapVersusEntries(
       const effectiveSide = hasSafeItemSlug ? mappedItemSlug : variantSlug;
       const itemKey = mappedItemSlug ? mappedItemSlug.toLowerCase() : null;
       const sideKey = effectiveSide.toLowerCase();
+      // Record the highest-ranked category-scoped sibling image before
+      // deduplicating secondary variants so sibling fallback is deterministic
+      // and isolated to the current category.
+      const directImageUrl = resolveCandidateDirectImage(
+        candidate as unknown as Record<string, unknown>,
+        variantSlug,
+        effectiveSide,
+        cleanBaseUrl
+      );
+      if (itemKey && directImageUrl && !categoryItemImageByKey.has(itemKey)) {
+        categoryItemImageByKey.set(itemKey, directImageUrl);
+      }
       if ((itemKey && seenItemKeys.has(itemKey)) || seenSideKeys.has(sideKey)) {
         continue;
       }
@@ -816,11 +836,28 @@ export function buildSitemapVersusEntries(
       sideByVariantSlug.set(variantSlug, {
         side: effectiveSide,
         ...(mappedItemSlug ? { mappedItemSlug } : {}),
+        ...(directImageUrl ? { imageUrl: directImageUrl } : {}),
       });
       categoryCandidates.push(candidate);
     }
 
     if (categoryCandidates.length < 2) continue;
+
+    for (const [variantSlug, resolved] of sideByVariantSlug.entries()) {
+      if (resolved.imageUrl || !resolved.mappedItemSlug) continue;
+      const siblingImage = resolveItemSiblingImage(
+        resolved.mappedItemSlug,
+        variantsByItemSlug,
+        categoryItemImageByKey,
+        cleanBaseUrl
+      );
+      if (siblingImage) {
+        sideByVariantSlug.set(variantSlug, {
+          ...resolved,
+          imageUrl: siblingImage,
+        });
+      }
+    }
 
     // Preserve flagship 1v1 ordering via buildPopular1v1BattlesForCategory for
     // top pairs, then extend deterministically within the category window.
@@ -913,6 +950,17 @@ export function buildSitemapVersusEntries(
           continue;
         }
         seenInCategory.add(pairKey);
+        const firstResolved =
+          firstSlug === resolvedA.side ? resolvedA : resolvedB;
+        const secondResolved =
+          firstSlug === resolvedA.side ? resolvedB : resolvedA;
+        const pairImages = resolveVersusPairImages(
+          firstSlug,
+          secondSlug,
+          firstResolved.imageUrl,
+          secondResolved.imageUrl,
+          cleanBaseUrl
+        );
         const lastModified = dates
           ? safeValidDate(
               versusLastModified(
@@ -927,6 +975,7 @@ export function buildSitemapVersusEntries(
           entry: {
             url: entryUrl,
             ...(lastModified ? { lastModified } : {}),
+            ...(pairImages.length > 0 ? { images: pairImages } : {}),
             changeFrequency: 'daily',
             priority: 0.83,
           },
@@ -1165,10 +1214,147 @@ export function sanitizeSitemapImageUrl(
       return null;
     }
     // Next.js resolveSitemap interpolates <image:loc> without XML escaping.
-    return parsed.toString().replace(/&/g, '&amp;');
+    const escaped = parsed.toString().replace(/&/g, '&amp;');
+    return escaped.length <= MAX_SITEMAP_URL_LENGTH ? escaped : null;
   } catch {
     return null;
   }
+}
+
+const MERCHANT_TOP_IMAGE_KEYS = [
+  'logo_url',
+  'avatar_url',
+  'image_url',
+] as const;
+const MERCHANT_META_IMAGE_KEYS = [
+  'logo_url',
+  'avatar_url',
+  'image_url',
+  'logo',
+  'avatar',
+  'image',
+] as const;
+
+function safeResolveKnownProductImageUrl(
+  slug: string,
+  cleanBaseUrl: string
+): string | null {
+  try {
+    return sanitizeSitemapImageUrl(resolveProductImageUrl(slug), cleanBaseUrl);
+  } catch {
+    return null;
+  }
+}
+
+function resolveCandidateDirectImage(
+  rawCandidate: Record<string, unknown>,
+  variantSlug: string,
+  sideSlug: string,
+  cleanBaseUrl: string
+): string | null {
+  const fromSide = safeResolveKnownProductImageUrl(sideSlug, cleanBaseUrl);
+  if (fromSide) return fromSide;
+
+  if (variantSlug !== sideSlug) {
+    const fromVariant = safeResolveKnownProductImageUrl(
+      variantSlug,
+      cleanBaseUrl
+    );
+    if (fromVariant) return fromVariant;
+  }
+
+  const fromThumbnail = sanitizeSitemapImageUrl(
+    safeGetOwn(rawCandidate, 'thumbnail'),
+    cleanBaseUrl
+  );
+  if (fromThumbnail) return fromThumbnail;
+
+  const rawImages = safeGetOwn(rawCandidate, 'images');
+  if (safeIsArray(rawImages)) {
+    for (const img of denseArrayItems<unknown>(rawImages)) {
+      const fromImage = sanitizeSitemapImageUrl(img, cleanBaseUrl);
+      if (fromImage) return fromImage;
+    }
+  }
+  return null;
+}
+
+function resolveItemSiblingImage(
+  mappedItemSlug: string,
+  variantsByItemSlug: ReadonlyMap<string, readonly string[]> | null,
+  categoryItemImageByKey: ReadonlyMap<string, string>,
+  cleanBaseUrl: string
+): string | null {
+  const variantSlugs = safeMapGet(variantsByItemSlug, mappedItemSlug);
+  if (safeIsArray(variantSlugs)) {
+    for (const siblingSlug of denseArrayItems<unknown>(variantSlugs)) {
+      if (
+        typeof siblingSlug !== 'string' ||
+        !siblingSlug ||
+        hasLoneSurrogate(siblingSlug) ||
+        CONTROL_CHAR_RE.test(siblingSlug)
+      ) {
+        continue;
+      }
+      const siblingLocal = safeResolveKnownProductImageUrl(
+        siblingSlug,
+        cleanBaseUrl
+      );
+      if (siblingLocal) return siblingLocal;
+    }
+  }
+
+  return categoryItemImageByKey.get(mappedItemSlug.toLowerCase()) ?? null;
+}
+
+function resolveVersusPairImages(
+  firstSlug: string,
+  secondSlug: string,
+  firstImage: string | undefined,
+  secondImage: string | undefined,
+  cleanBaseUrl: string
+): string[] {
+  const images: string[] = [];
+  if (firstImage) {
+    images.push(firstImage);
+  }
+  if (secondImage && secondImage !== firstImage) {
+    images.push(secondImage);
+  }
+  if (images.length > 0) {
+    return images;
+  }
+  try {
+    const ogPath = buildOgTruthCardPath({
+      type: 'versus',
+      versus: `${firstSlug}-vs-${secondSlug}`,
+    });
+    if (ogPath === SHARE_IMAGE.url) return [];
+    const sanitizedOg = sanitizeSitemapImageUrl(ogPath, cleanBaseUrl);
+    return sanitizedOg ? [sanitizedOg] : [];
+  } catch {
+    return [];
+  }
+}
+
+function resolveSitemapMerchantImage(
+  rawMerchant: Record<string, unknown>,
+  cleanBaseUrl: string
+): string | null {
+  for (const key of MERCHANT_TOP_IMAGE_KEYS) {
+    const candidate = safeGetOwn(rawMerchant, key);
+    const sanitized = sanitizeSitemapImageUrl(candidate, cleanBaseUrl);
+    if (sanitized) return sanitized;
+  }
+  const rawMetadata = safeGetOwn(rawMerchant, 'metadata');
+  if (isPlainRecord(rawMetadata)) {
+    for (const key of MERCHANT_META_IMAGE_KEYS) {
+      const candidate = safeGetOwn(rawMetadata, key);
+      const sanitized = sanitizeSitemapImageUrl(candidate, cleanBaseUrl);
+      if (sanitized) return sanitized;
+    }
+  }
+  return null;
 }
 
 function resolveCandidateLocalImage(
@@ -1179,8 +1365,8 @@ function resolveCandidateLocalImage(
   },
   cleanBaseUrl: string
 ): string | null {
-  const knownLocal = sanitizeSitemapImageUrl(
-    resolveProductImageUrl(candidate.slug),
+  const knownLocal = safeResolveKnownProductImageUrl(
+    candidate.slug,
     cleanBaseUrl
   );
   if (knownLocal) return knownLocal;
@@ -1462,16 +1648,22 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     const rawRowMerchants = denseArrayItems<unknown>(
       safeGetOwn(rawRows, 'merchants')
     );
-    const rowMerchants: Array<{ id: string; updated_at: string | null }> = [];
+    const rowMerchants: Array<{
+      id: string;
+      updated_at: string | null;
+      imageUrl?: string;
+    }> = [];
     for (const rawMerchant of rawRowMerchants) {
       if (!isPlainRecord(rawMerchant)) continue;
       const id = safeGetOwn(rawMerchant, 'id');
       if (!isValidSitemapProductSlug(id)) continue;
       const rawUpdatedAt = safeGetOwn(rawMerchant, 'updated_at');
       const parsedUpdatedAt = safeRowLastModified(rawUpdatedAt);
+      const imageUrl = resolveSitemapMerchantImage(rawMerchant, baseUrl);
       rowMerchants.push({
         id,
         updated_at: parsedUpdatedAt ? parsedUpdatedAt.toISOString() : null,
+        ...(imageUrl ? { imageUrl } : {}),
       });
     }
 
@@ -1619,6 +1811,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       merchantEntries.push({
         url: entryUrl,
         ...(lastModified ? { lastModified } : {}),
+        ...(merchant.imageUrl ? { images: [merchant.imageUrl] } : {}),
         changeFrequency: 'daily',
         priority: 0.82,
       });
@@ -1648,6 +1841,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     const versusEntries = buildSitemapVersusEntries({
       products: candidateProducts,
       itemSlugs,
+      variantsByItemSlug,
       categorySlugById: catSlugById,
       dates,
       baseUrl,

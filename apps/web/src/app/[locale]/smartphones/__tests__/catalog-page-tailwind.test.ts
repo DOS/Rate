@@ -837,7 +837,7 @@ async function main() {
         );
       }
 
-      // Landmarks: main, aside, section, nav (pagination), and BreadcrumbList/ItemList JSON-LD.
+      // Landmarks: main, aside, section, nav (pagination), and BreadcrumbList/CollectionPage/ItemList JSON-LD.
       const jsonLdBlocks = extractJsonLdObjects(richHtml);
       assert.equal(
         jsonLdBlocks.length,
@@ -846,13 +846,77 @@ async function main() {
       );
       const graph =
         (jsonLdBlocks[0]!['@graph'] as Record<string, unknown>[]) ?? [];
+      assert.equal(
+        graph.some((n) => '@context' in n),
+        false,
+        `${locale}: @graph nodes must not nest duplicate @context`
+      );
       const breadcrumbNode = graph.find((n) => n['@type'] === 'BreadcrumbList');
+      const collectionPageNode = graph.find(
+        (n) => n['@type'] === 'CollectionPage'
+      );
       const itemListNode = graph.find((n) => n['@type'] === 'ItemList');
       assert.ok(
         breadcrumbNode,
         `${locale}: JSON-LD must include BreadcrumbList`
       );
+      assert.ok(
+        collectionPageNode,
+        `${locale}: JSON-LD must include CollectionPage`
+      );
+      assert.equal(
+        collectionPageNode['@id'],
+        'https://rate.vn/smartphones?page=2#webpage',
+        `${locale}: paginated CollectionPage @id must use canonical cookie-only URL`
+      );
+      assert.equal(
+        collectionPageNode.url,
+        'https://rate.vn/smartphones?page=2'
+      );
+      assert.equal(collectionPageNode.inLanguage, locale);
+      assert.ok(
+        typeof collectionPageNode.name === 'string' &&
+          collectionPageNode.name.length > 0,
+        `${locale}: CollectionPage must include non-empty name`
+      );
+      assert.ok(
+        typeof collectionPageNode.description === 'string' &&
+          collectionPageNode.description.length > 0,
+        `${locale}: CollectionPage must include non-empty description`
+      );
+      assert.deepEqual(collectionPageNode.isPartOf, {
+        '@id': 'https://rate.vn/#website',
+      });
+      assert.deepEqual(collectionPageNode.publisher, {
+        '@id': 'https://rate.vn/#organization',
+      });
+      assert.deepEqual(collectionPageNode.mainEntity, {
+        '@id': 'https://rate.vn/smartphones?page=2#itemlist',
+      });
       assert.ok(itemListNode, `${locale}: JSON-LD must include ItemList`);
+      assert.equal(
+        itemListNode['@id'],
+        'https://rate.vn/smartphones?page=2#itemlist',
+        `${locale}: ItemList @id must match CollectionPage.mainEntity`
+      );
+      // Preserve #1059 Summary Page ItemList contract (no embedded Product in ListItem.item).
+      const listElements = itemListNode.itemListElement as Array<
+        Record<string, unknown>
+      >;
+      assert.ok(listElements.length > 0);
+      for (const el of listElements) {
+        assert.equal(el['@type'], 'ListItem');
+        assert.equal(el.item, undefined);
+        assert.match(
+          String(el.url),
+          /^https:\/\/rate\.vn\/smartphones\/[\w-]+$/
+        );
+      }
+      assert.equal(
+        JSON.stringify(itemListNode).includes('"Product"'),
+        false,
+        `${locale}: category ItemList must remain a Summary Page without embedded Product`
+      );
       const crumbElements = breadcrumbNode.itemListElement as Array<{
         position: number;
         item: string;
@@ -862,6 +926,26 @@ async function main() {
         ['https://rate.vn', 'https://rate.vn/smartphones'],
         `${locale}: BreadcrumbList items must match home and category URLs`
       );
+
+      // Default page 1 keeps bare canonical CollectionPage + ItemList @id pairing.
+      const page1Html = await renderCatalog(locale, {});
+      const page1Graph =
+        (extractJsonLdObjects(page1Html)[0]?.['@graph'] as
+          Record<string, unknown>[] | undefined) ?? [];
+      const page1Collection = page1Graph.find(
+        (n) => n['@type'] === 'CollectionPage'
+      );
+      const page1List = page1Graph.find((n) => n['@type'] === 'ItemList');
+      assert.equal(
+        page1Collection?.['@id'],
+        'https://rate.vn/smartphones#webpage'
+      );
+      assert.equal(page1Collection?.url, 'https://rate.vn/smartphones');
+      assert.equal(page1Collection?.inLanguage, locale);
+      assert.deepEqual(page1Collection?.mainEntity, {
+        '@id': 'https://rate.vn/smartphones#itemlist',
+      });
+      assert.equal(page1List?.['@id'], 'https://rate.vn/smartphones#itemlist');
 
       // Verify ! overrides on rendered h1, h2, h3, p tags.
       const h1Tag = findOpeningTagSlice(richHtml, 'h1');
@@ -923,6 +1007,18 @@ async function main() {
         emptyFilteredGraph.some((n) => n['@type'] === 'BreadcrumbList'),
         `${locale}: a search with no result keeps BreadcrumbList`
       );
+      const emptyFilteredCollection = emptyFilteredGraph.find(
+        (n) => n['@type'] === 'CollectionPage'
+      );
+      assert.ok(
+        emptyFilteredCollection,
+        `${locale}: a search with no result keeps CollectionPage`
+      );
+      assert.equal(
+        'mainEntity' in emptyFilteredCollection,
+        false,
+        `${locale}: CollectionPage omits mainEntity when ItemList is absent`
+      );
       assert.equal(
         emptyFilteredGraph.some((n) => n['@type'] === 'ItemList'),
         false,
@@ -940,13 +1036,25 @@ async function main() {
       for (const cls of extractHtmlClasses(emptySyncHtml)) {
         assertNoLegacyBootstrap(cls, `${locale} empty syncing class`);
       }
-      // DOS/Rate#3166: an empty category keeps its BreadcrumbList but emits no ItemList.
+      // DOS/Rate#3166: an empty category keeps its BreadcrumbList + CollectionPage (without mainEntity) and emits no ItemList.
       const emptyGraph =
         (extractJsonLdObjects(emptySyncHtml)[0]?.['@graph'] as
           Record<string, unknown>[] | undefined) ?? [];
       assert.ok(
         emptyGraph.some((n) => n['@type'] === 'BreadcrumbList'),
         `${locale}: empty category keeps BreadcrumbList`
+      );
+      const emptyCollection = emptyGraph.find(
+        (n) => n['@type'] === 'CollectionPage'
+      );
+      assert.ok(
+        emptyCollection,
+        `${locale}: empty category keeps CollectionPage`
+      );
+      assert.equal(
+        'mainEntity' in emptyCollection,
+        false,
+        `${locale}: empty category CollectionPage omits mainEntity`
       );
       assert.equal(
         emptyGraph.some((n) => n['@type'] === 'ItemList'),
@@ -962,6 +1070,14 @@ async function main() {
         chainsHtml.includes('data-testid="chains-sector-strip"'),
         `${locale}: chains catalog renders sector strip`
       );
+      const chainsGraph =
+        (extractJsonLdObjects(chainsHtml)[0]?.['@graph'] as
+          Record<string, unknown>[] | undefined) ?? [];
+      assert.equal(
+        chainsGraph.find((n) => n['@type'] === 'CollectionPage')?.url,
+        'https://rate.vn/chains',
+        `${locale}: chains CollectionPage uses cookie-only canonical URL`
+      );
       for (const cls of extractHtmlClasses(chainsHtml)) {
         assertNoLegacyBootstrap(cls, `${locale} chains class`);
       }
@@ -970,6 +1086,14 @@ async function main() {
       assert.ok(
         banksHtml.includes('data-testid="banks-type-strip"'),
         `${locale}: banks catalog renders type strip`
+      );
+      const banksGraph =
+        (extractJsonLdObjects(banksHtml)[0]?.['@graph'] as
+          Record<string, unknown>[] | undefined) ?? [];
+      assert.equal(
+        banksGraph.find((n) => n['@type'] === 'CollectionPage')?.url,
+        'https://rate.vn/banks',
+        `${locale}: banks CollectionPage uses cookie-only canonical URL`
       );
       for (const cls of extractHtmlClasses(banksHtml)) {
         assertNoLegacyBootstrap(cls, `${locale} banks class`);
