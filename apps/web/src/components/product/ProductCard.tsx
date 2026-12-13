@@ -14,6 +14,7 @@ import {
   isOrganizationCategorySlug,
   isPlaceCategorySlug,
   isServiceCategorySlug,
+  resolveListingPriceCurrency,
 } from '@/lib/rate-domain';
 import {
   formatListingPrice,
@@ -166,7 +167,12 @@ export default function ProductCard({
   const tSale = useTranslations('saleState');
   const locale = useLocale();
   const normalizedCategorySlug =
-    categoryPath.replace(/^\/+/, '').split('/')[0] ?? '';
+    categoryPath
+      .replace(/^\/+/, '')
+      .replace(/^(?:vi|en|cs)(?:\/|$)/i, '')
+      .replace(/^\/+/, '')
+      .split(/[/?#]/, 1)[0]
+      ?.toLowerCase() ?? '';
   const isOrganization =
     entityType === 'organization' ||
     isOrganizationCategorySlug(normalizedCategorySlug);
@@ -203,6 +209,20 @@ export default function ProductCard({
   const safeReviewCount = sanitizeProductCardCount(reviewCount);
   const safeMerchantCount = sanitizeProductCardCount(merchantCount);
   const safeSlug = sanitizeProductCardSlug(slug);
+  const safeImageFallbacks =
+    Array.isArray(imageFallbacks) && imageFallbacks.length > 0
+      ? imageFallbacks
+      : undefined;
+  const normalizedCurrency = currency
+    ? normalizePriceCurrency(currency)
+    : undefined;
+  const defaultCategoryCurrency = resolveListingPriceCurrency({
+    categorySlug: normalizedCategorySlug || undefined,
+  });
+  const compareItemCurrency =
+    normalizedCurrency && normalizedCurrency !== defaultCategoryCurrency
+      ? normalizedCurrency
+      : undefined;
   const meta = [
     formatPlaceBrandLabel(brand, locale),
     ...(Array.isArray(tags) ? tags : []),
@@ -228,7 +248,9 @@ export default function ProductCard({
               srcSet={deviceImageSrcSet(thumbnail) ?? undefined}
               sizes="176px"
               src={thumbnail}
-              fallbackSrcs={imageFallbacks}
+              {...(safeImageFallbacks
+                ? { fallbackSrcs: safeImageFallbacks }
+                : {})}
               alt=""
               fallback={
                 <ImagePlaceholder
@@ -244,14 +266,14 @@ export default function ProductCard({
         <div className="rate-product-card-actions">
           <CompareQuickToggle
             compact
-            includeWatchlist={!isOrganization}
+            {...(isOrganization ? { includeWatchlist: false } : {})}
             item={{
               slug: safeSlug,
               name,
               brand,
               thumbnail,
               min_price: safeMinPrice,
-              currency: currency ? normalizePriceCurrency(currency) : undefined,
+              ...(compareItemCurrency ? { currency: compareItemCurrency } : {}),
               categoryPath,
             }}
           />

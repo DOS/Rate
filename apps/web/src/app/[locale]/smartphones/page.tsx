@@ -77,13 +77,18 @@ import {
 } from '@/lib/seo';
 import {
   buildRadarIndex,
-  slimRadarForSlugs,
   getRadarSignal,
   resolveRadarProductHref,
 } from '@/lib/deal-radar';
 import ProductCard, {
   type ProductCardSpec,
 } from '@/components/product/ProductCard';
+import {
+  compactCatalogCardProduct,
+  compactCatalogCardProps,
+  compactCatalogToolbarRadar,
+  compactCatalogToolbarRows,
+} from '@/components/product/compact-catalog-card';
 import { saleStateOfMaster } from '@/lib/sale-state';
 import {
   formatStorageLabel,
@@ -129,7 +134,6 @@ import {
 import ClientMessages from '@/components/providers/ClientMessages';
 import CatalogSortDropdown from '../components/catalog-sort-dropdown';
 import { productImageUrl } from '@/lib/rate-domain-core';
-import { imageCandidates } from '@/lib/image-placeholder';
 import {
   localizeDecimalPoints,
   formatDecimal,
@@ -146,13 +150,10 @@ import {
   isParseableVersusPair,
   versusHref,
 } from '@/lib/item-compare';
-import { withoutSpecSheet } from '@/lib/hero-products';
-import { toCatalogToolbarRow } from '@/lib/catalog-toolbar-row';
 import {
   formatProductDisplayTitle,
   localizedDealProductName,
   resolveTvScreenSizeInch,
-  withFormattedDisplayName,
 } from '@/lib/product-display-title';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -818,7 +819,15 @@ export async function CategoryCatalogContent({
       page: target > 1 ? String(target) : null,
     });
 
-  const radarIndex = buildRadarIndex(categoryDealRadar);
+  const toolbarRows = compactCatalogToolbarRows(products, {
+    locale,
+    categorySlug,
+  });
+  const toolbarRadar = compactCatalogToolbarRadar(
+    categoryDealRadar,
+    toolbarRows.map((row) => row.slug)
+  );
+  const radarIndex = buildRadarIndex(toolbarRadar);
   const itemSlugBySlug = buildCatalogPageItemSlugMap(products);
   const quickCompareSlugs = buildCatalogQuickCompareSlugs(products);
   const versusPair = pickCatalogVersusPair(products, itemSlugBySlug);
@@ -1717,31 +1726,16 @@ export async function CategoryCatalogContent({
                     </div>
                   )}
 
-                {(() => {
-                  const toolbarRows = products.map((p) =>
-                    toCatalogToolbarRow(
-                      withFormattedDisplayName(withoutSpecSheet(p), locale, {
-                        categorySlug,
-                      })
-                    )
-                  );
-                  return (
-                    <CategoryCatalogToolbar
-                      categorySlug={categorySlug}
-                      categoryTitle={
-                        locale !== 'vi' && isCanonicalCategorySlug(categorySlug)
-                          ? schema.categoryTitle
-                          : facets.currentCategory?.name || schema.categoryTitle
-                      }
-                      products={toolbarRows}
-                      dealRadar={slimRadarForSlugs(
-                        categoryDealRadar,
-                        toolbarRows.map((row) => row.slug)
-                      )}
-                      itemSlugBySlug={itemSlugBySlug}
-                    />
-                  );
-                })()}
+                <CategoryCatalogToolbar
+                  categorySlug={categorySlug}
+                  categoryTitle={
+                    locale !== 'vi' && isCanonicalCategorySlug(categorySlug)
+                      ? schema.categoryTitle
+                      : facets.currentCategory?.name || schema.categoryTitle
+                  }
+                  products={toolbarRows}
+                  dealRadar={toolbarRadar}
+                />
 
                 {/* Product Cards Grid (DESIGN.md v3.0 Rating & Review-First .rate-card) */}
                 {products.length === 0 ? (
@@ -1801,10 +1795,11 @@ export async function CategoryCatalogContent({
                 ) : (
                   <div className="rate-catalog-grid">
                     {products.map((storedItem) => {
-                      // Only the specs the category has (DOS/Rate#1142).
-                      const item = applyCategorySpecTemplate(
-                        categorySlug,
-                        storedItem
+                      // Only the specs the category has (DOS/Rate#1142), then
+                      // project to the fields catalog cards render (#3805).
+                      const item = compactCatalogCardProduct(
+                        applyCategorySpecTemplate(categorySlug, storedItem),
+                        { categorySlug }
                       );
                       const keySpecs = (item.key_specs || {}) as KeySpecs;
                       const specs = (item.specifications ||
@@ -1974,52 +1969,54 @@ export async function CategoryCatalogContent({
                           })
                         : saleStateOfMaster(item);
 
+                      const cardProps = compactCatalogCardProps({
+                        slug: item.slug,
+                        href: `${basePath}/${catalogRowSlug(item)}`,
+                        sizeChips: itemSizeChips(
+                          item,
+                          `${basePath}/${catalogRowSlug(item)}`,
+                          formatStorageLabel,
+                          storageGb
+                        ),
+                        hasMultipleVariantPrices: hasDistinctVariantPrices(
+                          item,
+                          storageGb
+                        ),
+                        categoryPath: basePath,
+                        name: formatProductDisplayTitle(item, locale, {
+                          categorySlug,
+                        }),
+                        brand: item.brand,
+                        thumbnail: thumb ?? null,
+                        imageFallbacks: Array.isArray(item.images)
+                          ? item.images
+                          : undefined,
+                        tags,
+                        specs: cardSpecs,
+                        userScore: effectiveRating,
+                        reviewCount: Number(
+                          item.authentic_review_count || item.total_reviews || 0
+                        ),
+                        expertScore,
+                        minPrice: cardPricing.minPrice,
+                        maxPrice: cardPricing.maxPrice,
+                        currency: resolveListingPriceCurrency({
+                          categorySlug,
+                          metadata: item.metadata,
+                        }),
+                        priceUnit: placeSummary?.price_unit ?? null,
+                        merchantCount: item.merchant_count || 0,
+                        saleState: cardSaleState,
+                        entityType: item.entity_type,
+                        verified: true,
+                      });
+
                       return (
                         <div key={item.id}>
+                          {/* radarIndex is already slimmed via compactCatalogToolbarRadar (#3805); keep literal getRadarSignal prop (#97). */}
                           <ProductCard
-                            slug={item.slug}
-                            href={`${basePath}/${catalogRowSlug(item)}`}
-                            sizeChips={itemSizeChips(
-                              item,
-                              `${basePath}/${catalogRowSlug(item)}`,
-                              formatStorageLabel,
-                              storageGb
-                            )}
-                            hasMultipleVariantPrices={hasDistinctVariantPrices(
-                              item,
-                              storageGb
-                            )}
-                            categoryPath={basePath}
-                            name={formatProductDisplayTitle(item, locale, {
-                              categorySlug,
-                            })}
-                            brand={item.brand}
-                            thumbnail={thumb ?? null}
-                            imageFallbacks={imageCandidates(
-                              item.thumbnail,
-                              item.images
-                            ).filter((url) => url !== thumb)}
-                            tags={tags}
-                            specs={cardSpecs}
-                            userScore={effectiveRating}
-                            reviewCount={Number(
-                              item.authentic_review_count ||
-                                item.total_reviews ||
-                                0
-                            )}
-                            expertScore={expertScore}
+                            {...cardProps}
                             radarSignal={getRadarSignal(radarIndex, item.slug)}
-                            minPrice={cardPricing.minPrice}
-                            maxPrice={cardPricing.maxPrice}
-                            currency={resolveListingPriceCurrency({
-                              categorySlug,
-                              metadata: item.metadata,
-                            })}
-                            priceUnit={placeSummary?.price_unit ?? null}
-                            merchantCount={item.merchant_count || 0}
-                            saleState={cardSaleState}
-                            entityType={item.entity_type}
-                            verified
                           />
                         </div>
                       );
