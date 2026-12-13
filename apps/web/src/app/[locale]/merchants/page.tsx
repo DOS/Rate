@@ -23,20 +23,19 @@ import {
 } from '@/lib/merchant-risk-tone';
 import PageShell from '../components/page-shell';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
-import { BsSearch, BsShieldCheck } from 'react-icons/bs';
+import { BsSearch } from 'react-icons/bs';
 import MerchantDirectoryExplorer, {
   type MerchantDirectoryExplorerPage,
 } from '@/components/merchants/MerchantDirectoryExplorer';
 import {
   DEFAULT_MERCHANT_DIRECTORY_FILTERS,
-  MERCHANT_PAGE_SIZE,
+  MERCHANT_INITIAL_SSR_SIZE,
   pageMerchantDirectory,
   summarizeMerchantDirectory,
   type MerchantDirectoryPage,
 } from '@/lib/merchant-directory';
 import ClientMessages from '@/components/providers/ClientMessages';
 import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
 
 // Cached: the page ships the unfiltered first page, and the explorer applies
 // ?q= / ?platform= / ?official= / ?sort= in the browser through the
@@ -162,7 +161,7 @@ export default async function MerchantsDirectoryPage({
       merchants,
       DEFAULT_MERCHANT_DIRECTORY_FILTERS,
       0,
-      MERCHANT_PAGE_SIZE
+      MERCHANT_INITIAL_SSR_SIZE
     )
   );
   const summary = summarizeMerchantDirectory(merchants);
@@ -235,28 +234,64 @@ export default async function MerchantsDirectoryPage({
         populatedCategorySlugs={populatedCategorySlugs}
       >
         <JsonLd data={merchantsStructuredData} />
-        <div className="hero-banner rate-surface-dark rate-ink-on-dark relative overflow-hidden border-b-[1px] border-solid border-[var(--rate-glass-border)] bg-elevated pt-[3.5rem]! pb-[3.75rem]! text-fg-primary">
+        <div className="hero-banner rate-surface-dark rate-ink-on-dark relative overflow-hidden border-b-[1px] border-solid border-[var(--rate-glass-border)] bg-elevated py-[16px]! text-fg-primary md:py-[20px]!">
           <div className="relative z-1 mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
-            <div className="mt-[8px] text-left">
-              <span className="rate-eyebrow mb-[12px]">
-                {t('dirHeroBadge1')} · {t('dirHeroBadge2')}
-              </span>
-              <h1 className="mt-[0px]! mb-[8px]! text-[clamp(1.75rem,3.2vw,2.5rem)]! leading-[1.15]! font-bold! tracking-[-0.025em]! text-fg-primary!">
-                {t('dirHeroTitle')}
-              </h1>
-              <p className="mb-[0px]! max-w-[760px] text-[16px]! leading-[1.6]! text-fg-secondary!">
-                {t('dirHeroSubtitle')}
-              </p>
+            <div className="flex flex-col gap-[10px] md:flex-row md:items-center md:justify-between">
+              <div className="min-w-0 text-left">
+                <h1 className="mt-[0px]! mb-[4px]! text-[22px]! leading-[1.2]! font-bold! tracking-[-0.02em]! text-fg-primary! md:text-[26px]!">
+                  {t('dirHeroTitle')}
+                </h1>
+                <p className="mb-[6px]! max-w-[720px] text-[14px]! leading-[1.5]! text-fg-secondary!">
+                  {t('dirHeroSubtitle')}
+                </p>
+                <div className="rate-tabular flex flex-wrap items-center gap-x-[8px] gap-y-[2px] text-[13px] text-fg-secondary">
+                  <span>
+                    <strong className="text-fg-primary">{summary.total}</strong>{' '}
+                    {t('merchantsUnit')}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    <strong className="text-fg-primary">
+                      {summary.official}
+                    </strong>{' '}
+                    {t('lookupOfficialStatLabel')}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    <strong
+                      className="text-fg-primary"
+                      data-testid="merchant-safe-count"
+                    >
+                      {summary.safe}
+                    </strong>{' '}
+                    {t('lookupSafeStatLabel')}
+                  </span>
+                </div>
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-[8px]">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  wrap
+                  className="min-h-[44px] sm:min-h-9"
+                  asChild
+                >
+                  <Link href="/inspect">
+                    <BsSearch aria-hidden="true" />
+                    {t('inspectUrlBtn')}
+                  </Link>
+                </Button>
+              </div>
             </div>
           </div>
         </div>
 
-        <section className="bg-canvas py-[48px]!">
+        <section className="bg-canvas py-[20px]! md:py-[28px]!">
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
             <nav
               aria-label={t('breadcrumbAriaLabel')}
               data-testid="breadcrumb"
-              className="mb-[20px]"
+              className="mb-[14px]"
             >
               <ol className="m-[0px]! flex list-none flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
                 <li>
@@ -276,54 +311,6 @@ export default async function MerchantsDirectoryPage({
                 </li>
               </ol>
             </nav>
-
-            {/* Dual Risk Score Explanation Banner */}
-            <Card
-              tone="elevated"
-              className="mb-[24px] p-[20px] shadow-xs sm:p-[24px]"
-            >
-              <div className="grid grid-cols-1 items-center gap-[16px] lg:grid-cols-12">
-                <div className="lg:col-span-8">
-                  <h2 className="mt-[0px]! mb-[4px]! flex items-center gap-[8px] text-[18px]! leading-[1.3]! font-bold! text-fg-primary!">
-                    <BsShieldCheck
-                      aria-hidden="true"
-                      className="shrink-0 text-ink-primary"
-                    />
-                    <span>{t('dualEngineTitle')}</span>
-                  </h2>
-                  <p className="mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
-                    {t.rich('dualEngineDesc', {
-                      b: (chunks) => (
-                        <strong className="text-fg-primary">{chunks}</strong>
-                      ),
-                    })}
-                  </p>
-                </div>
-                <div className="flex flex-wrap gap-[8px] lg:col-span-4 lg:justify-end">
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    wrap
-                    className="min-h-[44px] sm:min-h-9"
-                    asChild
-                  >
-                    <Link href="/inspect">
-                      <BsSearch aria-hidden="true" />
-                      {t('inspectUrlBtn')}
-                    </Link>
-                  </Button>
-                  <Button
-                    variant="outline-primary"
-                    size="sm"
-                    wrap
-                    className="min-h-[44px] sm:min-h-9"
-                    asChild
-                  >
-                    <Link href="/smartphones">{t('browseProductsBtn')}</Link>
-                  </Button>
-                </div>
-              </div>
-            </Card>
 
             <MerchantDirectoryExplorer
               initialPage={initialPage}

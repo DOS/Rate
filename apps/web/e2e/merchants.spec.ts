@@ -1,9 +1,8 @@
-import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 
-// The /merchants directory is filtered and paged on the server; the page no
-// longer ships all 1,100+ seeded stores, yet search, "show more" and the
-// exports still cover the whole directory (DOS/Rate#452).
+// The /merchants Shop Trust Lookup page is filtered and paged on the server;
+// default view shows curated highlights with an on-demand "Browse all" action
+// and only real multi-seller marketplaces in the platform rail (DOS/Rate#452, #3783).
 test.describe.configure({ timeout: 120_000 });
 
 test('merchant directory pages on the server', async ({ page, request }) => {
@@ -37,47 +36,58 @@ test('merchant directory pages on the server', async ({ page, request }) => {
   for (const m of second.data.items) expect(firstIds.has(m.id)).toBe(false);
 });
 
-test('merchant CSV export covers every matching store', async ({
+test('shop lookup renders curated highlights, real marketplaces only, and expands via Browse all', async ({
   page,
-  request,
 }) => {
-  const total = (
-    await (await request.get('/api/v1/rate/merchants/directory?limit=1')).json()
-  ).data.matched as number;
-
   await page.goto('/merchants');
-  const [download] = await Promise.all([
-    page.waitForEvent('download'),
-    page.getByTestId('download-merchants-csv-btn').click(),
-  ]);
-  const csv = await readFile((await download.path())!, 'utf8');
-  const rows = csv
-    .replace(/^\uFEFF/, '')
-    .trim()
-    .split(/\r\n/);
-  expect(rows.length - 1).toBe(total);
+  await page.waitForLoadState('networkidle');
+
+  // Default unfiltered view shows curated highlights instead of a 48-card dump.
+  const cards = page.locator('[data-testid="merchant-directory-trust-badge"]');
+  await expect(cards.first()).toBeVisible();
+  const initialCount = await cards.count();
+  expect(initialCount).toBeGreaterThan(0);
+  expect(initialCount).toBeLessThanOrEqual(8);
+
+  // Export toolbar buttons are removed from the rendered lookup UI.
+  await expect(page.getByTestId('copy-merchants-md-btn')).toHaveCount(0);
+  await expect(page.getByTestId('download-merchants-csv-btn')).toHaveCount(0);
+  await expect(page.getByTestId('download-merchants-json-btn')).toHaveCount(0);
+
+  // Platform filter rail lists only populated real multi-seller marketplaces
+  // (no 1P retail chain chips like TGDD, CellphoneS, or FPT Shop).
+  const platformRail = page.getByRole('group', { name: 'Lọc theo sàn' });
+  await expect(platformRail).toBeVisible();
+  const railText = (await platformRail.innerText()).toLowerCase();
+  expect(railText).not.toContain('tgdd');
+  expect(railText).not.toContain('cellphones');
+  expect(railText).not.toContain('fptshop');
+  expect(railText).not.toContain('hoangha');
+  expect(railText).not.toContain('(0)');
+
+  // Clicking "Browse all" expands beyond the curated highlight preview.
+  const browseAllBtn = page.getByTestId('merchant-browse-all-btn');
+  await expect(browseAllBtn).toBeVisible();
+  await browseAllBtn.click();
+  await expect
+    .poll(() => cards.count(), { timeout: 30_000 })
+    .toBeGreaterThan(initialCount);
 });
 
-test('merchant Markdown copy covers every matching store', async ({
+test('pasting a marketplace URL surfaces the direct /inspect CTA', async ({
   page,
-  context,
-  request,
 }) => {
-  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
-  const total = (
-    await (await request.get('/api/v1/rate/merchants/directory?limit=1')).json()
-  ).data.matched as number;
-
   await page.goto('/merchants');
-  await page.getByTestId('copy-merchants-md-btn').click();
-  await expect
-    .poll(() => page.evaluate(() => navigator.clipboard.readText()), {
-      timeout: 30_000,
-    })
-    .toContain(`(${total} gian hàng)`);
-  const md = await page.evaluate(() => navigator.clipboard.readText());
-  // Title, blank line, header and separator, then one row per store.
-  expect(md.trim().split('\n').length - 4).toBe(total);
+  await page.waitForLoadState('networkidle');
+  const pastedUrl = 'https://shopee.vn/official-flagship-shop';
+  await page.getByRole('searchbox').first().fill(pastedUrl);
+  const banner = page.getByTestId('merchant-lookup-url-banner');
+  await expect(banner).toBeVisible();
+  const inspectLink = banner.locator('a[href*="/inspect?url="]');
+  await expect(inspectLink).toHaveAttribute(
+    'href',
+    `/inspect?url=${encodeURIComponent(pastedUrl)}`
+  );
 });
 
 // /merchants is cached unfiltered; a link's filters are applied in the

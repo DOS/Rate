@@ -155,12 +155,29 @@ test('leaderboard uses unified 8px button radius and fits 320px in cs', async ({
   }
 });
 
-test('V5 Hub renders 2-column desktop grid, 1-column mobile grid, and Compare Top CTA', async ({
+test('V5 Hub renders compact hero above the fold, 2-column desktop grid, 1-column mobile grid, and Compare Top CTA', async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.setViewportSize({ width: 1280, height: 720 });
   await page.goto('/leaderboard');
   await expect(page.getByTestId('leaderboard-hub-view')).toBeVisible();
+
+  // Compact hero stays sleek and keeps hub cards above the fold on 1280x720 (DOS/Rate#3782)
+  await page.evaluate(() => document.fonts.ready);
+  const hero = page.getByTestId('leaderboard-hero');
+  await expect(hero).toBeVisible();
+  await expect(hero.getByTestId('leaderboard-hero-stats')).toBeVisible();
+  await expect(hero.locator('.rate-hero-kicker')).toHaveCount(0);
+  await expect(hero.locator('p')).toHaveCount(0);
+  const heroBox = await hero.boundingBox();
+  expect(heroBox).not.toBeNull();
+  expect(heroBox!.height).toBeLessThanOrEqual(160);
+
+  const hubGridBox = await page
+    .getByTestId('leaderboard-hub-grid')
+    .boundingBox();
+  expect(hubGridBox).not.toBeNull();
+  expect(hubGridBox!.y).toBeLessThan(500);
 
   // Desktop 2-column hub grid
   const desktopCols = await page

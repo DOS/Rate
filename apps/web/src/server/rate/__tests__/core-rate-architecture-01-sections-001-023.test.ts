@@ -728,6 +728,12 @@ async function runPart01() {
     'utf8'
   );
 
+  const merchantDirectoryLibSrc = fs.readFileSync(
+    path.join(repoRoot, 'apps/web/src/lib/merchant-directory.ts'),
+    'utf8'
+  );
+  const merchantPlatformSupportSrc = `${merchantExplorerSrc}\n${merchantDirectoryLibSrc}`;
+
   for (const plat of [
     'shopee',
     'lazada',
@@ -753,8 +759,8 @@ async function runPart01() {
     'anphatpc',
   ]) {
     assert.ok(
-      merchantExplorerSrc.includes(`'${plat}'`),
-      `MerchantDirectoryExplorer.tsx must support platform ${plat}`
+      merchantPlatformSupportSrc.includes(`'${plat}'`),
+      `Merchant directory must support platform ${plat}`
     );
   }
 
@@ -1277,9 +1283,9 @@ async function runPart01() {
 
   assert.ok(
     merchantExplorerUpdated.includes('seedingTier') &&
-      merchantExplorerUpdated.includes('handleCopyMerchantsMarkdown') &&
-      merchantExplorerUpdated.includes('handleDownloadMerchantsCsv'),
-    'MerchantDirectoryExplorer must provide AI Seeding Risk filter and 1-Click Markdown/CSV export'
+      merchantExplorerUpdated.includes('buildMerchantsDirectoryMarkdown') &&
+      merchantExplorerUpdated.includes('buildMerchantsDirectoryCsv'),
+    'MerchantDirectoryExplorer must provide AI Seeding Risk filter and keep Markdown/CSV directory serializers'
   );
 
   console.log(

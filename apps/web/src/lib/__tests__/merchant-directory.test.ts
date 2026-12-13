@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import {
   DEFAULT_MERCHANT_DIRECTORY_FILTERS,
+  MERCHANT_INITIAL_SSR_SIZE,
   MERCHANT_PAGE_SIZE,
+  MULTI_SELLER_MARKETPLACE_PLATFORMS,
   filterMerchantDirectory,
+  getPopulatedMarketplacePlatforms,
+  isMultiSellerMarketplace,
   merchantDirectoryFilterParams,
   pageMerchantDirectory,
   parseMerchantDirectoryFilters,
@@ -408,9 +412,90 @@ function main() {
   assert.equal(fallbackPage.matched, 2);
   assert.equal(fallbackPage.items.length, 2);
   assert.ok(MERCHANT_PAGE_SIZE > 0);
+  assert.equal(MERCHANT_INITIAL_SSR_SIZE, 15);
+
+  // 6. Multi-seller marketplace allowlist and populated filter pills (#3783).
+  assert.deepEqual(
+    [...MULTI_SELLER_MARKETPLACE_PLATFORMS],
+    ['shopee', 'lazada', 'tiki', 'tiktok']
+  );
+  assert.equal(isMultiSellerMarketplace('shopee'), true);
+  assert.equal(isMultiSellerMarketplace('  Lazada '), true);
+  assert.equal(isMultiSellerMarketplace('tiki'), true);
+  assert.equal(isMultiSellerMarketplace('tiktok'), true);
+  assert.equal(isMultiSellerMarketplace('tgdd'), false);
+  assert.equal(isMultiSellerMarketplace('cellphones'), false);
+  assert.equal(isMultiSellerMarketplace('fptshop'), false);
+  assert.equal(isMultiSellerMarketplace('hoangha'), false);
+  assert.equal(isMultiSellerMarketplace('__proto__'), false);
+  assert.equal(isMultiSellerMarketplace(null), false);
+
+  assert.deepEqual(
+    getPopulatedMarketplacePlatforms({
+      tiki: 43,
+      tgdd: 1,
+      cellphones: 1,
+      fptshop: 1,
+      hoangha: 1,
+      shopee: 37,
+      tiktok: 0,
+      lazada: 23,
+    }),
+    ['shopee', 'lazada', 'tiki']
+  );
+
+  assert.deepEqual(
+    getPopulatedMarketplacePlatforms(
+      new Map<string, number>([
+        ['tiktok', 5],
+        ['shopee', 0],
+        ['lazada', -2],
+        ['tiki', Number.NaN],
+        ['tgdd', 10],
+      ])
+    ),
+    ['tiktok']
+  );
+
+  // Prototype-inherited counts, revoked proxies, and throwing getters must be handled safely.
+  const inheritedCounts = Object.create({
+    shopee: 10,
+    lazada: 5,
+  }) as Record<string, number>;
+  assert.deepEqual(getPopulatedMarketplacePlatforms(inheritedCounts), []);
+  assert.deepEqual(getPopulatedMarketplacePlatforms(null), []);
+  assert.deepEqual(getPopulatedMarketplacePlatforms(undefined), []);
+
+  const { proxy: revokedCounts, revoke } = Proxy.revocable({ shopee: 10 }, {});
+  revoke();
+  assert.deepEqual(
+    getPopulatedMarketplacePlatforms(
+      revokedCounts as unknown as Record<string, number>
+    ),
+    []
+  );
+
+  const throwingCounts: Record<string, number> = {
+    tiki: 5,
+  };
+  Object.defineProperty(throwingCounts, 'shopee', {
+    enumerable: true,
+    get() {
+      throw new Error('boom');
+    },
+  });
+  assert.deepEqual(getPopulatedMarketplacePlatforms(throwingCounts), ['tiki']);
+
+  const nullProtoCounts = makeNullProtoRecord({
+    lazada: 9,
+    tgdd: 3,
+  }) as unknown as Record<string, number>;
+  assert.deepEqual(getPopulatedMarketplacePlatforms(nullProtoCounts), [
+    'lazada',
+  ]);
 
   console.log(
-    '  ✅ merchant-directory plain-record & own-property guard suite passed (DOS/Rate#2764)'
+    '  ✅ merchant-directory plain-record & own-property guard suite passed (DOS/Rate#2764, #3783)'
   );
 }
 
