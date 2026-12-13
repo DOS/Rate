@@ -14,6 +14,8 @@ export interface ExpertStarRatingProps {
   readonly compactLabel?: boolean;
   /** Text shown in the badge when there is no score; the badge is omitted without it. */
   readonly emptyLabel?: string;
+  /** Render muted gray empty star tiles when there is no expert score yet. */
+  readonly showEmptyStars?: boolean;
   /** Tooltip that keeps the longer meaning (how the score is computed). */
   readonly title?: string;
   readonly className?: string;
@@ -39,7 +41,7 @@ function sanitizeText(value: unknown): string {
 function sanitizeOptionalText(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const cleaned = sanitizeText(value);
-  return cleaned.length > 0 ? cleaned : undefined;
+  return cleaned.trim().length > 0 ? cleaned : undefined;
 }
 
 function normalizeExpertScoreToStars(score10: unknown): number | null {
@@ -63,6 +65,7 @@ export default function ExpertStarRating({
   variant,
   compactLabel = false,
   emptyLabel,
+  showEmptyStars = false,
   title,
   className,
   testId,
@@ -83,9 +86,53 @@ export default function ExpertStarRating({
     .join(' ');
 
   if (stars5 == null) {
+    if (showEmptyStars === true) {
+      const expertLabel = sanitizeText(t('expertLabel'));
+      const emptyReason = safeEmptyLabel ?? sanitizeText(t('empty'));
+      const emptyAriaLabel =
+        expertLabel && emptyReason
+          ? `${expertLabel}: ${emptyReason}`
+          : emptyReason || expertLabel;
+      const emptyClasses = [
+        classes,
+        'is-empty',
+        'bg-canvas!',
+        'border-border-subtle!',
+        'dark:border-border-strong!',
+        'text-fg-secondary!',
+        'font-semibold!',
+        'dark:[&_.rate-stars-track]:text-fg-muted/65!',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      return (
+        <span
+          className={emptyClasses}
+          title={safeTitle}
+          data-testid={safeTestId}
+        >
+          {!compactLabel && (
+            <span className="rate-expert-stars-label" aria-hidden="true">
+              {expertLabel}
+            </span>
+          )}
+          <StarRating
+            value={null}
+            size={safeSize}
+            variant={variant}
+            tone="expert"
+            showEmptyStars
+            emptyLabel={safeEmptyLabel}
+            emptyAriaLabel={emptyAriaLabel}
+          />
+          {safeTitle && <span className="sr-only">{safeTitle}</span>}
+        </span>
+      );
+    }
     return safeEmptyLabel ? (
       <span className={classes} title={safeTitle} data-testid={safeTestId}>
         {safeEmptyLabel}
+        {safeTitle && <span className="sr-only">. {safeTitle}</span>}
       </span>
     ) : null;
   }
@@ -105,6 +152,7 @@ export default function ExpertStarRating({
         variant={variant}
         tone="expert"
       />
+      {safeTitle && <span className="sr-only">{safeTitle}</span>}
     </span>
   );
 }

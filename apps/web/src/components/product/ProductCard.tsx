@@ -282,9 +282,11 @@ export default function ProductCard({
             size="sm"
             emptyLabel={t('noReviews')}
           />
-          {safeExpertScore != null && (
-            <ExpertStarRating score10={safeExpertScore} size="sm" />
-          )}
+          <ExpertStarRating
+            score10={safeExpertScore}
+            size="sm"
+            showEmptyStars
+          />
         </div>
 
         <RadarBadge signal={radarSignal} className="rate-product-card-radar" />

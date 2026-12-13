@@ -195,6 +195,8 @@ interface RecordedRpcCall {
 }
 
 let rpcCalls: RecordedRpcCall[] = [];
+let expertMasterProductQueries: string[] = [];
+let expertMasterProductsMode: 'empty' | 'catalog' | 'error' = 'empty';
 let itemTableReads = 0;
 let itemsEndpointFailing = false;
 
@@ -265,6 +267,24 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         itemTableReads += 1;
         return json(ITEM_VARIANT_ROWS);
       }
+      if (query.includes('expert_rating=gt.0')) {
+        expertMasterProductQueries.push(query);
+        if (expertMasterProductsMode === 'error') {
+          return json({ code: '57014', message: 'expert read timeout' }, 500);
+        }
+        if (expertMasterProductsMode === 'catalog') {
+          const limitMatch = /limit=(\d+)/.exec(query);
+          const limitNum = limitMatch ? Number(limitMatch[1]) : 24;
+          return json(
+            CATALOG_ROWS.slice(0, Math.max(1, limitNum)).map((row) => ({
+              ...row,
+              metadata: {},
+              specifications: {},
+            }))
+          );
+        }
+        return json([]);
+      }
       return json([]);
 
     default:
@@ -308,6 +328,7 @@ async function main() {
   const {
     RATE_CACHE_TAGS,
     canonicalizeCacheParams,
+    getCachedHomeExpertMasterProducts,
     getCachedMasterProducts,
     getMasterProducts,
     resolveRevalidationTargets,
@@ -677,6 +698,165 @@ async function main() {
     return [];
   });
   assert.deepEqual(homeCapturedArgs, [{ categorySlug: 'all', limit: 24 }]);
+
+  // DOS/Rate#3797: loadHomeMasterProducts merges expert-rated candidates with
+  // the recent 24 rows (deduplicating by id) so expert-rated products surface
+  // even when the newest 24 rows have zero expert scores, and degrades cleanly
+  // when one source fails.
+  const recentNoExpert = Array.from({ length: 24 }, (_, idx) =>
+    makePhone(
+      `recent-${idx}`,
+      `recent-phone-${idx}`,
+      `Recent Phone ${idx}`,
+      'BrandX',
+      10_000_000,
+      12_000_000,
+      4.5,
+      0
+    )
+  );
+  const expertSeedRows = [
+    makePhone(
+      'expert-dual-1',
+      'expert-dual-1',
+      'Expert Dual 1',
+      'Apple',
+      29_000_000,
+      31_000_000,
+      4.9,
+      9.2
+    ),
+    recentNoExpert[0]!,
+  ];
+  const mergedHomeRows = await loadHomeMasterProducts(
+    async () => recentNoExpert,
+    async (limit) => {
+      assert.equal(limit, 24);
+      return expertSeedRows;
+    }
+  );
+  assert.equal(mergedHomeRows[0]?.id, 'expert-dual-1');
+  assert.equal(
+    mergedHomeRows.filter((row) => row.id === 'recent-0').length,
+    1,
+    'loadHomeMasterProducts must deduplicate overlapping rows between expert and recent pools'
+  );
+  assert.equal(mergedHomeRows.length, 25);
+
+  const fallbackWhenExpertFails = await loadHomeMasterProducts(
+    async () => recentNoExpert.slice(0, 2),
+    async () => {
+      throw new Error('expert query unavailable');
+    }
+  );
+  assert.deepEqual(
+    fallbackWhenExpertFails.map((row) => row.id),
+    ['recent-0', 'recent-1']
+  );
+
+  const fallbackWhenRecentFails = await loadHomeMasterProducts(
+    async () => {
+      throw new Error('recent query unavailable');
+    },
+    async () => expertSeedRows.slice(0, 1)
+  );
+  assert.deepEqual(
+    fallbackWhenRecentFails.map((row) => row.id),
+    ['expert-dual-1']
+  );
+
+  const crossSlugDedupRows = await loadHomeMasterProducts(
+    async () => [
+      { ...recentNoExpert[0]!, id: 'alt-id-same-slug', slug: 'expert-dual-1' },
+    ],
+    async () => expertSeedRows.slice(0, 1)
+  );
+  assert.deepEqual(
+    crossSlugDedupRows.map((row) => row.id),
+    ['expert-dual-1'],
+    'loadHomeMasterProducts must deduplicate rows that share a slug even when ids differ'
+  );
+
+  const dualFailErrors: unknown[][] = [];
+  const origDualFailError = console.error;
+  console.error = (...args: unknown[]) => {
+    dualFailErrors.push(args);
+  };
+  try {
+    await assert.rejects(
+      () =>
+        loadHomeMasterProducts(
+          async () => {
+            throw new Error('recent down');
+          },
+          async () => {
+            throw new Error('expert down');
+          }
+        ),
+      /recent down/
+    );
+  } finally {
+    console.error = origDualFailError;
+  }
+  assert.ok(
+    dualFailErrors.some((args) =>
+      args.some((arg) => arg instanceof Error && arg.message === 'expert down')
+    ),
+    'loadHomeMasterProducts must log expert error before rethrowing recent error when both fail'
+  );
+
+  // Direct query contract, hostile limit clamping, row normalization, and
+  // uncached error propagation for getCachedHomeExpertMasterProducts (#3797).
+  expertMasterProductQueries = [];
+  expertMasterProductsMode = 'catalog';
+  const expertRowsDefault = await getCachedHomeExpertMasterProducts();
+  assert.equal(expertRowsDefault.length, CATALOG_ROWS.length);
+  assert.equal(
+    (expertRowsDefault[0]?.metadata as Record<string, unknown> | undefined)
+      ?.category_slug,
+    'smartphones',
+    'getCachedHomeExpertMasterProducts must normalize category_slug via getCategorySlugMap'
+  );
+  const lastExpertQuery = expertMasterProductQueries.at(-1) ?? '';
+  assert.ok(
+    lastExpertQuery.includes('status=eq.published') &&
+      lastExpertQuery.includes('expert_rating=gt.0') &&
+      lastExpertQuery.includes('rating_score.desc.nullslast') &&
+      lastExpertQuery.includes('user_rating_weighted.desc.nullslast') &&
+      lastExpertQuery.includes('expert_rating.desc.nullslast') &&
+      lastExpertQuery.includes('limit=24'),
+    `unexpected expert query contract: ${lastExpertQuery}`
+  );
+
+  expertMasterProductQueries = [];
+  await getCachedHomeExpertMasterProducts(250);
+  assert.ok((expertMasterProductQueries.at(-1) ?? '').includes('limit=100'));
+
+  expertMasterProductQueries = [];
+  await getCachedHomeExpertMasterProducts(12.9);
+  assert.ok((expertMasterProductQueries.at(-1) ?? '').includes('limit=12'));
+
+  for (const badLimit of [
+    0,
+    -5,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+  ] as const) {
+    expertMasterProductQueries = [];
+    await getCachedHomeExpertMasterProducts(badLimit);
+    assert.ok(
+      (expertMasterProductQueries.at(-1) ?? '').includes('limit=24'),
+      `hostile limit ${String(badLimit)} must fall back to 24`
+    );
+  }
+
+  expertMasterProductsMode = 'error';
+  await assert.rejects(
+    () => getCachedHomeExpertMasterProducts(15),
+    /home expert master products|expert read timeout/i,
+    'getCachedHomeExpertMasterProducts must throw RateDataUnavailableError on DB errors so unstable_cache never caches empty failures'
+  );
+  expertMasterProductsMode = 'empty';
 
   const contactCapturedArgs: unknown[] = [];
   await loadContactHeroProducts(async (params) => {

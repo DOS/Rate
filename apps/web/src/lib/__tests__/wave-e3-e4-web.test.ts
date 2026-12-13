@@ -882,10 +882,50 @@ const zeroExpertCardHtml = renderToStaticMarkup(
     })
   )
 );
+const zeroExpertBadgeStart = zeroExpertCardHtml.indexOf(
+  'rate-score-badge-expert'
+);
+assert.ok(
+  zeroExpertBadgeStart !== -1,
+  'ProductCard must always show muted gray empty expert star row when expert_rating is 0 (DOS/Rate#3797)'
+);
+const zeroExpertBadgeEnd = zeroExpertCardHtml.indexOf(
+  '</div>',
+  zeroExpertBadgeStart
+);
+assert.ok(
+  zeroExpertBadgeEnd > zeroExpertBadgeStart,
+  'ProductCard scores container must close cleanly'
+);
+const zeroExpertBadgeHtml = zeroExpertCardHtml.slice(
+  zeroExpertBadgeStart,
+  zeroExpertBadgeEnd
+);
+assert.ok(
+  zeroExpertBadgeHtml.includes('is-empty') &&
+    zeroExpertBadgeHtml.includes('bg-canvas!') &&
+    zeroExpertBadgeHtml.includes('text-fg-secondary!'),
+  'ProductCard empty expert row must render muted gray styling'
+);
+assert.ok(
+  zeroExpertBadgeHtml.includes('rate-stars-track') &&
+    zeroExpertBadgeHtml.includes('aria-label="Expert: No reviews yet"'),
+  'ProductCard empty expert row must render 5 empty star tiles with accessible aria-label'
+);
 assert.equal(
-  zeroExpertCardHtml.includes('rate-score-badge-expert'),
+  (zeroExpertBadgeHtml.match(/<use /g) ?? []).length,
+  5,
+  'ProductCard empty expert row must render exactly 5 empty stars'
+);
+assert.equal(
+  zeroExpertBadgeHtml.includes('rate-stars-fill'),
   false,
-  'ProductCard must hide expert badge when expert_rating is 0'
+  'ProductCard empty expert row must render zero filled stars when expert_rating is 0'
+);
+assert.equal(
+  zeroExpertBadgeHtml.includes('rate-stars-value'),
+  false,
+  'ProductCard empty expert row must render zero numeric score when expert_rating is 0'
 );
 
 // 12. DOS/Rate#2134: CommunityQuarantineSubmitForm SSR renders shadcn/ui primitives & a11y

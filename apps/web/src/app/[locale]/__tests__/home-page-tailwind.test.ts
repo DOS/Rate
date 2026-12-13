@@ -607,6 +607,7 @@ async function main() {
     }
     if (req === '@/server/rate') {
       return {
+        getCachedHomeExpertMasterProducts: async () => [],
         getCachedMasterPlaceDetailsBatch: async () => new Map(),
         getCachedMasterProducts: async () => fixtures.products,
         getCachedMerchantsList: async () => fixtures.merchants,
@@ -716,6 +717,322 @@ async function main() {
       'selectHomeFeaturedProducts must stably prioritize imaged+rated+priced ahead of imaged+(rated|priced) ahead of imageless+(rated|priced) ahead of placeholders'
     );
     assert.deepEqual(selectHomeFeaturedProducts([], 6), []);
+
+    // 4b. DOS/Rate#3797: selectHomeFeaturedProducts strictly prefers Tier 0
+    // (image + price + BOTH buyer rating and expert rating) over single-rated
+    // items, and spreads categories across the 6 slots when available.
+    const catMap = new Map<string, string>([
+      ['cat-phones', 'smartphones'],
+      ['cat-tablets', 'tablets'],
+      ['cat-cameras', 'cameras'],
+      ['cat-tvs', 'tvs'],
+      ['cat-monitors', 'monitors'],
+      ['cat-audio', 'earbuds'],
+      ['cat-laptops', 'laptops'],
+    ]);
+    const dualRanked = selectHomeFeaturedProducts(
+      [
+        {
+          ...baseProd,
+          id: 'buyer-only-laptop',
+          slug: 'buyer-only-laptop',
+          category_id: 'cat-laptops',
+          metadata: { category_slug: 'laptops' },
+          thumbnail: '/img/devices/laptop.jpg',
+          min_price: 25_000_000,
+          user_rating_weighted: 4.9,
+          expert_rating: null,
+        },
+        {
+          ...baseProd,
+          id: 'dual-phone-1',
+          slug: 'dual-phone-1',
+          category_id: 'cat-phones',
+          metadata: { category_slug: 'smartphones' },
+          thumbnail: '/img/devices/p1.jpg',
+          min_price: 22_000_000,
+          user_rating_weighted: 4.8,
+          expert_rating: 9.0,
+        },
+        {
+          ...baseProd,
+          id: 'dual-phone-2',
+          slug: 'dual-phone-2',
+          category_id: 'cat-phones',
+          metadata: { category_slug: 'smartphones' },
+          thumbnail: '/img/devices/p2.jpg',
+          min_price: 20_000_000,
+          user_rating_weighted: 4.7,
+          expert_rating: 8.8,
+        },
+        {
+          ...baseProd,
+          id: 'dual-tablet-1',
+          slug: 'dual-tablet-1',
+          category_id: 'cat-tablets',
+          metadata: { category_slug: 'tablets' },
+          thumbnail: '/img/devices/t1.jpg',
+          min_price: 18_000_000,
+          user_rating_weighted: 4.8,
+          expert_rating: 8.9,
+        },
+        {
+          ...baseProd,
+          id: 'dual-camera-1',
+          slug: 'dual-camera-1',
+          category_id: 'cat-cameras',
+          metadata: { category_slug: 'cameras' },
+          thumbnail: '/img/devices/c1.jpg',
+          min_price: 15_000_000,
+          user_rating_weighted: 4.7,
+          expert_rating: 9.2,
+        },
+        {
+          ...baseProd,
+          id: 'dual-tv-1',
+          slug: 'dual-tv-1',
+          category_id: 'cat-tvs',
+          metadata: { category_slug: 'tvs' },
+          thumbnail: '/img/devices/tv1.jpg',
+          min_price: 16_000_000,
+          user_rating_weighted: 4.6,
+          expert_rating: 8.5,
+        },
+        {
+          ...baseProd,
+          id: 'dual-monitor-1',
+          slug: 'dual-monitor-1',
+          category_id: 'cat-monitors',
+          metadata: { category_slug: 'monitors' },
+          thumbnail: '/img/devices/m1.jpg',
+          min_price: 8_000_000,
+          user_rating_weighted: 4.6,
+          expert_rating: 8.4,
+        },
+        {
+          ...baseProd,
+          id: 'dual-audio-1',
+          slug: 'dual-audio-1',
+          category_id: 'cat-audio',
+          metadata: { category_slug: 'earbuds' },
+          thumbnail: '/img/devices/e1.jpg',
+          min_price: 5_000_000,
+          user_rating_weighted: 4.5,
+          expert_rating: 8.2,
+        },
+      ] as unknown as Parameters<typeof selectHomeFeaturedProducts>[0],
+      6,
+      catMap
+    );
+    assert.deepEqual(
+      dualRanked.map((item) => item.id),
+      [
+        'dual-phone-1',
+        'dual-tablet-1',
+        'dual-camera-1',
+        'dual-tv-1',
+        'dual-monitor-1',
+        'dual-audio-1',
+      ],
+      'selectHomeFeaturedProducts must pick 6 distinct-category dual-rated items ahead of duplicate categories and single-rated items'
+    );
+
+    // When fewer than 6 distinct categories have dual-rated items, remaining
+    // dual-rated items still beat single-rated items from new categories.
+    const partialDualRanked = selectHomeFeaturedProducts(
+      [
+        {
+          ...baseProd,
+          id: 'buyer-only-laptop',
+          slug: 'buyer-only-laptop',
+          category_id: 'cat-laptops',
+          metadata: { category_slug: 'laptops' },
+          thumbnail: '/img/devices/laptop.jpg',
+          min_price: 25_000_000,
+          user_rating_weighted: 4.9,
+          expert_rating: null,
+        },
+        {
+          ...baseProd,
+          id: 'dual-phone-1',
+          slug: 'dual-phone-1',
+          category_id: 'cat-phones',
+          metadata: { category_slug: 'smartphones' },
+          thumbnail: '/img/devices/p1.jpg',
+          min_price: 22_000_000,
+          user_rating_weighted: 4.8,
+          expert_rating: 9.0,
+        },
+        {
+          ...baseProd,
+          id: 'dual-phone-2',
+          slug: 'dual-phone-2',
+          category_id: 'cat-phones',
+          metadata: { category_slug: 'smartphones' },
+          thumbnail: '/img/devices/p2.jpg',
+          min_price: 20_000_000,
+          user_rating_weighted: 4.7,
+          expert_rating: 8.8,
+        },
+        {
+          ...baseProd,
+          id: 'dual-tablet-1',
+          slug: 'dual-tablet-1',
+          category_id: 'cat-tablets',
+          metadata: { category_slug: 'tablets' },
+          thumbnail: '/img/devices/t1.jpg',
+          min_price: 18_000_000,
+          user_rating_weighted: 4.8,
+          expert_rating: 8.9,
+        },
+      ] as unknown as Parameters<typeof selectHomeFeaturedProducts>[0],
+      4,
+      catMap
+    );
+    assert.deepEqual(
+      partialDualRanked.map((item) => item.id),
+      ['dual-phone-1', 'dual-tablet-1', 'dual-phone-2', 'buyer-only-laptop'],
+      'selectHomeFeaturedProducts must finish all Tier 0 dual-rated items before falling back to Tier 1 single-rated items'
+    );
+
+    // Round-robin within a tier spreads secondary picks across categories
+    // rather than draining a single category first.
+    const roundRobinRanked = selectHomeFeaturedProducts(
+      [
+        {
+          ...baseProd,
+          id: 'rr-phone-1',
+          slug: 'rr-phone-1',
+          category_id: 'cat-phones',
+          metadata: { category_slug: 'smartphones' },
+          thumbnail: '/img/devices/p1.jpg',
+          min_price: 20_000_000,
+          user_rating_weighted: 4.8,
+          expert_rating: 9.0,
+        },
+        {
+          ...baseProd,
+          id: 'rr-phone-2',
+          slug: 'rr-phone-2',
+          category_id: 'cat-phones',
+          metadata: { category_slug: 'smartphones' },
+          thumbnail: '/img/devices/p2.jpg',
+          min_price: 19_000_000,
+          user_rating_weighted: 4.7,
+          expert_rating: 8.9,
+        },
+        {
+          ...baseProd,
+          id: 'rr-phone-3',
+          slug: 'rr-phone-3',
+          category_id: 'cat-phones',
+          metadata: { category_slug: 'smartphones' },
+          thumbnail: '/img/devices/p3.jpg',
+          min_price: 18_000_000,
+          user_rating_weighted: 4.6,
+          expert_rating: 8.8,
+        },
+        {
+          ...baseProd,
+          id: 'rr-tablet-1',
+          slug: 'rr-tablet-1',
+          category_id: 'cat-tablets',
+          metadata: { category_slug: 'tablets' },
+          thumbnail: '/img/devices/t1.jpg',
+          min_price: 17_000_000,
+          user_rating_weighted: 4.8,
+          expert_rating: 8.9,
+        },
+        {
+          ...baseProd,
+          id: 'rr-tablet-2',
+          slug: 'rr-tablet-2',
+          category_id: 'cat-tablets',
+          metadata: { category_slug: 'tablets' },
+          thumbnail: '/img/devices/t2.jpg',
+          min_price: 16_000_000,
+          user_rating_weighted: 4.7,
+          expert_rating: 8.7,
+        },
+      ] as unknown as Parameters<typeof selectHomeFeaturedProducts>[0],
+      4,
+      catMap
+    );
+    assert.deepEqual(
+      roundRobinRanked.map((item) => item.id),
+      ['rr-phone-1', 'rr-tablet-1', 'rr-phone-2', 'rr-tablet-2'],
+      'selectHomeFeaturedProducts must round-robin categories within the same tier'
+    );
+
+    // Edge cases: non-positive / non-finite limit, mixed-case or blank catSlugById,
+    // omitted catSlugById, and prototype-inherited metadata.category_slug.
+    const singleItemFixture = [baseProd] as unknown as Parameters<
+      typeof selectHomeFeaturedProducts
+    >[0];
+    assert.deepEqual(selectHomeFeaturedProducts(singleItemFixture, 0), []);
+    assert.deepEqual(selectHomeFeaturedProducts(singleItemFixture, -3), []);
+    assert.deepEqual(
+      selectHomeFeaturedProducts(singleItemFixture, Number.NaN),
+      []
+    );
+    assert.deepEqual(
+      selectHomeFeaturedProducts(singleItemFixture, Number.POSITIVE_INFINITY),
+      []
+    );
+    const messyCatMap = new Map<string, string>([
+      ['cat-mixed', '  Smartphones  '],
+      ['cat-blank', '   '],
+    ]);
+    const protoMeta = Object.create({ category_slug: 'cameras' }) as Record<
+      string,
+      unknown
+    >;
+    const edgeCategoryRanked = selectHomeFeaturedProducts(
+      [
+        {
+          ...baseProd,
+          id: 'mixed-phone',
+          slug: 'mixed-phone',
+          category_id: 'cat-mixed',
+          metadata: {},
+          specifications: {},
+          thumbnail: '/img/devices/a.jpg',
+          min_price: 20_000_000,
+          user_rating_weighted: 4.8,
+          expert_rating: 9.0,
+        },
+        {
+          ...baseProd,
+          id: 'blank-cat-tablet',
+          slug: 'blank-cat-tablet',
+          category_id: 'cat-blank',
+          metadata: { category_slug: 'tablets' },
+          specifications: {},
+          thumbnail: '/img/devices/b.jpg',
+          min_price: 18_000_000,
+          user_rating_weighted: 4.7,
+          expert_rating: 8.8,
+        },
+        {
+          ...baseProd,
+          id: 'proto-only-item',
+          slug: 'proto-only-item',
+          category_id: null,
+          metadata: protoMeta,
+          specifications: {},
+          thumbnail: '/img/devices/c.jpg',
+          min_price: 15_000_000,
+          user_rating_weighted: 4.6,
+          expert_rating: 8.6,
+        },
+      ] as unknown as Parameters<typeof selectHomeFeaturedProducts>[0],
+      3,
+      messyCatMap
+    );
+    assert.deepEqual(
+      edgeCategoryRanked.map((item) => item.id),
+      ['mixed-phone', 'blank-cat-tablet', 'proto-only-item']
+    );
 
     for (const locale of LOCALES) {
       activeLocale = locale;

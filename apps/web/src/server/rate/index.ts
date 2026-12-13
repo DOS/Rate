@@ -90,9 +90,13 @@ import {
   parseEcommerceUrlOrQuery,
   resolveProductImageUrl,
   stripEcommerceNoiseTokens,
+  getCategorySlugMap,
   getRateClient,
+  normalizeMasterProductRow,
+  RateDataUnavailableError,
   computeJReviewsWeight,
   filterAndSortMerchants,
+  type MasterProduct,
   type MasterProductFilterParams,
   type MasterProductReviewsPage,
   type MerchantListFilterParams,
@@ -606,6 +610,64 @@ export function getCachedMasterProducts(params?: MasterProductFilterParams) {
     canonicalizeCacheParams(safeParams),
     cleanCat
   );
+}
+
+async function _getHomeExpertMasterProducts(
+  limit: number
+): Promise<MasterProduct[]> {
+  const safeLimit =
+    typeof limit === 'number' && Number.isFinite(limit) && limit >= 1
+      ? Math.min(Math.floor(limit), 100)
+      : 24;
+  const supabase = getRateClient();
+  const categorySlugMapRead = getCategorySlugMap();
+  const { data, error } = await supabase
+    .from('master_products')
+    .select('*')
+    .eq('status', 'published')
+    .gt('expert_rating', 0)
+    .order('rating_score', { ascending: false, nullsFirst: false })
+    .order('user_rating_weighted', { ascending: false, nullsFirst: false })
+    .order('expert_rating', { ascending: false, nullsFirst: false })
+    .order('created_at', { ascending: false })
+    .order('id', { ascending: true })
+    .limit(safeLimit);
+
+  if (error) {
+    throw new RateDataUnavailableError('home expert master products', error);
+  }
+  if (!safeIsArray(data)) {
+    return [];
+  }
+  const categorySlugById = await categorySlugMapRead;
+  return (safeDenseArrayElements(data, safeLimit) as MasterProduct[]).map(
+    (row) => normalizeMasterProductRow(row, null, categorySlugById)
+  );
+}
+
+const _getCachedHomeExpertMasterProductsByLimit = cache((safeLimit: number) =>
+  withRateDataCache(
+    _getHomeExpertMasterProducts,
+    ['rate-home-expert-master-products', String(safeLimit)],
+    {
+      revalidate: 300,
+      tags: [RATE_CACHE_TAGS.PRODUCTS],
+    }
+  )(safeLimit)
+);
+
+/**
+ * Lightweight cached query for published master products with expert scores,
+ * ordered by buyer rating then expert score so the homepage featured pool
+ * always includes dual-rated candidates even when the newest rows lack expert
+ * reviews (DOS/Rate#3797).
+ */
+export function getCachedHomeExpertMasterProducts(limit = 24) {
+  const safeLimit =
+    typeof limit === 'number' && Number.isFinite(limit) && limit >= 1
+      ? Math.min(Math.floor(limit), 100)
+      : 24;
+  return _getCachedHomeExpertMasterProductsByLimit(safeLimit);
 }
 
 const _getCachedMasterProductBySlugKey = cache((cleanSlug: string) =>

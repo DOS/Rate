@@ -107,6 +107,138 @@ const emptyHtml = render(
 assert.ok(emptyHtml.includes('Not rated by experts'));
 assert.equal(emptyHtml.includes('rate-stars-fill'), false);
 
+// DOS/Rate#3797: showEmptyStars renders muted gray 5-star tiles with zero fill
+// and accessible empty aria-label across vi, en, and cs.
+for (const [locale, expectedLabel, expectedAria] of [
+  ['vi', 'Chuyên gia', 'Chuyên gia: Chưa có đánh giá'],
+  ['en', 'Expert', 'Expert: No reviews yet'],
+  ['cs', 'Experti', 'Experti: Zatím bez hodnocení'],
+] as const) {
+  const emptyStarsHtml = render(
+    locale,
+    React.createElement(ExpertStarRating, {
+      score10: null,
+      size: 'sm',
+      showEmptyStars: true,
+    })
+  );
+  assert.ok(
+    emptyStarsHtml.includes('rate-score-badge-expert') &&
+      emptyStarsHtml.includes('rate-expert-stars') &&
+      emptyStarsHtml.includes('is-empty') &&
+      emptyStarsHtml.includes('bg-canvas!') &&
+      emptyStarsHtml.includes('border-border-subtle!') &&
+      emptyStarsHtml.includes('dark:border-border-strong!') &&
+      emptyStarsHtml.includes('text-fg-secondary!') &&
+      emptyStarsHtml.includes(
+        'dark:[&amp;_.rate-stars-track]:text-fg-muted/65!'
+      ),
+    `${locale}: empty expert stars use muted light and dark semantic badge styling`
+  );
+  assert.ok(
+    emptyStarsHtml.includes(
+      `<span class="rate-expert-stars-label" aria-hidden="true">${expectedLabel}</span>`
+    ),
+    `${locale}: empty expert stars keep visible label "${expectedLabel}"`
+  );
+  assert.ok(
+    emptyStarsHtml.includes('rate-stars-track'),
+    `${locale}: empty expert stars render empty star track`
+  );
+  assert.equal(
+    (emptyStarsHtml.match(/<use /g) ?? []).length,
+    5,
+    `${locale}: empty expert stars render exactly 5 star tiles`
+  );
+  assert.equal(
+    emptyStarsHtml.includes('rate-stars-fill'),
+    false,
+    `${locale}: empty expert stars render zero filled stars`
+  );
+  assert.equal(
+    emptyStarsHtml.includes('rate-stars-value'),
+    false,
+    `${locale}: empty expert stars render zero numeric score`
+  );
+  assert.ok(
+    emptyStarsHtml.includes(`aria-label="${expectedAria}"`),
+    `${locale}: empty expert stars expose accessible aria-label "${expectedAria}"`
+  );
+  assert.equal(
+    emptyStarsHtml.includes('/10'),
+    false,
+    `${locale}: empty expert stars never include /10`
+  );
+}
+
+// StarRating showEmptyStars renders 5 muted empty stars without fill or value.
+const starEmptyHtml = render(
+  'en',
+  React.createElement(StarRating, {
+    value: null,
+    size: 'sm',
+    showEmptyStars: true,
+  })
+);
+assert.ok(starEmptyHtml.includes('rate-stars rate-stars-sm is-empty'));
+assert.ok(starEmptyHtml.includes('role="img"'));
+assert.ok(starEmptyHtml.includes('aria-label="No reviews yet"'));
+assert.equal((starEmptyHtml.match(/<use /g) ?? []).length, 5);
+assert.equal(starEmptyHtml.includes('rate-stars-fill'), false);
+assert.equal(starEmptyHtml.includes('rate-stars-value'), false);
+
+// ExpertStarRating showEmptyStars supports title (.sr-only), compactLabel,
+// custom emptyLabel, whitespace-only emptyLabel fallback, and single variant.
+const emptyWithTitleAndCompact = render(
+  'en',
+  React.createElement(ExpertStarRating, {
+    score10: null,
+    size: 'sm',
+    variant: 'single',
+    compactLabel: true,
+    showEmptyStars: true,
+    emptyLabel: 'Pending lab test',
+    title: 'Independent lab audit pending',
+  })
+);
+assert.equal(
+  emptyWithTitleAndCompact.includes('rate-expert-stars-label'),
+  false
+);
+assert.ok(
+  emptyWithTitleAndCompact.includes('aria-label="Expert: Pending lab test"')
+);
+assert.ok(
+  emptyWithTitleAndCompact.includes('title="Independent lab audit pending"')
+);
+assert.ok(
+  emptyWithTitleAndCompact.includes(
+    '<span class="sr-only">Independent lab audit pending</span>'
+  )
+);
+assert.equal((emptyWithTitleAndCompact.match(/<use /g) ?? []).length, 1);
+
+const emptyWhitespaceLabel = render(
+  'en',
+  React.createElement(ExpertStarRating, {
+    score10: null,
+    showEmptyStars: true,
+    emptyLabel: '   ',
+  })
+);
+assert.ok(emptyWhitespaceLabel.includes('aria-label="Expert: No reviews yet"'));
+
+const ratedWithTitle = render(
+  'en',
+  React.createElement(ExpertStarRating, {
+    score10: 8.4,
+    title: 'Verified lab benchmark',
+  })
+);
+assert.ok(
+  ratedWithTitle.includes('<span class="sr-only">Verified lab benchmark</span>')
+);
+
 // DOS/Rate#3501: StarRating emits 5-tier classes (t5..t1) alongside the 3-band
 // tone for buyer ratings, and omits t1..t5 when tone="expert".
 for (const [value, expectedTone, expectedTier] of [
