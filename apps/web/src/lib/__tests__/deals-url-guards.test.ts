@@ -4,15 +4,18 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  DEFAULT_DEALS_MAX_BUDGET_VND,
   DEFAULT_DEALS_URL_STATE,
   MAX_DEALS_SEARCH_QUERY_LENGTH,
   MAX_DEALS_URL_PAGE,
   buildDealsUrlHref,
+  formatDealsUrlSearch,
   hasDealsUrlParams,
   isDefaultDealsUrlState,
   mergeDealsSearchParams,
   normalizeDealsUrlState,
   parseDealsUrlParams,
+  sanitizeDealsBudget,
   syncDealsHistory,
   type DealsHistoryLike,
   type DealsLocationLike,
@@ -41,6 +44,7 @@ class FakeDealsInput {
   persona = 'gaming';
   saleMode = 'genuine_sale_drops';
   sort = 'price_asc';
+  budget = 20_000_000;
   q = 'iPhone';
   page = 3;
   maxPage = 2;
@@ -128,6 +132,13 @@ describe('deals-url prototype and query-param guards (DOS/Rate#3058)', () => {
         ),
         '/deals'
       );
+      assert.equal(
+        formatDealsUrlSearch(
+          bad as Partial<DealsUrlState>,
+          bad as ParseDealsUrlOptions
+        ),
+        ''
+      );
       // Non-plain options are ignored cleanly rather than throwing or overriding defaults.
       assert.equal(
         parseDealsUrlParams(
@@ -160,7 +171,7 @@ describe('deals-url prototype and query-param guards (DOS/Rate#3058)', () => {
 
   it('preserves native URLSearchParams and Set even when instance methods are shadowed', () => {
     const usp = new URLSearchParams(
-      'utm_source=fb&cat=smartphones&persona=gaming&page=3&__proto__=evil&constructor=bad&prototype=nope'
+      'utm_source=fb&cat=smartphones&persona=gaming&budget=20000000&page=3&__proto__=evil&constructor=bad&prototype=nope'
     );
     Object.defineProperties(usp, {
       get: {
@@ -198,16 +209,24 @@ describe('deals-url prototype and query-param guards (DOS/Rate#3058)', () => {
       persona: 'gaming',
       saleMode: 'all',
       sort: 'best_value',
+      budget: 20_000_000,
       q: '',
       page: 3,
     });
     assert.equal(hasDealsUrlParams(usp), true);
 
-    const merged = mergeDealsSearchParams(usp, { cat: 'laptops', page: 2 });
+    const merged = mergeDealsSearchParams(usp, {
+      cat: 'laptops',
+      budget: 15_000_000,
+      page: 2,
+    });
     assert.equal(merged.has('__proto__'), false);
     assert.equal(merged.has('constructor'), false);
     assert.equal(merged.has('prototype'), false);
-    assert.equal(merged.toString(), 'utm_source=fb&cat=laptops&page=2');
+    assert.equal(
+      merged.toString(),
+      'utm_source=fb&cat=laptops&budget=15000000&page=2'
+    );
   });
 
   it('survives throwing getters on search records, state, options, array slots, and location/history', () => {
@@ -220,6 +239,12 @@ describe('deals-url prototype and query-param guards (DOS/Rate#3058)', () => {
       enumerable: true,
       get() {
         throw new Error('persona getter boom');
+      },
+    });
+    Object.defineProperty(searchRecord, 'budget', {
+      enumerable: true,
+      get() {
+        throw new Error('budget getter boom');
       },
     });
     const throwingArray: unknown[] = [];
@@ -236,6 +261,7 @@ describe('deals-url prototype and query-param guards (DOS/Rate#3058)', () => {
       persona: 'value_hunter',
       saleMode: 'all',
       sort: 'best_value',
+      budget: DEFAULT_DEALS_MAX_BUDGET_VND,
       q: '',
       page: 4,
     });
@@ -245,6 +271,12 @@ describe('deals-url prototype and query-param guards (DOS/Rate#3058)', () => {
       enumerable: true,
       get() {
         throw new Error('sort boom');
+      },
+    });
+    Object.defineProperty(throwingState, 'budget', {
+      enumerable: true,
+      get() {
+        throw new Error('budget boom');
       },
     });
     assert.deepEqual(
@@ -268,6 +300,19 @@ describe('deals-url prototype and query-param guards (DOS/Rate#3058)', () => {
         throw new Error('validCategories boom');
       },
     });
+    Object.defineProperty(throwingOptions, 'currentSearch', {
+      enumerable: true,
+      get() {
+        throw new Error('currentSearch boom');
+      },
+    });
+    assert.equal(
+      formatDealsUrlSearch(
+        { cat: 'laptops', budget: 20_000_000 },
+        throwingOptions
+      ),
+      '?cat=laptops&budget=20000000'
+    );
     assert.deepEqual(
       parseDealsUrlParams(
         '?cat=smartphones&page=5',
@@ -385,6 +430,7 @@ describe('deals-url prototype and query-param guards (DOS/Rate#3058)', () => {
       'persona',
       'saleMode',
       'sort',
+      'budget',
       'q',
       'page',
       'maxPage',
@@ -426,6 +472,11 @@ describe('deals-url prototype and query-param guards (DOS/Rate#3058)', () => {
         configurable: true,
         writable: true,
         value: 'price_asc',
+      });
+      Object.defineProperty(Object.prototype, 'budget', {
+        configurable: true,
+        writable: true,
+        value: 20_000_000,
       });
       Object.defineProperty(Object.prototype, 'q', {
         configurable: true,
@@ -490,6 +541,8 @@ describe('deals-url prototype and query-param guards (DOS/Rate#3058)', () => {
       assert.deepEqual(parseDealsUrlParams({}), DEFAULT_DEALS_URL_STATE);
       assert.deepEqual(normalizeDealsUrlState({}), DEFAULT_DEALS_URL_STATE);
       assert.equal(buildDealsUrlHref({}), '/deals');
+      assert.equal(buildDealsUrlHref({}, {}), '/deals');
+      assert.equal(formatDealsUrlSearch({}, {}), '');
       assert.deepEqual(parseDealsUrlParams('?cat=smartphones&page=5', {}), {
         ...DEFAULT_DEALS_URL_STATE,
         cat: 'smartphones',
@@ -555,6 +608,47 @@ describe('deals-url prototype and query-param guards (DOS/Rate#3058)', () => {
     }
 
     assert.equal(normalizeDealsUrlState({ page: 9 }, { maxPage: 3.8 }).page, 3);
+
+    const revokedBudget = Proxy.revocable({}, {});
+    revokedBudget.revoke();
+    const throwingCoercible = {
+      valueOf() {
+        throw new Error('valueOf boom');
+      },
+      toString() {
+        throw new Error('toString boom');
+      },
+    };
+    for (const badBudget of [
+      null,
+      undefined,
+      true,
+      false,
+      Symbol('budget'),
+      20_000_000n,
+      throwingCoercible,
+      new Number(20_000_000),
+      revokedBudget.proxy,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      -0,
+      0,
+      -20_000_000,
+      20_000_000.5,
+      Number.MAX_SAFE_INTEGER + 1,
+      '9007199254740992',
+      'NaN',
+      'Infinity',
+      '-Infinity',
+      '0x10',
+      '20000000.5',
+      '999999999999999999999999999',
+    ]) {
+      const sanitized = sanitizeDealsBudget(badBudget);
+      assert.equal(sanitized, DEFAULT_DEALS_MAX_BUDGET_VND);
+      assert.equal(Object.is(sanitized, -0), false);
+    }
   });
 
   it('strips or rejects lone UTF-16 surrogates and clips emoji boundaries safely', () => {
@@ -566,6 +660,7 @@ describe('deals-url prototype and query-param guards (DOS/Rate#3058)', () => {
           persona: 'gaming\uDC00' as DealsUrlState['persona'],
           saleMode: 'genuine_sale_drops\uD800' as DealsUrlState['saleMode'],
           sort: 'price_asc\uDC00' as DealsUrlState['sort'],
+          budget: '20000000\uD800' as unknown as number,
           q: 'iPhone \uD800 16 \uDC00 Pro',
           page: '3\uD800' as unknown as number,
         }),
@@ -579,6 +674,7 @@ describe('deals-url prototype and query-param guards (DOS/Rate#3058)', () => {
         parseDealsUrlParams({
           cat: 'smartphones\uD800',
           persona: 'gaming\uDC00',
+          budget: '20000000\uDC00',
           q: 'iPhone \uD800 16',
           page: '2\uDC00',
           ['bad\uD800key']: 'ignored',
