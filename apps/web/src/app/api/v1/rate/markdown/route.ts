@@ -57,6 +57,11 @@ import {
   scoreMasterProductForLeaderboard,
 } from '@/lib/leaderboard-engine';
 import {
+  LEADERBOARD_MACRO_GROUP_ORDER,
+  getCategoryMacroGroup,
+  type LeaderboardMacroGroupId,
+} from '@/lib/leaderboard-hub';
+import {
   MARKDOWN_COOKIE_LOCALE_HEADER,
   MARKDOWN_NEGOTIATED_HEADER,
   isMarkdownNegotiablePath,
@@ -64,6 +69,7 @@ import {
   renderAboutMarkdown,
   renderBusinessDetailMarkdown,
   renderBusinessesDirectoryMarkdown,
+  renderCategoriesDirectoryMarkdown,
   renderCategoryMarkdown,
   renderCompareHubMarkdown,
   renderContactUsMarkdown,
@@ -664,6 +670,94 @@ export async function GET(request: NextRequest) {
 
     const observedAt = new Date().toISOString();
     const localeMessages = readLocaleMessages(locale);
+
+    if (cleanPath === '/categories') {
+      const catMessages = localeMessages.categoriesPage;
+      const navMessages = localeMessages.rate.nav as Record<string, string>;
+      const macroGroupKeyMap: Readonly<
+        Record<LeaderboardMacroGroupId, string>
+      > = {
+        tech: 'groupTech',
+        appliances: 'groupAppliances',
+        foodStays: 'groupFoodStays',
+        financeTelecom: 'groupFinanceTelecom',
+        healthEducation: 'groupHealthEducation',
+        realEstateLifestyle: 'groupRealEstateLifestyle',
+      };
+      const stats = await getCachedRatePlatformStats().catch(() => null);
+      const rawCats = collectDenseArrayItems<
+        NonNullable<NonNullable<typeof stats>['categoriesWithCounts']>[number]
+      >(stats?.categoriesWithCounts);
+      const countBySlug = new Map<CanonicalCategorySlug, number>();
+      for (let i = 0; i < rawCats.length; i += 1) {
+        const entry = rawCats[i];
+        const rawSlug = readOwnProperty(entry, 'slug');
+        const rawCount = readOwnProperty(entry, 'productCount');
+        if (
+          typeof rawSlug === 'string' &&
+          isCanonicalCategorySlug(rawSlug) &&
+          typeof rawCount === 'number' &&
+          Number.isFinite(rawCount) &&
+          rawCount > 0
+        ) {
+          countBySlug.set(rawSlug, normalizeZero(Math.trunc(rawCount)));
+        }
+      }
+      const orderedSlugs: CanonicalCategorySlug[] =
+        countBySlug.size > 0
+          ? [...countBySlug.entries()]
+              .sort((a, b) => b[1] - a[1])
+              .map(([slug]) => slug)
+          : ['smartphones', 'laptops', 'tablets', 'smartwatches', 'earbuds'];
+
+      const byGroup = new Map<
+        LeaderboardMacroGroupId,
+        Array<{
+          slug: CanonicalCategorySlug;
+          name: string;
+          groupLabel: string;
+          productCount: number;
+        }>
+      >();
+      for (const groupId of LEADERBOARD_MACRO_GROUP_ORDER) {
+        byGroup.set(groupId, []);
+      }
+      for (const slug of orderedSlugs) {
+        const groupId = getCategoryMacroGroup(slug);
+        const groupKey = macroGroupKeyMap[groupId];
+        const groupLabel =
+          typeof readOwnProperty(navMessages, groupKey) === 'string'
+            ? (navMessages[groupKey] as string)
+            : groupId;
+        const name =
+          typeof readOwnProperty(navMessages, slug) === 'string'
+            ? (navMessages[slug] as string)
+            : slug;
+        byGroup.get(groupId)?.push({
+          slug,
+          name,
+          groupLabel,
+          productCount: countBySlug.get(slug) ?? 0,
+        });
+      }
+      const orderedCategories = LEADERBOARD_MACRO_GROUP_ORDER.flatMap(
+        (groupId) => byGroup.get(groupId) ?? []
+      );
+      return markdownResponse(
+        renderCategoriesDirectoryMarkdown({
+          locale,
+          observedAt,
+          title: catMessages.title || catMessages.metaTitle,
+          subtitle: catMessages.subtitle || catMessages.metaDescription,
+          categories: orderedCategories,
+        }),
+        {
+          isNegotiated,
+          isCookieCustomized,
+          ...(stats === null ? { cacheControl: 'no-store' } : {}),
+        }
+      );
+    }
 
     if (cleanPath === '/compare') {
       const compareMessages = localeMessages.compare;

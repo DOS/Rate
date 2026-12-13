@@ -279,6 +279,12 @@ const STATIC_PAGES: Array<{
 }> = [
   { path: '/', date: 'catalog', changeFrequency: 'daily', priority: 1.0 },
   {
+    path: '/categories',
+    date: 'catalog',
+    changeFrequency: 'daily',
+    priority: 0.9,
+  },
+  {
     path: '/smartphones',
     date: 'smartphones',
     changeFrequency: 'hourly',
