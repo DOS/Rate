@@ -35,6 +35,26 @@ const FIXED_NOW_ISO = '2026-12-13T04:30:00.000Z';
 const TEN_SCALE_FORBIDDEN_RE =
   /(?:\/\s?10(?:\.0)?\b|\bout of 10\b|\b10[- ]point\b|\bthang (?:điểm )?10\b|\/\s*5\s+stars?\b)/i;
 
+function hasCanonicalRateUrl(
+  markdown: string,
+  expectedPath: string,
+  mode: 'exact' | 'prefix' = 'exact'
+): boolean {
+  const matches = markdown.match(/https?:\/\/[^\s)>\]]+/g) ?? [];
+  return matches.some((raw) => {
+    const cleaned = raw.replace(/[.,;:'"]+$/, '');
+    try {
+      const parsed = new URL(cleaned);
+      if (parsed.origin !== 'https://rate.vn') return false;
+      return mode === 'exact'
+        ? parsed.pathname === expectedPath
+        : parsed.pathname.startsWith(expectedPath);
+    } catch {
+      return false;
+    }
+  });
+}
+
 function makeMcpRequest(body: unknown): NextRequest {
   const payload = typeof body === 'string' ? body : JSON.stringify(body);
   return new NextRequest('https://rate.vn/api/mcp', {
@@ -528,8 +548,9 @@ async function main() {
   assert.equal(prodContent.mimeType, 'text/markdown');
   assert.ok(prodContent.text.includes('iPhone 16 Pro Max 256GB'));
   assert.ok(
-    prodContent.text.includes(
-      'https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb'
+    hasCanonicalRateUrl(
+      prodContent.text,
+      '/smartphones/apple-iphone-16-pro-max-256gb'
     )
   );
   assert.ok(prodContent.text.includes('★'));
@@ -559,7 +580,7 @@ async function main() {
     assert.equal(merchContent.uri, uri);
     assert.equal(merchContent.mimeType, 'text/markdown');
     assert.ok(merchContent.text.includes('CellphoneS Official'));
-    assert.ok(merchContent.text.includes('https://rate.vn/merchants/'));
+    assert.ok(hasCanonicalRateUrl(merchContent.text, '/merchants/', 'prefix'));
     assert.equal(TEN_SCALE_FORBIDDEN_RE.test(merchContent.text), false);
   }
 
@@ -583,7 +604,7 @@ async function main() {
   assert.equal(bizContent.uri, 'rate://business/fpt-retail');
   assert.equal(bizContent.mimeType, 'text/markdown');
   assert.ok(bizContent.text.includes('FPT Retail'));
-  assert.ok(bizContent.text.includes('https://rate.vn/businesses/fpt-retail'));
+  assert.ok(hasCanonicalRateUrl(bizContent.text, '/businesses/fpt-retail'));
   assert.ok(bizContent.text.includes('★'));
   assert.equal(bizContent.text.includes('private-ceo@fptshop.com.vn'), false);
   assert.equal(bizContent.text.includes('+84-909-123-456'), false);
@@ -615,7 +636,7 @@ async function main() {
   assert.equal(versusContent.mimeType, 'text/markdown');
   assert.ok(versusContent.text.includes('iPhone 16 Pro Max 256GB'));
   assert.ok(versusContent.text.includes('Samsung Galaxy S25 Ultra 256GB'));
-  assert.ok(versusContent.text.includes('https://rate.vn/compare/'));
+  assert.ok(hasCanonicalRateUrl(versusContent.text, '/compare/', 'prefix'));
   assert.ok(versusContent.text.includes('★'));
   assert.equal(TEN_SCALE_FORBIDDEN_RE.test(versusContent.text), false);
 
@@ -1414,7 +1435,9 @@ async function main() {
       result: {
         structuredContent: {
           count: number;
-          total: number;
+          total: number | null;
+          total_is_exact: boolean;
+          scan_truncated: boolean;
           has_more: boolean;
           businesses: Array<{ slug: string }>;
         };
@@ -1423,11 +1446,110 @@ async function main() {
   ).result.structuredContent;
   assert.equal(pagedCzData.count, 1);
   assert.equal(pagedCzData.total, 1);
+  assert.equal(pagedCzData.total_is_exact, true);
+  assert.equal(pagedCzData.scan_truncated, false);
   assert.equal(pagedCzData.has_more, false);
   assert.deepEqual(
     pagedCzData.businesses.map((b) => b.slug),
     ['cz-late-shop']
   );
+
+  // Truncated country scan (>500 rows) reports total: null, total_is_exact: false, scan_truncated: true
+  const truncatedBusinesses: PublicBusinessProfile[] = [];
+  for (let i = 0; i < 550; i += 1) {
+    truncatedBusinesses.push(
+      makePublicBusiness({
+        id: `biz-trunc-vn-${i}`,
+        slug: `trunc-vn-${i}`,
+        name: `Trunc VN ${i}`,
+        country_code: 'VN',
+      })
+    );
+  }
+  truncatedBusinesses.push(
+    makePublicBusiness({
+      id: 'biz-trunc-cz-late',
+      slug: 'trunc-cz-late',
+      name: 'Trunc CZ Late',
+      country_code: 'CZ',
+    })
+  );
+  const truncatedBizOpts: HandleMcpRequestOptions = {
+    ...opts,
+    readers: {
+      ...readers,
+      listPublicBusinesses: async (options) => {
+        const offset = options?.offset ?? 0;
+        const limit = Math.min(options?.limit ?? 50, 50);
+        return {
+          businesses: truncatedBusinesses.slice(offset, offset + limit),
+          total: truncatedBusinesses.length,
+        };
+      },
+    },
+  };
+  const truncCzRes = await handleMcpHttpPost(
+    makeMcpRequest({
+      jsonrpc: '2.0',
+      id: 'search-biz-trunc-cz',
+      method: 'tools/call',
+      params: {
+        name: 'search_verified_businesses',
+        arguments: { country: 'CZ', limit: 5 },
+      },
+    }),
+    truncatedBizOpts
+  );
+  const truncCzData = (
+    (await truncCzRes.json()) as {
+      result: {
+        structuredContent: {
+          count: number;
+          total: number | null;
+          total_is_exact: boolean;
+          scan_truncated: boolean;
+          has_more: boolean;
+        };
+      };
+    }
+  ).result.structuredContent;
+  assert.equal(truncCzData.count, 0);
+  assert.equal(truncCzData.total, null);
+  assert.equal(truncCzData.total_is_exact, false);
+  assert.equal(truncCzData.scan_truncated, true);
+  assert.equal(truncCzData.has_more, true);
+
+  // Early-stop country scan (matches exceed limit on page 0 without exhausting directory)
+  const truncVnRes = await handleMcpHttpPost(
+    makeMcpRequest({
+      jsonrpc: '2.0',
+      id: 'search-biz-trunc-vn',
+      method: 'tools/call',
+      params: {
+        name: 'search_verified_businesses',
+        arguments: { country: 'VN', limit: 5 },
+      },
+    }),
+    truncatedBizOpts
+  );
+  const truncVnData = (
+    (await truncVnRes.json()) as {
+      result: {
+        structuredContent: {
+          count: number;
+          total: number | null;
+          total_is_exact: boolean;
+          scan_truncated: boolean;
+          has_more: boolean;
+        };
+      };
+    }
+  ).result.structuredContent;
+  assert.equal(truncVnData.count, 5);
+  assert.equal(truncVnData.total, null);
+  assert.equal(truncVnData.total_is_exact, false);
+  assert.equal(truncVnData.scan_truncated, true);
+  assert.equal(truncVnData.has_more, true);
 
   // 9e. get_business_profile: Zero-Review Guard + >10 approved listings cap
   const zeroReviewAndManyListings: PublicBusinessListing[] = [
@@ -1575,7 +1697,7 @@ async function main() {
     }
   ).result.contents[0]!.text;
   assert.ok(
-    canonicalProdMd.includes('https://rate.vn/smartphones/iphone-16-pro-max'),
+    hasCanonicalRateUrl(canonicalProdMd, '/smartphones/iphone-16-pro-max'),
     'product template must emit canonical Item URL when getItemSlugsFor maps it'
   );
 
@@ -1596,8 +1718,9 @@ async function main() {
     }
   ).result.contents[0]!.text;
   assert.ok(
-    canonicalVersusMd.includes(
-      'https://rate.vn/compare/galaxy-s25-ultra-vs-iphone-16-pro-max'
+    hasCanonicalRateUrl(
+      canonicalVersusMd,
+      '/compare/galaxy-s25-ultra-vs-iphone-16-pro-max'
     ),
     'versus template must emit canonical Item compare URL'
   );

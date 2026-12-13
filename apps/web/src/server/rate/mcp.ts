@@ -6678,7 +6678,7 @@ function formatPublicBusinessSummary(
 }
 
 const BUSINESS_COUNTRY_FILTER_FETCH_LIMIT = 50;
-const BUSINESS_COUNTRY_FILTER_MAX_PAGES = 5;
+const BUSINESS_COUNTRY_FILTER_MAX_PAGES = 10;
 
 async function executeSearchVerifiedBusinesses(
   rawArgs: z.infer<typeof SearchVerifiedBusinessesInputSchema>,
@@ -6755,16 +6755,18 @@ async function executeSearchVerifiedBusinesses(
   }
 
   const bounded = sanitized.slice(0, rawArgs.limit);
-  const total = exhausted
+  const scanTruncated = hasCountryFilter && !exhausted;
+  const total: number | null = exhausted
     ? sanitized.length
     : hasCountryFilter
-      ? sanitized.length
+      ? null
       : Math.max(bounded.length, upstreamTotal - droppedCount);
+  const totalIsExact = exhausted || (!hasCountryFilter && droppedCount === 0);
   const hasMore = exhausted
     ? sanitized.length > bounded.length
     : hasCountryFilter
       ? true
-      : total > bounded.length;
+      : (total ?? 0) > bounded.length;
 
   return buildToolCallResult({
     ok: true,
@@ -6777,6 +6779,8 @@ async function executeSearchVerifiedBusinesses(
     },
     count: bounded.length,
     total,
+    total_is_exact: totalIsExact,
+    scan_truncated: scanTruncated,
     has_more: hasMore,
     businesses: bounded,
     canonical_citation_url: `${CANONICAL_RATE_ORIGIN}/businesses`,
