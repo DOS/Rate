@@ -156,6 +156,7 @@ import {
   formatProductDisplayTitle,
   localizedDealProductName,
   resolveTvScreenSizeInch,
+  withFormattedDisplayName,
 } from '@/lib/product-display-title';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -822,10 +823,17 @@ export async function CategoryCatalogContent({
     });
 
   const toolbarRows = compactCatalogToolbarRows(
-    products.map((p) => toCatalogToolbarRow(withoutSpecSheet(p))),
+    products.map((p) =>
+      toCatalogToolbarRow(
+        withFormattedDisplayName(withoutSpecSheet(p), locale, {
+          categorySlug,
+        })
+      )
+    ),
     {
       locale,
       categorySlug,
+      preformattedNames: true,
     }
   );
   const toolbarRadar = compactCatalogToolbarRadar(
@@ -1731,6 +1739,7 @@ export async function CategoryCatalogContent({
                     </div>
                   )}
 
+                {/* toolbarRows preserve item_slug on each row, so CategoryCatalogToolbar derives itemSlugBySlug via buildCatalogItemSlugMap without duplicating it in RSC payload (#3805). */}
                 <CategoryCatalogToolbar
                   categorySlug={categorySlug}
                   categoryTitle={

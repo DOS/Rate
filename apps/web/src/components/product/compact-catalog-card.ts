@@ -14,7 +14,6 @@ import {
   type RadarSignal,
 } from '@/lib/deal-radar';
 import { DISPLAY_TITLE_CUSTOM_FIELD_KEYS } from '@/lib/hero-products';
-import { imageCandidates } from '@/lib/image-placeholder';
 import {
   catalogRowSlug,
   type ItemCatalogRow,
@@ -89,6 +88,7 @@ const PROVIDER_TYPE_CUSTOM_FIELD_KEYS: Readonly<
 };
 
 const CONTROL_CHARS_RE = /\p{Cc}+/gu;
+const HAS_CONTROL_CHAR_RE = /\p{Cc}/u;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const LONE_SURROGATE_GLOBAL_RE =
@@ -245,6 +245,74 @@ function sanitizeSafeHref(value: unknown): string {
     }
   }
   return '';
+}
+
+function sanitizeVariantKey(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  if (
+    value.length === 0 ||
+    value.length > MAX_RAW_TEXT_LEN ||
+    HAS_LONE_SURROGATE_RE.test(value) ||
+    HAS_CONTROL_CHAR_RE.test(value)
+  ) {
+    return '';
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_SLUG_LEN) return '';
+  return trimmed;
+}
+
+/**
+ * Mirrors `ProductImage`'s URL validation (`sanitizeImageUrl`) so malformed
+ * URLs never consume fallback image slots before capping (DOS/Rate#3805).
+ */
+function sanitizeCatalogImageUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  if (
+    raw.length === 0 ||
+    raw.length > MAX_RAW_URL_LEN ||
+    HAS_LONE_SURROGATE_RE.test(raw) ||
+    HAS_CONTROL_CHAR_RE.test(raw)
+  ) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > MAX_URL_LEN ||
+    /\s/.test(trimmed) ||
+    trimmed.includes('\\')
+  ) {
+    return null;
+  }
+  if (trimmed.startsWith('/')) {
+    if (trimmed.startsWith('//')) return null;
+    try {
+      const parsed = new URL(trimmed, 'https://rate.invalid');
+      if (
+        parsed.origin !== 'https://rate.invalid' ||
+        parsed.username !== '' ||
+        parsed.password !== ''
+      ) {
+        return null;
+      }
+      return trimmed;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return null;
+    }
+    if (parsed.username !== '' || parsed.password !== '' || !parsed.hostname) {
+      return null;
+    }
+    return trimmed;
+  } catch {
+    return null;
+  }
 }
 
 function sanitizeSlugToken(value: unknown): string {
@@ -510,8 +578,8 @@ function compactVariants(rawVariants: unknown): ItemVariantChip[] | undefined {
   const out: ItemVariantChip[] = [];
   for (const entry of items) {
     if (!isPlainRecord(entry)) continue;
-    const id = sanitizeText(ownProp(entry, 'id'), 128);
-    const variantKey = sanitizeText(ownProp(entry, 'variant_key'), 64);
+    const id = sanitizeText(ownProp(entry, 'id'), MAX_SLUG_LEN);
+    const variantKey = sanitizeVariantKey(ownProp(entry, 'variant_key'));
     const variantName = sanitizeText(ownProp(entry, 'variant_name'), 120);
     const storageGb = parsePositiveNumber(ownProp(entry, 'storage_gb'));
     const minPrice = parsePositiveNumber(ownProp(entry, 'min_price')) ?? 0;
@@ -543,29 +611,27 @@ export function compactCatalogCardFallbacks(
   const cap = normalizeMaxFallbacks(maxFallbacks);
   if (cap === 0) return undefined;
 
-  const primary =
-    typeof resolvedThumb === 'string' && resolvedThumb.length <= MAX_RAW_URL_LEN
-      ? truncateUtf16Safe(
-          stripLoneSurrogates(resolvedThumb)
-            .replace(CONTROL_CHARS_RE, '')
-            .trim(),
-          MAX_URL_LEN
-        ) || null
-      : null;
-
-  const safeImages = safeIsArray(images) ? readOwnArrayItems(images) : null;
-  const safeThumb =
-    typeof thumbnail === 'string' && thumbnail.length <= MAX_RAW_URL_LEN
-      ? thumbnail
-      : null;
-
-  const candidates = imageCandidates(safeThumb, safeImages);
+  const primary = sanitizeCatalogImageUrl(resolvedThumb);
+  const seen = new Set<string>();
   const out: string[] = [];
-  for (let i = 0; i < candidates.length && out.length < cap; i += 1) {
-    const url = candidates[i]!;
-    if (primary !== null && url === primary) continue;
+
+  const consider = (raw: unknown): void => {
+    if (out.length >= cap) return;
+    const url = sanitizeCatalogImageUrl(raw);
+    if (url === null || seen.has(url)) return;
+    seen.add(url);
+    if (primary !== null && url === primary) return;
     appendItem(out, url);
+  };
+
+  consider(thumbnail);
+  if (safeIsArray(images)) {
+    for (const item of readOwnArrayItems(images)) {
+      consider(item);
+      if (out.length >= cap) break;
+    }
   }
+
   return out.length > 0 ? out : undefined;
 }
 
@@ -728,15 +794,20 @@ export function compactCatalogCardProduct<T extends ItemCatalogRow>(
   if (totalReviews !== null) {
     setOwnProperty(out, 'total_reviews', totalReviews);
   }
-  // Preserve explicit <= 0 authentic_review_count (clamped to 0) when
-  // average_rating > 0 so the #3518 unrated guard stays intact.
+  // Preserve explicit <= 0 authentic_review_count (clamped to 0) whenever any
+  // rating or review count is present so the #3518 unrated guard stays intact.
   const authenticReviewCount = parseFiniteNumber(
     ownProp(row, 'authentic_review_count')
   );
   if (authenticReviewCount !== null) {
     if (authenticReviewCount > 0) {
       setOwnProperty(out, 'authentic_review_count', authenticReviewCount);
-    } else if (averageRating !== null) {
+    } else if (
+      averageRating !== null ||
+      ratingScore !== null ||
+      userRatingWeighted !== null ||
+      totalReviews !== null
+    ) {
       setOwnProperty(out, 'authentic_review_count', 0);
     }
   }
@@ -1031,7 +1102,11 @@ function resolveExplicitRowCategory(
  */
 export function compactCatalogToolbarRows(
   rows: readonly (ItemCatalogRow | CatalogToolbarRow)[],
-  options?: { readonly locale?: string; readonly categorySlug?: string } | null
+  options?: {
+    readonly locale?: string;
+    readonly categorySlug?: string;
+    readonly preformattedNames?: boolean;
+  } | null
 ): CatalogToolbarRow[] {
   const safeRows = readOwnArrayItems(rows);
   const safeOptions = isPlainRecord(options) ? options : null;
@@ -1044,10 +1119,10 @@ export function compactCatalogToolbarRows(
     safeOptions ? ownProp(safeOptions, 'categorySlug') : undefined,
     MAX_SLUG_LEN
   );
+  const preformattedNames = safeOptions
+    ? ownProp(safeOptions, 'preformattedNames') === true
+    : false;
   const fallbackCategory = resolveCanonicalSlug(rawCategorySlug) ?? '';
-  const defaultCategoryCurrency = resolveListingPriceCurrency({
-    categorySlug: fallbackCategory || undefined,
-  });
 
   const out: CatalogToolbarRow[] = [];
   for (const rawRow of safeRows) {
@@ -1067,9 +1142,14 @@ export function compactCatalogToolbarRows(
         ? candidateItemSlug
         : '';
 
-    const formattedName = formatProductDisplayTitle(row, safeLocale, {
-      categorySlug: rawCategorySlug || undefined,
-    });
+    const preformattedName = preformattedNames
+      ? sanitizeText(ownProp(rawRow, 'name'), MAX_TEXT_LEN)
+      : '';
+    const formattedName =
+      preformattedName ||
+      formatProductDisplayTitle(row, safeLocale, {
+        categorySlug: rawCategorySlug || undefined,
+      });
     const brand = sanitizeText(ownProp(rawRow, 'brand'), 128);
 
     const minPrice = parsePositiveNumber(ownProp(rawRow, 'min_price'));
@@ -1132,31 +1212,35 @@ export function compactCatalogToolbarRows(
       setOwnProperty(entry, 'expert_rating', rawExpert);
     }
 
-    // Verify what CategoryCatalogToolbar will infer if metadata is omitted.
-    const inferredWithoutMeta = resolveListingPriceCurrency({
-      master: entry as unknown as ItemCatalogRow,
-    });
-    const resolvedWithoutMeta =
-      inferredWithoutMeta === 'PCT'
-        ? 'PCT'
-        : fallbackCategory
-          ? defaultCategoryCurrency
-          : inferredWithoutMeta;
-
-    const needsCurrency =
-      resolvedCurrency !== resolvedWithoutMeta ||
-      (hasExplicitCurrency && resolvedCurrency !== defaultCategoryCurrency);
     const needsCategory =
       Boolean(explicitCategory) && explicitCategory !== fallbackCategory;
+    if (needsCategory && explicitCategory) {
+      const categoryMeta: Record<string, string> = {};
+      setOwnProperty(categoryMeta, 'category_slug', explicitCategory);
+      setOwnProperty(entry, 'metadata', categoryMeta);
+    }
 
-    if (needsCurrency || needsCategory) {
-      const compactMeta: Record<string, string> = {};
-      if (needsCategory && explicitCategory) {
-        setOwnProperty(compactMeta, 'category_slug', explicitCategory);
-      }
-      if (needsCurrency) {
-        setOwnProperty(compactMeta, 'currency', resolvedCurrency);
-      }
+    // Verify what CategoryCatalogToolbar.resolveCatalogExportCurrency will
+    // infer for the emitted entry (including any retained category metadata).
+    const directEmitted = resolveListingPriceCurrency({
+      master: entry as unknown as ItemCatalogRow,
+    });
+    const resolvedEmitted =
+      directEmitted === 'PCT'
+        ? 'PCT'
+        : !needsCategory && fallbackCategory
+          ? resolveListingPriceCurrency({
+              categorySlug: fallbackCategory,
+              master: entry as unknown as ItemCatalogRow,
+            })
+          : directEmitted;
+
+    if (resolvedEmitted !== resolvedCurrency) {
+      const compactMeta = (ownProp(entry, 'metadata') ?? {}) as Record<
+        string,
+        string
+      >;
+      setOwnProperty(compactMeta, 'currency', resolvedCurrency);
       setOwnProperty(entry, 'metadata', compactMeta);
     }
 

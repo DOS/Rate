@@ -807,7 +807,62 @@ function run() {
       categorySlug: 'tvs',
       rows: [scenarioRows[6]!.row],
     },
+    {
+      categorySlug: 'tablets',
+      rows: [
+        makeRichCatalogRow(205, {
+          slug: 'galaxy-tab-s9-128gb',
+          item_slug: 'galaxy-tab-s9',
+          name: 'Galaxy Tab S9',
+          brand: 'Samsung',
+          screen_size_inch: 11,
+          has_5g: true,
+          storage_gb: 128,
+          key_specs: {},
+          metadata: { category_slug: 'tablets' },
+          specifications: { category_slug: 'tablets' },
+          item_variants: [],
+        }),
+      ],
+    },
   ];
+
+  // Explicit VND override on a bank-savings row inside a smartphones toolbar
+  // must retain explicit VND even after category_slug metadata is emitted.
+  const crossCategoryVndRow = makeRichCatalogRow(206, {
+    slug: 'promo-bonus',
+    item_slug: 'promo-bonus',
+    name: 'Promo Bonus Account',
+    brand: 'ACB',
+    min_price: 500_000,
+    max_price: 1_000_000,
+    metadata: { category_slug: 'bank-savings', currency: 'VND' },
+    specifications: { category_slug: 'bank-savings' },
+    item_variants: [],
+  });
+  const compactedCrossCatVnd = compactCatalogToolbarRows(
+    [crossCategoryVndRow],
+    {
+      locale: 'vi',
+      categorySlug: 'smartphones',
+    }
+  );
+  assert.equal(
+    resolveCatalogCsvCurrencyMode(compactedCrossCatVnd, 'smartphones'),
+    'VND',
+    'Cross-category bank-savings row with explicit VND on smartphones page must stay VND'
+  );
+  assert.equal(
+    buildCatalogJsonProductEntry(
+      compactedCrossCatVnd[0]!,
+      1,
+      null,
+      buildCatalogItemSlugMap(compactedCrossCatVnd),
+      'smartphones'
+    ).currency,
+    'VND',
+    'JSON export must preserve explicit VND when retained category_slug defaults to PCT'
+  );
 
   // Explicit VND override inside a PCT category must also stay intact (matching full row metadata)
   const mixedCurrencyBankRows = [
@@ -879,10 +934,20 @@ function run() {
           })
         )
       );
-      const compactRows = compactCatalogToolbarRows(rows, {
-        locale,
-        categorySlug,
-      });
+      const compactRows = compactCatalogToolbarRows(
+        rows.map((p) =>
+          toCatalogToolbarRow(
+            withFormattedDisplayName(withoutSpecSheet(p), locale, {
+              categorySlug,
+            })
+          )
+        ),
+        {
+          locale,
+          categorySlug,
+          preformattedNames: true,
+        }
+      );
 
       assert.deepEqual(
         buildCatalogItemSlugMap(compactRows),
@@ -1356,6 +1421,93 @@ function run() {
     dirtyToolbarRow && Object.hasOwn(dirtyToolbarRow, 'item_slug'),
     false,
     'Whitespace/control chars in slug must not inject a phantom item_slug'
+  );
+
+  // authentic_review_count=0 must stay preserved even when average_rating is null
+  const unratedWithoutAvgRow = makeRichCatalogRow(306, {
+    authentic_review_count: 0,
+    average_rating: null,
+    rating_score: 4.9,
+    user_rating_weighted: 4.9,
+    total_reviews: 12,
+  });
+  const compactedUnratedWithoutAvg = compactCatalogCardProduct(
+    unratedWithoutAvgRow,
+    { categorySlug: 'smartphones' }
+  );
+  assert.equal(
+    compactedUnratedWithoutAvg.authentic_review_count,
+    0,
+    'authentic_review_count=0 must be preserved when ratings/reviews exist even without average_rating'
+  );
+
+  // Variant keys up to 256 chars must remain distinct (no 64-char collision truncation)
+  const sharedPrefix = 'variant-' + 'a'.repeat(70);
+  const longKeyA = `${sharedPrefix}-256gb`;
+  const longKeyB = `${sharedPrefix}-512gb`;
+  const overlongKey = 'v'.repeat(257);
+  const longVariantRow = makeRichCatalogRow(307, {
+    item_variants: [
+      {
+        id: 'var-a',
+        variant_key: longKeyA,
+        variant_name: '256GB',
+        storage_gb: 256,
+        min_price: 20_000_000,
+      },
+      {
+        id: 'var-b',
+        variant_key: longKeyB,
+        variant_name: '512GB',
+        storage_gb: 512,
+        min_price: 24_000_000,
+      },
+      {
+        id: 'var-overlong',
+        variant_key: overlongKey,
+        variant_name: '1TB',
+        storage_gb: 1024,
+        min_price: 30_000_000,
+      },
+    ],
+  });
+  const compactedLongVariants = compactCatalogCardProduct(longVariantRow, {
+    categorySlug: 'smartphones',
+  });
+  assert.equal(
+    compactedLongVariants.item_variants?.[0]?.variant_key,
+    longKeyA,
+    'Variant keys up to 256 chars must not be truncated at 64 chars'
+  );
+  assert.equal(
+    compactedLongVariants.item_variants?.[1]?.variant_key,
+    longKeyB,
+    'Distinct long variant keys must remain distinct after compaction'
+  );
+  assert.equal(
+    compactedLongVariants.item_variants?.[2]?.variant_key,
+    '',
+    'Variant keys exceeding producer 256-char bound must be dropped instead of truncated'
+  );
+
+  // Malformed fallback URLs must NOT consume fallback slots before valid backups
+  const fallbacksWithMalformedPrefix = compactCatalogCardFallbacks(
+    'https://cdn.rate.vn/primary.webp',
+    [
+      'https://bad host/broken-1.jpg',
+      'https://[invalid-host/broken-2.jpg',
+      'https://user:pass@cdn.rate.vn/creds.jpg',
+      'https://cdn.rate.vn/back\\\\slash.jpg',
+      'https://cdn.rate.vn/valid-backup-1.webp',
+      '/images/valid-backup-2.webp',
+      'https://cdn.rate.vn/valid-backup-3.webp',
+    ],
+    'https://cdn.rate.vn/primary.webp'
+  );
+  assert.deepEqual(
+    fallbacksWithMalformedPrefix,
+    ['https://cdn.rate.vn/valid-backup-1.webp', '/images/valid-backup-2.webp'],
+    'Malformed URLs must be rejected before applying the fallback image cap'
   );
 
   // 7. Static source checks: ItemList JSON-LD stays before card compaction, RSC conditional spreads, & no em/en-dashes
