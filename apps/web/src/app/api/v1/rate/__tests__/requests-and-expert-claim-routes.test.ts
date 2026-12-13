@@ -462,51 +462,58 @@ describe('POST /api/v1/rate/requests', () => {
       adminClient: makeReviewRequestsAdminClient(db),
     });
 
-    for (let i = 1; i <= 10; i += 1) {
-      const res = await postReviewRequest(
+    const originalNow = Date.now;
+    const pinnedNow = originalNow();
+    Date.now = () => pinnedNow;
+    try {
+      for (let i = 1; i <= 10; i += 1) {
+        const res = await postReviewRequest(
+          new NextRequest('http://localhost/api/v1/rate/requests', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              requested_title: `Review request item ${i}`,
+            }),
+          })
+        );
+        assert.equal(res.status, 201, `request #${i} should succeed`);
+        assertPrivateNoStore(res, `requests POST 201 #${i}`);
+        const createdJson = (await res.json()) as {
+          ok: boolean;
+          watching: boolean;
+        };
+        assert.equal(createdJson.ok, true);
+        assert.equal(createdJson.watching, true);
+      }
+      assert.equal(db.profiles.length, 1);
+      assert.equal(db.bindings.length, 1);
+      assert.equal(db.requests.length, 10);
+      assert.equal(db.watchers.length, 10);
+
+      // 11th request from USER_A must return 429 + Retry-After
+      const throttled = await postReviewRequest(
         new NextRequest('http://localhost/api/v1/rate/requests', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            requested_title: `Review request item ${i}`,
-          }),
+          body: JSON.stringify({ requested_title: 'One too many requests' }),
         })
       );
-      assert.equal(res.status, 201, `request #${i} should succeed`);
-      assertPrivateNoStore(res, `requests POST 201 #${i}`);
-      const createdJson = (await res.json()) as {
-        ok: boolean;
-        watching: boolean;
+      assert.equal(throttled.status, 429);
+      assertPrivateNoStore(throttled, 'requests POST 429');
+      assert.equal(
+        throttled.headers.get('retry-after'),
+        '600',
+        '429 must include Retry-After: 600 matching the 10-minute window'
+      );
+      const throttledBody = (await throttled.json()) as {
+        ok?: boolean;
+        code?: string;
       };
-      assert.equal(createdJson.ok, true);
-      assert.equal(createdJson.watching, true);
+      assert.equal(throttledBody.ok, false);
+      assert.equal(throttledBody.code, 'RATE_LIMIT_EXCEEDED');
+    } finally {
+      Date.now = originalNow;
     }
-    assert.equal(db.profiles.length, 1);
-    assert.equal(db.bindings.length, 1);
-    assert.equal(db.requests.length, 10);
-    assert.equal(db.watchers.length, 10);
-
-    // 11th request from USER_A must return 429 + Retry-After
-    const throttled = await postReviewRequest(
-      new NextRequest('http://localhost/api/v1/rate/requests', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ requested_title: 'One too many requests' }),
-      })
-    );
-    assert.equal(throttled.status, 429);
-    assertPrivateNoStore(throttled, 'requests POST 429');
-    assert.equal(
-      throttled.headers.get('retry-after'),
-      '600',
-      '429 must include Retry-After: 600 matching the 10-minute window'
-    );
-    const throttledBody = (await throttled.json()) as {
-      ok?: boolean;
-      code?: string;
-    };
-    assert.equal(throttledBody.ok, false);
-    assert.equal(throttledBody.code, 'RATE_LIMIT_EXCEEDED');
 
     // USER_B has an independent quota bucket, ignores spoofed profile/status, and rejects unbacked bounty
     activeUser = USER_B;
@@ -649,48 +656,55 @@ describe('POST /api/v1/rate/requests/[id]/watch', () => {
       adminClient: makeReviewRequestsAdminClient(db),
     });
 
-    for (let i = 1; i <= 30; i += 1) {
-      const res = await postWatchRequest(
+    const originalNow = Date.now;
+    const pinnedNow = originalNow();
+    Date.now = () => pinnedNow;
+    try {
+      for (let i = 1; i <= 30; i += 1) {
+        const res = await postWatchRequest(
+          new NextRequest(
+            `http://localhost/api/v1/rate/requests/${REQUEST_ID}/watch`,
+            { method: 'POST' }
+          ),
+          { params: Promise.resolve({ id: REQUEST_ID }) }
+        );
+        assert.equal(res.status, 200, `watch toggle #${i} should succeed`);
+        assertPrivateNoStore(res, `watch POST 200 #${i}`);
+        const json = (await res.json()) as {
+          ok: boolean;
+          watching: boolean;
+          watcher_count: number;
+        };
+        assert.equal(json.ok, true);
+        const expectedWatching = i % 2 === 1;
+        assert.equal(json.watching, expectedWatching);
+        assert.equal(json.watcher_count, expectedWatching ? 2 : 1);
+      }
+
+      // 31st toggle by USER_A returns 429 + Retry-After
+      const throttled = await postWatchRequest(
         new NextRequest(
           `http://localhost/api/v1/rate/requests/${REQUEST_ID}/watch`,
           { method: 'POST' }
         ),
         { params: Promise.resolve({ id: REQUEST_ID }) }
       );
-      assert.equal(res.status, 200, `watch toggle #${i} should succeed`);
-      assertPrivateNoStore(res, `watch POST 200 #${i}`);
-      const json = (await res.json()) as {
-        ok: boolean;
-        watching: boolean;
-        watcher_count: number;
+      assert.equal(throttled.status, 429);
+      assertPrivateNoStore(throttled, 'watch POST 429');
+      assert.equal(
+        throttled.headers.get('retry-after'),
+        '60',
+        '429 must include Retry-After: 60 matching the 1-minute window'
+      );
+      const throttledBody = (await throttled.json()) as {
+        ok?: boolean;
+        code?: string;
       };
-      assert.equal(json.ok, true);
-      const expectedWatching = i % 2 === 1;
-      assert.equal(json.watching, expectedWatching);
-      assert.equal(json.watcher_count, expectedWatching ? 2 : 1);
+      assert.equal(throttledBody.ok, false);
+      assert.equal(throttledBody.code, 'RATE_LIMIT_EXCEEDED');
+    } finally {
+      Date.now = originalNow;
     }
-
-    // 31st toggle by USER_A returns 429 + Retry-After
-    const throttled = await postWatchRequest(
-      new NextRequest(
-        `http://localhost/api/v1/rate/requests/${REQUEST_ID}/watch`,
-        { method: 'POST' }
-      ),
-      { params: Promise.resolve({ id: REQUEST_ID }) }
-    );
-    assert.equal(throttled.status, 429);
-    assertPrivateNoStore(throttled, 'watch POST 429');
-    assert.equal(
-      throttled.headers.get('retry-after'),
-      '60',
-      '429 must include Retry-After: 60 matching the 1-minute window'
-    );
-    const throttledBody = (await throttled.json()) as {
-      ok?: boolean;
-      code?: string;
-    };
-    assert.equal(throttledBody.ok, false);
-    assert.equal(throttledBody.code, 'RATE_LIMIT_EXCEEDED');
 
     // USER_B still succeeds independently
     activeUser = USER_B;
@@ -976,27 +990,34 @@ describe('POST /api/v1/rate/requests/my-watches', () => {
       adminClient: makeReviewRequestsAdminClient(db),
     });
 
-    for (let i = 1; i <= 60; i += 1) {
-      const res = await postMyWatches(
+    const originalNow = Date.now;
+    const pinnedNow = originalNow();
+    Date.now = () => pinnedNow;
+    try {
+      for (let i = 1; i <= 60; i += 1) {
+        const res = await postMyWatches(
+          new NextRequest('http://localhost/api/v1/rate/requests/my-watches', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ids: [REQUEST_ID] }),
+          })
+        );
+        assert.equal(res.status, 200, `my-watches call #${i} should succeed`);
+      }
+
+      const throttled = await postMyWatches(
         new NextRequest('http://localhost/api/v1/rate/requests/my-watches', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ ids: [REQUEST_ID] }),
         })
       );
-      assert.equal(res.status, 200, `my-watches call #${i} should succeed`);
+      assert.equal(throttled.status, 429);
+      assertPrivateNoStore(throttled, 'my-watches POST 429');
+      assert.equal(throttled.headers.get('retry-after'), '60');
+    } finally {
+      Date.now = originalNow;
     }
-
-    const throttled = await postMyWatches(
-      new NextRequest('http://localhost/api/v1/rate/requests/my-watches', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ids: [REQUEST_ID] }),
-      })
-    );
-    assert.equal(throttled.status, 429);
-    assertPrivateNoStore(throttled, 'my-watches POST 429');
-    assert.equal(throttled.headers.get('retry-after'), '60');
 
     activeUser = USER_B;
     const otherUser = await postMyWatches(
@@ -1187,8 +1208,38 @@ describe('POST /api/v1/rate/reviewers/[slug]/claim', () => {
       adminClient: stubClient,
     });
 
-    for (let i = 1; i <= 5; i += 1) {
-      const res = await postExpertClaim(
+    const originalNow = Date.now;
+    const pinnedNow = originalNow();
+    Date.now = () => pinnedNow;
+    try {
+      for (let i = 1; i <= 5; i += 1) {
+        const res = await postExpertClaim(
+          new NextRequest(
+            'http://localhost/api/v1/rate/reviewers/rtings/claim',
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                method: 'email_domain',
+                contactEmail: 'editor@rtings.com',
+              }),
+            }
+          ),
+          { params: Promise.resolve({ slug: 'rtings' }) }
+        );
+        assert.equal(
+          res.status,
+          503,
+          `claim attempt #${i} should fail closed with 503`
+        );
+        assertPrivateNoStore(res, `claim POST 503 #${i}`);
+        const json = (await res.json()) as { ok: boolean; code: string };
+        assert.equal(json.ok, false);
+        assert.equal(json.code, 'CLAIM_SCHEMA_PENDING');
+      }
+
+      // 6th attempt by USER_A returns 429 + Retry-After
+      const throttled = await postExpertClaim(
         new NextRequest('http://localhost/api/v1/rate/reviewers/rtings/claim', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -1199,42 +1250,22 @@ describe('POST /api/v1/rate/reviewers/[slug]/claim', () => {
         }),
         { params: Promise.resolve({ slug: 'rtings' }) }
       );
+      assert.equal(throttled.status, 429);
+      assertPrivateNoStore(throttled, 'claim POST 429');
       assert.equal(
-        res.status,
-        503,
-        `claim attempt #${i} should fail closed with 503`
+        throttled.headers.get('retry-after'),
+        '600',
+        '429 must include Retry-After: 600 matching the 10-minute window'
       );
-      assertPrivateNoStore(res, `claim POST 503 #${i}`);
-      const json = (await res.json()) as { ok: boolean; code: string };
-      assert.equal(json.ok, false);
-      assert.equal(json.code, 'CLAIM_SCHEMA_PENDING');
+      const throttledBody = (await throttled.json()) as {
+        ok?: boolean;
+        code?: string;
+      };
+      assert.equal(throttledBody.ok, false);
+      assert.equal(throttledBody.code, 'RATE_LIMIT_EXCEEDED');
+    } finally {
+      Date.now = originalNow;
     }
-
-    // 6th attempt by USER_A returns 429 + Retry-After
-    const throttled = await postExpertClaim(
-      new NextRequest('http://localhost/api/v1/rate/reviewers/rtings/claim', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          method: 'email_domain',
-          contactEmail: 'editor@rtings.com',
-        }),
-      }),
-      { params: Promise.resolve({ slug: 'rtings' }) }
-    );
-    assert.equal(throttled.status, 429);
-    assertPrivateNoStore(throttled, 'claim POST 429');
-    assert.equal(
-      throttled.headers.get('retry-after'),
-      '600',
-      '429 must include Retry-After: 600 matching the 10-minute window'
-    );
-    const throttledBody = (await throttled.json()) as {
-      ok?: boolean;
-      code?: string;
-    };
-    assert.equal(throttledBody.ok, false);
-    assert.equal(throttledBody.code, 'RATE_LIMIT_EXCEEDED');
 
     // USER_B still hits 503 (not 429)
     activeUser = USER_B;

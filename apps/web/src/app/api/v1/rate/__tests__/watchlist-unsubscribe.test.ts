@@ -953,8 +953,26 @@ async function main() {
     // 4.8 Rate limiter: 20 requests/min per IP, 21st returns 429 with Retry-After: 60
     unsubscribePostRateLimiter.pruneExpired(Date.now() + 120_000);
     const rateTestIp = '198.51.100.200';
-    for (let i = 0; i < 20; i++) {
-      const r = await POST(
+    const originalNow = Date.now;
+    const pinnedNow = originalNow();
+    Date.now = () => pinnedNow;
+    try {
+      for (let i = 0; i < 20; i++) {
+        const r = await POST(
+          new NextRequest('https://rate.vn/api/v1/rate/watchlist/unsubscribe', {
+            method: 'POST',
+            headers: {
+              origin: 'https://rate.vn',
+              host: 'rate.vn',
+              'content-type': 'application/json',
+              'x-forwarded-for': rateTestIp,
+            },
+            body: JSON.stringify({ token: 'bad-token' }),
+          })
+        );
+        assert.equal(r.status, 400, `attempt ${i + 1} should reach validator`);
+      }
+      const limitedRes = await POST(
         new NextRequest('https://rate.vn/api/v1/rate/watchlist/unsubscribe', {
           method: 'POST',
           headers: {
@@ -963,27 +981,16 @@ async function main() {
             'content-type': 'application/json',
             'x-forwarded-for': rateTestIp,
           },
-          body: JSON.stringify({ token: 'bad-token' }),
+          body: JSON.stringify({ token: liveToken }),
         })
       );
-      assert.equal(r.status, 400, `attempt ${i + 1} should reach validator`);
+      assert.equal(limitedRes.status, 429);
+      assert.equal(limitedRes.headers.get('retry-after'), '60');
+      assert.equal(limitedRes.headers.get('cache-control'), 'no-store');
+      assert.equal((await limitedRes.json()).code, 'RATE_LIMIT_EXCEEDED');
+    } finally {
+      Date.now = originalNow;
     }
-    const limitedRes = await POST(
-      new NextRequest('https://rate.vn/api/v1/rate/watchlist/unsubscribe', {
-        method: 'POST',
-        headers: {
-          origin: 'https://rate.vn',
-          host: 'rate.vn',
-          'content-type': 'application/json',
-          'x-forwarded-for': rateTestIp,
-        },
-        body: JSON.stringify({ token: liveToken }),
-      })
-    );
-    assert.equal(limitedRes.status, 429);
-    assert.equal(limitedRes.headers.get('retry-after'), '60');
-    assert.equal(limitedRes.headers.get('cache-control'), 'no-store');
-    assert.equal((await limitedRes.json()).code, 'RATE_LIMIT_EXCEEDED');
 
     const neighborIpRes = await POST(
       new NextRequest('https://rate.vn/api/v1/rate/watchlist/unsubscribe', {

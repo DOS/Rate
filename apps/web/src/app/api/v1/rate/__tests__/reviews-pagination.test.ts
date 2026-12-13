@@ -629,14 +629,21 @@ async function main() {
 
   // 6. Rate limiting: 60 req/min per IP -> 61st returns 429 with Retry-After: 60.
   const limitedIp = '198.51.100.77';
-  for (let i = 0; i < 60; i += 1) {
-    const r = await get(`slug=${MASTER_SLUG}&limit=1`, limitedIp);
-    assert.equal(r.status, 200, `request ${i + 1} allowed`);
+  const originalRateLimitNow = Date.now;
+  const pinnedRateLimitNow = originalRateLimitNow();
+  Date.now = () => pinnedRateLimitNow;
+  try {
+    for (let i = 0; i < 60; i += 1) {
+      const r = await get(`slug=${MASTER_SLUG}&limit=1`, limitedIp);
+      assert.equal(r.status, 200, `request ${i + 1} allowed`);
+    }
+    const rateLimited = await get(`slug=${MASTER_SLUG}&limit=1`, limitedIp);
+    assert.equal(rateLimited.status, 429);
+    assert.equal(rateLimited.headers.get('retry-after'), '60');
+    assert.equal((await rateLimited.json()).code, 'RATE_LIMIT_EXCEEDED');
+  } finally {
+    Date.now = originalRateLimitNow;
   }
-  const rateLimited = await get(`slug=${MASTER_SLUG}&limit=1`, limitedIp);
-  assert.equal(rateLimited.status, 429);
-  assert.equal(rateLimited.headers.get('retry-after'), '60');
-  assert.equal((await rateLimited.json()).code, 'RATE_LIMIT_EXCEEDED');
 
   const otherIp = await get(`slug=${MASTER_SLUG}&limit=1`, '198.51.100.78');
   assert.equal(otherIp.status, 200);
@@ -838,22 +845,29 @@ async function main() {
   assert.ok(cappedHf.nextCursor, 'a capped scan hands back a cursor to resume');
 
   // 13. #1961: past 20 cursor reads a minute a client gets a no-store 429 with Retry-After.
-  assert.equal(
-    (await get(`slug=${MASTER_SLUG}&limit=25`, '198.51.100.92')).status,
-    200
-  );
-  let limitedRes: Response | null = null;
-  for (let i = 0; i < 25 && !limitedRes; i += 1) {
-    const res = await get(
-      `slug=${MASTER_SLUG}&limit=25&cursor=${encodeURIComponent(firstBoundedBody.nextCursor)}`,
-      '198.51.100.92'
+  const originalCursorNow = Date.now;
+  const pinnedCursorNow = originalCursorNow();
+  Date.now = () => pinnedCursorNow;
+  try {
+    assert.equal(
+      (await get(`slug=${MASTER_SLUG}&limit=25`, '198.51.100.92')).status,
+      200
     );
-    if (res.status === 429) limitedRes = res;
+    let limitedRes: Response | null = null;
+    for (let i = 0; i < 25 && !limitedRes; i += 1) {
+      const res = await get(
+        `slug=${MASTER_SLUG}&limit=25&cursor=${encodeURIComponent(firstBoundedBody.nextCursor)}`,
+        '198.51.100.92'
+      );
+      if (res.status === 429) limitedRes = res;
+    }
+    assert.ok(limitedRes, 'cursor reads are rate limited per client');
+    assert.equal(limitedRes.headers.get('Retry-After'), '60');
+    assert.equal(limitedRes.headers.get('Cache-Control'), 'no-store');
+    assert.equal((await limitedRes.json()).code, 'RATE_LIMIT_EXCEEDED');
+  } finally {
+    Date.now = originalCursorNow;
   }
-  assert.ok(limitedRes, 'cursor reads are rate limited per client');
-  assert.equal(limitedRes.headers.get('Retry-After'), '60');
-  assert.equal(limitedRes.headers.get('Cache-Control'), 'no-store');
-  assert.equal((await limitedRes.json()).code, 'RATE_LIMIT_EXCEEDED');
 
   console.warn(
     '✅ Reviews keyset pagination, star counts & ?star=1..5 API suite passed (#1924, #1926, #1940)'
