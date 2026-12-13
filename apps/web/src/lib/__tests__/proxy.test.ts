@@ -603,6 +603,7 @@ async function main() {
     '/faq',
     '/about-us',
     '/privacy-policy',
+    '/terms',
     '/contact-us',
     '/smartphones/nokia-8.1',
   ]) {
@@ -632,6 +633,9 @@ async function main() {
     ['/faq', undefined, 'vi'],
     ['/about-us', 'cs', 'cs'],
     ['/privacy-policy', undefined, 'vi'],
+    ['/terms', undefined, 'vi'],
+    ['/terms', 'en', 'en'],
+    ['/terms', 'cs', 'cs'],
     ['/contact-us', 'en', 'en'],
     ['/merchants/anker.vn', 'en', 'en'],
     ['/compare/nokia-7.2-vs-nokia-8.1', 'cs', 'cs'],

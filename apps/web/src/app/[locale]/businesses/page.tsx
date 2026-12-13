@@ -1,11 +1,16 @@
 import type { Metadata } from 'next';
 import { setRequestLocale } from 'next-intl/server';
 import JsonLd from '@/components/seo/JsonLd';
+import { isValidPublicBusinessSlug } from '@/lib/business-directory';
 import {
+  SITE_URL,
+  buildBreadcrumbListNode,
   buildHreflangAlternates,
   buildRobotsMetadata,
+  buildSummaryItemListNode,
+  cleanJsonLdText,
+  defaultTwitterCard,
   pageOpenGraph,
-  staticPageJsonLd,
 } from '@/lib/seo';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import { getCachedPopulatedCategorySlugs } from '@/server/rate';
@@ -20,16 +25,22 @@ const METADATA_BY_LOCALE = {
     title: 'Danh bạ Doanh nghiệp xác minh theo Website | Rate.vn',
     description:
       'Tra cứu doanh nghiệp đã xác minh qua tên miền website chính thức trên Rate.vn, xem vai trò hãng sản xuất, đại lý, nhà cung cấp dịch vụ và các mục liên kết.',
+    homeLabel: 'Trang chủ',
+    breadcrumbLabel: 'Danh bạ Doanh nghiệp',
   },
   en: {
     title: 'Verified Business Directory by Website Domain | Rate.vn',
     description:
       'Discover verified businesses anchored by their official website domain on Rate.vn, including manufacturers, brands, retailers, service providers, and related listings.',
+    homeLabel: 'Home',
+    breadcrumbLabel: 'Business Directory',
   },
   cs: {
     title: 'Ověřený adresář firem podle webové domény | Rate.vn',
     description:
       'Vyhledejte ověřené firmy na Rate.vn podle oficiální webové domény včetně výrobců, značek, prodejců, poskytovatelů služeb a propojených položek.',
+    homeLabel: 'Domů',
+    breadcrumbLabel: 'Adresář firem',
   },
 } as const;
 
@@ -42,13 +53,23 @@ export async function generateMetadata({
   const lang = normalizeRateLocale(locale);
   const copy = METADATA_BY_LOCALE[lang];
   const alternates = buildHreflangAlternates('/businesses');
+  const openGraph = {
+    ...pageOpenGraph(lang, alternates.canonical),
+    title: copy.title,
+    description: copy.description,
+  };
 
   return {
     title: copy.title,
     description: copy.description,
     alternates,
     robots: buildRobotsMetadata(),
-    openGraph: pageOpenGraph(lang, alternates.canonical),
+    openGraph,
+    twitter: {
+      ...defaultTwitterCard(openGraph.images[0]),
+      title: copy.title,
+      description: copy.description,
+    },
   };
 }
 
@@ -67,22 +88,85 @@ export default async function BusinessesDirectoryPage({
   ]);
 
   const copy = METADATA_BY_LOCALE[lang];
+  const businesses = Array.isArray(directory?.businesses)
+    ? directory.businesses
+    : [];
+  const initialTotal =
+    typeof directory?.total === 'number' && Number.isFinite(directory.total)
+      ? directory.total
+      : businesses.length;
+  const canonicalUrl = `${SITE_URL}/businesses`;
+  const itemListId = `${canonicalUrl}#itemlist`;
+  const seenSlugs = new Set<string>();
+  const businessListItems: Array<{ name: string; url: string }> = [];
+  for (const business of businesses) {
+    if (businessListItems.length >= 15) break;
+    if (!business || typeof business !== 'object') continue;
+    const rawSlug =
+      typeof business.slug === 'string'
+        ? business.slug.trim().toLowerCase()
+        : '';
+    if (!isValidPublicBusinessSlug(rawSlug) || seenSlugs.has(rawSlug)) {
+      continue;
+    }
+    const cleanName = cleanJsonLdText(business.name, 160);
+    if (!cleanName) continue;
+    seenSlugs.add(rawSlug);
+    businessListItems.push({
+      name: cleanName,
+      url: `${SITE_URL}/businesses/${encodeURIComponent(rawSlug)}`,
+    });
+  }
+
+  const businessesItemListNode =
+    businessListItems.length > 0
+      ? buildSummaryItemListNode({
+          name: copy.breadcrumbLabel,
+          description: copy.description,
+          items: businessListItems,
+          maxItems: 15,
+        })
+      : null;
+  const hasBusinessItems = Boolean(
+    businessesItemListNode && businessesItemListNode.numberOfItems > 0
+  );
+  const breadcrumbNode = buildBreadcrumbListNode([
+    { name: copy.homeLabel, item: SITE_URL },
+    { name: copy.breadcrumbLabel, item: canonicalUrl },
+  ]);
+  const collectionName =
+    cleanJsonLdText(copy.title, 200) ||
+    cleanJsonLdText(copy.breadcrumbLabel, 200);
+  const collectionDescription = cleanJsonLdText(copy.description, 500);
+  const collectionPageNode = {
+    '@type': 'CollectionPage' as const,
+    '@id': `${canonicalUrl}#webpage`,
+    url: canonicalUrl,
+    ...(collectionName ? { name: collectionName } : {}),
+    ...(collectionDescription ? { description: collectionDescription } : {}),
+    inLanguage: lang,
+    isPartOf: { '@id': `${SITE_URL}/#website` },
+    publisher: { '@id': `${SITE_URL}/#organization` },
+    ...(hasBusinessItems ? { mainEntity: { '@id': itemListId } } : {}),
+  };
+  const businessesStructuredData = {
+    '@context': 'https://schema.org',
+    '@graph': [
+      ...(breadcrumbNode ? [breadcrumbNode] : []),
+      collectionPageNode,
+      ...(hasBusinessItems && businessesItemListNode
+        ? [{ '@id': itemListId, ...businessesItemListNode }]
+        : []),
+    ],
+  };
 
   return (
     <PageShell locale={lang} populatedCategorySlugs={populatedCategorySlugs}>
-      <JsonLd
-        data={staticPageJsonLd({
-          locale: lang,
-          path: '/businesses',
-          name: copy.title,
-          description: copy.description,
-          type: 'CollectionPage',
-        })}
-      />
+      <JsonLd data={businessesStructuredData} />
       <BusinessDirectoryView
         locale={lang}
-        initialBusinesses={directory.businesses}
-        initialTotal={directory.total}
+        initialBusinesses={businesses}
+        initialTotal={initialTotal}
       />
     </PageShell>
   );

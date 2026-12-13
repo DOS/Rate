@@ -1,5 +1,4 @@
 import type { Metadata } from 'next';
-import { pageOpenGraph } from '@/lib/seo';
 import {
   catalogPaginatedMetadata,
   catalogRobotsMetadata,
@@ -45,6 +44,7 @@ export async function generateMetadata({
         : t('meta.hospitals-clinics.titleDefault'),
     baseDescription: t('meta.hospitals-clinics.description'),
     rawSearch: resolvedSearch,
+    canonicalUrl,
   });
 
   return {
@@ -53,15 +53,8 @@ export async function generateMetadata({
     alternates: {
       canonical: canonicalUrl,
     },
-    openGraph: {
-      ...pageOpenGraph(locale, canonicalUrl),
-      ...(paginatedMeta.isPaginated
-        ? {
-            title: paginatedMeta.title,
-            description: paginatedMeta.description,
-          }
-        : {}),
-    },
+    openGraph: paginatedMeta.openGraph,
+    twitter: paginatedMeta.twitter,
     ...(robots ? { robots } : {}),
   };
 }

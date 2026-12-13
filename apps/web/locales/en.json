@@ -3762,6 +3762,7 @@
     "metaMemberDescription": "Authentic reviews, Trust XP rank, and verified contributions by {name} on Rate.vn.",
     "metaExpertTitle": "{name} - Expert Profile | Rate.vn",
     "metaExpertDescription": "Independent lab scores and expert reviews from {name} ({domain}) on Rate.vn.",
+    "metaExpertDescriptionNoDomain": "Independent lab scores and expert reviews from {name} on Rate.vn.",
     "rank": {
       "bronze": "Bronze",
       "silver": "Silver",

@@ -1215,11 +1215,33 @@ function main() {
     withCanonical.length > 40,
     'the guard sees the pages with a canonical'
   );
+  const extractCatalogPaginatedArg = (src: string): string | null => {
+    const marker = 'catalogPaginatedMetadata({';
+    const start = src.indexOf(marker);
+    if (start < 0) return null;
+    let depth = 0;
+    for (let i = start + marker.length - 1; i < src.length; i += 1) {
+      const ch = src[i];
+      if (ch === '{') depth += 1;
+      else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) return src.slice(start + marker.length - 1, i + 1);
+      }
+    }
+    return null;
+  };
   const missingOgUrl = withCanonical.filter((url) => {
     const src = readFileSync(url, 'utf8');
-    // Either the helper, or an openGraph block of its own that names a url.
+    // Either the helper, catalogPaginatedMetadata with canonicalUrl, or an openGraph block of its own that names a url.
+    const paginatedArg = extractCatalogPaginatedArg(src);
+    const usesCatalogPaginatedOg =
+      paginatedArg !== null &&
+      /\bcanonicalUrl\b/.test(paginatedArg) &&
+      /openGraph:\s*paginatedMeta\.openGraph/.test(src);
     return !(
-      /pageOpenGraph\(/.test(src) || /openGraph:\s*\{[^}]*\burl:/s.test(src)
+      /pageOpenGraph\(/.test(src) ||
+      usesCatalogPaginatedOg ||
+      /openGraph:\s*\{[^}]*\burl:/s.test(src)
     );
   });
   assert.deepEqual(

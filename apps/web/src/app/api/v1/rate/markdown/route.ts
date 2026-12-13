@@ -78,6 +78,7 @@ import {
   renderNotFoundMarkdown,
   renderPrivacyPolicyMarkdown,
   renderProductMarkdown,
+  renderTermsMarkdown,
   renderVersusMarkdown,
   verifyMarkdownNegotiationProof,
 } from '@/lib/markdown-view';
@@ -809,6 +810,40 @@ export async function GET(request: NextRequest) {
             {
               title: tStatic.privacySide2Title,
               desc: tStatic.privacySide2Desc,
+            },
+          ],
+        }),
+        {
+          isNegotiated,
+          isCookieCustomized,
+          cacheControl: STATIC_MARKDOWN_CACHE_CONTROL,
+        }
+      );
+    }
+
+    if (cleanPath === '/terms') {
+      const tStatic = localeMessages.staticPages;
+      return markdownResponse(
+        renderTermsMarkdown({
+          locale,
+          observedAt,
+          title: tStatic.termsHeroTitle,
+          subtitle: tStatic.termsHeroDesc,
+          sections: [
+            { title: tStatic.termsS1Title, desc: tStatic.termsS1Desc },
+            { title: tStatic.termsS2Title, desc: tStatic.termsS2Desc },
+            { title: tStatic.termsS3Title, desc: tStatic.termsS3Desc },
+            { title: tStatic.termsS4Title, desc: tStatic.termsS4Desc },
+            { title: tStatic.termsS5Title, desc: tStatic.termsS5Desc },
+          ],
+          notes: [
+            {
+              title: tStatic.termsSide1Title,
+              desc: tStatic.termsSide1Desc,
+            },
+            {
+              title: tStatic.termsSide2Title,
+              desc: tStatic.termsSide2Desc,
             },
           ],
         }),
