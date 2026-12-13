@@ -339,6 +339,12 @@ const STATIC_PAGES: Array<{
     priority: 0.86,
   },
   {
+    path: '/chains',
+    date: 'chains',
+    changeFrequency: 'daily',
+    priority: 0.86,
+  },
+  {
     path: '/compare',
     date: 'catalog',
     changeFrequency: 'daily',
@@ -396,6 +402,7 @@ export function staticEntries(
       cat !== 'tablets' &&
       cat !== 'smartwatches' &&
       cat !== 'earbuds' &&
+      cat !== 'chains' &&
       Boolean(safeValidDate(safeMapGet(byCategory, cat)))
   ).map((cat) => ({
     path: `/${cat}`,

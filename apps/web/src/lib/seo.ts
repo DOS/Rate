@@ -3891,3 +3891,176 @@ export function buildReviewerProfileJsonLd(input: ReviewerProfileJsonLdInput) {
     '@graph': graph,
   };
 }
+
+export interface ChainBranchJsonLdInput {
+  readonly slug: string;
+  readonly name: string;
+  readonly display_name?: string | null;
+  readonly category_slug?: string | null;
+}
+
+export interface ChainBranchesItemListJsonLdInput {
+  readonly canonicalUrl: string;
+  readonly chainName: string;
+  readonly locale?: string | null;
+  readonly branches: readonly ChainBranchJsonLdInput[];
+  readonly totalBranches?: number | null;
+  readonly maxItems?: number;
+}
+
+export interface ChainBranchesItemListJsonLd {
+  readonly '@context': 'https://schema.org';
+  readonly '@type': 'ItemList';
+  readonly '@id': string;
+  readonly url: string;
+  readonly name: string;
+  readonly numberOfItems: number;
+  readonly about: { readonly '@id': string };
+  readonly isPartOf: { readonly '@id': string };
+  readonly itemListElement: SummaryItemListNode['itemListElement'];
+}
+
+/**
+ * Build a `#1059` summary `ItemList` JSON-LD block for the branches of a brand
+ * chain page (`/chains/[slug]`), linked to the primary `Organization` (`#entity`)
+ * and `WebPage` (`#webpage`) nodes emitted by `buildProductDetailJsonLd`
+ * (DOS/Rate#3791).
+ *
+ * Returns `null` when the canonical chain URL is invalid or no valid branch
+ * URLs exist, so empty `ItemList` blocks are never emitted (DOS/Rate#3166).
+ */
+export function buildChainBranchesItemListJsonLd(
+  input: ChainBranchesItemListJsonLdInput
+): ChainBranchesItemListJsonLd | null {
+  const record = isPlainRecord(input) ? input : null;
+  if (!record) return null;
+
+  const rawCanonical = ownProp(record, 'canonicalUrl');
+  const canonicalUrl =
+    typeof rawCanonical === 'string'
+      ? normalizeCanonicalSiteUrl(rawCanonical)
+      : SITE_URL;
+  if (
+    !canonicalUrl.startsWith(`${SITE_URL}/chains/`) ||
+    canonicalUrl === `${SITE_URL}/chains/`
+  ) {
+    return null;
+  }
+
+  const rawLocale = ownProp(record, 'locale');
+  const safeLocale: SupportedSeoLocale =
+    rawLocale === 'en' || rawLocale === 'cs' ? rawLocale : 'vi';
+  const safeChainName = cleanJsonLdText(ownProp(record, 'chainName'), 160);
+
+  const rawMaxItems = ownProp(record, 'maxItems');
+  const limit =
+    typeof rawMaxItems === 'number' &&
+    Number.isFinite(rawMaxItems) &&
+    rawMaxItems > 0
+      ? Math.min(50, Math.floor(normalizeZero(rawMaxItems)))
+      : 15;
+
+  const summaryItems: SummaryItemListInputItem[] = [];
+  const seenUrls = new Set<string>();
+  const rawBranches = ownProp(record, 'branches');
+  forEachOwnArrayItem(rawBranches, (entry) => {
+    if (!isPlainRecord(entry)) return;
+    const rawCat = ownProp(entry, 'category_slug');
+    const cleanCat =
+      typeof rawCat === 'string' &&
+      !HAS_LONE_SURROGATE_RE.test(rawCat) &&
+      !HAS_CONTROL_CHAR_RE.test(rawCat)
+        ? rawCat.trim().toLowerCase()
+        : '';
+    if (!cleanCat || !isCanonicalCategorySlug(cleanCat)) return;
+
+    const rawSlug = ownProp(entry, 'slug');
+    const cleanSlug =
+      typeof rawSlug === 'string' &&
+      !HAS_LONE_SURROGATE_RE.test(rawSlug) &&
+      !HAS_CONTROL_CHAR_RE.test(rawSlug)
+        ? rawSlug.trim()
+        : '';
+    if (
+      !cleanSlug ||
+      cleanSlug.length > 200 ||
+      cleanSlug === '.' ||
+      cleanSlug.includes('..') ||
+      cleanSlug.includes('/') ||
+      cleanSlug.includes('\\') ||
+      cleanSlug.includes('?') ||
+      cleanSlug.includes('#') ||
+      cleanSlug.includes('%') ||
+      HAS_WHITESPACE_RE.test(cleanSlug) ||
+      UNSAFE_KEYS.has(cleanSlug.toLowerCase())
+    ) {
+      return;
+    }
+
+    const branchUrl = sanitizeSiteUrl(
+      normalizeCanonicalSiteUrl(`/${cleanCat}/${encodeURIComponent(cleanSlug)}`)
+    );
+    if (
+      !branchUrl ||
+      !branchUrl.startsWith(`${SITE_URL}/${cleanCat}/`) ||
+      branchUrl === canonicalUrl ||
+      seenUrls.has(branchUrl)
+    ) {
+      return;
+    }
+
+    const branchName =
+      cleanJsonLdText(ownProp(entry, 'display_name'), 200) ||
+      cleanJsonLdText(ownProp(entry, 'name'), 200);
+    if (!branchName) return;
+
+    seenUrls.add(branchUrl);
+    appendItem(summaryItems, {
+      name: branchName,
+      url: branchUrl,
+    });
+    if (summaryItems.length >= limit) return false;
+  });
+
+  if (summaryItems.length === 0) return null;
+
+  const listName = safeChainName
+    ? safeLocale === 'vi'
+      ? `Chi nhánh ${safeChainName}`
+      : safeLocale === 'cs'
+        ? `Pobočky ${safeChainName}`
+        : `${safeChainName} branches`
+    : safeLocale === 'vi'
+      ? 'Danh sách chi nhánh'
+      : safeLocale === 'cs'
+        ? 'Seznam poboček'
+        : 'Chain branches';
+
+  const summaryList = buildSummaryItemListNode({
+    name: listName,
+    items: summaryItems,
+    maxItems: limit,
+  });
+  if (summaryList.itemListElement.length === 0) return null;
+
+  const rawTotal = ownProp(record, 'totalBranches');
+  const numberOfItems =
+    typeof rawTotal === 'number' &&
+    Number.isSafeInteger(rawTotal) &&
+    rawTotal >= summaryList.numberOfItems &&
+    rawTotal <= 10_000_000
+      ? normalizeZero(rawTotal)
+      : summaryList.numberOfItems;
+
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'ItemList',
+    '@id': `${canonicalUrl}#branches`,
+    url: `${canonicalUrl}#chain-branches-section`,
+    name: summaryList.name,
+    numberOfItems,
+    about: { '@id': `${canonicalUrl}#entity` },
+    isPartOf: { '@id': `${canonicalUrl}#webpage` },
+    itemListElement: summaryList.itemListElement,
+  };
+}
