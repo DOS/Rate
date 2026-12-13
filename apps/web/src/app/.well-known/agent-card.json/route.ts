@@ -45,21 +45,9 @@ function assembleCorsHeaders(): Record<string, string> {
 
 function buildRateAgentCard() {
   return {
-    protocolVersion: '0.3.0',
     name: 'Rate.vn',
-    description: `Read-only Vietnamese consumer intelligence agent for Rate.vn: verified in-stock prices across 22 retail platforms and ${MCP_SUPPORTED_CATEGORY_COUNT} categories, 5-star buyer and expert ratings, EU Omnibus 30-day historical price medians, Deal Radar fake-discount audits, DOSafe scam risk signals, 6-axis Review Trust Model v2 scores, side-by-side comparisons, and multi-store Combo Cart optimization.`,
+    description: `Read-only Vietnamese consumer intelligence discovery card for Rate.vn: verified in-stock prices across 22 retail platforms and ${MCP_SUPPORTED_CATEGORY_COUNT} categories, 5-star buyer and expert ratings, EU Omnibus 30-day historical price medians, Deal Radar fake-discount audits, DOSafe scam risk signals, 6-axis Review Trust Model v2 scores, side-by-side comparisons, and multi-store Combo Cart optimization. Live read-only access is exposed via MCP Streamable HTTP, OpenAPI REST v1, and HTTP Accept: text/markdown content negotiation declared in capabilities.extensions.`,
     url: CANONICAL_RATE_ORIGIN,
-    preferredTransport: 'HTTP+JSON',
-    additionalInterfaces: [
-      {
-        url: `${CANONICAL_RATE_ORIGIN}/api/mcp`,
-        transport: 'MCP',
-      },
-      {
-        url: `${CANONICAL_RATE_ORIGIN}/api/v1/rate`,
-        transport: 'HTTP+JSON',
-      },
-    ],
     version: MCP_SERVER_INFO.version,
     provider: {
       organization: 'Rate.vn (DOS Open-Core)',

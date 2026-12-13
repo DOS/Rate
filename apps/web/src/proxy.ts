@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import createMiddleware from 'next-intl/middleware';
+import { isRatingCriterionKey } from '@repo/shared-data/rules';
 
 import {
   CSP_HEADER,
@@ -69,6 +70,91 @@ const DEALS_MARKDOWN_PLATFORM_SLUGS: ReadonlySet<string> = new Set([
   'memoryzone',
   'anphatpc',
 ]);
+const LEADERBOARD_BASE_CRITERIA: ReadonlySet<string> = new Set([
+  'combined',
+  'user',
+  'expert',
+  'screen',
+  'performance',
+  'camera',
+  'battery',
+  'value',
+]);
+
+function normalizeValidatedParam(
+  raw: string | null,
+  predicate: (normalized: string) => boolean
+): string | null {
+  if (
+    raw === null ||
+    raw.length === 0 ||
+    raw.length > 64 ||
+    hasControlOrLoneSurrogate(raw)
+  ) {
+    return null;
+  }
+  const normalized = raw.trim().toLowerCase();
+  if (
+    normalized.length === 0 ||
+    isProtoPollutionKey(normalized) ||
+    !predicate(normalized)
+  ) {
+    return null;
+  }
+  return normalized;
+}
+
+/**
+ * Extracts validated resource-selecting query parameters for a normalized
+ * Markdown-negotiable path so direct Markdown rewrites and HTML
+ * `rel="alternate"; type="text/markdown"` Link headers stay aligned.
+ */
+function extractMarkdownResourceParams(
+  cleanPath: string,
+  searchParams: URLSearchParams
+): URLSearchParams {
+  const params = new URLSearchParams();
+  if (cleanPath === '/leaderboard') {
+    const cat = normalizeValidatedParam(
+      searchParams.get('cat'),
+      isCanonicalCategorySlug
+    );
+    if (cat) params.set('cat', cat);
+    const criterion = normalizeValidatedParam(
+      searchParams.get('criterion'),
+      (value) =>
+        LEADERBOARD_BASE_CRITERIA.has(value) || isRatingCriterionKey(value)
+    );
+    if (criterion) params.set('criterion', criterion);
+    return params;
+  }
+  if (cleanPath === '/deals') {
+    const cat = normalizeValidatedParam(
+      searchParams.get('cat'),
+      isCanonicalCategorySlug
+    );
+    if (cat) params.set('cat', cat);
+    const platform = normalizeValidatedParam(
+      searchParams.get('platform'),
+      (value) => DEALS_MARKDOWN_PLATFORM_SLUGS.has(value)
+    );
+    if (platform) params.set('platform', platform);
+    return params;
+  }
+  const negotiableSegments = cleanPath.slice(1).split('/');
+  if (
+    negotiableSegments.length === 2 &&
+    negotiableSegments[0] !== 'businesses' &&
+    negotiableSegments[0] !== 'compare' &&
+    negotiableSegments[0] !== 'merchants'
+  ) {
+    const cleanV = cleanVariantKey(searchParams.get('v'));
+    if (cleanV && !isUnsafeCatalogSlugKey(cleanV)) {
+      params.set('v', cleanV);
+    }
+  }
+  return params;
+}
 
 function hasLoneSurrogate(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -540,61 +626,12 @@ export function localeProxy(req: NextRequest): NextResponse {
     const markdownUrl = new URL('/api/v1/rate/markdown', req.nextUrl.origin);
     markdownUrl.searchParams.set('path', cleanNegotiablePath);
     markdownUrl.searchParams.set('locale', markdownLocale);
-    if (cleanNegotiablePath === '/leaderboard') {
-      const catParam = req.nextUrl.searchParams.get('cat');
-      if (catParam !== null && catParam.length > 0) {
-        markdownUrl.searchParams.set('cat', catParam.slice(0, 64));
-      }
-      const criterionParam = req.nextUrl.searchParams.get('criterion');
-      if (criterionParam !== null && criterionParam.length > 0) {
-        markdownUrl.searchParams.set('criterion', criterionParam.slice(0, 64));
-      }
-    } else if (cleanNegotiablePath === '/deals') {
-      const catParam = req.nextUrl.searchParams.get('cat');
-      if (
-        catParam !== null &&
-        catParam.length > 0 &&
-        catParam.length <= 64 &&
-        !hasControlOrLoneSurrogate(catParam)
-      ) {
-        const normalizedCat = catParam.trim().toLowerCase();
-        if (
-          normalizedCat.length > 0 &&
-          !isProtoPollutionKey(normalizedCat) &&
-          isCanonicalCategorySlug(normalizedCat)
-        ) {
-          markdownUrl.searchParams.set('cat', normalizedCat);
-        }
-      }
-      const platformParam = req.nextUrl.searchParams.get('platform');
-      if (
-        platformParam !== null &&
-        platformParam.length > 0 &&
-        platformParam.length <= 64 &&
-        !hasControlOrLoneSurrogate(platformParam)
-      ) {
-        const normalizedPlatform = platformParam.trim().toLowerCase();
-        if (
-          normalizedPlatform.length > 0 &&
-          !isProtoPollutionKey(normalizedPlatform) &&
-          DEALS_MARKDOWN_PLATFORM_SLUGS.has(normalizedPlatform)
-        ) {
-          markdownUrl.searchParams.set('platform', normalizedPlatform);
-        }
-      }
-    } else {
-      const negotiableSegments = cleanNegotiablePath.slice(1).split('/');
-      if (
-        negotiableSegments.length === 2 &&
-        negotiableSegments[0] !== 'businesses' &&
-        negotiableSegments[0] !== 'compare' &&
-        negotiableSegments[0] !== 'merchants'
-      ) {
-        const cleanV = cleanVariantKey(req.nextUrl.searchParams.get('v'));
-        if (cleanV && !isUnsafeCatalogSlugKey(cleanV)) {
-          markdownUrl.searchParams.set('v', cleanV);
-        }
-      }
+    const resourceParams = extractMarkdownResourceParams(
+      cleanNegotiablePath,
+      req.nextUrl.searchParams
+    );
+    for (const [key, value] of resourceParams.entries()) {
+      markdownUrl.searchParams.set(key, value);
     }
     const requestHeaders = new Headers(req.headers);
     requestHeaders.set(
@@ -709,9 +746,17 @@ export function localeProxy(req: NextRequest): NextResponse {
     }
     appendLinkHeader(response, API_DISCOVERY_LINK_HEADER);
     if (cleanMarkdownPath && !isAlreadyMarkdown) {
+      const alternateParams = extractMarkdownResourceParams(
+        cleanMarkdownPath,
+        req.nextUrl.searchParams
+      );
+      const alternateQuery = alternateParams.toString();
+      const alternateHref = alternateQuery
+        ? `${CANONICAL_RATE_ORIGIN}${cleanMarkdownPath}?${alternateQuery}`
+        : `${CANONICAL_RATE_ORIGIN}${cleanMarkdownPath}`;
       appendLinkHeader(
         response,
-        `<${CANONICAL_RATE_ORIGIN}${cleanMarkdownPath}>; rel="alternate"; type="text/markdown"`
+        `<${alternateHref}>; rel="alternate"; type="text/markdown"`
       );
     }
   }

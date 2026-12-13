@@ -728,6 +728,55 @@ async function main() {
     );
   }
 
+  // HTML Markdown alternate Link preserves validated resource-selecting query
+  // params (leaderboard cat/criterion, deals cat/platform, product ?v=) and
+  // strips tracking, unknown, default, or unsafe params.
+  for (const [rawUrl, expectedAlternateHref] of [
+    [
+      'https://rate.vn/leaderboard?cat=laptops&criterion=camera',
+      'https://rate.vn/leaderboard?cat=laptops&criterion=camera',
+    ],
+    [
+      'https://rate.vn/LEADERBOARD/?cat=LAPTOPS&criterion=CAMERA&utm_source=x',
+      'https://rate.vn/leaderboard?cat=laptops&criterion=camera',
+    ],
+    [
+      'https://rate.vn/leaderboard?cat=__proto__&criterion=evil%0d%0a',
+      'https://rate.vn/leaderboard',
+    ],
+    [
+      'https://rate.vn/deals?cat=laptops&platform=shopee&utm_source=ai',
+      'https://rate.vn/deals?cat=laptops&platform=shopee',
+    ],
+    [
+      'https://rate.vn/deals?cat=all&platform=unknown&foo=bar',
+      'https://rate.vn/deals',
+    ],
+    [
+      'https://rate.vn/smartphones/nokia-8.1?v=128GB&utm_medium=ref',
+      'https://rate.vn/smartphones/nokia-8.1?v=128gb',
+    ],
+    [
+      'https://rate.vn/smartphones/nokia-8.1?v=../bad&cat=laptops',
+      'https://rate.vn/smartphones/nokia-8.1',
+    ],
+  ] as const) {
+    const htmlRes = localeProxy(
+      new NextRequest(rawUrl, {
+        headers: {
+          host: 'rate.vn',
+          'x-forwarded-proto': 'https',
+          accept: 'text/html',
+        },
+      })
+    );
+    assert.equal(
+      htmlRes.headers.get('link'),
+      `${expectedLinkHeader}, <${expectedAlternateHref}>; rel="alternate"; type="text/markdown"`,
+      `${rawUrl} HTML response preserves validated Markdown alternate query params`
+    );
+  }
+
   for (const nonNegotiableHtmlPath of [
     '/login',
     '/watchlist',

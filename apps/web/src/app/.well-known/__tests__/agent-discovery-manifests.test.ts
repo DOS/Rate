@@ -23,14 +23,13 @@ const TEN_POINT_RE =
 const WORDED_FIVE_STARS_RE = /\/\s*5\s+(?:stars?|sao|hvězd)\b/i;
 const LOCALE_PREFIX_URL_RE = /https:\/\/rate\.vn\/(?:vi|en|cs)(?:\/|["'\s]|$)/i;
 
-// Official A2A v0.3.0 AgentCard top-level property allowlist (additionalProperties: false).
-const A2A_V03_AGENT_CARD_KEYS = new Set([
-  'protocolVersion',
+// Allowed top-level AgentCard discovery properties (excluding A2A RPC
+// transport declarations because Rate.vn exposes read-only MCP, OpenAPI,
+// and Markdown negotiation in capabilities.extensions rather than A2A task RPC).
+const AGENT_CARD_ALLOWED_KEYS = new Set([
   'name',
   'description',
   'url',
-  'preferredTransport',
-  'additionalInterfaces',
   'iconUrl',
   'provider',
   'version',
@@ -142,7 +141,7 @@ describe('Well-known agent discovery manifests (DOS/Rate#3761)', () => {
     assert.equal(aiPluginRoute.dynamic, 'force-static');
   });
 
-  it('GET /.well-known/agent-card.json returns a strict A2A v0.3.0 read-only Agent Card', async () => {
+  it('GET /.well-known/agent-card.json returns a read-only Agent Card without unimplemented A2A RPC transport claims', async () => {
     const res = await agentCardRoute.GET();
     assert.equal(res.status, 200);
     assertDiscoveryHeaders(
@@ -155,12 +154,12 @@ describe('Well-known agent discovery manifests (DOS/Rate#3761)', () => {
     assertCleanDiscoveryJson(rawText, 'GET /.well-known/agent-card.json');
 
     const card = JSON.parse(rawText) as {
-      protocolVersion: string;
+      protocolVersion?: unknown;
       name: string;
       description: string;
       url: string;
-      preferredTransport: string;
-      additionalInterfaces: Array<{ url: string; transport: string }>;
+      preferredTransport?: unknown;
+      additionalInterfaces?: unknown;
       version: string;
       provider: { organization: string; url: string };
       iconUrl: string;
@@ -192,21 +191,30 @@ describe('Well-known agent discovery manifests (DOS/Rate#3761)', () => {
 
     for (const topKey of Object.keys(card)) {
       assert.equal(
-        A2A_V03_AGENT_CARD_KEYS.has(topKey),
+        AGENT_CARD_ALLOWED_KEYS.has(topKey),
         true,
-        `unexpected top-level key "${topKey}" violates A2A v0.3.0 schema`
+        `unexpected top-level key "${topKey}" in agent-card.json`
       );
     }
 
-    assert.equal(card.protocolVersion, '0.3.0');
+    assert.equal(
+      card.protocolVersion,
+      undefined,
+      'agent-card.json must not declare A2A protocolVersion without A2A RPC routes'
+    );
+    assert.equal(
+      card.preferredTransport,
+      undefined,
+      'agent-card.json must not advertise unimplemented A2A preferredTransport'
+    );
+    assert.equal(
+      card.additionalInterfaces,
+      undefined,
+      'agent-card.json must not advertise unimplemented A2A additionalInterfaces'
+    );
     assert.equal(card.name, 'Rate.vn');
     assert.ok(card.description.length > 40);
     assert.equal(card.url, CANONICAL_RATE_ORIGIN);
-    assert.equal(card.preferredTransport, 'HTTP+JSON');
-    assert.deepEqual(card.additionalInterfaces, [
-      { url: `${CANONICAL_RATE_ORIGIN}/api/mcp`, transport: 'MCP' },
-      { url: `${CANONICAL_RATE_ORIGIN}/api/v1/rate`, transport: 'HTTP+JSON' },
-    ]);
     assert.equal(card.version, MCP_SERVER_INFO.version);
     assert.equal(card.provider.url, CANONICAL_RATE_ORIGIN);
     assert.ok(card.provider.organization.includes('Rate.vn'));
