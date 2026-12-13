@@ -225,10 +225,30 @@ test('cached page enforced CSP blocks inline event-handler attribute via script-
       }>((resolve) => {
         const w = window as unknown as { __attrInjectedRan?: boolean };
         w.__attrInjectedRan = false;
+        let settled = false;
+        const finish = (outcome: {
+          disposition: string;
+          directive: string;
+          ran: boolean;
+        }) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(outcome);
+        };
+        // CSP3 queues `securitypolicyviolation` asynchronously; fail fast after
+        // 2s instead of hanging until Playwright's full test timeout on regression.
+        const timer = setTimeout(() => {
+          finish({
+            disposition: 'none',
+            directive: 'none',
+            ran: Boolean(w.__attrInjectedRan),
+          });
+        }, 2000);
         document.addEventListener(
           'securitypolicyviolation',
           (e) => {
-            resolve({
+            finish({
               disposition: e.disposition,
               directive: e.effectiveDirective,
               ran: Boolean(w.__attrInjectedRan),

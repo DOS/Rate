@@ -674,6 +674,31 @@ async function main() {
     }
   }
 
+  // Direct non-locale paths propagate stripped CSP headers through NextResponse.next({ request: { headers } }).
+  const directApiReq = new NextRequest('https://rate.vn/api/health', {
+    headers: {
+      host: 'rate.vn',
+      'x-forwarded-proto': 'https',
+      'content-security-policy': "script-src 'nonce-spoofed'",
+      'content-security-policy-report-only': "script-src 'nonce-spoofed-ro'",
+    },
+  });
+  const directApiRes = localeProxy(directApiReq);
+  assert.equal(
+    directApiRes.headers.get('x-middleware-request-content-security-policy'),
+    null
+  );
+  assert.equal(
+    directApiRes.headers.get(
+      'x-middleware-request-content-security-policy-report-only'
+    ),
+    null
+  );
+  assert.ok(
+    directApiRes.headers.get('x-middleware-override-headers'),
+    'direct non-locale NextResponse.next forwards modified request headers'
+  );
+
   assert.match(
     buildReportOnlyCsp('n0nce'),
     /^default-src 'self'; script-src 'self' 'nonce-n0nce' /

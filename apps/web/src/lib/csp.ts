@@ -250,8 +250,7 @@ export const CSP_HEADER = CSP_ENFORCE_HEADER;
  * Fails closed to `false` (enforce mode) on any unset, malformed, or hostile value.
  */
 export function isCspReportOnlyMode(raw?: unknown): boolean {
-  const value =
-    arguments.length === 0 ? readOwnEnv('RATE_CSP_REPORT_ONLY') : raw;
+  const value = raw === undefined ? readOwnEnv('RATE_CSP_REPORT_ONLY') : raw;
   if (
     typeof value !== 'string' ||
     value.length === 0 ||
@@ -270,9 +269,7 @@ export function isCspReportOnlyMode(raw?: unknown): boolean {
 export function resolveCspHeader(
   raw?: unknown
 ): typeof CSP_ENFORCE_HEADER | typeof CSP_REPORT_ONLY_HEADER {
-  const reportOnly =
-    arguments.length === 0 ? isCspReportOnlyMode() : isCspReportOnlyMode(raw);
-  return reportOnly ? CSP_REPORT_ONLY_HEADER : CSP_ENFORCE_HEADER;
+  return isCspReportOnlyMode(raw) ? CSP_REPORT_ONLY_HEADER : CSP_ENFORCE_HEADER;
 }
 
 /**

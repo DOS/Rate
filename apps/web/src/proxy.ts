@@ -580,7 +580,11 @@ export function localeProxy(req: NextRequest): NextResponse {
   if (isDirectNonLocalePath(pathname)) {
     req.headers.delete('content-security-policy');
     req.headers.delete('content-security-policy-report-only');
-    return NextResponse.next();
+    return NextResponse.next({
+      request: {
+        headers: req.headers,
+      },
+    });
   }
   const localePrefixMatch = pathname.match(/^\/(vi|en|cs)(\/.*)?$/i);
   if (localePrefixMatch) {
