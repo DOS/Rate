@@ -26,9 +26,21 @@ import {
   getMasterProductCategorySlug,
   getMasterProductHref,
   isCanonicalCategorySlug,
+  isPlaceCategorySlug,
   resolveCompareEffectiveUserRating,
   resolveListingPriceCurrency,
 } from '@/lib/rate-domain-core';
+import { buildCustomFieldDisplayRows } from '@/lib/custom-fields-display';
+import {
+  extractPlaceDisplayFacts,
+  formatPlaceBrandLabel,
+  formatPlaceKindLabel,
+  formatVietnamDistrictLabel,
+  formatVietnamProvinceLabel,
+  sanitizePlaceText,
+  type ItemRelationsJsonLdInput,
+  type PlaceDetail,
+} from '@/lib/place-details';
 import type {
   CanonicalCategorySlug,
   MasterProduct,
@@ -441,12 +453,499 @@ export function isMarkdownNegotiablePath(pathname: string): boolean {
   return normalizeMarkdownPath(pathname) !== null;
 }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+const MARKDOWN_UNSAFE_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+const MARKDOWN_ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const MARKDOWN_URL_DISALLOWED_RE = /[\s\p{Cc}\p{Cf}<>[\]()\\`|*~]/u;
+const IPV4_QUAD_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+const MAX_PLACE_CUSTOM_FIELD_ROWS = 16;
+const MAX_PLACE_RELATIONS = 8;
+const MAX_PLACE_RELATIONS_PER_ROLE = 4;
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
 }
 
-function ownProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+function isNonGlobalIpv4Host(rawHost: string): boolean {
+  const match = IPV4_QUAD_RE.exec(rawHost);
+  if (!match) return false;
+  const a = Number(match[1]);
+  const b = Number(match[2]);
+  const c = Number(match[3]);
+  const d = Number(match[4]);
+  if (a > 255 || b > 255 || c > 255 || d > 255) return true;
+  if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && (b === 0 || b === 168)) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a === 198 && b === 51 && c === 100) return true;
+  if (a === 203 && b === 0 && c === 113) return true;
+  return false;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) return false;
+  try {
+    if (Array.isArray(value)) return false;
+    // Touch getPrototypeOf so revoked Proxies fail closed without throwing.
+    Object.getPrototypeOf(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function ownProp(obj: unknown, key: string): unknown {
+  if (
+    MARKDOWN_UNSAFE_KEYS.has(key) ||
+    typeof obj !== 'object' ||
+    obj === null
+  ) {
+    return undefined;
+  }
+  try {
+    if (!Object.prototype.hasOwnProperty.call(obj, key)) return undefined;
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function safeDenseArray<T>(input: unknown, maxItems = 128): T[] {
+  const out: T[] = [];
+  if (
+    typeof maxItems !== 'number' ||
+    !Number.isSafeInteger(maxItems) ||
+    maxItems <= 0
+  ) {
+    return out;
+  }
+  try {
+    if (!Array.isArray(input)) return out;
+    const len = input.length;
+    if (typeof len !== 'number' || !Number.isSafeInteger(len) || len <= 0) {
+      return out;
+    }
+    const ownKeys = Object.getOwnPropertyNames(input);
+    const indices: number[] = [];
+    for (let i = 0; i < ownKeys.length; i += 1) {
+      const key = ownKeys[i];
+      if (typeof key === 'string' && MARKDOWN_ARRAY_INDEX_RE.test(key)) {
+        const idx = Number.parseInt(key, 10);
+        if (Number.isSafeInteger(idx) && idx >= 0 && idx < len) {
+          indices.push(idx);
+        }
+      }
+    }
+    indices.sort((a, b) => a - b);
+    for (let i = 0; i < indices.length; i += 1) {
+      if (out.length >= maxItems) break;
+      const idx = indices[i]!;
+      let hasOwn = false;
+      try {
+        hasOwn = Object.prototype.hasOwnProperty.call(input, idx);
+      } catch {
+        continue;
+      }
+      if (!hasOwn) continue;
+      let item: unknown;
+      try {
+        item = input[idx];
+      } catch {
+        continue;
+      }
+      if (item !== undefined) {
+        out.push(item as T);
+      }
+    }
+  } catch {
+    return out;
+  }
+  return out;
+}
+
+function safeMarkdownExternalUrl(raw: unknown): string | null {
+  const safe = safeExternalHttpUrl(raw);
+  if (!safe) return null;
+  if (
+    stripLoneUtf16Surrogates(safe) !== safe ||
+    MARKDOWN_URL_DISALLOWED_RE.test(safe)
+  ) {
+    return null;
+  }
+  try {
+    const parsed = new URL(safe);
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+    if (isNonGlobalIpv4Host(host)) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+  return safe;
+}
+
+const PLACE_RELATION_LABELS: Readonly<Record<string, string>> = {
+  part_of_chain: 'Chain',
+  developed_by: 'Developer',
+  built_by: 'Builder',
+  managed_by: 'Operator',
+};
+
+const PLACE_RELATION_DEFAULT_CATEGORIES: Readonly<Record<string, string>> = {
+  part_of_chain: 'chains',
+  developed_by: 'real-estate-developers',
+  built_by: 'real-estate-contractors',
+  managed_by: 'property-management',
+};
+
+function sanitizePlaceRelationTargetSlug(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  if (
+    stripLoneUtf16Surrogates(raw) !== raw ||
+    /[\p{Cc}\p{Cf}]/u.test(raw) ||
+    raw.length > 256
+  ) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (!isValidMarkdownSlug(trimmed, 120)) {
+    return null;
+  }
+  return trimmed;
+}
+
+function normalizeUrlWithoutQueryOrHash(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    return `${parsed.origin}${parsed.pathname}`
+      .replace(/\/+$/, '')
+      .toLowerCase();
+  } catch {
+    return rawUrl.split(/[?#]/)[0]!.replace(/\/+$/, '').toLowerCase();
+  }
+}
+
+function collectPlaceRelationLines(options: {
+  readonly itemRelations: ItemRelationsJsonLdInput;
+  readonly canonicalUrl: string;
+  readonly selfSlug: string;
+  readonly sourceCategorySlug: CanonicalCategorySlug;
+}): { readonly lines: string[]; readonly chainNamesLower: Set<string> } {
+  const lines: string[] = [];
+  const chainNamesLower = new Set<string>();
+  const rawRelations = options.itemRelations;
+  if (!rawRelations) return { lines, chainNamesLower };
+
+  let forwardList: unknown[];
+  if (safeIsArray(rawRelations)) {
+    forwardList = safeDenseArray<unknown>(rawRelations, 32);
+  } else if (isPlainRecord(rawRelations)) {
+    forwardList = safeDenseArray<unknown>(ownProp(rawRelations, 'forward'), 32);
+  } else {
+    return { lines, chainNamesLower };
+  }
+  if (forwardList.length === 0) return { lines, chainNamesLower };
+
+  const normalizedSelfUrl = normalizeUrlWithoutQueryOrHash(
+    typeof options.canonicalUrl === 'string' ? options.canonicalUrl : ''
+  );
+  const normalizedSelfSlug =
+    typeof options.selfSlug === 'string'
+      ? options.selfSlug.trim().toLowerCase()
+      : '';
+
+  const grouped = new Map<string, string[]>();
+  const seenByRole = new Map<string, Set<string>>();
+  let totalAccepted = 0;
+
+  for (const rel of forwardList) {
+    if (totalAccepted >= MAX_PLACE_RELATIONS) break;
+    if (!isPlainRecord(rel)) continue;
+    const rawRelType = ownProp(rel, 'relation_type');
+    if (
+      typeof rawRelType !== 'string' ||
+      !Object.prototype.hasOwnProperty.call(PLACE_RELATION_LABELS, rawRelType)
+    ) {
+      continue;
+    }
+    const label = PLACE_RELATION_LABELS[rawRelType]!;
+    const rawItem = ownProp(rel, 'item');
+    if (!isPlainRecord(rawItem)) continue;
+
+    const targetName = sanitizePlaceText(ownProp(rawItem, 'name'), 120);
+    if (!targetName) continue;
+    const normalizedTargetName = sanitizeMarkdownPlain(targetName, 120);
+    const escapedName = escapeMarkdownText(targetName, 80);
+    if (!normalizedTargetName || !escapedName) continue;
+
+    const targetSlug = sanitizePlaceRelationTargetSlug(
+      ownProp(rawItem, 'slug')
+    );
+    const rawTargetCategory = ownProp(rawItem, 'category_slug');
+    const cleanTargetCategory =
+      typeof rawTargetCategory === 'string'
+        ? sanitizeMarkdownPlain(rawTargetCategory, 64).toLowerCase()
+        : '';
+    const defaultCategory =
+      rawRelType === 'part_of_chain' &&
+      options.sourceCategorySlug === 'bank-branches'
+        ? 'banks'
+        : PLACE_RELATION_DEFAULT_CATEGORIES[rawRelType];
+    const resolvedTargetCategory = isCanonicalCategorySlug(cleanTargetCategory)
+      ? cleanTargetCategory
+      : cleanTargetCategory === 'chains'
+        ? 'chains'
+        : defaultCategory;
+
+    const targetUrl =
+      targetSlug && resolvedTargetCategory
+        ? safeRateCanonicalUrl(
+            `/${resolvedTargetCategory}/${encodeURIComponent(targetSlug)}`
+          )
+        : null;
+    const normalizedTargetUrl = targetUrl
+      ? normalizeUrlWithoutQueryOrHash(targetUrl)
+      : null;
+
+    if (
+      (normalizedTargetUrl && normalizedTargetUrl === normalizedSelfUrl) ||
+      (targetSlug &&
+        normalizedSelfSlug &&
+        targetSlug.toLowerCase() === normalizedSelfSlug &&
+        (!normalizedTargetUrl ||
+          resolvedTargetCategory === options.sourceCategorySlug))
+    ) {
+      continue;
+    }
+
+    let roleSeen = seenByRole.get(label);
+    if (!roleSeen) {
+      roleSeen = new Set<string>();
+      seenByRole.set(label, roleSeen);
+    }
+    const dedupeKey = normalizedTargetUrl ?? normalizedTargetName.toLowerCase();
+    if (roleSeen.has(dedupeKey)) continue;
+
+    let roleEntries = grouped.get(label);
+    if (!roleEntries) {
+      roleEntries = [];
+      grouped.set(label, roleEntries);
+    }
+    if (roleEntries.length >= MAX_PLACE_RELATIONS_PER_ROLE) continue;
+
+    roleSeen.add(dedupeKey);
+    totalAccepted += 1;
+    if (rawRelType === 'part_of_chain') {
+      chainNamesLower.add(normalizedTargetName.toLowerCase());
+    }
+    roleEntries.push(
+      targetUrl ? `[${escapedName}](${targetUrl})` : escapedName
+    );
+  }
+
+  for (const [label, entries] of grouped) {
+    if (entries.length > 0) {
+      lines.push(`- ${label}: ${entries.join(', ')}`);
+    }
+  }
+  return { lines, chainNamesLower };
+}
+
+function buildPlaceTruthLines(options: {
+  readonly product: MasterProduct;
+  readonly categorySlug: CanonicalCategorySlug;
+  readonly locale: SupportedRateLocale;
+  readonly canonicalUrl: string;
+  readonly selfSlug: string;
+  readonly placeDetail?: PlaceDetail | null;
+  readonly itemRelations?: ItemRelationsJsonLdInput;
+}): string[] {
+  const { product, categorySlug, locale } = options;
+  const safePlaceDetail = isPlainRecord(options.placeDetail)
+    ? (options.placeDetail as unknown as PlaceDetail)
+    : null;
+
+  const rawMinPrice = ownProp(product, 'min_price');
+  const rawMaxPrice = ownProp(product, 'max_price');
+  const fallbackPriceMin =
+    typeof rawMinPrice === 'number' && Number.isFinite(rawMinPrice)
+      ? rawMinPrice
+      : null;
+  const fallbackPriceMax =
+    typeof rawMaxPrice === 'number' && Number.isFinite(rawMaxPrice)
+      ? rawMaxPrice
+      : null;
+
+  const facts = extractPlaceDisplayFacts({
+    placeDetail: safePlaceDetail,
+    branches: [],
+    categorySlug,
+    locale,
+    fallbackPriceMin,
+    fallbackPriceMax,
+  });
+
+  const rawDistrictCode = safePlaceDetail
+    ? ownProp(safePlaceDetail, 'district_code')
+    : undefined;
+  const rawProvinceCode = safePlaceDetail
+    ? ownProp(safePlaceDetail, 'province_code')
+    : undefined;
+  const districtLabel =
+    typeof rawDistrictCode === 'string'
+      ? formatVietnamDistrictLabel(rawDistrictCode, locale)
+      : null;
+  const provinceLabel =
+    typeof rawProvinceCode === 'string'
+      ? formatVietnamProvinceLabel(rawProvinceCode, locale)
+      : null;
+
+  const lines: string[] = [];
+
+  const { lines: relationLines, chainNamesLower } = collectPlaceRelationLines({
+    itemRelations: options.itemRelations,
+    canonicalUrl: options.canonicalUrl,
+    selfSlug: options.selfSlug,
+    sourceCategorySlug: categorySlug,
+  });
+  for (const relLine of relationLines) {
+    lines.push(relLine);
+  }
+
+  const rawBrand = ownProp(product, 'brand');
+  if (typeof rawBrand === 'string') {
+    const cleanRawBrand = sanitizeMarkdownPlain(
+      sanitizePlaceText(rawBrand, 64),
+      64
+    );
+    const brandLower = cleanRawBrand.toLowerCase();
+    const isStandaloneDefaultWithChain =
+      chainNamesLower.size > 0 && brandLower === 'independent';
+    if (
+      cleanRawBrand &&
+      brandLower !== 'n/a' &&
+      !isStandaloneDefaultWithChain &&
+      !chainNamesLower.has(brandLower)
+    ) {
+      const localizedBrand = formatPlaceBrandLabel(cleanRawBrand, locale);
+      const escapedBrand = escapeMarkdownText(localizedBrand, 64);
+      if (escapedBrand) {
+        lines.push(`- Brand: ${escapedBrand}`);
+      }
+    }
+  }
+
+  if (facts.cleanAddress) {
+    const escapedAddress = escapeMarkdownText(facts.cleanAddress, 300);
+    if (escapedAddress) {
+      lines.push(`- Street Address: ${escapedAddress}`);
+    }
+  }
+  if (districtLabel) {
+    const escapedDistrict = escapeMarkdownText(districtLabel, 80);
+    if (escapedDistrict) {
+      lines.push(`- District: ${escapedDistrict}`);
+    }
+  }
+  if (provinceLabel) {
+    const escapedProvince = escapeMarkdownText(provinceLabel, 80);
+    if (escapedProvince) {
+      lines.push(`- City / Province: ${escapedProvince}`);
+    }
+  }
+  if (facts.coords) {
+    lines.push(
+      `- Coordinates: ${facts.coords.latText}, ${facts.coords.lngText} ([Map](${facts.coords.mapUrl}))`
+    );
+  }
+  if (facts.safePhone) {
+    const escapedPhone = escapeMarkdownText(facts.safePhone.display, 40);
+    if (escapedPhone) {
+      lines.push(`- Phone: ${escapedPhone}`);
+    }
+  }
+  const safeWebsite = facts.safeWebsite
+    ? safeMarkdownExternalUrl(facts.safeWebsite)
+    : null;
+  if (safeWebsite) {
+    lines.push(`- Website: ${safeWebsite}`);
+  }
+  if (facts.cleanOpeningHours) {
+    const escapedHours = escapeMarkdownText(facts.cleanOpeningHours, 300);
+    if (escapedHours) {
+      lines.push(`- Opening Hours: ${escapedHours}`);
+    }
+  }
+  if (facts.cleanCuisine) {
+    const escapedCuisine = escapeMarkdownText(facts.cleanCuisine, 160);
+    if (escapedCuisine) {
+      lines.push(`- Cuisine: ${escapedCuisine}`);
+    }
+  }
+  if (facts.safeStarRating !== null) {
+    lines.push(
+      `- Official Classification: ${formatMarkdownStars5(facts.safeStarRating, locale)}`
+    );
+  }
+  if (facts.safeTier) {
+    lines.push(`- Price Tier: ${escapeMarkdownText(facts.safeTier, 16)}`);
+  }
+  if (facts.formattedPriceRange) {
+    const escapedRange = escapeMarkdownText(facts.formattedPriceRange, 120);
+    if (escapedRange) {
+      lines.push(`- Reference Price Range: ${escapedRange}`);
+    }
+  }
+
+  const rawSpecs = ownProp(product, 'specifications');
+  const rawCustomFields = isPlainRecord(rawSpecs)
+    ? ownProp(rawSpecs, 'custom_fields')
+    : undefined;
+  if (isPlainRecord(rawCustomFields)) {
+    let customRows: ReturnType<typeof buildCustomFieldDisplayRows> = [];
+    try {
+      customRows = buildCustomFieldDisplayRows(
+        rawCustomFields,
+        categorySlug,
+        locale
+      );
+    } catch {
+      customRows = [];
+    }
+    const cleanCuisineLower = facts.cleanCuisine?.trim().toLowerCase() ?? null;
+    let emittedCustomRows = 0;
+    for (const row of customRows) {
+      if (emittedCustomRows >= MAX_PLACE_CUSTOM_FIELD_ROWS) break;
+      if (row.key === 'star_rating' && facts.safeStarRating !== null) {
+        continue;
+      }
+      if (
+        row.key === 'cuisine_type' &&
+        cleanCuisineLower &&
+        row.value.trim().toLowerCase() === cleanCuisineLower
+      ) {
+        continue;
+      }
+      const escapedLabel = escapeMarkdownText(row.label, 64);
+      const escapedValue = escapeMarkdownText(row.value, 160);
+      if (escapedLabel && escapedValue) {
+        lines.push(`- ${escapedLabel}: ${escapedValue}`);
+        emittedCustomRows += 1;
+      }
+    }
+  }
+
+  return lines;
 }
 
 const LONE_UTF16_SURROGATE_RE =
@@ -458,10 +957,22 @@ function stripLoneUtf16Surrogates(value: string): string {
 
 function sanitizeMarkdownPlain(raw: unknown, maxLen = 240): string {
   if (raw == null) return '';
-  const text = typeof raw === 'string' ? raw : String(raw);
+  let text: string;
+  if (typeof raw === 'string') {
+    text = raw;
+  } else if (typeof raw === 'number' || typeof raw === 'boolean') {
+    text = String(raw);
+  } else {
+    try {
+      text = String(raw);
+    } catch {
+      return '';
+    }
+  }
   const preBounded =
     text.length > maxLen * 4 ? text.slice(0, maxLen * 4) : text;
   const sliced = preBounded
+    .replace(/\p{Cf}+/gu, '')
     .replace(/\p{Cc}+/gu, ' ')
     .replace(/[\u2013\u2014]/g, '-')
     .replace(/\s+/g, ' ')
@@ -522,6 +1033,7 @@ function finalizeMarkdown(lines: readonly string[]): string {
   const raw = `${stripLoneUtf16Surrogates(
     lines
       .join('\n')
+      .replace(/\p{Cf}+/gu, '')
       .replace(/[\u2013\u2014]/g, '-')
       .trimEnd()
   )}\n`;
@@ -941,6 +1453,8 @@ export interface RenderProductMarkdownInput {
   priceHistory?: MasterProductPriceHistorySummary | null;
   reviewSummary?: ReviewAnalysisSummary | null;
   radarSignal?: RadarSignal | null;
+  placeDetail?: PlaceDetail | null;
+  itemRelations?: ItemRelationsJsonLdInput;
   variants?: ReadonlyArray<{
     slug: string;
     variantKey?: string | null;
@@ -957,17 +1471,31 @@ export function renderProductMarkdown(
   const { product } = input;
   const categorySlug =
     input.categorySlug ?? getMasterProductCategorySlug(product);
+  const isPlace =
+    isPlaceCategorySlug(categorySlug) ||
+    ownProp(product, 'entity_type') === 'place';
   const safeItemSlug = readSafeMarkdownItemSlug(input.itemSlug);
   const safeSelectedVariantKey = isSafeMarkdownVariantKey(input.variantKey);
+  const denseVariants = safeDenseArray<{
+    slug: string;
+    variantKey?: string | null;
+    label: string;
+    minPrice?: number | null;
+  }>(input.variants, 100);
   const defaultCanonicalPath = safeItemSlug
     ? resolveCanonicalItemHref({
         slug: product.slug,
         categorySlug,
         itemSlug: safeItemSlug,
         variantKey: safeSelectedVariantKey,
-        variantCount: input.variants?.length,
+        variantCount:
+          denseVariants.length > 0 ? denseVariants.length : undefined,
       })
-    : getMasterProductHref(product);
+    : input.categorySlug &&
+        typeof product.slug === 'string' &&
+        isValidMarkdownSlug(product.slug)
+      ? `/${categorySlug}/${encodeURIComponent(product.slug)}`
+      : getMasterProductHref(product);
   const canonicalUrl = safeRateCanonicalUrl(
     input.canonicalPath || defaultCanonicalPath
   );
@@ -979,7 +1507,8 @@ export function renderProductMarkdown(
     categorySlug,
   });
 
-  const currentOffers = input.offers.filter((o) => isOfferCurrent(o));
+  const denseOffers = safeDenseArray<MerchantOffer>(input.offers, 200);
+  const currentOffers = denseOffers.filter((o) => isOfferCurrent(o));
   const safeOffers = plausibleOffers(currentOffers).filter(
     (o) => Number.isFinite(o.price_current) && o.price_current > 0
   );
@@ -993,28 +1522,41 @@ export function renderProductMarkdown(
   const authenticReviews =
     product.authentic_review_count ?? product.total_reviews ?? 0;
 
-  const saleState = saleStateOfMaster(
-    product,
-    listingCountForSaleState(input.offers.length, currentOffers.length)
-  );
-
   const lines: string[] = [
     `# ${escapeMarkdownText(displayName, 160)}`,
     '',
     `Canonical URL: ${canonicalUrl}`,
     `Category: ${categorySlug}`,
-    `Brand: ${escapeMarkdownText(product.brand, 64) || 'N/A'}`,
-    `Sale State: ${saleState}`,
+  ];
+
+  if (isPlace) {
+    const placeKind = formatPlaceKindLabel(categorySlug, locale);
+    const escapedPlaceKind = escapeMarkdownText(placeKind, 64);
+    if (escapedPlaceKind) {
+      lines.push(`Place Type: ${escapedPlaceKind}`);
+    }
+  } else {
+    const saleState = saleStateOfMaster(
+      product,
+      listingCountForSaleState(denseOffers.length, currentOffers.length)
+    );
+    lines.push(
+      `Brand: ${escapeMarkdownText(ownProp(product, 'brand'), 64) || 'N/A'}`,
+      `Sale State: ${saleState}`
+    );
+  }
+
+  lines.push(
     `Locale: ${locale}`,
     `Observed At: ${observedAt}`,
     '',
     '## Ratings (5-Star Scale)',
     '',
     `- Buyer Rating (Bayesian): ${userStars} (${formatRatingCount(authenticReviews, locale)} reviews)`,
-    `- Expert Rating: ${expertStars}`,
-  ];
+    `- Expert Rating: ${expertStars}`
+  );
 
-  const criteriaObj: unknown = product.criteria_scores;
+  const criteriaObj: unknown = ownProp(product, 'criteria_scores');
   if (isPlainRecord(criteriaObj)) {
     const criterionMeta = new Map(
       getRatingCriteria(categorySlug).map((c) => [c.key, c.label[locale]])
@@ -1044,91 +1586,130 @@ export function renderProductMarkdown(
   }
   lines.push('');
 
-  lines.push('## Price Truth & Verified Offers', '');
-  const floorPrice =
-    sortedOffers[0]?.price_current ??
-    (Number(product.min_price) > 0 ? Number(product.min_price) : null);
-  const ceilingPrice =
-    sortedOffers.length > 0
-      ? sortedOffers[sortedOffers.length - 1]!.price_current
-      : Number(product.max_price) > 0
-        ? Number(product.max_price)
-        : null;
-
-  if (floorPrice !== null) {
-    lines.push(
-      `- Verified Floor Price: ${formatListingPrice(floorPrice, currency, locale, { categorySlug })}`
-    );
-  }
-  if (ceilingPrice !== null && ceilingPrice !== floorPrice) {
-    lines.push(
-      `- Verified Max Price: ${formatListingPrice(ceilingPrice, currency, locale, { categorySlug })}`
-    );
-  }
-  if (
-    input.priceHistory?.lowestEverPrice != null &&
-    input.priceHistory.lowestEverPrice > 0
-  ) {
-    const lowStr = formatListingPrice(
-      input.priceHistory.lowestEverPrice,
-      currency,
+  if (isPlace) {
+    const placeTruthLines = buildPlaceTruthLines({
+      product,
+      categorySlug,
       locale,
-      { categorySlug }
-    );
-    const lowDate = input.priceHistory.lowestEverDate
-      ? ` on ${sanitizeMarkdownPlain(input.priceHistory.lowestEverDate, 32)}`
-      : '';
-    lines.push(`- Historical All-Time Low: ${lowStr}${lowDate}`);
+      canonicalUrl,
+      selfSlug:
+        safeItemSlug ?? (typeof product.slug === 'string' ? product.slug : ''),
+      placeDetail: input.placeDetail,
+      itemRelations: input.itemRelations,
+    });
+    if (placeTruthLines.length > 0) {
+      lines.push('## Location & Local Business Truth', '');
+      for (const placeLine of placeTruthLines) {
+        lines.push(placeLine);
+      }
+      lines.push('');
+    }
   }
-  if (input.radarSignal && input.radarSignal.verdict !== 'none') {
-    lines.push(
-      `- Deal Radar Verdict: ${escapeMarkdownText(input.radarSignal.verdict, 48)}`
-    );
-  }
-  lines.push('');
 
-  if (sortedOffers.length > 0) {
-    lines.push(
-      '| Platform | Seller | Official | Price | Seller Rating |',
-      '| --- | --- | --- | --- | --- |'
-    );
-    for (const offer of sortedOffers.slice(0, 10)) {
-      const offerCurrency = resolveListingPriceCurrency({
-        master: product,
-        categorySlug,
-        currency: offer.currency,
-      });
-      const offerPrice = formatListingPrice(
-        offer.price_current,
-        offerCurrency,
+  const hasLowestEverPrice =
+    input.priceHistory?.lowestEverPrice != null &&
+    input.priceHistory.lowestEverPrice > 0;
+  const hasActiveRadarVerdict = Boolean(
+    input.radarSignal && input.radarSignal.verdict !== 'none'
+  );
+  const showPriceTruthSection =
+    !isPlace ||
+    sortedOffers.length > 0 ||
+    hasLowestEverPrice ||
+    hasActiveRadarVerdict;
+
+  if (showPriceTruthSection) {
+    lines.push('## Price Truth & Verified Offers', '');
+    const floorPrice =
+      sortedOffers[0]?.price_current ??
+      (Number(product.min_price) > 0 ? Number(product.min_price) : null);
+    const ceilingPrice =
+      sortedOffers.length > 0
+        ? sortedOffers[sortedOffers.length - 1]!.price_current
+        : Number(product.max_price) > 0
+          ? Number(product.max_price)
+          : null;
+
+    if (floorPrice !== null) {
+      lines.push(
+        `- Verified Floor Price: ${formatListingPrice(floorPrice, currency, locale, { categorySlug })}`
+      );
+    }
+    if (ceilingPrice !== null && ceilingPrice !== floorPrice) {
+      lines.push(
+        `- Verified Max Price: ${formatListingPrice(ceilingPrice, currency, locale, { categorySlug })}`
+      );
+    }
+    if (hasLowestEverPrice && input.priceHistory?.lowestEverPrice != null) {
+      const lowStr = formatListingPrice(
+        input.priceHistory.lowestEverPrice,
+        currency,
         locale,
         { categorySlug }
       );
-      const sellerName = escapeMarkdownText(
-        offer.merchant?.name ?? offer.platform,
-        72
-      );
-      const sellerStars = formatMarkdownStars5(
-        offer.merchant?.rating_star ?? offer.rating_star,
-        locale
-      );
-      const officialLabel = offer.merchant?.is_official ? 'Yes' : 'No';
+      const lowDate = input.priceHistory.lowestEverDate
+        ? ` on ${sanitizeMarkdownPlain(input.priceHistory.lowestEverDate, 32)}`
+        : '';
+      lines.push(`- Historical All-Time Low: ${lowStr}${lowDate}`);
+    }
+    if (hasActiveRadarVerdict && input.radarSignal) {
       lines.push(
-        `| ${escapeMarkdownText(offer.platform, 32)} | ${sellerName} | ${officialLabel} | ${offerPrice} | ${sellerStars} |`
+        `- Deal Radar Verdict: ${escapeMarkdownText(input.radarSignal.verdict, 48)}`
       );
     }
     lines.push('');
+
+    if (sortedOffers.length > 0) {
+      lines.push(
+        '| Platform | Seller | Official | Price | Seller Rating |',
+        '| --- | --- | --- | --- | --- |'
+      );
+      for (const offer of sortedOffers.slice(0, 10)) {
+        const offerCurrency = resolveListingPriceCurrency({
+          master: product,
+          categorySlug,
+          currency: offer.currency,
+        });
+        const offerPrice = formatListingPrice(
+          offer.price_current,
+          offerCurrency,
+          locale,
+          { categorySlug }
+        );
+        const sellerName = escapeMarkdownText(
+          offer.merchant?.name ?? offer.platform,
+          72
+        );
+        const sellerStars = formatMarkdownStars5(
+          offer.merchant?.rating_star ?? offer.rating_star,
+          locale
+        );
+        const officialLabel = offer.merchant?.is_official ? 'Yes' : 'No';
+        lines.push(
+          `| ${escapeMarkdownText(offer.platform, 32)} | ${sellerName} | ${officialLabel} | ${offerPrice} | ${sellerStars} |`
+        );
+      }
+      lines.push('');
+    }
   }
 
-  if (input.variants && input.variants.length > 0) {
+  if (denseVariants.length > 0) {
     lines.push('## Variants', '');
-    const variantCount = input.variants.length;
-    for (const v of input.variants.slice(0, 10)) {
-      const safeVKey = isSafeMarkdownVariantKey(v.variantKey);
+    const variantCount = denseVariants.length;
+    for (const v of denseVariants.slice(0, 10)) {
+      if (!isPlainRecord(v)) continue;
+      const vSlug = ownProp(v, 'slug');
+      const vLabel = ownProp(v, 'label');
+      if (typeof vSlug !== 'string' || !isValidMarkdownSlug(vSlug, 120)) {
+        continue;
+      }
+      const safeVKey = isSafeMarkdownVariantKey(
+        ownProp(v, 'variantKey') as string | null | undefined
+      );
       const variantPath =
         safeItemSlug && safeVKey
           ? resolveCanonicalItemHref({
-              slug: v.slug,
+              slug: vSlug,
               categorySlug,
               itemSlug: safeItemSlug,
               variantKey: safeVKey,
@@ -1136,27 +1717,40 @@ export function renderProductMarkdown(
             })
           : safeItemSlug && variantCount === 1
             ? `/${categorySlug}/${encodeURIComponent(safeItemSlug)}`
-            : `/${categorySlug}/${encodeURIComponent(v.slug)}`;
+            : `/${categorySlug}/${encodeURIComponent(vSlug)}`;
       const vUrl = safeRateCanonicalUrl(variantPath);
+      const rawVMinPrice = ownProp(v, 'minPrice');
       const vPrice =
-        typeof v.minPrice === 'number' && v.minPrice > 0
-          ? ` - ${formatListingPrice(v.minPrice, currency, locale, { categorySlug })}`
+        typeof rawVMinPrice === 'number' &&
+        Number.isFinite(rawVMinPrice) &&
+        rawVMinPrice > 0
+          ? ` - ${formatListingPrice(rawVMinPrice, currency, locale, { categorySlug })}`
           : '';
-      lines.push(`- [${escapeMarkdownText(v.label, 64)}](${vUrl})${vPrice}`);
+      lines.push(`- [${escapeMarkdownText(vLabel, 64)}](${vUrl})${vPrice}`);
     }
     lines.push('');
   }
 
-  const keySpecs: unknown = product.key_specs;
+  const keySpecs: unknown = ownProp(product, 'key_specs');
   if (isPlainRecord(keySpecs)) {
-    const entries = Object.entries(keySpecs)
-      .filter(
-        ([, val]) =>
-          (typeof val === 'string' && val.trim().length > 0) ||
-          (typeof val === 'number' && Number.isFinite(val)) ||
-          typeof val === 'boolean'
-      )
-      .slice(0, 12);
+    const entries: Array<[string, string | number | boolean]> = [];
+    let specKeys: string[] = [];
+    try {
+      specKeys = Object.keys(keySpecs);
+    } catch {
+      specKeys = [];
+    }
+    for (const k of specKeys) {
+      if (entries.length >= 12) break;
+      const val = ownProp(keySpecs, k);
+      if (
+        (typeof val === 'string' && val.trim().length > 0) ||
+        (typeof val === 'number' && Number.isFinite(val)) ||
+        typeof val === 'boolean'
+      ) {
+        entries.push([k, val]);
+      }
+    }
     if (entries.length > 0) {
       lines.push('## Key Specifications', '');
       for (const [k, v] of entries) {
@@ -1177,10 +1771,10 @@ export function renderProductMarkdown(
     if (summary.ai_summary) {
       lines.push(`- Summary: ${escapeMarkdownText(summary.ai_summary, 400)}`);
     }
-    for (const pro of (summary.pros ?? []).slice(0, 3)) {
+    for (const pro of safeDenseArray<unknown>(summary.pros, 3)) {
       lines.push(`- Pro: ${escapeMarkdownText(pro, 160)}`);
     }
-    for (const con of (summary.cons ?? []).slice(0, 3)) {
+    for (const con of safeDenseArray<unknown>(summary.cons, 3)) {
       lines.push(`- Con: ${escapeMarkdownText(con, 160)}`);
     }
     lines.push('');

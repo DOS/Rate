@@ -856,7 +856,7 @@ export async function listPublicBusinessSitemapRows(
       const { data, error } = await readClient
         .schema('rate')
         .from('businesses')
-        .select('slug, updated_at')
+        .select('slug, updated_at, logo_url')
         .eq('verification_status', 'verified')
         .order('verified_at', { ascending: false, nullsFirst: false })
         .order('created_at', { ascending: false })
@@ -867,18 +867,53 @@ export async function listPublicBusinessSitemapRows(
         return offset === 0 ? [] : rows;
       }
 
-      for (const raw of data) {
+      const dataLen = data.length;
+      const ownKeys = Object.getOwnPropertyNames(data);
+      const indices: number[] = [];
+      for (let i = 0; i < ownKeys.length; i += 1) {
+        const key = ownKeys[i];
+        if (typeof key === 'string' && /^(?:0|[1-9]\d*)$/.test(key)) {
+          const idx = Number.parseInt(key, 10);
+          if (Number.isSafeInteger(idx) && idx >= 0 && idx < dataLen) {
+            indices.push(idx);
+          }
+        }
+      }
+      indices.sort((a, b) => a - b);
+
+      for (let i = 0; i < indices.length; i += 1) {
         if (rows.length >= boundedLimit) break;
-        if (!raw || typeof raw !== 'object') continue;
-        const rec = raw as Record<string, unknown>;
-        const slug = asString(rec.slug);
-        if (!slug) continue;
-        // Preserve real DB updated_at for sitemap <lastmod> (DOS/Rate#3728);
-        // keep null when absent so downstream omits <lastmod> instead of fabricating.
-        rows.push({
-          slug,
-          updated_at: asString(rec.updated_at) ?? null,
-        });
+        const idx = indices[i]!;
+        let raw: unknown;
+        try {
+          if (!Object.prototype.hasOwnProperty.call(data, idx)) continue;
+          raw = data[idx];
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+          const rec = raw as Record<string, unknown>;
+          const slug = Object.prototype.hasOwnProperty.call(rec, 'slug')
+            ? asString(rec.slug)
+            : null;
+          if (!slug) continue;
+          const updatedAt = Object.prototype.hasOwnProperty.call(
+            rec,
+            'updated_at'
+          )
+            ? (asString(rec.updated_at) ?? null)
+            : null;
+          const logoUrl = Object.prototype.hasOwnProperty.call(rec, 'logo_url')
+            ? asString(rec.logo_url)
+            : null;
+          // Preserve real DB updated_at for sitemap <lastmod> (DOS/Rate#3728) and
+          // optional verified logo_url for sitemap <image:loc> (DOS/Rate#3770);
+          // keep null/omitted when absent so downstream never fabricates values.
+          rows.push({
+            slug,
+            updated_at: updatedAt,
+            ...(logoUrl ? { logo_url: logoUrl } : {}),
+          });
+        } catch {
+          continue;
+        }
       }
 
       if (data.length < pageLimit) {

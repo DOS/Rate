@@ -29,6 +29,10 @@ type Row = Record<string, unknown> & { id: string; slug: string };
 let masterRows: Row[] = [];
 const merchantRows: Array<Record<string, unknown>> = [];
 const reviewNoiseRows: Array<Record<string, unknown>> = [];
+const placeDetailRows: Array<Record<string, unknown>> = [];
+const itemRelationsByItemId = new Map<string, Record<string, unknown>>();
+let failPlaceDetailQueries = false;
+let failItemRelationQueries = false;
 
 const jsonResponse = (status: number, json: unknown) =>
   new Response(JSON.stringify(json), {
@@ -91,6 +95,50 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 
   if (parsed.pathname === '/rest/v1/reviews') {
     return jsonResponse(200, reviewNoiseRows);
+  }
+
+  if (parsed.pathname === '/rest/v1/place_details') {
+    if (failPlaceDetailQueries) {
+      return jsonResponse(500, { message: 'place_details unavailable' });
+    }
+    const masterIdFilter = parsed.searchParams.get('master_id');
+    const acceptHeader =
+      init?.headers && !Array.isArray(init.headers)
+        ? String(
+            (init.headers as Record<string, string>)['Accept'] ??
+              (init.headers as Record<string, string>)['accept'] ??
+              ''
+          )
+        : '';
+    const matched = masterIdFilter?.startsWith('eq.')
+      ? placeDetailRows.filter(
+          (row) => row.master_id === masterIdFilter.slice(3)
+        )
+      : placeDetailRows;
+    if (acceptHeader.includes('application/vnd.pgrst.object+json')) {
+      return jsonResponse(200, matched[0] ?? null);
+    }
+    return jsonResponse(200, matched);
+  }
+
+  if (parsed.pathname === '/rest/v1/rpc/get_item_relations') {
+    if (failItemRelationQueries) {
+      return jsonResponse(500, { message: 'item_relations rpc failed' });
+    }
+    let bodyObj: Record<string, unknown> = {};
+    if (typeof init?.body === 'string') {
+      try {
+        bodyObj = JSON.parse(init.body) as Record<string, unknown>;
+      } catch {
+        bodyObj = {};
+      }
+    }
+    const itemId =
+      typeof bodyObj.p_item_id === 'string' ? bodyObj.p_item_id : '';
+    return jsonResponse(
+      200,
+      itemRelationsByItemId.get(itemId) ?? { forward: [], reverse: [] }
+    );
   }
 
   return jsonResponse(200, []);
@@ -469,6 +517,192 @@ async function run() {
         false,
         'versus markdown must not display /10 ratings'
       );
+    }
+
+    // Place detail route wires place_details + get_item_relations into Markdown Truth Card without retail boilerplate
+    {
+      const cafeItemId = '11111111-1111-4111-8111-111111111999';
+      const cafeRow = makePhone('guard-cafe-q1', {
+        name: 'Guard Cafe Le Loi',
+        brand: 'Independent',
+        entity_type: 'place',
+        item_id: cafeItemId,
+        min_price: 45_000,
+        max_price: 85_000,
+        merchant_count: 0,
+        metadata: { category_slug: 'cafes' },
+        specifications: {
+          category_slug: 'cafes',
+          custom_fields: {
+            has_wifi: true,
+            has_power_outlets: true,
+          },
+        },
+        key_specs: null,
+      });
+      masterRows = [...masterRows, cafeRow];
+      placeDetailRows.push({
+        master_id: cafeRow.id,
+        place_key: 'guard-cafe-q1',
+        branch_group_key: 'guard-cafe',
+        address: '123 Le Loi, Ben Thanh Ward',
+        province_code: 'hcm',
+        district_code: 'q1',
+        geo_lat: 10.772109,
+        geo_lng: 106.698278,
+        geohash7: 'w3gv420',
+        price_min: 45_000,
+        price_max: 85_000,
+        price_tier: '$$',
+        price_unit: 'vnd_per_person',
+        opening_hours: '07:00 - 22:00',
+        phone: '+84 28 3823 6688',
+        website: 'https://guardcafe.example.com/',
+        cuisine: null,
+        star_rating: null,
+        overture_confidence: 0.9,
+        created_at: '2026-12-01T00:00:00.000Z',
+        updated_at: '2026-12-10T00:00:00.000Z',
+      });
+      itemRelationsByItemId.set(cafeItemId, {
+        forward: [
+          {
+            relation_type: 'part_of_chain',
+            role_label: 'Chain',
+            item: {
+              id: '22222222-2222-4222-8222-222222222999',
+              slug: 'guard-coffee-chain',
+              name: 'Guard Coffee Chain',
+              category_slug: 'chains',
+              entity_type: 'organization',
+            },
+          },
+        ],
+        reverse: [],
+      });
+
+      const req = new NextRequest(
+        'https://rate.vn/api/v1/rate/markdown?path=/cafes/guard-cafe-q1&locale=en'
+      );
+      const res = await markdownMod.GET(req);
+      assert.equal(res.status, 200);
+      assert.equal(
+        res.headers.get('content-type'),
+        'text/markdown; charset=utf-8'
+      );
+      assert.equal(
+        res.headers.get('x-robots-tag'),
+        'noindex',
+        'direct /api/v1/rate/markdown hits must emit X-Robots-Tag: noindex'
+      );
+      const md = await res.text();
+      assert.equal(HAS_LONE_SURROGATE_RE.test(md), false);
+      assert.equal(
+        md.includes('\u2014') || md.includes('\u2013'),
+        false,
+        'place markdown must not contain em/en dashes'
+      );
+      assert.equal(
+        /\d+(?:[.,]\d+)?\s*\/\s*10\b/.test(
+          md.replace(/https?:\/\/[^\s)]+/g, '')
+        ),
+        false,
+        'place markdown must strictly use 5-star scale'
+      );
+      assert.ok(md.includes('## Location & Local Business Truth'));
+      assert.ok(
+        md.includes(
+          '- Chain: [Guard Coffee Chain](https://rate.vn/chains/guard-coffee-chain)'
+        ),
+        'place markdown route must wire getCachedItemRelations into Chain line'
+      );
+      assert.equal(
+        md.includes('- Brand: Independent'),
+        false,
+        'Independent brand must be suppressed when chain relation exists'
+      );
+      assert.ok(md.includes('- Street Address: 123 Le Loi, Ben Thanh Ward'));
+      assert.ok(md.includes('- District: District 1'));
+      assert.ok(md.includes('- City / Province: Ho Chi Minh City'));
+      assert.ok(md.includes('- Phone: +84 28 3823 6688'));
+      assert.ok(md.includes('- Website: https://guardcafe.example.com/'));
+      assert.ok(md.includes('- Opening Hours: 07:00 - 22:00'));
+      assert.ok(md.includes('- Price Tier: $$'));
+      assert.equal(md.includes('Brand: N/A'), false);
+      assert.equal(md.includes('Sale State:'), false);
+      assert.equal(md.includes('## Price Truth & Verified Offers'), false);
+
+      // Graceful fallback when place_details and get_item_relations return 500 errors
+      const fallbackCafeRow = makePhone('guard-cafe-degraded', {
+        name: 'Guard Cafe Degraded',
+        brand: null,
+        entity_type: 'place',
+        item_id: '33333333-3333-4333-8333-333333333999',
+        min_price: null,
+        max_price: null,
+        merchant_count: 0,
+        metadata: { category_slug: 'cafes' },
+        specifications: { category_slug: 'cafes' },
+        key_specs: null,
+      });
+      masterRows = [...masterRows, fallbackCafeRow];
+      failPlaceDetailQueries = true;
+      failItemRelationQueries = true;
+      try {
+        const degradedRes = await markdownMod.GET(
+          new NextRequest(
+            'https://rate.vn/api/v1/rate/markdown?path=/cafes/guard-cafe-degraded&locale=en'
+          )
+        );
+        assert.equal(
+          degradedRes.status,
+          200,
+          'place markdown route must degrade gracefully when place_details/item_relations fail'
+        );
+        const degradedMd = await degradedRes.text();
+        assert.ok(degradedMd.includes('## Ratings (5-Star Scale)'));
+        assert.equal(degradedMd.includes('Brand: N/A'), false);
+      } finally {
+        failPlaceDetailQueries = false;
+        failItemRelationQueries = false;
+      }
+
+      // Prototype pollution immunity: polluted Object.prototype.entity_type / item_id
+      // must not misclassify a retail product as a place
+      const proto = Object.prototype as Record<string, unknown>;
+      const prevEntityDesc = Object.getOwnPropertyDescriptor(
+        proto,
+        'entity_type'
+      );
+      const prevItemIdDesc = Object.getOwnPropertyDescriptor(proto, 'item_id');
+      try {
+        proto.entity_type = 'place';
+        proto.item_id = cafeItemId;
+        const retailRes = await markdownMod.GET(
+          new NextRequest(
+            'https://rate.vn/api/v1/rate/markdown?path=/smartphones/guard-phone-a&locale=en'
+          )
+        );
+        assert.equal(retailRes.status, 200);
+        const retailMd = await retailRes.text();
+        assert.ok(retailMd.includes('Brand: BrandA'));
+        assert.ok(retailMd.includes('Sale State:'));
+        assert.equal(
+          retailMd.includes('## Location & Local Business Truth'),
+          false
+        );
+      } finally {
+        if (prevEntityDesc) {
+          Object.defineProperty(proto, 'entity_type', prevEntityDesc);
+        } else {
+          delete proto.entity_type;
+        }
+        if (prevItemIdDesc) {
+          Object.defineProperty(proto, 'item_id', prevItemIdDesc);
+        } else {
+          delete proto.item_id;
+        }
+      }
     }
   }
 

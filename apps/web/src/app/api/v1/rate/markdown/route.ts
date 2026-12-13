@@ -4,6 +4,8 @@ import {
   computeProductRadarSignal,
   getCachedCompareMasterProducts,
   getCachedFilteredReviewCountsByMaster,
+  getCachedItemRelations,
+  getCachedMasterPlaceDetail,
   getCachedMasterProductBySlug,
   getCachedMasterProductOffers,
   getCachedMasterProductPriceHistory,
@@ -90,6 +92,7 @@ import type {
 import {
   isCanonicalCategorySlug,
   isNonRetailCategoryOrEntity,
+  isPlaceCategorySlug,
 } from '@/lib/rate-domain';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 
@@ -1076,17 +1079,40 @@ export async function GET(request: NextRequest) {
         resolvedCategory,
         storedProduct
       );
+      const ownEntityType = readOwnProperty(storedProduct, 'entity_type');
       const isNonRetail = isNonRetailCategoryOrEntity(
         resolvedCategory,
-        storedProduct.entity_type
+        typeof ownEntityType === 'string' ? ownEntityType : undefined
       );
+      const isPlace =
+        isPlaceCategorySlug(resolvedCategory) || ownEntityType === 'place';
+      const rawContextItemId = itemContext
+        ? readOwnProperty(itemContext.item, 'id')
+        : undefined;
+      const rawStoredItemId = readOwnProperty(storedProduct, 'item_id');
+      const cleanContextItemId =
+        typeof rawContextItemId === 'string'
+          ? sanitizeLoneSurrogates(rawContextItemId).trim()
+          : '';
+      const cleanStoredItemId =
+        typeof rawStoredItemId === 'string'
+          ? sanitizeLoneSurrogates(rawStoredItemId).trim()
+          : '';
+      const relationItemId = cleanContextItemId || cleanStoredItemId || null;
 
-      const [rawOffers, reviewSummary] = await Promise.all([
-        isNonRetail
-          ? Promise.resolve<MerchantOffer[]>([])
-          : getCachedMasterProductOffers(product.id),
-        getCachedMasterProductReviewSummary(product.id).catch(() => null),
-      ]);
+      const [rawOffers, reviewSummary, placeDetail, itemRelations] =
+        await Promise.all([
+          isNonRetail
+            ? Promise.resolve<MerchantOffer[]>([])
+            : getCachedMasterProductOffers(product.id),
+          getCachedMasterProductReviewSummary(product.id).catch(() => null),
+          isPlace
+            ? getCachedMasterPlaceDetail(storedProduct.id).catch(() => null)
+            : Promise.resolve(null),
+          isPlace && relationItemId
+            ? getCachedItemRelations(relationItemId).catch(() => null)
+            : Promise.resolve(null),
+        ]);
       const offers = collectDenseArrayItems<MerchantOffer>(rawOffers);
 
       const priceHistory: MasterProductPriceHistorySummary | null = isNonRetail
@@ -1151,6 +1177,8 @@ export async function GET(request: NextRequest) {
           priceHistory,
           reviewSummary,
           radarSignal,
+          placeDetail,
+          itemRelations,
           variants,
         }),
         { isNegotiated, isCookieCustomized }
