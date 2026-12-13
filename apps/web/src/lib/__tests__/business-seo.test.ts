@@ -15,6 +15,7 @@ import {
   buildBusinessDetailJsonLd,
   buildSitemapBusinessEntries,
   computeBusinessAggregateRating,
+  sanitizeSitemapBusinessImageUrl,
   type BusinessOrganizationJsonLdNode,
 } from '@/lib/business-seo';
 import sitemap, { staticEntries } from '@/app/sitemap';
@@ -190,27 +191,59 @@ async function main(): Promise<void> {
         'throwing DB client must fall back cleanly to []'
       );
 
-      // Page cap & inner row cap guard, and real DB updated_at preserved (null when absent)
-      const excessClient = createFakeSitemapReadClient([
-        {
-          data: [
-            {
-              slug: 'cellphones-com-vn',
-              updated_at: '2026-12-10T00:00:00.000Z',
+      // Page cap & inner row cap guard, and real DB updated_at + logo_url preserved (omitted when absent)
+      let selectedColumns = '';
+      const excessClient = (() => {
+        const inner = createFakeSitemapReadClient([
+          {
+            data: [
+              {
+                slug: 'cellphones-com-vn',
+                updated_at: '2026-12-10T00:00:00.000Z',
+                logo_url: 'https://cellphones.com.vn/media/logo.png',
+              },
+              { slug: 'fptshop-com-vn', updated_at: null, logo_url: null },
+              { slug: 'thegioididong-com', updated_at: null },
+            ],
+            error: null,
+          },
+        ]);
+        const origSchema = inner.client.schema.bind(inner.client);
+        return {
+          getCalls: inner.getCalls,
+          client: {
+            schema: (schemaName: string) => {
+              const s = origSchema(schemaName);
+              return {
+                from: (table: string) => {
+                  const b = s.from(table);
+                  const origSelect = b.select.bind(b);
+                  return {
+                    ...b,
+                    select: (cols: string) => {
+                      selectedColumns = cols;
+                      return origSelect(cols);
+                    },
+                  };
+                },
+              };
             },
-            { slug: 'fptshop-com-vn', updated_at: null },
-            { slug: 'thegioididong-com', updated_at: null },
-          ],
-          error: null,
-        },
-      ]);
+          } as unknown as BusinessesClient,
+        };
+      })();
       setBusinessesTestOverrides({ readClient: excessClient.client });
       const cappedRows = await listPublicBusinessSitemapRows(2);
       assert.equal(excessClient.getCalls(), 1);
+      assert.equal(
+        selectedColumns,
+        'slug, updated_at, logo_url',
+        'listPublicBusinessSitemapRows must select slug, updated_at, and logo_url'
+      );
       assert.deepEqual(cappedRows, [
         {
           slug: 'cellphones-com-vn',
           updated_at: '2026-12-10T00:00:00.000Z',
+          logo_url: 'https://cellphones.com.vn/media/logo.png',
         },
         { slug: 'fptshop-com-vn', updated_at: null },
       ]);
@@ -257,6 +290,45 @@ async function main(): Promise<void> {
         [],
         'negative limit must return []'
       );
+
+      // Hostile row (throwing getter) and Object.prototype pollution must not abort pagination or leak
+      const proto = Object.prototype as Record<string, unknown>;
+      const prevLogoDesc = Object.getOwnPropertyDescriptor(proto, 'logo_url');
+      try {
+        proto.logo_url = 'https://evil.example.com/polluted.png';
+        const throwingRow = Object.defineProperty({}, 'slug', {
+          enumerable: true,
+          get() {
+            throw new Error('boom row');
+          },
+        });
+        const resilientClient = createFakeSitemapReadClient([
+          {
+            data: [
+              throwingRow,
+              {
+                slug: 'clean-biz',
+                updated_at: '2026-12-10T00:00:00.000Z',
+              },
+            ],
+            error: null,
+          },
+        ]);
+        setBusinessesTestOverrides({ readClient: resilientClient.client });
+        const resilientRows = await listPublicBusinessSitemapRows(10);
+        assert.deepEqual(resilientRows, [
+          {
+            slug: 'clean-biz',
+            updated_at: '2026-12-10T00:00:00.000Z',
+          },
+        ]);
+      } finally {
+        if (prevLogoDesc) {
+          Object.defineProperty(proto, 'logo_url', prevLogoDesc);
+        } else {
+          delete proto.logo_url;
+        }
+      }
     } finally {
       resetBusinessesTestOverrides();
     }
@@ -338,14 +410,18 @@ async function main(): Promise<void> {
             {
               slug: 'cellphones-com-vn',
               updated_at: '2026-12-10T08:30:00.000Z',
+              logo_url:
+                'https://cellphones.com.vn/media/logo.png?w=256&fmt=png',
             },
             {
               slug: 'fptshop-com-vn',
               updated_at: '2026-12-11T14:15:00.000Z',
+              logo_url: 'http://insecure.fptshop.com.vn/logo.png',
             },
             {
               slug: 'na',
               updated_at: null,
+              logo_url: null,
             },
           ],
           error: null,
@@ -376,15 +452,30 @@ async function main(): Promise<void> {
         datedCellphones.lastModified.toISOString(),
         '2026-12-10T08:30:00.000Z'
       );
+      assert.deepEqual(
+        datedCellphones.images,
+        ['https://cellphones.com.vn/media/logo.png?w=256&amp;fmt=png'],
+        'valid HTTPS business logo_url must be XML-escaped into sitemap images'
+      );
       assert.ok(datedFpt?.lastModified instanceof Date);
       assert.equal(
         datedFpt.lastModified.toISOString(),
         '2026-12-11T14:15:00.000Z'
       );
       assert.equal(
+        datedFpt.images,
+        undefined,
+        'non-HTTPS business logo_url must omit images'
+      );
+      assert.equal(
         undatedNa?.lastModified,
         undefined,
         'business row without updated_at must omit lastModified rather than fabricate'
+      );
+      assert.equal(
+        undatedNa?.images,
+        undefined,
+        'business row without logo_url must omit images rather than fabricate'
       );
     } finally {
       resetBusinessesTestOverrides();
@@ -484,6 +575,166 @@ async function main(): Promise<void> {
       ),
       []
     );
+
+    // 4b. Business sitemap image URL XML-safety and HTTPS validation (DOS/Rate#3770)
+    assert.equal(
+      sanitizeSitemapBusinessImageUrl(
+        'https://cdn.example.com/logo.png?w=200&h=200'
+      ),
+      'https://cdn.example.com/logo.png?w=200&amp;h=200'
+    );
+    assert.equal(
+      sanitizeSitemapBusinessImageUrl(
+        'https://cdn.example.com/logos/at&amp;t.png'
+      ),
+      'https://cdn.example.com/logos/at&amp;amp;t.png',
+      'literal &amp; in stored logo URL must be preserved and XML-escaped for output'
+    );
+    assert.equal(
+      sanitizeSitemapBusinessImageUrl(
+        'https://cdn.example.com/logos/acme..png'
+      ),
+      'https://cdn.example.com/logos/acme..png',
+      'non-traversal double dots in filename must remain allowed'
+    );
+    assert.equal(
+      sanitizeSitemapBusinessImageUrl('https://0.gravatar.com/avatar/logo.png'),
+      'https://0.gravatar.com/avatar/logo.png',
+      'public DNS hostnames starting with numeric labels must remain allowed'
+    );
+    assert.equal(
+      sanitizeSitemapBusinessImageUrl('/img/businesses/cellphones.png'),
+      'https://rate.vn/img/businesses/cellphones.png'
+    );
+    assert.equal(
+      sanitizeSitemapBusinessImageUrl(
+        '/img/businesses/cellphones.png',
+        'http://rate.vn'
+      ),
+      null,
+      'root-relative logo must be rejected when baseUrl is not HTTPS'
+    );
+    assert.equal(
+      sanitizeSitemapBusinessImageUrl(
+        '/img/businesses/cellphones.png',
+        'https://rate.vn:8443'
+      ),
+      null,
+      'root-relative logo must be rejected when baseUrl uses non-standard port'
+    );
+    assert.equal(
+      sanitizeSitemapBusinessImageUrl(
+        '/img/businesses/cellphones.png',
+        'https://user:pass@rate.vn'
+      ),
+      null,
+      'root-relative logo must be rejected when baseUrl has credentials'
+    );
+    const ampOverflowUrl = `https://cdn.example.com/logo.png?${'a=1&'.repeat(500)}`;
+    assert.equal(
+      sanitizeSitemapBusinessImageUrl(ampOverflowUrl),
+      null,
+      'URL expanding past 2048 chars after & -> &amp; escaping must be rejected'
+    );
+    const unsafeLogoUrls: unknown[] = [
+      null,
+      undefined,
+      '',
+      '   ',
+      42,
+      {},
+      'http://cdn.example.com/logo.png',
+      'javascript:alert(1)',
+      'data:image/png;base64,AAAA',
+      '//evil.example.com/logo.png',
+      'https://user:pass@cdn.example.com/logo.png',
+      'https://cdn.example.com:8443/logo.png',
+      'https://cdn.example.com/logo.png#fragment',
+      'https://cdn.example.com./logo.png',
+      'https://localhost/logo.png',
+      'https://localhost./logo.png',
+      'https://127.0.0.1/logo.png',
+      'https://0177.0.0.1/logo.png',
+      'https://0x7f000001/logo.png',
+      'https://2130706433/logo.png',
+      'https://0.0.0.0/logo.png',
+      'https://0.1.2.3/logo.png',
+      'https://10.0.0.1/logo.png',
+      'https://192.168.1.1/logo.png',
+      'https://192.0.2.1/logo.png',
+      'https://198.18.0.1/logo.png',
+      'https://198.51.100.1/logo.png',
+      'https://203.0.113.1/logo.png',
+      'https://224.0.0.1/logo.png',
+      'https://240.0.0.1/logo.png',
+      'https://255.255.255.255/logo.png',
+      'https://169.254.169.254/latest/meta-data',
+      'https://172.16.0.5/logo.png',
+      'https://100.64.0.1/logo.png',
+      'https://[::1]/logo.png',
+      'https://[::ffff:127.0.0.1]/logo.png',
+      'https://internal.local/logo.png',
+      'https://service.internal/logo.png',
+      'https://host.arpa/logo.png',
+      'https://host.lan/logo.png',
+      'https://host.corp/logo.png',
+      'https://host.intranet/logo.png',
+      'https://cdn.example.com/logo.png?x=<script>alert(1)</script>',
+      'https://cdn.example.com/logo.png?x="quote"',
+      "https://cdn.example.com/logo.png?x='quote'",
+      'https://cdn.example.com/a\\b.png',
+      'https://cdn.example.com/../secret.png',
+      'https://cdn.example.com/logos/..?x=1',
+      'https://cdn.example.com/%2e%2e/secret.png',
+      'https://cdn.example.com/a/%2e%2e%2fsecret.png',
+      '/img/%2e%2e%5csecret.png',
+      'https://cdn.example.com/logo-\uD800.png',
+      'https://cdn.example.com/logo\n.png',
+      'https://cdn.example.com/logo.png\r\n',
+      '\nhttps://cdn.example.com/logo.png',
+      'https://cdn.example.com/logo\u200B.png',
+      `${' '.repeat(2100)}https://cdn.example.com/logo.png`,
+      `https://cdn.example.com/${'a'.repeat(2050)}.png`,
+    ];
+    for (const badLogo of unsafeLogoUrls) {
+      assert.equal(
+        sanitizeSitemapBusinessImageUrl(badLogo),
+        null,
+        `unsafe logo_url (${String(badLogo).slice(0, 60)}) must be rejected`
+      );
+    }
+
+    const imageEntries = buildSitemapBusinessEntries({
+      businesses: [
+        {
+          slug: 'with-valid-logo',
+          updated_at: null,
+          logo_url: 'https://cdn.example.com/a.png?v=1&s=2',
+        },
+        {
+          slug: 'with-relative-logo',
+          updated_at: null,
+          logo_url: '/img/businesses/rel.png',
+        },
+        {
+          slug: 'with-bad-logo',
+          updated_at: null,
+          logo_url: 'http://cdn.example.com/insecure.png',
+        },
+        {
+          slug: 'without-logo',
+          updated_at: null,
+        },
+      ],
+    });
+    assert.deepEqual(imageEntries[0]?.images, [
+      'https://cdn.example.com/a.png?v=1&amp;s=2',
+    ]);
+    assert.deepEqual(imageEntries[1]?.images, [
+      'https://rate.vn/img/businesses/rel.png',
+    ]);
+    assert.equal(imageEntries[2]?.images, undefined);
+    assert.equal(imageEntries[3]?.images, undefined);
   }
 
   // 5. Organization JSON-LD structure, verified sameAs, no inferred areaServed, and strict 5-star rating

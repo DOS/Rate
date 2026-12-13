@@ -23,6 +23,11 @@ const MAX_SITEMAP_URL_LENGTH = 2_048;
 const MAX_SAME_AS_URLS = 4;
 const ARRAY_INDEX_KEY_RE = /^(?:0|[1-9]\d*)$/;
 const CONTROL_CHAR_RE = /[\p{Cc}\p{Cf}]/u;
+const XML_UNSAFE_IMAGE_URL_RE = /[\s\p{Cc}\p{Cf}<>'"\\]/u;
+const DOT_DOT_PATH_SEGMENT_RE =
+  /(?:^|[\\/]|%2f|%5c)(?:\.|%2e){2}(?:[\\/?]|%2f|%5c|$)/i;
+const IPV4_QUAD_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+const TRAILING_DOTS_RE = /\.+$/;
 const LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
@@ -248,9 +253,149 @@ function isVerifiedTimestamp(value: unknown): boolean {
   return Number.isFinite(parsed);
 }
 
+function isNonGlobalIpv4(host: string): boolean {
+  const match = IPV4_QUAD_RE.exec(host);
+  if (!match) return false;
+  const a = Number(match[1]);
+  const b = Number(match[2]);
+  const c = Number(match[3]);
+  const d = Number(match[4]);
+  if (a > 255 || b > 255 || c > 255 || d > 255) return true;
+  if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && (b === 0 || b === 168)) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a === 198 && b === 51 && c === 100) return true;
+  if (a === 203 && b === 0 && c === 113) return true;
+  return false;
+}
+
+function isPrivateOrLocalHostname(rawHost: string): boolean {
+  if (!rawHost || rawHost.endsWith('.')) return true;
+  const host = rawHost.toLowerCase().replace(TRAILING_DOTS_RE, '');
+  return (
+    !host ||
+    !host.includes('.') ||
+    host === 'localhost' ||
+    host === '::1' ||
+    host === '[::1]' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.arpa') ||
+    host.endsWith('.lan') ||
+    host.endsWith('.corp') ||
+    host.endsWith('.intranet') ||
+    host.startsWith('[') ||
+    isNonGlobalIpv4(host)
+  );
+}
+
+/**
+ * Validates and normalizes a verified business `logo_url` for Next.js sitemap
+ * `<image:loc>` XML serialization. Accepts HTTPS external public origins or
+ * HTTPS first-party root-relative paths, rejects non-HTTPS schemes, credentials,
+ * non-standard ports, fragments, private/loopback/non-global hosts, path
+ * traversal, lone surrogates, and XML-unsafe chars, and XML-escapes `&` to `&amp;`.
+ */
+export function sanitizeSitemapBusinessImageUrl(
+  rawUrl: unknown,
+  rawBaseUrl: string = SITE_URL
+): string | null {
+  if (typeof rawUrl !== 'string' || typeof rawBaseUrl !== 'string') {
+    return null;
+  }
+  if (
+    rawUrl.length > MAX_SITEMAP_URL_LENGTH ||
+    rawBaseUrl.length > MAX_SITEMAP_URL_LENGTH ||
+    CONTROL_CHAR_RE.test(rawUrl) ||
+    CONTROL_CHAR_RE.test(rawBaseUrl) ||
+    hasLoneSurrogate(rawUrl) ||
+    hasLoneSurrogate(rawBaseUrl)
+  ) {
+    return null;
+  }
+  const cleaned = rawUrl.trim();
+  const cleanedBase = stripTrailingSlashes(rawBaseUrl.trim());
+  if (
+    !cleaned ||
+    XML_UNSAFE_IMAGE_URL_RE.test(cleaned) ||
+    cleaned.startsWith('//') ||
+    DOT_DOT_PATH_SEGMENT_RE.test(cleaned)
+  ) {
+    return null;
+  }
+
+  try {
+    let parsed: URL;
+    if (cleaned.startsWith('/')) {
+      if (!cleanedBase || /[\s\p{Cc}\p{Cf}]/u.test(cleanedBase)) {
+        return null;
+      }
+      const baseParsed = new URL(cleanedBase);
+      if (
+        baseParsed.protocol !== 'https:' ||
+        baseParsed.username ||
+        baseParsed.password ||
+        baseParsed.port !== '' ||
+        baseParsed.search !== '' ||
+        baseParsed.hash !== '' ||
+        isPrivateOrLocalHostname(baseParsed.hostname)
+      ) {
+        return null;
+      }
+      parsed = new URL(cleaned, baseParsed.origin);
+      if (
+        parsed.protocol !== 'https:' ||
+        parsed.origin !== baseParsed.origin ||
+        parsed.username ||
+        parsed.password ||
+        parsed.port !== '' ||
+        parsed.hash !== ''
+      ) {
+        return null;
+      }
+    } else {
+      parsed = new URL(cleaned);
+      if (
+        parsed.protocol !== 'https:' ||
+        parsed.username ||
+        parsed.password ||
+        parsed.port !== '' ||
+        parsed.hash !== '' ||
+        isPrivateOrLocalHostname(parsed.hostname)
+      ) {
+        return null;
+      }
+    }
+
+    if (DOT_DOT_PATH_SEGMENT_RE.test(parsed.pathname)) {
+      return null;
+    }
+
+    const serialized = parsed.toString();
+    if (
+      !serialized ||
+      hasLoneSurrogate(serialized) ||
+      XML_UNSAFE_IMAGE_URL_RE.test(serialized)
+    ) {
+      return null;
+    }
+
+    // Next.js resolveSitemap interpolates <image:loc> without XML escaping.
+    const escaped = serialized.replace(/&/g, '&amp;');
+    return escaped.length <= MAX_SITEMAP_URL_LENGTH ? escaped : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface BusinessSitemapRowInput {
   readonly slug: string;
   readonly updated_at: string | null;
+  readonly logo_url?: string | null;
 }
 
 export interface BuildSitemapBusinessEntriesOptions {
@@ -304,9 +449,14 @@ export function buildSitemapBusinessEntries(
     const lastModified = safeRowLastModified(
       safeGetOwn(rawBusiness, 'updated_at')
     );
+    const safeImage = sanitizeSitemapBusinessImageUrl(
+      safeGetOwn(rawBusiness, 'logo_url'),
+      cleanBaseUrl
+    );
     entries.push({
       url: entryUrl,
       ...(lastModified ? { lastModified } : {}),
+      ...(safeImage ? { images: [safeImage] } : {}),
       changeFrequency: 'daily',
       priority: 0.82,
     });
