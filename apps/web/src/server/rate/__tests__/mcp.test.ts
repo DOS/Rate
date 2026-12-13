@@ -583,7 +583,11 @@ async function runMcpTestSuite() {
     id: number;
     result: {
       protocolVersion: string;
-      capabilities: { tools: { listChanged: boolean } };
+      capabilities: {
+        tools: { listChanged: boolean };
+        resources: { subscribe: boolean; listChanged: boolean };
+        prompts: { listChanged: boolean };
+      };
       serverInfo: { name: string; version: string };
     };
   };
@@ -591,6 +595,13 @@ async function runMcpTestSuite() {
   assert.equal(initBody.id, 1);
   assert.equal(initBody.result.protocolVersion, '2025-06-18');
   assert.equal(initBody.result.capabilities.tools.listChanged, false);
+  assert.deepEqual(initBody.result.capabilities.resources, {
+    subscribe: false,
+    listChanged: false,
+  });
+  assert.deepEqual(initBody.result.capabilities.prompts, {
+    listChanged: false,
+  });
   assert.equal(initBody.result.serverInfo.name, 'rate-vn-shopping-mcp');
   assert.equal(initBody.result.serverInfo.version, '1.1.0');
   assert.equal(MCP_SERVER_INFO.version, '1.1.0');
@@ -1421,7 +1432,9 @@ async function runMcpTestSuite() {
 
   // Unknown method (-32601) and unknown tool (-32602)
   const unknownMethodRes = await handleMcpHttpPost(
-    makeMcpRequest('{"jsonrpc":"2.0","id":9,"method":"resources/list"}'),
+    makeMcpRequest(
+      '{"jsonrpc":"2.0","id":9,"method":"sampling/createMessage"}'
+    ),
     { readers, rateLimiter: limiter, auditUrlRateLimiter: auditLimiter }
   );
   assert.equal(
