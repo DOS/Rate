@@ -5,8 +5,31 @@ import { hasReviewRiskEvidence } from './merchant-risk-tone';
 // its API (/api/v1/rate/merchants/directory) and the explorer. The page and
 // the explorer used to ship and filter every store client-side (DOS/Rate#452).
 
-/** Stores per directory page (initial render and each "show more"). */
+/** Stores per directory page (each API page and "show more"). */
 export const MERCHANT_PAGE_SIZE = 48;
+
+/** Initial SSR slice for /merchants (matches JSON-LD ItemList maxItems: 15). */
+export const MERCHANT_INITIAL_SSR_SIZE = 15;
+
+/**
+ * Canonical multi-seller e-commerce marketplaces shown as platform filter
+ * pills on /merchants. Direct 1P retail chains (tgdd, cellphones, fptshop,
+ * etc.) are excluded from marketplace pills and remain searchable by name
+ * or via /chains (DOS/Rate#3783).
+ */
+export const MULTI_SELLER_MARKETPLACE_PLATFORMS = [
+  'shopee',
+  'lazada',
+  'tiki',
+  'tiktok',
+] as const;
+
+export type MultiSellerMarketplacePlatform =
+  (typeof MULTI_SELLER_MARKETPLACE_PLATFORMS)[number];
+
+const MULTI_SELLER_MARKETPLACE_SET: ReadonlySet<string> = new Set(
+  MULTI_SELLER_MARKETPLACE_PLATFORMS
+);
 
 export type MerchantSortOption =
   'trust_desc' | 'products_desc' | 'seeding_asc' | 'followers_desc';
@@ -305,6 +328,56 @@ function isValidMerchantPlatform(raw: string): boolean {
   return (
     SAFE_PLATFORM_FILTER_REGEX.test(raw) && !DISALLOWED_PLATFORM_RE.test(raw)
   );
+}
+
+/** Returns true when `platform` normalizes to a real multi-seller marketplace. */
+export function isMultiSellerMarketplace(platform: unknown): boolean {
+  return MULTI_SELLER_MARKETPLACE_SET.has(normalizeToken(platform));
+}
+
+function isNativeMap(value: unknown): value is ReadonlyMap<unknown, unknown> {
+  if (!value || typeof value !== 'object') return false;
+  try {
+    Map.prototype.has.call(value, '');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Returns only populated real multi-seller marketplaces (count > 0) in
+ * canonical order, hiding zero-count marketplaces (e.g. tiktok: 0) and
+ * excluding 1P direct retail chains (DOS/Rate#3783).
+ */
+export function getPopulatedMarketplacePlatforms(
+  platformCounts:
+    | Readonly<Record<string, number>>
+    | ReadonlyMap<string, number>
+    | null
+    | undefined
+): MultiSellerMarketplacePlatform[] {
+  if (!platformCounts || typeof platformCounts !== 'object') return [];
+  const populated: MultiSellerMarketplacePlatform[] = [];
+  const isMap = isNativeMap(platformCounts);
+  const plainRecord =
+    !isMap && isPlainRecord(platformCounts) ? platformCounts : null;
+  if (!isMap && !plainRecord) return [];
+  for (let i = 0; i < MULTI_SELLER_MARKETPLACE_PLATFORMS.length; i += 1) {
+    const platform = MULTI_SELLER_MARKETPLACE_PLATFORMS[i]!;
+    let rawCount: unknown;
+    try {
+      rawCount = isMap
+        ? Map.prototype.get.call(platformCounts, platform)
+        : ownProp(plainRecord!, platform);
+    } catch {
+      rawCount = undefined;
+    }
+    if (toSafeCount(rawCount) > 0) {
+      appendItem(populated, platform);
+    }
+  }
+  return populated;
 }
 
 function isOfficialMerchantFlag(value: unknown): boolean {
