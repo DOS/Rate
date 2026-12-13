@@ -23,12 +23,15 @@ import {
   SITE_URL,
   absoluteUrl,
   buildBreadcrumbListNode,
+  buildCompareVersusWebPageNode,
   buildOgTruthCardImage,
+  cleanJsonLdText,
   defaultOpenGraph,
   defaultTwitterCard,
   fitNamesTitle,
   fitTitle,
   fitDescription,
+  normalizeCanonicalSiteUrl,
 } from '@/lib/seo';
 import { scoreMasterProductForLeaderboard } from '@/lib/leaderboard-engine';
 import { Badge } from '@/components/ui/badge';
@@ -209,18 +212,28 @@ export function buildVersusItemListSchema(
       | 'metadata'
       | 'specifications'
     >;
-  }>
+  }>,
+  canonicalPath?: string
 ) {
-  return {
-    '@context': 'https://schema.org',
-    '@type': 'ItemList',
-    name: `${nameA} vs ${nameB}`,
-    numberOfItems: entries.length,
-    itemListElement: entries.map((entry, idx) => ({
-      '@type': 'ListItem',
-      position: idx + 1,
-      name: entry.name,
-      url: `https://rate.vn${getMasterProductHref({
+  const cleanNameA = cleanJsonLdText(nameA, 120);
+  const cleanNameB = cleanJsonLdText(nameB, 120);
+  const listId =
+    typeof canonicalPath === 'string' && canonicalPath.trim()
+      ? `${normalizeCanonicalSiteUrl(canonicalPath)}#itemlist`
+      : undefined;
+  const itemListElement: Array<{
+    readonly '@type': 'ListItem';
+    readonly position: number;
+    readonly name: string;
+    readonly url: string;
+  }> = [];
+  if (Array.isArray(entries)) {
+    for (let i = 0; i < entries.length; i += 1) {
+      if (!Object.hasOwn(entries, i)) continue;
+      const entry = entries[i];
+      if (!entry || typeof entry !== 'object' || !entry.product) continue;
+      const categorySlug = getMasterProductCategorySlug(entry.product);
+      const href = getMasterProductHref({
         ...entry.product,
         slug: catalogRowSlug(entry.product),
         metadata: {
@@ -229,10 +242,26 @@ export function buildVersusItemListSchema(
           !Array.isArray(entry.product.metadata)
             ? entry.product.metadata
             : {}),
-          category_slug: getMasterProductCategorySlug(entry.product),
+          category_slug: categorySlug,
         },
-      })}`,
-    })),
+      });
+      const canonicalUrl = normalizeCanonicalSiteUrl(`${SITE_URL}${href}`);
+      const cleanEntryName = cleanJsonLdText(entry.name, 200);
+      itemListElement.push({
+        '@type': 'ListItem',
+        position: itemListElement.length + 1,
+        name: cleanEntryName,
+        url: canonicalUrl,
+      });
+    }
+  }
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'ItemList',
+    ...(listId ? { '@id': listId } : {}),
+    name: `${cleanNameA} vs ${cleanNameB}`,
+    numberOfItems: itemListElement.length,
+    itemListElement,
   };
 }
 
@@ -428,13 +457,29 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
   );
 
   // Summary ItemList: each item links to its product page, which carries the
-  // Product markup (DOS/Rate#1059).
+  // Product markup (DOS/Rate#1059). Linked from WebPage via @id (DOS/Rate#3748).
   const itemListSchema = buildVersusItemListSchema(
     itemProdA.name,
     itemProdB.name,
-    [scoreA, scoreB]
+    [scoreA, scoreB],
+    canonicalPath
   );
   const { '@context': _itemListContext, ...itemListNode } = itemListSchema;
+  const versusTitle = `${itemProdA.name} vs ${itemProdB.name}`;
+  const versusDescription = fitDescription(
+    t('versusMetaDescription', {
+      nameA: itemProdA.name,
+      nameB: itemProdB.name,
+    }),
+    lang
+  );
+  const webPageNode = buildCompareVersusWebPageNode({
+    canonicalPath,
+    name: versusTitle,
+    description: versusDescription,
+    locale: lang,
+    mainEntityId: itemListNode['@id'],
+  });
   const breadcrumbNode = buildBreadcrumbListNode([
     {
       name: safeNavLabel(tNav, 'home', HOME_BREADCRUMB_FALLBACK[lang]),
@@ -445,13 +490,17 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
       item: `${SITE_URL}/compare`,
     },
     {
-      name: `${itemProdA.name} vs ${itemProdB.name}`,
+      name: versusTitle,
       item: absoluteUrl(canonicalPath),
     },
   ]);
   const structuredData = {
     '@context': 'https://schema.org',
-    '@graph': [...(breadcrumbNode ? [breadcrumbNode] : []), itemListNode],
+    '@graph': [
+      ...(breadcrumbNode ? [breadcrumbNode] : []),
+      webPageNode,
+      itemListNode,
+    ],
   };
 
   return (

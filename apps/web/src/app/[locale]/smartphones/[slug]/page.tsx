@@ -162,7 +162,9 @@ import {
   buildProductNotesItemList,
   buildVerifiedReviewJsonLdNodes,
   cleanJsonLdText,
+  computeOfferPriceValidUntil,
   productJsonLdImagesOrCard,
+  resolveProductJsonLdIdentifiers,
   defaultOpenGraph,
   defaultTwitterCard,
   fitTitle,
@@ -1153,13 +1155,44 @@ export async function ProductDetailView({
     3
   );
   const cleanCategoryLabel = cleanJsonLdText(localizedCategoryLabel, 120);
+  const offerFallbackTimestamp =
+    itemPage?.item.updated_at ?? product.updated_at ?? null;
+  const offerPriceValidUntil = computeOfferPriceValidUntil([
+    ...inStockOffers.map((o) => o.observed_at),
+    offerFallbackTimestamp,
+  ]);
   const verifiedJsonLdOffers =
     !isNonRetailEntity &&
     !isServiceEntity &&
     currentMinPrice > 0 &&
     effectiveCurrency === 'VND'
-      ? sanitizeJsonLdOffers(inStockOffers, isPhysicalProduct, 5)
+      ? sanitizeJsonLdOffers(
+          inStockOffers,
+          isPhysicalProduct,
+          5,
+          offerFallbackTimestamp
+        )
       : [];
+  const productJsonLdIdentifiers =
+    !isNonRetailEntity && !isServiceEntity
+      ? resolveProductJsonLdIdentifiers({
+          entityType:
+            product.entity_type ?? (isPhysicalProduct ? 'product' : null),
+          slug: product.slug,
+          modelKey: product.model_key,
+          model: product.model,
+          metadata:
+            product.metadata &&
+            typeof product.metadata === 'object' &&
+            !Array.isArray(product.metadata)
+              ? (product.metadata as Record<string, unknown>)
+              : null,
+          specifications:
+            specs && typeof specs === 'object' && !Array.isArray(specs)
+              ? (specs as Record<string, unknown>)
+              : null,
+        })
+      : {};
 
   const itemGroupNode =
     itemPage && isItemGroup
@@ -1288,6 +1321,9 @@ export async function ProductDetailView({
                     ...(heroStats.sellerCount > 0
                       ? { availability: 'https://schema.org/InStock' }
                       : {}),
+                    ...(offerPriceValidUntil
+                      ? { priceValidUntil: offerPriceValidUntil }
+                      : {}),
                   },
                 }
               : {}),
@@ -1309,6 +1345,7 @@ export async function ProductDetailView({
               '@type': 'Brand',
               name: product.brand,
             },
+            ...productJsonLdIdentifiers,
             ...(cleanCategoryLabel ? { category: cleanCategoryLabel } : {}),
             url: canonicalUrl,
             description: productDescription,
@@ -1327,6 +1364,9 @@ export async function ProductDetailView({
                     // the model are one offer to a shopper.
                     offerCount: sellerCount,
                     availability: 'https://schema.org/InStock',
+                    ...(offerPriceValidUntil
+                      ? { priceValidUntil: offerPriceValidUntil }
+                      : {}),
                     ...(isPhysicalProduct
                       ? { itemCondition: 'https://schema.org/NewCondition' }
                       : {}),
@@ -1731,6 +1771,12 @@ export async function ProductDetailView({
     structuredDataEntityNode.description.trim()
       ? structuredDataEntityNode.description
       : productDescription;
+  const groupOfferPriceValidUntil = computeOfferPriceValidUntil([
+    ...inStockOffers.map((o) => o.observed_at),
+    ...itemVariants.flatMap((v) => v.offers.map((o) => o.observed_at)),
+    offerFallbackTimestamp,
+    ...itemVariants.map((v) => v.product.updated_at),
+  ]);
   const structuredDataGraph = buildProductDetailJsonLd({
     canonicalUrl,
     locale: normalizeRateLocale(locale),
@@ -1750,6 +1796,8 @@ export async function ProductDetailView({
       placeUpdatedAt,
       ...itemVariants.map((v) => v.product.updated_at),
     ],
+    defaultOfferPriceValidUntil:
+      groupOfferPriceValidUntil ?? offerPriceValidUntil,
     speakableSelectors,
     sameAs: sameAsCandidates,
     entityNode: structuredDataEntityNode,

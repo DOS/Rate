@@ -270,6 +270,9 @@ export function sanitizePlaceAdminCode(value: unknown): string | null {
   if (UNSAFE_KEYS.has(value) || !PLACE_ADMIN_CODE_RE.test(value)) {
     return null;
   }
+  if (parseNumberedVietnamDistrict(value) === null) {
+    return null;
+  }
   return value;
 }
 
@@ -687,6 +690,36 @@ export function formatVietnamProvinceLabel(
   return stripVietnameseDiacritics(viLabel);
 }
 
+const NUMBERED_VIETNAM_DISTRICT_RE = /^(?:quan[-_]*|q[-_]*)(\d+)$/;
+const MIN_VIETNAM_NUMBERED_DISTRICT = 1;
+const MAX_VIETNAM_NUMBERED_DISTRICT = 12;
+
+/**
+ * Parse a numbered Vietnam district code (`q1`..`q12`, `quan-1`..`quan-12`).
+ * Returns:
+ * - `number` (`1..12`) for valid TP.HCM numbered districts,
+ * - `null` when the code matches a numbered-district pattern outside `1..12`
+ *   (or with leading zeros), such as street-number artifacts like `q43`,
+ * - `undefined` when the code is not a numbered-district token.
+ */
+function parseNumberedVietnamDistrict(
+  clean: string
+): number | null | undefined {
+  const match = NUMBERED_VIETNAM_DISTRICT_RE.exec(clean);
+  if (!match) return undefined;
+  const digits = match[1]!;
+  if (!/^[1-9]\d?$/.test(digits)) return null;
+  const num = Number(digits);
+  if (
+    !Number.isSafeInteger(num) ||
+    num < MIN_VIETNAM_NUMBERED_DISTRICT ||
+    num > MAX_VIETNAM_NUMBERED_DISTRICT
+  ) {
+    return null;
+  }
+  return num;
+}
+
 export function formatVietnamDistrictLabel(
   districtCode?: string | null,
   locale?: string | null
@@ -695,13 +728,14 @@ export function formatVietnamDistrictLabel(
   if (!sanitized) return null;
   const clean = canonicalDistrictCode(sanitized);
   const lang = resolvePlaceAdminLocale(locale);
-  const quanMatch = /^(?:quan-|q)(\d{1,2})$/.exec(clean);
-  if (quanMatch) {
+  const numberedDistrict = parseNumberedVietnamDistrict(clean);
+  if (numberedDistrict !== undefined) {
+    if (numberedDistrict === null) return null;
     return lang === 'vi'
-      ? `Quận ${quanMatch[1]}`
+      ? `Quận ${numberedDistrict}`
       : lang === 'cs'
-        ? `Obvod ${quanMatch[1]}`
-        : `District ${quanMatch[1]}`;
+        ? `Obvod ${numberedDistrict}`
+        : `District ${numberedDistrict}`;
   }
   const phuongMatch = /^phuong-(\d{1,3})$/.exec(clean);
   if (phuongMatch) {
@@ -743,15 +777,16 @@ export function formatPlaceLocationBadge(
 ): string | null {
   // With a locale the badge uses the same localized names as the catalog cards.
   if (locale) {
-    const localized = formatPlaceLocationDisplay(
-      districtCode,
-      provinceCode,
-      locale
-    );
-    if (localized) return localized;
+    return formatPlaceLocationDisplay(districtCode, provinceCode, locale);
   }
-  const cleanDistrict = sanitizePlaceAdminCode(districtCode);
-  const cleanProvince = sanitizePlaceAdminCode(provinceCode);
+  const rawDistrict = sanitizePlaceAdminCode(districtCode);
+  const cleanDistrict =
+    rawDistrict && parseNumberedVietnamDistrict(rawDistrict) === null
+      ? null
+      : rawDistrict;
+  const rawProvince = sanitizePlaceAdminCode(provinceCode);
+  const cleanProvince =
+    rawProvince && !NON_PROVINCE_CODES.has(rawProvince) ? rawProvince : null;
   if (cleanDistrict && cleanProvince) {
     return `${humanizeAdminCode(cleanDistrict)}, ${humanizeAdminCode(cleanProvince)}`;
   }

@@ -9,12 +9,16 @@ import {
   SUPPORTED_SEO_LOCALES,
   buildAggregateRatingJsonLd,
   buildBreadcrumbListNode,
+  buildCompareVersusWebPageNode,
   buildHreflangAlternates,
   buildMerchantDetailJsonLd,
   buildProductDetailJsonLd,
   buildRobotsMetadata,
   buildVerifiedReviewJsonLdNodes,
+  computeOfferPriceValidUntil,
   isPhysicalProductCategory,
+  normalizeCanonicalSiteUrl,
+  resolveProductJsonLdIdentifiers,
   sanitizeJsonLdOffers,
   sanitizeVerifiedReviewJsonLdNodes,
   serializeJsonLd,
@@ -781,6 +785,415 @@ describe('SEO 2026 best practices (DOS/Rate#3284)', () => {
         false,
         'serialized JSON-LD must remain XSS-safe'
       );
+    });
+  });
+
+  describe('Product/Offer JSON-LD & Compare Versus enrichment (DOS/Rate#3748)', () => {
+    it('emits verifiable sku and mpn strictly for entity_type === product without fabricating values', () => {
+      assert.deepEqual(
+        resolveProductJsonLdIdentifiers({
+          entityType: 'product',
+          slug: 'iphone-16-pro-max-256gb',
+          modelKey: 'apple:iphone-16-pro-max:256gb',
+          model: 'iPhone 16 Pro Max',
+        }),
+        { sku: 'iphone-16-pro-max-256gb' }
+      );
+
+      assert.deepEqual(
+        resolveProductJsonLdIdentifiers({
+          entityType: 'product',
+          slug: 'samsung-galaxy-s24-ultra-256gb',
+          model: 'SM-S928B',
+          metadata: { sku: 'VN-SMS928B-256', mpn: 'SM-S928BZKCXXV' },
+        }),
+        { sku: 'VN-SMS928B-256', mpn: 'SM-S928BZKCXXV' }
+      );
+
+      assert.deepEqual(
+        resolveProductJsonLdIdentifiers({
+          entityType: 'product',
+          slug: 'casper-jc-09iu36',
+          model: 'JC-09IU36',
+        }),
+        { sku: 'casper-jc-09iu36', mpn: 'JC-09IU36' }
+      );
+
+      assert.deepEqual(
+        resolveProductJsonLdIdentifiers({
+          entityType: 'product',
+          slug: 'sony-wh-1000xm5',
+          model: 'WH-1000XM5',
+          specifications: { custom_fields: { model_number: 'YY2954' } },
+        }),
+        { sku: 'sony-wh-1000xm5', mpn: 'YY2954' }
+      );
+
+      // Never emits sku or mpn for non-product entity types or missing entityType
+      for (const nonProduct of [
+        'place',
+        'service',
+        'organization',
+        null,
+        undefined,
+      ]) {
+        assert.deepEqual(
+          resolveProductJsonLdIdentifiers({
+            entityType: nonProduct,
+            slug: 'pho-10-ly-quoc-su',
+            model: 'SM-S928B',
+            metadata: { sku: 'SKU-123', mpn: 'MPN-123' },
+          }),
+          {}
+        );
+      }
+
+      // Rejects placeholder, UUID, URL, lowercase slugs, marketing names, and bare unit tokens
+      for (const badModel of [
+        'iPhone16',
+        'iphone-16-pro-max',
+        'iPhone-16',
+        'Galaxy-S24',
+        'AirPods-4',
+        '16-inch',
+      ]) {
+        assert.deepEqual(
+          resolveProductJsonLdIdentifiers({
+            entityType: 'product',
+            slug: 'unknown',
+            model: badModel,
+          }),
+          {},
+          `marketing/lowercase model "${badModel}" must not be inferred as MPN`
+        );
+      }
+
+      // Accepts genuine uppercase manufacturer part numbers from model
+      for (const goodModel of ['SM-S928B', 'JC-09IU36', 'A3296', 'MYWY3VN/A']) {
+        assert.deepEqual(
+          resolveProductJsonLdIdentifiers({
+            entityType: 'product',
+            slug: 'valid-sku',
+            model: goodModel,
+          }),
+          { sku: 'valid-sku', mpn: goodModel },
+          `uppercase part code "${goodModel}" should be accepted as MPN`
+        );
+      }
+
+      assert.deepEqual(
+        resolveProductJsonLdIdentifiers({
+          entityType: 'product',
+          slug: 'unknown',
+          modelKey: 'apple:iphone-16:256gb',
+          model: 'iPhone16',
+          metadata: {
+            sku: '550e8400-e29b-41d4-a716-446655440000',
+            mpn: '256GB',
+          },
+          specifications: {
+            custom_fields: {
+              sku: 'n/a',
+              mpn: '5G',
+              part_number: 'https://example.com/mpn',
+            },
+          },
+        }),
+        {}
+      );
+
+      // Survives hostile objects, prototype-inherited keys, and revoked proxies
+      const { proxy: revoked, revoke } = Proxy.revocable({}, {});
+      revoke();
+      assert.deepEqual(resolveProductJsonLdIdentifiers(revoked as never), {});
+
+      const inherited = Object.create({
+        entityType: 'product',
+        slug: 'inherited-sku',
+      });
+      assert.deepEqual(resolveProductJsonLdIdentifiers(inherited), {});
+    });
+
+    it('derives deterministic UTC priceValidUntil (+30d) on Offer and AggregateOffer and omits expired dates', () => {
+      const pinnedNowMs = Date.UTC(2026, 11, 13, 0, 0, 0);
+      const fixedTs = '2026-12-01T10:30:00.000Z';
+      const first = computeOfferPriceValidUntil(fixedTs, pinnedNowMs);
+      const second = computeOfferPriceValidUntil(
+        [
+          '2026-11-15T00:00:00.000Z',
+          fixedTs,
+          '1999-01-01T00:00:00.000Z',
+          '2099-01-01T00:00:00.000Z',
+        ],
+        pinnedNowMs
+      );
+      assert.equal(first, '2026-12-31');
+      assert.equal(second, '2026-12-31');
+      // Expired priceValidUntil (< today UTC) must be omitted to avoid Google snippet suppression
+      assert.equal(
+        computeOfferPriceValidUntil('2025-01-01T00:00:00.000Z', pinnedNowMs),
+        undefined
+      );
+      assert.equal(
+        computeOfferPriceValidUntil('2026-10-01T00:00:00.000Z', pinnedNowMs),
+        undefined
+      );
+      assert.equal(computeOfferPriceValidUntil(null, pinnedNowMs), undefined);
+      assert.equal(
+        computeOfferPriceValidUntil(['not-a-date'], pinnedNowMs),
+        undefined
+      );
+
+      const recentOfferTs = new Date(
+        Date.now() - 2 * 24 * 60 * 60 * 1000
+      ).toISOString();
+      const expectedRecentValidUntil = new Date(
+        Date.parse(recentOfferTs) + 30 * 24 * 60 * 60 * 1000
+      )
+        .toISOString()
+        .slice(0, 10);
+      const recentFallbackTs = new Date(
+        Date.now() - 5 * 24 * 60 * 60 * 1000
+      ).toISOString();
+      const expectedFallbackValidUntil = new Date(
+        Date.parse(recentFallbackTs) + 30 * 24 * 60 * 60 * 1000
+      )
+        .toISOString()
+        .slice(0, 10);
+
+      const offersWithTs = sanitizeJsonLdOffers(
+        [
+          {
+            price_current: 28_990_000,
+            currency: 'VND',
+            availability: 'in_stock',
+            platform: 'tgdd',
+            observed_at: recentOfferTs,
+            url: 'https://www.thegioididong.com/dtdd/iphone-16-pro-max',
+            merchant: { name: 'The Gioi Di Dong' },
+          },
+          {
+            price_current: 29_490_000,
+            currency: 'VND',
+            availability: 'in_stock',
+            platform: 'cellphones',
+            url: 'https://cellphones.com.vn/iphone-16-pro-max.html',
+            merchant: { name: 'CellphoneS' },
+          },
+        ],
+        true,
+        5,
+        recentFallbackTs
+      );
+
+      assert.equal(offersWithTs.length, 2);
+      assert.equal(offersWithTs[0]!.priceValidUntil, expectedRecentValidUntil);
+      assert.equal(
+        offersWithTs[1]!.priceValidUntil,
+        expectedFallbackValidUntil
+      );
+      // Never fabricates shipping or merchant return policies
+      for (const offer of offersWithTs) {
+        assert.equal('shippingDetails' in offer, false);
+        assert.equal('hasMerchantReturnPolicy' in offer, false);
+      }
+
+      // Propagates deterministic priceValidUntil to ProductGroup variants and sanitizes variant sku/mpn
+      const groupDoc = buildProductDetailJsonLd({
+        canonicalUrl: `${SITE_URL}/smartphones/iphone-16-pro`,
+        name: 'iPhone 16 Pro',
+        dateModified: recentFallbackTs,
+        defaultOfferPriceValidUntil: expectedFallbackValidUntil,
+        entityNode: {
+          '@type': 'ProductGroup',
+          name: 'iPhone 16 Pro',
+          sku: 'should-not-leak-on-group',
+          mpn: 'SM-9999',
+          hasVariant: [
+            {
+              '@type': 'Product',
+              name: 'iPhone 16 Pro 256GB',
+              sku: 'unknown',
+              mpn: 'https://evil.example/mpn',
+              offers: {
+                '@type': 'AggregateOffer',
+                priceCurrency: 'VND',
+                lowPrice: 27_990_000,
+                highPrice: 29_990_000,
+                offerCount: 3,
+                availability: 'https://schema.org/InStock',
+              },
+            },
+            {
+              '@type': 'Product',
+              name: 'iPhone 16 Pro 512GB',
+              sku: 'apple:iphone-16-pro:512gb',
+              mpn: 'MYWY3VN/A',
+              offers: [
+                {
+                  '@type': 'Offer',
+                  priceCurrency: 'VND',
+                  price: 32_990_000,
+                  priceValidUntil: '2024-05-01',
+                },
+              ],
+            },
+          ],
+        },
+      });
+      const groupNode = (
+        groupDoc['@graph'] as Array<Record<string, unknown>>
+      ).find((n) => n['@type'] === 'ProductGroup')!;
+      assert.equal(groupNode.sku, undefined);
+      assert.equal(groupNode.mpn, undefined);
+      const variants = groupNode.hasVariant as Array<Record<string, unknown>>;
+      const variant0 = variants[0]!;
+      assert.equal(variant0.sku, undefined);
+      assert.equal(variant0.mpn, undefined);
+      const variantOffer0 = variant0.offers as Record<string, unknown>;
+      assert.equal(variantOffer0.priceValidUntil, expectedFallbackValidUntil);
+      const variant1 = variants[1]!;
+      assert.equal(variant1.sku, 'apple:iphone-16-pro:512gb');
+      assert.equal(variant1.mpn, 'MYWY3VN/A');
+      const variantOfferList = variant1.offers as Array<
+        Record<string, unknown>
+      >;
+      assert.equal(
+        variantOfferList[0]!.priceValidUntil,
+        expectedFallbackValidUntil
+      );
+
+      // Sanitizes sku/mpn, strips invalid/past priceValidUntil, handles Offer[], and survives cyclic/hostile offers
+      const cyclicAgg: Record<string, unknown> = {
+        '@type': 'AggregateOffer',
+        priceCurrency: 'VND',
+        lowPrice: 24_990_000,
+        highPrice: 26_990_000,
+        offerCount: 4,
+        priceValidUntil: '2026-02-31',
+      };
+      cyclicAgg.offers = [cyclicAgg];
+
+      const prodDoc = buildProductDetailJsonLd({
+        canonicalUrl: `${SITE_URL}/smartphones/galaxy-s24-ultra`,
+        name: 'Galaxy S24 Ultra',
+        dateModified: recentFallbackTs,
+        defaultOfferPriceValidUntil: expectedFallbackValidUntil,
+        entityNode: {
+          '@type': 'Product',
+          name: 'Galaxy S24 Ultra',
+          sku: 'galaxy-s24-ultra',
+          mpn: 'SM-S928B',
+          offers: cyclicAgg,
+        },
+      });
+      const prodNode = (
+        prodDoc['@graph'] as Array<Record<string, unknown>>
+      ).find((n) => n['@type'] === 'Product')!;
+      assert.equal(prodNode.sku, 'galaxy-s24-ultra');
+      assert.equal(prodNode.mpn, 'SM-S928B');
+      assert.equal(
+        (prodNode.offers as Record<string, unknown>).priceValidUntil,
+        expectedFallbackValidUntil
+      );
+      assert.equal(
+        (prodNode.offers as Record<string, unknown>).offers,
+        undefined,
+        'cyclic AggregateOffer child must be dropped without stack overflow'
+      );
+
+      // Direct Offer[] array on Product.offers and revoked Proxy offers deletion
+      const { proxy: revokedOffers, revoke: revokeOffers } = Proxy.revocable(
+        {},
+        {}
+      );
+      revokeOffers();
+      const revokedOffersDoc = buildProductDetailJsonLd({
+        canonicalUrl: `${SITE_URL}/smartphones/revoked-offers`,
+        name: 'Revoked Offers Phone',
+        entityNode: {
+          '@type': 'Product',
+          name: 'Revoked Offers Phone',
+          offers: revokedOffers,
+        },
+      });
+      const revokedNode = (
+        revokedOffersDoc['@graph'] as Array<Record<string, unknown>>
+      ).find((n) => n['@type'] === 'Product')!;
+      assert.equal(revokedNode.offers, undefined);
+      assert.notEqual(serializeJsonLd(revokedOffersDoc), '{}');
+
+      const offerArrayDoc = buildProductDetailJsonLd({
+        canonicalUrl: `${SITE_URL}/smartphones/offer-array-phone`,
+        name: 'Offer Array Phone',
+        defaultOfferPriceValidUntil: expectedFallbackValidUntil,
+        entityNode: {
+          '@type': 'Product',
+          name: 'Offer Array Phone',
+          offers: [
+            {
+              '@type': 'Offer',
+              priceCurrency: 'VND',
+              price: 19_990_000,
+              priceValidUntil: '2024-01-01',
+            },
+          ],
+        },
+      });
+      const offerArrayNode = (
+        offerArrayDoc['@graph'] as Array<Record<string, unknown>>
+      ).find((n) => n['@type'] === 'Product')!;
+      const normalizedOfferArr = offerArrayNode.offers as Array<
+        Record<string, unknown>
+      >;
+      assert.equal(normalizedOfferArr.length, 1);
+      assert.equal(
+        normalizedOfferArr[0]!.priceValidUntil,
+        expectedFallbackValidUntil
+      );
+    });
+
+    it('normalizes canonical cookie-only URLs and builds Compare Versus WebPage nodes', () => {
+      assert.equal(
+        normalizeCanonicalSiteUrl(
+          'https://rate.vn/en/smartphones/iphone-16-pro-max'
+        ),
+        'https://rate.vn/smartphones/iphone-16-pro-max'
+      );
+      assert.equal(
+        normalizeCanonicalSiteUrl(
+          'https://rate.vn/en/cs/vi/compare/iphone-16-vs-galaxy-s25/'
+        ),
+        'https://rate.vn/compare/iphone-16-vs-galaxy-s25'
+      );
+      assert.equal(
+        normalizeCanonicalSiteUrl('/english-centers/ila-vietnam'),
+        'https://rate.vn/english-centers/ila-vietnam'
+      );
+
+      const webPage = buildCompareVersusWebPageNode({
+        canonicalPath: '/en/compare/iphone-16-pro-max-vs-samsung-galaxy-s25',
+        name: 'iPhone 16 Pro Max vs Samsung Galaxy S25',
+        description: 'Side-by-side price and verified review comparison.',
+        locale: 'en',
+        mainEntityId:
+          'https://rate.vn/cs/compare/iphone-16-pro-max-vs-samsung-galaxy-s25#itemlist',
+      });
+      assert.deepEqual(webPage, {
+        '@type': 'WebPage',
+        '@id':
+          'https://rate.vn/compare/iphone-16-pro-max-vs-samsung-galaxy-s25#webpage',
+        url: 'https://rate.vn/compare/iphone-16-pro-max-vs-samsung-galaxy-s25',
+        name: 'iPhone 16 Pro Max vs Samsung Galaxy S25',
+        description: 'Side-by-side price and verified review comparison.',
+        inLanguage: 'en',
+        isPartOf: { '@id': `${SITE_URL}/#website` },
+        publisher: { '@id': `${SITE_URL}/#organization` },
+        mainEntity: {
+          '@id':
+            'https://rate.vn/compare/iphone-16-pro-max-vs-samsung-galaxy-s25#itemlist',
+        },
+      });
     });
   });
 });
