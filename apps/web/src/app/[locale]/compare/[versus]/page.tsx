@@ -23,7 +23,9 @@ import {
   SITE_URL,
   absoluteUrl,
   buildBreadcrumbListNode,
+  buildCompareEntityItemNode,
   buildOgTruthCardImage,
+  cleanJsonLdText,
   defaultOpenGraph,
   defaultTwitterCard,
   fitNamesTitle,
@@ -199,6 +201,9 @@ export function buildVersusItemListSchema(
   nameB: string,
   entries: ReadonlyArray<{
     name: string;
+    brand?: string | null;
+    userScore5?: number | null;
+    authenticReviewCount?: number | null;
     product: Pick<
       ItemCatalogRow,
       | 'slug'
@@ -208,19 +213,29 @@ export function buildVersusItemListSchema(
       | 'category_id'
       | 'metadata'
       | 'specifications'
-    >;
+    > & {
+      entity_type?: string | null;
+      brand?: string | null;
+      thumbnail?: string | null;
+      images?: readonly string[] | null;
+      rating_score?: number | null;
+      user_rating_weighted?: number | null;
+      average_rating?: number | null;
+      authentic_review_count?: number | null;
+      total_reviews?: number | null;
+    };
   }>
 ) {
+  const cleanNameA = cleanJsonLdText(nameA, 120) || nameA;
+  const cleanNameB = cleanJsonLdText(nameB, 120) || nameB;
   return {
     '@context': 'https://schema.org',
     '@type': 'ItemList',
-    name: `${nameA} vs ${nameB}`,
+    name: `${cleanNameA} vs ${cleanNameB}`,
     numberOfItems: entries.length,
-    itemListElement: entries.map((entry, idx) => ({
-      '@type': 'ListItem',
-      position: idx + 1,
-      name: entry.name,
-      url: `https://rate.vn${getMasterProductHref({
+    itemListElement: entries.map((entry, idx) => {
+      const categorySlug = getMasterProductCategorySlug(entry.product);
+      const href = getMasterProductHref({
         ...entry.product,
         slug: catalogRowSlug(entry.product),
         metadata: {
@@ -229,10 +244,46 @@ export function buildVersusItemListSchema(
           !Array.isArray(entry.product.metadata)
             ? entry.product.metadata
             : {}),
-          category_slug: getMasterProductCategorySlug(entry.product),
+          category_slug: categorySlug,
         },
-      })}`,
-    })),
+      });
+      const cleanEntryName = cleanJsonLdText(entry.name, 200) || entry.name;
+      const firstImage =
+        typeof entry.product.thumbnail === 'string' && entry.product.thumbnail
+          ? entry.product.thumbnail
+          : Array.isArray(entry.product.images) &&
+              typeof entry.product.images[0] === 'string'
+            ? entry.product.images[0]
+            : null;
+      const ratingValue =
+        entry.userScore5 ??
+        entry.product.rating_score ??
+        entry.product.user_rating_weighted ??
+        entry.product.average_rating ??
+        null;
+      const reviewCount =
+        entry.authenticReviewCount ??
+        entry.product.authentic_review_count ??
+        entry.product.total_reviews ??
+        null;
+      const itemNode = buildCompareEntityItemNode({
+        name: cleanEntryName,
+        url: `${SITE_URL}${href}`,
+        entityType: entry.product.entity_type ?? null,
+        categorySlug,
+        brand: entry.brand ?? entry.product.brand ?? null,
+        image: firstImage,
+        ratingValue,
+        reviewCount,
+      });
+      return {
+        '@type': 'ListItem',
+        position: idx + 1,
+        name: itemNode.name || cleanEntryName,
+        url: itemNode.url,
+        item: itemNode,
+      };
+    }),
   };
 }
 
