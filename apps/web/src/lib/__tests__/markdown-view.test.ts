@@ -43,6 +43,28 @@ process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-test-key';
 
 const FIXED_OBSERVED_AT = '2026-12-04T10:52:29.000Z';
 
+function hasCanonicalRateUrl(
+  markdown: string,
+  expectedPath: string,
+  expectedSearch?: string
+): boolean {
+  const matches = markdown.match(/https?:\/\/[^\s)>\]`]+/g) ?? [];
+  return matches.some((raw) => {
+    const cleaned = raw.replace(/[.,;:'"]+$/, '');
+    try {
+      const parsed = new URL(cleaned);
+      if (parsed.origin !== 'https://rate.vn') return false;
+      if (parsed.pathname !== expectedPath) return false;
+      if (expectedSearch !== undefined && parsed.search !== expectedSearch) {
+        return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
 function makeProduct(
   overrides: Partial<MasterProduct> & { id: string; slug: string; name: string }
 ): MasterProduct {
@@ -2855,13 +2877,11 @@ async function runTests() {
         branchCountsBySlug: { 'highlands-coffee': 2 },
       });
       assert.ok(chainsDirMd.includes('# Rate.vn - Brand Chains Directory'));
-      assert.ok(chainsDirMd.includes('https://rate.vn/chains'));
-      assert.ok(chainsDirMd.includes('https://rate.vn/categories'));
+      assert.ok(hasCanonicalRateUrl(chainsDirMd, '/chains'));
+      assert.ok(hasCanonicalRateUrl(chainsDirMd, '/categories'));
       assert.ok(chainsDirMd.includes('Highlands Coffee'));
-      assert.ok(
-        chainsDirMd.includes('https://rate.vn/chains/highlands-coffee')
-      );
-      assert.ok(chainsDirMd.includes('https://rate.vn/chains?sector=fnb'));
+      assert.ok(hasCanonicalRateUrl(chainsDirMd, '/chains/highlands-coffee'));
+      assert.ok(hasCanonicalRateUrl(chainsDirMd, '/chains', '?sector=fnb'));
       assert.ok(chainsDirMd.includes('2'));
       assert.ok(chainsDirMd.includes('★ 4.5/5'));
       assert.equal(/(?:\/\s?10(?:\.0)?\b|out of 10)/i.test(chainsDirMd), false);
@@ -2881,11 +2901,12 @@ async function runTests() {
         chainBranchesMd.includes('# Highlands Coffee - Branches Directory')
       );
       assert.ok(
-        chainBranchesMd.includes('https://rate.vn/chains/highlands-coffee')
+        hasCanonicalRateUrl(chainBranchesMd, '/chains/highlands-coffee')
       );
       assert.ok(
-        chainBranchesMd.includes(
-          'https://rate.vn/cafes/highlands-coffee-dong-khoi'
+        hasCanonicalRateUrl(
+          chainBranchesMd,
+          '/cafes/highlands-coffee-dong-khoi'
         )
       );
       assert.ok(chainBranchesMd.includes('★ 4.6/5'));
@@ -2939,9 +2960,7 @@ async function runTests() {
         false
       );
       assert.ok(
-        chainDetailMd.includes(
-          'https://rate.vn/cafes/highlands-coffee-dong-khoi'
-        )
+        hasCanonicalRateUrl(chainDetailMd, '/cafes/highlands-coffee-dong-khoi')
       );
       assert.ok(chainDetailMd.includes('★ 4.5/5'));
       assert.equal(
@@ -2995,7 +3014,7 @@ async function runTests() {
         );
         const chainsRouteBody = await chainsRouteRes.text();
         assert.ok(chainsRouteBody.includes('Brand Chains'));
-        assert.ok(chainsRouteBody.includes('https://rate.vn/chains'));
+        assert.ok(hasCanonicalRateUrl(chainsRouteBody, '/chains'));
         assert.equal(
           /(?:\/\s?10(?:\.0)?\b|out of 10)/i.test(chainsRouteBody),
           false

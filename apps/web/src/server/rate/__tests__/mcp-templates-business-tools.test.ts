@@ -40,17 +40,26 @@ const TEN_SCALE_FORBIDDEN_RE =
 function hasCanonicalRateUrl(
   markdown: string,
   expectedPath: string,
-  mode: 'exact' | 'prefix' = 'exact'
+  mode: 'exact' | 'prefix' = 'exact',
+  expectedParams?: Record<string, string>
 ): boolean {
-  const matches = markdown.match(/https?:\/\/[^\s)>\]]+/g) ?? [];
+  const matches = markdown.match(/https?:\/\/[^\s)>\]`]+/g) ?? [];
   return matches.some((raw) => {
     const cleaned = raw.replace(/[.,;:'"]+$/, '');
     try {
       const parsed = new URL(cleaned);
       if (parsed.origin !== 'https://rate.vn') return false;
-      return mode === 'exact'
-        ? parsed.pathname === expectedPath
-        : parsed.pathname.startsWith(expectedPath);
+      const pathMatches =
+        mode === 'exact'
+          ? parsed.pathname === expectedPath
+          : parsed.pathname.startsWith(expectedPath);
+      if (!pathMatches) return false;
+      if (expectedParams) {
+        for (const [k, v] of Object.entries(expectedParams)) {
+          if (parsed.searchParams.get(k) !== v) return false;
+        }
+      }
+      return true;
     } catch {
       return false;
     }
@@ -1225,17 +1234,18 @@ async function main() {
     );
   }
   assert.ok(
-    llmsText.includes('https://rate.vn/categories'),
+    hasCanonicalRateUrl(llmsText, '/categories'),
     '/llms.txt must document https://rate.vn/categories'
   );
   assert.ok(
-    llmsText.includes('https://rate.vn/chains'),
+    hasCanonicalRateUrl(llmsText, '/chains'),
     '/llms.txt must document https://rate.vn/chains'
   );
   assert.ok(
-    llmsText.includes(
-      'https://rate.vn/api/v1/rate/lookup?q={searchTerms}&format=opensearch'
-    ),
+    hasCanonicalRateUrl(llmsText, '/api/v1/rate/lookup', 'exact', {
+      q: '{searchTerms}',
+      format: 'opensearch',
+    }),
     '/llms.txt must document OpenSearch suggestions template'
   );
 
@@ -1257,17 +1267,18 @@ async function main() {
     );
   }
   assert.ok(
-    llmsFullText.includes('https://rate.vn/categories'),
+    hasCanonicalRateUrl(llmsFullText, '/categories'),
     '/llms-full.txt must document https://rate.vn/categories'
   );
   assert.ok(
-    llmsFullText.includes('https://rate.vn/chains'),
+    hasCanonicalRateUrl(llmsFullText, '/chains'),
     '/llms-full.txt must document https://rate.vn/chains'
   );
   assert.ok(
-    llmsFullText.includes(
-      'https://rate.vn/api/v1/rate/lookup?q={searchTerms}&format=opensearch'
-    ),
+    hasCanonicalRateUrl(llmsFullText, '/api/v1/rate/lookup', 'exact', {
+      q: '{searchTerms}',
+      format: 'opensearch',
+    }),
     '/llms-full.txt must document OpenSearch suggestions template'
   );
 
@@ -1963,7 +1974,9 @@ async function main() {
   const catChainsMd = catChainsJson.result.contents[0]!.text;
   assert.ok(catChainsMd.includes('# Rate.vn - Brand Chains Directory'));
   assert.ok(catChainsMd.includes('Highlands Coffee'));
-  assert.ok(catChainsMd.includes('https://rate.vn/chains?sector=fnb'));
+  assert.ok(
+    hasCanonicalRateUrl(catChainsMd, '/chains', 'exact', { sector: 'fnb' })
+  );
   assert.ok(hasCanonicalRateUrl(catChainsMd, '/chains/highlands-coffee'));
   assert.equal(TEN_SCALE_FORBIDDEN_RE.test(catChainsMd), false);
   assert.equal(/[\u2013\u2014]/.test(catChainsMd), false);
