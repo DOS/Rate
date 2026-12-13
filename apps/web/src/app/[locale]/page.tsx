@@ -355,6 +355,10 @@ export async function loadHomeMasterProducts(
     expertReader(24),
   ]);
   if (recentRes.status === 'rejected' && expertRes.status === 'rejected') {
+    console.error(
+      'Error fetching homepage expert-rated products from Supabase rate schema:',
+      expertRes.reason
+    );
     throw recentRes.reason;
   }
   if (expertRes.status === 'rejected') {
@@ -370,16 +374,23 @@ export async function loadHomeMasterProducts(
     );
   }
   const merged: MasterProduct[] = [];
-  const seen = new Set<string>();
+  const seenIds = new Set<string>();
+  const seenSlugs = new Set<string>();
   for (const res of [expertRes, recentRes]) {
     if (res.status !== 'fulfilled' || !Array.isArray(res.value)) continue;
     for (const item of res.value) {
       if (!item || typeof item !== 'object') continue;
-      const key =
-        (typeof item.id === 'string' && item.id.trim()) ||
-        (typeof item.slug === 'string' && item.slug.trim());
-      if (!key || seen.has(key)) continue;
-      seen.add(key);
+      const idKey = typeof item.id === 'string' ? item.id.trim() : '';
+      const slugKey = typeof item.slug === 'string' ? item.slug.trim() : '';
+      if (!idKey && !slugKey) continue;
+      if (
+        (idKey && seenIds.has(idKey)) ||
+        (slugKey && seenSlugs.has(slugKey))
+      ) {
+        continue;
+      }
+      if (idKey) seenIds.add(idKey);
+      if (slugKey) seenSlugs.add(slugKey);
       merged.push(item);
     }
   }
@@ -522,7 +533,7 @@ function featuredCategoryKey(
   const specSlug = readOwnCategorySlugHint(item.specifications);
   if (specSlug) return specSlug;
   if (rawCategoryId) return rawCategoryId;
-  return getMasterProductCategorySlug(item, catSlugById);
+  return getMasterProductCategorySlug(item, catSlugById) || '';
 }
 
 export function selectHomeFeaturedProducts<T extends MasterProduct>(

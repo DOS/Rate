@@ -765,17 +765,44 @@ async function main() {
     ['expert-dual-1']
   );
 
-  await assert.rejects(
-    () =>
-      loadHomeMasterProducts(
-        async () => {
-          throw new Error('recent down');
-        },
-        async () => {
-          throw new Error('expert down');
-        }
-      ),
-    /recent down/
+  const crossSlugDedupRows = await loadHomeMasterProducts(
+    async () => [
+      { ...recentNoExpert[0]!, id: 'alt-id-same-slug', slug: 'expert-dual-1' },
+    ],
+    async () => expertSeedRows.slice(0, 1)
+  );
+  assert.deepEqual(
+    crossSlugDedupRows.map((row) => row.id),
+    ['expert-dual-1'],
+    'loadHomeMasterProducts must deduplicate rows that share a slug even when ids differ'
+  );
+
+  const dualFailErrors: unknown[][] = [];
+  const origDualFailError = console.error;
+  console.error = (...args: unknown[]) => {
+    dualFailErrors.push(args);
+  };
+  try {
+    await assert.rejects(
+      () =>
+        loadHomeMasterProducts(
+          async () => {
+            throw new Error('recent down');
+          },
+          async () => {
+            throw new Error('expert down');
+          }
+        ),
+      /recent down/
+    );
+  } finally {
+    console.error = origDualFailError;
+  }
+  assert.ok(
+    dualFailErrors.some((args) =>
+      args.some((arg) => arg instanceof Error && arg.message === 'expert down')
+    ),
+    'loadHomeMasterProducts must log expert error before rethrowing recent error when both fail'
   );
 
   // Direct query contract, hostile limit clamping, row normalization, and
