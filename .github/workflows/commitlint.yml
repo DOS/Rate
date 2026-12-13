@@ -64,6 +64,30 @@ jobs:
             fi
           done
 
+      # Long squash-merge body/footer lines must pass so dev -> main promote PRs
+      # do not falsely fail, while header rules stay strictly enforced (DOS/Rate#3750).
+      - name: Check squash-body relaxation and strict header rules
+        run: |
+          cd "$CL_DIR"
+          printf '%s\n\n%s\n' \
+            'perf(web): shrink Merchant Detail mobile HTML and RSC payload (#3741) (#3743)' \
+            '* perf(web): defer audit markdown locale, inline compact merchant icons, and use plain anchors (#3741)' \
+            | npx --no-install commitlint >/dev/null || { echo "::error::long squash body line should pass"; exit 1; }
+          printf '%s\n\nBody.\n\n%s\n' \
+            'chore(release): promote dev to main' \
+            'Co-Authored-By: Long Contributor Name Exceeding One Hundred Characters <long-contributor-email@users.noreply.github.com>' \
+            | npx --no-install commitlint >/dev/null || { echo "::error::long footer line should pass"; exit 1; }
+          printf '%s\n' 'chore(release): promote dev to main' \
+            | npx --no-install commitlint >/dev/null || { echo "::error::release promote title should pass"; exit 1; }
+          for bad in \
+            'bad commit message' \
+            'ux(web): invalid conventional type' \
+            'fix(web): aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'; do
+            if printf '%s\n' "$bad" | npx --no-install commitlint >/dev/null 2>&1; then
+              echo "::error::should fail: $bad"; exit 1
+            fi
+          done
+
       # Lint the PR head commit, not the synthetic merge commit that
       # actions/checkout uses for pull_request (commitlint ignores "Merge ...").
       # fetch-depth: 2 includes the head commit as the merge commit's parent.
