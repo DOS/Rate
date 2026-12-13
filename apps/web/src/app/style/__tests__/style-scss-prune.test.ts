@@ -237,7 +237,6 @@ function main() {
   const requiredPatterns: ReadonlyArray<readonly [string, RegExp]> = [
     ['body rule', /^body\s*\{/m],
     ['p rule', /^p\s*\{/m],
-    ['section rule', /^section\s*\{/m],
     ['::placeholder rule', /::placeholder\s*\{/],
     ['.search-wrap rule', /^\.search-wrap\s*\{/m],
     ['.header rule', /^\.header\s*\{/m],
@@ -340,6 +339,17 @@ function main() {
     compiled.css,
     /spinner-border|\.heroSearch|\.mobSearch|\.single-border|\.side-border|\.form-group|\.form-border|\.form-control|\.form-select|\.form-check|\.mt-n3|\.start-50|\.card-header|\.card-body|\.text-sm|\.text-md|\.text-muted|\.text-truncate|\.ps-5|\.me-1|\.border-start-0|\.border-end-0|\.col-xl|\.modal-lg|\.modal-xl|\.modal-content|\.fs-1|\.fs-2|\.inline-top-filter-wrap|\.container-fluid|\.container(?=[{.,:[ >~+])|\.btn(?=[{.,:[ >~+])|\.btn-sm|\.btn-light|\.btn-outline-dark|\.btn-outline-light|\.bg-white(?=[{.,:[ >~+])|\.table(?=[{.,:[ >~+])|\.table-light|\.visually-hidden-focusable|\.offcanvas|\.largeshow|\.nav-dropdown-left|\.rate-catalog-toolbar-label|\.rate-catalog-toolbar-vs|\.rate-pdv-variants|\.rate-report-dialog-close|\.rate-pdv-score-value|\.rate-pdv-score-sub/,
     'compiled CSS must omit pruned selectors'
+  );
+
+  assert.doesNotMatch(
+    styleScss,
+    /^section\s*\{/m,
+    'style.scss must not define an unlayered section rule (keep default section padding in tailwind.css @layer bootstrap-reboot; DOS/Rate#3798)'
+  );
+  assert.doesNotMatch(
+    compiled.css,
+    /(?:^|[},])section\{/,
+    'compiled style.scss must not emit an unlayered section rule (DOS/Rate#3798)'
   );
 
   console.warn(
