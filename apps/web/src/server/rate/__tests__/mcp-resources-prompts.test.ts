@@ -565,7 +565,20 @@ async function main() {
   assert.ok(compareText.includes('search_verified_catalog'));
   assert.ok(compareText.includes('compare_devices_by_use_case'));
   assert.ok(compareText.includes('get_22_store_offers_and_price_truth'));
-  assert.ok(compareText.includes('https://rate.vn'));
+  const compareUrls = Array.from(
+    compareText.matchAll(/https:\/\/[^\s)>`]+/g),
+    (m) => m[0]
+  );
+  assert.ok(
+    compareUrls.some((rawUrl) => {
+      try {
+        return new URL(rawUrl).origin === 'https://rate.vn';
+      } catch {
+        return false;
+      }
+    }),
+    'compare-products prompt must cite canonical https://rate.vn origin'
+  );
   assert.ok(compareText.includes('★ X.X/5'));
   assert.ok(compareText.includes('DOSafe'));
   assert.ok(compareText.includes('EU Omnibus'));
