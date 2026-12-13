@@ -9,6 +9,7 @@ import {
   AppRouterContext,
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
+import { SearchParamsContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
 import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
@@ -236,9 +237,11 @@ async function main() {
   }
   const {
     default: VersusMatchupSwitcher,
+    buildVersusMatchupHref,
     formatVersusPeerPriceBadge,
     isValidVersusPeerPair,
     resolveEffectivePeerSlugs,
+    resolveVersusPreservedQuery,
     sanitizeVersusPeerPriceVnd,
   } = await import('../VersusMatchupSwitcher');
 
@@ -353,6 +356,11 @@ async function main() {
       `VersusMatchupSwitcher.tsx must include ${token}`
     );
   }
+  assert.ok(
+    switcherJsx.includes('<Suspense') &&
+      switcherSrc.includes('useSearchParams()'),
+    'VersusMatchupSwitcher.tsx must wrap useSearchParams() inside a <Suspense> boundary'
+  );
 
   // 4. VersusMatchupSwitcher pure helpers sanity checks.
   assert.equal(sanitizeVersusPeerPriceVnd(25_990_000, 'VND'), 25_990_000);
@@ -374,6 +382,277 @@ async function main() {
       'phone-a-256gb': 'phone-a',
     }),
     false
+  );
+
+  // 4b. Use-case preset & custom weight query preservation (DOS/Rate#3807).
+  // Clean canonical URLs with no trailing ? when no active preset or weights exist.
+  for (const emptySearch of [
+    undefined,
+    null,
+    '',
+    '?',
+    new URLSearchParams(),
+    new URLSearchParams('preset=default'),
+    new URLSearchParams('preset=balanced'),
+    new URLSearchParams('preset=unknown_junk'),
+    new URLSearchParams('preset=__proto__'),
+    new URLSearchParams('weights=camera:-10,battery:50'),
+    new URLSearchParams('weights=anc:50,battery:50'),
+    new URLSearchParams(
+      'weights=camera:22,battery:16,display:14,performance:14,design:8,software:6,value:20'
+    ),
+    '?utm_source=facebook&fbclid=abc123&ref=nav&persona=gaming&w=gaming',
+  ]) {
+    assert.equal(
+      resolveVersusPreservedQuery('smartphones', emptySearch),
+      '',
+      `Expected empty preserved query for ${String(emptySearch)}`
+    );
+    assert.equal(
+      buildVersusMatchupHref(
+        'iphone-16-pro-max',
+        'galaxy-s25-ultra',
+        'smartphones',
+        emptySearch
+      ),
+      '/compare/galaxy-s25-ultra-vs-iphone-16-pro-max',
+      `Expected clean canonical href without trailing ? for ${String(emptySearch)}`
+    );
+  }
+
+  // Active preset preservation (canonical & friendly aliases) across input shapes.
+  assert.equal(
+    buildVersusMatchupHref(
+      'iphone-16-pro-max',
+      'galaxy-s25-ultra',
+      'smartphones',
+      new URLSearchParams('preset=gaming')
+    ),
+    '/compare/galaxy-s25-ultra-vs-iphone-16-pro-max?preset=gaming'
+  );
+  assert.equal(
+    buildVersusMatchupHref(
+      'iphone-16-pro-max',
+      'galaxy-s25-ultra',
+      'smartphones',
+      '?preset=photography&utm_source=tiktok&fbclid=xyz999&foo=bar'
+    ),
+    '/compare/galaxy-s25-ultra-vs-iphone-16-pro-max?preset=camera',
+    'Preserves canonicalized preset alias while stripping tracking and unrelated params'
+  );
+  assert.equal(
+    buildVersusMatchupHref('macbook-pro-14', 'thinkpad-x1', 'laptops', {
+      preset: ['business', 'gaming'],
+      utm_campaign: 'spring',
+    }),
+    '/compare/macbook-pro-14-vs-thinkpad-x1?preset=office',
+    'Resolves category-aware preset alias from record params and strips unrelated params'
+  );
+  assert.equal(
+    buildVersusMatchupHref(
+      'iphone-16-pro-max',
+      'galaxy-s25-ultra',
+      'smartphones',
+      {
+        get: (key: string) =>
+          key === 'preset' ? 'endurance' : key === 'utm_source' ? 'ad' : null,
+      }
+    ),
+    '/compare/galaxy-s25-ultra-vs-iphone-16-pro-max?preset=endurance',
+    'Supports duck-typed ReadonlyURLSearchParams getter interface'
+  );
+
+  // Active custom weights preservation, precedence over preset, and fallback on invalid weights.
+  assert.equal(
+    buildVersusMatchupHref(
+      'iphone-16-pro-max',
+      'galaxy-s25-ultra',
+      'smartphones',
+      new URLSearchParams('weights=camera:60,battery:40&gclid=12345&ref=home')
+    ),
+    '/compare/galaxy-s25-ultra-vs-iphone-16-pro-max?weights=camera%3A60%2Cbattery%3A40',
+    'Preserves custom weights and strips unrelated query params'
+  );
+  assert.equal(
+    buildVersusMatchupHref(
+      'iphone-16-pro-max',
+      'galaxy-s25-ultra',
+      'smartphones',
+      '?preset=gaming&weights=screen:50,battery:50&utm_medium=cpc'
+    ),
+    '/compare/galaxy-s25-ultra-vs-iphone-16-pro-max?weights=battery%3A50%2Cdisplay%3A50',
+    'Canonicalizes legacy screen key in category criterion order and prioritizes valid custom weights over preset'
+  );
+  assert.equal(
+    buildVersusMatchupHref(
+      'iphone-16-pro-max',
+      'galaxy-s25-ultra',
+      'smartphones',
+      '?weights=camera:-5&preset=gaming&tracking=1'
+    ),
+    '/compare/galaxy-s25-ultra-vs-iphone-16-pro-max?preset=gaming',
+    'Falls back to valid preset when weights param is invalid'
+  );
+
+  // Preserves Item slug mapping alongside active query params and guards invalid pairs.
+  assert.equal(
+    buildVersusMatchupHref(
+      'apple-iphone-16-128gb',
+      'samsung-galaxy-s24-256gb',
+      'smartphones',
+      '?preset=gaming&utm_source=email',
+      {
+        'apple-iphone-16-128gb': 'apple-iphone-16',
+        'samsung-galaxy-s24-256gb': 'samsung-galaxy-s24',
+      }
+    ),
+    '/compare/apple-iphone-16-vs-samsung-galaxy-s24?preset=gaming'
+  );
+  assert.equal(
+    buildVersusMatchupHref(
+      'apple-iphone-16-128gb',
+      'apple-iphone-16-256gb',
+      'smartphones',
+      '?preset=gaming',
+      {
+        'apple-iphone-16-128gb': 'apple-iphone-16',
+        'apple-iphone-16-256gb': 'apple-iphone-16',
+      }
+    ),
+    '',
+    'Same-Item pair returns empty href even when preset is active'
+  );
+
+  // Hostile / throwing searchParams inputs never crash.
+  const throwingGetter = {
+    get: () => {
+      throw new Error('boom');
+    },
+  };
+  assert.equal(resolveVersusPreservedQuery('smartphones', throwingGetter), '');
+  const throwingProxy = new Proxy(
+    {},
+    {
+      get: () => {
+        throw new Error('proxy boom');
+      },
+    }
+  ) as Record<string, string>;
+  assert.equal(resolveVersusPreservedQuery('smartphones', throwingProxy), '');
+
+  // Long query strings (2048..8192 chars matching mergeUseCaseQueryIntoSearch) & >8192 cap.
+  const longTracking = `utm_blob=${'a'.repeat(3000)}`;
+  assert.equal(
+    buildVersusMatchupHref(
+      'iphone-16-pro-max',
+      'galaxy-s25-ultra',
+      'smartphones',
+      `?${longTracking}&preset=gaming`
+    ),
+    '/compare/galaxy-s25-ultra-vs-iphone-16-pro-max?preset=gaming',
+    'Preserves preset when tracking query exceeds 2048 chars within 8192-char bound'
+  );
+  assert.equal(
+    buildVersusMatchupHref(
+      'iphone-16-pro-max',
+      'galaxy-s25-ultra',
+      'smartphones',
+      `?utm_blob=${'a'.repeat(8500)}&preset=gaming`
+    ),
+    '/compare/galaxy-s25-ultra-vs-iphone-16-pro-max',
+    'Drops query strings exceeding 8192-char DoS cap cleanly'
+  );
+  assert.equal(
+    buildVersusMatchupHref(
+      'iphone-16-pro-max',
+      'galaxy-s25-ultra',
+      'smartphones',
+      '?utm_junk=foo\uD800&preset=gaming'
+    ),
+    '/compare/galaxy-s25-ultra-vs-iphone-16-pro-max?preset=gaming',
+    'Isolates lone surrogates in unrelated tracking params without dropping valid preset'
+  );
+
+  // Duplicate keys, prototype/null-proto records, cross-category presets, and unsafe slugs.
+  assert.equal(
+    resolveVersusPreservedQuery(
+      'smartphones',
+      new URLSearchParams('preset=gaming&preset=camera')
+    ),
+    '?preset=gaming'
+  );
+  assert.equal(
+    resolveVersusPreservedQuery(
+      'smartphones',
+      new URLSearchParams('preset=junk&preset=gaming')
+    ),
+    ''
+  );
+  assert.equal(
+    resolveVersusPreservedQuery(
+      'laptops',
+      new URLSearchParams('preset=camera')
+    ),
+    '',
+    'Strips preset that is not valid for the target category'
+  );
+  const nullProtoParams = Object.create(null) as Record<string, string>;
+  nullProtoParams.preset = 'gaming';
+  nullProtoParams.utm_source = 'newsletter';
+  assert.equal(
+    resolveVersusPreservedQuery('smartphones', nullProtoParams),
+    '?preset=gaming'
+  );
+  const inheritedParams = Object.create({ preset: 'gaming' }) as Record<
+    string,
+    string
+  >;
+  assert.equal(resolveVersusPreservedQuery('smartphones', inheritedParams), '');
+  assert.equal(
+    resolveVersusPreservedQuery(
+      'smartphones',
+      Object.create(URLSearchParams.prototype) as URLSearchParams
+    ),
+    ''
+  );
+  for (const unsafeSlug of [
+    'a?evil=1#frag',
+    '../admin',
+    'a\r\n',
+    '__proto__',
+    'constructor',
+    'a..b',
+    'a.',
+  ]) {
+    assert.equal(
+      buildVersusMatchupHref(
+        unsafeSlug,
+        'galaxy-s25-ultra',
+        'smartphones',
+        '?preset=gaming'
+      ),
+      '',
+      `Unsafe slug "${unsafeSlug}" must be rejected by buildVersusMatchupHref`
+    );
+  }
+  assert.equal(
+    buildVersusMatchupHref(
+      123 as unknown as string,
+      'galaxy-s25-ultra',
+      'smartphones',
+      '?preset=gaming'
+    ),
+    ''
+  );
+  assert.equal(
+    buildVersusMatchupHref(
+      'iphone-16-pro-max',
+      'galaxy-s25-ultra',
+      'smartphones',
+      '?preset=gaming',
+      throwingProxy
+    ),
+    '/compare/galaxy-s25-ultra-vs-iphone-16-pro-max?preset=gaming'
   );
 
   // 5. SSR rendering & interactive state verification across vi, en, cs.
@@ -591,21 +870,25 @@ async function main() {
     assert.ok(emptyTrailingHtml.includes('ActionOnly'));
     assert.ok(!emptyTrailingHtml.includes('use-case-weights-bar'));
 
-    // 5e. VersusMatchupSwitcher SSR: same matchup disables launch button.
+    // 5e. VersusMatchupSwitcher SSR: same matchup disables launch button even with active preset query.
     const switcherSameHtml = renderToStaticMarkup(
       React.createElement(
         AppRouterContext.Provider,
         { value: stubRouter },
         React.createElement(
-          Provider,
-          { locale, messages: cmpMessages, timeZone: 'Asia/Ho_Chi_Minh' },
-          React.createElement(VersusMatchupSwitcher, {
-            currentSlugA: 'iphone-16-pro-max',
-            currentSlugB: 'galaxy-s25-ultra',
-            categorySlug: 'smartphones',
-            catalogCandidates: candidates,
-            locale,
-          })
+          SearchParamsContext.Provider,
+          { value: new URLSearchParams('preset=gaming&utm_source=fb') },
+          React.createElement(
+            Provider,
+            { locale, messages: cmpMessages, timeZone: 'Asia/Ho_Chi_Minh' },
+            React.createElement(VersusMatchupSwitcher, {
+              currentSlugA: 'iphone-16-pro-max',
+              currentSlugB: 'galaxy-s25-ultra',
+              categorySlug: 'smartphones',
+              catalogCandidates: candidates,
+              locale,
+            })
+          )
         )
       )
     );

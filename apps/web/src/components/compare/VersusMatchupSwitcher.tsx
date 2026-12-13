@@ -1,6 +1,14 @@
 'use client';
 
-import React, { useEffect, useMemo, useState, useTransition } from 'react';
+import React, {
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useTransition,
+} from 'react';
+import { useSearchParams } from 'next/navigation';
 import { useLocale, useTranslations } from 'next-intl';
 import { BsLightningCharge } from 'react-icons/bs';
 import { useRouter } from '@/lib/navigation';
@@ -25,6 +33,10 @@ import {
   isParseableVersusPair,
   versusHref,
 } from '@/lib/item-compare';
+import {
+  mergeUseCaseQueryIntoSearch,
+  parseUseCaseWeightsFromParams,
+} from '@/lib/use-case-weights';
 import type { ItemCatalogRow } from '@/lib/item-directory';
 
 export function sanitizeVersusPeerPriceVnd(
@@ -91,13 +103,57 @@ export function formatVersusPeerPriceBadge(
   return `${Math.max(1, Math.round(num / 1_000))}K${suffix}`;
 }
 
+const MAX_VERSUS_SWITCHER_SEARCH_LEN = 8_192;
+const SAFE_VERSUS_HREF_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/;
+const UNSAFE_VERSUS_HREF_SLUGS = new Set([
+  '0',
+  'null',
+  'undefined',
+  'nan',
+  'none',
+  'na',
+  'false',
+  'true',
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  ...Object.getOwnPropertyNames(Object.prototype).map((key) =>
+    key.toLowerCase()
+  ),
+]);
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+function isSafeVersusHrefSlug(slug: unknown): slug is string {
+  return (
+    typeof slug === 'string' &&
+    !HAS_LONE_SURROGATE_RE.test(slug) &&
+    SAFE_VERSUS_HREF_SLUG_RE.test(slug) &&
+    !slug.includes('..') &&
+    !slug.endsWith('.') &&
+    !(slug in Object.prototype) &&
+    !UNSAFE_VERSUS_HREF_SLUGS.has(slug.toLowerCase())
+  );
+}
+
 function lookupVersusOwnSlug(
   map: Readonly<Record<string, string>> | null | undefined,
   slug: string
 ): string | undefined {
-  if (!map || !slug || !Object.hasOwn(map, slug)) return undefined;
-  const val = map[slug];
-  return typeof val === 'string' && val ? val : undefined;
+  if (!map || typeof map !== 'object' || !slug) return undefined;
+  try {
+    if (!Object.hasOwn(map, slug)) return undefined;
+    const val = map[slug];
+    return typeof val === 'string' && val ? val : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function setVersusOwnSlug(
@@ -146,7 +202,7 @@ export function resolveVersusPeerSideSlug(
   slug: string,
   itemSlugBySlug?: Readonly<Record<string, string>> | null
 ): string {
-  if (!slug) return '';
+  if (typeof slug !== 'string' || !slug) return '';
   const mapped = lookupVersusOwnSlug(itemSlugBySlug, slug);
   return mapped && !mapped.toLowerCase().includes('-vs-') ? mapped : slug;
 }
@@ -156,6 +212,7 @@ export function isSameVersusPeerItem(
   slugB: string,
   itemSlugBySlug?: Readonly<Record<string, string>> | null
 ): boolean {
+  if (typeof slugA !== 'string' || typeof slugB !== 'string') return false;
   if (!slugA || !slugB) return false;
   if (slugA.toLowerCase() === slugB.toLowerCase()) return true;
   const sideA = resolveVersusPeerSideSlug(slugA, itemSlugBySlug);
@@ -173,6 +230,7 @@ export function isValidVersusPeerPair(
   slugB: string,
   itemSlugBySlug?: Readonly<Record<string, string>> | null
 ): boolean {
+  if (typeof slugA !== 'string' || typeof slugB !== 'string') return false;
   if (!slugA || !slugB) return false;
   if (isSameVersusPeerItem(slugA, slugB, itemSlugBySlug)) return false;
   if (
@@ -240,6 +298,138 @@ export function resolveEffectivePeerSlugs(
   return { effectiveSlugA, effectiveSlugB };
 }
 
+export type VersusSwitcherSearchInput =
+  | URLSearchParams
+  | { readonly get: (name: string) => string | null }
+  | Readonly<Record<string, string | string[] | undefined>>
+  | string
+  | null
+  | undefined;
+
+function extractUseCaseSearchInput(
+  searchParams: VersusSwitcherSearchInput
+):
+  | URLSearchParams
+  | Readonly<Record<string, string | string[] | undefined>>
+  | null
+  | undefined {
+  if (!searchParams) {
+    return undefined;
+  }
+  if (typeof searchParams === 'string') {
+    const clean = searchParams.startsWith('?')
+      ? searchParams.slice(1)
+      : searchParams;
+    if (!clean || clean.length > MAX_VERSUS_SWITCHER_SEARCH_LEN) {
+      return undefined;
+    }
+    try {
+      const sp = new URLSearchParams(clean);
+      return {
+        preset: sp.get('preset') ?? undefined,
+        weights: sp.get('weights') ?? undefined,
+      };
+    } catch {
+      return undefined;
+    }
+  }
+  if (typeof searchParams !== 'object') {
+    return undefined;
+  }
+  try {
+    const maybeGetter = (searchParams as { readonly get?: unknown }).get;
+    if (typeof maybeGetter === 'function') {
+      const readParam = (key: 'preset' | 'weights'): string | undefined => {
+        try {
+          const val = maybeGetter.call(searchParams, key);
+          return typeof val === 'string' ? val : undefined;
+        } catch {
+          return undefined;
+        }
+      };
+      return {
+        preset: readParam('preset'),
+        weights: readParam('weights'),
+      };
+    }
+  } catch {
+    return undefined;
+  }
+  return searchParams as Readonly<
+    Record<string, string | string[] | undefined>
+  >;
+}
+
+/**
+ * Extracts only recognized use-case weight or preset query parameters (`preset`
+ * / `weights`) for `categorySlug`, stripping arbitrary or tracking parameters
+ * and returning `''` when Balanced Default is active (DOS/Rate#3807).
+ */
+export function resolveVersusPreservedQuery(
+  categorySlug: string | null | undefined,
+  searchParams?: VersusSwitcherSearchInput
+): string {
+  const normalizedInput = extractUseCaseSearchInput(searchParams);
+  if (!normalizedInput) return '';
+  const parsed = parseUseCaseWeightsFromParams(categorySlug, normalizedInput);
+  return mergeUseCaseQueryIntoSearch(
+    '',
+    categorySlug,
+    parsed.mode,
+    parsed.weights
+  );
+}
+
+/**
+ * Builds the canonical `/compare/[slugA]-vs-[slugB]` matchup href, preserving
+ * active recognized use-case preset or custom weight query parameters while
+ * stripping unrelated query strings and avoiding trailing `?` (DOS/Rate#3807).
+ */
+export function buildVersusMatchupHref(
+  slugA: string,
+  slugB: string,
+  categorySlug: string | null | undefined,
+  searchParams?: VersusSwitcherSearchInput,
+  itemSlugBySlug?: Readonly<Record<string, string>> | null
+): string {
+  if (!isValidVersusPeerPair(slugA, slugB, itemSlugBySlug)) return '';
+  const baseHref = versusHref(slugA, slugB, itemSlugBySlug);
+  if (!baseHref.startsWith('/compare/')) return '';
+  const parts = baseHref.slice('/compare/'.length).split('-vs-');
+  if (
+    parts.length !== 2 ||
+    !isSafeVersusHrefSlug(parts[0]) ||
+    !isSafeVersusHrefSlug(parts[1])
+  ) {
+    return '';
+  }
+  const preservedQuery = resolveVersusPreservedQuery(
+    categorySlug,
+    searchParams
+  );
+  return preservedQuery ? `${baseHref}${preservedQuery}` : baseHref;
+}
+
+interface SyncedVersusQuery {
+  readonly categorySlug: CanonicalCategorySlug;
+  readonly query: string;
+}
+
+function VersusSwitcherQuerySync({
+  categorySlug,
+  onSync,
+}: {
+  readonly categorySlug: CanonicalCategorySlug;
+  readonly onSync: (next: SyncedVersusQuery) => void;
+}) {
+  const searchParams = useSearchParams();
+  const nextQuery = resolveVersusPreservedQuery(categorySlug, searchParams);
+  useEffect(() => {
+    onSync({ categorySlug, query: nextQuery });
+  }, [categorySlug, nextQuery, onSync]);
+  return null;
+}
+
 interface VersusMatchupSwitcherProps {
   readonly currentSlugA: string;
   readonly currentSlugB: string;
@@ -262,7 +452,20 @@ export default function VersusMatchupSwitcher({
   const router = useRouter();
   const [slugA, setSlugA] = useState<string>(currentSlugA);
   const [slugB, setSlugB] = useState<string>(currentSlugB);
+  const [syncedQuery, setSyncedQuery] = useState<SyncedVersusQuery | null>(
+    null
+  );
   const [isPending, startTransition] = useTransition();
+
+  const handleSyncPreservedQuery = useCallback((next: SyncedVersusQuery) => {
+    setSyncedQuery((prev) =>
+      prev &&
+      prev.categorySlug === next.categorySlug &&
+      prev.query === next.query
+        ? prev
+        : next
+    );
+  }, []);
 
   // Keep controlled select values synced across client-side matchup transitions
   // and browser back/forward navigation without remount flicker.
@@ -299,41 +502,77 @@ export default function VersusMatchupSwitcher({
     effectiveSlugB,
     resolvedItemSlugBySlug
   );
-  const targetHref = canLaunchMatchup
+  const baseTargetHref = canLaunchMatchup
     ? versusHref(effectiveSlugA, effectiveSlugB, resolvedItemSlugBySlug)
     : '';
-  const currentHref =
+  const baseCurrentHref =
     currentSlugA && currentSlugB
       ? versusHref(currentSlugA, currentSlugB, resolvedItemSlugBySlug)
       : '';
   const isDifferentFromCurrent = Boolean(
-    targetHref && targetHref !== currentHref
+    baseTargetHref && baseTargetHref !== baseCurrentHref
   );
+  const isQuerySynced = syncedQuery?.categorySlug === categorySlug;
+  const preservedQuery = isQuerySynced ? syncedQuery.query : '';
+  const targetHref = baseTargetHref ? `${baseTargetHref}${preservedQuery}` : '';
 
   // Prefetch the selected matchup route as soon as the user picks a new pair
   // so launching the 1v1 transition feels immediate without layout jump.
   useEffect(() => {
-    if (!canLaunchMatchup || !isDifferentFromCurrent || !targetHref) return;
+    if (
+      !isQuerySynced ||
+      !canLaunchMatchup ||
+      !isDifferentFromCurrent ||
+      !targetHref
+    ) {
+      return;
+    }
     try {
       router.prefetch(targetHref);
     } catch {
       // Ignore prefetch errors in restricted or test environments.
     }
-  }, [canLaunchMatchup, isDifferentFromCurrent, router, targetHref]);
+  }, [
+    canLaunchMatchup,
+    isDifferentFromCurrent,
+    isQuerySynced,
+    router,
+    targetHref,
+  ]);
 
   const handleLaunchMatchup = (e: React.FormEvent) => {
     e.preventDefault();
     if (
       !canLaunchMatchup ||
       !isDifferentFromCurrent ||
-      !targetHref ||
+      !baseTargetHref ||
       isPending
     ) {
       return;
     }
-    startNavigationProgress(targetHref);
+    let launchHref = targetHref;
+    if (typeof window !== 'undefined') {
+      try {
+        if (typeof window.location?.search === 'string') {
+          const builtHref = buildVersusMatchupHref(
+            effectiveSlugA,
+            effectiveSlugB,
+            categorySlug,
+            window.location.search,
+            resolvedItemSlugBySlug
+          );
+          if (builtHref) {
+            launchHref = builtHref;
+          }
+        }
+      } catch {
+        // Fall back to the synced search-params href in restricted environments.
+      }
+    }
+    if (!launchHref) return;
+    startNavigationProgress(launchHref);
     startTransition(() => {
-      router.push(targetHref, { scroll: false });
+      router.push(launchHref, { scroll: false });
     });
   };
 
@@ -350,6 +589,12 @@ export default function VersusMatchupSwitcher({
         isPending ? 'opacity-80' : 'opacity-100'
       }`}
     >
+      <Suspense fallback={null}>
+        <VersusSwitcherQuerySync
+          categorySlug={categorySlug}
+          onSync={handleSyncPreservedQuery}
+        />
+      </Suspense>
       <form onSubmit={handleLaunchMatchup}>
         <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px]">
           <div className="flex items-center gap-[6px] text-[13px] font-semibold text-fg-primary">

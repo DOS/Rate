@@ -9,12 +9,17 @@ import {
 export const DEALS_PAGE_SIZE = 12;
 export const MAX_DEALS_SEARCH_QUERY_LENGTH = 120;
 export const MAX_DEALS_URL_PAGE = 100;
+export const DEALS_MIN_BUDGET_VND = 5_000_000;
+export const DEALS_MAX_BUDGET_VND = 65_000_000;
+export const DEALS_BUDGET_STEP_VND = 2_500_000;
+export const DEFAULT_DEALS_MAX_BUDGET_VND = DEALS_MAX_BUDGET_VND;
 
 const DEALS_URL_PARAM_KEYS = [
   'cat',
   'persona',
   'saleMode',
   'sort',
+  'budget',
   'q',
   'page',
 ] as const;
@@ -55,6 +60,7 @@ export interface DealsUrlState {
   readonly persona: DealsPersonaKey;
   readonly saleMode: SeasonalSaleFilterMode;
   readonly sort: DealsSortOption;
+  readonly budget: number;
   readonly q: string;
   readonly page: number;
 }
@@ -64,6 +70,7 @@ export const DEFAULT_DEALS_URL_STATE: DealsUrlState = Object.freeze({
   persona: DEFAULT_DEALS_PERSONA,
   saleMode: DEFAULT_DEALS_SALE_MODE,
   sort: DEFAULT_DEALS_SORT,
+  budget: DEFAULT_DEALS_MAX_BUDGET_VND,
   q: '',
   page: 1,
 });
@@ -547,6 +554,54 @@ function sanitizeDealsSearchQuery(raw: unknown): string {
 }
 
 /**
+ * Parses, validates, clamps, and snaps the `/deals` `budget` ceiling (VND)
+ * to slider bounds (`DEALS_MIN_BUDGET_VND`..`DEALS_MAX_BUDGET_VND`, step
+ * `DEALS_BUDGET_STEP_VND`), falling back to `DEFAULT_DEALS_MAX_BUDGET_VND`
+ * on missing, non-positive, non-integer, or malformed inputs.
+ */
+export function sanitizeDealsBudget(raw: unknown): number {
+  let numericValue: number;
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return DEFAULT_DEALS_MAX_BUDGET_VND;
+    const normalized = normalizeZero(raw);
+    if (!Number.isSafeInteger(normalized) || normalized <= 0) {
+      return DEFAULT_DEALS_MAX_BUDGET_VND;
+    }
+    numericValue = normalized;
+  } else if (typeof raw === 'string') {
+    if (HAS_LONE_SURROGATE_RE.test(raw)) {
+      return DEFAULT_DEALS_MAX_BUDGET_VND;
+    }
+    const trimmed = raw.replace(CONTROL_CHAR_RE, '').trim();
+    if (!trimmed || trimmed.length > 20 || !/^\d+$/.test(trimmed)) {
+      return DEFAULT_DEALS_MAX_BUDGET_VND;
+    }
+    const parsed = Number.parseInt(trimmed, 10);
+    if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+      return DEFAULT_DEALS_MAX_BUDGET_VND;
+    }
+    numericValue = parsed;
+  } else {
+    return DEFAULT_DEALS_MAX_BUDGET_VND;
+  }
+
+  if (numericValue <= DEALS_MIN_BUDGET_VND) {
+    return DEALS_MIN_BUDGET_VND;
+  }
+  if (numericValue >= DEALS_MAX_BUDGET_VND) {
+    return DEALS_MAX_BUDGET_VND;
+  }
+  const stepsFromMin = Math.round(
+    (numericValue - DEALS_MIN_BUDGET_VND) / DEALS_BUDGET_STEP_VND
+  );
+  const snapped = DEALS_MIN_BUDGET_VND + stepsFromMin * DEALS_BUDGET_STEP_VND;
+  return Math.min(
+    DEALS_MAX_BUDGET_VND,
+    Math.max(DEALS_MIN_BUDGET_VND, snapped)
+  );
+}
+
+/**
  * Parses and bounds the 1-based `/deals` `page` number.
  */
 function sanitizeDealsPage(raw: unknown, maxPage?: unknown): number {
@@ -596,6 +651,7 @@ export function parseDealsUrlParams(
     persona: sanitizeDealsPersona(params.get('persona')),
     saleMode: sanitizeDealsSaleMode(params.get('saleMode')),
     sort: sanitizeDealsSort(params.get('sort')),
+    budget: sanitizeDealsBudget(params.get('budget')),
     q: sanitizeDealsSearchQuery(params.get('q')),
     page: sanitizeDealsPage(params.get('page'), maxPage),
   };
@@ -622,6 +678,9 @@ export function normalizeDealsUrlState(
       safeState ? ownProp(safeState, 'saleMode') : undefined
     ),
     sort: sanitizeDealsSort(safeState ? ownProp(safeState, 'sort') : undefined),
+    budget: sanitizeDealsBudget(
+      safeState ? ownProp(safeState, 'budget') : undefined
+    ),
     q: sanitizeDealsSearchQuery(
       safeState ? ownProp(safeState, 'q') : undefined
     ),
@@ -645,6 +704,7 @@ export function isDefaultDealsUrlState(
     clean.persona === DEFAULT_DEALS_PERSONA &&
     clean.saleMode === DEFAULT_DEALS_SALE_MODE &&
     clean.sort === DEFAULT_DEALS_SORT &&
+    clean.budget === DEFAULT_DEALS_MAX_BUDGET_VND &&
     clean.q === '' &&
     clean.page <= 1
   );
@@ -690,6 +750,9 @@ export function mergeDealsSearchParams(
   if (clean.sort !== DEFAULT_DEALS_SORT) {
     URLSearchParams.prototype.set.call(params, 'sort', clean.sort);
   }
+  if (clean.budget !== DEFAULT_DEALS_MAX_BUDGET_VND) {
+    URLSearchParams.prototype.set.call(params, 'budget', String(clean.budget));
+  }
   if (clean.q) {
     URLSearchParams.prototype.set.call(params, 'q', clean.q);
   }
@@ -697,6 +760,23 @@ export function mergeDealsSearchParams(
     URLSearchParams.prototype.set.call(params, 'page', String(clean.page));
   }
   return params;
+}
+
+/**
+ * Formats `/deals` filter state into a query string (with leading `?`, or `''`
+ * when defaults apply and no unrelated query params are preserved).
+ */
+export function formatDealsUrlSearch(
+  state: Partial<DealsUrlState>,
+  options?: Omit<BuildDealsUrlOptions, 'basePath' | 'hash'>
+): string {
+  const safeOptions = isPlainRecord(options) ? options : null;
+  const currentSearch = safeOptions
+    ? (ownProp(safeOptions, 'currentSearch') as DealsSearchInput)
+    : undefined;
+  const nextParams = mergeDealsSearchParams(currentSearch, state, options);
+  const qs = URLSearchParams.prototype.toString.call(nextParams);
+  return qs ? `?${qs}` : '';
 }
 
 /**
@@ -721,12 +801,8 @@ export function buildDealsUrlHref(
     typeof rawHash === 'string' && !HAS_LONE_SURROGATE_RE.test(rawHash)
       ? rawHash.replace(CONTROL_CHAR_RE, '').trim()
       : '';
-  const currentSearch = safeOptions
-    ? (ownProp(safeOptions, 'currentSearch') as DealsSearchInput)
-    : undefined;
-  const nextParams = mergeDealsSearchParams(currentSearch, state, options);
-  const qs = URLSearchParams.prototype.toString.call(nextParams);
-  return `${basePath}${qs ? `?${qs}` : ''}${hash}`;
+  const search = formatDealsUrlSearch(state, options);
+  return `${basePath}${search}${hash}`;
 }
 
 /**

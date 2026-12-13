@@ -145,6 +145,13 @@ function extractMarkdownResourceParams(
     if (platform) params.set('platform', platform);
     return params;
   }
+  if (cleanPath === '/chains') {
+    const sector = normalizeValidatedParam(searchParams.get('sector'), (v) =>
+      /^[a-z0-9][a-z0-9-]{0,63}$/.test(v)
+    );
+    if (sector) params.set('sector', sector);
+    return params;
+  }
   const negotiableSegments = cleanPath.slice(1).split('/');
   if (
     negotiableSegments.length === 2 &&

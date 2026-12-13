@@ -53,7 +53,7 @@ test('hero removes duplicate CTAs, aligns seller counts, collapses empty boxes, 
   await expect(userScore.locator('.rate-stars-value')).toHaveText('4,9');
   await expect(userScore.locator('.rate-stars-count')).toHaveCount(0);
 
-  // Sidebar scorebox has Write Review + Price Watch CTAs, and Compare sits in hero utility row (no duplicates).
+  // Sidebar scorebox has Write Review + Price Watch CTAs, and Watchlist + Compare chips sit in the hero utility row.
   await expect(scorebox.locator('a[href="#jreviews-section"]')).toHaveText(
     'Viết đánh giá'
   );
@@ -63,7 +63,26 @@ test('hero removes duplicate CTAs, aligns seller counts, collapses empty boxes, 
     scorebox.getByRole('button', { name: /Theo dõi giảm giá/i })
   ).toHaveCount(1);
   await expect(scorebox.locator('.rate-chip-btn')).toHaveCount(0);
-  await expect(page.locator('.rate-chip-btn')).toHaveCount(1);
+  const heroCard = page.getByTestId('pdv-hero-card');
+  await expect(heroCard.locator('.rate-chip-btn')).toHaveCount(2);
+  await expect(page.locator('.rate-chip-btn')).toHaveCount(2);
+
+  // Clicking the hero Watchlist quick toggle syncs state with the sidebar PriceWatchButton (DOS/Rate#3806).
+  const heroWatchBtn = heroCard.getByRole('button', { name: /^Canh giá:/ });
+  await expect(heroWatchBtn).toHaveAttribute('aria-pressed', 'false');
+  await heroWatchBtn.click();
+  const heroWatchedBtn = heroCard.getByRole('button', { name: /^Đang canh:/ });
+  await expect(heroWatchedBtn).toHaveAttribute('aria-pressed', 'true');
+  await expect(
+    scorebox.getByRole('button', { name: /Đang canh giá/i })
+  ).toHaveCount(1);
+  await heroWatchedBtn.click();
+  await expect(
+    heroCard.getByRole('button', { name: /^Canh giá:/ })
+  ).toHaveAttribute('aria-pressed', 'false');
+  await expect(
+    scorebox.getByRole('button', { name: /Theo dõi giảm giá/i })
+  ).toHaveCount(1);
 
   // DOS/Rate#1986: unified 36px height & 8px radius across navbar right controls,
   // sidebar CTAs, and market price strip; compact 6px radius jump-nav tabs.

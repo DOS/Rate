@@ -16,6 +16,8 @@ import { BoundedSlidingWindowRateLimiter } from '../api-handler';
 import {
   MCP_RESOURCE_TEMPLATE_DEFINITIONS,
   MCP_RESOURCE_TEMPLATE_URI_BUSINESS,
+  MCP_RESOURCE_TEMPLATE_URI_CATEGORY,
+  MCP_RESOURCE_TEMPLATE_URI_CHAIN_BRANCHES,
   MCP_RESOURCE_TEMPLATE_URI_MERCHANT,
   MCP_RESOURCE_TEMPLATE_URI_PRODUCT,
   MCP_RESOURCE_TEMPLATE_URI_VERSUS,
@@ -38,17 +40,26 @@ const TEN_SCALE_FORBIDDEN_RE =
 function hasCanonicalRateUrl(
   markdown: string,
   expectedPath: string,
-  mode: 'exact' | 'prefix' = 'exact'
+  mode: 'exact' | 'prefix' = 'exact',
+  expectedParams?: Record<string, string>
 ): boolean {
-  const matches = markdown.match(/https?:\/\/[^\s)>\]]+/g) ?? [];
+  const matches = markdown.match(/https?:\/\/[^\s)>\]`]+/g) ?? [];
   return matches.some((raw) => {
     const cleaned = raw.replace(/[.,;:'"]+$/, '');
     try {
       const parsed = new URL(cleaned);
       if (parsed.origin !== 'https://rate.vn') return false;
-      return mode === 'exact'
-        ? parsed.pathname === expectedPath
-        : parsed.pathname.startsWith(expectedPath);
+      const pathMatches =
+        mode === 'exact'
+          ? parsed.pathname === expectedPath
+          : parsed.pathname.startsWith(expectedPath);
+      if (!pathMatches) return false;
+      if (expectedParams) {
+        for (const [k, v] of Object.entries(expectedParams)) {
+          if (parsed.searchParams.get(k) !== v) return false;
+        }
+      }
+      return true;
     } catch {
       return false;
     }
@@ -463,6 +474,99 @@ function createFixtureReaders(): {
             worstRating: 1,
           }
         : null,
+    getCachedMasterProducts: async (options) => {
+      if (options?.categorySlug === 'smartphones') {
+        return [iphone, galaxy];
+      }
+      if (options?.categorySlug === 'chains') {
+        const highlandsChain = makeMasterProduct({
+          id: 'chain-highlands-1',
+          slug: 'highlands-coffee',
+          name: 'Highlands Coffee',
+          brand: 'Highlands Coffee',
+          categorySlug: 'chains',
+          rating_score: 4.54,
+          user_rating_weighted: 4.54,
+          average_rating: 4.5,
+          total_reviews: 420,
+          authentic_review_count: 390,
+          expert_rating: 8.4,
+          metadata: {
+            category_slug: 'chains',
+            sector: 'fnb',
+            item_id: 'item-chain-highlands',
+          },
+          specifications: { category_slug: 'chains' },
+        });
+        return [highlandsChain];
+      }
+      return [];
+    },
+    getCachedChainSectorFacets: async () => [
+      {
+        sector_slug: 'fnb',
+        sector_name: 'F&B',
+        chain_count: 1,
+        branch_count: 2,
+      },
+    ],
+    getCachedChainBranchCountsBatch: async () => ({
+      'highlands-coffee': 2,
+    }),
+    resolvePublishedChainItemBySlug: async (slug) =>
+      slug === 'highlands-coffee'
+        ? {
+            id: 'item-chain-highlands',
+            slug: 'highlands-coffee',
+            name: 'Highlands Coffee',
+            categorySlug: 'chains',
+          }
+        : null,
+    getCachedChainBranches: async (chainItemId) =>
+      chainItemId === 'item-chain-highlands'
+        ? ({
+            total: 2,
+            provinces: [
+              { code: 'ho-chi-minh', label: 'TP. Ho Chi Minh', count: 2 },
+            ],
+            districts: [{ code: 'quan-1', label: 'Quan 1', count: 2 }],
+            branches: [
+              {
+                id: 'branch-1',
+                slug: 'highlands-coffee-dong-khoi',
+                name: 'Highlands Coffee Dong Khoi',
+                category_slug: 'cafes',
+                province_code: 'ho-chi-minh',
+                district_code: 'quan-1',
+                address: '123 Dong Khoi, Quan 1',
+                average_rating: 4.6,
+                rating_score: 4.62,
+                total_reviews: 88,
+                authentic_review_count: 80,
+                href: '/cafes/highlands-coffee-dong-khoi',
+              },
+              {
+                id: 'branch-2',
+                slug: 'highlands-coffee-nguyen-hue',
+                name: 'Highlands Coffee Nguyen Hue',
+                category_slug: 'cafes',
+                province_code: 'ho-chi-minh',
+                district_code: 'quan-1',
+                address: '45 Nguyen Hue, Quan 1',
+                average_rating: 4.4,
+                rating_score: 4.44,
+                total_reviews: 51,
+                authentic_review_count: 48,
+                href: '/cafes/highlands-coffee-nguyen-hue',
+              },
+            ],
+          } as never)
+        : ({
+            total: 0,
+            provinces: [],
+            districts: [],
+            branches: [],
+          } as never),
   };
 
   const opts: HandleMcpRequestOptions = {
@@ -511,6 +615,8 @@ async function main() {
       MCP_RESOURCE_TEMPLATE_URI_MERCHANT,
       MCP_RESOURCE_TEMPLATE_URI_BUSINESS,
       MCP_RESOURCE_TEMPLATE_URI_VERSUS,
+      MCP_RESOURCE_TEMPLATE_URI_CATEGORY,
+      MCP_RESOURCE_TEMPLATE_URI_CHAIN_BRANCHES,
     ]
   );
   for (const tpl of templatesJson.result.resourceTemplates) {
@@ -1127,6 +1233,21 @@ async function main() {
       `/llms.txt missing ${tpl.uriTemplate}`
     );
   }
+  assert.ok(
+    hasCanonicalRateUrl(llmsText, '/categories'),
+    '/llms.txt must document https://rate.vn/categories'
+  );
+  assert.ok(
+    hasCanonicalRateUrl(llmsText, '/chains'),
+    '/llms.txt must document https://rate.vn/chains'
+  );
+  assert.ok(
+    hasCanonicalRateUrl(llmsText, '/api/v1/rate/lookup', 'exact', {
+      q: '{searchTerms}',
+      format: 'opensearch',
+    }),
+    '/llms.txt must document OpenSearch suggestions template'
+  );
 
   const llmsFullText = await (await getLlmsFullTxtRoute()).text();
   assert.equal(llmsFullText, buildRateLlmsFullTxt());
@@ -1145,6 +1266,21 @@ async function main() {
       `/llms-full.txt missing ${tpl.uriTemplate}`
     );
   }
+  assert.ok(
+    hasCanonicalRateUrl(llmsFullText, '/categories'),
+    '/llms-full.txt must document https://rate.vn/categories'
+  );
+  assert.ok(
+    hasCanonicalRateUrl(llmsFullText, '/chains'),
+    '/llms-full.txt must document https://rate.vn/chains'
+  );
+  assert.ok(
+    hasCanonicalRateUrl(llmsFullText, '/api/v1/rate/lookup', 'exact', {
+      q: '{searchTerms}',
+      format: 'opensearch',
+    }),
+    '/llms-full.txt must document OpenSearch suggestions template'
+  );
 
   // 8. Prototype pollution resilience across new tools & dynamic templates
   const proto = Object.prototype as Record<string, unknown>;
@@ -1782,7 +1918,193 @@ async function main() {
     assert.equal(parsed.result?.isError, true);
   }
 
-  console.warn('✅ mcp-templates-business-tools suite passed (#3769)');
+  // 10. Dynamic MCP Resource Templates: rate://categories/{slug} & rate://chains/{slug}/branches (#3803)
+  // 10a. rate://categories/smartphones happy path
+  const catSmartphonesRes = await handleMcpHttpPost(
+    makeMcpRequest({
+      jsonrpc: '2.0',
+      id: 'read-cat-smartphones',
+      method: 'resources/read',
+      params: { uri: 'rate://categories/smartphones' },
+    }),
+    opts
+  );
+  assert.equal(catSmartphonesRes.status, 200);
+  const catSmartphonesJson = (await catSmartphonesRes.json()) as {
+    result: {
+      contents: Array<{ uri: string; mimeType: string; text: string }>;
+    };
+  };
+  assert.equal(catSmartphonesJson.result.contents.length, 1);
+  assert.equal(
+    catSmartphonesJson.result.contents[0]!.uri,
+    'rate://categories/smartphones'
+  );
+  assert.equal(
+    catSmartphonesJson.result.contents[0]!.mimeType,
+    'text/markdown'
+  );
+  const catSmartphonesMd = catSmartphonesJson.result.contents[0]!.text;
+  assert.ok(catSmartphonesMd.includes('iPhone 16 Pro Max 256GB'));
+  assert.ok(
+    hasCanonicalRateUrl(
+      catSmartphonesMd,
+      '/smartphones/apple-iphone-16-pro-max-256gb'
+    )
+  );
+  assert.equal(TEN_SCALE_FORBIDDEN_RE.test(catSmartphonesMd), false);
+  assert.equal(/[\u2013\u2014]/.test(catSmartphonesMd), false);
+
+  // 10b. rate://categories/chains uses dedicated chains directory Markdown with sector & branch counts
+  const catChainsRes = await handleMcpHttpPost(
+    makeMcpRequest({
+      jsonrpc: '2.0',
+      id: 'read-cat-chains',
+      method: 'resources/read',
+      params: { uri: 'rate://categories/chains' },
+    }),
+    opts
+  );
+  assert.equal(catChainsRes.status, 200);
+  const catChainsJson = (await catChainsRes.json()) as {
+    result: {
+      contents: Array<{ uri: string; mimeType: string; text: string }>;
+    };
+  };
+  const catChainsMd = catChainsJson.result.contents[0]!.text;
+  assert.ok(catChainsMd.includes('# Rate.vn - Brand Chains Directory'));
+  assert.ok(catChainsMd.includes('Highlands Coffee'));
+  assert.ok(
+    hasCanonicalRateUrl(catChainsMd, '/chains', 'exact', { sector: 'fnb' })
+  );
+  assert.ok(hasCanonicalRateUrl(catChainsMd, '/chains/highlands-coffee'));
+  assert.equal(TEN_SCALE_FORBIDDEN_RE.test(catChainsMd), false);
+  assert.equal(/[\u2013\u2014]/.test(catChainsMd), false);
+
+  // 10c. rate://chains/highlands-coffee/branches happy path
+  const chainBranchesRes = await handleMcpHttpPost(
+    makeMcpRequest({
+      jsonrpc: '2.0',
+      id: 'read-chain-branches',
+      method: 'resources/read',
+      params: { uri: 'rate://chains/highlands-coffee/branches' },
+    }),
+    opts
+  );
+  assert.equal(chainBranchesRes.status, 200);
+  const chainBranchesJson = (await chainBranchesRes.json()) as {
+    result: {
+      contents: Array<{ uri: string; mimeType: string; text: string }>;
+    };
+  };
+  assert.equal(chainBranchesJson.result.contents.length, 1);
+  assert.equal(
+    chainBranchesJson.result.contents[0]!.uri,
+    'rate://chains/highlands-coffee/branches'
+  );
+  assert.equal(chainBranchesJson.result.contents[0]!.mimeType, 'text/markdown');
+  const chainBranchesMd = chainBranchesJson.result.contents[0]!.text;
+  assert.ok(
+    chainBranchesMd.includes('# Highlands Coffee - Branches Directory')
+  );
+  assert.ok(hasCanonicalRateUrl(chainBranchesMd, '/chains/highlands-coffee'));
+  assert.ok(
+    hasCanonicalRateUrl(chainBranchesMd, '/cafes/highlands-coffee-dong-khoi')
+  );
+  assert.ok(chainBranchesMd.includes('★ 4.6/5'));
+  assert.equal(TEN_SCALE_FORBIDDEN_RE.test(chainBranchesMd), false);
+  assert.equal(/[\u2013\u2014]/.test(chainBranchesMd), false);
+
+  // 10d. Invalid URIs return -32602; unknown category or missing chain returns -32002
+  for (const invalidUri of [
+    'rate://categories/..',
+    'rate://categories/UPPER',
+    'rate://categories/smartphones/extra',
+    'rate://chains/BAD_SLUG/branches',
+    'rate://chains/../branches',
+    'rate://chains/highlands-coffee/other',
+  ]) {
+    const res = await handleMcpHttpPost(
+      makeMcpRequest({
+        jsonrpc: '2.0',
+        id: `invalid-3803-${invalidUri}`,
+        method: 'resources/read',
+        params: { uri: invalidUri },
+      }),
+      opts
+    );
+    const body = (await res.json()) as { error?: { code: number } };
+    assert.equal(
+      body.error?.code,
+      -32602,
+      `expected -32602 for invalid URI ${invalidUri}`
+    );
+  }
+
+  const missingCategoryRes = await handleMcpHttpPost(
+    makeMcpRequest({
+      jsonrpc: '2.0',
+      id: 'missing-category',
+      method: 'resources/read',
+      params: { uri: 'rate://categories/not-a-valid-category' },
+    }),
+    opts
+  );
+  assert.equal(
+    ((await missingCategoryRes.json()) as { error?: { code: number } }).error
+      ?.code,
+    -32002
+  );
+
+  const missingChainRes = await handleMcpHttpPost(
+    makeMcpRequest({
+      jsonrpc: '2.0',
+      id: 'missing-chain-branches',
+      method: 'resources/read',
+      params: { uri: 'rate://chains/nonexistent-brand-chain/branches' },
+    }),
+    opts
+  );
+  assert.equal(
+    ((await missingChainRes.json()) as { error?: { code: number } }).error
+      ?.code,
+    -32002
+  );
+
+  // 10e. Upstream errors return -32603 without leaking internal error details
+  const throwingTemplatesOpts: HandleMcpRequestOptions = {
+    ...opts,
+    readers: {
+      ...readers,
+      getCachedMasterProducts: async () => {
+        throw new Error('PGRST301 secret_token=leak-cat-template');
+      },
+      resolvePublishedChainItemBySlug: async () => {
+        throw new Error('PGRST301 secret_token=leak-chain-template');
+      },
+    },
+  };
+  for (const uri of [
+    'rate://categories/smartphones',
+    'rate://chains/highlands-coffee/branches',
+  ]) {
+    const res = await handleMcpHttpPost(
+      makeMcpRequest({
+        jsonrpc: '2.0',
+        id: `throw-3803-${uri}`,
+        method: 'resources/read',
+        params: { uri },
+      }),
+      throwingTemplatesOpts
+    );
+    const raw = await res.text();
+    assert.equal(raw.includes('PGRST301'), false);
+    assert.equal(raw.includes('secret_token'), false);
+    const parsedErr = JSON.parse(raw) as { error?: { code: number } };
+    assert.equal(parsedErr.error?.code, -32603);
+  }
+
+  console.warn('✅ mcp-templates-business-tools suite passed (#3769, #3803)');
 }
 
 main().catch((err) => {

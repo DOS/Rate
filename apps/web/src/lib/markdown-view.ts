@@ -1,5 +1,10 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { getRatingCriteria, plausibleOffers } from '@repo/shared-data/rules';
+import {
+  getRatingCriteria,
+  plausibleOffers,
+  type ChainBranchesPayload,
+  type ChainSectorFacet,
+} from '@repo/shared-data/rules';
 import type { RadarSignal } from '@/lib/deal-radar';
 import { formatListingPrice, formatPlainPercent } from '@/lib/locale-format';
 import {
@@ -30,6 +35,7 @@ import {
   resolveCompareEffectiveUserRating,
   resolveListingPriceCurrency,
 } from '@/lib/rate-domain-core';
+import { resolveCompareExpertRating5Shown } from '@/lib/rate-domain';
 import { buildCustomFieldDisplayRows } from '@/lib/custom-fields-display';
 import {
   extractPlaceDisplayFacts,
@@ -308,7 +314,6 @@ const STATIC_NEGOTIABLE_PATHS = new Set([
 const KNOWN_HTML_ONLY_EXACT_PATHS = new Set([
   '/admin/moderation',
   '/business',
-  '/chains',
   '/forgot-password',
   '/login',
   '/privacy',
@@ -321,7 +326,7 @@ const KNOWN_HTML_ONLY_EXACT_PATHS = new Set([
   '/watchlist',
 ]);
 
-const KNOWN_HTML_ONLY_DYNAMIC_PREFIXES = new Set(['reviewers', 'chains']);
+const KNOWN_HTML_ONLY_DYNAMIC_PREFIXES = new Set(['reviewers']);
 
 /**
  * Returns true for real App Router HTML-only page routes that do not yet have a
@@ -498,7 +503,16 @@ function isNonGlobalIpv4Host(rawHost: string): boolean {
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null) return false;
   try {
-    if (Array.isArray(value)) return false;
+    if (
+      Array.isArray(value) ||
+      value instanceof Date ||
+      value instanceof RegExp ||
+      value instanceof Map ||
+      value instanceof Set ||
+      value instanceof Error
+    ) {
+      return false;
+    }
     // Touch getPrototypeOf so revoked Proxies fail closed without throwing.
     Object.getPrototypeOf(value);
     return true;
@@ -1413,20 +1427,58 @@ export interface RenderCategoryMarkdownInput {
 export function renderCategoryMarkdown(
   input: RenderCategoryMarkdownInput
 ): string {
-  const locale = normalizeRateLocale(input.locale);
-  const observedAt = sanitizeMarkdownPlain(input.observedAt, 64);
-  const category = input.categorySlug;
+  const safeInput = isPlainRecord(input) ? input : null;
+  const rawLocale = safeInput ? ownProp(safeInput, 'locale') : undefined;
+  const locale = normalizeRateLocale(
+    typeof rawLocale === 'string' ? rawLocale : undefined
+  );
+  const observedAt = sanitizeMarkdownPlain(
+    safeInput ? ownProp(safeInput, 'observedAt') : undefined,
+    64
+  );
+  const rawCategory = safeInput
+    ? ownProp(safeInput, 'categorySlug')
+    : undefined;
+  const category =
+    typeof rawCategory === 'string' && isCanonicalCategorySlug(rawCategory)
+      ? rawCategory
+      : ('smartphones' as CanonicalCategorySlug);
+  const rawProducts = safeDenseArray<ItemCatalogRow>(
+    safeInput ? ownProp(safeInput, 'products') : undefined,
+    100
+  );
+  const rawItemSlugs = safeInput ? ownProp(safeInput, 'itemSlugs') : undefined;
+  const itemSlugsMap =
+    rawItemSlugs instanceof Map || isPlainRecord(rawItemSlugs)
+      ? (rawItemSlugs as MarkdownItemSlugMap)
+      : null;
+  const rawTotalCount = safeInput
+    ? ownProp(safeInput, 'totalCount')
+    : undefined;
+  const safeTotalCount =
+    typeof rawTotalCount === 'number' &&
+    Number.isFinite(rawTotalCount) &&
+    rawTotalCount >= 0
+      ? Math.trunc(rawTotalCount)
+      : null;
 
   const dedupedItems: Array<{ product: ItemCatalogRow; targetSlug: string }> =
     [];
   const seenCanonicalTargets = new Set<string>();
-  for (const product of input.products) {
+  for (const product of rawProducts) {
+    if (!isPlainRecord(product)) continue;
     const catSlug = getMasterProductCategorySlug(product);
-    const rowItemSlug = readSafeMarkdownItemSlug(product.item_slug);
+    const rawItemSlug = ownProp(product, 'item_slug');
+    const rawSlug = ownProp(product, 'slug');
+    const rowItemSlug = readSafeMarkdownItemSlug(rawItemSlug);
     const mappedItemSlug =
-      rowItemSlug ?? readMappedItemSlug(product.slug, input.itemSlugs);
+      rowItemSlug ??
+      readMappedItemSlug(
+        typeof rawSlug === 'string' ? rawSlug : undefined,
+        itemSlugsMap
+      );
     const targetSlug =
-      mappedItemSlug ?? readSafeMarkdownItemSlug(product.slug) ?? '';
+      mappedItemSlug ?? readSafeMarkdownItemSlug(rawSlug) ?? '';
     const dedupeKey = `${catSlug}/${targetSlug.toLowerCase()}`;
     if (targetSlug && seenCanonicalTargets.has(dedupeKey)) {
       continue;
@@ -1445,10 +1497,8 @@ export function renderCategoryMarkdown(
     `Category: ${category}`,
     `Locale: ${locale}`,
     `Observed At: ${observedAt}`,
-    ...(typeof input.totalCount === 'number'
-      ? [
-          `Total Published Items: ${formatRatingCount(input.totalCount, locale)}`,
-        ]
+    ...(safeTotalCount !== null
+      ? [`Total Published Items: ${formatRatingCount(safeTotalCount, locale)}`]
       : []),
     '',
     '## Published Items',
@@ -1464,32 +1514,57 @@ export function renderCategoryMarkdown(
     );
     for (const { product, targetSlug } of dedupedItems) {
       const catSlug = getMasterProductCategorySlug(product);
-      const displayName = escapeMarkdownText(
-        formatProductDisplayTitle(product, locale, { categorySlug: catSlug }),
-        110
-      );
-      const url = safeRateCanonicalUrl(
-        getMasterProductHref({ ...product, slug: targetSlug })
-      );
-      const userVal = resolveCompareEffectiveUserRating(product);
+      let rawTitle = '';
+      try {
+        rawTitle = formatProductDisplayTitle(product, locale, {
+          categorySlug: catSlug,
+        });
+      } catch {
+        const fallbackName = ownProp(product, 'name');
+        rawTitle = typeof fallbackName === 'string' ? fallbackName : '';
+      }
+      const displayName =
+        escapeMarkdownText(rawTitle, 110) ||
+        escapeMarkdownText(targetSlug, 80) ||
+        'Item';
+      const url = targetSlug
+        ? safeRateCanonicalUrl(`/${catSlug}/${encodeURIComponent(targetSlug)}`)
+        : safeRateCanonicalUrl(`/${catSlug}`);
+      let userVal = 0;
+      try {
+        userVal = resolveCompareEffectiveUserRating(product);
+      } catch {
+        userVal = 0;
+      }
       const userStars = formatMarkdownStars5(userVal, locale);
       const expertStars = formatExpertMarkdownStars(
-        product.expert_rating,
+        ownProp(product, 'expert_rating'),
         locale
       );
       const currency = resolveListingPriceCurrency({
         master: product,
         categorySlug: catSlug,
       });
-      const minPrice = Number(product.min_price);
+      const rawMinPrice = ownProp(product, 'min_price');
+      const minPrice =
+        typeof rawMinPrice === 'number' || typeof rawMinPrice === 'string'
+          ? Number(rawMinPrice)
+          : Number.NaN;
       const priceText =
         Number.isFinite(minPrice) && minPrice > 0
           ? formatListingPrice(minPrice, currency, locale, {
               categorySlug: catSlug,
             })
           : 'N/A';
+      const rawMerchantCount = ownProp(product, 'merchant_count');
+      const merchantCountNum =
+        typeof rawMerchantCount === 'number' &&
+        Number.isFinite(rawMerchantCount) &&
+        rawMerchantCount > 0
+          ? Math.trunc(rawMerchantCount)
+          : 0;
       lines.push(
-        `| [${displayName}](${url}) | ${escapeMarkdownText(product.brand, 48) || '-'} | ${userStars} | ${expertStars} | ${priceText} | ${product.merchant_count ?? 0} |`
+        `| [${displayName}](${url}) | ${escapeMarkdownText(ownProp(product, 'brand'), 48) || '-'} | ${userStars} | ${expertStars} | ${priceText} | ${formatRatingCount(merchantCountNum, locale)} |`
       );
     }
     lines.push('');
@@ -1512,6 +1587,7 @@ export interface RenderProductMarkdownInput {
   radarSignal?: RadarSignal | null;
   placeDetail?: PlaceDetail | null;
   itemRelations?: ItemRelationsJsonLdInput;
+  chainBranches?: ChainBranchesPayload | null;
   variants?: ReadonlyArray<{
     slug: string;
     variantKey?: string | null;
@@ -1666,6 +1742,7 @@ export function renderProductMarkdown(
     }
   }
 
+  const isChainOrg = categorySlug === 'chains';
   const hasLowestEverPrice =
     input.priceHistory?.lowestEverPrice != null &&
     input.priceHistory.lowestEverPrice > 0;
@@ -1673,7 +1750,7 @@ export function renderProductMarkdown(
     input.radarSignal && input.radarSignal.verdict !== 'none'
   );
   const showPriceTruthSection =
-    !isPlace ||
+    (!isPlace && !isChainOrg) ||
     sortedOffers.length > 0 ||
     hasLowestEverPrice ||
     hasActiveRadarVerdict;
@@ -1838,6 +1915,28 @@ export function renderProductMarkdown(
       lines.push(`- Con: ${escapeMarkdownText(con, 160)}`);
     }
     lines.push('');
+  }
+
+  const isChainOrBankCategory =
+    categorySlug === 'chains' || categorySlug === 'banks';
+  const rawChainBranches =
+    isChainOrBankCategory && isPlainRecord(input.chainBranches)
+      ? input.chainBranches
+      : null;
+  if (rawChainBranches) {
+    const chainSlugForBranches =
+      safeItemSlug ??
+      (typeof product.slug === 'string' && isValidMarkdownSlug(product.slug)
+        ? product.slug
+        : '');
+    const branchLines = buildChainBranchesSummaryLines(
+      rawChainBranches,
+      locale,
+      chainSlugForBranches
+    );
+    if (branchLines.length > 0) {
+      lines.push(...branchLines);
+    }
   }
 
   return finalizeMarkdown(lines);
@@ -2117,7 +2216,7 @@ export function renderDevelopersMarkdown(
     '',
     '## Content Negotiation & Localization',
     '',
-    '- HTTP Content Negotiation (`Accept: text/markdown`): Negotiable public routes (`/`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/contact-us`, `/{category}`, `/{category}/{slug}`) serve `text/markdown; charset=utf-8` with `Vary: Accept, Accept-Language`, `Content-Signal`, `X-Markdown-Tokens`, and canonical `Link` headers (direct `/api/v1/rate/markdown` requests retain `X-Robots-Tag: noindex`). Nonexistent paths requested with `Accept: text/markdown` return HTTP 404 `text/markdown; charset=utf-8` with discovery links.',
+    '- HTTP Content Negotiation (`Accept: text/markdown`): Negotiable public routes (`/`, `/categories`, `/chains`, `/chains/{slug}`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, `/{category}/{slug}`) serve `text/markdown; charset=utf-8` with `Vary: Accept, Accept-Language`, `Content-Signal`, `X-Markdown-Tokens`, and canonical `Link` headers (direct `/api/v1/rate/markdown` requests retain `X-Robots-Tag: noindex`). Nonexistent paths requested with `Accept: text/markdown` return HTTP 404 `text/markdown; charset=utf-8` with discovery links.',
     `- Direct Markdown Endpoint: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path={route}&locale=vi|en|cs`,
     '- Supported Locales: `?locale=vi|en|cs` (`vi` default, `en`, `cs`).',
     '',
@@ -3020,11 +3119,725 @@ export function renderCategoriesDirectoryMarkdown(
   lines.push(
     '## Related Links',
     '',
+    `- [Brand Chains](${CANONICAL_RATE_ORIGIN}/chains)`,
     `- [Leaderboard](${CANONICAL_RATE_ORIGIN}/leaderboard)`,
     `- [Deals Radar](${CANONICAL_RATE_ORIGIN}/deals)`,
     `- [Compare Products](${CANONICAL_RATE_ORIGIN}/compare)`,
     `- [Verified Merchants](${CANONICAL_RATE_ORIGIN}/merchants)`,
     `- [Verified Businesses](${CANONICAL_RATE_ORIGIN}/businesses)`,
+    `- [Concise AI Guide](${CANONICAL_RATE_ORIGIN}/llms.txt)`,
+    ''
+  );
+
+  return finalizeMarkdown(lines);
+}
+
+function buildChainBranchesSummaryLines(
+  rawPayload: Record<string, unknown>,
+  locale: SupportedRateLocale,
+  chainSlug: string
+): string[] {
+  const rawTotal = ownProp(rawPayload, 'total');
+  const rawBranches = safeDenseArray<unknown>(
+    ownProp(rawPayload, 'branches'),
+    25
+  );
+  const rawProvinces = safeDenseArray<unknown>(
+    ownProp(rawPayload, 'provinces'),
+    10
+  );
+  const cleanBranches: Array<{
+    slug: string;
+    name: string;
+    categorySlug: string | null;
+    address: string | null;
+    provinceCode: string | null;
+    districtCode: string | null;
+    userRating: number | null;
+    reviewCount: number;
+    expertRating: number | null;
+  }> = [];
+  const seenBranchSlugs = new Set<string>();
+  for (const entry of rawBranches) {
+    if (!isPlainRecord(entry)) continue;
+    const rawSlug = ownProp(entry, 'slug');
+    if (typeof rawSlug !== 'string' || !isValidMarkdownSlug(rawSlug, 120)) {
+      continue;
+    }
+    const lowerSlug = rawSlug.toLowerCase();
+    if (seenBranchSlugs.has(lowerSlug)) continue;
+    seenBranchSlugs.add(lowerSlug);
+    const name =
+      escapeMarkdownText(ownProp(entry, 'name'), 110) ||
+      escapeMarkdownText(rawSlug, 80);
+    const rawCat = ownProp(entry, 'category_slug');
+    const catSlug =
+      typeof rawCat === 'string' &&
+      isCanonicalCategorySlug(rawCat.trim().toLowerCase())
+        ? rawCat.trim().toLowerCase()
+        : null;
+    const rawAddr = ownProp(entry, 'address');
+    const rawProv = ownProp(entry, 'province_code');
+    const rawDist = ownProp(entry, 'district_code');
+    const rawRatingScore = ownProp(entry, 'rating_score');
+    const rawUserWeighted = ownProp(entry, 'user_rating_weighted');
+    const userRating =
+      typeof rawRatingScore === 'number' &&
+      Number.isFinite(rawRatingScore) &&
+      rawRatingScore > 0
+        ? rawRatingScore
+        : typeof rawUserWeighted === 'number' &&
+            Number.isFinite(rawUserWeighted) &&
+            rawUserWeighted > 0
+          ? rawUserWeighted
+          : null;
+    const rawReviewCount = ownProp(entry, 'authentic_review_count');
+    const reviewCount =
+      typeof rawReviewCount === 'number' &&
+      Number.isFinite(rawReviewCount) &&
+      rawReviewCount > 0
+        ? Math.trunc(rawReviewCount)
+        : 0;
+    const rawExpert = ownProp(entry, 'expert_rating');
+    const expertRating =
+      typeof rawExpert === 'number' &&
+      Number.isFinite(rawExpert) &&
+      rawExpert > 0
+        ? rawExpert
+        : null;
+    cleanBranches.push({
+      slug: rawSlug,
+      name,
+      categorySlug: catSlug,
+      address:
+        typeof rawAddr === 'string' ? escapeMarkdownText(rawAddr, 120) : null,
+      provinceCode:
+        typeof rawProv === 'string' ? rawProv.trim().toLowerCase() : null,
+      districtCode:
+        typeof rawDist === 'string' ? rawDist.trim().toLowerCase() : null,
+      userRating,
+      reviewCount,
+      expertRating,
+    });
+    if (cleanBranches.length >= 15) break;
+  }
+
+  const totalBranches = Math.max(
+    cleanBranches.length,
+    typeof rawTotal === 'number' && Number.isFinite(rawTotal) && rawTotal > 0
+      ? Math.trunc(rawTotal)
+      : 0
+  );
+  if (totalBranches === 0 && cleanBranches.length === 0) {
+    return [];
+  }
+
+  const provinceSummaries: string[] = [];
+  for (const provEntry of rawProvinces) {
+    if (!isPlainRecord(provEntry)) continue;
+    const code = ownProp(provEntry, 'code');
+    const count = ownProp(provEntry, 'count');
+    if (
+      typeof code === 'string' &&
+      code.trim().length > 0 &&
+      typeof count === 'number' &&
+      Number.isFinite(count) &&
+      count > 0
+    ) {
+      const label =
+        formatVietnamProvinceLabel(code.trim().toLowerCase(), locale) ??
+        code.trim().toLowerCase();
+      const escapedLabel = escapeMarkdownText(label, 64);
+      if (escapedLabel) {
+        provinceSummaries.push(
+          `${escapedLabel} (${formatRatingCount(Math.trunc(count), locale)})`
+        );
+      }
+    }
+    if (provinceSummaries.length >= 6) break;
+  }
+
+  const lines: string[] = [
+    '## Published Branches & Coverage',
+    '',
+    `- Total Published Branches: ${formatRatingCount(totalBranches, locale)}`,
+    ...(provinceSummaries.length > 0
+      ? [`- Top Provinces: ${provinceSummaries.join(', ')}`]
+      : []),
+    ...(chainSlug && isValidMarkdownSlug(chainSlug, 120)
+      ? [
+          `- Branches JSON API: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/chains/${encodeURIComponent(chainSlug)}/branches`,
+        ]
+      : []),
+    '',
+  ];
+
+  if (cleanBranches.length > 0) {
+    lines.push(
+      '| Branch | Location | Buyer Rating | Expert Rating |',
+      '| --- | --- | --- | --- |'
+    );
+    for (const branch of cleanBranches) {
+      const branchPath = branch.categorySlug
+        ? `/${branch.categorySlug}/${encodeURIComponent(branch.slug)}`
+        : null;
+      const branchLabel = branchPath
+        ? `[${branch.name}](${safeRateCanonicalUrl(branchPath)})`
+        : branch.name;
+      const provLabel = branch.provinceCode
+        ? (formatVietnamProvinceLabel(branch.provinceCode, locale) ??
+          branch.provinceCode)
+        : null;
+      const distLabel = branch.districtCode
+        ? (formatVietnamDistrictLabel(branch.districtCode, locale) ??
+          branch.districtCode)
+        : null;
+      const locationParts = [distLabel, provLabel]
+        .filter((part): part is string => Boolean(part))
+        .map((part) => escapeMarkdownText(part, 60))
+        .filter((part) => part.length > 0);
+      const locationText =
+        locationParts.length > 0
+          ? locationParts.join(', ')
+          : branch.address || '-';
+      const userStars = formatMarkdownStars5(branch.userRating, locale);
+      const userCell =
+        branch.reviewCount > 0 && userStars !== 'N/A'
+          ? `${userStars} (${formatRatingCount(branch.reviewCount, locale)})`
+          : userStars;
+      const expertStars5 =
+        branch.expertRating !== null
+          ? resolveCompareExpertRating5Shown({
+              expert_rating: branch.expertRating,
+            })
+          : null;
+      const expertStars = formatMarkdownStars5(expertStars5, locale);
+      lines.push(
+        `| ${branchLabel} | ${locationText} | ${userCell} | ${expertStars} |`
+      );
+    }
+    lines.push('');
+  }
+
+  return lines;
+}
+
+export interface RenderChainsDirectoryMarkdownInput {
+  locale?: SupportedRateLocale | string | null;
+  observedAt: string;
+  title?: string | null;
+  subtitle?: string | null;
+  chains: readonly ItemCatalogRow[];
+  sectors?: readonly ChainSectorFacet[] | null;
+  branchCountsBySlug?: Readonly<Record<string, number>> | null;
+  itemSlugs?: MarkdownItemSlugMap | null;
+  totalCount?: number;
+}
+
+/**
+ * Renders the public Brand Chains Hub (`/chains`) as a clean, bounded Markdown
+ * Truth Card with sector metadata, branch counts, 5-star ratings, and canonical
+ * directory links.
+ */
+export function renderChainsDirectoryMarkdown(
+  input: RenderChainsDirectoryMarkdownInput
+): string {
+  const safeInput = isPlainRecord(input) ? input : null;
+  const rawLocale = safeInput ? ownProp(safeInput, 'locale') : undefined;
+  const locale = normalizeRateLocale(
+    typeof rawLocale === 'string' ? rawLocale : undefined
+  );
+  const observedAt = sanitizeMarkdownPlain(
+    safeInput ? ownProp(safeInput, 'observedAt') : undefined,
+    64
+  );
+  const heading =
+    escapeMarkdownText(
+      safeInput ? ownProp(safeInput, 'title') : undefined,
+      160
+    ) || 'Rate.vn - Brand Chains Directory';
+  const subtitle =
+    escapeMarkdownText(
+      safeInput ? ownProp(safeInput, 'subtitle') : undefined,
+      500
+    ) ||
+    'Compare multi-branch chains across cafes, restaurants, hotels, clinics, gyms, spas, and English centers on Rate.vn.';
+
+  const rawChains = safeDenseArray<ItemCatalogRow>(
+    safeInput ? ownProp(safeInput, 'chains') : undefined,
+    100
+  );
+  const rawSectors = safeDenseArray<ChainSectorFacet>(
+    safeInput ? ownProp(safeInput, 'sectors') : undefined,
+    50
+  );
+  const rawBranchCounts = safeInput
+    ? ownProp(safeInput, 'branchCountsBySlug')
+    : undefined;
+  const branchCountsMap = isPlainRecord(rawBranchCounts)
+    ? rawBranchCounts
+    : null;
+  const rawItemSlugs = safeInput ? ownProp(safeInput, 'itemSlugs') : undefined;
+  const itemSlugsMap =
+    rawItemSlugs instanceof Map || isPlainRecord(rawItemSlugs)
+      ? (rawItemSlugs as MarkdownItemSlugMap)
+      : null;
+
+  const cleanSectors: Array<{
+    sectorSlug: string;
+    sectorName: string;
+    chainCount: number;
+    branchCount: number;
+  }> = [];
+  const seenSectors = new Set<string>();
+  let totalSectorBranches = 0;
+
+  for (const sector of rawSectors) {
+    if (!isPlainRecord(sector)) continue;
+    const rawSlug = ownProp(sector, 'sector_slug');
+    if (typeof rawSlug !== 'string') continue;
+    const sectorSlug = rawSlug.trim().toLowerCase();
+    if (!isValidMarkdownSlug(sectorSlug, 64) || seenSectors.has(sectorSlug)) {
+      continue;
+    }
+    const rawChainCount = ownProp(sector, 'chain_count');
+    const chainCount =
+      typeof rawChainCount === 'number' &&
+      Number.isFinite(rawChainCount) &&
+      rawChainCount > 0
+        ? Math.trunc(rawChainCount)
+        : 0;
+    if (chainCount <= 0) continue;
+    const rawBranchCount = ownProp(sector, 'branch_count');
+    const branchCount =
+      typeof rawBranchCount === 'number' &&
+      Number.isFinite(rawBranchCount) &&
+      rawBranchCount > 0
+        ? Math.trunc(rawBranchCount)
+        : 0;
+    seenSectors.add(sectorSlug);
+    totalSectorBranches += branchCount;
+    cleanSectors.push({
+      sectorSlug,
+      sectorName:
+        escapeMarkdownText(ownProp(sector, 'sector_name'), 100) ||
+        escapeMarkdownText(sectorSlug, 64),
+      chainCount,
+      branchCount,
+    });
+  }
+
+  const dedupedChains: Array<{
+    chain: ItemCatalogRow;
+    targetSlug: string;
+    branchCount: number;
+  }> = [];
+  const seenChainSlugs = new Set<string>();
+  let countedBranchesFromChains = 0;
+
+  for (const chain of rawChains) {
+    if (!isPlainRecord(chain)) continue;
+    const rowItemSlug = readSafeMarkdownItemSlug(ownProp(chain, 'item_slug'));
+    const rawSlug = ownProp(chain, 'slug');
+    const mappedItemSlug =
+      rowItemSlug ??
+      (typeof rawSlug === 'string'
+        ? readMappedItemSlug(rawSlug, itemSlugsMap)
+        : null);
+    const targetSlug =
+      mappedItemSlug ?? readSafeMarkdownItemSlug(rawSlug) ?? '';
+    if (!targetSlug) continue;
+    const dedupeKey = targetSlug.toLowerCase();
+    if (seenChainSlugs.has(dedupeKey)) continue;
+    seenChainSlugs.add(dedupeKey);
+
+    let branchCount = 0;
+    if (branchCountsMap) {
+      const lookupKey = !MARKDOWN_UNSAFE_KEYS.has(dedupeKey) ? dedupeKey : '';
+      const rawCount =
+        (lookupKey ? ownProp(branchCountsMap, lookupKey) : undefined) ??
+        (!MARKDOWN_UNSAFE_KEYS.has(targetSlug)
+          ? ownProp(branchCountsMap, targetSlug)
+          : undefined);
+      if (
+        typeof rawCount === 'number' &&
+        Number.isFinite(rawCount) &&
+        rawCount > 0
+      ) {
+        branchCount = Math.trunc(rawCount);
+      }
+    }
+    countedBranchesFromChains += branchCount;
+    dedupedChains.push({ chain, targetSlug, branchCount });
+    if (dedupedChains.length >= 30) break;
+  }
+
+  const rawTotalCount = safeInput
+    ? ownProp(safeInput, 'totalCount')
+    : undefined;
+  const publishedChainCount =
+    typeof rawTotalCount === 'number' &&
+    Number.isFinite(rawTotalCount) &&
+    rawTotalCount >= dedupedChains.length
+      ? Math.trunc(rawTotalCount)
+      : null;
+  const totalTrackedBranches = Math.max(
+    totalSectorBranches,
+    countedBranchesFromChains
+  );
+
+  const lines: string[] = [
+    `# ${heading}`,
+    '',
+    `Canonical URL: ${CANONICAL_RATE_ORIGIN}/chains`,
+    `Category: chains`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    ...(publishedChainCount !== null
+      ? [`Published Chains: ${formatRatingCount(publishedChainCount, locale)}`]
+      : []),
+    ...(totalTrackedBranches > 0
+      ? [
+          `Total Tracked Branches: ${formatRatingCount(totalTrackedBranches, locale)}`,
+        ]
+      : []),
+    ...(cleanSectors.length > 0
+      ? [`Sectors Covered: ${formatRatingCount(cleanSectors.length, locale)}`]
+      : []),
+    '',
+    subtitle,
+    '',
+    'All ratings across Rate.vn are displayed strictly on the 5-star scale (`★ X.X/5`).',
+    '',
+  ];
+
+  if (cleanSectors.length > 0) {
+    lines.push(
+      '## Chain Sectors',
+      '',
+      '| Sector | Chains | Branches | Filter URL |',
+      '| --- | --- | --- | --- |'
+    );
+    for (const sector of cleanSectors) {
+      const filterUrl = `${CANONICAL_RATE_ORIGIN}/chains?sector=${encodeURIComponent(sector.sectorSlug)}`;
+      lines.push(
+        `| ${sector.sectorName} | ${formatRatingCount(sector.chainCount, locale)} | ${formatRatingCount(sector.branchCount, locale)} | ${filterUrl} |`
+      );
+    }
+    lines.push('');
+  }
+
+  lines.push('## Published Brand Chains', '');
+  if (dedupedChains.length === 0) {
+    lines.push('No published brand chains yet.', '');
+  } else {
+    lines.push(
+      '| Chain | Branches | User Rating | Expert Rating | Canonical URL |',
+      '| --- | --- | --- | --- | --- |'
+    );
+    for (const { chain, targetSlug, branchCount } of dedupedChains) {
+      let rawDisplayName = '';
+      try {
+        rawDisplayName = formatProductDisplayTitle(chain, locale, {
+          categorySlug: 'chains',
+        });
+      } catch {
+        const fallbackName = ownProp(chain, 'name');
+        rawDisplayName = typeof fallbackName === 'string' ? fallbackName : '';
+      }
+      const displayName =
+        escapeMarkdownText(rawDisplayName, 110) ||
+        escapeMarkdownText(targetSlug, 80) ||
+        'Brand Chain';
+      const chainUrl = safeRateCanonicalUrl(
+        `/chains/${encodeURIComponent(targetSlug)}`
+      );
+      let userVal = 0;
+      try {
+        userVal = resolveCompareEffectiveUserRating(chain);
+      } catch {
+        userVal = 0;
+      }
+      const userStars = formatMarkdownStars5(userVal, locale);
+      const expertStars = formatExpertMarkdownStars(
+        ownProp(chain, 'expert_rating') as number | null | undefined,
+        locale
+      );
+      const branchLabel =
+        branchCount > 0 ? formatRatingCount(branchCount, locale) : '-';
+      lines.push(
+        `| [${displayName}](${chainUrl}) | ${branchLabel} | ${userStars} | ${expertStars} | ${chainUrl} |`
+      );
+    }
+    lines.push('');
+  }
+
+  lines.push(
+    '## Related Links',
+    '',
+    `- [Categories Directory](${CANONICAL_RATE_ORIGIN}/categories)`,
+    `- [Leaderboard](${CANONICAL_RATE_ORIGIN}/leaderboard)`,
+    `- [Verified Businesses](${CANONICAL_RATE_ORIGIN}/businesses)`,
+    `- [Verified Merchants](${CANONICAL_RATE_ORIGIN}/merchants)`,
+    `- [Chain Branches API Template](${CANONICAL_RATE_ORIGIN}/api/v1/rate/chains/{slug}/branches)`,
+    `- [Concise AI Guide](${CANONICAL_RATE_ORIGIN}/llms.txt)`,
+    ''
+  );
+
+  return finalizeMarkdown(lines);
+}
+
+export interface RenderChainBranchesMarkdownInput {
+  locale?: SupportedRateLocale | string | null;
+  observedAt: string;
+  chain: {
+    slug: string;
+    name: string;
+    categorySlug?: string | null;
+  };
+  payload: ChainBranchesPayload;
+}
+
+/**
+ * Renders a published brand chain or bank organization's branches directory
+ * as a clean, bounded Markdown Truth Card for MCP `rate://chains/{slug}/branches`.
+ */
+export function renderChainBranchesMarkdown(
+  input: RenderChainBranchesMarkdownInput
+): string {
+  const safeInput = isPlainRecord(input) ? input : null;
+  const rawLocale = safeInput ? ownProp(safeInput, 'locale') : undefined;
+  const locale = normalizeRateLocale(
+    typeof rawLocale === 'string' ? rawLocale : undefined
+  );
+  const observedAt = sanitizeMarkdownPlain(
+    safeInput ? ownProp(safeInput, 'observedAt') : undefined,
+    64
+  );
+  const rawChain = safeInput ? ownProp(safeInput, 'chain') : undefined;
+  const chainRec = isPlainRecord(rawChain) ? rawChain : null;
+  const rawSlug = chainRec ? ownProp(chainRec, 'slug') : undefined;
+  const safeSlug =
+    typeof rawSlug === 'string' && isValidMarkdownSlug(rawSlug, 120)
+      ? rawSlug.toLowerCase()
+      : '';
+  const chainName =
+    escapeMarkdownText(chainRec ? ownProp(chainRec, 'name') : undefined, 160) ||
+    escapeMarkdownText(safeSlug, 120) ||
+    'Brand Chain';
+  const rawCatSlug = chainRec ? ownProp(chainRec, 'categorySlug') : undefined;
+  const chainCategory =
+    typeof rawCatSlug === 'string' &&
+    (rawCatSlug === 'chains' || rawCatSlug === 'banks')
+      ? rawCatSlug
+      : 'chains';
+  const canonicalUrl = safeSlug
+    ? safeRateCanonicalUrl(`/${chainCategory}/${encodeURIComponent(safeSlug)}`)
+    : `${CANONICAL_RATE_ORIGIN}/${chainCategory}`;
+
+  const rawPayload = safeInput ? ownProp(safeInput, 'payload') : undefined;
+  const payloadRec = isPlainRecord(rawPayload) ? rawPayload : null;
+  const rawTotal = payloadRec ? ownProp(payloadRec, 'total') : undefined;
+  const rawBranches = payloadRec
+    ? safeDenseArray<unknown>(ownProp(payloadRec, 'branches'), 50)
+    : [];
+  const rawProvinces = payloadRec
+    ? safeDenseArray<unknown>(ownProp(payloadRec, 'provinces'), 20)
+    : [];
+
+  const cleanBranches: Array<{
+    slug: string;
+    name: string;
+    categorySlug: string | null;
+    address: string | null;
+    provinceCode: string | null;
+    districtCode: string | null;
+    userRating: number | null;
+    reviewCount: number;
+    expertRating: number | null;
+  }> = [];
+  const seenSlugs = new Set<string>();
+  for (const entry of rawBranches) {
+    if (!isPlainRecord(entry)) continue;
+    const bSlug = ownProp(entry, 'slug');
+    if (typeof bSlug !== 'string' || !isValidMarkdownSlug(bSlug, 120)) {
+      continue;
+    }
+    const lowerSlug = bSlug.toLowerCase();
+    if (seenSlugs.has(lowerSlug)) continue;
+    seenSlugs.add(lowerSlug);
+    const bName =
+      escapeMarkdownText(ownProp(entry, 'name'), 110) ||
+      escapeMarkdownText(bSlug, 80);
+    const bCatRaw = ownProp(entry, 'category_slug');
+    const bCat =
+      typeof bCatRaw === 'string' &&
+      isCanonicalCategorySlug(bCatRaw.trim().toLowerCase())
+        ? bCatRaw.trim().toLowerCase()
+        : null;
+    const bAddr = ownProp(entry, 'address');
+    const bProv = ownProp(entry, 'province_code');
+    const bDist = ownProp(entry, 'district_code');
+    const rScore = ownProp(entry, 'rating_score');
+    const rWeighted = ownProp(entry, 'user_rating_weighted');
+    const userRating =
+      typeof rScore === 'number' && Number.isFinite(rScore) && rScore > 0
+        ? rScore
+        : typeof rWeighted === 'number' &&
+            Number.isFinite(rWeighted) &&
+            rWeighted > 0
+          ? rWeighted
+          : null;
+    const rCountRaw = ownProp(entry, 'authentic_review_count');
+    const reviewCount =
+      typeof rCountRaw === 'number' &&
+      Number.isFinite(rCountRaw) &&
+      rCountRaw > 0
+        ? Math.trunc(rCountRaw)
+        : 0;
+    const rExpert = ownProp(entry, 'expert_rating');
+    const expertRating =
+      typeof rExpert === 'number' && Number.isFinite(rExpert) && rExpert > 0
+        ? rExpert
+        : null;
+    cleanBranches.push({
+      slug: bSlug,
+      name: bName,
+      categorySlug: bCat,
+      address:
+        typeof bAddr === 'string' ? escapeMarkdownText(bAddr, 140) : null,
+      provinceCode:
+        typeof bProv === 'string' ? bProv.trim().toLowerCase() : null,
+      districtCode:
+        typeof bDist === 'string' ? bDist.trim().toLowerCase() : null,
+      userRating,
+      reviewCount,
+      expertRating,
+    });
+    if (cleanBranches.length >= 25) break;
+  }
+
+  const totalBranches = Math.max(
+    cleanBranches.length,
+    typeof rawTotal === 'number' && Number.isFinite(rawTotal) && rawTotal > 0
+      ? Math.trunc(rawTotal)
+      : 0
+  );
+
+  const lines: string[] = [
+    `# ${chainName} - Branches Directory`,
+    '',
+    `Canonical URL: ${canonicalUrl}`,
+    `Category: ${chainCategory}`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    `Total Published Branches: ${formatRatingCount(totalBranches, locale)}`,
+    ...(safeSlug
+      ? [
+          `Branches JSON API: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/chains/${encodeURIComponent(safeSlug)}/branches`,
+        ]
+      : []),
+    '',
+    'All ratings across Rate.vn are displayed strictly on the 5-star scale (`★ X.X/5`).',
+    '',
+  ];
+
+  const cleanProvinces: Array<{ label: string; count: number }> = [];
+  for (const provEntry of rawProvinces) {
+    if (!isPlainRecord(provEntry)) continue;
+    const code = ownProp(provEntry, 'code');
+    const count = ownProp(provEntry, 'count');
+    if (
+      typeof code === 'string' &&
+      code.trim().length > 0 &&
+      typeof count === 'number' &&
+      Number.isFinite(count) &&
+      count > 0
+    ) {
+      const normalizedCode = code.trim().toLowerCase();
+      const label =
+        formatVietnamProvinceLabel(normalizedCode, locale) ?? normalizedCode;
+      const escapedLabel = escapeMarkdownText(label, 80);
+      if (escapedLabel) {
+        cleanProvinces.push({
+          label: escapedLabel,
+          count: Math.trunc(count),
+        });
+      }
+    }
+    if (cleanProvinces.length >= 12) break;
+  }
+
+  if (cleanProvinces.length > 0) {
+    lines.push(
+      '## Province Coverage',
+      '',
+      '| Province | Branches |',
+      '| --- | --- |'
+    );
+    for (const prov of cleanProvinces) {
+      lines.push(
+        `| ${prov.label} | ${formatRatingCount(prov.count, locale)} |`
+      );
+    }
+    lines.push('');
+  }
+
+  lines.push('## Published Branches', '');
+  if (cleanBranches.length === 0) {
+    lines.push('No published branches recorded for this chain yet.', '');
+  } else {
+    lines.push(
+      '| Branch | Location | Buyer Rating | Expert Rating |',
+      '| --- | --- | --- | --- |'
+    );
+    for (const branch of cleanBranches) {
+      const branchPath = branch.categorySlug
+        ? `/${branch.categorySlug}/${encodeURIComponent(branch.slug)}`
+        : null;
+      const branchLink = branchPath
+        ? `[${branch.name}](${safeRateCanonicalUrl(branchPath)})`
+        : branch.name;
+      const provLabel = branch.provinceCode
+        ? (formatVietnamProvinceLabel(branch.provinceCode, locale) ??
+          branch.provinceCode)
+        : null;
+      const distLabel = branch.districtCode
+        ? (formatVietnamDistrictLabel(branch.districtCode, locale) ??
+          branch.districtCode)
+        : null;
+      const locationParts = [distLabel, provLabel]
+        .filter((part): part is string => Boolean(part))
+        .map((part) => escapeMarkdownText(part, 60))
+        .filter((part) => part.length > 0);
+      const locationText =
+        branch.address ||
+        (locationParts.length > 0 ? locationParts.join(', ') : '-');
+      const userStars = formatMarkdownStars5(branch.userRating, locale);
+      const userCell =
+        branch.reviewCount > 0 && userStars !== 'N/A'
+          ? `${userStars} (${formatRatingCount(branch.reviewCount, locale)})`
+          : userStars;
+      const expertStars5 =
+        branch.expertRating !== null
+          ? resolveCompareExpertRating5Shown({
+              expert_rating: branch.expertRating,
+            })
+          : null;
+      const expertStars = formatMarkdownStars5(expertStars5, locale);
+      lines.push(
+        `| ${branchLink} | ${locationText} | ${userCell} | ${expertStars} |`
+      );
+    }
+    lines.push('');
+  }
+
+  lines.push(
+    '## Related Links',
+    '',
+    `- [${chainName} Overview](${canonicalUrl})`,
+    `- [All Brand Chains](${CANONICAL_RATE_ORIGIN}/chains)`,
+    `- [Categories Directory](${CANONICAL_RATE_ORIGIN}/categories)`,
     `- [Concise AI Guide](${CANONICAL_RATE_ORIGIN}/llms.txt)`,
     ''
   );
