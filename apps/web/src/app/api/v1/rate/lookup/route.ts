@@ -540,14 +540,14 @@ export async function GET(request: NextRequest) {
 
     if (!rawQuery) {
       if (isOpenSearch) {
-        return new NextResponse(JSON.stringify(['', [], [], []]), {
+        return NextResponse.json(['', [], [], []], {
           status: 200,
           headers: {
             ...PUBLIC_API_CORS_HEADERS,
-            ...buildRateLimitHeaders(rateLimitCheck),
+            ...buildPublicPolicyRateLimitHeaders(rateLimitCheck.limit, 60),
             'Content-Type': OPENSEARCH_CONTENT_TYPE,
             'X-Content-Type-Options': 'nosniff',
-            'Cache-Control': 'no-store',
+            'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=120',
           },
         });
       }
@@ -638,7 +638,7 @@ export async function GET(request: NextRequest) {
         isPlainRecord(rawCanonicalHrefs) ? rawCanonicalHrefs : null,
         locale
       );
-      return new NextResponse(JSON.stringify(tuple), {
+      return NextResponse.json(tuple, {
         status: 200,
         headers: {
           ...PUBLIC_API_CORS_HEADERS,

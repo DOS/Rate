@@ -293,7 +293,10 @@ async function main(): Promise<void> {
       'application/x-suggestions+json; charset=utf-8'
     );
     assert.equal(emptyOsRes.headers.get('x-content-type-options'), 'nosniff');
-    assert.equal(emptyOsRes.headers.get('cache-control'), 'no-store');
+    assert.equal(
+      emptyOsRes.headers.get('cache-control'),
+      'public, s-maxage=30, stale-while-revalidate=120'
+    );
     assert.deepEqual(await emptyOsRes.json(), ['', [], [], []]);
 
     // 5b. Empty query without format=opensearch still returns 400 JSON error
