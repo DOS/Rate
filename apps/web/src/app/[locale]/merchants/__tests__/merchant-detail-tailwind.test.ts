@@ -521,7 +521,8 @@ async function main() {
   };
 
   try {
-    const { default: MerchantProfilePage } = await import('../[id]/page');
+    const { default: MerchantProfilePage, generateMetadata } =
+      await import('../[id]/page');
 
     const renderPage = async (
       locale: Locale,
@@ -558,10 +559,85 @@ async function main() {
 
     for (const locale of LOCALES) {
       const messages = messagesForLocale(locale);
-      const richHtml = await renderPage(
-        locale,
-        makeRichMerchant(),
-        makeDealRadar()
+      const richMerchant = makeRichMerchant();
+      activeLocale = locale;
+      activeMerchant = richMerchant;
+      const metadata = await generateMetadata({
+        params: Promise.resolve({ locale, id: richMerchant.id }),
+      });
+      assert.equal(
+        metadata.alternates?.canonical,
+        `https://rate.vn/merchants/${richMerchant.id}`,
+        `${locale}: merchant canonical must remain cookie-only without locale prefix`
+      );
+      const og = metadata.openGraph as
+        | { title?: unknown; description?: unknown; images?: unknown }
+        | undefined;
+      const twitter = metadata.twitter as
+        | {
+            card?: unknown;
+            site?: unknown;
+            title?: unknown;
+            description?: unknown;
+            images?: unknown;
+          }
+        | undefined;
+      assert.equal(
+        twitter?.card,
+        'summary_large_image',
+        `${locale}: merchant metadata must emit twitter summary_large_image card`
+      );
+      assert.equal(twitter?.site, '@rate_vn');
+      assert.equal(
+        twitter?.title,
+        og?.title,
+        `${locale}: twitter title must match openGraph title`
+      );
+      assert.equal(
+        twitter?.description,
+        og?.description,
+        `${locale}: twitter description must match openGraph description`
+      );
+      assert.deepEqual(
+        twitter?.images,
+        og?.images,
+        `${locale}: twitter images must match openGraph images`
+      );
+
+      const richHtml = await renderPage(locale, richMerchant, makeDealRadar());
+      const jsonLdMatch = richHtml.match(
+        /<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/
+      );
+      assert.ok(jsonLdMatch, `${locale}: merchant page must emit JSON-LD`);
+      const merchantJsonLd = JSON.parse(jsonLdMatch[1]!) as {
+        '@graph': Array<Record<string, unknown>>;
+      };
+      const onlineStoreNode = merchantJsonLd['@graph'].find(
+        (n) => n['@type'] === 'OnlineStore'
+      );
+      assert.ok(
+        onlineStoreNode,
+        `${locale}: merchant JSON-LD must include OnlineStore`
+      );
+      assert.equal(
+        onlineStoreNode.areaServed,
+        'VN',
+        `${locale}: OnlineStore must declare areaServed VN`
+      );
+      assert.equal(
+        'currenciesAccepted' in onlineStoreNode,
+        false,
+        `${locale}: OnlineStore must not emit LocalBusiness-only currenciesAccepted`
+      );
+      assert.equal(
+        'logo' in onlineStoreNode,
+        false,
+        `${locale}: OnlineStore must not fabricate logo when absent`
+      );
+      assert.equal(
+        'image' in onlineStoreNode,
+        false,
+        `${locale}: OnlineStore must not fabricate image when absent`
       );
 
       for (const hook of [

@@ -2426,6 +2426,29 @@ async function runTrustAndMerchantsJsonLdSuite() {
         7,
         `${locale} /faq must keep all 7 FAQ items`
       );
+      assert.deepEqual(graph[1]!.speakable, {
+        '@type': 'SpeakableSpecification',
+        cssSelector: ['h1', '.rate-faq-question', '.rate-faq-answer'],
+      });
+      assert.match(
+        faqHtml,
+        /<h1\b/,
+        `${locale} /faq must render <h1> for speakable`
+      );
+      const questionMatches =
+        faqHtml.match(/class="[^"]*\brate-faq-question\b[^"]*"/g) ?? [];
+      const answerMatches =
+        faqHtml.match(/class="[^"]*\brate-faq-answer\b[^"]*"/g) ?? [];
+      assert.equal(
+        questionMatches.length,
+        7,
+        `${locale} /faq must render .rate-faq-question on all 7 FAQ items only`
+      );
+      assert.equal(
+        answerMatches.length,
+        7,
+        `${locale} /faq must render .rate-faq-answer on all 7 FAQ items only`
+      );
     }
 
     // 3. about-us/page.tsx and privacy-policy/page.tsx emit exactly 1 BreadcrumbList each.

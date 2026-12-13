@@ -65,6 +65,7 @@ export default async function FaqPage({
       question: item.q,
       answer: item.a,
     })),
+    speakableSelectors: ['h1', '.rate-faq-question', '.rate-faq-answer'],
   });
   const breadcrumbNode = buildBreadcrumbListNode([
     { name: tNav('home'), item: SITE_URL },
@@ -103,10 +104,10 @@ export default async function FaqPage({
               {faqItems.map((item) => (
                 <Card key={item.q}>
                   <CardContent className="p-[24px]">
-                    <h2 className="mt-[0px]! mb-[8px]! text-[18px]! leading-[1.35]! font-bold! text-fg-primary!">
+                    <h2 className="rate-faq-question mt-[0px]! mb-[8px]! text-[18px]! leading-[1.35]! font-bold! text-fg-primary!">
                       {item.q}
                     </h2>
-                    <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
+                    <p className="rate-faq-answer mb-[0px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
                       {item.a}
                     </p>
                   </CardContent>
