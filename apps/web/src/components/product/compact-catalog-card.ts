@@ -148,21 +148,11 @@ function setOwnProperty(
   value: unknown
 ): void {
   if (UNSAFE_KEYS.has(key)) return;
-  Object.defineProperty(target, key, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
+  target[key] = value;
 }
 
 function appendItem<T>(list: T[], value: T): void {
-  Object.defineProperty(list, list.length, {
-    value,
-    enumerable: true,
-    writable: true,
-    configurable: true,
-  });
+  list.push(value);
 }
 
 function readOwnArrayItems(raw: unknown, maxItems = MAX_ARRAY_SCAN): unknown[] {
@@ -1040,7 +1030,7 @@ function resolveExplicitRowCategory(
  * (DOS/Rate#3805).
  */
 export function compactCatalogToolbarRows(
-  rows: readonly ItemCatalogRow[],
+  rows: readonly (ItemCatalogRow | CatalogToolbarRow)[],
   options?: { readonly locale?: string; readonly categorySlug?: string } | null
 ): CatalogToolbarRow[] {
   const safeRows = readOwnArrayItems(rows);

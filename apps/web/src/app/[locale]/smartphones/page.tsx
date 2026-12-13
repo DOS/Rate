@@ -150,6 +150,8 @@ import {
   isParseableVersusPair,
   versusHref,
 } from '@/lib/item-compare';
+import { withoutSpecSheet } from '@/lib/hero-products';
+import { toCatalogToolbarRow } from '@/lib/catalog-toolbar-row';
 import {
   formatProductDisplayTitle,
   localizedDealProductName,
@@ -819,10 +821,13 @@ export async function CategoryCatalogContent({
       page: target > 1 ? String(target) : null,
     });
 
-  const toolbarRows = compactCatalogToolbarRows(products, {
-    locale,
-    categorySlug,
-  });
+  const toolbarRows = compactCatalogToolbarRows(
+    products.map((p) => toCatalogToolbarRow(withoutSpecSheet(p))),
+    {
+      locale,
+      categorySlug,
+    }
+  );
   const toolbarRadar = compactCatalogToolbarRadar(
     categoryDealRadar,
     toolbarRows.map((row) => row.slug)
