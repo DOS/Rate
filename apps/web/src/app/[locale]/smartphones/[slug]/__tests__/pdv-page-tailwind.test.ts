@@ -433,6 +433,7 @@ async function main() {
 
   // 2. Render ProductDetailView across vi/en/cs with mocked server modules.
   let activeLocale: Locale = 'vi';
+  let activeCategorySlug = 'smartphones';
   let activeProduct = makeMainProduct();
   let activeOffers = makeOffers();
   let activeReviews: Array<Record<string, unknown>> = [
@@ -654,11 +655,42 @@ async function main() {
     if (req === '@/components/compare/CompareQuickToggle') {
       return {
         __esModule: true,
-        default: ({ className }: { className?: string }) =>
+        default: ({
+          className,
+          includeWatchlist = true,
+          item,
+        }: {
+          className?: string;
+          includeWatchlist?: boolean;
+          item?: {
+            slug?: string;
+            min_price?: number;
+            currency?: string;
+            categoryPath?: string;
+          };
+        }) =>
           React.createElement(
-            'button',
-            { type: 'button', className },
-            'Compare'
+            'div',
+            {
+              className,
+              'data-testid': 'compare-quick-toggle',
+              'data-include-watchlist': String(Boolean(includeWatchlist)),
+              'data-item-slug': item?.slug ?? '',
+              'data-item-min-price': String(item?.min_price ?? 0),
+              'data-item-currency': item?.currency ?? '',
+              'data-item-category-path': item?.categoryPath ?? '',
+            },
+            includeWatchlist
+              ? React.createElement(
+                  'button',
+                  {
+                    type: 'button',
+                    'data-testid': 'hero-watchlist-toggle',
+                  },
+                  'Watch'
+                )
+              : null,
+            React.createElement('button', { type: 'button' }, 'Compare')
           ),
       };
     }
@@ -672,7 +704,14 @@ async function main() {
     if (req === '@/server/rate/item-route') {
       return {
         getCachedCategorySlugById: async () =>
-          new Map([['cat-smartphones', 'smartphones']]),
+          new Map([
+            ['cat-smartphones', 'smartphones'],
+            ['cat-tablets', 'tablets'],
+            ['cat-cafes', 'cafes'],
+            ['cat-chains', 'chains'],
+            ['cat-credit-cards', 'credit-cards'],
+            ['cat-bank-savings', 'bank-savings'],
+          ]),
         resolveItemRoute: async () => null,
       };
     }
@@ -694,7 +733,7 @@ async function main() {
           reverse_stats: [],
         }),
         getCachedPublishedMasterProductCategory: async () => ({
-          category: 'smartphones',
+          category: activeCategorySlug,
         }),
         getCachedMasterProductOffers: async () => activeOffers,
         getCachedMasterProductPoints: async () => ({
@@ -732,7 +771,14 @@ async function main() {
           activeProduct,
           ...makePeerProducts(),
         ],
-        getCachedPopulatedCategorySlugs: async () => ['smartphones'],
+        getCachedPopulatedCategorySlugs: async () => [
+          'smartphones',
+          'tablets',
+          'cafes',
+          'chains',
+          'credit-cards',
+          'bank-savings',
+        ],
         groupCatalogRowsByItemWithStatus: async (rows: unknown[]) => ({
           rows,
           itemModelActive: false,
@@ -763,15 +809,24 @@ async function main() {
   try {
     const { ProductDetailView } = await import('../page');
 
-    const renderPdv = async (locale: Locale) => {
+    const renderPdv = async (
+      locale: Locale,
+      overrides?: {
+        slug?: string;
+        categoryBasePath?: string;
+        categoryLabel?: string;
+      }
+    ) => {
       activeLocale = locale;
+      const categoryBasePath = overrides?.categoryBasePath ?? '/smartphones';
+      activeCategorySlug = categoryBasePath.replace(/^\/+/, '');
       const el = await ProductDetailView({
         params: Promise.resolve({
           locale,
-          slug: 'iphone-16-pro-max-256gb',
+          slug: overrides?.slug ?? activeProduct.slug,
         }),
-        categoryBasePath: '/smartphones',
-        categoryLabel: 'Smartphones',
+        categoryBasePath,
+        categoryLabel: overrides?.categoryLabel ?? 'Smartphones',
       });
       return renderToStaticMarkup(
         React.createElement(
@@ -938,6 +993,38 @@ async function main() {
         `${locale}: PDV must never render unscaled 10-point expert score 8.4`
       );
 
+      // Hero utility row Watchlist toggle (DOS/Rate#3806): retail products pass
+      // includeWatchlist={true}, flex-wrap layout, slug, min_price, and currency.
+      const heroCompareTag = findOpeningTagSlice(
+        richHtml,
+        'div',
+        'data-testid="compare-quick-toggle"'
+      );
+      assert.ok(
+        heroCompareTag?.includes('data-include-watchlist="true"'),
+        `${locale}: retail product hero CompareQuickToggle must pass includeWatchlist={true}`
+      );
+      assert.ok(
+        heroCompareTag?.includes('flex-wrap'),
+        `${locale}: retail product hero CompareQuickToggle must include flex-wrap to avoid overflow`
+      );
+      assert.ok(
+        heroCompareTag?.includes('data-item-slug="iphone-16-pro-max-256gb"'),
+        `${locale}: retail product hero CompareQuickToggle must forward product slug`
+      );
+      assert.ok(
+        heroCompareTag?.includes('data-item-min-price="28990000"'),
+        `${locale}: retail product hero CompareQuickToggle must forward current min price`
+      );
+      assert.ok(
+        heroCompareTag?.includes('data-item-currency="VND"'),
+        `${locale}: retail product hero CompareQuickToggle must forward effective currency`
+      );
+      assert.ok(
+        richHtml.includes('data-testid="hero-watchlist-toggle"'),
+        `${locale}: retail product hero must render the Watchlist toggle`
+      );
+
       // Zero legacy Bootstrap classes in rendered HTML.
       for (const cls of extractHtmlClasses(richHtml)) {
         assertNoLegacyBootstrap(cls, `${locale} rendered PDV class`);
@@ -982,8 +1069,212 @@ async function main() {
         );
       }
     }
+
+    // 3. Non-retail entity gating for hero Watchlist toggle (DOS/Rate#3806).
+    const nonRetailCases: Array<{
+      label: string;
+      entity_type: string;
+      category_id: string;
+      categoryBasePath: string;
+      categoryLabel: string;
+      slug: string;
+      name: string;
+    }> = [
+      {
+        label: 'place entity (cafes)',
+        entity_type: 'place',
+        category_id: 'cat-cafes',
+        categoryBasePath: '/cafes',
+        categoryLabel: 'Cafes',
+        slug: 'the-workshop-coffee-q1',
+        name: 'The Workshop Coffee',
+      },
+      {
+        label: 'place category fallback without explicit entity_type',
+        entity_type: 'product',
+        category_id: 'cat-cafes',
+        categoryBasePath: '/cafes',
+        categoryLabel: 'Cafes',
+        slug: 'okio-caffe-q1',
+        name: 'Okio Caffe',
+      },
+      {
+        label: 'organization entity (chains)',
+        entity_type: 'organization',
+        category_id: 'cat-chains',
+        categoryBasePath: '/chains',
+        categoryLabel: 'Chains',
+        slug: 'highlands-coffee-chain',
+        name: 'Highlands Coffee',
+      },
+      {
+        label: 'service entity (credit-cards)',
+        entity_type: 'service',
+        category_id: 'cat-credit-cards',
+        categoryBasePath: '/credit-cards',
+        categoryLabel: 'Credit Cards',
+        slug: 'vib-cash-back-card',
+        name: 'VIB Cash Back',
+      },
+      {
+        label: 'service category (bank-savings)',
+        entity_type: 'service',
+        category_id: 'cat-bank-savings',
+        categoryBasePath: '/bank-savings',
+        categoryLabel: 'Bank Savings',
+        slug: 'vietcombank-savings-12m',
+        name: 'Vietcombank Savings 12M',
+      },
+    ];
+
+    for (const tc of nonRetailCases) {
+      activeProduct = {
+        ...makeMainProduct({ hasExpertScore: false, hasCriteria: false }),
+        id: `ent-${tc.slug}`,
+        slug: tc.slug,
+        item_slug: tc.slug,
+        entity_type: tc.entity_type,
+        category_id: tc.category_id,
+        name: tc.name,
+        min_price: 0,
+        max_price: 0,
+        merchant_count: 0,
+      };
+      activeOffers = [];
+      activeReviews = [];
+      activeSiblings = [];
+      const nonRetailHtml = await renderPdv('vi', {
+        slug: tc.slug,
+        categoryBasePath: tc.categoryBasePath,
+        categoryLabel: tc.categoryLabel,
+      });
+      const compareTag = findOpeningTagSlice(
+        nonRetailHtml,
+        'div',
+        'data-testid="compare-quick-toggle"'
+      );
+      assert.ok(
+        compareTag?.includes('data-include-watchlist="false"'),
+        `${tc.label}: hero CompareQuickToggle must pass includeWatchlist={false}`
+      );
+      assert.equal(
+        nonRetailHtml.includes('data-testid="hero-watchlist-toggle"'),
+        false,
+        `${tc.label}: hero must omit Watchlist toggle`
+      );
+    }
+
+    // Retail non-smartphone category (tablets) still enables hero Watchlist toggle.
+    activeProduct = {
+      ...makeMainProduct({ hasExpertScore: true, hasCriteria: false }),
+      id: 'prod-ipad-air-m3',
+      slug: 'apple-ipad-air-m3-128gb',
+      item_slug: 'apple-ipad-air-m3',
+      entity_type: 'product',
+      category_id: 'cat-tablets',
+      name: 'Apple iPad Air M3 128GB',
+    };
+    activeOffers = makeOffers();
+    activeReviews = [];
+    activeSiblings = [];
+    const tabletHtml = await renderPdv('en', {
+      slug: 'apple-ipad-air-m3-128gb',
+      categoryBasePath: '/tablets',
+      categoryLabel: 'Tablets',
+    });
+    const tabletCompareTag = findOpeningTagSlice(
+      tabletHtml,
+      'div',
+      'data-testid="compare-quick-toggle"'
+    );
+    assert.ok(
+      tabletCompareTag?.includes('data-include-watchlist="true"'),
+      'tablets retail product must pass includeWatchlist={true} to hero CompareQuickToggle'
+    );
+    assert.ok(
+      tabletHtml.includes('data-testid="hero-watchlist-toggle"'),
+      'tablets retail product must render hero Watchlist toggle'
+    );
   } finally {
     mod._load = origLoad;
+  }
+
+  // 4. Real CompareQuickToggle + WatchlistQuickToggle + PriceWatchButton SSR check:
+  // verify zero duplicate DOM ids, proper aria-pressed / WCAG 2.5.3 aria-label,
+  // and zero legacy Bootstrap classes when both hero toggle and PriceWatchButton coexist.
+  const { default: RealCompareQuickToggle } =
+    await import('@/components/compare/CompareQuickToggle');
+  const { default: RealPriceWatchButton } =
+    await import('@/components/watchlist/PriceWatchButton');
+
+  for (const locale of LOCALES) {
+    const combinedHtml = renderToStaticMarkup(
+      React.createElement(
+        IntlProvider,
+        {
+          locale,
+          messages: messagesForLocale(locale) as unknown as Record<
+            string,
+            unknown
+          >,
+          timeZone: 'Asia/Ho_Chi_Minh',
+        },
+        React.createElement(
+          'div',
+          null,
+          React.createElement(RealCompareQuickToggle, {
+            compact: true,
+            className: 'flex-wrap gap-[6px]',
+            includeWatchlist: true,
+            item: {
+              slug: 'iphone-16-pro-max-256gb',
+              name: 'iPhone 16 Pro Max 256GB',
+              brand: 'Apple',
+              thumbnail: '/img/devices/apple-iphone-16-pro-max-256gb.jpg',
+              min_price: 28_990_000,
+              currency: 'VND',
+              categoryPath: '/smartphones',
+            },
+          }),
+          React.createElement(RealPriceWatchButton, {
+            slug: 'iphone-16-pro-max-256gb',
+            name: 'iPhone 16 Pro Max 256GB',
+            brand: 'Apple',
+            categoryPath: '/smartphones',
+            thumbnail: '/img/devices/apple-iphone-16-pro-max-256gb.jpg',
+            currentMinPrice: 28_990_000,
+            currency: 'VND',
+            size: 'sm',
+            defaultOpen: true,
+          })
+        )
+      )
+    );
+
+    const ids = [...combinedHtml.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]!);
+    assert.equal(
+      new Set(ids).size,
+      ids.length,
+      `${locale}: coexisting hero WatchlistQuickToggle and PriceWatchButton must have zero duplicate DOM ids`
+    );
+    const msgs = messagesForLocale(locale);
+    const expectedWatchLabel = msgs.watchlist.quickToggleShortUnwatched;
+    assert.ok(
+      combinedHtml.includes(
+        `aria-label="${expectedWatchLabel}: iPhone 16 Pro Max 256GB"`
+      ),
+      `${locale}: hero WatchlistQuickToggle aria-label must begin with visible text (${expectedWatchLabel})`
+    );
+    assert.ok(
+      combinedHtml.includes('aria-pressed="false"'),
+      `${locale}: hero WatchlistQuickToggle must expose aria-pressed="false" on SSR`
+    );
+    for (const cls of extractHtmlClasses(combinedHtml)) {
+      assertNoLegacyBootstrap(
+        cls,
+        `${locale} hero watchlist + PriceWatchButton class`
+      );
+    }
   }
 
   console.warn(
