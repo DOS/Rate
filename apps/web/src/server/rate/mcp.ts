@@ -41,6 +41,7 @@ import {
   type UrlInspectionResult,
 } from '@/lib/rate-api';
 import { EMPTY_RADAR_SIGNAL, radarExportFields } from '@/lib/deal-radar';
+import { sanitizeMerchantLogoUrl } from '@/lib/merchant-logo';
 import { getCategoryFilterSchema } from '@/lib/category-filters';
 import {
   compareTarget,
@@ -2131,6 +2132,7 @@ function sanitizeMerchantProfileForMarkdown(
     name: sanitizeMcpPublicText(safeGetOwn(rawProfile, 'name'), 160),
     slug: rawSlug ? sanitizeMcpPublicText(rawSlug, 120) : null,
     url: sanitizeExternalOfferUrl(safeGetOwn(rawProfile, 'url')),
+    logo_url: sanitizeMerchantLogoUrl(safeGetOwn(rawProfile, 'logo_url')),
     is_official: safeBoolean(safeGetOwn(rawProfile, 'is_official')),
     rating_star: toSafeFiniteNumberOrNull(
       safeGetOwn(rawProfile, 'rating_star')
@@ -7092,6 +7094,7 @@ async function executeGetMerchantTrustProfile(
     is_official: safeBoolean(safeGetOwn(profileRec, 'is_official')),
     location: rawLocation ? sanitizeMcpPublicText(rawLocation, 120) : null,
     store_url: sanitizeExternalOfferUrl(safeGetOwn(profileRec, 'url')),
+    logo_url: sanitizeMerchantLogoUrl(safeGetOwn(profileRec, 'logo_url')),
     store_rating_5: storeRating5,
     store_rating_display:
       storeRating5 !== null ? `★ ${storeRating5.toFixed(1)}/5` : null,

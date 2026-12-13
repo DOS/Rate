@@ -51,6 +51,8 @@ import { useDealRadarPayload } from '@/components/radar/use-deal-radar';
 import { useLocale, useTranslations } from 'next-intl';
 import ContentText from '@/components/elementary/ContentText';
 import StoreBadge, { StoreLogoIcon } from '@/components/elementary/StoreBadge';
+import MerchantAvatar from '@/components/merchants/MerchantAvatar';
+import { sanitizeMerchantLogoUrl } from '@/lib/merchant-logo';
 import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
 import {
   BsArrowCounterclockwise,
@@ -350,6 +352,7 @@ export function sanitizeMerchantDirectoryItem(
     sanitizeInlineText(readSafeOwnProp(raw, 'name'), 160, true) || 'Unknown';
   const slug = sanitizeMerchantDirectorySlug(readSafeOwnProp(raw, 'slug'));
   const url = sanitizeMerchantDirectoryExternalUrl(readSafeOwnProp(raw, 'url'));
+  const logoUrl = sanitizeMerchantLogoUrl(readSafeOwnProp(raw, 'logo_url'));
   const isOfficial = readSafeOwnProp(raw, 'is_official') === true;
   const ratingStar = sanitizeMerchantDirectoryRatingStar(
     readSafeOwnProp(raw, 'rating_star')
@@ -402,6 +405,7 @@ export function sanitizeMerchantDirectoryItem(
     name,
     slug,
     url,
+    logo_url: logoUrl,
     is_official: isOfficial,
     rating_star: ratingStar,
     follower_count: followerCount,
@@ -2167,7 +2171,12 @@ export default function MerchantDirectoryExplorer({
                 >
                   <div className="mb-[16px] flex flex-wrap items-start justify-between gap-[12px]">
                     <div className="flex min-w-0 flex-1 items-center gap-[12px]">
-                      <StoreLogoIcon platform={merchant.platform} size="lg" />
+                      <MerchantAvatar
+                        name={merchant.name}
+                        platform={merchant.platform}
+                        logoUrl={merchant.logo_url}
+                        size="lg"
+                      />
                       <div className="min-w-0">
                         <div className="mb-[4px] flex flex-wrap items-center gap-[8px]">
                           <StoreBadge
