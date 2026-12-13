@@ -94,12 +94,22 @@ test('categories mega menu fits 1024x768 viewport on home and /categories search
   await expect(page).toHaveURL(/\/categories$/);
   await expect(page.locator('#categories-search-input')).toBeVisible();
 
-  // Accent-insensitive search filters categories cleanly.
-  await page.locator('#categories-search-input').fill('laptop');
-  await expect(page.locator('a[data-category-slug="laptops"]')).toBeVisible();
-  await expect(page.locator('a[data-category-slug="smartphones"]')).toHaveCount(
-    0
-  );
+  // Accent-insensitive search filters categories cleanly, and empty state resets.
+  await expect(
+    page.locator('a[data-category-slug="smartphones"]')
+  ).toBeVisible();
+  await page.locator('#categories-search-input').fill('dien thoai');
+  await expect(
+    page.locator('a[data-category-slug="smartphones"]')
+  ).toBeVisible();
+  await page.locator('#categories-search-input').fill('zzzz-no-match-category');
+  await expect(
+    page.locator('[data-testid="categories-empty-state"]')
+  ).toBeVisible();
+  await page.locator('[data-testid="categories-empty-state"] button').click();
+  await expect(
+    page.locator('a[data-category-slug="smartphones"]')
+  ).toBeVisible();
 });
 
 test('phone menu lists core catalogues and /categories link', async ({

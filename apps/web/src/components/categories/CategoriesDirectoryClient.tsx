@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { useSearchParams } from 'next/navigation';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   BsArrowRight,
   BsBank,
@@ -206,21 +206,6 @@ function GroupQuerySync({
   return null;
 }
 
-function updateGroupUrlParam(nextGroup: LeaderboardMacroGroupId | 'all') {
-  try {
-    const url = new URL(window.location.href);
-    if (nextGroup === 'all') {
-      url.searchParams.delete('group');
-    } else {
-      url.searchParams.set('group', nextGroup);
-    }
-    const nextPath = `${url.pathname}${url.search}${url.hash}`;
-    window.history.replaceState(window.history.state, '', nextPath);
-  } catch {
-    // Ignore history API errors in restricted environments.
-  }
-}
-
 export default function CategoriesDirectoryClient({
   categories,
   groups,
@@ -232,11 +217,30 @@ export default function CategoriesDirectoryClient({
   readonly locale: string;
   readonly copy: CategoriesDirectoryCopy;
 }) {
+  const router = useRouter();
+  const pathname = usePathname();
   const [query, setQuery] = useState('');
   const [activeGroup, setActiveGroup] = useState<
     LeaderboardMacroGroupId | 'all'
   >('all');
   const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const updateGroupUrlParam = (nextGroup: LeaderboardMacroGroupId | 'all') => {
+    try {
+      const params = new URLSearchParams(
+        typeof window !== 'undefined' ? window.location.search : ''
+      );
+      if (nextGroup === 'all') {
+        params.delete('group');
+      } else {
+        params.set('group', nextGroup);
+      }
+      const qs = params.toString();
+      router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+    } catch {
+      // Ignore navigation errors in restricted environments.
+    }
+  };
 
   const groupLabelMap = useMemo(() => {
     const map = new Map<LeaderboardMacroGroupId, string>();

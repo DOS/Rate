@@ -72,10 +72,10 @@
       "moreCategories": "+{count} nữa",
       "groupTech": "Công nghệ",
       "groupAppliances": "Gia dụng",
-      "groupFoodStays": "Ẩm thực & Lưu trú",
-      "groupFinanceTelecom": "Tài chính & Viễn thông",
-      "groupHealthEducation": "Sức khỏe & Giáo dục",
-      "groupRealEstateLifestyle": "BĐS & Đời sống"
+      "groupFoodStays": "Ẩm thực & lưu trú",
+      "groupFinanceTelecom": "Tài chính & viễn thông",
+      "groupHealthEducation": "Sức khỏe & giáo dục",
+      "groupRealEstateLifestyle": "BĐS & đời sống"
     },
     "footer": {
       "copyRight": "© {YEAR} Rate.vn, thuộc hệ sinh thái DOS. So sánh thông số, lịch sử giá thật và đánh giá từ nhiều sàn.",

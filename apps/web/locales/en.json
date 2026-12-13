@@ -72,10 +72,10 @@
       "moreCategories": "+{count} more",
       "groupTech": "Tech",
       "groupAppliances": "Appliances",
-      "groupFoodStays": "Food & Stays",
-      "groupFinanceTelecom": "Finance & Telecom",
-      "groupHealthEducation": "Health & Education",
-      "groupRealEstateLifestyle": "Real Estate & Lifestyle"
+      "groupFoodStays": "Food & stays",
+      "groupFinanceTelecom": "Finance & telecom",
+      "groupHealthEducation": "Health & education",
+      "groupRealEstateLifestyle": "Real estate & lifestyle"
     },
     "footer": {
       "copyRight": "© {YEAR} Rate.vn, part of the DOS ecosystem. Spec comparisons, real price history and reviews from many stores.",
@@ -3903,12 +3903,12 @@
     "signInCta": "Sign in"
   },
   "categoriesPage": {
-    "metaTitle": "All Review Categories on Rate.vn",
+    "metaTitle": "All review categories on Rate.vn",
     "metaDescription": "Browse every product, service, and place category tracked on Rate.vn with 5-star buyer ratings, fake-review filtering, and real price history.",
     "breadcrumbHome": "Home",
     "breadcrumbCurrent": "Categories",
     "breadcrumbAriaLabel": "Breadcrumb",
-    "kicker": "Rate.vn Category Directory",
+    "kicker": "Rate.vn category directory",
     "title": "Explore all categories",
     "subtitle": "Pick a macro group or search instantly to compare 5-star ratings, specs, and verified price history.",
     "statCategories": "{count, plural, one {{formatted} category} other {{formatted} categories}}",

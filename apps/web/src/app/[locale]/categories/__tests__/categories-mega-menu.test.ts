@@ -522,9 +522,16 @@ async function main() {
       /^text\/markdown;\s*charset=utf-8/i
     );
     const body = await res.text();
-    assert.ok(body.includes('Canonical URL: https://rate.vn/categories'));
-    assert.ok(body.includes('Populated Categories: 38'));
-    assert.ok(body.includes('https://rate.vn/smartphones'));
+    const bodyLines = body.split('\n');
+    assert.ok(bodyLines.includes('Canonical URL: https://rate.vn/categories'));
+    assert.ok(bodyLines.includes('Populated Categories: 38'));
+    assert.ok(
+      bodyLines.some(
+        (line) =>
+          line.startsWith('| ') &&
+          line.endsWith(' | https://rate.vn/smartphones |')
+      )
+    );
   } finally {
     (
       Module as unknown as {
