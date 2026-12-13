@@ -381,8 +381,8 @@ function main() {
       pdvSrc.includes(
         'heroStats.sellerCount > 0 ? heroStats.sellerCount : offers.length'
       ) &&
-      pdvSrc.includes('includeWatchlist={false}'),
-    'ProductDetailView must render pdv-variant-strip, align jumpNavOffers count, and keep 3 focused hero actions'
+      pdvSrc.includes('includeWatchlist={showHeroWatchlist}'),
+    'ProductDetailView must render pdv-variant-strip, align jumpNavOffers count, and gate hero watchlist toggle by retail entity'
   );
   assert.equal(
     pdvSrc.includes('tenSpecGroupsBtn'),

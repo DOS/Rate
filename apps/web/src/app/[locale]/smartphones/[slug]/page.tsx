@@ -1972,6 +1972,10 @@ export async function ProductDetailView({
           freshMarketStats(productMarketStats(v.product), v.offers).minPrice > 0
       )
     : !isOrganization && heroStats.minPrice > 0;
+  const showHeroWatchlist =
+    !isNonRetailEntity &&
+    !isServiceEntity &&
+    !isPlaceCategorySlug(categorySlug);
   const compactProductPoints = compactProductPointsForClient(
     productPointsData.rows
   );
@@ -2120,16 +2124,21 @@ export async function ProductDetailView({
                   {/* Hero Right: Utility Row, Title, 1-Line Stars, About, Price, Variants */}
                   <div className="flex min-w-0 flex-col gap-[6px] md:gap-[10px]">
                     <div className="flex flex-wrap items-center justify-between gap-[8px]">
-                      <div className="flex flex-wrap items-center gap-[6px]">
+                      <div className="flex min-w-0 flex-wrap items-center gap-[6px]">
                         <CompareQuickToggle
                           compact
-                          includeWatchlist={false}
+                          className="flex-wrap gap-[6px]"
+                          includeWatchlist={showHeroWatchlist}
                           item={{
                             slug: product.slug,
                             name: formattedProductName,
                             brand: product.brand,
                             thumbnail: productImageUrl(product),
-                            min_price: currentMinPrice,
+                            min_price:
+                              currentMinPrice > 0
+                                ? currentMinPrice
+                                : heroStats.minPrice,
+                            currency: effectiveCurrency,
                             categoryPath: categoryBasePath,
                           }}
                         />
