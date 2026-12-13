@@ -267,6 +267,21 @@ function sanitizeOpenSearchText(value: unknown, maxLen: number): string {
   return truncateUtf16Safe(cleaned, maxLen).trim();
 }
 
+/**
+ * Sanitizes the OpenSearch tuple[0] query correlation echo without collapsing
+ * repeated internal spaces (Firefox SearchSuggestionController requires exact
+ * correlation with the submitted query string).
+ */
+function sanitizeOpenSearchQueryEcho(value: unknown, maxLen: number): string {
+  if (typeof value !== 'string') return '';
+  const cleaned = sanitizeLoneSurrogates(value)
+    .replace(OPENSEARCH_UNSAFE_FORMAT_CHARS_RE, '')
+    .replace(OPENSEARCH_CONTROL_CHARS_RE, ' ')
+    .replace(/[\u2013\u2014]/g, '-');
+  if (!cleaned.trim()) return '';
+  return truncateUtf16Safe(cleaned, maxLen);
+}
+
 function isSafeOpenSearchProductHref(href: string): boolean {
   if (
     !href ||
@@ -394,7 +409,7 @@ function buildOpenSearchSuggestionsTuple(
   canonicalHrefs: Record<string, unknown> | null,
   locale: SupportedRateLocale
 ): readonly [string, string[], string[], string[]] {
-  const safeQuery = sanitizeOpenSearchText(rawQuery, 256);
+  const safeQuery = sanitizeOpenSearchQueryEcho(rawQuery, 256);
   const completions: string[] = [];
   const descriptions: string[] = [];
   const urls: string[] = [];

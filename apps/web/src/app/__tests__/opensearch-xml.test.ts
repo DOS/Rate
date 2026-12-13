@@ -358,6 +358,26 @@ async function main(): Promise<void> {
       'Expert rating from MasterProduct.expert_rating must be normalized to 5-star display format'
     );
 
+    // 5c-bis. Repeated spaces in submitted query are preserved in tuple[0] for Firefox correlation
+    const spacedRes = await lookupRoute.GET(
+      new NextRequest(
+        'https://rate.vn/api/v1/rate/lookup?q=iphone%20%2016&format=opensearch&locale=en',
+        { headers: { 'x-forwarded-for': '198.51.100.45' } }
+      )
+    );
+    assert.equal(spacedRes.status, 200);
+    const spacedTuple = (await spacedRes.json()) as [
+      string,
+      string[],
+      string[],
+      string[],
+    ];
+    assert.equal(
+      spacedTuple[0],
+      'iphone  16',
+      'OpenSearch tuple[0] must preserve repeated internal spaces from submitted query'
+    );
+
     // 5d. Standard JSON lookup remains backwards-compatible
     const jsonRes = await lookupRoute.GET(
       new NextRequest('https://rate.vn/api/v1/rate/lookup?q=iphone', {

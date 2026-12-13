@@ -6,6 +6,7 @@ import {
   getCachedChainBranchCountsBatch,
   getCachedChainBranches,
   getCachedChainSectorFacets,
+  getChainItemIdsBySector,
   getCachedCompareMasterProducts,
   getCachedFilteredReviewCountsByMaster,
   getCachedItemRelations,
@@ -48,6 +49,7 @@ import {
   type CompareResolution,
 } from '@/lib/item-compare';
 import { resolveCanonicalItemHref } from '@/lib/item-canonical-href';
+import { sanitizeRelationCategorySlug } from '@/lib/item-relations';
 import {
   getItemSlugsFor,
   groupCatalogRowsByItem,
@@ -796,14 +798,23 @@ export async function GET(request: NextRequest) {
     }
 
     if (cleanPath === '/chains') {
-      const [rawChainProducts, sectorFacets] = await Promise.all([
-        getCachedMasterProducts({
-          categorySlug: 'chains',
-          limit: 100,
-          sort: 'rating_desc',
-        }),
+      const activeSector =
+        sanitizeRelationCategorySlug(searchParams.get('sector')) || null;
+      const [sectorItemIds, sectorFacets] = await Promise.all([
+        activeSector
+          ? getChainItemIdsBySector(activeSector)
+          : Promise.resolve(undefined),
         getCachedChainSectorFacets().catch(() => null),
       ]);
+      const rawChainProducts =
+        activeSector && sectorItemIds && sectorItemIds.length === 0
+          ? []
+          : await getCachedMasterProducts({
+              categorySlug: 'chains',
+              limit: 100,
+              sort: 'rating_desc',
+              ...(sectorItemIds ? { itemIds: sectorItemIds } : {}),
+            });
       const denseChains =
         collectDenseArrayItems<(typeof rawChainProducts)[number]>(
           rawChainProducts
@@ -843,7 +854,8 @@ export async function GET(request: NextRequest) {
           chains: groupedChains,
           sectors: sectorFacets,
           branchCountsBySlug: branchCounts,
-          totalCount: groupedChains.length,
+          totalCount:
+            denseChains.length < 100 ? groupedChains.length : undefined,
         }),
         {
           isNegotiated,

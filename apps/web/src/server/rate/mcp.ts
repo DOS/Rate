@@ -2899,7 +2899,6 @@ async function resolveDynamicCategoryResourceRead(
       sectors,
       branchCountsBySlug,
       itemSlugs: safeItemSlugs,
-      totalCount: scopedProducts.length,
     });
     return {
       kind: 'ok',
@@ -2916,7 +2915,6 @@ async function resolveDynamicCategoryResourceRead(
     observedAt: snapshotAt,
     categorySlug: rawSlug,
     products: scopedProducts,
-    totalCount: scopedProducts.length,
     itemSlugs: safeItemSlugs,
   });
 

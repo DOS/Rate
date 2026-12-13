@@ -1917,9 +1917,12 @@ export function renderProductMarkdown(
     lines.push('');
   }
 
-  const rawChainBranches = isPlainRecord(input.chainBranches)
-    ? input.chainBranches
-    : null;
+  const isChainOrBankCategory =
+    categorySlug === 'chains' || categorySlug === 'banks';
+  const rawChainBranches =
+    isChainOrBankCategory && isPlainRecord(input.chainBranches)
+      ? input.chainBranches
+      : null;
   if (rawChainBranches) {
     const chainSlugForBranches =
       safeItemSlug ??
@@ -3477,7 +3480,7 @@ export function renderChainsDirectoryMarkdown(
     Number.isFinite(rawTotalCount) &&
     rawTotalCount >= dedupedChains.length
       ? Math.trunc(rawTotalCount)
-      : dedupedChains.length;
+      : null;
   const totalTrackedBranches = Math.max(
     totalSectorBranches,
     countedBranchesFromChains
@@ -3490,7 +3493,9 @@ export function renderChainsDirectoryMarkdown(
     `Category: chains`,
     `Locale: ${locale}`,
     `Observed At: ${observedAt}`,
-    `Published Chains: ${formatRatingCount(publishedChainCount, locale)}`,
+    ...(publishedChainCount !== null
+      ? [`Published Chains: ${formatRatingCount(publishedChainCount, locale)}`]
+      : []),
     ...(totalTrackedBranches > 0
       ? [
           `Total Tracked Branches: ${formatRatingCount(totalTrackedBranches, locale)}`,

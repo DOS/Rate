@@ -2970,6 +2970,34 @@ async function runTests() {
       assert.ok(hostileChainsMd.includes('Hostile Chain'));
       assert.ok(hasCanonicalRateUrl(hostileChainsMd, '/chains/hostile-chain'));
 
+      const noTotalChainsMd = renderChainsDirectoryMarkdown({
+        locale: 'en',
+        observedAt: FIXED_OBSERVED_AT,
+        chains: [chainHighlands],
+        sectors: [],
+      });
+      assert.equal(noTotalChainsMd.includes('Published Chains:'), false);
+
+      // Non-chain product passed chainBranches must not emit chain branches section
+      const nonChainWithBranchesMd = renderProductMarkdown({
+        product: makeProduct({
+          id: 'phone-no-branches',
+          slug: 'iphone-16-pro',
+          name: 'iPhone 16 Pro',
+        }),
+        categorySlug: 'smartphones',
+        offers: [],
+        priceHistory: null,
+        reviewSummary: null,
+        chainBranches: chainBranchesFixture as never,
+        observedAt: FIXED_OBSERVED_AT,
+        locale: 'en',
+      });
+      assert.equal(
+        nonChainWithBranchesMd.includes('## Published Branches & Coverage'),
+        false
+      );
+
       const chainDetailMd = renderProductMarkdown({
         product: chainHighlands,
         categorySlug: 'chains',
@@ -3046,6 +3074,20 @@ async function runTests() {
           false
         );
         assert.equal(/[\u2013\u2014]/.test(chainsRouteBody), false);
+
+        // Sector-filtered /chains?sector=empty-sector returns empty chains when sector RPC matches no items
+        const filteredChainsRes = await getMarkdownRoute(
+          new NextRequest(
+            'https://rate.vn/api/v1/rate/markdown?path=/chains&sector=cafes&locale=en',
+            { headers: { 'x-forwarded-for': '198.51.100.84' } }
+          )
+        );
+        assert.equal(filteredChainsRes.status, 200);
+        const filteredChainsBody = await filteredChainsRes.text();
+        assert.ok(
+          filteredChainsBody.includes('No published brand chains yet.')
+        );
+        assert.equal(filteredChainsBody.includes('Highlands Coffee'), false);
       } finally {
         globalThis.fetch = prevChainsFetch;
       }
