@@ -4,7 +4,6 @@ import { setRequestLocale } from 'next-intl/server';
 import {
   BsArrowLeft,
   BsArrowUpRight,
-  BsBuilding,
   BsCheckCircleFill,
   BsGeoAlt,
   BsGlobe,
@@ -47,6 +46,7 @@ import {
   type BusinessUiLocale,
 } from '@/components/business/business-labels';
 import BusinessListingCtaLink from '@/components/business/BusinessListingCtaLink';
+import BusinessLogoImage from '@/components/business/BusinessLogoImage';
 import PageShell from '../../components/page-shell';
 
 export const revalidate = 300;
@@ -261,22 +261,12 @@ export default async function BusinessProfilePage({
           <CardContent className="flex flex-col gap-[18px] p-[20px] sm:p-[28px]">
             <div className="flex flex-col gap-[16px] sm:flex-row sm:items-start sm:justify-between">
               <div className="flex items-start gap-[16px]">
-                <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-[12px] border-[1px] border-solid border-border-subtle bg-elevated p-[6px]">
-                  {business.logo_url ? (
-                    <img
-                      src={business.logo_url}
-                      alt={business.name}
-                      data-rate-image=""
-                      className="max-h-full max-w-full object-contain"
-                    />
-                  ) : (
-                    <BsBuilding
-                      aria-hidden="true"
-                      size={28}
-                      className="text-fg-secondary"
-                    />
-                  )}
-                </div>
+                <BusinessLogoImage
+                  name={business.name}
+                  logoUrl={business.logo_url}
+                  size="lg"
+                  loading="eager"
+                />
                 <div className="min-w-0 flex-1">
                   <div className="mb-[6px] flex flex-wrap items-center gap-[6px]">
                     <Badge variant="success">

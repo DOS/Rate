@@ -1243,6 +1243,7 @@ export interface MerchantSummary {
   name: string;
   slug: string | null;
   url: string | null;
+  logo_url?: string | null;
   is_official: boolean;
   rating_star: number | null;
   follower_count: number;
@@ -1276,6 +1277,7 @@ export interface RawMerchantSafeRow {
   name: string;
   slug?: string | null;
   url?: string | null;
+  logo_url?: string | null;
   is_official?: boolean | null;
   rating_star?: number | string | null;
   follower_count?: number | string | null;

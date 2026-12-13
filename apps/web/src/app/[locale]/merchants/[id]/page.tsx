@@ -8,6 +8,8 @@ import { analyzerCopy } from '@/lib/analyzer-copy';
 import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import StoreBadge, { StoreLogoIcon } from '@/components/elementary/StoreBadge';
+import MerchantAvatar from '@/components/merchants/MerchantAvatar';
+import { sanitizeMerchantLogoUrl } from '@/lib/merchant-logo';
 import {
   isCanonicalCategorySlug,
   resolveMerchantReviewProductTitle,
@@ -899,11 +901,13 @@ export default async function MerchantProfilePage({
     reviewRiskScore,
     locale
   );
+  const merchantLogoUrl = sanitizeMerchantLogoUrl(merchant.logo_url);
   const merchantJsonLd = buildMerchantDetailJsonLd({
     id: merchant.id,
     name: merchant.name,
     description: merchantDescription,
     externalUrl: merchant.url,
+    logoUrl: merchantLogoUrl,
     homeLabel: t('breadcrumbHome'),
     merchantsLabel: t('breadcrumbMerchantsShort'),
     ratingStar: merchant.rating_star,
@@ -963,7 +967,17 @@ export default async function MerchantProfilePage({
                 className={`rate-scoreboard-dark rate-surface-dark ${styles.hero}`}
               >
                 <div>
-                  <StoreLogoIcon platform={merchant.platform} size="xl" />
+                  {merchantLogoUrl ? (
+                    <MerchantAvatar
+                      name={merchant.name}
+                      platform={merchant.platform}
+                      logoUrl={merchantLogoUrl}
+                      size="xl"
+                      loading="eager"
+                    />
+                  ) : (
+                    <StoreLogoIcon platform={merchant.platform} size="xl" />
+                  )}
                   <div>
                     <div>
                       <StoreBadge
