@@ -777,6 +777,16 @@ function normalizeVerdictMessage(raw: unknown): ExtensionVerdictMessage | null {
 
 function normalizeMerchantProfileRecord(raw: unknown): MerchantSummary | null {
   if (!isPlainRecord(raw)) return null;
+  let hasOwnLogoUrl = false;
+  let rawLogoUrl: unknown;
+  try {
+    if (Object.hasOwn(raw, 'logo_url')) {
+      hasOwnLogoUrl = true;
+      rawLogoUrl = (raw as Record<string, unknown>).logo_url;
+    }
+  } catch {
+    hasOwnLogoUrl = false;
+  }
   const out = copySafeOwnRecord(raw) ?? Object.create(null);
   const rawIsVerified = ownProp(raw, 'is_verified');
   setOwnProperty(out, 'is_official', ownProp(raw, 'is_official') === true);
@@ -795,7 +805,9 @@ function normalizeMerchantProfileRecord(raw: unknown): MerchantSummary | null {
     'review_risk_breakdown',
     copySafeOwnRecord(ownProp(raw, 'review_risk_breakdown'))
   );
-  if (Object.hasOwn(out, 'logo_url')) {
+  if (hasOwnLogoUrl) {
+    setOwnProperty(out, 'logo_url', sanitizeMerchantLogoUrl(rawLogoUrl));
+  } else if (Object.hasOwn(out, 'logo_url')) {
     setOwnProperty(out, 'logo_url', sanitizeMerchantLogoUrl(out.logo_url));
   }
   return out as unknown as MerchantSummary;

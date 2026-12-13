@@ -49,6 +49,21 @@ function isDisallowedLogoHost(rawHost: string): boolean {
   );
 }
 
+function extractRawUrlPath(trimmedUrl: string): string {
+  const schemeEnd = trimmedUrl.indexOf('://');
+  if (schemeEnd === -1) return '';
+  const afterScheme = trimmedUrl.slice(schemeEnd + 3);
+  const pathStart = afterScheme.indexOf('/');
+  if (pathStart === -1) return '';
+  const pathAndRest = afterScheme.slice(pathStart);
+  const queryIdx = pathAndRest.indexOf('?');
+  const hashIdx = pathAndRest.indexOf('#');
+  let end = pathAndRest.length;
+  if (queryIdx !== -1 && queryIdx < end) end = queryIdx;
+  if (hashIdx !== -1 && hashIdx < end) end = hashIdx;
+  return pathAndRest.slice(0, end);
+}
+
 /**
  * Validates and normalizes an external HTTPS merchant/business logo URL.
  * Accepts only `https:` URLs on public hosts without credentials, non-default
@@ -72,7 +87,7 @@ export function sanitizeMerchantLogoUrl(value: unknown): string | null {
     trimmed.length > MAX_MERCHANT_LOGO_URL_LENGTH ||
     LOGO_UNSAFE_RAW_CHARS_RE.test(trimmed) ||
     trimmed.startsWith('/') ||
-    DOT_DOT_PATH_SEGMENT_RE.test(trimmed)
+    DOT_DOT_PATH_SEGMENT_RE.test(extractRawUrlPath(trimmed))
   ) {
     return null;
   }

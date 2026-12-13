@@ -119,6 +119,7 @@ describe('Merchant & Business real logos (DOS/Rate#3788)', () => {
       '  https://cf.shopee.vn/file/vn-11134216-7r98o-logo.webp?v=2  ',
       'https://gulptwduchsjcsbndmua.supabase.co/storage/v1/object/public/logos/shop.webp',
       'https://media.example.com:443/brand/logo.png',
+      'https://cdn.example.com/logo.png?label=a/../b',
     ];
     assert.equal(
       sanitizeMerchantLogoUrl(validUrls[0]),
@@ -135,6 +136,10 @@ describe('Merchant & Business real logos (DOS/Rate#3788)', () => {
     assert.equal(
       sanitizeMerchantLogoUrl(validUrls[3]),
       'https://media.example.com/brand/logo.png'
+    );
+    assert.equal(
+      sanitizeMerchantLogoUrl(validUrls[4]),
+      'https://cdn.example.com/logo.png?label=a/../b'
     );
 
     const overlongUrl = `https://cdn.rate.vn/${'a'.repeat(MAX_MERCHANT_LOGO_URL_LENGTH)}`;
@@ -735,6 +740,18 @@ describe('Merchant & Business real logos (DOS/Rate#3788)', () => {
       if (req === '@/server/rate/business-claim') {
         return { getMerchantBusinessClaimStatus: async () => null };
       }
+      if (req === './merchant-v5-data' || req.endsWith('/merchant-v5-data')) {
+        const real = origLoad.call(this, req, parent, isMain) as Record<
+          string,
+          unknown
+        >;
+        return {
+          ...real,
+          getLinkedVerifiedBusinessForMerchant: async () => null,
+          getSellerRepliesForReviewIds: async () => ({}),
+          getSimilarMerchantsForProfile: async () => [],
+        };
+      }
       return origLoad.call(this, req, parent, isMain);
     };
 
@@ -790,6 +807,30 @@ describe('Merchant & Business real logos (DOS/Rate#3788)', () => {
       assert.ok(storeNode);
       assert.equal(storeNode.logo, 'https://cdn.rate.vn/logos/anker.webp');
       assert.equal(storeNode.image, 'https://cdn.rate.vn/logos/anker.webp');
+
+      // 1b. Tokenized HTTPS logo URL within JSON-LD's 500-char bound reaches both hero & OnlineStore JSON-LD
+      const tokenizedLogoUrl = `https://cdn.rate.vn/logos/anker.webp?token=${'t'.repeat(300)}`;
+      activeMerchant = {
+        ...activeMerchant,
+        logo_url: tokenizedLogoUrl,
+      };
+      const htmlWithTokenLogo = await renderDetail();
+      assert.ok(htmlWithTokenLogo.includes(`src="${tokenizedLogoUrl}"`));
+      const tokenJsonLdMatch = htmlWithTokenLogo.match(
+        /<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/
+      );
+      assert.ok(tokenJsonLdMatch);
+      const tokenGraph = (
+        JSON.parse(tokenJsonLdMatch[1]!) as {
+          '@graph': Array<Record<string, unknown>>;
+        }
+      )['@graph'];
+      const tokenStoreNode = tokenGraph.find(
+        (n) => n['@type'] === 'OnlineStore'
+      );
+      assert.ok(tokenStoreNode);
+      assert.equal(tokenStoreNode.logo, tokenizedLogoUrl);
+      assert.equal(tokenStoreNode.image, tokenizedLogoUrl);
 
       // 2. Absent / unsafe logo_url -> StoreLogoIcon fallback and no fabricated OnlineStore.logo
       activeMerchant = {

@@ -26,40 +26,40 @@ const AVATAR_SIZE_TOKENS: Record<
   xl: { box: 'h-[72px] w-[72px]', radius: 'rounded-[16px]' },
 };
 
-/**
- * Displays a merchant's real logo when a valid HTTPS URL is available, paired
- * with a compact bottom-right marketplace platform badge. Falls back cleanly
- * to `<StoreLogoIcon />` with matching dimensions when absent or on load error.
- */
-export default function MerchantAvatar({
-  name,
-  platform,
-  logoUrl,
-  size = 'lg',
-  loading = 'lazy',
-  className = '',
-}: MerchantAvatarProps) {
-  const safeLogoUrl = sanitizeMerchantLogoUrl(logoUrl);
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  const imgRef = useRef<HTMLImageElement>(null);
+interface MerchantLogoAttemptProps {
+  readonly safeLogoUrl: string;
+  readonly safeAlt: string;
+  readonly platform: string;
+  readonly size: MerchantAvatarSize;
+  readonly loading: 'eager' | 'lazy';
+  readonly className: string;
+}
 
-  const hasFailed = safeLogoUrl !== null && failedUrl === safeLogoUrl;
+function MerchantLogoAttempt({
+  safeLogoUrl,
+  safeAlt,
+  platform,
+  size,
+  loading,
+  className,
+}: MerchantLogoAttemptProps) {
+  const [failed, setFailed] = useState(false);
+  const imgRef = useRef<HTMLImageElement>(null);
 
   useEffect(() => {
     const el = imgRef.current;
-    if (safeLogoUrl && el && el.complete && el.naturalWidth === 0) {
-      setFailedUrl(safeLogoUrl);
+    if (el && el.complete && el.naturalWidth === 0) {
+      setFailed(true);
     }
-  }, [safeLogoUrl]);
+  }, []);
 
-  if (!safeLogoUrl || hasFailed) {
+  if (failed) {
     return (
       <StoreLogoIcon platform={platform} size={size} className={className} />
     );
   }
 
   const tokens = AVATAR_SIZE_TOKENS[size] ?? AVATAR_SIZE_TOKENS.lg;
-  const safeAlt = sanitizeInlineText(name, 160, true);
   const showCornerBadge = size !== 'sm';
 
   return (
@@ -76,7 +76,6 @@ export default function MerchantAvatar({
         ].join(' ')}
       >
         <img
-          key={safeLogoUrl}
           ref={imgRef}
           src={safeLogoUrl}
           alt={safeAlt}
@@ -84,7 +83,7 @@ export default function MerchantAvatar({
           decoding="async"
           referrerPolicy="no-referrer"
           data-rate-image=""
-          onError={() => setFailedUrl(safeLogoUrl)}
+          onError={() => setFailed(true)}
           className="h-full w-full object-contain p-[2px]"
         />
       </span>
@@ -98,5 +97,40 @@ export default function MerchantAvatar({
         </span>
       ) : null}
     </span>
+  );
+}
+
+/**
+ * Displays a merchant's real logo when a valid HTTPS URL is available, paired
+ * with a compact bottom-right marketplace platform badge. Falls back cleanly
+ * to `<StoreLogoIcon />` with matching dimensions when absent or on load error.
+ */
+export default function MerchantAvatar({
+  name,
+  platform,
+  logoUrl,
+  size = 'lg',
+  loading = 'lazy',
+  className = '',
+}: MerchantAvatarProps) {
+  const safeLogoUrl = sanitizeMerchantLogoUrl(logoUrl);
+
+  if (!safeLogoUrl) {
+    return (
+      <StoreLogoIcon platform={platform} size={size} className={className} />
+    );
+  }
+
+  const safeAlt = sanitizeInlineText(name, 160, true);
+  return (
+    <MerchantLogoAttempt
+      key={safeLogoUrl}
+      safeLogoUrl={safeLogoUrl}
+      safeAlt={safeAlt}
+      platform={platform}
+      size={size}
+      loading={loading}
+      className={className}
+    />
   );
 }

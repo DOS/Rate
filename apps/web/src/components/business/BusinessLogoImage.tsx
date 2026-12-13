@@ -35,6 +35,94 @@ const BUSINESS_LOGO_SIZE_TOKENS: Record<
   },
 };
 
+interface BusinessLogoAttemptProps {
+  readonly safeLogoUrl: string;
+  readonly safeAlt: string;
+  readonly size: BusinessLogoSize;
+  readonly loading: 'eager' | 'lazy';
+  readonly className: string;
+}
+
+function BusinessLogoFallback({
+  size,
+  className,
+}: {
+  readonly size: BusinessLogoSize;
+  readonly className: string;
+}) {
+  const tokens =
+    BUSINESS_LOGO_SIZE_TOKENS[size] ?? BUSINESS_LOGO_SIZE_TOKENS.md;
+  return (
+    <div
+      data-business-logo="fallback"
+      className={[
+        'flex shrink-0 items-center justify-center overflow-hidden border-[1px] border-solid border-border-subtle',
+        tokens.frame,
+        tokens.fallbackBg,
+        className,
+      ]
+        .filter(Boolean)
+        .join(' ')}
+    >
+      <BsBuilding
+        aria-hidden="true"
+        size={tokens.iconSize}
+        className="text-fg-secondary"
+      />
+    </div>
+  );
+}
+
+function BusinessLogoAttempt({
+  safeLogoUrl,
+  safeAlt,
+  size,
+  loading,
+  className,
+}: BusinessLogoAttemptProps) {
+  const [failed, setFailed] = useState(false);
+  const imgRef = useRef<HTMLImageElement>(null);
+
+  useEffect(() => {
+    const el = imgRef.current;
+    if (el && el.complete && el.naturalWidth === 0) {
+      setFailed(true);
+    }
+  }, []);
+
+  if (failed) {
+    return <BusinessLogoFallback size={size} className={className} />;
+  }
+
+  const tokens =
+    BUSINESS_LOGO_SIZE_TOKENS[size] ?? BUSINESS_LOGO_SIZE_TOKENS.md;
+
+  return (
+    <div
+      data-business-logo="image"
+      className={[
+        'flex shrink-0 items-center justify-center overflow-hidden border-[1px] border-solid border-border-subtle bg-white',
+        tokens.frame,
+        className,
+      ]
+        .filter(Boolean)
+        .join(' ')}
+    >
+      <img
+        ref={imgRef}
+        src={safeLogoUrl}
+        alt={safeAlt}
+        loading={loading}
+        decoding="async"
+        referrerPolicy="no-referrer"
+        data-rate-image=""
+        onError={() => setFailed(true)}
+        className="max-h-full max-w-full object-contain"
+      />
+    </div>
+  );
+}
+
 /**
  * Resilient verified-business logo tile with strict HTTPS sanitization and
  * automatic `onError` fallback to `BsBuilding` (zero broken-image icon or CLS).
@@ -47,54 +135,20 @@ export default function BusinessLogoImage({
   className = '',
 }: BusinessLogoImageProps) {
   const safeLogoUrl = sanitizeMerchantLogoUrl(logoUrl);
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  const imgRef = useRef<HTMLImageElement>(null);
 
-  const showImage = safeLogoUrl !== null && failedUrl !== safeLogoUrl;
+  if (!safeLogoUrl) {
+    return <BusinessLogoFallback size={size} className={className} />;
+  }
 
-  useEffect(() => {
-    const el = imgRef.current;
-    if (safeLogoUrl && el && el.complete && el.naturalWidth === 0) {
-      setFailedUrl(safeLogoUrl);
-    }
-  }, [safeLogoUrl]);
-
-  const tokens =
-    BUSINESS_LOGO_SIZE_TOKENS[size] ?? BUSINESS_LOGO_SIZE_TOKENS.md;
   const safeAlt = sanitizeInlineText(name, 160, true);
-
   return (
-    <div
-      data-business-logo={showImage ? 'image' : 'fallback'}
-      className={[
-        'flex shrink-0 items-center justify-center overflow-hidden border-[1px] border-solid border-border-subtle',
-        tokens.frame,
-        showImage ? 'bg-white' : tokens.fallbackBg,
-        className,
-      ]
-        .filter(Boolean)
-        .join(' ')}
-    >
-      {showImage ? (
-        <img
-          key={safeLogoUrl}
-          ref={imgRef}
-          src={safeLogoUrl}
-          alt={safeAlt}
-          loading={loading}
-          decoding="async"
-          referrerPolicy="no-referrer"
-          data-rate-image=""
-          onError={() => setFailedUrl(safeLogoUrl)}
-          className="max-h-full max-w-full object-contain"
-        />
-      ) : (
-        <BsBuilding
-          aria-hidden="true"
-          size={tokens.iconSize}
-          className="text-fg-secondary"
-        />
-      )}
-    </div>
+    <BusinessLogoAttempt
+      key={safeLogoUrl}
+      safeLogoUrl={safeLogoUrl}
+      safeAlt={safeAlt}
+      size={size}
+      loading={loading}
+      className={className}
+    />
   );
 }
