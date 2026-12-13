@@ -10,11 +10,19 @@ import Image from 'next/image';
 import { useTranslations } from 'next-intl';
 import {
   BsArrowLeftRight,
+  BsArrowRight,
   BsBellFill,
   BsChevronDown,
   BsCodeSlash,
+  BsGrid,
   BsShieldCheck,
 } from 'react-icons/bs';
+import {
+  LEADERBOARD_MACRO_GROUP_ORDER,
+  getCategoryMacroGroup,
+  type LeaderboardMacroGroupId,
+} from '@/lib/leaderboard-hub';
+import type { CanonicalCategorySlug } from '@/lib/rate-domain-core';
 import LocaleSwitcher from '@/components/elementary/LocaleSwitcher';
 import ThemeToggle, {
   ThemeCycleButton,
@@ -114,6 +122,123 @@ const EXTRA_NAV_CATEGORY_SLUGS = [
 // Already reachable from the logo and the price-alert button on desktop.
 const DESKTOP_HIDDEN_LINK_IDS = new Set(['home', 'watchlist']);
 
+const POPULAR_CATEGORY_SLUGS: readonly CanonicalCategorySlug[] = [
+  'smartphones',
+  'laptops',
+  'tablets',
+  'smartwatches',
+  'earbuds',
+  'tvs',
+  'air-conditioners',
+  'restaurants',
+  'cafes',
+  'hotels',
+  'banks',
+  'cosmetics',
+];
+
+const DESKTOP_POPULAR_LIMIT = 8;
+const MOBILE_POPULAR_LIMIT = 6;
+const MEGA_MENU_MAX_ITEMS_PER_GROUP = 4;
+const MEGA_MENU_NO_OVERFLOW_MAX = 5;
+
+const MACRO_GROUP_NAV_KEYS: Readonly<Record<LeaderboardMacroGroupId, string>> =
+  {
+    tech: 'groupTech',
+    appliances: 'groupAppliances',
+    foodStays: 'groupFoodStays',
+    financeTelecom: 'groupFinanceTelecom',
+    healthEducation: 'groupHealthEducation',
+    realEstateLifestyle: 'groupRealEstateLifestyle',
+  };
+
+export interface NavbarMegaMenuGroup {
+  readonly id: LeaderboardMacroGroupId;
+  readonly navKey: string;
+  readonly visibleItems: readonly NavbarLinkItem[];
+  readonly overflowCount: number;
+  readonly totalCount: number;
+}
+
+export interface NavbarCategoryMenuData {
+  readonly desktopPopular: readonly NavbarLinkItem[];
+  readonly mobilePopular: readonly NavbarLinkItem[];
+  readonly groups: readonly NavbarMegaMenuGroup[];
+  readonly totalCount: number;
+  readonly showExactCount: boolean;
+}
+
+/**
+ * Organizes populated category links into compact popular chips, 6 canonical
+ * macro groups for the desktop mega menu, and a short phone drawer list.
+ */
+export function buildNavbarCategoryMenuData(
+  categoryLinks: readonly NavbarLinkItem[],
+  hasPopulatedSlugs: boolean
+): NavbarCategoryMenuData {
+  const bySlug = new Map<string, NavbarLinkItem>();
+  for (const link of categoryLinks) {
+    const id = String(link.id ?? '');
+    if (id) bySlug.set(id, link);
+  }
+
+  const popularPool: NavbarLinkItem[] = [];
+  const seenPopular = new Set<string>();
+  for (const slug of POPULAR_CATEGORY_SLUGS) {
+    const item = bySlug.get(slug);
+    if (item && !seenPopular.has(slug)) {
+      popularPool.push(item);
+      seenPopular.add(slug);
+    }
+  }
+  for (const link of categoryLinks) {
+    if (popularPool.length >= DESKTOP_POPULAR_LIMIT) break;
+    const id = String(link.id ?? '');
+    if (id && !seenPopular.has(id)) {
+      popularPool.push(link);
+      seenPopular.add(id);
+    }
+  }
+
+  const grouped = new Map<LeaderboardMacroGroupId, NavbarLinkItem[]>();
+  for (const groupId of LEADERBOARD_MACRO_GROUP_ORDER) {
+    grouped.set(groupId, []);
+  }
+  for (const link of categoryLinks) {
+    const rawSlug = String(link.id ?? '');
+    const groupId = CATEGORY_LINK_IDS.has(rawSlug)
+      ? getCategoryMacroGroup(rawSlug as CanonicalCategorySlug)
+      : 'realEstateLifestyle';
+    const list = grouped.get(groupId);
+    if (list) list.push(link);
+  }
+
+  const groups: NavbarMegaMenuGroup[] = [];
+  for (const groupId of LEADERBOARD_MACRO_GROUP_ORDER) {
+    const items = grouped.get(groupId) ?? [];
+    if (items.length === 0) continue;
+    const visibleItems =
+      items.length <= MEGA_MENU_NO_OVERFLOW_MAX
+        ? items
+        : items.slice(0, MEGA_MENU_MAX_ITEMS_PER_GROUP);
+    groups.push({
+      id: groupId,
+      navKey: MACRO_GROUP_NAV_KEYS[groupId],
+      visibleItems,
+      overflowCount: Math.max(0, items.length - visibleItems.length),
+      totalCount: items.length,
+    });
+  }
+
+  return {
+    desktopPopular: popularPool.slice(0, DESKTOP_POPULAR_LIMIT),
+    mobilePopular: popularPool.slice(0, MOBILE_POPULAR_LIMIT),
+    groups,
+    totalCount: categoryLinks.length,
+    showExactCount: hasPopulatedSlugs && categoryLinks.length > 5,
+  };
+}
+
 /** The width at which the navbar menu becomes the off-canvas phone menu (style.scss). */
 const PHONE_MENU_QUERY = '(max-width: 991.98px)';
 
@@ -209,7 +334,12 @@ export function NavbarDarkDynamic({
 
   useEffect(() => {
     const query = window.matchMedia(PHONE_MENU_QUERY);
-    const update = () => setPhoneMenu(query.matches);
+    const update = () => {
+      const isPhone = query.matches;
+      setPhoneMenu(isPhone);
+      if (isPhone) setCategoriesOpen(false);
+      else setToggle(false);
+    };
     update();
     query.addEventListener('change', update);
     return () => query.removeEventListener('change', update);
@@ -578,6 +708,17 @@ export function NavbarDarkDynamic({
                 const categoryLinks = defaultLinks.filter((l) =>
                   CATEGORY_LINK_IDS.has(String(l.id))
                 );
+                const menuData = buildNavbarCategoryMenuData(
+                  categoryLinks,
+                  Boolean(
+                    populatedCategorySlugs && populatedCategorySlugs.length > 0
+                  )
+                );
+                const viewAllCategoriesLabel = menuData.showExactCount
+                  ? tNav('viewAllCategoriesCount', {
+                      count: menuData.totalCount,
+                    })
+                  : tNav('viewAllCategories');
                 const firstCategoryIndex = defaultLinks.findIndex((l) =>
                   CATEGORY_LINK_IDS.has(String(l.id))
                 );
@@ -612,9 +753,116 @@ export function NavbarDarkDynamic({
                         {tNav('categories')}
                         <BsChevronDown aria-hidden="true" />
                       </button>
-                      <ul id="rate-nav-categories" className="nav-dropdown">
-                        {categoryLinks.map((link) => (
-                          <li key={String(link.id)}>
+                      {/* Desktop multi-column mega menu: layout classes and
+                      content mount only when opened so closed SSR HTML stays
+                      minimal across all pages. */}
+                      <div
+                        id="rate-nav-categories"
+                        className={
+                          categoriesOpen
+                            ? `rate-nav-mega absolute top-[calc(100%+4px)] left-0 z-[120] hidden max-h-[calc(100vh-88px)] max-w-full flex-col overflow-x-hidden overflow-y-auto rounded-[12px] border-[1px] border-solid border-[var(--rate-border-strong)] bg-[var(--rate-bg-surface)] text-left whitespace-normal shadow-xl min-[992px]:flex ${
+                                menuData.groups.length <= 1
+                                  ? 'w-[min(300px,calc(100vw-32px))]'
+                                  : menuData.groups.length === 2
+                                    ? 'w-[min(460px,calc(100vw-32px))]'
+                                    : 'w-[min(780px,calc(100vw-32px))]'
+                              }`
+                            : undefined
+                        }
+                        hidden={!categoriesOpen}
+                      >
+                        {categoriesOpen ? (
+                          <>
+                            {menuData.groups.length > 1 ? (
+                              <div className="flex flex-col gap-[8px] border-b-[1px] border-solid border-[var(--rate-border-subtle)] bg-[var(--rate-bg-elevated)] px-[18px] py-[12px]">
+                                <span className="text-[11px] font-bold tracking-[0.06em] uppercase text-fg-secondary">
+                                  {tNav('popularLabel')}
+                                </span>
+                                <div className="flex flex-wrap gap-[6px]">
+                                  {menuData.desktopPopular.map((link) => (
+                                    <IntentLink
+                                      key={`pop-${String(link.id)}`}
+                                      href={link.href!}
+                                      data-slot="link"
+                                      className="inline-flex min-h-[28px] items-center rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-border-subtle)] bg-[var(--rate-bg-surface)] px-[10px] py-[4px] text-[12.5px] leading-[1.2] font-semibold text-fg-primary no-underline transition-colors hover:border-[var(--rate-crimson-text)] hover:bg-[var(--rate-brand-bg)] hover:text-crimson focus-visible:border-[var(--rate-crimson-text)] focus-visible:text-crimson"
+                                      onClick={handleNavLinkClick}
+                                    >
+                                      {link.label}
+                                    </IntentLink>
+                                  ))}
+                                </div>
+                              </div>
+                            ) : null}
+                            <div
+                              className={`rate-nav-mega-grid grid gap-x-[18px] gap-y-[14px] px-[18px] py-[14px] ${
+                                menuData.groups.length <= 1
+                                  ? 'grid-cols-1'
+                                  : menuData.groups.length === 2
+                                    ? 'grid-cols-1 min-[992px]:grid-cols-2'
+                                    : 'grid-cols-2 min-[1100px]:grid-cols-3'
+                              }`}
+                            >
+                              {menuData.groups.map((group) => (
+                                <div key={group.id} className="min-w-0">
+                                  <div className="mb-[6px] px-[6px] text-[11.5px] font-bold tracking-[0.04em] uppercase text-fg-muted">
+                                    {tNav(group.navKey)}
+                                  </div>
+                                  <ul className="m-[0px]! flex list-none flex-col gap-[2px] p-[0px]!">
+                                    {group.visibleItems.map((link) => (
+                                      <li
+                                        key={String(link.id)}
+                                        className="w-full"
+                                      >
+                                        <IntentLink
+                                          href={link.href!}
+                                          data-slot="link"
+                                          className="flex min-h-[28px] w-full items-center rounded-[6px] px-[6px] py-[4px] text-[13px] leading-[1.3] font-medium text-fg-primary no-underline transition-colors hover:bg-[var(--rate-bg-elevated)] hover:text-crimson focus-visible:bg-[var(--rate-bg-elevated)] focus-visible:text-crimson"
+                                          onClick={handleNavLinkClick}
+                                        >
+                                          {link.label}
+                                        </IntentLink>
+                                      </li>
+                                    ))}
+                                    {group.overflowCount > 0 ? (
+                                      <li className="w-full">
+                                        <IntentLink
+                                          href={`/categories?group=${group.id}`}
+                                          data-slot="link"
+                                          className="flex min-h-[28px] w-full items-center rounded-[6px] px-[6px] py-[4px] text-[13px] leading-[1.3] font-semibold text-crimson no-underline transition-colors hover:bg-[var(--rate-brand-bg)]"
+                                          onClick={handleNavLinkClick}
+                                        >
+                                          {tNav('moreCategories', {
+                                            count: group.overflowCount,
+                                          })}
+                                        </IntentLink>
+                                      </li>
+                                    ) : null}
+                                  </ul>
+                                </div>
+                              ))}
+                            </div>
+                            <div className="border-t-[1px] border-solid border-[var(--rate-border-subtle)] bg-[var(--rate-bg-elevated)] px-[14px] py-[10px]">
+                              <IntentLink
+                                href="/categories"
+                                data-slot="link"
+                                className="flex min-h-[36px] w-full items-center justify-between gap-[12px] rounded-[var(--rate-radius-btn)] px-[10px] py-[6px] text-[13px] font-bold text-ink-primary no-underline transition-colors hover:bg-[var(--rate-brand-bg)] focus-visible:bg-[var(--rate-brand-bg)]"
+                                onClick={handleNavLinkClick}
+                              >
+                                <span className="inline-flex items-center gap-[8px]">
+                                  <BsGrid aria-hidden="true" />
+                                  <span>{viewAllCategoriesLabel}</span>
+                                </span>
+                                <BsArrowRight aria-hidden="true" />
+                              </IntentLink>
+                            </div>
+                          </>
+                        ) : null}
+                      </div>
+                      {/* Phone off-canvas drawer: compact popular categories plus
+                      expand CTA to /categories (no 38-item flat wall). */}
+                      <ul className="nav-dropdown rate-nav-mobile-categories min-[992px]:hidden!">
+                        {menuData.mobilePopular.map((link) => (
+                          <li key={`mob-${String(link.id)}`}>
                             <IntentLink
                               href={link.href!}
                               onClick={handleNavLinkClick}
@@ -623,6 +871,15 @@ export function NavbarDarkDynamic({
                             </IntentLink>
                           </li>
                         ))}
+                        <li className="rate-nav-mobile-all-item">
+                          <IntentLink
+                            href="/categories"
+                            onClick={handleNavLinkClick}
+                          >
+                            {viewAllCategoriesLabel}
+                            <span aria-hidden="true"> →</span>
+                          </IntentLink>
+                        </li>
                       </ul>
                     </li>
                     {defaultLinks

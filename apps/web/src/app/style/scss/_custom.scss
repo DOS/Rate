@@ -1203,28 +1203,16 @@
 
 @media (min-width: 992px) {
   .navigation .nav-menu > li.rate-nav-dropdown {
-    position: relative;
-
-    > .nav-dropdown {
-      display: none;
-    }
-
-    &.is-open > .nav-dropdown {
-      display: block;
-      top: 100%;
-      left: 0;
-      min-width: 200px;
-    }
+    position: static;
 
     &.is-open .rate-nav-dropdown-toggle svg {
       transform: rotate(180deg);
     }
   }
 
-  // The template opens any nav submenu on hover with !important; this one is
-  // driven by its button so aria-expanded and Escape match what shows.
-  // Desktop only: in the phone menu the list is inline and must stay put.
-  .navigation .nav-menu > li.rate-nav-dropdown:not(.is-open):hover > ul {
+  // The template opens any nav submenu on hover with !important; keep the
+  // phone-only inline category list hidden on desktop even when hovered.
+  .header.header-light .nav-menu > li.rate-nav-dropdown:hover > ul {
     display: none !important;
   }
 }
@@ -1269,12 +1257,17 @@
         border-top: solid 1px var(--rate-border-divider);
 
         > a {
-          padding: 12px 15px 12px 26px;
+          padding: 10px 15px 10px 26px;
           border-bottom: 0;
           color: var(--rate-fg-primary);
           font-size: 13px;
           font-weight: 600;
         }
+      }
+
+      > li.rate-nav-mobile-all-item > a {
+        color: var(--rate-crimson-text);
+        font-weight: 700;
       }
     }
   }

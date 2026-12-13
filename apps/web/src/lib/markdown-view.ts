@@ -291,6 +291,7 @@ function isValidMarkdownComparePin(raw: string): boolean {
 const STATIC_NEGOTIABLE_PATHS = new Set([
   '/',
   '/businesses',
+  '/categories',
   '/deals',
   '/inspect',
   '/leaderboard',
@@ -372,7 +373,7 @@ export function isKnownHtmlOnlyPagePath(pathname: string): boolean {
 
 /**
  * Normalizes and validates whether a pathname supports Markdown content negotiation:
- * `/`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`,
+ * `/`, `/businesses`, `/businesses/{slug}`, `/categories`, `/deals`, `/inspect`, `/leaderboard`,
  * `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`,
  * `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`,
  * `/{category}`, `/{category}/{slug}`.
@@ -2886,6 +2887,145 @@ export function renderBusinessDetailMarkdown(
         ]
       : []),
     `- [Rate.vn Developers & API](${CANONICAL_RATE_ORIGIN}/developers)`,
+    ''
+  );
+
+  return finalizeMarkdown(lines);
+}
+
+export interface CategoriesDirectoryMarkdownItem {
+  readonly slug: string;
+  readonly name: string;
+  readonly groupLabel: string;
+  readonly productCount: number;
+}
+
+export interface RenderCategoriesDirectoryMarkdownInput {
+  readonly locale?: SupportedRateLocale | string | null;
+  readonly observedAt: string;
+  readonly title?: string | null;
+  readonly subtitle?: string | null;
+  readonly categories: readonly CategoriesDirectoryMarkdownItem[];
+}
+
+/**
+ * Renders the public Categories Directory (`/categories`) as a clean, bounded
+ * Markdown Truth Card organized by macro groups.
+ */
+export function renderCategoriesDirectoryMarkdown(
+  input: RenderCategoriesDirectoryMarkdownInput
+): string {
+  const safeInput = isPlainRecord(input) ? input : null;
+  const rawLocale = safeInput ? ownProp(safeInput, 'locale') : undefined;
+  const locale = normalizeRateLocale(
+    typeof rawLocale === 'string' ? rawLocale : undefined
+  );
+  const observedAt = sanitizeMarkdownPlain(
+    safeInput ? ownProp(safeInput, 'observedAt') : undefined,
+    64
+  );
+  const heading =
+    escapeMarkdownText(
+      safeInput ? ownProp(safeInput, 'title') : undefined,
+      160
+    ) || 'Rate.vn - Categories Directory';
+  const subtitle =
+    escapeMarkdownText(
+      safeInput ? ownProp(safeInput, 'subtitle') : undefined,
+      500
+    ) ||
+    'All active product, service, and place review categories tracked on Rate.vn with 5-star ratings and verified price history.';
+
+  const rawCategories = safeDenseArray<CategoriesDirectoryMarkdownItem>(
+    safeInput ? ownProp(safeInput, 'categories') : undefined,
+    100
+  );
+  const cleanCategories: Array<{
+    slug: CanonicalCategorySlug;
+    name: string;
+    groupLabel: string;
+    productCount: number;
+  }> = [];
+  const seenSlugs = new Set<string>();
+  let totalItems = 0;
+  let populatedCount = 0;
+
+  for (const item of rawCategories) {
+    if (!isPlainRecord(item)) continue;
+    const rawSlug = ownProp(item, 'slug');
+    if (typeof rawSlug !== 'string') continue;
+    const slug = rawSlug.trim().toLowerCase();
+    if (!isCanonicalCategorySlug(slug) || seenSlugs.has(slug)) continue;
+    seenSlugs.add(slug);
+    const name =
+      escapeMarkdownText(ownProp(item, 'name'), 100) ||
+      escapeMarkdownText(slug, 64);
+    const groupLabel =
+      escapeMarkdownText(ownProp(item, 'groupLabel'), 80) || 'Other';
+    const rawCount = ownProp(item, 'productCount');
+    const productCount =
+      typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount > 0
+        ? Math.trunc(rawCount)
+        : 0;
+    if (productCount > 0) populatedCount += 1;
+    totalItems += productCount;
+    cleanCategories.push({ slug, name, groupLabel, productCount });
+  }
+
+  const lines: string[] = [
+    `# ${heading}`,
+    '',
+    `Canonical URL: ${CANONICAL_RATE_ORIGIN}/categories`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    populatedCount > 0
+      ? `Populated Categories: ${formatRatingCount(populatedCount, locale)}`
+      : `Categories: ${formatRatingCount(cleanCategories.length, locale)}`,
+    ...(totalItems > 0
+      ? [`Tracked Products & Places: ${formatRatingCount(totalItems, locale)}`]
+      : []),
+    '',
+    subtitle,
+    '',
+    'All ratings across Rate.vn are displayed strictly on the 5-star scale (`★ X.X/5`).',
+    '',
+  ];
+
+  if (cleanCategories.length === 0) {
+    lines.push('No populated categories found.', '');
+  } else {
+    const byGroup = new Map<string, typeof cleanCategories>();
+    for (const cat of cleanCategories) {
+      const list = byGroup.get(cat.groupLabel);
+      if (list) list.push(cat);
+      else byGroup.set(cat.groupLabel, [cat]);
+    }
+    for (const [groupLabel, items] of byGroup) {
+      lines.push(
+        `## ${groupLabel}`,
+        '',
+        '| Category | Tracked Items | Canonical URL |',
+        '| --- | --- | --- |'
+      );
+      for (const cat of items) {
+        const url = safeRateCanonicalUrl(`/${cat.slug}`);
+        lines.push(
+          `| [${cat.name}](${url}) | ${formatRatingCount(cat.productCount, locale)} | ${url} |`
+        );
+      }
+      lines.push('');
+    }
+  }
+
+  lines.push(
+    '## Related Links',
+    '',
+    `- [Leaderboard](${CANONICAL_RATE_ORIGIN}/leaderboard)`,
+    `- [Deals Radar](${CANONICAL_RATE_ORIGIN}/deals)`,
+    `- [Compare Products](${CANONICAL_RATE_ORIGIN}/compare)`,
+    `- [Verified Merchants](${CANONICAL_RATE_ORIGIN}/merchants)`,
+    `- [Verified Businesses](${CANONICAL_RATE_ORIGIN}/businesses)`,
+    `- [Concise AI Guide](${CANONICAL_RATE_ORIGIN}/llms.txt)`,
     ''
   );
 
