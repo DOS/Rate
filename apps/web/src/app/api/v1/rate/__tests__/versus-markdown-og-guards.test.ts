@@ -33,6 +33,8 @@ const placeDetailRows: Array<Record<string, unknown>> = [];
 const itemRelationsByItemId = new Map<string, Record<string, unknown>>();
 let failPlaceDetailQueries = false;
 let failItemRelationQueries = false;
+const failedPlaceDetailMasterIds: string[] = [];
+const failedItemRelationItemIds: string[] = [];
 
 const jsonResponse = (status: number, json: unknown) =>
   new Response(JSON.stringify(json), {
@@ -98,10 +100,14 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
 
   if (parsed.pathname === '/rest/v1/place_details') {
+    const masterIdFilter = parsed.searchParams.get('master_id');
+    const requestedMasterId = masterIdFilter?.startsWith('eq.')
+      ? masterIdFilter.slice(3)
+      : '';
     if (failPlaceDetailQueries) {
+      failedPlaceDetailMasterIds.push(requestedMasterId);
       return jsonResponse(500, { message: 'place_details unavailable' });
     }
-    const masterIdFilter = parsed.searchParams.get('master_id');
     const acceptHeader =
       init?.headers && !Array.isArray(init.headers)
         ? String(
@@ -111,9 +117,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
           )
         : '';
     const matched = masterIdFilter?.startsWith('eq.')
-      ? placeDetailRows.filter(
-          (row) => row.master_id === masterIdFilter.slice(3)
-        )
+      ? placeDetailRows.filter((row) => row.master_id === requestedMasterId)
       : placeDetailRows;
     if (acceptHeader.includes('application/vnd.pgrst.object+json')) {
       return jsonResponse(200, matched[0] ?? null);
@@ -122,9 +126,6 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
 
   if (parsed.pathname === '/rest/v1/rpc/get_item_relations') {
-    if (failItemRelationQueries) {
-      return jsonResponse(500, { message: 'item_relations rpc failed' });
-    }
     let bodyObj: Record<string, unknown> = {};
     if (typeof init?.body === 'string') {
       try {
@@ -135,6 +136,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     }
     const itemId =
       typeof bodyObj.p_item_id === 'string' ? bodyObj.p_item_id : '';
+    if (failItemRelationQueries) {
+      failedItemRelationItemIds.push(itemId);
+      return jsonResponse(500, { message: 'item_relations rpc failed' });
+    }
     return jsonResponse(
       200,
       itemRelationsByItemId.get(itemId) ?? { forward: [], reverse: [] }
@@ -632,12 +637,45 @@ async function run() {
       assert.equal(md.includes('Sale State:'), false);
       assert.equal(md.includes('## Price Truth & Verified Offers'), false);
 
+      assert.equal(
+        res.headers.get('cache-control'),
+        'public, s-maxage=300, stale-while-revalidate=3600',
+        'healthy place markdown response must remain cacheable'
+      );
+
+      // Genuine absence (no place_details row & empty relations, zero errors) stays cacheable
+      const sparseCafeRow = makePhone('guard-cafe-sparse', {
+        name: 'Guard Cafe Sparse',
+        brand: null,
+        entity_type: 'place',
+        item_id: '33333333-3333-4333-8333-333333333888',
+        min_price: null,
+        max_price: null,
+        merchant_count: 0,
+        metadata: { category_slug: 'cafes' },
+        specifications: { category_slug: 'cafes' },
+        key_specs: null,
+      });
+      masterRows = [...masterRows, sparseCafeRow];
+      const sparseRes = await markdownMod.GET(
+        new NextRequest(
+          'https://rate.vn/api/v1/rate/markdown?path=/cafes/guard-cafe-sparse&locale=en'
+        )
+      );
+      assert.equal(sparseRes.status, 200);
+      assert.equal(
+        sparseRes.headers.get('cache-control'),
+        'public, s-maxage=300, stale-while-revalidate=3600',
+        'successful place lookup with genuine absence must remain cacheable'
+      );
+
       // Graceful fallback when place_details and get_item_relations return 500 errors
+      const degradedItemId = '33333333-3333-4333-8333-333333333999';
       const fallbackCafeRow = makePhone('guard-cafe-degraded', {
         name: 'Guard Cafe Degraded',
         brand: null,
         entity_type: 'place',
-        item_id: '33333333-3333-4333-8333-333333333999',
+        item_id: degradedItemId,
         min_price: null,
         max_price: null,
         merchant_count: 0,
@@ -646,6 +684,8 @@ async function run() {
         key_specs: null,
       });
       masterRows = [...masterRows, fallbackCafeRow];
+      failedPlaceDetailMasterIds.length = 0;
+      failedItemRelationItemIds.length = 0;
       failPlaceDetailQueries = true;
       failItemRelationQueries = true;
       try {
@@ -654,10 +694,25 @@ async function run() {
             'https://rate.vn/api/v1/rate/markdown?path=/cafes/guard-cafe-degraded&locale=en'
           )
         );
+        assert.deepEqual(
+          failedPlaceDetailMasterIds,
+          [fallbackCafeRow.id],
+          'degraded place test must actually hit place_details with the fixture master_id and receive 500'
+        );
+        assert.deepEqual(
+          failedItemRelationItemIds,
+          [degradedItemId],
+          'degraded place test must actually hit get_item_relations with the fixture item_id and receive 500'
+        );
         assert.equal(
           degradedRes.status,
           200,
           'place markdown route must degrade gracefully when place_details/item_relations fail'
+        );
+        assert.equal(
+          degradedRes.headers.get('cache-control'),
+          'no-store',
+          'failed place enrichment must mark the degraded 200 response as no-store'
         );
         const degradedMd = await degradedRes.text();
         assert.ok(degradedMd.includes('## Ratings (5-Star Scale)'));
@@ -665,6 +720,27 @@ async function run() {
       } finally {
         failPlaceDetailQueries = false;
         failItemRelationQueries = false;
+      }
+
+      // Single enrichment failure (place_details 500 only) must also return no-store
+      // and must not cache the query error as a missing row.
+      failedPlaceDetailMasterIds.length = 0;
+      failPlaceDetailQueries = true;
+      try {
+        const placeDetailOnlyFailRes = await markdownMod.GET(
+          new NextRequest(
+            'https://rate.vn/api/v1/rate/markdown?path=/cafes/guard-cafe-degraded&locale=en'
+          )
+        );
+        assert.deepEqual(failedPlaceDetailMasterIds, [fallbackCafeRow.id]);
+        assert.equal(placeDetailOnlyFailRes.status, 200);
+        assert.equal(
+          placeDetailOnlyFailRes.headers.get('cache-control'),
+          'no-store',
+          'place_details failure alone must mark response no-store'
+        );
+      } finally {
+        failPlaceDetailQueries = false;
       }
 
       // Prototype pollution immunity: polluted Object.prototype.entity_type / item_id

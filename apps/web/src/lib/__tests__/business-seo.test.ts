@@ -585,10 +585,17 @@ async function main(): Promise<void> {
     );
     assert.equal(
       sanitizeSitemapBusinessImageUrl(
-        'https://cdn.example.com/logo.png?w=200&amp;h=200'
+        'https://cdn.example.com/logos/at&amp;t.png'
       ),
-      'https://cdn.example.com/logo.png?w=200&amp;h=200',
-      'pre-escaped &amp; must not be double-escaped'
+      'https://cdn.example.com/logos/at&amp;amp;t.png',
+      'literal &amp; in stored logo URL must be preserved and XML-escaped for output'
+    );
+    assert.equal(
+      sanitizeSitemapBusinessImageUrl(
+        'https://cdn.example.com/logos/acme..png'
+      ),
+      'https://cdn.example.com/logos/acme..png',
+      'non-traversal double dots in filename must remain allowed'
     );
     assert.equal(
       sanitizeSitemapBusinessImageUrl('https://0.gravatar.com/avatar/logo.png'),
@@ -677,6 +684,7 @@ async function main(): Promise<void> {
       "https://cdn.example.com/logo.png?x='quote'",
       'https://cdn.example.com/a\\b.png',
       'https://cdn.example.com/../secret.png',
+      'https://cdn.example.com/logos/..?x=1',
       'https://cdn.example.com/%2e%2e/secret.png',
       'https://cdn.example.com/a/%2e%2e%2fsecret.png',
       '/img/%2e%2e%5csecret.png',

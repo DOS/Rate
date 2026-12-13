@@ -25,7 +25,7 @@ const ARRAY_INDEX_KEY_RE = /^(?:0|[1-9]\d*)$/;
 const CONTROL_CHAR_RE = /[\p{Cc}\p{Cf}]/u;
 const XML_UNSAFE_IMAGE_URL_RE = /[\s\p{Cc}\p{Cf}<>'"\\]/u;
 const DOT_DOT_PATH_SEGMENT_RE =
-  /(?:^|[\\/]|%2f|%5c)(?:\.|%2e){2}(?:[\\/]|%2f|%5c|$)/i;
+  /(?:^|[\\/]|%2f|%5c)(?:\.|%2e){2}(?:[\\/?]|%2f|%5c|$)/i;
 const IPV4_QUAD_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 const TRAILING_DOTS_RE = /\.+$/;
 const LONE_SURROGATE_RE =
@@ -323,16 +323,14 @@ export function sanitizeSitemapBusinessImageUrl(
     !cleaned ||
     XML_UNSAFE_IMAGE_URL_RE.test(cleaned) ||
     cleaned.startsWith('//') ||
-    cleaned.includes('..') ||
     DOT_DOT_PATH_SEGMENT_RE.test(cleaned)
   ) {
     return null;
   }
 
   try {
-    const normalizedInput = cleaned.replace(/&amp;/g, '&');
     let parsed: URL;
-    if (normalizedInput.startsWith('/')) {
+    if (cleaned.startsWith('/')) {
       if (!cleanedBase || /[\s\p{Cc}\p{Cf}]/u.test(cleanedBase)) {
         return null;
       }
@@ -348,7 +346,7 @@ export function sanitizeSitemapBusinessImageUrl(
       ) {
         return null;
       }
-      parsed = new URL(normalizedInput, baseParsed.origin);
+      parsed = new URL(cleaned, baseParsed.origin);
       if (
         parsed.protocol !== 'https:' ||
         parsed.origin !== baseParsed.origin ||
@@ -360,7 +358,7 @@ export function sanitizeSitemapBusinessImageUrl(
         return null;
       }
     } else {
-      parsed = new URL(normalizedInput);
+      parsed = new URL(cleaned);
       if (
         parsed.protocol !== 'https:' ||
         parsed.username ||
@@ -373,10 +371,7 @@ export function sanitizeSitemapBusinessImageUrl(
       }
     }
 
-    if (
-      parsed.pathname.includes('..') ||
-      DOT_DOT_PATH_SEGMENT_RE.test(parsed.pathname)
-    ) {
+    if (DOT_DOT_PATH_SEGMENT_RE.test(parsed.pathname)) {
       return null;
     }
 

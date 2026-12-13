@@ -345,11 +345,16 @@ function main(): void {
       itemRelations: chainRelations,
     });
     assertCleanTruthCard(md, 'chain relations');
-    assert.ok(
-      md.includes(
-        '- Chain: [Highlands Coffee](https://rate.vn/chains/highlands-coffee)'
-      ),
-      'part_of_chain must render canonical Rate.vn chain link'
+    const expectedChainLink =
+      '[Highlands Coffee](https://rate.vn/chains/highlands-coffee)';
+    const chainLine = md
+      .split('\n')
+      .find((line) => line.startsWith('- Chain:'));
+    assert.ok(chainLine, 'part_of_chain must render a - Chain: line');
+    assert.equal(
+      chainLine.split(expectedChainLink).length - 1,
+      1,
+      'duplicate chain relations must render the canonical chain link exactly once'
     );
     assert.equal(
       md.includes('- Brand: Highlands Coffee'),
@@ -357,9 +362,9 @@ function main(): void {
       'must not duplicate Brand when identical Chain relation is emitted'
     );
     assert.equal(
-      md.includes('highlands-coffee-le-loi-q1](https://rate.vn'),
+      chainLine.includes('https://rate.vn/cafes/highlands-coffee-le-loi-q1'),
       false,
-      'self-reference relation must be excluded'
+      'self-reference destination must be excluded from Chain line'
     );
 
     const reRelations: ItemRelationsJsonLdInput = {
@@ -931,6 +936,195 @@ function main(): void {
         else delete proto[k];
       }
     }
+  }
+
+  // 10. Regression guards: tilde website paths, >500-char URL non-truncation,
+  // partial Place price isolation, custom_fields.star_rating 5-star cap,
+  // ZWJ emoji preservation, and >200 retail offer calculations.
+  {
+    // Website with tilde path preserved; double-tilde rejected; >500-char URL omitted
+    const tildeMd = renderProductMarkdown({
+      locale: 'en',
+      observedAt: '2026-12-13T00:00:00Z',
+      product: makePlaceProduct({
+        name: 'Chef \uD83D\uDC69\u200D\uD83C\uDF73 Bistro \u202Ertl\u200B',
+      }),
+      categorySlug: 'restaurants',
+      offers: [],
+      placeDetail: makePlaceDetail({
+        website: 'https://example.com/~cafe/',
+      }),
+    });
+    assertCleanTruthCard(tildeMd, 'tilde website + ZWJ emoji');
+    assert.ok(
+      tildeMd.includes('- Website: https://example.com/~cafe/'),
+      'valid website path containing a tilde must be preserved'
+    );
+    assert.ok(
+      tildeMd.includes('Chef \uD83D\uDC69\u200D\uD83C\uDF73 Bistro rtl'),
+      'ZWJ emoji joiner must be preserved while bidi/ZWS controls are stripped'
+    );
+
+    const overlongWebsite = `https://example.com/${'a'.repeat(481)}b`;
+    const overlongMd = renderProductMarkdown({
+      locale: 'en',
+      observedAt: '2026-12-13T00:00:00Z',
+      product: makePlaceProduct(),
+      categorySlug: 'cafes',
+      offers: [],
+      placeDetail: makePlaceDetail({ website: overlongWebsite }),
+    });
+    assertCleanTruthCard(overlongMd, 'overlong website non-truncation');
+    assert.equal(
+      overlongMd.includes('- Website:'),
+      false,
+      'website URL exceeding 500 chars must be omitted rather than truncated'
+    );
+
+    // Partial Place price must not mix with master product fallback prices
+    const partialPriceMd = renderProductMarkdown({
+      locale: 'en',
+      observedAt: '2026-12-13T00:00:00Z',
+      product: makePlaceProduct({ min_price: 100_000, max_price: undefined }),
+      categorySlug: 'cafes',
+      offers: [],
+      placeDetail: makePlaceDetail({
+        price_min: null,
+        price_max: 85_000,
+        price_unit: 'vnd_per_person',
+      }),
+    });
+    assertCleanTruthCard(partialPriceMd, 'partial place price isolation');
+    assert.ok(
+      partialPriceMd.includes('85'),
+      'stored Place price_max must be preserved'
+    );
+    assert.equal(
+      partialPriceMd.includes('100,000') || partialPriceMd.includes('100.000'),
+      false,
+      'master min_price must not replace or invert a stored Place price_max'
+    );
+
+    // custom_fields.star_rating must enforce 1-5 scale and never leak 10-star
+    const outOfRangeStarMd = renderProductMarkdown({
+      locale: 'en',
+      observedAt: '2026-12-13T00:00:00Z',
+      product: makePlaceProduct({
+        specifications: {
+          category_slug: 'hotels',
+          custom_fields: { star_rating: 10 },
+        },
+      }),
+      categorySlug: 'hotels',
+      offers: [],
+      placeDetail: makePlaceDetail({ star_rating: null }),
+    });
+    assertCleanTruthCard(outOfRangeStarMd, 'out-of-range custom star_rating');
+    assert.equal(
+      outOfRangeStarMd.includes('10-star') ||
+        outOfRangeStarMd.includes('Official Classification:'),
+      false,
+      'custom_fields.star_rating > 5 must be omitted'
+    );
+
+    const validFallbackStarMd = renderProductMarkdown({
+      locale: 'en',
+      observedAt: '2026-12-13T00:00:00Z',
+      product: makePlaceProduct({
+        specifications: {
+          category_slug: 'hotels',
+          custom_fields: { star_rating: 4 },
+        },
+      }),
+      categorySlug: 'hotels',
+      offers: [],
+      placeDetail: makePlaceDetail({ star_rating: null }),
+    });
+    assertCleanTruthCard(validFallbackStarMd, 'valid custom star_rating');
+    assert.ok(
+      validFallbackStarMd.includes('- Official Classification: ★ 4.0/5'),
+      'valid 1-5 custom_fields.star_rating fallback must use 5-star format'
+    );
+
+    // Retail offers beyond 200 items: availability filtering & max price accuracy
+    const makeRetailOffer = (idx: number, price: number, inStock: boolean) => ({
+      id: `offer-${idx}`,
+      master_id: 'retail-proto-1',
+      platform: 'shopee',
+      url: `https://shopee.vn/item-${idx}`,
+      price_current: price,
+      price_original: price,
+      currency: 'VND',
+      in_stock: inStock,
+      is_available: inStock,
+      availability: inStock ? 'in_stock' : 'out_of_stock',
+      status: inStock ? 'active' : 'unavailable',
+      rating_star: 4.8,
+      merchant: {
+        id: `m-${idx}`,
+        name: `Seller ${idx}`,
+        is_official: idx === 201,
+        rating_star: 4.8,
+      },
+    });
+    const oosPlusCurrent = [
+      ...Array.from({ length: 200 }, (_, i) =>
+        makeRetailOffer(i + 1, 10_000_000 + i * 1_000, false)
+      ),
+      makeRetailOffer(201, 12_500_000, true),
+    ];
+    const retailProductForOffers = {
+      id: 'retail-offers-201',
+      slug: 'retail-phone-201',
+      name: 'Retail Phone 201',
+      brand: 'TestBrand',
+      min_price: 10_000_000,
+      max_price: 13_000_000,
+      average_rating: 4.6,
+      user_rating_weighted: 4.6,
+      total_reviews: 20,
+      authentic_review_count: 20,
+      expert_rating: 8.4,
+      merchant_count: 1,
+      specifications: { category_slug: 'smartphones' },
+    } as unknown as MasterProduct;
+    const beyond200OosMd = renderProductMarkdown({
+      locale: 'en',
+      observedAt: '2026-12-13T00:00:00Z',
+      product: retailProductForOffers,
+      categorySlug: 'smartphones',
+      offers: oosPlusCurrent as never,
+    });
+    assertCleanTruthCard(beyond200OosMd, 'retail 201st current offer');
+    assert.ok(
+      beyond200OosMd.includes('| shopee | Seller 201 | Yes |'),
+      '201st current offer after 200 out-of-stock offers must appear in seller table'
+    );
+
+    const allCurrent205 = Array.from({ length: 205 }, (_, i) =>
+      makeRetailOffer(i + 1, 10_000_000 + i * 10_000, true)
+    );
+    const beyond200MaxMd = renderProductMarkdown({
+      locale: 'en',
+      observedAt: '2026-12-13T00:00:00Z',
+      product: retailProductForOffers,
+      categorySlug: 'smartphones',
+      offers: allCurrent205 as never,
+    });
+    assertCleanTruthCard(beyond200MaxMd, 'retail 205 current offers max');
+    assert.ok(
+      beyond200MaxMd.includes('12,040,000') ||
+        beyond200MaxMd.includes('12.040.000'),
+      'Verified Max Price must reflect the 205th current offer (12,040,000)'
+    );
+    const sellerRows = beyond200MaxMd
+      .split('\n')
+      .filter((line) => line.startsWith('| shopee | Seller '));
+    assert.equal(
+      sellerRows.length,
+      10,
+      'seller table must still be capped at 10 rows'
+    );
   }
 
   console.log('✅ place-markdown-truth suite passed');

@@ -459,7 +459,9 @@ const MARKDOWN_UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'prototype',
 ]);
 const MARKDOWN_ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
-const MARKDOWN_URL_DISALLOWED_RE = /[\s\p{Cc}\p{Cf}<>[\]()\\`|*~]/u;
+const MARKDOWN_URL_DISALLOWED_RE = /[\s\p{Cc}\p{Cf}<>[\]()\\`|*]/u;
+const MARKDOWN_UNSAFE_FORMAT_CHAR_RE = /(?!\u200D)\p{Cf}/gu;
+const MAX_MARKDOWN_EXTERNAL_URL_LENGTH = 500;
 const IPV4_QUAD_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 const MAX_PLACE_CUSTOM_FIELD_ROWS = 16;
 const MAX_PLACE_RELATIONS = 8;
@@ -574,21 +576,39 @@ function safeDenseArray<T>(input: unknown, maxItems = 128): T[] {
 }
 
 function safeMarkdownExternalUrl(raw: unknown): string | null {
-  const safe = safeExternalHttpUrl(raw);
-  if (!safe) return null;
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
   if (
-    stripLoneUtf16Surrogates(safe) !== safe ||
-    MARKDOWN_URL_DISALLOWED_RE.test(safe)
+    !trimmed ||
+    trimmed.length > MAX_MARKDOWN_EXTERNAL_URL_LENGTH ||
+    stripLoneUtf16Surrogates(trimmed) !== trimmed ||
+    MARKDOWN_URL_DISALLOWED_RE.test(trimmed) ||
+    trimmed.includes('~~')
   ) {
     return null;
   }
+  let fullSerialized: string;
   try {
-    const parsed = new URL(safe);
+    const parsed = new URL(trimmed);
     const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
     if (isNonGlobalIpv4Host(host)) {
       return null;
     }
+    fullSerialized = parsed.toString();
   } catch {
+    return null;
+  }
+  if (
+    !fullSerialized ||
+    fullSerialized.length > MAX_MARKDOWN_EXTERNAL_URL_LENGTH ||
+    stripLoneUtf16Surrogates(fullSerialized) !== fullSerialized ||
+    MARKDOWN_URL_DISALLOWED_RE.test(fullSerialized) ||
+    fullSerialized.includes('~~')
+  ) {
+    return null;
+  }
+  const safe = safeExternalHttpUrl(trimmed);
+  if (!safe || safe !== fullSerialized) {
     return null;
   }
   return safe;
@@ -775,14 +795,31 @@ function buildPlaceTruthLines(options: {
     ? (options.placeDetail as unknown as PlaceDetail)
     : null;
 
+  const placePriceMin = safePlaceDetail
+    ? ownProp(safePlaceDetail, 'price_min')
+    : undefined;
+  const placePriceMax = safePlaceDetail
+    ? ownProp(safePlaceDetail, 'price_max')
+    : undefined;
+  const hasPlacePriceEndpoint =
+    (typeof placePriceMin === 'number' &&
+      Number.isFinite(placePriceMin) &&
+      placePriceMin > 0) ||
+    (typeof placePriceMax === 'number' &&
+      Number.isFinite(placePriceMax) &&
+      placePriceMax > 0);
   const rawMinPrice = ownProp(product, 'min_price');
   const rawMaxPrice = ownProp(product, 'max_price');
   const fallbackPriceMin =
-    typeof rawMinPrice === 'number' && Number.isFinite(rawMinPrice)
+    !hasPlacePriceEndpoint &&
+    typeof rawMinPrice === 'number' &&
+    Number.isFinite(rawMinPrice)
       ? rawMinPrice
       : null;
   const fallbackPriceMax =
-    typeof rawMaxPrice === 'number' && Number.isFinite(rawMaxPrice)
+    !hasPlacePriceEndpoint &&
+    typeof rawMaxPrice === 'number' &&
+    Number.isFinite(rawMaxPrice)
       ? rawMaxPrice
       : null;
 
@@ -892,9 +929,32 @@ function buildPlaceTruthLines(options: {
       lines.push(`- Cuisine: ${escapedCuisine}`);
     }
   }
-  if (facts.safeStarRating !== null) {
+  const rawSpecs = ownProp(product, 'specifications');
+  const rawCustomFields = isPlainRecord(rawSpecs)
+    ? ownProp(rawSpecs, 'custom_fields')
+    : undefined;
+  let customFallbackStarRating: number | null = null;
+  if (facts.safeStarRating === null && isPlainRecord(rawCustomFields)) {
+    const rawCustomStar = ownProp(rawCustomFields, 'star_rating');
+    const parsedCustomStar =
+      typeof rawCustomStar === 'number'
+        ? rawCustomStar
+        : typeof rawCustomStar === 'string' &&
+            /^\d+(?:\.\d+)?$/.test(rawCustomStar.trim())
+          ? Number(rawCustomStar.trim())
+          : NaN;
+    if (
+      Number.isFinite(parsedCustomStar) &&
+      parsedCustomStar >= 1 &&
+      parsedCustomStar <= 5
+    ) {
+      customFallbackStarRating = parsedCustomStar;
+    }
+  }
+  const officialStarRating = facts.safeStarRating ?? customFallbackStarRating;
+  if (officialStarRating !== null) {
     lines.push(
-      `- Official Classification: ${formatMarkdownStars5(facts.safeStarRating, locale)}`
+      `- Official Classification: ${formatMarkdownStars5(officialStarRating, locale)}`
     );
   }
   if (facts.safeTier) {
@@ -907,10 +967,6 @@ function buildPlaceTruthLines(options: {
     }
   }
 
-  const rawSpecs = ownProp(product, 'specifications');
-  const rawCustomFields = isPlainRecord(rawSpecs)
-    ? ownProp(rawSpecs, 'custom_fields')
-    : undefined;
   if (isPlainRecord(rawCustomFields)) {
     let customRows: ReturnType<typeof buildCustomFieldDisplayRows> = [];
     try {
@@ -926,7 +982,7 @@ function buildPlaceTruthLines(options: {
     let emittedCustomRows = 0;
     for (const row of customRows) {
       if (emittedCustomRows >= MAX_PLACE_CUSTOM_FIELD_ROWS) break;
-      if (row.key === 'star_rating' && facts.safeStarRating !== null) {
+      if (row.key === 'star_rating') {
         continue;
       }
       if (
@@ -972,7 +1028,7 @@ function sanitizeMarkdownPlain(raw: unknown, maxLen = 240): string {
   const preBounded =
     text.length > maxLen * 4 ? text.slice(0, maxLen * 4) : text;
   const sliced = preBounded
-    .replace(/\p{Cf}+/gu, '')
+    .replace(MARKDOWN_UNSAFE_FORMAT_CHAR_RE, '')
     .replace(/\p{Cc}+/gu, ' ')
     .replace(/[\u2013\u2014]/g, '-')
     .replace(/\s+/g, ' ')
@@ -1033,7 +1089,7 @@ function finalizeMarkdown(lines: readonly string[]): string {
   const raw = `${stripLoneUtf16Surrogates(
     lines
       .join('\n')
-      .replace(/\p{Cf}+/gu, '')
+      .replace(MARKDOWN_UNSAFE_FORMAT_CHAR_RE, '')
       .replace(/[\u2013\u2014]/g, '-')
       .trimEnd()
   )}\n`;
@@ -1507,7 +1563,10 @@ export function renderProductMarkdown(
     categorySlug,
   });
 
-  const denseOffers = safeDenseArray<MerchantOffer>(input.offers, 200);
+  const denseOffers = safeDenseArray<MerchantOffer>(
+    input.offers,
+    Number.MAX_SAFE_INTEGER
+  );
   const currentOffers = denseOffers.filter((o) => isOfferCurrent(o));
   const safeOffers = plausibleOffers(currentOffers).filter(
     (o) => Number.isFinite(o.price_current) && o.price_current > 0
