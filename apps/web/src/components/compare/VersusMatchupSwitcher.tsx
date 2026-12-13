@@ -554,13 +554,16 @@ export default function VersusMatchupSwitcher({
     if (typeof window !== 'undefined') {
       try {
         if (typeof window.location?.search === 'string') {
-          launchHref = buildVersusMatchupHref(
+          const builtHref = buildVersusMatchupHref(
             effectiveSlugA,
             effectiveSlugB,
             categorySlug,
             window.location.search,
             resolvedItemSlugBySlug
           );
+          if (builtHref) {
+            launchHref = builtHref;
+          }
         }
       } catch {
         // Fall back to the synced search-params href in restricted environments.
