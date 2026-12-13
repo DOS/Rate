@@ -1,192 +1,183 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import {
+  SITE_URL,
+  buildBreadcrumbListNode,
+  buildCompareVersusWebPageNode,
+} from '@/lib/seo';
 import { buildVersusItemListSchema } from '../page';
 
-describe('Compare Versus JSON-LD typed ListItem.item nodes (DOS/Rate#3748)', () => {
-  it('emits Product ListItem.item nodes with canonical cookie-only URLs and 5-star ratings', () => {
+describe('Compare Versus JSON-LD summary ItemList & WebPage graph (DOS/Rate#3748, #1059)', () => {
+  it('emits Google Summary Page ItemList with canonical cookie-only URLs and no embedded Product nodes', () => {
+    const canonicalPath =
+      '/compare/iphone-16-pro-max-vs-samsung-galaxy-s24-ultra';
     const schema = buildVersusItemListSchema(
       'iPhone 16 Pro Max',
       'Samsung Galaxy S24 Ultra',
       [
         {
           name: 'iPhone 16 Pro Max',
-          brand: 'Apple',
-          userScore5: 4.85,
-          authenticReviewCount: 34,
           product: {
             slug: 'iphone-16-pro-max-256gb',
             item_slug: 'iphone-16-pro-max',
             name: 'iPhone 16 Pro Max',
             model: 'iPhone 16 Pro Max',
-            entity_type: 'product',
-            brand: 'Apple',
             category_id: null,
             metadata: { category_slug: 'smartphones' },
             specifications: {},
-            thumbnail: 'https://cdn.example.com/iphone-16-pro-max.webp',
           },
         },
         {
           name: 'Samsung Galaxy S24 Ultra',
-          brand: 'Samsung',
-          userScore5: 4.72,
-          authenticReviewCount: 0,
           product: {
             slug: 'samsung-galaxy-s24-ultra-256gb',
             item_slug: 'samsung-galaxy-s24-ultra',
             name: 'Samsung Galaxy S24 Ultra',
             model: 'SM-S928B',
-            entity_type: 'product',
-            brand: 'Samsung',
             category_id: null,
             metadata: { category_slug: 'smartphones' },
             specifications: {},
           },
         },
-      ]
+      ],
+      canonicalPath
     );
 
     assert.equal(schema['@type'], 'ItemList');
+    assert.equal(schema['@id'], `${SITE_URL}${canonicalPath}#itemlist`);
+    assert.equal(schema.name, 'iPhone 16 Pro Max vs Samsung Galaxy S24 Ultra');
     assert.equal(schema.numberOfItems, 2);
     assert.equal(schema.itemListElement.length, 2);
 
     const [first, second] = schema.itemListElement;
-    assert.equal(first!.position, 1);
-    assert.equal(first!.url, 'https://rate.vn/smartphones/iphone-16-pro-max');
-    assert.deepEqual(first!.item, {
-      '@type': 'Product',
+    assert.deepEqual(first, {
+      '@type': 'ListItem',
+      position: 1,
       name: 'iPhone 16 Pro Max',
       url: 'https://rate.vn/smartphones/iphone-16-pro-max',
-      brand: { '@type': 'Brand', name: 'Apple' },
-      image: 'https://cdn.example.com/iphone-16-pro-max.webp',
-      aggregateRating: {
-        '@type': 'AggregateRating',
-        ratingValue: 4.85,
-        reviewCount: 34,
-        bestRating: 5,
-        worstRating: 1,
-      },
     });
-
-    assert.equal(second!.position, 2);
-    assert.equal(
-      second!.url,
-      'https://rate.vn/smartphones/samsung-galaxy-s24-ultra'
-    );
-    assert.deepEqual(second!.item, {
-      '@type': 'Product',
+    assert.deepEqual(second, {
+      '@type': 'ListItem',
+      position: 2,
       name: 'Samsung Galaxy S24 Ultra',
       url: 'https://rate.vn/smartphones/samsung-galaxy-s24-ultra',
-      brand: { '@type': 'Brand', name: 'Samsung' },
+    });
+
+    // Preserves DOS/Rate#1059 Summary Page contract (no nested ListItem.item or Product nodes)
+    for (const el of schema.itemListElement) {
+      assert.equal('item' in el, false);
+      assert.equal(/\/(?:en|cs)\//.test(el.url), false);
+    }
+    assert.equal(JSON.stringify(schema).includes('"Product"'), false);
+
+    // Pairs cleanly with BreadcrumbList + WebPage in @graph
+    const breadcrumb = buildBreadcrumbListNode([
+      { name: 'Home', item: SITE_URL },
+      { name: 'Compare', item: `${SITE_URL}/compare` },
+      {
+        name: 'iPhone 16 Pro Max vs Samsung Galaxy S24 Ultra',
+        item: `${SITE_URL}${canonicalPath}`,
+      },
+    ]);
+    const webPage = buildCompareVersusWebPageNode({
+      canonicalPath,
+      name: 'iPhone 16 Pro Max vs Samsung Galaxy S24 Ultra',
+      description: 'Side-by-side verified comparison on Rate.vn.',
+      locale: 'en',
+      mainEntityId: schema['@id'],
+    });
+    assert.ok(breadcrumb);
+    assert.equal(webPage['@type'], 'WebPage');
+    assert.equal(webPage['@id'], `${SITE_URL}${canonicalPath}#webpage`);
+    assert.deepEqual(webPage.mainEntity, {
+      '@id': `${SITE_URL}${canonicalPath}#itemlist`,
     });
   });
 
-  it('emits LocalBusiness, Service, and Organization typed item nodes matching entity_type', () => {
-    const placeSchema = buildVersusItemListSchema(
-      'Phở 10 Lý Quốc Sư',
-      'Phở Thìn Bờ Hồ',
-      [
-        {
-          name: 'Phở 10 Lý Quốc Sư',
-          userScore5: 4.6,
-          authenticReviewCount: 19,
-          product: {
-            slug: 'pho-10-ly-quoc-su',
-            name: 'Phở 10 Lý Quốc Sư',
-            model: 'Phở 10',
-            entity_type: 'place',
-            brand: 'Independent',
-            category_id: null,
-            metadata: { category_slug: 'restaurants' },
-            specifications: {},
-          },
-        },
-        {
-          name: 'Phở Thìn Bờ Hồ',
-          userScore5: 9.2,
-          authenticReviewCount: 12,
-          product: {
-            slug: 'pho-thin-bo-ho',
-            name: 'Phở Thìn Bờ Hồ',
-            model: 'Phở Thìn',
-            entity_type: 'place',
-            brand: 'Independent',
-            category_id: null,
-            metadata: { category_slug: 'restaurants' },
-            specifications: {},
-          },
-        },
-      ]
-    );
-    assert.equal(
-      placeSchema.itemListElement[0]!.item['@type'],
-      'LocalBusiness'
-    );
-    assert.equal(placeSchema.itemListElement[0]!.item.brand, undefined);
-    assert.deepEqual(placeSchema.itemListElement[0]!.item.aggregateRating, {
-      '@type': 'AggregateRating',
-      ratingValue: 4.6,
-      reviewCount: 19,
-      bestRating: 5,
-      worstRating: 1,
-    });
-    // Rejects invalid 10-scale ratingValue (> 5)
-    assert.equal(
-      placeSchema.itemListElement[1]!.item.aggregateRating,
-      undefined
-    );
+  it('handles places, banks, and services with canonical URLs and survives hostile/sparse inputs', () => {
+    const entries = new Array<{
+      name: string;
+      product: {
+        slug: string;
+        name: string;
+        model: string;
+        category_id: string | null;
+        metadata: Record<string, unknown>;
+        specifications: Record<string, unknown>;
+      };
+    }>(4);
+    entries[0] = {
+      name: 'Phở 10 \uD800 Lý Quốc Sư',
+      product: {
+        slug: 'pho-10-ly-quoc-su',
+        name: 'Phở 10 Lý Quốc Sư',
+        model: 'Phở 10',
+        category_id: null,
+        metadata: { category_slug: 'restaurants' },
+        specifications: {},
+      },
+    };
+    entries[2] = {
+      name: 'Vietcombank',
+      product: {
+        slug: 'vietcombank',
+        name: 'Vietcombank',
+        model: 'Vietcombank',
+        category_id: null,
+        metadata: { category_slug: 'banks' },
+        specifications: {},
+      },
+    };
+    entries[3] = {
+      name: 'FPT Fiber',
+      product: {
+        slug: 'fpt-fiber',
+        name: 'FPT Fiber',
+        model: 'FPT Fiber',
+        category_id: null,
+        metadata: { category_slug: 'internet-telecom' },
+        specifications: {},
+      },
+    };
 
-    const orgAndServiceSchema = buildVersusItemListSchema(
+    const schema = buildVersusItemListSchema(
+      'Phở 10 \uD800',
       'Vietcombank',
-      'FPT Fiber',
+      entries,
+      '/en/compare/pho-10-ly-quoc-su-vs-vietcombank'
+    );
+    assert.equal(
+      schema['@id'],
+      'https://rate.vn/compare/pho-10-ly-quoc-su-vs-vietcombank#itemlist'
+    );
+    assert.equal(schema.name, 'Phở 10 vs Vietcombank');
+    assert.equal(schema.numberOfItems, 3);
+    assert.deepEqual(
+      schema.itemListElement.map((el) => ({
+        position: el.position,
+        name: el.name,
+        url: el.url,
+      })),
       [
         {
-          name: 'Vietcombank',
-          product: {
-            slug: 'vietcombank',
-            name: 'Vietcombank',
-            model: 'Vietcombank',
-            entity_type: 'organization',
-            brand: 'Vietcombank',
-            category_id: null,
-            metadata: { category_slug: 'banks' },
-            specifications: {},
-          },
+          position: 1,
+          name: 'Phở 10 Lý Quốc Sư',
+          url: 'https://rate.vn/restaurants/pho-10-ly-quoc-su',
         },
         {
+          position: 2,
+          name: 'Vietcombank',
+          url: 'https://rate.vn/banks/vietcombank',
+        },
+        {
+          position: 3,
           name: 'FPT Fiber',
-          product: {
-            slug: 'fpt-fiber',
-            name: 'FPT Fiber',
-            model: 'FPT Fiber',
-            entity_type: 'service',
-            brand: 'FPT Telecom',
-            category_id: null,
-            metadata: { category_slug: 'internet-telecom' },
-            specifications: {},
-          },
+          url: 'https://rate.vn/internet-telecom/fpt-fiber',
         },
       ]
     );
-    assert.equal(
-      orgAndServiceSchema.itemListElement[0]!.item['@type'],
-      'Organization'
-    );
-    assert.equal(
-      orgAndServiceSchema.itemListElement[0]!.url,
-      'https://rate.vn/banks/vietcombank'
-    );
-    assert.equal(
-      orgAndServiceSchema.itemListElement[1]!.item['@type'],
-      'Service'
-    );
-    assert.equal(
-      orgAndServiceSchema.itemListElement[1]!.url,
-      'https://rate.vn/internet-telecom/fpt-fiber'
-    );
-    for (const el of orgAndServiceSchema.itemListElement) {
+    for (const el of schema.itemListElement) {
       assert.equal(/\/(?:en|cs)\//.test(el.url), false);
-      assert.equal(/\/(?:en|cs)\//.test(el.item.url), false);
     }
   });
 });

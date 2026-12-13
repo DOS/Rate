@@ -8,6 +8,7 @@ import {
   formatPlaceLocationDisplay,
   formatVietnamDistrictLabel,
   formatVietnamProvinceLabel,
+  sanitizePlaceAdminCode,
 } from '../place-details';
 
 // DOS/Rate#2195: importer codes without hyphens must print localized names.
@@ -81,7 +82,10 @@ for (const locale of ['vi', 'en', 'cs'] as const) {
     'quan-13',
     'q43',
     'quan-43',
+    'quan--43',
+    'q--43',
     'quan_43',
+    'quan__43',
     'quan43',
     'q100',
   ]) {
@@ -90,7 +94,30 @@ for (const locale of ['vi', 'en', 'cs'] as const) {
       null,
       `${invalid} (${locale}) must return null`
     );
+    assert.equal(
+      sanitizePlaceAdminCode(invalid),
+      null,
+      `sanitizePlaceAdminCode(${invalid}) must return null`
+    );
   }
+}
+
+// Valid numbered districts and non-numbered admin slugs still pass sanitizePlaceAdminCode
+for (const valid of [
+  'q1',
+  'q12',
+  'quan-1',
+  'quan-12',
+  'ha-noi',
+  'quang-nam',
+  'phuong-43',
+  'quy-nhon',
+]) {
+  assert.equal(
+    sanitizePlaceAdminCode(valid),
+    valid,
+    `sanitizePlaceAdminCode(${valid}) must preserve valid admin code`
+  );
 }
 
 assert.equal(formatPlaceLocationDisplay('q43', 'ha-noi', 'vi'), 'Hà Nội');

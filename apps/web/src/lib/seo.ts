@@ -59,7 +59,7 @@ const PRIVATE_172_HOST_RE = /^172\.(1[6-9]|2\d|3[01])\./;
 const TRAILING_DOTS_RE = /\.+$/;
 const MULTIPLE_SLASHES_RE = /\/{2,}/g;
 const TRAILING_SLASHES_RE = /\/+$/;
-const LOCALE_URL_PREFIX_RE = /^\/(?:vi|en|cs)(?=\/|$)/i;
+const LOCALE_URL_PREFIX_RE = /^(?:\/(?:vi|en|cs))+(?=\/|$)/i;
 const ANY_SCHEME_PREFIX_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const JSON_LD_ESCAPE_RE = /[<>&\u2028\u2029]/g;
 
@@ -174,7 +174,7 @@ export interface HreflangAlternates {
   };
 }
 
-function normalizeCanonicalSiteUrl(pathOrUrl: unknown): string {
+export function normalizeCanonicalSiteUrl(pathOrUrl: unknown): string {
   if (typeof pathOrUrl !== 'string') return SITE_URL;
   const cleaned = sanitizeLoneSurrogates(pathOrUrl)
     .replace(CONTROL_CHARS_GLOBAL_RE, '')
@@ -2656,12 +2656,15 @@ function parseSafeProductDateMs(raw: unknown): number | null {
 /**
  * Derive a deterministic UTC `YYYY-MM-DD` `priceValidUntil` date from verifiable
  * offer or product freshness timestamps (`newestTimestamp + 30 days`).
- * Returns `undefined` when no valid timestamp is available so ISR pages never
- * suffer wall-clock cache churn or fabricated validity dates (DOS/Rate#3748).
+ * Returns `undefined` when no valid timestamp is available or when the computed
+ * validity window has already expired (`< today UTC`), so ISR pages never emit
+ * past validity dates or suffer wall-clock cache churn (DOS/Rate#3748).
  */
 export function computeOfferPriceValidUntil(
-  timestampCandidates: unknown
+  timestampCandidates: unknown,
+  nowMs: number = Date.now()
 ): string | undefined {
+  const safeNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
   let newestMs: number | null = null;
   if (safeIsArray(timestampCandidates)) {
     let inspected = 0;
@@ -2677,24 +2680,33 @@ export function computeOfferPriceValidUntil(
     newestMs = parseSafeProductDateMs(timestampCandidates);
   }
   if (newestMs === null) return undefined;
-  return new Date(newestMs + OFFER_PRICE_VALID_WINDOW_MS)
+  const validUntilDate = new Date(newestMs + OFFER_PRICE_VALID_WINDOW_MS)
     .toISOString()
     .slice(0, 10);
+  const todayUtc = new Date(safeNowMs).toISOString().slice(0, 10);
+  if (validUntilDate < todayUtc) return undefined;
+  return validUntilDate;
 }
 
-function sanitizePriceValidUntilDate(raw: unknown): string | undefined {
+function sanitizePriceValidUntilDate(
+  raw: unknown,
+  nowMs: number = Date.now()
+): string | undefined {
   if (typeof raw !== 'string') return undefined;
   if (HAS_LONE_SURROGATE_RE.test(raw) || HAS_CONTROL_CHAR_RE.test(raw)) {
     return undefined;
   }
   const trimmed = raw.trim();
   if (!ISO_DATE_ONLY_RE.test(trimmed)) return undefined;
+  const safeNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
   const ms = Date.parse(`${trimmed}T00:00:00.000Z`);
   if (!Number.isFinite(ms)) return undefined;
   if (ms < PRODUCT_DETAIL_DATE_MIN_MS) return undefined;
-  if (ms > Date.now() + OFFER_PRICE_VALID_MAX_LEAD_MS) return undefined;
+  if (ms > safeNowMs + OFFER_PRICE_VALID_MAX_LEAD_MS) return undefined;
   // Reject non-existent calendar dates like 2026-02-31 that JS Date rolls over.
   if (new Date(ms).toISOString().slice(0, 10) !== trimmed) return undefined;
+  const todayUtc = new Date(safeNowMs).toISOString().slice(0, 10);
+  if (trimmed < todayUtc) return undefined;
   return trimmed;
 }
 
@@ -2748,11 +2760,10 @@ function sanitizeProductMpn(
   }
   if (requireStrictModelCode) {
     // Only infer MPN from a generic `model` field when it is genuinely a
-    // compact uppercase/delimited manufacturer part code (e.g. SM-S928B,
-    // JC-09IU36, A3296, MYWY3VN/A), never marketing names like "iPhone16".
-    const hasCodeSeparator = /[-/_.]/.test(trimmed);
-    const isUpperCode = PRODUCT_MODEL_MPN_UPPER_RE.test(trimmed);
-    if (!hasCodeSeparator && !isUpperCode) {
+    // compact uppercase manufacturer part code (e.g. SM-S928B, JC-09IU36,
+    // A3296, MYWY3VN/A), never lowercase slugs or marketing names like
+    // "iphone-16-pro-max" or "iPhone-16".
+    if (!PRODUCT_MODEL_MPN_UPPER_RE.test(trimmed)) {
       return undefined;
     }
   }
@@ -2831,107 +2842,92 @@ export function resolveProductJsonLdIdentifiers(
   };
 }
 
-export type CompareEntitySchemaType =
-  'Product' | 'LocalBusiness' | 'Service' | 'Organization';
-
-/**
- * Resolve the Schema.org `@type` for an entity inside a Compare Versus
- * `ItemList` node based on its `entity_type` and category slug (DOS/Rate#3748).
- */
-export function resolveCompareEntitySchemaType(input: {
-  readonly entityType?: string | null;
-  readonly categorySlug?: string | null;
-}): CompareEntitySchemaType {
-  if (!isPlainRecord(input)) return 'Product';
-  const rawEntityType = ownProp(input, 'entityType');
-  if (rawEntityType === 'place') return 'LocalBusiness';
-  if (rawEntityType === 'organization') return 'Organization';
-  if (rawEntityType === 'service') return 'Service';
-  if (rawEntityType === 'product') return 'Product';
-
-  const rawCategorySlug = ownProp(input, 'categorySlug');
-  if (typeof rawCategorySlug === 'string' && rawCategorySlug) {
-    if (isPlaceCategorySlug(rawCategorySlug)) return 'LocalBusiness';
-    if (isOrganizationCategorySlug(rawCategorySlug)) return 'Organization';
-    if (isServiceCategorySlug(rawCategorySlug)) return 'Service';
-  }
-  return 'Product';
-}
-
-export interface CompareEntityItemNode {
-  readonly '@type': CompareEntitySchemaType;
-  readonly name: string;
+export interface CompareVersusWebPageNode {
+  readonly '@type': 'WebPage';
+  readonly '@id': string;
   readonly url: string;
-  readonly brand?: {
-    readonly '@type': 'Brand';
-    readonly name: string;
-  };
-  readonly image?: string;
-  readonly aggregateRating?: AggregateRatingJsonLdNode;
+  readonly name: string;
+  readonly description?: string;
+  readonly inLanguage: SupportedSeoLocale;
+  readonly isPartOf: { readonly '@id': string };
+  readonly publisher: { readonly '@id': string };
+  readonly mainEntity?: { readonly '@id': string };
 }
 
 /**
- * Build a sanitized Schema.org entity node for `ListItem.item` on `/compare/[versus]`,
- * enforcing canonical cookie-only URLs (`https://rate.vn/...`, never `/en/` or `/cs/`)
- * and strict 5-star ratings (DOS/Rate#3748).
+ * Build a Schema.org `WebPage` node for `/compare/[versus]` `@graph`, linking
+ * the comparison page to the site `WebSite`, `Organization`, and summary
+ * `ItemList` (`#itemlist`) while enforcing canonical cookie-only URLs
+ * (`https://rate.vn/...`, never `/en/` or `/cs/`) (DOS/Rate#3748, #1059).
  */
-export function buildCompareEntityItemNode(input: {
+export function buildCompareVersusWebPageNode(input: {
+  readonly canonicalPath: string;
   readonly name: string;
-  readonly url: string;
-  readonly entityType?: string | null;
-  readonly categorySlug?: string | null;
-  readonly brand?: string | null;
-  readonly image?: string | null;
-  readonly ratingValue?: number | null;
-  readonly reviewCount?: number | null;
-}): CompareEntityItemNode {
+  readonly description?: string | null;
+  readonly locale?: string | null;
+  readonly mainEntityId?: string | null;
+}): CompareVersusWebPageNode {
   const record = isPlainRecord(input) ? input : null;
-  const schemaType = resolveCompareEntitySchemaType({
-    entityType: record
-      ? (ownProp(record, 'entityType') as string | null)
-      : null,
-    categorySlug: record
-      ? (ownProp(record, 'categorySlug') as string | null)
-      : null,
-  });
+  const rawLocale = record ? ownProp(record, 'locale') : undefined;
+  const safeLocale: SupportedSeoLocale =
+    rawLocale === 'en' || rawLocale === 'cs' ? rawLocale : 'vi';
+  const rawCanonical = record ? ownProp(record, 'canonicalPath') : undefined;
+  const canonicalUrl = normalizeCanonicalSiteUrl(
+    typeof rawCanonical === 'string' ? rawCanonical : ''
+  );
   const safeName = cleanJsonLdText(
     record ? ownProp(record, 'name') : undefined,
     200
   );
-  const rawUrl = record ? ownProp(record, 'url') : undefined;
-  const safeUrl = normalizeCanonicalSiteUrl(
-    typeof rawUrl === 'string' ? rawUrl : ''
+  const safeDescription = cleanJsonLdText(
+    record ? ownProp(record, 'description') : undefined,
+    500
   );
-  const safeBrand =
-    schemaType === 'Product'
-      ? cleanJsonLdText(record ? ownProp(record, 'brand') : undefined, 120)
-      : '';
-  const rawImage = record ? ownProp(record, 'image') : undefined;
-  const safeImage =
-    typeof rawImage === 'string' && rawImage.startsWith('/')
-      ? sanitizeSiteUrl(absoluteUrl(rawImage))
-      : sanitizeStrictExternalUrl(rawImage, {
-          requireHttps: true,
-          rejectRateSelf: false,
-        });
-  const aggregateRating = buildAggregateRatingJsonLd(
-    record ? ownProp(record, 'ratingValue') : undefined,
-    record ? ownProp(record, 'reviewCount') : undefined
-  );
-  return {
-    '@type': schemaType,
-    name: safeName,
-    url: safeUrl,
-    ...(safeBrand
-      ? {
-          brand: {
-            '@type': 'Brand' as const,
-            name: safeBrand,
-          },
+  const rawMainEntityId = record ? ownProp(record, 'mainEntityId') : undefined;
+  let safeMainEntityId: string | undefined;
+  if (
+    typeof rawMainEntityId === 'string' &&
+    !HAS_LONE_SURROGATE_RE.test(rawMainEntityId) &&
+    !HAS_CONTROL_CHAR_RE.test(rawMainEntityId)
+  ) {
+    const trimmed = rawMainEntityId.trim();
+    if (
+      trimmed.length > 0 &&
+      trimmed.length <= 500 &&
+      trimmed.startsWith(`${SITE_URL}/`) &&
+      !HAS_WHITESPACE_RE.test(trimmed)
+    ) {
+      try {
+        const parsed = new URL(trimmed);
+        if (
+          parsed.protocol === 'https:' &&
+          parsed.origin === SITE_URL &&
+          !parsed.username &&
+          !parsed.password &&
+          !parsed.port
+        ) {
+          const normalizedPath = parsed.pathname
+            .replace(MULTIPLE_SLASHES_RE, '/')
+            .replace(LOCALE_URL_PREFIX_RE, '')
+            .replace(TRAILING_SLASHES_RE, '');
+          const hash = parsed.hash || '';
+          safeMainEntityId = `${SITE_URL}${normalizedPath}${hash}`;
         }
-      : {}),
-    ...(safeImage ? { image: safeImage } : {}),
-    ...(aggregateRating ? { aggregateRating } : {}),
+      } catch {
+        // Omit invalid mainEntityId.
+      }
+    }
+  }
+  return {
+    '@type': 'WebPage',
+    '@id': `${canonicalUrl}#webpage`,
+    url: canonicalUrl,
+    name: safeName,
+    ...(safeDescription ? { description: safeDescription } : {}),
+    inLanguage: safeLocale,
+    isPartOf: { '@id': `${SITE_URL}/#website` },
+    publisher: { '@id': `${SITE_URL}/#organization` },
+    ...(safeMainEntityId ? { mainEntity: { '@id': safeMainEntityId } } : {}),
   };
 }
 
@@ -3189,11 +3185,34 @@ function resolveEntityNodeId(
 
 function sanitizeOfferNodePriceValidUntil(
   rawOffer: unknown,
-  defaultPriceValidUntil?: string
-): Record<string, unknown> | undefined {
+  defaultPriceValidUntil?: string,
+  allowAggregate = true
+): Record<string, unknown> | Record<string, unknown>[] | undefined {
+  if (allowAggregate && safeIsArray(rawOffer)) {
+    const sanitizedList: Record<string, unknown>[] = [];
+    let inspected = 0;
+    forEachOwnArrayItem(rawOffer, (entry) => {
+      inspected += 1;
+      const safeSub = sanitizeOfferNodePriceValidUntil(
+        entry,
+        defaultPriceValidUntil,
+        false
+      );
+      if (safeSub && !safeIsArray(safeSub)) {
+        appendItem(sanitizedList, safeSub);
+      }
+      if (inspected >= 20) return false;
+    });
+    return sanitizedList.length > 0 ? sanitizedList : undefined;
+  }
   if (!isPlainRecord(rawOffer)) return undefined;
   const offerType = ownProp(rawOffer, '@type');
-  if (offerType !== 'Offer' && offerType !== 'AggregateOffer') return undefined;
+  if (
+    offerType !== 'Offer' &&
+    (!allowAggregate || offerType !== 'AggregateOffer')
+  ) {
+    return undefined;
+  }
   const cloned: Record<string, unknown> = {};
   let keys: string[] = [];
   try {
@@ -3222,20 +3241,27 @@ function sanitizeOfferNodePriceValidUntil(
     setOwnProperty(cloned, 'priceValidUntil', defaultPriceValidUntil);
   }
   const nestedOffers = ownProp(cloned, 'offers');
-  if (offerType === 'AggregateOffer' && safeIsArray(nestedOffers)) {
-    const sanitizedNested: unknown[] = [];
-    let inspected = 0;
-    forEachOwnArrayItem(nestedOffers, (entry) => {
-      inspected += 1;
-      const safeSub = sanitizeOfferNodePriceValidUntil(
-        entry,
-        defaultPriceValidUntil
-      );
-      if (safeSub) appendItem(sanitizedNested, safeSub);
-      if (inspected >= 20) return false;
-    });
-    if (sanitizedNested.length > 0) {
-      setOwnProperty(cloned, 'offers', sanitizedNested);
+  if (offerType === 'AggregateOffer' && nestedOffers !== undefined) {
+    if (safeIsArray(nestedOffers)) {
+      const sanitizedNested: Record<string, unknown>[] = [];
+      let inspected = 0;
+      forEachOwnArrayItem(nestedOffers, (entry) => {
+        inspected += 1;
+        const safeSub = sanitizeOfferNodePriceValidUntil(
+          entry,
+          defaultPriceValidUntil,
+          false
+        );
+        if (safeSub && !safeIsArray(safeSub)) {
+          appendItem(sanitizedNested, safeSub);
+        }
+        if (inspected >= 20) return false;
+      });
+      if (sanitizedNested.length > 0) {
+        setOwnProperty(cloned, 'offers', sanitizedNested);
+      } else {
+        delete cloned.offers;
+      }
     } else {
       delete cloned.offers;
     }
@@ -3267,6 +3293,16 @@ function sanitizeNestedVariantNodes(
           setOwnProperty(cloned, key, val);
         }
       }
+      if (ownProp(cloned, 'sku') !== undefined) {
+        const safeSku = sanitizeProductSku(ownProp(cloned, 'sku'));
+        if (safeSku) setOwnProperty(cloned, 'sku', safeSku);
+        else delete cloned.sku;
+      }
+      if (ownProp(cloned, 'mpn') !== undefined) {
+        const safeMpn = sanitizeProductMpn(ownProp(cloned, 'mpn'));
+        if (safeMpn) setOwnProperty(cloned, 'mpn', safeMpn);
+        else delete cloned.mpn;
+      }
       if (ownProp(cloned, 'aggregateRating') !== undefined) {
         const safeAgg = sanitizeEntityAggregateRating(
           ownProp(cloned, 'aggregateRating')
@@ -3290,6 +3326,7 @@ function sanitizeNestedVariantNodes(
           defaultPriceValidUntil
         );
         if (safeOffers) setOwnProperty(cloned, 'offers', safeOffers);
+        else delete cloned.offers;
       }
       appendItem(out, cloned);
     }
@@ -3307,6 +3344,7 @@ export interface ProductDetailJsonLdInput {
   readonly dateModified?: string | Date | null;
   readonly updatedAtCandidates?:
     readonly (string | Date | null | undefined)[] | null;
+  readonly defaultOfferPriceValidUntil?: string | null;
   readonly speakableSelectors?: readonly string[] | null;
   readonly sameAs?: readonly (string | null | undefined)[] | null;
   readonly entityNode?: Readonly<Record<string, unknown>> | null;
@@ -3348,9 +3386,14 @@ export function buildProductDetailJsonLd(input: ProductDetailJsonLdInput) {
     record ? ownProp(record, 'dateModified') : undefined,
     record ? ownProp(record, 'updatedAtCandidates') : undefined
   );
-  const defaultPriceValidUntil = safeDateModified
-    ? computeOfferPriceValidUntil(safeDateModified)
-    : undefined;
+  const explicitOfferValidUntil = sanitizePriceValidUntilDate(
+    record ? ownProp(record, 'defaultOfferPriceValidUntil') : undefined
+  );
+  const defaultPriceValidUntil =
+    explicitOfferValidUntil ??
+    (safeDateModified
+      ? computeOfferPriceValidUntil(safeDateModified)
+      : undefined);
   const safeSpeakableSelectors = sanitizeSpeakableSelectors(
     record ? ownProp(record, 'speakableSelectors') : undefined
   );
@@ -3454,6 +3497,8 @@ export function buildProductDetailJsonLd(input: ProductDetailJsonLdInput) {
       );
       if (safeOffers) {
         setOwnProperty(cloned, 'offers', safeOffers);
+      } else {
+        delete cloned.offers;
       }
     }
 

@@ -1176,7 +1176,8 @@ export async function ProductDetailView({
   const productJsonLdIdentifiers =
     !isNonRetailEntity && !isServiceEntity
       ? resolveProductJsonLdIdentifiers({
-          entityType: product.entity_type,
+          entityType:
+            product.entity_type ?? (isPhysicalProduct ? 'product' : null),
           slug: product.slug,
           modelKey: product.model_key,
           model: product.model,
@@ -1770,6 +1771,12 @@ export async function ProductDetailView({
     structuredDataEntityNode.description.trim()
       ? structuredDataEntityNode.description
       : productDescription;
+  const groupOfferPriceValidUntil = computeOfferPriceValidUntil([
+    ...inStockOffers.map((o) => o.observed_at),
+    ...itemVariants.flatMap((v) => v.offers.map((o) => o.observed_at)),
+    offerFallbackTimestamp,
+    ...itemVariants.map((v) => v.product.updated_at),
+  ]);
   const structuredDataGraph = buildProductDetailJsonLd({
     canonicalUrl,
     locale: normalizeRateLocale(locale),
@@ -1789,6 +1796,8 @@ export async function ProductDetailView({
       placeUpdatedAt,
       ...itemVariants.map((v) => v.product.updated_at),
     ],
+    defaultOfferPriceValidUntil:
+      groupOfferPriceValidUntil ?? offerPriceValidUntil,
     speakableSelectors,
     sameAs: sameAsCandidates,
     entityNode: structuredDataEntityNode,

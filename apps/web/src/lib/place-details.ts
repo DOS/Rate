@@ -270,6 +270,9 @@ export function sanitizePlaceAdminCode(value: unknown): string | null {
   if (UNSAFE_KEYS.has(value) || !PLACE_ADMIN_CODE_RE.test(value)) {
     return null;
   }
+  if (parseNumberedVietnamDistrict(value) === null) {
+    return null;
+  }
   return value;
 }
 
@@ -687,7 +690,7 @@ export function formatVietnamProvinceLabel(
   return stripVietnameseDiacritics(viLabel);
 }
 
-const NUMBERED_VIETNAM_DISTRICT_RE = /^(?:quan[-_]?|q[-_]?)(\d+)$/;
+const NUMBERED_VIETNAM_DISTRICT_RE = /^(?:quan[-_]*|q[-_]*)(\d+)$/;
 const MIN_VIETNAM_NUMBERED_DISTRICT = 1;
 const MAX_VIETNAM_NUMBERED_DISTRICT = 12;
 
