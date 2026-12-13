@@ -17,6 +17,7 @@ import {
   plausibleOffers,
   type BankTypeFacet,
   type ChainBranchesPayload,
+  type ChainSectorFacet,
   type ItemRelationsPayload,
   type PlaceLocationFacetsPayload,
   type RatingCriterionKey,
@@ -102,6 +103,9 @@ import {
 import { computeBusinessAggregateRating } from '@/lib/business-seo';
 import {
   renderBusinessDetailMarkdown,
+  renderCategoryMarkdown,
+  renderChainBranchesMarkdown,
+  renderChainsDirectoryMarkdown,
   renderMerchantMarkdown,
   renderProductMarkdown,
   renderVersusMarkdown,
@@ -134,7 +138,9 @@ import {
 import {
   getBankItemIdsByType,
   getCachedBankTypeFacets,
+  getCachedChainBranchCountsBatch,
   getCachedChainBranches,
+  getCachedChainSectorFacets,
   getCachedCompareMasterProducts,
   getCachedFilteredReviewCountsByMaster,
   getCachedInspectProductOrShopUrl,
@@ -567,7 +573,7 @@ const MCP_CATEGORY_COVERAGE_TEXT = `${MCP_SUPPORTED_CATEGORY_COUNT} categories: 
 const MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT =
   'For category-filtered tools (search_verified_catalog, get_genuine_deals), a category with no published items yet returns empty results; compare_devices_by_use_case returns its insufficient-products error (ok: false, isError: true) when fewer than two requested slugs resolve.';
 
-export const MCP_SERVER_INSTRUCTIONS = `Read-only Vietnamese shopping intelligence across 22 retail platforms and ${MCP_CATEGORY_COVERAGE_TEXT} ${MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT} Supports verified business directory/profile lookups (search_verified_businesses, get_business_profile), direct merchant trust audits (get_merchant_trust_profile), and 4 dynamic Markdown resource templates (rate://product/{category}/{slug}, rate://merchant/{id}, rate://business/{slug}, rate://versus/{slugA}-vs-{slugB}). Always cite canonical_citation_url (https://rate.vn/...) and freshness timestamps (observed_at / price_observed_at) when presenting prices, specifications, combo-cart store plans (including verified_safe audit_scope), or 6-axis review trust verdicts to users. Sold-out and implausibly low bait-price listings are excluded from market floor calculations. Effective price estimates are reference estimates (is_reference_estimate: true) rather than binding retailer quotes.`;
+export const MCP_SERVER_INSTRUCTIONS = `Read-only Vietnamese shopping intelligence across 22 retail platforms and ${MCP_CATEGORY_COVERAGE_TEXT} ${MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT} Supports verified business directory/profile lookups (search_verified_businesses, get_business_profile), direct merchant trust audits (get_merchant_trust_profile), and 6 dynamic Markdown resource templates (rate://product/{category}/{slug}, rate://merchant/{id}, rate://business/{slug}, rate://versus/{slugA}-vs-{slugB}, rate://categories/{slug}, rate://chains/{slug}/branches). Always cite canonical_citation_url (https://rate.vn/...) and freshness timestamps (observed_at / price_observed_at) when presenting prices, specifications, combo-cart store plans (including verified_safe audit_scope), or 6-axis review trust verdicts to users. Sold-out and implausibly low bait-price listings are excluded from market floor calculations. Effective price estimates are reference estimates (is_reference_estimate: true) rather than binding retailer quotes.`;
 
 const MCP_CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -1600,6 +1606,10 @@ export const MCP_RESOURCE_TEMPLATE_URI_BUSINESS =
   'rate://business/{slug}' as const;
 export const MCP_RESOURCE_TEMPLATE_URI_VERSUS =
   'rate://versus/{slugA}-vs-{slugB}' as const;
+export const MCP_RESOURCE_TEMPLATE_URI_CATEGORY =
+  'rate://categories/{slug}' as const;
+export const MCP_RESOURCE_TEMPLATE_URI_CHAIN_BRANCHES =
+  'rate://chains/{slug}/branches' as const;
 
 export interface McpResourceTemplateDefinition {
   uriTemplate: string;
@@ -1641,6 +1651,22 @@ export const MCP_RESOURCE_TEMPLATE_DEFINITIONS: readonly McpResourceTemplateDefi
       title: 'Rate.vn Head-to-Head Versus Comparison (Markdown)',
       description:
         'Read-only Markdown head-to-head comparison for two same-category Rate.vn slugs ({slugA}-vs-{slugB}) with 5-star buyer/expert/criteria scores and verified floor prices.',
+      mimeType: 'text/markdown',
+    },
+    {
+      uriTemplate: MCP_RESOURCE_TEMPLATE_URI_CATEGORY,
+      name: 'category-directory-truth-card',
+      title: 'Rate.vn Category Directory (Markdown)',
+      description:
+        'Read-only Markdown directory for a canonical Rate.vn category ({slug}) listing top published items with 5-star buyer/expert ratings, verified floor prices, and canonical URLs.',
+      mimeType: 'text/markdown',
+    },
+    {
+      uriTemplate: MCP_RESOURCE_TEMPLATE_URI_CHAIN_BRANCHES,
+      name: 'chain-branches-directory',
+      title: 'Rate.vn Brand Chain Branches Directory (Markdown)',
+      description:
+        'Read-only Markdown directory of published Place branches for a Rate.vn brand chain or bank organization ({slug}), with province coverage counts, 5-star ratings, and canonical branch URLs.',
       mimeType: 'text/markdown',
     },
   ] as const;
@@ -1835,6 +1861,9 @@ export function buildRateCategoriesResourcePayload(): Record<string, unknown> {
     entity_types: [...EntityTypeSchema.options],
     category_count: categories.length,
     url_patterns: {
+      categories: `${CANONICAL_RATE_ORIGIN}/categories`,
+      chains: `${CANONICAL_RATE_ORIGIN}/chains`,
+      chain_detail: `${CANONICAL_RATE_ORIGIN}/chains/{slug}`,
       category_listing: `${CANONICAL_RATE_ORIGIN}/{category}`,
       item_detail: `${CANONICAL_RATE_ORIGIN}/{category}/{slug}`,
       compare: `${CANONICAL_RATE_ORIGIN}${RATE_ROUTES.COMPARE}`,
@@ -2775,6 +2804,219 @@ async function resolveDynamicVersusResourceRead(
   };
 }
 
+async function resolveDynamicCategoryResourceRead(
+  rawUri: string,
+  segments: readonly string[],
+  readers: McpDataReaders
+): Promise<McpResourceReadOutcome> {
+  if (segments.length !== 2) {
+    return {
+      kind: 'invalid_params',
+      message:
+        'Invalid params: rate://categories/{slug} requires exactly one canonical category slug segment',
+    };
+  }
+  const rawSlug = segments[1]!;
+  if (
+    !isValidSlugToken(rawSlug, 64) ||
+    isUnsafeObjectKey(rawSlug) ||
+    rawSlug !== rawSlug.toLowerCase()
+  ) {
+    return {
+      kind: 'invalid_params',
+      message: 'Invalid params: invalid category slug in resource URI',
+    };
+  }
+  if (!isCanonicalCategorySlug(rawSlug)) {
+    return { kind: 'not_found', uri: rawUri };
+  }
+
+  const snapshotAt = safeNowIso(readers);
+  const rawProducts = await readers.getCachedMasterProducts({
+    categorySlug: rawSlug,
+    limit: 100,
+    sort: 'rating_desc',
+  });
+  const denseProducts = denseArrayElements<unknown>(rawProducts, 100).filter(
+    (entry): entry is MasterProduct => isPlainRecord(entry)
+  );
+  const scopedProducts: MasterProduct[] = [];
+  const productSlugs: string[] = [];
+  const seenSlugs = new Set<string>();
+  for (let i = 0; i < denseProducts.length; i += 1) {
+    const prod = denseProducts[i]!;
+    const slug = safeStringOrEmpty(safeGetOwn(prod, 'slug')).trim();
+    if (!slug) continue;
+    scopedProducts.push(applyCategorySpecTemplate(rawSlug, prod));
+    if (!seenSlugs.has(slug)) {
+      seenSlugs.add(slug);
+      productSlugs.push(slug);
+    }
+  }
+
+  const itemSlugsRaw =
+    readers.getItemSlugsFor && productSlugs.length > 0
+      ? await readers.getItemSlugsFor(productSlugs).catch(() => null)
+      : null;
+  const safeItemSlugs = isPlainRecord(itemSlugsRaw)
+    ? (itemSlugsRaw as Record<string, string>)
+    : null;
+
+  if (rawSlug === 'chains') {
+    const readSectorFacets =
+      readers.getCachedChainSectorFacets ??
+      DEFAULT_MCP_READERS.getCachedChainSectorFacets!;
+    const readBranchCounts =
+      readers.getCachedChainBranchCountsBatch ??
+      DEFAULT_MCP_READERS.getCachedChainBranchCountsBatch!;
+    const chainLookupSlugs: string[] = [];
+    const seenChainLookup = new Set<string>();
+    for (let i = 0; i < scopedProducts.length; i += 1) {
+      const prod = scopedProducts[i]!;
+      const rawProdSlug = safeStringOrEmpty(safeGetOwn(prod, 'slug')).trim();
+      const mapped =
+        safeItemSlugs && rawProdSlug
+          ? safeStringOrNull(safeGetOwn(safeItemSlugs, rawProdSlug))
+          : null;
+      const targetSlug = (mapped || rawProdSlug).toLowerCase();
+      if (targetSlug && !seenChainLookup.has(targetSlug)) {
+        seenChainLookup.add(targetSlug);
+        chainLookupSlugs.push(targetSlug);
+      }
+    }
+    const [sectors, branchCountsBySlug] = await Promise.all([
+      readSectorFacets().catch(() => [] as ChainSectorFacet[]),
+      chainLookupSlugs.length > 0
+        ? readBranchCounts(chainLookupSlugs).catch(
+            () => ({}) as Record<string, number>
+          )
+        : Promise.resolve({} as Record<string, number>),
+    ]);
+    const markdown = renderChainsDirectoryMarkdown({
+      locale: 'en',
+      observedAt: snapshotAt,
+      chains: scopedProducts,
+      sectors,
+      branchCountsBySlug,
+      itemSlugs: safeItemSlugs,
+    });
+    return {
+      kind: 'ok',
+      content: {
+        uri: rawUri,
+        mimeType: 'text/markdown',
+        text: toWellFormedString(markdown),
+      },
+    };
+  }
+
+  const markdown = renderCategoryMarkdown({
+    locale: 'en',
+    observedAt: snapshotAt,
+    categorySlug: rawSlug,
+    products: scopedProducts,
+    itemSlugs: safeItemSlugs,
+  });
+
+  return {
+    kind: 'ok',
+    content: {
+      uri: rawUri,
+      mimeType: 'text/markdown',
+      text: toWellFormedString(markdown),
+    },
+  };
+}
+
+async function resolveDynamicChainBranchesResourceRead(
+  rawUri: string,
+  segments: readonly string[],
+  readers: McpDataReaders
+): Promise<McpResourceReadOutcome> {
+  if (segments.length !== 3 || segments[2] !== 'branches') {
+    return {
+      kind: 'invalid_params',
+      message:
+        'Invalid params: rate://chains/{slug}/branches requires a canonical chain slug followed by /branches',
+    };
+  }
+  const rawSlug = segments[1]!;
+  if (
+    !isValidSlugToken(rawSlug, 120) ||
+    isUnsafeObjectKey(rawSlug) ||
+    rawSlug !== rawSlug.toLowerCase() ||
+    sanitizeRelationSlug(rawSlug) !== rawSlug
+  ) {
+    return {
+      kind: 'invalid_params',
+      message: 'Invalid params: invalid chain slug in resource URI',
+    };
+  }
+
+  const resolveChain =
+    readers.resolvePublishedChainItemBySlug ??
+    DEFAULT_MCP_READERS.resolvePublishedChainItemBySlug!;
+  const rawChain = await resolveChain(rawSlug);
+  if (!isPlainRecord(rawChain)) {
+    return { kind: 'not_found', uri: rawUri };
+  }
+
+  const chainId = safeStringOrEmpty(safeGetOwn(rawChain, 'id')).trim();
+  if (!chainId) {
+    return { kind: 'not_found', uri: rawUri };
+  }
+  const rawCandidateSlug = safeStringOrEmpty(
+    safeGetOwn(rawChain, 'slug')
+  ).trim();
+  const chainSlug =
+    rawCandidateSlug &&
+    isValidSlugToken(rawCandidateSlug, 120) &&
+    !isUnsafeObjectKey(rawCandidateSlug) &&
+    rawCandidateSlug === rawCandidateSlug.toLowerCase()
+      ? rawCandidateSlug
+      : rawSlug;
+  const chainName =
+    safeStringOrEmpty(safeGetOwn(rawChain, 'name')).trim() || chainSlug;
+  const rawChainCategorySlug = safeStringOrNull(
+    safeGetOwn(rawChain, 'categorySlug')
+  );
+  const chainCategorySlug =
+    rawChainCategorySlug === 'banks' ? 'banks' : 'chains';
+
+  const readBranches =
+    readers.getCachedChainBranches ??
+    DEFAULT_MCP_READERS.getCachedChainBranches!;
+  const rawPayload = await readBranches(chainId, {
+    sort: 'rating_desc',
+    limit: DEFAULT_MCP_CHAIN_BRANCH_LIMIT,
+    offset: 0,
+  });
+  const payload = isPlainRecord(rawPayload)
+    ? (rawPayload as unknown as ChainBranchesPayload)
+    : EMPTY_CHAIN_BRANCHES_PAYLOAD;
+
+  const snapshotAt = safeNowIso(readers);
+  const markdown = renderChainBranchesMarkdown({
+    locale: 'en',
+    observedAt: snapshotAt,
+    chain: {
+      slug: chainSlug,
+      name: chainName,
+      categorySlug: chainCategorySlug,
+    },
+    payload,
+  });
+
+  return {
+    kind: 'ok',
+    content: {
+      uri: rawUri,
+      mimeType: 'text/markdown',
+      text: toWellFormedString(markdown),
+    },
+  };
+}
+
 async function resolveMcpResourceRead(
   rawUri: unknown,
   readers: McpDataReaders
@@ -2818,6 +3060,12 @@ async function resolveMcpResourceRead(
   }
   if (resourceKind === 'versus') {
     return resolveDynamicVersusResourceRead(rawUri, segments, readers);
+  }
+  if (resourceKind === 'categories') {
+    return resolveDynamicCategoryResourceRead(rawUri, segments, readers);
+  }
+  if (resourceKind === 'chains') {
+    return resolveDynamicChainBranchesResourceRead(rawUri, segments, readers);
   }
 
   return { kind: 'not_found', uri: rawUri };
@@ -3313,6 +3561,10 @@ export interface McpDataReaders {
     chainItemId: string,
     options?: GetChainBranchesOptions
   ) => Promise<ChainBranchesPayload>;
+  getCachedChainSectorFacets?: () => Promise<ChainSectorFacet[]>;
+  getCachedChainBranchCountsBatch?: (
+    chainSlugs: readonly string[]
+  ) => Promise<Record<string, number>>;
   getPlaceLocationFacets?: (
     categorySlug: string,
     provinceCode?: string | null
@@ -3403,6 +3655,8 @@ const DEFAULT_MCP_READERS: McpDataReaders = {
   getCachedBankTypeFacets,
   resolvePublishedChainItemBySlug,
   getCachedChainBranches,
+  getCachedChainSectorFacets,
+  getCachedChainBranchCountsBatch,
   getPlaceLocationFacets: getCachedPlaceLocationFacets,
   getCachedItemBySlug,
   getCachedItemRelations,
@@ -7636,6 +7890,8 @@ function resolveMcpReaders(customReaders: unknown): McpDataReaders {
     'getCachedBankTypeFacets',
     'resolvePublishedChainItemBySlug',
     'getCachedChainBranches',
+    'getCachedChainSectorFacets',
+    'getCachedChainBranchCountsBatch',
     'getPlaceLocationFacets',
     'getCachedItemBySlug',
     'getCachedItemRelations',
@@ -7735,6 +7991,22 @@ function resolveMcpReaders(customReaders: unknown): McpDataReaders {
         readers,
         'getCachedChainBranches',
         async () => EMPTY_CHAIN_BRANCHES_PAYLOAD
+      );
+    }
+    if (
+      typeof safeGetOwn(customReaders, 'getCachedChainSectorFacets') !==
+      'function'
+    ) {
+      setOwnProperty(readers, 'getCachedChainSectorFacets', async () => []);
+    }
+    if (
+      typeof safeGetOwn(customReaders, 'getCachedChainBranchCountsBatch') !==
+      'function'
+    ) {
+      setOwnProperty(
+        readers,
+        'getCachedChainBranchCountsBatch',
+        async () => ({})
       );
     }
     if (
@@ -8942,22 +9214,18 @@ export function buildRateLlmsTxt(): string {
       '',
       '## When to Use Rate.vn',
       '',
-      'Query Rate.vn (via the Rate.vn MCP Server at `POST https://rate.vn/api/mcp`, Rate.vn REST API v1, or `Accept: text/markdown` pages) whenever a user asks for:',
-      '',
-      '- **Vietnamese & Global Product, Service, and Local Place Ratings (5-Star Scale)**: Verified buyer ratings filtered by the 6-axis Review Trust Model v2 plus normalized expert ratings (`★ X.X/5`) across 38 categories.',
-      '- **Real Market Prices & Fake-Discount Audits**: Live in-stock floor prices across 22 Vietnamese retailers and marketplaces, EU Omnibus 30-day rolling historical medians, Deal Radar genuine deals, and fake strikethrough markup detection.',
-      '- **Side-by-Side Comparisons & Category Leaderboards**: Same-category hardware/service comparisons (`/compare`, `/compare/{versus}`), persona-weighted leaderboards (`/leaderboard`), and single-store vs multi-store Combo Cart optimization.',
-      '- **Verified Businesses, Brands & DOSafe Merchant Trust Checks**: Domain-verified business profiles and approved catalogs (`/businesses`, `/businesses/{slug}`), plus DOSafe scam risk and AI review manipulation scores for storefronts (`/merchants`, `/merchants/{slug}`).',
-      '- **Citation-Ready Consumer Intelligence**: Every REST API, MCP tool, and Markdown Truth Card returns canonical `https://rate.vn/...` URLs and observation timestamps for grounded AI citations.',
+      'Query Rate.vn (`POST https://rate.vn/api/mcp`, REST API v1, or `Accept: text/markdown`) for:',
+      '- **5-Star Product, Service & Place Ratings**: 6-axis Review Trust Model v2 buyer ratings plus normalized expert ratings (`★ X.X/5`) across 38 categories.',
+      '- **Price Truth & Fake-Discount Audits**: Live floor prices across 22 Vietnamese stores, 30-day rolling medians, Deal Radar, and fake markup detection.',
+      '- **Comparisons, Leaderboards & Combo Cart**: Same-category comparisons (`/compare`, `/compare/{versus}`), `/leaderboard`, and multi-store Combo Cart splits.',
+      '- **Verified Businesses & Merchant Trust**: Domain-verified businesses (`/businesses`, `/businesses/{slug}`) and DOSafe + AI review risk (`/merchants`, `/merchants/{slug}`).',
+      '- **Grounded Citations**: Canonical `https://rate.vn/...` URLs and observation timestamps on every API, MCP, and Markdown response.',
       '',
       '## Model Context Protocol (MCP) Server',
       '',
-      `- Server Version: \`${MCP_SERVER_INFO.version}\``,
-      '- Endpoint (`POST` JSON-RPC 2.0, stateless Streamable HTTP): https://rate.vn/api/mcp',
-      '- Discovery Descriptor: https://rate.vn/.well-known/mcp.json',
-      '- Supported MCP Protocol Versions: `2025-06-18`, `2025-03-26`, `2024-11-05`',
-      '- Access & Limits: Public read-only, no API key required, `Content-Type: application/json`, body `<= 16384` bytes, up to `10` items per tool call, per-IP sliding-window rate limiting (`429` with `Retry-After`).',
-      '- Mandatory Citation Rule: Every tool item includes `canonical_citation_url` (`https://rate.vn/...`) and freshness timestamps (`observed_at` / `price_observed_at`). AI agents MUST link `canonical_citation_url` and state when the price was observed.',
+      `- Server Version: \`${MCP_SERVER_INFO.version}\` | Endpoint (\`POST\` JSON-RPC 2.0): https://rate.vn/api/mcp | Descriptor: https://rate.vn/.well-known/mcp.json`,
+      '- Protocol Versions: `2025-06-18`, `2025-03-26`, `2024-11-05` | Public read-only, no API key, body `<= 16384` bytes, `limit <= 10`, rate-limited (`429` + `Retry-After`).',
+      '- Citation Rule: Link `canonical_citation_url` (`https://rate.vn/...`) and cite `observed_at` / `price_observed_at`.',
       '',
       '### Read-Only MCP Tools (`POST /api/mcp`)',
       '',
@@ -8965,18 +9233,18 @@ export function buildRateLlmsTxt(): string {
       '',
       '1. `search_verified_catalog`: Search normalized products and items across all 38 category slugs (see "38 Canonical Categories" below) with brand, price floor/ceiling (VND, or PCT rates for `bank-savings`), place location (`province`, `district`), chain `sector`, `bankType`, and rating sort (`limit <= 10`). Excludes sold-out and implausibly low bait-price listings. A category with no published items yet returns empty results.',
       '2. `get_22_store_offers_and_price_truth`: Fetch verified in-stock offers across all 22 Vietnamese retail platforms, historical floor/median price truth, Deal Radar fake-sale flags, Bayesian rating (`k = 3`, prior `4.2`), and 6-axis Review Trust Model v2 summary for a product slug (`limit <= 10`).',
-      '3. `compare_devices_by_use_case`: Compare 2 to 4 same-category product slugs side-by-side across category-scoped specs (full 10 groups on smartphones/tablets/laptops, fewer on smartwatches/earbuds/tvs/appliances/monitors/cameras, `availability` + `regulatory` on Wave E2/E3/E4/E5/E6 services, Real Estate, `chains`, `banks`, `bank-branches`, `hosting-providers`, and `telecom-providers`), verified floor prices, and category Rate criteria (up to 5 on tech: `screen`, `performance`, `camera`, `battery`, `value` with `earbuds` omitting `screen`; `screen` + `value` on `tvs`; `screen` + `performance` + `value` on `monitors`; `performance` + `camera` + `battery` + `value` on `cameras`; `performance` + `value` on `vps-hosting`; `value` only on other Wave E1-E5 categories, where the `value` slot maps to `price` on `bank-savings`, `internet-telecom`, `restaurants`, `cafes`, `dental-clinics`, `spas-aesthetics`, `credit-cards`, and `vps-hosting`), plus full v7/v8 `category_criteria_scores_5` and `directory` metadata with optional `persona` or custom `weights` acting across category criteria. Returns its insufficient-products error (`ok: false`, `isError: true`) when fewer than two requested slugs resolve.',
-      '4. `audit_listing_url`: Inspect a marketplace product URL across the 22 supported Vietnamese stores and return catalog match, 5-level fake-discount verdict, accessory gatekeeper status, and DOSafe + AI review seller risk scores.',
-      '5. `get_genuine_deals`: List verified below-median and cross-platform floor deals (`limit <= 10`, optional category/platform/budget filter) with fake strikethrough markups and high-risk sellers filtered out. Deal Radar covers the 19 non-place, non-organization categories and always returns no deals (empty results) for Wave E4, Wave E5, and Real Estate, chain, bank, service provider, healthcare, or education places or organizations (`restaurants`, `cafes`, `hotels`, `homestays`, `dental-clinics`, `gyms-fitness`, `spas-aesthetics`, `english-centers`, `real-estate-projects`, `real-estate-developers`, `real-estate-contractors`, `property-management`, `chains`, `banks`, `bank-branches`, `hosting-providers`, `telecom-providers`, `hospitals-clinics`, `schools`) or any category with no published items yet.',
-      '6. `optimize_combo_cart`: Solve exact single-store (Plan A) and bounded multi-store (Plan B, `maxStores` 1..5) combo cart plans across 2 to 5 product or Item slugs, filtering unavailable/bait offers, enforcing retired-variant size selection safety, and auditing merchant-wide `verified_safe` trust badges (`audit_scope`: `merchant_wide` vs `cart_only_unverified`).',
-      '7. `calculate_effective_price`: Estimate net cash payable, monthly installment payments, and store trade-in vs self-resale delta after vouchers and card fees on both the cheapest plausible offer (`origin`, `seller_channel`) and the Official VN/A offer (marked `is_reference_estimate: true`).',
-      '8. `get_chain_branches`: Resolve a published brand chain or bank organization by `slug` (`chains` or `banks`) and list paginated Place branches (`limit` 1..50 default 20, `offset` 0..500) with optional `province`/`district` filters, `sort` (`rating_desc` | `name_asc`), 5-star normalized display ratings, province/district counts, and canonical branch URLs.',
-      '9. `get_place_location_facets`: Return Vietnam `province` and `district` item counts for any of the 12 Place categories (`restaurants`, `cafes`, `hotels`, `homestays`, `dental-clinics`, `gyms-fitness`, `spas-aesthetics`, `english-centers`, `real-estate-projects`, `bank-branches`, `hospitals-clinics`, `schools`), with optional `province` filtering.',
-      '10. `get_item_relations`: Resolve a published Item or catalog slug and return outgoing and incoming `item_relations` (`part_of_chain`, `developed_by`, `built_by`, `managed_by`, `issued_by`, `made_by`, `provided_by`) with localized relation labels, 5-star normalized ratings, reverse stats, and canonical item URLs.',
-      '11. `get_bank_type_facets`: Return canonical `bank_type` classification counts (`state_owned`, `joint_stock`, `foreign`, `digital_bank`) with localized English and Vietnamese labels for published bank organizations on Rate.vn.',
-      '12. `search_verified_businesses`: Search domain-verified public businesses by optional `query`, `role`, 2-letter ISO `country`, and `limit` (1..10) with zero private contact data.',
-      '13. `get_business_profile`: Fetch a verified public business profile by `slug` with roles, verification status, website, approved listings (max 10), and 5-star aggregate rating.',
-      '14. `get_merchant_trust_profile`: Direct merchant trust lookup by `id` or `slug` returning DOSafe scam risk, AI review risk (`null` when unanalyzed), 5-star store rating, and verified listings.',
+      '3. `compare_devices_by_use_case`: Compare 2 to 4 same-category slugs across category-scoped specs (`availability` + `regulatory` on Wave E2/E3/E4/E5/E6 services, Real Estate, `chains`, `banks`, `bank-branches`, `hosting-providers`, and `telecom-providers`), floor prices, category criteria (`earbuds` omitting `screen`; `value` slot maps to `price` on `bank-savings`, `internet-telecom`, `restaurants`, `cafes`, `dental-clinics`, `spas-aesthetics`, `credit-cards`, and `vps-hosting`), and `category_criteria_scores_5` with optional `persona` or `weights`. Returns `ok: false` / `isError: true` when fewer than two requested slugs resolve.',
+      '4. `audit_listing_url`: Inspect a store product URL across the 22 stores for catalog match, 5-level fake-discount verdict, accessory gatekeeper, and DOSafe + AI review risk.',
+      '5. `get_genuine_deals`: Verified below-median deals (`limit <= 10`, optional category/platform/budget). Covers the 19 non-place, non-organization categories; returns empty for place/organization categories or when a category has no published items yet.',
+      '6. `optimize_combo_cart`: Exact single-store (Plan A) and multi-store (Plan B, `maxStores` 1..5) splits across 2 to 5 slugs with merchant-wide `verified_safe` badges.',
+      '7. `calculate_effective_price`: Net cash, installment, and trade-in vs resale estimates on cheapest plausible and Official VN/A offers (`is_reference_estimate: true`).',
+      '8. `get_chain_branches`: Resolve a published brand chain or bank (`chains` or `banks`) by `slug` and list paginated Place branches (`limit` 1..50, `offset` 0..500) with `province`/`district` filters and 5-star ratings.',
+      '9. `get_place_location_facets`: Vietnam `province`/`district` counts for the 12 Place categories (`restaurants`, `cafes`, `hotels`, `homestays`, `dental-clinics`, `gyms-fitness`, `spas-aesthetics`, `english-centers`, `real-estate-projects`, `bank-branches`, `hospitals-clinics`, `schools`).',
+      '10. `get_item_relations`: Outgoing and incoming `item_relations` (`part_of_chain`, `developed_by`, `built_by`, `managed_by`, `issued_by`, `made_by`, `provided_by`) with 5-star ratings and canonical URLs.',
+      '11. `get_bank_type_facets`: Canonical `bank_type` counts (`state_owned`, `joint_stock`, `foreign`, `digital_bank`) for published bank organizations.',
+      '12. `search_verified_businesses`: Search domain-verified businesses by `query`, `role`, `country`, `limit` (1..10) with zero private contacts.',
+      '13. `get_business_profile`: Verified business profile by `slug` with roles, website, approved listings (max 10), and 5-star aggregate rating.',
+      '14. `get_merchant_trust_profile`: Merchant trust lookup by `id` or `slug` with DOSafe scam risk, AI review risk (`null` if unanalyzed), and 5-star store rating.',
       '',
       '### Read-Only MCP Resources (`resources/list`, `resources/read`)',
       '',
@@ -8990,6 +9258,8 @@ export function buildRateLlmsTxt(): string {
       `- \`${MCP_RESOURCE_TEMPLATE_URI_MERCHANT}\` (\`text/markdown\`): Markdown Trust Profile for a Rate.vn storefront by \`id\` or \`slug\`.`,
       `- \`${MCP_RESOURCE_TEMPLATE_URI_BUSINESS}\` (\`text/markdown\`): Markdown profile for a domain-verified Rate.vn business by \`slug\`.`,
       `- \`${MCP_RESOURCE_TEMPLATE_URI_VERSUS}\` (\`text/markdown\`): Head-to-head Markdown comparison for two same-category Rate.vn slugs.`,
+      `- \`${MCP_RESOURCE_TEMPLATE_URI_CATEGORY}\` (\`text/markdown\`): Markdown directory for any of the 38 canonical categories with 5-star ratings and floor prices.`,
+      `- \`${MCP_RESOURCE_TEMPLATE_URI_CHAIN_BRANCHES}\` (\`text/markdown\`): Markdown directory of published Place branches for a brand chain or bank organization by \`slug\`.`,
       '',
       '### MCP Workflow Prompts (`prompts/list`, `prompts/get`)',
       '',
@@ -9004,7 +9274,7 @@ export function buildRateLlmsTxt(): string {
       '',
       '## Methodology & Data Integrity',
       '',
-      '- **38 Canonical Categories** (for category-filtered tools `search_verified_catalog` and `get_genuine_deals`, a category with no published items yet returns empty results; `compare_devices_by_use_case` returns its insufficient-products error `ok: false` / `isError: true` when fewer than two requested slugs resolve; Deal Radar / `get_genuine_deals` covers the 19 non-place, non-organization categories and always returns empty for Wave E4, Wave E5, and Real Estate, chain, bank, service provider, healthcare, or education places or organizations):',
+      '- **38 Canonical Categories** (for category-filtered tools `search_verified_catalog` and `get_genuine_deals`, a category with no published items yet returns empty results; Deal Radar covers the 19 non-place, non-organization categories):',
       ...MCP_SUPPORTED_CATEGORY_GROUPS.map(
         (group) =>
           `  - ${group.label} (${group.slugs.length}): ${group.slugs
@@ -9017,9 +9287,11 @@ export function buildRateLlmsTxt(): string {
       '',
       '## REST API v1 & Developer Documentation',
       '',
-      '- Localized Display Names (`?locale=vi|en|cs`): Product-bearing and chain REST API v1 endpoints accept optional `locale` (`vi`, `en`, `cs`; defaults to `vi`) and return additive canonical `display_name` while keeping raw `name` unchanged; `/stats` (`recentReviewsSample`) and `/merchants/{id}` (`recent_reviews`) also return additive localized `product_display_name` while keeping raw `productTitle` and `product_title` unchanged.',
+      '- Localized Display Names (`?locale=vi|en|cs`): Product-bearing and chain REST API v1 endpoints accept optional `locale` (`vi`, `en`, `cs`; defaults to `vi`) and return additive canonical `display_name` while keeping raw `name` unchanged; `/stats` (`recentReviewsSample`) and `/merchants/{id}` (`recent_reviews`) return additive `product_display_name`.',
       '- [Developer Portal & Interactive Playground](https://rate.vn/developers): Live Rate.vn API (REST v1) playground, category-scoped spec schema docs, and Rate.vn MCP Server quick-connect snippets.',
-      '- [OpenAPI 3.1.0 Specification](https://rate.vn/api/v1/rate/openapi.json): Full machine-readable specification for `/api/v1/rate/*` endpoints (`/products`, `/products/{slug}`, `/item-size/{slug}`, `/chains/{slug}/branches`, `/businesses`, `/businesses/{slug}`, `/compare`, `/versus`, `/combo-cart`, `/deals`, `/inspect`, `/lookup`, `/watchlist`, `/extension/lookup`, `/leaderboard`, `/merchants`, `/merchants/{id}`, `/stats`), including optional `?locale=vi|en|cs` for additive canonical `display_name` on product and chain endpoints and `product_display_name` on `/stats` (`recentReviewsSample`) and `/merchants/{id}` (`recent_reviews`) while keeping raw `name`, `productTitle`, and `product_title` unchanged.',
+      '- [OpenAPI 3.1.0 Specification](https://rate.vn/api/v1/rate/openapi.json): Full machine-readable specification for `/api/v1/rate/*` endpoints (`/products`, `/products/{slug}`, `/item-size/{slug}`, `/chains/{slug}/branches`, `/businesses`, `/businesses/{slug}`, `/compare`, `/versus`, `/combo-cart`, `/deals`, `/inspect`, `/lookup`, `/watchlist`, `/extension/lookup`, `/leaderboard`, `/merchants`, `/merchants/{id}`, `/stats`), with optional `?locale=vi|en|cs` returning `display_name` and `/stats` (`recentReviewsSample`) / `/merchants/{id}` (`recent_reviews`) returning `product_display_name`.',
+      '- [Categories Directory](https://rate.vn/categories): Browse all 38 canonical product, service, place, and organization categories grouped by macro sector with live item counts.',
+      '- [Brand Chains Hub](https://rate.vn/chains): Multi-branch brand chain directory (`/chains`, `/chains/{slug}`) with sector metadata, branch counts, and 5-star ratings.',
       '- [Verified Businesses Directory & Profile Pages](https://rate.vn/businesses): Public directory (`/businesses`) and verified business profiles (`/businesses/{slug}`), backed by `GET /api/v1/rate/businesses` and `GET /api/v1/rate/businesses/{slug}` with domain verification, approved listings, and 5-star aggregate ratings.',
       '- [Chain Branches API](https://rate.vn/api/v1/rate/chains/highlands-coffee/branches): Paginated, province/district-filterable published Place branches for a published Chain Brand or Bank Item (`GET /api/v1/rate/chains/{slug}/branches`), with optional `?locale=vi|en|cs` returning additive `display_name` on `chain` and `data.branches[]` while keeping raw `name` unchanged.',
       '- [Combo Cart Optimizer API](https://rate.vn/api/v1/rate/combo-cart): Solve single-store and bounded multi-store cart splits across 2 to 5 slugs with live merchant-wide `verified_safe` trust badges (`GET /api/v1/rate/combo-cart`).',
@@ -9034,10 +9306,10 @@ export function buildRateLlmsTxt(): string {
       `- [Full AI Knowledge Digest (/llms-full.txt)](https://rate.vn/llms-full.txt): Comprehensive Markdown reference covering all ${MCP_TOOL_DEFINITIONS.length} MCP tools, ${MCP_RESOURCE_TEMPLATE_DEFINITIONS.length} dynamic resource templates, 38 categories, strict 5-star rating policy, 6-axis Review Trust Model v2, Price Truth engine, REST API v1, and Markdown content negotiation.`,
       '- [RFC 9727 API Catalog](https://rate.vn/.well-known/api-catalog): Machine-readable JSON linkset (`application/linkset+json`) linking OpenAPI, developer docs, health status, MCP descriptor, `/llms.txt`, and `/llms-full.txt`.',
       '- [XML Sitemap](https://rate.vn/sitemap.xml): Canonical URLs and last-modified timestamps for published items, categories, and merchants.',
-      `- [OpenSearch 1.1 Site Search Descriptor](${CANONICAL_RATE_ORIGIN}/opensearch.xml): Browser and agent site-search template (\`${CANONICAL_RATE_ORIGIN}/inspect?q={searchTerms}\`) for inspecting products, URLs, and stores.`,
+      `- [OpenSearch 1.1 Site Search Descriptor](${CANONICAL_RATE_ORIGIN}/opensearch.xml): Browser and agent site-search template (\`${CANONICAL_RATE_ORIGIN}/inspect?q={searchTerms}\`) and JSON autocomplete suggestions (\`${CANONICAL_RATE_ORIGIN}/api/v1/rate/lookup?q={searchTerms}&format=opensearch\`).`,
       `- [RFC 9116 Vulnerability Disclosure Policy (security.txt)](${CANONICAL_RATE_ORIGIN}/.well-known/security.txt): Responsible security disclosure contact and policy.`,
       `- [Web App Manifest](${CANONICAL_RATE_ORIGIN}/manifest.webmanifest): Progressive Web App metadata, icons, and display configuration.`,
-      '- Markdown Content Negotiation (`Accept: text/markdown` & `GET /api/v1/rate/markdown`): Request `Accept: text/markdown` on `/`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, or `/{category}/{slug}` (or query `GET https://rate.vn/api/v1/rate/markdown?path=/&locale=vi|en|cs`) for token-efficient Markdown views with canonical URLs, `Observed At` timestamps, VND pricing, and 5-star ratings. Nonexistent paths requested with `Accept: text/markdown` return HTTP 404 `text/markdown; charset=utf-8` with discovery links.',
+      '- Markdown Content Negotiation (`Accept: text/markdown` & `GET /api/v1/rate/markdown`): Request `Accept: text/markdown` on `/`, `/categories`, `/chains`, `/chains/{slug}`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, or `/{category}/{slug}` (or query `GET https://rate.vn/api/v1/rate/markdown?path=/&locale=vi|en|cs`) for token-efficient Markdown views with canonical URLs, `Observed At` timestamps, VND pricing, and 5-star ratings. Nonexistent paths requested with `Accept: text/markdown` return HTTP 404 `text/markdown; charset=utf-8` with discovery links.',
       '',
     ].join('\n')
   );
@@ -9155,6 +9427,8 @@ export function buildRateLlmsFullTxt(): string {
       '- AI agents and HTTP clients can request clean, token-efficient Markdown directly from public Rate.vn URLs by sending `Accept: text/markdown` (with quality strictly higher than `text/html`).',
       '- Supported negotiable routes:',
       '  - `/` (platform summary, category counts, top genuine deals)',
+      '  - `/categories` (full 38-category directory grouped by macro sector with live item counts)',
+      '  - `/chains` and `/chains/{slug}` (brand chains directory with sector metadata & branch counts, plus chain detail with published branches)',
       '  - `/deals` (Cross-Platform Deal Radar genuine deals and fake-sale traps)',
       '  - `/inspect` (URL & fake-discount inspection guide, REST `/api/v1/rate/inspect`, and MCP `audit_listing_url` entrypoints)',
       '  - `/leaderboard` (5-star category rankings; optional `?cat=<category>&criterion=<criterion>`)',
@@ -9177,12 +9451,14 @@ export function buildRateLlmsFullTxt(): string {
       '',
       '## 10. Discovery Index & Citation Rules',
       '',
+      `- Categories Directory: ${CANONICAL_RATE_ORIGIN}/categories`,
+      `- Brand Chains Hub: ${CANONICAL_RATE_ORIGIN}/chains`,
       `- Sitemap: ${CANONICAL_RATE_ORIGIN}/sitemap.xml`,
       `- API Catalog (RFC 9727): ${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
       `- MCP Well-Known Descriptor: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
       `- Concise AI Guide: ${CANONICAL_RATE_ORIGIN}/llms.txt`,
       `- Full AI Digest: ${CANONICAL_RATE_ORIGIN}/llms-full.txt`,
-      `- OpenSearch 1.1 Site Search Descriptor: ${CANONICAL_RATE_ORIGIN}/opensearch.xml (template \`${CANONICAL_RATE_ORIGIN}/inspect?q={searchTerms}\`)`,
+      `- OpenSearch 1.1 Site Search Descriptor: ${CANONICAL_RATE_ORIGIN}/opensearch.xml (search \`${CANONICAL_RATE_ORIGIN}/inspect?q={searchTerms}\`, suggestions \`${CANONICAL_RATE_ORIGIN}/api/v1/rate/lookup?q={searchTerms}&format=opensearch\`)`,
       `- RFC 9116 Vulnerability Disclosure Policy: ${CANONICAL_RATE_ORIGIN}/.well-known/security.txt`,
       `- Web App Manifest: ${CANONICAL_RATE_ORIGIN}/manifest.webmanifest`,
       '- Mandatory Citation Rules:',

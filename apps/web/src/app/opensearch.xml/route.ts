@@ -15,6 +15,7 @@ const OPENSEARCH_XML = [
   '  <OutputEncoding>UTF-8</OutputEncoding>',
   '  <Image width="16" height="16" type="image/x-icon">https://rate.vn/favicon.ico</Image>',
   '  <Url type="text/html" method="get" template="https://rate.vn/inspect?q={searchTerms}" />',
+  '  <Url type="application/x-suggestions+json" method="get" template="https://rate.vn/api/v1/rate/lookup?q={searchTerms}&amp;format=opensearch" />',
   '  <Url type="application/opensearchdescription+xml" rel="self" template="https://rate.vn/opensearch.xml" />',
   '</OpenSearchDescription>',
   '',
