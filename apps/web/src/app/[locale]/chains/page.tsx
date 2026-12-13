@@ -3,6 +3,7 @@ import {
   catalogPaginatedMetadata,
   catalogRobotsMetadata,
 } from '@/lib/catalog-listing';
+import { defaultTwitterCard } from '@/lib/seo';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { getCachedCategoryDirectoryFacets } from '@/server/rate';
 import {
@@ -48,7 +49,7 @@ export async function generateMetadata({
       canonical: canonicalUrl,
     },
     openGraph: paginatedMeta.openGraph,
-    twitter: paginatedMeta.twitter,
+    twitter: paginatedMeta.twitter ?? defaultTwitterCard(),
     ...(robots ? { robots } : {}),
   };
 }
@@ -63,6 +64,8 @@ export default async function ChainsCatalogPage({
   const { locale } = await params;
   setRequestLocale(locale);
   const rawSearch = await searchParams;
+  // CategoryCatalogContent already emits the single unified @graph JSON-LD
+  // (BreadcrumbList, CollectionPage, and #1059 summary ItemList) for /chains.
   return (
     <CategoryCatalogContent
       locale={locale}
