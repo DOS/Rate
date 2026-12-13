@@ -1088,6 +1088,10 @@ async function main() {
         'data-testid="catalog-hero"'
       );
       const emptyHeroEnd = emptySyncHtml.indexOf('id="catalog-search-q"');
+      assert.ok(
+        emptyHeroStart > -1 && emptyHeroEnd > emptyHeroStart,
+        `${locale}: empty syncing hero must render before the search bar`
+      );
       const emptyHeroMarkup = emptySyncHtml.slice(emptyHeroStart, emptyHeroEnd);
       assert.ok(
         emptyHeroMarkup.includes('data-testid="catalog-hero-stats"') &&
@@ -1137,10 +1141,13 @@ async function main() {
         { name: 'Xiaomi', count: 1 },
       ];
       const chainsHtml = await renderCatalog(locale, {}, 'chains', '/chains');
-      const chainsHeroMarkup = chainsHtml.slice(
-        chainsHtml.indexOf('data-testid="catalog-hero"'),
-        chainsHtml.indexOf('id="catalog-search-q"')
+      const chainsHeroStart = chainsHtml.indexOf('data-testid="catalog-hero"');
+      const chainsHeroEnd = chainsHtml.indexOf('id="catalog-search-q"');
+      assert.ok(
+        chainsHeroStart > -1 && chainsHeroEnd > chainsHeroStart,
+        `${locale}: chains hero must render before the search bar`
       );
+      const chainsHeroMarkup = chainsHtml.slice(chainsHeroStart, chainsHeroEnd);
       assert.equal(
         chainsHeroMarkup.includes('text-ink-success'),
         false,

@@ -1144,6 +1144,11 @@ export async function CategoryCatalogContent({
     .filter((cat) => cat.productCount > 0)
     .map((cat) => cat.slug);
 
+  const brandHeaderKey = resolveSidebarBrandHeaderKey(schema.directorySlug);
+  const brandHeaderLabel = t.has(brandHeaderKey)
+    ? t(brandHeaderKey)
+    : t('page.brandLabel');
+
   return (
     <ClientMessages scope="catalog" categorySlug={categorySlug}>
       <PageShell
@@ -1208,7 +1213,7 @@ export async function CategoryCatalogContent({
                     />
                     <span className="inline-flex items-baseline gap-[6px]">
                       <span className="text-fg-secondary">
-                        {t(resolveSidebarBrandHeaderKey(schema.directorySlug))}:
+                        {brandHeaderLabel}:
                       </span>
                       <span className="rate-tabular font-mono text-[14px] font-bold text-ink-success">
                         {formatNumber(facets.brands.length, locale)}
