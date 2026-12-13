@@ -345,26 +345,18 @@ function main(): void {
       itemRelations: chainRelations,
     });
     assertCleanTruthCard(md, 'chain relations');
-    const expectedChainLink =
-      '[Highlands Coffee](https://rate.vn/chains/highlands-coffee)';
     const chainLine = md
       .split('\n')
       .find((line) => line.startsWith('- Chain:'));
-    assert.ok(chainLine, 'part_of_chain must render a - Chain: line');
     assert.equal(
-      chainLine.split(expectedChainLink).length - 1,
-      1,
-      'duplicate chain relations must render the canonical chain link exactly once'
+      chainLine,
+      '- Chain: [Highlands Coffee](https://rate.vn/chains/highlands-coffee)',
+      'duplicate chain relations must render the canonical chain link exactly once and exclude self-references'
     );
     assert.equal(
       md.includes('- Brand: Highlands Coffee'),
       false,
       'must not duplicate Brand when identical Chain relation is emitted'
-    );
-    assert.equal(
-      chainLine.includes('https://rate.vn/cafes/highlands-coffee-le-loi-q1'),
-      false,
-      'self-reference destination must be excluded from Chain line'
     );
 
     const reRelations: ItemRelationsJsonLdInput = {
