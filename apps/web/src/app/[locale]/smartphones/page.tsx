@@ -92,6 +92,7 @@ import {
   SORT_OPTIONS,
   type ProductSortOption,
 } from '@/lib/category-filters';
+import { resolveSidebarBrandHeaderKey } from '@/lib/sidebar-copy';
 import {
   catalogRowSlug,
   hasDistinctVariantPrices,
@@ -736,6 +737,7 @@ export async function CategoryCatalogContent({
     categoryDealRadar,
     tNav,
     tDetail,
+    tCategories,
     platformStats,
   ] = await Promise.all([
     getCachedCategoryDirectoryFacets(categorySlug),
@@ -775,6 +777,7 @@ export async function CategoryCatalogContent({
         }),
     getTranslations({ locale, namespace: 'rate.nav' }),
     getTranslations({ locale, namespace: 'productDetail' }),
+    getTranslations({ locale, namespace: 'categoriesPage' }),
     getCachedRatePlatformStats().catch(() => null),
   ]);
 
@@ -1141,6 +1144,11 @@ export async function CategoryCatalogContent({
     .filter((cat) => cat.productCount > 0)
     .map((cat) => cat.slug);
 
+  const brandHeaderKey = resolveSidebarBrandHeaderKey(schema.directorySlug);
+  const brandHeaderLabel = t.has(brandHeaderKey)
+    ? t(brandHeaderKey)
+    : t('page.brandLabel');
+
   return (
     <ClientMessages scope="catalog" categorySlug={categorySlug}>
       <PageShell
@@ -1149,25 +1157,82 @@ export async function CategoryCatalogContent({
       >
         <JsonLd data={structuredData} />
 
-        {/* Hero Banner (DESIGN.md v2.0 Dark Obsidian + DOS Crimson Glow) */}
-        <div className="hero-banner rate-surface-dark rate-ink-on-dark relative overflow-hidden border-b-[1px] border-solid border-[var(--rate-glass-border)] bg-elevated pt-[3.5rem]! pb-[4.5rem]! text-fg-primary">
+        {/* Compact Dark Obsidian Header (DOS/Rate#3792) */}
+        <div
+          data-testid="catalog-hero"
+          className="hero-banner rate-surface-dark rate-ink-on-dark relative overflow-hidden border-b-[1px] border-solid border-[var(--rate-glass-border)] bg-elevated py-[16px]! text-fg-primary md:py-[20px]!"
+        >
           <div className="rate-catalog-wide relative z-1">
-            <div className="mt-[8px] text-left">
-              <span className="rate-eyebrow mb-[12px]">
-                {schema.directoryName} · {schema.categoryTitle}
-              </span>
-              <h1 className="mt-[0px]! mb-[8px]! text-[clamp(1.75rem,3.2vw,2.5rem)]! leading-[1.15]! font-bold! tracking-[-0.025em]! text-fg-primary!">
+            <nav
+              aria-label={tDetail('breadcrumbAriaLabel')}
+              data-testid="breadcrumb"
+              className="mb-[6px]"
+            >
+              <ol className="m-[0px]! flex list-none flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
+                <li>
+                  <IntentLink
+                    href="/"
+                    data-slot="link"
+                    className="inline-flex min-h-[24px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline! lg:min-h-0"
+                  >
+                    {tDetail('breadcrumbHome')}
+                  </IntentLink>
+                </li>
+                <li aria-hidden="true" className="text-fg-muted">
+                  /
+                </li>
+                <li
+                  aria-current="page"
+                  className="font-semibold text-fg-primary"
+                >
+                  {categoryLabel}
+                </li>
+              </ol>
+            </nav>
+
+            <div className="flex flex-col gap-[8px] lg:flex-row lg:items-center lg:justify-between lg:gap-[16px]">
+              <h1 className="m-[0px]! min-w-0 text-[clamp(1.25rem,2vw,1.625rem)]! leading-[1.2]! font-bold! tracking-[-0.02em]! text-fg-primary!">
                 {schema.categoryTitle}
               </h1>
-              <p className="mb-[0px]! max-w-[760px] text-[16px]! leading-[1.6]! text-fg-secondary!">
-                {schema.categorySubtitle}
-              </p>
+
+              <div
+                data-testid="catalog-hero-stats"
+                className="flex flex-wrap items-center gap-x-[12px] gap-y-[6px] text-[13px] text-fg-secondary lg:shrink-0"
+              >
+                <span className="rate-tabular font-mono text-[14px] font-bold text-ink-info">
+                  {tCategories('itemCount', {
+                    count: facets.totalUnfiltered,
+                    formatted: formatNumber(facets.totalUnfiltered, locale),
+                  })}
+                </span>
+                {!isOrganizationCatalog && facets.brands.length > 0 && (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      className="hidden h-[14px] w-[1px] bg-[var(--rate-glass-border)] sm:inline-block"
+                    />
+                    <span className="inline-flex items-baseline gap-[6px]">
+                      <span className="text-fg-secondary">
+                        {brandHeaderLabel}:
+                      </span>
+                      <span className="rate-tabular font-mono text-[14px] font-bold text-ink-success">
+                        {formatNumber(facets.brands.length, locale)}
+                      </span>
+                    </span>
+                  </>
+                )}
+                {schema.directoryName && (
+                  <Badge variant="secondary" className="whitespace-normal">
+                    {schema.directoryName}
+                  </Badge>
+                )}
+              </div>
             </div>
           </div>
         </div>
 
         {/* Top Hero Search Bar */}
-        <div className="relative z-2 -mt-[16px] flex flex-col">
+        <div className="relative z-2 mt-[12px] flex flex-col">
           <div className="rate-catalog-wide">
             <Card className="p-[12px] shadow-xs">
               <form method="GET" action={basePath}>
