@@ -263,13 +263,16 @@ async function main() {
   );
 
   // Decorative Bs* icons in NavbarDarkDynamic and LeaderboardPage keep aria-hidden="true".
-  for (const relPath of [
-    'app/[locale]/components/navbar/NavbarDarkDynamic.tsx',
-    'app/[locale]/leaderboard/page.tsx',
+  for (const [relPath, minIcons] of [
+    ['app/[locale]/components/navbar/NavbarDarkDynamic.tsx', 4],
+    ['app/[locale]/leaderboard/page.tsx', 1],
   ] as const) {
     const src = readFileSync(join(webSrcDir, relPath), 'utf8');
     const iconTags = src.match(/<Bs[A-Z]\w*[\s\S]*?\/>/g) ?? [];
-    assert.ok(iconTags.length >= 4, `${relPath} must render Bs* icons`);
+    assert.ok(
+      iconTags.length >= minIcons,
+      `${relPath} must render at least ${minIcons} Bs* icon(s)`
+    );
     for (const tag of iconTags) {
       assert.match(
         tag,
@@ -610,24 +613,21 @@ async function main() {
         `${locale} NavbarDarkDynamic`
       );
 
-      // LeaderboardPage
+      // LeaderboardPage (compact single-bar hero, DOS/Rate#3782)
       activeLocale = locale;
       const lbEl = await LeaderboardPage({
         params: Promise.resolve({ locale }),
       });
       const lbHtml = renderWithIntl(locale, lbEl, '/leaderboard');
       for (const hook of [
+        'data-testid="leaderboard-hero"',
+        'data-testid="leaderboard-hero-stats"',
         'rate-surface-dark rate-ink-on-dark',
         `aria-label="${breadcrumbLabel(locale)}"`,
+        'data-testid="breadcrumb"',
         'aria-current="page"',
         'data-slot="link"',
-        'rate-hero-kicker',
-        'data-slot="card"',
-        'bg-[var(--rate-glass-bg)]!',
         'data-slot="badge"',
-        'data-slot="button"',
-        'href="/compare"',
-        'href="/inspect"',
         'data-testid="mock-leaderboard-explorer"',
         'application/ld+json',
       ]) {
@@ -636,13 +636,32 @@ async function main() {
           `${locale}: LeaderboardPage must include ${hook}`
         );
       }
+      for (const removed of [
+        'rate-hero-kicker',
+        'data-slot="card"',
+        'bg-[var(--rate-glass-bg)]!',
+        'data-slot="button"',
+        'href="/compare"',
+        'href="/inspect"',
+      ]) {
+        assert.equal(
+          lbHtml.includes(removed),
+          false,
+          `${locale}: compact LeaderboardPage hero must not render ${removed}`
+        );
+      }
       assert.ok(
-        lbHtml.includes('<h1 class="mt-[0px]!'),
+        lbHtml.includes('<h1 class="m-[0px]!'),
         `${locale}: LeaderboardPage h1 must override style.scss`
       );
+      assert.equal(
+        /<p[\s>]/i.test(lbHtml),
+        false,
+        `${locale}: compact LeaderboardPage hero must omit verbose subtitle paragraph`
+      );
       assert.ok(
-        lbHtml.includes('<p class="mb-[0px]!'),
-        `${locale}: LeaderboardPage p must override style.scss`
+        lbHtml.includes(fullMessages(locale).leaderboard.subtitle),
+        `${locale}: LeaderboardPage must preserve subtitle in JSON-LD description`
       );
       assert.ok(
         lbHtml.includes('<ol class="m-[0px]!'),

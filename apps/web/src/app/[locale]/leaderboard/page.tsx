@@ -4,13 +4,7 @@ import {
   buildLeaderboardItemListElements,
 } from '@/lib/leaderboard-engine';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
-import {
-  BsArrowLeftRight,
-  BsSearch,
-  BsShieldCheck,
-  BsTrophy,
-} from 'react-icons/bs';
-import { Link } from '@/lib/navigation';
+import { BsShieldCheck } from 'react-icons/bs';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import { getCrossPlatformDealRadar } from '@/server/rate';
 import {
@@ -32,8 +26,6 @@ import {
 } from '@/lib/seo';
 import { sumCountsByItemRow } from '@/lib/item-directory';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
 import PageShell from '../components/page-shell';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import LeaderboardExplorer from '@/components/leaderboard/LeaderboardExplorer';
@@ -158,16 +150,12 @@ export default async function LeaderboardPage({ params }: PageProps) {
   );
 
   const copy = {
-    kicker: t('kicker'),
     title: t('title'),
     subtitle: t('subtitle'),
     home: t('home'),
     breadcrumb: t('breadcrumb'),
-    compareCta: t('compareCta'),
-    inspectCta: t('inspectCta'),
     statProducts: t('statProducts'),
     statCategories: t('statCategories'),
-    statCriteria: t('statCriteria'),
     statZeroBias: t('statZeroBias'),
   };
 
@@ -231,9 +219,10 @@ export default async function LeaderboardPage({ params }: PageProps) {
         <div className="min-h-screen bg-canvas pb-[48px]">
           <JsonLd data={structuredData} />
 
-          {/* DESIGN.md v3.0 Dark Obsidian Hero */}
+          {/* Compact Dark Obsidian Header (DOS/Rate#3782) */}
           <section
-            className="rate-surface-dark rate-ink-on-dark border-b-[1px] border-solid border-[var(--rate-glass-border)] py-[48px]! text-fg-primary"
+            data-testid="leaderboard-hero"
+            className="rate-surface-dark rate-ink-on-dark border-b-[1px] border-solid border-[var(--rate-glass-border)] py-[16px]! text-fg-primary md:py-[20px]!"
             style={{
               background:
                 'linear-gradient(135deg, #0b0d10 0%, #12151a 60%, #191d24 100%)',
@@ -243,7 +232,7 @@ export default async function LeaderboardPage({ params }: PageProps) {
               <nav
                 aria-label={t('breadcrumbAriaLabel')}
                 data-testid="breadcrumb"
-                className="mb-[12px]"
+                className="mb-[6px]"
               >
                 <ol className="m-[0px]! flex list-none flex-wrap items-center gap-[8px] p-[0px]! text-[13px] text-fg-secondary">
                   <li>
@@ -267,80 +256,48 @@ export default async function LeaderboardPage({ params }: PageProps) {
                 </ol>
               </nav>
 
-              <div className="grid grid-cols-1 items-center gap-[24px] lg:grid-cols-12">
-                <div className="lg:col-span-8">
-                  <div className="rate-hero-kicker mb-[12px] inline-flex max-w-full items-center gap-[8px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-ink-primary/25 bg-brand-bg px-[12px] py-[4px] text-[13px] font-bold tracking-[0.04em] whitespace-normal text-ink-primary">
-                    <BsTrophy aria-hidden="true" className="shrink-0" />
-                    <span>{copy.kicker}</span>
-                  </div>
+              <div className="flex flex-col gap-[10px] lg:flex-row lg:items-center lg:justify-between lg:gap-[16px]">
+                <h1 className="m-[0px]! min-w-0 text-[clamp(1.25rem,2vw,1.625rem)]! leading-[1.2]! font-bold! tracking-[-0.02em]! text-fg-primary!">
+                  {copy.title}
+                </h1>
 
-                  <h1 className="mt-[0px]! mb-[8px]! text-[clamp(1.75rem,3.2vw,2.5rem)]! leading-[1.15]! font-bold! tracking-[-0.025em]! text-fg-primary!">
-                    {copy.title}
-                  </h1>
-                  <p className="mb-[0px]! max-w-[760px] text-[15px]! leading-[1.6]! text-fg-secondary!">
-                    {copy.subtitle}
-                  </p>
-                </div>
-
-                <div className="lg:col-span-4">
-                  <Card className="border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)]! p-[16px]">
-                    <div className="mb-[12px] grid grid-cols-3 gap-[8px] text-center">
-                      <div>
-                        <div className="rate-tabular font-mono text-[20px] font-bold text-ink-info">
-                          {products.length}
-                        </div>
-                        <div className="text-[13px] text-fg-secondary">
-                          {copy.statProducts}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="rate-tabular font-mono text-[20px] font-bold text-ink-success">
-                          {populatedCategorySlugs.length > 0
-                            ? populatedCategorySlugs.length
-                            : 5}
-                        </div>
-                        <div className="text-[13px] text-fg-secondary">
-                          {copy.statCategories}
-                        </div>
-                      </div>
-                      <div>
-                        <div className="rate-tabular font-mono text-[20px] font-bold text-ink-warning">
-                          8
-                        </div>
-                        <div className="text-[13px] text-fg-secondary">
-                          {copy.statCriteria}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-[8px] border-0 border-t-[1px] border-solid border-[var(--rate-glass-border)] pt-[8px]">
-                      <Badge variant="success" className="whitespace-normal">
-                        <BsShieldCheck aria-hidden="true" />
-                        {copy.statZeroBias}
-                      </Badge>
-                      <div className="flex flex-wrap gap-[8px]">
-                        <Button variant="outline" size="sm" wrap asChild>
-                          <Link href="/compare">
-                            <BsArrowLeftRight aria-hidden="true" />
-                            {copy.compareCta}
-                          </Link>
-                        </Button>
-                        <Button variant="primary" size="sm" wrap asChild>
-                          <Link href="/inspect">
-                            <BsSearch aria-hidden="true" />
-                            {copy.inspectCta}
-                          </Link>
-                        </Button>
-                      </div>
-                    </div>
-                  </Card>
+                <div
+                  data-testid="leaderboard-hero-stats"
+                  className="flex flex-wrap items-center gap-x-[12px] gap-y-[6px] text-[13px] lg:shrink-0"
+                >
+                  <span className="inline-flex items-baseline gap-[6px]">
+                    <span className="rate-tabular font-mono text-[15px] font-bold text-ink-info">
+                      {products.length}
+                    </span>
+                    <span className="text-fg-secondary">
+                      {copy.statProducts}
+                    </span>
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className="hidden h-[14px] w-[1px] bg-[var(--rate-glass-border)] sm:inline-block"
+                  />
+                  <span className="inline-flex items-baseline gap-[6px]">
+                    <span className="rate-tabular font-mono text-[15px] font-bold text-ink-success">
+                      {populatedCategorySlugs.length > 0
+                        ? populatedCategorySlugs.length
+                        : 5}
+                    </span>
+                    <span className="text-fg-secondary">
+                      {copy.statCategories}
+                    </span>
+                  </span>
+                  <Badge variant="success" className="whitespace-normal">
+                    <BsShieldCheck aria-hidden="true" className="shrink-0" />
+                    {copy.statZeroBias}
+                  </Badge>
                 </div>
               </div>
             </div>
           </section>
 
           {/* Main Interactive 4-Tier Leaderboard Explorer */}
-          <section className="mx-auto mt-[24px] w-full max-w-[1320px] px-[12px] py-[0px]! sm:px-[16px]">
+          <section className="mx-auto mt-[16px] w-full max-w-[1320px] px-[12px] py-[0px]! sm:px-[16px]">
             <LeaderboardExplorer
               products={firstTab.rows}
               categoryCounts={categoryCounts}
