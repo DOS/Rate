@@ -2650,7 +2650,7 @@ export default function LeaderboardExplorer({
 
       {viewMode === 'hub' && hasHub ? (
         <div data-testid="leaderboard-hub-view">
-          <Card className="mb-[24px] p-[16px] shadow-xs md:p-[24px]">
+          <Card className="mb-[16px] p-[12px] shadow-xs md:px-[16px] md:py-[14px]">
             <div className={styles.hubToolbar}>
               <CategoryPickerPopover
                 options={pickerOptions}
@@ -2897,7 +2897,7 @@ export default function LeaderboardExplorer({
           )}
 
           {/* 1. Directory -> Searchable Category Picker & Criterion Control Panel */}
-          <Card className="mb-[24px] p-[16px] shadow-xs md:p-[24px]">
+          <Card className="mb-[16px] p-[16px] shadow-xs md:p-[20px]">
             <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px] border-b-[1px] border-solid border-border-subtle pb-[16px]">
               <CategoryPickerPopover
                 options={pickerOptions}
