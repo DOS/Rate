@@ -146,6 +146,9 @@ const mcpToolKeys = [
   'get_place_location_facets',
   'get_item_relations',
   'get_bank_type_facets',
+  'search_verified_businesses',
+  'get_business_profile',
+  'get_merchant_trust_profile',
 ] as const;
 
 const mcpFlatKeys = [
@@ -213,12 +216,12 @@ for (const locale of ['vi', 'en', 'cs'] as const) {
     `${locale}.developers top-level key parity`
   );
   assert.ok(
-    String(dev.mcpToolsHeading ?? '').startsWith('11 '),
-    `${locale}.developers.mcpToolsHeading must advertise 11 tools`
+    String(dev.mcpToolsHeading ?? '').startsWith('14 '),
+    `${locale}.developers.mcpToolsHeading must advertise 14 tools`
   );
   assert.ok(
-    String(dev.ep20Summary ?? '').includes('11 '),
-    `${locale}.developers.ep20Summary must mention 11 tools`
+    String(dev.ep20Summary ?? '').includes('14 '),
+    `${locale}.developers.ep20Summary must mention 14 tools`
   );
   for (const localeParamKey of [
     'ep1Params',
