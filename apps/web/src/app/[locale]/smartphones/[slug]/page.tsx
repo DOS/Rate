@@ -2134,10 +2134,7 @@ export async function ProductDetailView({
                             name: formattedProductName,
                             brand: product.brand,
                             thumbnail: productImageUrl(product),
-                            min_price:
-                              currentMinPrice > 0
-                                ? currentMinPrice
-                                : heroStats.minPrice,
+                            min_price: currentMinPrice,
                             currency: effectiveCurrency,
                             categoryPath: categoryBasePath,
                           }}
