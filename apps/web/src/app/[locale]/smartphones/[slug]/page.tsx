@@ -2062,7 +2062,10 @@ export async function ProductDetailView({
             {/* Left Main Column */}
             <div className="flex min-w-0 max-w-full flex-col gap-[12px] md:gap-[20px]">
               {/* Hero Card: 2-Col Gallery Left + Product Info Right */}
-              <section className="min-w-0 max-w-full overflow-x-clip rounded-[14px] border border-border-subtle bg-surface p-[10px] md:p-[18px]">
+              <section
+                data-testid="pdv-hero-card"
+                className="min-w-0 max-w-full overflow-x-clip rounded-[14px] border border-border-subtle bg-surface p-[16px] md:p-[24px]"
+              >
                 <div className="grid min-w-0 grid-cols-1 items-start gap-[10px] md:grid-cols-[minmax(0,340px)_minmax(0,1fr)] md:gap-[20px] xl:grid-cols-[minmax(0,380px)_minmax(0,1fr)]">
                   <div className="min-w-0 text-center">
                     {placePhotoBridge &&

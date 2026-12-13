@@ -49,12 +49,19 @@
 
 /* Match Tailwind Preflight's zero default border-width inside the lowest
    bootstrap-reboot layer so directional utilities like border-b-[1px]
-   border-solid never inherit CSS's 3px medium width on the other 3 sides. */
+   border-solid never inherit CSS's 3px medium width on the other 3 sides.
+   Keep legacy default section padding in this same base layer (DOS/Rate#3798)
+   so Tailwind p-* / px-* / py-* utilities on <section> always win cleanly
+   without requiring ! overrides. */
 @layer bootstrap-reboot {
   *,
   *::before,
   *::after {
     border-width: 0;
+  }
+
+  section {
+    padding: 80px 0 80px;
   }
 }
 
