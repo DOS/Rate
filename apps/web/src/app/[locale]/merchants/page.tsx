@@ -1,7 +1,14 @@
 import type { Metadata } from 'next';
 import JsonLd from '@/components/seo/JsonLd';
-import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
-import { SITE_URL, buildSummaryItemListNode, pageOpenGraph } from '@/lib/seo';
+import { normalizeRateLocale } from '@/lib/rate-i18n';
+import {
+  SITE_URL,
+  buildBreadcrumbListNode,
+  buildSummaryItemListNode,
+  cleanJsonLdText,
+  defaultTwitterCard,
+  pageOpenGraph,
+} from '@/lib/seo';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { Link } from '@/lib/navigation';
 import { IntentLink } from '@/components/elementary/IntentLink';
@@ -44,14 +51,26 @@ export async function generateMetadata({
   const { locale } = await params;
   const t = await getTranslations({ locale, namespace: 'merchants' });
   const canonicalUrl = 'https://rate.vn/merchants';
+  const title = t('dirMetaTitle');
+  const description = t('dirMetaDesc');
+  const openGraph = {
+    ...pageOpenGraph(locale, canonicalUrl),
+    title,
+    description,
+  };
 
   return {
-    title: t('dirMetaTitle'),
-    description: t('dirMetaDesc'),
+    title,
+    description,
     alternates: {
       canonical: canonicalUrl,
     },
-    openGraph: pageOpenGraph(locale, canonicalUrl),
+    openGraph,
+    twitter: {
+      ...defaultTwitterCard(openGraph.images[0]),
+      title,
+      description,
+    },
   };
 }
 
@@ -123,8 +142,13 @@ export default async function MerchantsDirectoryPage({
 }) {
   const { locale } = await params;
   setRequestLocale(locale);
-  const t = await getTranslations({ locale, namespace: 'merchants' });
-  const [merchants, populatedCategorySlugs] = await Promise.all([
+  const resolvedLocale = normalizeRateLocale(locale);
+  const canonicalUrl = `${SITE_URL}/merchants`;
+  const [t, tNav, merchants, populatedCategorySlugs] = await Promise.all([
+    getTranslations({ locale: resolvedLocale, namespace: 'merchants' }),
+    getTranslations({ locale: resolvedLocale, namespace: 'rate.nav' }).catch(
+      () => null
+    ),
     getCachedMerchantsList(),
     getCachedPopulatedCategorySlugs(),
   ]);
@@ -155,6 +179,54 @@ export default async function MerchantsDirectoryPage({
           maxItems: 15,
         })
       : null;
+  const hasMerchantItems = Boolean(
+    merchantsItemListNode && merchantsItemListNode.numberOfItems > 0
+  );
+  const itemListId = `${canonicalUrl}#itemlist`;
+  let homeLabel =
+    resolvedLocale === 'vi'
+      ? 'Trang chủ'
+      : resolvedLocale === 'cs'
+        ? 'Domů'
+        : 'Home';
+  if (tNav) {
+    try {
+      const translatedHome = tNav('home');
+      if (translatedHome) homeLabel = translatedHome;
+    } catch {
+      // Keep locale fallback when nav translation is unavailable.
+    }
+  }
+  const breadcrumbNode = buildBreadcrumbListNode([
+    { name: homeLabel, item: SITE_URL },
+    { name: t('breadcrumbMerchants'), item: canonicalUrl },
+  ]);
+  const collectionName =
+    cleanJsonLdText(t('dirMetaTitle'), 200) ||
+    cleanJsonLdText(t('dirHeroTitle'), 200) ||
+    cleanJsonLdText(t('breadcrumbMerchants'), 200);
+  const collectionDescription = cleanJsonLdText(t('dirMetaDesc'), 500);
+  const collectionPageNode = {
+    '@type': 'CollectionPage' as const,
+    '@id': `${canonicalUrl}#webpage`,
+    url: canonicalUrl,
+    ...(collectionName ? { name: collectionName } : {}),
+    ...(collectionDescription ? { description: collectionDescription } : {}),
+    inLanguage: resolvedLocale,
+    isPartOf: { '@id': `${SITE_URL}/#website` },
+    publisher: { '@id': `${SITE_URL}/#organization` },
+    ...(hasMerchantItems ? { mainEntity: { '@id': itemListId } } : {}),
+  };
+  const merchantsStructuredData = {
+    '@context': 'https://schema.org',
+    '@graph': [
+      ...(breadcrumbNode ? [breadcrumbNode] : []),
+      collectionPageNode,
+      ...(hasMerchantItems && merchantsItemListNode
+        ? [{ '@id': itemListId, ...merchantsItemListNode }]
+        : []),
+    ],
+  };
 
   return (
     <ClientMessages scope="merchants">
@@ -162,24 +234,7 @@ export default async function MerchantsDirectoryPage({
         locale={locale}
         populatedCategorySlugs={populatedCategorySlugs}
       >
-        <StaticPageJsonLd
-          locale={locale}
-          type="CollectionPage"
-          path="/merchants"
-          namespace="merchants"
-          titleKey="dirMetaTitle"
-          descriptionKey="dirMetaDesc"
-          breadcrumb
-          breadcrumbLabel={t('breadcrumbMerchants')}
-        />
-        {merchantsItemListNode && merchantsItemListNode.numberOfItems > 0 && (
-          <JsonLd
-            data={{
-              '@context': 'https://schema.org',
-              ...merchantsItemListNode,
-            }}
-          />
-        )}
+        <JsonLd data={merchantsStructuredData} />
         <div className="hero-banner rate-surface-dark rate-ink-on-dark relative overflow-hidden border-b-[1px] border-solid border-[var(--rate-glass-border)] bg-elevated pt-[3.5rem]! pb-[3.75rem]! text-fg-primary">
           <div className="relative z-1 mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
             <div className="mt-[8px] text-left">

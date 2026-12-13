@@ -1318,6 +1318,8 @@ async function main() {
       '/llms.txt',
       '/llms-full.txt',
       '/.well-known/mcp.json',
+      '/.well-known/agent-card.json',
+      '/.well-known/ai-plugin.json',
       '/.well-known/api-catalog',
       '/.well-known/security.txt',
       '/api/mcp',
@@ -1359,6 +1361,10 @@ async function main() {
       'Applebot-Extended',
       'Amazonbot',
       'Meta-ExternalAgent',
+      'DeepSeekBot',
+      'DuckAssistBot',
+      'cohere-ai',
+      'Diffbot',
     ];
     assert.deepEqual(prodRobots.rules, [
       {

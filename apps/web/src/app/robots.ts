@@ -17,6 +17,8 @@ const PUBLIC_ALLOW_PATHS = [
   '/llms.txt',
   '/llms-full.txt',
   '/.well-known/mcp.json',
+  '/.well-known/agent-card.json',
+  '/.well-known/ai-plugin.json',
   '/.well-known/api-catalog',
   '/.well-known/security.txt',
   '/api/mcp',
@@ -62,6 +64,10 @@ const AI_SEARCH_AND_CITATION_CRAWLERS = [
   'Applebot-Extended',
   'Amazonbot',
   'Meta-ExternalAgent',
+  'DeepSeekBot',
+  'DuckAssistBot',
+  'cohere-ai',
+  'Diffbot',
 ] as const;
 
 function stripTrailingSlashes(value: string): string {

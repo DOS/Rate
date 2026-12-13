@@ -14,6 +14,8 @@ const EXPECTED_ALLOW_PATHS = [
   '/llms.txt',
   '/llms-full.txt',
   '/.well-known/mcp.json',
+  '/.well-known/agent-card.json',
+  '/.well-known/ai-plugin.json',
   '/.well-known/api-catalog',
   '/.well-known/security.txt',
   '/api/mcp',
@@ -58,6 +60,10 @@ const EXPECTED_USER_AGENTS = [
   'Applebot-Extended',
   'Amazonbot',
   'Meta-ExternalAgent',
+  'DeepSeekBot',
+  'DuckAssistBot',
+  'cohere-ai',
+  'Diffbot',
 ];
 
 function toRuleArray(value: string | string[] | undefined): string[] {
@@ -198,10 +204,32 @@ async function main(): Promise<void> {
       'Applebot',
       'Amazonbot',
       'Meta-ExternalAgent',
+      'DeepSeekBot',
+      'DuckAssistBot',
+      'cohere-ai',
+      'Diffbot',
     ]) {
       assert.ok(
         prodRules.some((entry) => entry.userAgent === bot),
         `${bot} must be allowed in production robots()`
+      );
+    }
+
+    // Internal markdown rewrite endpoint must NEVER be listed in PUBLIC_ALLOW_PATHS
+    for (const rule of prodRules) {
+      const allowedList = toRuleArray(rule.allow);
+      assert.equal(
+        allowedList.includes('/api/v1/rate/markdown'),
+        false,
+        'internal /api/v1/rate/markdown rewrite endpoint must not be listed in robots.txt Allow'
+      );
+      assert.ok(
+        allowedList.includes('/.well-known/agent-card.json'),
+        '/.well-known/agent-card.json must be explicitly allowed in robots.txt'
+      );
+      assert.ok(
+        allowedList.includes('/.well-known/ai-plugin.json'),
+        '/.well-known/ai-plugin.json must be explicitly allowed in robots.txt'
       );
     }
 
@@ -233,6 +261,9 @@ async function main(): Promise<void> {
       '/api/v1/rate/businesses',
       '/api/v1/rate/businesses/acme-corp',
       '/api/v1/rate/businesses?q=acme',
+      '/.well-known/agent-card.json',
+      '/.well-known/ai-plugin.json',
+      '/.well-known/mcp.json',
     ];
     const expectedDisallowedPrivatePaths = [
       '/business',

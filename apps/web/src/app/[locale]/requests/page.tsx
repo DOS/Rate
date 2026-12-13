@@ -4,8 +4,10 @@ import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
 import {
   buildHreflangAlternates,
   buildRobotsMetadata,
-  defaultOpenGraph,
+  defaultTwitterCard,
+  pageOpenGraph,
 } from '@/lib/seo';
+import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
 import { getCachedPopulatedCategorySlugs } from '@/server/rate';
 import {
   isReviewRequestsWriteAvailable,
@@ -34,17 +36,22 @@ export async function generateMetadata({
   const title = t('metaTitle');
   const description = t('metaDescription');
   const alternates = buildHreflangAlternates('/requests');
+  const openGraph = {
+    ...pageOpenGraph(resolvedLocale, alternates.canonical),
+    title,
+    description,
+  };
 
   return {
     title,
     description,
     alternates,
     robots: buildRobotsMetadata(),
-    openGraph: {
-      ...defaultOpenGraph(resolvedLocale),
+    openGraph,
+    twitter: {
+      ...defaultTwitterCard(openGraph.images[0]),
       title,
       description,
-      url: alternates.canonical,
     },
   };
 }
@@ -52,15 +59,28 @@ export async function generateMetadata({
 export default async function ReviewRequestsPage({ params }: PageProps) {
   const { locale } = await params;
   setRequestLocale(locale);
+  const resolvedLocale: SupportedRateLocale = normalizeRateLocale(locale);
 
-  const [requestsResult, populatedCategorySlugs, writeReady] =
+  const [t, requestsResult, populatedCategorySlugs, writeReady] =
     await Promise.all([
+      getTranslations({ locale: resolvedLocale, namespace: 'requests' }).catch(
+        () => null
+      ),
       listReviewRequests({ sort: 'hot', limit: 24 }),
       getCachedPopulatedCategorySlugs().catch(() => []),
       isReviewRequestsWriteAvailable().catch(() => false),
     ]);
 
   const writesEnabled = requestsResult.schemaReady && writeReady;
+  let breadcrumbLabel: string | undefined;
+  if (t) {
+    try {
+      const heading = t('heading');
+      if (heading) breadcrumbLabel = heading;
+    } catch {
+      // StaticPageJsonLd derives a safe breadcrumb fallback from metaTitle.
+    }
+  }
 
   return (
     <ClientMessages scope="requests">
@@ -68,6 +88,16 @@ export default async function ReviewRequestsPage({ params }: PageProps) {
         locale={locale}
         populatedCategorySlugs={populatedCategorySlugs}
       >
+        <StaticPageJsonLd
+          locale={resolvedLocale}
+          type="CollectionPage"
+          path="/requests"
+          namespace="requests"
+          titleKey="metaTitle"
+          descriptionKey="metaDescription"
+          breadcrumb
+          breadcrumbLabel={breadcrumbLabel}
+        />
         <ReviewRequestsClient
           initialRequests={requestsResult.requests}
           initialTotalOpenCount={requestsResult.totalOpenCount}

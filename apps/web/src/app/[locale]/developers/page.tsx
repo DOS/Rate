@@ -138,6 +138,9 @@ const MCP_TOOL_KEYS = [
   'get_place_location_facets',
   'get_item_relations',
   'get_bank_type_facets',
+  'search_verified_businesses',
+  'get_business_profile',
+  'get_merchant_trust_profile',
 ] as const;
 
 const MCP_CLIENT_CONFIG_SNIPPET = [

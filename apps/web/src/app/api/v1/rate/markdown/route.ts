@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { applyCategorySpecTemplate } from '@repo/shared-data/rules';
 import {
+  RATE_CACHE_TAGS,
   computeProductRadarSignal,
   getCachedCompareMasterProducts,
   getCachedFilteredReviewCountsByMaster,
+  getCachedItemRelations,
   getCachedMasterProductBySlug,
   getCachedMasterProductOffers,
   getCachedMasterProductPriceHistory,
@@ -15,6 +17,7 @@ import {
   getCrossPlatformDealRadar,
   getMasterProductCategorySlug,
   getMasterProductHref,
+  withRateDataCache,
 } from '@/server/rate';
 import {
   PUBLIC_API_CORS_HEADERS,
@@ -82,14 +85,26 @@ import csMessages from '../../../../../../locales/cs.json';
 import enMessages from '../../../../../../locales/en.json';
 import viMessages from '../../../../../../locales/vi.json';
 import { isOfferCurrent } from '@/lib/product-market-stats';
-import type {
-  CanonicalCategorySlug,
-  MasterProductPriceHistorySummary,
-  MerchantOffer,
+import {
+  getRateClient,
+  type CanonicalCategorySlug,
+  type MasterProductPriceHistorySummary,
+  type MerchantOffer,
+  type PlaceDetail,
 } from '@/lib/rate-api';
+import {
+  sanitizePlaceAdminCode,
+  sanitizePlaceBranchGroupKey,
+  sanitizePlaceCoordinates,
+  sanitizePlacePriceTier,
+  sanitizePlacePriceUnit,
+  sanitizePlaceText,
+  sanitizePlaceWebsiteUrl,
+} from '@/lib/place-details';
 import {
   isCanonicalCategorySlug,
   isNonRetailCategoryOrEntity,
+  isPlaceCategorySlug,
 } from '@/lib/rate-domain';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 
@@ -115,6 +130,133 @@ const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   'constructor',
   'prototype',
 ]);
+
+const UUID_ENTITY_ID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PLACE_DETAIL_MARKDOWN_SELECT =
+  'master_id, place_key, branch_group_key, geo_lat, geo_lng, geohash7, address, province_code, district_code, price_min, price_max, price_tier, price_unit, opening_hours, phone, website, cuisine, star_rating, overture_confidence, created_at, updated_at';
+const MAX_PLACE_PRICE_VND = 10_000_000_000;
+
+function sanitizeMarkdownUuid(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = sanitizeLoneSurrogates(value).trim();
+  return UUID_ENTITY_ID_RE.test(trimmed) ? trimmed.toLowerCase() : null;
+}
+
+function parsePlaceDetailPriceInt(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  if (value <= 0 || value > MAX_PLACE_PRICE_VND) return null;
+  return normalizeZero(Math.round(value));
+}
+
+function parsePlaceDetailRange(
+  value: unknown,
+  min: number,
+  max: number
+): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  if (value < min || value > max) return null;
+  return normalizeZero(value);
+}
+
+function normalizeMarkdownPlaceDetailRow(row: unknown): PlaceDetail | null {
+  if (typeof row !== 'object' || row === null || safeIsArray(row)) return null;
+  const masterId = sanitizeMarkdownUuid(readOwnProperty(row, 'master_id'));
+  const placeKey = sanitizePlaceText(readOwnProperty(row, 'place_key'), 350);
+  const branchGroupKey = sanitizePlaceBranchGroupKey(
+    readOwnProperty(row, 'branch_group_key')
+  );
+  const provinceCode = sanitizePlaceAdminCode(
+    readOwnProperty(row, 'province_code')
+  );
+  if (!masterId || !placeKey || !branchGroupKey || !provinceCode) return null;
+
+  const coords = sanitizePlaceCoordinates(
+    readOwnProperty(row, 'geo_lat'),
+    readOwnProperty(row, 'geo_lng')
+  );
+  const priceMin = parsePlaceDetailPriceInt(readOwnProperty(row, 'price_min'));
+  const priceMaxRaw = parsePlaceDetailPriceInt(
+    readOwnProperty(row, 'price_max')
+  );
+  const priceMax =
+    priceMin !== null && priceMaxRaw !== null && priceMaxRaw < priceMin
+      ? priceMin
+      : priceMaxRaw;
+  const geohashRaw = sanitizePlaceText(readOwnProperty(row, 'geohash7'), 16);
+  const geohash7 =
+    geohashRaw && /^[0-9bcdefghjkmnpqrstuvwxyz]{7}$/.test(geohashRaw)
+      ? geohashRaw
+      : null;
+
+  return {
+    master_id: masterId,
+    place_key: placeKey,
+    branch_group_key: branchGroupKey,
+    geo_lat: coords?.lat ?? null,
+    geo_lng: coords?.lng ?? null,
+    geohash7,
+    address: sanitizePlaceText(readOwnProperty(row, 'address'), 500),
+    province_code: provinceCode,
+    district_code: sanitizePlaceAdminCode(
+      readOwnProperty(row, 'district_code')
+    ),
+    price_min: priceMin,
+    price_max: priceMax,
+    price_tier: sanitizePlacePriceTier(readOwnProperty(row, 'price_tier')),
+    price_unit: sanitizePlacePriceUnit(readOwnProperty(row, 'price_unit')),
+    opening_hours: sanitizePlaceText(
+      readOwnProperty(row, 'opening_hours'),
+      500
+    ),
+    phone: sanitizePlaceText(readOwnProperty(row, 'phone'), 64),
+    website: sanitizePlaceWebsiteUrl(readOwnProperty(row, 'website')),
+    cuisine: sanitizePlaceText(readOwnProperty(row, 'cuisine'), 200),
+    star_rating: parsePlaceDetailRange(
+      readOwnProperty(row, 'star_rating'),
+      1,
+      5
+    ),
+    overture_confidence: parsePlaceDetailRange(
+      readOwnProperty(row, 'overture_confidence'),
+      0,
+      1
+    ),
+    created_at: sanitizePlaceText(readOwnProperty(row, 'created_at'), 64) ?? '',
+    updated_at: sanitizePlaceText(readOwnProperty(row, 'updated_at'), 64) ?? '',
+  };
+}
+
+/**
+ * Loads `rate.place_details` with strict error propagation so query failures
+ * are never cached as missing rows and allow the route to mark degraded
+ * responses `Cache-Control: no-store`.
+ */
+async function fetchStrictMarkdownPlaceDetail(
+  cleanMasterId: string
+): Promise<PlaceDetail | null> {
+  const { data, error } = await getRateClient()
+    .from('place_details')
+    .select(PLACE_DETAIL_MARKDOWN_SELECT)
+    .eq('master_id', cleanMasterId)
+    .maybeSingle();
+  if (error) {
+    throw new Error(error.message || 'place_details query failed');
+  }
+  return normalizeMarkdownPlaceDetailRow(data);
+}
+
+async function getCachedMarkdownPlaceDetail(
+  masterId: string
+): Promise<PlaceDetail | null> {
+  const cleanId = sanitizeMarkdownUuid(masterId);
+  if (!cleanId) return null;
+  return withRateDataCache(
+    fetchStrictMarkdownPlaceDetail,
+    ['rate-markdown-place-detail', cleanId],
+    { revalidate: 300, tags: [RATE_CACHE_TAGS.PRODUCTS] }
+  )(cleanId);
+}
 
 function normalizeZero(value: number): number {
   return Object.is(value, -0) ? 0 : value;
@@ -1076,17 +1218,47 @@ export async function GET(request: NextRequest) {
         resolvedCategory,
         storedProduct
       );
+      const ownEntityType = readOwnProperty(storedProduct, 'entity_type');
       const isNonRetail = isNonRetailCategoryOrEntity(
         resolvedCategory,
-        storedProduct.entity_type
+        typeof ownEntityType === 'string' ? ownEntityType : undefined
       );
+      const isPlace =
+        isPlaceCategorySlug(resolvedCategory) || ownEntityType === 'place';
+      const rawContextItemId = itemContext
+        ? readOwnProperty(itemContext.item, 'id')
+        : undefined;
+      const rawStoredItemId = readOwnProperty(storedProduct, 'item_id');
+      const cleanContextItemId =
+        typeof rawContextItemId === 'string'
+          ? sanitizeLoneSurrogates(rawContextItemId).trim()
+          : '';
+      const cleanStoredItemId =
+        typeof rawStoredItemId === 'string'
+          ? sanitizeLoneSurrogates(rawStoredItemId).trim()
+          : '';
+      const relationItemId = cleanContextItemId || cleanStoredItemId || null;
 
-      const [rawOffers, reviewSummary] = await Promise.all([
-        isNonRetail
-          ? Promise.resolve<MerchantOffer[]>([])
-          : getCachedMasterProductOffers(product.id),
-        getCachedMasterProductReviewSummary(product.id).catch(() => null),
-      ]);
+      let placeEnrichmentFailed = false;
+      const [rawOffers, reviewSummary, placeDetail, itemRelations] =
+        await Promise.all([
+          isNonRetail
+            ? Promise.resolve<MerchantOffer[]>([])
+            : getCachedMasterProductOffers(product.id),
+          getCachedMasterProductReviewSummary(product.id).catch(() => null),
+          isPlace
+            ? getCachedMarkdownPlaceDetail(storedProduct.id).catch(() => {
+                placeEnrichmentFailed = true;
+                return null;
+              })
+            : Promise.resolve(null),
+          isPlace && relationItemId
+            ? getCachedItemRelations(relationItemId).catch(() => {
+                placeEnrichmentFailed = true;
+                return null;
+              })
+            : Promise.resolve(null),
+        ]);
       const offers = collectDenseArrayItems<MerchantOffer>(rawOffers);
 
       const priceHistory: MasterProductPriceHistorySummary | null = isNonRetail
@@ -1151,9 +1323,15 @@ export async function GET(request: NextRequest) {
           priceHistory,
           reviewSummary,
           radarSignal,
+          placeDetail,
+          itemRelations,
           variants,
         }),
-        { isNegotiated, isCookieCustomized }
+        {
+          isNegotiated,
+          isCookieCustomized,
+          ...(placeEnrichmentFailed ? { cacheControl: 'no-store' } : {}),
+        }
       );
     }
 
