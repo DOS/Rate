@@ -2944,6 +2944,32 @@ async function runTests() {
       assert.equal(hostileCatMd.includes('evil.example'), false);
       assert.equal(hostileCatMd.includes('NaN'), false);
 
+      // Adversarial check on renderChainsDirectoryMarkdown: throwing rating getter must not crash
+      const hostileChain = makeProduct({
+        id: 'hostile-chain-id',
+        slug: 'hostile-chain',
+        name: 'Hostile Chain',
+        brand: 'Hostile',
+      });
+      Object.defineProperty(hostileChain, 'user_rating_weighted', {
+        enumerable: true,
+        get() {
+          throw new Error(
+            'must not throw during renderChainsDirectoryMarkdown'
+          );
+        },
+      });
+      const hostileChainsMd = renderChainsDirectoryMarkdown({
+        locale: 'en',
+        observedAt: FIXED_OBSERVED_AT,
+        chains: [hostileChain],
+        totalCount: 1,
+        sectors: [],
+        branchCountsBySlug: { 'hostile-chain': 3 },
+      });
+      assert.ok(hostileChainsMd.includes('Hostile Chain'));
+      assert.ok(hasCanonicalRateUrl(hostileChainsMd, '/chains/hostile-chain'));
+
       const chainDetailMd = renderProductMarkdown({
         product: chainHighlands,
         categorySlug: 'chains',

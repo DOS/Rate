@@ -3547,7 +3547,12 @@ export function renderChainsDirectoryMarkdown(
       const chainUrl = safeRateCanonicalUrl(
         `/chains/${encodeURIComponent(targetSlug)}`
       );
-      const userVal = resolveCompareEffectiveUserRating(chain);
+      let userVal = 0;
+      try {
+        userVal = resolveCompareEffectiveUserRating(chain);
+      } catch {
+        userVal = 0;
+      }
       const userStars = formatMarkdownStars5(userVal, locale);
       const expertStars = formatExpertMarkdownStars(
         ownProp(chain, 'expert_rating') as number | null | undefined,
