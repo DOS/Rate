@@ -13,6 +13,15 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      # Keep Playwright packages in lockstep so pnpm resolves a single
+      # playwright-core version across playwright, @playwright/test, and
+      # @axe-core/playwright (#3747).
+      playwright:
+        patterns:
+          - "playwright"
+          - "playwright-core"
+          - "@playwright/*"
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

@@ -444,15 +444,23 @@ test('gathers the trailers once each into a footer after the commits', () => {
   );
 });
 
-test('the squash message of PR bodies with lines over 100 characters passes commitlint', () => {
+test('squash messages with >100-char body or footer lines pass commitlint while headers stay strict', () => {
   const header = squashTitle(LONG_TITLE, 1127);
   const message = `${header}\n\n${squashBody(LONG_COMMITS)}\n`;
-  // GitHub's default squash of the same commits fails, so the test has teeth.
+  // GitHub's default squash has >100-char body and footer lines (DOS/Rate#3750);
+  // commitlint allows long body/footer lines so dev -> main promote PRs do not
+  // falsely fail, while strict conventional header rules stay enforced.
   const github = `${header}\n\n${LONG_COMMITS.map((m) => `* ${m}`).join('\n\n')}\n`;
-  assert.equal(commitlint(github).ok, false);
+  const githubResult = commitlint(github);
+  assert.ok(githubResult.ok, githubResult.output);
+  assert.doesNotMatch(githubResult.output, /warning/);
   const result = commitlint(message);
   assert.ok(result.ok, result.output);
   assert.doesNotMatch(result.output, /warning/);
+  const promoteResult = commitlint('chore(release): promote dev to main\n');
+  assert.ok(promoteResult.ok, promoteResult.output);
+  assert.equal(commitlint('bad commit message\n').ok, false);
+  assert.equal(commitlint(`fix(web): ${'a'.repeat(95)}\n`).ok, false);
 });
 
 test('lints the squash header with the repository commitlint, type-enum included', async () => {
