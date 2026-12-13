@@ -1256,10 +1256,12 @@ function main() {
     ['contact-us', 'type="ContactPage"'],
     ['privacy-policy', 'type="WebPage"'],
     ['developers', 'type="WebPage"'],
-    ['merchants', 'type="CollectionPage"'],
+    ['merchants', "'@type': 'CollectionPage'"],
     ['deals', 'type="CollectionPage"'],
+    ['requests', 'type="CollectionPage"'],
     ['inspect', 'type="WebPage"'],
-    ['compare', 'type="WebPage"'],
+    ['compare', "'@type': 'CollectionPage'"],
+    ['leaderboard', "'@type': 'CollectionPage'"],
     ['faq', "type: 'FAQPage'"],
   ] as const) {
     const src = readFileSync(
@@ -2355,8 +2357,7 @@ async function runTrustAndMerchantsJsonLdSuite() {
       'contact-us',
       'privacy-policy',
       'inspect',
-      'merchants',
-      'compare',
+      'requests',
     ] as const) {
       const src = readFileSync(
         new URL(`../../app/[locale]/${rel}/page.tsx`, import.meta.url),
@@ -2510,7 +2511,7 @@ async function runTrustAndMerchantsJsonLdSuite() {
             params: Promise.resolve({ locale: 'en' }),
             searchParams: Promise.resolve({}),
           }),
-        'WebPage',
+        'CollectionPage',
         '/compare',
       ],
     ] as const) {
@@ -2543,7 +2544,7 @@ async function runTrustAndMerchantsJsonLdSuite() {
       assert.equal(graph[1]!.url, `${SITE_URL}${expectedPath}`);
     }
 
-    // 4. merchants/page.tsx emits BreadcrumbList + CollectionPage via StaticPageJsonLd AND ItemList up to 15 items.
+    // 4. merchants/page.tsx emits unified @graph (BreadcrumbList + CollectionPage + ItemList up to 15 items).
 
     mockMerchants = Array.from({ length: 18 }, (_, i) => ({
       id: `shop ${i + 1}/id`,
@@ -2573,16 +2574,19 @@ async function runTrustAndMerchantsJsonLdSuite() {
     const merchantScripts = extractJsonLdScripts(merchantsHtml);
     assert.equal(
       merchantScripts.length,
-      2,
-      '/merchants with items must emit StaticPageJsonLd @graph and ItemList'
+      1,
+      '/merchants with items must emit a single unified @graph JSON-LD script'
     );
     const merchantGraph = assertValidGraphWithoutNestedContext(
       merchantScripts[0]!,
-      '/merchants StaticPageJsonLd'
+      '/merchants @graph'
     );
-    assert.equal(merchantGraph.length, 2);
+    assert.equal(merchantGraph.length, 3);
     assert.equal(merchantGraph[0]!['@type'], 'BreadcrumbList');
     assert.equal(merchantGraph[1]!['@type'], 'CollectionPage');
+    assert.deepEqual(merchantGraph[1]!.mainEntity, {
+      '@id': `${SITE_URL}/merchants#itemlist`,
+    });
     assert.deepEqual(merchantGraph[0]!.itemListElement, [
       {
         '@type': 'ListItem',
@@ -2601,9 +2605,9 @@ async function runTrustAndMerchantsJsonLdSuite() {
       },
     ]);
 
-    const merchantItemList = merchantScripts[1]!;
-    assert.equal(merchantItemList['@context'], 'https://schema.org');
+    const merchantItemList = merchantGraph[2]!;
     assert.equal(merchantItemList['@type'], 'ItemList');
+    assert.equal(merchantItemList['@id'], `${SITE_URL}/merchants#itemlist`);
     assert.equal(merchantItemList.numberOfItems, 15);
     const listElements = merchantItemList.itemListElement as Array<{
       position: number;
@@ -2634,7 +2638,7 @@ async function runTrustAndMerchantsJsonLdSuite() {
       '/merchants must not duplicate BreadcrumbList'
     );
 
-    // Empty merchants list gracefully omits ItemList without duplicating BreadcrumbList.
+    // Empty merchants list gracefully omits ItemList and mainEntity without duplicating BreadcrumbList.
     mockMerchants = [];
     const emptyMerchantsHtml = renderToStaticMarkup(
       await resolveStaticPageJsonLd(
@@ -2653,8 +2657,10 @@ async function runTrustAndMerchantsJsonLdSuite() {
       emptyMerchantScripts[0]!,
       '/merchants empty'
     );
+    assert.equal(emptyGraph.length, 2);
     assert.equal(emptyGraph[0]!['@type'], 'BreadcrumbList');
     assert.equal(emptyGraph[1]!['@type'], 'CollectionPage');
+    assert.equal('mainEntity' in emptyGraph[1]!, false);
   } finally {
     (
       Module as unknown as {

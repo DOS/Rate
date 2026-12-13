@@ -24,9 +24,11 @@ import {
 import { getMasterProductCategorySlug } from '@/lib/rate-domain-core';
 import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
 import {
-  SITE_URL as CANONICAL_SITE_URL,
+  SITE_URL,
   buildBreadcrumbListNode,
-  defaultOpenGraph,
+  cleanJsonLdText,
+  defaultTwitterCard,
+  pageOpenGraph,
 } from '@/lib/seo';
 import { sumCountsByItemRow } from '@/lib/item-directory';
 import { Badge } from '@/components/ui/badge';
@@ -44,10 +46,6 @@ import { withFormattedDisplayName } from '@/lib/product-display-title';
 // (DOS/Rate#508).
 export const revalidate = 60;
 
-const SITE_URL = (
-  process.env.NEXT_PUBLIC_SITE_URL || 'https://rate.vn'
-).replace(/\/$/, '');
-
 interface PageProps {
   params: Promise<{ locale: string }>;
 }
@@ -61,21 +59,26 @@ export async function generateMetadata({
     locale: resolvedLocale,
     namespace: 'leaderboard',
   });
-  const siteUrl = SITE_URL;
+  const canonicalUrl = `${SITE_URL}/leaderboard`;
   const title = t('metaTitle');
   const description = t('metaDescription');
+  const openGraph = {
+    ...pageOpenGraph(resolvedLocale, canonicalUrl),
+    title,
+    description,
+  };
 
   return {
     title,
     description,
     alternates: {
-      canonical: `${siteUrl}/leaderboard`,
+      canonical: canonicalUrl,
     },
-    openGraph: {
-      ...defaultOpenGraph(resolvedLocale),
+    openGraph,
+    twitter: {
+      ...defaultTwitterCard(openGraph.images[0]),
       title,
       description,
-      url: `${siteUrl}/leaderboard`,
     },
   };
 }
@@ -88,7 +91,7 @@ export default async function LeaderboardPage({ params }: PageProps) {
     locale: resolvedLocale,
     namespace: 'leaderboard',
   });
-  const siteUrl = SITE_URL;
+  const canonicalUrl = `${SITE_URL}/leaderboard`;
 
   // The 100 best-rated models of each category are read here for the counts,
   // compact Top-5 hub previews, and the top 15 ItemList, while only the first
@@ -130,7 +133,7 @@ export default async function LeaderboardPage({ params }: PageProps) {
     filteredReviewCounts
   );
   const { orderedProducts: products, itemListElements } =
-    buildLeaderboardItemListElements(allProducts, siteUrl, itemFilteredCounts);
+    buildLeaderboardItemListElements(allProducts, SITE_URL, itemFilteredCounts);
 
   // Row count of every tab, for the tab labels, and the first tab's rows.
   const categoryCounts: Record<string, number> = {};
@@ -173,21 +176,46 @@ export default async function LeaderboardPage({ params }: PageProps) {
   // embedded here would need an image and offers, and repeat review markup off
   // the product's own page (DOS/Rate#1059).
   const breadcrumbNode = buildBreadcrumbListNode([
-    { name: copy.home, item: CANONICAL_SITE_URL },
-    { name: copy.breadcrumb, item: `${CANONICAL_SITE_URL}/leaderboard` },
+    { name: copy.home, item: SITE_URL },
+    { name: copy.breadcrumb, item: canonicalUrl },
   ]);
+
+  const itemListId = `${canonicalUrl}#itemlist`;
+  const hasItems = itemListElements.length > 0;
+  const collectionName =
+    cleanJsonLdText(copy.title, 200) || cleanJsonLdText(copy.breadcrumb, 200);
+  const collectionDescription = cleanJsonLdText(copy.subtitle, 500);
+
+  const collectionPageNode = {
+    '@type': 'CollectionPage' as const,
+    '@id': `${canonicalUrl}#webpage`,
+    url: canonicalUrl,
+    name: collectionName,
+    ...(collectionDescription ? { description: collectionDescription } : {}),
+    inLanguage: resolvedLocale,
+    isPartOf: { '@id': `${SITE_URL}/#website` },
+    publisher: { '@id': `${SITE_URL}/#organization` },
+    ...(hasItems ? { mainEntity: { '@id': itemListId } } : {}),
+  };
 
   const itemListSchema = {
     '@type': 'ItemList',
-    name: copy.title,
-    description: copy.subtitle,
+    '@id': itemListId,
+    name: collectionName,
+    ...(collectionDescription ? { description: collectionDescription } : {}),
     numberOfItems: itemListElements.length,
     itemListElement: itemListElements,
   };
 
+  // No ItemList while nothing is listed: an empty list is not valid structured
+  // data (DOS/Rate#3166).
   const structuredData = {
     '@context': 'https://schema.org',
-    '@graph': [...(breadcrumbNode ? [breadcrumbNode] : []), itemListSchema],
+    '@graph': [
+      ...(breadcrumbNode ? [breadcrumbNode] : []),
+      collectionPageNode,
+      ...(hasItems ? [itemListSchema] : []),
+    ],
   };
 
   const populatedCategorySlugs = VALID_LEADERBOARD_CATEGORIES.filter(
