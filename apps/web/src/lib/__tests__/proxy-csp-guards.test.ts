@@ -17,7 +17,9 @@ async function main() {
     sanitizeHostHeader,
   } = await import('../../proxy');
   const {
+    CSP_ENFORCE_HEADER,
     CSP_HEADER,
+    CSP_REPORT_ONLY_HEADER,
     DEFAULT_CSP_REPORT_SAMPLE_RATE,
     buildContentSecurityPolicy,
     buildInlineScriptPolicy,
@@ -25,6 +27,8 @@ async function main() {
     buildReportOnlyCsp,
     buildReportingEndpoints,
     cspReportSampleRate,
+    isCspReportOnlyMode,
+    resolveCspHeader,
     shouldSendCspReports,
   } = await import('../csp');
   const { THEME_INIT_SCRIPT_HASH } = await import('../theme');
@@ -400,6 +404,8 @@ async function main() {
     'report',
     'cached',
     'supabaseUrl',
+    'sentryDsn',
+    'includeInline',
     'scriptHashes',
     'reportUri',
     'reportTo',
@@ -516,8 +522,183 @@ async function main() {
     /connect-src 'self';/
   );
 
-  // CSP_HEADER and buildReportOnlyCsp ordering remain intact.
-  assert.equal(CSP_HEADER, 'Content-Security-Policy-Report-Only');
+  // CSP_HEADER (enforced by default, #3793), emergency rollback parser, sentryDsn, and preview guards.
+  assert.equal(CSP_HEADER, CSP_ENFORCE_HEADER);
+  assert.equal(CSP_HEADER, 'Content-Security-Policy');
+  assert.equal(CSP_REPORT_ONLY_HEADER, 'Content-Security-Policy-Report-Only');
+  for (const rollbackOn of ['1', ' 1 ', 'true', 'TRUE', ' True ']) {
+    assert.equal(isCspReportOnlyMode(rollbackOn), true);
+    assert.equal(resolveCspHeader(rollbackOn), CSP_REPORT_ONLY_HEADER);
+  }
+  const { proxy: revokedFlagProxy, revoke: revokeFlagProxy } = Proxy.revocable(
+    {},
+    {}
+  );
+  revokeFlagProxy();
+  for (const [idx, rollbackOff] of [
+    undefined,
+    null,
+    '',
+    '0',
+    'false',
+    'yes',
+    'on',
+    '1\n',
+    '1\r',
+    'true\u0000',
+    '1\ud800',
+    ` ${'1'.repeat(65)} `,
+    1,
+    true,
+    {},
+    [],
+    Symbol('1'),
+    revokedFlagProxy,
+  ].entries()) {
+    assert.equal(
+      isCspReportOnlyMode(rollbackOff),
+      false,
+      `isCspReportOnlyMode case #${idx} must fail closed to enforce`
+    );
+    assert.equal(resolveCspHeader(rollbackOff), CSP_ENFORCE_HEADER);
+  }
+
+  // sentryDsn strips public-key credentials, rejects oversized / non-http(s) / control-char URLs.
+  assert.match(
+    buildContentSecurityPolicy('n0nce', {
+      sentryDsn: 'https://secretKey123@o450.ingest.us.sentry.io/4501234',
+    }),
+    /connect-src 'self' https:\/\/o450\.ingest\.us\.sentry\.io;/
+  );
+  assert.doesNotMatch(
+    buildContentSecurityPolicy('n0nce', {
+      sentryDsn: 'https://secretKey123@o450.ingest.us.sentry.io/4501234',
+    }),
+    /secretKey123/
+  );
+  for (const badDsn of [
+    '',
+    'javascript:alert(1)',
+    'ftp://key@sentry.io/1',
+    'https://key@sentry.io/1\r\nX-Evil: 1',
+    `https://key@sentry.io/${'a'.repeat(2050)}`,
+    'https://key@sentry.io/\ud800',
+  ]) {
+    assert.match(
+      buildContentSecurityPolicy('n0nce', { sentryDsn: badDsn }),
+      /connect-src 'self';/,
+      `malformed sentryDsn ${JSON.stringify(badDsn)} must be ignored`
+    );
+  }
+
+  // Preview Vercel Toolbar hosts are strictly gated on preview: true + cached: true
+  // (dynamic preview pages retain strict nonce + strict-dynamic parity with production).
+  assert.doesNotMatch(
+    buildContentSecurityPolicy('n0nce', {
+      preview: 'true' as unknown as boolean,
+      cached: true,
+    }),
+    /vercel\.live/
+  );
+  assert.doesNotMatch(
+    buildContentSecurityPolicy('n0nce', { preview: true }),
+    /vercel\.live|pusher\.com|assets\.vercel/
+  );
+  assert.match(
+    buildContentSecurityPolicy('', { cached: true, preview: true }),
+    /script-src 'self' 'unsafe-inline' https:\/\/vercel\.live;/
+  );
+  assert.match(
+    buildContentSecurityPolicy('', { cached: true, preview: true }),
+    /connect-src [^;]*https:\/\/vercel\.live wss:\/\/ws-us3\.pusher\.com/
+  );
+
+  // localeProxy must ignore Object.prototype pollution of env vars (RATE_CSP_REPORT_ONLY,
+  // VERCEL_ENV, NEXT_PUBLIC_SENTRY_DSN) so inherited keys cannot downgrade or inject CSP.
+  const envPolluteKeys = [
+    ['RATE_CSP_REPORT_ONLY', '1'],
+    ['VERCEL_ENV', 'preview'],
+    ['NEXT_PUBLIC_SENTRY_DSN', 'https://key@evil-sentry.example/1'],
+  ] as const;
+  const savedProtoEnv = new Map<string, PropertyDescriptor | undefined>();
+  const savedOwnEnv = new Map<string, string | undefined>();
+  try {
+    for (const [key, val] of envPolluteKeys) {
+      savedOwnEnv.set(
+        key,
+        Object.prototype.hasOwnProperty.call(process.env, key)
+          ? process.env[key]
+          : undefined
+      );
+      delete process.env[key];
+      savedProtoEnv.set(
+        key,
+        Object.getOwnPropertyDescriptor(Object.prototype, key)
+      );
+      Object.defineProperty(Object.prototype, key, {
+        value: val,
+        enumerable: false,
+        configurable: true,
+        writable: true,
+      });
+    }
+    const pollutedReq = new NextRequest('https://rate.vn/', {
+      headers: { host: 'rate.vn', 'x-forwarded-proto': 'https' },
+    });
+    const pollutedRes = localeProxy(pollutedReq);
+    const pollutedCsp = pollutedRes.headers.get(CSP_ENFORCE_HEADER) ?? '';
+    assert.ok(
+      pollutedCsp,
+      'polluted Object.prototype.RATE_CSP_REPORT_ONLY must not downgrade enforced CSP'
+    );
+    assert.equal(pollutedRes.headers.get(CSP_REPORT_ONLY_HEADER), null);
+    assert.doesNotMatch(
+      pollutedCsp,
+      /vercel\.live|evil-sentry\.example/,
+      'polluted Object.prototype env vars must not leak into enforced CSP'
+    );
+  } finally {
+    for (const [key, desc] of savedProtoEnv.entries()) {
+      if (desc) {
+        Object.defineProperty(Object.prototype, key, desc);
+      } else {
+        delete (Object.prototype as Record<string, unknown>)[key];
+      }
+    }
+    for (const [key, prev] of savedOwnEnv.entries()) {
+      if (prev === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = prev;
+      }
+    }
+  }
+
+  // Direct non-locale paths propagate stripped CSP headers through NextResponse.next({ request: { headers } }).
+  const directApiReq = new NextRequest('https://rate.vn/api/health', {
+    headers: {
+      host: 'rate.vn',
+      'x-forwarded-proto': 'https',
+      'content-security-policy': "script-src 'nonce-spoofed'",
+      'content-security-policy-report-only': "script-src 'nonce-spoofed-ro'",
+    },
+  });
+  const directApiRes = localeProxy(directApiReq);
+  assert.equal(
+    directApiRes.headers.get('x-middleware-request-content-security-policy'),
+    null
+  );
+  assert.equal(
+    directApiRes.headers.get(
+      'x-middleware-request-content-security-policy-report-only'
+    ),
+    null
+  );
+  assert.ok(
+    directApiRes.headers.get('x-middleware-override-headers'),
+    'direct non-locale NextResponse.next forwards modified request headers'
+  );
+
   assert.match(
     buildReportOnlyCsp('n0nce'),
     /^default-src 'self'; script-src 'self' 'nonce-n0nce' /

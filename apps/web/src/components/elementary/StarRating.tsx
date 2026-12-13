@@ -24,6 +24,10 @@ export interface StarRatingProps {
   readonly tone?: 'auto' | 'expert';
   /** Short text when there is no rating; "Chưa có đánh giá" by default. */
   readonly emptyLabel?: string;
+  /** Render muted empty star tiles instead of text when there is no rating. */
+  readonly showEmptyStars?: boolean;
+  /** Custom accessible label for the empty star row when showEmptyStars is true. */
+  readonly emptyAriaLabel?: string;
   /** Tooltip that keeps the longer meaning (how the score is computed). */
   readonly title?: string;
   readonly className?: string;
@@ -55,7 +59,7 @@ function sanitizeText(value: unknown): string {
 function sanitizeOptionalText(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const cleaned = sanitizeText(value);
-  return cleaned.length > 0 ? cleaned : undefined;
+  return cleaned.trim().length > 0 ? cleaned : undefined;
 }
 
 function normalizeRatingValue(value: unknown): number | null {
@@ -101,6 +105,8 @@ export default function StarRating({
   variant = 'five',
   tone = 'auto',
   emptyLabel,
+  showEmptyStars = false,
+  emptyAriaLabel,
   title,
   className,
   testId,
@@ -122,6 +128,35 @@ export default function StarRating({
   if (rating == null) {
     const emptyText =
       sanitizeOptionalText(emptyLabel) ?? sanitizeText(t('empty'));
+    if (showEmptyStars === true) {
+      const iconClass =
+        safeVariant === 'single'
+          ? 'rate-stars-icons is-single'
+          : 'rate-stars-icons';
+      const iconNode =
+        safeVariant === 'single' ? <SingleStarTile /> : <StarRow />;
+      const emptyLabelAria = sanitizeOptionalText(emptyAriaLabel) ?? emptyText;
+      const emptyStars = (
+        <span
+          className={`${classes} is-empty`}
+          role="img"
+          aria-label={emptyLabelAria}
+          title={safeTitle}
+          data-testid={safeTestId}
+        >
+          <span className={iconClass} aria-hidden="true">
+            <span className="rate-stars-track">{iconNode}</span>
+          </span>
+        </span>
+      );
+      if (!safeTitle) return emptyStars;
+      return (
+        <>
+          {emptyStars}
+          <span className="sr-only">{safeTitle}</span>
+        </>
+      );
+    }
     return (
       <span
         className={`${classes} is-empty`}

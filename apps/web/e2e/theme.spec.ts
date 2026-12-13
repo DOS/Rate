@@ -122,7 +122,7 @@ test('the phone menu offers the three themes by name', async ({ page }) => {
 // script's own. Cached pages get `'unsafe-inline'` instead (DOS/Rate#1348).
 test('the theme script is allowed by its CSP hash', async ({ request }) => {
   const res = await request.get('/inspect');
-  const policy = res.headers()['content-security-policy-report-only'] ?? '';
+  const policy = res.headers()['content-security-policy'] ?? '';
   const html = await res.text();
   // The one inline script that sets the theme, wherever <head> puts it.
   const script = html.match(/<script>([^<]*data-bs-theme[^<]*)<\/script>/)?.[1];
@@ -135,7 +135,7 @@ test('the theme script of a cached page is allowed by its CSP', async ({
   request,
 }) => {
   const res = await request.get('/');
-  const policy = res.headers()['content-security-policy-report-only'] ?? '';
+  const policy = res.headers()['content-security-policy'] ?? '';
   expect(await res.text()).toMatch(/<script>[^<]*data-bs-theme[^<]*<\/script>/);
   expect(policy).toMatch(/script-src 'self' 'unsafe-inline';/);
 });

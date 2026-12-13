@@ -36,6 +36,7 @@ import {
   versusHref,
 } from '@/lib/item-compare';
 import {
+  getCachedHomeExpertMasterProducts,
   getCachedMasterPlaceDetailsBatch,
   getCachedMasterProducts,
   getCachedMerchantsList,
@@ -335,10 +336,65 @@ export function buildHomeQuickCompareSlugs(
   return slugs;
 }
 
-export function loadHomeMasterProducts(
-  readProducts: typeof getCachedMasterProducts = getCachedMasterProducts
-) {
-  return readProducts({ categorySlug: 'all', limit: 24 });
+export async function loadHomeMasterProducts(
+  readProducts: typeof getCachedMasterProducts = getCachedMasterProducts,
+  readExpertProducts?: typeof getCachedHomeExpertMasterProducts
+): Promise<MasterProduct[]> {
+  const expertReader =
+    typeof readExpertProducts === 'function'
+      ? readExpertProducts
+      : readProducts === getCachedMasterProducts &&
+          typeof getCachedHomeExpertMasterProducts === 'function'
+        ? getCachedHomeExpertMasterProducts
+        : null;
+  if (!expertReader) {
+    return readProducts({ categorySlug: 'all', limit: 24 });
+  }
+  const [recentRes, expertRes] = await Promise.allSettled([
+    readProducts({ categorySlug: 'all', limit: 24 }),
+    expertReader(24),
+  ]);
+  if (recentRes.status === 'rejected' && expertRes.status === 'rejected') {
+    console.error(
+      'Error fetching homepage expert-rated products from Supabase rate schema:',
+      expertRes.reason
+    );
+    throw recentRes.reason;
+  }
+  if (expertRes.status === 'rejected') {
+    console.error(
+      'Error fetching homepage expert-rated products from Supabase rate schema:',
+      expertRes.reason
+    );
+  }
+  if (recentRes.status === 'rejected') {
+    console.error(
+      'Error fetching homepage recent products from Supabase rate schema:',
+      recentRes.reason
+    );
+  }
+  const merged: MasterProduct[] = [];
+  const seenIds = new Set<string>();
+  const seenSlugs = new Set<string>();
+  for (const res of [expertRes, recentRes]) {
+    if (res.status !== 'fulfilled' || !Array.isArray(res.value)) continue;
+    for (const item of res.value) {
+      if (!item || typeof item !== 'object') continue;
+      const idKey = typeof item.id === 'string' ? item.id.trim() : '';
+      const slugKey = typeof item.slug === 'string' ? item.slug.trim() : '';
+      if (!idKey && !slugKey) continue;
+      if (
+        (idKey && seenIds.has(idKey)) ||
+        (slugKey && seenSlugs.has(slugKey))
+      ) {
+        continue;
+      }
+      if (idKey) seenIds.add(idKey);
+      if (slugKey) seenSlugs.add(slugKey);
+      merged.push(item);
+    }
+  }
+  return merged;
 }
 
 export function buildHomePopularBattles(
@@ -438,28 +494,96 @@ export async function resolveHomeGroupedCatalog(
 
 function featuredProductPriority(item: MasterProduct): number {
   const hasImage = Boolean(productImageUrl(item));
-  const hasRating =
-    resolveCompareEffectiveUserRating(item) > 0 ||
-    resolveCompareExpertRating10(item) != null;
+  const hasUserRating = resolveCompareEffectiveUserRating(item) > 0;
+  const hasExpertRating = resolveCompareExpertRating10(item) != null;
+  const hasAnyRating = hasUserRating || hasExpertRating;
   const parsedPrice = parseStrictFiniteNumber(item.min_price);
   const hasPrice = parsedPrice != null && parsedPrice > 0;
-  if (hasImage && hasRating && hasPrice) return 0;
-  if (hasImage && (hasRating || hasPrice)) return 1;
-  if (hasRating || hasPrice) return 2;
-  if (hasImage) return 3;
-  return 4;
+  if (hasImage && hasPrice && hasUserRating && hasExpertRating) return 0;
+  if (hasImage && hasPrice && hasAnyRating) return 1;
+  if (hasImage && (hasAnyRating || hasPrice)) return 2;
+  if (hasAnyRating || hasPrice) return 3;
+  if (hasImage) return 4;
+  return 5;
+}
+
+function readOwnCategorySlugHint(container: unknown): string {
+  if (!container || typeof container !== 'object') return '';
+  if (!Object.prototype.hasOwnProperty.call(container, 'category_slug')) {
+    return '';
+  }
+  const raw = (container as Record<string, unknown>).category_slug;
+  return typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+}
+
+function featuredCategoryKey(
+  item: MasterProduct,
+  catSlugById?: ReadonlyMap<string, string>
+): string {
+  const rawCategoryId =
+    typeof item.category_id === 'string' ? item.category_id.trim() : '';
+  if (rawCategoryId && catSlugById?.has(rawCategoryId)) {
+    const mapped = catSlugById.get(rawCategoryId);
+    const normalized =
+      typeof mapped === 'string' ? mapped.trim().toLowerCase() : '';
+    if (normalized) return normalized;
+  }
+  const metaSlug = readOwnCategorySlugHint(item.metadata);
+  if (metaSlug) return metaSlug;
+  const specSlug = readOwnCategorySlugHint(item.specifications);
+  if (specSlug) return specSlug;
+  if (rawCategoryId) return rawCategoryId;
+  return getMasterProductCategorySlug(item, catSlugById) || '';
 }
 
 export function selectHomeFeaturedProducts<T extends MasterProduct>(
   items: readonly T[],
-  limit = 6
+  limit = 6,
+  catSlugById?: ReadonlyMap<string, string>
 ): T[] {
-  if (limit <= 0 || items.length === 0) return [];
-  return items
-    .map((item, idx) => ({ item, idx, tier: featuredProductPriority(item) }))
-    .sort((a, b) => a.tier - b.tier || a.idx - b.idx)
-    .slice(0, limit)
-    .map((entry) => entry.item);
+  const safeLimit =
+    typeof limit === 'number' && Number.isFinite(limit) ? Math.floor(limit) : 0;
+  if (safeLimit <= 0 || items.length === 0) return [];
+  const buckets: T[][] = [[], [], [], [], [], []];
+  for (const item of items) {
+    const tier = featuredProductPriority(item);
+    buckets[tier]!.push(item);
+  }
+  const selected: T[] = [];
+  const usedAcrossTiers = new Set<string>();
+  for (const bucket of buckets) {
+    if (bucket.length === 0) continue;
+    let remaining: T[] = bucket;
+    let roundCategories = new Set<string>(usedAcrossTiers);
+    while (remaining.length > 0 && selected.length < safeLimit) {
+      const deferred: T[] = [];
+      let pickedInPass = 0;
+      for (const item of remaining) {
+        const catKey = featuredCategoryKey(item, catSlugById);
+        if (catKey && !roundCategories.has(catKey)) {
+          roundCategories.add(catKey);
+          usedAcrossTiers.add(catKey);
+          selected.push(item);
+          pickedInPass += 1;
+          if (selected.length >= safeLimit) return selected;
+        } else {
+          deferred.push(item);
+        }
+      }
+      if (pickedInPass === 0) {
+        if (roundCategories.size === 0) {
+          for (const item of deferred) {
+            selected.push(item);
+            if (selected.length >= safeLimit) return selected;
+          }
+          break;
+        }
+        roundCategories = new Set<string>();
+      }
+      remaining = deferred;
+    }
+  }
+  return selected;
 }
 
 export function sanitizeHomeReviewStars(value: unknown): number | null {
@@ -1199,7 +1323,11 @@ export default async function Home({
     gridProducts,
     catSlugById
   );
-  const featuredGridProducts = selectHomeFeaturedProducts(gridProducts, 6);
+  const featuredGridProducts = selectHomeFeaturedProducts(
+    gridProducts,
+    6,
+    catSlugById
+  );
   const homePlaceIds = featuredGridProducts
     .filter(
       (item) =>

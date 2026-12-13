@@ -3,12 +3,16 @@ import createMiddleware from 'next-intl/middleware';
 import { isRatingCriterionKey } from '@repo/shared-data/rules';
 
 import {
-  CSP_HEADER,
+  CSP_ENFORCE_HEADER,
+  CSP_REPORT_ONLY_HEADER,
   REPORTING_ENDPOINTS_HEADER,
+  buildContentSecurityPolicy,
   buildReportOnlyCsp,
   buildReportingEndpoints,
   createCspNonce,
   cspReportSampleRate,
+  isCspReportOnlyMode,
+  readOwnEnv,
   shouldSendCspReports,
 } from './lib/csp';
 import { isCachedPagePath } from './lib/csp-routes';
@@ -575,7 +579,12 @@ export function localeProxy(req: NextRequest): NextResponse {
   const pathname = req.nextUrl.pathname;
   if (isDirectNonLocalePath(pathname)) {
     req.headers.delete('content-security-policy');
-    return NextResponse.next();
+    req.headers.delete('content-security-policy-report-only');
+    return NextResponse.next({
+      request: {
+        headers: req.headers,
+      },
+    });
   }
   const localePrefixMatch = pathname.match(/^\/(vi|en|cs)(\/.*)?$/i);
   if (localePrefixMatch) {
@@ -634,6 +643,8 @@ export function localeProxy(req: NextRequest): NextResponse {
       markdownUrl.searchParams.set(key, value);
     }
     const requestHeaders = new Headers(req.headers);
+    requestHeaders.delete('content-security-policy');
+    requestHeaders.delete('content-security-policy-report-only');
     requestHeaders.set(
       MARKDOWN_NEGOTIATED_HEADER,
       createMarkdownNegotiationProof(
@@ -701,36 +712,45 @@ export function localeProxy(req: NextRequest): NextResponse {
     req.cookies.set('NEXT_LOCALE', routing.defaultLocale);
   }
 
-  // A nonce per request: on the request so Next.js puts it on its scripts (it
-  // reads the report-only header too), and on the response (DOS/Rate#1311). The
-  // header also carries the measured inline-script policy, after the nonce one
-  // (DOS/Rate#1323).
-  // Only a sample of page views carries a report endpoint: one view reports every inline
-  // script it holds, 60 to 80 POSTs, each a function call (DOS/Rate#2239). The policy is the
-  // same on every view; a view outside the sample just has nowhere to report to.
+  // Enforced CSP by default (DOS/Rate#3793), with emergency rollback to
+  // Content-Security-Policy-Report-Only when RATE_CSP_REPORT_ONLY=1|true.
+  // A fresh nonce per request on dynamic pages goes on both the forwarded
+  // request (so Next.js attaches it to its scripts) and the response (DOS/Rate#1311).
+  // Only a sample of page views carries a report endpoint (DOS/Rate#2239).
   const report = shouldSendCspReports(
-    cspReportSampleRate(process.env.CSP_REPORT_SAMPLE_RATE)
+    cspReportSampleRate(readOwnEnv('CSP_REPORT_SAMPLE_RATE'))
   );
-  // A cached (ISR or static) page is rendered once without a nonce, so a nonce policy would
-  // flag every one of its scripts: it gets the policy its HTML satisfies instead, and no nonce
-  // is minted (DOS/Rate#1348, src/lib/csp-routes.ts).
+  // A cached (ISR or static) page is rendered once without a nonce, so it receives
+  // the policy its HTML satisfies (`cached: true`) and no nonce is minted
+  // (DOS/Rate#1348, src/lib/csp-routes.ts).
   const cached = isCachedPagePath(pathname);
-  const csp = buildReportOnlyCsp(cached ? '' : createCspNonce(), {
+  const reportOnly = isCspReportOnlyMode();
+  const cspHeaderName = reportOnly
+    ? CSP_REPORT_ONLY_HEADER
+    : CSP_ENFORCE_HEADER;
+  const cspOptions = {
     dev: isDevelopment(),
-    supabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL,
+    preview: readOwnEnv('VERCEL_ENV') === 'preview',
+    supabaseUrl: readOwnEnv('NEXT_PUBLIC_SUPABASE_URL'),
+    sentryDsn: readOwnEnv('NEXT_PUBLIC_SENTRY_DSN'),
     report,
     cached,
-  });
-  req.headers.set(CSP_HEADER, csp);
-  // Next.js reads an enforcing policy before the report-only one, so one sent
-  // by the client must not pick the nonce (DOS/Rate#1345).
+  };
+  const nonce = cached ? '' : createCspNonce();
+  const csp = reportOnly
+    ? buildReportOnlyCsp(nonce, cspOptions)
+    : buildContentSecurityPolicy(nonce, cspOptions);
+  // Strip any client-supplied CSP headers first so an attacker cannot inject a
+  // chosen nonce into Next.js's SSR render (DOS/Rate#1345).
   req.headers.delete('content-security-policy');
+  req.headers.delete('content-security-policy-report-only');
+  req.headers.set(cspHeaderName, csp);
   const response = intlMiddleware(req);
-  response.headers.set(CSP_HEADER, csp);
+  response.headers.set(cspHeaderName, csp);
   if (report) {
     response.headers.set(
       REPORTING_ENDPOINTS_HEADER,
-      buildReportingEndpoints({ cached })
+      buildReportingEndpoints({ cached, includeInline: reportOnly })
     );
   }
   if (response.status < 300 || response.status >= 400) {
