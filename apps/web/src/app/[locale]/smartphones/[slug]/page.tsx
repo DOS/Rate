@@ -1482,7 +1482,7 @@ export async function ProductDetailView({
       <PriceStrip>
         <PriceStripHeader>
           {v.stats.sellerCount > 0 && (
-            <PriceStripLabel>
+            <PriceStripLabel className="min-h-[40px] leading-[20px] sm:min-h-0">
               {t('priceReferenceLabel', { count: v.stats.sellerCount })}
             </PriceStripLabel>
           )}

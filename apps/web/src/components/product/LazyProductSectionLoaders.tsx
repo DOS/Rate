@@ -470,11 +470,165 @@ export function LazyItemLazySizePanel(
   );
 }
 
+const VARIANT_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const VARIANT_CONTROL_CHAR_RE = /\p{Cc}/gu;
+const VARIANT_ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const MAX_FACADE_VARIANT_OPTIONS = 100;
+
+const VARIANT_FACADE_BTN_BASE =
+  'rounded-[var(--rate-radius-btn)] text-[13px] leading-tight h-auto max-w-full whitespace-normal min-h-9 min-w-0 flex-col items-start gap-[2px] px-[12px] py-[4px] text-left disabled:opacity-100';
+const VARIANT_FACADE_BTN_ACTIVE = 'bg-fg-primary text-canvas border-fg-primary';
+const VARIANT_FACADE_BTN_INACTIVE =
+  'bg-surface text-fg-primary border-border-strong';
+
+interface FacadeVariantOption {
+  key: string;
+  label: string;
+  priceLabel: string;
+}
+
+function sanitizeFacadeVariantText(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(VARIANT_LONE_SURROGATE_RE, '')
+    .replace(VARIANT_CONTROL_CHAR_RE, '');
+}
+
+function isPlainFacadeObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object') return false;
+  try {
+    if (Array.isArray(value)) return false;
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function safeFacadeOwn(obj: Record<string, unknown>, key: string): unknown {
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function sanitizeFacadeVariantOptions(options: unknown): FacadeVariantOption[] {
+  let isArr = false;
+  try {
+    isArr = Array.isArray(options);
+  } catch {
+    return [];
+  }
+  if (!isArr) return [];
+
+  let keys: string[];
+  try {
+    keys = Object.keys(options as readonly unknown[]);
+  } catch {
+    return [];
+  }
+
+  const out: FacadeVariantOption[] = [];
+  const seen = new Set<string>();
+  let scanned = 0;
+
+  for (const idx of keys) {
+    if (!VARIANT_ARRAY_INDEX_RE.test(idx)) continue;
+    if (scanned >= MAX_FACADE_VARIANT_OPTIONS) break;
+    scanned += 1;
+
+    let raw: unknown;
+    try {
+      raw = (options as Record<string, unknown>)[idx];
+    } catch {
+      continue;
+    }
+    if (!isPlainFacadeObject(raw)) continue;
+
+    const key = sanitizeFacadeVariantText(safeFacadeOwn(raw, 'key')).trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+
+    out.push({
+      key,
+      label: sanitizeFacadeVariantText(safeFacadeOwn(raw, 'label')),
+      priceLabel: sanitizeFacadeVariantText(safeFacadeOwn(raw, 'priceLabel')),
+    });
+  }
+
+  return out;
+}
+
+/**
+ * SSR-parity static facade for `LazyItemVariantPicker` (DOS/Rate#3966).
+ * Renders the exact mobile 2-column grid / desktop flex-wrap layout and
+ * active chip geometry of `ItemVariantPicker` with `disabled` and
+ * `aria-busy="true"` until `InnerItemVariantPicker` resolves, keeping
+ * streaming `B:0` at 0.0px height delta without pulling extra runtime
+ * modules into `LazyProductSectionLoaders`.
+ */
+export function ItemVariantPickerFallback({
+  options,
+  defaultKey,
+  label,
+}: ComponentProps<typeof ItemVariantPicker>) {
+  const safeOptions = sanitizeFacadeVariantOptions(options);
+  const safeDefaultKey = sanitizeFacadeVariantText(defaultKey).trim();
+  const safeLabel = sanitizeFacadeVariantText(label);
+  const current = safeOptions.find((o) => o.key === safeDefaultKey);
+  const isMultiOption = safeOptions.length > 1;
+  const buttonWidthClass = isMultiOption ? ' w-full sm:w-auto' : '';
+
+  return (
+    <>
+      <div
+        className={
+          isMultiOption
+            ? 'mb-[0px] grid grid-cols-2 gap-[6px] sm:flex sm:flex-wrap'
+            : 'mb-[0px] flex flex-wrap gap-[6px]'
+        }
+        role="group"
+        aria-label={safeLabel}
+        aria-busy="true"
+        data-testid="pdv-variant-picker"
+        data-lazy-section="variant-picker"
+      >
+        {safeOptions.map((option) => {
+          const active = option.key === safeDefaultKey;
+          return (
+            <button
+              key={option.key}
+              type="button"
+              disabled
+              data-slot="button"
+              className={`${VARIANT_FACADE_BTN_BASE} ${
+                active ? VARIANT_FACADE_BTN_ACTIVE : VARIANT_FACADE_BTN_INACTIVE
+              }${buttonWidthClass}`}
+              aria-pressed={active}
+              data-variant={option.key}
+            >
+              <span className="max-w-full font-semibold">{option.label}</span>
+              <span className="rate-tabular max-w-full overflow-hidden text-ellipsis whitespace-nowrap text-[13px] font-normal">
+                {option.priceLabel}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      <span className="sr-only" aria-live="polite">
+        {current ? `${current.label}: ${current.priceLabel}` : ''}
+      </span>
+    </>
+  );
+}
+
 export function LazyItemVariantPicker(
   props: ComponentProps<typeof ItemVariantPicker>
 ) {
   return (
-    <Suspense fallback={<div aria-busy="true" className="min-h-[40px]" />}>
+    <Suspense fallback={<ItemVariantPickerFallback {...props} />}>
       <InnerItemVariantPicker {...props} />
     </Suspense>
   );
