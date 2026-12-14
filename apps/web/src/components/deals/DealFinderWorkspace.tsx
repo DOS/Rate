@@ -152,6 +152,59 @@ interface DealFinderWorkspaceProps {
   readonly initialUrlState?: Partial<DealsUrlState>;
 }
 
+const HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const CONTROL_CHAR_RE = /\p{Cc}/u;
+
+/**
+ * Mirrors ProductImage's URL acceptance so LCP priority skips entries that will
+ * render an inline SVG placeholder instead of an `<img>`.
+ */
+function hasRenderableThumbUrl(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  if (
+    value.length === 0 ||
+    value.length > 4_096 ||
+    HAS_LONE_SURROGATE_RE.test(value) ||
+    CONTROL_CHAR_RE.test(value)
+  ) {
+    return false;
+  }
+  const trimmed = value.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > 2_048 ||
+    /\s/.test(trimmed) ||
+    trimmed.includes('\\')
+  ) {
+    return false;
+  }
+  if (trimmed.startsWith('/')) {
+    if (trimmed.startsWith('//')) return false;
+    try {
+      const parsed = new URL(trimmed, 'https://rate.invalid');
+      return (
+        parsed.origin === 'https://rate.invalid' &&
+        parsed.username === '' &&
+        parsed.password === ''
+      );
+    } catch {
+      return false;
+    }
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+      parsed.username === '' &&
+      parsed.password === '' &&
+      parsed.hostname.length > 0
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Computes the next `/deals` URL filter state when the empty-state reset CTA
  * is clicked: clears only the seasonal campaign filter when non-campaign deals
@@ -846,6 +899,42 @@ export default function DealFinderWorkspace({
     }
   };
 
+  const hasRadarCard = Boolean(
+    safeDealRadar &&
+    (categoryGenuineDeals.length > 0 ||
+      categoryFakeSaleTraps.length > 0 ||
+      categoryPriceSpreadLeaders.length > 0)
+  );
+  const visibleGenuineDeals = filteredGenuineDeals.slice(0, 6);
+  const visibleFakeSaleTraps = filteredFakeSaleTraps.slice(0, 6);
+  const visibleSpreadLeaders = filteredPriceSpreadLeaders.slice(0, 6);
+  const visibleRankedDeals = rankedDeals.slice(0, visibleCount);
+
+  const primaryGenuineIndex =
+    hasRadarCard && campaignFilter !== 'inflated_presale_warnings'
+      ? visibleGenuineDeals.findIndex((g) => hasRenderableThumbUrl(g.imageUrl))
+      : -1;
+  const primaryTrapIndex =
+    hasRadarCard &&
+    campaignFilter !== 'genuine_sale_drops' &&
+    primaryGenuineIndex === -1
+      ? visibleFakeSaleTraps.findIndex((trap) =>
+          hasRenderableThumbUrl(trap.imageUrl)
+        )
+      : -1;
+  const primarySpreadIndex =
+    hasRadarCard && primaryGenuineIndex === -1 && primaryTrapIndex === -1
+      ? visibleSpreadLeaders.findIndex((s) => hasRenderableThumbUrl(s.imageUrl))
+      : -1;
+  const primaryRankedIndex =
+    primaryGenuineIndex === -1 &&
+    primaryTrapIndex === -1 &&
+    primarySpreadIndex === -1
+      ? visibleRankedDeals.findIndex((deal) =>
+          hasRenderableThumbUrl(deal.thumbnail)
+        )
+      : -1;
+
   return (
     <div>
       <Suspense fallback={null}>
@@ -1209,7 +1298,7 @@ export default function DealFinderWorkspace({
                   </p>
                   {filteredGenuineDeals.length > 0 ? (
                     <ul className="rate-radar-list m-[0px]! list-none! p-[0px]!">
-                      {filteredGenuineDeals.slice(0, 6).map((g) => {
+                      {visibleGenuineDeals.map((g, index) => {
                         const gCurrency =
                           g.currency ??
                           resolveListingPriceCurrency({
@@ -1235,6 +1324,12 @@ export default function DealFinderWorkspace({
                               category={g.categorySlug}
                               className="shrink-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-surface p-[3px]"
                               size={48}
+                              loading={
+                                index === primaryGenuineIndex ? 'eager' : 'lazy'
+                              }
+                              {...(index === primaryGenuineIndex
+                                ? { fetchPriority: 'high' as const }
+                                : {})}
                             />
                             <div className="rate-radar-item-main min-w-0 flex-1 overflow-hidden">
                               <IntentLink
@@ -1354,7 +1449,7 @@ export default function DealFinderWorkspace({
                   </p>
                   {filteredFakeSaleTraps.length > 0 ? (
                     <ul className="rate-radar-list m-[0px]! list-none! p-[0px]!">
-                      {filteredFakeSaleTraps.slice(0, 6).map((trap) => {
+                      {visibleFakeSaleTraps.map((trap, index) => {
                         const tCurrency =
                           trap.currency ??
                           resolveListingPriceCurrency({
@@ -1377,6 +1472,12 @@ export default function DealFinderWorkspace({
                               category={trap.categorySlug}
                               className="shrink-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-surface p-[3px]"
                               size={48}
+                              loading={
+                                index === primaryTrapIndex ? 'eager' : 'lazy'
+                              }
+                              {...(index === primaryTrapIndex
+                                ? { fetchPriority: 'high' as const }
+                                : {})}
                             />
                             <div className="rate-radar-item-main min-w-0 flex-1 overflow-hidden">
                               <IntentLink
@@ -1473,7 +1574,7 @@ export default function DealFinderWorkspace({
                   {t('radarSpreadSubtitle')}
                 </p>
                 <div className="grid grid-cols-1 gap-[10px] md:grid-cols-2 lg:grid-cols-3">
-                  {filteredPriceSpreadLeaders.slice(0, 6).map((s) => {
+                  {visibleSpreadLeaders.map((s, index) => {
                     const sCurrency =
                       s.currency ??
                       resolveListingPriceCurrency({
@@ -1489,6 +1590,12 @@ export default function DealFinderWorkspace({
                             category={s.categorySlug}
                             className="shrink-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-surface p-[3px]"
                             size={48}
+                            loading={
+                              index === primarySpreadIndex ? 'eager' : 'lazy'
+                            }
+                            {...(index === primarySpreadIndex
+                              ? { fetchPriority: 'high' as const }
+                              : {})}
                           />
                           <div className="rate-radar-item-main min-w-0 flex-1 overflow-hidden">
                             <IntentLink
@@ -1589,7 +1696,7 @@ export default function DealFinderWorkspace({
             className="grid grid-cols-1 gap-[16px] lg:grid-cols-2"
             id="rate-ranked-deals"
           >
-            {rankedDeals.slice(0, visibleCount).map((deal) => {
+            {visibleRankedDeals.map((deal, index) => {
               const dealSignal = getRadarSignal(radarIndex, deal.slug);
               const dealCurrency = deal.currency;
               const trapOrig = dealSignal.fakeSaleTrap
@@ -1637,6 +1744,12 @@ export default function DealFinderWorkspace({
                           category={deal.categorySlug}
                           className="shrink-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-surface p-[4px]"
                           size={80}
+                          loading={
+                            index === primaryRankedIndex ? 'eager' : 'lazy'
+                          }
+                          {...(index === primaryRankedIndex
+                            ? { fetchPriority: 'high' as const }
+                            : {})}
                         />
                         <div className="min-w-0 flex-1 overflow-hidden">
                           <IntentLink

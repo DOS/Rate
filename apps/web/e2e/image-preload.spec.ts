@@ -2,9 +2,10 @@ import { expect, test, type APIResponse } from '@playwright/test';
 
 // List thumbnails are lazy, so React does not preload them with the page:
 // they would compete with the hero image, the CSS and the scripts
-// (DOS/Rate#789). Only the navbar logo and a product page's own hero may be
-// preloaded. React puts image preloads in the `Link` response header first
-// and only the overflow into <link> tags, so both are read.
+// (DOS/Rate#789). Only the navbar logo, a product page's own hero, and the
+// single primary spotlight thumbnail on /deals (#3932) may be preloaded. React
+// puts image preloads in the `Link` response header first and only the overflow
+// into <link> tags, so both are read.
 async function productImagePreloads(res: APIResponse): Promise<string[]> {
   const html = await res.text();
   const fromHtml = [
@@ -22,7 +23,6 @@ async function productImagePreloads(res: APIResponse): Promise<string[]> {
 }
 
 for (const route of [
-  '/deals',
   '/leaderboard',
   // A store whose listing has a thumbnail (seed.sql, DOS/Rate#769).
   '/merchants/ffffffff-ffff-4fff-8fff-ffffffff0769',
@@ -40,6 +40,20 @@ for (const route of [
     );
   });
 }
+
+test('/deals preloads at most its single primary spotlight thumbnail', async ({
+  request,
+}) => {
+  const res = await request.get('/deals');
+  expect(res.status()).toBe(200);
+  const preloads = await productImagePreloads(res);
+  // At most the single above-the-fold primary thumbnail (DOS/Rate#3932);
+  // below-the-fold deal thumbnails remain lazy so they never flood preloads (#789).
+  expect(preloads.length).toBeLessThanOrEqual(1);
+  expect(await res.text()).toMatch(
+    /<img[^>]+loading="lazy"|class="rate-image-placeholder /
+  );
+});
 
 test('a product page preloads only its own hero image', async ({ request }) => {
   const res = await request.get('/smartphones/iphone-16-pro-max-256gb');
