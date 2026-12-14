@@ -28,6 +28,7 @@ import ProductImage from '@/components/elementary/ProductImage';
 import { resolveVariantLabelKind } from '@/lib/item-directory';
 import { localizeVariantLabel } from '@/lib/variant-label-locale';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
+import RatingRoleIcon from '@/components/elementary/RatingRoleIcon';
 import StarRating from '@/components/elementary/StarRating';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -298,12 +299,15 @@ export default function ProductCard({
         </h3>
 
         <div className="rate-product-card-scores">
-          <StarRating
-            value={safeUserScore}
-            count={safeReviewCount}
-            size="sm"
-            emptyLabel={t('noReviews')}
-          />
+          <span className="rate-user-stars">
+            <RatingRoleIcon kind="user" muted={safeUserScore == null} />
+            <StarRating
+              value={safeUserScore}
+              count={safeReviewCount}
+              size="sm"
+              emptyLabel={t('noReviews')}
+            />
+          </span>
           <ExpertStarRating
             score10={safeExpertScore}
             size="sm"
@@ -335,7 +339,7 @@ export default function ProductCard({
 
         {sizeChips.length > 0 && (
           <ul
-            className="rate-product-card-sizes m-[0px]! mb-[8px]! flex list-none flex-wrap gap-[4px] p-[0px]!"
+            className="rate-product-card-sizes list-none"
             aria-label={variantChipsAriaLabel}
           >
             {sizeChips.map((chip) => (
