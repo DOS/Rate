@@ -31,11 +31,15 @@ import {
   compactCatalogCardFallbacks,
   compactCatalogCardProduct,
   compactCatalogCardProps,
+  compactCatalogSidebarCategories,
   compactCatalogToolbarRadar,
   compactCatalogToolbarRows,
   MAX_CATALOG_CARD_FALLBACK_IMAGES,
   MAX_CATALOG_CARD_SPECS,
+  MAX_CATALOG_SIDEBAR_CATEGORIES,
+  type CompactCatalogSidebarCategory,
 } from '@/components/product/compact-catalog-card';
+import type { ListSidebarOneProps } from '../../components/list-sidebar-one';
 import { toCatalogToolbarRow } from '@/lib/catalog-toolbar-row';
 import { formatStorageLabel } from '@/lib/category-filters';
 import {
@@ -61,6 +65,7 @@ import {
   resolveCompareEffectiveUserRating,
   resolveCompareExpertRating10,
   resolveListingPriceCurrency,
+  type RateCategoryItem,
 } from '@/lib/rate-domain';
 import { productImageUrl } from '@/lib/rate-domain-core';
 import { saleStateOfMaster } from '@/lib/sale-state';
@@ -1532,9 +1537,161 @@ function run() {
     'Malformed URLs must be rejected before applying the fallback image cap'
   );
 
-  // 7. Static source checks: ItemList JSON-LD stays before card compaction, RSC conditional spreads, & no em/en-dashes
+  // 7. Sidebar category compaction (DOS/Rate#4036): drop UUID id/parent_id/icon/display_order
+  const fullSidebarCategories: RateCategoryItem[] = Array.from(
+    { length: 38 },
+    (_, idx) => ({
+      id: `22222222-2222-4222-8222-${String(idx + 1).padStart(12, '0')}`,
+      parent_id:
+        idx % 3 === 0
+          ? null
+          : `33333333-3333-4333-8333-${String(idx).padStart(12, '0')}`,
+      slug: `category-${idx + 1}`,
+      name: `Category Display Name ${idx + 1}`,
+      icon: `bi-grid-${idx + 1}`,
+      display_order: idx + 1,
+    })
+  );
+  const compactSidebarCategories: CompactCatalogSidebarCategory[] =
+    compactCatalogSidebarCategories(fullSidebarCategories);
+  // Compile-time check: ListSidebarOneProps['categories'] accepts both full and compact arrays.
+  const fullSidebarProp: ListSidebarOneProps['categories'] =
+    fullSidebarCategories;
+  const compactSidebarProp: ListSidebarOneProps['categories'] =
+    compactSidebarCategories;
+  assert.equal(fullSidebarProp.length, 38);
+  assert.equal(compactSidebarProp.length, 38);
+
+  const rawSidebarBytes = Buffer.byteLength(
+    JSON.stringify(fullSidebarCategories),
+    'utf8'
+  );
+  const compactSidebarBytes = Buffer.byteLength(
+    JSON.stringify(compactSidebarCategories),
+    'utf8'
+  );
+  const sidebarReductionPct =
+    ((rawSidebarBytes - compactSidebarBytes) / rawSidebarBytes) * 100;
+  assert.ok(
+    sidebarReductionPct >= 55,
+    `Expected >=55% byte reduction on 38 sidebar categories, got ${sidebarReductionPct.toFixed(1)}% (${rawSidebarBytes}B -> ${compactSidebarBytes}B)`
+  );
+  for (let i = 0; i < fullSidebarCategories.length; i += 1) {
+    const rawCat = fullSidebarCategories[i]!;
+    const slimCat = compactSidebarCategories[i]!;
+    assert.deepEqual(
+      Object.keys(slimCat),
+      ['slug', 'name'],
+      'Compacted sidebar category must only retain slug and name keys'
+    );
+    assert.equal(slimCat.slug, rawCat.slug);
+    assert.equal(slimCat.name, rawCat.name);
+  }
+
+  // Order preservation, case-insensitive deduplication, sanitization, and hostile input safety
+  const throwingSidebarEntry = {
+    slug: 'throwing-cat',
+    name: 'Valid Name',
+  };
+  Object.defineProperty(throwingSidebarEntry, 'id', {
+    enumerable: true,
+    get() {
+      throw new Error('boom-sidebar-id');
+    },
+  });
+  const throwingSlugEntry: Record<string, unknown> = { name: 'Ignored' };
+  Object.defineProperty(throwingSlugEntry, 'slug', {
+    enumerable: true,
+    get() {
+      throw new Error('boom-sidebar-slug');
+    },
+  });
+  const throwingNameEntry: Record<string, unknown> = { slug: 'ignored-cat' };
+  Object.defineProperty(throwingNameEntry, 'name', {
+    enumerable: true,
+    get() {
+      throw new Error('boom-sidebar-name');
+    },
+  });
+  const dirtySidebarCategories = [
+    {
+      id: 'uuid-1',
+      slug: '  smartphones\u0000\uD800  ',
+      name: '  Smart\n\t  Phones\u0007\uDFFF  ',
+      parent_id: 'uuid-parent',
+      icon: 'phone',
+      display_order: 1,
+    },
+    {
+      id: 'uuid-dup',
+      slug: 'SMARTPHONES',
+      name: 'Duplicate Case Variant',
+    },
+    { slug: '__proto__', name: 'Unsafe Proto' },
+    { slug: 'constructor', name: 'Unsafe Constructor' },
+    { slug: 'prototype', name: 'Unsafe Prototype' },
+    { slug: '   ', name: 'Empty Slug' },
+    { slug: 'empty-name', name: ' \t\n ' },
+    null,
+    'not-an-object',
+    revokedProxy,
+    throwingSlugEntry,
+    throwingNameEntry,
+    throwingSidebarEntry,
+    {
+      slug: `${'s'.repeat(63)}\uD83D\uDE80extra`,
+      name: `${'N'.repeat(119)}\uD83D\uDE80extra`,
+    },
+  ];
+  assert.deepEqual(
+    compactCatalogSidebarCategories(
+      dirtySidebarCategories as unknown as RateCategoryItem[]
+    ),
+    [
+      { slug: 'smartphones', name: 'Smart Phones' },
+      { slug: 'throwing-cat', name: 'Valid Name' },
+      { slug: 's'.repeat(63), name: 'N'.repeat(119) },
+    ],
+    'compactCatalogSidebarCategories must preserve order, dedupe case-insensitively, sanitize control/surrogate chars, and ignore unsafe/hostile entries'
+  );
+  const sparseSidebarCategories = new Array(5);
+  sparseSidebarCategories[2] = {
+    id: 'uuid-sparse',
+    slug: 'laptops',
+    name: 'Laptops',
+  };
+  assert.deepEqual(
+    compactCatalogSidebarCategories(
+      sparseSidebarCategories as unknown as RateCategoryItem[]
+    ),
+    [{ slug: 'laptops', name: 'Laptops' }],
+    'compactCatalogSidebarCategories must safely handle sparse arrays'
+  );
+  assert.deepEqual(compactCatalogSidebarCategories(null), []);
+  assert.deepEqual(compactCatalogSidebarCategories(undefined), []);
+  assert.deepEqual(
+    compactCatalogSidebarCategories(
+      revokedProxy as unknown as readonly RateCategoryItem[]
+    ),
+    []
+  );
+  const oversizedSidebarCategories = Array.from({ length: 90 }, (_, idx) => ({
+    slug: `cat-${idx}`,
+    name: `Cat ${idx}`,
+  }));
+  assert.equal(
+    compactCatalogSidebarCategories(oversizedSidebarCategories).length,
+    MAX_CATALOG_SIDEBAR_CATEGORIES,
+    `compactCatalogSidebarCategories must cap entries to ${MAX_CATALOG_SIDEBAR_CATEGORIES}`
+  );
+
+  // 8. Static source checks: ItemList JSON-LD stays before card compaction, #4036 Flight trims, RSC conditional spreads, & no em/en-dashes
   const pageSrc = readFileSync(
     join(webSrcDir, 'app/[locale]/smartphones/page.tsx'),
+    'utf8'
+  );
+  const sidebarSrc = readFileSync(
+    join(webSrcDir, 'app/[locale]/components/list-sidebar-one.tsx'),
     'utf8'
   );
   const productCardSrc = readFileSync(
@@ -1556,11 +1713,84 @@ function run() {
   for (const sym of [
     'compactCatalogCardProduct',
     'compactCatalogCardProps',
+    'compactCatalogSidebarCategories',
     'compactCatalogToolbarRows',
     'compactCatalogToolbarRadar',
   ]) {
     assert.ok(pageSrc.includes(sym), `smartphones/page.tsx must wire ${sym}`);
   }
+  assert.match(
+    pageSrc,
+    /<LazyListSidebarOne[\s\S]*?categories=\{compactCatalogSidebarCategories\(\s*visibleSidebarCategories\s*\)\}/,
+    'smartphones/page.tsx must pass compactCatalogSidebarCategories(visibleSidebarCategories) to <LazyListSidebarOne>'
+  );
+  assert.ok(
+    pageSrc.includes('<div key={item.slug || item.id}>'),
+    'smartphones/page.tsx must use key={item.slug || item.id} on the catalog grid card wrapper div (#4036)'
+  );
+  assert.equal(
+    pageSrc.includes('<div key={item.id}>'),
+    false,
+    'smartphones/page.tsx must not use UUID key={item.id} on the catalog grid card wrapper div (#4036)'
+  );
+  const lazyToolbarOpenMatch = pageSrc.match(
+    /<LazyCategoryCatalogToolbar\b([\s\S]*?)>/
+  );
+  assert.ok(
+    lazyToolbarOpenMatch?.[1],
+    'smartphones/page.tsx must render <LazyCategoryCatalogToolbar>'
+  );
+  assert.equal(
+    /\bdealRadar\s*=/.test(lazyToolbarOpenMatch[1]),
+    false,
+    'smartphones/page.tsx must omit dealRadar prop on <LazyCategoryCatalogToolbar> so initial Flight drops the 11.4 KB radar blob (#4036)'
+  );
+  assert.ok(
+    pageSrc.includes('radarSignal={getRadarSignal(radarIndex, item.slug)}'),
+    'smartphones/page.tsx must keep server-side radarIndex for <ProductCard radarSignal={...} />'
+  );
+  const lazyToolbarBlockMatch = pageSrc.match(
+    /<LazyCategoryCatalogToolbar\b[\s\S]*?<\/LazyCategoryCatalogToolbar>/
+  );
+  assert.ok(
+    lazyToolbarBlockMatch?.[0],
+    'smartphones/page.tsx must contain the LazyCategoryCatalogToolbar SSR facade block'
+  );
+  const lazyToolbarBlock = lazyToolbarBlockMatch[0];
+  assert.equal(
+    (lazyToolbarBlock.match(/<Select\b/g) ?? []).length,
+    2,
+    'LazyCategoryCatalogToolbar SSR facade must render both A and B <Select> elements'
+  );
+  assert.equal(
+    (lazyToolbarBlock.match(/<option\b/g) ?? []).length,
+    2,
+    'LazyCategoryCatalogToolbar SSR facade must cap each <Select> to a single default <option> until hydration (#4036)'
+  );
+  assert.equal(
+    /\.map\(/.test(lazyToolbarBlock),
+    false,
+    'LazyCategoryCatalogToolbar SSR facade must not map full option lists during SSR (#4036)'
+  );
+  for (const facadeAttr of [
+    'defaultValue={toolbarDefaultSlugA}',
+    'data-catalog-select="a"',
+    "aria-label={t('toolbar.selectDeviceAAria')}",
+    'defaultValue={toolbarDefaultSlugB}',
+    'data-catalog-select="b"',
+    "aria-label={t('toolbar.selectDeviceBAria')}",
+    'className={`${toolbarFacadeSelectWidthClass} text-[14px]`}',
+  ]) {
+    assert.ok(
+      lazyToolbarBlock.includes(facadeAttr),
+      `LazyCategoryCatalogToolbar SSR facade must preserve ${facadeAttr}`
+    );
+  }
+  assert.match(
+    sidebarSrc,
+    /export interface SidebarCategoryItem\s*\{[\s\S]*readonly slug:\s*string;[\s\S]*readonly name:\s*string;[\s\S]*readonly id\?:\s*string;/,
+    'list-sidebar-one.tsx must widen categories input to minimal { slug, name } with optional id/parent_id/icon/display_order (#4036)'
+  );
   assert.ok(
     productCardSrc.includes('...(safeImageFallbacks') &&
       productCardSrc.includes(
@@ -1573,6 +1803,8 @@ function run() {
   );
   for (const [label, src] of [
     ['compact-catalog-card.ts', helperSrc],
+    ['list-sidebar-one.tsx', sidebarSrc],
+    ['smartphones/page.tsx', pageSrc],
     ['catalog-cwv-payload.test.ts', testSrc],
   ] as const) {
     assert.doesNotMatch(
