@@ -214,12 +214,57 @@ async function runBoundaries() {
           specifier !== './listing-price-currency' &&
           // Pure zero-rules shell helpers kept apart so Home client chunks
           // never pull in @repo/shared-data/rules (DOS/Rate#3848).
-          specifier !== './rate-domain-shell'
+          specifier !== './rate-domain-shell' &&
+          // Pure review-scoring slice kept apart so JReviews client/SSR chunks
+          // never pull merchant/URL-parsing helpers from rate-domain-core
+          // (DOS/Rate#4027).
+          specifier !== './review-scoring'
       );
     assert.deepEqual(
       valueImports,
       [],
-      'rate-domain-core.ts must only use type imports, or values from @repo/shared-data/rules (#756)'
+      'rate-domain-core.ts must only use type imports, or values from @repo/shared-data/rules, ./listing-price-currency, ./rate-domain-shell, or ./review-scoring (#756, #4027)'
+    );
+    const reviewScoringSrc = fs.readFileSync(
+      path.join(libDir, 'review-scoring.ts'),
+      'utf8'
+    );
+    const reviewScoringValueImports = [
+      ...reviewScoringSrc.matchAll(
+        /^(?:import|export)\s+(?!type\b)(?:[^;]*?from\s+)?['"]([^'"]+)['"]/gm
+      ),
+    ]
+      .map((m) => m[1])
+      .filter(
+        (specifier) =>
+          specifier !== '@repo/shared-data/rules' &&
+          specifier !== './rate-domain-shell' &&
+          specifier !== './rating-display'
+      );
+    assert.deepEqual(
+      reviewScoringValueImports,
+      [],
+      'review-scoring.ts must only import values from @repo/shared-data/rules, ./rate-domain-shell, or ./rating-display (#4027)'
+    );
+    const reviewScoringDynamicAndRequireSpecifiers = [
+      ...reviewScoringSrc.matchAll(
+        /\b(?:import|require(?:\.resolve)?)\s*\(\s*['"]([^'"]+)['"]/g
+      ),
+    ].map((m) => m[1]);
+    assert.deepEqual(
+      reviewScoringDynamicAndRequireSpecifiers,
+      [],
+      'review-scoring.ts must not dynamically import() or require() modules (#4027)'
+    );
+    assert.ok(
+      !/['"]node:/.test(reviewScoringSrc) &&
+        !/(?:from\s+|import\s*\(?\s*|require(?:\.resolve)?\s*\(\s*)['"][^'"]*rate-(?:api|domain(?:-core)?)(?:\.[cm]?[jt]sx?)?['"]/.test(
+          reviewScoringSrc
+        ) &&
+        !/(?:from\s+|import\s*\(?\s*|require(?:\.resolve)?\s*\(\s*)['"][^'"]*supabase[^'"]*['"]/i.test(
+          reviewScoringSrc
+        ),
+      'review-scoring.ts must never import node:*, rate-api, rate-domain, rate-domain-core, or Supabase (#4027)'
     );
     for (const file of [
       'rate-domain.ts',

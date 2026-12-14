@@ -31,14 +31,14 @@ import {
   computeWilsonLowerBound,
   detectStarDistributionAnomaly,
   evaluateReviewTrustAssessment,
-  resolveCompareExpertRating5,
+  resolveReviewExpertRating5 as resolveCompareExpertRating5,
   sanitizeReviewImages,
-  type ReviewAnalysisSummary,
   type ReviewItem,
   type ReviewReportReason,
   type ReviewStarCounts,
   type ReviewStarTier,
-} from '@/lib/rate-domain';
+} from '@/lib/review-scoring';
+import type { ReviewAnalysisSummary } from '@/lib/rate-domain';
 import type { CanonicalCategorySlug } from '@/lib/rate-domain-core';
 import {
   RADAR_CSV_HEADERS,
