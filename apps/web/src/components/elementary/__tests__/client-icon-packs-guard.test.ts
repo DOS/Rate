@@ -5,9 +5,11 @@ import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const webSrcDir = join(here, '..', '..', '..');
+const webRootDir = join(webSrcDir, '..');
 
-const DISALLOWED_CLIENT_ICON_PACKS_RE =
-  /\bfrom\s+['"]react-icons\/(?:fa6?|fi)['"]|\bimport\s*\(\s*['"]react-icons\/(?:fa6?|fi)['"]\s*\)/;
+const SOURCE_FILE_EXT_RE = /\.(?:[cm]?[jt]s|[jt]sx)$/;
+const ANY_REACT_ICONS_RE =
+  /\bfrom\s+['"]react-icons(?:\/[^'"]+)?['"]|\bimport\s+['"]react-icons(?:\/[^'"]+)?['"]|\b(?:import|require(?:\.resolve)?|import\.meta\.resolve)\s*\(\s*['"`]react-icons(?:\/[^'"`]+)?['"`]/;
 const USE_CLIENT_DIRECTIVE_RE = /^(?:'use client'|"use client")\s*;?(?:\s|$)/;
 
 function collectSourceFiles(dir: string): string[] {
@@ -17,14 +19,15 @@ function collectSourceFiles(dir: string): string[] {
     const fullPath = join(dir, entry.name);
     if (entry.isDirectory()) {
       results.push(...collectSourceFiles(fullPath));
-    } else if (
-      entry.isFile() &&
-      (entry.name.endsWith('.ts') || entry.name.endsWith('.tsx'))
-    ) {
+    } else if (entry.isFile() && SOURCE_FILE_EXT_RE.test(entry.name)) {
       results.push(fullPath);
     }
   }
   return results;
+}
+
+function stripComments(src: string): string {
+  return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
 }
 
 function stripLeadingCommentsAndWhitespace(src: string): string {
@@ -57,7 +60,7 @@ function isUseClientModule(src: string): boolean {
 
 function main() {
   console.warn(
-    'Testing client icon pack guard (DOS/Rate#3372: no react-icons/fa, fa6, fi in client modules)'
+    'Testing zero-react-icons guard (DOS/Rate#3372, #3904: zero react-icons across apps/web/src and package.json)'
   );
 
   const sourceFiles = collectSourceFiles(webSrcDir);
@@ -67,14 +70,15 @@ function main() {
   );
 
   let clientModuleCount = 0;
-  const violations: string[] = [];
+  const reactIconsViolations: string[] = [];
 
   for (const filePath of sourceFiles) {
     const src = readFileSync(filePath, 'utf8');
-    if (!isUseClientModule(src)) continue;
-    clientModuleCount += 1;
-    if (DISALLOWED_CLIENT_ICON_PACKS_RE.test(src)) {
-      violations.push(relative(webSrcDir, filePath));
+    if (isUseClientModule(src)) {
+      clientModuleCount += 1;
+    }
+    if (ANY_REACT_ICONS_RE.test(stripComments(src))) {
+      reactIconsViolations.push(relative(webSrcDir, filePath));
     }
   }
 
@@ -83,13 +87,69 @@ function main() {
     'Expected at least one use-client module under apps/web/src'
   );
   assert.deepEqual(
-    violations,
+    reactIconsViolations,
     [],
-    `Client modules must not import react-icons/fa, react-icons/fa6, or react-icons/fi: ${violations.join(', ')}`
+    `No non-test module under apps/web/src may import react-icons (DOS/Rate#3904): ${reactIconsViolations.join(', ')}`
   );
 
-  const ANY_REACT_ICONS_RE =
-    /\bfrom\s+['"]react-icons(?:\/[^'"]+)?['"]|\bimport\s*\(\s*['"]react-icons(?:\/[^'"]+)?['"]\s*\)/;
+  const webPackageJson = JSON.parse(
+    readFileSync(join(webRootDir, 'package.json'), 'utf8')
+  ) as {
+    dependencies?: Record<string, string>;
+    devDependencies?: Record<string, string>;
+    optionalDependencies?: Record<string, string>;
+    peerDependencies?: Record<string, string>;
+  };
+  for (const field of [
+    'dependencies',
+    'devDependencies',
+    'optionalDependencies',
+    'peerDependencies',
+  ] as const) {
+    assert.equal(
+      webPackageJson[field]?.['react-icons'],
+      undefined,
+      `apps/web/package.json ${field} must not include react-icons (DOS/Rate#3904)`
+    );
+  }
+
+  const homePageSrc = stripComments(
+    readFileSync(join(webSrcDir, 'app/[locale]/page.tsx'), 'utf8')
+  );
+  assert.doesNotMatch(
+    homePageSrc,
+    ANY_REACT_ICONS_RE,
+    'app/[locale]/page.tsx must not import react-icons (DOS/Rate#3904)'
+  );
+  assert.doesNotMatch(
+    homePageSrc,
+    /<Bs[A-Z]\w*/,
+    'app/[locale]/page.tsx must not render react-icons/bs components (DOS/Rate#3904)'
+  );
+  const homeIconTags = homePageSrc.match(/<HomeIcon\b[^>]*>/g) ?? [];
+  assert.ok(
+    homeIconTags.some(
+      (tag) =>
+        /\bname="shieldCheck"/.test(tag) && /\btext-ink-success\b/.test(tag)
+    ),
+    'app/[locale]/page.tsx hero badge must render <HomeIcon name="shieldCheck" className="text-ink-success" /> (DOS/Rate#3904)'
+  );
+  assert.doesNotMatch(
+    homePageSrc,
+    /\bimport\s*\{[^}]*\bLink\b[^}]*\}\s*from\s+['"]@\/lib\/navigation['"]/,
+    'app/[locale]/page.tsx must not import eager Link from @/lib/navigation (DOS/Rate#3904)'
+  );
+  assert.doesNotMatch(
+    homePageSrc,
+    /<Link\b/,
+    'app/[locale]/page.tsx must use <IntentLink> instead of eager <Link> (DOS/Rate#3904)'
+  );
+  assert.match(
+    homePageSrc,
+    /\bimport\s*\{[^}]*\bIntentLink\b[^}]*\}\s*from\s+['"]@\/components\/elementary\/IntentLink['"]/,
+    'app/[locale]/page.tsx must import IntentLink from @/components/elementary/IntentLink (DOS/Rate#3904)'
+  );
+
   const SPRITE_ICON_IMPORT_RE =
     /import\s+\{[^}]*\bSpriteIcon\b[^}]*\}\s+from\s+['"]@\/components\/elementary\/IconSprite['"]/;
 
@@ -133,7 +193,7 @@ function main() {
   );
 
   console.warn(
-    `All client icon pack guard assertions passed (${clientModuleCount} client modules scanned)`
+    `All client icon pack guard assertions passed (${sourceFiles.length} source files, ${clientModuleCount} client modules scanned)`
   );
 }
 
