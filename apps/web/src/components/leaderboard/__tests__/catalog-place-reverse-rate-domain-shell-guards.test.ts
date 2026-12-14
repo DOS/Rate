@@ -556,6 +556,7 @@ describe('Catalog toolbar, place photos & reverse links rate-domain-shell migrat
         max_price: 22_000_000,
         merchant_count: 3,
         metadata: { category_slug: 'smartphones' },
+        specifications: {},
       },
       1,
       null,
