@@ -275,11 +275,6 @@ describe('PDV mobile CLS elimination and below-fold CSS containment (DOS/Rate#39
 
     assert.match(
       screenCss,
-      /#offers-table[^}]*content-visibility:auto/,
-      '#offers-table must apply content-visibility: auto in @media screen'
-    );
-    assert.match(
-      screenCss,
       /#price-history-section[^}]*content-visibility:auto/,
       '#price-history-section must apply content-visibility: auto in @media screen'
     );
@@ -288,9 +283,21 @@ describe('PDV mobile CLS elimination and below-fold CSS containment (DOS/Rate#39
       /#jreviews-section[^}]*content-visibility:auto/,
       '#jreviews-section must apply content-visibility: auto in @media screen'
     );
-    assert.match(screenCss, /contain-intrinsic-block-size:auto 640px/);
     assert.match(screenCss, /contain-intrinsic-block-size:auto 560px/);
     assert.match(screenCss, /contain-intrinsic-block-size:auto 900px/);
+
+    // `#offers-table` isolates layout/style without skipping off-screen
+    // rendering so visible merchant price verdicts remain in `body.innerText()`.
+    const offersDecls = collectRuleDeclarations(screenCss, '#offers-table');
+    assert.ok(
+      offersDecls.some((d) => /contain:layout style/.test(d)),
+      '#offers-table must apply contain: layout style in @media screen'
+    );
+    assert.doesNotMatch(
+      screenCss,
+      /#offers-table[^}]*content-visibility:auto/,
+      '#offers-table must not apply content-visibility: auto (preserves body.innerText() price verdicts)'
+    );
 
     // Anchor scroll-margin-top must remain active on all jump targets.
     for (const id of [

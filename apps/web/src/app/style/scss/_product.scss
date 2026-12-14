@@ -478,17 +478,13 @@
 
 // Screen only: defer off-screen layout/paint for heavy below-the-fold PDV
 // cards while preserving 100% SSR HTML, print output, find-in-page, and
-// anchor jumps (DOS/Rate#3925).
+// anchor jumps (DOS/Rate#3925). `#offers-table` uses `contain: layout style`
+// rather than `content-visibility: auto` so visible merchant verdict labels
+// remain exposed to `body.innerText()` at scroll y=0 (price-verdict-locale E2E).
 @media screen {
-  #offers-table,
   #price-history-section,
   #jreviews-section {
     content-visibility: auto;
-    contain-intrinsic-block-size: 640px;
-    contain-intrinsic-block-size: auto 640px;
-  }
-
-  #price-history-section {
     contain-intrinsic-block-size: 560px;
     contain-intrinsic-block-size: auto 560px;
   }
@@ -496,6 +492,10 @@
   #jreviews-section {
     contain-intrinsic-block-size: 900px;
     contain-intrinsic-block-size: auto 900px;
+  }
+
+  #offers-table {
+    contain: layout style;
   }
 }
 
