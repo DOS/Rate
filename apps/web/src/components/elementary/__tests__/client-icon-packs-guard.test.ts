@@ -8,7 +8,6 @@ const webSrcDir = join(here, '..', '..', '..');
 
 const DISALLOWED_CLIENT_ICON_PACKS_RE =
   /\bfrom\s+['"]react-icons\/(?:fa6?|fi)['"]|\bimport\s*\(\s*['"]react-icons\/(?:fa6?|fi)['"]\s*\)/;
-const BS_ICON_IMPORT_RE = /\bfrom\s+['"]react-icons\/bs['"]/;
 const USE_CLIENT_DIRECTIVE_RE = /^(?:'use client'|"use client")\s*;?(?:\s|$)/;
 
 function collectSourceFiles(dir: string): string[] {
@@ -97,6 +96,7 @@ function main() {
   const spriteShellTargets = [
     'components/elementary/LocaleSwitcher.tsx',
     'app/[locale]/components/back-to-top.tsx',
+    'app/[locale]/components/catalog-sort-dropdown.tsx',
   ] as const;
 
   for (const relPath of spriteShellTargets) {
@@ -113,29 +113,7 @@ function main() {
     assert.doesNotMatch(
       src,
       ANY_REACT_ICONS_RE,
-      `${relPath} must not import any react-icons pack (DOS/Rate#3848)`
-    );
-  }
-
-  const bsIconTargets = [
-    'app/[locale]/components/catalog-sort-dropdown.tsx',
-  ] as const;
-
-  for (const relPath of bsIconTargets) {
-    const src = readFileSync(join(webSrcDir, relPath), 'utf8');
-    assert.ok(
-      isUseClientModule(src),
-      `${relPath} must remain a 'use client' module`
-    );
-    assert.match(
-      src,
-      BS_ICON_IMPORT_RE,
-      `${relPath} must import its icon from react-icons/bs`
-    );
-    assert.doesNotMatch(
-      src,
-      DISALLOWED_CLIENT_ICON_PACKS_RE,
-      `${relPath} must not import from react-icons/fa, react-icons/fa6, or react-icons/fi`
+      `${relPath} must not import any react-icons pack (DOS/Rate#3848, #3896)`
     );
   }
 

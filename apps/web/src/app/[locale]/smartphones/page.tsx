@@ -20,7 +20,7 @@ import {
 } from '@/lib/place-details';
 import type { Metadata } from 'next';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
-import { Link } from '@/lib/navigation';
+import { CatalogUiIcon } from '@/components/elementary/CatalogUiIcon';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import StoreBadge from '@/components/elementary/StoreBadge';
 import ThumbImage from '@/components/elementary/ThumbImage';
@@ -111,21 +111,6 @@ import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import { localizeSpecValue } from '@/lib/spec-localizer';
 import CategoryCatalogToolbar from '@/components/leaderboard/CategoryCatalogToolbar';
 import JsonLd from '@/components/seo/JsonLd';
-import {
-  BsArrowLeftRight,
-  BsArrowRight,
-  BsBatteryHalf,
-  BsCpu,
-  BsDisplay,
-  BsLightningCharge,
-  BsPhone,
-  BsSearch,
-  BsTrophy,
-  BsTv,
-  BsGraphDownArrow,
-  BsExclamationTriangle,
-  BsX,
-} from 'react-icons/bs';
 import type { KeySpecs, ProductSpecifications } from '@repo/shared-data';
 import {
   applyCategorySpecTemplate,
@@ -1376,7 +1361,7 @@ export async function CategoryCatalogContent({
                       size="default"
                       className="w-full"
                     >
-                      <BsSearch aria-hidden="true" />
+                      <CatalogUiIcon name="search" aria-hidden="true" />
                       {t('page.searchBtn')}
                     </Button>
                   </div>
@@ -1427,7 +1412,7 @@ export async function CategoryCatalogContent({
                         className="relative py-[5px] pr-[28px] pl-[10px] font-medium text-fg-primary"
                       >
                         <span>{chip.label}</span>
-                        <Link
+                        <IntentLink
                           href={chip.removeHref}
                           data-slot="link"
                           className="absolute top-0 right-0 inline-flex h-full w-7 items-center justify-center rounded-[6px] text-fg-secondary no-underline hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
@@ -1435,18 +1420,22 @@ export async function CategoryCatalogContent({
                             label: chip.label,
                           })}
                         >
-                          <BsX size={16} aria-hidden="true" />
-                        </Link>
+                          <CatalogUiIcon
+                            name="x"
+                            size={16}
+                            aria-hidden="true"
+                          />
+                        </IntentLink>
                       </Badge>
                     ))}
 
-                    <Link
+                    <IntentLink
                       href={clearFiltersHref}
                       data-slot="link"
                       className="ml-[8px] inline-flex min-h-[24px] items-center text-[14px] font-medium text-ink-primary no-underline hover:underline"
                     >
                       {t('page.clearAllBtn')}
-                    </Link>
+                    </IntentLink>
                   </div>
                 )}
 
@@ -1479,7 +1468,10 @@ export async function CategoryCatalogContent({
                         )}
                         className="rate-results-link"
                       >
-                        <BsLightningCharge aria-hidden="true" />
+                        <CatalogUiIcon
+                          name="lightningCharge"
+                          aria-hidden="true"
+                        />
                         {quickCompareSlugs.length >= 3
                           ? t('page.quickCompare3')
                           : t('page.quickCompare2')}
@@ -1507,7 +1499,10 @@ export async function CategoryCatalogContent({
                         }
                         className="rate-results-link"
                       >
-                        <BsArrowLeftRight aria-hidden="true" />
+                        <CatalogUiIcon
+                          name="arrowLeftRight"
+                          aria-hidden="true"
+                        />
                         {t('page.versus1v1Badge', {
                           brandA: formatPlaceBrandLabel(
                             versusPairA.brand,
@@ -1524,7 +1519,7 @@ export async function CategoryCatalogContent({
                       href={`/leaderboard?cat=${categorySlug}`}
                       className="rate-results-link"
                     >
-                      <BsTrophy aria-hidden="true" />
+                      <CatalogUiIcon name="trophy" aria-hidden="true" />
                       {t('page.leaderboardBadge')}
                     </IntentLink>
                   </div>
@@ -1555,13 +1550,13 @@ export async function CategoryCatalogContent({
                       variant={!activeSector ? 'primary' : 'outline'}
                       asChild
                     >
-                      <Link
+                      <IntentLink
                         href={buildFilterHref(basePath, rawSearch, {
                           sector: null,
                         })}
                       >
                         {t('sidebar.allSectors')}
-                      </Link>
+                      </IntentLink>
                     </Button>
                     {sectorFacets.map((sector) => {
                       const active = activeSector === sector.sector_slug;
@@ -1577,14 +1572,14 @@ export async function CategoryCatalogContent({
                           variant={active ? 'primary' : 'outline'}
                           asChild
                         >
-                          <Link
+                          <IntentLink
                             href={buildFilterHref(basePath, rawSearch, {
                               sector: active ? null : sector.sector_slug,
                             })}
                           >
                             {sectorLabel} (
                             {formatNumber(sector.chain_count, locale)})
-                          </Link>
+                          </IntentLink>
                         </Button>
                       );
                     })}
@@ -1601,13 +1596,13 @@ export async function CategoryCatalogContent({
                       variant={!activeBankType ? 'primary' : 'outline'}
                       asChild
                     >
-                      <Link
+                      <IntentLink
                         href={buildFilterHref(basePath, rawSearch, {
                           type: null,
                         })}
                       >
                         {t('sidebar.allBankTypes')}
-                      </Link>
+                      </IntentLink>
                     </Button>
                     {bankTypeFacets.map((facet) => {
                       const active = activeBankType === facet.bank_type;
@@ -1621,13 +1616,13 @@ export async function CategoryCatalogContent({
                           variant={active ? 'primary' : 'outline'}
                           asChild
                         >
-                          <Link
+                          <IntentLink
                             href={buildFilterHref(basePath, rawSearch, {
                               type: active ? null : facet.bank_type,
                             })}
                           >
                             {label} ({formatNumber(facet.bank_count, locale)})
-                          </Link>
+                          </IntentLink>
                         </Button>
                       );
                     })}
@@ -1647,13 +1642,13 @@ export async function CategoryCatalogContent({
                         }
                         asChild
                       >
-                        <Link
+                        <IntentLink
                           href={buildFilterHref(basePath, rawSearch, {
                             type: null,
                           })}
                         >
                           {t('sidebar.allHostingProviderTypes')}
-                        </Link>
+                        </IntentLink>
                       </Button>
                       {hostingProviderTypeFacets.map((facet) => {
                         const active =
@@ -1671,7 +1666,7 @@ export async function CategoryCatalogContent({
                             variant={active ? 'primary' : 'outline'}
                             asChild
                           >
-                            <Link
+                            <IntentLink
                               href={buildFilterHref(basePath, rawSearch, {
                                 type: active
                                   ? null
@@ -1680,7 +1675,7 @@ export async function CategoryCatalogContent({
                             >
                               {label} (
                               {formatNumber(facet.provider_count, locale)})
-                            </Link>
+                            </IntentLink>
                           </Button>
                         );
                       })}
@@ -1700,13 +1695,13 @@ export async function CategoryCatalogContent({
                         }
                         asChild
                       >
-                        <Link
+                        <IntentLink
                           href={buildFilterHref(basePath, rawSearch, {
                             type: null,
                           })}
                         >
                           {t('sidebar.allTelecomProviderTypes')}
-                        </Link>
+                        </IntentLink>
                       </Button>
                       {telecomProviderTypeFacets.map((facet) => {
                         const active =
@@ -1724,7 +1719,7 @@ export async function CategoryCatalogContent({
                             variant={active ? 'primary' : 'outline'}
                             asChild
                           >
-                            <Link
+                            <IntentLink
                               href={buildFilterHref(basePath, rawSearch, {
                                 type: active
                                   ? null
@@ -1733,7 +1728,7 @@ export async function CategoryCatalogContent({
                             >
                               {label} (
                               {formatNumber(facet.provider_count, locale)})
-                            </Link>
+                            </IntentLink>
                           </Button>
                         );
                       })}
@@ -1780,30 +1775,30 @@ export async function CategoryCatalogContent({
                     <div className="flex flex-wrap justify-center gap-[8px]">
                       {activeChips.length > 0 && (
                         <Button variant="primary" size="sm" wrap asChild>
-                          <Link href={clearFiltersHref}>
+                          <IntentLink href={clearFiltersHref}>
                             {t('page.resetFiltersBtn')}
-                          </Link>
+                          </IntentLink>
                         </Button>
                       )}
                       {facets.totalUnfiltered === 0 ? (
                         <Button variant="primary" size="sm" wrap asChild>
-                          <Link href="/leaderboard">
+                          <IntentLink href="/leaderboard">
                             {t('page.browseLeaderboardBtn')}
-                          </Link>
+                          </IntentLink>
                         </Button>
                       ) : (
                         categorySlug !== 'smartphones' && (
                           <Button variant="primary" size="sm" wrap asChild>
-                            <Link href="/smartphones">
+                            <IntentLink href="/smartphones">
                               {t('page.browseSmartphonesBtn')}
-                            </Link>
+                            </IntentLink>
                           </Button>
                         )
                       )}
                       <Button variant="outline" size="sm" wrap asChild>
-                        <Link href="/merchants">
+                        <IntentLink href="/merchants">
                           {t('page.merchantProfilesBtn')}
-                        </Link>
+                        </IntentLink>
                       </Button>
                     </div>
                   </Card>
@@ -1921,7 +1916,7 @@ export async function CategoryCatalogContent({
                       if (chip) {
                         cardSpecs.push({
                           key: 'chip',
-                          icon: <BsCpu aria-hidden="true" />,
+                          icon: <CatalogUiIcon name="cpu" aria-hidden="true" />,
                           label: localizeSpecValue(String(chip), locale),
                         });
                       }
@@ -1949,11 +1944,14 @@ export async function CategoryCatalogContent({
                           key: 'screen',
                           icon:
                             categorySlug === 'tvs' ? (
-                              <BsTv aria-hidden="true" />
+                              <CatalogUiIcon name="tv" aria-hidden="true" />
                             ) : categorySlug === 'monitors' ? (
-                              <BsDisplay aria-hidden="true" />
+                              <CatalogUiIcon
+                                name="display"
+                                aria-hidden="true"
+                              />
                             ) : (
-                              <BsPhone aria-hidden="true" />
+                              <CatalogUiIcon name="phone" aria-hidden="true" />
                             ),
                           label: String(screen),
                         });
@@ -1961,7 +1959,12 @@ export async function CategoryCatalogContent({
                       if (item.battery_mah) {
                         cardSpecs.push({
                           key: 'battery',
-                          icon: <BsBatteryHalf aria-hidden="true" />,
+                          icon: (
+                            <CatalogUiIcon
+                              name="batteryHalf"
+                              aria-hidden="true"
+                            />
+                          ),
                           label: `${item.battery_mah} mAh${
                             fastChargeW ? ` · ${fastChargeW}W` : ''
                           }`,
@@ -2047,13 +2050,15 @@ export async function CategoryCatalogContent({
                       (products.length === 0 ? (
                         // Past the last page: go back to the start.
                         <Button variant="outline" size="sm" asChild>
-                          <Link href={pageHref(1)}>{t('page.firstPage')}</Link>
+                          <IntentLink href={pageHref(1)}>
+                            {t('page.firstPage')}
+                          </IntentLink>
                         </Button>
                       ) : (
                         <Button variant="outline" size="sm" asChild>
-                          <Link href={pageHref(page - 1)} rel="prev">
+                          <IntentLink href={pageHref(page - 1)} rel="prev">
                             {t('page.prevPage')}
-                          </Link>
+                          </IntentLink>
                         </Button>
                       ))}
                     <span className="text-[13px] text-fg-secondary">
@@ -2061,9 +2066,9 @@ export async function CategoryCatalogContent({
                     </span>
                     {hasNextPage && (
                       <Button variant="outline" size="sm" asChild>
-                        <Link href={pageHref(page + 1)} rel="next">
+                        <IntentLink href={pageHref(page + 1)} rel="next">
                           {t('page.nextPage')}
-                        </Link>
+                        </IntentLink>
                       </Button>
                     )}
                   </nav>
@@ -2091,16 +2096,19 @@ export async function CategoryCatalogContent({
                             })}
                           </div>
                         </div>
-                        <Link href="/deals">
+                        <IntentLink href="/deals">
                           {t('page.viewAllRadarBtn')}
-                          <BsArrowRight aria-hidden="true" />
-                        </Link>
+                          <CatalogUiIcon name="arrowRight" aria-hidden="true" />
+                        </IntentLink>
                       </div>
 
                       {validGenuineDeals.length > 0 && (
                         <>
                           <h3 className="rate-radar-list-title is-good mt-[16px]!">
-                            <BsGraphDownArrow aria-hidden="true" />
+                            <CatalogUiIcon
+                              name="graphDownArrow"
+                              aria-hidden="true"
+                            />
                             {t('page.radarDealsTitle')}
                           </h3>
                           <ul className="rate-radar-list">
@@ -2119,12 +2127,12 @@ export async function CategoryCatalogContent({
                                     size={48}
                                   />
                                   <div className="rate-radar-item-main min-w-0 flex-1 overflow-hidden">
-                                    <Link
+                                    <IntentLink
                                       href={resolveRadarProductHref(g)}
                                       className="truncate rate-wrap-phone"
                                     >
                                       {dealTitle}
-                                    </Link>
+                                    </IntentLink>
                                     <div className="rate-radar-item-meta truncate rate-wrap-phone mt-[2px]">
                                       <StoreBadge
                                         platform={g.platform}
@@ -2160,7 +2168,10 @@ export async function CategoryCatalogContent({
                       {validFakeSaleTraps.length > 0 && (
                         <>
                           <h3 className="rate-radar-list-title is-bad mt-[16px]!">
-                            <BsExclamationTriangle aria-hidden="true" />
+                            <CatalogUiIcon
+                              name="exclamationTriangle"
+                              aria-hidden="true"
+                            />
                             {t('page.radarTrapsTitle')}
                           </h3>
                           <ul className="rate-radar-list">
@@ -2179,12 +2190,12 @@ export async function CategoryCatalogContent({
                                     size={48}
                                   />
                                   <div className="rate-radar-item-main min-w-0 flex-1 overflow-hidden">
-                                    <Link
+                                    <IntentLink
                                       href={resolveRadarProductHref(trap)}
                                       className="truncate rate-wrap-phone"
                                     >
                                       {trapTitle}
-                                    </Link>
+                                    </IntentLink>
                                     <div className="rate-radar-item-meta truncate rate-wrap-phone mt-[2px]">
                                       <StoreBadge
                                         platform={trap.platform}
@@ -2225,7 +2236,10 @@ export async function CategoryCatalogContent({
                         >
                           <div className="rate-radar-spread-head">
                             <h3 className="rate-radar-list-title">
-                              <BsArrowLeftRight aria-hidden="true" />
+                              <CatalogUiIcon
+                                name="arrowLeftRight"
+                                aria-hidden="true"
+                              />
                               {t('page.spreadHeader', {
                                 title: schema.categoryTitle,
                               })}
@@ -2266,12 +2280,12 @@ export async function CategoryCatalogContent({
                                       size={48}
                                     />
                                     <div className="rate-radar-item-main min-w-0 flex-1 overflow-hidden">
-                                      <Link
+                                      <IntentLink
                                         href={resolveRadarProductHref(sp)}
                                         className="truncate rate-wrap-phone"
                                       >
                                         {spTitle}
-                                      </Link>
+                                      </IntentLink>
                                       <div className="rate-radar-item-meta mt-[2px] flex flex-wrap items-center gap-x-[6px] gap-y-[2px]">
                                         <StoreBadge
                                           platform={sp.cheapestPlatform}

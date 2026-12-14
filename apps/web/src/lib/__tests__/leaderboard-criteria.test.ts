@@ -1966,14 +1966,19 @@ test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar 
     path.join(webSrcDir, 'app/[locale]/smartphones/page.tsx'),
     'utf8'
   );
-  const bsIconTags = [...smartphonesPageSrc.matchAll(/<Bs[A-Z]\w*[^>]*>/g)].map(
-    (m) => m[0]
+  assert.doesNotMatch(
+    smartphonesPageSrc,
+    /\bfrom\s+['"]react-icons\/bs['"]|<Bs[A-Z]\w*/,
+    'smartphones/page.tsx must not import or render react-icons/bs'
   );
+  const catalogUiIconTags = [
+    ...smartphonesPageSrc.matchAll(/<CatalogUiIcon\b[^>]*>/g),
+  ].map((m) => m[0]);
   assert.ok(
-    bsIconTags.length >= 11,
-    'smartphones/page.tsx decorative Bs* icons matched'
+    catalogUiIconTags.length >= 11,
+    'smartphones/page.tsx decorative CatalogUiIcon tags matched'
   );
-  for (const tag of bsIconTags) {
+  for (const tag of catalogUiIconTags) {
     assert.match(
       tag,
       /\baria-hidden="true"/,
