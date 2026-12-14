@@ -119,9 +119,9 @@ function sanitizeMarkdownCell(value: unknown, fallback = '-'): string {
     .replace(LEADERBOARD_CONTROL_CHARS_RE, ' ')
     .replace(/\|/g, '-')
     .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 160);
-  return cleaned || fallback;
+    .trim();
+  const sliced = Array.from(cleaned).slice(0, 160).join('');
+  return sliced || fallback;
 }
 
 function formatActiveScore(
