@@ -849,17 +849,28 @@ async function runTests() {
     'app/[locale]/components/navbar/NavbarDarkDynamic.tsx',
     'app/[locale]/components/back-to-top.tsx',
     'components/compare/CompareTrayBar.tsx',
-    'components/home/HeroSearchInspector.tsx',
+    'components/home/LazyHeroSearchInspector.tsx',
   ]) {
     assert.ok(
       discoveredRelRoots.includes(requiredRoot),
       `Expected Home shell client graph discovery to include ${requiredRoot}`
     );
   }
+  assert.equal(
+    discoveredRelRoots.includes('components/home/HeroSearchInspector.tsx'),
+    false,
+    'Home (/) must defer HeroSearchInspector behind LazyHeroSearchInspector (DOS/Rate#4037)'
+  );
+  assert.equal(
+    discoveredRelRoots.includes('components/home/HeroSearchSsrFacade.tsx'),
+    false,
+    'HeroSearchSsrFacade must stay a pure Server Component outside the client root graph (DOS/Rate#4037)'
+  );
 
-  // Also include watchlist & deal-radar client leaf hooks that must stay zero-rules.
+  // Also include deferred HeroSearchInspector, watchlist & deal-radar client leaf hooks that must stay zero-rules.
   const clientRootsToCheck = [
     ...discoveredClientRoots,
+    join(srcRoot, 'components/home/HeroSearchInspector.tsx'),
     join(srcRoot, 'components/watchlist/WatchlistQuickToggle.tsx'),
     join(srcRoot, 'components/radar/use-deal-radar.ts'),
   ];
@@ -929,10 +940,68 @@ async function runTests() {
     );
   }
 
+  // 6c. DOS/Rate#4037: Homepage wires LazyHeroSearchInspector + HeroSearchSsrFacade
+  //     inside <HomeHeroMessages> and drops eager HeroSearchInspector + deal-radar-client.
+  const homePageSrc = readFileSync(
+    join(srcRoot, 'app/[locale]/page.tsx'),
+    'utf8'
+  );
+  const heroFacadeSrc = readFileSync(
+    join(homeDir, 'HeroSearchSsrFacade.tsx'),
+    'utf8'
+  );
+  const lazyHeroSrc = readFileSync(
+    join(homeDir, 'LazyHeroSearchInspector.tsx'),
+    'utf8'
+  );
+  const homePageSpecs = extractStaticRuntimeSpecifiers(homePageSrc);
+  assert.equal(
+    homePageSpecs.includes('@/components/home/HeroSearchInspector'),
+    false,
+    'app/[locale]/page.tsx must not statically import HeroSearchInspector (DOS/Rate#4037)'
+  );
+  assert.ok(
+    homePageSpecs.includes('@/components/home/LazyHeroSearchInspector') &&
+      homePageSpecs.includes('@/components/home/HeroSearchSsrFacade'),
+    'app/[locale]/page.tsx must statically import LazyHeroSearchInspector and HeroSearchSsrFacade'
+  );
+  assert.match(
+    homePageSrc,
+    /<HomeHeroMessages[\s\S]*?<LazyHeroSearchInspector[\s\S]*?ssrFallback=\{<HeroSearchSsrFacade\s*\/>\}/,
+    'app/[locale]/page.tsx must render LazyHeroSearchInspector with HeroSearchSsrFacade inside HomeHeroMessages'
+  );
+  assert.equal(
+    isUseClientFile(heroFacadeSrc),
+    false,
+    'HeroSearchSsrFacade.tsx must be a pure Server Component with zero "use client" directive'
+  );
+  assert.equal(
+    isUseClientFile(lazyHeroSrc),
+    true,
+    'LazyHeroSearchInspector.tsx must carry a "use client" directive'
+  );
+  assert.deepEqual(
+    extractStaticRuntimeSpecifiers(lazyHeroSrc),
+    ['react'],
+    'LazyHeroSearchInspector.tsx must keep React-only static runtime imports (0 B HeroSearchInspector / deal-radar-client on initial paint)'
+  );
+  assert.match(
+    lazyHeroSrc,
+    /import\(\s*['"]\.\/HeroSearchInspector['"]\s*\)/,
+    'LazyHeroSearchInspector.tsx must dynamically import ./HeroSearchInspector'
+  );
+  assert.match(
+    lazyHeroSrc,
+    /React\.lazy\(/,
+    'LazyHeroSearchInspector.tsx must use React.lazy'
+  );
+
   // 7. Source hygiene on homepage CWV files (no em/en dashes, no /10).
   for (const [label, src] of [
     ['HomeIcon.tsx', homeIconSrc],
     ['HeroSearchInspector.tsx', heroSearchSrc],
+    ['HeroSearchSsrFacade.tsx', heroFacadeSrc],
+    ['LazyHeroSearchInspector.tsx', lazyHeroSrc],
     ['HeroInspectPanel.tsx', heroInspectSrc],
     [
       'HomeHeroMessages.tsx',
