@@ -54,6 +54,7 @@ import ContentText from '@/components/elementary/ContentText';
 import StoreBadge, { StoreLogoIcon } from '@/components/elementary/StoreBadge';
 import MerchantAvatar from '@/components/merchants/MerchantAvatar';
 import { MerchantDirectoryIcon } from '@/components/merchants/MerchantDirectoryIcon';
+import styles from './MerchantDirectoryExplorer.module.css';
 import { sanitizeMerchantLogoUrl } from '@/lib/merchant-logo';
 import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
 
@@ -90,6 +91,8 @@ import { Select } from '@/components/ui/select';
 const EXPORT_PAGE_SIZE = 500;
 export const MAX_MERCHANT_EXPORT_PAGES = 20;
 export const CURATED_HIGHLIGHTS_LIMIT = 8;
+const ABOVE_THE_FOLD_EAGER_AVATAR_COUNT = 2;
+const DEFERRED_MERCHANT_CARD_START_INDEX = 6;
 const MAX_DIRECTORY_ITEMS = 2_000;
 const MAX_DIRECTORY_COUNT = 10_000_000;
 const MAX_DIRECTORY_PLATFORMS = 100;
@@ -2130,7 +2133,7 @@ export default function MerchantDirectoryExplorer({
       ) : (
         <>
           <div className="grid grid-cols-1 gap-[20px] lg:grid-cols-2 lg:gap-[24px]">
-            {cardsToRender.map((merchant) => {
+            {cardsToRender.map((merchant, cardIndex) => {
               const dosafeDisplay = merchantDirectoryDosafeDisplay(merchant);
               const reviewDisplay =
                 merchantDirectoryReviewRiskDisplay(merchant);
@@ -2153,11 +2156,22 @@ export default function MerchantDirectoryExplorer({
               const safeProductCount = sanitizeMerchantDirectoryCount(
                 merchant.product_count
               );
+              const isDeferredCard =
+                cardIndex >= DEFERRED_MERCHANT_CARD_START_INDEX;
 
               return (
                 <Card
                   key={merchant.id}
-                  className="rate-card flex h-full flex-col p-[16px] shadow-xs md:p-[24px]"
+                  className={
+                    isDeferredCard
+                      ? [
+                          'rate-card flex h-full flex-col p-[16px] shadow-xs md:p-[24px]',
+                          styles.merchantCardDeferred,
+                        ]
+                          .filter(Boolean)
+                          .join(' ')
+                      : 'rate-card flex h-full flex-col p-[16px] shadow-xs md:p-[24px]'
+                  }
                   data-merchant-id={merchant.id}
                 >
                   <div className="mb-[16px] flex flex-wrap items-start justify-between gap-[12px]">
@@ -2167,6 +2181,14 @@ export default function MerchantDirectoryExplorer({
                         platform={merchant.platform}
                         logoUrl={merchant.logo_url}
                         size="lg"
+                        loading={
+                          cardIndex < ABOVE_THE_FOLD_EAGER_AVATAR_COUNT
+                            ? 'eager'
+                            : 'lazy'
+                        }
+                        {...(cardIndex === 0
+                          ? { fetchPriority: 'high' as const }
+                          : {})}
                       />
                       <div className="min-w-0">
                         <div className="mb-[4px] flex flex-wrap items-center gap-[8px]">
