@@ -18,7 +18,6 @@
 /** Single-segment pages without `force-dynamic`: cached. The home page `/` is cached too. */
 export const CACHED_STATIC_PAGE_SEGMENTS: readonly string[] = [
   'about-us',
-  'businesses',
   'categories',
   'contact-us',
   'developers',
