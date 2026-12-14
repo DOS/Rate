@@ -1,6 +1,12 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import {
   hasReviewRiskEvidence,
@@ -33,7 +39,16 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { TableContainer } from '@/components/ui/table';
-import { Link, useRouter } from '@/lib/navigation';
+import { IntentLink } from '@/components/elementary/IntentLink';
+import MerchantAvatar from '@/components/merchants/MerchantAvatar';
+import {
+  HAS_LONE_SURROGATE_RE,
+  UNSAFE_OBJECT_KEYS,
+  safeIsArray,
+  sliceUtf16Safe,
+  stripLoneSurrogates,
+} from '@/lib/client-guards';
+import { extractMerchantLogoUrl } from '@/lib/merchant-logo';
 import {
   MAX_VALID_VND_PRICE,
   getMasterProductCategorySlug,
@@ -79,7 +94,6 @@ import {
   BsSearch,
   BsShieldCheck,
   BsShieldExclamation,
-  BsShop,
 } from 'react-icons/bs';
 import ContentText from '@/components/elementary/ContentText';
 import SpecText from '@/components/elementary/SpecText';
@@ -122,6 +136,312 @@ import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
 
 const INSPECT_CONTROL_CHARS_RE = /\p{Cc}+/gu;
+const INSPECT_BIDI_AND_FORMAT_RE =
+  /[\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]+/g;
+const INSPECT_HAS_CONTROL_OR_BIDI_RE =
+  /[\p{Cc}\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/u;
+
+export const CANONICAL_INSPECT_PATH = '/inspect';
+const CANONICAL_INSPECT_PATH_RE = /^(?:\/(?:vi|en|cs))?\/inspect\/?$/i;
+const MAX_INSPECT_URL_PART_LEN = 2_048;
+const MAX_INSPECT_RAW_SEARCH_LEN = 16_384;
+const MAX_INSPECT_PRESERVED_PARAMS = 64;
+const MAX_INSPECT_SEARCH_PARAMS_SCAN = 512;
+
+export interface InspectLocationLike {
+  readonly pathname: string;
+  readonly search: string;
+  readonly hash: string;
+}
+
+export interface InspectHistoryLike {
+  readonly state: unknown;
+  pushState: (data: unknown, unused: string, url?: string | URL | null) => void;
+  replaceState: (
+    data: unknown,
+    unused: string,
+    url?: string | URL | null
+  ) => void;
+}
+
+export type InspectHistorySyncMode = 'push' | 'replace';
+
+export type InspectPopStateAction =
+  | { readonly kind: 'ignore' }
+  | { readonly kind: 'inspect'; readonly query: string }
+  | { readonly kind: 'restore_initial'; readonly query: string }
+  | { readonly kind: 'clear' };
+
+function readInspectHostProp(obj: object, key: string): unknown {
+  try {
+    return (obj as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+}
+
+function sanitizeInspectHash(rawHash: unknown): string {
+  if (
+    typeof rawHash !== 'string' ||
+    rawHash.length === 0 ||
+    HAS_LONE_SURROGATE_RE.test(rawHash)
+  ) {
+    return '';
+  }
+  const cleaned = sliceUtf16Safe(
+    rawHash
+      .replace(INSPECT_BIDI_AND_FORMAT_RE, '')
+      .replace(INSPECT_CONTROL_CHARS_RE, '')
+      .trim(),
+    MAX_INSPECT_URL_PART_LEN
+  );
+  return cleaned.startsWith('#') ? cleaned : '';
+}
+
+export function isInspectPathname(rawPathname: unknown): boolean {
+  if (
+    typeof rawPathname !== 'string' ||
+    rawPathname.length === 0 ||
+    rawPathname.length > MAX_INSPECT_URL_PART_LEN ||
+    HAS_LONE_SURROGATE_RE.test(rawPathname) ||
+    INSPECT_HAS_CONTROL_OR_BIDI_RE.test(rawPathname) ||
+    rawPathname.includes('\\') ||
+    rawPathname.includes('?') ||
+    rawPathname.includes('#')
+  ) {
+    return false;
+  }
+  return CANONICAL_INSPECT_PATH_RE.test(rawPathname.trim());
+}
+
+export function parseInspectQueryFromSearch(
+  rawSearch: string | URLSearchParams | null | undefined
+): string {
+  if (rawSearch == null) return '';
+  try {
+    let params: URLSearchParams;
+    if (rawSearch instanceof URLSearchParams) {
+      params = rawSearch;
+    } else if (typeof rawSearch === 'string') {
+      const stripped = rawSearch.startsWith('?')
+        ? rawSearch.slice(1)
+        : rawSearch;
+      if (!stripped || stripped.length > MAX_INSPECT_RAW_SEARCH_LEN) {
+        return '';
+      }
+      params = new URLSearchParams(stripped);
+    } else {
+      return '';
+    }
+    const primary = sanitizeInspectQuery(params.get('q'));
+    if (primary) return primary;
+    return sanitizeInspectQuery(params.get('url'));
+  } catch {
+    return '';
+  }
+}
+
+export function buildInspectHistoryHref(
+  query: unknown,
+  options?: {
+    readonly currentSearch?: string | URLSearchParams | null;
+    readonly hash?: string | null;
+  }
+): string {
+  const nextParams = new URLSearchParams();
+  const rawCurrent = options?.currentSearch;
+  if (rawCurrent != null) {
+    try {
+      let existing: URLSearchParams | null = null;
+      if (rawCurrent instanceof URLSearchParams) {
+        existing = rawCurrent;
+      } else if (typeof rawCurrent === 'string') {
+        const stripped = rawCurrent.startsWith('?')
+          ? rawCurrent.slice(1)
+          : rawCurrent;
+        if (stripped && stripped.length <= MAX_INSPECT_RAW_SEARCH_LEN) {
+          existing = new URLSearchParams(stripped);
+        }
+      }
+      if (existing) {
+        let kept = 0;
+        let scanned = 0;
+        for (const [k, v] of existing.entries()) {
+          scanned += 1;
+          if (
+            scanned > MAX_INSPECT_SEARCH_PARAMS_SCAN ||
+            kept >= MAX_INSPECT_PRESERVED_PARAMS
+          ) {
+            break;
+          }
+          const lower = k.toLowerCase();
+          if (
+            !k ||
+            lower === 'q' ||
+            lower === 'url' ||
+            UNSAFE_OBJECT_KEYS.has(lower) ||
+            k.length > 256 ||
+            v.length > MAX_INSPECT_URL_PART_LEN ||
+            HAS_LONE_SURROGATE_RE.test(k) ||
+            HAS_LONE_SURROGATE_RE.test(v) ||
+            INSPECT_HAS_CONTROL_OR_BIDI_RE.test(k) ||
+            INSPECT_HAS_CONTROL_OR_BIDI_RE.test(v)
+          ) {
+            continue;
+          }
+          nextParams.append(k, v);
+          kept += 1;
+        }
+      }
+    } catch {
+      // Ignore malformed currentSearch and preserve no extra params.
+    }
+  }
+
+  const cleanQuery = sanitizeInspectQuery(query);
+  if (cleanQuery) {
+    nextParams.set('q', cleanQuery);
+  }
+  const qs = nextParams.toString();
+  const hash = sanitizeInspectHash(options?.hash);
+  return `${CANONICAL_INSPECT_PATH}${qs ? `?${qs}` : ''}${hash}`;
+}
+
+/**
+ * Syncs `/inspect` query state directly via the browser History API
+ * (`pushState` for new queries, `replaceState` for canonicalizing identical
+ * queries or explicit replace) without triggering a redundant Next.js
+ * `force-dynamic` SSR re-fetch.
+ */
+export function syncInspectHistory(
+  locationLike: InspectLocationLike | null | undefined,
+  historyLike: InspectHistoryLike | null | undefined,
+  query: unknown,
+  mode: InspectHistorySyncMode = 'push'
+): InspectHistorySyncMode | null {
+  if (
+    locationLike === null ||
+    typeof locationLike !== 'object' ||
+    safeIsArray(locationLike) ||
+    historyLike === null ||
+    typeof historyLike !== 'object' ||
+    safeIsArray(historyLike)
+  ) {
+    return null;
+  }
+  const pathname = readInspectHostProp(locationLike, 'pathname');
+  const search = readInspectHostProp(locationLike, 'search');
+  const hash = readInspectHostProp(locationLike, 'hash');
+  if (
+    typeof pathname !== 'string' ||
+    typeof search !== 'string' ||
+    typeof hash !== 'string' ||
+    !isInspectPathname(pathname) ||
+    HAS_LONE_SURROGATE_RE.test(hash)
+  ) {
+    return null;
+  }
+
+  const cleanQuery = sanitizeInspectQuery(query);
+  const currentQuery = parseInspectQueryFromSearch(search);
+  const currentHref = `${pathname}${search}${hash}`;
+  const nextHref = buildInspectHistoryHref(cleanQuery, {
+    currentSearch: search,
+    hash,
+  });
+  if (nextHref === currentHref) {
+    return null;
+  }
+
+  const effectiveMode: InspectHistorySyncMode =
+    mode === 'replace' || currentQuery === cleanQuery ? 'replace' : 'push';
+  const methodKey = effectiveMode === 'push' ? 'pushState' : 'replaceState';
+  const historyFn = readInspectHostProp(historyLike, methodKey);
+  if (typeof historyFn !== 'function') {
+    return null;
+  }
+
+  const historyState = readInspectHostProp(historyLike, 'state') ?? null;
+  try {
+    (
+      historyFn as (
+        data: unknown,
+        unused: string,
+        url?: string | URL | null
+      ) => void
+    ).call(historyLike, historyState, '', nextHref);
+    return effectiveMode;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveInspectPopStateAction(params: {
+  readonly pathname: unknown;
+  readonly search: unknown;
+  readonly currentCommittedQuery: string;
+  readonly initialQuery: string;
+  readonly hasInitialInspection: boolean;
+  readonly defaultSampleQuery?: string;
+}): InspectPopStateAction {
+  if (!isInspectPathname(params.pathname)) {
+    return { kind: 'ignore' };
+  }
+  const nextQuery = parseInspectQueryFromSearch(
+    typeof params.search === 'string' ||
+      params.search instanceof URLSearchParams
+      ? params.search
+      : ''
+  );
+  const currentClean = sanitizeInspectQuery(params.currentCommittedQuery);
+  if (nextQuery) {
+    if (nextQuery === currentClean) {
+      return { kind: 'ignore' };
+    }
+    return { kind: 'inspect', query: nextQuery };
+  }
+  if (!currentClean) {
+    return { kind: 'ignore' };
+  }
+  const initialClean = sanitizeInspectQuery(params.initialQuery);
+  if (!initialClean && params.hasInitialInspection) {
+    const fallbackQuery =
+      sanitizeInspectQuery(params.defaultSampleQuery) ||
+      SAMPLE_AUDIT_URLS[0]!.query;
+    return { kind: 'restore_initial', query: fallbackQuery };
+  }
+  return { kind: 'clear' };
+}
+
+export function resolveInspectMerchantLogoUrl(
+  merchantRecord: unknown
+): string | null {
+  return extractMerchantLogoUrl(merchantRecord);
+}
+
+export function resolveInspectOfferMerchantLogoUrl(
+  offer:
+    | {
+        readonly merchant?: { readonly id?: string | null } | null;
+      }
+    | null
+    | undefined,
+  fallbackMerchant?: {
+    readonly id?: string | null;
+    readonly logo_url?: string | null;
+  } | null
+): string | null {
+  const direct = extractMerchantLogoUrl(offer?.merchant);
+  if (direct) return direct;
+  if (
+    offer?.merchant?.id &&
+    fallbackMerchant?.id &&
+    offer.merchant.id === fallbackMerchant.id
+  ) {
+    return extractMerchantLogoUrl(fallbackMerchant);
+  }
+  return null;
+}
 
 export type InspectProductTitleInput = Parameters<
   typeof formatProductDisplayTitle
@@ -148,12 +468,14 @@ export function resolveInspectProductDisplayName(
 
 export function sanitizeInspectQuery(rawQuery: unknown, maxLen = 512): string {
   if (typeof rawQuery !== 'string') return '';
-  const cleaned = rawQuery
+  const cleaned = stripLoneSurrogates(rawQuery)
     .replace(INSPECT_CONTROL_CHARS_RE, ' ')
     .replace(/`+/g, "'")
     .replace(/\s+/g, ' ')
     .trim();
-  return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
+  return cleaned.length > maxLen
+    ? sliceUtf16Safe(cleaned, maxLen).trim()
+    : cleaned;
 }
 
 function parseInspectFiniteNumber(value: unknown): number | null {
@@ -1486,10 +1808,10 @@ export default function DeepInspectWorkspace({
   const tVerdict = useTranslations('priceVerdict');
   const tOffers = useTranslations('productDetail');
   const locale = useLocale();
-  const router = useRouter();
+  const initialCleanQuery = sanitizeInspectQuery(initialQuery);
 
   const [queryInput, setQueryInput] = useState(
-    initialQuery || SAMPLE_AUDIT_URLS[0]!.query
+    initialCleanQuery || SAMPLE_AUDIT_URLS[0]!.query
   );
   const [result, setResult] = useState<UrlInspectionResult | null>(
     initialInspection
@@ -1501,60 +1823,195 @@ export default function DeepInspectWorkspace({
   const radarIndex = useDealRadarIndex();
   const mountedRef = useRef(true);
   const inspectAbortRef = useRef<AbortController | null>(null);
+  const inspectRequestSeqRef = useRef(0);
+  const committedQueryRef = useRef(initialCleanQuery);
+  const pendingLiveSyncRef = useRef(false);
+  const prevInitialPropsRef = useRef({
+    query: initialCleanQuery,
+    inspection: initialInspection,
+  });
+
+  const abortActiveInspection = useCallback(() => {
+    inspectRequestSeqRef.current += 1;
+    inspectAbortRef.current?.abort();
+    inspectAbortRef.current = null;
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      inspectAbortRef.current?.abort();
-      inspectAbortRef.current = null;
+      abortActiveInspection();
     };
-  }, []);
+  }, [abortActiveInspection]);
 
-  const runInspection = async (targetQuery: string) => {
-    const clean = sanitizeInspectQuery(targetQuery);
-    if (!clean) return;
-    await startDeepInspectionFetch(clean, locale, inspectAbortRef, {
-      isMounted: () => mountedRef.current,
-      onStart: () => {
-        setLoading(true);
-        setErrorMsg(null);
-      },
-      onSuccess: (data) => {
-        setResult(data);
-      },
-      onInspectError: () => {
-        setErrorMsg(t('errInspectFailed'));
-      },
-      onNetworkError: () => {
-        setErrorMsg(t('errNetwork'));
-      },
-      onClearLoading: () => {
-        setLoading(false);
-      },
-    });
-  };
+  const runInspection = useCallback(
+    async (targetQuery: string) => {
+      const clean = sanitizeInspectQuery(targetQuery);
+      if (!clean) return;
+      const requestSeq = ++inspectRequestSeqRef.current;
+      const isCurrentSeq = () =>
+        mountedRef.current && inspectRequestSeqRef.current === requestSeq;
+      await startDeepInspectionFetch(clean, locale, inspectAbortRef, {
+        isMounted: isCurrentSeq,
+        onStart: () => {
+          if (!isCurrentSeq()) return;
+          setLoading(true);
+          setErrorMsg(null);
+        },
+        onSuccess: (data) => {
+          if (!isCurrentSeq()) return;
+          pendingLiveSyncRef.current = false;
+          setResult(data);
+        },
+        onInspectError: () => {
+          if (!isCurrentSeq()) return;
+          pendingLiveSyncRef.current = false;
+          setErrorMsg(t('errInspectFailed'));
+        },
+        onNetworkError: () => {
+          if (!isCurrentSeq()) return;
+          pendingLiveSyncRef.current = false;
+          setErrorMsg(t('errNetwork'));
+        },
+        onClearLoading: () => {
+          if (!isCurrentSeq()) return;
+          pendingLiveSyncRef.current = false;
+          setLoading(false);
+        },
+      });
+    },
+    [locale, t]
+  );
+
+  // Resync local state when Next.js delivers updated SSR props (e.g. Link navigation).
+  useEffect(() => {
+    const prev = prevInitialPropsRef.current;
+    if (
+      prev.query === initialCleanQuery &&
+      prev.inspection === initialInspection
+    ) {
+      return;
+    }
+    prevInitialPropsRef.current = {
+      query: initialCleanQuery,
+      inspection: initialInspection,
+    };
+    abortActiveInspection();
+    pendingLiveSyncRef.current = false;
+    committedQueryRef.current = initialCleanQuery;
+    setQueryInput(initialCleanQuery || SAMPLE_AUDIT_URLS[0]!.query);
+    setResult(initialInspection);
+    setLoading(false);
+    setErrorMsg(null);
+  }, [initialCleanQuery, initialInspection, abortActiveInspection]);
 
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        if (isInspectPathname(window.location.pathname)) {
+          const liveQuery = parseInspectQueryFromSearch(window.location.search);
+          if (
+            liveQuery &&
+            (liveQuery !== committedQueryRef.current ||
+              pendingLiveSyncRef.current)
+          ) {
+            pendingLiveSyncRef.current = true;
+            committedQueryRef.current = liveQuery;
+            setQueryInput(liveQuery);
+            void runInspection(liveQuery);
+            return;
+          }
+        }
+      } catch {
+        // Ignore restricted location access on mount.
+      }
+    }
     if (!initialInspection && queryInput) {
       void runInspection(queryInput);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Synchronize input and inspection state cleanly on browser Back/Forward.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePopState = () => {
+      try {
+        const action = resolveInspectPopStateAction({
+          pathname: window.location.pathname,
+          search: window.location.search,
+          currentCommittedQuery: committedQueryRef.current,
+          initialQuery: initialCleanQuery,
+          hasInitialInspection: initialInspection !== null,
+          defaultSampleQuery: SAMPLE_AUDIT_URLS[0]!.query,
+        });
+        if (action.kind === 'ignore') {
+          return;
+        }
+        pendingLiveSyncRef.current = false;
+        if (action.kind === 'inspect') {
+          committedQueryRef.current = action.query;
+          setQueryInput(action.query);
+          void runInspection(action.query);
+          return;
+        }
+        abortActiveInspection();
+        committedQueryRef.current = '';
+        setLoading(false);
+        setErrorMsg(null);
+        if (action.kind === 'restore_initial') {
+          setQueryInput(action.query);
+          setResult(initialInspection);
+        } else {
+          setQueryInput('');
+          setResult(null);
+        }
+      } catch {
+        // Ignore restricted location access on popstate.
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+    };
+  }, [
+    initialCleanQuery,
+    initialInspection,
+    runInspection,
+    abortActiveInspection,
+  ]);
+
+  const syncHistoryUrl = (
+    targetQuery: string,
+    mode: InspectHistorySyncMode
+  ) => {
+    if (typeof window === 'undefined') return;
+    try {
+      syncInspectHistory(window.location, window.history, targetQuery, mode);
+    } catch {
+      // Ignore history errors in restricted browser environments.
+    }
+  };
+
   const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const clean = sanitizeInspectQuery(queryInput);
     if (!clean) return;
-    router.replace(`/inspect?q=${encodeURIComponent(clean)}`);
+    pendingLiveSyncRef.current = false;
+    setQueryInput(clean);
+    committedQueryRef.current = clean;
+    syncHistoryUrl(clean, 'push');
     await runInspection(clean);
   };
 
   const handleSelectSample = async (sampleQuery: string) => {
     const clean = sanitizeInspectQuery(sampleQuery);
     if (!clean) return;
+    pendingLiveSyncRef.current = false;
     setQueryInput(clean);
-    router.replace(`/inspect?q=${encodeURIComponent(clean)}`);
+    committedQueryRef.current = clean;
+    syncHistoryUrl(clean, 'push');
     await runInspection(clean);
   };
 
@@ -2684,13 +3141,13 @@ export default function DeepInspectWorkspace({
                         <span className="text-[12px] font-semibold tracking-[0.03em] text-fg-secondary uppercase">
                           {t('radarSectionBadge')}
                         </span>
-                        <Link
+                        <IntentLink
                           href="/deals"
                           data-slot="link"
                           className="inline-flex min-h-[44px] items-center text-[13px] font-semibold text-ink-primary no-underline hover:underline sm:min-h-[24px]"
                         >
                           {t('openDealRadarLink')}
-                        </Link>
+                        </IntentLink>
                       </div>
                       <div className="flex flex-wrap items-center gap-[8px]">
                         {matchedGenuineDeal &&
@@ -2926,10 +3383,10 @@ export default function DeepInspectWorkspace({
                       className="min-h-[44px] sm:min-h-9"
                       asChild
                     >
-                      <Link href={productHref}>
+                      <IntentLink href={productHref}>
                         <span>{t('viewFullSpecsBtn')}</span>
                         <BsArrowRight aria-hidden="true" />
-                      </Link>
+                      </IntentLink>
                     </Button>
                   </div>
                 </Card>
@@ -2997,23 +3454,40 @@ export default function DeepInspectWorkspace({
                                 data-label={t('colMerchant')}
                                 className="overflow-hidden px-[12px] py-[10px] align-middle lg:overflow-visible"
                               >
-                                <div className="font-semibold text-fg-primary">
-                                  {offer.merchant?.name ? (
-                                    <ContentText
-                                      text={offer.merchant.name}
-                                      locale={locale}
-                                    />
-                                  ) : (
-                                    t('unknownShop')
-                                  )}
-                                </div>
-                                <div className="mt-[4px]">
-                                  <Badge
-                                    variant="secondary"
-                                    className="uppercase"
-                                  >
-                                    {resolveInspectOfferPlatform(offer)}
-                                  </Badge>
+                                <div className="flex items-center gap-[10px]">
+                                  <MerchantAvatar
+                                    name={
+                                      offer.merchant?.name || t('unknownShop')
+                                    }
+                                    platform={resolveInspectOfferPlatform(
+                                      offer
+                                    )}
+                                    logoUrl={resolveInspectOfferMerchantLogoUrl(
+                                      offer,
+                                      merchant
+                                    )}
+                                    size="md"
+                                  />
+                                  <div className="min-w-0">
+                                    <div className="font-semibold text-fg-primary">
+                                      {offer.merchant?.name ? (
+                                        <ContentText
+                                          text={offer.merchant.name}
+                                          locale={locale}
+                                        />
+                                      ) : (
+                                        t('unknownShop')
+                                      )}
+                                    </div>
+                                    <div className="mt-[4px]">
+                                      <Badge
+                                        variant="secondary"
+                                        className="uppercase"
+                                      >
+                                        {resolveInspectOfferPlatform(offer)}
+                                      </Badge>
+                                    </div>
+                                  </div>
                                 </div>
                               </td>
                               <td
@@ -3106,11 +3580,11 @@ export default function DeepInspectWorkspace({
                                     className="min-h-[44px] sm:min-h-9"
                                     asChild
                                   >
-                                    <Link
+                                    <IntentLink
                                       href={`/merchants/${offer.merchant.id}`}
                                     >
                                       {t('auditShopBtn')}
-                                    </Link>
+                                    </IntentLink>
                                   </Button>
                                 )}
                               </td>
@@ -3128,27 +3602,31 @@ export default function DeepInspectWorkspace({
               {merchant && (
                 <Card className="p-[20px] shadow-xs sm:p-[24px]">
                   <div className="mb-[16px] flex items-center gap-[8px]">
-                    <BsShop
-                      aria-hidden="true"
-                      className="shrink-0 text-[20px] text-ink-primary"
-                    />
                     <h3 className="m-[0px]! text-[18px]! leading-[1.3]! font-bold! text-fg-primary!">
                       {t('merchantAuditSection')}
                     </h3>
                   </div>
 
-                  <div className="mb-[16px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
-                    <div className="mb-[4px] text-[17px] font-bold text-fg-primary">
-                      <ContentText text={merchant.name} locale={locale} />
-                    </div>
-                    <div className="flex flex-wrap items-center gap-[8px] text-[13px] text-fg-secondary">
-                      <Badge variant="default" className="uppercase">
-                        {merchant.platform}
-                      </Badge>
-                      {merchant.is_official && (
-                        <Badge variant="brand">{t('officialStore')}</Badge>
-                      )}
-                      <span>ID: {merchant.platform_shop_id}</span>
+                  <div className="mb-[16px] flex items-center gap-[12px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
+                    <MerchantAvatar
+                      name={merchant.name || t('unknownShop')}
+                      platform={merchant.platform || 'shopee'}
+                      logoUrl={resolveInspectMerchantLogoUrl(merchant)}
+                      size="md"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="mb-[4px] text-[17px] font-bold text-fg-primary">
+                        <ContentText text={merchant.name} locale={locale} />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-[8px] text-[13px] text-fg-secondary">
+                        <Badge variant="default" className="uppercase">
+                          {merchant.platform}
+                        </Badge>
+                        {merchant.is_official && (
+                          <Badge variant="brand">{t('officialStore')}</Badge>
+                        )}
+                        <span>ID: {merchant.platform_shop_id}</span>
+                      </div>
                     </div>
                   </div>
 
@@ -3220,10 +3698,10 @@ export default function DeepInspectWorkspace({
                     asChild
                     className="min-h-[44px] w-full sm:min-h-10"
                   >
-                    <Link href={`/merchants/${merchant.id}`}>
+                    <IntentLink href={`/merchants/${merchant.id}`}>
                       <BsShieldCheck aria-hidden="true" />
                       {t('viewMerchantProfileBtn')}
-                    </Link>
+                    </IntentLink>
                   </Button>
                 </Card>
               )}
@@ -3344,7 +3822,7 @@ export default function DeepInspectWorkspace({
                       className="min-h-[44px] sm:min-h-9"
                       asChild
                     >
-                      <Link
+                      <IntentLink
                         href={
                           result.canonicalHrefs?.[item.id] ??
                           getMasterProductHref(item)
@@ -3361,7 +3839,7 @@ export default function DeepInspectWorkspace({
                             metadata: item.metadata,
                           })
                         )}
-                      </Link>
+                      </IntentLink>
                     </Button>
                   ))}
                 </div>
