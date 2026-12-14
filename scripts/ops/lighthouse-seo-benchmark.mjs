@@ -39,6 +39,8 @@ export const DEFAULT_CORE_ROUTES = Object.freeze([
 ]);
 export const FORM_FACTORS = Object.freeze(['mobile', 'desktop']);
 export const DEFAULT_MIN_SEO = 90;
+export const CLS_DIAGNOSTIC_THRESHOLD = 0.05;
+export const A11Y_DIAGNOSTIC_THRESHOLD = 100;
 export const DEFAULT_TIMEOUT_S = 120;
 export const MAX_TIMEOUT_S = 300;
 export const MAX_TIMEOUT_MS = MAX_TIMEOUT_S * 1000;
@@ -928,6 +930,212 @@ export function redactApiKey(text, apiKey = '') {
   return sanitizeText(out, MAX_LOG_CHARS);
 }
 
+function sanitizeDiagnosticString(value, maxLen = 160) {
+  if (typeof value !== 'string') return '';
+  return sanitizeText(value.replace(/[\r\n\t]+/g, ' '), maxLen)
+    .replace(/[\u2013\u2014]/g, '-')
+    .trim();
+}
+
+function readDiagnosticNode(rawNode) {
+  if (!isObjectLike(rawNode)) return null;
+  const nodeType = safeOwnGet(rawNode, 'type');
+  if (typeof nodeType === 'string' && nodeType !== 'node') return null;
+  const selector =
+    sanitizeDiagnosticString(safeOwnGet(rawNode, 'selector'), 160) ||
+    sanitizeDiagnosticString(safeOwnGet(rawNode, 'path'), 160);
+  const snippet = sanitizeDiagnosticString(safeOwnGet(rawNode, 'snippet'), 160);
+  const nodeLabel = sanitizeDiagnosticString(
+    safeOwnGet(rawNode, 'nodeLabel'),
+    120
+  );
+  if (!selector && !snippet && !nodeLabel) return null;
+  return {
+    selector: selector || null,
+    snippet: snippet || null,
+    nodeLabel: nodeLabel || null,
+  };
+}
+
+function diagnosticNodeDedupKey(node) {
+  if (node.selector || node.snippet) {
+    return `${node.selector ?? ''}\u0000${node.snippet ?? ''}`;
+  }
+  return `\u0000label\u0000${node.nodeLabel ?? ''}`;
+}
+
+function collectLayoutShiftRows(rawItems, out) {
+  const len = safeArrayLength(rawItems);
+  for (let i = 0; i < len; i += 1) {
+    const entry = safeArrayOwnGet(rawItems, i);
+    if (!entry.exists || !isObjectLike(entry.value)) continue;
+    const item = entry.value;
+    const rawScore = safeOwnGet(item, 'score');
+    const score =
+      typeof rawScore === 'number' && Number.isFinite(rawScore) && rawScore >= 0
+        ? rawScore
+        : null;
+    const node = readDiagnosticNode(safeOwnGet(item, 'node'));
+    if (node) {
+      out.push({
+        score,
+        selector: node.selector,
+        snippet: node.snippet,
+        nodeLabel: node.nodeLabel,
+      });
+    }
+  }
+}
+
+/**
+ * Extracts top layout-shift culprit elements from a Lighthouse Result (LHR).
+ * Supports legacy `layout-shift-elements`, Lighthouse 13+ `layout-shifts`,
+ * and `cls-culprits-insight` nested tables without double-counting.
+ */
+export function extractClsDiagnostics(lhr, maxItems = 5) {
+  if (!isObjectLike(lhr)) return [];
+  const cap = parseBoundedInt(maxItems, 1, 20) ?? 5;
+  const audits = safeOwnGet(lhr, 'audits');
+  if (!isObjectLike(audits)) return [];
+
+  const rows = [];
+  for (const auditId of ['layout-shift-elements', 'layout-shifts']) {
+    const audit = safeOwnGet(audits, auditId);
+    const details = safeOwnGet(audit, 'details');
+    const items = safeOwnGet(details, 'items');
+    collectLayoutShiftRows(items, rows);
+    if (rows.length > 0) break;
+  }
+
+  if (rows.length === 0) {
+    const insight = safeOwnGet(audits, 'cls-culprits-insight');
+    const details = safeOwnGet(insight, 'details');
+    const sections = safeOwnGet(details, 'items');
+    const secLen = safeArrayLength(sections);
+    for (let i = 0; i < secLen; i += 1) {
+      const sEntry = safeArrayOwnGet(sections, i);
+      if (!sEntry.exists || !isObjectLike(sEntry.value)) continue;
+      const sectionItems = safeOwnGet(sEntry.value, 'items');
+      collectLayoutShiftRows(sectionItems, rows);
+    }
+    if (rows.length === 0) {
+      collectLayoutShiftRows(sections, rows);
+    }
+  }
+
+  rows.sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
+  const seen = new Set();
+  const deduped = [];
+  for (const row of rows) {
+    const key = diagnosticNodeDedupKey(row);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(row);
+    if (deduped.length >= cap) break;
+  }
+  return deduped;
+}
+
+/**
+ * Extracts failing accessibility audit IDs and top offending DOM snippets
+ * from a Lighthouse Result (LHR) when accessibility is below 100.
+ */
+export function extractAccessibilityDiagnostics(
+  lhr,
+  maxAudits = 10,
+  maxNodesPerAudit = 5
+) {
+  if (!isObjectLike(lhr)) return [];
+  const auditCap = parseBoundedInt(maxAudits, 1, 50) ?? 10;
+  const nodeCap = parseBoundedInt(maxNodesPerAudit, 1, 20) ?? 5;
+  const categories = safeOwnGet(lhr, 'categories');
+  const a11yCat = safeOwnGet(categories, 'accessibility');
+  const auditRefs = safeOwnGet(a11yCat, 'auditRefs');
+  const audits = safeOwnGet(lhr, 'audits');
+  const refLen = safeArrayLength(auditRefs);
+  if (refLen <= 0 || !isObjectLike(audits)) return [];
+
+  const failing = [];
+  const seenAuditIds = new Set();
+  for (let i = 0; i < refLen; i += 1) {
+    const refEntry = safeArrayOwnGet(auditRefs, i);
+    if (!refEntry.exists || !isObjectLike(refEntry.value)) continue;
+    const rawId = safeOwnGet(refEntry.value, 'id');
+    const id = sanitizeDiagnosticString(rawId, 80);
+    if (!id || seenAuditIds.has(id)) continue;
+
+    const audit = safeOwnGet(audits, id);
+    if (!isObjectLike(audit)) continue;
+    const mode = safeOwnGet(audit, 'scoreDisplayMode');
+    if (
+      mode === 'notApplicable' ||
+      mode === 'manual' ||
+      mode === 'informative'
+    ) {
+      continue;
+    }
+    const rawScore = safeOwnGet(audit, 'score');
+    if (
+      typeof rawScore !== 'number' ||
+      !Number.isFinite(rawScore) ||
+      rawScore < 0 ||
+      rawScore >= 1
+    ) {
+      continue;
+    }
+
+    seenAuditIds.add(id);
+    const rawWeight = safeOwnGet(refEntry.value, 'weight');
+    const weight =
+      typeof rawWeight === 'number' &&
+      Number.isFinite(rawWeight) &&
+      rawWeight >= 0
+        ? rawWeight
+        : 0;
+    const title = sanitizeDiagnosticString(safeOwnGet(audit, 'title'), 160);
+    const details = safeOwnGet(audit, 'details');
+    const detailItems = safeOwnGet(details, 'items');
+    const itemLen = safeArrayLength(detailItems);
+    const items = [];
+    const seenNodes = new Set();
+
+    for (let j = 0; j < itemLen; j += 1) {
+      const dEntry = safeArrayOwnGet(detailItems, j);
+      if (!dEntry.exists || !isObjectLike(dEntry.value)) continue;
+      const rawItem = dEntry.value;
+      const nodeObj = safeOwnGet(rawItem, 'node') ?? rawItem;
+      const node = readDiagnosticNode(nodeObj);
+      if (!node) continue;
+      const explanation =
+        sanitizeDiagnosticString(safeOwnGet(nodeObj, 'explanation'), 260) ||
+        sanitizeDiagnosticString(safeOwnGet(rawItem, 'explanation'), 260);
+      const nodeKey = diagnosticNodeDedupKey(node);
+      if (seenNodes.has(nodeKey)) continue;
+      seenNodes.add(nodeKey);
+      items.push({
+        selector: node.selector,
+        snippet: node.snippet,
+        nodeLabel: node.nodeLabel,
+        explanation: explanation || null,
+      });
+      if (items.length >= nodeCap) break;
+    }
+
+    failing.push({
+      id,
+      title: title || id,
+      weight,
+      score: rawScore,
+      items,
+    });
+  }
+
+  failing.sort((a, b) =>
+    b.weight !== a.weight ? b.weight - a.weight : a.id.localeCompare(b.id)
+  );
+  return failing.slice(0, auditCap);
+}
+
 /** Parses a Lighthouse Result (LHR) object from local Lighthouse or PSI v5. */
 export function parseLighthouseReport(lhr) {
   if (!isObjectLike(lhr)) {
@@ -944,6 +1152,10 @@ export function parseLighthouseReport(lhr) {
         cls: null,
         fcpMs: null,
         speedIndexMs: null,
+      },
+      diagnostics: {
+        layoutShiftElements: [],
+        failingAccessibilityAudits: [],
       },
       runtimeError: 'missing lighthouseResult payload',
     };
@@ -984,19 +1196,35 @@ export function parseLighthouseReport(lhr) {
     return raw;
   };
 
+  const accessibilityScore = readScore('accessibility');
+  const cls = readMetric('cumulative-layout-shift');
+  const layoutShiftElements =
+    cls !== null && cls > CLS_DIAGNOSTIC_THRESHOLD
+      ? extractClsDiagnostics(lhr)
+      : [];
+  const failingAccessibilityAudits =
+    accessibilityScore !== null &&
+    accessibilityScore < A11Y_DIAGNOSTIC_THRESHOLD
+      ? extractAccessibilityDiagnostics(lhr)
+      : [];
+
   return {
     scores: {
       performance: readScore('performance'),
-      accessibility: readScore('accessibility'),
+      accessibility: accessibilityScore,
       bestPractices: readScore('best-practices'),
       seo: readScore('seo'),
     },
     metrics: {
       lcpMs: readMetric('largest-contentful-paint'),
       tbtMs: readMetric('total-blocking-time'),
-      cls: readMetric('cumulative-layout-shift'),
+      cls,
       fcpMs: readMetric('first-contentful-paint'),
       speedIndexMs: readMetric('speed-index'),
+    },
+    diagnostics: {
+      layoutShiftElements,
+      failingAccessibilityAudits,
     },
     runtimeError: runtimeErrMsg || null,
   };
@@ -1407,6 +1635,153 @@ export function evaluateBenchmark(report, opts = {}) {
   };
 }
 
+function formatInlineCode(value, maxLen = 140) {
+  return sanitizeDiagnosticString(safeString(value), maxLen).replace(/`/g, "'");
+}
+
+function collectDiagnosticLines(report) {
+  const out = [];
+  const routes = safeOwnGet(report, 'routes');
+  const routeLen = safeArrayLength(routes);
+  for (let i = 0; i < routeLen; i += 1) {
+    const entry = safeArrayOwnGet(routes, i);
+    if (!entry.exists || !isObjectLike(entry.value)) continue;
+    const route = entry.value;
+    const routePath = formatInlineCode(safeOwnGet(route, 'path') ?? '?', 200);
+    const runs = safeOwnGet(route, 'runs');
+    const runLen = safeArrayLength(runs);
+    for (let j = 0; j < runLen; j += 1) {
+      const rEntry = safeArrayOwnGet(runs, j);
+      if (!rEntry.exists || !isObjectLike(rEntry.value)) continue;
+      const run = rEntry.value;
+      const ff =
+        sanitizeDiagnosticString(
+          safeString(safeOwnGet(run, 'formFactor') ?? '-'),
+          32
+        ).replace(/[[\]`]/g, '') || '-';
+      const scores = safeOwnGet(run, 'scores');
+      const metrics = safeOwnGet(run, 'metrics');
+      const diagnostics = safeOwnGet(run, 'diagnostics');
+      const cls = safeOwnGet(metrics, 'cls');
+      const a11y = safeOwnGet(scores, 'accessibility');
+
+      if (
+        typeof cls === 'number' &&
+        Number.isFinite(cls) &&
+        cls > CLS_DIAGNOSTIC_THRESHOLD
+      ) {
+        const shifts = safeOwnGet(diagnostics, 'layoutShiftElements');
+        const shiftLen = safeArrayLength(shifts);
+        const shiftParts = [];
+        for (let k = 0; k < shiftLen && shiftParts.length < 5; k += 1) {
+          const sEntry = safeArrayOwnGet(shifts, k);
+          if (!sEntry.exists || !isObjectLike(sEntry.value)) continue;
+          const s = sEntry.value;
+          const sScore = formatCls(safeOwnGet(s, 'score'));
+          const selector = formatInlineCode(
+            safeOwnGet(s, 'selector') ?? '',
+            120
+          );
+          const snippet = formatInlineCode(safeOwnGet(s, 'snippet') ?? '', 120);
+          const nodeLabel = formatInlineCode(
+            safeOwnGet(s, 'nodeLabel') ?? '',
+            100
+          );
+          const target =
+            selector && snippet
+              ? `\`${selector}\` (\`${snippet}\`)`
+              : selector
+                ? `\`${selector}\``
+                : snippet
+                  ? `\`${snippet}\``
+                  : nodeLabel
+                    ? `\`${nodeLabel}\``
+                    : 'unknown element';
+          shiftParts.push(`${sScore} ${target}`);
+        }
+        const detail =
+          shiftParts.length > 0
+            ? shiftParts.join('; ')
+            : 'no layout-shift elements reported';
+        out.push(
+          `- \`${routePath}\` [${ff}] CLS \`${formatCls(cls)}\` (> ${CLS_DIAGNOSTIC_THRESHOLD}): ${detail}`
+        );
+      }
+
+      if (
+        typeof a11y === 'number' &&
+        Number.isFinite(a11y) &&
+        Math.round(a11y) < A11Y_DIAGNOSTIC_THRESHOLD
+      ) {
+        const failingAudits = safeOwnGet(
+          diagnostics,
+          'failingAccessibilityAudits'
+        );
+        const failLen = safeArrayLength(failingAudits);
+        if (failLen > 0) {
+          const auditParts = [];
+          for (let k = 0; k < failLen && auditParts.length < 5; k += 1) {
+            const fEntry = safeArrayOwnGet(failingAudits, k);
+            if (!fEntry.exists || !isObjectLike(fEntry.value)) continue;
+            const audit = fEntry.value;
+            const auditId = formatInlineCode(
+              safeOwnGet(audit, 'id') ?? 'unknown',
+              80
+            );
+            const items = safeOwnGet(audit, 'items');
+            const itemLen = safeArrayLength(items);
+            const sampleParts = [];
+            let validNodeCount = 0;
+            for (let m = 0; m < itemLen; m += 1) {
+              const nEntry = safeArrayOwnGet(items, m);
+              if (!nEntry.exists || !isObjectLike(nEntry.value)) continue;
+              const node = nEntry.value;
+              const snippet = formatInlineCode(
+                safeOwnGet(node, 'snippet') ?? '',
+                120
+              );
+              const selector = formatInlineCode(
+                safeOwnGet(node, 'selector') ?? '',
+                120
+              );
+              const nodeLabel = formatInlineCode(
+                safeOwnGet(node, 'nodeLabel') ?? '',
+                100
+              );
+              if (!snippet && !selector && !nodeLabel) continue;
+              validNodeCount += 1;
+              if (sampleParts.length < 2) {
+                if (snippet && selector) {
+                  sampleParts.push(`\`${snippet}\` at \`${selector}\``);
+                } else if (snippet) {
+                  sampleParts.push(`\`${snippet}\``);
+                } else if (selector) {
+                  sampleParts.push(`\`${selector}\``);
+                } else {
+                  sampleParts.push(`\`${nodeLabel}\``);
+                }
+              }
+            }
+            const extra =
+              validNodeCount > 2 ? ` (+${validNodeCount - 2} more)` : '';
+            auditParts.push(
+              sampleParts.length > 0
+                ? `\`${auditId}\` (${sampleParts.join(', ')}${extra})`
+                : `\`${auditId}\``
+            );
+          }
+          if (auditParts.length > 0) {
+            out.push(
+              `- \`${routePath}\` [${ff}] Accessibility \`${formatScore(a11y)}\` (< ${A11Y_DIAGNOSTIC_THRESHOLD}): ${auditParts.join('; ')}`
+            );
+          }
+        }
+      }
+    }
+  }
+  return out;
+}
+
 /** Formats a Markdown summary table suitable for $GITHUB_STEP_SUMMARY. */
 export function formatMarkdownSummary(report, evaluation) {
   const baseUrl = escapeMarkdownCell(
@@ -1466,6 +1841,14 @@ export function formatMarkdownSummary(report, evaluation) {
       lines.push(
         `| \`${routePath}\` | ${ff} | ${formatScore(safeOwnGet(scores, 'performance'))} | ${formatScore(safeOwnGet(scores, 'accessibility'))} | ${formatScore(safeOwnGet(scores, 'bestPractices'))} | ${formatScore(safeOwnGet(scores, 'seo'))} | ${formatMs(safeOwnGet(metrics, 'lcpMs'))} | ${formatMs(safeOwnGet(metrics, 'tbtMs'))} | ${formatCls(safeOwnGet(metrics, 'cls'))} | ${cellMeta} |`
       );
+    }
+  }
+
+  const diagnosticLines = collectDiagnosticLines(report);
+  if (diagnosticLines.length > 0) {
+    lines.push('', '### Diagnostics', '');
+    for (const d of diagnosticLines) {
+      lines.push(d);
     }
   }
 
