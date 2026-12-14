@@ -282,6 +282,7 @@ export function RankTierEmblem({ tier }: { readonly tier: ReviewerRankTier }) {
 }
 
 const MAX_AVATAR_URL_LEN = 2_048;
+const QUERY_URL_SYNC_DEBOUNCE_MS = 250;
 const AVATAR_UNSAFE_CHARS_RE =
   /[\p{Cc}\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/u;
 const AVATAR_LONE_SURROGATE_RE =
@@ -391,9 +392,20 @@ export default function ReviewerProfileClient({
     DEFAULT_REVIEWER_REVIEW_SORT
   );
   const [reviewQuery, setReviewQuery] = useState('');
+  const latestQueryRef = useRef('');
+  const querySyncTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
   const committedUrlStateRef = useRef<ReviewerProfileUrlState>(
     DEFAULT_REVIEWER_PROFILE_URL_STATE
   );
+
+  const clearPendingQuerySync = useCallback(() => {
+    if (querySyncTimeoutRef.current !== null) {
+      clearTimeout(querySyncTimeoutRef.current);
+      querySyncTimeoutRef.current = null;
+    }
+  }, []);
 
   const [helpfulState, setHelpfulState] = useState<Record<string, boolean>>({});
   const [superDelta, setSuperDelta] = useState<Record<string, number>>({});
@@ -438,19 +450,21 @@ export default function ReviewerProfileClient({
     [profile.slug, profileMode]
   );
 
-  // Abort any in-flight expert claim submission on unmount.
+  // Abort any in-flight expert claim submission and clear timers on unmount.
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      clearPendingQuerySync();
       claimRequestSeqRef.current += 1;
       claimAbortControllerRef.current?.abort();
       claimAbortControllerRef.current = null;
     };
-  }, []);
+  }, [clearPendingQuerySync]);
 
   // Reset per-profile claim state when navigating between reviewer slugs.
   useEffect(() => {
+    clearPendingQuerySync();
     claimRequestSeqRef.current += 1;
     claimAbortControllerRef.current?.abort();
     claimAbortControllerRef.current = null;
@@ -459,7 +473,7 @@ export default function ReviewerProfileClient({
     setClaimMethod('email_domain');
     setContactEmail('');
     setDomainInput(profile.expertSource?.domain ?? '');
-  }, [profile.slug, profile.expertSource?.domain]);
+  }, [profile.slug, profile.expertSource?.domain, clearPendingQuerySync]);
 
   // Hydrate shareable ?filter=&sort=&q= URL state on mount via History API
   // while keeping /reviewers/[slug] ISR (revalidate = 120).
@@ -469,11 +483,13 @@ export default function ReviewerProfileClient({
       if (!isReviewerProfilePathname(window.location.pathname, profile.slug)) {
         return;
       }
+      clearPendingQuerySync();
       const liveState = normalizeReviewerProfileUrlStateForMode(
         parseReviewerProfileUrlState(window.location.search),
         profileMode
       );
       committedUrlStateRef.current = liveState;
+      latestQueryRef.current = liveState.q;
       setReviewFilter(liveState.filter);
       setReviewSort(liveState.sort);
       setReviewQuery(liveState.q);
@@ -483,7 +499,7 @@ export default function ReviewerProfileClient({
     } catch {
       // Ignore restricted location/history access in sandboxed contexts.
     }
-  }, [profile.slug, profileMode]);
+  }, [profile.slug, profileMode, clearPendingQuerySync]);
 
   // Keep filter, sort, and search synchronized on browser Back/Forward (popstate).
   useEffect(() => {
@@ -495,6 +511,7 @@ export default function ReviewerProfileClient({
         ) {
           return;
         }
+        clearPendingQuerySync();
         const parsed = normalizeReviewerProfileUrlStateForMode(
           parseReviewerProfileUrlState(window.location.search),
           profileMode
@@ -508,6 +525,7 @@ export default function ReviewerProfileClient({
           return;
         }
         committedUrlStateRef.current = parsed;
+        latestQueryRef.current = parsed.q;
         setReviewFilter(parsed.filter);
         setReviewSort(parsed.sort);
         setReviewQuery(parsed.q);
@@ -519,7 +537,7 @@ export default function ReviewerProfileClient({
     return () => {
       window.removeEventListener('popstate', handlePopState);
     };
-  }, [profile.slug, profileMode]);
+  }, [profile.slug, profileMode, clearPendingQuerySync]);
 
   const activeUrlState = useMemo<ReviewerProfileUrlState>(
     () =>
@@ -553,31 +571,49 @@ export default function ReviewerProfileClient({
   );
 
   const handleFilterChange = (nextFilter: ReviewerReviewFilter) => {
+    clearPendingQuerySync();
     setReviewFilter(nextFilter);
     syncUrlState({
       ...committedUrlStateRef.current,
       filter: nextFilter,
+      q: latestQueryRef.current,
     });
   };
 
   const handleSortChange = (nextRawSort: string) => {
+    clearPendingQuerySync();
     const nextSort = sanitizeReviewerReviewSort(nextRawSort);
     setReviewSort(nextSort);
     syncUrlState({
       ...committedUrlStateRef.current,
       sort: nextSort,
+      q: latestQueryRef.current,
     });
   };
 
   const handleQueryChange = (nextQuery: string) => {
+    latestQueryRef.current = nextQuery;
     setReviewQuery(nextQuery);
-    syncUrlState({
-      ...committedUrlStateRef.current,
-      q: nextQuery,
-    });
+    clearPendingQuerySync();
+    if (nextQuery.trim().length === 0) {
+      syncUrlState({
+        ...committedUrlStateRef.current,
+        q: '',
+      });
+      return;
+    }
+    querySyncTimeoutRef.current = setTimeout(() => {
+      querySyncTimeoutRef.current = null;
+      syncUrlState({
+        ...committedUrlStateRef.current,
+        q: latestQueryRef.current,
+      });
+    }, QUERY_URL_SYNC_DEBOUNCE_MS);
   };
 
   const handleResetFilters = () => {
+    clearPendingQuerySync();
+    latestQueryRef.current = '';
     setReviewFilter(DEFAULT_REVIEWER_REVIEW_FILTER);
     setReviewSort(DEFAULT_REVIEWER_REVIEW_SORT);
     setReviewQuery('');

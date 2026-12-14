@@ -562,6 +562,11 @@ test('source-level guards: ISR revalidate = 120, IntentLink, popstate, no raw em
     clientSrc.includes('cancelUnreadResponseBody'),
     'claim submission must cancel unread response body on abort/stale response'
   );
+  assert.ok(
+    clientSrc.includes('QUERY_URL_SYNC_DEBOUNCE_MS') &&
+      clientSrc.includes('clearPendingQuerySync'),
+    'search query URL sync must debounce History API writes and clean up timers'
+  );
 });
 
 test('reviewer-profile-url pure sanitizers, parsing, building, and pathname validation', () => {
