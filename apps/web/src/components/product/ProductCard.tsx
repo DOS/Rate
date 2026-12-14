@@ -1,3 +1,4 @@
+import './product-card.css';
 import React from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import { SpriteIcon } from '@/components/elementary/IconSprite';

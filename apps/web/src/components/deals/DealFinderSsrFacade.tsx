@@ -1,3 +1,4 @@
+import '@/app/style/deal-radar-list.css';
 import { useId } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import StoreBadge, { StoreLogoIcon } from '@/components/elementary/StoreBadge';

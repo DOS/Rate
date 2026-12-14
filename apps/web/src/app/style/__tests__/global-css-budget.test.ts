@@ -19,8 +19,27 @@ const productPartialPath = join(scssDir, '_product.scss');
 const catalogPartialPath = join(scssDir, '_catalog.scss');
 const customPartialPath = join(scssDir, '_custom.scss');
 const homeCssPath = join(styleDir, 'home.css');
+const categoryGridCssPath = join(styleDir, 'category-grid.css');
+const dealRadarListCssPath = join(styleDir, 'deal-radar-list.css');
+const productCardCssPath = join(
+  webSrcDir,
+  'components/product/product-card.css'
+);
 const tailwindCssPath = join(styleDir, 'tailwind.css');
 const homePagePath = join(webSrcDir, 'app/[locale]/page.tsx');
+const productCardPath = join(webSrcDir, 'components/product/ProductCard.tsx');
+const categoriesDirectoryClientPath = join(
+  webSrcDir,
+  'components/categories/CategoriesDirectoryClient.tsx'
+);
+const dealFinderSsrFacadePath = join(
+  webSrcDir,
+  'components/deals/DealFinderSsrFacade.tsx'
+);
+const dealFinderWorkspacePath = join(
+  webSrcDir,
+  'components/deals/DealFinderWorkspace.tsx'
+);
 const productMessagesPath = join(
   webSrcDir,
   'components/product/ProductDetailClientMessages.tsx'
@@ -55,7 +74,7 @@ function hasCompiledSelector(css: string, selector: string): boolean {
   return new RegExp(`${escaped}(?![a-zA-Z0-9_-])`).test(css);
 }
 
-describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909)', () => {
+describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, #4026)', () => {
   it('configures Turbopack graph cssChunking tuned against overshipping and micro-chunks (strict on webpack)', () => {
     const nextConfig = readFileSync(nextConfigPath, 'utf8');
     const nextConfigNoComments = nextConfig
@@ -92,15 +111,42 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909)'
     );
   });
 
-  it('imports route-scoped home.css, product.scss, and catalog.scss only at their route owners', () => {
+  it('imports route-scoped stylesheets only at their route/component owners', () => {
     const homePage = readFileSync(homePagePath, 'utf8');
     const productMessages = readFileSync(productMessagesPath, 'utf8');
     const smartphonesPage = readFileSync(smartphonesPagePath, 'utf8');
+    const productCard = readFileSync(productCardPath, 'utf8');
+    const categoriesDirectoryClient = readFileSync(
+      categoriesDirectoryClientPath,
+      'utf8'
+    );
+    const dealFinderSsrFacade = readFileSync(dealFinderSsrFacadePath, 'utf8');
+    const dealFinderWorkspace = readFileSync(dealFinderWorkspacePath, 'utf8');
 
     assert.match(
       homePage,
       /import\s+['"]@\/app\/style\/home\.css['"]\s*;/,
       'app/[locale]/page.tsx must import route-scoped home.css'
+    );
+    assert.match(
+      homePage,
+      /import\s+['"]@\/app\/style\/category-grid\.css['"]\s*;/,
+      'app/[locale]/page.tsx must import route-scoped category-grid.css'
+    );
+    assert.match(
+      homePage,
+      /import\s+['"]@\/app\/style\/deal-radar-list\.css['"]\s*;/,
+      'app/[locale]/page.tsx must import route-scoped deal-radar-list.css'
+    );
+    assert.match(
+      productCard,
+      /import\s+['"]\.\/product-card\.css['"]\s*;/,
+      'ProductCard.tsx must import component-scoped product-card.css'
+    );
+    assert.match(
+      categoriesDirectoryClient,
+      /import\s+['"]@\/app\/style\/category-grid\.css['"]\s*;/,
+      'CategoriesDirectoryClient.tsx must import route-scoped category-grid.css'
     );
     assert.match(
       productMessages,
@@ -112,13 +158,44 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909)'
       /import\s+['"]@\/app\/style\/scss\/catalog\.scss['"]\s*;/,
       'smartphones/page.tsx must import route-scoped catalog.scss'
     );
+    assert.match(
+      smartphonesPage,
+      /import\s+['"]@\/app\/style\/deal-radar-list\.css['"]\s*;/,
+      'smartphones/page.tsx must import route-scoped deal-radar-list.css'
+    );
+    assert.match(
+      dealFinderSsrFacade,
+      /import\s+['"]@\/app\/style\/deal-radar-list\.css['"]\s*;/,
+      'DealFinderSsrFacade.tsx must import route-scoped deal-radar-list.css'
+    );
+    assert.match(
+      dealFinderWorkspace,
+      /import\s+['"]@\/app\/style\/deal-radar-list\.css['"]\s*;/,
+      'DealFinderWorkspace.tsx must import route-scoped deal-radar-list.css'
+    );
 
-    const homeImportRe =
-      /import\s+['"][^'"]*(?:\/style\/|\.)\/home\.css['"]\s*;/;
+    const homeImportRe = /import\s+['"][^'"]*(?:\/style|\.)\/home\.css['"]\s*;/;
     const productImportRe =
       /import\s+['"][^'"]*\/scss\/_?product\.scss['"]\s*;/;
     const catalogImportRe =
       /import\s+['"][^'"]*\/scss\/_?catalog\.scss['"]\s*;/;
+    const productCardImportRe =
+      /import\s+['"][^'"]*\/product-card\.css['"]\s*;/;
+    const categoryGridImportRe =
+      /import\s+['"][^'"]*(?:\/style|\.)\/category-grid\.css['"]\s*;/;
+    const dealRadarListImportRe =
+      /import\s+['"][^'"]*(?:\/style|\.)\/deal-radar-list\.css['"]\s*;/;
+
+    const categoryGridOwners = new Set([
+      homePagePath,
+      categoriesDirectoryClientPath,
+    ]);
+    const dealRadarListOwners = new Set([
+      homePagePath,
+      smartphonesPagePath,
+      dealFinderSsrFacadePath,
+      dealFinderWorkspacePath,
+    ]);
 
     for (const filePath of collectNonTestSourceFiles(webSrcDir)) {
       const src = readFileSync(filePath, 'utf8');
@@ -144,6 +221,27 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909)'
           `${rel} must not duplicate the catalog.scss route import`
         );
       }
+      if (filePath !== productCardPath) {
+        assert.doesNotMatch(
+          src,
+          productCardImportRe,
+          `${rel} must not duplicate the product-card.css component import`
+        );
+      }
+      if (!categoryGridOwners.has(filePath)) {
+        assert.doesNotMatch(
+          src,
+          categoryGridImportRe,
+          `${rel} must not duplicate the category-grid.css route import`
+        );
+      }
+      if (!dealRadarListOwners.has(filePath)) {
+        assert.doesNotMatch(
+          src,
+          dealRadarListImportRe,
+          `${rel} must not duplicate the deal-radar-list.css route import`
+        );
+      }
     }
   });
 
@@ -152,8 +250,8 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909)'
     const bytes = Buffer.byteLength(compiled, 'utf8');
 
     assert.ok(
-      bytes > 10_000 && bytes <= 36_000,
-      `global compiled style.scss (${bytes} B) must stay <= 36,000 B (down from 44,788 B before #3893 and 69,728 B before #3869)`
+      bytes > 10_000 && bytes <= 27_500,
+      `global compiled style.scss (${bytes} B) must stay <= 27,500 B (down from 36,000 B before #4026, 44,788 B before #3893, and 69,728 B before #3869)`
     );
 
     for (const selector of [
@@ -171,7 +269,22 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909)'
       '.rate-home-more-cats',
       '.rate-battles',
       '.rate-battle-card',
+      '.rate-home-radar',
       '.rate-home-radar-title',
+      '.rate-radar-list',
+      '.rate-radar-list:empty',
+      '.rate-radar-list-title',
+      '.rate-radar-item-main',
+      '.rate-radar-tag',
+      '.rate-radar-spread',
+      '.rate-product-card',
+      '.rate-product-card-media',
+      '.rate-product-card-body',
+      '.rate-product-card-title',
+      '.rate-product-card-footer',
+      '.rate-category-grid',
+      '.rate-category-card',
+      '.rate-category-card-title',
       '.rate-merchant-card',
       '.rate-review-card',
     ]) {
@@ -182,10 +295,9 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909)'
       );
     }
 
-    // Shared cross-route rules moved to _custom.scss must stay in global style.scss.
+    // Shared cross-route rules kept in _custom.scss must stay in global style.scss.
     for (const shared of [
       '.rate-export-menu',
-      '.rate-radar-list:empty',
       '.rate-surface-dark .rate-chip-btn.is-active',
     ]) {
       assert.equal(
@@ -196,7 +308,7 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909)'
     }
   });
 
-  it('compiles home.css, product.scss, and catalog.scss standalone within budgets', () => {
+  it('compiles route/component-scoped stylesheets standalone within budgets', () => {
     const homeCompiled = sass.compileString(readFileSync(homeCssPath, 'utf8'), {
       style: 'compressed',
     }).css;
@@ -223,6 +335,93 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909)'
       /(?:^|[{},;])section(?=[,{])/,
       'compiled home.css must not emit an unlayered section rule'
     );
+
+    const productCardCompiled = sass.compileString(
+      readFileSync(productCardCssPath, 'utf8'),
+      { style: 'compressed' }
+    ).css;
+    const productCardBytes = Buffer.byteLength(productCardCompiled, 'utf8');
+    assert.ok(
+      productCardBytes > 1_500 && productCardBytes <= 4_500,
+      `compiled product-card.css (${productCardBytes} B) must stay <= 4,500 B`
+    );
+    for (const active of [
+      '.rate-product-card',
+      '.rate-product-card-media',
+      '.rate-product-card-media-link',
+      '.rate-surface-dark .rate-product-card-media-link img',
+      '.rate-product-card-title',
+      '.rate-product-card-cta',
+    ]) {
+      assert.equal(
+        hasCompiledSelector(productCardCompiled, active),
+        true,
+        `compiled product-card.css must include ${active}`
+      );
+    }
+    assert.doesNotMatch(
+      productCardCompiled,
+      /(?:^|[{},;])section(?=[,{])/,
+      'compiled product-card.css must not emit an unlayered section rule'
+    );
+
+    const categoryGridCompiled = sass.compileString(
+      readFileSync(categoryGridCssPath, 'utf8'),
+      { style: 'compressed' }
+    ).css;
+    const categoryGridBytes = Buffer.byteLength(categoryGridCompiled, 'utf8');
+    assert.ok(
+      categoryGridBytes > 800 && categoryGridBytes <= 2_500,
+      `compiled category-grid.css (${categoryGridBytes} B) must stay <= 2,500 B`
+    );
+    for (const active of [
+      '.rate-category-grid',
+      '.rate-category-card',
+      '.rate-category-card-icon',
+      '.rate-category-card-count.is-empty',
+      '.rate-category-card-cta',
+    ]) {
+      assert.equal(
+        hasCompiledSelector(categoryGridCompiled, active),
+        true,
+        `compiled category-grid.css must include ${active}`
+      );
+    }
+    assert.doesNotMatch(
+      categoryGridCompiled,
+      /(?:^|[{},;])section(?=[,{])/,
+      'compiled category-grid.css must not emit an unlayered section rule'
+    );
+
+    const dealRadarCompiled = sass.compileString(
+      readFileSync(dealRadarListCssPath, 'utf8'),
+      { style: 'compressed' }
+    ).css;
+    const dealRadarBytes = Buffer.byteLength(dealRadarCompiled, 'utf8');
+    assert.ok(
+      dealRadarBytes > 1_500 && dealRadarBytes <= 4_000,
+      `compiled deal-radar-list.css (${dealRadarBytes} B) must stay <= 4,000 B`
+    );
+    for (const active of [
+      '.rate-home-radar',
+      '.rate-radar-list-title',
+      '.rate-radar-list:empty',
+      '.rate-radar-item-main',
+      '.rate-radar-tag',
+      '.rate-radar-spread-item',
+    ]) {
+      assert.equal(
+        hasCompiledSelector(dealRadarCompiled, active),
+        true,
+        `compiled deal-radar-list.css must include ${active}`
+      );
+    }
+    assert.doesNotMatch(
+      dealRadarCompiled,
+      /(?:^|[{},;])section(?=[,{])/,
+      'compiled deal-radar-list.css must not emit an unlayered section rule'
+    );
+
     const productCompiled = sass.compile(productEntryPath, {
       style: 'compressed',
     }).css;
@@ -301,6 +500,9 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909)'
     for (const [label, filePath] of [
       ['style.scss', styleScssPath],
       ['home.css', homeCssPath],
+      ['product-card.css', productCardCssPath],
+      ['category-grid.css', categoryGridCssPath],
+      ['deal-radar-list.css', dealRadarListCssPath],
       ['product.scss', productEntryPath],
       ['catalog.scss', catalogEntryPath],
       ['_product.scss', productPartialPath],
