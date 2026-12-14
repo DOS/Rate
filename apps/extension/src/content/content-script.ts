@@ -12,25 +12,17 @@ import {
   buildProductSignalSignature,
   formatSafeExtensionPrice,
   formatSafeNumber,
-  isNonRetailEntity,
-  isValidExtensionPrice,
-  resolveExtensionMasterRating,
-  resolveLookupPriceCurrency,
   shouldRenderTrustPill,
   sliceCodePoints,
   stripLoneSurrogates,
 } from '../security-guards.js';
-import { escapeHtml, isForeignVietnamese, t } from '../i18n.js';
+import { isForeignVietnamese, t } from '../i18n.js';
 import type {
   CheckoutPriceTrapWarning,
   ExtensionLookupData,
 } from '../types.js';
 import { RateLimitRetry } from '../rate-limit.js';
-import {
-  buildPillAriaLabel,
-  resolvePillTheme,
-  verdictTexts,
-} from '../verdict-display.js';
+import { renderTrustPillShadowHtml } from './trust-pill-view.js';
 
 const HOST_ID = 'rate-vn-trust-pill-host';
 const CHECKOUT_GUARD_HOST_ID = 'rate-vn-checkout-guard-host';
@@ -39,6 +31,7 @@ const MAX_WARNING_TITLE_LENGTH = 200;
 const MAX_STORE_LABEL_LENGTH = 120;
 const MAX_URL_LENGTH = 2048;
 const MAX_PROTO_DEPTH = 16;
+const MAX_DISMISSED_TRUST_PILL_SIGNATURES = 50;
 
 const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -85,18 +78,6 @@ function setOwnProperty<T extends object>(
   desc.enumerable = true;
   desc.configurable = true;
   Object.defineProperty(target, key, desc);
-}
-
-function safeNonNegativeSafeInt(value: unknown): number | null {
-  if (
-    typeof value !== 'number' ||
-    !Number.isSafeInteger(value) ||
-    Object.is(value, -0) ||
-    value < 0
-  ) {
-    return null;
-  }
-  return value;
 }
 
 function safeNonNegativeSafeNumber(value: unknown): number | null {
@@ -329,31 +310,58 @@ function formatPillPrice(
   });
 }
 
+function isTrustPillSignatureDismissed(signature: string): boolean {
+  return (
+    signature !== '' &&
+    (dismissedTrustPillSignature === signature ||
+      dismissedTrustPillSignatures.has(signature))
+  );
+}
+
+function markTrustPillSignatureDismissed(signature: string): void {
+  if (!signature) return;
+  dismissedTrustPillSignature = signature;
+  if (dismissedTrustPillSignatures.has(signature)) {
+    dismissedTrustPillSignatures.delete(signature);
+  }
+  dismissedTrustPillSignatures.add(signature);
+  while (
+    dismissedTrustPillSignatures.size > MAX_DISMISSED_TRUST_PILL_SIGNATURES
+  ) {
+    const oldest = dismissedTrustPillSignatures.values().next().value;
+    if (oldest === undefined) break;
+    dismissedTrustPillSignatures.delete(oldest);
+  }
+}
+
 /**
  * Render an isolated Shadow DOM Floating Trust Pill on supported e-commerce pages.
- * Zero host CSS pollution; clicking opens the Chrome Native Side Panel.
+ * Zero host CSS pollution; clicking opens the Chrome Native Side Panel, and the
+ * per-product dismiss button hides the pill for the current product signature
+ * without affecting other products (DOS/Rate#3855).
  */
 function renderShadowTrustPill(
   rawLookup: ExtensionLookupData,
   expectedGeneration = detectGeneration,
-  expectedCanonicalUrl?: string
+  expectedCanonicalUrl?: string,
+  expectedSignature = ''
 ): void {
-  if (!isPlainRecord(rawLookup) || !shouldRenderTrustPill(rawLookup)) {
+  if (
+    !isPlainRecord(rawLookup) ||
+    !shouldRenderTrustPill(rawLookup) ||
+    isTrustPillSignatureDismissed(expectedSignature)
+  ) {
     removeTrustPillHost();
     return;
   }
 
-  const lookup = {} as ExtensionLookupData;
-  const rawMasterProduct = safeGetOwn(rawLookup, 'masterProduct');
-  setOwnProperty(
-    lookup,
-    'masterProduct',
-    isPlainRecord(rawMasterProduct) ? rawMasterProduct : null
-  );
-
   requestAnimationFrame(() => {
     try {
       if (expectedGeneration !== detectGeneration) {
+        return;
+      }
+      if (isTrustPillSignatureDismissed(expectedSignature)) {
+        removeTrustPillHost();
         return;
       }
       if (
@@ -367,6 +375,11 @@ function renderShadowTrustPill(
       if (!body || typeof body !== 'object') {
         return;
       }
+      const shadowHtml = renderTrustPillShadowHtml(rawLookup);
+      if (!shadowHtml) {
+        removeTrustPillHost();
+        return;
+      }
       let host = document.getElementById(HOST_ID);
       if (!host) {
         host = document.createElement('div');
@@ -375,330 +388,21 @@ function renderShadowTrustPill(
       }
 
       const shadow = host.shadowRoot || host.attachShadow({ mode: 'open' });
-      const uiLocale = t('langCode');
-      const rawAssessment = safeGetOwn(rawLookup, 'priceAssessment');
-      const assessment = isPlainRecord(rawAssessment)
-        ? (rawAssessment as unknown as ExtensionLookupData['priceAssessment'])
-        : null;
-      const lookupCurrency = resolveLookupPriceCurrency(rawLookup);
-      const isNonRetail = isNonRetailEntity(rawLookup);
-      // The verdict in the extension's language (DOS/Rate#1326).
-      const verdict =
-        isNonRetail || !assessment
-          ? { label: '', explanation: '' }
-          : verdictTexts(assessment, lookupCurrency);
-      // A bait price uses the warning theme, not the neutral one (#1298).
-      const assessmentVerdict = assessment
-        ? safeGetOwn(assessment, 'verdict')
-        : undefined;
-      const assessmentImplausiblyLow = assessment
-        ? safeGetOwn(assessment, 'implausiblyLow') === true
-        : false;
-      const theme =
-        isNonRetail || !assessment
-          ? resolvePillTheme('fair_market_price', false)
-          : resolvePillTheme(
-              typeof assessmentVerdict === 'string'
-                ? (assessmentVerdict as NonNullable<
-                    ExtensionLookupData['priceAssessment']
-                  >['verdict'])
-                : 'fair_market_price',
-              assessmentImplausiblyLow
-            );
+      shadow.innerHTML = shadowHtml;
 
-      const trustedRating = resolveExtensionMasterRating(lookup.masterProduct);
-      // No share of genuine reviews when none was analysed (#1301).
-      const rawReviewSummary = safeGetOwn(rawLookup, 'reviewSummary');
-      const reviewSummary = isPlainRecord(rawReviewSummary)
-        ? rawReviewSummary
-        : null;
-      const totalAnalyzed = safeNonNegativeSafeInt(
-        reviewSummary ? safeGetOwn(reviewSummary, 'total_analyzed') : null
-      );
-      const authenticPct = safeNonNegativeSafeNumber(
-        reviewSummary ? safeGetOwn(reviewSummary, 'authentic_pct') : null
-      );
-      const authenticRatio =
-        totalAnalyzed !== null && totalAnalyzed > 0 ? authenticPct : null;
+      const dismissPill = (event?: Event) => {
+        if (event && typeof event.stopPropagation === 'function') {
+          event.stopPropagation();
+        }
+        markTrustPillSignatureDismissed(expectedSignature);
+        removeTrustPillHost();
+      };
 
-      const cheaperOfferCount = safeNonNegativeSafeInt(
-        assessment ? safeGetOwn(assessment, 'cheaperOfferCount') : null
-      );
-      const maxSavingsAmount = safeNonNegativeSafeNumber(
-        assessment ? safeGetOwn(assessment, 'maxSavingsAmount') : null
-      );
-      const marketMinPrice = safeNonNegativeSafeNumber(
-        assessment ? safeGetOwn(assessment, 'marketMinPrice') : null
-      );
-      const hasCheaperOffers =
-        !isNonRetail &&
-        assessment !== null &&
-        cheaperOfferCount !== null &&
-        cheaperOfferCount > 0;
-      const cheaperSummary =
-        isNonRetail || !assessment
-          ? t('pillPrompt')
-          : hasCheaperOffers &&
-              isValidExtensionPrice(maxSavingsAmount, lookupCurrency)
-            ? t('pillCheaperAt', [
-                formatSafeNumber(cheaperOfferCount, { min: 1 }, uiLocale),
-                formatPillPrice(maxSavingsAmount, lookupCurrency, uiLocale),
-              ])
-            : isValidExtensionPrice(marketMinPrice, lookupCurrency)
-              ? t('pillMarketLow', [
-                  formatPillPrice(marketMinPrice, lookupCurrency, uiLocale),
-                ])
-              : t('pillPrompt');
-      let rawRadarSig: unknown = null;
-      if (!isNonRetail) {
-        const lookup = rawLookup as { radarSignal?: unknown };
-        try {
-          rawRadarSig =
-            isPlainRecord(lookup) &&
-            Object.prototype.hasOwnProperty.call(lookup, 'radarSignal')
-              ? lookup.radarSignal
-              : null;
-        } catch {
-          rawRadarSig = null;
-        }
-      }
-      let radarSig: {
-        verdict?: unknown;
-        genuineDeal?: { verdict?: unknown } | null;
-        savingsPct?: number | null;
-        fakeMarkupPct?: number | null;
-        spreadPct?: number | null;
-      } | null = null;
-      if (isPlainRecord(rawRadarSig)) {
-        const safeRadar: {
-          verdict?: unknown;
-          genuineDeal?: { verdict?: unknown } | null;
-          savingsPct?: number | null;
-          fakeMarkupPct?: number | null;
-          spreadPct?: number | null;
-        } = {};
-        setOwnProperty(
-          safeRadar,
-          'verdict',
-          safeGetOwn(rawRadarSig, 'verdict')
-        );
-        const rawGenuineDeal = safeGetOwn(rawRadarSig, 'genuineDeal');
-        if (isPlainRecord(rawGenuineDeal)) {
-          const safeGenuine: { verdict?: unknown } = {};
-          setOwnProperty(
-            safeGenuine,
-            'verdict',
-            safeGetOwn(rawGenuineDeal, 'verdict')
-          );
-          setOwnProperty(safeRadar, 'genuineDeal', safeGenuine);
-        } else {
-          setOwnProperty(safeRadar, 'genuineDeal', null);
-        }
-        setOwnProperty(
-          safeRadar,
-          'savingsPct',
-          safeNonNegativeSafeNumber(safeGetOwn(rawRadarSig, 'savingsPct'))
-        );
-        setOwnProperty(
-          safeRadar,
-          'fakeMarkupPct',
-          safeNonNegativeSafeNumber(safeGetOwn(rawRadarSig, 'fakeMarkupPct'))
-        );
-        setOwnProperty(
-          safeRadar,
-          'spreadPct',
-          safeNonNegativeSafeNumber(safeGetOwn(rawRadarSig, 'spreadPct'))
-        );
-        radarSig = safeRadar;
-      }
-      const radarSpreadPct = radarSig?.spreadPct ?? 0;
-      const radarBadge = radarSig
-        ? radarSig.verdict === 'genuine_deal'
-          ? // Only a 3+ offer floor is the multi-platform floor; fewer offers
-            // are just below the median (DOS/Rate#1145).
-            radarSig.genuineDeal?.verdict === 'genuine_all_time_low'
-            ? {
-                cls: 'radar-deal',
-                icon: '🔥',
-                text: t('pillRadarDeal', [
-                  formatSafeNumber(
-                    radarSig.savingsPct,
-                    { min: 0, max: 100 },
-                    uiLocale
-                  ),
-                ]),
-              }
-            : {
-                cls: 'radar-deal',
-                icon: '✅',
-                text: t('pillRadarBelowMedian', [
-                  formatSafeNumber(
-                    radarSig.savingsPct,
-                    { min: 0, max: 100 },
-                    uiLocale
-                  ),
-                ]),
-              }
-          : radarSig.verdict === 'fake_sale_trap'
-            ? {
-                cls: 'radar-trap',
-                icon: '🚨',
-                text: t('pillRadarTrap', [
-                  formatSafeNumber(
-                    radarSig.fakeMarkupPct,
-                    {
-                      min: 0,
-                      max: 10000,
-                    },
-                    uiLocale
-                  ),
-                ]),
-              }
-            : radarSpreadPct >= 5
-              ? {
-                  cls: 'radar-spread',
-                  icon: '📊',
-                  text: t('pillRadarSpread', [
-                    formatSafeNumber(
-                      radarSpreadPct,
-                      { min: 0, max: 10000 },
-                      uiLocale
-                    ),
-                  ]),
-                }
-              : null
-        : null;
-      const radarChipHtml = radarBadge
-        ? `<span class="radar-chip ${radarBadge.cls}"><span aria-hidden="true">${radarBadge.icon} </span>${escapeHtml(radarBadge.text)}</span>`
-        : '';
-      const ratingText = trustedRating
-        ? `${formatSafeNumber(trustedRating, { min: 0, max: 5, decimals: 1 }, uiLocale)}${authenticRatio == null ? '' : ` ${t('pillAuthentic', [formatSafeNumber(authenticRatio, { min: 0, max: 100 }, uiLocale)])}`}`
-        : '';
-
-      shadow.innerHTML = `
-      <style>
-        :host {
-          all: initial;
-          position: fixed;
-          right: 20px;
-          bottom: 24px;
-          z-index: 2147483646;
-          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-        }
-        .pill-card {
-          display: flex;
-          align-items: center;
-          gap: 12px;
-          background: #12151a;
-          color: #f3f4f6;
-          border: 1.5px solid ${theme.border};
-          border-radius: 999px;
-          padding: 10px 16px;
-          box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
-          cursor: pointer;
-          transition: transform 0.16s ease, box-shadow 0.16s ease;
-          max-width: 480px;
-        }
-        .pill-card:hover {
-          transform: translateY(-2px);
-          box-shadow: 0 16px 38px rgba(0, 0, 0, 0.7);
-        }
-        .brand-dot {
-          width: 10px;
-          height: 10px;
-          border-radius: 50%;
-          background: ${theme.dot};
-          box-shadow: 0 0 10px ${theme.dot};
-          flex-shrink: 0;
-        }
-        .content {
-          display: flex;
-          flex-direction: column;
-          gap: 2px;
-          min-width: 0;
-        }
-        .top-row {
-          display: flex;
-          flex-wrap: wrap;
-          align-items: center;
-          gap: 4px 8px;
-          font-size: 13px;
-          font-weight: 700;
-        }
-        .verdict-badge {
-          background: ${theme.bg};
-          color: #ffffff;
-          padding: 2px 8px;
-          border-radius: 999px;
-          font-size: 13px;
-        }
-        .radar-chip {
-          padding: 2px 7px;
-          border-radius: 999px;
-          font-size: 13px;
-          font-weight: 700;
-        }
-        .radar-deal {
-          background: rgba(45, 186, 105, 0.2);
-          color: #34d399;
-        }
-        .radar-trap {
-          background: rgba(216, 48, 48, 0.2);
-          color: #fca5a5;
-        }
-        .radar-spread {
-          background: rgba(56, 189, 248, 0.18);
-          color: #38bdf8;
-        }
-        .rating-tag {
-          color: #fbbf24;
-          font-size: 13px;
-          font-weight: 700;
-        }
-        .sub-row {
-          font-size: 13px;
-          color: #9ca3af;
-          white-space: nowrap;
-          overflow: hidden;
-          text-overflow: ellipsis;
-        }
-        .cta-btn {
-          background: #d83030;
-          color: #ffffff;
-          border: none;
-          border-radius: 999px;
-          padding: 6px 11px;
-          font-size: 13px;
-          font-weight: 700;
-          cursor: pointer;
-          flex-shrink: 0;
-        }
-      </style>
-      <div class="pill-card" id="rate-pill-trigger" role="button" tabindex="0" aria-label="${escapeHtml(buildPillAriaLabel(verdict.label, cheaperSummary, [radarBadge?.text, ratingText]))}">
-        <span class="brand-dot" aria-hidden="true"></span>
-        <div class="content">
-          <div class="top-row">
-            <span>Rate.vn</span>
-            ${
-              verdict.label
-                ? `<span class="verdict-badge">${escapeHtml(verdict.label)}</span>`
-                : ''
-            }
-            ${radarChipHtml}
-            ${
-              ratingText
-                ? `<span class="rating-tag"><span aria-hidden="true">★ </span>${escapeHtml(ratingText)}</span>`
-                : ''
-            }
-          </div>
-          <div class="sub-row">${escapeHtml(cheaperSummary)}</div>
-        </div>
-        <span class="cta-btn" aria-hidden="true">${escapeHtml(t('pillDetails'))}</span>
-      </div>
-    `;
-
-      const trigger = shadow.getElementById('rate-pill-trigger');
-      if (trigger) {
+      const trigger =
+        typeof shadow.getElementById === 'function'
+          ? shadow.getElementById('rate-pill-trigger')
+          : null;
+      if (trigger && typeof trigger.addEventListener === 'function') {
         const openSidePanel = () => {
           sendRuntimeMessageFireAndForget(
             buildRuntimePayload([['type', 'RATE_OPEN_SIDE_PANEL']])
@@ -706,9 +410,29 @@ function renderShadowTrustPill(
         };
         trigger.addEventListener('click', openSidePanel);
         trigger.addEventListener('keydown', (event: KeyboardEvent) => {
-          if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault();
-            openSidePanel();
+          if (event.key === 'Escape') {
+            if (typeof event.preventDefault === 'function') {
+              event.preventDefault();
+            }
+            dismissPill(event);
+          }
+        });
+      }
+
+      const dismissBtn =
+        typeof shadow.getElementById === 'function'
+          ? shadow.getElementById('rate-pill-dismiss')
+          : null;
+      if (dismissBtn && typeof dismissBtn.addEventListener === 'function') {
+        dismissBtn.addEventListener('click', (event: Event) => {
+          dismissPill(event);
+        });
+        dismissBtn.addEventListener('keydown', (event: KeyboardEvent) => {
+          if (event.key === 'Escape') {
+            if (typeof event.preventDefault === 'function') {
+              event.preventDefault();
+            }
+            dismissPill(event);
           }
         });
       }
@@ -740,6 +464,8 @@ function sendRuntimeMessageFireAndForget(
 // ignored (DOS/Rate#1300, #1809).
 let detectGeneration = 0;
 let lastProcessedSignature = '';
+let dismissedTrustPillSignature = '';
+const dismissedTrustPillSignatures = new Set<string>();
 let hasDetectedProduct = false;
 let prerenderListenerAttached = false;
 let checkoutGeneration = 0;
@@ -1312,11 +1038,16 @@ async function inspectCurrentPage(): Promise<void> {
       });
       const responseData = safeGetOwn(rawResponse, 'data');
       if (ok === true && isPlainRecord(responseData)) {
-        renderShadowTrustPill(
-          responseData as unknown as ExtensionLookupData,
-          generation,
-          signal.canonicalUrl
-        );
+        if (isTrustPillSignatureDismissed(signature)) {
+          removeTrustPillHost();
+        } else {
+          renderShadowTrustPill(
+            responseData as unknown as ExtensionLookupData,
+            generation,
+            signal.canonicalUrl,
+            signature
+          );
+        }
       } else {
         // Nothing matched or the lookup failed: never leave the previous
         // product's pill on a single-page shop (DOS/Rate#1300).

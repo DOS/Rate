@@ -291,6 +291,18 @@
   "pillOpenPanel": {
     "message": "Mở bảng phân tích giá"
   },
+  "pillBuyerUnrated": {
+    "message": "Chưa có đánh giá"
+  },
+  "pillExpertLabel": {
+    "message": "Chuyên gia"
+  },
+  "pillDismissAria": {
+    "message": "Ẩn thanh Rate.vn cho sản phẩm này"
+  },
+  "pillDismissTooltip": {
+    "message": "Ẩn cho sản phẩm này"
+  },
   "badgeFakeSale": {
     "message": "ẢO!"
   },

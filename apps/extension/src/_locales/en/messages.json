@@ -291,6 +291,18 @@
   "pillOpenPanel": {
     "message": "Open the price analysis panel"
   },
+  "pillBuyerUnrated": {
+    "message": "No reviews yet"
+  },
+  "pillExpertLabel": {
+    "message": "Expert"
+  },
+  "pillDismissAria": {
+    "message": "Dismiss Rate.vn pill for this product"
+  },
+  "pillDismissTooltip": {
+    "message": "Hide for this product"
+  },
   "badgeFakeSale": {
     "message": "FAKE"
   },

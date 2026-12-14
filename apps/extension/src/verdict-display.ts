@@ -177,7 +177,9 @@ function sanitizeAriaSegment(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   return sliceCodePoints(
     stripLoneSurrogates(raw)
+      .replace(/[\r\n\t]+/g, ' ')
       .replace(/\p{Cc}+/gu, '')
+      .replace(/ {2,}/g, ' ')
       .trim(),
     MAX_VERDICT_TEXT_LENGTH
   );
@@ -459,6 +461,7 @@ export function buildPillAriaLabel(
   if (trimmedSummary) parts.push(trimmedSummary);
   const details = sanitizeAriaSegment(t('pillDetails'));
   if (details) parts.push(details);
-  parts.push(sanitizeAriaSegment(t('pillOpenPanel')));
+  const openPanel = sanitizeAriaSegment(t('pillOpenPanel'));
+  if (openPanel) parts.push(openPanel);
   return parts.join('. ');
 }
