@@ -40,7 +40,11 @@ import {
   type ReviewKeysetCursor,
 } from '@/lib/review-cursor';
 import { parseReviewValueTier } from '@/lib/review-value-display';
-import { listingReviewSummary } from '@/lib/analyzer-copy';
+import {
+  isBoilerplateReviewSummary,
+  isGenericFallbackPro,
+  listingReviewSummary,
+} from '@/lib/analyzer-copy';
 import {
   countBrandsByItem,
   countCatalogEntriesByCategory,
@@ -3206,15 +3210,25 @@ export async function getMasterProductReviewSummary(
           Number(row.authenticity_score ?? fallbackAuthenticPct) *
           Math.max(1, count);
         if (!summaryTaken && row.ai_summary) {
-          // Says it covers one listing, old rows too (DOS/Rate#1225). Only the
-          // latest row: a hidden one does not fall back to an older batch
-          // (DOS/Rate#1244).
-          summaryTaken = true;
-          latestSummary = listingReviewSummary(String(row.ai_summary));
+          const rawSummary = String(row.ai_summary);
+          if (!isBoilerplateReviewSummary(rawSummary)) {
+            // Says it covers one listing, old rows too (DOS/Rate#1225). Skip
+            // count-only heuristic templates so an older listing's genuine LLM
+            // summary is still picked (DOS/Rate#3866). Once a genuine LLM
+            // summary is seen, keep #1244 semantics: a hidden one does not fall
+            // back to an older batch.
+            summaryTaken = true;
+            latestSummary = listingReviewSummary(rawSummary);
+          }
         }
         if (Array.isArray(row.pros)) {
           for (const p of row.pros) {
-            if (typeof p === 'string' && p.trim()) prosSet.add(p.trim());
+            if (typeof p === 'string') {
+              const trimmed = p.trim();
+              if (trimmed && !isGenericFallbackPro(trimmed)) {
+                prosSet.add(trimmed);
+              }
+            }
           }
         }
         if (Array.isArray(row.cons)) {

@@ -1,8 +1,10 @@
 import { expect, test } from '@playwright/test';
 
-// The review analyzer stores Vietnamese template texts (summary, default pro,
-// review reasons); the product page shows them in the active locale
-// (DOS/Rate#647). Seeded on the phone used by review-labels-locale.spec.ts.
+// The review analyzer stores Vietnamese template texts (review reasons, plus
+// legacy count-only summaries and the generic fallback pro). On the product
+// page, review reasons read in the active locale (DOS/Rate#647), while
+// count-only summary boilerplate and the generic fallback pro are suppressed
+// (DOS/Rate#3866). Seeded on the phone used by review-labels-locale.spec.ts.
 const PRODUCT = '/smartphones/e2e-review-labels-phone';
 const COPY = {
   vi: {
@@ -36,8 +38,11 @@ for (const [locale, copy] of Object.entries(COPY)) {
     expect((await page.goto(PRODUCT))?.status()).toBe(200);
     await expect(page.locator('html')).toHaveAttribute('lang', locale);
     const body = page.locator('body');
-    await expect(body).toContainText(copy.summary);
-    await expect(body).toContainText(copy.pro);
+    // Count-only boilerplate summaries and generic fallback pros are suppressed
+    // (DOS/Rate#3866), while per-review reasons remain localized (#647).
+    await expect(body).not.toContainText(copy.summary);
+    await expect(body).not.toContainText(copy.pro);
+    await expect(page.getByTestId('review-ai-verdict')).toHaveCount(0);
     await expect(body).toContainText(copy.reason);
     // The stored summary says "seeding"; the page words it plainly (#656).
     await expect(page.locator('#jreviews-section')).not.toContainText(
