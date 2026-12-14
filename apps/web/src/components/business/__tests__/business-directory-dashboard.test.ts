@@ -661,8 +661,8 @@ async function main() {
   );
   assert.match(
     profilePageSrc,
-    /<BusinessListingsExplorer\b[\s\S]*listings=\{listings\}/,
-    'businesses/[slug]/page.tsx must render BusinessListingsExplorer with listings'
+    /<LazyBusinessListingsExplorer\b[\s\S]*listings=\{listings\}/,
+    'businesses/[slug]/page.tsx must render LazyBusinessListingsExplorer with listings'
   );
   const explorerSrc = readFileSync(
     join(businessCompDir, 'BusinessListingsExplorer.tsx'),
