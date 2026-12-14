@@ -4,7 +4,12 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { NextIntlClientProvider } from 'next-intl';
+import {
+  NextIntlClientProvider,
+  useLocale,
+  useTimeZone,
+  useTranslations,
+} from 'next-intl';
 import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
@@ -26,7 +31,15 @@ import {
   compactProductPointsForClient,
   compactRadarSignalForClient,
 } from '../compact-client-props';
-import { pruneProductDetailClientMessages } from '../ProductDetailClientMessages';
+import {
+  pickProductDetailClientMessages,
+  pruneProductDetailClientMessages,
+  subtractSharedClientMessages,
+  type ProductDetailMessageScope,
+} from '../ProductDetailClientMessages';
+import ProductDetailMessagesProvider, {
+  mergeProductDetailMessages,
+} from '../ProductDetailMessagesProvider';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const webSrcDir = join(testDir, '..', '..', '..');
@@ -36,6 +49,112 @@ const LOCALE_MESSAGES = {
   en: enMessages,
   cs: csMessages,
 } as const;
+
+const IntlProvider = NextIntlClientProvider as React.ComponentType<{
+  locale: string;
+  messages: Record<string, unknown>;
+  timeZone: string;
+  children?: React.ReactNode;
+}>;
+
+function collectLeafPaths(obj: Record<string, unknown>, prefix = ''): string[] {
+  const paths: string[] = [];
+  for (const [key, val] of Object.entries(obj)) {
+    const next = prefix ? `${prefix}.${key}` : key;
+    if (val !== null && typeof val === 'object' && !Array.isArray(val)) {
+      paths.push(...collectLeafPaths(val as Record<string, unknown>, next));
+    } else {
+      paths.push(next);
+    }
+  }
+  return paths;
+}
+
+function renderWithZeroConsoleErrors(element: React.ReactElement): string {
+  const errors: unknown[] = [];
+  const origError = console.error;
+  console.error = (...args: unknown[]) => {
+    errors.push(args);
+    origError(...args);
+  };
+  try {
+    return renderToStaticMarkup(element);
+  } finally {
+    console.error = origError;
+    assert.equal(
+      errors.length,
+      0,
+      `Expected zero console.error / MISSING_MESSAGE calls during render (got ${errors.length})`
+    );
+  }
+}
+
+function ProductDetailDeltaProbe({
+  includeOptional,
+}: {
+  readonly includeOptional: boolean;
+}) {
+  const locale = useLocale();
+  const timeZone = useTimeZone();
+  const tNav = useTranslations('rate.nav');
+  const tErr = useTranslations('errors.global');
+  const tCompare = useTranslations('compare');
+  const tWatchlist = useTranslations('watchlist');
+  const tDeals = useTranslations('deals');
+  const tStar = useTranslations('starRating');
+  const tPd = useTranslations('productDetail');
+  const tReviews = useTranslations('reviews');
+  const tAnalyzer = useTranslations('analyzerCopy');
+  const tVerdict = useTranslations('priceVerdict');
+  const tSocial = useTranslations('socialSignals');
+  const tSale = useTranslations('saleState');
+  const tBranches = useTranslations('chainBranches');
+  const tBank = useTranslations('bankDetail');
+
+  const parts = [
+    `locale=${locale}`,
+    `tz=${timeZone}`,
+    tNav('home'),
+    tErr('tryAgain'),
+    tCompare('quickToggleAddBtn'),
+    tWatchlist('quickToggleBtnUnwatched'),
+    tDeals('radarBadgeGenuine'),
+    tStar('aria', { value: '4.5' }),
+    tPd('exportMenu'),
+    tReviews('reviewsShowMore'),
+    tAnalyzer('reasonAuthentic'),
+  ];
+  if (includeOptional) {
+    parts.push(
+      tWatchlist('btnWatch'),
+      tVerdict('labelFake'),
+      tSocial('cancel'),
+      tSale('soldOut'),
+      tBranches('chainBranchesHeading'),
+      tBank('relatedAllCategories')
+    );
+  }
+  return React.createElement(
+    'div',
+    { 'data-testid': 'product-delta-probe' },
+    parts.join('|')
+  );
+}
+
+function DeepOverlapProbe() {
+  const tDeep = useTranslations('deepNs');
+  return React.createElement(
+    'div',
+    { 'data-testid': 'deep-overlap-probe' },
+    [
+      tDeep('level1.parentLeaf'),
+      tDeep('level1.keep'),
+      tDeep('level1.deltaLeaf'),
+      tDeep('sibling'),
+      tDeep('other'),
+    ].join('|')
+  );
+}
 
 function extractStaticProductDetailKeys(relPath: string): string[] {
   const src = readFileSync(join(webSrcDir, relPath), 'utf8');
@@ -523,6 +642,439 @@ function run() {
     assert.match(shareHtml, /class="rate-export-menu"/);
     assert.doesNotMatch(shareHtml, /\/10/);
   }
+
+  // 5. Delta-merge ProductDetailClientMessages omits CLIENT_MESSAGE_SCOPES.shared
+  //    from the serialized payload and reconstructs full coverage across vi/en/cs (DOS/Rate#3827).
+  const SHARED_ONLY_TOP_LEVEL_NAMESPACES = [
+    'rate',
+    'errors',
+    'compare',
+    'deals',
+    'starRating',
+  ] as const;
+
+  const deltaScopes: readonly ProductDetailMessageScope[] = [
+    'productDetail',
+    'chainDetail',
+    'bankDetail',
+  ];
+
+  const deltaOptionProfiles: Array<{
+    name: string;
+    options: Parameters<typeof pickProductDetailClientMessages>[2];
+    expectWatchlistDelta: boolean;
+  }> = [
+    {
+      name: 'retail-smartphone',
+      options: {
+        categorySlug: 'smartphones',
+        hasOffersOrHistory: true,
+        showValueCalculator: true,
+        lazySizes: false,
+        hasReverseRelations: false,
+        showChainBranches: false,
+        showPriceWatch: true,
+        showSocialSignals: true,
+      },
+      expectWatchlistDelta: true,
+    },
+    {
+      name: 'full-org-with-lazy-sizes',
+      options: {
+        categorySlug: 'smartphones',
+        hasOffersOrHistory: true,
+        showValueCalculator: true,
+        lazySizes: true,
+        hasReverseRelations: true,
+        showChainBranches: true,
+        showPriceWatch: true,
+        showSocialSignals: true,
+      },
+      expectWatchlistDelta: true,
+    },
+    {
+      name: 'non-retail-no-price-watch',
+      options: {
+        categorySlug: 'unknown-cat',
+        hasOffersOrHistory: false,
+        showValueCalculator: false,
+        lazySizes: false,
+        hasReverseRelations: false,
+        showChainBranches: false,
+        showPriceWatch: false,
+        showSocialSignals: false,
+      },
+      expectWatchlistDelta: false,
+    },
+  ];
+
+  for (const [locale, rawMessages] of Object.entries(LOCALE_MESSAGES)) {
+    const fullMessages = rawMessages as unknown as Record<string, unknown>;
+    const sharedMessages = pickClientMessages(fullMessages, 'shared');
+    const sharedLeafPaths = new Set(collectLeafPaths(sharedMessages));
+    assert.ok(
+      sharedLeafPaths.size > 0,
+      `${locale}: shared leaf paths must be non-empty`
+    );
+
+    for (const scope of deltaScopes) {
+      for (const profile of deltaOptionProfiles) {
+        const expectedFull = pruneProductDetailClientMessages(
+          pickClientMessages(fullMessages, scope),
+          profile.options
+        );
+        const delta = pickProductDetailClientMessages(
+          fullMessages,
+          scope,
+          profile.options
+        );
+
+        // Shared-only top-level namespaces are never duplicated in delta
+        for (const sharedNs of SHARED_ONLY_TOP_LEVEL_NAMESPACES) {
+          assert.equal(
+            Object.hasOwn(delta, sharedNs),
+            false,
+            `${locale}/${scope}/${profile.name}: shared namespace ${sharedNs} must be omitted from delta`
+          );
+        }
+
+        // Zero leaf keys from shared are duplicated in delta
+        const deltaLeafPaths = collectLeafPaths(delta);
+        for (const leaf of deltaLeafPaths) {
+          assert.equal(
+            sharedLeafPaths.has(leaf),
+            false,
+            `${locale}/${scope}/${profile.name}: shared key ${leaf} must not be duplicated in delta`
+          );
+        }
+
+        // Partially overlapping `watchlist` namespace handling
+        if (profile.expectWatchlistDelta) {
+          const deltaWl = delta.watchlist as Record<string, unknown>;
+          assert.ok(
+            deltaWl && typeof deltaWl === 'object',
+            `${locale}/${scope}/${profile.name}: delta.watchlist must include PriceWatchButton keys`
+          );
+          assert.ok(Object.hasOwn(deltaWl, 'btnWatch'));
+          assert.ok(Object.hasOwn(deltaWl, 'editorTitle'));
+          assert.ok(Object.hasOwn(deltaWl, 'saveTargetBtn'));
+          for (const key of Object.keys(deltaWl)) {
+            assert.equal(
+              key.startsWith('quickToggle'),
+              false,
+              `${locale}/${scope}/${profile.name}: watchlist.${key} is already in shared and must be omitted`
+            );
+          }
+        } else {
+          assert.equal(
+            Object.hasOwn(delta, 'watchlist'),
+            false,
+            `${locale}/${scope}/${profile.name}: watchlist must be omitted entirely when PriceWatchButton is inactive`
+          );
+        }
+
+        // Merged result is byte-for-byte structurally identical to the pruned full bag
+        const merged = mergeProductDetailMessages(sharedMessages, delta);
+        assert.deepEqual(
+          merged,
+          expectedFull,
+          `${locale}/${scope}/${profile.name}: merged messages must match pruned full bag`
+        );
+
+        // Delta payload saves significant raw JSON bytes over full pruned bag
+        const fullBytes = Buffer.byteLength(JSON.stringify(expectedFull));
+        const deltaBytes = Buffer.byteLength(JSON.stringify(delta));
+        assert.ok(
+          fullBytes - deltaBytes >= 3_500,
+          `${locale}/${scope}/${profile.name}: expected >= 3500 raw bytes saved (got ${fullBytes - deltaBytes})`
+        );
+      }
+    }
+
+    // Live SSR render with ProductDetailMessagesProvider: full org profile
+    const fullOrgDelta = pickProductDetailClientMessages(
+      fullMessages,
+      'chainDetail',
+      {
+        categorySlug: 'smartphones',
+        hasOffersOrHistory: true,
+        showValueCalculator: true,
+        lazySizes: true,
+        hasReverseRelations: true,
+        showChainBranches: true,
+        showPriceWatch: true,
+        showSocialSignals: true,
+      }
+    );
+    const fullOrgHtml = renderWithZeroConsoleErrors(
+      React.createElement(
+        IntlProvider,
+        {
+          locale,
+          messages: sharedMessages,
+          timeZone: 'Asia/Ho_Chi_Minh',
+        },
+        React.createElement(
+          ProductDetailMessagesProvider,
+          { messages: fullOrgDelta },
+          React.createElement(ProductDetailDeltaProbe, {
+            includeOptional: true,
+          })
+        )
+      )
+    );
+    assert.ok(fullOrgHtml.includes('data-testid="product-delta-probe"'));
+    assert.ok(
+      fullOrgHtml.includes(`locale=${locale}|tz=Asia/Ho_Chi_Minh|`),
+      `${locale}: ProductDetailMessagesProvider must forward locale and timeZone`
+    );
+    assert.ok(
+      fullOrgHtml.includes(
+        (fullMessages.watchlist as Record<string, string>)
+          .quickToggleBtnUnwatched!
+      ),
+      `${locale}: inherited watchlist.quickToggleBtnUnwatched must resolve`
+    );
+    assert.ok(
+      fullOrgHtml.includes(
+        (fullMessages.watchlist as Record<string, string>).btnWatch!
+      ),
+      `${locale}: delta watchlist.btnWatch must resolve`
+    );
+    assert.ok(
+      fullOrgHtml.includes(
+        (fullMessages.productDetail as Record<string, string>).exportMenu!
+      ),
+      `${locale}: delta productDetail.exportMenu must resolve`
+    );
+    assert.ok(
+      fullOrgHtml.includes(
+        (fullMessages.chainBranches as Record<string, string>)
+          .chainBranchesHeading!
+      ),
+      `${locale}: delta chainBranches.chainBranchesHeading must resolve`
+    );
+    assert.ok(
+      fullOrgHtml.includes(
+        (fullMessages.bankDetail as Record<string, string>)
+          .relatedAllCategories!
+      ),
+      `${locale}: delta bankDetail.relatedAllCategories must resolve`
+    );
+
+    // Live SSR render with ProductDetailMessagesProvider: non-retail profile (no watchlist in delta)
+    const nonRetailDelta = pickProductDetailClientMessages(
+      fullMessages,
+      'productDetail',
+      {
+        categorySlug: 'unknown-cat',
+        hasOffersOrHistory: false,
+        showValueCalculator: false,
+        lazySizes: false,
+        hasReverseRelations: false,
+        showChainBranches: false,
+        showPriceWatch: false,
+        showSocialSignals: false,
+      }
+    );
+    assert.equal(Object.hasOwn(nonRetailDelta, 'watchlist'), false);
+    const nonRetailHtml = renderWithZeroConsoleErrors(
+      React.createElement(
+        IntlProvider,
+        {
+          locale,
+          messages: sharedMessages,
+          timeZone: 'Asia/Ho_Chi_Minh',
+        },
+        React.createElement(
+          ProductDetailMessagesProvider,
+          { messages: nonRetailDelta },
+          React.createElement(ProductDetailDeltaProbe, {
+            includeOptional: false,
+          })
+        )
+      )
+    );
+    assert.ok(
+      nonRetailHtml.includes(
+        (fullMessages.watchlist as Record<string, string>)
+          .quickToggleBtnUnwatched!
+      ),
+      `${locale}: inherited watchlist.quickToggleBtnUnwatched must resolve even when delta omits watchlist`
+    );
+  }
+
+  // Deep-merge preserves multi-level nested overlapping namespaces via React provider
+  const deepOverlapHtml = renderWithZeroConsoleErrors(
+    React.createElement(
+      IntlProvider,
+      {
+        locale: 'en',
+        messages: {
+          deepNs: {
+            level1: { parentLeaf: 'ParentLeaf', keep: 'KeepMe' },
+            sibling: 'ParentSibling',
+          },
+        },
+        timeZone: 'Asia/Ho_Chi_Minh',
+      },
+      React.createElement(
+        ProductDetailMessagesProvider,
+        {
+          messages: {
+            deepNs: {
+              level1: { deltaLeaf: 'DeltaLeaf' },
+              other: 'DeltaOther',
+            },
+          },
+        },
+        React.createElement(DeepOverlapProbe)
+      )
+    )
+  );
+  assert.ok(
+    deepOverlapHtml.includes(
+      'ParentLeaf|KeepMe|DeltaLeaf|ParentSibling|DeltaOther'
+    ),
+    'ProductDetailMessagesProvider must deep-merge multi-level overlapping namespaces without dropping sibling or parent leaves'
+  );
+
+  // subtractSharedClientMessages and mergeProductDetailMessages edge-case safety
+  assert.deepEqual(
+    subtractSharedClientMessages(
+      {
+        ns: {
+          same: 'x',
+          override: 'new',
+          nested: { keep: 'k', same: 's' },
+          arrSame: ['a', 'b'],
+          arrDiff: ['a', 'c'],
+        },
+      },
+      {
+        ns: {
+          same: 'x',
+          override: 'old',
+          nested: { same: 's' },
+          arrSame: ['a', 'b'],
+          arrDiff: ['a', 'b'],
+        },
+      }
+    ),
+    {
+      ns: {
+        override: 'new',
+        nested: { keep: 'k' },
+        arrDiff: ['a', 'c'],
+      },
+    }
+  );
+
+  assert.deepEqual(
+    pickProductDetailClientMessages(
+      null as unknown as Record<string, unknown>,
+      'productDetail'
+    ),
+    {}
+  );
+  assert.deepEqual(
+    subtractSharedClientMessages(
+      null as unknown as Record<string, unknown>,
+      {}
+    ),
+    {}
+  );
+  const { proxy: revokedDeltaProxy, revoke: revokeDelta } = Proxy.revocable(
+    {},
+    {}
+  );
+  revokeDelta();
+  assert.deepEqual(
+    mergeProductDetailMessages(revokedDeltaProxy, { ok: 'yes' }),
+    { ok: 'yes' }
+  );
+  assert.deepEqual(
+    mergeProductDetailMessages({ ok: 'yes' }, revokedDeltaProxy),
+    { ok: 'yes' }
+  );
+  assert.deepEqual(
+    subtractSharedClientMessages(
+      revokedDeltaProxy as Record<string, unknown>,
+      {}
+    ),
+    {}
+  );
+
+  // Prototype-pollution, type-transition, throwing-getter, null, & cyclic guards
+  const pollutedDelta = JSON.parse(
+    '{"__proto__":{"polluted":1},"constructor":{"x":1},"nested":{"__proto__":{"bad":1},"safe":"ok"}}'
+  ) as Record<string, unknown>;
+  const mergedPolluted = mergeProductDetailMessages(
+    { nested: { fromParent: 'yes' } },
+    pollutedDelta
+  );
+  assert.equal(Object.hasOwn(mergedPolluted, '__proto__'), false);
+  assert.equal(Object.hasOwn(mergedPolluted, 'constructor'), false);
+  assert.deepEqual(mergedPolluted.nested, { fromParent: 'yes', safe: 'ok' });
+
+  const subtractedPolluted = subtractSharedClientMessages(pollutedDelta, {});
+  assert.equal(Object.hasOwn(subtractedPolluted, '__proto__'), false);
+  assert.equal(Object.hasOwn(subtractedPolluted, 'constructor'), false);
+  assert.deepEqual(subtractedPolluted.nested, { safe: 'ok' });
+
+  // Type-transition branch (shared primitive vs source polluted record & vice versa)
+  const typeTransitionObj = subtractSharedClientMessages(pollutedDelta, {
+    nested: 'shared-primitive',
+  });
+  assert.deepEqual(typeTransitionObj.nested, { safe: 'ok' });
+  assert.equal(
+    Object.hasOwn(
+      typeTransitionObj.nested as Record<string, unknown>,
+      '__proto__'
+    ),
+    false
+  );
+  assert.deepEqual(
+    subtractSharedClientMessages(
+      { nested: 'override-str' },
+      { nested: { a: '1' } }
+    ),
+    { nested: 'override-str' }
+  );
+
+  // Null / undefined parent or delta safety
+  assert.deepEqual(mergeProductDetailMessages(null, { a: '1' }), { a: '1' });
+  assert.deepEqual(mergeProductDetailMessages({ a: '1' }, null), { a: '1' });
+  assert.deepEqual(mergeProductDetailMessages(undefined, undefined), {});
+
+  // Throwing property getter safety
+  const throwingObj: Record<string, unknown> = { ok: 'yes' };
+  Object.defineProperty(throwingObj, 'boom', {
+    enumerable: true,
+    get() {
+      throw new Error('hostile getter');
+    },
+  });
+  assert.deepEqual(mergeProductDetailMessages(throwingObj, { add: '2' }), {
+    ok: 'yes',
+    add: '2',
+  });
+  assert.deepEqual(subtractSharedClientMessages(throwingObj, {}), {
+    ok: 'yes',
+  });
+
+  // Branching cyclic object terminates in O(1) and yields JSON-serializable acyclic output
+  const cyclic: Record<string, unknown> = { label: 'cyclic' };
+  cyclic.a = cyclic;
+  cyclic.b = cyclic;
+  const mergedCyclic = mergeProductDetailMessages({ base: 'ok' }, cyclic);
+  assert.equal(mergedCyclic.base, 'ok');
+  assert.equal(mergedCyclic.label, 'cyclic');
+  assert.doesNotThrow(() => JSON.stringify(mergedCyclic));
+
+  const subtractedCyclic = subtractSharedClientMessages(cyclic, {});
+  assert.equal(subtractedCyclic.label, 'cyclic');
+  assert.doesNotThrow(() => JSON.stringify(subtractedCyclic));
 
   console.log('Product Detail CWV payload tests passed');
 }

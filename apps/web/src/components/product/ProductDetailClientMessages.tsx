@@ -1,5 +1,4 @@
-import { NextIntlClientProvider } from 'next-intl';
-import { getLocale, getMessages } from 'next-intl/server';
+import { getMessages } from 'next-intl/server';
 import {
   getRatingCriteria,
   getRatingCriteriaVersions,
@@ -14,8 +13,16 @@ import {
   normalizePointCriterionKey,
   pointCriterionMessageKey,
 } from '@/lib/product-points-display';
+import ProductDetailMessagesProvider from './ProductDetailMessagesProvider';
 
 type Messages = Record<string, unknown>;
+
+export type ProductDetailMessageScope = Extract<
+  ClientMessageScope,
+  'productDetail' | 'chainDetail' | 'bankDetail'
+>;
+
+const MAX_DIFF_DEPTH = 16;
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -367,29 +374,197 @@ export function pruneProductDetailClientMessages(
   return out;
 }
 
+function setOwnProperty(target: Messages, key: string, value: unknown): void {
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function safeOwnProp(
+  obj: Messages,
+  key: string
+): { has: boolean; value: unknown } {
+  if (UNSAFE_KEYS.has(key)) return { has: false, value: undefined };
+  try {
+    if (!Object.hasOwn(obj, key)) return { has: false, value: undefined };
+    return { has: true, value: obj[key] };
+  } catch {
+    return { has: false, value: undefined };
+  }
+}
+
+function deepValuesEqual(
+  a: unknown,
+  b: unknown,
+  depth = 0,
+  seenA: Set<object> = new Set(),
+  seenB: Set<object> = new Set()
+): boolean {
+  if (Object.is(a, b)) return true;
+  if (depth >= MAX_DIFF_DEPTH) return false;
+  if (safeIsArray(a) && safeIsArray(b)) {
+    if (seenA.has(a) || seenB.has(b)) return false;
+    let aLen = 0;
+    let bLen = 0;
+    try {
+      aLen = a.length;
+      bLen = b.length;
+    } catch {
+      return false;
+    }
+    if (aLen !== bLen) return false;
+    seenA.add(a);
+    seenB.add(b);
+    try {
+      for (let i = 0; i < aLen; i += 1) {
+        let aHas = false;
+        let bHas = false;
+        let aItem: unknown;
+        let bItem: unknown;
+        try {
+          aHas = Object.hasOwn(a, i);
+          bHas = Object.hasOwn(b, i);
+          if (aHas !== bHas) return false;
+          if (!aHas) continue;
+          aItem = a[i];
+          bItem = b[i];
+        } catch {
+          return false;
+        }
+        if (!deepValuesEqual(aItem, bItem, depth + 1, seenA, seenB)) {
+          return false;
+        }
+      }
+      return true;
+    } finally {
+      seenA.delete(a);
+      seenB.delete(b);
+    }
+  }
+  if (isPlainRecord(a) && isPlainRecord(b)) {
+    if (seenA.has(a) || seenB.has(b)) return false;
+    const aEntries = safeOwnEntries(a);
+    const bEntries = safeOwnEntries(b);
+    if (aEntries.length !== bEntries.length) return false;
+    seenA.add(a);
+    seenB.add(b);
+    try {
+      for (let i = 0; i < aEntries.length; i += 1) {
+        const [key, aVal] = aEntries[i]!;
+        const bProp = safeOwnProp(b, key);
+        if (
+          !bProp.has ||
+          !deepValuesEqual(aVal, bProp.value, depth + 1, seenA, seenB)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    } finally {
+      seenA.delete(a);
+      seenB.delete(b);
+    }
+  }
+  return false;
+}
+
 /**
- * Product-detail scoped `NextIntlClientProvider` wrapper that trims server-only
- * `productDetail` strings, inactive feature namespaces, and irrelevant category
- * criterion labels from the serialized RSC flight payload (DOS/Rate#3740).
+ * Removes keys from `source` that are already identically present in `shared`
+ * (inherited from LocaleLayout's `NextIntlClientProvider`), recursing through
+ * partially overlapping namespaces such as `watchlist` so no product-specific
+ * key is dropped (DOS/Rate#3827).
+ */
+export function subtractSharedClientMessages(
+  source: Messages,
+  shared?: Messages | null,
+  depth = 0,
+  seen: Set<object> = new Set()
+): Messages {
+  if (!isPlainRecord(source) || depth >= MAX_DIFF_DEPTH || seen.has(source)) {
+    return {};
+  }
+  const hasShared = isPlainRecord(shared);
+  const out: Messages = {};
+  seen.add(source);
+  try {
+    for (const [key, val] of safeOwnEntries(source)) {
+      const inherited = hasShared
+        ? safeOwnProp(shared, key)
+        : { has: false, value: undefined };
+      if (isPlainRecord(val)) {
+        if (seen.has(val) || depth + 1 >= MAX_DIFF_DEPTH) continue;
+        if (inherited.has && isPlainRecord(inherited.value)) {
+          const nestedDelta = subtractSharedClientMessages(
+            val,
+            inherited.value,
+            depth + 1,
+            seen
+          );
+          if (Object.keys(nestedDelta).length > 0) {
+            setOwnProperty(out, key, nestedDelta);
+          }
+        } else {
+          setOwnProperty(
+            out,
+            key,
+            subtractSharedClientMessages(val, undefined, depth + 1, seen)
+          );
+        }
+        continue;
+      }
+      if (inherited.has && deepValuesEqual(val, inherited.value, depth)) {
+        continue;
+      }
+      setOwnProperty(out, key, val);
+    }
+  } finally {
+    seen.delete(source);
+  }
+  return out;
+}
+
+/**
+ * Picks, prunes, and delta-diffs the product-detail client messages against
+ * `CLIENT_MESSAGE_SCOPES.shared` so ProductDetailMessagesProvider only
+ * serializes product-specific keys not already provided by LocaleLayout
+ * (DOS/Rate#3740, DOS/Rate#3827).
+ */
+export function pickProductDetailClientMessages(
+  messages: Messages,
+  scope: ProductDetailMessageScope,
+  options?: ProductDetailMessageOptions | null
+): Messages {
+  if (!isPlainRecord(messages)) return {};
+  const picked = pickClientMessages(messages, scope);
+  const shared = pickClientMessages(messages, 'shared');
+  const pruned = pruneProductDetailClientMessages(picked, options);
+  return subtractSharedClientMessages(pruned, shared);
+}
+
+/**
+ * Product-detail scoped message provider that trims server-only `productDetail`
+ * strings, inactive feature namespaces, irrelevant category criterion labels,
+ * and `CLIENT_MESSAGE_SCOPES.shared` keys already serialized by LocaleLayout,
+ * then deep-merges the delta on the client via ProductDetailMessagesProvider
+ * (DOS/Rate#3740, DOS/Rate#3827).
  */
 export default async function ProductDetailClientMessages({
   scope,
   options,
   children,
 }: {
-  scope: Extract<
-    ClientMessageScope,
-    'productDetail' | 'chainDetail' | 'bankDetail'
-  >;
+  scope: ProductDetailMessageScope;
   options?: ProductDetailMessageOptions;
   children: React.ReactNode;
 }) {
-  const [locale, messages] = await Promise.all([getLocale(), getMessages()]);
-  const picked = pickClientMessages(messages as Record<string, unknown>, scope);
-  const pruned = pruneProductDetailClientMessages(picked, options);
+  const messages = (await getMessages()) as Record<string, unknown>;
+  const delta = pickProductDetailClientMessages(messages, scope, options);
   return (
-    <NextIntlClientProvider locale={locale} messages={pruned}>
+    <ProductDetailMessagesProvider messages={delta}>
       {children}
-    </NextIntlClientProvider>
+    </ProductDetailMessagesProvider>
   );
 }
