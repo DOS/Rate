@@ -449,3 +449,44 @@ export function buildLeaderboardJsonPayload(params: {
     ),
   };
 }
+
+export function downloadLeaderboardCsv(params: {
+  readonly entries: readonly LeaderboardExportEntry[];
+  readonly activeCategory: CanonicalCategorySlug;
+  readonly activeCriterion: string;
+  readonly activeCategoryCriteria: readonly RatingCriterion[];
+  readonly scoreDigits: 1 | 2;
+  readonly radarIndex: ReadonlyMap<string, RadarSignal> | null | undefined;
+}): void {
+  if (typeof document === 'undefined' || params.entries.length === 0) return;
+  const csvContent = buildLeaderboardCsvContent(params);
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `rate-leaderboard-${params.activeCategory}-${params.activeCriterion}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+export function downloadLeaderboardJson(params: {
+  readonly entries: readonly LeaderboardExportEntry[];
+  readonly activeCategory: CanonicalCategorySlug;
+  readonly activeCriterion: string;
+  readonly weightMode: string;
+  readonly radarIndex: ReadonlyMap<string, RadarSignal> | null | undefined;
+}): void {
+  if (typeof document === 'undefined' || params.entries.length === 0) return;
+  const payload = buildLeaderboardJsonPayload(params);
+  const blob = new Blob([JSON.stringify(payload, null, 2)], {
+    type: 'application/json;charset=utf-8;',
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `rate-leaderboard-${params.activeCategory}-${params.activeCriterion}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+}

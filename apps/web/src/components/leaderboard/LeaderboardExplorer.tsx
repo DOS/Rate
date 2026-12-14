@@ -1876,25 +1876,15 @@ export default function LeaderboardExplorer({
   const handleDownloadLeaderboardCsv = async () => {
     if (typeof document === 'undefined' || rankedEntries.length === 0) return;
     try {
-      const { buildLeaderboardCsvContent } =
-        await import('./leaderboard-export');
-      const csvContent = buildLeaderboardCsvContent({
+      const { downloadLeaderboardCsv } = await import('./leaderboard-export');
+      downloadLeaderboardCsv({
         entries: rankedEntries,
         activeCategory,
+        activeCriterion,
         activeCategoryCriteria,
         scoreDigits,
         radarIndex,
       });
-
-      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `rate-leaderboard-${activeCategory}-${activeCriterion}.csv`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
     } catch {
       // Ignore chunk load failure
     }
@@ -1903,24 +1893,14 @@ export default function LeaderboardExplorer({
   const handleDownloadLeaderboardJson = async () => {
     if (typeof document === 'undefined' || rankedEntries.length === 0) return;
     try {
-      const { buildLeaderboardJsonPayload } =
-        await import('./leaderboard-export');
-      const payload = buildLeaderboardJsonPayload({
+      const { downloadLeaderboardJson } = await import('./leaderboard-export');
+      downloadLeaderboardJson({
         entries: rankedEntries,
         activeCategory,
         activeCriterion,
         weightMode,
         radarIndex,
       });
-      const blob = new Blob([JSON.stringify(payload, null, 2)], {
-        type: 'application/json;charset=utf-8;',
-      });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `rate-leaderboard-${activeCategory}-${activeCriterion}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
     } catch {
       // Ignore chunk load failure
     }
