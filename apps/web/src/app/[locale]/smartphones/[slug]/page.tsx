@@ -128,6 +128,8 @@ import {
 import { NavTabLink, NavTabs } from '@/components/ui/tabs';
 import {
   absoluteUrl,
+  buildExpertAggregateRatingJsonLd,
+  buildExpertReviewJsonLdNodes,
   buildOgTruthCardImage,
   buildProductDetailJsonLd,
   buildProductNotesItemList,
@@ -1077,16 +1079,47 @@ export async function ProductDetailView({
         })
       : null,
   });
-  const aggregateRating =
-    displayUserRating > 0 && authenticCount > 0
-      ? {
-          '@type': 'AggregateRating',
-          ratingValue: displayedScore5(displayUserRating),
-          reviewCount: authenticCount,
-          bestRating: 5,
-          worstRating: 1,
-        }
-      : null;
+  // Buyer ratings and reviews stay strictly primary whenever present; only
+  // items with 0 authentic buyer reviews (or non-positive buyer rating) fall
+  // back to verified 5-star expert scores/citations (DOS/Rate#3870).
+  const hasBuyerAggregateRating = displayUserRating > 0 && authenticCount > 0;
+  const buyerJsonLdReviews = buildVerifiedReviewJsonLdNodes(
+    Array.isArray(reviews) ? reviews : [],
+    3
+  );
+  const expertJsonLdReviews = hasBuyerAggregateRating
+    ? []
+    : buildExpertReviewJsonLdNodes(
+        expertCitations,
+        product.expert_review_summary,
+        expertRating10,
+        3
+      );
+  const jsonLdReviews = hasBuyerAggregateRating
+    ? buyerJsonLdReviews
+    : expertJsonLdReviews;
+  const expertJsonLdReviewCount =
+    expertCitations.length > 0
+      ? expertCitations.length
+      : expertJsonLdReviews.length;
+  const aggregateRating = hasBuyerAggregateRating
+    ? {
+        '@type': 'AggregateRating' as const,
+        ratingValue: displayedScore5(displayUserRating),
+        reviewCount: authenticCount,
+        bestRating: 5 as const,
+        worstRating: 1 as const,
+      }
+    : (buildExpertAggregateRatingJsonLd(
+        expertRating10,
+        expertJsonLdReviewCount
+      ) ?? null);
+  const entityJsonLdRatingValue = hasBuyerAggregateRating
+    ? displayUserRating
+    : (aggregateRating?.ratingValue ?? 0);
+  const entityJsonLdRatingCount = hasBuyerAggregateRating
+    ? authenticCount
+    : (aggregateRating?.reviewCount ?? 0);
   // Both Product and ProductGroup nodes name a credited photo's licence (#1756, #1819).
   const toProductJsonLdImages = (
     rawImages: Parameters<typeof usableImageUrls>[0]
@@ -1126,10 +1159,6 @@ export async function ProductDetailView({
   const negativeNotes = pointsSelection
     ? buildProductNotesItemList(pointsSelection.cons.map((c) => c.label))
     : undefined;
-  const jsonLdReviews = buildVerifiedReviewJsonLdNodes(
-    Array.isArray(reviews) ? reviews : [],
-    3
-  );
   const cleanCategoryLabel = cleanJsonLdText(localizedCategoryLabel, 120);
   const offerFallbackTimestamp =
     itemPage?.item.updated_at ?? product.updated_at ?? null;
@@ -1222,8 +1251,8 @@ export async function ProductDetailView({
         imageUrl: mainImage ? absoluteUrl(mainImage) : null,
         description: productDescription,
         placeDetail,
-        ratingValue: displayUserRating,
-        ratingCount: authenticCount,
+        ratingValue: entityJsonLdRatingValue,
+        ratingCount: entityJsonLdRatingCount,
         itemRelations,
         ...(positiveNotes ? { positiveNotes } : {}),
         ...(negativeNotes ? { negativeNotes } : {}),
@@ -1260,8 +1289,8 @@ export async function ProductDetailView({
                 : typeof specs?.custom_fields?.headquarters_city === 'string'
                   ? specs.custom_fields.headquarters_city
                   : null,
-            ratingValue: displayUserRating,
-            ratingCount: authenticCount,
+            ratingValue: entityJsonLdRatingValue,
+            ratingCount: entityJsonLdRatingCount,
             itemRelations,
             ...(positiveNotes ? { positiveNotes } : {}),
             ...(negativeNotes ? { negativeNotes } : {}),

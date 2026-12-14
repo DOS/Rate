@@ -22,9 +22,12 @@ import {
   absoluteUrl,
   buildBreadcrumbListNode,
   buildBusinessOgTruthCardPath,
+  buildExpertAggregateRatingJsonLd,
+  buildExpertReviewJsonLdNodes,
   buildMerchantDetailJsonLd,
   buildOgTruthCardImage,
   buildOgTruthCardPath,
+  buildProductDetailJsonLd,
   buildProductNotesItemList,
   buildSummaryItemListNode,
   buildVerifiedReviewJsonLdNodes,
@@ -43,6 +46,7 @@ import {
   parseOgVersusPair,
   safeExternalHttpUrl,
   sanitizeJsonLdOffers,
+  sanitizeVerifiedReviewJsonLdNodes,
   siteJsonLd,
   staticPageJsonLd,
 } from '../seo';
@@ -276,6 +280,354 @@ function main() {
   assert.equal(guardedReviews[0]!.datePublished, undefined);
   assert.equal(guardedReviews[0]!.positiveNotes, undefined);
   assert.equal(guardedReviews[0]!.negativeNotes, undefined);
+
+  // buildExpertAggregateRatingJsonLd & buildExpertReviewJsonLdNodes (DOS/Rate#3870):
+  // strict 5-star scale (bestRating: 5, worstRating: 1), Organization authors, and hostile-input guards.
+  assert.deepEqual(buildExpertAggregateRatingJsonLd(8.7, 3), {
+    '@type': 'AggregateRating',
+    ratingValue: 4.4,
+    reviewCount: 3,
+    bestRating: 5,
+    worstRating: 1,
+  });
+  assert.deepEqual(buildExpertAggregateRatingJsonLd(10, 1), {
+    '@type': 'AggregateRating',
+    ratingValue: 5,
+    reviewCount: 1,
+    bestRating: 5,
+    worstRating: 1,
+  });
+  // Low positive 0..10 scores clamp strictly to [1, 5] once converted via expertScore10ToStars5.
+  assert.deepEqual(buildExpertAggregateRatingJsonLd(1.0, 2), {
+    '@type': 'AggregateRating',
+    ratingValue: 1,
+    reviewCount: 2,
+    bestRating: 5,
+    worstRating: 1,
+  });
+  assert.deepEqual(buildExpertAggregateRatingJsonLd(0.2, 1), {
+    '@type': 'AggregateRating',
+    ratingValue: 1,
+    reviewCount: 1,
+    bestRating: 5,
+    worstRating: 1,
+  });
+  assert.equal(buildExpertAggregateRatingJsonLd(0.05, 1), undefined);
+  for (const invalidScore of [
+    0,
+    -0,
+    -1,
+    10.1,
+    11,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    '8.5',
+    null,
+    undefined,
+  ]) {
+    assert.equal(
+      buildExpertAggregateRatingJsonLd(invalidScore, 2),
+      undefined,
+      `invalid expert score ${String(invalidScore)} must return undefined`
+    );
+  }
+  for (const invalidCount of [
+    0,
+    -1,
+    1.5,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    '2',
+    null,
+    undefined,
+  ]) {
+    assert.equal(
+      buildExpertAggregateRatingJsonLd(8.6, invalidCount),
+      undefined,
+      `invalid expert review count ${String(invalidCount)} must return undefined`
+    );
+  }
+
+  const expertCitationReviews = buildExpertReviewJsonLdNodes(
+    [
+      {
+        sourceName: '  GSMArena  ',
+        normalizedScore5: 4.35,
+        normalizedScore10: 8.7,
+        testedVariantNote: 'Global 256GB unit tested for battery & camera.',
+        publishedAt: '2026-10-15T00:00:00Z',
+      },
+      {
+        sourceName: 'RTINGS.com',
+        normalizedScore10: 8.2,
+        testedVariantNote: null,
+        publishedAt: '2026-10-12',
+      },
+      {
+        sourceName: 'LowScoreLab',
+        normalizedScore5: 0.4,
+        testedVariantNote: 'Clamped to 1 star minimum.',
+        publishedAt: 'not-an-iso-date',
+      },
+      {
+        sourceName: 'BadScoreZero',
+        normalizedScore5: 0,
+        normalizedScore10: 8.0,
+        testedVariantNote: 'Must be rejected because score5 is 0.',
+        publishedAt: '2026-10-10',
+      },
+      {
+        sourceName: 'OutOfRangeLab',
+        normalizedScore5: 6,
+        testedVariantNote: 'Must be rejected because score5 > 5.',
+        publishedAt: '2026-10-10',
+      },
+      {
+        sourceName: 'FourthValidLab',
+        normalizedScore5: 4.6,
+        testedVariantNote: 'Capped out by default limit 3.',
+        publishedAt: '2026-10-09',
+      },
+    ],
+    'Balanced flagship with bright OLED panel.',
+    8.6
+  );
+  assert.equal(expertCitationReviews.length, 3);
+  assert.deepEqual(expertCitationReviews[0], {
+    '@type': 'Review',
+    author: { '@type': 'Organization', name: 'GSMArena' },
+    datePublished: '2026-10-15T00:00:00Z',
+    reviewRating: {
+      '@type': 'Rating',
+      ratingValue: 4.4,
+      bestRating: 5,
+      worstRating: 1,
+    },
+    reviewBody: 'Global 256GB unit tested for battery & camera.',
+  });
+  assert.deepEqual(expertCitationReviews[1], {
+    '@type': 'Review',
+    author: { '@type': 'Organization', name: 'RTINGS.com' },
+    datePublished: '2026-10-12',
+    reviewRating: {
+      '@type': 'Rating',
+      ratingValue: 4.1,
+      bestRating: 5,
+      worstRating: 1,
+    },
+    reviewBody: 'Balanced flagship with bright OLED panel.',
+  });
+  assert.deepEqual(expertCitationReviews[2], {
+    '@type': 'Review',
+    author: { '@type': 'Organization', name: 'LowScoreLab' },
+    reviewRating: {
+      '@type': 'Rating',
+      ratingValue: 1,
+      bestRating: 5,
+      worstRating: 1,
+    },
+    reviewBody: 'Clamped to 1 star minimum.',
+  });
+
+  // Summary-only editorial fallback when no usable citations exist.
+  const editorialFallbackReviews = buildExpertReviewJsonLdNodes(
+    [],
+    '  Strong thermal efficiency and dependable 5G modem.\u0000 ',
+    8.5
+  );
+  assert.deepEqual(editorialFallbackReviews, [
+    {
+      '@type': 'Review',
+      author: { '@type': 'Organization', name: 'Rate.vn' },
+      reviewRating: {
+        '@type': 'Rating',
+        ratingValue: 4.3,
+        bestRating: 5,
+        worstRating: 1,
+      },
+      reviewBody: 'Strong thermal efficiency and dependable 5G modem.',
+    },
+  ]);
+
+  // 0 citations + missing score or missing summary emits empty list (never fabricates).
+  assert.deepEqual(buildExpertReviewJsonLdNodes([], null, 8.5), []);
+  assert.deepEqual(
+    buildExpertReviewJsonLdNodes([], 'Summary without valid score', 0),
+    []
+  );
+  assert.deepEqual(buildExpertReviewJsonLdNodes([], null, null), []);
+  assert.deepEqual(
+    buildExpertReviewJsonLdNodes(
+      [
+        {
+          sourceName: 'GSMArena',
+          normalizedScore5: 4.5,
+          testedVariantNote: null,
+          publishedAt: '2026-10-01',
+        },
+      ],
+      null,
+      9.0
+    ),
+    []
+  );
+
+  // Prototype-pollution, throwing getters, revoked Proxy, and XSS escaping on expert reviews.
+  const protoCitation = Object.create({
+    sourceName: 'Inherited Lab',
+    normalizedScore5: 4.8,
+    testedVariantNote: 'Inherited note',
+    publishedAt: '2026-10-01',
+  });
+  const throwingCitation = {} as Record<string, unknown>;
+  Object.defineProperty(throwingCitation, 'sourceName', {
+    enumerable: true,
+    get() {
+      throw new Error('boom-source-name');
+    },
+  });
+  const nullProtoCitation = Object.create(null) as Record<string, unknown>;
+  nullProtoCitation.sourceName =
+    'Notebookcheck </script><script>alert(1)</script>';
+  nullProtoCitation.normalizedScore5 = 4.2;
+  nullProtoCitation.testedVariantNote = 'Tested <b>OLED</b> & battery';
+  nullProtoCitation.publishedAt = '2026-10-05';
+  const revokedCitationArray = Proxy.revocable([], {});
+  revokedCitationArray.revoke();
+  assert.deepEqual(
+    buildExpertReviewJsonLdNodes(
+      revokedCitationArray.proxy as never,
+      null,
+      null
+    ),
+    []
+  );
+  const revokedCitationItem = Proxy.revocable({}, {});
+  revokedCitationItem.revoke();
+  const guardedExpertReviews = buildExpertReviewJsonLdNodes(
+    [
+      protoCitation,
+      throwingCitation,
+      revokedCitationItem.proxy,
+      nullProtoCitation,
+    ] as never,
+    null,
+    null
+  );
+  assert.equal(guardedExpertReviews.length, 1);
+  assert.equal(guardedExpertReviews[0]!.author['@type'], 'Organization');
+  assert.equal(guardedExpertReviews[0]!.reviewRating.ratingValue, 4.2);
+  const serializedExpertReview = serializeJsonLd(guardedExpertReviews);
+  assert.equal(serializedExpertReview.includes('<'), false);
+  assert.equal(serializedExpertReview.includes('>'), false);
+  assert.equal(serializedExpertReview.includes('&'), false);
+  assert.ok(serializedExpertReview.includes('\\u003c/script\\u003e'));
+
+  // sanitizeVerifiedReviewJsonLdNodes accepts Person and Organization authors only.
+  const protoOrgAuthor = Object.create({
+    '@type': 'Organization',
+    name: 'Inherited Org',
+  });
+  const sanitizedMixedAuthors = sanitizeVerifiedReviewJsonLdNodes(
+    [
+      {
+        '@type': 'Review',
+        author: { '@type': 'Person', name: 'Buyer One' },
+        reviewRating: {
+          '@type': 'Rating',
+          ratingValue: 4.5,
+          bestRating: 5,
+          worstRating: 1,
+        },
+        reviewBody: 'Verified buyer comment.',
+      },
+      {
+        '@type': 'Review',
+        author: { '@type': 'Organization', name: 'GSMArena' },
+        reviewRating: {
+          '@type': 'Rating',
+          ratingValue: 4.3,
+          bestRating: 5,
+          worstRating: 1,
+        },
+        reviewBody: 'Verified lab benchmark review.',
+      },
+      {
+        '@type': 'Review',
+        author: { '@type': 'Thing', name: 'Unsupported Type' },
+        reviewRating: {
+          '@type': 'Rating',
+          ratingValue: 4.0,
+          bestRating: 5,
+          worstRating: 1,
+        },
+        reviewBody: 'Must be rejected.',
+      },
+      {
+        '@type': 'Review',
+        author: protoOrgAuthor,
+        reviewRating: {
+          '@type': 'Rating',
+          ratingValue: 4.0,
+          bestRating: 5,
+          worstRating: 1,
+        },
+        reviewBody: 'Inherited author must be rejected.',
+      },
+      {
+        '@type': 'Review',
+        author: { '@type': 'Organization', name: 'Bad Scale Org' },
+        reviewRating: {
+          '@type': 'Rating',
+          ratingValue: 4.0,
+          bestRating: 10,
+          worstRating: 1,
+        },
+        reviewBody: 'Non-5 bestRating must be rejected.',
+      },
+    ],
+    5
+  );
+  assert.equal(sanitizedMixedAuthors.length, 2);
+  assert.equal(sanitizedMixedAuthors[0]!.author['@type'], 'Person');
+  assert.equal(sanitizedMixedAuthors[1]!.author['@type'], 'Organization');
+  assert.equal(sanitizedMixedAuthors[1]!.author.name, 'GSMArena');
+
+  // buildProductDetailJsonLd preserves Organization expert reviews & 5-star AggregateRating.
+  const expertDetailGraph = buildProductDetailJsonLd({
+    canonicalUrl: 'https://rate.vn/smartphones/test-expert-only',
+    locale: 'en',
+    name: 'Test Expert Phone',
+    entityNode: {
+      '@type': 'Product',
+      name: 'Test Expert Phone',
+      url: 'https://rate.vn/smartphones/test-expert-only',
+      aggregateRating: buildExpertAggregateRatingJsonLd(8.6, 2),
+      review: expertCitationReviews,
+    },
+  });
+  const expertDetailEntity = expertDetailGraph['@graph'].find(
+    (n) => (n as Record<string, unknown>)['@type'] === 'Product'
+  ) as Record<string, unknown>;
+  assert.deepEqual(expertDetailEntity.aggregateRating, {
+    '@type': 'AggregateRating',
+    ratingValue: 4.3,
+    reviewCount: 2,
+    bestRating: 5,
+    worstRating: 1,
+  });
+  assert.equal(
+    (expertDetailEntity.review as Array<Record<string, unknown>>).length,
+    3
+  );
+  assert.equal(
+    (
+      (expertDetailEntity.review as Array<Record<string, unknown>>)[0]!
+        .author as Record<string, unknown>
+    )['@type'],
+    'Organization'
+  );
 
   // sanitizeJsonLdOffers (#2689): HTTPS URLs, VND, in-stock, sorted by price.
   const sanitizedOffers = sanitizeJsonLdOffers(
@@ -1416,6 +1768,27 @@ function main() {
   assert.match(
     detailPageSrc,
     /'@type':\s*'Product'[\s\S]*?category:\s*cleanCategoryLabel/
+  );
+  // DOS/Rate#3870: buyer-primary precedence with strict 5-star expert JSON-LD fallback.
+  assert.match(
+    detailPageSrc,
+    /const\s+hasBuyerAggregateRating\s*=\s*displayUserRating\s*>\s*0\s*&&\s*authenticCount\s*>\s*0/
+  );
+  assert.match(
+    detailPageSrc,
+    /buildExpertReviewJsonLdNodes\(\s*expertCitations,\s*product\.expert_review_summary,\s*expertRating10,\s*3\s*\)/
+  );
+  assert.match(
+    detailPageSrc,
+    /buildExpertAggregateRatingJsonLd\(\s*expertRating10,\s*expertJsonLdReviewCount\s*\)/
+  );
+  assert.match(
+    detailPageSrc,
+    /buildPlaceStructuredData\(\{[\s\S]*?ratingValue:\s*entityJsonLdRatingValue,[\s\S]*?ratingCount:\s*entityJsonLdRatingCount/
+  );
+  assert.match(
+    detailPageSrc,
+    /buildOrganizationStructuredData\(\{[\s\S]*?ratingValue:\s*entityJsonLdRatingValue,[\s\S]*?ratingCount:\s*entityJsonLdRatingCount/
   );
 
   // DOS/Rate#2695: Hub breadcrumbs, WebAPI JSON-LD, and summary ItemList helpers.

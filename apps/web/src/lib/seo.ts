@@ -1,4 +1,5 @@
 import { collapseRun } from './locale-format';
+import { displayedScore5, expertScore10ToStars5 } from './rating-display';
 import { isValidPublicBusinessSlug } from './business-directory';
 import { isValidComboSlugToken } from './combo-cart-links';
 import {
@@ -273,6 +274,40 @@ export function buildAggregateRatingJsonLd(
     bestRating: 5,
     worstRating: 1,
   };
+}
+
+function convertExpertScore10ToStrictStar5(
+  expertRating10: unknown
+): number | null {
+  if (
+    typeof expertRating10 !== 'number' ||
+    !Number.isFinite(expertRating10) ||
+    expertRating10 <= 0 ||
+    expertRating10 > 10
+  ) {
+    return null;
+  }
+  const stars5 = expertScore10ToStars5(expertRating10);
+  if (stars5 === null || !Number.isFinite(stars5) || stars5 <= 0) {
+    return null;
+  }
+  const clamped = Math.max(1, Math.min(5, stars5));
+  return normalizeZero(Number(clamped.toFixed(1)));
+}
+
+/**
+ * Build a Schema.org `AggregateRating` node strictly on the 5-star scale
+ * (`bestRating: 5`, `worstRating: 1`) from a stored expert score in `(0, 10]`
+ * and a positive integer expert review count (`>= 1`). Returns `undefined`
+ * for unreviewed items or out-of-range scores (DOS/Rate#3870).
+ */
+export function buildExpertAggregateRatingJsonLd(
+  expertRating10: unknown,
+  expertReviewCount: unknown
+): AggregateRatingJsonLdNode | undefined {
+  const ratingValue = convertExpertScore10ToStrictStar5(expertRating10);
+  if (ratingValue === null) return undefined;
+  return buildAggregateRatingJsonLd(ratingValue, expertReviewCount);
 }
 
 function safeIsArray(value: unknown): value is readonly unknown[] {
@@ -1827,7 +1862,7 @@ export interface JsonLdReviewInput {
 export interface VerifiedReviewJsonLdNode {
   readonly '@type': 'Review';
   readonly author: {
-    readonly '@type': 'Person';
+    readonly '@type': 'Person' | 'Organization';
     readonly name: string;
   };
   readonly datePublished?: string;
@@ -1840,6 +1875,14 @@ export interface VerifiedReviewJsonLdNode {
   readonly reviewBody: string;
   readonly positiveNotes?: ProductNotesItemList;
   readonly negativeNotes?: ProductNotesItemList;
+}
+
+export interface ExpertCitationJsonLdInput {
+  readonly sourceName?: string | null;
+  readonly normalizedScore5?: number | null;
+  readonly normalizedScore10?: number | null;
+  readonly testedVariantNote?: string | null;
+  readonly publishedAt?: string | null;
 }
 
 const ISO_DATE_ONLY_OR_DATETIME_RE =
@@ -1957,7 +2000,9 @@ export function sanitizeVerifiedReviewJsonLdNodes(
     if (ownProp(entry, '@type') !== 'Review') return;
     const rawAuthor = ownProp(entry, 'author');
     if (!isPlainRecord(rawAuthor)) return;
-    if (ownProp(rawAuthor, '@type') !== 'Person') return;
+    const rawAuthorType = ownProp(rawAuthor, '@type');
+    if (rawAuthorType !== 'Person' && rawAuthorType !== 'Organization') return;
+    const authorType: 'Person' | 'Organization' = rawAuthorType;
     const authorName = cleanJsonLdText(ownProp(rawAuthor, 'name'), 120);
     if (!authorName) return;
     const rawRatingObj = ownProp(entry, 'reviewRating');
@@ -1989,7 +2034,7 @@ export function sanitizeVerifiedReviewJsonLdNodes(
     appendItem(out, {
       '@type': 'Review' as const,
       author: {
-        '@type': 'Person' as const,
+        '@type': authorType,
         name: authorName,
       },
       ...(datePublished ? { datePublished } : {}),
@@ -2006,6 +2051,117 @@ export function sanitizeVerifiedReviewJsonLdNodes(
     if (out.length >= limit) return false;
   });
   return out;
+}
+
+/**
+ * Build up to `maxItems` (default 3) Schema.org `Review` nodes strictly on the
+ * 1-5 star scale (`bestRating: 5`, `worstRating: 1`) from verified expert
+ * citations (`author['@type'] = 'Organization'`), or 1 editorial summary
+ * `Review` authored by `Rate.vn` when `expertRating10` + `expertSummary` exist
+ * without usable individual citations (DOS/Rate#3870).
+ */
+export function buildExpertReviewJsonLdNodes(
+  citations: readonly ExpertCitationJsonLdInput[] | null | undefined,
+  expertSummary?: string | null,
+  expertRating10?: number | null,
+  maxItems = 3
+): VerifiedReviewJsonLdNode[] {
+  const limit =
+    typeof maxItems === 'number' && Number.isFinite(maxItems) && maxItems > 0
+      ? Math.min(20, Math.floor(normalizeZero(maxItems)))
+      : 3;
+  const cleanSummary = cleanJsonLdText(expertSummary, 500);
+  const candidates: unknown[] = [];
+
+  if (safeIsArray(citations)) {
+    let scanned = 0;
+    forEachOwnArrayItem(citations, (citation) => {
+      scanned += 1;
+      if (scanned > 100) return false;
+      if (!isPlainRecord(citation)) return;
+      const sourceName = cleanJsonLdText(ownProp(citation, 'sourceName'), 120);
+      if (!sourceName) return;
+
+      const rawScore5 = ownProp(citation, 'normalizedScore5');
+      const rawScore10 = ownProp(citation, 'normalizedScore10');
+      let ratingValue: number | null = null;
+      if (rawScore5 !== undefined && rawScore5 !== null) {
+        if (
+          typeof rawScore5 === 'number' &&
+          Number.isFinite(rawScore5) &&
+          rawScore5 > 0 &&
+          rawScore5 <= 5
+        ) {
+          if (
+            rawScore10 !== undefined &&
+            rawScore10 !== null &&
+            (typeof rawScore10 !== 'number' ||
+              !Number.isFinite(rawScore10) ||
+              rawScore10 <= 0 ||
+              rawScore10 > 10)
+          ) {
+            return;
+          }
+          const rounded5 = displayedScore5(rawScore5);
+          if (rounded5 > 0) {
+            ratingValue = normalizeZero(
+              Number(Math.max(1, Math.min(5, rounded5)).toFixed(1))
+            );
+          }
+        }
+      } else if (rawScore10 !== undefined && rawScore10 !== null) {
+        ratingValue = convertExpertScore10ToStrictStar5(rawScore10);
+      }
+      if (ratingValue === null) return;
+
+      const reviewBody =
+        cleanJsonLdText(ownProp(citation, 'testedVariantNote'), 500) ||
+        cleanSummary;
+      if (!reviewBody) return;
+
+      const datePublished = sanitizeIsoDatePublished(
+        ownProp(citation, 'publishedAt')
+      );
+      appendItem(candidates, {
+        '@type': 'Review' as const,
+        author: {
+          '@type': 'Organization' as const,
+          name: sourceName,
+        },
+        ...(datePublished ? { datePublished } : {}),
+        reviewRating: {
+          '@type': 'Rating' as const,
+          ratingValue,
+          bestRating: 5 as const,
+          worstRating: 1 as const,
+        },
+        reviewBody,
+      });
+      if (candidates.length >= limit) return false;
+    });
+  }
+
+  if (candidates.length === 0 && cleanSummary) {
+    const editorialRating = convertExpertScore10ToStrictStar5(expertRating10);
+    if (editorialRating !== null) {
+      appendItem(candidates, {
+        '@type': 'Review' as const,
+        author: {
+          '@type': 'Organization' as const,
+          name: 'Rate.vn',
+        },
+        reviewRating: {
+          '@type': 'Rating' as const,
+          ratingValue: editorialRating,
+          bestRating: 5 as const,
+          worstRating: 1 as const,
+        },
+        reviewBody: cleanSummary,
+      });
+    }
+  }
+
+  return sanitizeVerifiedReviewJsonLdNodes(candidates, limit);
 }
 
 export interface JsonLdOfferInput {
