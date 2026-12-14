@@ -10,7 +10,8 @@ import {
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import PageShell from '../components/page-shell';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
-import DeepInspectWorkspace from '@/components/inspect/DeepInspectWorkspace';
+import DeepInspectSsrFacade from '@/components/inspect/DeepInspectSsrFacade';
+import LazyDeepInspectWorkspace from '@/components/inspect/LazyDeepInspectWorkspace';
 import ClientMessages from '@/components/providers/ClientMessages';
 import { SAMPLE_AUDIT_URLS } from '@/lib/inspect-samples';
 
@@ -109,10 +110,17 @@ export default async function InspectPage({
             </div>
           }
         >
-          <DeepInspectWorkspace
+          <LazyDeepInspectWorkspace
             initialQuery={initialQuery}
             initialInspection={initialInspection}
             locale={locale}
+            ssrFallback={
+              <DeepInspectSsrFacade
+                initialQuery={initialQuery}
+                initialInspection={initialInspection}
+                locale={locale}
+              />
+            }
           />
         </Suspense>
         <CompareTrayBar />
