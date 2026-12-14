@@ -33,11 +33,13 @@ import {
 import {
   MAX_VALID_VND_PRICE,
   resolveListingPriceCurrency,
-  type DiscountVerdictType,
-  type MasterProductPriceHistorySummary,
-  type OfferAvailability,
-  type OfferDiscountAnalysis,
-  type PriceHistoryPoint,
+} from '@/lib/rate-domain-shell';
+import type {
+  DiscountVerdictType,
+  MasterProductPriceHistorySummary,
+  OfferAvailability,
+  OfferDiscountAnalysis,
+  PriceHistoryPoint,
 } from '@/lib/rate-domain';
 import {
   RADAR_CSV_HEADERS,
