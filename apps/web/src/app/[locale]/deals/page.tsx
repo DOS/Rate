@@ -2,7 +2,6 @@ import type { Metadata } from 'next';
 import JsonLd from '@/components/seo/JsonLd';
 import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
-import { Link } from '@/lib/navigation';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import { withDealRow } from '@/lib/hero-products';
 import type { MasterProduct } from '@repo/shared-data';
@@ -358,7 +357,7 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
                     className="min-h-[44px] sm:min-h-9"
                     asChild
                   >
-                    <Link href="/inspect">{t('inspectBtn')}</Link>
+                    <IntentLink href="/inspect">{t('inspectBtn')}</IntentLink>
                   </Button>
                 </div>
               </div>

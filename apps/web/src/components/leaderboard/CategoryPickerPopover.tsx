@@ -1,11 +1,9 @@
 'use client';
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { IconType } from 'react-icons';
-import { BsChevronDown, BsFire, BsGrid, BsSearch, BsX } from 'react-icons/bs';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import type { CanonicalCategorySlug } from '@/lib/rate-domain';
+import type { CanonicalCategorySlug } from '@/lib/rate-domain-shell';
 import {
   LEADERBOARD_MACRO_GROUP_ORDER,
   formatCompactViewCount,
@@ -13,11 +11,12 @@ import {
   normalizeCategorySearchText,
   type LeaderboardMacroGroupId,
 } from '@/lib/leaderboard-hub';
+import { LeaderboardIcon, type LeaderboardIconName } from './LeaderboardIcon';
 import styles from './CategoryPickerPopover.module.css';
 
 export interface CategoryPickerOption {
   readonly slug: CanonicalCategorySlug;
-  readonly icon: IconType;
+  readonly iconName: LeaderboardIconName;
   readonly label: string;
   readonly count: number;
   readonly viewCount?: number;
@@ -175,13 +174,12 @@ export default function CategoryPickerPopover({
           onClick={handleChooseHub}
           data-testid="category-picker-inline-hub"
         >
-          <BsGrid aria-hidden="true" />
+          <LeaderboardIcon name="grid" aria-hidden="true" />
           <span>{copy.allHubLabel}</span>
         </Button>
       )}
 
       {inlineQuickOptions.map((item) => {
-        const ItemIcon = item.icon;
         const isSelected = item.slug === activeCategory;
         return (
           <Button
@@ -195,7 +193,7 @@ export default function CategoryPickerPopover({
             onFocus={() => onPrefetchCategory?.(item.slug)}
             data-testid={`category-quick-${item.slug}`}
           >
-            <ItemIcon aria-hidden="true" />
+            <LeaderboardIcon name={item.iconName} aria-hidden="true" />
             <span>{item.label}</span>
           </Button>
         );
@@ -216,11 +214,15 @@ export default function CategoryPickerPopover({
         <span className={`${styles.triggerCount} rate-tabular`}>
           {copy.categoriesCountLabel}
         </span>
-        <BsChevronDown aria-hidden="true" className={styles.chevron} />
+        <LeaderboardIcon
+          name="chevronDown"
+          aria-hidden="true"
+          className={styles.chevron}
+        />
       </Button>
 
       <span className={styles.rankHint} data-testid="category-picker-rank-hint">
-        <BsFire aria-hidden="true" />
+        <LeaderboardIcon name="fire" aria-hidden="true" />
         <span>{copy.rankHint}</span>
       </span>
 
@@ -235,7 +237,11 @@ export default function CategoryPickerPopover({
       >
         <div className={styles.popHead}>
           <div className={styles.searchWrap}>
-            <BsSearch aria-hidden="true" className={styles.searchIcon} />
+            <LeaderboardIcon
+              name="search"
+              aria-hidden="true"
+              className={styles.searchIcon}
+            />
             <Input
               ref={searchInputRef}
               type="search"
@@ -258,7 +264,7 @@ export default function CategoryPickerPopover({
             }}
             data-testid="category-picker-close"
           >
-            <BsX aria-hidden="true" />
+            <LeaderboardIcon name="x" aria-hidden="true" />
           </Button>
         </div>
 
@@ -266,7 +272,7 @@ export default function CategoryPickerPopover({
           <div className={styles.topStrip} data-testid="category-picker-hot">
             <div className={styles.topStripHead}>
               <span className={styles.topStripTitle}>
-                <BsFire aria-hidden="true" />
+                <LeaderboardIcon name="fire" aria-hidden="true" />
                 <span>{copy.mostViewedTitle}</span>
               </span>
               {showHubToggle && (
@@ -278,7 +284,7 @@ export default function CategoryPickerPopover({
                   onClick={handleChooseHub}
                   data-testid="category-picker-hub-btn"
                 >
-                  <BsGrid aria-hidden="true" />
+                  <LeaderboardIcon name="grid" aria-hidden="true" />
                   <span>{copy.allHubBtn}</span>
                 </Button>
               )}
@@ -287,7 +293,6 @@ export default function CategoryPickerPopover({
             {hotCategories.length > 0 && (
               <div className={styles.hotList}>
                 {hotCategories.slice(0, 4).map((hot, idx) => {
-                  const HotIcon = hot.icon;
                   const isSelected = hot.slug === activeCategory;
                   return (
                     <Button
@@ -302,7 +307,7 @@ export default function CategoryPickerPopover({
                       data-testid={`category-picker-hot-${hot.slug}`}
                     >
                       <span className="rate-tabular">#{idx + 1}</span>
-                      <HotIcon aria-hidden="true" />
+                      <LeaderboardIcon name={hot.iconName} aria-hidden="true" />
                       <span>{hot.label}</span>
                       {hot.viewCount && hot.viewCount > 0 ? (
                         <span className={`${styles.hotViews} rate-tabular`}>
@@ -326,7 +331,6 @@ export default function CategoryPickerPopover({
                 <div className={styles.groupTitle}>{group.title}</div>
                 <div className={styles.groupList}>
                   {group.items.map((item) => {
-                    const ItemIcon = item.icon;
                     const isSelected = item.slug === activeCategory;
                     return (
                       <Button
@@ -342,7 +346,10 @@ export default function CategoryPickerPopover({
                         data-testid={`category-picker-opt-${item.slug}`}
                       >
                         <span className={styles.optionLabel}>
-                          <ItemIcon aria-hidden="true" />
+                          <LeaderboardIcon
+                            name={item.iconName}
+                            aria-hidden="true"
+                          />
                           <span className={styles.optionText}>
                             {item.label}
                           </span>

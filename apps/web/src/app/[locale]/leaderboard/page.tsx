@@ -4,7 +4,7 @@ import {
   buildLeaderboardItemListElements,
 } from '@/lib/leaderboard-engine';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
-import { BsShieldCheck } from 'react-icons/bs';
+import { SpriteIcon } from '@/components/elementary/IconSprite';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import { getCrossPlatformDealRadar } from '@/server/rate';
 import {
@@ -28,7 +28,7 @@ import { sumCountsByItemRow } from '@/lib/item-directory';
 import { Badge } from '@/components/ui/badge';
 import PageShell from '../components/page-shell';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
-import LeaderboardExplorer from '@/components/leaderboard/LeaderboardExplorer';
+import LeaderboardHubShell from '@/components/leaderboard/LeaderboardHubShell';
 import ClientMessages from '@/components/providers/ClientMessages';
 import JsonLd from '@/components/seo/JsonLd';
 import { withFormattedDisplayName } from '@/lib/product-display-title';
@@ -288,7 +288,11 @@ export default async function LeaderboardPage({ params }: PageProps) {
                     </span>
                   </span>
                   <Badge variant="success" className="whitespace-normal">
-                    <BsShieldCheck aria-hidden="true" className="shrink-0" />
+                    <SpriteIcon
+                      name="shieldCheck"
+                      aria-hidden="true"
+                      className="shrink-0"
+                    />
                     {copy.statZeroBias}
                   </Badge>
                 </div>
@@ -298,7 +302,7 @@ export default async function LeaderboardPage({ params }: PageProps) {
 
           {/* Main Interactive 4-Tier Leaderboard Explorer */}
           <section className="mx-auto mt-[16px] w-full max-w-[1320px] px-[12px] py-[0px]! sm:px-[16px]">
-            <LeaderboardExplorer
+            <LeaderboardHubShell
               products={firstTab.rows}
               categoryCounts={categoryCounts}
               hubPreviews={hubPreviews}

@@ -1,3 +1,4 @@
+import '@/app/style/scss/product.scss';
 import { getMessages } from 'next-intl/server';
 import {
   getRatingCriteria,

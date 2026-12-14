@@ -190,8 +190,8 @@ async function runPart03() {
   }
 
   for (const csvComponentPath of [
-    'apps/web/src/components/deals/DealFinderWorkspace.tsx',
-    'apps/web/src/components/leaderboard/LeaderboardExplorer.tsx',
+    'apps/web/src/components/deals/deals-export.ts',
+    'apps/web/src/components/leaderboard/leaderboard-export.ts',
     'apps/web/src/components/inspect/DeepInspectWorkspace.tsx',
     'apps/web/src/components/leaderboard/ProductOffersExplorer.tsx',
     'apps/web/src/components/leaderboard/ProductValueCalculator.tsx',

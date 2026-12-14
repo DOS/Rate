@@ -1,6 +1,6 @@
-// Category catalog (CategoryCatalogContent): results header links and the
-// 1v1 / export toolbar. Kept in its own partial so catalog work does not
-// collide with home-page additions at the end of _custom.scss.
+// Category catalog (CategoryCatalogContent): results header links, 1v1/export
+// toolbar, and full-width catalog grid. Route-scoped via catalog.scss
+// (DOS/Rate#3869); shared ExportMenu and Deal Radar rules live in _custom.scss.
 
 .rate-results-link {
   display: inline-flex;
@@ -36,73 +36,6 @@
   > div {
     row-gap: 0.75rem;
   }
-}
-
-// Native disclosure menu for developer exports (Markdown, CSV, JSON).
-.rate-export-menu {
-  position: relative;
-
-  summary {
-    list-style: none;
-
-    &::-webkit-details-marker {
-      display: none;
-    }
-  }
-
-  &[open] summary {
-    color: var(--rate-fg-primary);
-    background-color: var(--rate-bg-elevated);
-  }
-}
-
-.rate-export-menu-list {
-  position: absolute;
-  right: 0;
-  z-index: 20;
-  display: flex;
-  flex-direction: column;
-  min-width: 15rem;
-  margin-top: 0.375rem;
-  padding: 0.375rem;
-  background-color: var(--rate-bg-surface);
-  border: 1px solid var(--rate-border-subtle);
-  border-radius: 10px;
-  box-shadow: 0 12px 28px -8px rgba(15, 23, 42, 0.18);
-
-  button {
-    padding: 0.5rem 0.75rem;
-    font-size: 0.875rem;
-    color: var(--rate-fg-primary);
-    text-align: left;
-    background: none;
-    border: 0;
-    border-radius: 6px;
-
-    &:hover {
-      background-color: var(--rate-bg-canvas);
-    }
-  }
-}
-
-// A radar list with no rows (e.g. no inflated-price traps) renders nothing.
-.rate-radar-list:empty {
-  display: none;
-}
-// On dark heroes the light-theme shadow disappears; give the menu real depth.
-.rate-surface-dark .rate-export-menu-list {
-  box-shadow: 0 16px 36px -10px rgba(0, 0, 0, 0.6);
-}
-
-// ExportMenu measures on open and sets data-align="start" where the list would
-// run off the left edge (DOS/Rate#623).
-.rate-export-menu[data-align='start'] .rate-export-menu-list {
-  right: auto;
-  left: 0;
-}
-
-.rate-export-menu-list {
-  max-width: calc(100vw - 1rem);
 }
 
 // Full-width catalog layout (DOS/Rate#1132). The hero, search bar and
