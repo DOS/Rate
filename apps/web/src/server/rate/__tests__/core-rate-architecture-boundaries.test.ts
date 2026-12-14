@@ -211,7 +211,10 @@ async function runBoundaries() {
           specifier !== '@repo/shared-data/rules' &&
           // Pure helper kept apart so the compare tray can import it alone
           // (DOS/Rate#2830).
-          specifier !== './listing-price-currency'
+          specifier !== './listing-price-currency' &&
+          // Pure zero-rules shell helpers kept apart so Home client chunks
+          // never pull in @repo/shared-data/rules (DOS/Rate#3848).
+          specifier !== './rate-domain-shell'
       );
     assert.deepEqual(
       valueImports,

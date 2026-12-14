@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
+import { ALL_CANONICAL_CATEGORY_SLUGS } from '@/lib/rate-domain-core';
 import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
 import {
   buildHreflangAlternates,
@@ -61,15 +62,74 @@ export default async function ReviewRequestsPage({ params }: PageProps) {
   setRequestLocale(locale);
   const resolvedLocale: SupportedRateLocale = normalizeRateLocale(locale);
 
-  const [t, requestsResult, populatedCategorySlugs, writeReady] =
-    await Promise.all([
-      getTranslations({ locale: resolvedLocale, namespace: 'requests' }).catch(
-        () => null
-      ),
-      listReviewRequests({ sort: 'hot', limit: 24 }),
-      getCachedPopulatedCategorySlugs().catch(() => []),
-      isReviewRequestsWriteAvailable().catch(() => false),
-    ]);
+  const [
+    t,
+    tNav,
+    tCategories,
+    requestsResult,
+    populatedCategorySlugs,
+    writeReady,
+  ] = await Promise.all([
+    getTranslations({ locale: resolvedLocale, namespace: 'requests' }).catch(
+      () => null
+    ),
+    getTranslations({ locale: resolvedLocale, namespace: 'rate.nav' }).catch(
+      () => null
+    ),
+    getTranslations({
+      locale: resolvedLocale,
+      namespace: 'categoriesPage',
+    }).catch(() => null),
+    listReviewRequests({ sort: 'hot', limit: 24 }),
+    getCachedPopulatedCategorySlugs().catch(() => []),
+    isReviewRequestsWriteAvailable().catch(() => false),
+  ]);
+
+  const categoryLabels: Record<string, string> = {};
+  if (tNav) {
+    for (const slug of ALL_CANONICAL_CATEGORY_SLUGS) {
+      if (typeof tNav.has === 'function' && !tNav.has(slug)) continue;
+      try {
+        const label = tNav(slug);
+        if (label && label !== slug && !label.startsWith('rate.nav.')) {
+          categoryLabels[slug] = label;
+        }
+      } catch {
+        // Keep safe fallback for unmapped category slugs.
+      }
+    }
+  }
+
+  let allCategoryLabel: string | undefined;
+  if (
+    tCategories &&
+    (typeof tCategories.has !== 'function' || tCategories.has('filterAll'))
+  ) {
+    try {
+      const label = tCategories('filterAll');
+      if (
+        label &&
+        label !== 'filterAll' &&
+        !label.startsWith('categoriesPage.')
+      ) {
+        allCategoryLabel = label;
+      }
+    } catch {
+      // ReviewRequestsClient falls back to a localized "All" label.
+    }
+  }
+
+  let categoryFilterAriaLabel: string | undefined;
+  if (tNav && (typeof tNav.has !== 'function' || tNav.has('categories'))) {
+    try {
+      const label = tNav('categories');
+      if (label && label !== 'categories' && !label.startsWith('rate.nav.')) {
+        categoryFilterAriaLabel = label;
+      }
+    } catch {
+      // ReviewRequestsClient falls back to a localized categories aria-label.
+    }
+  }
 
   const writesEnabled = requestsResult.schemaReady && writeReady;
   let breadcrumbLabel: string | undefined;
@@ -105,6 +165,10 @@ export default async function ReviewRequestsPage({ params }: PageProps) {
           initialSort={requestsResult.sort}
           schemaReady={requestsResult.schemaReady}
           writesEnabled={writesEnabled}
+          locale={resolvedLocale}
+          categoryLabels={categoryLabels}
+          allCategoryLabel={allCategoryLabel}
+          categoryFilterAriaLabel={categoryFilterAriaLabel}
         />
       </PageShell>
     </ClientMessages>

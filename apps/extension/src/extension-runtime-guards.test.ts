@@ -78,6 +78,7 @@ import {
   orderOffersForPanel,
   renderActionRowsHtml,
   renderLookupErrorHtml,
+  renderMerchantTrustDirectoryCardHtml,
   renderOffersCardHtml,
   renderPinAlertButtonHtml,
   renderPinnedAlertsCardHtml,
@@ -1371,7 +1372,79 @@ function testPanelViewGuards(): void {
     );
     assert.equal(LONE_SURROGATE_RE.test(html), false);
     assert.equal(html.includes('Summary'), false);
+    assert.equal(html.includes('data-buyer-rating-state="empty"'), true);
   }
+
+  // 4b. renderReviewCardHtml Buyer 5-star SVG bar guards: throwing getters, revoked proxies, invalid numbers
+  const throwingBuyerMaster = makeThrowingObject([
+    'rating_score_5',
+    'rating_score',
+    'user_rating_weighted',
+    'average_rating',
+    'expert_rating',
+  ]);
+  const throwingBuyerHtml = renderReviewCardHtml(
+    {
+      total_analyzed: 12,
+      authentic_pct: 80,
+      suspicious_pct: 10,
+      fake_pct: 10,
+      pros: [],
+      cons: [],
+      ai_summary: null,
+    },
+    throwingBuyerMaster as unknown as never,
+    'en'
+  );
+  assert.equal(
+    throwingBuyerHtml.includes('data-buyer-rating-state="empty"'),
+    true
+  );
+  assert.equal(LONE_SURROGATE_RE.test(throwingBuyerHtml), false);
+  for (const badRating of [-0, -1, 0, 101, NaN, Infinity]) {
+    const badBuyerHtml = renderReviewCardHtml(
+      {
+        total_analyzed: 5,
+        authentic_pct: 80,
+        suspicious_pct: 10,
+        fake_pct: 10,
+        pros: [],
+        cons: [],
+        ai_summary: null,
+      },
+      {
+        rating_score_5: badRating,
+        user_rating_weighted: badRating,
+        average_rating: badRating,
+      },
+      'en'
+    );
+    assert.equal(
+      badBuyerHtml.includes('data-buyer-rating-state="empty"'),
+      true
+    );
+  }
+  const outOfRangeScore5Html = renderReviewCardHtml(
+    {
+      total_analyzed: 5,
+      authentic_pct: 80,
+      suspicious_pct: 10,
+      fake_pct: 10,
+      pros: [],
+      cons: [],
+      ai_summary: null,
+    },
+    {
+      rating_score_5: 5.5,
+      user_rating_weighted: 0,
+      average_rating: 0,
+    },
+    'en'
+  );
+  assert.equal(
+    outOfRangeScore5Html.includes('data-buyer-rating-state="empty"'),
+    true
+  );
 
   // 5. classifyLookupFailure & renderLookupErrorHtml
   for (const badStatus of [
@@ -1467,6 +1540,154 @@ function testPanelViewGuards(): void {
     'shopee'
   );
   assert.equal(sortedMerchants[0]?.id, 'm2');
+
+  // 7b. renderMerchantTrustDirectoryCardHtml: revoked proxies, throwing getters,
+  //     prototype pollution, unsafe scores/slugs/logos/limits, lone surrogates
+  assert.equal(
+    renderMerchantTrustDirectoryCardHtml(
+      revokedArr as unknown as never,
+      revokedObj as unknown as never
+    ),
+    ''
+  );
+  const protoObj3847 = Object.prototype as Record<string, unknown>;
+  const hadProtoLogo3847 = Object.prototype.hasOwnProperty.call(
+    protoObj3847,
+    'logo_url'
+  );
+  const hadProtoVerified3847 = Object.prototype.hasOwnProperty.call(
+    protoObj3847,
+    'is_verified'
+  );
+  const hadProtoOfficial3847 = Object.prototype.hasOwnProperty.call(
+    protoObj3847,
+    'is_official'
+  );
+  const prevProtoLogo3847 = protoObj3847.logo_url;
+  const prevProtoVerified3847 = protoObj3847.is_verified;
+  const prevProtoOfficial3847 = protoObj3847.is_official;
+  try {
+    protoObj3847.logo_url = 'https://cdn.rate.vn/proto-leak.png';
+    protoObj3847.is_verified = true;
+    protoObj3847.is_official = true;
+    const hostileDirHtml = renderMerchantTrustDirectoryCardHtml(
+      [
+        revokedObj as unknown as never,
+        makeThrowingObject([
+          'id',
+          'slug',
+          'name',
+          'platform',
+          'logo_url',
+          'is_official',
+          'is_verified',
+          'verified',
+          'trust_score',
+          'risk_score',
+          'dosafe_risk_score',
+          'review_risk_score',
+          'product_count',
+        ]) as unknown as never,
+        {
+          id: '../traversal',
+          slug: '__proto__',
+          name: 'Clean\u0000\uD800 <img src=x onerror=alert(1)> Shop',
+          platform: 'shopee\u0007\uDC00',
+          is_official: false,
+          dosafe_risk_score: -5,
+          review_risk_score: 150,
+          risk_score: Infinity,
+          trust_score: -0,
+          product_count: Number.MAX_SAFE_INTEGER + 1,
+        },
+      ],
+      {
+        apiBaseUrl: 'javascript:alert(1)',
+        platform: 'shopee\u0000\uD800',
+        locale: 'en\u0000\uD800',
+        limit: -0,
+      }
+    );
+    assert.equal(
+      hostileDirHtml.includes('data-merchant-trust-directory="true"'),
+      true
+    );
+    assert.equal(LONE_SURROGATE_RE.test(hostileDirHtml), false);
+    assert.equal(
+      /\p{Cc}/u.test(hostileDirHtml.replace(/[\r\n\t]/g, '')),
+      false
+    );
+    assert.equal(hostileDirHtml.includes('proto-leak.png'), false);
+    assert.equal(
+      hostileDirHtml.includes('data-merchant-badge="verified"'),
+      false
+    );
+    assert.equal(
+      hostileDirHtml.includes('data-merchant-badge="official"'),
+      false
+    );
+    assert.equal(hostileDirHtml.toLowerCase().includes('javascript:'), false);
+    assert.equal(hostileDirHtml.includes('__proto__'), false);
+    assert.equal(hostileDirHtml.includes('traversal'), false);
+    assert.equal(hostileDirHtml.includes('<img'), false);
+    assert.equal(
+      hostileDirHtml.includes('href="https://rate.vn/merchants"'),
+      true
+    );
+    // Out-of-range trust_score (> 100) must sort behind valid [0, 100] scores
+    const outOfRangeSort = sortMerchantTrustFeed(
+      [
+        {
+          id: 'hostile-high',
+          platform: 'shopee',
+          name: 'Hostile',
+          slug: 'hostile',
+          is_official: false,
+          dosafe_risk_score: null,
+          review_risk_score: null,
+          risk_score: null,
+          trust_score: 150,
+          product_count: 999,
+        },
+        {
+          id: 'valid-80',
+          platform: 'shopee',
+          name: 'Valid',
+          slug: 'valid',
+          is_official: false,
+          dosafe_risk_score: 10,
+          review_risk_score: 10,
+          risk_score: 10,
+          trust_score: 80,
+          product_count: 5,
+        },
+      ],
+      'shopee'
+    );
+    assert.equal(outOfRangeSort[0]?.id, 'valid-80');
+    assert.equal(
+      (hostileDirHtml.match(/<[^>]+>/g) ?? []).some((tag) =>
+        /\s+on[a-z]+\s*=/i.test(tag.replace(/"[^"]*"/g, '""'))
+      ),
+      false
+    );
+  } finally {
+    if (hadProtoLogo3847) {
+      protoObj3847.logo_url = prevProtoLogo3847;
+    } else {
+      delete protoObj3847.logo_url;
+    }
+    if (hadProtoVerified3847) {
+      protoObj3847.is_verified = prevProtoVerified3847;
+    } else {
+      delete protoObj3847.is_verified;
+    }
+    if (hadProtoOfficial3847) {
+      protoObj3847.is_official = prevProtoOfficial3847;
+    } else {
+      delete protoObj3847.is_official;
+    }
+  }
 
   // 8. Pinned alerts & watchlist extraction: revoked proxy, proto keys, unsafe prices
   assert.deepEqual(sanitizePinnedAlerts(revokedArr), []);
@@ -2647,6 +2868,20 @@ async function testSidepanelGuards(): Promise<void> {
     // Verify merchant slug '__proto__' / id '../evil' fell back safely to /merchants
     assert.equal(merchantSlot.innerHTML.includes('__proto__'), false);
     assert.equal(merchantSlot.innerHTML.includes('..%2Fevil'), false);
+    // Verify #3847 Merchant Trust Directory builder & CSP-safe logo fallback binding
+    assert.equal(
+      merchantSlot.innerHTML.includes('data-merchant-trust-directory="true"'),
+      true
+    );
+    assert.equal(
+      merchantSlot.innerHTML.includes('data-merchant-avatar='),
+      true
+    );
+    assert.equal(
+      merchantSlot.innerHTML.includes('data-merchant-badge="official"'),
+      true
+    );
+    assert.equal((merchantSlot.listeners.get('error') ?? []).length, 1);
 
     // 3. storage.onChanged guards: revoked proxy, throwing getters, non-string areaName,
     //    corrupt crowdConsentVersion (-0, -1, 2.5, NaN, Infinity, unsafe int)

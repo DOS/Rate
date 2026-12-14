@@ -1,11 +1,26 @@
 import { getLocale, getTranslations } from 'next-intl/server';
 import { IntentLink } from '@/components/elementary/IntentLink';
-import {
-  BsArrowLeftRight,
-  BsBell,
-  BsCodeSlash,
-  BsShieldCheck,
-} from 'react-icons/bs';
+
+const FOOTER_ICON_SPRITE_URL = '/img/footer-icons.svg?v=1';
+
+type FooterTopIconId =
+  'shield-check' | 'arrow-left-right' | 'bell' | 'code-slash';
+
+function FooterTopIcon({ name }: { readonly name: FooterTopIconId }) {
+  return (
+    <svg
+      stroke="currentColor"
+      fill="currentColor"
+      strokeWidth="0"
+      viewBox="0 0 16 16"
+      height="1em"
+      width="1em"
+      aria-hidden="true"
+    >
+      <use href={`${FOOTER_ICON_SPRITE_URL}#footer-icon-${name}`} />
+    </svg>
+  );
+}
 
 export default async function FooterTop({
   // Without a locale the request locale is used (DOS/Rate#646).
@@ -43,7 +58,7 @@ export default async function FooterTop({
                 data-slot="button"
                 className="ft-cta-btn ft-cta-btn-p"
               >
-                <BsShieldCheck aria-hidden="true" />
+                <FooterTopIcon name="shield-check" />
                 {tFooter('bannerInspectCta')}
               </IntentLink>
               <IntentLink
@@ -51,7 +66,7 @@ export default async function FooterTop({
                 data-slot="button"
                 className="ft-cta-btn ft-cta-btn-o"
               >
-                <BsArrowLeftRight aria-hidden="true" />
+                <FooterTopIcon name="arrow-left-right" />
                 {tFooter('bannerCompareCta')}
               </IntentLink>
             </div>
@@ -61,7 +76,7 @@ export default async function FooterTop({
                 data-slot="link"
                 className="ft-cta-lnk"
               >
-                <BsBell aria-hidden="true" />
+                <FooterTopIcon name="bell" />
                 {tFooter('bannerCta')}
               </IntentLink>
               <IntentLink
@@ -69,7 +84,7 @@ export default async function FooterTop({
                 data-slot="link"
                 className="ft-cta-lnk"
               >
-                <BsCodeSlash aria-hidden="true" />
+                <FooterTopIcon name="code-slash" />
                 {tFooter('bannerApiLink')}
               </IntentLink>
             </div>

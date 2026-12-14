@@ -8,21 +8,13 @@ import {
 import { IntentLink } from '@/components/elementary/IntentLink';
 import Image from 'next/image';
 import { useTranslations } from 'next-intl';
-import {
-  BsArrowLeftRight,
-  BsArrowRight,
-  BsBellFill,
-  BsChevronDown,
-  BsCodeSlash,
-  BsGrid,
-  BsShieldCheck,
-} from 'react-icons/bs';
+import { SpriteIcon } from '@/components/elementary/IconSprite';
 import {
   LEADERBOARD_MACRO_GROUP_ORDER,
   getCategoryMacroGroup,
   type LeaderboardMacroGroupId,
 } from '@/lib/leaderboard-hub';
-import type { CanonicalCategorySlug } from '@/lib/rate-domain-core';
+import type { CanonicalCategorySlug } from '@/lib/rate-domain-shell';
 import LocaleSwitcher from '@/components/elementary/LocaleSwitcher';
 import ThemeToggle, {
   ThemeCycleButton,
@@ -535,7 +527,7 @@ export function NavbarDarkDynamic({
                       aria-label={tNav('inspect')}
                       onClick={handleNavLinkClick}
                     >
-                      <BsShieldCheck aria-hidden="true" />
+                      <SpriteIcon name="shieldCheck" aria-hidden="true" />
                     </IntentLink>
                   </li>
                   <li className="hidden! min-[576px]:block!">
@@ -545,7 +537,7 @@ export function NavbarDarkDynamic({
                       aria-label={tNav('compare')}
                       onClick={handleNavLinkClick}
                     >
-                      <BsArrowLeftRight aria-hidden="true" />
+                      <SpriteIcon name="arrowLeftRight" aria-hidden="true" />
                     </IntentLink>
                   </li>
                   <li className="hidden! min-[576px]:block!">
@@ -555,7 +547,7 @@ export function NavbarDarkDynamic({
                       aria-label={tNav('watchlist')}
                       onClick={handleNavLinkClick}
                     >
-                      <BsBellFill aria-hidden="true" />
+                      <SpriteIcon name="bellFill" aria-hidden="true" />
                     </IntentLink>
                   </li>
                   <li className="hidden! min-[576px]:block!">
@@ -565,7 +557,7 @@ export function NavbarDarkDynamic({
                       aria-label={tNav('developers')}
                       onClick={handleNavLinkClick}
                     >
-                      <BsCodeSlash aria-hidden="true" />
+                      <SpriteIcon name="codeSlash" aria-hidden="true" />
                     </IntentLink>
                   </li>
                 </ul>
@@ -751,7 +743,7 @@ export function NavbarDarkDynamic({
                         onClick={() => setCategoriesOpen((o) => !o)}
                       >
                         {tNav('categories')}
-                        <BsChevronDown aria-hidden="true" />
+                        <SpriteIcon name="chevronDown" aria-hidden="true" />
                       </button>
                       {/* Desktop multi-column mega menu: layout classes and
                       content mount only when opened so closed SSR HTML stays
@@ -849,10 +841,13 @@ export function NavbarDarkDynamic({
                                 onClick={handleNavLinkClick}
                               >
                                 <span className="inline-flex items-center gap-[8px]">
-                                  <BsGrid aria-hidden="true" />
+                                  <SpriteIcon name="grid" aria-hidden="true" />
                                   <span>{viewAllCategoriesLabel}</span>
                                 </span>
-                                <BsArrowRight aria-hidden="true" />
+                                <SpriteIcon
+                                  name="arrowRight"
+                                  aria-hidden="true"
+                                />
                               </IntentLink>
                             </div>
                           </>
@@ -903,7 +898,11 @@ export function NavbarDarkDynamic({
                 <li className="list-buttons flex items-center">
                   <Button variant="primary" size="sm" asChild>
                     <IntentLink href="/watchlist" onClick={handleNavLinkClick}>
-                      <BsBellFill aria-hidden="true" className="shrink-0" />
+                      <SpriteIcon
+                        name="bellFill"
+                        aria-hidden="true"
+                        className="shrink-0"
+                      />
                       <span>{tNav('priceWatchCta')}</span>
                     </IntentLink>
                   </Button>

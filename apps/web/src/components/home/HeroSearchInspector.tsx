@@ -27,6 +27,7 @@ import { Link, useRouter } from '@/lib/navigation';
 import { startNavigationProgress } from '@/components/elementary/NavigationProgress';
 import type { EntityType, KeySpecs } from '@repo/shared-data';
 import type { HeroProductSuggestion } from '@/lib/hero-products';
+import type { UrlInspectionResult } from '@/lib/rate-domain';
 import {
   MAX_VALID_VND_PRICE,
   getCategoryRouteHref,
@@ -35,10 +36,10 @@ import {
   isOrganizationCategorySlug,
   isPlaceCategorySlug,
   isServiceCategorySlug,
+  productImageUrl,
   resolveListingPriceCurrency,
   resolveMarketplaceAverageRating5,
-  type UrlInspectionResult,
-} from '@/lib/rate-domain';
+} from '@/lib/rate-domain-shell';
 import {
   toHeroMerchantSuggestions,
   type HeroMerchantSuggestion,
@@ -46,18 +47,17 @@ import {
 import CompareQuickToggle from '@/components/compare/CompareQuickToggle';
 import RadarBadge from '@/components/radar/RadarBadge';
 import { useDealRadarIndex } from '@/components/radar/use-deal-radar';
-import { getRadarSignal } from '@/lib/deal-radar';
-import { formatProductDisplayTitle } from '@/lib/product-display-title';
+import { getRadarSignal } from '@/lib/deal-radar-client';
 import { HomeCategoryIcon, HomeSpriteIcon } from './HomeIcon';
 import ContentText from '@/components/elementary/ContentText';
 import ProductImage from '@/components/elementary/ProductImage';
 import SpecText from '@/components/elementary/SpecText';
-import { productImageUrl } from '@/lib/rate-domain-core';
 import {
   formatListingPrice,
   formatPriceVnd,
   normalizePriceCurrency,
   sanitizeCurrencyPriceValue,
+  toFormatLocale,
 } from '@/lib/locale-format';
 import StarRating from '@/components/elementary/StarRating';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
@@ -465,20 +465,181 @@ export function sanitizeHeroInspectorRating(
   return Number.isFinite(avg) && avg > 0 ? normalizeZero(Math.min(5, avg)) : 0;
 }
 
-export type HeroProductTitleInput = Parameters<
-  typeof formatProductDisplayTitle
->[0] & {
+export interface HeroProductTitleInput {
+  readonly name?: string | null;
+  readonly brand?: string | null;
+  readonly model?: string | null;
+  readonly slug?: string | null;
+  readonly category_id?: string | null;
+  readonly category_slug?: string | null;
+  readonly screen_size_inch?: number | null;
+  readonly ram_gb?: number | null;
+  readonly storage_gb?: number | null;
+  readonly has_5g?: boolean | null;
+  readonly metadata?: Record<string, unknown> | null;
+  readonly specifications?: Record<string, unknown> | null;
   readonly display_name?: string | null;
-};
+}
+
+export interface HeroProductTitleOptions {
+  readonly categorySlug?: string | null;
+}
+
+const HERO_TV_PREFIX_RE =
+  /^(?:(?:smart|android|google)\s+)?(?:tivi|tv|televize)\b\s*/iu;
+const HERO_TV_PANEL_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?<![\p{L}\d])neo[\s-]*qled(?![\p{L}\d])/iu, 'Neo QLED'],
+  [/(?<![\p{L}\d])(?:qd[\s-]*)?mini[\s-]*led(?![\p{L}\d])/iu, 'Mini LED'],
+  [/(?<![\p{L}\d])qd[\s-]*oled(?![\p{L}\d])/iu, 'QD-OLED'],
+  [/(?<![\p{L}\d])micro[\s-]*led(?![\p{L}\d])/iu, 'Micro LED'],
+  [/(?<![\p{L}\d])oled(?![\p{L}\d])/iu, 'OLED'],
+  [/(?<![\p{L}\d])qled(?![\p{L}\d])/iu, 'QLED'],
+  [/(?<![\p{L}\d])qned(?![\p{L}\d])/iu, 'QNED'],
+  [/(?<![\p{L}\d])nano[\s-]*cell(?![\p{L}\d])/iu, 'NanoCell'],
+  [/(?<![\p{L}\d])crystal[\s-]*uhd(?![\p{L}\d])/iu, 'Crystal UHD'],
+  [/(?<![\p{L}\d])uled(?![\p{L}\d])/iu, 'ULED'],
+  [/(?<![\p{L}\d])led(?![\p{L}\d])/iu, 'LED'],
+];
+const HERO_TV_RESOLUTION_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/(?<![\p{L}\d])(?:8k|7680\s*[x×]\s*4320|4320p)(?![\p{L}\d])/iu, '8K'],
+  [
+    /(?<![\p{L}\d])(?:4k|ultra[\s-]*hd|(?<!crystal\s)uhd|3840\s*[x×]\s*2160|2160p)(?![\p{L}\d])/iu,
+    '4K',
+  ],
+  [
+    /(?<![\p{L}\d])(?:full[\s-]*hd|fhd|1920\s*[x×]\s*1080|1080p)(?![\p{L}\d])/iu,
+    'Full HD',
+  ],
+  [/(?<![\p{L}\d])(?:2k|qhd|2560\s*[x×]\s*1440|1440p)(?![\p{L}\d])/iu, '2K'],
+  [
+    /(?<![\p{L}\d])(?:hd|1366\s*[x×]\s*768|1280\s*[x×]\s*720|720p)(?![\p{L}\d])/iu,
+    'HD',
+  ],
+];
+
+function formatHeroTvFallbackTitle(
+  product: Record<string, unknown>,
+  locale?: string | null
+): string {
+  const fmtLocale = toFormatLocale(
+    typeof locale === 'string'
+      ? sanitizeInlineText(locale, 32, true)
+      : undefined
+  );
+  const rawName = sanitizeInlineText(
+    readSafeOwnProp(product, 'name'),
+    240,
+    true
+  );
+  const brand = sanitizeInlineText(
+    readSafeOwnProp(product, 'brand'),
+    120,
+    true
+  );
+  const rawModel = sanitizeInlineText(
+    readSafeOwnProp(product, 'model'),
+    160,
+    true
+  );
+  const rawSpecs = readSafeOwnProp(product, 'specifications');
+  const specs = isPlainRecord(rawSpecs) ? rawSpecs : null;
+  const rawCustom = specs ? readSafeOwnProp(specs, 'custom_fields') : undefined;
+  const custom = isPlainRecord(rawCustom) ? rawCustom : null;
+  const rawDisplay = specs ? readSafeOwnProp(specs, 'display') : undefined;
+  const display = isPlainRecord(rawDisplay) ? rawDisplay : null;
+
+  const explicitPanel = custom
+    ? sanitizeInlineText(readSafeOwnProp(custom, 'panel_tech'), 64, true)
+    : '';
+  const panelTech =
+    explicitPanel ||
+    HERO_TV_PANEL_RULES.find(([re]) => re.test(rawName))?.[1] ||
+    '';
+
+  const rawResolution =
+    (custom ? readSafeOwnProp(custom, 'resolution') : undefined) ??
+    (display ? readSafeOwnProp(display, 'resolution') : undefined);
+  const explicitResolutionStr =
+    typeof rawResolution === 'string'
+      ? sanitizeInlineText(rawResolution, 64, true)
+      : '';
+  const resolution =
+    HERO_TV_RESOLUTION_RULES.find(([re]) =>
+      re.test(explicitResolutionStr)
+    )?.[1] ||
+    explicitResolutionStr ||
+    HERO_TV_RESOLUTION_RULES.find(([re]) => re.test(rawName))?.[1] ||
+    '';
+
+  const rawSize =
+    parseSafeDecimalNumber(readSafeOwnProp(product, 'screen_size_inch')) ??
+    (custom
+      ? parseSafeDecimalNumber(
+          readSafeOwnProp(custom, 'screen_size_inch') ??
+            readSafeOwnProp(custom, 'size_inch')
+        )
+      : null);
+  const sizeInch =
+    rawSize !== null && rawSize >= 20 && rawSize <= 120
+      ? Math.round(rawSize)
+      : null;
+  const sizeToken =
+    sizeInch !== null
+      ? fmtLocale === 'vi'
+        ? `${sizeInch} inch`
+        : `${sizeInch}"`
+      : '';
+
+  let model = (rawModel || rawName).replace(HERO_TV_PREFIX_RE, '').trim();
+  if (brand && model.toLowerCase().startsWith(`${brand.toLowerCase()} `)) {
+    model = model.slice(brand.length).trim();
+  }
+  const modelLower = model.toLowerCase();
+  const hasInModel = (token: string) =>
+    Boolean(token) && modelLower.includes(token.toLowerCase());
+
+  if (!brand && !panelTech && !resolution && !sizeToken && !model) {
+    return '';
+  }
+
+  const parts: string[] = [];
+  if (fmtLocale === 'vi') {
+    parts.push('Tivi');
+  } else if (fmtLocale === 'cs') {
+    parts.push('Televize');
+  }
+  if (brand) parts.push(brand);
+  if (panelTech && !hasInModel(panelTech)) parts.push(panelTech);
+  if (resolution && !hasInModel(resolution)) parts.push(resolution);
+  if (
+    sizeInch !== null &&
+    sizeToken &&
+    !new RegExp(
+      `(?<![A-Za-z0-9])${sizeInch}\\s*(?:inch|inches|in|")(?![A-Za-z0-9])`,
+      'i'
+    ).test(model)
+  ) {
+    parts.push(sizeToken);
+  }
+  if (fmtLocale === 'en') {
+    parts.push('TV');
+  }
+  if (model && modelLower !== brand.toLowerCase()) {
+    parts.push(model);
+  }
+  return sanitizeInlineText(parts.join(' '), 240, true);
+}
 
 /**
- * Prefers the API-supplied localized `display_name` when present, falling back
- * to `formatProductDisplayTitle` for server-hydrated or mock records.
+ * Prefers the server-computed localized `display_name` when present, falling
+ * back to a lightweight zero-rules formatter for server-hydrated or mock
+ * records so `@repo/shared-data/rules` stays out of the Home shell JS bundle
+ * (DOS/Rate#3848).
  */
 export function resolveHeroProductDisplayName(
   product: HeroProductTitleInput | null | undefined,
   locale?: string | null,
-  options?: Parameters<typeof formatProductDisplayTitle>[2]
+  options?: HeroProductTitleOptions
 ): string {
   if (!isPlainRecord(product)) return '';
   const rawDisplayName = readSafeOwnProp(product, 'display_name');
@@ -488,11 +649,58 @@ export function resolveHeroProductDisplayName(
       : '';
   if (apiDisplayName) return apiDisplayName;
   try {
-    return sanitizeInlineText(
-      formatProductDisplayTitle(product, locale, options),
+    const safeOptions = isPlainRecord(options) ? options : null;
+    const optionSlug = sanitizeInlineText(
+      readSafeOwnProp(safeOptions, 'categorySlug'),
+      64,
+      true
+    );
+    const directSlug = sanitizeInlineText(
+      readSafeOwnProp(product, 'category_slug'),
+      64,
+      true
+    );
+    const rawMeta = readSafeOwnProp(product, 'metadata');
+    const metaSlug = isPlainRecord(rawMeta)
+      ? sanitizeInlineText(readSafeOwnProp(rawMeta, 'category_slug'), 64, true)
+      : '';
+    const rawSpecs = readSafeOwnProp(product, 'specifications');
+    const specsSlug = isPlainRecord(rawSpecs)
+      ? sanitizeInlineText(readSafeOwnProp(rawSpecs, 'category_slug'), 64, true)
+      : '';
+    const explicitCategory = optionSlug || directSlug || metaSlug || specsSlug;
+    const categorySlug =
+      explicitCategory.toLowerCase() ||
+      getMasterProductCategorySlug(
+        product as Parameters<typeof getMasterProductCategorySlug>[0]
+      );
+    if (categorySlug === 'tvs') {
+      const tvTitle = formatHeroTvFallbackTitle(product, locale);
+      if (tvTitle) return tvTitle;
+    }
+    const rawName = sanitizeInlineText(
+      readSafeOwnProp(product, 'name'),
       240,
       true
     );
+    if (rawName) return rawName;
+    const brand = sanitizeInlineText(
+      readSafeOwnProp(product, 'brand'),
+      120,
+      true
+    );
+    const model = sanitizeInlineText(
+      readSafeOwnProp(product, 'model'),
+      160,
+      true
+    );
+    const combined = sanitizeInlineText(
+      [brand, model].filter(Boolean).join(' '),
+      240,
+      true
+    );
+    if (combined) return combined;
+    return sanitizeInlineText(readSafeOwnProp(product, 'slug'), 240, true);
   } catch {
     return '';
   }

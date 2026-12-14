@@ -137,6 +137,20 @@
   "reviewUserScore": {
     "message": "Hodnocení kupujících (filtrované)"
   },
+  "reviewBuyerUnrated": {
+    "message": "Zatím bez hodnocení"
+  },
+  "reviewBuyerAria": {
+    "message": "Hodnocení kupujících (filtrované): $VALUE$ z 5 hvězdiček",
+    "placeholders": {
+      "value": {
+        "content": "$1"
+      }
+    }
+  },
+  "reviewBuyerUnratedAria": {
+    "message": "Hodnocení kupujících (filtrované): Zatím bez hodnocení"
+  },
   "reviewAuthenticShare": {
     "message": "Podíl skutečných recenzí"
   },

@@ -7,8 +7,10 @@ import {
   MAX_PLAYGROUND_PATH_LENGTH,
   MAX_PLAYGROUND_REQUEST_BODY_CHARS,
   acceptExecutedPlaygroundResponseState,
+  buildPlaygroundShareUrl,
   buildPlaygroundSnippets,
   clearPlaygroundTimer,
+  copyPlaygroundShareLink,
   copyPlaygroundTextSafe,
   createInitialPlaygroundResponseState,
   executePlaygroundRequest,
@@ -16,6 +18,7 @@ import {
   findMatchingPlaygroundPreset,
   formatPlaygroundResponsePayload,
   parseBoundedPlaygroundJson,
+  parsePlaygroundUrlState,
   resolvePlaygroundDownloadSlug,
   runControlledPlaygroundRequest,
   sanitizePlaygroundApiPath,
@@ -28,9 +31,13 @@ import {
   sanitizePlaygroundStatusCode,
   schedulePlaygroundFeedbackReset,
   selectPresetPlaygroundResponseState,
+  subscribePlaygroundPopState,
+  syncPlaygroundBrowserHistoryUrl,
   toPythonLiteral,
   triggerPlaygroundBlobDownload,
+  type ApiPresetEndpoint,
   type PlaygroundAcceptedResponseState,
+  type PlaygroundUrlState,
 } from '@/components/developers/ApiPlaygroundClient';
 
 function makeRevokedProxy<T extends object>(target: T): T {
@@ -697,5 +704,632 @@ describe('ApiPlaygroundClient clipboard, download, and feedback timer guards', (
     assert.equal(timerRef.current, null);
     await new Promise((resolve) => setTimeout(resolve, 35));
     assert.deepEqual(history, [true, true, false, true]);
+  });
+});
+
+describe('ApiPlaygroundClient URL state parse and share link helpers (DOS/Rate#3845)', () => {
+  const presets: ApiPresetEndpoint[] = [
+    {
+      id: 'list-products',
+      method: 'GET',
+      title: 'List products',
+      path: '/api/v1/rate/products?limit=3&sort=rating_desc',
+      description: 'Desc 1',
+    },
+    {
+      id: 'businesses-directory',
+      method: 'GET',
+      title: 'Businesses',
+      path: '/api/v1/rate/businesses?limit=5',
+      description: 'Desc 15',
+    },
+    {
+      id: 'chain-branches',
+      method: 'GET',
+      title: 'Chain branches',
+      path: '/api/v1/rate/chains/the-gioi-di-dong/branches?limit=5',
+      description: 'Desc 16',
+    },
+    {
+      id: 'mcp-tools-list',
+      method: 'POST',
+      title: 'MCP tools list',
+      path: '/api/mcp',
+      description: 'Desc 17',
+      defaultBody: JSON.stringify(
+        { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} },
+        null,
+        2
+      ),
+    },
+  ];
+
+  test('parsePlaygroundUrlState hydrates presets, custom paths, and snippet modes cleanly', () => {
+    const mcpState = parsePlaygroundUrlState(
+      '?preset=mcp-tools-list&lang=python',
+      presets
+    );
+    assert.deepEqual(mcpState, {
+      presetId: 'mcp-tools-list',
+      method: 'POST',
+      path: '/api/mcp',
+      body: presets[3]!.defaultBody,
+      snippetMode: 'python',
+    });
+
+    const businessState = parsePlaygroundUrlState(
+      '?preset=businesses-directory&lang=FETCH',
+      presets
+    );
+    assert.deepEqual(businessState, {
+      presetId: 'businesses-directory',
+      method: 'GET',
+      path: '/api/v1/rate/businesses?limit=5',
+      body: '',
+      snippetMode: 'fetch',
+    });
+
+    const matchedByMethodAndPath = parsePlaygroundUrlState(
+      '?method=post&path=%2Fapi%2Fmcp&lang=curl',
+      presets
+    );
+    assert.deepEqual(matchedByMethodAndPath, {
+      presetId: 'mcp-tools-list',
+      method: 'POST',
+      path: '/api/mcp',
+      body: presets[3]!.defaultBody,
+      snippetMode: 'curl',
+    });
+
+    const customState = parsePlaygroundUrlState(
+      '?method=GET&path=%2Fapi%2Fv1%2Frate%2Fproducts%3Flimit%3D9%26sort%3Dprice_asc&lang=fetch',
+      presets
+    );
+    assert.deepEqual(customState, {
+      presetId: null,
+      method: 'GET',
+      path: '/api/v1/rate/products?limit=9&sort=price_asc',
+      body: '',
+      snippetMode: 'fetch',
+    });
+
+    // Explicit valid path overrides preset and clears stale preset POST body
+    const overriddenPreset = parsePlaygroundUrlState(
+      '?preset=mcp-tools-list&method=GET&path=%2Fapi%2Fv1%2Frate%2Fstats',
+      presets
+    );
+    assert.deepEqual(overriddenPreset, {
+      presetId: null,
+      method: 'GET',
+      path: '/api/v1/rate/stats',
+      body: '',
+      snippetMode: 'curl',
+    });
+
+    // Invalid method/lang does not corrupt a valid preset
+    const partialInvalid = parsePlaygroundUrlState(
+      '?preset=mcp-tools-list&method=DELETE&lang=ruby',
+      presets
+    );
+    assert.deepEqual(partialInvalid, {
+      presetId: 'mcp-tools-list',
+      method: 'POST',
+      path: '/api/mcp',
+      body: presets[3]!.defaultBody,
+      snippetMode: 'curl',
+    });
+  });
+
+  test('parsePlaygroundUrlState rejects hostile, unsafe, unknown, overlong, and non-string inputs', () => {
+    const rejectedInputs: unknown[] = [
+      '',
+      '?',
+      '?utm_source=github',
+      '?preset=__proto__',
+      '?preset=constructor',
+      '?preset=unknown-preset',
+      '?path=https://evil.example/api/v1/rate/products',
+      '?path=/api/../secret',
+      '?path=javascript:alert(1)',
+      '?method=DELETE&lang=ruby',
+      `?path=/api/v1/rate/products?q=${'a'.repeat(9_000)}`,
+      null,
+      undefined,
+      123,
+      Symbol('search'),
+      makeRevokedProxy({}),
+    ];
+
+    for (let i = 0; i < rejectedInputs.length; i += 1) {
+      assert.equal(
+        parsePlaygroundUrlState(rejectedInputs[i], presets),
+        null,
+        `expected rejected search input at index ${i}`
+      );
+    }
+
+    // Tolerates revoked proxy presets while still parsing valid custom path
+    const safeWithRevokedPresets = parsePlaygroundUrlState(
+      '?path=/api/v1/rate/stats&lang=python',
+      makeRevokedProxy([])
+    );
+    assert.deepEqual(safeWithRevokedPresets, {
+      presetId: null,
+      method: 'GET',
+      path: '/api/v1/rate/stats',
+      body: '',
+      snippetMode: 'python',
+    });
+  });
+
+  test('buildPlaygroundShareUrl creates canonical sanitized URLs and round-trips with parsePlaygroundUrlState', () => {
+    const presetShare = buildPlaygroundShareUrl({
+      baseUrl:
+        'https://rate.vn/en/developers?preset=old&method=GET&path=%2Fapi%2Fold',
+      method: 'POST',
+      customPath: '/api/mcp',
+      snippetMode: 'python',
+      presets,
+      hash: '#playground',
+    });
+    assert.equal(
+      presetShare,
+      'https://rate.vn/en/developers?preset=mcp-tools-list&lang=python#playground'
+    );
+    assert.deepEqual(
+      parsePlaygroundUrlState(new URL(presetShare).search, presets),
+      {
+        presetId: 'mcp-tools-list',
+        method: 'POST',
+        path: '/api/mcp',
+        body: presets[3]!.defaultBody,
+        snippetMode: 'python',
+      }
+    );
+
+    // Default curl mode omits redundant lang=curl
+    const branchShare = buildPlaygroundShareUrl({
+      baseUrl: 'https://rate.vn/developers',
+      method: 'GET',
+      customPath: '/api/v1/rate/chains/the-gioi-di-dong/branches?limit=5',
+      snippetMode: 'curl',
+      presets,
+      hash: '#playground',
+    });
+    assert.equal(
+      branchShare,
+      'https://rate.vn/developers?preset=chain-branches#playground'
+    );
+
+    // Custom path round-trips cleanly with method and path
+    const customShare = buildPlaygroundShareUrl({
+      baseUrl: 'https://rate.vn/cs/developers?utm_source=docs',
+      method: 'GET',
+      customPath: '/api/v1/rate/businesses?type=brand&limit=10',
+      snippetMode: 'fetch',
+      presets,
+    });
+    const parsedCustomUrl = new URL(customShare);
+    assert.equal(parsedCustomUrl.searchParams.get('utm_source'), 'docs');
+    assert.equal(parsedCustomUrl.searchParams.get('preset'), null);
+    assert.equal(parsedCustomUrl.searchParams.get('method'), 'GET');
+    assert.equal(
+      parsedCustomUrl.searchParams.get('path'),
+      '/api/v1/rate/businesses?type=brand&limit=10'
+    );
+    assert.equal(parsedCustomUrl.searchParams.get('lang'), 'fetch');
+    assert.deepEqual(parsePlaygroundUrlState(parsedCustomUrl.search, presets), {
+      presetId: null,
+      method: 'GET',
+      path: '/api/v1/rate/businesses?type=brand&limit=10',
+      body: '',
+      snippetMode: 'fetch',
+    });
+
+    // Unsafe path and hostile baseUrl are sanitized/dropped cleanly
+    const unsafeShare = buildPlaygroundShareUrl({
+      baseUrl: 'javascript:alert(1)',
+      method: 'POST',
+      customPath: 'https://evil.example/api/v1/rate/stats',
+      snippetMode: 'fetch',
+      presets,
+    });
+    assert.equal(unsafeShare, 'https://rate.vn/developers?lang=fetch');
+
+    const credentialBase = buildPlaygroundShareUrl({
+      baseUrl: 'https://user:secret@rate.vn/developers',
+      method: 'GET',
+      customPath: '/api/v1/rate/businesses?limit=5',
+      snippetMode: 'curl',
+      presets,
+    });
+    assert.equal(
+      credentialBase,
+      'https://rate.vn/developers?preset=businesses-directory'
+    );
+
+    // Long valid encoded query (> 4096 chars) preserves locale pathname and hash
+    const longCustomPath = `/api/v1/rate/products?q=${'='.repeat(1500)}`;
+    const firstLongUrl = buildPlaygroundShareUrl({
+      baseUrl: 'https://rate.vn/cs/developers#mcp',
+      method: 'GET',
+      customPath: longCustomPath,
+      snippetMode: 'curl',
+      presets,
+    });
+    assert.ok(firstLongUrl.length > 4_096);
+    const secondLongUrl = buildPlaygroundShareUrl({
+      baseUrl: firstLongUrl,
+      method: 'GET',
+      customPath: longCustomPath,
+      snippetMode: 'python',
+      presets,
+    });
+    const parsedSecondLong = new URL(secondLongUrl);
+    assert.equal(parsedSecondLong.pathname, '/cs/developers');
+    assert.equal(parsedSecondLong.hash, '#mcp');
+    assert.equal(parsedSecondLong.searchParams.get('path'), longCustomPath);
+    assert.equal(parsedSecondLong.searchParams.get('lang'), 'python');
+
+    // Oversized pathname still falls back to default /developers
+    const oversizedPathnameUrl = buildPlaygroundShareUrl({
+      baseUrl: `https://rate.vn/${'a'.repeat(5_000)}`,
+      method: 'GET',
+      customPath: '/api/v1/rate/businesses?limit=5',
+      snippetMode: 'curl',
+      presets,
+    });
+    assert.equal(
+      oversizedPathnameUrl,
+      'https://rate.vn/developers?preset=businesses-directory'
+    );
+
+    // Oversized incoming query preserves bounded locale pathname
+    const oversizedQueryUrl = buildPlaygroundShareUrl({
+      baseUrl: `https://rate.vn/cs/developers?blob=${'x'.repeat(20_000)}`,
+      method: 'GET',
+      customPath: '/api/v1/rate/businesses?limit=5',
+      snippetMode: 'curl',
+      presets,
+    });
+    assert.equal(
+      oversizedQueryUrl,
+      'https://rate.vn/cs/developers?preset=businesses-directory'
+    );
+  });
+
+  test('subscribePlaygroundPopState skips fragment-only popstate after replaceState and reapplies on query change', () => {
+    const listeners = new Set<() => void>();
+    const lastLocationKeyRef: { current: string | null } = { current: null };
+    const fakeWin = {
+      location: {
+        href: 'https://rate.vn/en/developers',
+        pathname: '/en/developers',
+        search: '',
+        hash: '',
+      },
+      history: {
+        state: { idx: 0 },
+        replaceState: (
+          _data: unknown,
+          _unused: string,
+          url?: string | URL | null
+        ) => {
+          const parsed = new URL(String(url ?? ''), 'https://rate.vn');
+          fakeWin.location.href = parsed.toString();
+          fakeWin.location.pathname = parsed.pathname;
+          fakeWin.location.search = parsed.search;
+          fakeWin.location.hash = parsed.hash;
+        },
+      },
+      addEventListener: (_type: 'popstate', fn: () => void) => {
+        listeners.add(fn);
+      },
+      removeEventListener: (_type: 'popstate', fn: () => void) => {
+        listeners.delete(fn);
+      },
+    };
+    const seen: Array<{
+      state: PlaygroundUrlState | null;
+      isPopState: boolean;
+    }> = [];
+
+    const cleanup = subscribePlaygroundPopState({
+      win: fakeWin,
+      presets,
+      lastLocationKeyRef,
+      onApply: (state, isPopState) => {
+        seen.push({ state, isPopState });
+      },
+    });
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0]!.isPopState, false);
+
+    // User selects MCP preset -> component updates URL via replaceState
+    assert.equal(
+      syncPlaygroundBrowserHistoryUrl({
+        win: fakeWin,
+        method: 'POST',
+        customPath: '/api/mcp',
+        snippetMode: 'curl',
+        presets,
+        lastLocationKeyRef,
+      }),
+      true
+    );
+    assert.equal(fakeWin.location.search, '?preset=mcp-tools-list');
+
+    // User clicks native #mcp anchor -> hash changes and browser fires popstate
+    fakeWin.location.hash = '#mcp';
+    fakeWin.location.href =
+      'https://rate.vn/en/developers?preset=mcp-tools-list#mcp';
+    for (const fn of listeners) fn();
+    assert.equal(
+      seen.length,
+      1,
+      'fragment-only popstate must not reset playground state'
+    );
+
+    // Navigating back to a different query string DOES reapply state
+    fakeWin.location.search = '?preset=chain-branches&lang=fetch';
+    fakeWin.location.hash = '';
+    fakeWin.location.href =
+      'https://rate.vn/en/developers?preset=chain-branches&lang=fetch';
+    for (const fn of listeners) fn();
+    assert.equal(seen.length, 2);
+    assert.equal(seen[1]!.isPopState, true);
+    assert.equal(seen[1]!.state?.presetId, 'chain-branches');
+    assert.equal(seen[1]!.state?.snippetMode, 'fetch');
+
+    cleanup();
+  });
+
+  test('subscribePlaygroundPopState hydrates on mount, reacts to popstate transitions, and cleans up listener', () => {
+    const listeners = new Set<() => void>();
+    const fakeWin = {
+      location: { search: '?preset=mcp-tools-list&lang=python' },
+      addEventListener: (_type: 'popstate', fn: () => void) => {
+        listeners.add(fn);
+      },
+      removeEventListener: (_type: 'popstate', fn: () => void) => {
+        listeners.delete(fn);
+      },
+    };
+    const seen: Array<{
+      state: PlaygroundUrlState | null;
+      isPopState: boolean;
+    }> = [];
+
+    const cleanup = subscribePlaygroundPopState({
+      win: fakeWin,
+      presets,
+      onApply: (state, isPopState) => {
+        seen.push({ state, isPopState });
+      },
+    });
+
+    assert.equal(listeners.size, 1);
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0]!.isPopState, false);
+    assert.equal(seen[0]!.state?.presetId, 'mcp-tools-list');
+    assert.equal(seen[0]!.state?.snippetMode, 'python');
+
+    // Navigate via browser history to chain-branches
+    fakeWin.location.search = '?preset=chain-branches&lang=fetch';
+    for (const fn of listeners) fn();
+    assert.equal(seen.length, 2);
+    assert.equal(seen[1]!.isPopState, true);
+    assert.equal(seen[1]!.state?.presetId, 'chain-branches');
+    assert.equal(seen[1]!.state?.snippetMode, 'fetch');
+
+    // Navigate back to bare /developers (empty query string) -> emits null with isPopState=true
+    fakeWin.location.search = '';
+    for (const fn of listeners) fn();
+    assert.equal(seen.length, 3);
+    assert.equal(seen[2]!.isPopState, true);
+    assert.equal(seen[2]!.state, null);
+
+    cleanup();
+    assert.equal(listeners.size, 0);
+  });
+
+  test('syncPlaygroundBrowserHistoryUrl updates via replaceState preserving history.state and rejects unsafe paths', () => {
+    const historyCalls: Array<{ state: unknown; url: string }> = [];
+    const existingState = { __NA: true, tree: 'developers' };
+    const fakeWin = {
+      location: {
+        href: 'https://rate.vn/en/developers#playground',
+        pathname: '/en/developers',
+        search: '',
+        hash: '#playground',
+      },
+      history: {
+        state: existingState,
+        replaceState: (
+          data: unknown,
+          _unused: string,
+          url?: string | URL | null
+        ) => {
+          historyCalls.push({ state: data, url: String(url ?? '') });
+        },
+      },
+    };
+
+    const updated = syncPlaygroundBrowserHistoryUrl({
+      win: fakeWin,
+      method: 'POST',
+      customPath: '/api/mcp',
+      snippetMode: 'python',
+      presets,
+    });
+    assert.equal(updated, true);
+    assert.equal(historyCalls.length, 1);
+    assert.equal(historyCalls[0]!.state, existingState);
+    assert.equal(
+      historyCalls[0]!.url,
+      '/en/developers?preset=mcp-tools-list&lang=python#playground'
+    );
+
+    // No-op when URL already matches
+    fakeWin.location.href =
+      'https://rate.vn/en/developers?preset=mcp-tools-list&lang=python#playground';
+    fakeWin.location.search = '?preset=mcp-tools-list&lang=python';
+    assert.equal(
+      syncPlaygroundBrowserHistoryUrl({
+        win: fakeWin,
+        method: 'POST',
+        customPath: '/api/mcp',
+        snippetMode: 'python',
+        presets,
+      }),
+      false
+    );
+    assert.equal(historyCalls.length, 1);
+
+    // Unsafe custom path never calls replaceState
+    assert.equal(
+      syncPlaygroundBrowserHistoryUrl({
+        win: fakeWin,
+        method: 'GET',
+        customPath: 'https://evil.example/api/v1/rate/stats',
+        snippetMode: 'curl',
+        presets,
+      }),
+      false
+    );
+    assert.equal(historyCalls.length, 1);
+
+    // Long encoded custom path (> 4096 chars) preserves locale pathname and hash on subsequent edits
+    const longPath = `/api/v1/rate/products?q=${'='.repeat(1500)}`;
+    const longWin = {
+      location: {
+        href: 'https://rate.vn/cs/developers#mcp',
+        pathname: '/cs/developers',
+        search: '',
+        hash: '#mcp',
+      },
+      history: {
+        state: existingState,
+        replaceState: (
+          _data: unknown,
+          _unused: string,
+          url?: string | URL | null
+        ) => {
+          const parsed = new URL(String(url ?? ''), 'https://rate.vn');
+          longWin.location.href = parsed.toString();
+          longWin.location.pathname = parsed.pathname;
+          longWin.location.search = parsed.search;
+          longWin.location.hash = parsed.hash;
+        },
+      },
+    };
+    assert.equal(
+      syncPlaygroundBrowserHistoryUrl({
+        win: longWin,
+        method: 'GET',
+        customPath: longPath,
+        snippetMode: 'curl',
+        presets,
+      }),
+      true
+    );
+    assert.ok(longWin.location.href.length > 4_096);
+    assert.equal(longWin.location.pathname, '/cs/developers');
+    assert.equal(longWin.location.hash, '#mcp');
+
+    assert.equal(
+      syncPlaygroundBrowserHistoryUrl({
+        win: longWin,
+        method: 'GET',
+        customPath: longPath,
+        snippetMode: 'python',
+        presets,
+      }),
+      true
+    );
+    assert.equal(longWin.location.pathname, '/cs/developers');
+    assert.equal(longWin.location.hash, '#mcp');
+    assert.equal(
+      new URLSearchParams(longWin.location.search).get('lang'),
+      'python'
+    );
+
+    // Oversized UTF-8 encoded search (> MAX_PLAYGROUND_SEARCH_LENGTH) rejects update without mutating pathname/hash
+    const oversizedUtf8Path = `/api/v1/rate/products?q=${'ệ'.repeat(1_200)}`;
+    const prevLongHref = longWin.location.href;
+    assert.equal(
+      syncPlaygroundBrowserHistoryUrl({
+        win: longWin,
+        method: 'GET',
+        customPath: oversizedUtf8Path,
+        snippetMode: 'curl',
+        presets,
+      }),
+      false
+    );
+    assert.equal(longWin.location.href, prevLongHref);
+
+    // Sandboxed replaceState throwing SecurityError fails safely without throwing
+    const throwingWin = {
+      ...fakeWin,
+      location: {
+        href: 'https://rate.vn/en/developers',
+        pathname: '/en/developers',
+        search: '',
+        hash: '',
+      },
+      history: {
+        state: null,
+        replaceState: () => {
+          throw new Error('SecurityError');
+        },
+      },
+    };
+    assert.equal(
+      syncPlaygroundBrowserHistoryUrl({
+        win: throwingWin,
+        method: 'GET',
+        customPath: '/api/v1/rate/businesses?limit=5',
+        snippetMode: 'curl',
+        presets,
+      }),
+      false
+    );
+  });
+
+  test('copyPlaygroundShareLink copies canonical #playground URL via copyPlaygroundTextSafe', async () => {
+    let copied = '';
+    const result = await copyPlaygroundShareLink({
+      baseUrl: 'https://rate.vn/developers',
+      method: 'POST',
+      customPath: '/api/mcp',
+      snippetMode: 'fetch',
+      presets,
+      clipboard: {
+        writeText: async (text: string) => {
+          copied = text;
+        },
+      },
+    });
+    assert.equal(result.ok, true);
+    assert.equal(
+      result.url,
+      'https://rate.vn/developers?preset=mcp-tools-list&lang=fetch#playground'
+    );
+    assert.equal(copied, result.url);
+
+    const denied = await copyPlaygroundShareLink({
+      baseUrl: 'https://rate.vn/developers',
+      method: 'GET',
+      customPath: '/api/v1/rate/businesses?limit=5',
+      snippetMode: 'curl',
+      presets,
+      clipboard: null,
+    });
+    assert.equal(denied.ok, false);
+    assert.equal(
+      denied.url,
+      'https://rate.vn/developers?preset=businesses-directory#playground'
+    );
   });
 });

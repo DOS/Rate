@@ -9,6 +9,7 @@ const webSrcDir = join(webRoot, 'src');
 const publicImgDir = join(webRoot, 'public/img');
 
 const EXPECTED_PRESERVED_ROOT_ASSETS = [
+  'footer-icons.svg',
   'home-icons.svg',
   'icons.svg',
   'placeholders.svg',

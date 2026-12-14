@@ -6,15 +6,11 @@
  * of re-implementing fetch, slug lookup, labels or export columns.
  */
 import { normalizeOfferId } from '@repo/shared-data/rules';
-import {
-  EMPTY_RADAR_SIGNAL,
-  toSafeRadarPct,
-  type RadarSignal,
-  type RadarVerdict,
-} from './deal-radar-format';
+import { buildRadarIndex, getRadarSignal } from './deal-radar-client';
+import { toSafeRadarPct } from './deal-radar-format';
 import { resolveCanonicalItemHref } from './item-canonical-href';
 import { cleanVariantKey } from './variant-key';
-import { ALL_CANONICAL_CATEGORY_SLUGS } from './rate-domain-core';
+import { ALL_CANONICAL_CATEGORY_SLUGS } from './rate-domain-shell';
 import type {
   CrossPlatformDealRadarItem,
   CrossPlatformDealRadarResponse,
@@ -22,22 +18,23 @@ import type {
 } from '@/server/rate/deals';
 
 export {
+  buildRadarIndex,
   EMPTY_RADAR_SIGNAL,
+  getRadarSignal,
   isMultiPlatformFloor,
   RADAR_CSV_HEADERS,
   radarCsvCells,
   radarExportFields,
   radarLabel,
   radarMarkdownCell,
+  unwrapRadarPayload,
+  type RadarIndex,
   type RadarSignal,
   type RadarVerdict,
-} from './deal-radar-format';
-
-export type RadarIndex = ReadonlyMap<string, RadarSignal>;
+} from './deal-radar-client';
 
 const MAX_RADAR_ITEMS = 1_000;
 const MAX_RADAR_SLUG_LEN = 256;
-const MAX_RADAR_VND_PRICE = 1_000_000_000;
 const CONTROL_CHAR_RE = /\p{Cc}/gu;
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -151,61 +148,12 @@ function readBoundedOwnArray(raw: unknown, limit: number): unknown[] {
   return out;
 }
 
-function cloneOwnPlainRecord(
-  source: Record<string, unknown>
-): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  let keys: string[];
-  try {
-    keys = Object.keys(source);
-  } catch {
-    return out;
-  }
-  for (let i = 0; i < keys.length; i += 1) {
-    const key = keys[i]!;
-    if (UNSAFE_KEYS.has(key)) continue;
-    try {
-      if (!Object.hasOwn(source, key)) continue;
-      setOwnProperty(out, key, source[key]);
-    } catch {
-      // Ignore throwing getters on unrelated fields.
-    }
-  }
-  return out;
-}
-
 function normalizeZero(value: number): number {
   return Object.is(value, -0) ? 0 : value;
 }
 
 function isSentinelVariant(key: string | null): boolean {
   return key === 'unknown' || key === 'standard' || key === 'default';
-}
-
-function readRadarCurrency(item: unknown): 'VND' | 'PCT' | undefined {
-  if (!isPlainRecord(item)) return undefined;
-  const currency = ownProp(item, 'currency');
-  return currency === 'VND' || currency === 'PCT' ? currency : undefined;
-}
-
-/** Unwrap the `/api/v1/rate/deals` envelope (`{ data }` or bare payload). */
-export function unwrapRadarPayload(
-  json: unknown
-): CrossPlatformDealRadarResponse | null {
-  if (!isPlainRecord(json)) return null;
-  const raw = ownProp(json, 'data') ?? json;
-  if (!isPlainRecord(raw)) return null;
-  const genuineDeals = ownProp(raw, 'genuineDeals');
-  if (!safeIsArray(genuineDeals)) return null;
-  const fakeSaleTraps = ownProp(raw, 'fakeSaleTraps');
-  if (fakeSaleTraps !== undefined && !safeIsArray(fakeSaleTraps)) {
-    return null;
-  }
-  const priceSpreadLeaders = ownProp(raw, 'priceSpreadLeaders');
-  if (priceSpreadLeaders !== undefined && !safeIsArray(priceSpreadLeaders)) {
-    return null;
-  }
-  return raw as unknown as CrossPlatformDealRadarResponse;
 }
 
 function normalizeRadarSlug(raw: unknown): string {
@@ -225,163 +173,6 @@ function normalizeRadarSlug(raw: unknown): string {
     return '';
   }
   return cleaned;
-}
-
-function toSafeRadarPrice(value: unknown): number {
-  if (typeof value !== 'number' && typeof value !== 'string') {
-    return Number.POSITIVE_INFINITY;
-  }
-  if (typeof value === 'string') {
-    if (HAS_LONE_SURROGATE_RE.test(value)) {
-      return Number.POSITIVE_INFINITY;
-    }
-    const cleaned = value.replace(CONTROL_CHAR_RE, '').trim();
-    if (!cleaned || cleaned.length > 32 || /^[+-]?0[xbo]/i.test(cleaned)) {
-      return Number.POSITIVE_INFINITY;
-    }
-    const n = Number(cleaned);
-    return Number.isFinite(n) && n > 0 && n <= MAX_RADAR_VND_PRICE
-      ? normalizeZero(n)
-      : Number.POSITIVE_INFINITY;
-  }
-  return Number.isFinite(value) && value > 0 && value <= MAX_RADAR_VND_PRICE
-    ? normalizeZero(value)
-    : Number.POSITIVE_INFINITY;
-}
-
-function upsertRadarSignal(
-  map: Map<string, RadarSignal>,
-  slug: string,
-  patch: Partial<RadarSignal>
-): void {
-  const prev = map.get(slug) ?? EMPTY_RADAR_SIGNAL;
-  map.set(slug, { ...prev, ...patch });
-}
-
-/** Build a slug -> signal index. A genuine deal wins over a trap. */
-export function buildRadarIndex(
-  payload: CrossPlatformDealRadarResponse | null | undefined
-): RadarIndex {
-  const map = new Map<string, RadarSignal>();
-  if (!isPlainRecord(payload)) return map;
-  const genuineDeals = readBoundedOwnArray(
-    ownProp(payload, 'genuineDeals'),
-    MAX_RADAR_ITEMS
-  );
-  const fakeSaleTraps = readBoundedOwnArray(
-    ownProp(payload, 'fakeSaleTraps'),
-    MAX_RADAR_ITEMS
-  );
-  const priceSpreadLeaders = readBoundedOwnArray(
-    ownProp(payload, 'priceSpreadLeaders'),
-    MAX_RADAR_ITEMS
-  );
-  for (let i = 0; i < genuineDeals.length; i += 1) {
-    const g = genuineDeals[i];
-    if (!isPlainRecord(g)) continue;
-    const slug = normalizeRadarSlug(ownProp(g, 'productSlug'));
-    if (!slug) continue;
-    const prev = map.get(slug)?.genuineDeal;
-    const prevSavings = isPlainRecord(prev)
-      ? toSafeRadarPct(ownProp(prev, 'savingsVsMedianPct'))
-      : 0;
-    const nextSavings = toSafeRadarPct(ownProp(g, 'savingsVsMedianPct'));
-    const prevPrice = isPlainRecord(prev)
-      ? toSafeRadarPrice(ownProp(prev, 'priceCurrent'))
-      : Number.POSITIVE_INFINITY;
-    const nextPrice = toSafeRadarPrice(ownProp(g, 'priceCurrent'));
-    const isStronger =
-      !prev ||
-      nextSavings > prevSavings ||
-      (nextSavings === prevSavings && nextPrice < prevPrice);
-    if (isStronger) {
-      const cloned = cloneOwnPlainRecord(g);
-      setOwnProperty(cloned, 'productSlug', slug);
-      setOwnProperty(cloned, 'savingsVsMedianPct', nextSavings);
-      upsertRadarSignal(map, slug, {
-        genuineDeal: cloned as unknown as CrossPlatformDealRadarItem,
-      });
-    }
-  }
-  for (let i = 0; i < fakeSaleTraps.length; i += 1) {
-    const t = fakeSaleTraps[i];
-    if (!isPlainRecord(t)) continue;
-    const slug = normalizeRadarSlug(ownProp(t, 'productSlug'));
-    if (!slug) continue;
-    const prev = map.get(slug)?.fakeSaleTrap;
-    const prevMarkup = isPlainRecord(prev)
-      ? toSafeRadarPct(ownProp(prev, 'fakeMarkupPct'))
-      : 0;
-    const nextMarkup = toSafeRadarPct(ownProp(t, 'fakeMarkupPct'));
-    const prevClaimed = isPlainRecord(prev)
-      ? toSafeRadarPct(ownProp(prev, 'claimedDiscountPct'), 100)
-      : 0;
-    const nextClaimed = toSafeRadarPct(ownProp(t, 'claimedDiscountPct'), 100);
-    const isWorse =
-      !prev ||
-      nextMarkup > prevMarkup ||
-      (nextMarkup === prevMarkup && nextClaimed > prevClaimed);
-    if (isWorse) {
-      const cloned = cloneOwnPlainRecord(t);
-      setOwnProperty(cloned, 'productSlug', slug);
-      setOwnProperty(cloned, 'fakeMarkupPct', nextMarkup);
-      setOwnProperty(cloned, 'claimedDiscountPct', nextClaimed);
-      upsertRadarSignal(map, slug, {
-        fakeSaleTrap: cloned as unknown as CrossPlatformDealRadarItem,
-      });
-    }
-  }
-  for (let i = 0; i < priceSpreadLeaders.length; i += 1) {
-    const sp = priceSpreadLeaders[i];
-    if (!isPlainRecord(sp)) continue;
-    const slug = normalizeRadarSlug(ownProp(sp, 'productSlug'));
-    if (!slug) continue;
-    const prev = map.get(slug)?.priceSpread;
-    const prevSpread = isPlainRecord(prev)
-      ? toSafeRadarPct(ownProp(prev, 'spreadPct'))
-      : 0;
-    const nextSpread = toSafeRadarPct(ownProp(sp, 'spreadPct'));
-    if (!prev || nextSpread > prevSpread) {
-      const cloned = cloneOwnPlainRecord(sp);
-      setOwnProperty(cloned, 'productSlug', slug);
-      setOwnProperty(cloned, 'spreadPct', nextSpread);
-      upsertRadarSignal(map, slug, {
-        priceSpread: cloned as unknown as CrossPlatformPriceSpreadItem,
-      });
-    }
-  }
-  for (const [slug, sig] of map) {
-    const verdict: RadarVerdict = sig.genuineDeal
-      ? 'genuine_deal'
-      : sig.fakeSaleTrap
-        ? 'fake_sale_trap'
-        : 'none';
-    const signalCurrency =
-      readRadarCurrency(sig.genuineDeal) ??
-      readRadarCurrency(sig.priceSpread) ??
-      readRadarCurrency(sig.fakeSaleTrap);
-    map.set(slug, {
-      ...sig,
-      verdict,
-      ...(signalCurrency ? { currency: signalCurrency } : {}),
-      savingsPct: normalizeZero(
-        isPlainRecord(sig.genuineDeal)
-          ? toSafeRadarPct(ownProp(sig.genuineDeal, 'savingsVsMedianPct'))
-          : 0
-      ),
-      fakeMarkupPct: normalizeZero(
-        isPlainRecord(sig.fakeSaleTrap)
-          ? toSafeRadarPct(ownProp(sig.fakeSaleTrap, 'fakeMarkupPct'))
-          : 0
-      ),
-      spreadPct: normalizeZero(
-        isPlainRecord(sig.priceSpread)
-          ? toSafeRadarPct(ownProp(sig.priceSpread, 'spreadPct'))
-          : 0
-      ),
-    });
-  }
-  return map;
 }
 
 /**
@@ -438,50 +229,6 @@ export function slimRadarForSlugs(
     fakeSaleTraps,
     priceSpreadLeaders,
   } as CrossPlatformDealRadarResponse;
-}
-
-function isNativeMap(value: unknown): value is ReadonlyMap<unknown, unknown> {
-  if (value === null || typeof value !== 'object') return false;
-  try {
-    Map.prototype.has.call(value, '');
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function getRadarSignal(
-  index: RadarIndex | null | undefined,
-  slug: string
-): RadarSignal {
-  const safeSlug = normalizeRadarSlug(slug);
-  if (!safeSlug || index === null || typeof index !== 'object') {
-    return EMPTY_RADAR_SIGNAL;
-  }
-  if (isNativeMap(index)) {
-    try {
-      const found = Map.prototype.get.call(index, safeSlug);
-      return isPlainRecord(found)
-        ? (found as unknown as RadarSignal)
-        : EMPTY_RADAR_SIGNAL;
-    } catch {
-      return EMPTY_RADAR_SIGNAL;
-    }
-  }
-  if (isPlainRecord(index)) {
-    const getFn = ownProp(index, 'get');
-    if (typeof getFn === 'function') {
-      try {
-        const found = (getFn as (key: string) => unknown).call(index, safeSlug);
-        return isPlainRecord(found)
-          ? (found as unknown as RadarSignal)
-          : EMPTY_RADAR_SIGNAL;
-      } catch {
-        return EMPTY_RADAR_SIGNAL;
-      }
-    }
-  }
-  return EMPTY_RADAR_SIGNAL;
 }
 
 const SAFE_RADAR_HREF_RE = new RegExp(

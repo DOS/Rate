@@ -3,7 +3,7 @@ import JsonLd from '@/components/seo/JsonLd';
 import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
 import { developersWebApiJsonLd, pageOpenGraph } from '@/lib/seo';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
-import { Link } from '@/lib/navigation';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import PageShell from '../components/page-shell';
 import ApiPlaygroundClient from '@/components/developers/ApiPlaygroundClient';
 import { Badge } from '@/components/ui/badge';
@@ -314,6 +314,22 @@ export default async function DevelopersPage({
       cache: 's-maxage=60, stale-while-revalidate=300',
       queryParams: t('ep19Params'),
       summary: t('ep19Summary'),
+    },
+    {
+      method: 'GET',
+      path: '/api/v1/rate/businesses',
+      auth: t('authPublic'),
+      cache: 's-maxage=120, stale-while-revalidate=300',
+      queryParams: t('ep27Params'),
+      summary: t('ep27Summary'),
+    },
+    {
+      method: 'GET',
+      path: '/api/v1/rate/businesses/[slug]',
+      auth: t('authPublic'),
+      cache: 's-maxage=120, stale-while-revalidate=300',
+      queryParams: t('ep28Params'),
+      summary: t('ep28Summary'),
     },
     {
       method: 'GET',
@@ -813,7 +829,9 @@ export default async function DevelopersPage({
               </div>
               <div className="flex lg:col-span-4 lg:justify-end">
                 <Button variant="outline-primary" wrap asChild>
-                  <Link href="/compare">{t('btnCompareMatrix')}</Link>
+                  <IntentLink href="/compare">
+                    {t('btnCompareMatrix')}
+                  </IntentLink>
                 </Button>
               </div>
             </div>

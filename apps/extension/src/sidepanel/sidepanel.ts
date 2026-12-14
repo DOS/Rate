@@ -34,6 +34,7 @@ import {
 } from '../i18n.js';
 import {
   applyLivePricesToPinnedAlerts,
+  bindMerchantLogoErrorFallback,
   buildSvgSparkline,
   classifyLookupFailure,
   computeDefaultAlertTargetVnd,
@@ -41,13 +42,13 @@ import {
   extractLivePricesFromWatchlistResponse,
   isLookupWithoutProduct,
   merchantTrustColor,
-  officialBadgeHtml,
   parseDealRadarFeedPayload,
   parseMerchantTrustFeedPayload,
   PINNED_ALERTS_STORAGE_KEY,
   removePinnedAlertBySlug,
   renderActionRowsHtml,
   renderLookupErrorHtml,
+  renderMerchantTrustDirectoryCardHtml,
   renderNotFoundHtml,
   renderOffersCardHtml,
   renderPinAlertButtonHtml,
@@ -57,11 +58,9 @@ import {
   resolveLookupBestPriceVnd,
   resolvePinEligibleProductSlug,
   sanitizePinnedAlerts,
-  sortMerchantTrustFeed,
   togglePinnedAlert,
   type PanelActionLink,
   riskScoreText,
-  trustText,
 } from './panel-view.js';
 import { verdictTexts } from '../verdict-display.js';
 
@@ -669,87 +668,14 @@ async function fetchAndRenderMerchantTrustDirectory(
     const allMerchants = parseMerchantTrustFeedPayload(rawJson);
     if (allMerchants.length === 0) return;
 
-    const sorted = sortMerchantTrustFeed(allMerchants, platform);
-
-    const uiLocale = t('langCode');
-    slot.innerHTML = `
-      <div class="card">
-        <div class="card-title"><span aria-hidden="true">🛡️ </span>${escapeHtml(t('merchantDirTitle', [formatSafeNumber(allMerchants.length, { min: 0 }, uiLocale)]))}</div>
-        ${sorted
-          .slice(0, 5)
-          .map((rawM) => {
-            const merchantSegment =
-              cleanUrlSegment(safeGetOwn(rawM, 'slug'), 200) ||
-              cleanUrlSegment(safeGetOwn(rawM, 'id'), 200);
-            const detailHref = resolveSafeApiRelativeUrl(
-              safeSettings.apiBaseUrl,
-              merchantSegment
-                ? `/merchants/${encodeSurrogateSafeUriComponent(merchantSegment)}`
-                : '/merchants',
-              '/merchants'
-            );
-            const m = Object.create(null) as {
-              trust_score: number | null;
-              risk_score: number | null;
-              dosafe_risk_score: number | null;
-              review_risk_score: number | null;
-            };
-            setOwnProperty(
-              m,
-              'trust_score',
-              safeBoundedNumber(safeGetOwn(rawM, 'trust_score'), 0, 100)
-            );
-            setOwnProperty(
-              m,
-              'risk_score',
-              safeBoundedNumber(safeGetOwn(rawM, 'risk_score'), 0, 100)
-            );
-            setOwnProperty(
-              m,
-              'dosafe_risk_score',
-              safeBoundedNumber(safeGetOwn(rawM, 'dosafe_risk_score'), 0, 100)
-            );
-            setOwnProperty(
-              m,
-              'review_risk_score',
-              safeBoundedNumber(safeGetOwn(rawM, 'review_risk_score'), 0, 100)
-            );
-            const trustColor =
-              m.trust_score === null ? '#9ca3af' : merchantTrustColor(m);
-            const merchantName = safeString(
-              safeGetOwn(rawM, 'name'),
-              MAX_SPEC_TEXT_LENGTH
-            );
-            const isOfficial = safeGetOwn(rawM, 'is_official') === true;
-            const platformText = safeString(
-              safeGetOwn(rawM, 'platform'),
-              64
-            ).toUpperCase();
-            const productCount = safeNonNegativeSafeInt(
-              safeGetOwn(rawM, 'product_count')
-            );
-            return `
-              <div class="offer-item">
-                <div>
-                  <div class="offer-shop">
-                    <a href="${detailHref}" target="_blank" rel="noopener noreferrer" style="color:#f3f4f6;text-decoration:none;">
-                      ${contentTextHtml(merchantName)}
-                    </a>
-                    ${isOfficial ? officialBadgeHtml() : ''}
-                  </div>
-                  <div class="offer-meta">
-                    ${escapeHtml(platformText)} (${escapeHtml(t('merchantProductCount', [formatSafeNumber(productCount, { min: 0 }, uiLocale)]))}) - ${escapeHtml(t('merchantScamRisk', [riskScoreText(m.dosafe_risk_score)]))} | ${escapeHtml(t('merchantReviewRisk', [riskScoreText(m.review_risk_score)]))}
-                  </div>
-                </div>
-                <a href="${detailHref}" target="_blank" rel="noopener noreferrer" class="offer-price" style="text-decoration:none;color:${trustColor};">
-                  ${escapeHtml(trustText(m.trust_score))}
-                </a>
-              </div>
-            `;
-          })
-          .join('')}
-      </div>
-    `;
+    const html = renderMerchantTrustDirectoryCardHtml(allMerchants, {
+      apiBaseUrl: safeSettings.apiBaseUrl,
+      platform,
+      locale: t('langCode'),
+    });
+    if (!html) return;
+    slot.innerHTML = html;
+    bindMerchantLogoErrorFallback(slot);
   } catch {
     // Non-blocking merchant trust directory
   }

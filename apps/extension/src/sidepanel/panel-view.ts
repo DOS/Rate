@@ -1714,11 +1714,16 @@ const EXPERT_STARS_TRACK_SVG = buildFiveStarRowSvgHtml('#334155', '#94a3b8');
 const EXPERT_STARS_FILL_SVG = buildFiveStarRowSvgHtml('#6366f1', '#ffffff');
 const EXPERT_STARS_EMPTY_SVG = buildFiveStarRowSvgHtml('#334155', '#64748b');
 
+const BUYER_STARS_TRACK_SVG = buildFiveStarRowSvgHtml('#374151', '#9ca3af');
+const BUYER_STARS_FILL_SVG = buildFiveStarRowSvgHtml('#fbbf24', '#09090b');
+const BUYER_STARS_EMPTY_SVG = buildFiveStarRowSvgHtml('#374151', '#6b7280');
+
 /**
  * The review card. With nothing analysed it says so instead of "100% genuine
- * of 0 reviews", and an unknown rating shows no star (DOS/Rate#1301).
- * Renders the 5-star Expert rating alongside Buyer stars, with muted gray
- * 5 empty stars + localized unrated text when missing (DOS/Rate#3830).
+ * of 0 reviews", and an unknown rating shows muted empty stars (DOS/Rate#1301).
+ * Renders visual 5-star SVG tiles for both Buyer and Expert ratings, with
+ * muted gray 5 empty stars + localized unrated text when missing
+ * (DOS/Rate#3830, #3847).
  */
 export function renderReviewCardHtml(
   reviews: ExtensionLookupData['reviewSummary'],
@@ -1773,10 +1778,25 @@ export function renderReviewCardHtml(
     safeMaster = cleanMaster as unknown as NonNullable<typeof safeMaster>;
     rawExpertRating = safeGetOwn(master, 'expert_rating');
   }
+  let rawBuyerStars: number | null = null;
+  try {
+    rawBuyerStars = resolveExtensionMasterRating(safeMaster);
+  } catch {
+    rawBuyerStars = null;
+  }
+  const buyerStars5 =
+    typeof rawBuyerStars === 'number' &&
+    Number.isFinite(rawBuyerStars) &&
+    !Object.is(rawBuyerStars, -0) &&
+    rawBuyerStars > 0 &&
+    rawBuyerStars <= 5
+      ? rawBuyerStars
+      : null;
   const expertStars5 = resolveExtensionExpertStars5(rawExpertRating);
-  if (!hasReviewsRecord && expertStars5 === null) return '';
+  if (!hasReviewsRecord && buyerStars5 === null && expertStars5 === null) {
+    return '';
+  }
 
-  const star = ratingStarText(resolveExtensionMasterRating(safeMaster), locale);
   const rawTotalAnalyzed = hasReviewsRecord
     ? safeGetOwn(reviews, 'total_analyzed')
     : undefined;
@@ -1803,6 +1823,38 @@ export function renderReviewCardHtml(
   const authenticPct = hasReviewsRecord
     ? safeFiniteNumber(safeGetOwn(reviews, 'authentic_pct'))
     : null;
+  let buyerBoxHtml: string;
+  if (buyerStars5 !== null) {
+    const formattedBuyerStars = formatSafeNumber(
+      buyerStars5,
+      { min: 0, max: 5, decimals: 1 },
+      locale
+    );
+    const buyerFillPercent = Math.max(
+      0,
+      Math.min(100, Math.round((buyerStars5 / 5) * 100))
+    );
+    buyerBoxHtml = `
+          <div class="stat-box" data-buyer-rating="true" data-buyer-rating-state="rated" data-buyer-stars="${buyerStars5.toFixed(1)}">
+            <div class="stat-label" aria-hidden="true">${escapeHtml(t('reviewUserScore'))}</div>
+            <div class="stat-val" role="img" aria-label="${escapeHtml(t('reviewBuyerAria', [formattedBuyerStars]))}" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;color:#fbbf24;">
+              <span aria-hidden="true" style="position:relative;display:inline-block;width:79px;height:14px;flex-shrink:0;line-height:0;">
+                ${BUYER_STARS_TRACK_SVG}
+                <span data-buyer-stars-fill="true" style="position:absolute;top:0;left:0;bottom:0;width:${buyerFillPercent}%;overflow:hidden;">${BUYER_STARS_FILL_SVG}</span>
+              </span>
+              <span aria-hidden="true" style="font-size:14px;font-weight:700;font-variant-numeric:tabular-nums;">${escapeHtml(formattedBuyerStars)}</span>
+            </div>
+          </div>`;
+  } else {
+    buyerBoxHtml = `
+          <div class="stat-box" data-buyer-rating="true" data-buyer-rating-state="empty">
+            <div class="stat-label" aria-hidden="true">${escapeHtml(t('reviewUserScore'))}</div>
+            <div class="stat-val" role="img" aria-label="${escapeHtml(t('reviewBuyerUnratedAria'))}" style="display:flex;flex-direction:column;align-items:flex-start;gap:4px;">
+              <span aria-hidden="true" data-buyer-stars-empty="true" style="display:inline-block;width:79px;height:14px;flex-shrink:0;line-height:0;">${BUYER_STARS_EMPTY_SVG}</span>
+              <span aria-hidden="true" style="font-size:11px;font-weight:500;color:#9ca3af;line-height:1.25;">${escapeHtml(t('reviewBuyerUnrated'))}</span>
+            </div>
+          </div>`;
+  }
   let expertBoxHtml: string;
   if (expertStars5 !== null) {
     const formattedExpertStars = formatSafeNumber(
@@ -1839,10 +1891,7 @@ export function renderReviewCardHtml(
       <div class="card">
         <div class="card-title">${escapeHtml(t('reviewCardTitle'))}</div>
         <div class="stats-grid">
-          <div class="stat-box">
-            <div class="stat-label">${escapeHtml(t('reviewUserScore'))}</div>
-            <div class="stat-val"${star ? ' style="color: #fbbf24;"' : ''}>${star ? `${star} / 5` : escapeHtml(t('notAvailable'))}</div>
-          </div>
+          ${buyerBoxHtml}
           ${expertBoxHtml}
           <div class="stat-box" style="grid-column: 1 / -1;">
             <div class="stat-label">${escapeHtml(t('reviewAuthenticShare'))}</div>
@@ -2594,8 +2643,21 @@ export function parseMerchantTrustFeedPayload(
   return filterPlainRecords<MerchantTrustFeedItem>(data);
 }
 
+function safeBoundedMerchantScore(raw: unknown): number | null {
+  if (
+    typeof raw !== 'number' ||
+    !Number.isFinite(raw) ||
+    Object.is(raw, -0) ||
+    raw < 0 ||
+    raw > 100
+  ) {
+    return null;
+  }
+  return raw;
+}
+
 function readFiniteTrustScore(raw: unknown): number {
-  const safe = safeFiniteNumber(raw);
+  const safe = safeBoundedMerchantScore(raw);
   return safe !== null ? safe : -1;
 }
 
@@ -2636,6 +2698,172 @@ export function sortMerchantTrustFeed(
       readFiniteProductCount(safeGetOwn(a, 'product_count'))
     );
   });
+}
+
+export interface RenderMerchantTrustDirectoryOptions {
+  apiBaseUrl?: string | null;
+  platform?: string | null;
+  locale?: string;
+  limit?: number;
+}
+
+function safeMerchantProductCount(raw: unknown): number | null {
+  if (
+    typeof raw !== 'number' ||
+    !Number.isSafeInteger(raw) ||
+    Object.is(raw, -0) ||
+    raw < 0
+  ) {
+    return null;
+  }
+  return raw;
+}
+
+function cleanMerchantUrlSegment(raw: unknown, maxCodePoints: number): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = stripLoneSurrogates(raw)
+    .replace(/\p{Cc}+/gu, '')
+    .trim();
+  if (!cleaned) return '';
+  const safeLimit =
+    Number.isSafeInteger(maxCodePoints) && maxCodePoints > 0
+      ? maxCodePoints
+      : MAX_PANEL_SHORT_TEXT_LENGTH;
+  const truncated = sliceCodePoints(cleaned, safeLimit).trim();
+  if (
+    !truncated ||
+    UNSAFE_OBJECT_KEYS.has(truncated.toLowerCase()) ||
+    truncated === '.' ||
+    truncated === '..' ||
+    truncated.includes('..') ||
+    /[\\/]/.test(truncated)
+  ) {
+    return '';
+  }
+  return truncated;
+}
+
+/**
+ * Pure, XSS-safe HTML builder for the Merchant Trust Directory card in the
+ * sidepanel, rendering 24x24 merchant avatars (with CSP-safe monogram
+ * fallbacks) and official/verified badges (DOS/Rate#3847).
+ */
+export function renderMerchantTrustDirectoryCardHtml(
+  merchants: readonly MerchantTrustFeedItem[],
+  options?: RenderMerchantTrustDirectoryOptions | null
+): string {
+  const safeOptions = isPlainRecord(options) ? options : null;
+  const rawApiBaseUrl = safeGetOwn(safeOptions, 'apiBaseUrl');
+  const apiBaseUrl = typeof rawApiBaseUrl === 'string' ? rawApiBaseUrl : null;
+  const rawPlatform = safeGetOwn(safeOptions, 'platform');
+  const platform = typeof rawPlatform === 'string' ? rawPlatform : null;
+  const rawLocale = safeGetOwn(safeOptions, 'locale');
+  const cleanedLocale =
+    typeof rawLocale === 'string' ? safeString(rawLocale, 32).trim() : '';
+  const uiLocale = cleanedLocale || t('langCode');
+  const rawLimit = safeGetOwn(safeOptions, 'limit');
+  const limit =
+    typeof rawLimit === 'number' &&
+    Number.isSafeInteger(rawLimit) &&
+    !Object.is(rawLimit, -0) &&
+    rawLimit >= 1
+      ? Math.min(rawLimit, MAX_FEED_ITEMS)
+      : 5;
+
+  const sorted = sortMerchantTrustFeed(merchants, platform);
+  if (sorted.length === 0) return '';
+  ensureDocumentLogoErrorFallback();
+
+  return `
+      <div class="card" data-merchant-trust-directory="true">
+        <div class="card-title"><span aria-hidden="true">🛡️ </span>${escapeHtml(t('merchantDirTitle', [formatSafeNumber(sorted.length, { min: 0 }, uiLocale)]))}</div>
+        ${sorted
+          .slice(0, limit)
+          .map((rawM) => {
+            const merchantSegment =
+              cleanMerchantUrlSegment(safeGetOwn(rawM, 'slug'), 200) ||
+              cleanMerchantUrlSegment(safeGetOwn(rawM, 'id'), 200);
+            const detailHref = resolveSafeApiRelativeUrl(
+              apiBaseUrl,
+              merchantSegment
+                ? `/merchants/${encodeSurrogateSafeUriComponent(merchantSegment)}`
+                : '/merchants',
+              '/merchants'
+            );
+            const m = Object.create(null) as {
+              trust_score: number | null;
+              risk_score: number | null;
+              dosafe_risk_score: number | null;
+              review_risk_score: number | null;
+            };
+            setOwnProperty(
+              m,
+              'trust_score',
+              safeBoundedMerchantScore(safeGetOwn(rawM, 'trust_score'))
+            );
+            setOwnProperty(
+              m,
+              'risk_score',
+              safeBoundedMerchantScore(safeGetOwn(rawM, 'risk_score'))
+            );
+            setOwnProperty(
+              m,
+              'dosafe_risk_score',
+              safeBoundedMerchantScore(safeGetOwn(rawM, 'dosafe_risk_score'))
+            );
+            setOwnProperty(
+              m,
+              'review_risk_score',
+              safeBoundedMerchantScore(safeGetOwn(rawM, 'review_risk_score'))
+            );
+            const trustColor =
+              m.trust_score === null ? '#9ca3af' : merchantTrustColor(m);
+            const merchantName = safeString(
+              safeGetOwn(rawM, 'name'),
+              MAX_PANEL_SHORT_TEXT_LENGTH
+            );
+            const rawPlatformField = safeGetOwn(rawM, 'platform');
+            const platformRaw =
+              typeof rawPlatformField === 'string'
+                ? safeString(rawPlatformField, 64).trim()
+                : '';
+            const platformText = platformRaw.toUpperCase();
+            const isOfficial = safeGetOwn(rawM, 'is_official') === true;
+            const isVerified =
+              safeGetOwn(rawM, 'is_verified') === true ||
+              safeGetOwn(rawM, 'verified') === true;
+            const badgeHtml = isOfficial
+              ? officialBadgeHtml()
+              : isVerified
+                ? verifiedStoreBadgeHtml()
+                : '';
+            const avatarHtml = renderMerchantAvatarHtml(rawM, platformRaw);
+            const productCount = safeMerchantProductCount(
+              safeGetOwn(rawM, 'product_count')
+            );
+            return `
+              <div class="offer-item" data-merchant-directory-item="true">
+                ${avatarHtml}
+                <div class="offer-main">
+                  <div class="offer-shop">
+                    <a href="${detailHref}" target="_blank" rel="noopener noreferrer" style="color:#f3f4f6;text-decoration:none;">
+                      ${contentTextHtml(merchantName)}
+                    </a>
+                    ${badgeHtml}
+                  </div>
+                  <div class="offer-meta">
+                    ${escapeHtml(platformText)} (${escapeHtml(t('merchantProductCount', [formatSafeNumber(productCount, { min: 0 }, uiLocale)]))}) - ${escapeHtml(t('merchantScamRisk', [riskScoreText(m.dosafe_risk_score, uiLocale)]))} | ${escapeHtml(t('merchantReviewRisk', [riskScoreText(m.review_risk_score, uiLocale)]))}
+                  </div>
+                </div>
+                <a href="${detailHref}" target="_blank" rel="noopener noreferrer" class="offer-price" style="text-decoration:none;color:${trustColor};">
+                  ${escapeHtml(trustText(m.trust_score, uiLocale))}
+                </a>
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
 }
 
 function collectComboEligibleSlugs(

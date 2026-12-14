@@ -170,8 +170,20 @@ const mcpFlatKeys = [
   'ep25Summary',
   'ep26Params',
   'ep26Summary',
+  'ep27Params',
+  'ep27Summary',
+  'ep28Params',
+  'ep28Summary',
+  'pgCopyShareLinkBtn',
+  'pgCopyShareLinkDone',
   'pgPreset14Title',
   'pgPreset14Desc',
+  'pgPreset15Title',
+  'pgPreset15Desc',
+  'pgPreset16Title',
+  'pgPreset16Desc',
+  'pgPreset17Title',
+  'pgPreset17Desc',
   'mcpBadge',
   'mcpTitle',
   'mcpSubtitle',
@@ -303,8 +315,18 @@ for (const locale of ['vi', 'cs'] as const) {
     'ep24Summary',
     'ep25Summary',
     'ep26Summary',
+    'ep27Summary',
+    'ep28Summary',
+    'pgCopyShareLinkBtn',
+    'pgCopyShareLinkDone',
     'pgPreset14Title',
     'pgPreset14Desc',
+    'pgPreset15Title',
+    'pgPreset15Desc',
+    'pgPreset16Title',
+    'pgPreset16Desc',
+    'pgPreset17Title',
+    'pgPreset17Desc',
     'mcpTitle',
     'mcpSubtitle',
     'mcpGuardNote',
@@ -361,6 +383,13 @@ for (const expectedPageToken of [
   "'/api/v1/rate/chains/[slug]/branches'",
   "t('ep26Params')",
   "t('ep26Summary')",
+  "'/api/v1/rate/businesses'",
+  "t('ep27Params')",
+  "t('ep27Summary')",
+  "'/api/v1/rate/businesses/[slug]'",
+  "t('ep28Params')",
+  "t('ep28Summary')",
+  '<IntentLink href="/compare">',
   "'/api/v1/rate/og'",
   't(`mcpTools.${toolKey}`)',
   'https://rate.vn/api/mcp',
@@ -981,7 +1010,7 @@ for (const locale of ['vi', 'en', 'cs'] as const) {
     ['cURL'],
     `${locale}: custom path keeps cURL snippet mode pill pressed`
   );
-  for (let i = 1; i <= 14; i++) {
+  for (let i = 1; i <= 17; i++) {
     assert.equal(
       editedPathHtml.includes(String(messages[locale]![`pgPreset${i}Desc`])),
       false,
@@ -1013,6 +1042,89 @@ for (const locale of ['vi', 'en', 'cs'] as const) {
   assert.ok(
     comboCartPresetHtml.includes(String(messages[locale]!.pgPreset14Desc)),
     `${locale}: combo-cart preset renders pgPreset14Desc`
+  );
+
+  // Built-in businesses-directory, chain-branches, and mcp-tools-list presets (DOS/Rate#3845).
+  const businessesPresetHtml = renderToStaticMarkup(
+    React.createElement(
+      IntlProvider,
+      { locale, messages: clientScoped, timeZone: 'Asia/Ho_Chi_Minh' },
+      React.createElement(ApiPlaygroundClient, {
+        initialMethod: 'GET',
+        initialPath: '/api/v1/rate/businesses?limit=5',
+      })
+    )
+  );
+  const expectedPreset15Label =
+    `GET ${String(messages[locale]!.pgPreset15Title)}`
+      .replace(/\s+/g, ' ')
+      .trim();
+  assert.deepEqual(
+    getPressedButtonLabelsInGroup(businessesPresetHtml, 'presets'),
+    [expectedPreset15Label],
+    `${locale}: businesses-directory preset presses preset 15 pill`
+  );
+  assert.ok(
+    businessesPresetHtml.includes(String(messages[locale]!.pgPreset15Desc)),
+    `${locale}: businesses-directory preset renders pgPreset15Desc`
+  );
+  assert.ok(
+    businessesPresetHtml.includes(String(messages[locale]!.pgCopyShareLinkBtn)),
+    `${locale}: playground renders localized Copy share link button`
+  );
+
+  const chainBranchesPresetHtml = renderToStaticMarkup(
+    React.createElement(
+      IntlProvider,
+      { locale, messages: clientScoped, timeZone: 'Asia/Ho_Chi_Minh' },
+      React.createElement(ApiPlaygroundClient, {
+        initialMethod: 'GET',
+        initialPath: '/api/v1/rate/chains/the-gioi-di-dong/branches?limit=5',
+      })
+    )
+  );
+  const expectedPreset16Label =
+    `GET ${String(messages[locale]!.pgPreset16Title)}`
+      .replace(/\s+/g, ' ')
+      .trim();
+  assert.deepEqual(
+    getPressedButtonLabelsInGroup(chainBranchesPresetHtml, 'presets'),
+    [expectedPreset16Label],
+    `${locale}: chain-branches preset presses preset 16 pill`
+  );
+  assert.ok(
+    chainBranchesPresetHtml.includes(String(messages[locale]!.pgPreset16Desc)),
+    `${locale}: chain-branches preset renders pgPreset16Desc`
+  );
+
+  const mcpToolsListPresetHtml = renderToStaticMarkup(
+    React.createElement(
+      IntlProvider,
+      { locale, messages: clientScoped, timeZone: 'Asia/Ho_Chi_Minh' },
+      React.createElement(ApiPlaygroundClient, {
+        initialMethod: 'POST',
+        initialPath: '/api/mcp',
+        initialBody: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/list',
+          params: {},
+        }),
+      })
+    )
+  );
+  const expectedPreset17Label =
+    `POST ${String(messages[locale]!.pgPreset17Title)}`
+      .replace(/\s+/g, ' ')
+      .trim();
+  assert.deepEqual(
+    getPressedButtonLabelsInGroup(mcpToolsListPresetHtml, 'presets'),
+    [expectedPreset17Label],
+    `${locale}: mcp-tools-list POST preset presses preset 17 pill`
+  );
+  assert.ok(
+    mcpToolsListPresetHtml.includes(String(messages[locale]!.pgPreset17Desc)),
+    `${locale}: mcp-tools-list POST preset renders pgPreset17Desc`
   );
 
   // Edited customMethod (POST on GET preset path): 0 preset pills pressed, cURL snippet mode pill pressed.

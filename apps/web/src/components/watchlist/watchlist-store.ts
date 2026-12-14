@@ -12,7 +12,7 @@ import {
   getMasterProductCategorySlug,
   resolveListingPriceCurrency,
   resolveProductImageUrl,
-} from '@/lib/rate-domain';
+} from '@/lib/rate-domain-shell';
 
 export interface WatchlistItem {
   slug: string;

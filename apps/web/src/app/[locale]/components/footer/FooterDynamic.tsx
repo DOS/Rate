@@ -1,17 +1,6 @@
 import { IntentLink } from '@/components/elementary/IntentLink';
 import Image from 'next/image';
 import { getLocale, getTranslations } from 'next-intl/server';
-import { FaFacebookF, FaInstagram } from 'react-icons/fa';
-import {
-  FaLinkedin,
-  FaYoutube,
-  FaTiktok,
-  FaGithub,
-  FaDiscord,
-  FaXTwitter,
-  FaTelegram,
-} from 'react-icons/fa6';
-import { BsShieldCheck, BsCodeSlash, BsShop } from 'react-icons/bs';
 import RateWordmark from '@/components/brand/RateWordmark';
 import {
   HAS_CONTROL_CHAR_RE,
@@ -414,26 +403,61 @@ export function resolveSocialIconKind(
   return null;
 }
 
+const FOOTER_ICON_SPRITE_URL = '/img/footer-icons.svg?v=1';
+
+const FOOTER_ICON_VIEWBOX = {
+  facebook: '0 0 320 512',
+  instagram: '0 0 448 512',
+  linkedin: '0 0 448 512',
+  youtube: '0 0 576 512',
+  tiktok: '0 0 448 512',
+  github: '0 0 496 512',
+  discord: '0 0 640 512',
+  'x-twitter': '0 0 512 512',
+  telegram: '0 0 496 512',
+  'shield-check': '0 0 16 16',
+  'code-slash': '0 0 16 16',
+  shop: '0 0 16 16',
+} as const;
+
+type FooterIconId = keyof typeof FOOTER_ICON_VIEWBOX;
+
+function FooterSpriteIcon({ name }: { readonly name: FooterIconId }) {
+  return (
+    <svg
+      stroke="currentColor"
+      fill="currentColor"
+      strokeWidth="0"
+      viewBox={FOOTER_ICON_VIEWBOX[name]}
+      height="1em"
+      width="1em"
+      aria-hidden="true"
+    >
+      <use href={`${FOOTER_ICON_SPRITE_URL}#footer-icon-${name}`} />
+    </svg>
+  );
+}
+
 function renderSocialIcon(kind: SocialIconKind | null) {
   switch (kind) {
     case 'facebook':
-      return <FaFacebookF aria-hidden="true" />;
+      return <FooterSpriteIcon name="facebook" />;
     case 'twitter':
-      return <FaXTwitter aria-hidden="true" />;
+      return <FooterSpriteIcon name="x-twitter" />;
     case 'instagram':
-      return <FaInstagram aria-hidden="true" />;
+      return <FooterSpriteIcon name="instagram" />;
     case 'linkedin':
-      return <FaLinkedin aria-hidden="true" />;
+      return <FooterSpriteIcon name="linkedin" />;
     case 'youtube':
-      return <FaYoutube aria-hidden="true" />;
+      return <FooterSpriteIcon name="youtube" />;
     case 'tiktok':
-      return <FaTiktok aria-hidden="true" />;
+      return <FooterSpriteIcon name="tiktok" />;
     case 'github':
-      return <FaGithub aria-hidden="true" />;
+      return <FooterSpriteIcon name="github" />;
     case 'telegram':
-      return <FaTelegram aria-hidden="true" />;
+      return <FooterSpriteIcon name="telegram" />;
     case 'discord':
-      return <FaDiscord aria-hidden="true" />;
+      return <FooterSpriteIcon name="discord" />;
     default:
       return null;
   }
@@ -677,13 +701,13 @@ export default async function FooterDynamic({
   const trustSignals = [
     {
       key: 'risk',
-      Icon: BsShieldCheck,
+      icon: 'shield-check' as const,
       title: tFooter('trustRiskTitle'),
       subtitle: tFooter('antiSeedingSub'),
     },
     {
       key: 'open',
-      Icon: BsCodeSlash,
+      icon: 'code-slash' as const,
       title: tFooter('trustOpenTitle'),
       subtitle: tFooter('specGroupsSub'),
     },
@@ -743,7 +767,7 @@ export default async function FooterDynamic({
                           className="social-link ft-soc"
                           aria-label={tFooter('links.github')}
                         >
-                          <FaGithub aria-hidden="true" />
+                          <FooterSpriteIcon name="github" />
                         </a>
                       </li>
                       <li>
@@ -753,7 +777,7 @@ export default async function FooterDynamic({
                           className="social-link ft-soc"
                           aria-label={tFooter('links.developers')}
                         >
-                          <BsCodeSlash aria-hidden="true" />
+                          <FooterSpriteIcon name="code-slash" />
                         </IntentLink>
                       </li>
                       <li>
@@ -763,7 +787,7 @@ export default async function FooterDynamic({
                           className="social-link ft-soc"
                           aria-label={tFooter('links.merchants')}
                         >
-                          <BsShop aria-hidden="true" />
+                          <FooterSpriteIcon name="shop" />
                         </IntentLink>
                       </li>
                     </>
@@ -806,10 +830,10 @@ export default async function FooterDynamic({
             <div className="footer-widget">
               <h2 className="ft-hd">{tFooter('trustTitle')}</h2>
               <div className="ft-trust">
-                {trustSignals.map(({ key, Icon, title, subtitle }) => (
+                {trustSignals.map(({ key, icon, title, subtitle }) => (
                   <div key={key} className="ft-trust-item">
                     <div className="ft-trust-icon">
-                      <Icon aria-hidden="true" />
+                      <FooterSpriteIcon name={icon} />
                     </div>
                     <div className="ft-trust-body">
                       <h3 className="ft-trust-title">{title}</h3>

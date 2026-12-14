@@ -124,7 +124,7 @@ describe('Developers portal polish (DOS/Rate#3420)', () => {
       const presetButtons = [
         ...presetGroupMatch[2]!.matchAll(/<button\b[^>]*>/g),
       ].map((m) => m[0]);
-      assert.equal(presetButtons.length, 14, `${locale}: renders 14 presets`);
+      assert.equal(presetButtons.length, 17, `${locale}: renders 17 presets`);
       for (const btn of presetButtons) {
         assert.match(
           btn,
@@ -137,6 +137,12 @@ describe('Developers portal polish (DOS/Rate#3420)', () => {
           `${locale}: preset button uses whitespace-nowrap`
         );
       }
+
+      // Copy share link button renders cleanly in the playground header.
+      const shareBtnMatch = html.match(
+        /<button\b[^>]*data-testid="copy-api-share-link-btn"[^>]*>/
+      );
+      assert.ok(shareBtnMatch, `${locale}: renders copy-api-share-link-btn`);
 
       // Copy and Download JSON buttons are disabled before a response is fetched.
       const copyBtnMatch = html.match(
@@ -203,5 +209,34 @@ describe('Developers portal polish (DOS/Rate#3420)', () => {
         `${locale}.developers must not contain em-dashes or en-dashes`
       );
     }
+  });
+
+  test('/developers preserves ISR, IntentLink hygiene, and History API URL sync (DOS/Rate#3845)', () => {
+    assert.ok(
+      pageSrc.includes('export const revalidate = 300;'),
+      'developers/page.tsx must keep revalidate = 300 for ISR'
+    );
+    assert.ok(
+      pageSrc.includes(
+        "import { IntentLink } from '@/components/elementary/IntentLink';"
+      ) && pageSrc.includes('<IntentLink href="/compare">'),
+      'developers/page.tsx must use IntentLink for /compare CTA'
+    );
+    assert.equal(
+      pageSrc.includes('<Link href="/compare">'),
+      false,
+      'developers/page.tsx must not use raw <Link href="/compare">'
+    );
+    assert.ok(
+      playgroundSrc.includes("addEventListener('popstate'") &&
+        playgroundSrc.includes('history.replaceState(') &&
+        playgroundSrc.includes('location?.search'),
+      'ApiPlaygroundClient must sync URL state via History API and popstate'
+    );
+    assert.equal(
+      playgroundSrc.includes('useSearchParams'),
+      false,
+      'ApiPlaygroundClient must not opt /developers out of ISR via useSearchParams'
+    );
   });
 });

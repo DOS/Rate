@@ -192,7 +192,7 @@ function testStarRatingGuards(): void {
   assert.equal((singleStar.match(/<svg/g) ?? []).length, 2);
   assert.equal((singleStar.match(/<use /g) ?? []).length, 2);
   assert.ok(singleStar.includes('viewBox="0 0 16 16"'));
-  assert.ok(singleStar.includes('href="/img/icons.svg?v=2#rate-icon-star"'));
+  assert.ok(singleStar.includes('href="/img/icons.svg?v=3#rate-icon-star"'));
   assert.match(singleStar, /class="rate-stars-fill" style="width:90%"/);
   assert.equal(extractAttr(singleStar, 'role'), 'img');
   assert.equal(extractAttr(singleStar, 'data-rating'), '4.5');

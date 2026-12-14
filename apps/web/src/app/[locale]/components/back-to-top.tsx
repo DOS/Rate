@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { useTranslations } from 'next-intl';
-import { BsArrowUp } from 'react-icons/bs';
+import { SpriteIcon } from '@/components/elementary/IconSprite';
 
 import { cn } from '@/lib/utils';
 
@@ -85,7 +85,7 @@ export default function BackToTop() {
       title={t('backToTop')}
       aria-label={t('backToTop')}
     >
-      <BsArrowUp className="ft-top-icon" aria-hidden="true" />
+      <SpriteIcon name="arrowUp" className="ft-top-icon" aria-hidden="true" />
     </button>
   );
 }

@@ -7,7 +7,7 @@ import {
   unwrapRadarPayload,
   type CrossPlatformDealRadarResponse,
   type RadarIndex,
-} from '@/lib/deal-radar';
+} from '@/lib/deal-radar-client';
 
 const RADAR_ENDPOINT = '/api/v1/rate/deals?category=all&limit=50';
 let radarRequest: Promise<CrossPlatformDealRadarResponse | null> | null = null;

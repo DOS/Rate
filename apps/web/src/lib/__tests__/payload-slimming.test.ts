@@ -37,7 +37,7 @@ const stars = render(
 assert.ok(!stars.includes('<path'), 'stars must not inline the star path');
 assert.equal((stars.match(/<svg/g) ?? []).length, 2);
 assert.equal((stars.match(/<use /g) ?? []).length, 10);
-assert.ok(stars.includes('href="/img/icons.svg?v=2#rate-icon-star"'));
+assert.ok(stars.includes('href="/img/icons.svg?v=3#rate-icon-star"'));
 assert.ok(stars.includes('aria-label="4,2 trên 5 sao, 19 đánh giá"'));
 assert.ok(stars.includes('data-rating="4.2"'));
 assert.match(stars, /style="width:84%"/, 'fill width is rounded');
@@ -53,13 +53,18 @@ const defined = [...spriteFile.matchAll(/<symbol id="rate-icon-([A-Za-z]+)"/g)]
   .map((m) => m[1])
   .sort();
 assert.deepEqual(defined, [...SPRITE_ICON_NAMES].sort());
-assert.ok(spriteFile.length < 4_000, 'the sprite stays a small file');
+assert.ok(spriteFile.length < 8_000, 'the sprite stays a small file');
 assert.ok(!read('../../app/[locale]/layout.tsx').includes('IconSprite'));
 const usedNames = new Set<string>();
 for (const rel of [
   '../../components/product/ProductCard.tsx',
   '../../components/compare/CompareQuickToggle.tsx',
   '../../components/watchlist/WatchlistQuickToggle.tsx',
+  '../../app/[locale]/components/navbar/NavbarDarkDynamic.tsx',
+  '../../components/elementary/ThemeToggle.tsx',
+  '../../components/elementary/LocaleSwitcher.tsx',
+  '../../app/[locale]/components/back-to-top.tsx',
+  '../../components/compare/CompareTrayBar.tsx',
 ]) {
   const src = read(rel);
   assert.ok(!src.includes("from 'react-icons/bs'"), rel);

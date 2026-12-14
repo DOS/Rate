@@ -137,6 +137,20 @@
   "reviewUserScore": {
     "message": "Điểm người dùng (đã lọc)"
   },
+  "reviewBuyerUnrated": {
+    "message": "Chưa có đánh giá"
+  },
+  "reviewBuyerAria": {
+    "message": "Điểm người dùng (đã lọc): $VALUE$ trên 5 sao",
+    "placeholders": {
+      "value": {
+        "content": "$1"
+      }
+    }
+  },
+  "reviewBuyerUnratedAria": {
+    "message": "Điểm người dùng (đã lọc): Chưa có đánh giá"
+  },
   "reviewAuthenticShare": {
     "message": "Tỷ Lệ Đánh Giá Thật"
   },
