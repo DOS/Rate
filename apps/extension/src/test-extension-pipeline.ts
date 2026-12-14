@@ -4847,10 +4847,22 @@ async function runTests() {
       path.join(__dirname, 'sidepanel/sidepanel.ts'),
       'utf8'
     );
-    assert.ok(!/formatSafeNumber\([a-z]+\.dosafe_risk_score/.test(panelSource));
+    const panelViewSource1465 = fs.readFileSync(
+      path.join(__dirname, 'sidepanel/panel-view.ts'),
+      'utf8'
+    );
+    const combinedPanelSource1465 = `${panelSource}\n${panelViewSource1465}`;
+    assert.ok(
+      !/formatSafeNumber\([a-z]+\.dosafe_risk_score/.test(
+        combinedPanelSource1465
+      )
+    );
     assert.equal(
-      (panelSource.match(/riskScoreText\([a-z]+\.dosafe_risk_score\)/g) ?? [])
-        .length,
+      (
+        combinedPanelSource1465.match(
+          /riskScoreText\([a-z]+\.dosafe_risk_score\b/g
+        ) ?? []
+      ).length,
       2
     );
     console.log(
@@ -4873,10 +4885,18 @@ async function runTests() {
       path.join(__dirname, 'sidepanel/sidepanel.ts'),
       'utf8'
     );
+    const viewSource = fs.readFileSync(
+      path.join(__dirname, 'sidepanel/panel-view.ts'),
+      'utf8'
+    );
     assert.ok(!/formatSafeNumber\(m\.trust_score/.test(panelSource));
-    assert.ok(panelSource.includes('trustText(m.trust_score)'));
+    assert.ok(!/formatSafeNumber\(m\.trust_score/.test(viewSource));
     assert.ok(
-      panelSource.includes('sortMerchantTrustFeed(allMerchants, platform)')
+      panelSource.includes('renderMerchantTrustDirectoryCardHtml(allMerchants,')
+    );
+    assert.ok(/trustText\(m\.trust_score\b/.test(viewSource));
+    assert.ok(
+      viewSource.includes('sortMerchantTrustFeed(merchants, platform)')
     );
     const sortedNullLast = sortMerchantTrustFeed([
       {
@@ -4909,10 +4929,6 @@ async function runTests() {
       ['zero', 'unknown']
     );
     assert.ok(panelSource.includes('merchant.trust_score == null'));
-    const viewSource = fs.readFileSync(
-      path.join(__dirname, 'sidepanel/panel-view.ts'),
-      'utf8'
-    );
     assert.ok(
       /off\.merchant\.risk_score == null\s*\?\s*t\('offerCombinedRiskNoData'\)/.test(
         viewSource
@@ -4955,7 +4971,10 @@ async function runTests() {
       },
       { user_rating_weighted: 4.6, average_rating: 4.5 }
     );
-    assert.ok(filled.includes('★ 4,6 / 5'));
+    assert.ok(filled.includes('data-buyer-rating="true"'));
+    assert.ok(filled.includes('data-buyer-rating-state="rated"'));
+    assert.ok(filled.includes('data-buyer-stars="4.6"'));
+    assert.ok(filled.includes('>4,6</span>'));
     assert.ok(filled.includes('85% (40 đánh giá)'));
     assert.equal(ratingStarText(0), null);
     assert.equal(ratingStarText(null), null);
@@ -7153,7 +7172,9 @@ async function runTests() {
       },
       { rating_score: 4.35, user_rating_weighted: 4.1, average_rating: 4.1 }
     );
-    assert.ok(reviewCard435.includes('★ 4,4 / 5'));
+    assert.ok(reviewCard435.includes('data-buyer-rating-state="rated"'));
+    assert.ok(reviewCard435.includes('data-buyer-stars="4.4"'));
+    assert.ok(reviewCard435.includes('>4,4</span>'));
     const pillSource = fs.readFileSync(
       path.resolve(__dirname, 'content/content-script.ts'),
       'utf8'
@@ -12117,7 +12138,8 @@ async function runTests() {
         const revHtml = renderReviewCardHtml(reviewSummary1839, {
           rating_score_5: 4.5,
         });
-        assert.ok(revHtml.includes(`★ ${star1839} / 5`));
+        assert.ok(revHtml.includes('data-buyer-stars="4.5"'));
+        assert.ok(revHtml.includes(`>${star1839}</span>`));
         assert.ok(revHtml.includes('1250'));
         const vTexts = verdictTexts(verdictInput1839);
         assert.ok(vTexts.explanation.includes(vnd1839));
@@ -12142,7 +12164,8 @@ async function runTests() {
       const revHtmlCs = renderReviewCardHtml(reviewSummary1839, {
         rating_score_5: 4.5,
       });
-      assert.ok(revHtmlCs.includes('★ 4,5 / 5'));
+      assert.ok(revHtmlCs.includes('data-buyer-stars="4.5"'));
+      assert.ok(revHtmlCs.includes('>4,5</span>'));
       assert.ok(revHtmlCs.includes(`92 % (recenze: 1${NBSP}250)`));
       assert.equal(
         renderReviewCardHtml(
@@ -12629,7 +12652,8 @@ async function runTests() {
         assert.ok(root1839.innerHTML.includes('★ 4,4 / 5'));
         assert.ok(root1839.innerHTML.includes('(★ 4,3)'));
         assert.equal(root1839.innerHTML.includes('/ 10'), false);
-        assert.ok(root1839.innerHTML.includes('★ 4,5 / 5'));
+        assert.ok(root1839.innerHTML.includes('data-buyer-stars="4.5"'));
+        assert.ok(root1839.innerHTML.includes('>4,5</span>'));
         assert.ok(root1839.innerHTML.includes('data-variant="256GB - 4.5G"'));
         assert.ok(
           root1839.innerHTML.includes(
@@ -12663,7 +12687,8 @@ async function runTests() {
           assert.ok(root1839.innerHTML.includes(`★ ${dec('4.4')} / 5`));
           assert.ok(root1839.innerHTML.includes(`(★ ${dec('4.3')})`));
           assert.equal(root1839.innerHTML.includes('/ 10'), false);
-          assert.ok(root1839.innerHTML.includes(`★ ${dec('4.5')} / 5`));
+          assert.ok(root1839.innerHTML.includes('data-buyer-stars="4.5"'));
+          assert.ok(root1839.innerHTML.includes(`>${dec('4.5')}</span>`));
           assert.ok(
             radarSlot1839.innerHTML.includes(grouped1839('13.990.000 ₫'))
           );
@@ -19527,9 +19552,17 @@ async function runTests() {
       sidepanelSrc.includes('parseMerchantTrustFeedPayload('),
       'sidepanel.ts must parse merchant trust payload via parseMerchantTrustFeedPayload'
     );
+    const panelViewSrc2708 = fs.readFileSync(
+      path.resolve(__dirname, 'sidepanel/panel-view.ts'),
+      'utf8'
+    );
     assert.ok(
-      sidepanelSrc.includes('sortMerchantTrustFeed('),
-      'sidepanel.ts must sort merchant trust feed via sortMerchantTrustFeed'
+      sidepanelSrc.includes('renderMerchantTrustDirectoryCardHtml('),
+      'sidepanel.ts must render merchant trust directory via renderMerchantTrustDirectoryCardHtml'
+    );
+    assert.ok(
+      panelViewSrc2708.includes('sortMerchantTrustFeed('),
+      'panel-view.ts must sort merchant trust feed via sortMerchantTrustFeed'
     );
     assert.ok(
       sidepanelSrc.includes('readJsonResponseSafely('),
@@ -23631,7 +23664,7 @@ async function runTests() {
           ratedScore: '4,4',
           aria: 'Chuyên gia: 4,4 trên 5 sao',
           unratedAria: 'Chuyên gia: Chưa có đánh giá',
-          buyerStar: '★ 4,6 / 5',
+          buyerStar: '>4,6</span>',
         },
         en: {
           label: 'Expert',
@@ -23639,7 +23672,7 @@ async function runTests() {
           ratedScore: '4.4',
           aria: 'Expert: 4.4 out of 5 stars',
           unratedAria: 'Expert: No reviews yet',
-          buyerStar: '★ 4.6 / 5',
+          buyerStar: '>4.6</span>',
         },
         cs: {
           label: 'Experti',
@@ -23647,7 +23680,7 @@ async function runTests() {
           ratedScore: '4,4',
           aria: 'Experti: 4,4 z 5 hvězdiček',
           unratedAria: 'Experti: Zatím bez hodnocení',
-          buyerStar: '★ 4,6 / 5',
+          buyerStar: '>4,6</span>',
         },
       };
 
@@ -23976,6 +24009,473 @@ async function runTests() {
 
     console.log(
       '  ✅ [DOS/Rate#3830: 5-star Expert rating alongside Buyer stars in sidepanel] Verified'
+    );
+  }
+
+  // --- DOS/Rate#3847: 5-star Buyer SVG bar & Merchant Trust Directory avatars/badges in sidepanel ---
+  {
+    const {
+      bindMerchantLogoErrorFallback,
+      renderMerchantTrustDirectoryCardHtml,
+      renderReviewCardHtml,
+    } = await import('./sidepanel/panel-view.js');
+    const locales3847 = readLocaleCatalogues();
+    const makeI18n3847 = (loc: 'vi' | 'en' | 'cs') => ({
+      getMessage: (key: string, substitutions?: string | string[]) => {
+        const entry = locales3847[loc][key];
+        if (!entry) return '';
+        let msg = entry.message;
+        const subs = Array.isArray(substitutions)
+          ? substitutions
+          : substitutions !== undefined
+            ? [substitutions]
+            : [];
+        if (entry.placeholders) {
+          for (const [name, def] of Object.entries(entry.placeholders)) {
+            const idxMatch = /^\$(\d+)$/.exec(def.content);
+            if (!idxMatch) continue;
+            const val = subs[Number(idxMatch[1]) - 1] ?? '';
+            msg = msg.replace(new RegExp(`\\$${name}\\$`, 'gi'), () => val);
+          }
+        }
+        return msg;
+      },
+      getUILanguage: () =>
+        loc === 'vi' ? 'vi-VN' : loc === 'cs' ? 'cs-CZ' : 'en-US',
+    });
+
+    const g3847 = globalThis as unknown as { chrome?: unknown };
+    const prevChrome3847 = g3847.chrome;
+    try {
+      const reviewFixture3847 = {
+        total_analyzed: 42,
+        authentic_pct: 91,
+        suspicious_pct: 6,
+        fake_pct: 3,
+        pros: [],
+        cons: [],
+        ai_summary: 'Pin tốt',
+      };
+      const expectedBuyerByLocale: Record<
+        'vi' | 'en' | 'cs',
+        {
+          label: string;
+          unrated: string;
+          ratedScore: string;
+          aria: string;
+          unratedAria: string;
+        }
+      > = {
+        vi: {
+          label: 'Điểm người dùng (đã lọc)',
+          unrated: 'Chưa có đánh giá',
+          ratedScore: '4,6',
+          aria: 'Điểm người dùng (đã lọc): 4,6 trên 5 sao',
+          unratedAria: 'Điểm người dùng (đã lọc): Chưa có đánh giá',
+        },
+        en: {
+          label: 'Buyer score (filtered)',
+          unrated: 'No reviews yet',
+          ratedScore: '4.6',
+          aria: 'Buyer score (filtered): 4.6 out of 5 stars',
+          unratedAria: 'Buyer score (filtered): No reviews yet',
+        },
+        cs: {
+          label: 'Hodnocení kupujících (filtrované)',
+          unrated: 'Zatím bez hodnocení',
+          ratedScore: '4,6',
+          aria: 'Hodnocení kupujících (filtrované): 4,6 z 5 hvězdiček',
+          unratedAria: 'Hodnocení kupujících (filtrované): Zatím bez hodnocení',
+        },
+      };
+
+      for (const loc of ['vi', 'en', 'cs'] as const) {
+        // Guard: locale keys must exist and contain zero /10 or thang 10
+        for (const key of [
+          'reviewBuyerAria',
+          'reviewBuyerUnrated',
+          'reviewBuyerUnratedAria',
+        ] as const) {
+          const entry = locales3847[loc][key];
+          assert.ok(entry?.message, `${loc}: missing ${key}`);
+          assert.equal(
+            /\/\s*10\b|thang\s*10|10\s*điểm/i.test(entry.message),
+            false,
+            `${loc}.${key} must strictly use 5-star scale`
+          );
+        }
+
+        g3847.chrome = { i18n: makeI18n3847(loc) };
+        const exp = expectedBuyerByLocale[loc];
+
+        // 1. Rated Buyer 5-star SVG tiles
+        const ratedHtml = renderReviewCardHtml(
+          reviewFixture3847,
+          {
+            rating_score_5: 4.6,
+            user_rating_weighted: 4.6,
+            average_rating: 4.6,
+            expert_rating: 8.8,
+          },
+          loc
+        );
+        const ratedBuyerBox = ratedHtml.match(
+          /<div class="stat-box" data-buyer-rating="true"[\s\S]*?<\/div>\s*<\/div>/
+        );
+        assert.ok(ratedBuyerBox, `${loc}: rated buyer stat-box found`);
+        const buyerBoxMarkup = ratedBuyerBox[0]!;
+        assert.ok(
+          buyerBoxMarkup.includes('data-buyer-rating-state="rated"'),
+          `${loc}: rated buyer state attribute`
+        );
+        assert.ok(
+          buyerBoxMarkup.includes('data-buyer-stars="4.6"'),
+          `${loc}: machine buyer stars attribute`
+        );
+        assert.ok(
+          buyerBoxMarkup.includes(
+            `<div class="stat-label" aria-hidden="true">${exp.label}</div>`
+          ),
+          `${loc}: buyer label hidden from duplicate SR announcement`
+        );
+        assert.ok(
+          buyerBoxMarkup.includes(`role="img" aria-label="${exp.aria}"`),
+          `${loc}: localized buyer role=img and aria-label`
+        );
+        assert.ok(
+          buyerBoxMarkup.includes('fill="#fbbf24"'),
+          `${loc}: amber #fbbf24 fill tiles rendered`
+        );
+        assert.ok(
+          buyerBoxMarkup.includes('fill="#374151"'),
+          `${loc}: #374151 track tiles rendered`
+        );
+        assert.ok(
+          buyerBoxMarkup.includes('data-buyer-stars-fill="true"'),
+          `${loc}: buyer star fill layer rendered`
+        );
+        assert.ok(
+          buyerBoxMarkup.includes('top:0;left:0;bottom:0;width:92%;'),
+          `${loc}: 4.6 / 5 fill width is 92%`
+        );
+        assert.ok(
+          buyerBoxMarkup.includes(`>${exp.ratedScore}</span>`),
+          `${loc}: locale-formatted buyer tabular star value shown`
+        );
+        assert.equal(
+          (buyerBoxMarkup.match(/<rect\b/g) ?? []).length,
+          10,
+          `${loc}: 5 track + 5 fill SVG tiles in rated buyer box`
+        );
+        assert.equal(
+          /\/\s*10\b/i.test(ratedHtml),
+          false,
+          `${loc}: zero /10 leakage in rated review card`
+        );
+        assert.equal(
+          /\bon[a-z]+\s*=/i.test(ratedHtml),
+          false,
+          `${loc}: zero inline event handlers in rated review card`
+        );
+
+        // 2. Unrated Buyer 5-star empty state
+        const unratedHtml = renderReviewCardHtml(
+          reviewFixture3847,
+          {
+            rating_score_5: null,
+            user_rating_weighted: 0,
+            average_rating: 0,
+            expert_rating: null,
+          },
+          loc
+        );
+        const emptyBuyerBox = unratedHtml.match(
+          /<div class="stat-box" data-buyer-rating="true"[\s\S]*?<\/div>\s*<\/div>/
+        );
+        assert.ok(emptyBuyerBox, `${loc}: unrated buyer stat-box found`);
+        const emptyBuyerMarkup = emptyBuyerBox[0]!;
+        assert.ok(
+          emptyBuyerMarkup.includes('data-buyer-rating-state="empty"'),
+          `${loc}: empty buyer state attribute`
+        );
+        assert.ok(
+          emptyBuyerMarkup.includes(
+            `role="img" aria-label="${exp.unratedAria}"`
+          ),
+          `${loc}: localized empty buyer aria-label`
+        );
+        assert.ok(
+          emptyBuyerMarkup.includes('data-buyer-stars-empty="true"'),
+          `${loc}: empty buyer SVG container rendered`
+        );
+        assert.ok(
+          emptyBuyerMarkup.includes(`>${exp.unrated}</span>`),
+          `${loc}: localized unrated buyer label shown`
+        );
+        assert.equal(
+          (emptyBuyerMarkup.match(/<rect\b/g) ?? []).length,
+          5,
+          `${loc}: 5 muted empty SVG tiles in unrated buyer box`
+        );
+        assert.equal(
+          emptyBuyerMarkup.includes('fill="#fbbf24"'),
+          false,
+          `${loc}: unrated buyer box must not render filled amber tiles`
+        );
+      }
+
+      // 3. Buyer-only review card renders when reviewSummary is null if master has valid buyer rating
+      g3847.chrome = { i18n: makeI18n3847('en') };
+      const buyerOnlyHtml = renderReviewCardHtml(
+        null,
+        {
+          rating_score_5: 4.2,
+          user_rating_weighted: 0,
+          average_rating: 0,
+          expert_rating: null,
+        },
+        'en'
+      );
+      assert.ok(buyerOnlyHtml.includes('data-buyer-rating-state="rated"'));
+      assert.ok(buyerOnlyHtml.includes('data-buyer-stars="4.2"'));
+      assert.ok(buyerOnlyHtml.includes('width:84%;'));
+      assert.ok(buyerOnlyHtml.includes('data-expert-rating-state="empty"'));
+
+      // 4. Prototype-pollution & XSS i18n guards on Buyer box
+      const protoRecord3847 = Object.prototype as Record<string, unknown>;
+      const hadProtoRating5 = Object.prototype.hasOwnProperty.call(
+        protoRecord3847,
+        'rating_score_5'
+      );
+      const prevProtoRating5 = protoRecord3847.rating_score_5;
+      try {
+        protoRecord3847.rating_score_5 = 4.9;
+        const pollutedBuyerHtml = renderReviewCardHtml(
+          reviewFixture3847,
+          { user_rating_weighted: 0, average_rating: 0 },
+          'en'
+        );
+        assert.ok(
+          pollutedBuyerHtml.includes('data-buyer-rating-state="empty"'),
+          'inherited Object.prototype.rating_score_5 must be ignored'
+        );
+      } finally {
+        if (hadProtoRating5) {
+          protoRecord3847.rating_score_5 = prevProtoRating5;
+        } else {
+          delete protoRecord3847.rating_score_5;
+        }
+      }
+
+      const xssBuyerPayload = '"><img src=x onerror=alert(1)>';
+      g3847.chrome = {
+        i18n: {
+          getMessage: (key: string) =>
+            key === 'reviewBuyerAria' ||
+            key === 'reviewBuyerUnrated' ||
+            key === 'reviewBuyerUnratedAria' ||
+            key === 'reviewUserScore'
+              ? xssBuyerPayload
+              : key,
+          getUILanguage: () => 'en-US',
+        },
+      };
+      for (const buyerVal of [4.5, null] as const) {
+        const xssHtml = renderReviewCardHtml(
+          reviewFixture3847,
+          {
+            rating_score_5: buyerVal,
+            user_rating_weighted: 0,
+            average_rating: 0,
+            expert_rating: null,
+          },
+          'en'
+        );
+        assert.equal(xssHtml.includes('<img'), false);
+        assert.equal(
+          (xssHtml.match(/<[^>]+>/g) ?? []).some((tag) =>
+            /\s+on[a-z]+\s*=/i.test(tag.replace(/"[^"]*"/g, '""'))
+          ),
+          false
+        );
+      }
+
+      // 5. renderMerchantTrustDirectoryCardHtml: avatars, badges, XSS escaping, sorting, limits
+      g3847.chrome = { i18n: makeI18n3847('en') };
+      const merchantDirHtml = renderMerchantTrustDirectoryCardHtml(
+        [
+          {
+            id: 'm-tiki',
+            platform: 'tiki',
+            name: 'Tiki Trading <script>alert(1)</script>',
+            slug: 'tiki-trading',
+            is_official: true,
+            is_verified: true,
+            logo_url: 'https://cdn.rate.vn/logos/tiki.png',
+            dosafe_risk_score: 5,
+            review_risk_score: 8,
+            risk_score: 6,
+            trust_score: 94,
+            product_count: 120,
+          },
+          {
+            id: 'm-shopee-verified',
+            platform: 'shopee',
+            name: 'Verified Audio Store',
+            slug: 'verified-audio',
+            is_official: false,
+            is_verified: true,
+            logo_url: 'javascript:alert(1)',
+            dosafe_risk_score: 12,
+            review_risk_score: 15,
+            risk_score: 14,
+            trust_score: 86,
+            product_count: 45,
+          },
+          {
+            id: 'm-lazada-svg',
+            platform: 'lazada',
+            name: 'Legacy Verified Flag',
+            slug: '../evil',
+            is_official: false,
+            verified: true,
+            logo_url: 'https://cdn.rate.vn/logos/evil.svg',
+            dosafe_risk_score: null,
+            review_risk_score: null,
+            risk_score: null,
+            trust_score: null,
+            product_count: 10,
+          },
+        ],
+        {
+          apiBaseUrl: 'https://rate.vn',
+          platform: 'shopee',
+          locale: 'en',
+          limit: 5,
+        }
+      );
+      assert.ok(
+        merchantDirHtml.includes('data-merchant-trust-directory="true"')
+      );
+      // Platform match puts shopee row first
+      const shopeeIdx = merchantDirHtml.indexOf('Verified Audio Store');
+      const tikiIdx = merchantDirHtml.indexOf('Tiki Trading');
+      assert.ok(
+        shopeeIdx > 0 && tikiIdx > shopeeIdx,
+        'matching platform sorted first'
+      );
+      // Valid HTTPS logo renders logo tile with strict CSP attributes
+      assert.ok(
+        merchantDirHtml.includes('data-merchant-avatar="logo"') &&
+          merchantDirHtml.includes(
+            'src="https://cdn.rate.vn/logos/tiki.png"'
+          ) &&
+          merchantDirHtml.includes('referrerpolicy="no-referrer"') &&
+          merchantDirHtml.includes('data-merchant-logo-img="true"')
+      );
+      // Hostile javascript: and .svg logos fall back to monogram tiles
+      assert.equal(merchantDirHtml.includes('javascript:'), false);
+      assert.equal(merchantDirHtml.includes('evil.svg'), false);
+      assert.equal(
+        (merchantDirHtml.match(/data-merchant-avatar="fallback"/g) ?? [])
+          .length,
+        2
+      );
+      // XSS script tag in merchant name is escaped
+      assert.equal(merchantDirHtml.includes('<script>'), false);
+      assert.ok(
+        merchantDirHtml.includes('&lt;script&gt;alert(1)&lt;/script&gt;')
+      );
+      // Official+verified deduplicated (only official badge on Tiki row), verified badge on non-official verified rows
+      assert.equal(
+        (merchantDirHtml.match(/data-merchant-badge="official"/g) ?? []).length,
+        1
+      );
+      assert.equal(
+        (merchantDirHtml.match(/data-merchant-badge="verified"/g) ?? []).length,
+        2
+      );
+      // Unsafe slug '../evil' falls back to valid id 'm-lazada-svg'
+      assert.ok(
+        merchantDirHtml.includes(
+          'href="https://rate.vn/merchants/m-lazada-svg"'
+        )
+      );
+      assert.equal(merchantDirHtml.includes('..%2Fevil'), false);
+      assert.equal(/\bon[a-z]+\s*=/i.test(merchantDirHtml), false);
+
+      // Limit capping works
+      const limitedHtml = renderMerchantTrustDirectoryCardHtml(
+        [
+          {
+            id: 'm1',
+            platform: 'shopee',
+            name: 'First Shop',
+            slug: 'first',
+            is_official: false,
+            dosafe_risk_score: 10,
+            review_risk_score: 10,
+            risk_score: 10,
+            trust_score: 90,
+            product_count: 5,
+          },
+          {
+            id: 'm2',
+            platform: 'shopee',
+            name: 'Second Shop',
+            slug: 'second',
+            is_official: false,
+            dosafe_risk_score: 10,
+            review_risk_score: 10,
+            risk_score: 10,
+            trust_score: 80,
+            product_count: 5,
+          },
+        ],
+        { apiBaseUrl: 'https://rate.vn', limit: 1, locale: 'en' }
+      );
+      assert.ok(limitedHtml.includes('First Shop'));
+      assert.equal(limitedHtml.includes('Second Shop'), false);
+
+      // 6. bindMerchantLogoErrorFallback reveals monogram fallback when a directory logo fails to load
+      let capturedErrorListener: ((ev: unknown) => void) | null = null;
+      const fakeSlot3847 = {
+        querySelectorAll: () => [],
+        addEventListener: (
+          type: string,
+          fn: (ev: unknown) => void,
+          capture?: boolean
+        ) => {
+          if (type === 'error' && capture === true) {
+            capturedErrorListener = fn;
+          }
+        },
+      };
+      assert.equal(bindMerchantLogoErrorFallback(fakeSlot3847), true);
+      assert.ok(capturedErrorListener);
+      const fakeFallbackSpan = { style: { display: 'none' } };
+      const fakeLogoImg = {
+        getAttribute: (k: string) =>
+          k === 'data-merchant-logo-img' ? 'true' : null,
+        style: { display: 'block' },
+        parentElement: {
+          querySelector: (sel: string) =>
+            sel === '[data-merchant-avatar-fallback="true"]'
+              ? fakeFallbackSpan
+              : null,
+          style: { borderColor: '#2a2f3a', background: '#ffffff' },
+          setAttribute: () => {},
+        },
+      };
+      (capturedErrorListener as (ev: unknown) => void)({ target: fakeLogoImg });
+      assert.equal(fakeLogoImg.style.display, 'none');
+      assert.equal(fakeFallbackSpan.style.display, 'inline-flex');
+    } finally {
+      g3847.chrome = prevChrome3847;
+    }
+
+    console.log(
+      '  ✅ [DOS/Rate#3847: 5-star Buyer SVG bar and merchant avatars in sidepanel] Verified'
     );
   }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');
