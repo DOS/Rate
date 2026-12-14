@@ -246,7 +246,8 @@ export function ProductUiIcon({
   const ariaHidden = ariaHiddenProp ?? (isLabeled ? undefined : true);
 
   if (Object.hasOwn(INLINE_PRODUCT_UI_ICONS, name)) {
-    const paths = INLINE_PRODUCT_UI_ICONS[name as ProductUiInlineIconName];
+    const paths: readonly InlinePathDef[] =
+      INLINE_PRODUCT_UI_ICONS[name as ProductUiInlineIconName];
     return (
       <svg
         stroke="currentColor"
@@ -259,11 +260,7 @@ export function ProductUiIcon({
         {...props}
       >
         {paths.map((p, idx) => (
-          <path
-            key={idx}
-            d={p.d}
-            fillRule={Object.hasOwn(p, 'fillRule') ? p.fillRule : undefined}
-          />
+          <path key={idx} d={p.d} fillRule={p.fillRule} />
         ))}
       </svg>
     );
