@@ -34,7 +34,8 @@ test('product thumbnails on the product page, merchant page and hero search use 
   for (const [file, imgComponentCount] of [
     ['app/[locale]/smartphones/[slug]/page.tsx', 2],
     ['app/[locale]/merchants/[id]/page.tsx', 1],
-    ['components/home/HeroSearchInspector.tsx', 2],
+    ['components/home/HeroSearchInspector.tsx', 1],
+    ['components/home/HeroInspectPanel.tsx', 1],
   ] as const) {
     const source = read(file);
     assert.match(

@@ -4,14 +4,11 @@ import { setRequestLocale } from 'next-intl/server';
 import {
   BsArrowLeft,
   BsArrowUpRight,
-  BsCheckCircleFill,
-  BsGeoAlt,
   BsGlobe,
-  BsLayers,
   BsPatchCheck,
   BsShieldCheck,
 } from 'react-icons/bs';
-import { Link } from '@/lib/navigation';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import JsonLd from '@/components/seo/JsonLd';
 import { buildBusinessDetailJsonLd } from '@/lib/business-seo';
@@ -29,13 +26,11 @@ import {
   fitTitle,
   pageOpenGraph,
 } from '@/lib/seo';
-import { formatPriceVnd } from '@/lib/locale-format';
 import { getCachedPopulatedCategorySlugs } from '@/server/rate';
 import {
   getPublicBusinessDetail,
   getPublicBusinessOrganizationRating,
 } from '@/server/rate/businesses';
-import ProductImage from '@/components/elementary/ProductImage';
 import StarRating from '@/components/elementary/StarRating';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -45,7 +40,7 @@ import {
   normalizeBusinessUiLocale,
   type BusinessUiLocale,
 } from '@/components/business/business-labels';
-import BusinessListingCtaLink from '@/components/business/BusinessListingCtaLink';
+import BusinessListingsExplorer from '@/components/business/BusinessListingsExplorer';
 import BusinessLogoImage from '@/components/business/BusinessLogoImage';
 import PageShell from '../../components/page-shell';
 
@@ -65,9 +60,6 @@ interface ProfileCopy {
   readonly countryLabel: string;
   readonly primaryTypeLabel: string;
   readonly rolesHeading: string;
-  readonly relatedItemsHeading: string;
-  readonly relatedItemsCount: (n: number) => string;
-  readonly emptyListings: string;
   readonly ownerCtaText: string;
   readonly ownerCtaButton: string;
   readonly legalNameLabel: string;
@@ -86,10 +78,6 @@ const PROFILE_COPY_BY_LOCALE: Record<BusinessUiLocale, ProfileCopy> = {
     countryLabel: 'Quốc gia',
     primaryTypeLabel: 'Loại hình chính',
     rolesHeading: 'Vai trò hoạt động',
-    relatedItemsHeading: 'Sản phẩm, dịch vụ & địa điểm liên kết',
-    relatedItemsCount: (n) => `${n} mục đã duyệt`,
-    emptyListings:
-      'Doanh nghiệp này chưa có sản phẩm, dịch vụ hoặc địa điểm liên kết công khai.',
     ownerCtaText: 'Bạn đại diện cho doanh nghiệp này?',
     ownerCtaButton: 'Mở Bảng điều khiển Doanh nghiệp',
     legalNameLabel: 'Tên pháp lý',
@@ -107,11 +95,6 @@ const PROFILE_COPY_BY_LOCALE: Record<BusinessUiLocale, ProfileCopy> = {
     countryLabel: 'Country',
     primaryTypeLabel: 'Primary Type',
     rolesHeading: 'Business Roles',
-    relatedItemsHeading: 'Related Items & Listings',
-    relatedItemsCount: (n) =>
-      n === 1 ? '1 approved listing' : `${n} approved listings`,
-    emptyListings:
-      'This verified business does not have any public approved listings yet.',
     ownerCtaText: 'Represent this business?',
     ownerCtaButton: 'Open Business Owner Dashboard',
     legalNameLabel: 'Legal name',
@@ -129,11 +112,6 @@ const PROFILE_COPY_BY_LOCALE: Record<BusinessUiLocale, ProfileCopy> = {
     countryLabel: 'Země',
     primaryTypeLabel: 'Hlavní typ',
     rolesHeading: 'Role firmy',
-    relatedItemsHeading: 'Související položky a nabídky',
-    relatedItemsCount: (n) =>
-      n === 1 ? '1 schválená položka' : `${n} schválených položek`,
-    emptyListings:
-      'Tato ověřená firma zatím nemá žádné veřejně schválené položky.',
     ownerCtaText: 'Zastupujete tuto firmu?',
     ownerCtaButton: 'Otevřít firemní panel',
     legalNameLabel: 'Právní název',
@@ -247,13 +225,13 @@ export default async function BusinessProfilePage({
         data-testid="business-profile-page"
       >
         <div>
-          <Link
+          <IntentLink
             href="/businesses"
             className="inline-flex items-center gap-[6px] text-[13px] font-semibold text-fg-secondary no-underline hover:text-fg-primary"
           >
             <BsArrowLeft aria-hidden="true" />
             <span>{copy.backToDirectory}</span>
-          </Link>
+          </IntentLink>
         </div>
 
         {/* Website-Anchored Trustpilot-style Business Banner */}
@@ -335,7 +313,9 @@ export default async function BusinessProfilePage({
                   {copy.ownerCtaText}
                 </span>
                 <Button asChild variant="outline" size="sm">
-                  <Link href="/business">{copy.ownerCtaButton}</Link>
+                  <IntentLink href="/business">
+                    {copy.ownerCtaButton}
+                  </IntentLink>
                 </Button>
               </div>
             </div>
@@ -363,155 +343,12 @@ export default async function BusinessProfilePage({
           </CardContent>
         </Card>
 
-        {/* Related Items & Listings Section */}
-        <div className="flex flex-col gap-[14px]">
-          <div className="flex flex-wrap items-center justify-between gap-[8px]">
-            <h2 className="m-[0px] flex items-center gap-[8px] text-[1.25rem] font-bold text-fg-primary">
-              <BsLayers aria-hidden="true" className="text-ink-primary" />
-              <span>{copy.relatedItemsHeading}</span>
-            </h2>
-            <Badge variant="secondary">
-              {copy.relatedItemsCount(listings.length)}
-            </Badge>
-          </div>
-
-          {listings.length === 0 ? (
-            <Card className="border-[1px] border-solid border-border-subtle">
-              <CardContent className="py-[32px] text-center text-[14px] text-fg-secondary">
-                {copy.emptyListings}
-              </CardContent>
-            </Card>
-          ) : (
-            <div
-              className="grid grid-cols-1 gap-[16px] md:grid-cols-2"
-              data-testid="business-related-listings-grid"
-            >
-              {listings.map((listing) => {
-                const effectiveRating =
-                  listing.user_rating_weighted != null &&
-                  listing.user_rating_weighted > 0
-                    ? listing.user_rating_weighted
-                    : listing.average_rating;
-                const effectiveReviewCount =
-                  listing.authentic_review_count > 0
-                    ? listing.authentic_review_count
-                    : listing.total_reviews;
-                const effectivePrice = listing.min_price ?? listing.price_vnd;
-                const listingDisplayName = listing.public_href
-                  ? (listing.item_name ?? listing.title)
-                  : listing.title;
-
-                return (
-                  <Card
-                    key={listing.id}
-                    className="flex flex-col border-[1px] border-solid border-border-subtle"
-                    data-testid={`business-listing-card-${listing.id}`}
-                  >
-                    <CardContent className="flex flex-1 flex-col justify-between gap-[12px] p-[16px]">
-                      <div className="flex items-start gap-[14px]">
-                        {listing.item_thumbnail && (
-                          <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-[8px] border-[1px] border-solid border-border-subtle bg-surface p-[4px]">
-                            <ProductImage
-                              src={listing.item_thumbnail}
-                              alt={listingDisplayName}
-                              className="max-h-full max-w-full object-contain"
-                              fallback={
-                                <BsLayers
-                                  aria-hidden="true"
-                                  className="text-fg-muted"
-                                />
-                              }
-                            />
-                          </div>
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <div className="mb-[6px] flex flex-wrap items-center gap-[6px]">
-                            <Badge variant="brand">
-                              <BsCheckCircleFill aria-hidden="true" />
-                              <span>
-                                {
-                                  labels.relationshipRoles[
-                                    listing.relationship_role
-                                  ]
-                                }
-                              </span>
-                            </Badge>
-                            <Badge variant="secondary">
-                              {labels.listingKinds[listing.listing_kind]}
-                            </Badge>
-                            {(listing.item_category_slug ??
-                              listing.category_slug) && (
-                              <Badge variant="outline">
-                                {listing.item_category_slug ??
-                                  listing.category_slug}
-                              </Badge>
-                            )}
-                          </div>
-
-                          <h3 className="m-[0px] text-[1rem] leading-[1.35] font-bold text-fg-primary">
-                            {listing.public_href ? (
-                              <Link
-                                href={listing.public_href}
-                                className="text-fg-primary no-underline hover:underline"
-                              >
-                                {listingDisplayName}
-                              </Link>
-                            ) : (
-                              listingDisplayName
-                            )}
-                          </h3>
-
-                          {effectiveRating != null && effectiveRating > 0 && (
-                            <div className="mt-[6px]">
-                              <StarRating
-                                value={effectiveRating}
-                                count={effectiveReviewCount}
-                                size="sm"
-                              />
-                            </div>
-                          )}
-
-                          {listing.summary && (
-                            <p className="mt-[6px] mb-[0px] line-clamp-2 text-[13px] leading-[1.5] text-fg-secondary">
-                              {listing.summary}
-                            </p>
-                          )}
-
-                          {(listing.address || listing.province) && (
-                            <p className="mt-[6px] mb-[0px] flex items-center gap-[5px] text-[12px] text-fg-secondary">
-                              <BsGeoAlt aria-hidden="true" />
-                              <span>
-                                {[listing.address, listing.province]
-                                  .filter(Boolean)
-                                  .join(', ')}
-                              </span>
-                            </p>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[10px]">
-                        <span className="rate-tabular text-[13px] font-bold text-fg-primary">
-                          {effectivePrice != null && effectivePrice > 0
-                            ? formatPriceVnd(effectivePrice, lang)
-                            : ''}
-                        </span>
-                        <div className="flex flex-wrap items-center gap-[10px]">
-                          <BusinessListingCtaLink
-                            locale={uiLocale}
-                            listingName={listingDisplayName}
-                            publicHref={listing.public_href}
-                            websiteUrl={listing.website_url}
-                          />
-                        </div>
-                      </div>
-                    </CardContent>
-                  </Card>
-                );
-              })}
-            </div>
-          )}
-        </div>
+        {/* Related Items & Listings Explorer */}
+        <BusinessListingsExplorer
+          locale={lang}
+          businessSlug={business.slug}
+          listings={listings}
+        />
       </section>
     </PageShell>
   );

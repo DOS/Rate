@@ -27,6 +27,7 @@ import {
   MAX_VALID_EXTENSION_VND_PRICE,
   normalizeExtensionPriceCurrency,
   normalizeFiveStarRating,
+  resolveExtensionExpertStars5,
   resolveExtensionMasterRating,
   resolveLookupPriceCurrency,
   resolveSafeApiRelativeUrl,
@@ -1693,22 +1694,52 @@ export function renderOffersCardHtml(
     `;
 }
 
+const EXPERT_STAR_TILE_X = [1, 19, 37, 55, 73] as const;
+const EXPERT_STAR_PATH_D =
+  'M8 2.4l1.55 3.35 3.68.49-2.7 2.57.68 3.64L8 10.7l-3.21 1.75.68-3.64-2.7-2.57 3.68-.49z';
+
+/**
+ * Five boxed star tiles matching Rate Web's 5-star row geometry (DOS/Rate#3797, #3830).
+ * Static inline SVG only (no scripts, no inline handlers, strict MV3 CSP).
+ */
+function buildFiveStarRowSvgHtml(tileFill: string, starFill: string): string {
+  const tiles = EXPERT_STAR_TILE_X.map(
+    (x) =>
+      `<g transform="translate(${x},0)"><rect width="16" height="16" rx="2.6" fill="${tileFill}"/><path fill="${starFill}" d="${EXPERT_STAR_PATH_D}"/></g>`
+  ).join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 90 16" width="79" height="14" aria-hidden="true" focusable="false" style="display:block;flex-shrink:0;">${tiles}</svg>`;
+}
+
+const EXPERT_STARS_TRACK_SVG = buildFiveStarRowSvgHtml('#334155', '#94a3b8');
+const EXPERT_STARS_FILL_SVG = buildFiveStarRowSvgHtml('#6366f1', '#ffffff');
+const EXPERT_STARS_EMPTY_SVG = buildFiveStarRowSvgHtml('#334155', '#64748b');
+
 /**
  * The review card. With nothing analysed it says so instead of "100% genuine
  * of 0 reviews", and an unknown rating shows no star (DOS/Rate#1301).
+ * Renders the 5-star Expert rating alongside Buyer stars, with muted gray
+ * 5 empty stars + localized unrated text when missing (DOS/Rate#3830).
  */
 export function renderReviewCardHtml(
   reviews: ExtensionLookupData['reviewSummary'],
-  master: Pick<
-    NonNullable<ExtensionLookupData['masterProduct']>,
-    | 'rating_score_5'
-    | 'rating_score'
-    | 'user_rating_weighted'
-    | 'average_rating'
-  > | null,
+  master:
+    | (Pick<
+        NonNullable<ExtensionLookupData['masterProduct']>,
+        | 'rating_score_5'
+        | 'rating_score'
+        | 'user_rating_weighted'
+        | 'average_rating'
+      > &
+        Partial<
+          Pick<
+            NonNullable<ExtensionLookupData['masterProduct']>,
+            'expert_rating'
+          >
+        >)
+    | null,
   locale = t('langCode')
 ): string {
-  if (!isPlainRecord(reviews)) return '';
+  const hasReviewsRecord = isPlainRecord(reviews);
   let safeMaster: Pick<
     NonNullable<ExtensionLookupData['masterProduct']>,
     | 'rating_score_5'
@@ -1716,6 +1747,7 @@ export function renderReviewCardHtml(
     | 'user_rating_weighted'
     | 'average_rating'
   > | null = null;
+  let rawExpertRating: unknown = undefined;
   if (isPlainRecord(master)) {
     const cleanMaster = Object.create(null) as Record<string, unknown>;
     setOwnProperty(
@@ -1739,9 +1771,15 @@ export function renderReviewCardHtml(
       safeGetOwn(master, 'average_rating')
     );
     safeMaster = cleanMaster as unknown as NonNullable<typeof safeMaster>;
+    rawExpertRating = safeGetOwn(master, 'expert_rating');
   }
+  const expertStars5 = resolveExtensionExpertStars5(rawExpertRating);
+  if (!hasReviewsRecord && expertStars5 === null) return '';
+
   const star = ratingStarText(resolveExtensionMasterRating(safeMaster), locale);
-  const rawTotalAnalyzed = safeGetOwn(reviews, 'total_analyzed');
+  const rawTotalAnalyzed = hasReviewsRecord
+    ? safeGetOwn(reviews, 'total_analyzed')
+    : undefined;
   const analysed = safeNonNegativeCount(rawTotalAnalyzed);
   const hasReviews = analysed !== null && analysed > 0;
   // The server writes the summary in Vietnamese only. An English or Czech
@@ -1751,7 +1789,9 @@ export function renderReviewCardHtml(
   const isViLocale =
     typeof locale === 'string' &&
     safeString(locale, 32).trim().toLowerCase().split(/[-_]/)[0] === 'vi';
-  const rawAiSummary = safeGetOwn(reviews, 'ai_summary');
+  const rawAiSummary = hasReviewsRecord
+    ? safeGetOwn(reviews, 'ai_summary')
+    : undefined;
   const cleanSummary =
     typeof rawAiSummary === 'string'
       ? safeString(rawAiSummary, 1000).trim()
@@ -1760,7 +1800,41 @@ export function renderReviewCardHtml(
     hasReviews && cleanSummary && isViLocale && t('langCode') === 'vi'
       ? cleanSummary
       : null;
-  const authenticPct = safeFiniteNumber(safeGetOwn(reviews, 'authentic_pct'));
+  const authenticPct = hasReviewsRecord
+    ? safeFiniteNumber(safeGetOwn(reviews, 'authentic_pct'))
+    : null;
+  let expertBoxHtml: string;
+  if (expertStars5 !== null) {
+    const formattedExpertStars = formatSafeNumber(
+      expertStars5,
+      { min: 0, max: 5, decimals: 1 },
+      locale
+    );
+    const fillPercent = Math.max(
+      0,
+      Math.min(100, Math.round((expertStars5 / 5) * 100))
+    );
+    expertBoxHtml = `
+          <div class="stat-box" data-expert-rating="true" data-expert-rating-state="rated" data-expert-stars="${expertStars5.toFixed(1)}">
+            <div class="stat-label" aria-hidden="true">${escapeHtml(t('reviewExpertLabel'))}</div>
+            <div class="stat-val" role="img" aria-label="${escapeHtml(t('reviewExpertAria', [formattedExpertStars]))}" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;color:#a5b4fc;">
+              <span aria-hidden="true" style="position:relative;display:inline-block;width:79px;height:14px;flex-shrink:0;line-height:0;">
+                ${EXPERT_STARS_TRACK_SVG}
+                <span data-expert-stars-fill="true" style="position:absolute;top:0;left:0;bottom:0;width:${fillPercent}%;overflow:hidden;">${EXPERT_STARS_FILL_SVG}</span>
+              </span>
+              <span aria-hidden="true" style="font-size:14px;font-weight:700;font-variant-numeric:tabular-nums;">${escapeHtml(formattedExpertStars)}</span>
+            </div>
+          </div>`;
+  } else {
+    expertBoxHtml = `
+          <div class="stat-box" data-expert-rating="true" data-expert-rating-state="empty">
+            <div class="stat-label" aria-hidden="true">${escapeHtml(t('reviewExpertLabel'))}</div>
+            <div class="stat-val" role="img" aria-label="${escapeHtml(t('reviewExpertUnratedAria'))}" style="display:flex;flex-direction:column;align-items:flex-start;gap:4px;">
+              <span aria-hidden="true" data-expert-stars-empty="true" style="display:inline-block;width:79px;height:14px;flex-shrink:0;line-height:0;">${EXPERT_STARS_EMPTY_SVG}</span>
+              <span aria-hidden="true" style="font-size:11px;font-weight:500;color:#9ca3af;line-height:1.25;">${escapeHtml(t('reviewExpertUnrated'))}</span>
+            </div>
+          </div>`;
+  }
   return `
       <div class="card">
         <div class="card-title">${escapeHtml(t('reviewCardTitle'))}</div>
@@ -1769,7 +1843,8 @@ export function renderReviewCardHtml(
             <div class="stat-label">${escapeHtml(t('reviewUserScore'))}</div>
             <div class="stat-val"${star ? ' style="color: #fbbf24;"' : ''}>${star ? `${star} / 5` : escapeHtml(t('notAvailable'))}</div>
           </div>
-          <div class="stat-box">
+          ${expertBoxHtml}
+          <div class="stat-box" style="grid-column: 1 / -1;">
             <div class="stat-label">${escapeHtml(t('reviewAuthenticShare'))}</div>
             ${
               hasReviews

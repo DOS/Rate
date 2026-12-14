@@ -154,6 +154,23 @@
   "reviewNone": {
     "message": "Chưa có đánh giá"
   },
+  "reviewExpertLabel": {
+    "message": "Chuyên gia"
+  },
+  "reviewExpertUnrated": {
+    "message": "Chưa có đánh giá"
+  },
+  "reviewExpertAria": {
+    "message": "Chuyên gia: $VALUE$ trên 5 sao",
+    "placeholders": {
+      "value": {
+        "content": "$1"
+      }
+    }
+  },
+  "reviewExpertUnratedAria": {
+    "message": "Chuyên gia: Chưa có đánh giá"
+  },
   "notFoundTitle": {
     "message": "Chưa có sản phẩm này trên Rate.vn"
   },

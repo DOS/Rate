@@ -23471,6 +23471,513 @@ async function runTests() {
       '  ✅ [DOS/Rate#3819: Real merchant logo & official/verified store badge parity] Verified'
     );
   }
+
+  // DOS/Rate#3830: 5-star Expert rating alongside Buyer stars in Chrome Extension sidepanel
+  {
+    const sg3830 = await import('./security-guards.js');
+    const pv3830 = await import('./sidepanel/panel-view.js');
+    const webRateDomain = await import('../../web/src/lib/rate-domain.js');
+    const { resolveExtensionExpertStars5 } = sg3830;
+    const { renderReviewCardHtml } = pv3830;
+    const { resolveCompareExpertRating5Shown } = webRateDomain;
+
+    // 1. Scale normalization (0-5 DB scale, 0-10 legacy scale, 0-100 scale),
+    // half-up decimal rounding, and exact parity with Rate Web's resolveCompareExpertRating5Shown
+    assert.equal(resolveExtensionExpertStars5(4.6), 4.6);
+    assert.equal(resolveExtensionExpertStars5(4.35), 4.4);
+    assert.equal(resolveExtensionExpertStars5(5), 5);
+    assert.equal(resolveExtensionExpertStars5(0.05), 0.1);
+    assert.equal(resolveExtensionExpertStars5(0.04), null);
+    assert.equal(resolveExtensionExpertStars5(6.2), 3.1);
+    assert.equal(resolveExtensionExpertStars5(8.8), 4.4);
+    assert.equal(resolveExtensionExpertStars5(9.4), 4.7);
+    assert.equal(resolveExtensionExpertStars5(10), 5);
+    assert.equal(resolveExtensionExpertStars5(8.7), 4.4);
+    assert.equal(resolveExtensionExpertStars5(7.1), 3.6);
+    assert.equal(resolveExtensionExpertStars5(9.9), 5);
+    assert.equal(resolveExtensionExpertStars5(88), 4.4);
+    assert.equal(resolveExtensionExpertStars5(95), 4.8);
+    assert.equal(resolveExtensionExpertStars5(100), 5);
+    assert.equal(resolveExtensionExpertStars5('4.6'), 4.6);
+    assert.equal(resolveExtensionExpertStars5('8.8'), 4.4);
+    assert.equal(resolveExtensionExpertStars5(' 6.2 '), 3.1);
+    assert.equal(resolveExtensionExpertStars5('9.9'), 5);
+    assert.equal(resolveExtensionExpertStars5(1e-300), null);
+
+    // 1-ULP IEEE-754 floats below a tenth midpoint match Rate Web's BigInt rounding
+    for (const ulpVal of [
+      0.8999999999999999, 3.6999999999999997, 6.8999999999999995,
+      7.8999999999999995,
+    ]) {
+      assert.equal(
+        resolveExtensionExpertStars5(ulpVal),
+        resolveCompareExpertRating5Shown({ expert_rating: ulpVal }),
+        `1-ULP rounding must match Rate Web at ${ulpVal}`
+      );
+    }
+
+    const { proxy: revokedExpert3830, revoke: revokeExpert3830 } =
+      Proxy.revocable({}, {});
+    revokeExpert3830();
+    for (const invalid of [
+      0,
+      -0,
+      -1,
+      -8.8,
+      100.1,
+      120,
+      null,
+      undefined,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      '',
+      '   ',
+      'abc',
+      '0x8',
+      '0b1000',
+      '0o10',
+      '8.8\u0000',
+      '8.8\t',
+      '8.8\uD800',
+      '8'.repeat(129),
+      true,
+      false,
+      Symbol('expert'),
+      10n,
+      new Number(8.8),
+      {},
+      [],
+      revokedExpert3830,
+    ]) {
+      assert.equal(
+        resolveExtensionExpertStars5(invalid),
+        null,
+        'resolveExtensionExpertStars5 must return null for invalid input'
+      );
+    }
+
+    // Exhaustive 0.01..10.00 and 11..100 parity sweep against Rate Web resolveCompareExpertRating5Shown
+    for (let step = 1; step <= 1000; step++) {
+      const raw = Number((step / 100).toFixed(2));
+      const expected = resolveCompareExpertRating5Shown({ expert_rating: raw });
+      assert.equal(
+        resolveExtensionExpertStars5(raw),
+        expected && expected > 0 ? expected : null,
+        `expert star conversion must match Rate Web at ${raw}`
+      );
+    }
+    for (let raw100 = 11; raw100 <= 100; raw100++) {
+      assert.equal(
+        resolveExtensionExpertStars5(raw100),
+        resolveCompareExpertRating5Shown({ expert_rating: raw100 }),
+        `expert star 100-scale conversion must match Rate Web at ${raw100}`
+      );
+    }
+
+    // 2. Render rated & unrated Expert 5-star HTML across vi / en / cs locales
+    const catalogues3830 = readLocaleCatalogues();
+    const makeI18n3830 = (loc: 'vi' | 'en' | 'cs') => {
+      const cat = catalogues3830[loc];
+      return {
+        getMessage: (key: string, subs?: string | string[]) => {
+          const entry = cat[key];
+          if (!entry) return '';
+          let msg = entry.message;
+          const list =
+            subs === undefined ? [] : Array.isArray(subs) ? subs : [subs];
+          if (entry.placeholders) {
+            for (const [phName, phDef] of Object.entries(entry.placeholders)) {
+              const idx = Number(phDef.content.replace('$', '')) - 1;
+              msg = msg.replace(
+                new RegExp(`\\$${phName}\\$`, 'gi'),
+                () => list[idx] ?? ''
+              );
+            }
+          }
+          return msg;
+        },
+        getUILanguage: () =>
+          loc === 'vi' ? 'vi-VN' : loc === 'cs' ? 'cs-CZ' : 'en-US',
+      };
+    };
+
+    const g3830 = globalThis as unknown as { chrome?: unknown };
+    const prevChrome3830 = g3830.chrome;
+    try {
+      const reviewFixture3830 = {
+        total_analyzed: 120,
+        authentic_pct: 91,
+        suspicious_pct: 6,
+        fake_pct: 3,
+        pros: ['Pin tốt'],
+        cons: [],
+        ai_summary: 'Đánh giá tốt',
+      };
+      const expectedByLocale: Record<
+        'vi' | 'en' | 'cs',
+        {
+          label: string;
+          unrated: string;
+          ratedScore: string;
+          aria: string;
+          unratedAria: string;
+          buyerStar: string;
+        }
+      > = {
+        vi: {
+          label: 'Chuyên gia',
+          unrated: 'Chưa có đánh giá',
+          ratedScore: '4,4',
+          aria: 'Chuyên gia: 4,4 trên 5 sao',
+          unratedAria: 'Chuyên gia: Chưa có đánh giá',
+          buyerStar: '★ 4,6 / 5',
+        },
+        en: {
+          label: 'Expert',
+          unrated: 'No reviews yet',
+          ratedScore: '4.4',
+          aria: 'Expert: 4.4 out of 5 stars',
+          unratedAria: 'Expert: No reviews yet',
+          buyerStar: '★ 4.6 / 5',
+        },
+        cs: {
+          label: 'Experti',
+          unrated: 'Zatím bez hodnocení',
+          ratedScore: '4,4',
+          aria: 'Experti: 4,4 z 5 hvězdiček',
+          unratedAria: 'Experti: Zatím bez hodnocení',
+          buyerStar: '★ 4,6 / 5',
+        },
+      };
+
+      for (const loc of ['vi', 'en', 'cs'] as const) {
+        g3830.chrome = { i18n: makeI18n3830(loc) };
+        const exp = expectedByLocale[loc];
+
+        // Rated Expert 5-star (10-point 8.8 -> 4.4) alongside Buyer stars
+        const ratedHtml = renderReviewCardHtml(
+          reviewFixture3830,
+          {
+            rating_score_5: 4.6,
+            user_rating_weighted: 4.6,
+            average_rating: 4.6,
+            expert_rating: 8.8,
+          },
+          loc
+        );
+        assert.ok(
+          ratedHtml.includes(exp.buyerStar),
+          `${loc}: buyer stars shown`
+        );
+        assert.ok(
+          ratedHtml.includes(
+            `<div class="stat-label" aria-hidden="true">${exp.label}</div>`
+          ),
+          `${loc}: expert label shown with aria-hidden to avoid duplicate announcement`
+        );
+        assert.ok(
+          ratedHtml.includes('data-expert-rating-state="rated"'),
+          `${loc}: rated expert state attribute`
+        );
+        assert.ok(
+          ratedHtml.includes('data-expert-stars="4.4"'),
+          `${loc}: machine expert stars attribute`
+        );
+        assert.ok(
+          ratedHtml.includes(`role="img" aria-label="${exp.aria}"`),
+          `${loc}: localized expert role=img and aria-label`
+        );
+        assert.ok(
+          ratedHtml.includes('data-expert-stars-fill="true"'),
+          `${loc}: expert star fill overlay rendered`
+        );
+        assert.ok(
+          ratedHtml.includes('top:0;left:0;bottom:0;width:88%;'),
+          `${loc}: expert star fill width matches 4.4 / 5 = 88% with explicit edges`
+        );
+        assert.ok(
+          ratedHtml.includes('aria-hidden="true" focusable="false"'),
+          `${loc}: SVG is hidden from assistive tech and non-focusable`
+        );
+        assert.ok(
+          ratedHtml.includes('aria-hidden="true" style="font-size:14px;'),
+          `${loc}: visual numeric score span inside role=img is aria-hidden`
+        );
+        assert.ok(
+          ratedHtml.includes(`>${exp.ratedScore}</span>`),
+          `${loc}: locale-formatted 5-star expert score shown`
+        );
+        const ratedExpertBox = ratedHtml.match(
+          /<div class="stat-box" data-expert-rating="true"[\s\S]*?<\/div>\s*<\/div>/
+        );
+        assert.ok(ratedExpertBox, `${loc}: rated expert stat-box found`);
+        assert.equal(
+          (ratedExpertBox[0]!.match(/<rect\b/g) ?? []).length,
+          10,
+          `${loc}: 5 track + 5 fill SVG star tiles in rated expert box`
+        );
+        // Zero /10 or raw 10-point score leakage, zero inline event handlers
+        assert.equal(
+          /\/\s*10\b/.test(ratedHtml),
+          false,
+          `${loc}: zero /10 leakage`
+        );
+        assert.equal(
+          ratedHtml.includes('8.8') || ratedHtml.includes('8,8'),
+          false,
+          `${loc}: raw 10-point score must never appear in rendered HTML`
+        );
+        assert.equal(
+          /\bon[a-z]+\s*=/i.test(ratedHtml),
+          false,
+          `${loc}: strict MV3 CSP (no inline event handlers)`
+        );
+        assert.equal(
+          /[\uD800-\uDFFF]/.test(ratedHtml),
+          false,
+          `${loc}: no lone surrogates`
+        );
+
+        // Unrated Expert (null / missing / 0 / rounds-to-0 / >100) -> muted gray 5 empty stars
+        for (const missingExpert of [
+          null,
+          undefined,
+          0,
+          -2,
+          0.04,
+          120,
+          'bad',
+        ] as const) {
+          const unratedHtml = renderReviewCardHtml(
+            reviewFixture3830,
+            {
+              rating_score_5: 4.6,
+              user_rating_weighted: 4.6,
+              average_rating: 4.6,
+              expert_rating: missingExpert as unknown as number | null,
+            },
+            loc
+          );
+          assert.ok(
+            unratedHtml.includes('data-expert-rating-state="empty"'),
+            `${loc}: empty state for missing expert_rating=${String(missingExpert)}`
+          );
+          assert.ok(
+            unratedHtml.includes(
+              'aria-hidden="true" data-expert-stars-empty="true"'
+            ),
+            `${loc}: muted gray 5 empty star row rendered with aria-hidden`
+          );
+          assert.equal(
+            unratedHtml.includes('data-expert-stars-fill="true"'),
+            false,
+            `${loc}: unrated expert must have zero fill overlay`
+          );
+          assert.equal(
+            unratedHtml.includes('width:0%'),
+            false,
+            `${loc}: unrated expert must never render 0% fill overlay`
+          );
+          const emptySvgMatch = unratedHtml.match(
+            /data-expert-stars-empty="true"[^>]*>(<svg[\s\S]*?<\/svg>)/
+          );
+          assert.ok(emptySvgMatch, `${loc}: empty expert SVG present`);
+          assert.ok(
+            emptySvgMatch[1]!.includes('aria-hidden="true" focusable="false"'),
+            `${loc}: empty expert SVG is aria-hidden and non-focusable`
+          );
+          assert.equal(
+            (emptySvgMatch[1]!.match(/<rect\b/g) ?? []).length,
+            5,
+            `${loc}: exactly 5 muted empty star tiles`
+          );
+          assert.ok(
+            unratedHtml.includes(exp.unrated),
+            `${loc}: localized unrated text shown`
+          );
+          assert.ok(
+            unratedHtml.includes(`role="img" aria-label="${exp.unratedAria}"`),
+            `${loc}: localized unrated role=img and aria-label`
+          );
+          assert.equal(/\/\s*10\b/.test(unratedHtml), false);
+          assert.equal(/\bon[a-z]+\s*=/i.test(unratedHtml), false);
+        }
+      }
+
+      // 3. Live Supabase 0-5 DB scale (e.g. 4.6 -> 4.6 stars, NOT halved to 2.3),
+      // string values, and 100-point scale (88 -> 4.4)
+      g3830.chrome = { i18n: makeI18n3830('en') };
+      const dbScaleHtml = renderReviewCardHtml(
+        reviewFixture3830,
+        {
+          user_rating_weighted: 4.5,
+          average_rating: 4.5,
+          expert_rating: 4.6,
+        },
+        'en'
+      );
+      assert.ok(dbScaleHtml.includes('data-expert-stars="4.6"'));
+      assert.ok(dbScaleHtml.includes('width:92%;'));
+      assert.ok(dbScaleHtml.includes('Expert: 4.6 out of 5 stars'));
+      assert.equal(dbScaleHtml.includes('2.3'), false);
+
+      const stringExpertHtml = renderReviewCardHtml(
+        reviewFixture3830,
+        {
+          user_rating_weighted: 4.5,
+          average_rating: 4.5,
+          expert_rating: '8.8' as unknown as number,
+        },
+        'en'
+      );
+      assert.ok(stringExpertHtml.includes('data-expert-stars="4.4"'));
+      assert.ok(stringExpertHtml.includes('width:88%;'));
+
+      // 4. Review card still renders when reviewSummary is null if master has a valid expert_rating
+      const expertOnlyHtml = renderReviewCardHtml(
+        null,
+        {
+          user_rating_weighted: 0,
+          average_rating: 0,
+          expert_rating: 6.2,
+        },
+        'en'
+      );
+      assert.ok(expertOnlyHtml.includes('data-expert-rating-state="rated"'));
+      assert.ok(expertOnlyHtml.includes('data-expert-stars="3.1"'));
+      assert.ok(expertOnlyHtml.includes('width:62%;'));
+      assert.ok(expertOnlyHtml.includes('Expert: 3.1 out of 5 stars'));
+      assert.equal(expertOnlyHtml.includes('6.2'), false);
+
+      // Returns '' when both reviewSummary and expert_rating are missing
+      assert.equal(
+        renderReviewCardHtml(
+          null,
+          { user_rating_weighted: 0, average_rating: 0, expert_rating: null },
+          'en'
+        ),
+        ''
+      );
+
+      // 5. Prototype-pollution, revoked Proxy, throwing getter, and i18n XSS escaping safety
+      const protoRecord = Object.prototype as Record<string, unknown>;
+      const hadProtoExpert = Object.prototype.hasOwnProperty.call(
+        protoRecord,
+        'expert_rating'
+      );
+      const prevProtoExpert = protoRecord.expert_rating;
+      try {
+        protoRecord.expert_rating = 9.8;
+        const pollutedHtml = renderReviewCardHtml(
+          reviewFixture3830,
+          { user_rating_weighted: 4.2, average_rating: 4.2 },
+          'en'
+        );
+        assert.ok(
+          pollutedHtml.includes('data-expert-rating-state="empty"'),
+          'inherited Object.prototype.expert_rating must be ignored'
+        );
+        assert.equal(pollutedHtml.includes('4.9'), false);
+      } finally {
+        if (hadProtoExpert) {
+          protoRecord.expert_rating = prevProtoExpert;
+        } else {
+          delete protoRecord.expert_rating;
+        }
+      }
+
+      const { proxy: revokedMaster3830, revoke: revokeMaster3830 } =
+        Proxy.revocable({}, {});
+      revokeMaster3830();
+      const revokedMasterHtml = renderReviewCardHtml(
+        reviewFixture3830,
+        revokedMaster3830 as never,
+        'en'
+      );
+      assert.ok(
+        revokedMasterHtml.includes('data-expert-rating-state="empty"'),
+        'revoked Proxy master must degrade safely to empty expert state'
+      );
+      assert.equal(
+        renderReviewCardHtml(
+          revokedExpert3830 as never,
+          revokedMaster3830 as never,
+          'en'
+        ),
+        '',
+        'revoked Proxy reviews + master must return empty string without throwing'
+      );
+
+      const throwingMaster: Record<string, unknown> = {
+        user_rating_weighted: 4.2,
+        average_rating: 4.2,
+      };
+      Object.defineProperty(throwingMaster, 'expert_rating', {
+        enumerable: true,
+        get() {
+          throw new Error('boom');
+        },
+      });
+      const throwingHtml = renderReviewCardHtml(
+        reviewFixture3830,
+        throwingMaster as never,
+        'en'
+      );
+      assert.ok(
+        throwingHtml.includes('data-expert-rating-state="empty"'),
+        'throwing expert_rating getter must degrade safely to empty state'
+      );
+
+      // XSS payload returned by mocked chrome.i18n.getMessage must be HTML-escaped
+      const xssPayload = '"><img src=x onerror=alert(1)>';
+      g3830.chrome = {
+        i18n: {
+          getMessage: (key: string) =>
+            key === 'reviewExpertLabel' ||
+            key === 'reviewExpertUnrated' ||
+            key === 'reviewExpertAria' ||
+            key === 'reviewExpertUnratedAria'
+              ? xssPayload
+              : key,
+          getUILanguage: () => 'en-US',
+        },
+      };
+      for (const expertVal of [8.8, null] as const) {
+        const xssHtml = renderReviewCardHtml(
+          reviewFixture3830,
+          {
+            user_rating_weighted: 4.2,
+            average_rating: 4.2,
+            expert_rating: expertVal,
+          },
+          'en'
+        );
+        assert.equal(
+          xssHtml.includes('<img'),
+          false,
+          'untrusted i18n expert strings must not inject raw HTML tags'
+        );
+        assert.equal(
+          (xssHtml.match(/<[^>]+>/g) ?? []).some((tag) =>
+            /\s+on[a-z]+\s*=/i.test(tag.replace(/"[^"]*"/g, '""'))
+          ),
+          false,
+          'untrusted i18n expert strings must not inject inline event attributes on any HTML tag'
+        );
+        assert.ok(
+          xssHtml.includes('&quot;&gt;&lt;img src=x onerror=alert(1)&gt;'),
+          'escaped i18n text must be preserved safely'
+        );
+      }
+    } finally {
+      g3830.chrome = prevChrome3830;
+    }
+
+    console.log(
+      '  ✅ [DOS/Rate#3830: 5-star Expert rating alongside Buyer stars in sidepanel] Verified'
+    );
+  }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');
 }
 

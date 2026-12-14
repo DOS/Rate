@@ -1,14 +1,13 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import { useLocale, useTranslations } from 'next-intl';
 import {
-  hasReviewRiskEvidence,
   knownDosafeRiskScore,
   merchantRiskTone,
   type MerchantRiskTone,
 } from '@/lib/merchant-risk-tone';
-import { discountVerdictCopy } from '@/lib/discount-verdict-copy';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import {
   HAS_CONTROL_CHAR_RE,
@@ -27,25 +26,7 @@ import {
 import { Link, useRouter } from '@/lib/navigation';
 import { startNavigationProgress } from '@/components/elementary/NavigationProgress';
 import type { EntityType, KeySpecs } from '@repo/shared-data';
-import {
-  IMPLAUSIBLY_LOW_RATIO,
-  MINIMUM_DEVICE_PRICE_FLOOR_VND,
-  MINIMUM_EARBUDS_PRICE_FLOOR_VND,
-  getCategorySpecTemplate,
-  implausiblyLowOfferIds,
-  isImplausiblyLowPrice,
-  isOfferImplausiblyLowAgainstInStock,
-  minimumListingPriceVnd,
-  normalizeOfferId,
-  plausibleMinPrice,
-  plausibleOffers,
-} from '@repo/shared-data/rules';
 import type { HeroProductSuggestion } from '@/lib/hero-products';
-import {
-  isOfferCurrent,
-  isOfferUnavailable,
-  type OfferAvailability,
-} from '@/lib/product-market-stats';
 import {
   MAX_VALID_VND_PRICE,
   getCategoryRouteHref,
@@ -56,7 +37,6 @@ import {
   isServiceCategorySlug,
   resolveListingPriceCurrency,
   resolveMarketplaceAverageRating5,
-  type OfferDiscountAnalysis,
   type UrlInspectionResult,
 } from '@/lib/rate-domain';
 import {
@@ -68,36 +48,16 @@ import RadarBadge from '@/components/radar/RadarBadge';
 import { useDealRadarIndex } from '@/components/radar/use-deal-radar';
 import { getRadarSignal } from '@/lib/deal-radar';
 import { formatProductDisplayTitle } from '@/lib/product-display-title';
-import {
-  BsArrowRight,
-  BsCheckCircleFill,
-  BsCpu,
-  BsDeviceSsd,
-  BsExclamationTriangleFill,
-  BsLightningChargeFill,
-  BsLink45Deg,
-  BsSearch,
-  BsShieldCheck,
-  BsShop,
-  BsXLg,
-} from 'react-icons/bs';
-import { HomeCategoryIcon } from './HomeIcon';
+import { HomeCategoryIcon, HomeSpriteIcon } from './HomeIcon';
 import ContentText from '@/components/elementary/ContentText';
 import ProductImage from '@/components/elementary/ProductImage';
 import SpecText from '@/components/elementary/SpecText';
-import {
-  firstImageUrl,
-  productImageUrl,
-  usableImageUrls,
-} from '@/lib/rate-domain-core';
+import { productImageUrl } from '@/lib/rate-domain-core';
 import {
   formatListingPrice,
-  formatNumber,
-  formatPlainPercent,
   formatPriceVnd,
   normalizePriceCurrency,
   sanitizeCurrencyPriceValue,
-  toFormatLocale,
 } from '@/lib/locale-format';
 import StarRating from '@/components/elementary/StarRating';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
@@ -105,6 +65,17 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { ListGroup, ListGroupItem } from '@/components/ui/list-group';
+import type { HeroInspectPendingRequest } from './HeroInspectPanel';
+
+const LazyHeroInspectPanel = dynamic(() => import('./HeroInspectPanel'), {
+  ssr: false,
+  loading: () => (
+    <div aria-busy="true">
+      <div className="search-wrap min-h-[62px] rounded-[12px] border-[1px] border-solid border-ink-danger bg-surface p-[8px] shadow-md" />
+      <div className="mt-[8px] min-h-[36px]" />
+    </div>
+  ),
+});
 
 interface HeroSearchInspectorProps {
   initialProducts: HeroProductSuggestion[];
@@ -114,30 +85,8 @@ interface HeroSearchInspectorProps {
   initialInspectResult?: UrlInspectionResult | null;
 }
 
-const SAMPLE_INSPECT_LINKS = [
-  {
-    label: 'iPhone 16 128GB (Shopee)',
-    value:
-      'https://shopee.vn/Điện-thoại-Apple-iPhone-16-128GB-i.88201679.27110898667',
-  },
-  {
-    label: 'iPhone 16 Plus 256GB (Shopee)',
-    value:
-      'https://shopee.vn/Điện-thoại-Apple-iPhone-16-Plus-256GB-i.88201679.29410893286',
-  },
-  {
-    label: 'iPhone 15 128GB (Shopee)',
-    value:
-      'https://shopee.vn/Điện-thoại-Apple-iPhone-15-128GB-i.88201679.18093055535',
-  },
-  {
-    label: 'Shop: Apple Flagship Store',
-    value: 'https://shopee.vn/shop/88201679',
-  },
-];
-
 const HERO_INSPECTOR_CONTROL_CHARS_RE = /\p{Cc}+/gu;
-const JSON_CONTENT_TYPE_RE = /\bapplication\/(?:[a-z0-9.+-]+\+)?json\b/i;
+export const JSON_CONTENT_TYPE_RE = /\bapplication\/(?:[a-z0-9.+-]+\+)?json\b/i;
 const EXPLICIT_URL_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
 const SHOPEE_ITEM_TOKEN_RE = /(?:^|[^a-z0-9])i\.\d+\.\d+(?:$|[^0-9])/i;
 const UNSAFE_HERO_ID_CHAR_RE = /[/?#\\\s]/;
@@ -147,8 +96,70 @@ export const MAX_HERO_INSPECT_INPUT_LENGTH = 2_048;
 export const MAX_HERO_RESPONSE_BYTES = 1_048_576;
 const MAX_HERO_INITIAL_PRODUCTS = 500;
 const MAX_HERO_INITIAL_MERCHANTS = 100;
-const MAX_HERO_OFFERS = 250;
 const MAX_HERO_COUNT = 10_000_000;
+
+/**
+ * Known category slugs whose spec template omits `chip` in keySpecs.
+ * Mirrors `@repo/shared-data/rules` `getCategorySpecTemplate` without pulling
+ * the full shared-data rules bundle into the homepage initial JS chunk
+ * (DOS/Rate#3826). Parity is locked by `home-cwv-payload.test.ts`.
+ */
+const HERO_NON_CHIP_CATEGORY_SLUGS: ReadonlySet<string> = new Set([
+  'air-conditioners',
+  'refrigerators',
+  'washing-machines',
+  'air-purifiers',
+  'bank-savings',
+  'internet-telecom',
+  'supplements',
+  'cosmetics',
+  'mother-baby',
+  'restaurants',
+  'cafes',
+  'hotels',
+  'homestays',
+  'dental-clinics',
+  'gyms-fitness',
+  'spas-aesthetics',
+  'english-centers',
+  'credit-cards',
+  'monitors',
+  'cameras',
+  'vps-hosting',
+  'real-estate-projects',
+  'real-estate-developers',
+  'real-estate-contractors',
+  'property-management',
+  'chains',
+  'banks',
+  'bank-branches',
+  'hosting-providers',
+  'telecom-providers',
+  'hospitals-clinics',
+  'schools',
+]);
+
+/**
+ * Known category slugs whose spec template sets `storage: false`.
+ * Unknown slugs fall back to the smartphone template (`chip: true, storage: true`).
+ */
+const HERO_NON_STORAGE_CATEGORY_SLUGS: ReadonlySet<string> = new Set([
+  ...HERO_NON_CHIP_CATEGORY_SLUGS,
+  'earbuds',
+  'tvs',
+]);
+
+export function heroCategoryShowsChipSpec(categorySlug: unknown): boolean {
+  if (typeof categorySlug !== 'string') return true;
+  const normalized = categorySlug.trim().toLowerCase();
+  return !HERO_NON_CHIP_CATEGORY_SLUGS.has(normalized);
+}
+
+export function heroCategoryShowsStorageSpec(categorySlug: unknown): boolean {
+  if (typeof categorySlug !== 'string') return true;
+  const normalized = categorySlug.trim().toLowerCase();
+  return !HERO_NON_STORAGE_CATEGORY_SLUGS.has(normalized);
+}
 
 const KNOWN_ECOMMERCE_HOSTS: ReadonlySet<string> = new Set([
   'shopee.vn',
@@ -454,54 +465,6 @@ export function sanitizeHeroInspectorRating(
   return Number.isFinite(avg) && avg > 0 ? normalizeZero(Math.min(5, avg)) : 0;
 }
 
-export function resolveHeroReviewAuthenticityDisplay(
-  reviewSummary:
-    | {
-        authentic_pct?: number | string | null;
-        total_analyzed?: number | string | null;
-      }
-    | null
-    | undefined,
-  locale: string,
-  copy: {
-    formatAuthentic: (values: { pct: string; total: number }) => string;
-    emptyLabel: string;
-  }
-): {
-  hasAnalyzedReviews: boolean;
-  text: string;
-  className: string;
-} | null {
-  if (!isPlainRecord(reviewSummary)) return null;
-  const total = sanitizeHeroInspectorCount(
-    readSafeOwnProp(reviewSummary, 'total_analyzed')
-  );
-  if (total <= 0) {
-    return {
-      hasAnalyzedReviews: false,
-      text: copy.emptyLabel,
-      className: 'text-fg-secondary',
-    };
-  }
-  const rawPct = parseSafeDecimalNumber(
-    readSafeOwnProp(reviewSummary, 'authentic_pct')
-  );
-  const safePct =
-    rawPct !== null ? normalizeZero(Math.min(100, Math.max(0, rawPct))) : 0;
-  const safeLocale =
-    typeof locale === 'string'
-      ? sanitizeInlineText(locale, 32, true) || 'vi'
-      : 'vi';
-  return {
-    hasAnalyzedReviews: true,
-    text: copy.formatAuthentic({
-      pct: formatPlainPercent(safePct, safeLocale),
-      total,
-    }),
-    className: 'font-bold text-ink-success',
-  };
-}
-
 export type HeroProductTitleInput = Parameters<
   typeof formatProductDisplayTitle
 >[0] & {
@@ -598,7 +561,7 @@ export function buildHeroCompareItem(
   };
 }
 
-function sanitizeHeroPlainRecord(
+export function sanitizeHeroPlainRecord(
   raw: unknown,
   maxEntries = 64
 ): Record<string, unknown> | null {
@@ -622,7 +585,7 @@ function sanitizeHeroPlainRecord(
   return out;
 }
 
-function sanitizeHeroStringList(
+export function sanitizeHeroStringList(
   raw: unknown,
   maxItems = 32,
   maxLen = 2_048
@@ -632,63 +595,6 @@ function sanitizeHeroStringList(
     if (typeof entry !== 'string') return;
     const cleaned = sanitizeHeroInspectInput(entry, maxLen);
     if (cleaned) out.push(cleaned);
-  });
-  return out;
-}
-
-type HeroInspectOfferShape = {
-  id: string;
-  price_current: number;
-  currency?: string | null;
-  availability?: OfferAvailability | null;
-  implausiblyLow?: boolean | null;
-  title?: string | null;
-  url?: string | null;
-};
-
-function sanitizeHeroInspectOffer(raw: unknown): HeroInspectOfferShape | null {
-  if (!isPlainRecord(raw)) return null;
-  const rawId = readSafeOwnProp(raw, 'id');
-  const id =
-    typeof rawId === 'string' ? sanitizeInlineText(rawId, 160, true) : '';
-  const price = parseSafeDecimalNumber(readSafeOwnProp(raw, 'price_current'));
-  const rawCurrency = readSafeOwnProp(raw, 'currency');
-  const currency =
-    typeof rawCurrency === 'string'
-      ? sanitizeInlineText(rawCurrency, 16, true) || null
-      : null;
-  const rawAvailability = readSafeOwnProp(raw, 'availability');
-  const availability =
-    typeof rawAvailability === 'string'
-      ? (sanitizeInlineText(rawAvailability, 40, true) as OfferAvailability)
-      : null;
-  const rawImplausiblyLow = readSafeOwnProp(raw, 'implausiblyLow');
-  const rawTitle = readSafeOwnProp(raw, 'title');
-  const rawUrl = readSafeOwnProp(raw, 'url');
-  return {
-    id,
-    price_current: price !== null && price >= 0 ? price : 0,
-    currency,
-    availability,
-    implausiblyLow:
-      typeof rawImplausiblyLow === 'boolean' ? rawImplausiblyLow : null,
-    title:
-      typeof rawTitle === 'string'
-        ? sanitizeInlineText(rawTitle, 240, true)
-        : null,
-    url:
-      typeof rawUrl === 'string'
-        ? sanitizeHeroInspectInput(rawUrl, MAX_HERO_INSPECT_INPUT_LENGTH) ||
-          null
-        : null,
-  };
-}
-
-function collectSafeHeroOffers(raw: unknown): HeroInspectOfferShape[] {
-  const out: HeroInspectOfferShape[] = [];
-  forEachOwnArrayEntry(raw, MAX_HERO_OFFERS, (entry) => {
-    const clean = sanitizeHeroInspectOffer(entry);
-    if (clean) out.push(clean);
   });
   return out;
 }
@@ -832,514 +738,10 @@ export function sanitizeHeroMerchantSuggestions(
   );
 }
 
-export function sanitizeHeroInspectResult(
-  raw: unknown
-): UrlInspectionResult | null {
-  if (!isPlainRecord(raw)) return null;
-  const cleanRoot = sanitizeHeroPlainRecord(raw, 24);
-  if (!cleanRoot) return null;
-
-  const query = sanitizeHeroInspectInput(
-    readSafeOwnProp(raw, 'query'),
-    MAX_HERO_INSPECT_INPUT_LENGTH
-  );
-
-  const rawParsedUrl = readSafeOwnProp(raw, 'parsedUrl');
-  const parsedUrlRecord = sanitizeHeroPlainRecord(rawParsedUrl, 16);
-  const rawPlatform = readSafeOwnProp(parsedUrlRecord, 'platform');
-  const parsedUrl = {
-    ...(parsedUrlRecord ?? {}),
-    platform:
-      typeof rawPlatform === 'string'
-        ? sanitizeInlineText(rawPlatform, 40, true) || null
-        : null,
-  };
-
-  const rawMaster = readSafeOwnProp(raw, 'masterProduct');
-  let masterProduct: UrlInspectionResult['masterProduct'] = null;
-  if (isPlainRecord(rawMaster)) {
-    const cleanMaster = sanitizeHeroPlainRecord(rawMaster, 48);
-    if (cleanMaster) {
-      const rawImages = readSafeOwnProp(rawMaster, 'images');
-      const rawMetadata = readSafeOwnProp(rawMaster, 'metadata');
-      const rawSpecs = readSafeOwnProp(rawMaster, 'specifications');
-      const rawDisplayName = readSafeOwnProp(rawMaster, 'display_name');
-      masterProduct = {
-        ...cleanMaster,
-        id: sanitizeInlineText(readSafeOwnProp(rawMaster, 'id'), 160, true),
-        slug: sanitizeInlineText(readSafeOwnProp(rawMaster, 'slug'), 200, true),
-        name: sanitizeInlineText(readSafeOwnProp(rawMaster, 'name'), 240, true),
-        ...(typeof rawDisplayName === 'string'
-          ? { display_name: sanitizeInlineText(rawDisplayName, 240, true) }
-          : {}),
-        brand: sanitizeInlineText(
-          readSafeOwnProp(rawMaster, 'brand'),
-          120,
-          true
-        ),
-        images: safeIsArray(rawImages)
-          ? sanitizeHeroStringList(rawImages, 16)
-          : [],
-        metadata: sanitizeHeroPlainRecord(rawMetadata, 32),
-        specifications: sanitizeHeroPlainRecord(rawSpecs, 32),
-      } as unknown as UrlInspectionResult['masterProduct'];
-    }
-  }
-
-  const rawMerchant = readSafeOwnProp(raw, 'merchantProfile');
-  let merchantProfile: UrlInspectionResult['merchantProfile'] = null;
-  if (isPlainRecord(rawMerchant)) {
-    const cleanMerchant = sanitizeHeroPlainRecord(rawMerchant, 32);
-    const merchantId = sanitizeHeroId(readSafeOwnProp(rawMerchant, 'id'));
-    if (cleanMerchant && merchantId) {
-      const rawBreakdown = readSafeOwnProp(
-        rawMerchant,
-        'review_risk_breakdown'
-      );
-      const safeBreakdown = isPlainRecord(rawBreakdown)
-        ? {
-            total_reviews: sanitizeHeroInspectorCount(
-              readSafeOwnProp(rawBreakdown, 'total_reviews')
-            ),
-            authentic_count: sanitizeHeroInspectorCount(
-              readSafeOwnProp(rawBreakdown, 'authentic_count')
-            ),
-            coin_spam_count: sanitizeHeroInspectorCount(
-              readSafeOwnProp(rawBreakdown, 'coin_spam_count')
-            ),
-            seeding_fake_count: sanitizeHeroInspectorCount(
-              readSafeOwnProp(rawBreakdown, 'seeding_fake_count')
-            ),
-            sabotage_or_bombing_count: sanitizeHeroInspectorCount(
-              readSafeOwnProp(rawBreakdown, 'sabotage_or_bombing_count')
-            ),
-            suspicious_ratio_pct: (() => {
-              const v = parseSafeDecimalNumber(
-                readSafeOwnProp(rawBreakdown, 'suspicious_ratio_pct')
-              );
-              return v !== null
-                ? normalizeZero(Math.min(100, Math.max(0, v)))
-                : 0;
-            })(),
-          }
-        : undefined;
-      const reviewRisk = parseSafeDecimalNumber(
-        readSafeOwnProp(rawMerchant, 'review_risk_score')
-      );
-      merchantProfile = {
-        ...cleanMerchant,
-        id: merchantId,
-        name: sanitizeInlineText(
-          readSafeOwnProp(rawMerchant, 'name'),
-          160,
-          true
-        ),
-        platform: sanitizeInlineText(
-          readSafeOwnProp(rawMerchant, 'platform'),
-          32,
-          true
-        ),
-        is_official: readSafeOwnProp(rawMerchant, 'is_official') === true,
-        product_count: sanitizeHeroInspectorCount(
-          readSafeOwnProp(rawMerchant, 'product_count')
-        ),
-        review_risk_score:
-          reviewRisk !== null
-            ? normalizeZero(Math.min(100, Math.max(0, reviewRisk)))
-            : 0,
-        ...(safeBreakdown ? { review_risk_breakdown: safeBreakdown } : {}),
-      } as unknown as UrlInspectionResult['merchantProfile'];
-    }
-  }
-
-  const matchedOffer = sanitizeHeroInspectOffer(
-    readSafeOwnProp(raw, 'matchedOffer')
-  ) as unknown as UrlInspectionResult['matchedOffer'];
-  const allOffers = collectSafeHeroOffers(
-    readSafeOwnProp(raw, 'allOffers')
-  ) as unknown as UrlInspectionResult['allOffers'];
-
-  const rawDiscount = readSafeOwnProp(raw, 'discountAnalysis');
-  const discountAnalysis = sanitizeHeroPlainRecord(
-    rawDiscount,
-    24
-  ) as unknown as UrlInspectionResult['discountAnalysis'];
-
-  const rawPriceHistory = readSafeOwnProp(raw, 'priceHistory');
-  const priceHistory = sanitizeHeroPlainRecord(
-    rawPriceHistory,
-    16
-  ) as unknown as UrlInspectionResult['priceHistory'];
-
-  const rawReviewSummary = readSafeOwnProp(raw, 'reviewSummary');
-  const reviewSummary = sanitizeHeroPlainRecord(
-    rawReviewSummary,
-    16
-  ) as unknown as UrlInspectionResult['reviewSummary'];
-
-  const rawRadar = readSafeOwnProp(raw, 'radarSignal');
-  const radarSignal = sanitizeHeroPlainRecord(
-    rawRadar,
-    16
-  ) as unknown as UrlInspectionResult['radarSignal'];
-
-  return {
-    ...cleanRoot,
-    query,
-    parsedUrl: parsedUrl as UrlInspectionResult['parsedUrl'],
-    masterProduct,
-    merchantProfile,
-    matchedOffer,
-    allOffers,
-    discountAnalysis,
-    priceHistory,
-    reviewSummary,
-    radarSignal,
-  } as UrlInspectionResult;
-}
-
-function resolveHeroListingPriceFloorVnd(params: {
-  masterProduct?: {
-    name?: string | null;
-    slug?: string | null;
-    category_id?: string | null;
-    entity_type?: string | null;
-    metadata?: Record<string, unknown> | null;
-    specifications?: Record<string, unknown> | null;
-  } | null;
-  offerTitle?: string | null;
-  offerUrl?: string | null;
-  currency?: string | null;
-}): number {
-  const { masterProduct, offerTitle, offerUrl, currency } = params;
-  if (!isPlainRecord(masterProduct)) {
-    return MINIMUM_EARBUDS_PRICE_FLOOR_VND;
-  }
-  const categorySlug = getMasterProductCategorySlug(
-    masterProduct as Parameters<typeof getMasterProductCategorySlug>[0]
-  );
-  if (categorySlug === 'earbuds') {
-    return MINIMUM_EARBUDS_PRICE_FLOOR_VND;
-  }
-  const rawName = readSafeOwnProp(masterProduct, 'name');
-  const rawSlug = readSafeOwnProp(masterProduct, 'slug');
-  const rawMetadata = readSafeOwnProp(masterProduct, 'metadata');
-  const texts = [
-    typeof rawName === 'string' ? rawName : '',
-    typeof rawSlug === 'string' ? rawSlug : '',
-    typeof offerTitle === 'string' ? offerTitle : '',
-    typeof offerUrl === 'string' ? offerUrl : '',
-  ].filter(Boolean);
-  return texts.length > 0
-    ? minimumListingPriceVnd(texts, {
-        categorySlug,
-        entityType: resolveHeroItemEntityType(
-          masterProduct as Parameters<typeof resolveHeroItemEntityType>[0]
-        ),
-        currency: resolveListingPriceCurrency({
-          currency,
-          categorySlug,
-          metadata: isPlainRecord(rawMetadata) ? rawMetadata : null,
-          master: masterProduct,
-        }),
-      })
-    : MINIMUM_DEVICE_PRICE_FLOOR_VND;
-}
-
-export function resolveHeroInspectBestPriceVnd(
-  inspectResult:
-    | {
-        masterProduct?: {
-          min_price?: unknown;
-          name?: string | null;
-          slug?: string | null;
-          category_id?: string | null;
-          entity_type?: string | null;
-          metadata?: Record<string, unknown> | null;
-          specifications?: Record<string, unknown> | null;
-        } | null;
-        allOffers?:
-          | readonly {
-              id: string;
-              price_current: number;
-              currency?: string | null;
-              availability?: OfferAvailability | null;
-              implausiblyLow?: boolean | null;
-              title?: string | null;
-              url?: string | null;
-            }[]
-          | null;
-      }
-    | null
-    | undefined
-): number {
-  if (!isPlainRecord(inspectResult)) return 0;
-  const safeOffers = collectSafeHeroOffers(
-    readSafeOwnProp(inspectResult, 'allOffers')
-  );
-  const rawMaster = readSafeOwnProp(inspectResult, 'masterProduct');
-  const master = isPlainRecord(rawMaster) ? rawMaster : null;
-  const categorySlug = master
-    ? getMasterProductCategorySlug(
-        master as Parameters<typeof getMasterProductCategorySlug>[0]
-      )
-    : null;
-  const rawMetadata = readSafeOwnProp(master, 'metadata');
-  const currency = resolveListingPriceCurrency({
-    categorySlug,
-    offers: safeOffers,
-    metadata: isPlainRecord(rawMetadata) ? rawMetadata : null,
-    master: master as Parameters<
-      typeof resolveListingPriceCurrency
-    >[0]['master'],
-  });
-  const minFloor = resolveHeroListingPriceFloorVnd({
-    masterProduct: master as Parameters<
-      typeof resolveHeroListingPriceFloorVnd
-    >[0]['masterProduct'],
-    currency,
-  });
-  const rawMasterMin = sanitizeHeroInspectorPriceVnd(
-    readSafeOwnProp(master, 'min_price'),
-    currency
-  );
-  if (safeOffers.length === 0) {
-    return rawMasterMin >= minFloor ? rawMasterMin : 0;
-  }
-  const pricedInStockOffers = safeOffers.filter((o) => {
-    if (!isOfferCurrent(o) || o.implausiblyLow === true) return false;
-    const price = sanitizeHeroInspectorPriceVnd(o.price_current, currency);
-    return price >= minFloor;
-  });
-  if (pricedInStockOffers.length === 0) {
-    return 0;
-  }
-  const best = plausibleMinPrice(0, pricedInStockOffers);
-  return Number.isFinite(best) && best > 0 ? normalizeZero(best) : 0;
-}
-
-export function resolveHeroInspectDiscountAnalysis(
-  inspectResult:
-    | {
-        masterProduct?: {
-          min_price?: unknown;
-          name?: string | null;
-          slug?: string | null;
-          category_id?: string | null;
-          entity_type?: string | null;
-          metadata?: Record<string, unknown> | null;
-          specifications?: Record<string, unknown> | null;
-        } | null;
-        matchedOffer?: {
-          id?: string | null;
-          price_current?: unknown;
-          currency?: string | null;
-          availability?: OfferAvailability | null;
-          implausiblyLow?: boolean | null;
-          title?: string | null;
-          url?: string | null;
-        } | null;
-        allOffers?:
-          | readonly {
-              id: string;
-              price_current: number;
-              currency?: string | null;
-              availability?: OfferAvailability | null;
-              implausiblyLow?: boolean | null;
-              title?: string | null;
-              url?: string | null;
-            }[]
-          | null;
-        discountAnalysis?: OfferDiscountAnalysis | null;
-      }
-    | null
-    | undefined
-): OfferDiscountAnalysis | null {
-  if (!isPlainRecord(inspectResult)) return null;
-  const rawAnalysis = readSafeOwnProp(inspectResult, 'discountAnalysis');
-  if (!isPlainRecord(rawAnalysis)) return null;
-  const analysis = rawAnalysis as unknown as OfferDiscountAnalysis;
-
-  const rawMatchedOffer = readSafeOwnProp(inspectResult, 'matchedOffer');
-  const matchedOffer = sanitizeHeroInspectOffer(rawMatchedOffer);
-  const safeOffers = collectSafeHeroOffers(
-    readSafeOwnProp(inspectResult, 'allOffers')
-  );
-  const rawMaster = readSafeOwnProp(inspectResult, 'masterProduct');
-  const master = isPlainRecord(rawMaster) ? rawMaster : null;
-  const categorySlug = master
-    ? getMasterProductCategorySlug(
-        master as Parameters<typeof getMasterProductCategorySlug>[0]
-      )
-    : null;
-  const rawMetadata = readSafeOwnProp(master, 'metadata');
-  const currency = resolveListingPriceCurrency({
-    categorySlug,
-    currency: matchedOffer?.currency,
-    offers: safeOffers,
-    metadata: isPlainRecord(rawMetadata) ? rawMetadata : null,
-    master: master as Parameters<
-      typeof resolveListingPriceCurrency
-    >[0]['master'],
-  });
-  const minFloor = resolveHeroListingPriceFloorVnd({
-    masterProduct: master as Parameters<
-      typeof resolveHeroListingPriceFloorVnd
-    >[0]['masterProduct'],
-    offerTitle: matchedOffer?.title,
-    offerUrl: matchedOffer?.url,
-    currency,
-  });
-  const safeAnalysisPrice = sanitizeHeroInspectorPriceVnd(
-    readSafeOwnProp(rawAnalysis, 'price_current'),
-    currency
-  );
-  if (safeAnalysisPrice < minFloor) {
-    return null;
-  }
-
-  const inStockOffers = safeOffers.filter((o) => isOfferCurrent(o));
-  const plausibilityOffers =
-    inStockOffers.length > 0 ? inStockOffers : safeOffers;
-  const implausibleOfferIds = implausiblyLowOfferIds(plausibilityOffers);
-
-  const safeBestPrice = resolveHeroInspectBestPriceVnd(inspectResult);
-  if (
-    safeBestPrice >= MINIMUM_EARBUDS_PRICE_FLOOR_VND &&
-    safeAnalysisPrice < safeBestPrice * IMPLAUSIBLY_LOW_RATIO
-  ) {
-    return null;
-  }
-  const rawAnalysisProductId = readSafeOwnProp(rawAnalysis, 'product_id');
-  const analysisProductId =
-    typeof rawAnalysisProductId === 'string' ? rawAnalysisProductId : '';
-  if (
-    isOfferImplausiblyLowAgainstInStock(
-      {
-        id: analysisProductId,
-        price_current: safeAnalysisPrice,
-      },
-      plausibilityOffers,
-      implausibleOfferIds
-    )
-  ) {
-    return null;
-  }
-
-  if (!matchedOffer) {
-    const pricedPlausibleInStock = plausibleOffers(inStockOffers).filter(
-      (o) =>
-        o.implausiblyLow !== true &&
-        sanitizeHeroInspectorPriceVnd(o.price_current, currency) >= minFloor
-    );
-    if (safeOffers.length > 0 && pricedPlausibleInStock.length === 0) {
-      return null;
-    }
-    const analysisCanonicalId = normalizeOfferId(analysisProductId);
-    const linkedOffer = safeOffers.find(
-      (o) =>
-        o.id === analysisProductId ||
-        (analysisCanonicalId !== '' &&
-          normalizeOfferId(o.id) === analysisCanonicalId)
-    );
-    if (
-      linkedOffer &&
-      (isOfferUnavailable(linkedOffer) ||
-        linkedOffer.implausiblyLow === true ||
-        sanitizeHeroInspectorPriceVnd(linkedOffer.price_current, currency) <
-          minFloor ||
-        isOfferImplausiblyLowAgainstInStock(
-          linkedOffer,
-          plausibilityOffers,
-          implausibleOfferIds
-        ))
-    ) {
-      return null;
-    }
-    return analysis;
-  }
-
-  if (isOfferUnavailable(matchedOffer)) {
-    return null;
-  }
-  const safeOfferPrice = sanitizeHeroInspectorPriceVnd(
-    matchedOffer.price_current,
-    currency
-  );
-  if (safeOfferPrice < minFloor) {
-    return null;
-  }
-  if (matchedOffer.implausiblyLow === true) {
-    return null;
-  }
-  if (
-    safeBestPrice >= MINIMUM_EARBUDS_PRICE_FLOOR_VND &&
-    safeOfferPrice < safeBestPrice * IMPLAUSIBLY_LOW_RATIO
-  ) {
-    return null;
-  }
-
-  const candidate = {
-    id: matchedOffer.id,
-    price_current: safeOfferPrice,
-    availability: matchedOffer.availability ?? null,
-  };
-  if (
-    isOfferImplausiblyLowAgainstInStock(
-      candidate,
-      plausibilityOffers,
-      implausibleOfferIds
-    )
-  ) {
-    return null;
-  }
-
-  const matchedCanonicalId = normalizeOfferId(matchedOffer.id);
-  const peerReferenceOffers = plausibleOffers(
-    plausibilityOffers.filter((o) => {
-      if (
-        (o.id === matchedOffer.id ||
-          (matchedCanonicalId !== '' &&
-            normalizeOfferId(o.id) === matchedCanonicalId)) &&
-        sanitizeHeroInspectorPriceVnd(o.price_current, currency) ===
-          safeOfferPrice
-      ) {
-        return false;
-      }
-      return true;
-    })
-  );
-  if (isImplausiblyLowPrice(safeOfferPrice, peerReferenceOffers)) {
-    return null;
-  }
-
-  return analysis;
-}
-
-export interface HeroUrlLookupCallbacks {
-  readonly isMounted?: () => boolean;
-  readonly onStart: () => void;
-  readonly onSuccess: (data: UrlInspectionResult) => void;
-  readonly onError: (message: string) => void;
-  readonly onClearLoading: () => void;
-  readonly fallbackLookupFailedMessage: string;
-  readonly fallbackConnectionMessage: string;
-}
-
-function isHeroAbortError(err: unknown): boolean {
-  try {
-    return (
-      typeof err === 'object' &&
-      err !== null &&
-      'name' in err &&
-      (err as { name?: unknown }).name === 'AbortError'
-    );
-  } catch {
-    return false;
-  }
-}
-
-function readSafeResponseHeader(resp: Response, name: string): string | null {
+export function readSafeResponseHeader(
+  resp: Response,
+  name: string
+): string | null {
   try {
     const headers = resp.headers;
     if (!headers || typeof headers.get !== 'function') return null;
@@ -1423,101 +825,6 @@ export async function fetchHeroMerchantSuggestions(
   }
 }
 
-/**
- * Fetches URL lookup results for the hero inspector with redirect error mode,
- * abort tracking, bounded JSON reading, JSON error extraction on non-OK
- * responses, unread non-JSON/oversized/aborted stream cancellation, and
- * stale-request guards.
- */
-export async function startHeroUrlLookupFetch(
-  rawInput: string,
-  locale: string,
-  lookupAbortRef: { current: AbortController | null },
-  callbacks: HeroUrlLookupCallbacks
-): Promise<void> {
-  const cleaned = sanitizeHeroInspectInput(
-    rawInput,
-    MAX_HERO_INSPECT_INPUT_LENGTH
-  );
-  if (!cleaned) return;
-  try {
-    lookupAbortRef.current?.abort();
-  } catch {
-    // Ignore abort failures on already-settled controllers.
-  }
-  const controller = new AbortController();
-  lookupAbortRef.current = controller;
-
-  const isCurrent = () =>
-    (callbacks.isMounted ? callbacks.isMounted() : true) &&
-    !controller.signal.aborted &&
-    lookupAbortRef.current === controller;
-
-  callbacks.onStart();
-
-  try {
-    const resp = await fetch(
-      `/api/v1/rate/lookup?q=${encodeURIComponent(cleaned)}&locale=${encodeURIComponent(toFormatLocale(locale))}`,
-      { redirect: 'error', signal: controller.signal }
-    );
-    if (!isCurrent()) {
-      cancelUnreadResponseBody(resp);
-      return;
-    }
-    if (!resp.ok) {
-      const contentType = readSafeResponseHeader(resp, 'content-type') ?? '';
-      if (JSON_CONTENT_TYPE_RE.test(contentType)) {
-        const errPayload = await readBoundedHeroJson(resp);
-        if (!isCurrent()) {
-          return;
-        }
-        const errText = isPlainRecord(errPayload)
-          ? sanitizeInlineText(readSafeOwnProp(errPayload, 'error'), 300, true)
-          : '';
-        throw new Error(errText || callbacks.fallbackLookupFailedMessage);
-      }
-      cancelUnreadResponseBody(resp);
-      throw new Error(callbacks.fallbackLookupFailedMessage);
-    }
-    const json = await readBoundedHeroJson(resp);
-    if (!isCurrent()) {
-      return;
-    }
-    if (!isPlainRecord(json) || readSafeOwnProp(json, 'ok') !== true) {
-      const errText = isPlainRecord(json)
-        ? sanitizeInlineText(readSafeOwnProp(json, 'error'), 300, true)
-        : '';
-      throw new Error(errText || callbacks.fallbackLookupFailedMessage);
-    }
-    const sanitizedData = sanitizeHeroInspectResult(
-      readSafeOwnProp(json, 'data')
-    );
-    if (!sanitizedData) {
-      throw new Error(callbacks.fallbackLookupFailedMessage);
-    }
-    callbacks.onSuccess(sanitizedData);
-  } catch (err) {
-    if (
-      (callbacks.isMounted && !callbacks.isMounted()) ||
-      controller.signal.aborted ||
-      isHeroAbortError(err) ||
-      lookupAbortRef.current !== controller
-    ) {
-      return;
-    }
-    callbacks.onError(
-      err instanceof Error ? err.message : callbacks.fallbackConnectionMessage
-    );
-  } finally {
-    if (lookupAbortRef.current === controller) {
-      lookupAbortRef.current = null;
-      if (!callbacks.isMounted || callbacks.isMounted()) {
-        callbacks.onClearLoading();
-      }
-    }
-  }
-}
-
 export default function HeroSearchInspector({
   initialProducts,
   initialMerchants,
@@ -1527,8 +834,6 @@ export default function HeroSearchInspector({
 }: HeroSearchInspectorProps) {
   const router = useRouter();
   const t = useTranslations('heroSearch');
-  const tVerdict = useTranslations('priceVerdict');
-  const tStarRating = useTranslations('starRating');
   const locale = useLocale();
   const radarIndex = useDealRadarIndex();
   const safeInitialProducts = useMemo(
@@ -1579,21 +884,17 @@ export default function HeroSearchInspector({
   );
   const [activeIndex, setActiveIndex] = useState(-1);
 
-  const [inspectQuery, setInspectQuery] = useState('');
-  const [isInspecting, setIsInspecting] = useState(false);
-  const [inspectError, setInspectError] = useState<string | null>(null);
-  const [inspectResult, setInspectResult] =
-    useState<UrlInspectionResult | null>(() =>
-      sanitizeHeroInspectResult(initialInspectResult)
-    );
-  const heroDiscountAnalysis =
-    resolveHeroInspectDiscountAnalysis(inspectResult);
+  const [inspectQueryDraft, setInspectQueryDraft] = useState('');
+  const [inspectResultCache, setInspectResultCache] =
+    useState<UrlInspectionResult | null>(initialInspectResult);
+  const [pendingInspectRequest, setPendingInspectRequest] =
+    useState<HeroInspectPendingRequest | null>(null);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
-  const lookupAbortRef = useRef<AbortController | null>(null);
   const merchantAbortRef = useRef<AbortController | null>(null);
   const merchantTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const inspectSeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -1612,12 +913,6 @@ export default function HeroSearchInspector({
         merchantAbortRef.current = null;
       } catch {
         // Ignore merchant abort failures on unmount.
-      }
-      try {
-        lookupAbortRef.current?.abort();
-        lookupAbortRef.current = null;
-      } catch {
-        // Ignore lookup abort failures on unmount.
       }
     };
   }, []);
@@ -1765,32 +1060,17 @@ export default function HeroSearchInspector({
     }
   };
 
-  const runUrlInspection = async (targetInput: string) => {
+  const triggerUrlInspection = (targetInput: string) => {
     const cleaned = sanitizeHeroInspectInput(
       targetInput,
       MAX_HERO_INSPECT_INPUT_LENGTH
     );
     if (!cleaned) return;
-    await startHeroUrlLookupFetch(cleaned, locale, lookupAbortRef, {
-      isMounted: () => mountedRef.current,
-      onStart: () => {
-        setMode('inspect');
-        setInspectQuery(cleaned);
-        setIsInspecting(true);
-        setInspectError(null);
-      },
-      onSuccess: (data) => {
-        setInspectResult(data);
-      },
-      onError: (message) => {
-        setInspectError(message);
-      },
-      onClearLoading: () => {
-        setIsInspecting(false);
-      },
-      fallbackLookupFailedMessage: t('errLookupFailed'),
-      fallbackConnectionMessage: t('errServerConnection'),
-    });
+    const seq = inspectSeqRef.current + 1;
+    inspectSeqRef.current = seq;
+    setInspectQueryDraft(cleaned);
+    setPendingInspectRequest({ query: cleaned, seq });
+    setMode('inspect');
   };
 
   const activeCategorySlug = useMemo(() => {
@@ -1815,7 +1095,7 @@ export default function HeroSearchInspector({
     // If user pasted a Shopee/Lazada URL directly into the search box, switch to URL Inspector automatically!
     if (isLikelyEcommerceUrl(trimmed)) {
       setIsDropdownOpen(false);
-      void runUrlInspection(trimmed);
+      triggerUrlInspection(trimmed);
       return;
     }
     if (activeIndex >= 0 && activeIndex < filteredProducts.length) {
@@ -1832,11 +1112,6 @@ export default function HeroSearchInspector({
     const searchTarget = `${searchTargetBase}?q=${encodeURIComponent(trimmed)}`;
     setIsDropdownOpen(false);
     navigateSafely(searchTarget);
-  };
-
-  const handleInspectSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    void runUrlInspection(inspectQuery);
   };
 
   const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -1872,9 +1147,12 @@ export default function HeroSearchInspector({
           size="sm"
           wrap
           aria-pressed={mode === 'search'}
-          onClick={() => setMode('search')}
+          onClick={() => {
+            setPendingInspectRequest(null);
+            setMode('search');
+          }}
         >
-          <BsSearch aria-hidden="true" />
+          <HomeSpriteIcon name="search" aria-hidden="true" />
           {t('modeSearchBtn')}
         </Button>
         <Button
@@ -1883,9 +1161,12 @@ export default function HeroSearchInspector({
           size="sm"
           wrap
           aria-pressed={mode === 'inspect'}
-          onClick={() => setMode('inspect')}
+          onClick={() => {
+            setPendingInspectRequest(null);
+            setMode('inspect');
+          }}
         >
-          <BsShieldCheck aria-hidden="true" />
+          <HomeSpriteIcon name="shieldCheck" aria-hidden="true" />
           {t('modeInspectBtn')}
         </Button>
       </div>
@@ -1899,7 +1180,8 @@ export default function HeroSearchInspector({
           >
             <div className="flex items-center gap-[8px]">
               <div className="hidden shrink-0 items-center pl-[8px] sm:flex">
-                <BsSearch
+                <HomeSpriteIcon
+                  name="search"
                   aria-hidden="true"
                   className="text-[20px] text-ink-primary"
                 />
@@ -1940,7 +1222,7 @@ export default function HeroSearchInspector({
                     }}
                     aria-label={t('clearKeywordAria')}
                   >
-                    <BsXLg aria-hidden="true" />
+                    <HomeSpriteIcon name="xLg" aria-hidden="true" />
                   </Button>
                 </div>
               )}
@@ -1972,7 +1254,7 @@ export default function HeroSearchInspector({
                       wrap
                       onClick={() => {
                         setIsDropdownOpen(false);
-                        void runUrlInspection(query);
+                        triggerUrlInspection(query);
                       }}
                       className="shrink-0"
                     >
@@ -2008,7 +1290,7 @@ export default function HeroSearchInspector({
                         wrap
                         onClick={() => {
                           setIsDropdownOpen(false);
-                          void runUrlInspection(query);
+                          triggerUrlInspection(query);
                         }}
                       >
                         {t('inspectTabLinkBtn')}
@@ -2021,8 +1303,6 @@ export default function HeroSearchInspector({
                       const keySpecs = (item.key_specs || {}) as KeySpecs;
                       const thumb = productImageUrl(item);
                       const categorySlug = getMasterProductCategorySlug(item);
-                      const specTemplate =
-                        getCategorySpecTemplate(categorySlug);
                       const entityType = resolveHeroItemEntityType(item);
                       const isOrganization = entityType === 'organization';
                       const isPlace = entityType === 'place';
@@ -2111,10 +1391,11 @@ export default function HeroSearchInspector({
                               </div>
                               <div className="flex flex-wrap items-center gap-[8px] text-[13px] text-fg-muted">
                                 <Badge variant="secondary">{item.brand}</Badge>
-                                {specTemplate.keySpecs.includes('chip') &&
+                                {heroCategoryShowsChipSpec(categorySlug) &&
                                   keySpecs.chip && (
                                     <span>
-                                      <BsCpu
+                                      <HomeSpriteIcon
+                                        name="cpu"
                                         aria-hidden="true"
                                         className="mr-[4px] inline"
                                       />
@@ -2124,15 +1405,17 @@ export default function HeroSearchInspector({
                                       />
                                     </span>
                                   )}
-                                {specTemplate.storage && safeStorageGb > 0 && (
-                                  <span>
-                                    <BsDeviceSsd
-                                      aria-hidden="true"
-                                      className="mr-[4px] inline"
-                                    />
-                                    {safeStorageGb}GB
-                                  </span>
-                                )}
+                                {heroCategoryShowsStorageSpec(categorySlug) &&
+                                  safeStorageGb > 0 && (
+                                    <span>
+                                      <HomeSpriteIcon
+                                        name="deviceSsd"
+                                        aria-hidden="true"
+                                        className="mr-[4px] inline"
+                                      />
+                                      {safeStorageGb}GB
+                                    </span>
+                                  )}
                                 {rating > 0 && (
                                   <StarRating value={rating} size="sm" />
                                 )}
@@ -2246,525 +1529,19 @@ export default function HeroSearchInspector({
           )}
         </div>
       ) : (
-        /* Mode 2: URL / Link Inspector */
-        <div>
-          <form
-            onSubmit={handleInspectSubmit}
-            className="search-wrap rounded-[12px] border-[1px] border-solid border-ink-danger bg-surface p-[8px] shadow-md"
-          >
-            <div className="flex items-center gap-[8px]">
-              <div className="hidden shrink-0 items-center pl-[8px] sm:flex">
-                <BsLink45Deg
-                  aria-hidden="true"
-                  className="text-[24px] text-ink-danger"
-                />
-              </div>
-              <div className="min-w-0 flex-1">
-                <Input
-                  type="text"
-                  value={inspectQuery}
-                  onChange={(e) =>
-                    setInspectQuery(
-                      sanitizeHeroSearchInput(
-                        e.target.value,
-                        MAX_HERO_INSPECT_INPUT_LENGTH
-                      )
-                    )
-                  }
-                  className="font-medium placeholder:text-fg-muted!"
-                  placeholder={t('inspectPlaceholder')}
-                  aria-label={t('inspectAriaLabel')}
-                />
-              </div>
-              {inspectQuery && (
-                <div className="shrink-0">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    onClick={() => {
-                      setInspectQuery('');
-                      setInspectResult(null);
-                      setInspectError(null);
-                    }}
-                    aria-label={t('clearUrlAria')}
-                  >
-                    <BsXLg aria-hidden="true" />
-                  </Button>
-                </div>
-              )}
-              <div className="shrink-0">
-                <Button
-                  type="submit"
-                  variant="primary"
-                  size="default"
-                  disabled={isInspecting}
-                >
-                  {isInspecting ? t('inspectingBtn') : t('inspectNowBtn')}
-                </Button>
-              </div>
-            </div>
-          </form>
-
-          {/* Sample One-Click Inspection Chips */}
-          <div className="mt-[8px] flex flex-wrap items-center justify-center gap-[8px]">
-            <span className="text-[13px] text-fg-secondary">
-              {t('sampleLinksLabel')}
-            </span>
-            {SAMPLE_INSPECT_LINKS.map((sample) => (
-              <Button
-                key={sample.label}
-                type="button"
-                variant="outline"
-                size="sm"
-                wrap
-                onClick={() => void runUrlInspection(sample.value)}
-              >
-                <BsLightningChargeFill
-                  aria-hidden="true"
-                  className="text-ink-warning"
-                />
-                {sample.label}
-              </Button>
-            ))}
-          </div>
-
-          {inspectError && (
-            <div
-              role="alert"
-              className="mt-[16px] mb-[0px] rounded-[14px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg px-[16px] py-[12px] text-[14px] font-medium text-status-bad-fg"
-            >
-              {inspectError}
-            </div>
-          )}
-
-          {/* Instant URL Inspection Result Card */}
-          {inspectResult && (
-            <Card className="mt-[16px] overflow-hidden shadow-xl">
-              <div className="flex flex-wrap items-center justify-between gap-[8px] border-b-[1px] border-solid border-border-subtle bg-elevated px-[24px] py-[16px]">
-                <div className="flex items-center gap-[8px]">
-                  <BsShieldCheck
-                    aria-hidden="true"
-                    className="text-[20px] text-ink-success"
-                  />
-                  <span className="font-bold text-fg-primary">
-                    {t('resultCardHeader')}
-                  </span>
-                </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setInspectResult(null)}
-                >
-                  {t('closeBtn')}
-                </Button>
-              </div>
-
-              <div className="p-[24px]">
-                {inspectResult.masterProduct ? (
-                  <div className="grid grid-cols-1 items-center gap-[24px] lg:grid-cols-12">
-                    <div className="min-w-0 lg:col-span-7">
-                      <div className="flex items-start gap-[16px]">
-                        {firstImageUrl(inspectResult.masterProduct.images) && (
-                          <ProductImage
-                            src={
-                              firstImageUrl(
-                                inspectResult.masterProduct.images
-                              ) ?? undefined
-                            }
-                            fallbackSrcs={usableImageUrls(
-                              inspectResult.masterProduct.images
-                            )}
-                            fallback={null}
-                            alt={resolveHeroProductDisplayName(
-                              inspectResult.masterProduct,
-                              locale,
-                              {
-                                categorySlug: getMasterProductCategorySlug(
-                                  inspectResult.masterProduct
-                                ),
-                              }
-                            )}
-                            className="h-[84px] w-[84px] shrink-0 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-elevated object-contain p-[8px]"
-                          />
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <div className="mb-[4px] flex flex-wrap items-center gap-[8px]">
-                            <Badge variant="brand">
-                              {inspectResult.masterProduct.brand}
-                            </Badge>
-                            {inspectResult.parsedUrl?.platform && (
-                              <Badge variant="danger" className="uppercase">
-                                {inspectResult.parsedUrl.platform}
-                              </Badge>
-                            )}
-                            {heroDiscountAnalysis && (
-                              <Badge
-                                variant={
-                                  heroDiscountAnalysis.verdict ===
-                                  'fake_discount'
-                                    ? 'danger'
-                                    : heroDiscountAnalysis.verdict ===
-                                        'suspicious_discount'
-                                      ? 'warning'
-                                      : heroDiscountAnalysis.verdict ===
-                                          'genuine_deal'
-                                        ? 'success'
-                                        : 'secondary'
-                                }
-                              >
-                                {
-                                  discountVerdictCopy(
-                                    tVerdict,
-                                    heroDiscountAnalysis,
-                                    locale
-                                  ).label
-                                }
-                              </Badge>
-                            )}
-                            <RadarBadge
-                              signal={
-                                inspectResult.radarSignal ??
-                                getRadarSignal(
-                                  radarIndex,
-                                  inspectResult.masterProduct.slug
-                                )
-                              }
-                            />
-                          </div>
-
-                          <h2 className="mt-[0px]! mb-[4px]! text-[20px]! leading-[1.3]! font-bold! text-fg-primary!">
-                            <Link
-                              href={getMasterProductHref(
-                                inspectResult.masterProduct
-                              )}
-                              data-slot="link"
-                              className="inline-flex min-h-[24px] items-center text-fg-primary no-underline hover:text-ink-primary"
-                            >
-                              {resolveHeroProductDisplayName(
-                                inspectResult.masterProduct,
-                                locale,
-                                {
-                                  categorySlug: getMasterProductCategorySlug(
-                                    inspectResult.masterProduct
-                                  ),
-                                }
-                              )}
-                            </Link>
-                          </h2>
-
-                          {(() => {
-                            const inspectMaster = inspectResult.masterProduct;
-                            const inspectCategorySlug =
-                              getMasterProductCategorySlug(inspectMaster);
-                            const inspectEntityType =
-                              resolveHeroItemEntityType(inspectMaster);
-                            if (inspectEntityType === 'organization') {
-                              return null;
-                            }
-                            const inspectCurrency = resolveListingPriceCurrency(
-                              {
-                                categorySlug: inspectCategorySlug,
-                                currency:
-                                  inspectResult.matchedOffer?.currency ??
-                                  inspectResult.allOffers?.find(
-                                    (o) => o?.currency
-                                  )?.currency,
-                                metadata: inspectMaster.metadata,
-                                master: inspectMaster,
-                              }
-                            );
-                            const safeBestPrice =
-                              resolveHeroInspectBestPriceVnd(inspectResult);
-                            const safeLowestEver =
-                              inspectCurrency === 'VND'
-                                ? sanitizeHeroInspectorPriceVnd(
-                                    inspectResult.priceHistory?.lowestEverPrice,
-                                    inspectCurrency
-                                  )
-                                : 0;
-                            return (
-                              <div
-                                className={`rate-tabular mb-[4px] text-[20px] font-bold ${
-                                  safeBestPrice > 0
-                                    ? 'text-ink-danger'
-                                    : 'text-fg-muted'
-                                }`}
-                              >
-                                {t('bestPriceLabel')}{' '}
-                                {formatHeroInspectorPriceVnd(
-                                  safeBestPrice,
-                                  locale,
-                                  {
-                                    currency: inspectCurrency,
-                                    categorySlug: inspectCategorySlug,
-                                    priceUnit:
-                                      (
-                                        inspectMaster as {
-                                          price_unit?: string | null;
-                                        }
-                                      ).price_unit ?? undefined,
-                                  }
-                                )}
-                                {safeLowestEver > 0 && (
-                                  <span className="ml-[8px] text-[13px] font-semibold text-ink-success">
-                                    {t('lowestEverPriceLabel', {
-                                      price: formatNumber(
-                                        safeLowestEver,
-                                        locale
-                                      ),
-                                    })}
-                                  </span>
-                                )}
-                              </div>
-                            );
-                          })()}
-
-                          {heroDiscountAnalysis && (
-                            <p className="mb-[0px]! text-[13px]! leading-[1.5]! text-fg-muted!">
-                              {
-                                discountVerdictCopy(
-                                  tVerdict,
-                                  heroDiscountAnalysis,
-                                  locale
-                                ).explanation
-                              }
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="min-w-0 lg:col-span-5">
-                      <Card tone="elevated" className="p-[16px]">
-                        {inspectResult.merchantProfile &&
-                          (() => {
-                            const trustBadge = resolveHeroMerchantTrustBadge(
-                              inspectResult.merchantProfile
-                            );
-                            return (
-                              <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px] border-b-[1px] border-solid border-border-subtle pb-[8px]">
-                                <div className="text-[13px]">
-                                  <span className="text-fg-muted">
-                                    {t('merchantLabel')}{' '}
-                                  </span>
-                                  <Link
-                                    href={`/merchants/${inspectResult.merchantProfile.id}`}
-                                    data-slot="link"
-                                    className="inline-flex min-h-[24px] items-center font-bold text-fg-primary no-underline hover:text-ink-primary"
-                                  >
-                                    <ContentText
-                                      text={inspectResult.merchantProfile.name}
-                                      locale={locale}
-                                    />
-                                  </Link>
-                                  {inspectResult.merchantProfile
-                                    .is_official && (
-                                    <BsCheckCircleFill
-                                      role="img"
-                                      aria-label={t('officialMallBadge')}
-                                      className="ml-[4px] inline text-ink-success"
-                                    />
-                                  )}
-                                </div>
-                                {trustBadge == null ? (
-                                  <Badge variant="secondary">
-                                    {t('trustBadgeNoData')}
-                                  </Badge>
-                                ) : (
-                                  <Badge variant={trustBadge.variant}>
-                                    {t('trustBadge', {
-                                      score: trustBadge.score,
-                                    })}
-                                  </Badge>
-                                )}
-                              </div>
-                            );
-                          })()}
-
-                        {inspectResult.reviewSummary &&
-                          (() => {
-                            const reviewAuth =
-                              resolveHeroReviewAuthenticityDisplay(
-                                inspectResult.reviewSummary,
-                                locale,
-                                {
-                                  formatAuthentic: (values) =>
-                                    t('aiReviewAuthValue', values),
-                                  emptyLabel: tStarRating('empty'),
-                                }
-                              );
-                            if (!reviewAuth) return null;
-                            return (
-                              <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px] text-[13px]">
-                                <span className="text-fg-muted">
-                                  {t('aiReviewAuthLabel')}
-                                </span>
-                                <span className={reviewAuth.className}>
-                                  {reviewAuth.text}
-                                </span>
-                              </div>
-                            );
-                          })()}
-
-                        <div className="flex flex-wrap gap-[8px]">
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            wrap
-                            asChild
-                            className="flex-1"
-                          >
-                            <Link
-                              href={getMasterProductHref(
-                                inspectResult.masterProduct
-                              )}
-                            >
-                              {t('viewSpecsAndHistoryBtn')}
-                              <BsArrowRight aria-hidden="true" />
-                            </Link>
-                          </Button>
-                          <Button
-                            variant="outline-primary"
-                            size="sm"
-                            wrap
-                            asChild
-                          >
-                            <Link
-                              href={`/inspect?q=${encodeURIComponent(inspectQuery)}`}
-                            >
-                              {t('auditReportBtn')}
-                            </Link>
-                          </Button>
-                          {inspectResult.merchantProfile && (
-                            <Button variant="outline" size="sm" wrap asChild>
-                              <Link
-                                href={`/merchants/${inspectResult.merchantProfile.id}`}
-                              >
-                                {t('shopProfileBtn')}
-                              </Link>
-                            </Button>
-                          )}
-                        </div>
-                      </Card>
-                    </div>
-                  </div>
-                ) : inspectResult.merchantProfile ? (
-                  <div className="flex flex-col items-start justify-between gap-[16px] md:flex-row md:items-center">
-                    <div>
-                      <div className="mb-[4px] flex flex-wrap items-center gap-[8px]">
-                        <Badge variant="brand" className="uppercase">
-                          {inspectResult.merchantProfile.platform}
-                        </Badge>
-                        {inspectResult.merchantProfile.is_official && (
-                          <Badge variant="success">
-                            {t('officialMallBadge')}
-                          </Badge>
-                        )}
-                        {(() => {
-                          const trustBadge = resolveHeroMerchantTrustBadge(
-                            inspectResult.merchantProfile
-                          );
-                          return trustBadge == null ? (
-                            <Badge variant="secondary">
-                              {t('trustBadgeNoData')}
-                            </Badge>
-                          ) : (
-                            <Badge variant={trustBadge.variant}>
-                              {t('trustBadge', { score: trustBadge.score })}
-                            </Badge>
-                          );
-                        })()}
-                      </div>
-                      <h2 className="mt-[0px]! mb-[4px]! flex items-center gap-[8px] text-[20px]! leading-[1.3]! font-bold! text-fg-primary!">
-                        <BsShop
-                          aria-hidden="true"
-                          className="shrink-0 text-ink-primary"
-                        />
-                        <ContentText
-                          text={inspectResult.merchantProfile.name}
-                          locale={locale}
-                        />
-                      </h2>
-                      <div className="text-[13px] text-fg-muted">
-                        {/* No analysed reviews: no review risk number
-                            (DOS/Rate#1258). */}
-                        {/* No DOSafe score: no number either (DOS/Rate#1465). */}
-                        {(() => {
-                          const profile = inspectResult.merchantProfile;
-                          const scam = knownDosafeRiskScore(profile);
-                          const b = (chunks: React.ReactNode) => (
-                            <strong>{chunks}</strong>
-                          );
-                          if (
-                            hasReviewRiskEvidence(profile.review_risk_breakdown)
-                          ) {
-                            return scam == null
-                              ? t.rich('merchantRiskLineNoScam', {
-                                  review: profile.review_risk_score,
-                                  b,
-                                })
-                              : t.rich('merchantRiskLine', {
-                                  scam,
-                                  review: profile.review_risk_score,
-                                  b,
-                                });
-                          }
-                          return scam == null
-                            ? t.rich('merchantRiskLineNoData', { b })
-                            : t.rich('merchantRiskLineNoReviews', { scam, b });
-                        })()}{' '}
-                        •{' '}
-                        <strong>
-                          {t('trackingProductsCount', {
-                            count: sanitizeHeroInspectorCount(
-                              inspectResult.merchantProfile.product_count
-                            ),
-                          })}
-                        </strong>
-                      </div>
-                    </div>
-                    <Button variant="primary" size="default" wrap asChild>
-                      <Link
-                        href={`/merchants/${inspectResult.merchantProfile.id}`}
-                      >
-                        {t('openMerchantProfileBtn')}
-                      </Link>
-                    </Button>
-                  </div>
-                ) : (
-                  <div className="flex flex-col items-start justify-between gap-[16px] md:flex-row md:items-center">
-                    <div>
-                      <h5 className="mt-[0px]! mb-[4px]! flex items-center gap-[8px] text-[18px]! leading-[1.35]! font-bold! text-fg-primary!">
-                        <BsExclamationTriangleFill
-                          aria-hidden="true"
-                          className="shrink-0 text-ink-warning"
-                        />
-                        {t('unmatchedHeading')}
-                      </h5>
-                      <p className="mb-[0px]! text-[13px]! leading-[1.5]! text-fg-muted!">
-                        {t('unmatchedDesc')}
-                      </p>
-                    </div>
-                    <Button
-                      variant="outline-primary"
-                      size="default"
-                      wrap
-                      asChild
-                    >
-                      <Link
-                        href={`/smartphones?q=${encodeURIComponent(sanitizeHeroInspectInput(inspectResult.query, MAX_HERO_QUERY_LENGTH))}`}
-                      >
-                        {t('searchInSmartphonesBtn')}
-                      </Link>
-                    </Button>
-                  </div>
-                )}
-              </div>
-            </Card>
-          )}
-        </div>
+        /* Mode 2: URL / Link Inspector (lazy-loaded on demand, DOS/Rate#3826) */
+        <LazyHeroInspectPanel
+          initialInspectResult={inspectResultCache}
+          initialQuery={inspectQueryDraft}
+          pendingRequest={pendingInspectRequest}
+          onPendingRequestConsumed={(seq) => {
+            setPendingInspectRequest((prev) =>
+              prev?.seq === seq ? null : prev
+            );
+          }}
+          onInspectResultChange={setInspectResultCache}
+          onQueryChange={setInspectQueryDraft}
+        />
       )}
     </div>
   );

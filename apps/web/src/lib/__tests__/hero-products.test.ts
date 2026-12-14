@@ -327,9 +327,11 @@ async function testHeroSearchInspector() {
     formatHeroInspectorPriceVnd,
     resolveHeroItemEntityType,
     resolveHeroMerchantTrustBadge,
-    resolveHeroReviewAuthenticityDisplay,
     sanitizeHeroInspectorPriceVnd,
   } = await import('../../components/home/HeroSearchInspector');
+  const { default: HeroInspectPanel, resolveHeroReviewAuthenticityDisplay } =
+    await import('../../components/home/HeroInspectPanel');
+  const { HomeCategoryIcon } = await import('../../components/home/HomeIcon');
   const { normalizeTrayItem } =
     await import('../../components/compare/compare-tray');
 
@@ -483,6 +485,32 @@ async function testHeroSearchInspector() {
             timeZone: 'Asia/Ho_Chi_Minh',
           },
           React.createElement(HeroSearchInspector, props)
+        )
+      )
+    );
+  };
+  const renderHeroInspectPanel = (
+    locale: 'vi' | 'en' | 'cs',
+    scope: 'home' | 'contact',
+    props: React.ComponentProps<typeof HeroInspectPanel>
+  ): string => {
+    const fullMessages =
+      locale === 'vi' ? viMessages : locale === 'en' ? enMessages : csMessages;
+    return renderToStaticMarkup(
+      React.createElement(
+        AppRouterContext.Provider,
+        { value: mockRouter },
+        React.createElement(
+          Provider,
+          {
+            locale,
+            messages: pickClientMessages(
+              fullMessages as unknown as Record<string, unknown>,
+              scope
+            ),
+            timeZone: 'Asia/Ho_Chi_Minh',
+          },
+          React.createElement(HeroInspectPanel, props)
         )
       )
     );
@@ -660,11 +688,23 @@ async function testHeroSearchInspector() {
         mode1WarnHtml.includes(fullMessages.heroSearch.trustBadgeNoData)
       );
 
-      // Mode 2 product + high-risk merchant + 0 reviews + 0 VND:
-      const mode2ZeroHtml = renderHero(locale, scope, {
+      // Mode 2 switcher state on HeroSearchInspector + inspection card on HeroInspectPanel:
+      const mode2SwitcherHtml = renderHero(locale, scope, {
         initialProducts: heroProducts,
         initialMerchants: heroMerchants,
         initialMode: 'inspect',
+      });
+      assert.match(
+        mode2SwitcherHtml,
+        switcherBtnPattern(false, fullMessages.heroSearch.modeSearchBtn)
+      );
+      assert.match(
+        mode2SwitcherHtml,
+        switcherBtnPattern(true, fullMessages.heroSearch.modeInspectBtn)
+      );
+
+      // Mode 2 product + high-risk merchant + 0 reviews + 0 VND:
+      const mode2ZeroHtml = renderHeroInspectPanel(locale, scope, {
         initialInspectResult: {
           query: 'https://shopee.vn/item-i.102.999',
           matchedType: 'product_listing',
@@ -711,14 +751,6 @@ async function testHeroSearchInspector() {
           suggestions: [],
         },
       });
-      assert.match(
-        mode2ZeroHtml,
-        switcherBtnPattern(false, fullMessages.heroSearch.modeSearchBtn)
-      );
-      assert.match(
-        mode2ZeroHtml,
-        switcherBtnPattern(true, fullMessages.heroSearch.modeInspectBtn)
-      );
       assert.doesNotMatch(mode2ZeroHtml, /\b0[\s\u00a0]₫/);
       assert.doesNotMatch(mode2ZeroHtml, /100\s*%/);
       assert.ok(mode2ZeroHtml.includes(fullMessages.starRating.empty));
@@ -734,10 +766,7 @@ async function testHeroSearchInspector() {
       assert.doesNotMatch(mode2ZeroHtml, /rounded-pill/);
 
       // Mode 2 shop-only card caution tone (risk_score: 30, trust_score: 70):
-      const mode2ShopWarnHtml = renderHero(locale, scope, {
-        initialProducts: heroProducts,
-        initialMerchants: heroMerchants,
-        initialMode: 'inspect',
+      const mode2ShopWarnHtml = renderHeroInspectPanel(locale, scope, {
         initialInspectResult: {
           query: 'https://shopee.vn/shop/103',
           matchedType: 'merchant',
@@ -772,11 +801,10 @@ async function testHeroSearchInspector() {
 
   // DOS/Rate#2094: entity_type / currency / price_unit preservation, category icons,
   // category-neutral / active-category href, storage_gb gating, and entity-aware HeroSearchInspector.
-  const { BsPhone } = await import('react-icons/bs');
   const phoneIconSvg = renderToStaticMarkup(
-    React.createElement(BsPhone, {
-      'aria-hidden': true,
-      className: 'text-muted',
+    React.createElement(HomeCategoryIcon, {
+      slug: 'smartphones',
+      className: 'text-fg-muted',
     })
   );
 
@@ -996,10 +1024,7 @@ async function testHeroSearchInspector() {
     assert.equal(serviceOnlyHtml.includes(phoneIconSvg), false);
 
     // Mode 2 inspection card for organization hides bestPriceLabel, and PCT formats properly.
-    const mode2OrgHtml = renderHero(locale, 'home', {
-      initialProducts: [],
-      initialMerchants: [],
-      initialMode: 'inspect',
+    const mode2OrgHtml = renderHeroInspectPanel(locale, 'home', {
       initialInspectResult: {
         query: 'Vinhomes',
         matchedType: 'master_product',
@@ -1029,10 +1054,7 @@ async function testHeroSearchInspector() {
       false
     );
 
-    const mode2PctHtml = renderHero(locale, 'home', {
-      initialProducts: [],
-      initialMerchants: [],
-      initialMode: 'inspect',
+    const mode2PctHtml = renderHeroInspectPanel(locale, 'home', {
       initialInspectResult: {
         query: 'Vietcombank Savings 12M',
         matchedType: 'master_product',

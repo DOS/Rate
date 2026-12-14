@@ -8,26 +8,37 @@ import { NextIntlClientProvider, useTranslations } from 'next-intl';
 import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
+import { getCategorySpecTemplate } from '@repo/shared-data/rules';
 import { pickClientMessages } from '../../../lib/client-messages';
 import {
   toHeroProductSuggestions,
   type HeroProductSuggestion,
 } from '../../../lib/hero-products';
 import { formatProductDisplayTitle } from '../../../lib/product-display-title';
+import { ALL_CANONICAL_CATEGORY_SLUGS } from '../../../lib/rate-domain-core';
 import HomeHeroMessages, {
   pickHomeHeroClientMessages,
 } from '../HomeHeroMessages';
 import HomeHeroMessagesProvider from '../HomeHeroMessagesProvider';
 import { compactHomeHeroProducts } from '../compact-hero-products';
 import {
+  HOME_ICON_SPRITE_URL,
+  HOME_SPRITE_ICON_IDS,
   HomeCategoryIcon,
   HomeIcon,
   HomeReviewStars,
+  HomeSpriteIcon,
   type HomeIconName,
 } from '../HomeIcon';
+import {
+  heroCategoryShowsChipSpec,
+  heroCategoryShowsStorageSpec,
+} from '../HeroSearchInspector';
+import { startHeroPendingRequestEffect } from '../HeroInspectPanel';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const homeDir = join(testDir, '..');
+const webRoot = join(testDir, '..', '..', '..', '..');
 
 const IntlProvider = NextIntlClientProvider as React.ComponentType<{
   locale: string;
@@ -75,44 +86,7 @@ const ALL_HOME_ICONS: readonly HomeIconName[] = [
 ];
 
 const ALL_CATEGORY_SLUGS = [
-  'smartphones',
-  'laptops',
-  'tablets',
-  'smartwatches',
-  'earbuds',
-  'tvs',
-  'air-conditioners',
-  'refrigerators',
-  'washing-machines',
-  'air-purifiers',
-  'bank-savings',
-  'banks',
-  'bank-branches',
-  'internet-telecom',
-  'telecom-providers',
-  'supplements',
-  'cosmetics',
-  'spas-aesthetics',
-  'mother-baby',
-  'restaurants',
-  'cafes',
-  'hotels',
-  'real-estate-developers',
-  'homestays',
-  'dental-clinics',
-  'hospitals-clinics',
-  'gyms-fitness',
-  'english-centers',
-  'schools',
-  'credit-cards',
-  'monitors',
-  'cameras',
-  'vps-hosting',
-  'hosting-providers',
-  'real-estate-projects',
-  'real-estate-contractors',
-  'property-management',
-  'chains',
+  ...ALL_CANONICAL_CATEGORY_SLUGS,
   'unknown-category-fallback',
 ] as const;
 
@@ -158,7 +132,7 @@ function renderWithZeroConsoleErrors(element: React.ReactElement): string {
   }
 }
 
-function runTests() {
+async function runTests() {
   // 1. pickHomeHeroClientMessages ships ONLY heroSearch + 10 priceVerdict keys
   //    and excludes shared layout namespaces and product-detail o* verdict keys.
   for (const [locale, fullMessages] of LOCALE_MESSAGES) {
@@ -440,25 +414,100 @@ function runTests() {
   assert.equal(roundTripped[0]?.authentic_review_count, 0);
   assert.equal(roundTripped[1]?.entity_type, 'place');
 
-  // 3. HomeIcon, HomeCategoryIcon, HomeReviewStars render accessible SVGs.
+  // 3. HomeIcon, HomeCategoryIcon, HomeSpriteIcon, HomeReviewStars render
+  //    external SVG sprite <use> references with zero inline <path> payloads.
+  const spritePath = join(webRoot, 'public/img/home-icons.svg');
+  const spriteSrc = readFileSync(spritePath, 'utf8');
+  const symbolMatches = [
+    ...spriteSrc.matchAll(/<symbol\s+id="([^"]+)"\s+viewBox="([^"]+)">/g),
+  ];
+  const symbolIds = symbolMatches.map((m) => m[1]!).sort();
+  const expectedSymbolIds = HOME_SPRITE_ICON_IDS.map(
+    (id) => `home-icon-${id}`
+  ).sort();
+  assert.deepEqual(
+    symbolIds,
+    expectedSymbolIds,
+    'home-icons.svg <symbol> IDs must match HOME_SPRITE_ICON_IDS 1-to-1'
+  );
+  for (const match of symbolMatches) {
+    assert.equal(
+      match[2],
+      '0 0 16 16',
+      `home-icons.svg symbol "${match[1]}" must preserve 0 0 16 16 viewBox`
+    );
+  }
+  assert.equal(
+    /<script\b|\bon[a-z]+\s*=/i.test(spriteSrc),
+    false,
+    'home-icons.svg must contain zero <script> tags or inline event handlers'
+  );
+
   for (const name of ALL_HOME_ICONS) {
     const html = renderToStaticMarkup(
       React.createElement(HomeIcon, { name, className: 'w-4 h-4' })
     );
     assert.ok(html.includes('<svg'), `HomeIcon("${name}") must render <svg>`);
     assert.ok(
+      html.includes(`href="${HOME_ICON_SPRITE_URL}#home-icon-`),
+      `HomeIcon("${name}") must reference ${HOME_ICON_SPRITE_URL} sprite symbol`
+    );
+    assert.equal(
+      html.includes('<path'),
+      false,
+      `HomeIcon("${name}") must not inline <path> data in SSR HTML`
+    );
+    assert.ok(
       html.includes('aria-hidden="true"'),
       `HomeIcon("${name}") must set aria-hidden="true"`
     );
   }
+
+  for (const iconKey of HOME_SPRITE_ICON_IDS) {
+    const html = renderToStaticMarkup(
+      React.createElement(HomeSpriteIcon, {
+        name: iconKey,
+      })
+    );
+    assert.ok(
+      html.includes(`href="${HOME_ICON_SPRITE_URL}#home-icon-${iconKey}"`),
+      `HomeSpriteIcon("${iconKey}") must reference #home-icon-${iconKey}`
+    );
+    assert.ok(
+      html.includes('aria-hidden="true"'),
+      `HomeSpriteIcon("${iconKey}") defaults to decorative aria-hidden="true"`
+    );
+  }
+
+  const labelledIconHtml = renderToStaticMarkup(
+    React.createElement(HomeSpriteIcon, {
+      name: 'checkCircleFill',
+      role: 'img',
+      'aria-label': 'Official Mall',
+    })
+  );
+  assert.ok(labelledIconHtml.includes('role="img"'));
+  assert.ok(labelledIconHtml.includes('aria-label="Official Mall"'));
+  assert.equal(
+    labelledIconHtml.includes('aria-hidden="true"'),
+    false,
+    'HomeSpriteIcon with role="img" and aria-label must not hide from assistive tech'
+  );
 
   for (const slug of ALL_CATEGORY_SLUGS) {
     const html = renderToStaticMarkup(
       React.createElement(HomeCategoryIcon, { slug })
     );
     assert.ok(
-      html.includes('<svg') && html.includes('aria-hidden="true"'),
-      `HomeCategoryIcon("${slug}") must render decorative <svg aria-hidden="true">`
+      html.includes('<svg') &&
+        html.includes(`href="${HOME_ICON_SPRITE_URL}#home-icon-`) &&
+        html.includes('aria-hidden="true"'),
+      `HomeCategoryIcon("${slug}") must render decorative sprite <svg aria-hidden="true">`
+    );
+    assert.equal(
+      html.includes('<path'),
+      false,
+      `HomeCategoryIcon("${slug}") must not inline <path> data`
     );
   }
 
@@ -487,27 +536,237 @@ function runTests() {
   );
   assert.equal((clampedNaN.match(/<svg/g) ?? []).length, 1);
 
-  // 4. Source hygiene on new homepage CWV helper files (no em/en dashes, no /10).
-  for (const file of [
-    'HomeIcon.tsx',
-    'HomeHeroMessages.tsx',
-    'HomeHeroMessagesProvider.tsx',
-    'compact-hero-products.ts',
+  // 4. Home JS headroom guards (DOS/Rate#3826):
+  //    - HomeIcon.tsx is a server-safe module with zero 'use client' and zero react-icons imports.
+  //    - HeroSearchInspector.tsx imports zero react-icons, zero @repo/shared-data/rules,
+  //      and lazy-loads HeroInspectPanel via next/dynamic (ssr: false).
+  //    - HeroInspectPanel.tsx imports zero react-icons.
+  const homeIconSrc = readFileSync(join(homeDir, 'HomeIcon.tsx'), 'utf8');
+  const heroSearchSrc = readFileSync(
+    join(homeDir, 'HeroSearchInspector.tsx'),
+    'utf8'
+  );
+  const heroInspectSrc = readFileSync(
+    join(homeDir, 'HeroInspectPanel.tsx'),
+    'utf8'
+  );
+
+  const stripComments = (src: string) =>
+    src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+  const homeIconCode = stripComments(homeIconSrc);
+  const heroSearchCode = stripComments(heroSearchSrc);
+  const heroInspectCode = stripComments(heroInspectSrc);
+
+  assert.equal(
+    /['"]use client['"]/.test(homeIconCode),
+    false,
+    'HomeIcon.tsx must not carry a "use client" directive'
+  );
+  assert.equal(
+    /react-icons/.test(homeIconCode),
+    false,
+    'HomeIcon.tsx must not import react-icons'
+  );
+  assert.equal(
+    /react-icons/.test(heroSearchCode),
+    false,
+    'HeroSearchInspector.tsx must not import react-icons'
+  );
+  assert.equal(
+    /@repo\/shared-data\/rules/.test(heroSearchCode),
+    false,
+    'HeroSearchInspector.tsx must not statically import @repo/shared-data/rules'
+  );
+  assert.match(
+    heroSearchCode,
+    /dynamic\(\s*\(\)\s*=>\s*import\(['"]\.\/HeroInspectPanel['"]\)\s*,\s*\{[\s\S]*?ssr:\s*false/,
+    'HeroSearchInspector.tsx must lazy-load HeroInspectPanel via next/dynamic with ssr: false'
+  );
+  assert.equal(
+    /^\s*import\s+(?!type\b)[^;\n]*['"]\.\/HeroInspectPanel['"]/m.test(
+      heroSearchCode
+    ),
+    false,
+    'HeroSearchInspector.tsx must not have a static runtime import of HeroInspectPanel'
+  );
+  assert.equal(
+    /react-icons/.test(heroInspectCode),
+    false,
+    'HeroInspectPanel.tsx must not import react-icons'
+  );
+
+  // 5. Parity lock: Mode 1 lightweight chip/storage gating matches getCategorySpecTemplate
+  //    across all canonical category slugs, edge strings, and non-string runtime inputs.
+  for (const slug of [
+    ...ALL_CATEGORY_SLUGS,
+    '',
+    '  SMARTPHONES  ',
+    '  BANK-SAVINGS  ',
+    'EARBUDS',
+    'TVS',
+    '__proto__',
   ]) {
-    const src = readFileSync(join(homeDir, file), 'utf8');
+    const template = getCategorySpecTemplate(slug);
+    assert.equal(
+      heroCategoryShowsChipSpec(slug),
+      template.keySpecs.includes('chip'),
+      `heroCategoryShowsChipSpec("${slug}") must match getCategorySpecTemplate`
+    );
+    assert.equal(
+      heroCategoryShowsStorageSpec(slug),
+      template.storage,
+      `heroCategoryShowsStorageSpec("${slug}") must match getCategorySpecTemplate`
+    );
+  }
+  for (const invalidSlug of [null, undefined, 42, {}, []]) {
+    assert.equal(
+      heroCategoryShowsChipSpec(invalidSlug),
+      true,
+      'heroCategoryShowsChipSpec must safely default to true on non-string inputs'
+    );
+    assert.equal(
+      heroCategoryShowsStorageSpec(invalidSlug),
+      true,
+      'heroCategoryShowsStorageSpec must safely default to true on non-string inputs'
+    );
+  }
+
+  // 5b. StrictMode double-effect lifecycle test for Mode 1 -> Mode 2 pending URL handoff:
+  //     mount #1 starts lookup -> StrictMode cleanup aborts -> remount #2 re-runs lookup,
+  //     clears loading, and consumes pending request once settled.
+  const runPendingLifecycleChecks = async () => {
+    const lastHandledSeqRef = { current: 0 };
+    let mounted = true;
+    let loading = false;
+    const consumedSeqs: number[] = [];
+    const lookupQueries: string[] = [];
+    const pendingResolvers: Array<() => void> = [];
+
+    const pending = { query: 'https://shopee.vn/item-i.1.2', seq: 1 };
+
+    // Mount #1
+    const cleanup1 = startHeroPendingRequestEffect(pending, lastHandledSeqRef, {
+      isMounted: () => mounted,
+      runLookup: (q) => {
+        lookupQueries.push(q);
+        loading = true;
+        return new Promise<void>((resolve) => {
+          pendingResolvers.push(resolve);
+        });
+      },
+      onConsumed: (seq) => consumedSeqs.push(seq),
+      onAbortedCleanup: () => {
+        loading = false;
+      },
+    });
+    assert.equal(lookupQueries.length, 1);
+    assert.equal(loading, true);
+    assert.equal(lastHandledSeqRef.current, 1);
+    assert.deepEqual([...consumedSeqs], []);
+
+    // StrictMode simulated unmount cleanup (Effect 1 sets mounted=false before Effect 2 cleanup)
+    mounted = false;
+    cleanup1();
+    assert.equal(
+      lastHandledSeqRef.current,
+      0,
+      'StrictMode cleanup mid-flight must rewind lastHandledSeqRef so remount re-triggers'
+    );
+    assert.equal(
+      loading,
+      false,
+      'StrictMode cleanup mid-flight must reset loading so button never sticks disabled'
+    );
+    // Resolve aborted first fetch after cleanup
+    pendingResolvers[0]?.();
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.deepEqual(
+      [...consumedSeqs],
+      [],
+      'Aborted mount #1 lookup must not consume pending request'
+    );
+
+    // StrictMode simulated remount #2 with preserved refs and same pendingRequest
+    mounted = true;
+    const cleanup2 = startHeroPendingRequestEffect(pending, lastHandledSeqRef, {
+      isMounted: () => mounted,
+      runLookup: (q) => {
+        lookupQueries.push(q);
+        loading = true;
+        return new Promise<void>((resolve) => {
+          pendingResolvers.push(() => {
+            loading = false;
+            resolve();
+          });
+        });
+      },
+      onConsumed: (seq) => consumedSeqs.push(seq),
+      onAbortedCleanup: () => {
+        loading = false;
+      },
+    });
+    assert.equal(lookupQueries.length, 2, 'Remount #2 must re-run lookup');
+    assert.equal(loading, true);
+    assert.equal(lastHandledSeqRef.current, 1);
+
+    // Settle remount #2 lookup
+    pendingResolvers[1]?.();
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(loading, false);
+    assert.deepEqual(
+      [...consumedSeqs],
+      [1],
+      'Settled remount #2 lookup must consume pending seq 1 once'
+    );
+
+    // Post-settle cleanup (when parent clears pendingRequest to null) must NOT rewind seq
+    cleanup2();
+    assert.equal(
+      lastHandledSeqRef.current,
+      1,
+      'Cleanup after settled lookup must keep lastHandledSeqRef advanced'
+    );
+  };
+
+  await runPendingLifecycleChecks();
+
+  // 6. Source hygiene on homepage CWV files (no em/en dashes, no /10).
+  for (const [label, src] of [
+    ['HomeIcon.tsx', homeIconSrc],
+    ['HeroSearchInspector.tsx', heroSearchSrc],
+    ['HeroInspectPanel.tsx', heroInspectSrc],
+    [
+      'HomeHeroMessages.tsx',
+      readFileSync(join(homeDir, 'HomeHeroMessages.tsx'), 'utf8'),
+    ],
+    [
+      'HomeHeroMessagesProvider.tsx',
+      readFileSync(join(homeDir, 'HomeHeroMessagesProvider.tsx'), 'utf8'),
+    ],
+    [
+      'compact-hero-products.ts',
+      readFileSync(join(homeDir, 'compact-hero-products.ts'), 'utf8'),
+    ],
+    ['home-icons.svg', spriteSrc],
+  ] as const) {
     assert.equal(
       /[\u2013\u2014]|&[mn]dash;/i.test(src),
       false,
-      `${file} must not contain em/en dashes`
+      `${label} must not contain em/en dashes`
     );
     assert.equal(
       /\/10\b/.test(src),
       false,
-      `${file} must not contain /10 score display`
+      `${label} must not contain /10 score display`
     );
   }
 
   console.warn('  home CWV payload helper suite passed');
 }
 
-runTests();
+runTests().catch((err: unknown) => {
+  console.error(err);
+  process.exit(1);
+});
