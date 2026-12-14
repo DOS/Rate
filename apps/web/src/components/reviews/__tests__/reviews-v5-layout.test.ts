@@ -438,43 +438,34 @@ describe('Compact score block, tight histogram, icon-only vote buttons, and hidd
       const downBtn = extractBtn(dict.downvoteTitle);
       const reportBtn = extractBtn(dict.reportTitle);
 
-      // Visible text (stripping <svg> and <span class="sr-only">...</span>) is ONLY the numeric count.
-      const visibleText = (btnHtml: string) =>
-        btnHtml
-          .replace(/<svg[\s\S]*?<\/svg>/g, '')
-          .replace(/<span class="sr-only">[\s\S]*?<\/span>/g, '')
-          .replace(/<[^>]+>/g, '')
-          .trim();
+      // Assert exact button children: <svg aria-hidden="true"> + <span class="sr-only"> + <span aria-hidden="true">count</span>
+      // with zero extra visible text labels or parentheses.
+      const assertIconCountOnly = (
+        btnHtml: string,
+        expectedCount: number,
+        label: string
+      ) => {
+        const match = btnHtml.match(
+          /^<button\b[^>]*><svg\b[^>]*aria-hidden="true"[^>]*>[\s\S]*?<\/svg><span class="sr-only">([^<]*)<\/span>\s*<span aria-hidden="true">(\d+)<\/span><\/button>$/
+        );
+        assert.ok(
+          match,
+          `${locale}: ${label} button must render icon + sr-only label + aria-hidden count only`
+        );
+        assert.ok(
+          match[1]!.includes(String(expectedCount)),
+          `${locale}: ${label} sr-only label includes count ${expectedCount}`
+        );
+        assert.equal(
+          match[2],
+          String(expectedCount),
+          `${locale}: ${label} visible count equals ${expectedCount}`
+        );
+      };
 
-      assert.equal(
-        visibleText(upBtn),
-        '7',
-        `${locale}: upvote button shows count only`
-      );
-      assert.equal(
-        visibleText(downBtn),
-        '2',
-        `${locale}: downvote button shows count only`
-      );
-      assert.equal(
-        visibleText(reportBtn),
-        '1',
-        `${locale}: report button shows count only`
-      );
-
-      // All three buttons include accessible sr-only text and aria-hidden numeric span.
-      assert.match(
-        upBtn,
-        /<span class="sr-only">[^<]*7[^<]*<\/span>\s*<span aria-hidden="true">7<\/span>/
-      );
-      assert.match(
-        downBtn,
-        /<span class="sr-only">[^<]*2[^<]*<\/span>\s*<span aria-hidden="true">2<\/span>/
-      );
-      assert.match(
-        reportBtn,
-        /<span class="sr-only">[^<]*1[^<]*<\/span>\s*<span aria-hidden="true">1<\/span>/
-      );
+      assertIconCountOnly(upBtn, 7, 'upvote');
+      assertIconCountOnly(downBtn, 2, 'downvote');
+      assertIconCountOnly(reportBtn, 1, 'report');
       assert.match(reportBtn, /aria-haspopup="dialog"/);
       assert.match(reportBtn, /aria-expanded="false"/);
     }
@@ -637,6 +628,21 @@ describe('Compact score block, tight histogram, icon-only vote buttons, and hidd
         expertOnlyTabsMatch[0].includes(dict.tabExpert.replace('{count}', '1'))
       );
       assert.doesNotMatch(expertOnlyLoadedHtml, /\bNaN\b/);
+
+      // Case 5: Author still sees their own excluded review (via initialMyReviewIds) so edit/delete remains accessible.
+      const ownerExcludedHtml = renderSection(locale, {
+        authenticReviewCount: 1,
+        ignoredReviewCount: 1,
+        initialMyReviewIds: [fakeReview.id],
+        reviews: [authenticReview, fakeReview],
+      });
+      assert.equal(
+        (ownerExcludedHtml.match(/data-testid="review-card"/g) ?? []).length,
+        2,
+        `${locale}: owner still sees their own excluded review card for edit/delete`
+      );
+      assert.ok(ownerExcludedHtml.includes('data-testid="review-edit-btn"'));
+      assert.ok(ownerExcludedHtml.includes('data-testid="review-delete-btn"'));
     }
   });
 });

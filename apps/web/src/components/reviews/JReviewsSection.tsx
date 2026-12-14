@@ -1068,12 +1068,20 @@ export default function JReviewsSection({
   }, [starCountsProp, sessionAddedReviews, allReviews]);
 
   const counts = useMemo(() => {
-    const visibleReviews = allReviews.filter(isVisibleReview);
+    const isKeptThisSession = (r: ReviewItem) =>
+      Boolean(getOwnRecordValue(sessionInteractedIds, r.id));
+    const isOwned = (r: ReviewItem) => {
+      const idLower = r.id.toLowerCase();
+      return myReviewIds.has(idLower) || sessionOwnedReviewIds.has(idLower);
+    };
+    const visibleReviews = allReviews.filter(
+      (r) => isVisibleReview(r) || isKeptThisSession(r) || isOwned(r)
+    );
     const authenticLoaded = visibleReviews.filter(
       (r) =>
         r.reviewer_type !== 'expert' &&
         r.include_in_rating &&
-        r.helpfulness_weight > 0
+        (r.helpfulness_weight > 0 || isKeptThisSession(r) || isOwned(r))
     ).length;
     const safeAuthenticProp =
       typeof authenticReviewCount === 'number' &&
@@ -1082,7 +1090,7 @@ export default function JReviewsSection({
         ? Math.floor(authenticReviewCount)
         : 0;
     const ignoredInLoaded = allReviews.filter(
-      (r) => !isVisibleReview(r)
+      (r) => !isVisibleReview(r) && !isKeptThisSession(r)
     ).length;
     const safeIgnoredProp =
       typeof ignoredReviewCount === 'number' &&
@@ -1100,7 +1108,14 @@ export default function JReviewsSection({
       ignored: Math.max(ignoredInLoaded, safeIgnoredProp),
       expert,
     };
-  }, [allReviews, authenticReviewCount, ignoredReviewCount]);
+  }, [
+    allReviews,
+    sessionInteractedIds,
+    myReviewIds,
+    sessionOwnedReviewIds,
+    authenticReviewCount,
+    ignoredReviewCount,
+  ]);
 
   // Live JReviews weighted scores based on current review weights
   const liveScores = useMemo(() => {
@@ -1264,10 +1279,11 @@ export default function JReviewsSection({
   const filteredAndSortedReviews = useMemo(() => {
     const kw = searchKeyword.trim().toLowerCase();
     const filtered = activeSourceReviews.filter((r) => {
-      if (
-        !isVisibleReview(r) &&
-        !getOwnRecordValue(sessionInteractedIds, r.id)
-      ) {
+      const idLower = r.id.toLowerCase();
+      const isKept = Boolean(getOwnRecordValue(sessionInteractedIds, r.id));
+      const isOwned =
+        myReviewIds.has(idLower) || sessionOwnedReviewIds.has(idLower);
+      if (!isVisibleReview(r) && !isKept && !isOwned) {
         return false;
       }
 
@@ -1275,8 +1291,7 @@ export default function JReviewsSection({
         if (
           r.reviewer_type === 'expert' ||
           !r.include_in_rating ||
-          (r.helpfulness_weight <= 0 &&
-            !getOwnRecordValue(sessionInteractedIds, r.id))
+          (r.helpfulness_weight <= 0 && !isKept && !isOwned)
         ) {
           return false;
         }
@@ -1331,6 +1346,8 @@ export default function JReviewsSection({
     activeSourceReviews,
     effectiveTab,
     sessionInteractedIds,
+    myReviewIds,
+    sessionOwnedReviewIds,
     sortMode,
     searchKeyword,
     starFilter,

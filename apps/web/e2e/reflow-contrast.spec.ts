@@ -66,22 +66,42 @@ test('the review sort control fits a 320px screen', async ({ page }) => {
   expect(right).toBeLessThanOrEqual(320);
 });
 
-// Reviews excluded from the score are set apart without dimming their text
-// below 4.5:1 (DOS/Rate#811).
-for (const path of [
-  '/smartphones/e2e-excluded-review-phone',
-  '/merchants/excluded-review-store',
-]) {
-  test(`excluded review text meets contrast on ${path}`, async ({ page }) => {
-    expect((await page.goto(path))?.status()).toBe(200);
-    const excluded = page.getByText('shop uy tín, giao nhanh nhận xu').first();
-    await expect(excluded).toBeVisible();
-    await page.waitForLoadState('networkidle');
-    const { violations } = await new AxeBuilder({ page })
-      .withRules(['color-contrast'])
-      .analyze();
-    expect(
-      violations.flatMap((v) => v.nodes.map((n) => n.target.join(' ')))
-    ).toEqual([]);
-  });
-}
+// Product pages hide filtered-out fake/spam reviews from the public review
+// list (DOS/Rate#3839) while still meeting WCAG 4.5:1 color contrast across
+// the summary and remaining UI.
+test('excluded review stays hidden and page meets contrast on /smartphones/e2e-excluded-review-phone', async ({
+  page,
+}) => {
+  expect(
+    (await page.goto('/smartphones/e2e-excluded-review-phone'))?.status()
+  ).toBe(200);
+  await page.waitForLoadState('networkidle');
+  await expect(page.getByText('shop uy tín, giao nhanh nhận xu')).toHaveCount(
+    0
+  );
+  const { violations } = await new AxeBuilder({ page })
+    .withRules(['color-contrast'])
+    .analyze();
+  expect(
+    violations.flatMap((v) => v.nodes.map((n) => n.target.join(' ')))
+  ).toEqual([]);
+});
+
+// Reviews excluded from the score on merchant pages are set apart without
+// dimming their text below 4.5:1 (DOS/Rate#811).
+test('excluded review text meets contrast on /merchants/excluded-review-store', async ({
+  page,
+}) => {
+  expect((await page.goto('/merchants/excluded-review-store'))?.status()).toBe(
+    200
+  );
+  const excluded = page.getByText('shop uy tín, giao nhanh nhận xu').first();
+  await expect(excluded).toBeVisible();
+  await page.waitForLoadState('networkidle');
+  const { violations } = await new AxeBuilder({ page })
+    .withRules(['color-contrast'])
+    .analyze();
+  expect(
+    violations.flatMap((v) => v.nodes.map((n) => n.target.join(' ')))
+  ).toEqual([]);
+});
