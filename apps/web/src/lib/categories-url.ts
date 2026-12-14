@@ -19,7 +19,7 @@ const MAX_CATEGORIES_SEARCH_PARAMS = 128;
 const MAX_MANAGED_GROUP_RAW_LENGTH = 128;
 const MAX_MANAGED_QUERY_RAW_LENGTH = MAX_CATEGORIES_QUERY_LENGTH * 4;
 
-const CANONICAL_CATEGORIES_PATH_RE = /^(?:\/(?:vi|en|cs))?\/categories\/?$/i;
+const CANONICAL_CATEGORIES_PATH_RE = /^(?:\/(vi|en|cs))?\/categories\/?$/i;
 const BIDI_AND_FORMAT_RE =
   /[\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\uFFFD]+/g;
 const HAS_CONTROL_OR_BIDI_RE =
@@ -156,6 +156,19 @@ export function isCategoriesPathname(rawPathname: unknown): boolean {
   return CANONICAL_CATEGORIES_PATH_RE.test(rawPathname.trim());
 }
 
+export function normalizeCategoriesPathname(rawPathname: unknown): string {
+  if (!isCategoriesPathname(rawPathname)) {
+    return CANONICAL_CATEGORIES_PATH;
+  }
+  const match = CANONICAL_CATEGORIES_PATH_RE.exec(
+    (rawPathname as string).trim()
+  );
+  const locale = match?.[1]?.toLowerCase();
+  return locale
+    ? `/${locale}${CANONICAL_CATEGORIES_PATH}`
+    : CANONICAL_CATEGORIES_PATH;
+}
+
 function toBoundedSearchParams(
   search: string | URLSearchParams | null | undefined,
   options?: { readonly includeUnsafeManaged?: boolean }
@@ -267,11 +280,16 @@ export function readCategoriesUrlStateFromLocation(
 export function buildCategoriesHref(
   state: Partial<CategoriesUrlState> | null | undefined,
   options?: {
+    readonly pathname?: string;
     readonly currentSearch?: string | URLSearchParams | null;
     readonly hash?: string;
     readonly allowedGroups?: ReadonlySet<string> | null;
   }
 ): string {
+  const basePath =
+    options?.pathname !== undefined
+      ? normalizeCategoriesPathname(options.pathname)
+      : CANONICAL_CATEGORIES_PATH;
   const params = toBoundedSearchParams(options?.currentSearch);
   params.delete('group');
   params.delete('q');
@@ -291,7 +309,7 @@ export function buildCategoriesHref(
 
   const qs = params.toString();
   const hash = sanitizeUrlHash(options?.hash);
-  return `${CANONICAL_CATEGORIES_PATH}${qs ? `?${qs}` : ''}${hash}`;
+  return `${basePath}${qs ? `?${qs}` : ''}${hash}`;
 }
 
 export function getCategoriesLocationSearchKey(
@@ -342,6 +360,7 @@ export function syncCategoriesHistory(
       q: sanitizeCategorySearchQuery(state?.q),
     };
 
+    const normalizedPathname = normalizeCategoriesPathname(pathname);
     const currentParams = toBoundedSearchParams(search, {
       includeUnsafeManaged: true,
     });
@@ -349,7 +368,7 @@ export function syncCategoriesHistory(
       currentParams.has('group') || currentParams.has('q');
 
     if (
-      pathname === CANONICAL_CATEGORIES_PATH &&
+      pathname === normalizedPathname &&
       !hasManagedParams &&
       cleanState.group === 'all' &&
       cleanState.q === ''
@@ -362,6 +381,7 @@ export function syncCategoriesHistory(
 
     const currentHref = `${pathname}${search}${rawHash}`;
     const nextHref = buildCategoriesHref(cleanState, {
+      pathname: normalizedPathname,
       currentSearch: search,
       hash: rawHash,
       allowedGroups: options?.allowedGroups,

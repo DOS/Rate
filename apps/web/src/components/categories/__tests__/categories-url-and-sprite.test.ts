@@ -532,7 +532,7 @@ function testHistorySyncAndPopState() {
   );
   assert.equal(calls.length, 1);
 
-  // 3b. Locale-prefixed and trailing-slash pathnames canonicalize to /categories
+  // 3b. Locale-prefixed pathnames preserve their locale prefix while normalizing trailing slashes
   assert.deepEqual(
     readCategoriesUrlStateFromLocation({
       pathname: '/en/categories/',
@@ -540,6 +540,7 @@ function testHistorySyncAndPopState() {
     }),
     { group: 'tech', q: 'phone' }
   );
+  const beforeLocaleNoopCount = calls.length;
   assert.equal(
     syncCategoriesHistory(
       { pathname: '/en/categories', search: '', hash: '' },
@@ -547,9 +548,33 @@ function testHistorySyncAndPopState() {
       { group: 'all', q: '' },
       { lastLocationKeyRef: lastKeyRef }
     ),
+    false
+  );
+  assert.equal(calls.length, beforeLocaleNoopCount);
+  assert.equal(lastKeyRef.current, '/en/categories');
+  assert.equal(
+    syncCategoriesHistory(
+      { pathname: '/en/categories', search: '?group=tech', hash: '' },
+      makeHistory(),
+      { group: 'tech', q: '' },
+      { lastLocationKeyRef: lastKeyRef }
+    ),
+    false
+  );
+  assert.equal(calls.length, beforeLocaleNoopCount);
+  assert.equal(
+    syncCategoriesHistory(
+      { pathname: '/en/categories/', search: '?group=tech', hash: '' },
+      makeHistory(),
+      { group: 'tech', q: 'phone' },
+      { lastLocationKeyRef: lastKeyRef }
+    ),
     true
   );
-  assert.equal(calls[calls.length - 1]?.url, '/categories');
+  assert.equal(
+    calls[calls.length - 1]?.url,
+    '/en/categories?group=tech&q=phone'
+  );
   assert.equal(
     syncCategoriesHistory(
       { pathname: '/categories/', search: '?group=tech', hash: '#top\u200B' },

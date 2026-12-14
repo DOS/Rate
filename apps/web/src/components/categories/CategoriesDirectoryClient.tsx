@@ -81,6 +81,8 @@ function formatGroupCount(
   return formatTemplate(copy.groupCountTemplate, { count: formatted });
 }
 
+const QUERY_URL_SYNC_DEBOUNCE_MS = 200;
+
 export default function CategoriesDirectoryClient({
   categories,
   groups,
@@ -94,8 +96,10 @@ export default function CategoriesDirectoryClient({
 }) {
   const [query, setQuery] = useState('');
   const [activeGroup, setActiveGroup] = useState<CategoryGroupFilter>('all');
+  const activeGroupRef = useRef<CategoryGroupFilter>('all');
   const searchInputRef = useRef<HTMLInputElement>(null);
   const lastLocationKeyRef = useRef<string | null>(null);
+  const querySyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const groupLabelMap = useMemo(() => {
     const map = new Map<LeaderboardMacroGroupId, string>();
@@ -132,6 +136,13 @@ export default function CategoriesDirectoryClient({
     [populatedGroupKey]
   );
 
+  const cancelPendingQuerySync = useCallback(() => {
+    if (querySyncTimerRef.current !== null) {
+      clearTimeout(querySyncTimerRef.current);
+      querySyncTimerRef.current = null;
+    }
+  }, []);
+
   const syncUrl = useCallback(
     (nextGroup: CategoryGroupFilter, nextQuery: string) => {
       if (typeof window === 'undefined') return;
@@ -158,6 +169,7 @@ export default function CategoriesDirectoryClient({
       populatedGroupIds
     );
     if (initialUrlState) {
+      activeGroupRef.current = initialUrlState.group;
       setActiveGroup(initialUrlState.group);
       setQuery((prev) =>
         sanitizeCategorySearchQuery(prev) === initialUrlState.q
@@ -170,31 +182,48 @@ export default function CategoriesDirectoryClient({
       });
     }
 
-    return subscribeCategoriesPopState({
+    const unsubscribe = subscribeCategoriesPopState({
       allowedGroups: populatedGroupIds,
       lastLocationKeyRef,
       onStateChange: (nextState) => {
+        cancelPendingQuerySync();
+        activeGroupRef.current = nextState.group;
         setActiveGroup(nextState.group);
         setQuery((prev) =>
           sanitizeCategorySearchQuery(prev) === nextState.q ? prev : nextState.q
         );
       },
     });
-  }, [populatedGroupIds]);
+
+    return () => {
+      cancelPendingQuerySync();
+      unsubscribe();
+    };
+  }, [populatedGroupIds, cancelPendingQuerySync]);
 
   const selectGroup = (nextGroup: CategoryGroupFilter) => {
+    cancelPendingQuerySync();
+    activeGroupRef.current = nextGroup;
     setActiveGroup(nextGroup);
     syncUrl(nextGroup, query);
   };
 
   const handleQueryChange = (nextQuery: string) => {
     setQuery(nextQuery);
-    syncUrl(activeGroup, nextQuery);
+    // Debounce History API writes on rapid typing to avoid browser rate-limit
+    // throttling (especially Safari's 100 calls / 30s SecurityError cap) while
+    // keeping instant client-side category filtering responsive.
+    cancelPendingQuerySync();
+    querySyncTimerRef.current = setTimeout(() => {
+      querySyncTimerRef.current = null;
+      syncUrl(activeGroupRef.current, nextQuery);
+    }, QUERY_URL_SYNC_DEBOUNCE_MS);
   };
 
   const clearSearch = () => {
+    cancelPendingQuerySync();
     setQuery('');
-    syncUrl(activeGroup, '');
+    syncUrl(activeGroupRef.current, '');
     searchInputRef.current?.focus();
   };
 
@@ -230,6 +259,8 @@ export default function CategoriesDirectoryClient({
   }, [filteredCategories, groups]);
 
   const resetFilters = () => {
+    cancelPendingQuerySync();
+    activeGroupRef.current = 'all';
     setQuery('');
     setActiveGroup('all');
     syncUrl('all', '');
