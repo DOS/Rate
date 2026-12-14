@@ -1229,6 +1229,20 @@ export default function BusinessListingsExplorer({
 
   const committedStateRef = useRef<BusinessListingsUrlState>(initialUrlState);
   const prevBusinessSlugRef = useRef(businessSlug);
+  const queryTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearQueryTimeout = useCallback(() => {
+    if (queryTimeoutRef.current !== null) {
+      clearTimeout(queryTimeoutRef.current);
+      queryTimeoutRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearQueryTimeout();
+    };
+  }, [clearQueryTimeout]);
 
   const syncUrlState = useCallback(
     (
@@ -1254,6 +1268,7 @@ export default function BusinessListingsExplorer({
   // between different business profiles, keeping /businesses/[slug] statically cached.
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    clearQueryTimeout();
     const slugChanged = prevBusinessSlugRef.current !== businessSlug;
     prevBusinessSlugRef.current = businessSlug;
     try {
@@ -1279,12 +1294,16 @@ export default function BusinessListingsExplorer({
     } catch {
       // Ignore restricted location access.
     }
-  }, [businessSlug, syncUrlState]);
+    return () => {
+      clearQueryTimeout();
+    };
+  }, [businessSlug, clearQueryTimeout, syncUrlState]);
 
   // Keep explorer filters and sort synced on browser Back/Forward navigation.
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const handlePopState = () => {
+      clearQueryTimeout();
       try {
         if (!isBusinessProfilePathname(window.location.pathname)) {
           return;
@@ -1301,9 +1320,10 @@ export default function BusinessListingsExplorer({
     };
     window.addEventListener('popstate', handlePopState);
     return () => {
+      clearQueryTimeout();
       window.removeEventListener('popstate', handlePopState);
     };
-  }, []);
+  }, [clearQueryTimeout]);
 
   const activeState: BusinessListingsUrlState = useMemo(
     () =>
@@ -1339,19 +1359,26 @@ export default function BusinessListingsExplorer({
 
   const handleQueryChange = (rawValue: string) => {
     setQuery(rawValue);
-    commitState(
-      {
-        q: rawValue,
-        role: activeRole,
-        kind: activeKind,
-        sort: activeSort,
-      },
-      'replace'
-    );
+    clearQueryTimeout();
+    const nextState: BusinessListingsUrlState = {
+      q: rawValue,
+      role: activeRole,
+      kind: activeKind,
+      sort: activeSort,
+    };
+    if (rawValue.trim().length === 0) {
+      commitState(nextState, 'replace');
+      return;
+    }
+    queryTimeoutRef.current = setTimeout(() => {
+      queryTimeoutRef.current = null;
+      commitState(nextState, 'replace');
+    }, 250);
   };
 
   const handleSearchSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    clearQueryTimeout();
     const cleaned = sanitizeBusinessListingsQuery(query);
     setQuery(cleaned);
     commitState(
@@ -1366,6 +1393,7 @@ export default function BusinessListingsExplorer({
   };
 
   const handleClearQuery = () => {
+    clearQueryTimeout();
     setQuery('');
     commitState(
       {
@@ -1379,6 +1407,7 @@ export default function BusinessListingsExplorer({
   };
 
   const handleSelectRole = (nextRole: BusinessListingRoleFilter) => {
+    clearQueryTimeout();
     const safeRole = sanitizeBusinessListingRoleFilter(nextRole);
     setActiveRole(safeRole);
     commitState(
@@ -1393,6 +1422,7 @@ export default function BusinessListingsExplorer({
   };
 
   const handleSelectKind = (nextKind: BusinessListingKindFilter) => {
+    clearQueryTimeout();
     const safeKind = sanitizeBusinessListingKindFilter(nextKind);
     setActiveKind(safeKind);
     commitState(
@@ -1407,6 +1437,7 @@ export default function BusinessListingsExplorer({
   };
 
   const handleSelectSort = (nextSort: BusinessListingsSortKey) => {
+    clearQueryTimeout();
     const safeSort = sanitizeBusinessListingsSort(nextSort);
     setActiveSort(safeSort);
     commitState(
@@ -1421,6 +1452,7 @@ export default function BusinessListingsExplorer({
   };
 
   const handleResetFilters = () => {
+    clearQueryTimeout();
     setQuery('');
     setActiveRole('all');
     setActiveKind('all');
