@@ -16,7 +16,8 @@ import { hasNonIndexableQueryParams } from '@/lib/catalog-listing';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import { getCachedPopulatedCategorySlugs } from '@/server/rate';
 import { listPublicBusinesses } from '@/server/rate/businesses';
-import BusinessDirectoryView from '@/components/business/BusinessDirectoryView';
+import BusinessDirectorySsrFacade from '@/components/business/BusinessDirectorySsrFacade';
+import LazyBusinessDirectoryView from '@/components/business/LazyBusinessDirectoryView';
 import { buildBusinessesDirectoryServerQuery } from '@/components/business/business-directory-url';
 import PageShell from '../components/page-shell';
 
@@ -183,12 +184,21 @@ export default async function BusinessesDirectoryPage({
   return (
     <PageShell locale={lang} populatedCategorySlugs={populatedCategorySlugs}>
       <JsonLd data={businessesStructuredData} />
-      <BusinessDirectoryView
+      <LazyBusinessDirectoryView
         locale={lang}
         initialBusinesses={businesses}
         initialTotal={initialTotal}
         initialQuery={initialUrlState.q}
         initialRoleGroup={initialUrlState.role}
+        ssrFallback={
+          <BusinessDirectorySsrFacade
+            locale={lang}
+            initialBusinesses={businesses}
+            initialTotal={initialTotal}
+            initialQuery={initialUrlState.q}
+            initialRoleGroup={initialUrlState.role}
+          />
+        }
       />
     </PageShell>
   );
