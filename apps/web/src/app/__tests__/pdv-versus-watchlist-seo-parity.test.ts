@@ -92,17 +92,32 @@ function assertNoIndexNoFollow404(
   assertCleanMetadataStrings(meta, label);
 }
 
+function requireMessageString(
+  section: unknown,
+  key: string,
+  label: string
+): string {
+  const value = (section as Record<string, unknown> | undefined)?.[key];
+  assert.equal(
+    typeof value,
+    'string',
+    `${label}: locale key "${key}" must be a string`
+  );
+  return value as string;
+}
+
 function assertWatchlistMetadataParity(
   meta: Metadata,
   expectedLocale: Locale,
   label: string
 ): void {
-  const watchlistMsgs = MESSAGES_BY_LOCALE[expectedLocale].watchlist as Record<
-    string,
-    string
-  >;
-  const expectedTitle = watchlistMsgs.metaTitle;
-  const expectedDescription = watchlistMsgs.metaDescription;
+  const watchlistMsgs = MESSAGES_BY_LOCALE[expectedLocale].watchlist;
+  const expectedTitle = requireMessageString(watchlistMsgs, 'metaTitle', label);
+  const expectedDescription = requireMessageString(
+    watchlistMsgs,
+    'metaDescription',
+    label
+  );
   const expectedCanonical = `${SITE_URL}/watchlist`;
 
   assert.equal(meta.title, expectedTitle, `${label}: title mismatch`);
@@ -387,9 +402,11 @@ describe('PDV 404 noindex, /compare/[versus] 404 & redirect canonical, and /watc
 
       // 1. PDV 404 metadata across vi/en/cs (both legacy null product & item-route not_found)
       for (const locale of LOCALES) {
-        const expectedTitle = (
-          MESSAGES_BY_LOCALE[locale].productDetail as Record<string, string>
-        ).notFoundTitle;
+        const expectedTitle = requireMessageString(
+          MESSAGES_BY_LOCALE[locale].productDetail,
+          'notFoundTitle',
+          `pdv (${locale})`
+        );
 
         itemRouteResult = null;
         productLookupCalls = 0;
@@ -421,12 +438,11 @@ describe('PDV 404 noindex, /compare/[versus] 404 & redirect canonical, and /watc
       itemRouteResult = null;
       for (const [rawLocale, expectedLocale] of NORMALIZATION_CASES) {
         requestedLocales.length = 0;
-        const expectedTitle = (
-          MESSAGES_BY_LOCALE[expectedLocale].productDetail as Record<
-            string,
-            string
-          >
-        ).notFoundTitle;
+        const expectedTitle = requireMessageString(
+          MESSAGES_BY_LOCALE[expectedLocale].productDetail,
+          'notFoundTitle',
+          `pdv (${expectedLocale})`
+        );
         const meta = await pdvMod.generateCategoryProductMetadata(
           Promise.resolve({ locale: rawLocale, slug: 'missing-entity' }),
           '/cafes'
@@ -603,6 +619,11 @@ describe('PDV 404 noindex, /compare/[versus] 404 & redirect canonical, and /watc
             0,
             `versus redirect (${c.label}, ${locale}) must not query compare products`
           );
+          assert.equal(
+            meta.alternates?.languages,
+            undefined,
+            `versus redirect (${c.label}, ${locale}) must omit alternates.languages`
+          );
           assert.deepEqual(
             meta,
             {
@@ -611,11 +632,6 @@ describe('PDV 404 noindex, /compare/[versus] 404 & redirect canonical, and /watc
               },
             },
             `versus redirect (${c.label}, ${locale}) must return canonical-only metadata`
-          );
-          assert.equal(
-            meta.alternates?.languages,
-            undefined,
-            `versus redirect (${c.label}, ${locale}) must omit alternates.languages`
           );
           assertCleanMetadataStrings(
             meta,
