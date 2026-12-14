@@ -1,4 +1,5 @@
 import type { LeaderboardPriceSegment } from '@/lib/rate-domain';
+import { trimOuterChars, trimTrailingChars } from '@/lib/string-trim';
 
 /**
  * Public shareable URL values for the `?segment=` query parameter.
@@ -237,11 +238,11 @@ export function toLeaderboardBrandSlug(brand: unknown): string | null {
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[đĐ]/g, 'd')
     .toLowerCase();
-  const slug = ascii
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, MAX_BRAND_SLUG_LEN)
-    .replace(/-+$/g, '');
+  const dashed = ascii.replace(/[^a-z0-9]+/g, '-');
+  const slug = trimTrailingChars(
+    trimOuterChars(dashed, '-').slice(0, MAX_BRAND_SLUG_LEN),
+    '-'
+  );
 
   if (
     !slug ||
