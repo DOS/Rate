@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'next-intl';
-import { Link } from '@/lib/navigation';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import {
   BAIT_REPORT_REASONS,
   type BaitReportReason,
@@ -375,7 +375,7 @@ function BaitPriceReportDialogCore({
             <span>{feedback.message}</span>
             {feedback.kind === 'auth' && (
               <div className="mt-[6px]">
-                <Link
+                <IntentLink
                   href={`/login?callbackUrl=${encodeURIComponent(
                     typeof window !== 'undefined'
                       ? `${window.location.pathname}${window.location.search}`
@@ -384,7 +384,7 @@ function BaitPriceReportDialogCore({
                   className="font-semibold text-accent-primary underline"
                 >
                   {t('baitReportSignInCta')}
-                </Link>
+                </IntentLink>
               </div>
             )}
           </div>

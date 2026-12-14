@@ -1,5 +1,5 @@
 import { getTranslations } from 'next-intl/server';
-import { Link } from '@/lib/navigation';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent } from '@/components/ui/card';
 import PageShell from './components/page-shell';
@@ -35,15 +35,23 @@ export default async function NotFound() {
                 </p>
 
                 <div className="mb-[24px] flex flex-wrap justify-center gap-[8px]">
-                  <Link data-slot="link" href="/" className="nf-cta">
+                  <IntentLink data-slot="link" href="/" className="nf-cta">
                     {t('redirect')}
-                  </Link>
-                  <Link data-slot="link" href="/compare" className="nf-btn-o">
+                  </IntentLink>
+                  <IntentLink
+                    data-slot="link"
+                    href="/compare"
+                    className="nf-btn-o"
+                  >
                     {t('compareCta')}
-                  </Link>
-                  <Link data-slot="link" href="/merchants" className="nf-btn-o">
+                  </IntentLink>
+                  <IntentLink
+                    data-slot="link"
+                    href="/merchants"
+                    className="nf-btn-o"
+                  >
                     {t('merchantsCta')}
-                  </Link>
+                  </IntentLink>
                 </div>
 
                 <nav
@@ -51,14 +59,14 @@ export default async function NotFound() {
                   className="nf-nav justify-center pt-[20px]"
                 >
                   {CATEGORY_LINKS.map((cat) => (
-                    <Link
+                    <IntentLink
                       key={cat.href}
                       data-slot="link"
                       href={cat.href}
                       className="nf-chip"
                     >
                       {tCat(cat.key)}
-                    </Link>
+                    </IntentLink>
                   ))}
                 </nav>
               </CardContent>

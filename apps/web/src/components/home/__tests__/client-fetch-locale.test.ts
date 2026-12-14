@@ -134,7 +134,7 @@ async function main() {
   );
   assert.match(
     heroInspectPanelSrc,
-    /<Link[\s\S]*?resolveHeroProductDisplayName\(\s*inspectResult\.masterProduct,\s*locale,\s*\{\s*categorySlug:\s*getMasterProductCategorySlug\(\s*inspectResult\.masterProduct\s*\),\s*\}\s*\)/,
+    /<IntentLink[\s\S]*?resolveHeroProductDisplayName\(\s*inspectResult\.masterProduct,\s*locale,\s*\{\s*categorySlug:\s*getMasterProductCategorySlug\(\s*inspectResult\.masterProduct\s*\),\s*\}\s*\)/,
     'HeroInspectPanel must render inspectResult.masterProduct heading with categorySlug'
   );
 

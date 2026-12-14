@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { Link } from '@/lib/navigation';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import { REVIEW_IMAGES_MAX } from '@/lib/rate-domain';
 import type { PlacePhotoItem } from '@/lib/place-photo-urls';
 import { Badge } from '@/components/ui/badge';
@@ -1008,9 +1008,9 @@ export default function PlacePhotoGallerySection({
           className="mb-[16px] rounded-[10px] border-[1px] border-solid border-border-default bg-bg-elevated px-[14px] py-[10px] text-[13px] text-fg-primary"
         >
           <span>{copy.claimAuthExpiredNotice}</span>{' '}
-          <Link href="/login" className="font-semibold underline">
+          <IntentLink href="/login" className="font-semibold underline">
             {copy.signInLink}
-          </Link>
+          </IntentLink>
         </div>
       )}
 
@@ -1024,9 +1024,9 @@ export default function PlacePhotoGallerySection({
           {dnsVerifyFeedback.kind === 'auth' && (
             <>
               {' '}
-              <Link href="/login" className="font-semibold underline">
+              <IntentLink href="/login" className="font-semibold underline">
                 {copy.signInLink}
-              </Link>
+              </IntentLink>
             </>
           )}
         </div>
@@ -1254,9 +1254,9 @@ export default function PlacePhotoGallerySection({
             {feedback.kind === 'auth' && (
               <>
                 {' '}
-                <Link href="/login" className="font-semibold underline">
+                <IntentLink href="/login" className="font-semibold underline">
                   {copy.signInLink}
-                </Link>
+                </IntentLink>
               </>
             )}
           </div>
@@ -1404,9 +1404,12 @@ export default function PlacePhotoGallerySection({
                 {claimFeedback.kind === 'auth' && (
                   <>
                     {' '}
-                    <Link href="/login" className="font-semibold underline">
+                    <IntentLink
+                      href="/login"
+                      className="font-semibold underline"
+                    >
                       {copy.signInLink}
-                    </Link>
+                    </IntentLink>
                   </>
                 )}
               </div>
@@ -1508,9 +1511,9 @@ export default function PlacePhotoGallerySection({
               {reportFeedback.kind === 'auth' && (
                 <>
                   {' '}
-                  <Link href="/login" className="font-semibold underline">
+                  <IntentLink href="/login" className="font-semibold underline">
                     {copy.signInLink}
-                  </Link>
+                  </IntentLink>
                 </>
               )}
             </div>
