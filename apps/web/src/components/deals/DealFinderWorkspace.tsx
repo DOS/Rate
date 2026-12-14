@@ -114,6 +114,7 @@ import {
   type SafeDealRadarPayload,
   type SeasonalSaleFilterMode,
 } from './deals-scoring';
+import styles from './DealFinderWorkspace.module.css';
 
 export {
   availableDealPersonas,
@@ -1297,7 +1298,9 @@ export default function DealFinderWorkspace({
                     {t('radarGoodSubtitle')}
                   </p>
                   {filteredGenuineDeals.length > 0 ? (
-                    <ul className="rate-radar-list m-[0px]! list-none! p-[0px]!">
+                    <ul
+                      className={`${styles.radarList} rate-radar-list m-[0px]! list-none! p-[0px]!`}
+                    >
                       {visibleGenuineDeals.map((g, index) => {
                         const gCurrency =
                           g.currency ??
@@ -1317,7 +1320,10 @@ export default function DealFinderWorkspace({
                           locale
                         );
                         return (
-                          <li key={g.id} className="items-center gap-[12px]">
+                          <li
+                            key={g.id}
+                            className={`${styles.radarItem} items-center gap-[12px]`}
+                          >
                             <ThumbImage
                               src={g.imageUrl}
                               alt={productTitle}
@@ -1448,7 +1454,9 @@ export default function DealFinderWorkspace({
                     {t('radarBadSubtitle')}
                   </p>
                   {filteredFakeSaleTraps.length > 0 ? (
-                    <ul className="rate-radar-list m-[0px]! list-none! p-[0px]!">
+                    <ul
+                      className={`${styles.radarList} rate-radar-list m-[0px]! list-none! p-[0px]!`}
+                    >
                       {visibleFakeSaleTraps.map((trap, index) => {
                         const tCurrency =
                           trap.currency ??
@@ -1465,7 +1473,10 @@ export default function DealFinderWorkspace({
                           locale
                         );
                         return (
-                          <li key={trap.id} className="items-center gap-[12px]">
+                          <li
+                            key={trap.id}
+                            className={`${styles.radarItem} items-center gap-[12px]`}
+                          >
                             <ThumbImage
                               src={trap.imageUrl}
                               alt={trapTitle}
@@ -1564,7 +1575,7 @@ export default function DealFinderWorkspace({
             {filteredPriceSpreadLeaders.length > 0 && (
               <div
                 data-testid="deals-price-spread-leaders"
-                className="rate-radar-spread"
+                className={`${styles.radarSpreadSection} rate-radar-spread`}
               >
                 <h3 className="rate-radar-list-title mt-[0px]! mb-[4px]! text-[15px]! leading-[1.4]! font-bold!">
                   <HomeSpriteIcon name="arrowLeftRight" aria-hidden="true" />
@@ -1583,7 +1594,9 @@ export default function DealFinderWorkspace({
                     const spreadTitle = localizedDealProductName(s, locale);
                     return (
                       <div key={s.id}>
-                        <div className="rate-radar-spread-item items-center gap-[10px]">
+                        <div
+                          className={`${styles.radarSpreadItem} rate-radar-spread-item items-center gap-[10px]`}
+                        >
                           <ThumbImage
                             src={s.imageUrl}
                             alt={spreadTitle}
@@ -1693,7 +1706,7 @@ export default function DealFinderWorkspace({
       ) : (
         <>
           <div
-            className="grid grid-cols-1 gap-[16px] lg:grid-cols-2"
+            className={`${styles.rankedGrid} grid grid-cols-1 gap-[16px] lg:grid-cols-2`}
             id="rate-ranked-deals"
           >
             {visibleRankedDeals.map((deal, index) => {
@@ -1712,8 +1725,18 @@ export default function DealFinderWorkspace({
                     dealSignal.genuineDeal.currency ?? dealCurrency
                   )
                 : null;
+              const isDeferredCard = index >= 4 && index !== primaryRankedIndex;
               return (
-                <div key={deal.slug}>
+                <div
+                  key={deal.slug}
+                  data-testid={`deals-ranked-card-${deal.rank}`}
+                  data-rank={deal.rank}
+                  className={
+                    isDeferredCard
+                      ? `${styles.rankedCard} ${styles.rankedCardDeferred}`
+                      : styles.rankedCard
+                  }
+                >
                   <Card className="rate-card flex h-full flex-col justify-between p-[16px]">
                     <div>
                       <div className="mb-[8px] flex flex-wrap items-center gap-[8px]">
