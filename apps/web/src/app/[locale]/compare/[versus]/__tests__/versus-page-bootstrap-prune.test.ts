@@ -435,6 +435,9 @@ async function main() {
     parent: unknown,
     isMain: boolean
   ) {
+    if (req.endsWith('.css') || req.endsWith('.scss')) {
+      return {};
+    }
     if (req === 'next/navigation') {
       return {
         notFound: () => {
@@ -526,13 +529,20 @@ async function main() {
           }),
       };
     }
-    if (req === '@/components/compare/VersusMatchupSwitcher') {
+    if (
+      req === '@/components/compare/LazyVersusMatchupSwitcher' ||
+      req === '@/components/compare/VersusMatchupSwitcher'
+    ) {
+      const Stub = ({ children }: { children?: React.ReactNode }) =>
+        React.createElement(
+          'div',
+          { 'data-testid': 'versus-switcher-stub' },
+          children
+        );
       return {
         __esModule: true,
-        default: () =>
-          React.createElement('div', {
-            'data-testid': 'versus-switcher-stub',
-          }),
+        default: Stub,
+        LazyVersusMatchupSwitcher: Stub,
       };
     }
     if (req === '@/components/compare/LazyCompareWorkspace') {
@@ -612,6 +622,19 @@ async function main() {
         `${locale}: renders VersusMatchupSwitcher`
       );
       assert.ok(
+        html.includes('data-testid="versus-matchup-switcher"'),
+        `${locale}: renders SSR facade with versus-matchup-switcher testid`
+      );
+      assert.ok(
+        html.includes('data-switching="false"'),
+        `${locale}: SSR facade exposes data-switching="false"`
+      );
+      assert.ok(
+        html.includes('data-versus-select="a"') &&
+          html.includes('data-versus-select="b"'),
+        `${locale}: SSR facade renders both matchup select controls`
+      );
+      assert.ok(
         html.includes('data-testid="lazy-compare-workspace-stub"'),
         `${locale}: renders LazyCompareWorkspace`
       );
@@ -629,6 +652,414 @@ async function main() {
     }
   } finally {
     mod._load = origLoad;
+  }
+
+  // 7. Regression guards for DOS/Rate#3984: code-split VersusMatchupSwitcher & zero runtime rate-domain / rate-domain-core imports.
+  const lazySwitcherSrc = readFileSync(
+    join(webSrcDir, 'components/compare/LazyVersusMatchupSwitcher.tsx'),
+    'utf8'
+  );
+  const switcherSrc = readFileSync(
+    join(webSrcDir, 'components/compare/VersusMatchupSwitcher.tsx'),
+    'utf8'
+  );
+  const scoreboardSrc = readFileSync(
+    join(webSrcDir, 'components/compare/VersusInteractiveScoreboard.tsx'),
+    'utf8'
+  );
+  const versusScoreSrc = readFileSync(
+    join(webSrcDir, 'lib/versus-score.ts'),
+    'utf8'
+  );
+  const versusPageSrc = readFileSync(
+    join(webSrcDir, 'app/[locale]/compare/[versus]/page.tsx'),
+    'utf8'
+  );
+
+  // Zero em-dashes or en-dashes across touched files.
+  for (const [label, src] of [
+    ['LazyVersusMatchupSwitcher.tsx', lazySwitcherSrc],
+    ['VersusMatchupSwitcher.tsx', switcherSrc],
+    ['VersusInteractiveScoreboard.tsx', scoreboardSrc],
+    ['versus-score.ts', versusScoreSrc],
+    ['compare/[versus]/page.tsx', versusPageSrc],
+  ] as const) {
+    assert.equal(
+      /[\u2013\u2014]/.test(src),
+      false,
+      `${label} must contain zero em-dashes or en-dashes`
+    );
+  }
+
+  // Zero runtime @/lib/rate-domain or @/lib/rate-domain-core imports in the 3 runtime files.
+  const RUNTIME_RATE_DOMAIN_IMPORT_RE =
+    /^import\s+(?!type\b)[^;]+?\s+from\s+['"](?:@\/lib|\.)\/rate-domain(?:-core)?['"];/gm;
+  for (const [label, src] of [
+    ['VersusMatchupSwitcher.tsx', switcherSrc],
+    ['VersusInteractiveScoreboard.tsx', scoreboardSrc],
+    ['versus-score.ts', versusScoreSrc],
+  ] as const) {
+    assert.doesNotMatch(
+      src,
+      RUNTIME_RATE_DOMAIN_IMPORT_RE,
+      `${label} must have zero runtime rate-domain or rate-domain-core imports (DOS/Rate#3984)`
+    );
+  }
+
+  assert.match(
+    switcherSrc,
+    /from\s+['"]@\/lib\/rate-domain-shell['"];/,
+    'VersusMatchupSwitcher.tsx must import shell helpers from @/lib/rate-domain-shell'
+  );
+  assert.match(
+    scoreboardSrc,
+    /from\s+['"]@\/lib\/rate-domain-shell['"];/,
+    'VersusInteractiveScoreboard.tsx must import shell helpers from @/lib/rate-domain-shell'
+  );
+  assert.match(
+    scoreboardSrc,
+    /comparePositiveMinPrices[\s\S]*from\s+['"]@\/lib\/leaderboard-engine['"];/,
+    'VersusInteractiveScoreboard.tsx must import comparePositiveMinPrices from @/lib/leaderboard-engine'
+  );
+  assert.match(
+    versusScoreSrc,
+    /import\s+type\s+\{\s*ScoredLeaderboardItem\s*\}\s+from\s+['"]\.\/rate-domain['"];/,
+    'versus-score.ts must keep ScoredLeaderboardItem import type-only'
+  );
+  assert.match(
+    versusScoreSrc,
+    /comparePositiveMinPrices[\s\S]*from\s+['"]\.\/leaderboard-engine['"];/,
+    'versus-score.ts must import comparePositiveMinPrices from ./leaderboard-engine'
+  );
+
+  // Code-split boundary in compare/[versus]/page.tsx & React-only LazyVersusMatchupSwitcher.tsx.
+  assert.doesNotMatch(
+    versusPageSrc,
+    /import\s+(?!type\b)[^;]*from\s+['"]@\/components\/compare\/VersusMatchupSwitcher['"]/,
+    'compare/[versus]/page.tsx must not statically import VersusMatchupSwitcher'
+  );
+  assert.match(
+    versusPageSrc,
+    /import\s+\{\s*LazyVersusMatchupSwitcher\s+as\s+VersusMatchupSwitcher\s*\}\s+from\s+['"]@\/components\/compare\/LazyVersusMatchupSwitcher['"];/,
+    'compare/[versus]/page.tsx must alias LazyVersusMatchupSwitcher as VersusMatchupSwitcher'
+  );
+  assert.match(
+    lazySwitcherSrc,
+    /^['"]use client['"];/,
+    'LazyVersusMatchupSwitcher.tsx must start with "use client"'
+  );
+  const lazyRuntimeImports: string[] = [];
+  for (const m of lazySwitcherSrc.matchAll(
+    /^import\s+(?!type\b)[^;]+?\s+from\s+['"]([^'"]+)['"];/gm
+  )) {
+    lazyRuntimeImports.push(m[1]!);
+  }
+  assert.deepEqual(
+    lazyRuntimeImports,
+    ['react'],
+    'LazyVersusMatchupSwitcher.tsx must keep strictly React-only runtime imports'
+  );
+  assert.match(
+    lazySwitcherSrc,
+    /import\s+type\s+VersusMatchupSwitcher\s+from\s+['"]\.\/VersusMatchupSwitcher['"];/,
+    'LazyVersusMatchupSwitcher.tsx must keep VersusMatchupSwitcher type-only'
+  );
+  assert.match(
+    lazySwitcherSrc,
+    /React\.lazy\(/,
+    'LazyVersusMatchupSwitcher.tsx must use React.lazy'
+  );
+  assert.match(
+    lazySwitcherSrc,
+    /import\(['"]\.\/VersusMatchupSwitcher['"]\)/,
+    'LazyVersusMatchupSwitcher.tsx must dynamically import ./VersusMatchupSwitcher'
+  );
+  assert.doesNotMatch(
+    lazySwitcherSrc,
+    /from\s+['"]next\/dynamic['"]|import\(\s*['"]next\/dynamic['"]\s*\)/,
+    'LazyVersusMatchupSwitcher.tsx must not import next/dynamic'
+  );
+  assert.match(
+    lazySwitcherSrc,
+    /getDerivedStateFromError/,
+    'LazyVersusMatchupSwitcher.tsx must include a local ErrorBoundary'
+  );
+
+  // 8. Behavioral unit checks for LazyVersusMatchupSwitcher SSR facade & interaction replay.
+  const {
+    default: LazyVersusMatchupSwitcher,
+    LazyVersusMatchupSwitcher: NamedLazyVersusMatchupSwitcher,
+    createEmptyPendingSwitcherInteraction,
+    observeVersusSwitcherFacadeInteraction,
+    observeVersusSwitcherViewportMount,
+    replayPendingSwitcherInteraction,
+  } = await import('../../../../../components/compare/LazyVersusMatchupSwitcher');
+
+  assert.equal(LazyVersusMatchupSwitcher, NamedLazyVersusMatchupSwitcher);
+
+  const lazyWithChildrenHtml = renderToStaticMarkup(
+    React.createElement(
+      LazyVersusMatchupSwitcher,
+      {
+        currentSlugA: prodA.slug,
+        currentSlugB: prodB.slug,
+        categorySlug: 'smartphones',
+        catalogCandidates: [prodA as never, prodB as never],
+      },
+      React.createElement(
+        'div',
+        {
+          'data-testid': 'versus-matchup-switcher',
+          'data-switching': 'false',
+        },
+        'Facade'
+      )
+    )
+  );
+  assert.ok(
+    lazyWithChildrenHtml.includes('data-lazy-section="versus-matchup-switcher"')
+  );
+  assert.ok(
+    lazyWithChildrenHtml.includes('data-testid="versus-matchup-switcher"')
+  );
+  assert.ok(lazyWithChildrenHtml.includes('data-switching="false"'));
+
+  const lazyTooFewHtml = renderToStaticMarkup(
+    React.createElement(LazyVersusMatchupSwitcher, {
+      currentSlugA: prodA.slug,
+      currentSlugB: prodB.slug,
+      categorySlug: 'smartphones',
+      catalogCandidates: [prodA as never],
+    })
+  );
+  assert.equal(
+    lazyTooFewHtml,
+    '',
+    'LazyVersusMatchupSwitcher renders nothing with fewer than 2 candidates'
+  );
+
+  // Facade interaction capture & replay (selectOption -> submit click).
+  const listeners = new Map<string, Set<EventListener>>();
+  const selectAStub = {
+    tagName: 'SELECT',
+    value: prodA.slug,
+    options: [
+      { value: prodA.slug },
+      { value: prodB.slug },
+      { value: 'pixel-9-pro' },
+    ],
+    getAttribute: (name: string) =>
+      name === 'data-versus-select' ? 'a' : null,
+    dispatchEvent: () => true,
+  };
+  let selectBDispatched = 0;
+  const selectBStub = {
+    tagName: 'SELECT',
+    value: prodB.slug,
+    options: [
+      { value: prodA.slug },
+      { value: prodB.slug },
+      { value: 'pixel-9-pro' },
+    ],
+    getAttribute: (name: string) =>
+      name === 'data-versus-select' ? 'b' : null,
+    dispatchEvent: (ev: Event) => {
+      if (ev.type === 'change') selectBDispatched += 1;
+      return true;
+    },
+  };
+  let submitClicks = 0;
+  const submitBtnStub = {
+    tagName: 'BUTTON',
+    disabled: false,
+    getAttribute: (name: string) => (name === 'type' ? 'submit' : null),
+    closest: () => null,
+    click: () => {
+      submitClicks += 1;
+    },
+  };
+  const fakeContainer = {
+    isConnected: true,
+    addEventListener(type: string, fn: EventListener) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type)!.add(fn);
+    },
+    removeEventListener(type: string, fn: EventListener) {
+      listeners.get(type)?.delete(fn);
+    },
+    querySelectorAll(sel: string) {
+      return sel === 'select' ? [selectAStub, selectBStub] : [];
+    },
+    querySelector(sel: string) {
+      return sel === 'button[type="submit"]' ? submitBtnStub : null;
+    },
+  } as unknown as HTMLElement;
+
+  const pending = createEmptyPendingSwitcherInteraction();
+  let mountCalls = 0;
+  let preloadCalls = 0;
+  const selectedLog: Array<[string, string]> = [];
+  const stopFacade = observeVersusSwitcherFacadeInteraction(fakeContainer, {
+    pending,
+    onPreload: () => {
+      preloadCalls += 1;
+    },
+    onMount: () => {
+      mountCalls += 1;
+    },
+    onSelectionChange: (role, val) => {
+      selectedLog.push([role, val]);
+    },
+  });
+
+  // Simulate selectB.selectOption('pixel-9-pro') on the SSR facade.
+  selectBStub.value = 'pixel-9-pro';
+  for (const fn of listeners.get('change') ?? []) {
+    fn({ target: selectBStub } as unknown as Event);
+  }
+  assert.equal(pending.selectB, 'pixel-9-pro');
+  assert.deepEqual(selectedLog, [['b', 'pixel-9-pro']]);
+  assert.equal(mountCalls, 1);
+
+  // Simulate submit click while chunk is still loading.
+  let prevented = false;
+  for (const fn of listeners.get('click') ?? []) {
+    fn({
+      target: submitBtnStub,
+      preventDefault: () => {
+        prevented = true;
+      },
+    } as unknown as Event);
+  }
+  assert.equal(prevented, true);
+  assert.equal(pending.submit, true);
+  assert.equal(mountCalls, 2);
+  assert.equal(preloadCalls, 0);
+  stopFacade();
+
+  // Simulate hydrated DOM resetting selectB to initial prodB before replay.
+  selectBStub.value = prodB.slug;
+  const cancelReplay = replayPendingSwitcherInteraction(fakeContainer, pending);
+  assert.equal(selectBStub.value, 'pixel-9-pro');
+  assert.equal(selectBDispatched, 1);
+  assert.equal(pending.selectB, null);
+  assert.equal(pending.submit, false);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(submitClicks, 1);
+  cancelReplay();
+
+  // Regression (#3984): clicking a native <select> on the SSR facade must hold
+  // commit (only preloading) so the native dropdown stays open until change/blur.
+  const holdListeners = new Map<string, Set<EventListener>>();
+  const holdContainer = {
+    isConnected: true,
+    contains: () => false,
+    addEventListener(type: string, fn: EventListener) {
+      if (!holdListeners.has(type)) holdListeners.set(type, new Set());
+      holdListeners.get(type)!.add(fn);
+    },
+    removeEventListener(type: string, fn: EventListener) {
+      holdListeners.get(type)?.delete(fn);
+    },
+    querySelectorAll(sel: string) {
+      return sel === 'select' ? [selectAStub, selectBStub] : [];
+    },
+    querySelector(sel: string) {
+      return sel === 'button[type="submit"]' ? submitBtnStub : null;
+    },
+  } as unknown as HTMLElement;
+  const holdPending = createEmptyPendingSwitcherInteraction();
+  const holdTransitions: boolean[] = [];
+  let holdPreloads = 0;
+  let holdMounts = 0;
+  const stopHoldFacade = observeVersusSwitcherFacadeInteraction(holdContainer, {
+    pending: holdPending,
+    onPreload: () => {
+      holdPreloads += 1;
+    },
+    onMount: () => {
+      holdMounts += 1;
+    },
+    onPointerDownChange: (active) => {
+      holdTransitions.push(active);
+    },
+  });
+  for (const fn of holdListeners.get('pointerdown') ?? []) {
+    fn({ target: selectBStub } as unknown as Event);
+  }
+  for (const fn of holdListeners.get('click') ?? []) {
+    fn({ target: selectBStub } as unknown as Event);
+  }
+  assert.equal(holdPreloads, 2);
+  assert.equal(
+    holdMounts,
+    0,
+    'Opening native <select> must preload without unmounting the facade'
+  );
+  assert.deepEqual(holdTransitions, [true]);
+  for (const fn of holdListeners.get('focusout') ?? []) {
+    fn({ target: selectBStub, relatedTarget: null } as unknown as Event);
+  }
+  assert.deepEqual(holdTransitions, [true, false]);
+  stopHoldFacade();
+
+  // Regression (#3984): replay skips disabled options on selectB so duplicate
+  // selections do not trigger no-op change events.
+  const disabledSelectBStub = {
+    tagName: 'SELECT',
+    value: prodB.slug,
+    options: [
+      { value: prodA.slug, disabled: true },
+      { value: prodB.slug, disabled: false },
+      { value: 'pixel-9-pro', disabled: false },
+    ],
+    getAttribute: (name: string) =>
+      name === 'data-versus-select' ? 'b' : null,
+    dispatchEvent: () => {
+      throw new Error('Must not dispatch change for a disabled option');
+    },
+  };
+  const disabledContainer = {
+    isConnected: true,
+    querySelectorAll(sel: string) {
+      return sel === 'select' ? [selectAStub, disabledSelectBStub] : [];
+    },
+    querySelector() {
+      return null;
+    },
+  } as unknown as HTMLElement;
+  const disabledPending = createEmptyPendingSwitcherInteraction();
+  disabledPending.selectB = prodA.slug;
+  const cancelDisabledReplay = replayPendingSwitcherInteraction(
+    disabledContainer,
+    disabledPending
+  );
+  assert.equal(disabledSelectBStub.value, prodB.slug);
+  cancelDisabledReplay();
+
+  // Viewport mount falls back cleanly when IntersectionObserver is unavailable.
+  const origIoDesc = Object.getOwnPropertyDescriptor(
+    globalThis,
+    'IntersectionObserver'
+  );
+  try {
+    Object.defineProperty(globalThis, 'IntersectionObserver', {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    });
+    let ioFallbackMounts = 0;
+    const stopIo = observeVersusSwitcherViewportMount({} as Element, () => {
+      ioFallbackMounts += 1;
+    });
+    assert.equal(ioFallbackMounts, 1);
+    stopIo();
+  } finally {
+    if (origIoDesc) {
+      Object.defineProperty(globalThis, 'IntersectionObserver', origIoDesc);
+    } else {
+      delete (globalThis as Record<string, unknown>).IntersectionObserver;
+    }
   }
 
   console.warn('versus-page-bootstrap-prune.test.ts passed');

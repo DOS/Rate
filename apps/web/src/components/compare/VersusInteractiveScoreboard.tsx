@@ -22,11 +22,11 @@ import { Card } from '@/components/ui/card';
 import { buildWatchlistComboHref } from '@/lib/combo-cart-links';
 import {
   MAX_VALID_VND_PRICE,
-  comparePositiveMinPrices,
   resolveListingPriceCurrency,
-} from '@/lib/rate-domain';
+} from '@/lib/rate-domain-shell';
 import {
   CRITERION_RANK_WRITERS,
+  comparePositiveMinPrices,
   sharedScoredCriteria,
 } from '@/lib/leaderboard-engine';
 import {

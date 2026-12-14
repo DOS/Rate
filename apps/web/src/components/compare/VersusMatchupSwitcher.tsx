@@ -5,6 +5,7 @@ import React, {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useTransition,
 } from 'react';
@@ -16,13 +17,13 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Select } from '@/components/ui/select';
 import { startNavigationProgress } from '@/components/elementary/NavigationProgress';
+import type { MasterProduct } from '@repo/shared-data';
 import {
   MAX_VALID_VND_PRICE,
   getMasterProductCategorySlug,
   resolveListingPriceCurrency,
   type CanonicalCategorySlug,
-  type MasterProduct,
-} from '@/lib/rate-domain';
+} from '@/lib/rate-domain-shell';
 import {
   formatListingPrice,
   resolveListingUnitSuffix,
@@ -438,6 +439,10 @@ interface VersusMatchupSwitcherProps {
   readonly locale?: string;
   /** RATE_ITEM_MODEL on: variant slug to Item slug, for versus links. */
   readonly itemSlugBySlug?: Readonly<Record<string, string>>;
+  /** Optional selection captured on the SSR facade before lazy mount (DOS/Rate#3984). */
+  readonly initialSelectedSlugA?: string;
+  /** Optional selection captured on the SSR facade before lazy mount (DOS/Rate#3984). */
+  readonly initialSelectedSlugB?: string;
 }
 
 export default function VersusMatchupSwitcher({
@@ -446,12 +451,19 @@ export default function VersusMatchupSwitcher({
   categorySlug,
   catalogCandidates,
   itemSlugBySlug,
+  initialSelectedSlugA,
+  initialSelectedSlugB,
 }: VersusMatchupSwitcherProps) {
   const t = useTranslations('compare');
   const locale = useLocale();
   const router = useRouter();
-  const [slugA, setSlugA] = useState<string>(currentSlugA);
-  const [slugB, setSlugB] = useState<string>(currentSlugB);
+  const [slugA, setSlugA] = useState<string>(
+    initialSelectedSlugA || currentSlugA
+  );
+  const [slugB, setSlugB] = useState<string>(
+    initialSelectedSlugB || currentSlugB
+  );
+  const prevCurrentPairRef = useRef({ currentSlugA, currentSlugB });
   const [syncedQuery, setSyncedQuery] = useState<SyncedVersusQuery | null>(
     null
   );
@@ -468,8 +480,15 @@ export default function VersusMatchupSwitcher({
   }, []);
 
   // Keep controlled select values synced across client-side matchup transitions
-  // and browser back/forward navigation without remount flicker.
+  // and browser back/forward navigation without clobbering initial facade handoff.
   useEffect(() => {
+    if (
+      prevCurrentPairRef.current.currentSlugA === currentSlugA &&
+      prevCurrentPairRef.current.currentSlugB === currentSlugB
+    ) {
+      return;
+    }
+    prevCurrentPairRef.current = { currentSlugA, currentSlugB };
     setSlugA(currentSlugA);
     setSlugB(currentSlugB);
   }, [currentSlugA, currentSlugB]);
@@ -616,6 +635,7 @@ export default function VersusMatchupSwitcher({
             <Select
               size="sm"
               aria-label={t('selectDeviceAAria')}
+              data-versus-select="a"
               value={effectiveSlugA}
               disabled={isPending}
               onChange={(e) => setSlugA(e.target.value)}
@@ -655,6 +675,7 @@ export default function VersusMatchupSwitcher({
             <Select
               size="sm"
               aria-label={t('selectDeviceBAria')}
+              data-versus-select="b"
               value={effectiveSlugB}
               disabled={isPending}
               onChange={(e) => setSlugB(e.target.value)}
