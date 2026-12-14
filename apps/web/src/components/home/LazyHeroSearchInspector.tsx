@@ -59,7 +59,7 @@ const DEFAULT_HERO_SEARCH_FALLBACK = (
 
 export interface HeroSearchErrorBoundaryProps {
   readonly fallback: ReactNode;
-  readonly children: ReactNode;
+  readonly children?: ReactNode;
 }
 
 interface HeroSearchErrorBoundaryState {
