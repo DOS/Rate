@@ -71,7 +71,7 @@ export type DealCategoryCriteriaBreakdown = Partial<
   Record<string, number | null>
 >;
 
-export interface ScoredDealRow {
+export type ScoredDealRow = {
   slug: string;
   name: string;
   brand: string;
@@ -95,15 +95,15 @@ export interface ScoredDealRow {
   categoryCriteria: DealCategoryCriteriaBreakdown;
   rankCategoryCriteria: DealCategoryCriteriaBreakdown;
   product: MasterProduct;
-}
+};
 
-export interface RankedDealRow extends ScoredDealRow {
+export type RankedDealRow = ScoredDealRow & {
   rank: number;
   currency: 'VND' | 'PCT';
   personaScore5: number;
   spreadSavingsVnd: number;
   costPerStarVnd: number;
-}
+};
 
 export const MAX_DEAL_PRODUCTS_SCAN = 5_000;
 export const MAX_RADAR_ITEMS_SCAN = 1_000;
@@ -115,9 +115,11 @@ const MAX_DEAL_SEARCH_LEN = 120;
 const MAX_DEAL_MARKDOWN_CELL_LEN = 180;
 const MAX_DEAL_EXPORT_COUNT = 1_000_000_000;
 const MAX_DEAL_PERCENT = 1_000;
-const MAX_DEAL_COUNT_CEILING = 1_000_000_000;
+const MAX_DEAL_COUNT_CEILING = 10_000_000;
 const MAX_RADAR_SLUG_LEN = 256;
-const MAX_TITLE_INPUT_LEN = 320;
+const MAX_CAMPAIGN_DEALS_SCAN = 20_000;
+const MAX_CAMPAIGN_SLUG_LEN = 512;
+const MAX_TITLE_INPUT_LEN = 1_024;
 const CRITERION_SHOW_WRITERS = 3;
 const CRITERION_RANK_WRITERS = 5;
 
@@ -481,12 +483,23 @@ function copyOwnPlainRecord(
 }
 
 function readBoundedOwnStrings(raw: unknown, limit: number): string[] {
+  if (!Array.isArray(raw)) return [];
   const out: string[] = [];
-  forEachOwnArrayEntry(raw, limit, (entry) => {
-    if (typeof entry === 'string') {
-      out.push(entry);
+  const names = Object.getOwnPropertyNames(raw);
+  const maxEntries = Math.min(names.length, limit);
+  for (let i = 0; i < maxEntries; i += 1) {
+    const key = names[i]!;
+    if (!/^(?:0|[1-9]\d*)$/.test(key)) continue;
+    try {
+      const entry = (raw as unknown as Record<string, unknown>)[key];
+      if (typeof entry === 'string' && !HAS_LONE_SURROGATE_RE.test(entry)) {
+        out.push(entry);
+        if (out.length >= limit) break;
+      }
+    } catch {
+      // Ignore throwing index getters.
     }
-  });
+  }
   return out;
 }
 
@@ -717,12 +730,20 @@ function toSafeProductSnapshot(rawItem: unknown): MasterProduct {
   } as unknown as MasterProduct;
 }
 
+function ownStringLocal(record: Record<string, unknown>, key: string): string {
+  const raw = ownEntry(record, key);
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(LONE_SURROGATE_GLOBAL_RE, '')
+    .slice(0, MAX_DEAL_URL_LEN)
+    .replace(LONE_SURROGATE_GLOBAL_RE, '');
+}
+
 function catalogRowSlugLocal(row: unknown): string {
   if (!isPlainRecord(row)) return '';
-  const itemSlug = ownEntry(row, 'item_slug');
-  if (typeof itemSlug === 'string' && itemSlug.trim()) return itemSlug.trim();
-  const slug = ownEntry(row, 'slug');
-  return typeof slug === 'string' ? slug.trim() : '';
+  const itemSlug = ownStringLocal(row, 'item_slug');
+  if (itemSlug) return itemSlug;
+  return ownStringLocal(row, 'slug');
 }
 
 function readCriterionScoreFromStores(
@@ -928,7 +949,7 @@ export function scoreDealRow(item: MasterProduct): ScoredDealRow {
 
   const activeScore5 = userScore5;
 
-  const itemCurrency = resolveListingPriceCurrency({ master: snapshot });
+  const itemCurrency = safeResolveDealCurrency(categorySlug, snapshot.metadata);
   const rawMinPrice = toSafePositiveNumber(ownEntry(safeRecord, 'min_price'));
   const sanitizedMinPrice =
     rawMinPrice > 0 && rawMinPrice <= MAX_VALID_VND_PRICE
@@ -992,7 +1013,10 @@ function normalizeCurrencySafe(raw: unknown): 'VND' | 'PCT' {
 }
 
 function validPosAmount(v: unknown, currency?: string | null): number | null {
-  const n = parseSafeDecimalNumber(v);
+  const cleaned =
+    typeof v === 'string' ? v.replace(CONTROL_CHAR_GLOBAL_RE, '').trim() : v;
+  if (typeof cleaned === 'string' && cleaned.length > 32) return null;
+  const n = parseSafeDecimalNumber(cleaned);
   if (n == null || n <= 0 || n > MAX_VALID_VND_PRICE) return null;
   const r = normalizeZero(
     sanitizeCurrencyPriceValue(n, normalizeCurrencySafe(currency))
@@ -1001,7 +1025,7 @@ function validPosAmount(v: unknown, currency?: string | null): number | null {
 }
 
 function readSafeSignalCurrency(
-  obj: Record<string, unknown> | null
+  obj: Record<string, unknown> | null | undefined
 ): string | undefined {
   if (!obj) return undefined;
   const rawCurrency = ownEntry(obj, 'currency');
@@ -1079,12 +1103,12 @@ export function countSeasonalSaleCampaignDeals<T extends { slug: string }>(
   }
   let genuineSaleCount = 0;
   let inflatedWarningCount = 0;
-  forEachOwnArrayEntry(deals, MAX_DEAL_PRODUCTS_SCAN, (d) => {
+  forEachOwnArrayEntry(deals, MAX_CAMPAIGN_DEALS_SCAN, (d) => {
     if (!isPlainRecord(d)) return;
     const slug = ownEntry(d, 'slug');
     if (
       typeof slug !== 'string' ||
-      slug.length > MAX_RADAR_SLUG_LEN ||
+      slug.length > MAX_CAMPAIGN_SLUG_LEN ||
       HAS_LONE_SURROGATE_RE.test(slug)
     ) {
       return;
@@ -1202,6 +1226,20 @@ function resolveCanonicalItemHrefLocal(input: {
     : baseHref;
 }
 
+function isPlainObjectOrPlainProto(
+  value: unknown
+): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto === null || proto === Object.prototype) return true;
+  return (
+    Object.getPrototypeOf(proto) === Object.prototype &&
+    !Object.hasOwn(proto, 'constructor')
+  );
+}
+
 /**
  * Rules-free mirror of `resolveRadarProductHref` from `deal-radar.ts`.
  */
@@ -1217,7 +1255,7 @@ export function resolveRadarProductHref(
     | null
     | undefined
 ): string {
-  if (!isPlainRecord(entry)) return '/deals';
+  if (!isPlainObjectOrPlainProto(entry)) return '/deals';
   const ownProductHref = ownEntry(entry, 'productHref');
   const rawHref =
     typeof ownProductHref === 'string' &&
@@ -1609,8 +1647,7 @@ export function sanitizeRadarDealItem(
   const rawId = readSafeOwnProp(entry, 'id');
   const id =
     sanitizeDealFinderSlug(rawId) ??
-    sanitizeInlineText(rawId, MAX_DEAL_SLUG_LEN, false) ??
-    productSlug;
+    sanitizeInlineText(rawId, MAX_DEAL_SLUG_LEN, false);
   const rawItemSlug = readSafeOwnProp(entry, 'itemSlug');
   const itemSlug = sanitizeDealFinderSlug(rawItemSlug) ?? undefined;
   const rawVariantKey = readSafeOwnProp(entry, 'variantKey');
@@ -1760,8 +1797,7 @@ export function sanitizeRadarSpreadItem(
   const rawId = readSafeOwnProp(entry, 'id');
   const id =
     sanitizeDealFinderSlug(rawId) ??
-    sanitizeInlineText(rawId, MAX_DEAL_SLUG_LEN, false) ??
-    productSlug;
+    sanitizeInlineText(rawId, MAX_DEAL_SLUG_LEN, false);
   const rawItemSlug = readSafeOwnProp(entry, 'itemSlug');
   const itemSlug = sanitizeDealFinderSlug(rawItemSlug) ?? undefined;
   const rawVariantKey = readSafeOwnProp(entry, 'variantKey');

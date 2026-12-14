@@ -695,24 +695,33 @@ export function downloadDealRadarJson(params: {
     fakeSaleTraps,
     priceSpreadLeaders,
   } = params;
+  const safeGenuine = filterValidRadarDeals(genuineDeals, 'all');
+  const safeTraps = filterValidRadarDeals(fakeSaleTraps, 'all');
+  const safeSpreads = filterValidRadarSpreads(priceSpreadLeaders, 'all');
   const payload = {
     source: 'Rate.vn cross-store price lows and fake-sale warnings (22 stores)',
     categoryFilter,
     storeFilter: activeRadarStore,
     exportedAt: new Date().toISOString(),
-    totalClustersAnalyzed,
-    totalOffersAnalyzed,
-    genuineDeals,
-    fakeSaleTraps,
-    priceSpreadLeaders,
+    totalClustersAnalyzed: sanitizeDealFinderCount(totalClustersAnalyzed),
+    totalOffersAnalyzed: sanitizeDealFinderCount(totalOffersAnalyzed),
+    genuineDeals: safeGenuine,
+    fakeSaleTraps: safeTraps,
+    priceSpreadLeaders: safeSpreads,
   };
+  let serialized = '';
+  try {
+    serialized = JSON.stringify(payload, null, 2);
+  } catch {
+    return false;
+  }
   const safeCat = sanitizeDealFinderExportFilename(categoryFilter, 'all');
   const safeStore =
     activeRadarStore !== 'all'
       ? `-${sanitizeDealFinderExportFilename(activeRadarStore, 'all')}`
       : '';
   return triggerDealFinderDownload(
-    JSON.stringify(payload, null, 2),
+    serialized,
     'application/json;charset=utf-8;',
     `rate-deal-radar-${safeCat}${safeStore}.json`
   );
@@ -740,9 +749,19 @@ export function downloadRankedDealsCsv(params: {
     'URL',
     ...RADAR_CSV_HEADERS,
   ];
-  const rows = rankedDeals.map((d) =>
-    buildDealCsvRow(d, persona, origin, getRadarSignal(radarIndex, d.slug))
-  );
+  const rows: string[][] = [];
+  forEachOwnArrayEntry(rankedDeals, MAX_DEAL_PRODUCTS_SCAN, (entry) => {
+    if (!isPlainRecord(entry)) return;
+    const slug = sanitizeDealFinderSlug(readSafeOwnProp(entry, 'slug')) ?? '';
+    rows.push(
+      buildDealCsvRow(
+        entry as unknown as RankedDealRow,
+        persona,
+        origin,
+        slug ? getRadarSignal(radarIndex, slug) : undefined
+      )
+    );
+  });
   const csvContent = `\uFEFF${[
     headers.map(escapeCsvCell).join(','),
     ...rows.map((r) => r.map(escapeCsvCell).join(',')),
@@ -765,21 +784,36 @@ export function downloadRankedDealsJson(params: {
 }): boolean {
   const { categoryFilter, persona, maxBudgetVnd, rankedDeals, radarIndex } =
     params;
+  const deals: ReturnType<typeof buildDealJsonItem>[] = [];
+  forEachOwnArrayEntry(rankedDeals, MAX_DEAL_PRODUCTS_SCAN, (entry) => {
+    if (!isPlainRecord(entry)) return;
+    const slug = sanitizeDealFinderSlug(readSafeOwnProp(entry, 'slug')) ?? '';
+    deals.push(
+      buildDealJsonItem(
+        entry as unknown as RankedDealRow,
+        slug ? getRadarSignal(radarIndex, slug) : undefined
+      )
+    );
+  });
   const payload = {
     source: 'Rate.vn Verified Deal Finder',
     categoryFilter,
     persona,
-    maxBudgetVnd,
+    maxBudgetVnd: sanitizeDealFinderBudgetVnd(maxBudgetVnd),
     exportedAt: new Date().toISOString(),
-    dealCount: rankedDeals.length,
-    deals: rankedDeals.map((d) =>
-      buildDealJsonItem(d, getRadarSignal(radarIndex, d.slug))
-    ),
+    dealCount: deals.length,
+    deals,
   };
+  let serialized = '';
+  try {
+    serialized = JSON.stringify(payload, null, 2);
+  } catch {
+    return false;
+  }
   const safeCat = sanitizeDealFinderExportFilename(categoryFilter, 'all');
   const safePersona = sanitizeDealFinderExportFilename(persona, 'default');
   return triggerDealFinderDownload(
-    JSON.stringify(payload, null, 2),
+    serialized,
     'application/json;charset=utf-8;',
     `rate-deals-${safeCat}-${safePersona}.json`
   );

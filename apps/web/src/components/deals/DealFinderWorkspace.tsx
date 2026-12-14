@@ -623,60 +623,79 @@ export default function DealFinderWorkspace({
     [categoryPriceSpreadLeaders, activeRadarStore]
   );
 
+  const preloadDealsExport = () => {
+    void import('./deals-export').catch(() => {});
+  };
+
   const handleCopyRadarMarkdown = async () => {
     if (typeof window === 'undefined' || !safeDealRadar) return;
-    const { buildDealRadarMarkdown, copyDealFinderTextWithClipboard } =
-      await import('./deals-export');
-    const md = buildDealRadarMarkdown({
-      t,
-      locale,
-      categoryLabel: selectedCategoryLabel,
-      totalClustersAnalyzed: safeDealRadar.totalClustersAnalyzed,
-      totalOffersAnalyzed: safeDealRadar.totalOffersAnalyzed,
-      genuineDeals: filteredGenuineDeals,
-      fakeSaleTraps: filteredFakeSaleTraps,
-      priceSpreadLeaders: filteredPriceSpreadLeaders,
-    });
-    const ok = await copyDealFinderTextWithClipboard(md);
-    if (!ok || !mountedRef.current) return;
-    if (copiedRadarMdTimerRef.current !== null) {
-      clearTimeout(copiedRadarMdTimerRef.current);
-      copiedRadarMdTimerRef.current = null;
-    }
-    setCopiedRadarMd(true);
-    copiedRadarMdTimerRef.current = setTimeout(() => {
-      copiedRadarMdTimerRef.current = null;
-      if (mountedRef.current) {
-        setCopiedRadarMd(false);
+    try {
+      const { buildDealRadarMarkdown, copyDealFinderTextWithClipboard } =
+        await import('./deals-export');
+      if (!mountedRef.current) return;
+      const md = buildDealRadarMarkdown({
+        t,
+        locale,
+        categoryLabel: selectedCategoryLabel,
+        totalClustersAnalyzed: safeDealRadar.totalClustersAnalyzed,
+        totalOffersAnalyzed: safeDealRadar.totalOffersAnalyzed,
+        genuineDeals: filteredGenuineDeals,
+        fakeSaleTraps: filteredFakeSaleTraps,
+        priceSpreadLeaders: filteredPriceSpreadLeaders,
+      });
+      const ok = await copyDealFinderTextWithClipboard(md);
+      if (!ok || !mountedRef.current) return;
+      if (copiedRadarMdTimerRef.current !== null) {
+        clearTimeout(copiedRadarMdTimerRef.current);
+        copiedRadarMdTimerRef.current = null;
       }
-    }, 2200);
+      setCopiedRadarMd(true);
+      copiedRadarMdTimerRef.current = setTimeout(() => {
+        copiedRadarMdTimerRef.current = null;
+        if (mountedRef.current) {
+          setCopiedRadarMd(false);
+        }
+      }, 2200);
+    } catch {
+      // Ignore transient chunk load or clipboard errors.
+    }
   };
 
   const handleDownloadRadarCsv = async () => {
     if (typeof window === 'undefined' || !safeDealRadar) return;
-    const { downloadDealRadarCsv } = await import('./deals-export');
-    downloadDealRadarCsv({
-      categoryFilter,
-      activeRadarStore,
-      genuineDeals: filteredGenuineDeals,
-      fakeSaleTraps: filteredFakeSaleTraps,
-      priceSpreadLeaders: filteredPriceSpreadLeaders,
-      locale,
-    });
+    try {
+      const { downloadDealRadarCsv } = await import('./deals-export');
+      if (!mountedRef.current) return;
+      downloadDealRadarCsv({
+        categoryFilter,
+        activeRadarStore,
+        genuineDeals: filteredGenuineDeals,
+        fakeSaleTraps: filteredFakeSaleTraps,
+        priceSpreadLeaders: filteredPriceSpreadLeaders,
+        locale,
+      });
+    } catch {
+      // Ignore transient chunk load errors.
+    }
   };
 
   const handleDownloadRadarJson = async () => {
     if (typeof window === 'undefined' || !safeDealRadar) return;
-    const { downloadDealRadarJson } = await import('./deals-export');
-    downloadDealRadarJson({
-      categoryFilter,
-      activeRadarStore,
-      totalClustersAnalyzed: safeDealRadar.totalClustersAnalyzed,
-      totalOffersAnalyzed: safeDealRadar.totalOffersAnalyzed,
-      genuineDeals: filteredGenuineDeals,
-      fakeSaleTraps: filteredFakeSaleTraps,
-      priceSpreadLeaders: filteredPriceSpreadLeaders,
-    });
+    try {
+      const { downloadDealRadarJson } = await import('./deals-export');
+      if (!mountedRef.current) return;
+      downloadDealRadarJson({
+        categoryFilter,
+        activeRadarStore,
+        totalClustersAnalyzed: safeDealRadar.totalClustersAnalyzed,
+        totalOffersAnalyzed: safeDealRadar.totalOffersAnalyzed,
+        genuineDeals: filteredGenuineDeals,
+        fakeSaleTraps: filteredFakeSaleTraps,
+        priceSpreadLeaders: filteredPriceSpreadLeaders,
+      });
+    } catch {
+      // Ignore transient chunk load errors.
+    }
   };
 
   const baseRankedDeals = useMemo(
@@ -755,31 +774,36 @@ export default function DealFinderWorkspace({
     } catch {
       currentHref = '';
     }
-    const { buildDealsMarkdown, copyDealFinderTextWithClipboard } =
-      await import('./deals-export');
-    const md = buildDealsMarkdown({
-      t,
-      locale,
-      persona,
-      personaLabel: selectedPersonaLabel,
-      maxBudgetVnd,
-      url: currentHref,
-      rankedDeals,
-      radarIndex,
-    });
-    const ok = await copyDealFinderTextWithClipboard(md);
-    if (!ok || !mountedRef.current) return;
-    if (copiedMarkdownTimerRef.current !== null) {
-      clearTimeout(copiedMarkdownTimerRef.current);
-      copiedMarkdownTimerRef.current = null;
-    }
-    setCopiedMarkdown(true);
-    copiedMarkdownTimerRef.current = setTimeout(() => {
-      copiedMarkdownTimerRef.current = null;
-      if (mountedRef.current) {
-        setCopiedMarkdown(false);
+    try {
+      const { buildDealsMarkdown, copyDealFinderTextWithClipboard } =
+        await import('./deals-export');
+      if (!mountedRef.current) return;
+      const md = buildDealsMarkdown({
+        t,
+        locale,
+        persona,
+        personaLabel: selectedPersonaLabel,
+        maxBudgetVnd,
+        url: currentHref,
+        rankedDeals,
+        radarIndex,
+      });
+      const ok = await copyDealFinderTextWithClipboard(md);
+      if (!ok || !mountedRef.current) return;
+      if (copiedMarkdownTimerRef.current !== null) {
+        clearTimeout(copiedMarkdownTimerRef.current);
+        copiedMarkdownTimerRef.current = null;
       }
-    }, 2200);
+      setCopiedMarkdown(true);
+      copiedMarkdownTimerRef.current = setTimeout(() => {
+        copiedMarkdownTimerRef.current = null;
+        if (mountedRef.current) {
+          setCopiedMarkdown(false);
+        }
+      }, 2200);
+    } catch {
+      // Ignore transient chunk load or clipboard errors.
+    }
   };
 
   const handleDownloadDealsCsv = async () => {
@@ -790,26 +814,36 @@ export default function DealFinderWorkspace({
     } catch {
       currentOrigin = '';
     }
-    const { downloadRankedDealsCsv } = await import('./deals-export');
-    downloadRankedDealsCsv({
-      categoryFilter,
-      persona,
-      origin: currentOrigin,
-      rankedDeals,
-      radarIndex,
-    });
+    try {
+      const { downloadRankedDealsCsv } = await import('./deals-export');
+      if (!mountedRef.current) return;
+      downloadRankedDealsCsv({
+        categoryFilter,
+        persona,
+        origin: currentOrigin,
+        rankedDeals,
+        radarIndex,
+      });
+    } catch {
+      // Ignore transient chunk load errors.
+    }
   };
 
   const handleDownloadDealsJson = async () => {
     if (typeof window === 'undefined' || rankedDeals.length === 0) return;
-    const { downloadRankedDealsJson } = await import('./deals-export');
-    downloadRankedDealsJson({
-      categoryFilter,
-      persona,
-      maxBudgetVnd,
-      rankedDeals,
-      radarIndex,
-    });
+    try {
+      const { downloadRankedDealsJson } = await import('./deals-export');
+      if (!mountedRef.current) return;
+      downloadRankedDealsJson({
+        categoryFilter,
+        persona,
+        maxBudgetVnd,
+        rankedDeals,
+        radarIndex,
+      });
+    } catch {
+      // Ignore transient chunk load errors.
+    }
   };
 
   return (
@@ -853,7 +887,13 @@ export default function DealFinderWorkspace({
               })}
             </strong>
             <DropdownMenu data-testid="deals-export-menu">
-              <DropdownMenuTrigger>{t('exportMenuLabel')}</DropdownMenuTrigger>
+              <DropdownMenuTrigger
+                onPointerEnter={preloadDealsExport}
+                onFocus={preloadDealsExport}
+                onClick={preloadDealsExport}
+              >
+                {t('exportMenuLabel')}
+              </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="min-w-[210px]">
                 <DropdownMenuItem
                   variant="primary"
@@ -1057,7 +1097,11 @@ export default function DealFinderWorkspace({
                 </span>
               </h2>
               <DropdownMenu data-testid="radar-export-menu">
-                <DropdownMenuTrigger>
+                <DropdownMenuTrigger
+                  onPointerEnter={preloadDealsExport}
+                  onFocus={preloadDealsExport}
+                  onClick={preloadDealsExport}
+                >
                   {t('exportMenuLabel')}
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="min-w-[230px]">
