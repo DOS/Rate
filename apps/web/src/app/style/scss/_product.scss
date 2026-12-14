@@ -2,69 +2,88 @@
 // Lives in its own partial so product work does not collide with home or
 // catalog additions.
 
-.rate-pdv-tag:where(:not([data-slot='badge'])) {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  padding: 0.25rem 0.6rem;
+// Shared layout / text-safety primitives across PDV and review blocks.
+.rate-pdv-wrap-heading,
+.rate-pdv-peer-body,
+.rate-pdv-peer-title,
+.rate-points-col,
+.rate-points-body,
+.rate-rehub-col,
+.rate-rv-crit-label,
+.rate-rv-inline-item,
+.rate-fc,
+.rate-rv-hist,
+.rate-rv-crit {
+  min-width: 0;
+}
+
+.rate-pdv-wrap-heading,
+.rate-pdv-peer-title,
+.rate-points-body,
+.rate-spec-value {
+  overflow-wrap: anywhere;
+}
+
+.rate-pdv-peer-title,
+.rate-pdv-about,
+.rate-rv-expert-note,
+.rate-rv-blend {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.rate-pdv-peer-title,
+.rate-pdv-about,
+.rate-rv-expert-note {
+  -webkit-line-clamp: 2;
+}
+
+.rate-rv-blend {
+  margin-bottom: 0;
   font-size: var(--rate-text-min);
-  font-weight: 600;
-  color: var(--rate-fg-paragraph);
-  background-color: rgba(255, 255, 255, 0.06);
-  border: 1px solid var(--rate-border-strong);
-  border-radius: 6px;
+  color: var(--rate-fg-secondary);
+  -webkit-line-clamp: 3;
+}
 
-  &.is-good,
-  &.is-high {
-    color: var(--rate-ink-success);
-    background-color: rgba(45, 186, 105, 0.14);
-    border-color: rgba(45, 186, 105, 0.35);
-  }
+.rate-report-dialog-desc,
+.rate-report-option-desc,
+.rate-rv-count,
+.rate-rv-inline-label {
+  color: var(--rate-fg-secondary);
+}
 
-  &.is-medium {
-    color: var(--rate-ink-info);
-    background-color: rgba(56, 189, 248, 0.14);
-    border-color: rgba(56, 189, 248, 0.32);
-  }
+.rate-pdv-color-chip,
+.rate-points-pill,
+.rate-report-option {
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease;
+}
 
-  &.is-low,
-  &.is-insufficient_data {
-    color: var(--rate-ink-warning);
-    background-color: rgba(251, 191, 36, 0.12);
-    border-color: rgba(251, 191, 36, 0.3);
-  }
+.rate-pdv-color-chip:focus-visible,
+.rate-points-pill:focus-visible,
+.rate-review-photo-thumb:focus-visible {
+  outline: 2px solid var(--rate-focus-ring);
+  outline-offset: 2px;
+}
 
-  &.is-bad {
-    color: var(--rate-ink-danger);
-    background-color: rgba(244, 63, 94, 0.14);
-    border-color: rgba(244, 63, 94, 0.32);
-  }
+.rate-rv-hist-row:focus-visible,
+.rate-rv-crit-btn:focus-visible,
+.rate-infotip-btn:focus-visible {
+  outline: 2px solid var(--rate-focus-ring);
+  outline-offset: 1px;
 }
 
 // Lower PDV Alternatives section: prevent unbroken slash-separated product
 // names from overflowing adjacent cards or widening 320-375px viewports.
-.rate-pdv-wrap-heading {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
 .rate-pdv-peer-body {
-  min-width: 0;
   flex: 1 1 0%;
   overflow: hidden;
 }
 
-.rate-pdv-peer-title {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-
-  a:focus-visible {
-    outline-offset: -2px !important;
-  }
+.rate-pdv-peer-title a:focus-visible {
+  outline-offset: -2px !important;
 }
 
 .rate-pdv-devinfo {
@@ -100,15 +119,6 @@
     object-fit: contain;
     mix-blend-mode: multiply;
   }
-
-  @media (max-width: 767.98px) {
-    min-height: 104px;
-    padding: 0.375rem;
-
-    img {
-      max-height: 104px;
-    }
-  }
 }
 
 :root[data-bs-theme='dark'] .rate-pdv-media.is-studio {
@@ -131,10 +141,6 @@
   flex-direction: column;
   gap: 0.25rem;
   margin-bottom: 0.75rem;
-
-  @media (min-width: 768px) {
-    gap: 0.45rem;
-  }
 }
 
 .rate-pdv-variant-row {
@@ -185,19 +191,11 @@
   background-color: var(--rate-bg-surface);
   color: var(--rate-fg-primary);
   text-decoration: none;
-  transition:
-    border-color 0.15s ease,
-    background-color 0.15s ease;
 
   &:hover {
     border-color: var(--rate-fg-primary);
     background-color: var(--rate-bg-elevated);
     color: var(--rate-fg-primary);
-  }
-
-  &:focus-visible {
-    outline: 2px solid var(--rate-focus-ring);
-    outline-offset: 2px;
   }
 }
 
@@ -220,11 +218,6 @@
   border-bottom: 1px solid var(--rate-border-subtle);
   font-size: 0.875rem;
   color: var(--rate-fg-secondary);
-
-  @media (min-width: 768px) {
-    gap: 0.5rem 0.75rem;
-    padding-bottom: 0.625rem;
-  }
 }
 
 .rate-sb-card {
@@ -373,14 +366,6 @@
   font-size: 0.875rem;
   line-height: 1.5;
   color: var(--rate-fg-secondary);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-
-  @media (min-width: 768px) {
-    -webkit-line-clamp: 3;
-  }
 }
 
 .rate-pdv-score-grid {
@@ -439,7 +424,6 @@
 // Fade-collapse container (DOS/Rate#3431).
 .rate-fc {
   position: relative;
-  min-width: 0;
   max-width: 100%;
 
   &.is-collapsed {
@@ -478,13 +462,6 @@
   }
 }
 
-// Jump row under the price box (DOS/Rate#1469, #1986): rendered with NavTabs.
-.rate-pdv-jumpnav {
-  @media (max-width: 767.98px) {
-    mask-image: linear-gradient(to right, #000 90%, transparent);
-  }
-}
-
 // The jump row's targets clear the sticky navbar (about 73px) when reached
 // by an anchor (DOS/Rate#1469).
 #offers-table,
@@ -502,10 +479,6 @@
   background-color: var(--rate-bg-elevated);
   border: 1px solid var(--rate-border-subtle);
   border-radius: 1rem;
-
-  @media (min-width: 768px) {
-    padding: 1.25rem;
-  }
 }
 
 .rate-points-head {
@@ -548,29 +521,15 @@
   color: var(--rate-fg-primary);
   border: 1px solid var(--rate-border-strong);
   border-radius: var(--rate-radius-btn);
-  transition:
-    border-color 0.15s ease,
-    background-color 0.15s ease;
 
   &:hover {
     border-color: var(--rate-fg-primary);
-  }
-
-  &:focus-visible {
-    outline: 2px solid var(--rate-focus-ring);
-    outline-offset: 2px;
   }
 
   &[aria-pressed='true'] {
     background-color: var(--rate-fg-primary);
     color: var(--rate-bg-canvas);
     border-color: var(--rate-fg-primary);
-
-    @media (forced-colors: active) {
-      background-color: Highlight;
-      color: HighlightText;
-      border-color: Highlight;
-    }
   }
 }
 
@@ -578,30 +537,10 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 0.75rem;
-
-  @media (min-width: 768px) {
-    &.is-dual {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 0;
-
-      .rate-points-col:first-child {
-        padding-right: 1.5rem;
-      }
-
-      .rate-points-col:last-child {
-        padding-left: 1.5rem;
-        border-left: 1px solid var(--rate-border-subtle);
-      }
-    }
-  }
 }
 
 .rate-points-col {
-  min-width: 0;
   padding: 0.25rem 0;
-  background-color: transparent;
-  border: 0;
-  border-radius: 0;
 }
 
 .rate-points-title {
@@ -663,11 +602,6 @@
   }
 }
 
-.rate-points-body {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
 .rate-points-count {
   font-size: var(--rate-text-min);
   color: var(--rate-fg-secondary);
@@ -696,11 +630,6 @@
     height: 100%;
     object-fit: cover;
   }
-
-  &:focus-visible {
-    outline: 2px solid var(--rate-focus-ring);
-    outline-offset: 2px;
-  }
 }
 
 .rate-report-dialog {
@@ -710,14 +639,8 @@
   overflow-y: auto;
   padding: 1.25rem;
   border-radius: 1rem;
-  background-color: var(--rate-bg-surface);
-  color: var(--rate-fg-primary);
   border: 1px solid var(--rate-border-strong);
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.3);
-}
-
-.rate-report-dialog-desc {
-  color: var(--rate-fg-secondary);
 }
 
 .rate-report-option {
@@ -732,9 +655,6 @@
   background-color: var(--rate-bg-surface);
   color: var(--rate-fg-primary);
   cursor: pointer;
-  transition:
-    border-color 0.15s ease,
-    background-color 0.15s ease;
 
   &:hover {
     border-color: var(--rate-border-strong);
@@ -746,84 +666,18 @@
   }
 }
 
-.rate-report-option-desc {
-  color: var(--rate-fg-secondary);
-}
-
-// Compact review summary (DOS/Rate#2064, JReviews and Trustpilot style): one
-// card, overall + buyer/expert star rows on the left, a thin 5..1 histogram on
-// the right, criteria in columns below a hairline. Mobile stacks to one column.
+// Compact review summary (DOS/Rate#2064, JReviews and Trustpilot style).
+// Overall score tile & compact histogram sizing live in JReviewsSection.module.css.
 .rate-rv-summary {
   border: 1px solid var(--rate-border-subtle);
   border-radius: 0.875rem;
   background-color: var(--rate-bg-surface);
   padding: 1.25rem 1.5rem;
   color: var(--rate-fg-primary);
-
-  @media (max-width: 575.98px) {
-    padding: 0.875rem;
-  }
-}
-
-.rate-rehub-total-tile {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  min-width: 0;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  padding: 1rem 1.25rem;
-  border-radius: 0.75rem;
-  border: 1px solid var(--rate-border-subtle);
-  background-color: var(--rate-bg-elevated);
-  background-color: color-mix(
-    in srgb,
-    var(--rate-brand) 6%,
-    var(--rate-bg-elevated)
-  );
-}
-
-.rate-rv-big {
-  display: flex;
-  align-items: baseline;
-  gap: 0.25rem;
-  line-height: 1;
 }
 
 .rate-rv-big-num {
-  font-size: 2.75rem;
-  font-weight: 800;
-  letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
-}
-
-.rate-rv-big-den {
-  font-size: 1rem;
-  color: var(--rate-fg-secondary);
-}
-
-.rate-rv-count {
-  margin-bottom: 0.25rem;
-  font-size: var(--rate-text-min);
-  color: var(--rate-fg-secondary);
-}
-
-.rate-rv-expert-note {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
-.rate-rv-blend {
-  margin-bottom: 0;
-  font-size: var(--rate-text-min);
-  color: var(--rate-fg-secondary);
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
 }
 
 .rate-rv-meta-bar {
@@ -848,20 +702,13 @@
 .rate-rv-hist {
   display: flex;
   flex-direction: column;
-  gap: 0.25rem;
-  max-width: none;
   width: 100%;
-  min-width: 0;
 }
 
 .rate-rv-hist-row {
   display: grid;
-  grid-template-columns: 2.5rem minmax(0, 1fr) 5.25rem;
   align-items: center;
-  gap: 0.75rem;
   width: 100%;
-  min-height: 2rem;
-  padding: 0.125rem 0.375rem;
   border: 1px solid transparent;
   border-radius: 0.375rem;
   background: transparent;
@@ -874,19 +721,10 @@
     background-color: var(--rate-bg-elevated);
   }
 
-  &:focus-visible {
-    outline: 2px solid var(--rate-focus-ring);
-    outline-offset: 1px;
-  }
-
   &.is-selected,
   &[aria-pressed='true'] {
     background-color: var(--rate-bg-elevated);
     border-color: var(--rate-fg-primary);
-
-    @media (forced-colors: active) {
-      outline: 2px solid Highlight;
-    }
   }
 
   &.is-empty .rate-rv-hist-meta {
@@ -923,7 +761,6 @@
   display: inline-flex;
   align-items: baseline;
   justify-content: flex-end;
-  gap: 0.375rem;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -931,23 +768,16 @@
 .rate-rv-hist-pct {
   color: var(--rate-fg-secondary);
   font-size: var(--rate-text-min);
-  min-width: 2.5rem;
   text-align: right;
 }
 
-// Thin rating bar, shared by the histogram, the criteria and the review rows.
+// Thin rating bar, shared by the histogram and criteria rows.
 .rate-rv-bar {
-  position: relative;
   display: block;
   width: 100%;
-  height: 0.625rem;
   border-radius: 9999px;
   overflow: hidden;
   background-color: var(--rate-bg-elevated);
-
-  &.is-thin {
-    height: 0.25rem;
-  }
 }
 
 .rate-rv-bar-fill {
@@ -981,15 +811,6 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.5rem 1.5rem;
-
-  &.is-single {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0.5rem;
-  }
-
-  @media (max-width: 575.98px) {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 .rate-rehub-dual-grid {
@@ -999,16 +820,6 @@
   margin-top: 1rem;
   padding-top: 1rem;
   border-top: 1px solid var(--rate-border-subtle);
-
-  &.is-dual {
-    @media (min-width: 768px) {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-  }
-}
-
-.rate-rehub-col {
-  min-width: 0;
 }
 
 .rate-rehub-col-head {
@@ -1060,7 +871,6 @@
   flex-direction: column;
   gap: 0.25rem;
   width: 100%;
-  min-width: 0;
   padding: 0.25rem 0.375rem;
   border: 1px solid transparent;
   border-radius: 0.375rem;
@@ -1079,7 +889,6 @@
 
 .rate-rv-crit-label {
   color: var(--rate-fg-secondary);
-  min-width: 0;
 }
 
 .rate-rv-crit-btn {
@@ -1089,18 +898,9 @@
     background-color: var(--rate-bg-elevated);
   }
 
-  &:focus-visible {
-    outline: 2px solid var(--rate-focus-ring);
-    outline-offset: 1px;
-  }
-
   &[aria-pressed='true'] {
     background-color: var(--rate-bg-elevated);
     border-color: var(--rate-fg-primary);
-
-    @media (forced-colors: active) {
-      outline: 2px solid Highlight;
-    }
   }
 }
 
@@ -1157,11 +957,6 @@
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
-  min-width: 0;
-}
-
-.rate-rv-inline-label {
-  color: var(--rate-fg-secondary);
 }
 
 // InfoTip (components/elementary/InfoTip.tsx, DOS/Rate#1946): an (i) button
@@ -1188,14 +983,9 @@
   cursor: help;
 
   &:hover,
+  &:focus-visible,
   .rate-infotip.is-open & {
     color: var(--rate-fg-primary);
-  }
-
-  &:focus-visible {
-    color: var(--rate-fg-primary);
-    outline: 2px solid var(--rate-focus-ring);
-    outline-offset: 1px;
   }
 }
 
@@ -1222,16 +1012,16 @@
   transition:
     opacity 0.12s ease,
     visibility 0.12s ease;
-}
 
-// Bridges the gap to the button so the pointer can move onto the bubble.
-.rate-infotip-bubble::before {
-  position: absolute;
-  right: 0;
-  bottom: 100%;
-  left: 0;
-  height: 0.5rem;
-  content: '';
+  // Bridges the gap to the button so the pointer can move onto the bubble.
+  &::before {
+    position: absolute;
+    right: 0;
+    bottom: 100%;
+    left: 0;
+    height: 0.5rem;
+    content: '';
+  }
 }
 
 .rate-infotip-btn:focus-visible + .rate-infotip-bubble,
@@ -1261,10 +1051,68 @@
   }
 }
 
-// A spec value (an official website, a long model code) breaks anywhere rather than widening
-// the page on a phone (DOS/Rate#2233).
-.rate-spec-value {
-  overflow-wrap: anywhere;
+// Consolidated responsive and forced-colors overrides (cascade-preserving).
+@media (min-width: 768px) {
+  .rate-pdv-variant-strip {
+    gap: 0.45rem;
+  }
+
+  .rate-pdv-hero-score {
+    gap: 0.5rem 0.75rem;
+    padding-bottom: 0.625rem;
+  }
+
+  .rate-pdv-about {
+    -webkit-line-clamp: 3;
+  }
+
+  .rate-points-block {
+    padding: 1.25rem;
+  }
+
+  .rate-points-grid.is-dual {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0;
+
+    .rate-points-col:first-child {
+      padding-right: 1.5rem;
+    }
+
+    .rate-points-col:last-child {
+      padding-left: 1.5rem;
+      border-left: 1px solid var(--rate-border-subtle);
+    }
+  }
+
+  .rate-rehub-dual-grid.is-dual {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 767.98px) {
+  .rate-pdv-media {
+    min-height: 104px;
+    padding: 0.375rem;
+
+    img {
+      max-height: 104px;
+    }
+  }
+
+  // Jump row under the price box (DOS/Rate#1469, #1986): rendered with NavTabs.
+  .rate-pdv-jumpnav {
+    mask-image: linear-gradient(to right, #000 90%, transparent);
+  }
+}
+
+@media (max-width: 575.98px) {
+  .rate-rv-summary {
+    padding: 0.875rem;
+  }
+
+  .rate-rv-criteria-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 // Inline text links on phones and tablets answer taps across at least 24px
@@ -1273,5 +1121,19 @@
   .rate-rv-source a,
   .rate-pdv-peer-title a {
     padding-block: 0.25rem;
+  }
+}
+
+@media (forced-colors: active) {
+  .rate-points-pill[aria-pressed='true'] {
+    background-color: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+
+  .rate-rv-hist-row.is-selected,
+  .rate-rv-hist-row[aria-pressed='true'],
+  .rate-rv-crit-btn[aria-pressed='true'] {
+    outline: 2px solid Highlight;
   }
 }
