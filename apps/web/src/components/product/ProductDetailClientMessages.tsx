@@ -79,6 +79,14 @@ const REVERSE_RELATIONS_PREFIXES = [
 
 const WATCHLIST_SHARED_PREFIX = 'quickToggle';
 
+const REVIEW_FORM_V2_PREFIX = 'v2';
+
+// Shared with legacy v1 review submit/edit/delete error handling via
+// SUBMIT_ERROR_KEYS['INVALID_REVIEW'] in review-display.ts.
+const REVIEW_FORM_V2_SHARED_KEYS: ReadonlySet<string> = new Set([
+  'v2ErrInvalid',
+]);
+
 // Legacy v1 criterion keys that may appear on older reviews (including page 2+
 // loaded on demand via JReviewsSection pagination) and map onto category keys.
 const LEGACY_REVIEW_CRITERION_KEYS = [
@@ -109,6 +117,8 @@ export interface ProductDetailMessageOptions {
   readonly showPriceWatch?: boolean;
   /** True when `SocialSignalsCard` (and its link submit form) is rendered. */
   readonly showSocialSignals?: boolean;
+  /** True when `ReviewFormV2` can render on this page; omits `reviews.v2*` when false (DOS/Rate#3844). */
+  readonly useReviewFormV2?: boolean;
   /** Extra criterion keys observed on stored points or reviews for this product. */
   readonly extraPointCriterionKeys?: readonly (string | null | undefined)[];
 }
@@ -310,6 +320,7 @@ export function pruneProductDetailClientMessages(
   const hasReverseRelations = Boolean(safeOptions.hasReverseRelations);
   const showChainBranches = Boolean(safeOptions.showChainBranches);
   const showSocialSignals = Boolean(safeOptions.showSocialSignals);
+  const keepReviewFormV2 = Boolean(safeOptions.useReviewFormV2);
 
   const out: Messages = {};
   for (const [ns, val] of safeOwnEntries(picked)) {
@@ -355,13 +366,24 @@ export function pruneProductDetailClientMessages(
         [safeOptions.reviewCategorySlug, safeOptions.categorySlug],
         safeOptions.extraPointCriterionKeys
       );
-      if (allowedPointKeys) {
+      if (allowedPointKeys || !keepReviewFormV2) {
         const filtered: Messages = {};
         for (const [key, msg] of safeOwnEntries(val)) {
-          if (key.startsWith('pointCrit_') && !allowedPointKeys.has(key)) {
+          if (
+            allowedPointKeys &&
+            key.startsWith('pointCrit_') &&
+            !allowedPointKeys.has(key)
+          ) {
             continue;
           }
-          filtered[key] = msg;
+          if (
+            !keepReviewFormV2 &&
+            key.startsWith(REVIEW_FORM_V2_PREFIX) &&
+            !REVIEW_FORM_V2_SHARED_KEYS.has(key)
+          ) {
+            continue;
+          }
+          setOwnProperty(filtered, key, msg);
         }
         out.reviews = filtered;
         continue;

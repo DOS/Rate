@@ -102,39 +102,10 @@ import {
   withFormattedDisplayName,
 } from '@/lib/product-display-title';
 import {
-  BsBank,
-  BsBoxSeam,
-  BsBuilding,
-  BsBuildings,
-  BsCamera,
-  BsCapsule,
-  BsCardChecklist,
-  BsClipboardCheck,
-  BsCreditCard2Front,
-  BsCupHot,
-  BsDisplay,
-  BsDroplet,
-  BsEarbuds,
-  BsForkKnife,
-  BsHammer,
-  BsHeartPulse,
-  BsHouseHeart,
-  BsHospital,
-  BsMortarboard,
-  BsPersonArmsUp,
-  BsLaptop,
-  BsPhone,
-  BsServer,
-  BsShieldCheck,
-  BsShop,
-  BsSmartwatch,
-  BsSnow,
-  BsStars,
-  BsTabletLandscape,
-  BsTv,
-  BsWifi,
-  BsWind,
-} from 'react-icons/bs';
+  HomeCategoryIcon,
+  HomeIcon,
+  HomeSpriteIcon,
+} from '@/components/home/HomeIcon';
 import RadarBadge from '@/components/radar/RadarBadge';
 import { getRadarSignal, type RadarIndex } from '@/lib/deal-radar';
 import { startRenderTiming } from '@/lib/render-timing';
@@ -274,12 +245,17 @@ import { localizeVietnamCityNames } from '@/lib/vietnam-city-names';
 import { pickEffectivePriceCandidates } from '@/lib/effective-price';
 import ProductDetailClientMessages from '@/components/product/ProductDetailClientMessages';
 import {
+  compactByOfferForOffersExplorer,
+  compactOffersForPriceHistory,
   compactProductPointsForClient,
   compactRadarSignalForClient,
+  compactReviewsForClient,
+  compactSpecsForExport,
 } from '@/components/product/compact-client-props';
 import {
   applyCategorySpecTemplate,
   getCategorySpecTemplate,
+  hasRatingCriteria,
   implausiblyLowOfferIds,
   isOfferImplausiblyLowAgainstInStock,
 } from '@repo/shared-data/rules';
@@ -1410,7 +1386,7 @@ export async function ProductDetailView({
         currentMinPrice: v.minPrice > 0 ? v.minPrice : null,
       }}
       radarSignal={v.radarSignal}
-      offers={v.offers}
+      offers={compactOffersForPriceHistory(v.offers)}
     />
   );
   const renderOffersBody = (v: {
@@ -1427,7 +1403,7 @@ export async function ProductDetailView({
             {t('offersEyebrow')}
           </span>
           <h2 className="m-[0px]! flex items-center gap-[8px] text-[22px]! leading-[1.3]! font-bold! text-fg-primary! sm:text-[24px]!">
-            <BsShieldCheck aria-hidden="true" />{' '}
+            <HomeIcon name="shieldCheck" />{' '}
             {t('offersTitle', { count: v.offers.length })}
           </h2>
         </div>
@@ -1441,7 +1417,7 @@ export async function ProductDetailView({
           productName={v.product.name}
           productSlug={v.product.slug}
           offers={v.offers}
-          byOffer={v.priceHistory.byOffer}
+          byOffer={compactByOfferForOffersExplorer(v.priceHistory.byOffer)}
           radarSignal={v.radarSignal}
           storeBrandByPlatform={buildOfferStoreBrandMap(v.offers)}
         />
@@ -1991,6 +1967,25 @@ export async function ProductDetailView({
     }
   }
 
+  const forceReviewFormV2 =
+    isNonRetailEntity || (offers.length === 0 && heroStats.minPrice <= 0);
+  const normalizedReviewCategory =
+    typeof reviewCategory === 'string'
+      ? reviewCategory.trim().toLowerCase()
+      : '';
+  // JReviewsSection mounts ReviewFormV2 whenever the category has rating
+  // criteria (isReviewFormV2Enabled() defaults on, and useV2Editor checks
+  // hasRatingCriteria || rev.criteria_version != null) or when paginated
+  // reviews could include a v2 review, so keep reviews.v2* keys whenever
+  // ReviewFormV2 can render and omit them otherwise (#3844).
+  const useReviewFormV2Messages =
+    (normalizedReviewCategory.length > 0 &&
+      hasRatingCriteria(normalizedReviewCategory)) ||
+    reviewPage.nextCursor != null ||
+    reviewPage.totalCount > reviews.length ||
+    reviews.some((rev) => rev.criteria_version != null);
+  const compactReviews = compactReviewsForClient(reviews);
+
   return (
     <ProductDetailClientMessages
       scope={
@@ -2010,6 +2005,7 @@ export async function ProductDetailView({
         showChainBranches,
         showPriceWatch,
         showSocialSignals: true,
+        useReviewFormV2: useReviewFormV2Messages,
         extraPointCriterionKeys,
       }}
     >
@@ -2669,7 +2665,10 @@ export async function ProductDetailView({
                           {sectionEyebrow}
                         </span>
                         <h2 className="m-[0px]! flex items-center gap-[8px] text-[22px]! leading-[1.3]! font-bold! text-fg-primary! sm:text-[24px]!">
-                          <BsCardChecklist aria-hidden="true" />{' '}
+                          <HomeSpriteIcon
+                            name="clipboardCheck"
+                            aria-hidden="true"
+                          />{' '}
                           {specUi.sectionTitle}
                         </h2>
                       </div>
@@ -2679,8 +2678,8 @@ export async function ProductDetailView({
                             productName={formattedProductName}
                             productSlug={product.slug}
                             brand={product.brand}
-                            specifications={specs || {}}
-                            keySpecs={keySpecs || {}}
+                            specifications={compactSpecsForExport(specs)}
+                            keySpecs={compactSpecsForExport(keySpecs)}
                             categorySlug={categorySlug}
                             radarSignal={radarSignal}
                             {...(customExportRows ? { customExportRows } : {})}
@@ -2817,7 +2816,7 @@ export async function ProductDetailView({
                   expertCitations={expertCitations}
                   authenticReviewCount={authenticCount}
                   ignoredReviewCount={ignoredCount}
-                  reviews={reviews}
+                  reviews={compactReviews}
                   starCounts={reviewStarCounts}
                   initialNextCursor={reviewPage.nextCursor}
                   totalReviewCount={reviewPage.totalCount}
@@ -2825,10 +2824,7 @@ export async function ProductDetailView({
                   productPoints={compactProductPoints}
                   productPointsReviewCount={productPointsData.reviewCount}
                   radarSignal={radarSignal}
-                  useReviewFormV2={
-                    isNonRetailEntity ||
-                    (offers.length === 0 && heroStats.minPrice <= 0)
-                  }
+                  useReviewFormV2={forceReviewFormV2}
                 />
                 <SocialSignalsCard
                   masterProductId={product.id}
@@ -2903,7 +2899,9 @@ export async function ProductDetailView({
                       productName={displayName}
                       productSlug={itemPage.item.slug}
                       offers={itemPage.unknownOffers}
-                      byOffer={itemPage.unknownByOffer}
+                      byOffer={compactByOfferForOffersExplorer(
+                        itemPage.unknownByOffer
+                      )}
                       storeBrandByPlatform={buildOfferStoreBrandMap(
                         itemPage.unknownOffers
                       )}
@@ -3075,95 +3073,12 @@ export async function ProductDetailView({
                                   sizes="50px"
                                   src={peerThumb}
                                   alt={peerDisplayName}
-                                  fallback={(() => {
-                                    const iconProps = {
-                                      'aria-hidden': true as const,
-                                      className: 'text-fg-secondary',
-                                    };
-                                    switch (categorySlug) {
-                                      case 'laptops':
-                                        return <BsLaptop {...iconProps} />;
-                                      case 'tablets':
-                                        return (
-                                          <BsTabletLandscape {...iconProps} />
-                                        );
-                                      case 'smartwatches':
-                                        return <BsSmartwatch {...iconProps} />;
-                                      case 'earbuds':
-                                        return <BsEarbuds {...iconProps} />;
-                                      case 'tvs':
-                                        return <BsTv {...iconProps} />;
-                                      case 'air-conditioners':
-                                        return <BsSnow {...iconProps} />;
-                                      case 'refrigerators':
-                                        return <BsBoxSeam {...iconProps} />;
-                                      case 'washing-machines':
-                                        return <BsDroplet {...iconProps} />;
-                                      case 'air-purifiers':
-                                        return <BsWind {...iconProps} />;
-                                      case 'bank-savings':
-                                        return <BsBank {...iconProps} />;
-                                      case 'internet-telecom':
-                                      case 'telecom-providers':
-                                        return <BsWifi {...iconProps} />;
-                                      case 'supplements':
-                                        return <BsCapsule {...iconProps} />;
-                                      case 'cosmetics':
-                                        return <BsStars {...iconProps} />;
-                                      case 'mother-baby':
-                                        return <BsHeartPulse {...iconProps} />;
-                                      case 'restaurants':
-                                        return <BsForkKnife {...iconProps} />;
-                                      case 'cafes':
-                                        return <BsCupHot {...iconProps} />;
-                                      case 'hotels':
-                                        return <BsBuilding {...iconProps} />;
-                                      case 'homestays':
-                                        return <BsHouseHeart {...iconProps} />;
-                                      case 'dental-clinics':
-                                        return <BsHospital {...iconProps} />;
-                                      case 'gyms-fitness':
-                                        return (
-                                          <BsPersonArmsUp {...iconProps} />
-                                        );
-                                      case 'spas-aesthetics':
-                                        return <BsStars {...iconProps} />;
-                                      case 'english-centers':
-                                        return <BsMortarboard {...iconProps} />;
-                                      case 'credit-cards':
-                                        return (
-                                          <BsCreditCard2Front {...iconProps} />
-                                        );
-                                      case 'monitors':
-                                        return <BsDisplay {...iconProps} />;
-                                      case 'cameras':
-                                        return <BsCamera {...iconProps} />;
-                                      case 'vps-hosting':
-                                      case 'hosting-providers':
-                                        return <BsServer {...iconProps} />;
-                                      case 'real-estate-projects':
-                                        return <BsBuildings {...iconProps} />;
-                                      case 'real-estate-developers':
-                                        return <BsBuilding {...iconProps} />;
-                                      case 'real-estate-contractors':
-                                        return <BsHammer {...iconProps} />;
-                                      case 'property-management':
-                                        return (
-                                          <BsClipboardCheck {...iconProps} />
-                                        );
-                                      case 'chains':
-                                        return <BsShop {...iconProps} />;
-                                      case 'banks':
-                                      case 'bank-branches':
-                                        return <BsBank {...iconProps} />;
-                                      case 'hospitals-clinics':
-                                        return <BsHospital {...iconProps} />;
-                                      case 'schools':
-                                        return <BsMortarboard {...iconProps} />;
-                                      default:
-                                        return <BsPhone {...iconProps} />;
-                                    }
-                                  })()}
+                                  fallback={
+                                    <HomeCategoryIcon
+                                      slug={categorySlug}
+                                      className="text-fg-secondary"
+                                    />
+                                  }
                                 />
                               </div>
                               <div className="rate-pdv-peer-body">
