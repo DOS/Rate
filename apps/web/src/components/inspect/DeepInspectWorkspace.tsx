@@ -80,21 +80,7 @@ import {
 import { useDealRadarIndex } from '@/components/radar/use-deal-radar';
 import { escapeCsvCell } from '@/lib/csv-safe';
 import type { KeySpecs } from '@repo/shared-data';
-import {
-  BsArrowRight,
-  BsBarChart,
-  BsCheckCircle,
-  BsCheckCircleFill,
-  BsCoin,
-  BsCpu,
-  BsExclamationTriangleFill,
-  BsGraphDownArrow,
-  BsLink45Deg,
-  BsRobot,
-  BsSearch,
-  BsShieldCheck,
-  BsShieldExclamation,
-} from 'react-icons/bs';
+import { InspectIcon } from '@/components/inspect/InspectIcon';
 import ContentText from '@/components/elementary/ContentText';
 import SpecText from '@/components/elementary/SpecText';
 import { contentLang } from '@/lib/content-lang';
@@ -2741,7 +2727,8 @@ export default function DeepInspectWorkspace({
           >
             <div className="min-w-0 lg:col-span-9">
               <div className="relative flex items-center">
-                <BsLink45Deg
+                <InspectIcon
+                  name="link45Deg"
                   aria-hidden="true"
                   className="pointer-events-none absolute left-[14px] text-[20px] text-ink-primary"
                 />
@@ -2766,7 +2753,7 @@ export default function DeepInspectWorkspace({
                 disabled={loading}
                 className="min-h-12 w-full"
               >
-                <BsSearch aria-hidden="true" />
+                <InspectIcon name="search" aria-hidden="true" />
                 <span>{loading ? t('inspectingBtn') : t('inspectBtn')}</span>
               </Button>
             </div>
@@ -2798,7 +2785,8 @@ export default function DeepInspectWorkspace({
             role="alert"
             className="mb-[24px] flex items-center gap-[8px] rounded-[14px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg p-[20px] text-[14px] font-medium text-status-bad-fg"
           >
-            <BsExclamationTriangleFill
+            <InspectIcon
+              name="exclamationTriangleFill"
               aria-hidden="true"
               className="shrink-0"
             />
@@ -2818,7 +2806,8 @@ export default function DeepInspectWorkspace({
                 >
                   <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
                     <h2 className="m-[0px]! flex items-center gap-[8px] text-[18px]! leading-[1.3]! font-bold! text-fg-primary!">
-                      <BsGraphDownArrow
+                      <InspectIcon
+                        name="graphDownArrow"
                         aria-hidden="true"
                         className="shrink-0 text-ink-primary"
                       />
@@ -2831,7 +2820,10 @@ export default function DeepInspectWorkspace({
                         data-testid="inspect-implausibly-low"
                         title={t('implausiblyLowTitle')}
                       >
-                        <BsExclamationTriangleFill aria-hidden="true" />
+                        <InspectIcon
+                          name="exclamationTriangleFill"
+                          aria-hidden="true"
+                        />
                         {t('implausiblyLowBadge')}
                       </Badge>
                     ) : discount?.verdict === 'fake_discount' ? (
@@ -2839,7 +2831,10 @@ export default function DeepInspectWorkspace({
                         variant="danger"
                         className="max-w-full text-left whitespace-normal"
                       >
-                        <BsExclamationTriangleFill aria-hidden="true" />
+                        <InspectIcon
+                          name="exclamationTriangleFill"
+                          aria-hidden="true"
+                        />
                         {t('fakeSaleWarning')}
                       </Badge>
                     ) : discount?.verdict === 'suspicious_discount' ? (
@@ -2847,7 +2842,10 @@ export default function DeepInspectWorkspace({
                         variant="warning"
                         className="max-w-full text-left whitespace-normal"
                       >
-                        <BsExclamationTriangleFill aria-hidden="true" />
+                        <InspectIcon
+                          name="exclamationTriangleFill"
+                          aria-hidden="true"
+                        />
                         {discountVerdictCopy(tVerdict, discount, locale).label}
                       </Badge>
                     ) : discount ? (
@@ -2855,7 +2853,10 @@ export default function DeepInspectWorkspace({
                         variant="success"
                         className="max-w-full text-left whitespace-normal"
                       >
-                        <BsCheckCircleFill aria-hidden="true" />
+                        <InspectIcon
+                          name="checkCircleFill"
+                          aria-hidden="true"
+                        />
                         {t('genuineDiscountBadge')}
                       </Badge>
                     ) : matchedOfferUnavailable ? (
@@ -2987,7 +2988,8 @@ export default function DeepInspectWorkspace({
                       <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px]">
                         <div>
                           <h3 className="mt-[0px]! mb-[4px]! flex items-center gap-[8px] text-[15px]! leading-[1.3]! font-bold! text-fg-primary!">
-                            <BsShieldCheck
+                            <InspectIcon
+                              name="shieldCheck"
                               aria-hidden="true"
                               className="shrink-0 text-ink-primary"
                             />
@@ -3326,7 +3328,8 @@ export default function DeepInspectWorkspace({
                     {chipSpec && (
                       <div>
                         <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[10px] text-[13px] text-fg-primary">
-                          <BsCpu
+                          <InspectIcon
+                            name="cpu"
                             aria-hidden="true"
                             className="mr-[4px] inline-block text-ink-primary"
                           />
@@ -3385,7 +3388,7 @@ export default function DeepInspectWorkspace({
                     >
                       <IntentLink href={productHref}>
                         <span>{t('viewFullSpecsBtn')}</span>
-                        <BsArrowRight aria-hidden="true" />
+                        <InspectIcon name="arrowRight" aria-hidden="true" />
                       </IntentLink>
                     </Button>
                   </div>
@@ -3699,7 +3702,7 @@ export default function DeepInspectWorkspace({
                     className="min-h-[44px] w-full sm:min-h-10"
                   >
                     <IntentLink href={`/merchants/${merchant.id}`}>
-                      <BsShieldCheck aria-hidden="true" />
+                      <InspectIcon name="shieldCheck" aria-hidden="true" />
                       {t('viewMerchantProfileBtn')}
                     </IntentLink>
                   </Button>
@@ -3709,7 +3712,8 @@ export default function DeepInspectWorkspace({
               {reviewTaxonomyDisplay && (
                 <Card className="p-[20px] shadow-xs sm:p-[24px]">
                   <div className="mb-[16px] flex items-center gap-[8px]">
-                    <BsShieldExclamation
+                    <InspectIcon
+                      name="shieldExclamation"
                       aria-hidden="true"
                       className="shrink-0 text-[20px] text-ink-primary"
                     />
@@ -3722,7 +3726,8 @@ export default function DeepInspectWorkspace({
                     <div className="flex flex-col gap-[8px] text-[13px]">
                       <div className="flex items-center justify-between rounded-[10px] border-[1px] border-solid border-status-good-fg/25 bg-status-good-bg p-[10px] font-semibold text-status-good-fg">
                         <span>
-                          <BsCheckCircle
+                          <InspectIcon
+                            name="checkCircle"
                             aria-hidden="true"
                             className="mr-[4px] inline-block"
                           />
@@ -3734,7 +3739,8 @@ export default function DeepInspectWorkspace({
                       </div>
                       <div className="flex items-center justify-between rounded-[10px] border-[1px] border-solid border-status-warn-fg/25 bg-status-warn-bg p-[10px] text-status-warn-fg">
                         <span>
-                          <BsCoin
+                          <InspectIcon
+                            name="coin"
                             aria-hidden="true"
                             className="mr-[4px] inline-block"
                           />
@@ -3746,7 +3752,8 @@ export default function DeepInspectWorkspace({
                       </div>
                       <div className="flex items-center justify-between rounded-[10px] border-[1px] border-solid border-status-bad-fg/25 bg-status-bad-bg p-[10px] text-status-bad-fg">
                         <span>
-                          <BsRobot
+                          <InspectIcon
+                            name="robot"
                             aria-hidden="true"
                             className="mr-[4px] inline-block"
                           />
@@ -3758,7 +3765,8 @@ export default function DeepInspectWorkspace({
                       </div>
                       <div className="flex items-center justify-between rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[10px] text-fg-secondary">
                         <span>
-                          <BsBarChart
+                          <InspectIcon
+                            name="barChart"
                             aria-hidden="true"
                             className="mr-[4px] inline-block"
                           />
@@ -3786,7 +3794,8 @@ export default function DeepInspectWorkspace({
                       </div>
                       <div className="flex items-center justify-between rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[10px] text-fg-secondary">
                         <span>
-                          <BsBarChart
+                          <InspectIcon
+                            name="barChart"
                             aria-hidden="true"
                             className="mr-[4px] inline-block"
                           />
