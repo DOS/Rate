@@ -1,8 +1,8 @@
 'use client';
 
-import Link from 'next/link';
 import { useState } from 'react';
 import { useTranslations } from 'next-intl';
+import { IntentLink } from '@/components/elementary/IntentLink';
 
 export default function SocialLinkSubmitPanel({
   masterProductId,
@@ -122,7 +122,7 @@ export default function SocialLinkSubmitPanel({
           <span>{feedback.message}</span>
           {feedback.kind === 'auth' && (
             <span className="ml-[8px]">
-              <Link
+              <IntentLink
                 href={`/login?callbackUrl=${encodeURIComponent(
                   typeof window !== 'undefined'
                     ? `${window.location.pathname}${window.location.search}`
@@ -131,7 +131,7 @@ export default function SocialLinkSubmitPanel({
                 className="font-semibold text-brand underline"
               >
                 {t('signInCta')}
-              </Link>
+              </IntentLink>
             </span>
           )}
         </div>
