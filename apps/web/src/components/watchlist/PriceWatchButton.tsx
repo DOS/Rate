@@ -2,10 +2,10 @@
 
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
-import { BsX } from 'react-icons/bs';
+import { IntentLink } from '@/components/elementary/IntentLink';
+import { ProductUiIcon } from '@/components/product/ProductUiIcon';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import { Link } from '@/lib/navigation';
 import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain';
 import {
   MIN_WATCHLIST_TARGET_PRICE,
@@ -504,7 +504,7 @@ export default function PriceWatchButton({
               }}
               aria-label={t('closeAria')}
             >
-              <BsX size={18} aria-hidden="true" />
+              <ProductUiIcon name="x" size={18} aria-hidden="true" />
             </Button>
           </div>
           <p className="mt-[0px]! mb-[8px]! text-[13px]! leading-[1.4]! text-fg-secondary!">
@@ -605,13 +605,13 @@ export default function PriceWatchButton({
                 {t('unwatchBtn')}
               </Button>
             ) : (
-              <Link
+              <IntentLink
                 href="/watchlist"
                 data-slot="link"
                 className="text-[13px] font-medium text-ink-primary no-underline hover:underline"
               >
                 {t('viewWatchlistLink')}
-              </Link>
+              </IntentLink>
             )}
             <Button
               type="button"

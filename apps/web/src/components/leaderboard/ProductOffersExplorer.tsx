@@ -13,17 +13,15 @@ import { localizeBankSavingsText } from '@/lib/bank-savings-locale';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Select } from '@/components/ui/select';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import {
-  BsBarChart,
-  BsCheckCircle,
-  BsExclamationOctagon,
-  BsExclamationTriangle,
-} from 'react-icons/bs';
+  ProductUiIcon,
+  type ProductUiIconName,
+} from '@/components/product/ProductUiIcon';
 import {
   discountVerdictCopy,
   type VerdictTranslator,
 } from '@/lib/discount-verdict-copy';
-import { Link } from '@/lib/navigation';
 import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
 import {
   MAX_VALID_VND_PRICE,
@@ -1148,14 +1146,14 @@ export default function ProductOffersExplorer({
                       : discountAnalysis?.verdict === 'genuine_deal'
                         ? 'success'
                         : 'secondary';
-                const DiscountIcon =
+                const discountIconName: ProductUiIconName =
                   discountAnalysis?.verdict === 'fake_discount'
-                    ? BsExclamationOctagon
+                    ? 'exclamationOctagon'
                     : discountAnalysis?.verdict === 'suspicious_discount'
-                      ? BsExclamationTriangle
+                      ? 'exclamationTriangle'
                       : discountAnalysis?.verdict === 'genuine_deal'
-                        ? BsCheckCircle
-                        : BsBarChart;
+                        ? 'checkCircle'
+                        : 'barChart';
 
                 const brandTile =
                   storeBrandByPlatform &&
@@ -1183,7 +1181,7 @@ export default function ProductOffersExplorer({
                         <div>
                           <div className="font-semibold">
                             {offer.merchant.id ? (
-                              <Link
+                              <IntentLink
                                 href={`/merchants/${offer.merchant.id}`}
                                 data-slot="link"
                                 className={
@@ -1196,7 +1194,7 @@ export default function ProductOffersExplorer({
                                   text={offer.merchant.name}
                                   locale={locale}
                                 />
-                              </Link>
+                              </IntentLink>
                             ) : (
                               <ContentText
                                 text={offer.merchant.name}
@@ -1302,12 +1300,12 @@ export default function ProductOffersExplorer({
                           )}
                           {offer.merchant.id ? (
                             <Badge variant={trustBadgeVariant} asChild>
-                              <Link
+                              <IntentLink
                                 href={`/merchants/${offer.merchant.id}`}
                                 title={t('offersMerchantTrustTitle')}
                               >
                                 {trustBadgeText} ↗
-                              </Link>
+                              </IntentLink>
                             </Badge>
                           ) : (
                             <Badge variant={trustBadgeVariant}>
@@ -1324,12 +1322,12 @@ export default function ProductOffersExplorer({
                           )}
                           {offer.merchant.id && (
                             <Badge variant="secondary" asChild>
-                              <Link
+                              <IntentLink
                                 href={`/merchants/${encodeURIComponent(offer.merchant.id)}?report_bait=1&product=${encodeURIComponent(offer.id)}${hasPositiveOfferPrice(offer.price_current) ? `&price=${Math.round(Number(offer.price_current))}` : ''}#mer-reviews`}
                                 data-testid="offer-report-bait-btn"
                               >
                                 {t('offersReportBaitBtn')}
-                              </Link>
+                              </IntentLink>
                             </Badge>
                           )}
                         </div>
@@ -1382,7 +1380,10 @@ export default function ProductOffersExplorer({
                                 ).explanation
                               }
                             >
-                              <DiscountIcon aria-hidden="true" />
+                              <ProductUiIcon
+                                name={discountIconName}
+                                aria-hidden="true"
+                              />
                               {
                                 discountVerdictCopy(
                                   tVerdict,
@@ -1402,7 +1403,7 @@ export default function ProductOffersExplorer({
                       {safeOfferUrl && (
                         <div className={styles.acts}>
                           <Button variant="outline-primary" size="sm" asChild>
-                            <Link
+                            <IntentLink
                               href={buildExplorerInspectHref(
                                 safeOfferUrl,
                                 offer.price_current
@@ -1410,7 +1411,7 @@ export default function ProductOffersExplorer({
                               title={t('offersInspectBtnTitle')}
                             >
                               {t('offersInspectBtn')}
-                            </Link>
+                            </IntentLink>
                           </Button>
                           <Button variant="outline" size="sm" asChild>
                             {(() => {

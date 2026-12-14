@@ -1,5 +1,5 @@
 import { Button } from '@/components/ui/button';
-import { Link } from '@/lib/navigation';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import type { ProductVariantLink } from '@/lib/product-variant-links';
 
 const LONE_SURROGATE_RE =
@@ -209,12 +209,12 @@ export default function ProductVariantLinks({
             asChild
             className="flex-col items-start gap-[2px] px-[12px] py-[4px] text-left"
           >
-            <Link
+            <IntentLink
               href={`${safeBasePath}/${link.slug}`}
               data-variant-slug={link.slug}
             >
               {body}
-            </Link>
+            </IntentLink>
           </Button>
         );
       })}
