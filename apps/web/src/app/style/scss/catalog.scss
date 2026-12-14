@@ -1,0 +1,4 @@
+// Route-scoped entrypoint for category catalog styles (DOS/Rate#3869).
+// Imported only by CategoryCatalogContent (smartphones/page.tsx) so non-catalog
+// routes do not download catalog layout CSS.
+@use './_catalog.scss';

@@ -81,11 +81,6 @@
   }
 }
 
-// Selected compare/watch chips on the dark scoreboard keep WCAG AA contrast.
-.rate-surface-dark .rate-chip-btn.is-active {
-  color: var(--rate-ink-primary);
-}
-
 .rate-pdv-media {
   min-height: 300px;
   padding: 1.25rem;
@@ -708,17 +703,6 @@
   }
 }
 
-.rate-report-dialog-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 1060;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 1rem;
-  background-color: rgba(15, 23, 42, 0.6);
-}
-
 .rate-report-dialog {
   width: 100%;
   max-width: 460px;
@@ -781,27 +765,11 @@
   }
 }
 
-.rate-rv-summary-main {
-  display: grid;
-  grid-template-columns: minmax(0, 14rem) minmax(0, 1fr);
-  gap: 1.25rem 2rem;
-  align-items: center;
-
-  @media (max-width: 767.98px) {
-    grid-template-columns: minmax(0, 1fr);
-    align-items: start;
-  }
-}
-
-.rate-rv-overall,
 .rate-rehub-total-tile {
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
   min-width: 0;
-}
-
-.rate-rehub-total-tile {
   align-items: center;
   justify-content: center;
   text-align: center;
@@ -838,48 +806,6 @@
 .rate-rv-count {
   margin-bottom: 0.25rem;
   font-size: var(--rate-text-min);
-  color: var(--rate-fg-secondary);
-}
-
-.rate-rv-rows {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) max-content;
-  gap: 0.4rem 0.75rem;
-  align-items: center;
-  padding-top: 0.625rem;
-  margin-top: 0.25rem;
-  border-top: 1px solid var(--rate-border-subtle);
-}
-
-.rate-rv-row {
-  display: grid;
-  grid-column: 1 / -1;
-  grid-template-columns: subgrid;
-  align-items: center;
-  font-size: var(--rate-text-min);
-}
-
-.rate-rv-row .rate-stars:not(.is-empty) {
-  display: grid;
-  grid-template-columns: 5em 2.25em minmax(2.5em, 1fr);
-  align-items: center;
-  gap: 0 0.4rem;
-  width: 100%;
-}
-
-.rate-rv-row .rate-stars-value {
-  text-align: right;
-}
-
-.rate-rv-row .rate-stars-count {
-  text-align: left;
-}
-
-.rate-rv-row .rate-stars.is-empty {
-  justify-self: end;
-}
-
-.rate-rv-row-label {
   color: var(--rate-fg-secondary);
 }
 
@@ -1022,13 +948,6 @@
   &.is-thin {
     height: 0.25rem;
   }
-
-  &.is-inline {
-    display: inline-block;
-    width: 3rem;
-    height: 0.25rem;
-    flex: none;
-  }
 }
 
 .rate-rv-bar-fill {
@@ -1056,12 +975,6 @@
 
 .rate-rv-criteria {
   margin-top: 0.75rem;
-}
-
-.rate-rv-criteria-note {
-  margin-bottom: 0.5rem;
-  font-size: var(--rate-text-min);
-  color: var(--rate-fg-secondary);
 }
 
 .rate-rv-criteria-grid {
@@ -1169,11 +1082,6 @@
   min-width: 0;
 }
 
-.rate-rv-crit-value {
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
 .rate-rv-crit-btn {
   cursor: pointer;
 
@@ -1254,10 +1162,6 @@
 
 .rate-rv-inline-label {
   color: var(--rate-fg-secondary);
-}
-
-.rate-rv-inline-value {
-  font-variant-numeric: tabular-nums;
 }
 
 // InfoTip (components/elementary/InfoTip.tsx, DOS/Rate#1946): an (i) button
@@ -1361,4 +1265,13 @@
 // the page on a phone (DOS/Rate#2233).
 .rate-spec-value {
   overflow-wrap: anywhere;
+}
+
+// Inline text links on phones and tablets answer taps across at least 24px
+// (WCAG 2.2 target size, 2.5.8; DOS/Rate#2235, moved from _custom.scss in #3869).
+@media (max-width: 991.98px) {
+  .rate-rv-source a,
+  .rate-pdv-peer-title a {
+    padding-block: 0.25rem;
+  }
 }

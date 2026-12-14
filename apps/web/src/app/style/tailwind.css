@@ -587,8 +587,7 @@
 .rate-stars.t1:where(:not(.is-expert):not(.rate-stars-expert)) {
   --rate-star-on: var(--rate-hist-1);
 }
-.rate-expert-stars .rate-stars,
-.rate-pdv-score.is-expert .rate-stars {
+.rate-expert-stars .rate-stars {
   --rate-star-on: var(--rate-star-expert);
 }
 

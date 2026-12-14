@@ -1,0 +1,4 @@
+// Route-scoped entrypoint for product/entity detail styles (DOS/Rate#3869).
+// Imported only by ProductDetailClientMessages so home, catalog, compare,
+// deals, and inspect routes do not download product-detail CSS.
+@use './_product.scss';

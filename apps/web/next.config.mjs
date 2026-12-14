@@ -21,7 +21,14 @@ const nextConfig = {
   poweredByHeader: false,
   // React Compiler (stable in Next.js 16) memoizes components and hooks at build time.
   reactCompiler: true,
-  experimental: { externalDir: true },
+  experimental: {
+    externalDir: true,
+    // Next.js 16 defaults to Turbopack, where cssChunking: "strict" throws
+    // (webpack-only). Keep loose chunking (true) on Turbopack so route-scoped
+    // product.scss / catalog.scss stay isolated without overshipping ("graph"),
+    // and enable "strict" when explicitly running webpack (DOS/Rate#3869).
+    cssChunking: process.env.TURBOPACK ? true : "strict",
+  },
   transpilePackages: ["@repo/design-system"],
   turbopack: {
     resolveAlias: {
