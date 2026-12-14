@@ -7,12 +7,12 @@ import {
 } from '@/lib/seo';
 import JsonLd from '@/components/seo/JsonLd';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
-import { Link } from '@/lib/navigation';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import PageShell from '../components/page-shell';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
-import { BsQuestionCircleFill, BsShieldCheck } from 'react-icons/bs';
+import { TrustPageIcon } from '@/components/contact/TrustPageIcon';
 
 export async function generateMetadata({
   params,
@@ -82,7 +82,8 @@ export default async function FaqPage({
       <section className="hero-banner rate-surface-dark rate-ink-on-dark border-b-[1px] border-solid border-border-subtle py-[48px]! text-fg-primary sm:py-[60px]!">
         <div className="mx-auto w-full max-w-[1320px] px-[12px] text-center sm:px-[16px]">
           <Badge variant="brand" className="mb-[12px] px-[12px] py-[4px]">
-            <BsQuestionCircleFill
+            <TrustPageIcon
+              name="questionCircleFill"
               aria-hidden="true"
               className="text-ink-primary"
             />
@@ -120,7 +121,8 @@ export default async function FaqPage({
                 <div className="flex flex-col items-start gap-[16px] md:flex-row md:items-center md:justify-between">
                   <div className="min-w-0">
                     <h2 className="mt-[0px]! mb-[4px]! flex items-center gap-[8px] text-[18px]! leading-[1.35]! font-bold! text-fg-primary!">
-                      <BsShieldCheck
+                      <TrustPageIcon
+                        name="shieldCheck"
                         aria-hidden="true"
                         className="shrink-0 text-ink-primary"
                       />
@@ -132,10 +134,14 @@ export default async function FaqPage({
                   </div>
                   <div className="flex flex-wrap gap-[8px]">
                     <Button variant="outline-primary" wrap asChild>
-                      <Link href="/developers">{t('faqBtnPlayground')}</Link>
+                      <IntentLink href="/developers">
+                        {t('faqBtnPlayground')}
+                      </IntentLink>
                     </Button>
                     <Button variant="primary" wrap asChild>
-                      <Link href="/contact-us">{t('faqBtnContact')}</Link>
+                      <IntentLink href="/contact-us">
+                        {t('faqBtnContact')}
+                      </IntentLink>
                     </Button>
                   </div>
                 </div>

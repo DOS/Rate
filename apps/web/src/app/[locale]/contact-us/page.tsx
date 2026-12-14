@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
 import { pageOpenGraph } from '@/lib/seo';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
-import { Link } from '@/lib/navigation';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import PageShell from '../components/page-shell';
 import HeroSearchInspector from '@/components/home/HeroSearchInspector';
 import CommunityQuarantineSubmitForm from '@/components/contact/CommunityQuarantineSubmitForm';
@@ -10,14 +10,10 @@ import { Badge } from '@/components/ui/badge';
 import { Button, type ButtonProps } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { getCachedMasterProducts, getCachedMerchantsList } from '@/server/rate';
-import type { IconType } from 'react-icons';
 import {
-  BsCodeSquare,
-  BsEnvelopeAt,
-  BsGithub,
-  BsShieldExclamation,
-  BsShop,
-} from 'react-icons/bs';
+  TrustPageIcon,
+  type TrustPageIconName,
+} from '@/components/contact/TrustPageIcon';
 import {
   HERO_MERCHANT_PRELOAD,
   toHeroMerchantSuggestions,
@@ -59,12 +55,12 @@ interface ContactCardAction {
   label: string;
   variant: NonNullable<ButtonProps['variant']>;
   external?: boolean;
-  Icon?: IconType;
+  iconName?: TrustPageIconName;
 }
 
 interface ContactCardItem {
   key: string;
-  Icon: IconType;
+  iconName: TrustPageIconName;
   iconClass: string;
   title: string;
   desc: string;
@@ -88,7 +84,7 @@ export default async function ContactUsPage({
   const supportCards: readonly ContactCardItem[] = [
     {
       key: 'quarantine',
-      Icon: BsShieldExclamation,
+      iconName: 'shieldExclamation',
       iconClass: 'text-ink-danger',
       title: t('contactCard1Title'),
       desc: t('contactCard1Desc'),
@@ -102,7 +98,7 @@ export default async function ContactUsPage({
     },
     {
       key: 'merchants',
-      Icon: BsShop,
+      iconName: 'shop',
       iconClass: 'text-ink-info',
       title: t('contactCard2Title'),
       desc: t('contactCard2Desc'),
@@ -116,7 +112,7 @@ export default async function ContactUsPage({
     },
     {
       key: 'developers',
-      Icon: BsCodeSquare,
+      iconName: 'codeSquare',
       iconClass: 'text-ink-success',
       title: t('contactCard3Title'),
       desc: t('contactCard3Desc'),
@@ -126,7 +122,7 @@ export default async function ContactUsPage({
           label: t('contactCard3GithubBtn'),
           variant: 'secondary',
           external: true,
-          Icon: BsGithub,
+          iconName: 'github',
         },
         {
           href: '/developers',
@@ -154,7 +150,8 @@ export default async function ContactUsPage({
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
             <div className="mx-auto mb-[24px] max-w-[900px] text-center">
               <Badge variant="brand" className="mb-[12px] px-[12px] py-[4px]">
-                <BsShieldExclamation
+                <TrustPageIcon
+                  name="shieldExclamation"
                   aria-hidden="true"
                   className="text-ink-primary"
                 />
@@ -187,10 +184,11 @@ export default async function ContactUsPage({
 
             <div className="grid grid-cols-1 gap-[20px] lg:grid-cols-3">
               {supportCards.map(
-                ({ key, Icon, iconClass, title, desc, actions }) => (
+                ({ key, iconName, iconClass, title, desc, actions }) => (
                   <Card key={key} className="h-full">
                     <CardContent className="flex h-full flex-col p-[24px]">
-                      <Icon
+                      <TrustPageIcon
+                        name={iconName}
                         aria-hidden="true"
                         className={`mb-[12px] text-[32px] ${iconClass}`}
                       />
@@ -207,7 +205,7 @@ export default async function ContactUsPage({
                             label,
                             variant,
                             external,
-                            Icon: ActionIcon,
+                            iconName: actionIconName,
                           }) => (
                             <Button key={href} variant={variant} wrap asChild>
                               {external ? (
@@ -216,18 +214,24 @@ export default async function ContactUsPage({
                                   target="_blank"
                                   rel="noopener noreferrer"
                                 >
-                                  {ActionIcon ? (
-                                    <ActionIcon aria-hidden="true" />
+                                  {actionIconName ? (
+                                    <TrustPageIcon
+                                      name={actionIconName}
+                                      aria-hidden="true"
+                                    />
                                   ) : null}
                                   <span>{label}</span>
                                 </a>
                               ) : (
-                                <Link href={href}>
-                                  {ActionIcon ? (
-                                    <ActionIcon aria-hidden="true" />
+                                <IntentLink href={href}>
+                                  {actionIconName ? (
+                                    <TrustPageIcon
+                                      name={actionIconName}
+                                      aria-hidden="true"
+                                    />
                                   ) : null}
                                   <span>{label}</span>
-                                </Link>
+                                </IntentLink>
                               )}
                             </Button>
                           )
@@ -244,7 +248,8 @@ export default async function ContactUsPage({
                 <div className="flex flex-col gap-[16px] lg:flex-row lg:items-center lg:justify-between">
                   <div className="flex items-start gap-[16px] sm:items-center">
                     <div className="flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-[12px] bg-brand-bg text-ink-primary">
-                      <BsEnvelopeAt
+                      <TrustPageIcon
+                        name="envelopeAt"
                         aria-hidden="true"
                         className="text-[22px]"
                       />
@@ -268,7 +273,9 @@ export default async function ContactUsPage({
                   </div>
                   <div className="shrink-0">
                     <Button variant="primary" wrap asChild>
-                      <Link href="/faq">{t('contactFooterFaqBtn')}</Link>
+                      <IntentLink href="/faq">
+                        {t('contactFooterFaqBtn')}
+                      </IntentLink>
                     </Button>
                   </div>
                 </div>
