@@ -1253,7 +1253,7 @@ export async function CategoryCatalogContent({
 
               <div
                 data-testid="catalog-hero-stats"
-                className="flex flex-wrap items-center gap-x-[12px] gap-y-[6px] text-[13px] text-fg-secondary lg:shrink-0"
+                className="flex flex-col items-start gap-[6px] text-[13px] text-fg-secondary sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-[12px] lg:shrink-0"
               >
                 <span className="rate-tabular font-mono text-[14px] font-bold text-ink-info">
                   {tCategories('itemCount', {
@@ -1429,7 +1429,7 @@ export async function CategoryCatalogContent({
               <div className="rate-catalog-sidebar">
                 <Suspense
                   fallback={
-                    <div className="rounded-[12px] bg-elevated p-[24px] text-[13px] text-fg-secondary">
+                    <div className="hidden rounded-[12px] bg-elevated p-[24px] text-[13px] text-fg-secondary lg:block">
                       {t('page.loadingFilters')}
                     </div>
                   }
@@ -1489,7 +1489,7 @@ export async function CategoryCatalogContent({
 
                 {/* Results Header + Compare Button + Sort Dropdown */}
                 <div className="mb-[24px] flex flex-col gap-[8px] md:flex-row md:items-center md:justify-between">
-                  <div className="flex flex-wrap items-center gap-[8px] md:gap-[16px]">
+                  <div className="flex flex-col items-start gap-[6px] md:flex-row md:flex-wrap md:items-center md:gap-[16px]">
                     {/* A polite live region: when a filter changes the list,
                     the new count is read out (DOS/Rate#2307). */}
                     <div
@@ -1508,68 +1508,70 @@ export async function CategoryCatalogContent({
                         })}
                       </h2>
                     </div>
-                    {quickCompareSlugs.length >= 2 && (
+                    <div className="flex flex-wrap items-center gap-[8px] md:gap-[16px]">
+                      {quickCompareSlugs.length >= 2 && (
+                        <IntentLink
+                          href={buildCatalogQuickCompareHref(
+                            categorySlug,
+                            products
+                          )}
+                          className="rate-results-link"
+                        >
+                          <CatalogUiIcon
+                            name="lightningCharge"
+                            aria-hidden="true"
+                          />
+                          {quickCompareSlugs.length >= 3
+                            ? t('page.quickCompare3')
+                            : t('page.quickCompare2')}
+                        </IntentLink>
+                      )}
+                      {versusPairA && versusPairB && (
+                        <IntentLink
+                          href={
+                            versusPairA === products[0] &&
+                            versusPairB === products[1] &&
+                            !lookupCatalogPageOwnSlug(
+                              itemSlugBySlug,
+                              versusPairA.slug
+                            ) &&
+                            !lookupCatalogPageOwnSlug(
+                              itemSlugBySlug,
+                              versusPairB.slug
+                            )
+                              ? versusHref(products[0].slug, products[1].slug)
+                              : versusHref(
+                                  versusPairA.slug,
+                                  versusPairB.slug,
+                                  itemSlugBySlug
+                                )
+                          }
+                          className="rate-results-link"
+                        >
+                          <CatalogUiIcon
+                            name="arrowLeftRight"
+                            aria-hidden="true"
+                          />
+                          {t('page.versus1v1Badge', {
+                            brandA: formatPlaceBrandLabel(
+                              versusPairA.brand,
+                              locale
+                            ),
+                            brandB: formatPlaceBrandLabel(
+                              versusPairB.brand,
+                              locale
+                            ),
+                          })}
+                        </IntentLink>
+                      )}
                       <IntentLink
-                        href={buildCatalogQuickCompareHref(
-                          categorySlug,
-                          products
-                        )}
+                        href={`/leaderboard?cat=${categorySlug}`}
                         className="rate-results-link"
                       >
-                        <CatalogUiIcon
-                          name="lightningCharge"
-                          aria-hidden="true"
-                        />
-                        {quickCompareSlugs.length >= 3
-                          ? t('page.quickCompare3')
-                          : t('page.quickCompare2')}
+                        <CatalogUiIcon name="trophy" aria-hidden="true" />
+                        {t('page.leaderboardBadge')}
                       </IntentLink>
-                    )}
-                    {versusPairA && versusPairB && (
-                      <IntentLink
-                        href={
-                          versusPairA === products[0] &&
-                          versusPairB === products[1] &&
-                          !lookupCatalogPageOwnSlug(
-                            itemSlugBySlug,
-                            versusPairA.slug
-                          ) &&
-                          !lookupCatalogPageOwnSlug(
-                            itemSlugBySlug,
-                            versusPairB.slug
-                          )
-                            ? versusHref(products[0].slug, products[1].slug)
-                            : versusHref(
-                                versusPairA.slug,
-                                versusPairB.slug,
-                                itemSlugBySlug
-                              )
-                        }
-                        className="rate-results-link"
-                      >
-                        <CatalogUiIcon
-                          name="arrowLeftRight"
-                          aria-hidden="true"
-                        />
-                        {t('page.versus1v1Badge', {
-                          brandA: formatPlaceBrandLabel(
-                            versusPairA.brand,
-                            locale
-                          ),
-                          brandB: formatPlaceBrandLabel(
-                            versusPairB.brand,
-                            locale
-                          ),
-                        })}
-                      </IntentLink>
-                    )}
-                    <IntentLink
-                      href={`/leaderboard?cat=${categorySlug}`}
-                      className="rate-results-link"
-                    >
-                      <CatalogUiIcon name="trophy" aria-hidden="true" />
-                      {t('page.leaderboardBadge')}
-                    </IntentLink>
+                    </div>
                   </div>
 
                   <div className="shrink-0 md:text-right">

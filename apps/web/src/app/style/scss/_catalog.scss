@@ -102,3 +102,28 @@
     gap: 1.25rem;
   }
 }
+
+// Catalog card CLS stability (DOS/Rate#3965): reserve 2-row score height so
+// buyer + expert stars never shift card height across fallback/Inter font swap,
+// reclaim horizontal room at >= 768px so radar badges stay single-line without
+// shrinking font-size below 12px, and scope layout containment to screen only.
+.rate-catalog-grid .rate-product-card-body {
+  @media (min-width: 768px) {
+    padding-inline: 1rem;
+  }
+}
+
+.rate-catalog-grid .rate-product-card-scores {
+  min-height: 2.75rem;
+  align-content: flex-start;
+}
+
+.rate-catalog-grid .rate-product-card-radar {
+  padding-inline: 0.375rem;
+}
+
+@media screen {
+  .rate-catalog-grid .rate-product-card {
+    contain: layout style;
+  }
+}
