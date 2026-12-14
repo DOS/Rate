@@ -32,7 +32,14 @@ import {
   updateOpenSafeDetailsIds,
   type MerchantDirectoryExplorerItem,
 } from '../MerchantDirectoryExplorer';
-import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain';
+import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain-shell';
+import { selectMerchantRadar } from '@/lib/deal-radar';
+import { normalizeOfferId } from '@repo/shared-data/rules';
+import {
+  normalizeMerchantRadarId,
+  selectMerchantDirectoryRadar,
+  type CrossPlatformDealRadarResponse,
+} from '../merchant-directory-radar';
 
 const LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
@@ -584,5 +591,237 @@ describe('MerchantDirectoryExplorer runtime guards (#3374)', () => {
       URL.createObjectURL = origCreateObjectURL;
       URL.revokeObjectURL = origRevokeObjectURL;
     }
+  });
+
+  test('merchant-directory-radar normalizes IDs and selects merchant radar without pulling rules (#3857)', () => {
+    assert.equal(normalizeMerchantRadarId('  bait-1\u0000  '), 'bait-1');
+    assert.equal(
+      normalizeMerchantRadarId('shopee:12345.678'),
+      'shopee:12345.678'
+    );
+    const badIds: unknown[] = [
+      '',
+      '   ',
+      '000',
+      'null',
+      'undefined',
+      'NaN',
+      '__proto__',
+      'constructor',
+      'prototype',
+      '..bad..',
+      '.lead',
+      'trail.',
+      ':bad',
+      'bad:',
+      'a::b',
+      '---',
+      'bad\uD800id',
+      'a'.repeat(513),
+      null,
+      undefined,
+      123,
+      { toString: () => 'valid-id' },
+    ];
+    for (const bad of badIds) {
+      assert.equal(normalizeMerchantRadarId(bad), '');
+    }
+
+    const payload = {
+      genuineDeals: [
+        {
+          productSlug: 'iphone-16',
+          merchantId: ' shopee:100 ',
+          merchantName: 'Alpha Store',
+          savingsVsMedianPct: 12.5,
+        },
+        {
+          productSlug: 'galaxy-s25',
+          merchantId: 'other-id',
+          merchantName: '  ALPHA STORE  ',
+          savingsVsMedianPct: 24.4,
+        },
+        {
+          productSlug: 'unrelated',
+          merchantId: 'shopee:999',
+          merchantName: 'Other Shop',
+          savingsVsMedianPct: 40,
+        },
+      ],
+      fakeSaleTraps: [
+        {
+          productSlug: 'trap-1',
+          merchantId: 'shopee:100',
+          merchantName: 'Alpha Store',
+          fakeMarkupPct: 35,
+        },
+      ],
+    } as unknown as CrossPlatformDealRadarResponse;
+
+    const selected = selectMerchantDirectoryRadar(payload, {
+      id: 'shopee:100',
+      name: 'Alpha Store',
+    });
+    assert.equal(selected.genuineDealCount, 2);
+    assert.equal(selected.fakeTrapCount, 1);
+    assert.equal(selected.bestSavingsPct, 24.4);
+
+    // Also supports API `{ data }` envelope and partial trap-only payloads.
+    const enveloped = selectMerchantDirectoryRadar(
+      { data: payload } as unknown as CrossPlatformDealRadarResponse,
+      { id: 'shopee:100', name: '' }
+    );
+    assert.equal(enveloped.genuineDealCount, 1);
+    assert.equal(enveloped.fakeTrapCount, 1);
+    assert.equal(enveloped.bestSavingsPct, 12.5);
+
+    const trapsOnly = selectMerchantDirectoryRadar(
+      {
+        fakeSaleTraps: [
+          {
+            productSlug: 'trap-only',
+            merchantId: 'm-trap',
+            merchantName: 'Trap Shop',
+            fakeMarkupPct: 50,
+          },
+        ],
+      } as unknown as CrossPlatformDealRadarResponse,
+      { id: 'm-trap', name: 'Trap Shop' }
+    );
+    assert.equal(trapsOnly.genuineDealCount, 0);
+    assert.equal(trapsOnly.fakeTrapCount, 1);
+    assert.equal(Object.is(trapsOnly.bestSavingsPct, 0), true);
+
+    const envelopedTrapsOnly = selectMerchantDirectoryRadar(
+      {
+        data: {
+          fakeSaleTraps: [
+            {
+              productSlug: 'enveloped-trap-only',
+              merchantId: 'm-trap',
+              merchantName: 'Trap Shop',
+              fakeMarkupPct: 45,
+            },
+          ],
+        },
+      } as unknown as CrossPlatformDealRadarResponse,
+      { id: 'm-trap', name: 'Trap Shop' }
+    );
+    assert.equal(envelopedTrapsOnly.genuineDealCount, 0);
+    assert.equal(envelopedTrapsOnly.fakeTrapCount, 1);
+    assert.equal(Object.is(envelopedTrapsOnly.bestSavingsPct, 0), true);
+
+    // Differential parity against canonical normalizeOfferId & selectMerchantRadar.
+    const parityIds: unknown[] = [
+      '  bait-1\u0000  ',
+      'shopee:12345.678',
+      'a_b-c.d:e',
+      '',
+      '   ',
+      '000',
+      'null',
+      'undefined',
+      'NaN',
+      '__proto__',
+      'constructor',
+      'prototype',
+      '..bad..',
+      '.lead',
+      'trail.',
+      ':bad',
+      'bad:',
+      'a::b',
+      '---',
+      'bad\uD800id',
+      'a'.repeat(513),
+      null,
+      undefined,
+      123,
+    ];
+    for (const candidate of parityIds) {
+      assert.equal(
+        normalizeMerchantRadarId(candidate),
+        normalizeOfferId(candidate),
+        `normalizeMerchantRadarId must match normalizeOfferId for ${String(candidate)}`
+      );
+    }
+
+    for (const merchant of [
+      { id: 'shopee:100', name: 'Alpha Store' },
+      { id: 'shopee:100', name: '' },
+      { id: '', name: 'Alpha Store' },
+      { id: 'null', name: 'undefined' },
+      { id: 'shopee:999', name: 'Other Shop' },
+    ]) {
+      assert.deepEqual(
+        selectMerchantDirectoryRadar(payload, merchant),
+        selectMerchantRadar(payload, merchant),
+        `selectMerchantDirectoryRadar must match selectMerchantRadar for ${JSON.stringify(merchant)}`
+      );
+    }
+
+    // Null-prototype payloads and merchants work cleanly.
+    const nullPayload = Object.assign(Object.create(null), {
+      genuineDeals: [
+        Object.assign(Object.create(null), {
+          productSlug: 'p-1',
+          merchantId: 'm-null',
+          merchantName: 'Null Shop',
+          savingsVsMedianPct: 19.5,
+        }),
+      ],
+      fakeSaleTraps: [
+        Object.assign(Object.create(null), {
+          productSlug: 'p-2',
+          merchantId: 'm-null',
+          merchantName: 'Null Shop',
+        }),
+      ],
+    }) as unknown as CrossPlatformDealRadarResponse;
+    const nullMerchant = Object.assign(Object.create(null), {
+      id: 'm-null',
+      name: 'Null Shop',
+    }) as { id: string; name: string };
+    const nullRes = selectMerchantDirectoryRadar(nullPayload, nullMerchant);
+    assert.equal(nullRes.genuineDealCount, 1);
+    assert.equal(nullRes.fakeTrapCount, 1);
+    assert.equal(nullRes.bestSavingsPct, 19.5);
+
+    // Hostile payloads (revoked Proxy, throwing getters, sparse arrays) fail closed.
+    const revokedPayload = makeRevokedProxy(
+      payload as unknown as Record<string, unknown>
+    ) as unknown as CrossPlatformDealRadarResponse;
+    assert.deepEqual(
+      selectMerchantDirectoryRadar(revokedPayload, {
+        id: 'shopee:100',
+        name: 'Alpha Store',
+      }),
+      {
+        genuineDeals: [],
+        fakeSaleTraps: [],
+        genuineDealCount: 0,
+        fakeTrapCount: 0,
+        bestSavingsPct: 0,
+      }
+    );
+
+    const sparseDeals = new Array<unknown>(50_000);
+    sparseDeals[3] = makeRevokedProxy({ merchantId: 'shopee:100' });
+    sparseDeals[4] = makeThrowingGetterObject(['merchantId', 'merchantName']);
+    sparseDeals[5] = {
+      productSlug: 'sparse-hit',
+      merchantId: 'shopee:100',
+      merchantName: 'Alpha Store',
+      savingsVsMedianPct: 15,
+    };
+    const sparseRes = selectMerchantDirectoryRadar(
+      {
+        genuineDeals: sparseDeals,
+        fakeSaleTraps: [],
+      } as unknown as CrossPlatformDealRadarResponse,
+      { id: 'shopee:100', name: 'Alpha Store' }
+    );
+    assert.equal(sparseRes.genuineDealCount, 1);
+    assert.equal(sparseRes.bestSavingsPct, 15);
   });
 });
