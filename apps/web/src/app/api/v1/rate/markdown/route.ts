@@ -31,6 +31,7 @@ import {
   buildRateLimitHeaders,
   extractClientRateLimitKey,
   jsonApiError,
+  parseBoundedIntParam,
   splitComparePinToken,
 } from '@/server/rate/api-handler';
 import { resolveApiItemContext } from '@/server/rate/item-api';
@@ -79,17 +80,22 @@ import {
   type LeaderboardMacroGroupId,
 } from '@/lib/leaderboard-hub';
 import {
+  executeComboCartOptimization,
+  parseComboCartQuery,
+} from '@/server/rate/combo-cart';
+import {
   MARKDOWN_COOKIE_LOCALE_HEADER,
   MARKDOWN_NEGOTIATED_HEADER,
   isMarkdownNegotiablePath,
   isValidRequestCategorySlug,
-  normalizeMarkdownPath,
+  normalizeDirectMarkdownApiPath,
   renderAboutMarkdown,
   renderBusinessDetailMarkdown,
   renderBusinessesDirectoryMarkdown,
   renderCategoriesDirectoryMarkdown,
   renderCategoryMarkdown,
   renderChainsDirectoryMarkdown,
+  renderComboCartMarkdown,
   renderCompareHubMarkdown,
   renderContactUsMarkdown,
   renderDealsMarkdown,
@@ -133,6 +139,7 @@ import {
   isCanonicalCategorySlug,
   isNonRetailCategoryOrEntity,
   isPlaceCategorySlug,
+  resolveCompareEffectiveUserRating,
 } from '@/lib/rate-domain';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 
@@ -167,6 +174,10 @@ const MAX_PLACE_PRICE_VND = 10_000_000_000;
 const markdownDirectRateLimiter = new BoundedSlidingWindowRateLimiter({
   windowMs: 60_000,
   maxRequests: 120,
+});
+const markdownComboCartRateLimiter = new BoundedSlidingWindowRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 60,
 });
 
 function sanitizeMarkdownUuid(value: unknown): string | null {
@@ -655,19 +666,9 @@ export async function GET(request: NextRequest) {
       rawLocale === null ? null : sanitizeLoneSurrogates(rawLocale)
     );
 
-    if (
-      HAS_LONE_SURROGATE_RE.test(rawPath) ||
-      !isMarkdownNegotiablePath(rawPath)
-    ) {
-      return jsonApiError(
-        400,
-        'Invalid or non-negotiable path parameter',
-        undefined,
-        MARKDOWN_ERROR_HEADERS
-      );
-    }
-
-    const cleanPath = normalizeMarkdownPath(rawPath);
+    const cleanPath = HAS_LONE_SURROGATE_RE.test(rawPath)
+      ? null
+      : normalizeDirectMarkdownApiPath(rawPath);
     if (!cleanPath) {
       return jsonApiError(
         400,
@@ -684,6 +685,7 @@ export async function GET(request: NextRequest) {
       MARKDOWN_NEGOTIATED_HEADER
     );
     const isNegotiated =
+      isMarkdownNegotiablePath(cleanPath) &&
       rawNegotiatedProof !== null &&
       !HAS_LONE_SURROGATE_RE.test(rawNegotiatedProof) &&
       verifyMarkdownNegotiationProof(
@@ -700,9 +702,9 @@ export async function GET(request: NextRequest) {
       } catch {
         safeHeaders = new Headers();
       }
-      const rateLimitCheck = markdownDirectRateLimiter.check(
-        extractClientRateLimitKey(safeHeaders)
-      );
+      const clientRateLimitKey = extractClientRateLimitKey(safeHeaders);
+      const rateLimitCheck =
+        markdownDirectRateLimiter.check(clientRateLimitKey);
       if (!rateLimitCheck.allowed) {
         return jsonApiError(
           429,
@@ -714,6 +716,24 @@ export async function GET(request: NextRequest) {
             'Retry-After': String(Math.max(1, rateLimitCheck.resetSeconds)),
           }
         );
+      }
+      if (cleanPath === '/combo-cart' && searchParams.has('items')) {
+        const comboRateLimitCheck =
+          markdownComboCartRateLimiter.check(clientRateLimitKey);
+        if (!comboRateLimitCheck.allowed) {
+          return jsonApiError(
+            429,
+            'Too many combo-cart optimization requests. Please retry shortly.',
+            undefined,
+            {
+              ...MARKDOWN_ERROR_HEADERS,
+              ...buildRateLimitHeaders(comboRateLimitCheck),
+              'Retry-After': String(
+                Math.max(1, comboRateLimitCheck.resetSeconds)
+              ),
+            }
+          );
+        }
       }
     }
 
@@ -1122,7 +1142,11 @@ export async function GET(request: NextRequest) {
     }
 
     if (cleanPath === '/deals') {
-      const rawCatParam = searchParams.get('cat');
+      const rawCatPrimary = searchParams.get('cat');
+      const rawCatParam =
+        rawCatPrimary !== null && rawCatPrimary.length > 0
+          ? rawCatPrimary
+          : searchParams.get('category');
       const cleanedCat =
         rawCatParam !== null &&
         rawCatParam.length <= 64 &&
@@ -1152,18 +1176,214 @@ export async function GET(request: NextRequest) {
           ? cleanedPlatform
           : 'all';
 
+      const dealsLimit = parseBoundedIntParam(
+        searchParams.get('limit'),
+        15,
+        1,
+        25
+      );
+
       const radar = await getCrossPlatformDealRadar({
         categorySlug: dealsCategory,
         platform: dealsPlatform,
-        limit: 15,
+        limit: dealsLimit,
       });
+      if (!isPlainRecord(radar)) {
+        return jsonApiError(
+          500,
+          'Failed to load deal radar data.',
+          undefined,
+          MARKDOWN_ERROR_HEADERS
+        );
+      }
+
+      const userRatingsBySlug: Record<string, number | null> = Object.create(
+        null
+      ) as Record<string, number | null>;
+      const rawGenuineDeals = readOwnProperty(radar, 'genuineDeals');
+      const dealItems = collectDenseArrayItems<
+        (typeof radar.genuineDeals)[number]
+      >(rawGenuineDeals, dealsLimit);
+      const uniqueSlugs: string[] = [];
+      const seenSlugs = new Set<string>();
+      for (let i = 0; i < dealItems.length; i += 1) {
+        const rawSlug = readOwnProperty(dealItems[i], 'productSlug');
+        if (
+          typeof rawSlug === 'string' &&
+          rawSlug.length > 0 &&
+          rawSlug.length <= 160 &&
+          !HAS_LONE_SURROGATE_RE.test(rawSlug) &&
+          !UNSAFE_KEYS.has(rawSlug) &&
+          !seenSlugs.has(rawSlug)
+        ) {
+          seenSlugs.add(rawSlug);
+          appendItem(uniqueSlugs, rawSlug);
+        }
+      }
+      let userRatingsDegraded = false;
+      if (uniqueSlugs.length > 0) {
+        const masters = await Promise.all(
+          uniqueSlugs.map((slug) =>
+            getCachedMasterProductBySlug(slug).catch(() => {
+              userRatingsDegraded = true;
+              return null;
+            })
+          )
+        );
+        for (let i = 0; i < uniqueSlugs.length; i += 1) {
+          const requestedSlug = uniqueSlugs[i];
+          const master = masters[i];
+          if (!requestedSlug || !isPlainRecord(master)) continue;
+          const userRating5 = resolveCompareEffectiveUserRating(master);
+          if (
+            typeof userRating5 === 'number' &&
+            Number.isFinite(userRating5) &&
+            userRating5 > 0
+          ) {
+            setOwnProperty(
+              userRatingsBySlug,
+              requestedSlug,
+              normalizeZero(userRating5)
+            );
+            const canonicalSlug = readOwnProperty(master, 'slug');
+            if (
+              typeof canonicalSlug === 'string' &&
+              canonicalSlug.length > 0 &&
+              canonicalSlug !== requestedSlug &&
+              !UNSAFE_KEYS.has(canonicalSlug)
+            ) {
+              setOwnProperty(
+                userRatingsBySlug,
+                canonicalSlug,
+                normalizeZero(userRating5)
+              );
+            }
+          }
+        }
+      }
+
+      const rawGeneratedAt = readOwnProperty(radar, 'generatedAt');
+      const dealsObservedAt =
+        typeof rawGeneratedAt === 'string' && rawGeneratedAt.trim().length > 0
+          ? rawGeneratedAt
+          : observedAt;
+
       return markdownResponse(
         renderDealsMarkdown({
           locale,
-          observedAt: radar.generatedAt || observedAt,
+          observedAt: dealsObservedAt,
           radar,
+          userRatingsBySlug,
+          limit: dealsLimit,
         }),
-        { isNegotiated, isCookieCustomized }
+        {
+          isNegotiated,
+          isCookieCustomized,
+          ...(userRatingsDegraded ? { cacheControl: 'no-store' } : {}),
+        }
+      );
+    }
+
+    if (cleanPath === '/combo-cart') {
+      if (!searchParams.has('items')) {
+        return markdownResponse(
+          renderComboCartMarkdown({
+            locale,
+            observedAt,
+          }),
+          {
+            isNegotiated: false,
+            cacheControl: STATIC_MARKDOWN_CACHE_CONTROL,
+          }
+        );
+      }
+
+      const comboSearchParams = new URLSearchParams();
+      const comboParamKeys = [
+        'items',
+        'officialOnly',
+        'minTrust',
+        'maxStores',
+        'shippingVnd',
+        'locale',
+      ] as const;
+      for (let i = 0; i < comboParamKeys.length; i += 1) {
+        const key = comboParamKeys[i]!;
+        const val = searchParams.get(key);
+        if (val !== null) {
+          comboSearchParams.set(key, sanitizeLoneSurrogates(val));
+        }
+      }
+      if (!comboSearchParams.has('locale')) {
+        comboSearchParams.set('locale', locale);
+      }
+
+      const parsedCombo = parseComboCartQuery(comboSearchParams);
+      if (
+        !isPlainRecord(parsedCombo) ||
+        !parsedCombo.ok ||
+        readOwnProperty(parsedCombo, 'ok') !== true
+      ) {
+        const rawErr = isPlainRecord(parsedCombo)
+          ? readOwnProperty(parsedCombo, 'error')
+          : undefined;
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              typeof rawErr === 'string'
+                ? sanitizeLoneSurrogates(rawErr)
+                : 'Invalid combo-cart query',
+            code: 'INVALID_QUERY',
+          },
+          {
+            status: 400,
+            headers: MARKDOWN_ERROR_HEADERS,
+          }
+        );
+      }
+
+      const comboResult = await executeComboCartOptimization(parsedCombo.value);
+      if (
+        !isPlainRecord(comboResult) ||
+        !comboResult.ok ||
+        readOwnProperty(comboResult, 'ok') !== true
+      ) {
+        const rawErr = isPlainRecord(comboResult)
+          ? readOwnProperty(comboResult, 'error')
+          : undefined;
+        const rawCode = isPlainRecord(comboResult)
+          ? readOwnProperty(comboResult, 'code')
+          : undefined;
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              typeof rawErr === 'string'
+                ? sanitizeLoneSurrogates(rawErr)
+                : 'Failed to optimize combo cart',
+            code:
+              typeof rawCode === 'string'
+                ? sanitizeLoneSurrogates(rawCode)
+                : 'INVALID_QUERY',
+          },
+          {
+            status: 400,
+            headers: MARKDOWN_ERROR_HEADERS,
+          }
+        );
+      }
+
+      return markdownResponse(
+        renderComboCartMarkdown({
+          locale: parsedCombo.value.locale,
+          observedAt,
+          result: comboResult,
+        }),
+        {
+          isNegotiated: false,
+          cacheControl: 'public, s-maxage=60, stale-while-revalidate=300',
+        }
       );
     }
 

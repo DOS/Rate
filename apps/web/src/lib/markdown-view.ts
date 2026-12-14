@@ -82,7 +82,14 @@ import { listingCountForSaleState, saleStateOfMaster } from '@/lib/sale-state';
 import type {
   CrossPlatformDealRadarItem,
   CrossPlatformDealRadarResponse,
+  CrossPlatformPriceSpreadItem,
 } from '@/server/rate/deals';
+import type {
+  ComboCartApiMerchantBadge,
+  ComboCartApiSelectedAllocation,
+  ComboCartApiStoreGroup,
+  ComboCartOrchestrationResult,
+} from '@/server/rate/combo-cart';
 
 export const CANONICAL_RATE_ORIGIN = 'https://rate.vn';
 export const MARKDOWN_NEGOTIATED_HEADER = 'x-rate-markdown-negotiated';
@@ -500,6 +507,35 @@ export function isMarkdownNegotiablePath(pathname: string): boolean {
   return normalizeMarkdownPath(pathname) !== null;
 }
 
+const DIRECT_ONLY_MARKDOWN_API_PATHS = new Set(['/combo-cart']);
+
+/**
+ * Normalizes a path accepted by the direct `/api/v1/rate/markdown?path=...`
+ * endpoint. Includes all negotiable HTML routes plus direct-only agent tool
+ * views (such as `/combo-cart`) that do not rewrite public HTML pages via
+ * `proxy.ts`.
+ */
+export function normalizeDirectMarkdownApiPath(
+  pathname: string
+): string | null {
+  const negotiable = normalizeMarkdownPath(pathname);
+  if (negotiable !== null) return negotiable;
+  if (typeof pathname !== 'string') return null;
+  if (
+    pathname.length === 0 ||
+    pathname.length > 512 ||
+    /[\p{Cc}?#\\]/u.test(pathname) ||
+    pathname.includes('..') ||
+    pathname.includes('%') ||
+    !pathname.startsWith('/')
+  ) {
+    return null;
+  }
+  const trimmed = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+  const lower = trimmed.toLowerCase();
+  return DIRECT_ONLY_MARKDOWN_API_PATHS.has(lower) ? lower : null;
+}
+
 const MARKDOWN_UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
   'constructor',
@@ -665,6 +701,14 @@ function safeMarkdownExternalUrl(raw: unknown): string | null {
   }
   const safe = safeExternalHttpUrl(trimmed);
   if (!safe || safe !== fullSerialized) {
+    return null;
+  }
+  return safe;
+}
+
+function safeMarkdownHttpsUrl(raw: unknown): string | null {
+  const safe = safeMarkdownExternalUrl(raw);
+  if (!safe || !safe.startsWith('https://')) {
     return null;
   }
   return safe;
@@ -1099,8 +1143,20 @@ export function escapeMarkdownText(raw: unknown, maxLen = 240): string {
   return clean.replace(/[\\[\]()*_`#|<>]/g, '\\$&');
 }
 
+/**
+ * Fail-closed Markdown table cell sanitizer. Strips control/format chars,
+ * lone UTF-16 surrogates, em/en-dashes, and escapes pipe/bracket/link syntax
+ * so untrusted catalog text cannot break table columns or inject Markdown.
+ */
+export function sanitizeMarkdownCell(raw: unknown, maxLen = 240): string {
+  return escapeMarkdownText(raw, maxLen);
+}
+
 export function safeRateCanonicalUrl(pathOrUrl: string): string {
-  const clean = sanitizeMarkdownPlain(pathOrUrl, 300).replace(/[\s<>()]/g, '');
+  const clean = sanitizeMarkdownPlain(pathOrUrl, 300).replace(
+    /[\s<>()|[\]\\`*_]/g,
+    ''
+  );
   if (
     clean === CANONICAL_RATE_ORIGIN ||
     clean.startsWith(`${CANONICAL_RATE_ORIGIN}/`)
@@ -1248,15 +1304,118 @@ export interface RenderDealsMarkdownInput {
   locale?: string | null;
   observedAt?: string;
   radar: CrossPlatformDealRadarResponse;
+  userRatingsBySlug?: Readonly<Record<string, number | null | undefined>>;
+  limit?: number;
+}
+
+function finiteNonNegativeInt(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return 0;
+  const truncated = Math.trunc(raw);
+  return Object.is(truncated, -0) ? 0 : truncated;
+}
+
+function finiteNumberOrNull(raw: unknown): number | null {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return null;
+  return Object.is(raw, -0) ? 0 : raw;
+}
+
+function formatDealVerdictLabel(verdict: unknown): string {
+  if (verdict === 'genuine_all_time_low') return 'All-Time Floor';
+  if (verdict === 'best_market_deal') return 'Best Market Deal';
+  if (verdict === 'inflated_fake_sale') return 'Fake Sale Trap';
+  return 'Deal';
+}
+
+function resolveDealPriceCurrency(raw: unknown): 'VND' | 'PCT' {
+  return raw === 'PCT' ? 'PCT' : 'VND';
+}
+
+function formatSafeDealPrice(
+  rawPrice: unknown,
+  currency: 'VND' | 'PCT',
+  locale: SupportedRateLocale,
+  categorySlug: string | undefined
+): string {
+  const price = finiteNumberOrNull(rawPrice);
+  if (price === null || price <= 0) return 'N/A';
+  return formatListingPrice(price, currency, locale, {
+    categorySlug:
+      categorySlug && isCanonicalCategorySlug(categorySlug)
+        ? categorySlug
+        : undefined,
+  });
+}
+
+function formatSafePercent(
+  rawPct: unknown,
+  locale: SupportedRateLocale
+): string {
+  const pct = finiteNumberOrNull(rawPct);
+  if (pct === null || pct < 0) return 'N/A';
+  const rounded = Math.round(pct * 10) / 10;
+  return `${formatPlainPercent(Object.is(rounded, -0) ? 0 : rounded, locale)}%`;
 }
 
 export function renderDealsMarkdown(input: RenderDealsMarkdownInput): string {
-  const locale = normalizeRateLocale(input.locale);
-  const { radar } = input;
-  const observedAt = sanitizeMarkdownPlain(
-    input.observedAt || radar.generatedAt,
-    64
+  const safeInput = isPlainRecord(input) ? input : null;
+  const rawLocale = safeInput ? ownProp(safeInput, 'locale') : null;
+  const locale = normalizeRateLocale(
+    typeof rawLocale === 'string' ? rawLocale : null
   );
+  const rawRadar = safeInput ? ownProp(safeInput, 'radar') : null;
+  const radar = isPlainRecord(rawRadar) ? rawRadar : null;
+  const rawObservedAt = safeInput ? ownProp(safeInput, 'observedAt') : null;
+  const rawGeneratedAt = radar ? ownProp(radar, 'generatedAt') : null;
+  const observedAt =
+    sanitizeMarkdownPlain(
+      typeof rawObservedAt === 'string' && rawObservedAt.trim().length > 0
+        ? rawObservedAt
+        : rawGeneratedAt,
+      64
+    ) || 'N/A';
+
+  const rawLimit = safeInput ? ownProp(safeInput, 'limit') : undefined;
+  const boundedLimit =
+    typeof rawLimit === 'number' && Number.isFinite(rawLimit) && rawLimit >= 1
+      ? Math.min(25, Math.trunc(rawLimit))
+      : 15;
+
+  const rawUserRatings = safeInput
+    ? ownProp(safeInput, 'userRatingsBySlug')
+    : null;
+  const userRatingsMap = isPlainRecord(rawUserRatings) ? rawUserRatings : null;
+
+  const categoryFilter =
+    sanitizeMarkdownPlain(
+      radar ? ownProp(radar, 'categoryFilter') : null,
+      64
+    ) || 'all';
+  const platformFilter =
+    sanitizeMarkdownPlain(
+      radar ? ownProp(radar, 'platformFilter') : null,
+      64
+    ) || 'all';
+  const totalClustersAnalyzed = finiteNonNegativeInt(
+    radar ? ownProp(radar, 'totalClustersAnalyzed') : 0
+  );
+  const totalOffersAnalyzed = finiteNonNegativeInt(
+    radar ? ownProp(radar, 'totalOffersAnalyzed') : 0
+  );
+  const totalMerchantsAnalyzed = finiteNonNegativeInt(
+    radar ? ownProp(radar, 'totalMerchantsAnalyzed') : 0
+  );
+  const genuineDealsAll = safeDenseArray<CrossPlatformDealRadarItem>(
+    radar ? ownProp(radar, 'genuineDeals') : null,
+    50
+  ).filter((entry) => isPlainRecord(entry));
+  const fakeSaleTrapsAll = safeDenseArray<CrossPlatformDealRadarItem>(
+    radar ? ownProp(radar, 'fakeSaleTraps') : null,
+    50
+  ).filter((entry) => isPlainRecord(entry));
+  const priceSpreadLeadersAll = safeDenseArray<CrossPlatformPriceSpreadItem>(
+    radar ? ownProp(radar, 'priceSpreadLeaders') : null,
+    50
+  ).filter((entry) => isPlainRecord(entry));
 
   const lines: string[] = [
     '# Rate.vn - Cross-Platform Deal Radar',
@@ -1267,72 +1426,606 @@ export function renderDealsMarkdown(input: RenderDealsMarkdownInput): string {
     '',
     '## Radar Summary',
     '',
-    `- Category Filter: ${escapeMarkdownText(radar.categoryFilter, 64)}`,
-    `- Platform Filter: ${escapeMarkdownText(radar.platformFilter, 64)}`,
-    `- Product Clusters Analyzed: ${formatRatingCount(radar.totalClustersAnalyzed, locale)}`,
-    `- Offers Audited: ${formatRatingCount(radar.totalOffersAnalyzed, locale)}`,
-    `- Merchants Audited: ${formatRatingCount(radar.totalMerchantsAnalyzed, locale)}`,
-    `- Genuine Deals Found: ${radar.genuineDeals.length}`,
-    `- Fake Sale Traps Flagged: ${radar.fakeSaleTraps.length}`,
+    `- Category Filter: ${sanitizeMarkdownCell(categoryFilter, 64)}`,
+    `- Platform Filter: ${sanitizeMarkdownCell(platformFilter, 64)}`,
+    `- Product Clusters Analyzed: ${formatRatingCount(totalClustersAnalyzed, locale)}`,
+    `- Offers Audited: ${formatRatingCount(totalOffersAnalyzed, locale)}`,
+    `- Merchants Audited: ${formatRatingCount(totalMerchantsAnalyzed, locale)}`,
+    `- Genuine Deals Found: ${genuineDealsAll.length}`,
+    `- Fake Sale Traps Flagged: ${fakeSaleTrapsAll.length}`,
+    `- Cross-Platform Price Spreads: ${priceSpreadLeadersAll.length}`,
     '',
   ];
 
-  const deals = radar.genuineDeals.slice(0, 15);
+  const deals = genuineDealsAll.slice(0, boundedLimit);
   lines.push('## Genuine Deals', '');
   if (deals.length === 0) {
     lines.push('No genuine deals matched the current filters.', '');
   } else {
     lines.push(
-      '| Product | Platform | Seller | Current Price | Market Median | Savings | Expert Rating |',
-      '| --- | --- | --- | --- | --- | --- | --- |'
+      '| Product | Verdict | Platform | Seller | Current Price | Market Median | Savings | User Rating | Expert Rating |',
+      '| --- | --- | --- | --- | --- | --- | --- | --- | --- |'
     );
     for (const deal of deals) {
-      const title = escapeMarkdownText(
-        localizedDealProductName(deal, locale),
+      const rawTitle = localizedDealProductName(deal, locale);
+      const title = sanitizeMarkdownCell(
+        rawTitle || ownProp(deal, 'productSlug'),
         100
       );
-      const url = safeRateCanonicalUrl(deal.productHref);
-      const seller = `${escapeMarkdownText(deal.merchantName, 60)}${deal.isOfficialMall ? ' (Official)' : ''}`;
-      const price = formatListingPrice(deal.priceCurrent, 'VND', locale, {
-        categorySlug: deal.categorySlug,
-      });
-      const median = formatListingPrice(deal.marketMedianPrice, 'VND', locale, {
-        categorySlug: deal.categorySlug,
-      });
-      const savings = `${formatPlainPercent(Math.round(deal.savingsVsMedianPct * 10) / 10, locale)}%`;
-      const stars = formatExpertMarkdownStars(deal.jreviewsScore10, locale);
+      const rawHref = ownProp(deal, 'productHref');
+      const url = safeRateCanonicalUrl(
+        typeof rawHref === 'string' ? rawHref : '/'
+      );
+      const verdict = sanitizeMarkdownCell(
+        formatDealVerdictLabel(ownProp(deal, 'verdict')),
+        32
+      );
+      const platform =
+        sanitizeMarkdownCell(ownProp(deal, 'platform'), 32) || 'N/A';
+      const merchantName =
+        sanitizeMarkdownCell(ownProp(deal, 'merchantName'), 60) ||
+        'Unknown Seller';
+      const isOfficial = ownProp(deal, 'isOfficialMall') === true;
+      const seller = `${merchantName}${isOfficial ? ' (Official)' : ''}`;
+      const rawCat = ownProp(deal, 'categorySlug');
+      const categorySlug = typeof rawCat === 'string' ? rawCat : undefined;
+      const currency = resolveDealPriceCurrency(ownProp(deal, 'currency'));
+      const price = formatSafeDealPrice(
+        ownProp(deal, 'priceCurrent'),
+        currency,
+        locale,
+        categorySlug
+      );
+      const median = formatSafeDealPrice(
+        ownProp(deal, 'marketMedianPrice'),
+        currency,
+        locale,
+        categorySlug
+      );
+      const savings = formatSafePercent(
+        ownProp(deal, 'savingsVsMedianPct'),
+        locale
+      );
+      const rawSlug = ownProp(deal, 'productSlug');
+      const rawUserRating =
+        typeof rawSlug === 'string' && userRatingsMap
+          ? ownProp(userRatingsMap, rawSlug)
+          : null;
+      const userStars = formatMarkdownStars5(
+        finiteNumberOrNull(rawUserRating),
+        locale
+      );
+      const expertStars = formatExpertMarkdownStars(
+        ownProp(deal, 'jreviewsScore10'),
+        locale
+      );
       lines.push(
-        `| [${title}](${url}) | ${escapeMarkdownText(deal.platform, 32)} | ${seller} | ${price} | ${median} | ${savings} | ${stars} |`
+        `| [${title || 'Product'}](${url}) | ${verdict} | ${platform} | ${seller} | ${price} | ${median} | ${savings} | ${userStars} | ${expertStars} |`
       );
     }
     lines.push('');
   }
 
-  const traps = radar.fakeSaleTraps.slice(0, 5);
+  const traps = fakeSaleTrapsAll.slice(0, Math.min(10, boundedLimit));
   if (traps.length > 0) {
     lines.push('## Fake Sale Traps Flagged', '');
     for (const trap of traps) {
-      const title = escapeMarkdownText(
-        localizedDealProductName(trap, locale),
-        120
+      const rawTitle = localizedDealProductName(trap, locale);
+      const title =
+        sanitizeMarkdownCell(rawTitle || ownProp(trap, 'productSlug'), 120) ||
+        'Product';
+      const rawHref = ownProp(trap, 'productHref');
+      const url = safeRateCanonicalUrl(
+        typeof rawHref === 'string' ? rawHref : '/'
       );
-      const url = safeRateCanonicalUrl(trap.productHref);
-      const currentPrice = formatListingPrice(
-        trap.priceCurrent,
-        'VND',
+      const rawCat = ownProp(trap, 'categorySlug');
+      const categorySlug = typeof rawCat === 'string' ? rawCat : undefined;
+      const currency = resolveDealPriceCurrency(ownProp(trap, 'currency'));
+      const currentPrice = formatSafeDealPrice(
+        ownProp(trap, 'priceCurrent'),
+        currency,
         locale,
-        {
-          categorySlug: trap.categorySlug,
-        }
+        categorySlug
       );
-      const medianPrice = formatListingPrice(
-        trap.marketMedianPrice,
-        'VND',
+      const medianPrice = formatSafeDealPrice(
+        ownProp(trap, 'marketMedianPrice'),
+        currency,
         locale,
-        { categorySlug: trap.categorySlug }
+        categorySlug
+      );
+      const claimedPct = finiteNumberOrNull(
+        ownProp(trap, 'claimedDiscountPct')
+      );
+      const fakeMarkupPct = finiteNumberOrNull(ownProp(trap, 'fakeMarkupPct'));
+      const claimedRounded = claimedPct !== null ? Math.round(claimedPct) : 0;
+      const fakeMarkupRounded =
+        fakeMarkupPct !== null ? Math.round(fakeMarkupPct) : 0;
+      const claimedLabel =
+        claimedRounded > 0
+          ? `claimed ${claimedRounded}% off`
+          : 'inflated list price';
+      const markupLabel =
+        fakeMarkupRounded > 0 ? `, +${fakeMarkupRounded}% above median` : '';
+      const platform =
+        sanitizeMarkdownCell(ownProp(trap, 'platform'), 32) || 'N/A';
+      const merchantName =
+        sanitizeMarkdownCell(ownProp(trap, 'merchantName'), 60) ||
+        'Unknown Seller';
+      lines.push(
+        `- [${title}](${url}) on ${platform} (${merchantName}): ${currentPrice} vs market median ${medianPrice} (${claimedLabel}${markupLabel})`
+      );
+    }
+    lines.push('');
+  }
+
+  const spreads = priceSpreadLeadersAll.slice(0, Math.min(10, boundedLimit));
+  if (spreads.length > 0) {
+    lines.push('## Cross-Platform Price Spread Leaders', '');
+    lines.push(
+      '| Product | Platforms | Cheapest | Priciest | Price Spread |',
+      '| --- | --- | --- | --- | --- |'
+    );
+    for (const spread of spreads) {
+      const rawTitle = localizedDealProductName(spread, locale);
+      const title =
+        sanitizeMarkdownCell(rawTitle || ownProp(spread, 'productSlug'), 100) ||
+        'Product';
+      const rawHref = ownProp(spread, 'productHref');
+      const url = safeRateCanonicalUrl(
+        typeof rawHref === 'string' ? rawHref : '/'
+      );
+      const rawCat = ownProp(spread, 'categorySlug');
+      const categorySlug = typeof rawCat === 'string' ? rawCat : undefined;
+      const currency = resolveDealPriceCurrency(ownProp(spread, 'currency'));
+      const platformCount = finiteNonNegativeInt(
+        ownProp(spread, 'platformCount')
+      );
+      const offerCount = finiteNonNegativeInt(ownProp(spread, 'offerCount'));
+      const minPrice = formatSafeDealPrice(
+        ownProp(spread, 'minPrice'),
+        currency,
+        locale,
+        categorySlug
+      );
+      const maxPrice = formatSafeDealPrice(
+        ownProp(spread, 'maxPrice'),
+        currency,
+        locale,
+        categorySlug
+      );
+      const spreadAmount = formatSafeDealPrice(
+        ownProp(spread, 'spreadVnd'),
+        currency,
+        locale,
+        categorySlug
+      );
+      const spreadPct = formatSafePercent(ownProp(spread, 'spreadPct'), locale);
+      const cheapestPlatform =
+        sanitizeMarkdownCell(ownProp(spread, 'cheapestPlatform'), 32) || 'N/A';
+      const cheapestMerchant =
+        sanitizeMarkdownCell(ownProp(spread, 'cheapestMerchantName'), 48) ||
+        'Seller';
+      const priciestPlatform =
+        sanitizeMarkdownCell(ownProp(spread, 'priciestPlatform'), 32) || 'N/A';
+      const priciestMerchant =
+        sanitizeMarkdownCell(ownProp(spread, 'priciestMerchantName'), 48) ||
+        'Seller';
+      const spreadCell =
+        spreadAmount !== 'N/A' && spreadPct !== 'N/A'
+          ? `${spreadAmount} (${spreadPct})`
+          : spreadPct !== 'N/A'
+            ? spreadPct
+            : spreadAmount;
+      lines.push(
+        `| [${title}](${url}) | ${platformCount} (${offerCount} offers) | ${minPrice} (${cheapestPlatform} - ${cheapestMerchant}) | ${maxPrice} (${priciestPlatform} - ${priciestMerchant}) | ${spreadCell} |`
+      );
+    }
+    lines.push('');
+  }
+
+  lines.push(
+    '## Shopping Agent APIs',
+    '',
+    `- Deals Radar JSON API: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/deals`,
+    `- Multi-Platform Combo Cart JSON API: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/combo-cart`,
+    `- Multi-Platform Combo Cart Markdown View: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path=/combo-cart`,
+    `- OpenAPI 3.1 Specification: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`
+  );
+
+  return finalizeMarkdown(lines);
+}
+
+export interface RenderComboCartMarkdownInput {
+  locale?: string | null;
+  observedAt?: string;
+  result?: Extract<ComboCartOrchestrationResult, { ok: true }> | null;
+}
+
+function formatComboVnd(raw: unknown, locale: SupportedRateLocale): string {
+  const val = finiteNumberOrNull(raw);
+  if (val === null || val < 0) return 'N/A';
+  return formatListingPrice(Math.round(val), 'VND', locale);
+}
+
+function formatComboBadgeLabel(rawStatus: unknown): string {
+  if (rawStatus === 'verified_safe') return 'Verified Safe';
+  if (rawStatus === 'caution') return 'Caution';
+  if (rawStatus === 'high_risk') return 'High Risk';
+  return 'Unverified';
+}
+
+function formatClampedTrustScore(raw: unknown, fallback = 'N/A'): string {
+  const val = finiteNumberOrNull(raw);
+  if (val === null) return fallback;
+  const clamped = Math.min(100, Math.max(0, Math.round(val)));
+  return `${clamped}/100`;
+}
+
+function formatComboDealRadarCell(
+  rawRadar: unknown,
+  locale: SupportedRateLocale
+): string {
+  if (!isPlainRecord(rawRadar)) return 'N/A';
+  const verdict = ownProp(rawRadar, 'verdict');
+  if (verdict === 'genuine_deal') {
+    const savingsPct = finiteNumberOrNull(ownProp(rawRadar, 'savingsPct'));
+    if (savingsPct !== null && savingsPct > 0) {
+      return `Genuine Deal (-${formatSafePercent(savingsPct, locale)})`;
+    }
+    return 'Genuine Deal';
+  }
+  if (verdict === 'fake_sale_trap') {
+    const fakeMarkupPct = finiteNumberOrNull(
+      ownProp(rawRadar, 'fakeMarkupPct')
+    );
+    if (fakeMarkupPct !== null && fakeMarkupPct > 0) {
+      return `Fake Sale Trap (+${formatSafePercent(fakeMarkupPct, locale)})`;
+    }
+    return 'Fake Sale Trap';
+  }
+  if (verdict === 'none') {
+    const spreadPct = finiteNumberOrNull(ownProp(rawRadar, 'spreadPct'));
+    if (spreadPct !== null && spreadPct > 0) {
+      return `Price Spread (+${formatSafePercent(spreadPct, locale)})`;
+    }
+    return 'None';
+  }
+  return 'N/A';
+}
+
+function appendComboPlanLines(
+  lines: string[],
+  heading: string,
+  rawPlan: unknown,
+  locale: SupportedRateLocale
+): void {
+  lines.push(`## ${heading}`, '');
+  if (!isPlainRecord(rawPlan)) {
+    lines.push(
+      'No qualifying plan available under the active trust and store constraints.',
+      ''
+    );
+    return;
+  }
+
+  const distinctStores = finiteNonNegativeInt(
+    ownProp(rawPlan, 'distinctStoreCount')
+  );
+  const itemsSubtotal = formatComboVnd(
+    ownProp(rawPlan, 'itemsSubtotalVnd'),
+    locale
+  );
+  const shipping = formatComboVnd(ownProp(rawPlan, 'shippingVnd'), locale);
+  const total = formatComboVnd(ownProp(rawPlan, 'totalVnd'), locale);
+  const allOfficial = ownProp(rawPlan, 'allOfficial') === true;
+  const avgTrustLabel = formatClampedTrustScore(
+    ownProp(rawPlan, 'avgTrustScore')
+  );
+
+  lines.push(
+    `- Stores Used: ${distinctStores}`,
+    `- Items Subtotal: ${itemsSubtotal}`,
+    `- Estimated Shipping: ${shipping}`,
+    `- Total Estimated Cost: ${total}`,
+    `- All Official Mall: ${allOfficial ? 'Yes' : 'No'}`,
+    `- Average Merchant Trust: ${avgTrustLabel}`,
+    ''
+  );
+
+  const storeGroups = safeDenseArray<ComboCartApiStoreGroup>(
+    ownProp(rawPlan, 'storeGroups'),
+    10
+  ).filter((group) => isPlainRecord(group));
+  if (storeGroups.length > 0) {
+    lines.push(
+      '| Store | Platform | Trust | Badge | Items | Subtotal | Shipping | Store Total |',
+      '| --- | --- | --- | --- | --- | --- | --- | --- |'
+    );
+    for (const group of storeGroups) {
+      const merchantName =
+        sanitizeMarkdownCell(ownProp(group, 'merchantName'), 60) || 'Store';
+      const isOfficial = ownProp(group, 'isOfficial') === true;
+      const storeLabel = `${merchantName}${isOfficial ? ' (Official)' : ''}`;
+      const platform =
+        sanitizeMarkdownCell(ownProp(group, 'platform'), 32) || 'N/A';
+      const trustLabel = formatClampedTrustScore(ownProp(group, 'trustScore'));
+      const rawBadge = ownProp(group, 'trustBadge');
+      const badgeStatus = isPlainRecord(rawBadge)
+        ? formatComboBadgeLabel(ownProp(rawBadge, 'status'))
+        : 'Unverified';
+      const itemCount = finiteNonNegativeInt(ownProp(group, 'itemCount'));
+      const subtotal = formatComboVnd(
+        ownProp(group, 'itemsSubtotalVnd'),
+        locale
+      );
+      const groupShipping = formatComboVnd(
+        ownProp(group, 'shippingVnd'),
+        locale
+      );
+      const storeTotal = formatComboVnd(
+        ownProp(group, 'storeTotalVnd'),
+        locale
       );
       lines.push(
-        `- [${title}](${url}) on ${escapeMarkdownText(trap.platform, 32)} (${escapeMarkdownText(trap.merchantName, 60)}): ${currentPrice} vs market median ${medianPrice} (claimed ${Math.round(trap.claimedDiscountPct)}% off)`
+        `| ${storeLabel} | ${platform} | ${trustLabel} | ${badgeStatus} | ${itemCount} | ${subtotal} | ${groupShipping} | ${storeTotal} |`
+      );
+    }
+    lines.push('');
+  }
+
+  const allocations = safeDenseArray<ComboCartApiSelectedAllocation>(
+    ownProp(rawPlan, 'allocations'),
+    10
+  ).filter((alloc) => isPlainRecord(alloc));
+  if (allocations.length > 0) {
+    lines.push('### Item Allocations', '');
+    lines.push(
+      '| Item | Store | Platform | Price | Offer Link |',
+      '| --- | --- | --- | --- | --- |'
+    );
+    for (const alloc of allocations) {
+      const itemLabel =
+        sanitizeMarkdownCell(
+          ownProp(alloc, 'display_name') ||
+            ownProp(alloc, 'itemName') ||
+            ownProp(alloc, 'itemSlug'),
+          100
+        ) || 'Item';
+      const storeLabel =
+        sanitizeMarkdownCell(ownProp(alloc, 'merchantName'), 60) || 'Store';
+      const platform =
+        sanitizeMarkdownCell(ownProp(alloc, 'platform'), 32) || 'N/A';
+      const price = formatComboVnd(ownProp(alloc, 'priceVnd'), locale);
+      const safeOfferUrl = safeMarkdownHttpsUrl(ownProp(alloc, 'offerUrl'));
+      const linkCell = safeOfferUrl ? `[Offer](${safeOfferUrl})` : 'N/A';
+      lines.push(
+        `| ${itemLabel} | ${storeLabel} | ${platform} | ${price} | ${linkCell} |`
+      );
+    }
+    lines.push('');
+  }
+}
+
+/**
+ * Renders either the Multi-Platform Combo Cart usage guide (when no `result` is
+ * provided) or a complete bounded Markdown optimization report for 2 to 5 items.
+ */
+export function renderComboCartMarkdown(
+  input: RenderComboCartMarkdownInput
+): string {
+  const safeInput = isPlainRecord(input) ? input : null;
+  const rawLocale = safeInput ? ownProp(safeInput, 'locale') : null;
+  const locale = normalizeRateLocale(
+    typeof rawLocale === 'string' ? rawLocale : null
+  );
+  const observedAt =
+    sanitizeMarkdownPlain(
+      safeInput ? ownProp(safeInput, 'observedAt') : null,
+      64
+    ) || 'N/A';
+  const rawResult = safeInput ? ownProp(safeInput, 'result') : null;
+  const resultRecord =
+    isPlainRecord(rawResult) && ownProp(rawResult, 'ok') === true
+      ? rawResult
+      : null;
+  const rawData = resultRecord ? ownProp(resultRecord, 'data') : null;
+  const data = isPlainRecord(rawData) ? rawData : null;
+
+  if (!data) {
+    return finalizeMarkdown([
+      '# Rate.vn - Multi-Platform Combo Cart Optimizer',
+      '',
+      `Canonical URL: ${CANONICAL_RATE_ORIGIN}/watchlist`,
+      `JSON API: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/combo-cart`,
+      `Locale: ${locale}`,
+      `Observed At: ${observedAt}`,
+      '',
+      '## How AI Shopping Agents Use Combo Cart',
+      '',
+      'Solve exact single-store (Plan A) and bounded multi-store (Plan B) purchase plans for 2 to 5 products across 22 Vietnamese retailers, automatically filtering out unavailable, bait-priced, and low-trust offers.',
+      '',
+      '## Query Parameters',
+      '',
+      '- `items` (required for optimization): 2 to 5 comma-separated canonical product or Item slugs (e.g. `apple-iphone-16-128gb,apple-airpods-pro-2-usb-c`).',
+      '- `officialOnly` (optional, `0` or `1`, default `0`): restrict offers strictly to Official Mall / authorized stores.',
+      '- `minTrust` (optional, `0` to `100`, default `80`): minimum merchant trust score (fails closed on unknown risk when `minTrust > 0`).',
+      '- `maxStores` (optional, `1` to `5`, default `3`): maximum distinct stores allowed in Plan B.',
+      '- `shippingVnd` (optional, `0` to `500000`, default `0`): estimated shipping cost in VND per distinct store order.',
+      '- `locale` (optional, `vi`, `en`, or `cs`, default `vi`): display language for product titles and pricing.',
+      '',
+      '## Example Requests',
+      '',
+      `- Markdown Plan: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path=/combo-cart&items=apple-iphone-16-128gb,apple-airpods-pro-2-usb-c&locale=en`,
+      `- JSON API: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/combo-cart?items=apple-iphone-16-128gb,apple-airpods-pro-2-usb-c&locale=en`,
+      `- Deals Radar Markdown: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path=/deals&locale=en`,
+      `- OpenAPI 3.1 Specification: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
+    ]);
+  }
+
+  const rawQuery = ownProp(data, 'query');
+  const queryRec = isPlainRecord(rawQuery) ? rawQuery : null;
+  const queryItems = safeDenseArray<string>(
+    queryRec ? ownProp(queryRec, 'items') : null,
+    5
+  )
+    .map((slug) => sanitizeMarkdownCell(slug, 120))
+    .filter(Boolean);
+  const officialOnly = queryRec
+    ? ownProp(queryRec, 'officialOnly') === true
+    : false;
+  const minTrust = finiteNumberOrNull(
+    queryRec ? ownProp(queryRec, 'minTrust') : null
+  );
+  const maxStores = finiteNonNegativeInt(
+    queryRec ? ownProp(queryRec, 'maxStores') : 3
+  );
+  const shippingVnd = formatComboVnd(
+    queryRec ? ownProp(queryRec, 'shippingVnd') : 0,
+    locale
+  );
+
+  const singleStoreBest = ownProp(data, 'singleStoreBest');
+  const multiStoreOptimal = ownProp(data, 'multiStoreOptimal');
+  const savingsVnd = formatComboVnd(
+    ownProp(data, 'savingsVsSingleStoreVnd'),
+    locale
+  );
+  const savingsPct = formatSafePercent(
+    ownProp(data, 'savingsVsSingleStorePct'),
+    locale
+  );
+  const cheapestSubtotal = formatComboVnd(
+    ownProp(data, 'cheapestPerItemSubtotalVnd'),
+    locale
+  );
+  const missingSlugs = safeDenseArray<string>(ownProp(data, 'missingSlugs'), 10)
+    .map((s) => sanitizeMarkdownCell(s, 120))
+    .filter(Boolean);
+  const uncoveredSlugs = safeDenseArray<string>(
+    ownProp(data, 'uncoveredSlugs'),
+    10
+  )
+    .map((s) => sanitizeMarkdownCell(s, 120))
+    .filter(Boolean);
+  const rawDiag = ownProp(data, 'diagnostics');
+  const diagRec = isPlainRecord(rawDiag) ? rawDiag : null;
+  const searchComplete = diagRec
+    ? ownProp(diagRec, 'searchComplete') === true
+    : false;
+
+  const lines: string[] = [
+    '# Rate.vn - Multi-Platform Combo Cart Plan',
+    '',
+    `Canonical URL: ${CANONICAL_RATE_ORIGIN}/watchlist`,
+    `JSON API: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/combo-cart`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    '',
+    '## Query Constraints',
+    '',
+    `- Requested Slugs (${queryItems.length}): ${queryItems.length > 0 ? queryItems.join(', ') : 'None'}`,
+    `- Official Mall Only: ${officialOnly ? 'Yes' : 'No'}`,
+    `- Minimum Merchant Trust: ${formatClampedTrustScore(minTrust, '80/100')}`,
+    `- Max Stores (Plan B): ${maxStores || 3}`,
+    `- Shipping Per Store Order: ${shippingVnd}`,
+    '',
+    '## Optimization Summary',
+    '',
+    `- Plan A (Single-Store Best): ${isPlainRecord(singleStoreBest) ? formatComboVnd(ownProp(singleStoreBest, 'totalVnd'), locale) : 'Unavailable'}`,
+    `- Plan B (Multi-Store Optimal): ${isPlainRecord(multiStoreOptimal) ? `${formatComboVnd(ownProp(multiStoreOptimal, 'totalVnd'), locale)} (${finiteNonNegativeInt(ownProp(multiStoreOptimal, 'distinctStoreCount'))} stores)` : 'Unavailable'}`,
+    `- Savings vs Single-Store: ${savingsVnd} (${savingsPct})`,
+    `- Cheapest Per-Item Subtotal: ${cheapestSubtotal}`,
+    `- Search Completeness: ${searchComplete ? 'Exhaustive' : 'Bounded'}`,
+  ];
+
+  if (missingSlugs.length > 0) {
+    lines.push(`- Missing Slugs: ${missingSlugs.join(', ')}`);
+  }
+  if (uncoveredSlugs.length > 0) {
+    lines.push(`- Uncovered Slugs: ${uncoveredSlugs.join(', ')}`);
+  }
+  lines.push('');
+
+  const items = safeDenseArray<Record<string, unknown>>(
+    ownProp(data, 'items'),
+    10
+  ).filter((item) => isPlainRecord(item));
+  if (items.length > 0) {
+    lines.push('## Items Audited', '');
+    lines.push(
+      '| Item | Status | Offers | Deal Radar |',
+      '| --- | --- | --- | --- |'
+    );
+    for (const item of items) {
+      const label =
+        sanitizeMarkdownCell(
+          ownProp(item, 'display_name') ||
+            ownProp(item, 'name') ||
+            ownProp(item, 'requestedSlug'),
+          100
+        ) || 'Item';
+      const rawHref = ownProp(item, 'productHref');
+      const itemCell =
+        typeof rawHref === 'string' && rawHref.trim().length > 0
+          ? `[${label}](${safeRateCanonicalUrl(rawHref)})`
+          : label;
+      const found = ownProp(item, 'found') === true;
+      const retiredVariant = ownProp(item, 'retiredVariant') === true;
+      const status = retiredVariant
+        ? 'Size Required'
+        : !found
+          ? 'Missing'
+          : 'Resolved';
+      const offerCount = finiteNonNegativeInt(ownProp(item, 'offerCount'));
+      const radarStatus = formatComboDealRadarCell(
+        ownProp(item, 'dealRadar'),
+        locale
+      );
+      lines.push(
+        `| ${itemCell} | ${status} | ${offerCount} | ${radarStatus} |`
+      );
+    }
+    lines.push('');
+  }
+
+  appendComboPlanLines(
+    lines,
+    'Plan A - Single-Store Best',
+    singleStoreBest,
+    locale
+  );
+  appendComboPlanLines(
+    lines,
+    'Plan B - Multi-Store Optimal',
+    multiStoreOptimal,
+    locale
+  );
+
+  const badges = safeDenseArray<ComboCartApiMerchantBadge>(
+    ownProp(data, 'merchantBadges'),
+    10
+  ).filter((badge) => isPlainRecord(badge));
+  if (badges.length > 0) {
+    lines.push('## Merchant Trust Audits', '');
+    lines.push(
+      '| Store | Platform | Badge | Audit Scope | Cart Fake Discounts |',
+      '| --- | --- | --- | --- | --- |'
+    );
+    for (const badge of badges) {
+      const store =
+        sanitizeMarkdownCell(ownProp(badge, 'merchantName'), 60) || 'Store';
+      const platform =
+        sanitizeMarkdownCell(ownProp(badge, 'platform'), 32) || 'N/A';
+      const status = formatComboBadgeLabel(ownProp(badge, 'status'));
+      const scope =
+        ownProp(badge, 'auditScope') === 'merchant_wide'
+          ? 'Merchant-Wide'
+          : 'Cart-Only (Unverified)';
+      const fakeCount = finiteNonNegativeInt(
+        ownProp(badge, 'cartFakeDiscountCount')
+      );
+      lines.push(
+        `| ${store} | ${platform} | ${status} | ${scope} | ${fakeCount} |`
       );
     }
     lines.push('');
