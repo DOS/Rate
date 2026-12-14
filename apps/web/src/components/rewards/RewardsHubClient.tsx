@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { useTranslations } from 'next-intl';
-import { Link } from '@/lib/navigation';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import {
   Table,
   TableBody,
@@ -150,17 +150,17 @@ export default function RewardsHubClient({
           <p className={styles.pageSubtitle}>{t('subtitle')}</p>
         </div>
         <div className={styles.headerActions}>
-          <Link href="/requests" data-slot="link" className={styles.btn}>
+          <IntentLink href="/requests" data-slot="link" className={styles.btn}>
             {t('actions.openRequests')}
-          </Link>
+          </IntentLink>
           {!summary.authenticated ? (
-            <Link
+            <IntentLink
               href="/login"
               data-slot="link"
               className={`${styles.btn} ${styles.btnPrimary}`}
             >
               {t('actions.signIn')}
-            </Link>
+            </IntentLink>
           ) : null}
         </div>
       </div>
@@ -401,22 +401,26 @@ export default function RewardsHubClient({
                 <p className={styles.emptyStateText}>
                   {t('ledger.emptyAuthed')}
                 </p>
-                <Link href="/requests" data-slot="link" className={styles.btn}>
+                <IntentLink
+                  href="/requests"
+                  data-slot="link"
+                  className={styles.btn}
+                >
                   {t('actions.answerRequests')}
-                </Link>
+                </IntentLink>
               </div>
             ) : (
               <div className={styles.emptyState}>
                 <p className={styles.emptyStateText}>
                   {t('ledger.signInPrompt')}
                 </p>
-                <Link
+                <IntentLink
                   href="/login"
                   data-slot="link"
                   className={`${styles.btn} ${styles.btnPrimary}`}
                 >
                   {t('actions.signIn')}
-                </Link>
+                </IntentLink>
               </div>
             )}
           </section>
@@ -470,13 +474,13 @@ export default function RewardsHubClient({
               {t('requestsShortcut.desc')}
             </p>
             <div style={{ marginTop: 10 }}>
-              <Link
+              <IntentLink
                 href="/requests"
                 data-slot="link"
                 className={`${styles.btn} ${styles.btnFull}`}
               >
                 {t('requestsShortcut.cta')}
-              </Link>
+              </IntentLink>
             </div>
           </div>
         </aside>

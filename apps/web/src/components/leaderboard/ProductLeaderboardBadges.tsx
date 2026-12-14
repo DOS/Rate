@@ -14,7 +14,7 @@ import {
   getRatingCriterionLabel,
   isRatingCriterionKey,
 } from '@repo/shared-data/rules';
-import { BsAwardFill, BsTrophyFill } from 'react-icons/bs';
+import { RouteUiIcon } from '@/components/elementary/RouteUiIcon';
 import { roundScore } from '@/lib/rating-display';
 
 const VALID_BADGE_CATEGORIES = new Set<CanonicalCategorySlug>([
@@ -458,9 +458,9 @@ export default async function ProductLeaderboardBadges({
               href={`/leaderboard?cat=${b.categorySlug}&criterion=${b.criterion}`}
             >
               {isFirst ? (
-                <BsTrophyFill aria-hidden="true" />
+                <RouteUiIcon name="trophyFill" aria-hidden="true" />
               ) : (
-                <BsAwardFill aria-hidden="true" />
+                <RouteUiIcon name="awardFill" aria-hidden="true" />
               )}
               <span>{titleText}</span>
               <StarRating

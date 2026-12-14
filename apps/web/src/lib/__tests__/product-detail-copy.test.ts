@@ -412,9 +412,9 @@ function main() {
     'utf8'
   );
   assert.equal(
-    (badgesSrc.match(/<BsTrophyFill\b/g) ?? []).length,
+    (badgesSrc.match(/<RouteUiIcon\b[^>]*\bname="trophyFill"/g) ?? []).length,
     1,
-    'ProductLeaderboardBadges must render BsTrophyFill only inside the #1 rank badge (no duplicate trophy in section label)'
+    'ProductLeaderboardBadges must render trophyFill only inside the #1 rank badge (no duplicate trophy in section label)'
   );
 
   const productScss = readFileSync(

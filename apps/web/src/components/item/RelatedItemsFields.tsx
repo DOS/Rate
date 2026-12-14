@@ -1,5 +1,5 @@
 import { useTranslations } from 'next-intl';
-import { BsArrowUpRight, BsBuildingCheck } from 'react-icons/bs';
+import { RouteUiIcon } from '@/components/elementary/RouteUiIcon';
 import type {
   ForwardItemRelation,
   RelationTypeCode,
@@ -369,7 +369,11 @@ export default function RelatedItemsFields({
       data-testid="related-items-fields"
     >
       <div className="mb-[8px] flex items-center gap-[8px] text-[0.8125rem] font-semibold tracking-[0.02em] text-fg-secondary">
-        <BsBuildingCheck className="shrink-0" aria-hidden="true" />
+        <RouteUiIcon
+          name="buildingCheck"
+          className="shrink-0"
+          aria-hidden="true"
+        />
         <span>{t('relatedEntitiesHeading')}</span>
       </div>
 
@@ -419,7 +423,8 @@ export default function RelatedItemsFields({
                           size="sm"
                         />
                       )}
-                      <BsArrowUpRight
+                      <RouteUiIcon
+                        name="arrowUpRight"
                         aria-hidden="true"
                         className="shrink-0 text-[13px] text-fg-secondary"
                       />

@@ -3,26 +3,17 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useTranslations } from 'next-intl';
-import { Link } from '@/lib/navigation';
+import { IntentLink } from '@/components/elementary/IntentLink';
+import {
+  RouteUiIcon,
+  type RouteUiIconName,
+} from '@/components/elementary/RouteUiIcon';
 import { getBrowserSupabase } from '@/lib/supabase/browser';
 import { PASSWORD_MIN_LENGTH } from '@/lib/constants';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
-import {
-  BsArrowRight,
-  BsBellFill,
-  BsCheckCircleFill,
-  BsEnvelopeFill,
-  BsExclamationTriangleFill,
-  BsKeyFill,
-  BsLockFill,
-  BsPersonFill,
-  BsShieldCheck,
-  BsShieldLockFill,
-  BsStarFill,
-} from 'react-icons/bs';
 
 export type RateAuthMode =
   'login' | 'register' | 'forgot-password' | 'two-factor-auth';
@@ -514,29 +505,35 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
           ? copy.forgotSub
           : copy.otpSub;
 
-  const trustFeatures = [
+  const trustFeatures: ReadonlyArray<{
+    readonly key: string;
+    readonly icon: RouteUiIconName;
+    readonly iconClass: string;
+    readonly title: string;
+    readonly desc: string;
+  }> = [
     {
       key: 'reviews',
-      Icon: BsStarFill,
+      icon: 'starFill',
       iconClass: 'bg-brand-bg text-ink-primary',
       title: copy.feature1Title,
       desc: copy.feature1Desc,
     },
     {
       key: 'alerts',
-      Icon: BsBellFill,
+      icon: 'bellFill',
       iconClass: 'bg-status-info-bg text-status-info-fg',
       title: copy.feature2Title,
       desc: copy.feature2Desc,
     },
     {
       key: 'audit',
-      Icon: BsShieldCheck,
+      icon: 'shieldCheck',
       iconClass: 'bg-status-good-bg text-status-good-fg',
       title: copy.feature3Title,
       desc: copy.feature3Desc,
     },
-  ] as const;
+  ];
 
   const quickLinks = [
     { href: '/smartphones', label: t('pillSmartphones') },
@@ -566,7 +563,8 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
               <CardContent className="flex h-full flex-col justify-between p-[24px] sm:p-[28px] xl:p-[40px]">
                 <div>
                   <Badge variant="brand" className="mb-[12px]">
-                    <BsShieldLockFill
+                    <RouteUiIcon
+                      name="shieldLockFill"
                       className="shrink-0 text-ink-primary"
                       aria-hidden="true"
                     />
@@ -581,7 +579,7 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
 
                   <div className="flex flex-col gap-[12px]">
                     {trustFeatures.map(
-                      ({ key, Icon, iconClass, title, desc }) => (
+                      ({ key, icon, iconClass, title, desc }) => (
                         <div
                           key={key}
                           className="flex items-start gap-[12px] rounded-[12px] border-[1px] border-solid border-border-subtle bg-surface p-[14px]"
@@ -589,7 +587,7 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
                           <div
                             className={`flex h-[36px] w-[36px] shrink-0 items-center justify-center rounded-[8px] ${iconClass}`}
                           >
-                            <Icon aria-hidden="true" />
+                            <RouteUiIcon name={icon} aria-hidden="true" />
                           </div>
                           <div className="min-w-0">
                             <div className="mb-[2px] text-[15px] font-semibold text-fg-primary">
@@ -614,7 +612,7 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
                       wrap
                       asChild
                     >
-                      <Link href={item.href}>{item.label}</Link>
+                      <IntentLink href={item.href}>{item.label}</IntentLink>
                     </Button>
                   ))}
                 </div>
@@ -638,12 +636,12 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
                         wrap
                         asChild
                       >
-                        <Link
+                        <IntentLink
                           href={tab.href}
                           aria-current={isActive ? 'page' : undefined}
                         >
                           {tab.label}
-                        </Link>
+                        </IntentLink>
                       </Button>
                     );
                   })}
@@ -661,7 +659,8 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
                     className="mb-[16px] flex items-center gap-[8px] rounded-[10px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg px-[12px] py-[10px] text-[13px] font-medium text-status-bad-fg"
                     role="alert"
                   >
-                    <BsExclamationTriangleFill
+                    <RouteUiIcon
+                      name="exclamationTriangleFill"
                       className="shrink-0"
                       aria-hidden="true"
                     />
@@ -674,7 +673,8 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
                     className="mb-[16px] flex items-center gap-[8px] rounded-[10px] border-[1px] border-solid border-status-good-fg/35 bg-status-good-bg px-[12px] py-[10px] text-[13px] font-medium text-status-good-fg"
                     role="status"
                   >
-                    <BsCheckCircleFill
+                    <RouteUiIcon
+                      name="checkCircleFill"
                       className="shrink-0"
                       aria-hidden="true"
                     />
@@ -692,7 +692,8 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
                         htmlFor="rate-auth-fullname"
                         className="mb-[6px] flex items-center gap-[6px] text-[13px] font-semibold text-fg-primary"
                       >
-                        <BsPersonFill
+                        <RouteUiIcon
+                          name="personFill"
                           className="shrink-0 text-ink-primary"
                           aria-hidden="true"
                         />
@@ -715,7 +716,8 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
                       htmlFor="rate-auth-email"
                       className="mb-[6px] flex items-center gap-[6px] text-[13px] font-semibold text-fg-primary"
                     >
-                      <BsEnvelopeFill
+                      <RouteUiIcon
+                        name="envelopeFill"
                         className="shrink-0 text-ink-primary"
                         aria-hidden="true"
                       />
@@ -739,20 +741,21 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
                           htmlFor="rate-auth-password"
                           className="mb-[0px] flex items-center gap-[6px] text-[13px] font-semibold text-fg-primary"
                         >
-                          <BsLockFill
+                          <RouteUiIcon
+                            name="lockFill"
                             className="shrink-0 text-ink-primary"
                             aria-hidden="true"
                           />
                           <span>{copy.passwordLabel}</span>
                         </label>
                         {mode === 'login' && (
-                          <Link
+                          <IntentLink
                             href="/forgot-password"
                             data-slot="link"
                             className="text-[13px] font-medium text-ink-primary no-underline hover:text-brand-hover hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                           >
                             {copy.forgotLink}
-                          </Link>
+                          </IntentLink>
                         )}
                       </div>
                       <Input
@@ -776,7 +779,8 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
                         htmlFor="rate-auth-confirm"
                         className="mb-[6px] flex items-center gap-[6px] text-[13px] font-semibold text-fg-primary"
                       >
-                        <BsKeyFill
+                        <RouteUiIcon
+                          name="keyFill"
                           className="shrink-0 text-ink-primary"
                           aria-hidden="true"
                         />
@@ -802,7 +806,8 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
                           htmlFor="rate-auth-otp"
                           className="mb-[0px] flex items-center gap-[6px] text-[13px] font-semibold text-fg-primary"
                         >
-                          <BsKeyFill
+                          <RouteUiIcon
+                            name="keyFill"
                             className="shrink-0 text-ink-primary"
                             aria-hidden="true"
                           />
@@ -854,36 +859,36 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
                                 ? copy.otpVerifyBtn
                                 : copy.sendMagicOtpBtn}
                     </span>
-                    <BsArrowRight aria-hidden="true" />
+                    <RouteUiIcon name="arrowRight" aria-hidden="true" />
                   </Button>
                 </form>
 
                 <div className="mt-[24px] flex flex-wrap items-center justify-between gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[16px] text-[13px]">
                   {mode === 'login' ? (
                     <>
-                      <Link
+                      <IntentLink
                         href="/register"
                         data-slot="link"
                         className="font-semibold text-fg-primary no-underline hover:text-ink-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                       >
                         {copy.switchToRegister}
-                      </Link>
-                      <Link
+                      </IntentLink>
+                      <IntentLink
                         href="/two-factor-auth"
                         data-slot="link"
                         className="text-fg-secondary no-underline hover:text-fg-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                       >
                         {copy.otpLink}
-                      </Link>
+                      </IntentLink>
                     </>
                   ) : (
-                    <Link
+                    <IntentLink
                       href="/login"
                       data-slot="link"
                       className="font-semibold text-fg-primary no-underline hover:text-ink-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                     >
                       {copy.switchToLogin}
-                    </Link>
+                    </IntentLink>
                   )}
                 </div>
               </CardContent>
