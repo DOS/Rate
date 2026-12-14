@@ -90,7 +90,7 @@ const sampleDealRadar: CrossPlatformDealRadarResponse = {
     },
     {
       id: 'g-cls-2',
-      verdict: 'genuine_below_median',
+      verdict: 'best_market_deal',
       verdictBadgeVi: 'Below market median',
       productSlug: 'galaxy-s25-ultra-256gb',
       productName: 'Samsung Galaxy S25 Ultra 256GB',
