@@ -1,17 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import {
-  BsArrowRight,
-  BsBuilding,
-  BsCheckCircleFill,
-  BsGlobe,
-  BsLayers,
-  BsPatchCheck,
-  BsSearch,
-  BsX,
-} from 'react-icons/bs';
-import { Link } from '@/lib/navigation';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import type { PublicBusinessProfile } from '@/lib/business-directory';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -36,6 +26,7 @@ import {
   type RoleFilterGroup,
   type RoleFilterGroupKey,
 } from './business-directory-url';
+import { BusinessIcon } from './BusinessIcon';
 import BusinessLogoImage from './BusinessLogoImage';
 
 export { ROLE_FILTER_GROUPS, type RoleFilterGroup, type RoleFilterGroupKey };
@@ -513,7 +504,7 @@ export default function BusinessDirectoryView({
           <div className="flex flex-col gap-[10px]">
             <div className="flex flex-wrap items-center gap-[8px]">
               <Badge variant="brand">
-                <BsPatchCheck aria-hidden="true" />
+                <BusinessIcon name="patchCheck" aria-hidden="true" />
                 <span>{copy.eyebrow}</span>
               </Badge>
             </div>
@@ -561,7 +552,7 @@ export default function BusinessDirectoryView({
                       aria-label={copy.clearSearchAria}
                       className="absolute right-[8px] inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] bg-[transparent] text-fg-secondary hover:bg-elevated hover:text-fg-primary"
                     >
-                      <BsX aria-hidden="true" size={18} />
+                      <BusinessIcon name="x" aria-hidden="true" size={18} />
                     </button>
                   )}
                 </div>
@@ -572,7 +563,7 @@ export default function BusinessDirectoryView({
                 disabled={loading}
                 data-testid="business-directory-search-submit"
               >
-                <BsSearch aria-hidden="true" />
+                <BusinessIcon name="search" aria-hidden="true" />
                 <span>{copy.searchSubmit}</span>
               </Button>
             </form>
@@ -614,7 +605,11 @@ export default function BusinessDirectoryView({
         <CardContent className="flex flex-col items-start justify-between gap-[16px] p-[18px] sm:flex-row sm:items-center sm:p-[22px]">
           <div className="flex flex-col gap-[4px]">
             <div className="flex items-center gap-[8px] text-[15px] font-bold text-fg-primary">
-              <BsBuilding aria-hidden="true" className="text-ink-primary" />
+              <BusinessIcon
+                name="building"
+                aria-hidden="true"
+                className="text-ink-primary"
+              />
               <span>{copy.ownerCtaTitle}</span>
             </div>
             <p className="m-[0px] max-w-[70ch] text-[13px] leading-[1.55] text-fg-secondary">
@@ -622,10 +617,10 @@ export default function BusinessDirectoryView({
             </p>
           </div>
           <Button asChild variant="outline-primary" className="shrink-0">
-            <Link href="/business">
+            <IntentLink href="/business">
               <span>{copy.ownerCtaButton}</span>
-              <BsArrowRight aria-hidden="true" />
-            </Link>
+              <BusinessIcon name="arrowRight" aria-hidden="true" />
+            </IntentLink>
           </Button>
         </CardContent>
       </Card>
@@ -658,7 +653,12 @@ export default function BusinessDirectoryView({
           data-testid="business-directory-empty"
         >
           <CardContent className="flex flex-col items-center gap-[12px] px-[20px] py-[40px] text-center">
-            <BsGlobe aria-hidden="true" size={32} className="text-fg-muted" />
+            <BusinessIcon
+              name="globe"
+              aria-hidden="true"
+              size={32}
+              className="text-fg-muted"
+            />
             <h2 className="m-[0px] text-[1.125rem] font-bold text-fg-primary">
               {copy.emptyTitle}
             </h2>
@@ -666,10 +666,10 @@ export default function BusinessDirectoryView({
               {copy.emptyDescription}
             </p>
             <Button asChild variant="primary" className="mt-[4px]">
-              <Link href="/business">
+              <IntentLink href="/business">
                 <span>{copy.emptyCta}</span>
-                <BsArrowRight aria-hidden="true" />
-              </Link>
+                <BusinessIcon name="arrowRight" aria-hidden="true" />
+              </IntentLink>
             </Button>
           </CardContent>
         </Card>
@@ -689,7 +689,8 @@ export default function BusinessDirectoryView({
                   {/* Website Domain Anchor (Trustpilot identity factor) */}
                   <div className="flex flex-wrap items-center justify-between gap-[8px]">
                     <span className="inline-flex min-w-0 items-center gap-[6px] rounded-[8px] border-[1px] border-solid border-border-subtle bg-elevated px-[10px] py-[5px] text-[13px] font-semibold text-fg-primary">
-                      <BsGlobe
+                      <BusinessIcon
+                        name="globe"
                         aria-hidden="true"
                         className="shrink-0 text-ink-primary"
                       />
@@ -698,7 +699,7 @@ export default function BusinessDirectoryView({
                       </span>
                     </span>
                     <Badge variant="success">
-                      <BsCheckCircleFill aria-hidden="true" />
+                      <BusinessIcon name="checkCircleFill" aria-hidden="true" />
                       <span>
                         {biz.domain_verified_at
                           ? copy.domainVerifiedBadge
@@ -716,12 +717,12 @@ export default function BusinessDirectoryView({
                     />
                     <div className="min-w-0 flex-1">
                       <h2 className="m-[0px] text-[1.0625rem] leading-[1.3] font-bold text-fg-primary">
-                        <Link
+                        <IntentLink
                           href={`/businesses/${encodeURIComponent(biz.slug)}`}
                           className="text-fg-primary no-underline hover:underline"
                         >
                           {biz.name}
-                        </Link>
+                        </IntentLink>
                       </h2>
                       <p className="mt-[2px] mb-[0px] text-[12px] font-medium text-fg-secondary">
                         {labels.businessTypes[biz.primary_type]}
@@ -748,19 +749,19 @@ export default function BusinessDirectoryView({
                 {/* Footer metrics & profile link */}
                 <div className="flex flex-wrap items-center justify-between gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[12px]">
                   <span className="inline-flex items-center gap-[6px] text-[12px] font-semibold text-fg-secondary">
-                    <BsLayers aria-hidden="true" />
+                    <BusinessIcon name="layers" aria-hidden="true" />
                     <span>
                       {copy.relatedListingsCount(biz.approved_listing_count)}
                     </span>
                   </span>
-                  <Link
+                  <IntentLink
                     href={`/businesses/${encodeURIComponent(biz.slug)}`}
                     aria-label={copy.viewProfileCtaAria(biz.name)}
                     className="inline-flex items-center gap-[5px] text-[13px] font-semibold text-ink-primary no-underline hover:underline"
                   >
                     <span>{copy.viewProfileCta}</span>
-                    <BsArrowRight aria-hidden="true" />
-                  </Link>
+                    <BusinessIcon name="arrowRight" aria-hidden="true" />
+                  </IntentLink>
                 </div>
               </CardContent>
             </Card>

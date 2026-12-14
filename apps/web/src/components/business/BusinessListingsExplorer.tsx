@@ -8,14 +8,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import {
-  BsArrowCounterclockwise,
-  BsCheckCircleFill,
-  BsGeoAlt,
-  BsLayers,
-  BsSearch,
-  BsX,
-} from 'react-icons/bs';
+import { BusinessIcon } from './BusinessIcon';
 import {
   LISTING_KINDS,
   LISTING_RELATIONSHIP_ROLES,
@@ -1443,7 +1436,11 @@ export default function BusinessListingsExplorer({
     >
       <div className="flex flex-wrap items-center justify-between gap-[8px]">
         <h2 className="m-[0px] flex items-center gap-[8px] text-[1.25rem] font-bold text-fg-primary">
-          <BsLayers aria-hidden="true" className="text-ink-primary" />
+          <BusinessIcon
+            name="layers"
+            aria-hidden="true"
+            className="text-ink-primary"
+          />
           <span>{copy.relatedItemsHeading}</span>
         </h2>
         <Badge variant="secondary">
@@ -1503,7 +1500,7 @@ export default function BusinessListingsExplorer({
                           className="absolute right-[8px] inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] bg-[transparent] text-fg-secondary hover:bg-elevated hover:text-fg-primary"
                           data-testid="business-listings-clear-search"
                         >
-                          <BsX aria-hidden="true" size={18} />
+                          <BusinessIcon name="x" aria-hidden="true" size={18} />
                         </button>
                       )}
                     </div>
@@ -1515,7 +1512,7 @@ export default function BusinessListingsExplorer({
                     className="h-10 shrink-0 px-[16px]"
                     data-testid="business-listings-search-submit"
                   >
-                    <BsSearch aria-hidden="true" />
+                    <BusinessIcon name="search" aria-hidden="true" />
                     <span>{copy.searchSubmit}</span>
                   </Button>
                 </form>
@@ -1682,7 +1679,10 @@ export default function BusinessListingsExplorer({
                     onClick={handleResetFilters}
                     data-testid="business-listings-reset-filters"
                   >
-                    <BsArrowCounterclockwise aria-hidden="true" />
+                    <BusinessIcon
+                      name="arrowCounterclockwise"
+                      aria-hidden="true"
+                    />
                     <span>{copy.resetFilters}</span>
                   </Button>
                 )}
@@ -1709,7 +1709,10 @@ export default function BusinessListingsExplorer({
                   onClick={handleResetFilters}
                   data-testid="business-listings-empty-reset"
                 >
-                  <BsArrowCounterclockwise aria-hidden="true" />
+                  <BusinessIcon
+                    name="arrowCounterclockwise"
+                    aria-hidden="true"
+                  />
                   <span>{copy.resetFilters}</span>
                 </Button>
               </CardContent>
@@ -1755,7 +1758,8 @@ export default function BusinessListingsExplorer({
                               alt={listingDisplayName}
                               className="max-h-full max-w-full object-contain"
                               fallback={
-                                <BsLayers
+                                <BusinessIcon
+                                  name="layers"
                                   aria-hidden="true"
                                   className="text-fg-muted"
                                 />
@@ -1766,7 +1770,10 @@ export default function BusinessListingsExplorer({
                         <div className="min-w-0 flex-1">
                           <div className="mb-[6px] flex flex-wrap items-center gap-[6px]">
                             <Badge variant="brand">
-                              <BsCheckCircleFill aria-hidden="true" />
+                              <BusinessIcon
+                                name="checkCircleFill"
+                                aria-hidden="true"
+                              />
                               <span>
                                 {
                                   labels.relationshipRoles[
@@ -1829,7 +1836,7 @@ export default function BusinessListingsExplorer({
 
                           {(listing.address || listing.province) && (
                             <p className="mt-[6px] mb-[0px] flex items-center gap-[5px] text-[12px] text-fg-secondary">
-                              <BsGeoAlt aria-hidden="true" />
+                              <BusinessIcon name="geoAlt" aria-hidden="true" />
                               <span>
                                 {[listing.address, listing.province]
                                   .filter(Boolean)

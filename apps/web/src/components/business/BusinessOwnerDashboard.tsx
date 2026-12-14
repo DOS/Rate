@@ -8,26 +8,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import {
-  BsArrowClockwise,
-  BsArrowUpRight,
-  BsBuilding,
-  BsChatSquareText,
-  BsCheckCircle,
-  BsCheckCircleFill,
-  BsExclamationTriangle,
-  BsGlobe,
-  BsImage,
-  BsLayers,
-  BsLink45Deg,
-  BsPatchCheck,
-  BsPencil,
-  BsPlus,
-  BsSendFill,
-  BsShieldCheck,
-  BsX,
-} from 'react-icons/bs';
-import { Link } from '@/lib/navigation';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import {
   BUSINESS_TYPES,
   LISTING_KINDS,
@@ -65,6 +46,7 @@ import {
   verificationStatusBadgeVariant,
   type BusinessUiLocale,
 } from './business-labels';
+import { BusinessIcon } from './BusinessIcon';
 
 export interface BusinessOwnerDashboardProps {
   readonly locale: string;
@@ -1437,7 +1419,7 @@ export default function BusinessOwnerDashboard({
         <div className="min-w-0 flex-1">
           <div className="mb-[8px] flex items-center gap-[8px]">
             <Badge variant="brand">
-              <BsBuilding aria-hidden="true" />
+              <BusinessIcon name="building" aria-hidden="true" />
               <span>{copy.eyebrow}</span>
             </Badge>
           </div>
@@ -1458,7 +1440,7 @@ export default function BusinessOwnerDashboard({
               onClick={() => void fetchWorkspace(selectedBusiness?.id ?? null)}
               data-testid="business-refresh-btn"
             >
-              <BsArrowClockwise aria-hidden="true" />
+              <BusinessIcon name="arrowClockwise" aria-hidden="true" />
               <span>{copy.refreshButton}</span>
             </Button>
             <Button
@@ -1468,7 +1450,7 @@ export default function BusinessOwnerDashboard({
               onClick={openCreateBusinessDialog}
               data-testid="business-create-btn"
             >
-              <BsPlus aria-hidden="true" />
+              <BusinessIcon name="plus" aria-hidden="true" />
               <span>{copy.createBusinessButton}</span>
             </Button>
           </div>
@@ -1502,7 +1484,8 @@ export default function BusinessOwnerDashboard({
       {authState === 'schema_unavailable' && (
         <Card data-testid="business-schema-unavailable-card">
           <CardContent className="flex flex-col items-center gap-[10px] py-[40px] text-center">
-            <BsExclamationTriangle
+            <BusinessIcon
+              name="exclamationTriangle"
               aria-hidden="true"
               size={28}
               className="text-status-warn-fg"
@@ -1533,24 +1516,24 @@ export default function BusinessOwnerDashboard({
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-[10px]">
-                <Link
+                <IntentLink
                   href="/login"
                   className="inline-flex h-10 items-center justify-center rounded-[var(--rate-radius-btn)] bg-brand px-4 text-[14px] font-semibold text-brand-fg no-underline transition-colors hover:bg-brand-hover"
                 >
                   {copy.loginCta}
-                </Link>
-                <Link
+                </IntentLink>
+                <IntentLink
                   href="/register"
                   className="inline-flex h-10 items-center justify-center rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-default bg-surface px-4 text-[14px] font-semibold text-fg-primary no-underline transition-colors hover:bg-elevated"
                 >
                   {copy.registerCta}
-                </Link>
-                <Link
+                </IntentLink>
+                <IntentLink
                   href="/businesses"
                   className="inline-flex h-10 items-center justify-center rounded-[var(--rate-radius-btn)] px-3 text-[14px] font-semibold text-fg-secondary no-underline hover:bg-elevated hover:text-fg-primary"
                 >
                   {copy.directoryCta}
-                </Link>
+                </IntentLink>
               </div>
             </CardContent>
           </Card>
@@ -1560,7 +1543,11 @@ export default function BusinessOwnerDashboard({
               <Card key={benefit.title}>
                 <CardContent className="flex flex-col gap-[8px]">
                   <div className="inline-flex h-9 w-9 items-center justify-center rounded-[8px] bg-elevated text-brand">
-                    <BsShieldCheck aria-hidden="true" size={18} />
+                    <BusinessIcon
+                      name="shieldCheck"
+                      aria-hidden="true"
+                      size={18}
+                    />
                   </div>
                   <h3 className="m-[0px]! text-[15px]! font-bold! text-fg-primary!">
                     {benefit.title}
@@ -1579,7 +1566,7 @@ export default function BusinessOwnerDashboard({
         <Card data-testid="business-empty-workspace">
           <CardContent className="flex flex-col items-center gap-[12px] py-[44px] text-center">
             <div className="inline-flex h-12 w-12 items-center justify-center rounded-full bg-elevated text-brand">
-              <BsBuilding aria-hidden="true" size={22} />
+              <BusinessIcon name="building" aria-hidden="true" size={22} />
             </div>
             <h2 className="m-[0px]! text-[20px]! font-bold! text-fg-primary!">
               {copy.emptyWorkspaceTitle}
@@ -1592,7 +1579,7 @@ export default function BusinessOwnerDashboard({
               variant="primary"
               onClick={openCreateBusinessDialog}
             >
-              <BsPlus aria-hidden="true" />
+              <BusinessIcon name="plus" aria-hidden="true" />
               <span>{copy.createBusinessButton}</span>
             </Button>
           </CardContent>
@@ -1619,7 +1606,7 @@ export default function BusinessOwnerDashboard({
                     aria-pressed={active}
                     onClick={() => setSelectedBusinessId(biz.id)}
                   >
-                    <BsGlobe aria-hidden="true" />
+                    <BusinessIcon name="globe" aria-hidden="true" />
                     <span>{biz.primary_domain ?? biz.name}</span>
                   </Button>
                 );
@@ -1649,7 +1636,10 @@ export default function BusinessOwnerDashboard({
                     </Badge>
                     {selectedBusiness.domain_verified_at && (
                       <Badge variant="info">
-                        <BsCheckCircleFill aria-hidden="true" />
+                        <BusinessIcon
+                          name="checkCircleFill"
+                          aria-hidden="true"
+                        />
                         <span>{copy.domainVerifiedBadge}</span>
                       </Badge>
                     )}
@@ -1660,7 +1650,11 @@ export default function BusinessOwnerDashboard({
 
                   {selectedBusiness.primary_domain && (
                     <div className="flex flex-wrap items-center gap-[8px] text-[14px] font-semibold text-fg-primary">
-                      <BsGlobe aria-hidden="true" className="text-brand" />
+                      <BusinessIcon
+                        name="globe"
+                        aria-hidden="true"
+                        className="text-brand"
+                      />
                       <span className="rate-mono">
                         {selectedBusiness.primary_domain}
                       </span>
@@ -1671,7 +1665,10 @@ export default function BusinessOwnerDashboard({
                           rel="noopener noreferrer nofollow"
                           className="inline-flex items-center gap-[4px] text-[12px] font-medium text-fg-secondary hover:text-brand"
                         >
-                          <BsArrowUpRight aria-hidden="true" />
+                          <BusinessIcon
+                            name="arrowUpRight"
+                            aria-hidden="true"
+                          />
                           <span>{selectedBusiness.website_url}</span>
                         </a>
                       )}
@@ -1689,13 +1686,13 @@ export default function BusinessOwnerDashboard({
 
                 <div className="flex flex-wrap items-center gap-[8px]">
                   {selectedBusiness.verification_status === 'verified' && (
-                    <Link
+                    <IntentLink
                       href={`/businesses/${selectedBusiness.slug}`}
                       className="inline-flex h-8 items-center gap-1.5 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-default bg-surface px-3 text-[12px] font-semibold text-fg-primary no-underline hover:bg-elevated"
                     >
-                      <BsPatchCheck aria-hidden="true" />
+                      <BusinessIcon name="patchCheck" aria-hidden="true" />
                       <span>{copy.viewPublicProfile}</span>
-                    </Link>
+                    </IntentLink>
                   )}
                   {canManageBusiness && (
                     <Button
@@ -1705,7 +1702,7 @@ export default function BusinessOwnerDashboard({
                       onClick={openEditBusinessDialog}
                       data-testid="business-edit-btn"
                     >
-                      <BsPencil aria-hidden="true" />
+                      <BusinessIcon name="pencil" aria-hidden="true" />
                       <span>{copy.editBusinessButton}</span>
                     </Button>
                   )}
@@ -1763,7 +1760,7 @@ export default function BusinessOwnerDashboard({
               onClick={() => setActiveTab('listings')}
               data-testid="business-tab-listings"
             >
-              <BsLayers aria-hidden="true" />
+              <BusinessIcon name="layers" aria-hidden="true" />
               <span>{copy.tabListings}</span>
               <Badge variant="secondary">{listings.length}</Badge>
             </TabsTrigger>
@@ -1775,7 +1772,7 @@ export default function BusinessOwnerDashboard({
               onClick={() => setActiveTab('claims')}
               data-testid="business-tab-claims"
             >
-              <BsLink45Deg aria-hidden="true" />
+              <BusinessIcon name="link45Deg" aria-hidden="true" />
               <span>{copy.tabClaims}</span>
               <Badge variant="secondary">{legacyClaims.length}</Badge>
             </TabsTrigger>
@@ -1787,7 +1784,7 @@ export default function BusinessOwnerDashboard({
               onClick={() => setActiveTab('reviews')}
               data-testid="business-tab-reviews"
             >
-              <BsChatSquareText aria-hidden="true" />
+              <BusinessIcon name="chatSquareText" aria-hidden="true" />
               <span>{copy.tabReviews}</span>
               <Badge variant="secondary">
                 {selectedBusinessReviews.length}
@@ -1833,7 +1830,7 @@ export default function BusinessOwnerDashboard({
                     onClick={() => openLinkItemDialog()}
                     data-testid="business-link-item-btn"
                   >
-                    <BsLink45Deg aria-hidden="true" />
+                    <BusinessIcon name="link45Deg" aria-hidden="true" />
                     <span>{copy.linkExistingButton}</span>
                   </Button>
                   <Button
@@ -1843,7 +1840,7 @@ export default function BusinessOwnerDashboard({
                     onClick={openCreateListingDialog}
                     data-testid="business-create-listing-btn"
                   >
-                    <BsPlus aria-hidden="true" />
+                    <BusinessIcon name="plus" aria-hidden="true" />
                     <span>{copy.createListingButton}</span>
                   </Button>
                 </div>
@@ -1966,7 +1963,10 @@ export default function BusinessOwnerDashboard({
                                   )
                                 }
                               >
-                                <BsCheckCircle aria-hidden="true" />
+                                <BusinessIcon
+                                  name="checkCircle"
+                                  aria-hidden="true"
+                                />
                                 <span>{copy.submitForReviewButton}</span>
                               </Button>
                               <Button
@@ -1976,28 +1976,37 @@ export default function BusinessOwnerDashboard({
                                 disabled={isBusy}
                                 onClick={() => openEditListingDialog(listing)}
                               >
-                                <BsPencil aria-hidden="true" />
+                                <BusinessIcon
+                                  name="pencil"
+                                  aria-hidden="true"
+                                />
                                 <span>{copy.editDraftButton}</span>
                               </Button>
                             </>
                           )}
                           {listing.public_href && (
                             <>
-                              <Link
+                              <IntentLink
                                 href={listing.public_href}
                                 className="inline-flex h-8 items-center gap-1.5 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-default bg-surface px-3 text-[12px] font-semibold text-fg-primary no-underline hover:bg-elevated"
                               >
-                                <BsArrowUpRight aria-hidden="true" />
+                                <BusinessIcon
+                                  name="arrowUpRight"
+                                  aria-hidden="true"
+                                />
                                 <span>{copy.viewLivePageButton}</span>
-                              </Link>
+                              </IntentLink>
                               {listing.listing_kind === 'place' && (
-                                <Link
+                                <IntentLink
                                   href={`${listing.public_href}#photos`}
                                   className="inline-flex h-8 items-center gap-1.5 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-default bg-surface px-3 text-[12px] font-semibold text-fg-primary no-underline hover:bg-elevated"
                                 >
-                                  <BsImage aria-hidden="true" />
+                                  <BusinessIcon
+                                    name="image"
+                                    aria-hidden="true"
+                                  />
                                   <span>{copy.managePhotosButton}</span>
-                                </Link>
+                                </IntentLink>
                               )}
                             </>
                           )}
@@ -2079,12 +2088,12 @@ export default function BusinessOwnerDashboard({
 
                       <div className="flex flex-wrap items-center gap-[8px]">
                         {claim.public_href && (
-                          <Link
+                          <IntentLink
                             href={claim.public_href}
                             className="inline-flex h-8 items-center gap-1.5 rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-default bg-surface px-3 text-[12px] font-semibold text-fg-primary no-underline hover:bg-elevated"
                           >
                             {copy.viewLivePageButton}
-                          </Link>
+                          </IntentLink>
                         )}
                         {canManageListings && (
                           <Button
@@ -2093,7 +2102,7 @@ export default function BusinessOwnerDashboard({
                             variant="primary"
                             onClick={() => openLinkItemDialog(claim.item_id)}
                           >
-                            <BsLink45Deg aria-hidden="true" />
+                            <BusinessIcon name="link45Deg" aria-hidden="true" />
                             <span>{copy.linkClaimToBusinessButton}</span>
                           </Button>
                         )}
@@ -2151,12 +2160,12 @@ export default function BusinessOwnerDashboard({
                         {review.item_name && (
                           <div className="text-[12px] text-fg-secondary">
                             {review.public_href ? (
-                              <Link
+                              <IntentLink
                                 href={review.public_href}
                                 className="font-medium text-fg-primary hover:text-brand"
                               >
                                 {review.item_name}
-                              </Link>
+                              </IntentLink>
                             ) : (
                               review.item_name
                             )}
@@ -2212,7 +2221,10 @@ export default function BusinessOwnerDashboard({
                                 void handleSubmitReviewReply(review)
                               }
                             >
-                              <BsSendFill aria-hidden="true" />
+                              <BusinessIcon
+                                name="sendFill"
+                                aria-hidden="true"
+                              />
                               <span>
                                 {isBusy
                                   ? copy.savingButton
@@ -2254,7 +2266,7 @@ export default function BusinessOwnerDashboard({
             </DialogDescription>
           </div>
           <DialogClose aria-label={copy.closeLabel}>
-            <BsX aria-hidden="true" size={20} />
+            <BusinessIcon name="x" aria-hidden="true" size={20} />
           </DialogClose>
         </DialogHeader>
 
@@ -2504,7 +2516,7 @@ export default function BusinessOwnerDashboard({
             </DialogDescription>
           </div>
           <DialogClose aria-label={copy.closeLabel}>
-            <BsX aria-hidden="true" size={20} />
+            <BusinessIcon name="x" aria-hidden="true" size={20} />
           </DialogClose>
         </DialogHeader>
 
@@ -2740,7 +2752,7 @@ export default function BusinessOwnerDashboard({
             </DialogDescription>
           </div>
           <DialogClose aria-label={copy.closeLabel}>
-            <BsX aria-hidden="true" size={20} />
+            <BusinessIcon name="x" aria-hidden="true" size={20} />
           </DialogClose>
         </DialogHeader>
 
