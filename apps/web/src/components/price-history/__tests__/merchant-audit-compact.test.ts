@@ -222,6 +222,48 @@ function main() {
     ]);
     assert.equal(aliasList.length, 1);
     assert.equal(aliasList[0]?.product_id, 'a-historic');
+
+    // Invalid price_current tie-breaking must not produce NaN (Infinity - Infinity)
+    const invalidPriceList = deduplicateMerchantOfferAnalyses([
+      makeOfferAnalysis({
+        product_id: 'inv-low-obs',
+        platform: 'shopee',
+        merchant_name: 'Bad Price Shop',
+        price_current: Number.NaN,
+        observation_count: 2,
+        verdict: 'normal_price',
+      }),
+      makeOfferAnalysis({
+        product_id: 'inv-high-obs',
+        platform: 'shopee',
+        merchant_name: 'Bad Price Shop',
+        price_current: 0,
+        observation_count: 15,
+        verdict: 'normal_price',
+      }),
+      makeOfferAnalysis({
+        product_id: 'inv-b',
+        platform: 'lazada',
+        merchant_name: 'Shop B',
+        price_current: -100,
+        observation_count: 5,
+        verdict: 'normal_price',
+      }),
+      makeOfferAnalysis({
+        product_id: 'inv-a',
+        platform: 'tiki',
+        merchant_name: 'Shop A',
+        price_current: Number.POSITIVE_INFINITY,
+        observation_count: 5,
+        verdict: 'normal_price',
+      }),
+    ]);
+    assert.equal(invalidPriceList.length, 3);
+    assert.deepEqual(
+      invalidPriceList.map((oa) => oa.product_id),
+      ['inv-high-obs', 'inv-a', 'inv-b'],
+      'Invalid prices must break ties deterministically by observation_count then product_id'
+    );
   }
 
   // 2. Pure helper tests: formatMerchantHistoricalRange
@@ -264,6 +306,25 @@ function main() {
         locale: 'en',
       }),
       '-'
+    );
+    // Standalone PCT currency resolution via categorySlug ('bank-savings')
+    assert.equal(
+      formatMerchantHistoricalRange({
+        minPrice: 5.5,
+        maxPrice: 6.2,
+        categorySlug: 'bank-savings',
+        locale: 'en',
+      }),
+      '5.5%/yr - 6.2%/yr'
+    );
+    assert.equal(
+      formatMerchantHistoricalRange({
+        minPrice: 5.5,
+        maxPrice: 5.5,
+        categorySlug: 'bank-savings',
+        locale: 'cs',
+      }),
+      '5,5\u00A0%/rok'
     );
   }
 
@@ -589,6 +650,217 @@ function main() {
     assert.ok(
       rowHtmls[0]!.includes(omnibusFloorText),
       `${locale}: distinct Omnibus prior floor must be shown on row`
+    );
+
+    // Accessibility structure: scrollable region + th scope="col"
+    assert.ok(
+      detailsHtml.includes('tabindex="0"') &&
+        detailsHtml.includes('role="region"') &&
+        detailsHtml.includes('aria-labelledby='),
+      `${locale}: audit table wrapper must expose focusable region a11y attributes`
+    );
+    const thCols = [...detailsHtml.matchAll(/<th\b[^>]*scope="col"/g)];
+    assert.equal(
+      thCols.length,
+      4,
+      `${locale}: audit table must declare 4 <th scope="col"> headers`
+    );
+  }
+
+  // 5. Edge cases: empty byOffer, Omnibus floor suppression when equal to current/min,
+  //    price_original < price_current, non-finite claimed_discount_pct, suspicious badge,
+  //    alias verdicts, and PCT currency rendering
+  {
+    const emptyHtml = renderToStaticMarkup(
+      React.createElement(
+        Provider,
+        {
+          locale: 'vi',
+          messages: messagesForLocale('vi'),
+          timeZone: 'Asia/Ho_Chi_Minh',
+        },
+        React.createElement(PriceHistorySection, {
+          productName: 'Empty Product',
+          categorySlug: 'smartphones',
+          history: {
+            points: [],
+            byOffer: {},
+            lowestEverPrice: null,
+            lowestEverDate: null,
+            lowestEverMerchant: null,
+            highestEverPrice: null,
+            currentMinPrice: null,
+            fakeDiscountCount: 0,
+            genuineDealCount: 0,
+          },
+        })
+      )
+    );
+    assert.equal(
+      emptyHtml.includes('data-testid="merchant-price-audit-details"'),
+      false,
+      'Empty byOffer must omit merchant-price-audit-details'
+    );
+
+    const edgeHtml = renderToStaticMarkup(
+      React.createElement(
+        Provider,
+        {
+          locale: 'en',
+          messages: messagesForLocale('en'),
+          timeZone: 'Asia/Ho_Chi_Minh',
+        },
+        React.createElement(PriceHistorySection, {
+          productName: 'Edge Phone',
+          categorySlug: 'smartphones',
+          history: {
+            points: [
+              {
+                id: 1,
+                product_id: 'susp-1',
+                merchant_name: 'Suspicious Shop',
+                platform: 'shopee',
+                is_official: false,
+                price: 15_000_000,
+                price_original: 18_000_000,
+                recorded_at: '2026-11-10T00:00:00Z',
+                source: 'crawler',
+              },
+              {
+                id: 2,
+                product_id: 'susp-1',
+                merchant_name: 'Suspicious Shop',
+                platform: 'shopee',
+                is_official: false,
+                price: 15_000_000,
+                price_original: 18_000_000,
+                recorded_at: '2026-11-28T00:00:00Z',
+                source: 'crawler',
+              },
+            ],
+            byOffer: {
+              'susp-1': makeOfferAnalysis({
+                product_id: 'susp-1',
+                platform: 'shopee',
+                merchant_name: 'Suspicious Shop',
+                price_current: 15_000_000,
+                price_original: 18_000_000,
+                claimed_discount_pct: Number.POSITIVE_INFINITY,
+                historical_min_price: 15_000_000,
+                historical_max_price: 16_000_000,
+                historical_median_price: 15_500_000,
+                verdict: 'suspicious_discount',
+              }),
+              'alias-deal': makeOfferAnalysis({
+                product_id: 'alias-deal',
+                platform: 'lazada',
+                merchant_name: 'Alias Deal Shop',
+                price_current: 14_000_000,
+                price_original: 13_000_000,
+                claimed_discount_pct: 10,
+                historical_min_price: 14_000_000,
+                historical_max_price: 16_000_000,
+                historical_median_price: 15_000_000,
+                verdict: 'real_deal' as DiscountVerdictType,
+              }),
+            },
+            lowestEverPrice: 14_000_000,
+            lowestEverDate: '2026-11-28T00:00:00Z',
+            lowestEverMerchant: 'Alias Deal Shop',
+            highestEverPrice: 18_000_000,
+            currentMinPrice: 14_000_000,
+            fakeDiscountCount: 0,
+            genuineDealCount: 1,
+          },
+        })
+      )
+    );
+    const edgeDetails = extractAuditDetailsMarkup(edgeHtml);
+    assert.ok(
+      edgeDetails.includes('1 suspicious'),
+      'Summary must show suspicious count badge'
+    );
+    assert.ok(
+      edgeDetails.includes('1 real deal'),
+      'Summary must show deal count badge for alias real_deal'
+    );
+    assert.equal(
+      edgeDetails.includes('Infinity'),
+      false,
+      'Non-finite claimed_discount_pct must never render Infinity'
+    );
+    const edgeRows = extractBodyRows(edgeDetails);
+    assert.equal(edgeRows.length, 2);
+    // Omnibus floor (15_000_000) equals current/min on susp-1, so it must be suppressed
+    assert.equal(
+      edgeRows[0]!.includes('prior low') || edgeRows[0]!.includes('30d low'),
+      false,
+      'Omnibus prior floor equal to current/min must be suppressed'
+    );
+    // price_original (13M) < price_current (14M) on alias-deal must not render strikethrough
+    assert.equal(
+      edgeRows[1]!.includes('line-through'),
+      false,
+      'price_original < price_current must not render strikethrough'
+    );
+    // Alias verdict 'real_deal' normalizes to genuine_deal (success badge, not secondary)
+    assert.ok(
+      edgeRows[1]!.includes('bg-status-good-bg'),
+      'Alias real_deal must render success verdict badge'
+    );
+
+    // PCT currency (bank-savings) SSR rendering in cs locale (with NBSP before %, no VND symbol)
+    const pctHtml = renderToStaticMarkup(
+      React.createElement(
+        Provider,
+        {
+          locale: 'cs',
+          messages: messagesForLocale('cs'),
+          timeZone: 'Asia/Ho_Chi_Minh',
+        },
+        React.createElement(PriceHistorySection, {
+          productName: 'Term Deposit 12m',
+          categorySlug: 'bank-savings',
+          currency: 'PCT',
+          history: {
+            points: [],
+            byOffer: {
+              'bank-1': makeOfferAnalysis({
+                product_id: 'bank-1',
+                platform: 'vietcombank',
+                merchant_name: 'Vietcombank',
+                price_current: 5.8,
+                currency: 'PCT',
+                historical_min_price: 5.2,
+                historical_max_price: 6.1,
+                historical_median_price: 5.6,
+                verdict: 'normal_price',
+              }),
+            },
+            lowestEverPrice: 5.2,
+            lowestEverDate: null,
+            lowestEverMerchant: null,
+            highestEverPrice: 6.1,
+            currentMinPrice: 5.8,
+            fakeDiscountCount: 0,
+            genuineDealCount: 0,
+          },
+        })
+      )
+    );
+    const pctDetails = extractAuditDetailsMarkup(pctHtml);
+    assert.ok(
+      pctDetails.includes('5,8\u00A0%/rok'),
+      'cs PCT current rate must format with comma, NBSP, and /rok'
+    );
+    assert.ok(
+      pctDetails.includes('5,2\u00A0%/rok - 6,1\u00A0%/rok'),
+      'cs PCT range must format with comma, NBSP, /rok, and ASCII hyphen'
+    );
+    assert.equal(
+      pctDetails.includes('₫'),
+      false,
+      'PCT audit table must never render VND symbol'
     );
   }
 

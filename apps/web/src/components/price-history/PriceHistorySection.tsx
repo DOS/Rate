@@ -152,6 +152,17 @@ export function isNotableMerchantVerdict(
   return !isStableMerchantVerdict(verdict);
 }
 
+function normalizeDiscountVerdict(
+  verdict: string | null | undefined
+): DiscountVerdictType {
+  const normalized =
+    typeof verdict === 'string' ? verdict.trim().toLowerCase() : '';
+  if (FAKE_MERCHANT_VERDICTS.has(normalized)) return 'fake_discount';
+  if (normalized === 'suspicious_discount') return 'suspicious_discount';
+  if (DEAL_MERCHANT_VERDICTS.has(normalized)) return 'genuine_deal';
+  return 'normal_price';
+}
+
 function getMerchantVerdictPriority(
   verdict: string | null | undefined
 ): number {
@@ -194,10 +205,9 @@ function compareMerchantOfferAnalyses(
     getMerchantVerdictPriority(b.verdict);
   if (prioDiff !== 0) return prioDiff;
 
-  const priceDiff =
-    normalizedFinitePositivePrice(a.price_current) -
-    normalizedFinitePositivePrice(b.price_current);
-  if (priceDiff !== 0) return priceDiff;
+  const priceA = normalizedFinitePositivePrice(a.price_current);
+  const priceB = normalizedFinitePositivePrice(b.price_current);
+  if (priceA !== priceB) return priceA < priceB ? -1 : 1;
 
   const obsA = Number.isFinite(Number(a.observation_count))
     ? Number(a.observation_count)
@@ -241,16 +251,20 @@ export function formatMerchantHistoricalRange(params: {
 }): string {
   const { minPrice, maxPrice, medianPrice, currency, locale, categorySlug } =
     params;
+  const resolvedCurrency = resolveListingPriceCurrency({
+    categorySlug,
+    currency,
+  });
   const toValidPrice = (raw: unknown): number | null => {
     const num = Number(raw);
     if (!Number.isFinite(num) || num <= 0 || num > MAX_VALID_VND_PRICE) {
       return null;
     }
-    const sanitized = sanitizeCurrencyPriceValue(num, currency);
+    const sanitized = sanitizeCurrencyPriceValue(num, resolvedCurrency);
     return sanitized > 0 ? sanitized : null;
   };
   const fmt = (val: number) =>
-    formatPriceHistoryVnd(val, locale, currency, categorySlug);
+    formatPriceHistoryVnd(val, locale, resolvedCurrency, categorySlug);
 
   const min = toValidPrice(minPrice);
   const max = toValidPrice(maxPrice);
@@ -610,6 +624,7 @@ export default function PriceHistorySection({
   const formatCompactVnd = (p: unknown, loc?: string | null) =>
     formatCompactPriceHistoryVnd(p, loc, sectionCurrency);
   const storeFilterLabelId = useId();
+  const auditHeadingId = useId();
   const [selectedProductId, setSelectedProductId] = useState<string>('ALL');
   const [timeRange, setTimeRange] = useState<TimeRangeKey>('all');
   const [activePointIndex, setActivePointIndex] = useState<number | null>(null);
@@ -644,10 +659,16 @@ export default function PriceHistorySection({
   }, [deduplicatedMerchantOffers]);
 
   const [auditOpenState, setAuditOpenState] = useState<{
+    byOffer: MasterProductPriceHistorySummary['byOffer'];
     defaultOpen: boolean;
     override: boolean | null;
-  }>({ defaultOpen: hasNotableVerdict, override: null });
+  }>({
+    byOffer: history.byOffer,
+    defaultOpen: hasNotableVerdict,
+    override: null,
+  });
   const isAuditOpen =
+    auditOpenState.byOffer === history.byOffer &&
     auditOpenState.defaultOpen === hasNotableVerdict
       ? (auditOpenState.override ?? hasNotableVerdict)
       : hasNotableVerdict;
@@ -1979,20 +2000,24 @@ export default function PriceHistorySection({
             const nextOpen = e.currentTarget.open;
             if (nextOpen !== isAuditOpen) {
               setAuditOpenState({
+                byOffer: history.byOffer,
                 defaultOpen: hasNotableVerdict,
                 override: nextOpen,
               });
             }
           }}
           data-testid="merchant-price-audit-details"
-          className="rounded-[14px] border-[1px] border-solid border-border-subtle bg-elevated"
+          className="rounded-[14px] border-[1px] border-solid border-border-subtle bg-surface"
         >
-          <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-[8px] p-[12px]">
-            <h3 className="mt-[0px]! mb-[0px]! flex items-center gap-[8px] text-[15px]! leading-[1.35]! font-bold! text-fg-primary!">
-              <BsSearch aria-hidden="true" />{' '}
-              {t('priceHistoryMerchantAuditHeading')}
-            </h3>
-            <span className="flex flex-wrap items-center gap-[8px]">
+          <summary className="cursor-pointer p-[12px]">
+            <span className="inline-flex flex-wrap items-center gap-[8px]">
+              <span
+                id={auditHeadingId}
+                className="flex items-center gap-[8px] text-[15px]! leading-[1.35]! font-bold! text-fg-primary!"
+              >
+                <BsSearch aria-hidden="true" />{' '}
+                {t('priceHistoryMerchantAuditHeading')}
+              </span>
               {!hasNotableVerdict ? (
                 <Badge variant="secondary">
                   {t('priceHistoryAuditSummaryStable', {
@@ -2029,40 +2054,48 @@ export default function PriceHistorySection({
                   )}
                 </>
               )}
-              <span aria-hidden="true" className="text-fg-secondary">
-                {isAuditOpen ? '▴' : '▾'}
-              </span>
             </span>
           </summary>
 
           <div
-            className="overflow-x-auto bg-surface"
+            className="overflow-x-auto border-t-[1px] border-solid border-border-subtle"
             // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a scrollable region must be focusable
             tabIndex={0}
             role="region"
-            aria-label={t('priceHistoryMerchantAuditHeading')}
+            aria-labelledby={auditHeadingId}
           >
-            <table className="w-full text-[13px]">
+            <table className="w-full text-left text-[13px]">
               <thead>
                 <tr className="bg-elevated text-fg-secondary">
-                  <th scope="col" className="p-[12px] text-left font-medium">
+                  <th scope="col" className="p-[12px]">
                     {t('priceHistoryAuditColStore')}
                   </th>
-                  <th scope="col" className="p-[12px] text-left font-medium">
+                  <th scope="col" className="p-[12px]">
                     {t('priceHistoryAuditColPrice')}
                   </th>
-                  <th scope="col" className="p-[12px] text-left font-medium">
+                  <th scope="col" className="p-[12px]">
                     {t('priceHistoryAuditColRange')}
                   </th>
-                  <th scope="col" className="p-[12px] text-left font-medium">
+                  <th scope="col" className="p-[12px]">
                     {t('priceHistoryAuditColVerdict')}
                   </th>
                 </tr>
               </thead>
               <tbody>
                 {deduplicatedMerchantOffers.map((oa) => {
-                  const style = getVerdictBadgeStyle(oa.verdict);
-                  const verdictCopy = discountVerdictCopy(tVerdict, oa, locale);
+                  const normalizedVerdict = normalizeDiscountVerdict(
+                    oa.verdict
+                  );
+                  const style = getVerdictBadgeStyle(normalizedVerdict);
+                  const verdictAnalysis =
+                    oa.verdict === normalizedVerdict
+                      ? oa
+                      : { ...oa, verdict: normalizedVerdict };
+                  const verdictCopy = discountVerdictCopy(
+                    tVerdict,
+                    verdictAnalysis,
+                    locale
+                  );
                   const isStable = isStableMerchantVerdict(oa.verdict);
 
                   const rawCurrent = Number(oa.price_current);
@@ -2084,6 +2117,11 @@ export default function PriceHistorySection({
                     sanitizedOriginal > 0 &&
                     sanitizedCurrent > 0 &&
                     sanitizedOriginal > sanitizedCurrent;
+                  const rawClaimedPct = Number(oa.claimed_discount_pct);
+                  const showClaimedPct =
+                    Number.isFinite(rawClaimedPct) &&
+                    rawClaimedPct > 0 &&
+                    rawClaimedPct <= 100;
 
                   const rangeText = formatMerchantHistoricalRange({
                     minPrice: oa.historical_min_price,
@@ -2127,12 +2165,12 @@ export default function PriceHistorySection({
                           <Badge variant="brand" className="uppercase">
                             {oa.platform}
                           </Badge>
-                          <span className="font-bold text-fg-primary">
+                          <strong className="text-fg-primary">
                             <ContentText
                               text={oa.merchant_name}
                               locale={locale}
                             />
-                          </span>
+                          </strong>
                         </div>
                       </td>
                       <td className="p-[12px]">
@@ -2142,14 +2180,14 @@ export default function PriceHistorySection({
                           </span>
                           {showStrikethrough && (
                             <>
-                              <span className="rate-tabular text-fg-secondary line-through">
+                              <span className="text-fg-secondary line-through">
                                 {formatVnd(oa.price_original, locale)}
                               </span>
-                              {Number(oa.claimed_discount_pct) > 0 && (
+                              {showClaimedPct && (
                                 <Badge variant="default">
                                   {t('priceHistoryClaimedPctBadge', {
                                     pct: formatPlainPercent(
-                                      oa.claimed_discount_pct,
+                                      rawClaimedPct,
                                       locale
                                     ),
                                   })}
@@ -2160,7 +2198,7 @@ export default function PriceHistorySection({
                         </div>
                       </td>
                       <td className="p-[12px]">
-                        <span className="rate-tabular font-medium text-fg-primary">
+                        <span className="rate-tabular text-fg-primary">
                           {rangeText}
                         </span>
                         {showOmnibusFloor && offerOmnibus && (
