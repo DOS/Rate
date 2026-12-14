@@ -288,6 +288,7 @@ describe('Public discovery hubs SEO parity (DOS/Rate#3768)', () => {
       if (
         req === '@/components/compare/CompareTrayBar' ||
         req === '@/components/leaderboard/LeaderboardExplorer' ||
+        req === '@/components/leaderboard/LeaderboardHubShell' ||
         req === '@/components/compare/CompareWorkspace' ||
         req === '@/components/merchants/MerchantDirectoryExplorer' ||
         req === '@/components/requests/ReviewRequestsClient'

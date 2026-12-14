@@ -1,0 +1,498 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { NextIntlClientProvider } from 'next-intl';
+import {
+  ALL_CANONICAL_CATEGORY_SLUGS,
+  type CanonicalCategorySlug,
+} from '@/lib/rate-domain-shell';
+import type { LeaderboardHubCategoryPreview } from '@/lib/leaderboard-hub';
+import { pickClientMessages } from '@/lib/client-messages';
+import viMessages from '../../../../locales/vi.json';
+import enMessages from '../../../../locales/en.json';
+import csMessages from '../../../../locales/cs.json';
+import {
+  LeaderboardIcon,
+  getLeaderboardCategoryIconName,
+  type LeaderboardIconName,
+} from '../LeaderboardIcon';
+import {
+  buildLeaderboardCsvContent,
+  buildLeaderboardJsonPayload,
+  buildLeaderboardMarkdownDocument,
+  type LeaderboardExportEntry,
+} from '../leaderboard-export';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const webSrcDir = join(here, '..', '..', '..');
+
+const MESSAGES_BY_LOCALE = {
+  vi: viMessages,
+  en: enMessages,
+  cs: csMessages,
+} as const;
+
+function readWebSrc(relPath: string): string {
+  return readFileSync(join(webSrcDir, relPath), 'utf8');
+}
+
+function stripTypeOnlyImports(source: string): string {
+  return source
+    .replace(/^\s*import\s+type\s+[\s\S]*?from\s+['"][^'"]+['"]\s*;?/gm, '')
+    .replace(/^\s*export\s+type\s+[\s\S]*?from\s+['"][^'"]+['"]\s*;?/gm, '');
+}
+
+async function runTests() {
+  console.warn('Testing /leaderboard CWV payload guards (DOS/Rate#3868)...');
+
+  const pageSrc = readWebSrc('app/[locale]/leaderboard/page.tsx');
+  const hubShellSrc = readWebSrc(
+    'components/leaderboard/LeaderboardHubShell.tsx'
+  );
+  const explorerSrc = readWebSrc(
+    'components/leaderboard/LeaderboardExplorer.tsx'
+  );
+  const pickerSrc = readWebSrc(
+    'components/leaderboard/CategoryPickerPopover.tsx'
+  );
+  const iconSrc = readWebSrc('components/leaderboard/LeaderboardIcon.tsx');
+  const exportSrc = readWebSrc('components/leaderboard/leaderboard-export.ts');
+
+  // 1. Source hygiene: zero em-dashes or en-dashes across all leaderboard perf files.
+  for (const [name, src] of [
+    ['leaderboard/page.tsx', pageSrc],
+    ['LeaderboardHubShell.tsx', hubShellSrc],
+    ['LeaderboardExplorer.tsx', explorerSrc],
+    ['CategoryPickerPopover.tsx', pickerSrc],
+    ['LeaderboardIcon.tsx', iconSrc],
+    ['leaderboard-export.ts', exportSrc],
+  ] as const) {
+    assert.doesNotMatch(
+      src,
+      /[\u2013\u2014]|&[mn]dash;/i,
+      `${name} must contain zero em-dashes, en-dashes, or HTML dash entities`
+    );
+  }
+
+  // 2. Eliminate eager <Link> prefetch storm across /leaderboard route files.
+  for (const [name, src] of [
+    ['leaderboard/page.tsx', pageSrc],
+    ['LeaderboardHubShell.tsx', hubShellSrc],
+    ['LeaderboardExplorer.tsx', explorerSrc],
+    ['CategoryPickerPopover.tsx', pickerSrc],
+  ] as const) {
+    assert.doesNotMatch(
+      src,
+      /\bfrom\s+['"]@\/lib\/navigation['"]/,
+      `${name} must not import eager Link from @/lib/navigation`
+    );
+    assert.doesNotMatch(
+      src,
+      /<Link[\s>]/,
+      `${name} must use <IntentLink> instead of eager <Link>`
+    );
+  }
+  assert.match(
+    hubShellSrc,
+    /<IntentLink[\s>]/,
+    'LeaderboardHubShell.tsx must render <IntentLink> for Hub links'
+  );
+  assert.match(
+    explorerSrc,
+    /<IntentLink[\s>]/,
+    'LeaderboardExplorer.tsx must render <IntentLink> for Detail links'
+  );
+
+  // 3. Zero react-icons imports anywhere in /leaderboard page or client components.
+  const ANY_REACT_ICONS_RE =
+    /\bfrom\s+['"]react-icons(?:\/[^'"]+)?['"]|\bimport\s*\(\s*['"]react-icons(?:\/[^'"]+)?['"]\s*\)/;
+  for (const [name, src] of [
+    ['leaderboard/page.tsx', pageSrc],
+    ['LeaderboardHubShell.tsx', hubShellSrc],
+    ['LeaderboardExplorer.tsx', explorerSrc],
+    ['CategoryPickerPopover.tsx', pickerSrc],
+    ['LeaderboardIcon.tsx', iconSrc],
+    ['leaderboard-export.ts', exportSrc],
+  ] as const) {
+    assert.doesNotMatch(
+      src,
+      ANY_REACT_ICONS_RE,
+      `${name} must not import react-icons (DOS/Rate#3868)`
+    );
+  }
+
+  // 4. Initial /leaderboard page renders LeaderboardHubShell (not eager LeaderboardExplorer).
+  assert.match(
+    pageSrc,
+    /import\s+LeaderboardHubShell\s+from\s+['"]@\/components\/leaderboard\/LeaderboardHubShell['"]/,
+    'leaderboard/page.tsx must import LeaderboardHubShell'
+  );
+  assert.doesNotMatch(
+    pageSrc,
+    /import\s+LeaderboardExplorer\s+from\s+['"]@\/components\/leaderboard\/LeaderboardExplorer['"]/,
+    'leaderboard/page.tsx must not eagerly import LeaderboardExplorer'
+  );
+
+  // 5. LeaderboardHubShell.tsx and CategoryPickerPopover.tsx keep zero heavy runtime deps.
+  const hubRuntime = stripTypeOnlyImports(hubShellSrc);
+  const pickerRuntime = stripTypeOnlyImports(pickerSrc);
+  for (const [name, runtimeSrc] of [
+    ['LeaderboardHubShell.tsx', hubRuntime],
+    ['CategoryPickerPopover.tsx', pickerRuntime],
+  ] as const) {
+    for (const forbidden of [
+      '@/lib/rate-domain',
+      '@/lib/rate-domain-core',
+      '@/lib/deal-radar',
+      '@repo/shared-data/rules',
+      '@/lib/leaderboard-engine',
+      '@/lib/use-case-weights',
+      '@/components/compare/UseCaseWeightBar',
+      '@/components/ui/select',
+      '@/lib/csv-safe',
+      '@/lib/item-directory',
+    ]) {
+      const re = new RegExp(
+        `\\bfrom\\s+['"]${forbidden.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"]`
+      );
+      assert.doesNotMatch(
+        runtimeSrc,
+        re,
+        `${name} must not eagerly import ${forbidden} at runtime`
+      );
+    }
+  }
+  assert.match(
+    hubShellSrc,
+    /import\s*\(\s*['"]\.\/LeaderboardExplorer['"]\s*\)/,
+    'LeaderboardHubShell.tsx must lazy-load LeaderboardExplorer via dynamic import'
+  );
+  assert.match(
+    hubShellSrc,
+    /\blazy\s*\(/,
+    'LeaderboardHubShell.tsx must wrap LeaderboardExplorer in React.lazy'
+  );
+
+  // 6. LeaderboardExplorer.tsx decouples rate-domain, deal-radar, and export builders.
+  const explorerRuntime = stripTypeOnlyImports(explorerSrc);
+  for (const forbidden of [
+    '@/lib/rate-domain',
+    '@/lib/deal-radar',
+    '@/lib/csv-safe',
+  ]) {
+    const re = new RegExp(
+      `\\bfrom\\s+['"]${forbidden.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"]`
+    );
+    assert.doesNotMatch(
+      explorerRuntime,
+      re,
+      `LeaderboardExplorer.tsx must not import ${forbidden} (use rate-domain-shell / deal-radar-client / leaderboard-export)`
+    );
+  }
+  assert.match(
+    explorerSrc,
+    /from\s+['"]@\/lib\/rate-domain-shell['"]/,
+    'LeaderboardExplorer.tsx must import from @/lib/rate-domain-shell'
+  );
+  assert.match(
+    explorerSrc,
+    /from\s+['"]@\/lib\/deal-radar-client['"]/,
+    'LeaderboardExplorer.tsx must import from @/lib/deal-radar-client'
+  );
+  assert.match(
+    explorerSrc,
+    /await\s+import\s*\(\s*['"]\.\/leaderboard-export['"]\s*\)/,
+    'LeaderboardExplorer.tsx must dynamically import ./leaderboard-export on export click'
+  );
+
+  // 7. Runtime verification: LeaderboardIcon renders all 38 categories + 12 inline + shared sprites.
+  for (const slug of ALL_CANONICAL_CATEGORY_SLUGS) {
+    const iconName = getLeaderboardCategoryIconName(slug);
+    const html = renderToStaticMarkup(
+      React.createElement(LeaderboardIcon, {
+        name: iconName,
+        'aria-hidden': true,
+      })
+    );
+    assert.match(
+      html,
+      /<svg\b[^>]*aria-hidden="true"/,
+      `LeaderboardIcon(${slug} -> ${iconName}) must render accessible svg`
+    );
+  }
+  for (const inlineIcon of [
+    'awardFill',
+    'batteryCharging',
+    'cameraFill',
+    'earbuds',
+    'fire',
+    'folder2Open',
+    'funnel',
+    'gem',
+    'lightningCharge',
+    'tablet',
+    'trophyFill',
+    'x',
+    'chevronDown',
+    'grid',
+    'shieldCheck',
+    'arrowLeftRight',
+    'search',
+  ] as const satisfies readonly LeaderboardIconName[]) {
+    const html = renderToStaticMarkup(
+      React.createElement(LeaderboardIcon, {
+        name: inlineIcon,
+        'aria-hidden': true,
+      })
+    );
+    assert.match(
+      html,
+      /<svg\b[^>]*aria-hidden="true"/,
+      `LeaderboardIcon(${inlineIcon}) must render svg with aria-hidden`
+    );
+  }
+
+  // 8. Runtime verification: leaderboard-export builds safe CSV/Markdown/JSON with 5-star scores.
+  const sampleExportEntry: LeaderboardExportEntry = {
+    product: {
+      id: 'prod-1',
+      slug: 'iphone-16-pro-max-256gb',
+      name: '=cmd|test',
+      brand: 'Apple',
+      model: 'iPhone 16 Pro Max',
+      model_key: 'apple-iphone-16-pro-max-256gb',
+      category_slug: 'smartphones',
+      entity_type: 'product',
+      min_price: 29_990_000,
+      max_price: 33_990_000,
+      merchant_count: 5,
+      total_reviews: 40,
+      authentic_review_count: 38,
+      average_rating: 4.8,
+      user_rating_weighted: 4.8,
+      expert_rating: 9.2,
+      has_5g: true,
+      images: [],
+      colors: [],
+      specifications: {},
+      key_specs: {},
+      status: 'published',
+      metadata: {},
+    },
+    categorySlug: 'smartphones',
+    userScore5: 4.8,
+    expertScore10: 9.2,
+    activeScore5: 4.7,
+    criteria: {
+      screen: 4.8,
+      performance: 4.9,
+      camera: 4.7,
+      battery: 4.6,
+      value: 4.2,
+    },
+    categoryCriteria: {
+      display: 4.8,
+      performance: 4.9,
+      camera: 4.7,
+      battery: 4.6,
+      value: 4.2,
+    },
+  };
+
+  const csv = buildLeaderboardCsvContent({
+    entries: [sampleExportEntry],
+    activeCategory: 'smartphones',
+    activeCategoryCriteria: [],
+    scoreDigits: 1,
+    radarIndex: new Map(),
+  });
+  assert.ok(
+    csv.includes("'=cmd|test"),
+    'CSV export must neutralize spreadsheet formula injection via escapeCsvCell'
+  );
+  assert.ok(
+    csv.includes(',4.6,'),
+    'CSV export must convert 9.2/10 expert score to 4.6/5 stars'
+  );
+  assert.doesNotMatch(csv, /\/10/, 'CSV export must never display /10');
+
+  const md = buildLeaderboardMarkdownDocument({
+    entries: [sampleExportEntry],
+    activeCategory: 'smartphones',
+    activeScoreLabel: 'Combined',
+    scoreDigits: 1,
+    unratedShort: '-',
+    radarIndex: new Map(),
+    locale: 'en',
+  });
+  assert.match(md, /### 🏆 Rate\.vn Leaderboard \(SMARTPHONES - Combined\)/);
+  assert.match(md, /4\.6/);
+  assert.doesNotMatch(md, /\/10/, 'Markdown export must never display /10');
+
+  const json = buildLeaderboardJsonPayload({
+    entries: [sampleExportEntry],
+    activeCategory: 'smartphones',
+    activeCriterion: 'combined',
+    weightMode: 'default',
+    radarIndex: new Map(),
+  });
+  assert.equal(json.count, 1);
+  assert.equal(json.items[0]?.slug, 'iphone-16-pro-max-256gb');
+
+  // 9. Runtime SSR verification: LeaderboardHubShell renders Hub grid with User-before-Expert 5-star badges.
+  const req = createRequire(import.meta.url);
+  const Module = req('node:module') as {
+    _extensions?: Record<string, (mod: { exports: unknown }) => void>;
+    _load: (request: string, parent: unknown, isMain: boolean) => unknown;
+  };
+  const origLoad = Module._load;
+  const origCssExt = Module._extensions?.['.css'];
+  if (Module._extensions && !Module._extensions['.css']) {
+    Module._extensions['.css'] = (mod) => {
+      mod.exports = new Proxy(
+        {},
+        { get: (_target, prop) => (typeof prop === 'string' ? prop : '') }
+      );
+    };
+  }
+  Module._load = function patchedLoad(
+    request: string,
+    parent: unknown,
+    isMain: boolean
+  ) {
+    if (request === 'next/navigation') {
+      return {
+        useSearchParams: () => new URLSearchParams(),
+      };
+    }
+    if (request === '@/lib/navigation') {
+      return {
+        Link: ({
+          href,
+          prefetch: _prefetch,
+          children,
+          ...rest
+        }: {
+          href: string;
+          prefetch?: boolean | null;
+          children?: React.ReactNode;
+        }) => React.createElement('a', { href, ...rest }, children),
+      };
+    }
+    return origLoad.call(this, request, parent, isMain);
+  };
+
+  try {
+    const { default: LeaderboardHubShell } =
+      await import('../LeaderboardHubShell');
+    const samplePreview: LeaderboardHubCategoryPreview = {
+      slug: 'smartphones' as CanonicalCategorySlug,
+      totalCount: 12,
+      viewCount: 1500,
+      items: [
+        {
+          id: 'p1',
+          slug: 'iphone-16-pro-max-256gb',
+          name: 'iPhone 16 Pro Max 256GB',
+          brand: 'Apple',
+          productHref: '/smartphones/iphone-16-pro-max-256gb',
+          thumbnail: '/img/devices/apple-iphone-16-pro-max-256gb.jpg',
+          userScore5: 4.8,
+          authenticCount: 38,
+          expertScore10: 9.2,
+          priceText: '29.990.000 ₫',
+        },
+        {
+          id: 'p2',
+          slug: 'galaxy-s25-ultra-256gb',
+          name: 'Galaxy S25 Ultra 256GB',
+          brand: 'Samsung',
+          productHref: '/smartphones/galaxy-s25-ultra-256gb',
+          thumbnail: '/img/devices/samsung-galaxy-s25-ultra-256gb.jpg',
+          userScore5: 4.7,
+          authenticCount: 25,
+          expertScore10: 9.0,
+          priceText: '28.490.000 ₫',
+        },
+      ],
+    };
+
+    const IntlProvider = NextIntlClientProvider as React.ComponentType<{
+      locale: string;
+      messages: Record<string, unknown>;
+      timeZone?: string;
+      children: React.ReactNode;
+    }>;
+
+    for (const locale of ['vi', 'en', 'cs'] as const) {
+      const html = renderToStaticMarkup(
+        React.createElement(
+          IntlProvider,
+          {
+            locale,
+            messages: pickClientMessages(
+              MESSAGES_BY_LOCALE[locale],
+              'leaderboard'
+            ),
+            timeZone: 'Asia/Ho_Chi_Minh',
+          },
+          React.createElement(LeaderboardHubShell, {
+            products: [],
+            categoryCounts: { smartphones: 12 },
+            hubPreviews: [samplePreview],
+            initialView: 'hub',
+            locale,
+          })
+        )
+      );
+      assert.match(html, /data-testid="leaderboard-hub-view"/);
+      assert.match(html, /data-testid="hub-card-smartphones"/);
+      assert.match(html, /href="\/smartphones\/iphone-16-pro-max-256gb"/);
+      assert.doesNotMatch(
+        html,
+        /\/10\b|thang 10/i,
+        `${locale}: Hub SSR must follow 5-star rule (no /10 or thang 10)`
+      );
+      const itemStart = html.indexOf('iPhone 16 Pro Max 256GB');
+      const itemEnd = html.indexOf('Galaxy S25 Ultra 256GB');
+      assert.ok(
+        itemStart > 0 && itemEnd > itemStart,
+        `${locale}: Hub SSR must render ranked items in order`
+      );
+      const itemSlice = html.slice(itemStart, itemEnd);
+      const userToken = locale === 'en' ? '4.8' : '4,8';
+      const expertToken = locale === 'en' ? '4.6' : '4,6';
+      const userStarIdx = itemSlice.indexOf(userToken);
+      const expertStarIdx = itemSlice.indexOf(expertToken);
+      assert.ok(
+        userStarIdx > 0 && expertStarIdx > 0 && userStarIdx < expertStarIdx,
+        `${locale}: Hub SSR must render User rating (${userToken}) before Expert rating (${expertToken})`
+      );
+    }
+
+    // 10. Deep-link ?cat= / ?category= support in both Hub shell and Explorer.
+    assert.match(
+      hubShellSrc,
+      /searchParams\.get\('cat'\)\s*\?\?\s*searchParams\.get\('category'\)/,
+      'LeaderboardHubShell.tsx must support both ?cat= and ?category= deep-links'
+    );
+    assert.match(
+      explorerSrc,
+      /effectiveParams\.get\('cat'\)\s*\?\?\s*effectiveParams\.get\('category'\)/,
+      'LeaderboardExplorer.tsx must support both ?cat= and ?category= deep-links'
+    );
+  } finally {
+    Module._load = origLoad;
+    if (Module._extensions && !origCssExt) {
+      delete Module._extensions['.css'];
+    }
+  }
+
+  console.warn('  ✅ /leaderboard CWV payload guards passed (DOS/Rate#3868)');
+}
+
+void runTests();

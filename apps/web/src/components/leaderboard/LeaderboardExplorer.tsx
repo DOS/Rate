@@ -13,8 +13,6 @@ import { useSearchParams } from 'next/navigation';
 import { useLocale, useTranslations } from 'next-intl';
 import { formatPlaceBrandLabel } from '@/lib/place-details';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
-import type { IconType } from 'react-icons';
-import { Link } from '@/lib/navigation';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -27,22 +25,21 @@ import {
   isCategoryVisibleInDirectory,
   isOrganizationCategorySlug,
   isPlaceCategorySlug,
-  normalizeLeaderboardCategory,
-  normalizeLeaderboardCriterion,
   resolveListingPriceCurrency,
-  scoreMasterProductForLeaderboard,
   type CanonicalCategorySlug,
-  type FilteredReviewCountsByMaster,
-  type LeaderboardCriterionKey,
-  type LeaderboardPriceSegment,
-} from '@/lib/rate-domain';
+} from '@/lib/rate-domain-shell';
 import {
-  LEADERBOARD_SCORE_CRITERIA,
   categoryCriteriaForSlug,
   displayedScore5,
+  normalizeLeaderboardCategory,
+  normalizeLeaderboardCriterion,
+  scoreMasterProductForLeaderboard,
   type CategoryCriteriaBreakdown,
   type CategoryLeaderboardCriterionKey,
+  type FilteredReviewCountsByMaster,
   type LeaderboardCriteriaBreakdown,
+  type LeaderboardCriterionKey,
+  type LeaderboardPriceSegment,
 } from '@/lib/leaderboard-engine';
 import {
   availableCategoryUseCasePresets,
@@ -61,73 +58,21 @@ import {
 import UseCaseWeightBar from '@/components/compare/UseCaseWeightBar';
 import {
   getRadarSignal,
-  radarCsvCells,
-  radarExportFields,
-  radarMarkdownCell,
-  RADAR_CSV_HEADERS,
   type CrossPlatformDealRadarResponse,
-  type RadarSignal,
-} from '@/lib/deal-radar';
+} from '@/lib/deal-radar-client';
 import RadarBadge from '@/components/radar/RadarBadge';
 import { useDealRadarIndex } from '@/components/radar/use-deal-radar';
 import CompareQuickToggle from '@/components/compare/CompareQuickToggle';
-import { escapeCsvCell } from '@/lib/csv-safe';
 import type { KeySpecs } from '@repo/shared-data';
 import {
   applyCategorySpecTemplate,
   getRatingCriteria,
   getRatingCriterionLabel,
   isRatingCriterionKey,
-  type RatingCriterion,
   type RatingCriterionKey,
   type UseCasePresetId,
 } from '@repo/shared-data/rules';
-import {
-  BsArrowLeftRight,
-  BsAwardFill,
-  BsBank,
-  BsBatteryCharging,
-  BsBoxSeam,
-  BsBuilding,
-  BsBuildings,
-  BsCamera,
-  BsCameraFill,
-  BsCapsule,
-  BsClipboardCheck,
-  BsCpu,
-  BsCreditCard2Front,
-  BsCupHot,
-  BsDisplay,
-  BsDroplet,
-  BsEarbuds,
-  BsFolder2Open,
-  BsForkKnife,
-  BsFunnel,
-  BsGem,
-  BsHammer,
-  BsHeartPulse,
-  BsHospital,
-  BsHouseHeart,
-  BsLaptop,
-  BsLightningCharge,
-  BsMortarboard,
-  BsPersonArmsUp,
-  BsPhone,
-  BsSearch,
-  BsServer,
-  BsShieldCheck,
-  BsShop,
-  BsSmartwatch,
-  BsSnow,
-  BsStarFill,
-  BsStars,
-  BsTablet,
-  BsTrophy,
-  BsTrophyFill,
-  BsTv,
-  BsWifi,
-  BsWind,
-} from 'react-icons/bs';
+import { LeaderboardIcon, type LeaderboardIconName } from './LeaderboardIcon';
 import SpecText from '@/components/elementary/SpecText';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
@@ -138,8 +83,6 @@ import {
 } from '@/lib/locale-format';
 import {
   displayRating,
-  expertScore10ToStars5,
-  formatExpertStarsText,
   formatRatingValue,
   formatScoreFixed,
   formatStarsText,
@@ -803,211 +746,15 @@ export function resolveLeaderboardEffectiveVersusSlugs(
   return { effectiveVersusA, effectiveVersusB };
 }
 
-export type LeaderboardExportCurrencyMode = 'VND' | 'PCT' | 'MIXED';
-
-export function resolveLeaderboardExportCurrencyMode(
-  entries: ReadonlyArray<Pick<RankedProductEntry, 'product' | 'categorySlug'>>,
-  fallbackCategorySlug?: string | null
-): LeaderboardExportCurrencyMode {
-  if (entries.length === 0) {
-    return fallbackCategorySlug
-      ? resolveListingPriceCurrency({ categorySlug: fallbackCategorySlug })
-      : 'VND';
-  }
-  let hasVnd = false;
-  let hasPct = false;
-  for (const entry of entries) {
-    const cur = resolveListingPriceCurrency({
-      categorySlug: entry.categorySlug,
-      metadata: entry.product.metadata,
-    });
-    if (cur === 'PCT') hasPct = true;
-    else hasVnd = true;
-    if (hasVnd && hasPct) return 'MIXED';
-  }
-  return hasPct ? 'PCT' : 'VND';
-}
-
-export function buildLeaderboardMarkdownHeaders(
-  currencyMode: LeaderboardExportCurrencyMode = 'VND'
-): string[] {
-  return [
-    'Rank',
-    'Product',
-    'Brand',
-    'Active Score (/5.0)',
-    'User Rating (/5.0)',
-    'Expert Score (/5.0)',
-    currencyMode === 'PCT'
-      ? 'Reference Price (PCT)'
-      : currencyMode === 'MIXED'
-        ? 'Reference Price'
-        : 'Reference Price (VND)',
-    'Price signal',
-  ];
-}
-
-export function buildLeaderboardCsvHeaders(
-  criteria: readonly RatingCriterion[],
-  currencyMode: LeaderboardExportCurrencyMode = 'VND'
-): string[] {
-  const minPriceHeader =
-    currencyMode === 'PCT'
-      ? 'MinPricePCT'
-      : currencyMode === 'MIXED'
-        ? 'MinPrice'
-        : 'MinPriceVND';
-  return [
-    'Rank',
-    'Slug',
-    'Name',
-    'Brand',
-    'Category',
-    'ActiveScore5',
-    'UserScore5',
-    'ExpertScore5',
-    ...criteria.map((criterion) => `${criterion.key}5`),
-    minPriceHeader,
-    ...RADAR_CSV_HEADERS,
-    'PriceCurrency',
-  ];
-}
-
-export function buildLeaderboardMarkdownRow(
-  entry: Pick<
-    RankedProductEntry,
-    'product' | 'activeScore5' | 'userScore5' | 'expertScore10'
-  >,
-  rank: number,
-  scoreDigits: 1 | 2,
-  unratedShort: string,
-  radar: RadarSignal | null | undefined,
-  locale?: string
-): string[] {
-  const entryCategorySlug = getMasterProductCategorySlug(entry.product);
-  const { isOrganization, isNonRetail } = resolveLeaderboardEntityFlags(
-    entryCategorySlug,
-    entry.product.entity_type
-  );
-  const entryCurrency = resolveListingPriceCurrency({
-    categorySlug: entryCategorySlug,
-    metadata: entry.product.metadata,
-  });
-  const safePrice = isOrganization
-    ? 0
-    : sanitizeLeaderboardPriceVnd(entry.product.min_price, entryCurrency);
-  return [
-    `#${rank}`,
-    sanitizeLeaderboardMarkdownCell(entry.product.name),
-    sanitizeLeaderboardMarkdownCell(entry.product.brand),
-    formatLeaderboardActiveScore(entry.activeScore5, scoreDigits, unratedShort),
-    entry.userScore5 > 0
-      ? formatScoreFixed(displayedScore5(entry.userScore5), 1)
-      : unratedShort,
-    formatExpertStarsText(entry.expertScore10, locale) ?? unratedShort,
-    formatLeaderboardDisplayPriceVnd(
-      safePrice,
-      locale,
-      entryCurrency,
-      entryCategorySlug
-    ),
-    radarMarkdownCell(isNonRetail ? null : radar, locale),
-  ];
-}
-
-export function buildLeaderboardCsvRow(
-  entry: Pick<
-    RankedProductEntry,
-    | 'product'
-    | 'categorySlug'
-    | 'activeScore5'
-    | 'userScore5'
-    | 'expertScore10'
-    | 'criteria'
-  > & { readonly categoryCriteria?: CategoryCriteriaBreakdown },
-  rank: number,
-  scoreDigits: 1 | 2,
-  radar: RadarSignal | null | undefined,
-  categoryCriteriaList?: readonly RatingCriterion[]
-): string[] {
-  const { isOrganization, isNonRetail } = resolveLeaderboardEntityFlags(
-    entry.categorySlug,
-    entry.product.entity_type
-  );
-  const currency = resolveListingPriceCurrency({
-    categorySlug: entry.categorySlug,
-    metadata: entry.product.metadata,
-  });
-  const safePrice = isOrganization
-    ? 0
-    : sanitizeLeaderboardPriceVnd(entry.product.min_price, currency);
-  const expertStars5 = expertScore10ToStars5(entry.expertScore10);
-  const formatCsvCriterionScore = (score: number | null | undefined) =>
-    typeof score === 'number' && Number.isFinite(score) && score > 0
-      ? formatScoreFixed(score, 1)
-      : '';
-  const criteriaCells = categoryCriteriaList
-    ? categoryCriteriaList.map((c) =>
-        formatCsvCriterionScore(entry.categoryCriteria?.[c.key])
-      )
-    : LEADERBOARD_SCORE_CRITERIA.map((c) =>
-        formatCsvCriterionScore(entry.criteria[c])
-      );
-  return [
-    String(rank),
-    entry.product.slug,
-    entry.product.name,
-    entry.product.brand || '',
-    entry.categorySlug,
-    formatLeaderboardActiveScore(entry.activeScore5, scoreDigits),
-    entry.userScore5 > 0
-      ? formatScoreFixed(displayedScore5(entry.userScore5), 1)
-      : '',
-    expertStars5 != null ? formatScoreFixed(expertStars5, 1) : '',
-    ...criteriaCells,
-    safePrice > 0 ? String(safePrice) : '',
-    ...radarCsvCells(isNonRetail ? null : radar),
-    currency,
-  ];
-}
-
-export function buildLeaderboardJsonItem(
-  entry: Pick<
-    RankedProductEntry,
-    'product' | 'activeScore5' | 'userScore5' | 'expertScore10' | 'criteria'
-  > & { readonly categoryCriteria?: CategoryCriteriaBreakdown },
-  rank: number,
-  signal: RadarSignal | null | undefined
-) {
-  const entryCategorySlug = getMasterProductCategorySlug(entry.product);
-  const { isOrganization, isNonRetail } = resolveLeaderboardEntityFlags(
-    entryCategorySlug,
-    entry.product.entity_type
-  );
-  const currency = resolveListingPriceCurrency({ master: entry.product });
-  const minPrice = isOrganization
-    ? 0
-    : sanitizeLeaderboardPriceVnd(entry.product.min_price, currency);
-  return {
-    rank,
-    slug: entry.product.slug,
-    name: entry.product.name,
-    brand: entry.product.brand,
-    activeScore5: entry.activeScore5,
-    userScore5: entry.userScore5,
-    ratingScore5:
-      entry.userScore5 > 0 ? displayedScore5(entry.userScore5) : null,
-    expertScore10: entry.expertScore10,
-    criteria: entry.criteria,
-    ...(entry.categoryCriteria
-      ? { categoryCriteria: entry.categoryCriteria }
-      : {}),
-    currency,
-    minPrice,
-    minPriceVnd: minPrice,
-    dealRadar: radarExportFields(isNonRetail ? null : signal),
-  };
-}
+export {
+  buildLeaderboardCsvHeaders,
+  buildLeaderboardCsvRow,
+  buildLeaderboardJsonItem,
+  buildLeaderboardMarkdownHeaders,
+  buildLeaderboardMarkdownRow,
+  resolveLeaderboardExportCurrencyMode,
+  type LeaderboardExportCurrencyMode,
+} from './leaderboard-export';
 
 interface LeaderboardExplorerProps {
   /**
@@ -1074,200 +821,116 @@ type TranslateFn = ReturnType<typeof useTranslations<'leaderboard'>>;
 
 function buildCategoryTabs(t: TranslateFn): ReadonlyArray<{
   slug: CanonicalCategorySlug;
-  icon: IconType;
+  iconName: LeaderboardIconName;
   label: string;
 }> {
   return [
-    {
-      slug: 'smartphones',
-      icon: BsPhone,
-      label: t('tabSmartphones'),
-    },
-    {
-      slug: 'tablets',
-      icon: BsTablet,
-      label: t('tabTablets'),
-    },
-    {
-      slug: 'laptops',
-      icon: BsLaptop,
-      label: t('tabLaptops'),
-    },
+    { slug: 'smartphones', iconName: 'phone', label: t('tabSmartphones') },
+    { slug: 'tablets', iconName: 'tablet', label: t('tabTablets') },
+    { slug: 'laptops', iconName: 'laptop', label: t('tabLaptops') },
     {
       slug: 'smartwatches',
-      icon: BsSmartwatch,
+      iconName: 'smartwatch',
       label: t('tabSmartwatches'),
     },
-    {
-      slug: 'earbuds',
-      icon: BsEarbuds,
-      label: t('tabEarbuds'),
-    },
-    {
-      slug: 'tvs',
-      icon: BsTv,
-      label: t('tabTvs'),
-    },
+    { slug: 'earbuds', iconName: 'earbuds', label: t('tabEarbuds') },
+    { slug: 'tvs', iconName: 'tv', label: t('tabTvs') },
     {
       slug: 'air-conditioners',
-      icon: BsSnow,
+      iconName: 'snow',
       label: t('tabAirConditioners'),
     },
     {
       slug: 'refrigerators',
-      icon: BsBoxSeam,
+      iconName: 'boxSeam',
       label: t('tabRefrigerators'),
     },
     {
       slug: 'washing-machines',
-      icon: BsDroplet,
+      iconName: 'droplet',
       label: t('tabWashingMachines'),
     },
-    {
-      slug: 'air-purifiers',
-      icon: BsWind,
-      label: t('tabAirPurifiers'),
-    },
-    {
-      slug: 'bank-savings',
-      icon: BsBank,
-      label: t('tabBankSavings'),
-    },
+    { slug: 'air-purifiers', iconName: 'wind', label: t('tabAirPurifiers') },
+    { slug: 'bank-savings', iconName: 'bank', label: t('tabBankSavings') },
     {
       slug: 'internet-telecom',
-      icon: BsWifi,
+      iconName: 'wifi',
       label: t('tabInternetTelecom'),
     },
-    {
-      slug: 'supplements',
-      icon: BsCapsule,
-      label: t('tabSupplements'),
-    },
-    {
-      slug: 'cosmetics',
-      icon: BsStars,
-      label: t('tabCosmetics'),
-    },
-    {
-      slug: 'mother-baby',
-      icon: BsHeartPulse,
-      label: t('tabMotherBaby'),
-    },
-    {
-      slug: 'restaurants',
-      icon: BsForkKnife,
-      label: t('tabRestaurants'),
-    },
-    {
-      slug: 'cafes',
-      icon: BsCupHot,
-      label: t('tabCafes'),
-    },
-    {
-      slug: 'hotels',
-      icon: BsBuilding,
-      label: t('tabHotels'),
-    },
-    {
-      slug: 'homestays',
-      icon: BsHouseHeart,
-      label: t('tabHomestays'),
-    },
+    { slug: 'supplements', iconName: 'capsule', label: t('tabSupplements') },
+    { slug: 'cosmetics', iconName: 'stars', label: t('tabCosmetics') },
+    { slug: 'mother-baby', iconName: 'heartPulse', label: t('tabMotherBaby') },
+    { slug: 'restaurants', iconName: 'forkKnife', label: t('tabRestaurants') },
+    { slug: 'cafes', iconName: 'cupHot', label: t('tabCafes') },
+    { slug: 'hotels', iconName: 'building', label: t('tabHotels') },
+    { slug: 'homestays', iconName: 'houseHeart', label: t('tabHomestays') },
     {
       slug: 'dental-clinics',
-      icon: BsHospital,
+      iconName: 'hospital',
       label: t('tabDentalClinics'),
     },
     {
       slug: 'gyms-fitness',
-      icon: BsPersonArmsUp,
+      iconName: 'personArmsUp',
       label: t('tabGymsFitness'),
     },
     {
       slug: 'spas-aesthetics',
-      icon: BsStars,
+      iconName: 'stars',
       label: t('tabSpasAesthetics'),
     },
     {
       slug: 'english-centers',
-      icon: BsMortarboard,
+      iconName: 'mortarboard',
       label: t('tabEnglishCenters'),
     },
     {
       slug: 'credit-cards',
-      icon: BsCreditCard2Front,
+      iconName: 'creditCard2Front',
       label: t('tabCreditCards'),
     },
-    {
-      slug: 'monitors',
-      icon: BsDisplay,
-      label: t('tabMonitors'),
-    },
-    {
-      slug: 'cameras',
-      icon: BsCamera,
-      label: t('tabCameras'),
-    },
-    {
-      slug: 'vps-hosting',
-      icon: BsServer,
-      label: t('tabVpsHosting'),
-    },
+    { slug: 'monitors', iconName: 'display', label: t('tabMonitors') },
+    { slug: 'cameras', iconName: 'camera', label: t('tabCameras') },
+    { slug: 'vps-hosting', iconName: 'server', label: t('tabVpsHosting') },
     {
       slug: 'real-estate-projects',
-      icon: BsBuildings,
+      iconName: 'buildings',
       label: t('tabRealEstateProjects'),
     },
     {
       slug: 'real-estate-developers',
-      icon: BsBuilding,
+      iconName: 'building',
       label: t('tabRealEstateDevelopers'),
     },
     {
       slug: 'real-estate-contractors',
-      icon: BsHammer,
+      iconName: 'hammer',
       label: t('tabRealEstateContractors'),
     },
     {
       slug: 'property-management',
-      icon: BsClipboardCheck,
+      iconName: 'clipboardCheck',
       label: t('tabPropertyManagement'),
     },
-    {
-      slug: 'chains',
-      icon: BsShop,
-      label: t('tabChains'),
-    },
-    {
-      slug: 'banks',
-      icon: BsBank,
-      label: t('tabBanks'),
-    },
-    {
-      slug: 'bank-branches',
-      icon: BsBank,
-      label: t('tabBankBranches'),
-    },
+    { slug: 'chains', iconName: 'shop', label: t('tabChains') },
+    { slug: 'banks', iconName: 'bank', label: t('tabBanks') },
+    { slug: 'bank-branches', iconName: 'bank', label: t('tabBankBranches') },
     {
       slug: 'hosting-providers',
-      icon: BsServer,
+      iconName: 'server',
       label: t('tabHostingProviders'),
     },
     {
       slug: 'telecom-providers',
-      icon: BsWifi,
+      iconName: 'wifi',
       label: t('tabTelecomProviders'),
     },
     {
       slug: 'hospitals-clinics',
-      icon: BsHospital,
+      iconName: 'hospital',
       label: t('tabHospitalsClinics'),
     },
-    {
-      slug: 'schools',
-      icon: BsMortarboard,
-      label: t('tabSchools'),
-    },
+    { slug: 'schools', iconName: 'mortarboard', label: t('tabSchools') },
   ];
 }
 
@@ -1328,40 +991,60 @@ function TabFromUrl({
   ) => void;
 }) {
   const searchParams = useSearchParams();
-  const rawCat = searchParams.get('cat');
-  const rawCrit = searchParams.get('criterion');
-  const rawSegment = searchParams.get('segment');
-  const rawBrand = searchParams.get('brand');
-  const parsedSegment = parseLeaderboardSegmentParam(rawSegment);
-  const parsedBrandSlug = parseLeaderboardBrandParam(rawBrand);
-  const hasExplicitCat = typeof rawCat === 'string' && rawCat.trim().length > 0;
-  const hasExplicitCrit =
-    typeof rawCrit === 'string' && rawCrit.trim().length > 0;
-  const hasExplicitFilter = parsedSegment !== 'all' || parsedBrandSlug !== null;
-  // Plain /leaderboard opens the Multi-Leaderboard Hub when hub previews are
-  // available; any explicit ?cat=<slug>, ?criterion=<key>, or valid
-  // ?segment=/?brand= filter drills into the single-category view
-  // (defaulting to smartphones when ?cat= is omitted).
-  const targetCategory: CanonicalCategorySlug | null =
-    hasExplicitCat || hasExplicitCrit || hasExplicitFilter
-      ? normalizeLeaderboardCategory(rawCat)
-      : hasHub
-        ? null
-        : normalizeLeaderboardCategory(null);
-  const effectiveCatForWeights = targetCategory ?? 'smartphones';
-  const crit = normalizeLeaderboardCriterion(rawCrit);
-  const rawPreset = searchParams.get('preset') ?? searchParams.get('persona');
-  const rawWeights = searchParams.get('weights');
-  useEffect(() => onCategory(targetCategory), [targetCategory, onCategory]);
-  useEffect(() => onCriterion(crit), [crit, onCriterion]);
-  useEffect(
-    () => onWeightQuery(effectiveCatForWeights, rawPreset, rawWeights),
-    [effectiveCatForWeights, rawPreset, rawWeights, onWeightQuery]
-  );
-  useEffect(
-    () => onFilterQuery(targetCategory, parsedSegment, parsedBrandSlug),
-    [targetCategory, parsedSegment, parsedBrandSlug, onFilterQuery]
-  );
+  const searchParamsKey = searchParams.toString();
+
+  useEffect(() => {
+    // When LeaderboardHubShell hands off via synchronous history.replaceState
+    // before Next's transition updates useSearchParams(), read window.location.search
+    // so the newly mounted explorer does not briefly snap back to Hub.
+    const effectiveParams =
+      searchParamsKey.length > 0
+        ? new URLSearchParams(searchParamsKey)
+        : typeof window !== 'undefined' && window.location.search.length > 1
+          ? new URLSearchParams(window.location.search)
+          : new URLSearchParams();
+    const rawCat =
+      effectiveParams.get('cat') ?? effectiveParams.get('category');
+    const rawCrit = effectiveParams.get('criterion');
+    const rawSegment = effectiveParams.get('segment');
+    const rawBrand = effectiveParams.get('brand');
+    const parsedSegment = parseLeaderboardSegmentParam(rawSegment);
+    const parsedBrandSlug = parseLeaderboardBrandParam(rawBrand);
+    const hasExplicitCat =
+      typeof rawCat === 'string' && rawCat.trim().length > 0;
+    const hasExplicitCrit =
+      typeof rawCrit === 'string' && rawCrit.trim().length > 0;
+    const hasExplicitFilter =
+      parsedSegment !== 'all' || parsedBrandSlug !== null;
+    // Plain /leaderboard opens the Multi-Leaderboard Hub when hub previews are
+    // available; any explicit ?cat=<slug>, ?criterion=<key>, or valid
+    // ?segment=/?brand= filter drills into the single-category view
+    // (defaulting to smartphones when ?cat= is omitted).
+    const targetCategory: CanonicalCategorySlug | null =
+      hasExplicitCat || hasExplicitCrit || hasExplicitFilter
+        ? normalizeLeaderboardCategory(rawCat)
+        : hasHub
+          ? null
+          : normalizeLeaderboardCategory(null);
+    const effectiveCatForWeights = targetCategory ?? 'smartphones';
+    const crit = normalizeLeaderboardCriterion(rawCrit);
+    const rawPreset =
+      effectiveParams.get('preset') ?? effectiveParams.get('persona');
+    const rawWeights = effectiveParams.get('weights');
+
+    onCategory(targetCategory);
+    onCriterion(crit);
+    onWeightQuery(effectiveCatForWeights, rawPreset, rawWeights);
+    onFilterQuery(targetCategory, parsedSegment, parsedBrandSlug);
+  }, [
+    searchParamsKey,
+    hasHub,
+    onCategory,
+    onCriterion,
+    onWeightQuery,
+    onFilterQuery,
+  ]);
+
   return null;
 }
 
@@ -2156,27 +1839,17 @@ export default function LeaderboardExplorer({
 
   const handleCopyLeaderboardMarkdown = async () => {
     if (typeof navigator === 'undefined' || rankedEntries.length === 0) return;
-    const headers = buildLeaderboardMarkdownHeaders(
-      resolveLeaderboardExportCurrencyMode(rankedEntries, activeCategory)
-    );
-    const sep = headers.map(() => '---');
-    const rows = rankedEntries.map((entry, idx) =>
-      buildLeaderboardMarkdownRow(
-        entry,
-        idx + 1,
-        scoreDigits,
-        t('unratedShort'),
-        getRadarSignal(radarIndex, entry.product.slug),
-        locale
-      )
-    );
-    const md = [
-      `### 🏆 Rate.vn Leaderboard (${activeCategory.toUpperCase()} - ${activeScoreLabel})`,
-      '',
-      `| ${headers.join(' | ')} |`,
-      `| ${sep.join(' | ')} |`,
-      ...rows.map((r) => `| ${r.join(' | ')} |`),
-    ].join('\n');
+    const { buildLeaderboardMarkdownDocument } =
+      await import('./leaderboard-export');
+    const md = buildLeaderboardMarkdownDocument({
+      entries: rankedEntries,
+      activeCategory,
+      activeScoreLabel,
+      scoreDigits,
+      unratedShort: t('unratedShort'),
+      radarIndex,
+      locale,
+    });
 
     try {
       await navigator.clipboard.writeText(md);
@@ -2187,28 +1860,16 @@ export default function LeaderboardExplorer({
     }
   };
 
-  const handleDownloadLeaderboardCsv = () => {
+  const handleDownloadLeaderboardCsv = async () => {
     if (typeof document === 'undefined' || rankedEntries.length === 0) return;
-    const escapeCsv = escapeCsvCell;
-    const headers = buildLeaderboardCsvHeaders(
+    const { buildLeaderboardCsvContent } = await import('./leaderboard-export');
+    const csvContent = buildLeaderboardCsvContent({
+      entries: rankedEntries,
+      activeCategory,
       activeCategoryCriteria,
-      resolveLeaderboardExportCurrencyMode(rankedEntries, activeCategory)
-    );
-    const rows = rankedEntries.map((entry, idx) =>
-      buildLeaderboardCsvRow(
-        entry,
-        idx + 1,
-        scoreDigits,
-        getRadarSignal(radarIndex, entry.product.slug),
-        activeCategoryCriteria
-      )
-    );
-    const csvContent =
-      '\uFEFF' +
-      [
-        headers.map(escapeCsv).join(','),
-        ...rows.map((r) => r.map(escapeCsv).join(',')),
-      ].join('\r\n');
+      scoreDigits,
+      radarIndex,
+    });
 
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -2221,23 +1882,17 @@ export default function LeaderboardExplorer({
     URL.revokeObjectURL(url);
   };
 
-  const handleDownloadLeaderboardJson = () => {
+  const handleDownloadLeaderboardJson = async () => {
     if (typeof document === 'undefined' || rankedEntries.length === 0) return;
-    const payload = {
-      source: 'Rate.vn Leaderboard',
-      category: activeCategory,
-      criterion: activeCriterion,
-      persona: weightMode,
-      exportedAt: new Date().toISOString(),
-      count: rankedEntries.length,
-      items: rankedEntries.map((entry, idx) =>
-        buildLeaderboardJsonItem(
-          entry,
-          idx + 1,
-          getRadarSignal(radarIndex, entry.product.slug)
-        )
-      ),
-    };
+    const { buildLeaderboardJsonPayload } =
+      await import('./leaderboard-export');
+    const payload = buildLeaderboardJsonPayload({
+      entries: rankedEntries,
+      activeCategory,
+      activeCriterion,
+      weightMode,
+      radarIndex,
+    });
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
       type: 'application/json;charset=utf-8;',
     });
@@ -2577,20 +2232,42 @@ export default function LeaderboardExplorer({
       case 'display':
       case 'color':
       case 'brightness':
-        return <BsDisplay aria-hidden="true" className="text-ink-danger" />;
+        return (
+          <LeaderboardIcon
+            name="display"
+            aria-hidden="true"
+            className="text-ink-danger"
+          />
+        );
       case 'performance':
       case 'response_time':
       case 'gaming':
       case 'speed':
       case 'thermals':
-        return <BsCpu aria-hidden="true" className="text-ink-danger" />;
+        return (
+          <LeaderboardIcon
+            name="cpu"
+            aria-hidden="true"
+            className="text-ink-danger"
+          />
+        );
       case 'camera':
       case 'video':
-        return <BsCameraFill aria-hidden="true" className="text-ink-danger" />;
+        return (
+          <LeaderboardIcon
+            name="cameraFill"
+            aria-hidden="true"
+            className="text-ink-danger"
+          />
+        );
       case 'battery':
       case 'energy_efficiency':
         return (
-          <BsBatteryCharging aria-hidden="true" className="text-ink-success" />
+          <LeaderboardIcon
+            name="batteryCharging"
+            aria-hidden="true"
+            className="text-ink-success"
+          />
         );
       case 'value':
       case 'price':
@@ -2598,7 +2275,13 @@ export default function LeaderboardExplorer({
       case 'rewards':
       case 'financial_transparency':
       case 'filter_cost':
-        return <BsGem aria-hidden="true" className="text-ink-info" />;
+        return (
+          <LeaderboardIcon
+            name="gem"
+            aria-hidden="true"
+            className="text-ink-info"
+          />
+        );
       case 'safety':
       case 'security_hygiene':
       case 'safety_compliance':
@@ -2610,10 +2293,20 @@ export default function LeaderboardExplorer({
       case 'reliability':
       case 'warranty':
         return (
-          <BsShieldCheck aria-hidden="true" className="text-ink-primary" />
+          <LeaderboardIcon
+            name="shieldCheck"
+            aria-hidden="true"
+            className="text-ink-primary"
+          />
         );
       default:
-        return <BsAwardFill aria-hidden="true" className="text-ink-warning" />;
+        return (
+          <LeaderboardIcon
+            name="awardFill"
+            aria-hidden="true"
+            className="text-ink-warning"
+          />
+        );
     }
   };
 
@@ -2625,17 +2318,35 @@ export default function LeaderboardExplorer({
     {
       key: 'combined',
       label: copy.critLabels.combined,
-      icon: <BsTrophyFill aria-hidden="true" className="text-ink-warning" />,
+      icon: (
+        <LeaderboardIcon
+          name="trophyFill"
+          aria-hidden="true"
+          className="text-ink-warning"
+        />
+      ),
     },
     {
       key: 'user',
       label: copy.critLabels.user,
-      icon: <BsStarFill aria-hidden="true" className="text-ink-warning" />,
+      icon: (
+        <LeaderboardIcon
+          name="starFill"
+          aria-hidden="true"
+          className="text-ink-warning"
+        />
+      ),
     },
     {
       key: 'expert',
       label: copy.critLabels.expert,
-      icon: <BsShieldCheck aria-hidden="true" className="text-ink-primary" />,
+      icon: (
+        <LeaderboardIcon
+          name="shieldCheck"
+          aria-hidden="true"
+          className="text-ink-primary"
+        />
+      ),
     },
     ...activeCategoryCriteria
       .filter((criterion) => scoredCriteria.includes(criterion.key))
@@ -2675,7 +2386,7 @@ export default function LeaderboardExplorer({
       )
       .map((tab) => ({
         slug: tab.slug,
-        icon: tab.icon,
+        iconName: tab.iconName,
         label: tab.label,
         count: categoryCounts.get(tab.slug) ?? 0,
         viewCount: viewCountBySlug.get(tab.slug) ?? 0,
@@ -2690,7 +2401,7 @@ export default function LeaderboardExplorer({
         if (!tab) continue;
         out.push({
           slug: preview.slug,
-          icon: tab.icon,
+          iconName: tab.iconName,
           label: tab.label,
           count: preview.totalCount,
           viewCount: preview.viewCount,
@@ -2759,7 +2470,7 @@ export default function LeaderboardExplorer({
   }, [hubPreviews, hubQuery, tabBySlug]);
 
   const activeCategoryTab = tabBySlug.get(activeCategory);
-  const ActiveCategoryIcon = activeCategoryTab?.icon;
+  const activeCategoryIconName = activeCategoryTab?.iconName;
 
   const hubHeaderCompare = useMemo(() => {
     for (const preview of filteredHubPreviews) {
@@ -2898,7 +2609,11 @@ export default function LeaderboardExplorer({
                 onPrefetchCategory={loadCategory}
               />
               <div className={styles.hubSearchWrap}>
-                <BsSearch aria-hidden="true" className={styles.hubSearchIcon} />
+                <LeaderboardIcon
+                  name="search"
+                  aria-hidden="true"
+                  className={styles.hubSearchIcon}
+                />
                 <Input
                   type="search"
                   value={hubQuery}
@@ -2924,7 +2639,7 @@ export default function LeaderboardExplorer({
             {hubHeaderCompare && (
               <div className={styles.hubHeaderAction}>
                 <Button variant="primary" size="sm" wrap asChild>
-                  <Link
+                  <IntentLink
                     href={leaderboardCompareHref(
                       hubHeaderCompare.entries,
                       hubHeaderCompare.category,
@@ -2934,9 +2649,9 @@ export default function LeaderboardExplorer({
                     title={hubHeaderCompare.ariaLabel}
                     data-testid="leaderboard-hub-compare-top-cta"
                   >
-                    <BsArrowLeftRight aria-hidden="true" />
+                    <LeaderboardIcon name="arrowLeftRight" aria-hidden="true" />
                     <span>{hubHeaderCompare.label}</span>
-                  </Link>
+                  </IntentLink>
                 </Button>
               </div>
             )}
@@ -2946,7 +2661,7 @@ export default function LeaderboardExplorer({
             <div className={styles.hubGrid} data-testid="leaderboard-hub-grid">
               {filteredHubPreviews.map((preview, idx) => {
                 const tab = tabBySlug.get(preview.slug);
-                const CatIcon = tab?.icon ?? BsFolder2Open;
+                const catIconName = tab?.iconName ?? 'folder2Open';
                 const catLabel = tab?.label ?? preview.slug;
                 return (
                   <article
@@ -2956,7 +2671,11 @@ export default function LeaderboardExplorer({
                   >
                     <div className={styles.hubCardHead}>
                       <h3 className={styles.hubCardTitle}>
-                        <CatIcon aria-hidden="true" className="shrink-0" />
+                        <LeaderboardIcon
+                          name={catIconName}
+                          aria-hidden="true"
+                          className="shrink-0"
+                        />
                         <span>{catLabel}</span>
                         <Badge variant="default" className="rate-tabular">
                           {t('hubItemCount', { count: preview.totalCount })}
@@ -2991,7 +2710,7 @@ export default function LeaderboardExplorer({
                           >
                             {itemIdx + 1}
                           </span>
-                          <Link
+                          <IntentLink
                             href={item.productHref}
                             data-slot="link"
                             className={styles.hubThumbLink}
@@ -3014,7 +2733,7 @@ export default function LeaderboardExplorer({
                                 />
                               }
                             />
-                          </Link>
+                          </IntentLink>
                           <div className={styles.hubItemMain}>
                             <IntentLink
                               href={item.productHref}
@@ -3116,8 +2835,11 @@ export default function LeaderboardExplorer({
               </Button>
               {activeCategoryTab && (
                 <Badge variant="brand" className="rate-tabular">
-                  {ActiveCategoryIcon && (
-                    <ActiveCategoryIcon aria-hidden="true" />
+                  {activeCategoryIconName && (
+                    <LeaderboardIcon
+                      name={activeCategoryIconName}
+                      aria-hidden="true"
+                    />
                   )}
                   <span>
                     {activeCategoryTab.label} ·{' '}
@@ -3180,7 +2902,7 @@ export default function LeaderboardExplorer({
                 </Button>
                 {top3Compare.length >= 2 && (
                   <Button variant="primary" size="sm" wrap asChild>
-                    <Link
+                    <IntentLink
                       href={leaderboardCompareHref(
                         top3Compare,
                         activeCategory,
@@ -3189,9 +2911,12 @@ export default function LeaderboardExplorer({
                       aria-label={detailCompareAria}
                       data-testid="leaderboard-compare-top-cta"
                     >
-                      <BsArrowLeftRight aria-hidden="true" />
+                      <LeaderboardIcon
+                        name="arrowLeftRight"
+                        aria-hidden="true"
+                      />
                       <span>{detailCompareLabel}</span>
-                    </Link>
+                    </IntentLink>
                   </Button>
                 )}
               </div>
@@ -3310,7 +3035,8 @@ export default function LeaderboardExplorer({
                 }
               >
                 <div className="relative flex items-center">
-                  <BsSearch
+                  <LeaderboardIcon
+                    name="search"
                     aria-hidden="true"
                     className="pointer-events-none absolute left-[12px] text-[14px] text-fg-muted"
                   />
@@ -3362,7 +3088,7 @@ export default function LeaderboardExplorer({
               <div className="lg:col-span-3">
                 <div className="flex items-stretch overflow-hidden rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-focus-ring">
                   <span className="flex shrink-0 items-center gap-[6px] border-r-[1px] border-solid border-border-subtle bg-elevated px-[10px] text-[13px] font-medium text-fg-secondary">
-                    <BsFunnel aria-hidden="true" />
+                    <LeaderboardIcon name="funnel" aria-hidden="true" />
                     <span>{t('brandFilterLabel')}</span>
                   </span>
                   <Select
@@ -3392,7 +3118,8 @@ export default function LeaderboardExplorer({
                   <div className="grid grid-cols-1 items-center gap-[8px] md:grid-cols-12">
                     <div className="md:col-span-12 lg:col-span-4">
                       <div className="flex items-center gap-[6px] text-[13px] font-semibold text-fg-primary">
-                        <BsLightningCharge
+                        <LeaderboardIcon
+                          name="lightningCharge"
                           aria-hidden="true"
                           className="shrink-0"
                         />
@@ -3486,7 +3213,7 @@ export default function LeaderboardExplorer({
                             asChild
                             className="w-full"
                           >
-                            <Link
+                            <IntentLink
                               href={versusHref(
                                 effectiveVersusA,
                                 effectiveVersusB,
@@ -3494,9 +3221,12 @@ export default function LeaderboardExplorer({
                               )}
                               data-testid="leaderboard-1v1-go-btn"
                             >
-                              <BsArrowLeftRight aria-hidden="true" />
+                              <LeaderboardIcon
+                                name="arrowLeftRight"
+                                aria-hidden="true"
+                              />
                               {t('go1v1BattleBtn')}
-                            </Link>
+                            </IntentLink>
                           </Button>
                         )}
                     </div>
@@ -3510,7 +3240,8 @@ export default function LeaderboardExplorer({
             <Card className="rate-scoreboard-dark mb-[24px] p-[16px] md:p-[24px] lg:p-[48px]">
               <div className="mb-[24px] flex flex-wrap items-center justify-between gap-[8px]">
                 <div className="flex items-center gap-[8px]">
-                  <BsTrophyFill
+                  <LeaderboardIcon
+                    name="trophyFill"
                     aria-hidden="true"
                     className="shrink-0 text-[24px] text-ink-warning"
                   />
@@ -3578,7 +3309,10 @@ export default function LeaderboardExplorer({
                               className="rate-tabular max-w-full border-0 font-bold whitespace-normal"
                               style={rankBadgeStyle}
                             >
-                              <BsTrophy aria-hidden="true" />
+                              <LeaderboardIcon
+                                name="trophy"
+                                aria-hidden="true"
+                              />
                               {rankLabel}
                             </Badge>
                             {!podiumPriceDisplay.isNonRetail && (
@@ -3590,7 +3324,7 @@ export default function LeaderboardExplorer({
                           </div>
 
                           <div className="mb-[12px] flex items-center gap-[12px]">
-                            <Link
+                            <IntentLink
                               href={entry.productHref}
                               data-slot="link"
                               className="flex h-[72px] w-[72px] shrink-0 items-center justify-center rounded-[10px] bg-surface p-[8px]"
@@ -3610,7 +3344,7 @@ export default function LeaderboardExplorer({
                                   />
                                 }
                               />
-                            </Link>
+                            </IntentLink>
                             <div className="min-w-0">
                               <div className="text-[13px] font-semibold text-fg-secondary uppercase">
                                 {formatPlaceBrandLabel(
@@ -3619,13 +3353,13 @@ export default function LeaderboardExplorer({
                                 )}
                               </div>
                               <h3 className="m-[0px]! mb-[4px]! text-[16px]! leading-[1.35]! font-bold! text-fg-primary!">
-                                <Link
+                                <IntentLink
                                   href={entry.productHref}
                                   data-slot="link"
                                   className="rate-tap-link text-fg-primary! no-underline"
                                 >
                                   {entry.product.name}
-                                </Link>
+                                </IntentLink>
                               </h3>
                             </div>
                           </div>
@@ -3764,14 +3498,14 @@ export default function LeaderboardExplorer({
                             </span>
                           )}
                           <Button variant="warning" size="sm" wrap asChild>
-                            <Link
+                            <IntentLink
                               href={entry.productHref}
                               aria-label={t('viewAuditDetailAria', {
                                 name: entry.product.name,
                               })}
                             >
                               {copy.viewAuditDetailBtn}
-                            </Link>
+                            </IntentLink>
                           </Button>
                         </div>
                       </Card>
@@ -3795,7 +3529,7 @@ export default function LeaderboardExplorer({
                   </h3>
                 </div>
                 <Button variant="outline" size="sm" wrap asChild>
-                  <Link
+                  <IntentLink
                     href={leaderboardCompareHref(
                       top3Compare.slice(0, 2),
                       activeCategory,
@@ -3803,7 +3537,7 @@ export default function LeaderboardExplorer({
                     )}
                   >
                     {t('openCompareMatrixBtn')}
-                  </Link>
+                  </IntentLink>
                 </Button>
               </div>
 
@@ -3875,7 +3609,10 @@ export default function LeaderboardExplorer({
                                 b: b.product.name,
                               })}
                             >
-                              <BsArrowLeftRight aria-hidden="true" />
+                              <LeaderboardIcon
+                                name="arrowLeftRight"
+                                aria-hidden="true"
+                              />
                               {t('view1v1DeepBtn')}
                             </IntentLink>
                           </Button>
@@ -3891,7 +3628,8 @@ export default function LeaderboardExplorer({
           {/* 3. Full Ranked Leaderboard List (#1 .. #N) */}
           <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
             <h3 className="m-[0px]! flex items-center gap-[8px] text-[18px]! leading-[1.35]! font-bold! text-fg-primary!">
-              <BsAwardFill
+              <LeaderboardIcon
+                name="awardFill"
                 aria-hidden="true"
                 className="shrink-0 text-ink-danger"
               />
@@ -3936,7 +3674,7 @@ export default function LeaderboardExplorer({
                           #{rank}
                         </div>
 
-                        <Link
+                        <IntentLink
                           href={entry.productHref}
                           data-slot="link"
                           className="flex h-[72px] w-[72px] shrink-0 items-center justify-center rounded-[10px] bg-elevated p-[8px]"
@@ -3956,7 +3694,7 @@ export default function LeaderboardExplorer({
                               />
                             }
                           />
-                        </Link>
+                        </IntentLink>
 
                         <div className="min-w-0 flex-1">
                           <div className="mb-[4px] flex flex-wrap items-center gap-[4px]">
@@ -3974,7 +3712,10 @@ export default function LeaderboardExplorer({
                                 variant="secondary"
                                 className="max-w-full whitespace-normal"
                               >
-                                <BsShieldCheck aria-hidden="true" />
+                                <LeaderboardIcon
+                                  name="shieldCheck"
+                                  aria-hidden="true"
+                                />
                                 {t('blockedSpamCount', {
                                   count: entry.ignoredCount,
                                 })}
@@ -3989,13 +3730,13 @@ export default function LeaderboardExplorer({
                           </div>
 
                           <h4 className="m-[0px]! mb-[4px]! text-[16px]! leading-[1.35]! font-bold! text-fg-primary!">
-                            <Link
+                            <IntentLink
                               href={entry.productHref}
                               data-slot="link"
                               className="rate-tap-link text-fg-primary! no-underline"
                             >
                               {entry.product.name}
-                            </Link>
+                            </IntentLink>
                           </h4>
 
                           <div className="flex flex-wrap gap-[4px]">
@@ -4134,14 +3875,14 @@ export default function LeaderboardExplorer({
                             }}
                           />
                           <Button variant="primary" size="sm" wrap asChild>
-                            <Link
+                            <IntentLink
                               href={entry.productHref}
                               aria-label={t('viewAuditDetailAria', {
                                 name: entry.product.name,
                               })}
                             >
                               {copy.viewAuditDetailBtn}
-                            </Link>
+                            </IntentLink>
                           </Button>
                         </div>
                       </div>
