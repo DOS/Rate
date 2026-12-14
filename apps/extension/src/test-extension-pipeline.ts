@@ -22890,6 +22890,587 @@ async function runTests() {
       '  ✅ [DOS/Rate#3234: service-worker, sidepanel, and panel-view MV3 guards & Proxy hole-watch] Verified'
     );
   }
+
+  // DOS/Rate#3819: Real merchant logo & official/verified store badge parity in sidepanel
+  {
+    const pv3819 = await import('./sidepanel/panel-view.js');
+
+    // Minimal mock DOM asserting strictly safe DOM APIs (NEVER innerHTML)
+    type MockListener = (event?: unknown) => void;
+    class MockDomNode {
+      nodeType: number;
+      tagName: string;
+      textContent: string;
+      children: MockDomNode[] = [];
+      parentElement: MockDomNode | null = null;
+      attrs = new Map<string, string>();
+      style: Record<string, string> = {};
+      listeners = new Map<string, MockListener[]>();
+      private _src = '';
+      srcAssignedSnapshot: {
+        loading: string;
+        decoding: string;
+        referrerPolicy: string;
+        hasErrorListener: boolean;
+      } | null = null;
+      alt = '';
+      loading = '';
+      decoding = '';
+      referrerPolicy = '';
+      href = '';
+      target = '';
+      rel = '';
+      complete = false;
+      naturalWidth = 0;
+
+      constructor(tagName: string, nodeType = 1, text = '') {
+        this.tagName = tagName.toUpperCase();
+        this.nodeType = nodeType;
+        this.textContent = text;
+      }
+
+      get src(): string {
+        return this._src;
+      }
+      set src(v: string) {
+        this.srcAssignedSnapshot = {
+          loading: this.loading,
+          decoding: this.decoding,
+          referrerPolicy: this.referrerPolicy,
+          hasErrorListener: (this.listeners.get('error')?.length ?? 0) > 0,
+        };
+        this._src = v;
+      }
+
+      get innerHTML(): string {
+        throw new Error('innerHTML getter forbidden in safe DOM builder');
+      }
+      set innerHTML(_v: string) {
+        throw new Error('innerHTML setter forbidden in safe DOM builder');
+      }
+      get className(): string {
+        return this.attrs.get('class') ?? '';
+      }
+      set className(v: string) {
+        this.attrs.set('class', v);
+      }
+      get title(): string {
+        return this.attrs.get('title') ?? '';
+      }
+      set title(v: string) {
+        this.attrs.set('title', v);
+      }
+      setAttribute(name: string, value: string): void {
+        if (name.toLowerCase().startsWith('on')) {
+          throw new Error(`Inline event handler attribute forbidden: ${name}`);
+        }
+        this.attrs.set(name, String(value));
+      }
+      getAttribute(name: string): string | null {
+        return this.attrs.get(name) ?? null;
+      }
+      appendChild<T extends MockDomNode>(child: T): T {
+        child.parentElement = this;
+        this.children.push(child);
+        return child;
+      }
+      addEventListener(type: string, fn: MockListener): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      querySelector(selector: string): MockDomNode | null {
+        if (selector === '[data-merchant-avatar-fallback="true"]') {
+          for (const child of this.children) {
+            if (
+              child.getAttribute('data-merchant-avatar-fallback') === 'true'
+            ) {
+              return child;
+            }
+            const nested = child.querySelector(selector);
+            if (nested) return nested;
+          }
+        }
+        return null;
+      }
+      querySelectorAll(selector: string): MockDomNode[] {
+        const out: MockDomNode[] = [];
+        const walk = (node: MockDomNode) => {
+          for (const child of node.children) {
+            if (
+              selector === 'img[data-merchant-logo-img="true"]' &&
+              child.tagName === 'IMG' &&
+              child.getAttribute('data-merchant-logo-img') === 'true'
+            ) {
+              out.push(child);
+            }
+            walk(child);
+          }
+        };
+        walk(this);
+        return out;
+      }
+      findByTag(tag: string): MockDomNode[] {
+        const upper = tag.toUpperCase();
+        const out: MockDomNode[] = [];
+        const walk = (node: MockDomNode) => {
+          if (node.tagName === upper) out.push(node);
+          for (const child of node.children) walk(child);
+        };
+        walk(this);
+        return out;
+      }
+      collectText(): string {
+        if (this.nodeType === 3) return this.textContent;
+        return this.children.map((c) => c.collectText()).join('');
+      }
+      dispatch(type: string, event: unknown): void {
+        for (const fn of this.listeners.get(type) ?? []) {
+          fn(event);
+        }
+      }
+    }
+
+    const mockDoc = {
+      createElement: (tag: string) => new MockDomNode(tag, 1),
+      createTextNode: (text: string) => new MockDomNode('#text', 3, text),
+    } as unknown as Document;
+
+    // 1. Platform brand resolution parity & fallback monogram
+    const shopeeBrand = pv3819.resolveExtensionStoreBrand('shopee', 'Shopee');
+    assert.equal(shopeeBrand.monogram, 'S');
+    assert.equal(shopeeBrand.bg, '#c2410c');
+    const cellphonesBrand = pv3819.resolveExtensionStoreBrand(
+      'cellphones',
+      'CellphoneS'
+    );
+    assert.equal(cellphonesBrand.monogram, 'S');
+    assert.equal(cellphonesBrand.bg, '#b91c1c');
+    const customBrand = pv3819.resolveExtensionStoreBrand(
+      'unknown_shop',
+      'Minh Tuan Mobile'
+    );
+    assert.equal(customBrand.monogram, 'MT');
+    const xssBrand = pv3819.resolveExtensionStoreBrand(
+      'other',
+      '<img onerror=1>'
+    );
+    assert.equal(/[<>"'&]/.test(xssBrand.monogram), false);
+
+    // 2. HTML path: real HTTPS merchant logo + official & verified badges + ZERO inline onerror
+    const validLogoUrl =
+      'https://cf.shopee.vn/file/vn-11134207-7r98o-official-avatar_tn?w=64&q=80';
+    const htmlWithLogo = pv3819.renderOffersCardHtml(
+      [
+        {
+          id: 'off-logo-1',
+          platform: 'shopee',
+          title: 'iPhone 16 Pro Max 256GB',
+          price_current: 28_990_000,
+          rating_star: 4.9,
+          url: 'https://shopee.vn/item-i.1.2',
+          merchant: {
+            name: 'Apple Flagship Store',
+            is_official: true,
+            is_verified: true,
+            logo_url: validLogoUrl,
+            risk_score: 5,
+          },
+        },
+        {
+          id: 'off-logo-2',
+          platform: 'tiki',
+          title: 'iPhone 16 Pro Max 256GB',
+          price_current: 29_500_000,
+          rating_star: 4.7,
+          url: 'https://tiki.vn/iphone-p123.html',
+          merchant: {
+            name: 'Tiki Verified Shop',
+            is_official: false,
+            verified: true,
+            logo_url: 'javascript:alert(1)',
+            risk_score: 12,
+          },
+        },
+        {
+          id: 'off-logo-3',
+          platform: 'lazada',
+          title: 'iPhone 16 Pro Max 256GB',
+          price_current: 29_900_000,
+          url: 'https://www.lazada.vn/products/p-i123.html',
+          merchant: {
+            name: 'SVG Evil Store',
+            is_official: false,
+            is_verified: false,
+            logo_url: 'https://cdn.example.com/evil.svg',
+            risk_score: 20,
+          },
+        },
+      ],
+      'en',
+      'VND'
+    );
+    assert.ok(
+      htmlWithLogo.includes('data-merchant-logo-img="true"'),
+      'valid HTTPS merchant logo must render an <img>'
+    );
+    assert.ok(
+      htmlWithLogo.includes(
+        'src="https://cf.shopee.vn/file/vn-11134207-7r98o-official-avatar_tn?w=64&amp;q=80"'
+      ),
+      'HTML attribute src must properly escape query ampersands'
+    );
+    assert.ok(htmlWithLogo.includes('loading="lazy"'));
+    assert.ok(htmlWithLogo.includes('decoding="async"'));
+    assert.ok(htmlWithLogo.includes('referrerpolicy="no-referrer"'));
+    assert.equal(
+      /\sonerror\s*=/i.test(htmlWithLogo),
+      false,
+      'MV3 CSP forbids inline onerror handlers in rendered HTML'
+    );
+    assert.equal(
+      (htmlWithLogo.match(/<img\b/gi) ?? []).length,
+      1,
+      'hostile javascript: and .svg logo URLs must NOT render <img> tags'
+    );
+    assert.ok(
+      htmlWithLogo.includes('data-merchant-badge="official_mall"'),
+      'official Shopee Mall merchant must render deduplicated official mall badge pill'
+    );
+    assert.ok(
+      htmlWithLogo.includes('data-merchant-badge="verified"'),
+      'verified non-official merchant must render verified store badge pill'
+    );
+    assert.equal(
+      /\/10(?!\d)/.test(htmlWithLogo),
+      false,
+      'sidepanel offer list must stay strictly 5-star ratings only'
+    );
+
+    // 3. Official + Verified badge rendering, deduplication, and imported suppression
+    const verifiedBadge = pv3819.verifiedStoreBadgeHtml();
+    assert.ok(verifiedBadge.includes('Verified'));
+    assert.ok(verifiedBadge.includes('data-merchant-badge="verified"'));
+    assert.ok(verifiedBadge.includes('data-merchant-verified="true"'));
+    const officialBadge = pv3819.officialBadgeHtml();
+    assert.ok(officialBadge.includes('data-merchant-badge="official"'));
+    assert.ok(officialBadge.includes('✓ '));
+
+    const importedWithFlags = pv3819.renderOfferChannelBadgeHtml({
+      id: 'imp-1',
+      platform: 'shopee',
+      title: 'iPhone 16 Pro Max Xách tay Mỹ',
+      price_current: 20_000_000,
+      merchant: {
+        name: 'Grey Shop',
+        is_official: true,
+        is_verified: true,
+      },
+    });
+    assert.equal(
+      importedWithFlags,
+      '',
+      'imported listings must never show official or verified store badges'
+    );
+
+    const vatWithVerified = pv3819.renderOfferChannelBadgeHtml({
+      id: 'vat-1',
+      platform: 'cellphones',
+      title: 'iPhone 16 Pro Max 256GB VN/A',
+      price_current: 28_990_000,
+      merchant: {
+        name: 'CellphoneS',
+        is_official: true,
+        is_verified: true,
+      },
+    });
+    assert.ok(vatWithVerified.includes('data-merchant-badge="authorized_vat"'));
+    assert.ok(vatWithVerified.includes('data-merchant-verified="true"'));
+    assert.equal(
+      vatWithVerified.includes('data-merchant-badge="official"'),
+      false,
+      'authorized_vat channel pill must deduplicate standalone official badge (#1897)'
+    );
+    assert.equal(
+      vatWithVerified.includes('data-merchant-badge="verified"'),
+      false,
+      'authorized_vat channel pill must not stack a redundant verified pill'
+    );
+    for (const rendered of [htmlWithLogo, verifiedBadge, vatWithVerified]) {
+      assert.equal(
+        /verified safe|verified_safe/i.test(rendered),
+        false,
+        'must never fabricate Verified Safe'
+      );
+    }
+
+    // 4. Safe DOM builder renderOfferItem (ZERO innerHTML, safe URLs, attribute ordering, error fallback)
+    const offerNode = pv3819.renderOfferItem(
+      {
+        id: 'dom-1',
+        platform: 'shopee',
+        title: 'iPhone 16 Pro Max 256GB',
+        price_current: 28_990_000,
+        rating_star: 4.9,
+        url: 'https://shopee.vn/item?a=1&b=2',
+        merchant: {
+          name: '<script>alert(1)</script> Apple Store',
+          is_official: true,
+          is_verified: true,
+          logo_url: validLogoUrl,
+          risk_score: 5,
+        },
+      },
+      { doc: mockDoc, cheapest: true, fallbackCurrency: 'VND', locale: 'en' }
+    ) as unknown as MockDomNode | null;
+    assert.ok(offerNode, 'renderOfferItem must return a DOM element');
+    assert.equal(offerNode.tagName, 'DIV');
+    const priceLinks = offerNode.findByTag('A');
+    assert.equal(priceLinks.length, 1);
+    const priceLink = priceLinks[0]!;
+    assert.equal(
+      priceLink.href,
+      'https://shopee.vn/item?a=1&b=2',
+      'DOM href must not double-escape query ampersands'
+    );
+    assert.equal(priceLink.target, '_blank');
+    assert.equal(priceLink.rel, 'noopener noreferrer');
+
+    const imgs = offerNode.findByTag('IMG');
+    assert.equal(imgs.length, 1);
+    const logoImg = imgs[0]!;
+    assert.equal(
+      logoImg.src,
+      validLogoUrl,
+      'DOM img.src must carry the raw sanitized HTTPS URL without &amp; double-encoding'
+    );
+    assert.deepEqual(
+      logoImg.srcAssignedSnapshot,
+      {
+        loading: 'lazy',
+        decoding: 'async',
+        referrerPolicy: 'no-referrer',
+        hasErrorListener: true,
+      },
+      'img.src must be assigned AFTER loading, decoding, referrerPolicy, and error listener'
+    );
+    assert.equal(logoImg.loading, 'lazy');
+    assert.equal(logoImg.decoding, 'async');
+    assert.equal(logoImg.referrerPolicy, 'no-referrer');
+    assert.equal(logoImg.getAttribute('data-merchant-logo-img'), 'true');
+    assert.equal(logoImg.getAttribute('onerror'), null);
+
+    const avatarWrapper = logoImg.parentElement!;
+    const fallbackEl = avatarWrapper.querySelector(
+      '[data-merchant-avatar-fallback="true"]'
+    )!;
+    assert.ok(fallbackEl, 'fallback monogram span must sit beside logo img');
+    assert.equal(fallbackEl.style.display, 'none');
+
+    // Simulate broken remote logo image -> hides img, reveals monogram fallback
+    logoImg.dispatch('error', { target: logoImg });
+    assert.equal(logoImg.style.display, 'none');
+    assert.equal(logoImg.getAttribute('data-merchant-logo-failed'), 'true');
+    assert.equal(fallbackEl.style.display, 'inline-flex');
+    assert.equal(
+      avatarWrapper.getAttribute('data-merchant-avatar'),
+      'fallback'
+    );
+
+    // Verify rendered text escapes/neutralizes script tag (textNode only) and includes cheapest + badges
+    const textContent = offerNode.collectText();
+    assert.ok(textContent.includes('<script>alert(1)</script> Apple Store'));
+    assert.ok(textContent.includes('★ 4.9'));
+    assert.ok(
+      textContent.includes('Rẻ nhất') || textContent.includes('Cheapest'),
+      'cheapest: true must render the cheapest pill in renderOfferItem'
+    );
+    assert.equal(/\/10(?!\d)/.test(textContent), false);
+    assert.equal(/verified safe|verified_safe/i.test(textContent), false);
+
+    // Pre-broken image + capture-phase error listener + idempotency in bindMerchantLogoErrorFallback
+    const preBrokenWrap = new MockDomNode('div');
+    const preBrokenImg = new MockDomNode('img');
+    preBrokenImg.setAttribute('data-merchant-logo-img', 'true');
+    preBrokenImg.complete = true;
+    preBrokenImg.naturalWidth = 0;
+    const preBrokenFb = new MockDomNode('span');
+    preBrokenFb.setAttribute('data-merchant-avatar-fallback', 'true');
+    preBrokenFb.style.display = 'none';
+    preBrokenWrap.appendChild(preBrokenImg);
+    preBrokenWrap.appendChild(preBrokenFb);
+
+    const liveContainer = new MockDomNode('div');
+    const liveAvatar = new MockDomNode('span');
+    const liveImg = new MockDomNode('img');
+    liveImg.setAttribute('data-merchant-logo-img', 'true');
+    const liveFb = new MockDomNode('span');
+    liveFb.setAttribute('data-merchant-avatar-fallback', 'true');
+    liveFb.style.display = 'none';
+    liveAvatar.appendChild(liveFb);
+    liveAvatar.appendChild(liveImg);
+    liveContainer.appendChild(preBrokenWrap);
+    liveContainer.appendChild(liveAvatar);
+
+    assert.equal(
+      pv3819.bindMerchantLogoErrorFallback(
+        liveContainer as unknown as ParentNode
+      ),
+      true
+    );
+    // Pre-broken image flipped immediately
+    assert.equal(preBrokenImg.style.display, 'none');
+    assert.equal(preBrokenFb.style.display, 'inline-flex');
+    // Live image flips on capture-phase error dispatch
+    assert.equal(liveFb.style.display, 'none');
+    liveContainer.dispatch('error', { target: liveImg });
+    assert.equal(liveImg.style.display, 'none');
+    assert.equal(liveFb.style.display, 'inline-flex');
+    assert.equal(liveAvatar.getAttribute('data-merchant-avatar'), 'fallback');
+    // Binding a second time is idempotent (no duplicate listener attached)
+    const listenerCountBefore =
+      liveContainer.listeners.get('error')?.length ?? 0;
+    assert.equal(
+      pv3819.bindMerchantLogoErrorFallback(
+        liveContainer as unknown as ParentNode
+      ),
+      true
+    );
+    assert.equal(
+      liveContainer.listeners.get('error')?.length ?? 0,
+      listenerCountBefore,
+      'bindMerchantLogoErrorFallback must be idempotent per target'
+    );
+
+    // Hostile offer inputs: javascript: URL, inherited prototype fields, revoked Proxy doc & offer, prototype pollution on OfferBadgeSpec
+    const objProto3819 = Object.prototype as Record<string, unknown>;
+    try {
+      objProto3819.verified = true;
+      objProto3819.merchantBadge = '" onclick="alert(1)';
+      objProto3819.checkmark = true;
+
+      const pollutedHtml = pv3819.renderOffersCardHtml(
+        [
+          {
+            id: 'polluted-1',
+            platform: 'tiki',
+            title: 'iPhone 16 Pro Max 256GB VN/A',
+            price_current: 28_000_000,
+            url: 'https://tiki.vn/item-p1.html',
+            merchant: {
+              name: 'Unverified Plain Seller',
+              is_official: false,
+            },
+          },
+        ],
+        'en',
+        'VND'
+      );
+      assert.equal(
+        pollutedHtml.includes('data-merchant-verified="true"'),
+        false,
+        'Object.prototype.verified must not leak onto unverified offers'
+      );
+      assert.equal(
+        pollutedHtml.includes('onclick='),
+        false,
+        'Object.prototype.merchantBadge must not inject attributes'
+      );
+
+      const hostileNode = pv3819.renderOfferItem(
+        {
+          id: 'dom-2',
+          platform: 'tiki',
+          title: 'Hostile Offer',
+          price_current: 15_000_000,
+          url: 'javascript:alert(1)',
+          merchant: Object.assign(
+            Object.create({
+              logo_url: 'https://cdn.example.com/inherited.png',
+              is_official: true,
+              is_verified: true,
+            }),
+            {
+              name: 'Plain Seller',
+            }
+          ),
+        },
+        { doc: mockDoc, cheapest: true, fallbackCurrency: 'VND', locale: 'en' }
+      ) as unknown as MockDomNode | null;
+      assert.ok(hostileNode);
+      const hostileLinks = hostileNode.findByTag('A');
+      assert.equal(hostileLinks.length, 1);
+      assert.equal(hostileLinks[0]!.href, 'https://rate.vn');
+      assert.equal(
+        hostileNode.findByTag('IMG').length,
+        0,
+        'inherited prototype logo_url must be ignored'
+      );
+      const hostileSpans = hostileNode.findByTag('SPAN');
+      for (const sp of hostileSpans) {
+        assert.equal(
+          sp.getAttribute('data-merchant-verified'),
+          null,
+          'Object.prototype.verified must not leak onto DOM badges'
+        );
+        assert.equal(
+          sp.getAttribute('data-merchant-badge'),
+          null,
+          'Object.prototype.merchantBadge must not leak onto DOM badges'
+        );
+      }
+      const hostileText = hostileNode.collectText();
+      assert.equal(
+        hostileText.includes('Verified'),
+        false,
+        'inherited prototype is_verified must be ignored'
+      );
+    } finally {
+      delete objProto3819.verified;
+      delete objProto3819.merchantBadge;
+      delete objProto3819.checkmark;
+    }
+
+    const { proxy: revokedOffer3819, revoke: revokeOffer3819 } =
+      Proxy.revocable({}, {});
+    revokeOffer3819();
+    assert.equal(
+      pv3819.renderOfferItem(revokedOffer3819, { doc: mockDoc }),
+      null
+    );
+    const { proxy: revokedDoc3819, revoke: revokeDoc3819 } = Proxy.revocable(
+      {},
+      {}
+    );
+    revokeDoc3819();
+    assert.equal(
+      pv3819.buildMerchantAvatarElement(
+        { name: 'Shop', logo_url: validLogoUrl },
+        'shopee',
+        revokedDoc3819 as unknown as Document
+      ),
+      null,
+      'revoked Proxy doc must return null without throwing'
+    );
+    assert.equal(
+      pv3819.renderOfferItem(
+        {
+          id: 'dom-revoked-doc',
+          platform: 'shopee',
+          title: 'Phone',
+          price_current: 10_000_000,
+          merchant: { name: 'Shop' },
+        },
+        { doc: revokedDoc3819 as unknown as Document }
+      ),
+      null,
+      'renderOfferItem with revoked Proxy doc must return null without throwing'
+    );
+
+    console.log(
+      '  ✅ [DOS/Rate#3819: Real merchant logo & official/verified store badge parity] Verified'
+    );
+  }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');
 }
 

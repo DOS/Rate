@@ -181,6 +181,12 @@ export interface ExtensionOfferItem {
     id: string;
     name: string;
     is_official: boolean;
+    /** Optional verified store flag returned by the Rate lookup API (DOS/Rate#3819). */
+    is_verified?: boolean | null;
+    /** Optional alias for verified store flag from lookup payloads (DOS/Rate#3819). */
+    verified?: boolean | null;
+    /** Optional HTTPS merchant logo URL returned by the Rate lookup API (DOS/Rate#3819). */
+    logo_url?: string | null;
     /** Null for a seller with no DOSafe score and no stored review score (DOS/Rate#1484). */
     risk_score: number | null;
     /** `null` when the seller has no stored score (DOS/Rate#1099). */
@@ -243,6 +249,12 @@ export interface ExtensionLookupData {
     id: string;
     name: string;
     is_official: boolean;
+    /** Optional verified store flag returned by the Rate lookup API (DOS/Rate#3819). */
+    is_verified?: boolean | null;
+    /** Optional alias for verified store flag from lookup payloads (DOS/Rate#3819). */
+    verified?: boolean | null;
+    /** Optional HTTPS merchant logo URL returned by the Rate lookup API (DOS/Rate#3819). */
+    logo_url?: string | null;
     /** Null for a store with neither a DOSafe score nor analysed reviews (DOS/Rate#1484). */
     trust_score: number | null;
     risk_score: number | null;
