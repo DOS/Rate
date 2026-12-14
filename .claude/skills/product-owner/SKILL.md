@@ -547,8 +547,12 @@ Rate Core's release flow:
 - It has no `scripts/ops/`. Run `board.mjs` and `merge-when-green.mjs` from
   a `DOS/Rate` checkout with `--repo DOS/Rate-Services` on every call; both
   default to `DOS/Rate`, so a missing `--repo` changes or merges an
-  unrelated Rate Core item with the same number. The Codex review uses
-  `--base main`.
+  unrelated Rate Core item with the same number. Under D-041 (2026-12-14),
+  local `codex review` uses `--base origin/main` at
+  `-c model_reasoning_effort=xhigh` (`gpt-6.3-astra`) as a single pre-PR pass
+  ONLY for high-risk / `critical` / protected-path PRs and production/security/
+  billing/release design docs (skipped on normal `standard` and ordinary docs
+  PRs; see `Rate-Services/AGENTS.md` section 5.4).
 - `promote.mjs` and `verify-live.mjs` do not apply. A Services issue is Done
   once merged plus the runtime evidence its acceptance names (for example a
   green scheduled crawler run).

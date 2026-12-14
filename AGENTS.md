@@ -244,7 +244,7 @@ Mỗi finding khi review (subagent fresh-context, bot, hoặc người) phải �
   - Chỉ chạy **1 lượt duy nhất trước khi mở PR** cho: (a) PR rủi ro cao / `critical` / đường dẫn bảo vệ (bảo mật, auth, phân quyền, tiền/billing/giá/chấm điểm/ledger, schema/migration DB, cấu hình CI/deploy/release, quy tắc bắt buộc), (b) PR promote lên Production (`dev -> main`, `--base origin/main`), và (c) tài liệu thiết kế/spec/plan/ADR/runbook liên quan tới production, bảo mật, billing/giá hoặc release.
   - **Bỏ qua local `codex review`** ở PR bình thường (`standard`) và PR chỉ sửa docs thông thường (dùng subagent fresh-context + GitHub PR bots).
   - Khi cần chạy local `codex review`, khởi chạy **song song cùng lúc** với subagent fresh-context trên cùng commit diff trước khi mở PR, rồi gộp và sửa dứt điểm mọi finding đã xác minh trong 1 đợt trước khi mở PR.
-  - **Không chạy lại** full-branch `codex review` ở các commit sửa lỗi sau khi đã mở PR, trừ khi phạm vi rủi ro cao thay đổi đáng kể (các vòng sửa chỉ review delta qua subagent fresh-context + GitHub PR bots). Nếu hết hạn mức tuần OpenAI Pro, ghi rõ một lần trong PR và chuyển ngay sang fallback subagent fresh-context, không lặp lại retry. Giữ nguyên mọi cổng CI, `task-claim`, ruleset và yêu cầu resolve 100% review thread.
+  - **Không chạy lại** full-branch `codex review` ở các commit sửa lỗi sau khi đã mở PR, trừ khi phạm vi rủi ro cao thay đổi đáng kể (các vòng sửa chỉ review delta qua subagent fresh-context + GitHub PR bots). Nếu hết hạn mức tuần OpenAI Pro hoặc thiếu CLI, ghi rõ một lần trong PR và chuyển ngay sang fallback subagent fresh-context, không lặp lại retry. Giữ nguyên mọi cổng CI, `task-claim`, ruleset và yêu cầu resolve 100% review thread.
 
 ---
 
