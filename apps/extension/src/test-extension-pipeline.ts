@@ -5167,14 +5167,15 @@ async function runTests() {
     );
     assert.ok(pillLabel.includes('Giá thấp bất thường'), 'verdict is spoken');
     assert.ok(pillLabel.includes('Mở bảng phân tích giá'));
-    const contentSource = fs.readFileSync(
-      path.resolve(__dirname, 'content/content-script.ts'),
+    const pillViewSource = fs.readFileSync(
+      path.resolve(__dirname, 'content/trust-pill-view.ts'),
       'utf8'
     );
     assert.ok(
-      contentSource.includes(
-        'aria-label="${escapeHtml(buildPillAriaLabel(verdict.label, cheaperSummary, [radarBadge?.text, ratingText]))}"'
-      ),
+      /buildPillAriaLabel\(\s*verdict\.label,\s*cheaperSummary,\s*\[/.test(
+        pillViewSource
+      ) &&
+        pillViewSource.includes('aria-label="${escapeHtml(view.ariaLabel)}"'),
       'the pill names its verdict and visible details'
     );
     console.log(
@@ -5537,13 +5538,17 @@ async function runTests() {
       path.resolve(__dirname, 'content/content-script.ts'),
       'utf8'
     );
+    const pillViewSource = fs.readFileSync(
+      path.resolve(__dirname, 'content/trust-pill-view.ts'),
+      'utf8'
+    );
     const panelSource = fs.readFileSync(
       path.resolve(__dirname, 'sidepanel/sidepanel.ts'),
       'utf8'
     );
     assert.ok(
-      contentSource.includes(
-        '<span class="verdict-badge">${escapeHtml(verdict.label)}</span>'
+      pillViewSource.includes(
+        '<span class="verdict-badge">${escapeHtml(view.verdictLabel)}</span>'
       )
     );
     // The panel marks a Vietnamese fallback label as such (DOS/Rate#1374).
@@ -5553,7 +5558,7 @@ async function runTests() {
     assert.ok(
       panelSource.includes('${contentTextHtml(verdict.explanation)}</p>')
     );
-    for (const text of [contentSource, panelSource]) {
+    for (const text of [contentSource, pillViewSource, panelSource]) {
       assert.ok(!/assessment\.(badgeLabel|explanation)\b/.test(text));
     }
 
@@ -7024,7 +7029,7 @@ async function runTests() {
     );
     assert.ok(panelSource.includes("t('radarPillBelowMedian'"));
     const chipSource = fs.readFileSync(
-      path.resolve(__dirname, 'content/content-script.ts'),
+      path.resolve(__dirname, 'content/trust-pill-view.ts'),
       'utf8'
     );
     assert.ok(
@@ -7176,11 +7181,11 @@ async function runTests() {
     assert.ok(reviewCard435.includes('data-buyer-stars="4.4"'));
     assert.ok(reviewCard435.includes('>4,4</span>'));
     const pillSource = fs.readFileSync(
-      path.resolve(__dirname, 'content/content-script.ts'),
+      path.resolve(__dirname, 'content/trust-pill-view.ts'),
       'utf8'
     );
     assert.ok(
-      pillSource.includes('resolveExtensionMasterRating(lookup.masterProduct)'),
+      pillSource.includes('resolveExtensionMasterRating(safeMaster)'),
       'the pill resolves masterProduct rating with the same priority chain'
     );
     await runExtensionLookupRouteTests();
@@ -7536,7 +7541,10 @@ async function runTests() {
           const detailsCta = formatCatalogueEntry(cat.pillDetails!);
           const radarTrap = formatCatalogueEntry(cat.pillRadarTrap!, ['35']);
           const authentic = formatCatalogueEntry(cat.pillAuthentic!, ['89']);
+          const expertLabel = formatCatalogueEntry(cat.pillExpertLabel!);
+          const unratedLabel = formatCatalogueEntry(cat.pillBuyerUnrated!);
           const ratingChip = `4.4 ${authentic}`;
+          const expertChip = `${expertLabel} 4.2`;
           const summary = formatCatalogueEntry(cat.pillCheaperAt!, [
             '3',
             '-1.500.000 ₫',
@@ -7544,12 +7552,24 @@ async function runTests() {
           const aria = buildPillAriaLabel('Fake sale', summary, [
             radarTrap,
             ratingChip,
+            expertChip,
           ]);
-          const visible = `Rate.vn Fake sale ${radarTrap} ${ratingChip} ${summary} ${detailsCta}`;
+          const visible = `Rate.vn Fake sale ${radarTrap} ${ratingChip} ${expertChip} ${summary} ${detailsCta}`;
           assert.equal(
             isLabelInName(visible, aria),
             true,
             `buildPillAriaLabel must satisfy WCAG 2.5.3 in locale ${locale}`
+          );
+          const unratedAria = buildPillAriaLabel('Fair', summary, [
+            null,
+            unratedLabel,
+            null,
+          ]);
+          const unratedVisible = `Rate.vn Fair ${unratedLabel} ${summary} ${detailsCta}`;
+          assert.equal(
+            isLabelInName(unratedVisible, unratedAria),
+            true,
+            `buildPillAriaLabel (unrated) must satisfy WCAG 2.5.3 in locale ${locale}`
           );
         }
       } finally {
@@ -7697,11 +7717,12 @@ async function runTests() {
           'hydrated originalPrice must re-lookup'
         );
         assert.equal(sentSignals[1]!.originalPrice, 39_990_000);
-        const ariaMatch = shadowHtml.match(/aria-label="([^"]+)"/);
+        const triggerStart = shadowHtml.indexOf('id="rate-pill-trigger"');
+        const triggerClose = shadowHtml.indexOf('</button>', triggerStart);
+        assert.ok(triggerStart >= 0 && triggerClose > triggerStart);
+        const pillMarkup = shadowHtml.slice(triggerStart, triggerClose);
+        const ariaMatch = pillMarkup.match(/aria-label="([^"]+)"/);
         assert.ok(ariaMatch?.[1], 'pill trigger must carry aria-label');
-        const pillMarkup = shadowHtml.slice(
-          shadowHtml.indexOf('id="rate-pill-trigger"')
-        );
         const visibleDomText = pillMarkup
           .replace(/^[^>]*>/, '')
           .replace(/<[^>]+>/g, ' ')
@@ -7709,6 +7730,10 @@ async function runTests() {
           .trim();
         assert.ok(visibleDomText.includes('Chi tiết'));
         assert.equal(isLabelInName(visibleDomText, ariaMatch![1]!), true);
+        assert.ok(
+          shadowHtml.includes('id="rate-pill-dismiss"'),
+          'pill must render a sibling dismiss button'
+        );
         h1Text = 'Điện thoại Apple iPhone 16 Pro Max 256GB VN/A';
         mutationCb!();
         await flush();
@@ -12358,7 +12383,7 @@ async function runTests() {
         );
         assert.ok(
           shadowHtml1839.includes(
-            `aria-label="Rate.vn: Skutečně dobrá cena. Minimum napříč obchody (-9 %). 4,5 (91 % skutečných). Levnější obchody: 3 (-1${NBSP}500${NBSP}000${NBSP}₫). Detail. Otevřít panel s analýzou ceny"`
+            `aria-label="Rate.vn: Skutečně dobrá cena. Minimum napříč obchody (-9 %). 4,5 (91 % skutečných). Levnější obchody: 3 (-1${NBSP}500${NBSP}000${NBSP}₫). Detail. Hodnocení kupujících (filtrované): 4,5 z 5 hvězdiček. Otevřít panel s analýzou ceny"`
           ),
           'cs pill aria-label must match visible Czech-formatted text'
         );
@@ -17864,8 +17889,9 @@ async function runTests() {
         await flushCs2192();
 
         assert.ok(csShadowHtml.includes('Rate.vn'));
-        assert.ok(csShadowHtml.includes('★ </span>4.4'));
-        assert.ok(csShadowHtml.includes('90% genuine'));
+        assert.ok(csShadowHtml.includes('data-pill-buyer-state="rated"'));
+        assert.ok(csShadowHtml.includes('data-pill-buyer-stars="4.4"'));
+        assert.ok(csShadowHtml.includes('4.4 (90% genuine)'));
         assert.ok(
           csShadowHtml.includes(
             cats2192.en.pillPrompt!.message.replace(/&/g, '&amp;')
@@ -17903,7 +17929,9 @@ async function runTests() {
         };
         csMutationCb!();
         await flushCs2192();
-        assert.ok(csShadowHtml.includes('★ </span>4.7'));
+        assert.ok(csShadowHtml.includes('data-pill-buyer-state="rated"'));
+        assert.ok(csShadowHtml.includes('data-pill-buyer-stars="4.7"'));
+        assert.ok(csShadowHtml.includes('4.7 (90% genuine)'));
         assert.equal(csShadowHtml.includes('class="verdict-badge"'), false);
         assert.equal(csShadowHtml.includes('class="radar-chip'), false);
         assert.equal(csShadowHtml.includes('35.000'), false);
@@ -21584,6 +21612,7 @@ async function runTests() {
     // 1. Static MV3 guard: zero node:* imports in runtime files
     for (const relPath of [
       'content/content-script.ts',
+      'content/trust-pill-view.ts',
       'extractors/ecommerce-detector.ts',
     ]) {
       const src = fs.readFileSync(path.resolve(__dirname, relPath), 'utf8');
@@ -24476,6 +24505,579 @@ async function runTests() {
 
     console.log(
       '  ✅ [DOS/Rate#3847: 5-star Buyer SVG bar and merchant avatars in sidepanel] Verified'
+    );
+  }
+
+  // --- DOS/Rate#3855: Trust Pill 5-star Buyer SVG, Expert 5-star chip, WCAG 2.5.3 & per-product dismiss ---
+  {
+    const { buildTrustPillViewModel, renderTrustPillShadowHtml } =
+      await import('./content/trust-pill-view.js');
+    const { formatCatalogueEntry } = await import('./i18n.js');
+    const cats3855 = readLocaleCatalogues();
+    const g3855 = globalThis as Record<string, unknown>;
+    const savedGlobals3855 = [
+      'chrome',
+      'window',
+      'document',
+      'MutationObserver',
+      'requestAnimationFrame',
+      'setTimeout',
+      'clearTimeout',
+    ].map((k) => [k, Object.getOwnPropertyDescriptor(g3855, k)] as const);
+
+    const removeParens3855 = (v: string): string => {
+      let prev = '';
+      let cur = v;
+      while (cur !== prev) {
+        prev = cur;
+        cur = cur.replace(/\([^()]*\)/g, '');
+      }
+      return cur;
+    };
+    const axeTokens3855 = (v: string): string[] =>
+      removeParens3855(v.toLowerCase().normalize('NFKD'))
+        .replace(/[^\p{L}\p{N}]+/gu, ' ')
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean);
+    const isLabelInName3855 = (visible: string, ariaName: string): boolean => {
+      const needle = axeTokens3855(visible);
+      if (needle.length === 0) return true;
+      const hay = axeTokens3855(ariaName);
+      for (let i = 0; i + needle.length <= hay.length; i += 1) {
+        if (needle.every((w, j) => w === hay[i + j])) return true;
+      }
+      return false;
+    };
+
+    try {
+      // 1. Pure Trust Pill view across vi, en, cs: Buyer 5-star SVG bar (rated + unrated),
+      //    Expert 5-star chip (0-5, 0-10, 0-100 scaled to 5-star; zero /10), dismiss sibling, WCAG 2.5.3
+      for (const locale of ['vi', 'en', 'cs'] as const) {
+        const cat = cats3855[locale];
+        g3855.chrome = {
+          i18n: {
+            getUILanguage: () => locale,
+            getMessage: (key: string, subs?: string | string[]) => {
+              const entry = cat[key];
+              if (!entry) return '';
+              const list = Array.isArray(subs)
+                ? subs
+                : subs !== undefined
+                  ? [subs]
+                  : [];
+              return formatCatalogueEntry(entry, list);
+            },
+          },
+        };
+
+        const ratedLookup = {
+          matchStatus: 'exact_listing',
+          isAccessoryOrPart: false,
+          priceAssessment: {
+            verdict: 'genuine_deal',
+            badgeLabel: 'Good deal',
+            explanation: 'Good deal',
+            messageKey: 'genuine_deal',
+            messageParams: {
+              effectivePrice: 18_990_000,
+              marketMedianPrice: 20_500_000,
+            },
+            cheaperOfferCount: 2,
+            maxSavingsAmount: 1_200_000,
+            marketMinPrice: 17_790_000,
+          },
+          masterProduct: {
+            rating_score_5: 4.4,
+            expert_rating: 8.4,
+          },
+          reviewSummary: {
+            total_analyzed: 45,
+            authentic_pct: 92,
+          },
+          radarSignal: {
+            verdict: 'genuine_deal',
+            savingsPct: 8,
+            fakeMarkupPct: 0,
+            spreadPct: 12,
+            genuineDeal: { verdict: 'genuine_all_time_low' },
+          },
+        } as unknown as ExtensionLookupData;
+
+        const ratedView = buildTrustPillViewModel(ratedLookup, locale);
+        assert.ok(ratedView);
+        assert.equal(ratedView.buyerStars5, 4.4);
+        assert.equal(ratedView.buyerFillPercent, 88);
+        assert.equal(ratedView.expertStars5, 4.2);
+        assert.equal(ratedView.expertFillPercent, 84);
+
+        const ratedHtml = renderTrustPillShadowHtml(ratedLookup, locale);
+        assert.ok(ratedHtml.includes('data-pill-buyer-rating="true"'));
+        assert.ok(ratedHtml.includes('data-pill-buyer-state="rated"'));
+        assert.ok(ratedHtml.includes('data-pill-buyer-stars="4.4"'));
+        assert.ok(
+          ratedHtml.includes(
+            'data-pill-buyer-stars-fill="true" style="width:88%;"'
+          )
+        );
+        assert.ok(ratedHtml.includes('fill="#fbbf24"'));
+        assert.ok(ratedHtml.includes('data-pill-expert-rating="true"'));
+        assert.ok(ratedHtml.includes('data-pill-expert-stars="4.2"'));
+        assert.ok(
+          ratedHtml.includes(
+            'data-pill-expert-stars-fill="true" style="width:84%;"'
+          )
+        );
+        assert.ok(ratedHtml.includes('fill="#6366f1"'));
+        assert.ok(ratedHtml.includes(cat.pillExpertLabel!.message));
+        assert.equal(/\/\s*10\b/i.test(ratedHtml), false);
+        assert.equal(/thang\s+10/i.test(ratedHtml), false);
+
+        // Dismiss button is a sibling AFTER closing #rate-pill-trigger (no nested interactive controls)
+        const triggerStart = ratedHtml.indexOf('id="rate-pill-trigger"');
+        const triggerEnd = ratedHtml.indexOf('</button>', triggerStart);
+        const dismissStart = ratedHtml.indexOf('id="rate-pill-dismiss"');
+        assert.ok(
+          triggerStart > 0 &&
+            triggerEnd > triggerStart &&
+            dismissStart > triggerEnd,
+          `dismiss button must be a sibling outside #rate-pill-trigger (${locale})`
+        );
+        assert.ok(
+          ratedHtml.includes(`aria-label="${cat.pillDismissAria!.message}"`)
+        );
+        assert.ok(
+          ratedHtml.includes(`title="${cat.pillDismissTooltip!.message}"`)
+        );
+
+        // Verify literal spaces between expert label, SVG stars bar, and 5-star value
+        // so raw DOM textContent preserves spacing for WCAG 2.5.3 parity
+        const expertChipStart = ratedHtml.indexOf('<span class="expert-chip"');
+        const expertValueStart = ratedHtml.indexOf(
+          '<span class="expert-value">',
+          expertChipStart
+        );
+        const expertChipEnd = ratedHtml.indexOf(
+          '</span></span>',
+          expertValueStart
+        );
+        assert.ok(
+          expertChipStart > 0 &&
+            expertValueStart > expertChipStart &&
+            expertChipEnd > expertValueStart
+        );
+        const expertChipSlice = ratedHtml.slice(
+          expertChipStart,
+          expertChipEnd + '</span></span>'.length
+        );
+        assert.ok(
+          expertChipSlice.includes(
+            `<span class="expert-label">${cat.pillExpertLabel!.message}</span> <span class="stars-bar"`
+          ),
+          `expert chip must preserve literal space after label in ${locale}`
+        );
+        assert.ok(
+          expertChipSlice.includes(
+            `</span> <span class="expert-value">${ratedView.expertFormattedStars}</span></span>`
+          ),
+          `expert chip must preserve literal space before value in ${locale}`
+        );
+
+        // Verify 0-5 (4.6 -> 4.6) and 0-100 (85 -> 4.3 half-up) expert_rating scales
+        const expert5View = buildTrustPillViewModel(
+          {
+            ...ratedLookup,
+            masterProduct: { rating_score_5: 4.4, expert_rating: 4.6 },
+          } as unknown as ExtensionLookupData,
+          locale
+        );
+        assert.equal(expert5View?.expertStars5, 4.6);
+        const expert100View = buildTrustPillViewModel(
+          {
+            ...ratedLookup,
+            masterProduct: { rating_score_5: 4.4, expert_rating: 85 },
+          } as unknown as ExtensionLookupData,
+          locale
+        );
+        assert.equal(expert100View?.expertStars5, 4.3);
+
+        // WCAG 2.5.3 Label in Name + 5-star scale announcements on #rate-pill-trigger
+        const triggerSlice = ratedHtml.slice(triggerStart, triggerEnd);
+        const triggerAria =
+          triggerSlice.match(/aria-label="([^"]+)"/)?.[1] ?? '';
+        const visibleText = triggerSlice
+          .replace(/^[^>]*>/, '')
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        assert.equal(
+          isLabelInName3855(visibleText, triggerAria),
+          true,
+          `Trust Pill WCAG 2.5.3 parity failed in ${locale}: visible="${visibleText}" aria="${triggerAria}"`
+        );
+        const expectedBuyerScaleAria = formatCatalogueEntry(
+          cat.reviewBuyerAria!,
+          [ratedView.buyerFormattedStars]
+        );
+        const expectedExpertScaleAria = formatCatalogueEntry(
+          cat.reviewExpertAria!,
+          [ratedView.expertFormattedStars]
+        );
+        assert.ok(
+          triggerAria.includes(expectedBuyerScaleAria),
+          `Trust Pill aria-label must announce Buyer 5-star scale in ${locale}: ${triggerAria}`
+        );
+        assert.ok(
+          triggerAria.includes(expectedExpertScaleAria),
+          `Trust Pill aria-label must announce Expert 5-star scale in ${locale}: ${triggerAria}`
+        );
+
+        // Unrated Buyer state renders muted gray 5 empty SVG stars + localized unrated text, omits Expert chip
+        const unratedLookup = {
+          matchStatus: 'canonical_model',
+          isAccessoryOrPart: false,
+          priceAssessment: {
+            verdict: 'fair_market_price',
+            badgeLabel: 'Fair',
+            explanation: 'Fair',
+            cheaperOfferCount: 0,
+            maxSavingsAmount: 0,
+            marketMinPrice: 12_000_000,
+          },
+          masterProduct: {
+            rating_score_5: null,
+            expert_rating: null,
+          },
+          reviewSummary: null,
+          radarSignal: null,
+        } as unknown as ExtensionLookupData;
+
+        const unratedHtml = renderTrustPillShadowHtml(unratedLookup, locale);
+        assert.ok(unratedHtml.includes('data-pill-buyer-state="empty"'));
+        assert.ok(unratedHtml.includes('data-pill-buyer-stars-empty="true"'));
+        assert.ok(unratedHtml.includes('fill="#374151"'));
+        assert.ok(unratedHtml.includes('fill="#6b7280"'));
+        assert.ok(unratedHtml.includes(cat.pillBuyerUnrated!.message));
+        assert.equal(
+          unratedHtml.includes('data-pill-expert-rating="true"'),
+          false
+        );
+
+        // When reviews exist (total_analyzed > 0) without a Buyer score, preserve authentic share
+        // and never claim "No reviews yet"
+        const reviewsWithoutScoreView = buildTrustPillViewModel(
+          {
+            ...unratedLookup,
+            reviewSummary: { total_analyzed: 12, authentic_pct: 84 },
+          } as unknown as ExtensionLookupData,
+          locale
+        );
+        assert.ok(reviewsWithoutScoreView);
+        assert.equal(reviewsWithoutScoreView.buyerStars5, null);
+        assert.ok(
+          reviewsWithoutScoreView.buyerRatingText.includes(
+            cat.pillBuyerUnrated!.message
+          )
+        );
+        assert.ok(
+          reviewsWithoutScoreView.buyerRatingText.includes(
+            formatCatalogueEntry(cat.pillAuthentic!, ['84'])
+          ),
+          `unrated buyer pill must preserve genuine share when reviews exist in ${locale}`
+        );
+        assert.equal(
+          /no reviews yet|chưa có đánh giá/i.test(
+            reviewsWithoutScoreView.buyerRatingText
+          ),
+          false
+        );
+        const uStart = unratedHtml.indexOf('id="rate-pill-trigger"');
+        const uEnd = unratedHtml.indexOf('</button>', uStart);
+        const uSlice = unratedHtml.slice(uStart, uEnd);
+        const uAria = uSlice.match(/aria-label="([^"]+)"/)?.[1] ?? '';
+        const uVisible = uSlice
+          .replace(/^[^>]*>/, '')
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        assert.equal(
+          isLabelInName3855(uVisible, uAria),
+          true,
+          `Unrated Trust Pill WCAG 2.5.3 parity failed in ${locale}`
+        );
+      }
+
+      // 2. Live content-script per-product dismiss (dismissedTrustPillSignature):
+      //    hides pill for dismissed product signature without breaking other products
+      let csHref3855 = 'https://shopee.vn/iphone-16-pro-i.11.22';
+      let csTitle3855 = 'iPhone 16 Pro 256GB';
+      let csPrice3855 = '28.990.000₫';
+      let csHostMounted3855 = false;
+      let csShadowHtml3855 = '';
+      let csMutCb3855: (() => void) | null = null;
+      const csRafQ3855: Array<() => unknown> = [];
+      const csTimerQ3855: Array<() => unknown> = [];
+      const csSentMessages3855: Array<Record<string, unknown>> = [];
+      const triggerListeners3855 = new Map<
+        string,
+        Array<(ev: unknown) => void>
+      >();
+      const dismissListeners3855 = new Map<
+        string,
+        Array<(ev: unknown) => void>
+      >();
+      const flushCs3855 = async () => {
+        while (csTimerQ3855.length > 0 || csRafQ3855.length > 0) {
+          while (csTimerQ3855.length > 0) await csTimerQ3855.shift()!();
+          while (csRafQ3855.length > 0) await csRafQ3855.shift()!();
+        }
+      };
+      const csShadowRoot3855 = {
+        get innerHTML() {
+          return csShadowHtml3855;
+        },
+        set innerHTML(v: string) {
+          csShadowHtml3855 = v;
+          triggerListeners3855.clear();
+          dismissListeners3855.clear();
+        },
+        getElementById(id: string) {
+          if (id === 'rate-pill-trigger') {
+            return {
+              addEventListener(type: string, fn: (ev: unknown) => void) {
+                const list = triggerListeners3855.get(type) ?? [];
+                list.push(fn);
+                triggerListeners3855.set(type, list);
+              },
+            };
+          }
+          if (id === 'rate-pill-dismiss') {
+            return {
+              addEventListener(type: string, fn: (ev: unknown) => void) {
+                const list = dismissListeners3855.get(type) ?? [];
+                list.push(fn);
+                dismissListeners3855.set(type, list);
+              },
+            };
+          }
+          return null;
+        },
+      };
+      const csHostEl3855 = {
+        id: '',
+        shadowRoot: null as typeof csShadowRoot3855 | null,
+        attachShadow() {
+          this.shadowRoot = csShadowRoot3855;
+          return csShadowRoot3855;
+        },
+        remove() {
+          csHostMounted3855 = false;
+        },
+      };
+      g3855.window = {
+        location: {
+          get href() {
+            return csHref3855;
+          },
+        },
+      };
+      g3855.document = {
+        title: 'Shopee',
+        body: {
+          appendChild() {
+            csHostMounted3855 = true;
+          },
+        },
+        getElementById: (id: string) =>
+          id === 'rate-vn-trust-pill-host' && csHostMounted3855
+            ? csHostEl3855
+            : null,
+        createElement: () => csHostEl3855,
+        querySelectorAll: () => [],
+        querySelector: (sel: string) => {
+          if (sel === 'h1') return { textContent: csTitle3855 };
+          if (sel === '.pqTWkA') return { textContent: csPrice3855 };
+          return null;
+        },
+      };
+      g3855.MutationObserver = class {
+        constructor(cb: () => void) {
+          csMutCb3855 = cb;
+        }
+        observe() {}
+      };
+      g3855.requestAnimationFrame = (cb: () => unknown) => {
+        csRafQ3855.push(cb);
+        return csRafQ3855.length;
+      };
+      g3855.setTimeout = ((cb: () => unknown) => {
+        csTimerQ3855.push(cb);
+        return csTimerQ3855.length;
+      }) as unknown;
+      g3855.clearTimeout = () => {};
+      g3855.chrome = {
+        i18n: {
+          getUILanguage: () => 'en',
+          getMessage: (key: string, subs?: string | string[]) => {
+            const entry = cats3855.en[key];
+            if (!entry) return '';
+            const list = Array.isArray(subs)
+              ? subs
+              : subs !== undefined
+                ? [subs]
+                : [];
+            return formatCatalogueEntry(entry, list);
+          },
+        },
+        runtime: {
+          sendMessage: async (msg: Record<string, unknown>) => {
+            csSentMessages3855.push(msg);
+            if (msg.type === 'RATE_PRODUCT_DETECTED') {
+              return {
+                ok: true,
+                data: {
+                  matchStatus: 'exact_listing',
+                  isAccessoryOrPart: false,
+                  priceAssessment: {
+                    verdict: 'genuine_deal',
+                    badgeLabel: 'Good deal',
+                    explanation: 'Good deal',
+                    cheaperOfferCount: 1,
+                    maxSavingsAmount: 500_000,
+                    marketMinPrice: 28_490_000,
+                  },
+                  masterProduct: {
+                    rating_score_5: 4.6,
+                    expert_rating: 8.6,
+                  },
+                  reviewSummary: { total_analyzed: 30, authentic_pct: 93 },
+                  radarSignal: null,
+                },
+              };
+            }
+            return { ok: true };
+          },
+        },
+      };
+
+      await import(
+        new URL('./content/content-script.js?case=3855dismiss', import.meta.url)
+          .href
+      );
+      await flushCs3855();
+      assert.equal(csHostMounted3855, true, 'Product A pill must mount');
+      assert.ok(csShadowHtml3855.includes('data-pill-buyer-stars="4.6"'));
+      assert.ok(csShadowHtml3855.includes('data-pill-expert-stars="4.3"'));
+
+      // Click dismiss button on Product A
+      let stopped3855 = false;
+      const dismissClickHandlers = dismissListeners3855.get('click') ?? [];
+      assert.equal(dismissClickHandlers.length, 1);
+      dismissClickHandlers[0]!({
+        stopPropagation() {
+          stopped3855 = true;
+        },
+      });
+      assert.equal(stopped3855, true, 'dismiss click must stopPropagation');
+      assert.equal(
+        csHostMounted3855,
+        false,
+        'clicking dismiss must immediately remove the Trust Pill host'
+      );
+      assert.equal(
+        csSentMessages3855.filter((m) => m.type === 'RATE_OPEN_SIDE_PANEL')
+          .length,
+        0,
+        'dismissing must not open the side panel'
+      );
+      assert.equal(
+        csSentMessages3855.filter((m) => m.type === 'RATE_PRODUCT_CLEARED')
+          .length,
+        0,
+        'dismissing pill must not clear product state from sidepanel'
+      );
+
+      // Re-inspecting the same Product A signature must keep the pill dismissed
+      csMutCb3855!();
+      await flushCs3855();
+      assert.equal(
+        csHostMounted3855,
+        false,
+        'pill must stay hidden for dismissed product signature'
+      );
+
+      // Navigating to Product B (new signature) must render the Trust Pill normally
+      csHref3855 = 'https://shopee.vn/samsung-s25-ultra-i.33.44';
+      csTitle3855 = 'Samsung Galaxy S25 Ultra 256GB';
+      csPrice3855 = '31.990.000₫';
+      csMutCb3855!();
+      await flushCs3855();
+      assert.equal(
+        csHostMounted3855,
+        true,
+        'navigating to a different product must render the Trust Pill again'
+      );
+
+      // Pressing Escape on trigger dismisses Product B
+      let escPrevented3855 = false;
+      const triggerKeyHandlers = triggerListeners3855.get('keydown') ?? [];
+      assert.equal(triggerKeyHandlers.length, 1);
+      triggerKeyHandlers[0]!({
+        key: 'Escape',
+        preventDefault() {
+          escPrevented3855 = true;
+        },
+        stopPropagation() {},
+      });
+      assert.equal(escPrevented3855, true);
+      assert.equal(
+        csHostMounted3855,
+        false,
+        'Escape keydown on Trust Pill trigger must dismiss it'
+      );
+
+      // Navigating back to Product A (after also dismissing Product B) re-runs lookup
+      // for the sidepanel while keeping Product A's Trust Pill hidden
+      const detectCallsBeforeReturn = csSentMessages3855.filter(
+        (m) => m.type === 'RATE_PRODUCT_DETECTED'
+      ).length;
+      csHref3855 = 'https://shopee.vn/iphone-16-pro-i.11.22';
+      csTitle3855 = 'iPhone 16 Pro 256GB';
+      csPrice3855 = '28.990.000₫';
+      csMutCb3855!();
+      await flushCs3855();
+      assert.equal(
+        csSentMessages3855.filter((m) => m.type === 'RATE_PRODUCT_DETECTED')
+          .length,
+        detectCallsBeforeReturn + 1,
+        'returning to Product A must still send RATE_PRODUCT_DETECTED for sidepanel'
+      );
+      assert.equal(
+        csHostMounted3855,
+        false,
+        'returning to previously dismissed Product A must keep its Trust Pill hidden'
+      );
+
+      // Navigating to a brand-new Product C must still render the Trust Pill normally
+      csHref3855 = 'https://shopee.vn/macbook-air-m4-i.55.66';
+      csTitle3855 = 'MacBook Air M4 16GB';
+      csPrice3855 = '26.990.000₫';
+      csMutCb3855!();
+      await flushCs3855();
+      assert.equal(
+        csHostMounted3855,
+        true,
+        'undismissed Product C must render the Trust Pill normally'
+      );
+    } finally {
+      for (const [key, desc] of savedGlobals3855) {
+        if (desc) Object.defineProperty(g3855, key, desc);
+        else delete g3855[key];
+      }
+    }
+
+    console.log(
+      '  ✅ [DOS/Rate#3855: Trust Pill 5-star Buyer SVG, Expert stars, WCAG 2.5.3 & per-product dismiss] Verified'
     );
   }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');
