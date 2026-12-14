@@ -3,18 +3,13 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'next-intl';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
-import { Link } from '@/lib/navigation';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
-import {
-  BsCheckCircleFill,
-  BsExclamationTriangleFill,
-  BsSendFill,
-  BsShieldCheck,
-} from 'react-icons/bs';
+import { TrustPageIcon } from '@/components/contact/TrustPageIcon';
 
 // Body of POST /api/v1/rate/extension/ingest: { ok, data } on 200, { ok: false,
 // error } otherwise.
@@ -475,11 +470,11 @@ export default function CommunityQuarantineSubmitForm() {
             </p>
           </div>
           <Button variant="outline-primary" size="sm" wrap asChild>
-            <Link
+            <IntentLink
               href={`/inspect?q=${encodeURIComponent(sanitizeQuarantineTextField(url, 1024))}`}
             >
               {t('quarantineOpenInspectBtn')}
-            </Link>
+            </IntentLink>
           </Button>
         </div>
 
@@ -603,7 +598,8 @@ export default function CommunityQuarantineSubmitForm() {
 
           <div className="flex flex-wrap items-center justify-between gap-[12px] sm:col-span-2 md:col-span-12">
             <div className="flex items-center gap-[6px] text-[13px] text-fg-secondary">
-              <BsShieldCheck
+              <TrustPageIcon
+                name="shieldCheck"
                 className="shrink-0 text-[18px] text-ink-success"
                 aria-hidden="true"
               />
@@ -616,7 +612,7 @@ export default function CommunityQuarantineSubmitForm() {
               wrap
               className="px-[20px]"
             >
-              <BsSendFill aria-hidden="true" />
+              <TrustPageIcon name="sendFill" aria-hidden="true" />
               <span>
                 {isSubmitting
                   ? t('quarantineSubmittingBtn')
@@ -637,12 +633,14 @@ export default function CommunityQuarantineSubmitForm() {
             >
               <div className="flex items-start gap-[10px]">
                 {result.accepted ? (
-                  <BsCheckCircleFill
+                  <TrustPageIcon
+                    name="checkCircleFill"
                     className="mt-[2px] shrink-0 text-[20px] text-status-good-fg"
                     aria-hidden="true"
                   />
                 ) : (
-                  <BsExclamationTriangleFill
+                  <TrustPageIcon
+                    name="exclamationTriangleFill"
                     className="mt-[2px] shrink-0 text-[20px] text-status-warn-fg"
                     aria-hidden="true"
                   />

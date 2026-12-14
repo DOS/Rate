@@ -2,23 +2,17 @@ import type { Metadata } from 'next';
 import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
 import { pageOpenGraph } from '@/lib/seo';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
-import { Link } from '@/lib/navigation';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import PageShell from '../components/page-shell';
 import { Badge } from '@/components/ui/badge';
 import { Button, type ButtonProps } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { EMPTY_RATE_PLATFORM_STATS } from '@/lib/rate-api';
 import { getCachedRatePlatformStats } from '@/server/rate';
-import type { IconType } from 'react-icons';
 import {
-  BsCheckCircleFill,
-  BsCodeSlash,
-  BsCpu,
-  BsDatabaseCheck,
-  BsGraphUpArrow,
-  BsShieldCheck,
-  BsShop,
-} from 'react-icons/bs';
+  TrustPageIcon,
+  type TrustPageIconName,
+} from '@/components/contact/TrustPageIcon';
 import { formatPercent } from '@/lib/locale-format';
 
 // Cached after the first request, refreshed every 5 minutes or when the
@@ -46,7 +40,7 @@ export async function generateMetadata({
 
 interface PillarItem {
   key: string;
-  Icon: IconType;
+  iconName: TrustPageIconName;
   accentClass: string;
   title: string;
   desc: string;
@@ -56,7 +50,7 @@ interface PillarItem {
 
 interface TransparencyBullet {
   key: string;
-  Icon: IconType;
+  iconName: TrustPageIconName;
   iconClass: string;
   label: string;
   desc: string;
@@ -116,7 +110,7 @@ export default async function AboutUsPage({
   const pillars: readonly PillarItem[] = [
     {
       key: 'compare',
-      Icon: BsCpu,
+      iconName: 'cpu',
       accentClass: 'text-ink-primary',
       title: t('aboutPillar1Title'),
       desc: t('aboutPillar1Desc'),
@@ -125,7 +119,7 @@ export default async function AboutUsPage({
     },
     {
       key: 'watchlist',
-      Icon: BsGraphUpArrow,
+      iconName: 'graphUpArrow',
       accentClass: 'text-ink-success',
       title: t('aboutPillar2Title'),
       desc: t('aboutPillar2Desc'),
@@ -134,7 +128,7 @@ export default async function AboutUsPage({
     },
     {
       key: 'merchants',
-      Icon: BsShieldCheck,
+      iconName: 'shieldCheck',
       accentClass: 'text-ink-danger',
       title: t('aboutPillar3Title'),
       desc: t('aboutPillar3Desc'),
@@ -146,21 +140,21 @@ export default async function AboutUsPage({
   const bullets: readonly TransparencyBullet[] = [
     {
       key: 'bullet1',
-      Icon: BsCheckCircleFill,
+      iconName: 'checkCircleFill',
       iconClass: 'text-ink-success',
       label: t('aboutBullet1Label'),
       desc: t('aboutBullet1Desc'),
     },
     {
       key: 'bullet2',
-      Icon: BsDatabaseCheck,
+      iconName: 'databaseCheck',
       iconClass: 'text-ink-primary',
       label: t('aboutBullet2Label'),
       desc: t('aboutBullet2Desc'),
     },
     {
       key: 'bullet3',
-      Icon: BsCodeSlash,
+      iconName: 'codeSlash',
       iconClass: 'text-ink-danger',
       label: t('aboutBullet3Label'),
       desc: t('aboutBullet3Desc'),
@@ -206,10 +200,14 @@ export default async function AboutUsPage({
               </p>
               <div className="flex flex-wrap gap-[8px]">
                 <Button variant="primary" wrap asChild>
-                  <Link href="/smartphones">{t('aboutBtnCatalog')}</Link>
+                  <IntentLink href="/smartphones">
+                    {t('aboutBtnCatalog')}
+                  </IntentLink>
                 </Button>
                 <Button variant="outline" wrap asChild>
-                  <Link href="/developers">{t('aboutBtnDevs')}</Link>
+                  <IntentLink href="/developers">
+                    {t('aboutBtnDevs')}
+                  </IntentLink>
                 </Button>
               </div>
             </div>
@@ -255,10 +253,19 @@ export default async function AboutUsPage({
 
           <div className="grid grid-cols-1 gap-[20px] lg:grid-cols-3">
             {pillars.map(
-              ({ key, Icon, accentClass, title, desc, href, linkLabel }) => (
+              ({
+                key,
+                iconName,
+                accentClass,
+                title,
+                desc,
+                href,
+                linkLabel,
+              }) => (
                 <Card key={key} className="h-full">
                   <CardContent className="flex h-full flex-col p-[24px]">
-                    <Icon
+                    <TrustPageIcon
+                      name={iconName}
                       aria-hidden="true"
                       className={`mb-[12px] text-[32px] ${accentClass}`}
                     />
@@ -269,13 +276,13 @@ export default async function AboutUsPage({
                       {desc}
                     </p>
                     <div className="mt-auto pt-[8px]">
-                      <Link
+                      <IntentLink
                         data-slot="link"
                         href={href}
                         className={`text-[14px] font-semibold ${accentClass} no-underline hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring`}
                       >
                         {linkLabel}
-                      </Link>
+                      </IntentLink>
                     </div>
                   </CardContent>
                 </Card>
@@ -300,12 +307,13 @@ export default async function AboutUsPage({
                 {t('aboutOpenCoreDesc')}
               </p>
               <ul className="mb-[0px]! flex list-none flex-col gap-[8px] p-[0px]!">
-                {bullets.map(({ key, Icon, iconClass, label, desc }) => (
+                {bullets.map(({ key, iconName, iconClass, label, desc }) => (
                   <li
                     key={key}
                     className="flex items-center gap-[8px] text-[14px] leading-[1.5] text-fg-secondary"
                   >
-                    <Icon
+                    <TrustPageIcon
+                      name={iconName}
                       aria-hidden="true"
                       className={`shrink-0 ${iconClass}`}
                     />
@@ -321,7 +329,8 @@ export default async function AboutUsPage({
             <div className="lg:col-span-5">
               <Card tone="elevated" className="p-[24px]">
                 <h3 className="mt-[0px]! mb-[12px]! flex items-center gap-[8px] text-[20px]! leading-[1.3]! font-bold! text-fg-primary!">
-                  <BsShop
+                  <TrustPageIcon
+                    name="shop"
                     aria-hidden="true"
                     className="shrink-0 text-ink-primary"
                   />
@@ -336,7 +345,7 @@ export default async function AboutUsPage({
                       asChild
                       className="justify-start text-left"
                     >
-                      <Link href={href}>{label}</Link>
+                      <IntentLink href={href}>{label}</IntentLink>
                     </Button>
                   ))}
                 </div>

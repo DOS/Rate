@@ -20,10 +20,21 @@ const webSrcDir = join(testDir, '..', '..', '..');
 const LOCALES = ['vi', 'en', 'cs'] as const;
 type Locale = (typeof LOCALES)[number];
 
-const TARGET_PAGES = [
+const STATIC_TRUST_PAGES = [
   'app/[locale]/about-us/page.tsx',
-  'app/[locale]/faq/page.tsx',
   'app/[locale]/privacy-policy/page.tsx',
+  'app/[locale]/terms/page.tsx',
+  'app/[locale]/faq/page.tsx',
+  'app/[locale]/contact-us/page.tsx',
+] as const;
+
+const TRUST_PERF_OWNED_FILES = [
+  ...STATIC_TRUST_PAGES,
+  'components/contact/CommunityQuarantineSubmitForm.tsx',
+] as const;
+
+const TARGET_PAGES = [
+  ...STATIC_TRUST_PAGES,
   'app/[locale]/login/page.tsx',
   'app/[locale]/register/page.tsx',
   'app/[locale]/forgot-password/page.tsx',
@@ -147,6 +158,17 @@ function assertNoLegacyBootstrap(cls: string, contextLabel: string) {
   }
 }
 
+function assertEverySvgHidden(html: string, label: string) {
+  const svgTags = html.match(/<svg\b[^>]*>/gi) ?? [];
+  assert.ok(svgTags.length > 0, `${label}: expected decorative <svg> icons`);
+  for (const tag of svgTags) {
+    assert.ok(
+      tag.includes('aria-hidden="true"'),
+      `${label}: decorative icon <svg> must set aria-hidden="true" (${tag})`
+    );
+  }
+}
+
 async function main() {
   const nodeModule = await import('node:module');
   const extMap = (
@@ -199,6 +221,63 @@ async function main() {
     }
   }
 
+  // 1b. DOS/Rate#3885: zero react-icons/bs and zero eager Link across all 5 static trust/legal pages & CommunityQuarantineSubmitForm.
+  for (const relPath of TRUST_PERF_OWNED_FILES) {
+    const src = readFileSync(join(webSrcDir, relPath), 'utf8');
+    const codeOnly = src
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/.*$/gm, '');
+    assert.doesNotMatch(
+      codeOnly,
+      /from\s+['"]react-icons(?:\/[^'"]+)?['"]/,
+      `${relPath} must not import from react-icons or react-icons/bs`
+    );
+    assert.doesNotMatch(
+      codeOnly,
+      /import\s*\{[^}]*\bLink\b[^}]*\}\s*from\s+['"]@\/lib\/navigation['"]/,
+      `${relPath} must not import eager Link from @/lib/navigation`
+    );
+    assert.doesNotMatch(
+      codeOnly,
+      /<Link\b/,
+      `${relPath} must use IntentLink instead of eager <Link>`
+    );
+    assert.doesNotMatch(
+      codeOnly,
+      /<a\b[^>]*\bhref\s*=\s*(?:["']\/|\{[`'"]\/)/,
+      `${relPath} must not use raw <a href="/..."> for internal routes`
+    );
+    assert.match(
+      codeOnly,
+      /import\s*\{[^}]*\bIntentLink\b[^}]*\}\s*from\s+['"]@\/components\/elementary\/IntentLink['"]/,
+      `${relPath} must import IntentLink from @/components/elementary/IntentLink`
+    );
+    assert.match(
+      codeOnly,
+      /<IntentLink\b/,
+      `${relPath} must render <IntentLink> for internal routes`
+    );
+  }
+
+  const trustIconSrc = readFileSync(
+    join(webSrcDir, 'components/contact/TrustPageIcon.tsx'),
+    'utf8'
+  );
+  assert.equal(
+    /[\u2013\u2014]|&[mn]dash;/i.test(trustIconSrc),
+    false,
+    'TrustPageIcon.tsx must contain zero em-dashes or en-dashes'
+  );
+  assert.doesNotMatch(
+    trustIconSrc,
+    /from\s+['"]react-icons(?:\/[^'"]+)?['"]/,
+    'TrustPageIcon.tsx must not import from react-icons'
+  );
+  assert.ok(
+    trustIconSrc.includes('Object.hasOwn('),
+    'TrustPageIcon.tsx must use Object.hasOwn() for icon map lookups'
+  );
+
   const testSrc = readFileSync(__filename, 'utf8');
   assert.equal(
     /[\u2013\u2014]|&[mn]dash;/i.test(testSrc),
@@ -209,6 +288,7 @@ async function main() {
   // 2. Render trust and auth wrapper pages across all locales via Module._load mocks.
   let activeLocale: Locale = 'vi';
   const renderedAuthModes: string[] = [];
+  const seenLinkPrefetch: Array<{ href: string; prefetch: unknown }> = [];
 
   const origLoad = (
     Module as unknown as {
@@ -292,8 +372,19 @@ async function main() {
         },
       };
     }
+    if (req === '@/components/home/HeroSearchInspector') {
+      return {
+        __esModule: true,
+        default: () =>
+          React.createElement('div', {
+            'data-testid': 'mock-hero-search-inspector',
+          }),
+      };
+    }
     if (req === '@/server/rate') {
       return {
+        getCachedMasterProducts: async () => [],
+        getCachedMerchantsList: async () => [],
         getCachedRatePlatformStats: async () => ({
           masterProductsCount: 420,
           priceObservationsCount: 15800,
@@ -311,13 +402,18 @@ async function main() {
       return {
         Link: ({
           href,
+          prefetch,
           children,
           ...rest
         }: {
           href: string;
+          prefetch?: boolean | null;
           children?: React.ReactNode;
           [key: string]: unknown;
-        }) => React.createElement('a', { href, ...rest }, children),
+        }) => {
+          seenLinkPrefetch.push({ href, prefetch });
+          return React.createElement('a', { href, ...rest }, children);
+        },
       };
     }
     return origLoad.call(this, req, parent, isMain);
@@ -328,19 +424,87 @@ async function main() {
       { default: AboutUsPage, generateMetadata: aboutMeta },
       { default: FaqPage, generateMetadata: faqMeta },
       { default: PrivacyPolicyPage, generateMetadata: privacyMeta },
+      { default: TermsPage, generateMetadata: termsMeta },
+      { default: ContactUsPage, generateMetadata: contactMeta },
       { default: LoginPage, generateMetadata: loginMeta },
       { default: RegisterPage, generateMetadata: registerMeta },
       { default: ForgotPasswordPage, generateMetadata: forgotMeta },
       { default: TwoFactorAuthPage, generateMetadata: otpMeta },
+      { TrustPageIcon, TRUST_PAGE_ICON_NAMES },
     ] = await Promise.all([
       import('../about-us/page'),
       import('../faq/page'),
       import('../privacy-policy/page'),
+      import('../terms/page'),
+      import('../contact-us/page'),
       import('../login/page'),
       import('../register/page'),
       import('../forgot-password/page'),
       import('../two-factor-auth/page'),
+      import('../../../components/contact/TrustPageIcon'),
     ]);
+
+    // Verify every TrustPageIcon glyph renders cleanly with aria-hidden and safe Object.hasOwn fallback.
+    for (const iconName of TRUST_PAGE_ICON_NAMES) {
+      const iconHtml = renderToStaticMarkup(
+        React.createElement(TrustPageIcon, { name: iconName })
+      );
+      assert.ok(
+        iconHtml.includes('<svg') &&
+          iconHtml.includes('viewBox="0 0 16 16"') &&
+          iconHtml.includes('aria-hidden="true"'),
+        `TrustPageIcon("${iconName}") must render a 16x16 aria-hidden SVG`
+      );
+      assert.ok(
+        iconHtml.includes('<use href="/img/') || iconHtml.includes('<path '),
+        `TrustPageIcon("${iconName}") must render either a sprite <use> or inline <path>`
+      );
+    }
+    for (const badKey of ['__proto__', 'constructor', 'toString']) {
+      const badHtml = renderToStaticMarkup(
+        React.createElement(TrustPageIcon, {
+          name: badKey as (typeof TRUST_PAGE_ICON_NAMES)[number],
+        })
+      );
+      assert.equal(
+        badHtml,
+        '',
+        `TrustPageIcon("${badKey}") must safely render null via Object.hasOwn`
+      );
+    }
+    const labeledIconHtml = renderToStaticMarkup(
+      React.createElement(TrustPageIcon, {
+        name: 'shieldCheck',
+        role: 'img',
+        'aria-label': 'Verified',
+      })
+    );
+    assert.ok(
+      labeledIconHtml.includes('role="img"') &&
+        labeledIconHtml.includes('aria-label="Verified"') &&
+        !labeledIconHtml.includes('aria-hidden="true"'),
+      'Labeled TrustPageIcon must omit aria-hidden="true"'
+    );
+    const explicitVisibleHtml = renderToStaticMarkup(
+      React.createElement(TrustPageIcon, {
+        name: 'fileText',
+        'aria-hidden': false,
+      })
+    );
+    assert.ok(
+      explicitVisibleHtml.includes('aria-hidden="false"'),
+      'TrustPageIcon must honor explicit aria-hidden={false}'
+    );
+    const undefinedHiddenHtml = renderToStaticMarkup(
+      React.createElement(TrustPageIcon, {
+        name: 'fileText',
+        'aria-hidden': undefined,
+      })
+    );
+    assert.ok(
+      undefinedHiddenHtml.includes('aria-hidden="true"'),
+      'TrustPageIcon must keep default aria-hidden="true" when aria-hidden={undefined} is passed'
+    );
 
     const renderAsync = async (
       locale: Locale,
@@ -392,6 +556,7 @@ async function main() {
       assert.ok(aboutHtml.includes('data-slot="button"'));
       assert.ok(aboutHtml.includes('data-slot="card"'));
       assert.ok(aboutHtml.includes('data-slot="link"'));
+      assertEverySvgHidden(aboutHtml, `${locale} about-us`);
       for (const cls of extractHtmlClasses(aboutHtml)) {
         assertNoLegacyBootstrap(cls, `${locale} about-us HTML`);
       }
@@ -416,6 +581,7 @@ async function main() {
       assert.ok(faqHtml.includes('data-slot="badge"'));
       assert.ok(faqHtml.includes('data-slot="button"'));
       assert.ok(faqHtml.includes('data-slot="card"'));
+      assertEverySvgHidden(faqHtml, `${locale} faq`);
       for (const cls of extractHtmlClasses(faqHtml)) {
         assertNoLegacyBootstrap(cls, `${locale} faq HTML`);
       }
@@ -443,8 +609,68 @@ async function main() {
       assert.ok(privacyHtml.includes('data-slot="badge"'));
       assert.ok(privacyHtml.includes('data-slot="button"'));
       assert.ok(privacyHtml.includes('data-slot="card"'));
+      assertEverySvgHidden(privacyHtml, `${locale} privacy-policy`);
       for (const cls of extractHtmlClasses(privacyHtml)) {
         assertNoLegacyBootstrap(cls, `${locale} privacy-policy HTML`);
+      }
+
+      // Terms of Service
+      const termsHtml = await renderAsync(locale, TermsPage);
+      assertValidHeadingHierarchy(
+        extractHeadingLevels(termsHtml),
+        `${locale} terms`
+      );
+      assert.match(termsHtml, /hero-banner rate-surface-dark rate-ink-on-dark/);
+      assert.match(termsHtml, /<h1[^>]*mt-\[0px\]!/);
+      assert.match(termsHtml, /<h2[^>]*text-fg-primary!/);
+      for (const href of ['/privacy', '/contact-us']) {
+        assert.ok(
+          termsHtml.includes(`href="${href}"`),
+          `${locale} terms must keep link ${href}`
+        );
+      }
+      assert.ok(termsHtml.includes(msgs.termsS1Title));
+      assert.ok(termsHtml.includes(msgs.termsS5Title));
+      assert.ok(termsHtml.includes('data-slot="badge"'));
+      assert.ok(termsHtml.includes('data-slot="button"'));
+      assert.ok(termsHtml.includes('data-slot="card"'));
+      assertEverySvgHidden(termsHtml, `${locale} terms`);
+      for (const cls of extractHtmlClasses(termsHtml)) {
+        assertNoLegacyBootstrap(cls, `${locale} terms HTML`);
+      }
+
+      // Contact Us + CommunityQuarantineSubmitForm
+      const contactHtml = await renderAsync(locale, ContactUsPage);
+      assertValidHeadingHierarchy(
+        extractHeadingLevels(contactHtml),
+        `${locale} contact-us`
+      );
+      assert.match(
+        contactHtml,
+        /hero-banner rate-surface-dark rate-ink-on-dark/
+      );
+      assert.match(contactHtml, /<h1[^>]*mt-\[0px\]!/);
+      for (const href of [
+        '/inspect?q=',
+        '/smartphones',
+        '/merchants',
+        '/developers',
+        '/faq',
+        'https://github.com/DOS/Rate/issues',
+      ]) {
+        assert.ok(
+          contactHtml.includes(`href="${href}"`),
+          `${locale} contact-us must keep link ${href}`
+        );
+      }
+      assert.ok(contactHtml.includes(msgs.contactCard1Title));
+      assert.ok(contactHtml.includes(msgs.contactFooterTitle));
+      assert.ok(contactHtml.includes('data-slot="badge"'));
+      assert.ok(contactHtml.includes('data-slot="button"'));
+      assert.ok(contactHtml.includes('data-slot="card"'));
+      assertEverySvgHidden(contactHtml, `${locale} contact-us`);
+      for (const cls of extractHtmlClasses(contactHtml)) {
+        assertNoLegacyBootstrap(cls, `${locale} contact-us HTML`);
       }
 
       // Auth wrapper pages
@@ -473,11 +699,46 @@ async function main() {
       ]);
     }
 
+    // Every internal link rendered across all 5 trust/legal pages & quarantine form must opt out of eager prefetch.
+    assert.ok(
+      seenLinkPrefetch.length > 0,
+      'expected rendered internal links across static trust/legal pages'
+    );
+    const seenHrefs = new Set<string>();
+    for (const entry of seenLinkPrefetch) {
+      seenHrefs.add(entry.href);
+      assert.equal(
+        entry.prefetch,
+        false,
+        `expected IntentLink prefetch=false for ${entry.href}, got ${String(entry.prefetch)}`
+      );
+    }
+    for (const expectedHref of [
+      '/smartphones',
+      '/developers',
+      '/compare',
+      '/watchlist',
+      '/merchants',
+      '/laptops',
+      '/tablets',
+      '/faq',
+      '/contact-us',
+      '/privacy',
+      '/inspect?q=',
+    ]) {
+      assert.ok(
+        seenHrefs.has(expectedHref),
+        `expected internal route ${expectedHref} to render via IntentLink`
+      );
+    }
+
     // Verify metadata canonicals & noindex robots
-    const [aboutM, faqM, privacyM] = await Promise.all([
+    const [aboutM, faqM, privacyM, termsM, contactM] = await Promise.all([
       aboutMeta({ params: Promise.resolve({ locale: 'vi' }) }),
       faqMeta({ params: Promise.resolve({ locale: 'vi' }) }),
       privacyMeta({ params: Promise.resolve({ locale: 'vi' }) }),
+      termsMeta({ params: Promise.resolve({ locale: 'vi' }) }),
+      contactMeta({ params: Promise.resolve({ locale: 'vi' }) }),
     ]);
     assert.equal(aboutM.alternates?.canonical, 'https://rate.vn/about-us');
     assert.equal(faqM.alternates?.canonical, 'https://rate.vn/faq');
@@ -485,6 +746,8 @@ async function main() {
       privacyM.alternates?.canonical,
       'https://rate.vn/privacy-policy'
     );
+    assert.equal(termsM.alternates?.canonical, 'https://rate.vn/terms');
+    assert.equal(contactM.alternates?.canonical, 'https://rate.vn/contact-us');
 
     for (const metaFn of [loginMeta, registerMeta, forgotMeta, otpMeta]) {
       const m = await metaFn({ params: Promise.resolve({ locale: 'vi' }) });
