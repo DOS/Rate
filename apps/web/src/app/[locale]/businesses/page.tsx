@@ -12,13 +12,28 @@ import {
   defaultTwitterCard,
   pageOpenGraph,
 } from '@/lib/seo';
+import { hasNonIndexableQueryParams } from '@/lib/catalog-listing';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import { getCachedPopulatedCategorySlugs } from '@/server/rate';
 import { listPublicBusinesses } from '@/server/rate/businesses';
 import BusinessDirectoryView from '@/components/business/BusinessDirectoryView';
+import { buildBusinessesDirectoryServerQuery } from '@/components/business/business-directory-url';
 import PageShell from '../components/page-shell';
 
+// Reads searchParams, so it renders per request. The [locale] layout's
+// generateStaticParams would otherwise make it static, and the searchParams
+// read would then fail with DYNAMIC_SERVER_USAGE (DOS/Rate#491, DOS/Rate#3816).
+export const dynamic = 'force-dynamic';
+// Keep the exported revalidate constant for existing unit-test contract
+// compatibility; Next.js treats force-dynamic as per-request rendering.
 export const revalidate = 300;
+
+type BusinessesPageSearchParams = Record<string, string | string[] | undefined>;
+
+interface BusinessesPageProps {
+  params: Promise<{ locale: string }>;
+  searchParams?: Promise<BusinessesPageSearchParams>;
+}
 
 const METADATA_BY_LOCALE = {
   vi: {
@@ -46,13 +61,16 @@ const METADATA_BY_LOCALE = {
 
 export async function generateMetadata({
   params,
-}: {
-  params: Promise<{ locale: string }>;
-}): Promise<Metadata> {
+  searchParams,
+}: BusinessesPageProps): Promise<Metadata> {
   const { locale } = await params;
+  const resolvedSearch = searchParams ? await searchParams : undefined;
   const lang = normalizeRateLocale(locale);
   const copy = METADATA_BY_LOCALE[lang];
   const alternates = buildHreflangAlternates('/businesses');
+  const robots = hasNonIndexableQueryParams(resolvedSearch, [])
+    ? buildRobotsMetadata({ index: false, follow: true })
+    : buildRobotsMetadata();
   const openGraph = {
     ...pageOpenGraph(lang, alternates.canonical),
     title: copy.title,
@@ -63,7 +81,7 @@ export async function generateMetadata({
     title: copy.title,
     description: copy.description,
     alternates,
-    robots: buildRobotsMetadata(),
+    robots,
     openGraph,
     twitter: {
       ...defaultTwitterCard(openGraph.images[0]),
@@ -75,15 +93,17 @@ export async function generateMetadata({
 
 export default async function BusinessesDirectoryPage({
   params,
-}: {
-  params: Promise<{ locale: string }>;
-}) {
+  searchParams,
+}: BusinessesPageProps) {
   const { locale } = await params;
   const lang = normalizeRateLocale(locale);
   setRequestLocale(lang);
 
+  const resolvedSearch = searchParams ? await searchParams : undefined;
+  const { initialUrlState, q, roles, limit, offset } =
+    buildBusinessesDirectoryServerQuery(resolvedSearch);
   const [directory, populatedCategorySlugs] = await Promise.all([
-    listPublicBusinesses({ limit: 36, offset: 0 }),
+    listPublicBusinesses({ q, roles, limit, offset }),
     getCachedPopulatedCategorySlugs().catch(() => [] as string[]),
   ]);
 
@@ -167,6 +187,8 @@ export default async function BusinessesDirectoryPage({
         locale={lang}
         initialBusinesses={businesses}
         initialTotal={initialTotal}
+        initialQuery={initialUrlState.q}
+        initialRoleGroup={initialUrlState.role}
       />
     </PageShell>
   );

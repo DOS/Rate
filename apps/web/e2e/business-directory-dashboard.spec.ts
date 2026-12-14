@@ -630,6 +630,175 @@ test.describe('Business Directory (/businesses & /businesses/[slug])', () => {
     errors.assertNoUnexpectedErrors();
   });
 
+  test('hydrates /businesses?q= and ?role= from SSR, syncs URL state cleanly, and survives reload and back/forward (DOS/Rate#3816)', async ({
+    page,
+    request,
+    baseURL,
+  }) => {
+    const errors = attachErrorCollectors(page);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await setLocaleCookie(page, baseURL, 'en');
+
+    // 1. Verify raw SSR HTML filtering before any client JS executes.
+    const ssrQueryMatchRes = await request.get('/businesses?q=e2e-retail', {
+      headers: { Cookie: 'NEXT_LOCALE=en' },
+    });
+    expect(ssrQueryMatchRes.status()).toBe(200);
+    const ssrQueryMatchHtml = await ssrQueryMatchRes.text();
+    expect(ssrQueryMatchHtml).toContain(`business-card-${SEEDED_VERIFIED_SLUG}`);
+    expect(ssrQueryMatchHtml).toContain('value="e2e-retail"');
+
+    const ssrQueryMissRes = await request.get(
+      '/businesses?q=no-such-domain-3816',
+      {
+        headers: { Cookie: 'NEXT_LOCALE=en' },
+      }
+    );
+    expect(ssrQueryMissRes.status()).toBe(200);
+    const ssrQueryMissHtml = await ssrQueryMissRes.text();
+    expect(ssrQueryMissHtml).toContain('business-directory-empty');
+    expect(ssrQueryMissHtml).not.toContain(
+      `business-card-${SEEDED_VERIFIED_SLUG}`
+    );
+
+    const ssrRoleMatchRes = await request.get(
+      '/businesses?role=seller_distributor',
+      {
+        headers: { Cookie: 'NEXT_LOCALE=en' },
+      }
+    );
+    expect(ssrRoleMatchRes.status()).toBe(200);
+    expect(await ssrRoleMatchRes.text()).toContain(
+      `business-card-${SEEDED_VERIFIED_SLUG}`
+    );
+
+    const ssrRoleMissRes = await request.get(
+      '/businesses?role=manufacturer_brand',
+      {
+        headers: { Cookie: 'NEXT_LOCALE=en' },
+      }
+    );
+    expect(ssrRoleMissRes.status()).toBe(200);
+    const ssrRoleMissHtml = await ssrRoleMissRes.text();
+    expect(ssrRoleMissHtml).toContain('business-directory-empty');
+    expect(ssrRoleMissHtml).not.toContain(
+      `business-card-${SEEDED_VERIFIED_SLUG}`
+    );
+
+    // 2. Navigate directly to filtered URL, verify hydrated controls & reload survival.
+    const initialRes = await page.goto(
+      '/businesses?q=e2e-retail&role=service_provider&utm_source=e2e3816'
+    );
+    expect(initialRes?.status()).toBe(200);
+
+    const searchInput = page.getByTestId('business-directory-search-input');
+    const servicePill = page.getByTestId(
+      'business-role-filter-service_provider'
+    );
+    const mfgPill = page.getByTestId('business-role-filter-manufacturer_brand');
+    const allPill = page.getByTestId('business-role-filter-all');
+    const seededCard = page.getByTestId(`business-card-${SEEDED_VERIFIED_SLUG}`);
+
+    await expect(searchInput).toHaveValue('e2e-retail');
+    await expect(servicePill).toHaveAttribute('aria-pressed', 'true');
+    await expect(seededCard).toBeVisible();
+
+    await page.reload();
+    await expect(searchInput).toHaveValue('e2e-retail');
+    await expect(servicePill).toHaveAttribute('aria-pressed', 'true');
+    await expect(seededCard).toBeVisible();
+
+    // 3. Interactive filter toggles update URL cleanly and clear empty defaults.
+    await expect(async () => {
+      await mfgPill.click();
+      await expect(mfgPill).toHaveAttribute('aria-pressed', 'true', {
+        timeout: 1_500,
+      });
+    }).toPass({ timeout: 15_000 });
+    await expect(page.getByTestId('business-directory-empty')).toBeVisible();
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('role'))
+      .toBe('manufacturer_brand');
+    expect(new URL(page.url()).searchParams.get('q')).toBe('e2e-retail');
+    expect(new URL(page.url()).searchParams.get('utm_source')).toBe('e2e3816');
+
+    await page.getByRole('button', { name: 'Clear search query' }).click();
+    await expect(searchInput).toHaveValue('');
+    await expect
+      .poll(() => new URL(page.url()).searchParams.has('q'))
+      .toBe(false);
+    expect(new URL(page.url()).searchParams.get('role')).toBe(
+      'manufacturer_brand'
+    );
+
+    await allPill.click();
+    await expect(allPill).toHaveAttribute('aria-pressed', 'true');
+    await expect(seededCard).toBeVisible();
+    await expect
+      .poll(() => new URL(page.url()).searchParams.has('role'))
+      .toBe(false);
+    expect(new URL(page.url()).searchParams.get('utm_source')).toBe('e2e3816');
+
+    // 4. Raw BusinessType alias canonicalizes on mount and Back restores previous entry.
+    expect((await page.goto('/businesses?role=brand'))?.status()).toBe(200);
+    await expect(mfgPill).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('business-directory-empty')).toBeVisible();
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('role'))
+      .toBe('manufacturer_brand');
+
+    await page.goBack();
+    await expect(allPill).toHaveAttribute('aria-pressed', 'true');
+    await expect(seededCard).toBeVisible();
+    expect(new URL(page.url()).searchParams.get('utm_source')).toBe('e2e3816');
+
+    // 5. Invalid/empty params fail closed and clean up to canonical /businesses.
+    expect((await page.goto('/businesses?role=invalid_role&q='))?.status()).toBe(
+      200
+    );
+    await expect(allPill).toHaveAttribute('aria-pressed', 'true');
+    await expect(seededCard).toBeVisible();
+    await expect.poll(() => new URL(page.url()).search).toBe('');
+    expect(new URL(page.url()).pathname).toBe('/businesses');
+
+    // 6. Soft <Link> navigation after replaceState filtering preserves filters
+    //    on Browser Back and restores the detail page on Browser Forward.
+    await servicePill.click();
+    await expect(servicePill).toHaveAttribute('aria-pressed', 'true');
+    await expect(seededCard).toBeVisible();
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('role'))
+      .toBe('service_provider');
+
+    await seededCard
+      .locator(`a[href="/businesses/${SEEDED_VERIFIED_SLUG}"]`)
+      .first()
+      .click();
+    await expect
+      .poll(() => new URL(page.url()).pathname)
+      .toBe(`/businesses/${SEEDED_VERIFIED_SLUG}`);
+
+    await page.goBack();
+    await expect.poll(() => new URL(page.url()).pathname).toBe('/businesses');
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('role'))
+      .toBe('service_provider');
+    await expect(servicePill).toHaveAttribute('aria-pressed', 'true');
+    await expect(seededCard).toBeVisible();
+
+    await page.goForward();
+    await expect
+      .poll(() => new URL(page.url()).pathname)
+      .toBe(`/businesses/${SEEDED_VERIFIED_SLUG}`);
+
+    await page.goBack();
+    await expect.poll(() => new URL(page.url()).pathname).toBe('/businesses');
+    await expect(servicePill).toHaveAttribute('aria-pressed', 'true');
+
+    await assertFiveStarOnlyRatings(page, '/businesses SSR URL state');
+    errors.assertNoUnexpectedErrors();
+  });
+
   test('renders seeded verified business profile SSR on /businesses/[slug] with domain, badges, linked rated listing, and 5-star ratings', async ({
     page,
     request,

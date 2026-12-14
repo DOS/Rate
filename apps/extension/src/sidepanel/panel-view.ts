@@ -30,8 +30,15 @@ import {
   resolveExtensionMasterRating,
   resolveLookupPriceCurrency,
   resolveSafeApiRelativeUrl,
+  sanitizeMerchantLogoUrl,
 } from '../security-guards.js';
-import { contentTextHtml, escapeHtml, t, type MessageKey } from '../i18n.js';
+import {
+  contentTextHtml,
+  escapeHtml,
+  isForeignVietnamese,
+  t,
+  type MessageKey,
+} from '../i18n.js';
 import {
   encodeSurrogateSafeUriComponent,
   sliceCodePoints,
@@ -189,7 +196,7 @@ function isValidHttpHostname(hostname: string): boolean {
   );
 }
 
-function sanitizeStrictHttpHref(raw: unknown): string {
+function sanitizeRawStrictHttpHref(raw: unknown): string {
   if (typeof raw !== 'string') return 'https://rate.vn';
   const cleaned = stripLoneSurrogates(raw).trim();
   if (
@@ -209,10 +216,14 @@ function sanitizeStrictHttpHref(raw: unknown): string {
     ) {
       return 'https://rate.vn';
     }
-    return escapeHtml(parsed.toString());
+    return parsed.toString();
   } catch {
     return 'https://rate.vn';
   }
+}
+
+function sanitizeStrictHttpHref(raw: unknown): string {
+  return escapeHtml(sanitizeRawStrictHttpHref(raw));
 }
 
 function sanitizeActionHref(raw: unknown): string {
@@ -540,29 +551,406 @@ export function ratingStarText(
     : `★ ${formatSafeNumber(safeRating, { min: 0, max: 5, decimals: 1 }, locale)}`;
 }
 
-export function officialBadgeHtml(): string {
-  return `<span style="color:#34d399;font-size: 13px;">${escapeHtml(t('officialStore'))}</span>`;
+export interface ExtensionStoreBrand {
+  readonly key: string;
+  readonly label: string;
+  readonly monogram: string;
+  readonly bg: string;
+  readonly fg: string;
+  readonly border: string;
+}
+
+const EXTENSION_STORE_BRAND_ENTRIES: ReadonlyArray<
+  readonly [readonly string[], ExtensionStoreBrand]
+> = [
+  [
+    ['shopee'],
+    {
+      key: 'shopee',
+      label: 'Shopee',
+      monogram: 'S',
+      bg: '#c2410c',
+      fg: '#fafafa',
+      border: 'rgba(255,255,255,0.14)',
+    },
+  ],
+  [
+    ['lazada'],
+    {
+      key: 'lazada',
+      label: 'Lazada',
+      monogram: 'L',
+      bg: '#4338ca',
+      fg: '#fafafa',
+      border: 'rgba(255,255,255,0.14)',
+    },
+  ],
+  [
+    ['tiki'],
+    {
+      key: 'tiki',
+      label: 'Tiki',
+      monogram: 'T',
+      bg: '#0369a1',
+      fg: '#fafafa',
+      border: 'rgba(255,255,255,0.14)',
+    },
+  ],
+  [
+    ['tiktok', 'tiktokshop'],
+    {
+      key: 'tiktok',
+      label: 'TikTok Shop',
+      monogram: 'TT',
+      bg: '#18181b',
+      fg: '#fafafa',
+      border: 'rgba(255,255,255,0.28)',
+    },
+  ],
+  [
+    ['cellphones'],
+    {
+      key: 'cellphones',
+      label: 'CellphoneS',
+      monogram: 'S',
+      bg: '#b91c1c',
+      fg: '#fafafa',
+      border: 'rgba(255,255,255,0.14)',
+    },
+  ],
+  [
+    ['fptshop', 'fpt'],
+    {
+      key: 'fptshop',
+      label: 'FPT Shop',
+      monogram: 'F',
+      bg: '#b91c1c',
+      fg: '#fafafa',
+      border: 'rgba(255,255,255,0.14)',
+    },
+  ],
+  [
+    ['tgdd', 'thegioididong'],
+    {
+      key: 'tgdd',
+      label: 'The Gioi Di Dong',
+      monogram: 'TG',
+      bg: '#fbbf24',
+      fg: '#09090b',
+      border: 'rgba(251,191,36,0.55)',
+    },
+  ],
+  [
+    ['dienmayxanh', 'dmx'],
+    {
+      key: 'dienmayxanh',
+      label: 'Dien May Xanh',
+      monogram: 'DM',
+      bg: '#1d4ed8',
+      fg: '#fafafa',
+      border: 'rgba(255,255,255,0.14)',
+    },
+  ],
+  [
+    ['topzone'],
+    {
+      key: 'topzone',
+      label: 'TopZone',
+      monogram: 'TZ',
+      bg: '#27272a',
+      fg: '#fafafa',
+      border: 'rgba(255,255,255,0.25)',
+    },
+  ],
+  [
+    ['viettelstore', 'viettel'],
+    {
+      key: 'viettelstore',
+      label: 'Viettel Store',
+      monogram: 'VT',
+      bg: '#be123c',
+      fg: '#fafafa',
+      border: 'rgba(255,255,255,0.14)',
+    },
+  ],
+  [
+    ['hoangha', 'hoanghamobile'],
+    {
+      key: 'hoangha',
+      label: 'Hoang Ha',
+      monogram: 'HH',
+      bg: '#047857',
+      fg: '#fafafa',
+      border: 'rgba(255,255,255,0.14)',
+    },
+  ],
+  [
+    ['didongviet', 'ddv'],
+    {
+      key: 'didongviet',
+      label: 'Di Dong Viet',
+      monogram: 'DD',
+      bg: '#b91c1c',
+      fg: '#fafafa',
+      border: 'rgba(255,255,255,0.14)',
+    },
+  ],
+  [
+    ['phongvu'],
+    {
+      key: 'phongvu',
+      label: 'Phong Vu',
+      monogram: 'PV',
+      bg: '#1d4ed8',
+      fg: '#fafafa',
+      border: 'rgba(255,255,255,0.14)',
+    },
+  ],
+  [
+    ['gearvn'],
+    {
+      key: 'gearvn',
+      label: 'GearVN',
+      monogram: 'GV',
+      bg: '#b91c1c',
+      fg: '#fafafa',
+      border: 'rgba(255,255,255,0.14)',
+    },
+  ],
+  [
+    ['nguyenkim'],
+    {
+      key: 'nguyenkim',
+      label: 'Nguyen Kim',
+      monogram: 'NK',
+      bg: '#b91c1c',
+      fg: '#fafafa',
+      border: 'rgba(255,255,255,0.14)',
+    },
+  ],
+  [
+    ['shopdunk'],
+    {
+      key: 'shopdunk',
+      label: 'ShopDunk',
+      monogram: 'SD',
+      bg: '#3f3f46',
+      fg: '#fafafa',
+      border: 'rgba(255,255,255,0.2)',
+    },
+  ],
+  [
+    ['hacom', 'hanoicomputer'],
+    {
+      key: 'hacom',
+      label: 'HACOM',
+      monogram: 'HC',
+      bg: '#b91c1c',
+      fg: '#fafafa',
+      border: 'rgba(255,255,255,0.14)',
+    },
+  ],
+  [
+    ['clickbuy'],
+    {
+      key: 'clickbuy',
+      label: 'Clickbuy',
+      monogram: 'CB',
+      bg: '#b91c1c',
+      fg: '#fafafa',
+      border: 'rgba(255,255,255,0.14)',
+    },
+  ],
+  [
+    ['pico'],
+    {
+      key: 'pico',
+      label: 'Pico',
+      monogram: 'PC',
+      bg: '#1d4ed8',
+      fg: '#fafafa',
+      border: 'rgba(255,255,255,0.14)',
+    },
+  ],
+  [
+    ['mediamart'],
+    {
+      key: 'mediamart',
+      label: 'MediaMart',
+      monogram: 'MM',
+      bg: '#be185d',
+      fg: '#fafafa',
+      border: 'rgba(255,255,255,0.14)',
+    },
+  ],
+  [
+    ['memoryzone'],
+    {
+      key: 'memoryzone',
+      label: 'MemoryZone',
+      monogram: 'MZ',
+      bg: '#0369a1',
+      fg: '#fafafa',
+      border: 'rgba(255,255,255,0.14)',
+    },
+  ],
+  [
+    ['anphatpc', 'anphat'],
+    {
+      key: 'anphatpc',
+      label: 'An Phat PC',
+      monogram: 'AP',
+      bg: '#0369a1',
+      fg: '#fafafa',
+      border: 'rgba(255,255,255,0.14)',
+    },
+  ],
+];
+
+const EXTENSION_STORE_BRAND_MAP = new Map<string, ExtensionStoreBrand>();
+for (const [aliases, meta] of EXTENSION_STORE_BRAND_ENTRIES) {
+  for (const alias of aliases) {
+    EXTENSION_STORE_BRAND_MAP.set(alias, meta);
+  }
+}
+
+function normalizeExtensionBrandKey(raw: unknown): string {
+  const cleaned = safeString(raw, 80).trim().toLowerCase();
+  if (!cleaned || UNSAFE_OBJECT_KEYS.has(cleaned)) return '';
+  const key = cleaned
+    .replace(/^https?:\/\//, '')
+    .replace(/^www\./, '')
+    .split('/')[0]!
+    .replace(/\.(?:com\.vn|vn|com|net|org)$/i, '')
+    .replace(/[^a-z0-9]/g, '');
+  if (!key || UNSAFE_OBJECT_KEYS.has(key)) return '';
+  return key;
+}
+
+function buildFallbackStoreMonogram(label: string): string {
+  const ascii = label
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .replace(/[\u0110\u0111]/g, 'D');
+  const words = ascii
+    .split(/\s+/)
+    .map((w) => w.replace(/[^A-Za-z0-9]/g, ''))
+    .filter(Boolean);
+  if (words.length >= 2) {
+    return `${words[0]![0] ?? ''}${words[1]![0] ?? ''}`.toUpperCase();
+  }
+  const single = words[0] ?? 'ST';
+  return single.slice(0, 2).toUpperCase();
 }
 
 /**
- * Seller channel pill from Open-Core rules, deduplicating against
- * `officialBadgeHtml()` so official merchants never render redundant pills.
+ * Resolves the compact fallback brand monogram and dark-theme palette for a
+ * platform or merchant name (DOS/Rate#3819).
  */
-export function renderOfferChannelBadgeHtml(
+export function resolveExtensionStoreBrand(
+  platform: unknown,
+  merchantName?: unknown
+): ExtensionStoreBrand {
+  const key = normalizeExtensionBrandKey(platform);
+  if (key) {
+    const known = EXTENSION_STORE_BRAND_MAP.get(key);
+    if (known) return known;
+  }
+  const safeName = safeString(merchantName, 80).trim();
+  const safePlat = safeString(platform, 64).trim();
+  const fallbackSource =
+    (safeName && !UNSAFE_OBJECT_KEYS.has(safeName.toLowerCase())
+      ? safeName
+      : '') ||
+    (safePlat && !UNSAFE_OBJECT_KEYS.has(safePlat.toLowerCase())
+      ? safePlat
+      : '') ||
+    'Store';
+  return {
+    key: key || 'store',
+    label: fallbackSource,
+    monogram: buildFallbackStoreMonogram(fallbackSource),
+    bg: '#3f3f46',
+    fg: '#fafafa',
+    border: 'rgba(255,255,255,0.18)',
+  };
+}
+
+function verifiedStoreLabel(): string {
+  return 'Verified';
+}
+
+export function officialBadgeHtml(): string {
+  return `<span class="offer-mark offer-mark-best" data-merchant-badge="official"><span aria-hidden="true">✓ </span>${escapeHtml(t('officialStore'))}</span>`;
+}
+
+export function verifiedStoreBadgeHtml(): string {
+  return `<span class="offer-mark offer-mark-info" data-merchant-badge="verified" data-merchant-verified="true"><span aria-hidden="true">✓ </span>${escapeHtml(verifiedStoreLabel())}</span>`;
+}
+
+interface OfferBadgeSpec {
+  readonly kind:
+    | 'authorized_vat'
+    | 'official_mall'
+    | 'official'
+    | 'verified'
+    | 'origin_vna'
+    | 'origin_imported'
+    | 'cheapest'
+    | 'mark_warn'
+    | 'mark_muted';
+  readonly className: string;
+  readonly label: string;
+  readonly checkmark: boolean;
+  readonly merchantBadge:
+    'authorized_vat' | 'official_mall' | 'official' | 'verified' | null;
+  readonly verified: boolean;
+}
+
+function makeOfferBadgeSpec(spec: {
+  kind: OfferBadgeSpec['kind'];
+  className: string;
+  label: string;
+  checkmark?: boolean;
+  merchantBadge?: OfferBadgeSpec['merchantBadge'];
+  verified?: boolean;
+}): OfferBadgeSpec {
+  const out = Object.create(null) as Record<string, unknown>;
+  const rawMerchantBadge = safeGetOwn(spec, 'merchantBadge');
+  setOwnProperty(out, 'kind', safeGetOwn(spec, 'kind'));
+  setOwnProperty(out, 'className', safeGetOwn(spec, 'className'));
+  setOwnProperty(out, 'label', safeGetOwn(spec, 'label'));
+  setOwnProperty(out, 'checkmark', safeGetOwn(spec, 'checkmark') === true);
+  setOwnProperty(
+    out,
+    'merchantBadge',
+    typeof rawMerchantBadge === 'string' ? rawMerchantBadge : null
+  );
+  setOwnProperty(out, 'verified', safeGetOwn(spec, 'verified') === true);
+  return out as unknown as OfferBadgeSpec;
+}
+
+function resolveOfferChannelBadgeSpec(
   off: Pick<ExtensionOfferItem, 'platform' | 'title' | 'merchant'>
-): string {
-  if (!isPlainRecord(off)) return '';
+): OfferBadgeSpec | null {
+  if (!isPlainRecord(off)) return null;
   const safeTitle = safeString(safeGetOwn(off, 'title'), MAX_PANEL_TEXT_LENGTH);
   const rawPlatform = safeGetOwn(off, 'platform');
   const safePlatform =
     typeof rawPlatform === 'string' ? safeString(rawPlatform, 64) : undefined;
   const rawMerchant = safeGetOwn(off, 'merchant');
   const isOfficial = safeGetOwn(rawMerchant, 'is_official') === true;
+  const isVerified =
+    safeGetOwn(rawMerchant, 'is_verified') === true ||
+    safeGetOwn(rawMerchant, 'verified') === true;
   const merchantName = safeString(
     safeGetOwn(rawMerchant, 'name'),
     MAX_PANEL_SHORT_TEXT_LENGTH
   );
   const origin = detectProductOrigin(safeTitle);
+  if (origin === 'imported') {
+    return null;
+  }
   const channel = classifySellerChannel({
     platform: safePlatform,
     isOfficial,
@@ -570,15 +958,100 @@ export function renderOfferChannelBadgeHtml(
     title: safeTitle,
   });
   if (channel === 'authorized_vat') {
-    return `<span class="offer-mark offer-mark-best">${escapeHtml(t('offerChannelAuthorizedVat'))}</span>`;
+    return makeOfferBadgeSpec({
+      kind: 'authorized_vat',
+      className: 'offer-mark offer-mark-best',
+      label: t('offerChannelAuthorizedVat'),
+      checkmark: true,
+      merchantBadge: 'authorized_vat',
+      verified: isVerified,
+    });
   }
   if (channel === 'official_mall') {
-    return `<span class="offer-mark offer-mark-best">${escapeHtml(t('offerChannelOfficialMall'))}</span>`;
+    return makeOfferBadgeSpec({
+      kind: 'official_mall',
+      className: 'offer-mark offer-mark-best',
+      label: t('offerChannelOfficialMall'),
+      checkmark: true,
+      merchantBadge: 'official_mall',
+      verified: isVerified,
+    });
   }
-  if (isOfficial && origin !== 'imported') {
-    return officialBadgeHtml();
+  if (isOfficial) {
+    return makeOfferBadgeSpec({
+      kind: 'official',
+      className: 'offer-mark offer-mark-best',
+      label: t('officialStore'),
+      checkmark: true,
+      merchantBadge: 'official',
+      verified: isVerified,
+    });
   }
-  return '';
+  if (isVerified) {
+    return makeOfferBadgeSpec({
+      kind: 'verified',
+      className: 'offer-mark offer-mark-info',
+      label: verifiedStoreLabel(),
+      checkmark: true,
+      merchantBadge: 'verified',
+      verified: true,
+    });
+  }
+  return null;
+}
+
+function renderOfferBadgeSpecHtml(spec: OfferBadgeSpec): string {
+  const merchantBadge = safeGetOwn(spec, 'merchantBadge');
+  const badgeAttr =
+    typeof merchantBadge === 'string' && merchantBadge.length > 0
+      ? ` data-merchant-badge="${escapeHtml(merchantBadge)}"`
+      : '';
+  const verifiedAttr =
+    safeGetOwn(spec, 'verified') === true
+      ? ' data-merchant-verified="true"'
+      : '';
+  const checkHtml =
+    safeGetOwn(spec, 'checkmark') === true
+      ? '<span aria-hidden="true">✓ </span>'
+      : '';
+  return `<span class="${escapeHtml(spec.className)}"${badgeAttr}${verifiedAttr}>${checkHtml}${escapeHtml(spec.label)}</span>`;
+}
+
+/**
+ * Seller channel & verified store pill from Open-Core rules, deduplicating
+ * against `officialBadgeHtml()` so official/verified merchants never render
+ * redundant pills (DOS/Rate#1897, #3819).
+ */
+export function renderOfferChannelBadgeHtml(
+  off: Pick<ExtensionOfferItem, 'platform' | 'title' | 'merchant'>
+): string {
+  const spec = resolveOfferChannelBadgeSpec(off);
+  if (!spec) return '';
+  return renderOfferBadgeSpecHtml(spec);
+}
+
+function resolveOfferOriginBadgeSpec(
+  off: Pick<ExtensionOfferItem, 'title'>
+): OfferBadgeSpec | null {
+  if (!isPlainRecord(off)) return null;
+  const origin = detectProductOrigin(
+    safeString(safeGetOwn(off, 'title'), MAX_PANEL_TEXT_LENGTH)
+  );
+  if (origin === 'official_vna') {
+    return makeOfferBadgeSpec({
+      kind: 'origin_vna',
+      className: 'offer-mark offer-mark-info',
+      label: t('offerOriginOfficialVna'),
+    });
+  }
+  if (origin === 'imported') {
+    return makeOfferBadgeSpec({
+      kind: 'origin_imported',
+      className: 'offer-mark offer-mark-warn',
+      label: t('offerOriginImported'),
+    });
+  }
+  return null;
 }
 
 /**
@@ -588,27 +1061,329 @@ export function renderOfferChannelBadgeHtml(
 export function renderOfferOriginBadgeHtml(
   off: Pick<ExtensionOfferItem, 'title'>
 ): string {
-  if (!isPlainRecord(off)) return '';
-  const origin = detectProductOrigin(
-    safeString(safeGetOwn(off, 'title'), MAX_PANEL_TEXT_LENGTH)
-  );
-  if (origin === 'official_vna') {
-    return `<span class="offer-mark offer-mark-info">${escapeHtml(t('offerOriginOfficialVna'))}</span>`;
-  }
-  if (origin === 'imported') {
-    return `<span class="offer-mark offer-mark-warn">${escapeHtml(t('offerOriginImported'))}</span>`;
-  }
-  return '';
+  const spec = resolveOfferOriginBadgeSpec(off);
+  return spec ? renderOfferBadgeSpecHtml(spec) : '';
 }
 
-function renderOfferRowHtml(
+const BOUND_LOGO_FALLBACK_TARGETS = new WeakSet<object>();
+
+/**
+ * Switches a broken `<img data-merchant-logo-img="true">` into its companion
+ * monogram fallback without relying on inline `onerror` handlers (MV3 CSP
+ * compliant, DOS/Rate#3819).
+ */
+export function applyMerchantLogoFallbackToImage(imgEl: unknown): boolean {
+  if (!imgEl || typeof imgEl !== 'object') return false;
+  try {
+    const el = imgEl as {
+      getAttribute?: (name: string) => string | null;
+      setAttribute?: (name: string, value: string) => void;
+      style?: { display?: string; background?: string; borderColor?: string };
+      parentElement?: {
+        getAttribute?: (name: string) => string | null;
+        setAttribute?: (name: string, value: string) => void;
+        style?: { background?: string; borderColor?: string };
+        querySelector?: (selector: string) => {
+          style?: { display?: string };
+          removeAttribute?: (name: string) => void;
+        } | null;
+      } | null;
+    };
+    if (
+      typeof el.getAttribute !== 'function' ||
+      el.getAttribute('data-merchant-logo-img') !== 'true'
+    ) {
+      return false;
+    }
+    if (el.style) {
+      el.style.display = 'none';
+    }
+    if (typeof el.setAttribute === 'function') {
+      el.setAttribute('aria-hidden', 'true');
+      el.setAttribute('data-merchant-logo-failed', 'true');
+    }
+    const container = el.parentElement;
+    if (container && typeof container === 'object') {
+      if (typeof container.setAttribute === 'function') {
+        container.setAttribute('data-merchant-avatar', 'fallback');
+      }
+      if (container.style) {
+        container.style.background = 'transparent';
+        container.style.borderColor = 'transparent';
+      }
+      const fallback =
+        typeof container.querySelector === 'function'
+          ? container.querySelector('[data-merchant-avatar-fallback="true"]')
+          : null;
+      if (fallback && typeof fallback === 'object' && fallback.style) {
+        fallback.style.display = 'inline-flex';
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Registers an idempotent capture-phase `error` listener on a Document or
+ * container element so broken merchant logos gracefully reveal their platform
+ * monogram fallback under strict MV3 CSP (DOS/Rate#3819).
+ */
+export function bindMerchantLogoErrorFallback(target: unknown): boolean {
+  if (!target || typeof target !== 'object') return false;
+  try {
+    const node = target as {
+      addEventListener?: (
+        type: string,
+        listener: (event: unknown) => void,
+        options?: boolean | AddEventListenerOptions
+      ) => void;
+      querySelectorAll?: (selector: string) => ArrayLike<unknown>;
+    };
+    if (typeof node.querySelectorAll === 'function') {
+      const imgs = node.querySelectorAll('img[data-merchant-logo-img="true"]');
+      const len =
+        imgs &&
+        typeof imgs.length === 'number' &&
+        Number.isSafeInteger(imgs.length)
+          ? Math.min(imgs.length, MAX_OFFERS_FOR_PANEL)
+          : 0;
+      for (let i = 0; i < len; i += 1) {
+        try {
+          const img = imgs[i] as {
+            complete?: unknown;
+            naturalWidth?: unknown;
+          } | null;
+          if (img && img.complete === true && img.naturalWidth === 0) {
+            applyMerchantLogoFallbackToImage(img);
+          }
+        } catch {
+          // Ignore throwing element getters in mocked DOM lists.
+        }
+      }
+    }
+    if (BOUND_LOGO_FALLBACK_TARGETS.has(target)) {
+      return true;
+    }
+    if (typeof node.addEventListener !== 'function') {
+      return false;
+    }
+    node.addEventListener(
+      'error',
+      (event: unknown) => {
+        try {
+          const evTarget =
+            event && typeof event === 'object'
+              ? (event as { target?: unknown }).target
+              : null;
+          applyMerchantLogoFallbackToImage(evTarget);
+        } catch {
+          // Ignore malformed error events.
+        }
+      },
+      true
+    );
+    BOUND_LOGO_FALLBACK_TARGETS.add(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function ensureDocumentLogoErrorFallback(): void {
+  try {
+    if (typeof document !== 'undefined' && document) {
+      bindMerchantLogoErrorFallback(document);
+    }
+  } catch {
+    // Pure non-DOM runtime or throwing global document mock.
+  }
+}
+
+/**
+ * Renders the compact 24x24 merchant logo tile HTML with a CSP-safe hidden
+ * monogram fallback (zero inline `onerror`), or direct monogram fallback when
+ * `logo_url` is absent or rejected by `sanitizeMerchantLogoUrl` (DOS/Rate#3819).
+ */
+export function renderMerchantAvatarHtml(
+  merchant: unknown,
+  platform: unknown
+): string {
+  const merchantObj = isPlainRecord(merchant) ? merchant : null;
+  const merchantName = safeString(
+    safeGetOwn(merchantObj, 'name'),
+    MAX_PANEL_SHORT_TEXT_LENGTH
+  ).trim();
+  const safeLogoUrl = sanitizeMerchantLogoUrl(
+    safeGetOwn(merchantObj, 'logo_url')
+  );
+  const brand = resolveExtensionStoreBrand(platform, merchantName);
+
+  if (!safeLogoUrl) {
+    return `<span aria-hidden="true" data-merchant-avatar="fallback" data-store-brand="${escapeHtml(brand.key)}" style="display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:6px;flex-shrink:0;font-size:10px;font-weight:700;line-height:1;letter-spacing:-0.02em;user-select:none;border:1px solid ${brand.border};background:${brand.bg};color:${brand.fg};">${escapeHtml(brand.monogram)}</span>`;
+  }
+
+  const safeAlt = safeString(merchantName || brand.label, 120).trim();
+  return `<span data-merchant-avatar="logo" data-store-brand="${escapeHtml(brand.key)}" style="position:relative;display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:6px;overflow:hidden;flex-shrink:0;border:1px solid #2a2f3a;background:#ffffff;"><span aria-hidden="true" data-merchant-avatar-fallback="true" style="display:none;align-items:center;justify-content:center;width:100%;height:100%;border-radius:5px;font-size:10px;font-weight:700;line-height:1;letter-spacing:-0.02em;user-select:none;border:1px solid ${brand.border};background:${brand.bg};color:${brand.fg};">${escapeHtml(brand.monogram)}</span><img src="${escapeHtml(safeLogoUrl)}" alt="${escapeHtml(safeAlt)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-merchant-logo-img="true" style="display:block;width:100%;height:100%;object-fit:contain;padding:2px;" /></span>`;
+}
+
+/**
+ * Builds the compact 24x24 merchant logo tile using safe DOM APIs (zero
+ * `innerHTML`) with `referrerPolicy = 'no-referrer'`, `loading = 'lazy'`,
+ * `decoding = 'async'`, and a CSP-safe `error` listener fallback (DOS/Rate#3819).
+ */
+export function buildMerchantAvatarElement(
+  merchant: unknown,
+  platform: unknown,
+  doc?: Document | null
+): HTMLSpanElement | null {
+  try {
+    const targetDoc =
+      doc ?? (typeof document !== 'undefined' ? document : null);
+    if (!targetDoc || typeof targetDoc.createElement !== 'function') {
+      return null;
+    }
+    const merchantObj = isPlainRecord(merchant) ? merchant : null;
+    const merchantName = safeString(
+      safeGetOwn(merchantObj, 'name'),
+      MAX_PANEL_SHORT_TEXT_LENGTH
+    ).trim();
+    const safeLogoUrl = sanitizeMerchantLogoUrl(
+      safeGetOwn(merchantObj, 'logo_url')
+    );
+    const brand = resolveExtensionStoreBrand(platform, merchantName);
+
+    if (!safeLogoUrl) {
+      const fallback = targetDoc.createElement('span');
+      fallback.setAttribute('aria-hidden', 'true');
+      fallback.setAttribute('data-merchant-avatar', 'fallback');
+      fallback.setAttribute('data-store-brand', brand.key);
+      fallback.style.display = 'inline-flex';
+      fallback.style.alignItems = 'center';
+      fallback.style.justifyContent = 'center';
+      fallback.style.width = '24px';
+      fallback.style.height = '24px';
+      fallback.style.borderRadius = '6px';
+      fallback.style.flexShrink = '0';
+      fallback.style.fontSize = '10px';
+      fallback.style.fontWeight = '700';
+      fallback.style.lineHeight = '1';
+      fallback.style.letterSpacing = '-0.02em';
+      fallback.style.userSelect = 'none';
+      fallback.style.border = `1px solid ${brand.border}`;
+      fallback.style.background = brand.bg;
+      fallback.style.color = brand.fg;
+      fallback.textContent = brand.monogram;
+      return fallback;
+    }
+
+    const wrapper = targetDoc.createElement('span');
+    wrapper.setAttribute('data-merchant-avatar', 'logo');
+    wrapper.setAttribute('data-store-brand', brand.key);
+    wrapper.style.position = 'relative';
+    wrapper.style.display = 'inline-flex';
+    wrapper.style.alignItems = 'center';
+    wrapper.style.justifyContent = 'center';
+    wrapper.style.width = '24px';
+    wrapper.style.height = '24px';
+    wrapper.style.borderRadius = '6px';
+    wrapper.style.overflow = 'hidden';
+    wrapper.style.flexShrink = '0';
+    wrapper.style.border = '1px solid #2a2f3a';
+    wrapper.style.background = '#ffffff';
+
+    const fallback = targetDoc.createElement('span');
+    fallback.setAttribute('aria-hidden', 'true');
+    fallback.setAttribute('data-merchant-avatar-fallback', 'true');
+    fallback.style.display = 'none';
+    fallback.style.alignItems = 'center';
+    fallback.style.justifyContent = 'center';
+    fallback.style.width = '100%';
+    fallback.style.height = '100%';
+    fallback.style.borderRadius = '5px';
+    fallback.style.fontSize = '10px';
+    fallback.style.fontWeight = '700';
+    fallback.style.lineHeight = '1';
+    fallback.style.letterSpacing = '-0.02em';
+    fallback.style.userSelect = 'none';
+    fallback.style.border = `1px solid ${brand.border}`;
+    fallback.style.background = brand.bg;
+    fallback.style.color = brand.fg;
+    fallback.textContent = brand.monogram;
+
+    const img = targetDoc.createElement('img');
+    const safeAlt = safeString(merchantName || brand.label, 120).trim();
+    // Apply privacy, lazy-loading, styling, and error fallback listener BEFORE
+    // assigning `src` so the browser never initiates an eager/default-referrer
+    // fetch or races an immediate load error.
+    img.alt = safeAlt;
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    img.referrerPolicy = 'no-referrer';
+    img.setAttribute('alt', safeAlt);
+    img.setAttribute('loading', 'lazy');
+    img.setAttribute('decoding', 'async');
+    img.setAttribute('referrerpolicy', 'no-referrer');
+    img.setAttribute('data-merchant-logo-img', 'true');
+    img.style.display = 'block';
+    img.style.width = '100%';
+    img.style.height = '100%';
+    img.style.objectFit = 'contain';
+    img.style.padding = '2px';
+
+    const onImgError = () => {
+      try {
+        img.style.display = 'none';
+        img.setAttribute('aria-hidden', 'true');
+        img.setAttribute('data-merchant-logo-failed', 'true');
+        wrapper.setAttribute('data-merchant-avatar', 'fallback');
+        wrapper.style.background = 'transparent';
+        wrapper.style.borderColor = 'transparent';
+        fallback.style.display = 'inline-flex';
+      } catch {
+        // Ignore throwing DOM mocks during error fallback.
+      }
+    };
+    if (typeof img.addEventListener === 'function') {
+      img.addEventListener('error', onImgError);
+    }
+    img.src = safeLogoUrl;
+    wrapper.appendChild(fallback);
+    wrapper.appendChild(img);
+    if (img.complete === true && img.naturalWidth === 0) {
+      onImgError();
+    }
+    return wrapper;
+  } catch {
+    return null;
+  }
+}
+
+interface ResolvedOfferViewModel {
+  readonly muted: boolean;
+  readonly soldOut: boolean;
+  readonly platformRaw: unknown;
+  readonly platformText: string;
+  readonly merchantObj: Record<string, unknown> | null;
+  readonly merchantName: string;
+  readonly star: string | null;
+  readonly riskLabel: string;
+  readonly isHighTrust: boolean;
+  readonly badges: OfferBadgeSpec[];
+  readonly offerUrlRaw: unknown;
+  readonly formattedPrice: string;
+}
+
+function resolveOfferViewModel(
   rawOff: ExtensionOfferItem,
   cheapest: boolean,
   locale: string,
   fallbackCurrency?: string | null
-): string {
-  if (!isPlainRecord(rawOff)) return '';
+): ResolvedOfferViewModel | null {
+  if (!isPlainRecord(rawOff)) return null;
   const marks = offerMarkItems(rawOff);
+  const soldOut = isOfferSoldOut(rawOff);
   const muted = !isOfferBuyable(rawOff);
   const star = ratingStarText(safeGetOwn(rawOff, 'rating_star'), locale);
   const rawMerchant = safeGetOwn(rawOff, 'merchant');
@@ -633,74 +1408,255 @@ function renderOfferRowHtml(
     'name',
     safeString(safeGetOwn(merchantObj, 'name'), MAX_PANEL_SHORT_TEXT_LENGTH)
   );
+  const isHighTrust = merchantTrustColor(cleanMerchant) === '#34d399';
+  const platformRaw = safeGetOwn(rawOff, 'platform');
+  const platformText = safeString(platformRaw, 64).toUpperCase();
   const off = Object.create(null) as { merchant: typeof cleanMerchant };
   setOwnProperty(off, 'merchant', cleanMerchant);
-  const isHighTrust = merchantTrustColor(off.merchant) === '#34d399';
-  const platformText = safeString(
-    safeGetOwn(rawOff, 'platform'),
-    64
-  ).toUpperCase();
-  const meta = [
-    escapeHtml(platformText),
-    star,
-    // The combined score, as the product page labels it (DOS/Rate#1280).
-    // No score at all: "no data yet", never 0/100 (DOS/Rate#1484).
-    escapeHtml(
-      off.merchant.risk_score == null
-        ? t('offerCombinedRiskNoData')
-        : t('offerCombinedRisk', [
-            formatSafeNumber(
-              off.merchant.risk_score,
-              { min: 0, max: 100 },
-              locale
-            ),
-          ])
-    ),
-    ...(isHighTrust
-      ? [
-          `<span class="offer-trust-high">${escapeHtml(t('offerHighTrust'))}</span>`,
-        ]
-      : []),
-  ].filter(Boolean);
-  const channelBadgeHtml = renderOfferChannelBadgeHtml(rawOff);
-  const originBadgeHtml = renderOfferOriginBadgeHtml(rawOff);
-  const marksHtml = [
-    ...(cheapest
-      ? [
-          `<span class="offer-mark offer-mark-best">${escapeHtml(t('offerCheapest'))}</span>`,
-        ]
-      : []),
-    ...marks.map(
-      (m) =>
-        `<span class="offer-mark ${m.warn ? 'offer-mark-warn' : 'offer-mark-muted'}">${escapeHtml(m.text)}</span>`
-    ),
-  ].join(' ');
-  const shopBadgesHtml = [channelBadgeHtml, originBadgeHtml, marksHtml]
-    .filter(Boolean)
-    .join(' ');
-  const priceTitle = isOfferSoldOut(rawOff)
-    ? ` title="${escapeHtml(t('offerLastSeenPrice'))}"`
-    : '';
-  const offerUrl = safeGetOwn(rawOff, 'url');
+  // The combined score, as the product page labels it (DOS/Rate#1280).
+  // No score at all: "no data yet", never 0/100 (DOS/Rate#1484).
+  const riskLabel =
+    off.merchant.risk_score == null
+      ? t('offerCombinedRiskNoData')
+      : t('offerCombinedRisk', [
+          formatSafeNumber(
+            off.merchant.risk_score,
+            { min: 0, max: 100 },
+            locale
+          ),
+        ]);
+  const badges: OfferBadgeSpec[] = [];
+  const channelBadge = resolveOfferChannelBadgeSpec(rawOff);
+  if (channelBadge) badges.push(channelBadge);
+  const originBadge = resolveOfferOriginBadgeSpec(rawOff);
+  if (originBadge) badges.push(originBadge);
+  if (cheapest) {
+    badges.push(
+      makeOfferBadgeSpec({
+        kind: 'cheapest',
+        className: 'offer-mark offer-mark-best',
+        label: t('offerCheapest'),
+      })
+    );
+  }
+  for (const m of marks) {
+    badges.push(
+      makeOfferBadgeSpec({
+        kind: m.warn ? 'mark_warn' : 'mark_muted',
+        className: `offer-mark ${m.warn ? 'offer-mark-warn' : 'offer-mark-muted'}`,
+        label: m.text,
+      })
+    );
+  }
   const offerPrice = safePositivePrice(safeGetOwn(rawOff, 'price_current'));
   const rawOfferCurrency = safeGetOwn(rawOff, 'currency');
   const offerCurrency =
     typeof rawOfferCurrency === 'string'
       ? safeString(rawOfferCurrency, 16)
       : fallbackCurrency;
+  return {
+    muted,
+    soldOut,
+    platformRaw,
+    platformText,
+    merchantObj,
+    merchantName: cleanMerchant.name,
+    star,
+    riskLabel,
+    isHighTrust,
+    badges,
+    offerUrlRaw: safeGetOwn(rawOff, 'url'),
+    formattedPrice: formatSafeExtensionPrice(offerPrice, {
+      currency: offerCurrency,
+      fallbackText: t('notAvailable'),
+      locale,
+    }),
+  };
+}
+
+export interface RenderOfferItemOptions {
+  cheapest?: boolean;
+  locale?: string;
+  fallbackCurrency?: string | null;
+  doc?: Document | null;
+}
+
+/**
+ * Renders a single sidepanel offer row using strictly safe DOM APIs (zero
+ * `innerHTML`), including sanitized HTTPS merchant logo with monogram fallback
+ * and official/verified store badge pills (DOS/Rate#3819).
+ */
+export function renderOfferItem(
+  rawOff: ExtensionOfferItem,
+  options: RenderOfferItemOptions = {}
+): HTMLDivElement | null {
+  try {
+    const safeOpts = isPlainRecord(options) ? options : null;
+    const rawDoc = safeOpts ? safeGetOwn(safeOpts, 'doc') : undefined;
+    const targetDoc =
+      rawDoc && typeof rawDoc === 'object'
+        ? (rawDoc as Document)
+        : typeof document !== 'undefined'
+          ? document
+          : null;
+    if (!targetDoc || typeof targetDoc.createElement !== 'function') {
+      return null;
+    }
+    const rawLocale = safeOpts ? safeGetOwn(safeOpts, 'locale') : undefined;
+    const locale =
+      typeof rawLocale === 'string' ? safeString(rawLocale, 32) : t('langCode');
+    const cheapest = safeOpts
+      ? safeGetOwn(safeOpts, 'cheapest') === true
+      : false;
+    const rawFallbackCurrency = safeOpts
+      ? safeGetOwn(safeOpts, 'fallbackCurrency')
+      : undefined;
+    const fallbackCurrency =
+      typeof rawFallbackCurrency === 'string'
+        ? safeString(rawFallbackCurrency, 16)
+        : null;
+
+    const vm = resolveOfferViewModel(
+      rawOff,
+      cheapest,
+      locale,
+      fallbackCurrency
+    );
+    if (!vm) return null;
+
+    const row = targetDoc.createElement('div');
+    row.className = `offer-item${vm.muted ? ' offer-item-muted' : ''}`;
+
+    const avatar = buildMerchantAvatarElement(
+      vm.merchantObj,
+      vm.platformRaw,
+      targetDoc
+    );
+    if (avatar) {
+      row.appendChild(avatar);
+    }
+
+    const main = targetDoc.createElement('div');
+    main.className = 'offer-main';
+
+    const shop = targetDoc.createElement('div');
+    shop.className = 'offer-shop';
+    if (isForeignVietnamese(vm.merchantName)) {
+      const nameSpan = targetDoc.createElement('span');
+      nameSpan.setAttribute('lang', 'vi');
+      nameSpan.textContent = vm.merchantName;
+      shop.appendChild(nameSpan);
+    } else {
+      shop.appendChild(targetDoc.createTextNode(vm.merchantName));
+    }
+
+    for (const badge of vm.badges) {
+      shop.appendChild(targetDoc.createTextNode(' '));
+      const pill = targetDoc.createElement('span');
+      pill.className = badge.className;
+      const merchantBadge = safeGetOwn(badge, 'merchantBadge');
+      if (typeof merchantBadge === 'string' && merchantBadge.length > 0) {
+        pill.setAttribute('data-merchant-badge', merchantBadge);
+      }
+      if (safeGetOwn(badge, 'verified') === true) {
+        pill.setAttribute('data-merchant-verified', 'true');
+      }
+      if (safeGetOwn(badge, 'checkmark') === true) {
+        const checkSpan = targetDoc.createElement('span');
+        checkSpan.setAttribute('aria-hidden', 'true');
+        checkSpan.textContent = '✓ ';
+        pill.appendChild(checkSpan);
+      }
+      pill.appendChild(targetDoc.createTextNode(badge.label));
+      shop.appendChild(pill);
+    }
+
+    const metaEl = targetDoc.createElement('div');
+    metaEl.className = 'offer-meta';
+    const metaParts: Array<{ text: string; highTrust?: boolean }> = [];
+    if (vm.platformText) metaParts.push({ text: vm.platformText });
+    if (vm.star) metaParts.push({ text: vm.star });
+    if (vm.riskLabel) metaParts.push({ text: vm.riskLabel });
+    if (vm.isHighTrust) {
+      metaParts.push({ text: t('offerHighTrust'), highTrust: true });
+    }
+    metaParts.forEach((part, idx) => {
+      if (idx > 0) {
+        metaEl.appendChild(targetDoc.createTextNode(' - '));
+      }
+      if (part.highTrust) {
+        const trustSpan = targetDoc.createElement('span');
+        trustSpan.className = 'offer-trust-high';
+        trustSpan.textContent = part.text;
+        metaEl.appendChild(trustSpan);
+      } else {
+        metaEl.appendChild(targetDoc.createTextNode(part.text));
+      }
+    });
+
+    main.appendChild(shop);
+    main.appendChild(metaEl);
+    row.appendChild(main);
+
+    const link = targetDoc.createElement('a');
+    const safeHref = sanitizeRawStrictHttpHref(vm.offerUrlRaw);
+    link.href = safeHref;
+    link.setAttribute('href', safeHref);
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.className = `offer-price${vm.muted ? ' offer-price-muted' : ''}`;
+    link.style.textDecoration = 'none';
+    if (vm.soldOut) {
+      link.title = t('offerLastSeenPrice');
+    }
+    link.textContent = vm.formattedPrice;
+    row.appendChild(link);
+
+    return row;
+  } catch {
+    return null;
+  }
+}
+
+function renderOfferRowHtml(
+  rawOff: ExtensionOfferItem,
+  cheapest: boolean,
+  locale: string,
+  fallbackCurrency?: string | null
+): string {
+  const vm = resolveOfferViewModel(rawOff, cheapest, locale, fallbackCurrency);
+  if (!vm) return '';
+  const avatarHtml = renderMerchantAvatarHtml(vm.merchantObj, vm.platformRaw);
+  const meta = [
+    escapeHtml(vm.platformText),
+    vm.star,
+    escapeHtml(vm.riskLabel),
+    ...(vm.isHighTrust
+      ? [
+          `<span class="offer-trust-high">${escapeHtml(t('offerHighTrust'))}</span>`,
+        ]
+      : []),
+  ].filter(Boolean);
+  const shopBadgesHtml = vm.badges
+    .map((spec) => renderOfferBadgeSpecHtml(spec))
+    .join(' ');
+  const priceTitle = vm.soldOut
+    ? ` title="${escapeHtml(t('offerLastSeenPrice'))}"`
+    : '';
   return `
-            <div class="offer-item${muted ? ' offer-item-muted' : ''}">
+            <div class="offer-item${vm.muted ? ' offer-item-muted' : ''}">
+              ${avatarHtml}
               <div class="offer-main">
                 <div class="offer-shop">
-                  ${contentTextHtml(off.merchant.name)}
+                  ${contentTextHtml(vm.merchantName)}
                   ${shopBadgesHtml}
                 </div>
                 <div class="offer-meta">
                   ${meta.join(' - ')}
                 </div>
               </div>
-              <a href="${sanitizeStrictHttpHref(offerUrl)}" target="_blank" rel="noopener noreferrer" class="offer-price${muted ? ' offer-price-muted' : ''}"${priceTitle} style="text-decoration:none;">
-                ${formatSafeExtensionPrice(offerPrice, { currency: offerCurrency, fallbackText: t('notAvailable'), locale })}
+              <a href="${sanitizeStrictHttpHref(vm.offerUrlRaw)}" target="_blank" rel="noopener noreferrer" class="offer-price${vm.muted ? ' offer-price-muted' : ''}"${priceTitle} style="text-decoration:none;">
+                ${vm.formattedPrice}
               </a>
             </div>
           `;
@@ -714,6 +1670,7 @@ export function renderOffersCardHtml(
 ): string {
   const ordered = orderOffersForPanel(offers);
   if (ordered.length === 0) return '';
+  ensureDocumentLogoErrorFallback();
   const cheapestId = cheapestBuyableOfferId(ordered);
   return `
       <div class="card">
@@ -1503,6 +2460,9 @@ export interface MerchantTrustFeedItem {
   name: string;
   slug: string | null;
   is_official: boolean;
+  is_verified?: boolean | null;
+  verified?: boolean | null;
+  logo_url?: string | null;
   /** Null when no DOSafe score is known (DOS/Rate#1465). */
   dosafe_risk_score: number | null;
   /** Null when the store has no analysed review (DOS/Rate#1258). */

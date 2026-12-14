@@ -289,3 +289,64 @@ test('V5 detail podium highlights Rank 1, renders dual 5-star badges, Compare To
     expect(summary, `${theme} axe violations`).toEqual([]);
   }
 });
+
+test('price segment and brand filters hydrate from URL, sync on selection, clear on all, and reset brand on category switch', async ({
+  page,
+}) => {
+  await page.goto('/leaderboard?cat=smartphones&segment=budget&brand=samsung');
+  await expect(page.getByTestId('leaderboard-detail-view')).toBeVisible();
+  await expect(
+    page.getByTestId('leaderboard-segment-under15m')
+  ).toHaveAttribute('aria-pressed', 'true');
+  const brandSelect = page.getByTestId('leaderboard-brand-select');
+  await expect(brandSelect).toHaveValue('Samsung');
+
+  // Selecting another brand updates ?brand= immediately while preserving ?segment=
+  await brandSelect.selectOption('Apple');
+  await expect(page).toHaveURL(/[?&]segment=budget\b/);
+  await expect(page).toHaveURL(/[?&]brand=apple\b/);
+
+  // Selecting flagship segment updates ?segment=flagship while keeping ?brand=apple
+  await page.getByTestId('leaderboard-segment-over25m').click();
+  await expect(page.getByTestId('leaderboard-segment-over25m')).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  );
+  await expect(page).toHaveURL(/[?&]segment=flagship\b/);
+  await expect(page).toHaveURL(/[?&]brand=apple\b/);
+
+  // Switching segment back to all omits ?segment= while preserving ?brand=apple
+  await page.getByTestId('leaderboard-segment-all').click();
+  await expect(page.getByTestId('leaderboard-segment-all')).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  );
+  await expect(page).not.toHaveURL(/[?&]segment=/);
+  await expect(page).toHaveURL(/[?&]brand=apple\b/);
+
+  // Switching category resets brand filter cleanly and removes ?brand= from URL
+  await page.getByTestId('category-picker-trigger').click();
+  await expect(page.getByTestId('category-picker-popover')).toBeVisible();
+  await page.getByTestId('category-picker-search').fill('Laptop');
+  await page.getByTestId('category-picker-opt-laptops').click();
+  await expect(selectedTab(page)).toContainText('Laptop & MacBook');
+  await expect(page).toHaveURL(/[?&]cat=laptops\b/);
+  await expect(page).not.toHaveURL(/[?&]brand=/);
+  await expect(brandSelect).toHaveValue('all');
+});
+
+test('invalid segment and brand URL params fall back safely to all', async ({
+  page,
+}) => {
+  await page.goto(
+    '/leaderboard?cat=smartphones&segment=bogus&brand=not-a-real-brand-xyz'
+  );
+  await expect(page.getByTestId('leaderboard-detail-view')).toBeVisible();
+  await expect(page.getByTestId('leaderboard-segment-all')).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  );
+  await expect(page.getByTestId('leaderboard-brand-select')).toHaveValue('all');
+  const bodyText = await page.locator('main').innerText();
+  expect(bodyText).not.toMatch(/\/\s*10|thang 10/i);
+});

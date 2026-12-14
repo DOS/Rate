@@ -14,9 +14,10 @@ import {
   getMasterProductCategorySlug,
   getMasterProductHref,
   resolveCompareEffectiveUserRating,
+  resolveCompareExpertRating10,
   resolveListingPriceCurrency,
 } from '@/lib/rate-domain';
-import { formatScoreFixed } from '@/lib/rating-display';
+import { expertScore10ToStars5, formatScoreFixed } from '@/lib/rating-display';
 import {
   MIN_WATCHLIST_TARGET_PRICE_PCT,
   computeWatchlistTargetPrice,
@@ -24,7 +25,10 @@ import {
   getWatchlist,
   removeWatchlistItem,
   resolveWatchlistItemCurrentPrices,
+  sanitizeWatchlistBuyerRating,
+  sanitizeWatchlistExpertScore10,
   sanitizeWatchlistPrice,
+  sanitizeWatchlistReviewCount,
   sanitizeWatchlistTargetPrice,
   subscribeWatchlist,
   upsertWatchlistItem,
@@ -76,6 +80,7 @@ import {
   toFormatLocale,
   formatPlainPercent,
 } from '@/lib/locale-format';
+import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -459,64 +464,241 @@ export interface WatchlistPortfolioStats {
   ratedCount: number;
 }
 
+const WATCHLIST_HAS_CONTROL_CHAR_RE = /\p{Cc}/u;
+const WATCHLIST_HAS_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const WATCHLIST_ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const WATCHLIST_RESERVED_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'object.prototype',
+]);
+const MAX_WATCHLIST_RAW_NUMBER_LEN = 64;
+const MAX_WATCHLIST_ADDED_AT_LEN = 64;
+const MAX_WATCHLIST_FILTER_ITEMS = 1_000;
+
+function safeIsWatchlistArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainWatchlistObject(
+  value: unknown
+): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || safeIsWatchlistArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function safeWatchlistOwnProp(obj: unknown, key: string): unknown {
+  if (!key || WATCHLIST_RESERVED_KEYS.has(key.toLowerCase())) {
+    return undefined;
+  }
+  if (!isPlainWatchlistObject(obj)) {
+    return undefined;
+  }
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeWatchlistMapGet<V>(map: unknown, key: string): V | undefined {
+  if (!map || typeof map !== 'object' || !key) return undefined;
+  try {
+    const getFn = (map as ReadonlyMap<string, V>).get;
+    if (typeof getFn !== 'function') return undefined;
+    return getFn.call(map, key);
+  } catch {
+    return undefined;
+  }
+}
+
+function safeWatchlistRecordLookup<V>(
+  record: unknown,
+  key: string
+): V | undefined {
+  return safeWatchlistOwnProp(record, key) as V | undefined;
+}
+
+function normalizeWatchlistZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function iterateOwnWatchlistEntries(
+  items: unknown,
+  maxVisited: number,
+  visitor: (entry: unknown, index: number) => void
+): void {
+  if (!safeIsWatchlistArray(items)) return;
+  let len = 0;
+  try {
+    const rawLen = items.length;
+    if (
+      typeof rawLen !== 'number' ||
+      !Number.isSafeInteger(rawLen) ||
+      rawLen <= 0
+    ) {
+      return;
+    }
+    len = rawLen;
+  } catch {
+    return;
+  }
+  let keys: string[];
+  try {
+    keys = Object.keys(items);
+  } catch {
+    return;
+  }
+  let visited = 0;
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!WATCHLIST_ARRAY_INDEX_RE.test(key)) continue;
+    const idx = Number(key);
+    if (!Number.isSafeInteger(idx) || idx < 0 || idx >= len) continue;
+    visited += 1;
+    if (visited > maxVisited) break;
+    let entry: unknown;
+    try {
+      entry = items[idx];
+    } catch {
+      continue;
+    }
+    visitor(entry, idx);
+  }
+}
+
 export function computeWatchlistPortfolioStats(
   items: readonly WatchlistItem[],
   productBySlug: ReadonlyMap<string, MasterProduct>,
   liveDeals: Readonly<Record<string, LiveWatchlistDeal>>
 ): WatchlistPortfolioStats {
-  return items.reduce<WatchlistPortfolioStats>(
-    (acc, item) => {
-      const liveProd = productBySlug.get(item.slug);
-      const liveDeal = liveDeals[item.slug];
-      const isOrg = isWatchlistOrganizationEntity(liveProd, item.categoryPath);
-      const itemCurrency = resolveWatchlistItemCurrency(item, liveProd);
-      const userR = liveProd ? resolveCompareEffectiveUserRating(liveProd) : 0;
-      if (userR > 0) {
-        acc.ratingSum =
-          (Math.round(acc.ratingSum * 1000) + Math.round(userR * 1000)) / 1000;
-        acc.ratedCount += 1;
-      }
-      if (!isOrg) {
-        const { currentMin: curMin, currentMax: curMax } =
-          resolveWatchlistItemCurrentPrices(item, liveDeal, liveProd);
-        if (itemCurrency === 'PCT') {
-          acc.pctItemCount += 1;
-          if (curMin > 0) {
-            acc.pctMinMin =
-              acc.pctMinMin > 0 ? Math.min(acc.pctMinMin, curMin) : curMin;
-            acc.pctMinMax = Math.max(acc.pctMinMax, curMin);
-          }
-          const safeTarget = sanitizeWatchlistPrice(item.targetPrice, 'PCT');
-          if (safeTarget > 0) {
-            acc.pctTargetMin =
-              acc.pctTargetMin > 0
-                ? Math.min(acc.pctTargetMin, safeTarget)
-                : safeTarget;
-            acc.pctTargetMax = Math.max(acc.pctTargetMax, safeTarget);
-          }
-        } else {
-          acc.vndItemCount += 1;
-          acc.totalMinVnd += curMin;
-          acc.totalTargetVnd += item.targetPrice;
-          acc.totalSpreadSavingsVnd += Math.max(0, curMax - curMin);
-        }
-      }
-      return acc;
-    },
-    {
-      totalMinVnd: 0,
-      totalTargetVnd: 0,
-      totalSpreadSavingsVnd: 0,
-      vndItemCount: 0,
-      pctItemCount: 0,
-      pctMinMin: 0,
-      pctMinMax: 0,
-      pctTargetMin: 0,
-      pctTargetMax: 0,
-      ratingSum: 0,
-      ratedCount: 0,
+  const acc: WatchlistPortfolioStats = {
+    totalMinVnd: 0,
+    totalTargetVnd: 0,
+    totalSpreadSavingsVnd: 0,
+    vndItemCount: 0,
+    pctItemCount: 0,
+    pctMinMin: 0,
+    pctMinMax: 0,
+    pctTargetMin: 0,
+    pctTargetMax: 0,
+    ratingSum: 0,
+    ratedCount: 0,
+  };
+
+  iterateOwnWatchlistEntries(items, MAX_WATCHLIST_FILTER_ITEMS, (rawItem) => {
+    if (!isPlainWatchlistObject(rawItem)) return;
+    const rawSlug = safeWatchlistOwnProp(rawItem, 'slug');
+    if (typeof rawSlug !== 'string' || !rawSlug) return;
+
+    const item = rawItem as unknown as WatchlistItem;
+    const rawLiveProd = safeWatchlistMapGet<MasterProduct>(
+      productBySlug,
+      rawSlug
+    );
+    const liveProd = isPlainWatchlistObject(rawLiveProd)
+      ? rawLiveProd
+      : undefined;
+    const rawLiveDeal = safeWatchlistRecordLookup<LiveWatchlistDeal>(
+      liveDeals,
+      rawSlug
+    );
+    const liveDeal = isPlainWatchlistObject(rawLiveDeal)
+      ? rawLiveDeal
+      : undefined;
+    const rawCategoryPath = safeWatchlistOwnProp(rawItem, 'categoryPath');
+    const safeCategoryPath =
+      typeof rawCategoryPath === 'string' ? rawCategoryPath : '';
+
+    let isOrg = false;
+    let itemCurrency: 'VND' | 'PCT' = 'VND';
+    try {
+      isOrg = isWatchlistOrganizationEntity(liveProd, safeCategoryPath);
+      itemCurrency = resolveWatchlistItemCurrency(
+        {
+          slug: rawSlug,
+          categoryPath: safeCategoryPath,
+          currency:
+            safeWatchlistOwnProp(rawItem, 'currency') === 'PCT'
+              ? 'PCT'
+              : safeWatchlistOwnProp(rawItem, 'currency') === 'VND'
+                ? 'VND'
+                : undefined,
+        },
+        liveProd
+      );
+    } catch {
+      return;
     }
-  );
+
+    let userR = 0;
+    try {
+      userR = liveProd
+        ? resolveCompareEffectiveUserRating(liveProd)
+        : (sanitizeWatchlistBuyerRating(
+            safeWatchlistOwnProp(rawItem, 'buyerRating')
+          ) ?? 0);
+    } catch {
+      userR = 0;
+    }
+    if (Number.isFinite(userR) && userR > 0) {
+      acc.ratingSum =
+        (Math.round(acc.ratingSum * 1000) + Math.round(userR * 1000)) / 1000;
+      acc.ratedCount += 1;
+    }
+    if (!isOrg) {
+      let curMin = 0;
+      let curMax = 0;
+      try {
+        const prices = resolveWatchlistItemCurrentPrices(
+          item,
+          liveDeal,
+          liveProd
+        );
+        curMin = prices.currentMin;
+        curMax = prices.currentMax;
+      } catch {
+        return;
+      }
+      const rawTargetPrice = safeWatchlistOwnProp(rawItem, 'targetPrice');
+      const safeTarget = sanitizeWatchlistPrice(rawTargetPrice, itemCurrency);
+      if (itemCurrency === 'PCT') {
+        acc.pctItemCount += 1;
+        if (curMin > 0) {
+          acc.pctMinMin =
+            acc.pctMinMin > 0 ? Math.min(acc.pctMinMin, curMin) : curMin;
+          acc.pctMinMax = Math.max(acc.pctMinMax, curMin);
+        }
+        if (safeTarget > 0) {
+          acc.pctTargetMin =
+            acc.pctTargetMin > 0
+              ? Math.min(acc.pctTargetMin, safeTarget)
+              : safeTarget;
+          acc.pctTargetMax = Math.max(acc.pctTargetMax, safeTarget);
+        }
+      } else {
+        acc.vndItemCount += 1;
+        acc.totalMinVnd += curMin;
+        acc.totalTargetVnd += safeTarget;
+        acc.totalSpreadSavingsVnd += Math.max(0, curMax - curMin);
+      }
+    }
+  });
+
+  return acc;
 }
 
 export function formatWatchlistPctSummaryRange(
@@ -564,6 +746,7 @@ export function addProductToLocalWatchlist(
   const resolvedHref = getMasterProductHref(p);
   const resolvedCategoryPath =
     resolvedHref.replace(`/${p.slug}`, '') || '/smartphones';
+  const productRatings = resolveWatchlistProductRatings(p);
   return upsertWatchlistItem({
     slug: p.slug,
     name: p.name,
@@ -574,7 +757,521 @@ export function addProductToLocalWatchlist(
     priceWhenAdded: minP,
     targetPrice: targetP,
     addedAt: new Date().toISOString(),
+    ...(productRatings.buyerRating !== null
+      ? { buyerRating: productRatings.buyerRating }
+      : {}),
+    ...(productRatings.reviewCount !== null && productRatings.reviewCount > 0
+      ? { reviewCount: productRatings.reviewCount }
+      : {}),
+    ...(productRatings.expertScore10 !== null
+      ? { expertScore10: productRatings.expertScore10 }
+      : {}),
   });
+}
+
+export type WatchlistFilterMode = 'all' | 'target_reached';
+export type WatchlistSortMode = 'newest' | 'biggest_drop';
+
+export interface WatchlistResolvedRatings {
+  readonly buyerRating: number | null;
+  readonly reviewCount: number | null;
+  readonly expertScore10: number | null;
+  readonly expertStars5: number | null;
+}
+
+export interface WatchlistControlsCopy {
+  readonly controlsRegionLabel: string;
+  readonly filterGroupLabel: string;
+  readonly filterAll: string;
+  readonly filterReached: string;
+  readonly sortLabel: string;
+  readonly sortNewest: string;
+  readonly sortBiggestDrop: string;
+  readonly emptyFilteredTitle: string;
+  readonly emptyFilteredBody: string;
+  readonly resetFilterBtn: string;
+}
+
+const WATCHLIST_CONTROLS_COPY: Readonly<
+  Record<'vi' | 'en' | 'cs', WatchlistControlsCopy>
+> = {
+  vi: {
+    controlsRegionLabel: 'Lọc và sắp xếp danh sách theo dõi',
+    filterGroupLabel: 'Lọc danh sách theo dõi',
+    filterAll: 'Tất cả',
+    filterReached: 'Đạt giá mục tiêu',
+    sortLabel: 'Sắp xếp',
+    sortNewest: 'Mới thêm gần đây',
+    sortBiggestDrop: 'Giảm giá nhiều nhất',
+    emptyFilteredTitle: 'Chưa có sản phẩm nào chạm giá mục tiêu',
+    emptyFilteredBody:
+      'Hệ thống vẫn đang theo dõi giá. Bạn có thể xem lại toàn bộ danh sách hoặc điều chỉnh giá mục tiêu.',
+    resetFilterBtn: 'Xem tất cả',
+  },
+  en: {
+    controlsRegionLabel: 'Filter and sort watchlist',
+    filterGroupLabel: 'Filter watchlist',
+    filterAll: 'All',
+    filterReached: 'Target reached',
+    sortLabel: 'Sort by',
+    sortNewest: 'Newest',
+    sortBiggestDrop: 'Biggest price drop',
+    emptyFilteredTitle: 'No items have reached your target price yet',
+    emptyFilteredBody:
+      'Prices are still being tracked. Show all watched items or adjust a target price.',
+    resetFilterBtn: 'Show all',
+  },
+  cs: {
+    controlsRegionLabel: 'Filtrovat a řadit sledované',
+    filterGroupLabel: 'Filtrovat sledované',
+    filterAll: 'Vše',
+    filterReached: 'Cíl dosažen',
+    sortLabel: 'Seřadit',
+    sortNewest: 'Nejnovější',
+    sortBiggestDrop: 'Největší pokles ceny',
+    emptyFilteredTitle: 'Žádná položka zatím nedosáhla cílové ceny',
+    emptyFilteredBody:
+      'Ceny dál sledujeme. Zobrazte všechny sledované položky nebo upravte cílovou cenu.',
+    resetFilterBtn: 'Zobrazit vše',
+  },
+};
+
+export function getWatchlistControlsCopy(
+  locale?: string | null
+): WatchlistControlsCopy {
+  const normalized = toFormatLocale(locale);
+  return WATCHLIST_CONTROLS_COPY[normalized] ?? WATCHLIST_CONTROLS_COPY.vi;
+}
+
+function readOwnFiniteWatchlistNumber(
+  source: unknown,
+  key: string
+): number | null {
+  const raw = safeWatchlistOwnProp(source, key);
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? normalizeWatchlistZero(raw) : null;
+  }
+  if (typeof raw === 'string') {
+    if (
+      raw.length > MAX_WATCHLIST_RAW_NUMBER_LEN ||
+      WATCHLIST_HAS_CONTROL_CHAR_RE.test(raw) ||
+      WATCHLIST_HAS_LONE_SURROGATE_RE.test(raw)
+    ) {
+      return null;
+    }
+    const trimmed = raw.trim();
+    if (!trimmed || /^[+-]?0[xbo]/i.test(trimmed)) {
+      return null;
+    }
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? normalizeWatchlistZero(parsed) : null;
+  }
+  return null;
+}
+
+export function resolveWatchlistProductReviewCount(
+  source: unknown
+): number | null {
+  if (!isPlainWatchlistObject(source)) {
+    return null;
+  }
+  // Respect #3518: explicit authentic_review_count === 0 (including -0 / "-0")
+  // means all reviews were filtered out.
+  const authentic = readOwnFiniteWatchlistNumber(
+    source,
+    'authentic_review_count'
+  );
+  if (authentic !== null && authentic >= 0) {
+    return authentic > 0
+      ? (sanitizeWatchlistReviewCount(authentic) ?? null)
+      : null;
+  }
+  const total = readOwnFiniteWatchlistNumber(source, 'total_reviews');
+  if (total !== null && total > 0) {
+    return sanitizeWatchlistReviewCount(total) ?? null;
+  }
+  const legacyCount = readOwnFiniteWatchlistNumber(source, 'review_count');
+  if (legacyCount !== null && legacyCount > 0) {
+    return sanitizeWatchlistReviewCount(legacyCount) ?? null;
+  }
+  return null;
+}
+
+export function resolveWatchlistProductRatings(
+  product?: MasterProduct | null
+): WatchlistResolvedRatings {
+  if (!isPlainWatchlistObject(product)) {
+    return {
+      buyerRating: null,
+      reviewCount: null,
+      expertScore10: null,
+      expertStars5: null,
+    };
+  }
+  let rawBuyer = 0;
+  try {
+    rawBuyer = resolveCompareEffectiveUserRating(product);
+  } catch {
+    rawBuyer = 0;
+  }
+  const buyerRating =
+    Number.isFinite(rawBuyer) && rawBuyer > 0
+      ? normalizeWatchlistZero(Math.min(5, rawBuyer))
+      : null;
+  const reviewCount =
+    buyerRating !== null ? resolveWatchlistProductReviewCount(product) : null;
+  let rawExpert: number | null = null;
+  try {
+    rawExpert = resolveCompareExpertRating10(product);
+  } catch {
+    rawExpert = null;
+  }
+  const expertStars5 =
+    rawExpert !== null ? expertScore10ToStars5(rawExpert) : null;
+  const normalizedExpert = expertStars5 !== null ? rawExpert : null;
+  return {
+    buyerRating,
+    reviewCount,
+    expertScore10: normalizedExpert,
+    expertStars5,
+  };
+}
+
+export function resolveWatchlistItemRatings(
+  item: Pick<
+    WatchlistItem,
+    'slug' | 'buyerRating' | 'reviewCount' | 'expertScore10'
+  >,
+  liveDeal?: LiveWatchlistDeal | null,
+  liveProduct?: MasterProduct | null
+): WatchlistResolvedRatings {
+  const hasLiveProduct = isPlainWatchlistObject(liveProduct);
+  const prodRatings = resolveWatchlistProductRatings(
+    hasLiveProduct ? liveProduct : null
+  );
+
+  let dealBuyer: number | null = null;
+  let dealReviewCount: number | null = null;
+  let dealAuthenticExplicitZero = false;
+  let dealExpert: number | null = null;
+  if (isPlainWatchlistObject(liveDeal)) {
+    const dealAuthentic = readOwnFiniteWatchlistNumber(
+      liveDeal,
+      'authentic_review_count'
+    );
+    if (dealAuthentic !== null && dealAuthentic === 0) {
+      dealAuthenticExplicitZero = true;
+    }
+    let rawDealBuyer = 0;
+    try {
+      rawDealBuyer = resolveCompareEffectiveUserRating(
+        liveDeal as unknown as Parameters<
+          typeof resolveCompareEffectiveUserRating
+        >[0]
+      );
+    } catch {
+      rawDealBuyer = 0;
+    }
+    if (Number.isFinite(rawDealBuyer) && rawDealBuyer > 0) {
+      dealBuyer = normalizeWatchlistZero(Math.min(5, rawDealBuyer));
+      dealReviewCount = resolveWatchlistProductReviewCount(liveDeal);
+    }
+    const rawDealExpertTen = readOwnFiniteWatchlistNumber(
+      liveDeal,
+      'expert_score_10'
+    );
+    if (
+      rawDealExpertTen !== null &&
+      rawDealExpertTen > 0 &&
+      rawDealExpertTen <= 10
+    ) {
+      dealExpert = sanitizeWatchlistExpertScore10(rawDealExpertTen) ?? null;
+    } else {
+      try {
+        dealExpert = resolveCompareExpertRating10(
+          liveDeal as unknown as Parameters<
+            typeof resolveCompareExpertRating10
+          >[0]
+        );
+      } catch {
+        dealExpert = null;
+      }
+    }
+  }
+
+  const cachedBuyer =
+    sanitizeWatchlistBuyerRating(safeWatchlistOwnProp(item, 'buyerRating')) ??
+    null;
+  const cachedReviewCount =
+    sanitizeWatchlistReviewCount(safeWatchlistOwnProp(item, 'reviewCount')) ??
+    null;
+  const cachedExpert =
+    sanitizeWatchlistExpertScore10(
+      safeWatchlistOwnProp(item, 'expertScore10')
+    ) ?? null;
+
+  const buyerRating =
+    dealBuyer ??
+    prodRatings.buyerRating ??
+    (hasLiveProduct ? null : cachedBuyer);
+  const reviewCount =
+    buyerRating === null
+      ? null
+      : dealAuthenticExplicitZero
+        ? null
+        : dealBuyer !== null
+          ? (dealReviewCount ?? prodRatings.reviewCount)
+          : prodRatings.buyerRating !== null
+            ? prodRatings.reviewCount
+            : hasLiveProduct
+              ? null
+              : cachedReviewCount;
+
+  const candidateExpert =
+    dealExpert ??
+    prodRatings.expertScore10 ??
+    (hasLiveProduct ? null : cachedExpert);
+  const expertStars5 =
+    candidateExpert !== null ? expertScore10ToStars5(candidateExpert) : null;
+  const normalizedExpert = expertStars5 !== null ? candidateExpert : null;
+
+  return {
+    buyerRating,
+    reviewCount,
+    expertScore10: normalizedExpert,
+    expertStars5,
+  };
+}
+
+export function isWatchlistItemTargetReached(
+  item: Pick<
+    WatchlistItem,
+    'slug' | 'priceWhenAdded' | 'targetPrice' | 'currency' | 'categoryPath'
+  >,
+  liveDeal?: Pick<
+    LiveWatchlistDeal,
+    'current_min_price' | 'current_max_price'
+  > | null,
+  liveProd?: MasterProduct | null
+): boolean {
+  if (!isPlainWatchlistObject(item)) return false;
+  const rawSlug = safeWatchlistOwnProp(item, 'slug');
+  if (typeof rawSlug !== 'string' || !rawSlug) return false;
+  const rawCategoryPath = safeWatchlistOwnProp(item, 'categoryPath');
+  const safeCategoryPath =
+    typeof rawCategoryPath === 'string' ? rawCategoryPath : '';
+  const rawCurrency = safeWatchlistOwnProp(item, 'currency');
+  const safeCurrency =
+    rawCurrency === 'PCT' || rawCurrency === 'VND' ? rawCurrency : undefined;
+  const safeLiveProd = isPlainWatchlistObject(liveProd) ? liveProd : null;
+  const safeLiveDeal = isPlainWatchlistObject(liveDeal) ? liveDeal : null;
+
+  try {
+    if (isWatchlistOrganizationEntity(safeLiveProd, safeCategoryPath)) {
+      return false;
+    }
+    const itemCurrency = resolveWatchlistItemCurrency(
+      {
+        slug: rawSlug,
+        currency: safeCurrency,
+        categoryPath: safeCategoryPath,
+      },
+      safeLiveProd
+    );
+    const safeTarget = sanitizeWatchlistPrice(
+      safeWatchlistOwnProp(item, 'targetPrice'),
+      itemCurrency
+    );
+    if (safeTarget <= 0) return false;
+    const safePriceWhenAdded = sanitizeWatchlistPrice(
+      safeWatchlistOwnProp(item, 'priceWhenAdded'),
+      itemCurrency
+    );
+    const { currentMin } = resolveWatchlistItemCurrentPrices(
+      {
+        priceWhenAdded: safePriceWhenAdded,
+        currency: safeCurrency,
+        categoryPath: safeCategoryPath,
+      },
+      safeLiveDeal,
+      safeLiveProd
+    );
+    return currentMin > 0 && currentMin <= safeTarget;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Signed percentage drop from `priceWhenAdded` to current lowest price:
+ * positive when price dropped, 0 when unchanged, negative when price rose,
+ * and null for non-retail organizations or items lacking a valid price pair.
+ */
+export function computeWatchlistItemDropPct(
+  item: Pick<
+    WatchlistItem,
+    'slug' | 'priceWhenAdded' | 'currency' | 'categoryPath'
+  >,
+  liveDeal?: Pick<
+    LiveWatchlistDeal,
+    'current_min_price' | 'current_max_price'
+  > | null,
+  liveProd?: MasterProduct | null
+): number | null {
+  if (!isPlainWatchlistObject(item)) return null;
+  const rawSlug = safeWatchlistOwnProp(item, 'slug');
+  if (typeof rawSlug !== 'string' || !rawSlug) return null;
+  const rawCategoryPath = safeWatchlistOwnProp(item, 'categoryPath');
+  const safeCategoryPath =
+    typeof rawCategoryPath === 'string' ? rawCategoryPath : '';
+  const rawCurrency = safeWatchlistOwnProp(item, 'currency');
+  const safeCurrency =
+    rawCurrency === 'PCT' || rawCurrency === 'VND' ? rawCurrency : undefined;
+  const safeLiveProd = isPlainWatchlistObject(liveProd) ? liveProd : null;
+  const safeLiveDeal = isPlainWatchlistObject(liveDeal) ? liveDeal : null;
+
+  try {
+    if (isWatchlistOrganizationEntity(safeLiveProd, safeCategoryPath)) {
+      return null;
+    }
+    const itemCurrency = resolveWatchlistItemCurrency(
+      {
+        slug: rawSlug,
+        currency: safeCurrency,
+        categoryPath: safeCategoryPath,
+      },
+      safeLiveProd
+    );
+    const basePrice = sanitizeWatchlistPrice(
+      safeWatchlistOwnProp(item, 'priceWhenAdded'),
+      itemCurrency
+    );
+    const { currentMin } = resolveWatchlistItemCurrentPrices(
+      {
+        priceWhenAdded: basePrice,
+        currency: safeCurrency,
+        categoryPath: safeCategoryPath,
+      },
+      safeLiveDeal,
+      safeLiveProd
+    );
+    if (basePrice <= 0 || currentMin <= 0) {
+      return null;
+    }
+    const pct = ((basePrice - currentMin) / basePrice) * 100;
+    if (!Number.isFinite(pct)) return null;
+    const rounded = Math.round(pct * 100) / 100;
+    return normalizeWatchlistZero(rounded);
+  } catch {
+    return null;
+  }
+}
+
+function parseWatchlistAddedTimestamp(addedAt: unknown): number | null {
+  if (
+    typeof addedAt !== 'string' ||
+    addedAt.length > MAX_WATCHLIST_ADDED_AT_LEN ||
+    WATCHLIST_HAS_CONTROL_CHAR_RE.test(addedAt) ||
+    WATCHLIST_HAS_LONE_SURROGATE_RE.test(addedAt)
+  ) {
+    return null;
+  }
+  const trimmed = addedAt.trim();
+  if (!trimmed) return null;
+  const ts = Date.parse(trimmed);
+  return Number.isFinite(ts) ? ts : null;
+}
+
+export function filterAndSortWatchlistItems(params: {
+  readonly items: readonly WatchlistItem[];
+  readonly filterMode: WatchlistFilterMode;
+  readonly sortMode: WatchlistSortMode;
+  readonly productBySlug: ReadonlyMap<string, MasterProduct>;
+  readonly liveDeals: Readonly<Record<string, LiveWatchlistDeal>>;
+}): WatchlistItem[] {
+  if (!isPlainWatchlistObject(params)) return [];
+  const rawItems = safeWatchlistOwnProp(params, 'items');
+  if (!safeIsWatchlistArray(rawItems)) return [];
+
+  const rawFilterMode = safeWatchlistOwnProp(params, 'filterMode');
+  const rawSortMode = safeWatchlistOwnProp(params, 'sortMode');
+  const productBySlug = safeWatchlistOwnProp(params, 'productBySlug');
+  const liveDeals = safeWatchlistOwnProp(params, 'liveDeals');
+
+  const safeFilter: WatchlistFilterMode =
+    rawFilterMode === 'target_reached' ? 'target_reached' : 'all';
+  const safeSort: WatchlistSortMode =
+    rawSortMode === 'biggest_drop' ? 'biggest_drop' : 'newest';
+
+  const decorated: Array<{
+    item: WatchlistItem;
+    originalIndex: number;
+    targetReached: boolean;
+    dropPct: number | null;
+    addedTs: number | null;
+  }> = [];
+
+  iterateOwnWatchlistEntries(
+    rawItems,
+    MAX_WATCHLIST_FILTER_ITEMS,
+    (rawItem, originalIndex) => {
+      if (!isPlainWatchlistObject(rawItem)) return;
+      const slug = safeWatchlistOwnProp(rawItem, 'slug');
+      if (typeof slug !== 'string' || !slug) return;
+      const item = rawItem as unknown as WatchlistItem;
+      const rawLiveProd = safeWatchlistMapGet<MasterProduct>(
+        productBySlug,
+        slug
+      );
+      const liveProd = isPlainWatchlistObject(rawLiveProd)
+        ? rawLiveProd
+        : undefined;
+      const rawLiveDeal = safeWatchlistRecordLookup<LiveWatchlistDeal>(
+        liveDeals,
+        slug
+      );
+      const liveDeal = isPlainWatchlistObject(rawLiveDeal)
+        ? rawLiveDeal
+        : undefined;
+      const targetReached = isWatchlistItemTargetReached(
+        item,
+        liveDeal,
+        liveProd
+      );
+      if (safeFilter === 'target_reached' && !targetReached) {
+        return;
+      }
+      decorated.push({
+        item,
+        originalIndex,
+        targetReached,
+        dropPct: computeWatchlistItemDropPct(item, liveDeal, liveProd),
+        addedTs: parseWatchlistAddedTimestamp(
+          safeWatchlistOwnProp(rawItem, 'addedAt')
+        ),
+      });
+    }
+  );
+
+  if (decorated.length === 0) return [];
+
+  decorated.sort((a, b) => {
+    if (safeSort === 'biggest_drop') {
+      if (a.dropPct !== null && b.dropPct === null) return -1;
+      if (a.dropPct === null && b.dropPct !== null) return 1;
+      if (a.dropPct !== null && b.dropPct !== null && a.dropPct !== b.dropPct) {
+        return b.dropPct - a.dropPct;
+      }
+    }
+    if (a.addedTs !== null && b.addedTs === null) return -1;
+    if (a.addedTs === null && b.addedTs !== null) return 1;
+    if (a.addedTs !== null && b.addedTs !== null && a.addedTs !== b.addedTs) {
+      return b.addedTs - a.addedTs;
+    }
+    return a.originalIndex - b.originalIndex;
+  });
+
+  return decorated.map((entry) => entry.item);
 }
 
 interface WatchlistWorkspaceProps {
@@ -594,6 +1291,10 @@ interface WatchlistWorkspaceProps {
   initialComboOptions?: Partial<Omit<ComboCartQueryState, 'items'>>;
   /** SSR/unit-test fixture override (#1883). */
   initialComboResult?: ComboCartApiPayload | null;
+  /** SSR/unit-test fixture override (#3815). */
+  initialFilterMode?: WatchlistFilterMode;
+  /** SSR/unit-test fixture override (#3815). */
+  initialSortMode?: WatchlistSortMode;
 }
 
 export interface LiveWatchlistDeal {
@@ -607,6 +1308,14 @@ export interface LiveWatchlistDeal {
   merchant_count: number;
   platform_count: number;
   offer_platforms: string[];
+  /** Optional live rating fields if returned by the watchlist endpoint (#3815). */
+  rating_score?: number | null;
+  user_rating_weighted?: number | null;
+  average_rating?: number | null;
+  authentic_review_count?: number | null;
+  total_reviews?: number | null;
+  expert_rating?: number | null;
+  expert_score_10?: number | null;
   best_offer: {
     id: string;
     title: string;
@@ -1125,15 +1834,24 @@ export default function WatchlistWorkspace({
   initialComboSlugs,
   initialComboOptions,
   initialComboResult,
+  initialFilterMode,
+  initialSortMode,
 }: WatchlistWorkspaceProps) {
   const t = useTranslations('watchlist');
   const contextLocale = useLocale();
   const locale = localeProp ?? contextLocale;
+  const controlsCopy = getWatchlistControlsCopy(locale);
   const workspaceId = useId();
   const editBtnRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const [items, setItems] = useState<WatchlistItem[]>(initialItems ?? []);
   const [liveDeals, setLiveDeals] = useState<Record<string, LiveWatchlistDeal>>(
     initialLiveDeals ?? {}
+  );
+  const [filterMode, setFilterMode] = useState<WatchlistFilterMode>(
+    initialFilterMode === 'target_reached' ? 'target_reached' : 'all'
+  );
+  const [sortMode, setSortMode] = useState<WatchlistSortMode>(
+    initialSortMode === 'biggest_drop' ? 'biggest_drop' : 'newest'
   );
   const radarIndex = useDealRadarIndex();
   const initialEditItem = initialEditingSlug
@@ -1200,6 +1918,7 @@ export default function WatchlistWorkspace({
 
   const handleQuickAddCatalog = (p: MasterProduct) => {
     addProductToLocalWatchlist(p);
+    setFilterMode('all');
   };
 
   // `/watchlist?add=<slug>&target=<vnd>` (MV3 Side Panel & extension links,
@@ -1611,17 +2330,20 @@ export default function WatchlistWorkspace({
 
   const reachedCount = items.filter((item) => {
     const liveProd = productBySlug.get(item.slug);
-    if (isWatchlistOrganizationEntity(liveProd, item.categoryPath)) {
-      return false;
-    }
-    const liveDeal = liveDeals[item.slug];
-    const { currentMin } = resolveWatchlistItemCurrentPrices(
-      item,
-      liveDeal,
-      liveProd
+    const liveDeal = safeWatchlistRecordLookup<LiveWatchlistDeal>(
+      liveDeals,
+      item.slug
     );
-    return currentMin > 0 && currentMin <= item.targetPrice;
+    return isWatchlistItemTargetReached(item, liveDeal, liveProd);
   }).length;
+
+  const visibleItems = filterAndSortWatchlistItems({
+    items,
+    filterMode,
+    sortMode,
+    productBySlug,
+    liveDeals,
+  });
 
   const portfolioStats = computeWatchlistPortfolioStats(
     items,
@@ -2164,13 +2886,14 @@ export default function WatchlistWorkspace({
                   const cardDisplayName = formatProductDisplayTitle(p, locale, {
                     categorySlug: quickCategorySlug,
                   });
+                  const quickRatings = resolveWatchlistProductRatings(p);
                   return (
                     <Card
                       key={p.id}
                       tone="elevated"
                       className="flex h-full flex-col p-[16px]"
                     >
-                      <div className="mb-[16px] flex items-center gap-[16px]">
+                      <div className="mb-[12px] flex items-center gap-[16px]">
                         <ThumbImage
                           src={thumb}
                           alt={cardDisplayName}
@@ -2178,7 +2901,7 @@ export default function WatchlistWorkspace({
                           className="rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-subtle bg-surface p-[4px]"
                           size={64}
                         />
-                        <div>
+                        <div className="min-w-0 flex-1">
                           <Badge variant="secondary" className="mb-[4px]">
                             {p.brand}
                           </Badge>
@@ -2194,6 +2917,21 @@ export default function WatchlistWorkspace({
                             )}
                           </div>
                         </div>
+                      </div>
+                      <div
+                        className="mb-[12px] flex min-h-[24px] flex-wrap items-center gap-[8px]"
+                        data-testid="watchlist-quick-card-ratings"
+                      >
+                        <StarRating
+                          value={quickRatings.buyerRating}
+                          count={quickRatings.reviewCount ?? undefined}
+                          size="sm"
+                        />
+                        <ExpertStarRating
+                          score10={quickRatings.expertScore10}
+                          size="sm"
+                          showEmptyStars
+                        />
                       </div>
                       <Button
                         type="button"
@@ -2227,683 +2965,819 @@ export default function WatchlistWorkspace({
           })()}
         </Card>
       ) : (
-        <div className="mb-[24px] grid grid-cols-1 gap-[24px] lg:grid-cols-2">
-          {items.map((item, itemIndex) => {
-            const live = productBySlug.get(item.slug);
-            const dealInfo = liveDeals[item.slug];
-            const isItemOrganization = isWatchlistOrganizationEntity(
-              live,
-              item.categoryPath
-            );
-            const itemCategorySlug =
-              item.categoryPath?.replace(/^\/+/, '').split('/')[0] ?? '';
-            const itemCurrency = resolveWatchlistItemCurrency(item, live);
-            const itemHasUnit = hasListingUnitSuffix(
-              itemCurrency,
-              itemCategorySlug
-            );
-            const { currentMin, currentMax } = isItemOrganization
-              ? { currentMin: 0, currentMax: 0 }
-              : resolveWatchlistItemCurrentPrices(item, dealInfo, live);
-            const rawDiffFromAdded =
-              currentMin > 0 && item.priceWhenAdded > 0
-                ? currentMin - item.priceWhenAdded
-                : 0;
-            const diffFromAdded =
-              itemCurrency === 'PCT'
-                ? Math.round(rawDiffFromAdded * 100) / 100
-                : rawDiffFromAdded;
-            const rawDiffFromTarget = currentMin - item.targetPrice;
-            const diffFromTarget =
-              itemCurrency === 'PCT'
-                ? Math.round(rawDiffFromTarget * 100) / 100
-                : rawDiffFromTarget;
-            const targetReached =
-              !isItemOrganization &&
-              currentMin > 0 &&
-              currentMin <= item.targetPrice;
-            // Canonical Item product_href from /api/v1/rate/watchlist (#1836)
-            // takes precedence when valid; catalog master href and stored
-            // categoryPath remain the SSR/offline fallbacks (#1380).
-            const detailHref = resolveWatchlistDetailHref(item, dealInfo, live);
-            const isEditing = !isItemOrganization && editingSlug === item.slug;
-            const inlineEditorId = `${workspaceId}-target-editor-${itemIndex}`;
-            const bestOffer = isItemOrganization
-              ? null
-              : dealInfo?.best_offer || null;
-            const bestOfferSafeUrl = bestOffer
-              ? sanitizeWatchlistBestOfferUrl(bestOffer.url)
-              : null;
-            const platformCount = sanitizeWatchlistCount(
-              dealInfo?.platform_count || live?.merchant_count
-            );
-            const radarSignal =
-              dealInfo?.radar_signal ?? getRadarSignal(radarIndex, item.slug);
-            const parsedAddedTime = Date.parse(item.addedAt);
-            const safeAddedDate = Number.isFinite(parsedAddedTime)
-              ? formatDate(parsedAddedTime, locale)
-              : '-';
-
-            const itemDisplayName = resolveWatchlistItemDisplayName({
-              item,
-              liveDeal: dealInfo,
-              liveProduct: live,
-              locale,
-            });
-
-            return (
-              <Card
-                key={item.slug}
-                className={cn(
-                  'flex h-full flex-col p-[24px] shadow-xs',
-                  targetReached &&
-                    'border-[2px] border-solid border-ink-success'
-                )}
+        <>
+          <div
+            className="mb-[16px] flex min-h-[44px] flex-wrap items-center justify-between gap-[12px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated px-[16px] py-[8px]"
+            role="region"
+            aria-label={controlsCopy.controlsRegionLabel}
+            data-testid="watchlist-controls-bar"
+          >
+            <div
+              className="flex flex-wrap items-center gap-[8px]"
+              role="group"
+              aria-label={controlsCopy.filterGroupLabel}
+            >
+              <Button
+                type="button"
+                variant={filterMode === 'all' ? 'primary' : 'outline'}
+                size="sm"
+                wrap
+                aria-pressed={filterMode === 'all'}
+                onClick={() => setFilterMode('all')}
+                data-testid="watchlist-filter-all"
               >
-                <div className="mb-[16px] flex items-start justify-between gap-[16px]">
-                  <div className="flex items-center gap-[16px]">
-                    <ThumbImage
-                      src={item.thumbnail}
-                      alt={itemDisplayName}
-                      category={item.categoryPath}
-                      className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[8px]"
-                      size={76}
-                    />
-                    <div>
-                      <div className="mb-[4px] flex flex-wrap items-center gap-[8px]">
-                        <Badge variant="secondary">{item.brand}</Badge>
-                        {!isItemOrganization &&
-                          (targetReached ? (
-                            <Badge
-                              variant="success"
-                              className="max-w-full text-left whitespace-normal"
-                            >
-                              {t('badgeTargetReached')}
-                            </Badge>
-                          ) : (
-                            <Badge
-                              variant="warning"
-                              className="max-w-full text-left whitespace-normal"
-                            >
-                              {t(
-                                itemCurrency === 'PCT'
-                                  ? 'badgeWaitingDropCurrency'
-                                  : 'badgeWaitingDrop',
-                                {
-                                  diff:
+                {controlsCopy.filterAll} ({formatNumber(items.length, locale)})
+              </Button>
+              <Button
+                type="button"
+                variant={
+                  filterMode === 'target_reached' ? 'primary' : 'outline'
+                }
+                size="sm"
+                wrap
+                aria-pressed={filterMode === 'target_reached'}
+                onClick={() => setFilterMode('target_reached')}
+                data-testid="watchlist-filter-reached"
+              >
+                {controlsCopy.filterReached} (
+                {formatNumber(reachedCount, locale)})
+              </Button>
+            </div>
+            <div className="flex flex-wrap items-center gap-[8px]">
+              <label
+                htmlFor={`${workspaceId}-sort-select`}
+                className="text-[13px] font-medium text-fg-secondary"
+              >
+                {controlsCopy.sortLabel}
+              </label>
+              <select
+                id={`${workspaceId}-sort-select`}
+                value={sortMode}
+                onChange={(e) =>
+                  setSortMode(
+                    e.target.value === 'biggest_drop'
+                      ? 'biggest_drop'
+                      : 'newest'
+                  )
+                }
+                data-testid="watchlist-sort-select"
+                className="h-[34px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface px-[10px] text-[13px] font-medium text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink-primary"
+              >
+                <option value="newest">{controlsCopy.sortNewest}</option>
+                <option value="biggest_drop">
+                  {controlsCopy.sortBiggestDrop}
+                </option>
+              </select>
+            </div>
+          </div>
+
+          {visibleItems.length === 0 ? (
+            <Card
+              className="mb-[24px] p-[24px] text-center shadow-xs"
+              data-testid="watchlist-filter-empty"
+            >
+              <h2 className="mt-[0px]! mb-[8px]! text-[18px]! leading-[1.35]! font-bold! text-fg-primary!">
+                {controlsCopy.emptyFilteredTitle}
+              </h2>
+              <p className="mx-auto! mt-[0px]! mb-[16px]! max-w-[480px] text-[13px]! leading-[1.6]! text-fg-secondary!">
+                {controlsCopy.emptyFilteredBody}
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                wrap
+                onClick={() => setFilterMode('all')}
+                data-testid="watchlist-filter-reset-btn"
+              >
+                {controlsCopy.resetFilterBtn}
+              </Button>
+            </Card>
+          ) : (
+            <div
+              className="mb-[24px] grid grid-cols-1 gap-[24px] lg:grid-cols-2"
+              data-testid="watchlist-items-grid"
+            >
+              {visibleItems.map((item, itemIndex) => {
+                const live = productBySlug.get(item.slug);
+                const dealInfo = safeWatchlistRecordLookup<LiveWatchlistDeal>(
+                  liveDeals,
+                  item.slug
+                );
+                const itemRatings = resolveWatchlistItemRatings(
+                  item,
+                  dealInfo,
+                  live
+                );
+                const isItemOrganization = isWatchlistOrganizationEntity(
+                  live,
+                  item.categoryPath
+                );
+                const itemCategorySlug =
+                  item.categoryPath?.replace(/^\/+/, '').split('/')[0] ?? '';
+                const itemCurrency = resolveWatchlistItemCurrency(item, live);
+                const itemHasUnit = hasListingUnitSuffix(
+                  itemCurrency,
+                  itemCategorySlug
+                );
+                const { currentMin, currentMax } = isItemOrganization
+                  ? { currentMin: 0, currentMax: 0 }
+                  : resolveWatchlistItemCurrentPrices(item, dealInfo, live);
+                const rawDiffFromAdded =
+                  currentMin > 0 && item.priceWhenAdded > 0
+                    ? currentMin - item.priceWhenAdded
+                    : 0;
+                const diffFromAdded =
+                  itemCurrency === 'PCT'
+                    ? Math.round(rawDiffFromAdded * 100) / 100
+                    : rawDiffFromAdded;
+                const rawDiffFromTarget = currentMin - item.targetPrice;
+                const diffFromTarget =
+                  itemCurrency === 'PCT'
+                    ? Math.round(rawDiffFromTarget * 100) / 100
+                    : rawDiffFromTarget;
+                const targetReached = isWatchlistItemTargetReached(
+                  item,
+                  dealInfo,
+                  live
+                );
+                // Canonical Item product_href from /api/v1/rate/watchlist (#1836)
+                // takes precedence when valid; catalog master href and stored
+                // categoryPath remain the SSR/offline fallbacks (#1380).
+                const detailHref = resolveWatchlistDetailHref(
+                  item,
+                  dealInfo,
+                  live
+                );
+                const isEditing =
+                  !isItemOrganization && editingSlug === item.slug;
+                const inlineEditorId = `${workspaceId}-target-editor-${itemIndex}`;
+                const bestOffer = isItemOrganization
+                  ? null
+                  : dealInfo?.best_offer || null;
+                const bestOfferSafeUrl = bestOffer
+                  ? sanitizeWatchlistBestOfferUrl(bestOffer.url)
+                  : null;
+                const platformCount = sanitizeWatchlistCount(
+                  dealInfo?.platform_count || live?.merchant_count
+                );
+                const radarSignal =
+                  dealInfo?.radar_signal ??
+                  getRadarSignal(radarIndex, item.slug);
+                const parsedAddedTime = Date.parse(item.addedAt);
+                const safeAddedDate = Number.isFinite(parsedAddedTime)
+                  ? formatDate(parsedAddedTime, locale)
+                  : '-';
+
+                const itemDisplayName = resolveWatchlistItemDisplayName({
+                  item,
+                  liveDeal: dealInfo,
+                  liveProduct: live,
+                  locale,
+                });
+
+                return (
+                  <Card
+                    key={item.slug}
+                    className={cn(
+                      'flex h-full flex-col p-[24px] shadow-xs',
+                      targetReached &&
+                        'border-[2px] border-solid border-ink-success'
+                    )}
+                  >
+                    <div className="mb-[16px] flex items-start justify-between gap-[16px]">
+                      <div className="flex items-center gap-[16px]">
+                        <ThumbImage
+                          src={item.thumbnail}
+                          alt={itemDisplayName}
+                          category={item.categoryPath}
+                          className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[8px]"
+                          size={76}
+                        />
+                        <div>
+                          <div className="mb-[4px] flex flex-wrap items-center gap-[8px]">
+                            <Badge variant="secondary">{item.brand}</Badge>
+                            {!isItemOrganization &&
+                              (targetReached ? (
+                                <Badge
+                                  variant="success"
+                                  className="max-w-full text-left whitespace-normal"
+                                >
+                                  {t('badgeTargetReached')}
+                                </Badge>
+                              ) : (
+                                <Badge
+                                  variant="warning"
+                                  className="max-w-full text-left whitespace-normal"
+                                >
+                                  {t(
                                     itemCurrency === 'PCT'
-                                      ? formatListingPrice(
-                                          Math.max(0, diffFromTarget),
-                                          itemCurrency,
-                                          locale,
-                                          { includeUnitSuffix: false }
-                                        )
-                                      : formatNumber(
-                                          Math.max(0, diffFromTarget),
-                                          locale
-                                        ),
-                                }
-                              )}
-                            </Badge>
-                          ))}
-                      </div>
-                      {!isItemOrganization &&
-                        (radarSignal.genuineDeal ||
-                          radarSignal.fakeSaleTrap ||
-                          radarSignal.priceSpread) && (
-                          <div
-                            className="mb-[4px] flex flex-wrap items-center gap-[4px]"
-                            data-testid="watchlist-radar-signal"
-                          >
-                            {radarSignal.genuineDeal && (
-                              <Badge
-                                variant="success"
-                                className="max-w-full text-left whitespace-normal"
+                                      ? 'badgeWaitingDropCurrency'
+                                      : 'badgeWaitingDrop',
+                                    {
+                                      diff:
+                                        itemCurrency === 'PCT'
+                                          ? formatListingPrice(
+                                              Math.max(0, diffFromTarget),
+                                              itemCurrency,
+                                              locale,
+                                              { includeUnitSuffix: false }
+                                            )
+                                          : formatNumber(
+                                              Math.max(0, diffFromTarget),
+                                              locale
+                                            ),
+                                    }
+                                  )}
+                                </Badge>
+                              ))}
+                          </div>
+                          {!isItemOrganization &&
+                            (radarSignal.genuineDeal ||
+                              radarSignal.fakeSaleTrap ||
+                              radarSignal.priceSpread) && (
+                              <div
+                                className="mb-[4px] flex flex-wrap items-center gap-[4px]"
+                                data-testid="watchlist-radar-signal"
                               >
-                                {t(
-                                  isMultiPlatformFloor(radarSignal.genuineDeal)
-                                    ? 'radarGenuineBadge'
-                                    : 'radarBelowMedianBadge',
-                                  {
-                                    pct: formatPlainPercent(
-                                      radarSignal.genuineDeal
-                                        .savingsVsMedianPct,
-                                      locale
-                                    ),
-                                    platform:
-                                      radarSignal.genuineDeal.platform.toUpperCase(),
-                                  }
-                                )}
-                              </Badge>
-                            )}
-                            {radarSignal.fakeSaleTrap && (
-                              <Badge
-                                variant="danger"
-                                className="max-w-full text-left whitespace-normal"
-                              >
-                                {t('radarFakeBadge', {
-                                  platform:
-                                    radarSignal.fakeSaleTrap.platform.toUpperCase(),
-                                  pct: formatPlainPercent(
-                                    radarSignal.fakeSaleTrap.fakeMarkupPct,
-                                    locale
-                                  ),
-                                })}
-                              </Badge>
-                            )}
-                            {radarSignal.priceSpread &&
-                              radarSignal.priceSpread.spreadPct >= 3 &&
-                              (() => {
-                                const spreadCurrency =
-                                  radarSignal.priceSpread.currency ??
-                                  itemCurrency;
-                                return (
+                                {radarSignal.genuineDeal && (
                                   <Badge
-                                    variant="warning"
+                                    variant="success"
                                     className="max-w-full text-left whitespace-normal"
-                                    data-testid="watchlist-price-spread-badge"
                                   >
                                     {t(
-                                      spreadCurrency === 'PCT'
-                                        ? 'radarSpreadBadgeCurrency'
-                                        : 'radarSpreadBadge',
+                                      isMultiPlatformFloor(
+                                        radarSignal.genuineDeal
+                                      )
+                                        ? 'radarGenuineBadge'
+                                        : 'radarBelowMedianBadge',
                                       {
                                         pct: formatPlainPercent(
-                                          radarSignal.priceSpread.spreadPct,
+                                          radarSignal.genuineDeal
+                                            .savingsVsMedianPct,
                                           locale
                                         ),
-                                        vnd:
-                                          spreadCurrency === 'PCT'
-                                            ? formatListingPrice(
-                                                radarSignal.priceSpread
-                                                  .spreadVnd,
-                                                spreadCurrency,
-                                                locale,
-                                                { includeUnitSuffix: false }
-                                              )
-                                            : formatNumber(
-                                                radarSignal.priceSpread
-                                                  .spreadVnd,
-                                                locale
-                                              ),
-                                        cheapest:
-                                          radarSignal.priceSpread.cheapestPlatform.toUpperCase(),
-                                        priciest:
-                                          radarSignal.priceSpread.priciestPlatform.toUpperCase(),
+                                        platform:
+                                          radarSignal.genuineDeal.platform.toUpperCase(),
                                       }
                                     )}
                                   </Badge>
-                                );
-                              })()}
+                                )}
+                                {radarSignal.fakeSaleTrap && (
+                                  <Badge
+                                    variant="danger"
+                                    className="max-w-full text-left whitespace-normal"
+                                  >
+                                    {t('radarFakeBadge', {
+                                      platform:
+                                        radarSignal.fakeSaleTrap.platform.toUpperCase(),
+                                      pct: formatPlainPercent(
+                                        radarSignal.fakeSaleTrap.fakeMarkupPct,
+                                        locale
+                                      ),
+                                    })}
+                                  </Badge>
+                                )}
+                                {radarSignal.priceSpread &&
+                                  radarSignal.priceSpread.spreadPct >= 3 &&
+                                  (() => {
+                                    const spreadCurrency =
+                                      radarSignal.priceSpread.currency ??
+                                      itemCurrency;
+                                    return (
+                                      <Badge
+                                        variant="warning"
+                                        className="max-w-full text-left whitespace-normal"
+                                        data-testid="watchlist-price-spread-badge"
+                                      >
+                                        {t(
+                                          spreadCurrency === 'PCT'
+                                            ? 'radarSpreadBadgeCurrency'
+                                            : 'radarSpreadBadge',
+                                          {
+                                            pct: formatPlainPercent(
+                                              radarSignal.priceSpread.spreadPct,
+                                              locale
+                                            ),
+                                            vnd:
+                                              spreadCurrency === 'PCT'
+                                                ? formatListingPrice(
+                                                    radarSignal.priceSpread
+                                                      .spreadVnd,
+                                                    spreadCurrency,
+                                                    locale,
+                                                    { includeUnitSuffix: false }
+                                                  )
+                                                : formatNumber(
+                                                    radarSignal.priceSpread
+                                                      .spreadVnd,
+                                                    locale
+                                                  ),
+                                            cheapest:
+                                              radarSignal.priceSpread.cheapestPlatform.toUpperCase(),
+                                            priciest:
+                                              radarSignal.priceSpread.priciestPlatform.toUpperCase(),
+                                          }
+                                        )}
+                                      </Badge>
+                                    );
+                                  })()}
+                              </div>
+                            )}
+                          <h2 className="mt-[0px]! mb-[4px]! text-[18px]! leading-[1.35]! font-bold! text-fg-primary!">
+                            <Link
+                              href={detailHref}
+                              data-slot="link"
+                              className="text-fg-primary no-underline hover:text-ink-primary"
+                            >
+                              {itemDisplayName}
+                            </Link>
+                          </h2>
+                          <div className="text-[13px] text-fg-muted">
+                            {t('savedDateLabel', {
+                              date: safeAddedDate,
+                            })}
                           </div>
-                        )}
-                      <h2 className="mt-[0px]! mb-[4px]! text-[18px]! leading-[1.35]! font-bold! text-fg-primary!">
-                        <Link
-                          href={detailHref}
-                          data-slot="link"
-                          className="text-fg-primary no-underline hover:text-ink-primary"
-                        >
-                          {itemDisplayName}
-                        </Link>
-                      </h2>
-                      <div className="text-[13px] text-fg-muted">
-                        {t('savedDateLabel', {
-                          date: safeAddedDate,
-                        })}
+                        </div>
                       </div>
+
+                      <CompareQuickToggle
+                        includeWatchlist={false}
+                        item={{
+                          slug: item.slug,
+                          name: itemDisplayName,
+                          brand: item.brand,
+                          categoryPath: item.categoryPath,
+                          thumbnail: item.thumbnail,
+                          min_price: currentMin,
+                        }}
+                      />
                     </div>
-                  </div>
 
-                  <CompareQuickToggle
-                    includeWatchlist={false}
-                    item={{
-                      slug: item.slug,
-                      name: itemDisplayName,
-                      brand: item.brand,
-                      categoryPath: item.categoryPath,
-                      thumbnail: item.thumbnail,
-                      min_price: currentMin,
-                    }}
-                  />
-                </div>
+                    <div
+                      className="mb-[16px] flex min-h-[24px] flex-wrap items-center gap-[8px]"
+                      data-testid="watchlist-item-ratings"
+                    >
+                      <StarRating
+                        value={itemRatings.buyerRating}
+                        count={itemRatings.reviewCount ?? undefined}
+                        size="sm"
+                      />
+                      <ExpertStarRating
+                        score10={itemRatings.expertScore10}
+                        size="sm"
+                        showEmptyStars
+                      />
+                    </div>
 
-                {/* Price Comparison Grid */}
-                {!isItemOrganization && (
-                  <div className="mb-[16px] grid grid-cols-1 gap-[8px] sm:grid-cols-3">
-                    <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[8px] text-center">
-                      <div className="text-[13px] text-fg-muted">
-                        {t('colCurrentLowest')}
+                    {/* Price Comparison Grid */}
+                    {!isItemOrganization && (
+                      <div className="mb-[16px] grid grid-cols-1 gap-[8px] sm:grid-cols-3">
+                        <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[8px] text-center">
+                          <div className="text-[13px] text-fg-muted">
+                            {t('colCurrentLowest')}
+                          </div>
+                          <div className="font-bold text-ink-danger">
+                            {formatWatchlistPrice(
+                              currentMin,
+                              itemCurrency,
+                              locale,
+                              itemCategorySlug
+                            )}
+                          </div>
+                          <div className="text-[13px] text-fg-muted">
+                            {currentMin !== currentMax
+                              ? t(
+                                  itemHasUnit
+                                    ? 'highestPriceSubCurrency'
+                                    : 'highestPriceSub',
+                                  {
+                                    price: itemHasUnit
+                                      ? formatListingPrice(
+                                          currentMax,
+                                          itemCurrency,
+                                          locale,
+                                          { categorySlug: itemCategorySlug }
+                                        )
+                                      : formatNumber(currentMax, locale),
+                                  }
+                                )
+                              : t('sellersCountSub', {
+                                  count:
+                                    sanitizeWatchlistCount(
+                                      dealInfo?.merchant_count ||
+                                        live?.merchant_count
+                                    ) || 1,
+                                })}
+                          </div>
+                        </div>
+                        <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[8px] text-center">
+                          <div className="text-[13px] text-fg-muted">
+                            {t('colPriceWhenAdded')}
+                          </div>
+                          <div className="font-semibold text-fg-primary">
+                            {formatWatchlistPrice(
+                              item.priceWhenAdded,
+                              itemCurrency,
+                              locale,
+                              itemCategorySlug
+                            )}
+                          </div>
+                          <div
+                            className={cn(
+                              'text-[13px]',
+                              diffFromAdded < 0
+                                ? 'font-semibold text-ink-success'
+                                : diffFromAdded > 0
+                                  ? 'text-ink-danger'
+                                  : 'text-fg-muted'
+                            )}
+                          >
+                            {diffFromAdded === 0
+                              ? t('diffUnchanged')
+                              : diffFromAdded < 0
+                                ? t(
+                                    itemCurrency === 'PCT'
+                                      ? 'diffDroppedCurrency'
+                                      : 'diffDropped',
+                                    {
+                                      diff:
+                                        itemCurrency === 'PCT'
+                                          ? formatListingPrice(
+                                              Math.abs(diffFromAdded),
+                                              itemCurrency,
+                                              locale,
+                                              { includeUnitSuffix: false }
+                                            )
+                                          : formatNumber(
+                                              Math.abs(diffFromAdded),
+                                              locale
+                                            ),
+                                    }
+                                  )
+                                : t(
+                                    itemCurrency === 'PCT'
+                                      ? 'diffIncreasedCurrency'
+                                      : 'diffIncreased',
+                                    {
+                                      diff:
+                                        itemCurrency === 'PCT'
+                                          ? formatListingPrice(
+                                              diffFromAdded,
+                                              itemCurrency,
+                                              locale,
+                                              { includeUnitSuffix: false }
+                                            )
+                                          : formatNumber(diffFromAdded, locale),
+                                    }
+                                  )}
+                          </div>
+                        </div>
+                        <div className="rounded-[10px] border-[1px] border-solid border-ink-primary/25 bg-brand-bg p-[8px] text-center">
+                          <div className="text-[13px] text-ink-primary">
+                            {t('colTargetPrice')}
+                          </div>
+                          <div className="font-bold text-ink-primary">
+                            ≤{' '}
+                            {formatWatchlistPrice(
+                              item.targetPrice,
+                              itemCurrency,
+                              locale,
+                              itemCategorySlug
+                            )}
+                          </div>
+                          <Button
+                            ref={(el) => {
+                              if (el) {
+                                editBtnRefs.current.set(item.slug, el);
+                              } else {
+                                editBtnRefs.current.delete(item.slug);
+                              }
+                            }}
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            wrap
+                            aria-expanded={isEditing}
+                            aria-controls={inlineEditorId}
+                            aria-label={formatWatchlistTargetControlAriaLabel(
+                              t('editTargetBtn'),
+                              itemDisplayName
+                            )}
+                            onClick={() => {
+                              if (isEditing) {
+                                setEditingSlug(null);
+                                return;
+                              }
+                              setEditingSlug(item.slug);
+                              setEditTarget(
+                                resolveBoundedWatchlistTargetInput(
+                                  item.targetPrice,
+                                  currentMin || item.priceWhenAdded,
+                                  itemCurrency
+                                )
+                              );
+                            }}
+                            className="mt-[4px]"
+                          >
+                            {t('editTargetBtn')}
+                          </Button>
+                        </div>
                       </div>
-                      <div className="font-bold text-ink-danger">
-                        {formatWatchlistPrice(
-                          currentMin,
-                          itemCurrency,
-                          locale,
-                          itemCategorySlug
+                    )}
+
+                    {!isItemOrganization &&
+                      (dealInfo?.size_required ||
+                        sizePicker?.slug === item.slug) && (
+                        <div
+                          className="mb-[16px] rounded-[10px] border-[1px] border-solid border-status-warn-fg/25 bg-status-warn-bg px-[16px] py-[8px] text-status-warn-fg"
+                          data-testid="watchlist-size-required"
+                        >
+                          <div
+                            className="mb-[4px] text-[13px] font-semibold"
+                            id={`size-required-${item.slug}`}
+                          >
+                            {t('sizeRequiredTitle')}
+                          </div>
+                          {sizePickerFailed === item.slug && (
+                            <div className="mb-[4px] text-[13px]">
+                              {t('sizeRequiredUnavailable')}{' '}
+                              <Link
+                                href={detailHref}
+                                data-slot="link"
+                                className="font-semibold text-status-warn-fg underline hover:text-fg-primary"
+                                aria-label={t('labelWithItem', {
+                                  label: t('sizeRequiredProductLink'),
+                                  name: itemDisplayName,
+                                })}
+                              >
+                                {t('sizeRequiredProductLink')}
+                              </Link>
+                            </div>
+                          )}
+                          {sizePicker?.slug === item.slug ? (
+                            <div
+                              className="flex flex-wrap gap-[8px]"
+                              role="group"
+                              aria-labelledby={`size-required-${item.slug}`}
+                            >
+                              {sizePicker.choices.map((choice) => (
+                                <Button
+                                  key={choice.slug}
+                                  type="button"
+                                  variant="outline-primary"
+                                  size="sm"
+                                  wrap
+                                  onClick={() => void chooseSize(item, choice)}
+                                >
+                                  {choice.label}
+                                  {choice.minPrice > 0 &&
+                                    ` · ${formatWatchlistPrice(choice.minPrice, itemCurrency, locale)}`}
+                                </Button>
+                              ))}
+                            </div>
+                          ) : (
+                            <Button
+                              type="button"
+                              variant="primary"
+                              size="sm"
+                              wrap
+                              onClick={() => openSizePicker(item.slug)}
+                              aria-label={t('labelWithItem', {
+                                label: t('sizeRequiredCta'),
+                                name: itemDisplayName,
+                              })}
+                            >
+                              {t('sizeRequiredCta')}
+                            </Button>
+                          )}
+                        </div>
+                      )}
+
+                    {bestOffer && (
+                      <div
+                        className={cn(
+                          'mb-[16px] flex flex-wrap items-center justify-between gap-[8px] rounded-[10px] border-[1px] border-solid px-[16px] py-[8px]',
+                          targetReached
+                            ? 'border-status-good-fg/25 bg-status-good-bg text-status-good-fg'
+                            : 'border-border-subtle bg-elevated text-fg-primary'
                         )}
-                      </div>
-                      <div className="text-[13px] text-fg-muted">
-                        {currentMin !== currentMax
-                          ? t(
+                      >
+                        <div className="flex flex-wrap items-center gap-[4px] text-[13px]">
+                          <span className="font-semibold">
+                            {t('bestOfferPrefix', { count: platformCount })}
+                          </span>{' '}
+                          <Badge variant="default">
+                            {(() => {
+                              const bestOfferPlatform =
+                                resolveWatchlistPlatformDisplay(
+                                  bestOffer.platform
+                                );
+                              return (
+                                <ContentText
+                                  text={bestOfferPlatform.label}
+                                  locale={locale || 'vi'}
+                                  lang={
+                                    (locale || 'vi') !== 'vi' &&
+                                    bestOfferPlatform.isVietnamese
+                                      ? 'vi'
+                                      : undefined
+                                  }
+                                />
+                              );
+                            })()}
+                          </Badge>
+                          <span className="font-medium">
+                            <ContentText
+                              text={bestOffer.merchant_name}
+                              locale={locale || 'vi'}
+                            />
+                          </span>{' '}
+                          {bestOffer.is_official_mall && (
+                            <Badge variant="success">
+                              {t('officialMallBadge')}
+                            </Badge>
+                          )}
+                        </div>
+                        {bestOfferSafeUrl &&
+                          (() => {
+                            const offerAmount =
+                              sanitizeWatchlistPrice(
+                                bestOffer.price,
+                                itemCurrency
+                              ) || currentMin;
+                            const openDealText = t(
                               itemHasUnit
-                                ? 'highestPriceSubCurrency'
-                                : 'highestPriceSub',
+                                ? 'openDealLinkCurrency'
+                                : 'openDealLink',
                               {
                                 price: itemHasUnit
                                   ? formatListingPrice(
-                                      currentMax,
+                                      offerAmount,
                                       itemCurrency,
                                       locale,
                                       { categorySlug: itemCategorySlug }
                                     )
-                                  : formatNumber(currentMax, locale),
+                                  : formatNumber(offerAmount, locale),
                               }
-                            )
-                          : t('sellersCountSub', {
-                              count:
-                                sanitizeWatchlistCount(
-                                  dealInfo?.merchant_count ||
-                                    live?.merchant_count
-                                ) || 1,
-                            })}
-                      </div>
-                    </div>
-                    <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[8px] text-center">
-                      <div className="text-[13px] text-fg-muted">
-                        {t('colPriceWhenAdded')}
-                      </div>
-                      <div className="font-semibold text-fg-primary">
-                        {formatWatchlistPrice(
-                          item.priceWhenAdded,
-                          itemCurrency,
-                          locale,
-                          itemCategorySlug
-                        )}
-                      </div>
-                      <div
-                        className={cn(
-                          'text-[13px]',
-                          diffFromAdded < 0
-                            ? 'font-semibold text-ink-success'
-                            : diffFromAdded > 0
-                              ? 'text-ink-danger'
-                              : 'text-fg-muted'
-                        )}
-                      >
-                        {diffFromAdded === 0
-                          ? t('diffUnchanged')
-                          : diffFromAdded < 0
-                            ? t(
-                                itemCurrency === 'PCT'
-                                  ? 'diffDroppedCurrency'
-                                  : 'diffDropped',
-                                {
-                                  diff:
-                                    itemCurrency === 'PCT'
-                                      ? formatListingPrice(
-                                          Math.abs(diffFromAdded),
-                                          itemCurrency,
-                                          locale,
-                                          { includeUnitSuffix: false }
-                                        )
-                                      : formatNumber(
-                                          Math.abs(diffFromAdded),
-                                          locale
-                                        ),
+                            );
+                            const outbound = buildAffiliateOutboundLink(
+                              bestOfferSafeUrl,
+                              { placement: 'watchlist_deal' }
+                            );
+                            return (
+                              <a
+                                href={outbound.href}
+                                target="_blank"
+                                rel={
+                                  outbound.isAffiliate
+                                    ? 'noopener noreferrer sponsored'
+                                    : 'noopener noreferrer'
                                 }
-                              )
-                            : t(
-                                itemCurrency === 'PCT'
-                                  ? 'diffIncreasedCurrency'
-                                  : 'diffIncreased',
-                                {
-                                  diff:
-                                    itemCurrency === 'PCT'
-                                      ? formatListingPrice(
-                                          diffFromAdded,
-                                          itemCurrency,
-                                          locale,
-                                          { includeUnitSuffix: false }
-                                        )
-                                      : formatNumber(diffFromAdded, locale),
-                                }
-                              )}
+                                data-slot="link"
+                                className="text-[13px] font-semibold text-ink-primary no-underline hover:underline"
+                                aria-label={t('labelWithItem', {
+                                  label: openDealText,
+                                  name: itemDisplayName,
+                                })}
+                              >
+                                {openDealText}
+                              </a>
+                            );
+                          })()}
                       </div>
-                    </div>
-                    <div className="rounded-[10px] border-[1px] border-solid border-ink-primary/25 bg-brand-bg p-[8px] text-center">
-                      <div className="text-[13px] text-ink-primary">
-                        {t('colTargetPrice')}
-                      </div>
-                      <div className="font-bold text-ink-primary">
-                        ≤{' '}
-                        {formatWatchlistPrice(
-                          item.targetPrice,
-                          itemCurrency,
-                          locale,
-                          itemCategorySlug
-                        )}
-                      </div>
-                      <Button
-                        ref={(el) => {
-                          if (el) {
-                            editBtnRefs.current.set(item.slug, el);
-                          } else {
-                            editBtnRefs.current.delete(item.slug);
-                          }
-                        }}
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        wrap
-                        aria-expanded={isEditing}
-                        aria-controls={inlineEditorId}
-                        aria-label={formatWatchlistTargetControlAriaLabel(
-                          t('editTargetBtn'),
-                          itemDisplayName
-                        )}
-                        onClick={() => {
-                          if (isEditing) {
-                            setEditingSlug(null);
-                            return;
-                          }
-                          setEditingSlug(item.slug);
-                          setEditTarget(
-                            resolveBoundedWatchlistTargetInput(
-                              item.targetPrice,
-                              currentMin || item.priceWhenAdded,
-                              itemCurrency
-                            )
-                          );
-                        }}
-                        className="mt-[4px]"
-                      >
-                        {t('editTargetBtn')}
-                      </Button>
-                    </div>
-                  </div>
-                )}
+                    )}
 
-                {!isItemOrganization &&
-                  (dealInfo?.size_required ||
-                    sizePicker?.slug === item.slug) && (
-                    <div
-                      className="mb-[16px] rounded-[10px] border-[1px] border-solid border-status-warn-fg/25 bg-status-warn-bg px-[16px] py-[8px] text-status-warn-fg"
-                      data-testid="watchlist-size-required"
-                    >
+                    {isEditing && (
                       <div
-                        className="mb-[4px] text-[13px] font-semibold"
-                        id={`size-required-${item.slug}`}
+                        id={inlineEditorId}
+                        className="mb-[16px] flex flex-wrap items-center gap-[8px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]"
                       >
-                        {t('sizeRequiredTitle')}
-                      </div>
-                      {sizePickerFailed === item.slug && (
-                        <div className="mb-[4px] text-[13px]">
-                          {t('sizeRequiredUnavailable')}{' '}
-                          <Link
-                            href={detailHref}
-                            data-slot="link"
-                            className="font-semibold text-status-warn-fg underline hover:text-fg-primary"
-                            aria-label={t('labelWithItem', {
-                              label: t('sizeRequiredProductLink'),
-                              name: itemDisplayName,
-                            })}
-                          >
-                            {t('sizeRequiredProductLink')}
-                          </Link>
-                        </div>
-                      )}
-                      {sizePicker?.slug === item.slug ? (
-                        <div
-                          className="flex flex-wrap gap-[8px]"
-                          role="group"
-                          aria-labelledby={`size-required-${item.slug}`}
-                        >
-                          {sizePicker.choices.map((choice) => (
-                            <Button
-                              key={choice.slug}
-                              type="button"
-                              variant="outline-primary"
-                              size="sm"
-                              wrap
-                              onClick={() => void chooseSize(item, choice)}
-                            >
-                              {choice.label}
-                              {choice.minPrice > 0 &&
-                                ` · ${formatWatchlistPrice(choice.minPrice, itemCurrency, locale)}`}
-                            </Button>
-                          ))}
-                        </div>
-                      ) : (
+                        <Input
+                          type="number"
+                          aria-label={formatWatchlistTargetControlAriaLabel(
+                            t('targetInputLabel'),
+                            itemDisplayName
+                          )}
+                          step={
+                            itemCurrency === 'PCT'
+                              ? 0.05
+                              : editTarget > 0 && editTarget % 10_000 !== 0
+                                ? 1000
+                                : currentMin > 0 && currentMin < 2_000_000
+                                  ? 10000
+                                  : 100000
+                          }
+                          min={
+                            itemCurrency === 'PCT'
+                              ? MIN_WATCHLIST_TARGET_PRICE_PCT
+                              : editTarget > 0 && editTarget < 10_000
+                                ? MIN_WATCHLIST_QUERY_TARGET_VND
+                                : 10000
+                          }
+                          value={editTarget}
+                          onChange={(e) =>
+                            setEditTarget(Number(e.target.value || 0))
+                          }
+                          onKeyDown={(e) => {
+                            handleWatchlistInlineTargetKeyDown(e, {
+                              saveTarget: () => {
+                                void handleUpdateTarget(item);
+                              },
+                              cancelEdit: () => setEditingSlug(null),
+                              focusEditTrigger: () =>
+                                editBtnRefs.current.get(item.slug)?.focus(),
+                            });
+                          }}
+                          className="h-9 flex-1 font-semibold"
+                        />
                         <Button
                           type="button"
                           variant="primary"
                           size="sm"
                           wrap
-                          onClick={() => openSizePicker(item.slug)}
-                          aria-label={t('labelWithItem', {
-                            label: t('sizeRequiredCta'),
-                            name: itemDisplayName,
-                          })}
-                        >
-                          {t('sizeRequiredCta')}
-                        </Button>
-                      )}
-                    </div>
-                  )}
-
-                {bestOffer && (
-                  <div
-                    className={cn(
-                      'mb-[16px] flex flex-wrap items-center justify-between gap-[8px] rounded-[10px] border-[1px] border-solid px-[16px] py-[8px]',
-                      targetReached
-                        ? 'border-status-good-fg/25 bg-status-good-bg text-status-good-fg'
-                        : 'border-border-subtle bg-elevated text-fg-primary'
-                    )}
-                  >
-                    <div className="flex flex-wrap items-center gap-[4px] text-[13px]">
-                      <span className="font-semibold">
-                        {t('bestOfferPrefix', { count: platformCount })}
-                      </span>{' '}
-                      <Badge variant="default">
-                        {(() => {
-                          const bestOfferPlatform =
-                            resolveWatchlistPlatformDisplay(bestOffer.platform);
-                          return (
-                            <ContentText
-                              text={bestOfferPlatform.label}
-                              locale={locale || 'vi'}
-                              lang={
-                                (locale || 'vi') !== 'vi' &&
-                                bestOfferPlatform.isVietnamese
-                                  ? 'vi'
-                                  : undefined
-                              }
-                            />
-                          );
-                        })()}
-                      </Badge>
-                      <span className="font-medium">
-                        <ContentText
-                          text={bestOffer.merchant_name}
-                          locale={locale || 'vi'}
-                        />
-                      </span>{' '}
-                      {bestOffer.is_official_mall && (
-                        <Badge variant="success">
-                          {t('officialMallBadge')}
-                        </Badge>
-                      )}
-                    </div>
-                    {bestOfferSafeUrl &&
-                      (() => {
-                        const offerAmount =
-                          sanitizeWatchlistPrice(
-                            bestOffer.price,
-                            itemCurrency
-                          ) || currentMin;
-                        const openDealText = t(
-                          itemHasUnit ? 'openDealLinkCurrency' : 'openDealLink',
-                          {
-                            price: itemHasUnit
-                              ? formatListingPrice(
-                                  offerAmount,
-                                  itemCurrency,
-                                  locale,
-                                  { categorySlug: itemCategorySlug }
-                                )
-                              : formatNumber(offerAmount, locale),
-                          }
-                        );
-                        const outbound = buildAffiliateOutboundLink(
-                          bestOfferSafeUrl,
-                          { placement: 'watchlist_deal' }
-                        );
-                        return (
-                          <a
-                            href={outbound.href}
-                            target="_blank"
-                            rel={
-                              outbound.isAffiliate
-                                ? 'noopener noreferrer sponsored'
-                                : 'noopener noreferrer'
+                          onClick={() => void handleUpdateTarget(item)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape' && !e.defaultPrevented) {
+                              e.preventDefault();
+                              setEditingSlug(null);
+                              editBtnRefs.current.get(item.slug)?.focus();
                             }
-                            data-slot="link"
-                            className="text-[13px] font-semibold text-ink-primary no-underline hover:underline"
-                            aria-label={t('labelWithItem', {
-                              label: openDealText,
-                              name: itemDisplayName,
-                            })}
-                          >
-                            {openDealText}
-                          </a>
-                        );
-                      })()}
-                  </div>
-                )}
-
-                {isEditing && (
-                  <div
-                    id={inlineEditorId}
-                    className="mb-[16px] flex flex-wrap items-center gap-[8px] rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[16px]"
-                  >
-                    <Input
-                      type="number"
-                      aria-label={formatWatchlistTargetControlAriaLabel(
-                        t('targetInputLabel'),
-                        itemDisplayName
-                      )}
-                      step={
-                        itemCurrency === 'PCT'
-                          ? 0.05
-                          : editTarget > 0 && editTarget % 10_000 !== 0
-                            ? 1000
-                            : currentMin > 0 && currentMin < 2_000_000
-                              ? 10000
-                              : 100000
-                      }
-                      min={
-                        itemCurrency === 'PCT'
-                          ? MIN_WATCHLIST_TARGET_PRICE_PCT
-                          : editTarget > 0 && editTarget < 10_000
-                            ? MIN_WATCHLIST_QUERY_TARGET_VND
-                            : 10000
-                      }
-                      value={editTarget}
-                      onChange={(e) =>
-                        setEditTarget(Number(e.target.value || 0))
-                      }
-                      onKeyDown={(e) => {
-                        handleWatchlistInlineTargetKeyDown(e, {
-                          saveTarget: () => {
-                            void handleUpdateTarget(item);
-                          },
-                          cancelEdit: () => setEditingSlug(null),
-                          focusEditTrigger: () =>
-                            editBtnRefs.current.get(item.slug)?.focus(),
-                        });
-                      }}
-                      className="h-9 flex-1 font-semibold"
-                    />
-                    <Button
-                      type="button"
-                      variant="primary"
-                      size="sm"
-                      wrap
-                      onClick={() => void handleUpdateTarget(item)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Escape' && !e.defaultPrevented) {
-                          e.preventDefault();
-                          setEditingSlug(null);
-                          editBtnRefs.current.get(item.slug)?.focus();
-                        }
-                      }}
-                    >
-                      {t('saveBtn')}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      wrap
-                      onClick={() => {
-                        setEditingSlug(null);
-                        editBtnRefs.current.get(item.slug)?.focus();
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Escape' && !e.defaultPrevented) {
-                          e.preventDefault();
-                          setEditingSlug(null);
-                          editBtnRefs.current.get(item.slug)?.focus();
-                        }
-                      }}
-                    >
-                      {t('cancelBtn')}
-                    </Button>
-                  </div>
-                )}
-
-                <div className="mt-auto flex flex-wrap items-center justify-between gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[8px]">
-                  <Button
-                    type="button"
-                    variant="outline-primary"
-                    size="sm"
-                    wrap
-                    onClick={() => removeWatchlistItem(item.slug)}
-                    aria-label={t('removeFromWatchlistAria', {
-                      name: itemDisplayName,
-                    })}
-                  >
-                    {t('removeFromWatchlistBtn')}
-                  </Button>
-                  <div className="flex flex-wrap gap-[8px]">
-                    {!isItemOrganization && (
-                      <Button variant="outline-primary" size="sm" wrap asChild>
-                        <Link
-                          href={`${detailHref}#price-history-section`}
-                          aria-label={t('priceChartAria', {
-                            name: itemDisplayName,
-                          })}
+                          }}
                         >
-                          {t('priceChartLink')}
-                        </Link>
-                      </Button>
+                          {t('saveBtn')}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          wrap
+                          onClick={() => {
+                            setEditingSlug(null);
+                            editBtnRefs.current.get(item.slug)?.focus();
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape' && !e.defaultPrevented) {
+                              e.preventDefault();
+                              setEditingSlug(null);
+                              editBtnRefs.current.get(item.slug)?.focus();
+                            }
+                          }}
+                        >
+                          {t('cancelBtn')}
+                        </Button>
+                      </div>
                     )}
-                    <Button variant="primary" size="sm" wrap asChild>
-                      <Link
-                        href={detailHref}
-                        aria-label={t('viewBestSellersAria', {
+
+                    <div className="mt-auto flex flex-wrap items-center justify-between gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[8px]">
+                      <Button
+                        type="button"
+                        variant="outline-primary"
+                        size="sm"
+                        wrap
+                        onClick={() => removeWatchlistItem(item.slug)}
+                        aria-label={t('removeFromWatchlistAria', {
                           name: itemDisplayName,
                         })}
                       >
-                        {t('viewBestSellersLink')}
-                      </Link>
-                    </Button>
-                  </div>
-                </div>
-              </Card>
-            );
-          })}
-        </div>
+                        {t('removeFromWatchlistBtn')}
+                      </Button>
+                      <div className="flex flex-wrap gap-[8px]">
+                        {!isItemOrganization && (
+                          <Button
+                            variant="outline-primary"
+                            size="sm"
+                            wrap
+                            asChild
+                          >
+                            <Link
+                              href={`${detailHref}#price-history-section`}
+                              aria-label={t('priceChartAria', {
+                                name: itemDisplayName,
+                              })}
+                            >
+                              {t('priceChartLink')}
+                            </Link>
+                          </Button>
+                        )}
+                        <Button variant="primary" size="sm" wrap asChild>
+                          <Link
+                            href={detailHref}
+                            aria-label={t('viewBestSellersAria', {
+                              name: itemDisplayName,
+                            })}
+                          >
+                            {t('viewBestSellersLink')}
+                          </Link>
+                        </Button>
+                      </div>
+                    </div>
+                  </Card>
+                );
+              })}
+            </div>
+          )}
+        </>
       )}
 
       {!prioritizeComboOptimizer && comboOptimizerSection}

@@ -25,11 +25,11 @@ const CACHED_PUBLIC_ROUTES = [
   '/categories',
   '/leaderboard',
   '/merchants',
-  '/businesses',
 ] as const;
 
 const DYNAMIC_PUBLIC_ROUTES = [
   '/smartphones',
+  '/businesses',
   '/compare',
   '/deals',
   '/inspect',
