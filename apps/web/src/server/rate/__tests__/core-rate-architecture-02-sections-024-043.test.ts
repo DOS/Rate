@@ -538,7 +538,7 @@ async function runPart02() {
   const leaderboardExportSrc = fs.readFileSync(
     path.join(
       repoRoot,
-      'apps/web/src/components/leaderboard/LeaderboardExplorer.tsx'
+      'apps/web/src/components/leaderboard/leaderboard-export.ts'
     ),
     'utf8'
   );

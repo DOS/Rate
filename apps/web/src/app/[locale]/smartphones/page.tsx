@@ -1,3 +1,4 @@
+import '@/app/style/scss/catalog.scss';
 import { Suspense } from 'react';
 import {
   MAX_VALID_VND_PRICE,

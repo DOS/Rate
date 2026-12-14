@@ -673,14 +673,18 @@ test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar 
     path.join(webSrcDir, 'components/leaderboard/LeaderboardExplorer.tsx'),
     'utf8'
   );
+  const leaderboardExportSrc = fs.readFileSync(
+    path.join(webSrcDir, 'components/leaderboard/leaderboard-export.ts'),
+    'utf8'
+  );
   assert.equal(
     [
-      ...leaderboardSrc.matchAll(
+      ...(leaderboardSrc + '\n' + leaderboardExportSrc).matchAll(
         /(?:\$\{activeScoreLabel\}|\{activeScoreLabel\})/g
       ),
     ].length,
     3,
-    'LeaderboardExplorer must render activeScoreLabel in Markdown heading, podium badge, and ranked row caption'
+    'LeaderboardExplorer and leaderboard-export must render activeScoreLabel in Markdown heading, podium badge, and ranked row caption'
   );
   assert.equal(
     [
@@ -766,10 +770,14 @@ test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar 
   };
 
   for (const relPath of radarLocaleFiles) {
-    const src = fs.readFileSync(path.join(webSrcDir, relPath), 'utf8');
+    const rawSrc = fs.readFileSync(path.join(webSrcDir, relPath), 'utf8');
     if (relPath.endsWith('.tsx')) {
-      assert.match(src, /\buseLocale\b/, `${relPath} must read useLocale()`);
+      assert.match(rawSrc, /\buseLocale\b/, `${relPath} must read useLocale()`);
     }
+    const src =
+      relPath === 'components/leaderboard/LeaderboardExplorer.tsx'
+        ? `${rawSrc}\n${leaderboardExportSrc}`
+        : rawSrc;
     let matchedCalls = 0;
     for (const args of findCallArgumentLists(src, 'radarMarkdownCell')) {
       matchedCalls++;
@@ -2747,14 +2755,14 @@ test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar 
       path.join(webSrcDir, 'components/leaderboard/LeaderboardExplorer.tsx'),
       'utf8'
     );
-    const leaderboardBsTags = [
-      ...leaderboardSrc1764.matchAll(/<Bs[A-Z]\w*[^>]*>/g),
+    const leaderboardIconTags = [
+      ...leaderboardSrc1764.matchAll(/<LeaderboardIcon\b[^>]*>/g),
     ].map((m) => m[0]);
     assert.ok(
-      leaderboardBsTags.length >= 14,
-      'Decorative Bs* icon tags in LeaderboardExplorer.tsx matched'
+      leaderboardIconTags.length >= 14,
+      'Decorative LeaderboardIcon tags in LeaderboardExplorer.tsx matched'
     );
-    for (const tag of leaderboardBsTags) {
+    for (const tag of leaderboardIconTags) {
       assert.match(
         tag,
         /\baria-hidden="true"/,

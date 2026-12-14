@@ -1,0 +1,91 @@
+name: Weekly Lighthouse & SEO Benchmark
+
+# Weekly and on-demand Lighthouse (Mobile + Desktop), optional Google PageSpeed
+# Insights v5, and live HTML/JSON-LD SEO benchmark for https://rate.vn
+# (DOS/Rate#3875). Read-only against the live site, running on ubuntu-latest
+# with Playwright Chromium so local machines incur zero CPU load.
+on:
+  schedule:
+    - cron: '37 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: 'Target HTTPS origin to audit (allowed rate.vn hosts only)'
+        required: false
+        default: 'https://rate.vn'
+        type: string
+      use_psi:
+        description: 'Use Google PageSpeed Insights API v5 when PAGESPEED_API_KEY is configured'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lighthouse-seo-benchmark-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  lighthouse-seo-benchmark:
+    name: Lighthouse & SEO Benchmark
+    timeout-minutes: 25
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.34.5
+
+      - name: Setup Node.js environment
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright Chromium
+        uses: ./.github/actions/setup-playwright
+
+      - name: Resolve Playwright Chromium path
+        run: |
+          CHROME_BIN="$(node -e "import('playwright').then((m) => process.stdout.write(m.chromium.executablePath()))")"
+          if [ -z "$CHROME_BIN" ] || [ ! -x "$CHROME_BIN" ]; then
+            echo "::error::Failed to resolve Playwright Chromium executable path"
+            exit 1
+          fi
+          echo "CHROME_PATH=${CHROME_BIN}" >> "$GITHUB_ENV"
+
+      - name: Run Lighthouse and live SEO benchmark
+        env:
+          BASE_URL: ${{ inputs.base_url || 'https://rate.vn' }}
+          USE_PSI: ${{ inputs.use_psi || false }}
+          PAGESPEED_API_KEY: ${{ secrets.PAGESPEED_API_KEY }}
+        run: |
+          args=(
+            "scripts/ops/lighthouse-seo-benchmark.mjs"
+            "--base-url" "$BASE_URL"
+            "--json" "lighthouse-seo-report.json"
+            "--summary" "$GITHUB_STEP_SUMMARY"
+            "--min-seo" "90"
+            "--fail-on-error"
+          )
+          if [ "$USE_PSI" = "true" ]; then
+            args+=("--use-psi")
+          fi
+          node "${args[@]}"
+
+      - name: Upload Lighthouse and SEO benchmark report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lighthouse-seo-benchmark-report
+          path: lighthouse-seo-report.json
+          if-no-files-found: ignore
+          retention-days: 30

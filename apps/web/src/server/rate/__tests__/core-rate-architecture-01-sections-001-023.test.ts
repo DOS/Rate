@@ -801,9 +801,10 @@ async function runPart01() {
   );
 
   assert.ok(
-    leaderboardPageSource.includes('LeaderboardExplorer') &&
+    (leaderboardPageSource.includes('LeaderboardExplorer') ||
+      leaderboardPageSource.includes('LeaderboardHubShell')) &&
       leaderboardPageSource.includes('ItemList'),
-    '/leaderboard page must render LeaderboardExplorer and Schema.org ItemList JSON-LD'
+    '/leaderboard page must render LeaderboardHubShell/LeaderboardExplorer and Schema.org ItemList JSON-LD'
   );
 
   assert.ok(

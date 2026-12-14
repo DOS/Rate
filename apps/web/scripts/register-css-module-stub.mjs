@@ -1,9 +1,10 @@
-// Registers a lightweight CJS `.css` extension stub for Node/tsx unit tests
-// so components importing `*.module.css` render cleanly in SSR unit tests.
+// Registers lightweight CJS `.css` and `.scss` extension stubs for Node/tsx
+// unit tests so components importing CSS Modules or route-scoped SCSS render
+// cleanly in SSR unit tests.
 import Module from 'node:module';
 
 const extMap = Module._extensions;
-if (extMap && !extMap['.css']) {
+if (extMap) {
   const cssProxy = new Proxy(
     {},
     {
@@ -14,7 +15,11 @@ if (extMap && !extMap['.css']) {
       },
     }
   );
-  extMap['.css'] = (mod) => {
-    mod.exports = cssProxy;
-  };
+  for (const ext of ['.css', '.scss']) {
+    if (!extMap[ext]) {
+      extMap[ext] = (mod) => {
+        mod.exports = cssProxy;
+      };
+    }
+  }
 }
