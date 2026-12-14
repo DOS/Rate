@@ -17,7 +17,7 @@ import {
   getTranslations,
   setRequestLocale,
 } from 'next-intl/server';
-import { Link } from '@/lib/navigation';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import StoreBadge, { StoreLogoIcon } from '@/components/elementary/StoreBadge';
 import ThumbImage from '@/components/elementary/ThumbImage';
 import PageShell from './components/page-shell';
@@ -56,7 +56,6 @@ import {
 } from '@/lib/item-directory';
 import { formatStorageLabel } from '@/lib/category-filters';
 import type { MasterProduct } from '@repo/shared-data';
-import { BsShieldCheck } from 'react-icons/bs';
 import {
   HomeCategoryIcon,
   HomeIcon,
@@ -666,14 +665,14 @@ export function HomeDealRadarBlock({
           </h3>
         </div>
         <div className="rate-section-links">
-          <Link href="/inspect" data-slot="link">
+          <IntentLink href="/inspect" data-slot="link">
             <HomeIcon name="shieldCheck" />
             {tHome('radarHomeInspectBtn')}
-          </Link>
-          <Link href="/deals" data-slot="link">
+          </IntentLink>
+          <IntentLink href="/deals" data-slot="link">
             {tHome('radarHomeDealHubBtn')}
             <HomeIcon name="arrowRight" />
-          </Link>
+          </IntentLink>
         </div>
       </div>
 
@@ -719,13 +718,13 @@ export function HomeDealRadarBlock({
                         size={48}
                       />
                       <div className="rate-radar-item-main min-w-0 flex-1 overflow-hidden">
-                        <Link
+                        <IntentLink
                           href={gHref}
                           data-slot="link"
                           className="truncate rate-wrap-phone focus-visible:outline-offset-[-2px]!"
                         >
                           {productTitle}
-                        </Link>
+                        </IntentLink>
                         <div className="rate-radar-item-meta mt-[2px] flex flex-wrap items-center gap-x-[8px] gap-y-[2px]">
                           <StoreBadge
                             platform={g.platform}
@@ -816,13 +815,13 @@ export function HomeDealRadarBlock({
                         size={48}
                       />
                       <div className="rate-radar-item-main min-w-0 flex-1 overflow-hidden">
-                        <Link
+                        <IntentLink
                           href={tHref}
                           data-slot="link"
                           className="truncate rate-wrap-phone focus-visible:outline-offset-[-2px]!"
                         >
                           {trapTitle}
-                        </Link>
+                        </IntentLink>
                         <div className="rate-radar-item-meta mt-[2px] flex flex-wrap items-center gap-x-[8px] gap-y-[2px]">
                           <StoreBadge
                             platform={t.platform}
@@ -885,12 +884,12 @@ export function HomeDealRadarBlock({
               <HomeIcon name="arrowLeftRight" />
               {tHome('spreadLeadersTitle')}
             </h4>
-            <Link href="/deals" data-slot="link">
+            <IntentLink href="/deals" data-slot="link">
               {tHome('viewAllSpreadBtn', {
                 count: priceSpreadLeaders.length,
               })}
               <HomeIcon name="arrowRight" />
-            </Link>
+            </IntentLink>
           </div>
           <div className="grid grid-cols-1 gap-[8px] md:grid-cols-2 lg:grid-cols-3">
             {priceSpreadLeaders.slice(0, 3).map((s) => {
@@ -909,13 +908,13 @@ export function HomeDealRadarBlock({
                       size={48}
                     />
                     <div className="rate-radar-item-main min-w-0 flex-1 overflow-hidden">
-                      <Link
+                      <IntentLink
                         href={resolveRadarProductHref(s)}
                         data-slot="link"
                         className="truncate rate-wrap-phone focus-visible:outline-offset-[-2px]!"
                       >
                         {spreadTitle}
-                      </Link>
+                      </IntentLink>
                       <div className="rate-radar-item-meta mt-[2px] flex flex-wrap items-center gap-x-[6px] gap-y-[2px]">
                         <StoreBadge
                           platform={s.cheapestPlatform}
@@ -1038,9 +1037,9 @@ export function HomeMerchantCard({
         <StoreLogoIcon platform={merchant.platform} size="md" />
         <div className="rate-merchant-id">
           <h3 className="rate-merchant-name">
-            <Link href={`/merchants/${merchant.id}`} data-slot="link">
+            <IntentLink href={`/merchants/${merchant.id}`} data-slot="link">
               <ContentText text={merchant.name} locale={locale} />
-            </Link>
+            </IntentLink>
           </h3>
           <div className="rate-merchant-meta flex flex-wrap items-center gap-x-[6px] gap-y-[2px]">
             <StoreBadge
@@ -1162,14 +1161,14 @@ export function HomeMerchantCard({
         ) : (
           <span />
         )}
-        <Link
+        <IntentLink
           href={`/merchants/${merchant.id}`}
           data-slot="link"
           aria-label={viewAuditAriaLabel}
         >
           {viewAuditLabel}
           <HomeIcon name="arrowRight" />
-        </Link>
+        </IntentLink>
       </div>
     </article>
   );
@@ -1252,13 +1251,13 @@ export function HomeReviewCard({
       <div className="rate-review-foot">
         <HomeIcon name="starFill" className="shrink-0 text-ink-warning" />
         {rev.masterRouteHref ? (
-          <Link
+          <IntentLink
             href={rev.masterRouteHref}
             data-slot="link"
             className="truncate rate-wrap-phone focus-visible:outline-offset-[-2px]!"
           >
             <ContentText text={reviewProductTitle} locale={locale} />
-          </Link>
+          </IntentLink>
         ) : (
           <span className="truncate rate-wrap-phone">
             <ContentText text={reviewProductTitle} locale={locale} />
@@ -1358,7 +1357,7 @@ export default async function Home({
   ) => {
     const known = isKnownCategory(cat.slug);
     return (
-      <Link
+      <IntentLink
         key={cat.id}
         href={cat.routeHref}
         data-slot="link"
@@ -1394,7 +1393,7 @@ export default async function Home({
           {tRate('home.catViewLink')}
           <HomeIcon name="arrowRight" />
         </span>
-      </Link>
+      </IntentLink>
     );
   };
 
@@ -1425,7 +1424,7 @@ export default async function Home({
         <div className="relative z-1 mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
           <div className="relative mx-auto mb-[24px] max-w-[960px] py-[8px] text-center">
             <div className="mb-[12px] inline-flex items-center gap-[8px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-glass-border)] bg-[var(--rate-glass-bg)] px-[12px] py-[8px] text-[13px] font-semibold text-fg-primary">
-              <BsShieldCheck className="text-ink-success" aria-hidden="true" />
+              <HomeIcon name="shieldCheck" className="text-ink-success" />
               <span>{tRate('home.heroBadge')}</span>
             </div>
             <h1 className="mt-[0px]! mb-[12px]! text-[clamp(2rem,4.2vw,3.25rem)]! leading-[1.15]! font-bold! tracking-[-0.03em]! text-fg-primary!">
@@ -1539,14 +1538,14 @@ export default async function Home({
               </p>
             </div>
             <div className="rate-section-links">
-              <Link href="/inspect" data-slot="link">
+              <IntentLink href="/inspect" data-slot="link">
                 <HomeIcon name="shieldCheck" />
                 {tRate('nav.inspect')}
-              </Link>
-              <Link href="/merchants" data-slot="link">
+              </IntentLink>
+              <IntentLink href="/merchants" data-slot="link">
                 <HomeIcon name="shop" />
                 {tRate('nav.merchants')}
-              </Link>
+              </IntentLink>
             </div>
           </div>
 
@@ -1592,7 +1591,7 @@ export default async function Home({
               </div>
               <div className="rate-section-links">
                 {quickCompareSlugs.length >= 2 && (
-                  <Link
+                  <IntentLink
                     href={`/compare?cat=smartphones&slugs=${quickCompareSlugs.join(',')}`}
                     data-slot="link"
                   >
@@ -1600,13 +1599,13 @@ export default async function Home({
                     {tRate('home.compareSpecsBtn', {
                       count: quickCompareSlugs.length,
                     })}
-                  </Link>
+                  </IntentLink>
                 )}
-                <Link href="/smartphones" data-slot="link">
+                <IntentLink href="/smartphones" data-slot="link">
                   {tRate('home.viewAllCatalog')} (
                   {platformStats.masterProductsCount})
                   <HomeIcon name="arrowRight" />
-                </Link>
+                </IntentLink>
               </div>
             </div>
 
@@ -1778,21 +1777,21 @@ export default async function Home({
                     </h3>
                   </div>
                   <div className="rate-section-links">
-                    <Link href="/leaderboard" data-slot="link">
+                    <IntentLink href="/leaderboard" data-slot="link">
                       <HomeIcon name="trophy" />
                       {tHome('leaderboard5CatsBtn')}
-                    </Link>
-                    <Link href="/compare" data-slot="link">
+                    </IntentLink>
+                    <IntentLink href="/compare" data-slot="link">
                       <HomeIcon name="arrowLeftRight" />
                       {tHome('compare10GroupsBtn')}
-                    </Link>
+                    </IntentLink>
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 gap-[16px] md:grid-cols-2 lg:grid-cols-3">
                   {popularHomeBattles.map((battle) => (
                     <div key={battle.versusSlug}>
-                      <Link
+                      <IntentLink
                         href={battle.versusHref}
                         data-slot="link"
                         className="rate-battle-card"
@@ -1847,7 +1846,7 @@ export default async function Home({
                           {tHome('view1v1ScoreBtn')}
                           <HomeIcon name="arrowRight" />
                         </span>
-                      </Link>
+                      </IntentLink>
                     </div>
                   ))}
                 </div>
@@ -1885,11 +1884,11 @@ export default async function Home({
               </p>
             </div>
             <div className="rate-section-links">
-              <Link href="/merchants" data-slot="link">
+              <IntentLink href="/merchants" data-slot="link">
                 {tRate('home.viewAllMerchants')} ({platformStats.merchantsCount}
                 )
                 <HomeIcon name="arrowRight" />
-              </Link>
+              </IntentLink>
             </div>
           </div>
 
@@ -1995,7 +1994,7 @@ export default async function Home({
               ] as const
             ).map(({ n, href, icon }) => (
               <div key={n}>
-                <Link
+                <IntentLink
                   href={href}
                   data-slot="link"
                   className="rate-card rate-card-interactive rate-category-card"
@@ -2020,7 +2019,7 @@ export default async function Home({
                     {tHome(`whyCard${n}Link`)}
                     <HomeIcon name="arrowRight" />
                   </span>
-                </Link>
+                </IntentLink>
               </div>
             ))}
           </div>
