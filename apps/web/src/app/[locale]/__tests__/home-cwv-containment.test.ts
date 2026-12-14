@@ -99,6 +99,44 @@ function extractFirstImgTag(fragment: string): string | null {
   return match ? match[0] : null;
 }
 
+/**
+ * Extract plain text from rendered HTML without script bodies using a linear
+ * character scan (avoids HTML-filtering regexes flagged by CodeQL).
+ */
+function extractVisibleText(html: string): string {
+  const lower = html.toLowerCase();
+  const chunks: string[] = [];
+  let idx = 0;
+  while (idx < html.length) {
+    const lt = html.indexOf('<', idx);
+    if (lt === -1) {
+      chunks.push(html.slice(idx));
+      break;
+    }
+    if (lt > idx) {
+      chunks.push(html.slice(idx, lt));
+    }
+    const gt = html.indexOf('>', lt + 1);
+    if (gt === -1) break;
+    const tagLower = lower.slice(lt + 1, gt).trimStart();
+    if (
+      tagLower.startsWith('script') &&
+      (tagLower.length === 6 || /[\s/>]/.test(tagLower[6] ?? ''))
+    ) {
+      const closeStart = lower.indexOf('</script', gt + 1);
+      if (closeStart === -1) break;
+      const closeEnd = html.indexOf('>', closeStart + 8);
+      if (closeEnd === -1) break;
+      chunks.push(' ');
+      idx = closeEnd + 1;
+    } else {
+      chunks.push(' ');
+      idx = gt + 1;
+    }
+  }
+  return chunks.join('').replace(/\s+/g, ' ');
+}
+
 function makeHomeCwvFixtures(options?: {
   productCount?: number;
   firstCardHasThumbnail?: boolean;
@@ -495,10 +533,7 @@ describe('Home (/) CWV featured LCP priority and screen-only CSS containment (DO
 
       // Zero 10-point scores, point-word phrasing, or internal jargon anywhere in SSR HTML
       // (covers off-screen content-visibility: auto subtrees .rate-battles and .rate-home-reviews-section).
-      const plainText = html
-        .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
-        .replace(/<[^>]+>/g, ' ')
-        .replace(/\s+/g, ' ');
+      const plainText = extractVisibleText(html);
       const lowerText = plainText.toLowerCase();
       assert.doesNotMatch(
         plainText,
