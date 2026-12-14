@@ -28,6 +28,7 @@ import {
 } from '@/server/rate';
 import { getItemSlugsFor } from '@/server/rate/item-directory';
 import { getMerchantBusinessClaimStatus } from '@/server/rate/business-claim';
+import { isValidPublicBusinessSlug } from '@/lib/business-directory';
 import { cleanVariantKey } from '@/lib/item-page';
 import {
   EMPTY_MERCHANT_BAIT_SIGNAL,
@@ -277,10 +278,130 @@ export function resolveMerchantReviewRiskScore(merchant: {
 
 const SAFE_ROUTE_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/;
 const SAFE_HASH_FRAGMENT_RE = /^#[a-zA-Z0-9_-]{1,80}$/;
+const MERCHANT_UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_INTERNAL_HREF_LEN = 2_048;
+const INTERNAL_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const UNSAFE_ENCODED_PATH_RE =
+  /\.%2e|%2e\.|%2e%2e|%2f|%5c|%25(?:2e|2f|5c)|%0[0-9a-f]|%1[0-9a-f]|%7f/i;
+const LOCALE_PREFIX_PATH_RE = /^\/(?:vi|en|cs)(?:\/|$)/i;
+const IPV4_HOST_RE = /^\d+(?:\.\d+){1,3}$/;
+const PRIVATE_HOST_SUFFIX_RE =
+  /\.(?:localhost|local|internal|lan|home\.arpa|invalid|test)$/i;
 const PRODUCT_ROUTE_HREF_RE = new RegExp(
   `^(?:\\/(?:vi|en|cs))?\\/(${ALL_CANONICAL_CATEGORY_SLUGS.join('|')})\\/([a-zA-Z0-9][a-zA-Z0-9._-]{0,119})(?:\\?([^#]*))?(?:#.*)?$`,
   'i'
 );
+
+export function resolveSafeMerchantInternalHref(
+  rawHref: string | null | undefined
+): string | null {
+  if (
+    typeof rawHref !== 'string' ||
+    rawHref.length === 0 ||
+    rawHref.length > MAX_INTERNAL_HREF_LEN ||
+    INTERNAL_LONE_SURROGATE_RE.test(rawHref) ||
+    /[\s\p{Cc}\\]/u.test(rawHref)
+  ) {
+    return null;
+  }
+  if (
+    !rawHref.startsWith('/') ||
+    rawHref.startsWith('//') ||
+    rawHref.includes('..') ||
+    UNSAFE_ENCODED_PATH_RE.test(rawHref)
+  ) {
+    return null;
+  }
+  try {
+    const parsed = new URL(rawHref, 'https://rate.vn');
+    const rawPathname = rawHref.split(/[?#]/, 1)[0] ?? '';
+    if (
+      parsed.origin !== 'https://rate.vn' ||
+      parsed.username ||
+      parsed.password ||
+      !parsed.pathname.startsWith('/') ||
+      parsed.pathname.startsWith('//') ||
+      parsed.pathname !== rawPathname ||
+      LOCALE_PREFIX_PATH_RE.test(parsed.pathname)
+    ) {
+      return null;
+    }
+    return rawHref;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveMerchantBusinessHref(
+  slug: string | null | undefined
+): string | null {
+  if (typeof slug !== 'string' || /\p{Cc}/u.test(slug)) return null;
+  const trimmed = slug.trim();
+  const clean = trimmed.toLowerCase();
+  if (
+    !isValidPublicBusinessSlug(clean) ||
+    trimmed in Object.prototype ||
+    clean in Object.prototype ||
+    /^(?:0+|null|undefined|nan|none|na|infinity|-infinity|true|false|__proto__|constructor|prototype|to(?:locale)?string|valueof|hasownproperty|isprototypeof|propertyisenumerable)$/i.test(
+      clean
+    )
+  ) {
+    return null;
+  }
+  return `/businesses/${clean}`;
+}
+
+export function resolveSimilarMerchantHref(
+  id: string | null | undefined
+): string | null {
+  if (typeof id !== 'string' || /\p{Cc}/u.test(id)) return null;
+  const clean = id.trim().toLowerCase();
+  if (!MERCHANT_UUID_RE.test(clean)) return null;
+  return `/merchants/${clean}`;
+}
+
+export function resolveSafeOutboundHref(
+  rawHref: string | null | undefined
+): string | null {
+  if (
+    typeof rawHref !== 'string' ||
+    rawHref.length === 0 ||
+    rawHref.length > MAX_INTERNAL_HREF_LEN ||
+    INTERNAL_LONE_SURROGATE_RE.test(rawHref) ||
+    /[\s\p{Cc}\\]/u.test(rawHref) ||
+    !/^https?:\/\//i.test(rawHref)
+  ) {
+    return null;
+  }
+  const authority =
+    rawHref.slice(rawHref.indexOf('://') + 3).split(/[/?#]/, 1)[0] ?? '';
+  if (!authority || authority.includes('@')) return null;
+  try {
+    const parsed = new URL(rawHref);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+      parsed.username ||
+      parsed.password ||
+      Boolean(parsed.port) ||
+      !host ||
+      host.startsWith('[') ||
+      host.endsWith('.') ||
+      host.includes('..') ||
+      !host.includes('.') ||
+      host === 'localhost' ||
+      IPV4_HOST_RE.test(host) ||
+      PRIVATE_HOST_SUFFIX_RE.test(host)
+    ) {
+      return null;
+    }
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
 
 function isSafeRouteSlug(slug: string): boolean {
   return (
@@ -790,11 +911,18 @@ export default async function MerchantProfilePage({
       hasSellerReply: Boolean(resolveSellerReply(rev)),
     }))
   );
-  const storeOutbound = merchant.url
-    ? buildAffiliateOutboundLink(merchant.url, {
+  const safeStoreUrl = resolveSafeOutboundHref(merchant.url);
+  const storeOutboundRaw = safeStoreUrl
+    ? buildAffiliateOutboundLink(safeStoreUrl, {
         placement: 'merchant_profile',
       })
     : null;
+  const storeOutboundHref = resolveSafeOutboundHref(storeOutboundRaw?.href);
+  const storeOutbound =
+    storeOutboundRaw && storeOutboundHref
+      ? { ...storeOutboundRaw, href: storeOutboundHref }
+      : null;
+  const linkedBusinessHref = resolveMerchantBusinessHref(linkedBusiness?.slug);
   const storeHost = extractStoreHost(merchant.url);
   const cleanLocation = merchant.location?.trim() || null;
   const cleanShopId = merchant.platform_shop_id?.trim() || null;
@@ -817,7 +945,7 @@ export default async function MerchantProfilePage({
     if (sidebarTopDeals.length >= 3) break;
     const price = formatMerchantPagePriceVnd(g.priceCurrent, locale);
     if (price === '-') continue;
-    const href = resolveRadarProductHref(g);
+    const href = resolveSafeMerchantInternalHref(resolveRadarProductHref(g));
     const dedupeKey = g.productSlug || g.id;
     seenDealKeys.add(dedupeKey);
     const matchingListing = merchant.listings.find(
@@ -867,11 +995,13 @@ export default async function MerchantProfilePage({
       const slug = item.master_product?.slug;
       if (slug) seenDealKeys.add(slug);
       const href = item.master_product
-        ? resolveMerchantProductHref({
-            categorySlug: item.master_product.category_slug,
-            productSlug: item.master_product.slug,
-            itemSlugBySlug,
-          })
+        ? resolveSafeMerchantInternalHref(
+            resolveMerchantProductHref({
+              categorySlug: item.master_product.category_slug,
+              productSlug: item.master_product.slug,
+              itemSlugBySlug,
+            })
+          )
         : null;
       const title = item.master_product
         ? (item.master_product.display_names?.[toFormatLocale(locale)] ??
@@ -1250,12 +1380,14 @@ export default async function MerchantProfilePage({
                         const revProductTitle =
                           resolveMerchantReviewProductTitle(rev, locale);
                         const revProductHref = rev.master_slug
-                          ? resolveMerchantProductHref({
-                              categorySlug: rev.master_category_slug,
-                              productSlug: rev.master_slug,
-                              hash: '#jreviews-section',
-                              itemSlugBySlug,
-                            })
+                          ? resolveSafeMerchantInternalHref(
+                              resolveMerchantProductHref({
+                                categorySlug: rev.master_category_slug,
+                                productSlug: rev.master_slug,
+                                hash: '#jreviews-section',
+                                itemSlugBySlug,
+                              })
+                            )
                           : null;
                         const flagBadge: {
                           label: string;
@@ -1311,12 +1443,15 @@ export default async function MerchantProfilePage({
                                   />
                                 </div>
                                 {revProductHref ? (
-                                  <a href={revProductHref} data-slot="link">
+                                  <IntentLink
+                                    href={revProductHref}
+                                    data-slot="link"
+                                  >
                                     <ContentText
                                       text={revProductTitle}
                                       locale={locale}
                                     />
-                                  </a>
+                                  </IntentLink>
                                 ) : (
                                   <div>
                                     <ContentText
@@ -1525,14 +1660,14 @@ export default async function MerchantProfilePage({
                           : t('profileRadarZeroFake')}
                       </span>
                     </div>
-                    <a
+                    <IntentLink
                       href="/deals"
                       data-slot="button"
                       data-v="op"
                       className="min-h-[44px] sm:min-h-9"
                     >
                       {t('openRadar10PlatformsBtn')}
-                    </a>
+                    </IntentLink>
                   </header>
 
                   {merchantGenuineDeals.length > 0 ||
@@ -1545,15 +1680,20 @@ export default async function MerchantProfilePage({
                         const gMedianPrice = sanitizeMerchantPagePriceVnd(
                           g.marketMedianPrice
                         );
-                        const dealProductHref = resolveRadarProductHref(g);
+                        const dealProductHref = resolveSafeMerchantInternalHref(
+                          resolveRadarProductHref(g)
+                        );
                         return (
                           <div key={g.id} data-t="g">
                             <div>
                               {dealProductHref ? (
-                                <a href={dealProductHref} data-slot="link">
+                                <IntentLink
+                                  href={dealProductHref}
+                                  data-slot="link"
+                                >
                                   <MerchantIcon name="arrowDown" />
                                   {localizedDealProductName(g, locale)}
-                                </a>
+                                </IntentLink>
                               ) : (
                                 <span>
                                   <MerchantIcon name="arrowDown" />
@@ -1592,15 +1732,20 @@ export default async function MerchantProfilePage({
                         const trapOrigPrice = sanitizeMerchantPagePriceVnd(
                           tItem.priceOriginal
                         );
-                        const trapProductHref = resolveRadarProductHref(tItem);
+                        const trapProductHref = resolveSafeMerchantInternalHref(
+                          resolveRadarProductHref(tItem)
+                        );
                         return (
                           <div key={tItem.id} data-t="b">
                             <div>
                               {trapProductHref ? (
-                                <a href={trapProductHref} data-slot="link">
+                                <IntentLink
+                                  href={trapProductHref}
+                                  data-slot="link"
+                                >
                                   <MerchantIcon name="alert" />
                                   {localizedDealProductName(tItem, locale)}
-                                </a>
+                                </IntentLink>
                               ) : (
                                 <span>
                                   <MerchantIcon name="alert" />
@@ -1705,21 +1850,25 @@ export default async function MerchantProfilePage({
                               128
                             );
                             const masterProductHref = item.master_product
-                              ? resolveMerchantProductHref({
-                                  categorySlug:
-                                    item.master_product.category_slug,
-                                  productSlug: item.master_product.slug,
-                                  itemSlugBySlug,
-                                })
+                              ? resolveSafeMerchantInternalHref(
+                                  resolveMerchantProductHref({
+                                    categorySlug:
+                                      item.master_product.category_slug,
+                                    productSlug: item.master_product.slug,
+                                    itemSlugBySlug,
+                                  })
+                                )
                               : null;
                             const masterReviewsHref = item.master_product
-                              ? resolveMerchantProductHref({
-                                  categorySlug:
-                                    item.master_product.category_slug,
-                                  productSlug: item.master_product.slug,
-                                  hash: '#jreviews-section',
-                                  itemSlugBySlug,
-                                })
+                              ? resolveSafeMerchantInternalHref(
+                                  resolveMerchantProductHref({
+                                    categorySlug:
+                                      item.master_product.category_slug,
+                                    productSlug: item.master_product.slug,
+                                    hash: '#jreviews-section',
+                                    itemSlugBySlug,
+                                  })
+                                )
                               : null;
                             const listingRadarSignal = item.master_product
                               ? (() => {
@@ -1744,11 +1893,16 @@ export default async function MerchantProfilePage({
                                     : direct;
                                 })()
                               : EMPTY_RADAR_SIGNAL;
-                            const listingOutbound = buildAffiliateOutboundLink(
-                              item.url,
-                              {
-                                placement: 'merchant_listing',
-                              }
+                            const safeListingUrl = resolveSafeOutboundHref(
+                              item.url
+                            );
+                            const listingOutboundRaw = safeListingUrl
+                              ? buildAffiliateOutboundLink(safeListingUrl, {
+                                  placement: 'merchant_listing',
+                                })
+                              : null;
+                            const listingOutboundHref = resolveSafeOutboundHref(
+                              listingOutboundRaw?.href
                             );
 
                             return (
@@ -1814,7 +1968,7 @@ export default async function MerchantProfilePage({
                                   {item.master_product && masterProductHref ? (
                                     <div>
                                       <div className={styles.m}>
-                                        <a
+                                        <IntentLink
                                           href={masterProductHref}
                                           data-slot="link"
                                           className={styles.lnk}
@@ -1822,7 +1976,7 @@ export default async function MerchantProfilePage({
                                           {item.master_product.display_names?.[
                                             toFormatLocale(locale)
                                           ] ?? item.master_product.name}
-                                        </a>
+                                        </IntentLink>
                                         {(listingRadarSignal.verdict !==
                                           'none' ||
                                           listingRadarSignal.spreadPct >=
@@ -1933,27 +2087,30 @@ export default async function MerchantProfilePage({
                                 >
                                   <div className={styles.acts}>
                                     {masterReviewsHref && (
-                                      <a
+                                      <IntentLink
                                         href={masterReviewsHref}
                                         data-slot="button"
                                         data-v="op"
                                       >
                                         {t('viewReviewsAndPricesBtn')}
-                                      </a>
+                                      </IntentLink>
                                     )}
-                                    <a
-                                      href={listingOutbound.href}
-                                      target="_blank"
-                                      rel={
-                                        listingOutbound.isAffiliate
-                                          ? 'noopener noreferrer sponsored'
-                                          : 'noopener noreferrer'
-                                      }
-                                      data-slot="button"
-                                      data-v="o"
-                                    >
-                                      {t('verifySourceBtn')}
-                                    </a>
+                                    {listingOutboundRaw &&
+                                      listingOutboundHref && (
+                                        <a
+                                          href={listingOutboundHref}
+                                          target="_blank"
+                                          rel={
+                                            listingOutboundRaw.isAffiliate
+                                              ? 'noopener noreferrer sponsored'
+                                              : 'noopener noreferrer'
+                                          }
+                                          data-slot="button"
+                                          data-v="o"
+                                        >
+                                          {t('verifySourceBtn')}
+                                        </a>
+                                      )}
                                   </div>
                                 </td>
                               </tr>
@@ -2161,14 +2318,16 @@ export default async function MerchantProfilePage({
                     {linkedBusiness.primaryDomain && (
                       <div>{linkedBusiness.primaryDomain}</div>
                     )}
-                    <a
-                      href={`/businesses/${linkedBusiness.slug}`}
-                      data-slot="button"
-                      data-v="op"
-                      data-testid="merchant-verified-business-link"
-                    >
-                      {t('viewVerifiedBusinessCta')}
-                    </a>
+                    {linkedBusinessHref && (
+                      <IntentLink
+                        href={linkedBusinessHref}
+                        data-slot="button"
+                        data-v="op"
+                        data-testid="merchant-verified-business-link"
+                      >
+                        {t('viewVerifiedBusinessCta')}
+                      </IntentLink>
+                    )}
                   </div>
                 )}
                 {isClaimedBusiness ? (
@@ -2180,9 +2339,13 @@ export default async function MerchantProfilePage({
                       </span>
                     </header>
                     <p className="text-fg-secondary!">{t('claimedDesc')}</p>
-                    <a href="/contact-us" data-slot="button" data-v="o">
+                    <IntentLink
+                      href="/contact-us"
+                      data-slot="button"
+                      data-v="o"
+                    >
                       {t('claimedCta')}
-                    </a>
+                    </IntentLink>
                   </>
                 ) : (
                   <>
@@ -2198,9 +2361,13 @@ export default async function MerchantProfilePage({
                       <li>✓ {t('claimBenefit2')}</li>
                       <li>✓ {t('claimBenefit3')}</li>
                     </ul>
-                    <a href="/contact-us" data-slot="button" data-v="op">
+                    <IntentLink
+                      href="/contact-us"
+                      data-slot="button"
+                      data-v="op"
+                    >
                       {t('claimCta')}
-                    </a>
+                    </IntentLink>
                   </>
                 )}
               </div>
@@ -2211,24 +2378,33 @@ export default async function MerchantProfilePage({
                   <header>
                     <span>{t('sidebarSimilarTitle')}</span>
                   </header>
-                  {similarMerchants.map((sim) => (
-                    <div key={sim.id} className={styles.sr}>
-                      <div>
-                        <a href={`/merchants/${sim.id}`} data-slot="link">
-                          <ContentText text={sim.name} locale={locale} />
-                        </a>
-                        <StarRating
-                          value={sim.ratingStar}
-                          count={
-                            sim.reviewCount > 0 ? sim.reviewCount : undefined
-                          }
-                          variant="single"
-                          size="sm"
-                        />
+                  {similarMerchants.map((sim) => {
+                    const simHref = resolveSimilarMerchantHref(sim.id);
+                    return (
+                      <div key={sim.id} className={styles.sr}>
+                        <div>
+                          {simHref ? (
+                            <IntentLink href={simHref} data-slot="link">
+                              <ContentText text={sim.name} locale={locale} />
+                            </IntentLink>
+                          ) : (
+                            <div>
+                              <ContentText text={sim.name} locale={locale} />
+                            </div>
+                          )}
+                          <StarRating
+                            value={sim.ratingStar}
+                            count={
+                              sim.reviewCount > 0 ? sim.reviewCount : undefined
+                            }
+                            variant="single"
+                            size="sm"
+                          />
+                        </div>
+                        <span data-p="1">{sim.platform}</span>
                       </div>
-                      <span data-p="1">{sim.platform}</span>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
 
@@ -2242,9 +2418,9 @@ export default async function MerchantProfilePage({
                     <div key={deal.key} className={styles.sr}>
                       <div>
                         {deal.href ? (
-                          <a href={deal.href} data-slot="link">
+                          <IntentLink href={deal.href} data-slot="link">
                             <ContentText text={deal.title} locale={locale} />
-                          </a>
+                          </IntentLink>
                         ) : (
                           <div>
                             <ContentText text={deal.title} locale={locale} />
