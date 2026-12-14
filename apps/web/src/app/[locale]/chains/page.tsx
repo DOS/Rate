@@ -3,6 +3,7 @@ import {
   catalogPaginatedMetadata,
   catalogRobotsMetadata,
 } from '@/lib/catalog-listing';
+import { normalizeRateLocale } from '@/lib/rate-i18n';
 import { defaultTwitterCard } from '@/lib/seo';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { getCachedCategoryDirectoryFacets } from '@/server/rate';
@@ -22,7 +23,8 @@ export async function generateMetadata({
   params: Promise<{ locale: string }>;
   searchParams: Promise<SearchParamsInput>;
 }): Promise<Metadata> {
-  const { locale } = await params;
+  const { locale: rawLocale } = await params;
+  const locale = normalizeRateLocale(rawLocale);
   const t = await getTranslations({ locale, namespace: 'catalog' });
   const facets = await getCachedCategoryDirectoryFacets('chains');
   const totalModels = facets.totalUnfiltered;

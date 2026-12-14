@@ -50,8 +50,21 @@ export type {
 export const REVIEWER_PROFILE_PUBLIC_SELECT =
   'id, slug, display_name, avatar_url, bio, profile_kind, identity_level, expert_source_id, trust_xp, level, rank_tier, created_at';
 
+export const REVIEWER_PROFILE_SITEMAP_SELECT = 'slug, created_at';
+
 export const EXPERT_SOURCE_PUBLIC_SELECT =
   'id, slug, name, domain, source_kind, is_active';
+
+export const EXPERT_SOURCE_SITEMAP_SELECT = 'slug';
+
+export const REVIEWER_SITEMAP_MAX_ENTRIES = 5_000;
+
+export interface ReviewerSitemapRowInput {
+  readonly slug: string;
+  readonly created_at: string | null;
+}
+
+const ARRAY_INDEX_KEY_RE = /^(?:0|[1-9]\d*)$/;
 
 const REVIEWER_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const MAX_REVIEWER_SLUG_LENGTH = 80;
@@ -205,6 +218,236 @@ export function isValidReviewerSlug(slug: unknown): slug is string {
     return false;
   }
   return REVIEWER_SLUG_RE.test(slug);
+}
+
+function normalizeReviewerSitemapLimit(rawLimit: unknown): number {
+  if (rawLimit === undefined) return REVIEWER_SITEMAP_MAX_ENTRIES;
+  if (typeof rawLimit !== 'number' || Number.isNaN(rawLimit)) {
+    return REVIEWER_SITEMAP_MAX_ENTRIES;
+  }
+  if (Object.is(rawLimit, -0) || rawLimit <= 0) {
+    return 0;
+  }
+  if (!Number.isFinite(rawLimit)) {
+    return REVIEWER_SITEMAP_MAX_ENTRIES;
+  }
+  const floored = Math.floor(rawLimit);
+  if (
+    !Number.isSafeInteger(floored) ||
+    floored > REVIEWER_SITEMAP_MAX_ENTRIES
+  ) {
+    return REVIEWER_SITEMAP_MAX_ENTRIES;
+  }
+  return floored;
+}
+
+function denseArrayIndices(arr: readonly unknown[]): number[] {
+  const len = arr.length;
+  if (typeof len !== 'number' || !Number.isSafeInteger(len) || len <= 0) {
+    return [];
+  }
+  let ownKeys: string[];
+  try {
+    ownKeys = Object.getOwnPropertyNames(arr);
+  } catch {
+    return [];
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < ownKeys.length; i += 1) {
+    const key = ownKeys[i];
+    if (typeof key === 'string' && ARRAY_INDEX_KEY_RE.test(key)) {
+      const idx = Number.parseInt(key, 10);
+      if (Number.isSafeInteger(idx) && idx >= 0 && idx < len) {
+        indices.push(idx);
+      }
+    }
+  }
+  indices.sort((a, b) => a - b);
+  return indices;
+}
+
+/**
+ * Lists public reviewer and active expert slugs for `/sitemap.xml` in bounded
+ * pages, failing open to `[]` on missing schema or query errors.
+ * STRICT PRIVACY: NEVER selects `user_id` or joins `reviewer_profile_bindings`.
+ */
+export async function listPublicReviewerSitemapRows(
+  limit: number = REVIEWER_SITEMAP_MAX_ENTRIES,
+  deps?: { client?: ReviewerQueryClient | null }
+): Promise<readonly ReviewerSitemapRowInput[]> {
+  const client =
+    deps && 'client' in deps ? (deps.client ?? null) : getDefaultClient();
+  if (!client) {
+    return [];
+  }
+
+  const boundedLimit = normalizeReviewerSitemapLimit(limit);
+  if (boundedLimit <= 0) {
+    return [];
+  }
+
+  const PAGE_SIZE = 1_000;
+  const maxPages = Math.ceil(boundedLimit / PAGE_SIZE);
+  const rows: ReviewerSitemapRowInput[] = [];
+  const seenSlugs = new Set<string>();
+
+  // 1. Public reviewer profiles (slug + created_at only).
+  let profileOffset = 0;
+  let profilePagesFetched = 0;
+  try {
+    while (
+      rows.length < boundedLimit &&
+      profileOffset < boundedLimit &&
+      profilePagesFetched < maxPages
+    ) {
+      const pageLimit = Math.min(PAGE_SIZE, boundedLimit - profileOffset);
+      profilePagesFetched += 1;
+      const query = client.from('reviewer_profiles') as {
+        select: (cols: string) => {
+          eq: (
+            col: string,
+            val: boolean
+          ) => {
+            order: (
+              col2: string,
+              opts: { ascending: boolean }
+            ) => {
+              order: (
+                col3: string,
+                opts: { ascending: boolean }
+              ) => {
+                range: (
+                  from: number,
+                  to: number
+                ) => Promise<QueryResult<Record<string, unknown>>>;
+              };
+            };
+          };
+        };
+      };
+      const { data, error } = await query
+        .select(REVIEWER_PROFILE_SITEMAP_SELECT)
+        .eq('is_public', true)
+        .order('created_at', { ascending: false })
+        .order('slug', { ascending: true })
+        .range(profileOffset, profileOffset + pageLimit - 1);
+
+      if (error || !Array.isArray(data)) {
+        break;
+      }
+
+      const indices = denseArrayIndices(data);
+      for (let i = 0; i < indices.length; i += 1) {
+        if (rows.length >= boundedLimit) break;
+        const idx = indices[i]!;
+        try {
+          if (!Object.prototype.hasOwnProperty.call(data, idx)) continue;
+          const raw = data[idx];
+          if (!isPlainRecord(raw)) continue;
+          const rawSlug = ownProp(raw, 'slug');
+          if (!isValidReviewerSlug(rawSlug) || seenSlugs.has(rawSlug)) {
+            continue;
+          }
+          const rawCreatedAt = ownProp(raw, 'created_at');
+          const createdAt =
+            typeof rawCreatedAt === 'string' &&
+            rawCreatedAt.length <= 64 &&
+            !CONTROL_CHARS_RE.test(rawCreatedAt) &&
+            !HAS_LONE_SURROGATE_RE.test(rawCreatedAt) &&
+            rawCreatedAt.trim().length > 0
+              ? rawCreatedAt.trim()
+              : null;
+          seenSlugs.add(rawSlug);
+          rows.push({
+            slug: rawSlug,
+            created_at: createdAt,
+          });
+        } catch {
+          continue;
+        }
+      }
+
+      if (data.length < pageLimit) {
+        break;
+      }
+      profileOffset += data.length;
+    }
+  } catch {
+    // Fail open on missing schema or transient query errors so active
+    // expert_sources can still populate the sitemap.
+  }
+
+  // 2. Active expert sources (graceful fallback + unclaimed expert profiles).
+  let sourceOffset = 0;
+  let sourcePagesFetched = 0;
+  try {
+    while (
+      rows.length < boundedLimit &&
+      sourceOffset < boundedLimit &&
+      sourcePagesFetched < maxPages
+    ) {
+      const pageLimit = Math.min(PAGE_SIZE, boundedLimit - sourceOffset);
+      sourcePagesFetched += 1;
+      const query = client.from('expert_sources') as {
+        select: (cols: string) => {
+          eq: (
+            col: string,
+            val: boolean
+          ) => {
+            order: (
+              col2: string,
+              opts: { ascending: boolean }
+            ) => {
+              range: (
+                from: number,
+                to: number
+              ) => Promise<QueryResult<Record<string, unknown>>>;
+            };
+          };
+        };
+      };
+      const { data, error } = await query
+        .select(EXPERT_SOURCE_SITEMAP_SELECT)
+        .eq('is_active', true)
+        .order('slug', { ascending: true })
+        .range(sourceOffset, sourceOffset + pageLimit - 1);
+
+      if (error || !Array.isArray(data)) {
+        break;
+      }
+
+      const indices = denseArrayIndices(data);
+      for (let i = 0; i < indices.length; i += 1) {
+        if (rows.length >= boundedLimit) break;
+        const idx = indices[i]!;
+        try {
+          if (!Object.prototype.hasOwnProperty.call(data, idx)) continue;
+          const raw = data[idx];
+          if (!isPlainRecord(raw)) continue;
+          const rawSlug = ownProp(raw, 'slug');
+          if (!isValidReviewerSlug(rawSlug) || seenSlugs.has(rawSlug)) {
+            continue;
+          }
+          seenSlugs.add(rawSlug);
+          rows.push({
+            slug: rawSlug,
+            created_at: null,
+          });
+        } catch {
+          continue;
+        }
+      }
+
+      if (data.length < pageLimit) {
+        break;
+      }
+      sourceOffset += data.length;
+    }
+  } catch {
+    // Fail open: preserve any public reviewer profile rows already collected.
+  }
+
+  return rows;
 }
 
 export function computeRankProgress(rawTrustXp: number): RankProgress {

@@ -84,7 +84,8 @@ export async function generateMetadata({
 }: {
   params: Promise<{ locale: string }>;
 }): Promise<Metadata> {
-  const { locale } = await params;
+  const { locale: rawLocale } = await params;
+  const locale = normalizeRateLocale(rawLocale);
   const t = await getTranslations({ locale, namespace: 'merchants' });
   const canonicalUrl = 'https://rate.vn/merchants';
   const title = t('dirMetaTitle');
