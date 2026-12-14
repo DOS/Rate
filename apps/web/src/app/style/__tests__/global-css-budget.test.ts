@@ -55,16 +55,24 @@ function hasCompiledSelector(css: string, selector: string): boolean {
   return new RegExp(`${escaped}(?![a-zA-Z0-9_-])`).test(css);
 }
 
-describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893)', () => {
-  it('configures Turbopack graph cssChunking tuned against overshipping (strict on webpack)', () => {
+describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909)', () => {
+  it('configures Turbopack graph cssChunking tuned against overshipping and micro-chunks (strict on webpack)', () => {
     const nextConfig = readFileSync(nextConfigPath, 'utf8');
+    const nextConfigNoComments = nextConfig
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '');
     assert.match(
-      nextConfig,
-      /experimental\s*:\s*\{[\s\S]*?cssChunking\s*:\s*process\.env\.TURBOPACK\s*\?\s*\{\s*type:\s*['"]graph['"]\s*,\s*requestCost:\s*0\s*,\s*weightDistribution:\s*1\s*,?\s*\}\s*:\s*['"]strict['"]/,
-      'next.config.mjs must use Turbopack graph cssChunking ({ type: "graph", requestCost: 0, weightDistribution: 1 }) and webpack "strict"'
+      nextConfigNoComments,
+      /experimental\s*:\s*\{[\s\S]*?cssChunking\s*:\s*process\.env\.TURBOPACK\s*\?\s*\{\s*type:\s*['"]graph['"]\s*,\s*requestCost:\s*2500\s*,\s*weightDistribution:\s*1\s*,?\s*\}\s*:\s*['"]strict['"]/,
+      'next.config.mjs must use Turbopack graph cssChunking ({ type: "graph", requestCost: 2500, weightDistribution: 1 }) and webpack "strict"'
     );
     assert.doesNotMatch(
-      nextConfig,
+      nextConfigNoComments,
+      /requestCost\s*:\s*0\b/,
+      'next.config.mjs must not set requestCost: 0 (splits tiny @font-face CSS into separate HTTP/2 responses)'
+    );
+    assert.doesNotMatch(
+      nextConfigNoComments,
       /cssChunking\s*:\s*['"]graph['"]/,
       'next.config.mjs must not enable default overshipping cssChunking: "graph" string shorthand'
     );
@@ -220,8 +228,8 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893)', () =>
     }).css;
     const productBytes = Buffer.byteLength(productCompiled, 'utf8');
     assert.ok(
-      productBytes > 5_000 && productBytes <= 22_000,
-      `compiled product.scss (${productBytes} B) must stay <= 22,000 B`
+      productBytes > 5_000 && productBytes <= 19_000,
+      `compiled product.scss (${productBytes} B) must stay <= 19,000 B (down from 20,767 B before #3909)`
     );
     for (const active of [
       '.rate-pdv-media',
@@ -233,6 +241,19 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893)', () =>
         hasCompiledSelector(productCompiled, active),
         true,
         `compiled product.scss must include ${active}`
+      );
+    }
+    for (const pruned of [
+      '.rate-pdv-tag',
+      '.rate-rehub-total-tile',
+      '.rate-rv-big',
+      '.rate-rv-big-den',
+      '.rate-rv-criteria-grid.is-single',
+    ]) {
+      assert.equal(
+        hasCompiledSelector(productCompiled, pruned),
+        false,
+        `compiled product.scss must omit pruned selector ${pruned}`
       );
     }
 
