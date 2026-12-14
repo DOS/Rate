@@ -39,6 +39,14 @@ import {
   getPublicBusinessOrganizationRating,
   listPublicBusinesses,
 } from '@/server/rate/businesses';
+import {
+  listReviewRequests,
+  normalizeRequestSort,
+} from '@/server/rate/review-requests';
+import {
+  getPublicReviewerProfile,
+  isValidReviewerSlug,
+} from '@/server/rate/reviewer-profiles';
 import { resolveVersusPlan } from '@/server/rate/item-compare';
 import {
   compareTarget,
@@ -74,6 +82,7 @@ import {
   MARKDOWN_COOKIE_LOCALE_HEADER,
   MARKDOWN_NEGOTIATED_HEADER,
   isMarkdownNegotiablePath,
+  isValidRequestCategorySlug,
   normalizeMarkdownPath,
   renderAboutMarkdown,
   renderBusinessDetailMarkdown,
@@ -94,6 +103,8 @@ import {
   renderNotFoundMarkdown,
   renderPrivacyPolicyMarkdown,
   renderProductMarkdown,
+  renderRequestsMarkdown,
+  renderReviewerProfileMarkdown,
   renderTermsMarkdown,
   renderVersusMarkdown,
   verifyMarkdownNegotiationProof,
@@ -1256,6 +1267,112 @@ export async function GET(request: NextRequest) {
           canonicalPath: canonicalBusinessPath,
           detail,
           organizationRating,
+        }),
+        { isNegotiated, isCookieCustomized }
+      );
+    }
+
+    if (cleanPath === '/requests') {
+      const rawSortParam = searchParams.get('sort');
+      const cleanedSort =
+        rawSortParam !== null &&
+        rawSortParam.length <= 32 &&
+        !HAS_LONE_SURROGATE_RE.test(rawSortParam) &&
+        !HAS_CONTROL_CHAR_RE.test(rawSortParam)
+          ? rawSortParam.trim().toLowerCase()
+          : null;
+      const sort = normalizeRequestSort(cleanedSort);
+
+      const rawCategoryParam = searchParams.get('category');
+      const cleanedCategory =
+        rawCategoryParam !== null &&
+        rawCategoryParam.length <= 64 &&
+        !HAS_LONE_SURROGATE_RE.test(rawCategoryParam) &&
+        !HAS_CONTROL_CHAR_RE.test(rawCategoryParam)
+          ? rawCategoryParam.trim().toLowerCase()
+          : '';
+      const activeCategory =
+        cleanedCategory.length > 0 &&
+        !UNSAFE_KEYS.has(cleanedCategory) &&
+        isValidRequestCategorySlug(cleanedCategory)
+          ? cleanedCategory
+          : null;
+
+      const result = await listReviewRequests({
+        sort,
+        limit: 50,
+      });
+      const denseRequests = collectDenseArrayItems<
+        (typeof result.requests)[number]
+      >(result.requests);
+      const filteredRequests = activeCategory
+        ? denseRequests
+            .filter((req) => {
+              if (!isPlainRecord(req)) return false;
+              const rawSlug = readOwnProperty(req, 'category_slug');
+              return (
+                typeof rawSlug === 'string' &&
+                rawSlug.trim().toLowerCase() === activeCategory
+              );
+            })
+            .slice(0, 25)
+        : denseRequests.slice(0, 25);
+      const denseRespondents = collectDenseArrayItems<
+        (typeof result.topRespondents)[number]
+      >(result.topRespondents, 10);
+
+      return markdownResponse(
+        renderRequestsMarkdown({
+          locale,
+          observedAt,
+          sort: result.sort,
+          category: activeCategory,
+          requests: filteredRequests,
+          totalOpenCount: result.totalOpenCount,
+          topRespondents: denseRespondents,
+          schemaReady: result.schemaReady,
+        }),
+        {
+          isNegotiated,
+          isCookieCustomized,
+          ...(!result.schemaReady ? { cacheControl: 'no-store' } : {}),
+        }
+      );
+    }
+
+    if (cleanPath.startsWith('/reviewers/')) {
+      const reviewerSlug = cleanPath.slice('/reviewers/'.length).toLowerCase();
+      if (!isValidReviewerSlug(reviewerSlug) || UNSAFE_KEYS.has(reviewerSlug)) {
+        return notFoundResponse('Reviewer profile not found', {
+          path: cleanPath,
+          locale,
+          observedAt,
+        });
+      }
+      const profile = await getPublicReviewerProfile(reviewerSlug);
+      if (!isPlainRecord(profile)) {
+        return notFoundResponse('Reviewer profile not found', {
+          path: cleanPath,
+          locale,
+          observedAt,
+        });
+      }
+      const rawProfileSlug = readOwnProperty(profile, 'slug');
+      const resolvedSlug =
+        typeof rawProfileSlug === 'string' &&
+        isValidReviewerSlug(rawProfileSlug.trim().toLowerCase()) &&
+        !UNSAFE_KEYS.has(rawProfileSlug.trim().toLowerCase())
+          ? rawProfileSlug.trim().toLowerCase()
+          : reviewerSlug;
+      const canonicalReviewerPath = `/reviewers/${encodeURIComponent(
+        sanitizeLoneSurrogates(resolvedSlug)
+      )}`;
+      return markdownResponse(
+        renderReviewerProfileMarkdown({
+          locale,
+          observedAt,
+          canonicalPath: canonicalReviewerPath,
+          profile,
         }),
         { isNegotiated, isCookieCustomized }
       );

@@ -70,6 +70,12 @@ import {
   type PublicBusinessListing,
   type PublicBusinessProfile,
 } from '@/lib/business-directory';
+import type { PublicReviewerProfile } from '@/lib/reviewer-profiles-shared';
+import type {
+  PublicReviewerProfileSummary,
+  ReviewRequestItem,
+  ReviewRequestSort,
+} from '@/lib/review-requests-shared';
 import { computeBusinessAggregateRating } from '@/lib/business-seo';
 import { safeExternalHttpUrl, type AggregateRatingJsonLdNode } from '@/lib/seo';
 import { listingCountForSaleState, saleStateOfMaster } from '@/lib/sale-state';
@@ -294,6 +300,35 @@ function isValidMarkdownComparePin(raw: string): boolean {
   );
 }
 
+const REVIEWER_MARKDOWN_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const MAX_REVIEWER_MARKDOWN_SLUG_LENGTH = 80;
+const REQUEST_CATEGORY_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const VALID_REQUEST_SORTS = new Set<ReviewRequestSort>([
+  'hot',
+  'bounty',
+  'newest',
+  'answered',
+]);
+
+function isValidReviewerMarkdownSlug(slug: string): boolean {
+  return (
+    slug.length >= 1 &&
+    slug.length <= MAX_REVIEWER_MARKDOWN_SLUG_LENGTH &&
+    REVIEWER_MARKDOWN_SLUG_RE.test(slug) &&
+    !DISALLOWED_SLUG_TOKENS.has(slug)
+  );
+}
+
+export function isValidRequestCategorySlug(slug: string): boolean {
+  return (
+    slug.length >= 1 &&
+    slug.length <= 64 &&
+    slug !== 'all' &&
+    REQUEST_CATEGORY_SLUG_RE.test(slug) &&
+    !DISALLOWED_SLUG_TOKENS.has(slug)
+  );
+}
+
 const STATIC_NEGOTIABLE_PATHS = new Set([
   '/',
   '/businesses',
@@ -302,6 +337,7 @@ const STATIC_NEGOTIABLE_PATHS = new Set([
   '/inspect',
   '/leaderboard',
   '/merchants',
+  '/requests',
   '/compare',
   '/developers',
   '/faq',
@@ -318,7 +354,6 @@ const KNOWN_HTML_ONLY_EXACT_PATHS = new Set([
   '/login',
   '/privacy',
   '/register',
-  '/requests',
   '/rewards',
   '/terms-of-service',
   '/terms-of-services',
@@ -326,7 +361,7 @@ const KNOWN_HTML_ONLY_EXACT_PATHS = new Set([
   '/watchlist',
 ]);
 
-const KNOWN_HTML_ONLY_DYNAMIC_PREFIXES = new Set(['reviewers']);
+const KNOWN_HTML_ONLY_DYNAMIC_PREFIXES = new Set<string>();
 
 /**
  * Returns true for real App Router HTML-only page routes that do not yet have a
@@ -379,7 +414,7 @@ export function isKnownHtmlOnlyPagePath(pathname: string): boolean {
 /**
  * Normalizes and validates whether a pathname supports Markdown content negotiation:
  * `/`, `/businesses`, `/businesses/{slug}`, `/categories`, `/deals`, `/inspect`, `/leaderboard`,
- * `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`,
+ * `/merchants`, `/merchants/{slug}`, `/requests`, `/reviewers/{slug}`, `/compare`, `/compare/{versus}`,
  * `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`,
  * `/{category}`, `/{category}/{slug}`.
  */
@@ -428,6 +463,12 @@ export function normalizeMarkdownPath(pathname: string): string | null {
       const normalizedBusinessSlug = tail.toLowerCase();
       return isValidPublicBusinessSlug(normalizedBusinessSlug)
         ? `/businesses/${normalizedBusinessSlug}`
+        : null;
+    }
+    if (head === 'reviewers') {
+      const normalizedReviewerSlug = tail.toLowerCase();
+      return isValidReviewerMarkdownSlug(normalizedReviewerSlug)
+        ? `/reviewers/${normalizedReviewerSlug}`
         : null;
     }
     if (head === 'merchants') {
@@ -3838,6 +3879,700 @@ export function renderChainBranchesMarkdown(
     `- [${chainName} Overview](${canonicalUrl})`,
     `- [All Brand Chains](${CANONICAL_RATE_ORIGIN}/chains)`,
     `- [Categories Directory](${CANONICAL_RATE_ORIGIN}/categories)`,
+    `- [Concise AI Guide](${CANONICAL_RATE_ORIGIN}/llms.txt)`,
+    ''
+  );
+
+  return finalizeMarkdown(lines);
+}
+
+export interface RenderRequestsMarkdownInput {
+  locale?: string | null;
+  observedAt: string;
+  sort?: ReviewRequestSort | string | null;
+  category?: string | null;
+  requests: readonly ReviewRequestItem[];
+  totalOpenCount: number;
+  topRespondents?: readonly PublicReviewerProfileSummary[];
+  schemaReady?: boolean;
+}
+
+function formatReviewerProfileKindLabel(raw: unknown): string {
+  switch (raw) {
+    case 'verified_expert':
+      return 'Verified Expert';
+    case 'external_expert':
+      return 'External Expert Source';
+    default:
+      return 'Rate Member';
+  }
+}
+
+function formatReviewerIdentityLabel(raw: unknown): string {
+  switch (raw) {
+    case 'vneid':
+      return 'VNeID Verified (Level 3)';
+    case 'phone':
+      return 'Phone Verified (Level 2)';
+    case 'email':
+      return 'Email Verified (Level 1)';
+    default:
+      return 'Unverified (Level 0)';
+  }
+}
+
+function formatReviewerTierLabel(raw: unknown): string {
+  if (typeof raw !== 'string') return 'Bronze';
+  const cleaned = raw.trim().toLowerCase();
+  if (!cleaned) return 'Bronze';
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
+
+export function renderRequestsMarkdown(
+  input: RenderRequestsMarkdownInput
+): string {
+  const safeInput = isPlainRecord(input) ? input : null;
+  const locale = normalizeRateLocale(
+    safeInput
+      ? (ownProp(safeInput, 'locale') as string | null | undefined)
+      : 'vi'
+  );
+  const observedAt = sanitizeMarkdownPlain(
+    safeInput ? ownProp(safeInput, 'observedAt') : '',
+    64
+  );
+  const rawSort = safeInput ? ownProp(safeInput, 'sort') : 'hot';
+  const cleanedSort =
+    typeof rawSort === 'string' ? rawSort.trim().toLowerCase() : 'hot';
+  const sort: ReviewRequestSort = VALID_REQUEST_SORTS.has(
+    cleanedSort as ReviewRequestSort
+  )
+    ? (cleanedSort as ReviewRequestSort)
+    : 'hot';
+
+  const rawCategory = safeInput ? ownProp(safeInput, 'category') : null;
+  const cleanedCategory =
+    typeof rawCategory === 'string' ? rawCategory.trim().toLowerCase() : '';
+  const activeCategory = isValidRequestCategorySlug(cleanedCategory)
+    ? cleanedCategory
+    : null;
+
+  const queryParams = new URLSearchParams();
+  if (sort !== 'hot') {
+    queryParams.set('sort', sort);
+  }
+  if (activeCategory) {
+    queryParams.set('category', activeCategory);
+  }
+  const canonicalUrl = safeRateCanonicalUrl(
+    `/requests${queryParams.toString() ? `?${queryParams.toString()}` : ''}`
+  );
+
+  const rawTotalOpen = safeInput ? ownProp(safeInput, 'totalOpenCount') : 0;
+  const totalOpenCount =
+    typeof rawTotalOpen === 'number' &&
+    Number.isFinite(rawTotalOpen) &&
+    rawTotalOpen >= 0
+      ? Math.trunc(rawTotalOpen)
+      : 0;
+  const schemaReady = safeInput
+    ? ownProp(safeInput, 'schemaReady') !== false
+    : true;
+
+  const rawRequests = safeDenseArray(
+    safeInput ? ownProp(safeInput, 'requests') : undefined,
+    25
+  );
+  const rawRespondents = safeDenseArray(
+    safeInput ? ownProp(safeInput, 'topRespondents') : undefined,
+    10
+  );
+
+  const lines: string[] = [
+    '# Rate.vn - Community Review Requests',
+    '',
+    `Canonical URL: ${canonicalUrl}`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    `Active Sort: ${sort}`,
+    ...(activeCategory
+      ? [`Category Filter: ${escapeMarkdownText(activeCategory, 64)}`]
+      : []),
+    `Open Requests: ${formatRatingCount(totalOpenCount, locale)}`,
+    '',
+    'Community members request authentic reviews for products, services, and places with optional RATE bounties. All ratings across Rate.vn are displayed strictly on the 5-star scale (`★ X.X/5`).',
+    '',
+  ];
+
+  if (!schemaReady) {
+    lines.push(
+      'Review requests feed is currently unavailable. Please check back shortly.',
+      ''
+    );
+  }
+
+  lines.push('## Review Requests', '');
+  const cleanRequests: Array<{
+    title: string;
+    category: string | null;
+    status: string;
+    watchers: number;
+    bounty: number;
+    rating5: number | null;
+    requesterName: string | null;
+    requesterSlug: string | null;
+    sourceUrl: string | null;
+    note: string | null;
+  }> = [];
+
+  for (const entry of rawRequests) {
+    if (!isPlainRecord(entry)) continue;
+    const title = escapeMarkdownText(ownProp(entry, 'requested_title'), 200);
+    if (!title) continue;
+    const rawCat = ownProp(entry, 'category_slug');
+    const lowerCat =
+      typeof rawCat === 'string' ? rawCat.trim().toLowerCase() : '';
+    const cleanCat = isValidRequestCategorySlug(lowerCat) ? lowerCat : null;
+    const rawStatus = ownProp(entry, 'status');
+    const status =
+      rawStatus === 'fulfilled' || rawStatus === 'closed' ? rawStatus : 'open';
+    const rawWatchers = ownProp(entry, 'watcher_count');
+    const watchers =
+      typeof rawWatchers === 'number' &&
+      Number.isFinite(rawWatchers) &&
+      rawWatchers >= 0
+        ? Math.trunc(rawWatchers)
+        : 0;
+    const rawBounty = ownProp(entry, 'bounty_rate');
+    const bounty =
+      typeof rawBounty === 'number' &&
+      Number.isFinite(rawBounty) &&
+      rawBounty >= 0
+        ? Math.trunc(rawBounty)
+        : 0;
+    const rawRating = ownProp(entry, 'fulfilled_rating_5');
+    const rating5 =
+      typeof rawRating === 'number' &&
+      Number.isFinite(rawRating) &&
+      rawRating > 0 &&
+      rawRating <= 5
+        ? rawRating
+        : null;
+    const requesterRec = ownProp(entry, 'requester');
+    let requesterName: string | null = null;
+    let requesterSlug: string | null = null;
+    if (isPlainRecord(requesterRec)) {
+      const cleanName = escapeMarkdownText(
+        ownProp(requesterRec, 'display_name'),
+        80
+      );
+      if (cleanName) requesterName = cleanName;
+      const rawSlug = ownProp(requesterRec, 'slug');
+      if (typeof rawSlug === 'string') {
+        const lowerSlug = rawSlug.trim().toLowerCase();
+        if (isValidReviewerMarkdownSlug(lowerSlug)) {
+          requesterSlug = lowerSlug;
+        }
+      }
+    }
+    const sourceUrl = safeMarkdownExternalUrl(ownProp(entry, 'source_url'));
+    const note = escapeMarkdownText(ownProp(entry, 'question_note'), 240);
+    cleanRequests.push({
+      title,
+      category: cleanCat,
+      status,
+      watchers,
+      bounty,
+      rating5,
+      requesterName,
+      requesterSlug,
+      sourceUrl,
+      note: note || null,
+    });
+  }
+
+  if (cleanRequests.length === 0) {
+    lines.push('No matching community review requests found.', '');
+  } else {
+    lines.push(
+      '| Request | Category | Status | Watchers | Bounty | Rating | Requester |',
+      '| --- | --- | --- | --- | --- | --- | --- |'
+    );
+    for (const req of cleanRequests) {
+      const catCell = req.category ? `\`${req.category}\`` : '-';
+      const bountyCell =
+        req.bounty > 0 ? `${formatRatingCount(req.bounty, locale)} RATE` : '-';
+      const ratingCell =
+        req.rating5 !== null ? formatMarkdownStars5(req.rating5, locale) : '-';
+      const requesterCell =
+        req.requesterName && req.requesterSlug
+          ? `[${req.requesterName}](${safeRateCanonicalUrl(`/reviewers/${req.requesterSlug}`)})`
+          : req.requesterName || '-';
+      lines.push(
+        `| ${req.title} | ${catCell} | ${req.status} | ${formatRatingCount(req.watchers, locale)} | ${bountyCell} | ${ratingCell} | ${requesterCell} |`
+      );
+    }
+    lines.push('');
+
+    const notedRequests = cleanRequests.filter((r) => r.note || r.sourceUrl);
+    if (notedRequests.length > 0) {
+      lines.push('### Request Notes & References', '');
+      for (const req of notedRequests.slice(0, 10)) {
+        const parts: string[] = [];
+        if (req.note) parts.push(req.note);
+        if (req.sourceUrl) parts.push(`[Reference URL](${req.sourceUrl})`);
+        lines.push(`- **${req.title}**: ${parts.join(' - ')}`);
+      }
+      lines.push('');
+    }
+  }
+
+  const cleanRespondents: Array<{
+    displayName: string;
+    slug: string;
+    tier: string;
+    level: number;
+    identity: string;
+  }> = [];
+  for (const resp of rawRespondents) {
+    if (!isPlainRecord(resp)) continue;
+    const rawSlug = ownProp(resp, 'slug');
+    const lowerSlug =
+      typeof rawSlug === 'string' ? rawSlug.trim().toLowerCase() : '';
+    if (!isValidReviewerMarkdownSlug(lowerSlug)) continue;
+    const displayName =
+      escapeMarkdownText(ownProp(resp, 'display_name'), 80) || lowerSlug;
+    const rawLevel = ownProp(resp, 'level');
+    const level =
+      typeof rawLevel === 'number' && Number.isFinite(rawLevel) && rawLevel > 0
+        ? Math.trunc(rawLevel)
+        : 1;
+    cleanRespondents.push({
+      displayName,
+      slug: lowerSlug,
+      tier: formatReviewerTierLabel(ownProp(resp, 'rank_tier')),
+      level,
+      identity: formatReviewerIdentityLabel(ownProp(resp, 'identity_level')),
+    });
+  }
+
+  if (cleanRespondents.length > 0) {
+    lines.push(
+      '## Top Community Respondents',
+      '',
+      '| Reviewer | Rank | Identity |',
+      '| --- | --- | --- |'
+    );
+    for (const resp of cleanRespondents) {
+      const profileUrl = safeRateCanonicalUrl(`/reviewers/${resp.slug}`);
+      lines.push(
+        `| [${resp.displayName}](${profileUrl}) | ${escapeMarkdownText(resp.tier, 32)} (Lv.${resp.level}) | ${escapeMarkdownText(resp.identity, 48)} |`
+      );
+    }
+    lines.push('');
+  }
+
+  lines.push(
+    '## Related Links',
+    '',
+    `- [Review Requests Feed](${CANONICAL_RATE_ORIGIN}/requests)`,
+    `- [Category Leaderboard](${CANONICAL_RATE_ORIGIN}/leaderboard)`,
+    `- [Categories Directory](${CANONICAL_RATE_ORIGIN}/categories)`,
+    `- [Developer Docs & MCP](${CANONICAL_RATE_ORIGIN}/developers)`,
+    `- [Concise AI Guide](${CANONICAL_RATE_ORIGIN}/llms.txt)`,
+    ''
+  );
+
+  return finalizeMarkdown(lines);
+}
+
+function safeRateInternalTableUrl(rawHref: unknown): string | null {
+  if (typeof rawHref !== 'string') return null;
+  const trimmed = rawHref.trim();
+  if (
+    !trimmed.startsWith('/') ||
+    trimmed.startsWith('//') ||
+    trimmed.length > 300 ||
+    trimmed.includes('..') ||
+    MARKDOWN_URL_DISALLOWED_RE.test(trimmed)
+  ) {
+    return null;
+  }
+  return safeRateCanonicalUrl(trimmed);
+}
+
+export interface RenderReviewerProfileMarkdownInput {
+  locale?: string | null;
+  observedAt: string;
+  canonicalPath?: string | null;
+  profile: PublicReviewerProfile;
+}
+
+export function renderReviewerProfileMarkdown(
+  input: RenderReviewerProfileMarkdownInput
+): string {
+  const safeInput = isPlainRecord(input) ? input : null;
+  const locale = normalizeRateLocale(
+    safeInput
+      ? (ownProp(safeInput, 'locale') as string | null | undefined)
+      : 'vi'
+  );
+  const observedAt = sanitizeMarkdownPlain(
+    safeInput ? ownProp(safeInput, 'observedAt') : '',
+    64
+  );
+  const rawProfile = safeInput ? ownProp(safeInput, 'profile') : null;
+  const profileRec = isPlainRecord(rawProfile) ? rawProfile : null;
+
+  const rawSlug = profileRec ? ownProp(profileRec, 'slug') : '';
+  const cleanSlug =
+    typeof rawSlug === 'string' &&
+    isValidReviewerMarkdownSlug(rawSlug.trim().toLowerCase())
+      ? rawSlug.trim().toLowerCase()
+      : 'reviewer';
+  const displayName =
+    escapeMarkdownText(
+      profileRec ? ownProp(profileRec, 'displayName') : '',
+      100
+    ) || cleanSlug;
+
+  const rawCanonicalPath = safeInput
+    ? ownProp(safeInput, 'canonicalPath')
+    : null;
+  const canonicalUrl = safeRateCanonicalUrl(
+    typeof rawCanonicalPath === 'string' && rawCanonicalPath.startsWith('/')
+      ? rawCanonicalPath
+      : `/reviewers/${cleanSlug}`
+  );
+
+  const profileKindRaw = profileRec ? ownProp(profileRec, 'profileKind') : '';
+  const profileKindLabel = formatReviewerProfileKindLabel(profileKindRaw);
+  const tierLabel = formatReviewerTierLabel(
+    profileRec ? ownProp(profileRec, 'rankTier') : 'bronze'
+  );
+  const rawLevel = profileRec ? ownProp(profileRec, 'level') : 1;
+  const level =
+    typeof rawLevel === 'number' && Number.isFinite(rawLevel) && rawLevel > 0
+      ? Math.trunc(rawLevel)
+      : 1;
+  const rawTrustXp = profileRec ? ownProp(profileRec, 'trustXp') : 0;
+  const trustXp =
+    typeof rawTrustXp === 'number' &&
+    Number.isFinite(rawTrustXp) &&
+    rawTrustXp >= 0
+      ? Math.trunc(rawTrustXp)
+      : 0;
+  const identityLabel = formatReviewerIdentityLabel(
+    profileRec ? ownProp(profileRec, 'identityLevelKey') : 'unverified'
+  );
+  const rawWeightVerified = profileRec
+    ? ownProp(profileRec, 'reviewWeightVerified')
+    : null;
+  const rawWeightStandard = profileRec
+    ? ownProp(profileRec, 'reviewWeightStandard')
+    : null;
+  const weightVerified =
+    typeof rawWeightVerified === 'number' &&
+    Number.isFinite(rawWeightVerified) &&
+    rawWeightVerified > 0
+      ? rawWeightVerified.toFixed(1)
+      : null;
+  const weightStandard =
+    typeof rawWeightStandard === 'number' &&
+    Number.isFinite(rawWeightStandard) &&
+    rawWeightStandard > 0
+      ? rawWeightStandard.toFixed(1)
+      : null;
+  const bio = escapeMarkdownText(
+    profileRec ? ownProp(profileRec, 'bio') : '',
+    400
+  );
+  const memberSince = sanitizeMarkdownPlain(
+    profileRec ? ownProp(profileRec, 'createdAt') : '',
+    32
+  );
+
+  const lines: string[] = [
+    `# ${displayName} - Rate.vn Reviewer Profile`,
+    '',
+    `Canonical URL: ${canonicalUrl}`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    '',
+    '## Reviewer Summary',
+    '',
+    `- Profile Kind: ${escapeMarkdownText(profileKindLabel, 48)}`,
+    `- Rank: ${escapeMarkdownText(tierLabel, 32)} (Level ${level})`,
+    `- Trust XP: ${formatRatingCount(trustXp, locale)}`,
+    `- Identity Verification: ${escapeMarkdownText(identityLabel, 48)}`,
+  ];
+
+  if (weightVerified && weightStandard) {
+    lines.push(
+      `- Review Weight Multiplier: ${weightVerified}x verified / ${weightStandard}x standard`
+    );
+  }
+  if (memberSince) {
+    lines.push(`- Member Since: ${escapeMarkdownText(memberSince, 32)}`);
+  }
+  if (bio) {
+    lines.push(`- Bio: ${bio}`);
+  }
+  lines.push(
+    '',
+    'All ratings across Rate.vn are displayed strictly on the 5-star scale (`★ X.X/5`).',
+    ''
+  );
+
+  const rawMemberStats = profileRec ? ownProp(profileRec, 'memberStats') : null;
+  if (isPlainRecord(rawMemberStats)) {
+    const readStat = (key: string): number => {
+      const val = ownProp(rawMemberStats, key);
+      return typeof val === 'number' && Number.isFinite(val) && val >= 0
+        ? Math.trunc(val)
+        : 0;
+    };
+    const realReviews = readStat('realReviews');
+    const verifiedOrders = readStat('verifiedOrders');
+    const helpfulVotes = readStat('helpfulVotes');
+    const extensionPrices = readStat('extensionPrices');
+    if (
+      profileKindRaw !== 'external_expert' ||
+      realReviews > 0 ||
+      verifiedOrders > 0 ||
+      helpfulVotes > 0 ||
+      extensionPrices > 0
+    ) {
+      lines.push(
+        '## Member Activity',
+        '',
+        `- Published Authentic Reviews: ${formatRatingCount(realReviews, locale)}`,
+        `- Verified Purchase Orders: ${formatRatingCount(verifiedOrders, locale)}`,
+        `- Helpful Votes Received: ${formatRatingCount(helpfulVotes, locale)}`,
+        `- Extension Price Verifications: ${formatRatingCount(extensionPrices, locale)}`,
+        ''
+      );
+    }
+  }
+
+  const rawExpertSource = profileRec
+    ? ownProp(profileRec, 'expertSource')
+    : null;
+  if (isPlainRecord(rawExpertSource)) {
+    const sourceName = escapeMarkdownText(
+      ownProp(rawExpertSource, 'name'),
+      100
+    );
+    const sourceDomain = escapeMarkdownText(
+      ownProp(rawExpertSource, 'domain'),
+      120
+    );
+    const sourceKind = escapeMarkdownText(
+      ownProp(rawExpertSource, 'sourceKind'),
+      40
+    );
+    const rawCitations = ownProp(rawExpertSource, 'citationCount');
+    const citationCount =
+      typeof rawCitations === 'number' &&
+      Number.isFinite(rawCitations) &&
+      rawCitations >= 0
+        ? Math.trunc(rawCitations)
+        : 0;
+    const rawLabWeight = ownProp(rawExpertSource, 'labWeightMultiplier');
+    const labWeight =
+      typeof rawLabWeight === 'number' &&
+      Number.isFinite(rawLabWeight) &&
+      rawLabWeight > 0
+        ? rawLabWeight.toFixed(1)
+        : null;
+    const rawCatCount = ownProp(rawExpertSource, 'categoryCount');
+    const categoryCount =
+      typeof rawCatCount === 'number' &&
+      Number.isFinite(rawCatCount) &&
+      rawCatCount >= 0
+        ? Math.trunc(rawCatCount)
+        : 0;
+    lines.push('## Expert Publication Metadata', '');
+    if (sourceName) lines.push(`- Publication: ${sourceName}`);
+    if (sourceDomain) lines.push(`- Verified Domain: ${sourceDomain}`);
+    if (sourceKind) lines.push(`- Source Kind: ${sourceKind}`);
+    lines.push(
+      `- Indexed Citations: ${formatRatingCount(citationCount, locale)}`
+    );
+    if (labWeight) {
+      lines.push(`- Lab Weight Multiplier: ${labWeight}x`);
+    }
+    if (categoryCount > 0) {
+      lines.push(
+        `- Categories Covered: ${formatRatingCount(categoryCount, locale)}`
+      );
+    }
+    lines.push('');
+  }
+
+  const rawAchievements = safeDenseArray(
+    profileRec ? ownProp(profileRec, 'achievements') : undefined,
+    24
+  );
+  const unlockedAchievements: Array<{ title: string; xpBonus: number }> = [];
+  for (const ach of rawAchievements) {
+    if (!isPlainRecord(ach)) continue;
+    if (ownProp(ach, 'unlocked') !== true) continue;
+    const title = escapeMarkdownText(ownProp(ach, 'title'), 80);
+    if (!title) continue;
+    const rawBonus = ownProp(ach, 'xpBonus');
+    const xpBonus =
+      typeof rawBonus === 'number' && Number.isFinite(rawBonus) && rawBonus >= 0
+        ? Math.trunc(rawBonus)
+        : 0;
+    unlockedAchievements.push({ title, xpBonus });
+    if (unlockedAchievements.length >= 12) break;
+  }
+  if (unlockedAchievements.length > 0) {
+    lines.push('## Unlocked Achievements', '');
+    for (const ach of unlockedAchievements) {
+      lines.push(
+        ach.xpBonus > 0
+          ? `- ${ach.title} (+${formatRatingCount(ach.xpBonus, locale)} XP)`
+          : `- ${ach.title}`
+      );
+    }
+    lines.push('');
+  }
+
+  const rawReviews = safeDenseArray(
+    profileRec ? ownProp(profileRec, 'recentReviews') : undefined,
+    10
+  );
+  const cleanReviews: Array<{
+    title: string;
+    href: string | null;
+    ratingText: string;
+    verified: string;
+    helpful: number;
+    excerpt: string;
+  }> = [];
+  for (const rev of rawReviews) {
+    if (!isPlainRecord(rev)) continue;
+    const title = escapeMarkdownText(ownProp(rev, 'targetTitle'), 140);
+    if (!title) continue;
+    const rawHref = ownProp(rev, 'targetHref');
+    const href = safeRateInternalTableUrl(rawHref);
+    const rawRating5 = ownProp(rev, 'rating5');
+    const ratingText = formatMarkdownStars5(
+      typeof rawRating5 === 'number' ? rawRating5 : null,
+      locale
+    );
+    const verifiedPurchase = ownProp(rev, 'verifiedPurchase') === true;
+    const verifiedLabel = escapeMarkdownText(ownProp(rev, 'verifiedLabel'), 40);
+    const verified = verifiedPurchase
+      ? verifiedLabel || 'Verified Purchase'
+      : 'Standard';
+    const rawHelpful = ownProp(rev, 'helpfulCount');
+    const helpful =
+      typeof rawHelpful === 'number' &&
+      Number.isFinite(rawHelpful) &&
+      rawHelpful >= 0
+        ? Math.trunc(rawHelpful)
+        : 0;
+    const excerpt = escapeMarkdownText(ownProp(rev, 'body'), 180);
+    cleanReviews.push({
+      title,
+      href,
+      ratingText,
+      verified,
+      helpful,
+      excerpt,
+    });
+  }
+
+  if (cleanReviews.length > 0) {
+    lines.push(
+      '## Recent Authentic Reviews',
+      '',
+      '| Item | Rating | Verification | Helpful | Summary |',
+      '| --- | --- | --- | --- | --- |'
+    );
+    for (const rev of cleanReviews) {
+      const itemCell = rev.href ? `[${rev.title}](${rev.href})` : rev.title;
+      lines.push(
+        `| ${itemCell} | ${rev.ratingText} | ${rev.verified} | ${formatRatingCount(rev.helpful, locale)} | ${rev.excerpt || '-'} |`
+      );
+    }
+    lines.push('');
+  }
+
+  const rawExpertScores = safeDenseArray(
+    profileRec ? ownProp(profileRec, 'recentExpertScores') : undefined,
+    10
+  );
+  const cleanExpertScores: Array<{
+    title: string;
+    href: string | null;
+    ratingText: string;
+    sourceUrl: string | null;
+    sourceDomain: string | null;
+    variantNote: string | null;
+    publishedAt: string | null;
+  }> = [];
+  for (const entry of rawExpertScores) {
+    if (!isPlainRecord(entry)) continue;
+    const title = escapeMarkdownText(ownProp(entry, 'targetTitle'), 140);
+    if (!title) continue;
+    const rawHref = ownProp(entry, 'targetHref');
+    const href = safeRateInternalTableUrl(rawHref);
+    const ratingText = formatExpertMarkdownStars(
+      ownProp(entry, 'score10'),
+      locale
+    );
+    const sourceUrl = safeMarkdownExternalUrl(ownProp(entry, 'sourceUrl'));
+    const sourceDomain =
+      escapeMarkdownText(ownProp(entry, 'sourceDomain'), 80) || null;
+    const variantNote =
+      escapeMarkdownText(ownProp(entry, 'testedVariantNote'), 120) || null;
+    const publishedAt =
+      escapeMarkdownText(ownProp(entry, 'publishedAt'), 32) || null;
+    cleanExpertScores.push({
+      title,
+      href,
+      ratingText,
+      sourceUrl,
+      sourceDomain,
+      variantNote,
+      publishedAt,
+    });
+  }
+
+  if (cleanExpertScores.length > 0) {
+    lines.push(
+      '## Recent Expert Evaluations',
+      '',
+      '| Item | Expert Rating | Source | Variant / Note | Published |',
+      '| --- | --- | --- | --- | --- |'
+    );
+    for (const entry of cleanExpertScores) {
+      const itemCell = entry.href
+        ? `[${entry.title}](${entry.href})`
+        : entry.title;
+      const sourceCell =
+        entry.sourceUrl && entry.sourceDomain
+          ? `[${entry.sourceDomain}](${entry.sourceUrl})`
+          : entry.sourceUrl
+            ? `[Source](${entry.sourceUrl})`
+            : entry.sourceDomain || '-';
+      lines.push(
+        `| ${itemCell} | ${entry.ratingText} | ${sourceCell} | ${entry.variantNote || '-'} | ${entry.publishedAt || '-'} |`
+      );
+    }
+    lines.push('');
+  }
+
+  lines.push(
+    '## Related Links',
+    '',
+    `- [${displayName} Profile](${canonicalUrl})`,
+    `- [Community Review Requests](${CANONICAL_RATE_ORIGIN}/requests)`,
+    `- [Category Leaderboard](${CANONICAL_RATE_ORIGIN}/leaderboard)`,
     `- [Concise AI Guide](${CANONICAL_RATE_ORIGIN}/llms.txt)`,
     ''
   );
