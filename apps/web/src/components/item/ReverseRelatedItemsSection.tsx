@@ -36,7 +36,7 @@ import {
   isCanonicalCategorySlug,
   normalizeCompareFiveStarRating,
   resolveCompareExpertRating10,
-} from '@/lib/rate-domain';
+} from '@/lib/rate-domain-shell';
 import {
   hasReverseRelatedTabParam,
   parseReverseRelatedTabParam,

@@ -5,6 +5,7 @@ import {
 } from '@repo/shared-data/rules';
 import { isServiceCategorySlug } from './rate-domain-core';
 import { trimOuterChars } from './string-trim';
+export { catalogRowSlug } from './rate-domain-shell';
 
 // Directory, leaderboard, facets and sitemap per Item (DOS/Rate#1155; design
 // doc `Docs/Proposals/2026-10-27-item-variant-listing-model.md`, 5.1): one
@@ -386,15 +387,6 @@ export function groupRowsByItem<T extends MasterProduct>(
     }
   }
   return out;
-}
-
-/** The link target of a catalogue row: its Item when it has one. */
-export function catalogRowSlug(row: {
-  slug: string;
-  item_slug?: string;
-}): string {
-  if (!isPlainRecord(row)) return '';
-  return ownString(row, 'item_slug') || ownString(row, 'slug');
 }
 
 /**

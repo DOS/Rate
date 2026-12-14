@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { IntentLink } from '@/components/elementary/IntentLink';
-import { REVIEW_IMAGES_MAX } from '@/lib/rate-domain';
+import { REVIEW_IMAGES_MAX } from '@/lib/rate-domain-shell';
 import type { PlacePhotoItem } from '@/lib/place-photo-urls';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';

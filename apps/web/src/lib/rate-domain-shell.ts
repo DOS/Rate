@@ -9,6 +9,7 @@
  */
 import type { MasterProduct } from '@repo/shared-data';
 import { listingCurrencyForCategory } from './listing-price-currency';
+import { roundScore } from './rating-display';
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -230,7 +231,20 @@ export function resolveMarketplaceAverageRating5(
   );
 }
 
+export function resolveCompareExpertRating10(
+  p: Pick<MasterProduct, 'expert_rating'>
+): number | null {
+  if (!isPlainRecord(p)) return null;
+  const num = parseFiniteNumericSpec(safeOwnProp(p, 'expert_rating'));
+  if (!Number.isFinite(num) || num <= 0 || num > 100) return null;
+  const scaled10 = num > 10 ? num / 10 : num > 5 ? num : num * 2;
+  return Number.isFinite(scaled10) && scaled10 > 0 && scaled10 <= 10
+    ? normalizeZero(roundScore(scaled10, 1))
+    : null;
+}
+
 export const MAX_VALID_VND_PRICE = 1_000_000_000;
+export const REVIEW_IMAGES_MAX = 6;
 
 export function getCategoryRouteHref(slug: string): string {
   const safeSlug = truncateUtf16Safe(
@@ -1515,6 +1529,26 @@ export function foreignCategoryProductHref(
   if (typeof categoryBasePath !== 'string') return href;
   const cleanBase = sanitizeLoneSurrogates(categoryBasePath);
   return href.startsWith(`${cleanBase}/`) ? null : href;
+}
+
+const MAX_CATALOG_ROW_SLUG_LEN = 2_048;
+
+/** The link target of a catalogue row: its Item when it has one. */
+export function catalogRowSlug(row: {
+  slug: string;
+  item_slug?: string;
+}): string {
+  if (!isPlainRecord(row)) return '';
+  return (
+    truncateUtf16Safe(
+      safeString(safeOwnProp(row, 'item_slug')),
+      MAX_CATALOG_ROW_SLUG_LEN
+    ) ||
+    truncateUtf16Safe(
+      safeString(safeOwnProp(row, 'slug')),
+      MAX_CATALOG_ROW_SLUG_LEN
+    )
+  );
 }
 
 /**
