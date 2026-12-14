@@ -904,6 +904,36 @@ async function main() {
         );
       }
 
+      // Right sidebar scrolls naturally with the page (DOS/Rate#3837):
+      // never apply sticky positioning or nested scrollbars that clip tall cards.
+      const sidebarTag = findOpeningTagSlice(
+        richHtml,
+        'aside',
+        'data-testid="pdv-sidebar"'
+      );
+      assert.ok(sidebarTag, `${locale}: pdv-sidebar aside must render`);
+      const sidebarClassMatch = /\bclass="([^"]*)"/.exec(sidebarTag);
+      assert.ok(
+        sidebarClassMatch,
+        `${locale}: pdv-sidebar aside must declare class attribute`
+      );
+      const sidebarClass = sidebarClassMatch[1]!;
+      assert.doesNotMatch(
+        sidebarClass,
+        /(?:^|\s)(?:[a-z0-9_-]+:)*sticky(?=\s|$)/,
+        `${locale}: pdv-sidebar must not apply sticky positioning`
+      );
+      assert.doesNotMatch(
+        sidebarClass,
+        /(?:^|\s)(?:[a-z0-9_-]+:)*overflow-y-(?:auto|scroll)(?=\s|$)/,
+        `${locale}: pdv-sidebar must not create nested vertical scrollbars`
+      );
+      assert.match(
+        sidebarClass,
+        /(?:^|\s)self-start(?=\s|$)/,
+        `${locale}: pdv-sidebar must keep self-start alignment inside the two-column grid`
+      );
+
       // Breadcrumb links keep >= 24px touch target height on mobile.
       const crumbLinkTag = findOpeningTagSlice(richHtml, 'a', 'min-h-[24px]');
       assert.ok(
