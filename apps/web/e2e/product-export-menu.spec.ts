@@ -1,4 +1,4 @@
-import { expect, test, type Locator } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 
 // Each product-page section keeps its Markdown/CSV/JSON exports in one
 // "Export data" menu instead of a row of buttons (DOS/Rate#623).
@@ -28,10 +28,19 @@ async function openMenu(menu: Locator) {
   }).toPass();
 }
 
+// Viewport-lazy PriceHistorySection mounts when scrolled into view (DOS/Rate#3948).
+async function revealLazyPriceHistory(page: Page) {
+  await page.locator('#pdv-price-history').scrollIntoViewIfNeeded();
+  await expect(page.locator('#price-history-section')).toBeVisible();
+}
+
 test('export actions are folded into menus', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(PRODUCT);
   for (const id of EXPORT_TEST_IDS) {
+    if (id === 'download-price-history-csv-btn') {
+      await revealLazyPriceHistory(page);
+    }
     await expect(page.getByTestId(id)).toBeAttached();
     await expect(page.getByTestId(id)).toBeHidden();
   }
@@ -66,6 +75,7 @@ for (const width of [390, 600, 768, 1024]) {
   test(`every export menu opens on screen at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await page.goto(PRODUCT);
+    await revealLazyPriceHistory(page);
     const menus = page.locator('details.rate-export-menu');
     await expect(menus).toHaveCount(EXPORT_TEST_IDS.length);
     for (let i = 0; i < EXPORT_TEST_IDS.length; i++) {

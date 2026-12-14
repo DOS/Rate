@@ -39,6 +39,7 @@ import {
   LazyItemVariantPicker as ItemVariantPicker,
   LazyPlaceGooglePhotos as PlaceGooglePhotos,
   LazyPlacePhotoGallerySection as PlacePhotoGallerySection,
+  LazyPriceHistorySection as PriceHistorySection,
   LazyProductValueCalculator,
   LazyReverseRelatedItemsSection as ReverseRelatedItemsSection,
 } from '@/components/product/LazyProductSectionLoaders';
@@ -156,7 +157,6 @@ import {
   buildProductVariantLinks,
   siblingsInCategory,
 } from '@/lib/product-variant-links';
-import PriceHistorySection from '@/components/price-history/PriceHistorySection';
 import CompareQuickToggle from '@/components/compare/CompareQuickToggle';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import PriceWatchButton from '@/components/watchlist/PriceWatchButton';
