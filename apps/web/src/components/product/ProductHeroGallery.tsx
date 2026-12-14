@@ -89,7 +89,9 @@ export default function ProductHeroGallery({
               <ProductImage
                 src={src}
                 alt=""
-                className="max-h-full max-w-full object-contain"
+                width={44}
+                height={44}
+                className="h-auto w-auto max-h-full max-w-full object-contain"
                 fallback={null}
               />
             </button>
@@ -119,6 +121,8 @@ export default function ProductHeroGallery({
             src={activeSrc}
             fallbackSrcs={idx === 0 ? fallbackSrcs : undefined}
             alt={alt}
+            width={350}
+            height={350}
             fetchPriority={idx === 0 ? 'high' : undefined}
             className="h-auto max-w-full rounded-[8px]"
             fallback={fallback}
