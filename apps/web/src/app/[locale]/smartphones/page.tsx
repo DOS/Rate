@@ -106,7 +106,7 @@ import {
   type ItemVariantChip,
 } from '@/lib/item-directory';
 import PageShell from '../components/page-shell';
-import ListSidebarOne from '../components/list-sidebar-one';
+import LazyListSidebarOne from '../components/LazyListSidebarOne';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import { localizeSpecValue } from '@/lib/spec-localizer';
 import LazyCategoryCatalogToolbar from '@/components/leaderboard/LazyCategoryCatalogToolbar';
@@ -1434,7 +1434,7 @@ export async function CategoryCatalogContent({
                     </div>
                   }
                 >
-                  <ListSidebarOne
+                  <LazyListSidebarOne
                     categorySlug={categorySlug}
                     categories={visibleSidebarCategories}
                     brandFacets={facets.brands}
@@ -1444,6 +1444,9 @@ export async function CategoryCatalogContent({
                     bankTypeFacets={bankTypeFacets}
                     hostingProviderTypeFacets={hostingProviderTypeFacets}
                     telecomProviderTypeFacets={telecomProviderTypeFacets}
+                    initialActiveFilterCount={activeChips.length}
+                    filterTitleLabel={t('sidebar.filterTitle')}
+                    loadingFiltersLabel={t('page.loadingFilters')}
                   />
                 </Suspense>
               </div>
