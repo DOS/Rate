@@ -1413,7 +1413,8 @@ async function testSpecMatchesBodies() {
   }
   assert.equal(openApiErrRes.status, 500);
   assert.equal(openApiErrRes.headers.get('access-control-allow-origin'), '*');
-  assert.equal(loggedErrors.length, 1);
+  // Both /openapi and /openapi.json share handleOpenApiGet and log 500 errors consistently (#3919).
+  assert.equal(loggedErrors.length, 2);
   const openApiErrBody = await openApiErrRes.json();
   const openApiJsonErrBody = await openApiJsonErrRes.json();
   assert.deepEqual(openApiErrBody, {
