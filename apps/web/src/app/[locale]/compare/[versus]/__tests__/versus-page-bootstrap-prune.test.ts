@@ -535,12 +535,12 @@ async function main() {
           }),
       };
     }
-    if (req === '@/components/compare/CompareWorkspace') {
+    if (req === '@/components/compare/LazyCompareWorkspace') {
       return {
         __esModule: true,
         default: () =>
           React.createElement('div', {
-            'data-testid': 'compare-workspace-stub',
+            'data-testid': 'lazy-compare-workspace-stub',
           }),
       };
     }
@@ -612,8 +612,8 @@ async function main() {
         `${locale}: renders VersusMatchupSwitcher`
       );
       assert.ok(
-        html.includes('data-testid="compare-workspace-stub"'),
-        `${locale}: renders CompareWorkspace`
+        html.includes('data-testid="lazy-compare-workspace-stub"'),
+        `${locale}: renders LazyCompareWorkspace`
       );
       assert.equal(
         html.includes('/10'),

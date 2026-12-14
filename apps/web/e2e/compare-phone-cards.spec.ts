@@ -1,15 +1,40 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
 // DOS/Rate#2337: at phone width the compare page shows visible Replace, Remove
 // and Add controls in a card strip; the clipped header copies are hidden.
 const PAIR =
   '/compare/iphone-16-pro-max-256gb-vs-samsung-galaxy-s25-ultra-256gb';
 
+// DOS/Rate#3955: CompareWorkspace on /compare/[versus] is viewport-lazy, so
+// scroll its sentinel into the lower half of the viewport (above the sticky
+// header threshold) and wait for the matrix to mount before asserting.
+async function mountLazyCompareWorkspace(page: Page) {
+  await page.evaluate(() => {
+    const sentinel = document.querySelector<HTMLElement>(
+      '[data-lazy-section="compare-workspace"]'
+    );
+    if (!sentinel) return;
+    const rect = sentinel.getBoundingClientRect();
+    const targetY = Math.max(
+      0,
+      window.scrollY + rect.top - Math.round(window.innerHeight * 0.5)
+    );
+    window.scrollTo({ top: targetY, behavior: 'instant' });
+  });
+  await expect(page.locator('table thead').first()).toBeAttached({
+    timeout: 15_000,
+  });
+  await expect(
+    page.locator('[data-lazy-section="compare-workspace"]')
+  ).toHaveCount(0);
+}
+
 test.describe('phone width (375px)', () => {
   test.beforeEach(async ({ page }) => {
     await page.setViewportSize({ width: 375, height: 812 });
     await page.goto(PAIR);
     await page.waitForLoadState('networkidle');
+    await mountLazyCompareWorkspace(page);
   });
 
   test('every product has a visible card with remove and replace controls', async ({
@@ -80,6 +105,7 @@ test('desktop keeps the table header and hides the phone cards', async ({
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto(PAIR);
   await page.waitForLoadState('networkidle');
+  await mountLazyCompareWorkspace(page);
   await expect(page.getByTestId('compare-phone-cards')).toBeHidden();
   const thead = page.locator('table thead').first();
   expect((await thead.boundingBox())?.width ?? 0).toBeGreaterThan(300);
