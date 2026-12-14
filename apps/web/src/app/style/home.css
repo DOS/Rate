@@ -437,7 +437,7 @@
   gap: 0.15rem;
   margin-top: 0.25rem;
   font-size: 0.8125rem;
-  color: #f59e0b;
+  color: var(--rate-score-star);
 }
 
 .rate-review-body {
