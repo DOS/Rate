@@ -1587,7 +1587,7 @@ export function buildSitemapProductEntries(
   return out;
 }
 
-export interface BuildSitemapReviewerEntriesOptions {
+interface BuildSitemapReviewerEntriesOptions {
   readonly reviewers: readonly ReviewerSitemapRowInput[];
   readonly baseUrl?: string;
   readonly maxEntries?: number;
@@ -1598,7 +1598,7 @@ export interface BuildSitemapReviewerEntriesOptions {
  * reviewers and active expert sources with slug validation, deduplication,
  * sparse-array protection, and bounded output size.
  */
-export function buildSitemapReviewerEntries(
+function buildSitemapReviewerEntries(
   options: BuildSitemapReviewerEntriesOptions
 ): MetadataRoute.Sitemap {
   if (!isPlainRecord(options)) {
