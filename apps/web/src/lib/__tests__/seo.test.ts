@@ -2468,7 +2468,10 @@ async function runTrustAndMerchantsJsonLdSuite() {
         default: () => null,
       };
     }
-    if (req === '@/components/merchants/MerchantDirectoryExplorer') {
+    if (
+      req === '@/components/merchants/MerchantDirectoryExplorer' ||
+      req === '@/components/merchants/LazyMerchantDirectoryExplorer'
+    ) {
       return {
         __esModule: true,
         default: () =>
