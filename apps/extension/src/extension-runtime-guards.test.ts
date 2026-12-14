@@ -876,12 +876,23 @@ function testVerdictDisplayGuards(): void {
   assert.ok(ariaThrowing.includes('Rate.vn: Deal'));
   assert.ok(ariaThrowing.includes('Save 10%'));
 
-  // Multiline/tabbed extraDetails collapse whitespace to match DOM text for WCAG 2.5.3
-  const ariaMultiline = buildPillAriaLabel('Deal', 'Save 5%', [
-    'Expert\n\t4.2',
-  ]);
+  // Multiline/tabbed extraDetails & trailingNotes collapse whitespace and resist revoked/throwing inputs
+  const ariaMultiline = buildPillAriaLabel(
+    'Deal',
+    'Save 5%',
+    ['Expert\n\t4.2'],
+    ['Buyer:\t4.5\u0000 out of 5 stars', null]
+  );
   assert.ok(ariaMultiline.includes('Expert 4.2'));
+  assert.ok(ariaMultiline.includes('Buyer: 4.5 out of 5 stars'));
   assert.equal(/\p{Cc}/u.test(ariaMultiline), false);
+  const ariaBadTrailing = buildPillAriaLabel(
+    'Deal',
+    'Save 5%',
+    [],
+    revokedArr as unknown as string[]
+  );
+  assert.ok(ariaBadTrailing.includes('Rate.vn: Deal'));
 
   // Source hygiene: no en-dashes or em-dashes in this test file
   const ownSource = fs.readFileSync(

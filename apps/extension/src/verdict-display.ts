@@ -416,51 +416,60 @@ export function resolvePillTheme(
   }
 }
 
+function appendSanitizedAriaSegments(
+  parts: string[],
+  items: ReadonlyArray<string | null | undefined>
+): void {
+  if (!safeIsArray(items)) return;
+  let keys: string[] = [];
+  let len = 0;
+  try {
+    len = Number.isSafeInteger(items.length) ? items.length : 0;
+    keys = Object.keys(items);
+  } catch {
+    keys = [];
+    len = 0;
+  }
+  let count = 0;
+  for (let i = 0; i < keys.length && count < MAX_ARIA_EXTRA_DETAILS; i += 1) {
+    const key = keys[i]!;
+    if (!ARRAY_INDEX_RE.test(key)) continue;
+    const idx = Number(key);
+    if (!Number.isSafeInteger(idx) || idx < 0 || idx >= len) continue;
+    let detail: unknown;
+    try {
+      if (!Object.prototype.hasOwnProperty.call(items, key)) continue;
+      detail = items[idx];
+    } catch {
+      continue;
+    }
+    count += 1;
+    const trimmed = sanitizeAriaSegment(detail);
+    if (trimmed) parts.push(trimmed);
+  }
+}
+
 /**
  * The pill's accessible name: all visible non-aria-hidden text inside the
- * button in DOM order (WCAG 2.5.3 Label in Name, DOS/Rate#1664), then what
- * activating it does (DOS/Rate#1302). Plain text; the caller escapes it for
- * the attribute.
+ * button in DOM order (WCAG 2.5.3 Label in Name, DOS/Rate#1664), optional
+ * non-visible screen-reader context (such as 5-star scale announcements),
+ * then what activating it does (DOS/Rate#1302). Plain text; the caller
+ * escapes it for the attribute.
  */
 export function buildPillAriaLabel(
   badgeLabel: string,
   summary: string,
-  extraDetails: ReadonlyArray<string | null | undefined> = []
+  extraDetails: ReadonlyArray<string | null | undefined> = [],
+  trailingNotes: ReadonlyArray<string | null | undefined> = []
 ): string {
   const trimmedBadge = sanitizeAriaSegment(badgeLabel);
   const parts = [trimmedBadge ? `Rate.vn: ${trimmedBadge}` : 'Rate.vn'];
-  if (safeIsArray(extraDetails)) {
-    let keys: string[] = [];
-    let len = 0;
-    try {
-      len = Number.isSafeInteger(extraDetails.length) ? extraDetails.length : 0;
-      keys = Object.keys(extraDetails);
-    } catch {
-      keys = [];
-      len = 0;
-    }
-    let count = 0;
-    for (let i = 0; i < keys.length && count < MAX_ARIA_EXTRA_DETAILS; i += 1) {
-      const key = keys[i]!;
-      if (!ARRAY_INDEX_RE.test(key)) continue;
-      const idx = Number(key);
-      if (!Number.isSafeInteger(idx) || idx < 0 || idx >= len) continue;
-      let detail: unknown;
-      try {
-        if (!Object.prototype.hasOwnProperty.call(extraDetails, key)) continue;
-        detail = extraDetails[idx];
-      } catch {
-        continue;
-      }
-      count += 1;
-      const trimmed = sanitizeAriaSegment(detail);
-      if (trimmed) parts.push(trimmed);
-    }
-  }
+  appendSanitizedAriaSegments(parts, extraDetails);
   const trimmedSummary = sanitizeAriaSegment(summary);
   if (trimmedSummary) parts.push(trimmedSummary);
   const details = sanitizeAriaSegment(t('pillDetails'));
   if (details) parts.push(details);
+  appendSanitizedAriaSegments(parts, trailingNotes);
   const openPanel = sanitizeAriaSegment(t('pillOpenPanel'));
   if (openPanel) parts.push(openPanel);
   return parts.join('. ');

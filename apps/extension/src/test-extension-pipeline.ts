@@ -5172,8 +5172,8 @@ async function runTests() {
       'utf8'
     );
     assert.ok(
-      pillViewSource.includes(
-        'buildPillAriaLabel(verdict.label, cheaperSummary, ['
+      /buildPillAriaLabel\(\s*verdict\.label,\s*cheaperSummary,\s*\[/.test(
+        pillViewSource
       ) &&
         pillViewSource.includes('aria-label="${escapeHtml(view.ariaLabel)}"'),
       'the pill names its verdict and visible details'
@@ -12383,7 +12383,7 @@ async function runTests() {
         );
         assert.ok(
           shadowHtml1839.includes(
-            `aria-label="Rate.vn: Skutečně dobrá cena. Minimum napříč obchody (-9 %). 4,5 (91 % skutečných). Levnější obchody: 3 (-1${NBSP}500${NBSP}000${NBSP}₫). Detail. Otevřít panel s analýzou ceny"`
+            `aria-label="Rate.vn: Skutečně dobrá cena. Minimum napříč obchody (-9 %). 4,5 (91 % skutečných). Levnější obchody: 3 (-1${NBSP}500${NBSP}000${NBSP}₫). Detail. Hodnocení kupujících (filtrované): 4,5 z 5 hvězdiček. Otevřít panel s analýzou ceny"`
           ),
           'cs pill aria-label must match visible Czech-formatted text'
         );
@@ -24650,20 +24650,37 @@ async function runTests() {
           ratedHtml.includes(`title="${cat.pillDismissTooltip!.message}"`)
         );
 
-        // Verify raw DOM textContent (tag removal without inserting synthetic spaces)
-        // preserves space between expert label and 5-star value for WCAG 2.5.3 parity
-        const rawExpertChipMatch = ratedHtml.match(
-          /<span class="expert-chip"[^>]*>[\s\S]*?<span class="expert-value">[^<]*<\/span><\/span>/
+        // Verify literal spaces between expert label, SVG stars bar, and 5-star value
+        // so raw DOM textContent preserves spacing for WCAG 2.5.3 parity
+        const expertChipStart = ratedHtml.indexOf('<span class="expert-chip"');
+        const expertValueStart = ratedHtml.indexOf(
+          '<span class="expert-value">',
+          expertChipStart
         );
-        assert.ok(rawExpertChipMatch);
-        const rawExpertText = rawExpertChipMatch[0]!
-          .replace(/<[^>]+>/g, '')
-          .replace(/\s+/g, ' ')
-          .trim();
-        assert.equal(
-          rawExpertText,
-          `${cat.pillExpertLabel!.message} ${ratedView.expertFormattedStars}`,
-          `expert chip raw textContent must include space in ${locale}`
+        const expertChipEnd = ratedHtml.indexOf(
+          '</span></span>',
+          expertValueStart
+        );
+        assert.ok(
+          expertChipStart > 0 &&
+            expertValueStart > expertChipStart &&
+            expertChipEnd > expertValueStart
+        );
+        const expertChipSlice = ratedHtml.slice(
+          expertChipStart,
+          expertChipEnd + '</span></span>'.length
+        );
+        assert.ok(
+          expertChipSlice.includes(
+            `<span class="expert-label">${cat.pillExpertLabel!.message}</span> <span class="stars-bar"`
+          ),
+          `expert chip must preserve literal space after label in ${locale}`
+        );
+        assert.ok(
+          expertChipSlice.includes(
+            `</span> <span class="expert-value">${ratedView.expertFormattedStars}</span></span>`
+          ),
+          `expert chip must preserve literal space before value in ${locale}`
         );
 
         // Verify 0-5 (4.6 -> 4.6) and 0-100 (85 -> 4.3 half-up) expert_rating scales
@@ -24684,7 +24701,7 @@ async function runTests() {
         );
         assert.equal(expert100View?.expertStars5, 4.3);
 
-        // WCAG 2.5.3 Label in Name on #rate-pill-trigger
+        // WCAG 2.5.3 Label in Name + 5-star scale announcements on #rate-pill-trigger
         const triggerSlice = ratedHtml.slice(triggerStart, triggerEnd);
         const triggerAria =
           triggerSlice.match(/aria-label="([^"]+)"/)?.[1] ?? '';
@@ -24697,6 +24714,22 @@ async function runTests() {
           isLabelInName3855(visibleText, triggerAria),
           true,
           `Trust Pill WCAG 2.5.3 parity failed in ${locale}: visible="${visibleText}" aria="${triggerAria}"`
+        );
+        const expectedBuyerScaleAria = formatCatalogueEntry(
+          cat.reviewBuyerAria!,
+          [ratedView.buyerFormattedStars]
+        );
+        const expectedExpertScaleAria = formatCatalogueEntry(
+          cat.reviewExpertAria!,
+          [ratedView.expertFormattedStars]
+        );
+        assert.ok(
+          triggerAria.includes(expectedBuyerScaleAria),
+          `Trust Pill aria-label must announce Buyer 5-star scale in ${locale}: ${triggerAria}`
+        );
+        assert.ok(
+          triggerAria.includes(expectedExpertScaleAria),
+          `Trust Pill aria-label must announce Expert 5-star scale in ${locale}: ${triggerAria}`
         );
 
         // Unrated Buyer state renders muted gray 5 empty SVG stars + localized unrated text, omits Expert chip
@@ -24727,6 +24760,35 @@ async function runTests() {
         assert.ok(unratedHtml.includes(cat.pillBuyerUnrated!.message));
         assert.equal(
           unratedHtml.includes('data-pill-expert-rating="true"'),
+          false
+        );
+
+        // When reviews exist (total_analyzed > 0) without a Buyer score, preserve authentic share
+        // and never claim "No reviews yet"
+        const reviewsWithoutScoreView = buildTrustPillViewModel(
+          {
+            ...unratedLookup,
+            reviewSummary: { total_analyzed: 12, authentic_pct: 84 },
+          } as unknown as ExtensionLookupData,
+          locale
+        );
+        assert.ok(reviewsWithoutScoreView);
+        assert.equal(reviewsWithoutScoreView.buyerStars5, null);
+        assert.ok(
+          reviewsWithoutScoreView.buyerRatingText.includes(
+            cat.pillBuyerUnrated!.message
+          )
+        );
+        assert.ok(
+          reviewsWithoutScoreView.buyerRatingText.includes(
+            formatCatalogueEntry(cat.pillAuthentic!, ['84'])
+          ),
+          `unrated buyer pill must preserve genuine share when reviews exist in ${locale}`
+        );
+        assert.equal(
+          /no reviews yet|chưa có đánh giá/i.test(
+            reviewsWithoutScoreView.buyerRatingText
+          ),
           false
         );
         const uStart = unratedHtml.indexOf('id="rate-pill-trigger"');

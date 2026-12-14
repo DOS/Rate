@@ -439,10 +439,14 @@ export function buildTrustPillViewModel(
     buyerStars5 !== null
       ? formatSafeNumber(buyerStars5, { min: 0, max: 5, decimals: 1 }, uiLocale)
       : '';
+  const authenticSuffix =
+    authenticRatio == null
+      ? ''
+      : ` ${t('pillAuthentic', [formatSafeNumber(authenticRatio, { min: 0, max: 100 }, uiLocale)])}`;
   const buyerRatingText =
     buyerStars5 !== null
-      ? `${buyerFormattedStars}${authenticRatio == null ? '' : ` ${t('pillAuthentic', [formatSafeNumber(authenticRatio, { min: 0, max: 100 }, uiLocale)])}`}`
-      : t('pillBuyerUnrated');
+      ? `${buyerFormattedStars}${authenticSuffix}`
+      : `${t('pillBuyerUnrated')}${authenticSuffix}`;
 
   const expertFillPercent =
     expertStars5 !== null
@@ -463,11 +467,18 @@ export function buildTrustPillViewModel(
   const detailsLabel = t('pillDetails');
   const dismissAriaLabel = t('pillDismissAria');
   const dismissTooltip = t('pillDismissTooltip');
-  const ariaLabel = buildPillAriaLabel(verdict.label, cheaperSummary, [
-    radarBadge?.text,
-    buyerRatingText,
-    expertChipText || null,
-  ]);
+  const ariaScaleNotes = [
+    buyerStars5 !== null ? t('reviewBuyerAria', [buyerFormattedStars]) : null,
+    expertStars5 !== null
+      ? t('reviewExpertAria', [expertFormattedStars])
+      : null,
+  ];
+  const ariaLabel = buildPillAriaLabel(
+    verdict.label,
+    cheaperSummary,
+    [radarBadge?.text, buyerRatingText, expertChipText || null],
+    ariaScaleNotes
+  );
 
   return {
     theme,
