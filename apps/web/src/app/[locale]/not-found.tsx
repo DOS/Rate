@@ -1,8 +1,13 @@
+import type { Metadata } from 'next';
 import { getTranslations } from 'next-intl/server';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent } from '@/components/ui/card';
 import PageShell from './components/page-shell';
+
+export const metadata: Metadata = {
+  robots: { index: false, follow: false },
+};
 
 const CATEGORY_LINKS = [
   { href: '/smartphones', key: 'tabSmartphones' },

@@ -139,7 +139,7 @@ export default async function TermsPage({
                     asChild
                     className="w-full"
                   >
-                    <IntentLink href="/privacy">
+                    <IntentLink href="/privacy-policy">
                       {t('termsSide1Btn')}
                     </IntentLink>
                   </Button>
