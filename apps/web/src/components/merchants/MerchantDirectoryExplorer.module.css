@@ -1,0 +1,14 @@
+/* Screen-only CSS containment for below-the-fold merchant directory cards
+   (DOS/Rate#3958). Keeps cards 0..5 un-contained so above-the-fold cards paint
+   immediately and E2E height checks stay real, while preserving 100% SSR HTML,
+   print output, find-in-page, and filter/popover ancestors. */
+@layer components {
+  @media screen {
+    .merchantCardDeferred {
+      content-visibility: auto;
+      contain-intrinsic-block-size: 360px;
+      contain-intrinsic-block-size: auto 360px;
+      overflow-clip-margin: 6px;
+    }
+  }
+}
