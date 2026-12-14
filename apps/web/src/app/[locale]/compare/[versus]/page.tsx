@@ -111,7 +111,10 @@ export async function generateMetadata({
       locale: lang,
       namespace: 'errors.notFound',
     });
-    return { title: `${tNotFound('title')} | Rate.vn` };
+    return {
+      title: `${tNotFound('title')} | Rate.vn`,
+      robots: { index: false, follow: false },
+    };
   };
   const parsed = parseVersusSlugs(versus);
   if (!parsed) {
@@ -123,6 +126,13 @@ export async function generateMetadata({
   // to lower case (DOS/Rate#1383).
   const asTyped = parseVersusSlugs(versus, true) ?? parsed;
   const plan = await resolveVersusPlan(asTyped[0], asTyped[1]);
+  if (plan?.kind === 'redirect') {
+    return {
+      alternates: {
+        canonical: normalizeCanonicalSiteUrl(plan.to.split('?')[0]),
+      },
+    };
+  }
   if (plan && plan.kind !== 'render') {
     return notFoundMeta();
   }

@@ -47,6 +47,9 @@ export const MAX_CATALOG_CARD_FALLBACK_IMAGES = 2;
 /** Maximum number of key-spec rows rendered by `ProductCard`. */
 export const MAX_CATALOG_CARD_SPECS = 3;
 
+/** Maximum number of sidebar category links kept in RSC Flight payload. */
+export const MAX_CATALOG_SIDEBAR_CATEGORIES = 64;
+
 const MAX_FALLBACK_IMAGES_HARD_CAP = 8;
 const MAX_ARRAY_SCAN = 256;
 const MAX_KEY_VISITS = 4_096;
@@ -222,6 +225,21 @@ function sanitizeText(value: unknown, maxLen = MAX_TEXT_LEN): string {
     .trim();
   if (!cleaned) return '';
   return truncateUtf16Safe(cleaned, maxLen);
+}
+
+function sanitizeCollapsedText(value: unknown, maxLen: number): string {
+  if (typeof value !== 'string') return '';
+  const bounded =
+    value.length > MAX_RAW_TEXT_LEN
+      ? truncateUtf16Safe(value, MAX_RAW_TEXT_LEN)
+      : value;
+  const cleaned = stripLoneSurrogates(bounded)
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(CONTROL_CHARS_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  return truncateUtf16Safe(cleaned, maxLen).trim();
 }
 
 function sanitizeSafeHref(value: unknown): string {
@@ -1316,4 +1334,50 @@ export function compactCatalogToolbarRadar(
     setOwnProperty(out, 'priceSpreadLeaders', slim.priceSpreadLeaders);
   }
   return out as unknown as CrossPlatformDealRadarResponse;
+}
+
+export interface CompactCatalogSidebarCategory {
+  readonly slug: string;
+  readonly name: string;
+}
+
+/**
+ * Projects sidebar category rows passed to `<LazyListSidebarOne>` down to
+ * minimal `{ slug, name }` entries so uncompressible UUID `id`s, `parent_id`,
+ * `icon`, and `display_order` are omitted from the RSC Flight payload while
+ * preserving order, sanitizing control chars / lone surrogates, and
+ * deduplicating case-insensitively by slug (DOS/Rate#4036).
+ */
+export function compactCatalogSidebarCategories(
+  categories:
+    | readonly {
+        readonly slug: string;
+        readonly name: string;
+      }[]
+    | null
+    | undefined
+): CompactCatalogSidebarCategory[] {
+  const safeItems = readOwnArrayItems(
+    categories,
+    MAX_CATALOG_SIDEBAR_CATEGORIES * 2
+  );
+  const out: CompactCatalogSidebarCategory[] = [];
+  const seen = new Set<string>();
+
+  for (const entry of safeItems) {
+    if (out.length >= MAX_CATALOG_SIDEBAR_CATEGORIES) break;
+    if (!isPlainRecord(entry)) continue;
+    const slug = sanitizeText(ownProp(entry, 'slug'), 64).trim();
+    const name = sanitizeCollapsedText(ownProp(entry, 'name'), 120);
+    if (!slug || !name) continue;
+    const lowerSlug = slug.toLowerCase();
+    if (UNSAFE_KEYS.has(lowerSlug) || seen.has(lowerSlug)) continue;
+    seen.add(lowerSlug);
+    const item: Record<string, unknown> = {};
+    setOwnProperty(item, 'slug', slug);
+    setOwnProperty(item, 'name', name);
+    appendItem(out, item as unknown as CompactCatalogSidebarCategory);
+  }
+
+  return out;
 }

@@ -65,7 +65,8 @@ import {
 } from '@/components/home/HomeIcon';
 import HomeHeroMessages from '@/components/home/HomeHeroMessages';
 import { compactHomeHeroProducts } from '@/components/home/compact-hero-products';
-import HeroSearchInspector from '@/components/home/HeroSearchInspector';
+import HeroSearchSsrFacade from '@/components/home/HeroSearchSsrFacade';
+import LazyHeroSearchInspector from '@/components/home/LazyHeroSearchInspector';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import ProductCard, {
   type ProductCardSpec,
@@ -1468,7 +1469,7 @@ export default async function Home({
 
           <div className="mx-auto max-w-[960px]">
             <HomeHeroMessages messages={allMessages}>
-              <HeroSearchInspector
+              <LazyHeroSearchInspector
                 initialProducts={compactHomeHeroProducts(
                   toHeroProductSuggestions(
                     // One suggestion per Item (#1155), capped to the 6 featured
@@ -1495,6 +1496,7 @@ export default async function Home({
                 initialMerchants={toHeroMerchantSuggestions(
                   merchants.slice(0, HERO_MERCHANT_PRELOAD)
                 )}
+                ssrFallback={<HeroSearchSsrFacade />}
               />
             </HomeHeroMessages>
           </div>
