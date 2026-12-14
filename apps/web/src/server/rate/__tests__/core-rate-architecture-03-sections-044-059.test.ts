@@ -668,8 +668,9 @@ async function runPart03() {
     const compSrc = fs.readFileSync(path.join(repoRoot, compRel), 'utf8');
     assert.ok(
       !compSrc.includes("from '@/lib/rate-api'") &&
-        compSrc.includes("from '@/lib/rate-domain'"),
-      `${compRel} must import from @/lib/rate-domain instead of @/lib/rate-api (Audit T12, #173)`
+        (compSrc.includes("from '@/lib/rate-domain'") ||
+          compSrc.includes("from '@/lib/rate-domain-shell'")),
+      `${compRel} must import from @/lib/rate-domain or @/lib/rate-domain-shell instead of @/lib/rate-api (Audit T12, #173)`
     );
   }
 

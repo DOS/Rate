@@ -7,7 +7,7 @@ import {
   getMasterProductCategorySlug,
   resolveListingPriceCurrency,
   resolveProductImageUrl,
-} from '@/lib/rate-domain';
+} from '@/lib/rate-domain-shell';
 import { trimOuterChars } from '@/lib/string-trim';
 
 export interface CompareTrayItem {

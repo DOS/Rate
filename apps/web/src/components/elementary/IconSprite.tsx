@@ -18,12 +18,23 @@ export const SPRITE_ICON_NAMES = [
   'graphUpArrow',
   'plusLg',
   'checkLg',
+  'arrowLeftRight',
+  'arrowRight',
+  'arrowUp',
+  'chevronDown',
+  'chevronUp',
+  'circleHalf',
+  'codeSlash',
+  'grid',
+  'moonStarsFill',
+  'shieldCheck',
+  'sunFill',
 ] as const;
 
 export type SpriteIconName = (typeof SPRITE_ICON_NAMES)[number];
 
 /** Bump when a symbol in the file changes: the file is cached for a day. */
-const SPRITE_URL = '/img/icons.svg?v=2';
+const SPRITE_URL = '/img/icons.svg?v=3';
 
 const iconHref = (name: SpriteIconName) => `${SPRITE_URL}#rate-icon-${name}`;
 

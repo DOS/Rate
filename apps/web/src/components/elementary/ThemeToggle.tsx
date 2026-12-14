@@ -2,7 +2,10 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'next-intl';
-import { BsCircleHalf, BsMoonStarsFill, BsSunFill } from 'react-icons/bs';
+import {
+  SpriteIcon,
+  type SpriteIconName,
+} from '@/components/elementary/IconSprite';
 
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
@@ -20,11 +23,11 @@ import {
 const OPTIONS: {
   choice: ThemeChoice;
   labelKey: 'themeLight' | 'themeDark' | 'themeSystem';
-  Icon: typeof BsSunFill;
+  iconName: SpriteIconName;
 }[] = [
-  { choice: 'light', labelKey: 'themeLight', Icon: BsSunFill },
-  { choice: 'dark', labelKey: 'themeDark', Icon: BsMoonStarsFill },
-  { choice: 'system', labelKey: 'themeSystem', Icon: BsCircleHalf },
+  { choice: 'light', labelKey: 'themeLight', iconName: 'sunFill' },
+  { choice: 'dark', labelKey: 'themeDark', iconName: 'moonStarsFill' },
+  { choice: 'system', labelKey: 'themeSystem', iconName: 'circleHalf' },
 ];
 
 export function sanitizeThemeChoice(value: unknown): ThemeChoice {
@@ -100,7 +103,7 @@ export default function ThemeToggle({
       className={`rate-theme-toggle ${className}`}
       data-testid="theme-toggle"
     >
-      {OPTIONS.map(({ choice: option, labelKey, Icon }) => (
+      {OPTIONS.map(({ choice: option, labelKey, iconName }) => (
         <button
           key={option}
           type="button"
@@ -109,7 +112,7 @@ export default function ThemeToggle({
           data-theme-choice={option}
           onClick={() => choose(option)}
         >
-          <Icon aria-hidden="true" />
+          <SpriteIcon name={iconName} aria-hidden="true" />
           <span>{t(labelKey)}</span>
         </button>
       ))}
@@ -138,8 +141,6 @@ export function ThemeCycleButton({ className = '' }: { className?: string }) {
     }
     return current.choice === 'light' ? 'dark' : 'system';
   };
-  const Icon = current.Icon;
-
   return (
     <Button
       type="button"
@@ -152,7 +153,7 @@ export function ThemeCycleButton({ className = '' }: { className?: string }) {
       data-theme-choice={choice ?? undefined}
       onClick={() => choose(nextChoice())}
     >
-      <Icon aria-hidden="true" />
+      <SpriteIcon name={current.iconName} aria-hidden="true" />
     </Button>
   );
 }

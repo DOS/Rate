@@ -42,4 +42,4 @@ export {
   hasReviewRiskEvidence,
   knownDosafeRiskScore,
   reviewRiskScoreOrNull,
-} from './rate-domain-core';
+} from './rate-domain-shell';
