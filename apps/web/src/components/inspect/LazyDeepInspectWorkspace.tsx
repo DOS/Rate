@@ -1217,10 +1217,18 @@ export default function LazyDeepInspectWorkspace({
   children,
   ...workspaceProps
 }: LazyDeepInspectWorkspaceProps) {
-  const [shouldMount, setShouldMount] = useState(false);
+  const hasInitialQuery = hasActiveInitialInspectQuery(
+    workspaceProps.initialQuery
+  );
+  // Mount directly on SSR + hydration when `initialQuery` is non-empty so
+  // `/inspect?q=...` hydrates `<DeepInspectWorkspace>` in place without a
+  // post-load facade unmount/remount swap, while clean `/inspect` visits keep
+  // `shouldMount === false` (0 B eager `DeepInspectWorkspace` / `rate-domain-core`).
+  const [shouldMount, setShouldMount] = useState(hasInitialQuery);
   const [hasCommitted, setHasCommitted] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const isMountedRef = useRef(true);
+  const hasCommittedRef = useRef(false);
   const pointerDownActiveRef = useRef(false);
   const deferredMountRef = useRef(false);
   const facadeCleanupRef = useRef<(() => void) | null>(null);
@@ -1246,6 +1254,7 @@ export default function LazyDeepInspectWorkspace({
   }, [detachFacadeObserver]);
 
   const handleCommitted = useCallback(() => {
+    hasCommittedRef.current = true;
     setHasCommitted(true);
   }, []);
 
@@ -1283,13 +1292,8 @@ export default function LazyDeepInspectWorkspace({
     [commitMount]
   );
 
-  const hasInitialQuery = hasActiveInitialInspectQuery(
-    workspaceProps.initialQuery
-  );
-
-  // Immediately hydrate when `initialQuery` is non-empty or when the URL
-  // already carries `?q=` / `?url=` (preserving ExportMenu clipboard and
-  // PriceWatchButton popover behavior on `/inspect?q=...`).
+  // Immediately hydrate when `initialQuery` transitions to non-empty or when
+  // the URL carries `?q=` / `?url=` on client navigation.
   useEffect(() => {
     if (shouldMount) return;
     let shouldHydrateNow = hasInitialQuery;
@@ -1306,7 +1310,7 @@ export default function LazyDeepInspectWorkspace({
   }, [shouldMount, hasInitialQuery, requestMount]);
 
   useEffect(() => {
-    if (hasCommitted) return;
+    if (hasCommitted || hasCommittedRef.current) return;
     const stop = observeInspectFacadeInteraction(containerRef.current, {
       pending: pendingRef.current,
       onPreload: preloadDeepInspectWorkspace,

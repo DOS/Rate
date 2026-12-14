@@ -653,6 +653,14 @@ describe('LazyDeepInspectWorkspace architecture & payload guards (DOS/Rate#3998)
       'LazyDeepInspectWorkspace.tsx must define InspectErrorBoundary'
     );
     assert.ok(
+      lazySrc.includes('useState(hasInitialQuery)'),
+      'LazyDeepInspectWorkspace.tsx must initialize shouldMount from hasInitialQuery so /inspect?q=... hydrates in place without detaching facade nodes mid-evaluation'
+    );
+    assert.ok(
+      lazySrc.includes('hasCommittedRef.current'),
+      'LazyDeepInspectWorkspace.tsx must skip facade listener attachment once WorkspaceMountCommitEffect has committed'
+    );
+    assert.ok(
       !/[\u2013\u2014]|&[mn]dash;/i.test(lazySrc),
       'LazyDeepInspectWorkspace.tsx must not contain em-dashes or en-dashes'
     );
