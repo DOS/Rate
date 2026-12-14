@@ -24,6 +24,11 @@ const GET_CACHE_HEADERS: Record<string, string> = {
   'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=60',
 };
 
+const GET_NO_STORE_HEADERS: Record<string, string> = {
+  ...REQUESTS_CORS_HEADERS,
+  'Cache-Control': 'no-store',
+};
+
 const NO_STORE_HEADERS: Record<string, string> = {
   ...REQUESTS_CORS_HEADERS,
   'Cache-Control': 'private, no-store',
@@ -37,29 +42,38 @@ export function OPTIONS() {
 }
 
 export async function GET(request: NextRequest) {
-  const { searchParams } = new URL(request.url);
-  const sort = normalizeRequestSort(searchParams.get('sort'));
-  const limitParam = searchParams.get('limit');
+  try {
+    const { searchParams } = new URL(request.url);
+    const sort = normalizeRequestSort(searchParams.get('sort'));
+    const limitParam = searchParams.get('limit');
 
-  const result = await listReviewRequests({
-    sort,
-    limit: limitParam ?? undefined,
-  });
+    const result = await listReviewRequests({
+      sort,
+      limit: limitParam ?? undefined,
+    });
 
-  return NextResponse.json(
-    {
-      ok: true,
-      sort: result.sort,
-      schema_ready: result.schemaReady,
-      total_open_count: result.totalOpenCount,
-      requests: result.requests,
-      top_respondents: result.topRespondents,
-    },
-    {
-      status: 200,
-      headers: GET_CACHE_HEADERS,
-    }
-  );
+    return NextResponse.json(
+      {
+        ok: true,
+        sort: result.sort,
+        schema_ready: result.schemaReady,
+        total_open_count: result.totalOpenCount,
+        requests: result.requests,
+        top_respondents: result.topRespondents,
+      },
+      {
+        status: 200,
+        headers: result.schemaReady ? GET_CACHE_HEADERS : GET_NO_STORE_HEADERS,
+      }
+    );
+  } catch (error) {
+    return jsonApiError(
+      500,
+      'Failed to load review requests',
+      error,
+      GET_NO_STORE_HEADERS
+    );
+  }
 }
 
 export async function POST(request: NextRequest) {
