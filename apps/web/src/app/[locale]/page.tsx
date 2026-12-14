@@ -1611,7 +1611,7 @@ export default async function Home({
 
             <div className="grid grid-cols-1 gap-[24px] md:grid-cols-2 lg:grid-cols-3">
               {featuredGridProducts.length > 0 &&
-                featuredGridProducts.map((storedItem) => {
+                featuredGridProducts.map((storedItem, cardIndex) => {
                   // An earbud card carries no RAM, storage or screen chip
                   // (DOS/Rate#1142).
                   const item = applyCategorySpecTemplate(
@@ -1727,6 +1727,8 @@ export default async function Home({
                           item.thumbnail,
                           item.images
                         ).filter((url) => url !== thumb)}
+                        imageLoading={cardIndex < 2 ? 'eager' : undefined}
+                        fetchPriority={cardIndex === 0 ? 'high' : undefined}
                         tags={[
                           ...(homePlaceSummary?.price_tier
                             ? [homePlaceSummary.price_tier]
@@ -1866,7 +1868,7 @@ export default async function Home({
       )}
 
       {/* Section 3: Merchant Trust Directory Preview (Dual Risk Score) */}
-      <section className="bg-elevated py-[48px]!">
+      <section className="rate-home-merchants-section bg-elevated py-[48px]!">
         <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
           <div className="rate-section-head">
             <div>
@@ -1912,7 +1914,7 @@ export default async function Home({
 
       {/* Section 4: Real Buyer Reviews Audited by AI (Replaces fake ClientOne) */}
       {platformStats.recentReviewsSample.length > 0 && (
-        <section className="bg-surface py-[48px]!">
+        <section className="rate-home-reviews-section bg-surface py-[48px]!">
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
             <div className="rate-section-head">
               <div>
@@ -1967,7 +1969,7 @@ export default async function Home({
       )}
 
       {/* Section 5: Core Platform Capabilities (Replaces fake BlogOne) */}
-      <section className="border-t-[1px] border-solid border-border-subtle bg-elevated py-[48px]!">
+      <section className="rate-home-capabilities-section border-t-[1px] border-solid border-border-subtle bg-elevated py-[48px]!">
         <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
           <div className="mx-auto mb-[24px] max-w-[960px] text-center">
             <span className="rate-eyebrow mb-[8px]">
