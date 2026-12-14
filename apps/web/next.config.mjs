@@ -21,7 +21,12 @@ const nextConfig = {
   poweredByHeader: false,
   // React Compiler (stable in Next.js 16) memoizes components and hooks at build time.
   reactCompiler: true,
-  experimental: { externalDir: true },
+  experimental: {
+    externalDir: true,
+    // Strict CSS chunking keeps route-scoped stylesheets isolated per route
+    // instead of merging them into shared chunks (DOS/Rate#3869).
+    cssChunking: "strict",
+  },
   transpilePackages: ["@repo/design-system"],
   turbopack: {
     resolveAlias: {

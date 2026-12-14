@@ -114,6 +114,10 @@ function main() {
     ['.fs-1', /\.fs-1\b/],
     ['.fs-2', /\.fs-2\b/],
     ['.nav-dropdown-left', /\.nav-dropdown-left\b/],
+    ['.logo', /\.logo\b/],
+    ['.hero-header .subtitle', /\.hero-header\s+\.subtitle\b/],
+    ['.list-buttons.light', /\.list-buttons\.light\b/],
+    ['.nav-dropdown > .focus', /\.nav-dropdown\s*>\s*\.focus\b/],
   ];
 
   for (const [label, pattern] of prunedSelectors) {
@@ -156,6 +160,8 @@ function main() {
     ['.border-start-0', /\.border-start-0\b/],
     ['.border-end-0', /\.border-end-0\b/],
     ['.visually-hidden-focusable', /\.visually-hidden-focusable\b/],
+    ['.rate-radar-platform', /\.rate-radar-platform\b/],
+    ['.rate-pdv-score', /\.rate-pdv-score\b/],
   ];
   for (const [label, pattern] of prunedCustomSelectors) {
     assert.doesNotMatch(
@@ -172,6 +178,15 @@ function main() {
     ['.btn-outline-secondary', /\.btn-outline-secondary\b/],
     ['.rate-report-dialog-close', /\.rate-report-dialog-close\b/],
     ['.form-check-input', /\.form-check-input\b/],
+    ['.rate-report-dialog-backdrop', /\.rate-report-dialog-backdrop\b/],
+    ['.rate-rv-summary-main', /\.rate-rv-summary-main\b/],
+    ['.rate-rv-overall', /\.rate-rv-overall\b/],
+    ['.rate-rv-rows', /\.rate-rv-rows\b/],
+    ['.rate-rv-row', /\.rate-rv-row\b/],
+    ['.rate-rv-row-label', /\.rate-rv-row-label\b/],
+    ['.rate-rv-criteria-note', /\.rate-rv-criteria-note\b/],
+    ['.rate-rv-crit-value', /\.rate-rv-crit-value\b/],
+    ['.rate-rv-inline-value', /\.rate-rv-inline-value\b/],
   ];
   for (const [label, pattern] of prunedProductSelectors) {
     assert.doesNotMatch(
@@ -272,13 +287,27 @@ function main() {
   for (const [label, pattern] of [
     ['.rate-results-link', /^\.rate-results-link\s*\{/m],
     ['.rate-catalog-toolbar', /^\.rate-catalog-toolbar\s*\{/m],
-    ['.rate-export-menu', /^\.rate-export-menu\s*\{/m],
     ['.rate-catalog-grid', /^\.rate-catalog-grid\s*\{/m],
   ] as const) {
     assert.match(
       catalogScss,
       pattern,
       `_catalog.scss must preserve active rule ${label}`
+    );
+  }
+
+  for (const [label, pattern] of [
+    ['.rate-export-menu', /^\.rate-export-menu\s*\{/m],
+    ['.rate-radar-list:empty', /^\.rate-radar-list:empty\s*\{/m],
+    [
+      '.rate-surface-dark .rate-chip-btn.is-active',
+      /^\.rate-surface-dark\s+\.rate-chip-btn\.is-active\s*\{/m,
+    ],
+  ] as const) {
+    assert.match(
+      customScss,
+      pattern,
+      `_custom.scss must preserve shared cross-route rule ${label}`
     );
   }
 
@@ -303,7 +332,7 @@ function main() {
 
   // 3. Guard against non-test source files introducing references to pruned-only utility/template tokens.
   const bannedSourceTokens =
-    /\b(?:btn-(?:primary|success|outline-primary|outline-success|danger|outline-danger|warning|outline-info|dark|outline-dark|light|outline-light|outline-secondary|secondary|info|sm)|form-group|form-border|form-check(?:-input|-label)?|form-select|input-group(?:-text)?|mt-n3|start-50|bg-primary|bg-info|bg-(?:primary|danger|success|warning|info|secondary)-subtle|text-(?:dark|body|black|body-secondary|black-50|light|white-50|sm|md|truncate)|link-dark|text-bg-(?:light|warning|info)|border-(?:light|white|start-0|end-0)|modal-(?:content|lg|xl)|mobSearch|single-border|side-border|style-01|container-(?:sm|md|lg|xl|xxl|fluid)|col-xl|inline-top-filter-wrap|fs-[12]|ps-5|me-1|table-light|spinner-border|rounded-pill|visually-hidden-focusable|offcanvas|largeshow|nav-dropdown-left|rate-catalog-toolbar-label|rate-catalog-toolbar-vs|rate-pdv-variants|rate-report-dialog-close|rate-pdv-score-(?:value|sub))\b/;
+    /\b(?:btn-(?:primary|success|outline-primary|outline-success|danger|outline-danger|warning|outline-info|dark|outline-dark|light|outline-light|outline-secondary|secondary|info|sm)|form-group|form-border|form-check(?:-input|-label)?|form-select|input-group(?:-text)?|mt-n3|start-50|bg-primary|bg-info|bg-(?:primary|danger|success|warning|info|secondary)-subtle|text-(?:dark|body|black|body-secondary|black-50|light|white-50|sm|md|truncate)|link-dark|text-bg-(?:light|warning|info)|border-(?:light|white|start-0|end-0)|modal-(?:content|lg|xl)|mobSearch|single-border|side-border|style-01|container-(?:sm|md|lg|xl|xxl|fluid)|col-xl|inline-top-filter-wrap|fs-[12]|ps-5|me-1|table-light|spinner-border|rounded-pill|visually-hidden-focusable|offcanvas|largeshow|nav-dropdown-left|rate-catalog-toolbar-label|rate-catalog-toolbar-vs|rate-pdv-variants|rate-report-dialog-close|rate-report-dialog-backdrop|rate-pdv-score-(?:value|sub)|rate-radar-platform|rate-rv-summary-main|rate-rv-overall|rate-rv-rows|rate-rv-row-label|rate-rv-criteria-note|rate-rv-crit-value|rate-rv-inline-value)\b/;
 
   for (const filePath of collectFiles(webSrcDir, {
     excludeTests: true,
@@ -328,16 +357,16 @@ function main() {
     );
   }
 
-  // 4. Verify style.scss compiles cleanly with Sass and omits pruned selectors.
+  // 4. Verify style.scss compiles cleanly with Sass and omits pruned/route-scoped selectors.
   const compiled = sass.compile(styleScssPath, { style: 'compressed' });
   const compiledBytes = Buffer.byteLength(compiled.css, 'utf8');
   assert.ok(
-    compiledBytes > 10000 && compiledBytes < 70000,
-    `compiled style.scss (${compiledBytes} B) must stay non-empty and under pruned ceiling`
+    compiledBytes > 10000 && compiledBytes < 47000,
+    `compiled style.scss (${compiledBytes} B) must stay non-empty and under route-scoped ceiling (47,000 B vs 69,728 B pre-#3869)`
   );
   assert.doesNotMatch(
     compiled.css,
-    /spinner-border|\.heroSearch|\.mobSearch|\.single-border|\.side-border|\.form-group|\.form-border|\.form-control|\.form-select|\.form-check|\.mt-n3|\.start-50|\.card-header|\.card-body|\.text-sm|\.text-md|\.text-muted|\.text-truncate|\.ps-5|\.me-1|\.border-start-0|\.border-end-0|\.col-xl|\.modal-lg|\.modal-xl|\.modal-content|\.fs-1|\.fs-2|\.inline-top-filter-wrap|\.container-fluid|\.container(?=[{.,:[ >~+])|\.btn(?=[{.,:[ >~+])|\.btn-sm|\.btn-light|\.btn-outline-dark|\.btn-outline-light|\.bg-white(?=[{.,:[ >~+])|\.table(?=[{.,:[ >~+])|\.table-light|\.visually-hidden-focusable|\.offcanvas|\.largeshow|\.nav-dropdown-left|\.rate-catalog-toolbar-label|\.rate-catalog-toolbar-vs|\.rate-pdv-variants|\.rate-report-dialog-close|\.rate-pdv-score-value|\.rate-pdv-score-sub/,
+    /spinner-border|\.heroSearch|\.mobSearch|\.single-border|\.side-border|\.form-group|\.form-border|\.form-control|\.form-select|\.form-check|\.mt-n3|\.start-50|\.card-header|\.card-body|\.text-sm|\.text-md|\.text-muted|\.text-truncate|\.ps-5|\.me-1|\.border-start-0|\.border-end-0|\.col-xl|\.modal-lg|\.modal-xl|\.modal-content|\.fs-1|\.fs-2|\.inline-top-filter-wrap|\.container-fluid|\.container(?=[{.,:[ >~+])|\.btn(?=[{.,:[ >~+])|\.btn-sm|\.btn-light|\.btn-outline-dark|\.btn-outline-light|\.bg-white(?=[{.,:[ >~+])|\.table(?=[{.,:[ >~+])|\.table-light|\.visually-hidden-focusable|\.offcanvas|\.largeshow|\.nav-dropdown-left|\.rate-catalog-toolbar-label|\.rate-catalog-toolbar-vs|\.rate-pdv-variants|\.rate-report-dialog-close|\.rate-report-dialog-backdrop|\.rate-pdv-score-value|\.rate-pdv-score-sub|\.rate-radar-platform|\.rate-rv-summary-main|\.rate-rv-overall|\.rate-rv-rows|\.rate-rv-row-label|\.rate-rv-criteria-note|\.rate-rv-crit-value|\.rate-rv-inline-value|\.logo\b/,
     'compiled CSS must omit pruned selectors'
   );
 

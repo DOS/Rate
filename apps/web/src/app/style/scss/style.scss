@@ -28,8 +28,6 @@ Default Style
 ---------------------------------------------------*/
 
 @use 'custom';
-@use 'product';
-@use 'catalog';
 @use 'theme';
 
 /* ----------------- Default Style: Typography Styles ----------------------- */
@@ -468,42 +466,9 @@ nav a:hover {
   padding-left: 20px;
 }
 
-.nav-dropdown > .focus > a {
-  right: 0;
-}
-
 @media (max-width: 991.98px) {
   .navigation .nav-dropdown > li > a {
     padding: 12px 20px 12px 30px;
-  }
-}
-
-@media (max-width: 991.98px) {
-  .navigation .nav-dropdown > li > ul > li > a {
-    padding-left: 50px;
-  }
-}
-
-@media (max-width: 991.98px) {
-  .navigation .nav-dropdown > li > ul > li > ul > li > a {
-    padding-left: 70px;
-  }
-}
-
-@media (max-width: 991.98px) {
-  .navigation .nav-dropdown > li > ul > li > ul > li > ul > li > a {
-    padding-left: 90px;
-  }
-}
-
-@media (max-width: 991.98px) {
-  .navigation .nav-dropdown > li > ul > li > ul > li > ul > li > ul > li > a {
-    padding-left: 110px;
-  }
-}
-
-@media (max-width: 991.98px) {
-  .navigation .nav-dropdown > li > a {
     color: var(--rate-fg-secondary);
   }
 }
@@ -529,17 +494,6 @@ nav a:where(:not([data-slot])) {
   z-index: 999;
 }
 
-.logo h1 a {
-  color: #ffffff;
-  font-size: 1.3em;
-}
-
-.logo span {
-  display: block;
-  font-size: 0.32em;
-  letter-spacing: 4px;
-}
-
 .nav-menu.nav-menu-social > li.list-buttons a:where(:not([data-slot])) {
   top: 0px;
   padding: 15px 25px;
@@ -547,10 +501,6 @@ nav a:where(:not([data-slot])) {
   border-radius: var(--rate-radius-btn);
   position: relative;
   background: var(--rate-brand);
-}
-
-.header-fixed .nav-menu.nav-menu-social > li.list-buttons.light a {
-  color: var(--rate-fg-primary) !important;
 }
 
 .nav-brand img {
@@ -561,15 +511,6 @@ nav a:where(:not([data-slot])) {
 .nav-menu.nav-menu-social > li.list-buttons > a:where(:not([data-slot])) {
   display: inline-flex;
   align-items: center;
-}
-
-.nav-dropdown > li:last-child > a {
-  border-bottom: none;
-}
-
-.nav-dropdown > li > a:hover,
-.nav-dropdown > li > a:focus {
-  padding-left: 20px;
 }
 
 @media (max-width: 991.98px) {
@@ -622,21 +563,11 @@ Intro Banner & Hero Header
   min-height: 650px;
 }
 
-.hero-header .subtitle {
-  font-weight: 300;
-  font-size: 17px;
-}
-
 /*--------------------------------------------------
 Responsiveness Start
 ---------------------------------------------------*/
 
 @media (min-width: 992px) {
-  .hero-header {
-    min-height: 650px;
-    padding: 7rem 0;
-  }
-
   .header.header-fixed {
     background: var(--rate-bg-canvas);
     position: fixed;
@@ -675,11 +606,6 @@ Responsiveness Start
   .nav-dropdown > li.active > a {
     color: var(--rate-crimson-text) !important;
   }
-  @media (max-width: 991.98px) {
-    .navigation .nav-dropdown > li.active > a {
-      color: var(--rate-crimson-text) !important;
-    }
-  }
 
   .mobile_nav {
     display: none;
@@ -715,10 +641,6 @@ Responsiveness Start
   .hero-header h1 {
     font-size: 3.4em;
     line-height: 1.31818182em;
-  }
-
-  .hero-header .subtitle {
-    font-size: 20px;
   }
 }
 
@@ -776,12 +698,10 @@ Responsiveness Start
     width: 100%;
   }
 
-  @media (max-width: 991.98px) {
-    .navigation .nav-brand {
-      margin-left: 0px;
-      flex: 1;
-      margin-top: 0;
-    }
+  .navigation .nav-brand {
+    margin-left: 0px;
+    flex: 1;
+    margin-top: 0;
   }
 
   .nav-menu > li .nav-dropdown {
@@ -872,12 +792,10 @@ Responsiveness Start
     position: relative;
   }
 
-  @media (max-width: 991.98px) {
-    // 8px clear of the 30px menu toggle, whose tap area reaches 7px past
-    // its edges (DOS/Rate#717).
-    .navigation .mobile_nav {
-      margin-right: 38px;
-    }
+  // 8px clear of the 30px menu toggle, whose tap area reaches 7px past
+  // its edges (DOS/Rate#717).
+  .navigation .mobile_nav {
+    margin-right: 38px;
   }
 }
 
