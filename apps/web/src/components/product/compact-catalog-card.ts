@@ -79,6 +79,14 @@ const CURATED_SALE_STATES: ReadonlySet<string> = new Set([
 
 const VALID_SALE_STATES: ReadonlySet<SaleState> = new Set(SALE_STATES);
 
+const VALID_IMAGE_LOADINGS: ReadonlySet<
+  NonNullable<ProductCardProps['imageLoading']>
+> = new Set(['lazy', 'eager']);
+
+const VALID_FETCH_PRIORITIES: ReadonlySet<
+  NonNullable<ProductCardProps['fetchPriority']>
+> = new Set(['high', 'low', 'auto']);
+
 const PROVIDER_TYPE_CUSTOM_FIELD_KEYS: Readonly<
   Record<string, readonly string[]>
 > = {
@@ -858,8 +866,9 @@ export type CompactCatalogCardPropsInput = Omit<
  * - Strips heavy Deal Radar blobs via `compactRadarSignalForClient` when provided
  * - Caps `specs` to `MAX_CATALOG_CARD_SPECS` and omits empty optional arrays
  * - Omits default values (`saleState: 'on_sale'`, `verified: false`,
- *   `hasMultipleVariantPrices: false`, null `priceUnit`/`entityType`, and
- *   default `'VND'` currency on VND categories)
+ *   `hasMultipleVariantPrices: false`, `imageLoading: 'lazy'`,
+ *   `fetchPriority: 'auto'`, null `priceUnit`/`entityType`, and default `'VND'`
+ *   currency on VND categories)
  * - Always preserves buyer 5-star (`userScore`, `reviewCount`) and expert
  *   5-star (`expertScore`, including `null` for muted gray empty expert stars)
  */
@@ -980,6 +989,22 @@ export function compactCatalogCardProps(
     VALID_ENTITY_TYPES.has(rawEntityType as EntityType)
       ? (rawEntityType as EntityType)
       : undefined;
+  const rawImageLoading = ownProp(props, 'imageLoading');
+  const safeImageLoading =
+    typeof rawImageLoading === 'string' &&
+    VALID_IMAGE_LOADINGS.has(
+      rawImageLoading as NonNullable<ProductCardProps['imageLoading']>
+    )
+      ? (rawImageLoading as NonNullable<ProductCardProps['imageLoading']>)
+      : undefined;
+  const rawFetchPriority = ownProp(props, 'fetchPriority');
+  const safeFetchPriority =
+    typeof rawFetchPriority === 'string' &&
+    VALID_FETCH_PRIORITIES.has(
+      rawFetchPriority as NonNullable<ProductCardProps['fetchPriority']>
+    )
+      ? (rawFetchPriority as NonNullable<ProductCardProps['fetchPriority']>)
+      : undefined;
 
   const hasRadarSignal = hasOwnProp(props, 'radarSignal');
   const rawRadarSignal = hasRadarSignal
@@ -1070,6 +1095,20 @@ export function compactCatalogCardProps(
   }
   if (safeEntityType) {
     setOwnProperty(out, 'entityType', safeEntityType);
+  }
+  if (
+    safeThumbnail !== null &&
+    safeImageLoading &&
+    safeImageLoading !== 'lazy'
+  ) {
+    setOwnProperty(out, 'imageLoading', safeImageLoading);
+  }
+  if (
+    safeThumbnail !== null &&
+    safeFetchPriority &&
+    safeFetchPriority !== 'auto'
+  ) {
+    setOwnProperty(out, 'fetchPriority', safeFetchPriority);
   }
 
   return out as unknown as ProductCardProps;
