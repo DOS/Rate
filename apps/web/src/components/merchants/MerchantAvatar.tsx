@@ -6,6 +6,7 @@ import { sanitizeInlineText } from '@/lib/client-guards';
 import { sanitizeMerchantLogoUrl } from '@/lib/merchant-logo';
 
 export type MerchantAvatarSize = 'sm' | 'md' | 'lg' | 'xl';
+export type MerchantAvatarFetchPriority = 'high' | 'low' | 'auto';
 
 export interface MerchantAvatarProps {
   readonly name: string;
@@ -13,18 +14,27 @@ export interface MerchantAvatarProps {
   readonly logoUrl?: string | null;
   readonly size?: MerchantAvatarSize;
   readonly loading?: 'eager' | 'lazy';
+  readonly fetchPriority?: MerchantAvatarFetchPriority;
   readonly className?: string;
 }
 
 const AVATAR_SIZE_TOKENS: Record<
   MerchantAvatarSize,
-  { readonly box: string; readonly radius: string }
+  { readonly box: string; readonly radius: string; readonly px: number }
 > = {
-  sm: { box: 'h-[20px] w-[20px]', radius: 'rounded-[5px]' },
-  md: { box: 'h-[40px] w-[40px]', radius: 'rounded-[10px]' },
-  lg: { box: 'h-[56px] w-[56px]', radius: 'rounded-[14px]' },
-  xl: { box: 'h-[72px] w-[72px]', radius: 'rounded-[16px]' },
+  sm: { box: 'h-[20px] w-[20px]', radius: 'rounded-[5px]', px: 20 },
+  md: { box: 'h-[40px] w-[40px]', radius: 'rounded-[10px]', px: 40 },
+  lg: { box: 'h-[56px] w-[56px]', radius: 'rounded-[14px]', px: 56 },
+  xl: { box: 'h-[72px] w-[72px]', radius: 'rounded-[16px]', px: 72 },
 };
+
+function sanitizeFetchPriority(
+  value: unknown
+): MerchantAvatarFetchPriority | undefined {
+  return value === 'high' || value === 'low' || value === 'auto'
+    ? value
+    : undefined;
+}
 
 interface MerchantLogoAttemptProps {
   readonly safeLogoUrl: string;
@@ -32,6 +42,7 @@ interface MerchantLogoAttemptProps {
   readonly platform: string;
   readonly size: MerchantAvatarSize;
   readonly loading: 'eager' | 'lazy';
+  readonly fetchPriority?: MerchantAvatarFetchPriority;
   readonly className: string;
 }
 
@@ -41,6 +52,7 @@ function MerchantLogoAttempt({
   platform,
   size,
   loading,
+  fetchPriority,
   className,
 }: MerchantLogoAttemptProps) {
   const [failed, setFailed] = useState(false);
@@ -59,8 +71,11 @@ function MerchantLogoAttempt({
     );
   }
 
-  const tokens = AVATAR_SIZE_TOKENS[size] ?? AVATAR_SIZE_TOKENS.lg;
+  const tokens = Object.hasOwn(AVATAR_SIZE_TOKENS, size)
+    ? AVATAR_SIZE_TOKENS[size]
+    : AVATAR_SIZE_TOKENS.lg;
   const showCornerBadge = size !== 'sm';
+  const safeFetchPriority = sanitizeFetchPriority(fetchPriority);
 
   return (
     <span
@@ -77,9 +92,12 @@ function MerchantLogoAttempt({
       >
         <img
           ref={imgRef}
+          loading={loading}
+          {...(safeFetchPriority ? { fetchPriority: safeFetchPriority } : {})}
+          width={tokens.px}
+          height={tokens.px}
           src={safeLogoUrl}
           alt={safeAlt}
-          loading={loading}
           decoding="async"
           referrerPolicy="no-referrer"
           data-rate-image=""
@@ -111,6 +129,7 @@ export default function MerchantAvatar({
   logoUrl,
   size = 'lg',
   loading = 'lazy',
+  fetchPriority,
   className = '',
 }: MerchantAvatarProps) {
   const safeLogoUrl = sanitizeMerchantLogoUrl(logoUrl);
@@ -122,6 +141,8 @@ export default function MerchantAvatar({
   }
 
   const safeAlt = sanitizeInlineText(name, 160, true);
+  const safeLoading: 'eager' | 'lazy' = loading === 'eager' ? 'eager' : 'lazy';
+  const safeFetchPriority = sanitizeFetchPriority(fetchPriority);
   return (
     <MerchantLogoAttempt
       key={safeLogoUrl}
@@ -129,7 +150,8 @@ export default function MerchantAvatar({
       safeAlt={safeAlt}
       platform={platform}
       size={size}
-      loading={loading}
+      loading={safeLoading}
+      {...(safeFetchPriority ? { fetchPriority: safeFetchPriority } : {})}
       className={className}
     />
   );

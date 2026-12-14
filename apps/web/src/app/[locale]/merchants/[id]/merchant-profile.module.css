@@ -154,11 +154,7 @@
   :global([data-bs-theme='dark']) .mp [data-slot='button'][data-v='op'],
   :global([data-bs-theme='dark']) .shareBar [data-slot='button'][data-v='op'] {
     background: transparent;
-    border-color: color-mix(
-      in srgb,
-      var(--rate-crimson-text) 70%,
-      transparent
-    );
+    border-color: color-mix(in srgb, var(--rate-crimson-text) 70%, transparent);
   }
 
   .mp [data-slot='button'][data-v='op']:hover,
@@ -683,7 +679,9 @@
     border-top: 0;
   }
 
-  .revList > article:not([data-m]):not([hidden]) ~ article:not([data-m]):not([hidden]) {
+  .revList
+    > article:not([data-m]):not([hidden])
+    ~ article:not([data-m]):not([hidden]) {
     border-top: 1px solid var(--rate-border-subtle);
   }
 
@@ -1215,11 +1213,21 @@
     gap: 5px;
   }
 
-  .grid > aside > [data-slot='card'] > header > span[data-tone='good'] [data-i] {
+  .grid
+    > aside
+    > [data-slot='card']
+    > header
+    > span[data-tone='good']
+    [data-i] {
     color: var(--rate-ink-success);
   }
 
-  .grid > aside > [data-slot='card'] > header > span[data-tone='warn'] [data-i] {
+  .grid
+    > aside
+    > [data-slot='card']
+    > header
+    > span[data-tone='warn']
+    [data-i] {
     color: var(--rate-ink-warning);
   }
 
@@ -1519,6 +1527,41 @@
     .grid > aside {
       position: sticky;
       top: 80px;
+    }
+  }
+
+  /* Keep jump-nav anchor targets clear of the sticky navbar offset */
+  .grid > div > [id='mer-reviews'],
+  .grid > div > [id='mer-info'],
+  .grid > div > [id='mer-products'] {
+    scroll-margin-top: 5rem;
+  }
+
+  /* Screen only: defer off-screen layout/paint for heavy below-the-fold cards
+     while preserving 100% SSR HTML, print output, find-in-page, sticky sidebar,
+     and E2E innerText/overflow checks at scroll y=0 (DOS/Rate#3929). */
+  @media screen {
+    .grid > div > [id='mer-info'],
+    .grid > div > [id='mer-products'],
+    .grid > aside > [data-testid='merchant-sidebar-similar'] {
+      contain: layout style;
+    }
+
+    .revList > article:not([hidden]) {
+      contain: layout style;
+    }
+
+    .revList > article:not([hidden]):nth-child(n + 4) {
+      content-visibility: auto;
+      contain-intrinsic-block-size: 180px;
+      contain-intrinsic-block-size: auto 180px;
+      overflow-clip-margin: 6px;
+    }
+
+    .grid > aside > [data-testid='merchant-sidebar-top-deals'] {
+      content-visibility: auto;
+      contain-intrinsic-block-size: 240px;
+      contain-intrinsic-block-size: auto 240px;
     }
   }
 }
