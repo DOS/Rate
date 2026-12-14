@@ -17,7 +17,7 @@ import {
   toFormatLocale,
   type FormatLocale,
 } from '@/lib/locale-format';
-import { isCanonicalCategorySlug } from '@/lib/rate-domain-core';
+import { isCanonicalCategorySlug } from '@/lib/rate-domain-shell';
 import {
   normalizeRequestSort,
   parseRequestSourceUrl,
@@ -124,6 +124,7 @@ export interface ReviewRequestsClientProps {
   readonly categoryLabels?: Readonly<Record<string, string>>;
   readonly allCategoryLabel?: string;
   readonly categoryFilterAriaLabel?: string;
+  readonly initialPendingWatchRequestId?: string | null;
 }
 
 export function normalizeRequestCategorySlug(raw: unknown): string | null {
@@ -548,6 +549,7 @@ export default function ReviewRequestsClient({
   categoryLabels,
   allCategoryLabel,
   categoryFilterAriaLabel,
+  initialPendingWatchRequestId = null,
 }: ReviewRequestsClientProps) {
   const t = useTranslations('requests');
   const tNav = useTranslations('rate.nav');
@@ -588,6 +590,12 @@ export default function ReviewRequestsClient({
   const sortRequestSeqRef = useRef(0);
   const sortAbortControllerRef = useRef<AbortController | null>(null);
   const watchSyncSeqRef = useRef(0);
+  const pendingInitialWatchRef = useRef<string | null>(
+    initialPendingWatchRequestId
+  );
+  const handleToggleWatchRef = useRef<
+    ((requestId: string) => Promise<void>) | null
+  >(null);
   const committedUrlStateRef = useRef<ReviewRequestsUrlState>({
     sort: normalizedInitialSort,
     category: null,
@@ -1128,6 +1136,26 @@ export default function ReviewRequestsClient({
     }
   }
 
+  useEffect(() => {
+    handleToggleWatchRef.current = handleToggleWatch;
+  });
+
+  // Execute a deferred first `+1` click captured on the SSR facade once
+  // `my-watches` settles, without accidentally unwatching an already-watched
+  // request.
+  useEffect(() => {
+    if (!writesEnabled || watchSyncState !== 'ready') return;
+    const pendingId = pendingInitialWatchRef.current;
+    if (!pendingId) return;
+    pendingInitialWatchRef.current = null;
+    const target = requests.find(
+      (item) => item.id === pendingId && item.status !== 'fulfilled'
+    );
+    if (!target) return;
+    if (watchedIds[pendingId]) return;
+    void handleToggleWatchRef.current?.(pendingId);
+  }, [writesEnabled, watchSyncState, requests, watchedIds]);
+
   return (
     <div className={styles.pageWrap}>
       <div className={styles.container}>
@@ -1159,6 +1187,7 @@ export default function ReviewRequestsClient({
                       type="button"
                       role="tab"
                       aria-selected={mode === 'url'}
+                      data-testid="review-requests-mode-url"
                       className={`${styles.segTab} ${mode === 'url' ? styles.segTabActive : ''}`}
                       onClick={() => setMode('url')}
                     >
@@ -1168,6 +1197,7 @@ export default function ReviewRequestsClient({
                       type="button"
                       role="tab"
                       aria-selected={mode === 'existing'}
+                      data-testid="review-requests-mode-existing"
                       className={`${styles.segTab} ${mode === 'existing' ? styles.segTabActive : ''}`}
                       onClick={() => setMode('existing')}
                     >
@@ -1175,7 +1205,10 @@ export default function ReviewRequestsClient({
                     </button>
                   </div>
 
-                  <form onSubmit={handleSubmit}>
+                  <form
+                    onSubmit={handleSubmit}
+                    data-testid="review-requests-composer-form"
+                  >
                     {mode === 'url' ? (
                       <div>
                         <div className={styles.composerRow}>
@@ -1183,12 +1216,14 @@ export default function ReviewRequestsClient({
                             type="url"
                             value={urlInput}
                             onChange={(e) => setUrlInput(e.target.value)}
+                            data-testid="review-requests-url-input"
                             className={`${styles.input} ${styles.urlInput}`}
                             placeholder={t('urlPlaceholder')}
                             aria-label={t('urlPlaceholder')}
                           />
                           <button
                             type="button"
+                            data-testid="review-requests-demo-url-btn"
                             className={`${styles.btn} ${styles.btnSm}`}
                             onClick={() => setUrlInput(DEMO_REQUEST_URL)}
                           >
@@ -1241,6 +1276,7 @@ export default function ReviewRequestsClient({
                           value={titleInput}
                           onChange={(e) => setTitleInput(e.target.value)}
                           maxLength={200}
+                          data-testid="review-requests-title-input"
                           className={styles.input}
                           placeholder={t('existingPlaceholder')}
                           aria-label={t('existingPlaceholder')}
@@ -1252,6 +1288,7 @@ export default function ReviewRequestsClient({
                       value={questionInput}
                       onChange={(e) => setQuestionInput(e.target.value)}
                       maxLength={1000}
+                      data-testid="review-requests-question-input"
                       className={styles.textarea}
                       placeholder={t('questionPlaceholder')}
                       aria-label={t('questionPlaceholder')}
@@ -1276,6 +1313,7 @@ export default function ReviewRequestsClient({
                                 key={amount}
                                 type="button"
                                 aria-pressed={isActive}
+                                data-testid={`review-requests-bounty-${amount}`}
                                 className={`${styles.btn} ${styles.btnSm} ${isActive ? styles.btnGood : ''}`}
                                 onClick={() => setBounty(amount)}
                               >
@@ -1289,6 +1327,7 @@ export default function ReviewRequestsClient({
                       <button
                         type="submit"
                         disabled={isSubmitting}
+                        data-testid="review-requests-submit-btn"
                         className={`${styles.btn} ${styles.btnPrimary}`}
                       >
                         {isSubmitting ? t('submitting') : t('submitBtn')}
@@ -1340,6 +1379,7 @@ export default function ReviewRequestsClient({
                     type="button"
                     role="tab"
                     aria-selected={activeSort === sortKey}
+                    data-testid={`review-requests-sort-${sortKey}`}
                     className={`${styles.segTab} ${activeSort === sortKey ? styles.segTabActive : ''}`}
                     onClick={() => handleSortChange(sortKey)}
                   >
@@ -1366,6 +1406,7 @@ export default function ReviewRequestsClient({
                 <button
                   type="button"
                   aria-pressed={activeCategory === null}
+                  data-testid="review-requests-category-all"
                   className={`${styles.btn} ${styles.btnSm} ${activeCategory === null ? styles.btnWatching : ''}`}
                   onClick={() => handleCategoryChange(null)}
                 >
@@ -1378,6 +1419,7 @@ export default function ReviewRequestsClient({
                       key={option.slug}
                       type="button"
                       aria-pressed={isSelected}
+                      data-testid={`review-requests-category-${option.slug}`}
                       className={`${styles.btn} ${styles.btnSm} ${isSelected ? styles.btnWatching : ''}`}
                       onClick={() => handleCategoryChange(option.slug)}
                     >
@@ -1422,7 +1464,7 @@ export default function ReviewRequestsClient({
                   </p>
                 </div>
               ) : (
-                filteredRequests.map((req) => {
+                filteredRequests.map((req, index) => {
                   const isAnswered = req.status === 'fulfilled';
                   const isWatching = Boolean(watchedIds[req.id]);
                   const catLabel = resolveRequestCategoryLabel(
@@ -1435,11 +1477,16 @@ export default function ReviewRequestsClient({
                     effectiveLocale
                   );
                   const reviewHref = buildWriteReviewHref(req);
+                  const containmentClass =
+                    index < 4
+                      ? '[@media_screen]:[contain:layout_style]'
+                      : '[@media_screen]:[content-visibility:auto] [@media_screen]:[contain-intrinsic-block-size:auto_180px]';
 
                   return (
                     <article
                       key={req.id}
-                      className={`${styles.reqCard} ${isAnswered ? styles.reqCardAnswered : ''}`}
+                      data-testid={`review-request-card-${req.id}`}
+                      className={`${styles.reqCard} ${isAnswered ? styles.reqCardAnswered : ''} ${containmentClass}`}
                     >
                       <div className={styles.reqCardHead}>
                         <div className={styles.autoThumb} aria-hidden="true">
@@ -1549,11 +1596,14 @@ export default function ReviewRequestsClient({
                               type="button"
                               disabled={
                                 !writesEnabled ||
-                                watchSyncState === 'loading' ||
                                 watchSyncState === 'failed' ||
                                 watchingBusyId === req.id
                               }
+                              aria-disabled={
+                                watchSyncState === 'loading' || undefined
+                              }
                               aria-pressed={isWatching}
+                              data-testid={`review-requests-watch-${req.id}`}
                               className={`${styles.btn} ${styles.btnSm} ${isWatching ? styles.btnWatching : ''}`}
                               onClick={() => handleToggleWatch(req.id)}
                             >

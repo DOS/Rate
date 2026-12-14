@@ -1,7 +1,9 @@
 'use client';
 import React, {
+  useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   useTransition,
@@ -53,10 +55,8 @@ import {
   formatVietnamDistrictLabel,
   formatVietnamProvinceLabel,
 } from '@/lib/place-details';
-import {
-  isCanonicalCategorySlug,
-  type RateCategoryItem,
-} from '@/lib/rate-domain';
+import type { RateCategoryItem } from '@/lib/rate-domain';
+import { isCanonicalCategorySlug } from '@/lib/rate-domain-shell';
 import {
   isRelationTypeCode,
   relationFilterParamName,
@@ -88,7 +88,12 @@ export interface ListSidebarOneProps {
   bankTypeFacets?: BankTypeFacet[];
   hostingProviderTypeFacets?: HostingProviderTypeFacet[];
   telecomProviderTypeFacets?: TelecomProviderTypeFacet[];
+  initialDrawerOpen?: boolean;
+  initialActiveFilterCount?: number;
 }
+
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 const MAX_SIDEBAR_CSV_LENGTH = 4_096;
 const MAX_SIDEBAR_CSV_SEGMENTS = 64;
@@ -622,6 +627,8 @@ export default function ListSidebarOne({
   bankTypeFacets = [],
   hostingProviderTypeFacets = [],
   telecomProviderTypeFacets = [],
+  initialDrawerOpen = false,
+  initialActiveFilterCount = 0,
 }: ListSidebarOneProps) {
   const router = useRouter();
   const pathname = usePathname();
@@ -741,17 +748,40 @@ export default function ListSidebarOne({
 
   // Mobile filter drawer backed by native <dialog> Sheet (DOS/Rate#3580).
   // From 992px the sidebar renders inline without opening a modal dialog.
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const shouldOpenDrawerInitially = initialDrawerOpen === true;
+  const safeActiveFilterCount = Math.min(
+    99,
+    sanitizeNonNegativeInt(initialActiveFilterCount)
+  );
+  const [drawerOpen, setDrawerOpen] = useState(() => {
+    if (!shouldOpenDrawerInitially || typeof window === 'undefined') {
+      return false;
+    }
+    try {
+      return !window.matchMedia('(min-width: 992px)')?.matches;
+    } catch {
+      return true;
+    }
+  });
   const drawerTriggerRef = useRef<HTMLAnchorElement>(null);
   const openDrawer = () => {
     try {
-      if (window.matchMedia('(min-width: 992px)').matches) return;
+      if (window.matchMedia('(min-width: 992px)')?.matches) return;
     } catch {
       // Fall through if matchMedia is unavailable.
     }
     setDrawerOpen(true);
   };
-  const closeDrawer = () => {
+  useEffect(() => {
+    if (!shouldOpenDrawerInitially) return;
+    try {
+      if (window.matchMedia('(min-width: 992px)')?.matches) return;
+    } catch {
+      // Fall through if matchMedia is unavailable.
+    }
+    setDrawerOpen(true);
+  }, [shouldOpenDrawerInitially]);
+  const closeDrawer = useCallback(() => {
     setDrawerOpen(false);
     // Restore focus to the trigger after the modal Sheet unmounts.
     try {
@@ -765,7 +795,53 @@ export default function ListSidebarOne({
     } catch {
       // Ignore if requestAnimationFrame is unavailable.
     }
-  };
+  }, []);
+  // Promote the native <dialog> into the modal top layer before paint so
+  // lazy-mounted drawer opens move focus inside #filterSlider immediately.
+  // Also preserve trigger focus restoration on Escape/close when mounted
+  // lazily from the SSR facade trigger.
+  useIsomorphicLayoutEffect(() => {
+    if (!drawerOpen || typeof document === 'undefined') return;
+    let attachedDialog: HTMLDialogElement | null = null;
+    const handleEarlyClose = () => {
+      closeDrawer();
+    };
+    try {
+      const dialog = document.getElementById('filterSlider');
+      if (
+        dialog &&
+        dialog.isConnected &&
+        typeof HTMLDialogElement !== 'undefined' &&
+        dialog instanceof HTMLDialogElement
+      ) {
+        attachedDialog = dialog;
+        dialog.addEventListener('close', handleEarlyClose);
+        if (!dialog.open && typeof dialog.showModal === 'function') {
+          if (
+            drawerTriggerRef.current &&
+            (!document.activeElement ||
+              document.activeElement === document.body)
+          ) {
+            try {
+              drawerTriggerRef.current.focus({ preventScroll: true });
+            } catch {
+              // Ignore focus errors if trigger is not focusable.
+            }
+          }
+          dialog.showModal();
+        }
+      }
+    } catch {
+      // Fall through to Sheet's useNativeModalDialog effect if showModal fails.
+    }
+    return () => {
+      try {
+        attachedDialog?.removeEventListener('close', handleEarlyClose);
+      } catch {
+        // Ignore listener cleanup errors if dialog is detached.
+      }
+    };
+  }, [drawerOpen, closeDrawer]);
   const handleDrawerOpenChange = (nextOpen: boolean) => {
     if (nextOpen) {
       openDrawer();
@@ -1706,6 +1782,14 @@ export default function ListSidebarOne({
       >
         <CatalogUiIcon name="funnel" className="shrink-0" aria-hidden="true" />
         <span>{t('sidebar.filterTitle')}</span>
+        {safeActiveFilterCount > 0 && (
+          <span
+            data-testid="filter-drawer-active-count"
+            className="rate-tabular inline-flex min-w-[20px] items-center justify-center rounded-[999px] bg-brand px-[6px] py-[1px] text-[12px] leading-[1.3] font-bold text-brand-fg"
+          >
+            {safeActiveFilterCount}
+          </span>
+        )}
       </a>
     </>
   );
