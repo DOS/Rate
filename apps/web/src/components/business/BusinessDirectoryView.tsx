@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   BsArrowRight,
   BsBuilding,
@@ -12,10 +12,7 @@ import {
   BsX,
 } from 'react-icons/bs';
 import { Link } from '@/lib/navigation';
-import type {
-  BusinessType,
-  PublicBusinessProfile,
-} from '@/lib/business-directory';
+import type { PublicBusinessProfile } from '@/lib/business-directory';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -25,50 +22,31 @@ import {
   normalizeBusinessUiLocale,
   type BusinessUiLocale,
 } from './business-labels';
+import {
+  MAX_BUSINESS_DIRECTORY_QUERY_LENGTH,
+  ROLE_FILTER_GROUPS,
+  isBusinessDirectoryPathname,
+  normalizeBusinessDirectoryUrlState,
+  parseBusinessDirectoryUrlState,
+  resolveRoleFilterGroupBusinessTypes,
+  sanitizeBusinessDirectoryQuery,
+  sanitizeBusinessDirectoryRoleGroup,
+  syncBusinessDirectoryHistory,
+  type BusinessDirectoryUrlState,
+  type RoleFilterGroup,
+  type RoleFilterGroupKey,
+} from './business-directory-url';
 import BusinessLogoImage from './BusinessLogoImage';
+
+export { ROLE_FILTER_GROUPS, type RoleFilterGroup, type RoleFilterGroupKey };
 
 export interface BusinessDirectoryViewProps {
   readonly locale: string;
   readonly initialBusinesses: readonly PublicBusinessProfile[];
   readonly initialTotal: number;
+  readonly initialQuery?: string;
+  readonly initialRoleGroup?: RoleFilterGroupKey;
 }
-
-export type RoleFilterGroupKey =
-  | 'all'
-  | 'manufacturer_brand'
-  | 'seller_distributor'
-  | 'service_provider'
-  | 'place_operator'
-  | 'developer_contractor';
-
-export interface RoleFilterGroup {
-  readonly key: RoleFilterGroupKey;
-  readonly matches: readonly BusinessType[];
-}
-
-export const ROLE_FILTER_GROUPS: readonly RoleFilterGroup[] = [
-  { key: 'all', matches: [] },
-  {
-    key: 'manufacturer_brand',
-    matches: ['manufacturer', 'brand'],
-  },
-  {
-    key: 'seller_distributor',
-    matches: ['seller', 'distributor'],
-  },
-  {
-    key: 'service_provider',
-    matches: ['service_provider'],
-  },
-  {
-    key: 'place_operator',
-    matches: ['place_operator'],
-  },
-  {
-    key: 'developer_contractor',
-    matches: ['developer_contractor'],
-  },
-];
 
 export function buildBusinessDirectoryApiUrl(
   query: string,
@@ -76,13 +54,11 @@ export function buildBusinessDirectoryApiUrl(
   limit = 36
 ): string {
   const params = new URLSearchParams();
-  const trimmed = query.trim();
+  const trimmed = sanitizeBusinessDirectoryQuery(query);
   if (trimmed) params.set('q', trimmed);
-  const groupDef = ROLE_FILTER_GROUPS.find((g) => g.key === group);
-  if (groupDef) {
-    for (const role of groupDef.matches) {
-      params.append('role', role);
-    }
+  const roles = resolveRoleFilterGroupBusinessTypes(group);
+  for (const role of roles) {
+    params.append('role', role);
   }
   params.set('limit', String(limit));
   return `/api/v1/rate/businesses?${params.toString()}`;
@@ -99,13 +75,15 @@ export type BusinessDirectoryFetchResult =
 export async function requestBusinessDirectory(
   query: string,
   group: RoleFilterGroupKey,
-  limit = 36
+  limit = 36,
+  signal?: AbortSignal
 ): Promise<BusinessDirectoryFetchResult> {
   const url = buildBusinessDirectoryApiUrl(query, group, limit);
   const response = await fetch(url, {
     method: 'GET',
     cache: 'no-store',
     redirect: 'error',
+    ...(signal ? { signal } : {}),
   });
   if (!response.ok) {
     return { ok: false };
@@ -117,14 +95,23 @@ export async function requestBusinessDirectory(
       total?: number;
     };
   };
-  if (!json.ok || !json.data) {
+  if (
+    !json ||
+    typeof json !== 'object' ||
+    !json.ok ||
+    !json.data ||
+    typeof json.data !== 'object'
+  ) {
     return { ok: false };
   }
   const rows = Array.isArray(json.data.businesses) ? json.data.businesses : [];
   return {
     ok: true,
     businesses: rows,
-    total: typeof json.data.total === 'number' ? json.data.total : rows.length,
+    total:
+      typeof json.data.total === 'number' && Number.isFinite(json.data.total)
+        ? json.data.total
+        : rows.length,
   };
 }
 
@@ -284,29 +271,67 @@ export default function BusinessDirectoryView({
   locale,
   initialBusinesses,
   initialTotal,
+  initialQuery = '',
+  initialRoleGroup = 'all',
 }: BusinessDirectoryViewProps) {
   const lang = normalizeBusinessUiLocale(locale);
   const copy = COPY_BY_LOCALE[lang];
   const labels = BUSINESS_LABELS_BY_LOCALE[lang];
   const searchInputId = useId();
 
-  const [query, setQuery] = useState('');
-  const [activeGroup, setActiveGroup] = useState<RoleFilterGroupKey>('all');
+  const initialUrlState = normalizeBusinessDirectoryUrlState({
+    q: initialQuery,
+    role: initialRoleGroup,
+  });
+
+  const [query, setQuery] = useState(initialUrlState.q);
+  const [activeGroup, setActiveGroup] = useState<RoleFilterGroupKey>(
+    initialUrlState.role
+  );
   const [businesses, setBusinesses] =
     useState<readonly PublicBusinessProfile[]>(initialBusinesses);
   const [total, setTotal] = useState(initialTotal);
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const requestSeqRef = useRef(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const committedStateRef = useRef<BusinessDirectoryUrlState>(initialUrlState);
+  const pendingLiveSyncRef = useRef(false);
+  const prevInitialPropsRef = useRef({
+    q: initialUrlState.q,
+    role: initialUrlState.role,
+    businesses: initialBusinesses,
+    total: initialTotal,
+  });
+
+  const syncUrlState = useCallback((nextState: BusinessDirectoryUrlState) => {
+    if (typeof window === 'undefined') return;
+    try {
+      syncBusinessDirectoryHistory(window.location, window.history, nextState);
+    } catch {
+      // Ignore history errors in restricted browser environments.
+    }
+  }, []);
 
   const fetchBusinesses = useCallback(
     async (nextQuery: string, nextGroup: RoleFilterGroupKey) => {
       const requestSeq = ++requestSeqRef.current;
+      abortControllerRef.current?.abort();
+      const controller =
+        typeof AbortController !== 'undefined' ? new AbortController() : null;
+      abortControllerRef.current = controller;
+
       setLoading(true);
       setErrorMessage(null);
       try {
-        const result = await requestBusinessDirectory(nextQuery, nextGroup);
+        const result = await requestBusinessDirectory(
+          nextQuery,
+          nextGroup,
+          36,
+          controller?.signal
+        );
         if (requestSeq !== requestSeqRef.current) return;
+        pendingLiveSyncRef.current = false;
         if (!result.ok) {
           setErrorMessage(copy.errorLabel);
           return;
@@ -314,7 +339,13 @@ export default function BusinessDirectoryView({
         setBusinesses(result.businesses);
         setTotal(result.total);
       } catch {
-        if (requestSeq !== requestSeqRef.current) return;
+        if (
+          controller?.signal.aborted ||
+          requestSeq !== requestSeqRef.current
+        ) {
+          return;
+        }
+        pendingLiveSyncRef.current = false;
         setErrorMessage(copy.errorLabel);
       } finally {
         if (requestSeq === requestSeqRef.current) {
@@ -325,18 +356,149 @@ export default function BusinessDirectoryView({
     [copy.errorLabel]
   );
 
+  // Clean up any in-flight request on unmount and invalidate stale callbacks.
+  useEffect(() => {
+    return () => {
+      requestSeqRef.current += 1;
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+    };
+  }, []);
+
+  // Resync local state when Next.js delivers updated SSR props (e.g. Link navigation).
+  useEffect(() => {
+    const prev = prevInitialPropsRef.current;
+    if (
+      prev.q === initialUrlState.q &&
+      prev.role === initialUrlState.role &&
+      prev.businesses === initialBusinesses &&
+      prev.total === initialTotal
+    ) {
+      return;
+    }
+    prevInitialPropsRef.current = {
+      q: initialUrlState.q,
+      role: initialUrlState.role,
+      businesses: initialBusinesses,
+      total: initialTotal,
+    };
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    requestSeqRef.current += 1;
+    pendingLiveSyncRef.current = false;
+    const nextState: BusinessDirectoryUrlState = {
+      q: initialUrlState.q,
+      role: initialUrlState.role,
+    };
+    committedStateRef.current = nextState;
+    setQuery(nextState.q);
+    setActiveGroup(nextState.role);
+    setBusinesses(initialBusinesses);
+    setTotal(initialTotal);
+    setLoading(false);
+    setErrorMessage(null);
+    syncUrlState(nextState);
+  }, [
+    initialUrlState.q,
+    initialUrlState.role,
+    initialBusinesses,
+    initialTotal,
+    syncUrlState,
+  ]);
+
+  // On mount, reconcile with live window.location.search (preserving replaceState
+  // filters when Next.js Router Cache restores stale SSR props on Browser Back
+  // from /businesses/[slug]), and otherwise canonicalize legacy/invalid params
+  // without issuing a redundant fetch or touching clean default URLs.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      if (!isBusinessDirectoryPathname(window.location.pathname)) {
+        return;
+      }
+      const liveState = parseBusinessDirectoryUrlState(window.location.search);
+      const current = committedStateRef.current;
+      if (
+        liveState.q !== current.q ||
+        liveState.role !== current.role ||
+        pendingLiveSyncRef.current
+      ) {
+        pendingLiveSyncRef.current = true;
+        committedStateRef.current = liveState;
+        setQuery(liveState.q);
+        setActiveGroup(liveState.role);
+        syncUrlState(liveState);
+        void fetchBusinesses(liveState.q, liveState.role);
+        return;
+      }
+    } catch {
+      // Fall back to canonicalizing SSR-committed state when location access is restricted.
+    }
+    syncUrlState(committedStateRef.current);
+  }, [fetchBusinesses, syncUrlState]);
+
+  // Keep controls and directory results synchronized on browser Back/Forward.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePopState = () => {
+      try {
+        if (!isBusinessDirectoryPathname(window.location.pathname)) {
+          return;
+        }
+        const parsed = parseBusinessDirectoryUrlState(window.location.search);
+        const current = committedStateRef.current;
+        if (parsed.q === current.q && parsed.role === current.role) {
+          return;
+        }
+        committedStateRef.current = parsed;
+        setQuery(parsed.q);
+        setActiveGroup(parsed.role);
+        void fetchBusinesses(parsed.q, parsed.role);
+      } catch {
+        // Ignore restricted location access on popstate.
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+    };
+  }, [fetchBusinesses]);
+
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    void fetchBusinesses(query, activeGroup);
+    const nextQuery = sanitizeBusinessDirectoryQuery(query);
+    const nextState: BusinessDirectoryUrlState = {
+      q: nextQuery,
+      role: activeGroup,
+    };
+    setQuery(nextQuery);
+    committedStateRef.current = nextState;
+    syncUrlState(nextState);
+    void fetchBusinesses(nextQuery, activeGroup);
   };
 
   const handleSelectGroup = (nextGroup: RoleFilterGroupKey) => {
-    setActiveGroup(nextGroup);
-    void fetchBusinesses(query, nextGroup);
+    const safeGroup = sanitizeBusinessDirectoryRoleGroup(nextGroup);
+    const nextQuery = sanitizeBusinessDirectoryQuery(query);
+    const nextState: BusinessDirectoryUrlState = {
+      q: nextQuery,
+      role: safeGroup,
+    };
+    setQuery(nextQuery);
+    setActiveGroup(safeGroup);
+    committedStateRef.current = nextState;
+    syncUrlState(nextState);
+    void fetchBusinesses(nextQuery, safeGroup);
   };
 
   const handleClearQuery = () => {
+    const nextState: BusinessDirectoryUrlState = {
+      q: '',
+      role: activeGroup,
+    };
     setQuery('');
+    committedStateRef.current = nextState;
+    syncUrlState(nextState);
     void fetchBusinesses('', activeGroup);
   };
 
@@ -384,6 +546,7 @@ export default function BusinessDirectoryView({
                     value={query}
                     onChange={(event) => setQuery(event.target.value)}
                     placeholder={copy.searchPlaceholder}
+                    maxLength={MAX_BUSINESS_DIRECTORY_QUERY_LENGTH}
                     autoCorrect="off"
                     autoCapitalize="none"
                     spellCheck={false}
