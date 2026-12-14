@@ -167,6 +167,14 @@ import {
   normalizeCategorySearchText,
   type LeaderboardHubCategoryPreview,
 } from '@/lib/leaderboard-hub';
+import {
+  mergeLeaderboardFiltersIntoSearch,
+  parseLeaderboardBrandParam,
+  parseLeaderboardSegmentParam,
+  resolveLeaderboardBrandFromSlug,
+  resolveLeaderboardFiltersForCategorySwitch,
+  serializeLeaderboardBrandParam,
+} from './leaderboard-url-state';
 import styles from './LeaderboardExplorer.module.css';
 
 export type { LeaderboardCriterionKey, LeaderboardPriceSegment };
@@ -1022,6 +1030,8 @@ interface LeaderboardExplorerProps {
   readonly initialWeightMode?: ActiveWeightMode;
   readonly initialCustomWeights?: CategoryCriterionWeights;
   readonly initialShowWeightSliders?: boolean;
+  readonly initialPriceSegment?: LeaderboardPriceSegment;
+  readonly initialBrand?: string;
 }
 
 interface RankedProductEntry {
@@ -1291,15 +1301,17 @@ function computeProductScores(
 }
 
 /**
- * Reports the URL's ?cat= and ?criterion=. useSearchParams makes only this
- * empty component client-rendered (inside its Suspense boundary), so the
- * leaderboard itself stays in the cached server HTML.
+ * Reports the URL's ?cat=, ?criterion=, ?preset=/persona, ?weights=,
+ * ?segment=, and ?brand=. useSearchParams makes only this empty component
+ * client-rendered (inside its Suspense boundary), so the leaderboard itself
+ * stays in the cached server HTML.
  */
 function TabFromUrl({
   hasHub,
   onCategory,
   onCriterion,
   onWeightQuery,
+  onFilterQuery,
 }: {
   readonly hasHub: boolean;
   readonly onCategory: (cat: CanonicalCategorySlug | null) => void;
@@ -1309,31 +1321,46 @@ function TabFromUrl({
     rawPreset: string | null,
     rawWeights: string | null
   ) => void;
+  readonly onFilterQuery: (
+    cat: CanonicalCategorySlug | null,
+    segment: LeaderboardPriceSegment,
+    brandSlug: string | null
+  ) => void;
 }) {
   const searchParams = useSearchParams();
   const rawCat = searchParams.get('cat');
   const rawCrit = searchParams.get('criterion');
+  const rawSegment = searchParams.get('segment');
+  const rawBrand = searchParams.get('brand');
+  const parsedSegment = parseLeaderboardSegmentParam(rawSegment);
+  const parsedBrandSlug = parseLeaderboardBrandParam(rawBrand);
   const hasExplicitCat = typeof rawCat === 'string' && rawCat.trim().length > 0;
   const hasExplicitCrit =
     typeof rawCrit === 'string' && rawCrit.trim().length > 0;
+  const hasExplicitFilter = parsedSegment !== 'all' || parsedBrandSlug !== null;
   // Plain /leaderboard opens the Multi-Leaderboard Hub when hub previews are
-  // available; any explicit ?cat=<slug> or ?criterion=<key> drills into the
-  // single-category view (defaulting to smartphones when ?cat= is omitted).
+  // available; any explicit ?cat=<slug>, ?criterion=<key>, or valid
+  // ?segment=/?brand= filter drills into the single-category view
+  // (defaulting to smartphones when ?cat= is omitted).
   const targetCategory: CanonicalCategorySlug | null =
-    hasExplicitCat || hasExplicitCrit
+    hasExplicitCat || hasExplicitCrit || hasExplicitFilter
       ? normalizeLeaderboardCategory(rawCat)
       : hasHub
         ? null
         : normalizeLeaderboardCategory(null);
   const effectiveCatForWeights = targetCategory ?? 'smartphones';
-  const crit = normalizeLeaderboardCriterion(searchParams.get('criterion'));
-  const rawPreset = searchParams.get('preset');
+  const crit = normalizeLeaderboardCriterion(rawCrit);
+  const rawPreset = searchParams.get('preset') ?? searchParams.get('persona');
   const rawWeights = searchParams.get('weights');
   useEffect(() => onCategory(targetCategory), [targetCategory, onCategory]);
   useEffect(() => onCriterion(crit), [crit, onCriterion]);
   useEffect(
     () => onWeightQuery(effectiveCatForWeights, rawPreset, rawWeights),
     [effectiveCatForWeights, rawPreset, rawWeights, onWeightQuery]
+  );
+  useEffect(
+    () => onFilterQuery(targetCategory, parsedSegment, parsedBrandSlug),
+    [targetCategory, parsedSegment, parsedBrandSlug, onFilterQuery]
   );
   return null;
 }
@@ -1455,6 +1482,14 @@ function groupRowsByCategory(rows: readonly ItemCatalogRow[]): CategoryRows {
   return out as CategoryRows;
 }
 
+function extractSortedBrands(rows: readonly ItemCatalogRow[]): string[] {
+  const brands = new Set<string>();
+  for (const p of rows) {
+    if (p.brand) brands.add(p.brand);
+  }
+  return Array.from(brands).sort();
+}
+
 export default function LeaderboardExplorer({
   products: initialProducts,
   categoryCounts: categoryCountsProp,
@@ -1468,6 +1503,8 @@ export default function LeaderboardExplorer({
   initialWeightMode = 'default',
   initialCustomWeights,
   initialShowWeightSliders = false,
+  initialPriceSegment = 'all',
+  initialBrand = 'all',
 }: LeaderboardExplorerProps) {
   const t = useTranslations('leaderboard');
   const hookLocale = useLocale();
@@ -1585,10 +1622,27 @@ export default function LeaderboardExplorer({
     }
   }, [viewMode, activeCategory, loadCategory]);
 
-  const [priceSegment, setPriceSegment] =
-    useState<LeaderboardPriceSegment>('all');
+  const [priceSegment, setPriceSegment] = useState<LeaderboardPriceSegment>(
+    () =>
+      resolveLeaderboardEntityFlags(initialCategory).isNonRetail
+        ? 'all'
+        : parseLeaderboardSegmentParam(initialPriceSegment)
+  );
   const activeEntityFlags = resolveLeaderboardEntityFlags(activeCategory);
-  const [selectedBrand, setSelectedBrand] = useState<string>('all');
+  const [selectedBrand, setSelectedBrand] = useState<string>(() => {
+    const slug = serializeLeaderboardBrandParam(initialBrand);
+    if (!slug) return 'all';
+    const initialCatRows = initialProducts.filter(
+      (p) => getMasterProductCategorySlug(p) === initialCategory
+    );
+    return resolveLeaderboardBrandFromSlug(
+      slug,
+      extractSortedBrands(initialCatRows)
+    );
+  });
+  const [pendingBrandSlug, setPendingBrandSlug] = useState<string | null>(null);
+  const effectiveBrandForUrl =
+    selectedBrand !== 'all' ? selectedBrand : (pendingBrandSlug ?? 'all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [weightMode, setWeightMode] =
     useState<ActiveWeightMode>(initialWeightMode);
@@ -1608,19 +1662,22 @@ export default function LeaderboardExplorer({
           : defaultCategoryWeights(initialCategory)
   );
 
-  // Keeps the tab and active non-default preset/weights in the URL without a
-  // server round trip; Next syncs its router with the native history API.
+  // Keeps the tab, active non-default preset/weights, and segment/brand filters
+  // in the URL without a server round trip; Next syncs its router with the
+  // native history API.
   const replaceTabUrl = useCallback(
     (
       cat: CanonicalCategorySlug,
       crit: CategoryLeaderboardCriterionKey,
       nextMode: ActiveWeightMode,
       nextWeights: CategoryCriterionWeights,
-      available: readonly RatingCriterionKey[]
+      available: readonly RatingCriterionKey[],
+      nextSegment: LeaderboardPriceSegment,
+      nextBrand: string
     ) => {
       if (typeof window === 'undefined') return;
       const baseQuery = `?cat=${cat}&criterion=${crit}`;
-      const mergedQuery =
+      const withWeights =
         available.length > 0
           ? mergeUseCaseQueryIntoSearch(
               baseQuery,
@@ -1630,11 +1687,16 @@ export default function LeaderboardExplorer({
               available
             )
           : baseQuery;
-      window.history.replaceState(
-        null,
-        '',
-        `${window.location.pathname}${mergedQuery}`
-      );
+      const isNonRetail = resolveLeaderboardEntityFlags(cat).isNonRetail;
+      const mergedQuery = mergeLeaderboardFiltersIntoSearch(withWeights, {
+        segment: nextSegment,
+        brand: nextBrand,
+        isNonRetail,
+      });
+      const nextUrl = `${window.location.pathname}${mergedQuery}`;
+      if (`${window.location.pathname}${window.location.search}` !== nextUrl) {
+        window.history.replaceState(null, '', nextUrl);
+      }
     },
     []
   );
@@ -1804,7 +1866,9 @@ export default function LeaderboardExplorer({
       activeCriterion,
       preset.id,
       norm.sliderWeights,
-      scoredCategoryCriteria
+      scoredCategoryCriteria,
+      priceSegment,
+      effectiveBrandForUrl
     );
   };
 
@@ -1839,7 +1903,9 @@ export default function LeaderboardExplorer({
       activeCriterion,
       nextMode,
       nextWeights,
-      scoredCategoryCriteria
+      scoredCategoryCriteria,
+      priceSegment,
+      effectiveBrandForUrl
     );
   };
 
@@ -1871,13 +1937,10 @@ export default function LeaderboardExplorer({
     (activeCriterion === 'combined' || activeCriterion === 'user');
   const scoreDigits: 1 | 2 = ratingView ? 1 : 2;
 
-  const availableBrands = useMemo(() => {
-    const brands = new Set<string>();
-    for (const p of categoryProducts) {
-      if (p.brand) brands.add(p.brand);
-    }
-    return Array.from(brands).sort();
-  }, [categoryProducts]);
+  const availableBrands = useMemo(
+    () => extractSortedBrands(categoryProducts),
+    [categoryProducts]
+  );
 
   const rankedEntries = useMemo(() => {
     const kw = searchQuery.trim().toLowerCase();
@@ -2189,22 +2252,44 @@ export default function LeaderboardExplorer({
   const handleSelectCategory = (cat: CanonicalCategorySlug) => {
     const crit = criterionForCategory(cat, activeCriterion);
     const nextDefaults = defaultCategoryWeights(cat);
+    const isSameCategory = viewMode === 'category' && cat === activeCategory;
+    const nextFilters = resolveLeaderboardFiltersForCategorySwitch(
+      {
+        segment: priceSegment,
+        brand: isSameCategory ? effectiveBrandForUrl : 'all',
+      },
+      {
+        isNonRetail: resolveLeaderboardEntityFlags(cat).isNonRetail,
+        isSameCategory,
+        nextCategoryBrands: isSameCategory ? availableBrands : null,
+      }
+    );
     setViewMode('category');
     setActiveCategory(cat);
     setActiveCriterion(crit);
-    setSelectedBrand('all');
-    if (resolveLeaderboardEntityFlags(cat).isNonRetail) {
-      setPriceSegment('all');
+    setSelectedBrand(nextFilters.brand);
+    if (!isSameCategory) {
+      setPendingBrandSlug(null);
     }
+    setPriceSegment(nextFilters.segment);
     setWeightMode('default');
     setCustomWeights(nextDefaults);
-    replaceTabUrl(cat, crit, 'default', nextDefaults, []);
+    replaceTabUrl(
+      cat,
+      crit,
+      'default',
+      nextDefaults,
+      [],
+      nextFilters.segment,
+      isSameCategory ? effectiveBrandForUrl : nextFilters.brand
+    );
   };
 
   const handleBackToHub = () => {
     if (!hasHub) return;
     setViewMode('hub');
     setSelectedBrand('all');
+    setPendingBrandSlug(null);
     setPriceSegment('all');
     setSearchQuery('');
     if (typeof window !== 'undefined') {
@@ -2217,12 +2302,57 @@ export default function LeaderboardExplorer({
     setActiveCriterion(crit);
     setWeightMode('default');
     setCustomWeights(nextDefaults);
-    replaceTabUrl(activeCategory, crit, 'default', nextDefaults, []);
+    replaceTabUrl(
+      activeCategory,
+      crit,
+      'default',
+      nextDefaults,
+      [],
+      priceSegment,
+      effectiveBrandForUrl
+    );
+  };
+
+  const handleSelectPriceSegment = (seg: LeaderboardPriceSegment) => {
+    const nextSegment: LeaderboardPriceSegment = activeEntityFlags.isNonRetail
+      ? 'all'
+      : seg;
+    setPriceSegment(nextSegment);
+    replaceTabUrl(
+      activeCategory,
+      activeCriterion,
+      weightMode,
+      customWeights,
+      scoredCategoryCriteria,
+      nextSegment,
+      effectiveBrandForUrl
+    );
+  };
+
+  const handleSelectBrand = (brandValue: string) => {
+    const nextBrand =
+      brandValue === 'all'
+        ? 'all'
+        : (availableBrands.find(
+            (b) => b.toLowerCase() === brandValue.toLowerCase()
+          ) ?? 'all');
+    setPendingBrandSlug(null);
+    setSelectedBrand(nextBrand);
+    replaceTabUrl(
+      activeCategory,
+      activeCriterion,
+      weightMode,
+      customWeights,
+      scoredCategoryCriteria,
+      priceSegment,
+      nextBrand
+    );
   };
 
   // The page is cached with the default Hub view; TabFromUrl applies the URL's
-  // ?cat=, ?criterion=, ?preset=, and ?weights= on load and on every later
-  // navigation, including a same-route link to plain /leaderboard (DOS/Rate#508).
+  // ?cat=, ?criterion=, ?preset=/persona, ?weights=, ?segment=, and ?brand=
+  // on load and on every later navigation, including a same-route link to
+  // plain /leaderboard (DOS/Rate#508, #3817).
   const applyUrlCategory = useCallback(
     (cat: CanonicalCategorySlug | null) => {
       if (cat === null) {
@@ -2233,10 +2363,6 @@ export default function LeaderboardExplorer({
       }
       setViewMode('category');
       setActiveCategory(cat);
-      setSelectedBrand('all');
-      if (resolveLeaderboardEntityFlags(cat).isNonRetail) {
-        setPriceSegment('all');
-      }
     },
     [hasHub]
   );
@@ -2261,6 +2387,43 @@ export default function LeaderboardExplorer({
     },
     []
   );
+  const applyUrlFilters = useCallback(
+    (
+      cat: CanonicalCategorySlug | null,
+      segment: LeaderboardPriceSegment,
+      brandSlug: string | null
+    ) => {
+      if (cat === null) {
+        setPriceSegment('all');
+        setSelectedBrand('all');
+        setPendingBrandSlug(null);
+        return;
+      }
+      const nextSegment: LeaderboardPriceSegment =
+        resolveLeaderboardEntityFlags(cat).isNonRetail ? 'all' : segment;
+      setPriceSegment(nextSegment);
+      if (brandSlug === null) {
+        setSelectedBrand('all');
+        setPendingBrandSlug(null);
+        return;
+      }
+      const loadedForCat = rowsRef.current[cat];
+      if (loadedForCat !== undefined) {
+        const matched = resolveLeaderboardBrandFromSlug(
+          brandSlug,
+          extractSortedBrands(loadedForCat)
+        );
+        if (matched !== 'all') {
+          setSelectedBrand(matched);
+          setPendingBrandSlug(null);
+          return;
+        }
+      }
+      setSelectedBrand('all');
+      setPendingBrandSlug(brandSlug);
+    },
+    []
+  );
   // A URL such as ?cat=earbuds&criterion=screen opens on the combined tab.
   // So does a criterion no product has a score for yet (DOS/Rate#1553).
   // Before paint, so an empty list never flashes, and the URL follows.
@@ -2281,7 +2444,9 @@ export default function LeaderboardExplorer({
       crit,
       weightMode,
       customWeights,
-      scoredCategoryCriteria
+      scoredCategoryCriteria,
+      priceSegment,
+      effectiveBrandForUrl
     );
   }, [
     activeCategory,
@@ -2290,6 +2455,62 @@ export default function LeaderboardExplorer({
     weightMode,
     customWeights,
     scoredCategoryCriteria,
+    priceSegment,
+    effectiveBrandForUrl,
+    replaceTabUrl,
+  ]);
+  const isActiveCategoryLoaded = loadedRows[activeCategory] !== undefined;
+  useLayoutEffect(() => {
+    if (viewMode !== 'category' || !isActiveCategoryLoaded) return;
+    if (pendingBrandSlug !== null) {
+      const matched = resolveLeaderboardBrandFromSlug(
+        pendingBrandSlug,
+        availableBrands
+      );
+      setPendingBrandSlug(null);
+      setSelectedBrand(matched);
+      if (matched === 'all') {
+        replaceTabUrl(
+          activeCategory,
+          activeCriterion,
+          weightMode,
+          customWeights,
+          scoredCategoryCriteria,
+          priceSegment,
+          'all'
+        );
+      }
+      return;
+    }
+    if (
+      selectedBrand !== 'all' &&
+      !availableBrands.some(
+        (b) => b.toLowerCase() === selectedBrand.toLowerCase()
+      )
+    ) {
+      setSelectedBrand('all');
+      replaceTabUrl(
+        activeCategory,
+        activeCriterion,
+        weightMode,
+        customWeights,
+        scoredCategoryCriteria,
+        priceSegment,
+        'all'
+      );
+    }
+  }, [
+    viewMode,
+    isActiveCategoryLoaded,
+    pendingBrandSlug,
+    selectedBrand,
+    availableBrands,
+    activeCategory,
+    activeCriterion,
+    weightMode,
+    customWeights,
+    scoredCategoryCriteria,
+    priceSegment,
     replaceTabUrl,
   ]);
   useEffect(() => {
@@ -2299,7 +2520,15 @@ export default function LeaderboardExplorer({
         setWeightMode('default');
         setShowWeightSliders(false);
         setCustomWeights(defaults);
-        replaceTabUrl(activeCategory, activeCriterion, 'default', defaults, []);
+        replaceTabUrl(
+          activeCategory,
+          activeCriterion,
+          'default',
+          defaults,
+          [],
+          priceSegment,
+          effectiveBrandForUrl
+        );
       }
       return;
     }
@@ -2325,7 +2554,9 @@ export default function LeaderboardExplorer({
         activeCriterion,
         'default',
         defaults,
-        scoredCategoryCriteria
+        scoredCategoryCriteria,
+        priceSegment,
+        effectiveBrandForUrl
       );
     }
   }, [
@@ -2336,6 +2567,8 @@ export default function LeaderboardExplorer({
     activeCategory,
     activeCriterion,
     scoredCategoryCriteria,
+    priceSegment,
+    effectiveBrandForUrl,
     replaceTabUrl,
   ]);
 
@@ -2645,6 +2878,7 @@ export default function LeaderboardExplorer({
           onCategory={applyUrlCategory}
           onCriterion={applyUrlCriterion}
           onWeightQuery={applyUrlWeightQuery}
+          onFilterQuery={applyUrlFilters}
         />
       </Suspense>
 
@@ -3114,7 +3348,8 @@ export default function LeaderboardExplorer({
                         }
                         size="sm"
                         aria-pressed={priceSegment === seg.id}
-                        onClick={() => setPriceSegment(seg.id)}
+                        onClick={() => handleSelectPriceSegment(seg.id)}
+                        data-testid={`leaderboard-segment-${seg.id}`}
                         className="whitespace-nowrap px-2.5"
                       >
                         {seg.label}
@@ -3133,9 +3368,10 @@ export default function LeaderboardExplorer({
                   <Select
                     size="sm"
                     value={selectedBrand}
-                    onChange={(e) => setSelectedBrand(e.target.value)}
+                    onChange={(e) => handleSelectBrand(e.target.value)}
                     className="min-h-[44px] w-full min-w-0 border-0 bg-surface rounded-none py-[6px] focus:outline-none focus-visible:outline-none! sm:min-h-9"
                     aria-label={t('brandFilterAria')}
+                    data-testid="leaderboard-brand-select"
                   >
                     <option value="all">{copy.allBrands}</option>
                     {availableBrands.map((b) => (
