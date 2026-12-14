@@ -300,8 +300,19 @@ export function buildPaginationItems(
 }
 
 type VoteChoice = StoredVoteChoice;
-type FilterTab = 'all' | 'authentic' | 'expert' | 'ignored';
+type FilterTab = 'all' | 'authentic' | 'expert';
 type SortMode = 'weight_desc' | 'newest' | 'rating_desc' | 'rating_asc';
+
+function isVisibleReview(review: ReviewItem): boolean {
+  if (review.reviewer_type === 'expert') {
+    return (
+      typeof review.helpfulness_weight === 'number' &&
+      Number.isFinite(review.helpfulness_weight) &&
+      review.helpfulness_weight > 0
+    );
+  }
+  return !isFilteredOutReview(review);
+}
 type StarFilter = 'all' | ReviewStarTier;
 
 interface StarSliceState {
@@ -874,6 +885,11 @@ export default function JReviewsSection({
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [userVotes, setUserVotes] = useState<Record<string, VoteChoice>>({});
   const [pendingIds, setPendingIds] = useState<Record<string, boolean>>({});
+  // Keep reviews the reader interacted with in this session mounted so
+  // reporting/downvoting a borderline card preserves focus restore and undo.
+  const [sessionInteractedIds, setSessionInteractedIds] = useState<
+    Record<string, true>
+  >({});
   const [reportingReviewId, setReportingReviewId] = useState<string | null>(
     defaultReportReviewId ?? null
   );
@@ -1052,20 +1068,54 @@ export default function JReviewsSection({
   }, [starCountsProp, sessionAddedReviews, allReviews]);
 
   const counts = useMemo(() => {
-    const authentic = allReviews.filter(
-      (r) => r.include_in_rating && r.helpfulness_weight > 0
+    const isKeptThisSession = (r: ReviewItem) =>
+      Boolean(getOwnRecordValue(sessionInteractedIds, r.id));
+    const isOwned = (r: ReviewItem) => {
+      const idLower = r.id.toLowerCase();
+      return myReviewIds.has(idLower) || sessionOwnedReviewIds.has(idLower);
+    };
+    const visibleReviews = allReviews.filter(
+      (r) => isVisibleReview(r) || isKeptThisSession(r) || isOwned(r)
+    );
+    const authenticLoaded = visibleReviews.filter(
+      (r) =>
+        r.reviewer_type !== 'expert' &&
+        r.include_in_rating &&
+        (r.helpfulness_weight > 0 || isKeptThisSession(r) || isOwned(r))
     ).length;
-    const ignored = allReviews.filter(isFilteredOutReview).length;
-    const expert = allReviews.filter(
+    const safeAuthenticProp =
+      typeof authenticReviewCount === 'number' &&
+      Number.isFinite(authenticReviewCount) &&
+      authenticReviewCount > 0
+        ? Math.floor(authenticReviewCount)
+        : 0;
+    const ignoredInLoaded = allReviews.filter(
+      (r) => !isVisibleReview(r) && !isKeptThisSession(r)
+    ).length;
+    const safeIgnoredProp =
+      typeof ignoredReviewCount === 'number' &&
+      Number.isFinite(ignoredReviewCount) &&
+      ignoredReviewCount > 0
+        ? Math.floor(ignoredReviewCount)
+        : 0;
+    const expert = visibleReviews.filter(
       (r) => r.reviewer_type === 'expert'
     ).length;
     return {
-      all: allReviews.length,
-      authentic: authentic || authenticReviewCount,
-      ignored: ignored || ignoredReviewCount,
+      all: visibleReviews.length,
+      authentic: authenticLoaded || safeAuthenticProp,
+      authenticLoaded,
+      ignored: Math.max(ignoredInLoaded, safeIgnoredProp),
       expert,
     };
-  }, [allReviews, authenticReviewCount, ignoredReviewCount]);
+  }, [
+    allReviews,
+    sessionInteractedIds,
+    myReviewIds,
+    sessionOwnedReviewIds,
+    authenticReviewCount,
+    ignoredReviewCount,
+  ]);
 
   // Live JReviews weighted scores based on current review weights
   const liveScores = useMemo(() => {
@@ -1224,15 +1274,29 @@ export default function JReviewsSection({
         ? activeStarSlice.totalCount
         : null;
 
+  const effectiveTab: FilterTab = counts.expert > 0 ? activeTab : 'all';
+
   const filteredAndSortedReviews = useMemo(() => {
     const kw = searchKeyword.trim().toLowerCase();
     const filtered = activeSourceReviews.filter((r) => {
-      if (activeTab === 'authentic') {
-        if (!r.include_in_rating || r.helpfulness_weight <= 0) return false;
-      } else if (activeTab === 'expert') {
+      const idLower = r.id.toLowerCase();
+      const isKept = Boolean(getOwnRecordValue(sessionInteractedIds, r.id));
+      const isOwned =
+        myReviewIds.has(idLower) || sessionOwnedReviewIds.has(idLower);
+      if (!isVisibleReview(r) && !isKept && !isOwned) {
+        return false;
+      }
+
+      if (effectiveTab === 'authentic') {
+        if (
+          r.reviewer_type === 'expert' ||
+          !r.include_in_rating ||
+          (r.helpfulness_weight <= 0 && !isKept && !isOwned)
+        ) {
+          return false;
+        }
+      } else if (effectiveTab === 'expert') {
         if (r.reviewer_type !== 'expert') return false;
-      } else if (activeTab === 'ignored') {
-        if (!isFilteredOutReview(r)) return false;
       }
 
       if (
@@ -1280,7 +1344,10 @@ export default function JReviewsSection({
     });
   }, [
     activeSourceReviews,
-    activeTab,
+    effectiveTab,
+    sessionInteractedIds,
+    myReviewIds,
+    sessionOwnedReviewIds,
     sortMode,
     searchKeyword,
     starFilter,
@@ -1534,6 +1601,11 @@ export default function JReviewsSection({
     };
 
     // Optimistic state update using the canonical SQL/Importer JReviews weight formula
+    if (isSafeRecordKey(reviewId)) {
+      setSessionInteractedIds((prev) =>
+        getOwnRecordValue(prev, reviewId) ? prev : { ...prev, [reviewId]: true }
+      );
+    }
     setPendingIds((prev) =>
       isSafeRecordKey(reviewId) ? { ...prev, [reviewId]: true } : prev
     );
@@ -2548,7 +2620,7 @@ export default function JReviewsSection({
               {/* 5..1 star histogram: thin clickable bars, one button per tier. */}
               {effectiveStarCounts.total > 0 && (
                 <div
-                  className="rate-rv-hist"
+                  className={`rate-rv-hist ${styles.hs}`}
                   data-testid="review-star-histogram"
                   role="group"
                   aria-label={t('starHistogramHeading')}
@@ -3013,59 +3085,50 @@ export default function JReviewsSection({
       {/* Part 3: Filter Tabs, Search, Sort & Top Mentions DIRECTLY ABOVE Review List */}
       <div className={styles.cb} data-testid="reviews-filter-bar">
         <div className={styles.cr}>
-          {/* Filter toggles, not tabs with panels: a labelled group. */}
-          <div
-            className={styles.tg}
-            role="group"
-            aria-label={t('filterGroupAria')}
-          >
-            <button
-              type="button"
-              className={`${styles.tb}${activeTab === 'all' ? ` ${styles.tba}` : ''}`}
-              onClick={() => {
-                setActiveTab('all');
-                setCurrentPage(1);
-              }}
-              aria-pressed={activeTab === 'all'}
+          {/* Filter toggles only render when expert reviews exist alongside
+              buyer reviews; filtered-out fake/spam reviews are never shown
+              in the review list (DOS/Rate#3839). */}
+          {counts.expert > 0 && (
+            <div
+              className={styles.tg}
+              role="group"
+              aria-label={t('filterGroupAria')}
             >
-              {t('tabAll', { count: counts.all })}
-            </button>
-            <button
-              type="button"
-              className={`${styles.tb}${activeTab === 'authentic' ? ` ${styles.tba}` : ''}`}
-              onClick={() => {
-                setActiveTab('authentic');
-                setCurrentPage(1);
-              }}
-              aria-pressed={activeTab === 'authentic'}
-            >
-              {t('tabAuthentic', { count: counts.authentic })}
-            </button>
-            {counts.expert > 0 && (
               <button
                 type="button"
-                className={`${styles.tb}${activeTab === 'expert' ? ` ${styles.tba}` : ''}`}
+                className={`${styles.tb}${effectiveTab === 'all' ? ` ${styles.tba}` : ''}`}
+                onClick={() => {
+                  setActiveTab('all');
+                  setCurrentPage(1);
+                }}
+                aria-pressed={effectiveTab === 'all'}
+              >
+                {t('tabAll', { count: counts.all })}
+              </button>
+              <button
+                type="button"
+                className={`${styles.tb}${effectiveTab === 'authentic' ? ` ${styles.tba}` : ''}`}
+                onClick={() => {
+                  setActiveTab('authentic');
+                  setCurrentPage(1);
+                }}
+                aria-pressed={effectiveTab === 'authentic'}
+              >
+                {t('tabAuthentic', { count: counts.authenticLoaded })}
+              </button>
+              <button
+                type="button"
+                className={`${styles.tb}${effectiveTab === 'expert' ? ` ${styles.tba}` : ''}`}
                 onClick={() => {
                   setActiveTab('expert');
                   setCurrentPage(1);
                 }}
-                aria-pressed={activeTab === 'expert'}
+                aria-pressed={effectiveTab === 'expert'}
               >
                 {t('tabExpert', { count: counts.expert })}
               </button>
-            )}
-            <button
-              type="button"
-              className={`${styles.tb}${activeTab === 'ignored' ? ` ${styles.tba}` : ''}`}
-              onClick={() => {
-                setActiveTab('ignored');
-                setCurrentPage(1);
-              }}
-              aria-pressed={activeTab === 'ignored'}
-            >
-              {t('tabIgnored', { count: counts.ignored })}
-            </button>
-          </div>
+            </div>
+          )}
 
           <div className={styles.sr}>
             <input
@@ -3366,18 +3429,11 @@ export default function JReviewsSection({
             }
 
             return (
-              /* Excluded reviews are set apart by background and border,
-                 not opacity, which dropped their text below 4.5:1
-                 (DOS/Rate#811). */
               <Card
                 key={rev.id}
                 data-testid="review-card"
-                tone={isFilteredOutReview(rev) ? 'elevated' : 'surface'}
-                className={
-                  isFilteredOutReview(rev)
-                    ? `${styles.cd} ${styles.cdf}`
-                    : `${styles.cd} shadow-sm`
-                }
+                tone="surface"
+                className={`${styles.cd} shadow-sm`}
               >
                 <div className={styles.cbd}>
                   {/* Card Part 1: Header (Author + Role + Date + 5 Boxed Stars) */}
@@ -3850,7 +3906,7 @@ export default function JReviewsSection({
                   <span className="text-[13px] text-fg-secondary">
                     {t('isHelpfulPrompt')}
                   </span>
-                  <div className="flex flex-wrap items-center gap-1">
+                  <div className={styles.va}>
                     <Button
                       type="button"
                       variant={myVote === 'up' ? 'success' : 'outline'}
@@ -3861,7 +3917,10 @@ export default function JReviewsSection({
                       title={t('upvoteTitle')}
                     >
                       <BsHandThumbsUp aria-hidden="true" />
-                      {t('upvoteBtnLabel', { count: rev.upvotes })}
+                      <span className="sr-only">
+                        {t('upvoteBtnLabel', { count: rev.upvotes })}
+                      </span>{' '}
+                      <span aria-hidden="true">{rev.upvotes}</span>
                     </Button>
                     <Button
                       type="button"
@@ -3873,8 +3932,10 @@ export default function JReviewsSection({
                       title={t('downvoteTitle')}
                     >
                       <BsHandThumbsDown aria-hidden="true" />
-                      <span className="sr-only">{t('downvoteTitle')}</span>(
-                      {rev.downvotes})
+                      <span className="sr-only">
+                        {t('downvoteTitle')} ({rev.downvotes})
+                      </span>{' '}
+                      <span aria-hidden="true">{rev.downvotes}</span>
                     </Button>
                     <Button
                       ref={(node) => {
@@ -3910,7 +3971,10 @@ export default function JReviewsSection({
                       title={t('reportTitle')}
                     >
                       <BsFlag aria-hidden="true" />
-                      {t('reportBtnLabel', { count: rev.report_count })}
+                      <span className="sr-only">
+                        {t('reportBtnLabel', { count: rev.report_count })}
+                      </span>{' '}
+                      <span aria-hidden="true">{rev.report_count}</span>
                     </Button>
                   </div>
                 </div>
