@@ -409,12 +409,8 @@ describe('E-E-A-T & social card SEO parity (DOS/Rate#3778)', () => {
           params: Promise.resolve({ locale }),
         });
         assert.equal(meta.alternates?.canonical, `${SITE_URL}/businesses`);
-        assert.deepEqual(meta.alternates?.languages, {
-          vi: `${SITE_URL}/businesses`,
-          en: `${SITE_URL}/businesses`,
-          cs: `${SITE_URL}/businesses`,
-          'x-default': `${SITE_URL}/businesses`,
-        });
+        assert.equal(meta.alternates?.languages, undefined);
+        assert.equal('languages' in (meta.alternates ?? {}), false);
         assert.deepEqual(meta.robots, buildRobotsMetadata());
         const og = meta.openGraph as Record<string, unknown>;
         const tw = meta.twitter as Record<string, unknown>;
@@ -534,12 +530,8 @@ describe('E-E-A-T & social card SEO parity (DOS/Rate#3778)', () => {
         });
         const expectedCanonical = `${SITE_URL}/reviewers/rtings`;
         assert.equal(meta.alternates?.canonical, expectedCanonical);
-        assert.deepEqual(meta.alternates?.languages, {
-          vi: expectedCanonical,
-          en: expectedCanonical,
-          cs: expectedCanonical,
-          'x-default': expectedCanonical,
-        });
+        assert.equal(meta.alternates?.languages, undefined);
+        assert.equal('languages' in (meta.alternates ?? {}), false);
         assert.deepEqual(meta.robots, buildRobotsMetadata());
         const og = meta.openGraph as Record<string, unknown>;
         const tw = meta.twitter as Record<string, unknown>;
