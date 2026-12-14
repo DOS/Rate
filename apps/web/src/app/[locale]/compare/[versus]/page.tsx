@@ -1,8 +1,8 @@
 import type { Metadata } from 'next';
 import { notFound, permanentRedirect } from 'next/navigation';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
-import { BsTrophy } from 'react-icons/bs';
-import { Link } from '@/lib/navigation';
+import { IntentLink } from '@/components/elementary/IntentLink';
+import { CompareIcon } from '@/components/compare/CompareIcon';
 import {
   getCachedCompareMasterProducts,
   getCachedMasterProducts,
@@ -529,10 +529,10 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
                 {t('versusHeroBadge', { category: localizedCategoryLabel })}
               </Badge>
               <Button variant="outline" size="sm" wrap asChild>
-                <Link href={`/leaderboard?cat=${catSlug}`}>
-                  <BsTrophy aria-hidden="true" />
+                <IntentLink href={`/leaderboard?cat=${catSlug}`}>
+                  <CompareIcon name="trophy" aria-hidden="true" />
                   {t('viewCategoryLeaderboard')}
-                </Link>
+                </IntentLink>
               </Button>
             </div>
 

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useId } from 'react';
-import { BsArrowCounterclockwise, BsSliders } from 'react-icons/bs';
+import { CompareIcon } from './CompareIcon';
 import { Button } from '@/components/ui/button';
 import {
   getRatingCriteria,
@@ -382,7 +382,7 @@ export default function UseCaseWeightBar({
             data-testid={`${safeTestIdPrefix}-toggle-sliders`}
             onClick={onToggleSliders}
           >
-            <BsSliders aria-hidden="true" />
+            <CompareIcon name="sliders" aria-hidden="true" />
             {safeCustomizeBtn}
             {mode === 'custom' && (
               <span className="sr-only">{`: ${safeCustomActiveBadge}`}</span>
@@ -398,7 +398,7 @@ export default function UseCaseWeightBar({
               data-testid={`${safeTestIdPrefix}-reset`}
               onClick={onReset}
             >
-              <BsArrowCounterclockwise aria-hidden="true" />
+              <CompareIcon name="arrowCounterclockwise" aria-hidden="true" />
               {safeResetBtn}
             </Button>
           )}

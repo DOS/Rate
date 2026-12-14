@@ -10,7 +10,7 @@ import React, {
 } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useLocale, useTranslations } from 'next-intl';
-import { BsLightningCharge } from 'react-icons/bs';
+import { CompareIcon } from './CompareIcon';
 import { useRouter } from '@/lib/navigation';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -598,7 +598,11 @@ export default function VersusMatchupSwitcher({
       <form onSubmit={handleLaunchMatchup}>
         <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px]">
           <div className="flex items-center gap-[6px] text-[13px] font-semibold text-fg-primary">
-            <BsLightningCharge aria-hidden="true" className="shrink-0" />
+            <CompareIcon
+              name="lightningCharge"
+              aria-hidden="true"
+              className="shrink-0"
+            />
             <span>{t('switcherTitle')}</span>
           </div>
           <span className="text-[13px] text-fg-secondary">
