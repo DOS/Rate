@@ -510,3 +510,19 @@
     gap: 8px;
   }
 }
+
+@media screen {
+  .card {
+    contain: layout style;
+  }
+
+  /* Defer below-fold sections (verified purchase tiles, ledger, rank perks,
+     and requests shortcut) without applying containment to the sticky sidebar
+     wrapper or above-fold HUD/quests cards (DOS/Rate#3968). */
+  .mainStack > .card:nth-child(n + 2),
+  .sidebar > .card:nth-child(n + 2) {
+    content-visibility: auto;
+    contain-intrinsic-block-size: 320px;
+    contain-intrinsic-block-size: auto 320px;
+  }
+}
