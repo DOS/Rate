@@ -165,6 +165,10 @@ test('desktop navbar uses sentence case, lower PDV uses unified 8px buttons, and
   }
 
   // 2. Lower PDV sections use unified 8px button radius across migrated controls.
+  // PriceHistorySection is viewport-lazy (DOS/Rate#3948), so scroll it into view first.
+  await page.locator('#pdv-price-history').scrollIntoViewIfNeeded();
+  await expect(page.locator('#price-history-section')).toBeVisible();
+
   const lowerButtons = await page.evaluate(() => {
     const sections = [
       '#jreviews-section',
