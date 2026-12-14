@@ -4,7 +4,7 @@ import {
   isCanonicalCategorySlug,
   isOrganizationCategorySlug,
   isPlaceCategorySlug,
-} from './rate-domain-core';
+} from './rate-domain-shell';
 
 export const DEALS_PAGE_SIZE = 12;
 export const MAX_DEALS_SEARCH_QUERY_LENGTH = 120;

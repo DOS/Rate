@@ -25,13 +25,15 @@ import {
 import { pickClientMessages } from '../client-messages';
 import DealFinderWorkspace, {
   availableDealPersonas,
-  buildDealRadarCsvRows,
-  buildDealRadarMarkdown,
   filterValidRadarDeals,
   filterValidRadarSpreads,
   formatDealRadarPriceVnd,
   rankProductsForDealFinder,
 } from '../../components/deals/DealFinderWorkspace';
+import {
+  buildDealRadarCsvRows,
+  buildDealRadarMarkdown,
+} from '../../components/deals/deals-export';
 import type { MasterItemLink, MerchantOffer } from '../rate-api';
 import type {
   CrossPlatformDealRadarItem,
