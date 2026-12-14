@@ -107,10 +107,15 @@ export default function ItemVariantPicker({
     safeDefaultKey
   );
   const current = safeOptions.find((o) => o.key === selected);
+  const isMultiOption = safeOptions.length > 1;
   return (
     <>
       <div
-        className="mb-[0px] flex flex-wrap gap-[6px]"
+        className={
+          isMultiOption
+            ? 'mb-[0px] grid grid-cols-2 gap-[6px] sm:flex sm:flex-wrap'
+            : 'mb-[0px] flex flex-wrap gap-[6px]'
+        }
         role="group"
         aria-label={safeLabel}
         data-testid="pdv-variant-picker"
@@ -124,13 +129,17 @@ export default function ItemVariantPicker({
               variant={active ? 'secondary' : 'outline'}
               size="sm"
               wrap
-              className="flex-col items-start gap-[2px] px-[12px] py-[4px] text-left"
+              className={
+                isMultiOption
+                  ? 'w-full min-w-0 flex-col items-start gap-[2px] px-[12px] py-[4px] text-left sm:w-auto'
+                  : 'min-w-0 flex-col items-start gap-[2px] px-[12px] py-[4px] text-left'
+              }
               aria-pressed={active}
               data-variant={option.key}
               onClick={() => selectVariant(option.key)}
             >
-              <span className="font-semibold">{option.label}</span>
-              <span className="rate-tabular text-[13px] font-normal">
+              <span className="max-w-full font-semibold">{option.label}</span>
+              <span className="rate-tabular max-w-full overflow-hidden text-ellipsis whitespace-nowrap text-[13px] font-normal">
                 {option.priceLabel}
               </span>
             </Button>
