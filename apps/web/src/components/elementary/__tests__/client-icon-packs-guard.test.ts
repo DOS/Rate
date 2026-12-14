@@ -89,13 +89,39 @@ function main() {
     `Client modules must not import react-icons/fa, react-icons/fa6, or react-icons/fi: ${violations.join(', ')}`
   );
 
-  const migratedTargets = [
+  const ANY_REACT_ICONS_RE =
+    /\bfrom\s+['"]react-icons(?:\/[^'"]+)?['"]|\bimport\s*\(\s*['"]react-icons(?:\/[^'"]+)?['"]\s*\)/;
+  const SPRITE_ICON_IMPORT_RE =
+    /import\s+\{[^}]*\bSpriteIcon\b[^}]*\}\s+from\s+['"]@\/components\/elementary\/IconSprite['"]/;
+
+  const spriteShellTargets = [
     'components/elementary/LocaleSwitcher.tsx',
-    'app/[locale]/components/catalog-sort-dropdown.tsx',
     'app/[locale]/components/back-to-top.tsx',
   ] as const;
 
-  for (const relPath of migratedTargets) {
+  for (const relPath of spriteShellTargets) {
+    const src = readFileSync(join(webSrcDir, relPath), 'utf8');
+    assert.ok(
+      isUseClientModule(src),
+      `${relPath} must remain a 'use client' module`
+    );
+    assert.match(
+      src,
+      SPRITE_ICON_IMPORT_RE,
+      `${relPath} must render icons via SpriteIcon from @/components/elementary/IconSprite`
+    );
+    assert.doesNotMatch(
+      src,
+      ANY_REACT_ICONS_RE,
+      `${relPath} must not import any react-icons pack (DOS/Rate#3848)`
+    );
+  }
+
+  const bsIconTargets = [
+    'app/[locale]/components/catalog-sort-dropdown.tsx',
+  ] as const;
+
+  for (const relPath of bsIconTargets) {
     const src = readFileSync(join(webSrcDir, relPath), 'utf8');
     assert.ok(
       isUseClientModule(src),

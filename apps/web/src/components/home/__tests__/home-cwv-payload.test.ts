@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -732,7 +732,172 @@ async function runTests() {
 
   await runPendingLifecycleChecks();
 
-  // 6. Source hygiene on homepage CWV files (no em/en dashes, no /10).
+  // 6. Static runtime import-graph guard (DOS/Rate#3848):
+  //    Walk every Home (/) shell client module reachable from app/[locale]/layout.tsx
+  //    and app/[locale]/page.tsx (plus WatchlistQuickToggle and use-deal-radar) and
+  //    verify zero static runtime paths to react-icons or @repo/shared-data/rules.
+  const srcRoot = join(webRoot, 'src');
+  const stripForImportScan = (src: string) =>
+    src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+  const isUseClientFile = (src: string) =>
+    /^(?:\s*(?:'use client'|"use client")\s*;?)/.test(stripForImportScan(src));
+  const resolveLocalImport = (
+    fromFile: string,
+    specifier: string
+  ): string | null => {
+    let base: string;
+    if (specifier.startsWith('@/')) {
+      base = join(srcRoot, specifier.slice(2));
+    } else if (specifier.startsWith('.')) {
+      base = resolve(dirname(fromFile), specifier);
+    } else {
+      return null;
+    }
+    const candidates = [
+      base,
+      `${base}.ts`,
+      `${base}.tsx`,
+      `${base}.mjs`,
+      `${base}.js`,
+      join(base, 'index.ts'),
+      join(base, 'index.tsx'),
+    ];
+    for (const candidate of candidates) {
+      if (existsSync(candidate) && statSync(candidate).isFile()) {
+        return candidate;
+      }
+    }
+    return null;
+  };
+  const extractStaticRuntimeSpecifiers = (src: string): string[] => {
+    const code = stripForImportScan(src);
+    const out: string[] = [];
+    // Static runtime imports (skip `import type ...` and type-only specifier lists).
+    const importRe =
+      /(?:^|[;\n])[ \t]*import[ \t]+(?!type\b)([^;'"`]+)[ \t]+from[ \t]+['"]([^'"\n]+)['"]/g;
+    for (const m of code.matchAll(importRe)) {
+      const clause = m[1]?.trim() ?? '';
+      const spec = m[2]!;
+      // If clause is strictly `{ type Foo, type Bar }`, treat as type-only.
+      if (clause.startsWith('{') && clause.endsWith('}')) {
+        const inner = clause.slice(1, -1).trim();
+        const items = inner
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (items.length > 0 && items.every((item) => /^type\s+/.test(item))) {
+          continue;
+        }
+      }
+      out.push(spec);
+    }
+    // Side-effect imports: `import '...'`
+    const sideEffectRe = /(?:^|[;\n])[ \t]*import[ \t]+['"]([^'"\n]+)['"]/g;
+    for (const m of code.matchAll(sideEffectRe)) {
+      out.push(m[1]!);
+    }
+    // Runtime re-exports: `export { ... } from '...'`, `export * from '...'`, or `export * as ns from '...'`
+    const exportRe =
+      /(?:^|[;\n])[ \t]*export[ \t]+(?!type\b)(\*(?:[ \t]+as[ \t]+[A-Za-z_$][\w$]*)?|\{[^;{}]*\})[ \t]+from[ \t]+['"]([^'"\n]+)['"]/g;
+    for (const m of code.matchAll(exportRe)) {
+      const clause = m[1]?.trim() ?? '';
+      const spec = m[2]!;
+      if (clause.startsWith('{') && clause.endsWith('}')) {
+        const inner = clause.slice(1, -1).trim();
+        const items = inner
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (items.length > 0 && items.every((item) => /^type\s+/.test(item))) {
+          continue;
+        }
+      }
+      out.push(spec);
+    }
+    return out;
+  };
+
+  // Discover all 'use client' roots reachable from layout.tsx and page.tsx.
+  const homeEntryFiles = [
+    join(srcRoot, 'app/[locale]/layout.tsx'),
+    join(srcRoot, 'app/[locale]/page.tsx'),
+  ];
+  const discoveredClientRoots = new Set<string>();
+  const serverVisited = new Set<string>();
+  const serverQueue = [...homeEntryFiles];
+  while (serverQueue.length > 0) {
+    const file = serverQueue.shift()!;
+    if (serverVisited.has(file)) continue;
+    serverVisited.add(file);
+    const src = readFileSync(file, 'utf8');
+    if (isUseClientFile(src)) {
+      discoveredClientRoots.add(file);
+      continue;
+    }
+    for (const spec of extractStaticRuntimeSpecifiers(src)) {
+      const next = resolveLocalImport(file, spec);
+      if (next && !serverVisited.has(next)) {
+        serverQueue.push(next);
+      }
+    }
+  }
+
+  const discoveredRelRoots = [...discoveredClientRoots].map((f) =>
+    relative(srcRoot, f).replace(/\\/g, '/')
+  );
+  for (const requiredRoot of [
+    'app/[locale]/components/navbar/NavbarDarkDynamic.tsx',
+    'app/[locale]/components/back-to-top.tsx',
+    'components/compare/CompareTrayBar.tsx',
+    'components/home/HeroSearchInspector.tsx',
+  ]) {
+    assert.ok(
+      discoveredRelRoots.includes(requiredRoot),
+      `Expected Home shell client graph discovery to include ${requiredRoot}`
+    );
+  }
+
+  // Also include watchlist & deal-radar client leaf hooks that must stay zero-rules.
+  const clientRootsToCheck = [
+    ...discoveredClientRoots,
+    join(srcRoot, 'components/watchlist/WatchlistQuickToggle.tsx'),
+    join(srcRoot, 'components/radar/use-deal-radar.ts'),
+  ];
+
+  const bannedRe = /^(?:react-icons(?:\/|$)|@repo\/shared-data\/rules(?:\/|$))/;
+  const graphViolations: string[] = [];
+  for (const root of clientRootsToCheck) {
+    const visited = new Set<string>();
+    const queue: Array<{ file: string; chain: string[] }> = [
+      { file: root, chain: [relative(srcRoot, root).replace(/\\/g, '/')] },
+    ];
+    while (queue.length > 0) {
+      const { file, chain } = queue.shift()!;
+      if (visited.has(file)) continue;
+      visited.add(file);
+      const src = readFileSync(file, 'utf8');
+      for (const spec of extractStaticRuntimeSpecifiers(src)) {
+        if (bannedRe.test(spec)) {
+          graphViolations.push(`${chain.join(' -> ')} -> ${spec}`);
+          continue;
+        }
+        const next = resolveLocalImport(file, spec);
+        if (next && !visited.has(next)) {
+          queue.push({
+            file: next,
+            chain: [...chain, relative(srcRoot, next).replace(/\\/g, '/')],
+          });
+        }
+      }
+    }
+  }
+  assert.deepEqual(
+    graphViolations,
+    [],
+    `Home shell client chunks must not statically import react-icons or @repo/shared-data/rules (DOS/Rate#3848):\n${graphViolations.join('\n')}`
+  );
+
+  // 7. Source hygiene on homepage CWV files (no em/en dashes, no /10).
   for (const [label, src] of [
     ['HomeIcon.tsx', homeIconSrc],
     ['HeroSearchInspector.tsx', heroSearchSrc],
@@ -748,6 +913,14 @@ async function runTests() {
     [
       'compact-hero-products.ts',
       readFileSync(join(homeDir, 'compact-hero-products.ts'), 'utf8'),
+    ],
+    [
+      'rate-domain-shell.ts',
+      readFileSync(join(srcRoot, 'lib/rate-domain-shell.ts'), 'utf8'),
+    ],
+    [
+      'deal-radar-client.ts',
+      readFileSync(join(srcRoot, 'lib/deal-radar-client.ts'), 'utf8'),
     ],
     ['home-icons.svg', spriteSrc],
   ] as const) {

@@ -13,7 +13,7 @@ import {
   upsertWatchlistItem,
 } from './watchlist-store';
 import { Button } from '@/components/ui/button';
-import { resolveListingPriceCurrency } from '@/lib/rate-domain';
+import { resolveListingPriceCurrency } from '@/lib/rate-domain-shell';
 import { cn } from '@/lib/utils';
 import { readSafeOwnProp, sanitizeInlineText } from '@/lib/client-guards';
 

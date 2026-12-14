@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
-import { BsChevronDown, BsChevronUp } from 'react-icons/bs';
+import { SpriteIcon } from '@/components/elementary/IconSprite';
 import ImagePlaceholder from '@/components/elementary/ImagePlaceholder';
 import ProductImage from '@/components/elementary/ProductImage';
 import { Link } from '@/lib/navigation';
@@ -10,7 +10,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { buildWatchlistComboHref } from '@/lib/combo-cart-links';
-import type { CanonicalCategorySlug } from '@/lib/rate-domain';
+import type { CanonicalCategorySlug } from '@/lib/rate-domain-shell';
 import { listingCurrencyForCategory } from '@/lib/listing-price-currency';
 import {
   clearCompareTray,
@@ -486,9 +486,9 @@ export default function CompareTrayBar({ initialItems }: CompareTrayBarProps) {
                   className="ml-[4px] px-[8px] text-fg-primary"
                 >
                   {collapsed ? (
-                    <BsChevronUp aria-hidden="true" />
+                    <SpriteIcon name="chevronUp" aria-hidden="true" />
                   ) : (
-                    <BsChevronDown aria-hidden="true" />
+                    <SpriteIcon name="chevronDown" aria-hidden="true" />
                   )}
                   <span className="hidden sm:inline">
                     {collapsed ? t('trayExpand') : t('trayCollapse')}

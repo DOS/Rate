@@ -262,16 +262,21 @@ async function main() {
     'card-navbar-leaderboard-tailwind.test.ts must contain zero em-dashes or en-dashes'
   );
 
-  // Decorative Bs* icons in NavbarDarkDynamic and LeaderboardPage keep aria-hidden="true".
-  for (const [relPath, minIcons] of [
-    ['app/[locale]/components/navbar/NavbarDarkDynamic.tsx', 4],
-    ['app/[locale]/leaderboard/page.tsx', 1],
+  // Decorative SpriteIcon icons in NavbarDarkDynamic and Bs* icons in LeaderboardPage keep aria-hidden="true".
+  for (const [relPath, pattern, label, minIcons] of [
+    [
+      'app/[locale]/components/navbar/NavbarDarkDynamic.tsx',
+      /<SpriteIcon\b[\s\S]*?\/>/g,
+      'SpriteIcon',
+      4,
+    ],
+    ['app/[locale]/leaderboard/page.tsx', /<Bs[A-Z]\w*[\s\S]*?\/>/g, 'Bs*', 1],
   ] as const) {
     const src = readFileSync(join(webSrcDir, relPath), 'utf8');
-    const iconTags = src.match(/<Bs[A-Z]\w*[\s\S]*?\/>/g) ?? [];
+    const iconTags = src.match(pattern) ?? [];
     assert.ok(
       iconTags.length >= minIcons,
-      `${relPath} must render at least ${minIcons} Bs* icon(s)`
+      `${relPath} must render at least ${minIcons} ${label} icon(s)`
     );
     for (const tag of iconTags) {
       assert.match(
