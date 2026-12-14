@@ -1324,6 +1324,64 @@ async function main() {
     }
   }
 
+  // 6. URL filter state SSR hydration & safety guards (DOS/Rate#3817)
+  const urlStateSrc = readFileSync(
+    join(webSrcDir, 'components/leaderboard/leaderboard-url-state.ts'),
+    'utf8'
+  );
+  assert.equal(
+    /[\u2013\u2014]|&[mn]dash;/i.test(urlStateSrc),
+    false,
+    'leaderboard-url-state.ts must contain zero em-dashes, en-dashes, or HTML dash entities'
+  );
+
+  const filteredBrandSegmentHtml = renderExplorer('en', {
+    products: retailProducts,
+    categoryCounts,
+    locale: 'en',
+    initialCategory: 'smartphones',
+    initialPriceSegment: 'over25m',
+    initialBrand: 'samsung',
+  });
+  assert.ok(
+    filteredBrandSegmentHtml.includes(
+      'data-testid="leaderboard-segment-over25m"'
+    ) &&
+      filteredBrandSegmentHtml.includes(
+        'data-testid="leaderboard-brand-select"'
+      ) &&
+      filteredBrandSegmentHtml.includes('Samsung Galaxy S25 Ultra 256GB') &&
+      !filteredBrandSegmentHtml.includes('iPhone 16 Pro Max 256GB') &&
+      !filteredBrandSegmentHtml.includes('Xiaomi 15 Ultra 512GB'),
+    'initialPriceSegment + initialBrand SSR must filter rankings to matching brand and price segment'
+  );
+  assertNoLegacyBootstrap(
+    extractHtmlClasses(filteredBrandSegmentHtml),
+    'en: LeaderboardExplorer filtered SSR'
+  );
+  assertFiveStarRule(
+    filteredBrandSegmentHtml,
+    'en: LeaderboardExplorer filtered SSR'
+  );
+
+  // Invalid or unavailable initialBrand falls back safely to all
+  const invalidBrandFallbackHtml = renderExplorer('en', {
+    products: retailProducts,
+    categoryCounts,
+    locale: 'en',
+    initialCategory: 'smartphones',
+    initialBrand: '<script>alert(1)</script>',
+  });
+  assert.ok(
+    invalidBrandFallbackHtml.includes('iPhone 16 Pro Max 256GB') &&
+      invalidBrandFallbackHtml.includes('Samsung Galaxy S25 Ultra 256GB'),
+    'Invalid initialBrand must safely fall back to all rankings'
+  );
+  assertFiveStarRule(
+    invalidBrandFallbackHtml,
+    'en: LeaderboardExplorer invalid brand fallback SSR'
+  );
+
   console.warn('  ✅ LeaderboardExplorer Tailwind CSS v4 suite passed');
 }
 
