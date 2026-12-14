@@ -2083,8 +2083,12 @@ export default function LeaderboardExplorer({
   );
   // A URL such as ?cat=earbuds&criterion=screen opens on the combined tab.
   // So does a criterion no product has a score for yet (DOS/Rate#1553).
-  // Before paint, so an empty list never flashes, and the URL follows.
+  // Wait until the active category's rows have loaded so on-demand fetches
+  // never wipe ?criterion= / ?preset= / ?weights= deep-links before rows arrive
+  // (DOS/Rate#3918).
+  const isActiveCategoryLoaded = loadedRows[activeCategory] !== undefined;
   useLayoutEffect(() => {
+    if (viewMode !== 'category' || !isActiveCategoryLoaded) return;
     let crit = criterionForCategory(activeCategory, activeCriterion);
     if (
       crit !== 'combined' &&
@@ -2106,6 +2110,8 @@ export default function LeaderboardExplorer({
       effectiveBrandForUrl
     );
   }, [
+    viewMode,
+    isActiveCategoryLoaded,
     activeCategory,
     activeCriterion,
     scoredCriteria,
@@ -2116,7 +2122,6 @@ export default function LeaderboardExplorer({
     effectiveBrandForUrl,
     replaceTabUrl,
   ]);
-  const isActiveCategoryLoaded = loadedRows[activeCategory] !== undefined;
   useLayoutEffect(() => {
     if (viewMode !== 'category' || !isActiveCategoryLoaded) return;
     if (pendingBrandSlug !== null) {
@@ -2171,6 +2176,7 @@ export default function LeaderboardExplorer({
     replaceTabUrl,
   ]);
   useEffect(() => {
+    if (viewMode !== 'category' || !isActiveCategoryLoaded) return;
     if (!hasScoredCriteria) {
       if (weightMode !== 'default' || showWeightSliders) {
         const defaults = defaultCategoryWeights(activeCategory);
@@ -2217,6 +2223,8 @@ export default function LeaderboardExplorer({
       );
     }
   }, [
+    viewMode,
+    isActiveCategoryLoaded,
     hasScoredCriteria,
     weightMode,
     customWeights,

@@ -294,10 +294,16 @@ for (const [, group, field] of readSpecs) {
   ];
   assert.ok(kept?.includes(field!), `specs.${group}.${field} is kept`);
 }
-// The leaderboard and the compare pickers hand their clients scoring rows.
-// The leaderboard's rows are the slim scoring rows, built in one server module
-// shared by the page and its on-demand rows route (DOS/Rate#2229).
-assert.ok(page('leaderboard').includes('buildLeaderboardCategoryPayload('));
+// The leaderboard Hub page ships compact previews while its on-demand rows
+// route builds slim scoring rows in one shared server module
+// (DOS/Rate#2229, #3918).
+assert.ok(page('leaderboard').includes('buildLeaderboardHubPreviews('));
+assert.ok(
+  readFileSync(
+    new URL('../../app/api/leaderboard-rows/route.ts', import.meta.url),
+    'utf8'
+  ).includes('buildLeaderboardCategoryPayload(')
+);
 assert.ok(
   readFileSync(
     new URL('../../server/rate/leaderboard-rows.ts', import.meta.url),

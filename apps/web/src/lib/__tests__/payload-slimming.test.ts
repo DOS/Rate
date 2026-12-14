@@ -150,9 +150,13 @@ const single = withLeaderboardRow({
 } as unknown as MasterProduct) as unknown as Record<string, unknown>;
 assert.ok(!('item_variants' in single));
 
-// The leaderboard page uses the slim row.
+// The leaderboard Hub page ships compact previews only (DOS/Rate#3918),
+// while the on-demand rows route builds slim scoring rows (DOS/Rate#2229).
 const lbPage = read('../../app/[locale]/leaderboard/page.tsx');
-assert.ok(lbPage.includes('buildLeaderboardCategoryPayload('));
+assert.ok(lbPage.includes('buildLeaderboardHubPreviews('));
+assert.ok(!lbPage.includes('buildLeaderboardCategoryPayload('));
+const lbRowsRoute = read('../../app/api/leaderboard-rows/route.ts');
+assert.ok(lbRowsRoute.includes('buildLeaderboardCategoryPayload('));
 assert.ok(
   read('../../server/rate/leaderboard-rows.ts').includes(
     'formatted.map(withLeaderboardRow)'
