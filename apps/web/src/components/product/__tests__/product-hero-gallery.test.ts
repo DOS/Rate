@@ -97,8 +97,12 @@ function main() {
   );
   assert.doesNotMatch(
     gallerySource,
-    /react-icons\/(?!bs['"])/,
-    'ProductHeroGallery.tsx must only import icons from react-icons/bs'
+    /\bfrom\s+['"]react-icons(?:\/[^'"]+)?['"]|\bimport\s*\(\s*['"]react-icons(?:\/[^'"]+)?['"]\s*\)/,
+    'ProductHeroGallery.tsx must not import react-icons (DOS/Rate#3895)'
+  );
+  assert.ok(
+    gallerySource.includes("from '@/components/product/ProductUiIcon'"),
+    'ProductHeroGallery.tsx must use ProductUiIcon'
   );
   assert.equal(
     /[\u2013\u2014]/.test(gallerySource),

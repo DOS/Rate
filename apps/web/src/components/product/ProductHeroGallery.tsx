@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useRef, useState } from 'react';
-import { BsChevronLeft, BsChevronRight, BsX, BsZoomIn } from 'react-icons/bs';
+import { ProductUiIcon } from '@/components/product/ProductUiIcon';
 import ProductImage from '@/components/elementary/ProductImage';
 
 export interface ProductHeroGalleryProps {
@@ -127,7 +127,7 @@ export default function ProductHeroGallery({
             aria-hidden="true"
             className="pointer-events-none absolute right-[8px] bottom-[8px] inline-flex h-[28px] w-[28px] items-center justify-center rounded-[6px] border border-border-subtle bg-surface/90 text-fg-secondary"
           >
-            <BsZoomIn size={13} />
+            <ProductUiIcon name="zoomIn" size={13} />
           </span>
         </button>
       </div>
@@ -145,7 +145,7 @@ export default function ProductHeroGallery({
               aria-label={closeLabel}
               className="ml-auto inline-flex h-[32px] w-[32px] cursor-pointer items-center justify-center rounded-[8px] border border-border-strong bg-elevated text-fg-primary"
             >
-              <BsX size={18} />
+              <ProductUiIcon name="x" size={18} />
             </button>
             <div className="flex items-center gap-[10px]">
               {multi && (
@@ -155,7 +155,7 @@ export default function ProductHeroGallery({
                   aria-label={prevLabel}
                   className="inline-flex h-[36px] w-[36px] shrink-0 cursor-pointer items-center justify-center rounded-[8px] border border-border-strong bg-elevated text-fg-primary"
                 >
-                  <BsChevronLeft size={16} />
+                  <ProductUiIcon name="chevronLeft" size={16} />
                 </button>
               )}
               <ProductImage
@@ -171,7 +171,7 @@ export default function ProductHeroGallery({
                   aria-label={nextLabel}
                   className="inline-flex h-[36px] w-[36px] shrink-0 cursor-pointer items-center justify-center rounded-[8px] border border-border-strong bg-elevated text-fg-primary"
                 >
-                  <BsChevronRight size={16} />
+                  <ProductUiIcon name="chevronRight" size={16} />
                 </button>
               )}
             </div>

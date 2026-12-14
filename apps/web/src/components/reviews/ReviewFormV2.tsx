@@ -2,7 +2,7 @@
 
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
-import { BsExclamationTriangle, BsStarFill, BsX } from 'react-icons/bs';
+import { ProductUiIcon } from '@/components/product/ProductUiIcon';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -298,7 +298,8 @@ function HalfStarPicker({
               : 0;
         return (
           <span key={n} className="relative inline-block h-[1.6rem] w-[1.6rem]">
-            <BsStarFill
+            <ProductUiIcon
+              name="starFill"
               aria-hidden="true"
               className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 text-fg-muted opacity-25"
               size={20}
@@ -309,7 +310,8 @@ function HalfStarPicker({
                 className="absolute top-0 left-0 h-full overflow-hidden"
                 style={{ width: `${fill}%` }}
               >
-                <BsStarFill
+                <ProductUiIcon
+                  name="starFill"
                   className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 text-ink-warning"
                   style={{ left: `${(100 * 50) / fill}%` }}
                   size={20}
@@ -417,7 +419,7 @@ function LineList({
                   aria-label={t('v2RemoveLine')}
                   onClick={() => onChange(rows.filter((_, i) => i !== index))}
                 >
-                  <BsX aria-hidden="true" />
+                  <ProductUiIcon name="x" aria-hidden="true" />
                 </Button>
               )}
             </div>
@@ -742,7 +744,11 @@ export default function ReviewFormV2({
           role="alert"
           className="mb-[12px] flex items-center gap-[8px] rounded-[10px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg px-[12px] py-[8px] text-[13px] font-medium text-status-bad-fg"
         >
-          <BsExclamationTriangle aria-hidden="true" className="shrink-0" />
+          <ProductUiIcon
+            name="exclamationTriangle"
+            aria-hidden="true"
+            className="shrink-0"
+          />
           <span>{submitError}</span>
         </div>
       )}
