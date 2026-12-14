@@ -3,7 +3,9 @@
 import {
   Suspense,
   lazy,
+  memo,
   useCallback,
+  useDeferredValue,
   useEffect,
   useMemo,
   useState,
@@ -54,6 +56,8 @@ import styles from './LeaderboardExplorer.module.css';
 
 const loadLeaderboardExplorer = () => import('./LeaderboardExplorer');
 const LazyLeaderboardExplorer = lazy(loadLeaderboardExplorer);
+
+const EMPTY_PRODUCTS: readonly ItemCatalogRow[] = [];
 
 const VALID_CATEGORY_SET = new Set<string>(ALL_CANONICAL_CATEGORY_SLUGS);
 const CONTROL_CHAR_RE = /\p{Cc}+/gu;
@@ -335,8 +339,184 @@ function HubUrlWatcher({
   return null;
 }
 
+interface HubCardCopy {
+  readonly trustNote: string;
+  readonly viewFullBtn: string;
+  readonly unratedShort: string;
+  readonly noAuthenticReviews: string;
+}
+
+interface HubCategoryCardProps {
+  readonly preview: LeaderboardHubCategoryPreview;
+  readonly rank: number;
+  readonly iconName: LeaderboardIconName;
+  readonly catLabel: string;
+  readonly itemCountLabel: string;
+  readonly viewsShortLabel: string | null;
+  readonly viewFullAriaLabel: string;
+  readonly copy: HubCardCopy;
+  readonly onSelectCategory: (cat: CanonicalCategorySlug) => void;
+  readonly onPrefetchDetail: () => void;
+}
+
+const HubCategoryCard = memo(function HubCategoryCard({
+  preview,
+  rank,
+  iconName,
+  catLabel,
+  itemCountLabel,
+  viewsShortLabel,
+  viewFullAriaLabel,
+  copy,
+  onSelectCategory,
+  onPrefetchDetail,
+}: HubCategoryCardProps) {
+  const handleOpen = useCallback(() => {
+    onSelectCategory(preview.slug);
+  }, [onSelectCategory, preview.slug]);
+
+  return (
+    <article
+      className={styles.hubCard}
+      data-testid={`hub-card-${preview.slug}`}
+    >
+      <div className={styles.hubCardHead}>
+        <h3 className={styles.hubCardTitle}>
+          <LeaderboardIcon
+            name={iconName}
+            aria-hidden="true"
+            className="shrink-0"
+          />
+          <span>{catLabel}</span>
+          <Badge variant="default" className="rate-tabular">
+            {itemCountLabel}
+          </Badge>
+        </h3>
+        <span
+          className={`${
+            rank <= 4 ? styles.hubCardRankMeta : styles.hubCardRankMetaMuted
+          } rate-tabular`}
+        >
+          #{rank}
+          {viewsShortLabel ? ` · ${viewsShortLabel}` : ''}
+        </span>
+      </div>
+
+      <div className={styles.hubList}>
+        {preview.items.map((item, itemIdx) => (
+          <div
+            key={item.id}
+            className={styles.hubRow}
+            data-testid="hub-item-row"
+          >
+            <span
+              className={`${styles.hubRank} ${
+                itemIdx === 0 ? styles.hubRankTop : ''
+              } rate-tabular`}
+            >
+              {itemIdx + 1}
+            </span>
+            <IntentLink
+              href={item.productHref}
+              data-slot="link"
+              className={styles.hubThumbLink}
+              tabIndex={-1}
+              aria-hidden="true"
+            >
+              {item.thumbnail ? (
+                <ProductImage
+                  loading="lazy"
+                  decoding="async"
+                  src={item.thumbnail}
+                  alt=""
+                  width={42}
+                  height={42}
+                  sizes="48px"
+                  className="max-h-full max-w-full object-contain"
+                  fallback={
+                    <ImagePlaceholder category={preview.slug} size="fill" />
+                  }
+                />
+              ) : (
+                <ImagePlaceholder category={preview.slug} size="fill" />
+              )}
+            </IntentLink>
+            <div className={styles.hubItemMain}>
+              <IntentLink
+                href={item.productHref}
+                data-slot="link"
+                className={styles.hubItemLink}
+              >
+                <span className={styles.hubItemName}>{item.name}</span>
+              </IntentLink>
+              <div className={styles.hubItemMeta}>
+                {hasAuthenticUserRating(
+                  item.userScore5,
+                  item.authenticCount
+                ) ? (
+                  <StarRating
+                    value={item.userScore5}
+                    count={item.authenticCount}
+                    size="sm"
+                    variant="single"
+                    tone="auto"
+                    emptyLabel={copy.unratedShort}
+                  />
+                ) : !hasFinitePositiveScore(item.expertScore10) ? (
+                  <span
+                    className={styles.hubNoReviews}
+                    data-testid="hub-no-authentic-reviews"
+                  >
+                    {resolveUserEmptyCopy(
+                      item.authenticCount,
+                      copy.noAuthenticReviews,
+                      copy.unratedShort
+                    )}
+                  </span>
+                ) : null}
+                {hasFinitePositiveScore(item.expertScore10) && (
+                  <ExpertStarRating
+                    score10={item.expertScore10}
+                    size="sm"
+                    variant="single"
+                    compactLabel
+                  />
+                )}
+              </div>
+            </div>
+            {item.priceText && (
+              <span
+                className={`${styles.hubPrice} rate-tabular whitespace-nowrap`}
+              >
+                {item.priceText}
+              </span>
+            )}
+          </div>
+        ))}
+      </div>
+
+      <div className={styles.hubCardFoot}>
+        <span>{copy.trustNote}</span>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={handleOpen}
+          onPointerEnter={onPrefetchDetail}
+          onFocus={onPrefetchDetail}
+          aria-label={viewFullAriaLabel}
+          data-testid={`hub-open-${preview.slug}`}
+        >
+          <span>{copy.viewFullBtn}</span>
+          <span aria-hidden="true">-&gt;</span>
+        </Button>
+      </div>
+    </article>
+  );
+});
+
 export interface LeaderboardHubShellProps {
-  readonly products: readonly ItemCatalogRow[];
+  readonly products?: readonly ItemCatalogRow[];
   readonly categoryCounts?: Readonly<Record<string, number>>;
   readonly dealRadar?: CrossPlatformDealRadarResponse | null;
   readonly locale?: string;
@@ -360,7 +540,7 @@ export interface LeaderboardHubShellProps {
  */
 export default function LeaderboardHubShell(props: LeaderboardHubShellProps) {
   const {
-    products,
+    products = EMPTY_PRODUCTS,
     categoryCounts: categoryCountsProp,
     locale: localeProp,
     itemSlugBySlug,
@@ -380,6 +560,7 @@ export default function LeaderboardHubShell(props: LeaderboardHubShellProps) {
   const [selectedCategory, setSelectedCategory] =
     useState<CanonicalCategorySlug>(initialCategory);
   const [hubQuery, setHubQuery] = useState('');
+  const deferredHubQuery = useDeferredValue(hubQuery);
 
   const handleEnterDetailFromUrl = useCallback((cat: CanonicalCategorySlug) => {
     setSelectedCategory(cat);
@@ -514,9 +695,19 @@ export default function LeaderboardHubShell(props: LeaderboardHubShellProps) {
     [t, pickerOptions.length, hasViewStats]
   );
 
+  const hubCardCopy: HubCardCopy = useMemo(
+    () => ({
+      trustNote: t('hubTrustNote'),
+      viewFullBtn: t('hubViewFullBtn'),
+      unratedShort: t('unratedShort'),
+      noAuthenticReviews: t('noAuthenticReviews'),
+    }),
+    [t]
+  );
+
   const filteredHubPreviews = useMemo(() => {
     if (!hubPreviews || hubPreviews.length === 0) return [];
-    const normalized = normalizeCategorySearchText(hubQuery);
+    const normalized = normalizeCategorySearchText(deferredHubQuery);
     if (!normalized) return hubPreviews;
     return hubPreviews.filter((preview) => {
       const tab = tabBySlug.get(preview.slug);
@@ -530,7 +721,7 @@ export default function LeaderboardHubShell(props: LeaderboardHubShellProps) {
         )
       );
     });
-  }, [hubPreviews, hubQuery, tabBySlug]);
+  }, [hubPreviews, deferredHubQuery, tabBySlug]);
 
   const hubHeaderCompare = useMemo(() => {
     for (const preview of filteredHubPreviews) {
@@ -572,6 +763,7 @@ export default function LeaderboardHubShell(props: LeaderboardHubShellProps) {
       >
         <LazyLeaderboardExplorer
           {...props}
+          products={products}
           initialView="category"
           initialCategory={selectedCategory}
         />
@@ -653,152 +845,30 @@ export default function LeaderboardHubShell(props: LeaderboardHubShellProps) {
               const tab = tabBySlug.get(preview.slug);
               const catIconName = tab?.iconName ?? 'folder2Open';
               const catLabel = tab?.label ?? preview.slug;
+              const viewsShortLabel =
+                preview.viewCount > 0
+                  ? t('pickerViewsShort', {
+                      views: formatCompactViewCount(preview.viewCount, locale),
+                    })
+                  : null;
               return (
-                <article
+                <HubCategoryCard
                   key={preview.slug}
-                  className={styles.hubCard}
-                  data-testid={`hub-card-${preview.slug}`}
-                >
-                  <div className={styles.hubCardHead}>
-                    <h3 className={styles.hubCardTitle}>
-                      <LeaderboardIcon
-                        name={catIconName}
-                        aria-hidden="true"
-                        className="shrink-0"
-                      />
-                      <span>{catLabel}</span>
-                      <Badge variant="default" className="rate-tabular">
-                        {t('hubItemCount', { count: preview.totalCount })}
-                      </Badge>
-                    </h3>
-                    <span
-                      className={`${
-                        idx < 4
-                          ? styles.hubCardRankMeta
-                          : styles.hubCardRankMetaMuted
-                      } rate-tabular`}
-                    >
-                      #{idx + 1}
-                      {preview.viewCount > 0
-                        ? ` · ${t('pickerViewsShort', {
-                            views: formatCompactViewCount(
-                              preview.viewCount,
-                              locale
-                            ),
-                          })}`
-                        : ''}
-                    </span>
-                  </div>
-
-                  <div className={styles.hubList}>
-                    {preview.items.map((item, itemIdx) => (
-                      <div key={item.id} className={styles.hubRow}>
-                        <span
-                          className={`${styles.hubRank} ${
-                            itemIdx === 0 ? styles.hubRankTop : ''
-                          } rate-tabular`}
-                        >
-                          {itemIdx + 1}
-                        </span>
-                        <IntentLink
-                          href={item.productHref}
-                          data-slot="link"
-                          className={styles.hubThumbLink}
-                          tabIndex={-1}
-                          aria-hidden="true"
-                        >
-                          <ProductImage
-                            loading="lazy"
-                            decoding="async"
-                            src={item.thumbnail}
-                            alt=""
-                            width={42}
-                            height={42}
-                            sizes="48px"
-                            className="max-h-full max-w-full object-contain"
-                            fallback={
-                              <ImagePlaceholder
-                                category={preview.slug}
-                                size="fill"
-                              />
-                            }
-                          />
-                        </IntentLink>
-                        <div className={styles.hubItemMain}>
-                          <IntentLink
-                            href={item.productHref}
-                            data-slot="link"
-                            className={styles.hubItemLink}
-                          >
-                            <span className={styles.hubItemName}>
-                              {item.name}
-                            </span>
-                          </IntentLink>
-                          <div className={styles.hubItemMeta}>
-                            {hasAuthenticUserRating(
-                              item.userScore5,
-                              item.authenticCount
-                            ) ? (
-                              <StarRating
-                                value={item.userScore5}
-                                count={item.authenticCount}
-                                size="sm"
-                                variant="single"
-                                tone="auto"
-                                emptyLabel={t('unratedShort')}
-                              />
-                            ) : !hasFinitePositiveScore(item.expertScore10) ? (
-                              <span
-                                className={styles.hubNoReviews}
-                                data-testid="hub-no-authentic-reviews"
-                              >
-                                {resolveUserEmptyCopy(
-                                  item.authenticCount,
-                                  t('noAuthenticReviews'),
-                                  t('unratedShort')
-                                )}
-                              </span>
-                            ) : null}
-                            {hasFinitePositiveScore(item.expertScore10) && (
-                              <ExpertStarRating
-                                score10={item.expertScore10}
-                                size="sm"
-                                variant="single"
-                                compactLabel
-                              />
-                            )}
-                          </div>
-                        </div>
-                        {item.priceText && (
-                          <span
-                            className={`${styles.hubPrice} rate-tabular whitespace-nowrap`}
-                          >
-                            {item.priceText}
-                          </span>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-
-                  <div className={styles.hubCardFoot}>
-                    <span>{t('hubTrustNote')}</span>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => handleSelectCategory(preview.slug)}
-                      onPointerEnter={handlePrefetchDetail}
-                      onFocus={handlePrefetchDetail}
-                      aria-label={t('hubViewFullAria', {
-                        category: catLabel,
-                      })}
-                      data-testid={`hub-open-${preview.slug}`}
-                    >
-                      <span>{t('hubViewFullBtn')}</span>
-                      <span aria-hidden="true">-&gt;</span>
-                    </Button>
-                  </div>
-                </article>
+                  preview={preview}
+                  rank={idx + 1}
+                  iconName={catIconName}
+                  catLabel={catLabel}
+                  itemCountLabel={t('hubItemCount', {
+                    count: preview.totalCount,
+                  })}
+                  viewsShortLabel={viewsShortLabel}
+                  viewFullAriaLabel={t('hubViewFullAria', {
+                    category: catLabel,
+                  })}
+                  copy={hubCardCopy}
+                  onSelectCategory={handleSelectCategory}
+                  onPrefetchDetail={handlePrefetchDetail}
+                />
               );
             })}
           </div>

@@ -477,6 +477,7 @@ describe('catalog lazy fetch runtime behavior', () => {
     assert.equal(first, null);
     assert.equal(fetchCount, 1);
     assert.equal(lastInit?.redirect, 'error');
+    assert.equal(lastInit?.cache, 'no-store');
     assert.equal(bodyCancelled, true);
 
     const payload = {
@@ -500,6 +501,7 @@ describe('catalog lazy fetch runtime behavior', () => {
     const second = await fetchDealRadar();
     assert.equal(fetchCount, 2);
     assert.equal(lastInit?.redirect, 'error');
+    assert.equal(lastInit?.cache, 'no-store');
     assert.deepEqual(second, payload);
   });
 });

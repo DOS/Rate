@@ -6,10 +6,7 @@ import {
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { SpriteIcon } from '@/components/elementary/IconSprite';
 import { IntentLink } from '@/components/elementary/IntentLink';
-import { getCrossPlatformDealRadar } from '@/server/rate';
 import {
-  DEFAULT_LEADERBOARD_CATEGORY,
-  buildLeaderboardCategoryPayload,
   buildLeaderboardHubPreviews,
   getLeaderboardCategoryProducts,
   getLeaderboardCategoryViewCounts,
@@ -86,33 +83,23 @@ export default async function LeaderboardPage({ params }: PageProps) {
   const canonicalUrl = `${SITE_URL}/leaderboard`;
 
   // The 100 best-rated models of each category are read here for the counts,
-  // compact Top-5 hub previews, and the top 15 ItemList, while only the first
-  // tab's full rows go to the browser: the explorer loads another tab's rows
-  // on demand when it is opened (DOS/Rate#2229).
-  const [
-    productsByCategory,
-    dealRadar,
-    filteredReviewCounts,
-    categoryViewCounts,
-  ] = await Promise.all([
-    Promise.all(
-      VALID_LEADERBOARD_CATEGORIES.map((categorySlug) =>
-        getLeaderboardCategoryProducts(categorySlug)
-      )
-    ),
-    // No fallback: the page is cached, so a null radar would be served for
-    // the whole revalidate window (DOS/Rate#491).
-    getCrossPlatformDealRadar({
-      categorySlug: 'all',
-      limit: 36,
-    }),
-    // Real counts of excluded stored reviews (DOS/Rate#1139). On a read
-    // failure no product claims a blocked count, which is still true.
-    getLeaderboardFilteredCounts(),
-    // Best-effort 30-day category view counts; fails open to {} so the Hub
-    // falls back to authentic review + product count activity.
-    getLeaderboardCategoryViewCounts(),
-  ]);
+  // compact Top-5 hub previews, and the top 15 ItemList. Full category rows
+  // (/api/leaderboard-rows) and Deal Radar signals (/api/v1/rate/deals) load
+  // on demand only when the visitor opens a category view (DOS/Rate#2229, #3918).
+  const [productsByCategory, filteredReviewCounts, categoryViewCounts] =
+    await Promise.all([
+      Promise.all(
+        VALID_LEADERBOARD_CATEGORIES.map((categorySlug) =>
+          getLeaderboardCategoryProducts(categorySlug)
+        )
+      ),
+      // Real counts of excluded stored reviews (DOS/Rate#1139). On a read
+      // failure no product claims a blocked count, which is still true.
+      getLeaderboardFilteredCounts(),
+      // Best-effort 30-day category view counts; fails open to {} so the Hub
+      // falls back to authentic review + product count activity.
+      getLeaderboardCategoryViewCounts(),
+    ]);
   // Back in one best-rated-first list, ordered by the shown rating
   // (displayedScore5) then composite, matching the visible ranking (#1647).
   const allProducts = productsByCategory.flat().map((p) =>
@@ -127,21 +114,12 @@ export default async function LeaderboardPage({ params }: PageProps) {
   const { orderedProducts: products, itemListElements } =
     buildLeaderboardItemListElements(allProducts, SITE_URL, itemFilteredCounts);
 
-  // Row count of every tab, for the tab labels, and the first tab's rows.
+  // Row count of every tab, for the tab labels before any category loads.
   const categoryCounts: Record<string, number> = {};
   for (const p of products) {
     const slug = getMasterProductCategorySlug(p);
     categoryCounts[slug] = (categoryCounts[slug] ?? 0) + 1;
   }
-  const firstTab = buildLeaderboardCategoryPayload(
-    DEFAULT_LEADERBOARD_CATEGORY,
-    products.filter(
-      (p) => getMasterProductCategorySlug(p) === DEFAULT_LEADERBOARD_CATEGORY
-    ),
-    resolvedLocale,
-    filteredReviewCounts,
-    { namesFormatted: true }
-  );
   const hubPreviews = buildLeaderboardHubPreviews(
     productsByCategory,
     resolvedLocale,
@@ -303,12 +281,9 @@ export default async function LeaderboardPage({ params }: PageProps) {
           {/* Main Interactive 4-Tier Leaderboard Explorer */}
           <section className="mx-auto mt-[16px] w-full max-w-[1320px] px-[12px] py-[0px]! sm:px-[16px]">
             <LeaderboardHubShell
-              products={firstTab.rows}
               categoryCounts={categoryCounts}
               hubPreviews={hubPreviews}
               initialView="hub"
-              dealRadar={dealRadar}
-              filteredReviewCounts={firstTab.filteredReviewCounts}
               locale={resolvedLocale}
             />
           </section>

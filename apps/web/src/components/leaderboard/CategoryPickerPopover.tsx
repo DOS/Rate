@@ -48,6 +48,7 @@ export interface CategoryPickerPopoverProps {
   readonly onSelectCategory: (slug: CanonicalCategorySlug) => void;
   readonly onSelectHub: () => void;
   readonly onPrefetchCategory?: (slug: CanonicalCategorySlug) => void;
+  readonly defaultOpen?: boolean;
 }
 
 export default function CategoryPickerPopover({
@@ -60,8 +61,9 @@ export default function CategoryPickerPopover({
   onSelectCategory,
   onSelectHub,
   onPrefetchCategory,
+  defaultOpen = false,
 }: CategoryPickerPopoverProps) {
-  const [isOpen, setIsOpen] = useState(false);
+  const [isOpen, setIsOpen] = useState(defaultOpen);
   const [query, setQuery] = useState('');
   const wrapRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -96,7 +98,7 @@ export default function CategoryPickerPopover({
     if (isOpen) {
       searchInputRef.current?.focus();
     } else {
-      setQuery('');
+      setQuery((prev) => (prev ? '' : prev));
     }
   }, [isOpen]);
 
@@ -123,9 +125,11 @@ export default function CategoryPickerPopover({
     return quick;
   }, [hotCategories, activeOption]);
 
-  const normalizedQuery = normalizeCategorySearchText(query);
+  const normalizedQuery =
+    isOpen && query ? normalizeCategorySearchText(query) : '';
 
   const groupedOptions = useMemo(() => {
+    if (!isOpen) return [];
     const groups = new Map<LeaderboardMacroGroupId, CategoryPickerOption[]>();
     for (const id of LEADERBOARD_MACRO_GROUP_ORDER) {
       groups.set(id, []);
@@ -143,7 +147,7 @@ export default function CategoryPickerPopover({
       title: copy.groupLabels[id],
       items: groups.get(id) ?? [],
     })).filter((g) => g.items.length > 0);
-  }, [options, normalizedQuery, copy.groupLabels]);
+  }, [isOpen, options, normalizedQuery, copy.groupLabels]);
 
   const handleChooseCategory = (slug: CanonicalCategorySlug) => {
     setIsOpen(false);
@@ -233,142 +237,169 @@ export default function CategoryPickerPopover({
         }
         role="region"
         aria-label={copy.popoverRegionAria}
+        hidden={!isOpen}
         data-testid="category-picker-popover"
       >
-        <div className={styles.popHead}>
-          <div className={styles.searchWrap}>
-            <LeaderboardIcon
-              name="search"
-              aria-hidden="true"
-              className={styles.searchIcon}
-            />
-            <Input
-              ref={searchInputRef}
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={copy.searchPlaceholder}
-              aria-label={copy.searchPlaceholder}
-              className={`min-h-9 placeholder:text-fg-muted! ${styles.searchInput}`}
-              data-testid="category-picker-search"
-            />
-          </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="icon"
-            aria-label={copy.closeAria}
-            onClick={() => {
-              setIsOpen(false);
-              triggerRef.current?.focus();
-            }}
-            data-testid="category-picker-close"
-          >
-            <LeaderboardIcon name="x" aria-hidden="true" />
-          </Button>
-        </div>
-
-        {!normalizedQuery && (showHubToggle || hotCategories.length > 0) && (
-          <div className={styles.topStrip} data-testid="category-picker-hot">
-            <div className={styles.topStripHead}>
-              <span className={styles.topStripTitle}>
-                <LeaderboardIcon name="fire" aria-hidden="true" />
-                <span>{copy.mostViewedTitle}</span>
-              </span>
-              {showHubToggle && (
-                <Button
-                  type="button"
-                  variant={activeCategory === null ? 'primary' : 'outline'}
-                  size="sm"
-                  aria-current={activeCategory === null ? 'true' : undefined}
-                  onClick={handleChooseHub}
-                  data-testid="category-picker-hub-btn"
-                >
-                  <LeaderboardIcon name="grid" aria-hidden="true" />
-                  <span>{copy.allHubBtn}</span>
-                </Button>
-              )}
+        {isOpen ? (
+          <>
+            <div className={styles.popHead}>
+              <div className={styles.searchWrap}>
+                <LeaderboardIcon
+                  name="search"
+                  aria-hidden="true"
+                  className={styles.searchIcon}
+                />
+                <Input
+                  ref={searchInputRef}
+                  type="search"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder={copy.searchPlaceholder}
+                  aria-label={copy.searchPlaceholder}
+                  className={`min-h-9 placeholder:text-fg-muted! ${styles.searchInput}`}
+                  data-testid="category-picker-search"
+                />
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                aria-label={copy.closeAria}
+                onClick={() => {
+                  setIsOpen(false);
+                  triggerRef.current?.focus();
+                }}
+                data-testid="category-picker-close"
+              >
+                <LeaderboardIcon name="x" aria-hidden="true" />
+              </Button>
             </div>
 
-            {hotCategories.length > 0 && (
-              <div className={styles.hotList}>
-                {hotCategories.slice(0, 4).map((hot, idx) => {
-                  const isSelected = hot.slug === activeCategory;
-                  return (
-                    <Button
-                      key={hot.slug}
-                      type="button"
-                      variant={isSelected ? 'primary' : 'outline'}
-                      size="sm"
-                      onClick={() => handleChooseCategory(hot.slug)}
-                      onPointerEnter={() => onPrefetchCategory?.(hot.slug)}
-                      onFocus={() => onPrefetchCategory?.(hot.slug)}
-                      className={styles.hotBtn}
-                      data-testid={`category-picker-hot-${hot.slug}`}
-                    >
-                      <span className="rate-tabular">#{idx + 1}</span>
-                      <LeaderboardIcon name={hot.iconName} aria-hidden="true" />
-                      <span>{hot.label}</span>
-                      {hot.viewCount && hot.viewCount > 0 ? (
-                        <span className={`${styles.hotViews} rate-tabular`}>
-                          {copy.formatViewsShort(
-                            formatCompactViewCount(hot.viewCount, locale)
-                          )}
-                        </span>
-                      ) : null}
-                    </Button>
-                  );
-                })}
+            {!normalizedQuery &&
+              (showHubToggle || hotCategories.length > 0) && (
+                <div
+                  className={styles.topStrip}
+                  data-testid="category-picker-hot"
+                >
+                  <div className={styles.topStripHead}>
+                    <span className={styles.topStripTitle}>
+                      <LeaderboardIcon name="fire" aria-hidden="true" />
+                      <span>{copy.mostViewedTitle}</span>
+                    </span>
+                    {showHubToggle && (
+                      <Button
+                        type="button"
+                        variant={
+                          activeCategory === null ? 'primary' : 'outline'
+                        }
+                        size="sm"
+                        aria-current={
+                          activeCategory === null ? 'true' : undefined
+                        }
+                        onClick={handleChooseHub}
+                        data-testid="category-picker-hub-btn"
+                      >
+                        <LeaderboardIcon name="grid" aria-hidden="true" />
+                        <span>{copy.allHubBtn}</span>
+                      </Button>
+                    )}
+                  </div>
+
+                  {hotCategories.length > 0 && (
+                    <div className={styles.hotList}>
+                      {hotCategories.slice(0, 4).map((hot, idx) => {
+                        const isSelected = hot.slug === activeCategory;
+                        return (
+                          <Button
+                            key={hot.slug}
+                            type="button"
+                            variant={isSelected ? 'primary' : 'outline'}
+                            size="sm"
+                            onClick={() => handleChooseCategory(hot.slug)}
+                            onPointerEnter={() =>
+                              onPrefetchCategory?.(hot.slug)
+                            }
+                            onFocus={() => onPrefetchCategory?.(hot.slug)}
+                            className={styles.hotBtn}
+                            data-testid={`category-picker-hot-${hot.slug}`}
+                          >
+                            <span className="rate-tabular">#{idx + 1}</span>
+                            <LeaderboardIcon
+                              name={hot.iconName}
+                              aria-hidden="true"
+                            />
+                            <span>{hot.label}</span>
+                            {hot.viewCount && hot.viewCount > 0 ? (
+                              <span
+                                className={`${styles.hotViews} rate-tabular`}
+                              >
+                                {copy.formatViewsShort(
+                                  formatCompactViewCount(hot.viewCount, locale)
+                                )}
+                              </span>
+                            ) : null}
+                          </Button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+            {groupedOptions.length > 0 ? (
+              <div
+                className={styles.groupGrid}
+                data-testid="category-picker-grid"
+              >
+                {groupedOptions.map((group) => (
+                  <div key={group.id}>
+                    <div className={styles.groupTitle}>{group.title}</div>
+                    <div className={styles.groupList}>
+                      {group.items.map((item) => {
+                        const isSelected = item.slug === activeCategory;
+                        return (
+                          <Button
+                            key={item.slug}
+                            type="button"
+                            variant={isSelected ? 'primary' : 'ghost'}
+                            size="sm"
+                            aria-current={isSelected ? 'true' : undefined}
+                            onClick={() => handleChooseCategory(item.slug)}
+                            onPointerEnter={() =>
+                              onPrefetchCategory?.(item.slug)
+                            }
+                            onFocus={() => onPrefetchCategory?.(item.slug)}
+                            className={styles.optionBtn}
+                            data-testid={`category-picker-opt-${item.slug}`}
+                          >
+                            <span className={styles.optionLabel}>
+                              <LeaderboardIcon
+                                name={item.iconName}
+                                aria-hidden="true"
+                              />
+                              <span className={styles.optionText}>
+                                {item.label}
+                              </span>
+                            </span>
+                            <span
+                              className={`${styles.optionCount} rate-tabular`}
+                            >
+                              {item.count}
+                            </span>
+                          </Button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className={styles.empty} data-testid="category-picker-empty">
+                {copy.emptySearch}
               </div>
             )}
-          </div>
-        )}
-
-        {groupedOptions.length > 0 ? (
-          <div className={styles.groupGrid} data-testid="category-picker-grid">
-            {groupedOptions.map((group) => (
-              <div key={group.id}>
-                <div className={styles.groupTitle}>{group.title}</div>
-                <div className={styles.groupList}>
-                  {group.items.map((item) => {
-                    const isSelected = item.slug === activeCategory;
-                    return (
-                      <Button
-                        key={item.slug}
-                        type="button"
-                        variant={isSelected ? 'primary' : 'ghost'}
-                        size="sm"
-                        aria-current={isSelected ? 'true' : undefined}
-                        onClick={() => handleChooseCategory(item.slug)}
-                        onPointerEnter={() => onPrefetchCategory?.(item.slug)}
-                        onFocus={() => onPrefetchCategory?.(item.slug)}
-                        className={styles.optionBtn}
-                        data-testid={`category-picker-opt-${item.slug}`}
-                      >
-                        <span className={styles.optionLabel}>
-                          <LeaderboardIcon
-                            name={item.iconName}
-                            aria-hidden="true"
-                          />
-                          <span className={styles.optionText}>
-                            {item.label}
-                          </span>
-                        </span>
-                        <span className={`${styles.optionCount} rate-tabular`}>
-                          {item.count}
-                        </span>
-                      </Button>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className={styles.empty} data-testid="category-picker-empty">
-            {copy.emptySearch}
-          </div>
-        )}
+          </>
+        ) : null}
       </div>
     </div>
   );
