@@ -749,7 +749,7 @@ export function downloadRankedDealsCsv(params: {
     'URL',
     ...RADAR_CSV_HEADERS,
   ];
-  const rows: string[][] = [];
+  const rows: (string | number)[][] = [];
   forEachOwnArrayEntry(rankedDeals, MAX_DEAL_PRODUCTS_SCAN, (entry) => {
     if (!isPlainRecord(entry)) return;
     const slug = sanitizeDealFinderSlug(readSafeOwnProp(entry, 'slug')) ?? '';
