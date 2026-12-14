@@ -752,10 +752,32 @@ function run() {
         fullHtml,
         `SSR HTML mismatch for "${scenario.label}" (${locale})`
       );
-      if (scenario.expectEmptyExpertStars) {
+      assert.equal(
+        compactHtml.includes('rate-score-badge-expert'),
+        false,
+        `ProductCard must omit legacy bordered .rate-score-badge-expert pill box for "${scenario.label}" (${locale})`
+      );
+      const expectedUserIconClass =
+        compactProps.userScore && compactProps.userScore > 0
+          ? 'class="rate-role-ico is-user"'
+          : 'class="rate-role-ico is-user is-muted"';
+      assert.ok(
+        compactHtml.includes(expectedUserIconClass),
+        `Expected ${expectedUserIconClass} before buyer stars for "${scenario.label}" (${locale})`
+      );
+      if (
+        scenario.expectEmptyExpertStars ||
+        !(compactProps.expertScore && compactProps.expertScore > 0)
+      ) {
         assert.ok(
-          compactHtml.includes('rate-expert-stars is-empty'),
-          `Expected muted gray empty expert stars (#3797) for "${scenario.label}" (${locale})`
+          compactHtml.includes('rate-expert-stars is-empty') &&
+            compactHtml.includes('class="rate-role-ico is-expert is-muted"'),
+          `Expected borderless muted gray empty expert icon + stars (#3797, #3838) for "${scenario.label}" (${locale})`
+        );
+      } else {
+        assert.ok(
+          compactHtml.includes('class="rate-role-ico is-expert"'),
+          `Expected active expert role icon (#3838) for "${scenario.label}" (${locale})`
         );
       }
       if (scenario.expectOrganization) {

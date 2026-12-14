@@ -832,14 +832,24 @@ for (const [loc, expectedLabel, expectedStars, forbiddenNumbers] of [
       })
     )
   );
+  assert.ok(
+    expertCardHtml.includes('rate-user-stars') &&
+      expertCardHtml.includes('class="rate-role-ico is-user"'),
+    `${loc}: ProductCard must show the user role icon before buyer stars`
+  );
+  assert.equal(
+    expertCardHtml.includes('rate-score-badge-expert'),
+    false,
+    `${loc}: ProductCard must omit legacy bordered .rate-score-badge-expert pill box`
+  );
   const expertBadgeHtml = expertCardHtml.slice(
-    expertCardHtml.indexOf('rate-score-badge-expert')
+    expertCardHtml.indexOf('rate-expert-stars')
   );
   assert.ok(
-    expertBadgeHtml.includes(
-      `<span class="rate-expert-stars-label">${expectedLabel}</span>`
-    ),
-    `${loc}: ProductCard must keep the expert label "${expectedLabel}"`
+    expertBadgeHtml.includes('class="rate-role-ico is-expert"') &&
+      expertBadgeHtml.includes(`title="${expectedLabel}"`) &&
+      expertBadgeHtml.includes(`<span class="sr-only">${expectedLabel}</span>`),
+    `${loc}: ProductCard must show expert role icon with sr-only label and tooltip "${expectedLabel}"`
   );
   assert.ok(
     expertBadgeHtml.includes(`data-rating="${expectedStars}"`),
@@ -882,9 +892,12 @@ const zeroExpertCardHtml = renderToStaticMarkup(
     })
   )
 );
-const zeroExpertBadgeStart = zeroExpertCardHtml.indexOf(
-  'rate-score-badge-expert'
+assert.equal(
+  zeroExpertCardHtml.includes('rate-score-badge-expert'),
+  false,
+  'ProductCard empty expert row must omit legacy bordered pill box class'
 );
+const zeroExpertBadgeStart = zeroExpertCardHtml.indexOf('rate-expert-stars');
 assert.ok(
   zeroExpertBadgeStart !== -1,
   'ProductCard must always show muted gray empty expert star row when expert_rating is 0 (DOS/Rate#3797)'
@@ -902,10 +915,15 @@ const zeroExpertBadgeHtml = zeroExpertCardHtml.slice(
   zeroExpertBadgeEnd
 );
 assert.ok(
-  zeroExpertBadgeHtml.includes('is-empty') &&
-    zeroExpertBadgeHtml.includes('bg-canvas!') &&
-    zeroExpertBadgeHtml.includes('text-fg-secondary!'),
-  'ProductCard empty expert row must render muted gray styling'
+  zeroExpertBadgeHtml.includes('rate-expert-stars is-empty') &&
+    zeroExpertBadgeHtml.includes('class="rate-role-ico is-expert is-muted"'),
+  'ProductCard empty expert row must render borderless muted gray icon + empty stars'
+);
+assert.equal(
+  zeroExpertBadgeHtml.includes('bg-canvas!') ||
+    zeroExpertBadgeHtml.includes('border-border-subtle!'),
+  false,
+  'ProductCard empty expert row must not render pill box background or border utilities'
 );
 assert.ok(
   zeroExpertBadgeHtml.includes('rate-stars-track') &&

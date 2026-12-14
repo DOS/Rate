@@ -8,6 +8,7 @@ import viMessages from '../../../../locales/vi.json';
 import ExpertStarRating from '../ExpertStarRating';
 import ImagePlaceholder from '../ImagePlaceholder';
 import ProductImage from '../ProductImage';
+import RatingRoleIcon from '../RatingRoleIcon';
 import StarRating from '../StarRating';
 import ThumbImage from '../ThumbImage';
 
@@ -297,7 +298,35 @@ function testExpertStarRatingGuards(): void {
     )
   );
   assert.equal(compactExpert.includes('rate-expert-stars-label'), false);
+  assert.equal(compactExpert.includes('rate-score-badge-expert'), false);
+  assert.ok(compactExpert.includes('rate-role-ico is-expert'));
   assertCleanOutput(compactExpert, 'ExpertStarRating compact single');
+}
+
+function testRatingRoleIconGuards(): void {
+  // Invalid runtime kind falls back to user; non-boolean muted does not add is-muted.
+  const badKind = renderToStaticMarkup(
+    React.createElement(RatingRoleIcon, {
+      kind: 'admin" onclick="alert(1)' as unknown as 'user',
+      muted: 'yes' as unknown as boolean,
+      className: 'custom\u0000-role\uD800\u001F',
+    })
+  );
+  assert.ok(badKind.includes('class="rate-role-ico is-user custom-role"'));
+  assert.equal(badKind.includes('is-muted'), false);
+  assert.equal(badKind.includes('onclick'), false);
+  assert.equal(extractAttr(badKind, 'aria-hidden'), 'true');
+  assertCleanOutput(badKind, 'RatingRoleIcon bad kind');
+
+  const mutedExpert = renderToStaticMarkup(
+    React.createElement(RatingRoleIcon, {
+      kind: 'expert',
+      muted: true,
+      className: '\u0000\uDC00   ',
+    })
+  );
+  assert.ok(mutedExpert.includes('class="rate-role-ico is-expert is-muted"'));
+  assertCleanOutput(mutedExpert, 'RatingRoleIcon muted expert');
 }
 
 function testProductImageGuards(): void {
@@ -498,6 +527,7 @@ function testImagePlaceholderGuards(): void {
 
 testStarRatingGuards();
 testExpertStarRatingGuards();
+testRatingRoleIconGuards();
 testProductImageGuards();
 testThumbImageGuards();
 testImagePlaceholderGuards();

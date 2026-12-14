@@ -12,6 +12,7 @@ const styleDir = join(
   dirname(fileURLToPath(import.meta.url)),
   '../../../app/style/scss'
 );
+const tailwindCss = readFileSync(join(styleDir, '..', 'tailwind.css'), 'utf8');
 const custom = readFileSync(join(styleDir, '_custom.scss'), 'utf8');
 const style = readFileSync(join(styleDir, 'style.scss'), 'utf8');
 const theme = readFileSync(join(styleDir, '_theme.scss'), 'utf8');
@@ -58,6 +59,23 @@ assert.match(
   theme,
   /:root\[data-bs-theme='dark'\]\s*\{[\s\S]*?\.rate-score-badge-expert\s*\{[\s\S]*?color:\s*var\(--rate-ink-expert\);[\s\S]*?background-color:\s*var\(--rate-score-expert-bg\);/,
   'dark theme must style .rate-score-badge-expert with dark expert ink and background tokens'
+);
+
+// 4. Borderless inline .rate-expert-stars and role icon chip tokens (DOS/Rate#3838).
+assert.match(
+  tailwindCss,
+  /\.rate-expert-stars\s*\{[\s\S]*?display:\s*inline-flex;[\s\S]*?padding:\s*0;[\s\S]*?background-color:\s*transparent;[\s\S]*?border:\s*0;/,
+  'tailwind.css must define .rate-expert-stars as borderless transparent inline-flex'
+);
+assert.match(
+  tailwindCss,
+  /\.rate-role-ico\.is-user\s*\{[\s\S]*?color:\s*var\(--rate-ink-success\);[\s\S]*?\.rate-role-ico\.is-expert\s*\{[\s\S]*?color:\s*var\(--rate-ink-expert\);[\s\S]*?\.rate-role-ico\.is-muted\s*\{[\s\S]*?color:\s*var\(--rate-fg-muted\);/,
+  'tailwind.css must style .rate-role-ico for user, expert, and muted states'
+);
+assert.match(
+  tailwindCss,
+  /:root\[data-bs-theme='dark'\]\s*\.rate-expert-stars[\s\S]*?background-color:\s*transparent;[\s\S]*?border:\s*0;/,
+  'tailwind.css must keep .rate-expert-stars borderless and transparent in dark mode'
 );
 
 console.warn('badge stars ink suite passed');

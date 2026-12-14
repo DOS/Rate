@@ -591,3 +591,79 @@
 .rate-pdv-score.is-expert .rate-stars {
   --rate-star-on: var(--rate-star-expert);
 }
+
+/* Compact 18x18 role icon chip before buyer and expert 5-star rows (DOS/Rate#3838),
+   matching Product Detail .rate-pdv-role-ico visual language. */
+.rate-role-ico {
+  display: inline-block;
+  box-sizing: border-box;
+  width: 18px;
+  height: 18px;
+  padding: 3.5px;
+  border-radius: 5px;
+  flex-shrink: 0;
+}
+.rate-role-ico.is-user {
+  background-color: rgba(0, 182, 122, 0.14);
+  color: var(--rate-ink-success);
+}
+.rate-role-ico.is-expert {
+  background-color: rgba(99, 102, 241, 0.15);
+  color: var(--rate-ink-expert);
+}
+.rate-role-ico.is-muted {
+  background-color: rgba(148, 163, 184, 0.16);
+  color: var(--rate-fg-muted);
+}
+
+.rate-user-stars {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+/* Borderless inline expert star rating (DOS/Rate#3838): sits cleanly beside
+   buyer stars with no outer box or pill background in rated or empty states. */
+.rate-expert-stars {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  font-size: var(--rate-text-min);
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--rate-fg-primary);
+  background-color: transparent;
+  border: 0;
+  border-radius: 0;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.rate-expert-stars.is-empty {
+  color: var(--rate-fg-secondary);
+  font-weight: 400;
+}
+:root[data-bs-theme='dark'] .rate-expert-stars,
+.rate-surface-dark .rate-expert-stars {
+  color: var(--rate-fg-primary);
+  background-color: transparent;
+  border: 0;
+}
+:root[data-bs-theme='dark'] .rate-expert-stars.is-empty,
+.rate-surface-dark .rate-expert-stars.is-empty {
+  color: var(--rate-fg-secondary);
+}
+:root[data-bs-theme='dark'] .rate-expert-stars.is-empty .rate-stars-track,
+.rate-surface-dark .rate-expert-stars.is-empty .rate-stars-track {
+  color: rgba(139, 151, 168, 0.65);
+}
+
+.rate-product-card-sizes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}

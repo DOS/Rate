@@ -3292,10 +3292,10 @@ export async function ProductDetailView({
               )}
             </div>
 
-            {/* Right Persistent Sticky Sidebar (100% Server-Rendered, 0 KB client JS) */}
+            {/* Right Sidebar (100% Server-Rendered, 0 KB client JS; scrolls naturally with the page, DOS/Rate#3837) */}
             <aside
               aria-label={t('sidebarAriaLabel')}
-              className="flex min-w-0 max-w-full flex-col gap-[16px] lg:sticky lg:top-[84px]"
+              className="flex min-w-0 max-w-full flex-col gap-[16px] self-start"
               data-testid="pdv-sidebar"
             >
               {/* Card 1: Pixel-Aligned Scorebox */}
