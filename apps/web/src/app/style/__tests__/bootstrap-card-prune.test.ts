@@ -11,8 +11,13 @@ const customScssPath = join(here, '../scss/_custom.scss');
 const themeScssPath = join(here, '../scss/_theme.scss');
 const styleScssPath = join(here, '../scss/style.scss');
 const tailwindCssPath = join(here, '../tailwind.css');
+const categoryGridCssPath = join(here, '../category-grid.css');
 const webRoot = join(here, '../../../..');
 const webSrcDir = join(webRoot, 'src');
+const productCardCssPath = join(
+  webSrcDir,
+  'components/product/product-card.css'
+);
 
 function collectStyleFiles(dir: string): string[] {
   const out: string[] = [];
@@ -71,6 +76,8 @@ function main() {
   const customScss = readFileSync(customScssPath, 'utf8');
   const themeScss = readFileSync(themeScssPath, 'utf8');
   const tailwindCss = readFileSync(tailwindCssPath, 'utf8');
+  const productCardCss = readFileSync(productCardCssPath, 'utf8');
+  const categoryGridCss = readFileSync(categoryGridCssPath, 'utf8');
   const selfSrc = readFileSync(__filename, 'utf8');
 
   // 0. Zero em-dashes or en-dashes in touched files.
@@ -320,8 +327,6 @@ function main() {
     ['.rate-ink-on-dark rule', /\.rate-ink-on-dark\s*\{/],
     ['.rate-surface-dark rule', /\.rate-surface-dark,/],
     ['.rate-scoreboard-dark rule', /\.rate-scoreboard-dark\s*\{/],
-    ['.rate-product-card rule', /^\.rate-product-card\s*\{/m],
-    ['.rate-category-card rule', /^\.rate-category-card\s*\{/m],
     ['.rate-stars-sm rule', /^\.rate-stars-sm\s*\{/m],
     ['.rate-stars-md rule', /^\.rate-stars-md\s*\{/m],
     ['.rate-stars-lg rule', /^\.rate-stars-lg\s*\{/m],
@@ -339,6 +344,16 @@ function main() {
       `_custom.scss must preserve required rule ${label}`
     );
   }
+  assert.match(
+    productCardCss,
+    /^\.rate-product-card\s*\{/m,
+    'product-card.css must preserve .rate-product-card rule (route-scoped in DOS/Rate#4026)'
+  );
+  assert.match(
+    categoryGridCss,
+    /^\.rate-category-card\s*\{/m,
+    'category-grid.css must preserve .rate-category-card rule (route-scoped in DOS/Rate#4026)'
+  );
 
   // 5. Compiled _custom.scss and style.scss omit pruned _custom.scss selectors, emit zero --bs-*, and keep [data-slot='card'] & .rate-ink-on-dark.
   const compiledCustom = sass.compile(customScssPath, { style: 'compressed' });

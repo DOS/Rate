@@ -13,6 +13,7 @@ const catalogScssPath = join(scssDir, '_catalog.scss');
 const customScssPath = join(scssDir, '_custom.scss');
 const productScssPath = join(scssDir, '_product.scss');
 const themeScssPath = join(scssDir, '_theme.scss');
+const dealRadarListCssPath = join(here, '../deal-radar-list.css');
 const webRoot = join(here, '../../../..');
 const webSrcDir = join(webRoot, 'src');
 const webE2eDir = join(webRoot, 'e2e');
@@ -47,6 +48,7 @@ function main() {
   const customScss = readFileSync(customScssPath, 'utf8');
   const productScss = readFileSync(productScssPath, 'utf8');
   const themeScss = readFileSync(themeScssPath, 'utf8');
+  const dealRadarListCss = readFileSync(dealRadarListCssPath, 'utf8');
 
   // 1. Pruned dead ListingHub / unused Bootstrap selectors must stay out of style.scss.
   const prunedSelectors: ReadonlyArray<readonly [string, RegExp]> = [
@@ -312,7 +314,6 @@ function main() {
 
   for (const [label, pattern] of [
     ['.rate-export-menu', /^\.rate-export-menu\s*\{/m],
-    ['.rate-radar-list:empty', /^\.rate-radar-list:empty\s*\{/m],
     [
       '.rate-surface-dark .rate-chip-btn.is-active',
       /^\.rate-surface-dark\s+\.rate-chip-btn\.is-active\s*\{/m,
@@ -324,6 +325,11 @@ function main() {
       `_custom.scss must preserve shared cross-route rule ${label}`
     );
   }
+  assert.match(
+    dealRadarListCss,
+    /^\.rate-radar-list:empty\s*\{/m,
+    'deal-radar-list.css must preserve .rate-radar-list:empty rule (route-scoped in DOS/Rate#4026)'
+  );
 
   for (const [label, pattern] of [
     [':root[data-bs-theme=dark]', /:root\[data-bs-theme='dark'\]\s*\{/],
@@ -382,8 +388,8 @@ function main() {
   const compiledBytes = Buffer.byteLength(compiled.css, 'utf8');
   const compiledProductBytes = Buffer.byteLength(compiledProduct.css, 'utf8');
   assert.ok(
-    compiledBytes > 10000 && compiledBytes < 36000,
-    `compiled style.scss (${compiledBytes} B) must stay non-empty and under route-scoped ceiling (36,000 B vs 44,788 B pre-#3893 and 69,728 B pre-#3869)`
+    compiledBytes > 10000 && compiledBytes <= 27500,
+    `compiled style.scss (${compiledBytes} B) must stay non-empty and under route-scoped ceiling (27,500 B vs 36,000 B pre-#4026, 44,788 B pre-#3893, and 69,728 B pre-#3869)`
   );
   assert.ok(
     compiledProductBytes > 5000 && compiledProductBytes <= 19000,

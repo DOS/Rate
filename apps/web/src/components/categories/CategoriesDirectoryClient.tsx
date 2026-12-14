@@ -1,5 +1,6 @@
 'use client';
 
+import '@/app/style/category-grid.css';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CategoryGroupIcon,

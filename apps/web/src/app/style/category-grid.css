@@ -1,0 +1,122 @@
+/* Route-scoped category directory grid styles (DOS/Rate#4026).
+ * Imported only by apps/web/src/app/[locale]/page.tsx and
+ * apps/web/src/components/categories/CategoriesDirectoryClient.tsx so other
+ * routes do not download category-grid CSS.
+ */
+
+/* Category directory grid (shared by / and /categories; home-only sections
+ * live in apps/web/src/app/style/home.css, DOS/Rate#3893).
+ */
+.rate-category-grid {
+  display: grid;
+  grid-template-columns: repeat(1, minmax(0, 1fr));
+  gap: 0.875rem;
+}
+
+@media (min-width: 576px) {
+  .rate-category-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 992px) {
+  .rate-category-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1200px) {
+  .rate-category-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+/* Home and directory category tiles: the whole tile is one link. */
+.rate-category-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  height: 100%;
+  padding: 1rem 1.125rem;
+  color: inherit;
+  text-decoration: none;
+}
+
+.rate-category-card:hover .rate-category-card-cta {
+  gap: 0.6rem;
+}
+
+.rate-category-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.625rem;
+  margin-bottom: 0.625rem;
+}
+
+.rate-category-card-head {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 0.625rem;
+  min-width: 0;
+}
+
+.rate-category-card-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  font-size: 1.125rem;
+  color: var(--rate-crimson-text);
+  background-color: var(--rate-brand-bg);
+  border-radius: 8px;
+}
+
+.rate-category-card-count {
+  flex-shrink: 0;
+  font-size: var(--rate-text-min);
+  font-weight: 600;
+  color: var(--rate-fg-paragraph);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.rate-category-card-count.is-empty {
+  color: var(--rate-fg-muted);
+}
+
+.rate-category-card-title {
+  min-width: 0;
+  margin: 0;
+  font-size: 0.98rem;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--rate-fg-primary);
+  overflow-wrap: anywhere;
+}
+
+.rate-category-card-desc {
+  display: -webkit-box;
+  margin: 0 0 0.75rem;
+  overflow: hidden;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  color: var(--rate-fg-paragraph);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.rate-category-card-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: auto;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--rate-crimson-text);
+  white-space: nowrap;
+  transition: gap 0.15s ease;
+}

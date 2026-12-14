@@ -1,3 +1,4 @@
+import '@/app/style/deal-radar-list.css';
 import '@/app/style/scss/catalog.scss';
 import { Suspense } from 'react';
 import {

@@ -1,5 +1,6 @@
 'use client';
 
+import '@/app/style/deal-radar-list.css';
 import {
   Suspense,
   useCallback,
