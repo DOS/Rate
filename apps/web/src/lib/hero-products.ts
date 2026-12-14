@@ -7,14 +7,21 @@ import {
 import {
   getMasterProductCategorySlug,
   isCanonicalCategorySlug,
+  isImageUrl,
   resolveListingPriceCurrency,
   usableImageUrls,
 } from './rate-domain-core';
 import { leaderboardSpecsOnly } from './leaderboard-engine';
 import {
+  localizedDealProductName,
   resolveDisplayTitleCategorySlug,
   type DisplayTitleCategory,
 } from './product-display-title';
+import type {
+  CrossPlatformDealRadarItem,
+  CrossPlatformDealRadarResponse,
+  CrossPlatformPriceSpreadItem,
+} from './deal-radar-client';
 
 /**
  * The product fields the hero search box shows, filters on and links with.
@@ -100,11 +107,45 @@ function sanitizeOptionalSpecText(
   return cleaned || undefined;
 }
 
-const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
-  Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+const isPlainRecord = (value: unknown): value is Record<string, unknown> => {
+  if (value === null || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    if (Array.isArray(value)) return false;
+  } catch {
+    return false;
+  }
+  let proto: unknown;
+  try {
+    proto = Object.getPrototypeOf(value);
+  } catch {
+    return false;
+  }
+  if (proto === Object.prototype || proto === null) {
+    return true;
+  }
+  if (typeof proto === 'object') {
+    try {
+      return (
+        Object.getPrototypeOf(proto) === Object.prototype &&
+        !Object.hasOwn(proto, 'constructor')
+      );
+    } catch {
+      return false;
+    }
+  }
+  return false;
+};
 
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+  try {
+    return Object.prototype.hasOwnProperty.call(obj, key)
+      ? obj[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function ownCategorySlugSnapshot(
@@ -662,26 +703,416 @@ export function withScoringSpecs<T extends MasterProduct>(
   };
 }
 
+const UNSAFE_RECORD_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+function copyNonEmptyOwnRecord(
+  value: unknown
+): Record<string, unknown> | undefined {
+  if (!isPlainRecord(value)) return undefined;
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return undefined;
+  }
+  const out: Record<string, unknown> = {};
+  let hasAny = false;
+  for (const key of keys) {
+    if (UNSAFE_RECORD_KEYS.has(key)) continue;
+    const entry = ownProp(value, key);
+    if (entry === undefined) continue;
+    out[key] = entry;
+    hasAny = true;
+  }
+  return hasAny ? out : undefined;
+}
+
+function normalizeNonNegativeInt(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : 0;
+}
+
+function sanitizeRadarCurrency(value: unknown): 'VND' | 'PCT' | undefined {
+  return value === 'VND' || value === 'PCT' ? value : undefined;
+}
+
+function sanitizeRadarVariantKey(value: unknown): string | null | undefined {
+  if (value === null) return null;
+  if (typeof value === 'string') {
+    const trimmed = value.replace(/\p{Cc}+/gu, '').trim();
+    return trimmed || undefined;
+  }
+  return undefined;
+}
+
 /**
- * A row for the Deal Finder (DOS/Rate#3158): withLeaderboardRow, plus the
- * metadata currency it ranks by. The Deal Finder resolves a row's currency
- * from `metadata.currency` before its category, and the leaderboard row keeps
- * only `category_slug` in the metadata.
+ * Ultra-slim catalog row for `/deals` (DOS/Rate#3158, DOS/Rate#4017).
+ *
+ * Unlike `withLeaderboardRow` / `withScoringSpecs`, this keeps ONLY the fields
+ * actually read by `scoreDealRow`, `DealFinderWorkspace`, `DealFinderSsrFacade`,
+ * `deals-export`, and `e2e/perf-budget-production.spec.ts` (`model_key`).
+ * `/deals/page.tsx` runs `withFormattedDisplayName` before `withDealRow`, so
+ * prose spec sheets, `key_specs`, `colors`, `item_variants`, hardware specs,
+ * `spec_provenance`, and timestamps are never needed on the client.
  */
-export function withDealRow<T extends MasterProduct>(
-  p: T
-): WithoutSpecSheet<T> {
-  const row = withLeaderboardRow(p);
-  const rawMeta = isPlainRecord(p) ? ownProp(p, 'metadata') : undefined;
-  const currency = isPlainRecord(rawMeta)
+export function withDealRow<T extends MasterProduct>(p: T): T {
+  const record = isPlainRecord(p) ? p : {};
+  const id = ownProp(record, 'id');
+  const categoryId = ownProp(record, 'category_id');
+  const brand = ownProp(record, 'brand');
+  const model = ownProp(record, 'model');
+  const modelKey = ownProp(record, 'model_key');
+  const name = ownProp(record, 'name');
+  const slug = ownProp(record, 'slug');
+  const rawItemSlug = ownProp(record, 'item_slug');
+  const itemSlug =
+    typeof rawItemSlug === 'string' && rawItemSlug.trim()
+      ? rawItemSlug.trim()
+      : undefined;
+  const rawThumbnail = ownProp(record, 'thumbnail');
+  const hasValidThumbnail =
+    typeof rawThumbnail === 'string' && isImageUrl(rawThumbnail);
+  const thumbnail = hasValidThumbnail ? rawThumbnail.trim() : null;
+  const rawImages = ownProp(record, 'images');
+  const images = hasValidThumbnail
+    ? []
+    : usableImageUrls(Array.isArray(rawImages) ? rawImages : undefined).slice(
+        0,
+        1
+      );
+  const minPrice = ownProp(record, 'min_price');
+  const maxPrice = ownProp(record, 'max_price');
+  const merchantCount = ownProp(record, 'merchant_count');
+  const totalReviews = ownProp(record, 'total_reviews');
+  const averageRating = ownProp(record, 'average_rating');
+  const ratingScore = ownProp(record, 'rating_score');
+  const userRatingWeighted = ownProp(record, 'user_rating_weighted');
+  const authenticReviews = ownProp(record, 'authentic_review_count');
+  const expertRating = ownProp(record, 'expert_rating');
+  const expertCriteriaScores = copyNonEmptyOwnRecord(
+    ownProp(record, 'expert_criteria_scores')
+  );
+  const criteriaScores = copyNonEmptyOwnRecord(
+    ownProp(record, 'criteria_scores')
+  );
+  const entityType = sanitizeHeroEntityType(ownProp(record, 'entity_type'));
+  const rawMeta = ownProp(record, 'metadata');
+  const baseMeta = categorySlugOnly(rawMeta);
+  const rawCurrency = isPlainRecord(rawMeta)
     ? ownProp(rawMeta, 'currency')
     : undefined;
-  if (typeof currency !== 'string' || !currency.trim()) return row;
+  const currency = sanitizeOptionalSpecText(rawCurrency, 16);
+  const metadata = currency
+    ? {
+        ...(isPlainRecord(baseMeta) ? baseMeta : {}),
+        currency,
+      }
+    : baseMeta;
+  const specifications = categorySlugOnly(ownProp(record, 'specifications'));
+
   return {
-    ...row,
-    metadata: {
-      ...(isPlainRecord(row.metadata) ? row.metadata : {}),
-      currency,
-    },
-  } as unknown as WithoutSpecSheet<T>;
+    ...(id !== undefined ? { id } : {}),
+    ...(categoryId !== undefined ? { category_id: categoryId } : {}),
+    ...(brand !== undefined ? { brand } : {}),
+    ...(model !== undefined ? { model } : {}),
+    ...(modelKey !== undefined ? { model_key: modelKey } : {}),
+    ...(name !== undefined ? { name } : {}),
+    ...(slug !== undefined ? { slug } : {}),
+    ...(itemSlug !== undefined ? { item_slug: itemSlug } : {}),
+    thumbnail,
+    images,
+    ...(minPrice !== undefined ? { min_price: minPrice } : {}),
+    ...(maxPrice !== undefined ? { max_price: maxPrice } : {}),
+    ...(merchantCount !== undefined ? { merchant_count: merchantCount } : {}),
+    ...(totalReviews !== undefined ? { total_reviews: totalReviews } : {}),
+    ...(averageRating !== undefined ? { average_rating: averageRating } : {}),
+    ...(ratingScore !== undefined ? { rating_score: ratingScore } : {}),
+    ...(userRatingWeighted !== undefined
+      ? { user_rating_weighted: userRatingWeighted }
+      : {}),
+    ...(authenticReviews !== undefined
+      ? { authentic_review_count: authenticReviews }
+      : {}),
+    ...(expertRating !== undefined ? { expert_rating: expertRating } : {}),
+    ...(expertCriteriaScores
+      ? { expert_criteria_scores: expertCriteriaScores }
+      : {}),
+    ...(criteriaScores ? { criteria_scores: criteriaScores } : {}),
+    ...(entityType && entityType !== 'product'
+      ? { entity_type: entityType }
+      : {}),
+    metadata,
+    specifications,
+  } as unknown as T;
+}
+
+export type SlimDealRadarItem = Pick<
+  CrossPlatformDealRadarItem,
+  | 'id'
+  | 'verdict'
+  | 'productSlug'
+  | 'itemSlug'
+  | 'variantKey'
+  | 'productName'
+  | 'brand'
+  | 'categorySlug'
+  | 'productHref'
+  | 'imageUrl'
+  | 'platform'
+  | 'merchantName'
+  | 'isOfficialMall'
+  | 'currency'
+  | 'priceCurrent'
+  | 'priceOriginal'
+  | 'marketMedianPrice'
+  | 'savingsVsMedianVnd'
+  | 'savingsVsMedianPct'
+  | 'claimedDiscountPct'
+  | 'fakeMarkupPct'
+  | 'jreviewsScore10'
+>;
+
+export type SlimPriceSpreadItem = Pick<
+  CrossPlatformPriceSpreadItem,
+  | 'id'
+  | 'productSlug'
+  | 'itemSlug'
+  | 'variantKey'
+  | 'productName'
+  | 'brand'
+  | 'categorySlug'
+  | 'productHref'
+  | 'imageUrl'
+  | 'currency'
+  | 'minPrice'
+  | 'maxPrice'
+  | 'medianPrice'
+  | 'spreadVnd'
+  | 'spreadPct'
+  | 'cheapestPlatform'
+  | 'cheapestMerchantName'
+  | 'priciestPlatform'
+  | 'priciestMerchantName'
+>;
+
+export interface SlimDealRadarPayload {
+  totalClustersAnalyzed: number;
+  totalOffersAnalyzed: number;
+  genuineDeals: SlimDealRadarItem[];
+  fakeSaleTraps: SlimDealRadarItem[];
+  priceSpreadLeaders: SlimPriceSpreadItem[];
+}
+
+function slimDealRadarItem(
+  raw: unknown,
+  locale?: string | null
+): SlimDealRadarItem | null {
+  if (!isPlainRecord(raw)) return null;
+  const productName = localizedDealProductName(
+    raw as unknown as Pick<
+      CrossPlatformDealRadarItem,
+      'productName' | 'displayNames'
+    >,
+    locale
+  );
+  const rawItemSlug = ownProp(raw, 'itemSlug');
+  const itemSlug =
+    typeof rawItemSlug === 'string' && rawItemSlug.trim()
+      ? rawItemSlug.trim()
+      : undefined;
+  const variantKey = sanitizeRadarVariantKey(ownProp(raw, 'variantKey'));
+  const currency = sanitizeRadarCurrency(ownProp(raw, 'currency'));
+  const priceOriginal = ownProp(raw, 'priceOriginal');
+  const jreviewsScore10 = ownProp(raw, 'jreviewsScore10');
+
+  return {
+    id: ownProp(raw, 'id') as SlimDealRadarItem['id'],
+    verdict: ownProp(raw, 'verdict') as SlimDealRadarItem['verdict'],
+    productSlug: ownProp(
+      raw,
+      'productSlug'
+    ) as SlimDealRadarItem['productSlug'],
+    ...(itemSlug !== undefined ? { itemSlug } : {}),
+    ...(variantKey !== undefined ? { variantKey } : {}),
+    productName,
+    brand: ownProp(raw, 'brand') as SlimDealRadarItem['brand'],
+    categorySlug: ownProp(
+      raw,
+      'categorySlug'
+    ) as SlimDealRadarItem['categorySlug'],
+    productHref: ownProp(
+      raw,
+      'productHref'
+    ) as SlimDealRadarItem['productHref'],
+    imageUrl: ownProp(raw, 'imageUrl') as SlimDealRadarItem['imageUrl'],
+    platform: ownProp(raw, 'platform') as SlimDealRadarItem['platform'],
+    merchantName: ownProp(
+      raw,
+      'merchantName'
+    ) as SlimDealRadarItem['merchantName'],
+    isOfficialMall: ownProp(raw, 'isOfficialMall') === true,
+    ...(currency !== undefined ? { currency } : {}),
+    priceCurrent: ownProp(
+      raw,
+      'priceCurrent'
+    ) as SlimDealRadarItem['priceCurrent'],
+    priceOriginal: (priceOriginal !== undefined
+      ? priceOriginal
+      : null) as SlimDealRadarItem['priceOriginal'],
+    marketMedianPrice: ownProp(
+      raw,
+      'marketMedianPrice'
+    ) as SlimDealRadarItem['marketMedianPrice'],
+    savingsVsMedianVnd: ownProp(
+      raw,
+      'savingsVsMedianVnd'
+    ) as SlimDealRadarItem['savingsVsMedianVnd'],
+    savingsVsMedianPct: ownProp(
+      raw,
+      'savingsVsMedianPct'
+    ) as SlimDealRadarItem['savingsVsMedianPct'],
+    claimedDiscountPct: ownProp(
+      raw,
+      'claimedDiscountPct'
+    ) as SlimDealRadarItem['claimedDiscountPct'],
+    fakeMarkupPct: ownProp(
+      raw,
+      'fakeMarkupPct'
+    ) as SlimDealRadarItem['fakeMarkupPct'],
+    jreviewsScore10: (jreviewsScore10 !== undefined
+      ? jreviewsScore10
+      : null) as SlimDealRadarItem['jreviewsScore10'],
+  };
+}
+
+function slimDealRadarSpreadItem(
+  raw: unknown,
+  locale?: string | null
+): SlimPriceSpreadItem | null {
+  if (!isPlainRecord(raw)) return null;
+  const productName = localizedDealProductName(
+    raw as unknown as Pick<
+      CrossPlatformPriceSpreadItem,
+      'productName' | 'displayNames'
+    >,
+    locale
+  );
+  const rawItemSlug = ownProp(raw, 'itemSlug');
+  const itemSlug =
+    typeof rawItemSlug === 'string' && rawItemSlug.trim()
+      ? rawItemSlug.trim()
+      : undefined;
+  const variantKey = sanitizeRadarVariantKey(ownProp(raw, 'variantKey'));
+  const currency = sanitizeRadarCurrency(ownProp(raw, 'currency'));
+
+  return {
+    id: ownProp(raw, 'id') as SlimPriceSpreadItem['id'],
+    productSlug: ownProp(
+      raw,
+      'productSlug'
+    ) as SlimPriceSpreadItem['productSlug'],
+    ...(itemSlug !== undefined ? { itemSlug } : {}),
+    ...(variantKey !== undefined ? { variantKey } : {}),
+    productName,
+    brand: ownProp(raw, 'brand') as SlimPriceSpreadItem['brand'],
+    categorySlug: ownProp(
+      raw,
+      'categorySlug'
+    ) as SlimPriceSpreadItem['categorySlug'],
+    productHref: ownProp(
+      raw,
+      'productHref'
+    ) as SlimPriceSpreadItem['productHref'],
+    imageUrl: ownProp(raw, 'imageUrl') as SlimPriceSpreadItem['imageUrl'],
+    ...(currency !== undefined ? { currency } : {}),
+    minPrice: ownProp(raw, 'minPrice') as SlimPriceSpreadItem['minPrice'],
+    maxPrice: ownProp(raw, 'maxPrice') as SlimPriceSpreadItem['maxPrice'],
+    // Kept because `buildDealRadarCsvRows` exports the median price column for
+    // price spread rows (DOS/Rate#4017).
+    medianPrice: ownProp(
+      raw,
+      'medianPrice'
+    ) as SlimPriceSpreadItem['medianPrice'],
+    spreadVnd: ownProp(raw, 'spreadVnd') as SlimPriceSpreadItem['spreadVnd'],
+    spreadPct: ownProp(raw, 'spreadPct') as SlimPriceSpreadItem['spreadPct'],
+    cheapestPlatform: ownProp(
+      raw,
+      'cheapestPlatform'
+    ) as SlimPriceSpreadItem['cheapestPlatform'],
+    cheapestMerchantName: ownProp(
+      raw,
+      'cheapestMerchantName'
+    ) as SlimPriceSpreadItem['cheapestMerchantName'],
+    priciestPlatform: ownProp(
+      raw,
+      'priciestPlatform'
+    ) as SlimPriceSpreadItem['priciestPlatform'],
+    priciestMerchantName: ownProp(
+      raw,
+      'priciestMerchantName'
+    ) as SlimPriceSpreadItem['priciestMerchantName'],
+  };
+}
+
+/**
+ * Slims a `CrossPlatformDealRadarResponse` for the `/deals` page Flight payload
+ * (DOS/Rate#4017): pre-resolves `productName` for the active locale and strips
+ * unused fields (`displayNames`, `explanationVi`, `offerUrl`, `cheapestOfferUrl`,
+ * `merchantId`, `verdictBadgeVi`, `marketMinPrice`, `marketMaxPrice`,
+ * `merchantRiskScore`, `marketOfferCount`, `platformCount`, `offerCount`, plus
+ * unused top-level metadata) while preserving every field read by
+ * `DealFinderSsrFacade`, `DealFinderWorkspace`, `deal-radar-client`,
+ * `deal-radar-store-filter`, and `deals-export` (exact MD/CSV parity and ranked
+ * JSON parity; Deal Radar JSON downloads backfill sanitized defaults for the
+ * omitted non-UI fields via `sanitizeRadarDealItem`/`sanitizeRadarSpreadItem`).
+ */
+export function slimDealRadarForDealsPage(
+  radar: CrossPlatformDealRadarResponse | null | undefined,
+  locale?: string | null
+): CrossPlatformDealRadarResponse | null {
+  if (!isPlainRecord(radar)) return null;
+  const rawGenuine = ownProp(radar, 'genuineDeals');
+  const rawTraps = ownProp(radar, 'fakeSaleTraps');
+  const rawSpreads = ownProp(radar, 'priceSpreadLeaders');
+
+  const genuineDeals: SlimDealRadarItem[] = [];
+  if (Array.isArray(rawGenuine)) {
+    for (const item of rawGenuine) {
+      const slim = slimDealRadarItem(item, locale);
+      if (slim) genuineDeals.push(slim);
+    }
+  }
+  const fakeSaleTraps: SlimDealRadarItem[] = [];
+  if (Array.isArray(rawTraps)) {
+    for (const item of rawTraps) {
+      const slim = slimDealRadarItem(item, locale);
+      if (slim) fakeSaleTraps.push(slim);
+    }
+  }
+  const priceSpreadLeaders: SlimPriceSpreadItem[] = [];
+  if (Array.isArray(rawSpreads)) {
+    for (const item of rawSpreads) {
+      const slim = slimDealRadarSpreadItem(item, locale);
+      if (slim) priceSpreadLeaders.push(slim);
+    }
+  }
+
+  const payload: SlimDealRadarPayload = {
+    totalClustersAnalyzed: normalizeNonNegativeInt(
+      ownProp(radar, 'totalClustersAnalyzed')
+    ),
+    totalOffersAnalyzed: normalizeNonNegativeInt(
+      ownProp(radar, 'totalOffersAnalyzed')
+    ),
+    genuineDeals,
+    fakeSaleTraps,
+    priceSpreadLeaders,
+  };
+
+  return payload as unknown as CrossPlatformDealRadarResponse;
 }

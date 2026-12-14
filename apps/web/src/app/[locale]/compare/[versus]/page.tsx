@@ -52,7 +52,8 @@ import { Select } from '@/components/ui/select';
 import PageShell from '../../components/page-shell';
 import LazyCompareWorkspace from '@/components/compare/LazyCompareWorkspace';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
-import VersusInteractiveScoreboard from '@/components/compare/VersusInteractiveScoreboard';
+import { LazyVersusInteractiveScoreboard as VersusInteractiveScoreboard } from '@/components/compare/LazyVersusInteractiveScoreboard';
+import VersusScoreboardSsrFacade from '@/components/compare/VersusScoreboardSsrFacade';
 import { LazyVersusMatchupSwitcher as VersusMatchupSwitcher } from '@/components/compare/LazyVersusMatchupSwitcher';
 import ClientMessages from '@/components/providers/ClientMessages';
 import JsonLd from '@/components/seo/JsonLd';
@@ -809,6 +810,13 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
               scoreA={scoreA}
               scoreB={scoreB}
               locale={locale}
+              ssrFallback={
+                <VersusScoreboardSsrFacade
+                  scoreA={scoreA}
+                  scoreB={scoreB}
+                  locale={locale}
+                />
+              }
             />
 
             {canLaunchSwitcherFacade && (

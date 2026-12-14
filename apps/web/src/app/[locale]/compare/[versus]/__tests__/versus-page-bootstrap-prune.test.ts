@@ -520,13 +520,26 @@ async function main() {
           ),
       };
     }
-    if (req === '@/components/compare/VersusInteractiveScoreboard') {
+    if (
+      req === '@/components/compare/LazyVersusInteractiveScoreboard' ||
+      req === '@/components/compare/VersusInteractiveScoreboard'
+    ) {
+      const Stub = ({
+        ssrFallback,
+        children,
+      }: {
+        ssrFallback?: React.ReactNode;
+        children?: React.ReactNode;
+      }) =>
+        React.createElement(
+          'div',
+          { 'data-testid': 'versus-scoreboard-stub' },
+          ssrFallback ?? children
+        );
       return {
         __esModule: true,
-        default: () =>
-          React.createElement('div', {
-            'data-testid': 'versus-scoreboard-stub',
-          }),
+        default: Stub,
+        LazyVersusInteractiveScoreboard: Stub,
       };
     }
     if (
@@ -616,6 +629,18 @@ async function main() {
       assert.ok(
         html.includes('data-testid="versus-scoreboard-stub"'),
         `${locale}: renders VersusInteractiveScoreboard`
+      );
+      assert.ok(
+        html.includes('data-testid="versus-verdict"'),
+        `${locale}: renders scoreboard SSR facade verdict`
+      );
+      assert.ok(
+        html.includes('rate-scoreboard-dark'),
+        `${locale}: renders scoreboard SSR facade dark card`
+      );
+      assert.ok(
+        html.includes('data-testid="versus-radar-row"'),
+        `${locale}: renders scoreboard SSR facade radar row`
       );
       assert.ok(
         html.includes('data-testid="versus-switcher-stub"'),
@@ -742,6 +767,86 @@ async function main() {
     versusPageSrc,
     /import\s+\{\s*LazyVersusMatchupSwitcher\s+as\s+VersusMatchupSwitcher\s*\}\s+from\s+['"]@\/components\/compare\/LazyVersusMatchupSwitcher['"];/,
     'compare/[versus]/page.tsx must alias LazyVersusMatchupSwitcher as VersusMatchupSwitcher'
+  );
+  // Code-split boundary for VersusInteractiveScoreboard (DOS/Rate#4019).
+  const lazyScoreboardSrc = readFileSync(
+    join(webSrcDir, 'components/compare/LazyVersusInteractiveScoreboard.tsx'),
+    'utf8'
+  );
+  const scoreboardFacadeSrc = readFileSync(
+    join(webSrcDir, 'components/compare/VersusScoreboardSsrFacade.tsx'),
+    'utf8'
+  );
+  assert.doesNotMatch(
+    versusPageSrc,
+    /import\s+(?!type\b)[^;]*from\s+['"]@\/components\/compare\/VersusInteractiveScoreboard['"]/,
+    'compare/[versus]/page.tsx must not statically import VersusInteractiveScoreboard'
+  );
+  assert.match(
+    versusPageSrc,
+    /import\s+\{\s*LazyVersusInteractiveScoreboard\s+as\s+VersusInteractiveScoreboard\s*\}\s+from\s+['"]@\/components\/compare\/LazyVersusInteractiveScoreboard['"];/,
+    'compare/[versus]/page.tsx must alias LazyVersusInteractiveScoreboard as VersusInteractiveScoreboard'
+  );
+  assert.match(
+    versusPageSrc,
+    /import\s+VersusScoreboardSsrFacade\s+from\s+['"]@\/components\/compare\/VersusScoreboardSsrFacade['"];/,
+    'compare/[versus]/page.tsx must import VersusScoreboardSsrFacade'
+  );
+  assert.match(
+    versusPageSrc,
+    /ssrFallback=\{\s*<VersusScoreboardSsrFacade/,
+    'compare/[versus]/page.tsx must pass VersusScoreboardSsrFacade as ssrFallback'
+  );
+  assert.equal(
+    /[\u2013\u2014]/.test(lazyScoreboardSrc),
+    false,
+    'LazyVersusInteractiveScoreboard.tsx must contain zero em-dashes or en-dashes'
+  );
+  assert.equal(
+    /[\u2013\u2014]/.test(scoreboardFacadeSrc),
+    false,
+    'VersusScoreboardSsrFacade.tsx must contain zero em-dashes or en-dashes'
+  );
+  assert.equal(
+    /^['"]use client['"];/m.test(scoreboardFacadeSrc),
+    false,
+    'VersusScoreboardSsrFacade.tsx must remain a pure Server Component'
+  );
+  assert.match(
+    lazyScoreboardSrc,
+    /^['"]use client['"];/,
+    'LazyVersusInteractiveScoreboard.tsx must start with "use client"'
+  );
+  const lazyScoreboardRuntimeImports: string[] = [];
+  for (const m of lazyScoreboardSrc.matchAll(
+    /^import\s+(?!type\b)[^;]+?\s+from\s+['"]([^'"]+)['"];/gm
+  )) {
+    lazyScoreboardRuntimeImports.push(m[1]!);
+  }
+  assert.deepEqual(
+    lazyScoreboardRuntimeImports,
+    ['react'],
+    'LazyVersusInteractiveScoreboard.tsx must keep strictly React-only runtime imports'
+  );
+  assert.match(
+    lazyScoreboardSrc,
+    /React\.lazy\(/,
+    'LazyVersusInteractiveScoreboard.tsx must use React.lazy'
+  );
+  assert.match(
+    lazyScoreboardSrc,
+    /import\(['"]\.\/VersusInteractiveScoreboard['"]\)/,
+    'LazyVersusInteractiveScoreboard.tsx must dynamically import ./VersusInteractiveScoreboard'
+  );
+  assert.doesNotMatch(
+    lazyScoreboardSrc,
+    /from\s+['"]next\/dynamic['"]|import\(\s*['"]next\/dynamic['"]\s*\)/,
+    'LazyVersusInteractiveScoreboard.tsx must not import next/dynamic'
+  );
+  assert.match(
+    lazyScoreboardSrc,
+    /getDerivedStateFromError/,
+    'LazyVersusInteractiveScoreboard.tsx must include a local ErrorBoundary'
   );
   assert.match(
     lazySwitcherSrc,

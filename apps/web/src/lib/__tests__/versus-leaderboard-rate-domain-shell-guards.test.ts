@@ -629,8 +629,8 @@ describe('Versus & leaderboard client helpers rate-domain-shell migration (DOS/R
     for (const expectedHop of [
       'lib/leaderboard-engine.ts',
       'lib/use-case-weights.ts',
-      'lib/deal-radar.ts',
-      'lib/item-canonical-href.ts',
+      'lib/deal-radar-client.ts',
+      'lib/deal-radar-format.ts',
       'lib/rate-domain-shell.ts',
     ]) {
       assert.ok(
@@ -638,6 +638,11 @@ describe('Versus & leaderboard client helpers rate-domain-shell migration (DOS/R
         `VersusInteractiveScoreboard transitive walk must traverse ${expectedHop}`
       );
     }
+    assert.equal(
+      scoreboardGraph.visitedRelPaths.has('lib/deal-radar.ts'),
+      false,
+      'VersusInteractiveScoreboard must not pull lib/deal-radar.ts at runtime'
+    );
     assert.equal(
       scoreboardGraph.visitedRelPaths.has('lib/item-directory.ts'),
       false,

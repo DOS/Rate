@@ -3,7 +3,7 @@ import JsonLd from '@/components/seo/JsonLd';
 import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { IntentLink } from '@/components/elementary/IntentLink';
-import { withDealRow } from '@/lib/hero-products';
+import { slimDealRadarForDealsPage, withDealRow } from '@/lib/hero-products';
 import type { MasterProduct } from '@repo/shared-data';
 import {
   getCachedMasterProducts,
@@ -306,6 +306,7 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
       })
     )
   );
+  const slimDealRadar = slimDealRadarForDealsPage(dealRadar, lang);
 
   return (
     <ClientMessages scope="deals">
@@ -378,12 +379,12 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
 
             <LazyDealFinderWorkspace
               products={dealProducts}
-              dealRadar={dealRadar}
+              dealRadar={slimDealRadar}
               initialUrlState={initialUrlState}
               ssrFallback={
                 <DealFinderSsrFacade
                   products={dealProducts}
-                  dealRadar={dealRadar}
+                  dealRadar={slimDealRadar}
                   initialUrlState={initialUrlState}
                 />
               }

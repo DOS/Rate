@@ -89,7 +89,13 @@ import ContentText from '@/components/elementary/ContentText';
 import { localizeSpecValue } from '@/lib/spec-localizer';
 import { contentLang } from '@/lib/content-lang';
 import JsonLd from '@/components/seo/JsonLd';
-import { pageOpenGraph, siteJsonLd } from '@/lib/seo';
+import {
+  buildHreflangAlternates,
+  defaultTwitterCard,
+  pageOpenGraph,
+  siteJsonLd,
+} from '@/lib/seo';
+import { normalizeRateLocale } from '@/lib/rate-i18n';
 import {
   getMasterProductCategorySlug,
   productImageUrl,
@@ -124,14 +130,26 @@ export async function generateMetadata({
   params: Promise<{ locale: string }>;
 }): Promise<Metadata> {
   const { locale } = await params;
-  const tSeo = await getTranslations({ locale, namespace: 'rate.seo' });
+  const lang = normalizeRateLocale(locale);
+  const tSeo = await getTranslations({ locale: lang, namespace: 'rate.seo' });
+  const title = tSeo('siteTitle');
+  const description = tSeo('siteDescription');
+  const alternates = buildHreflangAlternates('/');
+  const openGraph = {
+    ...pageOpenGraph(lang, alternates.canonical),
+    title,
+    description,
+  };
   return {
-    title: tSeo('siteTitle'),
-    description: tSeo('siteDescription'),
-    alternates: {
-      canonical: 'https://rate.vn',
+    title,
+    description,
+    alternates,
+    openGraph,
+    twitter: {
+      ...defaultTwitterCard(openGraph.images[0]),
+      title,
+      description,
     },
-    openGraph: pageOpenGraph(locale, 'https://rate.vn'),
   };
 }
 

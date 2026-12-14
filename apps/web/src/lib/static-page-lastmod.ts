@@ -14,6 +14,7 @@ const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const STATIC_PAGE_ENTRIES: readonly (readonly [string, string])[] = [
   ['/inspect', '2026-12-04'],
   ['/developers', '2026-12-04'],
+  ['/rewards', '2026-12-14'],
   ['/about-us', '2026-12-04'],
   ['/faq', '2026-12-04'],
   ['/privacy-policy', '2026-12-04'],
