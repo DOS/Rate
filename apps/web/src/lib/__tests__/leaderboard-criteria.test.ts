@@ -54,10 +54,6 @@ import VersusInteractiveScoreboard, {
   sanitizeVersusPriceVnd,
 } from '../../components/compare/VersusInteractiveScoreboard';
 import DealFinderWorkspace, {
-  buildDealCsvRow,
-  buildDealRadarCsvRows,
-  buildDealRadarMarkdown,
-  buildDealsMarkdown,
   filterValidRadarDeals,
   filterValidRadarSpreads,
   formatDealRadarPriceVnd,
@@ -66,6 +62,12 @@ import DealFinderWorkspace, {
   sanitizeDealFinderBudgetVnd,
   sanitizeDealRadarPriceVnd,
 } from '../../components/deals/DealFinderWorkspace';
+import {
+  buildDealCsvRow,
+  buildDealRadarCsvRows,
+  buildDealRadarMarkdown,
+  buildDealsMarkdown,
+} from '../../components/deals/deals-export';
 import CategoryCatalogToolbar, {
   buildCatalogCsvHeaders,
   buildCatalogCsvRow,
@@ -710,7 +712,7 @@ test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar 
     'components/leaderboard/CategoryCatalogToolbar.tsx',
     'components/leaderboard/ProductSpecsExportToolbar.tsx',
     'components/leaderboard/ProductShareAuditButton.tsx',
-    'components/deals/DealFinderWorkspace.tsx',
+    'components/deals/deals-export.ts',
   ] as const;
 
   const findCallArgumentLists = (source: string, fnName: string): string[] => {
@@ -769,7 +771,9 @@ test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar 
 
   for (const relPath of radarLocaleFiles) {
     const rawSrc = fs.readFileSync(path.join(webSrcDir, relPath), 'utf8');
-    assert.match(rawSrc, /\buseLocale\b/, `${relPath} must read useLocale()`);
+    if (relPath.endsWith('.tsx')) {
+      assert.match(rawSrc, /\buseLocale\b/, `${relPath} must read useLocale()`);
+    }
     const src =
       relPath === 'components/leaderboard/LeaderboardExplorer.tsx'
         ? `${rawSrc}\n${leaderboardExportSrc}`

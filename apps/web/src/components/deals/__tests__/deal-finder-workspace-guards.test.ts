@@ -4,12 +4,6 @@ import type { MasterProduct } from '@repo/shared-data';
 
 import {
   availableDealPersonas,
-  buildDealCsvRow,
-  buildDealJsonItem,
-  buildDealRadarCsvRows,
-  buildDealRadarMarkdown,
-  buildDealsMarkdown,
-  copyDealFinderTextWithClipboard,
   filterValidRadarDeals,
   filterValidRadarSpreads,
   formatDealPersonaScore,
@@ -34,9 +28,17 @@ import {
   sanitizeDealRadarPriceVnd,
   sanitizeRadarDealItem,
   sanitizeRadarSpreadItem,
+} from '../DealFinderWorkspace';
+import {
+  buildDealCsvRow,
+  buildDealJsonItem,
+  buildDealRadarCsvRows,
+  buildDealRadarMarkdown,
+  buildDealsMarkdown,
+  copyDealFinderTextWithClipboard,
   triggerDealFinderDownload,
   type DealFinderDownloadAnchorLike,
-} from '../DealFinderWorkspace';
+} from '../deals-export';
 import {
   EMPTY_RADAR_SIGNAL,
   type CrossPlatformDealRadarItem,

@@ -27,11 +27,11 @@ import {
 } from '../locale-format';
 import { leaderboardCriteriaForCategory } from '../leaderboard-engine';
 import { isCanonicalTrayCategorySlug } from '../../components/compare/compare-tray';
+import { rankProductsForDealFinder } from '../../components/deals/DealFinderWorkspace';
 import {
   buildDealCsvRow,
   buildDealJsonItem,
-  rankProductsForDealFinder,
-} from '../../components/deals/DealFinderWorkspace';
+} from '../../components/deals/deals-export';
 import { parseProductsFilterBounds } from '../../server/rate/api-handler';
 import { buildRateOpenApiSpec } from '../../server/rate/openapi';
 import {

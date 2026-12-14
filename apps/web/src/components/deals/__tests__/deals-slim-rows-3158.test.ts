@@ -179,7 +179,10 @@ function ranked(
   options: Parameters<typeof rankProductsForDealFinder>[1]
 ) {
   return rankProductsForDealFinder(rows, options).map((item) => {
-    const { product: _product, ...rest } = item as Record<string, unknown>;
+    const { product: _product, ...rest } = item as unknown as Record<
+      string,
+      unknown
+    >;
     return rest;
   });
 }

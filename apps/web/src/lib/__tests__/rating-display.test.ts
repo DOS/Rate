@@ -504,11 +504,10 @@ void (async () => {
     await import('../../components/leaderboard/CategoryCatalogToolbar');
   const { buildLeaderboardJsonItem, formatLeaderboardActiveScore } =
     await import('../../components/leaderboard/LeaderboardExplorer');
-  const {
-    buildDealJsonItem,
-    formatDealPersonaScore,
-    rankProductsForDealFinder,
-  } = await import('../../components/deals/DealFinderWorkspace');
+  const { formatDealPersonaScore, rankProductsForDealFinder } =
+    await import('../../components/deals/DealFinderWorkspace');
+  const { buildDealJsonItem } =
+    await import('../../components/deals/deals-export');
   const { buildLeaderboardItemListElements } =
     await import('../leaderboard-engine');
 

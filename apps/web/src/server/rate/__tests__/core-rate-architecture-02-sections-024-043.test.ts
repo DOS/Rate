@@ -830,6 +830,10 @@ async function runPart02() {
     ),
     'utf8'
   );
+  const dealFinderRadarExportSrc = fs.readFileSync(
+    path.join(repoRoot, 'apps/web/src/components/deals/deals-export.ts'),
+    'utf8'
+  );
 
   const dealsPageRadarLimitSrc = fs.readFileSync(
     path.join(repoRoot, 'apps/web/src/app/[locale]/deals/page.tsx'),
@@ -838,9 +842,10 @@ async function runPart02() {
 
   assert.ok(
     dealFinderRadarCardSrc.includes('RadarBadge') &&
-      dealFinderRadarCardSrc.includes('RADAR_CSV_HEADERS') &&
-      dealFinderRadarCardSrc.includes('radarMarkdownCell') &&
-      dealFinderRadarCardSrc.includes('dealRadar: radarExportFields'),
+      dealFinderRadarCardSrc.includes("import('./deals-export')") &&
+      dealFinderRadarExportSrc.includes('RADAR_CSV_HEADERS') &&
+      dealFinderRadarExportSrc.includes('radarMarkdownCell') &&
+      dealFinderRadarExportSrc.includes('dealRadar: radarExportFields'),
     'DealFinderWorkspace ranked cards and exports must carry the per-product Radar (#116)'
   );
 
