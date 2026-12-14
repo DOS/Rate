@@ -48,6 +48,11 @@ function collectNonTestSourceFiles(dir: string): string[] {
   return out;
 }
 
+function hasCompiledSelector(css: string, selector: string): boolean {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`${escaped}(?![a-zA-Z0-9_-])`).test(css);
+}
+
 describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869)', () => {
   it('configures Turbopack-safe cssChunking in next.config.mjs (strict on webpack, loose on Turbopack)', () => {
     const nextConfig = readFileSync(nextConfigPath, 'utf8');
@@ -138,7 +143,7 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869)', () => {
       '.rate-results-link',
     ]) {
       assert.equal(
-        compiled.includes(selector),
+        hasCompiledSelector(compiled, selector),
         false,
         `global style.scss must not emit route-only selector ${selector}`
       );
@@ -151,7 +156,7 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869)', () => {
       '.rate-surface-dark .rate-chip-btn.is-active',
     ]) {
       assert.equal(
-        compiled.includes(shared),
+        hasCompiledSelector(compiled, shared),
         true,
         `global style.scss must keep shared cross-route selector ${shared}`
       );
@@ -174,7 +179,7 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869)', () => {
       '.rate-infotip',
     ]) {
       assert.equal(
-        productCompiled.includes(active),
+        hasCompiledSelector(productCompiled, active),
         true,
         `compiled product.scss must include ${active}`
       );
@@ -194,7 +199,7 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869)', () => {
       '.rate-catalog-grid',
     ]) {
       assert.equal(
-        catalogCompiled.includes(active),
+        hasCompiledSelector(catalogCompiled, active),
         true,
         `compiled catalog.scss must include ${active}`
       );
