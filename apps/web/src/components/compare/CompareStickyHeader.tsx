@@ -104,6 +104,8 @@ export default function CompareStickyHeader({
                   <ProductImage
                     src={item.thumbUrl}
                     alt=""
+                    width={32}
+                    height={32}
                     className={styles.floatingThumbImg}
                     fallback={<ImagePlaceholder category={item.categorySlug} />}
                   />
