@@ -585,6 +585,25 @@ async function main() {
           React.createElement('section', { id: 'jreviews-section' }),
       };
     }
+    if (req === '@/components/reviews/LazyJReviewsSection') {
+      const StubLazyJReviewsSection = (props: {
+        ssrFallback?: React.ReactNode;
+      }) =>
+        props.ssrFallback ??
+        React.createElement('section', { id: 'jreviews-section' });
+      return {
+        __esModule: true,
+        default: StubLazyJReviewsSection,
+        LazyJReviewsSection: StubLazyJReviewsSection,
+      };
+    }
+    if (req === '@/components/reviews/JReviewsSsrFacade') {
+      return {
+        __esModule: true,
+        default: () =>
+          React.createElement('section', { id: 'jreviews-section' }),
+      };
+    }
     if (req === '@/components/reviews/SocialSignalsCard') {
       return {
         __esModule: true,

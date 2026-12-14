@@ -14,9 +14,9 @@ import {
   type RatingCriterion,
   type RatingCriterionKey,
 } from '@repo/shared-data/rules';
-import { comparePositiveMinPrices } from './rate-domain';
 import type { ScoredLeaderboardItem } from './rate-domain';
 import {
+  comparePositiveMinPrices,
   leaderboardCriteriaForCategory,
   sharedScoredCriteria,
   weightedCriteriaScore5,

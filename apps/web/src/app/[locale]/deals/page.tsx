@@ -84,7 +84,11 @@ export async function generateMetadata({
       url: canonicalUrl,
       images: [ogImage],
     },
-    twitter: defaultTwitterCard(ogImage),
+    twitter: {
+      ...defaultTwitterCard(ogImage),
+      title,
+      description,
+    },
     ...(robots ? { robots } : {}),
   };
 }

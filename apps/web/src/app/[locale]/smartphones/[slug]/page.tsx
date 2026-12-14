@@ -149,7 +149,8 @@ import {
   sanitizeJsonLdOffers,
 } from '@/lib/seo';
 import { selectProductPoints } from '@/lib/product-points-display';
-import JReviewsSection from '@/components/reviews/JReviewsSection';
+import { LazyJReviewsSection as JReviewsSection } from '@/components/reviews/LazyJReviewsSection';
+import JReviewsSsrFacade from '@/components/reviews/JReviewsSsrFacade';
 import SocialSignalsCard from '@/components/reviews/SocialSignalsCard';
 import { fetchProductSocialSummary } from '@/lib/rate-api';
 import PhoneCollapsible from '@/components/product/PhoneCollapsible';
@@ -2012,6 +2013,32 @@ export async function ProductDetailView({
     reviewPage.totalCount > reviews.length ||
     reviews.some((rev) => rev.criteria_version != null);
   const compactReviews = compactReviewsForClient(reviews);
+  const jReviewsSectionProps = {
+    masterProductId: product.id,
+    categorySlug: isCanonicalCategorySlug(categorySlug)
+      ? categorySlug
+      : undefined,
+    productSlug: product.slug,
+    productName: formattedProductName,
+    averageRating: resolveMarketplaceAverageRating5(product),
+    reviewCategorySlug: reviewCategory,
+    userRatingWeighted: displayUserRating || null,
+    ratingScore: storedRating || null,
+    expertRating: resolveCompareExpertRating5(product),
+    expertReviewSummary: product.expert_review_summary || null,
+    expertCitations,
+    authenticReviewCount: authenticCount,
+    ignoredReviewCount: ignoredCount,
+    reviews: compactReviews,
+    starCounts: reviewStarCounts,
+    initialNextCursor: reviewPage.nextCursor,
+    totalReviewCount: reviewPage.totalCount,
+    summary: reviewSummary,
+    productPoints: compactProductPoints,
+    productPointsReviewCount: productPointsData.reviewCount,
+    radarSignal,
+    useReviewFormV2: forceReviewFormV2,
+  };
 
   return (
     <ProductDetailClientMessages
@@ -2826,32 +2853,8 @@ export async function ProductDetailView({
               {/* JReviews Dual-Rating, AI Review Synthesis & Interactive Voting (Core Product Value) */}
               <div className="mb-[48px]">
                 <JReviewsSection
-                  masterProductId={product.id}
-                  categorySlug={
-                    isCanonicalCategorySlug(categorySlug)
-                      ? categorySlug
-                      : undefined
-                  }
-                  productSlug={product.slug}
-                  productName={formattedProductName}
-                  averageRating={resolveMarketplaceAverageRating5(product)}
-                  reviewCategorySlug={reviewCategory}
-                  userRatingWeighted={displayUserRating || null}
-                  ratingScore={storedRating || null}
-                  expertRating={resolveCompareExpertRating5(product)}
-                  expertReviewSummary={product.expert_review_summary || null}
-                  expertCitations={expertCitations}
-                  authenticReviewCount={authenticCount}
-                  ignoredReviewCount={ignoredCount}
-                  reviews={compactReviews}
-                  starCounts={reviewStarCounts}
-                  initialNextCursor={reviewPage.nextCursor}
-                  totalReviewCount={reviewPage.totalCount}
-                  summary={reviewSummary}
-                  productPoints={compactProductPoints}
-                  productPointsReviewCount={productPointsData.reviewCount}
-                  radarSignal={radarSignal}
-                  useReviewFormV2={forceReviewFormV2}
+                  {...jReviewsSectionProps}
+                  ssrFallback={<JReviewsSsrFacade {...jReviewsSectionProps} />}
                 />
                 <SocialSignalsCard
                   masterProductId={product.id}
