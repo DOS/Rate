@@ -627,12 +627,14 @@ export async function generateMetadata({
 }: {
   params: PageParams;
 }): Promise<Metadata> {
-  const { locale, id } = await params;
+  const { locale: rawLocale, id } = await params;
+  const locale = normalizeRateLocale(rawLocale);
   const t = await getTranslations({ locale, namespace: 'merchants' });
   const merchant = await getCachedMerchantProfileById(id);
   if (!merchant) {
     return {
       title: t('notFoundTitle'),
+      robots: { index: false, follow: false },
     };
   }
   const canonicalUrl = `https://rate.vn/merchants/${merchant.id}`;
@@ -669,7 +671,7 @@ export async function generateMetadata({
   );
 
   const openGraph = {
-    ...defaultOpenGraph(normalizeRateLocale(locale)),
+    ...defaultOpenGraph(locale),
     title: fullTitle,
     description,
     url: canonicalUrl,

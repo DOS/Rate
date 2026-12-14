@@ -34,6 +34,12 @@ import {
 import { staticPageLastModified } from '@/lib/static-page-lastmod';
 import { buildSitemapBusinessEntries } from '@/lib/business-seo';
 import { listPublicBusinessSitemapRows } from '@/server/rate/businesses';
+import {
+  REVIEWER_SITEMAP_MAX_ENTRIES,
+  isValidReviewerSlug,
+  listPublicReviewerSitemapRows,
+  type ReviewerSitemapRowInput,
+} from '@/server/rate/reviewer-profiles';
 
 const log = createLogger('sitemap');
 const DEFAULT_SITEMAP_BASE_URL = 'https://rate.vn';
@@ -1581,8 +1587,71 @@ export function buildSitemapProductEntries(
   return out;
 }
 
+export interface BuildSitemapReviewerEntriesOptions {
+  readonly reviewers: readonly ReviewerSitemapRowInput[];
+  readonly baseUrl?: string;
+  readonly maxEntries?: number;
+}
+
+/**
+ * Builds canonical `/reviewers/[slug]` sitemap entries for public verified
+ * reviewers and active expert sources with slug validation, deduplication,
+ * sparse-array protection, and bounded output size.
+ */
+export function buildSitemapReviewerEntries(
+  options: BuildSitemapReviewerEntriesOptions
+): MetadataRoute.Sitemap {
+  if (!isPlainRecord(options)) {
+    return [];
+  }
+  const rawReviewers = safeGetOwn(options, 'reviewers');
+  if (!safeIsArray(rawReviewers)) {
+    return [];
+  }
+  const rawMaxEntries = safeGetOwn(options, 'maxEntries');
+  const maxEntries = normalizeBoundedCount(
+    rawMaxEntries,
+    REVIEWER_SITEMAP_MAX_ENTRIES,
+    REVIEWER_SITEMAP_MAX_ENTRIES
+  );
+  if (maxEntries === 0) {
+    return [];
+  }
+
+  const rawBaseUrl = safeGetOwn(options, 'baseUrl');
+  const cleanBaseUrl =
+    rawBaseUrl === undefined ? baseUrl : normalizeSitemapBaseUrl(rawBaseUrl);
+
+  const entries: MetadataRoute.Sitemap = [];
+  const seenSlugs = new Set<string>();
+
+  for (const rawReviewer of denseArrayItems<unknown>(rawReviewers)) {
+    if (entries.length >= maxEntries) break;
+    if (!isPlainRecord(rawReviewer)) continue;
+    const slug = safeGetOwn(rawReviewer, 'slug');
+    if (!isValidReviewerSlug(slug) || seenSlugs.has(slug)) {
+      continue;
+    }
+    const entryUrl = `${cleanBaseUrl}/reviewers/${slug}`;
+    if (!isSafeSitemapUrl(entryUrl)) continue;
+    seenSlugs.add(slug);
+    const lastModified = safeRowLastModified(
+      safeGetOwn(rawReviewer, 'created_at')
+    );
+    entries.push({
+      url: entryUrl,
+      ...(lastModified ? { lastModified } : {}),
+      changeFrequency: 'weekly',
+      priority: 0.65,
+    });
+  }
+
+  return entries;
+}
+
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const businessesPromise = listPublicBusinessSitemapRows().catch(() => []);
+  const reviewersPromise = listPublicReviewerSitemapRows().catch(() => []);
 
   const newestEntryDate = (
     entries: MetadataRoute.Sitemap
@@ -1598,9 +1667,16 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   };
 
   const buildBusinessFallback = async (): Promise<MetadataRoute.Sitemap> => {
-    const rawBusinesses = await businessesPromise;
+    const [rawBusinesses, rawReviewers] = await Promise.all([
+      businessesPromise,
+      reviewersPromise,
+    ]);
     const fallbackBusinessEntries = buildSitemapBusinessEntries({
       businesses: rawBusinesses,
+      baseUrl,
+    });
+    const fallbackReviewerEntries = buildSitemapReviewerEntries({
+      reviewers: rawReviewers,
       baseUrl,
     });
     const latestBusiness = newestEntryDate(fallbackBusinessEntries);
@@ -1608,6 +1684,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       [
         ...staticEntries(null, undefined, latestBusiness),
         ...fallbackBusinessEntries,
+        ...fallbackReviewerEntries,
       ],
       SITEMAP_MAX_TOTAL_URLS
     );
@@ -1617,11 +1694,13 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     // Product and merchant URLs come from the whole catalogue; the curated
     // 1v1 battles seed from the global top batch and backfill any populated
     // category truncated by the 500-row cap.
-    const [rawRows, rawGlobalProducts, rawBusinesses] = await Promise.all([
-      getCachedSitemapRows(),
-      getCachedMasterProducts({ categorySlug: 'all', limit: 500 }),
-      businessesPromise,
-    ]);
+    const [rawRows, rawGlobalProducts, rawBusinesses, rawReviewers] =
+      await Promise.all([
+        getCachedSitemapRows(),
+        getCachedMasterProducts({ categorySlug: 'all', limit: 500 }),
+        businessesPromise,
+        reviewersPromise,
+      ]);
     if (!isPlainRecord(rawRows)) {
       return buildBusinessFallback();
     }
@@ -1835,6 +1914,10 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       businesses: rawBusinesses,
       baseUrl,
     });
+    const reviewerEntries = buildSitemapReviewerEntries({
+      reviewers: rawReviewers,
+      baseUrl,
+    });
 
     // A reduce, not a spread: one argument per merchant could overflow the stack.
     const latestMerchant = rowMerchants.reduce<Date | undefined>(
@@ -1849,6 +1932,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       SITEMAP_MAX_TOTAL_URLS -
         staticList.length -
         businessEntries.length -
+        reviewerEntries.length -
         merchantEntries.length -
         productEntries.length
     );
@@ -1864,11 +1948,12 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     });
 
     // Place bounded directory entries ahead of large product/versus lists so
-    // protocol tail capping never silently drops verified business profiles.
+    // protocol tail capping never silently drops verified business or reviewer profiles.
     return capSitemapEntries(
       [
         ...staticList,
         ...businessEntries,
+        ...reviewerEntries,
         ...merchantEntries,
         ...productEntries,
         ...versusEntries,
