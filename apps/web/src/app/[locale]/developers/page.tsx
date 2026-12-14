@@ -5,7 +5,7 @@ import { developersWebApiJsonLd, pageOpenGraph } from '@/lib/seo';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import PageShell from '../components/page-shell';
-import ApiPlaygroundClient from '@/components/developers/ApiPlaygroundClient';
+import LazyApiPlaygroundClient from '@/components/developers/LazyApiPlaygroundClient';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -563,7 +563,7 @@ export default async function DevelopersPage({
               </p>
             </div>
 
-            <ApiPlaygroundClient />
+            <LazyApiPlaygroundClient />
           </div>
         </section>
 
