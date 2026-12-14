@@ -1,5 +1,5 @@
 import { BsArrowUpRight } from 'react-icons/bs';
-import { Link } from '@/lib/navigation';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import type { BusinessUiLocale } from './business-labels';
 
 interface ListingCtaCopy {
@@ -65,6 +65,37 @@ export interface BusinessListingCtaLinkProps {
   readonly websiteUrl: string | null;
 }
 
+const CONTROL_CHAR_RE = /\p{Cc}/u;
+
+export function sanitizeInternalHref(href: string | null): string | null {
+  if (typeof href !== 'string') return null;
+  const trimmed = href.trim();
+  if (
+    !trimmed.startsWith('/') ||
+    trimmed.startsWith('//') ||
+    trimmed.includes('\\') ||
+    CONTROL_CHAR_RE.test(trimmed)
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
+function sanitizeExternalHref(url: string | null): string | null {
+  if (typeof url !== 'string') return null;
+  const trimmed = url.trim();
+  if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return null;
+    }
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
 export default function BusinessListingCtaLink({
   locale,
   listingName,
@@ -74,24 +105,26 @@ export default function BusinessListingCtaLink({
   const copy = LISTING_CTA_COPY_BY_LOCALE[locale];
   const linkClassName =
     'inline-flex items-center gap-[5px] text-[13px] font-semibold text-ink-primary no-underline hover:underline';
+  const safePublicHref = sanitizeInternalHref(publicHref);
+  const safeWebsiteUrl = sanitizeExternalHref(websiteUrl);
 
-  if (publicHref) {
+  if (safePublicHref) {
     return (
-      <Link
-        href={publicHref}
+      <IntentLink
+        href={safePublicHref}
         aria-label={copy.viewItemPageAria(listingName)}
         className={linkClassName}
       >
         <span>{copy.viewItemPage}</span>
         <BsArrowUpRight aria-hidden="true" size={12} />
-      </Link>
+      </IntentLink>
     );
   }
 
-  if (websiteUrl) {
+  if (safeWebsiteUrl) {
     return (
       <a
-        href={websiteUrl}
+        href={safeWebsiteUrl}
         target="_blank"
         rel="noopener noreferrer nofollow"
         aria-label={copy.externalListingLinkAria(listingName)}

@@ -567,6 +567,10 @@ async function main() {
       join(businessCompDir, 'BusinessListingCtaLink.tsx'),
     ],
     [
+      'BusinessListingsExplorer.tsx',
+      join(businessCompDir, 'BusinessListingsExplorer.tsx'),
+    ],
+    [
       'BusinessOwnerDashboard.tsx',
       join(businessCompDir, 'BusinessOwnerDashboard.tsx'),
     ],
@@ -650,15 +654,24 @@ async function main() {
     }
   }
 
-  // 2a. Profile page listing CTA wiring guard (DOS/Rate#3712)
+  // 2a. Profile page listing CTA wiring guard (DOS/Rate#3712, #3829)
   const profilePageSrc = readFileSync(
     join(webSrcDir, 'app/[locale]/businesses/[slug]/page.tsx'),
     'utf8'
   );
   assert.match(
     profilePageSrc,
+    /<BusinessListingsExplorer\b[\s\S]*listings=\{listings\}/,
+    'businesses/[slug]/page.tsx must render BusinessListingsExplorer with listings'
+  );
+  const explorerSrc = readFileSync(
+    join(businessCompDir, 'BusinessListingsExplorer.tsx'),
+    'utf8'
+  );
+  assert.match(
+    explorerSrc,
     /<BusinessListingCtaLink\b[\s\S]*listingName=\{listingDisplayName\}/,
-    'businesses/[slug]/page.tsx must render BusinessListingCtaLink with listingDisplayName'
+    'BusinessListingsExplorer.tsx must render BusinessListingCtaLink with listingDisplayName'
   );
 
   console.warn(
