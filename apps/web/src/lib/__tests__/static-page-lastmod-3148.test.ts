@@ -35,6 +35,7 @@ for (const locale of ['vi', 'en', 'cs']) {
 const PAGES = [
   '/inspect',
   '/developers',
+  '/rewards',
   '/about-us',
   '/faq',
   '/privacy-policy',
