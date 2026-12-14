@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -341,5 +342,301 @@ describe('Mockup v5 Reviews section layout (#3438)', () => {
     );
     assert.match(html, /aria-current="page"[^>]*>1<\/button>/);
     assert.match(html, />2<\/button>/);
+  });
+});
+
+describe('Compact score block, tight histogram, icon-only vote buttons, and hidden ignored reviews (#3839)', () => {
+  test('defines unlayered CSS overrides in JReviewsSection.module.css outside @layer components', () => {
+    const css = readFileSync(
+      new URL('../JReviewsSection.module.css', import.meta.url),
+      'utf8'
+    );
+    const layerIdx = css.indexOf('@layer components {');
+    assert.ok(layerIdx >= 0, 'keeps @layer components block');
+
+    // Find the matching closing brace of @layer components by brace depth.
+    let depth = 0;
+    let layerCloseIdx = -1;
+    for (let i = layerIdx; i < css.length; i += 1) {
+      if (css[i] === '{') depth += 1;
+      else if (css[i] === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          layerCloseIdx = i;
+          break;
+        }
+      }
+    }
+    assert.ok(
+      layerCloseIdx > layerIdx,
+      'finds closing brace of @layer components'
+    );
+    const unlayeredCss = css.slice(layerCloseIdx + 1);
+
+    // Compact overall score header overrides unlayered .rate-rehub-total-tile.
+    assert.match(
+      unlayeredCss,
+      /\.tl:global\(\.rate-rehub-total-tile\)\s*\{[\s\S]*?flex-direction:\s*row;[\s\S]*?padding:\s*0;[\s\S]*?border:\s*0;[\s\S]*?background:\s*transparent;/
+    );
+    assert.match(
+      unlayeredCss,
+      /\.tl\s+:global\(\.rate-rv-big-num\)\s*\{[\s\S]*?font-size:\s*1\.875rem;/
+    );
+
+    // Tight 5..1 star histogram overrides unlayered .rate-rv-hist / .rate-rv-hist-row.
+    assert.match(
+      unlayeredCss,
+      /\.hs:global\(\.rate-rv-hist\)\s*\{[\s\S]*?gap:\s*2px;/
+    );
+    assert.match(
+      unlayeredCss,
+      /\.hs\s+:global\(\.rate-rv-hist-row\)\s*\{[\s\S]*?min-height:\s*24px;[\s\S]*?padding:\s*1px 4px;/
+    );
+    assert.match(
+      unlayeredCss,
+      /\.hs\s+:global\(\.rate-rv-bar\)\s*\{[\s\S]*?height:\s*7px;/
+    );
+
+    // Uniform compact action buttons container.
+    assert.match(
+      unlayeredCss,
+      /\.va\s+:global\(\[data-slot='button'\]\)\s*\{[\s\S]*?height:\s*32px;[\s\S]*?padding-inline:\s*10px;/
+    );
+  });
+
+  test('renders uniform icon-only (+ count) review action buttons with sr-only labels and title tooltips across locales', () => {
+    const dicts = {
+      vi: viMessages.reviews,
+      en: enMessages.reviews,
+      cs: csMessages.reviews,
+    } as const;
+    const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+    for (const locale of LOCALES) {
+      const dict = dicts[locale];
+      const html = renderSection(locale, {
+        reviews: [
+          makeReview('11111111-1111-4111-8111-111111113839', {
+            upvotes: 7,
+            downvotes: 2,
+            report_count: 1,
+          }),
+        ],
+      });
+
+      const normalizedHtml = html.replaceAll('&#x27;', "'");
+      const extractBtn = (titleText: string): string => {
+        const re = new RegExp(
+          `<button[^>]*title="${escapeRe(titleText)}"[^>]*>[\\s\\S]*?<\\/button>`
+        );
+        const match = normalizedHtml.match(re);
+        assert.ok(match, `${locale}: button with title "${titleText}" exists`);
+        return match[0];
+      };
+
+      const upBtn = extractBtn(dict.upvoteTitle);
+      const downBtn = extractBtn(dict.downvoteTitle);
+      const reportBtn = extractBtn(dict.reportTitle);
+
+      // Visible text (stripping <svg> and <span class="sr-only">...</span>) is ONLY the numeric count.
+      const visibleText = (btnHtml: string) =>
+        btnHtml
+          .replace(/<svg[\s\S]*?<\/svg>/g, '')
+          .replace(/<span class="sr-only">[\s\S]*?<\/span>/g, '')
+          .replace(/<[^>]+>/g, '')
+          .trim();
+
+      assert.equal(
+        visibleText(upBtn),
+        '7',
+        `${locale}: upvote button shows count only`
+      );
+      assert.equal(
+        visibleText(downBtn),
+        '2',
+        `${locale}: downvote button shows count only`
+      );
+      assert.equal(
+        visibleText(reportBtn),
+        '1',
+        `${locale}: report button shows count only`
+      );
+
+      // All three buttons include accessible sr-only text and aria-hidden numeric span.
+      assert.match(
+        upBtn,
+        /<span class="sr-only">[^<]*7[^<]*<\/span>\s*<span aria-hidden="true">7<\/span>/
+      );
+      assert.match(
+        downBtn,
+        /<span class="sr-only">[^<]*2[^<]*<\/span>\s*<span aria-hidden="true">2<\/span>/
+      );
+      assert.match(
+        reportBtn,
+        /<span class="sr-only">[^<]*1[^<]*<\/span>\s*<span aria-hidden="true">1<\/span>/
+      );
+      assert.match(reportBtn, /aria-haspopup="dialog"/);
+      assert.match(reportBtn, /aria-expanded="false"/);
+    }
+  });
+
+  test('removes ignored tab, hides filtered-out fake/spam reviews, omits redundant tabs when no expert reviews exist, and shows blockedSeedingBadge only when ignored > 0', () => {
+    const dicts = {
+      vi: viMessages.reviews,
+      en: enMessages.reviews,
+      cs: csMessages.reviews,
+    } as const;
+    const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+    const expectedBlockedOne: Record<Locale, string> = {
+      vi: 'Đã lọc 1 đánh giá ảo hoặc spam',
+      en: 'Filtered 1 fake or spam review',
+      cs: 'Odfiltrována 1 falešná nebo spamová recenze',
+    };
+    const expectedBlockedZeroRe =
+      /Đã lọc 0 đánh giá ảo|Filtered 0 fake or spam|Odfiltrováno 0 falešných/;
+
+    for (const locale of LOCALES) {
+      const dict = dicts[locale];
+      const authenticReview = makeReview(
+        '11111111-1111-4111-8111-111111113801',
+        {
+          author_name: 'Real Buyer Alpha',
+          comment: 'Genuine multi-week usage report.',
+        }
+      );
+      const pendingReview = makeReview('11111111-1111-4111-8111-111111113802', {
+        author_name: 'Pending Buyer Beta',
+        comment: 'Just submitted review awaiting AI check.',
+        verdict: 'unanalyzed',
+        include_in_rating: false,
+        helpfulness_weight: 0,
+      });
+      const fakeReview = makeReview('11111111-1111-4111-8111-111111113803', {
+        author_name: 'Seeding Bot Gamma',
+        comment: 'Spam seeding comment that must stay hidden.',
+        verdict: 'fake',
+        flag_category: 'seeding_fake',
+        include_in_rating: false,
+        helpfulness_weight: 0,
+      });
+      const expertReview = makeReview('11111111-1111-4111-8111-111111113804', {
+        author_name: 'Lab Reviewer Delta',
+        reviewer_type: 'expert',
+        comment: 'Independent lab measurement summary.',
+      });
+
+      // Case 1: Buyer reviews + fake review (NO expert reviews) -> no filter tabs, fake hidden, badge shown.
+      const buyerOnlyHtml = renderSection(locale, {
+        authenticReviewCount: 1,
+        ignoredReviewCount: 1,
+        reviews: [authenticReview, pendingReview, fakeReview],
+      });
+      assert.equal(
+        (buyerOnlyHtml.match(/data-testid="review-card"/g) ?? []).length,
+        2,
+        `${locale}: renders authentic + pending cards and excludes fake/spam card`
+      );
+      assert.ok(buyerOnlyHtml.includes('Real Buyer Alpha'));
+      assert.ok(buyerOnlyHtml.includes('Pending Buyer Beta'));
+      assert.equal(
+        buyerOnlyHtml.includes('Seeding Bot Gamma'),
+        false,
+        `${locale}: never displays filtered-out fake/spam review author`
+      );
+      assert.equal(
+        buyerOnlyHtml.includes('Spam seeding comment that must stay hidden.'),
+        false,
+        `${locale}: never displays filtered-out fake/spam review comment`
+      );
+      assert.equal(
+        buyerOnlyHtml.includes(`aria-label="${dict.filterGroupAria}"`),
+        false,
+        `${locale}: omits redundant filter tab group when counts.expert === 0`
+      );
+      assert.ok(
+        buyerOnlyHtml.includes(expectedBlockedOne[locale]),
+        `${locale}: keeps blockedSeedingBadge in summary meta bar when ignored > 0`
+      );
+
+      // Case 2: Zero ignored reviews -> hides blockedSeedingBadge.
+      const zeroIgnoredHtml = renderSection(locale, {
+        authenticReviewCount: 1,
+        ignoredReviewCount: 0,
+        reviews: [authenticReview],
+      });
+      assert.doesNotMatch(
+        zeroIgnoredHtml,
+        expectedBlockedZeroRe,
+        `${locale}: hides blockedSeedingBadge when counts.ignored === 0`
+      );
+
+      // Case 3: Expert reviews present + fake review -> shows All / Authentic / Expert tabs ONLY (zero tabIgnored), fake still hidden.
+      const withExpertHtml = renderSection(locale, {
+        authenticReviewCount: 1,
+        ignoredReviewCount: 1,
+        reviews: [authenticReview, expertReview, fakeReview],
+      });
+      assert.equal(
+        (withExpertHtml.match(/data-testid="review-card"/g) ?? []).length,
+        2,
+        `${locale}: renders authentic + expert cards and excludes fake/spam card`
+      );
+      const tabGroupMatch = withExpertHtml.match(
+        new RegExp(
+          `<div[^>]*role="group"[^>]*aria-label="${escapeRe(dict.filterGroupAria)}"[^>]*>[\\s\\S]*?<\\/div>`
+        )
+      );
+      assert.ok(
+        tabGroupMatch,
+        `${locale}: renders filter tab group when expert reviews exist`
+      );
+      const tabGroupHtml = tabGroupMatch[0];
+      assert.equal(
+        (tabGroupHtml.match(/<button\b/g) ?? []).length,
+        3,
+        `${locale}: renders exactly 3 tabs (All, Authentic, Expert) and never tabIgnored`
+      );
+      assert.ok(tabGroupHtml.includes(dict.tabAll.replace('{count}', '2')));
+      assert.ok(
+        tabGroupHtml.includes(dict.tabAuthentic.replace('{count}', '1'))
+      );
+      assert.ok(tabGroupHtml.includes(dict.tabExpert.replace('{count}', '1')));
+      assert.equal(
+        tabGroupHtml.includes(dict.tabIgnored.replace('{count}', '1')),
+        false,
+        `${locale}: never renders tabIgnored`
+      );
+
+      // Case 4: Loaded list has only expertReview while summary authenticReviewCount=5
+      // -> tabAuthentic reflects loaded count (0), never contradictory Genuine (5) inside All (1).
+      const expertOnlyLoadedHtml = renderSection(locale, {
+        authenticReviewCount: 5,
+        ignoredReviewCount: Number.NaN,
+        reviews: [expertReview],
+      });
+      const expertOnlyTabsMatch = expertOnlyLoadedHtml.match(
+        new RegExp(
+          `<div[^>]*role="group"[^>]*aria-label="${escapeRe(dict.filterGroupAria)}"[^>]*>[\\s\\S]*?<\\/div>`
+        )
+      );
+      assert.ok(
+        expertOnlyTabsMatch,
+        `${locale}: renders tabs for expert-only loaded list`
+      );
+      assert.ok(
+        expertOnlyTabsMatch[0].includes(dict.tabAll.replace('{count}', '1'))
+      );
+      assert.ok(
+        expertOnlyTabsMatch[0].includes(
+          dict.tabAuthentic.replace('{count}', '0')
+        ),
+        `${locale}: tabAuthentic matches loaded authentic count (0), not summary fallback (5)`
+      );
+      assert.ok(
+        expertOnlyTabsMatch[0].includes(dict.tabExpert.replace('{count}', '1'))
+      );
+      assert.doesNotMatch(expertOnlyLoadedHtml, /\bNaN\b/);
+    }
   });
 });
