@@ -59,7 +59,13 @@ export function fetchDealRadar(): Promise<CrossPlatformDealRadarResponse | null>
   }
   if (!radarRequest) {
     radarRequest = Promise.resolve()
-      .then(() => fetch(RADAR_ENDPOINT, { redirect: 'error' }))
+      // Skip browser HTTP disk cache so full-page navigations never trigger
+      // detached Chromium stale-while-revalidate background requests on
+      // `s-maxage` responses; in-memory `radarRequest` deduplicates within a
+      // page load and Vercel Edge still serves cached responses.
+      .then(() =>
+        fetch(RADAR_ENDPOINT, { redirect: 'error', cache: 'no-store' })
+      )
       .then((res) => {
         if (!safeIsResponseOk(res)) {
           safeCancelBody(res);

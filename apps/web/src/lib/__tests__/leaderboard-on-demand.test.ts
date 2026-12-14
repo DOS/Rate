@@ -153,12 +153,89 @@ async function main() {
     !first.includes('data-testid="leaderboard-category-loading"'),
     'no loading note on the loaded tab'
   );
-  const earbudsButton = first.match(
-    /<button[^>]*>(?:(?!<\/button>).)*Tai nghe(?:(?!<\/button>).)*<\/button>/s
+  assert.ok(
+    !first.includes('data-testid="category-picker-grid"'),
+    'closed category picker defers mounting the 38-category popover grid (#3918)'
+  );
+  const expanded = renderExplorer(
+    {
+      products: [phone],
+      categoryCounts: { ...summary, cameras: 4 },
+    },
+    viMessages,
+    'vi'
+  );
+  const triggerCount = (html: string) =>
+    html.match(/data-testid="category-picker-trigger"[\s\S]*?<\/button>/)?.[0];
+  assert.notEqual(
+    triggerCount(expanded),
+    triggerCount(first),
+    'picker visible category count reflects categoryCounts summary'
+  );
+
+  const { default: CategoryPickerPopover } =
+    await import('../../components/leaderboard/CategoryPickerPopover');
+  const openPickerHtml = renderToStaticMarkup(
+    React.createElement(CategoryPickerPopover, {
+      options: [
+        {
+          slug: 'smartphones',
+          iconName: 'phone',
+          label: 'Smartphones',
+          count: 1,
+        },
+        {
+          slug: 'earbuds',
+          iconName: 'earbuds',
+          label: 'ANC Earbuds',
+          count: 7,
+        },
+        { slug: 'laptops', iconName: 'laptop', label: 'Laptops', count: 3 },
+      ],
+      hotCategories: [
+        {
+          slug: 'smartphones',
+          iconName: 'phone',
+          label: 'Smartphones',
+          count: 1,
+        },
+      ],
+      activeCategory: 'smartphones',
+      showHubToggle: false,
+      locale: 'en',
+      defaultOpen: true,
+      copy: {
+        ariaLabel: 'Choose category',
+        popoverRegionAria: 'Category directory',
+        triggerLabel: 'Category',
+        allHubLabel: 'All',
+        categoriesCountLabel: '3 categories',
+        searchPlaceholder: 'Search categories',
+        closeAria: 'Close',
+        mostViewedTitle: 'Most viewed',
+        allHubBtn: 'All',
+        emptySearch: 'No matches',
+        rankHint: 'Ranked',
+        formatViewsShort: (v: string) => v,
+        groupLabels: {
+          tech: 'Tech',
+          appliances: 'Appliances',
+          foodStays: 'Food & Stays',
+          financeTelecom: 'Finance & Telecom',
+          healthEducation: 'Health & Education',
+          realEstateLifestyle: 'Real Estate & Lifestyle',
+        },
+      },
+      onSelectCategory: () => {},
+      onSelectHub: () => {},
+    })
+  );
+  const earbudsButton = openPickerHtml.match(
+    /<button[^>]*data-testid="category-picker-opt-earbuds"[^>]*>[\s\S]*?<\/button>/
   );
   assert.ok(
     earbudsButton?.[0].includes('>7<'),
-    'tab count comes from the summary'
+    'tab count comes from the summary when popover opens'
   );
 
   const waiting = renderExplorer(
@@ -204,10 +281,13 @@ async function main() {
     }
   }
   const page = read('../../app/[locale]/leaderboard/page.tsx');
-  assert.ok(page.includes('products={firstTab.rows}'));
+  assert.ok(page.includes('hubPreviews={hubPreviews}'));
   assert.ok(page.includes('categoryCounts={categoryCounts}'));
+  assert.ok(!page.includes('products={firstTab.rows}'));
   assert.ok(!page.includes('products.map(withLeaderboardRow)'));
   assert.ok(!page.includes('searchParams'), 'the page stays cached (#508)');
+  const rowsRoute = read('../../app/api/leaderboard-rows/route.ts');
+  assert.ok(rowsRoute.includes('buildLeaderboardCategoryPayload('));
   const explorer = read('../../components/leaderboard/LeaderboardExplorer.tsx');
   assert.ok(explorer.includes('/api/leaderboard-rows?category='));
 

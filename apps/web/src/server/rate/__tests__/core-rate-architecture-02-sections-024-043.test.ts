@@ -399,10 +399,10 @@ async function runPart02() {
   );
 
   assert.ok(
-    leaderboardPageRadarSrc.includes('getCrossPlatformDealRadar') &&
+    !leaderboardPageRadarSrc.includes('getCrossPlatformDealRadar') &&
       leaderboardExplorerRadarSrc.includes('RadarBadge') &&
       leaderboardExplorerRadarSrc.includes('useDealRadarIndex'),
-    'LeaderboardPage and LeaderboardExplorer must fetch and render leaderboard-radar-signal badges (#93)'
+    'LeaderboardPage must defer Deal Radar off Hub SSR while LeaderboardExplorer fetches via useDealRadarIndex and renders RadarBadge (#93, #3918)'
   );
 
   assert.ok(

@@ -39,15 +39,16 @@ test.use(phone);
 const CATEGORY_HTML_BASE = 36 * KB;
 const CATEGORY_HTML_PER_CARD = 0.7 * KB;
 
-// /deals and /leaderboard send one product row per product in their HTML, so
-// their budgets grow with the catalogue instead of failing as it grows. /deals
-// ships every row: 152 rows, 108.2 KB, of which the rows are about 0.31 KB
-// each (a slim row, DOS/Rate#3158); the budget takes 66 KB plus 0.4 KB a row.
-// /leaderboard: 46 rows, 96.7 KB; 80 KB plus 0.7 KB a row.
+// /deals sends one slim product row per product in its HTML, so its budget
+// grows with the catalogue instead of failing as it grows: 152 rows, 108.2 KB
+// (about 0.31 KB a row, DOS/Rate#3158); the budget takes 66 KB plus 0.4 KB a row.
+// /leaderboard renders the Hub-first view with compact Top-5 hub items per
+// category and no eager full catalog rows (DOS/Rate#3868, #3918); its HTML
+// budget scales by SSR-rendered Hub product rows (45 KB + 0.25 KB per item).
 const DEALS_HTML_BASE = 66 * KB;
 const DEALS_HTML_PER_ROW = 0.4 * KB;
-const LEADERBOARD_HTML_BASE = 80 * KB;
-const LEADERBOARD_HTML_PER_ROW = 0.7 * KB;
+const LEADERBOARD_HTML_BASE = 45 * KB;
+const LEADERBOARD_HTML_PER_HUB_ITEM = 0.25 * KB;
 
 // The rows a page sends: every product row carries its model_key once. A page
 // with none fails, so a changed row shape cannot turn the per-row budget off.
@@ -59,6 +60,25 @@ async function countRows(
   const rows = html.match(/\\"model_key\\"/g)?.length ?? 0;
   expect(rows, `${path} sends no product row`).toBeGreaterThan(0);
   return rows;
+}
+
+// /leaderboard renders compact Hub category cards and Top-5 item rows in SSR
+// HTML without serializing full ItemCatalogRow payloads (DOS/Rate#3918).
+async function countLeaderboardHubItems(
+  request: import('@playwright/test').APIRequestContext,
+  path: string
+) {
+  const html = await (await request.get(path)).text();
+  const cards = html.match(/data-testid="hub-card-[a-z0-9-]+"/g)?.length ?? 0;
+  const items = html.match(/data-testid="hub-item-row"/g)?.length ?? 0;
+  const eagerCatalogRows = html.match(/\\"model_key\\"/g)?.length ?? 0;
+  expect(cards, `${path} renders no Hub category card`).toBeGreaterThan(0);
+  expect(items, `${path} renders no Hub product row`).toBeGreaterThan(0);
+  expect(
+    eagerCatalogRows,
+    `${path} must not serialize eager full catalog rows in default Hub HTML`
+  ).toBe(0);
+  return items;
 }
 
 async function load(page: import('@playwright/test').Page, path: string) {
@@ -138,12 +158,14 @@ test('/leaderboard stays within its Production budget', async ({
   page,
   request,
 }) => {
-  const rows = await countRows(request, '/leaderboard');
+  const hubItems = await countLeaderboardHubItems(request, '/leaderboard');
   const transfers = await load(page, '/leaderboard');
   check(
     'leaderboard (production)',
     {
-      html: Math.round(LEADERBOARD_HTML_BASE + LEADERBOARD_HTML_PER_ROW * rows),
+      html: Math.round(
+        LEADERBOARD_HTML_BASE + LEADERBOARD_HTML_PER_HUB_ITEM * hubItems
+      ),
       // Measured 310 KB.
       js: 340 * KB,
       css: 34 * KB,

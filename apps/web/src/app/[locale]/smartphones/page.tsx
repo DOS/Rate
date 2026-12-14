@@ -1804,7 +1804,7 @@ export async function CategoryCatalogContent({
                   </Card>
                 ) : (
                   <div className="rate-catalog-grid">
-                    {products.map((storedItem) => {
+                    {products.map((storedItem, cardIndex) => {
                       // Only the specs the category has (DOS/Rate#1142), then
                       // project to the fields catalog cards render (#3805).
                       const item = compactCatalogCardProduct(
@@ -2009,6 +2009,8 @@ export async function CategoryCatalogContent({
                         imageFallbacks: Array.isArray(item.images)
                           ? item.images
                           : undefined,
+                        imageLoading: cardIndex < 2 ? 'eager' : undefined,
+                        fetchPriority: cardIndex === 0 ? 'high' : undefined,
                         tags,
                         specs: cardSpecs,
                         userScore: effectiveRating,

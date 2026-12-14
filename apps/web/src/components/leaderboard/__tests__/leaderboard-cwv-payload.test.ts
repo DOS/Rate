@@ -61,6 +61,9 @@ async function runTests() {
   );
   const iconSrc = readWebSrc('components/leaderboard/LeaderboardIcon.tsx');
   const exportSrc = readWebSrc('components/leaderboard/leaderboard-export.ts');
+  const explorerCssSrc = readWebSrc(
+    'components/leaderboard/LeaderboardExplorer.module.css'
+  );
 
   // 1. Source hygiene: zero em-dashes or en-dashes across all leaderboard perf files.
   for (const [name, src] of [
@@ -70,6 +73,7 @@ async function runTests() {
     ['CategoryPickerPopover.tsx', pickerSrc],
     ['LeaderboardIcon.tsx', iconSrc],
     ['leaderboard-export.ts', exportSrc],
+    ['LeaderboardExplorer.module.css', explorerCssSrc],
   ] as const) {
     assert.doesNotMatch(
       src,
@@ -125,7 +129,7 @@ async function runTests() {
     );
   }
 
-  // 4. Initial /leaderboard page renders LeaderboardHubShell (not eager LeaderboardExplorer).
+  // 4. Initial /leaderboard page renders LeaderboardHubShell with lean Hub-only RSC props (DOS/Rate#3868, #3918).
   assert.match(
     pageSrc,
     /import\s+LeaderboardHubShell\s+from\s+['"]@\/components\/leaderboard\/LeaderboardHubShell['"]/,
@@ -135,6 +139,87 @@ async function runTests() {
     pageSrc,
     /import\s+LeaderboardExplorer\s+from\s+['"]@\/components\/leaderboard\/LeaderboardExplorer['"]/,
     'leaderboard/page.tsx must not eagerly import LeaderboardExplorer'
+  );
+  assert.doesNotMatch(
+    pageSrc,
+    /\bgetCrossPlatformDealRadar\b/,
+    'leaderboard/page.tsx must not eagerly fetch or serialize dealRadar on default Hub SSR (DOS/Rate#3918)'
+  );
+  assert.doesNotMatch(
+    pageSrc,
+    /\bbuildLeaderboardCategoryPayload\b/,
+    'leaderboard/page.tsx must not build eager first-tab catalog rows on default Hub SSR (DOS/Rate#3918)'
+  );
+  const shellJsxMatch = pageSrc.match(/<LeaderboardHubShell[\s\S]*?\/>/);
+  assert.ok(
+    shellJsxMatch,
+    'leaderboard/page.tsx must render <LeaderboardHubShell />'
+  );
+  const shellJsx = shellJsxMatch[0];
+  assert.doesNotMatch(
+    shellJsx,
+    /\bproducts\s*=/,
+    'LeaderboardHubShell must not receive eager products rows from leaderboard/page.tsx (DOS/Rate#3918)'
+  );
+  assert.doesNotMatch(
+    shellJsx,
+    /\bdealRadar\s*=/,
+    'LeaderboardHubShell must not receive eager dealRadar from leaderboard/page.tsx (DOS/Rate#3918)'
+  );
+  assert.doesNotMatch(
+    shellJsx,
+    /\bfilteredReviewCounts\s*=/,
+    'LeaderboardHubShell must not receive eager filteredReviewCounts from leaderboard/page.tsx (DOS/Rate#3918)'
+  );
+  assert.match(
+    shellJsx,
+    /\bhubPreviews=\{hubPreviews\}/,
+    'LeaderboardHubShell must receive compact hubPreviews'
+  );
+  assert.match(
+    shellJsx,
+    /\bcategoryCounts=\{categoryCounts\}/,
+    'LeaderboardHubShell must receive categoryCounts'
+  );
+
+  // 4b. CSS content-visibility containment with calibrated intrinsic sizing on .hubCard (DOS/Rate#3918).
+  const hubCardBlockMatch = explorerCssSrc.match(/\.hubCard\s*\{[\s\S]*?\}/);
+  assert.ok(
+    hubCardBlockMatch,
+    'LeaderboardExplorer.module.css must define .hubCard'
+  );
+  const hubCardBlock = hubCardBlockMatch[0];
+  assert.match(
+    hubCardBlock,
+    /content-visibility\s*:\s*auto\s*;/,
+    '.hubCard must use content-visibility: auto to skip off-screen layout/paint'
+  );
+  assert.match(
+    hubCardBlock,
+    /contain-intrinsic-size\s*:\s*0\s+\d+px\s*;/,
+    '.hubCard must define contain-intrinsic-size with 0 inline width and calibrated block height'
+  );
+  assert.match(
+    hubCardBlock,
+    /contain-intrinsic-block-size\s*:\s*auto\s+\d+px\s*;/,
+    '.hubCard must define contain-intrinsic-block-size: auto <height> to remember rendered height'
+  );
+
+  // 4c. Hub hydration guards: memoized HubCategoryCard, deferred search, and lazy-mounted CategoryPickerPopover body.
+  assert.match(
+    hubShellSrc,
+    /\bmemo\s*\(\s*function\s+HubCategoryCard\b/,
+    'LeaderboardHubShell.tsx must memoize HubCategoryCard'
+  );
+  assert.match(
+    hubShellSrc,
+    /\buseDeferredValue\s*\(\s*hubQuery\s*\)/,
+    'LeaderboardHubShell.tsx must defer hubQuery filtering via useDeferredValue'
+  );
+  assert.match(
+    pickerSrc,
+    /if\s*\(\s*!isOpen\s*\)\s*return\s*\[\s*\]\s*;/,
+    'CategoryPickerPopover.tsx must skip grouping all categories while closed'
   );
 
   // 5. LeaderboardHubShell.tsx and CategoryPickerPopover.tsx keep zero heavy runtime deps.
@@ -432,6 +517,18 @@ async function runTests() {
           expertScore10: 9.0,
           priceText: '28.490.000 ₫',
         },
+        {
+          id: 'p3',
+          slug: 'google-pixel-9-pro-256gb',
+          name: 'Google Pixel 9 Pro 256GB',
+          brand: 'Google',
+          productHref: '/smartphones/google-pixel-9-pro-256gb',
+          thumbnail: '',
+          userScore5: 4.6,
+          authenticCount: 14,
+          expertScore10: 8.8,
+          priceText: '24.990.000 ₫',
+        },
       ],
     };
 
@@ -455,7 +552,6 @@ async function runTests() {
             timeZone: 'Asia/Ho_Chi_Minh',
           },
           React.createElement(LeaderboardHubShell, {
-            products: [],
             categoryCounts: { smartphones: 12 },
             hubPreviews: [samplePreview],
             initialView: 'hub',
@@ -465,7 +561,28 @@ async function runTests() {
       );
       assert.match(html, /data-testid="leaderboard-hub-view"/);
       assert.match(html, /data-testid="hub-card-smartphones"/);
+      assert.equal(
+        html.match(/data-testid="hub-item-row"/g)?.length,
+        3,
+        `${locale}: Hub SSR must render one hub-item-row per preview item without products prop`
+      );
       assert.match(html, /href="\/smartphones\/iphone-16-pro-max-256gb"/);
+      // Closed CategoryPickerPopover keeps aria-controls target container while omitting heavy hidden children.
+      assert.match(
+        html,
+        /data-testid="category-picker-popover"/,
+        `${locale}: closed CategoryPickerPopover must keep popover container for aria-controls`
+      );
+      assert.doesNotMatch(
+        html,
+        /data-testid="category-picker-grid"/,
+        `${locale}: closed CategoryPickerPopover must not eagerly render 38-category grid on initial SSR`
+      );
+      assert.doesNotMatch(
+        html,
+        /data-testid="category-picker-search"/,
+        `${locale}: closed CategoryPickerPopover must not eagerly render hidden search input on initial SSR`
+      );
       assert.doesNotMatch(
         html,
         /\/10\b|thang 10/i,
@@ -503,6 +620,16 @@ async function runTests() {
       explorerSrc,
       /hasExplicitWeightQuery/,
       'LeaderboardExplorer.tsx TabFromUrl must preserve ?preset= / ?persona= / ?weights= deep-links without bouncing back to Hub'
+    );
+    // All 3 URL-normalizing effects (criterion, brand, preset/weights) must wait
+    // until isActiveCategoryLoaded is true so on-demand fetches never wipe deep-links (#3918).
+    const loadedGuards = explorerSrc.match(
+      /if\s*\(\s*viewMode\s*!==\s*'category'\s*\|\|\s*!isActiveCategoryLoaded\s*\)\s*return\s*;/g
+    );
+    assert.equal(
+      loadedGuards?.length,
+      3,
+      'LeaderboardExplorer.tsx must guard criterion, brand, and preset/weights URL effects on isActiveCategoryLoaded (DOS/Rate#3918)'
     );
   } finally {
     Module._load = origLoad;

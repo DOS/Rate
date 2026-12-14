@@ -326,6 +326,32 @@ function testStaticErrorHeaderCoverage() {
   const testDir = dirname(fileURLToPath(import.meta.url));
   const rateApiDir = join(testDir, '..');
   const apiDir = join(rateApiDir, '..', '..');
+  const serverRateDir = join(apiDir, '..', '..', 'server', 'rate');
+
+  // Both /openapi and /openapi.json delegate directly to the shared handler
+  // in src/server/rate/openapi-route.ts (DOS/Rate#3919).
+  for (const rel of ['openapi', 'openapi.json'] as const) {
+    const routeSrc = readFileSync(join(rateApiDir, rel, 'route.ts'), 'utf8');
+    assert.ok(
+      routeSrc.includes("from '@/server/rate/openapi-route'"),
+      `${rel}/route.ts must delegate to @/server/rate/openapi-route`
+    );
+    assert.equal(
+      findCallArgs(routeSrc, 'new Response').length,
+      0,
+      `${rel}/route.ts must not construct bare Response objects`
+    );
+    assert.equal(
+      findCallArgs(routeSrc, 'NextResponse.json').length,
+      0,
+      `${rel}/route.ts must not duplicate inline NextResponse.json calls`
+    );
+    assert.equal(
+      findCallArgs(routeSrc, 'jsonApiError').length,
+      0,
+      `${rel}/route.ts must not duplicate inline jsonApiError calls`
+    );
+  }
 
   const targets: Array<{
     label: string;
@@ -334,14 +360,8 @@ function testStaticErrorHeaderCoverage() {
     usesCacheHeadersConst?: boolean;
   }> = [
     {
-      label: 'openapi/route.ts',
-      path: join(rateApiDir, 'openapi', 'route.ts'),
-      expected200CacheControl:
-        'public, s-maxage=3600, stale-while-revalidate=86400',
-    },
-    {
-      label: 'openapi.json/route.ts',
-      path: join(rateApiDir, 'openapi.json', 'route.ts'),
+      label: 'server/rate/openapi-route.ts',
+      path: join(serverRateDir, 'openapi-route.ts'),
       expected200CacheControl:
         'public, s-maxage=3600, stale-while-revalidate=86400',
     },
