@@ -358,10 +358,12 @@ describe('User rating before Expert rating regression guard (#3865)', () => {
                 relation_type: 'developed_by',
                 reverse_label_vi: 'Dự án đã phát triển',
                 reverse_label_en: 'Developed Projects',
+                display_order: 1,
                 item_count: 1,
+                relation_count: 1,
                 avg_expert_rating: 4.4,
                 avg_user_rating: 4.2,
-                total_reviews: 18,
+                total_authentic_reviews: 18,
               },
             ],
           })
