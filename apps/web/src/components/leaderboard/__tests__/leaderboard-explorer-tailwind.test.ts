@@ -356,12 +356,12 @@ async function main() {
     );
   }
 
-  const bsIconTags = findTagOpenings(explorerSrc, '<Bs');
+  const decorativeIconTags = findTagOpenings(explorerSrc, '<LeaderboardIcon');
   assert.ok(
-    bsIconTags.length >= 14,
-    'LeaderboardExplorer.tsx must render decorative Bs* icons'
+    decorativeIconTags.length >= 14,
+    'LeaderboardExplorer.tsx must render decorative LeaderboardIcon icons'
   );
-  for (const tag of bsIconTags) {
+  for (const tag of decorativeIconTags) {
     assert.match(
       tag,
       /\baria-hidden="true"/,

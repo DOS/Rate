@@ -262,7 +262,7 @@ async function main() {
     'card-navbar-leaderboard-tailwind.test.ts must contain zero em-dashes or en-dashes'
   );
 
-  // Decorative SpriteIcon icons in NavbarDarkDynamic and Bs* icons in LeaderboardPage keep aria-hidden="true".
+  // Decorative SpriteIcon icons in NavbarDarkDynamic and LeaderboardPage keep aria-hidden="true".
   for (const [relPath, pattern, label, minIcons] of [
     [
       'app/[locale]/components/navbar/NavbarDarkDynamic.tsx',
@@ -270,7 +270,12 @@ async function main() {
       'SpriteIcon',
       4,
     ],
-    ['app/[locale]/leaderboard/page.tsx', /<Bs[A-Z]\w*[\s\S]*?\/>/g, 'Bs*', 1],
+    [
+      'app/[locale]/leaderboard/page.tsx',
+      /<SpriteIcon\b[\s\S]*?\/>/g,
+      'SpriteIcon',
+      1,
+    ],
   ] as const) {
     const src = readFileSync(join(webSrcDir, relPath), 'utf8');
     const iconTags = src.match(pattern) ?? [];
@@ -405,7 +410,10 @@ async function main() {
         buildLeaderboardHubPreviews: () => [],
       };
     }
-    if (req === '@/components/leaderboard/LeaderboardExplorer') {
+    if (
+      req === '@/components/leaderboard/LeaderboardExplorer' ||
+      req === '@/components/leaderboard/LeaderboardHubShell'
+    ) {
       return {
         __esModule: true,
         default: () =>
