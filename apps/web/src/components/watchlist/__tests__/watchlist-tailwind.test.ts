@@ -16,7 +16,9 @@ import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
 import type { WatchlistItem } from '../watchlist-store';
 import PriceWatchButton from '../PriceWatchButton';
-import type { ComboCartApiPayload } from '../WatchlistComboOptimizer';
+import WatchlistComboOptimizer, {
+  type ComboCartApiPayload,
+} from '../WatchlistComboOptimizer';
 import WatchlistWorkspace, {
   type LiveWatchlistDeal,
 } from '../WatchlistWorkspace';
@@ -565,15 +567,6 @@ function main() {
       'watchlist-unsubscribe-confirm-btn',
       'watchlist-unsubscribe-dismiss-btn',
       'watchlist-combo-optimizer',
-      'combo-clear-btn',
-      'combo-export-og-png-btn',
-      'combo-copy-share-btn',
-      'combo-selected-chips',
-      'combo-diagnostics-alert',
-      'combo-savings-summary',
-      'combo-plan-single-store',
-      'combo-plan-multi-store',
-      'combo-verified-safe-badge',
       'watchlist-radar-signal',
       'watchlist-price-spread-badge',
       'watchlist-size-required',
@@ -588,6 +581,54 @@ function main() {
         `${locale}: WatchlistWorkspace must preserve data-testid="${testId}"`
       );
     }
+    assert.ok(
+      wsHtml.includes('data-lazy-section="watchlist-combo-optimizer"'),
+      `${locale}: WatchlistWorkspace sync SSR must render lazy combo placeholder (#3949)`
+    );
+    assert.ok(
+      wsHtml.includes('aria-busy="true"'),
+      `${locale}: WatchlistWorkspace lazy combo placeholder must expose aria-busy="true" (#3949)`
+    );
+
+    const comboHtml = renderToStaticMarkup(
+      React.createElement(
+        AppRouterContext.Provider,
+        { value: mockRouter },
+        React.createElement(
+          IntlProvider,
+          { locale, messages: wsMessages, timeZone: 'Asia/Ho_Chi_Minh' },
+          React.createElement(WatchlistComboOptimizer, {
+            watchedItems,
+            catalogProducts,
+            locale,
+            initialSelectedSlugs: [
+              'apple-iphone-16',
+              'apple-airpods-pro-2-usb-c',
+            ],
+            initialOptions: { shippingVnd: 30_000 },
+            initialResult: comboPayload,
+          })
+        )
+      )
+    );
+
+    for (const testId of [
+      'watchlist-combo-optimizer',
+      'combo-clear-btn',
+      'combo-export-og-png-btn',
+      'combo-copy-share-btn',
+      'combo-selected-chips',
+      'combo-diagnostics-alert',
+      'combo-savings-summary',
+      'combo-plan-single-store',
+      'combo-plan-multi-store',
+      'combo-verified-safe-badge',
+    ]) {
+      assert.ok(
+        comboHtml.includes(`data-testid="${testId}"`),
+        `${locale}: WatchlistComboOptimizer must preserve data-testid="${testId}"`
+      );
+    }
 
     assert.match(wsHtml, /data-slot="card"/);
     assert.match(wsHtml, /data-slot="button"/);
@@ -599,25 +640,31 @@ function main() {
     assert.match(wsHtml, /border-\[var\(--rate-input-border\)\]/);
     assert.match(wsHtml, /<h1\b[^>]*text-fg-primary!/);
     assert.match(wsHtml, /<h2\b[^>]*text-fg-primary!/);
-    assert.match(wsHtml, /<h3\b[^>]*text-fg-primary!/);
+    assert.match(wsHtml + comboHtml, /<h3\b[^>]*text-fg-primary!/);
     assert.match(wsHtml, /<p\b[^>]*text-fg-secondary!/);
     assert.doesNotMatch(wsHtml, /\b\d+(?:[.,]\d+)?\s*\/\s*10(?![\d/])/);
+    assert.doesNotMatch(comboHtml, /\b\d+(?:[.,]\d+)?\s*\/\s*10(?![\d/])/);
 
-    for (const rawCls of extractHtmlClasses(wsHtml)) {
-      // CompareQuickToggle and ThumbImage fallback are outside this task's file scope.
-      if (rawCls === 'd-inline-flex align-items-center flex-wrap gap-1') {
-        continue;
-      }
-      const cls = rawCls.replace(
-        ' d-inline-flex align-items-center justify-content-center',
-        ''
-      );
-      for (const [label, re] of LEGACY_CLASS_PATTERNS) {
-        assert.doesNotMatch(
-          cls,
-          re,
-          `${locale}: WatchlistWorkspace rendered class "${cls}" must not contain ${label}`
+    for (const [surface, html] of [
+      ['WatchlistWorkspace', wsHtml],
+      ['WatchlistComboOptimizer', comboHtml],
+    ] as const) {
+      for (const rawCls of extractHtmlClasses(html)) {
+        // CompareQuickToggle and ThumbImage fallback are outside this task's file scope.
+        if (rawCls === 'd-inline-flex align-items-center flex-wrap gap-1') {
+          continue;
+        }
+        const cls = rawCls.replace(
+          ' d-inline-flex align-items-center justify-content-center',
+          ''
         );
+        for (const [label, re] of LEGACY_CLASS_PATTERNS) {
+          assert.doesNotMatch(
+            cls,
+            re,
+            `${locale}: ${surface} rendered class "${cls}" must not contain ${label}`
+          );
+        }
       }
     }
 
@@ -636,22 +683,49 @@ function main() {
         )
       )
     );
-    assert.match(emptyHtml, /data-testid="combo-empty-state"/);
+    assert.match(emptyHtml, /data-testid="watchlist-combo-optimizer"/);
+    assert.match(emptyHtml, /data-lazy-section="watchlist-combo-optimizer"/);
+    assert.match(emptyHtml, /aria-busy="true"/);
     assert.match(emptyHtml, /data-testid="watchlist-quick-card-ratings"/);
     assert.match(emptyHtml, /\brate-expert-stars\b/);
     assert.doesNotMatch(emptyHtml, /\b\d+(?:[.,]\d+)?\s*\/\s*10(?![\d/])/);
     assert.match(emptyHtml, /<h3\b[^>]*text-fg-primary!/);
-    for (const rawCls of extractHtmlClasses(emptyHtml)) {
-      const cls = rawCls.replace(
-        ' d-inline-flex align-items-center justify-content-center',
-        ''
-      );
-      for (const [label, re] of LEGACY_CLASS_PATTERNS) {
-        assert.doesNotMatch(
-          cls,
-          re,
-          `${locale}: empty WatchlistWorkspace rendered class "${cls}" must not contain ${label}`
+
+    const emptyComboHtml = renderToStaticMarkup(
+      React.createElement(
+        AppRouterContext.Provider,
+        { value: mockRouter },
+        React.createElement(
+          IntlProvider,
+          { locale, messages: wsMessages, timeZone: 'Asia/Ho_Chi_Minh' },
+          React.createElement(WatchlistComboOptimizer, {
+            watchedItems: [],
+            catalogProducts,
+            locale,
+            initialSelectedSlugs: [],
+          })
+        )
+      )
+    );
+    assert.match(emptyComboHtml, /data-testid="combo-empty-state"/);
+    assert.doesNotMatch(emptyComboHtml, /\b\d+(?:[.,]\d+)?\s*\/\s*10(?![\d/])/);
+
+    for (const [surface, html] of [
+      ['empty WatchlistWorkspace', emptyHtml],
+      ['empty WatchlistComboOptimizer', emptyComboHtml],
+    ] as const) {
+      for (const rawCls of extractHtmlClasses(html)) {
+        const cls = rawCls.replace(
+          ' d-inline-flex align-items-center justify-content-center',
+          ''
         );
+        for (const [label, re] of LEGACY_CLASS_PATTERNS) {
+          assert.doesNotMatch(
+            cls,
+            re,
+            `${locale}: ${surface} rendered class "${cls}" must not contain ${label}`
+          );
+        }
       }
     }
   }

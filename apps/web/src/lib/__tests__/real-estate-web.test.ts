@@ -21,6 +21,7 @@ import CompareWorkspace, {
   pickLowestPrice,
   resolveCompareComboCartHref,
 } from '../../components/compare/CompareWorkspace';
+import WatchlistComboOptimizer from '../../components/watchlist/WatchlistComboOptimizer';
 import WatchlistWorkspace, {
   addProductToLocalWatchlist,
   computeWatchlistPortfolioStats,
@@ -958,7 +959,17 @@ async function main() {
 
   const viMessages = LOCALES.vi as unknown as Record<string, unknown>;
   const viWatchlistMessages = pickClientMessages(viMessages, 'watchlist');
-  const watchlistComboHtml = renderToStaticMarkup(
+  const mixedCatalog = [
+    bankSavingsProd,
+    orgDevA,
+    hotelPlaceProd,
+    phoneA,
+    phoneB,
+  ];
+  const mixedItems = [pctWatchItem, hotelWatchItem, retailWatchItem];
+  const productBySlug = new Map(mixedCatalog.map((p) => [p.slug, p]));
+
+  const workspaceHtml = renderToStaticMarkup(
     React.createElement(
       AppRouterContext.Provider,
       { value: stubRouter },
@@ -970,15 +981,45 @@ async function main() {
           timeZone: 'Asia/Ho_Chi_Minh',
         },
         React.createElement(WatchlistWorkspace, {
-          catalogProducts: [
-            bankSavingsProd,
-            orgDevA,
-            hotelPlaceProd,
-            phoneA,
-            phoneB,
-          ],
+          catalogProducts: mixedCatalog,
           locale: 'vi',
-          initialItems: [pctWatchItem, hotelWatchItem, retailWatchItem],
+          initialItems: mixedItems,
+        })
+      )
+    )
+  );
+  assert.ok(
+    workspaceHtml.includes('data-testid="watchlist-combo-optimizer"'),
+    'WatchlistWorkspace sync SSR must render combo optimizer placeholder'
+  );
+  assert.ok(
+    workspaceHtml.includes('data-lazy-section="watchlist-combo-optimizer"'),
+    'WatchlistWorkspace sync SSR must mark lazy combo section (#3949)'
+  );
+  assert.ok(
+    workspaceHtml.includes('aria-busy="true"'),
+    'WatchlistWorkspace lazy combo placeholder must expose aria-busy="true" (#3949)'
+  );
+
+  // WatchlistComboOptimizer is code-split via React.lazy inside WatchlistWorkspace (#3949);
+  // render it directly with WatchlistWorkspace's exact combo eligibility filters.
+  const watchlistComboHtml = renderToStaticMarkup(
+    React.createElement(
+      AppRouterContext.Provider,
+      { value: stubRouter },
+      React.createElement(
+        Provider,
+        {
+          locale: 'vi',
+          messages: viWatchlistMessages,
+          timeZone: 'Asia/Ho_Chi_Minh',
+        },
+        React.createElement(WatchlistComboOptimizer, {
+          watchedItems: mixedItems.filter((item) =>
+            isComboEligibleWatchlistItem(item, productBySlug.get(item.slug))
+          ),
+          catalogProducts: mixedCatalog.filter(isComboEligibleCatalogProduct),
+          locale: 'vi',
         })
       )
     )

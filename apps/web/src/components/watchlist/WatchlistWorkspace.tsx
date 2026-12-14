@@ -1,6 +1,14 @@
 'use client';
 
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, {
+  Suspense,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from 'react';
+import { useSearchParams } from 'next/navigation';
 import { useLocale, useTranslations } from 'next-intl';
 import ContentText from '@/components/elementary/ContentText';
 import { CatalogUiIcon } from '@/components/elementary/CatalogUiIcon';
@@ -87,11 +95,183 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
-import WatchlistComboOptimizer, {
-  type ComboCartApiPayload,
-  type ComboCartQueryState,
+import type {
+  ComboCartApiPayload,
+  ComboCartQueryState,
 } from './WatchlistComboOptimizer';
 import ThumbImage from '@/components/elementary/ThumbImage';
+
+const LazyWatchlistComboOptimizer = React.lazy(
+  () => import('./WatchlistComboOptimizer')
+);
+
+export const WATCHLIST_COMBO_OBSERVER_OPTIONS: IntersectionObserverInit = {
+  rootMargin: '400px 0px',
+};
+
+const WATCHLIST_COMBO_QUERY_KEYS = [
+  'items',
+  'officialOnly',
+  'minTrust',
+  'maxStores',
+  'shippingVnd',
+] as const;
+
+/**
+ * Returns true when a URL search string carries any combo optimizer query
+ * parameter so shared combo links mount immediately without waiting for scroll.
+ */
+export function hasWatchlistComboQueryParams(search: string): boolean {
+  if (typeof search !== 'string' || !search) return false;
+  try {
+    const params = new URLSearchParams(search);
+    return WATCHLIST_COMBO_QUERY_KEYS.some((key) => params.has(key));
+  } catch {
+    return false;
+  }
+}
+
+function readSafeWindowSearch(): string {
+  try {
+    if (typeof window === 'undefined') return '';
+    const search = window.location?.search;
+    return typeof search === 'string' ? search : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Reacts to Next.js soft navigations on `/watchlist` (for example from
+ * `CompareTrayBar` to `/watchlist?items=...`) so `LazyWatchlistComboOptimizer`
+ * mounts immediately without waiting for scroll. Rendered inside
+ * `<Suspense fallback={null}>` only while unmounted so ISR caching stays intact.
+ */
+function WatchlistComboUrlMountWatcher({
+  onComboQueryDetected,
+}: {
+  readonly onComboQueryDetected: () => void;
+}) {
+  const searchParams = useSearchParams();
+  const hasCombo = hasWatchlistComboQueryParams(searchParams?.toString() ?? '');
+
+  useEffect(() => {
+    if (hasCombo) {
+      onComboQueryDetected();
+    }
+  }, [hasCombo, onComboQueryDetected]);
+
+  return null;
+}
+
+/**
+ * Defers mounting `WatchlistComboOptimizer` until `node` approaches the
+ * viewport (within `options.rootMargin`), the URL already carries combo query
+ * parameters, or `beforeprint` fires. Falls back to mounting immediately when
+ * `IntersectionObserver` is unavailable, throws, or `node` is missing
+ * (DOS/Rate#3949).
+ */
+export function observeWatchlistComboViewportMount(
+  node: Element | null,
+  onEnter: () => void,
+  options: IntersectionObserverInit = WATCHLIST_COMBO_OBSERVER_OPTIONS
+): () => void {
+  if (hasWatchlistComboQueryParams(readSafeWindowSearch())) {
+    onEnter();
+    return () => {};
+  }
+
+  if (typeof IntersectionObserver === 'undefined' || !node) {
+    onEnter();
+    return () => {};
+  }
+
+  let settled = false;
+  let observer: IntersectionObserver | null = null;
+  let hasBeforePrintListener = false;
+
+  const cleanupResources = () => {
+    const activeObserver = observer;
+    observer = null;
+    try {
+      activeObserver?.disconnect();
+    } catch {
+      // Ignore disconnect errors from hostile/stub observers.
+    }
+    if (hasBeforePrintListener) {
+      hasBeforePrintListener = false;
+      try {
+        if (
+          typeof window !== 'undefined' &&
+          typeof window.removeEventListener === 'function'
+        ) {
+          window.removeEventListener('beforeprint', trigger);
+        }
+      } catch {
+        // Ignore removeEventListener errors from hostile globals.
+      }
+    }
+  };
+
+  const trigger = () => {
+    if (settled) return;
+    settled = true;
+    cleanupResources();
+    onEnter();
+  };
+
+  try {
+    observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting || entry.intersectionRatio > 0) {
+          trigger();
+          break;
+        }
+      }
+    }, options);
+    if (settled) {
+      cleanupResources();
+      return () => {};
+    }
+    observer.observe(node);
+  } catch {
+    cleanupResources();
+    if (!settled) {
+      settled = true;
+      onEnter();
+    }
+    return () => {};
+  }
+
+  if (!settled) {
+    try {
+      if (
+        typeof window !== 'undefined' &&
+        typeof window.addEventListener === 'function'
+      ) {
+        window.addEventListener('beforeprint', trigger);
+        hasBeforePrintListener = true;
+      }
+    } catch {
+      // Ignore addEventListener errors so the active observer still cleans up cleanly.
+    }
+  }
+
+  return () => {
+    if (settled) return;
+    settled = true;
+    cleanupResources();
+  };
+}
+
+const COMBO_OPTIMIZER_FALLBACK = (
+  <div
+    className="rate-scoreboard-dark rate-surface-dark mb-[24px] min-h-[260px] p-[16px] md:p-[24px]"
+    aria-busy="true"
+    data-testid="watchlist-combo-optimizer"
+    data-lazy-section="watchlist-combo-optimizer"
+  />
+);
 
 export const MIN_WATCHLIST_QUERY_TARGET_VND = 1_000;
 export const MAX_WATCHLIST_QUERY_TARGET_PCT = 100;
@@ -1895,6 +2075,25 @@ export default function WatchlistWorkspace({
   const prevUnsubStatusRef = useRef<WatchlistUnsubscribeBannerStatus | null>(
     initialUnsubscribeState?.status ?? null
   );
+  const prioritizeComboOptimizer = (initialComboSlugs?.length ?? 0) >= 2;
+  const [comboOptimizerMounted, setComboOptimizerMounted] = useState<boolean>(
+    prioritizeComboOptimizer
+  );
+  const comboSentinelRef = useRef<HTMLDivElement | null>(null);
+  const shouldMountComboOptimizer =
+    prioritizeComboOptimizer || comboOptimizerMounted;
+  const handleMountComboOptimizer = useCallback(() => {
+    setComboOptimizerMounted(true);
+  }, []);
+
+  useEffect(() => {
+    if (shouldMountComboOptimizer) return;
+    return observeWatchlistComboViewportMount(
+      comboSentinelRef.current,
+      handleMountComboOptimizer,
+      WATCHLIST_COMBO_OBSERVER_OPTIONS
+    );
+  }, [shouldMountComboOptimizer, handleMountComboOptimizer]);
 
   useEffect(() => {
     const sync = () => setItems(getWatchlist());
@@ -2471,18 +2670,34 @@ export default function WatchlistWorkspace({
     URL.revokeObjectURL(url);
   };
 
-  const prioritizeComboOptimizer = (initialComboSlugs?.length ?? 0) >= 2;
-  const comboOptimizerSection = (
-    <WatchlistComboOptimizer
-      watchedItems={syncableItems.filter((item) =>
-        isComboEligibleWatchlistItem(item, productBySlug.get(item.slug))
-      )}
-      catalogProducts={catalogProducts.filter(isComboEligibleCatalogProduct)}
-      locale={locale || 'vi'}
-      initialSelectedSlugs={initialComboSlugs}
-      initialOptions={initialComboOptions}
-      initialResult={initialComboResult}
-    />
+  const comboOptimizerSection = shouldMountComboOptimizer ? (
+    <Suspense fallback={COMBO_OPTIMIZER_FALLBACK}>
+      <LazyWatchlistComboOptimizer
+        watchedItems={syncableItems.filter((item) =>
+          isComboEligibleWatchlistItem(item, productBySlug.get(item.slug))
+        )}
+        catalogProducts={catalogProducts.filter(isComboEligibleCatalogProduct)}
+        locale={locale || 'vi'}
+        initialSelectedSlugs={initialComboSlugs}
+        initialOptions={initialComboOptions}
+        initialResult={initialComboResult}
+      />
+    </Suspense>
+  ) : (
+    <>
+      <Suspense fallback={null}>
+        <WatchlistComboUrlMountWatcher
+          onComboQueryDetected={handleMountComboOptimizer}
+        />
+      </Suspense>
+      <div
+        ref={comboSentinelRef}
+        className="rate-scoreboard-dark rate-surface-dark mb-[24px] min-h-[260px] p-[16px] md:p-[24px]"
+        aria-busy="true"
+        data-testid="watchlist-combo-optimizer"
+        data-lazy-section="watchlist-combo-optimizer"
+      />
+    </>
   );
 
   return (
