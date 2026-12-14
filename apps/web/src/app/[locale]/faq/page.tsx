@@ -2,9 +2,12 @@ import type { Metadata } from 'next';
 import {
   SITE_URL,
   buildBreadcrumbListNode,
+  buildRobotsMetadata,
+  defaultTwitterCard,
   pageOpenGraph,
   staticPageJsonLd,
 } from '@/lib/seo';
+import { normalizeRateLocale } from '@/lib/rate-i18n';
 import JsonLd from '@/components/seo/JsonLd';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { IntentLink } from '@/components/elementary/IntentLink';
@@ -20,16 +23,30 @@ export async function generateMetadata({
   params: Promise<{ locale: string }>;
 }): Promise<Metadata> {
   const { locale } = await params;
-  const t = await getTranslations({ locale, namespace: 'staticPages' });
+  const lang = normalizeRateLocale(locale);
+  const t = await getTranslations({ locale: lang, namespace: 'staticPages' });
+  const title = t('faqSeoTitle');
+  const description = t('faqSeoDesc');
   const alternates = {
     canonical: 'https://rate.vn/faq',
     // One URL serves every locale (cookie), so no hreflang alternates (DOS/Rate#765).
   };
+  const openGraph = {
+    ...pageOpenGraph(lang, alternates.canonical),
+    title,
+    description,
+  };
   return {
-    title: t('faqSeoTitle'),
-    description: t('faqSeoDesc'),
+    title,
+    description,
     alternates,
-    openGraph: pageOpenGraph(locale, alternates.canonical),
+    openGraph,
+    twitter: {
+      ...defaultTwitterCard(openGraph.images[0]),
+      title,
+      description,
+    },
+    robots: buildRobotsMetadata(),
   };
 }
 

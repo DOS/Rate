@@ -1,7 +1,7 @@
 import {
   isCanonicalCategorySlug,
   type CanonicalCategorySlug,
-} from './rate-domain-core';
+} from './rate-domain-shell';
 import { cleanVariantKey } from './variant-key';
 
 const CANONICAL_ITEM_SLUG_REGEX = /^(?=.*[a-zA-Z0-9])[a-zA-Z0-9._-]{1,256}$/;

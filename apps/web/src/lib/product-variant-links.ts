@@ -5,7 +5,7 @@
  */
 import { itemVariantLabel } from './item-page';
 import { productMarketStats } from './product-market-stats';
-import { getMasterProductCategorySlug } from './rate-domain-core';
+import { getMasterProductCategorySlug } from './rate-domain-shell';
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',

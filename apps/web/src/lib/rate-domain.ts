@@ -73,6 +73,7 @@ export {
   stripEcommerceNoiseTokens,
   normalizeCompareFiveStarRating,
   resolveCompareEffectiveUserRating,
+  resolveCompareExpertRating10,
   resolveMarketplaceAverageRating5,
   resolveStoredRatingScore,
 } from './rate-domain-core';
@@ -252,18 +253,6 @@ export function resolveCompareExpertRating5Shown(
 ): number | null {
   const scaled5 = scaleCompareExpertRating5(p);
   return scaled5 != null ? normalizeZero(roundScore(scaled5, 1)) : null;
-}
-
-export function resolveCompareExpertRating10(
-  p: Pick<SharedMasterProduct, 'expert_rating'>
-): number | null {
-  if (!isPlainRecord(p)) return null;
-  const num = parseFiniteNumericSpec(safeGetOwn(p, 'expert_rating'));
-  if (!Number.isFinite(num) || num <= 0 || num > 100) return null;
-  const scaled10 = num > 10 ? num / 10 : num > 5 ? num : num * 2;
-  return Number.isFinite(scaled10) && scaled10 > 0 && scaled10 <= 10
-    ? normalizeZero(roundScore(scaled10, 1))
-    : null;
 }
 
 const MAX_COMPARE_DISPLAY_INCH = 100;

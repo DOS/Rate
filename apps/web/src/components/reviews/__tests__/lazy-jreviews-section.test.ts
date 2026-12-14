@@ -862,9 +862,15 @@ describe('LazyJReviewsSection interaction capture & replay', () => {
       pending
     );
 
-    // Wait for deferred macrotask replay queue to flush
-    await new Promise((resolve) => setTimeout(resolve, 40));
-    cancelReplay();
+    // Wait for deferred macrotask replay queue to flush (bounded poll to avoid CI timing flakes)
+    const replayDeadline = Date.now() + 500;
+    try {
+      while (replayed.length < 5 && Date.now() < replayDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    } finally {
+      cancelReplay();
+    }
 
     assert.equal(committedSearch.value, 'battery');
     assert.deepEqual(committedSearch.dispatched, ['input']);

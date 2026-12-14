@@ -13,6 +13,7 @@ import {
 } from '@repo/shared-data/rules';
 import {
   ALL_CANONICAL_CATEGORY_SLUGS,
+  REVIEW_IMAGES_MAX,
   hasReviewRiskEvidence,
   parseFiniteNumericSpec,
 } from './rate-domain-shell';
@@ -31,6 +32,7 @@ export {
   REAL_ESTATE_CATEGORY_SLUGS,
   REAL_ESTATE_ORGANIZATION_CATEGORY_SLUGS,
   REAL_ESTATE_PLACE_CATEGORY_SLUGS,
+  REVIEW_IMAGES_MAX,
   SCHOOL_PLACE_CATEGORY_SLUGS,
   TELECOM_PROVIDER_ORGANIZATION_CATEGORY_SLUGS,
   WAVE_E1_CATEGORY_SLUGS,
@@ -74,6 +76,7 @@ export {
   parseFiniteNumericSpec,
   productImageUrl,
   resolveCompareEffectiveUserRating,
+  resolveCompareExpertRating10,
   resolveListingPriceCurrency,
   resolveMarketplaceAverageRating5,
   resolveProductImageUrl,
@@ -360,8 +363,6 @@ export function addReviewStarCounts(
     ),
   };
 }
-
-export const REVIEW_IMAGES_MAX = 6;
 
 /**
  * Hosts allowed to serve review and place photos (#1964, #3576). A host matches

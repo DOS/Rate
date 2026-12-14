@@ -2484,6 +2484,8 @@ async function runTrustAndMerchantsJsonLdSuite() {
       req === '@/components/home/HeroSearchInspector' ||
       req === '@/components/contact/CommunityQuarantineSubmitForm' ||
       req === '@/components/inspect/DeepInspectWorkspace' ||
+      req === '@/components/inspect/LazyDeepInspectWorkspace' ||
+      req === '@/components/inspect/DeepInspectSsrFacade' ||
       req === '@/components/compare/CompareWorkspace'
     ) {
       return {

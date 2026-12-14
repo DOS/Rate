@@ -31,7 +31,7 @@ import { formatPercent } from './locale-format';
 import {
   getMasterProductCategorySlug,
   resolveCompareEffectiveUserRating,
-} from './rate-domain-core';
+} from './rate-domain-shell';
 import { displayedScore5, roundScore } from './rating-display';
 import type { PersonaPresetKey } from './versus-score';
 
