@@ -897,6 +897,38 @@ async function runTests() {
     `Home shell client chunks must not statically import react-icons or @repo/shared-data/rules (DOS/Rate#3848):\n${graphViolations.join('\n')}`
   );
 
+  // 6b. DOS/Rate#3911: CompareTrayBar shell lazy-loads CompareTrayBarContent and keeps UI primitives out of initial chunk.
+  const compareTrayShellSrc = readFileSync(
+    join(srcRoot, 'components/compare/CompareTrayBar.tsx'),
+    'utf8'
+  );
+  const compareTrayShellSpecs =
+    extractStaticRuntimeSpecifiers(compareTrayShellSrc);
+  assert.match(
+    compareTrayShellSrc,
+    /lazy\s*\(\s*\(\)\s*=>\s*import\(\s*['"]\.\/CompareTrayBarContent['"]\s*\)\s*\)/,
+    'CompareTrayBar.tsx must lazy-load CompareTrayBarContent via React.lazy'
+  );
+  for (const forbiddenSpec of [
+    './CompareTrayBarContent',
+    '@/lib/navigation',
+    '@/components/elementary/IntentLink',
+    '@/components/elementary/IconSprite',
+    '@/components/elementary/ImagePlaceholder',
+    '@/components/elementary/ProductImage',
+    '@/components/ui/badge',
+    '@/components/ui/button',
+    '@/components/ui/card',
+    '@/lib/combo-cart-links',
+    '@/lib/listing-price-currency',
+  ]) {
+    assert.equal(
+      compareTrayShellSpecs.includes(forbiddenSpec),
+      false,
+      `CompareTrayBar.tsx shell must not statically import ${forbiddenSpec}`
+    );
+  }
+
   // 7. Source hygiene on homepage CWV files (no em/en dashes, no /10).
   for (const [label, src] of [
     ['HomeIcon.tsx', homeIconSrc],

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import zlib from 'node:zlib';
 import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { renderToPipeableStream, renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
 import {
   AppRouterContext,
@@ -140,11 +141,16 @@ async function main() {
     'components/home/HeroInspectPanel.tsx'
   );
   const trayPath = join(webSrcDir, 'components/compare/CompareTrayBar.tsx');
+  const trayContentPath = join(
+    webSrcDir,
+    'components/compare/CompareTrayBarContent.tsx'
+  );
   const tailwindPath = join(webSrcDir, 'app/style/tailwind.css');
 
   const heroSrc = readFileSync(heroPath, 'utf8');
   const heroInspectPanelSrc = readFileSync(heroInspectPanelPath, 'utf8');
   const traySrc = readFileSync(trayPath, 'utf8');
+  const trayContentSrc = readFileSync(trayContentPath, 'utf8');
   const tailwindSrc = readFileSync(tailwindPath, 'utf8');
 
   // 1. tailwind.css scans components and app directory globs.
@@ -165,6 +171,7 @@ async function main() {
     ['HeroSearchInspector.tsx', heroSrc],
     ['HeroInspectPanel.tsx', heroInspectPanelSrc],
     ['CompareTrayBar.tsx', traySrc],
+    ['CompareTrayBarContent.tsx', trayContentSrc],
     ['tailwind.css', tailwindSrc],
     ['hero-tray-tailwind.test.ts', readFileSync(__filename, 'utf8')],
   ] as const) {
@@ -175,17 +182,21 @@ async function main() {
     );
   }
 
-  // 3. Zero legacy Bootstrap 5 patterns or hardcoded hex colors across HeroSearchInspector.tsx, HeroInspectPanel.tsx, and CompareTrayBar.tsx JSX.
+  // 3. Zero legacy Bootstrap 5 patterns or hardcoded hex colors across HeroSearchInspector.tsx, HeroInspectPanel.tsx, CompareTrayBar.tsx, and CompareTrayBarContent.tsx JSX.
   const heroJsx = heroSrc.slice(
     heroSrc.indexOf('export default function HeroSearchInspector')
   );
-  const trayJsx = traySrc.slice(
+  const trayShellJsx = traySrc.slice(
     traySrc.indexOf('export default function CompareTrayBar')
+  );
+  const trayContentJsx = trayContentSrc.slice(
+    trayContentSrc.indexOf('export default function CompareTrayBarContent')
   );
   for (const [fileLabel, src] of [
     ['HeroSearchInspector.tsx', heroSrc],
     ['HeroInspectPanel.tsx', heroInspectPanelSrc],
-    ['CompareTrayBar.tsx (JSX)', trayJsx],
+    ['CompareTrayBar.tsx (JSX)', trayShellJsx],
+    ['CompareTrayBarContent.tsx (JSX)', trayContentJsx],
   ] as const) {
     const codeOnly = src
       .replace(/\/\*[\s\S]*?\*\//g, '')
@@ -241,9 +252,9 @@ async function main() {
     '<Card',
     '<Button',
     '<Badge',
+    '<IntentLink',
     'data-testid="compare-tray-bar"',
     'data-testid="compare-tray-combo-btn"',
-    'prefetch={false}',
     "t('trayComboCartBtn'",
     'aria-controls="rate-compare-tray-items"',
     'rate-scoreboard-dark rate-ink-on-dark',
@@ -254,10 +265,25 @@ async function main() {
     'text-ink-warning',
   ]) {
     assert.ok(
-      trayJsx.includes(expectedTrayToken),
-      `CompareTrayBar.tsx must include ${expectedTrayToken}`
+      trayContentJsx.includes(expectedTrayToken),
+      `CompareTrayBarContent.tsx must include ${expectedTrayToken}`
     );
   }
+  assert.doesNotMatch(
+    traySrc,
+    /from\s+['"]@\/lib\/navigation['"]/,
+    'CompareTrayBar.tsx must not import eager Link from @/lib/navigation'
+  );
+  assert.doesNotMatch(
+    trayContentSrc,
+    /from\s+['"]@\/lib\/navigation['"]/,
+    'CompareTrayBarContent.tsx must not import eager Link from @/lib/navigation'
+  );
+  assert.doesNotMatch(
+    trayContentJsx,
+    /<Link[\s>]/,
+    'CompareTrayBarContent.tsx must use <IntentLink> instead of eager <Link>'
+  );
 
   // 4. E2E tray selector updates in compare-tray, compare-tray-autofill, and light-theme-controls.
   for (const rel of [
@@ -289,6 +315,8 @@ async function main() {
   const { default: HeroInspectPanel } = await import('../HeroInspectPanel');
   const { default: CompareTrayBar } =
     await import('../../compare/CompareTrayBar');
+  const { default: CompareTrayBarContent } =
+    await import('../../compare/CompareTrayBarContent');
 
   const sampleProducts: HeroProductSuggestion[] = [
     {
@@ -456,8 +484,72 @@ async function main() {
         },
       })
     );
-    const trayHtml = render(
+    const renderAsync = (node: React.ReactElement): Promise<string> =>
+      new Promise((resolve, reject) => {
+        const chunks: Buffer[] = [];
+        const stream = new PassThrough();
+        stream.on('data', (chunk: Buffer | string) => {
+          chunks.push(
+            typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
+          );
+        });
+        stream.on('end', () => {
+          resolve(Buffer.concat(chunks).toString('utf8'));
+        });
+        stream.on('error', reject);
+        const { pipe } = renderToPipeableStream(
+          React.createElement(
+            AppRouterContext.Provider,
+            { value: mockRouter },
+            React.createElement(
+              IntlProvider,
+              {
+                locale,
+                messages: scopedMessages,
+                timeZone: 'Asia/Ho_Chi_Minh',
+              },
+              node
+            )
+          ),
+          {
+            onAllReady() {
+              pipe(stream);
+            },
+            onError(err) {
+              reject(err);
+            },
+          }
+        );
+      });
+
+    const trayEmptyHtml = render(React.createElement(CompareTrayBar));
+    assert.match(
+      trayEmptyHtml,
+      /data-testid="compare-tray-status"/,
+      `${locale}: empty CompareTrayBar must keep sr-only live region`
+    );
+    assert.equal(
+      trayEmptyHtml.includes('data-testid="compare-tray-bar"'),
+      false,
+      `${locale}: empty CompareTrayBar must not mount tray UI`
+    );
+
+    const trayLazyHtml = await renderAsync(
       React.createElement(CompareTrayBar, { initialItems: trayItems })
+    );
+    assert.match(
+      trayLazyHtml,
+      /data-testid="compare-tray-bar"/,
+      `${locale}: CompareTrayBar with initialItems must resolve lazy CompareTrayBarContent`
+    );
+    assert.match(
+      trayLazyHtml,
+      /data-testid="compare-tray-combo-btn"/,
+      `${locale}: lazy CompareTrayBar must render combo CTA`
+    );
+
+    const trayHtml = render(
+      React.createElement(CompareTrayBarContent, { items: trayItems })
     );
 
     // Compact SSR HTML budget checks.

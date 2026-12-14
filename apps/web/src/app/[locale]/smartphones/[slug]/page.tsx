@@ -1,7 +1,6 @@
 import type { Metadata } from 'next';
 import { resolveEntityMetaDescription } from '@/lib/entity-meta-description';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
-import { Link } from '@/lib/navigation';
 import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
 import { buildWatchlistComboHref } from '@/lib/combo-cart-links';
 import { IntentLink } from '@/components/elementary/IntentLink';
@@ -2981,25 +2980,24 @@ export async function ProductDetailView({
                     <div className="flex flex-wrap gap-[8px]">
                       {!isNonRetailEntity && (
                         <Button variant="outline" size="sm" asChild>
-                          <Link href="/deals">
+                          <IntentLink href="/deals">
                             {t('dealHub10PlatformsBtn')}
-                          </Link>
+                          </IntentLink>
                         </Button>
                       )}
                       {!isNonRetailEntity && comboCartHref && (
                         <Button variant="outline-success" size="sm" asChild>
-                          <Link
+                          <IntentLink
                             href={comboCartHref}
-                            prefetch={false}
                             data-testid="pdv-combo-cart-link"
                           >
                             {t('comboCartBtn')}
-                          </Link>
+                          </IntentLink>
                         </Button>
                       )}
                       {currentCompareCount > 0 && compareAllCount >= 2 && (
                         <Button variant="primary" size="sm" asChild>
-                          <Link href={compareAllHref}>
+                          <IntentLink href={compareAllHref}>
                             {t(
                               isPlace
                                 ? 'compareAllPeersPlacesBtn'
@@ -3008,7 +3006,7 @@ export async function ProductDetailView({
                                   : 'compareAllPeersBtn',
                               { count: compareAllCount }
                             )}
-                          </Link>
+                          </IntentLink>
                         </Button>
                       )}
                     </div>
@@ -3130,9 +3128,12 @@ export async function ProductDetailView({
                                 <h4
                                   className={`rate-pdv-peer-title mt-[0px]! ${specStyles.pt}`}
                                 >
-                                  <Link href={peerDetailHref} data-slot="link">
+                                  <IntentLink
+                                    href={peerDetailHref}
+                                    data-slot="link"
+                                  >
                                     {peerDisplayName}
-                                  </Link>
+                                  </IntentLink>
                                 </h4>
                                 <div className="flex flex-wrap items-center gap-[8px]">
                                   {peerPrice > 0 ? (
@@ -3222,9 +3223,9 @@ export async function ProductDetailView({
                                 className={peerVersusHref ? undefined : 'grow'}
                                 asChild
                               >
-                                <Link href={peerDetailHref}>
+                                <IntentLink href={peerDetailHref}>
                                   {t('detailsBtn')}
-                                </Link>
+                                </IntentLink>
                               </Button>
                             </div>
                           </Card>
@@ -3416,7 +3417,9 @@ export async function ProductDetailView({
                   className="mt-[4px] w-full"
                   asChild
                 >
-                  <Link href="/contact-us">{t('sidebarSuggestEdit')}</Link>
+                  <IntentLink href="/contact-us">
+                    {t('sidebarSuggestEdit')}
+                  </IntentLink>
                 </Button>
               </div>
 
@@ -3635,13 +3638,13 @@ export async function ProductDetailView({
                             />
                           </div>
                           <div className="min-w-0 flex-1">
-                            <Link
+                            <IntentLink
                               href={peerDetailHref}
                               data-slot="link"
                               className="rate-sb-link font-semibold"
                             >
                               {peerDisplayName}
-                            </Link>
+                            </IntentLink>
                             <div className="rate-tabular rate-sb-sub">
                               {peerRating > 0 && (
                                 <StarRating
