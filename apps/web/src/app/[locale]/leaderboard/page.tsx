@@ -17,6 +17,7 @@ import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
 import {
   SITE_URL,
   buildBreadcrumbListNode,
+  buildHreflangAlternates,
   cleanJsonLdText,
   defaultTwitterCard,
   pageOpenGraph,
@@ -48,11 +49,11 @@ export async function generateMetadata({
     locale: resolvedLocale,
     namespace: 'leaderboard',
   });
-  const canonicalUrl = `${SITE_URL}/leaderboard`;
+  const alternates = buildHreflangAlternates('/leaderboard');
   const title = t('metaTitle');
   const description = t('metaDescription');
   const openGraph = {
-    ...pageOpenGraph(resolvedLocale, canonicalUrl),
+    ...pageOpenGraph(resolvedLocale, alternates.canonical),
     title,
     description,
   };
@@ -60,9 +61,7 @@ export async function generateMetadata({
   return {
     title,
     description,
-    alternates: {
-      canonical: canonicalUrl,
-    },
+    alternates,
     openGraph,
     twitter: {
       ...defaultTwitterCard(openGraph.images[0]),

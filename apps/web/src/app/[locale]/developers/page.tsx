@@ -1,7 +1,13 @@
 import type { Metadata } from 'next';
 import JsonLd from '@/components/seo/JsonLd';
 import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
-import { developersWebApiJsonLd, pageOpenGraph } from '@/lib/seo';
+import {
+  buildHreflangAlternates,
+  defaultTwitterCard,
+  developersWebApiJsonLd,
+  pageOpenGraph,
+} from '@/lib/seo';
+import { normalizeRateLocale } from '@/lib/rate-i18n';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import PageShell from '../components/page-shell';
@@ -48,16 +54,26 @@ export async function generateMetadata({
   params: Promise<{ locale: string }>;
 }): Promise<Metadata> {
   const { locale } = await params;
-  const t = await getTranslations({ locale, namespace: 'developers' });
+  const lang = normalizeRateLocale(locale);
+  const t = await getTranslations({ locale: lang, namespace: 'developers' });
   const seoTitle = buildDevelopersSeoTitle(t('seoTitle'));
   const seoDescription = buildDevelopersSeoDescription(t('seoDesc'));
+  const alternates = buildHreflangAlternates('/developers');
+  const openGraph = {
+    ...pageOpenGraph(lang, alternates.canonical),
+    title: seoTitle,
+    description: seoDescription,
+  };
   return {
     title: seoTitle,
     description: seoDescription,
-    alternates: {
-      canonical: 'https://rate.vn/developers',
+    alternates,
+    openGraph,
+    twitter: {
+      ...defaultTwitterCard(openGraph.images[0]),
+      title: seoTitle,
+      description: seoDescription,
     },
-    openGraph: pageOpenGraph(locale, 'https://rate.vn/developers'),
   };
 }
 

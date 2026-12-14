@@ -1,7 +1,11 @@
 import { Suspense } from 'react';
 import type { Metadata } from 'next';
 import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
-import { pageOpenGraph } from '@/lib/seo';
+import {
+  buildHreflangAlternates,
+  defaultTwitterCard,
+  pageOpenGraph,
+} from '@/lib/seo';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import {
   getCachedInspectProductOrShopUrl,
@@ -30,13 +34,24 @@ export async function generateMetadata({
   const sp = await searchParams;
   const lang = normalizeRateLocale(locale);
   const t = await getTranslations({ locale: lang, namespace: 'inspect' });
+  const title = t('metaTitle');
+  const description = t('metaDescription');
+  const alternates = buildHreflangAlternates('/inspect');
+  const openGraph = {
+    ...pageOpenGraph(lang, alternates.canonical),
+    title,
+    description,
+  };
   return {
-    title: t('metaTitle'),
-    description: t('metaDescription'),
-    alternates: {
-      canonical: 'https://rate.vn/inspect',
+    title,
+    description,
+    alternates,
+    openGraph,
+    twitter: {
+      ...defaultTwitterCard(openGraph.images[0]),
+      title,
+      description,
     },
-    openGraph: pageOpenGraph(lang, 'https://rate.vn/inspect'),
     // Every query renders its own result page; only the tool itself is a
     // search result (DOS/Rate#746).
     ...(sp.q || sp.url ? { robots: { index: false, follow: true } } : {}),
