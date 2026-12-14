@@ -367,6 +367,7 @@ export async function generateCategoryProductMetadata(
   if (!product) {
     return {
       title: t('notFoundTitle'),
+      robots: { index: false, follow: false },
     };
   }
   // A product under another category's path 308s to its own; that URL is
