@@ -2680,104 +2680,11 @@ export default function JReviewsSection({
             </div>
 
             <div className={styles.rc}>
-              {/* Compact Expert vs User score breakdown + 2x2 criteria bars */}
+              {/* Compact User vs Expert score breakdown + 2x2 criteria bars */}
               <div
                 className={`rate-rehub-dual-grid${hasExpertData ? ' is-dual' : ''} ${styles.dg}`}
                 data-testid="review-dual-score-grid"
               >
-                {hasExpertData && (
-                  <div
-                    className={`rate-rehub-col ${styles.sc}`}
-                    data-testid="review-summary-expert"
-                  >
-                    <div className="rate-rehub-col-head is-expert">
-                      <span className="rate-rehub-col-title">
-                        {t('expertLabScoreTitle')}
-                      </span>
-                      {/* The expert score is stored 0-10 and kept 0-5 here, so it
-                          prints as stars like the buyer rating, never as x/10. */}
-                      <StarRating
-                        value={liveScores.expert}
-                        count={
-                          liveScores.expert != null && expertSourceCount > 0
-                            ? expertSourceCount
-                            : null
-                        }
-                        size="sm"
-                        tone="expert"
-                        className="rate-stars-expert"
-                        emptyLabel={t('expertPendingShort')}
-                        testId="jreviews-expert-score"
-                      />
-                    </div>
-                    {expertReviewSummary && liveScores.expert != null && (
-                      <p
-                        className="rate-rv-expert-note mt-[6px]! mb-0! text-[12.5px] text-fg-secondary!"
-                        title={expertReviewSummary}
-                      >
-                        <span lang={contentLang(expertReviewSummary, locale)}>
-                          {expertReviewSummary}
-                        </span>
-                      </p>
-                    )}
-                    {safeExpertCitations.length > 0 && (
-                      <details className="rate-rv-sources">
-                        <summary>
-                          <span>{t('expertLabScoreTitle')}</span>
-                          <span data-testid="expert-sources-count-badge">
-                            {t('expertSourcesCountBadge', {
-                              count: safeExpertCitations.length,
-                            })}
-                          </span>
-                        </summary>
-                        <ul
-                          className="mt-[6px]! mb-[0px]! flex list-none flex-col gap-[6px] pl-[0px]!"
-                          data-testid="expert-citations-list"
-                        >
-                          {safeExpertCitations.slice(0, 5).map((citation) => {
-                            const monthYear = formatCitationMonthYear(
-                              citation.publishedAt
-                            );
-                            return (
-                              <li
-                                key={citation.id}
-                                className="rate-rv-source text-[12.5px]"
-                                data-testid={`expert-citation-row-${citation.sourceSlug}`}
-                              >
-                                <span className="truncate font-semibold">
-                                  {citation.sourceName}
-                                </span>
-                                {monthYear && (
-                                  <span className="text-fg-secondary">
-                                    {monthYear}
-                                  </span>
-                                )}
-                                <StarRating
-                                  value={citation.normalizedScore10 / 2}
-                                  size="sm"
-                                  tone="expert"
-                                  className="rate-stars-expert"
-                                />
-                                <a
-                                  data-slot="link"
-                                  href={citation.sourceUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  aria-label={`${t('expertSourceLinkLabel')} - ${citation.sourceName}`}
-                                  className="font-medium text-ink-primary no-underline hover:underline"
-                                >
-                                  {t('expertSourceLinkLabel')}
-                                  <span aria-hidden="true"> ↗</span>
-                                </a>
-                              </li>
-                            );
-                          })}
-                        </ul>
-                      </details>
-                    )}
-                  </div>
-                )}
-
                 <div
                   className={`rate-rehub-col ${styles.sc}`}
                   data-testid="review-summary-buyer"
@@ -2901,6 +2808,99 @@ export default function JReviewsSection({
                     </div>
                   )}
                 </div>
+
+                {hasExpertData && (
+                  <div
+                    className={`rate-rehub-col ${styles.sc}`}
+                    data-testid="review-summary-expert"
+                  >
+                    <div className="rate-rehub-col-head is-expert">
+                      <span className="rate-rehub-col-title">
+                        {t('expertLabScoreTitle')}
+                      </span>
+                      {/* The expert score is stored 0-10 and kept 0-5 here, so it
+                          prints as stars like the buyer rating, never as x/10. */}
+                      <StarRating
+                        value={liveScores.expert}
+                        count={
+                          liveScores.expert != null && expertSourceCount > 0
+                            ? expertSourceCount
+                            : null
+                        }
+                        size="sm"
+                        tone="expert"
+                        className="rate-stars-expert"
+                        emptyLabel={t('expertPendingShort')}
+                        testId="jreviews-expert-score"
+                      />
+                    </div>
+                    {expertReviewSummary && liveScores.expert != null && (
+                      <p
+                        className="rate-rv-expert-note mt-[6px]! mb-0! text-[12.5px] text-fg-secondary!"
+                        title={expertReviewSummary}
+                      >
+                        <span lang={contentLang(expertReviewSummary, locale)}>
+                          {expertReviewSummary}
+                        </span>
+                      </p>
+                    )}
+                    {safeExpertCitations.length > 0 && (
+                      <details className="rate-rv-sources">
+                        <summary>
+                          <span>{t('expertLabScoreTitle')}</span>
+                          <span data-testid="expert-sources-count-badge">
+                            {t('expertSourcesCountBadge', {
+                              count: safeExpertCitations.length,
+                            })}
+                          </span>
+                        </summary>
+                        <ul
+                          className="mt-[6px]! mb-[0px]! flex list-none flex-col gap-[6px] pl-[0px]!"
+                          data-testid="expert-citations-list"
+                        >
+                          {safeExpertCitations.slice(0, 5).map((citation) => {
+                            const monthYear = formatCitationMonthYear(
+                              citation.publishedAt
+                            );
+                            return (
+                              <li
+                                key={citation.id}
+                                className="rate-rv-source text-[12.5px]"
+                                data-testid={`expert-citation-row-${citation.sourceSlug}`}
+                              >
+                                <span className="truncate font-semibold">
+                                  {citation.sourceName}
+                                </span>
+                                {monthYear && (
+                                  <span className="text-fg-secondary">
+                                    {monthYear}
+                                  </span>
+                                )}
+                                <StarRating
+                                  value={citation.normalizedScore10 / 2}
+                                  size="sm"
+                                  tone="expert"
+                                  className="rate-stars-expert"
+                                />
+                                <a
+                                  data-slot="link"
+                                  href={citation.sourceUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  aria-label={`${t('expertSourceLinkLabel')} - ${citation.sourceName}`}
+                                  className="font-medium text-ink-primary no-underline hover:underline"
+                                >
+                                  {t('expertSourceLinkLabel')}
+                                  <span aria-hidden="true"> ↗</span>
+                                </a>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      </details>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Compact inline AI Authenticity segmented bar (Mockup v5 Part 1) */}
