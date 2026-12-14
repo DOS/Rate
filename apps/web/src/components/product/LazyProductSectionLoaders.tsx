@@ -63,7 +63,11 @@ export const VALUE_CALCULATOR_OBSERVER_OPTIONS: IntersectionObserverInit = {
 };
 
 const VALUE_CALCULATOR_FALLBACK = (
-  <div className="mb-[24px] min-h-[120px]" aria-busy="true" />
+  <div
+    className="mb-[24px] min-h-[120px]"
+    aria-busy="true"
+    data-lazy-section="value-calculator"
+  />
 );
 
 /**
@@ -266,6 +270,7 @@ export function LazyProductValueCalculator(
         ref={sentinelRef}
         className="mb-[24px] min-h-[120px]"
         aria-busy="true"
+        data-lazy-section="value-calculator"
       />
     );
   }

@@ -183,7 +183,7 @@ describe('LazyProductValueCalculator viewport code-splitting (DOS/Rate#3937)', (
     );
     assert.equal(
       staticHtml,
-      '<div class="mb-[24px] min-h-[120px]" aria-busy="true"></div>'
+      '<div class="mb-[24px] min-h-[120px]" aria-busy="true" data-lazy-section="value-calculator"></div>'
     );
 
     const ssrHtml = renderToString(
@@ -191,7 +191,7 @@ describe('LazyProductValueCalculator viewport code-splitting (DOS/Rate#3937)', (
     );
     assert.match(
       ssrHtml,
-      /^<div class="mb-\[24px\] min-h-\[120px\]" aria-busy="true"><\/div>$/
+      /^<div class="mb-\[24px\] min-h-\[120px\]" aria-busy="true" data-lazy-section="value-calculator"><\/div>$/
     );
   });
 

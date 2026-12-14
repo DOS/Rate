@@ -1,11 +1,21 @@
 import { expect, test, type Page } from '@playwright/test';
 
+type GroupCheck =
+  | string
+  | RegExp
+  | { readonly name: string | RegExp; readonly lazySection: string };
+
 // Single-select pill groups across the site are named groups that expose the
 // pressed choice, not only its colour (DOS/Rate#1069).
-const PAGES: { path: string; groups: (string | RegExp)[] }[] = [
+const PAGES: { path: string; groups: GroupCheck[] }[] = [
   {
     path: '/smartphones/iphone-16-pro-max-256gb',
-    groups: ['Gian hàng:', 'Khoảng thời gian', 'Chu kỳ sử dụng'],
+    groups: [
+      'Gian hàng:',
+      'Khoảng thời gian',
+      // Viewport-lazy below-the-fold calculator (DOS/Rate#3937).
+      { name: 'Chu kỳ sử dụng', lazySection: 'value-calculator' },
+    ],
   },
   { path: '/deals', groups: [/Ngành hàng/] },
   {
@@ -14,6 +24,14 @@ const PAGES: { path: string; groups: (string | RegExp)[] }[] = [
   },
   { path: '/developers', groups: [/Chọn nhanh một truy vấn mẫu/, /Mã/] },
 ];
+
+async function revealLazySectionIfPresent(page: Page, section: string) {
+  const placeholder = page.locator(`[data-lazy-section="${section}"]`).first();
+  if ((await placeholder.count()) === 0) return;
+  await placeholder.scrollIntoViewIfNeeded().catch(() => {
+    // Placeholder detaches once the lazy chunk mounts between count() and scroll.
+  });
+}
 
 async function pressedIn(page: Page, name: string | RegExp) {
   const group = page.getByRole('group', { name }).first();
@@ -24,7 +42,14 @@ async function pressedIn(page: Page, name: string | RegExp) {
 for (const { path, groups } of PAGES) {
   test(`${path} pill groups expose the pressed choice`, async ({ page }) => {
     expect((await page.goto(path))?.status()).toBe(200);
-    for (const name of groups) {
+    for (const check of groups) {
+      const name =
+        typeof check === 'string' || check instanceof RegExp
+          ? check
+          : check.name;
+      if (typeof check === 'object' && !(check instanceof RegExp)) {
+        await revealLazySectionIfPresent(page, check.lazySection);
+      }
       await expect(await pressedIn(page, name)).toHaveCount(1);
     }
   });
