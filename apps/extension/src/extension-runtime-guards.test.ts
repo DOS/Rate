@@ -71,6 +71,7 @@ import {
   tHtml,
 } from './i18n.js';
 import {
+  buildOfferOutboundAriaLabel,
   buildSvgSparkline,
   cheapestBuyableOfferId,
   classifyLookupFailure,
@@ -79,6 +80,7 @@ import {
   renderActionRowsHtml,
   renderLookupErrorHtml,
   renderMerchantTrustDirectoryCardHtml,
+  renderOfferItem,
   renderOffersCardHtml,
   renderPinAlertButtonHtml,
   renderPinnedAlertsCardHtml,
@@ -1753,6 +1755,154 @@ function testPanelViewGuards(): void {
   assert.equal(extractedWatchlist.has('prototype'), false);
   assert.equal(extractedWatchlist.get('iphone-16-pro'), null);
   assert.equal(extractedWatchlist.get('macbook-air-m3'), 25_000_000);
+
+  // 7c. DOS/Rate#3884: buildOfferOutboundAriaLabel, offer 5-star SVG chips &
+  //     renderOfferItem runtime guards against hostile inputs
+  assert.equal(buildOfferOutboundAriaLabel(null, undefined, 123, {}), '');
+  assert.equal(
+    buildOfferOutboundAriaLabel(
+      revokedObj,
+      makeThrowingObject(['toString']),
+      revokedArr
+    ),
+    ''
+  );
+  const sanitizedAria = buildOfferOutboundAriaLabel(
+    '15\u00A0990\u00A0000\u00A0₫\u0000\uD800',
+    'Shop\n\tA & "B" <script>\u0007\uDC00',
+    'SHOPEE\r\n',
+    'shopee'
+  );
+  assert.equal(LONE_SURROGATE_RE.test(sanitizedAria), false);
+  assert.equal(/\p{Cc}/u.test(sanitizedAria), false);
+  assert.equal(/[\u2013\u2014]/.test(sanitizedAria), false);
+  assert.ok(
+    sanitizedAria.startsWith('15\u00A0990\u00A0000\u00A0₫'),
+    'buildOfferOutboundAriaLabel must preserve exact visible NBSP price text at start (WCAG 2.5.3)'
+  );
+  assert.ok(
+    sanitizedAria.includes('Shop A & "B" <script>'),
+    'newlines and tabs must collapse to spaces without gluing adjacent words'
+  );
+  assert.equal(
+    sanitizedAria.split(' - ').filter((s) => s.toLowerCase() === 'shopee')
+      .length,
+    1,
+    'duplicate segments must deduplicate case-insensitively'
+  );
+
+  // Hostile offer ratings & XSS inputs in renderOffersCardHtml
+  const hostileOfferHtml = renderOffersCardHtml(
+    [
+      revokedObj as unknown as never,
+      makeThrowingObject([
+        'id',
+        'platform',
+        'price_current',
+        'rating_star',
+        'url',
+        'merchant',
+      ]) as unknown as never,
+      {
+        id: 'hostile-rating-nan',
+        platform: 'shopee\u0000\uD800',
+        title: 'Phone',
+        price_current: 10_000_000,
+        price_original: null,
+        url: 'javascript:alert(1)',
+        rating_star: Number.NaN,
+        rating_count: 0,
+        historical_sold: 0,
+        merchant: {
+          id: 'm-nan',
+          name: '"><img src=x onerror=alert(1)>\u0000\uD800',
+          is_official: false,
+          risk_score: 50,
+          dosafe_risk_score: 50,
+          review_risk_score: 50,
+        },
+      },
+      {
+        id: 'hostile-rating-neg-zero',
+        platform: 'tiki',
+        title: 'Phone',
+        price_current: 11_000_000,
+        price_original: null,
+        url: 'https://tiki.vn/item-p1.html',
+        rating_star: -0,
+        rating_count: 0,
+        historical_sold: 0,
+        merchant: {
+          id: 'm-tiki',
+          name: 'Tiki Shop',
+          is_official: false,
+          risk_score: 20,
+          dosafe_risk_score: 20,
+          review_risk_score: 20,
+        },
+      },
+      {
+        id: 'hostile-rating-inf',
+        platform: 'lazada',
+        title: 'Phone',
+        price_current: 12_000_000,
+        price_original: null,
+        url: 'https://www.lazada.vn/item-i1.html',
+        rating_star: Number.POSITIVE_INFINITY,
+        rating_count: 0,
+        historical_sold: 0,
+        merchant: {
+          id: 'm-lazada',
+          name: 'Lazada Shop',
+          is_official: false,
+          risk_score: 20,
+          dosafe_risk_score: 20,
+          review_risk_score: 20,
+        },
+      },
+      {
+        id: 'valid-rating-5star',
+        platform: 'cellphones',
+        title: 'Phone',
+        price_current: 13_000_000,
+        price_original: null,
+        url: 'https://cellphones.com.vn/phone.html',
+        rating_star: 4.8,
+        rating_count: 100,
+        historical_sold: 500,
+        merchant: {
+          id: 'm-cps',
+          name: 'CellphoneS',
+          is_official: true,
+          risk_score: 8,
+          dosafe_risk_score: 8,
+          review_risk_score: 8,
+        },
+      },
+    ],
+    'en\u0000\uD800'
+  );
+  assert.equal(LONE_SURROGATE_RE.test(hostileOfferHtml), false);
+  assert.equal(
+    /\p{Cc}/u.test(hostileOfferHtml.replace(/[\r\n\t]/g, '')),
+    false
+  );
+  assert.equal(hostileOfferHtml.includes('<img'), false);
+  assert.equal(hostileOfferHtml.toLowerCase().includes('javascript:'), false);
+  assert.equal(/\/\s*10(?!\d)/i.test(hostileOfferHtml), false);
+  assert.equal(hostileOfferHtml.includes('★ '), false);
+  assert.equal(
+    (hostileOfferHtml.match(/data-offer-rating="true"/g) ?? []).length,
+    1,
+    'only the valid positive finite rating should render an offer rating chip'
+  );
+  assert.ok(hostileOfferHtml.includes('data-offer-stars="4.8"'));
+  assert.equal(
+    renderOfferItem(revokedObj as unknown as never, {
+      doc: revokedObj as unknown as Document,
+    }),
+    null
+  );
 }
 
 async function testServiceWorkerGuards(): Promise<void> {

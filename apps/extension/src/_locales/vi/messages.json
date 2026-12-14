@@ -967,6 +967,14 @@
   "offerHighTrust": {
     "message": "Tin cậy cao"
   },
+  "offerRatingAria": {
+    "message": "$VALUE$ trên 5 sao",
+    "placeholders": {
+      "value": {
+        "content": "$1"
+      }
+    }
+  },
   "pinnedAlertsComboCta": {
     "message": "Tối ưu giỏ combo ($COUNT$ món đã ghim)",
     "placeholders": {

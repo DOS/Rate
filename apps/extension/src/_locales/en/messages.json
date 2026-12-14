@@ -967,6 +967,14 @@
   "offerHighTrust": {
     "message": "High Trust"
   },
+  "offerRatingAria": {
+    "message": "$VALUE$ out of 5 stars",
+    "placeholders": {
+      "value": {
+        "content": "$1"
+      }
+    }
+  },
   "pinnedAlertsComboCta": {
     "message": "Optimize combo cart ($COUNT$ pinned items)",
     "placeholders": {
