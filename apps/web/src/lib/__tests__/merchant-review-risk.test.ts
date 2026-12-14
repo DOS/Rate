@@ -1259,8 +1259,20 @@ async function merchantPagesRiskPriceAndA11ySuite() {
     );
 
     for (const rendered of [html, emptyHtml]) {
+      const decorativeIcons =
+        rendered.match(/<span\b[^>]*\bdata-icon="[^"]+"[^>]*>/g) ?? [];
+      assert.ok(
+        decorativeIcons.length > 0,
+        `${loc}: expected decorative CSS-mask icons`
+      );
+      for (const icon of decorativeIcons) {
+        assert.match(
+          icon,
+          /\baria-hidden="true"/,
+          `${loc}: decorative icon missing aria-hidden: ${icon}`
+        );
+      }
       const svgs = rendered.match(/<svg\b[^>]*>/g) ?? [];
-      assert.ok(svgs.length > 0, `${loc}: expected decorative SVGs`);
       for (const svg of svgs) {
         assert.match(
           svg,
@@ -1279,6 +1291,10 @@ async function merchantPagesRiskPriceAndA11ySuite() {
     join(testDir, '../../components/merchants/MerchantDirectoryExplorer.tsx'),
     'utf8'
   );
+  const directoryIconSrc = readFileSync(
+    join(testDir, '../../components/merchants/MerchantDirectoryIcon.tsx'),
+    'utf8'
+  );
   for (const [label, src] of [
     ['merchants/[id]/page.tsx', profilePageSrc],
     ['MerchantDirectoryExplorer.tsx', directorySrc],
@@ -1290,13 +1306,31 @@ async function merchantPagesRiskPriceAndA11ySuite() {
         !src.includes('priceOriginal || 0'),
       `${label} must not retain legacy review-risk/trust thresholds or 0 VND fallback`
     );
-    const iconTags = src.match(/<Bs[A-Z]\w*[\s\S]*?\/>/g) ?? [];
-    assert.ok(iconTags.length > 0, `${label} must contain react-icons tags`);
-    for (const tag of iconTags) {
+    if (label === 'merchants/[id]/page.tsx') {
+      const iconTags = src.match(/<Bs[A-Z]\w*[\s\S]*?\/>/g) ?? [];
+      assert.ok(iconTags.length > 0, `${label} must contain react-icons tags`);
+      for (const tag of iconTags) {
+        assert.match(
+          tag,
+          /\baria-hidden="true"/,
+          `${label}: decorative icon missing aria-hidden="true": ${tag}`
+        );
+      }
+    } else {
+      assert.doesNotMatch(
+        src,
+        /<Bs[A-Z]\w*[\s\S]*?\/>/,
+        `${label} must use MerchantDirectoryIcon instead of react-icons tags (#3857)`
+      );
       assert.match(
-        tag,
+        src,
+        /<MerchantDirectoryIcon\b/,
+        `${label} must render MerchantDirectoryIcon (#3857)`
+      );
+      assert.match(
+        directoryIconSrc,
         /\baria-hidden="true"/,
-        `${label}: decorative icon missing aria-hidden="true": ${tag}`
+        'MerchantDirectoryIcon must set aria-hidden="true" on decorative spans'
       );
     }
   }

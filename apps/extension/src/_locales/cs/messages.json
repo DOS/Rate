@@ -291,6 +291,18 @@
   "pillOpenPanel": {
     "message": "Otevřít panel s analýzou ceny"
   },
+  "pillBuyerUnrated": {
+    "message": "Zatím bez hodnocení"
+  },
+  "pillExpertLabel": {
+    "message": "Experti"
+  },
+  "pillDismissAria": {
+    "message": "Skrýt lištu Rate.vn pro tento produkt"
+  },
+  "pillDismissTooltip": {
+    "message": "Skrýt pro tento produkt"
+  },
   "badgeFakeSale": {
     "message": "KLAM"
   },

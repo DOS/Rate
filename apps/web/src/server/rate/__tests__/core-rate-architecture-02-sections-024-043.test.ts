@@ -982,10 +982,15 @@ async function runPart02() {
     path.join(repoRoot, 'apps/extension/src/content/content-script.ts'),
     'utf8'
   );
+  const extTrustPillViewSrc = fs.readFileSync(
+    path.join(repoRoot, 'apps/extension/src/content/trust-pill-view.ts'),
+    'utf8'
+  );
 
   assert.ok(
-    extContentScriptSrc.includes('lookup.radarSignal') &&
-      extContentScriptSrc.includes('radarChipHtml'),
+    extContentScriptSrc.includes('renderTrustPillShadowHtml') &&
+      extTrustPillViewSrc.includes('radarSignal') &&
+      extTrustPillViewSrc.includes('radarChipHtml'),
     'Browser Extension Floating Shadow DOM Trust Pill must render product-level radarSignal (#121)'
   );
 

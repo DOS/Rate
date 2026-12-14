@@ -2446,7 +2446,7 @@
     "authPublicMcp": "Veřejné pouze pro čtení (limit na IP)",
     "cacheNoStoreMcp": "no-store (čtení přes withRateDataCache)",
     "ep20Params": "Tělo JSON-RPC 2.0: initialize, ping, tools/list, tools/call, resources/list, resources/templates/list, resources/read, prompts/list, prompts/get (<= 16 KB)",
-    "ep20Summary": "Bezstavový MCP server přes HTTP se 14 čtecími nástroji a 4 dynamickými šablonami zdrojů napříč 22 obchody ve Vietnamu a povinnou citací rate.vn.",
+    "ep20Summary": "Bezstavový MCP server přes HTTP se 16 čtecími nástroji a 7 dynamickými šablonami zdrojů napříč 22 obchody ve Vietnamu a povinnou citací rate.vn.",
     "ep21Params": "Bez parametrů",
     "ep21Summary": "Popisovač automatického zjištění MCP serveru (verze protokolu 2025-06-18, adresa HTTP, limity požadavků, nástroje, zdroje, dynamické šablony zdrojů a prompty).",
     "ep22Params": "Bez parametrů",
@@ -2469,7 +2469,7 @@
     "mcpBtnLlmsTxt": "Otevřít /llms.txt",
     "mcpBtnWellKnown": "Zobrazit /.well-known/mcp.json",
     "mcpGuardNote": "Bezpečnostní limity pouze pro čtení: JSON-RPC 2.0 přes POST /api/mcp, tělo <= 16 KB, max. 10 položek na volání, klouzavý limit podle IP (60 požadavků/min, 30 kontrol URL/min) a povinné pole canonical_citation_url s časovým razítkem observed_at u každé položky.",
-    "mcpToolsHeading": "14 čtecích nástrojů MCP",
+    "mcpToolsHeading": "16 čtecích nástrojů MCP",
     "mcpReadOnlyBadge": "Pouze čtení",
     "mcpConfigHeading": "Rychlé připojení",
     "mcpClientConfigLabel": ".mcp.json / .cursor/mcp.json / claude_desktop_config.json / DOSClaw",
@@ -2488,7 +2488,9 @@
       "get_bank_type_facets": "Vrátí kanonické počty klasifikací bank_type (state_owned, joint_stock, foreign, digital_bank) s lokalizovanými anglickými a vietnamskými popisky pro publikované banky.",
       "search_verified_businesses": "Vyhledá veřejné ověřené firmy podle dotazu, role firmy, 2písmenného kódu země ISO a limitu (1 až 10) včetně počtu schválených položek bez soukromých kontaktních údajů.",
       "get_business_profile": "Načte ověřený veřejný profil firmy podle slugu včetně rolí, stavu ověření, webu, schválených položek katalogu a souhrnného 5hvězdičkového hodnocení.",
-      "get_merchant_trust_profile": "Vyhledá profil důvěryhodnosti prodejce přímo podle id nebo slugu (bez nutnosti URL nabídky) a vrátí riziko podvodu DOSafe, skóre manipulace recenzí AI, 5hvězdičkové hodnocení obchodu a ověřené nabídky."
+      "get_merchant_trust_profile": "Vyhledá profil důvěryhodnosti prodejce přímo podle id nebo slugu (bez nutnosti URL nabídky) a vrátí riziko podvodu DOSafe, skóre manipulace recenzí AI, 5hvězdičkové hodnocení obchodu a ověřené nabídky.",
+      "get_category_leaderboard": "Seřadí publikované položky v kanonické kategorii (nebo napříč všemi 38 kategoriemi) podle kombinovaného, uživatelského, expertního nebo oborového kritéria s filtry cenového pásma, značky, dotazu a jazyka na 5hvězdičkové škále.",
+      "get_reviewer_profile": "Načte veřejný profil komunitního recenzenta nebo expertní publikace podle slugu včetně hodnosti, ověření identity, odemčených odznaků, nedávných autentických recenzí a 5hvězdičkových expertních hodnocení."
     }
   },
   "staticPages": {
@@ -3874,7 +3876,21 @@
     "claimAuthRequired": "Před převzetím profilu experta se prosím přihlaste na Rate.vn.",
     "claimUnavailable": "Funkce převzetí profilu experta se právě spouští a bude brzy dostupná.",
     "claimRateLimited": "Příliš mnoho pokusů o převzetí. Počkejte prosím chvíli a zkuste to znovu.",
-    "claimErrorGeneric": "Žádost o ověření se nepodařilo odeslat. Zkontrolujte údaje a zkuste to znovu."
+    "claimErrorGeneric": "Žádost o ověření se nepodařilo odeslat. Zkontrolujte údaje a zkuste to znovu.",
+    "reviewsToolbarAria": "Filtrovat a řadit recenze",
+    "filterGroupAria": "Filtrovat podle ověření",
+    "filterAll": "Vše ({count})",
+    "filterVerified": "Ověřený nákup ({count})",
+    "sortLabel": "Řazení",
+    "sortNewest": "Nejnovější",
+    "sortRatingDesc": "Nejlépe hodnocené",
+    "sortHelpful": "Nejužitečnější",
+    "searchLabel": "Hledat v recenzích",
+    "searchPlaceholder": "Hledat produkt nebo recenzi...",
+    "searchClear": "Vymazat",
+    "reviewsCountShowing": "Zobrazeno {shown} z {total} recenzí",
+    "emptyFilteredReviews": "Aktuálnímu filtru neodpovídají žádné recenze.",
+    "resetFilters": "Obnovit filtry"
   },
   "baitReport": {
     "baitReportButton": "Nahlásit lákavou cenu / nedostupnost",

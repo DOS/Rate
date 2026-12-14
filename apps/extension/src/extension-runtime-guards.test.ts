@@ -87,6 +87,10 @@ import {
   sanitizePinnedAlerts,
   sortMerchantTrustFeed,
 } from './sidepanel/panel-view.js';
+import {
+  buildTrustPillViewModel,
+  renderTrustPillShadowHtml,
+} from './content/trust-pill-view.js';
 import type {
   ExtensionLookupData,
   ExtractedCartLineItem,
@@ -871,6 +875,24 @@ function testVerdictDisplayGuards(): void {
   assert.equal(/\p{Cc}/u.test(ariaThrowing), false);
   assert.ok(ariaThrowing.includes('Rate.vn: Deal'));
   assert.ok(ariaThrowing.includes('Save 10%'));
+
+  // Multiline/tabbed extraDetails & trailingNotes collapse whitespace and resist revoked/throwing inputs
+  const ariaMultiline = buildPillAriaLabel(
+    'Deal',
+    'Save 5%',
+    ['Expert\n\t4.2'],
+    ['Buyer:\t4.5\u0000 out of 5 stars', null]
+  );
+  assert.ok(ariaMultiline.includes('Expert 4.2'));
+  assert.ok(ariaMultiline.includes('Buyer: 4.5 out of 5 stars'));
+  assert.equal(/\p{Cc}/u.test(ariaMultiline), false);
+  const ariaBadTrailing = buildPillAriaLabel(
+    'Deal',
+    'Save 5%',
+    [],
+    revokedArr as unknown as string[]
+  );
+  assert.ok(ariaBadTrailing.includes('Rate.vn: Deal'));
 
   // Source hygiene: no en-dashes or em-dashes in this test file
   const ownSource = fs.readFileSync(
@@ -2986,6 +3008,178 @@ async function testSidepanelGuards(): Promise<void> {
   }
 }
 
+function testTrustPillViewGuards(): void {
+  const revokedObj = makeRevokedProxy({});
+
+  // 1. Null, non-plain, revoked proxy, and non-renderable lookups fail closed
+  for (const bad of [
+    null,
+    undefined,
+    'text',
+    42,
+    [],
+    revokedObj,
+    { matchStatus: 'not_found', isAccessoryOrPart: false },
+    { matchStatus: 'accessory_skip', isAccessoryOrPart: false },
+    { matchStatus: 'exact_listing', isAccessoryOrPart: true },
+  ]) {
+    assert.equal(buildTrustPillViewModel(bad as unknown as never), null);
+    assert.equal(renderTrustPillShadowHtml(bad as unknown as never), '');
+  }
+
+  // 2. Throwing getters on masterProduct, reviewSummary, priceAssessment, radarSignal
+  const throwingLookup = {
+    matchStatus: 'exact_listing',
+    isAccessoryOrPart: false,
+    masterProduct: makeThrowingObject([
+      'rating_score_5',
+      'rating_score',
+      'user_rating_weighted',
+      'average_rating',
+      'expert_rating',
+    ]),
+    reviewSummary: makeThrowingObject(['total_analyzed', 'authentic_pct']),
+    priceAssessment: makeThrowingObject([
+      'verdict',
+      'badgeLabel',
+      'explanation',
+      'cheaperOfferCount',
+      'maxSavingsAmount',
+      'marketMinPrice',
+      'implausiblyLow',
+    ]),
+    radarSignal: makeThrowingObject([
+      'verdict',
+      'genuineDeal',
+      'savingsPct',
+      'fakeMarkupPct',
+      'spreadPct',
+    ]),
+  } as unknown as ExtensionLookupData;
+  const throwingHtml = renderTrustPillShadowHtml(throwingLookup, 'en');
+  assert.ok(throwingHtml.includes('id="rate-pill-trigger"'));
+  assert.ok(throwingHtml.includes('data-pill-buyer-state="empty"'));
+  assert.equal(throwingHtml.includes('data-pill-expert-rating="true"'), false);
+  assert.equal(LONE_SURROGATE_RE.test(throwingHtml), false);
+
+  // 3. Invalid Buyer & Expert ratings (-0, -1, 0, 101, NaN, Infinity) fall back safely
+  for (const badRating of [
+    -0,
+    -1,
+    0,
+    101,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+  ]) {
+    const view = buildTrustPillViewModel(
+      {
+        matchStatus: 'canonical_model',
+        isAccessoryOrPart: false,
+        masterProduct: {
+          rating_score_5: badRating,
+          user_rating_weighted: badRating,
+          average_rating: badRating,
+          expert_rating: badRating,
+        },
+        reviewSummary: {
+          total_analyzed: 10,
+          authentic_pct: badRating,
+        },
+        priceAssessment: null,
+        radarSignal: null,
+      } as unknown as ExtensionLookupData,
+      'en'
+    );
+    assert.ok(view);
+    assert.equal(view.buyerStars5, null);
+    assert.equal(view.expertStars5, null);
+    assert.equal(
+      view.authenticRatio,
+      badRating === 0 && !Object.is(badRating, -0) ? 0 : null
+    );
+  }
+
+  // 4. Prototype pollution must not leak rating, expert_rating, verdict, or radarSignal
+  const protoObj = Object.prototype as Record<string, unknown>;
+  const savedProto = [
+    'rating_score_5',
+    'expert_rating',
+    'radarSignal',
+    'reviewSummary',
+  ].map(
+    (k) =>
+      [
+        k,
+        Object.prototype.hasOwnProperty.call(protoObj, k),
+        protoObj[k],
+      ] as const
+  );
+  try {
+    protoObj.rating_score_5 = 4.9;
+    protoObj.expert_rating = 9.8;
+    protoObj.radarSignal = { verdict: 'fake_sale_trap', fakeMarkupPct: 88 };
+    protoObj.reviewSummary = { total_analyzed: 99, authentic_pct: 99 };
+
+    const cleanLookup = {
+      matchStatus: 'canonical_model',
+      isAccessoryOrPart: false,
+      masterProduct: {},
+      priceAssessment: null,
+    } as unknown as ExtensionLookupData;
+    const view = buildTrustPillViewModel(cleanLookup, 'en');
+    assert.ok(view);
+    assert.equal(view.buyerStars5, null);
+    assert.equal(view.expertStars5, null);
+    assert.equal(view.radarBadge, null);
+    assert.equal(view.authenticRatio, null);
+  } finally {
+    for (const [k, hadOwn, prevVal] of savedProto) {
+      if (hadOwn) protoObj[k] = prevVal;
+      else delete protoObj[k];
+    }
+  }
+
+  // 5. XSS payloads, lone surrogates, and control chars are escaped/stripped
+  const hostileHtml = renderTrustPillShadowHtml(
+    {
+      matchStatus: 'exact_listing',
+      isAccessoryOrPart: false,
+      priceAssessment: {
+        verdict: 'above_market',
+        badgeLabel: '"><img src=x onerror=alert(1)>\u0000\uD800',
+        explanation: '<script>alert(2)</script>',
+        cheaperOfferCount: 0,
+        maxSavingsAmount: 0,
+        marketMinPrice: 1_500_000,
+      },
+      masterProduct: {
+        rating_score_5: 4.3,
+        expert_rating: 8.5,
+      },
+      reviewSummary: {
+        total_analyzed: 12,
+        authentic_pct: 150,
+      },
+      radarSignal: null,
+    } as unknown as ExtensionLookupData,
+    'en\u0000\uD800'
+  );
+  assert.equal(hostileHtml.includes('<img'), false);
+  assert.equal(hostileHtml.includes('<script>'), false);
+  assert.equal(LONE_SURROGATE_RE.test(hostileHtml), false);
+  assert.equal(/\p{Cc}/u.test(hostileHtml.replace(/[\r\n\t]/g, '')), false);
+  assert.equal(hostileHtml.includes('150%'), false);
+  assert.equal(
+    (hostileHtml.match(/<[^>]+>/g) ?? []).some((tag) =>
+      /\s+on[a-z]+\s*=/i.test(tag.replace(/"[^"]*"/g, '""'))
+    ),
+    false,
+    'rendered Trust Pill HTML must contain zero inline event handlers'
+  );
+  assert.equal(/\/\s*10\b/i.test(hostileHtml), false);
+  assert.ok(hostileHtml.includes('data-pill-expert-stars="4.3"'));
+}
+
 async function main(): Promise<void> {
   await testCheckoutDetectorGuards();
   testEcommerceDetectorGuards();
@@ -2994,11 +3188,12 @@ async function main(): Promise<void> {
   await testRateLimitGuards();
   testI18nGuards();
   testPanelViewGuards();
+  testTrustPillViewGuards();
   await testServiceWorkerGuards();
   await testContentScriptGuards();
   await testSidepanelGuards();
   process.stdout.write(
-    'All extension-runtime-guards tests passed (10 modules).\n'
+    'All extension-runtime-guards tests passed (11 modules).\n'
   );
 }
 

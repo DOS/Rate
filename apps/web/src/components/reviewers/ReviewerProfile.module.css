@@ -367,6 +367,196 @@
     color: var(--rate-ink-expert, #4f46e5);
   }
 
+  .rankEmblem {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    display: inline-block;
+  }
+
+  .rankPillBronze {
+    background: rgba(205, 127, 50, 0.14);
+    border-color: rgba(205, 127, 50, 0.42);
+    color: var(--rate-fg-primary, #f1f5f9);
+  }
+
+  .rankPillBronze .rankEmblem {
+    color: #9a5514;
+  }
+
+  :global(:root[data-bs-theme='dark']) .rankPillBronze .rankEmblem {
+    color: #e09348;
+  }
+
+  .rankPillSilver {
+    background: rgba(148, 163, 184, 0.15);
+    border-color: rgba(148, 163, 184, 0.42);
+    color: var(--rate-fg-primary, #f1f5f9);
+  }
+
+  .rankPillSilver .rankEmblem {
+    color: var(--rate-fg-secondary, #94a3b8);
+  }
+
+  .rankPillGold {
+    background: rgba(245, 158, 11, 0.14);
+    border-color: rgba(245, 158, 11, 0.42);
+    color: var(--rate-status-warn-fg, #854d0e);
+  }
+
+  .rankPillPlatinum {
+    background: rgba(14, 165, 233, 0.14);
+    border-color: rgba(14, 165, 233, 0.42);
+    color: var(--rate-status-info-fg, #0a6c7d);
+  }
+
+  .rankPillDiamond {
+    background: rgba(99, 102, 241, 0.16);
+    border-color: rgba(99, 102, 241, 0.45);
+    color: var(--rate-ink-expert, #4f46e5);
+  }
+
+  .reviewsHeader {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+
+  .reviewsHeader .sectionTitle {
+    margin: 0;
+  }
+
+  .reviewsCount {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--rate-fg-secondary, #94a3b8);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .reviewsToolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 14px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--rate-border-subtle, #262b33);
+  }
+
+  .filterGroup {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    background: var(--rate-bg-elevated, #1c2026);
+    border: 1px solid var(--rate-border-subtle, #262b33);
+    padding: 3px;
+    border-radius: 9px;
+  }
+
+  .filterBtn {
+    border: 0;
+    background: transparent;
+    color: var(--rate-fg-secondary, #94a3b8);
+    padding: 5px 10px;
+    border-radius: 7px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .filterBtn:hover {
+    color: var(--rate-fg-primary, #f1f5f9);
+  }
+
+  .filterBtnActive {
+    background: var(--rate-bg-surface, #15181c);
+    color: var(--rate-fg-primary, #f1f5f9);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  }
+
+  .searchWrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1 1 180px;
+    min-width: 160px;
+  }
+
+  .searchInput {
+    width: 100%;
+    min-height: 34px;
+    background: var(--rate-bg-elevated, #1c2026);
+    border: 1px solid var(--rate-border-strong, #363d49);
+    color: var(--rate-fg-primary, #f1f5f9);
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-size: 12.5px;
+    font-family: inherit;
+    box-sizing: border-box;
+  }
+
+  .searchInput::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+    appearance: none;
+  }
+
+  .searchClearBtn {
+    padding: 5px 9px;
+    min-height: 32px;
+    font-size: 12px;
+    flex-shrink: 0;
+  }
+
+  .sortWrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .sortLabel {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--rate-fg-secondary, #94a3b8);
+    white-space: nowrap;
+  }
+
+  .sortSelect {
+    min-height: 34px;
+    background: var(--rate-bg-elevated, #1c2026);
+    border: 1px solid var(--rate-border-strong, #363d49);
+    color: var(--rate-fg-primary, #f1f5f9);
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-size: 12.5px;
+    font-family: inherit;
+    cursor: pointer;
+  }
+
+  .emptyFiltered {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 6px 0;
+  }
+
+  .srOnly {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
   .sbTitle {
     font-size: 11.5px;
     font-weight: 800;
@@ -444,7 +634,10 @@
 
   .btn:focus-visible,
   .segTab:focus-visible,
+  .filterBtn:focus-visible,
   .input:focus-visible,
+  .searchInput:focus-visible,
+  .sortSelect:focus-visible,
   .reviewTitle:focus-visible,
   .expertScoreDomain:focus-visible {
     outline: 2px solid var(--rate-focus-ring);

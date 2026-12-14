@@ -241,6 +241,36 @@ export const ANALYZER_COPY_KEYS: readonly AnalyzerCopyKey[] = Object.freeze([
   ...new Set(TEMPLATES.map(([, key]) => key)),
 ]);
 
+/**
+ * True when `text` is empty/whitespace or matches a count-only heuristic
+ * summary template (`summaryDefault` / `summaryNoAuthentic`, both current and
+ * legacy formats) rather than a genuine LLM-written summary (DOS/Rate#3866).
+ */
+export function isBoilerplateReviewSummary(
+  text: string | null | undefined
+): boolean {
+  if (typeof text !== 'string') return true;
+  const copy = analyzerCopy(text);
+  if ('key' in copy) {
+    return copy.key === 'summaryDefault' || copy.key === 'summaryNoAuthentic';
+  }
+  return copy.text.length === 0;
+}
+
+/**
+ * True when `text` is empty/whitespace or matches the generic fallback pro
+ * (`proPositiveFeedback`: "Nhận phản hồi tích cực từ người dùng thực tế")
+ * rather than a concrete product strength (DOS/Rate#3866).
+ */
+export function isGenericFallbackPro(text: string | null | undefined): boolean {
+  if (typeof text !== 'string') return true;
+  const copy = analyzerCopy(text);
+  if ('key' in copy) {
+    return copy.key === 'proPositiveFeedback';
+  }
+  return copy.text.length === 0;
+}
+
 // The Vietnamese wording of the review summary, as in vi.json analyzerCopy.
 const VI_SUMMARY: ReadonlyMap<AnalyzerCopyKey, string> = new Map<
   AnalyzerCopyKey,

@@ -141,6 +141,8 @@ const MCP_TOOL_KEYS = [
   'search_verified_businesses',
   'get_business_profile',
   'get_merchant_trust_profile',
+  'get_category_leaderboard',
+  'get_reviewer_profile',
 ] as const;
 
 const MCP_CLIENT_CONFIG_SNIPPET = [

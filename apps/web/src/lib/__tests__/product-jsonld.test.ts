@@ -20,11 +20,19 @@ import {
   withoutItemSiblings,
 } from '../item-page';
 import {
+  buildExpertAggregateRatingJsonLd,
+  buildExpertReviewJsonLdNodes,
   buildOgTruthCardImage,
+  buildProductDetailJsonLd,
   buildProductNotesItemList,
   buildVerifiedReviewJsonLdNodes,
   productJsonLdImagesOrCard,
+  serializeJsonLd,
 } from '../seo';
+import {
+  buildOrganizationStructuredData,
+  buildPlaceStructuredData,
+} from '../place-details';
 
 // #2251: a product with no photo names the share card as its image.
 const card = buildOgTruthCardImage({
@@ -136,6 +144,8 @@ assert.match(page, /isPhysicalProductCategory/);
 assert.match(page, /sanitizeJsonLdOffers/);
 assert.match(page, /buildProductNotesItemList/);
 assert.match(page, /buildVerifiedReviewJsonLdNodes/);
+assert.match(page, /buildExpertAggregateRatingJsonLd/);
+assert.match(page, /buildExpertReviewJsonLdNodes/);
 assert.match(page, /buildProductDetailJsonLd/);
 assert.match(page, /updatedAtCandidates/);
 assert.match(page, /speakableSelectors/);
@@ -775,6 +785,301 @@ async function runItemPageGuardTests(): Promise<void> {
     'category' in buildItemProductGroupNode(throwingCategoryInput as never),
     false
   );
+
+  // 4. DOS/Rate#3870: Buyer-primary precedence vs strict 5-star expert fallback
+  //    across ProductGroup, Product, Service, Place, and Organization JSON-LD.
+  const expertCitations = [
+    {
+      sourceName: 'GSMArena',
+      normalizedScore5: 4.4,
+      normalizedScore10: 8.8,
+      testedVariantNote: 'Global 256GB review unit.',
+      publishedAt: '2026-10-20T00:00:00Z',
+    },
+    {
+      sourceName: 'Notebookcheck',
+      normalizedScore5: 4.1,
+      normalizedScore10: 8.2,
+      testedVariantNote: 'Excellent display brightness and thermals.',
+      publishedAt: '2026-10-18T00:00:00Z',
+    },
+  ];
+  const expertReviewsFromCitations = buildExpertReviewJsonLdNodes(
+    expertCitations,
+    'Editorial overview fallback.',
+    8.5
+  );
+  const expertAggFromCitations = buildExpertAggregateRatingJsonLd(
+    8.5,
+    expertCitations.length
+  );
+  assert.deepEqual(expertAggFromCitations, {
+    '@type': 'AggregateRating',
+    ratingValue: 4.3,
+    reviewCount: 2,
+    bestRating: 5,
+    worstRating: 1,
+  });
+
+  // 4a. ProductGroup with 0 buyer reviews falls back to 5-star expert aggregateRating & Organization reviews.
+  const expertFallbackGroup = buildItemProductGroupNode({
+    itemKey: 'sony:xperia-1-vii',
+    name: 'Sony Xperia 1 VII',
+    brand: 'Sony',
+    canonicalUrl: 'https://rate.vn/smartphones/sony-xperia-1-vii',
+    description: 'Camera flagship',
+    images: [],
+    categorySlug: 'smartphones',
+    variants: [
+      {
+        variantKey: '256gb',
+        label: '256GB',
+        minPrice: 28_990_000,
+        maxPrice: 29_990_000,
+        sellerCount: 2,
+      },
+    ],
+    aggregateRating: expertAggFromCitations,
+    review: expertReviewsFromCitations,
+  });
+  const expertGroupGraph = buildProductDetailJsonLd({
+    canonicalUrl: 'https://rate.vn/smartphones/sony-xperia-1-vii',
+    locale: 'vi',
+    name: 'Sony Xperia 1 VII',
+    entityNode: expertFallbackGroup,
+  });
+  const expertGroupEntity = expertGroupGraph['@graph'].find(
+    (node) => (node as Record<string, unknown>)['@type'] === 'ProductGroup'
+  ) as Record<string, unknown>;
+  assert.deepEqual(expertGroupEntity.aggregateRating, {
+    '@type': 'AggregateRating',
+    ratingValue: 4.3,
+    reviewCount: 2,
+    bestRating: 5,
+    worstRating: 1,
+  });
+  const expertGroupReviews = expertGroupEntity.review as Array<{
+    author: { '@type': string; name: string };
+    reviewRating: {
+      ratingValue: number;
+      bestRating: number;
+      worstRating: number;
+    };
+  }>;
+  assert.equal(expertGroupReviews.length, 2);
+  assert.equal(expertGroupReviews[0]!.author['@type'], 'Organization');
+  assert.equal(expertGroupReviews[0]!.author.name, 'GSMArena');
+  assert.equal(expertGroupReviews[0]!.reviewRating.bestRating, 5);
+  assert.equal(expertGroupReviews[0]!.reviewRating.worstRating, 1);
+
+  // 4b. Buyer-primary precedence: when buyer reviews exist, buyer rating + Person reviews stay primary.
+  const buyerReviews = buildVerifiedReviewJsonLdNodes([
+    {
+      include_in_rating: true,
+      verdict: 'authentic',
+      author_name: 'Minh Nguyen',
+      rating_star: 5,
+      comment: 'Verified buyer review takes precedence over expert fallback.',
+      created_at: '2026-11-01T00:00:00Z',
+    },
+  ]);
+  const buyerPrimaryGroup = buildItemProductGroupNode({
+    itemKey: 'apple:iphone-17-pro',
+    name: 'Apple iPhone 17 Pro',
+    brand: 'Apple',
+    canonicalUrl: 'https://rate.vn/smartphones/apple-iphone-17-pro',
+    description: 'Flagship',
+    images: [],
+    categorySlug: 'smartphones',
+    variants: [
+      {
+        variantKey: '256gb',
+        label: '256GB',
+        minPrice: 29_990_000,
+        maxPrice: 31_990_000,
+        sellerCount: 3,
+      },
+    ],
+    aggregateRating: {
+      '@type': 'AggregateRating',
+      ratingValue: 4.9,
+      reviewCount: 15,
+      bestRating: 5,
+      worstRating: 1,
+    },
+    review: buyerReviews,
+  });
+  const buyerPrimaryGraph = buildProductDetailJsonLd({
+    canonicalUrl: 'https://rate.vn/smartphones/apple-iphone-17-pro',
+    locale: 'vi',
+    name: 'Apple iPhone 17 Pro',
+    entityNode: buyerPrimaryGroup,
+  });
+  const buyerPrimaryEntity = buyerPrimaryGraph['@graph'].find(
+    (node) => (node as Record<string, unknown>)['@type'] === 'ProductGroup'
+  ) as Record<string, unknown>;
+  assert.deepEqual(buyerPrimaryEntity.aggregateRating, {
+    '@type': 'AggregateRating',
+    ratingValue: 4.9,
+    reviewCount: 15,
+    bestRating: 5,
+    worstRating: 1,
+  });
+  assert.equal(
+    (
+      (buyerPrimaryEntity.review as Array<Record<string, unknown>>)[0]!
+        .author as Record<string, unknown>
+    )['@type'],
+    'Person'
+  );
+
+  // 4c. Summary-only expert fallback on Place, Organization, and Service branches.
+  const summaryOnlyReviews = buildExpertReviewJsonLdNodes(
+    [],
+    'Consistent fiber uptime and transparent billing.',
+    8.4
+  );
+  const summaryOnlyAgg = buildExpertAggregateRatingJsonLd(
+    8.4,
+    summaryOnlyReviews.length
+  );
+  assert.deepEqual(summaryOnlyAgg, {
+    '@type': 'AggregateRating',
+    ratingValue: 4.2,
+    reviewCount: 1,
+    bestRating: 5,
+    worstRating: 1,
+  });
+
+  const expertPlaceNode = buildPlaceStructuredData({
+    name: 'Test Expert Cafe',
+    categorySlug: 'cafes',
+    canonicalUrl: 'https://rate.vn/cafes/test-expert-cafe',
+    ratingValue: summaryOnlyAgg!.ratingValue,
+    ratingCount: summaryOnlyAgg!.reviewCount,
+    review: summaryOnlyReviews,
+  });
+  const expertPlaceGraph = buildProductDetailJsonLd({
+    canonicalUrl: 'https://rate.vn/cafes/test-expert-cafe',
+    locale: 'vi',
+    name: 'Test Expert Cafe',
+    entityNode: expertPlaceNode,
+  });
+  const expertPlaceEntity = expertPlaceGraph['@graph'].find(
+    (node) => (node as Record<string, unknown>)['@type'] === 'CafeOrCoffeeShop'
+  ) as Record<string, unknown>;
+  assert.deepEqual(expertPlaceEntity.aggregateRating, {
+    '@type': 'AggregateRating',
+    ratingValue: 4.2,
+    ratingCount: 1,
+    bestRating: 5,
+    worstRating: 1,
+  });
+  assert.equal(
+    (
+      (expertPlaceEntity.review as Array<Record<string, unknown>>)[0]!
+        .author as Record<string, unknown>
+    ).name,
+    'Rate.vn'
+  );
+
+  const expertServiceGraph = buildProductDetailJsonLd({
+    canonicalUrl: 'https://rate.vn/vps-hosting/test-expert-vps',
+    locale: 'vi',
+    name: 'Test Expert VPS',
+    entityNode: {
+      '@type': 'Service',
+      name: 'Test Expert VPS',
+      url: 'https://rate.vn/vps-hosting/test-expert-vps',
+      aggregateRating: summaryOnlyAgg,
+      review: summaryOnlyReviews,
+    },
+  });
+  const expertServiceEntity = expertServiceGraph['@graph'].find(
+    (node) => (node as Record<string, unknown>)['@type'] === 'Service'
+  ) as Record<string, unknown>;
+  assert.deepEqual(expertServiceEntity.aggregateRating, {
+    '@type': 'AggregateRating',
+    ratingValue: 4.2,
+    reviewCount: 1,
+    bestRating: 5,
+    worstRating: 1,
+  });
+  assert.equal(
+    (
+      (expertServiceEntity.review as Array<Record<string, unknown>>)[0]!
+        .author as Record<string, unknown>
+    )['@type'],
+    'Organization'
+  );
+
+  const expertOrgNode = buildOrganizationStructuredData({
+    name: 'Test Expert Bank',
+    canonicalUrl: 'https://rate.vn/banks/test-expert-bank',
+    schemaType: 'BankOrCreditUnion',
+    ratingValue: summaryOnlyAgg!.ratingValue,
+    ratingCount: summaryOnlyAgg!.reviewCount,
+    review: summaryOnlyReviews,
+  });
+  const expertOrgGraph = buildProductDetailJsonLd({
+    canonicalUrl: 'https://rate.vn/banks/test-expert-bank',
+    locale: 'vi',
+    name: 'Test Expert Bank',
+    entityNode: expertOrgNode,
+  });
+  const expertOrgEntity = expertOrgGraph['@graph'].find(
+    (node) => (node as Record<string, unknown>)['@type'] === 'BankOrCreditUnion'
+  ) as Record<string, unknown>;
+  assert.deepEqual(expertOrgEntity.aggregateRating, {
+    '@type': 'AggregateRating',
+    ratingValue: 4.2,
+    ratingCount: 1,
+    bestRating: 5,
+    worstRating: 1,
+  });
+  assert.equal(
+    (
+      (expertOrgEntity.review as Array<Record<string, unknown>>)[0]!
+        .author as Record<string, unknown>
+    )['@type'],
+    'Organization'
+  );
+
+  // 4d. 0-buyer + 0-expert items omit both aggregateRating and review completely.
+  const unreviewedGroup = buildItemProductGroupNode({
+    itemKey: 'brand:unreviewed',
+    name: 'Unreviewed Phone',
+    brand: 'Brand',
+    canonicalUrl: 'https://rate.vn/smartphones/unreviewed-phone',
+    description: 'No reviews yet',
+    images: [],
+    categorySlug: 'smartphones',
+    variants: [
+      {
+        variantKey: '128gb',
+        label: '128GB',
+        minPrice: 5_000_000,
+        maxPrice: 5_500_000,
+        sellerCount: 1,
+      },
+    ],
+    aggregateRating: buildExpertAggregateRatingJsonLd(null, 0) ?? null,
+    review: buildExpertReviewJsonLdNodes([], null, null),
+  });
+  const unreviewedGraph = buildProductDetailJsonLd({
+    canonicalUrl: 'https://rate.vn/smartphones/unreviewed-phone',
+    locale: 'vi',
+    name: 'Unreviewed Phone',
+    entityNode: unreviewedGroup,
+  });
+  const unreviewedEntity = unreviewedGraph['@graph'].find(
+    (node) => (node as Record<string, unknown>)['@type'] === 'ProductGroup'
+  ) as Record<string, unknown>;
+  assert.equal('aggregateRating' in unreviewedEntity, false);
+  assert.equal('review' in unreviewedEntity, false);
+  const serializedUnreviewed = serializeJsonLd(unreviewedGraph);
+  assert.equal(serializedUnreviewed.includes('AggregateRating'), false);
+  assert.equal(serializedUnreviewed.includes('"bestRating":10'), false);
 }
 
 void runItemPageGuardTests()

@@ -178,6 +178,8 @@ async function main() {
     'app/[locale]/components/navbar/NavbarDarkDynamic.tsx',
     'app/[locale]/categories/page.tsx',
     'components/categories/CategoriesDirectoryClient.tsx',
+    'components/categories/CategoryIcon.tsx',
+    'lib/categories-url.ts',
   ]) {
     const src = readFileSync(join(webSrcDir, relPath), 'utf8');
     assert.equal(
@@ -194,6 +196,34 @@ async function main() {
       );
     }
   }
+
+  for (const relPath of [
+    'app/[locale]/categories/page.tsx',
+    'components/categories/CategoriesDirectoryClient.tsx',
+    'components/categories/CategoryIcon.tsx',
+  ]) {
+    const src = readFileSync(join(webSrcDir, relPath), 'utf8');
+    assert.equal(
+      /\bfrom\s+['"]react-icons(?:\/[^'"]+)?['"]/.test(src),
+      false,
+      `${relPath} must not import react-icons (DOS/Rate#3856)`
+    );
+  }
+
+  const categoriesClientSrc = readFileSync(
+    join(webSrcDir, 'components/categories/CategoriesDirectoryClient.tsx'),
+    'utf8'
+  );
+  assert.equal(
+    /\buseSearchParams\b/.test(categoriesClientSrc),
+    false,
+    'CategoriesDirectoryClient must not use useSearchParams (DOS/Rate#3856)'
+  );
+  assert.equal(
+    /\brouter\.replace\b/.test(categoriesClientSrc),
+    false,
+    'CategoriesDirectoryClient must not call router.replace (DOS/Rate#3856)'
+  );
 
   // 3. Sitemap includes /categories with priority 0.90 and catalog lastModified
   const catalogDate = new Date('2026-12-13T00:00:00.000Z');
@@ -472,6 +502,14 @@ async function main() {
       assert.ok(html.includes('data-testid="categories-group-foodStays"'));
       assert.ok(html.includes('href="/smartphones"'));
       assert.ok(html.includes('href="/restaurants"'));
+      assert.ok(
+        html.includes('/img/category-icons.svg?v=1#category-icon-grid'),
+        `${locale}: header kicker icon must use /img/category-icons.svg sprite`
+      );
+      assert.ok(
+        html.includes('/img/category-icons.svg?v=1#category-icon-phone'),
+        `${locale}: smartphone card icon must use /img/category-icons.svg sprite`
+      );
       assert.ok(html.includes('py-[20px]!'));
       assert.ok(html.includes('class="p-[0px]!"'));
       if (locale === 'cs') {

@@ -7,6 +7,7 @@ import { catalogRowSlug } from './item-directory';
 import {
   cleanJsonLdText,
   isPhysicalProductCategory,
+  type AggregateRatingJsonLdNode,
   type ProductNotesItemList,
   type VerifiedReviewJsonLdNode,
 } from './seo';
@@ -954,7 +955,7 @@ export function buildItemProductGroupNode(input: {
   description: string;
   images: readonly ItemJsonLdImage[];
   variants: readonly ItemJsonLdVariant[];
-  aggregateRating?: Record<string, unknown> | null;
+  aggregateRating?: AggregateRatingJsonLdNode | Record<string, unknown> | null;
   categorySlug?: string | null;
   category?: string | null;
   isPhysicalProduct?: boolean;

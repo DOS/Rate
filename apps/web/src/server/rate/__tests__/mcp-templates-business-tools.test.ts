@@ -12,6 +12,7 @@ import type {
   PublicBusinessListing,
   PublicBusinessProfile,
 } from '@/lib/business-directory';
+import type { PublicReviewerProfile } from '@/lib/reviewer-profiles-shared';
 import { BoundedSlidingWindowRateLimiter } from '../api-handler';
 import {
   MCP_RESOURCE_TEMPLATE_DEFINITIONS,
@@ -20,6 +21,7 @@ import {
   MCP_RESOURCE_TEMPLATE_URI_CHAIN_BRANCHES,
   MCP_RESOURCE_TEMPLATE_URI_MERCHANT,
   MCP_RESOURCE_TEMPLATE_URI_PRODUCT,
+  MCP_RESOURCE_TEMPLATE_URI_REVIEWER,
   MCP_RESOURCE_TEMPLATE_URI_VERSUS,
   MCP_TOOL_DEFINITIONS,
   buildRateLlmsFullTxt,
@@ -617,6 +619,7 @@ async function main() {
       MCP_RESOURCE_TEMPLATE_URI_VERSUS,
       MCP_RESOURCE_TEMPLATE_URI_CATEGORY,
       MCP_RESOURCE_TEMPLATE_URI_CHAIN_BRANCHES,
+      MCP_RESOURCE_TEMPLATE_URI_REVIEWER,
     ]
   );
   for (const tpl of templatesJson.result.resourceTemplates) {
@@ -1213,7 +1216,7 @@ async function main() {
     buildRateWellKnownMcpDescriptor(),
     '/.well-known/mcp.json route must match buildRateWellKnownMcpDescriptor()'
   );
-  assert.equal(wellKnownJson.tools.length, 14);
+  assert.equal(wellKnownJson.tools.length, 16);
   assert.deepEqual(
     wellKnownJson.resourceTemplates.map((t) => t.uriTemplate),
     MCP_RESOURCE_TEMPLATE_DEFINITIONS.map((t) => t.uriTemplate)
@@ -2104,7 +2107,570 @@ async function main() {
     assert.equal(parsedErr.error?.code, -32603);
   }
 
-  console.warn('✅ mcp-templates-business-tools suite passed (#3769, #3803)');
+  // 11. DOS/Rate#3859: get_category_leaderboard, get_reviewer_profile & rate://reviewers/{slug}
+  const sampleReviewerProfile: PublicReviewerProfile = {
+    id: 'reviewer-id-1',
+    slug: 'dxomark-lab',
+    displayName: 'DXOMARK Lab',
+    avatarUrl: null,
+    bio: 'Independent camera and display testing laboratory.',
+    profileKind: 'verified_expert',
+    identityLevel: 3,
+    identityLevelKey: 'vneid',
+    trustXp: 4800,
+    level: 8,
+    rankTier: 'diamond',
+    rankProgress: {
+      tier: 'diamond',
+      nextTier: null,
+      level: 8,
+      nextLevel: null,
+      trustXp: 4800,
+      currentThreshold: 3000,
+      nextThreshold: null,
+      xpToNext: 0,
+      percentage: 100,
+    },
+    reviewWeightVerified: 2.5,
+    reviewWeightStandard: 1.5,
+    createdAt: '2026-01-15T00:00:00.000Z',
+    memberStats: {
+      realReviews: 12,
+      verifiedOrders: 10,
+      helpfulVotes: 185,
+      extensionPrices: 20,
+    },
+    xpBreakdown: {
+      verifiedReviews: 1800,
+      extensionPrices: 400,
+      helpfulVotes: 2600,
+      spamReports: 0,
+    },
+    achievements: [
+      {
+        code: 'verified-lab',
+        title: 'Verified Lab',
+        icon: 'shield',
+        xpBonus: 500,
+        unlocked: true,
+        unlockedAt: '2026-03-01T00:00:00.000Z',
+        unlockHint: null,
+      },
+      {
+        code: 'locked-tier',
+        title: 'Unreached Milestone',
+        icon: 'lock',
+        xpBonus: 200,
+        unlocked: false,
+        unlockedAt: null,
+        unlockHint: 'Post 50 reviews',
+      },
+    ],
+    recentReviews: [
+      {
+        id: 'member-rev-1',
+        targetTitle: 'Apple iPhone 16 Pro Max 256GB',
+        targetHref: '/smartphones/apple-iphone-16-pro-max-256gb',
+        rating5: 4.8,
+        body: 'Reliable thermal behavior during 4K60 capture.',
+        pros: ['Camera'],
+        cons: ['Price'],
+        verifiedPurchase: true,
+        verifiedLabel: 'Shopee Verified',
+        weightMultiplier: 2.5,
+        helpfulCount: 31,
+        superUpvoteCount: 4,
+        createdAt: '2026-11-10T00:00:00.000Z',
+      },
+    ],
+    expertSource: {
+      id: 'expert-src-1',
+      slug: 'dxomark-lab',
+      name: 'DXOMARK Lab',
+      domain: 'dxomark.com',
+      sourceKind: 'lab_benchmark',
+      citationCount: 92,
+      labWeightMultiplier: 1.5,
+      categoryCount: 4,
+    },
+    recentExpertScores: [
+      {
+        id: 'expert-score-1',
+        targetTitle: 'Apple iPhone 16 Pro Max 256GB',
+        targetHref: '/smartphones/apple-iphone-16-pro-max-256gb',
+        sourceUrl: 'https://www.dxomark.com/iphone-16-pro-max-camera-test/',
+        sourceDomain: 'dxomark.com',
+        score10: 8.6,
+        testedVariantNote: 'Global 256GB',
+        publishedAt: '2026-10-12T00:00:00.000Z',
+      },
+    ],
+  };
+
+  const parityOpts: HandleMcpRequestOptions = {
+    ...opts,
+    readers: {
+      ...readers,
+      getPublicReviewerProfile: async (slug: string) =>
+        slug === 'dxomark-lab' ? sampleReviewerProfile : null,
+    },
+  };
+
+  // 11a. get_category_leaderboard happy path + filters + 5-star policy
+  const lbRes = await handleMcpHttpPost(
+    makeMcpRequest({
+      jsonrpc: '2.0',
+      id: 'lb-smartphones',
+      method: 'tools/call',
+      params: {
+        name: 'get_category_leaderboard',
+        arguments: {
+          category: 'smartphones',
+          criterion: 'combined',
+          priceSegment: 'over25m',
+          locale: 'en',
+          limit: 5,
+        },
+      },
+    }),
+    parityOpts
+  );
+  assert.equal(lbRes.status, 200);
+  const lbRaw = await lbRes.text();
+  assert.equal(TEN_SCALE_FORBIDDEN_RE.test(lbRaw), false);
+  assert.equal(/[\u2013\u2014]/.test(lbRaw), false);
+  const lbParsed = JSON.parse(lbRaw) as {
+    result: {
+      isError?: boolean;
+      structuredContent: {
+        ok: boolean;
+        tool: string;
+        category: string;
+        criterion: string;
+        price_segment: string;
+        locale: string;
+        total_ranked: number;
+        returned_count: number;
+        items: Array<{
+          rank: number;
+          slug: string;
+          display_name: string;
+          combined_rating_5: number | null;
+          combined_rating_display: string | null;
+          expert_rating_5: number | null;
+          expert_rating_display: string | null;
+          canonical_citation_url: string;
+        }>;
+        canonical_citation_url: string;
+        observed_at: string;
+      };
+    };
+  };
+  assert.equal(lbParsed.result.isError, undefined);
+  assert.equal(lbParsed.result.structuredContent.ok, true);
+  assert.equal(
+    lbParsed.result.structuredContent.tool,
+    'get_category_leaderboard'
+  );
+  assert.equal(lbParsed.result.structuredContent.category, 'smartphones');
+  assert.equal(lbParsed.result.structuredContent.price_segment, 'over25m');
+  assert.equal(
+    lbParsed.result.structuredContent.canonical_citation_url,
+    'https://rate.vn/leaderboard?cat=smartphones'
+  );
+  assert.ok(lbParsed.result.structuredContent.items.length >= 1);
+  const firstLbItem = lbParsed.result.structuredContent.items[0]!;
+  assert.equal(firstLbItem.rank, 1);
+  assert.match(firstLbItem.combined_rating_display ?? '', /^★ \d\.\d\/5$/);
+  assert.ok(firstLbItem.canonical_citation_url.startsWith('https://rate.vn/'));
+
+  // 11b. get_category_leaderboard rejects invalid criterion / oversized limit
+  for (const badArgs of [
+    { criterion: 'not-a-valid-criterion' },
+    { criterion: '__proto__' },
+    { limit: 99 },
+    { priceSegment: 'free' },
+    { unknownField: true },
+  ]) {
+    const badLbRes = await handleMcpHttpPost(
+      makeMcpRequest({
+        jsonrpc: '2.0',
+        id: 'lb-bad',
+        method: 'tools/call',
+        params: {
+          name: 'get_category_leaderboard',
+          arguments: badArgs,
+        },
+      }),
+      parityOpts
+    );
+    assert.equal(
+      ((await badLbRes.json()) as { error?: { code: number } }).error?.code,
+      -32602,
+      `expected -32602 for bad get_category_leaderboard args: ${JSON.stringify(badArgs)}`
+    );
+  }
+
+  // 11c. get_reviewer_profile happy path (strict 5-star expert score, zero /10, zero PII)
+  const reviewerRes = await handleMcpHttpPost(
+    makeMcpRequest({
+      jsonrpc: '2.0',
+      id: 'reviewer-dxomark',
+      method: 'tools/call',
+      params: {
+        name: 'get_reviewer_profile',
+        arguments: { slug: 'DXOMARK-Lab' },
+      },
+    }),
+    parityOpts
+  );
+  assert.equal(reviewerRes.status, 200);
+  const reviewerRaw = await reviewerRes.text();
+  assert.equal(TEN_SCALE_FORBIDDEN_RE.test(reviewerRaw), false);
+  assert.equal(/[\u2013\u2014]/.test(reviewerRaw), false);
+  assert.equal(reviewerRaw.includes('user_id'), false);
+  assert.equal(reviewerRaw.includes('8.6'), false);
+  const reviewerParsed = JSON.parse(reviewerRaw) as {
+    result: {
+      structuredContent: {
+        ok: boolean;
+        tool: string;
+        found: boolean;
+        slug: string;
+        reviewer: {
+          display_name: string;
+          profile_kind: string;
+          rank_tier: string;
+          unlocked_achievements: Array<{ code: string }>;
+          recent_reviews: Array<{
+            rating_5: number | null;
+            rating_display: string | null;
+          }>;
+          recent_expert_scores: Array<{
+            expert_rating_5: number | null;
+            expert_rating_display: string | null;
+          }>;
+        };
+        canonical_citation_url: string;
+      };
+    };
+  };
+  assert.equal(reviewerParsed.result.structuredContent.found, true);
+  assert.equal(reviewerParsed.result.structuredContent.slug, 'dxomark-lab');
+  assert.equal(
+    reviewerParsed.result.structuredContent.canonical_citation_url,
+    'https://rate.vn/reviewers/dxomark-lab'
+  );
+  assert.deepEqual(
+    reviewerParsed.result.structuredContent.reviewer.unlocked_achievements.map(
+      (a) => a.code
+    ),
+    ['verified-lab']
+  );
+  assert.equal(
+    reviewerParsed.result.structuredContent.reviewer.recent_reviews[0]
+      ?.rating_display,
+    '★ 4.8/5'
+  );
+  assert.equal(
+    reviewerParsed.result.structuredContent.reviewer.recent_expert_scores[0]
+      ?.expert_rating_5,
+    4.3
+  );
+  assert.equal(
+    reviewerParsed.result.structuredContent.reviewer.recent_expert_scores[0]
+      ?.expert_rating_display,
+    '★ 4.3/5'
+  );
+
+  // 11d. get_reviewer_profile missing slug returns found: false, malformed slugs return -32602
+  const missingReviewerRes = await handleMcpHttpPost(
+    makeMcpRequest({
+      jsonrpc: '2.0',
+      id: 'reviewer-missing',
+      method: 'tools/call',
+      params: {
+        name: 'get_reviewer_profile',
+        arguments: { slug: 'unknown-reviewer' },
+      },
+    }),
+    parityOpts
+  );
+  const missingReviewerJson = (await missingReviewerRes.json()) as {
+    result: { structuredContent: { found: boolean; reviewer: unknown } };
+  };
+  assert.equal(missingReviewerJson.result.structuredContent.found, false);
+  assert.equal(missingReviewerJson.result.structuredContent.reviewer, null);
+
+  for (const badSlug of [
+    'tech reviewer',
+    'tech%20reviewer',
+    'bad_slug',
+    '../etc',
+    '__proto__',
+    '',
+  ]) {
+    const badRevRes = await handleMcpHttpPost(
+      makeMcpRequest({
+        jsonrpc: '2.0',
+        id: 'reviewer-bad',
+        method: 'tools/call',
+        params: {
+          name: 'get_reviewer_profile',
+          arguments: { slug: badSlug },
+        },
+      }),
+      parityOpts
+    );
+    assert.equal(
+      ((await badRevRes.json()) as { error?: { code: number } }).error?.code,
+      -32602,
+      `expected -32602 for bad reviewer slug "${badSlug}"`
+    );
+  }
+
+  // 11e. rate://reviewers/{slug} dynamic resource template happy path, not found, invalid URI & upstream error
+  const reviewerTplRes = await handleMcpHttpPost(
+    makeMcpRequest({
+      jsonrpc: '2.0',
+      id: 'tpl-reviewer-ok',
+      method: 'resources/read',
+      params: { uri: 'rate://reviewers/dxomark-lab' },
+    }),
+    parityOpts
+  );
+  assert.equal(reviewerTplRes.status, 200);
+  const reviewerTplJson = (await reviewerTplRes.json()) as {
+    result: {
+      contents: Array<{ uri: string; mimeType: string; text: string }>;
+    };
+  };
+  const reviewerTplMd = reviewerTplJson.result.contents[0]!.text;
+  assert.equal(
+    reviewerTplJson.result.contents[0]!.uri,
+    'rate://reviewers/dxomark-lab'
+  );
+  assert.equal(reviewerTplJson.result.contents[0]!.mimeType, 'text/markdown');
+  assert.ok(reviewerTplMd.includes('DXOMARK Lab'));
+  assert.ok(reviewerTplMd.includes('★ 4.3/5'));
+  assert.equal(reviewerTplMd.includes('8.6'), false);
+  assert.equal(TEN_SCALE_FORBIDDEN_RE.test(reviewerTplMd), false);
+  assert.equal(/[\u2013\u2014]/.test(reviewerTplMd), false);
+
+  const missingReviewerTplRes = await handleMcpHttpPost(
+    makeMcpRequest({
+      jsonrpc: '2.0',
+      id: 'tpl-reviewer-missing',
+      method: 'resources/read',
+      params: { uri: 'rate://reviewers/not-found-reviewer' },
+    }),
+    parityOpts
+  );
+  assert.equal(
+    ((await missingReviewerTplRes.json()) as { error?: { code: number } }).error
+      ?.code,
+    -32002
+  );
+
+  for (const invalidRevUri of [
+    'rate://reviewers/DXOMARK-Lab',
+    'rate://reviewers/bad_slug',
+    'rate://reviewers/a/b',
+    'rate://reviewers/__proto__',
+  ]) {
+    const invalidRevRes = await handleMcpHttpPost(
+      makeMcpRequest({
+        jsonrpc: '2.0',
+        id: 'tpl-reviewer-bad',
+        method: 'resources/read',
+        params: { uri: invalidRevUri },
+      }),
+      parityOpts
+    );
+    assert.equal(
+      ((await invalidRevRes.json()) as { error?: { code: number } }).error
+        ?.code,
+      -32602,
+      `expected -32602 for invalid reviewer URI ${invalidRevUri}`
+    );
+  }
+
+  const throwingReviewerOpts: HandleMcpRequestOptions = {
+    ...parityOpts,
+    readers: {
+      ...parityOpts.readers,
+      getPublicReviewerProfile: async () => {
+        throw new Error('PGRST301 secret_token=leak-reviewer-template');
+      },
+    },
+  };
+  const throwingRevTplRes = await handleMcpHttpPost(
+    makeMcpRequest({
+      jsonrpc: '2.0',
+      id: 'tpl-reviewer-throw',
+      method: 'resources/read',
+      params: { uri: 'rate://reviewers/dxomark-lab' },
+    }),
+    throwingReviewerOpts
+  );
+  const throwingRevRaw = await throwingRevTplRes.text();
+  assert.equal(throwingRevRaw.includes('PGRST301'), false);
+  assert.equal(throwingRevRaw.includes('secret_token'), false);
+  assert.equal(
+    (JSON.parse(throwingRevRaw) as { error?: { code: number } }).error?.code,
+    -32603
+  );
+
+  // 11f. Review hardening: bank-savings PCT currency (min_price_vnd=null), control-char brand -> null,
+  // throwing product getter skipped, item grouping + canonical item slugs, and negative reviewer weights -> null
+  const savingsProduct = makeMasterProduct({
+    id: 'savings-1',
+    slug: 'vietcombank-12m-savings',
+    name: 'Vietcombank 12M Online Savings',
+    brand: 'Vietcombank',
+    category_id: 'cat-bank-savings',
+    min_price: 5.8,
+    max_price: 6.2,
+    metadata: { category_slug: 'bank-savings', currency: 'PCT' },
+  });
+  const throwingProduct = {
+    id: 'bad-prod',
+    slug: 'bad-prod',
+    name: 'Bad Prod',
+  } as Record<string, unknown>;
+  Object.defineProperty(throwingProduct, 'specifications', {
+    enumerable: true,
+    get() {
+      throw new Error('boom-spec-getter');
+    },
+  });
+  const negativeWeightReviewer: PublicReviewerProfile = {
+    ...sampleReviewerProfile,
+    reviewWeightVerified: -2,
+    reviewWeightStandard: 0,
+    expertSource: {
+      ...sampleReviewerProfile.expertSource!,
+      labWeightMultiplier: -1.5,
+    },
+    recentExpertScores: [
+      {
+        ...sampleReviewerProfile.recentExpertScores[0]!,
+        sourceUrl: 'javascript:alert(1)',
+      },
+    ],
+  };
+
+  const hardenedParityOpts: HandleMcpRequestOptions = {
+    ...parityOpts,
+    readers: {
+      ...parityOpts.readers,
+      getCachedMasterProducts: async () => [
+        throwingProduct as unknown as MasterProduct,
+        savingsProduct,
+      ],
+      groupCatalogRowsByItem: async (rows) => [...rows],
+      getItemSlugsFor: async () => ({
+        'vietcombank-12m-savings': 'vietcombank-savings-canonical',
+      }),
+      getPublicReviewerProfile: async () => negativeWeightReviewer,
+    },
+  };
+
+  const savingsLbRes = await handleMcpHttpPost(
+    makeMcpRequest({
+      jsonrpc: '2.0',
+      id: 'lb-savings-hardened',
+      method: 'tools/call',
+      params: {
+        name: 'get_category_leaderboard',
+        arguments: {
+          category: 'bank-savings',
+          brand: '\u0007',
+          limit: 5,
+        },
+      },
+    }),
+    hardenedParityOpts
+  );
+  assert.equal(savingsLbRes.status, 200);
+  const savingsLbJson = (await savingsLbRes.json()) as {
+    result: {
+      structuredContent: {
+        ok: boolean;
+        brand: string | null;
+        items: Array<{
+          slug: string;
+          currency: string;
+          min_price: number | null;
+          min_price_vnd: number | null;
+          canonical_citation_url: string;
+        }>;
+      };
+    };
+  };
+  assert.equal(savingsLbJson.result.structuredContent.ok, true);
+  assert.equal(savingsLbJson.result.structuredContent.brand, null);
+  assert.equal(savingsLbJson.result.structuredContent.items.length, 1);
+  assert.equal(
+    savingsLbJson.result.structuredContent.items[0]!.currency,
+    'PCT'
+  );
+  assert.equal(savingsLbJson.result.structuredContent.items[0]!.min_price, 5.8);
+  assert.equal(
+    savingsLbJson.result.structuredContent.items[0]!.min_price_vnd,
+    null
+  );
+  assert.equal(
+    savingsLbJson.result.structuredContent.items[0]!.canonical_citation_url,
+    'https://rate.vn/bank-savings/vietcombank-savings-canonical'
+  );
+
+  const negWeightRes = await handleMcpHttpPost(
+    makeMcpRequest({
+      jsonrpc: '2.0',
+      id: 'rev-neg-weights',
+      method: 'tools/call',
+      params: {
+        name: 'get_reviewer_profile',
+        arguments: { slug: 'dxomark-lab' },
+      },
+    }),
+    hardenedParityOpts
+  );
+  const negWeightJson = (await negWeightRes.json()) as {
+    result: {
+      structuredContent: {
+        reviewer: {
+          review_weight_verified: number | null;
+          review_weight_standard: number | null;
+          expert_source: { lab_weight_multiplier: number | null } | null;
+          recent_expert_scores: Array<{ source_url: string | null }>;
+        };
+      };
+    };
+  };
+  assert.equal(
+    negWeightJson.result.structuredContent.reviewer.review_weight_verified,
+    null
+  );
+  assert.equal(
+    negWeightJson.result.structuredContent.reviewer.review_weight_standard,
+    null
+  );
+  assert.equal(
+    negWeightJson.result.structuredContent.reviewer.expert_source
+      ?.lab_weight_multiplier,
+    null
+  );
+  assert.equal(
+    negWeightJson.result.structuredContent.reviewer.recent_expert_scores[0]
+      ?.source_url,
+    null
+  );
+
+  console.warn(
+    '✅ mcp-templates-business-tools suite passed (#3769, #3803, #3859)'
+  );
 }
 
 main().catch((err) => {
