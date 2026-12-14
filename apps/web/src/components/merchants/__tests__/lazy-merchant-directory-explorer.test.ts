@@ -624,10 +624,34 @@ describe('LazyMerchantDirectoryExplorer code-splitting and SSR facade (DOS/Rate#
       // Strictly 5-star ratings (zero /10 or thang 10) and zero forbidden jargon.
       assert.doesNotMatch(html, /\d+(?:[.,]\d+)?\s?\/\s?10\b/);
       assert.doesNotMatch(html, /\bthang\s*10\b/i);
-      const visibleText = html
-        .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
-        .replace(/<[^>]+>/g, ' ')
-        .toLowerCase();
+      // Extract visible text with a linear tag scanner (avoiding HTML-filtering regexes).
+      const lowerHtml = html.toLowerCase();
+      const textChunks: string[] = [];
+      let cursor = 0;
+      let inScript = false;
+      while (cursor < html.length) {
+        const lt = html.indexOf('<', cursor);
+        if (lt === -1) {
+          if (!inScript) textChunks.push(html.slice(cursor));
+          break;
+        }
+        if (!inScript && lt > cursor) {
+          textChunks.push(html.slice(cursor, lt));
+        }
+        const gt = html.indexOf('>', lt + 1);
+        if (gt === -1) break;
+        const tagSlice = lowerHtml.slice(lt + 1, gt).trim();
+        if (
+          tagSlice.startsWith('script') &&
+          (tagSlice.length === 6 || /\s/.test(tagSlice[6]!))
+        ) {
+          inScript = true;
+        } else if (tagSlice.startsWith('/script')) {
+          inScript = false;
+        }
+        cursor = gt + 1;
+      }
+      const visibleText = textChunks.join(' ').toLowerCase();
       for (const term of [
         'dosafe threat risk',
         'ai review risk',
