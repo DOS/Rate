@@ -11,6 +11,10 @@ export interface ThumbImageProps {
   readonly className?: string;
   /** Square side in pixels. */
   readonly size: number;
+  /** Image loading strategy; defaults to `'lazy'` for below-the-fold tiles. */
+  readonly loading?: 'lazy' | 'eager';
+  /** Optional HTML `fetchPriority` hint for above-the-fold LCP thumbnails. */
+  readonly fetchPriority?: 'high' | 'low' | 'auto';
 }
 
 /**
@@ -43,6 +47,19 @@ function sanitizeThumbSize(size: unknown): number {
   return Math.min(MAX_THUMB_SIZE, size);
 }
 
+function sanitizeLoading(value: unknown): 'lazy' | 'eager' {
+  return value === 'eager' ? 'eager' : 'lazy';
+}
+
+function sanitizeFetchPriority(
+  value: unknown
+): 'high' | 'low' | 'auto' | undefined {
+  if (value === 'high' || value === 'low' || value === 'auto') {
+    return value;
+  }
+  return undefined;
+}
+
 export default function ThumbImage({
   src,
   alt,
@@ -50,14 +67,22 @@ export default function ThumbImage({
   entityType,
   className = '',
   size,
+  loading = 'lazy',
+  fetchPriority,
 }: ThumbImageProps) {
   const safeSize = sanitizeThumbSize(size);
+  const intrinsicSize = Math.max(1, Math.round(safeSize));
   const safeAlt = sanitizeText(alt);
   const safeClassName = sanitizeText(className);
+  const safeLoading = sanitizeLoading(loading);
+  const safeFetchPriority = sanitizeFetchPriority(fetchPriority);
   return (
     <ProductImage
-      loading="lazy"
+      loading={safeLoading}
+      {...(safeFetchPriority ? { fetchPriority: safeFetchPriority } : {})}
       decoding="async"
+      width={intrinsicSize}
+      height={intrinsicSize}
       src={src}
       alt={safeAlt}
       className={safeClassName}
