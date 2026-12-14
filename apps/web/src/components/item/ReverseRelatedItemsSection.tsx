@@ -910,10 +910,10 @@ export default function ReverseRelatedItemsSection({
 
             <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
               <div className="mb-[4px] text-[13px] text-fg-secondary">
-                {t('relatedKpiAvgExpertLabel')}
+                {t('relatedKpiAvgUserLabel')}
               </div>
-              {avgExpertScore10 != null ? (
-                <ExpertStarRating score10={avgExpertScore10} size="sm" />
+              {avgUserStars > 0 ? (
+                <StarRating value={avgUserStars} size="sm" />
               ) : (
                 <span className="font-semibold text-fg-secondary">-</span>
               )}
@@ -921,10 +921,10 @@ export default function ReverseRelatedItemsSection({
 
             <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
               <div className="mb-[4px] text-[13px] text-fg-secondary">
-                {t('relatedKpiAvgUserLabel')}
+                {t('relatedKpiAvgExpertLabel')}
               </div>
-              {avgUserStars > 0 ? (
-                <StarRating value={avgUserStars} size="sm" />
+              {avgExpertScore10 != null ? (
+                <ExpertStarRating score10={avgExpertScore10} size="sm" />
               ) : (
                 <span className="font-semibold text-fg-secondary">-</span>
               )}

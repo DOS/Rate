@@ -117,7 +117,7 @@ function renderSummary(
 }
 
 describe('ReHub dual review summary breakdown (#3428)', () => {
-  test('renders overall tile, dual Expert vs User score grid, slim criteria bars, and unboxed Pros/Cons across locales', () => {
+  test('renders overall tile, dual User vs Expert score grid, slim criteria bars, and unboxed Pros/Cons across locales', () => {
     for (const locale of LOCALES) {
       const html = renderSummary(locale);
 
@@ -136,8 +136,8 @@ describe('ReHub dual review summary breakdown (#3428)', () => {
       );
       assert.match(
         html,
-        /data-testid="review-summary-expert"[\s\S]*?rate-rehub-col-head is-expert[\s\S]*?data-testid="jreviews-expert-score"[\s\S]*?data-testid="expert-citations-list"[\s\S]*?data-testid="review-summary-buyer"[\s\S]*?rate-rehub-col-head is-user[\s\S]*?data-testid="jreviews-user-score"/,
-        `${locale}: renders Expert column left and User column right with ReHub accent headers`
+        /data-testid="review-summary-buyer"[\s\S]*?rate-rehub-col-head is-user[\s\S]*?data-testid="jreviews-user-score"[\s\S]*?data-testid="review-summary-expert"[\s\S]*?rate-rehub-col-head is-expert[\s\S]*?data-testid="jreviews-expert-score"[\s\S]*?data-testid="expert-citations-list"/,
+        `${locale}: renders User column left and Expert column right with ReHub accent headers`
       );
 
       // Slim 5px criteria bars with score-based tone classes and 5-star StarRating values.
