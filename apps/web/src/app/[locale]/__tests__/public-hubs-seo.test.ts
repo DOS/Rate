@@ -929,12 +929,8 @@ describe('Public discovery hubs SEO parity (DOS/Rate#3768)', () => {
           string
         >;
         assert.equal(meta.alternates?.canonical, `${SITE_URL}/requests`);
-        assert.deepEqual(meta.alternates?.languages, {
-          vi: `${SITE_URL}/requests`,
-          en: `${SITE_URL}/requests`,
-          cs: `${SITE_URL}/requests`,
-          'x-default': `${SITE_URL}/requests`,
-        });
+        assert.equal(meta.alternates?.languages, undefined);
+        assert.equal('languages' in (meta.alternates ?? {}), false);
         assert.deepEqual(meta.robots, buildRobotsMetadata());
         assertTwitterMatchesOpenGraph(
           meta,

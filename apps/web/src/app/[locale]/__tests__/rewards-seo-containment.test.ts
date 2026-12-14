@@ -306,12 +306,8 @@ describe('/rewards SEO parity and @media screen containment (DOS/Rate#3968)', ()
           `[${locale}] description must fit <= ${MAX_DESCRIPTION_LENGTH} chars`
         );
         assert.equal(meta.alternates?.canonical, `${SITE_URL}/rewards`);
-        assert.deepEqual(meta.alternates?.languages, {
-          vi: `${SITE_URL}/rewards`,
-          en: `${SITE_URL}/rewards`,
-          cs: `${SITE_URL}/rewards`,
-          'x-default': `${SITE_URL}/rewards`,
-        });
+        assert.equal(meta.alternates?.languages, undefined);
+        assert.equal('languages' in (meta.alternates ?? {}), false);
         assert.deepEqual(meta.robots, buildRobotsMetadata());
 
         const og = meta.openGraph as Record<string, unknown> | undefined;
@@ -395,6 +391,8 @@ describe('/rewards SEO parity and @media screen containment (DOS/Rate#3968)', ()
         params: Promise.resolve({ locale: 'fr' }),
       });
       assert.equal(unknownMeta.alternates?.canonical, `${SITE_URL}/rewards`);
+      assert.equal(unknownMeta.alternates?.languages, undefined);
+      assert.equal('languages' in (unknownMeta.alternates ?? {}), false);
       assert.equal(
         (unknownMeta.openGraph as Record<string, unknown> | undefined)?.locale,
         'vi_VN'
