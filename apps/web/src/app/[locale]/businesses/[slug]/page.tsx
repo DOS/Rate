@@ -1,13 +1,7 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { setRequestLocale } from 'next-intl/server';
-import {
-  BsArrowLeft,
-  BsArrowUpRight,
-  BsGlobe,
-  BsPatchCheck,
-  BsShieldCheck,
-} from 'react-icons/bs';
+import { BusinessIcon } from '@/components/business/BusinessIcon';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import JsonLd from '@/components/seo/JsonLd';
@@ -229,7 +223,7 @@ export default async function BusinessProfilePage({
             href="/businesses"
             className="inline-flex items-center gap-[6px] text-[13px] font-semibold text-fg-secondary no-underline hover:text-fg-primary"
           >
-            <BsArrowLeft aria-hidden="true" />
+            <BusinessIcon name="arrowLeft" aria-hidden="true" />
             <span>{copy.backToDirectory}</span>
           </IntentLink>
         </div>
@@ -248,12 +242,12 @@ export default async function BusinessProfilePage({
                 <div className="min-w-0 flex-1">
                   <div className="mb-[6px] flex flex-wrap items-center gap-[6px]">
                     <Badge variant="success">
-                      <BsPatchCheck aria-hidden="true" />
+                      <BusinessIcon name="patchCheck" aria-hidden="true" />
                       <span>{copy.verifiedBusinessBadge}</span>
                     </Badge>
                     {business.domain_verified_at && (
                       <Badge variant="info">
-                        <BsShieldCheck aria-hidden="true" />
+                        <BusinessIcon name="shieldCheck" aria-hidden="true" />
                         <span>{copy.domainVerifiedBadge}</span>
                       </Badge>
                     )}
@@ -292,12 +286,14 @@ export default async function BusinessProfilePage({
                         className="inline-flex items-center gap-[8px] rounded-[8px] border-[1px] border-solid border-border-strong bg-elevated px-[12px] py-[7px] text-[14px] font-semibold text-fg-primary no-underline transition-colors hover:border-ink-primary hover:text-ink-primary"
                         data-testid="business-primary-domain-link"
                       >
-                        <BsGlobe
+                        <BusinessIcon
+                          name="globe"
                           aria-hidden="true"
                           className="text-ink-primary"
                         />
                         <span>{business.primary_domain ?? websiteHref}</span>
-                        <BsArrowUpRight
+                        <BusinessIcon
+                          name="arrowUpRight"
                           aria-hidden="true"
                           size={12}
                           className="text-fg-secondary"

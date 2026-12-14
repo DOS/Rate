@@ -1,5 +1,5 @@
-import { BsArrowUpRight } from 'react-icons/bs';
 import { IntentLink } from '@/components/elementary/IntentLink';
+import { BusinessIcon } from './BusinessIcon';
 import type { BusinessUiLocale } from './business-labels';
 
 interface ListingCtaCopy {
@@ -116,7 +116,7 @@ export default function BusinessListingCtaLink({
         className={linkClassName}
       >
         <span>{copy.viewItemPage}</span>
-        <BsArrowUpRight aria-hidden="true" size={12} />
+        <BusinessIcon name="arrowUpRight" aria-hidden="true" size={12} />
       </IntentLink>
     );
   }
@@ -131,7 +131,7 @@ export default function BusinessListingCtaLink({
         className={linkClassName}
       >
         <span>{copy.externalListingLink}</span>
-        <BsArrowUpRight aria-hidden="true" size={12} />
+        <BusinessIcon name="arrowUpRight" aria-hidden="true" size={12} />
       </a>
     );
   }
