@@ -14,6 +14,10 @@ const deepInspectPath = path.join(
   'inspect/DeepInspectWorkspace.tsx'
 );
 const heroSearchPath = path.join(componentsDir, 'home/HeroSearchInspector.tsx');
+const heroInspectPanelPath = path.join(
+  componentsDir,
+  'home/HeroInspectPanel.tsx'
+);
 const quarantineFormPath = path.join(
   componentsDir,
   'contact/CommunityQuarantineSubmitForm.tsx'
@@ -82,10 +86,11 @@ function extractFetchCalls(source: string): string[] {
 }
 
 describe('inspect/hero/quarantine fetch source guards', () => {
-  test('every fetch() in all 3 target components passes redirect: error and signal', () => {
+  test('every fetch() in all target components passes redirect: error and signal', () => {
     const expectedCounts: Array<[string, number]> = [
       [deepInspectPath, 1],
-      [heroSearchPath, 2],
+      [heroSearchPath, 1],
+      [heroInspectPanelPath, 1],
       [quarantineFormPath, 1],
     ];
 
@@ -121,15 +126,18 @@ describe('inspect/hero/quarantine fetch source guards', () => {
     assert.match(source, /isInspectAbortError\(/);
   });
 
-  test('HeroSearchInspector cancels unread resp.body on non-OK and aborted paths and aborts lookup on unmount', () => {
-    const source = fs.readFileSync(heroSearchPath, 'utf8');
-    const cancelMatches = source.match(/cancelUnreadResponseBody\(resp\)/g);
+  test('HeroSearchInspector and HeroInspectPanel cancel unread resp.body on non-OK and aborted paths and abort lookup on unmount', () => {
+    const searchSource = fs.readFileSync(heroSearchPath, 'utf8');
+    const inspectSource = fs.readFileSync(heroInspectPanelPath, 'utf8');
+    const cancelMatches = `${searchSource}\n${inspectSource}`.match(
+      /cancelUnreadResponseBody\(resp\)/g
+    );
     assert.ok(
       cancelMatches && cancelMatches.length >= 4,
-      'HeroSearchInspector must cancel unread resp.body on aborted and non-OK paths for both fetches'
+      'HeroSearchInspector + HeroInspectPanel must cancel unread resp.body on aborted and non-OK paths for both fetches'
     );
-    assert.match(source, /lookupAbortRef\s*=\s*useRef</);
-    assert.match(source, /lookupAbortRef\.current\?\.abort\(\)/);
+    assert.match(inspectSource, /lookupAbortRef\s*=\s*useRef</);
+    assert.match(inspectSource, /lookupAbortRef\.current\?\.abort\(\)/);
   });
 
   test('CommunityQuarantineSubmitForm wires unmount-safe AbortController and cancels unread res.body', () => {
@@ -444,7 +452,7 @@ describe('HeroSearchInspector runtime fetch hardening', () => {
   test('preserves structured json.error on 429 and 400 application/json non-OK responses', async () => {
     stubCssExtension();
     const { startHeroUrlLookupFetch } =
-      await import('../home/HeroSearchInspector');
+      await import('../home/HeroInspectPanel');
 
     for (const [status, serverMsg] of [
       [429, 'Too many lookup requests. Please wait 30s.'],
@@ -494,7 +502,7 @@ describe('HeroSearchInspector runtime fetch hardening', () => {
   test('cancels unread resp.body on non-JSON non-OK response and uses fallback message', async () => {
     stubCssExtension();
     const { startHeroUrlLookupFetch } =
-      await import('../home/HeroSearchInspector');
+      await import('../home/HeroInspectPanel');
 
     const lookupAbortRef: { current: AbortController | null } = {
       current: null,
@@ -544,7 +552,7 @@ describe('HeroSearchInspector runtime fetch hardening', () => {
   test('superseded or aborted lookup cancels unread resp.body and ignores AbortError without clearing newer loading', async () => {
     stubCssExtension();
     const { startHeroUrlLookupFetch } =
-      await import('../home/HeroSearchInspector');
+      await import('../home/HeroInspectPanel');
 
     const lookupAbortRef: { current: AbortController | null } = {
       current: null,
@@ -649,7 +657,7 @@ describe('HeroSearchInspector runtime fetch hardening', () => {
   test('ignores AbortError rejection cleanly without flashing error', async () => {
     stubCssExtension();
     const { startHeroUrlLookupFetch } =
-      await import('../home/HeroSearchInspector');
+      await import('../home/HeroInspectPanel');
 
     const lookupAbortRef: { current: AbortController | null } = {
       current: null,

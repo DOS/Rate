@@ -118,10 +118,10 @@ export async function runInspectVerdictGuardsSuite() {
   }
 
   const {
-    default: HeroSearchInspector,
+    default: HeroInspectPanel,
     resolveHeroInspectBestPriceVnd,
     resolveHeroInspectDiscountAnalysis,
-  } = await import('../../components/home/HeroSearchInspector');
+  } = await import('../../components/home/HeroInspectPanel');
   const {
     default: DeepInspectWorkspace,
     buildInspectMarkdownPriceLines,
@@ -420,10 +420,7 @@ export async function runInspectVerdictGuardsSuite() {
             ),
             timeZone: 'Asia/Ho_Chi_Minh',
           },
-          React.createElement(HeroSearchInspector, {
-            initialProducts: [],
-            initialMerchants: [],
-            initialMode: 'inspect',
+          React.createElement(HeroInspectPanel, {
             initialInspectResult: inspectResult,
           })
         )

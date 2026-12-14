@@ -34,6 +34,11 @@ async function loadHeroModule() {
   return await import('../HeroSearchInspector');
 }
 
+async function loadHeroInspectModule() {
+  stubCssExtension();
+  return await import('../HeroInspectPanel');
+}
+
 function makeRevokedProxy<T extends object>(target: T): T {
   const { proxy, revoke } = Proxy.revocable(target, {});
   revoke();
@@ -202,10 +207,9 @@ describe('HeroSearchInspector numeric and display guards', () => {
   });
 
   test('resolveHeroMerchantTrustBadge and resolveHeroReviewAuthenticityDisplay guard hostile objects', async () => {
-    const {
-      resolveHeroMerchantTrustBadge,
-      resolveHeroReviewAuthenticityDisplay,
-    } = await loadHeroModule();
+    const { resolveHeroMerchantTrustBadge } = await loadHeroModule();
+    const { resolveHeroReviewAuthenticityDisplay } =
+      await loadHeroInspectModule();
     assert.equal(resolveHeroMerchantTrustBadge(makeRevokedProxy({})), null);
     assert.equal(
       resolveHeroMerchantTrustBadge(Object.create({ trust_score: 95 })),
@@ -314,12 +318,14 @@ describe('HeroSearchInspector record and array payload guards', () => {
   test('sanitizeHeroInspectResult and verdict helpers guard revoked Proxies, sparse allOffers, and throwing getters', async () => {
     const {
       buildHeroCompareItem,
-      resolveHeroInspectBestPriceVnd,
-      resolveHeroInspectDiscountAnalysis,
       resolveHeroItemEntityType,
       resolveHeroProductDisplayName,
-      sanitizeHeroInspectResult,
     } = await loadHeroModule();
+    const {
+      resolveHeroInspectBestPriceVnd,
+      resolveHeroInspectDiscountAnalysis,
+      sanitizeHeroInspectResult,
+    } = await loadHeroInspectModule();
     assert.equal(sanitizeHeroInspectResult(makeRevokedProxy({})), null);
     assert.equal(sanitizeHeroInspectResult(null), null);
     assert.equal(sanitizeHeroInspectResult([]), null);
@@ -494,8 +500,8 @@ describe('HeroSearchInspector bounded JSON and fetch hardening', () => {
   });
 
   test('startHeroUrlLookupFetch rejects oversized OK payloads and skips empty sanitized input', async () => {
-    const { MAX_HERO_RESPONSE_BYTES, startHeroUrlLookupFetch } =
-      await loadHeroModule();
+    const { MAX_HERO_RESPONSE_BYTES } = await loadHeroModule();
+    const { startHeroUrlLookupFetch } = await loadHeroInspectModule();
     let fetchCalled = false;
     globalThis.fetch = (async () => {
       fetchCalled = true;
