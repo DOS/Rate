@@ -365,8 +365,9 @@ async function runPart07() {
       'utf8'
     );
     assert.ok(
-      !compareWsSrc.includes("from '@/lib/leaderboard-engine'"),
-      'CompareWorkspace.tsx must import buildPopular1v1BattlesForCategory from @/lib/rate-domain (#542)'
+      compareWsSrc.includes("from '@/lib/leaderboard-engine'") &&
+        !compareWsSrc.includes("from '@/lib/rate-domain'"),
+      'CompareWorkspace.tsx must import buildPopular1v1BattlesForCategory from @/lib/leaderboard-engine without pulling @/lib/rate-domain (#542, #4028)'
     );
     assert.ok(
       compareWsSrc.includes('resolveCompareExpertRating5') &&
