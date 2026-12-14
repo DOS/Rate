@@ -456,7 +456,11 @@ export async function generateMetadata({
       description,
       images: [ogImage],
     },
-    twitter: defaultTwitterCard(ogImage),
+    twitter: {
+      ...defaultTwitterCard(ogImage),
+      title,
+      description,
+    },
   };
 }
 

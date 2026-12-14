@@ -337,7 +337,7 @@ export async function generateCategoryProductMetadata(
 ): Promise<Metadata> {
   const { locale, slug } = await params;
   const lang = normalizeRateLocale(locale);
-  const t = await getTranslations({ locale, namespace: 'productDetail' });
+  const t = await getTranslations({ locale: lang, namespace: 'productDetail' });
   // RATE_ITEM_MODEL on: an Item URL describes its selected variant and is
   // canonical (Q1, DOS/Rate#1153). Off: null, the page as before.
   const itemRoute = await resolveItemRoute({ slug, categoryBasePath });
@@ -421,11 +421,11 @@ export async function generateCategoryProductMetadata(
     metaPlaceDetail?.price_unit
   );
   const minPrice = metaHasUnitSuffix
-    ? formatListingPrice(metaMinPriceVal, metaCurrency, locale, {
+    ? formatListingPrice(metaMinPriceVal, metaCurrency, lang, {
         categorySlug: metaCategorySlug,
         priceUnit: metaPlaceDetail?.price_unit,
       })
-    : formatNumber(metaMinPriceVal, locale);
+    : formatNumber(metaMinPriceVal, lang);
   const canonicalSlug =
     itemRoute?.kind === 'render' ? itemRoute.itemSlug : product.slug;
   const canonicalUrl = `https://rate.vn${categoryBasePath}/${canonicalSlug}`;
@@ -448,7 +448,7 @@ export async function generateCategoryProductMetadata(
         provinceCode: metaPlaceDetail?.province_code,
         ratingStars: metaStoredRating,
         ratingCount: product.authentic_review_count,
-        locale,
+        locale: lang,
       })
     : null;
   const placeTitle = metaIsPlace
@@ -458,10 +458,10 @@ export async function generateCategoryProductMetadata(
           categorySlug: metaCategorySlug,
           districtCode: metaPlaceDetail?.district_code,
           provinceCode: metaPlaceDetail?.province_code,
-          locale,
+          locale: lang,
         }),
         PLACE_TITLE_MAX_LENGTH,
-        locale
+        lang
       )
     : null;
 
@@ -472,7 +472,7 @@ export async function generateCategoryProductMetadata(
   } = resolveEntityMetadataTitles({
     categorySlug: metaCategorySlug,
     name,
-    locale,
+    locale: lang,
     placeTitle,
     hasPrice,
     priceCandidates: hasPrice
@@ -492,6 +492,16 @@ export async function generateCategoryProductMetadata(
     productOgTitle: t('ogTitle', { name }),
   });
 
+  const ogDescription = placeDescription
+    ? fitDescription(placeDescription, lang)
+    : metaIsOrganization
+      ? t(metaHasReviews ? 'ogDescOrganization' : 'ogDescOrganizationNoReviews')
+      : hasPrice
+        ? t(metaHasUnitSuffix ? 'ogDescCurrency' : 'ogDesc', {
+            minPrice,
+          })
+        : t('ogDescNoStock');
+
   return {
     // The product name first; the site name, then the price give way to fit
     // a search result (DOS/Rate#782). No "from 0 ₫" without a price.
@@ -506,7 +516,7 @@ export async function generateCategoryProductMetadata(
         hasReviews: metaHasReviews,
         placeDescription,
       }),
-      locale
+      lang
     ),
     alternates: {
       canonical: canonicalUrl,
@@ -514,25 +524,14 @@ export async function generateCategoryProductMetadata(
     openGraph: {
       ...defaultOpenGraph(lang),
       title: resolvedOgTitle,
-      description: placeDescription
-        ? fitDescription(placeDescription, locale)
-        : metaIsOrganization
-          ? t(
-              metaHasReviews
-                ? 'ogDescOrganization'
-                : 'ogDescOrganizationNoReviews'
-            )
-          : hasPrice
-            ? t(metaHasUnitSuffix ? 'ogDescCurrency' : 'ogDesc', {
-                minPrice,
-              })
-            : t('ogDescNoStock'),
+      description: ogDescription,
       url: canonicalUrl,
       images: [ogImage],
     },
     twitter: {
       ...defaultTwitterCard(ogImage),
-      ...(resolvedTwitterTitle ? { title: resolvedTwitterTitle } : {}),
+      title: resolvedTwitterTitle ?? resolvedOgTitle,
+      description: ogDescription,
     },
   };
 }
