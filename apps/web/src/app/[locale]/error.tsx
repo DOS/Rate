@@ -2,12 +2,12 @@
 
 import { useEffect } from 'react';
 import { useTranslations } from 'next-intl';
-import { BsArrowClockwise, BsHouse } from 'react-icons/bs';
+import { IntentLink } from '@/components/elementary/IntentLink';
+import { RouteUiIcon } from '@/components/elementary/RouteUiIcon';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { env } from '@/env.mjs';
-import { Link } from '@/lib/navigation';
 import { isDevelopment } from '@/lib/general-helpers';
 
 interface Props {
@@ -64,14 +64,14 @@ export default function Error({ error, reset }: Props) {
 
               <div className="flex flex-wrap justify-center gap-[8px]">
                 <Button type="button" variant="primary" onClick={() => reset()}>
-                  <BsArrowClockwise aria-hidden="true" />
+                  <RouteUiIcon name="arrowClockwise" aria-hidden="true" />
                   {t('tryAgain')}
                 </Button>
                 <Button variant="outline" asChild>
-                  <Link href="/">
-                    <BsHouse aria-hidden="true" />
+                  <IntentLink href="/">
+                    <RouteUiIcon name="house" aria-hidden="true" />
                     {t('goHome')}
-                  </Link>
+                  </IntentLink>
                 </Button>
               </div>
             </CardContent>

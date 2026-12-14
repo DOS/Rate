@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { useMessages, useTranslations } from 'next-intl';
-import { BsArrowUpRight, BsBuildings, BsChatSquareText } from 'react-icons/bs';
+import { RouteUiIcon } from '@/components/elementary/RouteUiIcon';
 import type {
   RelatedItemSourceSummary,
   RelationTypeCode,
@@ -900,7 +900,11 @@ export default function ReverseRelatedItemsSection({
           >
             <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
               <div className="mb-[4px] flex items-center gap-[6px] text-[13px] text-fg-secondary">
-                <BsBuildings className="shrink-0" aria-hidden="true" />
+                <RouteUiIcon
+                  name="buildings"
+                  className="shrink-0"
+                  aria-hidden="true"
+                />
                 <span>{countLabelText}</span>
               </div>
               <div className="rate-tabular text-[1.375rem] leading-[1.2] font-bold text-fg-primary">
@@ -932,7 +936,11 @@ export default function ReverseRelatedItemsSection({
 
             <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
               <div className="mb-[4px] flex items-center gap-[6px] text-[13px] text-fg-secondary">
-                <BsChatSquareText className="shrink-0" aria-hidden="true" />
+                <RouteUiIcon
+                  name="chatSquareText"
+                  className="shrink-0"
+                  aria-hidden="true"
+                />
                 <span>{t('relatedKpiReviewsLabel')}</span>
               </div>
               <div className="rate-tabular text-[1.375rem] leading-[1.2] font-bold text-fg-primary">
@@ -1063,7 +1071,8 @@ export default function ReverseRelatedItemsSection({
                               <span className="font-semibold text-fg-primary">
                                 {rel.item.name}
                               </span>
-                              <BsArrowUpRight
+                              <RouteUiIcon
+                                name="arrowUpRight"
                                 aria-hidden="true"
                                 className="mt-[4px] shrink-0 text-[13px] text-fg-secondary"
                               />

@@ -8,22 +8,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import {
-  BsArrowClockwise,
-  BsBuilding,
-  BsCheck2Square,
-  BsCheckCircle,
-  BsExclamationTriangle,
-  BsGlobe,
-  BsImage,
-  BsLock,
-  BsPatchCheck,
-  BsSearch,
-  BsShieldLock,
-  BsTrash,
-  BsX,
-  BsXCircle,
-} from 'react-icons/bs';
+import { RouteUiIcon } from '@/components/elementary/RouteUiIcon';
 import type {
   AdminBusinessListingRow,
   AdminBusinessRow,
@@ -2964,7 +2949,7 @@ export default function PlaceModerationConsole({
         <div className="min-w-0 flex-1">
           <div className="mb-[8px] flex items-center gap-[8px]">
             <Badge variant="brand">
-              <BsShieldLock aria-hidden="true" />
+              <RouteUiIcon name="shieldLock" aria-hidden="true" />
               <span>{copy.eyebrow}</span>
             </Badge>
           </div>
@@ -2986,7 +2971,7 @@ export default function PlaceModerationConsole({
               disabled={isLoadingActive || batchRunning}
               data-testid="moderation-refresh-btn"
             >
-              <BsArrowClockwise aria-hidden="true" />
+              <RouteUiIcon name="arrowClockwise" aria-hidden="true" />
               <span>
                 {isLoadingActive ? copy.refreshingButton : copy.refreshButton}
               </span>
@@ -2998,7 +2983,7 @@ export default function PlaceModerationConsole({
               onClick={handleLockSession}
               data-testid="moderation-lock-btn"
             >
-              <BsLock aria-hidden="true" />
+              <RouteUiIcon name="lock" aria-hidden="true" />
               <span>{copy.lockSessionButton}</span>
             </Button>
           </div>
@@ -3084,7 +3069,7 @@ export default function PlaceModerationConsole({
                   disabled={unlocking}
                   data-testid="moderation-unlock-submit"
                 >
-                  <BsShieldLock aria-hidden="true" />
+                  <RouteUiIcon name="shieldLock" aria-hidden="true" />
                   <span>
                     {unlocking ? copy.unlockingButton : copy.unlockButton}
                   </span>
@@ -3108,7 +3093,7 @@ export default function PlaceModerationConsole({
               onClick={() => setActiveTab('photos')}
               data-testid="moderation-tab-photos"
             >
-              <BsImage aria-hidden="true" />
+              <RouteUiIcon name="image" aria-hidden="true" />
               <span>{copy.tabPhotos}</span>
               <Badge variant="secondary">
                 {hasSearchQuery
@@ -3124,7 +3109,7 @@ export default function PlaceModerationConsole({
               onClick={() => setActiveTab('claims')}
               data-testid="moderation-tab-claims"
             >
-              <BsPatchCheck aria-hidden="true" />
+              <RouteUiIcon name="patchCheck" aria-hidden="true" />
               <span>{copy.tabClaims}</span>
               <Badge variant="secondary">
                 {hasSearchQuery
@@ -3140,7 +3125,7 @@ export default function PlaceModerationConsole({
               onClick={() => setActiveTab('businesses')}
               data-testid="moderation-tab-businesses"
             >
-              <BsBuilding aria-hidden="true" />
+              <RouteUiIcon name="building" aria-hidden="true" />
               <span>{copy.tabBusinesses}</span>
               <Badge variant="secondary">
                 {hasSearchQuery
@@ -3160,7 +3145,8 @@ export default function PlaceModerationConsole({
                 {copy.searchLabel}
               </label>
               <div className="relative flex flex-1 items-center">
-                <BsSearch
+                <RouteUiIcon
+                  name="search"
                   aria-hidden="true"
                   className="pointer-events-none absolute left-[12px] text-fg-muted"
                 />
@@ -3196,7 +3182,7 @@ export default function PlaceModerationConsole({
                     aria-label={copy.searchClearAria}
                     data-testid="moderation-search-clear"
                   >
-                    <BsX aria-hidden="true" />
+                    <RouteUiIcon name="x" aria-hidden="true" />
                     <span>{copy.searchClearButton}</span>
                   </Button>
                 )}
@@ -3234,7 +3220,7 @@ export default function PlaceModerationConsole({
                   onClick={handleSelectAllVisible}
                   data-testid="moderation-select-all-visible"
                 >
-                  <BsCheck2Square aria-hidden="true" />
+                  <RouteUiIcon name="check2Square" aria-hidden="true" />
                   <span>{copy.selectAllVisibleButton}</span>
                 </Button>
                 <Button
@@ -3280,7 +3266,7 @@ export default function PlaceModerationConsole({
                   onClick={() => handleOpenBatchConfirm('approve')}
                   data-testid="moderation-batch-approve"
                 >
-                  <BsCheckCircle aria-hidden="true" />
+                  <RouteUiIcon name="checkCircle" aria-hidden="true" />
                   <span>
                     {copy.batchApproveButton(approveTargets.ids.length)}
                   </span>
@@ -3298,7 +3284,7 @@ export default function PlaceModerationConsole({
                   onClick={() => handleOpenBatchConfirm('reject')}
                   data-testid="moderation-batch-reject"
                 >
-                  <BsXCircle aria-hidden="true" />
+                  <RouteUiIcon name="xCircle" aria-hidden="true" />
                   <span>
                     {copy.batchRejectButton(rejectTargets.ids.length)}
                   </span>
@@ -3338,7 +3324,7 @@ export default function PlaceModerationConsole({
                   onClick={() => setBatchSummary(null)}
                   className="h-7 w-7"
                 >
-                  <BsX aria-hidden="true" size={18} />
+                  <RouteUiIcon name="x" aria-hidden="true" size={18} />
                 </Button>
               </div>
               {batchSummary.failed.length > 0 && (
@@ -3474,7 +3460,11 @@ export default function PlaceModerationConsole({
                               />
                             ) : (
                               <span className="flex h-full w-full items-center justify-center text-fg-muted">
-                                <BsImage aria-hidden="true" size={24} />
+                                <RouteUiIcon
+                                  name="image"
+                                  aria-hidden="true"
+                                  size={24}
+                                />
                               </span>
                             )}
                           </button>
@@ -3499,7 +3489,10 @@ export default function PlaceModerationConsole({
                             )}
                             {reportCount > 0 && (
                               <Badge variant="warning">
-                                <BsExclamationTriangle aria-hidden="true" />
+                                <RouteUiIcon
+                                  name="exclamationTriangle"
+                                  aria-hidden="true"
+                                />
                                 <span>
                                   {copy.reportCountBadge(reportCount)}
                                 </span>
@@ -3588,7 +3581,10 @@ export default function PlaceModerationConsole({
                                     void handlePhotoAction(photo, 'approve')
                                   }
                                 >
-                                  <BsCheckCircle aria-hidden="true" />
+                                  <RouteUiIcon
+                                    name="checkCircle"
+                                    aria-hidden="true"
+                                  />
                                   <span>
                                     {isBusy
                                       ? copy.workingButton
@@ -3606,7 +3602,10 @@ export default function PlaceModerationConsole({
                                     void handlePhotoAction(photo, 'reject')
                                   }
                                 >
-                                  <BsXCircle aria-hidden="true" />
+                                  <RouteUiIcon
+                                    name="xCircle"
+                                    aria-hidden="true"
+                                  />
                                   <span>
                                     {isBusy
                                       ? copy.workingButton
@@ -3621,7 +3620,7 @@ export default function PlaceModerationConsole({
                                 disabled={isBusy}
                                 onClick={() => setConfirmDeletePhoto(photo)}
                               >
-                                <BsTrash aria-hidden="true" />
+                                <RouteUiIcon name="trash" aria-hidden="true" />
                                 <span>{copy.deleteButton}</span>
                               </Button>
                             </div>
@@ -3759,7 +3758,10 @@ export default function PlaceModerationConsole({
                             </Badge>
                             {dnsVerifiedAt && (
                               <Badge variant="success">
-                                <BsCheckCircle aria-hidden="true" />
+                                <RouteUiIcon
+                                  name="checkCircle"
+                                  aria-hidden="true"
+                                />
                                 <span>{copy.dnsVerifiedBadge}</span>
                               </Badge>
                             )}
@@ -3893,7 +3895,10 @@ export default function PlaceModerationConsole({
                                   void handleClaimAction(claim, 'verified')
                                 }
                               >
-                                <BsPatchCheck aria-hidden="true" />
+                                <RouteUiIcon
+                                  name="patchCheck"
+                                  aria-hidden="true"
+                                />
                                 <span>
                                   {isBusy
                                     ? copy.workingButton
@@ -3909,7 +3914,10 @@ export default function PlaceModerationConsole({
                                   void handleClaimAction(claim, 'rejected')
                                 }
                               >
-                                <BsXCircle aria-hidden="true" />
+                                <RouteUiIcon
+                                  name="xCircle"
+                                  aria-hidden="true"
+                                />
                                 <span>
                                   {isBusy
                                     ? copy.workingButton
@@ -3932,7 +3940,7 @@ export default function PlaceModerationConsole({
                                 setConfirmRevokeClaim(claim);
                               }}
                             >
-                              <BsXCircle aria-hidden="true" />
+                              <RouteUiIcon name="xCircle" aria-hidden="true" />
                               <span>{copy.revokeButton}</span>
                             </Button>
                           </div>
@@ -3970,7 +3978,7 @@ export default function PlaceModerationConsole({
                 onClick={() => setBusinessSubView('businesses')}
                 data-testid="moderation-subtab-businesses"
               >
-                <BsBuilding aria-hidden="true" />
+                <RouteUiIcon name="building" aria-hidden="true" />
                 <span>
                   {copy.businessSubTabBusinesses} (
                   {hasSearchQuery
@@ -4101,7 +4109,10 @@ export default function PlaceModerationConsole({
                                 </Badge>
                                 {biz.domain_verified_at && (
                                   <Badge variant="info">
-                                    <BsCheckCircle aria-hidden="true" />
+                                    <RouteUiIcon
+                                      name="checkCircle"
+                                      aria-hidden="true"
+                                    />
                                     <span>{copy.domainVerifiedBadge}</span>
                                   </Badge>
                                 )}
@@ -4123,7 +4134,8 @@ export default function PlaceModerationConsole({
                                     {copy.businessDomainLabel}:
                                   </dt>
                                   <dd className="rate-mono m-[0px] inline-flex items-center gap-[4px] font-semibold text-fg-primary">
-                                    <BsGlobe
+                                    <RouteUiIcon
+                                      name="globe"
                                       aria-hidden="true"
                                       className="text-brand"
                                     />
@@ -4185,7 +4197,10 @@ export default function PlaceModerationConsole({
                                       )
                                     }
                                   >
-                                    <BsPatchCheck aria-hidden="true" />
+                                    <RouteUiIcon
+                                      name="patchCheck"
+                                      aria-hidden="true"
+                                    />
                                     <span>
                                       {isBusy
                                         ? copy.workingButton
@@ -4240,7 +4255,10 @@ export default function PlaceModerationConsole({
                                     )
                                   }
                                 >
-                                  <BsXCircle aria-hidden="true" />
+                                  <RouteUiIcon
+                                    name="xCircle"
+                                    aria-hidden="true"
+                                  />
                                   <span>{copy.revokeButton}</span>
                                 </Button>
                               )}
@@ -4464,7 +4482,10 @@ export default function PlaceModerationConsole({
                                     )
                                   }
                                 >
-                                  <BsCheckCircle aria-hidden="true" />
+                                  <RouteUiIcon
+                                    name="checkCircle"
+                                    aria-hidden="true"
+                                  />
                                   <span>
                                     {isBusy
                                       ? copy.workingButton
@@ -4485,7 +4506,10 @@ export default function PlaceModerationConsole({
                                     )
                                   }
                                 >
-                                  <BsXCircle aria-hidden="true" />
+                                  <RouteUiIcon
+                                    name="xCircle"
+                                    aria-hidden="true"
+                                  />
                                   <span>{copy.rejectButton}</span>
                                 </Button>
                               )}
@@ -4538,7 +4562,7 @@ export default function PlaceModerationConsole({
             )}
           </div>
           <DialogClose aria-label={copy.closeLabel}>
-            <BsX aria-hidden="true" size={20} />
+            <RouteUiIcon name="x" aria-hidden="true" size={20} />
           </DialogClose>
         </DialogHeader>
         <div className="min-h-0 flex-1 overflow-y-auto px-[20px] py-[16px]">
@@ -4578,7 +4602,7 @@ export default function PlaceModerationConsole({
             </DialogDescription>
           </div>
           <DialogClose aria-label={copy.closeLabel}>
-            <BsX aria-hidden="true" size={20} />
+            <RouteUiIcon name="x" aria-hidden="true" size={20} />
           </DialogClose>
         </DialogHeader>
         {confirmDeletePhoto && (
@@ -4611,7 +4635,7 @@ export default function PlaceModerationConsole({
               }
             }}
           >
-            <BsTrash aria-hidden="true" />
+            <RouteUiIcon name="trash" aria-hidden="true" />
             <span>
               {confirmDeletePhoto && photoBusyId === confirmDeletePhoto.id
                 ? copy.workingButton
@@ -4640,7 +4664,7 @@ export default function PlaceModerationConsole({
             </DialogDescription>
           </div>
           <DialogClose aria-label={copy.closeLabel}>
-            <BsX aria-hidden="true" size={20} />
+            <RouteUiIcon name="x" aria-hidden="true" size={20} />
           </DialogClose>
         </DialogHeader>
         <div className="min-h-0 flex-1 overflow-y-auto px-[20px] py-[16px]">
@@ -4694,7 +4718,7 @@ export default function PlaceModerationConsole({
               }
             }}
           >
-            <BsXCircle aria-hidden="true" />
+            <RouteUiIcon name="xCircle" aria-hidden="true" />
             <span>
               {confirmRevokeClaim && claimBusyId === confirmRevokeClaim.id
                 ? copy.workingButton
@@ -4735,7 +4759,7 @@ export default function PlaceModerationConsole({
             )}
           </div>
           <DialogClose aria-label={copy.closeLabel} disabled={batchRunning}>
-            <BsX aria-hidden="true" size={20} />
+            <RouteUiIcon name="x" aria-hidden="true" size={20} />
           </DialogClose>
         </DialogHeader>
         <div className="min-h-0 flex-1 overflow-y-auto px-[20px] py-[16px]">
@@ -4807,9 +4831,9 @@ export default function PlaceModerationConsole({
             data-testid="moderation-batch-confirm-submit"
           >
             {pendingBatch?.action === 'approve' ? (
-              <BsCheckCircle aria-hidden="true" />
+              <RouteUiIcon name="checkCircle" aria-hidden="true" />
             ) : (
-              <BsXCircle aria-hidden="true" />
+              <RouteUiIcon name="xCircle" aria-hidden="true" />
             )}
             <span>
               {batchRunning && batchProgress

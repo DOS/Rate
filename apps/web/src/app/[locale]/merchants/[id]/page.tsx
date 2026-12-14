@@ -60,7 +60,7 @@ import {
   getSimilarMerchantsForProfile,
   normalizeReviewStarBucket,
 } from './merchant-v5-data';
-import { BsPeopleFill } from 'react-icons/bs';
+import { RouteUiIcon } from '@/components/elementary/RouteUiIcon';
 import { SpriteIcon } from '@/components/elementary/IconSprite';
 import { isPendingReview, sanitizeSellerReply } from '@/lib/review-display';
 import {
@@ -1161,7 +1161,8 @@ export default async function MerchantProfilePage({
                       </span>
                       {merchant.follower_count > 0 && (
                         <span>
-                          <BsPeopleFill
+                          <RouteUiIcon
+                            name="peopleFill"
                             aria-hidden="true"
                             className="text-ink-info"
                           />

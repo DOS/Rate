@@ -26,15 +26,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
-import {
-  BsCheck2,
-  BsClipboard,
-  BsCodeSlash,
-  BsFileEarmarkCode,
-  BsLightningChargeFill,
-  BsPlayFill,
-  BsTerminal,
-} from 'react-icons/bs';
+import { RouteUiIcon } from '@/components/elementary/RouteUiIcon';
 
 export interface ApiPresetEndpoint {
   id: string;
@@ -2290,7 +2282,8 @@ export default function ApiPlaygroundClient({
     <Card className="overflow-hidden">
       <CardHeader className="flex flex-col gap-[12px] border-b-[1px] border-solid border-border-subtle bg-elevated px-[20px] py-[16px] text-fg-primary md:flex-row md:items-center md:justify-between">
         <div className="flex flex-wrap items-center gap-[8px]">
-          <BsTerminal
+          <RouteUiIcon
+            name="terminal"
             aria-hidden="true"
             className="shrink-0 text-[20px] text-ink-primary"
           />
@@ -2304,7 +2297,8 @@ export default function ApiPlaygroundClient({
               target="_blank"
               rel="noopener noreferrer"
             >
-              <BsFileEarmarkCode aria-hidden="true" /> OpenAPI 3.1 JSON
+              <RouteUiIcon name="fileEarmarkCode" aria-hidden="true" /> OpenAPI
+              3.1 JSON
             </a>
           </Badge>
         </div>
@@ -2396,7 +2390,8 @@ export default function ApiPlaygroundClient({
           </div>
           {matchedPreset && (
             <p className="mt-[8px]! mb-[0px]! text-[13px] leading-[1.5]! text-fg-secondary!">
-              <BsLightningChargeFill
+              <RouteUiIcon
+                name="lightningChargeFill"
                 aria-hidden="true"
                 className="mr-[4px] inline-block text-ink-warning"
               />
@@ -2437,7 +2432,11 @@ export default function ApiPlaygroundClient({
               disabled={isLoading}
               className="shrink-0 px-[20px]"
             >
-              <BsPlayFill aria-hidden="true" className="text-[18px]" />
+              <RouteUiIcon
+                name="playFill"
+                aria-hidden="true"
+                className="text-[18px]"
+              />
               {isLoading ? t('pgRunLoading') : t('pgRunBtn')}
             </Button>
           </div>
@@ -2474,7 +2473,8 @@ export default function ApiPlaygroundClient({
                     id={`${fieldId}-code`}
                     className="inline-flex items-center gap-[4px] text-[13px] font-semibold text-fg-secondary"
                   >
-                    <BsCodeSlash aria-hidden="true" /> {t('pgCodeLabel')}
+                    <RouteUiIcon name="codeSlash" aria-hidden="true" />{' '}
+                    {t('pgCodeLabel')}
                   </span>
                   <div
                     className="inline-flex flex-wrap gap-[4px]"
@@ -2528,11 +2528,13 @@ export default function ApiPlaygroundClient({
                 >
                   {copiedSnippet ? (
                     <>
-                      <BsCheck2 aria-hidden="true" /> {t('pgCopiedBtn')}
+                      <RouteUiIcon name="check2" aria-hidden="true" />{' '}
+                      {t('pgCopiedBtn')}
                     </>
                   ) : (
                     <>
-                      <BsClipboard aria-hidden="true" /> {t('pgCopyBtn')}
+                      <RouteUiIcon name="clipboard" aria-hidden="true" />{' '}
+                      {t('pgCopyBtn')}
                     </>
                   )}
                 </Button>
