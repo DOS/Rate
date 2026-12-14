@@ -51,7 +51,7 @@ import type { MerchantTrustBadgeResult } from '@/lib/merchant-trust-badge';
 import {
   getMasterProductCategorySlug,
   isCanonicalCategorySlug,
-} from '@/lib/rate-domain-core';
+} from '@/lib/rate-domain-shell';
 import {
   formatDecimal,
   formatNumber,
