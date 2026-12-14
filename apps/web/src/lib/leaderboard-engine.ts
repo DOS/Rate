@@ -1,4 +1,5 @@
 import {
+  catalogRowSlug,
   getCategoryRouteHref,
   getMasterProductCategorySlug,
   getMasterProductHref,
@@ -7,9 +8,9 @@ import {
   resolveListingPriceCurrency,
   resolveProductImageUrl,
   resolveStoredRatingScore,
-} from './rate-domain-core';
+} from './rate-domain-shell';
 import { sanitizeCurrencyPriceValue } from './locale-format';
-import { catalogRowSlug, type ItemCatalogRow } from './item-directory';
+import type { ItemCatalogRow } from './item-directory';
 import { canonicalVersusOrder } from './item-compare';
 import { displayedScore5, roundScore } from './rating-display';
 import type { CanonicalCategorySlug, MasterProduct } from './rate-api';

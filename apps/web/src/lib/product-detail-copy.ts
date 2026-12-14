@@ -1,4 +1,4 @@
-import { MAX_VALID_VND_PRICE } from './rate-domain-core';
+import { MAX_VALID_VND_PRICE } from './rate-domain-shell';
 import type { BayesianRatingSummary } from './rate-api';
 import type { RadarSignal } from './deal-radar';
 import { formatNumber, formatPlainPercent } from './locale-format';

@@ -3,7 +3,7 @@ import {
   brandHasForeignBranchLabel,
   cleanPlaceBrand,
 } from '@repo/shared-data/rules';
-import { isServiceCategorySlug } from './rate-domain-core';
+import { isServiceCategorySlug } from './rate-domain-shell';
 import { trimOuterChars } from './string-trim';
 export { catalogRowSlug } from './rate-domain-shell';
 
