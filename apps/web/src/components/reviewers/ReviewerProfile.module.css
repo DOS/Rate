@@ -849,4 +849,22 @@
       top: 84px;
     }
   }
+
+  @media screen {
+    .card,
+    .reviewItem,
+    .expertScoreRow {
+      contain: layout style;
+    }
+
+    /* Defer off-screen review items and expert score rows without touching
+       the sticky .sidebar wrapper or @media print output (DOS/Rate#3977). */
+    .reviewItem:nth-child(n + 5),
+    .expertScoreRow:nth-child(n + 5) {
+      content-visibility: auto;
+      contain-intrinsic-block-size: 180px;
+      contain-intrinsic-block-size: auto 180px;
+      overflow-clip-margin: 6px;
+    }
+  }
 }
