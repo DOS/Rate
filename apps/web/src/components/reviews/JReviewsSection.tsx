@@ -67,7 +67,6 @@ import {
 } from '@/lib/review-display';
 import AnalyzerText, { analyzerText } from './AnalyzerText';
 import ProductPointsBlock from './ProductPointsBlock';
-import ReviewFormV2 from './ReviewFormV2';
 import { isReviewFormV2Enabled } from '@/lib/review-form-v2';
 import {
   mapLegacyPointCriterionKey,
@@ -735,6 +734,8 @@ const LazyReportReasonDialog = React.lazy(() =>
     default: mod.ReportReasonDialog,
   }))
 );
+
+const LazyReviewFormV2 = React.lazy(() => import('./ReviewFormV2'));
 
 export default function JReviewsSection({
   masterProductId,
@@ -2383,14 +2384,18 @@ export default function JReviewsSection({
       {/* Review form v2 behind its flag (DOS/Rate#1544) */}
       {canWriteReview && showWriteForm && v2Enabled && (
         <div id={writeFormId}>
-          <ReviewFormV2
-            key={masterProductId ?? productSlug ?? productName}
-            masterProductId={masterProductId}
-            productName={productName}
-            categorySlug={cleanReviewCategorySlug ?? undefined}
-            defaultAuthorName={t('defaultAuthorName')}
-            onStored={handleReviewStored}
-          />
+          <Suspense
+            fallback={<div className="min-h-[200px]" aria-busy="true" />}
+          >
+            <LazyReviewFormV2
+              key={masterProductId ?? productSlug ?? productName}
+              masterProductId={masterProductId}
+              productName={productName}
+              categorySlug={cleanReviewCategorySlug ?? undefined}
+              defaultAuthorName={t('defaultAuthorName')}
+              onStored={handleReviewStored}
+            />
+          </Suspense>
         </div>
       )}
 
@@ -3613,26 +3618,32 @@ export default function JReviewsSection({
                   )}
 
                   {isEditingThis && useV2Editor && (
-                    <ReviewFormV2
-                      key={`edit-${rev.id}`}
-                      masterProductId={masterProductId}
-                      productName={productName}
-                      categorySlug={
-                        cleanReviewCategorySlug ??
-                        effectiveCategorySlug ??
-                        undefined
+                    <Suspense
+                      fallback={
+                        <div className="min-h-[200px]" aria-busy="true" />
                       }
-                      defaultAuthorName={t('defaultAuthorName')}
-                      editingReview={{
-                        ...rev,
-                        criteria_ratings: normalizedRevCriteria as Record<
-                          string,
-                          number
-                        >,
-                      }}
-                      onStored={handleReviewEdited}
-                      onCancel={() => setEditingReviewId(null)}
-                    />
+                    >
+                      <LazyReviewFormV2
+                        key={`edit-${rev.id}`}
+                        masterProductId={masterProductId}
+                        productName={productName}
+                        categorySlug={
+                          cleanReviewCategorySlug ??
+                          effectiveCategorySlug ??
+                          undefined
+                        }
+                        defaultAuthorName={t('defaultAuthorName')}
+                        editingReview={{
+                          ...rev,
+                          criteria_ratings: normalizedRevCriteria as Record<
+                            string,
+                            number
+                          >,
+                        }}
+                        onStored={handleReviewEdited}
+                        onCancel={() => setEditingReviewId(null)}
+                      />
+                    </Suspense>
                   )}
 
                   {isEditingThis && !useV2Editor && (

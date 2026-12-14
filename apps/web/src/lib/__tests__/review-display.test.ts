@@ -702,7 +702,33 @@ function main() {
     assert.ok(v2Match?.[1], 'v2 open toggle exposes aria-controls');
     assert.match(
       v2OpenHtml,
-      new RegExp(`<div id="${escapeRe(v2Match[1])}"><form[^>]*review-form-v2`)
+      new RegExp(
+        `<div id="${escapeRe(v2Match[1])}">(?:<!--[^>]*-->)*<div[^>]*aria-busy="true"[^>]*></div>`
+      ),
+      'v2 open container renders accessible Suspense loading fallback on sync SSR (#3938)'
+    );
+
+    // DOS/Rate#3938: ReviewFormV2 must stay code-split via React.lazy inside
+    // JReviewsSection.tsx so read-only PDV visitors never download authoring JS.
+    assert.doesNotMatch(
+      jreviewsSrc,
+      /^\s*import\s+(?!type\b)[^;]*?from\s+['"](?:\.\/|@\/components\/reviews\/)ReviewFormV2(?:\.tsx)?['"]/m,
+      'JReviewsSection.tsx must not statically value-import ReviewFormV2 (#3938)'
+    );
+    assert.doesNotMatch(
+      jreviewsSrc,
+      /^\s*import\s+['"](?:\.\/|@\/components\/reviews\/)ReviewFormV2(?:\.tsx)?['"]/m,
+      'JReviewsSection.tsx must not side-effect import ReviewFormV2 (#3938)'
+    );
+    assert.doesNotMatch(
+      jreviewsSrc,
+      /<ReviewFormV2\b/,
+      'JReviewsSection.tsx must render LazyReviewFormV2 instead of eager ReviewFormV2 (#3938)'
+    );
+    assert.match(
+      jreviewsSrc,
+      /React\.lazy\(\(\)\s*=>\s*import\(['"]\.\/ReviewFormV2['"]\)\)/,
+      'JReviewsSection.tsx must code-split ReviewFormV2 via React.lazy (#3938)'
     );
 
     // DOS/Rate#1837: ReviewFormV2 renders Czech criterion labels on /cs across
@@ -1231,8 +1257,8 @@ function main() {
     });
     assert.doesNotMatch(
       printersHtml,
-      /review-form-v2/,
-      'non-criteria DB category printers must not render v2 review form'
+      /review-form-v2|aria-busy="true"|aria-controls=|Write a review|✕ Close form/,
+      'non-criteria DB category printers must not render v2 review form or toggle'
     );
   } finally {
     if (prevV2 === undefined)
