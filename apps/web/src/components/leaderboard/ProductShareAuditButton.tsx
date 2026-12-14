@@ -35,7 +35,7 @@ import {
   buildOgTruthCardPath,
   isValidOgSlug,
   isValidOgVariantKey,
-} from '@/lib/seo';
+} from '@/lib/og-truth-card-path';
 import {
   CONTROL_CHARS_RE,
   HAS_LONE_SURROGATE_RE,

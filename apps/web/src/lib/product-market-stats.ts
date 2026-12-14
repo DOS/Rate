@@ -16,7 +16,7 @@ import {
   isObservationStale,
   plausibleMinPrice,
 } from '@repo/shared-data/rules';
-import { MAX_VALID_VND_PRICE } from './rate-domain-core';
+import { MAX_VALID_VND_PRICE } from './rate-domain-shell';
 
 export interface ProductMarketStats {
   /** Lowest price of an in-stock listing, 0 when none is known. */
