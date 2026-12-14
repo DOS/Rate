@@ -49,12 +49,17 @@ function collectNonTestSourceFiles(dir: string): string[] {
 }
 
 describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869)', () => {
-  it('enables experimental.cssChunking = "strict" in next.config.mjs', () => {
+  it('configures Turbopack-safe cssChunking in next.config.mjs (strict on webpack, loose on Turbopack)', () => {
     const nextConfig = readFileSync(nextConfigPath, 'utf8');
     assert.match(
       nextConfig,
-      /experimental\s*:\s*\{[\s\S]*?cssChunking\s*:\s*['"]strict['"]/,
-      'next.config.mjs must enable experimental.cssChunking: "strict"'
+      /experimental\s*:\s*\{[\s\S]*?cssChunking\s*:\s*process\.env\.TURBOPACK\s*\?\s*true\s*:\s*['"]strict['"]/,
+      'next.config.mjs must keep Turbopack-safe cssChunking (true on Turbopack, "strict" on webpack)'
+    );
+    assert.doesNotMatch(
+      nextConfig,
+      /cssChunking\s*:\s*['"]graph['"]/,
+      'next.config.mjs must not enable overshipping cssChunking: "graph"'
     );
   });
 
@@ -194,6 +199,18 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869)', () => {
         `compiled catalog.scss must include ${active}`
       );
     }
+
+    // Route-scoped stylesheets must also never reintroduce unlayered `section` rules (DOS/Rate#3798).
+    assert.doesNotMatch(
+      productCompiled,
+      /(?:^|[{},;])section(?=[,{])/,
+      'compiled product.scss must not emit an unlayered section rule'
+    );
+    assert.doesNotMatch(
+      catalogCompiled,
+      /(?:^|[{},;])section(?=[,{])/,
+      'compiled catalog.scss must not emit an unlayered section rule'
+    );
   });
 
   it('prunes dead .rate-pdv-score from tailwind.css and enforces zero em/en-dashes across edited SCSS', () => {

@@ -23,9 +23,11 @@ const nextConfig = {
   reactCompiler: true,
   experimental: {
     externalDir: true,
-    // Strict CSS chunking keeps route-scoped stylesheets isolated per route
-    // instead of merging them into shared chunks (DOS/Rate#3869).
-    cssChunking: "strict",
+    // Next.js 16 defaults to Turbopack, where cssChunking: "strict" throws
+    // (webpack-only). Keep loose chunking (true) on Turbopack so route-scoped
+    // product.scss / catalog.scss stay isolated without overshipping ("graph"),
+    // and enable "strict" when explicitly running webpack (DOS/Rate#3869).
+    cssChunking: process.env.TURBOPACK ? true : "strict",
   },
   transpilePackages: ["@repo/design-system"],
   turbopack: {
