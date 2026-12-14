@@ -256,6 +256,17 @@ function stripComments(src: string): string {
       continue;
     }
 
+    if (ch === '\\') {
+      out += ch;
+      if (i + 1 < src.length) {
+        out += src[i + 1]!;
+        i += 2;
+      } else {
+        i += 1;
+      }
+      continue;
+    }
+
     if (ch === '/' && next === '/') {
       i += 2;
       while (i < src.length && src[i] !== '\n') {
@@ -967,6 +978,14 @@ describe('App-wide IntentLink compliance guard (DOS/Rate#3920)', () => {
           `import { Link } from '@/lib/navigation';`,
           `/* trailing comment */`,
         ].join('\n')
+      ).navLink,
+      true
+    );
+
+    assert.equal(
+      findIntentLinkViolations(
+        sampleFile,
+        `const re = /^https?:\\/\\//i; import { Link } from '@/lib/navigation';`
       ).navLink,
       true
     );
