@@ -1,49 +1,60 @@
-'use client';
+import type { SVGProps } from 'react';
 
-import {
-  BsArrowLeftRight,
-  BsArrowRight,
-  BsBank,
-  BsBatteryHalf,
-  BsBoxSeam,
-  BsBuilding,
-  BsBuildings,
-  BsCamera,
-  BsCapsule,
-  BsCheckCircleFill,
-  BsClipboardCheck,
-  BsCpu,
-  BsCreditCard2Front,
-  BsCupHot,
-  BsDisplay,
-  BsDroplet,
-  BsExclamationTriangle,
-  BsForkKnife,
-  BsGraphDownArrow,
-  BsHammer,
-  BsHeadphones,
-  BsHeartPulse,
-  BsHospital,
-  BsHouseHeart,
-  BsLaptop,
-  BsMortarboard,
-  BsPersonArmsUp,
-  BsPhone,
-  BsServer,
-  BsShieldCheck,
-  BsShieldExclamation,
-  BsShop,
-  BsSmartwatch,
-  BsSnow,
-  BsStarFill,
-  BsStars,
-  BsTabletLandscape,
-  BsTrophy,
-  BsTv,
-  BsWifi,
-  BsWind,
-} from 'react-icons/bs';
-import { SpriteIcon } from '@/components/elementary/IconSprite';
+/** Bump query param when a symbol in home-icons.svg changes (cached 24h). */
+export const HOME_ICON_SPRITE_URL = '/img/home-icons.svg?v=1';
+
+export const HOME_SPRITE_ICON_IDS = [
+  'arrowLeftRight',
+  'arrowRight',
+  'bank',
+  'batteryHalf',
+  'boxSeam',
+  'building',
+  'buildings',
+  'camera',
+  'capsule',
+  'checkCircleFill',
+  'clipboardCheck',
+  'cpu',
+  'creditCard2Front',
+  'cupHot',
+  'deviceSsd',
+  'display',
+  'droplet',
+  'exclamationTriangle',
+  'exclamationTriangleFill',
+  'forkKnife',
+  'graphDownArrow',
+  'graphUpArrow',
+  'hammer',
+  'headphones',
+  'heartPulse',
+  'hospital',
+  'houseHeart',
+  'laptop',
+  'lightningChargeFill',
+  'link45Deg',
+  'mortarboard',
+  'personArmsUp',
+  'phone',
+  'search',
+  'server',
+  'shieldCheck',
+  'shieldExclamation',
+  'shop',
+  'smartwatch',
+  'snow',
+  'starFill',
+  'stars',
+  'tabletLandscape',
+  'trophy',
+  'tv',
+  'wifi',
+  'wind',
+  'xLg',
+] as const;
+
+export type HomeSpriteIconId = (typeof HOME_SPRITE_ICON_IDS)[number];
 
 export type HomeIconName =
   | 'arrowLeftRight'
@@ -63,10 +74,84 @@ export type HomeIconName =
   | 'trophy'
   | 'tv';
 
+const CATEGORY_ICON_MAP: Readonly<Record<string, HomeSpriteIconId>> = {
+  smartphones: 'phone',
+  laptops: 'laptop',
+  tablets: 'tabletLandscape',
+  smartwatches: 'smartwatch',
+  earbuds: 'headphones',
+  tvs: 'tv',
+  'air-conditioners': 'snow',
+  refrigerators: 'boxSeam',
+  'washing-machines': 'droplet',
+  'air-purifiers': 'wind',
+  'bank-savings': 'bank',
+  banks: 'bank',
+  'bank-branches': 'bank',
+  'internet-telecom': 'wifi',
+  'telecom-providers': 'wifi',
+  supplements: 'capsule',
+  cosmetics: 'stars',
+  'spas-aesthetics': 'stars',
+  'mother-baby': 'heartPulse',
+  restaurants: 'forkKnife',
+  cafes: 'cupHot',
+  hotels: 'building',
+  'real-estate-developers': 'building',
+  homestays: 'houseHeart',
+  'dental-clinics': 'hospital',
+  'hospitals-clinics': 'hospital',
+  'gyms-fitness': 'personArmsUp',
+  'english-centers': 'mortarboard',
+  schools: 'mortarboard',
+  'credit-cards': 'creditCard2Front',
+  monitors: 'display',
+  cameras: 'camera',
+  'vps-hosting': 'server',
+  'hosting-providers': 'server',
+  'real-estate-projects': 'buildings',
+  'real-estate-contractors': 'hammer',
+  'property-management': 'clipboardCheck',
+  chains: 'shop',
+};
+
+const homeIconHref = (id: HomeSpriteIconId) =>
+  `${HOME_ICON_SPRITE_URL}#home-icon-${id}`;
+
 /**
- * Renders homepage decorative icons on the client boundary so Next.js does not
- * duplicate inline SVG path trees in the RSC flight payload (DOS/Rate#3742).
- * Most of these react-icons are already bundled on `/` via HeroSearchInspector.
+ * Renders a Bootstrap 16x16 icon via `<use>` referencing the cached static
+ * `/img/home-icons.svg` sprite so neither RSC HTML nor the Home client JS
+ * bundle ships inline SVG path trees or `react-icons/bs` (DOS/Rate#3826).
+ */
+export function HomeSpriteIcon({
+  name,
+  ...props
+}: { readonly name: HomeSpriteIconId } & Omit<
+  SVGProps<SVGSVGElement>,
+  'children' | 'viewBox'
+>) {
+  const isLabeled =
+    props['aria-label'] !== undefined ||
+    props['aria-labelledby'] !== undefined ||
+    props.role === 'img';
+  return (
+    <svg
+      stroke="currentColor"
+      fill="currentColor"
+      strokeWidth="0"
+      viewBox="0 0 16 16"
+      height="1em"
+      width="1em"
+      aria-hidden={isLabeled ? undefined : true}
+      {...props}
+    >
+      <use href={homeIconHref(name)} />
+    </svg>
+  );
+}
+
+/**
+ * Shared/server-safe homepage decorative icon backed by `/img/home-icons.svg`.
  */
 export function HomeIcon({
   name,
@@ -75,46 +160,14 @@ export function HomeIcon({
   readonly name: HomeIconName;
   readonly className?: string;
 }) {
-  const props = { 'aria-hidden': true as const, className };
-  switch (name) {
-    case 'arrowLeftRight':
-      return <BsArrowLeftRight {...props} />;
-    case 'arrowRight':
-      return <BsArrowRight {...props} />;
-    case 'batteryHalf':
-      return <BsBatteryHalf {...props} />;
-    case 'checkCircleFill':
-      return <BsCheckCircleFill {...props} />;
-    case 'cpu':
-      return <BsCpu {...props} />;
-    case 'display':
-      return <BsDisplay {...props} />;
-    case 'exclamationTriangle':
-      return <BsExclamationTriangle {...props} />;
-    case 'graphDownArrow':
-      return <BsGraphDownArrow {...props} />;
-    case 'graphUpArrow':
-      return <SpriteIcon name="graphUpArrow" {...props} />;
-    case 'phone':
-      return <BsPhone {...props} />;
-    case 'shieldCheck':
-      return <BsShieldCheck {...props} />;
-    case 'shieldExclamation':
-      return <BsShieldExclamation {...props} />;
-    case 'shop':
-      return <BsShop {...props} />;
-    case 'starFill':
-      return <BsStarFill {...props} />;
-    case 'trophy':
-      return <BsTrophy {...props} />;
-    case 'tv':
-      return <BsTv {...props} />;
-  }
+  return (
+    <HomeSpriteIcon name={name} aria-hidden="true" className={className} />
+  );
 }
 
 /**
  * Shared category icon renderer for the homepage directory and hero search
- * fallback thumbnails so the 34-category switch stays in one client module.
+ * fallback thumbnails backed by `/img/home-icons.svg`.
  */
 export function HomeCategoryIcon({
   slug,
@@ -123,84 +176,16 @@ export function HomeCategoryIcon({
   readonly slug: string;
   readonly className?: string;
 }) {
-  const props = { 'aria-hidden': true as const, className };
-  switch (slug) {
-    case 'smartphones':
-      return <BsPhone {...props} />;
-    case 'laptops':
-      return <BsLaptop {...props} />;
-    case 'tablets':
-      return <BsTabletLandscape {...props} />;
-    case 'smartwatches':
-      return <BsSmartwatch {...props} />;
-    case 'earbuds':
-      return <BsHeadphones {...props} />;
-    case 'tvs':
-      return <BsTv {...props} />;
-    case 'air-conditioners':
-      return <BsSnow {...props} />;
-    case 'refrigerators':
-      return <BsBoxSeam {...props} />;
-    case 'washing-machines':
-      return <BsDroplet {...props} />;
-    case 'air-purifiers':
-      return <BsWind {...props} />;
-    case 'bank-savings':
-    case 'banks':
-    case 'bank-branches':
-      return <BsBank {...props} />;
-    case 'internet-telecom':
-    case 'telecom-providers':
-      return <BsWifi {...props} />;
-    case 'supplements':
-      return <BsCapsule {...props} />;
-    case 'cosmetics':
-    case 'spas-aesthetics':
-      return <BsStars {...props} />;
-    case 'mother-baby':
-      return <BsHeartPulse {...props} />;
-    case 'restaurants':
-      return <BsForkKnife {...props} />;
-    case 'cafes':
-      return <BsCupHot {...props} />;
-    case 'hotels':
-    case 'real-estate-developers':
-      return <BsBuilding {...props} />;
-    case 'homestays':
-      return <BsHouseHeart {...props} />;
-    case 'dental-clinics':
-    case 'hospitals-clinics':
-      return <BsHospital {...props} />;
-    case 'gyms-fitness':
-      return <BsPersonArmsUp {...props} />;
-    case 'english-centers':
-    case 'schools':
-      return <BsMortarboard {...props} />;
-    case 'credit-cards':
-      return <BsCreditCard2Front {...props} />;
-    case 'monitors':
-      return <BsDisplay {...props} />;
-    case 'cameras':
-      return <BsCamera {...props} />;
-    case 'vps-hosting':
-    case 'hosting-providers':
-      return <BsServer {...props} />;
-    case 'real-estate-projects':
-      return <BsBuildings {...props} />;
-    case 'real-estate-contractors':
-      return <BsHammer {...props} />;
-    case 'property-management':
-      return <BsClipboardCheck {...props} />;
-    case 'chains':
-      return <BsShop {...props} />;
-    default:
-      return <BsCpu {...props} />;
-  }
+  const iconId: HomeSpriteIconId = Object.hasOwn(CATEGORY_ICON_MAP, slug)
+    ? CATEGORY_ICON_MAP[slug]!
+    : 'cpu';
+  return (
+    <HomeSpriteIcon name={iconId} aria-hidden="true" className={className} />
+  );
 }
 
 /**
- * Renders 1-5 filled star icons for homepage review cards as a single compact
- * client boundary instead of serializing 5 inline SVG trees per card in RSC.
+ * Renders 1-5 filled star icons for homepage review cards using `/img/home-icons.svg`.
  */
 export function HomeReviewStars({
   count,
@@ -215,7 +200,7 @@ export function HomeReviewStars({
   return (
     <div className="rate-review-stars" role="img" aria-label={label}>
       {Array.from({ length: safeCount }).map((_, idx) => (
-        <BsStarFill key={idx} aria-hidden="true" />
+        <HomeSpriteIcon key={idx} name="starFill" aria-hidden="true" />
       ))}
     </div>
   );

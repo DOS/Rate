@@ -1077,6 +1077,11 @@ async function runPart02() {
     'utf8'
   );
 
+  const heroInspectPanelSrc126 = fs.readFileSync(
+    path.join(repoRoot, 'apps/web/src/components/home/HeroInspectPanel.tsx'),
+    'utf8'
+  );
+
   const apiPlaygroundSrc126 = fs.readFileSync(
     path.join(
       repoRoot,
@@ -1099,9 +1104,10 @@ async function runPart02() {
   );
 
   assert.ok(
-    heroSearchSrc126.includes('inspectResult.radarSignal') &&
-      !heroSearchSrc126.includes('merchant_count || 1'),
-    'HeroSearchInspector must render RadarBadge on Mode 2 inspection card and not fall back merchant_count to 1 (#126)'
+    heroInspectPanelSrc126.includes('inspectResult.radarSignal') &&
+      !heroSearchSrc126.includes('merchant_count || 1') &&
+      !heroInspectPanelSrc126.includes('merchant_count || 1'),
+    'HeroInspectPanel must render RadarBadge on Mode 2 inspection card and neither hero component may fall back merchant_count to 1 (#126)'
   );
 
   assert.ok(

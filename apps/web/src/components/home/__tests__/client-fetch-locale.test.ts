@@ -93,6 +93,10 @@ const TV_BASE = {
 async function main() {
   const webRoot = join(__dirname, '..', '..', '..', '..');
   const heroPath = join(webRoot, 'src/components/home/HeroSearchInspector.tsx');
+  const heroInspectPanelPath = join(
+    webRoot,
+    'src/components/home/HeroInspectPanel.tsx'
+  );
   const inspectPath = join(
     webRoot,
     'src/components/inspect/DeepInspectWorkspace.tsx'
@@ -107,15 +111,16 @@ async function main() {
   );
 
   const heroSrc = readFileSync(heroPath, 'utf8');
+  const heroInspectPanelSrc = readFileSync(heroInspectPanelPath, 'utf8');
   const inspectSrc = readFileSync(inspectPath, 'utf8');
   const compareSrc = readFileSync(comparePath, 'utf8');
   const testSrc = readFileSync(testPath, 'utf8');
 
   // 1. Source contracts: all 3 client fetch paths forward normalized locale and prefer display_name.
   assert.match(
-    heroSrc,
+    heroInspectPanelSrc,
     /\/api\/v1\/rate\/lookup\?q=\$\{encodeURIComponent\(cleaned\)\}&locale=\$\{encodeURIComponent\(toFormatLocale\(locale\)\)\}/,
-    'HeroSearchInspector must forward normalized locale to /api/v1/rate/lookup'
+    'HeroInspectPanel must forward normalized locale to /api/v1/rate/lookup'
   );
   assert.match(
     heroSrc,
@@ -123,14 +128,14 @@ async function main() {
     'HeroSearchInspector filteredProducts must pass categorySlug via getMasterProductCategorySlug'
   );
   assert.match(
-    heroSrc,
+    heroInspectPanelSrc,
     /alt=\{resolveHeroProductDisplayName\(\s*inspectResult\.masterProduct,\s*locale,\s*\{\s*categorySlug:\s*getMasterProductCategorySlug\(\s*inspectResult\.masterProduct\s*\),\s*\}\s*\)\}/,
-    'HeroSearchInspector must render inspectResult.masterProduct img alt with categorySlug'
+    'HeroInspectPanel must render inspectResult.masterProduct img alt with categorySlug'
   );
   assert.match(
-    heroSrc,
+    heroInspectPanelSrc,
     /<Link[\s\S]*?resolveHeroProductDisplayName\(\s*inspectResult\.masterProduct,\s*locale,\s*\{\s*categorySlug:\s*getMasterProductCategorySlug\(\s*inspectResult\.masterProduct\s*\),\s*\}\s*\)/,
-    'HeroSearchInspector must render inspectResult.masterProduct heading with categorySlug'
+    'HeroInspectPanel must render inspectResult.masterProduct heading with categorySlug'
   );
 
   assert.match(
@@ -175,10 +180,11 @@ async function main() {
     'CompareWorkspace must apply withResolvedCompareDisplayName with categorySlug on fetched product rows'
   );
 
-  // 2. Zero em-dashes, en-dashes, or HTML dash entities across all 4 owned files.
+  // 2. Zero em-dashes, en-dashes, or HTML dash entities across all owned files.
   const dashPattern = /[\u2013\u2014]|&[mn]dash;/i;
   for (const [label, src] of [
     ['HeroSearchInspector.tsx', heroSrc],
+    ['HeroInspectPanel.tsx', heroInspectPanelSrc],
     ['DeepInspectWorkspace.tsx', inspectSrc],
     ['CompareWorkspace.tsx', compareSrc],
     ['client-fetch-locale.test.ts', testSrc],
@@ -205,6 +211,7 @@ async function main() {
 
   const { default: HeroSearchInspector, resolveHeroProductDisplayName } =
     await import('../HeroSearchInspector');
+  const { default: HeroInspectPanel } = await import('../HeroInspectPanel');
   const {
     default: DeepInspectWorkspace,
     buildInspectAuditMarkdown,
@@ -326,10 +333,7 @@ async function main() {
             ),
             timeZone: 'Asia/Ho_Chi_Minh',
           },
-          React.createElement(HeroSearchInspector, {
-            initialProducts: [],
-            initialMerchants: [],
-            initialMode: 'inspect',
+          React.createElement(HeroInspectPanel, {
             initialInspectResult: heroInspectResult,
           })
         )
@@ -467,7 +471,7 @@ async function main() {
       suggestions: [],
     };
 
-    const heroFallbackHtml = renderToStaticMarkup(
+    const heroMode1FallbackHtml = renderToStaticMarkup(
       React.createElement(
         AppRouterContext.Provider,
         { value: stubRouter },
@@ -488,7 +492,32 @@ async function main() {
               >[0]['initialProducts'][number],
             ],
             initialMerchants: [],
-            initialMode: 'inspect',
+            initialMode: 'search',
+            initialDropdownOpen: true,
+          })
+        )
+      )
+    );
+    assert.ok(
+      heroMode1FallbackHtml.includes(`alt="${escapedTvTitle}"`),
+      `HeroSearchInspector(${locale}) Mode 1 must render inferred localized TV title in img alt`
+    );
+
+    const heroFallbackHtml = renderToStaticMarkup(
+      React.createElement(
+        AppRouterContext.Provider,
+        { value: stubRouter },
+        React.createElement(
+          IntlProvider,
+          {
+            locale,
+            messages: pickClientMessages(
+              fullMessages as unknown as Record<string, unknown>,
+              'home'
+            ),
+            timeZone: 'Asia/Ho_Chi_Minh',
+          },
+          React.createElement(HeroInspectPanel, {
             initialInspectResult: heroInferredResult,
           })
         )
@@ -496,11 +525,11 @@ async function main() {
     );
     assert.ok(
       heroFallbackHtml.includes(`alt="${escapedTvTitle}"`),
-      `HeroSearchInspector(${locale}) must render inferred localized TV title in img alt`
+      `HeroInspectPanel(${locale}) must render inferred localized TV title in img alt`
     );
     assert.ok(
       heroFallbackHtml.includes(`>${escapedTvTitle}<`),
-      `HeroSearchInspector(${locale}) must render inferred localized TV title in heading`
+      `HeroInspectPanel(${locale}) must render inferred localized TV title in heading`
     );
 
     const inspectFallbackMd = buildInspectAuditMarkdown({

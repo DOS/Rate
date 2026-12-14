@@ -135,10 +135,15 @@ async function main() {
   const webRoot = join(__dirname, '..', '..', '..', '..');
   const webSrcDir = join(webRoot, 'src');
   const heroPath = join(webSrcDir, 'components/home/HeroSearchInspector.tsx');
+  const heroInspectPanelPath = join(
+    webSrcDir,
+    'components/home/HeroInspectPanel.tsx'
+  );
   const trayPath = join(webSrcDir, 'components/compare/CompareTrayBar.tsx');
   const tailwindPath = join(webSrcDir, 'app/style/tailwind.css');
 
   const heroSrc = readFileSync(heroPath, 'utf8');
+  const heroInspectPanelSrc = readFileSync(heroInspectPanelPath, 'utf8');
   const traySrc = readFileSync(trayPath, 'utf8');
   const tailwindSrc = readFileSync(tailwindPath, 'utf8');
 
@@ -158,6 +163,7 @@ async function main() {
   // 2. Zero em-dashes, en-dashes, or HTML dash entities.
   for (const [label, src] of [
     ['HeroSearchInspector.tsx', heroSrc],
+    ['HeroInspectPanel.tsx', heroInspectPanelSrc],
     ['CompareTrayBar.tsx', traySrc],
     ['tailwind.css', tailwindSrc],
     ['hero-tray-tailwind.test.ts', readFileSync(__filename, 'utf8')],
@@ -169,7 +175,7 @@ async function main() {
     );
   }
 
-  // 3. Zero legacy Bootstrap 5 patterns or hardcoded hex colors across HeroSearchInspector.tsx (helpers + JSX) and CompareTrayBar.tsx JSX.
+  // 3. Zero legacy Bootstrap 5 patterns or hardcoded hex colors across HeroSearchInspector.tsx, HeroInspectPanel.tsx, and CompareTrayBar.tsx JSX.
   const heroJsx = heroSrc.slice(
     heroSrc.indexOf('export default function HeroSearchInspector')
   );
@@ -178,6 +184,7 @@ async function main() {
   );
   for (const [fileLabel, src] of [
     ['HeroSearchInspector.tsx', heroSrc],
+    ['HeroInspectPanel.tsx', heroInspectPanelSrc],
     ['CompareTrayBar.tsx (JSX)', trayJsx],
   ] as const) {
     const codeOnly = src
@@ -196,11 +203,16 @@ async function main() {
       `${fileLabel} must use semantic CSS tokens instead of hardcoded hex colors`
     );
   }
-  assert.doesNotMatch(
-    heroSrc,
-    /\b(?:text-muted|fw-bold|text-success)\b/,
-    'HeroSearchInspector.tsx must not contain stray text-muted, fw-bold, or text-success Bootstrap classes'
-  );
+  for (const [label, src] of [
+    ['HeroSearchInspector.tsx', heroSrc],
+    ['HeroInspectPanel.tsx', heroInspectPanelSrc],
+  ] as const) {
+    assert.doesNotMatch(
+      src,
+      /\b(?:text-muted|fw-bold|text-success)\b/,
+      `${label} must not contain stray text-muted, fw-bold, or text-success Bootstrap classes`
+    );
+  }
 
   // Verify shadcn/ui primitives, data-slot="link", search-wrap, and CompareTrayBar contracts in source.
   for (const expectedHeroToken of [
@@ -274,6 +286,7 @@ async function main() {
   // 5. Render SSR HTML across vi, en, cs and verify zero legacy classes, tokens, 5-star UI, and compact byte budget.
   const { default: HeroSearchInspector } =
     await import('../HeroSearchInspector');
+  const { default: HeroInspectPanel } = await import('../HeroInspectPanel');
   const { default: CompareTrayBar } =
     await import('../../compare/CompareTrayBar');
 
@@ -422,18 +435,12 @@ async function main() {
       })
     );
     const heroInspectHtml = render(
-      React.createElement(HeroSearchInspector, {
-        initialProducts: sampleProducts,
-        initialMerchants: sampleMerchants,
-        initialMode: 'inspect',
+      React.createElement(HeroInspectPanel, {
         initialInspectResult: sampleInspectResult,
       })
     );
     const heroMerchantOnlyHtml = render(
-      React.createElement(HeroSearchInspector, {
-        initialProducts: [],
-        initialMerchants: sampleMerchants,
-        initialMode: 'inspect',
+      React.createElement(HeroInspectPanel, {
         initialInspectResult: {
           ...sampleInspectResult,
           masterProduct: null,
@@ -441,10 +448,7 @@ async function main() {
       })
     );
     const heroUnmatchedHtml = render(
-      React.createElement(HeroSearchInspector, {
-        initialProducts: [],
-        initialMerchants: [],
-        initialMode: 'inspect',
+      React.createElement(HeroInspectPanel, {
         initialInspectResult: {
           ...sampleInspectResult,
           masterProduct: null,
