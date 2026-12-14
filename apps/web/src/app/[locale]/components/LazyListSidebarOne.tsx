@@ -45,6 +45,21 @@ export function preloadListSidebarOne(): void {
 const InnerListSidebarOne = React.lazy(loadListSidebarOne);
 
 export const SIDEBAR_DESKTOP_MEDIA_QUERY = '(min-width: 992px)';
+export const DESKTOP_SIDEBAR_IDLE_TIMEOUT_MS = 250;
+
+type IdleCallbackHandle = number;
+type RequestIdleCallbackFn = (
+  callback: () => void,
+  options?: { timeout?: number }
+) => IdleCallbackHandle;
+type CancelIdleCallbackFn = (handle: IdleCallbackHandle) => void;
+
+interface IdleSchedulerWindow {
+  requestIdleCallback?: RequestIdleCallbackFn;
+  cancelIdleCallback?: CancelIdleCallbackFn;
+  setTimeout?: typeof setTimeout;
+  clearTimeout?: typeof clearTimeout;
+}
 
 const FUNNEL_ICON_PATH =
   'M1.5 1.5A.5.5 0 0 1 2 1h12a.5.5 0 0 1 .5.5v2a.5.5 0 0 1-.128.334L10 8.692V13.5a.5.5 0 0 1-.342.474l-3 1A.5.5 0 0 1 6 14.5V8.692L1.628 3.834A.5.5 0 0 1 1.5 3.5zm1 .5v1.308l4.372 4.858A.5.5 0 0 1 7 8.5v5.306l2-.666V8.5a.5.5 0 0 1 .128-.334L13.5 3.308V2z';
@@ -202,6 +217,103 @@ export function observeDesktopSidebarMount(onDesktop: () => void): () => void {
   };
 }
 
+/**
+ * Schedules a desktop sidebar auto-mount during browser idle time via
+ * `requestIdleCallback` with a bounded fallback timeout (`<= 250ms`).
+ * Returns an idempotent cancellation function so unmount or earlier
+ * interactive mounts prevent redundant work.
+ */
+export function scheduleDesktopSidebarIdleMount(
+  onIdle: () => void,
+  timeoutMs = DESKTOP_SIDEBAR_IDLE_TIMEOUT_MS
+): () => void {
+  if (typeof window === 'undefined' || typeof onIdle !== 'function') {
+    return () => {};
+  }
+
+  const safeTimeoutMs =
+    typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? Math.max(
+          1,
+          Math.min(DESKTOP_SIDEBAR_IDLE_TIMEOUT_MS, Math.floor(timeoutMs))
+        )
+      : DESKTOP_SIDEBAR_IDLE_TIMEOUT_MS;
+
+  let settled = false;
+  let idleHandle: IdleCallbackHandle | null = null;
+  let timerHandle: ReturnType<typeof setTimeout> | null = null;
+
+  const run = () => {
+    if (settled) return;
+    settled = true;
+    idleHandle = null;
+    timerHandle = null;
+    onIdle();
+  };
+
+  const idleWindow = window as unknown as IdleSchedulerWindow;
+  const ric =
+    typeof idleWindow.requestIdleCallback === 'function'
+      ? idleWindow.requestIdleCallback.bind(window)
+      : null;
+  const cic =
+    typeof idleWindow.cancelIdleCallback === 'function'
+      ? idleWindow.cancelIdleCallback.bind(window)
+      : null;
+
+  if (ric) {
+    try {
+      idleHandle = ric(run, { timeout: safeTimeoutMs });
+      return () => {
+        if (settled) return;
+        settled = true;
+        const handle = idleHandle;
+        idleHandle = null;
+        if (handle !== null && cic) {
+          try {
+            cic(handle);
+          } catch {
+            // Ignore cancelIdleCallback errors in non-standard environments.
+          }
+        }
+      };
+    } catch {
+      idleHandle = null;
+      // Fall through to bounded setTimeout fallback.
+    }
+  }
+
+  const scheduleTimeout =
+    typeof idleWindow.setTimeout === 'function'
+      ? idleWindow.setTimeout.bind(window)
+      : globalThis.setTimeout;
+  const cancelTimeout =
+    typeof idleWindow.clearTimeout === 'function'
+      ? idleWindow.clearTimeout.bind(window)
+      : globalThis.clearTimeout;
+
+  try {
+    timerHandle = scheduleTimeout(run, safeTimeoutMs);
+  } catch {
+    settled = true;
+    return () => {};
+  }
+
+  return () => {
+    if (settled) return;
+    settled = true;
+    const handle = timerHandle;
+    timerHandle = null;
+    if (handle !== null) {
+      try {
+        cancelTimeout(handle);
+      } catch {
+        // Ignore clearTimeout errors in non-standard environments.
+      }
+    }
+  };
+}
+
 export type LazyListSidebarOneProps = Omit<
   ComponentProps<typeof ListSidebarOne>,
   'initialDrawerOpen'
@@ -213,14 +325,15 @@ export type LazyListSidebarOneProps = Omit<
 
 /**
  * Viewport- and interaction-gated client `React.lazy` facade for
- * `ListSidebarOne` (DOS/Rate#3974).
+ * `ListSidebarOne` (DOS/Rate#3974, DOS/Rate#4045).
  *
  * Keeps the heavy filter sidebar graph (`list-sidebar-one.tsx`, `RangeSlider`,
  * `category-filters`, `Sheet`, `@repo/shared-data/rules`) at 0 B initial JS
  * transfer on mobile (`< 992px`) until the visitor taps or activates the
- * fixed bottom filter trigger, while mounting immediately on desktop hydration
+ * fixed bottom filter trigger, while idle-deferring desktop auto-mount
  * (`>= 992px`, aligned with `_catalog.scss` and `list-sidebar-one.module.css`)
- * with zero mobile or desktop CLS.
+ * out of the LCP paint window (with immediate mount on desktop interaction)
+ * and zero mobile or desktop CLS.
  */
 export default function LazyListSidebarOne({
   initialActiveFilterCount = 0,
@@ -234,44 +347,71 @@ export default function LazyListSidebarOne({
   const [mountAttempt, setMountAttempt] = useState(0);
   const isMountedRef = useRef(true);
   const openDrawerRequestedRef = useRef(false);
+  const cancelIdleMountRef = useRef<(() => void) | null>(null);
+
+  const cancelScheduledIdleMount = useCallback(() => {
+    const cancel = cancelIdleMountRef.current;
+    if (!cancel) return;
+    cancelIdleMountRef.current = null;
+    cancel();
+  }, []);
 
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      cancelScheduledIdleMount();
     };
-  }, []);
+  }, [cancelScheduledIdleMount]);
 
-  const requestMount = useCallback((openDrawer: boolean) => {
-    if (openDrawer) {
-      openDrawerRequestedRef.current = true;
-      setOpenDrawerOnMount(true);
-      setIsLoadingDrawer(true);
-    }
-    void loadListSidebarOne()
-      .then(() => {
-        if (!isMountedRef.current) return;
-        setIsLoadingDrawer(false);
-        if (openDrawerRequestedRef.current) {
-          setOpenDrawerOnMount(true);
-        }
-        setMountAttempt((attempt) => attempt + 1);
-        setShouldMount(true);
-      })
-      .catch(() => {
-        if (!isMountedRef.current) return;
-        openDrawerRequestedRef.current = false;
-        setOpenDrawerOnMount(false);
-        setIsLoadingDrawer(false);
-      });
-  }, []);
+  const requestMount = useCallback(
+    (openDrawer: boolean) => {
+      cancelScheduledIdleMount();
+      if (openDrawer) {
+        openDrawerRequestedRef.current = true;
+        setOpenDrawerOnMount(true);
+        setIsLoadingDrawer(true);
+      }
+      void loadListSidebarOne()
+        .then(() => {
+          if (!isMountedRef.current) return;
+          setIsLoadingDrawer(false);
+          if (openDrawerRequestedRef.current) {
+            setOpenDrawerOnMount(true);
+          }
+          React.startTransition(() => {
+            setMountAttempt((attempt) => attempt + 1);
+            setShouldMount(true);
+          });
+        })
+        .catch(() => {
+          if (!isMountedRef.current) return;
+          openDrawerRequestedRef.current = false;
+          setOpenDrawerOnMount(false);
+          setIsLoadingDrawer(false);
+        });
+    },
+    [cancelScheduledIdleMount]
+  );
 
   useEffect(() => {
     if (shouldMount) return;
-    return observeDesktopSidebarMount(() => {
-      requestMount(false);
+    const stopObserving = observeDesktopSidebarMount(() => {
+      cancelScheduledIdleMount();
+      cancelIdleMountRef.current = scheduleDesktopSidebarIdleMount(() => {
+        cancelIdleMountRef.current = null;
+        requestMount(false);
+      });
     });
-  }, [shouldMount, requestMount]);
+    return () => {
+      stopObserving();
+      cancelScheduledIdleMount();
+    };
+  }, [shouldMount, requestMount, cancelScheduledIdleMount]);
+
+  const handleDesktopFacadeInteract = useCallback(() => {
+    requestMount(false);
+  }, [requestMount]);
 
   const handleTriggerPointerDown = useCallback(() => {
     preloadListSidebarOne();
@@ -311,11 +451,15 @@ export default function LazyListSidebarOne({
 
   const ssrFacade = (
     <>
+      {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- Progressive wake-up on inert desktop loading placeholder before idle mount; real interactive controls mount inside #filterSlider. */}
       <div
         id="filterSlider"
         data-open="false"
         className="hidden rounded-[12px] bg-elevated p-[24px] text-[13px] text-fg-secondary min-[992px]:block lg:block"
         aria-busy="true"
+        onPointerEnter={handleDesktopFacadeInteract}
+        onFocus={handleDesktopFacadeInteract}
+        onClick={handleDesktopFacadeInteract}
       >
         {safeLoadingFiltersLabel}
       </div>

@@ -583,12 +583,141 @@ export function normalizeWatchlistItem(item: WatchlistItem): WatchlistItem {
   };
 }
 
+interface WatchlistSnapshotCache {
+  initialized: boolean;
+  raw: string | null;
+  items: readonly WatchlistItem[];
+}
+
+interface WatchlistSubscription {
+  readonly callback: () => void;
+}
+
+const watchlistCache: WatchlistSnapshotCache = {
+  initialized: false,
+  raw: null,
+  items: [],
+};
+
+const watchlistSubscribers = new Set<WatchlistSubscription>();
+let boundWatchlistWindow: Window | null = null;
+
+function invalidateWatchlistCache(): void {
+  watchlistCache.initialized = false;
+  watchlistCache.raw = null;
+  watchlistCache.items = [];
+}
+
+function cloneWatchlistItems(items: readonly WatchlistItem[]): WatchlistItem[] {
+  if (items.length === 0) return [];
+  const cloned = new Array<WatchlistItem>(items.length);
+  for (let i = 0; i < items.length; i += 1) {
+    cloned[i] = { ...items[i]! };
+  }
+  return cloned;
+}
+
+function notifyWatchlistSubscribers(): void {
+  const snapshot = Array.from(watchlistSubscribers);
+  for (let i = 0; i < snapshot.length; i += 1) {
+    const subscription = snapshot[i]!;
+    if (!watchlistSubscribers.has(subscription)) continue;
+    try {
+      subscription.callback();
+    } catch {
+      // Isolate subscriber errors so remaining listeners still receive updates
+    }
+  }
+}
+
+function handleWatchlistCustomEvent(): void {
+  notifyWatchlistSubscribers();
+}
+
+function handleWatchlistStorageEvent(event: Event): void {
+  try {
+    if (event && typeof event === 'object' && 'key' in event) {
+      const storageKey = (event as StorageEvent).key;
+      if (typeof storageKey === 'string' && storageKey !== STORAGE_KEY) {
+        return;
+      }
+    }
+  } catch {
+    // Fall through and refresh subscribers if reading event.key throws
+  }
+  invalidateWatchlistCache();
+  notifyWatchlistSubscribers();
+}
+
+function detachWatchlistWindowListeners(): void {
+  const targetWindow = boundWatchlistWindow;
+  if (!targetWindow) return;
+  boundWatchlistWindow = null;
+  try {
+    targetWindow.removeEventListener(EVENT_NAME, handleWatchlistCustomEvent);
+  } catch {
+    // Ignore cleanup errors
+  }
+  try {
+    targetWindow.removeEventListener('storage', handleWatchlistStorageEvent);
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
+function attachWatchlistWindowListeners(targetWindow: Window): boolean {
+  if (boundWatchlistWindow === targetWindow) return true;
+  if (boundWatchlistWindow !== null) {
+    detachWatchlistWindowListeners();
+    watchlistSubscribers.clear();
+  }
+  let customAttached = false;
+  try {
+    targetWindow.addEventListener(EVENT_NAME, handleWatchlistCustomEvent);
+    customAttached = true;
+    targetWindow.addEventListener('storage', handleWatchlistStorageEvent);
+    boundWatchlistWindow = targetWindow;
+    return true;
+  } catch {
+    if (customAttached) {
+      try {
+        targetWindow.removeEventListener(
+          EVENT_NAME,
+          handleWatchlistCustomEvent
+        );
+      } catch {
+        // Ignore rollback cleanup errors
+      }
+    }
+    return false;
+  }
+}
+
 export function getWatchlist(): WatchlistItem[] {
   if (typeof window === 'undefined') return [];
+  let raw: unknown;
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    const parsed = parseSafeJsonArray(raw);
-    if (!parsed) return [];
+    raw = window.localStorage.getItem(STORAGE_KEY);
+  } catch {
+    invalidateWatchlistCache();
+    return [];
+  }
+  const normalizedRaw = typeof raw === 'string' ? raw : null;
+  if (normalizedRaw !== null && normalizedRaw.length > MAX_STORAGE_BYTES) {
+    invalidateWatchlistCache();
+    return [];
+  }
+  if (watchlistCache.initialized && watchlistCache.raw === normalizedRaw) {
+    return cloneWatchlistItems(watchlistCache.items);
+  }
+  try {
+    const parsed = parseSafeJsonArray(normalizedRaw);
+    if (!parsed) {
+      watchlistCache.initialized = true;
+      watchlistCache.raw = normalizedRaw;
+      watchlistCache.items = [];
+      return [];
+    }
     const deduped: WatchlistItem[] = [];
     const seen = new Set<string>();
     iterateOwnArrayEntries(parsed, MAX_INSPECTED_ITEMS, (item) => {
@@ -613,21 +742,33 @@ export function getWatchlist(): WatchlistItem[] {
       deduped.push(normalized);
       if (deduped.length >= MAX_WATCHLIST_ITEMS) return false;
     });
-    return deduped;
+    watchlistCache.initialized = true;
+    watchlistCache.raw = normalizedRaw;
+    watchlistCache.items = deduped;
+    return cloneWatchlistItems(deduped);
   } catch {
+    invalidateWatchlistCache();
     return [];
   }
 }
 
 function saveWatchlist(items: WatchlistItem[]) {
   if (typeof window === 'undefined') return;
+  const bounded = items.slice(0, MAX_WATCHLIST_ITEMS);
+  const serialized = JSON.stringify(bounded);
+  let persisted = false;
   try {
-    window.localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify(items.slice(0, MAX_WATCHLIST_ITEMS))
-    );
+    window.localStorage.setItem(STORAGE_KEY, serialized);
+    persisted = true;
   } catch {
     // Ignore private mode storage quota or security errors
+  }
+  if (persisted) {
+    watchlistCache.initialized = true;
+    watchlistCache.raw = serialized;
+    watchlistCache.items = cloneWatchlistItems(bounded);
+  } else {
+    invalidateWatchlistCache();
   }
   try {
     window.dispatchEvent(new CustomEvent(EVENT_NAME));
@@ -662,19 +803,22 @@ export function subscribeWatchlist(callback: () => void): () => void {
   if (typeof window === 'undefined' || typeof callback !== 'function') {
     return () => {};
   }
-  const handler = () => callback();
-  try {
-    window.addEventListener(EVENT_NAME, handler);
-    window.addEventListener('storage', handler);
-  } catch {
+  const targetWindow = window;
+  if (!attachWatchlistWindowListeners(targetWindow)) {
     return () => {};
   }
+  const subscription: WatchlistSubscription = { callback };
+  watchlistSubscribers.add(subscription);
+  let active = true;
   return () => {
-    try {
-      window.removeEventListener(EVENT_NAME, handler);
-      window.removeEventListener('storage', handler);
-    } catch {
-      // Ignore cleanup errors
+    if (!active) return;
+    active = false;
+    watchlistSubscribers.delete(subscription);
+    if (
+      watchlistSubscribers.size === 0 &&
+      boundWatchlistWindow === targetWindow
+    ) {
+      detachWatchlistWindowListeners();
     }
   };
 }
