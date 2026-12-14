@@ -67,7 +67,7 @@ export interface BusinessListingCtaLinkProps {
 
 const CONTROL_CHAR_RE = /\p{Cc}/u;
 
-function sanitizeInternalHref(href: string | null): string | null {
+export function sanitizeInternalHref(href: string | null): string | null {
   if (typeof href !== 'string') return null;
   const trimmed = href.trim();
   if (

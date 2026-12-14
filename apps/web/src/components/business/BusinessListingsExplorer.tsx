@@ -49,7 +49,9 @@ import {
   type BusinessListingsSortKey,
   type BusinessUiLocale,
 } from './business-labels';
-import BusinessListingCtaLink from './BusinessListingCtaLink';
+import BusinessListingCtaLink, {
+  sanitizeInternalHref,
+} from './BusinessListingCtaLink';
 
 export type { BusinessListingsSortKey };
 
@@ -1734,6 +1736,9 @@ export default function BusinessListingsExplorer({
                   listing,
                   'expert_score_10'
                 );
+                const safePublicHref = sanitizeInternalHref(
+                  listing.public_href
+                );
 
                 return (
                   <Card
@@ -1784,9 +1789,9 @@ export default function BusinessListingsExplorer({
                           </div>
 
                           <h3 className="m-[0px] text-[1rem] leading-[1.35] font-bold text-fg-primary">
-                            {listing.public_href ? (
+                            {safePublicHref ? (
                               <IntentLink
-                                href={listing.public_href}
+                                href={safePublicHref}
                                 className="text-fg-primary no-underline hover:underline"
                               >
                                 {listingDisplayName}

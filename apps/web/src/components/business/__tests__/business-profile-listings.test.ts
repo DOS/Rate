@@ -1186,6 +1186,41 @@ function testAdversarialHardeningAndReviewEdgeCases() {
     })
   );
   assert.equal(unsafeInternalHtml, '');
+
+  // 10. BusinessListingsExplorer title IntentLink also sanitizes listing.public_href.
+  for (const maliciousHref of [
+    '//evil.example/phish',
+    'javascript:alert(1)',
+    '/\\evil.example/phish',
+    'https://evil.example/phish',
+    '/products/good\u0000evil',
+  ]) {
+    const unsafeCardListing: PublicBusinessListingWithMeta = {
+      ...SAMPLE_LISTINGS[0]!,
+      id: 'listing-unsafe-href',
+      title: 'Safe Display Name',
+      item_name: 'Safe Display Name',
+      public_href: maliciousHref,
+      website_url: null,
+    };
+    const unsafeExplorerHtml = renderWithIntl(
+      'en',
+      React.createElement(BusinessListingsExplorer, {
+        locale: 'en',
+        businessSlug: 'example-vn',
+        listings: [unsafeCardListing],
+      })
+    );
+    assert.ok(
+      unsafeExplorerHtml.includes('Safe Display Name'),
+      `expected plain display name for unsafe href ${maliciousHref}`
+    );
+    assert.equal(
+      unsafeExplorerHtml.includes('<a '),
+      false,
+      `expected zero anchor tags for unsafe href ${maliciousHref}`
+    );
+  }
 }
 
 function main() {
