@@ -23,7 +23,7 @@ import {
   sanitizePlaceText,
 } from './place-details';
 import { getRateClient, RateDataUnavailableError } from './rate-api';
-import { isImageUrl } from './rate-domain-core';
+import { isImageUrl } from './rate-domain-shell';
 import {
   CHAIN_BRANCH_SORT_OPTIONS,
   DEFAULT_CHAIN_BRANCH_PAGE_SIZE,

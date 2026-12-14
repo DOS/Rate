@@ -49,21 +49,27 @@ import {
   stripLoneSurrogates,
 } from '@/lib/client-guards';
 import { extractMerchantLogoUrl } from '@/lib/merchant-logo';
+import type {
+  OfferDiscountAnalysis,
+  UrlInspectionResult,
+} from '@/lib/rate-domain';
 import {
   MAX_VALID_VND_PRICE,
   getMasterProductCategorySlug,
   getMasterProductHref,
   isOrganizationCategorySlug,
   isPlaceCategorySlug,
-  resolveCompareBatteryMah,
+  productImageUrl,
   resolveCompareEffectiveUserRating,
   resolveCompareExpertRating10,
+  resolveListingPriceCurrency,
+  resolveProductImageUrl,
+} from '@/lib/rate-domain-shell';
+import {
+  resolveCompareBatteryMah,
   resolveCompareRamGb,
   resolveCompareStorageGb,
-  resolveProductImageUrl,
-  type OfferDiscountAnalysis,
-  type UrlInspectionResult,
-} from '@/lib/rate-domain';
+} from '@/lib/compare-spec-extractors';
 import CompareQuickToggle from '@/components/compare/CompareQuickToggle';
 import PriceWatchButton from '@/components/watchlist/PriceWatchButton';
 import RadarBadge from '@/components/radar/RadarBadge';
@@ -76,7 +82,7 @@ import {
   radarCsvCells,
   radarExportFields,
   radarMarkdownCell,
-} from '@/lib/deal-radar';
+} from '@/lib/deal-radar-client';
 import { useDealRadarIndex } from '@/components/radar/use-deal-radar';
 import { escapeCsvCell } from '@/lib/csv-safe';
 import type { KeySpecs } from '@repo/shared-data';
@@ -102,10 +108,6 @@ import {
   isOfferUnavailable,
   type OfferAvailability,
 } from '@/lib/product-market-stats';
-import {
-  productImageUrl,
-  resolveListingPriceCurrency,
-} from '@/lib/rate-domain-core';
 import {
   collapseWhitespace,
   formatDecimal,
