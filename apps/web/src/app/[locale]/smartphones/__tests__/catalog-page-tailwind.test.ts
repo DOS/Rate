@@ -678,13 +678,6 @@ async function main() {
           React.createElement('div', { 'data-testid': 'compare-tray' }),
       };
     }
-    if (req === '@/components/leaderboard/CategoryCatalogToolbar') {
-      return {
-        __esModule: true,
-        default: () =>
-          React.createElement('div', { className: 'rate-catalog-toolbar' }),
-      };
-    }
     if (req === '@/components/product/ProductCard') {
       return {
         __esModule: true,
@@ -848,6 +841,9 @@ async function main() {
         'data-intent-link="true"',
         'href="/compare?cat=smartphones&amp;slugs=iphone-16-pro-max@256gb,samsung-galaxy-s25-ultra,xiaomi-15-ultra"',
         'class="rate-results-link"',
+        'data-lazy-section="category-catalog-toolbar"',
+        'data-testid="catalog-1v1-go-btn"',
+        'class="rate-export-menu ml-auto"',
         'data-testid="category-deal-radar"',
         'class="rate-radar-spread-head"',
         'data-testid="category-price-spread-leaders"',

@@ -109,7 +109,7 @@ import PageShell from '../components/page-shell';
 import ListSidebarOne from '../components/list-sidebar-one';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import { localizeSpecValue } from '@/lib/spec-localizer';
-import CategoryCatalogToolbar from '@/components/leaderboard/CategoryCatalogToolbar';
+import LazyCategoryCatalogToolbar from '@/components/leaderboard/LazyCategoryCatalogToolbar';
 import JsonLd from '@/components/seo/JsonLd';
 import type { KeySpecs, ProductSpecifications } from '@repo/shared-data';
 import {
@@ -145,9 +145,10 @@ import {
   withFormattedDisplayName,
 } from '@/lib/product-display-title';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
+import { Button, buttonVariants } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { Select } from '@/components/ui/select';
 
 // Reads searchParams, so it renders per request. The [locale] layout's
 // generateStaticParams would otherwise make it static, and the searchParams
@@ -828,6 +829,33 @@ export async function CategoryCatalogContent({
   );
   const radarIndex = buildRadarIndex(toolbarRadar);
   const itemSlugBySlug = buildCatalogPageItemSlugMap(products);
+  const toolbarItemSlugBySlug = buildCatalogPageItemSlugMap(toolbarRows);
+  const toolbarValidCandidates = toolbarRows.filter((p) =>
+    canBeCatalogPageVersusSide(p.slug, toolbarItemSlugBySlug)
+  );
+  const toolbarSelectableA = toolbarValidCandidates.filter((pA) =>
+    toolbarValidCandidates.some((pB) =>
+      isValidCatalogPageVersusPair(pA.slug, pB.slug, toolbarItemSlugBySlug)
+    )
+  );
+  const toolbarDefaultSlugA = toolbarSelectableA[0]?.slug ?? '';
+  const toolbarSelectableB = toolbarDefaultSlugA
+    ? toolbarValidCandidates.filter((p) =>
+        isValidCatalogPageVersusPair(
+          toolbarDefaultSlugA,
+          p.slug,
+          toolbarItemSlugBySlug
+        )
+      )
+    : [];
+  const toolbarDefaultSlugB = toolbarSelectableB[0]?.slug ?? '';
+  const hasToolbarVersusPair =
+    Boolean(toolbarDefaultSlugA && toolbarDefaultSlugB) &&
+    isValidCatalogPageVersusPair(
+      toolbarDefaultSlugA,
+      toolbarDefaultSlugB,
+      toolbarItemSlugBySlug
+    );
   const quickCompareSlugs = buildCatalogQuickCompareSlugs(products);
   const versusPair = pickCatalogVersusPair(products, itemSlugBySlug);
   const versusPairA = versusPair?.[0];
@@ -865,6 +893,26 @@ export async function CategoryCatalogContent({
     facets.brands.map((b) => b.name)
   );
   const schema = localizeCategoryFilterSchema(baseSchema, t);
+  const rawToolbarCategoryTitle =
+    locale !== 'vi' && isCanonicalCategorySlug(categorySlug)
+      ? schema.categoryTitle
+      : facets.currentCategory?.name || schema.categoryTitle;
+  const safeToolbarCategorySlug =
+    categorySlug
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 64) || 'smartphones';
+  const safeToolbarCategoryTitle =
+    rawToolbarCategoryTitle
+      .replace(/\p{Cc}+/gu, ' ')
+      .replace(/\|/g, '-')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 120) || safeToolbarCategorySlug;
+  const safeToolbarExportLabel = t('toolbar.exportMenu')
+    .replace(/[\p{Cc}\p{Cs}]+/gu, '')
+    .trim();
   const clearFiltersHref =
     categorySlug !== defaultCategorySlug
       ? `${basePath}?category=${categorySlug}`
@@ -1735,17 +1783,100 @@ export async function CategoryCatalogContent({
                     </div>
                   )}
 
-                {/* toolbarRows preserve item_slug on each row, so CategoryCatalogToolbar derives itemSlugBySlug via buildCatalogItemSlugMap without duplicating it in RSC payload (#3805). */}
-                <CategoryCatalogToolbar
-                  categorySlug={categorySlug}
-                  categoryTitle={
-                    locale !== 'vi' && isCanonicalCategorySlug(categorySlug)
-                      ? schema.categoryTitle
-                      : facets.currentCategory?.name || schema.categoryTitle
-                  }
-                  products={toolbarRows}
-                  dealRadar={toolbarRadar}
-                />
+                {/* toolbarRows preserve item_slug on each row, so CategoryCatalogToolbar derives itemSlugBySlug via buildCatalogItemSlugMap without duplicating it in RSC payload (#3805). LazyCategoryCatalogToolbar defers the client chunk until interaction while rendering an SSR-parity facade (#3947). */}
+                {toolbarRows.length > 0 && (
+                  <LazyCategoryCatalogToolbar
+                    categorySlug={categorySlug}
+                    categoryTitle={rawToolbarCategoryTitle}
+                    products={toolbarRows}
+                    dealRadar={toolbarRadar}
+                  >
+                    <Card className="rate-catalog-toolbar mb-[16px] px-[16px] py-[14px]">
+                      <div className="flex flex-wrap items-center justify-between gap-x-[8px] gap-y-[12px]">
+                        {hasToolbarVersusPair ? (
+                          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-[8px]">
+                            <span className="text-[14px] font-semibold text-fg-primary">
+                              {t('toolbar.quick1v1Label', {
+                                title: safeToolbarCategoryTitle,
+                              })}
+                            </span>
+                            <Select
+                              key={toolbarDefaultSlugA}
+                              size="sm"
+                              className="w-auto max-w-[190px] text-[14px]"
+                              defaultValue={toolbarDefaultSlugA}
+                              aria-label={t('toolbar.selectDeviceAAria')}
+                              data-catalog-select="a"
+                            >
+                              {toolbarSelectableA.map((p) => (
+                                <option key={p.slug} value={p.slug}>
+                                  {p.name}
+                                </option>
+                              ))}
+                            </Select>
+                            <span
+                              className="text-[var(--rate-text-min)] font-bold text-fg-muted uppercase"
+                              aria-hidden="true"
+                            >
+                              vs
+                            </span>
+                            <Select
+                              key={toolbarDefaultSlugB}
+                              size="sm"
+                              className="w-auto max-w-[190px] text-[14px]"
+                              defaultValue={toolbarDefaultSlugB}
+                              aria-label={t('toolbar.selectDeviceBAria')}
+                              data-catalog-select="b"
+                            >
+                              {toolbarSelectableB.map((p) => (
+                                <option key={p.slug} value={p.slug}>
+                                  {p.name}
+                                </option>
+                              ))}
+                            </Select>
+                            <Button variant="primary" size="sm" asChild>
+                              <IntentLink
+                                href={versusHref(
+                                  toolbarDefaultSlugA,
+                                  toolbarDefaultSlugB,
+                                  toolbarItemSlugBySlug
+                                )}
+                                data-testid="catalog-1v1-go-btn"
+                              >
+                                {t('toolbar.versusGoBtn')}
+                              </IntentLink>
+                            </Button>
+                          </div>
+                        ) : (
+                          <div />
+                        )}
+
+                        {safeToolbarExportLabel && (
+                          <details className="rate-export-menu ml-auto">
+                            <summary
+                              data-slot="button"
+                              className={buttonVariants({
+                                variant: 'outline',
+                                size: 'sm',
+                              })}
+                            >
+                              <CatalogUiIcon
+                                name="download"
+                                aria-hidden="true"
+                                className="shrink-0"
+                              />
+                              {safeToolbarExportLabel}
+                            </summary>
+                            <div
+                              className="rate-export-menu-list"
+                              aria-busy="true"
+                            />
+                          </details>
+                        )}
+                      </div>
+                    </Card>
+                  </LazyCategoryCatalogToolbar>
+                )}
 
                 {/* Product Cards Grid (DESIGN.md v3.0 Rating & Review-First .rate-card) */}
                 {products.length === 0 ? (
