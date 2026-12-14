@@ -137,6 +137,20 @@
   "reviewUserScore": {
     "message": "Buyer score (filtered)"
   },
+  "reviewBuyerUnrated": {
+    "message": "No reviews yet"
+  },
+  "reviewBuyerAria": {
+    "message": "Buyer score (filtered): $VALUE$ out of 5 stars",
+    "placeholders": {
+      "value": {
+        "content": "$1"
+      }
+    }
+  },
+  "reviewBuyerUnratedAria": {
+    "message": "Buyer score (filtered): No reviews yet"
+  },
   "reviewAuthenticShare": {
     "message": "Genuine Review Share"
   },
