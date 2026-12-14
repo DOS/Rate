@@ -22,7 +22,10 @@ import {
   normalizePriceCurrency,
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
-import { deviceImageSrcSet } from '@/lib/device-images';
+import {
+  deviceImageSizesForHeight,
+  deviceImageSrcSet,
+} from '@/lib/device-images';
 import ImagePlaceholder from '@/components/elementary/ImagePlaceholder';
 import ProductImage from '@/components/elementary/ProductImage';
 import { resolveVariantLabelKind } from '@/lib/item-directory';
@@ -82,6 +85,16 @@ export interface ProductCardProps {
   readonly hasMultipleVariantPrices?: boolean;
   /** Entity kind (`organization` hides retail price / price-history chrome, #2082). */
   readonly entityType?: EntityType | null;
+  /**
+   * Image loading strategy for the card thumbnail; defaults to `'lazy'` while
+   * above-the-fold category cards can opt into `'eager'` (DOS/Rate#3924).
+   */
+  readonly imageLoading?: 'lazy' | 'eager';
+  /**
+   * Optional HTML `fetchPriority` hint for the card thumbnail (e.g. `'high'`
+   * on the first above-the-fold category LCP card, DOS/Rate#3924).
+   */
+  readonly fetchPriority?: 'high' | 'low' | 'auto';
 }
 
 export function sanitizeProductCardPriceVnd(
@@ -163,6 +176,8 @@ export default function ProductCard({
   sizeChips = [],
   hasMultipleVariantPrices = false,
   entityType = null,
+  imageLoading,
+  fetchPriority,
 }: ProductCardProps) {
   const t = useTranslations('productCard');
   const tSale = useTranslations('saleState');
@@ -214,6 +229,17 @@ export default function ProductCard({
     Array.isArray(imageFallbacks) && imageFallbacks.length > 0
       ? imageFallbacks
       : undefined;
+  const cardSizes = thumbnail
+    ? deviceImageSizesForHeight(thumbnail, { phone: 152, other: 176 })
+    : undefined;
+  const safeImageLoading: 'lazy' | 'eager' =
+    imageLoading === 'eager' ? 'eager' : 'lazy';
+  const safeFetchPriority: 'high' | 'low' | 'auto' | undefined =
+    fetchPriority === 'high' ||
+    fetchPriority === 'low' ||
+    fetchPriority === 'auto'
+      ? fetchPriority
+      : undefined;
   const normalizedCurrency = currency
     ? normalizePriceCurrency(currency)
     : undefined;
@@ -239,15 +265,19 @@ export default function ProductCard({
           aria-hidden="true"
         >
           {thumbnail ? (
-            // Pre-sized WebP for local device photos; the card shows them at
-            // 132-176 px (DOS/Rate#1332). loading, srcSet and sizes come before
-            // src, so an image React creates never starts the JPEG (#1413).
-            // A dropped store image gives way to the next stored one, then to the
-            // category tile (#2197).
+            // Pre-sized WebP for local device photos; .rate-product-card-media
+            // caps the image box at 152 px tall on phones and 176 px on
+            // tablet/desktop (DOS/Rate#1332, #3924). loading, fetchPriority,
+            // srcSet and sizes come before src, so an image React creates never
+            // starts the JPEG (#1413). A dropped store image gives way to the
+            // next stored one, then to the category tile (#2197).
             <ProductImage
-              loading="lazy"
+              loading={safeImageLoading}
+              {...(safeFetchPriority
+                ? { fetchPriority: safeFetchPriority }
+                : {})}
               srcSet={deviceImageSrcSet(thumbnail) ?? undefined}
-              sizes="176px"
+              {...(cardSizes ? { sizes: cardSizes } : {})}
               src={thumbnail}
               {...(safeImageFallbacks
                 ? { fallbackSrcs: safeImageFallbacks }
