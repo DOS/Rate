@@ -123,10 +123,7 @@ export function sanitizeText(value, maxLen = MAX_LOG_CHARS) {
     ''
   );
   if (cleaned.length <= maxLen) return cleaned;
-  let end = maxLen;
-  const last = cleaned.charCodeAt(end - 1);
-  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
-  return cleaned.slice(0, end);
+  return Array.from(cleaned).slice(0, maxLen).join('');
 }
 
 function isObjectLike(value) {
@@ -1316,6 +1313,7 @@ export function formatScore(score) {
 export function escapeMarkdownCell(value, maxLen = 120) {
   const normalized = safeString(value).replace(/[\r\n\t]+/g, ' ');
   return sanitizeText(normalized, maxLen)
+    .replace(/\\/g, '\\\\')
     .replace(/\|/g, '\\|')
     .replace(/[\u2013\u2014]/g, '-')
     .trim();

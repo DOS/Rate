@@ -722,6 +722,8 @@ test('evaluateBenchmark catches low SEO scores and escapes Markdown cells', () =
   assert.ok(ev.failures.some((f) => f.includes('below minimum 90')));
 
   assert.equal(escapeMarkdownCell('a|b\nc\u2014d'), 'a\\|b c-d');
+  assert.equal(escapeMarkdownCell('a\\|b'), 'a\\\\\\|b');
+  assert.equal(sanitizeText('hi😀world', 3), 'hi😀');
   assert.equal(formatMs(1250), '1.25s');
   assert.equal(formatMs(85), '85ms');
   assert.equal(formatMs(null), '-');
