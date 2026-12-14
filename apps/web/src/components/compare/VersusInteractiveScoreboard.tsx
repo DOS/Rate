@@ -15,7 +15,6 @@ import {
   type RatingCriterionKey,
   type UseCasePresetId,
 } from '@repo/shared-data/rules';
-import { Link } from '@/lib/navigation';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -1091,13 +1090,9 @@ export default function VersusInteractiveScoreboard({
     <>
       {comboCartHref && (
         <Button variant="outline" size="sm" wrap asChild>
-          <Link
-            href={comboCartHref}
-            prefetch={false}
-            data-testid="versus-combo-cart-link"
-          >
+          <IntentLink href={comboCartHref} data-testid="versus-combo-cart-link">
             {t('comboCartBtn', { count: 2 })}
-          </Link>
+          </IntentLink>
         </Button>
       )}
       <Button

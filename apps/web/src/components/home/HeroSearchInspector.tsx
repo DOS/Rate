@@ -23,7 +23,8 @@ import {
   sliceUtf16Safe,
   stripLoneSurrogates,
 } from '@/lib/client-guards';
-import { Link, useRouter } from '@/lib/navigation';
+import { useRouter } from '@/lib/navigation';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import { startNavigationProgress } from '@/components/elementary/NavigationProgress';
 import type { EntityType, KeySpecs } from '@repo/shared-data';
 import type { HeroProductSuggestion } from '@/lib/hero-products';
@@ -1477,14 +1478,14 @@ export default function HeroSearchInspector({
                       count: filteredProducts.length,
                     })}
                   </span>
-                  <Link
+                  <IntentLink
                     href={heroFilterHref}
                     data-slot="link"
                     onClick={() => setIsDropdownOpen(false)}
                     className="inline-flex min-h-[24px] items-center text-[13px] font-semibold text-ink-primary no-underline hover:underline"
                   >
                     {t('specFilterLink')}
-                  </Link>
+                  </IntentLink>
                 </div>
 
                 {filteredProducts.length === 0 ? (
@@ -1577,7 +1578,7 @@ export default function HeroSearchInspector({
                           // (DOS/Rate#2306).
                           className="flex-wrap"
                         >
-                          <Link
+                          <IntentLink
                             href={getMasterProductHref(item)}
                             data-slot="link"
                             onClick={() => setIsDropdownOpen(false)}
@@ -1632,7 +1633,7 @@ export default function HeroSearchInspector({
                                 />
                               </div>
                             </div>
-                          </Link>
+                          </IntentLink>
 
                           <div className="ml-auto flex shrink-0 items-center gap-[8px]">
                             {showPriceBlock && (
@@ -1677,19 +1678,19 @@ export default function HeroSearchInspector({
                           count: filteredMerchants.length,
                         })}
                       </span>
-                      <Link
+                      <IntentLink
                         href="/merchants"
                         data-slot="link"
                         onClick={() => setIsDropdownOpen(false)}
                         className="inline-flex min-h-[24px] items-center text-[13px] text-ink-primary no-underline hover:underline"
                       >
                         {t('viewAllMerchantsLink')}
-                      </Link>
+                      </IntentLink>
                     </div>
                     {filteredMerchants.map((m) => {
                       const trustBadge = resolveHeroMerchantTrustBadge(m);
                       return (
-                        <Link
+                        <IntentLink
                           key={m.id}
                           href={`/merchants/${m.id}`}
                           data-slot="link"
@@ -1727,7 +1728,7 @@ export default function HeroSearchInspector({
                                   })}
                             </span>
                           </div>
-                        </Link>
+                        </IntentLink>
                       );
                     })}
                   </div>

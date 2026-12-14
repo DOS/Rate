@@ -17,7 +17,7 @@ import {
   safeIsArray,
   sanitizeInlineText,
 } from '@/lib/client-guards';
-import { Link } from '@/lib/navigation';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import {
   IMPLAUSIBLY_LOW_RATIO,
   MINIMUM_DEVICE_PRICE_FLOOR_VND,
@@ -1163,7 +1163,7 @@ export default function HeroInspectPanel({
                       </div>
 
                       <h2 className="mt-[0px]! mb-[4px]! text-[20px]! leading-[1.3]! font-bold! text-fg-primary!">
-                        <Link
+                        <IntentLink
                           href={getMasterProductHref(
                             inspectResult.masterProduct
                           )}
@@ -1179,7 +1179,7 @@ export default function HeroInspectPanel({
                               ),
                             }
                           )}
-                        </Link>
+                        </IntentLink>
                       </h2>
 
                       {(() => {
@@ -1271,7 +1271,7 @@ export default function HeroInspectPanel({
                               <span className="text-fg-muted">
                                 {t('merchantLabel')}{' '}
                               </span>
-                              <Link
+                              <IntentLink
                                 href={`/merchants/${inspectResult.merchantProfile.id}`}
                                 data-slot="link"
                                 className="inline-flex min-h-[24px] items-center font-bold text-fg-primary no-underline hover:text-ink-primary"
@@ -1280,7 +1280,7 @@ export default function HeroInspectPanel({
                                   text={inspectResult.merchantProfile.name}
                                   locale={locale}
                                 />
-                              </Link>
+                              </IntentLink>
                               {inspectResult.merchantProfile.is_official && (
                                 <HomeSpriteIcon
                                   name="checkCircleFill"
@@ -1337,7 +1337,7 @@ export default function HeroInspectPanel({
                         asChild
                         className="flex-1"
                       >
-                        <Link
+                        <IntentLink
                           href={getMasterProductHref(
                             inspectResult.masterProduct
                           )}
@@ -1347,22 +1347,22 @@ export default function HeroInspectPanel({
                             name="arrowRight"
                             aria-hidden="true"
                           />
-                        </Link>
+                        </IntentLink>
                       </Button>
                       <Button variant="outline-primary" size="sm" wrap asChild>
-                        <Link
+                        <IntentLink
                           href={`/inspect?q=${encodeURIComponent(inspectQuery)}`}
                         >
                           {t('auditReportBtn')}
-                        </Link>
+                        </IntentLink>
                       </Button>
                       {inspectResult.merchantProfile && (
                         <Button variant="outline" size="sm" wrap asChild>
-                          <Link
+                          <IntentLink
                             href={`/merchants/${inspectResult.merchantProfile.id}`}
                           >
                             {t('shopProfileBtn')}
-                          </Link>
+                          </IntentLink>
                         </Button>
                       )}
                     </div>
@@ -1444,9 +1444,11 @@ export default function HeroInspectPanel({
                   </div>
                 </div>
                 <Button variant="primary" size="default" wrap asChild>
-                  <Link href={`/merchants/${inspectResult.merchantProfile.id}`}>
+                  <IntentLink
+                    href={`/merchants/${inspectResult.merchantProfile.id}`}
+                  >
                     {t('openMerchantProfileBtn')}
-                  </Link>
+                  </IntentLink>
                 </Button>
               </div>
             ) : (
@@ -1465,11 +1467,11 @@ export default function HeroInspectPanel({
                   </p>
                 </div>
                 <Button variant="outline-primary" size="default" wrap asChild>
-                  <Link
+                  <IntentLink
                     href={`/smartphones?q=${encodeURIComponent(sanitizeHeroInspectInput(inspectResult.query, MAX_HERO_QUERY_LENGTH))}`}
                   >
                     {t('searchInSmartphonesBtn')}
-                  </Link>
+                  </IntentLink>
                 </Button>
               </div>
             )}
