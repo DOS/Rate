@@ -1127,7 +1127,6 @@ export function replayPendingDealsInteraction(
   }
 
   const timers: ReturnType<typeof setTimeout>[] = [];
-  let appliedInput = false;
 
   if (
     snapshot.searchQuery !== null &&
@@ -1136,8 +1135,7 @@ export function replayPendingDealsInteraction(
     const searchInput = container.querySelector<HTMLInputElement>(
       'input[type="search"]'
     );
-    appliedInput =
-      applyNativeInputValue(searchInput, snapshot.searchQuery) || appliedInput;
+    applyNativeInputValue(searchInput, snapshot.searchQuery);
   }
 
   if (
@@ -1147,9 +1145,7 @@ export function replayPendingDealsInteraction(
     const slider = container.querySelector<HTMLInputElement>(
       '[data-testid="deals-budget-slider"]'
     );
-    appliedInput =
-      applyNativeInputValue(slider, String(snapshot.budgetVnd), true) ||
-      appliedInput;
+    applyNativeInputValue(slider, String(snapshot.budgetVnd), true);
   }
 
   if (
@@ -1158,52 +1154,44 @@ export function replayPendingDealsInteraction(
     typeof container.querySelector === 'function'
   ) {
     const sortSelect = container.querySelector<HTMLSelectElement>('select');
-    appliedInput =
-      applyNativeSelectValue(sortSelect, snapshot.sortBy) || appliedInput;
+    applyNativeSelectValue(sortSelect, snapshot.sortBy);
   }
 
-  const actions: Array<{
-    readonly run: () => void;
-    readonly deferAfterEffects?: boolean;
-  }> = [];
+  // Queue all replayed click actions onto macrotasks (`setTimeout(..., 0)`) so
+  // React finishes `DealFinderWorkspace`'s initial mount passive `useEffect`s
+  // (including `focusCardIndex`, `DropdownMenu` popover listeners, and
+  // Watchlist/Compare localStorage hydration) before any replayed click runs.
+  const actions: Array<() => void> = [];
 
   if (snapshot.emptyReset) {
-    actions.push({
-      run: () => {
-        clickElement(findEmptyResetButton(container));
-      },
+    actions.push(() => {
+      clickElement(findEmptyResetButton(container));
     });
   }
 
   if (snapshot.toggleCategories) {
-    actions.push({
-      run: () => {
-        clickElement(
-          container.querySelector('[data-testid="deals-categories-toggle"]')
-        );
-      },
+    actions.push(() => {
+      clickElement(
+        container.querySelector('[data-testid="deals-categories-toggle"]')
+      );
     });
   }
 
   if (snapshot.categoryIndex !== null) {
     const idx = snapshot.categoryIndex;
-    actions.push({
-      run: () => {
-        const pills = container.querySelectorAll(
-          '[data-testid="deals-category-group"] button:not([data-testid="deals-categories-toggle"])'
-        );
-        clickElement(pills[idx]);
-      },
+    actions.push(() => {
+      const pills = container.querySelectorAll(
+        '[data-testid="deals-category-group"] button:not([data-testid="deals-categories-toggle"])'
+      );
+      clickElement(pills[idx]);
     });
   }
 
   if (snapshot.personaIndex !== null) {
     const idx = snapshot.personaIndex;
-    actions.push({
-      run: () => {
-        const pills = container.querySelectorAll('#rate-deal-personas button');
-        clickElement(pills[idx]);
-      },
+    actions.push(() => {
+      const pills = container.querySelectorAll('#rate-deal-personas button');
+      clickElement(pills[idx]);
     });
   }
 
@@ -1212,10 +1200,8 @@ export function replayPendingDealsInteraction(
     CAMPAIGN_CHIP_TESTID_RE.test(snapshot.campaignChipTestId)
   ) {
     const tid = snapshot.campaignChipTestId;
-    actions.push({
-      run: () => {
-        clickElement(container.querySelector(`[data-testid="${tid}"]`));
-      },
+    actions.push(() => {
+      clickElement(container.querySelector(`[data-testid="${tid}"]`));
     });
   }
 
@@ -1224,37 +1210,26 @@ export function replayPendingDealsInteraction(
     RADAR_STORE_CHIP_TESTID_RE.test(snapshot.radarStoreChipTestId)
   ) {
     const tid = snapshot.radarStoreChipTestId;
-    actions.push({
-      run: () => {
-        clickElement(container.querySelector(`[data-testid="${tid}"]`));
-      },
+    actions.push(() => {
+      clickElement(container.querySelector(`[data-testid="${tid}"]`));
     });
   }
 
-  // Defer DropdownMenu and Watchlist/Compare quick-toggle replays past passive
-  // `useEffect` hydration so popover toggle listeners and localStorage state
-  // are attached before the replayed click runs.
   if (snapshot.openExportMenu === 'deals') {
-    actions.push({
-      deferAfterEffects: true,
-      run: () => {
-        clickElement(
-          container.querySelector(
-            '[data-testid="deals-export-menu"] [data-slot="dropdown-menu-trigger"]'
-          )
-        );
-      },
+    actions.push(() => {
+      clickElement(
+        container.querySelector(
+          '[data-testid="deals-export-menu"] [data-slot="dropdown-menu-trigger"]'
+        )
+      );
     });
   } else if (snapshot.openExportMenu === 'radar') {
-    actions.push({
-      deferAfterEffects: true,
-      run: () => {
-        clickElement(
-          container.querySelector(
-            '[data-testid="radar-export-menu"] [data-slot="dropdown-menu-trigger"]'
-          )
-        );
-      },
+    actions.push(() => {
+      clickElement(
+        container.querySelector(
+          '[data-testid="radar-export-menu"] [data-slot="dropdown-menu-trigger"]'
+        )
+      );
     });
   }
 
@@ -1264,46 +1239,35 @@ export function replayPendingDealsInteraction(
   for (let i = 0; i < snapshot.cardActions.length; i += 1) {
     const resolvedBtn = preResolvedCardButtons[i];
     const item = snapshot.cardActions[i]!;
-    actions.push({
-      deferAfterEffects: true,
-      run: () => {
-        const target =
-          resolvedBtn && resolvedBtn.isConnected !== false
-            ? resolvedBtn
-            : findCardActionButton(container, item.rank, item.action);
-        clickElement(target);
-      },
+    actions.push(() => {
+      const target =
+        resolvedBtn && resolvedBtn.isConnected !== false
+          ? resolvedBtn
+          : findCardActionButton(container, item.rank, item.action);
+      clickElement(target);
     });
   }
 
   if (snapshot.showMore) {
-    actions.push({
-      run: () => {
-        clickElement(
-          container.querySelector('button[aria-controls="rate-ranked-deals"]')
-        );
-      },
+    actions.push(() => {
+      clickElement(
+        container.querySelector('button[aria-controls="rate-ranked-deals"]')
+      );
     });
   }
 
   if (actions.length > 0) {
-    let idx = 0;
-    if (!appliedInput && !actions[0]!.deferAfterEffects) {
-      actions[0]!.run();
-      idx = 1;
-    }
-
     const scheduleNext = (nextIndex: number) => {
       if (nextIndex >= actions.length) return;
       const timer = setTimeout(() => {
         if (container.isConnected === false) return;
-        actions[nextIndex]!.run();
+        actions[nextIndex]!();
         scheduleNext(nextIndex + 1);
       }, 0);
       timers.push(timer);
     };
 
-    scheduleNext(idx);
+    scheduleNext(0);
   }
 
   // Never override focus when showMore or emptyReset was replayed, because

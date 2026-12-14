@@ -88,12 +88,20 @@ function extractImgTags(html: string): string[] {
 }
 
 function stripTags(html: string): string {
-  return html
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  let out = '';
+  let inTag = false;
+  for (let i = 0; i < html.length; i += 1) {
+    const ch = html[i]!;
+    if (ch === '<') {
+      inTag = true;
+      out += ' ';
+    } else if (ch === '>') {
+      inTag = false;
+    } else if (!inTag) {
+      out += ch;
+    }
+  }
+  return out.replace(/\s+/g, ' ').trim();
 }
 
 const SAMPLE_CATEGORIES = [
@@ -839,7 +847,7 @@ function matchesAtom(el: MockElement, atom: string): boolean {
 }
 
 describe('LazyDealFinderWorkspace facade interaction capture, replay & window triggers', () => {
-  it('captures show-more idempotently (boolean) and never clobbers focus shift', () => {
+  it('captures show-more idempotently (boolean), defers click past mount effects, and never clobbers focus shift', async () => {
     const facadeRoot = makeMockElement('div', {
       attrs: { 'data-deals-facade': 'true' },
     });
@@ -915,6 +923,12 @@ describe('LazyDealFinderWorkspace facade interaction capture, replay & window tr
     } as unknown as HTMLElement;
 
     const cancel = replayPendingDealsInteraction(liveContainer, pending);
+    assert.equal(
+      liveShowMore.clicks,
+      0,
+      'show-more replay must wait for DealFinderWorkspace mount useEffect before setting focusCardIndex'
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
     assert.equal(liveShowMore.clicks, 1);
     assert.equal(liveShowMore.focused, false);
     assert.equal(pending.showMore, false);
