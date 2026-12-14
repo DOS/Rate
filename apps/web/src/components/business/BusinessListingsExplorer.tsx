@@ -1754,7 +1754,7 @@ export default function BusinessListingsExplorer({
               className="grid grid-cols-1 gap-[16px] md:grid-cols-2"
               data-testid="business-related-listings-grid"
             >
-              {filteredListings.map((listing) => {
+              {filteredListings.map((listing, index) => {
                 const effectiveRating = resolveListingEffectiveRating(listing);
                 const effectiveReviewCount =
                   resolveListingEffectiveReviewCount(listing);
@@ -1774,11 +1774,15 @@ export default function BusinessListingsExplorer({
                 const safePublicHref = sanitizeInternalHref(
                   listing.public_href
                 );
+                const cardContainmentClass =
+                  index >= 2
+                    ? '[@media_screen]:[content-visibility:auto] [@media_screen]:[contain-intrinsic-block-size:auto_220px]'
+                    : '[@media_screen]:[contain:layout_style]';
 
                 return (
                   <Card
                     key={listing.id}
-                    className="flex flex-col border-[1px] border-solid border-border-subtle"
+                    className={`flex flex-col border-[1px] border-solid border-border-subtle ${cardContainmentClass}`}
                     data-testid={`business-listing-card-${listing.id}`}
                   >
                     <CardContent className="flex flex-1 flex-col justify-between gap-[12px] p-[16px]">
@@ -1788,6 +1792,10 @@ export default function BusinessListingsExplorer({
                             <ProductImage
                               src={listing.item_thumbnail}
                               alt={listingDisplayName}
+                              width={56}
+                              height={56}
+                              loading="lazy"
+                              decoding="async"
                               className="max-h-full max-w-full object-contain"
                               fallback={
                                 <BusinessIcon
