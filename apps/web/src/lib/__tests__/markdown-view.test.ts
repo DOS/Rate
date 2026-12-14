@@ -3261,7 +3261,10 @@ async function runTests() {
       );
       assert.ok(requestsMd.includes('Sony Xperia 1 VI Camera Test'));
       assert.ok(requestsMd.includes('★ 4.5/5'));
-      assert.ok(requestsMd.includes('https://rate.vn/reviewers/minh-tech'));
+      assert.match(
+        requestsMd,
+        /\| \[Minh Tech\]\(https:\/\/rate\.vn\/reviewers\/minh-tech\) \|/
+      );
       assert.equal(requestsMd.includes('javascript:alert'), false);
       assert.equal(
         /(?:\/\s?10(?:\.0)?\b|out of 10|thang 10)/i.test(requestsMd),

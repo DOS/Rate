@@ -1300,7 +1300,7 @@ export async function GET(request: NextRequest) {
 
       const result = await listReviewRequests({
         sort,
-        limit: activeCategory ? 50 : 25,
+        limit: 50,
       });
       const denseRequests = collectDenseArrayItems<
         (typeof result.requests)[number]
