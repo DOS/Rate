@@ -27,7 +27,16 @@ const ROUTES = [
   '/faq',
   '/contact-us',
   '/privacy-policy',
+  '/terms',
 ];
+
+const TRUST_ROUTES = new Set([
+  '/about-us',
+  '/faq',
+  '/contact-us',
+  '/privacy-policy',
+  '/terms',
+]);
 
 for (const locale of ['vi', 'en', 'cs']) {
   for (const route of ROUTES) {
@@ -86,6 +95,60 @@ for (const locale of ['vi', 'en', 'cs']) {
         .locator('link[rel="alternate"][hreflang]')
         .evaluateAll((links) => links.map((l) => l.getAttribute('href')));
       expect(new Set(hrefs).size, hrefs.join(' ')).toBe(hrefs.length);
+      if (TRUST_ROUTES.has(route)) {
+        const expectedCanonical = `https://rate.vn${route}`;
+        const expectedOgLocale =
+          locale === 'en' ? 'en_US' : locale === 'cs' ? 'cs_CZ' : 'vi_VN';
+        expect(hrefs).toEqual([]);
+        await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
+          'href',
+          expectedCanonical
+        );
+        await expect(page.locator('meta[property="og:title"]')).toHaveAttribute(
+          'content',
+          title
+        );
+        await expect(
+          page.locator('meta[property="og:description"]')
+        ).toHaveAttribute('content', description);
+        await expect(page.locator('meta[property="og:url"]')).toHaveAttribute(
+          'content',
+          expectedCanonical
+        );
+        await expect(
+          page.locator('meta[property="og:locale"]')
+        ).toHaveAttribute('content', expectedOgLocale);
+        await expect(page.locator('meta[property="og:image"]')).toHaveAttribute(
+          'content',
+          'https://rate.vn/img/rate-og.png'
+        );
+        await expect(page.locator('meta[name="twitter:card"]')).toHaveAttribute(
+          'content',
+          'summary_large_image'
+        );
+        await expect(page.locator('meta[name="twitter:site"]')).toHaveAttribute(
+          'content',
+          '@rate_vn'
+        );
+        await expect(
+          page.locator('meta[name="twitter:title"]')
+        ).toHaveAttribute('content', title);
+        await expect(
+          page.locator('meta[name="twitter:description"]')
+        ).toHaveAttribute('content', description);
+        await expect(
+          page.locator('meta[name="twitter:image"]')
+        ).toHaveAttribute('content', 'https://rate.vn/img/rate-og.png');
+        const robotsContent =
+          (await page.locator('meta[name="robots"]').getAttribute('content')) ??
+          '';
+        expect(robotsContent).toMatch(/\bindex\b/i);
+        expect(robotsContent).toMatch(/\bfollow\b/i);
+        expect(robotsContent).not.toMatch(/noindex/i);
+        expect(robotsContent).toMatch(/max-snippet:-1/i);
+        expect(robotsContent).toMatch(/max-image-preview:large/i);
+        expect(robotsContent).toMatch(/max-video-preview:-1/i);
+      }
     });
   }
 }
