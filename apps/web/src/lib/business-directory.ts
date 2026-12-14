@@ -1,4 +1,4 @@
-import { isCanonicalCategorySlug } from './rate-domain-core';
+import { isCanonicalCategorySlug } from './rate-domain-shell';
 import { trimOuterChars, trimTrailingChars } from './string-trim';
 
 export const BUSINESS_TYPES = [
