@@ -562,9 +562,7 @@ describe('MerchantDirectoryExplorer UI polish (#3409, #3783)', () => {
       src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 
     const isUseClientFile = (src: string): boolean =>
-      /^\s*(?:\/\/[^\n]*\n|\/\*[\s\S]*?\*\/\s*)*['"]use client['"]\s*;?/.test(
-        src
-      );
+      /^\s*['"]use client['"]\s*;?/.test(stripComments(src));
 
     const extractStaticRuntimeSpecifiers = (src: string): string[] => {
       const code = stripComments(src);

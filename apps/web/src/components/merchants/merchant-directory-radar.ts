@@ -194,10 +194,9 @@ export function selectMerchantDirectoryRadar(
   const rawNameLower =
     typeof rawMerchantName === 'string' &&
     !HAS_LONE_SURROGATE_RE.test(rawMerchantName)
-      ? rawMerchantName
-          .replace(CONTROL_CHAR_RE, '')
-          .trim()
+      ? Array.from(rawMerchantName.replace(CONTROL_CHAR_RE, '').trim())
           .slice(0, 256)
+          .join('')
           .toLowerCase()
       : '';
   const nameLower =
