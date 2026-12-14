@@ -1104,6 +1104,7 @@ export default async function MerchantProfilePage({
                       logoUrl={merchantLogoUrl}
                       size="xl"
                       loading="eager"
+                      fetchPriority="high"
                     />
                   ) : (
                     <StoreLogoIcon platform={merchant.platform} size="xl" />
