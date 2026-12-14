@@ -35,12 +35,12 @@ import {
   formatPlaceReferencePriceRange,
   formatVietnamDistrictLabel,
   formatVietnamProvinceLabel,
-} from '@/lib/place-details';
+} from '@/lib/place-display';
 import {
   isCanonicalCategorySlug,
   normalizeCompareFiveStarRating,
   resolveCompareExpertRating10,
-} from '@/lib/rate-domain';
+} from '@/lib/rate-domain-shell';
 import {
   DEFAULT_CHAIN_BRANCH_PAGE_SIZE,
   DEFAULT_CHAIN_BRANCH_SORT,

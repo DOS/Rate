@@ -3,7 +3,7 @@ import type {
   LocationDistrictFacet,
   LocationProvinceFacet,
 } from '@repo/shared-data/rules';
-import { sanitizePlaceAdminCode } from './place-details';
+import { sanitizePlaceAdminCode } from './place-display';
 
 export const DEFAULT_CHAIN_BRANCH_SORT: ChainBranchSortOption = 'rating_desc';
 export const DEFAULT_CHAIN_BRANCH_PAGE_SIZE = 24;

@@ -21,7 +21,6 @@ import {
   UNSAFE_OBJECT_KEYS,
 } from '@/lib/client-guards';
 import { formatDecimal, formatNumber } from '@/lib/locale-format';
-import { formatPlaceBrandLabel } from '@/lib/place-details';
 import { CatalogUiIcon } from '@/components/elementary/CatalogUiIcon';
 import { usePathname, useRouter } from '@/lib/navigation';
 import { startNavigationProgress } from '@/components/elementary/NavigationProgress';
@@ -52,9 +51,10 @@ import {
   sanitizeTelecomProviderType,
 } from '@/lib/service-provider-type-format';
 import {
+  formatPlaceBrandLabel,
   formatVietnamDistrictLabel,
   formatVietnamProvinceLabel,
-} from '@/lib/place-details';
+} from '@/lib/place-display';
 import type { RateCategoryItem } from '@/lib/rate-domain';
 import { isCanonicalCategorySlug } from '@/lib/rate-domain-shell';
 import {
