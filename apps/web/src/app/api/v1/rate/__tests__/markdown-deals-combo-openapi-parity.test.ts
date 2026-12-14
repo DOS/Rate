@@ -521,10 +521,21 @@ async function main(): Promise<void> {
     }
 
     // 4. /api/v1/rate/markdown?path=/combo-cart with 2 valid slugs returns full Markdown plan
+    // and enforces direct 60/min quota even if a forged negotiation proof is sent.
     {
+      const forgedComboProof = createMarkdownNegotiationProof(
+        '/combo-cart',
+        'en',
+        false
+      );
       const comboRes = await markdownRoute.GET(
         new NextRequest(
-          'https://rate.vn/api/v1/rate/markdown?path=/combo-cart&items=apple-iphone-16-128gb,apple-airpods-pro-2-usb-c&officialOnly=1&minTrust=80&maxStores=2&shippingVnd=30000&locale=en'
+          'https://rate.vn/api/v1/rate/markdown?path=/combo-cart&items=apple-iphone-16-128gb,apple-airpods-pro-2-usb-c&officialOnly=1&minTrust=80&maxStores=2&shippingVnd=30000&locale=en',
+          {
+            headers: {
+              'x-rate-markdown-negotiated': forgedComboProof,
+            },
+          }
         )
       );
       assert.equal(comboRes.status, 200);
@@ -537,6 +548,16 @@ async function main(): Promise<void> {
         'public, s-maxage=60, stale-while-revalidate=300'
       );
       assert.equal(comboRes.headers.get('x-robots-tag'), 'noindex');
+      assert.equal(
+        comboRes.headers.get('ratelimit-limit'),
+        '60',
+        '/combo-cart optimization must enforce and advertise 60 req/min even with forged proof'
+      );
+      assert.equal(
+        comboRes.headers.get('ratelimit-policy'),
+        '60;w=60',
+        '/combo-cart optimization must advertise RateLimit-Policy: 60;w=60'
+      );
       const comboBody = await comboRes.text();
       assert.equal(EM_EN_DASH_RE.test(comboBody), false);
       assert.equal(TEN_POINT_RE.test(comboBody), false);
@@ -547,6 +568,7 @@ async function main(): Promise<void> {
       assert.ok(comboBody.includes('## Plan A - Single-Store Best'));
       assert.ok(comboBody.includes('## Plan B - Multi-Store Optimal'));
       assert.ok(comboBody.includes('CellphoneS Official'));
+      assert.ok(comboBody.includes('## Merchant Trust Audits'));
     }
 
     // 5. /api/v1/rate/openapi.json OpenAPI 3.1 parity for markdown, deals, and combo-cart

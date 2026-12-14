@@ -1154,7 +1154,7 @@ export function sanitizeMarkdownCell(raw: unknown, maxLen = 240): string {
 
 export function safeRateCanonicalUrl(pathOrUrl: string): string {
   const clean = sanitizeMarkdownPlain(pathOrUrl, 300).replace(
-    /[\s<>()|[\]\\`*_]/g,
+    /[\s<>()|[\]\\`*]/g,
     ''
   );
   if (
@@ -1647,10 +1647,40 @@ function formatComboVnd(raw: unknown, locale: SupportedRateLocale): string {
   return formatListingPrice(Math.round(val), 'VND', locale);
 }
 
-function formatComboBadgeLabel(rawStatus: unknown): string {
-  if (rawStatus === 'verified_safe') return 'Verified Safe';
-  if (rawStatus === 'caution') return 'Caution';
-  if (rawStatus === 'high_risk') return 'High Risk';
+const HIGH_RISK_BADGE_REASONS: ReadonlySet<string> = new Set([
+  'dosafe_risk_too_high',
+  'review_risk_too_high',
+  'active_fake_discounts_detected',
+  'bait_price_pattern_detected',
+]);
+
+const CAUTION_BADGE_REASONS: ReadonlySet<string> = new Set([
+  'trust_score_below_threshold',
+  'invalid_review_score',
+]);
+
+function formatComboBadgeLabel(rawBadge: unknown): string {
+  if (!isPlainRecord(rawBadge)) return 'Unverified';
+  if (
+    ownProp(rawBadge, 'verifiedSafe') === true &&
+    ownProp(rawBadge, 'badgeCode') === 'verified_safe'
+  ) {
+    return 'Verified Safe';
+  }
+  const failedReasons = safeDenseArray<unknown>(
+    ownProp(rawBadge, 'failedReasons'),
+    16
+  );
+  for (const reason of failedReasons) {
+    if (typeof reason === 'string' && HIGH_RISK_BADGE_REASONS.has(reason)) {
+      return 'High Risk';
+    }
+  }
+  for (const reason of failedReasons) {
+    if (typeof reason === 'string' && CAUTION_BADGE_REASONS.has(reason)) {
+      return 'Caution';
+    }
+  }
   return 'Unverified';
 }
 
@@ -1659,6 +1689,17 @@ function formatClampedTrustScore(raw: unknown, fallback = 'N/A'): string {
   if (val === null) return fallback;
   const clamped = Math.min(100, Math.max(0, Math.round(val)));
   return `${clamped}/100`;
+}
+
+function formatClampedTrustThreshold(
+  raw: unknown,
+  fallback = '80/100'
+): string {
+  const val = finiteNumberOrNull(raw);
+  if (val === null) return fallback;
+  const clamped = Math.min(100, Math.max(0, val));
+  const normalized = Number(clamped.toFixed(2));
+  return `${Object.is(normalized, -0) ? 0 : normalized}/100`;
 }
 
 function formatComboDealRadarCell(
@@ -1749,10 +1790,7 @@ function appendComboPlanLines(
       const platform =
         sanitizeMarkdownCell(ownProp(group, 'platform'), 32) || 'N/A';
       const trustLabel = formatClampedTrustScore(ownProp(group, 'trustScore'));
-      const rawBadge = ownProp(group, 'trustBadge');
-      const badgeStatus = isPlainRecord(rawBadge)
-        ? formatComboBadgeLabel(ownProp(rawBadge, 'status'))
-        : 'Unverified';
+      const badgeStatus = formatComboBadgeLabel(ownProp(group, 'trustBadge'));
       const itemCount = finiteNonNegativeInt(ownProp(group, 'itemCount'));
       const subtotal = formatComboVnd(
         ownProp(group, 'itemsSubtotalVnd'),
@@ -1925,7 +1963,7 @@ export function renderComboCartMarkdown(
     '',
     `- Requested Slugs (${queryItems.length}): ${queryItems.length > 0 ? queryItems.join(', ') : 'None'}`,
     `- Official Mall Only: ${officialOnly ? 'Yes' : 'No'}`,
-    `- Minimum Merchant Trust: ${formatClampedTrustScore(minTrust, '80/100')}`,
+    `- Minimum Merchant Trust: ${formatClampedTrustThreshold(minTrust, '80/100')}`,
     `- Max Stores (Plan B): ${maxStores || 3}`,
     `- Shipping Per Store Order: ${shippingVnd}`,
     '',
@@ -2016,7 +2054,7 @@ export function renderComboCartMarkdown(
         sanitizeMarkdownCell(ownProp(badge, 'merchantName'), 60) || 'Store';
       const platform =
         sanitizeMarkdownCell(ownProp(badge, 'platform'), 32) || 'N/A';
-      const status = formatComboBadgeLabel(ownProp(badge, 'status'));
+      const status = formatComboBadgeLabel(badge);
       const scope =
         ownProp(badge, 'auditScope') === 'merchant_wide'
           ? 'Merchant-Wide'

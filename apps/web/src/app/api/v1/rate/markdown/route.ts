@@ -500,6 +500,7 @@ function markdownResponse(
     isNegotiated: boolean;
     isCookieCustomized?: boolean;
     cacheControl?: string;
+    extraHeaders?: Record<string, string>;
   }
 ): NextResponse {
   const safeBody = sanitizeLoneSurrogates(body);
@@ -509,6 +510,15 @@ function markdownResponse(
     const key = baseKeys[i]!;
     if (Object.hasOwn(MARKDOWN_BASE_SUCCESS_HEADERS, key)) {
       setOwnProperty(headers, key, MARKDOWN_BASE_SUCCESS_HEADERS[key]);
+    }
+  }
+  if (options.extraHeaders) {
+    const extraKeys = Object.keys(options.extraHeaders);
+    for (let i = 0; i < extraKeys.length; i += 1) {
+      const key = extraKeys[i]!;
+      if (Object.hasOwn(options.extraHeaders, key) && !UNSAFE_KEYS.has(key)) {
+        setOwnProperty(headers, key, options.extraHeaders[key]);
+      }
     }
   }
   const tokenEstimate = Math.max(1, Math.ceil(safeBody.length / 4));
@@ -695,6 +705,7 @@ export async function GET(request: NextRequest) {
         isCookieCustomized
       );
 
+    let comboRateLimitHeaders: Record<string, string> | undefined;
     if (!isNegotiated) {
       let safeHeaders: Headers;
       try {
@@ -713,6 +724,7 @@ export async function GET(request: NextRequest) {
           {
             ...MARKDOWN_ERROR_HEADERS,
             ...buildRateLimitHeaders(rateLimitCheck),
+            'RateLimit-Policy': '120;w=60',
             'Retry-After': String(Math.max(1, rateLimitCheck.resetSeconds)),
           }
         );
@@ -720,6 +732,10 @@ export async function GET(request: NextRequest) {
       if (cleanPath === '/combo-cart' && searchParams.has('items')) {
         const comboRateLimitCheck =
           markdownComboCartRateLimiter.check(clientRateLimitKey);
+        comboRateLimitHeaders = {
+          ...buildRateLimitHeaders(comboRateLimitCheck),
+          'RateLimit-Policy': '60;w=60',
+        };
         if (!comboRateLimitCheck.allowed) {
           return jsonApiError(
             429,
@@ -727,7 +743,7 @@ export async function GET(request: NextRequest) {
             undefined,
             {
               ...MARKDOWN_ERROR_HEADERS,
-              ...buildRateLimitHeaders(comboRateLimitCheck),
+              ...comboRateLimitHeaders,
               'Retry-After': String(
                 Math.max(1, comboRateLimitCheck.resetSeconds)
               ),
@@ -1338,7 +1354,10 @@ export async function GET(request: NextRequest) {
           },
           {
             status: 400,
-            headers: MARKDOWN_ERROR_HEADERS,
+            headers: {
+              ...MARKDOWN_ERROR_HEADERS,
+              ...(comboRateLimitHeaders ?? {}),
+            },
           }
         );
       }
@@ -1369,7 +1388,10 @@ export async function GET(request: NextRequest) {
           },
           {
             status: 400,
-            headers: MARKDOWN_ERROR_HEADERS,
+            headers: {
+              ...MARKDOWN_ERROR_HEADERS,
+              ...(comboRateLimitHeaders ?? {}),
+            },
           }
         );
       }
@@ -1383,6 +1405,9 @@ export async function GET(request: NextRequest) {
         {
           isNegotiated: false,
           cacheControl: 'public, s-maxage=60, stale-while-revalidate=300',
+          ...(comboRateLimitHeaders
+            ? { extraHeaders: comboRateLimitHeaders }
+            : {}),
         }
       );
     }

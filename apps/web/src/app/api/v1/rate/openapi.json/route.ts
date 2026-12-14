@@ -348,6 +348,15 @@ function mergeMissingSchemaProperties(
   }
 }
 
+function readOwnArray(
+  record: Record<string, unknown>,
+  key: string
+): unknown[] | null {
+  if (!Object.hasOwn(record, key)) return null;
+  const val = record[key];
+  return safeIsArray(val) ? (val as unknown[]) : null;
+}
+
 /**
  * Ensures `/api/v1/rate/openapi.json` stays aligned with `/api/v1/rate/markdown`
  * (including `/deals` filters, price spreads, and `/combo-cart` parity),
@@ -369,36 +378,30 @@ function enrichMarkdownDealsAndComboParity(
       'Renders a token-efficient Markdown representation (`text/markdown; charset=utf-8`) for negotiable public Rate.vn routes (`/`, `/categories`, `/chains`, `/chains/{slug}`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/requests`, `/reviewers/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, `/{category}/{slug}`), plus direct API `/combo-cart` (multi-platform combo cart optimizer plan or usage guide). `/deals` renders verified genuine deals, fake-sale traps, cross-platform price spread leaders, and strict 5-star ratings (`★ X.X/5`, User rating before Expert rating). Backed strictly by cached server loaders and static locale catalogs, and also served via `Accept: text/markdown` content negotiation for public HTML routes.'
     );
 
-    const existingParams = Object.hasOwn(markdownGet, 'parameters')
-      ? markdownGet.parameters
-      : null;
-    if (safeIsArray(existingParams)) {
-      const paramNames = new Set<string>();
-      for (let i = 0; i < existingParams.length; i += 1) {
-        const param = existingParams[i];
-        if (!isPlainRecord(param)) continue;
-        const name = Object.hasOwn(param, 'name') ? param.name : null;
-        if (typeof name === 'string') {
-          paramNames.add(name);
-          if (name === 'path') {
-            setOwnProperty(
-              param,
-              'description',
-              'Canonical public Rate.vn route path or direct API Markdown view to render (e.g. `/`, `/categories`, `/chains`, `/businesses`, `/businesses/cellphones-com-vn`, `/deals`, `/combo-cart`, `/inspect`, `/leaderboard`, `/requests`, `/reviewers/tech-reviewer`, `/compare`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/smartphones/apple-iphone-16-pro-max-256gb`, `/merchants/anker.vn`, `/compare/iphone-16-vs-galaxy-s25`).'
-            );
-          }
+    const existingParams = readOwnArray(markdownGet, 'parameters') ?? [];
+    setOwnProperty(markdownGet, 'parameters', existingParams);
+    const paramNames = new Set<string>();
+    for (let i = 0; i < existingParams.length; i += 1) {
+      const param = existingParams[i];
+      if (!isPlainRecord(param)) continue;
+      const name = Object.hasOwn(param, 'name') ? param.name : null;
+      if (typeof name === 'string') {
+        paramNames.add(name);
+        if (name === 'path') {
+          setOwnProperty(
+            param,
+            'description',
+            'Canonical public Rate.vn route path or direct API Markdown view to render (e.g. `/`, `/categories`, `/chains`, `/businesses`, `/businesses/cellphones-com-vn`, `/deals`, `/combo-cart`, `/inspect`, `/leaderboard`, `/requests`, `/reviewers/tech-reviewer`, `/compare`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/smartphones/apple-iphone-16-pro-max-256gb`, `/merchants/anker.vn`, `/compare/iphone-16-vs-galaxy-s25`).'
+          );
         }
       }
-      for (let i = 0; i < MARKDOWN_PARITY_PARAMETERS.length; i += 1) {
-        const extraParam = MARKDOWN_PARITY_PARAMETERS[i]!;
-        const extraName = String(extraParam.name);
-        if (!paramNames.has(extraName)) {
-          appendItem(
-            existingParams as unknown[],
-            sanitizeOpenApiValue(extraParam, 0)
-          );
-          paramNames.add(extraName);
-        }
+    }
+    for (let i = 0; i < MARKDOWN_PARITY_PARAMETERS.length; i += 1) {
+      const extraParam = MARKDOWN_PARITY_PARAMETERS[i]!;
+      const extraName = String(extraParam.name);
+      if (!paramNames.has(extraName)) {
+        appendItem(existingParams, sanitizeOpenApiValue(extraParam, 0));
+        paramNames.add(extraName);
       }
     }
 

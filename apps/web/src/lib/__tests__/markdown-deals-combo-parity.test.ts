@@ -4,6 +4,7 @@ import {
   normalizeDirectMarkdownApiPath,
   renderComboCartMarkdown,
   renderDealsMarkdown,
+  safeRateCanonicalUrl,
   sanitizeMarkdownCell,
 } from '@/lib/markdown-view';
 import { createHoleWatch } from './sparse-guard';
@@ -63,6 +64,16 @@ function testSanitizeMarkdownCellAndDirectPaths(): void {
     isMarkdownNegotiablePath('/watchlist'),
     false,
     '/watchlist must stay non-negotiable per robots.ts'
+  );
+  assert.equal(
+    safeRateCanonicalUrl('/smartphones/phone_pro'),
+    'https://rate.vn/smartphones/phone_pro',
+    'safeRateCanonicalUrl must preserve underscores in canonical URLs'
+  );
+  assert.equal(
+    safeRateCanonicalUrl('/smartphones/bad|pipe').includes('|'),
+    false,
+    'safeRateCanonicalUrl must strip pipe characters'
   );
 }
 
@@ -339,7 +350,7 @@ function testRenderComboCartMarkdownGuideAndResult(): void {
           dealRadar: {
             verdict: 'genuine_deal',
             savingsPct: 6.2,
-            fakeMarkupPct: null,
+            fakeMarkupPct: 0,
             spreadPct: 12.5,
           },
         },
@@ -359,9 +370,9 @@ function testRenderComboCartMarkdownGuideAndResult(): void {
           offerCount: 3,
           dealRadar: {
             verdict: 'fake_sale_trap',
-            savingsPct: null,
+            savingsPct: 0,
             fakeMarkupPct: 24.5,
-            spreadPct: null,
+            spreadPct: 0,
           },
         },
         {
@@ -380,8 +391,8 @@ function testRenderComboCartMarkdownGuideAndResult(): void {
           offerCount: 0,
           dealRadar: {
             verdict: 'none',
-            savingsPct: null,
-            fakeMarkupPct: null,
+            savingsPct: 0,
+            fakeMarkupPct: 0,
             spreadPct: 18.0,
           },
         },
@@ -448,13 +459,25 @@ function testRenderComboCartMarkdownGuideAndResult(): void {
             storeTotalVnd: 27_130_000,
             items: [],
             trustBadge: {
-              status: 'verified_safe',
-              reason: 'verified',
-              trustScore: 95,
-              riskScore: 5,
-              isOfficial: true,
-              fakeDiscountCount: 0,
-              checkedOfferCount: 20,
+              verifiedSafe: true,
+              badgeCode: 'verified_safe',
+              reasons: [
+                'dosafe_low_risk',
+                'review_risk_clean',
+                'official_store',
+                'combined_trust_high',
+                'active_offers_present',
+                'no_active_fake_discounts',
+              ],
+              failedReasons: [],
+              signals: {
+                dosafeRiskScore: 5,
+                reviewRiskScore: 5,
+                combinedTrustScore: 95,
+                isOfficial: true,
+                offerCount: 20,
+                activeFakeDiscountCount: 0,
+              },
               storeKey: 'cellphones:m1',
               merchantId: 'm1',
               merchantName: 'CellphoneS | Official',
@@ -462,10 +485,7 @@ function testRenderComboCartMarkdownGuideAndResult(): void {
               auditScope: 'merchant_wide',
               cartOfferCount: 2,
               cartFakeDiscountCount: 0,
-            } as unknown as Extract<
-              ComboCartOrchestrationResult,
-              { ok: true }
-            >['data']['merchantBadges'][number],
+            },
           },
         ],
       },
@@ -531,13 +551,25 @@ function testRenderComboCartMarkdownGuideAndResult(): void {
       },
       merchantBadges: [
         {
-          status: 'verified_safe',
-          reason: 'verified',
-          trustScore: 95,
-          riskScore: 5,
-          isOfficial: true,
-          fakeDiscountCount: 0,
-          checkedOfferCount: 20,
+          verifiedSafe: true,
+          badgeCode: 'verified_safe',
+          reasons: [
+            'dosafe_low_risk',
+            'review_risk_clean',
+            'official_store',
+            'combined_trust_high',
+            'active_offers_present',
+            'no_active_fake_discounts',
+          ],
+          failedReasons: [],
+          signals: {
+            dosafeRiskScore: 5,
+            reviewRiskScore: 5,
+            combinedTrustScore: 95,
+            isOfficial: true,
+            offerCount: 20,
+            activeFakeDiscountCount: 0,
+          },
           storeKey: 'cellphones:m1',
           merchantId: 'm1',
           merchantName: 'CellphoneS Official',
@@ -545,10 +577,28 @@ function testRenderComboCartMarkdownGuideAndResult(): void {
           auditScope: 'merchant_wide',
           cartOfferCount: 2,
           cartFakeDiscountCount: 0,
-        } as unknown as Extract<
-          ComboCartOrchestrationResult,
-          { ok: true }
-        >['data']['merchantBadges'][number],
+        },
+        {
+          verifiedSafe: false,
+          badgeCode: null,
+          reasons: [],
+          failedReasons: ['active_fake_discounts_detected'],
+          signals: {
+            dosafeRiskScore: 45,
+            reviewRiskScore: 30,
+            combinedTrustScore: 55,
+            isOfficial: false,
+            offerCount: 10,
+            activeFakeDiscountCount: 2,
+          },
+          storeKey: 'shopee:m3',
+          merchantId: 'm3',
+          merchantName: 'Risky Mall',
+          platform: 'shopee',
+          auditScope: 'cart_only',
+          cartOfferCount: 1,
+          cartFakeDiscountCount: 1,
+        },
       ],
       diagnostics: {
         itemCount: 2,
@@ -578,6 +628,7 @@ function testRenderComboCartMarkdownGuideAndResult(): void {
   assert.ok(md.includes('## Plan B - Multi-Store Optimal'));
   assert.ok(md.includes('## Merchant Trust Audits'));
   assert.ok(md.includes('Verified Safe'));
+  assert.ok(md.includes('High Risk'));
   assert.ok(md.includes('Merchant-Wide'));
   assert.ok(md.includes('[Offer](https://cellphones.com.vn/iphone-16.html)'));
   assert.ok(
@@ -615,9 +666,14 @@ function testRenderComboCartMarkdownGuideAndResult(): void {
     'javascript: offer URL must be stripped'
   );
   assert.equal(
-    md.includes('http://example.com/plaintext-offer'),
+    md.includes('[Offer](http://'),
     false,
     'Plaintext http:// offer URL must be stripped (https:// only)'
+  );
+  assert.equal(
+    md.includes('plaintext-offer'),
+    false,
+    'Plaintext offer path must be omitted when link is rejected'
   );
   assert.equal(
     md.includes('127.0.0.1'),
@@ -644,6 +700,22 @@ function testRenderComboCartMarkdownGuideAndResult(): void {
   assert.ok(clampedMd.includes('- Minimum Merchant Trust: 100/100'));
   assert.ok(clampedMd.includes('- Average Merchant Trust: 0/100'));
 
+  const fractionalTrustMd = renderComboCartMarkdown({
+    locale: 'en',
+    observedAt: FIXED_OBSERVED_AT,
+    result: {
+      ...result,
+      data: {
+        ...result.data,
+        query: { ...result.data.query, minTrust: 0.4 },
+      },
+    },
+  });
+  assert.ok(
+    fractionalTrustMd.includes('- Minimum Merchant Trust: 0.4/100'),
+    'Fractional positive minTrust must be preserved rather than rounded to 0/100'
+  );
+
   const fractionalTrapMd = renderDealsMarkdown({
     locale: 'en',
     observedAt: FIXED_OBSERVED_AT,
@@ -651,22 +723,40 @@ function testRenderComboCartMarkdownGuideAndResult(): void {
       categoryFilter: 'all',
       platformFilter: 'all',
       generatedAt: FIXED_OBSERVED_AT,
-      totalAuditedProducts: 1,
+      totalClustersAnalyzed: 1,
+      totalOffersAnalyzed: 1,
+      totalMerchantsAnalyzed: 1,
       genuineDeals: [],
       fakeSaleTraps: [
         {
-          productId: 'p-frac',
+          id: 'trap-frac',
+          verdict: 'inflated_fake_sale',
+          verdictBadgeVi: 'Fake Sale',
           productSlug: 'frac-item',
           productName: 'Fractional Trap Item',
-          productHref: '/smartphones/frac|pipe',
+          brand: 'Brand',
           categorySlug: 'smartphones',
+          productHref: '/smartphones/frac|pipe',
+          imageUrl: null,
           platform: 'shopee',
+          merchantId: 'm-frac',
           merchantName: 'Seller',
-          currentPrice: 1_000_000,
-          originalPrice: 1_002_000,
+          isOfficialMall: false,
+          merchantRiskScore: 30,
+          offerUrl: 'https://shopee.vn/item/frac',
+          currency: 'VND',
+          priceCurrent: 1_000_000,
+          priceOriginal: 1_002_000,
           marketMedianPrice: 999_000,
+          marketMinPrice: 999_000,
+          marketMaxPrice: 1_000_000,
+          savingsVsMedianVnd: -1_000,
+          savingsVsMedianPct: 0,
+          marketOfferCount: 2,
           claimedDiscountPct: 0.2,
           fakeMarkupPct: 0.1,
+          jreviewsScore10: null,
+          explanationVi: 'Minor markup.',
         },
       ],
       priceSpreadLeaders: [],
