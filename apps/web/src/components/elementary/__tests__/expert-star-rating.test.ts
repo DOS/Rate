@@ -9,6 +9,7 @@ import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import ExpertStarRating from '../ExpertStarRating';
+import RatingRoleIcon from '../RatingRoleIcon';
 import StarRating from '../StarRating';
 import {
   expertScore10ToStars5,
@@ -57,7 +58,8 @@ assert.equal(formatExpertStarsText(6.2, 'en'), '★ 3.1');
 assert.equal(formatExpertStarsText(6.2, 'cs'), '★ 3,1');
 assert.equal(formatExpertStarsText(0, 'vi'), null);
 
-// The component renders stars with the label, and no 10-point number.
+// The component renders borderless inline expert icon + stars with sr-only label
+// and default tooltip, no legacy pill box, and no 10-point number (DOS/Rate#3838).
 for (const [locale, label, stars, aria, forbidden] of [
   ['vi', 'Chuyên gia', '3.1', '3,1 trên 5 sao', ['6,2', '6.2', '/10']],
   ['en', 'Expert', '3.1', '3.1 out of 5 stars', ['6.2', '/10']],
@@ -67,9 +69,31 @@ for (const [locale, label, stars, aria, forbidden] of [
     locale,
     React.createElement(ExpertStarRating, { score10: 6.2 })
   );
+  assert.equal(
+    html.includes('rate-score-badge-expert'),
+    false,
+    `${locale}: ExpertStarRating omits legacy bordered pill box class`
+  );
   assert.ok(
-    html.includes(`<span class="rate-expert-stars-label">${label}</span>`),
-    `${locale}: expert label kept`
+    html.includes('class="rate-expert-stars"'),
+    `${locale}: ExpertStarRating uses borderless inline .rate-expert-stars`
+  );
+  assert.ok(
+    html.includes(`title="${label}"`),
+    `${locale}: ExpertStarRating defaults hover tooltip to localized label "${label}"`
+  );
+  assert.ok(
+    html.includes('class="rate-role-ico is-expert"'),
+    `${locale}: ExpertStarRating renders indigo graduation-cap role icon`
+  );
+  assert.equal(
+    html.includes('rate-role-ico is-expert is-muted'),
+    false,
+    `${locale}: rated ExpertStarRating icon is not muted`
+  );
+  assert.ok(
+    html.includes(`<span class="sr-only">${label}</span>`),
+    `${locale}: expert label kept cleanly in sr-only`
   );
   assert.ok(html.includes('rate-stars-fill'), `${locale}: star icons`);
   assert.ok(html.includes('role="img"'), `${locale}: one image role`);
@@ -92,6 +116,34 @@ for (const [locale, label, stars, aria, forbidden] of [
   }
 }
 
+// RatingRoleIcon renders person silhouette for buyers and graduation cap for experts,
+// with optional muted gray state when unrated (DOS/Rate#3838).
+const userIconHtml = renderToStaticMarkup(
+  React.createElement(RatingRoleIcon, { kind: 'user' })
+);
+assert.ok(userIconHtml.includes('class="rate-role-ico is-user"'));
+assert.ok(userIconHtml.includes('aria-hidden="true"'));
+assert.ok(userIconHtml.includes('width="11" height="11" viewBox="0 0 16 16"'));
+assert.equal(userIconHtml.includes('is-muted'), false);
+
+const mutedUserIconHtml = renderToStaticMarkup(
+  React.createElement(RatingRoleIcon, { kind: 'user', muted: true })
+);
+assert.ok(mutedUserIconHtml.includes('class="rate-role-ico is-user is-muted"'));
+
+const expertIconHtml = renderToStaticMarkup(
+  React.createElement(RatingRoleIcon, { kind: 'expert' })
+);
+assert.ok(expertIconHtml.includes('class="rate-role-ico is-expert"'));
+assert.equal(expertIconHtml.includes('is-muted'), false);
+
+const mutedExpertIconHtml = renderToStaticMarkup(
+  React.createElement(RatingRoleIcon, { kind: 'expert', muted: true })
+);
+assert.ok(
+  mutedExpertIconHtml.includes('class="rate-role-ico is-expert is-muted"')
+);
+
 // No score: the badge shows the caller's text, or nothing at all.
 assert.equal(
   render('en', React.createElement(ExpertStarRating, { score10: null })),
@@ -107,12 +159,12 @@ const emptyHtml = render(
 assert.ok(emptyHtml.includes('Not rated by experts'));
 assert.equal(emptyHtml.includes('rate-stars-fill'), false);
 
-// DOS/Rate#3797: showEmptyStars renders muted gray 5-star tiles with zero fill
-// and accessible empty aria-label across vi, en, and cs.
-for (const [locale, expectedLabel, expectedAria] of [
-  ['vi', 'Chuyên gia', 'Chuyên gia: Chưa có đánh giá'],
-  ['en', 'Expert', 'Expert: No reviews yet'],
-  ['cs', 'Experti', 'Experti: Zatím bez hodnocení'],
+// DOS/Rate#3797, #3838: showEmptyStars renders borderless muted gray icon +
+// 5-star tiles with zero fill and accessible empty aria-label across vi, en, and cs.
+for (const [locale, expectedAria] of [
+  ['vi', 'Chuyên gia: Chưa có đánh giá'],
+  ['en', 'Expert: No reviews yet'],
+  ['cs', 'Experti: Zatím bez hodnocení'],
 ] as const) {
   const emptyStarsHtml = render(
     locale,
@@ -123,23 +175,28 @@ for (const [locale, expectedLabel, expectedAria] of [
     })
   );
   assert.ok(
-    emptyStarsHtml.includes('rate-score-badge-expert') &&
-      emptyStarsHtml.includes('rate-expert-stars') &&
-      emptyStarsHtml.includes('is-empty') &&
-      emptyStarsHtml.includes('bg-canvas!') &&
-      emptyStarsHtml.includes('border-border-subtle!') &&
-      emptyStarsHtml.includes('dark:border-border-strong!') &&
-      emptyStarsHtml.includes('text-fg-secondary!') &&
-      emptyStarsHtml.includes(
-        'dark:[&amp;_.rate-stars-track]:text-fg-muted/65!'
-      ),
-    `${locale}: empty expert stars use muted light and dark semantic badge styling`
+    emptyStarsHtml.includes('class="rate-expert-stars is-empty"'),
+    `${locale}: empty expert stars use borderless inline .rate-expert-stars.is-empty`
+  );
+  for (const forbiddenBoxClass of [
+    'rate-score-badge-expert',
+    'bg-canvas!',
+    'border-border-subtle!',
+    'dark:border-border-strong!',
+  ]) {
+    assert.equal(
+      emptyStarsHtml.includes(forbiddenBoxClass),
+      false,
+      `${locale}: empty expert stars must omit box class "${forbiddenBoxClass}"`
+    );
+  }
+  assert.ok(
+    emptyStarsHtml.includes('class="rate-role-ico is-expert is-muted"'),
+    `${locale}: empty expert stars render muted graduation-cap role icon`
   );
   assert.ok(
-    emptyStarsHtml.includes(
-      `<span class="rate-expert-stars-label" aria-hidden="true">${expectedLabel}</span>`
-    ),
-    `${locale}: empty expert stars keep visible label "${expectedLabel}"`
+    emptyStarsHtml.includes(`title="${expectedAria}"`),
+    `${locale}: empty expert stars expose default hover tooltip "${expectedAria}"`
   );
   assert.ok(
     emptyStarsHtml.includes('rate-stars-track'),

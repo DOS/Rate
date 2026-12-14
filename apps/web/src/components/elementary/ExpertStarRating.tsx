@@ -1,4 +1,5 @@
 import { useTranslations } from 'next-intl';
+import RatingRoleIcon from '@/components/elementary/RatingRoleIcon';
 import StarRating from '@/components/elementary/StarRating';
 import { expertScore10ToStars5 } from '@/lib/rating-display';
 
@@ -23,9 +24,11 @@ export interface ExpertStarRatingProps {
 }
 
 /**
- * An expert score as stars (DOS/Rate#2062): the label "Chuyên gia" and five
- * stars filled to score / 2, so it reads on the same 5-star scale as the
- * buyer rating and is still told apart from it. Never prints the 0-10 number.
+ * An expert score as borderless inline stars (DOS/Rate#2062, #3838): an
+ * indigo graduation-cap role icon followed by five stars filled to score / 2
+ * (with the localized "Chuyên gia" / "Expert" label preserved in sr-only and
+ * default hover tooltip), so it sits cleanly inline beside buyer stars on the
+ * same 5-star scale. Never prints the 0-10 number.
  */
 const CONTROL_CHAR_GLOBAL_RE = /\p{Cc}+/gu;
 const LONE_SURROGATE_GLOBAL_RE =
@@ -63,7 +66,7 @@ export default function ExpertStarRating({
   count,
   size = 'sm',
   variant,
-  compactLabel = false,
+  compactLabel: _compactLabel = false,
   emptyLabel,
   showEmptyStars = false,
   title,
@@ -77,45 +80,27 @@ export default function ExpertStarRating({
   const safeTitle = sanitizeOptionalText(title);
   const safeClassName = sanitizeOptionalText(className);
   const safeTestId = sanitizeOptionalText(testId);
-  const classes = [
-    'rate-score-badge-expert',
-    'rate-expert-stars',
-    safeClassName,
-  ]
+  const expertLabel = sanitizeText(t('expertLabel'));
+  const classes = ['rate-expert-stars', safeClassName]
     .filter(Boolean)
     .join(' ');
 
   if (stars5 == null) {
     if (showEmptyStars === true) {
-      const expertLabel = sanitizeText(t('expertLabel'));
       const emptyReason = safeEmptyLabel ?? sanitizeText(t('empty'));
       const emptyAriaLabel =
         expertLabel && emptyReason
           ? `${expertLabel}: ${emptyReason}`
           : emptyReason || expertLabel;
-      const emptyClasses = [
-        classes,
-        'is-empty',
-        'bg-canvas!',
-        'border-border-subtle!',
-        'dark:border-border-strong!',
-        'text-fg-secondary!',
-        'font-semibold!',
-        'dark:[&_.rate-stars-track]:text-fg-muted/65!',
-      ]
-        .filter(Boolean)
-        .join(' ');
+      const emptyTitle = safeTitle ?? (emptyAriaLabel || undefined);
+      const emptyClasses = [classes, 'is-empty'].filter(Boolean).join(' ');
       return (
         <span
           className={emptyClasses}
-          title={safeTitle}
+          title={emptyTitle}
           data-testid={safeTestId}
         >
-          {!compactLabel && (
-            <span className="rate-expert-stars-label" aria-hidden="true">
-              {expertLabel}
-            </span>
-          )}
+          <RatingRoleIcon kind="expert" muted />
           <StarRating
             value={null}
             size={safeSize}
@@ -129,22 +114,25 @@ export default function ExpertStarRating({
         </span>
       );
     }
+    const emptyTextTitle = safeTitle ?? (expertLabel || undefined);
     return safeEmptyLabel ? (
-      <span className={classes} title={safeTitle} data-testid={safeTestId}>
-        {safeEmptyLabel}
+      <span
+        className={[classes, 'is-empty'].filter(Boolean).join(' ')}
+        title={emptyTextTitle}
+        data-testid={safeTestId}
+      >
+        <RatingRoleIcon kind="expert" muted />
+        <span>{safeEmptyLabel}</span>
         {safeTitle && <span className="sr-only">. {safeTitle}</span>}
       </span>
     ) : null;
   }
+
+  const ratedTitle = safeTitle ?? (expertLabel || undefined);
   return (
-    <span className={classes} title={safeTitle} data-testid={safeTestId}>
-      {compactLabel ? (
-        <span className="sr-only">{sanitizeText(t('expertLabel'))}</span>
-      ) : (
-        <span className="rate-expert-stars-label">
-          {sanitizeText(t('expertLabel'))}
-        </span>
-      )}
+    <span className={classes} title={ratedTitle} data-testid={safeTestId}>
+      <RatingRoleIcon kind="expert" />
+      {expertLabel && <span className="sr-only">{expertLabel}</span>}
       <StarRating
         value={stars5}
         count={count}

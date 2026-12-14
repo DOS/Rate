@@ -340,16 +340,28 @@ function main() {
       /\/\s*10\b|8[.,]8|8[.,]2/,
       `${locale}: sticky header must never leak /10 or raw 10-point values`
     );
-    // Expert label must remain visibly displayed (not sr-only) beside expert stars.
+    // Expert rating uses borderless graduation-cap role icon + sr-only label +
+    // hover tooltip with zero legacy pill box (DOS/Rate#3838).
     const expectedExpertLabel =
       locale === 'vi' ? 'Chuyên gia' : locale === 'cs' ? 'Experti' : 'Expert';
-    assert.ok(
-      visibleStickyHtml.includes(`>${expectedExpertLabel}<`),
-      `${locale}: sticky header must render visible "${expectedExpertLabel}" label`
+    assert.equal(
+      visibleStickyHtml.includes('rate-score-badge-expert'),
+      false,
+      `${locale}: sticky header must omit legacy .rate-score-badge-expert pill box`
     );
     assert.ok(
-      !visibleStickyHtml.includes(`class="sr-only">${expectedExpertLabel}<`),
-      `${locale}: sticky header expert label must not be hidden with sr-only`
+      visibleStickyHtml.includes('class="rate-role-ico is-expert"'),
+      `${locale}: sticky header must render expert role icon`
+    );
+    assert.ok(
+      visibleStickyHtml.includes(`title="${expectedExpertLabel}"`),
+      `${locale}: sticky header must expose "${expectedExpertLabel}" hover tooltip`
+    );
+    assert.ok(
+      visibleStickyHtml.includes(
+        `<span class="sr-only">${expectedExpertLabel}</span>`
+      ),
+      `${locale}: sticky header must preserve "${expectedExpertLabel}" label in sr-only`
     );
   }
 
