@@ -119,6 +119,173 @@ function getVerdictBadgeStyle(verdict: DiscountVerdictType): {
   }
 }
 
+const STABLE_MERCHANT_VERDICTS: ReadonlySet<string> = new Set([
+  'normal_price',
+  'normal',
+  'stable',
+  'insufficient_data',
+  '',
+]);
+
+const FAKE_MERCHANT_VERDICTS: ReadonlySet<string> = new Set([
+  'fake_discount',
+  'inflated',
+]);
+
+const DEAL_MERCHANT_VERDICTS: ReadonlySet<string> = new Set([
+  'genuine_deal',
+  'real_deal',
+  'historic_low',
+]);
+
+export function isStableMerchantVerdict(
+  verdict: string | null | undefined
+): boolean {
+  const normalized =
+    typeof verdict === 'string' ? verdict.trim().toLowerCase() : '';
+  return STABLE_MERCHANT_VERDICTS.has(normalized);
+}
+
+export function isNotableMerchantVerdict(
+  verdict: string | null | undefined
+): boolean {
+  return !isStableMerchantVerdict(verdict);
+}
+
+function normalizeDiscountVerdict(
+  verdict: string | null | undefined
+): DiscountVerdictType {
+  const normalized =
+    typeof verdict === 'string' ? verdict.trim().toLowerCase() : '';
+  if (FAKE_MERCHANT_VERDICTS.has(normalized)) return 'fake_discount';
+  if (normalized === 'suspicious_discount') return 'suspicious_discount';
+  if (DEAL_MERCHANT_VERDICTS.has(normalized)) return 'genuine_deal';
+  return 'normal_price';
+}
+
+function getMerchantVerdictPriority(
+  verdict: string | null | undefined
+): number {
+  const normalized =
+    typeof verdict === 'string' ? verdict.trim().toLowerCase() : '';
+  if (FAKE_MERCHANT_VERDICTS.has(normalized)) return 0;
+  if (normalized === 'suspicious_discount') return 1;
+  if (DEAL_MERCHANT_VERDICTS.has(normalized)) return 2;
+  if (!STABLE_MERCHANT_VERDICTS.has(normalized)) return 3;
+  return 4;
+}
+
+function normalizedFinitePositivePrice(price: unknown): number {
+  const num = Number(price);
+  if (!Number.isFinite(num) || num <= 0 || num > MAX_VALID_VND_PRICE) {
+    return Number.POSITIVE_INFINITY;
+  }
+  return num;
+}
+
+function normalizedMerchantAuditStoreKey(oa: OfferDiscountAnalysis): string {
+  const platform =
+    typeof oa.platform === 'string' ? oa.platform.trim().toLowerCase() : '';
+  const merchant =
+    typeof oa.merchant_name === 'string'
+      ? oa.merchant_name.trim().toLowerCase().replace(/\s+/g, ' ')
+      : '';
+  if (!platform && !merchant) {
+    return `id::${String(oa.product_id ?? '')}`;
+  }
+  return `${platform}::${merchant}`;
+}
+
+function compareMerchantOfferAnalyses(
+  a: OfferDiscountAnalysis,
+  b: OfferDiscountAnalysis
+): number {
+  const prioDiff =
+    getMerchantVerdictPriority(a.verdict) -
+    getMerchantVerdictPriority(b.verdict);
+  if (prioDiff !== 0) return prioDiff;
+
+  const priceA = normalizedFinitePositivePrice(a.price_current);
+  const priceB = normalizedFinitePositivePrice(b.price_current);
+  if (priceA !== priceB) return priceA < priceB ? -1 : 1;
+
+  const obsA = Number.isFinite(Number(a.observation_count))
+    ? Number(a.observation_count)
+    : 0;
+  const obsB = Number.isFinite(Number(b.observation_count))
+    ? Number(b.observation_count)
+    : 0;
+  if (obsB !== obsA) return obsB - obsA;
+
+  return String(a.product_id ?? '').localeCompare(String(b.product_id ?? ''));
+}
+
+export function deduplicateMerchantOfferAnalyses(
+  analyses: readonly OfferDiscountAnalysis[]
+): OfferDiscountAnalysis[] {
+  const byStore = new Map<string, OfferDiscountAnalysis>();
+  for (const oa of analyses) {
+    if (!oa || typeof oa !== 'object') continue;
+    const key = normalizedMerchantAuditStoreKey(oa);
+    const existing = byStore.get(key);
+    if (!existing || compareMerchantOfferAnalyses(oa, existing) < 0) {
+      byStore.set(key, oa);
+    }
+  }
+  return Array.from(byStore.values()).sort(compareMerchantOfferAnalyses);
+}
+
+export function hasNotableMerchantAuditVerdict(
+  analyses: readonly OfferDiscountAnalysis[]
+): boolean {
+  return analyses.some((oa) => isNotableMerchantVerdict(oa.verdict));
+}
+
+export function formatMerchantHistoricalRange(params: {
+  minPrice: unknown;
+  maxPrice: unknown;
+  medianPrice?: unknown;
+  currency?: string | null;
+  locale?: string | null;
+  categorySlug?: string | null;
+}): string {
+  const { minPrice, maxPrice, medianPrice, currency, locale, categorySlug } =
+    params;
+  const resolvedCurrency = resolveListingPriceCurrency({
+    categorySlug,
+    currency,
+  });
+  const toValidPrice = (raw: unknown): number | null => {
+    const num = Number(raw);
+    if (!Number.isFinite(num) || num <= 0 || num > MAX_VALID_VND_PRICE) {
+      return null;
+    }
+    const sanitized = sanitizeCurrencyPriceValue(num, resolvedCurrency);
+    return sanitized > 0 ? sanitized : null;
+  };
+  const fmt = (val: number) =>
+    formatPriceHistoryVnd(val, locale, resolvedCurrency, categorySlug);
+
+  const min = toValidPrice(minPrice);
+  const max = toValidPrice(maxPrice);
+
+  if (min != null && max != null) {
+    const low = Math.min(min, max);
+    const high = Math.max(min, max);
+    const lowText = fmt(low);
+    const highText = fmt(high);
+    if (low === high || lowText === highText) {
+      return lowText;
+    }
+    return `${lowText} - ${highText}`;
+  }
+  if (min != null) return fmt(min);
+  if (max != null) return fmt(max);
+  const median = toValidPrice(medianPrice);
+  if (median != null) return fmt(median);
+  return '-';
+}
+
 const PRICE_HISTORY_CONTROL_CHARS_RE = /\p{Cc}+/gu;
 
 export function formatPriceHistoryVnd(
@@ -457,6 +624,7 @@ export default function PriceHistorySection({
   const formatCompactVnd = (p: unknown, loc?: string | null) =>
     formatCompactPriceHistoryVnd(p, loc, sectionCurrency);
   const storeFilterLabelId = useId();
+  const auditHeadingId = useId();
   const [selectedProductId, setSelectedProductId] = useState<string>('ALL');
   const [timeRange, setTimeRange] = useState<TimeRangeKey>('all');
   const [activePointIndex, setActivePointIndex] = useState<number | null>(null);
@@ -465,6 +633,46 @@ export default function PriceHistorySection({
     () => Object.values(history.byOffer),
     [history.byOffer]
   );
+
+  const deduplicatedMerchantOffers = useMemo<OfferDiscountAnalysis[]>(
+    () => deduplicateMerchantOfferAnalyses(offerAnalyses),
+    [offerAnalyses]
+  );
+
+  const hasNotableVerdict = useMemo<boolean>(
+    () => hasNotableMerchantAuditVerdict(deduplicatedMerchantOffers),
+    [deduplicatedMerchantOffers]
+  );
+
+  const auditSummaryCounts = useMemo(() => {
+    let fakeCount = 0;
+    let suspiciousCount = 0;
+    let dealCount = 0;
+    for (const oa of deduplicatedMerchantOffers) {
+      const norm =
+        typeof oa.verdict === 'string' ? oa.verdict.trim().toLowerCase() : '';
+      if (FAKE_MERCHANT_VERDICTS.has(norm)) fakeCount += 1;
+      else if (norm === 'suspicious_discount') suspiciousCount += 1;
+      else if (DEAL_MERCHANT_VERDICTS.has(norm)) dealCount += 1;
+    }
+    return { fakeCount, suspiciousCount, dealCount };
+  }, [deduplicatedMerchantOffers]);
+
+  const [isAuditOpen, setIsAuditOpen] = useState<boolean>(hasNotableVerdict);
+  const [prevAuditKey, setPrevAuditKey] = useState<{
+    byOffer: MasterProductPriceHistorySummary['byOffer'];
+    hasNotableVerdict: boolean;
+  }>({
+    byOffer: history.byOffer,
+    hasNotableVerdict,
+  });
+  if (
+    prevAuditKey.byOffer !== history.byOffer ||
+    prevAuditKey.hasNotableVerdict !== hasNotableVerdict
+  ) {
+    setPrevAuditKey({ byOffer: history.byOffer, hasNotableVerdict });
+    setIsAuditOpen(hasNotableVerdict);
+  }
 
   // Filter history.points once to valid positive prices and parseable timestamps
   const validPoints = useMemo<PriceHistoryPoint[]>(() => {
@@ -1785,116 +1993,250 @@ export default function PriceHistorySection({
         </div>
       )}
 
-      {/* Per-Merchant Fake Discount Detector Cards */}
-      <div>
-        <h3 className="mt-[0px]! mb-[12px]! flex items-center gap-[8px] text-[15px]! leading-[1.35]! font-bold! text-fg-primary!">
-          <BsSearch aria-hidden="true" />{' '}
-          {t('priceHistoryMerchantAuditHeading')}
-        </h3>
-        <div className="grid grid-cols-1 gap-[12px] md:grid-cols-2">
-          {offerAnalyses.map((oa) => {
-            const style = getVerdictBadgeStyle(oa.verdict);
-            return (
-              <Card key={oa.product_id} className="h-full p-[12px]">
-                <div className="mb-[8px] flex items-start justify-between gap-[8px]">
-                  <div className="flex flex-wrap items-center gap-[8px]">
-                    <Badge variant="brand" className="uppercase">
-                      {oa.platform}
-                    </Badge>
-                    <span className="text-[13px] font-bold text-fg-primary">
-                      <ContentText text={oa.merchant_name} locale={locale} />
-                    </span>
-                  </div>
-                  <Badge variant={style.variant}>
-                    <style.icon aria-hidden="true" />
-                    {discountVerdictCopy(tVerdict, oa, locale).label}
+      {/* Per-Merchant Price Integrity Compact Deduplicated Table (#3879) */}
+      {deduplicatedMerchantOffers.length > 0 && (
+        <details
+          open={isAuditOpen}
+          onToggle={(e) => {
+            const nextOpen = e.currentTarget.open;
+            if (nextOpen !== isAuditOpen) {
+              setIsAuditOpen(nextOpen);
+            }
+          }}
+          data-testid="merchant-price-audit-details"
+          className="rounded-[14px] border-[1px] border-solid border-border-subtle bg-surface"
+        >
+          <summary className="cursor-pointer p-[12px]">
+            <span className="inline-flex flex-wrap items-center gap-[8px]">
+              <span
+                id={auditHeadingId}
+                className="flex items-center gap-[8px] text-[15px]! leading-[1.35]! font-bold! text-fg-primary!"
+              >
+                <BsSearch aria-hidden="true" />{' '}
+                {t('priceHistoryMerchantAuditHeading')}
+              </span>
+              {!hasNotableVerdict ? (
+                <Badge variant="secondary">
+                  {t('priceHistoryAuditSummaryStable', {
+                    count: deduplicatedMerchantOffers.length,
+                  })}
+                </Badge>
+              ) : (
+                <>
+                  <Badge variant="default">
+                    {t('priceHistoryAuditStoreCount', {
+                      count: deduplicatedMerchantOffers.length,
+                    })}
                   </Badge>
-                </div>
-
-                <div className="mb-[8px] flex flex-wrap items-baseline gap-[12px]">
-                  <div>
-                    <span className="text-[13px] text-fg-secondary">
-                      {t('priceHistoryCurrentPriceLabel')}{' '}
-                    </span>
-                    <span className="rate-tabular font-bold text-ink-danger">
-                      {formatVnd(oa.price_current, locale)}
-                    </span>
-                  </div>
-                  {oa.price_original && (
-                    <div>
-                      <span className="text-[13px] text-fg-secondary">
-                        {t('priceHistoryStrikethroughLabel')}{' '}
-                      </span>
-                      <span className="rate-tabular text-[13px] text-fg-secondary line-through">
-                        {formatVnd(oa.price_original, locale)}
-                      </span>
-                      <Badge variant="default" className="ml-[4px]">
-                        {t('priceHistoryClaimedPctBadge', {
-                          pct: formatPlainPercent(
-                            oa.claimed_discount_pct,
-                            locale
-                          ),
-                        })}
-                      </Badge>
-                    </div>
+                  {auditSummaryCounts.fakeCount > 0 && (
+                    <Badge variant="danger">
+                      {t('priceHistoryAuditSummaryFake', {
+                        count: auditSummaryCounts.fakeCount,
+                      })}
+                    </Badge>
                   )}
-                </div>
+                  {auditSummaryCounts.suspiciousCount > 0 && (
+                    <Badge variant="warning">
+                      {t('priceHistoryAuditSummarySuspicious', {
+                        count: auditSummaryCounts.suspiciousCount,
+                      })}
+                    </Badge>
+                  )}
+                  {auditSummaryCounts.dealCount > 0 && (
+                    <Badge variant="success">
+                      {t('priceHistoryAuditSummaryDeal', {
+                        count: auditSummaryCounts.dealCount,
+                      })}
+                    </Badge>
+                  )}
+                </>
+              )}
+            </span>
+          </summary>
 
-                <div className="mb-[8px] flex flex-wrap gap-[12px] text-[13px] text-fg-secondary">
-                  <span>
-                    {t('priceHistoryMedianLabel')}{' '}
-                    <strong className="text-fg-primary">
-                      {formatVnd(oa.historical_median_price, locale)}
-                    </strong>
-                  </span>
-                  <span>
-                    {t('priceHistoryMinLabel')}{' '}
-                    <strong className="text-fg-primary">
-                      {formatVnd(oa.historical_min_price, locale)}
-                    </strong>
-                  </span>
-                  <span>
-                    {t('priceHistoryMaxLabel')}{' '}
-                    <strong className="text-fg-primary">
-                      {formatVnd(oa.historical_max_price, locale)}
-                    </strong>
-                  </span>
-                  {(() => {
-                    const offerOmnibus = omnibusByOffer.get(oa.product_id);
-                    if (
-                      !offerOmnibus ||
-                      offerOmnibus.priorFloorPriceVnd == null ||
-                      (offerOmnibus.windowStatus !== 'omnibus_30d_certified' &&
-                        offerOmnibus.windowStatus !== 'partial_window')
-                    ) {
-                      return null;
-                    }
-                    const floorFormatted = formatVnd(
-                      offerOmnibus.priorFloorPriceVnd,
-                      locale
-                    );
-                    return (
-                      <span className="font-medium text-fg-primary">
-                        {offerOmnibus.windowStatus === 'omnibus_30d_certified'
-                          ? tOmnibus('oOk')
-                          : tOmnibus('oPart', {
-                              days: offerOmnibus.windowDaysUsed,
-                            })}
-                        {': '}
-                        <strong>{floorFormatted}</strong>
-                      </span>
-                    );
-                  })()}
-                </div>
+          <div
+            className="overflow-x-auto border-t-[1px] border-solid border-border-subtle"
+            // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a scrollable region must be focusable
+            tabIndex={0}
+            role="region"
+            aria-labelledby={auditHeadingId}
+          >
+            <table className="w-full text-left text-[13px]">
+              <thead>
+                <tr className="bg-elevated text-fg-secondary">
+                  <th scope="col" className="p-[12px]">
+                    {t('priceHistoryAuditColStore')}
+                  </th>
+                  <th scope="col" className="p-[12px]">
+                    {t('priceHistoryAuditColPrice')}
+                  </th>
+                  <th scope="col" className="p-[12px]">
+                    {t('priceHistoryAuditColRange')}
+                  </th>
+                  <th scope="col" className="p-[12px]">
+                    {t('priceHistoryAuditColVerdict')}
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {deduplicatedMerchantOffers.map((oa) => {
+                  const normalizedVerdict = normalizeDiscountVerdict(
+                    oa.verdict
+                  );
+                  const style = getVerdictBadgeStyle(normalizedVerdict);
+                  const verdictAnalysis =
+                    oa.verdict === normalizedVerdict
+                      ? oa
+                      : { ...oa, verdict: normalizedVerdict };
+                  const verdictCopy = discountVerdictCopy(
+                    tVerdict,
+                    verdictAnalysis,
+                    locale
+                  );
+                  const isStable = isStableMerchantVerdict(oa.verdict);
 
-                <p className="mb-[0px]! text-[13px]! leading-snug! text-fg-secondary!">
-                  {discountVerdictCopy(tVerdict, oa, locale).explanation}
-                </p>
-              </Card>
-            );
-          })}
-        </div>
-      </div>
+                  const rawCurrent = Number(oa.price_current);
+                  const sanitizedCurrent =
+                    Number.isFinite(rawCurrent) &&
+                    rawCurrent > 0 &&
+                    rawCurrent <= MAX_VALID_VND_PRICE
+                      ? sanitizeCurrencyPriceValue(rawCurrent, sectionCurrency)
+                      : 0;
+
+                  const rawOriginal = Number(oa.price_original);
+                  const sanitizedOriginal =
+                    Number.isFinite(rawOriginal) &&
+                    rawOriginal > 0 &&
+                    rawOriginal <= MAX_VALID_VND_PRICE
+                      ? sanitizeCurrencyPriceValue(rawOriginal, sectionCurrency)
+                      : 0;
+                  const showStrikethrough =
+                    sanitizedOriginal > 0 &&
+                    sanitizedCurrent > 0 &&
+                    sanitizedOriginal > sanitizedCurrent;
+                  const rawClaimedPct = Number(oa.claimed_discount_pct);
+                  const showClaimedPct =
+                    Number.isFinite(rawClaimedPct) &&
+                    rawClaimedPct > 0 &&
+                    rawClaimedPct <= 100;
+
+                  const rangeText = formatMerchantHistoricalRange({
+                    minPrice: oa.historical_min_price,
+                    maxPrice: oa.historical_max_price,
+                    medianPrice: oa.historical_median_price,
+                    currency: sectionCurrency,
+                    locale,
+                    categorySlug,
+                  });
+
+                  const offerOmnibus = omnibusByOffer.get(oa.product_id);
+                  const rawMin = Number(oa.historical_min_price);
+                  const sanitizedMin =
+                    Number.isFinite(rawMin) &&
+                    rawMin > 0 &&
+                    rawMin <= MAX_VALID_VND_PRICE
+                      ? sanitizeCurrencyPriceValue(rawMin, sectionCurrency)
+                      : 0;
+                  const omnibusFloorRaw =
+                    offerOmnibus &&
+                    offerOmnibus.priorFloorPriceVnd != null &&
+                    (offerOmnibus.windowStatus === 'omnibus_30d_certified' ||
+                      offerOmnibus.windowStatus === 'partial_window')
+                      ? sanitizeCurrencyPriceValue(
+                          offerOmnibus.priorFloorPriceVnd,
+                          sectionCurrency
+                        )
+                      : 0;
+                  const showOmnibusFloor =
+                    omnibusFloorRaw > 0 &&
+                    omnibusFloorRaw !== sanitizedCurrent &&
+                    omnibusFloorRaw !== sanitizedMin;
+
+                  return (
+                    <tr
+                      key={oa.product_id}
+                      className="border-t-[1px] border-solid border-border-subtle"
+                    >
+                      <td className="p-[12px]">
+                        <div className="flex flex-wrap items-center gap-[8px]">
+                          <Badge variant="brand" className="uppercase">
+                            {oa.platform}
+                          </Badge>
+                          <strong className="text-fg-primary">
+                            <ContentText
+                              text={oa.merchant_name}
+                              locale={locale}
+                            />
+                          </strong>
+                        </div>
+                      </td>
+                      <td className="p-[12px]">
+                        <div className="flex flex-wrap items-center gap-[8px]">
+                          <span className="rate-tabular font-bold text-ink-danger">
+                            {formatVnd(oa.price_current, locale)}
+                          </span>
+                          {isUnavailId(oa.product_id) && (
+                            <Badge variant="secondary">
+                              {t('offersDiscontinuedBadge')}
+                            </Badge>
+                          )}
+                          {showStrikethrough && (
+                            <>
+                              <span className="text-fg-secondary line-through">
+                                {formatVnd(oa.price_original, locale)}
+                              </span>
+                              {showClaimedPct && (
+                                <Badge variant="default">
+                                  {t('priceHistoryClaimedPctBadge', {
+                                    pct: formatPlainPercent(
+                                      rawClaimedPct,
+                                      locale
+                                    ),
+                                  })}
+                                </Badge>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      </td>
+                      <td className="p-[12px]">
+                        <span className="rate-tabular text-fg-primary">
+                          {rangeText}
+                        </span>
+                        {showOmnibusFloor && offerOmnibus && (
+                          <div className="text-fg-secondary">
+                            {offerOmnibus.windowStatus ===
+                            'omnibus_30d_certified'
+                              ? tOmnibus('oOk')
+                              : tOmnibus('oPart', {
+                                  days: offerOmnibus.windowDaysUsed,
+                                })}
+                            {': '}
+                            <strong className="text-fg-primary">
+                              {formatVnd(omnibusFloorRaw, locale)}
+                            </strong>
+                          </div>
+                        )}
+                      </td>
+                      <td className="p-[12px]">
+                        <Badge variant={style.variant}>
+                          <style.icon aria-hidden="true" />
+                          {verdictCopy.label}
+                        </Badge>
+                        {!isStable && verdictCopy.explanation && (
+                          <p className="mt-[4px]! mb-[0px]! text-[13px]! leading-snug! text-fg-secondary!">
+                            {verdictCopy.explanation}
+                          </p>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      )}
     </Card>
   );
 }
