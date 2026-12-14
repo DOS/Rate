@@ -30,7 +30,7 @@ import {
   formatNumber,
   hasListingUnitSuffix,
 } from '@/lib/locale-format';
-import { resolveListingPriceCurrency } from '@/lib/rate-domain';
+import { resolveListingPriceCurrency } from '@/lib/rate-domain-shell';
 import { toFormatLocale } from '@/lib/locale-format';
 import type { SupportedRateLocale } from '@/lib/rate-i18n';
 import {

@@ -9,7 +9,7 @@ import {
   type RadarSignal,
 } from '@/lib/deal-radar-format';
 import { escapeCsvCell } from '@/lib/csv-safe';
-import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain';
+import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain-shell';
 import {
   computeEffectivePrice,
   INSTALLMENT_TERMS,
