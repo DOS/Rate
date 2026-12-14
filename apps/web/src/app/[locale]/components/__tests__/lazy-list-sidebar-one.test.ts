@@ -253,6 +253,11 @@ describe('LazyListSidebarOne code-splitting & SSR facade (DOS/Rate#3974)', () =>
     );
     assert.match(
       sidebarSrc,
+      /const handleEarlyClose = \(\) => \{\s*closeDrawer\(\);\s*\};/,
+      'list-sidebar-one.tsx early close listener must invoke closeDrawer() to restore trigger focus'
+    );
+    assert.match(
+      sidebarSrc,
       /addEventListener\('close',\s*handleEarlyClose\)/,
       'list-sidebar-one.tsx must bind early close listener in layout effect'
     );

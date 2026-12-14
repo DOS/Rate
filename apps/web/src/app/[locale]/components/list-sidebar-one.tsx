@@ -1,5 +1,6 @@
 'use client';
 import React, {
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -780,41 +781,7 @@ export default function ListSidebarOne({
     }
     setDrawerOpen(true);
   }, [shouldOpenDrawerInitially]);
-  // Promote the native <dialog> into the modal top layer before paint so
-  // lazy-mounted drawer opens move focus inside #filterSlider immediately.
-  // Also listen for an early Escape/close before Sheet's passive effect binds.
-  useIsomorphicLayoutEffect(() => {
-    if (!drawerOpen || typeof document === 'undefined') return;
-    let attachedDialog: HTMLDialogElement | null = null;
-    const handleEarlyClose = () => {
-      setDrawerOpen(false);
-    };
-    try {
-      const dialog = document.getElementById('filterSlider');
-      if (
-        dialog &&
-        dialog.isConnected &&
-        typeof HTMLDialogElement !== 'undefined' &&
-        dialog instanceof HTMLDialogElement
-      ) {
-        attachedDialog = dialog;
-        dialog.addEventListener('close', handleEarlyClose);
-        if (!dialog.open && typeof dialog.showModal === 'function') {
-          dialog.showModal();
-        }
-      }
-    } catch {
-      // Fall through to Sheet's useNativeModalDialog effect if showModal fails.
-    }
-    return () => {
-      try {
-        attachedDialog?.removeEventListener('close', handleEarlyClose);
-      } catch {
-        // Ignore listener cleanup errors if dialog is detached.
-      }
-    };
-  }, [drawerOpen]);
-  const closeDrawer = () => {
+  const closeDrawer = useCallback(() => {
     setDrawerOpen(false);
     // Restore focus to the trigger after the modal Sheet unmounts.
     try {
@@ -828,7 +795,53 @@ export default function ListSidebarOne({
     } catch {
       // Ignore if requestAnimationFrame is unavailable.
     }
-  };
+  }, []);
+  // Promote the native <dialog> into the modal top layer before paint so
+  // lazy-mounted drawer opens move focus inside #filterSlider immediately.
+  // Also preserve trigger focus restoration on Escape/close when mounted
+  // lazily from the SSR facade trigger.
+  useIsomorphicLayoutEffect(() => {
+    if (!drawerOpen || typeof document === 'undefined') return;
+    let attachedDialog: HTMLDialogElement | null = null;
+    const handleEarlyClose = () => {
+      closeDrawer();
+    };
+    try {
+      const dialog = document.getElementById('filterSlider');
+      if (
+        dialog &&
+        dialog.isConnected &&
+        typeof HTMLDialogElement !== 'undefined' &&
+        dialog instanceof HTMLDialogElement
+      ) {
+        attachedDialog = dialog;
+        dialog.addEventListener('close', handleEarlyClose);
+        if (!dialog.open && typeof dialog.showModal === 'function') {
+          if (
+            drawerTriggerRef.current &&
+            (!document.activeElement ||
+              document.activeElement === document.body)
+          ) {
+            try {
+              drawerTriggerRef.current.focus({ preventScroll: true });
+            } catch {
+              // Ignore focus errors if trigger is not focusable.
+            }
+          }
+          dialog.showModal();
+        }
+      }
+    } catch {
+      // Fall through to Sheet's useNativeModalDialog effect if showModal fails.
+    }
+    return () => {
+      try {
+        attachedDialog?.removeEventListener('close', handleEarlyClose);
+      } catch {
+        // Ignore listener cleanup errors if dialog is detached.
+      }
+    };
+  }, [drawerOpen, closeDrawer]);
   const handleDrawerOpenChange = (nextOpen: boolean) => {
     if (nextOpen) {
       openDrawer();
