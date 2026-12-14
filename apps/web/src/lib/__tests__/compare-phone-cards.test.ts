@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 const read = (rel: string) =>
   readFileSync(new URL(rel, import.meta.url), 'utf8');
 const workspace = read('../../components/compare/CompareWorkspace.tsx');
-const scss = read('../../app/style/scss/style.scss');
+const scss = read('../../app/style/responsive-table.css');
 
 const strip = workspace.slice(
   workspace.lastIndexOf(

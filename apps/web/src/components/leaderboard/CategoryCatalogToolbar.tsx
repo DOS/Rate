@@ -1,5 +1,6 @@
 'use client';
 
+import '@/components/elementary/export-menu.css';
 import { useMemo, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import { IntentLink } from '@/components/elementary/IntentLink';

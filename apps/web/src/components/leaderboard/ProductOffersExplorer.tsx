@@ -1,5 +1,6 @@
 'use client';
 
+import '@/app/style/responsive-table.css';
 import { useMemo, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import {

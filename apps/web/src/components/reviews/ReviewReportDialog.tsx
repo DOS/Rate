@@ -7,6 +7,8 @@ import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
 import type { ReviewReportReason } from '@/lib/rate-domain';
 import { REVIEW_REPORT_OPTION_COPY } from '@/lib/review-display';
+import { cn } from '@/lib/utils';
+import styles from './ReviewReportDialog.module.css';
 
 export interface ReportReasonDialogProps {
   dialogId: string;
@@ -42,7 +44,7 @@ export function ReportReasonDialog({
       id={dialogId}
       aria-labelledby={titleId}
       aria-describedby={descId}
-      className="rate-report-dialog"
+      className={cn('rate-report-dialog', styles.dialog)}
       data-testid="review-report-dialog"
     >
       <div className="mb-[8px] flex items-center justify-between gap-[8px]">
@@ -65,7 +67,10 @@ export function ReportReasonDialog({
       </div>
       <p
         id={descId}
-        className="rate-report-dialog-desc mb-[12px]! text-[13px]!"
+        className={cn(
+          'rate-report-dialog-desc mb-[12px]! text-[13px]!',
+          styles.dialogDesc
+        )}
       >
         {t('reportDialogDesc')}
       </p>
@@ -86,7 +91,12 @@ export function ReportReasonDialog({
               return (
                 <div
                   key={opt.reason}
-                  className={`rate-report-option${isSelected ? ' is-selected' : ''}`}
+                  className={cn(
+                    'rate-report-option',
+                    styles.option,
+                    isSelected && 'is-selected',
+                    isSelected && styles.optionSelected
+                  )}
                 >
                   <input
                     ref={idx === 0 ? firstRadioRef : undefined}
@@ -108,7 +118,10 @@ export function ReportReasonDialog({
                     </label>
                     <span
                       id={optDescId}
-                      className="rate-report-option-desc block text-[13px]"
+                      className={cn(
+                        'rate-report-option-desc block text-[13px]',
+                        styles.optionDesc
+                      )}
                     >
                       {t(opt.descKey)}
                     </span>

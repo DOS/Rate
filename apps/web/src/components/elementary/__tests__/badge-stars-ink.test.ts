@@ -8,14 +8,14 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const styleDir = join(
-  dirname(fileURLToPath(import.meta.url)),
-  '../../../app/style/scss'
-);
+const here = dirname(fileURLToPath(import.meta.url));
+const styleDir = join(here, '../../../app/style/scss');
 const tailwindCss = readFileSync(join(styleDir, '..', 'tailwind.css'), 'utf8');
 const custom = readFileSync(join(styleDir, '_custom.scss'), 'utf8');
-const style = readFileSync(join(styleDir, 'style.scss'), 'utf8');
-const theme = readFileSync(join(styleDir, '_theme.scss'), 'utf8');
+const versusExpertBadge = readFileSync(
+  join(here, '../../compare/versus-expert-badge.css'),
+  'utf8'
+);
 
 function luminance(hex: string): number {
   const channel = (i: number) => {
@@ -32,16 +32,22 @@ function contrast(a: string, b: string): number {
 // 1. The value inherits the badge ink, after the page-ink default.
 const defaultRule = custom.indexOf('.rate-stars-value {');
 const badgeRule = custom.search(
-  /\.rate-score-badge-expert \.rate-stars-value,\s*\.rate-badge-stars \.rate-stars-value\s*\{\s*color:\s*inherit;/
+  /\.rate-badge-stars \.rate-stars-value\s*\{\s*color:\s*inherit;/
 );
 assert.ok(defaultRule >= 0, 'the default .rate-stars-value rule exists');
 assert.ok(
   badgeRule > defaultRule,
   'a rating inside a badge inherits the badge ink, declared after the page-ink default'
 );
+assert.match(
+  versusExpertBadge,
+  /\.rate-score-badge-expert \.rate-stars-value\s*\{\s*color:\s*inherit;/,
+  'an expert scoreboard badge rating inherits the badge ink (versus-expert-badge.css)'
+);
 
 // 2. The expert badge's own ink clears 4.5:1 on its ground; the page's dark ink does not.
-const block = style.match(/\.rate-score-badge-expert\s*\{([^}]*)\}/)?.[1] ?? '';
+const block =
+  versusExpertBadge.match(/\.rate-score-badge-expert\s*\{([^}]*)\}/)?.[1] ?? '';
 const ink = block.match(/\bcolor:\s*(#[0-9a-f]{6})/i)?.[1];
 const ground = block.match(/background-color:\s*(#[0-9a-f]{6})/i)?.[1];
 assert.ok(ink && ground, 'the expert badge declares a literal ink and ground');
@@ -54,10 +60,10 @@ assert.ok(
   'the dark-theme page ink on the badge ground is the failure the rule prevents'
 );
 
-// 3. Dark theme overrides .rate-score-badge-expert with semantic dark tokens (DOS/Rate#3397).
+// 3. Dark theme overrides .rate-score-badge-expert with semantic dark tokens (DOS/Rate#3397, #4046).
 assert.match(
-  theme,
-  /:root\[data-bs-theme='dark'\]\s*\{[\s\S]*?\.rate-score-badge-expert\s*\{[\s\S]*?color:\s*var\(--rate-ink-expert\);[\s\S]*?background-color:\s*var\(--rate-score-expert-bg\);/,
+  versusExpertBadge,
+  /:root\[data-bs-theme='dark'\]\s+\.rate-score-badge-expert\s*\{[\s\S]*?color:\s*var\(--rate-ink-expert\);[\s\S]*?background-color:\s*var\(--rate-score-expert-bg\);/,
   'dark theme must style .rate-score-badge-expert with dark expert ink and background tokens'
 );
 

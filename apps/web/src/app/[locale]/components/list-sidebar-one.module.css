@@ -339,3 +339,23 @@
     color: HighlightText;
   }
 }
+
+/* rc-slider brand accents and focus-visible halo suppression (moved from global style.scss in DOS/Rate#4046).
+   Anchored under .form so CSS Modules pure mode compiles cleanly on both webpack and Turbopack. */
+.form :global(.rc-slider-handle) {
+  border: 2px solid var(--rate-brand) !important;
+}
+
+.form :global(.rc-slider-track),
+.form :global(.rc-slider-tracks) {
+  background-color: var(--rate-brand) !important;
+}
+
+.form :global(.rc-slider-handle-dragging) {
+  box-shadow: 0 0 0 2px var(--rate-brand) !important;
+}
+
+/* One ring only: drop the slider handle's own blue halo. */
+.form :global(.rc-slider-handle:focus-visible) {
+  box-shadow: none !important;
+}

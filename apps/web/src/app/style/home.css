@@ -523,3 +523,56 @@
     contain-intrinsic-block-size: auto 480px;
   }
 }
+
+/* Homepage hero and search wrapper (moved from global style.scss in DOS/Rate#4046). */
+.search-wrap {
+  border-radius: 12px;
+}
+
+.hero-header {
+  padding: 5em 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  min-height: 650px;
+}
+
+@media (min-width: 992px) {
+  .hero-header {
+    min-height: 650px;
+    padding: 120px 0;
+  }
+}
+
+@media (min-width: 1024px) {
+  .hero-header h1 {
+    font-size: 2.8em;
+    line-height: 1.31818182em;
+  }
+}
+
+@media (min-width: 1200px) {
+  .hero-header {
+    min-height: 700px;
+    padding: 120px 0;
+  }
+
+  .hero-header h1 {
+    font-size: 3.4em;
+    line-height: 1.31818182em;
+  }
+}
+
+@media (min-width: 1500px) {
+  .hero-header h1 {
+    font-size: 4em;
+    line-height: 1.31818182em;
+  }
+
+  .hero-header {
+    min-height: 750px;
+    height: 100vh;
+    padding: 170px 0;
+  }
+}

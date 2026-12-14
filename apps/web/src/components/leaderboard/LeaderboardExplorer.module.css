@@ -566,3 +566,11 @@
   padding: 0;
   color: var(--rate-fg-primary);
 }
+
+/* Inline text links on phones and tablets keep >= 24px touch target (WCAG 2.2 2.5.8; DOS/Rate#2235, #4046). */
+@media (max-width: 991.98px) {
+  .podiumCard :global(.rate-tap-link),
+  .rankedRow :global(.rate-tap-link) {
+    padding-block: 0.25rem;
+  }
+}
