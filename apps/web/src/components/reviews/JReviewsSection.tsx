@@ -31,14 +31,14 @@ import {
   computeWilsonLowerBound,
   detectStarDistributionAnomaly,
   evaluateReviewTrustAssessment,
-  resolveCompareExpertRating5,
+  resolveReviewExpertRating5,
   sanitizeReviewImages,
-  type ReviewAnalysisSummary,
   type ReviewItem,
   type ReviewReportReason,
   type ReviewStarCounts,
   type ReviewStarTier,
-} from '@/lib/rate-domain';
+} from '@/lib/review-scoring';
+import type { ReviewAnalysisSummary } from '@/lib/rate-domain';
 import type { CanonicalCategorySlug } from '@/lib/rate-domain-core';
 import {
   RADAR_CSV_HEADERS,
@@ -1145,7 +1145,7 @@ export default function JReviewsSection({
             ? t('confidenceMedium')
             : t('confidenceHigh');
 
-    let computedExpert: number | null = resolveCompareExpertRating5({
+    let computedExpert: number | null = resolveReviewExpertRating5({
       expert_rating: expertRating,
     });
     if (validExpertReviews.length > 0) {

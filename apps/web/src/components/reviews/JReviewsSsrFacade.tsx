@@ -47,11 +47,11 @@ import {
   computeWilsonLowerBound,
   detectStarDistributionAnomaly,
   evaluateReviewTrustAssessment,
-  resolveCompareExpertRating5,
+  resolveReviewExpertRating5,
   sanitizeReviewImages,
   type ReviewItem,
   type ReviewStarTier,
-} from '@/lib/rate-domain';
+} from '@/lib/review-scoring';
 import {
   displayRating,
   expertScore10ToStars5,
@@ -628,7 +628,7 @@ export default function JReviewsSsrFacade({
           ? t('confidenceMedium')
           : t('confidenceHigh');
 
-  let computedExpert: number | null = resolveCompareExpertRating5({
+  let computedExpert: number | null = resolveReviewExpertRating5({
     expert_rating: expertRating,
   });
   if (validExpertReviews.length > 0) {
