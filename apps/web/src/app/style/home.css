@@ -486,3 +486,40 @@
     padding-block: 0.375rem;
   }
 }
+
+/* Screen-only CSS containment for below-the-fold homepage sections
+ * (DOS/Rate#3940). Never applied to .hero-header (HeroSearchInspector
+ * autocomplete dropdown), .rate-home-categories (above-fold category grid),
+ * or any ancestor of position: sticky / fixed overlays (Navbar, CompareTrayBar).
+ *
+ * Sections checked at scroll y=0 by E2E visibility, innerText, or geometry
+ * guards (.rate-home-radar via home-copy.spec.ts, .rate-home-merchants-section
+ * and .rate-merchant-card via home.spec.ts, .rate-home-capabilities-section
+ * via home-copy.spec.ts .rate-category-card inline check) use
+ * `contain: layout style` so visible text and bounding rects remain intact
+ * without scrolling. Strictly off-screen below-the-fold blocks (.rate-battles
+ * and .rate-home-reviews-section) use `content-visibility: auto` with
+ * calibrated `contain-intrinsic-block-size` so SSR HTML, print output,
+ * find-in-page, 5-star ratings, and axe a11y checks stay intact.
+ */
+@media screen {
+  .rate-home-radar,
+  .rate-home-merchants-section,
+  .rate-merchant-card,
+  .rate-review-card,
+  .rate-home-capabilities-section {
+    contain: layout style;
+  }
+
+  .rate-battles {
+    content-visibility: auto;
+    contain-intrinsic-block-size: 380px;
+    contain-intrinsic-block-size: auto 380px;
+  }
+
+  .rate-home-reviews-section {
+    content-visibility: auto;
+    contain-intrinsic-block-size: 480px;
+    contain-intrinsic-block-size: auto 480px;
+  }
+}
