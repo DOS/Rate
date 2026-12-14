@@ -42,6 +42,7 @@ import {
   resolveListingPriceCurrency,
 } from '@/lib/rate-domain-shell';
 import { expertScore10ToStars5 } from '@/lib/rating-display';
+import { SITE_URL, defaultTwitterCard, pageOpenGraph } from '@/lib/seo';
 
 // Cached after the first request, refreshed every 5 minutes or when the
 // worker revalidates its cache tags (DOS/Rate#491).
@@ -191,11 +192,25 @@ export async function generateMetadata({
   const { locale } = await params;
   const lang = normalizeRateLocale(locale);
   const t = await getTranslations({ locale: lang, namespace: 'watchlist' });
+  const title = t('metaTitle');
+  const description = t('metaDescription');
+  const canonicalUrl = `${SITE_URL}/watchlist`;
+  const openGraph = {
+    ...pageOpenGraph(lang, canonicalUrl),
+    title,
+    description,
+  };
   return {
-    title: t('metaTitle'),
-    description: t('metaDescription'),
+    title,
+    description,
     alternates: {
-      canonical: 'https://rate.vn/watchlist',
+      canonical: canonicalUrl,
+    },
+    openGraph,
+    twitter: {
+      ...defaultTwitterCard(openGraph.images[0]),
+      title,
+      description,
     },
     // A personal list kept in the browser: a crawler only ever sees the empty
     // state, so it is not worth indexing. Links on it are still followed
