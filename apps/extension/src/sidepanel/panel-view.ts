@@ -31,6 +31,7 @@ import {
   resolveExtensionMasterRating,
   resolveLookupPriceCurrency,
   resolveSafeApiRelativeUrl,
+  roundHalfUpDecimal,
   sanitizeMerchantLogoUrl,
 } from '../security-guards.js';
 import {
@@ -1368,12 +1369,94 @@ interface ResolvedOfferViewModel {
   readonly platformText: string;
   readonly merchantObj: Record<string, unknown> | null;
   readonly merchantName: string;
-  readonly star: string | null;
+  readonly ratingStars5: number | null;
   readonly riskLabel: string;
   readonly isHighTrust: boolean;
   readonly badges: OfferBadgeSpec[];
   readonly offerUrlRaw: unknown;
   readonly formattedPrice: string;
+  readonly offerLinkAriaLabel: string;
+}
+
+function resolveOfferRatingStars5(raw: unknown): number | null {
+  let rating: number | null = null;
+  try {
+    rating = normalizeFiveStarRating(raw);
+  } catch {
+    rating = null;
+  }
+  const safeRating = safeFiniteNumber(rating);
+  if (
+    safeRating === null ||
+    Object.is(safeRating, -0) ||
+    safeRating <= 0 ||
+    safeRating > 5
+  ) {
+    return null;
+  }
+  const rounded = roundHalfUpDecimal(safeRating, 1);
+  if (
+    !Number.isFinite(rounded) ||
+    Object.is(rounded, -0) ||
+    rounded <= 0 ||
+    rounded > 5
+  ) {
+    return null;
+  }
+  return rounded;
+}
+
+function formatOfferRatingAriaLabel(formattedStars: string): string {
+  return (
+    safeString(
+      t('offerRatingAria', [formattedStars]),
+      MAX_PANEL_SHORT_TEXT_LENGTH
+    ).trim() || formattedStars
+  );
+}
+
+/**
+ * Builds a WCAG 2.5.3 Label-in-Name compliant `aria-label` for an outbound
+ * offer link. Always preserves the exact visible CTA text at the start so
+ * speech-control users can activate the link by speaking its visible label,
+ * while giving screen-reader users store/platform context (DOS/Rate#3884).
+ */
+export function buildOfferOutboundAriaLabel(
+  visibleLabel: unknown,
+  contextLabel?: unknown,
+  platformLabel?: unknown,
+  extraNote?: unknown
+): string {
+  const normalizeSegment = (raw: unknown, maxLen: number): string => {
+    if (typeof raw !== 'string') return '';
+    const cleaned = stripLoneSurrogates(raw)
+      .replace(/[\t\r\n]+/g, ' ')
+      .replace(/\p{Cc}+/gu, '')
+      .replace(/ {2,}/g, ' ')
+      .replace(/^ +| +$/g, '');
+    return maxLen > 0 ? sliceCodePoints(cleaned, maxLen) : cleaned;
+  };
+  const cleanVisible = normalizeSegment(
+    visibleLabel,
+    MAX_PANEL_SHORT_TEXT_LENGTH
+  );
+  const cleanContext = normalizeSegment(
+    contextLabel,
+    MAX_PANEL_SHORT_TEXT_LENGTH
+  );
+  const cleanPlatform = normalizeSegment(platformLabel, 64);
+  const cleanExtra = normalizeSegment(extraNote, MAX_PANEL_SHORT_TEXT_LENGTH);
+
+  const parts: string[] = [];
+  const seenLower = new Set<string>();
+  for (const part of [cleanVisible, cleanContext, cleanPlatform, cleanExtra]) {
+    if (!part) continue;
+    const key = part.toLowerCase();
+    if (seenLower.has(key)) continue;
+    seenLower.add(key);
+    parts.push(part);
+  }
+  return parts.join(' - ');
 }
 
 function resolveOfferViewModel(
@@ -1386,7 +1469,9 @@ function resolveOfferViewModel(
   const marks = offerMarkItems(rawOff);
   const soldOut = isOfferSoldOut(rawOff);
   const muted = !isOfferBuyable(rawOff);
-  const star = ratingStarText(safeGetOwn(rawOff, 'rating_star'), locale);
+  const ratingStars5 = resolveOfferRatingStars5(
+    safeGetOwn(rawOff, 'rating_star')
+  );
   const rawMerchant = safeGetOwn(rawOff, 'merchant');
   const merchantObj = isPlainRecord(rawMerchant) ? rawMerchant : null;
   const cleanMerchant = Object.create(null) as {
@@ -1455,6 +1540,17 @@ function resolveOfferViewModel(
     typeof rawOfferCurrency === 'string'
       ? safeString(rawOfferCurrency, 16)
       : fallbackCurrency;
+  const formattedPrice = formatSafeExtensionPrice(offerPrice, {
+    currency: offerCurrency,
+    fallbackText: t('notAvailable'),
+    locale,
+  });
+  const offerLinkAriaLabel = buildOfferOutboundAriaLabel(
+    formattedPrice,
+    cleanMerchant.name,
+    platformText,
+    soldOut ? t('offerLastSeenPrice') : undefined
+  );
   return {
     muted,
     soldOut,
@@ -1462,16 +1558,13 @@ function resolveOfferViewModel(
     platformText,
     merchantObj,
     merchantName: cleanMerchant.name,
-    star,
+    ratingStars5,
     riskLabel,
     isHighTrust,
     badges,
     offerUrlRaw: safeGetOwn(rawOff, 'url'),
-    formattedPrice: formatSafeExtensionPrice(offerPrice, {
-      currency: offerCurrency,
-      fallbackText: t('notAvailable'),
-      locale,
-    }),
+    formattedPrice,
+    offerLinkAriaLabel,
   };
 }
 
@@ -1505,7 +1598,8 @@ export function renderOfferItem(
     }
     const rawLocale = safeOpts ? safeGetOwn(safeOpts, 'locale') : undefined;
     const locale =
-      typeof rawLocale === 'string' ? safeString(rawLocale, 32) : t('langCode');
+      (typeof rawLocale === 'string' ? safeString(rawLocale, 32).trim() : '') ||
+      t('langCode');
     const cheapest = safeOpts
       ? safeGetOwn(safeOpts, 'cheapest') === true
       : false;
@@ -1574,21 +1668,35 @@ export function renderOfferItem(
 
     const metaEl = targetDoc.createElement('div');
     metaEl.className = 'offer-meta';
-    const metaParts: Array<{ text: string; highTrust?: boolean }> = [];
-    if (vm.platformText) metaParts.push({ text: vm.platformText });
-    if (vm.star) metaParts.push({ text: vm.star });
-    if (vm.riskLabel) metaParts.push({ text: vm.riskLabel });
+    const metaParts: Array<
+      | { kind: 'text'; text: string }
+      | { kind: 'rating'; stars5: number }
+      | { kind: 'highTrust'; text: string }
+    > = [];
+    if (vm.platformText) {
+      metaParts.push({ kind: 'text', text: vm.platformText });
+    }
+    if (vm.ratingStars5 !== null) {
+      metaParts.push({ kind: 'rating', stars5: vm.ratingStars5 });
+    }
+    if (vm.riskLabel) {
+      metaParts.push({ kind: 'text', text: vm.riskLabel });
+    }
     if (vm.isHighTrust) {
-      metaParts.push({ text: t('offerHighTrust'), highTrust: true });
+      metaParts.push({ kind: 'highTrust', text: t('offerHighTrust') });
     }
     metaParts.forEach((part, idx) => {
       if (idx > 0) {
         metaEl.appendChild(targetDoc.createTextNode(' - '));
       }
-      if (part.highTrust) {
+      if (part.kind === 'rating') {
+        metaEl.appendChild(
+          buildOfferRatingChipElement(targetDoc, part.stars5, locale)
+        );
+      } else if (part.kind === 'highTrust') {
         const trustSpan = targetDoc.createElement('span');
         trustSpan.className = 'offer-trust-high';
-        trustSpan.textContent = part.text;
+        trustSpan.appendChild(targetDoc.createTextNode(part.text));
         metaEl.appendChild(trustSpan);
       } else {
         metaEl.appendChild(targetDoc.createTextNode(part.text));
@@ -1610,6 +1718,9 @@ export function renderOfferItem(
     if (vm.soldOut) {
       link.title = t('offerLastSeenPrice');
     }
+    if (vm.offerLinkAriaLabel) {
+      link.setAttribute('aria-label', vm.offerLinkAriaLabel);
+    }
     link.textContent = vm.formattedPrice;
     row.appendChild(link);
 
@@ -1628,9 +1739,13 @@ function renderOfferRowHtml(
   const vm = resolveOfferViewModel(rawOff, cheapest, locale, fallbackCurrency);
   if (!vm) return '';
   const avatarHtml = renderMerchantAvatarHtml(vm.merchantObj, vm.platformRaw);
+  const ratingChipHtml =
+    vm.ratingStars5 !== null
+      ? renderOfferRatingChipHtml(vm.ratingStars5, locale)
+      : '';
   const meta = [
     escapeHtml(vm.platformText),
-    vm.star,
+    ratingChipHtml,
     escapeHtml(vm.riskLabel),
     ...(vm.isHighTrust
       ? [
@@ -1644,6 +1759,9 @@ function renderOfferRowHtml(
   const priceTitle = vm.soldOut
     ? ` title="${escapeHtml(t('offerLastSeenPrice'))}"`
     : '';
+  const priceAriaLabel = vm.offerLinkAriaLabel
+    ? ` aria-label="${escapeHtml(vm.offerLinkAriaLabel)}"`
+    : '';
   return `
             <div class="offer-item${vm.muted ? ' offer-item-muted' : ''}">
               ${avatarHtml}
@@ -1656,8 +1774,8 @@ function renderOfferRowHtml(
                   ${meta.join(' - ')}
                 </div>
               </div>
-              <a href="${sanitizeStrictHttpHref(vm.offerUrlRaw)}" target="_blank" rel="noopener noreferrer" class="offer-price${vm.muted ? ' offer-price-muted' : ''}"${priceTitle} style="text-decoration:none;">
-                ${vm.formattedPrice}
+              <a href="${sanitizeStrictHttpHref(vm.offerUrlRaw)}" target="_blank" rel="noopener noreferrer" class="offer-price${vm.muted ? ' offer-price-muted' : ''}"${priceTitle}${priceAriaLabel} style="text-decoration:none;">
+                ${escapeHtml(vm.formattedPrice)}
               </a>
             </div>
           `;
@@ -1672,10 +1790,13 @@ export function renderOffersCardHtml(
   const ordered = orderOffersForPanel(offers);
   if (ordered.length === 0) return '';
   ensureDocumentLogoErrorFallback();
+  const safeLocale =
+    (typeof locale === 'string' ? safeString(locale, 32).trim() : '') ||
+    t('langCode');
   const cheapestId = cheapestBuyableOfferId(ordered);
   return `
       <div class="card">
-        <div class="card-title">${escapeHtml(t('offersCardTitle', [formatSafeNumber(ordered.length, { min: 0 }, locale)]))}</div>
+        <div class="card-title">${escapeHtml(t('offersCardTitle', [formatSafeNumber(ordered.length, { min: 0 }, safeLocale)]))}</div>
         ${ordered
           .slice(0, 5)
           .map((off) => {
@@ -1685,7 +1806,7 @@ export function renderOffersCardHtml(
               cheapestId !== null &&
                 typeof offId === 'string' &&
                 offId === cheapestId,
-              locale,
+              safeLocale,
               fallbackCurrency
             );
           })
@@ -1694,20 +1815,68 @@ export function renderOffersCardHtml(
     `;
 }
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
 const EXPERT_STAR_TILE_X = [1, 19, 37, 55, 73] as const;
 const EXPERT_STAR_PATH_D =
   'M8 2.4l1.55 3.35 3.68.49-2.7 2.57.68 3.64L8 10.7l-3.21 1.75.68-3.64-2.7-2.57 3.68-.49z';
+const OFFER_STAR_SVG_WIDTH = 68;
+const OFFER_STAR_SVG_HEIGHT = 12;
 
 /**
- * Five boxed star tiles matching Rate Web's 5-star row geometry (DOS/Rate#3797, #3830).
+ * Five boxed star tiles matching Rate Web's 5-star row geometry (DOS/Rate#3797, #3830, #3884).
  * Static inline SVG only (no scripts, no inline handlers, strict MV3 CSP).
  */
-function buildFiveStarRowSvgHtml(tileFill: string, starFill: string): string {
+function buildFiveStarRowSvgHtml(
+  tileFill: string,
+  starFill: string,
+  width = 79,
+  height = 14
+): string {
   const tiles = EXPERT_STAR_TILE_X.map(
     (x) =>
       `<g transform="translate(${x},0)"><rect width="16" height="16" rx="2.6" fill="${tileFill}"/><path fill="${starFill}" d="${EXPERT_STAR_PATH_D}"/></g>`
   ).join('');
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 90 16" width="79" height="14" aria-hidden="true" focusable="false" style="display:block;flex-shrink:0;">${tiles}</svg>`;
+  return `<svg xmlns="${SVG_NS}" viewBox="0 0 90 16" width="${width}" height="${height}" aria-hidden="true" focusable="false" style="display:block;flex-shrink:0;">${tiles}</svg>`;
+}
+
+function buildFiveStarRowSvgElement(
+  targetDoc: Document,
+  tileFill: string,
+  starFill: string,
+  width = OFFER_STAR_SVG_WIDTH,
+  height = OFFER_STAR_SVG_HEIGHT
+): Element {
+  const createSvgNode = (tag: string): Element =>
+    typeof targetDoc.createElementNS === 'function'
+      ? targetDoc.createElementNS(SVG_NS, tag)
+      : targetDoc.createElement(tag);
+  const svg = createSvgNode('svg');
+  svg.setAttribute('viewBox', '0 0 90 16');
+  svg.setAttribute('width', String(width));
+  svg.setAttribute('height', String(height));
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  const styledSvg = svg as unknown as { style?: Record<string, string> };
+  if (styledSvg.style) {
+    styledSvg.style.display = 'block';
+    styledSvg.style.flexShrink = '0';
+  }
+  for (const x of EXPERT_STAR_TILE_X) {
+    const group = createSvgNode('g');
+    group.setAttribute('transform', `translate(${x},0)`);
+    const rect = createSvgNode('rect');
+    rect.setAttribute('width', '16');
+    rect.setAttribute('height', '16');
+    rect.setAttribute('rx', '2.6');
+    rect.setAttribute('fill', tileFill);
+    const starPath = createSvgNode('path');
+    starPath.setAttribute('fill', starFill);
+    starPath.setAttribute('d', EXPERT_STAR_PATH_D);
+    group.appendChild(rect);
+    group.appendChild(starPath);
+    svg.appendChild(group);
+  }
+  return svg;
 }
 
 const EXPERT_STARS_TRACK_SVG = buildFiveStarRowSvgHtml('#334155', '#94a3b8');
@@ -1717,6 +1886,116 @@ const EXPERT_STARS_EMPTY_SVG = buildFiveStarRowSvgHtml('#334155', '#64748b');
 const BUYER_STARS_TRACK_SVG = buildFiveStarRowSvgHtml('#374151', '#9ca3af');
 const BUYER_STARS_FILL_SVG = buildFiveStarRowSvgHtml('#fbbf24', '#09090b');
 const BUYER_STARS_EMPTY_SVG = buildFiveStarRowSvgHtml('#374151', '#6b7280');
+
+const OFFER_STARS_TRACK_SVG = buildFiveStarRowSvgHtml(
+  '#374151',
+  '#9ca3af',
+  OFFER_STAR_SVG_WIDTH,
+  OFFER_STAR_SVG_HEIGHT
+);
+const OFFER_STARS_FILL_SVG = buildFiveStarRowSvgHtml(
+  '#fbbf24',
+  '#09090b',
+  OFFER_STAR_SVG_WIDTH,
+  OFFER_STAR_SVG_HEIGHT
+);
+
+/**
+ * Compact boxed 5-star SVG rating chip for individual offer cards (DOS/Rate#3884).
+ * Uses strictly 5-star scale and static inline SVG (MV3 CSP safe).
+ */
+function renderOfferRatingChipHtml(stars5: number, locale: string): string {
+  const formattedStars = formatSafeNumber(
+    stars5,
+    { min: 0, max: 5, decimals: 1 },
+    locale
+  );
+  const fillPercent = Math.max(
+    0,
+    Math.min(100, Math.round((stars5 / 5) * 100))
+  );
+  const ariaLabel = formatOfferRatingAriaLabel(formattedStars);
+  return `<span class="offer-rating-chip" data-offer-rating="true" data-offer-stars="${stars5.toFixed(1)}" role="img" aria-label="${escapeHtml(ariaLabel)}" style="display:inline-flex;align-items:center;gap:4px;vertical-align:middle;color:#fbbf24;"><span aria-hidden="true" style="position:relative;display:inline-block;width:${OFFER_STAR_SVG_WIDTH}px;height:${OFFER_STAR_SVG_HEIGHT}px;flex-shrink:0;line-height:0;">${OFFER_STARS_TRACK_SVG}<span data-offer-stars-fill="true" style="position:absolute;top:0;left:0;bottom:0;width:${fillPercent}%;overflow:hidden;">${OFFER_STARS_FILL_SVG}</span></span><span aria-hidden="true" data-offer-stars-value="true" style="font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1;">${escapeHtml(formattedStars)}</span></span>`;
+}
+
+function buildOfferRatingChipElement(
+  targetDoc: Document,
+  stars5: number,
+  locale: string
+): HTMLSpanElement {
+  const formattedStars = formatSafeNumber(
+    stars5,
+    { min: 0, max: 5, decimals: 1 },
+    locale
+  );
+  const fillPercent = Math.max(
+    0,
+    Math.min(100, Math.round((stars5 / 5) * 100))
+  );
+  const ariaLabel = formatOfferRatingAriaLabel(formattedStars);
+
+  const chip = targetDoc.createElement('span');
+  chip.className = 'offer-rating-chip';
+  chip.setAttribute('data-offer-rating', 'true');
+  chip.setAttribute('data-offer-stars', stars5.toFixed(1));
+  chip.setAttribute('role', 'img');
+  chip.setAttribute('aria-label', ariaLabel);
+  chip.style.display = 'inline-flex';
+  chip.style.alignItems = 'center';
+  chip.style.gap = '4px';
+  chip.style.verticalAlign = 'middle';
+  chip.style.color = '#fbbf24';
+
+  const trackWrap = targetDoc.createElement('span');
+  trackWrap.setAttribute('aria-hidden', 'true');
+  trackWrap.style.position = 'relative';
+  trackWrap.style.display = 'inline-block';
+  trackWrap.style.width = `${OFFER_STAR_SVG_WIDTH}px`;
+  trackWrap.style.height = `${OFFER_STAR_SVG_HEIGHT}px`;
+  trackWrap.style.flexShrink = '0';
+  trackWrap.style.lineHeight = '0';
+  trackWrap.appendChild(
+    buildFiveStarRowSvgElement(
+      targetDoc,
+      '#374151',
+      '#9ca3af',
+      OFFER_STAR_SVG_WIDTH,
+      OFFER_STAR_SVG_HEIGHT
+    )
+  );
+
+  const fillWrap = targetDoc.createElement('span');
+  fillWrap.setAttribute('data-offer-stars-fill', 'true');
+  fillWrap.style.position = 'absolute';
+  fillWrap.style.top = '0';
+  fillWrap.style.left = '0';
+  fillWrap.style.bottom = '0';
+  fillWrap.style.width = `${fillPercent}%`;
+  fillWrap.style.overflow = 'hidden';
+  fillWrap.appendChild(
+    buildFiveStarRowSvgElement(
+      targetDoc,
+      '#fbbf24',
+      '#09090b',
+      OFFER_STAR_SVG_WIDTH,
+      OFFER_STAR_SVG_HEIGHT
+    )
+  );
+  trackWrap.appendChild(fillWrap);
+  chip.appendChild(trackWrap);
+
+  const valueSpan = targetDoc.createElement('span');
+  valueSpan.setAttribute('aria-hidden', 'true');
+  valueSpan.setAttribute('data-offer-stars-value', 'true');
+  valueSpan.style.fontSize = '12px';
+  valueSpan.style.fontWeight = '700';
+  valueSpan.style.fontVariantNumeric = 'tabular-nums';
+  valueSpan.style.lineHeight = '1';
+  valueSpan.appendChild(targetDoc.createTextNode(formattedStars));
+  chip.appendChild(valueSpan);
+
+  return chip;
+}
 
 /**
  * The review card. With nothing analysed it says so instead of "100% genuine

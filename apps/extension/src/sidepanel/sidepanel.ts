@@ -35,6 +35,7 @@ import {
 import {
   applyLivePricesToPinnedAlerts,
   bindMerchantLogoErrorFallback,
+  buildOfferOutboundAriaLabel,
   buildSvgSparkline,
   classifyLookupFailure,
   computeDefaultAlertTargetVnd,
@@ -520,6 +521,19 @@ async function fetchAndRenderDealRadar(
             const priceCurrent = safeNonNegativePrice(
               safeGetOwn(d, 'priceCurrent')
             );
+            const formattedDealPrice = formatPrice(
+              priceCurrent,
+              itemCurrency,
+              uiLocale
+            );
+            const dealOfferAriaLabel = buildOfferOutboundAriaLabel(
+              formattedDealPrice,
+              merchantName || productName,
+              platformText
+            );
+            const dealOfferAriaAttr = dealOfferAriaLabel
+              ? ` aria-label="${escapeHtml(dealOfferAriaLabel)}"`
+              : '';
             return `
             <div class="offer-item">
               <div>
@@ -532,8 +546,8 @@ async function fetchAndRenderDealRadar(
                   ${escapeHtml(platformText)} (${contentTextHtml(merchantName)}) - ${escapeHtml(t('radarSavings', [formatPrice(savingsVnd, itemCurrency, uiLocale), formatSafeNumber(savingsPct, { min: 0, max: 100 }, uiLocale)]))}
                 </div>
               </div>
-              <a href="${escapeSafeExternalHref(offerUrl)}" target="_blank" rel="noopener noreferrer" class="offer-price" style="text-decoration:none;color:#34d399;">
-                ${formatPrice(priceCurrent, itemCurrency, uiLocale)}
+              <a href="${escapeSafeExternalHref(offerUrl)}" target="_blank" rel="noopener noreferrer" class="offer-price"${dealOfferAriaAttr} style="text-decoration:none;color:#34d399;">
+                ${escapeHtml(formattedDealPrice)}
               </a>
             </div>
           `;
@@ -568,6 +582,17 @@ async function fetchAndRenderDealRadar(
               typeof rawCheapestOfferUrl === 'string'
                 ? safeString(rawCheapestOfferUrl, 2048).trim()
                 : undefined;
+            const spreadAmountLabel = t('radarSpreadAmount', [
+              formatPrice(spreadVnd, itemCurrency, uiLocale),
+            ]);
+            const spreadOfferAriaLabel = buildOfferOutboundAriaLabel(
+              spreadAmountLabel,
+              productName,
+              cheapestPlatform
+            );
+            const spreadOfferAriaAttr = spreadOfferAriaLabel
+              ? ` aria-label="${escapeHtml(spreadOfferAriaLabel)}"`
+              : '';
             return `
             <div class="offer-item">
               <div>
@@ -576,8 +601,8 @@ async function fetchAndRenderDealRadar(
                   ${escapeHtml(t('radarSpreadVersus', [cheapestPlatform, formatPrice(minPrice, itemCurrency, uiLocale), priciestPlatform, formatPrice(maxPrice, itemCurrency, uiLocale)]))}
                 </div>
               </div>
-              <a href="${escapeSafeExternalHref(cheapestOfferUrl)}" target="_blank" rel="noopener noreferrer" class="offer-price" style="text-decoration:none;color:#60a5fa;">
-                ${escapeHtml(t('radarSpreadAmount', [formatPrice(spreadVnd, itemCurrency, uiLocale)]))}
+              <a href="${escapeSafeExternalHref(cheapestOfferUrl)}" target="_blank" rel="noopener noreferrer" class="offer-price"${spreadOfferAriaAttr} style="text-decoration:none;color:#60a5fa;">
+                ${escapeHtml(spreadAmountLabel)}
               </a>
             </div>
           `;
