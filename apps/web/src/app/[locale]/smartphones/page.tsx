@@ -88,6 +88,7 @@ import ProductCard, {
 import {
   compactCatalogCardProduct,
   compactCatalogCardProps,
+  compactCatalogSidebarCategories,
   compactCatalogToolbarRadar,
   compactCatalogToolbarRows,
 } from '@/components/product/compact-catalog-card';
@@ -834,22 +835,27 @@ export async function CategoryCatalogContent({
   const toolbarValidCandidates = toolbarRows.filter((p) =>
     canBeCatalogPageVersusSide(p.slug, toolbarItemSlugBySlug)
   );
-  const toolbarSelectableA = toolbarValidCandidates.filter((pA) =>
+  const toolbarDefaultProductA = toolbarValidCandidates.find((pA) =>
     toolbarValidCandidates.some((pB) =>
       isValidCatalogPageVersusPair(pA.slug, pB.slug, toolbarItemSlugBySlug)
     )
   );
-  const toolbarDefaultSlugA = toolbarSelectableA[0]?.slug ?? '';
-  const toolbarSelectableB = toolbarDefaultSlugA
-    ? toolbarValidCandidates.filter((p) =>
+  const toolbarDefaultSlugA = toolbarDefaultProductA?.slug ?? '';
+  const toolbarDefaultProductB = toolbarDefaultSlugA
+    ? toolbarValidCandidates.find((p) =>
         isValidCatalogPageVersusPair(
           toolbarDefaultSlugA,
           p.slug,
           toolbarItemSlugBySlug
         )
       )
-    : [];
-  const toolbarDefaultSlugB = toolbarSelectableB[0]?.slug ?? '';
+    : undefined;
+  const toolbarDefaultSlugB = toolbarDefaultProductB?.slug ?? '';
+  const toolbarFacadeSelectWidthClass = toolbarValidCandidates.some(
+    (p) => p.name.length >= 22
+  )
+    ? 'w-[190px] max-w-[190px]'
+    : 'w-auto max-w-[190px]';
   const hasToolbarVersusPair =
     Boolean(toolbarDefaultSlugA && toolbarDefaultSlugB) &&
     isValidCatalogPageVersusPair(
@@ -1437,7 +1443,9 @@ export async function CategoryCatalogContent({
                 >
                   <LazyListSidebarOne
                     categorySlug={categorySlug}
-                    categories={visibleSidebarCategories}
+                    categories={compactCatalogSidebarCategories(
+                      visibleSidebarCategories
+                    )}
                     brandFacets={facets.brands}
                     relationFacets={relationFacets}
                     locationFacets={locationFacets}
@@ -1789,17 +1797,18 @@ export async function CategoryCatalogContent({
                     </div>
                   )}
 
-                {/* toolbarRows preserve item_slug on each row, so CategoryCatalogToolbar derives itemSlugBySlug via buildCatalogItemSlugMap without duplicating it in RSC payload (#3805). LazyCategoryCatalogToolbar defers the client chunk until interaction while rendering an SSR-parity facade (#3947). */}
+                {/* toolbarRows preserve item_slug on each row, so CategoryCatalogToolbar derives itemSlugBySlug via buildCatalogItemSlugMap without duplicating it in RSC payload (#3805). LazyCategoryCatalogToolbar defers the client chunk until interaction while rendering a single-option SSR facade and omitting dealRadar from initial Flight so CategoryCatalogToolbar fetches /api/v1/rate/deals lazily on interaction (#3947, #4036). */}
                 {toolbarRows.length > 0 && (
                   <LazyCategoryCatalogToolbar
                     categorySlug={categorySlug}
                     categoryTitle={rawToolbarCategoryTitle}
                     products={toolbarRows}
-                    dealRadar={toolbarRadar}
                   >
                     <Card className="rate-catalog-toolbar mb-[16px] px-[16px] py-[14px]">
                       <div className="flex flex-wrap items-center justify-between gap-x-[8px] gap-y-[12px]">
-                        {hasToolbarVersusPair ? (
+                        {hasToolbarVersusPair &&
+                        toolbarDefaultProductA &&
+                        toolbarDefaultProductB ? (
                           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-[8px]">
                             <span className="text-[14px] font-semibold text-fg-primary">
                               {t('toolbar.quick1v1Label', {
@@ -1809,16 +1818,14 @@ export async function CategoryCatalogContent({
                             <Select
                               key={toolbarDefaultSlugA}
                               size="sm"
-                              className="w-auto max-w-[190px] text-[14px]"
+                              className={`${toolbarFacadeSelectWidthClass} text-[14px]`}
                               defaultValue={toolbarDefaultSlugA}
                               aria-label={t('toolbar.selectDeviceAAria')}
                               data-catalog-select="a"
                             >
-                              {toolbarSelectableA.map((p) => (
-                                <option key={p.slug} value={p.slug}>
-                                  {p.name}
-                                </option>
-                              ))}
+                              <option value={toolbarDefaultProductA.slug}>
+                                {toolbarDefaultProductA.name}
+                              </option>
                             </Select>
                             <span
                               className="text-[var(--rate-text-min)] font-bold text-fg-muted uppercase"
@@ -1829,16 +1836,14 @@ export async function CategoryCatalogContent({
                             <Select
                               key={toolbarDefaultSlugB}
                               size="sm"
-                              className="w-auto max-w-[190px] text-[14px]"
+                              className={`${toolbarFacadeSelectWidthClass} text-[14px]`}
                               defaultValue={toolbarDefaultSlugB}
                               aria-label={t('toolbar.selectDeviceBAria')}
                               data-catalog-select="b"
                             >
-                              {toolbarSelectableB.map((p) => (
-                                <option key={p.slug} value={p.slug}>
-                                  {p.name}
-                                </option>
-                              ))}
+                              <option value={toolbarDefaultProductB.slug}>
+                                {toolbarDefaultProductB.name}
+                              </option>
                             </Select>
                             <Button variant="primary" size="sm" asChild>
                               <IntentLink
@@ -2169,7 +2174,7 @@ export async function CategoryCatalogContent({
                       });
 
                       return (
-                        <div key={item.id}>
+                        <div key={item.slug || item.id}>
                           {/* radarIndex is already slimmed via compactCatalogToolbarRadar (#3805); keep literal getRadarSignal prop (#97). */}
                           <ProductCard
                             {...cardProps}

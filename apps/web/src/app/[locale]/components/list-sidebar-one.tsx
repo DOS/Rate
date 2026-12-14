@@ -78,9 +78,18 @@ import {
 } from '@/components/ui/sheet';
 import styles from './list-sidebar-one.module.css';
 
+export interface SidebarCategoryItem {
+  readonly slug: string;
+  readonly name: string;
+  readonly id?: string;
+  readonly parent_id?: string | null;
+  readonly icon?: string | null;
+  readonly display_order?: number;
+}
+
 export interface ListSidebarOneProps {
   categorySlug?: string;
-  categories?: RateCategoryItem[];
+  categories?: readonly SidebarCategoryItem[];
   brandFacets?: { name: string; count: number }[];
   relationFacets?: CategoryRelationFacet[];
   locationFacets?: PlaceLocationFacetsPayload;
