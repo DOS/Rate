@@ -154,6 +154,23 @@
   "reviewNone": {
     "message": "Zatím bez recenzí"
   },
+  "reviewExpertLabel": {
+    "message": "Experti"
+  },
+  "reviewExpertUnrated": {
+    "message": "Zatím bez hodnocení"
+  },
+  "reviewExpertAria": {
+    "message": "Experti: $VALUE$ z 5 hvězdiček",
+    "placeholders": {
+      "value": {
+        "content": "$1"
+      }
+    }
+  },
+  "reviewExpertUnratedAria": {
+    "message": "Experti: Zatím bez hodnocení"
+  },
   "notFoundTitle": {
     "message": "Tento produkt na Rate.vn zatím není"
   },

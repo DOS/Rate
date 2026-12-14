@@ -452,6 +452,90 @@ export function resolveExtensionMasterRating(
   return null;
 }
 
+function parseStrictRatingNumber(val: unknown): number {
+  if (typeof val === 'number') {
+    return Number.isFinite(val) ? (Object.is(val, -0) ? 0 : val) : Number.NaN;
+  }
+  if (typeof val === 'string') {
+    if (
+      val.length > 128 ||
+      stripLoneSurrogates(val) !== val ||
+      /\p{Cc}/u.test(val)
+    ) {
+      return Number.NaN;
+    }
+    const cleaned = val.trim();
+    if (!cleaned || cleaned.length > 64 || /^[+-]?0[xbo]/i.test(cleaned)) {
+      return Number.NaN;
+    }
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed)
+      ? Object.is(parsed, -0)
+        ? 0
+        : parsed
+      : Number.NaN;
+  }
+  return Number.NaN;
+}
+
+const POSITIVE_EXPERT_DECIMAL_RE = /^(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i;
+
+function roundPositiveScoreHalfUp1(value: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  const match = POSITIVE_EXPERT_DECIMAL_RE.exec(String(value));
+  if (!match) {
+    return roundHalfUpDecimal(value, 1);
+  }
+  const digitsOnly = match[1]! + (match[2] ?? '');
+  const fracLen = (match[2] ?? '').length;
+  const exp = match[3] ? Number(match[3]) : 0;
+  const shift = exp - fracLen + 1;
+  if (shift > 20) {
+    return roundHalfUpDecimal(value, 1);
+  }
+  let roundedScaled: bigint;
+  if (shift >= 0) {
+    roundedScaled = BigInt(digitsOnly) * 10n ** BigInt(shift);
+  } else if (-shift > digitsOnly.length) {
+    roundedScaled = 0n;
+  } else {
+    const div = 10n ** BigInt(-shift);
+    roundedScaled = (BigInt(digitsOnly) + div / 2n) / div;
+  }
+  const s = roundedScaled.toString().padStart(2, '0');
+  const rounded = Number(`${s.slice(0, -1)}.${s.slice(-1)}`);
+  return Number.isFinite(rounded) && rounded > 0 ? rounded : 0;
+}
+
+/**
+ * Resolves `masterProduct.expert_rating` onto the displayed 0-5 star scale,
+ * rounded once half-up to 1 decimal. Matches Rate Web's
+ * `resolveCompareExpertRating5Shown` (`DOS/Rate#2021`, `#3830`) and
+ * `normalizeFiveStarRating`: live Supabase `master_products.expert_rating` is
+ * stored on `0-5`, while legacy or normalized sources may supply `0-10` or
+ * `0-100` (`> 10 -> / 20`, `> 5 -> / 2`, `<= 5 -> as-is`).
+ * Returns `null` when missing, invalid, non-positive, `> 100`, or rounding to 0.
+ */
+export function resolveExtensionExpertStars5(
+  expertRating: unknown
+): number | null {
+  const num = parseStrictRatingNumber(expertRating);
+  if (!Number.isFinite(num) || num <= 0 || num > 100) {
+    return null;
+  }
+  const scaled5 = num > 10 ? num / 20 : num > 5 ? num / 2 : num;
+  if (!Number.isFinite(scaled5) || scaled5 <= 0 || scaled5 > 5) {
+    return null;
+  }
+  const stars = roundPositiveScoreHalfUp1(scaled5);
+  if (!Number.isFinite(stars) || stars <= 0) {
+    return null;
+  }
+  return Math.min(5, stars);
+}
+
 export interface SessionSignalEntry {
   signal?: ExtractedPageProductSignal;
   updatedAt?: number;
