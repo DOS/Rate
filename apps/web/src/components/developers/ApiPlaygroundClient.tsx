@@ -51,6 +51,7 @@ export const MAX_PLAYGROUND_JSON_DEPTH = 12;
 export const MAX_PLAYGROUND_RESPONSE_BYTES = 1_048_576;
 
 const MAX_PLAYGROUND_PATH_RAW_LENGTH = 4_096;
+const MAX_PLAYGROUND_SEARCH_LENGTH = MAX_PLAYGROUND_PATH_RAW_LENGTH * 2;
 const MAX_PLAYGROUND_PRESETS = 64;
 const MAX_SNIPPET_ARRAY_ITEMS = 1_024;
 const ENCODED_TRAVERSAL_RE = /(?:^|\/)(?:%2e%2e|%2e\.|\.%2e)(?:\/|\?|#|$)|%5c/i;
@@ -334,6 +335,30 @@ export interface PlaygroundAcceptedResponseState {
   latencyMs: number | null;
   responseJson: string | null;
   responseDownloadSlug: string;
+}
+
+export interface PlaygroundUrlState {
+  presetId: string | null;
+  method: 'GET' | 'POST';
+  path: string;
+  body: string;
+  snippetMode: 'curl' | 'fetch' | 'python';
+}
+
+export interface PlaygroundUrlFallback {
+  method?: 'GET' | 'POST';
+  path?: string;
+  body?: string;
+  snippetMode?: 'curl' | 'fetch' | 'python';
+}
+
+export interface BuildPlaygroundShareUrlOptions {
+  baseUrl?: unknown;
+  method: 'GET' | 'POST';
+  customPath: string;
+  snippetMode: 'curl' | 'fetch' | 'python';
+  presets: readonly Pick<ApiPresetEndpoint, 'id' | 'method' | 'path'>[];
+  hash?: string;
 }
 
 const DEFAULT_PLAYGROUND_PATH =
@@ -777,6 +802,333 @@ export function findMatchingPlaygroundPreset<
     }
   });
   return matched;
+}
+
+function findPlaygroundPresetById<
+  T extends Pick<ApiPresetEndpoint, 'id' | 'method' | 'path'>,
+>(presets: readonly T[], rawId: unknown): T | null {
+  const safeId = sanitizeInlineText(rawId, 80, true);
+  if (!safeId || UNSAFE_OBJECT_KEYS.has(safeId.toLowerCase())) {
+    return null;
+  }
+  let matched: T | null = null;
+  forEachOwnArrayEntry(presets, MAX_PLAYGROUND_PRESETS, (entry) => {
+    if (!isPlainRecord(entry)) return;
+    const entryId = readSafeOwnProp(entry, 'id');
+    const entryMethod = readSafeOwnProp(entry, 'method');
+    const entryPath = readSafeOwnProp(entry, 'path');
+    if (
+      entryId === safeId &&
+      (entryMethod === 'GET' || entryMethod === 'POST') &&
+      typeof entryPath === 'string' &&
+      sanitizePlaygroundApiPath(entryPath) !== null
+    ) {
+      matched = entry as unknown as T;
+      return false;
+    }
+  });
+  return matched;
+}
+
+export function parsePlaygroundUrlState(
+  search: unknown,
+  presets: readonly ApiPresetEndpoint[],
+  fallback?: PlaygroundUrlFallback
+): PlaygroundUrlState | null {
+  if (
+    typeof search !== 'string' ||
+    search.length === 0 ||
+    search.length > MAX_PLAYGROUND_SEARCH_LENGTH
+  ) {
+    return null;
+  }
+
+  let params: URLSearchParams;
+  try {
+    params = new URLSearchParams(search);
+  } catch {
+    return null;
+  }
+
+  const rawPreset = params.get('preset');
+  const rawMethod = params.get('method');
+  const rawPath = params.get('path');
+  const rawLang = params.get('lang');
+
+  const presetById =
+    rawPreset !== null ? findPlaygroundPresetById(presets, rawPreset) : null;
+
+  const trimmedMethod =
+    typeof rawMethod === 'string' ? rawMethod.trim().toUpperCase() : '';
+  const validMethod: 'GET' | 'POST' | null =
+    trimmedMethod === 'GET' || trimmedMethod === 'POST'
+      ? sanitizePlaygroundMethod(trimmedMethod)
+      : null;
+
+  const validPath =
+    rawPath !== null ? sanitizePlaygroundApiPath(rawPath) : null;
+
+  const trimmedLang =
+    typeof rawLang === 'string' ? rawLang.trim().toLowerCase() : '';
+  const validLang: 'curl' | 'fetch' | 'python' | null =
+    trimmedLang === 'curl' ||
+    trimmedLang === 'fetch' ||
+    trimmedLang === 'python'
+      ? sanitizePlaygroundSnippetMode(trimmedLang)
+      : null;
+
+  if (!presetById && !validMethod && !validPath && !validLang) {
+    return null;
+  }
+
+  const fallbackMethod = sanitizePlaygroundMethod(fallback?.method);
+  const fallbackPath =
+    sanitizePlaygroundApiPath(fallback?.path) ?? DEFAULT_PLAYGROUND_PATH;
+  const fallbackBody = sanitizePlaygroundRequestBody(fallback?.body ?? '');
+  const fallbackSnippetMode = sanitizePlaygroundSnippetMode(
+    fallback?.snippetMode
+  );
+
+  let method = presetById ? presetById.method : fallbackMethod;
+  let path = presetById
+    ? (sanitizePlaygroundApiPath(presetById.path) ?? fallbackPath)
+    : fallbackPath;
+  let body = presetById
+    ? sanitizePlaygroundRequestBody(
+        readSafeOwnProp(presetById, 'defaultBody') ?? ''
+      )
+    : fallbackBody;
+
+  if (validMethod !== null) {
+    method = validMethod;
+  }
+  if (validPath !== null) {
+    path = validPath;
+  }
+
+  const resolvedPreset = findMatchingPlaygroundPreset(presets, method, path);
+  if (resolvedPreset) {
+    const resolvedBody = readSafeOwnProp(resolvedPreset, 'defaultBody');
+    if (
+      !presetById ||
+      readSafeOwnProp(resolvedPreset, 'id') !==
+        readSafeOwnProp(presetById, 'id')
+    ) {
+      body = sanitizePlaygroundRequestBody(resolvedBody ?? '');
+    }
+  } else if (validPath !== null || validMethod !== null) {
+    if (
+      presetById ||
+      method === 'GET' ||
+      path !== fallbackPath ||
+      method !== fallbackMethod
+    ) {
+      body = '';
+    }
+  }
+
+  const snippetMode = validLang ?? fallbackSnippetMode;
+  const resolvedId = resolvedPreset
+    ? sanitizeInlineText(readSafeOwnProp(resolvedPreset, 'id'), 80, true)
+    : null;
+
+  return {
+    presetId:
+      resolvedId && !UNSAFE_OBJECT_KEYS.has(resolvedId.toLowerCase())
+        ? resolvedId
+        : null,
+    method,
+    path,
+    body,
+    snippetMode,
+  };
+}
+
+export function buildPlaygroundShareUrl(
+  options: BuildPlaygroundShareUrlOptions
+): string {
+  let url: URL;
+  try {
+    const rawBase =
+      typeof options?.baseUrl === 'string' &&
+      options.baseUrl.length <= MAX_PLAYGROUND_PATH_RAW_LENGTH &&
+      options.baseUrl.trim().length > 0
+        ? stripLoneSurrogates(options.baseUrl)
+            .replace(CONTROL_CHARS_RE, '')
+            .trim()
+        : 'https://rate.vn/developers';
+    const parsed = new URL(rawBase, 'https://rate.vn');
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      url = new URL('https://rate.vn/developers');
+    } else {
+      parsed.username = '';
+      parsed.password = '';
+      url = parsed;
+    }
+  } catch {
+    url = new URL('https://rate.vn/developers');
+  }
+
+  url.searchParams.delete('preset');
+  url.searchParams.delete('method');
+  url.searchParams.delete('path');
+  url.searchParams.delete('lang');
+
+  const safeMethod = sanitizePlaygroundMethod(options?.method);
+  const safeSnippetMode = sanitizePlaygroundSnippetMode(options?.snippetMode);
+  const safePath = sanitizePlaygroundApiPath(options?.customPath);
+  const matchedPreset = safePath
+    ? findMatchingPlaygroundPreset(options?.presets ?? [], safeMethod, safePath)
+    : null;
+
+  if (matchedPreset) {
+    const presetId = sanitizeInlineText(
+      readSafeOwnProp(matchedPreset, 'id'),
+      80,
+      true
+    );
+    if (presetId && !UNSAFE_OBJECT_KEYS.has(presetId.toLowerCase())) {
+      url.searchParams.set('preset', presetId);
+    } else if (safePath) {
+      url.searchParams.set('method', safeMethod);
+      url.searchParams.set('path', safePath);
+    }
+  } else if (safePath) {
+    url.searchParams.set('method', safeMethod);
+    url.searchParams.set('path', safePath);
+  }
+
+  if (safeSnippetMode !== 'curl') {
+    url.searchParams.set('lang', safeSnippetMode);
+  }
+
+  if (typeof options?.hash === 'string') {
+    const safeHash = sanitizeInlineText(options.hash, 128, true);
+    url.hash = safeHash;
+  }
+
+  return url.toString();
+}
+
+export interface PlaygroundHistoryWindowLike {
+  location?: {
+    href: string;
+    pathname: string;
+    search: string;
+    hash: string;
+  };
+  history?: {
+    state: unknown;
+    replaceState: (
+      data: unknown,
+      unused: string,
+      url?: string | URL | null
+    ) => void;
+  };
+}
+
+export function syncPlaygroundBrowserHistoryUrl(options: {
+  win?: PlaygroundHistoryWindowLike | null;
+  method: 'GET' | 'POST';
+  customPath: string;
+  snippetMode: 'curl' | 'fetch' | 'python';
+  presets: readonly Pick<ApiPresetEndpoint, 'id' | 'method' | 'path'>[];
+}): boolean {
+  const target =
+    options && 'win' in options
+      ? options.win
+      : typeof window !== 'undefined'
+        ? window
+        : null;
+  if (!target?.location || !target?.history) return false;
+  if (!sanitizePlaygroundApiPath(options.customPath)) return false;
+
+  try {
+    const nextFullUrl = buildPlaygroundShareUrl({
+      baseUrl: target.location.href,
+      method: options.method,
+      customPath: options.customPath,
+      snippetMode: options.snippetMode,
+      presets: options.presets,
+    });
+    const parsedNext = new URL(nextFullUrl);
+    const nextRelative = `${parsedNext.pathname}${parsedNext.search}${parsedNext.hash}`;
+    const currentRelative = `${target.location.pathname}${target.location.search}${target.location.hash}`;
+    if (nextRelative !== currentRelative) {
+      target.history.replaceState(target.history.state, '', nextRelative);
+      return true;
+    }
+    return false;
+  } catch {
+    // Ignore History API restrictions in sandboxed browsing contexts.
+    return false;
+  }
+}
+
+export interface PlaygroundPopStateWindowLike {
+  location?: {
+    search: string;
+  };
+  addEventListener: (type: 'popstate', listener: () => void) => void;
+  removeEventListener: (type: 'popstate', listener: () => void) => void;
+}
+
+export function subscribePlaygroundPopState(options: {
+  win?: PlaygroundPopStateWindowLike | null;
+  presets: readonly ApiPresetEndpoint[];
+  fallback?: PlaygroundUrlFallback;
+  onApply: (state: PlaygroundUrlState | null, isPopState: boolean) => void;
+}): () => void {
+  const target =
+    options && 'win' in options
+      ? options.win
+      : typeof window !== 'undefined'
+        ? window
+        : null;
+  if (!target?.location) {
+    return () => {};
+  }
+
+  const dispatchSearch = (isPopState: boolean) => {
+    const search =
+      typeof target.location?.search === 'string' ? target.location.search : '';
+    const parsed = parsePlaygroundUrlState(
+      search,
+      options.presets,
+      options.fallback
+    );
+    options.onApply(parsed, isPopState);
+  };
+
+  dispatchSearch(false);
+
+  const handlePopState = () => {
+    dispatchSearch(true);
+  };
+  target.addEventListener('popstate', handlePopState);
+  return () => {
+    target.removeEventListener('popstate', handlePopState);
+  };
+}
+
+export async function copyPlaygroundShareLink(options: {
+  baseUrl?: unknown;
+  method: 'GET' | 'POST';
+  customPath: string;
+  snippetMode: 'curl' | 'fetch' | 'python';
+  presets: readonly Pick<ApiPresetEndpoint, 'id' | 'method' | 'path'>[];
+  clipboard?: { writeText?: (value: string) => Promise<void> } | null;
+}): Promise<{ ok: boolean; url: string }> {
+  const url = buildPlaygroundShareUrl({
+    baseUrl: options.baseUrl,
+    method: options.method,
+    customPath: options.customPath,
+    snippetMode: options.snippetMode,
+    presets: options.presets,
+    hash: '#playground',
+  });
+  const ok = await copyPlaygroundTextSafe(url, options.clipboard);
+  return { ok, url };
 }
 
 export function resolvePlaygroundDownloadSlug(
@@ -1510,6 +1862,37 @@ export default function ApiPlaygroundClient({
           path: '/api/v1/rate/combo-cart?items=apple-iphone-16-128gb,apple-iphone-16-plus-256gb&locale=vi',
           description: t('pgPreset14Desc'),
         },
+        {
+          id: 'businesses-directory',
+          method: 'GET',
+          title: t('pgPreset15Title'),
+          path: '/api/v1/rate/businesses?limit=5',
+          description: t('pgPreset15Desc'),
+        },
+        {
+          id: 'chain-branches',
+          method: 'GET',
+          title: t('pgPreset16Title'),
+          path: '/api/v1/rate/chains/the-gioi-di-dong/branches?limit=5',
+          description: t('pgPreset16Desc'),
+        },
+        {
+          id: 'mcp-tools-list',
+          method: 'POST',
+          title: t('pgPreset17Title'),
+          path: '/api/mcp',
+          description: t('pgPreset17Desc'),
+          defaultBody: JSON.stringify(
+            {
+              jsonrpc: '2.0',
+              id: 1,
+              method: 'tools/list',
+              params: {},
+            },
+            null,
+            2
+          ),
+        },
       ]),
     [t]
   );
@@ -1517,17 +1900,18 @@ export default function ApiPlaygroundClient({
   const safeInitialMethod = sanitizePlaygroundMethod(initialMethod);
   const safeInitialPath =
     typeof initialPath === 'string' ? initialPath : DEFAULT_PLAYGROUND_PATH;
+  const safeInitialBody = sanitizePlaygroundRequestBody(initialBody);
+  const safeInitialSnippetMode =
+    sanitizePlaygroundSnippetMode(initialSnippetMode);
 
   const [customMethod, setCustomMethod] = useState<'GET' | 'POST'>(
     safeInitialMethod
   );
   const [customPath, setCustomPath] = useState<string>(safeInitialPath);
   const fieldId = useId();
-  const [requestBody, setRequestBody] = useState<string>(() =>
-    sanitizePlaygroundRequestBody(initialBody)
-  );
+  const [requestBody, setRequestBody] = useState<string>(safeInitialBody);
   const [snippetMode, setSnippetMode] = useState<'curl' | 'fetch' | 'python'>(
-    sanitizePlaygroundSnippetMode(initialSnippetMode)
+    safeInitialSnippetMode
   );
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [
@@ -1543,9 +1927,11 @@ export default function ApiPlaygroundClient({
   const [copiedSnippet, setCopiedSnippet] = useState<boolean>(false);
   const [copiedResponse, setCopiedResponse] = useState<boolean>(false);
   const [copiedCatalogMd, setCopiedCatalogMd] = useState<boolean>(false);
+  const [copiedShareLink, setCopiedShareLink] = useState<boolean>(false);
   const requestSeqRef = useRef<number>(0);
   const requestAbortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef<boolean>(true);
+  const hasUserMutatedRef = useRef<boolean>(false);
   const copiedSnippetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null
   );
@@ -1553,6 +1939,9 @@ export default function ApiPlaygroundClient({
     null
   );
   const copiedCatalogMdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+  const copiedShareLinkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null
   );
 
@@ -1570,8 +1959,74 @@ export default function ApiPlaygroundClient({
       clearPlaygroundTimer(copiedSnippetTimerRef);
       clearPlaygroundTimer(copiedResponseTimerRef);
       clearPlaygroundTimer(copiedCatalogMdTimerRef);
+      clearPlaygroundTimer(copiedShareLinkTimerRef);
     };
   }, []);
+
+  useEffect(() => {
+    return subscribePlaygroundPopState({
+      presets: presetEndpoints,
+      fallback: {
+        method: safeInitialMethod,
+        path: safeInitialPath,
+        body: safeInitialBody,
+        snippetMode: safeInitialSnippetMode,
+      },
+      onApply: (parsed, isPopState) => {
+        if (parsed) {
+          hasUserMutatedRef.current = false;
+          requestSeqRef.current += 1;
+          requestAbortRef.current?.abort();
+          requestAbortRef.current = null;
+          setIsLoading(false);
+          setCustomMethod(parsed.method);
+          setCustomPath(parsed.path);
+          setRequestBody(parsed.body);
+          setSnippetMode(parsed.snippetMode);
+          setAcceptedResponse(
+            createInitialPlaygroundResponseState(
+              presetEndpoints,
+              parsed.method,
+              parsed.path
+            )
+          );
+        } else if (isPopState) {
+          hasUserMutatedRef.current = false;
+          requestSeqRef.current += 1;
+          requestAbortRef.current?.abort();
+          requestAbortRef.current = null;
+          setIsLoading(false);
+          setCustomMethod(safeInitialMethod);
+          setCustomPath(safeInitialPath);
+          setRequestBody(safeInitialBody);
+          setSnippetMode(safeInitialSnippetMode);
+          setAcceptedResponse(
+            createInitialPlaygroundResponseState(
+              presetEndpoints,
+              safeInitialMethod,
+              safeInitialPath
+            )
+          );
+        }
+      },
+    });
+  }, [
+    presetEndpoints,
+    safeInitialBody,
+    safeInitialMethod,
+    safeInitialPath,
+    safeInitialSnippetMode,
+  ]);
+
+  useEffect(() => {
+    if (!hasUserMutatedRef.current) return;
+    syncPlaygroundBrowserHistoryUrl({
+      method: customMethod,
+      customPath,
+      snippetMode,
+      presets: presetEndpoints,
+    });
+  }, [customMethod, customPath, snippetMode, presetEndpoints]);
 
   const matchedPreset = useMemo(
     () =>
@@ -1582,6 +2037,7 @@ export default function ApiPlaygroundClient({
   const displayedResponse = responseJson ?? t('pgInitialResponseComment');
 
   const handleSelectPreset = (preset: ApiPresetEndpoint) => {
+    hasUserMutatedRef.current = true;
     requestSeqRef.current += 1;
     requestAbortRef.current?.abort();
     requestAbortRef.current = null;
@@ -1698,6 +2154,28 @@ export default function ApiPlaygroundClient({
     }
   };
 
+  const handleCopyShareLink = async () => {
+    const baseUrl =
+      typeof window !== 'undefined'
+        ? `${window.location.origin}${window.location.pathname}`
+        : 'https://rate.vn/developers';
+    const { ok } = await copyPlaygroundShareLink({
+      baseUrl,
+      method: customMethod,
+      customPath,
+      snippetMode,
+      presets: presetEndpoints,
+    });
+    if (ok) {
+      schedulePlaygroundFeedbackReset(
+        copiedShareLinkTimerRef,
+        setCopiedShareLink,
+        2_000,
+        mountedRef
+      );
+    }
+  };
+
   const handleCopyApiCatalogMarkdown = async () => {
     const lines = [
       t('pgMdTitle', { count: presetEndpoints.length }),
@@ -1763,6 +2241,18 @@ export default function ApiPlaygroundClient({
           </Badge>
         </div>
         <div className="flex flex-wrap items-center gap-[8px]">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            wrap
+            onClick={handleCopyShareLink}
+            data-testid="copy-api-share-link-btn"
+          >
+            {copiedShareLink
+              ? t('pgCopyShareLinkDone')
+              : t('pgCopyShareLinkBtn')}
+          </Button>
           <Button
             type="button"
             variant="outline"
@@ -1852,9 +2342,10 @@ export default function ApiPlaygroundClient({
           <div className="flex flex-col gap-[8px] sm:flex-row sm:items-stretch">
             <Select
               value={customMethod}
-              onChange={(e) =>
-                setCustomMethod(sanitizePlaygroundMethod(e.target.value))
-              }
+              onChange={(e) => {
+                hasUserMutatedRef.current = true;
+                setCustomMethod(sanitizePlaygroundMethod(e.target.value));
+              }}
               className="shrink-0 bg-elevated font-bold sm:w-[105px]"
               aria-label={t('pgHttpMethodAria')}
             >
@@ -1864,7 +2355,10 @@ export default function ApiPlaygroundClient({
             <Input
               type="text"
               value={customPath}
-              onChange={(e) => setCustomPath(e.target.value)}
+              onChange={(e) => {
+                hasUserMutatedRef.current = true;
+                setCustomPath(e.target.value);
+              }}
               className="w-full font-mono sm:w-auto sm:flex-1"
               placeholder="/api/v1/rate/products?limit=5"
               aria-label={t('pgEndpointPathAria')}
@@ -1924,7 +2418,10 @@ export default function ApiPlaygroundClient({
                       size="sm"
                       variant={snippetMode === 'curl' ? 'primary' : 'outline'}
                       aria-pressed={snippetMode === 'curl'}
-                      onClick={() => setSnippetMode('curl')}
+                      onClick={() => {
+                        hasUserMutatedRef.current = true;
+                        setSnippetMode('curl');
+                      }}
                     >
                       cURL
                     </Button>
@@ -1933,7 +2430,10 @@ export default function ApiPlaygroundClient({
                       size="sm"
                       variant={snippetMode === 'fetch' ? 'primary' : 'outline'}
                       aria-pressed={snippetMode === 'fetch'}
-                      onClick={() => setSnippetMode('fetch')}
+                      onClick={() => {
+                        hasUserMutatedRef.current = true;
+                        setSnippetMode('fetch');
+                      }}
                     >
                       TS fetch()
                     </Button>
@@ -1942,7 +2442,10 @@ export default function ApiPlaygroundClient({
                       size="sm"
                       variant={snippetMode === 'python' ? 'primary' : 'outline'}
                       aria-pressed={snippetMode === 'python'}
-                      onClick={() => setSnippetMode('python')}
+                      onClick={() => {
+                        hasUserMutatedRef.current = true;
+                        setSnippetMode('python');
+                      }}
                     >
                       Python
                     </Button>
