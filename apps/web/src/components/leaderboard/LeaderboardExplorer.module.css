@@ -432,6 +432,33 @@
     min-width: 0;
     font-size: 0.8125rem;
   }
+
+  /* Screen only: isolate layout/style recalc on category podium, showdowns, and
+     ranked rows, and defer off-screen layout/paint for strictly below-the-fold
+     rows (idx >= 4) while preserving 100% SSR HTML, @media print, find-in-page,
+     popovers, and E2E innerText checks at scroll y=0 (DOS/Rate#3939). */
+  @media screen {
+    .podiumCard,
+    .showdownCard,
+    .rankedList,
+    .rankedRow {
+      contain: layout style;
+    }
+
+    .rankedRowDeferred {
+      content-visibility: auto;
+      contain-intrinsic-block-size: 420px;
+      contain-intrinsic-block-size: auto 420px;
+      overflow-clip-margin: 6px;
+    }
+  }
+
+  @media screen and (min-width: 768px) {
+    .rankedRowDeferred {
+      contain-intrinsic-block-size: 220px;
+      contain-intrinsic-block-size: auto 220px;
+    }
+  }
 }
 
 /* Unlayered so 5-tier criteria colors override unlayered .rate-stars.is-* rules in _custom.scss. */

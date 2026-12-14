@@ -3348,11 +3348,17 @@ export default function LeaderboardExplorer({
                               aria-hidden="true"
                             >
                               <ProductImage
-                                loading="lazy"
+                                loading={idx === 0 ? 'eager' : 'lazy'}
+                                {...(idx === 0
+                                  ? { fetchPriority: 'high' as const }
+                                  : {})}
                                 decoding="async"
                                 src={entry.thumbnail}
                                 alt=""
-                                className="max-h-full max-w-full object-contain"
+                                width={56}
+                                height={56}
+                                sizes="56px"
+                                className="h-auto w-auto max-h-full max-w-full object-contain"
                                 fallback={
                                   <ImagePlaceholder
                                     category={entry.categorySlug}
@@ -3569,7 +3575,7 @@ export default function LeaderboardExplorer({
                     <div key={vHref}>
                       <Card
                         tone="elevated"
-                        className="flex h-full flex-col justify-between p-[16px]"
+                        className={`${styles.showdownCard} flex h-full flex-col justify-between p-[16px]`}
                       >
                         <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[4px]">
                           <Badge variant="default" className="rate-tabular">
@@ -3655,7 +3661,10 @@ export default function LeaderboardExplorer({
             </h3>
           </div>
 
-          <div className="flex flex-col gap-[16px]">
+          <div
+            className={`${styles.rankedList} flex flex-col gap-[16px]`}
+            data-testid="leaderboard-ranked-list"
+          >
             {rankedEntries.map((entry, idx) => {
               const rank = idx + 1;
               const keySpecs = (entry.product.key_specs || {}) as KeySpecs;
@@ -3672,7 +3681,13 @@ export default function LeaderboardExplorer({
               return (
                 <Card
                   key={entry.product.id}
-                  className="p-[16px] shadow-xs md:p-[24px]"
+                  data-testid={`leaderboard-ranked-row-${rank}`}
+                  data-rank={rank}
+                  className={
+                    idx >= 4
+                      ? `${styles.rankedRow} ${styles.rankedRowDeferred} p-[16px] shadow-xs md:p-[24px]`
+                      : `${styles.rankedRow} p-[16px] shadow-xs md:p-[24px]`
+                  }
                 >
                   <div className="grid grid-cols-1 items-center gap-[16px] md:grid-cols-12">
                     {/* Rank + Image + Product Identity */}
@@ -3702,7 +3717,10 @@ export default function LeaderboardExplorer({
                             decoding="async"
                             src={entry.thumbnail}
                             alt=""
-                            className="max-h-full max-w-full object-contain"
+                            width={56}
+                            height={56}
+                            sizes="56px"
+                            className="h-auto w-auto max-h-full max-w-full object-contain"
                             fallback={
                               <ImagePlaceholder
                                 category={entry.categorySlug}
