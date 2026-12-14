@@ -23,10 +23,10 @@ import {
   type VerdictTranslator,
 } from '@/lib/discount-verdict-copy';
 import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
-import {
-  MAX_VALID_VND_PRICE,
-  type MasterProductPriceHistorySummary,
-  type MerchantOffer,
+import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain-shell';
+import type {
+  MasterProductPriceHistorySummary,
+  MerchantOffer,
 } from '@/lib/rate-domain';
 import {
   RADAR_CSV_HEADERS,
