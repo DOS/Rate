@@ -1,6 +1,7 @@
 'use client';
-import { BsChevronDown } from 'react-icons/bs';
 
+import { SpriteIcon } from '@/components/elementary/IconSprite';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -14,7 +15,6 @@ import {
   readSafeOwnProp,
   sanitizeInlineText,
 } from '@/lib/client-guards';
-import { Link } from '@/lib/navigation';
 import { cn } from '@/lib/utils';
 
 export interface CatalogSortItem {
@@ -146,7 +146,8 @@ export default function CatalogSortDropdown({
           className="group inline-flex cursor-pointer items-center justify-between gap-1.5 border font-semibold text-left transition-colors select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
         >
           <span>{safeLabel}</span>
-          <BsChevronDown
+          <SpriteIcon
+            name="chevronDown"
             aria-hidden="true"
             className="shrink-0 text-[10px] opacity-80 transition-transform duration-150 group-aria-expanded:rotate-180"
           />
@@ -164,12 +165,12 @@ export default function CatalogSortDropdown({
                 : 'bg-[transparent] font-normal text-fg-primary! hover:bg-elevated hover:text-fg-primary! focus-visible:bg-elevated focus-visible:text-fg-primary!'
             )}
           >
-            <Link
+            <IntentLink
               href={item.href}
               aria-current={item.active ? 'true' : undefined}
             >
               {item.label}
-            </Link>
+            </IntentLink>
           </DropdownMenuLink>
         ))}
       </DropdownMenuContent>
