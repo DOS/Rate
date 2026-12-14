@@ -11,7 +11,7 @@ import React, {
 } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useLocale, useTranslations } from 'next-intl';
-import { formatPlaceBrandLabel } from '@/lib/place-details';
+import { formatPlaceBrandLabel } from '@/lib/place-display';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import { Badge } from '@/components/ui/badge';

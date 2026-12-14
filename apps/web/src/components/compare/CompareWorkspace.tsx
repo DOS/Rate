@@ -161,7 +161,7 @@ import {
   sanitizeCurrencyPriceValue,
   toFormatLocale,
 } from '@/lib/locale-format';
-import { formatPlaceBrandLabel } from '@/lib/place-details';
+import { formatPlaceBrandLabel } from '@/lib/place-display';
 import {
   displayedScore5,
   formatRatingAttr,
