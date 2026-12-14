@@ -1856,11 +1856,7 @@ function buildFiveStarRowSvgElement(
   svg.setAttribute('height', String(height));
   svg.setAttribute('aria-hidden', 'true');
   svg.setAttribute('focusable', 'false');
-  const styledSvg = svg as unknown as { style?: Record<string, string> };
-  if (styledSvg.style) {
-    styledSvg.style.display = 'block';
-    styledSvg.style.flexShrink = '0';
-  }
+  svg.setAttribute('style', 'display:block;flex-shrink:0;');
   for (const x of EXPERT_STAR_TILE_X) {
     const group = createSvgNode('g');
     group.setAttribute('transform', `translate(${x},0)`);
