@@ -595,7 +595,7 @@ function testRenderComboCartMarkdownGuideAndResult(): void {
           merchantId: 'm3',
           merchantName: 'Risky Mall',
           platform: 'shopee',
-          auditScope: 'cart_only',
+          auditScope: 'cart_only_unverified',
           cartOfferCount: 1,
           cartFakeDiscountCount: 1,
         },
