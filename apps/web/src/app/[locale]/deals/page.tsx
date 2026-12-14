@@ -28,7 +28,8 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import PageShell from '../components/page-shell';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
-import DealFinderWorkspace from '@/components/deals/DealFinderWorkspace';
+import DealFinderSsrFacade from '@/components/deals/DealFinderSsrFacade';
+import LazyDealFinderWorkspace from '@/components/deals/LazyDealFinderWorkspace';
 import LiveCouponsSection from '@/components/deals/LiveCouponsSection';
 import { getCachedLiveCoupons } from '@/server/rate/accesstrade-coupons';
 import ClientMessages from '@/components/providers/ClientMessages';
@@ -298,6 +299,14 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
     '@graph': [...(breadcrumbNode ? [breadcrumbNode] : []), dealsItemListNode],
   };
 
+  const dealProducts = products.map((p) =>
+    withDealRow(
+      withFormattedDisplayName(p, lang, {
+        categorySlug: getMasterProductCategorySlug(p),
+      })
+    )
+  );
+
   return (
     <ClientMessages scope="deals">
       <PageShell
@@ -367,16 +376,17 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
               </div>
             </Card>
 
-            <DealFinderWorkspace
-              products={products.map((p) =>
-                withDealRow(
-                  withFormattedDisplayName(p, lang, {
-                    categorySlug: getMasterProductCategorySlug(p),
-                  })
-                )
-              )}
+            <LazyDealFinderWorkspace
+              products={dealProducts}
               dealRadar={dealRadar}
               initialUrlState={initialUrlState}
+              ssrFallback={
+                <DealFinderSsrFacade
+                  products={dealProducts}
+                  dealRadar={dealRadar}
+                  initialUrlState={initialUrlState}
+                />
+              }
             />
 
             <LiveCouponsSection coupons={liveCoupons} />
