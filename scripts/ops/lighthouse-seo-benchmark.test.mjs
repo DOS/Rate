@@ -20,6 +20,7 @@ import {
   formatScore,
   hasControlOrLoneSurrogate,
   isAllowedHostname,
+  LIGHTHOUSE_PACKAGE,
   parseBaseUrl,
   parseBoundedInt,
   parseCliArgs,
@@ -273,7 +274,8 @@ test('validateJsonLd enforces strict 5-star guard and blocks bestRating: 10 or /
           '@type': 'Product',
           name: 'AC0650/10 Purifier',
           datePublished: '31/10/2026',
-          description: 'Trust score 98/100 and ★ 4.6 rating',
+          description:
+            'Sale ngay 20/10 giam 50%, updated 2026/10, sensor 1/10-inch, ratio 1/10.5, trust score 98/100 and ★ 4.6 rating',
           aggregateRating: { ratingValue: 4.6, bestRating: 5 },
         },
       ],
@@ -281,6 +283,67 @@ test('validateJsonLd enforces strict 5-star guard and blocks bestRating: 10 or /
   ]);
   assert.equal(cleanDateAndModel.fiveStarOk, true);
   assert.deepEqual(cleanDateAndModel.fiveStarViolations, []);
+
+  const commaDecimalBad = validateJsonLd([
+    JSON.stringify({
+      '@context': 'https://schema.org',
+      '@graph': [
+        {
+          '@type': 'Product',
+          aggregateRating: { ratingValue: '8,4', bestRating: '10,0' },
+        },
+      ],
+    }),
+  ]);
+  assert.equal(commaDecimalBad.fiveStarOk, false);
+  assert.ok(
+    commaDecimalBad.fiveStarViolations.some((v) => v.includes('bestRating=10'))
+  );
+  assert.ok(
+    commaDecimalBad.fiveStarViolations.some((v) =>
+      v.includes('ratingValue=8.4')
+    )
+  );
+});
+
+test('HTML parsing resists UTF-16 case-expansion offsets and tag prefix collisions', () => {
+  const htmlWithExpandedCaseAndCollisions = `<!doctype html>
+  <html lang="vi">
+  <head>
+    <meta name="x" content="<titled>" />
+    <title>İstanbul Flagship Review</title>
+    <meta name="description" content="Honest 5-star review." />
+    <link rel="canonical" href="https://rate.vn/smartphones" />
+    <meta property="og:title" content="İstanbul Flagship Review" />
+    <meta property="og:description" content="Honest 5-star review." />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="İstanbul Flagship Review" />
+    <div data-x="<scripting>"></div>
+    <script type="application/ld+json">
+      {"@context":"https://schema.org","@graph":[{"@type":"WebSite","name":"Rate.vn"}]}
+    </script>
+  </head>
+  <body><a href="/smartphones/istanbul-phone">Phone</a></body>
+  </html>`;
+
+  const seo = analyzeHtmlSeo(
+    htmlWithExpandedCaseAndCollisions,
+    'https://rate.vn/smartphones',
+    200
+  );
+  assert.equal(seo.ok, true);
+  assert.equal(seo.title, 'İstanbul Flagship Review');
+  assert.equal(seo.jsonLd.hasGraph, true);
+  assert.deepEqual(seo.jsonLd.parseErrors, []);
+
+  const discovered = discoverProductUrl(
+    htmlWithExpandedCaseAndCollisions,
+    parseBaseUrl('https://rate.vn')
+  );
+  assert.deepEqual(discovered, {
+    path: '/smartphones/istanbul-phone',
+    url: 'https://rate.vn/smartphones/istanbul-phone',
+  });
 });
 
 test('parseSafeJson strips prototype-pollution keys and rejects NUL/lone surrogates', () => {
@@ -304,6 +367,9 @@ test('parseSafeJson strips prototype-pollution keys and rejects NUL/lone surroga
 
   assert.throws(() => parseSafeJson('{"a":"\u0000"}'), SyntaxError);
   assert.throws(() => parseSafeJson('{"a":"\ud800"}'), SyntaxError);
+  assert.throws(() => parseSafeJson('{"a":"\\u0000"}'), SyntaxError);
+  assert.throws(() => parseSafeJson('{"a":"\\ud800"}'), SyntaxError);
+  assert.throws(() => parseSafeJson('{"\\u0000":1}'), SyntaxError);
 });
 
 test('sanitizeText and hasControlOrLoneSurrogate strip unsafe characters', () => {
@@ -337,9 +403,16 @@ test('parseLighthouseReport and parsePsiResponse extract scores, CWV metrics, an
   const psiErr = parsePsiResponse({ error: { message: 'Quota exceeded' } });
   assert.equal(psiErr.runtimeError, 'Quota exceeded');
   assert.equal(psiErr.scores.seo, null);
+
+  const noErr = parseLighthouseReport({
+    ...SAMPLE_LHR,
+    runtimeError: { code: 'NO_ERROR', message: 'No error' },
+  });
+  assert.equal(noErr.runtimeError, null);
+  assert.equal(noErr.scores.seo, 96);
 });
 
-test('buildLighthouseArgs and runLocalLighthouse execute without shell interpolation', () => {
+test('buildLighthouseArgs and runLocalLighthouse execute without shell interpolation or secret leak', () => {
   const mobileArgs = buildLighthouseArgs(
     'https://rate.vn/',
     'mobile',
@@ -347,7 +420,7 @@ test('buildLighthouseArgs and runLocalLighthouse execute without shell interpola
   );
   assert.deepEqual(mobileArgs.slice(0, 3), [
     '--yes',
-    'lighthouse',
+    LIGHTHOUSE_PACKAGE,
     'https://rate.vn/',
   ]);
   assert.equal(mobileArgs.includes('--preset=desktop'), false);
@@ -365,28 +438,52 @@ test('buildLighthouseArgs and runLocalLighthouse execute without shell interpola
   assert.throws(() =>
     buildLighthouseArgs('https://rate.vn/\n', 'mobile', '/tmp/t.json')
   );
+  assert.throws(() =>
+    buildLighthouseArgs('http://rate.vn/', 'mobile', '/tmp/t.json')
+  );
+  assert.throws(() =>
+    buildLighthouseArgs('--output-path=/tmp/pwn', 'mobile', '/tmp/t.json')
+  );
 
-  let capturedCmd = null;
-  let capturedArgs = null;
-  let capturedOpts = null;
-  const run = runLocalLighthouse('https://rate.vn/', 'mobile', {
-    chromePath: '/usr/bin/chromium',
-    execFileSyncFn(cmd, args, opts) {
-      capturedCmd = cmd;
-      capturedArgs = args;
-      capturedOpts = opts;
-      const outArg = args.find((a) => a.startsWith('--output-path='));
-      const outPath = outArg.slice('--output-path='.length);
-      writeFileSync(outPath, JSON.stringify(SAMPLE_LHR), 'utf8');
-      return '';
-    },
-  });
-  assert.equal(capturedCmd, 'npx');
-  assert.equal(capturedOpts.shell, false);
-  assert.equal(capturedOpts.env.CHROME_PATH, '/usr/bin/chromium');
-  assert.ok(Array.isArray(capturedArgs));
-  assert.equal(run.error, null);
-  assert.equal(run.scores.seo, 96);
+  const prevKey = process.env.PAGESPEED_API_KEY;
+  process.env.PAGESPEED_API_KEY = 'secret-must-not-enter-child';
+  try {
+    let capturedCmd = null;
+    let capturedArgs = null;
+    let capturedOpts = null;
+    const run = runLocalLighthouse('https://rate.vn/', 'mobile', {
+      chromePath: '/usr/bin/chromium',
+      execFileSyncFn(cmd, args, opts) {
+        capturedCmd = cmd;
+        capturedArgs = args;
+        capturedOpts = opts;
+        const outArg = args.find((a) => a.startsWith('--output-path='));
+        const outPath = outArg.slice('--output-path='.length);
+        writeFileSync(outPath, JSON.stringify(SAMPLE_LHR), 'utf8');
+        return '';
+      },
+    });
+    assert.equal(capturedCmd, 'npx');
+    assert.equal(capturedOpts.shell, false);
+    assert.equal(capturedOpts.env.CHROME_PATH, '/usr/bin/chromium');
+    assert.equal(capturedOpts.env.PAGESPEED_API_KEY, undefined);
+    assert.ok(Array.isArray(capturedArgs));
+    assert.equal(run.error, null);
+    assert.equal(run.scores.seo, 96);
+
+    const errRun = runLocalLighthouse('https://rate.vn/', 'mobile', {
+      execFileSyncFn() {
+        const e = new Error('failed with secret-must-not-enter-child');
+        e.stderr = 'stderr leaked secret-must-not-enter-child';
+        throw e;
+      },
+    });
+    assert.ok(errRun.error);
+    assert.equal(errRun.error.includes('secret-must-not-enter-child'), false);
+  } finally {
+    if (prevKey === undefined) delete process.env.PAGESPEED_API_KEY;
+    else process.env.PAGESPEED_API_KEY = prevKey;
+  }
 });
 
 test('runPsiAudit parses PSI v5 and never leaks PAGESPEED_API_KEY in errors', async () => {
@@ -427,6 +524,12 @@ test('runPsiAudit parses PSI v5 and never leaks PAGESPEED_API_KEY in errors', as
     ).includes(secretKey),
     false
   );
+
+  // Key straddling the 512-char truncation boundary must be redacted before truncation.
+  const longWithBoundaryKey = `${'x'.repeat(500)} token=${secretKey}`;
+  const redactedLong = redactApiKey(longWithBoundaryKey, secretKey);
+  assert.equal(redactedLong.includes(secretKey.slice(0, 8)), false);
+  assert.ok(redactedLong.includes('[RED'));
 });
 
 test('resolveChromePath uses CHROME_PATH first then Playwright fallback', async () => {

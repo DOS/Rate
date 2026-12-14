@@ -44,6 +44,7 @@ export const MAX_TIMEOUT_S = 300;
 export const MAX_TIMEOUT_MS = MAX_TIMEOUT_S * 1000;
 export const PSI_ENDPOINT =
   'https://www.googleapis.com/pagespeedonline/v5/runPagespeed';
+export const LIGHTHOUSE_PACKAGE = 'lighthouse@13.8.0';
 
 const USER_AGENT =
   'Mozilla/5.0 (compatible; RateQA/1.0; lighthouse seo benchmark)';
@@ -64,7 +65,7 @@ const RESERVED_PRODUCT_SLUGS = new Set([
   'search',
 ]);
 const TEN_SCALE_LITERAL_RE =
-  /(?<![\w/.,-])\d+(?:[.,]\d+)?\s?\/\s?10(?:\.0)?(?![\w/])/;
+  /(?<![\w/.,-])(?:10(?:[.,]0+)?|[0-9](?:[.,]\d+)?)\s?\/\s?10(?:\.0)?(?![\w/.,-])/;
 const TEN_SCALE_BARE_RE = /(?:^|\s)\/\s?10(?:\.0)?(?![\w/.,-])/;
 const TEN_SCALE_PHRASE_RE = /\bout of 10\b|\bthang (?:điểm )?10\b/i;
 
@@ -186,8 +187,19 @@ function safeString(value, fallback = '') {
 }
 
 /**
- * Parses JSON safely, rejecting NUL bytes and lone surrogates, and stripping
- * prototype-pollution keys (__proto__, constructor, prototype).
+ * Lowercases ASCII letters only so output length always equals input length
+ * (avoids UTF-16 offset drift from characters like U+0130).
+ */
+function asciiLower(str) {
+  return str.replace(/[A-Z]/g, (c) =>
+    String.fromCharCode(c.charCodeAt(0) + 32)
+  );
+}
+
+/**
+ * Parses JSON safely, rejecting NUL bytes and lone surrogates (both raw and
+ * JSON-escaped), and stripping prototype-pollution keys (__proto__,
+ * constructor, prototype).
  */
 export function parseSafeJson(text) {
   if (
@@ -198,9 +210,19 @@ export function parseSafeJson(text) {
   ) {
     throw new SyntaxError('malformed JSON payload');
   }
-  return JSON.parse(text, (key, value) =>
-    FORBIDDEN_JSON_KEYS.has(key) ? undefined : value
-  );
+  return JSON.parse(text, (key, value) => {
+    if (FORBIDDEN_JSON_KEYS.has(key)) return undefined;
+    if (key.includes('\u0000') || hasLoneSurrogate(key)) {
+      throw new SyntaxError('malformed JSON key');
+    }
+    if (
+      typeof value === 'string' &&
+      (value.includes('\u0000') || hasLoneSurrogate(value))
+    ) {
+      throw new SyntaxError('malformed JSON string value');
+    }
+    return value;
+  });
 }
 
 /**
@@ -413,7 +435,7 @@ export function discoverProductUrl(html, baseUrl) {
   if (!base || typeof html !== 'string' || !html) return null;
   const safeHtml =
     html.length > MAX_BODY_CHARS ? html.slice(0, MAX_BODY_CHARS) : html;
-  const lower = safeHtml.toLowerCase();
+  const lower = asciiLower(safeHtml);
 
   for (const tag of scanTags(safeHtml, lower, 'a')) {
     const rawHref = readAttr(tag, 'href');
@@ -454,21 +476,24 @@ export function extractJsonLdScripts(html) {
   if (typeof html !== 'string' || !html) return [];
   const safeHtml =
     html.length > MAX_BODY_CHARS ? html.slice(0, MAX_BODY_CHARS) : html;
-  const lower = safeHtml.toLowerCase();
+  const lower = asciiLower(safeHtml);
   const blocks = [];
   let from = 0;
 
   while (true) {
     const start = lower.indexOf('<script', from);
     if (start < 0) break;
+    const next = lower.charCodeAt(start + '<script'.length);
+    if (next !== 32 && next !== 62 && !(next >= 9 && next <= 13)) {
+      from = start + '<script'.length;
+      continue;
+    }
     const openEnd = lower.indexOf('>', start);
     if (openEnd < 0) break;
     const closeStart = lower.indexOf('</script>', openEnd + 1);
     if (closeStart < 0) break;
     from = closeStart + '</script>'.length;
 
-    const next = lower.charCodeAt(start + '<script'.length);
-    if (next !== 32 && next !== 62 && !(next >= 9 && next <= 13)) continue;
     if (openEnd - start > MAX_TAG_LENGTH) continue;
 
     const openTag = safeHtml.slice(start, openEnd + 1);
@@ -539,12 +564,18 @@ function scanValueForFiveStarViolations(value, path, violations, depth = 0) {
     const v = safeOwnGet(value, k);
     const childPath = `${path}.${k}`;
     if (k === 'bestRating') {
-      const num = typeof v === 'number' ? v : Number(safeString(v).trim());
+      const num =
+        typeof v === 'number'
+          ? v
+          : Number(safeString(v).trim().replace(',', '.'));
       if (Number.isFinite(num) && num > 5) {
         violations.push(`bestRating=${num} in ${childPath} (must be <= 5)`);
       }
     } else if (k === 'ratingValue') {
-      const num = typeof v === 'number' ? v : Number(safeString(v).trim());
+      const num =
+        typeof v === 'number'
+          ? v
+          : Number(safeString(v).trim().replace(',', '.'));
       if (Number.isFinite(num) && num > 5) {
         violations.push(
           `ratingValue=${num} in ${childPath} (exceeds 5-star scale)`
@@ -647,11 +678,18 @@ export function analyzeHtmlSeo(html, pageUrl, status = 200) {
         ? html.slice(0, MAX_BODY_CHARS)
         : html
       : '';
-  const lower = safeHtml.toLowerCase();
+  const lower = asciiLower(safeHtml);
 
   let title = null;
-  const titleStart = lower.indexOf('<title');
-  if (titleStart >= 0) {
+  let titleFrom = 0;
+  while (true) {
+    const titleStart = lower.indexOf('<title', titleFrom);
+    if (titleStart < 0) break;
+    const next = lower.charCodeAt(titleStart + '<title'.length);
+    if (next !== 32 && next !== 62 && !(next >= 9 && next <= 13)) {
+      titleFrom = titleStart + '<title'.length;
+      continue;
+    }
     const titleOpenEnd = lower.indexOf('>', titleStart);
     const titleClose =
       titleOpenEnd < 0 ? -1 : lower.indexOf('</title>', titleOpenEnd);
@@ -663,6 +701,7 @@ export function analyzeHtmlSeo(html, pageUrl, status = 200) {
       ).trim();
       if (cleaned) title = cleaned;
     }
+    break;
   }
 
   let description = null;
@@ -880,7 +919,7 @@ export async function fetchHtml(url, opts = {}) {
 
 /** Strips an API key and any `key=...` query param from log/error text. */
 export function redactApiKey(text, apiKey = '') {
-  let out = sanitizeText(safeString(text), MAX_LOG_CHARS);
+  let out = safeString(text);
   if (typeof apiKey === 'string' && apiKey.length > 0) {
     out = out.split(apiKey).join('[REDACTED]');
     const encoded = encodeURIComponent(apiKey);
@@ -889,7 +928,7 @@ export function redactApiKey(text, apiKey = '') {
     }
   }
   out = out.replace(/([?&]key=)[^&\s"']+/gi, '$1[REDACTED]');
-  return out;
+  return sanitizeText(out, MAX_LOG_CHARS);
 }
 
 /** Parses a Lighthouse Result (LHR) object from local Lighthouse or PSI v5. */
@@ -914,10 +953,14 @@ export function parseLighthouseReport(lhr) {
   }
 
   const runtimeErr = safeOwnGet(lhr, 'runtimeError');
-  const runtimeErrMsg = isObjectLike(runtimeErr)
-    ? sanitizeText(safeString(safeOwnGet(runtimeErr, 'message')), 200) ||
-      sanitizeText(safeString(safeOwnGet(runtimeErr, 'code')), 64)
-    : null;
+  const runtimeErrCode = isObjectLike(runtimeErr)
+    ? sanitizeText(safeString(safeOwnGet(runtimeErr, 'code')), 64)
+    : '';
+  const runtimeErrMsg =
+    isObjectLike(runtimeErr) && runtimeErrCode !== 'NO_ERROR'
+      ? sanitizeText(safeString(safeOwnGet(runtimeErr, 'message')), 200) ||
+        runtimeErrCode
+      : null;
 
   const categories = safeOwnGet(lhr, 'categories');
   const readScore = (key) => {
@@ -995,10 +1038,26 @@ export function parsePsiResponse(payload) {
   };
 }
 
-/** Builds argument array for `npx --yes lighthouse` (no shell interpolation). */
+/** Builds argument array for `npx --yes lighthouse@<pinned>` (no shell interpolation). */
 export function buildLighthouseArgs(url, formFactor, outputPath) {
   if (typeof url !== 'string' || !url || hasControlOrLoneSurrogate(url)) {
     throw new TypeError('invalid Lighthouse target URL');
+  }
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new TypeError('invalid Lighthouse target URL');
+  }
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.username ||
+    parsed.password ||
+    parsed.origin === 'null'
+  ) {
+    throw new TypeError(
+      'Lighthouse target URL must be https without credentials'
+    );
   }
   if (formFactor !== 'mobile' && formFactor !== 'desktop') {
     throw new TypeError(`unsupported formFactor: ${safeString(formFactor)}`);
@@ -1012,8 +1071,8 @@ export function buildLighthouseArgs(url, formFactor, outputPath) {
   }
   const args = [
     '--yes',
-    'lighthouse',
-    url,
+    LIGHTHOUSE_PACKAGE,
+    parsed.href,
     '--output=json',
     `--output-path=${outputPath}`,
     '--only-categories=performance,accessibility,best-practices,seo',
@@ -1074,9 +1133,11 @@ export function runLocalLighthouse(url, formFactor, opts = {}) {
 
   const tmpDir = mkdtempSync(join(tmpdir(), 'rate-lighthouse-'));
   const outPath = join(tmpDir, `${formFactor}.json`);
+  const envApiKey = safeOwnGet(process.env, 'PAGESPEED_API_KEY') ?? '';
   try {
     const args = buildLighthouseArgs(url, formFactor, outPath);
     const childEnv = { ...process.env };
+    delete childEnv.PAGESPEED_API_KEY;
     if (
       typeof chromePath === 'string' &&
       chromePath &&
@@ -1099,12 +1160,18 @@ export function runLocalLighthouse(url, formFactor, opts = {}) {
       engine: 'lighthouse',
       formFactor,
       ...parsed,
-      error: parsed.runtimeError,
+      error: parsed.runtimeError
+        ? redactApiKey(parsed.runtimeError, envApiKey)
+        : null,
     };
   } catch (err) {
-    const stderr = sanitizeText(safeString(err?.stderr), 300);
-    const msg = sanitizeText(
-      safeString(err?.message ?? err, 'lighthouse error')
+    const stderr = redactApiKey(safeString(err?.stderr), envApiKey).slice(
+      0,
+      300
+    );
+    const msg = redactApiKey(
+      safeString(err?.message ?? err, 'lighthouse error'),
+      envApiKey
     );
     return {
       engine: 'lighthouse',
