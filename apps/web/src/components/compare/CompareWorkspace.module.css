@@ -43,7 +43,9 @@
     font-weight: 700;
     cursor: pointer;
     white-space: nowrap;
-    transition: background-color 0.15s ease, border-color 0.15s ease;
+    transition:
+      background-color 0.15s ease,
+      border-color 0.15s ease;
   }
 
   .catPickerBtn:hover {
@@ -238,6 +240,8 @@
   }
 
   .compactThumbImg {
+    width: auto;
+    height: auto;
     max-width: 36px;
     max-height: 36px;
     object-fit: contain;
@@ -483,6 +487,8 @@
   }
 
   .floatingThumbImg {
+    width: auto;
+    height: auto;
     max-width: 32px;
     max-height: 32px;
     object-fit: contain;
@@ -583,7 +589,9 @@
     border: 1px solid var(--rate-border-subtle);
     border-radius: 6px;
     background: var(--rate-bg-surface);
-    transition: color 0.15s ease, border-color 0.15s ease;
+    transition:
+      color 0.15s ease,
+      border-color 0.15s ease;
   }
 
   .floatingRemoveBtn:hover .floatingRemoveIcon {
@@ -613,7 +621,11 @@
     inset: auto 0 0;
     height: 76px;
     pointer-events: none;
-    background: linear-gradient(to bottom, transparent, var(--rate-bg-surface) 90%);
+    background: linear-gradient(
+      to bottom,
+      transparent,
+      var(--rate-bg-surface) 90%
+    );
   }
 
   .specCollapseFooter {
@@ -641,6 +653,27 @@
 
   .specCollapseChevronOpen {
     transform: rotate(180deg);
+  }
+
+  /* Screen-only CSS containment for below-the-fold compare sections and matrix rows
+     (DOS/Rate#3930). Never applied to any ancestor of CompareStickyHeader (fixed)
+     or dropdown/popover wrappers; uses layout+style containment on the matrix and
+     verdict/popular cards so body.innerText() checks at scroll y=0, 5-star ratings,
+     and sticky headers remain intact. On /compare/[versus], the bottom popular
+     matchups hub sits far below the fold and safely defers off-screen painting. */
+  @media screen {
+    .popularSection,
+    .summarySection,
+    .matrixCard,
+    .specMatrix tbody tr {
+      contain: layout style;
+    }
+
+    .popularSectionBelowFold {
+      content-visibility: auto;
+      contain-intrinsic-block-size: 420px;
+      contain-intrinsic-block-size: auto 420px;
+    }
   }
 
   @media (prefers-reduced-motion: reduce) {

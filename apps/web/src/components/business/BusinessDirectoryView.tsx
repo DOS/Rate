@@ -678,94 +678,108 @@ export default function BusinessDirectoryView({
           className="grid grid-cols-1 gap-[16px] md:grid-cols-2 lg:grid-cols-3"
           data-testid="business-directory-grid"
         >
-          {businesses.map((biz) => (
-            <Card
-              key={biz.id}
-              className="flex flex-col border-[1px] border-solid border-border-subtle transition-colors hover:border-border-strong"
-              data-testid={`business-card-${biz.slug}`}
-            >
-              <CardContent className="flex flex-1 flex-col justify-between gap-[14px] p-[18px]">
-                <div className="flex flex-col gap-[10px]">
-                  {/* Website Domain Anchor (Trustpilot identity factor) */}
-                  <div className="flex flex-wrap items-center justify-between gap-[8px]">
-                    <span className="inline-flex min-w-0 items-center gap-[6px] rounded-[8px] border-[1px] border-solid border-border-subtle bg-elevated px-[10px] py-[5px] text-[13px] font-semibold text-fg-primary">
-                      <BusinessIcon
-                        name="globe"
-                        aria-hidden="true"
-                        className="shrink-0 text-ink-primary"
-                      />
-                      <span className="truncate">
-                        {biz.primary_domain ?? biz.slug}
+          {businesses.map((biz, index) => {
+            const logoLoading = index < 2 ? 'eager' : 'lazy';
+            const cardContainmentClass =
+              index >= 6
+                ? '[@media_screen]:[content-visibility:auto] [@media_screen]:[contain-intrinsic-block-size:auto_260px]'
+                : '[@media_screen]:[contain:layout_style]';
+            return (
+              <Card
+                key={biz.id}
+                className={`flex flex-col border-[1px] border-solid border-border-subtle transition-colors hover:border-border-strong ${cardContainmentClass}`}
+                data-testid={`business-card-${biz.slug}`}
+              >
+                <CardContent className="flex flex-1 flex-col justify-between gap-[14px] p-[18px]">
+                  <div className="flex flex-col gap-[10px]">
+                    {/* Website Domain Anchor (Trustpilot identity factor) */}
+                    <div className="flex flex-wrap items-center justify-between gap-[8px]">
+                      <span className="inline-flex min-w-0 items-center gap-[6px] rounded-[8px] border-[1px] border-solid border-border-subtle bg-elevated px-[10px] py-[5px] text-[13px] font-semibold text-fg-primary">
+                        <BusinessIcon
+                          name="globe"
+                          aria-hidden="true"
+                          className="shrink-0 text-ink-primary"
+                        />
+                        <span className="truncate">
+                          {biz.primary_domain ?? biz.slug}
+                        </span>
                       </span>
-                    </span>
-                    <Badge variant="success">
-                      <BusinessIcon name="checkCircleFill" aria-hidden="true" />
-                      <span>
-                        {biz.domain_verified_at
-                          ? copy.domainVerifiedBadge
-                          : copy.verifiedBadge}
-                      </span>
-                    </Badge>
-                  </div>
-
-                  {/* Business Name */}
-                  <div className="flex items-start gap-[12px]">
-                    <BusinessLogoImage
-                      name={biz.name}
-                      logoUrl={biz.logo_url}
-                      size="md"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <h2 className="m-[0px] text-[1.0625rem] leading-[1.3] font-bold text-fg-primary">
-                        <IntentLink
-                          href={`/businesses/${encodeURIComponent(biz.slug)}`}
-                          className="text-fg-primary no-underline hover:underline"
-                        >
-                          {biz.name}
-                        </IntentLink>
-                      </h2>
-                      <p className="mt-[2px] mb-[0px] text-[12px] font-medium text-fg-secondary">
-                        {labels.businessTypes[biz.primary_type]}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Hybrid multi-role badges */}
-                  <div className="flex flex-wrap items-center gap-[6px]">
-                    {biz.business_roles.map((role) => (
-                      <Badge key={role} variant="secondary">
-                        {labels.businessTypes[role]}
+                      <Badge variant="success">
+                        <BusinessIcon
+                          name="checkCircleFill"
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {biz.domain_verified_at
+                            ? copy.domainVerifiedBadge
+                            : copy.verifiedBadge}
+                        </span>
                       </Badge>
-                    ))}
+                    </div>
+
+                    {/* Business Name */}
+                    <div className="flex items-start gap-[12px]">
+                      <BusinessLogoImage
+                        name={biz.name}
+                        logoUrl={biz.logo_url}
+                        size="md"
+                        loading={logoLoading}
+                        {...(index === 0
+                          ? { fetchPriority: 'high' as const }
+                          : {})}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <h2 className="m-[0px] text-[1.0625rem] leading-[1.3] font-bold text-fg-primary">
+                          <IntentLink
+                            href={`/businesses/${encodeURIComponent(biz.slug)}`}
+                            className="text-fg-primary no-underline hover:underline"
+                          >
+                            {biz.name}
+                          </IntentLink>
+                        </h2>
+                        <p className="mt-[2px] mb-[0px] text-[12px] font-medium text-fg-secondary">
+                          {labels.businessTypes[biz.primary_type]}
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* Hybrid multi-role badges */}
+                    <div className="flex flex-wrap items-center gap-[6px]">
+                      {biz.business_roles.map((role) => (
+                        <Badge key={role} variant="secondary">
+                          {labels.businessTypes[role]}
+                        </Badge>
+                      ))}
+                    </div>
+
+                    {biz.description && (
+                      <p className="m-[0px] line-clamp-3 text-[13px] leading-[1.55] text-fg-secondary">
+                        {biz.description}
+                      </p>
+                    )}
                   </div>
 
-                  {biz.description && (
-                    <p className="m-[0px] line-clamp-3 text-[13px] leading-[1.55] text-fg-secondary">
-                      {biz.description}
-                    </p>
-                  )}
-                </div>
-
-                {/* Footer metrics & profile link */}
-                <div className="flex flex-wrap items-center justify-between gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[12px]">
-                  <span className="inline-flex items-center gap-[6px] text-[12px] font-semibold text-fg-secondary">
-                    <BusinessIcon name="layers" aria-hidden="true" />
-                    <span>
-                      {copy.relatedListingsCount(biz.approved_listing_count)}
+                  {/* Footer metrics & profile link */}
+                  <div className="flex flex-wrap items-center justify-between gap-[8px] border-t-[1px] border-solid border-border-subtle pt-[12px]">
+                    <span className="inline-flex items-center gap-[6px] text-[12px] font-semibold text-fg-secondary">
+                      <BusinessIcon name="layers" aria-hidden="true" />
+                      <span>
+                        {copy.relatedListingsCount(biz.approved_listing_count)}
+                      </span>
                     </span>
-                  </span>
-                  <IntentLink
-                    href={`/businesses/${encodeURIComponent(biz.slug)}`}
-                    aria-label={copy.viewProfileCtaAria(biz.name)}
-                    className="inline-flex items-center gap-[5px] text-[13px] font-semibold text-ink-primary no-underline hover:underline"
-                  >
-                    <span>{copy.viewProfileCta}</span>
-                    <BusinessIcon name="arrowRight" aria-hidden="true" />
-                  </IntentLink>
-                </div>
-              </CardContent>
-            </Card>
-          ))}
+                    <IntentLink
+                      href={`/businesses/${encodeURIComponent(biz.slug)}`}
+                      aria-label={copy.viewProfileCtaAria(biz.name)}
+                      className="inline-flex items-center gap-[5px] text-[13px] font-semibold text-ink-primary no-underline hover:underline"
+                    >
+                      <span>{copy.viewProfileCta}</span>
+                      <BusinessIcon name="arrowRight" aria-hidden="true" />
+                    </IntentLink>
+                  </div>
+                </CardContent>
+              </Card>
+            );
+          })}
         </div>
       )}
     </section>

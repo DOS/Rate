@@ -4466,7 +4466,9 @@ export default function CompareWorkspace({
                                     decoding="async"
                                     src={thumb}
                                     alt={item.name}
-                                    className="max-h-full max-w-full object-contain"
+                                    width={36}
+                                    height={36}
+                                    className="h-auto w-auto max-h-full max-w-full object-contain"
                                     fallback={
                                       <ImagePlaceholder
                                         category={getMasterProductCategorySlug(
@@ -4805,7 +4807,11 @@ export default function CompareWorkspace({
     <>
       {/* Popular 1v1 Head-to-Head Battles Hub for Active Category */}
       {popularBattles.length > 0 && (
-        <Card className="rate-card mb-[24px] p-[16px] md:p-[24px]">
+        <Card
+          className={`rate-card mb-[24px] p-[16px] md:p-[24px] ${styles.popularSection}${
+            layout === 'versus' ? ` ${styles.popularSectionBelowFold}` : ''
+          }`}
+        >
           <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
             <div>
               <div className="rate-eyebrow mb-[4px]">
@@ -4961,7 +4967,9 @@ export default function CompareWorkspace({
     <>
       {/* Automated Head-to-Head 10-Group Verdict Summary Card */}
       {headToHeadSummary && (
-        <Card className="rate-scoreboard-dark mb-[24px] p-[16px] shadow-xs md:p-[24px]">
+        <Card
+          className={`rate-scoreboard-dark mb-[24px] p-[16px] shadow-xs md:p-[24px] ${styles.summarySection}`}
+        >
           <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
             <div className="flex flex-wrap items-center gap-[8px]">
               <Badge
@@ -5253,12 +5261,18 @@ export default function CompareWorkspace({
                     <div className="flex items-center gap-[8px]">
                       <div className="flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[4px]">
                         <ProductImage
+                          loading="eager"
+                          {...(idx < 2
+                            ? { fetchPriority: 'high' as const }
+                            : {})}
                           src={resolveProductImageUrl(
                             p.slug,
                             productImageUrl(p)
                           )}
                           alt=""
-                          className="max-h-[44px] max-w-[44px] object-contain"
+                          width={44}
+                          height={44}
+                          className="h-auto w-auto max-h-[44px] max-w-[44px] object-contain"
                           fallback={
                             <ImagePlaceholder
                               category={getMasterProductCategorySlug(p)}
@@ -5439,8 +5453,14 @@ export default function CompareWorkspace({
                             <div className={styles.compactHead}>
                               <div className={styles.compactThumb}>
                                 <ProductImage
+                                  loading="eager"
+                                  {...(idx < 2
+                                    ? { fetchPriority: 'high' as const }
+                                    : {})}
                                   src={thumb}
                                   alt={p.name}
+                                  width={36}
+                                  height={36}
                                   className={styles.compactThumbImg}
                                   fallback={
                                     <ImagePlaceholder

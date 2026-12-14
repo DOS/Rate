@@ -824,9 +824,16 @@ async function main() {
       dealsHtml.includes('href="/earbuds/airpods-pro-2"'),
       `${locale}: DealFinderWorkspace must emit canonical sizeless Item href`
     );
+    // Strip React 19 image-preload <link rel="preload" as="image"> tags so the
+    // eager spotlight thumbnail's asset URL does not false-positive as a legacy
+    // navigation href (DOS/Rate#3932); <a href> and <link rel="canonical"> stay checked.
+    const dealsNavigationHtml = dealsHtml.replace(
+      /<link\b(?=[^>]*\brel="preload")(?=[^>]*\bas="image")[^>]*>/gi,
+      ''
+    );
     assert.ok(
-      !/href="[^"]*apple-iphone-18-pro-max-256gb/.test(dealsHtml) &&
-        !/href="[^"]*airpods-pro-2-standard/.test(dealsHtml),
+      !/href="[^"]*apple-iphone-18-pro-max-256gb/.test(dealsNavigationHtml) &&
+        !/href="[^"]*airpods-pro-2-standard/.test(dealsNavigationHtml),
       `${locale}: DealFinderWorkspace must emit zero legacy variant hrefs`
     );
   }
