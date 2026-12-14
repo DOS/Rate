@@ -61,25 +61,29 @@ import UseCaseWeightBar from './UseCaseWeightBar';
 import {
   type CanonicalCategorySlug,
   MAX_VALID_VND_PRICE,
-  buildPopular1v1BattlesForCategory,
   getMasterProductCategorySlug,
   getMasterProductHref,
   isOrganizationCategorySlug,
   isPlaceCategorySlug,
   isServiceCategorySlug,
   isWaveE3CategorySlug,
+  parseFiniteNumericSpec,
+  productImageUrl,
+  resolveCompareEffectiveUserRating,
+  resolveListingPriceCurrency,
+  resolveProductImageUrl,
+} from '@/lib/rate-domain-shell';
+import {
+  buildPopular1v1BattlesForCategory,
   rankMasterProductsForLeaderboard,
+} from '@/lib/leaderboard-engine';
+import {
   resolveCompareBatteryMah,
   resolveCompareDisplaySizeInch,
-  resolveCompareEffectiveUserRating,
-  resolveCompareExpertRating5,
-  resolveCompareExpertRating5Shown,
   resolveCompareMemoryScore,
   resolveCompareRamGb,
   resolveCompareStorageGb,
-  resolveListingPriceCurrency,
-  resolveProductImageUrl,
-} from '@/lib/rate-domain';
+} from '@/lib/compare-spec-extractors';
 import {
   getRadarSignal,
   isMultiPlatformFloor,
@@ -89,7 +93,7 @@ import {
   radarLabel,
   radarMarkdownCell,
   type RadarSignal,
-} from '@/lib/deal-radar';
+} from '@/lib/deal-radar-client';
 import { escapeCsvCell } from '@/lib/csv-safe';
 import { useDealRadarIndex } from '@/components/radar/use-deal-radar';
 import {
@@ -140,7 +144,6 @@ import {
   specPart,
   type CompareCellSegment,
 } from '@/lib/compare-cell';
-import { productImageUrl } from '@/lib/rate-domain-core';
 import {
   canonicalVersusOrder,
   isParseableVersusPair,
@@ -303,6 +306,84 @@ function getEffectiveRating(p: MasterProduct): number {
 /** The rating as every page shows it: one decimal, rounded once (#1470, #1631). */
 function shownRating(p: MasterProduct): number {
   return displayedScore5(getEffectiveRating(p));
+}
+
+const COMPARE_EXPERT_DANGEROUS_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+function normalizeCompareZero(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function isComparePlainRecord(
+  value: unknown
+): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    if (Array.isArray(value)) return false;
+    const proto = Object.getPrototypeOf(value);
+    if (proto === Object.prototype || proto === null) return true;
+    return (
+      Object.getPrototypeOf(proto) === Object.prototype &&
+      !Object.hasOwn(proto, 'constructor')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function readCompareOwnField(
+  obj: Record<string, unknown>,
+  key: string
+): unknown {
+  if (COMPARE_EXPERT_DANGEROUS_KEYS.has(key)) return undefined;
+  try {
+    return Object.hasOwn(obj, key) ? obj[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function scaleCompareExpertRating5(
+  p: Pick<MasterProduct, 'expert_rating'>
+): number | null {
+  if (!isComparePlainRecord(p)) return null;
+  const num = parseFiniteNumericSpec(readCompareOwnField(p, 'expert_rating'));
+  if (!Number.isFinite(num) || num <= 0 || num > 100) return null;
+  const scaled5 = num > 10 ? num / 20 : num > 5 ? num / 2 : num;
+  return Number.isFinite(scaled5) && scaled5 > 0 && scaled5 <= 5
+    ? normalizeCompareZero(scaled5)
+    : null;
+}
+
+/**
+ * Expert rating normalized to the 5-star scale at 2 decimals for tie-breaking
+ * and JSON export, matching `rate-domain.ts` without importing it into the
+ * compare chunk (DOS/Rate#4028).
+ */
+export function resolveCompareExpertRating5(
+  p: Pick<MasterProduct, 'expert_rating'>
+): number | null {
+  const scaled5 = scaleCompareExpertRating5(p);
+  return scaled5 != null ? normalizeCompareZero(roundScore(scaled5, 2)) : null;
+}
+
+/**
+ * Expert rating on the 5-star scale rounded once to 1 decimal for star
+ * rendering and table comparison (DOS/Rate#4028).
+ */
+export function resolveCompareExpertRating5Shown(
+  p: Pick<MasterProduct, 'expert_rating'>
+): number | null {
+  const scaled5 = scaleCompareExpertRating5(p);
+  return scaled5 != null
+    ? normalizeCompareZero(displayedScore5(scaled5))
+    : null;
 }
 
 export function buildCompareJsonProductEntry(

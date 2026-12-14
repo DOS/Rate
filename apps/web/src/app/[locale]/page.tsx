@@ -1,3 +1,5 @@
+import '@/app/style/category-grid.css';
+import '@/app/style/deal-radar-list.css';
 import '@/app/style/home.css';
 import type { Metadata } from 'next';
 import {

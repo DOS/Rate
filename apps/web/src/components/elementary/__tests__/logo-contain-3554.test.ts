@@ -58,8 +58,12 @@ test('#3554 the card, hero and gallery picture rules contain, and the dark theme
     assert.ok(at >= 0, `${selector} missing`);
     return text.slice(at, at + 700);
   };
+  const productCardCss = readFileSync(
+    join(srcRoot, 'components', 'product', 'product-card.css'),
+    'utf8'
+  );
   assert.match(
-    rule(scss('_custom.scss'), '.rate-product-card-media-link {'),
+    rule(productCardCss, '.rate-product-card-media-link img {'),
     /object-fit: contain/
   );
   assert.match(

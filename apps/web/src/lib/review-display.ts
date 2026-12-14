@@ -8,7 +8,7 @@ import {
   type ReviewReportReason,
   type ReviewWeightBreakdown,
   type ReviewWeightExplanationKind,
-} from './rate-domain-core';
+} from './review-scoring';
 
 /**
  * Badge shown on a review card. Community reviews are stored unanalyzed and

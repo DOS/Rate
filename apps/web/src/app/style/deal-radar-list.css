@@ -1,0 +1,218 @@
+/* Route-scoped deal radar list styles (DOS/Rate#4026).
+ * Imported only by home, category catalog, and deals radar consumers so PDV,
+ * /leaderboard, /compare, and /merchants do not download unused radar CSS.
+ */
+
+/* Deal radar: neutral card, two lists, tinted tags carry the verdict. */
+.rate-home-radar {
+  padding: 1.25rem;
+}
+
+@media (min-width: 768px) {
+  .rate-home-radar {
+    padding: 1.75rem;
+  }
+}
+
+.rate-radar-list-title {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 0 0.75rem;
+  font-size: 0.9375rem;
+  font-weight: 700;
+  /* Titles are real headings (h3-h5); keep the template's phone heading
+   * line-height from spacing wrapped titles apart.
+   */
+  line-height: 1.4;
+  color: var(--rate-fg-primary);
+}
+
+.rate-radar-list-title svg {
+  flex-shrink: 0;
+  color: var(--rate-fg-muted);
+}
+
+.rate-radar-list-title.is-good svg {
+  color: var(--rate-status-good-fg);
+}
+
+.rate-radar-list-title.is-bad svg {
+  color: var(--rate-crimson-text);
+}
+
+.rate-radar-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--rate-border-subtle);
+  border-radius: 10px;
+}
+
+.rate-radar-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.75rem 0.875rem;
+}
+
+.rate-radar-list li + li {
+  border-top: 1px solid var(--rate-border-subtle);
+}
+
+/* A radar list with no rows (e.g. no inflated-price traps) renders nothing. */
+.rate-radar-list:empty {
+  display: none;
+}
+
+.rate-radar-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.rate-radar-item-main a {
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--rate-fg-primary);
+  text-decoration: none;
+}
+
+.rate-radar-item-main a:hover {
+  color: var(--rate-crimson-text);
+}
+
+.rate-radar-item-meta {
+  font-size: var(--rate-text-min);
+  color: var(--rate-fg-muted);
+}
+
+.rate-radar-item-meta s {
+  text-decoration-thickness: 1px;
+}
+
+/* A radar column with nothing to list keeps its title and says so plainly. */
+.rate-radar-empty {
+  margin: 0;
+  padding: 0.875rem;
+  font-size: var(--rate-text-min);
+  color: var(--rate-fg-muted);
+  border: 1px dashed var(--rate-border-subtle);
+  border-radius: 10px;
+}
+
+.rate-radar-item-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.25rem;
+  flex-shrink: 0;
+}
+
+.rate-radar-price {
+  font-size: 0.9375rem;
+  font-weight: 700;
+  color: var(--rate-fg-primary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.rate-radar-tag {
+  padding: 0.125rem 0.45rem;
+  font-size: var(--rate-text-min);
+  font-weight: 600;
+  white-space: nowrap;
+  border-radius: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.rate-radar-tag.is-good {
+  color: var(--rate-status-good-fg);
+  background-color: var(--rate-status-good-bg);
+}
+
+.rate-radar-tag.is-bad {
+  color: var(--rate-status-bad-fg);
+  background-color: var(--rate-status-bad-bg);
+}
+
+.rate-radar-tag.is-warn {
+  color: var(--rate-status-warn-fg);
+  background-color: var(--rate-status-warn-bg);
+}
+
+.rate-radar-spread {
+  margin-top: 1.5rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--rate-border-subtle);
+}
+
+.rate-radar-spread-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+}
+
+.rate-radar-spread-head > a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  /* At least 24px tall: WCAG 2.2 target size, and it sits next to other
+   * targets (DOS/Rate#1075).
+   */
+  min-height: 24px;
+  margin-bottom: 0.75rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--rate-crimson-text);
+  text-decoration: none;
+}
+
+.rate-radar-spread-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  height: 100%;
+  padding: 0.75rem 0.875rem;
+  border: 1px solid var(--rate-border-subtle);
+  border-radius: 10px;
+}
+
+/* Phones: keep thumbnail and product title on row 1, price and tag wrap cleanly below. */
+@media (max-width: 575.98px) {
+  .rate-radar-list li,
+  .rate-radar-spread-item {
+    flex-wrap: wrap;
+  }
+
+  .rate-radar-item-main {
+    flex: 1 1 calc(100% - 4rem);
+    min-width: 0;
+  }
+
+  .rate-radar-item-side {
+    flex: 1 1 100%;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    row-gap: 0.25rem;
+  }
+
+  .rate-radar-tag {
+    max-width: 100%;
+    white-space: normal;
+  }
+}
+
+/* Deal-radar item link phone tap targets (WCAG 2.2 2.5.8; DOS/Rate#2244). */
+@media (max-width: 991.98px) {
+  .rate-radar-item-main a {
+    padding-block: 0.25rem;
+  }
+}
