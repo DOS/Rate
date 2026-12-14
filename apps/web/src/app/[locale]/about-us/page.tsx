@@ -34,13 +34,12 @@ export async function generateMetadata({
   const t = await getTranslations({ locale: lang, namespace: 'staticPages' });
   const title = t('aboutSeoTitle');
   const description = t('aboutSeoDesc');
-  const canonicalUrl = 'https://rate.vn/about-us';
   const alternates = {
-    canonical: canonicalUrl,
+    canonical: 'https://rate.vn/about-us',
     // One URL serves every locale (cookie), so no hreflang alternates (DOS/Rate#765).
   };
   const openGraph = {
-    ...pageOpenGraph(lang, canonicalUrl),
+    ...pageOpenGraph(lang, alternates.canonical),
     title,
     description,
   };

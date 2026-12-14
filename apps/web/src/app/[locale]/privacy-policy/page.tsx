@@ -24,13 +24,12 @@ export async function generateMetadata({
   const t = await getTranslations({ locale: lang, namespace: 'staticPages' });
   const title = t('privacySeoTitle');
   const description = t('privacySeoDesc');
-  const canonicalUrl = 'https://rate.vn/privacy-policy';
   const alternates = {
-    canonical: canonicalUrl,
+    canonical: 'https://rate.vn/privacy-policy',
     // One URL serves every locale (cookie), so no hreflang alternates (DOS/Rate#765).
   };
   const openGraph = {
-    ...pageOpenGraph(lang, canonicalUrl),
+    ...pageOpenGraph(lang, alternates.canonical),
     title,
     description,
   };
