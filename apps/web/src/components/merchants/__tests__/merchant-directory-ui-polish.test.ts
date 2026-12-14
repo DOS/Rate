@@ -641,6 +641,10 @@ describe('MerchantDirectoryExplorer UI polish (#3409, #3783)', () => {
     };
 
     const pageFile = join(srcRoot, 'app/[locale]/merchants/page.tsx');
+    const lazyExplorerFile = join(
+      srcRoot,
+      'components/merchants/LazyMerchantDirectoryExplorer.tsx'
+    );
     const explorerFile = join(
       srcRoot,
       'components/merchants/MerchantDirectoryExplorer.tsx'
@@ -710,14 +714,20 @@ describe('MerchantDirectoryExplorer UI polish (#3409, #3783)', () => {
     }
 
     assert.ok(
-      discoveredClientRoots.has(explorerFile),
-      'Expected /merchants client root discovery to include MerchantDirectoryExplorer.tsx'
+      discoveredClientRoots.has(lazyExplorerFile) &&
+        !discoveredClientRoots.has(explorerFile),
+      'Expected /merchants client root discovery to include LazyMerchantDirectoryExplorer.tsx and defer MerchantDirectoryExplorer.tsx'
     );
 
     const bannedSpecRe =
       /^(?:react-icons(?:\/|$)|@repo\/shared-data\/rules(?:\/|$))|(?:^|\/)(?:rate-domain(?:-core)?|deal-radar)(?:\.[cm]?[jt]sx?)?$/;
     const graphViolations: string[] = [];
-    for (const root of [...discoveredClientRoots, radarFile, iconFile]) {
+    for (const root of [
+      ...discoveredClientRoots,
+      explorerFile,
+      radarFile,
+      iconFile,
+    ]) {
       const visited = new Set<string>();
       const queue: Array<{ file: string; chain: string[] }> = [
         { file: root, chain: [relative(srcRoot, root).replace(/\\/g, '/')] },
