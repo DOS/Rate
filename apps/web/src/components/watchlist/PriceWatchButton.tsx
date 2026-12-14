@@ -1,23 +1,26 @@
 'use client';
 
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import React, {
+  Component,
+  Suspense,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import { IntentLink } from '@/components/elementary/IntentLink';
-import { ProductUiIcon } from '@/components/product/ProductUiIcon';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain';
+import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain-shell';
 import {
-  MIN_WATCHLIST_TARGET_PRICE,
-  MIN_WATCHLIST_TARGET_PRICE_PCT,
   computeWatchlistTargetPrice,
   getWatchlist,
-  removeWatchlistItem,
   sanitizeWatchlistPrice,
   sanitizeWatchlistSlug,
-  sanitizeWatchlistTargetPrice,
   subscribeWatchlist,
-  upsertWatchlistItem,
   type WatchlistItem,
 } from './watchlist-store';
 import {
@@ -35,6 +38,34 @@ import {
   readSafeOwnProp,
   sanitizeInlineText,
 } from '@/lib/client-guards';
+
+type PriceWatchPopoverModule = typeof import('./PriceWatchPopover');
+
+let popoverModulePromise: Promise<PriceWatchPopoverModule> | null = null;
+
+function loadPriceWatchPopover(): Promise<PriceWatchPopoverModule> {
+  if (!popoverModulePromise) {
+    popoverModulePromise = import('./PriceWatchPopover').catch((err) => {
+      popoverModulePromise = null;
+      LazyPriceWatchPopover = React.lazy(loadPriceWatchPopover);
+      throw err;
+    });
+  }
+  return popoverModulePromise;
+}
+
+/**
+ * Speculatively starts downloading the `PriceWatchPopover` chunk on trigger
+ * hover or focus so click opening feels immediate while keeping initial page
+ * load at 0 B for the popover editor (DOS/Rate#3975).
+ */
+export function preloadPriceWatchPopover(): void {
+  void loadPriceWatchPopover().catch(() => {
+    // Ignore speculative preload errors; error boundary handles click fallback.
+  });
+}
+
+let LazyPriceWatchPopover = React.lazy(loadPriceWatchPopover);
 
 export function sanitizePriceWatchText(raw: unknown, maxLen = 300): string {
   const limit =
@@ -257,8 +288,165 @@ export function computeClampedPriceWatchPopoverLeft(params: {
   }
 }
 
-const useIsomorphicLayoutEffect =
-  typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+function computeInitialPopoverLeft(
+  container: { getBoundingClientRect?: () => DOMRect } | null
+): number | null {
+  if (
+    !container ||
+    typeof container.getBoundingClientRect !== 'function' ||
+    typeof window === 'undefined' ||
+    typeof document === 'undefined'
+  ) {
+    return null;
+  }
+  try {
+    const rect = container.getBoundingClientRect();
+    const viewportWidth =
+      document.documentElement?.clientWidth || window.innerWidth;
+    if (!Number.isFinite(viewportWidth) || viewportWidth <= 0) {
+      return null;
+    }
+    // Matches `w-[min(310px,calc(100vw-2rem))]` so even the Suspense fallback
+    // stays within 320px viewports before PriceWatchPopover layout runs.
+    const estimatedWidth = Math.min(310, Math.max(0, viewportWidth - 32));
+    return computeClampedPriceWatchPopoverLeft({
+      containerLeft: rect.left,
+      containerRight: rect.right,
+      popoverWidth: estimatedWidth,
+      viewportWidth,
+    });
+  } catch {
+    return null;
+  }
+}
+
+interface PriceWatchPopoverErrorBoundaryProps {
+  readonly fallback: ReactNode;
+  readonly children: ReactNode;
+}
+
+interface PriceWatchPopoverErrorBoundaryState {
+  readonly hasError: boolean;
+}
+
+class PriceWatchPopoverErrorBoundary extends Component<
+  PriceWatchPopoverErrorBoundaryProps,
+  PriceWatchPopoverErrorBoundaryState
+> {
+  state: PriceWatchPopoverErrorBoundaryState = { hasError: false };
+
+  static getDerivedStateFromError(): PriceWatchPopoverErrorBoundaryState {
+    return { hasError: true };
+  }
+
+  override render() {
+    if (this.state.hasError) {
+      return this.props.fallback;
+    }
+    return this.props.children;
+  }
+}
+
+interface PriceWatchPopoverFallbackProps {
+  readonly editorId: string;
+  readonly targetInputId: string;
+  readonly editorTitle: string;
+  readonly closeAria: string;
+  readonly currentBestPriceLabel: string;
+  readonly formattedCurrentPrice: string;
+  readonly targetInputLabel: string;
+  readonly fallbackTargetValue: number;
+  readonly viewWatchlistLinkLabel: string;
+  readonly saveTargetBtnLabel: string;
+  readonly leftPx: number | null;
+  readonly busy: boolean;
+  readonly onClose: () => void;
+}
+
+function PriceWatchPopoverFallback({
+  editorId,
+  targetInputId,
+  editorTitle,
+  closeAria,
+  currentBestPriceLabel,
+  formattedCurrentPrice,
+  targetInputLabel,
+  fallbackTargetValue,
+  viewWatchlistLinkLabel,
+  saveTargetBtnLabel,
+  leftPx,
+  busy,
+  onClose,
+}: PriceWatchPopoverFallbackProps) {
+  const inlineStyle =
+    typeof leftPx === 'number' && Number.isFinite(leftPx)
+      ? { left: `${leftPx}px`, right: 'auto' }
+      : undefined;
+
+  return (
+    <Card
+      id={editorId}
+      style={inlineStyle}
+      aria-busy={busy ? 'true' : undefined}
+      data-lazy-section="price-watch-popover"
+      className="absolute top-[calc(100%+8px)] left-0 z-[1050] w-[min(310px,calc(100vw-2rem))] p-[16px] shadow-lg"
+    >
+      <div className="mb-[8px] flex items-center justify-between gap-[8px]">
+        <strong className="text-[13px] font-semibold text-fg-primary">
+          {editorTitle}
+        </strong>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="h-7 w-7 text-fg-secondary hover:text-fg-primary"
+          onClick={onClose}
+          aria-label={closeAria}
+        >
+          <span aria-hidden="true">&times;</span>
+        </Button>
+      </div>
+      <p className="mt-[0px]! mb-[8px]! text-[13px]! leading-[1.4]! text-fg-secondary!">
+        {currentBestPriceLabel}{' '}
+        <strong className="text-ink-danger">{formattedCurrentPrice}</strong>
+      </p>
+      <div className="mb-[8px] flex items-stretch overflow-hidden rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface">
+        <label
+          htmlFor={targetInputId}
+          className="mb-[0px]! flex shrink-0 items-center border-r-[1px] border-solid border-border-subtle bg-elevated px-[10px] text-[13px] font-medium text-fg-secondary"
+        >
+          {targetInputLabel}
+        </label>
+        <input
+          id={targetInputId}
+          type="number"
+          readOnly
+          value={fallbackTargetValue}
+          className="h-9 w-full min-w-0 bg-surface px-[10px] text-[13px] font-semibold text-fg-primary focus:outline-none"
+        />
+      </div>
+      <div className="mt-[8px] flex flex-wrap items-center justify-between gap-[8px]">
+        <IntentLink
+          href="/watchlist"
+          data-slot="link"
+          className="text-[13px] font-medium text-ink-primary no-underline hover:underline"
+        >
+          {viewWatchlistLinkLabel}
+        </IntentLink>
+        <Button
+          type="button"
+          variant="primary"
+          size="sm"
+          wrap
+          disabled
+          className="ml-auto"
+        >
+          {saveTargetBtnLabel}
+        </Button>
+      </div>
+    </Card>
+  );
+}
 
 interface PriceWatchButtonProps {
   slug: string;
@@ -293,11 +481,10 @@ export default function PriceWatchButton({
   const targetInputId = `${instanceId}-target-input`;
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerBtnRef = useRef<HTMLButtonElement>(null);
-  const popoverRef = useRef<HTMLDivElement>(null);
   const safeCategoryPath =
     sanitizePriceWatchText(categoryPath, 256) || '/smartphones';
   const safePriceUnit = sanitizePriceWatchText(priceUnit, 64) || null;
-  const resolvedCurrency =
+  const resolvedCurrency: 'VND' | 'PCT' =
     safePriceCurrency(currency) === 'PCT' ||
     safeCategoryPath === '/bank-savings'
       ? 'PCT'
@@ -316,9 +503,7 @@ export default function PriceWatchButton({
   );
   const [watchedItem, setWatchedItem] = useState<WatchlistItem | null>(null);
   const [showEditor, setShowEditor] = useState(Boolean(defaultOpen));
-  const [targetInput, setTargetInput] = useState<number>(
-    computeWatchlistTargetPrice(safeCurrentMinPrice, 5, resolvedCurrency)
-  );
+  const [fallbackLeftPx, setFallbackLeftPx] = useState<number | null>(null);
 
   useEffect(() => {
     const sync = () => {
@@ -328,26 +513,13 @@ export default function PriceWatchButton({
           ? list.find((x) => x && x.slug === safeSlug) || null
           : null;
         setWatchedItem(found);
-        if (found) {
-          setTargetInput(
-            sanitizeWatchlistPrice(found.targetPrice, resolvedCurrency)
-          );
-        } else if (safeCurrentMinPrice > 0) {
-          setTargetInput(
-            computeWatchlistTargetPrice(
-              safeCurrentMinPrice,
-              5,
-              resolvedCurrency
-            )
-          );
-        }
       } catch {
         setWatchedItem(null);
       }
     };
     sync();
     return subscribeWatchlist(sync);
-  }, [safeSlug, safeCurrentMinPrice, resolvedCurrency]);
+  }, [safeSlug]);
 
   useEffect(() => {
     if (!showEditor) return;
@@ -370,79 +542,55 @@ export default function PriceWatchButton({
     };
   }, [showEditor]);
 
-  useIsomorphicLayoutEffect(() => {
-    if (!showEditor) return;
-    const alignPopover = () => {
-      const container = containerRef.current;
-      const popover = popoverRef.current;
-      if (!container || !popover) return;
-      const containerRect = container.getBoundingClientRect();
-      const popoverWidth = popover.getBoundingClientRect().width;
-      const viewportWidth =
-        document.documentElement.clientWidth || window.innerWidth;
-      const leftPx = computeClampedPriceWatchPopoverLeft({
-        containerLeft: containerRect.left,
-        containerRight: containerRect.right,
-        popoverWidth,
-        viewportWidth,
-      });
-      popover.style.left = `${leftPx}px`;
-      popover.style.right = 'auto';
-    };
-    alignPopover();
-    window.addEventListener('resize', alignPopover);
-    return () => {
-      window.removeEventListener('resize', alignPopover);
-    };
-  }, [showEditor]);
+  const handleCloseEditor = useCallback(() => {
+    setShowEditor(false);
+  }, []);
 
-  const handleSave = (customTarget: number) => {
-    if (!safeSlug) return;
-    const cleanTarget = sanitizeWatchlistTargetPrice(
-      customTarget,
-      safeCurrentMinPrice,
-      resolvedCurrency
+  const handleCloseAndFocus = useCallback(() => {
+    setShowEditor(false);
+    triggerBtnRef.current?.focus();
+  }, []);
+
+  const handleToggleEditor = () => {
+    if (showEditor) {
+      setShowEditor(false);
+      return;
+    }
+    setFallbackLeftPx(computeInitialPopoverLeft(containerRef.current));
+    setShowEditor(true);
+  };
+
+  const renderFallback = (busy: boolean) => {
+    const formattedCurrentPrice =
+      isPercentCurrency ||
+      hasListingUnitSuffix(resolvedCurrency, safeCategoryPath, safePriceUnit)
+        ? formatListingPrice(safeCurrentMinPrice, resolvedCurrency, locale, {
+            categorySlug: safeCategoryPath,
+            priceUnit: safePriceUnit,
+          })
+        : formatPriceVnd(safeCurrentMinPrice, locale);
+    const fallbackTargetValue = watchedItem
+      ? sanitizeWatchlistPrice(watchedItem.targetPrice, resolvedCurrency)
+      : computeWatchlistTargetPrice(safeCurrentMinPrice, 5, resolvedCurrency);
+
+    return (
+      <PriceWatchPopoverFallback
+        editorId={editorId}
+        targetInputId={targetInputId}
+        editorTitle={t('editorTitle')}
+        closeAria={t('closeAria')}
+        currentBestPriceLabel={t('currentBestPrice')}
+        formattedCurrentPrice={formattedCurrentPrice}
+        targetInputLabel={t('targetInputLabel')}
+        fallbackTargetValue={fallbackTargetValue}
+        viewWatchlistLinkLabel={t('viewWatchlistLink')}
+        saveTargetBtnLabel={t('saveTargetBtn')}
+        leftPx={fallbackLeftPx}
+        busy={busy}
+        onClose={handleCloseAndFocus}
+      />
     );
-    try {
-      upsertWatchlistItem({
-        slug: safeSlug,
-        name: safeName,
-        brand: safeBrand,
-        categoryPath: safeCategoryPath,
-        thumbnail: safeThumbnail,
-        priceWhenAdded: safeCurrentMinPrice,
-        targetPrice: cleanTarget,
-        currency: resolvedCurrency,
-        addedAt: new Date().toISOString(),
-      });
-    } catch {
-      // Ignore storage errors
-    }
-    setShowEditor(false);
-    triggerBtnRef.current?.focus();
   };
-
-  const handleRemove = () => {
-    if (!safeSlug) return;
-    try {
-      removeWatchlistItem(safeSlug);
-    } catch {
-      // Ignore storage errors
-    }
-    setShowEditor(false);
-    triggerBtnRef.current?.focus();
-  };
-
-  const preset5Pct = computeWatchlistTargetPrice(
-    safeCurrentMinPrice,
-    5,
-    resolvedCurrency
-  );
-  const preset10Pct = computeWatchlistTargetPrice(
-    safeCurrentMinPrice,
-    10,
-    resolvedCurrency
-  );
 
   return (
     <div ref={containerRef} className="relative inline-block">
@@ -453,7 +601,9 @@ export default function PriceWatchButton({
         size={size === 'sm' ? 'sm' : 'default'}
         aria-expanded={showEditor}
         aria-controls={editorId}
-        onClick={() => setShowEditor((prev) => !prev)}
+        onPointerEnter={preloadPriceWatchPopover}
+        onFocus={preloadPriceWatchPopover}
+        onClick={handleToggleEditor}
         title={t('btnTitle')}
       >
         {watchedItem
@@ -484,147 +634,27 @@ export default function PriceWatchButton({
       </Button>
 
       {showEditor && (
-        <Card
-          ref={popoverRef}
-          id={editorId}
-          className="absolute top-[calc(100%+8px)] left-0 z-[1050] w-[min(310px,calc(100vw-2rem))] p-[16px] shadow-lg"
-        >
-          <div className="mb-[8px] flex items-center justify-between gap-[8px]">
-            <strong className="text-[13px] font-semibold text-fg-primary">
-              {t('editorTitle')}
-            </strong>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="h-7 w-7 text-fg-secondary hover:text-fg-primary"
-              onClick={() => {
-                setShowEditor(false);
-                triggerBtnRef.current?.focus();
-              }}
-              aria-label={t('closeAria')}
-            >
-              <ProductUiIcon name="x" size={18} aria-hidden="true" />
-            </Button>
-          </div>
-          <p className="mt-[0px]! mb-[8px]! text-[13px]! leading-[1.4]! text-fg-secondary!">
-            {t('currentBestPrice')}{' '}
-            <strong className="text-ink-danger">
-              {isPercentCurrency ||
-              hasListingUnitSuffix(
-                resolvedCurrency,
-                safeCategoryPath,
-                safePriceUnit
-              )
-                ? formatListingPrice(
-                    safeCurrentMinPrice,
-                    resolvedCurrency,
-                    locale,
-                    { categorySlug: safeCategoryPath, priceUnit: safePriceUnit }
-                  )
-                : formatPriceVnd(safeCurrentMinPrice, locale)}
-            </strong>
-          </p>
-
-          {!isPercentCurrency && (
-            <div className="mb-[8px] flex flex-wrap gap-[4px]">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                wrap
-                onClick={() => setTargetInput(preset5Pct)}
-                className="flex-1"
-              >
-                {t('preset5Pct', { price: formatNumber(preset5Pct, locale) })}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                wrap
-                onClick={() => setTargetInput(preset10Pct)}
-                className="flex-1"
-              >
-                {t('preset10Pct', {
-                  price: formatNumber(preset10Pct, locale),
-                })}
-              </Button>
-            </div>
-          )}
-
-          <div className="mb-[8px] flex items-stretch overflow-hidden rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-focus-ring">
-            <label
-              htmlFor={targetInputId}
-              className="mb-[0px]! flex shrink-0 items-center border-r-[1px] border-solid border-border-subtle bg-elevated px-[10px] text-[13px] font-medium text-fg-secondary"
-            >
-              {t('targetInputLabel')}
-            </label>
-            <input
-              id={targetInputId}
-              type="number"
-              step={resolvePriceWatchStep(
-                safeCurrentMinPrice,
-                resolvedCurrency
-              )}
-              min={
-                isPercentCurrency
-                  ? MIN_WATCHLIST_TARGET_PRICE_PCT
-                  : MIN_WATCHLIST_TARGET_PRICE
-              }
-              value={targetInput}
-              onChange={(e) =>
-                setTargetInput(
-                  sanitizePriceWatchInput(
-                    e.target.value,
-                    safeCurrentMinPrice,
-                    resolvedCurrency
-                  )
-                )
-              }
-              onKeyDown={(e) => {
-                handlePriceWatchInputKeyDown(e, {
-                  saveTarget: () => handleSave(targetInput),
-                  closeEditor: () => setShowEditor(false),
-                  focusTrigger: () => triggerBtnRef.current?.focus(),
-                });
-              }}
-              className="h-9 w-full min-w-0 bg-surface px-[10px] text-[13px] font-semibold text-fg-primary focus:outline-none"
+        <PriceWatchPopoverErrorBoundary fallback={renderFallback(false)}>
+          <Suspense fallback={renderFallback(true)}>
+            <LazyPriceWatchPopover
+              containerRef={containerRef}
+              triggerBtnRef={triggerBtnRef}
+              editorId={editorId}
+              targetInputId={targetInputId}
+              slug={safeSlug}
+              name={safeName}
+              brand={safeBrand}
+              categoryPath={safeCategoryPath}
+              thumbnail={safeThumbnail}
+              currentMinPrice={safeCurrentMinPrice}
+              currency={resolvedCurrency}
+              priceUnit={safePriceUnit}
+              watchedItem={watchedItem}
+              initialLeftPx={fallbackLeftPx}
+              onClose={handleCloseEditor}
             />
-          </div>
-
-          <div className="mt-[8px] flex flex-wrap items-center justify-between gap-[8px]">
-            {watchedItem ? (
-              <Button
-                type="button"
-                variant="outline-primary"
-                size="sm"
-                wrap
-                onClick={handleRemove}
-              >
-                {t('unwatchBtn')}
-              </Button>
-            ) : (
-              <IntentLink
-                href="/watchlist"
-                data-slot="link"
-                className="text-[13px] font-medium text-ink-primary no-underline hover:underline"
-              >
-                {t('viewWatchlistLink')}
-              </IntentLink>
-            )}
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              wrap
-              onClick={() => handleSave(targetInput)}
-              className="ml-auto"
-            >
-              {t('saveTargetBtn')}
-            </Button>
-          </div>
-        </Card>
+          </Suspense>
+        </PriceWatchPopoverErrorBoundary>
       )}
     </div>
   );
