@@ -321,7 +321,7 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
                   <h1 className="mt-[0px]! mb-[4px]! text-[22px]! leading-[1.25]! font-bold! text-fg-primary! sm:text-[26px]!">
                     {t('pageTitle')}
                   </h1>
-                  <p className="mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
+                  <p className="mb-[0px]! min-h-[3em] max-w-[640px] text-[13px]! leading-[1.5]! text-fg-secondary!">
                     {t('pageSubtitle')}
                   </p>
                 </div>
