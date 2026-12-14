@@ -1,11 +1,36 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from 'react';
 import { useLocale, useTranslations } from 'next-intl';
-import { Link } from '@/lib/navigation';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import StarRating from '@/components/elementary/StarRating';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { formatDecimal, formatNumber } from '@/lib/locale-format';
+import {
+  DEFAULT_REVIEWER_PROFILE_URL_STATE,
+  DEFAULT_REVIEWER_REVIEW_FILTER,
+  DEFAULT_REVIEWER_REVIEW_SORT,
+  MAX_REVIEWER_SEARCH_QUERY_LENGTH,
+  filterAndSortExpertScores,
+  filterAndSortMemberReviews,
+  isDefaultReviewerProfileUrlState,
+  isReviewerProfilePathname,
+  normalizeReviewerProfileUrlStateForMode,
+  parseReviewerProfileUrlState,
+  sanitizeReviewerReviewSort,
+  syncReviewerProfileHistory,
+  type ReviewerProfileUrlState,
+  type ReviewerReviewFilter,
+  type ReviewerReviewSort,
+} from '@/lib/reviewer-profile-url';
 import type {
   ExpertClaimMethod,
   PublicReviewerProfile,
@@ -18,13 +43,283 @@ export interface ReviewerProfileClientProps {
   readonly claimEnabled?: boolean;
 }
 
-const RANK_ICON: Readonly<Record<ReviewerRankTier, string>> = {
-  bronze: '🥉',
-  silver: '🥈',
-  gold: '🥇',
-  platinum: '💠',
-  diamond: '💎',
+export type ExpertClaimPayload =
+  | { readonly method: 'email_domain'; readonly contactEmail: string }
+  | { readonly method: 'dns_txt'; readonly domain: string };
+
+export interface ExpertClaimResponsePayload {
+  readonly ok?: boolean;
+  readonly code?: string;
+  readonly error?: string;
+  readonly claim?: {
+    readonly verificationTarget?: string;
+    readonly txtRecordHint?: string;
+  };
+}
+
+export interface SubmitExpertClaimCallbacks {
+  readonly isCurrent: () => boolean;
+  readonly onSuccess: (claim: {
+    readonly verificationTarget: string;
+    readonly txtRecordHint?: string;
+  }) => void;
+  readonly onError: (status: number, serverError?: string) => void;
+  readonly onFinish: () => void;
+}
+
+export type SubmitExpertClaimOutcome = 'ok' | 'error' | 'aborted';
+
+/**
+ * Submits an expert profile claim request with AbortController cancellation for
+ * re-submissions and unmount cleanup, plus stale-response body cancellation.
+ */
+export async function submitExpertClaimWithAbort(
+  slug: string,
+  payload: ExpertClaimPayload,
+  abortRef: { current: AbortController | null },
+  callbacks: SubmitExpertClaimCallbacks,
+  fetchImpl: typeof fetch = fetch
+): Promise<SubmitExpertClaimOutcome> {
+  abortRef.current?.abort();
+  const controller = new AbortController();
+  abortRef.current = controller;
+
+  try {
+    const response = await fetchImpl(
+      `/api/v1/rate/reviewers/${encodeURIComponent(slug)}/claim`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        redirect: 'error',
+        signal: controller.signal,
+      }
+    );
+
+    if (controller.signal.aborted || !callbacks.isCurrent()) {
+      cancelUnreadResponseBody(response);
+      return 'aborted';
+    }
+
+    const data = (await response
+      .json()
+      .catch(() => null)) as ExpertClaimResponsePayload | null;
+
+    if (controller.signal.aborted || !callbacks.isCurrent()) {
+      return 'aborted';
+    }
+
+    if (response.ok && data?.ok) {
+      callbacks.onSuccess({
+        verificationTarget: data.claim?.verificationTarget ?? '',
+        txtRecordHint: data.claim?.txtRecordHint,
+      });
+      return 'ok';
+    }
+
+    callbacks.onError(response.status, data?.error);
+    return 'error';
+  } catch (err) {
+    const isAbortError =
+      typeof err === 'object' &&
+      err !== null &&
+      (err as { readonly name?: unknown }).name === 'AbortError';
+    if (controller.signal.aborted || !callbacks.isCurrent() || isAbortError) {
+      return 'aborted';
+    }
+    callbacks.onError(0);
+    return 'error';
+  } finally {
+    if (abortRef.current === controller) {
+      abortRef.current = null;
+    }
+    if (!controller.signal.aborted && callbacks.isCurrent()) {
+      callbacks.onFinish();
+    }
+  }
+}
+
+const RANK_PILL_CLASS: Readonly<Record<ReviewerRankTier, string>> = {
+  bronze: styles.rankPillBronze ?? '',
+  silver: styles.rankPillSilver ?? '',
+  gold: styles.rankPillGold ?? '',
+  platinum: styles.rankPillPlatinum ?? '',
+  diamond: styles.rankPillDiamond ?? '',
 };
+
+/**
+ * Crisp geometric inline SVG rank emblems replacing raw platform emojis.
+ * Decorative alongside the adjacent localized rank label (`aria-hidden="true"`).
+ */
+export function RankTierEmblem({ tier }: { readonly tier: ReviewerRankTier }) {
+  switch (tier) {
+    case 'bronze':
+      return (
+        <svg
+          width={14}
+          height={14}
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+          focusable="false"
+          className={styles.rankEmblem}
+          data-rank-emblem="bronze"
+        >
+          <path
+            d="M8 1.75L13 4v4c0 3.05-2.1 5.3-5 6.25C5.1 13.3 3 11.05 3 8V4l5-2.25Z"
+            fill="currentColor"
+            fillOpacity={0.22}
+            stroke="currentColor"
+            strokeWidth={1.4}
+            strokeLinejoin="round"
+          />
+          <circle cx={8} cy={8} r={2} fill="currentColor" />
+        </svg>
+      );
+    case 'silver':
+      return (
+        <svg
+          width={14}
+          height={14}
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+          focusable="false"
+          className={styles.rankEmblem}
+          data-rank-emblem="silver"
+        >
+          <path
+            d="M8 1.5L13.25 4.25v4.1c0 2.95-2.15 5.15-5.25 6.15-3.1-1-5.25-3.2-5.25-6.15v-4.1L8 1.5Z"
+            fill="currentColor"
+            fillOpacity={0.22}
+            stroke="currentColor"
+            strokeWidth={1.4}
+            strokeLinejoin="round"
+          />
+          <path
+            d="M5.5 8.2L8 6l2.5 2.2M5.5 10.6L8 8.4l2.5 2.2"
+            stroke="currentColor"
+            strokeWidth={1.3}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+    case 'gold':
+      return (
+        <svg
+          width={14}
+          height={14}
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+          focusable="false"
+          className={styles.rankEmblem}
+          data-rank-emblem="gold"
+        >
+          <path
+            d="M8 1.6l1.85 3.75 4.15.6-3 2.92.71 4.13L8 11.05 4.29 13l.71-4.13-3-2.92 4.15-.6L8 1.6Z"
+            fill="currentColor"
+            fillOpacity={0.26}
+            stroke="currentColor"
+            strokeWidth={1.35}
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+    case 'platinum':
+      return (
+        <svg
+          width={14}
+          height={14}
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+          focusable="false"
+          className={styles.rankEmblem}
+          data-rank-emblem="platinum"
+        >
+          <polygon
+            points="8,1.5 13.5,4.75 13.5,11.25 8,14.5 2.5,11.25 2.5,4.75"
+            fill="currentColor"
+            fillOpacity={0.22}
+            stroke="currentColor"
+            strokeWidth={1.35}
+            strokeLinejoin="round"
+          />
+          <polygon points="8,4.6 10.8,8 8,11.4 5.2,8" fill="currentColor" />
+        </svg>
+      );
+    case 'diamond':
+      return (
+        <svg
+          width={14}
+          height={14}
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+          focusable="false"
+          className={styles.rankEmblem}
+          data-rank-emblem="diamond"
+        >
+          <path
+            d="M4.4 2.2h7.2l2.6 3.8L8 14 1.8 6l2.6-3.8Z"
+            fill="currentColor"
+            fillOpacity={0.24}
+            stroke="currentColor"
+            strokeWidth={1.35}
+            strokeLinejoin="round"
+          />
+          <path
+            d="M2.2 6h11.6M5.8 6L8 13.6 10.2 6M4.4 2.2L5.8 6M11.6 2.2L10.2 6"
+            stroke="currentColor"
+            strokeWidth={1.1}
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+  }
+}
+
+const MAX_AVATAR_URL_LEN = 2_048;
+const AVATAR_UNSAFE_CHARS_RE =
+  /[\p{Cc}\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/u;
+const AVATAR_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+export function isSafeAvatarUrl(url: string | null | undefined): url is string {
+  if (typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > MAX_AVATAR_URL_LEN ||
+    AVATAR_UNSAFE_CHARS_RE.test(trimmed) ||
+    AVATAR_LONE_SURROGATE_RE.test(trimmed)
+  ) {
+    return false;
+  }
+  if (trimmed.startsWith('/')) {
+    return (
+      !trimmed.startsWith('//') &&
+      !trimmed.startsWith('/\\') &&
+      !trimmed.includes('\\')
+    );
+  }
+  if (!/^https?:\/\//i.test(trimmed)) {
+    return false;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+      parsed.hostname.length > 0 &&
+      parsed.username === '' &&
+      parsed.password === ''
+    );
+  } catch {
+    return false;
+  }
+}
 
 function initialsFromName(name: string): string {
   const parts = name
@@ -36,6 +331,49 @@ function initialsFromName(name: string): string {
   return `${parts[0]![0] ?? ''}${parts[parts.length - 1]![0] ?? ''}`.toUpperCase();
 }
 
+function ReviewerAvatar({
+  avatarUrl,
+  displayName,
+  initials,
+  isExpert,
+}: {
+  readonly avatarUrl: string | null;
+  readonly displayName: string;
+  readonly initials: string;
+  readonly isExpert: boolean;
+}) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const safeSrc = isSafeAvatarUrl(avatarUrl) ? avatarUrl.trim() : null;
+  const showImage = safeSrc !== null && failedSrc !== safeSrc;
+
+  // Catch images that already failed during SSR before React attached onError.
+  useEffect(() => {
+    const el = imgRef.current;
+    if (safeSrc && el && el.complete && el.naturalWidth === 0) {
+      setFailedSrc(safeSrc);
+    }
+  }, [safeSrc]);
+
+  return (
+    <div className={`${styles.avatar} ${isExpert ? styles.avatarExpert : ''}`}>
+      {showImage ? (
+        <img
+          ref={imgRef}
+          src={safeSrc}
+          alt={displayName}
+          className={styles.avatarImg}
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onError={() => setFailedSrc(safeSrc)}
+        />
+      ) : (
+        initials
+      )}
+    </div>
+  );
+}
+
 export default function ReviewerProfileClient({
   profile,
   claimEnabled = false,
@@ -44,6 +382,18 @@ export default function ReviewerProfileClient({
   const locale = useLocale();
   const isExpert = profile.profileKind !== 'rate_member';
   const isVerifiedExpert = profile.profileKind === 'verified_expert';
+  const profileMode: 'member' | 'expert' = isExpert ? 'expert' : 'member';
+
+  const [reviewFilter, setReviewFilter] = useState<ReviewerReviewFilter>(
+    DEFAULT_REVIEWER_REVIEW_FILTER
+  );
+  const [reviewSort, setReviewSort] = useState<ReviewerReviewSort>(
+    DEFAULT_REVIEWER_REVIEW_SORT
+  );
+  const [reviewQuery, setReviewQuery] = useState('');
+  const committedUrlStateRef = useRef<ReviewerProfileUrlState>(
+    DEFAULT_REVIEWER_PROFILE_URL_STATE
+  );
 
   const [helpfulState, setHelpfulState] = useState<Record<string, boolean>>({});
   const [superDelta, setSuperDelta] = useState<Record<string, number>>({});
@@ -60,9 +410,183 @@ export default function ReviewerProfileClient({
     readonly text: string;
   } | null>(null);
 
+  const claimAbortControllerRef = useRef<AbortController | null>(null);
+  const claimRequestSeqRef = useRef(0);
+  const isMountedRef = useRef(true);
+
+  const syncUrlState = useCallback(
+    (nextState: ReviewerProfileUrlState) => {
+      const normalized = normalizeReviewerProfileUrlStateForMode(
+        nextState,
+        profileMode
+      );
+      committedUrlStateRef.current = normalized;
+      if (typeof window === 'undefined') return;
+      try {
+        syncReviewerProfileHistory(
+          window.location,
+          window.history,
+          normalized,
+          {
+            expectedSlug: profile.slug,
+          }
+        );
+      } catch {
+        // Ignore restricted location/history access in sandboxed contexts.
+      }
+    },
+    [profile.slug, profileMode]
+  );
+
+  // Abort any in-flight expert claim submission on unmount.
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      claimRequestSeqRef.current += 1;
+      claimAbortControllerRef.current?.abort();
+      claimAbortControllerRef.current = null;
+    };
+  }, []);
+
+  // Reset per-profile claim state when navigating between reviewer slugs.
+  useEffect(() => {
+    claimRequestSeqRef.current += 1;
+    claimAbortControllerRef.current?.abort();
+    claimAbortControllerRef.current = null;
+    setClaimSubmitting(false);
+    setClaimFeedback(null);
+    setClaimMethod('email_domain');
+    setContactEmail('');
+    setDomainInput(profile.expertSource?.domain ?? '');
+  }, [profile.slug, profile.expertSource?.domain]);
+
+  // Hydrate shareable ?filter=&sort=&q= URL state on mount via History API
+  // while keeping /reviewers/[slug] ISR (revalidate = 120).
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      if (!isReviewerProfilePathname(window.location.pathname, profile.slug)) {
+        return;
+      }
+      const liveState = normalizeReviewerProfileUrlStateForMode(
+        parseReviewerProfileUrlState(window.location.search),
+        profileMode
+      );
+      committedUrlStateRef.current = liveState;
+      setReviewFilter(liveState.filter);
+      setReviewSort(liveState.sort);
+      setReviewQuery(liveState.q);
+      syncReviewerProfileHistory(window.location, window.history, liveState, {
+        expectedSlug: profile.slug,
+      });
+    } catch {
+      // Ignore restricted location/history access in sandboxed contexts.
+    }
+  }, [profile.slug, profileMode]);
+
+  // Keep filter, sort, and search synchronized on browser Back/Forward (popstate).
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePopState = () => {
+      try {
+        if (
+          !isReviewerProfilePathname(window.location.pathname, profile.slug)
+        ) {
+          return;
+        }
+        const parsed = normalizeReviewerProfileUrlStateForMode(
+          parseReviewerProfileUrlState(window.location.search),
+          profileMode
+        );
+        const current = committedUrlStateRef.current;
+        if (
+          parsed.filter === current.filter &&
+          parsed.sort === current.sort &&
+          parsed.q === current.q
+        ) {
+          return;
+        }
+        committedUrlStateRef.current = parsed;
+        setReviewFilter(parsed.filter);
+        setReviewSort(parsed.sort);
+        setReviewQuery(parsed.q);
+      } catch {
+        // Ignore restricted location access on popstate.
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+    };
+  }, [profile.slug, profileMode]);
+
+  const activeUrlState = useMemo<ReviewerProfileUrlState>(
+    () =>
+      normalizeReviewerProfileUrlStateForMode(
+        {
+          filter: reviewFilter,
+          sort: reviewSort,
+          q: reviewQuery,
+        },
+        profileMode
+      ),
+    [reviewFilter, reviewSort, reviewQuery, profileMode]
+  );
+
+  const isDefaultReviewsState =
+    isDefaultReviewerProfileUrlState(activeUrlState);
+
+  const verifiedReviewCount = useMemo(
+    () => profile.recentReviews.filter((item) => item.verifiedPurchase).length,
+    [profile.recentReviews]
+  );
+
+  const filteredMemberReviews = useMemo(
+    () => filterAndSortMemberReviews(profile.recentReviews, activeUrlState),
+    [profile.recentReviews, activeUrlState]
+  );
+
+  const filteredExpertScores = useMemo(
+    () => filterAndSortExpertScores(profile.recentExpertScores, activeUrlState),
+    [profile.recentExpertScores, activeUrlState]
+  );
+
+  const handleFilterChange = (nextFilter: ReviewerReviewFilter) => {
+    setReviewFilter(nextFilter);
+    syncUrlState({
+      ...committedUrlStateRef.current,
+      filter: nextFilter,
+    });
+  };
+
+  const handleSortChange = (nextRawSort: string) => {
+    const nextSort = sanitizeReviewerReviewSort(nextRawSort);
+    setReviewSort(nextSort);
+    syncUrlState({
+      ...committedUrlStateRef.current,
+      sort: nextSort,
+    });
+  };
+
+  const handleQueryChange = (nextQuery: string) => {
+    setReviewQuery(nextQuery);
+    syncUrlState({
+      ...committedUrlStateRef.current,
+      q: nextQuery,
+    });
+  };
+
+  const handleResetFilters = () => {
+    setReviewFilter(DEFAULT_REVIEWER_REVIEW_FILTER);
+    setReviewSort(DEFAULT_REVIEWER_REVIEW_SORT);
+    setReviewQuery('');
+    syncUrlState(DEFAULT_REVIEWER_PROFILE_URL_STATE);
+  };
+
   const initials = initialsFromName(profile.displayName);
-  const rankIcon = RANK_ICON[profile.rankTier];
   const rankLabel = t(`rank.${profile.rankTier}`);
+  const rankPillClass = RANK_PILL_CLASS[profile.rankTier];
   const nextTierLabel = profile.rankProgress.nextTier
     ? t(`rank.${profile.rankProgress.nextTier}`)
     : null;
@@ -84,75 +608,55 @@ export default function ReviewerProfileClient({
 
   const handleClaimSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (claimSubmitting) return;
+
+    const requestSeq = claimRequestSeqRef.current + 1;
+    claimRequestSeqRef.current = requestSeq;
 
     setClaimSubmitting(true);
     setClaimFeedback(null);
 
-    try {
-      const payload =
-        claimMethod === 'email_domain'
-          ? { method: 'email_domain', contactEmail: contactEmail.trim() }
-          : { method: 'dns_txt', domain: domainInput.trim() };
+    const payload: ExpertClaimPayload =
+      claimMethod === 'email_domain'
+        ? { method: 'email_domain', contactEmail: contactEmail.trim() }
+        : { method: 'dns_txt', domain: domainInput.trim() };
 
-      const response = await fetch(
-        `/api/v1/rate/reviewers/${encodeURIComponent(profile.slug)}/claim`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-          redirect: 'error',
-        }
-      );
-
-      const data = (await response.json().catch(() => null)) as {
-        readonly ok?: boolean;
-        readonly code?: string;
-        readonly error?: string;
-        readonly claim?: {
-          readonly verificationTarget?: string;
-          readonly txtRecordHint?: string;
-        };
-      } | null;
-
-      if (response.ok && data?.ok) {
-        const target = data.claim?.verificationTarget ?? '';
-        const txtHint = data.claim?.txtRecordHint;
-        setClaimFeedback({
-          ok: true,
-          text: txtHint
-            ? t('claimSuccessDns', { target, txtRecord: txtHint })
-            : t('claimSuccessEmail', { target }),
-        });
-      } else if (response.status === 401 || response.status === 403) {
-        setClaimFeedback({
-          ok: false,
-          text: t('claimAuthRequired'),
-        });
-      } else if (response.status === 429) {
-        setClaimFeedback({
-          ok: false,
-          text: t('claimRateLimited'),
-        });
-      } else if (response.status === 503) {
-        setClaimFeedback({
-          ok: false,
-          text: t('claimUnavailable'),
-        });
-      } else {
-        setClaimFeedback({
-          ok: false,
-          text: data?.error || t('claimErrorGeneric'),
-        });
+    await submitExpertClaimWithAbort(
+      profile.slug,
+      payload,
+      claimAbortControllerRef,
+      {
+        isCurrent: () =>
+          isMountedRef.current && claimRequestSeqRef.current === requestSeq,
+        onSuccess: ({ verificationTarget, txtRecordHint }) => {
+          setClaimFeedback({
+            ok: true,
+            text: txtRecordHint
+              ? t('claimSuccessDns', {
+                  target: verificationTarget,
+                  txtRecord: txtRecordHint,
+                })
+              : t('claimSuccessEmail', { target: verificationTarget }),
+          });
+        },
+        onError: (status, serverError) => {
+          if (status === 401 || status === 403) {
+            setClaimFeedback({ ok: false, text: t('claimAuthRequired') });
+          } else if (status === 429) {
+            setClaimFeedback({ ok: false, text: t('claimRateLimited') });
+          } else if (status === 503) {
+            setClaimFeedback({ ok: false, text: t('claimUnavailable') });
+          } else {
+            setClaimFeedback({
+              ok: false,
+              text: serverError || t('claimErrorGeneric'),
+            });
+          }
+        },
+        onFinish: () => {
+          setClaimSubmitting(false);
+        },
       }
-    } catch {
-      setClaimFeedback({
-        ok: false,
-        text: t('claimErrorGeneric'),
-      });
-    } finally {
-      setClaimSubmitting(false);
-    }
+    );
   };
 
   if (isExpert) {
@@ -163,6 +667,8 @@ export default function ReviewerProfileClient({
     const labMultiplier = source?.labWeightMultiplier ?? 1.2;
     const categoryCount = source?.categoryCount ?? 1;
     const sourceKindKey = source?.sourceKind ?? 'lab_benchmark';
+    const expertSortValue: 'newest' | 'rating_desc' =
+      reviewSort === 'rating_desc' ? 'rating_desc' : 'newest';
 
     return (
       <div className={styles.root} data-testid="reviewer-profile-expert">
@@ -170,17 +676,12 @@ export default function ReviewerProfileClient({
           <div className={styles.main}>
             <section className={styles.card}>
               <div className={styles.heroRow}>
-                <div className={`${styles.avatar} ${styles.avatarExpert}`}>
-                  {profile.avatarUrl ? (
-                    <img
-                      src={profile.avatarUrl}
-                      alt={profile.displayName}
-                      className={styles.avatarImg}
-                    />
-                  ) : (
-                    initials
-                  )}
-                </div>
+                <ReviewerAvatar
+                  avatarUrl={profile.avatarUrl}
+                  displayName={profile.displayName}
+                  initials={initials}
+                  isExpert
+                />
 
                 <div className={styles.heroBody}>
                   <div className={styles.badgeRow}>
@@ -236,50 +737,137 @@ export default function ReviewerProfileClient({
             </section>
 
             <section className={styles.card}>
-              <h2 className={styles.sectionTitle}>{t('recentReviewsTitle')}</h2>
+              <div className={styles.reviewsHeader}>
+                <h2 className={styles.sectionTitle}>
+                  {t('recentReviewsTitle')}
+                </h2>
+                {profile.recentExpertScores.length > 0 &&
+                !isDefaultReviewsState ? (
+                  <span className={styles.reviewsCount} aria-live="polite">
+                    {t('reviewsCountShowing', {
+                      shown: formatNumber(filteredExpertScores.length, locale),
+                      total: formatNumber(
+                        profile.recentExpertScores.length,
+                        locale
+                      ),
+                    })}
+                  </span>
+                ) : null}
+              </div>
               {profile.recentExpertScores.length === 0 ? (
                 <p className={styles.emptyText}>{t('emptyExpertScores')}</p>
               ) : (
-                profile.recentExpertScores.map((item) => (
-                  <div key={item.id} className={styles.expertScoreRow}>
-                    <div>
-                      {item.targetHref ? (
-                        <Link
-                          href={item.targetHref}
-                          className={styles.reviewTitle}
+                <>
+                  <div
+                    className={styles.reviewsToolbar}
+                    role="region"
+                    aria-label={t('reviewsToolbarAria')}
+                    data-testid="reviewer-reviews-toolbar"
+                  >
+                    <div className={styles.searchWrap}>
+                      <label
+                        htmlFor="reviewer-expert-search"
+                        className={styles.srOnly}
+                      >
+                        {t('searchLabel')}
+                      </label>
+                      <input
+                        id="reviewer-expert-search"
+                        type="search"
+                        className={styles.searchInput}
+                        value={reviewQuery}
+                        onChange={(e) => handleQueryChange(e.target.value)}
+                        placeholder={t('searchPlaceholder')}
+                        maxLength={MAX_REVIEWER_SEARCH_QUERY_LENGTH}
+                      />
+                      {reviewQuery.length > 0 ? (
+                        <button
+                          type="button"
+                          className={`${styles.btn} ${styles.searchClearBtn}`}
+                          onClick={() => handleQueryChange('')}
                         >
-                          {item.targetTitle}
-                        </Link>
-                      ) : (
-                        <strong className={styles.reviewTitle}>
-                          {item.targetTitle}
-                        </strong>
-                      )}
-                      <div>
-                        {item.sourceUrl ? (
-                          <a
-                            href={item.sourceUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className={styles.expertScoreDomain}
-                          >
-                            {item.sourceDomain ?? domain} ↗
-                          </a>
-                        ) : (
-                          <span className={styles.expertScoreDomain}>
-                            {item.sourceDomain ?? domain}
-                          </span>
-                        )}
-                      </div>
+                          {t('searchClear')}
+                        </button>
+                      ) : null}
                     </div>
-                    <ExpertStarRating
-                      score10={item.score10}
-                      variant="single"
-                      compactLabel
-                      size="sm"
-                    />
+
+                    <div className={styles.sortWrap}>
+                      <label
+                        htmlFor="reviewer-expert-sort"
+                        className={styles.sortLabel}
+                      >
+                        {t('sortLabel')}
+                      </label>
+                      <select
+                        id="reviewer-expert-sort"
+                        className={styles.sortSelect}
+                        value={expertSortValue}
+                        onChange={(e) => handleSortChange(e.target.value)}
+                      >
+                        <option value="newest">{t('sortNewest')}</option>
+                        <option value="rating_desc">
+                          {t('sortRatingDesc')}
+                        </option>
+                      </select>
+                    </div>
                   </div>
-                ))
+
+                  {filteredExpertScores.length === 0 ? (
+                    <div className={styles.emptyFiltered} role="status">
+                      <p className={styles.emptyText}>
+                        {t('emptyFilteredReviews')}
+                      </p>
+                      <button
+                        type="button"
+                        className={styles.btn}
+                        onClick={handleResetFilters}
+                      >
+                        {t('resetFilters')}
+                      </button>
+                    </div>
+                  ) : (
+                    filteredExpertScores.map((item) => (
+                      <div key={item.id} className={styles.expertScoreRow}>
+                        <div>
+                          {item.targetHref ? (
+                            <IntentLink
+                              href={item.targetHref}
+                              className={styles.reviewTitle}
+                            >
+                              {item.targetTitle}
+                            </IntentLink>
+                          ) : (
+                            <strong className={styles.reviewTitle}>
+                              {item.targetTitle}
+                            </strong>
+                          )}
+                          <div>
+                            {item.sourceUrl ? (
+                              <a
+                                href={item.sourceUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className={styles.expertScoreDomain}
+                              >
+                                {item.sourceDomain ?? domain} ↗
+                              </a>
+                            ) : (
+                              <span className={styles.expertScoreDomain}>
+                                {item.sourceDomain ?? domain}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <ExpertStarRating
+                          score10={item.score10}
+                          variant="single"
+                          compactLabel
+                          size="sm"
+                        />
+                      </div>
+                    ))
+                  )}
+                </>
               )}
             </section>
           </div>
@@ -303,12 +891,12 @@ export default function ReviewerProfileClient({
                   })}
                 </p>
                 <div className={styles.sidebarLinks}>
-                  <Link
+                  <IntentLink
                     href="/requests"
                     className={`${styles.btn} ${styles.btnFull}`}
                   >
                     {t('linkRequests')}
-                  </Link>
+                  </IntentLink>
                 </div>
               </section>
             ) : (
@@ -466,22 +1054,23 @@ export default function ReviewerProfileClient({
         <div className={styles.main}>
           <section className={styles.card}>
             <div className={styles.heroRow}>
-              <div className={styles.avatar}>
-                {profile.avatarUrl ? (
-                  <img
-                    src={profile.avatarUrl}
-                    alt={profile.displayName}
-                    className={styles.avatarImg}
-                  />
-                ) : (
-                  initials
-                )}
-              </div>
+              <ReviewerAvatar
+                avatarUrl={profile.avatarUrl}
+                displayName={profile.displayName}
+                initials={initials}
+                isExpert={false}
+              />
 
               <div className={styles.heroBody}>
                 <div className={styles.badgeRow}>
-                  <span className={`${styles.pill} ${styles.pillWarn}`}>
-                    {rankIcon} {rankLabel} · Lv.{profile.level}
+                  <span
+                    className={`${styles.pill} ${rankPillClass}`}
+                    data-testid="reviewer-rank-badge"
+                  >
+                    <RankTierEmblem tier={profile.rankTier} />
+                    <span>
+                      {rankLabel} · Lv.{profile.level}
+                    </span>
                   </span>
                   <span
                     className={`${styles.pill} ${
@@ -601,108 +1190,235 @@ export default function ReviewerProfileClient({
           </section>
 
           <section className={styles.card}>
-            <h2 className={styles.sectionTitle}>{t('recentReviewsTitle')}</h2>
+            <div className={styles.reviewsHeader}>
+              <h2 className={styles.sectionTitle}>{t('recentReviewsTitle')}</h2>
+              {profile.recentReviews.length > 0 && !isDefaultReviewsState ? (
+                <span className={styles.reviewsCount} aria-live="polite">
+                  {t('reviewsCountShowing', {
+                    shown: formatNumber(filteredMemberReviews.length, locale),
+                    total: formatNumber(profile.recentReviews.length, locale),
+                  })}
+                </span>
+              ) : null}
+            </div>
             {profile.recentReviews.length === 0 ? (
               <p className={styles.emptyText}>{t('emptyMemberReviews')}</p>
             ) : (
-              profile.recentReviews.map((review) => {
-                const isHelpful = Boolean(helpfulState[review.id]);
-                const helpfulTotal = review.helpfulCount + (isHelpful ? 1 : 0);
-                const extraSupers = superDelta[review.id] ?? 0;
-                const superTotal = review.superUpvoteCount + extraSupers;
+              <>
+                <div
+                  className={styles.reviewsToolbar}
+                  role="region"
+                  aria-label={t('reviewsToolbarAria')}
+                  data-testid="reviewer-reviews-toolbar"
+                >
+                  <div
+                    className={styles.filterGroup}
+                    role="group"
+                    aria-label={t('filterGroupAria')}
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={reviewFilter === 'all'}
+                      className={`${styles.filterBtn} ${
+                        reviewFilter === 'all' ? styles.filterBtnActive : ''
+                      }`}
+                      onClick={() => handleFilterChange('all')}
+                    >
+                      {t('filterAll', {
+                        count: formatNumber(
+                          profile.recentReviews.length,
+                          locale
+                        ),
+                      })}
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={reviewFilter === 'verified'}
+                      className={`${styles.filterBtn} ${
+                        reviewFilter === 'verified'
+                          ? styles.filterBtnActive
+                          : ''
+                      }`}
+                      onClick={() => handleFilterChange('verified')}
+                    >
+                      {t('filterVerified', {
+                        count: formatNumber(verifiedReviewCount, locale),
+                      })}
+                    </button>
+                  </div>
 
-                return (
-                  <article key={review.id} className={styles.reviewItem}>
-                    <div className={styles.reviewHead}>
-                      <div className={styles.reviewMetaRow}>
-                        {review.targetHref ? (
-                          <Link
-                            href={review.targetHref}
-                            className={styles.reviewTitle}
-                          >
-                            {review.targetTitle}
-                          </Link>
-                        ) : (
-                          <strong className={styles.reviewTitle}>
-                            {review.targetTitle}
-                          </strong>
-                        )}
-                        {review.verifiedPurchase ? (
-                          <span className={`${styles.pill} ${styles.pillGood}`}>
-                            {review.verifiedLabel ?? t('verifiedPurchasePill')}
-                          </span>
-                        ) : null}
-                        <span className={`${styles.pill} ${styles.pillWarn}`}>
-                          {formatWeight(review.weightMultiplier)}
-                        </span>
-                      </div>
-                      <StarRating value={review.rating5} size="sm" />
-                    </div>
-
-                    <p className={styles.reviewBody}>{review.body}</p>
-
-                    {review.pros.length > 0 || review.cons.length > 0 ? (
-                      <div className={styles.prosConsGrid}>
-                        {review.pros.length > 0 ? (
-                          <div>
-                            <div className={styles.prosHeading}>
-                              {t('prosLabel')}
-                            </div>
-                            <ul className={styles.pointsList}>
-                              {review.pros.map((pro, idx) => (
-                                <li key={`${review.id}-pro-${idx}`}>{pro}</li>
-                              ))}
-                            </ul>
-                          </div>
-                        ) : null}
-                        {review.cons.length > 0 ? (
-                          <div>
-                            <div className={styles.consHeading}>
-                              {t('consLabel')}
-                            </div>
-                            <ul className={styles.pointsList}>
-                              {review.cons.map((con, idx) => (
-                                <li key={`${review.id}-con-${idx}`}>{con}</li>
-                              ))}
-                            </ul>
-                          </div>
-                        ) : null}
-                      </div>
+                  <div className={styles.searchWrap}>
+                    <label
+                      htmlFor="reviewer-member-search"
+                      className={styles.srOnly}
+                    >
+                      {t('searchLabel')}
+                    </label>
+                    <input
+                      id="reviewer-member-search"
+                      type="search"
+                      className={styles.searchInput}
+                      value={reviewQuery}
+                      onChange={(e) => handleQueryChange(e.target.value)}
+                      placeholder={t('searchPlaceholder')}
+                      maxLength={MAX_REVIEWER_SEARCH_QUERY_LENGTH}
+                    />
+                    {reviewQuery.length > 0 ? (
+                      <button
+                        type="button"
+                        className={`${styles.btn} ${styles.searchClearBtn}`}
+                        onClick={() => handleQueryChange('')}
+                      >
+                        {t('searchClear')}
+                      </button>
                     ) : null}
+                  </div>
 
-                    <div className={styles.reviewActions}>
-                      <div className={styles.actionGroup}>
-                        <button
-                          type="button"
-                          className={`${styles.btn} ${
-                            isHelpful ? styles.btnGood : ''
-                          }`}
-                          onClick={() => toggleHelpful(review.id)}
-                        >
-                          {t('helpfulBtn', {
-                            count: formatNumber(helpfulTotal, locale),
-                          })}
-                        </button>
-                        <button
-                          type="button"
-                          className={`${styles.btn} ${styles.btnGood}`}
-                          title={t('superUpvoteTooltip')}
-                          onClick={() => triggerSuperUpvote(review.id)}
-                        >
-                          {t('superUpvoteBtn', {
-                            count: formatNumber(superTotal, locale),
-                          })}
-                        </button>
-                      </div>
-                      {extraSupers > 0 ? (
-                        <span className={styles.actionHint}>
-                          {t('superUpvoteHint')}
-                        </span>
-                      ) : null}
-                    </div>
-                  </article>
-                );
-              })
+                  <div className={styles.sortWrap}>
+                    <label
+                      htmlFor="reviewer-member-sort"
+                      className={styles.sortLabel}
+                    >
+                      {t('sortLabel')}
+                    </label>
+                    <select
+                      id="reviewer-member-sort"
+                      className={styles.sortSelect}
+                      value={reviewSort}
+                      onChange={(e) => handleSortChange(e.target.value)}
+                    >
+                      <option value="newest">{t('sortNewest')}</option>
+                      <option value="rating_desc">{t('sortRatingDesc')}</option>
+                      <option value="helpful">{t('sortHelpful')}</option>
+                    </select>
+                  </div>
+                </div>
+
+                {filteredMemberReviews.length === 0 ? (
+                  <div className={styles.emptyFiltered} role="status">
+                    <p className={styles.emptyText}>
+                      {t('emptyFilteredReviews')}
+                    </p>
+                    <button
+                      type="button"
+                      className={styles.btn}
+                      onClick={handleResetFilters}
+                    >
+                      {t('resetFilters')}
+                    </button>
+                  </div>
+                ) : (
+                  filteredMemberReviews.map((review) => {
+                    const isHelpful = Boolean(helpfulState[review.id]);
+                    const helpfulTotal =
+                      review.helpfulCount + (isHelpful ? 1 : 0);
+                    const extraSupers = superDelta[review.id] ?? 0;
+                    const superTotal = review.superUpvoteCount + extraSupers;
+
+                    return (
+                      <article key={review.id} className={styles.reviewItem}>
+                        <div className={styles.reviewHead}>
+                          <div className={styles.reviewMetaRow}>
+                            {review.targetHref ? (
+                              <IntentLink
+                                href={review.targetHref}
+                                className={styles.reviewTitle}
+                              >
+                                {review.targetTitle}
+                              </IntentLink>
+                            ) : (
+                              <strong className={styles.reviewTitle}>
+                                {review.targetTitle}
+                              </strong>
+                            )}
+                            {review.verifiedPurchase ? (
+                              <span
+                                className={`${styles.pill} ${styles.pillGood}`}
+                              >
+                                {review.verifiedLabel ??
+                                  t('verifiedPurchasePill')}
+                              </span>
+                            ) : null}
+                            <span
+                              className={`${styles.pill} ${styles.pillWarn}`}
+                            >
+                              {formatWeight(review.weightMultiplier)}
+                            </span>
+                          </div>
+                          <StarRating value={review.rating5} size="sm" />
+                        </div>
+
+                        <p className={styles.reviewBody}>{review.body}</p>
+
+                        {review.pros.length > 0 || review.cons.length > 0 ? (
+                          <div className={styles.prosConsGrid}>
+                            {review.pros.length > 0 ? (
+                              <div>
+                                <div className={styles.prosHeading}>
+                                  {t('prosLabel')}
+                                </div>
+                                <ul className={styles.pointsList}>
+                                  {review.pros.map((pro, idx) => (
+                                    <li key={`${review.id}-pro-${idx}`}>
+                                      {pro}
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
+                            ) : null}
+                            {review.cons.length > 0 ? (
+                              <div>
+                                <div className={styles.consHeading}>
+                                  {t('consLabel')}
+                                </div>
+                                <ul className={styles.pointsList}>
+                                  {review.cons.map((con, idx) => (
+                                    <li key={`${review.id}-con-${idx}`}>
+                                      {con}
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
+                            ) : null}
+                          </div>
+                        ) : null}
+
+                        <div className={styles.reviewActions}>
+                          <div className={styles.actionGroup}>
+                            <button
+                              type="button"
+                              aria-pressed={isHelpful}
+                              className={`${styles.btn} ${
+                                isHelpful ? styles.btnGood : ''
+                              }`}
+                              onClick={() => toggleHelpful(review.id)}
+                            >
+                              {t('helpfulBtn', {
+                                count: formatNumber(helpfulTotal, locale),
+                              })}
+                            </button>
+                            <button
+                              type="button"
+                              className={`${styles.btn} ${styles.btnGood}`}
+                              title={t('superUpvoteTooltip')}
+                              onClick={() => triggerSuperUpvote(review.id)}
+                            >
+                              {t('superUpvoteBtn', {
+                                count: formatNumber(superTotal, locale),
+                              })}
+                            </button>
+                          </div>
+                          {extraSupers > 0 ? (
+                            <span className={styles.actionHint}>
+                              {t('superUpvoteHint')}
+                            </span>
+                          ) : null}
+                        </div>
+                      </article>
+                    );
+                  })
+                )}
+              </>
             )}
           </section>
         </div>
@@ -763,18 +1479,18 @@ export default function ReviewerProfileClient({
             </div>
 
             <div className={styles.sidebarLinks}>
-              <Link
+              <IntentLink
                 href="/rewards"
                 className={`${styles.btn} ${styles.btnFull}`}
               >
                 {t('linkRewards')}
-              </Link>
-              <Link
+              </IntentLink>
+              <IntentLink
                 href="/requests"
                 className={`${styles.btn} ${styles.btnFull}`}
               >
                 {t('linkRequests')}
-              </Link>
+              </IntentLink>
             </div>
           </section>
         </aside>

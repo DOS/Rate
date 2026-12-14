@@ -3874,7 +3874,21 @@
     "claimAuthRequired": "Please sign in to Rate.vn before claiming an expert profile.",
     "claimUnavailable": "Expert profile claiming is rolling out and will be available shortly.",
     "claimRateLimited": "Too many claim attempts. Please wait a moment and try again.",
-    "claimErrorGeneric": "Could not submit claim request. Please check your details and try again."
+    "claimErrorGeneric": "Could not submit claim request. Please check your details and try again.",
+    "reviewsToolbarAria": "Filter and sort reviews",
+    "filterGroupAria": "Filter by verification status",
+    "filterAll": "All ({count})",
+    "filterVerified": "Verified ({count})",
+    "sortLabel": "Sort",
+    "sortNewest": "Newest",
+    "sortRatingDesc": "Highest rated",
+    "sortHelpful": "Most helpful",
+    "searchLabel": "Search reviews",
+    "searchPlaceholder": "Search product or review...",
+    "searchClear": "Clear",
+    "reviewsCountShowing": "Showing {shown} of {total} reviews",
+    "emptyFilteredReviews": "No reviews match your current filter.",
+    "resetFilters": "Reset filters"
   },
   "baitReport": {
     "baitReportButton": "Report bait price / OOS",

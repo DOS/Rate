@@ -3874,7 +3874,21 @@
     "claimAuthRequired": "Vui lòng đăng nhập tài khoản Rate.vn trước khi nhận quyền chuyên gia.",
     "claimUnavailable": "Tính năng nhận quyền chuyên gia đang được triển khai và sẽ sớm mở.",
     "claimRateLimited": "Bạn gửi quá nhiều yêu cầu xác minh. Vui lòng chờ một lát rồi thử lại.",
-    "claimErrorGeneric": "Không thể gửi yêu cầu xác minh. Vui lòng kiểm tra thông tin và thử lại."
+    "claimErrorGeneric": "Không thể gửi yêu cầu xác minh. Vui lòng kiểm tra thông tin và thử lại.",
+    "reviewsToolbarAria": "Lọc và sắp xếp đánh giá",
+    "filterGroupAria": "Lọc theo trạng thái xác thực",
+    "filterAll": "Tất cả ({count})",
+    "filterVerified": "Đã mua ({count})",
+    "sortLabel": "Sắp xếp",
+    "sortNewest": "Mới nhất",
+    "sortRatingDesc": "Sao cao nhất",
+    "sortHelpful": "Hữu ích nhất",
+    "searchLabel": "Tìm trong đánh giá",
+    "searchPlaceholder": "Tìm sản phẩm hoặc nội dung...",
+    "searchClear": "Xóa",
+    "reviewsCountShowing": "Hiển thị {shown} trên {total} đánh giá",
+    "emptyFilteredReviews": "Không có đánh giá nào khớp bộ lọc hiện tại.",
+    "resetFilters": "Đặt lại bộ lọc"
   },
   "baitReport": {
     "baitReportButton": "Báo giá ảo / hết hàng",
