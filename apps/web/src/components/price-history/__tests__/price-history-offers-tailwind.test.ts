@@ -370,6 +370,7 @@ async function main() {
       'data-testid="omnibus-price-audit-card"',
       'data-testid="omnibus-window-badge"',
       'data-testid="omnibus-cycle-signal"',
+      'data-testid="merchant-price-audit-details"',
       'data-testid="copy-price-history-md-btn"',
       'data-testid="download-price-history-csv-btn"',
       'data-testid="download-price-history-json-btn"',
