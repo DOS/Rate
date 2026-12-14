@@ -4,7 +4,7 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'next-intl';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { IntentLink } from '@/components/elementary/IntentLink';
-import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain';
+import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain-shell';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';

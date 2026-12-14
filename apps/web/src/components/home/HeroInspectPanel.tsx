@@ -36,19 +36,22 @@ import {
   type OfferAvailability,
 } from '@/lib/product-market-stats';
 import {
+  firstImageUrl,
   getMasterProductCategorySlug,
   getMasterProductHref,
   resolveListingPriceCurrency,
-  type OfferDiscountAnalysis,
-  type UrlInspectionResult,
+  usableImageUrls,
+} from '@/lib/rate-domain-shell';
+import type {
+  OfferDiscountAnalysis,
+  UrlInspectionResult,
 } from '@/lib/rate-domain';
 import RadarBadge from '@/components/radar/RadarBadge';
 import { useDealRadarIndex } from '@/components/radar/use-deal-radar';
-import { getRadarSignal } from '@/lib/deal-radar';
+import { getRadarSignal } from '@/lib/deal-radar-client';
 import { HomeSpriteIcon } from './HomeIcon';
 import ContentText from '@/components/elementary/ContentText';
 import ProductImage from '@/components/elementary/ProductImage';
-import { firstImageUrl, usableImageUrls } from '@/lib/rate-domain-core';
 import {
   formatNumber,
   formatPlainPercent,

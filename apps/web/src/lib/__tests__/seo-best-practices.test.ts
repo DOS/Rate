@@ -371,37 +371,32 @@ describe('SEO 2026 best practices (DOS/Rate#3284)', () => {
   });
 
   describe('buildHreflangAlternates canonical and locale consistency', () => {
-    it('emits vi, en, cs, and x-default canonical URLs without duplicate slashes', () => {
+    it('emits clean canonical URLs without duplicate same-URL hreflang languages (DOS/Rate#765)', () => {
       const root = buildHreflangAlternates('/');
-      assert.deepEqual(root, {
-        canonical: SITE_URL,
-        languages: {
-          vi: SITE_URL,
-          en: SITE_URL,
-          cs: SITE_URL,
-          'x-default': SITE_URL,
-        },
-      });
+      assert.deepEqual(root, { canonical: SITE_URL });
+      assert.equal(root.languages, undefined);
+      assert.equal('languages' in root, false);
 
       const nested = buildHreflangAlternates('/smartphones///iphone-16-pro//');
       assert.deepEqual(nested, {
         canonical: `${SITE_URL}/smartphones/iphone-16-pro`,
-        languages: {
-          vi: `${SITE_URL}/smartphones/iphone-16-pro`,
-          en: `${SITE_URL}/smartphones/iphone-16-pro`,
-          cs: `${SITE_URL}/smartphones/iphone-16-pro`,
-          'x-default': `${SITE_URL}/smartphones/iphone-16-pro`,
-        },
       });
+      assert.equal(nested.languages, undefined);
+      assert.equal('languages' in nested, false);
 
       const absoluteDup = buildHreflangAlternates(
         'https://rate.vn///deals//laptops/'
       );
       assert.equal(absoluteDup.canonical, `${SITE_URL}/deals/laptops`);
-      assert.equal(
-        absoluteDup.languages['x-default'],
-        `${SITE_URL}/deals/laptops`
-      );
+      assert.equal(absoluteDup.languages, undefined);
+      assert.equal('languages' in absoluteDup, false);
+
+      const localePrefixed = buildHreflangAlternates('/en/businesses/');
+      assert.deepEqual(localePrefixed, {
+        canonical: `${SITE_URL}/businesses`,
+      });
+      assert.equal(localePrefixed.languages, undefined);
+      assert.equal('languages' in localePrefixed, false);
     });
 
     it('strips lone surrogates and rejects external or traversal paths', () => {
@@ -409,22 +404,8 @@ describe('SEO 2026 best practices (DOS/Rate#3284)', () => {
         '/smartphones/\uD800iphone'
       );
       assert.equal(withSurrogate.canonical, `${SITE_URL}/smartphones/iphone`);
-      assert.equal(
-        withSurrogate.languages.vi,
-        `${SITE_URL}/smartphones/iphone`
-      );
-      assert.equal(
-        withSurrogate.languages.en,
-        `${SITE_URL}/smartphones/iphone`
-      );
-      assert.equal(
-        withSurrogate.languages.cs,
-        `${SITE_URL}/smartphones/iphone`
-      );
-      assert.equal(
-        withSurrogate.languages['x-default'],
-        `${SITE_URL}/smartphones/iphone`
-      );
+      assert.equal(withSurrogate.languages, undefined);
+      assert.equal('languages' in withSurrogate, false);
 
       for (const hostile of [
         'https://evil.example/smartphones',
@@ -438,11 +419,19 @@ describe('SEO 2026 best practices (DOS/Rate#3284)', () => {
       ]) {
         const res = buildHreflangAlternates(hostile);
         assert.equal(res.canonical, SITE_URL, `must reject ${hostile}`);
-        assert.equal(res.languages['x-default'], SITE_URL);
+        assert.equal(res.languages, undefined);
+        assert.equal('languages' in res, false);
       }
 
-      assert.equal(buildHreflangAlternates(undefined).canonical, SITE_URL);
-      assert.equal(buildHreflangAlternates(null as never).canonical, SITE_URL);
+      const fromUndefined = buildHreflangAlternates(undefined);
+      assert.equal(fromUndefined.canonical, SITE_URL);
+      assert.equal(fromUndefined.languages, undefined);
+      assert.equal('languages' in fromUndefined, false);
+
+      const fromNull = buildHreflangAlternates(null as never);
+      assert.equal(fromNull.canonical, SITE_URL);
+      assert.equal(fromNull.languages, undefined);
+      assert.equal('languages' in fromNull, false);
     });
 
     it('guards all app/[locale]/**/page.tsx files against /en/ or /cs/ hreflang redirect leaks (DOS/Rate#3728)', () => {

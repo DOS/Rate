@@ -167,12 +167,7 @@ export function serializeJsonLd(data: unknown): string {
 
 export interface HreflangAlternates {
   readonly canonical: string;
-  readonly languages: {
-    readonly vi: string;
-    readonly en: string;
-    readonly cs: string;
-    readonly 'x-default': string;
-  };
+  readonly languages?: undefined;
 }
 
 export function normalizeCanonicalSiteUrl(pathOrUrl: unknown): string {
@@ -220,22 +215,20 @@ export function normalizeCanonicalSiteUrl(pathOrUrl: unknown): string {
 }
 
 /**
- * Build canonical and `hreflang` alternates (`vi`, `en`, `cs`, `x-default`)
- * on `https://rate.vn`, normalizing duplicate slashes and stripping lone
- * surrogates and control characters.
+ * Build canonical-only `alternates` metadata on `https://rate.vn`, normalizing
+ * duplicate slashes, stripping locale prefixes, and removing lone surrogates
+ * and control characters.
+ *
+ * Because `rate.vn` serves `vi`, `en`, and `cs` from a single cookie-negotiated
+ * URL, `languages` is intentionally omitted so Next.js emits one canonical link
+ * with zero duplicate same-URL `<link rel="alternate" hreflang="...">` tags
+ * (DOS/Rate#765).
  */
 export function buildHreflangAlternates(
   pathOrUrl?: string
 ): HreflangAlternates {
-  const canonical = normalizeCanonicalSiteUrl(pathOrUrl);
   return {
-    canonical,
-    languages: {
-      vi: canonical,
-      en: canonical,
-      cs: canonical,
-      'x-default': canonical,
-    },
+    canonical: normalizeCanonicalSiteUrl(pathOrUrl),
   };
 }
 

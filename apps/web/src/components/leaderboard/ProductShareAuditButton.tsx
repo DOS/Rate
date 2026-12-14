@@ -16,7 +16,7 @@ import {
 import {
   ALL_CANONICAL_CATEGORY_SLUGS,
   MAX_VALID_VND_PRICE,
-} from '@/lib/rate-domain';
+} from '@/lib/rate-domain-shell';
 import {
   collapseWhitespace,
   formatListingPrice,
