@@ -658,20 +658,21 @@ export default function PriceHistorySection({
     return { fakeCount, suspiciousCount, dealCount };
   }, [deduplicatedMerchantOffers]);
 
-  const [auditOpenState, setAuditOpenState] = useState<{
+  const [isAuditOpen, setIsAuditOpen] = useState<boolean>(hasNotableVerdict);
+  const [prevAuditKey, setPrevAuditKey] = useState<{
     byOffer: MasterProductPriceHistorySummary['byOffer'];
-    defaultOpen: boolean;
-    override: boolean | null;
+    hasNotableVerdict: boolean;
   }>({
     byOffer: history.byOffer,
-    defaultOpen: hasNotableVerdict,
-    override: null,
+    hasNotableVerdict,
   });
-  const isAuditOpen =
-    auditOpenState.byOffer === history.byOffer &&
-    auditOpenState.defaultOpen === hasNotableVerdict
-      ? (auditOpenState.override ?? hasNotableVerdict)
-      : hasNotableVerdict;
+  if (
+    prevAuditKey.byOffer !== history.byOffer ||
+    prevAuditKey.hasNotableVerdict !== hasNotableVerdict
+  ) {
+    setPrevAuditKey({ byOffer: history.byOffer, hasNotableVerdict });
+    setIsAuditOpen(hasNotableVerdict);
+  }
 
   // Filter history.points once to valid positive prices and parseable timestamps
   const validPoints = useMemo<PriceHistoryPoint[]>(() => {
@@ -1999,11 +2000,7 @@ export default function PriceHistorySection({
           onToggle={(e) => {
             const nextOpen = e.currentTarget.open;
             if (nextOpen !== isAuditOpen) {
-              setAuditOpenState({
-                byOffer: history.byOffer,
-                defaultOpen: hasNotableVerdict,
-                override: nextOpen,
-              });
+              setIsAuditOpen(nextOpen);
             }
           }}
           data-testid="merchant-price-audit-details"
@@ -2178,6 +2175,11 @@ export default function PriceHistorySection({
                           <span className="rate-tabular font-bold text-ink-danger">
                             {formatVnd(oa.price_current, locale)}
                           </span>
+                          {isUnavailId(oa.product_id) && (
+                            <Badge variant="secondary">
+                              {t('offersDiscontinuedBadge')}
+                            </Badge>
+                          )}
                           {showStrikethrough && (
                             <>
                               <span className="text-fg-secondary line-through">

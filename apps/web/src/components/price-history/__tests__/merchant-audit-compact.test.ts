@@ -762,6 +762,7 @@ function main() {
                 historical_max_price: 16_000_000,
                 historical_median_price: 15_000_000,
                 verdict: 'real_deal' as DiscountVerdictType,
+                availability: 'out_of_stock',
               }),
             },
             lowestEverPrice: 14_000_000,
@@ -793,15 +794,25 @@ function main() {
     assert.equal(edgeRows.length, 2);
     // Omnibus floor (15_000_000) equals current/min on susp-1, so it must be suppressed
     assert.equal(
-      edgeRows[0]!.includes('prior low') || edgeRows[0]!.includes('30d low'),
+      edgeRows[0]!.toLowerCase().includes('floor'),
       false,
-      'Omnibus prior floor equal to current/min must be suppressed'
+      'Omnibus prior floor equal to current/min must be suppressed (no observed/30-day floor label)'
+    );
+    assert.equal(
+      countOccurrences(edgeRows[0]!, '15,000,000 ₫'),
+      2,
+      'Suppressed Omnibus floor must not add a third 15,000,000 ₫ occurrence'
     );
     // price_original (13M) < price_current (14M) on alias-deal must not render strikethrough
     assert.equal(
       edgeRows[1]!.includes('line-through'),
       false,
       'price_original < price_current must not render strikethrough'
+    );
+    // Out-of-stock winning listing displays unavailable/discontinued badge next to price
+    assert.ok(
+      edgeRows[1]!.includes(enMessages.productDetail.offersDiscontinuedBadge),
+      'Unavailable winning listing must display discontinued badge'
     );
     // Alias verdict 'real_deal' normalizes to genuine_deal (success badge, not secondary)
     assert.ok(
