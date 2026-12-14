@@ -2419,7 +2419,7 @@
     "pgPreset14Title": "Optimalizace košíku (/combo-cart)",
     "pgPreset14Desc": "Najde nejvýhodnější nákup z jednoho obchodu i kombinaci více obchodů pro 2 až 5 položek s odznaky verified_safe a lokalizovanými názvy.",
     "pgPreset15Title": "Adresář ověřených firem (/businesses)",
-    "pgPreset15Desc": "Seznam veřejných firem s ověřenou doménou, filtry rolí a typů firem a počtem schválených položek katalogu.",
+    "pgPreset15Desc": "Seznam veřejných ověřených firem s filtry rolí a typů firem a počtem schválených položek katalogu.",
     "pgPreset16Title": "Pobočky řetězců a bank (/chains/.../branches)",
     "pgPreset16Desc": "Stránkovaný seznam publikovaných poboček řetězce nebo banky s filtry provincie/okresu, počty lokalit a 5hvězdičkovým hodnocením.",
     "pgPreset17Title": "Seznam nástrojů MCP (POST /api/mcp)",
@@ -2460,7 +2460,7 @@
     "ep26Params": "slug (parametr cesty), province, district, sort, limit, offset, locale (vi|en|cs, výchozí vi)",
     "ep26Summary": "Stránkovaný seznam publikovaných poboček řetězce nebo banky s filtrováním podle provincie/okresu, počty lokalit a lokalizovanými názvy.",
     "ep27Params": "q, type, role / roles (manufacturer|brand|seller|distributor|service_provider|place_operator|developer_contractor|other), limit (1-50), offset",
-    "ep27Summary": "Stránkovaný adresář veřejných firem s ověřenou doménou, filtry rolí a typů a počty schválených položek katalogu (bez soukromých kontaktů).",
+    "ep27Summary": "Stránkovaný adresář veřejných ověřených firem s filtry rolí a typů a počty schválených položek katalogu (bez soukromých kontaktů).",
     "ep28Params": "slug (parametr cesty: slug firmy nebo ověřená doména)",
     "ep28Summary": "Veřejný profil ověřené firmy včetně rolí, stavu ověření, webu, schválených položek katalogu a souhrnného 5hvězdičkového hodnocení.",
     "mcpBadge": "Protokol MCP (2025-06-18)",
@@ -2486,7 +2486,7 @@
       "get_place_location_facets": "Vrátí počty položek podle vietnamských provincií a okresů pro kanonickou kategorii míst (např. restaurace, kavárny, hotely, realitní projekty nebo pobočky bank) s volitelným filtrem provincie.",
       "get_item_relations": "Vyhledá publikovanou položku nebo katalogový slug a vrátí odchozí i příchozí vazby item_relations (part_of_chain, developed_by, built_by, managed_by, issued_by, made_by, provided_by) s lokalizovanými štítky a 5hvězdičkovým hodnocením.",
       "get_bank_type_facets": "Vrátí kanonické počty klasifikací bank_type (state_owned, joint_stock, foreign, digital_bank) s lokalizovanými anglickými a vietnamskými popisky pro publikované banky.",
-      "search_verified_businesses": "Vyhledá veřejné firmy s ověřenou doménou podle dotazu, role firmy, 2písmenného kódu země ISO a limitu (1 až 10) včetně počtu schválených položek bez soukromých kontaktních údajů.",
+      "search_verified_businesses": "Vyhledá veřejné ověřené firmy podle dotazu, role firmy, 2písmenného kódu země ISO a limitu (1 až 10) včetně počtu schválených položek bez soukromých kontaktních údajů.",
       "get_business_profile": "Načte ověřený veřejný profil firmy podle slugu včetně rolí, stavu ověření, webu, schválených položek katalogu a souhrnného 5hvězdičkového hodnocení.",
       "get_merchant_trust_profile": "Vyhledá profil důvěryhodnosti prodejce přímo podle id nebo slugu (bez nutnosti URL nabídky) a vrátí riziko podvodu DOSafe, skóre manipulace recenzí AI, 5hvězdičkové hodnocení obchodu a ověřené nabídky."
     }

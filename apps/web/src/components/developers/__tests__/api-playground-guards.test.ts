@@ -947,6 +947,141 @@ describe('ApiPlaygroundClient URL state parse and share link helpers (DOS/Rate#3
       credentialBase,
       'https://rate.vn/developers?preset=businesses-directory'
     );
+
+    // Long valid encoded query (> 4096 chars) preserves locale pathname and hash
+    const longCustomPath = `/api/v1/rate/products?q=${'='.repeat(1500)}`;
+    const firstLongUrl = buildPlaygroundShareUrl({
+      baseUrl: 'https://rate.vn/cs/developers#mcp',
+      method: 'GET',
+      customPath: longCustomPath,
+      snippetMode: 'curl',
+      presets,
+    });
+    assert.ok(firstLongUrl.length > 4_096);
+    const secondLongUrl = buildPlaygroundShareUrl({
+      baseUrl: firstLongUrl,
+      method: 'GET',
+      customPath: longCustomPath,
+      snippetMode: 'python',
+      presets,
+    });
+    const parsedSecondLong = new URL(secondLongUrl);
+    assert.equal(parsedSecondLong.pathname, '/cs/developers');
+    assert.equal(parsedSecondLong.hash, '#mcp');
+    assert.equal(parsedSecondLong.searchParams.get('path'), longCustomPath);
+    assert.equal(parsedSecondLong.searchParams.get('lang'), 'python');
+
+    // Oversized pathname still falls back to default /developers
+    const oversizedPathnameUrl = buildPlaygroundShareUrl({
+      baseUrl: `https://rate.vn/${'a'.repeat(5_000)}`,
+      method: 'GET',
+      customPath: '/api/v1/rate/businesses?limit=5',
+      snippetMode: 'curl',
+      presets,
+    });
+    assert.equal(
+      oversizedPathnameUrl,
+      'https://rate.vn/developers?preset=businesses-directory'
+    );
+
+    // Oversized incoming query preserves bounded locale pathname
+    const oversizedQueryUrl = buildPlaygroundShareUrl({
+      baseUrl: `https://rate.vn/cs/developers?blob=${'x'.repeat(20_000)}`,
+      method: 'GET',
+      customPath: '/api/v1/rate/businesses?limit=5',
+      snippetMode: 'curl',
+      presets,
+    });
+    assert.equal(
+      oversizedQueryUrl,
+      'https://rate.vn/cs/developers?preset=businesses-directory'
+    );
+  });
+
+  test('subscribePlaygroundPopState skips fragment-only popstate after replaceState and reapplies on query change', () => {
+    const listeners = new Set<() => void>();
+    const lastLocationKeyRef: { current: string | null } = { current: null };
+    const fakeWin = {
+      location: {
+        href: 'https://rate.vn/en/developers',
+        pathname: '/en/developers',
+        search: '',
+        hash: '',
+      },
+      history: {
+        state: { idx: 0 },
+        replaceState: (
+          _data: unknown,
+          _unused: string,
+          url?: string | URL | null
+        ) => {
+          const parsed = new URL(String(url ?? ''), 'https://rate.vn');
+          fakeWin.location.href = parsed.toString();
+          fakeWin.location.pathname = parsed.pathname;
+          fakeWin.location.search = parsed.search;
+          fakeWin.location.hash = parsed.hash;
+        },
+      },
+      addEventListener: (_type: 'popstate', fn: () => void) => {
+        listeners.add(fn);
+      },
+      removeEventListener: (_type: 'popstate', fn: () => void) => {
+        listeners.delete(fn);
+      },
+    };
+    const seen: Array<{
+      state: PlaygroundUrlState | null;
+      isPopState: boolean;
+    }> = [];
+
+    const cleanup = subscribePlaygroundPopState({
+      win: fakeWin,
+      presets,
+      lastLocationKeyRef,
+      onApply: (state, isPopState) => {
+        seen.push({ state, isPopState });
+      },
+    });
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0]!.isPopState, false);
+
+    // User selects MCP preset -> component updates URL via replaceState
+    assert.equal(
+      syncPlaygroundBrowserHistoryUrl({
+        win: fakeWin,
+        method: 'POST',
+        customPath: '/api/mcp',
+        snippetMode: 'curl',
+        presets,
+        lastLocationKeyRef,
+      }),
+      true
+    );
+    assert.equal(fakeWin.location.search, '?preset=mcp-tools-list');
+
+    // User clicks native #mcp anchor -> hash changes and browser fires popstate
+    fakeWin.location.hash = '#mcp';
+    fakeWin.location.href =
+      'https://rate.vn/en/developers?preset=mcp-tools-list#mcp';
+    for (const fn of listeners) fn();
+    assert.equal(
+      seen.length,
+      1,
+      'fragment-only popstate must not reset playground state'
+    );
+
+    // Navigating back to a different query string DOES reapply state
+    fakeWin.location.search = '?preset=chain-branches&lang=fetch';
+    fakeWin.location.hash = '';
+    fakeWin.location.href =
+      'https://rate.vn/en/developers?preset=chain-branches&lang=fetch';
+    for (const fn of listeners) fn();
+    assert.equal(seen.length, 2);
+    assert.equal(seen[1]!.isPopState, true);
+    assert.equal(seen[1]!.state?.presetId, 'chain-branches');
+    assert.equal(seen[1]!.state?.snippetMode, 'fetch');
+
+    cleanup();
   });
 
   test('subscribePlaygroundPopState hydrates on mount, reacts to popstate transitions, and cleans up listener', () => {
@@ -1063,6 +1198,76 @@ describe('ApiPlaygroundClient URL state parse and share link helpers (DOS/Rate#3
       false
     );
     assert.equal(historyCalls.length, 1);
+
+    // Long encoded custom path (> 4096 chars) preserves locale pathname and hash on subsequent edits
+    const longPath = `/api/v1/rate/products?q=${'='.repeat(1500)}`;
+    const longWin = {
+      location: {
+        href: 'https://rate.vn/cs/developers#mcp',
+        pathname: '/cs/developers',
+        search: '',
+        hash: '#mcp',
+      },
+      history: {
+        state: existingState,
+        replaceState: (
+          _data: unknown,
+          _unused: string,
+          url?: string | URL | null
+        ) => {
+          const parsed = new URL(String(url ?? ''), 'https://rate.vn');
+          longWin.location.href = parsed.toString();
+          longWin.location.pathname = parsed.pathname;
+          longWin.location.search = parsed.search;
+          longWin.location.hash = parsed.hash;
+        },
+      },
+    };
+    assert.equal(
+      syncPlaygroundBrowserHistoryUrl({
+        win: longWin,
+        method: 'GET',
+        customPath: longPath,
+        snippetMode: 'curl',
+        presets,
+      }),
+      true
+    );
+    assert.ok(longWin.location.href.length > 4_096);
+    assert.equal(longWin.location.pathname, '/cs/developers');
+    assert.equal(longWin.location.hash, '#mcp');
+
+    assert.equal(
+      syncPlaygroundBrowserHistoryUrl({
+        win: longWin,
+        method: 'GET',
+        customPath: longPath,
+        snippetMode: 'python',
+        presets,
+      }),
+      true
+    );
+    assert.equal(longWin.location.pathname, '/cs/developers');
+    assert.equal(longWin.location.hash, '#mcp');
+    assert.equal(
+      new URLSearchParams(longWin.location.search).get('lang'),
+      'python'
+    );
+
+    // Oversized UTF-8 encoded search (> MAX_PLAYGROUND_SEARCH_LENGTH) rejects update without mutating pathname/hash
+    const oversizedUtf8Path = `/api/v1/rate/products?q=${'ệ'.repeat(1_200)}`;
+    const prevLongHref = longWin.location.href;
+    assert.equal(
+      syncPlaygroundBrowserHistoryUrl({
+        win: longWin,
+        method: 'GET',
+        customPath: oversizedUtf8Path,
+        snippetMode: 'curl',
+        presets,
+      }),
+      false
+    );
+    assert.equal(longWin.location.href, prevLongHref);
 
     // Sandboxed replaceState throwing SecurityError fails safely without throwing
     const throwingWin = {

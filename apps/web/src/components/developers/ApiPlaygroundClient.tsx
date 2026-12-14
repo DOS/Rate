@@ -52,6 +52,9 @@ export const MAX_PLAYGROUND_RESPONSE_BYTES = 1_048_576;
 
 const MAX_PLAYGROUND_PATH_RAW_LENGTH = 4_096;
 const MAX_PLAYGROUND_SEARCH_LENGTH = MAX_PLAYGROUND_PATH_RAW_LENGTH * 2;
+const MAX_PLAYGROUND_BASE_LOCATION_LENGTH = MAX_PLAYGROUND_PATH_RAW_LENGTH;
+const MAX_PLAYGROUND_BASE_URL_LENGTH =
+  MAX_PLAYGROUND_BASE_LOCATION_LENGTH + MAX_PLAYGROUND_SEARCH_LENGTH;
 const MAX_PLAYGROUND_PRESETS = 64;
 const MAX_SNIPPET_ARRAY_ITEMS = 1_024;
 const ENCODED_TRAVERSAL_RE = /(?:^|\/)(?:%2e%2e|%2e\.|\.%2e)(?:\/|\?|#|$)|%5c/i;
@@ -944,25 +947,57 @@ export function parsePlaygroundUrlState(
   };
 }
 
+function getPlaygroundLocationSearchKey(
+  location?: { pathname?: string; search?: string } | null
+): string {
+  const pathname =
+    typeof location?.pathname === 'string' ? location.pathname : '';
+  const search = typeof location?.search === 'string' ? location.search : '';
+  return `${pathname}\0${search}`;
+}
+
 export function buildPlaygroundShareUrl(
   options: BuildPlaygroundShareUrlOptions
 ): string {
   let url: URL;
   try {
+    let candidateBase = '';
+    if (typeof options?.baseUrl === 'string') {
+      if (options.baseUrl.length <= MAX_PLAYGROUND_BASE_URL_LENGTH) {
+        candidateBase = options.baseUrl;
+      } else {
+        // Preserve a bounded base location (origin + pathname) even when an
+        // incoming query string is oversized, without scanning unbounded input.
+        const boundedPrefix = options.baseUrl.slice(
+          0,
+          MAX_PLAYGROUND_BASE_LOCATION_LENGTH
+        );
+        const queryIdx = boundedPrefix.indexOf('?');
+        if (queryIdx > 0) {
+          candidateBase = boundedPrefix.slice(0, queryIdx);
+        }
+      }
+    }
     const rawBase =
-      typeof options?.baseUrl === 'string' &&
-      options.baseUrl.length <= MAX_PLAYGROUND_PATH_RAW_LENGTH &&
-      options.baseUrl.trim().length > 0
-        ? stripLoneSurrogates(options.baseUrl)
+      candidateBase.trim().length > 0
+        ? stripLoneSurrogates(candidateBase)
             .replace(CONTROL_CHARS_RE, '')
             .trim()
         : 'https://rate.vn/developers';
     const parsed = new URL(rawBase, 'https://rate.vn');
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    const baseLocationLength =
+      parsed.origin.length + parsed.pathname.length + parsed.hash.length;
+    if (
+      (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+      baseLocationLength > MAX_PLAYGROUND_BASE_LOCATION_LENGTH
+    ) {
       url = new URL('https://rate.vn/developers');
     } else {
       parsed.username = '';
       parsed.password = '';
+      if (parsed.search.length > MAX_PLAYGROUND_SEARCH_LENGTH) {
+        parsed.search = '';
+      }
       url = parsed;
     }
   } catch {
@@ -1033,6 +1068,7 @@ export function syncPlaygroundBrowserHistoryUrl(options: {
   customPath: string;
   snippetMode: 'curl' | 'fetch' | 'python';
   presets: readonly Pick<ApiPresetEndpoint, 'id' | 'method' | 'path'>[];
+  lastLocationKeyRef?: { current: string | null } | null;
 }): boolean {
   const target =
     options && 'win' in options
@@ -1052,11 +1088,29 @@ export function syncPlaygroundBrowserHistoryUrl(options: {
       presets: options.presets,
     });
     const parsedNext = new URL(nextFullUrl);
+    if (
+      parsedNext.pathname !== target.location.pathname ||
+      parsedNext.search.length > MAX_PLAYGROUND_SEARCH_LENGTH
+    ) {
+      return false;
+    }
     const nextRelative = `${parsedNext.pathname}${parsedNext.search}${parsedNext.hash}`;
     const currentRelative = `${target.location.pathname}${target.location.search}${target.location.hash}`;
     if (nextRelative !== currentRelative) {
       target.history.replaceState(target.history.state, '', nextRelative);
+      if (options.lastLocationKeyRef) {
+        options.lastLocationKeyRef.current = getPlaygroundLocationSearchKey({
+          pathname: parsedNext.pathname,
+          search: parsedNext.search,
+        });
+      }
       return true;
+    }
+    if (options.lastLocationKeyRef) {
+      options.lastLocationKeyRef.current = getPlaygroundLocationSearchKey({
+        pathname: parsedNext.pathname,
+        search: parsedNext.search,
+      });
     }
     return false;
   } catch {
@@ -1067,6 +1121,7 @@ export function syncPlaygroundBrowserHistoryUrl(options: {
 
 export interface PlaygroundPopStateWindowLike {
   location?: {
+    pathname?: string;
     search: string;
   };
   addEventListener: (type: 'popstate', listener: () => void) => void;
@@ -1077,6 +1132,7 @@ export function subscribePlaygroundPopState(options: {
   win?: PlaygroundPopStateWindowLike | null;
   presets: readonly ApiPresetEndpoint[];
   fallback?: PlaygroundUrlFallback;
+  lastLocationKeyRef?: { current: string | null } | null;
   onApply: (state: PlaygroundUrlState | null, isPopState: boolean) => void;
 }): () => void {
   const target =
@@ -1089,6 +1145,8 @@ export function subscribePlaygroundPopState(options: {
     return () => {};
   }
 
+  const locationTracker = options.lastLocationKeyRef ?? { current: null };
+
   const dispatchSearch = (isPopState: boolean) => {
     const search =
       typeof target.location?.search === 'string' ? target.location.search : '';
@@ -1100,9 +1158,15 @@ export function subscribePlaygroundPopState(options: {
     options.onApply(parsed, isPopState);
   };
 
+  locationTracker.current = getPlaygroundLocationSearchKey(target.location);
   dispatchSearch(false);
 
   const handlePopState = () => {
+    const nextLocationKey = getPlaygroundLocationSearchKey(target.location);
+    if (locationTracker.current === nextLocationKey) {
+      return;
+    }
+    locationTracker.current = nextLocationKey;
     dispatchSearch(true);
   };
   target.addEventListener('popstate', handlePopState);
@@ -1963,6 +2027,8 @@ export default function ApiPlaygroundClient({
     };
   }, []);
 
+  const lastLocationKeyRef = useRef<string | null>(null);
+
   useEffect(() => {
     return subscribePlaygroundPopState({
       presets: presetEndpoints,
@@ -1972,6 +2038,7 @@ export default function ApiPlaygroundClient({
         body: safeInitialBody,
         snippetMode: safeInitialSnippetMode,
       },
+      lastLocationKeyRef,
       onApply: (parsed, isPopState) => {
         if (parsed) {
           hasUserMutatedRef.current = false;
@@ -2025,6 +2092,7 @@ export default function ApiPlaygroundClient({
       customPath,
       snippetMode,
       presets: presetEndpoints,
+      lastLocationKeyRef,
     });
   }, [customMethod, customPath, snippetMode, presetEndpoints]);
 
