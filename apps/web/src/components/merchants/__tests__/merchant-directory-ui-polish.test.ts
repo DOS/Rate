@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
 import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import * as React from 'react';
@@ -9,6 +9,7 @@ import { NextIntlClientProvider } from 'next-intl';
 import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 
 import { pickClientMessages } from '@/lib/client-messages';
+import { MERCHANT_DIRECTORY_ICON_NAMES } from '../MerchantDirectoryIcon';
 import MerchantDirectoryExplorer, {
   CURATED_HIGHLIGHTS_LIMIT,
   extractInspectableShopUrl,
@@ -17,6 +18,7 @@ import MerchantDirectoryExplorer, {
 } from '../MerchantDirectoryExplorer';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
+const srcRoot = resolve(testDir, '../../..');
 const localesDir = join(testDir, '../../../../locales');
 
 function readLocaleMessages(locale: 'vi' | 'en' | 'cs') {
@@ -478,6 +480,290 @@ describe('MerchantDirectoryExplorer UI polish (#3409, #3783)', () => {
         csVal,
         enVal,
         `expected Czech translation to differ from English for merchants.${key}`
+      );
+    }
+  });
+
+  test('renders CSS-mask MerchantDirectoryIcon spans with aria-hidden and complete CSS rules (#3857)', () => {
+    const html = renderExplorer('vi');
+    for (const iconName of [
+      'search',
+      'funnel',
+      'sortDown',
+      'checkCircleFill',
+      'shieldCheck',
+      'shieldExclamation',
+      'peopleFill',
+      'boxSeam',
+      'shield',
+      'robot',
+    ]) {
+      assert.match(
+        html,
+        new RegExp(
+          `<span[^>]*aria-hidden="true"[^>]*data-icon="${iconName}"|<span[^>]*data-icon="${iconName}"[^>]*aria-hidden="true"`
+        ),
+        `expected CSS-mask MerchantDirectoryIcon span for ${iconName}`
+      );
+    }
+
+    // Filtered state renders the reset icon as well.
+    const filteredHtml = renderExplorer('en', { initialQuery: 'Alpha' });
+    assert.match(
+      filteredHtml,
+      /<span[^>]*aria-hidden="true"[^>]*data-icon="arrowCounterclockwise"|<span[^>]*data-icon="arrowCounterclockwise"[^>]*aria-hidden="true"/
+    );
+
+    // Zero inline SVG <path> markup from react-icons in rendered explorer cards,
+    // and zero <svg> elements at all when no StarRating sprites are rendered.
+    assert.doesNotMatch(
+      html,
+      /<path\b/i,
+      'expected zero inline SVG <path> nodes in rendered merchant cards'
+    );
+    const emptyHtml = renderExplorer('en', { items: [], matched: 0 });
+    assert.doesNotMatch(
+      emptyHtml,
+      /<svg\b/i,
+      'expected zero <svg> elements in empty explorer markup'
+    );
+
+    const iconTsx = readFileSync(
+      join(testDir, '../MerchantDirectoryIcon.tsx'),
+      'utf8'
+    );
+    const iconCss = readFileSync(
+      join(testDir, '../MerchantDirectoryIcon.module.css'),
+      'utf8'
+    );
+    const iconTsxCode = iconTsx
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/^\s*\/\/.*$/gm, '');
+    assert.doesNotMatch(
+      iconTsxCode,
+      /<svg\b/i,
+      'zero inline <svg> in icon TSX'
+    );
+    assert.match(iconCss, /\bmask-image:/);
+    assert.match(iconCss, /-webkit-mask-image:/);
+    assert.match(iconCss, /background-color:\s*currentColor;/);
+    assert.match(iconCss, /@media\s*\(forced-colors:\s*active\)/);
+    assert.match(iconCss, /color:\s*inherit\s*!important;/);
+    for (const iconName of MERCHANT_DIRECTORY_ICON_NAMES) {
+      assert.ok(
+        iconCss.includes(`.icon[data-icon='${iconName}']`),
+        `expected CSS mask rule for ${iconName}`
+      );
+    }
+  });
+
+  test('/merchants client graph has zero react-icons, full rate-domain, @repo/shared-data/rules, or raw Link imports (#3857)', () => {
+    const stripComments = (src: string): string =>
+      src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+
+    const isUseClientFile = (src: string): boolean =>
+      /^\s*['"]use client['"]\s*;?/.test(stripComments(src));
+
+    const extractStaticRuntimeSpecifiers = (src: string): string[] => {
+      const code = stripComments(src);
+      const out: string[] = [];
+      const importRe =
+        /(?:^|[;\n])[ \t]*import[ \t]+(?!type\b)([\s\S]*?)[ \t]+from[ \t]+['"]([^'"\n]+)['"]/g;
+      for (const m of code.matchAll(importRe)) {
+        const clause = m[1]?.trim() ?? '';
+        const spec = m[2]!;
+        if (clause.startsWith('{') && clause.endsWith('}')) {
+          const items = clause
+            .slice(1, -1)
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
+          if (
+            items.length > 0 &&
+            items.every((item) => /^type\s+/.test(item))
+          ) {
+            continue;
+          }
+        }
+        out.push(spec);
+      }
+      const sideEffectRe = /(?:^|[;\n])[ \t]*import[ \t]+['"]([^'"\n]+)['"]/g;
+      for (const m of code.matchAll(sideEffectRe)) {
+        out.push(m[1]!);
+      }
+      const exportRe =
+        /(?:^|[;\n])[ \t]*export[ \t]+(?!type\b)(\*(?:[ \t]+as[ \t]+[A-Za-z_$][\w$]*)?|\{[^;{}]*\})[ \t]+from[ \t]+['"]([^'"\n]+)['"]/g;
+      for (const m of code.matchAll(exportRe)) {
+        const clause = m[1]?.trim() ?? '';
+        const spec = m[2]!;
+        if (clause.startsWith('{') && clause.endsWith('}')) {
+          const items = clause
+            .slice(1, -1)
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
+          if (
+            items.length > 0 &&
+            items.every((item) => /^type\s+/.test(item))
+          ) {
+            continue;
+          }
+        }
+        out.push(spec);
+      }
+      return out;
+    };
+
+    const resolveLocalImport = (
+      fromFile: string,
+      spec: string
+    ): string | null => {
+      let base: string;
+      if (spec.startsWith('@/')) {
+        base = join(srcRoot, spec.slice(2));
+      } else if (spec.startsWith('.')) {
+        base = resolve(dirname(fromFile), spec);
+      } else {
+        return null;
+      }
+      for (const candidate of [
+        base,
+        `${base}.ts`,
+        `${base}.tsx`,
+        join(base, 'index.ts'),
+        join(base, 'index.tsx'),
+      ]) {
+        if (existsSync(candidate) && statSync(candidate).isFile()) {
+          return candidate;
+        }
+      }
+      return null;
+    };
+
+    const pageFile = join(srcRoot, 'app/[locale]/merchants/page.tsx');
+    const explorerFile = join(
+      srcRoot,
+      'components/merchants/MerchantDirectoryExplorer.tsx'
+    );
+    const radarFile = join(
+      srcRoot,
+      'components/merchants/merchant-directory-radar.ts'
+    );
+    const iconFile = join(
+      srcRoot,
+      'components/merchants/MerchantDirectoryIcon.tsx'
+    );
+    const iconCssFile = join(
+      srcRoot,
+      'components/merchants/MerchantDirectoryIcon.module.css'
+    );
+
+    const pageSrc = readFileSync(pageFile, 'utf8');
+    const explorerSrc = readFileSync(explorerFile, 'utf8');
+
+    // Direct source contracts: zero react-icons/bs and zero raw <Link>.
+    for (const [label, src] of [
+      ['merchants/page.tsx', pageSrc],
+      ['MerchantDirectoryExplorer.tsx', explorerSrc],
+    ] as const) {
+      assert.equal(
+        src.includes('react-icons'),
+        false,
+        `${label} must not import react-icons`
+      );
+      assert.doesNotMatch(
+        src,
+        /import\s*\{[^}]*\bLink\b[^}]*\}\s*from\s*['"]@\/lib\/navigation['"]/,
+        `${label} must use IntentLink instead of raw Link from @/lib/navigation`
+      );
+      assert.doesNotMatch(
+        src,
+        /<Link[\s>]/,
+        `${label} must not render eager <Link> elements`
+      );
+      assert.match(
+        src,
+        /<IntentLink[\s>]/,
+        `${label} must render <IntentLink> elements`
+      );
+    }
+
+    // Discover all 'use client' roots reachable from /merchants/page.tsx.
+    const discoveredClientRoots = new Set<string>();
+    const serverVisited = new Set<string>();
+    const serverQueue = [pageFile];
+    while (serverQueue.length > 0) {
+      const file = serverQueue.shift()!;
+      if (serverVisited.has(file)) continue;
+      serverVisited.add(file);
+      const src = readFileSync(file, 'utf8');
+      if (isUseClientFile(src)) {
+        discoveredClientRoots.add(file);
+        continue;
+      }
+      for (const spec of extractStaticRuntimeSpecifiers(src)) {
+        const next = resolveLocalImport(file, spec);
+        if (next && !serverVisited.has(next)) {
+          serverQueue.push(next);
+        }
+      }
+    }
+
+    assert.ok(
+      discoveredClientRoots.has(explorerFile),
+      'Expected /merchants client root discovery to include MerchantDirectoryExplorer.tsx'
+    );
+
+    const bannedSpecRe =
+      /^(?:react-icons(?:\/|$)|@repo\/shared-data\/rules(?:\/|$))|(?:^|\/)(?:rate-domain(?:-core)?|deal-radar)(?:\.[cm]?[jt]sx?)?$/;
+    const graphViolations: string[] = [];
+    for (const root of [...discoveredClientRoots, radarFile, iconFile]) {
+      const visited = new Set<string>();
+      const queue: Array<{ file: string; chain: string[] }> = [
+        { file: root, chain: [relative(srcRoot, root).replace(/\\/g, '/')] },
+      ];
+      while (queue.length > 0) {
+        const { file, chain } = queue.shift()!;
+        if (visited.has(file)) continue;
+        visited.add(file);
+        const src = readFileSync(file, 'utf8');
+        for (const spec of extractStaticRuntimeSpecifiers(src)) {
+          if (bannedSpecRe.test(spec)) {
+            graphViolations.push(`${chain.join(' -> ')} -> ${spec}`);
+            continue;
+          }
+          const next = resolveLocalImport(file, spec);
+          if (next && !visited.has(next)) {
+            queue.push({
+              file: next,
+              chain: [...chain, relative(srcRoot, next).replace(/\\/g, '/')],
+            });
+          }
+        }
+      }
+    }
+    assert.deepEqual(
+      graphViolations,
+      [],
+      `/merchants client chunks must not statically import react-icons, full rate-domain/rate-domain-core, full deal-radar, or @repo/shared-data/rules (#3857):\n${graphViolations.join('\n')}`
+    );
+
+    // Source hygiene on new files (no em/en dashes, no /10 rating copy).
+    for (const [label, filePath] of [
+      ['MerchantDirectoryIcon.tsx', iconFile],
+      ['MerchantDirectoryIcon.module.css', iconCssFile],
+      ['merchant-directory-radar.ts', radarFile],
+    ] as const) {
+      const src = readFileSync(filePath, 'utf8');
+      assert.equal(
+        /[\u2013\u2014]|&[mn]dash;/i.test(src),
+        false,
+        `${label} must not contain em/en dashes`
+      );
+      assert.equal(
+        /\/10\b/.test(src),
+        false,
+        `${label} must not contain /10 score display`
       );
     }
   });

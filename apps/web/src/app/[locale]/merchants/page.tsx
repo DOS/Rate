@@ -10,7 +10,6 @@ import {
   pageOpenGraph,
 } from '@/lib/seo';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
-import { Link } from '@/lib/navigation';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import {
   getCachedMerchantsList,
@@ -23,7 +22,7 @@ import {
 } from '@/lib/merchant-risk-tone';
 import PageShell from '../components/page-shell';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
-import { BsSearch } from 'react-icons/bs';
+import { MerchantDirectoryIcon } from '@/components/merchants/MerchantDirectoryIcon';
 import MerchantDirectoryExplorer, {
   type MerchantDirectoryExplorerPage,
 } from '@/components/merchants/MerchantDirectoryExplorer';
@@ -276,10 +275,10 @@ export default async function MerchantsDirectoryPage({
                   className="min-h-[44px] sm:min-h-9"
                   asChild
                 >
-                  <Link href="/inspect">
-                    <BsSearch aria-hidden="true" />
+                  <IntentLink href="/inspect">
+                    <MerchantDirectoryIcon name="search" />
                     {t('inspectUrlBtn')}
-                  </Link>
+                  </IntentLink>
                 </Button>
               </div>
             </div>

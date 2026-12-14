@@ -2,7 +2,7 @@ import {
   hasReviewRiskEvidence,
   knownDosafeRiskScore,
   reviewRiskScoreOrNull,
-} from './rate-domain-core';
+} from './rate-domain-shell';
 
 const VERIFIED_SAFE_MAX_DOSAFE_RISK = 15;
 const VERIFIED_SAFE_MAX_REVIEW_RISK = 20;

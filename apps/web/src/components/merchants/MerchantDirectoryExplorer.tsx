@@ -9,10 +9,11 @@ import {
   useState,
 } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { Link } from '@/lib/navigation';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { escapeCsvCell } from '@/lib/csv-safe';
-import { MAX_VALID_VND_PRICE, type MerchantSummary } from '@/lib/rate-domain';
+import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain-shell';
+import type { MerchantSummary } from '@/lib/rate-domain';
 import {
   MERCHANT_PAGE_SIZE,
   MULTI_SELLER_MARKETPLACE_PLATFORMS,
@@ -44,29 +45,17 @@ import {
   type MerchantTrustBadgeResult,
 } from '@/lib/merchant-trust-badge';
 import {
-  selectMerchantRadar,
+  selectMerchantDirectoryRadar,
   type CrossPlatformDealRadarResponse,
-} from '@/lib/deal-radar';
+} from '@/components/merchants/merchant-directory-radar';
 import { useDealRadarPayload } from '@/components/radar/use-deal-radar';
 import { useLocale, useTranslations } from 'next-intl';
 import ContentText from '@/components/elementary/ContentText';
 import StoreBadge, { StoreLogoIcon } from '@/components/elementary/StoreBadge';
 import MerchantAvatar from '@/components/merchants/MerchantAvatar';
+import { MerchantDirectoryIcon } from '@/components/merchants/MerchantDirectoryIcon';
 import { sanitizeMerchantLogoUrl } from '@/lib/merchant-logo';
 import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
-import {
-  BsArrowCounterclockwise,
-  BsBoxSeam,
-  BsCheckCircleFill,
-  BsFunnel,
-  BsPeopleFill,
-  BsRobot,
-  BsSearch,
-  BsShield,
-  BsShieldCheck,
-  BsShieldExclamation,
-  BsSortDown,
-} from 'react-icons/bs';
 
 import {
   HAS_CONTROL_CHAR_RE,
@@ -82,7 +71,7 @@ import {
   sliceUtf16Safe,
   stripLoneSurrogates,
 } from '@/lib/client-guards';
-import { sanitizeMerchantCount } from '@/components/merchants/MerchantShareAuditButton';
+import { sanitizeMerchantCount } from '@/components/merchants/merchant-audit-export';
 import {
   collapseWhitespace,
   formatListingPrice,
@@ -899,7 +888,7 @@ function safeSelectMerchantRadarStats(
     return { genuineDealCount: 0, fakeTrapCount: 0, bestSavingsPct: 0 };
   }
   try {
-    const r = selectMerchantRadar(radarPayload, {
+    const r = selectMerchantDirectoryRadar(radarPayload, {
       id: safeId ?? '',
       name: safeName,
     });
@@ -1059,7 +1048,7 @@ export function sanitizeMerchantDirectoryMarkdownCell(
 
 export function buildMerchantsDirectoryMarkdown(params: {
   merchants: readonly MerchantDirectoryExplorerItem[];
-  radarPayload?: Parameters<typeof selectMerchantRadar>[0];
+  radarPayload?: Parameters<typeof selectMerchantDirectoryRadar>[0];
   t: MerchantDirectoryMarkdownTranslator;
   locale: string;
 }): string {
@@ -1793,8 +1782,8 @@ export default function MerchantDirectoryExplorer({
           {/* Search Input */}
           <div className="md:col-span-2 lg:col-span-6">
             <div className="relative flex items-center">
-              <BsSearch
-                aria-hidden="true"
+              <MerchantDirectoryIcon
+                name="search"
                 className="pointer-events-none absolute left-[12px] text-[14px] text-fg-muted"
               />
               <Input
@@ -1814,7 +1803,7 @@ export default function MerchantDirectoryExplorer({
           <div className="lg:col-span-3">
             <div className="flex items-stretch overflow-hidden rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-focus-ring">
               <span className="flex shrink-0 items-center gap-[6px] border-r-[1px] border-solid border-border-subtle bg-elevated px-[10px] text-[13px] font-medium text-fg-secondary">
-                <BsFunnel aria-hidden="true" />
+                <MerchantDirectoryIcon name="funnel" />
                 <span>{labels.riskFilterLabel}</span>
               </span>
               <Select
@@ -1841,7 +1830,7 @@ export default function MerchantDirectoryExplorer({
           <div className="lg:col-span-3">
             <div className="flex items-stretch overflow-hidden rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-focus-ring">
               <span className="flex shrink-0 items-center gap-[6px] border-r-[1px] border-solid border-border-subtle bg-elevated px-[10px] text-[13px] font-medium text-fg-secondary">
-                <BsSortDown aria-hidden="true" />
+                <MerchantDirectoryIcon name="sortDown" />
                 <span>{labels.sortLabel}</span>
               </span>
               <Select
@@ -1881,10 +1870,12 @@ export default function MerchantDirectoryExplorer({
               className="min-h-[44px] shrink-0 sm:min-h-9"
               asChild
             >
-              <Link href={`/inspect?url=${encodeURIComponent(pastedShopUrl)}`}>
-                <BsSearch aria-hidden="true" />
+              <IntentLink
+                href={`/inspect?url=${encodeURIComponent(pastedShopUrl)}`}
+              >
+                <MerchantDirectoryIcon name="search" />
                 {labels.inspectPastedUrlCta}
-              </Link>
+              </IntentLink>
             </Button>
           </div>
         )}
@@ -1940,7 +1931,7 @@ export default function MerchantDirectoryExplorer({
                 aria-pressed={officialOnly}
                 onClick={() => setOfficialOnly(!officialOnly)}
               >
-                <BsCheckCircleFill aria-hidden="true" />
+                <MerchantDirectoryIcon name="checkCircleFill" />
                 {labels.officialMallOnly}
               </Button>
 
@@ -1954,7 +1945,7 @@ export default function MerchantDirectoryExplorer({
                 data-testid="merchant-verified-safe-filter"
                 onClick={() => setVerifiedSafeOnly(!verifiedSafeOnly)}
               >
-                <BsShieldCheck aria-hidden="true" />
+                <MerchantDirectoryIcon name="shieldCheck" />
                 {labels.verifiedSafeFilterBtn}
               </Button>
 
@@ -2008,7 +1999,7 @@ export default function MerchantDirectoryExplorer({
                   onClick={handleReset}
                   data-testid="merchant-directory-reset-filters"
                 >
-                  <BsArrowCounterclockwise aria-hidden="true" />
+                  <MerchantDirectoryIcon name="arrowCounterclockwise" />
                   {labels.resetFilters}
                 </Button>
               )}
@@ -2045,7 +2036,7 @@ export default function MerchantDirectoryExplorer({
             }
             data-testid="merchant-risk-watchlist-btn"
           >
-            <BsShieldExclamation aria-hidden="true" />
+            <MerchantDirectoryIcon name="shieldExclamation" />
             {labels.riskWatchlistBtn}
           </Button>
           {!isCuratedPreview && browseAll && !hasActiveFilters && (
@@ -2068,8 +2059,8 @@ export default function MerchantDirectoryExplorer({
       {displayedMatchedCount === 0 ? (
         <Card className="p-[32px] text-center shadow-xs sm:p-[48px]">
           <div className="mb-[12px] flex justify-center">
-            <BsShieldExclamation
-              aria-hidden="true"
+            <MerchantDirectoryIcon
+              name="shieldExclamation"
               className="text-[36px] text-ink-warning"
             />
           </div>
@@ -2119,7 +2110,7 @@ export default function MerchantDirectoryExplorer({
               className="min-h-[44px] sm:min-h-9"
               asChild
             >
-              <Link
+              <IntentLink
                 href={(() => {
                   if (pastedShopUrl) {
                     return `/inspect?url=${encodeURIComponent(pastedShopUrl)}`;
@@ -2130,9 +2121,9 @@ export default function MerchantDirectoryExplorer({
                     : '/inspect';
                 })()}
               >
-                <BsSearch aria-hidden="true" />
+                <MerchantDirectoryIcon name="search" />
                 {labels.inspectUrlCta}
-              </Link>
+              </IntentLink>
             </Button>
           </div>
         </Card>
@@ -2187,7 +2178,7 @@ export default function MerchantDirectoryExplorer({
                           />
                           {merchant.is_official && (
                             <Badge variant="success">
-                              <BsCheckCircleFill aria-hidden="true" />
+                              <MerchantDirectoryIcon name="checkCircleFill" />
                               {labels.officialBadge}
                             </Badge>
                           )}
@@ -2196,13 +2187,13 @@ export default function MerchantDirectoryExplorer({
                           </span>
                         </div>
                         <h3 className="m-[0px]! text-[18px]! leading-[1.3]! font-bold! text-fg-primary!">
-                          <Link
+                          <IntentLink
                             href={safeMerchantHref}
                             data-slot="link"
                             className="inline-flex min-h-[44px] items-center text-fg-primary no-underline hover:text-ink-primary hover:underline sm:min-h-0"
                           >
                             <ContentText text={merchant.name} locale={locale} />
-                          </Link>
+                          </IntentLink>
                         </h3>
                       </div>
                     </div>
@@ -2243,8 +2234,8 @@ export default function MerchantDirectoryExplorer({
                     </li>
                     {safeFollowerCount > 0 && (
                       <li className="flex items-center gap-[4px]">
-                        <BsPeopleFill
-                          aria-hidden="true"
+                        <MerchantDirectoryIcon
+                          name="peopleFill"
                           className="shrink-0 text-ink-primary"
                         />
                         <span className="text-fg-secondary">
@@ -2256,8 +2247,8 @@ export default function MerchantDirectoryExplorer({
                       </li>
                     )}
                     <li className="flex items-center gap-[4px]">
-                      <BsBoxSeam
-                        aria-hidden="true"
+                      <MerchantDirectoryIcon
+                        name="boxSeam"
                         className="shrink-0 text-ink-success"
                       />
                       <strong className="text-fg-primary">
@@ -2273,8 +2264,8 @@ export default function MerchantDirectoryExplorer({
                         <div className="py-[8px] first:pt-0 last:pb-0 sm:px-[12px] sm:py-0 first:sm:pl-0 last:sm:pr-0">
                           <div className="mb-[4px] flex items-center justify-between gap-[8px]">
                             <span className="flex items-center gap-[4px] text-[13px] font-medium text-fg-secondary">
-                              <BsShield
-                                aria-hidden="true"
+                              <MerchantDirectoryIcon
+                                name="shield"
                                 className="shrink-0"
                               />
                               <span>{labels.riskScamLabel}</span>
@@ -2315,8 +2306,8 @@ export default function MerchantDirectoryExplorer({
                         <div className="py-[8px] first:pt-0 last:pb-0 sm:px-[12px] sm:py-0 first:sm:pl-0 last:sm:pr-0">
                           <div className="mb-[4px] flex items-center justify-between gap-[8px]">
                             <span className="flex items-center gap-[4px] text-[13px] font-medium text-fg-secondary">
-                              <BsRobot
-                                aria-hidden="true"
+                              <MerchantDirectoryIcon
+                                name="robot"
                                 className="shrink-0"
                               />
                               <span>{labels.riskReviewLabel}</span>
@@ -2435,7 +2426,7 @@ export default function MerchantDirectoryExplorer({
                                   data-testid="merchant-verified-safe-badge"
                                   title={signalTooltip}
                                 >
-                                  <BsShieldCheck aria-hidden="true" />
+                                  <MerchantDirectoryIcon name="shieldCheck" />
                                   {labels.verifiedSafeBadge}
                                 </Badge>
                               </summary>
@@ -2507,14 +2498,14 @@ export default function MerchantDirectoryExplorer({
                         className="min-h-[44px] sm:min-h-9"
                         asChild
                       >
-                        <Link
+                        <IntentLink
                           href={safeMerchantHref}
                           aria-label={t('viewTrustProfileAria', {
                             name: merchant.name,
                           })}
                         >
                           {labels.viewTrustProfileCta}
-                        </Link>
+                        </IntentLink>
                       </Button>
                       {safeStoreUrl &&
                         (() => {
