@@ -31,7 +31,7 @@ import {
   computeWilsonLowerBound,
   detectStarDistributionAnomaly,
   evaluateReviewTrustAssessment,
-  resolveReviewExpertRating5,
+  resolveReviewExpertRating5 as resolveCompareExpertRating5,
   sanitizeReviewImages,
   type ReviewItem,
   type ReviewReportReason,
@@ -1145,7 +1145,7 @@ export default function JReviewsSection({
             ? t('confidenceMedium')
             : t('confidenceHigh');
 
-    let computedExpert: number | null = resolveReviewExpertRating5({
+    let computedExpert: number | null = resolveCompareExpertRating5({
       expert_rating: expertRating,
     });
     if (validExpertReviews.length > 0) {
