@@ -1,7 +1,7 @@
 'use client';
 
 import type { ReactNode, SyntheticEvent } from 'react';
-import { BsDownload } from 'react-icons/bs';
+import { CatalogUiIcon } from '@/components/elementary/CatalogUiIcon';
 import { buttonVariants } from '@/components/ui/button';
 import { useDetailsDismiss } from '@/components/elementary/use-details-dismiss';
 import { cn } from '@/lib/utils';
@@ -67,7 +67,11 @@ export default function ExportMenu({
         data-slot="button"
         className={cn(buttonVariants({ variant: 'outline', size: 'sm' }))}
       >
-        <BsDownload aria-hidden="true" className="shrink-0" />
+        <CatalogUiIcon
+          name="download"
+          aria-hidden="true"
+          className="shrink-0"
+        />
         {safeLabel}
       </summary>
       <div className="rate-export-menu-list">{content}</div>

@@ -1879,7 +1879,6 @@ async function main() {
   }
   for (const rel of [
     'src/components/compare/CompareTrayBar.tsx',
-    'src/components/compare/CompareWorkspace.tsx',
     'src/components/compare/VersusInteractiveScoreboard.tsx',
   ]) {
     const src = readFileSync(path.join(webRoot, rel), 'utf8');
@@ -1889,6 +1888,15 @@ async function main() {
       `${rel} must pass prefetch={false} on combo CTA Link`
     );
   }
+  const compareWorkspaceSrc = readFileSync(
+    path.join(webRoot, 'src/components/compare/CompareWorkspace.tsx'),
+    'utf8'
+  );
+  assert.match(
+    compareWorkspaceSrc,
+    /<IntentLink[\s\S]{0,160}href=\{comboCartHref\}/,
+    'src/components/compare/CompareWorkspace.tsx must use IntentLink for combo CTA (prefetch=false until intent)'
+  );
 
   // 7.5 Retail ingestion platform display labels & Vietnamese lang="vi" tag (#1923)
   const retailPlatformCases: Array<readonly [string, string, string, boolean]> =

@@ -63,13 +63,18 @@ async function main() {
       return {
         Link: ({
           href,
+          prefetch: _prefetch,
           children,
           ...rest
         }: {
           href: string;
+          prefetch?: boolean;
           children?: React.ReactNode;
           [key: string]: unknown;
-        }) => React.createElement('a', { href, ...rest }, children),
+        }) => {
+          void _prefetch;
+          return React.createElement('a', { href, ...rest }, children);
+        },
         usePathname: () => '/smartphones',
         useRouter: () => ({
           back: () => {},

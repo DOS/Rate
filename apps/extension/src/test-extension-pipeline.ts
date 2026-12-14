@@ -11223,6 +11223,22 @@ async function runTests() {
         'radarDealsTitle must be hidden when genuineDeals is empty'
       );
       assert.ok(radarSlot.innerHTML.includes(t('radarSpreadTitle')));
+      const spreadAnchorMatch =
+        /<a\b([^>]*class="offer-price"[^>]*)>([\s\S]*?)<\/a>/.exec(
+          radarSlot.innerHTML
+        );
+      assert.ok(
+        spreadAnchorMatch,
+        'Deal Radar spread section must render an outbound offer-price anchor'
+      );
+      const spreadAriaMatch = /aria-label="([^"]+)"/.exec(
+        spreadAnchorMatch[1]!
+      );
+      assert.ok(
+        spreadAriaMatch &&
+          spreadAriaMatch[1]!.startsWith(spreadAnchorMatch[2]!.trim()),
+        'Deal Radar spread outbound link aria-label must satisfy WCAG 2.5.3 Label-in-Name'
+      );
       assert.ok(radarSlot.innerHTML.includes(t('radarTrapsTitle')));
       assert.ok(
         radarSlot.innerHTML.includes('<span aria-hidden="true">📊 </span>')
@@ -11315,6 +11331,21 @@ async function runTests() {
       assert.ok(radarSlot.innerHTML.includes(t('radarDealsTitle')));
       assert.ok(
         radarSlot.innerHTML.includes('<span aria-hidden="true">🔥 </span>')
+      );
+      const dealAnchorMatch =
+        /<a\b([^>]*class="offer-price"[^>]*)>([\s\S]*?)<\/a>/.exec(
+          radarSlot.innerHTML
+        );
+      assert.ok(
+        dealAnchorMatch,
+        'Deal Radar genuine deals section must render an outbound offer-price anchor'
+      );
+      const dealAriaMatch = /aria-label="([^"]+)"/.exec(dealAnchorMatch[1]!);
+      assert.ok(
+        dealAriaMatch &&
+          dealAriaMatch[1]!.startsWith(dealAnchorMatch[2]!.trim()) &&
+          dealAriaMatch[1]!.includes('Apple Store'),
+        'Deal Radar genuine deal outbound link aria-label must satisfy WCAG 2.5.3 Label-in-Name'
       );
 
       // Quick query with lone-surrogate not-found signal renders notFoundTitle instead of lookupErrorNetwork.
@@ -12158,7 +12189,12 @@ async function runTests() {
         assert.equal(ratingStarText(4.5), `★ ${star1839}`);
         const offHtml = renderOffersCardHtml(offers1839);
         assert.ok(offHtml.includes(vnd1839));
-        assert.ok(offHtml.includes(`★ ${star1839}`));
+        assert.ok(offHtml.includes('data-offer-rating="true"'));
+        assert.ok(offHtml.includes('data-offer-stars="4.5"'));
+        assert.ok(offHtml.includes('data-offer-stars-fill="true"'));
+        assert.ok(offHtml.includes(`data-offer-stars-value="true"`));
+        assert.ok(offHtml.includes(`>${star1839}</span>`));
+        assert.equal(offHtml.includes(`★ ${star1839}`), false);
         assert.ok(offHtml.includes('href="https://shopee.vn/item-i.88.99"'));
         const revHtml = renderReviewCardHtml(reviewSummary1839, {
           rating_score_5: 4.5,
@@ -12184,7 +12220,10 @@ async function runTests() {
       assert.equal(ratingStarText(4.5), '★ 4,5');
       const offHtmlCs = renderOffersCardHtml(offers1839);
       assert.ok(offHtmlCs.includes(`15${NBSP}990${NBSP}000${NBSP}₫`));
-      assert.ok(offHtmlCs.includes('★ 4,5'));
+      assert.ok(offHtmlCs.includes('data-offer-rating="true"'));
+      assert.ok(offHtmlCs.includes('data-offer-stars="4.5"'));
+      assert.ok(offHtmlCs.includes('>4,5</span>'));
+      assert.equal(offHtmlCs.includes('★ 4,5'), false);
       assert.ok(offHtmlCs.includes('href="https://shopee.vn/item-i.88.99"'));
       const revHtmlCs = renderReviewCardHtml(reviewSummary1839, {
         rating_score_5: 4.5,
@@ -23339,10 +23378,28 @@ async function runTests() {
       'fallback'
     );
 
-    // Verify rendered text escapes/neutralizes script tag (textNode only) and includes cheapest + badges
+    // Verify rendered text escapes/neutralizes script tag (textNode only) and includes cheapest + badges + 5-star SVG chip
     const textContent = offerNode.collectText();
     assert.ok(textContent.includes('<script>alert(1)</script> Apple Store'));
-    assert.ok(textContent.includes('★ 4.9'));
+    assert.equal(
+      textContent.includes('★ 4.9'),
+      false,
+      'offer card must render boxed 5-star SVG chip instead of bare star text'
+    );
+    assert.ok(textContent.includes('4.9'));
+    const offerSvgs = offerNode.findByTag('SVG');
+    assert.equal(
+      offerSvgs.length,
+      2,
+      'offer rating chip must render track and fill 5-star SVGs'
+    );
+    const offerLinks = offerNode.findByTag('A');
+    assert.equal(offerLinks.length, 1);
+    const offerLinkAria = offerLinks[0]!.getAttribute('aria-label') ?? '';
+    assert.ok(
+      offerLinkAria.startsWith(offerLinks[0]!.textContent),
+      'outbound offer link aria-label must satisfy WCAG 2.5.3 Label-in-Name'
+    );
     assert.ok(
       textContent.includes('Rẻ nhất') || textContent.includes('Cheapest'),
       'cheapest: true must render the cheapest pill in renderOfferItem'
@@ -25078,6 +25135,397 @@ async function runTests() {
 
     console.log(
       '  ✅ [DOS/Rate#3855: Trust Pill 5-star Buyer SVG, Expert stars, WCAG 2.5.3 & per-product dismiss] Verified'
+    );
+  }
+
+  // DOS/Rate#3884: Offer card 5-star SVG rating chips, canonical privacy link,
+  // and WCAG 2.5.3 Label-in-Name outbound offer anchors
+  {
+    const pv3884 = await import('./sidepanel/panel-view.js');
+    const { formatCatalogueEntry: formatCatalogueEntry3884 } =
+      await import('./i18n.js');
+    const catalogues3884 = readLocaleCatalogues();
+    const g3884 = globalThis as Record<string, unknown>;
+    const prevChrome3884 = g3884.chrome;
+    const makeI18n3884 = (loc: 'vi' | 'en' | 'cs') => ({
+      getMessage: (name: string, subs?: string | string[]) => {
+        const entry = catalogues3884[loc][name];
+        if (!entry) return '';
+        const list = Array.isArray(subs)
+          ? subs
+          : subs !== undefined
+            ? [subs]
+            : [];
+        return formatCatalogueEntry3884(entry, list);
+      },
+    });
+
+    try {
+      // 1. Boxed 5-star SVG rating chips in renderOffersCardHtml across locales (5-star only, zero bare star text)
+      for (const loc of ['vi', 'en', 'cs'] as const) {
+        g3884.chrome = { i18n: makeI18n3884(loc) };
+        const ratedHtml = pv3884.renderOffersCardHtml(
+          [
+            {
+              id: 'offer-3884-rated',
+              platform: 'shopee',
+              title: 'iPhone 16 Pro',
+              price_current: 24_990_000,
+              url: 'https://shopee.vn/item-i.100.200',
+              rating_star: 4.2,
+              merchant: {
+                name: 'Apple Flagship Store',
+                trust_score: 94,
+                risk_score: 6,
+                is_official: true,
+              },
+            },
+            {
+              id: 'offer-3884-unrated',
+              platform: 'tiki',
+              title: 'iPhone 16 Pro',
+              price_current: 25_490_000,
+              url: 'https://tiki.vn/item-p200.html',
+              rating_star: 0,
+              merchant: {
+                name: 'Tiki Trading',
+                trust_score: 90,
+                risk_score: 10,
+                is_official: true,
+              },
+            },
+          ],
+          loc
+        );
+
+        const expectedNum = loc === 'en' ? '4.2' : '4,2';
+        const expectedAriaFragment =
+          loc === 'en'
+            ? '4.2 out of 5 stars'
+            : loc === 'cs'
+              ? '4,2 z 5 hvězdiček'
+              : '4,2 trên 5 sao';
+        assert.ok(
+          ratedHtml.includes('class="offer-rating-chip"'),
+          `${loc}: offer card must render offer-rating-chip`
+        );
+        assert.ok(
+          ratedHtml.includes('data-offer-rating="true"'),
+          `${loc}: offer rating chip must include data-offer-rating`
+        );
+        assert.ok(
+          ratedHtml.includes('data-offer-stars="4.2"'),
+          `${loc}: offer rating chip must expose 5-star data attribute`
+        );
+        assert.ok(
+          ratedHtml.includes('data-offer-stars-fill="true"') &&
+            ratedHtml.includes('width:84%'),
+          `${loc}: 4.2/5 must clip SVG fill to 84%`
+        );
+        assert.ok(
+          ratedHtml.includes(`aria-label="${expectedAriaFragment}"`),
+          `${loc}: offer rating chip must include localized 5-star aria-label`
+        );
+        assert.ok(
+          ratedHtml.includes(`data-offer-stars-value="true"`) &&
+            ratedHtml.includes(`>${expectedNum}</span>`),
+          `${loc}: offer rating chip must show localized numeric 5-star value`
+        );
+        assert.equal(
+          (ratedHtml.match(/data-offer-rating="true"/g) ?? []).length,
+          1,
+          `${loc}: unrated/zero-rating offer must omit rating chip`
+        );
+        assert.equal(
+          (ratedHtml.match(/<svg\b[^>]*viewBox="0 0 90 16"/g) ?? []).length,
+          2,
+          `${loc}: single rated offer chip must render 2 inline SVGs (track + fill)`
+        );
+        assert.equal(
+          ratedHtml.includes('★ '),
+          false,
+          `${loc}: offer cards must not render bare star glyph text`
+        );
+        assert.equal(
+          /\/\s*10(?!\d)/i.test(ratedHtml),
+          false,
+          `${loc}: offer cards must never display /10 scale`
+        );
+
+        // WCAG 2.5.3 Label-in-Name parity on every outbound offer anchor
+        const anchorMatches = [
+          ...ratedHtml.matchAll(
+            /<a\b([^>]*class="offer-price[^"]*"[^>]*)>([\s\S]*?)<\/a>/g
+          ),
+        ];
+        assert.equal(anchorMatches.length, 2);
+        for (const match of anchorMatches) {
+          const attrs = match[1]!;
+          const visibleLabel = match[2]!.trim();
+          const ariaMatch = /aria-label="([^"]+)"/.exec(attrs);
+          assert.ok(
+            ariaMatch,
+            `${loc}: outbound offer anchor must have explicit aria-label`
+          );
+          assert.ok(
+            ariaMatch[1]!.startsWith(visibleLabel),
+            `${loc}: aria-label "${ariaMatch[1]}" must start with visible text "${visibleLabel}" (WCAG 2.5.3)`
+          );
+        }
+      }
+
+      // 2. XSS escaping in offer card HTML & aria-label
+      g3884.chrome = { i18n: makeI18n3884('en') };
+      const xssHtml = pv3884.renderOffersCardHtml(
+        [
+          {
+            id: 'xss-offer-3884',
+            platform: 'shopee"><svg/onload=alert(1)>',
+            title: 'Phone',
+            price_current: 12_000_000,
+            url: 'https://shopee.vn/item-i.1.2',
+            rating_star: 8.6,
+            merchant: {
+              name: '" onclick="alert(1)<script>evil()</script>',
+              trust_score: 80,
+              risk_score: 20,
+            },
+          },
+        ],
+        'en'
+      );
+      assert.equal(xssHtml.includes('<script>'), false);
+      assert.equal(xssHtml.includes('<svg/onload'), false);
+      assert.ok(
+        xssHtml.includes('data-offer-stars="4.3"'),
+        '8.6 on 10-scale input must normalize to 4.3 on 5-star scale'
+      );
+      assert.equal(
+        (xssHtml.match(/<[^>]+>/g) ?? []).some((tag) =>
+          /\s+on[a-z]+\s*=/i.test(tag.replace(/"[^"]*"/g, '""'))
+        ),
+        false,
+        'rendered offer HTML must contain zero inline event handlers'
+      );
+
+      // 3. Safe DOM builder (renderOfferItem) uses SVG namespace when available, zero innerHTML
+      const createdSvgNs: string[] = [];
+      class MockSvgAwareNode {
+        tagName: string;
+        nodeType: number;
+        textContent: string;
+        namespaceURI: string | null;
+        attrs = new Map<string, string>();
+        style: Record<string, string> = {};
+        children: MockSvgAwareNode[] = [];
+        href = '';
+        target = '';
+        rel = '';
+        constructor(
+          tag: string,
+          nodeType = 1,
+          text = '',
+          ns: string | null = null
+        ) {
+          this.tagName = tag.toUpperCase();
+          this.nodeType = nodeType;
+          this.textContent = text;
+          this.namespaceURI = ns;
+        }
+        get innerHTML(): string {
+          throw new Error('innerHTML forbidden');
+        }
+        set innerHTML(_v: string) {
+          throw new Error('innerHTML forbidden');
+        }
+        get className(): string {
+          return this.attrs.get('class') ?? '';
+        }
+        set className(v: string) {
+          this.attrs.set('class', v);
+        }
+        setAttribute(k: string, v: string): void {
+          this.attrs.set(k, String(v));
+        }
+        getAttribute(k: string): string | null {
+          return this.attrs.get(k) ?? null;
+        }
+        appendChild<T extends MockSvgAwareNode>(child: T): T {
+          this.children.push(child);
+          return child;
+        }
+        findByAttr(key: string, val?: string): MockSvgAwareNode[] {
+          const out: MockSvgAwareNode[] = [];
+          const walk = (n: MockSvgAwareNode) => {
+            const cur = n.getAttribute(key);
+            if (cur !== null && (val === undefined || cur === val)) {
+              out.push(n);
+            }
+            for (const c of n.children) walk(c);
+          };
+          walk(this);
+          return out;
+        }
+        findByTag(tag: string): MockSvgAwareNode[] {
+          const upper = tag.toUpperCase();
+          const out: MockSvgAwareNode[] = [];
+          const walk = (n: MockSvgAwareNode) => {
+            if (n.tagName === upper) out.push(n);
+            for (const c of n.children) walk(c);
+          };
+          walk(this);
+          return out;
+        }
+      }
+      const svgAwareDoc = {
+        createElement: (tag: string) => new MockSvgAwareNode(tag, 1),
+        createElementNS: (ns: string, tag: string) => {
+          createdSvgNs.push(`${ns}:${tag}`);
+          return new MockSvgAwareNode(tag, 1, '', ns);
+        },
+        createTextNode: (text: string) =>
+          new MockSvgAwareNode('#text', 3, text),
+      } as unknown as Document;
+
+      const domRow = pv3884.renderOfferItem(
+        {
+          id: 'dom-offer-3884',
+          platform: 'lazada',
+          title: 'Sony WH-1000XM5',
+          price_current: 6_490_000,
+          url: 'https://www.lazada.vn/products/sony-xm5-i123.html',
+          rating_star: 4.7,
+          availability: 'out_of_stock',
+          merchant: {
+            name: 'Sony Official',
+            trust_score: 95,
+            risk_score: 5,
+            is_official: true,
+          },
+        },
+        { doc: svgAwareDoc, locale: 'en' }
+      ) as unknown as MockSvgAwareNode | null;
+      assert.ok(domRow, 'renderOfferItem must return a DOM node');
+      assert.ok(
+        createdSvgNs.includes('http://www.w3.org/2000/svg:svg') &&
+          createdSvgNs.includes('http://www.w3.org/2000/svg:rect') &&
+          createdSvgNs.includes('http://www.w3.org/2000/svg:path'),
+        'renderOfferItem must use createElementNS for SVG elements when available'
+      );
+      const chips = domRow.findByAttr('data-offer-rating', 'true');
+      assert.equal(chips.length, 1);
+      assert.equal(chips[0]!.getAttribute('data-offer-stars'), '4.7');
+      assert.equal(chips[0]!.getAttribute('aria-label'), '4.7 out of 5 stars');
+      const fills = domRow.findByAttr('data-offer-stars-fill', 'true');
+      assert.equal(fills.length, 1);
+      assert.equal(fills[0]!.style.width, '94%');
+      const domAnchor = domRow.findByTag('A')[0]!;
+      const domAria = domAnchor.getAttribute('aria-label') ?? '';
+      assert.ok(domAria.startsWith(domAnchor.textContent));
+      assert.ok(domAria.includes('Sony Official'));
+      assert.ok(domAria.includes('LAZADA'));
+      assert.equal(/[\u2013\u2014]/.test(domAria), false);
+
+      // 4. Half-up 1-decimal consistency (4.05 / 8.1 -> 4.1 & 82%, 3.55 -> 3.6 & 72%) and sub-0.05 omission
+      const boundaryHtml = pv3884.renderOffersCardHtml(
+        [
+          {
+            id: 'boundary-8-1',
+            platform: 'shopee',
+            title: 'Phone',
+            price_current: 10_000_000,
+            url: 'https://shopee.vn/item-i.1.1',
+            rating_star: 8.1,
+            merchant: { name: 'Shop & Co', trust_score: 90, risk_score: 10 },
+          },
+          {
+            id: 'boundary-3-55',
+            platform: 'tiki',
+            title: 'Phone',
+            price_current: 10_500_000,
+            url: 'https://tiki.vn/item-p2.html',
+            rating_star: 3.55,
+            merchant: { name: 'Tiki Shop', trust_score: 85, risk_score: 15 },
+          },
+          {
+            id: 'boundary-sub-0-05',
+            platform: 'lazada',
+            title: 'Phone',
+            price_current: 11_000_000,
+            url: 'https://www.lazada.vn/item-i3.html',
+            rating_star: 0.04,
+            merchant: { name: 'Tiny Rating', trust_score: 80, risk_score: 20 },
+          },
+        ],
+        'en'
+      );
+      assert.ok(
+        boundaryHtml.includes('data-offer-stars="4.1"') &&
+          boundaryHtml.includes('width:82%') &&
+          boundaryHtml.includes('aria-label="4.1 out of 5 stars"') &&
+          boundaryHtml.includes('>4.1</span>'),
+        '10-scale 8.1 (4.05) must round half-up once to 4.1 across attr, fill%, aria-label, and text'
+      );
+      assert.ok(
+        boundaryHtml.includes('data-offer-stars="3.6"') &&
+          boundaryHtml.includes('width:72%') &&
+          boundaryHtml.includes('>3.6</span>'),
+        '3.55 must round half-up consistently to 3.6 and 72%'
+      );
+      assert.equal(
+        (boundaryHtml.match(/data-offer-rating="true"/g) ?? []).length,
+        2,
+        'sub-0.05 rating (0.04 -> 0.0) must omit offer rating chip'
+      );
+      assert.equal(boundaryHtml.includes('data-offer-stars="0.0"'), false);
+
+      // Unrated renderOfferItem omits SVG rating chip cleanly
+      const unratedDomRow = pv3884.renderOfferItem(
+        {
+          id: 'dom-unrated-3884',
+          platform: 'tiki',
+          title: 'Phone',
+          price_current: 9_990_000,
+          url: 'https://tiki.vn/item-p99.html',
+          rating_star: 0.04,
+          merchant: { name: 'Tiki', trust_score: 80, risk_score: 20 },
+        },
+        { doc: svgAwareDoc, locale: 'en' }
+      ) as unknown as MockSvgAwareNode | null;
+      assert.ok(unratedDomRow);
+      assert.equal(
+        unratedDomRow.findByAttr('data-offer-rating', 'true').length,
+        0,
+        'renderOfferItem must omit rating chip when rounded 5-star rating is 0'
+      );
+
+      // 5. Canonical privacy-policy URL in onboarding.html & onboarding.ts
+      const onboardingHtml = fs.readFileSync(
+        path.resolve(__dirname, 'onboarding/onboarding.html'),
+        'utf8'
+      );
+      assert.ok(
+        onboardingHtml.includes('href="https://rate.vn/privacy-policy"'),
+        'onboarding.html must link to canonical https://rate.vn/privacy-policy'
+      );
+      assert.equal(
+        onboardingHtml.includes('href="https://rate.vn/privacy"'),
+        false,
+        'onboarding.html must not link to legacy https://rate.vn/privacy'
+      );
+      const { DEFAULT_ONBOARDING_PRIVACY_URL: onboardingDefaultPrivacy3884 } =
+        await import('./onboarding/onboarding.js');
+      assert.equal(
+        onboardingDefaultPrivacy3884,
+        'https://rate.vn/privacy-policy',
+        'onboarding.ts fallback privacy URL must match canonical /privacy-policy'
+      );
+    } finally {
+      g3884.chrome = prevChrome3884;
+    }
+
+    console.log(
+      '  ✅ [DOS/Rate#3884: Offer 5-star SVG chips, privacy-policy link & WCAG 2.5.3 aria-labels] Verified'
     );
   }
   console.log('🎉 All Rate Browser Extension MV3 v2 tests passed!');

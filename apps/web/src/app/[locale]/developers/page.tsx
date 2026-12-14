@@ -21,14 +21,7 @@ import {
 import { formatNumber } from '@/lib/locale-format';
 import { EMPTY_RATE_PLATFORM_STATS } from '@/lib/rate-api';
 import { getCachedRatePlatformStats } from '@/server/rate';
-import {
-  BsCodeSquare,
-  BsCpu,
-  BsDatabaseCheck,
-  BsGithub,
-  BsLayers,
-  BsShieldLock,
-} from 'react-icons/bs';
+import { RouteUiIcon } from '@/components/elementary/RouteUiIcon';
 import ClientMessages from '@/components/providers/ClientMessages';
 
 // Cached after the first request, refreshed every 5 minutes or when the
@@ -456,7 +449,8 @@ export default async function DevelopersPage({
             <div className="grid grid-cols-1 items-center gap-[24px] lg:grid-cols-12">
               <div className="lg:col-span-8">
                 <Badge variant="brand" className="mb-[12px] px-[12px] py-[4px]">
-                  <BsCodeSquare
+                  <RouteUiIcon
+                    name="codeSquare"
                     aria-hidden="true"
                     className="text-ink-primary"
                   />
@@ -496,7 +490,8 @@ export default async function DevelopersPage({
                       target="_blank"
                       rel="noopener noreferrer"
                     >
-                      <BsGithub aria-hidden="true" /> {t('btnGithubSource')}
+                      <RouteUiIcon name="github" aria-hidden="true" />{' '}
+                      {t('btnGithubSource')}
                     </a>
                   </Button>
                 </div>
@@ -877,7 +872,8 @@ export default async function DevelopersPage({
 
             <div className="grid grid-cols-1 gap-[16px] md:grid-cols-2 lg:grid-cols-4">
               <Card className="h-full p-[20px]">
-                <BsLayers
+                <RouteUiIcon
+                  name="layers"
                   aria-hidden="true"
                   className="mb-[12px] text-[28px] text-ink-info"
                 />
@@ -893,7 +889,8 @@ export default async function DevelopersPage({
                 </p>
               </Card>
               <Card className="h-full p-[20px]">
-                <BsCpu
+                <RouteUiIcon
+                  name="cpu"
                   aria-hidden="true"
                   className="mb-[12px] text-[28px] text-ink-success"
                 />
@@ -921,7 +918,8 @@ export default async function DevelopersPage({
                 </p>
               </Card>
               <Card className="h-full p-[20px]">
-                <BsShieldLock
+                <RouteUiIcon
+                  name="shieldLock"
                   aria-hidden="true"
                   className="mb-[12px] text-[28px] text-ink-warning"
                 />
@@ -937,7 +935,8 @@ export default async function DevelopersPage({
                 </p>
               </Card>
               <Card className="h-full p-[20px]">
-                <BsDatabaseCheck
+                <RouteUiIcon
+                  name="databaseCheck"
                   aria-hidden="true"
                   className="mb-[12px] text-[28px] text-ink-primary"
                 />

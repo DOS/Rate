@@ -216,8 +216,8 @@ function main() {
   );
   assert.match(
     smartphonesPageSrc,
-    /<Link\b[^>]*aria-label=\{t\('page\.removeFilterAria'[\s\S]*?<BsX\b/,
-    'smartphones/page.tsx active filter chip dismiss link must use <BsX> instead of btn-close'
+    /<IntentLink\b[^>]*aria-label=\{t\('page\.removeFilterAria'[\s\S]*?<CatalogUiIcon\b[^>]*name="x"/,
+    'smartphones/page.tsx active filter chip dismiss link must use <CatalogUiIcon name="x"> instead of btn-close'
   );
 
   // 2. Source files are free of em/en-dashes and legacy Bootstrap className tokens.

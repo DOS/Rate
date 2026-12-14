@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { BsChevronDown } from 'react-icons/bs';
+import { ProductUiIcon } from '@/components/product/ProductUiIcon';
 import { Button } from '@/components/ui/button';
 
 const LONE_SURROGATE_RE =
@@ -161,7 +161,8 @@ export default function PhoneCollapsible({
             onClick={toggle}
           >
             {open ? safeShowLessLabel : safeShowMoreLabel}
-            <BsChevronDown
+            <ProductUiIcon
+              name="chevronDown"
               aria-hidden="true"
               style={{ transform: open ? 'rotate(180deg)' : undefined }}
             />
@@ -195,7 +196,8 @@ export default function PhoneCollapsible({
         onClick={toggle}
       >
         {open ? safeShowLessLabel : safeShowMoreLabel}
-        <BsChevronDown
+        <ProductUiIcon
+          name="chevronDown"
           aria-hidden="true"
           style={{ transform: open ? 'rotate(180deg)' : undefined }}
         />

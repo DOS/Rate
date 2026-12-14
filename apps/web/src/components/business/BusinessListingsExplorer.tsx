@@ -8,14 +8,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import {
-  BsArrowCounterclockwise,
-  BsCheckCircleFill,
-  BsGeoAlt,
-  BsLayers,
-  BsSearch,
-  BsX,
-} from 'react-icons/bs';
+import { BusinessIcon } from './BusinessIcon';
 import {
   LISTING_KINDS,
   LISTING_RELATIONSHIP_ROLES,
@@ -1236,6 +1229,20 @@ export default function BusinessListingsExplorer({
 
   const committedStateRef = useRef<BusinessListingsUrlState>(initialUrlState);
   const prevBusinessSlugRef = useRef(businessSlug);
+  const queryTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearQueryTimeout = useCallback(() => {
+    if (queryTimeoutRef.current !== null) {
+      clearTimeout(queryTimeoutRef.current);
+      queryTimeoutRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearQueryTimeout();
+    };
+  }, [clearQueryTimeout]);
 
   const syncUrlState = useCallback(
     (
@@ -1261,6 +1268,7 @@ export default function BusinessListingsExplorer({
   // between different business profiles, keeping /businesses/[slug] statically cached.
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    clearQueryTimeout();
     const slugChanged = prevBusinessSlugRef.current !== businessSlug;
     prevBusinessSlugRef.current = businessSlug;
     try {
@@ -1286,12 +1294,16 @@ export default function BusinessListingsExplorer({
     } catch {
       // Ignore restricted location access.
     }
-  }, [businessSlug, syncUrlState]);
+    return () => {
+      clearQueryTimeout();
+    };
+  }, [businessSlug, clearQueryTimeout, syncUrlState]);
 
   // Keep explorer filters and sort synced on browser Back/Forward navigation.
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const handlePopState = () => {
+      clearQueryTimeout();
       try {
         if (!isBusinessProfilePathname(window.location.pathname)) {
           return;
@@ -1308,9 +1320,10 @@ export default function BusinessListingsExplorer({
     };
     window.addEventListener('popstate', handlePopState);
     return () => {
+      clearQueryTimeout();
       window.removeEventListener('popstate', handlePopState);
     };
-  }, []);
+  }, [clearQueryTimeout]);
 
   const activeState: BusinessListingsUrlState = useMemo(
     () =>
@@ -1346,19 +1359,26 @@ export default function BusinessListingsExplorer({
 
   const handleQueryChange = (rawValue: string) => {
     setQuery(rawValue);
-    commitState(
-      {
-        q: rawValue,
-        role: activeRole,
-        kind: activeKind,
-        sort: activeSort,
-      },
-      'replace'
-    );
+    clearQueryTimeout();
+    const nextState: BusinessListingsUrlState = {
+      q: rawValue,
+      role: activeRole,
+      kind: activeKind,
+      sort: activeSort,
+    };
+    if (rawValue.trim().length === 0) {
+      commitState(nextState, 'replace');
+      return;
+    }
+    queryTimeoutRef.current = setTimeout(() => {
+      queryTimeoutRef.current = null;
+      commitState(nextState, 'replace');
+    }, 250);
   };
 
   const handleSearchSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    clearQueryTimeout();
     const cleaned = sanitizeBusinessListingsQuery(query);
     setQuery(cleaned);
     commitState(
@@ -1373,6 +1393,7 @@ export default function BusinessListingsExplorer({
   };
 
   const handleClearQuery = () => {
+    clearQueryTimeout();
     setQuery('');
     commitState(
       {
@@ -1386,6 +1407,7 @@ export default function BusinessListingsExplorer({
   };
 
   const handleSelectRole = (nextRole: BusinessListingRoleFilter) => {
+    clearQueryTimeout();
     const safeRole = sanitizeBusinessListingRoleFilter(nextRole);
     setActiveRole(safeRole);
     commitState(
@@ -1400,6 +1422,7 @@ export default function BusinessListingsExplorer({
   };
 
   const handleSelectKind = (nextKind: BusinessListingKindFilter) => {
+    clearQueryTimeout();
     const safeKind = sanitizeBusinessListingKindFilter(nextKind);
     setActiveKind(safeKind);
     commitState(
@@ -1414,6 +1437,7 @@ export default function BusinessListingsExplorer({
   };
 
   const handleSelectSort = (nextSort: BusinessListingsSortKey) => {
+    clearQueryTimeout();
     const safeSort = sanitizeBusinessListingsSort(nextSort);
     setActiveSort(safeSort);
     commitState(
@@ -1428,6 +1452,7 @@ export default function BusinessListingsExplorer({
   };
 
   const handleResetFilters = () => {
+    clearQueryTimeout();
     setQuery('');
     setActiveRole('all');
     setActiveKind('all');
@@ -1443,7 +1468,11 @@ export default function BusinessListingsExplorer({
     >
       <div className="flex flex-wrap items-center justify-between gap-[8px]">
         <h2 className="m-[0px] flex items-center gap-[8px] text-[1.25rem] font-bold text-fg-primary">
-          <BsLayers aria-hidden="true" className="text-ink-primary" />
+          <BusinessIcon
+            name="layers"
+            aria-hidden="true"
+            className="text-ink-primary"
+          />
           <span>{copy.relatedItemsHeading}</span>
         </h2>
         <Badge variant="secondary">
@@ -1503,7 +1532,7 @@ export default function BusinessListingsExplorer({
                           className="absolute right-[8px] inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] bg-[transparent] text-fg-secondary hover:bg-elevated hover:text-fg-primary"
                           data-testid="business-listings-clear-search"
                         >
-                          <BsX aria-hidden="true" size={18} />
+                          <BusinessIcon name="x" aria-hidden="true" size={18} />
                         </button>
                       )}
                     </div>
@@ -1515,7 +1544,7 @@ export default function BusinessListingsExplorer({
                     className="h-10 shrink-0 px-[16px]"
                     data-testid="business-listings-search-submit"
                   >
-                    <BsSearch aria-hidden="true" />
+                    <BusinessIcon name="search" aria-hidden="true" />
                     <span>{copy.searchSubmit}</span>
                   </Button>
                 </form>
@@ -1682,7 +1711,10 @@ export default function BusinessListingsExplorer({
                     onClick={handleResetFilters}
                     data-testid="business-listings-reset-filters"
                   >
-                    <BsArrowCounterclockwise aria-hidden="true" />
+                    <BusinessIcon
+                      name="arrowCounterclockwise"
+                      aria-hidden="true"
+                    />
                     <span>{copy.resetFilters}</span>
                   </Button>
                 )}
@@ -1709,7 +1741,10 @@ export default function BusinessListingsExplorer({
                   onClick={handleResetFilters}
                   data-testid="business-listings-empty-reset"
                 >
-                  <BsArrowCounterclockwise aria-hidden="true" />
+                  <BusinessIcon
+                    name="arrowCounterclockwise"
+                    aria-hidden="true"
+                  />
                   <span>{copy.resetFilters}</span>
                 </Button>
               </CardContent>
@@ -1755,7 +1790,8 @@ export default function BusinessListingsExplorer({
                               alt={listingDisplayName}
                               className="max-h-full max-w-full object-contain"
                               fallback={
-                                <BsLayers
+                                <BusinessIcon
+                                  name="layers"
                                   aria-hidden="true"
                                   className="text-fg-muted"
                                 />
@@ -1766,7 +1802,10 @@ export default function BusinessListingsExplorer({
                         <div className="min-w-0 flex-1">
                           <div className="mb-[6px] flex flex-wrap items-center gap-[6px]">
                             <Badge variant="brand">
-                              <BsCheckCircleFill aria-hidden="true" />
+                              <BusinessIcon
+                                name="checkCircleFill"
+                                aria-hidden="true"
+                              />
                               <span>
                                 {
                                   labels.relationshipRoles[
@@ -1829,7 +1868,7 @@ export default function BusinessListingsExplorer({
 
                           {(listing.address || listing.province) && (
                             <p className="mt-[6px] mb-[0px] flex items-center gap-[5px] text-[12px] text-fg-secondary">
-                              <BsGeoAlt aria-hidden="true" />
+                              <BusinessIcon name="geoAlt" aria-hidden="true" />
                               <span>
                                 {[listing.address, listing.province]
                                   .filter(Boolean)

@@ -1214,29 +1214,29 @@ for (const locale of ['vi', 'en', 'cs'] as const) {
   assert.doesNotMatch(pathInputMatch[1]!, /(?:^|\s)flex-1(?:\s|$)/);
 }
 
-// 4. Source-level guards for all 13 <Bs* /> icons (7 in ApiPlaygroundClient + 6 in page.tsx),
+// 4. Source-level guards for all 13 <RouteUiIcon /> icons (7 in ApiPlaygroundClient + 6 in page.tsx),
 //    scope="col" on all 5 <th> cells, and formatNumber(..., locale) on telemetry counters.
-const playgroundBsTags = [
-  ...playgroundSrc.matchAll(/<Bs[A-Z]\w*[\s\S]*?\/>/g),
+const playgroundIconTags = [
+  ...playgroundSrc.matchAll(/<RouteUiIcon\b[\s\S]*?\/>/g),
 ].map((m) => m[0]);
-const pageBsTags = [...page.matchAll(/<Bs[A-Z]\w*[\s\S]*?\/>/g)].map(
+const pageIconTags = [...page.matchAll(/<RouteUiIcon\b[\s\S]*?\/>/g)].map(
   (m) => m[0]
 );
 assert.equal(
-  playgroundBsTags.length,
+  playgroundIconTags.length,
   7,
-  'ApiPlaygroundClient renders 7 decorative Bs* icons'
+  'ApiPlaygroundClient renders 7 decorative RouteUiIcon icons'
 );
 assert.equal(
-  pageBsTags.length,
+  pageIconTags.length,
   6,
-  'developers/page.tsx renders 6 decorative Bs* icons'
+  'developers/page.tsx renders 6 decorative RouteUiIcon icons'
 );
-for (const tag of [...playgroundBsTags, ...pageBsTags]) {
+for (const tag of [...playgroundIconTags, ...pageIconTags]) {
   assert.match(
     tag,
     /\baria-hidden="true"/,
-    `Decorative Bs* icon must include aria-hidden="true": ${tag}`
+    `Decorative RouteUiIcon must include aria-hidden="true": ${tag}`
   );
 }
 

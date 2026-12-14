@@ -1,3 +1,4 @@
+import '@/app/style/home.css';
 import type { Metadata } from 'next';
 import {
   MAX_VALID_VND_PRICE,

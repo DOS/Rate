@@ -8,16 +8,10 @@ import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { contentLang } from '@/lib/content-lang';
-import type { IconType } from 'react-icons';
 import {
-  BsBarChart,
-  BsCalendar3,
-  BsCheckCircle,
-  BsExclamationOctagon,
-  BsExclamationTriangle,
-  BsGraphUp,
-  BsSearch,
-} from 'react-icons/bs';
+  ProductUiIcon,
+  type ProductUiIconName,
+} from '@/components/product/ProductUiIcon';
 import {
   evaluateOmnibusPriceAudit,
   formatOmnibusAuditCopy,
@@ -93,28 +87,28 @@ const SERIES_COLORS = [
 
 function getVerdictBadgeStyle(verdict: DiscountVerdictType): {
   variant: NonNullable<BadgeProps['variant']>;
-  icon: IconType;
+  iconName: ProductUiIconName;
 } {
   switch (verdict) {
     case 'fake_discount':
       return {
         variant: 'danger',
-        icon: BsExclamationOctagon,
+        iconName: 'exclamationOctagon',
       };
     case 'suspicious_discount':
       return {
         variant: 'warning',
-        icon: BsExclamationTriangle,
+        iconName: 'exclamationTriangle',
       };
     case 'genuine_deal':
       return {
         variant: 'success',
-        icon: BsCheckCircle,
+        iconName: 'checkCircle',
       };
     default:
       return {
         variant: 'secondary',
-        icon: BsBarChart,
+        iconName: 'barChart',
       };
   }
 }
@@ -1392,7 +1386,8 @@ export default function PriceHistorySection({
       <div className="mb-[16px] flex flex-col items-start justify-between gap-[12px] lg:flex-row lg:items-center">
         <div>
           <h2 className="mt-[0px]! mb-[4px]! flex items-center gap-[8px] text-[1.25rem]! leading-[1.3]! font-bold! text-fg-primary!">
-            <BsGraphUp aria-hidden="true" /> {t('priceHistoryHeading')}
+            <ProductUiIcon name="graphUp" aria-hidden="true" />{' '}
+            {t('priceHistoryHeading')}
           </h2>
           <p className="mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
             {t('priceHistorySubtitlePrefix')}{' '}
@@ -1547,7 +1542,8 @@ export default function PriceHistorySection({
         >
           <div className="mb-[12px] flex flex-wrap items-center justify-between gap-[8px]">
             <h3 className="mt-[0px]! mb-[0px]! flex items-center gap-[8px] text-[15px]! leading-[1.35]! font-bold! text-fg-primary!">
-              <BsCheckCircle
+              <ProductUiIcon
+                name="checkCircle"
                 aria-hidden="true"
                 className="shrink-0 text-ink-danger"
               />
@@ -1761,7 +1757,7 @@ export default function PriceHistorySection({
 
             {activeNode && (
               <Badge variant="default" className="rate-tabular flex-wrap">
-                <BsCalendar3 aria-hidden="true" />
+                <ProductUiIcon name="calendar3" aria-hidden="true" />
                 <span>
                   {formatDateShort(locale, activeNode.pt.recorded_at)} -{' '}
                   <strong>
@@ -2012,7 +2008,7 @@ export default function PriceHistorySection({
                 id={auditHeadingId}
                 className="flex items-center gap-[8px] text-[15px]! leading-[1.35]! font-bold! text-fg-primary!"
               >
-                <BsSearch aria-hidden="true" />{' '}
+                <ProductUiIcon name="search" aria-hidden="true" />{' '}
                 {t('priceHistoryMerchantAuditHeading')}
               </span>
               {!hasNotableVerdict ? (
@@ -2220,7 +2216,10 @@ export default function PriceHistorySection({
                       </td>
                       <td className="p-[12px]">
                         <Badge variant={style.variant}>
-                          <style.icon aria-hidden="true" />
+                          <ProductUiIcon
+                            name={style.iconName}
+                            aria-hidden="true"
+                          />
                           {verdictCopy.label}
                         </Badge>
                         {!isStable && verdictCopy.explanation && (

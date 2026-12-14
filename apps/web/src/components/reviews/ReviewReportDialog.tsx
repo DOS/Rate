@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'next-intl';
-import { BsX } from 'react-icons/bs';
+import { ProductUiIcon } from '@/components/product/ProductUiIcon';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
 import type { ReviewReportReason } from '@/lib/rate-domain';
@@ -60,7 +60,7 @@ export function ReportReasonDialog({
           aria-label={t('closeAlertAria')}
           onClick={() => onClose(true)}
         >
-          <BsX aria-hidden="true" size={20} />
+          <ProductUiIcon name="x" aria-hidden="true" size={20} />
         </Button>
       </div>
       <p

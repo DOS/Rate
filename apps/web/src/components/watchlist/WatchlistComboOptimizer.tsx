@@ -11,17 +11,8 @@ import React, {
 } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useTranslations } from 'next-intl';
-import {
-  BsCheckCircle,
-  BsDownload,
-  BsExclamationTriangle,
-  BsLink45Deg,
-  BsPlus,
-  BsShieldCheck,
-  BsShop,
-  BsX,
-} from 'react-icons/bs';
-import { Link } from '@/lib/navigation';
+import { CatalogUiIcon } from '@/components/elementary/CatalogUiIcon';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import ContentText from '@/components/elementary/ContentText';
@@ -1447,13 +1438,20 @@ export default function WatchlistComboOptimizer({
                               variant="success"
                               data-testid="combo-verified-safe-badge"
                             >
-                              <BsShieldCheck aria-hidden="true" />
+                              <CatalogUiIcon
+                                name="shieldCheck"
+                                aria-hidden="true"
+                              />
                               {t('comboVerifiedSafeBadge')}
                             </Badge>
                           )}
                         </div>
                         <div className="mt-[4px] flex items-center gap-[4px] text-[13px] text-fg-secondary">
-                          <BsShop aria-hidden="true" className="shrink-0" />
+                          <CatalogUiIcon
+                            name="shop"
+                            aria-hidden="true"
+                            className="shrink-0"
+                          />
                           {groupTrust !== null
                             ? t('comboStoreTrust', { score: groupTrust })
                             : t('comboStoreTrustUnknown')}
@@ -1602,7 +1600,7 @@ export default function WatchlistComboOptimizer({
             }
             data-testid="combo-export-og-png-btn"
           >
-            <BsDownload aria-hidden="true" />
+            <CatalogUiIcon name="download" aria-hidden="true" />
             {t('comboExportOgPngBtn')}
           </Button>
           <Button
@@ -1618,7 +1616,7 @@ export default function WatchlistComboOptimizer({
             onClick={() => void handleCopyShareLink()}
             data-testid="combo-copy-share-btn"
           >
-            <BsLink45Deg aria-hidden="true" />
+            <CatalogUiIcon name="link45Deg" aria-hidden="true" />
             {copiedShareLink
               ? t('comboCopiedShareBtn')
               : t('comboCopyShareBtn')}
@@ -1664,7 +1662,7 @@ export default function WatchlistComboOptimizer({
                     aria-label={`${t('comboRemoveChipAria')}: ${displayName}`}
                     className="inline-flex h-6 min-h-6 w-6 min-w-6 cursor-pointer items-center justify-center rounded-[var(--rate-radius-btn)] border-none bg-[transparent] p-[0px] text-current hover:bg-fg-primary/10 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
                   >
-                    <BsX aria-hidden="true" />
+                    <CatalogUiIcon name="x" aria-hidden="true" />
                   </button>
                 </Badge>
               );
@@ -1711,7 +1709,7 @@ export default function WatchlistComboOptimizer({
             disabled={selectedSlugs.length >= COMBO_CART_MAX_ITEMS}
             className="w-full shrink-0 sm:w-auto"
           >
-            <BsPlus aria-hidden="true" />
+            <CatalogUiIcon name="plus" aria-hidden="true" />
             {t('comboAddBtn')}
           </Button>
         </form>
@@ -1721,7 +1719,11 @@ export default function WatchlistComboOptimizer({
             role="alert"
             className="mb-[8px] flex items-center gap-[6px] text-[13px] text-ink-danger"
           >
-            <BsExclamationTriangle aria-hidden="true" className="shrink-0" />
+            <CatalogUiIcon
+              name="exclamationTriangle"
+              aria-hidden="true"
+              className="shrink-0"
+            />
             {inputError}
           </div>
         )}
@@ -1948,7 +1950,11 @@ export default function WatchlistComboOptimizer({
           className="flex flex-wrap items-center justify-between gap-[8px] rounded-[10px] border-[1px] border-solid border-ink-danger bg-status-bad-bg p-[16px] text-status-bad-fg"
         >
           <span className="flex items-center gap-[6px] text-[13px]">
-            <BsExclamationTriangle aria-hidden="true" className="shrink-0" />
+            <CatalogUiIcon
+              name="exclamationTriangle"
+              aria-hidden="true"
+              className="shrink-0"
+            />
             {fetchError}
           </span>
           <Button
@@ -1982,7 +1988,8 @@ export default function WatchlistComboOptimizer({
                 className="mb-[16px] rounded-[10px] border-[1px] border-solid border-ink-warning bg-status-warn-bg p-[16px] text-status-warn-fg"
               >
                 <div className="mb-[8px] flex items-center gap-[6px] text-[13px] font-semibold text-status-warn-fg">
-                  <BsExclamationTriangle
+                  <CatalogUiIcon
+                    name="exclamationTriangle"
                     aria-hidden="true"
                     className="shrink-0"
                   />
@@ -2002,7 +2009,7 @@ export default function WatchlistComboOptimizer({
                             : t('comboUncoveredSlugDiag', { name: diag.name })}
                       </span>
                       {diag.productHref && (
-                        <Link
+                        <IntentLink
                           href={diag.productHref}
                           data-slot="link"
                           className="text-[13px] font-semibold text-status-warn-fg underline hover:text-fg-primary"
@@ -2010,7 +2017,7 @@ export default function WatchlistComboOptimizer({
                           {diag.retiredVariant
                             ? t('comboChooseLiveVariantLink')
                             : t('comboViewProductLink')}
-                        </Link>
+                        </IntentLink>
                       )}
                     </li>
                   ))}
@@ -2034,7 +2041,8 @@ export default function WatchlistComboOptimizer({
                 <div className="flex items-center gap-[6px] text-[13px] font-semibold text-fg-primary">
                   {result.savingsVsSingleStoreVnd > 0 ? (
                     <>
-                      <BsCheckCircle
+                      <CatalogUiIcon
+                        name="checkCircle"
                         aria-hidden="true"
                         className="shrink-0 text-ink-success"
                       />

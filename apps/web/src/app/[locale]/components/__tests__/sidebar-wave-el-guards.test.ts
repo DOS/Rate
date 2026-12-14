@@ -48,8 +48,8 @@ test('list-sidebar-one wraps category switcher in a collapsed native disclosure'
   );
   assert.match(
     sidebarSrc,
-    /BsChevronDown/,
-    'sidebar category disclosure summary must include BsChevronDown'
+    /<CatalogUiIcon\b[^>]*name="chevronDown"/,
+    'sidebar category disclosure summary must include CatalogUiIcon chevronDown'
   );
   assert.match(
     sidebarCss,

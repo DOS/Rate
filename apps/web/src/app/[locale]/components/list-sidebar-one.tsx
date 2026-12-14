@@ -20,7 +20,7 @@ import {
 } from '@/lib/client-guards';
 import { formatDecimal, formatNumber } from '@/lib/locale-format';
 import { formatPlaceBrandLabel } from '@/lib/place-details';
-import { BsChevronDown, BsFunnel, BsStarFill, BsXLg } from 'react-icons/bs';
+import { CatalogUiIcon } from '@/components/elementary/CatalogUiIcon';
 import { usePathname, useRouter } from '@/lib/navigation';
 import { startNavigationProgress } from '@/components/elementary/NavigationProgress';
 import RangeSlider from './range-slider';
@@ -1060,7 +1060,11 @@ export default function ListSidebarOne({
                   onChange={() => handleRatingChange(opt.value)}
                 />
                 <label className={styles.segLbl} htmlFor={opt.id}>
-                  <BsStarFill className="shrink-0" aria-hidden="true" />
+                  <CatalogUiIcon
+                    name="starFill"
+                    className="shrink-0"
+                    aria-hidden="true"
+                  />
                   {opt.value === 0
                     ? t('sidebar.ratingAll')
                     : // "4,5+" on cs (DOS/Rate#1411).
@@ -1091,7 +1095,8 @@ export default function ListSidebarOne({
                   {formatNumber(safeCategories.length, locale)}
                 </span>
               </span>
-              <BsChevronDown
+              <CatalogUiIcon
+                name="chevronDown"
                 className={styles.categoryChevron}
                 aria-hidden="true"
               />
@@ -1653,7 +1658,11 @@ export default function ListSidebarOne({
                 aria-label={t('sidebar.closeAria')}
                 onClick={closeDrawer}
               >
-                <BsXLg className="text-[16px]" aria-hidden="true" />
+                <CatalogUiIcon
+                  name="xLg"
+                  className="text-[16px]"
+                  aria-hidden="true"
+                />
               </Button>
             </SheetHeader>
             <SheetBody id="filterSliderLabel">{filterFormContent}</SheetBody>
@@ -1695,7 +1704,7 @@ export default function ListSidebarOne({
           }
         }}
       >
-        <BsFunnel className="shrink-0" aria-hidden="true" />
+        <CatalogUiIcon name="funnel" className="shrink-0" aria-hidden="true" />
         <span>{t('sidebar.filterTitle')}</span>
       </a>
     </>

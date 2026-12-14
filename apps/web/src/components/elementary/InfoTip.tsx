@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useId, useRef, useState } from 'react';
-import { BsInfoCircle } from 'react-icons/bs';
+import { CatalogUiIcon } from '@/components/elementary/CatalogUiIcon';
 
 /**
  * A small info (i) button with a short explanation (DOS/Rate#1946). The text
@@ -111,7 +111,7 @@ export default function InfoTip({
           setPinned((open) => !open);
         }}
       >
-        <BsInfoCircle aria-hidden="true" />
+        <CatalogUiIcon name="infoCircle" aria-hidden="true" />
       </button>
       <span id={tipId} role="tooltip" className="rate-infotip-bubble">
         {safeText}

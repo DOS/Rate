@@ -1,15 +1,6 @@
 import { getTranslations } from 'next-intl/server';
-import {
-  BsBuilding,
-  BsClock,
-  BsGeoAlt,
-  BsGlobe,
-  BsMap,
-  BsShopWindow,
-  BsStarFill,
-  BsTelephone,
-} from 'react-icons/bs';
-import { Link } from '@/lib/navigation';
+import { IntentLink } from '@/components/elementary/IntentLink';
+import { ProductUiIcon } from '@/components/product/ProductUiIcon';
 import { formatDecimal } from '@/lib/locale-format';
 import { formatScoreFixed } from '@/lib/rating-display';
 import { Badge } from '@/components/ui/badge';
@@ -726,7 +717,8 @@ export default async function PlaceDetailsSection({
         <CardContent className="p-[20px] sm:p-[24px]">
           <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px]">
             <h2 className="mb-[0px]! flex items-center gap-[8px] text-[1.125rem]! leading-[1.35]! font-bold! text-fg-primary!">
-              <BsShopWindow
+              <ProductUiIcon
+                name="shopWindow"
                 className="shrink-0 text-ink-primary"
                 aria-hidden="true"
               />
@@ -736,7 +728,8 @@ export default async function PlaceDetailsSection({
             <div className="flex flex-wrap items-center gap-[8px]">
               {locationBadge && (
                 <Badge variant="default" data-testid="place-location-badge">
-                  <BsGeoAlt
+                  <ProductUiIcon
+                    name="geoAlt"
                     className="shrink-0 text-ink-primary"
                     aria-hidden="true"
                   />
@@ -750,7 +743,8 @@ export default async function PlaceDetailsSection({
               )}
               {safeStarRating !== null && (
                 <Badge variant="warning" data-testid="place-star-rating-badge">
-                  <BsStarFill
+                  <ProductUiIcon
+                    name="starFill"
                     className="shrink-0 text-ink-warning"
                     aria-hidden="true"
                   />
@@ -840,7 +834,7 @@ export default async function PlaceDetailsSection({
                             rel="noopener noreferrer nofollow ugc"
                             data-testid="place-map-link"
                           >
-                            <BsMap aria-hidden="true" />
+                            <ProductUiIcon name="map" aria-hidden="true" />
                             <span>{t('viewOnMap')}</span>
                           </a>
                         </Button>
@@ -857,7 +851,10 @@ export default async function PlaceDetailsSection({
                             href={safePhone.href}
                             data-testid="place-phone-link"
                           >
-                            <BsTelephone aria-hidden="true" />
+                            <ProductUiIcon
+                              name="telephone"
+                              aria-hidden="true"
+                            />
                             <span className="rate-tabular">
                               {safePhone.display}
                             </span>
@@ -878,7 +875,7 @@ export default async function PlaceDetailsSection({
                             rel="noopener noreferrer nofollow ugc"
                             data-testid="place-website-link"
                           >
-                            <BsGlobe aria-hidden="true" />
+                            <ProductUiIcon name="globe" aria-hidden="true" />
                             <span className="break-all">
                               {safeWebsiteHost ?? t('websiteLabel')}
                             </span>
@@ -895,7 +892,8 @@ export default async function PlaceDetailsSection({
                   {hoursRows.length > 0 && (
                     <div className={formattedPriceRange ? 'mb-[12px]' : ''}>
                       <div className="mb-[6px] flex items-center gap-[6px] text-[13px] font-bold text-fg-primary">
-                        <BsClock
+                        <ProductUiIcon
+                          name="clock"
                           className="shrink-0 text-fg-secondary"
                           aria-hidden="true"
                         />
@@ -990,7 +988,8 @@ export default async function PlaceDetailsSection({
               data-testid="place-branches-section"
             >
               <h3 className="mb-[10px]! flex items-center gap-[8px] text-[15px]! leading-[1.4]! font-bold! text-fg-primary!">
-                <BsBuilding
+                <ProductUiIcon
+                  name="building"
                   className="shrink-0 text-fg-secondary"
                   aria-hidden="true"
                 />
@@ -999,7 +998,7 @@ export default async function PlaceDetailsSection({
               <div className="grid grid-cols-1 gap-[10px] md:grid-cols-2">
                 {safeBranches.map((branch) => (
                   <div key={branch.master_id}>
-                    <Link
+                    <IntentLink
                       href={branch.href}
                       data-slot="link"
                       className="block h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[12px] text-fg-primary no-underline transition-colors hover:border-border-strong hover:bg-elevated focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
@@ -1013,7 +1012,8 @@ export default async function PlaceDetailsSection({
                             variant="warning"
                             className="rate-tabular shrink-0"
                           >
-                            <BsStarFill
+                            <ProductUiIcon
+                              name="starFill"
                               className="shrink-0 text-ink-warning"
                               aria-hidden="true"
                             />
@@ -1026,7 +1026,7 @@ export default async function PlaceDetailsSection({
                           {branch.address ?? branch.locationBadge}
                         </div>
                       )}
-                    </Link>
+                    </IntentLink>
                   </div>
                 ))}
               </div>

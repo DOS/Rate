@@ -18,23 +18,7 @@ import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { trimOuterChars } from '@/lib/string-trim';
-import {
-  BsAward,
-  BsBarChart,
-  BsCheckCircle,
-  BsExclamationTriangle,
-  BsFlag,
-  BsHandThumbsDown,
-  BsHandThumbsUp,
-  BsInfoCircle,
-  BsMegaphone,
-  BsPatchCheck,
-  BsPencil,
-  BsRobot,
-  BsStarFill,
-  BsTrash,
-  BsX,
-} from 'react-icons/bs';
+import { ProductUiIcon } from '@/components/product/ProductUiIcon';
 import { contentLang } from '@/lib/content-lang';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { computeJReviewsUserScores } from '@/lib/jreviews-user-score';
@@ -2208,7 +2192,7 @@ export default function JReviewsSection({
     <div className={styles.au}>
       <div className={styles.ah}>
         <span className={styles.at}>
-          <BsRobot aria-hidden="true" />
+          <ProductUiIcon name="robot" aria-hidden="true" />
           {t('authenticityCompactHeading')}
         </span>
         <div className={styles.ap}>
@@ -2276,7 +2260,8 @@ export default function JReviewsSection({
       <div className="rate-rv-header mb-[12px] flex flex-col items-start justify-between gap-2 md:flex-row md:items-center">
         <div>
           <h2 className="mb-0! flex items-center gap-2 text-[1.25rem]! leading-[1.35]! font-bold! text-fg-primary!">
-            <BsStarFill
+            <ProductUiIcon
+              name="starFill"
               aria-hidden="true"
               className="shrink-0 text-ink-warning"
             />{' '}
@@ -2348,7 +2333,11 @@ export default function JReviewsSection({
           data-testid="review-mutation-success"
         >
           <span className="flex items-center gap-[6px]">
-            <BsCheckCircle aria-hidden="true" className="shrink-0" />
+            <ProductUiIcon
+              name="checkCircle"
+              aria-hidden="true"
+              className="shrink-0"
+            />
             {submitSuccess}
           </span>
           <Button
@@ -2359,7 +2348,7 @@ export default function JReviewsSection({
             aria-label={t('closeAlertAria')}
             onClick={() => setSubmitSuccess(null)}
           >
-            <BsX aria-hidden="true" size={18} />
+            <ProductUiIcon name="x" aria-hidden="true" size={18} />
           </Button>
         </div>
       )}
@@ -2371,7 +2360,11 @@ export default function JReviewsSection({
           data-testid="review-mutation-error"
         >
           <span className="flex items-center gap-[6px]">
-            <BsExclamationTriangle aria-hidden="true" className="shrink-0" />
+            <ProductUiIcon
+              name="exclamationTriangle"
+              aria-hidden="true"
+              className="shrink-0"
+            />
             {mutationError}
           </span>
           <Button
@@ -2382,7 +2375,7 @@ export default function JReviewsSection({
             aria-label={t('closeAlertAria')}
             onClick={() => setMutationError(null)}
           >
-            <BsX aria-hidden="true" size={18} />
+            <ProductUiIcon name="x" aria-hidden="true" size={18} />
           </Button>
         </div>
       )}
@@ -2417,7 +2410,11 @@ export default function JReviewsSection({
 
           {submitError && (
             <div className="mb-[12px] flex items-center gap-[8px] rounded-[10px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg px-[12px] py-[8px] text-[13px] font-medium text-status-bad-fg">
-              <BsExclamationTriangle aria-hidden="true" className="shrink-0" />
+              <ProductUiIcon
+                name="exclamationTriangle"
+                aria-hidden="true"
+                className="shrink-0"
+              />
               <span>{submitError}</span>
             </div>
           )}
@@ -2557,7 +2554,11 @@ export default function JReviewsSection({
       {authNotice && (
         <div className="mb-[16px] flex items-center justify-between gap-[8px] rounded-[10px] border-[1px] border-solid border-status-info-fg/35 bg-status-info-bg px-[12px] py-[8px] text-[13px] font-medium text-status-info-fg">
           <span className="flex items-center gap-[6px]">
-            <BsInfoCircle aria-hidden="true" className="shrink-0" />
+            <ProductUiIcon
+              name="infoCircle"
+              aria-hidden="true"
+              className="shrink-0"
+            />
             {authNotice}
           </span>
           <Button
@@ -2568,7 +2569,7 @@ export default function JReviewsSection({
             aria-label={t('closeAlertAria')}
             onClick={() => setAuthNotice(null)}
           >
-            <BsX aria-hidden="true" size={18} />
+            <ProductUiIcon name="x" aria-hidden="true" size={18} />
           </Button>
         </div>
       )}
@@ -2930,7 +2931,7 @@ export default function JReviewsSection({
                   ),
                 })}
               >
-                <BsBarChart aria-hidden="true" />
+                <ProductUiIcon name="barChart" aria-hidden="true" />
                 {liveScores.confidenceLabel} (
                 {formatPercent(
                   Math.round(liveScores.bayesianConfidence * 100),
@@ -2940,7 +2941,7 @@ export default function JReviewsSection({
               </Badge>
               {counts.ignored > 0 && (
                 <Badge variant="secondary">
-                  <BsPatchCheck aria-hidden="true" />
+                  <ProductUiIcon name="patchCheck" aria-hidden="true" />
                   {t('blockedSeedingBadge', { count: counts.ignored })}
                 </Badge>
               )}
@@ -2969,7 +2970,7 @@ export default function JReviewsSection({
           {!hasAnalyzedReviews && (
             <div className={styles.aer}>
               <span className={styles.at}>
-                <BsRobot aria-hidden="true" />
+                <ProductUiIcon name="robot" aria-hidden="true" />
                 {t('authenticityCompactHeading')}
               </span>
               <Badge
@@ -3066,7 +3067,11 @@ export default function JReviewsSection({
           className="mt-[12px] flex items-center gap-[8px] rounded-[12px] border-[1px] border-solid border-status-warn-fg/35 bg-status-warn-bg px-[12px] py-[8px] text-[13px] text-status-warn-fg"
           data-testid="star-distribution-anomaly-alert"
         >
-          <BsExclamationTriangle aria-hidden="true" className="shrink-0" />
+          <ProductUiIcon
+            name="exclamationTriangle"
+            aria-hidden="true"
+            className="shrink-0"
+          />
           <span>
             {t('starAnomalyWarning', {
               fiveStarPct: formatPlainPercent(
@@ -3455,7 +3460,7 @@ export default function JReviewsSection({
                       )}
                       {sponsorshipKey && (
                         <Badge variant="warning">
-                          <BsMegaphone aria-hidden="true" />
+                          <ProductUiIcon name="megaphone" aria-hidden="true" />
                           {t(sponsorshipKey)}
                         </Badge>
                       )}
@@ -3507,9 +3512,10 @@ export default function JReviewsSection({
                         data-testid="review-value-tier"
                       >
                         {tier === 'excellent' ? (
-                          <BsAward aria-hidden="true" />
+                          <ProductUiIcon name="award" aria-hidden="true" />
                         ) : (
-                          <BsPatchCheck
+                          <ProductUiIcon
+                            name="patchCheck"
                             aria-hidden="true"
                             className="text-ink-success"
                           />
@@ -3545,7 +3551,7 @@ export default function JReviewsSection({
                           }
                           data-testid="review-edit-btn"
                         >
-                          <BsPencil aria-hidden="true" />
+                          <ProductUiIcon name="pencil" aria-hidden="true" />
                           {t('editReviewBtn')}
                         </Button>
                         <Button
@@ -3562,7 +3568,7 @@ export default function JReviewsSection({
                           }}
                           data-testid="review-delete-btn"
                         >
-                          <BsTrash aria-hidden="true" />
+                          <ProductUiIcon name="trash" aria-hidden="true" />
                           {t('deleteReviewBtn')}
                         </Button>
                       </div>
@@ -3856,7 +3862,7 @@ export default function JReviewsSection({
                     >
                       <div className="mb-[4px] flex flex-wrap items-center justify-between gap-2 font-semibold text-ink-primary">
                         <span className="inline-flex items-center gap-1">
-                          <BsPatchCheck aria-hidden="true" />
+                          <ProductUiIcon name="patchCheck" aria-hidden="true" />
                           {t('sellerReplyHeading')}
                         </span>
                         {sellerReplyDate && (
@@ -3916,7 +3922,7 @@ export default function JReviewsSection({
                       aria-pressed={myVote === 'up'}
                       title={t('upvoteTitle')}
                     >
-                      <BsHandThumbsUp aria-hidden="true" />
+                      <ProductUiIcon name="handThumbsUp" aria-hidden="true" />
                       <span className="sr-only">
                         {t('upvoteBtnLabel', { count: rev.upvotes })}
                       </span>{' '}
@@ -3931,7 +3937,7 @@ export default function JReviewsSection({
                       aria-pressed={myVote === 'down'}
                       title={t('downvoteTitle')}
                     >
-                      <BsHandThumbsDown aria-hidden="true" />
+                      <ProductUiIcon name="handThumbsDown" aria-hidden="true" />
                       <span className="sr-only">
                         {t('downvoteTitle')} ({rev.downvotes})
                       </span>{' '}
@@ -3970,7 +3976,7 @@ export default function JReviewsSection({
                       }
                       title={t('reportTitle')}
                     >
-                      <BsFlag aria-hidden="true" />
+                      <ProductUiIcon name="flag" aria-hidden="true" />
                       <span className="sr-only">
                         {t('reportBtnLabel', { count: rev.report_count })}
                       </span>{' '}

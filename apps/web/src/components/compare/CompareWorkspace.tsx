@@ -12,24 +12,8 @@ import React, {
 import { flushSync } from 'react-dom';
 import { useSearchParams } from 'next/navigation';
 import { useTranslations } from 'next-intl';
-import type { IconType } from 'react-icons';
-import {
-  BsAspectRatio,
-  BsBatteryHalf,
-  BsCalendar3,
-  BsCamera,
-  BsCardChecklist,
-  BsChevronDown,
-  BsCpu,
-  BsGlobe,
-  BsPhone,
-  BsReception4,
-  BsSearch,
-  BsShieldCheck,
-  BsStar,
-  BsVolumeUp,
-} from 'react-icons/bs';
-import { Link, useRouter } from '@/lib/navigation';
+import { useRouter } from '@/lib/navigation';
+import { CompareIcon, type CompareIconName } from './CompareIcon';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { withFormattedDisplayName } from '@/lib/product-display-title';
 import { Badge } from '@/components/ui/badge';
@@ -240,7 +224,7 @@ interface SpecRowDef {
 interface SpecGroupDef {
   id: string;
   title: string;
-  icon: IconType;
+  icon: CompareIconName;
   rows: SpecRowDef[];
 }
 
@@ -1624,7 +1608,7 @@ export function buildSpecGroups(
     {
       id: 'market_trust',
       title: t('group0Title'),
-      icon: BsStar,
+      icon: 'starOutline',
       rows: [
         {
           id: 'rating_weighted',
@@ -1839,7 +1823,7 @@ export function buildSpecGroups(
     {
       id: 'display',
       title: '1. Display',
-      icon: BsPhone,
+      icon: 'phone',
       rows: [
         {
           id: 'display_size',
@@ -1915,7 +1899,7 @@ export function buildSpecGroups(
     {
       id: 'hardware',
       title: '2. Hardware',
-      icon: BsCpu,
+      icon: 'cpu',
       rows: [
         {
           id: 'hw_chipset',
@@ -1989,7 +1973,7 @@ export function buildSpecGroups(
     {
       id: 'camera',
       title: '3. Camera',
-      icon: BsCamera,
+      icon: 'camera',
       rows: [
         {
           id: 'cam_main',
@@ -2047,7 +2031,7 @@ export function buildSpecGroups(
     {
       id: 'battery',
       title: '4. Battery',
-      icon: BsBatteryHalf,
+      icon: 'batteryHalf',
       rows: [
         {
           id: 'bat_capacity',
@@ -2100,7 +2084,7 @@ export function buildSpecGroups(
     {
       id: 'design',
       title: '5. Design',
-      icon: BsAspectRatio,
+      icon: 'aspectRatio',
       rows: [
         {
           id: 'design_dim',
@@ -2168,7 +2152,7 @@ export function buildSpecGroups(
     {
       id: 'cellular',
       title: '6. Cellular',
-      icon: BsReception4,
+      icon: 'reception4',
       rows: [
         {
           id: 'cell_5g',
@@ -2211,7 +2195,7 @@ export function buildSpecGroups(
     {
       id: 'connectivity',
       title: '7. Connectivity',
-      icon: BsGlobe,
+      icon: 'globe',
       rows: [
         {
           id: 'conn_wlan_bt',
@@ -2256,7 +2240,7 @@ export function buildSpecGroups(
     {
       id: 'multimedia',
       title: '8. Multimedia',
-      icon: BsVolumeUp,
+      icon: 'volumeUp',
       rows: [
         {
           id: 'mm_speaker',
@@ -2287,7 +2271,7 @@ export function buildSpecGroups(
     {
       id: 'availability',
       title: '9. Availability',
-      icon: BsCalendar3,
+      icon: 'calendar3',
       rows: [
         {
           id: 'avail_announced',
@@ -2318,7 +2302,7 @@ export function buildSpecGroups(
     {
       id: 'regulatory',
       title: '10. Regulatory',
-      icon: BsShieldCheck,
+      icon: 'shieldCheck',
       rows: [
         {
           id: 'reg_cert',
@@ -2449,7 +2433,7 @@ export function buildCustomFieldsCompareGroup(
   return {
     id: 'custom_fields',
     title: customFieldsGroupHeading(locale, categorySlug),
-    icon: BsCardChecklist,
+    icon: 'cardChecklist',
     rows,
   };
 }
@@ -4149,7 +4133,8 @@ export default function CompareWorkspace({
                     ({activeCategoryBasketCount})
                   </span>
                 </span>
-                <BsChevronDown
+                <CompareIcon
+                  name="chevronDown"
                   aria-hidden="true"
                   style={{
                     transform: categoryPickerOpen
@@ -4307,7 +4292,8 @@ export default function CompareWorkspace({
             <div className="relative">
               <div className="flex items-center gap-[8px]">
                 <div className="relative flex min-w-0 flex-1 items-center">
-                  <BsSearch
+                  <CompareIcon
+                    name="search"
                     aria-hidden="true"
                     className="pointer-events-none absolute left-[12px] text-[14px] text-fg-muted"
                   />
@@ -4646,7 +4632,7 @@ export default function CompareWorkspace({
                     className="min-h-[44px] sm:min-h-9"
                     asChild
                   >
-                    <Link
+                    <IntentLink
                       href={versusHref(
                         products[0].slug,
                         products[1].slug,
@@ -4654,7 +4640,7 @@ export default function CompareWorkspace({
                       )}
                     >
                       {t('deep1v1PageBtn')}
-                    </Link>
+                    </IntentLink>
                   </Button>
                 )}
 
@@ -4684,13 +4670,12 @@ export default function CompareWorkspace({
                   className="min-h-[44px] sm:min-h-9"
                   asChild
                 >
-                  <Link
+                  <IntentLink
                     href={comboCartHref}
-                    prefetch={false}
                     data-testid="compare-combo-cart-link"
                   >
                     {t('comboCartBtn', { count: products.length })}
-                  </Link>
+                  </IntentLink>
                 </Button>
               )}
             </div>
@@ -4999,11 +4984,11 @@ export default function CompareWorkspace({
               className="min-h-[44px] sm:min-h-9"
               asChild
             >
-              <Link href={`/${activeCategory}`}>
+              <IntentLink href={`/${activeCategory}`}>
                 {t('viewAllCategoryBtn', {
                   category: activeCategoryMeta.label,
                 })}
-              </Link>
+              </IntentLink>
             </Button>
           </div>
           <div className="grid grid-cols-1 gap-[16px] md:grid-cols-2 lg:grid-cols-4">
@@ -5213,11 +5198,11 @@ export default function CompareWorkspace({
               className="min-h-[44px] sm:min-h-9"
               asChild
             >
-              <Link href={`/${activeCategory}`}>
+              <IntentLink href={`/${activeCategory}`}>
                 {t('viewCategoryCatalogBtn', {
                   category: activeCategoryMeta.label,
                 })}
-              </Link>
+              </IntentLink>
             </Button>
           </div>
         </Card>
@@ -5750,7 +5735,8 @@ export default function CompareWorkspace({
                               colSpan={totalCols}
                               className={styles.groupRowTd}
                             >
-                              <group.icon
+                              <CompareIcon
+                                name={group.icon}
                                 aria-hidden="true"
                                 className="mr-[8px] inline-block align-[-2px]"
                               />
@@ -5892,7 +5878,8 @@ export default function CompareWorkspace({
                     : t('showMoreSpecsBtn', {
                         count: progressiveSpecs.hiddenRows,
                       })}
-                  <BsChevronDown
+                  <CompareIcon
+                    name="chevronDown"
                     aria-hidden="true"
                     className={`${styles.specCollapseChevron}${
                       specsExpanded ? ` ${styles.specCollapseChevronOpen}` : ''

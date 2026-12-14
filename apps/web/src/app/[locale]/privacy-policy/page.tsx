@@ -2,12 +2,12 @@ import type { Metadata } from 'next';
 import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
 import { pageOpenGraph } from '@/lib/seo';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
-import { Link } from '@/lib/navigation';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import PageShell from '../components/page-shell';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
-import { BsDatabaseLock, BsShieldCheck, BsShieldLock } from 'react-icons/bs';
+import { TrustPageIcon } from '@/components/contact/TrustPageIcon';
 
 export async function generateMetadata({
   params,
@@ -63,7 +63,7 @@ export default async function PrivacyPolicyPage({
       <section className="hero-banner rate-surface-dark rate-ink-on-dark border-b-[1px] border-solid border-border-subtle py-[48px]! text-fg-primary sm:py-[60px]!">
         <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
           <Badge variant="success" className="mb-[12px] px-[12px] py-[4px]">
-            <BsShieldLock aria-hidden="true" />
+            <TrustPageIcon name="shieldLock" aria-hidden="true" />
             <span>{t('privacyHeroBadge')}</span>
           </Badge>
           <h1 className="mt-[0px]! mb-[12px]! text-[clamp(1.75rem,3vw,2.5rem)]! leading-[1.15]! font-bold! tracking-[-0.02em] text-fg-primary!">
@@ -103,7 +103,8 @@ export default async function PrivacyPolicyPage({
             <div className="flex flex-col gap-[24px] lg:col-span-4">
               <Card>
                 <CardContent className="p-[24px]">
-                  <BsDatabaseLock
+                  <TrustPageIcon
+                    name="databaseLock"
                     aria-hidden="true"
                     className="mb-[12px] text-[32px] text-ink-primary"
                   />
@@ -119,14 +120,17 @@ export default async function PrivacyPolicyPage({
                     asChild
                     className="w-full"
                   >
-                    <Link href="/developers">{t('privacySide1Btn')}</Link>
+                    <IntentLink href="/developers">
+                      {t('privacySide1Btn')}
+                    </IntentLink>
                   </Button>
                 </CardContent>
               </Card>
 
               <Card className="rate-surface-dark rate-ink-on-dark">
                 <CardContent className="p-[24px]">
-                  <BsShieldCheck
+                  <TrustPageIcon
+                    name="shieldCheck"
                     aria-hidden="true"
                     className="mb-[8px] text-[28px] text-ink-success"
                   />
@@ -137,7 +141,9 @@ export default async function PrivacyPolicyPage({
                     {t('privacySide2Desc')}
                   </p>
                   <Button variant="primary" wrap asChild className="w-full">
-                    <Link href="/contact-us">{t('privacySide2Btn')}</Link>
+                    <IntentLink href="/contact-us">
+                      {t('privacySide2Btn')}
+                    </IntentLink>
                   </Button>
                 </CardContent>
               </Card>

@@ -1,9 +1,9 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { BsBuilding } from 'react-icons/bs';
 import { sanitizeInlineText } from '@/lib/client-guards';
 import { sanitizeMerchantLogoUrl } from '@/lib/merchant-logo';
+import { BusinessIcon } from './BusinessIcon';
 
 export type BusinessLogoSize = 'md' | 'lg';
 
@@ -64,7 +64,8 @@ function BusinessLogoFallback({
         .filter(Boolean)
         .join(' ')}
     >
-      <BsBuilding
+      <BusinessIcon
+        name="building"
         aria-hidden="true"
         size={tokens.iconSize}
         className="text-fg-secondary"
@@ -125,7 +126,7 @@ function BusinessLogoAttempt({
 
 /**
  * Resilient verified-business logo tile with strict HTTPS sanitization and
- * automatic `onError` fallback to `BsBuilding` (zero broken-image icon or CLS).
+ * automatic `onError` fallback to the `BusinessIcon` building glyph (zero broken-image icon or CLS).
  */
 export default function BusinessLogoImage({
   name,

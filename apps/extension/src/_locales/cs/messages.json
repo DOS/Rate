@@ -967,6 +967,14 @@
   "offerHighTrust": {
     "message": "Vysoká důvěra"
   },
+  "offerRatingAria": {
+    "message": "$VALUE$ z 5 hvězdiček",
+    "placeholders": {
+      "value": {
+        "content": "$1"
+      }
+    }
+  },
   "pinnedAlertsComboCta": {
     "message": "Optimalizovat košík ($COUNT$ ks)",
     "placeholders": {

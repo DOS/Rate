@@ -3,8 +3,8 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import ContentText from '@/components/elementary/ContentText';
-import { BsBell, BsCheckCircle, BsExclamationTriangle } from 'react-icons/bs';
-import { Link } from '@/lib/navigation';
+import { CatalogUiIcon } from '@/components/elementary/CatalogUiIcon';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { escapeCsvCell } from '@/lib/csv-safe';
@@ -2535,10 +2535,12 @@ export default function WatchlistWorkspace({
               </>
             )}
             <Button variant="outline" size="sm" wrap asChild>
-              <Link href="/inspect">{t('inspectLinkBtn')}</Link>
+              <IntentLink href="/inspect">{t('inspectLinkBtn')}</IntentLink>
             </Button>
             <Button variant="outline" size="sm" wrap asChild>
-              <Link href="/smartphones">{t('addFromCatalogBtn')}</Link>
+              <IntentLink href="/smartphones">
+                {t('addFromCatalogBtn')}
+              </IntentLink>
             </Button>
             {(() => {
               const firstCat = items[0]?.categoryPath || '/smartphones';
@@ -2549,7 +2551,7 @@ export default function WatchlistWorkspace({
               const catSlug = firstCat.replace(/^\//, '') || 'smartphones';
               return (
                 <Button variant="primary" size="sm" wrap asChild>
-                  <Link
+                  <IntentLink
                     href={`/compare?cat=${catSlug}&slugs=${sameCatItems
                       .slice(0, 4)
                       .map((x) => x.slug)
@@ -2558,7 +2560,7 @@ export default function WatchlistWorkspace({
                     {t('compareSameCatBtn', {
                       count: Math.min(4, sameCatItems.length),
                     })}
-                  </Link>
+                  </IntentLink>
                 </Button>
               );
             })()}
@@ -2705,9 +2707,14 @@ export default function WatchlistWorkspace({
                 )}
               >
                 {cloudSyncStatus.ok ? (
-                  <BsCheckCircle aria-hidden="true" className="shrink-0" />
+                  <CatalogUiIcon
+                    name="checkCircle"
+                    aria-hidden="true"
+                    className="shrink-0"
+                  />
                 ) : (
-                  <BsExclamationTriangle
+                  <CatalogUiIcon
+                    name="exclamationTriangle"
                     aria-hidden="true"
                     className="shrink-0"
                   />
@@ -2788,9 +2795,14 @@ export default function WatchlistWorkspace({
                     )}
                   >
                     {unsubBanner.status === 'confirmed' ? (
-                      <BsCheckCircle aria-hidden="true" className="shrink-0" />
+                      <CatalogUiIcon
+                        name="checkCircle"
+                        aria-hidden="true"
+                        className="shrink-0"
+                      />
                     ) : (
-                      <BsExclamationTriangle
+                      <CatalogUiIcon
+                        name="exclamationTriangle"
                         aria-hidden="true"
                         className="shrink-0"
                       />
@@ -2849,7 +2861,7 @@ export default function WatchlistWorkspace({
       {items.length === 0 ? (
         <Card className="mb-[24px] p-[24px] text-center shadow-xs md:p-[48px]">
           <div className="mb-[16px] flex justify-center text-[40px] text-fg-secondary">
-            <BsBell aria-hidden="true" />
+            <CatalogUiIcon name="bell" aria-hidden="true" />
           </div>
           <h2 className="mt-[0px]! mb-[8px]! text-[20px]! leading-[1.35]! font-bold! text-fg-primary!">
             {t('emptyTitle')}
@@ -3285,13 +3297,13 @@ export default function WatchlistWorkspace({
                               </div>
                             )}
                           <h2 className="mt-[0px]! mb-[4px]! text-[18px]! leading-[1.35]! font-bold! text-fg-primary!">
-                            <Link
+                            <IntentLink
                               href={detailHref}
                               data-slot="link"
                               className="text-fg-primary no-underline hover:text-ink-primary"
                             >
                               {itemDisplayName}
-                            </Link>
+                            </IntentLink>
                           </h2>
                           <div className="text-[13px] text-fg-muted">
                             {t('savedDateLabel', {
@@ -3502,7 +3514,7 @@ export default function WatchlistWorkspace({
                           {sizePickerFailed === item.slug && (
                             <div className="mb-[4px] text-[13px]">
                               {t('sizeRequiredUnavailable')}{' '}
-                              <Link
+                              <IntentLink
                                 href={detailHref}
                                 data-slot="link"
                                 className="font-semibold text-status-warn-fg underline hover:text-fg-primary"
@@ -3512,7 +3524,7 @@ export default function WatchlistWorkspace({
                                 })}
                               >
                                 {t('sizeRequiredProductLink')}
-                              </Link>
+                              </IntentLink>
                             </div>
                           )}
                           {sizePicker?.slug === item.slug ? (
@@ -3750,25 +3762,25 @@ export default function WatchlistWorkspace({
                             wrap
                             asChild
                           >
-                            <Link
+                            <IntentLink
                               href={`${detailHref}#price-history-section`}
                               aria-label={t('priceChartAria', {
                                 name: itemDisplayName,
                               })}
                             >
                               {t('priceChartLink')}
-                            </Link>
+                            </IntentLink>
                           </Button>
                         )}
                         <Button variant="primary" size="sm" wrap asChild>
-                          <Link
+                          <IntentLink
                             href={detailHref}
                             aria-label={t('viewBestSellersAria', {
                               name: itemDisplayName,
                             })}
                           >
                             {t('viewBestSellersLink')}
-                          </Link>
+                          </IntentLink>
                         </Button>
                       </div>
                     </div>

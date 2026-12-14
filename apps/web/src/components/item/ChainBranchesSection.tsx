@@ -2,14 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'next-intl';
-import {
-  BsArrowCounterclockwise,
-  BsArrowLeft,
-  BsArrowRight,
-  BsArrowUpRight,
-  BsGeoAlt,
-  BsShop,
-} from 'react-icons/bs';
+import { RouteUiIcon } from '@/components/elementary/RouteUiIcon';
 import type {
   ChainBranchSortOption,
   ChainBranchSummary,
@@ -1063,7 +1056,10 @@ export default function ChainBranchesSection({
                   data-testid="chain-branches-clear-filters"
                   onClick={handleClearFilters}
                 >
-                  <BsArrowCounterclockwise aria-hidden="true" />
+                  <RouteUiIcon
+                    name="arrowCounterclockwise"
+                    aria-hidden="true"
+                  />
                   <span>{t('chainBranchesClearFilters')}</span>
                 </Button>
               )}
@@ -1170,7 +1166,8 @@ export default function ChainBranchesSection({
                                   className="max-h-full max-w-full object-contain"
                                 />
                               ) : (
-                                <BsShop
+                                <RouteUiIcon
+                                  name="shop"
                                   aria-hidden="true"
                                   className="text-fg-secondary"
                                 />
@@ -1182,7 +1179,8 @@ export default function ChainBranchesSection({
                               </div>
                               {locationDisplay && (
                                 <div className="flex items-center gap-[4px] text-[13px] text-fg-secondary">
-                                  <BsGeoAlt
+                                  <RouteUiIcon
+                                    name="geoAlt"
                                     aria-hidden="true"
                                     className="shrink-0"
                                   />
@@ -1193,7 +1191,8 @@ export default function ChainBranchesSection({
                               )}
                             </div>
                           </div>
-                          <BsArrowUpRight
+                          <RouteUiIcon
+                            name="arrowUpRight"
                             aria-hidden="true"
                             className="mt-[4px] shrink-0 text-[13px] text-fg-secondary"
                           />
@@ -1271,7 +1270,7 @@ export default function ChainBranchesSection({
                   data-testid="chain-branches-prev"
                   onClick={() => handlePageChange(offset - pageSize)}
                 >
-                  <BsArrowLeft aria-hidden="true" />
+                  <RouteUiIcon name="arrowLeft" aria-hidden="true" />
                   <span>{t('chainBranchesPrev')}</span>
                 </Button>
                 <Button
@@ -1285,7 +1284,7 @@ export default function ChainBranchesSection({
                   onClick={() => handlePageChange(offset + pageSize)}
                 >
                   <span>{t('chainBranchesNext')}</span>
-                  <BsArrowRight aria-hidden="true" />
+                  <RouteUiIcon name="arrowRight" aria-hidden="true" />
                 </Button>
               </div>
             </nav>

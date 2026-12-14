@@ -18,7 +18,9 @@ const catalogEntryPath = join(scssDir, 'catalog.scss');
 const productPartialPath = join(scssDir, '_product.scss');
 const catalogPartialPath = join(scssDir, '_catalog.scss');
 const customPartialPath = join(scssDir, '_custom.scss');
+const homeCssPath = join(styleDir, 'home.css');
 const tailwindCssPath = join(styleDir, 'tailwind.css');
+const homePagePath = join(webSrcDir, 'app/[locale]/page.tsx');
 const productMessagesPath = join(
   webSrcDir,
   'components/product/ProductDetailClientMessages.tsx'
@@ -53,18 +55,18 @@ function hasCompiledSelector(css: string, selector: string): boolean {
   return new RegExp(`${escaped}(?![a-zA-Z0-9_-])`).test(css);
 }
 
-describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869)', () => {
-  it('configures Turbopack-safe cssChunking in next.config.mjs (strict on webpack, loose on Turbopack)', () => {
+describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893)', () => {
+  it('configures Turbopack graph cssChunking tuned against overshipping (strict on webpack)', () => {
     const nextConfig = readFileSync(nextConfigPath, 'utf8');
     assert.match(
       nextConfig,
-      /experimental\s*:\s*\{[\s\S]*?cssChunking\s*:\s*process\.env\.TURBOPACK\s*\?\s*true\s*:\s*['"]strict['"]/,
-      'next.config.mjs must keep Turbopack-safe cssChunking (true on Turbopack, "strict" on webpack)'
+      /experimental\s*:\s*\{[\s\S]*?cssChunking\s*:\s*process\.env\.TURBOPACK\s*\?\s*\{\s*type:\s*['"]graph['"]\s*,\s*requestCost:\s*0\s*,\s*weightDistribution:\s*1\s*,?\s*\}\s*:\s*['"]strict['"]/,
+      'next.config.mjs must use Turbopack graph cssChunking ({ type: "graph", requestCost: 0, weightDistribution: 1 }) and webpack "strict"'
     );
     assert.doesNotMatch(
       nextConfig,
       /cssChunking\s*:\s*['"]graph['"]/,
-      'next.config.mjs must not enable overshipping cssChunking: "graph"'
+      'next.config.mjs must not enable default overshipping cssChunking: "graph" string shorthand'
     );
   });
 
@@ -82,10 +84,16 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869)', () => {
     );
   });
 
-  it('imports route-scoped product.scss and catalog.scss only at their route owners', () => {
+  it('imports route-scoped home.css, product.scss, and catalog.scss only at their route owners', () => {
+    const homePage = readFileSync(homePagePath, 'utf8');
     const productMessages = readFileSync(productMessagesPath, 'utf8');
     const smartphonesPage = readFileSync(smartphonesPagePath, 'utf8');
 
+    assert.match(
+      homePage,
+      /import\s+['"]@\/app\/style\/home\.css['"]\s*;/,
+      'app/[locale]/page.tsx must import route-scoped home.css'
+    );
     assert.match(
       productMessages,
       /import\s+['"]@\/app\/style\/scss\/product\.scss['"]\s*;/,
@@ -97,6 +105,8 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869)', () => {
       'smartphones/page.tsx must import route-scoped catalog.scss'
     );
 
+    const homeImportRe =
+      /import\s+['"][^'"]*(?:\/style\/|\.)\/home\.css['"]\s*;/;
     const productImportRe =
       /import\s+['"][^'"]*\/scss\/_?product\.scss['"]\s*;/;
     const catalogImportRe =
@@ -105,6 +115,13 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869)', () => {
     for (const filePath of collectNonTestSourceFiles(webSrcDir)) {
       const src = readFileSync(filePath, 'utf8');
       const rel = relative(webRoot, filePath);
+      if (filePath !== homePagePath) {
+        assert.doesNotMatch(
+          src,
+          homeImportRe,
+          `${rel} must not duplicate the home.css route import`
+        );
+      }
       if (filePath !== productMessagesPath) {
         assert.doesNotMatch(
           src,
@@ -122,13 +139,13 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869)', () => {
     }
   });
 
-  it('keeps global style.scss within budget and free of product/catalog-only selectors', () => {
+  it('keeps global style.scss within budget and free of route-only selectors', () => {
     const compiled = sass.compile(styleScssPath, { style: 'compressed' }).css;
     const bytes = Buffer.byteLength(compiled, 'utf8');
 
     assert.ok(
-      bytes > 10_000 && bytes <= 47_000,
-      `global compiled style.scss (${bytes} B) must stay <= 47,000 B (down from 69,728 B before #3869)`
+      bytes > 10_000 && bytes <= 36_000,
+      `global compiled style.scss (${bytes} B) must stay <= 36,000 B (down from 44,788 B before #3893 and 69,728 B before #3869)`
     );
 
     for (const selector of [
@@ -141,6 +158,14 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869)', () => {
       '.rate-catalog-grid',
       '.rate-catalog-toolbar',
       '.rate-results-link',
+      '.rate-section-head',
+      '.rate-section-links',
+      '.rate-home-more-cats',
+      '.rate-battles',
+      '.rate-battle-card',
+      '.rate-home-radar-title',
+      '.rate-merchant-card',
+      '.rate-review-card',
     ]) {
       assert.equal(
         hasCompiledSelector(compiled, selector),
@@ -163,7 +188,33 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869)', () => {
     }
   });
 
-  it('compiles product.scss and catalog.scss standalone within budgets', () => {
+  it('compiles home.css, product.scss, and catalog.scss standalone within budgets', () => {
+    const homeCompiled = sass.compileString(readFileSync(homeCssPath, 'utf8'), {
+      style: 'compressed',
+    }).css;
+    const homeBytes = Buffer.byteLength(homeCompiled, 'utf8');
+    assert.ok(
+      homeBytes > 4_000 && homeBytes <= 9_000,
+      `compiled home.css (${homeBytes} B) must stay <= 9,000 B`
+    );
+    for (const active of [
+      '.rate-section-head',
+      '.rate-home-more-cats',
+      '.rate-battles',
+      '.rate-merchant-card',
+      '.rate-review-card',
+    ]) {
+      assert.equal(
+        hasCompiledSelector(homeCompiled, active),
+        true,
+        `compiled home.css must include ${active}`
+      );
+    }
+    assert.doesNotMatch(
+      homeCompiled,
+      /(?:^|[{},;])section(?=[,{])/,
+      'compiled home.css must not emit an unlayered section rule'
+    );
     const productCompiled = sass.compile(productEntryPath, {
       style: 'compressed',
     }).css;
@@ -228,6 +279,7 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869)', () => {
 
     for (const [label, filePath] of [
       ['style.scss', styleScssPath],
+      ['home.css', homeCssPath],
       ['product.scss', productEntryPath],
       ['catalog.scss', catalogEntryPath],
       ['_product.scss', productPartialPath],

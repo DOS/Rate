@@ -2,7 +2,7 @@
 
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
-import { BsShieldCheck } from 'react-icons/bs';
+import { ProductUiIcon } from '@/components/product/ProductUiIcon';
 import PriceHistorySection from '@/components/price-history/PriceHistorySection';
 import ProductOffersExplorer from '@/components/leaderboard/ProductOffersExplorer';
 import ProductShareAuditButton from '@/components/leaderboard/ProductShareAuditButton';
@@ -442,7 +442,7 @@ export function ItemSizeOffers({ data }: { data: ItemSizePanelData }) {
             {t('offersEyebrow')}
           </span>
           <h2 className="mt-[0px]! mb-[0px]! flex items-center gap-[8px] text-[22px]! leading-[1.35]! font-bold! text-fg-primary!">
-            <BsShieldCheck aria-hidden="true" />{' '}
+            <ProductUiIcon name="shieldCheck" aria-hidden="true" />{' '}
             {t('offersTitle', { count: data.offers.length })}
           </h2>
         </div>

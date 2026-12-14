@@ -5,13 +5,17 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
+  A11Y_DIAGNOSTIC_THRESHOLD,
   analyzeHtmlSeo,
   buildLighthouseArgs,
   buildPsiUrl,
+  CLS_DIAGNOSTIC_THRESHOLD,
   DEFAULT_BASE_URL,
   discoverProductUrl,
   escapeMarkdownCell,
   evaluateBenchmark,
+  extractAccessibilityDiagnostics,
+  extractClsDiagnostics,
   extractJsonLdScripts,
   fetchHtml,
   formatCls,
@@ -831,4 +835,519 @@ test('workflow YAML uses pinned action SHAs, safe env passing, and zero em/en da
     ciYaml.includes('scripts/ops/lighthouse-seo-benchmark.test.mjs'),
     'test file must be registered in .github/workflows/ci.yml'
   );
+});
+
+test('extractClsDiagnostics supports layout-shift-elements, layout-shifts, and cls-culprits-insight', () => {
+  const legacyLhr = {
+    audits: {
+      'layout-shift-elements': {
+        details: {
+          items: [
+            {
+              score: 0.12,
+              node: {
+                selector: 'div.hero > div.cta',
+                snippet: '<div class="cta">',
+                nodeLabel: 'CTA bar',
+              },
+            },
+            {
+              score: 0.412,
+              node: {
+                selector: 'main > section > div > div',
+                snippet: '<div>',
+                nodeLabel: 'Deals workspace',
+              },
+            },
+            {
+              score: 0.412,
+              node: {
+                selector: 'main > section > div > div',
+                snippet: '<div>',
+                nodeLabel: 'Duplicate',
+              },
+            },
+          ],
+        },
+      },
+    },
+  };
+  const legacy = extractClsDiagnostics(legacyLhr);
+  assert.equal(legacy.length, 2);
+  assert.equal(legacy[0].score, 0.412);
+  assert.equal(legacy[0].selector, 'main > section > div > div');
+  assert.equal(legacy[1].score, 0.12);
+
+  const lh13ShiftsLhr = {
+    audits: {
+      'layout-shifts': {
+        details: {
+          items: [
+            {
+              score: 0.601,
+              node: {
+                type: 'node',
+                selector: 'main#main-content > section > div > div',
+                snippet: '<div>',
+                nodeLabel: 'Workspace',
+              },
+            },
+          ],
+        },
+      },
+    },
+  };
+  const lh13 = extractClsDiagnostics(lh13ShiftsLhr);
+  assert.equal(lh13.length, 1);
+  assert.equal(lh13[0].score, 0.601);
+
+  const insightOnlyLhr = {
+    audits: {
+      'cls-culprits-insight': {
+        details: {
+          type: 'list',
+          items: [
+            {
+              type: 'table',
+              items: [
+                {
+                  node: { type: 'text', value: 'Total' },
+                  score: 0.412,
+                },
+                {
+                  node: {
+                    type: 'node',
+                    selector: 'div.hero',
+                    snippet: '<div class="hero">',
+                    nodeLabel: 'Hero',
+                  },
+                  score: 0.412,
+                },
+              ],
+            },
+          ],
+        },
+      },
+    },
+  };
+  const insight = extractClsDiagnostics(insightOnlyLhr);
+  assert.equal(insight.length, 1);
+  assert.equal(insight[0].selector, 'div.hero');
+  assert.equal(insight[0].snippet, '<div class="hero">');
+});
+
+test('extractAccessibilityDiagnostics returns failing weighted audits sorted by weight', () => {
+  const lhr = {
+    categories: {
+      accessibility: {
+        score: 0.97,
+        auditRefs: [
+          { id: 'heading-order', weight: 3 },
+          { id: 'color-contrast', weight: 7 },
+          { id: 'image-alt', weight: 10 },
+          { id: 'manual-check', weight: 0 },
+          { id: 'not-applicable-check', weight: 5 },
+        ],
+      },
+    },
+    audits: {
+      'heading-order': {
+        score: 0,
+        scoreDisplayMode: 'binary',
+        title: 'Heading elements appear in a sequentially-descending order',
+        details: {
+          items: [
+            {
+              node: {
+                selector: 'section > h4',
+                snippet: '<h4>Skipped</h4>',
+                nodeLabel: 'Skipped',
+              },
+            },
+          ],
+        },
+      },
+      'color-contrast': {
+        score: 0,
+        scoreDisplayMode: 'binary',
+        title: 'Background and foreground colors have sufficient contrast',
+        details: {
+          items: [
+            {
+              node: {
+                selector: '#live-coupons span.text-fg-muted',
+                snippet: '<span class="text-[12px] text-fg-muted">',
+                nodeLabel: 'Expires 15/12/2026',
+                explanation: 'Contrast 4.34, expected 4.5:1',
+              },
+            },
+            {
+              node: {
+                selector: '#live-coupons span.text-fg-muted',
+                snippet: '<span class="text-[12px] text-fg-muted">',
+                nodeLabel: 'Duplicate node',
+              },
+            },
+          ],
+        },
+      },
+      'image-alt': {
+        score: 1,
+        scoreDisplayMode: 'binary',
+        title: 'Image elements have alt attributes',
+      },
+      'manual-check': {
+        score: 0,
+        scoreDisplayMode: 'manual',
+        title: 'Manual check',
+      },
+      'not-applicable-check': {
+        score: 0,
+        scoreDisplayMode: 'notApplicable',
+        title: 'Not applicable',
+      },
+    },
+  };
+
+  const failing = extractAccessibilityDiagnostics(lhr);
+  assert.deepEqual(
+    failing.map((a) => a.id),
+    ['color-contrast', 'heading-order']
+  );
+  assert.equal(failing[0].weight, 7);
+  assert.equal(failing[0].items.length, 1);
+  assert.equal(
+    failing[0].items[0].snippet,
+    '<span class="text-[12px] text-fg-muted">'
+  );
+  assert.equal(
+    failing[0].items[0].explanation,
+    'Contrast 4.34, expected 4.5:1'
+  );
+});
+
+test('parseLighthouseReport gates diagnostics on thresholds and formatMarkdownSummary renders them safely', () => {
+  assert.equal(CLS_DIAGNOSTIC_THRESHOLD, 0.05);
+  assert.equal(A11Y_DIAGNOSTIC_THRESHOLD, 100);
+
+  const cleanLhr = {
+    categories: {
+      performance: { score: 1 },
+      accessibility: {
+        score: 1,
+        auditRefs: [{ id: 'color-contrast', weight: 7 }],
+      },
+      'best-practices': { score: 1 },
+      seo: { score: 1 },
+    },
+    audits: {
+      'largest-contentful-paint': { numericValue: 400 },
+      'total-blocking-time': { numericValue: 0 },
+      'cumulative-layout-shift': { numericValue: 0.05 },
+      'first-contentful-paint': { numericValue: 300 },
+      'speed-index': { numericValue: 500 },
+      'layout-shifts': {
+        details: {
+          items: [
+            {
+              score: 0.05,
+              node: { selector: 'div.ok', snippet: '<div>' },
+            },
+          ],
+        },
+      },
+      'color-contrast': {
+        score: 0,
+        scoreDisplayMode: 'binary',
+        title: 'Ignored because category score is 100',
+      },
+    },
+  };
+  const cleanParsed = parseLighthouseReport(cleanLhr);
+  assert.deepEqual(cleanParsed.diagnostics.layoutShiftElements, []);
+  assert.deepEqual(cleanParsed.diagnostics.failingAccessibilityAudits, []);
+
+  const cleanMd = formatMarkdownSummary({
+    baseUrl: 'https://rate.vn',
+    engine: 'lighthouse',
+    generatedAt: '2026-12-14T11:30:00.000Z',
+    warnings: [],
+    routes: [
+      {
+        path: '/deals',
+        url: 'https://rate.vn/deals',
+        seoAudit: analyzeHtmlSeo(
+          GOOD_HTML('https://rate.vn/deals'),
+          'https://rate.vn/deals',
+          200
+        ),
+        runs: [{ formFactor: 'desktop', ...cleanParsed, error: null }],
+      },
+    ],
+  });
+  assert.equal(cleanMd.includes('### Diagnostics'), false);
+
+  const regressedLhr = {
+    categories: {
+      performance: { score: 0.77 },
+      accessibility: {
+        score: 0.97,
+        auditRefs: [{ id: 'color-contrast', weight: 7 }],
+      },
+      'best-practices': { score: 1 },
+      seo: { score: 1 },
+    },
+    audits: {
+      'largest-contentful-paint': { numericValue: 395 },
+      'total-blocking-time': { numericValue: 8.5 },
+      'cumulative-layout-shift': { numericValue: 0.601 },
+      'first-contentful-paint': { numericValue: 300 },
+      'speed-index': { numericValue: 600 },
+      'layout-shifts': {
+        details: {
+          items: [
+            {
+              score: 0.601,
+              node: {
+                selector: 'main#main-content > section > div > div',
+                snippet: '<div data-x="a|b`c\u2014d">',
+              },
+            },
+          ],
+        },
+      },
+      'color-contrast': {
+        score: 0,
+        scoreDisplayMode: 'binary',
+        title: 'Color contrast',
+        details: {
+          items: [
+            {
+              node: {
+                selector: '#live-coupons span.text-fg-muted',
+                snippet: '<span class="text-[12px] text-fg-muted">',
+              },
+            },
+          ],
+        },
+      },
+    },
+  };
+  const regressedParsed = parseLighthouseReport(regressedLhr);
+  assert.equal(regressedParsed.diagnostics.layoutShiftElements.length, 1);
+  assert.equal(regressedParsed.diagnostics.layoutShiftElements[0].score, 0.601);
+  assert.equal(
+    regressedParsed.diagnostics.failingAccessibilityAudits.length,
+    1
+  );
+  assert.equal(
+    regressedParsed.diagnostics.failingAccessibilityAudits[0].id,
+    'color-contrast'
+  );
+
+  const md = formatMarkdownSummary({
+    baseUrl: 'https://rate.vn',
+    engine: 'lighthouse',
+    generatedAt: '2026-12-14T11:30:00.000Z',
+    warnings: [],
+    routes: [
+      {
+        path: '/deals',
+        url: 'https://rate.vn/deals',
+        seoAudit: analyzeHtmlSeo(
+          GOOD_HTML('https://rate.vn/deals'),
+          'https://rate.vn/deals',
+          200
+        ),
+        runs: [{ formFactor: 'desktop', ...regressedParsed, error: null }],
+      },
+    ],
+  });
+  assert.ok(md.includes('### Diagnostics'));
+  assert.ok(md.includes('CLS `0.601` (> 0.05)'));
+  assert.ok(md.includes('main#main-content > section > div > div'));
+  // Backticks neutralized, em-dash replaced with '-', and pipe/backslash preserved inside inline code.
+  assert.ok(md.includes('`<div data-x="a|b\'c-d">`'));
+  assert.ok(md.includes('Accessibility `97` (< 100)'));
+  assert.ok(md.includes('`color-contrast`'));
+  assert.ok(md.includes('<span class="text-[12px] text-fg-muted">'));
+  assert.equal(/[\u2013\u2014]/.test(md), false);
+});
+
+test('diagnostic extractors handle hostile proxies, malformed values, fallbacks, and markdown hardening', () => {
+  const throwingProxy = new Proxy(
+    {},
+    {
+      get() {
+        throw new Error('boom');
+      },
+      getOwnPropertyDescriptor() {
+        throw new Error('boom');
+      },
+    }
+  );
+  assert.deepEqual(extractClsDiagnostics(null), []);
+  assert.deepEqual(extractClsDiagnostics('invalid'), []);
+  assert.deepEqual(extractClsDiagnostics(throwingProxy), []);
+  assert.deepEqual(extractAccessibilityDiagnostics(null), []);
+  assert.deepEqual(extractAccessibilityDiagnostics(throwingProxy), []);
+
+  // Flat cls-culprits-insight table, empty selector -> path fallback, label-only nodes, invalid scores, out-of-bounds cap.
+  const edgeCls = extractClsDiagnostics(
+    {
+      audits: {
+        'cls-culprits-insight': {
+          details: {
+            items: [
+              {
+                score: Number.NaN,
+                node: {
+                  selector: '   ',
+                  path: '1,HTML,1,BODY,2,MAIN',
+                  snippet: '',
+                },
+              },
+              {
+                score: -0.5,
+                node: { nodeLabel: 'Banner A' },
+              },
+              {
+                score: 0.25,
+                node: { nodeLabel: 'Banner B' },
+              },
+              {
+                score: Number.POSITIVE_INFINITY,
+                node: { selector: 'span.text-\\[12px\\]', snippet: '<span>' },
+              },
+            ],
+          },
+        },
+      },
+    },
+    0
+  );
+  assert.equal(edgeCls.length, 4);
+  assert.equal(edgeCls[0].nodeLabel, 'Banner B');
+  assert.equal(edgeCls[0].score, 0.25);
+  assert.ok(edgeCls.some((r) => r.selector === '1,HTML,1,BODY,2,MAIN'));
+  assert.ok(edgeCls.some((r) => r.nodeLabel === 'Banner A'));
+  assert.ok(edgeCls.some((r) => r.selector === 'span.text-\\[12px\\]'));
+
+  // Informative audit ignored, flat rawItem fallback, empty node explanation -> rawItem explanation, non-finite weight -> 0.
+  const edgeA11y = extractAccessibilityDiagnostics({
+    categories: {
+      accessibility: {
+        score: 0.9,
+        auditRefs: [
+          { id: 'informative-audit', weight: 10 },
+          { id: 'link-name', weight: Number.NaN },
+        ],
+      },
+    },
+    audits: {
+      'informative-audit': {
+        score: 0,
+        scoreDisplayMode: 'informative',
+        title: 'Informative only',
+      },
+      'link-name': {
+        score: 0,
+        scoreDisplayMode: 'binary',
+        title: 'Links have discernible text',
+        details: {
+          items: [
+            {
+              selector: 'a.flat-item',
+              snippet: '<a class="flat-item"></a>',
+              explanation: 'Missing accessible name',
+            },
+            {
+              node: { nodeLabel: 'First label-only link' },
+              explanation: 'From rawItem fallback',
+            },
+            {
+              node: { nodeLabel: 'Second label-only link' },
+            },
+          ],
+        },
+      },
+    },
+  });
+  assert.equal(edgeA11y.length, 1);
+  assert.equal(edgeA11y[0].id, 'link-name');
+  assert.equal(edgeA11y[0].weight, 0);
+  assert.equal(edgeA11y[0].items.length, 3);
+  assert.equal(edgeA11y[0].items[0].selector, 'a.flat-item');
+  assert.equal(edgeA11y[0].items[1].nodeLabel, 'First label-only link');
+  assert.equal(edgeA11y[0].items[1].explanation, 'From rawItem fallback');
+  assert.equal(edgeA11y[0].items[2].nodeLabel, 'Second label-only link');
+
+  // Markdown hardening: bracket stripping in formFactor, Tailwind backslash preservation,
+  // empty CLS culprits fallback, (+N more) truncation, and 99.6 rounding consistency.
+  const md = formatMarkdownSummary({
+    baseUrl: 'https://rate.vn',
+    engine: 'lighthouse',
+    generatedAt: '2026-12-14T11:30:00.000Z',
+    warnings: [],
+    routes: [
+      {
+        path: '/deals',
+        url: 'https://rate.vn/deals',
+        seoAudit: analyzeHtmlSeo(
+          GOOD_HTML('https://rate.vn/deals'),
+          'https://rate.vn/deals',
+          200
+        ),
+        runs: [
+          {
+            formFactor: 'desktop](https://evil.com)[x',
+            scores: {
+              performance: 75,
+              accessibility: 97,
+              bestPractices: 100,
+              seo: 100,
+            },
+            metrics: { lcpMs: 400, tbtMs: 5, cls: 0.25 },
+            diagnostics: {
+              layoutShiftElements: [],
+              failingAccessibilityAudits: [
+                {
+                  id: 'color-contrast',
+                  items: [
+                    null,
+                    { selector: 'span.text-\\[12px\\]', snippet: '<span>' },
+                    { nodeLabel: 'Only Label' },
+                    { selector: 'div.third', snippet: '<div class="third">' },
+                  ],
+                },
+              ],
+            },
+            error: null,
+          },
+          {
+            formFactor: 'mobile',
+            scores: {
+              performance: 99,
+              accessibility: 99.6,
+              bestPractices: 100,
+              seo: 100,
+            },
+            metrics: { lcpMs: 500, tbtMs: 0, cls: 0 },
+            diagnostics: {
+              layoutShiftElements: [],
+              failingAccessibilityAudits: [{ id: 'minor', items: [] }],
+            },
+            error: null,
+          },
+        ],
+      },
+    ],
+  });
+  const diagSection = md.slice(md.indexOf('### Diagnostics'));
+  assert.ok(diagSection.includes('no layout-shift elements reported'));
+  assert.ok(diagSection.includes('`span.text-\\[12px\\]`'));
+  assert.ok(diagSection.includes('`Only Label`'));
+  assert.ok(diagSection.includes('(+1 more)'));
+  assert.equal(diagSection.includes('desktop](https://evil.com)'), false);
+  assert.equal(diagSection.includes('Accessibility `100` (< 100)'), false);
 });

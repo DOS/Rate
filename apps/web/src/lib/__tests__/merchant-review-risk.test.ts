@@ -1307,8 +1307,16 @@ async function merchantPagesRiskPriceAndA11ySuite() {
       `${label} must not retain legacy review-risk/trust thresholds or 0 VND fallback`
     );
     if (label === 'merchants/[id]/page.tsx') {
-      const iconTags = src.match(/<Bs[A-Z]\w*[\s\S]*?\/>/g) ?? [];
-      assert.ok(iconTags.length > 0, `${label} must contain react-icons tags`);
+      assert.doesNotMatch(
+        src,
+        /<Bs[A-Z]\w*[\s\S]*?\/>/,
+        `${label} must use RouteUiIcon instead of react-icons tags (#3897)`
+      );
+      const iconTags = src.match(/<RouteUiIcon\b[\s\S]*?\/>/g) ?? [];
+      assert.ok(
+        iconTags.length > 0,
+        `${label} must render RouteUiIcon (#3897)`
+      );
       for (const tag of iconTags) {
         assert.match(
           tag,
