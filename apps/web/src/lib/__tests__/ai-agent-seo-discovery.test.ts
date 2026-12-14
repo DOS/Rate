@@ -190,6 +190,9 @@ async function main() {
     ];
     const expectedPrivateDisallow = [
       '/login',
+      '/register',
+      '/forgot-password',
+      '/two-factor-auth',
       '/account',
       '/admin',
       '/business$',
