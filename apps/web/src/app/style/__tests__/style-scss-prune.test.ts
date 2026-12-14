@@ -14,9 +14,43 @@ const customScssPath = join(scssDir, '_custom.scss');
 const productScssPath = join(scssDir, '_product.scss');
 const themeScssPath = join(scssDir, '_theme.scss');
 const dealRadarListCssPath = join(here, '../deal-radar-list.css');
+const homeCssPath = join(here, '../home.css');
+const responsiveTableCssPath = join(here, '../responsive-table.css');
 const webRoot = join(here, '../../../..');
 const webSrcDir = join(webRoot, 'src');
 const webE2eDir = join(webRoot, 'e2e');
+const exportMenuCssPath = join(
+  webSrcDir,
+  'components/elementary/export-menu.css'
+);
+const imagePlaceholderCssPath = join(
+  webSrcDir,
+  'components/elementary/image-placeholder.css'
+);
+const listSidebarCssPath = join(
+  webSrcDir,
+  'app/[locale]/components/list-sidebar-one.module.css'
+);
+const compareWorkspaceCssPath = join(
+  webSrcDir,
+  'components/compare/CompareWorkspace.module.css'
+);
+const versusExpertBadgeCssPath = join(
+  webSrcDir,
+  'components/compare/versus-expert-badge.css'
+);
+const leaderboardExplorerCssPath = join(
+  webSrcDir,
+  'components/leaderboard/LeaderboardExplorer.module.css'
+);
+const productOffersExplorerCssPath = join(
+  webSrcDir,
+  'components/leaderboard/ProductOffersExplorer.module.css'
+);
+const reviewReportDialogCssPath = join(
+  webSrcDir,
+  'components/reviews/ReviewReportDialog.module.css'
+);
 
 function collectFiles(
   dir: string,
@@ -49,6 +83,22 @@ function main() {
   const productScss = readFileSync(productScssPath, 'utf8');
   const themeScss = readFileSync(themeScssPath, 'utf8');
   const dealRadarListCss = readFileSync(dealRadarListCssPath, 'utf8');
+  const homeCss = readFileSync(homeCssPath, 'utf8');
+  const responsiveTableCss = readFileSync(responsiveTableCssPath, 'utf8');
+  const exportMenuCss = readFileSync(exportMenuCssPath, 'utf8');
+  const imagePlaceholderCss = readFileSync(imagePlaceholderCssPath, 'utf8');
+  const listSidebarCss = readFileSync(listSidebarCssPath, 'utf8');
+  const compareWorkspaceCss = readFileSync(compareWorkspaceCssPath, 'utf8');
+  const versusExpertBadgeCss = readFileSync(versusExpertBadgeCssPath, 'utf8');
+  const leaderboardExplorerCss = readFileSync(
+    leaderboardExplorerCssPath,
+    'utf8'
+  );
+  const productOffersExplorerCss = readFileSync(
+    productOffersExplorerCssPath,
+    'utf8'
+  );
+  const reviewReportDialogCss = readFileSync(reviewReportDialogCssPath, 'utf8');
 
   // 1. Pruned dead ListingHub / unused Bootstrap selectors must stay out of style.scss.
   const prunedSelectors: ReadonlyArray<readonly [string, RegExp]> = [
@@ -126,6 +176,18 @@ function main() {
     ['.nav-dropdown:before', /\.nav-dropdown:before\b/],
     ['slideInDown', /\bslideInDown\b/],
     ['li.list-buttons a', /li\.list-buttons\s*(?:>\s*)?a\b/],
+    ['.search-wrap', /\.search-wrap\b/],
+    ['.hero-header', /\.hero-header\b/],
+    ['.rc-slider-handle', /\.rc-slider-handle\b/],
+    ['.rc-slider-track', /\.rc-slider-track\b/],
+    ['.rate-score-badge-expert', /\.rate-score-badge-expert\b/],
+    ['.rate-wordmark-ink', /\.rate-wordmark-ink\b/],
+    ['.rate-wordmark-light', /\.rate-wordmark-light\b/],
+    ['table thead:focus-within', /table\s+thead:focus-within\b/],
+    [
+      'table thead .rate-compare-head-actions',
+      /table\s+thead\s+\.rate-compare-head-actions\b/,
+    ],
   ];
 
   for (const [label, pattern] of prunedSelectors) {
@@ -170,6 +232,12 @@ function main() {
     ['.visually-hidden-focusable', /\.visually-hidden-focusable\b/],
     ['.rate-radar-platform', /\.rate-radar-platform\b/],
     ['.rate-pdv-score', /\.rate-pdv-score\b/],
+    ['.rate-export-menu', /\.rate-export-menu\b/],
+    ['.rate-remove-target', /\.rate-remove-target\b/],
+    ['.rate-remove-dot', /\.rate-remove-dot\b/],
+    ['.rate-score-badge-expert', /\.rate-score-badge-expert\b/],
+    ['.rate-tap-link', /\.rate-tap-link\b/],
+    ['.rate-image-placeholder', /\.rate-image-placeholder\b/],
   ];
   for (const [label, pattern] of prunedCustomSelectors) {
     assert.doesNotMatch(
@@ -203,6 +271,8 @@ function main() {
       '.rate-rv-criteria-grid.is-single',
       /\.rate-rv-criteria-grid\s*\{[^}]*&\.is-single\b|\.rate-rv-criteria-grid\.is-single\b/,
     ],
+    ['.rate-report-dialog', /\.rate-report-dialog\b/],
+    ['.rate-report-option', /\.rate-report-option\b/],
   ];
   for (const [label, pattern] of prunedProductSelectors) {
     assert.doesNotMatch(
@@ -255,6 +325,7 @@ function main() {
     ['.btn-outline-danger', /\.btn-outline-danger\b/],
     ['.btn-warning', /\.btn-warning\b/],
     ['.btn-outline-light', /\.btn-outline-light\b/],
+    ['.rate-score-badge-expert', /\.rate-score-badge-expert\b/],
   ];
   for (const [label, pattern] of prunedThemeSelectors) {
     assert.doesNotMatch(
@@ -264,31 +335,19 @@ function main() {
     );
   }
 
-  // 2. Essential base rules, active table/compare controls, navbar, hero, and .rate-* rules remain intact.
+  // 2. Essential base rules, navbar, hero banner, and .rate-* rules remain intact in style.scss.
   const requiredPatterns: ReadonlyArray<readonly [string, RegExp]> = [
     ['body rule', /^body\s*\{/m],
     ['p rule', /^p\s*\{/m],
     ['::placeholder rule', /::placeholder\s*\{/],
-    ['.search-wrap rule', /^\.search-wrap\s*\{/m],
     ['.header rule', /^\.header\s*\{/m],
     ['.navigation rule', /^\.navigation\s*\{/m],
     ['.nav-menu rule', /^\.nav-menu\s*\{/m],
     ['.mobile_nav rule', /\.mobile_nav\s+ul\s*\{/],
     ['.hero-banner rule', /^\.hero-banner\s*\{/m],
-    ['.hero-header rule', /^\.hero-header\s*\{/m],
-    ['table thead:focus-within', /table\s+thead:focus-within\s*\{/],
-    [
-      'table thead .rate-compare-head-actions',
-      /table\s+thead\s+\.rate-compare-head-actions\s*\{/,
-    ],
     ['.rate-card rule', /^\.rate-card\s*\{/m],
     ['.rate-scoreboard-dark rule', /^\.rate-scoreboard-dark\s*\{/m],
     ['.rate-wordmark rule', /^\.rate-wordmark\s*\{/m],
-    ['.rate-wordmark-ink rule', /^\.rate-wordmark-ink\s*\{/m],
-    ['.rate-wordmark-light rule', /^\.rate-wordmark-light\s*\{/m],
-    ['.rc-slider-handle rule', /^\.rc-slider-handle\s*\{/m],
-    ['.rc-slider-track rule', /^\.rc-slider-track,/m],
-    ['.rc-slider-handle-dragging rule', /^\.rc-slider-handle-dragging\s*\{/m],
     [':focus-visible rule', /:focus-visible\s*\{/],
   ];
 
@@ -313,10 +372,13 @@ function main() {
   }
 
   for (const [label, pattern] of [
-    ['.rate-export-menu', /^\.rate-export-menu\s*\{/m],
     [
       '.rate-surface-dark .rate-chip-btn.is-active',
       /^\.rate-surface-dark\s+\.rate-chip-btn\.is-active\s*\{/m,
+    ],
+    [
+      '.rate-badge-stars .rate-stars-value',
+      /^\.rate-badge-stars\s+\.rate-stars-value\s*\{/m,
     ],
   ] as const) {
     assert.match(
@@ -329,6 +391,137 @@ function main() {
     dealRadarListCss,
     /^\.rate-radar-list:empty\s*\{/m,
     'deal-radar-list.css must preserve .rate-radar-list:empty rule (route-scoped in DOS/Rate#4026)'
+  );
+
+  // 2b. Relocated route/component-scoped CSS blocks live in their owning stylesheets (DOS/Rate#4046).
+  for (const [fileLabel, src, selectorLabel, pattern] of [
+    ['home.css', homeCss, '.search-wrap', /^\.search-wrap\s*\{/m],
+    ['home.css', homeCss, '.hero-header', /^\.hero-header\s*\{/m],
+    [
+      'responsive-table.css',
+      responsiveTableCss,
+      'table thead:focus-within',
+      /table\s+thead:focus-within\s*\{/,
+    ],
+    [
+      'responsive-table.css',
+      responsiveTableCss,
+      'table thead .rate-compare-head-actions',
+      /table\s+thead\s+\.rate-compare-head-actions\s*\{/,
+    ],
+    [
+      'responsive-table.css',
+      responsiveTableCss,
+      'attr(data-label)',
+      /content:\s*attr\(data-label\);/,
+    ],
+    [
+      'export-menu.css',
+      exportMenuCss,
+      '.rate-export-menu',
+      /^\.rate-export-menu\s*\{/m,
+    ],
+    [
+      'export-menu.css',
+      exportMenuCss,
+      '.rate-export-menu-list',
+      /^\.rate-export-menu-list\s*\{/m,
+    ],
+    [
+      'image-placeholder.css',
+      imagePlaceholderCss,
+      '.rate-image-placeholder',
+      /^\.rate-image-placeholder\s*\{/m,
+    ],
+    [
+      'list-sidebar-one.module.css',
+      listSidebarCss,
+      '.form :global(.rc-slider-handle)',
+      /\.form\s+:global\(\.rc-slider-handle\)\s*\{/,
+    ],
+    [
+      'list-sidebar-one.module.css',
+      listSidebarCss,
+      '.form :global(.rc-slider-track)',
+      /\.form\s+:global\(\.rc-slider-track\),/,
+    ],
+    [
+      'list-sidebar-one.module.css',
+      listSidebarCss,
+      '.form :global(.rc-slider-handle-dragging)',
+      /\.form\s+:global\(\.rc-slider-handle-dragging\)\s*\{/,
+    ],
+    [
+      'list-sidebar-one.module.css',
+      listSidebarCss,
+      '.form :global(.rc-slider-handle:focus-visible)',
+      /\.form\s+:global\(\.rc-slider-handle:focus-visible\)\s*\{/,
+    ],
+    [
+      'CompareWorkspace.module.css',
+      compareWorkspaceCss,
+      '.removeTarget',
+      /^\.removeTarget\s*\{/m,
+    ],
+    [
+      'CompareWorkspace.module.css',
+      compareWorkspaceCss,
+      '.removeDot',
+      /^\.removeDot\s*\{/m,
+    ],
+    [
+      'versus-expert-badge.css',
+      versusExpertBadgeCss,
+      '.rate-score-badge-expert',
+      /^\.rate-score-badge-expert\s*\{/m,
+    ],
+    [
+      'LeaderboardExplorer.module.css',
+      leaderboardExplorerCss,
+      '.podiumCard :global(.rate-tap-link)',
+      /\.podiumCard\s+:global\(\.rate-tap-link\),/,
+    ],
+    [
+      'LeaderboardExplorer.module.css',
+      leaderboardExplorerCss,
+      '.rankedRow :global(.rate-tap-link)',
+      /\.rankedRow\s+:global\(\.rate-tap-link\)\s*\{/,
+    ],
+    [
+      'ProductOffersExplorer.module.css',
+      productOffersExplorerCss,
+      '.tbl :global(.rate-tap-link)',
+      /\.tbl\s+:global\(\.rate-tap-link\)\s*\{/,
+    ],
+    [
+      'ReviewReportDialog.module.css',
+      reviewReportDialogCss,
+      '.dialog',
+      /^\.dialog\s*\{/m,
+    ],
+    [
+      'ReviewReportDialog.module.css',
+      reviewReportDialogCss,
+      '.option',
+      /^\.option\s*\{/m,
+    ],
+    [
+      'ReviewReportDialog.module.css',
+      reviewReportDialogCss,
+      '.option.optionSelected',
+      /^\.option\.optionSelected\s*\{/m,
+    ],
+  ] as const) {
+    assert.match(
+      src,
+      pattern,
+      `${fileLabel} must preserve relocated rule ${selectorLabel} (DOS/Rate#4046)`
+    );
+  }
+  assert.equal(
+    /border-radius\s*:\s*999px/.test(reviewReportDialogCss),
+    false,
+    'ReviewReportDialog.module.css must contain zero border-radius: 999px rules'
   );
 
   for (const [label, pattern] of [
@@ -388,15 +581,15 @@ function main() {
   const compiledBytes = Buffer.byteLength(compiled.css, 'utf8');
   const compiledProductBytes = Buffer.byteLength(compiledProduct.css, 'utf8');
   assert.ok(
-    compiledBytes > 10000 && compiledBytes <= 27500,
-    `compiled style.scss (${compiledBytes} B) must stay non-empty and under route-scoped ceiling (27,500 B vs 36,000 B pre-#4026, 44,788 B pre-#3893, and 69,728 B pre-#3869)`
+    compiledBytes > 10000 && compiledBytes <= 22500,
+    `compiled style.scss (${compiledBytes} B) must stay non-empty and under route-scoped ceiling (22,500 B vs 27,500 B pre-#4046, 36,000 B pre-#4026, 44,788 B pre-#3893, and 69,728 B pre-#3869)`
   );
   assert.ok(
-    compiledProductBytes > 5000 && compiledProductBytes <= 19000,
-    `compiled product.scss (${compiledProductBytes} B) must stay non-empty and under ceiling (19,000 B vs 20,767 B pre-#3909)`
+    compiledProductBytes > 5000 && compiledProductBytes <= 18100,
+    `compiled product.scss (${compiledProductBytes} B) must stay non-empty and under ceiling (18,100 B vs 19,000 B pre-#4046 and 20,767 B pre-#3909)`
   );
   const prunedCompiledRe =
-    /spinner-border|slideInDown|\.nav-dropdown\s+\.nav-dropdown|\.nav-dropdown:before|li\.list-buttons\s+a|\.heroSearch|\.mobSearch|\.single-border|\.side-border|\.form-group|\.form-border|\.form-control|\.form-select|\.form-check|\.mt-n3|\.start-50|\.card-header|\.card-body|\.text-sm|\.text-md|\.text-muted|\.text-truncate|\.ps-5|\.me-1|\.border-start-0|\.border-end-0|\.col-xl|\.modal-lg|\.modal-xl|\.modal-content|\.fs-1|\.fs-2|\.inline-top-filter-wrap|\.container-fluid|\.container(?=[{.,:[ >~+])|\.btn(?=[{.,:[ >~+])|\.btn-sm|\.btn-light|\.btn-outline-dark|\.btn-outline-light|\.bg-white(?=[{.,:[ >~+])|\.table(?=[{.,:[ >~+])|\.table-light|\.visually-hidden-focusable|\.offcanvas|\.largeshow|\.nav-dropdown-left|\.rate-catalog-toolbar-label|\.rate-catalog-toolbar-vs|\.rate-pdv-variants|\.rate-report-dialog-close|\.rate-report-dialog-backdrop|\.rate-pdv-score-value|\.rate-pdv-score-sub|\.rate-radar-platform|\.rate-rv-summary-main|\.rate-rv-overall|\.rate-rv-rows|\.rate-rv-row(?=[{.,:[ >~+])|\.rate-rv-row-label|\.rate-rv-criteria-note|\.rate-rv-crit-value|\.rate-rv-inline-value|\.rate-pdv-tag(?=[{.,:[ >~+])|\.rate-rehub-total-tile(?=[{.,:[ >~+])|\.rate-rv-big(?=[{.,:[ >~+])|\.rate-rv-big-den(?=[{.,:[ >~+])|\.rate-rv-criteria-grid\.is-single(?=[{.,:[ >~+])|\.logo\b/;
+    /spinner-border|slideInDown|\.nav-dropdown\s+\.nav-dropdown|\.nav-dropdown:before|li\.list-buttons\s+a|\.heroSearch|\.mobSearch|\.single-border|\.side-border|\.form-group|\.form-border|\.form-control|\.form-select|\.form-check|\.mt-n3|\.start-50|\.card-header|\.card-body|\.text-sm|\.text-md|\.text-muted|\.text-truncate|\.ps-5|\.me-1|\.border-start-0|\.border-end-0|\.col-xl|\.modal-lg|\.modal-xl|\.modal-content|\.fs-1|\.fs-2|\.inline-top-filter-wrap|\.container-fluid|\.container(?=[{.,:[ >~+])|\.btn(?=[{.,:[ >~+])|\.btn-sm|\.btn-light|\.btn-outline-dark|\.btn-outline-light|\.bg-white(?=[{.,:[ >~+])|\.table(?=[{.,:[ >~+])|\.table-light|\.visually-hidden-focusable|\.offcanvas|\.largeshow|\.nav-dropdown-left|\.rate-catalog-toolbar-label|\.rate-catalog-toolbar-vs|\.rate-pdv-variants|\.rate-report-dialog-close|\.rate-report-dialog-backdrop|\.rate-pdv-score-value|\.rate-pdv-score-sub|\.rate-radar-platform|\.rate-rv-summary-main|\.rate-rv-overall|\.rate-rv-rows|\.rate-rv-row(?=[{.,:[ >~+])|\.rate-rv-row-label|\.rate-rv-criteria-note|\.rate-rv-crit-value|\.rate-rv-inline-value|\.rate-pdv-tag(?=[{.,:[ >~+])|\.rate-rehub-total-tile(?=[{.,:[ >~+])|\.rate-rv-big(?=[{.,:[ >~+])|\.rate-rv-big-den(?=[{.,:[ >~+])|\.rate-rv-criteria-grid\.is-single(?=[{.,:[ >~+])|\.logo\b|\.rate-wordmark-ink\b|\.rate-wordmark-light\b|\.rate-report-dialog\b|\.rate-report-option\b/;
   for (const [label, css] of [
     ['style.scss', compiled.css],
     ['product.scss', compiledProduct.css],
@@ -408,6 +601,11 @@ function main() {
       `compiled ${label} must omit pruned selectors`
     );
   }
+  assert.doesNotMatch(
+    compiled.css,
+    /\.search-wrap\b|\.rc-slider-handle\b|\.rc-slider-track\b|\.rate-export-menu\b|\.rate-score-badge-expert\b|\.rate-remove-target\b|\.rate-remove-dot\b|\.rate-tap-link\b|\.rate-image-placeholder\b|table\s+thead\b/,
+    'compiled global style.scss must omit route/component-scoped selectors relocated in DOS/Rate#4046'
+  );
 
   const styleScssNoComments = styleScss
     .replace(/\/\*[\s\S]*?\*\//g, '')

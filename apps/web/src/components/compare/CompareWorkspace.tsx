@@ -115,6 +115,7 @@ import {
   isStickyHeaderInRange,
   sliceProgressiveSpecGroups,
 } from './compare-v5-helpers';
+import '@/app/style/responsive-table.css';
 import styles from './CompareWorkspace.module.css';
 import {
   computeWatchlistTargetPrice,
@@ -4159,8 +4160,7 @@ export default function CompareWorkspace({
     "relative h-[24px] w-[44px] shrink-0 cursor-pointer appearance-none rounded-[9999px] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface transition-colors before:absolute before:top-[3px] before:left-[3px] before:h-[16px] before:w-[16px] before:rounded-[50%] before:bg-fg-secondary before:transition-transform before:content-[''] checked:border-brand checked:bg-brand checked:before:translate-x-[20px] checked:before:bg-brand-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring";
   const removeBtnCls =
     'inline-flex min-h-[44px] min-w-[44px] shrink-0 cursor-pointer items-center justify-center rounded-[var(--rate-radius-btn)] border-[0px] bg-[transparent] p-[0px] text-fg-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring';
-  const removeDotCls =
-    'rate-remove-dot inline-flex h-[24px] w-[24px] items-center justify-center rounded-[50%] text-[14px] leading-none';
+  const removeDotCls = `rate-remove-dot ${styles.removeDot} inline-flex h-[24px] w-[24px] items-center justify-center rounded-[50%] text-[14px] leading-none`;
   const tdBaseCls =
     'border-[1px] border-solid border-border-subtle px-[12px] py-[10px] text-left align-middle text-[13px]';
   const tdLabelCls = `${tdBaseCls} bg-elevated text-left! font-semibold text-fg-secondary`;
@@ -5395,7 +5395,7 @@ export default function CompareWorkspace({
                       <button
                         type="button"
                         onClick={() => handleRemoveProduct(p.slug)}
-                        className={`rate-remove-target ${removeBtnCls}`}
+                        className={`rate-remove-target ${styles.removeTarget} ${removeBtnCls}`}
                         title={t('removeDeviceTitle')}
                         aria-label={t('removeDeviceAria', { name: p.name })}
                       >
@@ -5652,7 +5652,7 @@ export default function CompareWorkspace({
                                   <button
                                     type="button"
                                     onClick={() => handleRemoveProduct(p.slug)}
-                                    className={`rate-remove-target ${styles.desktopRemoveBtn}`}
+                                    className={`rate-remove-target ${styles.removeTarget} ${styles.desktopRemoveBtn}`}
                                     title={t('removeDeviceTitle')}
                                     aria-label={t('removeDeviceAria', {
                                       name: p.name,

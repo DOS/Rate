@@ -697,3 +697,28 @@
     }
   }
 }
+
+/* Unlayered compare remove button 44x44px hit area and 24px visual circle
+   (moved from global _custom.scss in DOS/Rate#4046; unlayered to keep
+   44x44px touch target precedence over layered .desktopRemoveBtn). */
+.removeTarget {
+  min-width: 44px;
+  min-height: 44px;
+  line-height: 1;
+}
+
+.removeDot {
+  width: 24px;
+  height: 24px;
+  border: 1px solid #6c757d;
+  color: #6c757d;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.removeTarget:hover .removeDot,
+.removeTarget:focus-visible .removeDot {
+  background-color: #6c757d;
+  color: #ffffff;
+}

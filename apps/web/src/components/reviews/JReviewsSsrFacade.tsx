@@ -1,3 +1,4 @@
+import '@/components/elementary/export-menu.css';
 import React, { useId } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import { CatalogUiIcon } from '@/components/elementary/CatalogUiIcon';

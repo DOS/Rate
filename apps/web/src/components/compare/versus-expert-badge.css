@@ -1,0 +1,31 @@
+/* Expert source badge scoped to versus scoreboard components
+   (moved from global style.scss, _custom.scss, and _theme.scss in DOS/Rate#4046). */
+.rate-score-badge-expert {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.25rem 0.6rem;
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: #3730a3;
+  background-color: #eef2ff;
+  border: 1px solid #c7d2fe;
+  border-radius: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.rate-score-badge-expert .rate-stars-value {
+  color: inherit;
+}
+
+.rate-surface-dark .rate-score-badge-expert {
+  color: var(--rate-ink-expert);
+  background-color: var(--rate-score-expert-bg);
+  border-color: #6366f1;
+}
+
+:root[data-bs-theme='dark'] .rate-score-badge-expert {
+  color: var(--rate-ink-expert);
+  background-color: var(--rate-score-expert-bg);
+  border-color: rgba(129, 140, 248, 0.35);
+}

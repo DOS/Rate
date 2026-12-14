@@ -1,5 +1,6 @@
 'use client';
 
+import './export-menu.css';
 import type { ReactNode, SyntheticEvent } from 'react';
 import { CatalogUiIcon } from '@/components/elementary/CatalogUiIcon';
 import { buttonVariants } from '@/components/ui/button';

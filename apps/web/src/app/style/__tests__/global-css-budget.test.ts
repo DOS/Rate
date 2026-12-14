@@ -21,9 +21,26 @@ const customPartialPath = join(scssDir, '_custom.scss');
 const homeCssPath = join(styleDir, 'home.css');
 const categoryGridCssPath = join(styleDir, 'category-grid.css');
 const dealRadarListCssPath = join(styleDir, 'deal-radar-list.css');
+const responsiveTableCssPath = join(styleDir, 'responsive-table.css');
 const productCardCssPath = join(
   webSrcDir,
   'components/product/product-card.css'
+);
+const exportMenuCssPath = join(
+  webSrcDir,
+  'components/elementary/export-menu.css'
+);
+const imagePlaceholderCssPath = join(
+  webSrcDir,
+  'components/elementary/image-placeholder.css'
+);
+const versusExpertBadgeCssPath = join(
+  webSrcDir,
+  'components/compare/versus-expert-badge.css'
+);
+const reviewReportDialogCssPath = join(
+  webSrcDir,
+  'components/reviews/ReviewReportDialog.module.css'
 );
 const tailwindCssPath = join(styleDir, 'tailwind.css');
 const homePagePath = join(webSrcDir, 'app/[locale]/page.tsx');
@@ -47,6 +64,64 @@ const productMessagesPath = join(
 const smartphonesPagePath = join(
   webSrcDir,
   'app/[locale]/smartphones/page.tsx'
+);
+const merchantsDetailPagePath = join(
+  webSrcDir,
+  'app/[locale]/merchants/[id]/page.tsx'
+);
+const developersPagePath = join(webSrcDir, 'app/[locale]/developers/page.tsx');
+const compareWorkspacePath = join(
+  webSrcDir,
+  'components/compare/CompareWorkspace.tsx'
+);
+const deepInspectSsrFacadePath = join(
+  webSrcDir,
+  'components/inspect/DeepInspectSsrFacade.tsx'
+);
+const productOffersExplorerPath = join(
+  webSrcDir,
+  'components/leaderboard/ProductOffersExplorer.tsx'
+);
+const exportMenuPath = join(webSrcDir, 'components/elementary/ExportMenu.tsx');
+const categoryCatalogToolbarPath = join(
+  webSrcDir,
+  'components/leaderboard/CategoryCatalogToolbar.tsx'
+);
+const jReviewsSsrFacadePath = join(
+  webSrcDir,
+  'components/reviews/JReviewsSsrFacade.tsx'
+);
+const imagePlaceholderPath = join(
+  webSrcDir,
+  'components/elementary/ImagePlaceholder.tsx'
+);
+const versusScoreboardSsrFacadePath = join(
+  webSrcDir,
+  'components/compare/VersusScoreboardSsrFacade.tsx'
+);
+const versusInteractiveScoreboardPath = join(
+  webSrcDir,
+  'components/compare/VersusInteractiveScoreboard.tsx'
+);
+const reviewReportDialogPath = join(
+  webSrcDir,
+  'components/reviews/ReviewReportDialog.tsx'
+);
+const listSidebarCssPath = join(
+  webSrcDir,
+  'app/[locale]/components/list-sidebar-one.module.css'
+);
+const compareWorkspaceCssPath = join(
+  webSrcDir,
+  'components/compare/CompareWorkspace.module.css'
+);
+const leaderboardExplorerCssPath = join(
+  webSrcDir,
+  'components/leaderboard/LeaderboardExplorer.module.css'
+);
+const productOffersExplorerCssPath = join(
+  webSrcDir,
+  'components/leaderboard/ProductOffersExplorer.module.css'
 );
 
 function collectNonTestSourceFiles(dir: string): string[] {
@@ -74,7 +149,7 @@ function hasCompiledSelector(css: string, selector: string): boolean {
   return new RegExp(`${escaped}(?![a-zA-Z0-9_-])`).test(css);
 }
 
-describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, #4026)', () => {
+describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, #4026, #4046)', () => {
   it('configures Turbopack graph cssChunking tuned against overshipping and micro-chunks (strict on webpack)', () => {
     const nextConfig = readFileSync(nextConfigPath, 'utf8');
     const nextConfigNoComments = nextConfig
@@ -122,6 +197,30 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
     );
     const dealFinderSsrFacade = readFileSync(dealFinderSsrFacadePath, 'utf8');
     const dealFinderWorkspace = readFileSync(dealFinderWorkspacePath, 'utf8');
+    const compareWorkspace = readFileSync(compareWorkspacePath, 'utf8');
+    const deepInspectSsrFacade = readFileSync(deepInspectSsrFacadePath, 'utf8');
+    const productOffersExplorer = readFileSync(
+      productOffersExplorerPath,
+      'utf8'
+    );
+    const merchantsDetailPage = readFileSync(merchantsDetailPagePath, 'utf8');
+    const developersPage = readFileSync(developersPagePath, 'utf8');
+    const exportMenu = readFileSync(exportMenuPath, 'utf8');
+    const categoryCatalogToolbar = readFileSync(
+      categoryCatalogToolbarPath,
+      'utf8'
+    );
+    const jReviewsSsrFacade = readFileSync(jReviewsSsrFacadePath, 'utf8');
+    const imagePlaceholder = readFileSync(imagePlaceholderPath, 'utf8');
+    const versusScoreboardSsrFacade = readFileSync(
+      versusScoreboardSsrFacadePath,
+      'utf8'
+    );
+    const versusInteractiveScoreboard = readFileSync(
+      versusInteractiveScoreboardPath,
+      'utf8'
+    );
+    const reviewReportDialog = readFileSync(reviewReportDialogPath, 'utf8');
 
     assert.match(
       homePage,
@@ -173,6 +272,76 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
       /import\s+['"]@\/app\/style\/deal-radar-list\.css['"]\s*;/,
       'DealFinderWorkspace.tsx must import route-scoped deal-radar-list.css'
     );
+    assert.match(
+      compareWorkspace,
+      /import\s+['"]@\/app\/style\/responsive-table\.css['"]\s*;/,
+      'CompareWorkspace.tsx must import route-scoped responsive-table.css'
+    );
+    assert.match(
+      deepInspectSsrFacade,
+      /import\s+['"]@\/app\/style\/responsive-table\.css['"]\s*;/,
+      'DeepInspectSsrFacade.tsx must import route-scoped responsive-table.css'
+    );
+    assert.match(
+      productOffersExplorer,
+      /import\s+['"]@\/app\/style\/responsive-table\.css['"]\s*;/,
+      'ProductOffersExplorer.tsx must import route-scoped responsive-table.css'
+    );
+    assert.match(
+      merchantsDetailPage,
+      /import\s+['"]@\/app\/style\/responsive-table\.css['"]\s*;/,
+      'merchants/[id]/page.tsx must import route-scoped responsive-table.css'
+    );
+    assert.match(
+      developersPage,
+      /import\s+['"]@\/app\/style\/responsive-table\.css['"]\s*;/,
+      'developers/page.tsx must import route-scoped responsive-table.css'
+    );
+    assert.match(
+      exportMenu,
+      /import\s+['"]\.\/export-menu\.css['"]\s*;/,
+      'ExportMenu.tsx must import component-scoped export-menu.css'
+    );
+    assert.match(
+      deepInspectSsrFacade,
+      /import\s+['"]@\/components\/elementary\/export-menu\.css['"]\s*;/,
+      'DeepInspectSsrFacade.tsx must import component-scoped export-menu.css'
+    );
+    assert.match(
+      categoryCatalogToolbar,
+      /import\s+['"]@\/components\/elementary\/export-menu\.css['"]\s*;/,
+      'CategoryCatalogToolbar.tsx must import component-scoped export-menu.css'
+    );
+    assert.match(
+      jReviewsSsrFacade,
+      /import\s+['"]@\/components\/elementary\/export-menu\.css['"]\s*;/,
+      'JReviewsSsrFacade.tsx must import component-scoped export-menu.css'
+    );
+    assert.match(
+      smartphonesPage,
+      /import\s+['"]@\/components\/elementary\/export-menu\.css['"]\s*;/,
+      'smartphones/page.tsx must import component-scoped export-menu.css'
+    );
+    assert.match(
+      imagePlaceholder,
+      /import\s+['"]\.\/image-placeholder\.css['"]\s*;/,
+      'ImagePlaceholder.tsx must import component-scoped image-placeholder.css'
+    );
+    assert.match(
+      versusScoreboardSsrFacade,
+      /import\s+['"]\.\/versus-expert-badge\.css['"]\s*;/,
+      'VersusScoreboardSsrFacade.tsx must import component-scoped versus-expert-badge.css'
+    );
+    assert.match(
+      versusInteractiveScoreboard,
+      /import\s+['"]\.\/versus-expert-badge\.css['"]\s*;/,
+      'VersusInteractiveScoreboard.tsx must import component-scoped versus-expert-badge.css'
+    );
+    assert.match(
+      reviewReportDialog,
+      /import\s+\w+\s+from\s+['"]\.\/ReviewReportDialog\.module\.css['"]\s*;/,
+      'ReviewReportDialog.tsx must import component-scoped ReviewReportDialog.module.css'
+    );
 
     const homeImportRe = /import\s+['"][^'"]*(?:\/style|\.)\/home\.css['"]\s*;/;
     const productImportRe =
@@ -185,6 +354,15 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
       /import\s+['"][^'"]*(?:\/style|\.)\/category-grid\.css['"]\s*;/;
     const dealRadarListImportRe =
       /import\s+['"][^'"]*(?:\/style|\.)\/deal-radar-list\.css['"]\s*;/;
+    const responsiveTableImportRe =
+      /import\s+['"][^'"]*(?:\/style|\.)\/responsive-table\.css['"]\s*;/;
+    const exportMenuImportRe = /import\s+['"][^'"]*\/export-menu\.css['"]\s*;/;
+    const imagePlaceholderImportRe =
+      /import\s+['"][^'"]*\/image-placeholder\.css['"]\s*;/;
+    const versusExpertBadgeImportRe =
+      /import\s+['"][^'"]*\/versus-expert-badge\.css['"]\s*;/;
+    const reviewReportDialogImportRe =
+      /import\s+(?:\w+\s+from\s+)?['"][^'"]*\/ReviewReportDialog\.module\.css['"]\s*;/;
 
     const categoryGridOwners = new Set([
       homePagePath,
@@ -195,6 +373,24 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
       smartphonesPagePath,
       dealFinderSsrFacadePath,
       dealFinderWorkspacePath,
+    ]);
+    const responsiveTableOwners = new Set([
+      compareWorkspacePath,
+      deepInspectSsrFacadePath,
+      productOffersExplorerPath,
+      merchantsDetailPagePath,
+      developersPagePath,
+    ]);
+    const exportMenuOwners = new Set([
+      exportMenuPath,
+      deepInspectSsrFacadePath,
+      categoryCatalogToolbarPath,
+      jReviewsSsrFacadePath,
+      smartphonesPagePath,
+    ]);
+    const versusExpertBadgeOwners = new Set([
+      versusScoreboardSsrFacadePath,
+      versusInteractiveScoreboardPath,
     ]);
 
     for (const filePath of collectNonTestSourceFiles(webSrcDir)) {
@@ -242,6 +438,41 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
           `${rel} must not duplicate the deal-radar-list.css route import`
         );
       }
+      if (!responsiveTableOwners.has(filePath)) {
+        assert.doesNotMatch(
+          src,
+          responsiveTableImportRe,
+          `${rel} must not duplicate the responsive-table.css route import`
+        );
+      }
+      if (!exportMenuOwners.has(filePath)) {
+        assert.doesNotMatch(
+          src,
+          exportMenuImportRe,
+          `${rel} must not duplicate the export-menu.css component import`
+        );
+      }
+      if (filePath !== imagePlaceholderPath) {
+        assert.doesNotMatch(
+          src,
+          imagePlaceholderImportRe,
+          `${rel} must not duplicate the image-placeholder.css component import`
+        );
+      }
+      if (!versusExpertBadgeOwners.has(filePath)) {
+        assert.doesNotMatch(
+          src,
+          versusExpertBadgeImportRe,
+          `${rel} must not duplicate the versus-expert-badge.css component import`
+        );
+      }
+      if (filePath !== reviewReportDialogPath) {
+        assert.doesNotMatch(
+          src,
+          reviewReportDialogImportRe,
+          `${rel} must not duplicate the ReviewReportDialog.module.css component import`
+        );
+      }
     }
   });
 
@@ -250,8 +481,8 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
     const bytes = Buffer.byteLength(compiled, 'utf8');
 
     assert.ok(
-      bytes > 10_000 && bytes <= 27_500,
-      `global compiled style.scss (${bytes} B) must stay <= 27,500 B (down from 36,000 B before #4026, 44,788 B before #3893, and 69,728 B before #3869)`
+      bytes > 10_000 && bytes <= 22_500,
+      `global compiled style.scss (${bytes} B) must stay <= 22,500 B (down from 27,500 B before #4046, 36,000 B before #4026, 44,788 B before #3893, and 69,728 B before #3869)`
     );
 
     for (const selector of [
@@ -287,6 +518,18 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
       '.rate-category-card-title',
       '.rate-merchant-card',
       '.rate-review-card',
+      '.rate-export-menu',
+      '.rate-export-menu-list',
+      '.rc-slider-handle',
+      '.rc-slider-track',
+      '.search-wrap',
+      '.rate-score-badge-expert',
+      '.rate-remove-target',
+      '.rate-remove-dot',
+      '.rate-wordmark-ink',
+      '.rate-wordmark-light',
+      '.rate-tap-link',
+      '.rate-image-placeholder',
     ]) {
       assert.equal(
         hasCompiledSelector(compiled, selector),
@@ -297,8 +540,8 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
 
     // Shared cross-route rules kept in _custom.scss must stay in global style.scss.
     for (const shared of [
-      '.rate-export-menu',
       '.rate-surface-dark .rate-chip-btn.is-active',
+      '.rate-badge-stars .rate-stars-value',
     ]) {
       assert.equal(
         hasCompiledSelector(compiled, shared),
@@ -427,8 +670,8 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
     }).css;
     const productBytes = Buffer.byteLength(productCompiled, 'utf8');
     assert.ok(
-      productBytes > 5_000 && productBytes <= 19_000,
-      `compiled product.scss (${productBytes} B) must stay <= 19,000 B (down from 20,767 B before #3909)`
+      productBytes > 5_000 && productBytes <= 18_100,
+      `compiled product.scss (${productBytes} B) must stay <= 18,100 B (down from 19,000 B before #4046 and 20,767 B before #3909)`
     );
     for (const active of [
       '.rate-pdv-media',
@@ -448,6 +691,8 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
       '.rate-rv-big',
       '.rate-rv-big-den',
       '.rate-rv-criteria-grid.is-single',
+      '.rate-report-dialog',
+      '.rate-report-option',
     ]) {
       assert.equal(
         hasCompiledSelector(productCompiled, pruned),
@@ -487,6 +732,112 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
       /(?:^|[{},;])section(?=[,{])/,
       'compiled catalog.scss must not emit an unlayered section rule'
     );
+
+    const scopedStylesheets: ReadonlyArray<{
+      label: string;
+      path: string;
+      minBytes: number;
+      maxBytes: number;
+      activeSelectors: ReadonlyArray<string>;
+    }> = [
+      {
+        label: 'responsive-table.css',
+        path: responsiveTableCssPath,
+        minBytes: 200,
+        maxBytes: 1_500,
+        activeSelectors: [
+          'table thead:focus-within',
+          'table thead .rate-compare-head-actions',
+          'attr(data-label)',
+        ],
+      },
+      {
+        label: 'export-menu.css',
+        path: exportMenuCssPath,
+        minBytes: 300,
+        maxBytes: 2_000,
+        activeSelectors: [
+          '.rate-export-menu',
+          '.rate-export-menu-list',
+          '.rate-export-menu-list button',
+          '.rate-surface-dark .rate-export-menu-list',
+        ],
+      },
+      {
+        label: 'image-placeholder.css',
+        path: imagePlaceholderCssPath,
+        minBytes: 200,
+        maxBytes: 1_500,
+        activeSelectors: [
+          '.rate-image-placeholder',
+          '.rate-image-placeholder-md',
+          '.rate-image-placeholder-fill',
+        ],
+      },
+      {
+        label: 'versus-expert-badge.css',
+        path: versusExpertBadgeCssPath,
+        minBytes: 200,
+        maxBytes: 1_500,
+        activeSelectors: [
+          '.rate-score-badge-expert',
+          '.rate-score-badge-expert .rate-stars-value',
+        ],
+      },
+      {
+        label: 'ReviewReportDialog.module.css',
+        path: reviewReportDialogCssPath,
+        minBytes: 200,
+        maxBytes: 1_500,
+        activeSelectors: ['.dialog', '.option', '.option.optionSelected'],
+      },
+    ];
+
+    for (const sheet of scopedStylesheets) {
+      const compiledSheet = sass.compileString(
+        readFileSync(sheet.path, 'utf8'),
+        { style: 'compressed' }
+      ).css;
+      const sheetBytes = Buffer.byteLength(compiledSheet, 'utf8');
+      assert.ok(
+        sheetBytes > sheet.minBytes && sheetBytes <= sheet.maxBytes,
+        `compiled ${sheet.label} (${sheetBytes} B) must stay within (${sheet.minBytes}..${sheet.maxBytes} B)`
+      );
+      for (const active of sheet.activeSelectors) {
+        assert.equal(
+          active.startsWith('attr(')
+            ? compiledSheet.includes(active)
+            : hasCompiledSelector(compiledSheet, active),
+          true,
+          `compiled ${sheet.label} must include ${active}`
+        );
+      }
+      assert.doesNotMatch(
+        compiledSheet,
+        /(?:^|[{},;])section(?=[,{])/,
+        `compiled ${sheet.label} must not emit an unlayered section rule`
+      );
+    }
+
+    // CSS Modules pure mode (Next.js webpack + Turbopack Lightning CSS):
+    // every selector containing :global(...) must also include a local class/ID selector.
+    for (const [label, filePath] of [
+      ['list-sidebar-one.module.css', listSidebarCssPath],
+      ['CompareWorkspace.module.css', compareWorkspaceCssPath],
+      ['LeaderboardExplorer.module.css', leaderboardExplorerCssPath],
+      ['ProductOffersExplorer.module.css', productOffersExplorerCssPath],
+      ['ReviewReportDialog.module.css', reviewReportDialogCssPath],
+    ] as const) {
+      const stripped = readFileSync(filePath, 'utf8').replace(
+        /\/\*[\s\S]*?\*\//g,
+        ''
+      );
+      assert.doesNotMatch(
+        stripped,
+        /(?:^|[},;{])\s*:global\([^)]+\)\s*(?:,|{)/,
+        `${label} must keep CSS Modules pure mode (no standalone :global(...) selector without a local class)`
+      );
+    }
   });
 
   it('prunes dead .rate-pdv-score from tailwind.css and enforces zero em/en-dashes across edited SCSS', () => {
@@ -503,6 +854,11 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
       ['product-card.css', productCardCssPath],
       ['category-grid.css', categoryGridCssPath],
       ['deal-radar-list.css', dealRadarListCssPath],
+      ['responsive-table.css', responsiveTableCssPath],
+      ['export-menu.css', exportMenuCssPath],
+      ['image-placeholder.css', imagePlaceholderCssPath],
+      ['versus-expert-badge.css', versusExpertBadgeCssPath],
+      ['ReviewReportDialog.module.css', reviewReportDialogCssPath],
       ['product.scss', productEntryPath],
       ['catalog.scss', catalogEntryPath],
       ['_product.scss', productPartialPath],

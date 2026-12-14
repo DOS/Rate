@@ -1,3 +1,4 @@
+import './versus-expert-badge.css';
 import { useId } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import {
