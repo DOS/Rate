@@ -164,7 +164,7 @@ export default function LiveCouponsSection({
                     showSeller={false}
                   />
                   {coupon.expiresDateLabel && (
-                    <span className="text-[12px] text-fg-muted">
+                    <span className="text-[12px] text-fg-secondary">
                       {t('couponsExpiresLabel', {
                         date: coupon.expiresDateLabel,
                       })}

@@ -313,8 +313,8 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
         <section className="bg-canvas py-[24px]!">
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
             <Card className="rate-scoreboard-dark rate-surface-dark mb-[20px] p-[16px] sm:p-[20px]">
-              <div className="flex flex-wrap items-center justify-between gap-[16px]">
-                <div className="max-w-[740px]">
+              <div className="flex flex-col gap-[16px] xl:flex-row xl:items-center xl:justify-between">
+                <div className="min-w-0 max-w-[740px] xl:flex-1">
                   <div className="rate-eyebrow mb-[6px]">
                     {t('pageEyebrow')}
                   </div>
@@ -325,7 +325,7 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
                     {t('pageSubtitle')}
                   </p>
                 </div>
-                <div className="flex flex-wrap gap-[8px]">
+                <div className="flex shrink-0 flex-wrap gap-[8px]">
                   {liveCoupons.length > 0 && (
                     <Button
                       variant="outline"
