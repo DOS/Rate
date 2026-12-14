@@ -2446,7 +2446,7 @@
     "authPublicMcp": "Public read-only (per-IP rate limit)",
     "cacheNoStoreMcp": "no-store (withRateDataCache BFF)",
     "ep20Params": "Body JSON-RPC 2.0: initialize, ping, tools/list, tools/call, resources/list, resources/templates/list, resources/read, prompts/list, prompts/get (<= 16 KB)",
-    "ep20Summary": "Stateless streamable HTTP MCP server exposing 14 read-only tools and 4 dynamic resource templates across 22 stores in Vietnam with mandatory rate.vn citations.",
+    "ep20Summary": "Stateless streamable HTTP MCP server exposing 16 read-only tools and 7 dynamic resource templates across 22 stores in Vietnam with mandatory rate.vn citations.",
     "ep21Params": "No parameters",
     "ep21Summary": "Self-hosted MCP server discovery descriptor (protocol version 2025-06-18, streamable HTTP endpoint, rate limits, tools, resources, dynamic resource templates and prompts).",
     "ep22Params": "No parameters",
@@ -2469,7 +2469,7 @@
     "mcpBtnLlmsTxt": "Open /llms.txt",
     "mcpBtnWellKnown": "View /.well-known/mcp.json",
     "mcpGuardNote": "Read-only guardrails: JSON-RPC 2.0 over POST /api/mcp, body <= 16 KB, max 10 items per call, per-IP sliding-window rate limit (60 req/min, 30 URL audits/min), and mandatory canonical_citation_url + observed_at provenance on every item.",
-    "mcpToolsHeading": "14 read-only MCP tools",
+    "mcpToolsHeading": "16 read-only MCP tools",
     "mcpReadOnlyBadge": "Read-only",
     "mcpConfigHeading": "Quick connect",
     "mcpClientConfigLabel": ".mcp.json / .cursor/mcp.json / claude_desktop_config.json / DOSClaw",
@@ -2488,7 +2488,9 @@
       "get_bank_type_facets": "Return canonical bank_type classification counts (state_owned, joint_stock, foreign, digital_bank) with localized English and Vietnamese labels for published bank organizations.",
       "search_verified_businesses": "Search verified public businesses by optional query, business role, 2-letter ISO country code, and limit (1 to 10) with approved listing counts and zero private contact data.",
       "get_business_profile": "Fetch a verified public business profile by slug with business roles, verification status, website, approved catalog listings, and 5-star aggregate rating.",
-      "get_merchant_trust_profile": "Look up a storefront trust profile directly by merchant id or slug, returning DOSafe scam risk, AI review manipulation score, 5-star store rating, and verified listings."
+      "get_merchant_trust_profile": "Look up a storefront trust profile directly by merchant id or slug, returning DOSafe scam risk, AI review manipulation score, 5-star store rating, and verified listings.",
+      "get_category_leaderboard": "Rank published items in any canonical category (or across all 38 categories) by combined, buyer, expert, or category rating criterion with price segment, brand, query, and locale filters on the 5-star scale.",
+      "get_reviewer_profile": "Fetch a public community reviewer or expert publication profile by slug with rank tier, identity verification level, unlocked achievements, recent authentic reviews, and 5-star expert evaluations."
     }
   },
   "staticPages": {

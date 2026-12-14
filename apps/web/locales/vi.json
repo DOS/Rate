@@ -2446,7 +2446,7 @@
     "authPublicMcp": "Công khai chỉ đọc (giới hạn theo IP)",
     "cacheNoStoreMcp": "no-store (đọc qua withRateDataCache)",
     "ep20Params": "Body JSON-RPC 2.0: initialize, ping, tools/list, tools/call, resources/list, resources/templates/list, resources/read, prompts/list, prompts/get (<= 16 KB)",
-    "ep20Summary": "Máy chủ MCP qua HTTP không trạng thái, cung cấp 14 công cụ chỉ đọc và 4 mẫu tài nguyên động trên 22 sàn tại Việt Nam kèm trích dẫn nguồn rate.vn.",
+    "ep20Summary": "Máy chủ MCP qua HTTP không trạng thái, cung cấp 16 công cụ chỉ đọc và 7 mẫu tài nguyên động trên 22 sàn tại Việt Nam kèm trích dẫn nguồn rate.vn.",
     "ep21Params": "Không có tham số",
     "ep21Summary": "Tệp mô tả tự động nhận diện máy chủ MCP (phiên bản giao thức 2025-06-18, địa chỉ HTTP, giới hạn tần suất, công cụ, tài nguyên, mẫu tài nguyên động và prompt).",
     "ep22Params": "Không có tham số",
@@ -2469,7 +2469,7 @@
     "mcpBtnLlmsTxt": "Mở /llms.txt",
     "mcpBtnWellKnown": "Xem /.well-known/mcp.json",
     "mcpGuardNote": "Chốt an toàn chỉ đọc: JSON-RPC 2.0 qua POST /api/mcp, kích thước body <= 16 KB, tối đa 10 kết quả mỗi lần gọi, giới hạn tần suất theo IP (60 yêu cầu/phút, 30 lần kiểm tra URL/phút), bắt buộc đính kèm canonical_citation_url và mốc thời gian observed_at trên mọi mục trả về.",
-    "mcpToolsHeading": "14 công cụ MCP chỉ đọc",
+    "mcpToolsHeading": "16 công cụ MCP chỉ đọc",
     "mcpReadOnlyBadge": "Chỉ đọc",
     "mcpConfigHeading": "Cấu hình kết nối nhanh",
     "mcpClientConfigLabel": ".mcp.json / .cursor/mcp.json / claude_desktop_config.json / DOSClaw",
@@ -2488,7 +2488,9 @@
       "get_bank_type_facets": "Trả về số lượng phân loại bank_type chuẩn (state_owned, joint_stock, foreign, digital_bank) kèm nhãn song ngữ EN/VI cho các ngân hàng đã xuất bản.",
       "search_verified_businesses": "Tìm kiếm doanh nghiệp công khai đã xác minh theo từ khóa, vai trò doanh nghiệp, mã quốc gia ISO 2 ký tự và giới hạn (1 đến 10) kèm số mục đã duyệt, không lộ thông tin liên hệ riêng tư.",
       "get_business_profile": "Tra cứu hồ sơ doanh nghiệp công khai đã xác minh theo slug gồm vai trò, trạng thái xác minh, trang web, danh sách sản phẩm hoặc dịch vụ đã duyệt và điểm đánh giá tổng hợp 5 sao.",
-      "get_merchant_trust_profile": "Tra cứu trực tiếp hồ sơ độ tin cậy gian hàng theo id hoặc slug (không cần đường dẫn tin bán), trả về điểm rủi ro lừa đảo DOSafe, rủi ro đánh giá AI, điểm gian hàng 5 sao và các tin bán đã xác minh."
+      "get_merchant_trust_profile": "Tra cứu trực tiếp hồ sơ độ tin cậy gian hàng theo id hoặc slug (không cần đường dẫn tin bán), trả về điểm rủi ro lừa đảo DOSafe, rủi ro đánh giá AI, điểm gian hàng 5 sao và các tin bán đã xác minh.",
+      "get_category_leaderboard": "Xếp hạng các mục đã xuất bản trong một danh mục chuẩn (hoặc toàn bộ 38 danh mục) theo tiêu chí tổng hợp, người mua, chuyên gia hoặc tiêu chí riêng với bộ lọc phân khúc giá, thương hiệu, từ khóa và ngôn ngữ trên thang 5 sao.",
+      "get_reviewer_profile": "Tra cứu hồ sơ công khai của người đánh giá cộng đồng hoặc chuyên trang chuyên gia theo slug, gồm hạng uy tín, mức xác minh danh tính, thành tựu, đánh giá xác thực gần đây và điểm chuyên gia 5 sao."
     }
   },
   "staticPages": {

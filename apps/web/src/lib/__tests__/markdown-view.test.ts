@@ -33,6 +33,8 @@ import {
   renderMerchantsDirectoryMarkdown,
   renderPrivacyPolicyMarkdown,
   renderProductMarkdown,
+  renderRequestsMarkdown,
+  renderReviewerProfileMarkdown,
   renderVersusMarkdown,
   safeRateCanonicalUrl,
 } from '../markdown-view';
@@ -2795,7 +2797,25 @@ async function runTests() {
       assert.equal(isKnownHtmlOnlyPagePath('/chains/fpt-shop'), false);
       assert.equal(isMarkdownNegotiablePath('/chains'), true);
       assert.equal(isMarkdownNegotiablePath('/chains/fpt-shop'), true);
-      assert.equal(isKnownHtmlOnlyPagePath('/reviewers/tech%20reviewer'), true);
+      assert.equal(isMarkdownNegotiablePath('/requests'), true);
+      assert.equal(isKnownHtmlOnlyPagePath('/requests'), false);
+      assert.equal(isMarkdownNegotiablePath('/reviewers/tech-reviewer'), true);
+      assert.equal(
+        normalizeMarkdownPath('/reviewers/Tech-Reviewer'),
+        '/reviewers/tech-reviewer'
+      );
+      assert.equal(isKnownHtmlOnlyPagePath('/reviewers/tech-reviewer'), false);
+      assert.equal(
+        isMarkdownNegotiablePath('/reviewers/tech%20reviewer'),
+        false
+      );
+      assert.equal(
+        isKnownHtmlOnlyPagePath('/reviewers/tech%20reviewer'),
+        false
+      );
+      assert.equal(isMarkdownNegotiablePath('/reviewers/bad_slug'), false);
+      assert.equal(isKnownHtmlOnlyPagePath('/reviewers/bad_slug'), false);
+      assert.equal(isMarkdownNegotiablePath('/reviewers/constructor'), false);
       assert.equal(
         isKnownHtmlOnlyPagePath('/__nonexistent-agent-probe'),
         false
@@ -3091,6 +3111,463 @@ async function runTests() {
       } finally {
         globalThis.fetch = prevChainsFetch;
       }
+
+      // DOS/Rate#3859: /requests & /reviewers/{slug} Markdown negotiation, proxy forwarding & fail-closed guards
+      const requestsProxyRes = await localeProxy(
+        new NextRequest(
+          'https://rate.vn/requests?sort=bounty&category=smartphones&utm_source=agent&bogus=1',
+          {
+            headers: {
+              host: 'rate.vn',
+              'x-forwarded-proto': 'https',
+              accept: 'text/markdown, text/html;q=0.5',
+              'accept-language': 'en-US,en;q=0.9',
+            },
+          }
+        )
+      );
+      const requestsRewrite = requestsProxyRes.headers.get(
+        'x-middleware-rewrite'
+      );
+      assert.ok(requestsRewrite, '/requests must rewrite to markdown API');
+      const requestsRewriteUrl = new URL(requestsRewrite);
+      assert.equal(requestsRewriteUrl.pathname, '/api/v1/rate/markdown');
+      assert.equal(requestsRewriteUrl.searchParams.get('path'), '/requests');
+      assert.equal(requestsRewriteUrl.searchParams.get('sort'), 'bounty');
+      assert.equal(
+        requestsRewriteUrl.searchParams.get('category'),
+        'smartphones'
+      );
+      assert.equal(requestsRewriteUrl.searchParams.get('utm_source'), null);
+      assert.equal(requestsRewriteUrl.searchParams.get('bogus'), null);
+
+      const reviewerProxyRes = await localeProxy(
+        new NextRequest(
+          'https://rate.vn/reviewers/tech-reviewer?v=256gb&utm_source=agent',
+          {
+            headers: {
+              host: 'rate.vn',
+              'x-forwarded-proto': 'https',
+              accept: 'text/markdown, text/html;q=0.5',
+              'accept-language': 'en-US,en;q=0.9',
+            },
+          }
+        )
+      );
+      const reviewerRewrite = reviewerProxyRes.headers.get(
+        'x-middleware-rewrite'
+      );
+      assert.ok(
+        reviewerRewrite,
+        '/reviewers/{slug} must rewrite to markdown API'
+      );
+      const reviewerRewriteUrl = new URL(reviewerRewrite);
+      assert.equal(
+        reviewerRewriteUrl.searchParams.get('path'),
+        '/reviewers/tech-reviewer'
+      );
+      assert.equal(
+        reviewerRewriteUrl.searchParams.get('v'),
+        null,
+        '/reviewers/{slug} must not forward product variant ?v='
+      );
+
+      const malformedReviewerProxyRes = await localeProxy(
+        new NextRequest('https://rate.vn/reviewers/tech%20reviewer', {
+          headers: {
+            host: 'rate.vn',
+            'x-forwarded-proto': 'https',
+            accept: 'text/markdown, text/html;q=0.5',
+            'accept-language': 'en-US,en;q=0.9',
+          },
+        })
+      );
+      assert.equal(
+        malformedReviewerProxyRes.status,
+        404,
+        'malformed /reviewers/tech%20reviewer must fail closed with 404 Markdown'
+      );
+      assert.equal(
+        malformedReviewerProxyRes.headers.get('content-type'),
+        'text/markdown; charset=utf-8'
+      );
+
+      // renderRequestsMarkdown happy path + 5-star scale + hostile input hardening
+      const requestsMd = renderRequestsMarkdown({
+        locale: 'en',
+        observedAt: FIXED_OBSERVED_AT,
+        sort: 'answered',
+        category: 'smartphones',
+        totalOpenCount: 12,
+        schemaReady: true,
+        requests: [
+          {
+            id: 'req-1',
+            requester_profile_id: 'prof-1',
+            item_id: null,
+            requested_title: 'Sony Xperia 1 VI Camera Test',
+            source_url: 'https://cellphones.com.vn/sony-xperia-1-vi.html',
+            source_hostname: 'cellphones.com.vn',
+            category_slug: 'smartphones',
+            question_note: 'How is low-light telephoto sharpness?',
+            bounty_rate: 150,
+            watcher_count: 18,
+            status: 'fulfilled',
+            fulfilled_review_id: 'rev-1',
+            fulfilled_rating_5: 4.5,
+            created_at: FIXED_OBSERVED_AT,
+            requester: {
+              id: 'prof-1',
+              slug: 'minh-tech',
+              display_name: 'Minh Tech',
+              rank_tier: 'gold',
+              level: 4,
+              identity_level: 'vneid',
+            },
+          },
+          {
+            id: 'req-2',
+            requester_profile_id: null,
+            item_id: null,
+            requested_title: 'Evil <script> Link',
+            source_url: 'javascript:alert(1)',
+            source_hostname: null,
+            category_slug: 'smartphones',
+            question_note: null,
+            bounty_rate: 0,
+            watcher_count: 3,
+            status: 'open',
+            fulfilled_review_id: null,
+            fulfilled_rating_5: null,
+            created_at: FIXED_OBSERVED_AT,
+            requester: null,
+          },
+        ],
+        topRespondents: [
+          {
+            id: 'prof-1',
+            slug: 'minh-tech',
+            display_name: 'Minh Tech',
+            rank_tier: 'gold',
+            level: 4,
+            identity_level: 'vneid',
+          },
+        ],
+      });
+      assert.ok(
+        requestsMd.includes(
+          'Canonical URL: https://rate.vn/requests?sort=answered&category=smartphones'
+        )
+      );
+      assert.ok(requestsMd.includes('Sony Xperia 1 VI Camera Test'));
+      assert.ok(requestsMd.includes('★ 4.5/5'));
+      assert.ok(requestsMd.includes('https://rate.vn/reviewers/minh-tech'));
+      assert.equal(requestsMd.includes('javascript:alert'), false);
+      assert.equal(
+        /(?:\/\s?10(?:\.0)?\b|out of 10|thang 10)/i.test(requestsMd),
+        false
+      );
+      assert.equal(/[\u2013\u2014]/.test(requestsMd), false);
+
+      // renderReviewerProfileMarkdown happy path (expert + member reviews strictly 5-star)
+      const reviewerMd = renderReviewerProfileMarkdown({
+        locale: 'en',
+        observedAt: FIXED_OBSERVED_AT,
+        canonicalPath: '/reviewers/dxomark-lab',
+        profile: {
+          id: 'rev-prof-1',
+          slug: 'dxomark-lab',
+          displayName: 'DXOMARK Lab',
+          avatarUrl: null,
+          bio: 'Independent camera and audio lab evaluations.',
+          profileKind: 'verified_expert',
+          identityLevel: 3,
+          identityLevelKey: 'vneid',
+          trustXp: 4200,
+          level: 7,
+          rankTier: 'diamond',
+          rankProgress: {
+            tier: 'diamond',
+            nextTier: null,
+            level: 7,
+            nextLevel: null,
+            trustXp: 4200,
+            currentThreshold: 3000,
+            nextThreshold: null,
+            xpToNext: 0,
+            percentage: 100,
+          },
+          reviewWeightVerified: 2.5,
+          reviewWeightStandard: 1.5,
+          createdAt: '2026-01-10T00:00:00.000Z',
+          memberStats: {
+            realReviews: 24,
+            verifiedOrders: 18,
+            helpfulVotes: 310,
+            extensionPrices: 15,
+          },
+          xpBreakdown: {
+            verifiedReviews: 2400,
+            extensionPrices: 300,
+            helpfulVotes: 1500,
+            spamReports: 0,
+          },
+          achievements: [
+            {
+              code: 'top-lab',
+              title: 'Verified Lab',
+              icon: 'shield',
+              xpBonus: 500,
+              unlocked: true,
+              unlockedAt: '2026-05-01T00:00:00.000Z',
+              unlockHint: null,
+            },
+            {
+              code: 'locked-badge',
+              title: 'Secret Locked Badge',
+              icon: 'lock',
+              xpBonus: 100,
+              unlocked: false,
+              unlockedAt: null,
+              unlockHint: 'Keep going',
+            },
+          ],
+          recentReviews: [
+            {
+              id: 'mrev-1',
+              targetTitle: 'iPhone 16 Pro Max 256GB',
+              targetHref: '/smartphones/apple-iphone-16-pro-max-256gb',
+              rating5: 4.8,
+              body: 'Excellent sustained video stabilization and battery life.',
+              pros: ['Great camera'],
+              cons: ['Heavy'],
+              verifiedPurchase: true,
+              verifiedLabel: 'Shopee Verified',
+              weightMultiplier: 2.5,
+              helpfulCount: 42,
+              superUpvoteCount: 5,
+              createdAt: '2026-11-12T00:00:00.000Z',
+            },
+          ],
+          expertSource: {
+            id: 'src-1',
+            slug: 'dxomark-lab',
+            name: 'DXOMARK Lab',
+            domain: 'dxomark.com',
+            sourceKind: 'lab_benchmark',
+            citationCount: 85,
+            labWeightMultiplier: 1.5,
+            categoryCount: 4,
+          },
+          recentExpertScores: [
+            {
+              id: 'es-1',
+              targetTitle: 'iPhone 16 Pro Max 256GB',
+              targetHref: '/smartphones/apple-iphone-16-pro-max-256gb',
+              sourceUrl:
+                'https://www.dxomark.com/apple-iphone-16-pro-max-camera-test/',
+              sourceDomain: 'dxomark.com',
+              score10: 8.6,
+              testedVariantNote: 'Global 256GB firmware 18.1',
+              publishedAt: '2026-10-02T00:00:00.000Z',
+            },
+          ],
+        },
+      });
+      assert.ok(
+        reviewerMd.includes(
+          'Canonical URL: https://rate.vn/reviewers/dxomark-lab'
+        )
+      );
+      assert.ok(reviewerMd.includes('Verified Expert'));
+      assert.ok(reviewerMd.includes('Verified Lab'));
+      assert.equal(reviewerMd.includes('Secret Locked Badge'), false);
+      assert.ok(reviewerMd.includes('★ 4.8/5'));
+      assert.ok(
+        reviewerMd.includes('★ 4.3/5'),
+        'expert score 8.6 must render strictly on 5-star scale as ★ 4.3/5'
+      );
+      assert.equal(reviewerMd.includes('8.6'), false);
+      assert.equal(
+        /(?:\/\s?10(?:\.0)?\b|out of 10|thang 10)/i.test(reviewerMd),
+        false
+      );
+      assert.equal(/[\u2013\u2014]/.test(reviewerMd), false);
+
+      // Route-level test for GET /api/v1/rate/markdown?path=/requests and /reviewers/{slug}
+      const prevRequestsFetch = globalThis.fetch;
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const urlStr =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.href
+              : input.url;
+        if (urlStr.includes('/rest/v1/review_requests')) {
+          return new Response(
+            JSON.stringify([
+              {
+                id: '11111111-1111-4111-8111-111111111111',
+                requester_profile_id: null,
+                item_id: null,
+                requested_title: 'Xiaomi 15 Ultra Thermal Test',
+                source_url: 'https://cellphones.com.vn/xiaomi-15-ultra.html',
+                category_slug: 'smartphones',
+                question_note: 'Does it throttle outdoors?',
+                bounty_rate: 200,
+                watcher_count: 14,
+                status: 'open',
+                fulfilled_review_id: null,
+                created_at: FIXED_OBSERVED_AT,
+              },
+            ]),
+            {
+              status: 200,
+              headers: {
+                'Content-Type': 'application/json',
+                'content-range': '0-0/1',
+              },
+            }
+          );
+        }
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch;
+      try {
+        const reqRouteRes = await getMarkdownRoute(
+          new NextRequest(
+            'https://rate.vn/api/v1/rate/markdown?path=/requests&sort=bounty&category=smartphones&locale=en',
+            { headers: { 'x-forwarded-for': '198.51.100.85' } }
+          )
+        );
+        assert.equal(reqRouteRes.status, 200);
+        assert.equal(
+          reqRouteRes.headers.get('content-type'),
+          'text/markdown; charset=utf-8'
+        );
+        const reqRouteBody = await reqRouteRes.text();
+        assert.ok(reqRouteBody.includes('Xiaomi 15 Ultra Thermal Test'));
+        assert.ok(reqRouteBody.includes('Active Sort: bounty'));
+        assert.ok(reqRouteBody.includes('Category Filter: smartphones'));
+
+        const missingReviewerRouteRes = await getMarkdownRoute(
+          new NextRequest(
+            'https://rate.vn/api/v1/rate/markdown?path=/reviewers/nonexistent-reviewer&locale=en',
+            { headers: { 'x-forwarded-for': '198.51.100.86' } }
+          )
+        );
+        assert.equal(missingReviewerRouteRes.status, 404);
+        assert.equal(
+          missingReviewerRouteRes.headers.get('content-type'),
+          'text/markdown; charset=utf-8'
+        );
+
+        // Disallowed token ?category=null must be ignored consistently by proxy and route
+        const nullCatProxyRes = await localeProxy(
+          new NextRequest('https://rate.vn/requests?category=null&sort=hot', {
+            headers: {
+              host: 'rate.vn',
+              'x-forwarded-proto': 'https',
+              accept: 'text/markdown',
+            },
+          })
+        );
+        const nullCatRewrite = new URL(
+          nullCatProxyRes.headers.get('x-middleware-rewrite')!
+        );
+        assert.equal(nullCatRewrite.searchParams.get('category'), null);
+        const nullCatRouteRes = await getMarkdownRoute(
+          new NextRequest(
+            'https://rate.vn/api/v1/rate/markdown?path=/requests&category=null&locale=en',
+            { headers: { 'x-forwarded-for': '198.51.100.87' } }
+          )
+        );
+        assert.equal(nullCatRouteRes.status, 200);
+        const nullCatRouteBody = await nullCatRouteRes.text();
+        assert.ok(
+          nullCatRouteBody.includes('Xiaomi 15 Ultra Thermal Test'),
+          'disallowed category=null must not empty the /requests feed'
+        );
+        assert.equal(nullCatRouteBody.includes('Category Filter:'), false);
+      } finally {
+        globalThis.fetch = prevRequestsFetch;
+      }
+
+      // Hostile-input hardening for renderReviewerProfileMarkdown (table/link injection, javascript: URL, throwing getters)
+      const hostileExpertScores: unknown[] = [];
+      hostileExpertScores[0] = {
+        id: 'es-hostile',
+        targetTitle: 'Flagship Phone',
+        targetHref: '/smartphones/x|injected|cell',
+        sourceUrl: 'javascript:alert(1)',
+        sourceDomain: 'evil.test',
+        score10: 9.0,
+        testedVariantNote: 'Normal note',
+        publishedAt: '2026-10-01 | [phish](https://evil.test)',
+      };
+      Object.defineProperty(hostileExpertScores, 1, {
+        enumerable: true,
+        get() {
+          throw new Error('boom-expert-score');
+        },
+      });
+      const hostileReviewerMd = renderReviewerProfileMarkdown({
+        locale: 'en',
+        observedAt: FIXED_OBSERVED_AT,
+        profile: {
+          id: 'rev-hostile',
+          slug: 'hostile-lab',
+          displayName: 'Hostile Lab',
+          avatarUrl: null,
+          bio: null,
+          profileKind: 'external_expert',
+          identityLevel: 0,
+          identityLevelKey: 'unverified',
+          trustXp: 100,
+          level: 1,
+          rankTier: 'bronze',
+          rankProgress: {
+            tier: 'bronze',
+            nextTier: 'silver',
+            level: 1,
+            nextLevel: 2,
+            trustXp: 100,
+            currentThreshold: 0,
+            nextThreshold: 200,
+            xpToNext: 100,
+            percentage: 50,
+          },
+          reviewWeightVerified: 1,
+          reviewWeightStandard: 1,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          memberStats: {
+            realReviews: 0,
+            verifiedOrders: 0,
+            helpfulVotes: 0,
+            extensionPrices: 0,
+          },
+          xpBreakdown: {
+            verifiedReviews: 0,
+            extensionPrices: 0,
+            helpfulVotes: 0,
+            spamReports: 0,
+          },
+          achievements: [],
+          recentReviews: [],
+          expertSource: null,
+          recentExpertScores: hostileExpertScores as never,
+        },
+      });
+      assert.ok(hostileReviewerMd.includes('★ 4.5/5'));
+      assert.equal(hostileReviewerMd.includes('x|injected|cell'), false);
+      assert.equal(hostileReviewerMd.includes('javascript:alert'), false);
+      assert.equal(
+        hostileReviewerMd.includes('| [phish](https://evil.test) |'),
+        false,
+        'unescaped pipe/link in publishedAt must be escaped'
+      );
     } finally {
       globalThis.fetch = outerMockFetch;
     }

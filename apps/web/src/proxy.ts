@@ -25,6 +25,7 @@ import {
   MARKDOWN_NEGOTIATED_HEADER,
   createMarkdownNegotiationProof,
   isKnownHtmlOnlyPagePath,
+  isValidRequestCategorySlug,
   normalizeMarkdownPath,
   prefersMarkdownAccept,
   renderNotFoundMarkdown,
@@ -83,6 +84,12 @@ const LEADERBOARD_BASE_CRITERIA: ReadonlySet<string> = new Set([
   'camera',
   'battery',
   'value',
+]);
+const REQUESTS_MARKDOWN_SORTS: ReadonlySet<string> = new Set([
+  'hot',
+  'bounty',
+  'newest',
+  'answered',
 ]);
 
 function normalizeValidatedParam(
@@ -152,12 +159,25 @@ function extractMarkdownResourceParams(
     if (sector) params.set('sector', sector);
     return params;
   }
+  if (cleanPath === '/requests') {
+    const sort = normalizeValidatedParam(searchParams.get('sort'), (value) =>
+      REQUESTS_MARKDOWN_SORTS.has(value)
+    );
+    if (sort) params.set('sort', sort);
+    const category = normalizeValidatedParam(
+      searchParams.get('category'),
+      isValidRequestCategorySlug
+    );
+    if (category) params.set('category', category);
+    return params;
+  }
   const negotiableSegments = cleanPath.slice(1).split('/');
   if (
     negotiableSegments.length === 2 &&
     negotiableSegments[0] !== 'businesses' &&
     negotiableSegments[0] !== 'compare' &&
-    negotiableSegments[0] !== 'merchants'
+    negotiableSegments[0] !== 'merchants' &&
+    negotiableSegments[0] !== 'reviewers'
   ) {
     const cleanV = cleanVariantKey(searchParams.get('v'));
     if (cleanV && !isUnsafeCatalogSlugKey(cleanV)) {
