@@ -238,6 +238,7 @@ export default async function BusinessProfilePage({
                   logoUrl={business.logo_url}
                   size="lg"
                   loading="eager"
+                  fetchPriority="high"
                 />
                 <div className="min-w-0 flex-1">
                   <div className="mb-[6px] flex flex-wrap items-center gap-[6px]">
