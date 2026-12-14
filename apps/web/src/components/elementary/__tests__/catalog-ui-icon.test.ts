@@ -157,6 +157,15 @@ test('CatalogUiIcon preserves explicit ARIA labels, roles, aria-hidden, and sizi
   );
   assert.match(blankLabelSpriteHtml, /\baria-hidden="true"/);
 
+  const nonStringLabelHtml = renderToStaticMarkup(
+    React.createElement(CatalogUiIcon, {
+      name: 'infoCircle',
+      'aria-label': 42 as unknown as string,
+      'aria-labelledby': true as unknown as string,
+    })
+  );
+  assert.match(nonStringLabelHtml, /\baria-hidden="true"/);
+
   const explicitVisibleHtml = renderToStaticMarkup(
     React.createElement(CatalogUiIcon, {
       name: 'x',

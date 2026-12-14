@@ -103,8 +103,10 @@ export function CatalogUiIcon({
   const resolvedWidth = width ?? size ?? '1em';
   const resolvedHeight = height ?? size ?? '1em';
   const isLabeled =
-    Boolean(props['aria-label']?.trim()) ||
-    Boolean(props['aria-labelledby']?.trim()) ||
+    (typeof props['aria-label'] === 'string' &&
+      props['aria-label'].trim() !== '') ||
+    (typeof props['aria-labelledby'] === 'string' &&
+      props['aria-labelledby'].trim() !== '') ||
     props.role === 'img';
   const ariaHidden = ariaHiddenProp ?? (isLabeled ? undefined : true);
 
