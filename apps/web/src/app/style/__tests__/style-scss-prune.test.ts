@@ -120,6 +120,10 @@ function main() {
     ['.hero-header .subtitle', /\.hero-header\s+\.subtitle\b/],
     ['.list-buttons.light', /\.list-buttons\.light\b/],
     ['.nav-dropdown > .focus', /\.nav-dropdown\s*>\s*\.focus\b/],
+    ['.nav-dropdown .nav-dropdown', /\.nav-dropdown\s+\.nav-dropdown\b/],
+    ['.nav-dropdown:before', /\.nav-dropdown:before\b/],
+    ['slideInDown', /\bslideInDown\b/],
+    ['li.list-buttons a', /li\.list-buttons\s*(?:>\s*)?a\b/],
   ];
 
   for (const [label, pattern] of prunedSelectors) {
@@ -369,11 +373,11 @@ function main() {
   });
   const compiledBytes = Buffer.byteLength(compiled.css, 'utf8');
   assert.ok(
-    compiledBytes > 10000 && compiledBytes < 47000,
-    `compiled style.scss (${compiledBytes} B) must stay non-empty and under route-scoped ceiling (47,000 B vs 69,728 B pre-#3869)`
+    compiledBytes > 10000 && compiledBytes < 36000,
+    `compiled style.scss (${compiledBytes} B) must stay non-empty and under route-scoped ceiling (36,000 B vs 44,788 B pre-#3893 and 69,728 B pre-#3869)`
   );
   const prunedCompiledRe =
-    /spinner-border|\.heroSearch|\.mobSearch|\.single-border|\.side-border|\.form-group|\.form-border|\.form-control|\.form-select|\.form-check|\.mt-n3|\.start-50|\.card-header|\.card-body|\.text-sm|\.text-md|\.text-muted|\.text-truncate|\.ps-5|\.me-1|\.border-start-0|\.border-end-0|\.col-xl|\.modal-lg|\.modal-xl|\.modal-content|\.fs-1|\.fs-2|\.inline-top-filter-wrap|\.container-fluid|\.container(?=[{.,:[ >~+])|\.btn(?=[{.,:[ >~+])|\.btn-sm|\.btn-light|\.btn-outline-dark|\.btn-outline-light|\.bg-white(?=[{.,:[ >~+])|\.table(?=[{.,:[ >~+])|\.table-light|\.visually-hidden-focusable|\.offcanvas|\.largeshow|\.nav-dropdown-left|\.rate-catalog-toolbar-label|\.rate-catalog-toolbar-vs|\.rate-pdv-variants|\.rate-report-dialog-close|\.rate-report-dialog-backdrop|\.rate-pdv-score-value|\.rate-pdv-score-sub|\.rate-radar-platform|\.rate-rv-summary-main|\.rate-rv-overall|\.rate-rv-rows|\.rate-rv-row(?=[{.,:[ >~+])|\.rate-rv-row-label|\.rate-rv-criteria-note|\.rate-rv-crit-value|\.rate-rv-inline-value|\.logo\b/;
+    /spinner-border|slideInDown|\.nav-dropdown\s+\.nav-dropdown|\.nav-dropdown:before|li\.list-buttons\s+a|\.heroSearch|\.mobSearch|\.single-border|\.side-border|\.form-group|\.form-border|\.form-control|\.form-select|\.form-check|\.mt-n3|\.start-50|\.card-header|\.card-body|\.text-sm|\.text-md|\.text-muted|\.text-truncate|\.ps-5|\.me-1|\.border-start-0|\.border-end-0|\.col-xl|\.modal-lg|\.modal-xl|\.modal-content|\.fs-1|\.fs-2|\.inline-top-filter-wrap|\.container-fluid|\.container(?=[{.,:[ >~+])|\.btn(?=[{.,:[ >~+])|\.btn-sm|\.btn-light|\.btn-outline-dark|\.btn-outline-light|\.bg-white(?=[{.,:[ >~+])|\.table(?=[{.,:[ >~+])|\.table-light|\.visually-hidden-focusable|\.offcanvas|\.largeshow|\.nav-dropdown-left|\.rate-catalog-toolbar-label|\.rate-catalog-toolbar-vs|\.rate-pdv-variants|\.rate-report-dialog-close|\.rate-report-dialog-backdrop|\.rate-pdv-score-value|\.rate-pdv-score-sub|\.rate-radar-platform|\.rate-rv-summary-main|\.rate-rv-overall|\.rate-rv-rows|\.rate-rv-row(?=[{.,:[ >~+])|\.rate-rv-row-label|\.rate-rv-criteria-note|\.rate-rv-crit-value|\.rate-rv-inline-value|\.logo\b/;
   for (const [label, css] of [
     ['style.scss', compiled.css],
     ['product.scss', compiledProduct.css],
@@ -398,6 +402,20 @@ function main() {
     compiled.css,
     /(?:^|[{},;])section(?=[,{])/,
     'compiled style.scss must not emit an unlayered section rule (DOS/Rate#3798)'
+  );
+
+  // Guard mobile drawer open-state cascade: .nav-menus-wrapper-open must both
+  // appear after .navigation .nav-menus-wrapper and carry >= specificity so
+  // consolidating mobile media queries never pins the drawer off-screen.
+  const closedDrawerIdx = compiled.css.indexOf(
+    '.navigation .nav-menus-wrapper{'
+  );
+  const openDrawerIdx = compiled.css.indexOf(
+    '.navigation .nav-menus-wrapper.nav-menus-wrapper-open{left:0}'
+  );
+  assert.ok(
+    closedDrawerIdx !== -1 && openDrawerIdx > closedDrawerIdx,
+    'compiled style.scss must keep .navigation .nav-menus-wrapper.nav-menus-wrapper-open{left:0} after .navigation .nav-menus-wrapper'
   );
 
   console.warn(

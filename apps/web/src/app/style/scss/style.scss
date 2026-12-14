@@ -1,44 +1,19 @@
-/*
-* Theme Name: ListingHub Business Listing HTML Template By Shreethemes 
-* Author: Shreethemes
-* Version: 3
-* Last Change: 22 Jan 2025
-  Author URI    : http://www.shreethemes.in/
-
-This files table contents are outlined below>>>>>
-
-*******************************************
-*******************************************
-
-** - Default Style
-** - Common Elentns 
-** - Navbar & Header Styles
-** - Intro Banner & Hero Header
-** - ListingHub Elements Styles
-** - ListingHub Half Map Elements Design
-** - Single Listing Design
-** - Inner Page Design 
-** - User Dashboard Design 
-** - Footer Style
-** - Responsiveness Start
-*/
-
-/*--------------------------------------------------
-Default Style
----------------------------------------------------*/
+/* Rate.vn global base stylesheet (layout chrome, typography, v3.0 primitives). */
 
 @use 'custom';
 @use 'theme';
 
 /* ----------------- Default Style: Typography Styles ----------------------- */
 body {
-  background: var(--rate-bg-canvas);
+  background-color: var(--rate-bg-canvas);
   color: var(--rate-fg-primary);
   font-size: 16px;
   font-family: var(--body-font-family);
   margin: 0;
   overflow-x: hidden !important;
   font-weight: 400;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 h1,
@@ -47,9 +22,10 @@ h3,
 h4,
 h5,
 h6 {
-  color: var(--headingColor);
+  color: var(--rate-fg-primary);
   font-weight: 600;
   font-family: var(--heading-font-family);
+  letter-spacing: -0.02em;
 }
 
 p {
@@ -79,7 +55,7 @@ a:where(:not([data-slot])) {
 }
 
 /*--------------------------------------------------
- Common Elentns 
+ Common Elements
 ---------------------------------------------------*/
 p,
 ul,
@@ -94,6 +70,13 @@ address {
 /*--------------------------------------------------
 Navbar & Header Styles
 ---------------------------------------------------*/
+.header {
+  background: var(--rate-bg-canvas);
+  position: relative;
+  padding: 13px 0;
+  z-index: 999;
+}
+
 .header.header.header-fixed[data-sticky-element] {
   top: -1px !important;
 }
@@ -114,10 +97,6 @@ ul {
 .navigation,
 .navigation * {
   -webkit-tap-highlight-color: transparent;
-}
-
-.navigation,
-.navigation * {
   box-sizing: border-box;
 }
 
@@ -126,16 +105,6 @@ ul {
   display: table;
   position: relative;
   font-family: inherit;
-}
-
-.nav-toggle {
-  display: none;
-}
-
-@media (max-width: 991.98px) {
-  .navigation {
-    height: 48px;
-  }
 }
 
 .align-to-right {
@@ -147,11 +116,16 @@ ul {
 }
 
 .nav-brand {
-  padding: 0px 15px 0px 0;
+  padding: 0 15px 0 0;
   font-size: 24px;
   margin-right: 1rem;
   margin-top: 2px;
   text-decoration: none !important;
+}
+
+.nav-brand img {
+  width: 166px;
+  position: relative;
 }
 
 .nav-dropdown > li > a,
@@ -160,32 +134,46 @@ nav a {
   text-decoration: none;
 }
 
-@media (max-width: 991.98px) {
-  .navigation .nav-brand {
-    font-size: 18px;
+nav a {
+  position: relative;
+
+  &:focus,
+  &:hover {
+    outline: 0;
   }
 }
 
-nav a,
-nav a:focus,
-nav a:hover {
-  outline: 0;
+nav a:where(:not([data-slot])) {
+  display: inline-block;
 }
 
+/* The phone menu and its toggle are real buttons; drop the button chrome.
+   The closed off-canvas menu is hidden from focus and screen readers;
+   "visibility" switches only at the end of the closing slide, since it
+   is part of the inline transition-property (DOS/Rate#523). */
 .nav-toggle {
+  display: none;
   width: 30px;
   height: 30px;
   padding: 7px 2px 0;
   position: absolute;
   top: 50%;
-  right: 0px;
+  right: 0;
   cursor: pointer;
   transform: translateY(-50%);
+  border: 0;
+  background: transparent;
+  // A button's own font size would rescale the em-based hamburger lines.
+  font: inherit;
 }
 
+// A button centers its content, so the icon needs explicit coordinates
+// (the div it replaced put it at its top-left padding edge).
 .nav-toggle:before {
   content: '';
   position: absolute;
+  top: 7px;
+  left: 3px;
   width: 24px;
   height: 1px;
   background-color: color-mix(in srgb, var(--rate-fg-primary), transparent 30%);
@@ -195,104 +183,28 @@ nav a:hover {
     0 1em 0 0 color-mix(in srgb, var(--rate-fg-primary), transparent 30%);
 }
 
-@media (max-width: 991.98px) {
-  .navigation .nav-toggle {
-    display: block;
-  }
-}
-
-@media (max-width: 991.98px) {
-  // Narrower than the screen by enough to leave the menu toggle (30px, 12px
-  // from the right edge) in view: it stays live while the menu is open and
-  // takes focus back when it closes (DOS/Rate#1110). 100% of a fixed box
-  // is the viewport without a classic scrollbar, unlike 100vw.
-  .navigation .nav-menus-wrapper {
-    width: min(320px, calc(100% - 56px));
-    height: 100%;
-    top: 0;
-    left: -400px;
-    position: fixed;
-    background-color: var(--rate-bg-canvas);
-    z-index: 20000;
-    overflow-y: auto;
-    -webkit-overflow-scrolling: touch;
-    transition-duration: 0.8s;
-    transition-timing-function: ease;
-  }
-}
-
-@media (max-width: 991.98px) {
-  .navigation .mobile_nav {
-    margin-right: 40px;
-  }
-}
-
-/* The phone menu and its toggle are real buttons; drop the button chrome.
-   The closed off-canvas menu is hidden from focus and screen readers;
-   "visibility" switches only at the end of the closing slide, since it
-   is part of the inline transition-property (DOS/Rate#523). */
-.nav-toggle,
-.nav-menus-wrapper-close-button {
-  border: 0;
-  background: transparent;
-  // A button's own font size would rescale the em-based hamburger lines.
-  font: inherit;
-}
-
-.nav-menus-wrapper-close-button {
-  padding: 0;
-}
-
-// A button centers its content, so the icon needs explicit coordinates
-// (the div it replaced put it at its top-left padding edge).
-.nav-toggle:before {
-  top: 7px;
-  left: 3px;
-}
-
-@media (max-width: 991.98px) {
-  .navigation .nav-menus-wrapper:not(.nav-menus-wrapper-open) {
-    visibility: hidden;
-  }
-}
-
-/* The desktop menu starts at 992px; the theme hid the phone icons only from
-   993px, so at exactly 992px both showed (DOS/Rate#515). */
-@media (min-width: 992px) {
-  .navigation .mobile_nav {
-    display: none;
-  }
-}
-
-.nav-menus-wrapper.nav-menus-wrapper-open {
-  left: 0;
-}
-
 .nav-menus-wrapper-close-button {
   width: 30px;
   height: 30px;
   margin: 10px 7px;
+  padding: 0;
   display: none;
   float: right;
   color: var(--rate-crimson-text);
+  font: inherit;
   font-size: 13px;
   cursor: pointer;
+  border: 0;
   background: var(--rate-brand-bg-subtle);
   border-radius: 50%;
   text-align: center;
   line-height: 30px;
 }
 
-@media (max-width: 991.98px) {
-  .navigation .nav-menus-wrapper-close-button {
-    display: block;
-  }
-}
-
 .mobLogos {
   width: auto;
   height: auto;
-  margin: 10px 0px;
+  margin: 10px 0;
   display: none;
   float: left;
   color: var(--rate-crimson-text);
@@ -308,34 +220,9 @@ nav a:hover {
   line-height: normal;
 }
 
-@media (max-width: 991.98px) {
-  .navigation .nav-menu {
-    width: 100%;
-  }
-}
-
 .nav-menu > li {
   float: left;
   text-align: left;
-}
-
-@media (max-width: 991.98px) {
-  .navigation .nav-menu > li {
-    width: 100%;
-    position: relative;
-    border-top: solid 1px var(--rate-border-divider);
-  }
-}
-
-@media (max-width: 991.98px) {
-  .navigation .nav-menu > li:last-child {
-    border-bottom: none;
-    padding: 1rem;
-  }
-}
-
-.nav-menu + .nav-menu > li:first-child {
-  border-top: none;
 }
 
 .nav-menu > li > a:where(:not([data-slot])) {
@@ -358,32 +245,7 @@ nav a:hover {
 
 .nav-menu.nav-menu-social li a:where(:not([data-slot])) {
   color: var(--rate-fg-primary);
-  padding: 7px 12px 7px;
-}
-
-@media (max-width: 991.98px) {
-  .navigation .nav-menu > li > a:where(:not([data-slot])) {
-    height: auto;
-    width: 100%;
-    padding: 12px 15px 12px 26px;
-  }
-}
-@media (max-width: 991.98px) {
-  .navigation .nav-menu > li.active > a {
-    color: var(--rate-crimson-text) !important;
-  }
-}
-@media (max-width: 991.98px) {
-  .navigation .nav-dropdown > li.active > a {
-    color: var(--rate-crimson-text) !important;
-  }
-}
-
-@media (max-width: 991.98px) {
-  .navigation .nav-menu.nav-menu-social {
-    width: 100%;
-    text-align: center;
-  }
+  padding: 7px 12px;
 }
 
 .nav-menu.nav-menu-social > li {
@@ -391,47 +253,10 @@ nav a:hover {
   border: none !important;
 }
 
-@media (max-width: 991.98px) {
-  .navigation .nav-menu.nav-menu-social > li {
-    width: auto;
-  }
-}
-
-@media (max-width: 991.98px) {
-  .navigation .nav-menu.nav-menu-social > li > a:where(:not([data-slot])) {
-    padding: 15px;
-  }
-}
-
 .nav-dropdown {
-  min-width: 250px;
   margin: 0;
   padding: 0;
   display: none;
-  position: absolute;
-  z-index: 98;
-  white-space: nowrap;
-}
-
-@media (max-width: 991.98px) {
-  .navigation .nav-dropdown {
-    width: 100%;
-    position: static;
-    left: 0;
-  }
-}
-
-.nav-dropdown .nav-dropdown {
-  left: 100%;
-}
-
-.nav-menu > li .nav-dropdown {
-  border: none;
-  padding: 15px;
-  background: var(--rate-bg-canvas);
-  box-shadow: 0px 0px 2px 0px rgb(185 199 210 / 45%);
-  -webkit-box-shadow: 0px 0px 2px 0px rgb(185 199 210 / 45%);
-  border-radius: 0.4rem;
 }
 
 .nav-dropdown > li {
@@ -444,85 +269,11 @@ nav a:hover {
 
 .nav-dropdown > li > a {
   width: 100%;
-  padding: 14px 20px 14px 10px;
-  border-bottom: 1px solid var(--rate-border-divider);
-
   float: left;
   color: var(--rate-fg-primary);
-  -webkit-transition: all 0.3s ease 0s;
-  -moz-transition: all 0.3s ease 0s;
-  -o-transition: all 0.3s ease 0s;
   transition: all 0.3s ease 0s;
   font-size: 13px;
   font-weight: 500;
-}
-
-.nav-dropdown > li:last-child > a {
-  border-bottom: none;
-}
-
-.nav-dropdown > li > a:hover,
-.nav-dropdown > li > a:focus {
-  padding-left: 20px;
-}
-
-@media (max-width: 991.98px) {
-  .navigation .nav-dropdown > li > a {
-    padding: 12px 20px 12px 30px;
-    color: var(--rate-fg-secondary);
-  }
-}
-
-nav a {
-  position: relative;
-}
-
-@media (max-width: 991.98px) {
-  .navigation .mobile_nav ul li a {
-    padding: 0.6rem 0.8rem;
-  }
-}
-
-nav a:where(:not([data-slot])) {
-  display: inline-block;
-}
-
-.header {
-  background: var(--rate-bg-canvas);
-  position: relative;
-  padding: 13px 0;
-  z-index: 999;
-}
-
-.nav-menu.nav-menu-social > li.list-buttons a:where(:not([data-slot])) {
-  top: 0px;
-  padding: 15px 25px;
-  color: var(--rate-brand-fg) !important;
-  border-radius: var(--rate-radius-btn);
-  position: relative;
-  background: var(--rate-brand);
-}
-
-.nav-brand img {
-  width: 166px;
-  position: relative;
-}
-
-.nav-menu.nav-menu-social > li.list-buttons > a:where(:not([data-slot])) {
-  display: inline-flex;
-  align-items: center;
-}
-
-@media (max-width: 991.98px) {
-  .navigation .mobLogos img {
-    max-width: 140px;
-  }
-}
-
-@media (max-width: 991.98px) {
-  .navigation .mobLogos {
-    display: block;
-  }
 }
 
 /*--------- Navbar & Header Styles: Mobile Nav ----------*/
@@ -533,7 +284,7 @@ nav a:where(:not([data-slot])) {
 
   li {
     list-style: none;
-    margin-left: 0rem;
+    margin-left: 0;
     display: inline-flex;
 
     a {
@@ -551,11 +302,11 @@ Intro Banner & Hero Header
 ---------------------------------------------------*/
 
 .hero-banner {
-  padding: 5em 0 5em;
+  padding: 5em 0;
 }
 
 .hero-header {
-  padding: 5em 0 5em;
+  padding: 5em 0;
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
@@ -567,31 +318,27 @@ Intro Banner & Hero Header
 Responsiveness Start
 ---------------------------------------------------*/
 
+/* The desktop menu starts at 992px; the theme hid the phone icons only from
+   993px, so at exactly 992px both showed (DOS/Rate#515). */
 @media (min-width: 992px) {
+  .navigation .mobile_nav {
+    display: none;
+  }
+
+  // Keep sticky in flow like phones (#715, #764) so a skip-link jump never
+  // lands <main> behind a fixed header.
   .header.header-fixed {
     background: var(--rate-bg-canvas);
-    position: fixed;
+    position: sticky;
     z-index: 999;
     width: 100%;
     top: 0;
-    -webkit-transition: 0.2s ease-in;
-    -o-transition: 0.2s ease-in;
     transition: 0.2s ease-in;
-    -webkit-animation-duration: 0.5s;
-    animation-duration: 0.5s;
-    -webkit-animation-name: slideInDown;
-    animation-name: slideInDown;
     box-shadow: 0 0.5rem 2rem -0.25rem hsl(224.29deg 100% 16.47% / 10%);
-    -webkit-box-shadow: 0 0.5rem 2rem -0.25rem hsl(224.29deg 100% 16.47% / 10%);
   }
 
-  .header.header-light .nav-menu > .active > a:where(:not([data-slot])),
   .header.header-light .nav-menu > li:focus > a:where(:not([data-slot])),
   .header.header-light .nav-menu > li:hover > a:where(:not([data-slot])),
-  .header.header-light.header-fixed
-    .nav-menu
-    > .active
-    > a:where(:not([data-slot])),
   .header.header-light.header-fixed
     .nav-menu
     > li:focus
@@ -602,18 +349,10 @@ Responsiveness Start
     > a:where(:not([data-slot])) {
     color: var(--rate-crimson-text);
   }
-  .nav-dropdown > li:hover > a,
-  .nav-dropdown > li.active > a {
-    color: var(--rate-crimson-text) !important;
-  }
-
-  .mobile_nav {
-    display: none;
-  }
 
   .hero-header {
     min-height: 650px;
-    padding: 120px 0 120px;
+    padding: 120px 0;
   }
 }
 
@@ -635,7 +374,7 @@ Responsiveness Start
 
   .hero-header {
     min-height: 700px;
-    padding: 120px 0 120px;
+    padding: 120px 0;
   }
 
   .hero-header h1 {
@@ -654,7 +393,7 @@ Responsiveness Start
   }
 
   .hero-banner {
-    padding: 7em 0 7em;
+    padding: 7em 0;
   }
 
   .hero-header h1 {
@@ -665,19 +404,119 @@ Responsiveness Start
   .hero-header {
     min-height: 750px;
     height: 100vh;
-    padding: 170px 0 170px;
+    padding: 170px 0;
   }
 }
 
 @media (max-width: 1200px) {
   .hero-banner {
-    padding: 6em 0 6em;
+    padding: 6em 0;
   }
 }
 
 @media (max-width: 991.98px) {
+  .navigation {
+    height: 48px;
+  }
+
+  .navigation .nav-brand {
+    font-size: 18px;
+    margin-left: 0;
+    flex: 1;
+    margin-top: 0;
+  }
+
+  .navigation .nav-toggle {
+    display: block;
+  }
+
+  // Narrower than the screen by enough to leave the menu toggle (30px, 12px
+  // from the right edge) in view: it stays live while the menu is open and
+  // takes focus back when it closes (DOS/Rate#1110). 100% of a fixed box
+  // is the viewport without a classic scrollbar, unlike 100vw.
+  .navigation .nav-menus-wrapper {
+    width: min(320px, calc(100% - 56px));
+    height: 100%;
+    top: 0;
+    left: -400px;
+    position: fixed;
+    background-color: var(--rate-bg-canvas);
+    z-index: 20000;
+    overflow-y: auto;
+    transition-duration: 0.8s;
+    transition-timing-function: ease;
+  }
+
+  .navigation .nav-menus-wrapper.nav-menus-wrapper-open {
+    left: 0;
+  }
+
+  .navigation .nav-menus-wrapper:not(.nav-menus-wrapper-open) {
+    visibility: hidden;
+  }
+
+  .navigation .nav-menus-wrapper-close-button {
+    display: block;
+  }
+
+  .navigation .mobile_nav {
+    margin-right: 40px;
+  }
+
+  .navigation .mobile_nav ul li a {
+    padding: 0.6rem 0.8rem;
+  }
+
+  .navigation .mobLogos {
+    display: block;
+  }
+
+  .navigation .mobLogos img {
+    max-width: 140px;
+  }
+
+  .navigation .nav-menu {
+    width: 100%;
+  }
+
+  .navigation .nav-menu > li {
+    width: 100%;
+    position: relative;
+    border-top: solid 1px var(--rate-border-divider);
+  }
+
+  .navigation .nav-menu > li:last-child {
+    border-bottom: none;
+    padding: 1rem;
+  }
+
+  .navigation .nav-menu > li > a:where(:not([data-slot])) {
+    height: auto;
+    width: 100%;
+    padding: 12px 15px 12px 26px;
+  }
+
+  .navigation .nav-menu.nav-menu-social {
+    width: 100%;
+    text-align: center;
+  }
+
+  .navigation .nav-menu.nav-menu-social > li {
+    width: auto;
+  }
+
+  .navigation .nav-menu.nav-menu-social > li > a:where(:not([data-slot])) {
+    padding: 15px;
+  }
+
   .nav-menu.nav-menu-social {
     display: none;
+  }
+
+  .navigation .nav-dropdown {
+    width: 100%;
+    position: static;
+    left: 0;
   }
 
   // Sticky, not fixed: the bar stays on top while scrolling but keeps its
@@ -696,21 +535,6 @@ Responsiveness Start
     align-items: center;
     float: left;
     width: 100%;
-  }
-
-  .navigation .nav-brand {
-    margin-left: 0px;
-    flex: 1;
-    margin-top: 0;
-  }
-
-  .nav-menu > li .nav-dropdown {
-    box-shadow: none;
-    padding: 0;
-  }
-
-  .nav-menu > li > .nav-dropdown:before {
-    display: none;
   }
 
   table {
@@ -775,6 +599,12 @@ Responsiveness Start
   table td:last-child {
     border-bottom: 0;
   }
+
+  /* Links that fill a clipping box (the 320px mobile drawer)
+     would lose the outer ring; draw it inside instead. */
+  .navigation .nav-menu > li > a:focus-visible {
+    outline-offset: -2px;
+  }
 }
 
 @media (max-width: 767px) {
@@ -812,17 +642,13 @@ Responsiveness Start
 
 @media (max-width: 575px) {
   .nav-brand {
-    padding-right: 0px;
+    padding-right: 0;
   }
 
   .nav-brand img {
     max-width: 110px;
     position: relative;
   }
-}
-
-.header.header-light .nav-menu li:hover > ul {
-  display: block !important;
 }
 
 .rc-slider-handle {
@@ -839,25 +665,6 @@ Responsiveness Start
 /* ==========================================================================
    Rate.vn v3.0 Design System - Review & Rating-First Product Intelligence
    ========================================================================== */
-
-body {
-  background-color: var(--rate-bg-canvas);
-  color: var(--rate-fg-primary);
-  font-family: var(--body-font-family);
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-}
-
-h1,
-h2,
-h3,
-h4,
-h5,
-h6 {
-  font-family: var(--heading-font-family);
-  letter-spacing: -0.02em;
-  color: var(--rate-fg-primary);
-}
 
 .rate-tabular {
   font-variant-numeric: tabular-nums;
@@ -977,14 +784,6 @@ select:focus-visible,
 textarea:focus-visible {
   outline: 2px solid var(--rate-focus-ring) !important;
   outline-offset: 1px;
-}
-
-/* Links that fill a clipping box (the 320px mobile drawer)
-   would lose the outer ring; draw it inside instead. */
-@media (max-width: 991.98px) {
-  .navigation .nav-menu > li > a:focus-visible {
-    outline-offset: -2px;
-  }
 }
 
 /* One ring only: drop the slider handle's own blue halo. */

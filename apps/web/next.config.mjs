@@ -24,10 +24,13 @@ const nextConfig = {
   experimental: {
     externalDir: true,
     // Next.js 16 defaults to Turbopack, where cssChunking: "strict" throws
-    // (webpack-only). Keep loose chunking (true) on Turbopack so route-scoped
-    // product.scss / catalog.scss stay isolated without overshipping ("graph"),
-    // and enable "strict" when explicitly running webpack (DOS/Rate#3869).
-    cssChunking: process.env.TURBOPACK ? true : "strict",
+    // (webpack-only). Loose chunking (true) merged unrelated route CSS modules
+    // into the global layout next/font chunk shipped on every route. Graph
+    // chunking with requestCost: 0 and weightDistribution: 1 stops cross-route
+    // overshipping on Turbopack, while webpack keeps "strict" (DOS/Rate#3869, #3893).
+    cssChunking: process.env.TURBOPACK
+      ? { type: "graph", requestCost: 0, weightDistribution: 1 }
+      : "strict",
   },
   transpilePackages: ["@repo/design-system"],
   turbopack: {
