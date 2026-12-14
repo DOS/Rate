@@ -37,7 +37,7 @@ import { scoreMasterProductForLeaderboard } from '@/lib/leaderboard-engine';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import PageShell from '../../components/page-shell';
-import CompareWorkspace from '@/components/compare/CompareWorkspace';
+import LazyCompareWorkspace from '@/components/compare/LazyCompareWorkspace';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import VersusInteractiveScoreboard from '@/components/compare/VersusInteractiveScoreboard';
 import VersusMatchupSwitcher from '@/components/compare/VersusMatchupSwitcher';
@@ -560,7 +560,7 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
 
         <section className="bg-elevated py-[48px]!">
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
-            <CompareWorkspace
+            <LazyCompareWorkspace
               initialProducts={[itemProdA, itemProdB]}
               catalogCandidates={candidateRows}
               initialCategory={catSlug}

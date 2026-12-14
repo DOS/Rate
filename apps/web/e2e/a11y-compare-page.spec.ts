@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
 // The compare table's header is clipped to 1px on phones; a control inside it
 // must show while it has focus (DOS/Rate#2300), and the empty state sits one
@@ -6,12 +6,37 @@ import { expect, test } from '@playwright/test';
 const PAIR =
   '/compare/iphone-16-pro-max-256gb-vs-samsung-galaxy-s25-ultra-256gb';
 
+// DOS/Rate#3955: CompareWorkspace on /compare/[versus] is viewport-lazy, so
+// scroll its sentinel into the lower half of the viewport (above the sticky
+// header threshold) and wait for the matrix to mount before asserting.
+async function mountLazyCompareWorkspace(page: Page) {
+  await page.evaluate(() => {
+    const sentinel = document.querySelector<HTMLElement>(
+      '[data-lazy-section="compare-workspace"]'
+    );
+    if (!sentinel) return;
+    const rect = sentinel.getBoundingClientRect();
+    const targetY = Math.max(
+      0,
+      window.scrollY + rect.top - Math.round(window.innerHeight * 0.5)
+    );
+    window.scrollTo({ top: targetY, behavior: 'instant' });
+  });
+  await expect(page.locator('table thead').first()).toBeAttached({
+    timeout: 15_000,
+  });
+  await expect(
+    page.locator('[data-lazy-section="compare-workspace"]')
+  ).toHaveCount(0);
+}
+
 test('the clipped compare header shows while a control in it has focus', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(PAIR);
   await page.waitForLoadState('networkidle');
+  await mountLazyCompareWorkspace(page);
   const thead = page.locator('table thead').first();
   // The header's own buttons are hidden on phones (the card strip carries
   // them, DOS/Rate#2337), so a link stands for "a control in the header".
@@ -36,6 +61,7 @@ test('the compare header stays visible on desktop', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto(PAIR);
   await page.waitForLoadState('networkidle');
+  await mountLazyCompareWorkspace(page);
   const thead = page.locator('table thead').first();
   expect((await thead.boundingBox())?.width ?? 0).toBeGreaterThan(300);
 });
