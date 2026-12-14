@@ -7,6 +7,7 @@ import {
 } from './surrogate-safe.js';
 import {
   DEFAULT_API_BASE_URL,
+  MAX_MERCHANT_LOGO_URL_LENGTH,
   MAX_VALID_EXTENSION_VND_PRICE,
   buildCrowdIngestPayload,
   buildExtensionObservationV1,
@@ -34,6 +35,7 @@ import {
   resolveSafeApiRelativeUrl,
   roundHalfUpDecimal,
   sanitizeExtensionProductSignal,
+  sanitizeMerchantLogoUrl,
   sanitizeVerdictClassSuffix,
   selectFreshestSessionSignal,
   shouldRenderTrustPill,
@@ -617,6 +619,151 @@ function testSecurityGuards(): void {
   assert.deepEqual(parseLookupJsonPayload(makeThrowingObject(['ok', 'data'])), {
     ok: false,
   });
+
+  // 10. sanitizeMerchantLogoUrl (DOS/Rate#3819): strict HTTPS-only MV3 CSP & SSRF guards.
+  assert.equal(MAX_MERCHANT_LOGO_URL_LENGTH, 1_024);
+  for (const [input, expected] of [
+    [
+      'https://cf.shopee.vn/file/vn-11134207-7r98o-shop-avatar_tn',
+      'https://cf.shopee.vn/file/vn-11134207-7r98o-shop-avatar_tn',
+    ],
+    [
+      '  https://salt.tikicdn.com/cache/w100/ts/seller/ab/cd/logo.png?w=64&q=80  ',
+      'https://salt.tikicdn.com/cache/w100/ts/seller/ab/cd/logo.png?w=64&q=80',
+    ],
+    [
+      'https://cdn.cellphones.com.vn:443/media/logo.webp',
+      'https://cdn.cellphones.com.vn/media/logo.webp',
+    ],
+    [
+      'https://img.lazcdn.com/g/p/store-logo.jpg#badge',
+      'https://img.lazcdn.com/g/p/store-logo.jpg#badge',
+    ],
+  ] as const) {
+    assert.equal(
+      sanitizeMerchantLogoUrl(input),
+      expected,
+      `valid merchant logo URL must be accepted: ${input}`
+    );
+  }
+
+  for (const badLogoUrl of [
+    null,
+    undefined,
+    '',
+    '   ',
+    42,
+    true,
+    Symbol('logo'),
+    {},
+    [],
+    revokedObj,
+    // Non-HTTPS protocols
+    'http://cf.shopee.vn/file/logo.png',
+    'javascript:alert(1)',
+    'JAVASCRIPT:alert(1)',
+    'data:image/png;base64,iVBORw0KGgo=',
+    'data:image/svg+xml,<svg onload=alert(1)>',
+    'blob:https://rate.vn/1234',
+    'file:///etc/passwd',
+    'ftp://cdn.example.com/logo.png',
+    'chrome-extension://abcdefghijklmnop/logo.png',
+    '//cf.shopee.vn/file/logo.png',
+    '/relative/logo.png',
+    // Credentials & non-default ports
+    'https://user:pass@cdn.example.com/logo.png',
+    'https://user@cdn.example.com/logo.png',
+    'https://@cdn.example.com/logo.png',
+    'https://cdn.example.com:8443/logo.png',
+    'https://cdn.example.com:80/logo.png',
+    // Private, local, reserved, IP literals, single-label, trailing-dot hosts
+    'https://localhost/logo.png',
+    'https://sub.localhost/logo.png',
+    'https://printer.local/logo.png',
+    'https://api.internal/logo.png',
+    'https://router.home.arpa/logo.png',
+    'https://corp.lan/logo.png',
+    'https://127.0.0.1/logo.png',
+    'https://10.0.0.1/logo.png',
+    'https://172.16.0.1/logo.png',
+    'https://192.168.1.1/logo.png',
+    'https://169.254.169.254/latest/meta-data/',
+    'https://100.64.0.1/logo.png',
+    'https://8.8.8.8/logo.png',
+    'https://0x7f000001/logo.png',
+    'https://2130706433/logo.png',
+    'https://[::1]/logo.png',
+    'https://[::ffff:127.0.0.1]/logo.png',
+    'https://[fc00::1]/logo.png',
+    'https://intranet/logo.png',
+    'https://cdn.example.com./logo.png',
+    // Active / vector document extensions (raw, uppercase, trailing slash, percent-encoded)
+    'https://cdn.example.com/logo.svg',
+    'https://cdn.example.com/logo.SVG',
+    'https://cdn.example.com/logo.svgz',
+    'https://cdn.example.com/logo.svg/preview',
+    'https://cdn.example.com/logo.%73vg',
+    'https://cdn.example.com/logo%2esvg',
+    'https://cdn.example.com/logo%252esvg',
+    'https://cdn.example.com/logo.%2573vg',
+    'https://cdn.example.com/logo.%2553VG',
+    'https://cdn.example.com/logo.svg,w=100',
+    'https://cdn.example.com/logo.svg:large',
+    'https://cdn.example.com/logo.svg.',
+    'https://cdn.example.com/logo.svg%20',
+    'https://cdn.example.com/logo.svg%23x',
+    'https://cdn.example.com/logo.svg%00.png',
+    'https://cdn.example.com/logo.png%00',
+    'https://cdn.example.com/logo.png%0d%0a',
+    'https://cdn.example.com/logo.svg?v=1',
+    'https://cdn.example.com/logo.html',
+    'https://cdn.example.com/logo.xhtml',
+    'https://cdn.example.com/logo.xml',
+    'https://cdn.example.com/logo.js',
+    'https://cdn.example.com/logo.mjs',
+    'https://cdn.example.com/logo.css',
+    'https://cdn.example.com/logo.pdf',
+    // SVG negotiation query parameters & encoded query attacks
+    'https://cdn.example.com/img?format=svg',
+    'https://cdn.example.com/img?format=svg,auto',
+    'https://cdn.example.com/img?f=auto,svg',
+    'https://cdn.example.com/img?fm=SVGZ',
+    'https://cdn.example.com/img?ext=svg',
+    'https://cdn.example.com/img?type=image%2Fsvg%2Bxml',
+    'https://cdn.example.com/img?format=image%252Fsvg%252Bxml',
+    'https://cdn.example.com/img?%2566ormat=svg',
+    'https://cdn.example.com/img?mime=image/svg+xml',
+    'https://cdn.example.com/img?output=svg',
+    'https://cdn.example.com/img?q=ok%00',
+    // Path traversal (including matrix params & double/triple encoding), malformed percent-encoding, backslashes, whitespace, control/format/surrogate chars
+    'https://cdn.example.com/../secret.png',
+    'https://cdn.example.com/a/%2e%2e/secret.png',
+    'https://cdn.example.com/a/%25252e%25252e/secret.png',
+    'https://cdn.example.com/a/..;/secret.png',
+    'https://cdn.example.com/a/%2e%2e;/secret.png',
+    'https://cdn.example.com/a/..%3b/secret.png',
+    'https://cdn.example.com/a/%ZZ/logo.png',
+    'https://cdn.example.com\\logo.png',
+    'https://cdn.example.com/logo 1.png',
+    'https://cdn.example.com/logo\n.png',
+    'https://cdn.example.com/logo\u0000.png',
+    'https://cdn.example.com/logo\u202E.png',
+    'https://cdn.example.com/logo\uD800.png',
+    // Oversized URLs
+    `https://cdn.example.com/${'a'.repeat(MAX_MERCHANT_LOGO_URL_LENGTH)}.png`,
+    `https://cdn.example.com/${'a'.repeat(4096)}.png`,
+  ]) {
+    assert.equal(
+      sanitizeMerchantLogoUrl(badLogoUrl),
+      null,
+      `hostile merchant logo URL must be rejected: ${
+        typeof badLogoUrl === 'string'
+          ? badLogoUrl.slice(0, 80)
+          : typeof badLogoUrl
+      }`
+    );
+  }
+
   process.stdout.write('  ✅ [security-guards.ts] Guards verified\n');
 }
 

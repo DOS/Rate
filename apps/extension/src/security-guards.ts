@@ -885,6 +885,230 @@ export function escapeSafeExternalHref(
   }
 }
 
+export const MAX_MERCHANT_LOGO_URL_LENGTH = 1_024;
+
+const LOGO_CONTROL_OR_FORMAT_RE = /[\p{Cc}\p{Cf}]/u;
+const LOGO_UNSAFE_RAW_CHARS_RE = /[\s\\]/;
+const LOGO_DOT_DOT_PATH_SEGMENT_RE =
+  /(?:^|[\\/]|%2f|%5c)(?:\.|%2e){2}(?:[\\/?#;]|%2f|%5c|%3b|$)/i;
+const LOGO_IPV4_QUAD_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+const LOGO_STRICT_DNS_HOST_RE =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+const LOGO_DISALLOWED_EXT_RE =
+  /\.(?:svgz?|x?html?|xml|m?js|cjs|css|swf|pdf)(?:[;/,:.?#\s\0]|$)/i;
+const LOGO_SVG_QUERY_KEYS = new Set([
+  'format',
+  'fm',
+  'f',
+  'ext',
+  'type',
+  'mime',
+  'output',
+]);
+const LOGO_SVG_QUERY_VAL_RE = /(?:^|\/|\+|\s|\.|,)svgz?(?:$|\+|\s|;|,)/i;
+const MAX_LOGO_PERCENT_DECODE_PASSES = 3;
+
+function isDisallowedMerchantLogoHost(rawHost: string): boolean {
+  if (
+    !rawHost ||
+    rawHost.length > 253 ||
+    rawHost.startsWith('.') ||
+    rawHost.endsWith('.') ||
+    rawHost.includes('..')
+  ) {
+    return true;
+  }
+  const host = rawHost.toLowerCase();
+  if (
+    host.startsWith('[') ||
+    host.endsWith(']') ||
+    host.includes(':') ||
+    !host.includes('.') ||
+    !LOGO_STRICT_DNS_HOST_RE.test(host) ||
+    LOGO_IPV4_QUAD_RE.test(host) ||
+    /\.\d+$/.test(host)
+  ) {
+    return true;
+  }
+  return (
+    host === 'localhost' ||
+    host === 'localhost.localdomain' ||
+    host.endsWith('.local') ||
+    host.endsWith('.localdomain') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.arpa') ||
+    host.endsWith('.lan') ||
+    host.endsWith('.corp') ||
+    host.endsWith('.intranet') ||
+    host.endsWith('.home') ||
+    host.endsWith('.invalid')
+  );
+}
+
+function extractRawLogoUrlAuthority(trimmedUrl: string): string {
+  const schemeEnd = trimmedUrl.indexOf('://');
+  if (schemeEnd === -1) return '';
+  const afterScheme = trimmedUrl.slice(schemeEnd + 3);
+  let end = afterScheme.length;
+  for (const sep of ['/', '?', '#']) {
+    const idx = afterScheme.indexOf(sep);
+    if (idx !== -1 && idx < end) end = idx;
+  }
+  return afterScheme.slice(0, end);
+}
+
+function extractRawLogoUrlPath(trimmedUrl: string): string {
+  const schemeEnd = trimmedUrl.indexOf('://');
+  if (schemeEnd === -1) return '';
+  const afterScheme = trimmedUrl.slice(schemeEnd + 3);
+  const pathStart = afterScheme.indexOf('/');
+  if (pathStart === -1) return '';
+  const pathAndRest = afterScheme.slice(pathStart);
+  let end = pathAndRest.length;
+  const queryIdx = pathAndRest.indexOf('?');
+  const hashIdx = pathAndRest.indexOf('#');
+  if (queryIdx !== -1 && queryIdx < end) end = queryIdx;
+  if (hashIdx !== -1 && hashIdx < end) end = hashIdx;
+  return pathAndRest.slice(0, end);
+}
+
+function decodeLogoComponentIteratively(
+  raw: string,
+  inspectPass: (candidate: string) => boolean
+): boolean {
+  let current = raw;
+  for (let pass = 0; pass <= MAX_LOGO_PERCENT_DECODE_PASSES; pass += 1) {
+    if (
+      stripLoneSurrogates(current) !== current ||
+      LOGO_CONTROL_OR_FORMAT_RE.test(current) ||
+      inspectPass(current)
+    ) {
+      return true;
+    }
+    if (!current.includes('%')) {
+      return false;
+    }
+    let next: string;
+    try {
+      next = decodeURIComponent(current);
+    } catch {
+      return true;
+    }
+    if (next === current) {
+      return false;
+    }
+    if (pass === MAX_LOGO_PERCENT_DECODE_PASSES) {
+      // Reject excessive multi-layered percent-encoding obfuscation.
+      return true;
+    }
+    current = next;
+  }
+  return false;
+}
+
+function isDisallowedMerchantLogoResource(
+  pathname: string,
+  searchParams: URLSearchParams
+): boolean {
+  if (
+    decodeLogoComponentIteratively(
+      pathname,
+      (candidate) =>
+        LOGO_UNSAFE_RAW_CHARS_RE.test(candidate) ||
+        LOGO_DISALLOWED_EXT_RE.test(candidate) ||
+        LOGO_DOT_DOT_PATH_SEGMENT_RE.test(candidate)
+    )
+  ) {
+    return true;
+  }
+  for (const [key, val] of searchParams.entries()) {
+    let isSvgQueryKey = false;
+    if (
+      decodeLogoComponentIteratively(key, (candidate) => {
+        if (LOGO_SVG_QUERY_KEYS.has(candidate.trim().toLowerCase())) {
+          isSvgQueryKey = true;
+        }
+        return false;
+      }) ||
+      decodeLogoComponentIteratively(
+        val,
+        (candidate) =>
+          isSvgQueryKey &&
+          LOGO_SVG_QUERY_VAL_RE.test(candidate.trim().toLowerCase())
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Validates and normalizes an external HTTPS merchant logo URL for the MV3
+ * extension sidepanel (DOS/Rate#3819). Accepts only public `https:` URLs
+ * without credentials, non-default ports, private/local hosts, raw IP
+ * literals, path traversal, `.svg`/active document targets, control/format
+ * characters, lone surrogates, or length exceeding 1024 characters.
+ */
+export function sanitizeMerchantLogoUrl(rawUrl: unknown): string | null {
+  if (typeof rawUrl !== 'string') return null;
+  if (
+    rawUrl.length === 0 ||
+    rawUrl.length > MAX_MERCHANT_LOGO_URL_LENGTH * 2 ||
+    stripLoneSurrogates(rawUrl) !== rawUrl ||
+    LOGO_CONTROL_OR_FORMAT_RE.test(rawUrl)
+  ) {
+    return null;
+  }
+
+  const trimmed = rawUrl.trim();
+  if (
+    !trimmed ||
+    trimmed.length > MAX_MERCHANT_LOGO_URL_LENGTH ||
+    LOGO_UNSAFE_RAW_CHARS_RE.test(trimmed) ||
+    trimmed.startsWith('/') ||
+    !/^https:\/\//i.test(trimmed)
+  ) {
+    return null;
+  }
+
+  const rawAuthority = extractRawLogoUrlAuthority(trimmed);
+  if (!rawAuthority || rawAuthority.includes('@')) {
+    return null;
+  }
+  if (LOGO_DOT_DOT_PATH_SEGMENT_RE.test(extractRawLogoUrlPath(trimmed))) {
+    return null;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.username !== '' ||
+      parsed.password !== '' ||
+      parsed.port !== '' ||
+      isDisallowedMerchantLogoHost(parsed.hostname) ||
+      LOGO_DOT_DOT_PATH_SEGMENT_RE.test(parsed.pathname) ||
+      isDisallowedMerchantLogoResource(parsed.pathname, parsed.searchParams)
+    ) {
+      return null;
+    }
+    const serialized = parsed.toString();
+    if (
+      !serialized ||
+      serialized.length > MAX_MERCHANT_LOGO_URL_LENGTH ||
+      stripLoneSurrogates(serialized) !== serialized ||
+      LOGO_CONTROL_OR_FORMAT_RE.test(serialized)
+    ) {
+      return null;
+    }
+    return serialized;
+  } catch {
+    return null;
+  }
+}
+
 const CZECH_NBSP = '\u00A0';
 
 function readPrimaryExtensionLocale(locale: unknown): string {
