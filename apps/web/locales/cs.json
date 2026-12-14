@@ -3876,7 +3876,21 @@
     "claimAuthRequired": "Před převzetím profilu experta se prosím přihlaste na Rate.vn.",
     "claimUnavailable": "Funkce převzetí profilu experta se právě spouští a bude brzy dostupná.",
     "claimRateLimited": "Příliš mnoho pokusů o převzetí. Počkejte prosím chvíli a zkuste to znovu.",
-    "claimErrorGeneric": "Žádost o ověření se nepodařilo odeslat. Zkontrolujte údaje a zkuste to znovu."
+    "claimErrorGeneric": "Žádost o ověření se nepodařilo odeslat. Zkontrolujte údaje a zkuste to znovu.",
+    "reviewsToolbarAria": "Filtrovat a řadit recenze",
+    "filterGroupAria": "Filtrovat podle ověření",
+    "filterAll": "Vše ({count})",
+    "filterVerified": "Ověřený nákup ({count})",
+    "sortLabel": "Řazení",
+    "sortNewest": "Nejnovější",
+    "sortRatingDesc": "Nejlépe hodnocené",
+    "sortHelpful": "Nejužitečnější",
+    "searchLabel": "Hledat v recenzích",
+    "searchPlaceholder": "Hledat produkt nebo recenzi...",
+    "searchClear": "Vymazat",
+    "reviewsCountShowing": "Zobrazeno {shown} z {total} recenzí",
+    "emptyFilteredReviews": "Aktuálnímu filtru neodpovídají žádné recenze.",
+    "resetFilters": "Obnovit filtry"
   },
   "baitReport": {
     "baitReportButton": "Nahlásit lákavou cenu / nedostupnost",
