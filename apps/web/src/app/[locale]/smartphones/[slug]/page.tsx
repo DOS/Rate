@@ -39,6 +39,7 @@ import {
   LazyItemVariantPicker as ItemVariantPicker,
   LazyPlaceGooglePhotos as PlaceGooglePhotos,
   LazyPlacePhotoGallerySection as PlacePhotoGallerySection,
+  LazyProductValueCalculator,
   LazyReverseRelatedItemsSection as ReverseRelatedItemsSection,
 } from '@/components/product/LazyProductSectionLoaders';
 import {
@@ -189,7 +190,6 @@ import {
   deviceImageSizesForHeight,
   deviceImageSrcSet,
 } from '@/lib/device-images';
-import ProductValueCalculator from '@/components/leaderboard/ProductValueCalculator';
 import ProductOffersExplorer, {
   type OfferStoreBrandTile,
 } from '@/components/leaderboard/ProductOffersExplorer';
@@ -2945,7 +2945,7 @@ export async function ProductDetailView({
                     'combined'
                   );
                   return (
-                    <ProductValueCalculator
+                    <LazyProductValueCalculator
                       productName={formattedProductName}
                       brand={product.brand}
                       categorySlug={categorySlug}
