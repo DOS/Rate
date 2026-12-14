@@ -390,11 +390,27 @@ Before the PR leaves draft (or before asking for the acceptance gate):
 
 1. A fresh-context subagent review of the diff (`AGENTS.md` 0.2 and 5: the
    real review gate).
-2. Codex through the official plugin (`codex@openai-codex`):
-   `/codex:review --base dev`, plus `/codex:adversarial-review` for a risky
-   design (auth, money, scoring, data writes, migrations, release tooling).
-   If the plugin is not loaded in the session, say so in the PR and the
-   acceptance summary; do not claim a Codex review that did not run.
+2. Local Codex CLI review (D-041, 2026-12-14): use `gpt-6.3-astra` at
+   `-c model_reasoning_effort=xhigh` (keeping `subagent_effort: high` unchanged
+   for in-process subagents) as a **single pre-PR pass** ONLY for:
+   - high-risk / `critical` / protected-path PRs (security, auth, permissions,
+     money/billing/pricing/scoring/ledger, DB schema/migrations,
+     CI/deploy/release config, mandatory rules),
+   - Production promotions (`dev -> main`, `--base origin/main`), and
+   - design specs, plans, ADRs, or runbooks covering production, security,
+     billing, or release behavior.
+   Skip local `codex review` on normal (`standard`) and ordinary docs PRs
+   (rely on fresh-context subagent review + GitHub PR bots). Launch
+   `codex review -c model_reasoning_effort=xhigh --base origin/dev` (or
+   `--base origin/main`) and the fresh-context subagent review **concurrently in
+   parallel** on the same committed pre-PR diff, deduplicate and fix verified
+   findings in one batch before opening the PR, and do NOT re-run full-branch
+   `codex review` on post-PR fix commits unless high-risk scope changes
+   materially (review fix deltas via fresh-context subagent + GitHub PR bots).
+   If Codex is unavailable or OpenAI Pro weekly quota is exhausted, disclose
+   once in the PR and acceptance summary and fall back immediately to
+   fresh-context subagent review without loop-retrying; never claim a Codex
+   review that did not run.
 3. Every finding gets P0-P3 per `AGENTS.md` 5 and follows its convergence
    rule: round 1 fixes every reasonable finding; from round 2 only P0/P1,
    security or data findings, defects the PR itself introduced and red
