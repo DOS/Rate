@@ -577,6 +577,11 @@ function main() {
       'watchlist-radar-signal',
       'watchlist-price-spread-badge',
       'watchlist-size-required',
+      'watchlist-controls-bar',
+      'watchlist-filter-all',
+      'watchlist-filter-reached',
+      'watchlist-sort-select',
+      'watchlist-item-ratings',
     ]) {
       assert.ok(
         wsHtml.includes(`data-testid="${testId}"`),
@@ -590,6 +595,7 @@ function main() {
     assert.match(wsHtml, /data-slot="input"/);
     assert.match(wsHtml, /<a\b[^>]*data-slot="link"/);
     assert.match(wsHtml, /\brate-stars\b/);
+    assert.match(wsHtml, /\brate-expert-stars\b/);
     assert.match(wsHtml, /border-\[var\(--rate-input-border\)\]/);
     assert.match(wsHtml, /<h1\b[^>]*text-fg-primary!/);
     assert.match(wsHtml, /<h2\b[^>]*text-fg-primary!/);
@@ -631,6 +637,9 @@ function main() {
       )
     );
     assert.match(emptyHtml, /data-testid="combo-empty-state"/);
+    assert.match(emptyHtml, /data-testid="watchlist-quick-card-ratings"/);
+    assert.match(emptyHtml, /\brate-expert-stars\b/);
+    assert.doesNotMatch(emptyHtml, /\b\d+(?:[.,]\d+)?\s*\/\s*10(?![\d/])/);
     assert.match(emptyHtml, /<h3\b[^>]*text-fg-primary!/);
     for (const rawCls of extractHtmlClasses(emptyHtml)) {
       const cls = rawCls.replace(

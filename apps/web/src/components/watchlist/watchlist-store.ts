@@ -24,6 +24,12 @@ export interface WatchlistItem {
   targetPrice: number;
   currency?: 'VND' | 'PCT';
   addedAt: string;
+  /** Optional cached buyer rating on 0-5 scale (#3815). */
+  buyerRating?: number;
+  /** Optional cached positive buyer review count (#3815). */
+  reviewCount?: number;
+  /** Optional cached expert score on stored 0-10 scale; displayed only as 5 stars (#3815). */
+  expertScore10?: number;
 }
 
 const STORAGE_KEY = 'rate_price_watchlist_v1';
@@ -377,6 +383,41 @@ export function sanitizeWatchlistSlug(raw: unknown): string {
   return RESERVED_KEYS.has(cleaned.toLowerCase()) ? '' : cleaned;
 }
 
+const MAX_WATCHLIST_REVIEW_COUNT = 10_000_000;
+
+export function sanitizeWatchlistBuyerRating(
+  value: unknown
+): number | undefined {
+  const num = parseSafeFiniteNumber(value);
+  if (!Number.isFinite(num) || num <= 0 || num > 5) {
+    return undefined;
+  }
+  const rounded = Math.round(num * 1000) / 1000;
+  return rounded > 0 && rounded <= 5 ? normalizeZero(rounded) : undefined;
+}
+
+export function sanitizeWatchlistReviewCount(
+  value: unknown
+): number | undefined {
+  const num = parseSafeFiniteNumber(value);
+  if (!Number.isFinite(num) || num <= 0 || num > MAX_WATCHLIST_REVIEW_COUNT) {
+    return undefined;
+  }
+  const count = Math.round(num);
+  return count > 0 ? normalizeZero(count) : undefined;
+}
+
+export function sanitizeWatchlistExpertScore10(
+  value: unknown
+): number | undefined {
+  const num = parseSafeFiniteNumber(value);
+  if (!Number.isFinite(num) || num <= 0 || num > 10) {
+    return undefined;
+  }
+  const rounded = Math.round(num * 10) / 10;
+  return rounded > 0 && rounded <= 10 ? normalizeZero(rounded) : undefined;
+}
+
 export function resolveWatchlistItemCurrentPrices(
   item: Pick<WatchlistItem, 'priceWhenAdded'> &
     Partial<Pick<WatchlistItem, 'currency' | 'categoryPath'>>,
@@ -472,6 +513,15 @@ export function normalizeWatchlistItem(item: WatchlistItem): WatchlistItem {
     ? ownProp(safeRecord, 'thumbnail')
     : undefined;
   const rawAddedAt = safeRecord ? ownProp(safeRecord, 'addedAt') : undefined;
+  const rawBuyerRating = safeRecord
+    ? ownProp(safeRecord, 'buyerRating')
+    : undefined;
+  const rawReviewCount = safeRecord
+    ? ownProp(safeRecord, 'reviewCount')
+    : undefined;
+  const rawExpertScore = safeRecord
+    ? ownProp(safeRecord, 'expertScore10')
+    : undefined;
 
   const cleanSlug = sanitizeWatchlistSlug(rawSlug);
   const cleanName = sanitizeWatchlistText(rawName, 300);
@@ -510,6 +560,9 @@ export function normalizeWatchlistItem(item: WatchlistItem): WatchlistItem {
   const safeAddedAt = Number.isFinite(parsedAddedAt)
     ? new Date(parsedAddedAt).toISOString()
     : new Date().toISOString();
+  const safeBuyerRating = sanitizeWatchlistBuyerRating(rawBuyerRating);
+  const safeReviewCount = sanitizeWatchlistReviewCount(rawReviewCount);
+  const safeExpertScore = sanitizeWatchlistExpertScore10(rawExpertScore);
   return {
     slug: cleanSlug,
     name: cleanName,
@@ -522,6 +575,11 @@ export function normalizeWatchlistItem(item: WatchlistItem): WatchlistItem {
     targetPrice,
     currency,
     addedAt: safeAddedAt,
+    ...(safeBuyerRating !== undefined ? { buyerRating: safeBuyerRating } : {}),
+    ...(safeReviewCount !== undefined ? { reviewCount: safeReviewCount } : {}),
+    ...(safeExpertScore !== undefined
+      ? { expertScore10: safeExpertScore }
+      : {}),
   };
 }
 
