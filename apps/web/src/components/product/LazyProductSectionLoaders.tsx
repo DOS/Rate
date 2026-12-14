@@ -10,6 +10,7 @@ import React, {
 } from 'react';
 import type ChainBranchesSection from '@/components/item/ChainBranchesSection';
 import type ReverseRelatedItemsSection from '@/components/item/ReverseRelatedItemsSection';
+import type ProductOffersExplorer from '@/components/leaderboard/ProductOffersExplorer';
 import type ProductValueCalculator from '@/components/leaderboard/ProductValueCalculator';
 import type PriceHistorySection from '@/components/price-history/PriceHistorySection';
 import type PlaceGooglePhotos from '@/components/product/PlaceGooglePhotos';
@@ -63,6 +64,10 @@ const InnerPriceHistorySection = React.lazy(
   () => import('@/components/price-history/PriceHistorySection')
 );
 
+const InnerProductOffersExplorer = React.lazy(
+  () => import('@/components/leaderboard/ProductOffersExplorer')
+);
+
 export const VALUE_CALCULATOR_OBSERVER_OPTIONS: IntersectionObserverInit = {
   rootMargin: '400px 0px',
 };
@@ -74,6 +79,15 @@ export const PRICE_HISTORY_OBSERVER_OPTIONS: IntersectionObserverInit = {
 export const PRICE_HISTORY_ANCHOR_HASHES: readonly string[] = [
   '#pdv-price-history',
   '#price-history-section',
+];
+
+export const OFFERS_EXPLORER_OBSERVER_OPTIONS: IntersectionObserverInit = {
+  rootMargin: '400px 0px',
+};
+
+export const OFFERS_EXPLORER_ANCHOR_HASHES: readonly string[] = [
+  '#offers-table',
+  '#offers-unknown-size',
 ];
 
 const VALUE_CALCULATOR_FALLBACK = (
@@ -89,6 +103,14 @@ const PRICE_HISTORY_FALLBACK = (
     className="mb-[32px] min-h-[560px]"
     aria-busy="true"
     data-lazy-section="price-history"
+  />
+);
+
+const OFFERS_EXPLORER_FALLBACK = (
+  <div
+    className="min-h-[320px]"
+    aria-busy="true"
+    data-lazy-section="offers-explorer"
   />
 );
 
@@ -127,6 +149,114 @@ export function scrollPriceHistoryAnchorIntoView(
     const target = fromSentinel ?? sentinel ?? fromDocument;
     if (target && typeof target.scrollIntoView === 'function') {
       target.scrollIntoView();
+      return true;
+    }
+  } catch {
+    // Ignore scrollIntoView errors in non-DOM/restricted environments.
+  }
+  return false;
+}
+
+function preferredScrollBehavior(): ScrollBehavior {
+  try {
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      return 'auto';
+    }
+  } catch {
+    // Ignore matchMedia failures in non-DOM/restricted environments.
+  }
+  return 'smooth';
+}
+
+function readWindowPathname(): string {
+  try {
+    if (typeof window === 'undefined' || !window.location) return '';
+    const raw = window.location.pathname;
+    return typeof raw === 'string' ? raw : '';
+  } catch {
+    return '';
+  }
+}
+
+let handledInitialOffersAnchorKey: string | null = null;
+
+/**
+ * Resolves the specific offers anchor hash that encloses `sentinel` so dual
+ * `#offers-table` / `#offers-unknown-size` pages never eagerly mount the
+ * unrelated explorer when deep-linking to the other anchor (DOS/Rate#3956).
+ */
+export function resolveOffersExplorerTriggerHashes(
+  sentinel: Element | null
+): readonly string[] {
+  try {
+    if (typeof sentinel?.closest === 'function') {
+      for (const hash of OFFERS_EXPLORER_ANCHOR_HASHES) {
+        if (sentinel.closest(hash)) {
+          return [hash];
+        }
+      }
+    }
+  } catch {
+    // Fall back to both offers anchor hashes if closest() throws.
+  }
+  return OFFERS_EXPLORER_ANCHOR_HASHES;
+}
+
+/**
+ * Ensures the permanent `#offers-table` or `#offers-unknown-size` wrapper
+ * scrolls smoothly into view when targeted by a URL hash deep-link and not
+ * already positioned near the top of the viewport (DOS/Rate#3956).
+ */
+export function scrollOffersExplorerAnchorIntoView(
+  sentinel: Element | null,
+  hash: string = readWindowHash()
+): boolean {
+  const normalizedHash = typeof hash === 'string' ? hash.trim() : '';
+  if (!OFFERS_EXPLORER_ANCHOR_HASHES.includes(normalizedHash)) return false;
+  try {
+    const fromSentinel =
+      typeof sentinel?.closest === 'function'
+        ? sentinel.closest(normalizedHash)
+        : null;
+    if (!fromSentinel && typeof sentinel?.closest === 'function') {
+      for (const otherHash of OFFERS_EXPLORER_ANCHOR_HASHES) {
+        if (otherHash !== normalizedHash && sentinel.closest(otherHash)) {
+          return false;
+        }
+      }
+    }
+    const fromDocument =
+      !fromSentinel &&
+      !sentinel &&
+      typeof document !== 'undefined' &&
+      typeof document.getElementById === 'function'
+        ? document.getElementById(normalizedHash.slice(1))
+        : null;
+    const target = fromSentinel ?? sentinel ?? fromDocument;
+    if (target && typeof target.scrollIntoView === 'function') {
+      if (
+        typeof target.getBoundingClientRect === 'function' &&
+        typeof window !== 'undefined' &&
+        typeof window.innerHeight === 'number' &&
+        window.innerHeight > 0
+      ) {
+        const rect = target.getBoundingClientRect();
+        if (
+          Number.isFinite(rect.top) &&
+          rect.top >= -1 &&
+          rect.top <= window.innerHeight * 0.5
+        ) {
+          return false;
+        }
+      }
+      target.scrollIntoView({
+        behavior: preferredScrollBehavior(),
+        block: 'start',
+      });
       return true;
     }
   } catch {
@@ -449,6 +579,69 @@ export function LazyPriceHistorySection(
   return (
     <Suspense fallback={PRICE_HISTORY_FALLBACK}>
       <InnerPriceHistorySection {...props} />
+    </Suspense>
+  );
+}
+
+/**
+ * Viewport-gated client `React.lazy` loader for `ProductOffersExplorer`
+ * (DOS/Rate#3956). Keeps initial Product Detail load at `y=0` at 0 B JS
+ * transfer and 0 ms hydration for the below-the-fold offers explorer until
+ * the placeholder approaches the viewport (within 400px), printing begins,
+ * or the URL hash targets `#offers-table` or `#offers-unknown-size`.
+ */
+export function LazyProductOffersExplorer(
+  props: ComponentProps<typeof ProductOffersExplorer>
+) {
+  const [shouldMount, setShouldMount] = useState(false);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (shouldMount) return;
+    const sentinel = sentinelRef.current;
+    const triggerHashes = resolveOffersExplorerTriggerHashes(sentinel);
+    const pathname = readWindowPathname();
+    if (
+      handledInitialOffersAnchorKey !== null &&
+      !handledInitialOffersAnchorKey.startsWith(`${pathname}#`)
+    ) {
+      handledInitialOffersAnchorKey = null;
+    }
+    const initialHash = readWindowHash();
+    const matchedOnInit = triggerHashes.includes(initialHash);
+    const initialKey = matchedOnInit ? `${pathname}${initialHash}` : null;
+    return observeViewportMount(
+      sentinel,
+      () => {
+        if (matchedOnInit) {
+          if (initialKey && handledInitialOffersAnchorKey !== initialKey) {
+            handledInitialOffersAnchorKey = initialKey;
+            scrollOffersExplorerAnchorIntoView(sentinel);
+          }
+        } else {
+          scrollOffersExplorerAnchorIntoView(sentinel);
+        }
+        setShouldMount(true);
+      },
+      OFFERS_EXPLORER_OBSERVER_OPTIONS,
+      triggerHashes
+    );
+  }, [shouldMount]);
+
+  if (!shouldMount) {
+    return (
+      <div
+        ref={sentinelRef}
+        className="min-h-[320px]"
+        aria-busy="true"
+        data-lazy-section="offers-explorer"
+      />
+    );
+  }
+
+  return (
+    <Suspense fallback={OFFERS_EXPLORER_FALLBACK}>
+      <InnerProductOffersExplorer {...props} />
     </Suspense>
   );
 }

@@ -111,7 +111,14 @@ test('breadcrumb and store-name links are at least 24px tall on a detail page', 
   await page.goto('/smartphones/iphone-16-pro-max-256gb');
   const crumbs = page.locator('nav[data-testid="breadcrumb"] a');
   expect(await crumbs.count()).toBeGreaterThanOrEqual(2);
+  // Viewport-lazy ProductOffersExplorer mounts when scrolled into view (DOS/Rate#3956).
+  const offersTable = page.locator('#offers-table');
+  await offersTable.scrollIntoViewIfNeeded();
+  await expect(
+    offersTable.locator('[data-lazy-section="offers-explorer"]')
+  ).toHaveCount(0);
   const stores = page.locator('main a[href^="/merchants/"].rate-tap-link');
+  await expect(stores.first()).toBeVisible();
   expect(await stores.count()).toBeGreaterThan(0);
   for (const links of [crumbs, stores]) {
     for (const height of await links.evaluateAll((els) =>

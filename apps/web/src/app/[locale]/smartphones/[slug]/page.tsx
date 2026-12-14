@@ -40,6 +40,7 @@ import {
   LazyPlaceGooglePhotos as PlaceGooglePhotos,
   LazyPlacePhotoGallerySection as PlacePhotoGallerySection,
   LazyPriceHistorySection as PriceHistorySection,
+  LazyProductOffersExplorer as ProductOffersExplorer,
   LazyProductValueCalculator,
   LazyReverseRelatedItemsSection as ReverseRelatedItemsSection,
 } from '@/components/product/LazyProductSectionLoaders';
@@ -190,9 +191,7 @@ import {
   deviceImageSizesForHeight,
   deviceImageSrcSet,
 } from '@/lib/device-images';
-import ProductOffersExplorer, {
-  type OfferStoreBrandTile,
-} from '@/components/leaderboard/ProductOffersExplorer';
+import type { OfferStoreBrandTile } from '@/components/leaderboard/ProductOffersExplorer';
 import PlaceDetailsSection, {
   type PlaceAmenityItem,
 } from '@/components/product/PlaceDetailsSection';

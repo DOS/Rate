@@ -35,7 +35,12 @@ test('a bait-price listing does not set the lowest price', async ({ page }) => {
   expect(outsideTable).not.toContain('1.250.000');
 
   // The bait offer is labelled once and is not ranked first by price.
+  // Viewport-lazy ProductOffersExplorer mounts when scrolled into view (DOS/Rate#3956).
   const table = page.locator('#offers-table');
+  await table.scrollIntoViewIfNeeded();
+  await expect(
+    table.locator('[data-lazy-section="offers-explorer"]')
+  ).toHaveCount(0);
   await expect(table.getByTestId('offer-implausibly-low')).toHaveCount(1);
   const firstRow = table.locator('tbody tr').first();
   await expect(firstRow).not.toContainText('1.250.000');
