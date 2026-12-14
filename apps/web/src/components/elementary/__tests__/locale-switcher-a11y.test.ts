@@ -238,7 +238,7 @@ assert.equal(
 );
 
 // Home category cards (apps/web/src/app/[locale]/page.tsx): each whole-card
-// <Link> must derive its accessible name from its visible child content
+// <IntentLink> must derive its accessible name from its visible child content
 // without restricting aria-labelledby to the title alone or duplicating the
 // blurb via aria-describedby.
 const homePageSource = fs.readFileSync(
@@ -248,26 +248,26 @@ const homePageSource = fs.readFileSync(
 assert.doesNotMatch(
   homePageSource,
   /home-cat-\$\{cat\.slug\}-title/,
-  'home category cards must not restrict Link accessible name to titleId'
+  'home category cards must not restrict IntentLink accessible name to titleId'
 );
 const categoryLinkMatches = [
-  ...homePageSource.matchAll(/<Link\b[^>]*rate-category-card[^>]*>/g),
+  ...homePageSource.matchAll(/<IntentLink\b[^>]*rate-category-card[^>]*>/g),
 ];
 assert.equal(
   categoryLinkMatches.length,
   2,
-  'both home category-card sections render whole-card Link elements'
+  'both home category-card sections render whole-card IntentLink elements'
 );
 for (const [openingTag] of categoryLinkMatches) {
   assert.doesNotMatch(
     openingTag,
     /\baria-label(?:ledby)?=/,
-    `category card Link must not override child content name: ${openingTag}`
+    `category card IntentLink must not override child content name: ${openingTag}`
   );
   assert.doesNotMatch(
     openingTag,
     /\baria-describedby=/,
-    `category card Link must not duplicate inner paragraph via aria-describedby: ${openingTag}`
+    `category card IntentLink must not duplicate inner paragraph via aria-describedby: ${openingTag}`
   );
 }
 

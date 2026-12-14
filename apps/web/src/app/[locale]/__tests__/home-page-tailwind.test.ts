@@ -577,10 +577,12 @@ async function main() {
         Link: ({
           href,
           children,
+          prefetch: _prefetch,
           ...rest
         }: {
           href: string;
           children?: React.ReactNode;
+          prefetch?: boolean | null;
           [key: string]: unknown;
         }) => React.createElement('a', { href, ...rest }, children),
         useRouter: () => mockRouter,

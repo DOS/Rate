@@ -245,6 +245,56 @@ function makeThrowingObject(keys: string[]): Record<string, unknown> {
   ];
   assert.equal(buildCompareTrayHref(throwingArr), '/compare?cat=smartphones');
   assert.equal(describeTrayChange(throwingArr, []), null);
+
+  // Lazy split and IntentLink guards (DOS/Rate#3911)
+  const trayShellSrc = readFileSync(
+    new URL('../CompareTrayBar.tsx', import.meta.url),
+    'utf8'
+  );
+  const trayContentSrc = readFileSync(
+    new URL('../CompareTrayBarContent.tsx', import.meta.url),
+    'utf8'
+  );
+  assert.match(
+    trayShellSrc,
+    /lazy\s*\(\s*\(\)\s*=>\s*import\(\s*['"]\.\/CompareTrayBarContent['"]\s*\)\s*\)/
+  );
+  assert.doesNotMatch(
+    trayShellSrc,
+    /import\s+(?!type\b)[^;\n]*from\s+['"]\.\/CompareTrayBarContent['"]/
+  );
+  for (const [label, src] of [
+    ['CompareTrayBar.tsx', trayShellSrc],
+    ['CompareTrayBarContent.tsx', trayContentSrc],
+  ] as const) {
+    assert.doesNotMatch(
+      src,
+      /from\s+['"]@\/lib\/navigation['"]/,
+      `${label} must not import eager Link from @/lib/navigation`
+    );
+    assert.doesNotMatch(
+      src,
+      /<Link[\s>]/,
+      `${label} must not render eager <Link>`
+    );
+    assert.doesNotMatch(
+      src,
+      /from\s+['"]react-icons\/bs['"]/,
+      `${label} must not import react-icons/bs`
+    );
+    assert.doesNotMatch(
+      src,
+      /<img\b[^>]*\bsrc=\{(?:thumb|[\w.]*thumbnail)\}/,
+      `${label} must use ProductImage instead of raw thumbnail <img>`
+    );
+    assert.doesNotMatch(
+      src,
+      /t\('noImg'\)/,
+      `${label} must not print raw noImg text`
+    );
+  }
+  assert.match(trayContentSrc, /<IntentLink\b/);
+  assert.match(trayContentSrc, /useIsomorphicLayoutEffect/);
 }
 
 // =========================================================================

@@ -193,6 +193,14 @@ function main() {
     ['.rate-rv-criteria-note', /\.rate-rv-criteria-note\b/],
     ['.rate-rv-crit-value', /\.rate-rv-crit-value\b/],
     ['.rate-rv-inline-value', /\.rate-rv-inline-value\b/],
+    ['.rate-pdv-tag', /\.rate-pdv-tag\b/],
+    ['.rate-rehub-total-tile', /\.rate-rehub-total-tile\b/],
+    ['.rate-rv-big', /\.rate-rv-big(?![a-zA-Z0-9_-])/],
+    ['.rate-rv-big-den', /\.rate-rv-big-den\b/],
+    [
+      '.rate-rv-criteria-grid.is-single',
+      /\.rate-rv-criteria-grid\s*\{[^}]*&\.is-single\b|\.rate-rv-criteria-grid\.is-single\b/,
+    ],
   ];
   for (const [label, pattern] of prunedProductSelectors) {
     assert.doesNotMatch(
@@ -372,12 +380,17 @@ function main() {
     style: 'compressed',
   });
   const compiledBytes = Buffer.byteLength(compiled.css, 'utf8');
+  const compiledProductBytes = Buffer.byteLength(compiledProduct.css, 'utf8');
   assert.ok(
     compiledBytes > 10000 && compiledBytes < 36000,
     `compiled style.scss (${compiledBytes} B) must stay non-empty and under route-scoped ceiling (36,000 B vs 44,788 B pre-#3893 and 69,728 B pre-#3869)`
   );
+  assert.ok(
+    compiledProductBytes > 5000 && compiledProductBytes <= 19000,
+    `compiled product.scss (${compiledProductBytes} B) must stay non-empty and under ceiling (19,000 B vs 20,767 B pre-#3909)`
+  );
   const prunedCompiledRe =
-    /spinner-border|slideInDown|\.nav-dropdown\s+\.nav-dropdown|\.nav-dropdown:before|li\.list-buttons\s+a|\.heroSearch|\.mobSearch|\.single-border|\.side-border|\.form-group|\.form-border|\.form-control|\.form-select|\.form-check|\.mt-n3|\.start-50|\.card-header|\.card-body|\.text-sm|\.text-md|\.text-muted|\.text-truncate|\.ps-5|\.me-1|\.border-start-0|\.border-end-0|\.col-xl|\.modal-lg|\.modal-xl|\.modal-content|\.fs-1|\.fs-2|\.inline-top-filter-wrap|\.container-fluid|\.container(?=[{.,:[ >~+])|\.btn(?=[{.,:[ >~+])|\.btn-sm|\.btn-light|\.btn-outline-dark|\.btn-outline-light|\.bg-white(?=[{.,:[ >~+])|\.table(?=[{.,:[ >~+])|\.table-light|\.visually-hidden-focusable|\.offcanvas|\.largeshow|\.nav-dropdown-left|\.rate-catalog-toolbar-label|\.rate-catalog-toolbar-vs|\.rate-pdv-variants|\.rate-report-dialog-close|\.rate-report-dialog-backdrop|\.rate-pdv-score-value|\.rate-pdv-score-sub|\.rate-radar-platform|\.rate-rv-summary-main|\.rate-rv-overall|\.rate-rv-rows|\.rate-rv-row(?=[{.,:[ >~+])|\.rate-rv-row-label|\.rate-rv-criteria-note|\.rate-rv-crit-value|\.rate-rv-inline-value|\.logo\b/;
+    /spinner-border|slideInDown|\.nav-dropdown\s+\.nav-dropdown|\.nav-dropdown:before|li\.list-buttons\s+a|\.heroSearch|\.mobSearch|\.single-border|\.side-border|\.form-group|\.form-border|\.form-control|\.form-select|\.form-check|\.mt-n3|\.start-50|\.card-header|\.card-body|\.text-sm|\.text-md|\.text-muted|\.text-truncate|\.ps-5|\.me-1|\.border-start-0|\.border-end-0|\.col-xl|\.modal-lg|\.modal-xl|\.modal-content|\.fs-1|\.fs-2|\.inline-top-filter-wrap|\.container-fluid|\.container(?=[{.,:[ >~+])|\.btn(?=[{.,:[ >~+])|\.btn-sm|\.btn-light|\.btn-outline-dark|\.btn-outline-light|\.bg-white(?=[{.,:[ >~+])|\.table(?=[{.,:[ >~+])|\.table-light|\.visually-hidden-focusable|\.offcanvas|\.largeshow|\.nav-dropdown-left|\.rate-catalog-toolbar-label|\.rate-catalog-toolbar-vs|\.rate-pdv-variants|\.rate-report-dialog-close|\.rate-report-dialog-backdrop|\.rate-pdv-score-value|\.rate-pdv-score-sub|\.rate-radar-platform|\.rate-rv-summary-main|\.rate-rv-overall|\.rate-rv-rows|\.rate-rv-row(?=[{.,:[ >~+])|\.rate-rv-row-label|\.rate-rv-criteria-note|\.rate-rv-crit-value|\.rate-rv-inline-value|\.rate-pdv-tag(?=[{.,:[ >~+])|\.rate-rehub-total-tile(?=[{.,:[ >~+])|\.rate-rv-big(?=[{.,:[ >~+])|\.rate-rv-big-den(?=[{.,:[ >~+])|\.rate-rv-criteria-grid\.is-single(?=[{.,:[ >~+])|\.logo\b/;
   for (const [label, css] of [
     ['style.scss', compiled.css],
     ['product.scss', compiledProduct.css],

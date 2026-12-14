@@ -10,7 +10,9 @@ import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
+import type { CrossPlatformDealRadarResponse } from '../../../lib/deal-radar';
 import type { LiveCouponItem } from '../../../lib/live-coupons';
+import DealFinderWorkspace from '../DealFinderWorkspace';
 import LiveCouponsSection from '../LiveCouponsSection';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -50,9 +52,136 @@ const sampleCoupons: LiveCouponItem[] = [
   },
 ];
 
+const sampleDealRadar: CrossPlatformDealRadarResponse = {
+  generatedAt: '2026-12-14T00:00:00Z',
+  categoryFilter: 'all',
+  totalOffersAnalyzed: 921,
+  totalClustersAnalyzed: 100,
+  totalMerchantsAnalyzed: 18,
+  genuineDeals: [
+    {
+      id: 'g-cls-1',
+      verdict: 'genuine_all_time_low',
+      verdictBadgeVi: 'Lowest across 22 stores',
+      productSlug: 'iphone-16-pro-max-256gb',
+      productName: 'iPhone 16 Pro Max 256GB',
+      brand: 'Apple',
+      categorySlug: 'smartphones',
+      productHref: '/smartphones/iphone-16-pro-max-256gb',
+      imageUrl: null,
+      platform: 'shopee',
+      merchantId: 'm-1',
+      merchantName: 'Apple Flagship Store',
+      isOfficialMall: true,
+      merchantRiskScore: 5,
+      priceCurrent: 28_990_000,
+      priceOriginal: 34_990_000,
+      marketMedianPrice: 31_500_000,
+      marketMinPrice: 28_990_000,
+      marketMaxPrice: 34_990_000,
+      savingsVsMedianVnd: 2_510_000,
+      savingsVsMedianPct: 8.0,
+      marketOfferCount: 8,
+      claimedDiscountPct: 17.1,
+      fakeMarkupPct: 0,
+      jreviewsScore10: 9.0,
+      offerUrl: 'https://shopee.vn/item-1',
+      explanationVi: 'Verified below market median',
+    },
+    {
+      id: 'g-cls-2',
+      verdict: 'best_market_deal',
+      verdictBadgeVi: 'Below market median',
+      productSlug: 'galaxy-s25-ultra-256gb',
+      productName: 'Samsung Galaxy S25 Ultra 256GB',
+      brand: 'Samsung',
+      categorySlug: 'smartphones',
+      productHref: '/smartphones/galaxy-s25-ultra-256gb',
+      imageUrl: null,
+      platform: 'cellphones',
+      merchantId: 'm-2',
+      merchantName: 'CellphoneS',
+      isOfficialMall: true,
+      merchantRiskScore: 8,
+      priceCurrent: 26_490_000,
+      priceOriginal: 33_990_000,
+      marketMedianPrice: 29_500_000,
+      marketMinPrice: 26_490_000,
+      marketMaxPrice: 33_990_000,
+      savingsVsMedianVnd: 3_010_000,
+      savingsVsMedianPct: 10.2,
+      marketOfferCount: 6,
+      claimedDiscountPct: 22.1,
+      fakeMarkupPct: 0,
+      jreviewsScore10: 8.8,
+      offerUrl: 'https://cellphones.com.vn/item-2',
+      explanationVi: 'Verified below market median',
+    },
+  ],
+  fakeSaleTraps: [
+    {
+      id: 't-cls-1',
+      verdict: 'inflated_fake_sale',
+      verdictBadgeVi: 'List price above median',
+      productSlug: 'huawei-watch-6',
+      productName: 'Huawei Watch 6',
+      brand: 'Huawei',
+      categorySlug: 'smartwatches',
+      productHref: '/smartwatches/huawei-watch-6',
+      imageUrl: null,
+      platform: 'lazada',
+      merchantId: 'm-3',
+      merchantName: 'Viettel Store Official',
+      isOfficialMall: true,
+      merchantRiskScore: 15,
+      priceCurrent: 10_910_000,
+      priceOriginal: 38_290_000,
+      marketMedianPrice: 10_910_000,
+      marketMinPrice: 10_500_000,
+      marketMaxPrice: 11_900_000,
+      savingsVsMedianVnd: 0,
+      savingsVsMedianPct: 0,
+      marketOfferCount: 5,
+      claimedDiscountPct: 71.5,
+      fakeMarkupPct: 68.5,
+      jreviewsScore10: 8.0,
+      offerUrl: 'https://lazada.vn/item-3',
+      explanationVi: 'Inflated original price above median',
+    },
+  ],
+  priceSpreadLeaders: [
+    {
+      id: 's-cls-1',
+      productSlug: 'iphone-16-pro-max-256gb',
+      productName: 'iPhone 16 Pro Max 256GB',
+      brand: 'Apple',
+      categorySlug: 'smartphones',
+      productHref: '/smartphones/iphone-16-pro-max-256gb',
+      imageUrl: null,
+      platformCount: 4,
+      cheapestPlatform: 'shopee',
+      cheapestMerchantName: 'Apple Flagship Store',
+      cheapestOfferUrl: 'https://shopee.vn/item-1',
+      priciestPlatform: 'cellphones',
+      priciestMerchantName: 'CellphoneS',
+      minPrice: 28_990_000,
+      maxPrice: 34_990_000,
+      medianPrice: 31_500_000,
+      spreadVnd: 6_000_000,
+      spreadPct: 20.7,
+      offerCount: 8,
+      explanationVi: 'Wide price spread across stores',
+    },
+  ],
+};
+
 describe('/deals desktop CLS and accessibility regression guards (DOS/Rate#3894)', () => {
   const dealsPageSrc = readFileSync(
     path.join(webSrcDir, 'app/[locale]/deals/page.tsx'),
+    'utf8'
+  );
+  const workspaceSrc = readFileSync(
+    path.join(webSrcDir, 'components/deals/DealFinderWorkspace.tsx'),
     'utf8'
   );
   const couponsSrc = readFileSync(
@@ -60,10 +189,11 @@ describe('/deals desktop CLS and accessibility regression guards (DOS/Rate#3894)
     'utf8'
   );
 
-  test('deals hero row uses non-wrapping breakpoint layout so font swap cannot snap CTA bar across rows', () => {
+  test('deals hero row uses non-wrapping breakpoint layout and stable subtitle min-height across font swaps', () => {
     // Previously flex-wrap on the outer hero row caused the 3-button CTA bar
-    // to wrap onto row 2 with fallback font and jump 760px onto row 1 when
-    // Inter loaded (desktop CLS 0.601).
+    // to wrap onto row 2 with fallback font and jump across rows on Inter load,
+    // and the Vietnamese subtitle straddled the 1-line/2-line boundary at 740px,
+    // shifting the entire DealFinderWorkspace below by 20px (desktop CLS 0.601).
     const heroCardMatch = dealsPageSrc.match(
       /<Card className="rate-scoreboard-dark[\s\S]*?<\/Card>/
     );
@@ -87,6 +217,11 @@ describe('/deals desktop CLS and accessibility regression guards (DOS/Rate#3894)
     );
     assert.match(
       heroCard,
+      /min-h-\[3em\] max-w-\[640px\]/,
+      'hero subtitle must reserve 2-line min-height so fallback-to-Inter swap cannot shift DealFinderWorkspace'
+    );
+    assert.match(
+      heroCard,
       /flex shrink-0 flex-wrap gap-\[8px\]/,
       'hero CTA group must keep shrink-0 on desktop row'
     );
@@ -95,6 +230,105 @@ describe('/deals desktop CLS and accessibility regression guards (DOS/Rate#3894)
       false,
       'deals/page.tsx must not contain em-dashes or en-dashes'
     );
+  });
+
+  test('DealFinderWorkspace prevents font-swap row wraps in radar store filter, campaign filter, and radar item meta', () => {
+    // 1. Radar store filter must use a fixed-column CSS grid rather than flex-wrap
+    // so font metric deltas between Linux fallback fonts and Inter cannot jump
+    // chips > 1000px across flex rows.
+    assert.match(
+      workspaceSrc,
+      /className="grid grid-cols-2 gap-\[8px\] sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5"[\s\S]{0,160}data-testid="radar-store-filter"/,
+      'radar-store-filter must use a responsive fixed-column CSS grid'
+    );
+    assert.doesNotMatch(
+      workspaceSrc,
+      /flex flex-wrap items-center gap-\[8px\]"[\s\S]{0,160}data-testid="radar-store-filter"/,
+      'radar-store-filter must not use flex-wrap across multi-row store chips'
+    );
+
+    // 2. Campaign filter label sits on its own block row inside lg:col-span-8
+    // so the 3 signal chips never wrap onto row 2 under wider fallback fonts.
+    assert.match(
+      workspaceSrc,
+      /<div className="lg:col-span-8">\s*<span\s+id=\{campaignLabelId\}\s+className="mb-\[8px\] block/,
+      'campaign filter must stack its label above the chip row inside lg:col-span-8'
+    );
+
+    // 3. Genuine-deal and fake-sale radar item meta rows stack StoreBadge and
+    // reference price vertically so long prices never wrap on font load.
+    const stackedMetaMatches = workspaceSrc.match(
+      /className="rate-radar-item-meta mt-\[2px\] flex flex-col items-start gap-\[2px\]"/g
+    );
+    assert.equal(
+      stackedMetaMatches?.length,
+      2,
+      'genuine deals and fake-sale trap radar items must stack meta rows vertically'
+    );
+    assert.match(
+      workspaceSrc,
+      /className="rate-radar-item-meta mt-\[2px\] flex flex-nowrap items-center gap-x-\[6px\] overflow-hidden"/,
+      'price spread radar meta row must use flex-nowrap overflow-hidden'
+    );
+    assert.equal(
+      /[\u2013\u2014]/.test(workspaceSrc),
+      false,
+      'DealFinderWorkspace.tsx must not contain em-dashes or en-dashes'
+    );
+  });
+
+  test('DealFinderWorkspace SSR emits fixed-grid store filter and non-wrapping radar meta across vi, en, and cs', () => {
+    for (const [locale, fullMessages] of Object.entries(localeCatalogs)) {
+      const messages = pickClientMessages(fullMessages, 'deals');
+      const html = renderToStaticMarkup(
+        React.createElement(
+          IntlProvider,
+          { locale, messages, timeZone: 'Asia/Ho_Chi_Minh' },
+          React.createElement(DealFinderWorkspace, {
+            products: [],
+            dealRadar: sampleDealRadar,
+          })
+        )
+      );
+
+      assert.ok(
+        html.includes(
+          'grid grid-cols-2 gap-[8px] sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5'
+        ),
+        `${locale}: SSR radar store filter must render fixed responsive CSS grid`
+      );
+      assert.match(
+        html,
+        /role="group"[^>]*aria-label="[^"]+"[^>]*data-testid="radar-store-filter"/,
+        `${locale}: SSR radar store filter must keep group role and aria-label`
+      );
+      assert.ok(
+        html.includes('data-testid="radar-store-chip-all"') &&
+          html.includes('data-testid="radar-store-chip-shopee"') &&
+          html.includes('data-testid="radar-store-chip-cellphones"') &&
+          html.includes('w-full min-w-0 justify-start') &&
+          html.includes('shrink-0 tabular-nums') &&
+          html.includes('aria-pressed="true"'),
+        `${locale}: SSR radar store filter chips must preserve grid sizing, count stability, and pressed state`
+      );
+      assert.match(
+        html,
+        /data-testid="deals-seasonal-campaign-filter"[^>]*role="group"[^>]*aria-labelledby="[^"]+"/,
+        `${locale}: SSR seasonal campaign filter must preserve group role and aria-labelledby`
+      );
+      assert.ok(
+        html.includes(
+          'rate-radar-item-meta mt-[2px] flex flex-col items-start gap-[2px]'
+        ),
+        `${locale}: SSR radar items must use stacked meta layout`
+      );
+      assert.ok(
+        html.includes(
+          'rate-radar-item-meta mt-[2px] flex flex-nowrap items-center gap-x-[6px] overflow-hidden'
+        ) && html.includes('shrink-0 text-[12px] text-fg-muted">vs</span>'),
+        `${locale}: SSR spread leaders must use non-wrapping meta layout with shrink-0 vs separator`
+      );
+    }
   });
 
   test('LiveCouponsSection avoids low-contrast text-fg-muted on bg-elevated coupon cards', () => {

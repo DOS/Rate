@@ -298,6 +298,7 @@ function main() {
     '../../auth/RateAuthPortal.tsx',
     '../../developers/ApiPlaygroundClient.tsx',
     '../../compare/CompareTrayBar.tsx',
+    '../../compare/CompareTrayBarContent.tsx',
     '../../compare/CompareWorkspace.tsx',
     '../../compare/UseCaseWeightBar.tsx',
     '../../compare/VersusInteractiveScoreboard.tsx',

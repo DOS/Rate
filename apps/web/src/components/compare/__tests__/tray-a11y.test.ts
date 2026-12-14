@@ -49,16 +49,34 @@ for (const [name, messages] of [
   assert.match(c.trayAnnounceAdded!, /\{count\}/);
 }
 
-const src = readFileSync(
+const shellSrc = readFileSync(
   new URL('../CompareTrayBar.tsx', import.meta.url),
   'utf8'
 );
-assert.match(src, /role="region"/);
-assert.match(src, /aria-label=\{t\('trayTitle'\)\}/);
-assert.match(src, /role="status"/);
-assert.match(src, /aria-live="polite"/);
+const contentSrc = readFileSync(
+  new URL('../CompareTrayBarContent.tsx', import.meta.url),
+  'utf8'
+);
+assert.match(shellSrc, /role="status"/);
+assert.match(shellSrc, /aria-live="polite"/);
+assert.match(
+  shellSrc,
+  /lazy\s*\(\s*\(\)\s*=>\s*import\(\s*['"]\.\/CompareTrayBarContent['"]\s*\)\s*\)/
+);
+assert.doesNotMatch(shellSrc, /from\s+['"]@\/lib\/navigation['"]/);
+assert.match(contentSrc, /role="region"/);
+assert.match(contentSrc, /aria-label=\{t\('trayTitle'\)\}/);
+assert.match(contentSrc, /<IntentLink\b/);
+assert.doesNotMatch(contentSrc, /from\s+['"]@\/lib\/navigation['"]/);
+assert.doesNotMatch(contentSrc, /<Link[\s>]/);
 // #2303: the fixed tray pads the scroll area so focus is never hidden under it.
-assert.match(src, /scroll-padding-bottom/);
+assert.match(contentSrc, /scroll-padding-bottom/);
+// #3911: honor #rate-compare-tray skip-link hash if activated before lazy mount.
+assert.match(
+  contentSrc,
+  /window\.location\.hash\s*===\s*`#\$\{COMPARE_TRAY_ID\}`/
+);
+assert.match(contentSrc, /trayRef\.current\?\.focus\(\)/);
 assert.equal(COMPARE_TRAY_ID, 'rate-compare-tray');
 
 const shell = readFileSync(

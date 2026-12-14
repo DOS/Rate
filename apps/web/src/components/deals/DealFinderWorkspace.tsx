@@ -1000,55 +1000,57 @@ export default function DealFinderWorkspace({
         )}
 
         {/* Row 3: Seasonal Sale Signal Chips + Compact Budget Slider */}
-        <div className="grid grid-cols-1 items-center gap-[16px] lg:grid-cols-12">
-          <div
-            data-testid="deals-seasonal-campaign-filter"
-            className="flex flex-wrap items-center gap-[8px] lg:col-span-7"
-            role="group"
-            aria-labelledby={campaignLabelId}
-          >
+        <div className="grid grid-cols-1 items-end gap-[16px] lg:grid-cols-12">
+          <div className="lg:col-span-8">
             <span
               id={campaignLabelId}
-              className="mr-[4px] text-[13px] font-semibold text-fg-secondary"
+              className="mb-[8px] block text-[13px] font-semibold text-fg-secondary"
             >
               {t('campaignFilterLabel')}
             </span>
-            {(
-              [
-                {
-                  key: 'all',
-                  label: t('campaignAll'),
-                },
-                {
-                  key: 'genuine_sale_drops',
-                  label: t('campaignGenuineDrops', {
-                    count: seasonalCampaignCounts.genuineSaleCount,
-                  }),
-                },
-                {
-                  key: 'inflated_presale_warnings',
-                  label: t('campaignInflatedTraps', {
-                    count: seasonalCampaignCounts.inflatedWarningCount,
-                  }),
-                },
-              ] as const
-            ).map((chip) => (
-              <Button
-                key={chip.key}
-                type="button"
-                variant={campaignFilter === chip.key ? 'primary' : 'outline'}
-                size="sm"
-                wrap
-                className="min-h-[44px] sm:min-h-9"
-                data-testid={`deals-campaign-chip-${chip.key}`}
-                aria-pressed={campaignFilter === chip.key}
-                onClick={() => handleCampaignChange(chip.key)}
-              >
-                {chip.label}
-              </Button>
-            ))}
+            <div
+              data-testid="deals-seasonal-campaign-filter"
+              className="flex flex-wrap items-center gap-[8px]"
+              role="group"
+              aria-labelledby={campaignLabelId}
+            >
+              {(
+                [
+                  {
+                    key: 'all',
+                    label: t('campaignAll'),
+                  },
+                  {
+                    key: 'genuine_sale_drops',
+                    label: t('campaignGenuineDrops', {
+                      count: seasonalCampaignCounts.genuineSaleCount,
+                    }),
+                  },
+                  {
+                    key: 'inflated_presale_warnings',
+                    label: t('campaignInflatedTraps', {
+                      count: seasonalCampaignCounts.inflatedWarningCount,
+                    }),
+                  },
+                ] as const
+              ).map((chip) => (
+                <Button
+                  key={chip.key}
+                  type="button"
+                  variant={campaignFilter === chip.key ? 'primary' : 'outline'}
+                  size="sm"
+                  wrap
+                  className="min-h-[44px] sm:min-h-9"
+                  data-testid={`deals-campaign-chip-${chip.key}`}
+                  aria-pressed={campaignFilter === chip.key}
+                  onClick={() => handleCampaignChange(chip.key)}
+                >
+                  {chip.label}
+                </Button>
+              ))}
+            </div>
           </div>
-          <div className="lg:col-span-5">
+          <div className="lg:col-span-4">
             <div className="mb-[4px] flex items-center justify-between gap-[8px] text-[13px]">
               <span className="font-semibold text-fg-secondary">
                 {t('maxBudgetLabel')}
@@ -1131,56 +1133,61 @@ export default function DealFinderWorkspace({
             </div>
 
             {radarStoreOptions.length > 1 && (
-              <div
-                className="mb-[16px] flex flex-wrap items-center gap-[8px]"
-                role="group"
-                aria-label={t('radarStoreFilterAria')}
-                data-testid="radar-store-filter"
-              >
-                <span className="text-[12px] font-medium text-fg-muted">
+              <div className="mb-[16px]">
+                <span className="mb-[8px] block text-[12px] font-medium text-fg-muted">
                   {t('radarStoreFilterLabel')}
                 </span>
-                <Button
-                  type="button"
-                  size="sm"
-                  wrap
-                  variant={activeRadarStore === 'all' ? 'primary' : 'outline'}
-                  className="min-h-[44px] sm:min-h-9"
-                  aria-pressed={activeRadarStore === 'all'}
-                  onClick={() => setSelectedRadarStore('all')}
-                  data-testid="radar-store-chip-all"
+                <div
+                  className="grid grid-cols-2 gap-[8px] sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5"
+                  role="group"
+                  aria-label={t('radarStoreFilterAria')}
+                  data-testid="radar-store-filter"
                 >
-                  {t('radarAllStores')}
-                </Button>
-                {radarStoreOptions.map((store) => {
-                  const isSelected = activeRadarStore === store.key;
-                  return (
-                    <Button
-                      key={store.key}
-                      type="button"
-                      size="sm"
-                      wrap
-                      variant={isSelected ? 'primary' : 'outline'}
-                      className="min-h-[44px] gap-[6px] sm:min-h-9"
-                      aria-pressed={isSelected}
-                      onClick={() => setSelectedRadarStore(store.key)}
-                      data-testid={`radar-store-chip-${store.key}`}
-                    >
-                      <StoreLogoIcon
-                        platform={store.key}
-                        brand={store.brand}
-                        size="2xs"
-                      />
-                      <span
-                        className="min-w-0 rate-wrap-phone"
-                        lang={contentLang(store.brand.label, locale)}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={activeRadarStore === 'all' ? 'primary' : 'outline'}
+                    className="min-h-[44px] w-full min-w-0 justify-start whitespace-nowrap sm:min-h-9"
+                    aria-pressed={activeRadarStore === 'all'}
+                    onClick={() => setSelectedRadarStore('all')}
+                    data-testid="radar-store-chip-all"
+                  >
+                    <span className="min-w-0 truncate">
+                      {t('radarAllStores')}
+                    </span>
+                  </Button>
+                  {radarStoreOptions.map((store) => {
+                    const isSelected = activeRadarStore === store.key;
+                    return (
+                      <Button
+                        key={store.key}
+                        type="button"
+                        size="sm"
+                        variant={isSelected ? 'primary' : 'outline'}
+                        className="min-h-[44px] w-full min-w-0 justify-start gap-[6px] whitespace-nowrap sm:min-h-9"
+                        aria-pressed={isSelected}
+                        title={`${store.brand.label} (${store.count})`}
+                        onClick={() => setSelectedRadarStore(store.key)}
+                        data-testid={`radar-store-chip-${store.key}`}
                       >
-                        {store.brand.label}
-                      </span>
-                      <span className="tabular-nums">({store.count})</span>
-                    </Button>
-                  );
-                })}
+                        <StoreLogoIcon
+                          platform={store.key}
+                          brand={store.brand}
+                          size="2xs"
+                        />
+                        <span
+                          className="min-w-0 truncate"
+                          lang={contentLang(store.brand.label, locale)}
+                        >
+                          {store.brand.label}
+                        </span>
+                        <span className="shrink-0 tabular-nums">
+                          ({store.count})
+                        </span>
+                      </Button>
+                    );
+                  })}
+                </div>
               </div>
             )}
 
@@ -1237,7 +1244,7 @@ export default function DealFinderWorkspace({
                               >
                                 {productTitle}
                               </IntentLink>
-                              <div className="rate-radar-item-meta mt-[2px] flex flex-wrap items-center gap-x-[8px] gap-y-[2px]">
+                              <div className="rate-radar-item-meta mt-[2px] flex flex-col items-start gap-[2px]">
                                 <StoreBadge
                                   platform={g.platform}
                                   merchantName={g.merchantName}
@@ -1245,7 +1252,7 @@ export default function DealFinderWorkspace({
                                   size="xs"
                                 />
                                 {safeMedian != null && (
-                                  <span className="truncate text-[12px] text-fg-muted">
+                                  <span className="max-w-full truncate text-[12px] text-fg-muted">
                                     {hasListingUnitSuffix(
                                       gCurrency,
                                       g.categorySlug
@@ -1379,7 +1386,7 @@ export default function DealFinderWorkspace({
                               >
                                 {trapTitle}
                               </IntentLink>
-                              <div className="rate-radar-item-meta mt-[2px] flex flex-wrap items-center gap-x-[8px] gap-y-[2px]">
+                              <div className="rate-radar-item-meta mt-[2px] flex flex-col items-start gap-[2px]">
                                 <StoreBadge
                                   platform={trap.platform}
                                   merchantName={trap.merchantName}
@@ -1387,7 +1394,7 @@ export default function DealFinderWorkspace({
                                   size="xs"
                                 />
                                 {claimedOrig != null && (
-                                  <span className="truncate text-[12px] text-fg-muted">
+                                  <span className="max-w-full truncate text-[12px] text-fg-muted">
                                     {t('claimedOrigShort')}{' '}
                                     <s>
                                       {hasListingUnitSuffix(
@@ -1491,14 +1498,14 @@ export default function DealFinderWorkspace({
                             >
                               {spreadTitle}
                             </IntentLink>
-                            <div className="rate-radar-item-meta mt-[2px] flex flex-wrap items-center gap-x-[6px] gap-y-[2px]">
+                            <div className="rate-radar-item-meta mt-[2px] flex flex-nowrap items-center gap-x-[6px] overflow-hidden">
                               <StoreBadge
                                 platform={s.cheapestPlatform}
                                 locale={locale}
                                 size="xs"
                                 showSeller={false}
                               />
-                              <span className="text-[12px] text-fg-muted">
+                              <span className="shrink-0 text-[12px] text-fg-muted">
                                 vs
                               </span>
                               <StoreBadge

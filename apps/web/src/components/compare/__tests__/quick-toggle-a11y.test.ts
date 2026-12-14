@@ -29,6 +29,7 @@ import CompareTrayBar, {
   formatCompareTrayPriceDisplay,
   formatCompareTrayPriceVnd,
 } from '../CompareTrayBar';
+import CompareTrayBarContent from '../CompareTrayBarContent';
 import CompareQuickToggle, {
   formatCompareQuickToggleAriaLabel,
   resolveCompareQuickToggleA11y,
@@ -713,6 +714,32 @@ for (const locale of locales) {
   const sharedClientMessages = pickClientMessages(
     fullMessages as unknown as Record<string, unknown>
   );
+  const emptyShellHtml = renderToStaticMarkup(
+    React.createElement(
+      AppRouterContext.Provider,
+      { value: mockTrayRouter },
+      React.createElement(
+        TrayIntlProvider,
+        {
+          locale,
+          messages: sharedClientMessages,
+          timeZone: 'Asia/Ho_Chi_Minh',
+        },
+        React.createElement(CompareTrayBar)
+      )
+    )
+  );
+  assert.match(
+    emptyShellHtml,
+    /data-testid="compare-tray-status"/,
+    `${locale} empty CompareTrayBar shell must keep live region mounted`
+  );
+  assert.equal(
+    emptyShellHtml.includes('data-testid="compare-tray-bar"'),
+    false,
+    `${locale} empty CompareTrayBar shell must not render interactive tray UI`
+  );
+
   const trayHtml = renderToStaticMarkup(
     React.createElement(
       AppRouterContext.Provider,
@@ -724,8 +751,8 @@ for (const locale of locales) {
           messages: sharedClientMessages,
           timeZone: 'Asia/Ho_Chi_Minh',
         },
-        React.createElement(CompareTrayBar, {
-          initialItems: [
+        React.createElement(CompareTrayBarContent, {
+          items: [
             {
               slug: 'marshall-minor-iv',
               name: 'Marshall Minor IV',
@@ -769,8 +796,8 @@ for (const locale of locales) {
           messages: sharedClientMessages,
           timeZone: 'Asia/Ho_Chi_Minh',
         },
-        React.createElement(CompareTrayBar, {
-          initialItems: [
+        React.createElement(CompareTrayBarContent, {
+          items: [
             {
               slug: 'marshall-minor-iv',
               name: 'Marshall Minor IV',
@@ -820,23 +847,50 @@ for (const locale of locales) {
   );
 }
 
-// 8D.2: CompareTrayBar prefetch={false} and compare.tray* namespace enforcement
-const traySrc = fs.readFileSync(
+// 8D.2: CompareTrayBar lazy split, IntentLink (prefetch=false until intent), and compare.tray* namespace enforcement
+const trayShellSrc = fs.readFileSync(
   path.join(
     path.dirname(fileURLToPath(import.meta.url)),
     '../CompareTrayBar.tsx'
   ),
   'utf8'
 );
+const trayContentSrc = fs.readFileSync(
+  path.join(
+    path.dirname(fileURLToPath(import.meta.url)),
+    '../CompareTrayBarContent.tsx'
+  ),
+  'utf8'
+);
 assert.match(
-  traySrc,
-  /!collapsed\s*&&\s*comboCartHref[\s\S]{0,160}prefetch=\{false\}/,
-  'CompareTrayBar combo cart link must hide when collapsed on phones and set prefetch={false}'
+  trayShellSrc,
+  /lazy\s*\(\s*\(\)\s*=>\s*import\(\s*['"]\.\/CompareTrayBarContent['"]\s*\)\s*\)/,
+  'CompareTrayBar shell must lazy-load CompareTrayBarContent'
+);
+assert.doesNotMatch(
+  trayShellSrc,
+  /from\s+['"]@\/lib\/navigation['"]/,
+  'CompareTrayBar shell must not import eager Link from @/lib/navigation'
+);
+assert.doesNotMatch(
+  trayContentSrc,
+  /from\s+['"]@\/lib\/navigation['"]/,
+  'CompareTrayBarContent must not import eager Link from @/lib/navigation'
+);
+assert.doesNotMatch(
+  trayContentSrc,
+  /<Link[\s>]/,
+  'CompareTrayBarContent must use <IntentLink> instead of eager <Link>'
+);
+assert.match(
+  trayContentSrc,
+  /!collapsed\s*&&\s*comboCartHref[\s\S]{0,160}<IntentLink[\s\S]{0,120}href=\{comboCartHref\}/,
+  'CompareTrayBarContent combo cart link must hide when collapsed on phones and use IntentLink'
 );
 assert.equal(
-  traySrc.includes("t('trayComboCartBtn'"),
+  trayContentSrc.includes("t('trayComboCartBtn'"),
   true,
-  'CompareTrayBar combo CTA must use compare.tray* namespace key'
+  'CompareTrayBarContent combo CTA must use compare.tray* namespace key'
 );
 
 console.log('✅ quick-toggle-a11y passed');

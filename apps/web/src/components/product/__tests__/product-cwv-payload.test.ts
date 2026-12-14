@@ -1734,6 +1734,27 @@ function run() {
     'pdv-sidebar aside must stay non-sticky (#3837)'
   );
 
+  // 13. DOS/Rate#3911: smartphones/[slug]/page.tsx eliminates eager Link imports in favor of IntentLink
+  const pdvCodeOnly = pdvPageSource
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/(^|\s)\/\/.*$/gm, '$1');
+  assert.equal(
+    /import\s*\{[^}]*\bLink\b[^}]*\}\s*from\s*['"]@\/lib\/navigation['"]/.test(
+      pdvCodeOnly
+    ),
+    false,
+    'smartphones/[slug]/page.tsx must not import eager Link from @/lib/navigation'
+  );
+  assert.equal(
+    /<Link[\s>]/.test(pdvCodeOnly),
+    false,
+    'smartphones/[slug]/page.tsx must use <IntentLink> instead of eager <Link>'
+  );
+  assert.ok(
+    pdvCodeOnly.includes('<IntentLink'),
+    'smartphones/[slug]/page.tsx must render <IntentLink>'
+  );
+
   console.log('Product Detail CWV payload tests passed');
 }
 

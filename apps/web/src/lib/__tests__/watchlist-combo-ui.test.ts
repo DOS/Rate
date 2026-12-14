@@ -1857,15 +1857,15 @@ async function main() {
     );
   }
 
-  // 7.4 Source wiring & prefetch={false} checks across all 5 categories & compare components
+  // 7.4 Source wiring & IntentLink (prefetch=false until intent) checks across all 5 categories & compare components
   const pdvSrc = readFileSync(
     path.join(webRoot, 'src/app/[locale]/smartphones/[slug]/page.tsx'),
     'utf8'
   );
   assert.match(
     pdvSrc,
-    /href=\{comboCartHref\}[\s\S]{0,160}prefetch=\{false\}/,
-    'ProductDetailView must pass prefetch={false} on combo CTA Link'
+    /<IntentLink[\s\S]{0,160}href=\{comboCartHref\}/,
+    'ProductDetailView must use IntentLink for combo CTA (prefetch=false until intent)'
   );
   for (const cat of ['laptops', 'tablets', 'smartwatches', 'earbuds']) {
     const catSrc = readFileSync(
@@ -1878,25 +1878,17 @@ async function main() {
     );
   }
   for (const rel of [
-    'src/components/compare/CompareTrayBar.tsx',
+    'src/components/compare/CompareTrayBarContent.tsx',
+    'src/components/compare/CompareWorkspace.tsx',
     'src/components/compare/VersusInteractiveScoreboard.tsx',
   ]) {
     const src = readFileSync(path.join(webRoot, rel), 'utf8');
     assert.match(
       src,
-      /href=\{comboCartHref\}[\s\S]{0,160}prefetch=\{false\}/,
-      `${rel} must pass prefetch={false} on combo CTA Link`
+      /<IntentLink[\s\S]{0,160}href=\{comboCartHref\}/,
+      `${rel} must use IntentLink for combo CTA (prefetch=false until intent)`
     );
   }
-  const compareWorkspaceSrc = readFileSync(
-    path.join(webRoot, 'src/components/compare/CompareWorkspace.tsx'),
-    'utf8'
-  );
-  assert.match(
-    compareWorkspaceSrc,
-    /<IntentLink[\s\S]{0,160}href=\{comboCartHref\}/,
-    'src/components/compare/CompareWorkspace.tsx must use IntentLink for combo CTA (prefetch=false until intent)'
-  );
 
   // 7.5 Retail ingestion platform display labels & Vietnamese lang="vi" tag (#1923)
   const retailPlatformCases: Array<readonly [string, string, string, boolean]> =

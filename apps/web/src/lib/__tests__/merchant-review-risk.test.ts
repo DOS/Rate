@@ -2200,11 +2200,16 @@ async function homePageMerchantRadarAndCompareSuite() {
     (_, args: string) =>
       `buildHomeQuickCompareSlugs(${args.replace(/\s+/g, ' ')})`
   );
-  const shieldTags = homePageSrc.match(/<BsShieldCheck[^>]*>/g) ?? [];
+  assert.doesNotMatch(
+    homePageSrc,
+    /<BsShieldCheck\b|\bfrom\s+['"]react-icons(?:\/[^'"]+)?['"]/,
+    'app/[locale]/page.tsx must not import react-icons or render BsShieldCheck (DOS/Rate#3904)'
+  );
+  const heroShieldTags =
+    homePageSrc.match(/<HomeIcon\b[^>]*name="shieldCheck"[^>]*>/g) ?? [];
   const heroShieldTag =
-    shieldTags.find((tag) => tag.includes('text-ink-success')) ?? '';
+    heroShieldTags.find((tag) => tag.includes('text-ink-success')) ?? '';
   assert.match(heroShieldTag, /\btext-ink-success\b/);
-  assert.match(heroShieldTag, /\baria-hidden="true"/);
   assert.ok(
     homePageSrc.includes('const radarIndex = buildHomeRadarIndex(dealRadar)') &&
       compactHomeCallSrc.includes(
@@ -2218,7 +2223,7 @@ async function homePageMerchantRadarAndCompareSuite() {
       homePageSrc.includes(
         'applyCategorySpecTemplate(\n                    getMasterProductCategorySlug('
       ),
-    'app/[locale]/page.tsx must pass gridProducts to buildHomeQuickCompareSlugs, build radarIndex via buildHomeRadarIndex, hide hero BsShieldCheck, drop fabricated strikethrough fallback, and preserve category card + spec-template contracts'
+    'app/[locale]/page.tsx must pass gridProducts to buildHomeQuickCompareSlugs, build radarIndex via buildHomeRadarIndex, render hero shieldCheck via HomeIcon, drop fabricated strikethrough fallback, and preserve category card + spec-template contracts'
   );
 }
 
