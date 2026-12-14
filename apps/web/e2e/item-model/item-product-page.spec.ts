@@ -27,6 +27,16 @@ async function clickUntil(
   }).toPass({ timeout: 15_000 });
 }
 
+/** Scrolls #offers-table into view so viewport-lazy ProductOffersExplorer mounts (DOS/Rate#3956). */
+async function revealLazyOffersExplorer(page: Page) {
+  const offersTable = page.locator('#offers-table');
+  await offersTable.scrollIntoViewIfNeeded();
+  await expect(
+    offersTable.locator('[data-lazy-section="offers-explorer"]')
+  ).toHaveCount(0);
+  return offersTable;
+}
+
 test('the size picker replaces the quick specs and links each size', async ({
   page,
 }) => {
@@ -59,8 +69,9 @@ test('the size picker replaces the quick specs and links each size', async ({
     await expect(big).toHaveAttribute('aria-pressed', 'true', { timeout: 500 });
   });
   await expect(page).toHaveURL(/\?v=256gb$/);
+  const offersTable = await revealLazyOffersExplorer(page);
   await expect(
-    page.locator('#offers-table').getByText('E2E Item Phone 256GB').first()
+    offersTable.getByText('E2E Item Phone 256GB').first()
   ).toBeVisible();
 
   // Each size has its own link: ?v= opens the page on that size.
@@ -129,8 +140,8 @@ test('a seller with no data shows no trust score on the Item page', async ({
   page,
 }) => {
   await page.goto(`${ITEM}?v=256gb`);
-  const badge = page
-    .locator('#offers-table')
+  const offersTable = await revealLazyOffersExplorer(page);
+  const badge = offersTable
     .locator(`a[data-slot="badge"][href$="/merchants/${NO_DATA_MERCHANT}"]`)
     .filter({ visible: true });
   await expect(badge).toHaveCount(1);

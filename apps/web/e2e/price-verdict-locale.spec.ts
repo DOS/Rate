@@ -39,6 +39,13 @@ for (const [locale, labels] of Object.entries(LABELS)) {
       .addCookies([{ name: 'NEXT_LOCALE', value: locale, url: baseURL ?? '' }]);
     await page.goto(PRODUCT);
     await expect(page.locator('html')).toHaveAttribute('lang', locale);
+    // Viewport-lazy ProductOffersExplorer mounts when scrolled into view (DOS/Rate#3956).
+    const offersTable = page.locator('#offers-table');
+    await offersTable.scrollIntoViewIfNeeded();
+    await expect(
+      offersTable.locator('[data-lazy-section="offers-explorer"]')
+    ).toHaveCount(0);
+    await expect(offersTable.locator('tbody tr').first()).toBeVisible();
     const text = await page.locator('body').innerText();
     for (const vi of VI_VERDICT_TEXT) expect(text).not.toContain(vi);
     expect(labels.some((label) => text.includes(label))).toBe(true);
