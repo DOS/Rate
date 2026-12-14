@@ -106,11 +106,27 @@ side as "Triage" in that skill says.
   ruleset `dev-task-claim`), re-run by
   `.github/workflows/task-claim-revalidate.yml`
 - local_reviews: as "Review gate" in `.claude/skills/product-owner/SKILL.md`
-  says: a fresh-context subagent review of the diff (`AGENTS.md` sections 0.2
-  and 5), then a Codex review where Codex is available; a PR without one
-  says so
-- promotion_reviews: none
+  says (D-041, 2026-12-14): a fresh-context subagent review of the diff
+  (`AGENTS.md` sections 0.2 and 5) is always required for non-trivial changes;
+  local `codex review -c model_reasoning_effort=xhigh --base origin/dev`
+  (`gpt-6.3-astra`) runs as a **single pre-PR pass** concurrently in parallel
+  with the fresh-context subagent review ONLY for high-risk / `critical` /
+  protected-path PRs (security, auth, permissions, money/billing/pricing/
+  scoring/ledger, DB schema/migrations, CI/deploy/release config, mandatory
+  rules) and design specs/plans/ADRs/runbooks covering production, security,
+  billing, or release behavior. Skip local `codex review` on normal
+  (`standard`) and ordinary docs-only PRs. Do NOT re-run full-branch
+  `codex review` on post-PR fix commits unless high-risk scope changes
+  materially (review fix deltas via fresh-context subagent + GitHub PR bots);
+  on OpenAI Pro weekly quota exhaustion or CLI unavailability, disclose once
+  in the PR and immediately fall back to fresh-context subagent review without
+  loop-retrying.
+- promotion_reviews: `codex review -c model_reasoning_effort=xhigh --base origin/main`
+  (`gpt-6.3-astra`, single pre-PR pass run concurrently in parallel with the
+  fresh-context subagent review; quota exhaustion discloses once and falls back
+  to fresh-context subagent review without loop-retrying).
 - agent_model: sonnet (Antigravity: inherit on Orchestrator (Neon), Orchestrator (Carbon), Gemini 4 Neon, or Gemini 4 Carbon)
+- subagent_effort: high (for in-process subagents; local `codex review` runs at `-c model_reasoning_effort=xhigh` on `gpt-6.3-astra` per 2026-12-14 owner decision D-041)
 
 ## Claim lock and parallel POs
 
