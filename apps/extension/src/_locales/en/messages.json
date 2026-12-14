@@ -154,6 +154,23 @@
   "reviewNone": {
     "message": "No reviews yet"
   },
+  "reviewExpertLabel": {
+    "message": "Expert"
+  },
+  "reviewExpertUnrated": {
+    "message": "No reviews yet"
+  },
+  "reviewExpertAria": {
+    "message": "Expert: $VALUE$ out of 5 stars",
+    "placeholders": {
+      "value": {
+        "content": "$1"
+      }
+    }
+  },
+  "reviewExpertUnratedAria": {
+    "message": "Expert: No reviews yet"
+  },
   "notFoundTitle": {
     "message": "This product is not on Rate.vn yet"
   },
