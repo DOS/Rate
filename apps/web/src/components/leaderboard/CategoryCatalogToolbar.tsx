@@ -21,15 +21,16 @@ import {
   formatScoreFixed,
   formatStarsText,
 } from '@/lib/rating-display';
+import type { MasterProduct } from '@/lib/rate-domain';
 import {
   MAX_VALID_VND_PRICE,
+  catalogRowSlug,
   getMasterProductCategorySlug,
   isCanonicalCategorySlug,
   resolveCompareEffectiveUserRating,
   resolveCompareExpertRating10,
   resolveListingPriceCurrency,
-  type MasterProduct,
-} from '@/lib/rate-domain';
+} from '@/lib/rate-domain-shell';
 import {
   getRadarSignal,
   radarCsvCells,
@@ -38,14 +39,13 @@ import {
   RADAR_CSV_HEADERS,
   type CrossPlatformDealRadarResponse,
   type RadarSignal,
-} from '@/lib/deal-radar';
+} from '@/lib/deal-radar-client';
 import { useDealRadarIndex } from '@/components/radar/use-deal-radar';
 import {
   canonicalVersusOrder,
   isParseableVersusPair,
   versusHref,
 } from '@/lib/item-compare';
-import { catalogRowSlug } from '@/lib/item-directory';
 import type { CatalogToolbarRow } from '@/lib/catalog-toolbar-row';
 
 const CATALOG_CONTROL_CHARS_RE = /\p{Cc}+/gu;
