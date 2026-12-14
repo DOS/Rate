@@ -44,7 +44,8 @@ for (const [locale, copy] of Object.entries(COPY)) {
     await expect(body).not.toContainText(copy.pro);
     await expect(page.getByTestId('review-ai-verdict')).toHaveCount(0);
     await expect(body).toContainText(copy.reason);
-    // The stored summary says "seeding"; the page words it plainly (#656).
+    // The seeded legacy summary mentions "seeding"; suppressing it also ensures
+    // raw DB jargon never leaks into the review section (#656, #3866).
     await expect(page.locator('#jreviews-section')).not.toContainText(
       /seeding/i
     );

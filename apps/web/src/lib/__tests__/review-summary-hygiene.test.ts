@@ -61,7 +61,7 @@ interface MockAnalysisRow {
   product_id: string;
   total_reviews_analyzed: number;
   authenticity_score: number;
-  ai_summary: string | null;
+  ai_summary: unknown;
   pros: string[] | null;
   cons: string[] | null;
   analyzed_at: string;
@@ -133,8 +133,11 @@ async function main() {
     '',
     '   \t\n ',
     '\uD800',
+    ' '.repeat(4_001) + 'Pin tốt.',
     null,
     undefined,
+    123 as unknown as string,
+    {} as unknown as string,
   ]) {
     assert.equal(
       isBoilerplateReviewSummary(sample),
@@ -148,11 +151,12 @@ async function main() {
     `${LLM_REVIEW_SUMMARY_PREFIX}Pin bền, loa rõ nhưng máy hơi nóng khi chơi game nặng.`,
     'Buyers praise battery endurance and bright display.',
     'Sản phẩm đạt 4.8/5 sao, người mua rất hài lòng.',
+    'a'.repeat(5_000),
   ]) {
     assert.equal(
       isBoilerplateReviewSummary(genuine),
       false,
-      `expected boilerplate=false for: ${genuine}`
+      `expected boilerplate=false for: ${genuine.slice(0, 80)}`
     );
   }
 
@@ -171,8 +175,11 @@ async function main() {
     '',
     '   ',
     '\uD800',
+    ' '.repeat(4_001) + 'Pin tốt',
     null,
     undefined,
+    123 as unknown as string,
+    {} as unknown as string,
   ]) {
     assert.equal(
       isGenericFallbackPro(generic),
@@ -186,11 +193,12 @@ async function main() {
     'Màn hình AMOLED sắc nét',
     'Fast 65W charging',
     `${GENERIC_FALLBACK_PRO} về thời lượng pin bền bỉ`,
+    'a'.repeat(5_000),
   ]) {
     assert.equal(
       isGenericFallbackPro(concrete),
       false,
-      `expected genericFallbackPro=false for: ${concrete}`
+      `expected genericFallbackPro=false for: ${concrete.slice(0, 80)}`
     );
   }
 
@@ -199,7 +207,7 @@ async function main() {
   const reviews: ReviewItem[] = [
     makeReview('r1', 'authentic', 'authentic'),
     makeReview('r2', 'authentic', 'authentic'),
-    makeReview('r3', 'suspicious', 'coin_spam'),
+    makeReview('r3', 'suspicious', 'low_value_coin_spam'),
     makeReview('r4', 'fake', 'seeding_fake'),
   ];
 
@@ -362,6 +370,53 @@ async function main() {
       assert.equal(summary.total_analyzed, 4);
       assert.equal(summary.authentic_pct, 0);
       assert.equal(summary.fake_pct, 100);
+    }
+  );
+
+  // 7. Non-string ai_summary values (e.g., malformed JSON/object/number) are
+  //    ignored safely instead of leaking "[object Object]" or throwing.
+  await withMockedReviewAnalysis(
+    ['listing-non-string-obj', 'listing-non-string-num', 'listing-real-llm'],
+    [
+      {
+        product_id: 'listing-non-string-obj',
+        total_reviews_analyzed: 3,
+        authenticity_score: 100,
+        ai_summary: { unexpected: true },
+        pros: [GENERIC_FALLBACK_PRO],
+        cons: [],
+        analyzed_at: '2026-12-14T11:00:00Z',
+      },
+      {
+        product_id: 'listing-non-string-num',
+        total_reviews_analyzed: 4,
+        authenticity_score: 100,
+        ai_summary: 12345,
+        pros: [],
+        cons: [],
+        analyzed_at: '2026-12-14T10:30:00Z',
+      },
+      {
+        product_id: 'listing-real-llm',
+        total_reviews_analyzed: 5,
+        authenticity_score: 90,
+        ai_summary: 'Loa ngoài to rõ, kết nối ổn định.',
+        pros: ['Loa to rõ'],
+        cons: [],
+        analyzed_at: '2026-12-12T10:00:00Z',
+      },
+    ],
+    async () => {
+      const summary = await getMasterProductReviewSummary(
+        'master-non-string-summary',
+        []
+      );
+      assert.equal(
+        summary.ai_summary,
+        `${LLM_REVIEW_SUMMARY_PREFIX}Loa ngoài to rõ, kết nối ổn định.`
+      );
+      assert.deepEqual(summary.pros, ['Loa to rõ']);
+      assert.equal(summary.total_analyzed, 12);
     }
   );
 

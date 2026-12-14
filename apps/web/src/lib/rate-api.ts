@@ -3209,8 +3209,8 @@ export async function getMasterProductReviewSummary(
         weightedAuthenticity +=
           Number(row.authenticity_score ?? fallbackAuthenticPct) *
           Math.max(1, count);
-        if (!summaryTaken && row.ai_summary) {
-          const rawSummary = String(row.ai_summary);
+        if (!summaryTaken && typeof row.ai_summary === 'string') {
+          const rawSummary = row.ai_summary;
           if (!isBoilerplateReviewSummary(rawSummary)) {
             // Says it covers one listing, old rows too (DOS/Rate#1225). Skip
             // count-only heuristic templates so an older listing's genuine LLM
