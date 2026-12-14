@@ -242,6 +242,9 @@ async function runTests() {
     'shieldCheck',
     'arrowLeftRight',
     'search',
+    'star',
+    'bell',
+    'plusLg',
   ] as const satisfies readonly LeaderboardIconName[]) {
     const html = renderToStaticMarkup(
       React.createElement(LeaderboardIcon, {
@@ -254,6 +257,17 @@ async function runTests() {
       /<svg\b[^>]*aria-hidden="true"/,
       `LeaderboardIcon(${inlineIcon}) must render svg with aria-hidden`
     );
+    if (
+      inlineIcon === 'star' ||
+      inlineIcon === 'bell' ||
+      inlineIcon === 'plusLg'
+    ) {
+      assert.match(
+        html,
+        /\/img\/icons\.svg/,
+        `LeaderboardIcon(${inlineIcon}) must route SpriteIconName to /img/icons.svg`
+      );
+    }
   }
 
   // 8. Runtime verification: leaderboard-export builds safe CSV/Markdown/JSON with 5-star scores.
@@ -265,7 +279,6 @@ async function runTests() {
       brand: 'Apple',
       model: 'iPhone 16 Pro Max',
       model_key: 'apple-iphone-16-pro-max-256gb',
-      category_slug: 'smartphones',
       entity_type: 'product',
       min_price: 29_990_000,
       max_price: 33_990_000,
@@ -393,6 +406,7 @@ async function runTests() {
       slug: 'smartphones' as CanonicalCategorySlug,
       totalCount: 12,
       viewCount: 1500,
+      activityScore: 100,
       items: [
         {
           id: 'p1',
@@ -425,7 +439,7 @@ async function runTests() {
       locale: string;
       messages: Record<string, unknown>;
       timeZone?: string;
-      children: React.ReactNode;
+      children?: React.ReactNode;
     }>;
 
     for (const locale of ['vi', 'en', 'cs'] as const) {
@@ -484,6 +498,11 @@ async function runTests() {
       explorerSrc,
       /effectiveParams\.get\('cat'\)\s*\?\?\s*effectiveParams\.get\('category'\)/,
       'LeaderboardExplorer.tsx must support both ?cat= and ?category= deep-links'
+    );
+    assert.match(
+      explorerSrc,
+      /hasExplicitWeightQuery/,
+      'LeaderboardExplorer.tsx TabFromUrl must preserve ?preset= / ?persona= / ?weights= deep-links without bouncing back to Hub'
     );
   } finally {
     Module._load = origLoad;

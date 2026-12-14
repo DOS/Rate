@@ -1,5 +1,6 @@
 import type { SVGProps } from 'react';
 import {
+  SPRITE_ICON_NAMES,
   SpriteIcon,
   type SpriteIconName,
 } from '@/components/elementary/IconSprite';
@@ -109,12 +110,7 @@ type InlineLeaderboardIconId =
 export type LeaderboardIconName =
   HomeSpriteIconId | SpriteIconName | InlineLeaderboardIconId;
 
-const SHARED_SPRITE_ICON_SET = new Set<SpriteIconName>([
-  'arrowLeftRight',
-  'chevronDown',
-  'grid',
-  'shieldCheck',
-]);
+const SHARED_SPRITE_ICON_SET = new Set<string>(SPRITE_ICON_NAMES);
 
 export const LEADERBOARD_CATEGORY_ICON_MAP: Readonly<
   Record<CanonicalCategorySlug, LeaderboardIconName>
@@ -189,7 +185,7 @@ export function LeaderboardIcon({
   const resolvedWidth = width ?? size ?? '1em';
   const resolvedHeight = height ?? size ?? '1em';
 
-  if (name in INLINE_LEADERBOARD_ICONS) {
+  if (Object.hasOwn(INLINE_LEADERBOARD_ICONS, name)) {
     const paths = INLINE_LEADERBOARD_ICONS[name]!;
     return (
       <svg
@@ -208,7 +204,7 @@ export function LeaderboardIcon({
     );
   }
 
-  if (SHARED_SPRITE_ICON_SET.has(name as SpriteIconName)) {
+  if (SHARED_SPRITE_ICON_SET.has(name)) {
     return (
       <SpriteIcon
         name={name as SpriteIconName}

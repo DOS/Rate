@@ -352,7 +352,7 @@ export function buildLeaderboardMarkdownDocument(params: {
   readonly activeScoreLabel: string;
   readonly scoreDigits: 1 | 2;
   readonly unratedShort: string;
-  readonly radarIndex: Map<string, RadarSignal> | null | undefined;
+  readonly radarIndex: ReadonlyMap<string, RadarSignal> | null | undefined;
   readonly locale?: string;
 }): string {
   const {
@@ -392,7 +392,7 @@ export function buildLeaderboardCsvContent(params: {
   readonly activeCategory: CanonicalCategorySlug;
   readonly activeCategoryCriteria: readonly RatingCriterion[];
   readonly scoreDigits: 1 | 2;
-  readonly radarIndex: Map<string, RadarSignal> | null | undefined;
+  readonly radarIndex: ReadonlyMap<string, RadarSignal> | null | undefined;
 }): string {
   const {
     entries,
@@ -429,7 +429,7 @@ export function buildLeaderboardJsonPayload(params: {
   readonly activeCategory: CanonicalCategorySlug;
   readonly activeCriterion: string;
   readonly weightMode: string;
-  readonly radarIndex: Map<string, RadarSignal> | null | undefined;
+  readonly radarIndex: ReadonlyMap<string, RadarSignal> | null | undefined;
 }) {
   const { entries, activeCategory, activeCriterion, weightMode, radarIndex } =
     params;

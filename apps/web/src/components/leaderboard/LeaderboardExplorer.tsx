@@ -995,42 +995,51 @@ function TabFromUrl({
 
   useEffect(() => {
     // When LeaderboardHubShell hands off via synchronous history.replaceState
-    // before Next's transition updates useSearchParams(), read window.location.search
-    // so the newly mounted explorer does not briefly snap back to Hub.
+    // before Next's transition updates useSearchParams() (including when the
+    // Hub URL previously carried non-leaderboard params like ?utm_source=...),
+    // prefer window.location.search so the explorer does not snap back to Hub.
+    const liveSearch =
+      typeof window !== 'undefined'
+        ? window.location.search.replace(/^\?/, '')
+        : '';
     const effectiveParams =
-      searchParamsKey.length > 0
-        ? new URLSearchParams(searchParamsKey)
-        : typeof window !== 'undefined' && window.location.search.length > 1
-          ? new URLSearchParams(window.location.search)
-          : new URLSearchParams();
+      liveSearch.length > 0 && liveSearch !== searchParamsKey
+        ? new URLSearchParams(liveSearch)
+        : new URLSearchParams(searchParamsKey);
     const rawCat =
       effectiveParams.get('cat') ?? effectiveParams.get('category');
     const rawCrit = effectiveParams.get('criterion');
     const rawSegment = effectiveParams.get('segment');
     const rawBrand = effectiveParams.get('brand');
+    const rawPreset =
+      effectiveParams.get('preset') ?? effectiveParams.get('persona');
+    const rawWeights = effectiveParams.get('weights');
     const parsedSegment = parseLeaderboardSegmentParam(rawSegment);
     const parsedBrandSlug = parseLeaderboardBrandParam(rawBrand);
     const hasExplicitCat =
       typeof rawCat === 'string' && rawCat.trim().length > 0;
     const hasExplicitCrit =
       typeof rawCrit === 'string' && rawCrit.trim().length > 0;
+    const hasExplicitWeightQuery =
+      (typeof rawPreset === 'string' && rawPreset.trim().length > 0) ||
+      (typeof rawWeights === 'string' && rawWeights.trim().length > 0);
     const hasExplicitFilter =
       parsedSegment !== 'all' || parsedBrandSlug !== null;
     // Plain /leaderboard opens the Multi-Leaderboard Hub when hub previews are
-    // available; any explicit ?cat=<slug>, ?criterion=<key>, or valid
-    // ?segment=/?brand= filter drills into the single-category view
+    // available; any explicit ?cat=<slug>, ?criterion=<key>, ?preset=/?weights=,
+    // or valid ?segment=/?brand= filter drills into the single-category view
     // (defaulting to smartphones when ?cat= is omitted).
     const targetCategory: CanonicalCategorySlug | null =
-      hasExplicitCat || hasExplicitCrit || hasExplicitFilter
+      hasExplicitCat ||
+      hasExplicitCrit ||
+      hasExplicitWeightQuery ||
+      hasExplicitFilter
         ? normalizeLeaderboardCategory(rawCat)
         : hasHub
           ? null
           : normalizeLeaderboardCategory(null);
     const effectiveCatForWeights = targetCategory ?? 'smartphones';
     const crit = normalizeLeaderboardCriterion(rawCrit);
-    const rawPreset =
-      effectiveParams.get('preset') ?? effectiveParams.get('persona');
-    const rawWeights = effectiveParams.get('weights');
 
     onCategory(targetCategory);
     onCriterion(crit);
@@ -1837,71 +1846,84 @@ export default function LeaderboardExplorer({
     return out;
   }, [rankedEntries, resolvedItemSlugBySlug]);
 
+  const preloadLeaderboardExport = useCallback(() => {
+    void import('./leaderboard-export').catch(() => {});
+  }, []);
+
   const handleCopyLeaderboardMarkdown = async () => {
     if (typeof navigator === 'undefined' || rankedEntries.length === 0) return;
-    const { buildLeaderboardMarkdownDocument } =
-      await import('./leaderboard-export');
-    const md = buildLeaderboardMarkdownDocument({
-      entries: rankedEntries,
-      activeCategory,
-      activeScoreLabel,
-      scoreDigits,
-      unratedShort: t('unratedShort'),
-      radarIndex,
-      locale,
-    });
-
     try {
+      const { buildLeaderboardMarkdownDocument } =
+        await import('./leaderboard-export');
+      const md = buildLeaderboardMarkdownDocument({
+        entries: rankedEntries,
+        activeCategory,
+        activeScoreLabel,
+        scoreDigits,
+        unratedShort: t('unratedShort'),
+        radarIndex,
+        locale,
+      });
+
       await navigator.clipboard.writeText(md);
       setCopiedLeaderboardMd(true);
       setTimeout(() => setCopiedLeaderboardMd(false), 2500);
     } catch {
-      // Ignore clipboard failure
+      // Ignore chunk load or clipboard failure
     }
   };
 
   const handleDownloadLeaderboardCsv = async () => {
     if (typeof document === 'undefined' || rankedEntries.length === 0) return;
-    const { buildLeaderboardCsvContent } = await import('./leaderboard-export');
-    const csvContent = buildLeaderboardCsvContent({
-      entries: rankedEntries,
-      activeCategory,
-      activeCategoryCriteria,
-      scoreDigits,
-      radarIndex,
-    });
+    try {
+      const { buildLeaderboardCsvContent } =
+        await import('./leaderboard-export');
+      const csvContent = buildLeaderboardCsvContent({
+        entries: rankedEntries,
+        activeCategory,
+        activeCategoryCriteria,
+        scoreDigits,
+        radarIndex,
+      });
 
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `rate-leaderboard-${activeCategory}-${activeCriterion}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `rate-leaderboard-${activeCategory}-${activeCriterion}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch {
+      // Ignore chunk load failure
+    }
   };
 
   const handleDownloadLeaderboardJson = async () => {
     if (typeof document === 'undefined' || rankedEntries.length === 0) return;
-    const { buildLeaderboardJsonPayload } =
-      await import('./leaderboard-export');
-    const payload = buildLeaderboardJsonPayload({
-      entries: rankedEntries,
-      activeCategory,
-      activeCriterion,
-      weightMode,
-      radarIndex,
-    });
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
-      type: 'application/json;charset=utf-8;',
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `rate-leaderboard-${activeCategory}-${activeCriterion}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    try {
+      const { buildLeaderboardJsonPayload } =
+        await import('./leaderboard-export');
+      const payload = buildLeaderboardJsonPayload({
+        entries: rankedEntries,
+        activeCategory,
+        activeCriterion,
+        weightMode,
+        radarIndex,
+      });
+      const blob = new Blob([JSON.stringify(payload, null, 2)], {
+        type: 'application/json;charset=utf-8;',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `rate-leaderboard-${activeCategory}-${activeCriterion}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      // Ignore chunk load failure
+    }
   };
 
   const handleSelectCategory = (cat: CanonicalCategorySlug) => {
@@ -2873,6 +2895,8 @@ export default function LeaderboardExplorer({
                   variant="outline"
                   size="sm"
                   wrap
+                  onPointerEnter={preloadLeaderboardExport}
+                  onFocus={preloadLeaderboardExport}
                   onClick={handleCopyLeaderboardMarkdown}
                   data-testid="copy-leaderboard-md-btn"
                 >
@@ -2885,6 +2909,8 @@ export default function LeaderboardExplorer({
                   variant="outline"
                   size="sm"
                   wrap
+                  onPointerEnter={preloadLeaderboardExport}
+                  onFocus={preloadLeaderboardExport}
                   onClick={handleDownloadLeaderboardCsv}
                   data-testid="download-leaderboard-csv-btn"
                 >
@@ -2895,6 +2921,8 @@ export default function LeaderboardExplorer({
                   variant="outline"
                   size="sm"
                   wrap
+                  onPointerEnter={preloadLeaderboardExport}
+                  onFocus={preloadLeaderboardExport}
                   onClick={handleDownloadLeaderboardJson}
                   data-testid="download-leaderboard-json-btn"
                 >
