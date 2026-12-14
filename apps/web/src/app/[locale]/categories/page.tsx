@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
-import { BsGrid } from 'react-icons/bs';
+import { CategorySpriteIcon } from '@/components/categories/CategoryIcon';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import CategoriesDirectoryClient, {
   type CategoryDirectoryItem,
@@ -301,7 +301,11 @@ export default async function CategoriesPage({ params }: PageProps) {
             <div className="flex flex-col gap-[12px] lg:flex-row lg:items-end lg:justify-between">
               <div>
                 <div className="rate-hero-kicker mb-[8px] inline-flex max-w-full items-center gap-[8px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-ink-primary/25 bg-brand-bg px-[10px] py-[4px] text-[12px] font-bold tracking-[0.04em] text-ink-primary">
-                  <BsGrid aria-hidden="true" className="shrink-0" />
+                  <CategorySpriteIcon
+                    name="grid"
+                    aria-hidden="true"
+                    className="shrink-0"
+                  />
                   <span>{tPage('kicker')}</span>
                 </div>
                 <h1 className="mt-[0px]! mb-[6px]! text-[clamp(1.5rem,2.6vw,2.125rem)]! leading-[1.18]! font-bold! tracking-[-0.025em]! text-fg-primary!">

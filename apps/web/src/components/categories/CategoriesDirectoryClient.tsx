@@ -1,43 +1,21 @@
 'use client';
 
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Suspense,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
-import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import {
-  BsArrowRight,
-  BsBank,
-  BsBook,
-  BsBuilding,
-  BsCamera,
-  BsCreditCard,
-  BsCupHot,
-  BsDisplay,
-  BsEarbuds,
-  BsGrid,
-  BsHddNetwork,
-  BsHeartPulse,
-  BsHospital,
-  BsHouseDoor,
-  BsLaptop,
-  BsPhone,
-  BsSearch,
-  BsShop,
-  BsSmartwatch,
-  BsSnow,
-  BsTablet,
-  BsTv,
-  BsWifi,
-  BsWind,
-  BsX,
-} from 'react-icons/bs';
+  CategoryGroupIcon,
+  CategoryIcon,
+  CategorySpriteIcon,
+} from '@/components/categories/CategoryIcon';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import { Button } from '@/components/ui/button';
+import {
+  MAX_CATEGORIES_QUERY_LENGTH,
+  readCategoriesUrlStateFromLocation,
+  sanitizeCategorySearchQuery,
+  subscribeCategoriesPopState,
+  syncCategoriesHistory,
+  type CategoryGroupFilter,
+} from '@/lib/categories-url';
 import {
   LEADERBOARD_MACRO_GROUP_ORDER,
   normalizeCategorySearchText,
@@ -77,89 +55,6 @@ export interface CategoriesDirectoryCopy {
   readonly showingSummaryTemplate: string;
 }
 
-function renderCategoryIcon(slug: CanonicalCategorySlug) {
-  switch (slug) {
-    case 'smartphones':
-      return <BsPhone aria-hidden="true" />;
-    case 'laptops':
-      return <BsLaptop aria-hidden="true" />;
-    case 'tablets':
-      return <BsTablet aria-hidden="true" />;
-    case 'smartwatches':
-      return <BsSmartwatch aria-hidden="true" />;
-    case 'earbuds':
-      return <BsEarbuds aria-hidden="true" />;
-    case 'monitors':
-      return <BsDisplay aria-hidden="true" />;
-    case 'cameras':
-      return <BsCamera aria-hidden="true" />;
-    case 'tvs':
-      return <BsTv aria-hidden="true" />;
-    case 'air-conditioners':
-    case 'refrigerators':
-      return <BsSnow aria-hidden="true" />;
-    case 'air-purifiers':
-    case 'washing-machines':
-      return <BsWind aria-hidden="true" />;
-    case 'restaurants':
-    case 'cafes':
-      return <BsCupHot aria-hidden="true" />;
-    case 'hotels':
-    case 'homestays':
-      return <BsHouseDoor aria-hidden="true" />;
-    case 'banks':
-    case 'bank-branches':
-    case 'bank-savings':
-      return <BsBank aria-hidden="true" />;
-    case 'credit-cards':
-      return <BsCreditCard aria-hidden="true" />;
-    case 'internet-telecom':
-    case 'telecom-providers':
-      return <BsWifi aria-hidden="true" />;
-    case 'vps-hosting':
-    case 'hosting-providers':
-      return <BsHddNetwork aria-hidden="true" />;
-    case 'hospitals-clinics':
-    case 'dental-clinics':
-      return <BsHospital aria-hidden="true" />;
-    case 'gyms-fitness':
-    case 'spas-aesthetics':
-    case 'supplements':
-    case 'cosmetics':
-    case 'mother-baby':
-      return <BsHeartPulse aria-hidden="true" />;
-    case 'english-centers':
-    case 'schools':
-      return <BsBook aria-hidden="true" />;
-    case 'real-estate-projects':
-    case 'real-estate-developers':
-    case 'real-estate-contractors':
-    case 'property-management':
-      return <BsBuilding aria-hidden="true" />;
-    case 'chains':
-      return <BsShop aria-hidden="true" />;
-    default:
-      return <BsGrid aria-hidden="true" />;
-  }
-}
-
-function renderGroupIcon(groupId: LeaderboardMacroGroupId) {
-  switch (groupId) {
-    case 'tech':
-      return <BsLaptop aria-hidden="true" />;
-    case 'appliances':
-      return <BsTv aria-hidden="true" />;
-    case 'foodStays':
-      return <BsCupHot aria-hidden="true" />;
-    case 'financeTelecom':
-      return <BsBank aria-hidden="true" />;
-    case 'healthEducation':
-      return <BsHospital aria-hidden="true" />;
-    case 'realEstateLifestyle':
-      return <BsBuilding aria-hidden="true" />;
-  }
-}
-
 function formatTemplate(
   template: string,
   values: Readonly<Record<string, string>>
@@ -186,25 +81,7 @@ function formatGroupCount(
   return formatTemplate(copy.groupCountTemplate, { count: formatted });
 }
 
-const VALID_MACRO_GROUPS = new Set<string>(LEADERBOARD_MACRO_GROUP_ORDER);
-
-/**
- * Syncs `?group=<macroGroup>` reactively on soft navigations and browser
- * back/forward while keeping `/categories` 100% ISR-cached (wrapped in
- * `<Suspense fallback={null}>`, matching LeaderboardExplorer).
- */
-function GroupQuerySync({
-  onGroupParamChange,
-}: {
-  readonly onGroupParamChange: (param: string | null) => void;
-}) {
-  const searchParams = useSearchParams();
-  const groupParam = searchParams.get('group');
-  useEffect(() => {
-    onGroupParamChange(groupParam);
-  }, [groupParam, onGroupParamChange]);
-  return null;
-}
+const QUERY_URL_SYNC_DEBOUNCE_MS = 200;
 
 export default function CategoriesDirectoryClient({
   categories,
@@ -217,30 +94,12 @@ export default function CategoriesDirectoryClient({
   readonly locale: string;
   readonly copy: CategoriesDirectoryCopy;
 }) {
-  const router = useRouter();
-  const pathname = usePathname();
   const [query, setQuery] = useState('');
-  const [activeGroup, setActiveGroup] = useState<
-    LeaderboardMacroGroupId | 'all'
-  >('all');
+  const [activeGroup, setActiveGroup] = useState<CategoryGroupFilter>('all');
+  const activeGroupRef = useRef<CategoryGroupFilter>('all');
   const searchInputRef = useRef<HTMLInputElement>(null);
-
-  const updateGroupUrlParam = (nextGroup: LeaderboardMacroGroupId | 'all') => {
-    try {
-      const params = new URLSearchParams(
-        typeof window !== 'undefined' ? window.location.search : ''
-      );
-      if (nextGroup === 'all') {
-        params.delete('group');
-      } else {
-        params.set('group', nextGroup);
-      }
-      const qs = params.toString();
-      router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
-    } catch {
-      // Ignore navigation errors in restricted environments.
-    }
-  };
+  const lastLocationKeyRef = useRef<string | null>(null);
+  const querySyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const groupLabelMap = useMemo(() => {
     const map = new Map<LeaderboardMacroGroupId, string>();
@@ -259,24 +118,113 @@ export default function CategoriesDirectoryClient({
     return counts;
   }, [categories]);
 
-  const handleGroupParamChange = useCallback(
-    (param: string | null) => {
-      if (
-        param &&
-        VALID_MACRO_GROUPS.has(param) &&
-        (groupCounts.get(param as LeaderboardMacroGroupId) ?? 0) > 0
-      ) {
-        setActiveGroup(param as LeaderboardMacroGroupId);
-      } else {
-        setActiveGroup('all');
-      }
-    },
+  const populatedGroupKey = useMemo(
+    () =>
+      LEADERBOARD_MACRO_GROUP_ORDER.filter(
+        (id) => (groupCounts.get(id) ?? 0) > 0
+      ).join(','),
     [groupCounts]
   );
 
-  const selectGroup = (nextGroup: LeaderboardMacroGroupId | 'all') => {
+  const populatedGroupIds = useMemo(
+    () =>
+      new Set<LeaderboardMacroGroupId>(
+        populatedGroupKey
+          ? (populatedGroupKey.split(',') as LeaderboardMacroGroupId[])
+          : []
+      ),
+    [populatedGroupKey]
+  );
+
+  const cancelPendingQuerySync = useCallback(() => {
+    if (querySyncTimerRef.current !== null) {
+      clearTimeout(querySyncTimerRef.current);
+      querySyncTimerRef.current = null;
+    }
+  }, []);
+
+  const syncUrl = useCallback(
+    (nextGroup: CategoryGroupFilter, nextQuery: string) => {
+      if (typeof window === 'undefined') return;
+      syncCategoriesHistory(
+        window.location,
+        window.history,
+        { group: nextGroup, q: nextQuery },
+        {
+          allowedGroups: populatedGroupIds,
+          lastLocationKeyRef,
+        }
+      );
+    },
+    [populatedGroupIds]
+  );
+
+  // Hydrate shareable ?group= and ?q= params on mount via the browser History
+  // API (keeping /categories 100% static/ISR without Next.js navigation hooks)
+  // and keep state synchronized across browser Back/Forward (popstate).
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const initialUrlState = readCategoriesUrlStateFromLocation(
+      window.location,
+      populatedGroupIds
+    );
+    if (initialUrlState) {
+      activeGroupRef.current = initialUrlState.group;
+      setActiveGroup(initialUrlState.group);
+      setQuery((prev) =>
+        sanitizeCategorySearchQuery(prev) === initialUrlState.q
+          ? prev
+          : initialUrlState.q
+      );
+      syncCategoriesHistory(window.location, window.history, initialUrlState, {
+        allowedGroups: populatedGroupIds,
+        lastLocationKeyRef,
+      });
+    }
+
+    const unsubscribe = subscribeCategoriesPopState({
+      allowedGroups: populatedGroupIds,
+      lastLocationKeyRef,
+      onStateChange: (nextState) => {
+        cancelPendingQuerySync();
+        activeGroupRef.current = nextState.group;
+        setActiveGroup(nextState.group);
+        setQuery((prev) =>
+          sanitizeCategorySearchQuery(prev) === nextState.q ? prev : nextState.q
+        );
+      },
+    });
+
+    return () => {
+      cancelPendingQuerySync();
+      unsubscribe();
+    };
+  }, [populatedGroupIds, cancelPendingQuerySync]);
+
+  const selectGroup = (nextGroup: CategoryGroupFilter) => {
+    cancelPendingQuerySync();
+    activeGroupRef.current = nextGroup;
     setActiveGroup(nextGroup);
-    updateGroupUrlParam(nextGroup);
+    syncUrl(nextGroup, query);
+  };
+
+  const handleQueryChange = (nextQuery: string) => {
+    setQuery(nextQuery);
+    // Debounce History API writes on rapid typing to avoid browser rate-limit
+    // throttling (especially Safari's 100 calls / 30s SecurityError cap) while
+    // keeping instant client-side category filtering responsive.
+    cancelPendingQuerySync();
+    querySyncTimerRef.current = setTimeout(() => {
+      querySyncTimerRef.current = null;
+      syncUrl(activeGroupRef.current, nextQuery);
+    }, QUERY_URL_SYNC_DEBOUNCE_MS);
+  };
+
+  const clearSearch = () => {
+    cancelPendingQuerySync();
+    setQuery('');
+    syncUrl(activeGroupRef.current, '');
+    searchInputRef.current?.focus();
   };
 
   const normalizedQuery = normalizeCategorySearchText(query);
@@ -311,16 +259,15 @@ export default function CategoriesDirectoryClient({
   }, [filteredCategories, groups]);
 
   const resetFilters = () => {
+    cancelPendingQuerySync();
+    activeGroupRef.current = 'all';
     setQuery('');
     setActiveGroup('all');
-    updateGroupUrlParam('all');
+    syncUrl('all', '');
   };
 
   return (
     <div className="mx-auto w-full max-w-[1320px] px-[12px] pt-[24px] sm:px-[16px]">
-      <Suspense fallback={null}>
-        <GroupQuerySync onGroupParamChange={handleGroupParamChange} />
-      </Suspense>
       {/* Search + Macro Group Filter Bar */}
       <div className="rate-card mb-[24px] p-[16px]">
         <div className="flex flex-col gap-[12px] md:flex-row md:items-center md:justify-between">
@@ -328,7 +275,8 @@ export default function CategoriesDirectoryClient({
             <label htmlFor="categories-search-input" className="sr-only">
               {copy.searchLabel}
             </label>
-            <BsSearch
+            <CategorySpriteIcon
+              name="search"
               aria-hidden="true"
               className="pointer-events-none absolute top-1/2 left-[12px] -translate-y-1/2 text-fg-muted"
             />
@@ -337,7 +285,8 @@ export default function CategoriesDirectoryClient({
               id="categories-search-input"
               type="search"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              maxLength={MAX_CATEGORIES_QUERY_LENGTH}
+              onChange={(e) => handleQueryChange(e.target.value)}
               placeholder={copy.searchPlaceholder}
               autoComplete="off"
               className="w-full rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-[var(--rate-bg-surface)] py-[9px] pr-[36px] pl-[36px] text-[14px] text-fg-primary placeholder:text-fg-muted focus-visible:outline-[2px] focus-visible:outline-offset-[2px] focus-visible:outline-[var(--rate-focus-ring)] [&::-webkit-search-cancel-button]:hidden"
@@ -346,13 +295,14 @@ export default function CategoriesDirectoryClient({
               <button
                 type="button"
                 aria-label={copy.clearSearchAria}
-                onClick={() => {
-                  setQuery('');
-                  searchInputRef.current?.focus();
-                }}
+                onClick={clearSearch}
                 className="absolute top-1/2 right-[8px] inline-flex h-[28px] w-[28px] -translate-y-1/2 items-center justify-center rounded-[6px] border-0 bg-transparent text-fg-muted hover:bg-[var(--rate-bg-elevated)] hover:text-fg-primary"
               >
-                <BsX aria-hidden="true" className="text-[18px]" />
+                <CategorySpriteIcon
+                  name="x"
+                  aria-hidden="true"
+                  className="text-[18px]"
+                />
               </button>
             ) : null}
           </div>
@@ -409,7 +359,7 @@ export default function CategoriesDirectoryClient({
                     : 'border-[var(--rate-border-subtle)] bg-[var(--rate-bg-elevated)] text-fg-primary hover:border-[var(--rate-border-strong)]'
                 }`}
               >
-                {renderGroupIcon(group.id)}
+                <CategoryGroupIcon groupId={group.id} />
                 <span>{group.label}</span>
                 <span
                   className={`rate-tabular font-mono text-[12px] ${
@@ -455,7 +405,7 @@ export default function CategoriesDirectoryClient({
                   className="m-[0px]! inline-flex items-center gap-[8px] text-[18px]! font-bold! text-fg-primary"
                 >
                   <span className="inline-flex h-[30px] w-[30px] items-center justify-center rounded-[8px] bg-brand-bg text-crimson">
-                    {renderGroupIcon(section.id)}
+                    <CategoryGroupIcon groupId={section.id} />
                   </span>
                   <span>{section.label}</span>
                 </h2>
@@ -479,7 +429,7 @@ export default function CategoriesDirectoryClient({
                           className="rate-category-card-icon"
                           aria-hidden="true"
                         >
-                          {renderCategoryIcon(cat.slug)}
+                          <CategoryIcon slug={cat.slug} />
                         </span>
                         <h3 className="rate-category-card-title">{cat.name}</h3>
                       </div>
@@ -498,7 +448,10 @@ export default function CategoriesDirectoryClient({
                     ) : null}
                     <span className="rate-category-card-cta">
                       {copy.exploreCategory}
-                      <BsArrowRight aria-hidden="true" />
+                      <CategorySpriteIcon
+                        name="arrowRight"
+                        aria-hidden="true"
+                      />
                     </span>
                   </IntentLink>
                 ))}
