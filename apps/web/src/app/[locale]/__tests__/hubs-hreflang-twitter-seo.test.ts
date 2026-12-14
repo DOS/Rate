@@ -6,12 +6,7 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { Metadata } from 'next';
 import { createTranslator } from 'next-intl';
-import {
-  SHARE_IMAGE,
-  SITE_URL,
-  buildHreflangAlternates,
-  buildOgTruthCardImage,
-} from '@/lib/seo';
+import { SHARE_IMAGE, SITE_URL, buildOgTruthCardImage } from '@/lib/seo';
 import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
@@ -34,36 +29,31 @@ const MESSAGES_BY_LOCALE: Record<Locale, Record<string, unknown>> = {
   cs: csMessages as unknown as Record<string, unknown>,
 };
 
-function assertCookieOnlyHreflang(
+function assertCookieOnlyCanonicalNoDuplicateHreflang(
   meta: Metadata,
   path: string,
   label: string
 ): void {
-  const expected = buildHreflangAlternates(path);
+  const expectedCanonical = `${SITE_URL}${path}`;
   assert.equal(
     meta.alternates?.canonical,
-    expected.canonical,
-    `${label}: canonical must be ${expected.canonical}`
+    expectedCanonical,
+    `${label}: canonical must be ${expectedCanonical}`
   );
-  assert.deepEqual(
+  assert.equal(
+    /https:\/\/rate\.vn\/(?:vi|en|cs)\//i.test(
+      String(meta.alternates?.canonical ?? '')
+    ),
+    false,
+    `${label}: canonical must never emit locale-prefixed URLs`
+  );
+  // DOS/Rate#765: cookie-negotiated locales share one URL, so pages must not
+  // emit duplicate hreflang alternates pointing at the same address.
+  assert.equal(
     meta.alternates?.languages,
-    expected.languages,
-    `${label}: hreflang alternates must declare vi, en, cs, x-default on cookie-only URL`
+    undefined,
+    `${label}: alternates.languages must be omitted (no duplicate same-URL hreflang links)`
   );
-  for (const [key, value] of Object.entries(
-    (meta.alternates?.languages ?? {}) as Record<string, unknown>
-  )) {
-    assert.equal(
-      typeof value,
-      'string',
-      `${label}: alternates.languages.${key} must be a string`
-    );
-    assert.equal(
-      /https:\/\/rate\.vn\/(?:vi|en|cs)\//i.test(value as string),
-      false,
-      `${label}: alternates.languages.${key} must never emit locale-prefixed URLs`
-    );
-  }
 }
 
 function assertOgAndTwitterParity(
@@ -145,8 +135,8 @@ function assertOgAndTwitterParity(
   );
 }
 
-describe('Public hubs hreflang and Twitter card parity (DOS/Rate#3983)', () => {
-  it('enforces source-level hreflang, Twitter wiring, zero dashes, zero /10, and cookie-only canonicals across all 4 hubs', () => {
+describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => {
+  it('enforces cookie-only canonicals without duplicate hreflang, Twitter wiring, zero dashes, and zero /10 across all 4 hubs', () => {
     const hubFiles = [
       'deals/page.tsx',
       'leaderboard/page.tsx',
@@ -156,9 +146,10 @@ describe('Public hubs hreflang and Twitter card parity (DOS/Rate#3983)', () => {
 
     for (const rel of hubFiles) {
       const src = readFileSync(join(localeDir, rel), 'utf8');
-      assert.ok(
+      assert.equal(
         src.includes('buildHreflangAlternates('),
-        `${rel} must call buildHreflangAlternates(`
+        false,
+        `${rel} must not emit duplicate same-URL hreflang links (DOS/Rate#765)`
       );
       assert.ok(
         src.includes('defaultTwitterCard('),
@@ -200,7 +191,7 @@ describe('Public hubs hreflang and Twitter card parity (DOS/Rate#3983)', () => {
     );
   });
 
-  it('validates vi/en/cs hreflang, OG + Twitter parity, unknown locale fallback, and query-param noindex across all 4 hubs', async () => {
+  it('validates vi/en/cs canonical hygiene, OG + Twitter parity, unknown locale fallback, and query-param noindex across all 4 hubs', async () => {
     const requestedLocales: string[] = [];
 
     const mod = Module as unknown as {
@@ -341,7 +332,11 @@ describe('Public hubs hreflang and Twitter card parity (DOS/Rate#3983)', () => {
           locale,
           alt: dealsMsgs.metaTitle!,
         });
-        assertCookieOnlyHreflang(dealsMeta, '/deals', `/deals (${locale})`);
+        assertCookieOnlyCanonicalNoDuplicateHreflang(
+          dealsMeta,
+          '/deals',
+          `/deals (${locale})`
+        );
         assertOgAndTwitterParity(
           dealsMeta,
           {
@@ -367,7 +362,7 @@ describe('Public hubs hreflang and Twitter card parity (DOS/Rate#3983)', () => {
         const lbMeta = await leaderboardMod.generateMetadata({
           params: Promise.resolve({ locale }),
         });
-        assertCookieOnlyHreflang(
+        assertCookieOnlyCanonicalNoDuplicateHreflang(
           lbMeta,
           '/leaderboard',
           `/leaderboard (${locale})`
@@ -393,7 +388,7 @@ describe('Public hubs hreflang and Twitter card parity (DOS/Rate#3983)', () => {
           params: Promise.resolve({ locale }),
           searchParams: Promise.resolve({}),
         });
-        assertCookieOnlyHreflang(
+        assertCookieOnlyCanonicalNoDuplicateHreflang(
           inspectMeta,
           '/inspect',
           `/inspect (${locale})`
@@ -434,7 +429,7 @@ describe('Public hubs hreflang and Twitter card parity (DOS/Rate#3983)', () => {
         const devMeta = await developersMod.generateMetadata({
           params: Promise.resolve({ locale }),
         });
-        assertCookieOnlyHreflang(
+        assertCookieOnlyCanonicalNoDuplicateHreflang(
           devMeta,
           '/developers',
           `/developers (${locale})`
@@ -473,7 +468,7 @@ describe('Public hubs hreflang and Twitter card parity (DOS/Rate#3983)', () => {
         undefined,
         '/deals with omitted searchParams must stay indexable'
       );
-      assertCookieOnlyHreflang(
+      assertCookieOnlyCanonicalNoDuplicateHreflang(
         omittedSearchDealsMeta,
         '/deals',
         '/deals (omitted searchParams)'
@@ -494,7 +489,7 @@ describe('Public hubs hreflang and Twitter card parity (DOS/Rate#3983)', () => {
           { index: false, follow: true },
           `/deals with ${JSON.stringify(query)} must preserve noindex, follow`
         );
-        assertCookieOnlyHreflang(
+        assertCookieOnlyCanonicalNoDuplicateHreflang(
           filteredDealsMeta,
           '/deals',
           `/deals filtered ${JSON.stringify(query)}`
@@ -515,7 +510,7 @@ describe('Public hubs hreflang and Twitter card parity (DOS/Rate#3983)', () => {
           { index: false, follow: true },
           `/inspect with ${JSON.stringify(query)} must preserve noindex, follow`
         );
-        assertCookieOnlyHreflang(
+        assertCookieOnlyCanonicalNoDuplicateHreflang(
           queryInspectMeta,
           '/inspect',
           `/inspect query ${JSON.stringify(query)}`
@@ -566,7 +561,11 @@ describe('Public hubs hreflang and Twitter card parity (DOS/Rate#3983)', () => {
         ['/inspect', unknownInspect],
         ['/developers', unknownDev],
       ] as const) {
-        assertCookieOnlyHreflang(meta, path, `${path} (unknown locale)`);
+        assertCookieOnlyCanonicalNoDuplicateHreflang(
+          meta,
+          path,
+          `${path} (unknown locale)`
+        );
         assert.equal(
           (meta.openGraph as Record<string, unknown> | undefined)?.locale,
           'vi_VN',

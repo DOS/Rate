@@ -19,7 +19,6 @@ import {
   SITE_URL,
   absoluteUrl,
   buildBreadcrumbListNode,
-  buildHreflangAlternates,
   buildOgTruthCardImage,
   buildSummaryItemListNode,
   defaultOpenGraph,
@@ -67,7 +66,6 @@ export async function generateMetadata({
   const title = t('metaTitle');
   const description = t('metaDescription');
   const canonicalUrl = 'https://rate.vn/deals';
-  const alternates = buildHreflangAlternates('/deals');
   const ogImage = buildOgTruthCardImage({
     type: 'deals',
     locale: lang,
@@ -76,7 +74,9 @@ export async function generateMetadata({
   return {
     title,
     description,
-    alternates,
+    alternates: {
+      canonical: canonicalUrl,
+    },
     openGraph: {
       ...defaultOpenGraph(lang),
       title,

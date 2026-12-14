@@ -1,11 +1,7 @@
 import { Suspense } from 'react';
 import type { Metadata } from 'next';
 import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
-import {
-  buildHreflangAlternates,
-  defaultTwitterCard,
-  pageOpenGraph,
-} from '@/lib/seo';
+import { defaultTwitterCard, pageOpenGraph } from '@/lib/seo';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import {
   getCachedInspectProductOrShopUrl,
@@ -36,16 +32,18 @@ export async function generateMetadata({
   const t = await getTranslations({ locale: lang, namespace: 'inspect' });
   const title = t('metaTitle');
   const description = t('metaDescription');
-  const alternates = buildHreflangAlternates('/inspect');
+  const canonicalUrl = 'https://rate.vn/inspect';
   const openGraph = {
-    ...pageOpenGraph(lang, alternates.canonical),
+    ...pageOpenGraph(lang, canonicalUrl),
     title,
     description,
   };
   return {
     title,
     description,
-    alternates,
+    alternates: {
+      canonical: canonicalUrl,
+    },
     openGraph,
     twitter: {
       ...defaultTwitterCard(openGraph.images[0]),

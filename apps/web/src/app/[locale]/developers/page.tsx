@@ -2,7 +2,6 @@ import type { Metadata } from 'next';
 import JsonLd from '@/components/seo/JsonLd';
 import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
 import {
-  buildHreflangAlternates,
   defaultTwitterCard,
   developersWebApiJsonLd,
   pageOpenGraph,
@@ -58,16 +57,18 @@ export async function generateMetadata({
   const t = await getTranslations({ locale: lang, namespace: 'developers' });
   const seoTitle = buildDevelopersSeoTitle(t('seoTitle'));
   const seoDescription = buildDevelopersSeoDescription(t('seoDesc'));
-  const alternates = buildHreflangAlternates('/developers');
+  const canonicalUrl = 'https://rate.vn/developers';
   const openGraph = {
-    ...pageOpenGraph(lang, alternates.canonical),
+    ...pageOpenGraph(lang, canonicalUrl),
     title: seoTitle,
     description: seoDescription,
   };
   return {
     title: seoTitle,
     description: seoDescription,
-    alternates,
+    alternates: {
+      canonical: canonicalUrl,
+    },
     openGraph,
     twitter: {
       ...defaultTwitterCard(openGraph.images[0]),
