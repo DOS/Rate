@@ -8,7 +8,7 @@ import {
   resolveCompareBatteryMah,
   resolveCompareRamGb,
   resolveCompareStorageGb,
-} from '@/lib/rate-domain';
+} from '@/lib/compare-spec-extractors';
 
 const MAX_COMPETITOR_VND_PRICE = 1_000_000_000;
 const MAX_COMPETITOR_PEERS_SCAN = 1_000;

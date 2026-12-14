@@ -21,10 +21,14 @@ import {
   MAX_VALID_VND_PRICE,
   getMasterProductCategorySlug,
   getMasterProductHref,
+  isCanonicalCategorySlug,
+  isOrganizationCategorySlug,
+  isPlaceCategorySlug,
+  productImageUrl,
   resolveCompareEffectiveUserRating,
   resolveCompareExpertRating10,
   resolveListingPriceCurrency,
-} from '@/lib/rate-domain';
+} from '@/lib/rate-domain-shell';
 import { expertScore10ToStars5, formatScoreFixed } from '@/lib/rating-display';
 import {
   MIN_WATCHLIST_TARGET_PRICE_PCT,
@@ -51,18 +55,12 @@ import {
   radarExportFields,
   radarMarkdownCell,
   type RadarSignal,
-} from '@/lib/deal-radar';
+} from '@/lib/deal-radar-client';
 import { useDealRadarIndex } from '@/components/radar/use-deal-radar';
 import {
   authorizedJsonHeaders,
   jsonWriteHeaders,
 } from '@/lib/auth/access-token';
-import {
-  isCanonicalCategorySlug,
-  isOrganizationCategorySlug,
-  isPlaceCategorySlug,
-  productImageUrl,
-} from '@/lib/rate-domain-core';
 import { formatStorageLabel } from '@/lib/category-filters';
 import {
   formatProductDisplayTitle,

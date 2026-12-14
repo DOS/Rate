@@ -55,7 +55,7 @@ import {
   radarExportFields,
   radarLabel,
   radarMarkdownCell,
-} from '@/lib/deal-radar';
+} from '@/lib/deal-radar-client';
 import { escapeCsvCell } from '@/lib/csv-safe';
 import { versusPersonaLeadCopy, versusVerdictFor } from '@/lib/versus-verdict';
 import {
