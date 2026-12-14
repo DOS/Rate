@@ -11,8 +11,9 @@ const PAGES: { path: string; groups: GroupCheck[] }[] = [
   {
     path: '/smartphones/iphone-16-pro-max-256gb',
     groups: [
-      'Gian hàng:',
-      'Khoảng thời gian',
+      // Viewport-lazy below-the-fold price history (DOS/Rate#3948).
+      { name: 'Gian hàng:', lazySection: 'price-history' },
+      { name: 'Khoảng thời gian', lazySection: 'price-history' },
       // Viewport-lazy below-the-fold calculator (DOS/Rate#3937).
       { name: 'Chu kỳ sử dụng', lazySection: 'value-calculator' },
     ],

@@ -1,0 +1,33 @@
+@layer components {
+  /* Screen only: isolate layout/style recalc on Deal Radar sub-blocks and
+     ranked deal cards, and defer off-screen layout/paint for strictly
+     below-the-fold ranked deal cards (index >= 4) while preserving 100% SSR
+     HTML, @media print, find-in-page, focus rings, popovers/dropdowns, and
+     E2E innerText checks at scroll y=0 (DOS/Rate#3950).
+     Never applied to the Filter Card or outer Deal Radar Card because both
+     contain DropdownMenu popovers. */
+  @media screen {
+    .radarList,
+    .radarItem,
+    .radarSpreadSection,
+    .radarSpreadItem,
+    .rankedGrid,
+    .rankedCard {
+      contain: layout style;
+    }
+
+    .rankedCardDeferred {
+      content-visibility: auto;
+      contain-intrinsic-block-size: 300px;
+      contain-intrinsic-block-size: auto 300px;
+      overflow-clip-margin: 6px;
+    }
+  }
+
+  @media screen and (min-width: 640px) {
+    .rankedCardDeferred {
+      contain-intrinsic-block-size: 240px;
+      contain-intrinsic-block-size: auto 240px;
+    }
+  }
+}

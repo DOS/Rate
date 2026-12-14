@@ -11,6 +11,7 @@ import React, {
 import type ChainBranchesSection from '@/components/item/ChainBranchesSection';
 import type ReverseRelatedItemsSection from '@/components/item/ReverseRelatedItemsSection';
 import type ProductValueCalculator from '@/components/leaderboard/ProductValueCalculator';
+import type PriceHistorySection from '@/components/price-history/PriceHistorySection';
 import type PlaceGooglePhotos from '@/components/product/PlaceGooglePhotos';
 import type PlacePhotoInteractiveLoader from '@/components/places/PlacePhotoInteractiveLoader';
 import type ItemLazySizePanel from '@/components/product/item/ItemLazySizePanel';
@@ -58,9 +59,22 @@ const InnerProductValueCalculator = React.lazy(
   () => import('@/components/leaderboard/ProductValueCalculator')
 );
 
+const InnerPriceHistorySection = React.lazy(
+  () => import('@/components/price-history/PriceHistorySection')
+);
+
 export const VALUE_CALCULATOR_OBSERVER_OPTIONS: IntersectionObserverInit = {
   rootMargin: '400px 0px',
 };
+
+export const PRICE_HISTORY_OBSERVER_OPTIONS: IntersectionObserverInit = {
+  rootMargin: '400px 0px',
+};
+
+export const PRICE_HISTORY_ANCHOR_HASHES: readonly string[] = [
+  '#pdv-price-history',
+  '#price-history-section',
+];
 
 const VALUE_CALCULATOR_FALLBACK = (
   <div
@@ -70,19 +84,94 @@ const VALUE_CALCULATOR_FALLBACK = (
   />
 );
 
+const PRICE_HISTORY_FALLBACK = (
+  <div
+    className="mb-[32px] min-h-[560px]"
+    aria-busy="true"
+    data-lazy-section="price-history"
+  />
+);
+
+function readWindowHash(): string {
+  try {
+    if (typeof window === 'undefined' || !window.location) return '';
+    const raw = window.location.hash;
+    return typeof raw === 'string' ? raw.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Scrolls the permanent `#pdv-price-history` wrapper into view when a deep-link
+ * targets `#price-history-section`, which only enters the DOM after the lazy
+ * chunk resolves (DOS/Rate#3948).
+ */
+export function scrollPriceHistoryAnchorIntoView(
+  sentinel: Element | null,
+  hash: string = readWindowHash()
+): boolean {
+  if (hash !== '#price-history-section') return false;
+  try {
+    const fromSentinel =
+      typeof sentinel?.closest === 'function'
+        ? sentinel.closest('#pdv-price-history')
+        : null;
+    const fromDocument =
+      !fromSentinel &&
+      !sentinel &&
+      typeof document !== 'undefined' &&
+      typeof document.getElementById === 'function'
+        ? document.getElementById('pdv-price-history')
+        : null;
+    const target = fromSentinel ?? sentinel ?? fromDocument;
+    if (target && typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView();
+      return true;
+    }
+  } catch {
+    // Ignore scrollIntoView errors in non-DOM/restricted environments.
+  }
+  return false;
+}
+
+function normalizeTriggerHashes(
+  triggerHashes?: readonly string[]
+): readonly string[] {
+  if (!Array.isArray(triggerHashes) || triggerHashes.length === 0) return [];
+  const normalized: string[] = [];
+  for (let i = 0; i < triggerHashes.length; i += 1) {
+    if (!Object.hasOwn(triggerHashes, i)) continue;
+    const raw = triggerHashes[i];
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (trimmed) normalized.push(trimmed);
+  }
+  return normalized;
+}
+
 /**
  * Defers mounting a below-the-fold lazy component until `node` approaches the
- * viewport (within `options.rootMargin`) or a `beforeprint` event begins
- * loading the chunk. Falls back to mounting immediately when
- * `IntersectionObserver` is unavailable, construction/observation throws, or
- * `node` is missing (DOS/Rate#3937).
+ * viewport (within `options.rootMargin`), a `beforeprint` event fires, or the
+ * URL hash matches one of `triggerHashes` (initially or on `hashchange`). Falls
+ * back to mounting immediately when `IntersectionObserver` is unavailable,
+ * construction/observation throws, or `node` is missing (DOS/Rate#3937, #3948).
  */
 export function observeViewportMount(
   node: Element | null,
   onEnter: () => void,
-  options: IntersectionObserverInit = VALUE_CALCULATOR_OBSERVER_OPTIONS
+  options: IntersectionObserverInit = VALUE_CALCULATOR_OBSERVER_OPTIONS,
+  triggerHashes?: readonly string[]
 ): () => void {
-  if (typeof IntersectionObserver === 'undefined' || !node) {
+  const activeHashes = normalizeTriggerHashes(triggerHashes);
+  const matchesTargetHash = () =>
+    activeHashes.length > 0 && activeHashes.includes(readWindowHash());
+
+  if (
+    typeof IntersectionObserver === 'undefined' ||
+    !node ||
+    matchesTargetHash()
+  ) {
     onEnter();
     return () => {};
   }
@@ -90,18 +179,42 @@ export function observeViewportMount(
   let settled = false;
   let observer: IntersectionObserver | null = null;
   let hasBeforePrintListener = false;
+  let hasHashChangeListener = false;
+
+  const onHashChange = () => {
+    if (matchesTargetHash()) {
+      trigger();
+    }
+  };
 
   const cleanupResources = () => {
     const activeObserver = observer;
     observer = null;
-    activeObserver?.disconnect();
+    try {
+      activeObserver?.disconnect();
+    } catch {
+      // Ignore disconnect errors so listener teardown and fallback always run.
+    }
     if (
-      hasBeforePrintListener &&
       typeof window !== 'undefined' &&
       typeof window.removeEventListener === 'function'
     ) {
-      hasBeforePrintListener = false;
-      window.removeEventListener('beforeprint', trigger);
+      if (hasBeforePrintListener) {
+        hasBeforePrintListener = false;
+        try {
+          window.removeEventListener('beforeprint', trigger);
+        } catch {
+          // Ignore removeEventListener errors during teardown.
+        }
+      }
+      if (hasHashChangeListener) {
+        hasHashChangeListener = false;
+        try {
+          window.removeEventListener('hashchange', onHashChange);
+        } catch {
+          // Ignore removeEventListener errors during teardown.
+        }
+      }
     }
   };
 
@@ -136,8 +249,20 @@ export function observeViewportMount(
     typeof window !== 'undefined' &&
     typeof window.addEventListener === 'function'
   ) {
-    window.addEventListener('beforeprint', trigger);
-    hasBeforePrintListener = true;
+    try {
+      window.addEventListener('beforeprint', trigger);
+      hasBeforePrintListener = true;
+    } catch {
+      // Ignore addEventListener failures; IntersectionObserver still drives mount.
+    }
+    if (activeHashes.length > 0) {
+      try {
+        window.addEventListener('hashchange', onHashChange);
+        hasHashChangeListener = true;
+      } catch {
+        // Ignore addEventListener failures; IntersectionObserver still drives mount.
+      }
+    }
   }
 
   return () => {
@@ -278,6 +403,52 @@ export function LazyProductValueCalculator(
   return (
     <Suspense fallback={VALUE_CALCULATOR_FALLBACK}>
       <InnerProductValueCalculator {...props} />
+    </Suspense>
+  );
+}
+
+/**
+ * Viewport-gated client `React.lazy` loader for `PriceHistorySection`
+ * (DOS/Rate#3948). Keeps initial Product Detail load at `y=0` at 0 B JS
+ * transfer and 0 ms hydration for the below-the-fold SVG chart and Omnibus
+ * audit until the placeholder approaches the viewport (within 400px),
+ * printing begins, or the URL hash targets `#pdv-price-history` or
+ * `#price-history-section`.
+ */
+export function LazyPriceHistorySection(
+  props: ComponentProps<typeof PriceHistorySection>
+) {
+  const [shouldMount, setShouldMount] = useState(false);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (shouldMount) return;
+    const sentinel = sentinelRef.current;
+    return observeViewportMount(
+      sentinel,
+      () => {
+        scrollPriceHistoryAnchorIntoView(sentinel);
+        setShouldMount(true);
+      },
+      PRICE_HISTORY_OBSERVER_OPTIONS,
+      PRICE_HISTORY_ANCHOR_HASHES
+    );
+  }, [shouldMount]);
+
+  if (!shouldMount) {
+    return (
+      <div
+        ref={sentinelRef}
+        className="mb-[32px] min-h-[560px]"
+        aria-busy="true"
+        data-lazy-section="price-history"
+      />
+    );
+  }
+
+  return (
+    <Suspense fallback={PRICE_HISTORY_FALLBACK}>
+      <InnerPriceHistorySection {...props} />
     </Suspense>
   );
 }
