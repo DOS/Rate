@@ -671,7 +671,7 @@ async function main() {
 
   for (const loc of ['vi', 'en', 'cs'] as const) {
     const messages = pickClientMessages(localeCatalogs[loc], 'watchlist');
-    const html = renderToStaticMarkup(
+    const workspaceHtml = renderToStaticMarkup(
       React.createElement(
         AppRouterContext.Provider,
         { value: mockRouter as never },
@@ -685,6 +685,39 @@ async function main() {
             initialComboSlugs: ['apple-iphone-16', 'apple-airpods-pro-2-usb-c'],
             initialComboOptions: { shippingVnd: 30_000 },
             initialComboResult: comboPayload,
+          })
+        )
+      )
+    );
+    assert.ok(
+      workspaceHtml.includes('data-testid="watchlist-combo-optimizer"')
+    );
+    assert.ok(
+      workspaceHtml.includes('data-lazy-section="watchlist-combo-optimizer"')
+    );
+    assert.ok(workspaceHtml.includes('aria-busy="true"'));
+    assert.equal(workspaceHtml.includes('\u2014'), false);
+    assert.equal(workspaceHtml.includes('\u2013'), false);
+
+    // WatchlistComboOptimizer is code-split via React.lazy inside WatchlistWorkspace (#3949),
+    // so sync SSR asserts the inner optimizer markup directly.
+    const html = renderToStaticMarkup(
+      React.createElement(
+        AppRouterContext.Provider,
+        { value: mockRouter as never },
+        React.createElement(
+          IntlProvider,
+          { locale: loc, messages, timeZone: 'Asia/Ho_Chi_Minh' },
+          React.createElement(WatchlistComboOptimizer, {
+            watchedItems: [],
+            catalogProducts: catalogSample,
+            locale: loc,
+            initialSelectedSlugs: [
+              'apple-iphone-16',
+              'apple-airpods-pro-2-usb-c',
+            ],
+            initialOptions: { shippingVnd: 30_000 },
+            initialResult: comboPayload,
           })
         )
       )
@@ -713,6 +746,11 @@ async function main() {
         false,
         `${loc}: watchlist combo HTML must not include banned jargon "${banned}"`
       );
+      assert.equal(
+        workspaceHtml.toLowerCase().includes(banned),
+        false,
+        `${loc}: watchlist workspace HTML must not include banned jargon "${banned}"`
+      );
     }
     if (loc === 'cs') {
       assert.ok(html.includes(`2${NBSP}470${NBSP}000${NBSP}₫`));
@@ -722,7 +760,10 @@ async function main() {
       assert.ok(html.includes(loc === 'vi' ? '2.470.000 ₫' : '2,470,000 ₫'));
       assert.ok(html.includes(loc === 'vi' ? '9,5%' : '9.5%'));
     }
-    const svgs = html.match(/<svg\b[^>]*>/g) ?? [];
+    const svgs = [
+      ...(workspaceHtml.match(/<svg\b[^>]*>/g) ?? []),
+      ...(html.match(/<svg\b[^>]*>/g) ?? []),
+    ];
     for (const svg of svgs) {
       assert.match(svg, /\baria-hidden="true"/);
     }
