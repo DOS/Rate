@@ -895,6 +895,7 @@ async function main() {
         'data-testid="specs-gsm-table"',
         'id="pdv-price-history"',
         'id="offers-table"',
+        'data-lazy-section="offers-explorer"',
         'data-testid="same-category-value-alternatives"',
         'data-intent-link="true"',
       ]) {

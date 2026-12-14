@@ -34,12 +34,23 @@ async function revealLazyPriceHistory(page: Page) {
   await expect(page.locator('#price-history-section')).toBeVisible();
 }
 
+// Viewport-lazy ProductOffersExplorer mounts when scrolled into view (DOS/Rate#3956).
+async function revealLazyOffersExplorer(page: Page) {
+  const offersTable = page.locator('#offers-table');
+  await offersTable.scrollIntoViewIfNeeded();
+  await expect(
+    offersTable.locator('[data-lazy-section="offers-explorer"]')
+  ).toHaveCount(0);
+}
+
 test('export actions are folded into menus', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(PRODUCT);
   for (const id of EXPORT_TEST_IDS) {
     if (id === 'download-price-history-csv-btn') {
       await revealLazyPriceHistory(page);
+    } else if (id === 'download-offers-csv-btn') {
+      await revealLazyOffersExplorer(page);
     }
     await expect(page.getByTestId(id)).toBeAttached();
     await expect(page.getByTestId(id)).toBeHidden();
@@ -76,6 +87,7 @@ for (const width of [390, 600, 768, 1024]) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto(PRODUCT);
     await revealLazyPriceHistory(page);
+    await revealLazyOffersExplorer(page);
     const menus = page.locator('details.rate-export-menu');
     await expect(menus).toHaveCount(EXPORT_TEST_IDS.length);
     for (let i = 0; i < EXPORT_TEST_IDS.length; i++) {

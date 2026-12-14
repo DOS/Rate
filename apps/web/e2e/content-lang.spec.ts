@@ -19,6 +19,13 @@ for (const locale of ['en', 'cs', 'vi']) {
     expect((await page.goto(PRODUCT))?.status()).toBe(200);
     await expect(page.locator('html')).toHaveAttribute('lang', locale);
 
+    // Viewport-lazy ProductOffersExplorer mounts when scrolled into view (DOS/Rate#3956).
+    const offersTable = page.locator('#offers-table');
+    await offersTable.scrollIntoViewIfNeeded();
+    await expect(
+      offersTable.locator('[data-lazy-section="offers-explorer"]')
+    ).toHaveCount(0);
+
     const comment = page.locator('p', { hasText: COMMENT });
     const viTitle = page.locator('td', { hasText: VI_TITLE }).first();
     const plainTitle = page.locator('td', { hasText: PLAIN_TITLE }).first();

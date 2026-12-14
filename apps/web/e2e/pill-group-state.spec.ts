@@ -23,7 +23,14 @@ const PAGES: { path: string; groups: GroupCheck[] }[] = [
     path: '/merchants',
     groups: ['Lọc theo sàn', 'Lọc theo rủi ro đánh giá'],
   },
-  { path: '/developers', groups: [/Chọn nhanh một truy vấn mẫu/, /Mã/] },
+  {
+    path: '/developers',
+    groups: [
+      // Viewport-lazy below-the-fold API playground (DOS/Rate#3959).
+      { name: /Chọn nhanh một truy vấn mẫu/, lazySection: 'api-playground' },
+      { name: /Mã/, lazySection: 'api-playground' },
+    ],
+  },
 ];
 
 async function revealLazySectionIfPresent(page: Page, section: string) {
@@ -58,7 +65,9 @@ for (const { path, groups } of PAGES) {
 
 test('choosing another pill moves the pressed state', async ({ page }) => {
   expect((await page.goto('/developers'))?.status()).toBe(200);
+  await revealLazySectionIfPresent(page, 'api-playground');
   const group = page.getByRole('group', { name: /Mã/ }).first();
+  await expect(group).toBeVisible();
   const python = group.getByRole('button', { name: 'Python' });
   await expect(python).toHaveAttribute('aria-pressed', 'false');
   // A click before hydration does nothing; retry until React handles it.

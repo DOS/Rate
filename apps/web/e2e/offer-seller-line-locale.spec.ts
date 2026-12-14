@@ -13,7 +13,13 @@ const CASES = [
 for (const { prefix, trust, scam } of CASES) {
   test(`the seller line is localized on ${prefix || '/'}`, async ({ page }) => {
     expect((await page.goto(`${prefix}${PRODUCT}`))?.status()).toBe(200);
-    const firstRow = page.locator('#offers-table tbody tr').first();
+    // Viewport-lazy ProductOffersExplorer mounts when scrolled into view (DOS/Rate#3956).
+    const offersTable = page.locator('#offers-table');
+    await offersTable.scrollIntoViewIfNeeded();
+    await expect(
+      offersTable.locator('[data-lazy-section="offers-explorer"]')
+    ).toHaveCount(0);
+    const firstRow = offersTable.locator('tbody tr').first();
     await expect(firstRow).toContainText(trust);
     await expect(firstRow).toContainText(scam);
     await expect(firstRow).not.toContainText('DOSafe:');
