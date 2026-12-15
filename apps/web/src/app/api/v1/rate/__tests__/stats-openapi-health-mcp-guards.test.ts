@@ -726,6 +726,129 @@ async function testMcpRouteGuards() {
     const badReq = await mcpRoute.POST(null as unknown as NextRequest);
     assert.equal(badReq.status, 400);
   });
+
+  // DOS/Rate#4089: RATE_MCP_INTERNAL_TOKEN constant-time Bearer check & dedicated 600 req/min bucket
+  const { handleMcpHttpPost, MCP_INTERNAL_RATE_LIMIT_MAX_REQUESTS } =
+    await import('@/server/rate/mcp');
+  const { BoundedSlidingWindowRateLimiter } =
+    await import('@/server/rate/api-handler');
+  assert.equal(MCP_INTERNAL_RATE_LIMIT_MAX_REQUESTS, 600);
+
+  const internalToken = 'rate_mcp_internal_secret_token_4089';
+  const publicLimiter = new BoundedSlidingWindowRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 2,
+    maxBuckets: 50,
+  });
+  const internalLimiter = new BoundedSlidingWindowRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 4,
+    maxBuckets: 50,
+  });
+
+  const makePingReq = (authHeader?: string) =>
+    new NextRequest('https://rate.vn/api/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json',
+        'x-forwarded-for': '203.0.113.89',
+        ...(authHeader ? { authorization: authHeader } : {}),
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 4089, method: 'ping' }),
+    });
+
+  // 1. Public unauthenticated + wrong-token callers share the public bucket (2 req/min here)
+  //    and invalid tokens fall back silently to public (never 401/403).
+  const pub1 = await handleMcpHttpPost(makePingReq(), {
+    rateLimiter: publicLimiter,
+    internalRateLimiter: internalLimiter,
+    internalToken,
+  });
+  assert.equal(pub1.status, 200);
+
+  const badTok = await handleMcpHttpPost(
+    makePingReq('Bearer wrong-short-token'),
+    {
+      rateLimiter: publicLimiter,
+      internalRateLimiter: internalLimiter,
+      internalToken,
+    }
+  );
+  assert.equal(badTok.status, 200);
+
+  // 3rd request without valid internal token hits public 429 (public bucket exhausted).
+  const pubBlocked = await handleMcpHttpPost(
+    makePingReq(`Bearer ${internalToken}X`),
+    {
+      rateLimiter: publicLimiter,
+      internalRateLimiter: internalLimiter,
+      internalToken,
+    }
+  );
+  assert.equal(pubBlocked.status, 429);
+
+  // 2. Valid Bearer token routes to dedicated internal bucket even while same IP's public bucket is 429!
+  for (let i = 0; i < 4; i += 1) {
+    const intOk = await handleMcpHttpPost(
+      makePingReq(`Bearer ${internalToken}`),
+      {
+        rateLimiter: publicLimiter,
+        internalRateLimiter: internalLimiter,
+        internalToken,
+      }
+    );
+    assert.equal(intOk.status, 200, `Internal MCP call #${i + 1} should pass`);
+  }
+
+  // 5th internal call hits internal limiter 429 with 600 req/min limit message.
+  const intBlocked = await handleMcpHttpPost(
+    makePingReq(`Bearer ${internalToken}`),
+    {
+      rateLimiter: publicLimiter,
+      internalRateLimiter: internalLimiter,
+      internalToken,
+    }
+  );
+  assert.equal(intBlocked.status, 429);
+  const intBlockedBody = (await intBlocked.json()) as {
+    error: { code: number; message: string };
+  };
+  assert.equal(intBlockedBody.error.code, -32029);
+  assert.match(intBlockedBody.error.message, /600/);
+
+  // 3. When RATE_MCP_INTERNAL_TOKEN env is unset, sending Bearer falls back cleanly to public bucket.
+  const prevEnvToken = process.env.RATE_MCP_INTERNAL_TOKEN;
+  delete process.env.RATE_MCP_INTERNAL_TOKEN;
+  try {
+    const fallbackLimiter = new BoundedSlidingWindowRateLimiter({
+      windowMs: 60_000,
+      maxRequests: 1,
+      maxBuckets: 10,
+    });
+    const fallbackOk = await handleMcpHttpPost(
+      makePingReq(`Bearer ${internalToken}`),
+      {
+        rateLimiter: fallbackLimiter,
+        internalRateLimiter: internalLimiter,
+      }
+    );
+    assert.equal(fallbackOk.status, 200);
+    const fallbackRl = await handleMcpHttpPost(
+      makePingReq(`Bearer ${internalToken}`),
+      {
+        rateLimiter: fallbackLimiter,
+        internalRateLimiter: internalLimiter,
+      }
+    );
+    assert.equal(fallbackRl.status, 429);
+  } finally {
+    if (prevEnvToken === undefined) {
+      delete process.env.RATE_MCP_INTERNAL_TOKEN;
+    } else {
+      process.env.RATE_MCP_INTERNAL_TOKEN = prevEnvToken;
+    }
+  }
 }
 
 async function main() {

@@ -1,0 +1,774 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { NextIntlClientProvider } from 'next-intl';
+import {
+  AppRouterContext,
+  type AppRouterInstance,
+} from 'next/dist/shared/lib/app-router-context.shared-runtime';
+import csMessages from '../../../../locales/cs.json';
+import enMessages from '../../../../locales/en.json';
+import viMessages from '../../../../locales/vi.json';
+import { pickClientMessages } from '../../../lib/client-messages';
+import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+} from '../../../lib/client-guards';
+import {
+  extractAssistantPageContext,
+  getAssistantContextLabel,
+  getAssistantQuickPrompts,
+} from '../assistant-context';
+import {
+  AssistantMarkdown,
+  sanitizeAssistantLinkUrl,
+} from '../assistant-markdown';
+import LazyAssistantHost, {
+  ASSISTANT_DESKTOP_WIDTH_PX,
+  ASSISTANT_SIDEBAR_ID,
+  ASSISTANT_WIDTH_CSS_VAR,
+  AssistantTrigger,
+  closeAssistant,
+  getAssistantOpenSnapshot,
+  getAssistantServerSnapshot,
+  isAssistantShortcutEvent,
+  isRateAssistantEnabled,
+  openAssistant,
+  resetAssistantStoreForTests,
+  subscribeAssistantOpen,
+  toggleAssistant,
+} from '../LazyAssistantHost';
+import AssistantSidebar, {
+  applyAssistantViewportOffset,
+  classifyAssistantHttpError,
+  extractAssistantSessionId,
+  parseAssistantSseChunk,
+  reduceAssistantSseEvent,
+} from '../AssistantSidebar';
+
+const testDir = dirname(fileURLToPath(import.meta.url));
+const assistantDir = join(testDir, '..');
+const webSrcDir = join(assistantDir, '..', '..');
+
+const LOCALES = ['vi', 'en', 'cs'] as const;
+
+const mockRouter: AppRouterInstance = {
+  back: () => {},
+  forward: () => {},
+  refresh: () => {},
+  push: () => {},
+  replace: () => {},
+  prefetch: () => {},
+  bfcacheId: 'test-assistant-sidebar',
+};
+
+const IntlProvider = NextIntlClientProvider as React.ComponentType<{
+  locale: string;
+  messages: Record<string, unknown>;
+  timeZone: string;
+  children?: React.ReactNode;
+}>;
+
+function messagesForLocale(locale: (typeof LOCALES)[number]) {
+  return locale === 'vi'
+    ? viMessages
+    : locale === 'en'
+      ? enMessages
+      : csMessages;
+}
+
+function renderWithIntl(
+  locale: (typeof LOCALES)[number],
+  element: React.ReactElement
+): string {
+  const messages = pickClientMessages(
+    messagesForLocale(locale) as unknown as Record<string, unknown>,
+    'shared'
+  );
+  return renderToStaticMarkup(
+    React.createElement(
+      AppRouterContext.Provider,
+      { value: mockRouter },
+      React.createElement(
+        IntlProvider,
+        { locale, messages, timeZone: 'Asia/Ho_Chi_Minh' },
+        element
+      )
+    )
+  );
+}
+
+function withAssistantEnv(value: string | undefined, fn: () => void): void {
+  const prev = process.env.NEXT_PUBLIC_RATE_ASSISTANT_ENABLED;
+  if (value === undefined) {
+    delete process.env.NEXT_PUBLIC_RATE_ASSISTANT_ENABLED;
+  } else {
+    process.env.NEXT_PUBLIC_RATE_ASSISTANT_ENABLED = value;
+  }
+  try {
+    fn();
+  } finally {
+    if (prev === undefined) {
+      delete process.env.NEXT_PUBLIC_RATE_ASSISTANT_ENABLED;
+    } else {
+      process.env.NEXT_PUBLIC_RATE_ASSISTANT_ENABLED = prev;
+    }
+    resetAssistantStoreForTests();
+  }
+}
+
+function testFeatureFlagAndLazyBoundary(): void {
+  withAssistantEnv(undefined, () => {
+    assert.equal(isRateAssistantEnabled(), false);
+    assert.equal(
+      renderWithIntl('vi', React.createElement(AssistantTrigger)),
+      ''
+    );
+    assert.equal(
+      renderWithIntl('vi', React.createElement(LazyAssistantHost)),
+      ''
+    );
+    openAssistant();
+    assert.equal(getAssistantOpenSnapshot(), false);
+  });
+
+  withAssistantEnv('false', () => {
+    assert.equal(isRateAssistantEnabled(), false);
+    assert.equal(
+      renderWithIntl('en', React.createElement(AssistantTrigger)),
+      ''
+    );
+  });
+
+  withAssistantEnv('true', () => {
+    assert.equal(isRateAssistantEnabled(), true);
+    assert.equal(getAssistantServerSnapshot(), false);
+
+    // Always closed on SSR and initial paint (0.000 CLS).
+    const hostHtml = renderWithIntl(
+      'vi',
+      React.createElement(LazyAssistantHost)
+    );
+    assert.equal(hostHtml, '');
+
+    const triggerHtml = renderWithIntl(
+      'vi',
+      React.createElement(AssistantTrigger)
+    );
+    assert.match(triggerHtml, /data-testid="assistant-trigger-btn"/);
+    assert.match(
+      triggerHtml,
+      new RegExp(`aria-controls="${ASSISTANT_SIDEBAR_ID}"`)
+    );
+    assert.match(triggerHtml, /aria-expanded="false"/);
+    assert.match(triggerHtml, /aria-hidden="true"/);
+
+    const compactHtml = renderWithIntl(
+      'en',
+      React.createElement(AssistantTrigger, { compact: true })
+    );
+    assert.match(compactHtml, /data-testid="assistant-trigger-btn"/);
+    assert.doesNotMatch(compactHtml, /Ask Rate AI/);
+
+    // Store subscribe/open/toggle/close lifecycle.
+    let calls = 0;
+    const unsub = subscribeAssistantOpen(() => {
+      calls += 1;
+    });
+    openAssistant();
+    assert.equal(getAssistantOpenSnapshot(), true);
+    assert.equal(calls, 1);
+    openAssistant();
+    assert.equal(calls, 1);
+    toggleAssistant();
+    assert.equal(getAssistantOpenSnapshot(), false);
+    assert.equal(calls, 2);
+    closeAssistant();
+    assert.equal(calls, 2);
+    unsub();
+    openAssistant();
+    assert.equal(calls, 2);
+  });
+
+  // Static lazy boundary check: LazyAssistantHost must only import AssistantSidebar lazily.
+  const hostSrc = readFileSync(
+    join(assistantDir, 'LazyAssistantHost.tsx'),
+    'utf8'
+  );
+  assert.match(
+    hostSrc,
+    /lazy\(\s*\(\)\s*=>\s*import\(['"]\.\/AssistantSidebar['"]\)\s*\)/
+  );
+  assert.doesNotMatch(
+    hostSrc,
+    /import\s+[^;]*from\s+['"]\.\/AssistantSidebar['"]/
+  );
+  assert.doesNotMatch(hostSrc, /AssistantSidebar\.module\.css/);
+}
+
+function testKeyboardShortcutAndViewportOffset(): void {
+  assert.equal(
+    isAssistantShortcutEvent({
+      key: 'j',
+      metaKey: true,
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: false,
+    }),
+    true
+  );
+  assert.equal(
+    isAssistantShortcutEvent({
+      key: 'J',
+      metaKey: false,
+      ctrlKey: true,
+      altKey: false,
+      shiftKey: false,
+    }),
+    true
+  );
+  assert.equal(
+    isAssistantShortcutEvent({
+      key: 'j',
+      metaKey: true,
+      ctrlKey: false,
+      altKey: true,
+      shiftKey: false,
+    }),
+    false
+  );
+  assert.equal(
+    isAssistantShortcutEvent({
+      key: 'j',
+      metaKey: true,
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: true,
+    }),
+    false
+  );
+  assert.equal(
+    isAssistantShortcutEvent({
+      key: 'k',
+      metaKey: true,
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: false,
+    }),
+    false
+  );
+  assert.equal(
+    isAssistantShortcutEvent({
+      key: 'j',
+      metaKey: false,
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: false,
+    }),
+    false
+  );
+  assert.equal(
+    isAssistantShortcutEvent({
+      key: 'j',
+      metaKey: true,
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: false,
+      repeat: true,
+    }),
+    false
+  );
+
+  // Viewport push CSS variable helper.
+  const props = new Map<string, string>();
+  const fakeRoot = {
+    style: {
+      setProperty(name: string, value: string) {
+        props.set(name, value);
+      },
+      removeProperty(name: string) {
+        props.delete(name);
+      },
+    },
+  } as unknown as HTMLElement;
+  applyAssistantViewportOffset(true, fakeRoot);
+  assert.equal(
+    props.get(ASSISTANT_WIDTH_CSS_VAR),
+    `${ASSISTANT_DESKTOP_WIDTH_PX}px`
+  );
+  applyAssistantViewportOffset(false, fakeRoot);
+  assert.equal(props.get(ASSISTANT_WIDTH_CSS_VAR), '0px');
+}
+
+function testPageContextExtractionAndQuickPrompts(): void {
+  const pdvCtx = extractAssistantPageContext({
+    pathname: '/smartphones/iphone-16-pro',
+    search: '?storage=256gb',
+    locale: 'vi',
+    title: 'iPhone 16 Pro | Rate.vn',
+    heading: 'iPhone 16 Pro 256GB',
+    traySlugs: ['iphone-16-pro', 'samsung-galaxy-s25-ultra'],
+  });
+  assert.equal(pdvCtx.pageType, 'pdv');
+  assert.equal(pdvCtx.category, 'smartphones');
+  assert.equal(pdvCtx.slug, 'iphone-16-pro');
+  assert.deepEqual(pdvCtx.traySlugs, [
+    'iphone-16-pro',
+    'samsung-galaxy-s25-ultra',
+  ]);
+  assert.equal(pdvCtx.title, 'iPhone 16 Pro 256GB');
+
+  const compareCtx = extractAssistantPageContext({
+    pathname: '/en/compare/iphone-16-pro-vs-galaxy-s25-ultra',
+    locale: 'en',
+  });
+  assert.equal(compareCtx.pageType, 'compare');
+  assert.equal(compareCtx.slug, 'iphone-16-pro-vs-galaxy-s25-ultra');
+
+  const compareQueryCtx = extractAssistantPageContext({
+    pathname: '/compare',
+    search: '?CAT=laptops&ids=macbook-air-m4,thinkpad-x1',
+    locale: 'vi',
+  });
+  assert.equal(compareQueryCtx.pageType, 'compare');
+  assert.equal(compareQueryCtx.category, 'laptops');
+  assert.equal(compareQueryCtx.filters?.cat, 'laptops');
+  assert.equal(compareQueryCtx.filters?.ids, 'macbook-air-m4,thinkpad-x1');
+
+  // localePrefix: 'never' paths (no /en/ or /cs/ segment) must honor fallbackLocale.
+  const enUnprefixedCtx = extractAssistantPageContext(
+    { pathname: '/smartphones/iphone-16-pro' },
+    'en'
+  );
+  assert.equal(enUnprefixedCtx.locale, 'en');
+  assert.equal(enUnprefixedCtx.pageType, 'pdv');
+  assert.match(getAssistantQuickPrompts(enUnprefixedCtx)[0]!, /price|star/i);
+
+  const csUnprefixedCtx = extractAssistantPageContext(
+    { pathname: '/smartphones/iphone-16-pro' },
+    'cs'
+  );
+  assert.equal(csUnprefixedCtx.locale, 'cs');
+  assert.equal(csUnprefixedCtx.pageType, 'pdv');
+  assert.match(getAssistantQuickPrompts(csUnprefixedCtx)[0]!, /cena|hvězd/i);
+
+  const businessCtx = extractAssistantPageContext({
+    pathname: '/businesses/pho-thin-lo-duc',
+    locale: 'vi',
+    heading: 'Pho Thin Lo Duc',
+  });
+  assert.equal(businessCtx.pageType, 'business');
+  assert.equal(businessCtx.slug, 'pho-thin-lo-duc');
+
+  const merchantCtx = extractAssistantPageContext({
+    pathname: '/merchants/cellphones-official',
+    locale: 'vi',
+  });
+  assert.equal(merchantCtx.pageType, 'merchant');
+  assert.equal(merchantCtx.slug, 'cellphones-official');
+
+  const chainCtx = extractAssistantPageContext({
+    pathname: '/cs/chains/the-gioi-di-dong',
+    locale: 'cs',
+  });
+  assert.equal(chainCtx.pageType, 'chain');
+  assert.equal(chainCtx.slug, 'the-gioi-di-dong');
+
+  const reviewerCtx = extractAssistantPageContext({
+    pathname: '/reviewers/minh-tuan',
+    locale: 'vi',
+  });
+  assert.equal(reviewerCtx.pageType, 'reviewer');
+  assert.equal(reviewerCtx.slug, 'minh-tuan');
+
+  const leaderboardCtx = extractAssistantPageContext({
+    pathname: '/leaderboard/laptops',
+    locale: 'en',
+  });
+  assert.equal(leaderboardCtx.pageType, 'leaderboard');
+  assert.equal(leaderboardCtx.category, 'laptops');
+
+  const dealsCtx = extractAssistantPageContext({
+    pathname: '/deals',
+    locale: 'vi',
+  });
+  assert.equal(dealsCtx.pageType, 'deals');
+
+  const inspectCtx = extractAssistantPageContext({
+    pathname: '/inspect',
+    locale: 'en',
+  });
+  assert.equal(inspectCtx.pageType, 'inspect');
+
+  const categoryCtx = extractAssistantPageContext({
+    pathname: '/earbuds',
+    locale: 'cs',
+  });
+  assert.equal(categoryCtx.pageType, 'category');
+  assert.equal(categoryCtx.category, 'earbuds');
+
+  const homeCtx = extractAssistantPageContext({
+    pathname: '/',
+    locale: 'vi',
+  });
+  assert.equal(homeCtx.pageType, 'home');
+
+  // Hostile inputs are sanitized cleanly.
+  const hostileCtx = extractAssistantPageContext({
+    pathname: '/smartphones/__proto__\u0000\uD800',
+    search: '?a=1&b=' + 'x'.repeat(500),
+    title: 'Evil\u0007Title\uD800',
+    heading: 'Bad\nHeading',
+    traySlugs: ['__proto__', 'valid-slug-1'],
+  });
+  assert.equal(hostileCtx.slug, undefined);
+  assert.deepEqual(hostileCtx.traySlugs, ['valid-slug-1']);
+  assert.equal(HAS_CONTROL_CHAR_RE.test(hostileCtx.title ?? ''), false);
+  assert.equal(HAS_LONE_SURROGATE_RE.test(hostileCtx.title ?? ''), false);
+
+  // Quick prompts across all page types & locales: always 3 prompts, zero /10, zero em/en-dashes.
+  const sampleContexts = [
+    pdvCtx,
+    compareCtx,
+    categoryCtx,
+    leaderboardCtx,
+    dealsCtx,
+    businessCtx,
+    merchantCtx,
+    chainCtx,
+    reviewerCtx,
+    inspectCtx,
+    homeCtx,
+  ];
+  for (const ctx of sampleContexts) {
+    for (const locale of LOCALES) {
+      const locCtx = { ...ctx, locale };
+      const label = getAssistantContextLabel(locCtx);
+      assert.ok(label.length > 0);
+      assert.doesNotMatch(label, /[\u2013\u2014]/);
+
+      const prompts = getAssistantQuickPrompts(locCtx);
+      assert.equal(
+        prompts.length,
+        3,
+        `expected 3 quick prompts for ${ctx.pageType}/${locale}`
+      );
+      for (const prompt of prompts) {
+        assert.ok(prompt.length > 5);
+        assert.doesNotMatch(prompt, /\/\s?10(?![\d])/);
+        assert.doesNotMatch(prompt, /thang\s+(?:điểm\s+)?10/i);
+        assert.doesNotMatch(prompt, /out of 10/i);
+        assert.doesNotMatch(prompt, /[\u2013\u2014]/);
+      }
+    }
+  }
+}
+
+function testSafeMarkdownAndLinkSanitizer(): void {
+  assert.deepEqual(sanitizeAssistantLinkUrl('/smartphones/iphone-16-pro'), {
+    href: '/smartphones/iphone-16-pro',
+    external: false,
+  });
+  assert.deepEqual(
+    sanitizeAssistantLinkUrl('https://rate.vn/compare?cat=smartphones'),
+    {
+      href: '/compare?cat=smartphones',
+      external: false,
+    }
+  );
+  assert.deepEqual(sanitizeAssistantLinkUrl('https://www.apple.com/iphone/'), {
+    href: 'https://www.apple.com/iphone/',
+    external: true,
+  });
+
+  const blockedUrls = [
+    '',
+    'javascript:alert(1)',
+    'JAVASCRIPT:void(0)',
+    'data:text/html,<script>alert(1)</script>',
+    'vbscript:msgbox(1)',
+    'file:///etc/passwd',
+    '//evil.example/phish',
+    '/\\evil.example/phish',
+    '/../secret',
+    '/%2e%2e/secret',
+    'https://user:pass@example.com/a',
+    'http://127.0.0.1:8080/internal',
+    'http://localhost:3000/admin',
+    'https://rate.vn/ok\uD800',
+    '/bad\u0000path',
+  ];
+  for (const bad of blockedUrls) {
+    assert.equal(
+      sanitizeAssistantLinkUrl(bad),
+      null,
+      `sanitizeAssistantLinkUrl must block ${bad}`
+    );
+  }
+
+  const md = [
+    '## Quick verdict',
+    '',
+    'User rating **★ 4.6** and Expert *★ 4.4* with `OLED 120Hz`.',
+    '',
+    '- Internal [iPhone 16 Pro](/smartphones/iphone-16-pro)',
+    '- External [Apple Specs](https://www.apple.com/iphone/)',
+    '- Blocked [XSS](javascript:alert(1))',
+    '',
+    '1. Check real price history',
+    '2. Compare top alternatives',
+    '',
+    '```json',
+    '{"stars": 4.6}',
+    '```',
+  ].join('\n');
+
+  const html = renderWithIntl(
+    'en',
+    React.createElement(AssistantMarkdown, { content: md })
+  );
+  assert.match(html, /<h3>Quick verdict<\/h3>/);
+  assert.match(html, /<strong>★ 4\.6<\/strong>/);
+  assert.match(html, /<em>★ 4\.4<\/em>/);
+  assert.match(html, /<code>OLED 120Hz<\/code>/);
+  assert.match(html, /href="\/smartphones\/iphone-16-pro"/);
+  assert.match(
+    html,
+    /href="https:\/\/www\.apple\.com\/iphone\/"[^>]*target="_blank"[^>]*rel="noopener noreferrer nofollow"/
+  );
+  assert.doesNotMatch(html, /javascript:/i);
+  assert.match(html, /XSS/);
+  assert.match(html, /<ol><li>Check real price history<\/li>/);
+  assert.match(html, /<pre><code>\{&quot;stars&quot;: 4\.6\}<\/code><\/pre>/);
+}
+
+function testSseParserAndErrorClassifier(): void {
+  // Multi-chunk SSE parsing including split frames & CRLF.
+  const first = parseAssistantSseChunk(
+    'event: session.status_running\r\ndata: {"status":"running"}\r\n\r\nevent: agent.message_delta\ndata: {"delta":"Hel'
+  );
+  assert.equal(first.events.length, 1);
+  assert.equal(first.events[0]?.event, 'session.status_running');
+
+  const second = parseAssistantSseChunk(
+    `${first.rest}lo "}\n\nevent: agent.message_delta\ndata: {"delta":"world"}\n\nevent: session.status_idle\ndata: {"status":"idle"}\n\n`
+  );
+  assert.equal(second.events.length, 3);
+  assert.equal(second.rest, '');
+
+  let state = {
+    content: '',
+    running: true,
+    errorKind: null as
+      'guest_quota' | 'user_quota' | 'restarting' | 'generic' | null,
+  };
+  for (const evt of [...first.events, ...second.events]) {
+    state = reduceAssistantSseEvent(state, evt);
+  }
+  assert.equal(state.content, 'Hello world');
+  assert.equal(state.running, false);
+  assert.equal(state.errorKind, null);
+
+  const snapState = reduceAssistantSseEvent(state, {
+    event: 'agent.message_snapshot',
+    data: { text: 'Full snapshot reply' },
+  });
+  assert.equal(snapState.content, 'Full snapshot reply');
+
+  const errState = reduceAssistantSseEvent(snapState, {
+    event: 'session.error',
+    data: { message: 'boom' },
+  });
+  assert.equal(errState.running, false);
+  assert.equal(errState.errorKind, 'generic');
+
+  const restartState = reduceAssistantSseEvent(snapState, {
+    event: 'session.error',
+    data: { status: 503, code: 'agent_starting' },
+  });
+  assert.equal(restartState.running, false);
+  assert.equal(restartState.errorKind, 'restarting');
+
+  // Session ID extraction.
+  assert.equal(
+    extractAssistantSessionId({ sessionId: 'sess_abc-123' }),
+    'sess_abc-123'
+  );
+  assert.equal(
+    extractAssistantSessionId({ data: { session_id: 'sess.456' } }),
+    'sess.456'
+  );
+  assert.equal(extractAssistantSessionId({ sessionId: '../bad/id' }), null);
+  assert.equal(extractAssistantSessionId(null), null);
+
+  // HTTP error classification.
+  assert.equal(
+    classifyAssistantHttpError(429, { tier: 'guest', limit: 10 }),
+    'guest_quota'
+  );
+  assert.equal(
+    classifyAssistantHttpError(429, { authenticated: false }),
+    'guest_quota'
+  );
+  assert.equal(
+    classifyAssistantHttpError(429, { tier: 'user', authenticated: true }),
+    'user_quota'
+  );
+  assert.equal(
+    classifyAssistantHttpError(429, { authenticated: true, limit: 15 }),
+    'user_quota'
+  );
+  assert.equal(
+    classifyAssistantHttpError(429, {
+      error: { code: 'RATE_LIMITED' },
+      authenticated: true,
+    }),
+    'user_quota'
+  );
+  assert.equal(
+    classifyAssistantHttpError(429, {
+      error: { code: 'RATE_LIMITED' },
+      loginUnlocksHigherQuota: false,
+    }),
+    'user_quota'
+  );
+  assert.equal(
+    classifyAssistantHttpError(503, { code: 'RESTARTING' }),
+    'restarting'
+  );
+  assert.equal(classifyAssistantHttpError(500, {}), 'generic');
+}
+
+function testSidebarSsrAndStaticGuards(): void {
+  for (const locale of LOCALES) {
+    const html = renderWithIntl(
+      locale,
+      React.createElement(AssistantSidebar, { onClose: () => {} })
+    );
+    assert.match(html, /data-testid="assistant-sidebar"/);
+    assert.match(html, /data-testid="assistant-context-bar"/);
+    assert.match(html, /data-testid="assistant-quick-prompts"/);
+    assert.match(html, /data-testid="assistant-close-btn"/);
+    assert.match(html, /data-testid="assistant-send-btn"/);
+    assert.doesNotMatch(html, /[\u2013\u2014]/);
+  }
+
+  // Locale parity & size budget (< 1200 B raw per locale).
+  const viAssistant = viMessages.rate.assistant as Record<string, string>;
+  const enAssistant = enMessages.rate.assistant as Record<string, string>;
+  const csAssistant = csMessages.rate.assistant as Record<string, string>;
+  const viKeys = Object.keys(viAssistant).sort();
+  assert.deepEqual(Object.keys(enAssistant).sort(), viKeys);
+  assert.deepEqual(Object.keys(csAssistant).sort(), viKeys);
+  assert.ok(viKeys.length >= 15);
+  for (const [loc, obj] of [
+    ['vi', viAssistant],
+    ['en', enAssistant],
+    ['cs', csAssistant],
+  ] as const) {
+    const rawBytes = Buffer.byteLength(JSON.stringify(obj), 'utf8');
+    assert.ok(
+      rawBytes < 1200,
+      `rate.assistant (${loc}) must stay under 1200 raw bytes, got ${rawBytes}`
+    );
+    for (const [k, v] of Object.entries(obj)) {
+      assert.doesNotMatch(v, /[\u2013\u2014]/, `${loc}.${k} has em/en-dash`);
+      assert.doesNotMatch(v, /\/\s?10(?![\d])/, `${loc}.${k} has /10`);
+      assert.doesNotMatch(
+        v,
+        /thang\s+(?:điểm\s+)?10/i,
+        `${loc}.${k} has thang 10`
+      );
+    }
+  }
+
+  // Source guards: zero dangerouslySetInnerHTML, zero em/en-dashes, zero hardcoded hex colors in CSS module.
+  const assistantFiles = [
+    'assistant-context.ts',
+    'assistant-markdown.tsx',
+    'AssistantSidebar.module.css',
+    'AssistantSidebar.tsx',
+    'LazyAssistantHost.tsx',
+  ];
+  for (const file of assistantFiles) {
+    const src = readFileSync(join(assistantDir, file), 'utf8');
+    assert.doesNotMatch(
+      src,
+      /dangerouslySetInnerHTML/,
+      `${file} must not use dangerouslySetInnerHTML`
+    );
+    assert.doesNotMatch(
+      src,
+      /[\u2013\u2014]/,
+      `${file} must not contain em/en-dashes`
+    );
+  }
+
+  const cssSrc = readFileSync(
+    join(assistantDir, 'AssistantSidebar.module.css'),
+    'utf8'
+  );
+  const cssWithoutComments = cssSrc.replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.doesNotMatch(
+    cssWithoutComments,
+    /#[0-9a-fA-F]{3,8}\b/,
+    'AssistantSidebar.module.css must use --rate-* tokens, not hardcoded hex colors'
+  );
+  assert.match(cssSrc, /var\(--rate-assistant-width/);
+  // Mobile overlay z-index sits above .ft-top (999999) and .rate-skip-link (1000000).
+  assert.match(cssSrc, /z-index:\s*1000001/);
+  assert.match(cssSrc, /z-index:\s*1000002/);
+  // WCAG AA light/dark contrast tokens on muted footer copy and accent links.
+  assert.match(cssSrc, /\.disclaimer\s*\{[^}]*var\(--rate-fg-secondary\)/);
+  assert.match(cssSrc, /\.markdownLink\s*\{[^}]*var\(--rate-ink-primary\)/);
+  assert.match(cssSrc, /\.stopBtn\s*\{[^}]*var\(--rate-ink-primary\)/);
+
+  // Layout coordination checks.
+  const pageShellSrc = readFileSync(
+    join(webSrcDir, 'app/[locale]/components/page-shell.tsx'),
+    'utf8'
+  );
+  assert.match(pageShellSrc, /--rate-assistant-width/);
+  assert.match(pageShellSrc, /LazyAssistantHost/);
+
+  const backToTopSrc = readFileSync(
+    join(webSrcDir, 'app/[locale]/components/back-to-top.tsx'),
+    'utf8'
+  );
+  assert.match(backToTopSrc, /--rate-assistant-width/);
+
+  const traySrc = readFileSync(
+    join(webSrcDir, 'components/compare/CompareTrayBarContent.tsx'),
+    'utf8'
+  );
+  assert.match(traySrc, /--rate-assistant-width/);
+
+  // BFF contract endpoints exist in AssistantSidebar.
+  const sidebarSrc = readFileSync(
+    join(assistantDir, 'AssistantSidebar.tsx'),
+    'utf8'
+  );
+  assert.match(sidebarSrc, /\/api\/v1\/rate\/assistant\/sessions/);
+  assert.match(sidebarSrc, /\/api\/v1\/rate\/assistant\/messages/);
+  assert.match(sidebarSrc, /\/api\/v1\/rate\/assistant\/interrupt/);
+  // Mobile backdrop stays live inside inertOutside so tapping outside closes the drawer.
+  assert.match(sidebarSrc, /inertOutside\(keepLive\)/);
+  assert.match(sidebarSrc, /backdrop \? \[panel, backdrop\] : \[panel\]/);
+  // IME composition guard on Enter.
+  assert.match(sidebarSrc, /event\.nativeEvent\.isComposing/);
+}
+
+function main(): void {
+  testFeatureFlagAndLazyBoundary();
+  testKeyboardShortcutAndViewportOffset();
+  testPageContextExtractionAndQuickPrompts();
+  testSafeMarkdownAndLinkSanitizer();
+  testSseParserAndErrorClassifier();
+  testSidebarSsrAndStaticGuards();
+  console.log('✅ assistant sidebar suite passed');
+}
+
+main();

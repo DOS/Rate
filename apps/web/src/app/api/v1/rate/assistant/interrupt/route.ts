@@ -1,0 +1,34 @@
+import { NextResponse, type NextRequest } from 'next/server';
+import {
+  handleAssistantInterrupt,
+  handleAssistantOptions,
+} from '@/server/rate/assistant-dosclaw';
+
+export const dynamic = 'force-dynamic';
+export const runtime = 'nodejs';
+
+const PRIVATE_NO_STORE_HEADERS = {
+  'Cache-Control': 'private, no-store',
+  Vary: 'Origin, Cookie, Authorization',
+};
+
+export async function OPTIONS(request: NextRequest) {
+  return handleAssistantOptions(request, 'POST, OPTIONS');
+}
+
+export async function POST(request: NextRequest) {
+  try {
+    return await handleAssistantInterrupt(request);
+  } catch {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: {
+          code: 'INTERNAL_ERROR',
+          message: 'Unexpected assistant error.',
+        },
+      },
+      { status: 500, headers: PRIVATE_NO_STORE_HEADERS }
+    );
+  }
+}

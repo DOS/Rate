@@ -165,7 +165,39 @@ async function main() {
   assertCorsAndNosniffHeaders(mcpGetRes.headers, 'GET /.well-known/mcp.json');
 
   const mcpPayload = (await mcpGetRes.json()) as Record<string, unknown>;
-  assert.deepEqual(mcpPayload, buildRateWellKnownMcpDescriptor());
+  const baseMcpDescriptor = buildRateWellKnownMcpDescriptor();
+  assert.equal(mcpPayload.name, baseMcpDescriptor.name);
+  assert.equal(mcpPayload.mcpVersion, baseMcpDescriptor.mcpVersion);
+  assert.deepEqual(mcpPayload.tools, baseMcpDescriptor.tools);
+  assert.deepEqual(mcpPayload.endpoints, {
+    mcp: 'https://mcp.rate.vn',
+    aliases: [
+      `${CANONICAL_RATE_ORIGIN}/mcp`,
+      `${CANONICAL_RATE_ORIGIN}/api/mcp`,
+    ],
+    transport: 'streamable-http',
+  });
+  assert.deepEqual(mcpPayload.remotes, [
+    {
+      type: 'streamable-http',
+      transport: 'streamable-http',
+      url: 'https://mcp.rate.vn',
+    },
+    {
+      type: 'streamable-http',
+      transport: 'streamable-http',
+      url: `${CANONICAL_RATE_ORIGIN}/mcp`,
+    },
+    {
+      type: 'streamable-http',
+      transport: 'streamable-http',
+      url: `${CANONICAL_RATE_ORIGIN}/api/mcp`,
+    },
+  ]);
+  assert.equal(mcpPayload.openApiUrl, 'https://api.rate.vn/v1/openapi.json');
+  assert.deepEqual(mcpPayload.openApiAliases, [
+    `${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
+  ]);
 
   assert.equal(typeof mcpPayload.llmsFullTxtUrl, 'string');
   const parsedLlmsFullTxt = new URL(mcpPayload.llmsFullTxtUrl as string);
@@ -174,8 +206,8 @@ async function main() {
 
   assert.equal(typeof mcpPayload.url, 'string');
   const parsedMcpEndpoint = new URL(mcpPayload.url as string);
-  assert.equal(parsedMcpEndpoint.origin, canonicalOrigin);
-  assert.equal(parsedMcpEndpoint.pathname, '/api/mcp');
+  assert.equal(parsedMcpEndpoint.origin, 'https://mcp.rate.vn');
+  assert.equal(parsedMcpEndpoint.pathname, '/');
 
   const mcpOptionsRes = await optionsWellKnownMcpJson();
   assert.equal(mcpOptionsRes.status, 204);

@@ -46,7 +46,10 @@ function main() {
     'starRating',
     'watchlist',
   ]);
-  assert.deepEqual(Object.keys(shared.rate as object), ['nav']);
+  assert.deepEqual(Object.keys(shared.rate as object).sort(), [
+    'assistant',
+    'nav',
+  ]);
   assert.ok(
     Object.keys(shared.compare as object).every(
       (k) => k.startsWith('tray') || k.startsWith('quickToggle')

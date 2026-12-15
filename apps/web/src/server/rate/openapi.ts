@@ -79,6 +79,9 @@ interface OpenApiResponse {
     'text/markdown'?: {
       schema: Record<string, unknown>;
     };
+    'text/event-stream'?: {
+      schema: Record<string, unknown>;
+    };
   };
 }
 
@@ -6532,6 +6535,326 @@ function buildBaseRateOpenApiSpec(
           },
         },
       },
+      '/api/v1/rate/assistant/sessions': {
+        post: {
+          operationId: 'createAssistantSession',
+          summary: 'Create a DOS Claw shopping assistant session',
+          description:
+            'Creates an isolated DOS Claw OpenClaw session bound to the caller identity (signed-in DOS.Me user `uid:<userId>` or HMAC-signed guest cookie `rate_ai_anon` -> `anon:<id>`). Returns a cryptographically signed `sessionToken` and sets `HttpOnly; SameSite=Lax; Secure` session cookies with `Cache-Control: private, no-store`. Same-origin requests only.',
+          tags: ['Platform Telemetry'],
+          requestBody: {
+            required: false,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    locale: {
+                      type: 'string',
+                      enum: ['vi', 'en', 'cs'],
+                      example: 'vi',
+                    },
+                    pageContext: {
+                      $ref: '#/components/schemas/AssistantPageContext',
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '201': {
+              description:
+                'Session created and bound to the caller with HMAC ownership token.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    required: ['sessionId', 'sessionToken', 'tier', 'quota'],
+                    properties: {
+                      sessionId: {
+                        type: 'string',
+                        example: 'ses_01JExampleSessionId1234',
+                      },
+                      sessionToken: { type: 'string' },
+                      tier: { type: 'string', enum: ['guest', 'user'] },
+                      quota: {
+                        type: 'object',
+                        required: ['limitPerDay', 'loginUnlocksDailyLimit'],
+                        properties: {
+                          limitPerDay: { type: 'integer', example: 10 },
+                          loginUnlocksDailyLimit: {
+                            type: 'integer',
+                            example: 50,
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              }),
+            },
+            '400': errorResponse('Malformed JSON or invalid session options.'),
+            '403': errorResponse('Cross-origin request rejected.'),
+            '413': errorResponse('Request body exceeds 16 KB limit.'),
+            '429': errorResponse('Session creation rate limit exceeded.'),
+            '502': errorResponse('Sanitized upstream assistant error.'),
+            '503': errorResponse('DOS Claw assistant is unavailable.'),
+            '504': errorResponse('Upstream assistant request timed out.'),
+          },
+        },
+        get: {
+          operationId: 'listAssistantSessionEvents',
+          summary: 'List recent events for an owned assistant session',
+          description:
+            'Returns sanitized conversation events for a caller-owned DOS Claw session. Requires cryptographic session ownership verification via `X-Rate-Assistant-Session-Token` header or `rate_ai_sid` cookie bound to the caller identity. Always responds with `Cache-Control: private, no-store`.',
+          tags: ['Platform Telemetry'],
+          parameters: [
+            {
+              name: 'sessionId',
+              in: 'query',
+              required: true,
+              description:
+                'Session identifier matching `^ses_[A-Za-z0-9._-]{8,256}$`.',
+              schema: { type: 'string' },
+            },
+            {
+              name: 'limit',
+              in: 'query',
+              required: false,
+              description: 'Maximum events to return (1-100, default 50).',
+              schema: { type: 'integer', minimum: 1, maximum: 100 },
+            },
+            {
+              name: 'after',
+              in: 'query',
+              required: false,
+              description: 'Optional opaque pagination cursor.',
+              schema: { type: 'string' },
+            },
+            {
+              name: 'X-Rate-Assistant-Session-Token',
+              in: 'header',
+              required: false,
+              description:
+                'Optional 64-hex HMAC session ownership token (alternative to the `rate_ai_sid` HttpOnly cookie).',
+              schema: { type: 'string' },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'Sanitized session event history.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    required: ['sessionId', 'events'],
+                    properties: {
+                      sessionId: { type: 'string' },
+                      events: {
+                        type: 'array',
+                        items: { type: 'object', additionalProperties: true },
+                      },
+                    },
+                  },
+                },
+              }),
+            },
+            '400': errorResponse('Invalid sessionId or pagination parameter.'),
+            '403': errorResponse(
+              'Cross-origin request or session ownership mismatch.'
+            ),
+            '404': errorResponse('Assistant session not found.'),
+            '429': errorResponse('Rate limit exceeded.'),
+            '502': errorResponse('Sanitized upstream assistant error.'),
+            '503': errorResponse('DOS Claw assistant is unavailable.'),
+            '504': errorResponse('Upstream assistant request timed out.'),
+          },
+        },
+      },
+      '/api/v1/rate/assistant/messages': {
+        post: {
+          operationId: 'sendAssistantMessage',
+          summary: 'Send a message to DOS Claw assistant and stream SSE reply',
+          description:
+            'Validates message and optional untrusted `pageContext` (wrapped in `[PAGE_CONTEXT_JSON]...[/PAGE_CONTEXT_JSON]`), enforces caller session ownership and 2-tier quotas (guest 10/day + 5/min per IP; signed-in DOS.Me user 50/day + 15/min), forwards with `Idempotency-Key` and 1x retry on `503 agent_starting`, and pipes `text/event-stream` with `Cache-Control: private, no-store` and client `AbortSignal` cancellation.',
+          tags: ['Platform Telemetry'],
+          parameters: [
+            {
+              name: 'Idempotency-Key',
+              in: 'header',
+              required: false,
+              description:
+                'Optional client-provided idempotency key (8-128 chars) forwarded to DOS Claw.',
+              schema: { type: 'string' },
+            },
+            {
+              name: 'X-Rate-Assistant-Session-Token',
+              in: 'header',
+              required: false,
+              description:
+                'Optional 64-hex HMAC session ownership token (alternative to `sessionToken` body field or `rate_ai_sid` HttpOnly cookie).',
+              schema: { type: 'string' },
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  additionalProperties: false,
+                  required: ['sessionId', 'message'],
+                  properties: {
+                    sessionId: {
+                      type: 'string',
+                      minLength: 12,
+                      maxLength: 264,
+                    },
+                    sessionToken: {
+                      type: 'string',
+                      minLength: 16,
+                      maxLength: 256,
+                    },
+                    message: {
+                      type: 'string',
+                      minLength: 1,
+                      maxLength: 4000,
+                    },
+                    idempotencyKey: {
+                      type: 'string',
+                      minLength: 8,
+                      maxLength: 128,
+                    },
+                    pageContext: {
+                      $ref: '#/components/schemas/AssistantPageContext',
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description:
+                'Server-Sent Events (`text/event-stream`) stream from DOS Claw or sanitized JSON fallback.',
+              content: {
+                'text/event-stream': {
+                  schema: { type: 'string' },
+                },
+                ...jsonBody({
+                  type: 'object',
+                  required: ['ok', 'data'],
+                  properties: {
+                    ok: { type: 'boolean', example: true },
+                    text: { type: 'string' },
+                    data: {
+                      description:
+                        'Sanitized upstream JSON reply payload (object, array, or primitive).',
+                    },
+                  },
+                }),
+              },
+            },
+            '400': errorResponse(
+              'Invalid JSON, empty message, or invalid pageContext.'
+            ),
+            '403': errorResponse(
+              'Cross-origin request or session ownership mismatch.'
+            ),
+            '404': errorResponse('Assistant session not found.'),
+            '413': errorResponse('Request body exceeds 16 KB limit.'),
+            '429': errorResponse(
+              'Quota or burst limit exceeded (`RATE_LIMITED`, structured `{ ok: false, error: { code, tier, limitPerDay, loginUnlocksDailyLimit, retryAfterSeconds } }`).'
+            ),
+            '502': errorResponse('Sanitized upstream assistant error.'),
+            '503': errorResponse(
+              'Assistant unavailable or waking up (`AGENT_STARTING`).'
+            ),
+            '504': errorResponse('Upstream assistant request timed out.'),
+          },
+        },
+      },
+      '/api/v1/rate/assistant/interrupt': {
+        post: {
+          operationId: 'interruptAssistantRun',
+          summary: 'Interrupt an active DOS Claw assistant run',
+          description:
+            'Interrupts an in-flight response for a caller-owned assistant session after strict origin and HMAC session ownership verification. Always responds with `Cache-Control: private, no-store`.',
+          tags: ['Platform Telemetry'],
+          parameters: [
+            {
+              name: 'X-Rate-Assistant-Session-Token',
+              in: 'header',
+              required: false,
+              description:
+                'Optional 64-hex HMAC session ownership token (alternative to `sessionToken` body field or `rate_ai_sid` HttpOnly cookie).',
+              schema: { type: 'string' },
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  additionalProperties: false,
+                  required: ['sessionId'],
+                  properties: {
+                    sessionId: {
+                      type: 'string',
+                      minLength: 12,
+                      maxLength: 264,
+                    },
+                    sessionToken: {
+                      type: 'string',
+                      minLength: 16,
+                      maxLength: 256,
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description: 'Active assistant run interrupted.',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    required: ['sessionId', 'interrupted'],
+                    properties: {
+                      sessionId: { type: 'string' },
+                      interrupted: { type: 'boolean', example: true },
+                    },
+                  },
+                },
+              }),
+            },
+            '400': errorResponse('Invalid JSON or malformed sessionId.'),
+            '403': errorResponse(
+              'Cross-origin request or session ownership mismatch.'
+            ),
+            '404': errorResponse('Assistant session not found.'),
+            '413': errorResponse('Request body exceeds 16 KB limit.'),
+            '429': errorResponse('Rate limit exceeded.'),
+            '502': errorResponse('Sanitized upstream assistant error.'),
+            '503': errorResponse('DOS Claw assistant is unavailable.'),
+            '504': errorResponse('Upstream assistant request timed out.'),
+          },
+        },
+      },
       '/api/health': {
         get: {
           operationId: 'getHealthStatus',
@@ -6784,6 +7107,54 @@ function buildBaseRateOpenApiSpec(
               },
             },
           ],
+        },
+        AssistantPageContext: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['pageType'],
+          description:
+            'Untrusted client page context validated and framed inside `[PAGE_CONTEXT_JSON]...[/PAGE_CONTEXT_JSON]` before forwarding to DOS Claw.',
+          properties: {
+            pageType: {
+              type: 'string',
+              enum: [
+                'home',
+                'pdv',
+                'product',
+                'category',
+                'leaderboard',
+                'compare',
+                'deals',
+                'merchant',
+                'business',
+                'chain',
+                'reviewer',
+                'inspect',
+                'other',
+              ],
+            },
+            locale: { type: 'string', enum: ['vi', 'en', 'cs'] },
+            pathname: { type: 'string', maxLength: 240 },
+            category: { type: 'string', maxLength: 80 },
+            slug: { type: 'string', maxLength: 160 },
+            title: { type: 'string', maxLength: 240 },
+            variant: { type: 'string', maxLength: 120 },
+            traySlugs: {
+              type: 'array',
+              items: { type: 'string', maxLength: 160 },
+              maxItems: 8,
+            },
+            filters: {
+              type: 'object',
+              additionalProperties: {
+                oneOf: [
+                  { type: 'string', maxLength: 120 },
+                  { type: 'number' },
+                  { type: 'boolean' },
+                ],
+              },
+            },
+          },
         },
         ApiError: {
           type: 'object',
