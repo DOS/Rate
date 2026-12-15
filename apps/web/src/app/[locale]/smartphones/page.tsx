@@ -83,6 +83,7 @@ import {
   getRadarSignal,
   resolveRadarProductHref,
 } from '@/lib/deal-radar';
+import { deviceImageSrcSet } from '@/lib/device-images';
 import ProductCard, {
   type ProductCardSpec,
 } from '@/components/product/ProductCard';
@@ -2164,7 +2165,11 @@ export async function CategoryCatalogContent({
                         imageFallbacks: Array.isArray(item.images)
                           ? item.images
                           : undefined,
-                        imageLoading: cardIndex < 3 ? 'eager' : undefined,
+                        imageLoading:
+                          cardIndex === firstThumbCardIndex ||
+                          (cardIndex < 3 && deviceImageSrcSet(thumb) !== null)
+                            ? 'eager'
+                            : undefined,
                         fetchPriority:
                           cardIndex === firstThumbCardIndex
                             ? 'high'

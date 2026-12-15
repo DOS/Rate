@@ -333,11 +333,11 @@ describe('category catalog CLS stability (DOS/Rate#3965)', () => {
       assert.ok(px >= 12, `radar badge font-size (${px}px) must stay >= 12px`);
     }
 
-    // 3. Layout + style containment must be strictly inside @media screen (zero print clipping).
+    // 3. Layout + style containment and offscreen content-visibility must be strictly inside @media screen (zero print clipping).
     assert.match(
       compiledCatalog,
-      /@media screen\{\.rate-catalog-grid \.rate-product-card\{contain:layout style\}\}/,
-      'compiled catalog.scss must scope contain: layout style inside @media screen'
+      /@media screen\{\.rate-catalog-grid \.rate-product-card\{contain:layout style\}\.rate-catalog-grid>div:nth-child\(n\+7\)\{content-visibility:auto;contain-intrinsic-size:auto 560px\}\}/,
+      'compiled catalog.scss must scope contain: layout style and nth-child(n+7) content-visibility inside @media screen'
     );
     const catalogWithoutScreenMedia = catalogPartial.replace(
       /@media\s+screen\s*\{[\s\S]*?\n\}/g,
@@ -345,8 +345,8 @@ describe('category catalog CLS stability (DOS/Rate#3965)', () => {
     );
     assert.doesNotMatch(
       catalogWithoutScreenMedia,
-      /\bcontain\s*:/,
-      '_catalog.scss must never apply contain outside @media screen'
+      /\b(?:contain|content-visibility|contain-intrinsic-size)\s*:/,
+      '_catalog.scss must never apply contain or content-visibility outside @media screen'
     );
 
     // 4. Route-scoped budget & isolation from global style.scss.
