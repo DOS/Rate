@@ -3518,7 +3518,7 @@ export default function WatchlistWorkspace({
                               {itemDisplayName}
                             </IntentLink>
                           </h2>
-                          <div className="text-[13px] text-fg-muted">
+                          <div className="text-[13px] text-fg-secondary">
                             {t('savedDateLabel', {
                               date: safeAddedDate,
                             })}
@@ -3559,7 +3559,7 @@ export default function WatchlistWorkspace({
                     {!isItemOrganization && (
                       <div className="mb-[16px] grid grid-cols-1 gap-[8px] sm:grid-cols-3">
                         <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[8px] text-center">
-                          <div className="text-[13px] text-fg-muted">
+                          <div className="text-[13px] text-fg-secondary">
                             {t('colCurrentLowest')}
                           </div>
                           <div className="font-bold text-ink-danger">
@@ -3570,7 +3570,7 @@ export default function WatchlistWorkspace({
                               itemCategorySlug
                             )}
                           </div>
-                          <div className="text-[13px] text-fg-muted">
+                          <div className="text-[13px] text-fg-secondary">
                             {currentMin !== currentMax
                               ? t(
                                   itemHasUnit
@@ -3597,7 +3597,7 @@ export default function WatchlistWorkspace({
                           </div>
                         </div>
                         <div className="rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[8px] text-center">
-                          <div className="text-[13px] text-fg-muted">
+                          <div className="text-[13px] text-fg-secondary">
                             {t('colPriceWhenAdded')}
                           </div>
                           <div className="font-semibold text-fg-primary">
@@ -3615,7 +3615,7 @@ export default function WatchlistWorkspace({
                                 ? 'font-semibold text-ink-success'
                                 : diffFromAdded > 0
                                   ? 'text-ink-danger'
-                                  : 'text-fg-muted'
+                                  : 'text-fg-secondary'
                             )}
                           >
                             {diffFromAdded === 0

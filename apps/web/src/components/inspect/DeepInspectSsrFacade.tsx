@@ -1668,7 +1668,7 @@ export default function DeepInspectSsrFacade({
                           className={`rate-tabular mb-[0px] text-[18px] font-bold ${
                             verdictPrices.currentPriceVnd > 0
                               ? 'text-ink-danger'
-                              : 'text-fg-muted'
+                              : 'text-fg-secondary'
                           }`}
                         >
                           {formatPriceOrDash(
@@ -1686,10 +1686,10 @@ export default function DeepInspectSsrFacade({
                           {t('claimedOriginalLabel')}
                         </div>
                         <div
-                          className={`rate-tabular mb-[0px] text-[15px] font-semibold ${
+                          className={`rate-tabular mb-[0px] text-[15px] font-semibold text-fg-secondary${
                             verdictPrices.claimedOriginalVnd > 0
-                              ? 'text-fg-secondary line-through'
-                              : 'text-fg-muted'
+                              ? ' line-through'
+                              : ''
                           }`}
                         >
                           {formatPriceOrDash(
@@ -1710,7 +1710,7 @@ export default function DeepInspectSsrFacade({
                           className={`rate-tabular mb-[0px] text-[15px] font-bold ${
                             verdictPrices.historicalLowVnd > 0
                               ? 'text-ink-success'
-                              : 'text-fg-muted'
+                              : 'text-fg-secondary'
                           }`}
                         >
                           {formatPriceOrDash(
@@ -1731,7 +1731,7 @@ export default function DeepInspectSsrFacade({
                           className={`rate-tabular mb-[0px] text-[15px] font-bold ${
                             verdictPrices.historicalHighVnd > 0
                               ? 'text-fg-primary'
-                              : 'text-fg-muted'
+                              : 'text-fg-secondary'
                           }`}
                         >
                           {formatPriceOrDash(
@@ -2307,7 +2307,7 @@ export default function DeepInspectSsrFacade({
                                       offerCurrency
                                     ) > 0
                                       ? 'text-ink-danger'
-                                      : 'text-fg-muted'
+                                      : 'text-fg-secondary'
                                   }`}
                                 >
                                   {formatPriceOrDash(
