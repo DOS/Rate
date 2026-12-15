@@ -821,6 +821,37 @@ describe('Merchant profile internal and external link guards (DOS/Rate#3818)', (
           3,
           `${locale}: expected 3 external outbound anchors (1 valid listing + 2 store links; unsafe listings omitted)`
         );
+
+        // Verify SSR JSON-LD @graph emits linked #listings ItemList (#4126)
+        const jsonLdMatch =
+          /<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/i.exec(
+            html
+          );
+        assert.ok(jsonLdMatch, `${locale}: expected JSON-LD script in HTML`);
+        const jsonLdDoc = JSON.parse(jsonLdMatch[1]!) as {
+          '@graph': Array<Record<string, unknown>>;
+        };
+        assert.equal(jsonLdDoc['@graph'].length, 4);
+        const jsonLdItemList = jsonLdDoc['@graph'][3]!;
+        assert.equal(jsonLdItemList['@type'], 'ItemList');
+        assert.equal(
+          jsonLdItemList['@id'],
+          `https://rate.vn/merchants/${merchantId}#listings`
+        );
+        assert.deepEqual(jsonLdItemList.about, {
+          '@id': `https://rate.vn/merchants/${merchantId}#store`,
+        });
+        assert.deepEqual(jsonLdItemList.isPartOf, {
+          '@id': `https://rate.vn/merchants/${merchantId}#webpage`,
+        });
+        assert.deepEqual(jsonLdItemList.itemListElement, [
+          {
+            '@type': 'ListItem',
+            position: 1,
+            name: 'iPhone 16 Pro Max 256GB',
+            url: 'https://rate.vn/smartphones/iphone-16-pro-max-256gb',
+          },
+        ]);
       }
 
       // Claimed business state renders /contact-us anchor with data-v="o"
