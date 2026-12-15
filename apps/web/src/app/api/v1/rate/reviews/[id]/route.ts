@@ -372,19 +372,18 @@ export async function PATCH(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
-  const reviewId = await resolveRouteIdParam(context?.params);
-  if (!reviewId) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error: 'Mã đánh giá không hợp lệ.',
-        code: 'INVALID_REVIEW_ID',
-      },
-      { status: 400, headers: REVIEW_ITEM_CORS_HEADERS }
-    );
-  }
-
   try {
+    const reviewId = await resolveRouteIdParam(context?.params);
+    if (!reviewId) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: 'Mã đánh giá không hợp lệ.',
+          code: 'INVALID_REVIEW_ID',
+        },
+        { status: 400, headers: REVIEW_ITEM_CORS_HEADERS }
+      );
+    }
     const bodyRead = await readBoundedJsonBody(request);
     if (bodyRead.tooLarge) {
       return payloadTooLargeResponse(REVIEW_ITEM_CORS_HEADERS);
@@ -669,19 +668,18 @@ export async function DELETE(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
-  const reviewId = await resolveRouteIdParam(context?.params);
-  if (!reviewId) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error: 'Mã đánh giá không hợp lệ.',
-        code: 'INVALID_REVIEW_ID',
-      },
-      { status: 400, headers: REVIEW_ITEM_CORS_HEADERS }
-    );
-  }
-
   try {
+    const reviewId = await resolveRouteIdParam(context?.params);
+    if (!reviewId) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: 'Mã đánh giá không hợp lệ.',
+          code: 'INVALID_REVIEW_ID',
+        },
+        { status: 400, headers: REVIEW_ITEM_CORS_HEADERS }
+      );
+    }
     const auth = await authenticateRateRequest(
       request,
       'delete a review',
