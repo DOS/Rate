@@ -30,7 +30,8 @@ import {
   isValidOgSlug,
   pageOpenGraph,
 } from '@/lib/seo';
-import CompareWorkspace from '@/components/compare/CompareWorkspace';
+import CompareHubSsrFacade from '@/components/compare/CompareHubSsrFacade';
+import LazyCompareHubWorkspace from '@/components/compare/LazyCompareHubWorkspace';
 import PageShell from '../components/page-shell';
 import ClientMessages from '@/components/providers/ClientMessages';
 import { withScoringSpecs } from '@/lib/hero-products';
@@ -328,6 +329,12 @@ export default async function ComparePhonesPage({
     };
   }
 
+  const formattedInitialProducts = initialProducts.map((p) =>
+    withFormattedDisplayName(p, lang, {
+      categorySlug: getMasterProductCategorySlug(p),
+    })
+  );
+
   return (
     <ClientMessages scope="compare">
       <PageShell
@@ -388,12 +395,8 @@ export default async function ComparePhonesPage({
               </div>
             </div>
 
-            <CompareWorkspace
-              initialProducts={initialProducts.map((p) =>
-                withFormattedDisplayName(p, lang, {
-                  categorySlug: getMasterProductCategorySlug(p),
-                })
-              )}
+            <LazyCompareHubWorkspace
+              initialProducts={formattedInitialProducts}
               // Ranking fields only: an added product gets its full
               // sheet from the page the selection navigates to (#1515).
               catalogCandidates={formattedCandidates}
@@ -402,6 +405,17 @@ export default async function ComparePhonesPage({
               hasExplicitEmpty={hasExplicitEmpty}
               locale={locale}
               {...(itemSlugBySlug ? { itemSlugBySlug } : {})}
+              ssrFallback={
+                <CompareHubSsrFacade
+                  initialProducts={formattedInitialProducts}
+                  catalogCandidates={formattedCandidates}
+                  initialCategory={activeCategory}
+                  hasExplicitSlugs={hasExplicitSlugs}
+                  hasExplicitEmpty={hasExplicitEmpty}
+                  locale={locale}
+                  {...(itemSlugBySlug ? { itemSlugBySlug } : {})}
+                />
+              }
             />
           </div>
         </div>

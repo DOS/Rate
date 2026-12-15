@@ -70,6 +70,10 @@ const merchantsDetailPagePath = join(
   'app/[locale]/merchants/[id]/page.tsx'
 );
 const developersPagePath = join(webSrcDir, 'app/[locale]/developers/page.tsx');
+const compareHubSsrFacadePath = join(
+  webSrcDir,
+  'components/compare/CompareHubSsrFacade.tsx'
+);
 const compareWorkspacePath = join(
   webSrcDir,
   'components/compare/CompareWorkspace.tsx'
@@ -197,6 +201,7 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
     );
     const dealFinderSsrFacade = readFileSync(dealFinderSsrFacadePath, 'utf8');
     const dealFinderWorkspace = readFileSync(dealFinderWorkspacePath, 'utf8');
+    const compareHubSsrFacade = readFileSync(compareHubSsrFacadePath, 'utf8');
     const compareWorkspace = readFileSync(compareWorkspacePath, 'utf8');
     const deepInspectSsrFacade = readFileSync(deepInspectSsrFacadePath, 'utf8');
     const productOffersExplorer = readFileSync(
@@ -271,6 +276,11 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
       dealFinderWorkspace,
       /import\s+['"]@\/app\/style\/deal-radar-list\.css['"]\s*;/,
       'DealFinderWorkspace.tsx must import route-scoped deal-radar-list.css'
+    );
+    assert.match(
+      compareHubSsrFacade,
+      /import\s+['"]@\/app\/style\/responsive-table\.css['"]\s*;/,
+      'CompareHubSsrFacade.tsx must import route-scoped responsive-table.css'
     );
     assert.match(
       compareWorkspace,
@@ -375,6 +385,7 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
       dealFinderWorkspacePath,
     ]);
     const responsiveTableOwners = new Set([
+      compareHubSsrFacadePath,
       compareWorkspacePath,
       deepInspectSsrFacadePath,
       productOffersExplorerPath,

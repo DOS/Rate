@@ -2511,7 +2511,9 @@ async function runTrustAndMerchantsJsonLdSuite() {
       req === '@/components/inspect/DeepInspectWorkspace' ||
       req === '@/components/inspect/LazyDeepInspectWorkspace' ||
       req === '@/components/inspect/DeepInspectSsrFacade' ||
-      req === '@/components/compare/CompareWorkspace'
+      req === '@/components/compare/CompareWorkspace' ||
+      req === '@/components/compare/LazyCompareHubWorkspace' ||
+      req === '@/components/compare/CompareHubSsrFacade'
     ) {
       return {
         __esModule: true,
