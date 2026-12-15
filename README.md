@@ -145,7 +145,7 @@ Shoppers in Vietnam face fragmented specs, inflated strikethrough discounts, and
 
 Rate.vn exposes a live **Streamable HTTP** Model Context Protocol server at `https://mcp.rate.vn` (alias: `https://rate.vn/mcp`). No API key is required for the public read-only tier.
 
-Paste this into your Claude Desktop, Cursor, or OpenClaw MCP configuration:
+**Cursor / `.mcp.json` (native Streamable HTTP):**
 
 ```json
 {
@@ -153,6 +153,34 @@ Paste this into your Claude Desktop, Cursor, or OpenClaw MCP configuration:
     "rate-vn": {
       "type": "streamable-http",
       "url": "https://mcp.rate.vn"
+    }
+  }
+}
+```
+
+**Claude Desktop:** Add `https://mcp.rate.vn` as a custom connector in **Settings > Connectors** (recommended for remote MCP servers), or use the `mcp-remote` stdio bridge in `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "rate-vn": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "https://mcp.rate.vn"]
+    }
+  }
+}
+```
+
+**OpenClaw (`mcp.servers`):**
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "rate-vn": {
+        "transport": "streamable-http",
+        "url": "https://mcp.rate.vn"
+      }
     }
   }
 }
@@ -312,10 +340,14 @@ flowchart TB
 # 1. Install workspace dependencies
 pnpm install
 
-# 2. Start the web application at http://localhost:3000
+# 2. Configure Supabase environment variables (required for data-backed pages)
+cp apps/web/.env.example apps/web/.env.local
+# Edit apps/web/.env.local and set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY
+
+# 3. Start the web application at http://localhost:3000
 pnpm dev:web
 
-# 3. Run typecheck, lint, and unit tests for @repo/web
+# 4. Run typecheck, lint, and unit tests for @repo/web
 pnpm --filter @repo/web typecheck
 pnpm --filter @repo/web lint
 pnpm --filter @repo/web test
