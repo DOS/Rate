@@ -1330,6 +1330,10 @@ export default async function ReviewerProfilePage({
     }
   }
 
+  const isExpertProfile = profile.profileKind !== 'rate_member';
+  const expertCitationCount = isExpertProfile
+    ? (profile.expertSource?.citationCount ?? profile.recentExpertScores.length)
+    : undefined;
   const structuredData = buildReviewerProfileJsonLd({
     slug: safeSlug,
     locale: lang,
@@ -1343,6 +1347,12 @@ export default async function ReviewerProfilePage({
     bio: profile.bio,
     expertSourceName: profile.expertSource?.name,
     expertSourceDomain: profile.expertSource?.domain,
+    createdAt: profile.createdAt,
+    realReviews: isExpertProfile ? undefined : profile.memberStats?.realReviews,
+    citationCount: expertCitationCount,
+    helpfulVotes: isExpertProfile
+      ? undefined
+      : profile.memberStats?.helpfulVotes,
   });
 
   return (

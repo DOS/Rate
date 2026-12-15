@@ -3568,6 +3568,85 @@ export function sanitizeExternalDomainUrl(rawDomain: unknown): string | null {
   });
 }
 
+const STRICT_JSONLD_ISO_DATE_RE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?:Z|([+-])(\d{2}):(\d{2})))?$/;
+const HAS_FORMAT_CHAR_RE = /\p{Cf}/u;
+const MAX_INTERACTION_COUNT = 100_000_000;
+
+/**
+ * Validate and normalize an ISO-8601 date or timestamp string for Schema.org
+ * `dateCreated` / `dateModified` fields. Rejects non-strings, lone surrogates,
+ * control/format characters, calendar rollovers (e.g. Feb 30), epoch fallbacks
+ * prior to 2020, and far-future timestamps (> now + 24h) (DOS/Rate#4055).
+ */
+export function sanitizeJsonLdIsoTimestamp(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  if (
+    raw.length === 0 ||
+    raw.length > 64 ||
+    HAS_LONE_SURROGATE_RE.test(raw) ||
+    HAS_CONTROL_CHAR_RE.test(raw) ||
+    HAS_FORMAT_CHAR_RE.test(raw)
+  ) {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  const match = STRICT_JSONLD_ISO_DATE_RE.exec(trimmed);
+  if (!match) return undefined;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return undefined;
+  const calendarCheck = new Date(Date.UTC(year, month - 1, day));
+  if (
+    calendarCheck.getUTCFullYear() !== year ||
+    calendarCheck.getUTCMonth() !== month - 1 ||
+    calendarCheck.getUTCDate() !== day
+  ) {
+    return undefined;
+  }
+
+  if (match[4] !== undefined) {
+    const hour = Number(match[4]);
+    const minute = Number(match[5]);
+    const second = match[6] !== undefined ? Number(match[6]) : 0;
+    if (hour > 23 || minute > 59 || second > 59) return undefined;
+    if (match[8] !== undefined) {
+      const tzHour = Number(match[9]);
+      const tzMinute = Number(match[10]);
+      if (tzHour > 23 || tzMinute > 59) return undefined;
+    }
+  }
+
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) return undefined;
+  if (ms < PRODUCT_DETAIL_DATE_MIN_MS) return undefined;
+  if (ms > Date.now() + PRODUCT_DETAIL_DATE_FUTURE_TOLERANCE_MS) {
+    return undefined;
+  }
+  return new Date(ms).toISOString();
+}
+
+function sanitizePositiveInteractionCount(raw: unknown): number | null {
+  if (
+    typeof raw !== 'number' ||
+    !Number.isSafeInteger(raw) ||
+    raw <= 0 ||
+    raw > MAX_INTERACTION_COUNT
+  ) {
+    return null;
+  }
+  return normalizeZero(raw);
+}
+
+export interface InteractionCounterJsonLdNode {
+  readonly '@type': 'InteractionCounter';
+  readonly interactionType:
+    'https://schema.org/WriteAction' | 'https://schema.org/LikeAction';
+  readonly userInteractionCount: number;
+}
+
 export interface ReviewerProfileJsonLdInput {
   readonly slug: string;
   readonly locale?: string | null;
@@ -3581,14 +3660,19 @@ export interface ReviewerProfileJsonLdInput {
   readonly bio?: string | null;
   readonly expertSourceName?: string | null;
   readonly expertSourceDomain?: string | null;
+  readonly createdAt?: string | null;
+  readonly realReviews?: number | null;
+  readonly citationCount?: number | null;
+  readonly helpfulVotes?: number | null;
 }
 
 /**
  * Build Schema.org `@graph` JSON-LD for `/reviewers/[slug]` combining
- * `BreadcrumbList` (Home -> Profile), `ProfilePage`, and the profile's
- * `mainEntity` (`Organization` for external/verified expert publications with
- * `expertSource`, or `Person` for Rate members) using strictly sanitized
- * public fields with zero PII (DOS/Rate#3778).
+ * `BreadcrumbList` (Home -> Profile), `ProfilePage` (with sanitized
+ * `dateCreated`), and the profile's `mainEntity` (`Organization` for
+ * external/verified expert publications with `expertSource`, or `Person` for
+ * Rate members, enriched with `identifier` and authentic `interactionStatistic`)
+ * using strictly sanitized public fields with zero PII (DOS/Rate#3778, #4055).
  */
 export function buildReviewerProfileJsonLd(input: ReviewerProfileJsonLdInput) {
   const record = isPlainRecord(input) ? input : null;
@@ -3598,20 +3682,25 @@ export function buildReviewerProfileJsonLd(input: ReviewerProfileJsonLdInput) {
 
   const rawSlug = record ? ownProp(record, 'slug') : undefined;
   const cleanedSlug =
-    typeof rawSlug === 'string' && !HAS_LONE_SURROGATE_RE.test(rawSlug)
-      ? rawSlug.replace(CONTROL_CHARS_GLOBAL_RE, '').trim()
+    typeof rawSlug === 'string' &&
+    !HAS_LONE_SURROGATE_RE.test(rawSlug) &&
+    !HAS_CONTROL_CHAR_RE.test(rawSlug) &&
+    !HAS_FORMAT_CHAR_RE.test(rawSlug)
+      ? rawSlug.trim()
       : '';
   const hasSafeSlug =
     cleanedSlug.length > 0 &&
     cleanedSlug.length <= 120 &&
     cleanedSlug !== '.' &&
+    !UNSAFE_KEYS.has(cleanedSlug.toLowerCase()) &&
     !HAS_WHITESPACE_RE.test(cleanedSlug) &&
     !cleanedSlug.includes('/') &&
     !cleanedSlug.includes('\\') &&
     !cleanedSlug.includes('..') &&
     !cleanedSlug.includes('?') &&
     !cleanedSlug.includes('#') &&
-    !cleanedSlug.includes('%');
+    !cleanedSlug.includes('%') &&
+    !cleanedSlug.includes('@');
   const candidateCanonicalUrl = hasSafeSlug
     ? normalizeCanonicalSiteUrl(`/reviewers/${encodeURIComponent(cleanedSlug)}`)
     : SITE_URL;
@@ -3620,10 +3709,12 @@ export function buildReviewerProfileJsonLd(input: ReviewerProfileJsonLdInput) {
   )
     ? candidateCanonicalUrl
     : SITE_URL;
+  const safeIdentifier =
+    hasSafeSlug && canonicalUrl !== SITE_URL ? cleanedSlug : undefined;
 
   const safeDisplayName =
     cleanJsonLdText(record ? ownProp(record, 'displayName') : undefined, 160) ||
-    cleanJsonLdText(cleanedSlug, 120) ||
+    cleanJsonLdText(safeIdentifier, 120) ||
     'Reviewer';
   const safePageTitle =
     cleanJsonLdText(record ? ownProp(record, 'pageTitle') : undefined, 200) ||
@@ -3646,6 +3737,9 @@ export function buildReviewerProfileJsonLd(input: ReviewerProfileJsonLdInput) {
   const safeExpertDomainUrl = sanitizeExternalDomainUrl(
     record ? ownProp(record, 'expertSourceDomain') : undefined
   );
+  const safeDateCreated = sanitizeJsonLdIsoTimestamp(
+    record ? ownProp(record, 'createdAt') : undefined
+  );
   const rawProfileKind = record ? ownProp(record, 'profileKind') : undefined;
   const isKnownExpertProfile =
     rawProfileKind === 'external_expert' ||
@@ -3657,24 +3751,54 @@ export function buildReviewerProfileJsonLd(input: ReviewerProfileJsonLdInput) {
       hasExpertSource ||
       Boolean(safeExpertSourceName || safeExpertDomainUrl));
 
+  const writeCount = sanitizePositiveInteractionCount(
+    record
+      ? isOrganization
+        ? ownProp(record, 'citationCount')
+        : ownProp(record, 'realReviews')
+      : undefined
+  );
+  const likeCount = sanitizePositiveInteractionCount(
+    record ? ownProp(record, 'helpfulVotes') : undefined
+  );
+  const interactionStatistic: InteractionCounterJsonLdNode[] = [];
+  if (writeCount !== null) {
+    appendItem(interactionStatistic, {
+      '@type': 'InteractionCounter' as const,
+      interactionType: 'https://schema.org/WriteAction' as const,
+      userInteractionCount: writeCount,
+    });
+  }
+  if (likeCount !== null) {
+    appendItem(interactionStatistic, {
+      '@type': 'InteractionCounter' as const,
+      interactionType: 'https://schema.org/LikeAction' as const,
+      userInteractionCount: likeCount,
+    });
+  }
+
   const entityId = `${canonicalUrl}#entity`;
   const entityNode = isOrganization
     ? {
         '@type': 'Organization' as const,
         '@id': entityId,
+        ...(safeIdentifier ? { identifier: safeIdentifier } : {}),
         name: safeDisplayName,
         url: canonicalUrl,
         ...(safeBio ? { description: safeBio } : {}),
         ...(safeAvatarUrl ? { logo: safeAvatarUrl, image: safeAvatarUrl } : {}),
         ...(safeExpertDomainUrl ? { sameAs: [safeExpertDomainUrl] } : {}),
+        ...(interactionStatistic.length > 0 ? { interactionStatistic } : {}),
       }
     : {
         '@type': 'Person' as const,
         '@id': entityId,
+        ...(safeIdentifier ? { identifier: safeIdentifier } : {}),
         name: safeDisplayName,
         url: canonicalUrl,
         ...(safeBio ? { description: safeBio } : {}),
         ...(safeAvatarUrl ? { image: safeAvatarUrl } : {}),
+        ...(interactionStatistic.length > 0 ? { interactionStatistic } : {}),
       };
 
   const defaultHomeLabel =
@@ -3697,6 +3821,7 @@ export function buildReviewerProfileJsonLd(input: ReviewerProfileJsonLdInput) {
     name: safePageTitle,
     ...(safeDescription ? { description: safeDescription } : {}),
     inLanguage: safeLocale,
+    ...(safeDateCreated ? { dateCreated: safeDateCreated } : {}),
     isPartOf: { '@id': `${SITE_URL}/#website` },
     publisher: { '@id': `${SITE_URL}/#organization` },
     mainEntity: { '@id': entityId },
