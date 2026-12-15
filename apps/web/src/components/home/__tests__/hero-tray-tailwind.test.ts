@@ -572,9 +572,9 @@ async function main() {
     assert.match(heroOpenHtml, /data-slot="list-group"/);
     assert.match(heroOpenHtml, /<a\b[^>]*data-slot="link"/);
     assert.match(heroInspectHtml, /<h2\b[^>]*text-fg-primary!/);
-    assert.match(heroInspectHtml, /<p\b[^>]*text-fg-muted!/);
-    assert.match(heroUnmatchedHtml, /<h5\b[^>]*text-fg-primary!/);
-    assert.match(heroUnmatchedHtml, /<p\b[^>]*text-fg-muted!/);
+    assert.match(heroInspectHtml, /<p\b[^>]*text-fg-secondary!/);
+    assert.match(heroUnmatchedHtml, /<h3\b[^>]*text-fg-primary!/);
+    assert.match(heroUnmatchedHtml, /<p\b[^>]*text-fg-secondary!/);
 
     // CompareTrayBar contracts.
     assert.match(trayHtml, /data-testid="compare-tray-bar"/);

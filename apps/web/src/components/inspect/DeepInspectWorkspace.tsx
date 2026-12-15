@@ -2885,7 +2885,7 @@ export default function DeepInspectWorkspace({
                           className={`rate-tabular mb-[0px] text-[18px] font-bold ${
                             verdictPrices.currentPriceVnd > 0
                               ? 'text-ink-danger'
-                              : 'text-fg-muted'
+                              : 'text-fg-secondary'
                           }`}
                         >
                           {formatInspectPriceVndOrDash(
@@ -2903,10 +2903,10 @@ export default function DeepInspectWorkspace({
                           {t('claimedOriginalLabel')}
                         </div>
                         <div
-                          className={`rate-tabular mb-[0px] text-[15px] font-semibold ${
+                          className={`rate-tabular mb-[0px] text-[15px] font-semibold text-fg-secondary${
                             verdictPrices.claimedOriginalVnd > 0
-                              ? 'text-fg-secondary line-through'
-                              : 'text-fg-muted'
+                              ? ' line-through'
+                              : ''
                           }`}
                         >
                           {formatInspectPriceVndOrDash(
@@ -2927,7 +2927,7 @@ export default function DeepInspectWorkspace({
                           className={`rate-tabular mb-[0px] text-[15px] font-bold ${
                             verdictPrices.historicalLowVnd > 0
                               ? 'text-ink-success'
-                              : 'text-fg-muted'
+                              : 'text-fg-secondary'
                           }`}
                         >
                           {formatInspectPriceVndOrDash(
@@ -2948,7 +2948,7 @@ export default function DeepInspectWorkspace({
                           className={`rate-tabular mb-[0px] text-[15px] font-bold ${
                             verdictPrices.historicalHighVnd > 0
                               ? 'text-fg-primary'
-                              : 'text-fg-muted'
+                              : 'text-fg-secondary'
                           }`}
                         >
                           {formatInspectPriceVndOrDash(
@@ -3510,7 +3510,7 @@ export default function DeepInspectWorkspace({
                                     offer.currency ?? inspectCurrency
                                   ) > 0
                                     ? 'text-ink-danger'
-                                    : 'text-fg-muted'
+                                    : 'text-fg-secondary'
                                 }`}
                               >
                                 {formatInspectPriceVndOrDash(

@@ -1217,7 +1217,7 @@ export default function HeroInspectPanel({
                             className={`rate-tabular mb-[4px] text-[20px] font-bold ${
                               safeBestPrice > 0
                                 ? 'text-ink-danger'
-                                : 'text-fg-muted'
+                                : 'text-fg-secondary'
                             }`}
                           >
                             {t('bestPriceLabel')}{' '}
@@ -1247,7 +1247,7 @@ export default function HeroInspectPanel({
                       })()}
 
                       {heroDiscountAnalysis && (
-                        <p className="mb-[0px]! text-[13px]! leading-[1.5]! text-fg-muted!">
+                        <p className="mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
                           {
                             discountVerdictCopy(
                               tVerdict,
@@ -1271,7 +1271,7 @@ export default function HeroInspectPanel({
                         return (
                           <div className="mb-[8px] flex flex-wrap items-center justify-between gap-[8px] border-b-[1px] border-solid border-border-subtle pb-[8px]">
                             <div className="text-[13px]">
-                              <span className="text-fg-muted">
+                              <span className="text-fg-secondary">
                                 {t('merchantLabel')}{' '}
                               </span>
                               <IntentLink
@@ -1322,7 +1322,7 @@ export default function HeroInspectPanel({
                         if (!reviewAuth) return null;
                         return (
                           <div className="mb-[16px] flex flex-wrap items-center justify-between gap-[8px] text-[13px]">
-                            <span className="text-fg-muted">
+                            <span className="text-fg-secondary">
                               {t('aiReviewAuthLabel')}
                             </span>
                             <span className={reviewAuth.className}>
@@ -1408,7 +1408,7 @@ export default function HeroInspectPanel({
                       locale={locale}
                     />
                   </h2>
-                  <div className="text-[13px] text-fg-muted">
+                  <div className="text-[13px] text-fg-secondary">
                     {/* No analysed reviews: no review risk number
                         (DOS/Rate#1258). */}
                     {/* No DOSafe score: no number either (DOS/Rate#1465). */}
@@ -1457,15 +1457,15 @@ export default function HeroInspectPanel({
             ) : (
               <div className="flex flex-col items-start justify-between gap-[16px] md:flex-row md:items-center">
                 <div>
-                  <h5 className="mt-[0px]! mb-[4px]! flex items-center gap-[8px] text-[18px]! leading-[1.35]! font-bold! text-fg-primary!">
+                  <h3 className="mt-[0px]! mb-[4px]! flex items-center gap-[8px] text-[18px]! leading-[1.35]! font-bold! text-fg-primary!">
                     <HomeSpriteIcon
                       name="exclamationTriangleFill"
                       aria-hidden="true"
                       className="shrink-0 text-ink-warning"
                     />
                     {t('unmatchedHeading')}
-                  </h5>
-                  <p className="mb-[0px]! text-[13px]! leading-[1.5]! text-fg-muted!">
+                  </h3>
+                  <p className="mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
                     {t('unmatchedDesc')}
                   </p>
                 </div>
