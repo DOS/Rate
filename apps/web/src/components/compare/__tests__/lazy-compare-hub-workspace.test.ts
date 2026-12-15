@@ -762,6 +762,40 @@ describe('LazyCompareHubWorkspace & CompareHubSsrFacade (DOS/Rate#4072)', () => 
           wrappedHtml.includes('data-compare-hub-facade="true"'),
         `${locale}: wrapped LazyCompareHubWorkspace SSR must render compare-hub container and SSR facade`
       );
+
+      // Deep-link SSR (`hasExplicitSlugs: true`) must still render only the
+      // SSR facade without mounting `React.lazy` inside SSR `<Suspense>`, so
+      // `compare-radar-row` is never duplicated during streaming/hydration.
+      const deepLinkSsrHtml = renderWithZeroConsoleErrors(
+        React.createElement(
+          IntlProvider,
+          { locale, messages, timeZone: 'Asia/Ho_Chi_Minh' },
+          React.createElement(LazyCompareHubWorkspace, {
+            initialProducts: SAMPLE_PRODUCTS,
+            catalogCandidates: SAMPLE_CANDIDATES,
+            initialCategory: 'smartphones',
+            hasExplicitSlugs: true,
+            hasExplicitEmpty: false,
+            locale,
+            ssrFallback: React.createElement(CompareHubSsrFacade, {
+              initialProducts: SAMPLE_PRODUCTS,
+              catalogCandidates: SAMPLE_CANDIDATES,
+              initialCategory: 'smartphones',
+              hasExplicitSlugs: true,
+              hasExplicitEmpty: false,
+              locale,
+            }),
+          })
+        )
+      );
+      const radarMatches = deepLinkSsrHtml.match(
+        /data-testid="compare-radar-row"/g
+      );
+      assert.equal(
+        radarMatches?.length ?? 0,
+        1,
+        `${locale}: deep-link SSR must render exactly one compare-radar-row`
+      );
     }
   });
 
