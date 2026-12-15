@@ -24,6 +24,7 @@ import {
 } from '@/lib/leaderboard-hub';
 import type { CanonicalCategorySlug } from '@/lib/rate-domain-core';
 import { formatRatingCount } from '@/lib/rating-display';
+import styles from './CategoriesDirectory.module.css';
 
 export interface CategoryDirectoryItem {
   readonly slug: CanonicalCategorySlug;
@@ -98,6 +99,8 @@ export default function CategoriesDirectoryClient({
   const [query, setQuery] = useState('');
   const [activeGroup, setActiveGroup] = useState<CategoryGroupFilter>('all');
   const activeGroupRef = useRef<CategoryGroupFilter>('all');
+  const hasUserSelectedGroupRef = useRef(false);
+  const hasUserEditedQueryRef = useRef(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const lastLocationKeyRef = useRef<string | null>(null);
   const querySyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -165,22 +168,38 @@ export default function CategoriesDirectoryClient({
   // and keep state synchronized across browser Back/Forward (popstate).
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const initialUrlState = readCategoriesUrlStateFromLocation(
-      window.location,
-      populatedGroupIds
-    );
-    if (initialUrlState) {
-      activeGroupRef.current = initialUrlState.group;
-      setActiveGroup(initialUrlState.group);
-      setQuery((prev) =>
-        sanitizeCategorySearchQuery(prev) === initialUrlState.q
-          ? prev
-          : initialUrlState.q
+    if (!hasUserSelectedGroupRef.current || !hasUserEditedQueryRef.current) {
+      const initialUrlState = readCategoriesUrlStateFromLocation(
+        window.location,
+        populatedGroupIds
       );
-      syncCategoriesHistory(window.location, window.history, initialUrlState, {
-        allowedGroups: populatedGroupIds,
-        lastLocationKeyRef,
-      });
+      if (initialUrlState) {
+        if (!hasUserSelectedGroupRef.current) {
+          activeGroupRef.current = initialUrlState.group;
+          setActiveGroup(initialUrlState.group);
+        }
+        if (!hasUserEditedQueryRef.current) {
+          setQuery((prev) =>
+            sanitizeCategorySearchQuery(prev) === initialUrlState.q
+              ? prev
+              : initialUrlState.q
+          );
+        }
+        if (
+          !hasUserSelectedGroupRef.current &&
+          !hasUserEditedQueryRef.current
+        ) {
+          syncCategoriesHistory(
+            window.location,
+            window.history,
+            initialUrlState,
+            {
+              allowedGroups: populatedGroupIds,
+              lastLocationKeyRef,
+            }
+          );
+        }
+      }
     }
 
     const unsubscribe = subscribeCategoriesPopState({
@@ -203,6 +222,7 @@ export default function CategoriesDirectoryClient({
   }, [populatedGroupIds, cancelPendingQuerySync]);
 
   const selectGroup = (nextGroup: CategoryGroupFilter) => {
+    hasUserSelectedGroupRef.current = true;
     cancelPendingQuerySync();
     activeGroupRef.current = nextGroup;
     setActiveGroup(nextGroup);
@@ -210,6 +230,7 @@ export default function CategoriesDirectoryClient({
   };
 
   const handleQueryChange = (nextQuery: string) => {
+    hasUserEditedQueryRef.current = true;
     setQuery(nextQuery);
     // Debounce History API writes on rapid typing to avoid browser rate-limit
     // throttling (especially Safari's 100 calls / 30s SecurityError cap) while
@@ -222,6 +243,7 @@ export default function CategoriesDirectoryClient({
   };
 
   const clearSearch = () => {
+    hasUserEditedQueryRef.current = true;
     cancelPendingQuerySync();
     setQuery('');
     syncUrl(activeGroupRef.current, '');
@@ -260,6 +282,8 @@ export default function CategoriesDirectoryClient({
   }, [filteredCategories, groups]);
 
   const resetFilters = () => {
+    hasUserSelectedGroupRef.current = true;
+    hasUserEditedQueryRef.current = true;
     cancelPendingQuerySync();
     activeGroupRef.current = 'all';
     setQuery('');
@@ -326,19 +350,22 @@ export default function CategoriesDirectoryClient({
         >
           <button
             type="button"
+            data-group-filter="all"
             aria-pressed={activeGroup === 'all'}
             onClick={() => selectGroup('all')}
-            className={`inline-flex min-h-[34px] cursor-pointer items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid px-[12px] py-[6px] text-[13px] font-semibold transition-colors ${
+            className={
               activeGroup === 'all'
-                ? 'border-[var(--rate-brand)] bg-[var(--rate-brand)] text-[var(--rate-brand-fg)]'
-                : 'border-[var(--rate-border-subtle)] bg-[var(--rate-bg-elevated)] text-fg-primary hover:border-[var(--rate-border-strong)]'
-            }`}
+                ? 'inline-flex min-h-[34px] cursor-pointer items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-brand)] bg-[var(--rate-brand)] px-[12px] py-[6px] text-[13px] font-semibold text-[var(--rate-brand-fg)] transition-colors'
+                : 'inline-flex min-h-[34px] cursor-pointer items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-border-subtle)] bg-[var(--rate-bg-elevated)] px-[12px] py-[6px] text-[13px] font-semibold text-fg-primary transition-colors hover:border-[var(--rate-border-strong)]'
+            }
           >
             <span>{copy.filterAll}</span>
             <span
-              className={`rate-tabular font-mono text-[12px] ${
-                activeGroup === 'all' ? '' : 'text-fg-secondary'
-              }`}
+              className={
+                activeGroup === 'all'
+                  ? 'rate-tabular font-mono text-[12px]'
+                  : 'rate-tabular font-mono text-[12px] text-fg-secondary'
+              }
             >
               {categories.length}
             </span>
@@ -352,20 +379,23 @@ export default function CategoriesDirectoryClient({
               <button
                 key={group.id}
                 type="button"
+                data-group-filter={group.id}
                 aria-pressed={isSelected}
                 onClick={() => selectGroup(group.id)}
-                className={`inline-flex min-h-[34px] cursor-pointer items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid px-[12px] py-[6px] text-[13px] font-semibold transition-colors ${
+                className={
                   isSelected
-                    ? 'border-[var(--rate-brand)] bg-[var(--rate-brand)] text-[var(--rate-brand-fg)]'
-                    : 'border-[var(--rate-border-subtle)] bg-[var(--rate-bg-elevated)] text-fg-primary hover:border-[var(--rate-border-strong)]'
-                }`}
+                    ? 'inline-flex min-h-[34px] cursor-pointer items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-brand)] bg-[var(--rate-brand)] px-[12px] py-[6px] text-[13px] font-semibold text-[var(--rate-brand-fg)] transition-colors'
+                    : 'inline-flex min-h-[34px] cursor-pointer items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-border-subtle)] bg-[var(--rate-bg-elevated)] px-[12px] py-[6px] text-[13px] font-semibold text-fg-primary transition-colors hover:border-[var(--rate-border-strong)]'
+                }
               >
                 <CategoryGroupIcon groupId={group.id} />
                 <span>{group.label}</span>
                 <span
-                  className={`rate-tabular font-mono text-[12px] ${
-                    isSelected ? '' : 'text-fg-secondary'
-                  }`}
+                  className={
+                    isSelected
+                      ? 'rate-tabular font-mono text-[12px]'
+                      : 'rate-tabular font-mono text-[12px] text-fg-secondary'
+                  }
                 >
                   {count}
                 </span>
@@ -387,18 +417,27 @@ export default function CategoriesDirectoryClient({
           <p className="mb-[16px]! max-w-[440px] text-[14px] text-fg-secondary!">
             {copy.emptyDesc}
           </p>
-          <Button variant="primary" size="sm" onClick={resetFilters}>
+          <Button
+            variant="primary"
+            size="sm"
+            data-categories-reset="true"
+            onClick={resetFilters}
+          >
             {copy.resetFilters}
           </Button>
         </div>
       ) : (
         <div className="flex flex-col gap-[28px]">
-          {groupedSections.map((section) => (
+          {groupedSections.map((section, sectionIndex) => (
             <section
               key={section.id}
               data-testid={`categories-group-${section.id}`}
               aria-labelledby={`cat-group-heading-${section.id}`}
-              className="p-[0px]!"
+              className={
+                sectionIndex >= 1
+                  ? `p-[0px]! ${styles.groupSectionDeferred}`
+                  : 'p-[0px]!'
+              }
             >
               <div className="mb-[12px] flex flex-wrap items-center justify-between gap-[8px]">
                 <h2

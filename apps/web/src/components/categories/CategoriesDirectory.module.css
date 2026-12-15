@@ -1,0 +1,13 @@
+/* Screen-only CSS containment for below-the-fold macro-group sections on
+ * /categories (index >= 1) while preserving 100% SSR HTML, find-in-page,
+ * focus outlines, and @media print (DOS/Rate#4099).
+ */
+@media screen {
+  .groupSectionDeferred {
+    contain: layout style;
+    content-visibility: auto;
+    contain-intrinsic-block-size: 320px;
+    contain-intrinsic-block-size: auto 320px;
+    overflow-clip-margin: 8px;
+  }
+}
