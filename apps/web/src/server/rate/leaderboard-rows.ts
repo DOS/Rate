@@ -869,10 +869,9 @@ export function buildLeaderboardHubPreviews(
         const brand = typeof entry.brand === 'string' ? entry.brand.trim() : '';
         const thumbnail =
           typeof entry.thumbnail === 'string' ? entry.thumbnail.trim() : '';
-        const positiveExpertScore =
+        const validExpertScore =
           typeof entry.expertScore10 === 'number' &&
-          Number.isFinite(entry.expertScore10) &&
-          entry.expertScore10 > 0
+          Number.isFinite(entry.expertScore10)
             ? entry.expertScore10
             : null;
         const priceText = formatHubPreviewPrice(
@@ -896,8 +895,8 @@ export function buildLeaderboardHubPreviews(
           productHref: entry.productHref,
           ...(thumbnail ? { thumbnail } : {}),
           userScore5: entry.userScore5,
-          ...(positiveExpertScore !== null
-            ? { expertScore10: positiveExpertScore }
+          ...(validExpertScore !== null
+            ? { expertScore10: validExpertScore }
             : {}),
           authenticCount: entry.authenticReviewCount,
           ...(priceText ? { priceText } : {}),
