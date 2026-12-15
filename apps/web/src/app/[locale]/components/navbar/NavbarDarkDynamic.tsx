@@ -28,6 +28,10 @@ import {
   wrapFocusTarget,
 } from '@/lib/focus-trap';
 import { usePathname } from '@/lib/navigation';
+import {
+  AssistantTrigger,
+  isRateAssistantEnabled,
+} from '@/components/assistant/LazyAssistantHost';
 
 export interface NavbarLinkItem {
   readonly id?: string | number;
@@ -593,6 +597,14 @@ export function NavbarDarkDynamic({
                       <SpriteIcon name="codeSlash" aria-hidden="true" />
                     </IntentLink>
                   </li>
+                  {isRateAssistantEnabled() ? (
+                    <li className="hidden! min-[576px]:block!">
+                      <AssistantTrigger
+                        compact
+                        onActivated={() => setToggle(false)}
+                      />
+                    </li>
+                  ) : null}
                 </ul>
               </div>
             </div>
@@ -928,6 +940,11 @@ export function NavbarDarkDynamic({
                 <li className="flex items-center">
                   <LocaleSwitcher isDarkHeader={false} />
                 </li>
+                {isRateAssistantEnabled() ? (
+                  <li className="flex items-center">
+                    <AssistantTrigger onActivated={() => setToggle(false)} />
+                  </li>
+                ) : null}
                 <li className="list-buttons flex items-center">
                   <Button variant="primary" size="sm" asChild>
                     <IntentLink href="/watchlist" onClick={handleNavLinkClick}>

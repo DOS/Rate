@@ -77,6 +77,27 @@
       "groupHealthEducation": "Health & education",
       "groupRealEstateLifestyle": "Real estate & lifestyle"
     },
+    "assistant": {
+      "btn": "Ask Rate AI",
+      "btnAria": "Open Rate AI assistant (Cmd+J)",
+      "title": "Rate AI",
+      "closeAria": "Close Rate AI assistant",
+      "newChat": "New",
+      "newChatAria": "Start a new conversation",
+      "contextPrefix": "Viewing:",
+      "trayCount": "{count} in compare",
+      "placeholder": "Ask about real prices, specs, reviews...",
+      "send": "Send",
+      "stop": "Stop",
+      "thinking": "Analyzing Rate.vn data...",
+      "emptyHint": "Ask about products, real prices, and 5-star reviews on this page.",
+      "guestQuota": "You reached the 10 questions/day guest limit. Sign in with DOS.Me for 50/day.",
+      "signInCta": "Sign in with DOS.Me",
+      "userQuota": "You reached today's 50 questions/day limit. Please try again tomorrow.",
+      "restarting": "Assistant is restarting briefly. Please retry in a few seconds.",
+      "errorGeneric": "Unable to reach the assistant right now. Please try again.",
+      "disclaimer": "Prices and 5-star ratings are grounded in live Rate.vn data."
+    },
     "footer": {
       "copyRight": "© {YEAR} Rate.vn, part of the DOS ecosystem. Spec comparisons, real price history and reviews from many stores.",
       "col1Title": "Categories",

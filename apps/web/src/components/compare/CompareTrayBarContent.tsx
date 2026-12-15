@@ -200,7 +200,11 @@ export default function CompareTrayBarContent({
       aria-label={t('trayTitle')}
       tabIndex={-1}
       data-testid="compare-tray-bar"
-      className="fixed bottom-[0px] left-1/2 z-[1055] mb-[16px] w-full max-w-[960px] -translate-x-1/2 px-[16px] focus:outline-none"
+      className="fixed bottom-[0px] z-[1055] mb-[16px] w-full -translate-x-1/2 px-[16px] focus:outline-none motion-safe:transition-[left,max-width] motion-safe:duration-200"
+      style={{
+        left: 'calc((100% - var(--rate-assistant-width, 0px)) / 2)',
+        maxWidth: 'min(960px, calc(100% - var(--rate-assistant-width, 0px)))',
+      }}
     >
       <Card
         className="rate-scoreboard-dark rate-ink-on-dark overflow-hidden border-[0px]! text-fg-primary shadow-xl"

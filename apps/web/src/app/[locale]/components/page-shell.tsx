@@ -4,6 +4,7 @@ import FooterTop from './footer-top';
 import FooterDynamic from './footer/FooterDynamic';
 import BackToTop from './back-to-top';
 import CompareTraySkipLink from '@/components/compare/CompareTraySkipLink';
+import LazyAssistantHost from '@/components/assistant/LazyAssistantHost';
 import {
   HAS_CONTROL_CHAR_RE,
   HAS_LONE_SURROGATE_RE,
@@ -164,31 +165,34 @@ export default async function PageShell({
 
   return (
     <>
-      {/* First focusable element on the page; hidden until it has focus. */}
-      <a
-        href={`#${MAIN_CONTENT_ID}`}
-        className="rate-skip-link sr-only focus:not-sr-only focus:fixed! focus:top-[12px] focus:left-[12px] focus:z-[1000000] focus:rounded-[var(--rate-radius-btn)] focus:bg-[var(--rate-bg-dark)] focus:px-[16px] focus:py-[10px] focus:font-semibold focus:text-white focus:no-underline"
-      >
-        {tNav('skipToContent')}
-      </a>
-      <CompareTraySkipLink label={tCompare('trayJump')} />
-      <NavbarDarkDynamic
-        links={[]}
-        populatedCategorySlugs={safeCategorySlugs}
-      />
-      {/* tabIndex -1: following the skip link moves focus here, so the next
-      Tab continues inside the content instead of in the navbar. */}
-      <main id={MAIN_CONTENT_ID} tabIndex={-1} className={safeMainClassName}>
-        {children}
-      </main>
-      {showFooterTop ? <FooterTop locale={explicitLocale} /> : null}
-      <FooterDynamic
-        sections={[]}
-        links={[]}
-        locale={explicitLocale}
-        populatedCategorySlugs={safeCategorySlugs}
-      />
-      <BackToTop />
+      <div className="min-w-0 [padding-right:var(--rate-assistant-width,0px)] motion-safe:transition-[padding-right] motion-safe:duration-200">
+        {/* First focusable element on the page; hidden until it has focus. */}
+        <a
+          href={`#${MAIN_CONTENT_ID}`}
+          className="rate-skip-link sr-only focus:not-sr-only focus:fixed! focus:top-[12px] focus:left-[12px] focus:z-[1000000] focus:rounded-[var(--rate-radius-btn)] focus:bg-[var(--rate-bg-dark)] focus:px-[16px] focus:py-[10px] focus:font-semibold focus:text-white focus:no-underline"
+        >
+          {tNav('skipToContent')}
+        </a>
+        <CompareTraySkipLink label={tCompare('trayJump')} />
+        <NavbarDarkDynamic
+          links={[]}
+          populatedCategorySlugs={safeCategorySlugs}
+        />
+        {/* tabIndex -1: following the skip link moves focus here, so the next
+        Tab continues inside the content instead of in the navbar. */}
+        <main id={MAIN_CONTENT_ID} tabIndex={-1} className={safeMainClassName}>
+          {children}
+        </main>
+        {showFooterTop ? <FooterTop locale={explicitLocale} /> : null}
+        <FooterDynamic
+          sections={[]}
+          links={[]}
+          locale={explicitLocale}
+          populatedCategorySlugs={safeCategorySlugs}
+        />
+        <BackToTop />
+      </div>
+      <LazyAssistantHost />
     </>
   );
 }
