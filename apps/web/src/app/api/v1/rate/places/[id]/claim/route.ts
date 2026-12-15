@@ -29,56 +29,84 @@ import {
 
 const log = createLogger('api.places.claim');
 const CLAIM_METHODS = 'GET, POST, PATCH, OPTIONS';
+const FALLBACK_NO_STORE_HEADERS: Record<string, string> = Object.freeze({
+  'Cache-Control': 'private, no-store',
+  Vary: 'Origin',
+});
+
+function ensurePrivateNoStore(response: NextResponse): NextResponse {
+  response.headers.set('Cache-Control', 'private, no-store');
+  return response;
+}
+
+async function resolvePlaceIdParam(
+  context: { params: Promise<{ id: string }> } | undefined
+): Promise<
+  { readonly ok: true; readonly placeId: string } | { readonly ok: false }
+> {
+  try {
+    const resolved = await context?.params;
+    if (!resolved || typeof resolved !== 'object' || Array.isArray(resolved)) {
+      return { ok: false };
+    }
+    const rawId = Object.prototype.hasOwnProperty.call(resolved, 'id')
+      ? (resolved as Record<string, unknown>).id
+      : undefined;
+    const placeId = typeof rawId === 'string' ? rawId.trim() : '';
+    if (!isValidUuid(placeId)) {
+      return { ok: false };
+    }
+    return { ok: true, placeId };
+  } catch {
+    return { ok: false };
+  }
+}
 
 export async function OPTIONS(request: NextRequest) {
-  const { headers, origin, originAllowed } = buildPlaceClaimsResponseHeaders(
-    request,
-    CLAIM_METHODS
-  );
-  if (origin !== null && !originAllowed) {
+  let headers: Record<string, string> = FALLBACK_NO_STORE_HEADERS;
+  try {
+    const cors = buildPlaceClaimsResponseHeaders(request, CLAIM_METHODS);
+    headers = cors.headers;
+    if (cors.origin !== null && !cors.originAllowed) {
+      return NextResponse.json(
+        { ok: false, error: 'Origin not allowed', code: 'ORIGIN_NOT_ALLOWED' },
+        { status: 403, headers }
+      );
+    }
+    return new NextResponse(null, { status: 204, headers });
+  } catch (error) {
+    log.error('unexpected error handling place claim OPTIONS', {
+      error: serializeError(error),
+    });
     return NextResponse.json(
-      { ok: false, error: 'Origin not allowed', code: 'ORIGIN_NOT_ALLOWED' },
-      { status: 403, headers }
+      { ok: false, error: 'Internal server error', code: 'INTERNAL_ERROR' },
+      { status: 500, headers }
     );
   }
-  return new NextResponse(null, { status: 204, headers });
 }
 
 export async function GET(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
-  const { headers } = buildPlaceClaimsResponseHeaders(request, CLAIM_METHODS);
-  const { id } = await context.params;
-  const placeId = typeof id === 'string' ? id.trim() : '';
+  let headers: Record<string, string> = FALLBACK_NO_STORE_HEADERS;
+  let placeId = '';
 
-  if (!isValidUuid(placeId)) {
-    return NextResponse.json(
-      { ok: false, error: 'Invalid place ID', code: 'INVALID_PLACE_ID' },
-      { status: 400, headers }
-    );
-  }
+  try {
+    const cors = buildPlaceClaimsResponseHeaders(request, CLAIM_METHODS);
+    headers = cors.headers;
 
-  const readClient = getPlaceClaimsReadClient();
-  if (!readClient) {
-    return NextResponse.json(
-      {
-        ok: true,
-        data: {
-          place_id: placeId,
-          has_verified_owner: false,
-          is_verified_owner: false,
-          website_host: null,
-          my_claim: null,
-        },
-      },
-      { status: 200, headers }
-    );
-  }
+    const paramsResult = await resolvePlaceIdParam(context);
+    if (!paramsResult.ok) {
+      return NextResponse.json(
+        { ok: false, error: 'Invalid place ID', code: 'INVALID_PLACE_ID' },
+        { status: 400, headers }
+      );
+    }
+    placeId = paramsResult.placeId;
 
-  const targetResult = await resolvePlaceClaimTarget(readClient, placeId);
-  if (!targetResult.ok) {
-    if (targetResult.status === 503) {
+    const readClient = getPlaceClaimsReadClient();
+    if (!readClient) {
       return NextResponse.json(
         {
           ok: true,
@@ -93,174 +121,216 @@ export async function GET(
         { status: 200, headers }
       );
     }
-    return NextResponse.json(
-      { ok: false, error: targetResult.error, code: targetResult.code },
-      { status: targetResult.status, headers }
-    );
-  }
 
-  const optionalAuth = await tryAuthenticateOptionalPlaceClaimUser(
-    request,
-    headers
-  );
-  if (optionalAuth.kind === 'rejected') {
-    if (!optionalAuth.response.headers.get('cache-control')) {
-      optionalAuth.response.headers.set('Cache-Control', 'private, no-store');
-    }
-    return optionalAuth.response;
-  }
-  const viewerUserId =
-    optionalAuth.kind === 'authenticated' ? optionalAuth.auth.userId : null;
-  const userRateClient =
-    optionalAuth.kind === 'authenticated' ? optionalAuth.auth.rateClient : null;
-
-  const statusResult = await getPlaceClaimStatus(
-    readClient,
-    targetResult.target,
-    viewerUserId,
-    {
-      userRateClient,
-      adminClient: getPlaceClaimsAdminClient(),
-    }
-  );
-  if (!statusResult.ok) {
-    if (statusResult.status === 503) {
-      return NextResponse.json(
-        {
-          ok: true,
-          data: {
-            place_id: placeId,
-            has_verified_owner: false,
-            is_verified_owner: false,
-            website_host: targetResult.target.websiteHost,
-            my_claim: null,
+    const targetResult = await resolvePlaceClaimTarget(readClient, placeId);
+    if (!targetResult.ok) {
+      if (targetResult.status === 503) {
+        return NextResponse.json(
+          {
+            ok: true,
+            data: {
+              place_id: placeId,
+              has_verified_owner: false,
+              is_verified_owner: false,
+              website_host: null,
+              my_claim: null,
+            },
           },
-        },
-        { status: 200, headers }
+          { status: 200, headers }
+        );
+      }
+      return NextResponse.json(
+        { ok: false, error: targetResult.error, code: targetResult.code },
+        { status: targetResult.status, headers }
       );
     }
-    log.error('failed to read place claim status', {
-      placeId,
-      code: statusResult.code,
+
+    const optionalAuth = await tryAuthenticateOptionalPlaceClaimUser(
+      request,
+      headers
+    );
+    if (optionalAuth.kind === 'rejected') {
+      return ensurePrivateNoStore(optionalAuth.response);
+    }
+    const viewerUserId =
+      optionalAuth.kind === 'authenticated' ? optionalAuth.auth.userId : null;
+    const userRateClient =
+      optionalAuth.kind === 'authenticated'
+        ? optionalAuth.auth.rateClient
+        : null;
+
+    const statusResult = await getPlaceClaimStatus(
+      readClient,
+      targetResult.target,
+      viewerUserId,
+      {
+        userRateClient,
+        adminClient: getPlaceClaimsAdminClient(),
+      }
+    );
+    if (!statusResult.ok) {
+      if (statusResult.status === 503) {
+        return NextResponse.json(
+          {
+            ok: true,
+            data: {
+              place_id: placeId,
+              has_verified_owner: false,
+              is_verified_owner: false,
+              website_host: targetResult.target.websiteHost,
+              my_claim: null,
+            },
+          },
+          { status: 200, headers }
+        );
+      }
+      log.error('failed to read place claim status', {
+        placeId,
+        code: statusResult.code,
+      });
+      return NextResponse.json(
+        { ok: false, error: statusResult.error, code: statusResult.code },
+        { status: statusResult.status, headers }
+      );
+    }
+
+    return NextResponse.json(
+      { ok: true, data: statusResult.data },
+      { status: 200, headers }
+    );
+  } catch (error) {
+    log.error('unexpected error reading place claim status', {
+      placeId: placeId || undefined,
+      error: serializeError(error),
     });
     return NextResponse.json(
-      { ok: false, error: statusResult.error, code: statusResult.code },
-      { status: statusResult.status, headers }
+      { ok: false, error: 'Internal server error', code: 'INTERNAL_ERROR' },
+      { status: 500, headers }
     );
   }
-
-  return NextResponse.json(
-    { ok: true, data: statusResult.data },
-    { status: 200, headers }
-  );
 }
 
 export async function POST(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
-  const { headers, origin, originAllowed } = buildPlaceClaimsResponseHeaders(
-    request,
-    CLAIM_METHODS
-  );
-  if (origin !== null && !originAllowed) {
-    return NextResponse.json(
-      { ok: false, error: 'Origin not allowed', code: 'ORIGIN_NOT_ALLOWED' },
-      { status: 403, headers }
-    );
-  }
-
-  const { id } = await context.params;
-  const placeId = typeof id === 'string' ? id.trim() : '';
-  if (!isValidUuid(placeId)) {
-    return NextResponse.json(
-      { ok: false, error: 'Invalid place ID', code: 'INVALID_PLACE_ID' },
-      { status: 400, headers }
-    );
-  }
-
-  const auth = await authenticatePlaceClaimUser(
-    request,
-    'submit place ownership claim',
-    headers
-  );
-  if (!auth.ok) {
-    return auth.response;
-  }
-
-  const limit = checkPlaceClaimCreateRateLimit(auth.userId);
-  if (!limit.allowed) {
-    return rateLimitExceededResponse(
-      'Too many ownership claim requests. Please wait before submitting again.',
-      headers,
-      limit.retryAfterSeconds
-    );
-  }
-
-  const bodyResult = await readBoundedJsonBody(request, 8_192);
-  if (bodyResult.tooLarge) {
-    return payloadTooLargeResponse(headers);
-  }
-
-  const payload = bodyResult.value;
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    return NextResponse.json(
-      { ok: false, error: 'Invalid request body', code: 'INVALID_BODY' },
-      { status: 400, headers }
-    );
-  }
-
-  const record = payload as Record<string, unknown>;
-  const rawMethod =
-    typeof record.verification_method === 'string'
-      ? record.verification_method.trim()
-      : '';
-  if (
-    !PLACE_CLAIM_SUBMISSION_METHODS.includes(
-      rawMethod as PlaceClaimSubmissionMethod
-    )
-  ) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error:
-          'Invalid verification_method. Must be "domain_email", "dns_txt", or "manual_docs".',
-        code: 'INVALID_VERIFICATION_METHOD',
-      },
-      { status: 400, headers }
-    );
-  }
-  const verificationMethod = rawMethod as PlaceClaimSubmissionMethod;
-
-  const emailResult = normalizeBusinessEmail(record.business_email);
-  if (!emailResult.ok) {
-    return NextResponse.json(
-      { ok: false, error: emailResult.error, code: emailResult.code },
-      { status: 400, headers }
-    );
-  }
-
-  const evidenceNote =
-    typeof record.evidence_note === 'string' && record.evidence_note.trim()
-      ? sanitizePlacePhotoText(
-          record.evidence_note,
-          PLACE_CLAIM_EVIDENCE_NOTE_MAX
-        )
-      : null;
-
-  const adminClient = getPlaceClaimsAdminClient();
-  if (!adminClient) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error: 'Business claims service is not configured',
-        code: 'schema_unavailable',
-      },
-      { status: 503, headers }
-    );
-  }
+  let headers: Record<string, string> = FALLBACK_NO_STORE_HEADERS;
+  let placeId = '';
 
   try {
+    const cors = buildPlaceClaimsResponseHeaders(request, CLAIM_METHODS);
+    headers = cors.headers;
+    if (cors.origin !== null && !cors.originAllowed) {
+      return NextResponse.json(
+        { ok: false, error: 'Origin not allowed', code: 'ORIGIN_NOT_ALLOWED' },
+        { status: 403, headers }
+      );
+    }
+
+    const paramsResult = await resolvePlaceIdParam(context);
+    if (!paramsResult.ok) {
+      return NextResponse.json(
+        { ok: false, error: 'Invalid place ID', code: 'INVALID_PLACE_ID' },
+        { status: 400, headers }
+      );
+    }
+    placeId = paramsResult.placeId;
+
+    const auth = await authenticatePlaceClaimUser(
+      request,
+      'submit place ownership claim',
+      headers
+    );
+    if (!auth.ok) {
+      return ensurePrivateNoStore(auth.response);
+    }
+
+    const limit = checkPlaceClaimCreateRateLimit(auth.userId);
+    if (!limit.allowed) {
+      return ensurePrivateNoStore(
+        rateLimitExceededResponse(
+          'Too many ownership claim requests. Please wait before submitting again.',
+          headers,
+          limit.retryAfterSeconds
+        )
+      );
+    }
+
+    const bodyResult = await readBoundedJsonBody(request, 8_192);
+    if (bodyResult.tooLarge) {
+      return ensurePrivateNoStore(payloadTooLargeResponse(headers));
+    }
+
+    const payload = bodyResult.value;
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return NextResponse.json(
+        { ok: false, error: 'Invalid request body', code: 'INVALID_BODY' },
+        { status: 400, headers }
+      );
+    }
+
+    const record = payload as Record<string, unknown>;
+    const ownMethod = Object.prototype.hasOwnProperty.call(
+      record,
+      'verification_method'
+    )
+      ? record.verification_method
+      : undefined;
+    const rawMethod = typeof ownMethod === 'string' ? ownMethod.trim() : '';
+    if (
+      !PLACE_CLAIM_SUBMISSION_METHODS.includes(
+        rawMethod as PlaceClaimSubmissionMethod
+      )
+    ) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            'Invalid verification_method. Must be "domain_email", "dns_txt", or "manual_docs".',
+          code: 'INVALID_VERIFICATION_METHOD',
+        },
+        { status: 400, headers }
+      );
+    }
+    const verificationMethod = rawMethod as PlaceClaimSubmissionMethod;
+
+    const ownBusinessEmail = Object.prototype.hasOwnProperty.call(
+      record,
+      'business_email'
+    )
+      ? record.business_email
+      : undefined;
+    const emailResult = normalizeBusinessEmail(ownBusinessEmail);
+    if (!emailResult.ok) {
+      return NextResponse.json(
+        { ok: false, error: emailResult.error, code: emailResult.code },
+        { status: 400, headers }
+      );
+    }
+
+    const ownEvidenceNote = Object.prototype.hasOwnProperty.call(
+      record,
+      'evidence_note'
+    )
+      ? record.evidence_note
+      : undefined;
+    const evidenceNote =
+      typeof ownEvidenceNote === 'string' && ownEvidenceNote.trim()
+        ? sanitizePlacePhotoText(ownEvidenceNote, PLACE_CLAIM_EVIDENCE_NOTE_MAX)
+        : null;
+
+    const adminClient = getPlaceClaimsAdminClient();
+    if (!adminClient) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: 'Business claims service is not configured',
+          code: 'schema_unavailable',
+        },
+        { status: 503, headers }
+      );
+    }
+
     const targetResult = await resolvePlaceClaimTarget(adminClient, placeId);
     if (!targetResult.ok) {
       return NextResponse.json(
@@ -302,7 +372,7 @@ export async function POST(
     );
   } catch (error) {
     log.error('unexpected error creating place ownership claim', {
-      placeId,
+      placeId: placeId || undefined,
       error: serializeError(error),
     });
     return NextResponse.json(
@@ -316,57 +386,60 @@ export async function PATCH(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
-  const { headers, origin, originAllowed } = buildPlaceClaimsResponseHeaders(
-    request,
-    CLAIM_METHODS
-  );
-  if (origin !== null && !originAllowed) {
-    return NextResponse.json(
-      { ok: false, error: 'Origin not allowed', code: 'ORIGIN_NOT_ALLOWED' },
-      { status: 403, headers }
-    );
-  }
-
-  const { id } = await context.params;
-  const placeId = typeof id === 'string' ? id.trim() : '';
-  if (!isValidUuid(placeId)) {
-    return NextResponse.json(
-      { ok: false, error: 'Invalid place ID', code: 'INVALID_PLACE_ID' },
-      { status: 400, headers }
-    );
-  }
-
-  const auth = await authenticatePlaceClaimUser(
-    request,
-    'verify place ownership DNS TXT record',
-    headers
-  );
-  if (!auth.ok) {
-    return auth.response;
-  }
-
-  const limit = checkPlaceClaimVerifyRateLimit(auth.userId);
-  if (!limit.allowed) {
-    return rateLimitExceededResponse(
-      'Too many DNS TXT verification attempts. Please wait before trying again.',
-      headers,
-      limit.retryAfterSeconds
-    );
-  }
-
-  const adminClient = getPlaceClaimsAdminClient();
-  if (!adminClient) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error: 'Business claims service is not configured',
-        code: 'schema_unavailable',
-      },
-      { status: 503, headers }
-    );
-  }
+  let headers: Record<string, string> = FALLBACK_NO_STORE_HEADERS;
+  let placeId = '';
 
   try {
+    const cors = buildPlaceClaimsResponseHeaders(request, CLAIM_METHODS);
+    headers = cors.headers;
+    if (cors.origin !== null && !cors.originAllowed) {
+      return NextResponse.json(
+        { ok: false, error: 'Origin not allowed', code: 'ORIGIN_NOT_ALLOWED' },
+        { status: 403, headers }
+      );
+    }
+
+    const paramsResult = await resolvePlaceIdParam(context);
+    if (!paramsResult.ok) {
+      return NextResponse.json(
+        { ok: false, error: 'Invalid place ID', code: 'INVALID_PLACE_ID' },
+        { status: 400, headers }
+      );
+    }
+    placeId = paramsResult.placeId;
+
+    const auth = await authenticatePlaceClaimUser(
+      request,
+      'verify place ownership DNS TXT record',
+      headers
+    );
+    if (!auth.ok) {
+      return ensurePrivateNoStore(auth.response);
+    }
+
+    const limit = checkPlaceClaimVerifyRateLimit(auth.userId);
+    if (!limit.allowed) {
+      return ensurePrivateNoStore(
+        rateLimitExceededResponse(
+          'Too many DNS TXT verification attempts. Please wait before trying again.',
+          headers,
+          limit.retryAfterSeconds
+        )
+      );
+    }
+
+    const adminClient = getPlaceClaimsAdminClient();
+    if (!adminClient) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: 'Business claims service is not configured',
+          code: 'schema_unavailable',
+        },
+        { status: 503, headers }
+      );
+    }
+
     const result = await verifyOwnPendingDnsTxtClaim(adminClient, {
       placeId,
       userId: auth.userId,
@@ -385,7 +458,7 @@ export async function PATCH(
     );
   } catch (error) {
     log.error('unexpected error verifying place ownership DNS TXT claim', {
-      placeId,
+      placeId: placeId || undefined,
       error: serializeError(error),
     });
     return NextResponse.json(
