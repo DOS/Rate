@@ -10,10 +10,16 @@ import {
   absoluteUrl,
   buildAggregateRatingJsonLd,
   buildBreadcrumbListNode,
+  buildSummaryItemListNode,
   cleanJsonLdText,
+  normalizeCanonicalSiteUrl,
   safeExternalHttpUrl,
+  sanitizeJsonLdIsoTimestamp,
+  sanitizePublicHttpsUrl,
   type AggregateRatingJsonLdNode,
   type BreadcrumbListNode,
+  type SummaryItemListInputItem,
+  type SummaryItemListNode,
 } from './seo';
 import { rowLastModified } from './sitemap-lastmod';
 
@@ -21,6 +27,7 @@ export const BUSINESS_SITEMAP_MAX_ENTRIES = 5_000;
 
 const MAX_SITEMAP_URL_LENGTH = 2_048;
 const MAX_SAME_AS_URLS = 4;
+const MAX_BUSINESS_LISTING_JSONLD_ITEMS = 15;
 const ARRAY_INDEX_KEY_RE = /^(?:0|[1-9]\d*)$/;
 const CONTROL_CHAR_RE = /[\p{Cc}\p{Cf}]/u;
 const XML_UNSAFE_IMAGE_URL_RE = /[\s\p{Cc}\p{Cf}<>'"\\]/u;
@@ -232,7 +239,10 @@ function safeRowLastModified(rawUpdatedAt: unknown): Date | undefined {
 }
 
 function isValidSitemapBusinessSlug(rawSlug: unknown): rawSlug is string {
-  return isValidPublicBusinessSlug(rawSlug);
+  return (
+    isValidPublicBusinessSlug(rawSlug) &&
+    !UNSAFE_RECORD_KEYS.has(rawSlug.toLowerCase())
+  );
 }
 
 function isSafeSitemapUrl(url: string): boolean {
@@ -659,11 +669,107 @@ export function computeBusinessAggregateRating(
 }
 
 function safeHttpsLogoUrl(rawLogo: unknown): string | null {
-  const safe = safeExternalHttpUrl(rawLogo);
-  if (!safe || !safe.startsWith('https://')) {
+  return sanitizePublicHttpsUrl(rawLogo);
+}
+
+function isUnsafeListingPathSegment(rawSegment: string): boolean {
+  const lower = rawSegment.toLowerCase();
+  if (
+    lower === '.' ||
+    lower === '..' ||
+    lower === '%2e' ||
+    lower === '%2e%2e' ||
+    lower === '.%2e' ||
+    lower === '%2e.' ||
+    UNSAFE_RECORD_KEYS.has(lower)
+  ) {
+    return true;
+  }
+  try {
+    const decoded = decodeURIComponent(rawSegment).toLowerCase();
+    if (
+      decoded === '.' ||
+      decoded === '..' ||
+      decoded.includes('/') ||
+      decoded.includes('\\') ||
+      UNSAFE_RECORD_KEYS.has(decoded)
+    ) {
+      return true;
+    }
+  } catch {
+    return true;
+  }
+  return false;
+}
+
+function sanitizeBusinessListingCanonicalUrl(
+  rawPublicHref: unknown,
+  businessCanonicalUrl: string
+): string | null {
+  if (typeof rawPublicHref !== 'string') return null;
+  if (
+    rawPublicHref.length === 0 ||
+    rawPublicHref.length > MAX_SITEMAP_URL_LENGTH ||
+    hasLoneSurrogate(rawPublicHref) ||
+    CONTROL_CHAR_RE.test(rawPublicHref)
+  ) {
     return null;
   }
-  return safe;
+  const trimmed = rawPublicHref.trim();
+  if (
+    trimmed.length <= 1 ||
+    !trimmed.startsWith('/') ||
+    trimmed.startsWith('//') ||
+    trimmed.startsWith('/\\') ||
+    XML_UNSAFE_IMAGE_URL_RE.test(trimmed) ||
+    trimmed.includes('?') ||
+    trimmed.includes('#') ||
+    trimmed.includes('..') ||
+    DOT_DOT_PATH_SEGMENT_RE.test(trimmed)
+  ) {
+    return null;
+  }
+  const rawSegments = trimmed.split('/').filter(Boolean);
+  if (rawSegments.length === 0) return null;
+  for (const segment of rawSegments) {
+    if (isUnsafeListingPathSegment(segment)) {
+      return null;
+    }
+  }
+  try {
+    const parsed = new URL(trimmed, SITE_URL);
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.origin !== SITE_URL ||
+      parsed.username ||
+      parsed.password ||
+      parsed.port !== '' ||
+      parsed.search !== '' ||
+      parsed.hash !== ''
+    ) {
+      return null;
+    }
+    const parsedSegments = parsed.pathname.split('/').filter(Boolean);
+    if (parsedSegments.length === 0) return null;
+    for (const segment of parsedSegments) {
+      if (isUnsafeListingPathSegment(segment)) {
+        return null;
+      }
+    }
+    const normalized = normalizeCanonicalSiteUrl(parsed.pathname);
+    if (
+      !normalized ||
+      normalized === SITE_URL ||
+      normalized === businessCanonicalUrl ||
+      !normalized.startsWith(`${SITE_URL}/`) ||
+      normalized.includes('..')
+    ) {
+      return null;
+    }
+    return normalized;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -713,34 +819,62 @@ function collectVerifiedBusinessSameAsUrls(
 export interface BusinessDetailJsonLdInput {
   readonly business: PublicBusinessProfile;
   readonly listings?: readonly PublicBusinessListing[] | null;
+  readonly locale?: string | null;
   readonly ratingValue?: number | null;
   readonly reviewCount?: number | null;
   readonly homeLabel?: string;
   readonly directoryLabel?: string;
 }
 
+export interface BusinessProfilePageJsonLdNode {
+  readonly '@type': 'ProfilePage';
+  readonly '@id': string;
+  readonly url: string;
+  readonly name: string;
+  readonly description?: string;
+  readonly inLanguage: 'vi' | 'en' | 'cs';
+  readonly dateCreated?: string;
+  readonly dateModified?: string;
+  readonly isPartOf: { readonly '@id': string };
+  readonly publisher: { readonly '@id': string };
+  readonly mainEntity: { readonly '@id': string };
+}
+
 export interface BusinessOrganizationJsonLdNode {
   readonly '@type': 'Organization';
+  readonly '@id': string;
   readonly name: string;
   readonly url: string;
   readonly legalName?: string;
   readonly description?: string;
   readonly logo?: string;
+  readonly image?: string;
   readonly sameAs?: readonly string[];
   readonly aggregateRating?: AggregateRatingJsonLdNode;
+}
+
+export interface BusinessListingsItemListJsonLdNode extends SummaryItemListNode {
+  readonly '@id': string;
+  readonly about: { readonly '@id': string };
 }
 
 export interface BusinessDetailJsonLdGraph {
   readonly '@context': 'https://schema.org';
   readonly '@graph': readonly (
-    BreadcrumbListNode | BusinessOrganizationJsonLdNode
+    | BreadcrumbListNode
+    | BusinessProfilePageJsonLdNode
+    | BusinessOrganizationJsonLdNode
+    | BusinessListingsItemListJsonLdNode
   )[];
 }
 
 /**
  * Builds Schema.org `@graph` JSON-LD for a verified Business Directory profile
- * page, combining `BreadcrumbList` and hardened `Organization` with strictly
- * 5-star `AggregateRating` when the organization itself is rated.
+ * page, combining `BreadcrumbList`, linked `ProfilePage` (`#webpage`),
+ * hardened `Organization` (`#organization`) with strictly 5-star
+ * `AggregateRating` when the organization itself is rated, and an optional
+ * `#1059` summary `ItemList` (`#listings`) for approved catalog listings with
+ * valid internal `public_href` URLs (DOS/Rate#4055).
  */
 export function buildBusinessDetailJsonLd(
   input: BusinessDetailJsonLdInput
@@ -748,6 +882,10 @@ export function buildBusinessDetailJsonLd(
   const record = isPlainRecord(input) ? input : null;
   const rawBusiness = record ? safeGetOwn(record, 'business') : undefined;
   const business = isPlainRecord(rawBusiness) ? rawBusiness : null;
+
+  const rawLocale = record ? safeGetOwn(record, 'locale') : undefined;
+  const safeLocale: 'vi' | 'en' | 'cs' =
+    rawLocale === 'en' || rawLocale === 'cs' ? rawLocale : 'vi';
 
   const rawSlug = business ? safeGetOwn(business, 'slug') : undefined;
   const cleanSlug = isValidSitemapBusinessSlug(rawSlug) ? rawSlug : '';
@@ -769,6 +907,12 @@ export function buildBusinessDetailJsonLd(
   );
   const safeLogo = safeHttpsLogoUrl(
     business ? safeGetOwn(business, 'logo_url') : undefined
+  );
+  const safeDateCreated = sanitizeJsonLdIsoTimestamp(
+    business ? safeGetOwn(business, 'created_at') : undefined
+  );
+  const safeDateModified = sanitizeJsonLdIsoTimestamp(
+    business ? safeGetOwn(business, 'updated_at') : undefined
   );
   const sameAs = business ? collectVerifiedBusinessSameAsUrls(business) : [];
 
@@ -818,20 +962,89 @@ export function buildBusinessDetailJsonLd(
     },
   ]);
 
+  const organizationId = `${canonicalUrl}#organization`;
+  const profilePageNode: BusinessProfilePageJsonLdNode = {
+    '@type': 'ProfilePage',
+    '@id': `${canonicalUrl}#webpage`,
+    url: canonicalUrl,
+    name: safeName || safeDirectoryLabel,
+    ...(safeDescription ? { description: safeDescription } : {}),
+    inLanguage: safeLocale,
+    ...(safeDateCreated ? { dateCreated: safeDateCreated } : {}),
+    ...(safeDateModified ? { dateModified: safeDateModified } : {}),
+    isPartOf: { '@id': `${SITE_URL}/#website` },
+    publisher: { '@id': `${SITE_URL}/#organization` },
+    mainEntity: { '@id': organizationId },
+  };
+
   const organizationNode: BusinessOrganizationJsonLdNode = {
     '@type': 'Organization',
+    '@id': organizationId,
     name: safeName,
     url: canonicalUrl,
     ...(safeLegalName ? { legalName: safeLegalName } : {}),
     ...(safeDescription ? { description: safeDescription } : {}),
-    ...(safeLogo ? { logo: safeLogo } : {}),
+    ...(safeLogo ? { logo: safeLogo, image: safeLogo } : {}),
     ...(sameAs.length > 0 ? { sameAs } : {}),
     ...(aggregateRating ? { aggregateRating } : {}),
   };
 
-  const graph: Array<BreadcrumbListNode | BusinessOrganizationJsonLdNode> = [];
+  const summaryItems: SummaryItemListInputItem[] = [];
+  const seenListingUrls = new Set<string>();
+  for (const rawListing of denseArrayItems<unknown>(rawListings)) {
+    if (summaryItems.length >= MAX_BUSINESS_LISTING_JSONLD_ITEMS) break;
+    if (!isPlainRecord(rawListing)) continue;
+    if (safeGetOwn(rawListing, 'status') !== 'approved') continue;
+    const listingUrl = sanitizeBusinessListingCanonicalUrl(
+      safeGetOwn(rawListing, 'public_href'),
+      canonicalUrl
+    );
+    if (!listingUrl || seenListingUrls.has(listingUrl)) continue;
+    const listingName =
+      cleanJsonLdText(safeGetOwn(rawListing, 'item_name'), 200) ||
+      cleanJsonLdText(safeGetOwn(rawListing, 'title'), 200);
+    if (!listingName) continue;
+    seenListingUrls.add(listingUrl);
+    summaryItems.push({ name: listingName, url: listingUrl });
+  }
+
+  let listingsItemListNode: BusinessListingsItemListJsonLdNode | undefined;
+  if (summaryItems.length > 0) {
+    const listingsListName = safeName
+      ? safeLocale === 'vi'
+        ? `Danh mục liên kết của ${safeName}`
+        : safeLocale === 'cs'
+          ? `Položky firmy ${safeName}`
+          : `${safeName} listings`
+      : safeLocale === 'vi'
+        ? 'Danh mục liên kết'
+        : safeLocale === 'cs'
+          ? 'Položky firmy'
+          : 'Business listings';
+    const summaryList = buildSummaryItemListNode({
+      name: listingsListName,
+      items: summaryItems,
+      maxItems: MAX_BUSINESS_LISTING_JSONLD_ITEMS,
+    });
+    if (summaryList.itemListElement.length > 0) {
+      listingsItemListNode = {
+        '@id': `${canonicalUrl}#listings`,
+        ...summaryList,
+        about: { '@id': organizationId },
+      };
+    }
+  }
+
+  const graph: Array<
+    | BreadcrumbListNode
+    | BusinessProfilePageJsonLdNode
+    | BusinessOrganizationJsonLdNode
+    | BusinessListingsItemListJsonLdNode
+  > = [];
   if (breadcrumb) graph.push(breadcrumb);
+  graph.push(profilePageNode);
   graph.push(organizationNode);
+  if (listingsItemListNode) graph.push(listingsItemListNode);
 
   return {
     '@context': 'https://schema.org',
