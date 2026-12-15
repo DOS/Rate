@@ -194,6 +194,18 @@ describe('place photo interactive panel URL sanitization (DOS/Rate#4064)', () =>
           },
           {
             ...basePhoto,
+            id: 'photo-safe-relative',
+            url: '/__e2e-mock-place-photo.png',
+            thumb_url: '/__e2e-mock-place-photo.png',
+          },
+          {
+            ...basePhoto,
+            id: 'photo-protocol-relative-evil',
+            url: '//evil.example/full.webp',
+            thumb_url: '/\\evil.example/thumb.webp',
+          },
+          {
+            ...basePhoto,
             id: 'photo-both-bad',
             url: 'https://user:pass@cdn.rate.vn/p1/full.webp',
             thumb_url: 'data:image/svg+xml,<svg/>',
@@ -205,6 +217,11 @@ describe('place photo interactive panel URL sanitization (DOS/Rate#4064)', () =>
     assert.ok(
       out.includes('href="https://cdn.rate.vn/place-photos/p1/full.webp"'),
       'safe photo.url renders external <a>'
+    );
+    assert.ok(
+      out.includes('href="/__e2e-mock-place-photo.png"') &&
+        out.includes('src="/__e2e-mock-place-photo.png"'),
+      'safe same-origin root-relative photo path renders cleanly'
     );
     assert.ok(
       out.includes('rel="noopener noreferrer nofollow"'),
@@ -219,7 +236,8 @@ describe('place photo interactive panel URL sanitization (DOS/Rate#4064)', () =>
       out.includes('javascript:') ||
         out.includes('127.0.0.1') ||
         out.includes('user:pass') ||
-        out.includes('data:image/svg+xml'),
+        out.includes('data:image/svg+xml') ||
+        out.includes('evil.example'),
       false,
       'hostile URLs must never appear in rendered HTML'
     );
@@ -231,13 +249,13 @@ describe('place photo interactive panel URL sanitization (DOS/Rate#4064)', () =>
     const externalAnchors = out.match(/target="_blank"/g) ?? [];
     assert.equal(
       externalAnchors.length,
-      1,
-      'only the photo with both safe url and safe thumb_url renders an external anchor'
+      2,
+      'only photos with both safe url and safe thumb_url render an external anchor'
     );
     const imgTags = out.match(/<img\b/g) ?? [];
     assert.equal(
       imgTags.length,
-      2,
+      3,
       'only photos with safe thumb_url render <img>'
     );
   });

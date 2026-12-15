@@ -2,7 +2,12 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { IntentLink } from '@/components/elementary/IntentLink';
-import { safeExternalHttpUrl } from '@/lib/client-guards';
+import {
+  HAS_CONTROL_CHAR_RE,
+  HAS_LONE_SURROGATE_RE,
+  MAX_EXTERNAL_HTTP_URL_CODE_POINTS,
+  safeExternalHttpUrl,
+} from '@/lib/client-guards';
 import { REVIEW_IMAGES_MAX } from '@/lib/rate-domain-shell';
 import type { PlacePhotoItem } from '@/lib/place-photo-urls';
 import { Badge } from '@/components/ui/badge';
@@ -465,6 +470,24 @@ function resolveCopy(locale: string): GalleryCopy {
   if (locale === 'en') return COPY_BY_LOCALE.en;
   if (locale === 'cs') return COPY_BY_LOCALE.cs;
   return COPY_BY_LOCALE.vi;
+}
+
+const SAFE_RELATIVE_PHOTO_PATH_RE = /^\/(?!\/)[^\s\\]+$/;
+
+function safePlacePhotoUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  if (HAS_LONE_SURROGATE_RE.test(raw) || HAS_CONTROL_CHAR_RE.test(raw)) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (
+    trimmed.startsWith('/') &&
+    trimmed.length <= MAX_EXTERNAL_HTTP_URL_CODE_POINTS &&
+    SAFE_RELATIVE_PHOTO_PATH_RE.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  return safeExternalHttpUrl(raw);
 }
 
 export default function PlacePhotoGallerySection({
@@ -1040,8 +1063,8 @@ export default function PlacePhotoGallerySection({
       ) : (
         <div className="mb-[24px] grid grid-cols-1 gap-[14px] sm:grid-cols-2 lg:grid-cols-3">
           {photos.map((photo) => {
-            const safeUrl = safeExternalHttpUrl(photo.url);
-            const safeThumbUrl = safeExternalHttpUrl(photo.thumb_url);
+            const safeUrl = safePlacePhotoUrl(photo.url);
+            const safeThumbUrl = safePlacePhotoUrl(photo.thumb_url);
             const imageEl = safeThumbUrl ? (
               <img
                 src={safeThumbUrl}
@@ -1135,7 +1158,7 @@ export default function PlacePhotoGallerySection({
           </h3>
           <div className="flex flex-col gap-[10px]">
             {myPhotos.map((photo) => {
-              const safeThumbUrl = safeExternalHttpUrl(photo.thumb_url);
+              const safeThumbUrl = safePlacePhotoUrl(photo.thumb_url);
               return (
                 <div
                   key={photo.id}
