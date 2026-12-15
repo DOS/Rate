@@ -744,7 +744,7 @@ export default function AssistantSidebar({
           }
         }
 
-        if (!isStale() && !reducerState.content && !reducerState.errorKind) {
+        if (!isStale() && !reducerState.content) {
           dropEmptyAssistantPlaceholder();
         }
       } catch (err: unknown) {
