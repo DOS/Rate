@@ -6655,9 +6655,10 @@ function buildBaseRateOpenApiSpec(
                   ok: { type: 'boolean', example: true },
                   data: {
                     type: 'object',
-                    required: ['sessionId', 'events'],
+                    required: ['sessionId', 'tier', 'events'],
                     properties: {
                       sessionId: { type: 'string' },
+                      tier: { type: 'string', enum: ['guest', 'user'] },
                       events: {
                         type: 'array',
                         items: { type: 'object', additionalProperties: true },

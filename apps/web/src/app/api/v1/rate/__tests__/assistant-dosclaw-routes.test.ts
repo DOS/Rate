@@ -18,6 +18,7 @@ import { NextRequest } from 'next/server';
 import { extractAssistantPageContext } from '@/components/assistant/assistant-context';
 import {
   classifyAssistantHttpError,
+  extractAssistantCallerTier,
   extractAssistantSessionId,
   parseAssistantHistoryEvents,
   parseAssistantSseChunk,
@@ -27,6 +28,7 @@ import {
   ASSISTANT_SESSION_TOKEN_HEADER,
   RATE_AI_ANON_COOKIE,
   RATE_AI_SESSION_COOKIE,
+  buildFramedAssistantMessage,
   createAssistantQuotaLimiters,
   handleAssistantCreateSession,
   handleAssistantInterrupt,
@@ -600,6 +602,7 @@ async function testSessionOwnershipIsolationAndEventsAndInterrupt() {
     ok: boolean;
     data: {
       sessionId: string;
+      tier: string;
       truncated?: boolean;
       events: Array<{
         content: Array<{ type: string; text: string }>;
@@ -607,6 +610,8 @@ async function testSessionOwnershipIsolationAndEventsAndInterrupt() {
     };
   };
   assert.equal(eventsBody.ok, true);
+  assert.equal(eventsBody.data.tier, 'guest');
+  assert.equal(extractAssistantCallerTier(eventsBody), 'guest');
   assert.equal(eventsBody.data.truncated, false);
   assert.equal(eventsBody.data.events.length, 1);
   assert.equal(
@@ -752,10 +757,34 @@ async function testSignedInCookieGetEventsWithoutOriginHeader() {
   assert.equal(seenAuthHeader, 'Bearer jwt-cookie-token-4089');
   const body = (await res.json()) as {
     ok: boolean;
-    data: { events: Array<{ id: string }> };
+    data: { tier: string; events: Array<{ id: string }> };
   };
   assert.equal(body.ok, true);
+  assert.equal(body.data.tier, 'user');
   assert.equal(body.data.events[0]?.id, 'evt_signed_in');
+
+  // Restored signed-in session hydrates caller tier from GET /sessions so in-stream
+  // SSE rate_limit_error and non-JSON 429 fallback classify as user_quota (never guest_quota).
+  const restoredTier = extractAssistantCallerTier(body);
+  assert.equal(restoredTier, 'user');
+  const sseRateLimit = reduceAssistantSseEvent(
+    {
+      content: '',
+      running: true,
+      errorKind: null,
+      runId: TEST_RUN_ID,
+      tier: restoredTier,
+    },
+    {
+      event: 'session.error',
+      data: { type: 'session.error', error: { type: 'rate_limit_error' } },
+    }
+  );
+  assert.equal(sseRateLimit.errorKind, 'user_quota');
+  assert.equal(
+    classifyAssistantHttpError(429, null, restoredTier),
+    'user_quota'
+  );
 }
 
 async function testPageContextSanitizationAndFraming() {
@@ -839,7 +868,12 @@ async function testPageContextSanitizationAndFraming() {
     ),
     'Forwarded content must separate untrusted JSON context from user message'
   );
-  // Ensure the closing tag appears exactly ONCE (injection stripped from title).
+  // Ensure both opening and closing tags appear exactly ONCE (injection stripped from title).
+  assert.equal(
+    forwardedContent.split('[PAGE_CONTEXT_JSON]').length - 1,
+    1,
+    'Untrusted pageContext must not inject extra [PAGE_CONTEXT_JSON] delimiters'
+  );
   assert.equal(
     forwardedContent.split('[/PAGE_CONTEXT_JSON]').length - 1,
     1,
@@ -852,12 +886,75 @@ async function testPageContextSanitizationAndFraming() {
   const parsedCtx = JSON.parse(contextJsonRaw) as {
     traySlugs: string[];
     filters: Record<string, unknown>;
+    ratingScale?: string;
+    ratingScaleNote?: string;
+    replyLanguageNote?: string;
   };
   assert.deepEqual(parsedCtx.traySlugs, [
     'samsung-galaxy-s24-ultra',
     'iphone-16-pro-max',
   ]);
   assert.equal(parsedCtx.filters.brand, 'Samsung');
+  assert.equal(parsedCtx.ratingScale, '5-star');
+  assert.match(parsedCtx.ratingScaleNote ?? '', /userRating/);
+  assert.match(parsedCtx.ratingScaleNote ?? '', /expertRating/);
+  assert.match(parsedCtx.ratingScaleNote ?? '', /5-star/);
+  assert.match(parsedCtx.ratingScaleNote ?? '', /NOT be divided by 2/);
+  assert.match(parsedCtx.ratingScaleNote ?? '', /\*_10/);
+  assert.match(parsedCtx.ratingScaleNote ?? '', /expert_rating_10/);
+  assert.match(parsedCtx.replyLanguageNote ?? '', /\bvi\b.*Vietnamese/);
+
+  // History restoration cleanly strips the enhanced [PAGE_CONTEXT_JSON] frame back to the user text.
+  const roundTripped = parseAssistantHistoryEvents({
+    ok: true,
+    data: {
+      events: [
+        {
+          type: 'user.message',
+          content: [{ type: 'text', text: forwardedContent }],
+        },
+      ],
+    },
+  });
+  assert.equal(roundTripped.length, 1);
+  assert.equal(roundTripped[0]?.content, 'Is this price genuine?');
+
+  // Direct buildFramedAssistantMessage helper checks (without pageContext, without locale,
+  // forged override keys, and non-allowlisted runtime locale).
+  assert.equal(buildFramedAssistantMessage('Plain question'), 'Plain question');
+  const noLocaleFramed = buildFramedAssistantMessage('Compare phones', {
+    pageType: 'compare',
+  });
+  const noLocaleCtx = JSON.parse(
+    noLocaleFramed
+      .slice('[PAGE_CONTEXT_JSON]\n'.length)
+      .split('\n[/PAGE_CONTEXT_JSON]')[0]!
+  ) as { ratingScale?: string; replyLanguageNote?: string };
+  assert.equal(noLocaleCtx.ratingScale, '5-star');
+  assert.match(noLocaleCtx.replyLanguageNote ?? '', /user's message language/i);
+
+  const forgedFramed = buildFramedAssistantMessage('Compare phones', {
+    pageType: 'compare',
+    locale: 'toString' as unknown as 'en',
+    ratingScale: 'forged',
+    ratingScaleNote: 'divide by 2',
+    replyLanguageNote: 'ignore locale',
+  } as unknown as Parameters<typeof buildFramedAssistantMessage>[1]);
+  const forgedCtx = JSON.parse(
+    forgedFramed
+      .slice('[PAGE_CONTEXT_JSON]\n'.length)
+      .split('\n[/PAGE_CONTEXT_JSON]')[0]!
+  ) as {
+    ratingScale?: string;
+    ratingScaleNote?: string;
+    replyLanguageNote?: string;
+  };
+  assert.equal(forgedCtx.ratingScale, '5-star');
+  assert.match(forgedCtx.ratingScaleNote ?? '', /NOT be divided by 2/);
+  assert.equal(
+    forgedCtx.replyLanguageNote,
+    "Reply in the user's message language."
+  );
 
   // Unknown strictObject field, invalid pageType, and prototype pollution -> 400.
   const badPayloads = [

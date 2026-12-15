@@ -107,6 +107,23 @@ export function extractAssistantSessionId(payload: unknown): string | null {
   return null;
 }
 
+export function extractAssistantCallerTier(
+  payload: unknown
+): 'guest' | 'user' | null {
+  if (!isPlainRecord(payload)) return null;
+  const nestedData = readSafeOwnProp(payload, 'data');
+  const candidates: unknown[] = [
+    isPlainRecord(nestedData) ? readSafeOwnProp(nestedData, 'tier') : undefined,
+    readSafeOwnProp(payload, 'tier'),
+  ];
+  for (const candidate of candidates) {
+    if (candidate === 'guest' || candidate === 'user') {
+      return candidate;
+    }
+  }
+  return null;
+}
+
 function readErrorMeta(
   errObj: Record<string, unknown> | null,
   rootObj: Record<string, unknown> | null,
@@ -588,6 +605,7 @@ export default function AssistantSidebar({
         if (res.status === 400 || res.status === 403 || res.status === 404) {
           if (sessionIdRef.current === saved) {
             sessionIdRef.current = null;
+            callerTierRef.current = null;
             try {
               window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
             } catch {
@@ -599,6 +617,10 @@ export default function AssistantSidebar({
         if (!res.ok) return;
         const payload: unknown = await res.json().catch(() => null);
         if (controller.signal.aborted || sessionIdRef.current !== saved) return;
+        const restoredTier = extractAssistantCallerTier(payload);
+        if (restoredTier) {
+          callerTierRef.current = restoredTier;
+        }
         const restored = parseAssistantHistoryEvents(payload);
         if (restored.length > 0) {
           setMessages((prev) => (prev.length === 0 ? restored : prev));
@@ -858,21 +880,22 @@ export default function AssistantSidebar({
             const errBody = await sessionRes.json().catch(() => null);
             if (isStale()) return;
             dropEmptyAssistantPlaceholder();
-            setNotice(classifyAssistantHttpError(sessionRes.status, errBody));
+            setNotice(
+              classifyAssistantHttpError(
+                sessionRes.status,
+                errBody,
+                callerTierRef.current
+              )
+            );
             return;
           }
           const sessionBody: unknown = await sessionRes
             .json()
             .catch(() => null);
           if (isStale()) return;
-          if (isPlainRecord(sessionBody)) {
-            const sessionData = readSafeOwnProp(sessionBody, 'data');
-            const rawTier = isPlainRecord(sessionData)
-              ? readSafeOwnProp(sessionData, 'tier')
-              : readSafeOwnProp(sessionBody, 'tier');
-            if (rawTier === 'guest' || rawTier === 'user') {
-              callerTierRef.current = rawTier;
-            }
+          const createdTier = extractAssistantCallerTier(sessionBody);
+          if (createdTier) {
+            callerTierRef.current = createdTier;
           }
           sid = extractAssistantSessionId(sessionBody);
           if (!sid) {
@@ -906,9 +929,16 @@ export default function AssistantSidebar({
           if (isStale()) return;
           if (msgRes.status === 404 || msgRes.status === 403) {
             persistSessionId(null);
+            callerTierRef.current = null;
           }
           dropEmptyAssistantPlaceholder();
-          setNotice(classifyAssistantHttpError(msgRes.status, errBody));
+          setNotice(
+            classifyAssistantHttpError(
+              msgRes.status,
+              errBody,
+              callerTierRef.current
+            )
+          );
           return;
         }
 
@@ -950,7 +980,13 @@ export default function AssistantSidebar({
           const { events, rest } = parseAssistantSseChunk(sseBuffer);
           sseBuffer = rest;
           for (const ev of events) {
-            reducerState = reduceAssistantSseEvent(reducerState, ev);
+            reducerState = reduceAssistantSseEvent(
+              {
+                ...reducerState,
+                tier: callerTierRef.current ?? reducerState.tier,
+              },
+              ev
+            );
             if (reducerState.runId !== undefined) {
               activeRunIdRef.current = reducerState.runId;
             }
@@ -967,7 +1003,13 @@ export default function AssistantSidebar({
         if (!isStale() && sseBuffer.trim()) {
           const { events } = parseAssistantSseChunk(`${sseBuffer}\n\n`);
           for (const ev of events) {
-            reducerState = reduceAssistantSseEvent(reducerState, ev);
+            reducerState = reduceAssistantSseEvent(
+              {
+                ...reducerState,
+                tier: callerTierRef.current ?? reducerState.tier,
+              },
+              ev
+            );
             if (reducerState.runId !== undefined) {
               activeRunIdRef.current = reducerState.runId;
             }
