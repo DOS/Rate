@@ -19,6 +19,7 @@ import {
   sliceUtf16Safe,
   stripLoneSurrogates,
 } from '@/lib/client-guards';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { inertOutside, tabbableIn, wrapFocusTarget } from '@/lib/focus-trap';
 import { usePathname } from '@/lib/navigation';
 import {
@@ -727,11 +728,7 @@ export async function sendAssistantChatMessage(
     if (isStale()) return;
 
     if (usedCachedSession && (msgRes.status === 403 || msgRes.status === 404)) {
-      try {
-        void msgRes.body?.cancel().catch(() => {});
-      } catch {
-        // Ignore unread response stream cancel errors.
-      }
+      cancelUnreadResponseBody(msgRes);
       persistSessionId(null);
       callerTierRef.current = null;
       sid = await createFreshSession();
