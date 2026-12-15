@@ -98,10 +98,45 @@ function renderWithProviders(
 }
 
 /**
- * Matches standalone `text-fg-muted` / `text-fg-muted!` tokens while ignoring
- * `placeholder:text-fg-muted!` on surface inputs.
+ * Matches any `text-fg-muted` / `text-fg-muted!` token (including variant
+ * prefixes like `dark:` or `sm:`) while allowing only `placeholder:text-fg-muted!`
+ * on surface inputs.
  */
-const STANDALONE_TEXT_FG_MUTED_RE = /(?<![:\w-])text-fg-muted!?(?![\w-])/;
+const STANDALONE_TEXT_FG_MUTED_RE =
+  /(?<!placeholder:)(?<![\w-])text-fg-muted!?(?![\w-])/;
+
+/**
+ * Extracts balanced `<div>...</div>` blocks whose opening tag matches
+ * `openTagRe`, so assertions inspect text classes inside each specific elevated
+ * container rather than matching across closing `</div>` boundaries.
+ */
+function extractDivBlocks(html: string, openTagRe: RegExp): string[] {
+  const blocks: string[] = [];
+  const flags = openTagRe.flags.includes('g')
+    ? openTagRe.flags
+    : `${openTagRe.flags}g`;
+  const scanner = new RegExp(openTagRe.source, flags);
+  let match: RegExpExecArray | null;
+  while ((match = scanner.exec(html)) !== null) {
+    const start = match.index;
+    let depth = 1;
+    const tagRe = /<\/?div\b[^>]*>/gi;
+    tagRe.lastIndex = start + match[0].length;
+    let tagMatch: RegExpExecArray | null;
+    while ((tagMatch = tagRe.exec(html)) !== null) {
+      if (tagMatch[0].startsWith('</')) {
+        depth -= 1;
+        if (depth === 0) {
+          blocks.push(html.slice(start, tagMatch.index + tagMatch[0].length));
+          break;
+        }
+      } else if (!tagMatch[0].endsWith('/>')) {
+        depth += 1;
+      }
+    }
+  }
+  return blocks;
+}
 
 describe('DOS/Rate#4100 source guards (contrast, heading order, 5-star rounding)', () => {
   test('DeepInspectSsrFacade, DeepInspectWorkspace, and WatchlistWorkspace contain zero text-fg-muted tokens', () => {
@@ -119,7 +154,7 @@ describe('DOS/Rate#4100 source guards (contrast, heading order, 5-star rounding)
     }
   });
 
-  test('HeroInspectPanel contains zero non-placeholder text-fg-muted and uses semantic h3 instead of skipped h5', () => {
+  test('HeroInspectPanel contains zero non-placeholder text-fg-muted and uses semantic h2 instead of skipped h5', () => {
     const src = readSrc('components/home/HeroInspectPanel.tsx');
     assert.equal(
       STANDALONE_TEXT_FG_MUTED_RE.test(src),
@@ -133,8 +168,8 @@ describe('DOS/Rate#4100 source guards (contrast, heading order, 5-star rounding)
     );
     assert.match(
       src,
-      /<h3\b[^>]*text-\[18px\]!\s+leading-\[1\.35\]!\s+font-bold!\s+text-fg-primary!/,
-      'HeroInspectPanel.tsx unmatchedHeading must render semantic <h3> with preserved visual typography'
+      /<h2\b[^>]*text-\[18px\]!\s+leading-\[1\.35\]!\s+font-bold!\s+text-fg-primary!/,
+      'HeroInspectPanel.tsx unmatchedHeading must render semantic <h2> matching sibling branches with preserved visual typography'
     );
   });
 
@@ -261,11 +296,27 @@ describe('DOS/Rate#4100 SSR rendering parity across vi/en/cs', () => {
           false,
           `${locale} ${label} must not emit standalone low-contrast text-fg-muted`
         );
-        assert.match(
+        const verdictCards = extractDivBlocks(
           html,
-          /bg-elevated[^>]*>[\s\S]*?text-fg-secondary/,
-          `${locale} ${label} must render text-fg-secondary inside bg-elevated verdict cards`
+          /<div\b[^>]*class="[^"]*\bh-full\b[^"]*\bbg-elevated\b[^"]*\bp-\[14px\][^"]*"[^>]*>/
         );
+        assert.equal(
+          verdictCards.length,
+          4,
+          `${locale} ${label} must render 4 bg-elevated price verdict cards`
+        );
+        for (const [idx, cardHtml] of verdictCards.entries()) {
+          assert.equal(
+            cardHtml.includes('text-fg-muted'),
+            false,
+            `${locale} ${label} verdict card #${idx + 1} must not contain text-fg-muted`
+          );
+          assert.match(
+            cardHtml,
+            /\btext-fg-secondary\b/,
+            `${locale} ${label} verdict card #${idx + 1} must render text-fg-secondary`
+          );
+        }
       }
     }
   });
@@ -324,15 +375,31 @@ describe('DOS/Rate#4100 SSR rendering parity across vi/en/cs', () => {
         false,
         `${locale} WatchlistWorkspace must not emit standalone text-fg-muted on cards or metadata`
       );
-      assert.match(
+      const priceGridCards = extractDivBlocks(
         html,
-        /bg-elevated[^>]*>[\s\S]*?text-fg-secondary/,
-        `${locale} WatchlistWorkspace must render text-fg-secondary inside bg-elevated cards`
+        /<div\b[^>]*class="[^"]*\bbg-elevated\b[^"]*\btext-center[^"]*"[^>]*>/
       );
+      assert.equal(
+        priceGridCards.length,
+        2,
+        `${locale} WatchlistWorkspace must render 2 bg-elevated price comparison cards`
+      );
+      for (const [idx, cardHtml] of priceGridCards.entries()) {
+        assert.equal(
+          cardHtml.includes('text-fg-muted'),
+          false,
+          `${locale} WatchlistWorkspace elevated card #${idx + 1} must not contain text-fg-muted`
+        );
+        assert.match(
+          cardHtml,
+          /\btext-fg-secondary\b/,
+          `${locale} WatchlistWorkspace elevated card #${idx + 1} must render text-fg-secondary`
+        );
+      }
     }
   });
 
-  test('HeroInspectPanel renders text-fg-secondary in elevated card/result blocks and semantic h3 for unmatchedHeading', async () => {
+  test('HeroInspectPanel renders text-fg-secondary in elevated card/result blocks and semantic h2 for unmatchedHeading', async () => {
     const { default: HeroInspectPanel } =
       await import('../home/HeroInspectPanel');
 
@@ -439,20 +506,34 @@ describe('DOS/Rate#4100 SSR rendering parity across vi/en/cs', () => {
         );
       }
 
-      assert.match(
+      const elevatedCards = extractDivBlocks(
         matchedHtml,
-        /bg-elevated[^>]*>[\s\S]*?text-fg-secondary/,
-        `${locale} HeroInspectPanel(matched) elevated card must use text-fg-secondary`
+        /<div\b[^>]*data-slot="card"[^>]*class="[^"]*\bbg-elevated\b[^"]*"[^>]*>/
       );
       assert.equal(
-        /<h5\b/i.test(unmatchedHtml),
+        elevatedCards.length,
+        1,
+        `${locale} HeroInspectPanel(matched) must render the elevated summary Card`
+      );
+      assert.equal(
+        elevatedCards[0]!.includes('text-fg-muted'),
         false,
-        `${locale} HeroInspectPanel(unmatched) must not emit skipped <h5>`
+        `${locale} HeroInspectPanel(matched) elevated Card must not contain text-fg-muted`
+      );
+      assert.match(
+        elevatedCards[0]!,
+        /\btext-fg-secondary\b/,
+        `${locale} HeroInspectPanel(matched) elevated Card must render text-fg-secondary`
+      );
+      assert.equal(
+        /<h[3-6]\b/i.test(unmatchedHtml),
+        false,
+        `${locale} HeroInspectPanel(unmatched) must not skip heading levels (no h3-h6)`
       );
       assert.match(
         unmatchedHtml,
-        /<h3\b[^>]*text-\[18px\]!\s+leading-\[1\.35\]!\s+font-bold!\s+text-fg-primary!/,
-        `${locale} HeroInspectPanel(unmatched) must render semantic <h3> with preserved visual scale`
+        /<h2\b[^>]*text-\[18px\]!\s+leading-\[1\.35\]!\s+font-bold!\s+text-fg-primary!/,
+        `${locale} HeroInspectPanel(unmatched) must render semantic <h2> matching sibling branches with preserved visual scale`
       );
     }
   });
@@ -492,6 +573,20 @@ describe('DOS/Rate#4100 SSR rendering parity across vi/en/cs', () => {
         normalizedScore10: 9.5, // 9.5 / 2 = 4.75 -> half-up single rounding to 4.8
         testedVariantNote: '128GB',
         publishedAt: '2026-11-01T00:00:00Z',
+      },
+      {
+        id: 'cit-sub-threshold',
+        sourceSlug: 'tinhte',
+        sourceName: 'TinhTe Lab',
+        sourceDomain: 'tinhte.vn',
+        sourceKind: 'tech_publication' as const,
+        sourceUrl: 'https://tinhte.vn/thread/example-review.123/',
+        rawScore: 0.05,
+        rawScaleMax: 10,
+        normalizedScore5: 0.025,
+        normalizedScore10: 0.05, // expertScore10ToStars5(0.05) -> null (empty state); raw / 2 would render 0.0
+        testedVariantNote: '128GB',
+        publishedAt: '2026-11-02T00:00:00Z',
       },
     ];
 
@@ -549,6 +644,7 @@ describe('DOS/Rate#4100 SSR rendering parity across vi/en/cs', () => {
     const expectedNbcStars = expertScore10ToStars5(9.5);
     assert.equal(expectedGsmStars, 4.4);
     assert.equal(expectedNbcStars, 4.8);
+    assert.equal(expertScore10ToStars5(0.05), null);
 
     for (const locale of LOCALES) {
       const sectionHtml = renderWithProviders(
@@ -607,6 +703,18 @@ describe('DOS/Rate#4100 SSR rendering parity across vi/en/cs', () => {
         assert.ok(
           nbcRowMatch[0].includes(`data-rating="${expectedNbcAttr}"`),
           `${locale} ${label} notebookcheck citation must render data-rating="${expectedNbcAttr}"`
+        );
+        const subThresholdRowMatch = html.match(
+          /data-testid="expert-citation-row-tinhte"[\s\S]*?<\/li>/
+        );
+        assert.ok(
+          subThresholdRowMatch,
+          `${locale} ${label} must render sub-threshold citation row`
+        );
+        assert.equal(
+          subThresholdRowMatch[0].includes('data-rating='),
+          false,
+          `${locale} ${label} sub-threshold citation (0.05/10) must render empty state via expertScore10ToStars5 instead of 0.0 stars`
         );
       }
     }

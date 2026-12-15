@@ -1457,14 +1457,14 @@ export default function HeroInspectPanel({
             ) : (
               <div className="flex flex-col items-start justify-between gap-[16px] md:flex-row md:items-center">
                 <div>
-                  <h3 className="mt-[0px]! mb-[4px]! flex items-center gap-[8px] text-[18px]! leading-[1.35]! font-bold! text-fg-primary!">
+                  <h2 className="mt-[0px]! mb-[4px]! flex items-center gap-[8px] text-[18px]! leading-[1.35]! font-bold! text-fg-primary!">
                     <HomeSpriteIcon
                       name="exclamationTriangleFill"
                       aria-hidden="true"
                       className="shrink-0 text-ink-warning"
                     />
                     {t('unmatchedHeading')}
-                  </h3>
+                  </h2>
                   <p className="mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
                     {t('unmatchedDesc')}
                   </p>
