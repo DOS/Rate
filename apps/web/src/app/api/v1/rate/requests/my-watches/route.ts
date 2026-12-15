@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { createLogger, serializeError } from '@/lib/logger';
 import {
   PUBLIC_API_CORS_HEADERS,
   jsonApiError,
@@ -12,6 +13,30 @@ import {
   listCallerWatchedRequestIds,
 } from '@/server/rate/review-requests';
 
+const log = createLogger('api.requests.my-watches');
+
+// DOS/Rate#4098: every exported handler runs inside a top-level try/catch so an
+// unexpected throw (header building, params, auth, body read or DB client)
+// returns a sanitized 500 with `Cache-Control: private, no-store`, never a raw
+// error message or a cacheable framework error page.
+const FALLBACK_NO_STORE_HEADERS: Readonly<Record<string, string>> =
+  Object.freeze({
+    'Cache-Control': 'private, no-store',
+    Vary: 'Origin',
+  });
+
+function ensurePrivateNoStore<T extends Response>(response: T): T {
+  response.headers.set('Cache-Control', 'private, no-store');
+  return response;
+}
+
+function internalErrorResponse(): NextResponse {
+  return NextResponse.json(
+    { ok: false, error: 'Internal server error', code: 'INTERNAL_ERROR' },
+    { status: 500, headers: { ...FALLBACK_NO_STORE_HEADERS } }
+  );
+}
+
 // Ownership answers belong to the signed-in caller only: never cached or shared.
 const MY_WATCHES_HEADERS: Record<string, string> = {
   ...PUBLIC_API_CORS_HEADERS,
@@ -19,14 +44,14 @@ const MY_WATCHES_HEADERS: Record<string, string> = {
   'Cache-Control': 'private, no-store',
 };
 
-export function OPTIONS() {
+function handleOptions() {
   return new NextResponse(null, {
     status: 204,
     headers: MY_WATCHES_HEADERS,
   });
 }
 
-export async function POST(request: NextRequest) {
+async function handlePost(request: NextRequest) {
   const auth = await authenticateReviewRequestUser(
     request,
     'check watched review requests',
@@ -85,4 +110,26 @@ export async function POST(request: NextRequest) {
     },
     { status: 200, headers: MY_WATCHES_HEADERS }
   );
+}
+
+export function OPTIONS() {
+  try {
+    return ensurePrivateNoStore(handleOptions());
+  } catch (error) {
+    log.error('unexpected error handling my watches OPTIONS', {
+      error: serializeError(error),
+    });
+    return internalErrorResponse();
+  }
+}
+
+export async function POST(request: NextRequest) {
+  try {
+    return ensurePrivateNoStore(await handlePost(request));
+  } catch (error) {
+    log.error('unexpected error handling my watches POST', {
+      error: serializeError(error),
+    });
+    return internalErrorResponse();
+  }
 }

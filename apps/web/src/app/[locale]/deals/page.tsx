@@ -30,7 +30,8 @@ import PageShell from '../components/page-shell';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import DealFinderSsrFacade from '@/components/deals/DealFinderSsrFacade';
 import LazyDealFinderWorkspace from '@/components/deals/LazyDealFinderWorkspace';
-import LiveCouponsSection from '@/components/deals/LiveCouponsSection';
+import LazyLiveCouponsSection from '@/components/deals/LazyLiveCouponsSection';
+import LiveCouponsSsrFacade from '@/components/deals/LiveCouponsSsrFacade';
 import { getCachedLiveCoupons } from '@/server/rate/accesstrade-coupons';
 import ClientMessages from '@/components/providers/ClientMessages';
 import {
@@ -423,7 +424,12 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
               }
             />
 
-            <LiveCouponsSection coupons={liveCoupons} />
+            {liveCoupons.length > 0 && (
+              <LazyLiveCouponsSection
+                coupons={liveCoupons}
+                ssrFallback={<LiveCouponsSsrFacade coupons={liveCoupons} />}
+              />
+            )}
           </div>
         </section>
         <CompareTrayBar />

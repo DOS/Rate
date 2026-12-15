@@ -105,6 +105,7 @@ import {
 } from '@/lib/locale-format';
 import {
   displayRating,
+  expertScore10ToStars5,
   formatRatingValue,
   roundScore,
 } from '@/lib/rating-display';
@@ -2883,7 +2884,9 @@ export default function JReviewsSection({
                                   </span>
                                 )}
                                 <StarRating
-                                  value={citation.normalizedScore10 / 2}
+                                  value={expertScore10ToStars5(
+                                    citation.normalizedScore10
+                                  )}
                                   size="sm"
                                   tone="expert"
                                   className="rate-stars-expert"

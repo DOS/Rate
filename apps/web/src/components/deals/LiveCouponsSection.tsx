@@ -8,9 +8,11 @@ import StoreBadge, { StoreLogoIcon } from '@/components/elementary/StoreBadge';
 import { safeExternalHttpUrl } from '@/lib/client-guards';
 import { contentLang } from '@/lib/content-lang';
 import type { LiveCouponItem } from '@/lib/live-coupons';
+import styles from './LiveCouponsSection.module.css';
 
-interface LiveCouponsSectionProps {
-  coupons: readonly LiveCouponItem[];
+export interface LiveCouponsSectionProps {
+  readonly coupons: readonly LiveCouponItem[];
+  readonly initialCopiedId?: string | null;
 }
 
 const INITIAL_VISIBLE_COUPONS = 6;
@@ -18,13 +20,28 @@ const EXPANDED_VISIBLE_COUPONS = 18;
 
 export default function LiveCouponsSection({
   coupons,
+  initialCopiedId = null,
 }: LiveCouponsSectionProps) {
   const locale = useLocale();
   const t = useTranslations('deals');
   const [selectedDomain, setSelectedDomain] = useState<string>('all');
   const [expanded, setExpanded] = useState<boolean>(false);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(
+    () => initialCopiedId ?? null
+  );
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (!initialCopiedId) return;
+    setCopiedId(initialCopiedId);
+    if (copyTimerRef.current) {
+      clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = setTimeout(() => {
+      setCopiedId((prev) => (prev === initialCopiedId ? null : prev));
+      copyTimerRef.current = null;
+    }, 2_000);
+  }, [initialCopiedId]);
 
   useEffect(() => {
     return () => {
@@ -92,10 +109,29 @@ export default function LiveCouponsSection({
     }
   };
 
+  const sectionClassName = [
+    styles.section,
+    'mt-[24px] scroll-mt-[24px] p-[20px] sm:p-[24px]',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const gridClassName = [
+    styles.grid,
+    'grid grid-cols-1 gap-[12px] sm:grid-cols-2 lg:grid-cols-3',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const cardClassName = [
+    styles.card,
+    'flex flex-col justify-between gap-[12px] rounded-[12px] border border-border-subtle bg-elevated p-[16px]',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
   return (
     <Card
       id="live-coupons"
-      className="mt-[24px] scroll-mt-[24px] p-[20px] sm:p-[24px]"
+      className={sectionClassName}
       data-testid="live-coupons-section"
     >
       <div className="mb-[16px] flex flex-wrap items-end justify-between gap-[12px]">
@@ -116,6 +152,7 @@ export default function LiveCouponsSection({
               size="sm"
               variant={selectedDomain === 'all' ? 'primary' : 'outline'}
               className="min-h-[44px] sm:min-h-9"
+              data-coupon-store="all"
               onClick={() => {
                 setSelectedDomain('all');
                 setExpanded(false);
@@ -132,6 +169,7 @@ export default function LiveCouponsSection({
                   selectedDomain === store.domain ? 'primary' : 'outline'
                 }
                 className="min-h-[44px] gap-[6px] sm:min-h-9"
+                data-coupon-store={store.domain}
                 onClick={() => {
                   setSelectedDomain(store.domain);
                   setExpanded(false);
@@ -147,7 +185,7 @@ export default function LiveCouponsSection({
         )}
       </div>
 
-      <div className="grid grid-cols-1 gap-[12px] sm:grid-cols-2 lg:grid-cols-3">
+      <div className={gridClassName}>
         {visibleCoupons.map((coupon) => {
           const isCopied = copiedId === coupon.id;
           const safeOutboundUrl = safeExternalHttpUrl(
@@ -157,7 +195,8 @@ export default function LiveCouponsSection({
           return (
             <div
               key={coupon.id}
-              className="flex flex-col justify-between gap-[12px] rounded-[12px] border border-border-subtle bg-elevated p-[16px]"
+              className={cardClassName}
+              data-coupon-card={coupon.id}
             >
               <div className="flex flex-col gap-[8px]">
                 <div className="flex items-center justify-between gap-[8px]">
@@ -193,6 +232,7 @@ export default function LiveCouponsSection({
                     size="sm"
                     variant="outline"
                     className="min-h-[44px] sm:min-h-9"
+                    data-coupon-copy-id={coupon.id}
                     onClick={() => void handleCopy(coupon)}
                   >
                     {isCopied ? t('couponsCopiedBtn') : t('couponsCopyBtn')}
@@ -228,6 +268,7 @@ export default function LiveCouponsSection({
             size="sm"
             wrap
             className="min-h-[44px] sm:min-h-9"
+            data-coupon-show-more="true"
             onClick={() => setExpanded((prev) => !prev)}
           >
             {expanded

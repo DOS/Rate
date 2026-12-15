@@ -41,6 +41,10 @@ const reviewReportDialogCssPath = join(
 const tailwindCssPath = join(styleDir, 'tailwind.css');
 const homePagePath = join(webSrcDir, 'app/[locale]/page.tsx');
 const productCardPath = join(webSrcDir, 'components/product/ProductCard.tsx');
+const categoriesDirectorySsrFacadePath = join(
+  webSrcDir,
+  'components/categories/CategoriesDirectorySsrFacade.tsx'
+);
 const categoriesDirectoryClientPath = join(
   webSrcDir,
   'components/categories/CategoriesDirectoryClient.tsx'
@@ -187,6 +191,10 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
     const productMessages = readFileSync(productMessagesPath, 'utf8');
     const smartphonesPage = readFileSync(smartphonesPagePath, 'utf8');
     const productCard = readFileSync(productCardPath, 'utf8');
+    const categoriesDirectorySsrFacade = readFileSync(
+      categoriesDirectorySsrFacadePath,
+      'utf8'
+    );
     const categoriesDirectoryClient = readFileSync(
       categoriesDirectoryClientPath,
       'utf8'
@@ -237,6 +245,11 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
       productCard,
       /import\s+['"]\.\/product-card\.css['"]\s*;/,
       'ProductCard.tsx must import component-scoped product-card.css'
+    );
+    assert.match(
+      categoriesDirectorySsrFacade,
+      /import\s+['"]@\/app\/style\/category-grid\.css['"]\s*;/,
+      'CategoriesDirectorySsrFacade.tsx must import route-scoped category-grid.css'
     );
     assert.match(
       categoriesDirectoryClient,
@@ -362,6 +375,7 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
 
     const categoryGridOwners = new Set([
       homePagePath,
+      categoriesDirectorySsrFacadePath,
       categoriesDirectoryClientPath,
     ]);
     const dealRadarListOwners = new Set([
