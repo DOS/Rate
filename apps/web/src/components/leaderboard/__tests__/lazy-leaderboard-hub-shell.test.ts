@@ -723,8 +723,9 @@ describe('LazyLeaderboardHubShell & LeaderboardHubSsrFacade (DOS/Rate#4054)', ()
       const edgePreviews: LeaderboardHubCategoryPreview[] = [
         {
           slug: 'smartphones',
-          productCount: 12,
+          totalCount: 12,
           viewCount: 0,
+          activityScore: 10,
           items: [
             {
               id: 'p-unrated',
