@@ -1311,3 +1311,299 @@ test('DOS/Rate#3433 getCrossPlatformDealRadar filters priced retail masters sort
   assert.equal(seenRpcCalls[0]?.params?.p_min_price, 1);
   assert.equal(seenRpcCalls[0]?.params?.p_sort, 'merchants_desc');
 });
+
+test('DOS/Rate#4115 priceSpreadLeaders enforces cross-platform, distinct-merchant, and comparable SKU variant token guards', () => {
+  const macMaxMaster = makeMaster({
+    id: '22222222-2222-4222-8222-222222224115',
+    slug: 'macbook-pro-m5-max-16-2048gb',
+    name: 'MacBook Pro M5 Max 16 2TB',
+    brand: 'Apple',
+    model: 'MacBook Pro M5 Max 16',
+    metadata: { category_slug: 'laptops' },
+    specifications: { category_slug: 'laptops' },
+  });
+
+  // 1. Self-spread on single platform / same merchant (Di Dong Viet standard vs Di Dong Viet PROLED) is omitted
+  const selfSpreadOnly = computeCrossPlatformDealRadarFromData([
+    {
+      master: macMaxMaster,
+      offers: [
+        makeOffer('ddv-std', 'didongviet', 104_990_000, null, 8, {
+          title: 'MacBook Pro 16 inch M5 Max 2026 36GB/2TB Chính Hãng',
+          merchant: {
+            id: 'merchant-ddv',
+            name: 'Di Động Việt',
+            platform: 'didongviet',
+            risk_score: 8,
+          },
+        }),
+        makeOffer('ddv-proled', 'didongviet', 130_990_000, null, 8, {
+          title: 'Macbook Pro 16 inch PROLED M5 Max 36GB/2TB',
+          merchant: {
+            id: 'merchant-ddv',
+            name: 'Di Động Việt',
+            platform: 'didongviet',
+            risk_score: 8,
+          },
+        }),
+      ],
+    },
+  ]);
+  assert.equal(selfSpreadOnly.priceSpreadLeaders.length, 0);
+
+  // 2. Same merchant identity across different platform keys (or ASCII vs diacritics) is blocked
+  const sameMerchantDifferentPlatform = computeCrossPlatformDealRadarFromData([
+    {
+      master: macMaxMaster,
+      offers: [
+        makeOffer('ddv-a', 'didongviet', 104_990_000, null, 8, {
+          title: 'MacBook Pro 16 inch M5 Max 36GB/2TB',
+          merchant: {
+            id: 'merchant-ddv-1',
+            name: 'Di Động Việt',
+            platform: 'didongviet',
+            risk_score: 8,
+          },
+        }),
+        makeOffer('ddv-b', 'shopee', 112_990_000, null, 8, {
+          title: 'MacBook Pro 16 inch M5 Max 36GB/2TB',
+          merchant: {
+            id: 'merchant-ddv-2',
+            name: 'Di Dong Viet',
+            platform: 'shopee',
+            risk_score: 8,
+          },
+        }),
+      ],
+    },
+  ]);
+  assert.equal(sameMerchantDifferentPlatform.priceSpreadLeaders.length, 0);
+
+  // 3. Card 2 & Card 3 from #4115: PROLED vs standard and RAM tier mismatch (24GB vs 48GB) across platforms are blocked
+  const proledAndRamConflict = computeCrossPlatformDealRadarFromData([
+    {
+      master: makeMaster({
+        id: '22222222-2222-4222-8222-222222224116',
+        slug: 'macbook-pro-m5-pro-14-1024gb',
+        name: 'MacBook Pro M5 Pro 14 1TB',
+        brand: 'Apple',
+        model: 'MacBook Pro M5 Pro 14',
+        metadata: { category_slug: 'laptops' },
+        specifications: { category_slug: 'laptops' },
+      }),
+      offers: [
+        makeOffer('ddv-24gb-std', 'didongviet', 64_990_000, null, 8, {
+          title: 'MacBook Pro 14 inch M5 Pro 2026 24GB/1TB Chính Hãng',
+          merchant: {
+            id: 'merchant-ddv',
+            name: 'Di Động Việt',
+            platform: 'didongviet',
+            risk_score: 8,
+          },
+        }),
+        makeOffer('tz-48gb-proled', 'topzone', 84_690_000, null, 8, {
+          title: 'MacBook Pro PROLED XDR 14 inch M5 Pro 18CPU 20GPU 48GB/1TB',
+          merchant: {
+            id: 'merchant-tz',
+            name: 'TopZone',
+            platform: 'topzone',
+            risk_score: 8,
+          },
+        }),
+      ],
+    },
+  ]);
+  assert.equal(proledAndRamConflict.priceSpreadLeaders.length, 0);
+
+  // 4. Pure RAM mismatch (both standard display, 24GB/1TB vs 48GB/1TB) is blocked
+  const ramOnlyConflict = computeCrossPlatformDealRadarFromData([
+    {
+      master: macMaxMaster,
+      offers: [
+        makeOffer('cps-24gb', 'cellphones', 64_990_000, null, 8, {
+          title: 'MacBook Pro 14 M5 Pro 24GB 1TB SSD Chính hãng',
+          merchant: {
+            id: 'merchant-cps',
+            name: 'CellphoneS',
+            platform: 'cellphones',
+            risk_score: 8,
+          },
+        }),
+        makeOffer('fpt-48gb', 'fptshop', 79_990_000, null, 8, {
+          title: 'MacBook Pro 14 M5 Pro 48GB 1TB SSD Chính hãng',
+          merchant: {
+            id: 'merchant-fpt',
+            name: 'FPT Shop',
+            platform: 'fptshop',
+            risk_score: 8,
+          },
+        }),
+      ],
+    },
+  ]);
+  assert.equal(ramOnlyConflict.priceSpreadLeaders.length, 0);
+
+  // 5. Explicit CPU/GPU core mismatch (15CPU 16GPU vs 18CPU 20GPU with same 24GB RAM) is blocked
+  const cpuGpuConflict = computeCrossPlatformDealRadarFromData([
+    {
+      master: macMaxMaster,
+      offers: [
+        makeOffer('cps-15c16g', 'cellphones', 64_990_000, null, 8, {
+          title: 'MacBook Pro 14 inch M5 Pro 15CPU 16GPU 24GB/1TB',
+          merchant: {
+            id: 'merchant-cps',
+            name: 'CellphoneS',
+            platform: 'cellphones',
+            risk_score: 8,
+          },
+        }),
+        makeOffer('dmx-18c20g', 'dienmayxanh', 71_690_000, null, 8, {
+          title: 'MacBook Pro 14 inch M5 Pro 18CPU 20GPU 24GB/1TB',
+          merchant: {
+            id: 'merchant-dmx',
+            name: 'Điện Máy Xanh',
+            platform: 'dienmayxanh',
+            risk_score: 8,
+          },
+        }),
+      ],
+    },
+  ]);
+  assert.equal(cpuGpuConflict.priceSpreadLeaders.length, 0);
+
+  // 6. Nano-texture vs standard display conflict is blocked
+  const nanoTextureConflict = computeCrossPlatformDealRadarFromData([
+    {
+      master: macMaxMaster,
+      offers: [
+        makeOffer('cps-std', 'cellphones', 64_990_000, null, 8, {
+          title: 'MacBook Pro 14 inch M5 Pro 24GB/1TB',
+          merchant: {
+            id: 'merchant-cps',
+            name: 'CellphoneS',
+            platform: 'cellphones',
+            risk_score: 8,
+          },
+        }),
+        makeOffer('tz-nano', 'topzone', 69_490_000, null, 8, {
+          title: 'MacBook Pro 14 inch M5 Pro Nano-texture 24GB/1TB',
+          merchant: {
+            id: 'merchant-tz',
+            name: 'TopZone',
+            platform: 'topzone',
+            risk_score: 8,
+          },
+        }),
+      ],
+    },
+  ]);
+  assert.equal(nanoTextureConflict.priceSpreadLeaders.length, 0);
+
+  // 7. Mixed cluster (Card 1 from #4115): skips invalid PROLED vs standard and self-spread pairs,
+  // and selects the valid comparable cross-platform pair (DDV standard 104.99M vs TopZone standard 114.69M)
+  const mixedClusterRes = computeCrossPlatformDealRadarFromData([
+    {
+      master: macMaxMaster,
+      offers: [
+        makeOffer('ddv-std', 'didongviet', 104_990_000, null, 8, {
+          title: 'MacBook Pro 16 inch M5 Max 2026 36GB/2TB Chính Hãng',
+          merchant: {
+            id: 'merchant-ddv',
+            name: 'Di Động Việt',
+            platform: 'didongviet',
+            risk_score: 8,
+          },
+        }),
+        makeOffer('tz-std', 'topzone', 114_690_000, null, 8, {
+          title: 'MacBook Pro 16 inch M5 Max 36GB/2TB',
+          merchant: {
+            id: 'merchant-tz',
+            name: 'TopZone',
+            platform: 'topzone',
+            risk_score: 8,
+          },
+        }),
+        makeOffer('tz-proled', 'topzone', 130_690_000, null, 8, {
+          title: 'MacBook Pro PROLED XDR 16 inch M5 Max 18CPU 32GPU 36GB/2TB',
+          merchant: {
+            id: 'merchant-tz',
+            name: 'TopZone',
+            platform: 'topzone',
+            risk_score: 8,
+          },
+        }),
+        makeOffer('ddv-proled', 'didongviet', 130_990_000, null, 8, {
+          title: 'Macbook Pro 16 inch PROLED M5 Max 36GB/2TB',
+          merchant: {
+            id: 'merchant-ddv',
+            name: 'Di Động Việt',
+            platform: 'didongviet',
+            risk_score: 8,
+          },
+        }),
+      ],
+    },
+  ]);
+  assert.equal(mixedClusterRes.priceSpreadLeaders.length, 1);
+  const leader = mixedClusterRes.priceSpreadLeaders[0]!;
+  assert.equal(leader.cheapestPlatform, 'didongviet');
+  assert.equal(leader.cheapestMerchantName, 'Di Động Việt');
+  assert.equal(leader.priciestPlatform, 'topzone');
+  assert.equal(leader.priciestMerchantName, 'TopZone');
+  assert.equal(leader.minPrice, 104_990_000);
+  assert.equal(leader.maxPrice, 114_690_000);
+  assert.equal(leader.spreadVnd, 9_700_000);
+
+  // 8. When two comparable PROLED offers across distinct platforms have a wider spread
+  // than two comparable standard offers, select the wider PROLED pair
+  const widerProledPairRes = computeCrossPlatformDealRadarFromData([
+    {
+      master: macMaxMaster,
+      offers: [
+        makeOffer('ddv-std', 'didongviet', 104_990_000, null, 8, {
+          title: 'MacBook Pro 16 inch M5 Max 2026 36GB/2TB Chính Hãng',
+          merchant: {
+            id: 'merchant-ddv',
+            name: 'Di Động Việt',
+            platform: 'didongviet',
+            risk_score: 8,
+          },
+        }),
+        makeOffer('tz-std', 'topzone', 110_000_000, null, 8, {
+          title: 'MacBook Pro 16 inch M5 Max 36GB/2TB',
+          merchant: {
+            id: 'merchant-tz',
+            name: 'TopZone',
+            platform: 'topzone',
+            risk_score: 8,
+          },
+        }),
+        makeOffer('tz-proled', 'topzone', 124_000_000, null, 8, {
+          title: 'MacBook Pro PROLED XDR 16 inch M5 Max 36GB/2TB',
+          merchant: {
+            id: 'merchant-tz',
+            name: 'TopZone',
+            platform: 'topzone',
+            risk_score: 8,
+          },
+        }),
+        makeOffer('ddv-proled', 'didongviet', 136_000_000, null, 8, {
+          title: 'Macbook Pro 16 inch PROLED M5 Max 36GB/2TB',
+          merchant: {
+            id: 'merchant-ddv',
+            name: 'Di Động Việt',
+            platform: 'didongviet',
+            risk_score: 8,
+          },
+        }),
+      ],
+    },
+  ]);
+  assert.equal(widerProledPairRes.priceSpreadLeaders.length, 1);
+  const proledLeader = widerProledPairRes.priceSpreadLeaders[0]!;
+  assert.equal(proledLeader.cheapestPlatform, 'topzone');
+  assert.equal(proledLeader.priciestPlatform, 'didongviet');
+  assert.equal(proledLeader.minPrice, 124_000_000);
+  assert.equal(proledLeader.maxPrice, 136_000_000);
+  assert.equal(proledLeader.spreadVnd, 12_000_000);
+});

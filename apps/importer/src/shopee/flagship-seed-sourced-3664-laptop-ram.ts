@@ -202,7 +202,7 @@ export const SOURCED_SEEDS_3664_LAPTOP_RAM: FlagshipDeviceSeed[] = [
     descriptionTo: '18-core CPU, 20-core GPU), 48GB unified memory',
     aliases: [
       'Apple MacBook Pro 14 inch M5 Pro 18CPU 20GPU 48GB/1TB',
-      'MacBook Pro PROLED XDR 14 inch M5 Pro 18CPU 20GPU 48GB/1TB',
+      'MacBook Pro 14 inch M5 Pro 18CPU 20GPU 48GB/1TB',
       'Laptop Apple MacBook Pro M5 Pro 14 inch 18CPU 20GPU 48GB 1TB',
     ],
   }),

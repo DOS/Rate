@@ -84,7 +84,8 @@ test('MacBook Pro M5 Pro 14: only a non-base configuration keys apart', () => {
       'MacBook Pro M5 Pro 14 inch 2026 15CPU 16GPU 24GB 1TB Sạc 96W | Chính hãng Apple Việt Nam',
       'apple:macbook-pro-m5-pro-14:1024gb',
     ],
-    ['Macbook Pro 14 inch PROLED M5 Pro 24GB/1TB', 'apple:macbook-pro-m5-pro-14:1024gb'],
+    ['MacBook Pro 14 inch M5 Pro 2026 24GB/1TB Chính Hãng', 'apple:macbook-pro-m5-pro-14:1024gb'],
+    ['Macbook Pro 14 inch PROLED M5 Pro 24GB/1TB', 'apple:macbook-pro-m5-pro-14-proled:1024gb'],
     ['MacBook Pro 14 M5 Pro 1TB', 'apple:macbook-pro-m5-pro-14:1024gb'],
     // The 18CPU/20GPU upgrade, and RAM above the base with or without cores.
     [
@@ -93,8 +94,34 @@ test('MacBook Pro M5 Pro 14: only a non-base configuration keys apart', () => {
     ],
     ['MacBook Pro 14 inch M5 Pro 48GB/1TB', 'apple:macbook-pro-m5-pro-14-48gb:1024gb'],
     [
-      'MacBook Pro PROLED XDR 14 inch M5 Pro 18CPU 20GPU 48GB/1TB',
+      'MacBook Pro 14 inch M5 Pro 18CPU 20GPU 48GB/1TB',
       'apple:macbook-pro-m5-pro-14-18cpu-20gpu-48gb:1024gb',
+    ],
+    [
+      'MacBook Pro PROLED XDR 14 inch M5 Pro 18CPU 20GPU 48GB/1TB',
+      'apple:macbook-pro-m5-pro-14-proled-18cpu-20gpu-48gb:1024gb',
+    ],
+  ];
+  for (const [title, key] of cases) assert.equal(laptop(title), key, title);
+});
+
+test('DOS/Rate#4115 MacBook Pro PROLED / PROLED XDR titles key apart from standard Liquid Retina XDR', () => {
+  const cases: ReadonlyArray<readonly [string, string]> = [
+    ['MacBook Pro 16 inch M5 Max 2026 36GB/2TB Chính Hãng', 'apple:macbook-pro-m5-max-16:2048gb'],
+    ['Macbook Pro 16 inch PROLED M5 Max 36GB/2TB', 'apple:macbook-pro-m5-max-16-proled:2048gb'],
+    [
+      'MacBook Pro PROLED XDR 16 inch M5 Max 18CPU 32GPU 36GB/2TB',
+      'apple:macbook-pro-m5-max-16-proled:2048gb',
+    ],
+    ['MacBook Pro 14 inch M5 Pro 2026 24GB/1TB Chính Hãng', 'apple:macbook-pro-m5-pro-14:1024gb'],
+    ['Macbook Pro 14 inch PROLED M5 Pro 24GB/1TB', 'apple:macbook-pro-m5-pro-14-proled:1024gb'],
+    [
+      'MacBook Pro PROLED XDR 14 inch M5 Pro 15CPU 16GPU 24GB/1TB',
+      'apple:macbook-pro-m5-pro-14-proled:1024gb',
+    ],
+    [
+      'MacBook Pro PROLED XDR 16 inch M5 Pro 18CPU 20GPU 24GB/1TB',
+      'apple:macbook-pro-m5-pro-16-proled:1024gb',
     ],
   ];
   for (const [title, key] of cases) assert.equal(laptop(title), key, title);
