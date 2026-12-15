@@ -128,12 +128,7 @@ async function main() {
 
   // 4. injectGoogleAnalytics initializes dataLayer/gtag and appends gtag.js idempotently.
   const appended: Array<{ id: string; async: boolean; src: string }> = [];
-  const fakeWin = {
-    addEventListener() {},
-    removeEventListener() {},
-    setTimeout,
-    clearTimeout,
-  } as Parameters<typeof injectGoogleAnalytics>[1];
+  const fakeWin: Parameters<typeof injectGoogleAnalytics>[1] = {};
   const fakeDoc = {
     readyState: 'complete',
     getElementById(id: string) {

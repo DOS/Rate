@@ -12,15 +12,6 @@ type GtagFunction = (...args: unknown[]) => void;
 interface AnalyticsWindow {
   dataLayer?: unknown[];
   gtag?: GtagFunction;
-  addEventListener: Window['addEventListener'];
-  removeEventListener: Window['removeEventListener'];
-  setTimeout: typeof window.setTimeout;
-  clearTimeout: typeof window.clearTimeout;
-  requestIdleCallback?: (
-    callback: () => void,
-    options?: { timeout?: number }
-  ) => number;
-  cancelIdleCallback?: (handle: number) => void;
 }
 
 interface AnalyticsScriptElement {
@@ -89,40 +80,43 @@ export function GoogleAnalytics({ measurementId }: { measurementId: string }) {
   useEffect(() => {
     if (!safeId) return;
 
-    const win = window as unknown as AnalyticsWindow;
+    const analyticsWin = window as unknown as AnalyticsWindow;
     const doc = document as unknown as AnalyticsDocument;
     let idleHandle: number | null = null;
-    let timerHandle: ReturnType<typeof window.setTimeout> | null = null;
+    let timerHandle: number | null = null;
     let cancelled = false;
 
     const run = () => {
       if (cancelled) return;
-      injectGoogleAnalytics(safeId, win, doc);
+      injectGoogleAnalytics(safeId, analyticsWin, doc);
     };
 
     const scheduleIdle = () => {
       if (cancelled) return;
-      if (typeof win.requestIdleCallback === 'function') {
-        idleHandle = win.requestIdleCallback(run, { timeout: 3000 });
+      if (typeof window.requestIdleCallback === 'function') {
+        idleHandle = window.requestIdleCallback(run, { timeout: 3000 });
       } else {
-        timerHandle = win.setTimeout(run, 1500);
+        timerHandle = window.setTimeout(run, 1500);
       }
     };
 
     if (doc.readyState === 'complete') {
       scheduleIdle();
     } else {
-      win.addEventListener('load', scheduleIdle, { once: true });
+      window.addEventListener('load', scheduleIdle, { once: true });
     }
 
     return () => {
       cancelled = true;
-      win.removeEventListener('load', scheduleIdle);
-      if (idleHandle !== null && typeof win.cancelIdleCallback === 'function') {
-        win.cancelIdleCallback(idleHandle);
+      window.removeEventListener('load', scheduleIdle);
+      if (
+        idleHandle !== null &&
+        typeof window.cancelIdleCallback === 'function'
+      ) {
+        window.cancelIdleCallback(idleHandle);
       }
       if (timerHandle !== null) {
-        win.clearTimeout(timerHandle);
+        window.clearTimeout(timerHandle);
       }
     };
   }, [safeId]);
