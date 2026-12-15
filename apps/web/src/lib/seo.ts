@@ -2351,6 +2351,7 @@ export function safeExternalHttpUrl(raw: unknown): string | null {
 
 export interface MerchantDetailJsonLdInput {
   readonly id: string;
+  readonly locale?: string | null;
   readonly name: string;
   readonly description?: string | null;
   readonly externalUrl?: string | null;
@@ -2366,10 +2367,16 @@ export interface MerchantDetailJsonLdInput {
 
 /**
  * Build Schema.org `@graph` JSON-LD for a merchant profile page combining
- * `BreadcrumbList` and hardened `OnlineStore` (DOS/Rate#2714, #2989, #3763).
+ * `BreadcrumbList`, `ProfilePage` (`@id: <canonical>#webpage`, `inLanguage`,
+ * `isPartOf` -> `#website`, `publisher` -> `#organization`, `mainEntity` -> `#store`),
+ * and hardened `OnlineStore` (`@id: <canonical>#store`)
+ * (DOS/Rate#2714, #2989, #3763, #4118).
  */
 export function buildMerchantDetailJsonLd(input: MerchantDetailJsonLdInput) {
   const record = isPlainRecord(input) ? input : null;
+  const rawLocale = record ? ownProp(record, 'locale') : undefined;
+  const safeLocale: SupportedSeoLocale =
+    rawLocale === 'en' || rawLocale === 'cs' ? rawLocale : 'vi';
   const rawIdVal = record ? ownProp(record, 'id') : undefined;
   const rawId =
     typeof rawIdVal === 'string'
@@ -2441,8 +2448,22 @@ export function buildMerchantDetailJsonLd(input: MerchantDetailJsonLdInput) {
     { name: safeName, item: canonicalUrl },
   ]);
 
+  const storeId = `${canonicalUrl}#store`;
+  const profilePageNode = {
+    '@type': 'ProfilePage' as const,
+    '@id': `${canonicalUrl}#webpage`,
+    url: canonicalUrl,
+    name: safeName,
+    ...(safeDescription ? { description: safeDescription } : {}),
+    inLanguage: safeLocale,
+    isPartOf: { '@id': `${SITE_URL}/#website` },
+    publisher: { '@id': `${SITE_URL}/#organization` },
+    mainEntity: { '@id': storeId },
+  };
+
   const onlineStoreNode = {
     '@type': 'OnlineStore' as const,
+    '@id': storeId,
     name: safeName,
     url: canonicalUrl,
     areaServed: 'VN' as const,
@@ -2454,8 +2475,11 @@ export function buildMerchantDetailJsonLd(input: MerchantDetailJsonLdInput) {
     ...(safeReviews.length > 0 ? { review: safeReviews } : {}),
   };
 
-  const graph: Array<BreadcrumbListNode | typeof onlineStoreNode> = [];
+  const graph: Array<
+    BreadcrumbListNode | typeof profilePageNode | typeof onlineStoreNode
+  > = [];
   if (breadcrumb) appendItem(graph, breadcrumb);
+  appendItem(graph, profilePageNode);
   appendItem(graph, onlineStoreNode);
   return {
     '@context': 'https://schema.org' as const,
