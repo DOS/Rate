@@ -234,6 +234,8 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
         req === '@/components/deals/DealFinderWorkspace' ||
         req === '@/components/deals/LiveCouponsSection' ||
         req === '@/components/leaderboard/LeaderboardHubShell' ||
+        req === '@/components/leaderboard/LazyLeaderboardHubShell' ||
+        req === '@/components/leaderboard/LeaderboardHubSsrFacade' ||
         req === '@/components/inspect/DeepInspectWorkspace' ||
         req === '@/components/inspect/LazyDeepInspectWorkspace' ||
         req === '@/components/inspect/DeepInspectSsrFacade' ||
