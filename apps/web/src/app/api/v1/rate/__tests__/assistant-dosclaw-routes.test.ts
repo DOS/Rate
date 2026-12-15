@@ -1614,9 +1614,15 @@ async function testSidebarUiToBffEndToEndContract() {
   //    POST /sessions { pageContext } -> read sessionId + Set-Cookie ->
   //    POST /messages { sessionId, message, pageContext } with Cookie + Idempotency-Key ->
   //    SSE stream parsed by AssistantSidebar reducer -> POST /interrupt { sessionId } with Cookie.
-  let capturedSessionMetadata: Record<string, unknown> | null = null;
-  let capturedMessageBody: { content?: string; stream?: boolean } | null = null;
-  let capturedIdempotencyKey: string | null = null;
+  const captured: {
+    sessionMetadata: Record<string, unknown> | null;
+    messageBody: { content?: string; stream?: boolean } | null;
+    idempotencyKey: string | null;
+  } = {
+    sessionMetadata: null,
+    messageBody: null,
+    idempotencyKey: null,
+  };
 
   const contractFetch: typeof fetch = async (input, init) => {
     const url = String(input);
@@ -1624,7 +1630,7 @@ async function testSidebarUiToBffEndToEndContract() {
       const parsed = JSON.parse(String(init?.body ?? '{}')) as {
         metadata?: Record<string, unknown>;
       };
-      capturedSessionMetadata = parsed.metadata ?? null;
+      captured.sessionMetadata = parsed.metadata ?? null;
       return new Response(JSON.stringify({ session_id: TEST_SESSION_ID }), {
         status: 201,
         headers: { 'Content-Type': 'application/json' },
@@ -1632,8 +1638,8 @@ async function testSidebarUiToBffEndToEndContract() {
     }
     if (url.endsWith('/messages')) {
       const headers = new Headers(init?.headers);
-      capturedIdempotencyKey = headers.get('idempotency-key');
-      capturedMessageBody = JSON.parse(String(init?.body ?? '{}')) as {
+      captured.idempotencyKey = headers.get('idempotency-key');
+      captured.messageBody = JSON.parse(String(init?.body ?? '{}')) as {
         content?: string;
         stream?: boolean;
       };
@@ -1670,7 +1676,7 @@ async function testSidebarUiToBffEndToEndContract() {
     makeDeps({ fetchImpl: contractFetch, limiters })
   );
   assert.equal(createRes.status, 201);
-  assert.deepEqual(capturedSessionMetadata, {
+  assert.deepEqual(captured.sessionMetadata, {
     source: 'rate.vn',
     locale: 'en',
     tier: 'guest',
@@ -1710,10 +1716,10 @@ async function testSidebarUiToBffEndToEndContract() {
   );
   assert.equal(msgRes.status, 200);
   assertPrivateNoStore(msgRes, 'UI->BFF SSE message');
-  assert.equal(capturedIdempotencyKey, idemKey);
-  assert.equal(capturedMessageBody?.stream, true);
+  assert.equal(captured.idempotencyKey, idemKey);
+  assert.equal(captured.messageBody?.stream, true);
   assert.ok(
-    capturedMessageBody?.content?.includes(
+    captured.messageBody?.content?.includes(
       '"pageType":"pdv","locale":"en","pathname":"/smartphones/apple-iphone-16-pro-256gb"'
     ),
     'Framed pageContext must preserve pdv pageType, locale, and pathname'
