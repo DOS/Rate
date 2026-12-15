@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import Module from 'node:module';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,21 +24,35 @@ import {
   type RadarSignal,
 } from '@/lib/deal-radar-format';
 import { discountVerdictCopy } from '@/lib/discount-verdict-copy';
-import type { OmnibusReferenceOfferInput } from '@/lib/omnibus-price-audit';
+import { hasReviewRiskEvidence } from '@/lib/merchant-risk-tone';
+import {
+  evaluateOmnibusPriceAudit,
+  type OmnibusReferenceOfferInput,
+} from '@/lib/omnibus-price-audit';
 import { selectProductPoints } from '@/lib/product-points-display';
-import type { OfferDiscountAnalysis } from '@/lib/rate-domain';
+import type {
+  MasterProductPriceHistorySummary,
+  MerchantOffer,
+  OfferDiscountAnalysis,
+} from '@/lib/rate-domain';
 import {
   evaluateReviewTrustAssessment,
   type ReviewItem,
 } from '@/lib/rate-domain-core';
 import { buildProductSpecExportRows } from '@/components/leaderboard/ProductSpecsExportToolbar';
+import PriceHistorySection, {
+  deduplicateMerchantOfferAnalyses,
+  hasNotableMerchantAuditVerdict,
+} from '@/components/price-history/PriceHistorySection';
 import {
   LazyProductShareAuditButton,
   LazyProductSpecsExportToolbar,
 } from '../LazyProductExportActions';
 import {
   compactByOfferForOffersExplorer,
+  compactOffersForOffersExplorer,
   compactOffersForPriceHistory,
+  compactPriceHistoryForClient,
   compactProductPointsForClient,
   compactRadarSignalForClient,
   compactReviewsForClient,
@@ -186,7 +201,7 @@ function extractStaticProductDetailKeys(relPath: string): string[] {
   return [...keys].sort();
 }
 
-function run() {
+async function run() {
   console.log('Running Product Detail CWV payload tests (DOS/Rate#3740)');
 
   // 1. Exhaustive key coverage across all client components using productDetail
@@ -1711,6 +1726,8 @@ function run() {
   );
   for (const requiredCall of [
     'compactOffersForPriceHistory(',
+    'compactOffersForOffersExplorer(',
+    'compactPriceHistoryForClient(',
     'compactByOfferForOffersExplorer(',
     'compactReviewsForClient(',
     'compactSpecsForExport(',
@@ -1755,7 +1772,724 @@ function run() {
     'smartphones/[slug]/page.tsx must render <IntentLink>'
   );
 
+  // 14. DOS/Rate#4044: compactOffersForOffersExplorer strips unused offer & merchant
+  //     fields while preserving exact hasReviewRiskEvidence parity & ProductOffersExplorer SSR DOM
+  const extMap = (
+    Module as unknown as {
+      _extensions?: Record<string, (mod: { exports: unknown }) => void>;
+    }
+  )._extensions;
+  if (extMap && !extMap['.css']) {
+    extMap['.css'] = (mod) => {
+      mod.exports = new Proxy(
+        {},
+        {
+          get: (_target, prop) =>
+            typeof prop === 'string' && prop !== '__esModule'
+              ? prop
+              : undefined,
+        }
+      );
+    };
+  }
+  const { default: ProductOffersExplorer, computeOffersPriceSpreadAudit } =
+    await import('@/components/leaderboard/ProductOffersExplorer');
+
+  const rawExplorerOffers: MerchantOffer[] = [
+    {
+      id: 'exp-off-1',
+      platform: 'shopee',
+      title: 'Apple iPhone 16 Pro Max 256GB VN/A Chinh Hang',
+      url: 'https://shopee.vn/product/1/9991',
+      price_current: 28_990_000,
+      price_original: 34_990_000,
+      currency: 'VND',
+      stock: 15,
+      availability: 'in_stock',
+      observed_at: '2026-12-10T08:00:00Z',
+      rating_star: 4.9,
+      rating_count: 1420,
+      merchant: {
+        id: 'm-exp-1',
+        platform: 'shopee',
+        name: 'Apple Flagship Store',
+        is_official: true,
+        rating_star: 4.9,
+        follower_count: 2_500_000,
+        location: 'TP. Ho Chi Minh',
+        risk_score: 0,
+        dosafe_risk_score: 0,
+        review_risk_score: 2,
+        bait_price_warning: false,
+        review_risk_breakdown: {
+          total_reviews: 420,
+          fake_count: 4,
+          suspicious_count: 8,
+          seeding_clusters: [{ id: 'c1', size: 2 }],
+        },
+      },
+    },
+    {
+      id: 'exp-off-2',
+      platform: 'lazada',
+      title: 'iPhone 16 Pro Max 256GB Gia Re',
+      url: 'https://www.lazada.vn/products/iphone-16-pm-i8882.html',
+      price_current: 27_490_000,
+      price_original: 35_990_000,
+      currency: 'VND',
+      stock: 0,
+      availability: 'out_of_stock',
+      observed_at: '2026-12-09T12:00:00Z',
+      rating_star: 4.2,
+      rating_count: 12,
+      merchant: {
+        id: 'm-exp-2',
+        platform: 'lazada',
+        name: 'Unverified Mobile Shop',
+        is_official: false,
+        rating_star: 4.1,
+        follower_count: 350,
+        location: 'Ha Noi',
+        risk_score: 12,
+        dosafe_risk_score: null,
+        review_risk_score: 12,
+        bait_price_warning: true,
+        review_risk_breakdown: {
+          total_reviews: 0,
+          fake_count: 0,
+          suspicious_count: 0,
+          notes: 'no reviews sampled yet',
+        },
+      },
+    },
+    {
+      id: 'exp-off-3',
+      platform: 'cellphones',
+      title: 'iPhone 16 Pro Max 256GB Chinh hang VN/A',
+      url: 'https://cellphones.com.vn/iphone-16-pro-max-256gb.html',
+      price_current: 29_590_000,
+      price_original: null,
+      currency: 'VND',
+      stock: 42,
+      availability: 'in_stock',
+      observed_at: '2026-12-10T09:30:00Z',
+      rating_star: 4.8,
+      rating_count: 85,
+      merchant: {
+        id: 'm-exp-3',
+        platform: 'cellphones',
+        name: 'CellphoneS',
+        is_official: true,
+        rating_star: 4.8,
+        follower_count: 100_000,
+        location: 'Viet Nam',
+        risk_score: 5,
+        dosafe_risk_score: 5,
+        review_risk_score: null,
+        review_risk_breakdown: null,
+      },
+    },
+    {
+      id: 'exp-off-4',
+      platform: 'bank',
+      title: 'BIDV VND Savings (12 tháng)',
+      url: 'https://bidv.com.vn/savings',
+      price_current: 5.8,
+      price_original: null,
+      currency: 'PCT',
+      stock: 0,
+      availability: 'in_stock',
+      observed_at: '2026-12-10T00:00:00Z',
+      rating_star: 0,
+      rating_count: 0,
+      merchant: {
+        id: 'm-exp-4',
+        platform: 'bank',
+        name: 'BIDV',
+        is_official: true,
+        rating_star: null,
+        follower_count: 0,
+        location: 'Viet Nam',
+        risk_score: 18,
+        dosafe_risk_score: null,
+        review_risk_score: 18,
+        review_risk_breakdown: {
+          total_reviews: 'not-a-number',
+        },
+      },
+    },
+    {
+      id: 'exp-off-5',
+      platform: 'tiki',
+      title: 'iPhone 16 Pro Max 256GB Tiki Trading',
+      url: 'https://tiki.vn/iphone-16-pro-max-p5555.html',
+      price_current: 29_990_000,
+      price_original: 34_990_000,
+      currency: 'VND',
+      stock: 5,
+      availability: 'in_stock',
+      observed_at: '2026-12-10T07:00:00Z',
+      rating_star: 4.9,
+      rating_count: 230,
+      merchant: {
+        id: 'm-exp-5',
+        platform: 'tiki',
+        name: 'Tiki Trading',
+        is_official: true,
+        rating_star: 4.9,
+        follower_count: 900_000,
+        location: 'TP. Ho Chi Minh',
+        risk_score: 4,
+        dosafe_risk_score: 4,
+        review_risk_score: 4,
+        review_risk_breakdown: {
+          total_reviews: '12',
+          extra_blob: 'x'.repeat(200),
+        },
+      },
+    },
+  ];
+
+  const compactExplorerOffers =
+    compactOffersForOffersExplorer(rawExplorerOffers);
+  assert.equal(compactExplorerOffers.length, rawExplorerOffers.length);
+
+  for (let i = 0; i < rawExplorerOffers.length; i += 1) {
+    const raw = rawExplorerOffers[i]!;
+    const comp = compactExplorerOffers[i]!;
+    // Stripped offer fields
+    assert.equal(Object.hasOwn(comp, 'stock'), false);
+    assert.equal(Object.hasOwn(comp, 'rating_star'), false);
+    assert.equal(Object.hasOwn(comp, 'rating_count'), false);
+    // Stripped merchant fields
+    assert.ok(comp.merchant, `offer ${raw.id} must retain merchant`);
+    assert.equal(Object.hasOwn(comp.merchant!, 'platform'), false);
+    assert.equal(Object.hasOwn(comp.merchant!, 'rating_star'), false);
+    assert.equal(Object.hasOwn(comp.merchant!, 'follower_count'), false);
+    assert.equal(Object.hasOwn(comp.merchant!, 'location'), false);
+    // Exact hasReviewRiskEvidence parity across all 5 breakdown shapes
+    assert.equal(
+      hasReviewRiskEvidence(comp.merchant!.review_risk_breakdown),
+      hasReviewRiskEvidence(raw.merchant!.review_risk_breakdown),
+      `offer ${raw.id}: hasReviewRiskEvidence parity must hold after compaction`
+    );
+  }
+  // Evidence-positive rows omit review_risk_breakdown completely; evidence-negative rows use minimal sentinel
+  assert.equal(
+    Object.hasOwn(compactExplorerOffers[0]!.merchant!, 'review_risk_breakdown'),
+    false
+  );
+  assert.deepEqual(compactExplorerOffers[1]!.merchant!.review_risk_breakdown, {
+    total_reviews: 0,
+  });
+  assert.equal(
+    Object.hasOwn(compactExplorerOffers[2]!.merchant!, 'review_risk_breakdown'),
+    false
+  );
+  assert.deepEqual(compactExplorerOffers[3]!.merchant!.review_risk_breakdown, {
+    total_reviews: 0,
+  });
+  assert.equal(
+    Object.hasOwn(compactExplorerOffers[4]!.merchant!, 'review_risk_breakdown'),
+    false
+  );
+  // Preserves falsy-but-meaningful risk_score: 0, merchant.bait_price_warning, currency: 'PCT'
+  assert.equal(compactExplorerOffers[0]!.merchant.risk_score, 0);
+  assert.equal(compactExplorerOffers[0]!.merchant.dosafe_risk_score, 0);
+  assert.equal(compactExplorerOffers[1]!.merchant.bait_price_warning, true);
+  assert.equal(compactExplorerOffers[3]!.currency, 'PCT');
+
+  const rawSpreadAudit = computeOffersPriceSpreadAudit(rawExplorerOffers);
+  const compactSpreadAudit = computeOffersPriceSpreadAudit(
+    compactExplorerOffers
+  );
+  assert.ok(rawSpreadAudit && compactSpreadAudit);
+  assert.deepEqual(
+    {
+      cheapestId: compactSpreadAudit.cheapest.id,
+      cheapestPrice: compactSpreadAudit.cheapest.price_current,
+      priciestId: compactSpreadAudit.priciest.id,
+      priciestPrice: compactSpreadAudit.priciest.price_current,
+      platformCount: compactSpreadAudit.platformCount,
+      spreadPct: compactSpreadAudit.spreadPct,
+      spreadVnd: compactSpreadAudit.spreadVnd,
+    },
+    {
+      cheapestId: rawSpreadAudit.cheapest.id,
+      cheapestPrice: rawSpreadAudit.cheapest.price_current,
+      priciestId: rawSpreadAudit.priciest.id,
+      priciestPrice: rawSpreadAudit.priciest.price_current,
+      platformCount: rawSpreadAudit.platformCount,
+      spreadPct: rawSpreadAudit.spreadPct,
+      spreadVnd: rawSpreadAudit.spreadVnd,
+    },
+    'computeOffersPriceSpreadAudit must match exactly after compaction'
+  );
+
+  // Measurable Flight byte reduction
+  const rawExplorerBytes = Buffer.byteLength(JSON.stringify(rawExplorerOffers));
+  const compactExplorerBytes = Buffer.byteLength(
+    JSON.stringify(compactExplorerOffers)
+  );
+  assert.ok(
+    compactExplorerBytes < rawExplorerBytes * 0.78,
+    `compactOffersForOffersExplorer must shrink payload by >22% (raw=${rawExplorerBytes}, compact=${compactExplorerBytes})`
+  );
+
+  // Exact SSR HTML parity for ProductOffersExplorer across vi/en/cs (zero /10)
+  for (const [locale, rawMessages] of Object.entries(LOCALE_MESSAGES)) {
+    const providerProps = {
+      locale,
+      messages: pickClientMessages(
+        rawMessages as unknown as Record<string, unknown>,
+        'productDetail'
+      ),
+      timeZone: 'Asia/Ho_Chi_Minh',
+    } as unknown as React.ComponentProps<typeof NextIntlClientProvider>;
+
+    const rawOffersHtml = renderWithZeroConsoleErrors(
+      React.createElement(
+        NextIntlClientProvider,
+        providerProps,
+        React.createElement(ProductOffersExplorer, {
+          productName: 'Apple iPhone 16 Pro Max 256GB',
+          productSlug: 'iphone-16-pro-max-256gb',
+          offers: rawExplorerOffers,
+          byOffer: {},
+        })
+      )
+    );
+    const compactOffersHtml = renderWithZeroConsoleErrors(
+      React.createElement(
+        NextIntlClientProvider,
+        providerProps,
+        React.createElement(ProductOffersExplorer, {
+          productName: 'Apple iPhone 16 Pro Max 256GB',
+          productSlug: 'iphone-16-pro-max-256gb',
+          offers: compactExplorerOffers,
+          byOffer: {},
+        })
+      )
+    );
+    assert.equal(
+      compactOffersHtml,
+      rawOffersHtml,
+      `${locale}: ProductOffersExplorer SSR HTML must be byte-for-byte identical after compactOffersForOffersExplorer`
+    );
+    assert.doesNotMatch(compactOffersHtml, /\/10(?![0-9])/);
+  }
+
+  // Hostile inputs: null, revoked Proxy, sparse 1e7 array, throwing getters, prototype keys, -0, null merchant
+  assert.deepEqual(compactOffersForOffersExplorer(null), []);
+  const { proxy: revokedExpProxy, revoke: revokeExp } = Proxy.revocable([], {});
+  revokeExp();
+  assert.deepEqual(
+    compactOffersForOffersExplorer(
+      revokedExpProxy as unknown as MerchantOffer[]
+    ),
+    []
+  );
+  const sparseExpOffers = new Array<MerchantOffer>(1e7);
+  sparseExpOffers[888_888] = {
+    id: 'sparse-exp',
+    platform: 'shopee',
+    title: 'Sparse Phone',
+    url: 'https://shopee.vn/sparse',
+    price_current: -0,
+    price_original: null,
+    currency: 'VND',
+    stock: 99,
+    availability: 'in_stock',
+    observed_at: '2026-12-10T00:00:00Z',
+    rating_star: 5,
+    rating_count: 10,
+    merchant: null as unknown as MerchantOffer['merchant'],
+  };
+  const compactedSparseExp = compactOffersForOffersExplorer(sparseExpOffers);
+  assert.equal(compactedSparseExp.length, 1);
+  assert.equal(compactedSparseExp[0]!.id, 'sparse-exp');
+  assert.equal(Object.is(compactedSparseExp[0]!.price_current, -0), false);
+  assert.equal(compactedSparseExp[0]!.merchant.id, '');
+  assert.equal(compactedSparseExp[0]!.merchant.is_official, false);
+
+  const throwingMerchant: Record<string, unknown> = JSON.parse(
+    '{"id":"m-t","name":"Safe Shop","__proto__":{"polluted":1},"constructor":{"x":1},"review_risk_breakdown":{"total_reviews":0}}'
+  );
+  Object.defineProperty(throwingMerchant, 'bait_price_warning', {
+    enumerable: true,
+    get() {
+      throw new Error('hostile bait_price_warning getter');
+    },
+  });
+  const throwingExpOffer: Record<string, unknown> = {
+    id: 'throw-exp',
+    platform: 'shopee',
+    title: 'Throw Offer',
+    url: 'https://shopee.vn/throw',
+    price_current: 1_000_000,
+    price_original: null,
+    currency: 'VND',
+    availability: 'in_stock',
+    observed_at: '2026-12-10T00:00:00Z',
+    merchant: throwingMerchant,
+  };
+  const cleanedThrowExp = compactOffersForOffersExplorer([
+    throwingExpOffer as unknown as MerchantOffer,
+  ]);
+  assert.equal(cleanedThrowExp.length, 1);
+  assert.equal(cleanedThrowExp[0]!.id, 'throw-exp');
+  assert.equal(
+    Object.hasOwn(cleanedThrowExp[0]!.merchant!, '__proto__'),
+    false
+  );
+  assert.equal(
+    Object.hasOwn(cleanedThrowExp[0]!.merchant!, 'constructor'),
+    false
+  );
+  assert.deepEqual(cleanedThrowExp[0]!.merchant!.review_risk_breakdown, {
+    total_reviews: 0,
+  });
+
+  // 15. DOS/Rate#4044: compactPriceHistoryForClient strips unused byOffer & point fields
+  //     while preserving Omnibus audit, discountVerdictCopy, & PriceHistorySection SSR DOM parity
+  const rawPriceHistory: MasterProductPriceHistorySummary = {
+    points: [
+      {
+        id: 1001,
+        product_id: 'exp-off-1',
+        merchant_name: 'Apple Flagship Store',
+        platform: 'shopee',
+        price: 31_990_000,
+        price_original: 34_990_000,
+        currency: 'VND',
+        recorded_at: '2026-11-15T06:00:00Z',
+        is_official: true,
+        source: 'crawl_v3_shopee',
+      },
+      {
+        id: 1002,
+        product_id: 'exp-off-1',
+        merchant_name: 'Apple Flagship Store',
+        platform: 'shopee',
+        price: 28_990_000,
+        price_original: null,
+        currency: 'VND',
+        recorded_at: '2026-12-10T06:00:00Z',
+        is_official: true,
+        source: null,
+      },
+      {
+        id: 1003,
+        product_id: 'exp-off-3',
+        merchant_name: 'CellphoneS',
+        platform: 'cellphones',
+        price: 29_590_000,
+        price_original: 34_990_000,
+        currency: 'VND',
+        recorded_at: '2026-12-08T06:00:00Z',
+        is_official: true,
+        source: 'crawl_v3_cps',
+      },
+    ],
+    byOffer: {
+      'exp-off-1': {
+        product_id: 'exp-off-1',
+        merchant_name: 'Apple Flagship Store',
+        platform: 'shopee',
+        title: 'Apple iPhone 16 Pro Max 256GB VN/A Chinh Hang',
+        price_current: 28_990_000,
+        price_original: 34_990_000,
+        claimed_discount_pct: 17,
+        historical_min_price: 28_990_000,
+        historical_median_price: 31_990_000,
+        historical_max_price: 33_990_000,
+        observation_count: 42,
+        sample_count: 42,
+        window_days: 90,
+        real_discount_vs_median_pct: 9,
+        verdict: 'genuine_deal',
+        badge_label: 'Giam that',
+        explanation:
+          'Gia hien tai thap hon 9% so voi muc gia trung vi 31.990.000 d trong 90 ngay qua.',
+        availability: 'in_stock',
+        currency: 'VND',
+      } as OfferDiscountAnalysis & Record<string, unknown>,
+      'exp-off-2': {
+        product_id: 'exp-off-2',
+        merchant_name: 'Unverified Mobile Shop',
+        platform: 'lazada',
+        title: 'iPhone 16 Pro Max 256GB Gia Re',
+        price_current: 29_990_000,
+        price_original: 41_990_000,
+        claimed_discount_pct: 29,
+        historical_min_price: 28_990_000,
+        historical_median_price: 30_490_000,
+        historical_max_price: 32_990_000,
+        observation_count: 18,
+        sample_count: 18,
+        window_days: 90,
+        real_discount_vs_median_pct: 2,
+        verdict: 'fake_discount',
+        badge_label: 'Giam gia ao',
+        explanation:
+          'Gia niem yet 41.990.000 d cao bat thuong so voi gia lich su toi da 32.990.000 d.',
+        availability: 'in_stock',
+        currency: 'VND',
+      } as OfferDiscountAnalysis & Record<string, unknown>,
+    },
+    lowestEverPrice: 28_990_000,
+    lowestEverDate: '2026-12-10T06:00:00Z',
+    lowestEverMerchant: 'Apple Flagship Store',
+    highestEverPrice: 33_990_000,
+    currentMinPrice: 28_990_000,
+    fakeDiscountCount: 1,
+    genuineDealCount: 1,
+  };
+  (
+    rawPriceHistory.byOffer['exp-off-1'] as unknown as Record<string, unknown>
+  ).points = [{ price: 31_990_000, recorded_at: '2026-11-15T06:00:00Z' }];
+
+  const compactHistory = compactPriceHistoryForClient(rawPriceHistory);
+  assert.equal(compactHistory.points.length, 3);
+  assert.equal(Object.hasOwn(compactHistory.points[0]!, 'id'), false);
+  assert.equal(Object.hasOwn(compactHistory.points[0]!, 'is_official'), false);
+  assert.equal(Object.hasOwn(compactHistory.points[1]!, 'source'), false);
+  assert.equal(
+    Object.hasOwn(compactHistory.points[1]!, 'price_original'),
+    false
+  );
+  assert.equal(compactHistory.points[0]!.source, 'crawl_v3_shopee');
+
+  for (const id of Object.keys(rawPriceHistory.byOffer)) {
+    const entry = compactHistory.byOffer[id] as unknown as Record<
+      string,
+      unknown
+    >;
+    assert.ok(entry, `compactHistory.byOffer.${id} must exist`);
+    for (const strippedKey of [
+      'explanation',
+      'title',
+      'badge_label',
+      'sample_count',
+      'window_days',
+      'points',
+    ]) {
+      assert.equal(
+        Object.hasOwn(entry, strippedKey),
+        false,
+        `compactHistory.byOffer.${id} must strip ${strippedKey}`
+      );
+    }
+  }
+
+  // Pure helper & Omnibus audit parity
+  assert.deepEqual(
+    deduplicateMerchantOfferAnalyses(Object.values(compactHistory.byOffer)),
+    deduplicateMerchantOfferAnalyses(
+      Object.values(rawPriceHistory.byOffer)
+    ).map((orig) => compactHistory.byOffer[orig.product_id]!)
+  );
+  assert.equal(
+    hasNotableMerchantAuditVerdict(Object.values(compactHistory.byOffer)),
+    hasNotableMerchantAuditVerdict(Object.values(rawPriceHistory.byOffer))
+  );
+  const compactOmnibus = evaluateOmnibusPriceAudit({
+    currentPriceVnd: compactHistory.currentMinPrice,
+    claimedOriginalPriceVnd: 34_990_000,
+    points: compactHistory.points,
+    referenceOffers: compactOffersForPriceHistory(rawExplorerOffers),
+    mode: 'market',
+  });
+  const rawOmnibus = evaluateOmnibusPriceAudit({
+    currentPriceVnd: rawPriceHistory.currentMinPrice,
+    claimedOriginalPriceVnd: 34_990_000,
+    points: rawPriceHistory.points,
+    referenceOffers: compactOffersForPriceHistory(rawExplorerOffers),
+    mode: 'market',
+  });
+  assert.equal(compactOmnibus.currentPriceVnd, 28_990_000);
+  assert.ok(
+    compactOmnibus.validObservationCount > 0,
+    'Omnibus parity check must exercise non-empty observations'
+  );
+  assert.deepEqual(
+    compactOmnibus,
+    rawOmnibus,
+    'evaluateOmnibusPriceAudit must stay identical after compactPriceHistoryForClient'
+  );
+
+  // Measurable Flight byte reduction
+  const rawHistoryBytes = Buffer.byteLength(JSON.stringify(rawPriceHistory));
+  const compactHistoryBytes = Buffer.byteLength(JSON.stringify(compactHistory));
+  assert.ok(
+    compactHistoryBytes < rawHistoryBytes * 0.82,
+    `compactPriceHistoryForClient must shrink payload by >18% (raw=${rawHistoryBytes}, compact=${compactHistoryBytes})`
+  );
+
+  // Exact SSR HTML parity for PriceHistorySection across vi/en/cs (zero /10)
+  for (const [locale, rawMessages] of Object.entries(LOCALE_MESSAGES)) {
+    const providerProps = {
+      locale,
+      messages: pickClientMessages(
+        rawMessages as unknown as Record<string, unknown>,
+        'productDetail'
+      ),
+      timeZone: 'Asia/Ho_Chi_Minh',
+    } as unknown as React.ComponentProps<typeof NextIntlClientProvider>;
+
+    const rawHistoryHtml = renderWithZeroConsoleErrors(
+      React.createElement(
+        NextIntlClientProvider,
+        providerProps,
+        React.createElement(PriceHistorySection, {
+          productName: 'Apple iPhone 16 Pro Max 256GB',
+          categorySlug: 'smartphones',
+          currency: 'VND',
+          history: rawPriceHistory,
+          offers: compactOffersForPriceHistory(rawExplorerOffers),
+        })
+      )
+    );
+    const compactHistoryHtml = renderWithZeroConsoleErrors(
+      React.createElement(
+        NextIntlClientProvider,
+        providerProps,
+        React.createElement(PriceHistorySection, {
+          productName: 'Apple iPhone 16 Pro Max 256GB',
+          categorySlug: 'smartphones',
+          currency: 'VND',
+          history: compactHistory,
+          offers: compactOffersForPriceHistory(rawExplorerOffers),
+        })
+      )
+    );
+    assert.equal(
+      compactHistoryHtml,
+      rawHistoryHtml,
+      `${locale}: PriceHistorySection SSR HTML must be byte-for-byte identical after compactPriceHistoryForClient`
+    );
+    assert.doesNotMatch(compactHistoryHtml, /\/10(?![0-9])/);
+  }
+
+  // Hostile inputs: null, revoked Proxy, sparse points, prototype keys in byOffer, throwing getters, -0
+  const emptyHistoryExpected: MasterProductPriceHistorySummary = {
+    points: [],
+    byOffer: {},
+    lowestEverPrice: null,
+    lowestEverDate: null,
+    lowestEverMerchant: null,
+    highestEverPrice: null,
+    currentMinPrice: null,
+    fakeDiscountCount: 0,
+    genuineDealCount: 0,
+  };
+  assert.deepEqual(compactPriceHistoryForClient(null), emptyHistoryExpected);
+  const { proxy: revokedHistProxy, revoke: revokeHist } = Proxy.revocable(
+    {},
+    {}
+  );
+  revokeHist();
+  assert.deepEqual(
+    compactPriceHistoryForClient(
+      revokedHistProxy as unknown as MasterProductPriceHistorySummary
+    ),
+    emptyHistoryExpected
+  );
+  const sparseHistPoints = new Array(1e7);
+  sparseHistPoints[777_777] = {
+    id: 999,
+    product_id: 'sp-pt',
+    merchant_name: 'Sparse Shop',
+    platform: 'shopee',
+    is_official: false,
+    price: -0,
+    price_original: null,
+    recorded_at: '2026-12-10T00:00:00Z',
+    source: 'live_listing',
+  };
+  const pollutedHist = {
+    points: sparseHistPoints,
+    byOffer: JSON.parse(
+      '{"__proto__":{"verdict":"fake_discount"},"constructor":{"verdict":"fake_discount"},"ok":{"product_id":"ok","merchant_name":"OK Shop","platform":"shopee","price_current":1000,"price_original":null,"claimed_discount_pct":0,"historical_min_price":900,"historical_median_price":1000,"historical_max_price":1100,"observation_count":5,"real_discount_vs_median_pct":0,"verdict":"normal_price","explanation":"drop me"}}'
+    ),
+    lowestEverPrice: -0,
+    lowestEverDate: null,
+    lowestEverMerchant: null,
+    highestEverPrice: 1100,
+    currentMinPrice: 1000,
+    fakeDiscountCount: 0,
+    genuineDealCount: 0,
+  };
+  Object.defineProperty(pollutedHist.byOffer, 'boom', {
+    enumerable: true,
+    get() {
+      throw new Error('hostile history byOffer getter');
+    },
+  });
+  const cleanedHist = compactPriceHistoryForClient(
+    pollutedHist as unknown as MasterProductPriceHistorySummary
+  );
+  assert.equal(cleanedHist.points.length, 1);
+  assert.equal(Object.is(cleanedHist.points[0]!.price, -0), false);
+  assert.equal(cleanedHist.points[0]!.source, 'live_listing');
+  assert.equal(Object.is(cleanedHist.lowestEverPrice, -0), false);
+  assert.equal(Object.hasOwn(cleanedHist.byOffer, '__proto__'), false);
+  assert.equal(Object.hasOwn(cleanedHist.byOffer, 'constructor'), false);
+  assert.equal(cleanedHist.byOffer.ok?.verdict, 'normal_price');
+  assert.equal(
+    Object.hasOwn(
+      cleanedHist.byOffer.ok as unknown as Record<string, unknown>,
+      'explanation'
+    ),
+    false
+  );
+
+  // Numeric string coercion consistency & non-decimal radix rejection
+  const numericStringOffers = compactOffersForOffersExplorer([
+    {
+      id: 'str-num-offer',
+      platform: 'shopee',
+      title: 'Numeric String Offer',
+      url: 'https://shopee.vn/str-num',
+      price_current: '28990000' as unknown as number,
+      price_original: '0x100' as unknown as number,
+      currency: 'VND',
+      stock: 1,
+      availability: 'in_stock',
+      observed_at: '2026-12-10T00:00:00Z',
+      rating_star: 5,
+      rating_count: 1,
+      merchant: {
+        id: 'm-str',
+        platform: 'shopee',
+        name: 'Str Shop',
+        is_official: false,
+        rating_star: null,
+        follower_count: 0,
+        location: null,
+        risk_score: '12' as unknown as number,
+        dosafe_risk_score: '0b101' as unknown as number,
+        review_risk_score: '0o77' as unknown as number,
+        review_risk_breakdown: null,
+      },
+    },
+  ]);
+  assert.equal(numericStringOffers[0]!.price_current, 28_990_000);
+  assert.equal(Object.hasOwn(numericStringOffers[0]!, 'price_original'), false);
+  assert.equal(numericStringOffers[0]!.merchant.risk_score, 12);
+  assert.equal(
+    Object.hasOwn(numericStringOffers[0]!.merchant, 'dosafe_risk_score'),
+    false
+  );
+  assert.equal(
+    Object.hasOwn(numericStringOffers[0]!.merchant, 'review_risk_score'),
+    false
+  );
+
   console.log('Product Detail CWV payload tests passed');
 }
 
-run();
+void run().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

@@ -2,10 +2,13 @@
 
 import React, {
   Suspense,
+  useCallback,
   useEffect,
   useRef,
   useState,
   type ComponentProps,
+  type KeyboardEvent,
+  type MutableRefObject,
   type ReactNode,
 } from 'react';
 import type ChainBranchesSection from '@/components/item/ChainBranchesSection';
@@ -402,14 +405,43 @@ export function observeViewportMount(
   };
 }
 
+const MAX_DEFAULT_PANEL_SCAN = 500;
+const VARIANT_ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+const UNSAFE_PANEL_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
 function findSafeDefaultPanel(panels: unknown, defaultKey: string): ReactNode {
+  if (typeof defaultKey !== 'string' || UNSAFE_PANEL_KEYS.has(defaultKey)) {
+    return null;
+  }
   try {
     if (!Array.isArray(panels)) return null;
-    for (let i = 0; i < panels.length; i += 1) {
-      if (!Object.hasOwn(panels, i)) continue;
-      const item = panels[i] as { key?: unknown; node?: ReactNode } | null;
-      if (item && typeof item === 'object' && item.key === defaultKey) {
-        return item.node ?? null;
+    const len = panels.length;
+    if (!Number.isSafeInteger(len) || len <= 0) return null;
+    const keys = Object.keys(panels);
+    let visited = 0;
+    for (let i = 0; i < keys.length; i += 1) {
+      const k = keys[i]!;
+      if (!VARIANT_ARRAY_INDEX_RE.test(k)) continue;
+      const idx = Number(k);
+      if (!Number.isSafeInteger(idx) || idx < 0 || idx >= len) continue;
+      visited += 1;
+      if (visited > MAX_DEFAULT_PANEL_SCAN) break;
+      try {
+        const item = panels[idx] as { key?: unknown; node?: ReactNode } | null;
+        if (
+          item &&
+          typeof item === 'object' &&
+          Object.hasOwn(item, 'key') &&
+          item.key === defaultKey
+        ) {
+          return Object.hasOwn(item, 'node') ? (item.node ?? null) : null;
+        }
+      } catch {
+        continue;
       }
     }
   } catch {
@@ -473,14 +505,164 @@ export function LazyItemLazySizePanel(
 const VARIANT_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const VARIANT_CONTROL_CHAR_RE = /\p{Cc}/gu;
-const VARIANT_ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
 const MAX_FACADE_VARIANT_OPTIONS = 100;
+
+const VARIANT_EVENT = 'rate:item-variant';
+const VARIANT_KEY_RE = /^[a-z0-9][a-z0-9-]{0,40}$/;
+const MAX_VARIANT_SEARCH_LEN = 8_192;
 
 const VARIANT_FACADE_BTN_BASE =
   'rounded-[var(--rate-radius-btn)] text-[13px] leading-tight h-auto max-w-full whitespace-normal min-h-9 min-w-0 flex-col items-start gap-[2px] px-[12px] py-[4px] text-left disabled:opacity-100';
-const VARIANT_FACADE_BTN_ACTIVE = 'bg-fg-primary text-canvas border-fg-primary';
+const VARIANT_FACADE_BTN_ACTIVE =
+  'bg-fg-primary text-canvas border-fg-primary hover:bg-fg-primary/90 hover:text-canvas';
 const VARIANT_FACADE_BTN_INACTIVE =
-  'bg-surface text-fg-primary border-border-strong';
+  'bg-surface text-fg-primary border-border-strong hover:bg-elevated hover:text-fg-primary';
+
+export function cleanFacadeVariantKey(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const clean = raw.trim().toLowerCase();
+  return VARIANT_KEY_RE.test(clean) ? clean : null;
+}
+
+export function readVariantQueryParam(search?: string): string | null {
+  try {
+    const rawSearch =
+      typeof search === 'string'
+        ? search
+        : typeof window !== 'undefined' &&
+            window.location &&
+            typeof window.location.search === 'string'
+          ? window.location.search
+          : '';
+    if (!rawSearch || rawSearch.length > MAX_VARIANT_SEARCH_LEN) {
+      return null;
+    }
+    return cleanFacadeVariantKey(new URLSearchParams(rawSearch).get('v'));
+  } catch {
+    return null;
+  }
+}
+
+export function hasVariantQueryParam(search?: string): boolean {
+  return readVariantQueryParam(search) !== null;
+}
+
+/**
+ * Rewrites `?v=<key>` in place and dispatches `rate:item-variant` using the
+ * exact same contract as `selectVariant` in `selected-variant.ts`, keeping
+ * `LazyProductSectionLoaders` free of extra runtime imports (DOS/Rate#4044).
+ */
+export function applyFacadeVariantSelection(key: string): string | null {
+  const clean = cleanFacadeVariantKey(key);
+  if (!clean) return null;
+  if (typeof window === 'undefined') return clean;
+  try {
+    const href = window.location?.href;
+    if (typeof href === 'string' && href) {
+      const url = new URL(href);
+      url.searchParams.set('v', clean);
+      window.history.replaceState(window.history.state, '', url);
+    }
+  } catch {
+    // Ignore SecurityError or invalid URL in restricted/sandboxed contexts.
+  }
+  try {
+    window.dispatchEvent(new Event(VARIANT_EVENT));
+  } catch {
+    // Ignore dispatch errors in restricted/non-DOM environments.
+  }
+  return clean;
+}
+
+/**
+ * Keeps `LazyItemVariantPicker` and `LazyItemVariantPanels` dormant on
+ * canonical PDV URLs without `?v=`, activating immediately when `?v=` is
+ * present in `window.location.search`, when `rate:item-variant` fires, or
+ * when browser `popstate` occurs (DOS/Rate#4044).
+ */
+export function observeVariantActivation(onActivate: () => void): () => void {
+  if (typeof onActivate !== 'function') return () => {};
+  if (hasVariantQueryParam()) {
+    onActivate();
+    return () => {};
+  }
+  if (
+    typeof window === 'undefined' ||
+    typeof window.addEventListener !== 'function'
+  ) {
+    return () => {};
+  }
+
+  let settled = false;
+  let hasVariantListener = false;
+  let hasPopStateListener = false;
+
+  const cleanup = () => {
+    if (
+      typeof window === 'undefined' ||
+      typeof window.removeEventListener !== 'function'
+    ) {
+      return;
+    }
+    if (hasVariantListener) {
+      hasVariantListener = false;
+      try {
+        window.removeEventListener(VARIANT_EVENT, trigger);
+      } catch {
+        // Ignore removeEventListener errors during teardown.
+      }
+    }
+    if (hasPopStateListener) {
+      hasPopStateListener = false;
+      try {
+        window.removeEventListener('popstate', onPopState);
+      } catch {
+        // Ignore removeEventListener errors during teardown.
+      }
+    }
+  };
+
+  const trigger = () => {
+    if (settled) return;
+    settled = true;
+    cleanup();
+    onActivate();
+  };
+
+  const onPopState = () => {
+    if (hasVariantQueryParam()) {
+      trigger();
+    }
+  };
+
+  try {
+    window.addEventListener(VARIANT_EVENT, trigger);
+    hasVariantListener = true;
+  } catch {
+    // Ignore addEventListener failures.
+  }
+  try {
+    window.addEventListener('popstate', onPopState);
+    hasPopStateListener = true;
+  } catch {
+    // Ignore addEventListener failures.
+  }
+
+  return () => {
+    if (settled) return;
+    settled = true;
+    cleanup();
+  };
+}
+
+function preloadVariantChunks(): void {
+  void import('@/components/product/item/ItemVariantPicker').catch(() => {
+    // Ignore speculative preload errors; Suspense mount retries on demand.
+  });
+  void import('@/components/product/item/ItemVariantPanels').catch(() => {
+    // Ignore speculative preload errors; Suspense mount retries on demand.
+  });
+}
 
 interface FacadeVariantOption {
   key: string;
@@ -561,25 +743,61 @@ function sanitizeFacadeVariantOptions(options: unknown): FacadeVariantOption[] {
   return out;
 }
 
+export interface ItemVariantPickerFallbackProps extends ComponentProps<
+  typeof ItemVariantPicker
+> {
+  /**
+   * When true, renders interactive SSR chips that preload on `pointerDown`/
+   * `focus` and activate + replay the chosen variant on `click`/`Enter`/
+   * `Space` without `disabled` or `aria-busy="true"` (DOS/Rate#4044). When
+   * omitted/false, renders the static `disabled` + `aria-busy="true"` Suspense
+   * loading facade (#3966).
+   */
+  interactive?: boolean;
+  activeKey?: string;
+  onPreload?: () => void;
+  onSelectVariant?: (key: string, fromKeyboard?: boolean) => void;
+}
+
 /**
- * SSR-parity static facade for `LazyItemVariantPicker` (DOS/Rate#3966).
+ * SSR-parity facade for `LazyItemVariantPicker` (DOS/Rate#3966, #4044).
  * Renders the exact mobile 2-column grid / desktop flex-wrap layout and
- * active chip geometry of `ItemVariantPicker` with `disabled` and
- * `aria-busy="true"` until `InnerItemVariantPicker` resolves, keeping
- * streaming `B:0` at 0.0px height delta without pulling extra runtime
- * modules into `LazyProductSectionLoaders`.
+ * active chip geometry of `ItemVariantPicker` at 0.0px height delta without
+ * pulling extra runtime modules into `LazyProductSectionLoaders`.
  */
 export function ItemVariantPickerFallback({
   options,
   defaultKey,
   label,
-}: ComponentProps<typeof ItemVariantPicker>) {
+  interactive = false,
+  activeKey,
+  onPreload,
+  onSelectVariant,
+}: ItemVariantPickerFallbackProps) {
   const safeOptions = sanitizeFacadeVariantOptions(options);
   const safeDefaultKey = sanitizeFacadeVariantText(defaultKey).trim();
+  const safeActiveCandidate = sanitizeFacadeVariantText(
+    activeKey ?? defaultKey
+  ).trim();
+  const resolvedActiveKey = safeOptions.some(
+    (o) => o.key === safeActiveCandidate
+  )
+    ? safeActiveCandidate
+    : safeDefaultKey;
   const safeLabel = sanitizeFacadeVariantText(label);
-  const current = safeOptions.find((o) => o.key === safeDefaultKey);
+  const current = safeOptions.find((o) => o.key === resolvedActiveKey);
   const isMultiOption = safeOptions.length > 1;
   const buttonWidthClass = isMultiOption ? ' w-full sm:w-auto' : '';
+
+  const handleKeyDown = interactive
+    ? (e: KeyboardEvent<HTMLButtonElement>, optionKey: string) => {
+        if (e.repeat || e.altKey || e.ctrlKey || e.metaKey) return;
+        if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
+          e.preventDefault();
+          onSelectVariant?.(optionKey, true);
+        }
+      }
+    : undefined;
 
   return (
     <>
@@ -591,23 +809,33 @@ export function ItemVariantPickerFallback({
         }
         role="group"
         aria-label={safeLabel}
-        aria-busy="true"
+        aria-busy={interactive ? undefined : 'true'}
         data-testid="pdv-variant-picker"
         data-lazy-section="variant-picker"
       >
         {safeOptions.map((option) => {
-          const active = option.key === safeDefaultKey;
+          const active = option.key === resolvedActiveKey;
           return (
             <button
               key={option.key}
               type="button"
-              disabled
+              disabled={!interactive}
               data-slot="button"
               className={`${VARIANT_FACADE_BTN_BASE} ${
                 active ? VARIANT_FACADE_BTN_ACTIVE : VARIANT_FACADE_BTN_INACTIVE
               }${buttonWidthClass}`}
               aria-pressed={active}
               data-variant={option.key}
+              onPointerDown={interactive ? onPreload : undefined}
+              onFocus={interactive ? onPreload : undefined}
+              onClick={
+                interactive
+                  ? (e) => onSelectVariant?.(option.key, e.detail === 0)
+                  : undefined
+              }
+              onKeyDown={
+                handleKeyDown ? (e) => handleKeyDown(e, option.key) : undefined
+              }
             >
               <span className="max-w-full font-semibold">{option.label}</span>
               <span className="rate-tabular max-w-full overflow-hidden text-ellipsis whitespace-nowrap text-[13px] font-normal">
@@ -624,20 +852,185 @@ export function ItemVariantPickerFallback({
   );
 }
 
+function VariantReplayEffect({
+  pendingKeyRef,
+  keyboardTriggerRef,
+  onConsumed,
+}: {
+  pendingKeyRef: MutableRefObject<string | null>;
+  keyboardTriggerRef: MutableRefObject<boolean>;
+  onConsumed: () => void;
+}) {
+  useEffect(() => {
+    const pending = pendingKeyRef.current;
+    const wasKeyboard = keyboardTriggerRef.current;
+    if (!pending) return;
+    pendingKeyRef.current = null;
+    keyboardTriggerRef.current = false;
+    onConsumed();
+    if (wasKeyboard && readVariantQueryParam() === pending) {
+      try {
+        if (
+          typeof document !== 'undefined' &&
+          (!document.activeElement ||
+            document.activeElement === document.body ||
+            document.activeElement === document.documentElement)
+        ) {
+          const btn = document.querySelector<HTMLButtonElement>(
+            `[data-testid="pdv-variant-picker"] button[data-variant="${pending}"]`
+          );
+          btn?.focus();
+        }
+      } catch {
+        // Ignore focus restoration errors in restricted environments.
+      }
+    }
+  }, [pendingKeyRef, keyboardTriggerRef, onConsumed]);
+  return null;
+}
+
+/**
+ * Interaction-gated client `React.lazy` loader for `ItemVariantPicker`
+ * (DOS/Rate#4044). Canonical PDV URLs without `?v=` render the interactive
+ * 0.0px CLS facade directly without fetching or hydrating `ItemVariantPicker`
+ * until the user clicks/activates a chip, `?v=` is present, `rate:item-variant`
+ * fires, or `popstate` occurs.
+ */
 export function LazyItemVariantPicker(
   props: ComponentProps<typeof ItemVariantPicker>
 ) {
+  const [shouldMount, setShouldMount] = useState(false);
+  const [pendingKey, setPendingKey] = useState<string | null>(null);
+  const pendingKeyRef = useRef<string | null>(null);
+  const keyboardTriggerRef = useRef(false);
+
+  const handleConsumed = useCallback(() => {
+    setPendingKey(null);
+  }, []);
+
+  const handleSelectVariant = useCallback(
+    (rawKey: string, fromKeyboard = false) => {
+      const clean = applyFacadeVariantSelection(rawKey);
+      preloadVariantChunks();
+      if (clean) {
+        pendingKeyRef.current = clean;
+        keyboardTriggerRef.current = fromKeyboard;
+        setPendingKey(clean);
+      }
+      setShouldMount(true);
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (shouldMount) return;
+    return observeVariantActivation(() => {
+      setShouldMount(true);
+    });
+  }, [shouldMount]);
+
+  useEffect(() => {
+    if (pendingKey === null) return;
+    if (
+      typeof window === 'undefined' ||
+      typeof window.addEventListener !== 'function'
+    ) {
+      return;
+    }
+    const cancelPending = () => {
+      pendingKeyRef.current = null;
+      keyboardTriggerRef.current = false;
+      setPendingKey(null);
+    };
+    const onExternalVariant = () => {
+      if (readVariantQueryParam() !== pendingKeyRef.current) {
+        cancelPending();
+      }
+    };
+    let hasPop = false;
+    let hasVar = false;
+    try {
+      window.addEventListener('popstate', cancelPending);
+      hasPop = true;
+    } catch {
+      // Ignore addEventListener failures.
+    }
+    try {
+      window.addEventListener(VARIANT_EVENT, onExternalVariant);
+      hasVar = true;
+    } catch {
+      // Ignore addEventListener failures.
+    }
+    return () => {
+      if (hasPop) {
+        try {
+          window.removeEventListener('popstate', cancelPending);
+        } catch {
+          // Ignore teardown errors.
+        }
+      }
+      if (hasVar) {
+        try {
+          window.removeEventListener(VARIANT_EVENT, onExternalVariant);
+        } catch {
+          // Ignore teardown errors.
+        }
+      }
+    };
+  }, [pendingKey]);
+
+  if (!shouldMount) {
+    return (
+      <ItemVariantPickerFallback
+        {...props}
+        interactive
+        onPreload={preloadVariantChunks}
+        onSelectVariant={handleSelectVariant}
+      />
+    );
+  }
+
+  const fallbackActiveKey = pendingKey ?? readVariantQueryParam() ?? undefined;
+
   return (
-    <Suspense fallback={<ItemVariantPickerFallback {...props} />}>
+    <Suspense
+      fallback={
+        <ItemVariantPickerFallback {...props} activeKey={fallbackActiveKey} />
+      }
+    >
+      <VariantReplayEffect
+        pendingKeyRef={pendingKeyRef}
+        keyboardTriggerRef={keyboardTriggerRef}
+        onConsumed={handleConsumed}
+      />
       <InnerItemVariantPicker {...props} />
     </Suspense>
   );
 }
 
+/**
+ * Interaction-gated client `React.lazy` loader for `ItemVariantPanels`
+ * (DOS/Rate#4044). Renders `defaultPanel` directly on canonical PDV URLs
+ * without `?v=` until `?v=` is present in `window.location.search`,
+ * `rate:item-variant` fires, or `popstate` occurs.
+ */
 export function LazyItemVariantPanels(
   props: ComponentProps<typeof ItemVariantPanels>
 ) {
   const defaultPanel = findSafeDefaultPanel(props.panels, props.defaultKey);
+  const [shouldMount, setShouldMount] = useState(false);
+
+  useEffect(() => {
+    if (shouldMount) return;
+    return observeVariantActivation(() => {
+      setShouldMount(true);
+    });
+  }, [shouldMount]);
+
+  if (!shouldMount) {
+    return <>{defaultPanel}</>;
+  }
+
   return (
     <Suspense fallback={defaultPanel}>
       <InnerItemVariantPanels {...props} />

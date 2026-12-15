@@ -8,7 +8,16 @@ import { renderToStaticMarkup, renderToString } from 'react-dom/server';
 import ItemVariantPicker, {
   type ItemVariantOption,
 } from '../item/ItemVariantPicker';
-import { ItemVariantPickerFallback } from '../LazyProductSectionLoaders';
+import {
+  applyFacadeVariantSelection,
+  cleanFacadeVariantKey,
+  hasVariantQueryParam,
+  ItemVariantPickerFallback,
+  LazyItemVariantPanels,
+  LazyItemVariantPicker,
+  observeVariantActivation,
+  readVariantQueryParam,
+} from '../LazyProductSectionLoaders';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const webSrcDir = join(here, '..', '..', '..');
@@ -395,8 +404,18 @@ describe('PDV Mobile CLS elimination (DOS/Rate#3966)', () => {
     );
     assert.match(
       loadersSrc,
-      /<Suspense\s+fallback=\{<ItemVariantPickerFallback\s+\{\.\.\.props\}\s*\/>\}>/,
+      /<Suspense\s+fallback=\{\s*<ItemVariantPickerFallback\s+\{\.\.\.props\}\s+activeKey=\{fallbackActiveKey\}\s*\/>\s*\}\s*>/,
       'LazyItemVariantPicker must use ItemVariantPickerFallback as Suspense fallback'
+    );
+    assert.match(
+      loadersSrc,
+      /if\s*\(!shouldMount\)\s*\{\s*return\s*\(\s*<ItemVariantPickerFallback[\s\S]*?interactive[\s\S]*?onPreload=\{preloadVariantChunks\}[\s\S]*?onSelectVariant=\{handleSelectVariant\}/,
+      'LazyItemVariantPicker must interaction-gate InnerItemVariantPicker behind the interactive SSR facade'
+    );
+    assert.match(
+      loadersSrc,
+      /export\s+function\s+LazyItemVariantPanels[\s\S]*?observeVariantActivation[\s\S]*?if\s*\(!shouldMount\)\s*\{\s*return\s*<>\{defaultPanel\}<\/>;\s*\}/,
+      'LazyItemVariantPanels must render defaultPanel directly until activated'
     );
     assert.doesNotMatch(
       loadersSrc,
@@ -427,6 +446,456 @@ describe('PDV Mobile CLS elimination (DOS/Rate#3966)', () => {
       /<PriceStripLabel\s+className="min-h-\[40px\]\s+leading-\[20px\]\s+sm:min-h-0">[\s\S]*?t\('priceReferenceLabel'/,
       'PriceStripLabel must reserve deterministic 2-line height on mobile (min-h-[40px] leading-[20px] sm:min-h-0) to prevent 412x823 font-swap CLS'
     );
+  });
+
+  it('renders LazyItemVariantPicker and LazyItemVariantPanels gated on canonical URLs with 0.0px CLS across vi/en/cs', () => {
+    const localizedCases = [
+      {
+        locale: 'vi',
+        label: 'Dung lượng',
+        options: S24_ULTRA_OPTIONS,
+        defaultKey: '256gb',
+      },
+      {
+        locale: 'en',
+        label: 'Storage',
+        options: [
+          { key: '256gb', label: '256GB', priceLabel: 'From 19,990,000 ₫' },
+          { key: '512gb', label: '512GB', priceLabel: 'From 23,990,000 ₫' },
+        ] as readonly ItemVariantOption[],
+        defaultKey: '256gb',
+      },
+      {
+        locale: 'cs',
+        label: 'Kapacita',
+        options: [
+          { key: '256gb', label: '256GB', priceLabel: 'Od 19 990 000 ₫' },
+          { key: '512gb', label: '512GB', priceLabel: 'Od 23 990 000 ₫' },
+        ] as readonly ItemVariantOption[],
+        defaultKey: '256gb',
+      },
+    ];
+
+    for (const tc of localizedCases) {
+      const hydratedHtml = renderToStaticMarkup(
+        React.createElement(ItemVariantPicker, {
+          options: tc.options,
+          defaultKey: tc.defaultKey,
+          label: tc.label,
+        })
+      );
+      const gatedHtml = renderToStaticMarkup(
+        React.createElement(LazyItemVariantPicker, {
+          options: tc.options,
+          defaultKey: tc.defaultKey,
+          label: tc.label,
+        })
+      );
+
+      assert.ok(
+        gatedHtml.includes('data-testid="pdv-variant-picker"'),
+        `${tc.locale}: gated picker must render pdv-variant-picker`
+      );
+      assert.ok(
+        gatedHtml.includes('data-lazy-section="variant-picker"'),
+        `${tc.locale}: gated picker must render facade without hydrating InnerItemVariantPicker on canonical SSR`
+      );
+      assert.ok(
+        !gatedHtml.includes('aria-busy="true"'),
+        `${tc.locale}: interactive gated picker must not set aria-busy="true"`
+      );
+      assert.ok(
+        !/<button\b[^>]*\sdisabled(?=[\s=>])/.test(gatedHtml),
+        `${tc.locale}: interactive gated picker chips must be enabled for immediate click/keyboard activation`
+      );
+      assert.doesNotMatch(gatedHtml, /\/10/);
+
+      const hydratedGroup = extractTagClassTokens(
+        hydratedHtml,
+        'div',
+        'data-testid="pdv-variant-picker"'
+      );
+      const gatedGroup = extractTagClassTokens(
+        gatedHtml,
+        'div',
+        'data-testid="pdv-variant-picker"'
+      );
+      assert.deepEqual(
+        [...gatedGroup].sort(),
+        [...hydratedGroup].sort(),
+        `${tc.locale}: gated container classes must match hydrated ItemVariantPicker 1:1`
+      );
+
+      for (const opt of tc.options) {
+        const hydratedBtn = extractTagClassTokens(
+          hydratedHtml,
+          'button',
+          `data-variant="${opt.key}"`
+        );
+        const gatedBtn = extractTagClassTokens(
+          gatedHtml,
+          'button',
+          `data-variant="${opt.key}"`
+        );
+        const stripDisabled = (tokens: Set<string>) =>
+          [...tokens].filter((token) => !token.startsWith('disabled:')).sort();
+        assert.deepEqual(
+          stripDisabled(gatedBtn),
+          stripDisabled(hydratedBtn),
+          `${tc.locale}: gated button ${opt.key} classes must match hydrated Button 1:1 (including hover states)`
+        );
+      }
+    }
+
+    // Active-key preview in fallback immediately reflects selected chip during Suspense load
+    const pendingHtml = renderToStaticMarkup(
+      React.createElement(ItemVariantPickerFallback, {
+        options: S24_ULTRA_OPTIONS,
+        defaultKey: '256gb',
+        activeKey: '1tb',
+        label: 'Dung lượng',
+      })
+    );
+    assert.ok(
+      pendingHtml.includes('aria-pressed="true" data-variant="1tb"'),
+      'Fallback with activeKey must mark the clicked chip active during Suspense load'
+    );
+    assert.ok(
+      pendingHtml.includes('1TB: Từ 28.990.000 ₫'),
+      'Fallback sr-only live region must reflect activeKey'
+    );
+
+    // LazyItemVariantPanels renders defaultPanel directly without mounting InnerItemVariantPanels
+    const panelsHtml = renderToStaticMarkup(
+      React.createElement(LazyItemVariantPanels, {
+        defaultKey: '256gb',
+        panels: [
+          {
+            key: '256gb',
+            node: React.createElement(
+              'section',
+              { id: 'p-256' },
+              'Panel 256GB'
+            ),
+          },
+          {
+            key: '512gb',
+            node: React.createElement(
+              'section',
+              { id: 'p-512' },
+              'Panel 512GB'
+            ),
+          },
+        ],
+      })
+    );
+    assert.equal(panelsHtml, '<section id="p-256">Panel 256GB</section>');
+
+    // Adversarial sparse/revoked panels do not throw
+    const sparsePanels = new Array<{ key: string; node: React.ReactNode }>(1e7);
+    sparsePanels[500_000] = {
+      key: '256gb',
+      node: React.createElement('span', null, 'Sparse OK'),
+    };
+    assert.equal(
+      renderToStaticMarkup(
+        React.createElement(LazyItemVariantPanels, {
+          defaultKey: '256gb',
+          panels: sparsePanels,
+        })
+      ),
+      '<span>Sparse OK</span>'
+    );
+    const { proxy: revokedPanels, revoke: revokePanels } = Proxy.revocable(
+      [],
+      {}
+    );
+    revokePanels();
+    assert.equal(
+      renderToStaticMarkup(
+        React.createElement(LazyItemVariantPanels, {
+          defaultKey: '256gb',
+          panels: revokedPanels as unknown as readonly {
+            key: string;
+            node: React.ReactNode;
+          }[],
+        })
+      ),
+      ''
+    );
+    const throwingPanelEntry: Record<string, unknown> = {};
+    Object.defineProperty(throwingPanelEntry, 'key', {
+      enumerable: true,
+      get() {
+        throw new Error('hostile panel getter');
+      },
+    });
+    assert.equal(
+      renderToStaticMarkup(
+        React.createElement(LazyItemVariantPanels, {
+          defaultKey: '256gb',
+          panels: [
+            throwingPanelEntry as unknown as {
+              key: string;
+              node: React.ReactNode;
+            },
+            {
+              key: '256gb',
+              node: React.createElement('span', null, 'Recovered'),
+            },
+          ],
+        })
+      ),
+      '<span>Recovered</span>'
+    );
+    assert.equal(
+      renderToStaticMarkup(
+        React.createElement(LazyItemVariantPanels, {
+          defaultKey: '__proto__',
+          panels: [
+            {
+              key: '__proto__',
+              node: React.createElement('span', null, 'Blocked'),
+            },
+          ],
+        })
+      ),
+      ''
+    );
+  });
+
+  it('invokes preload on pointerDown/focus and replays variant selection on click/Enter/Space', () => {
+    const preloads: number[] = [];
+    const selections: Array<{ key: string; fromKeyboard?: boolean }> = [];
+    const tree = ItemVariantPickerFallback({
+      options: S24_ULTRA_OPTIONS,
+      defaultKey: '256gb',
+      label: 'Dung lượng',
+      interactive: true,
+      onPreload: () => preloads.push(1),
+      onSelectVariant: (key, fromKeyboard) =>
+        selections.push({ key, fromKeyboard }),
+    }) as React.ReactElement<{ children: React.ReactNode[] }>;
+
+    const groupEl = tree.props.children[0] as React.ReactElement<{
+      children: Array<
+        React.ReactElement<{
+          'data-variant': string;
+          onPointerDown?: () => void;
+          onFocus?: () => void;
+          onClick?: (e: { detail: number }) => void;
+          onKeyDown?: (e: {
+            key: string;
+            repeat?: boolean;
+            altKey?: boolean;
+            ctrlKey?: boolean;
+            metaKey?: boolean;
+            preventDefault: () => void;
+          }) => void;
+        }>
+      >;
+    }>;
+    const chip512 = groupEl.props.children.find(
+      (btn) => btn.props['data-variant'] === '512gb'
+    );
+    assert.ok(chip512, '512gb chip element must exist');
+
+    chip512.props.onPointerDown?.();
+    chip512.props.onFocus?.();
+    assert.equal(
+      preloads.length,
+      2,
+      'pointerDown and focus must trigger preload'
+    );
+
+    chip512.props.onClick?.({ detail: 1 });
+    // Screen-reader / virtual-cursor synthetic click (detail === 0) preserves keyboard focus intent
+    chip512.props.onClick?.({ detail: 0 });
+    let prevented = 0;
+    chip512.props.onKeyDown?.({
+      key: 'Enter',
+      preventDefault: () => {
+        prevented += 1;
+      },
+    });
+    chip512.props.onKeyDown?.({
+      key: ' ',
+      preventDefault: () => {
+        prevented += 1;
+      },
+    });
+    // Auto-repeat, modified, or unrelated keys must be ignored
+    chip512.props.onKeyDown?.({
+      key: 'Enter',
+      repeat: true,
+      preventDefault: () => {
+        prevented += 1;
+      },
+    });
+    chip512.props.onKeyDown?.({
+      key: 'Enter',
+      ctrlKey: true,
+      preventDefault: () => {
+        prevented += 1;
+      },
+    });
+    chip512.props.onKeyDown?.({
+      key: 'Tab',
+      preventDefault: () => {
+        prevented += 1;
+      },
+    });
+
+    assert.equal(prevented, 2, 'Enter and Space must call preventDefault');
+    assert.deepEqual(selections, [
+      { key: '512gb', fromKeyboard: false },
+      { key: '512gb', fromKeyboard: true },
+      { key: '512gb', fromKeyboard: true },
+      { key: '512gb', fromKeyboard: true },
+    ]);
+  });
+
+  it('validates ?v= parsing, URL/event replay, and observeVariantActivation triggers', () => {
+    assert.equal(cleanFacadeVariantKey(' 512GB '), '512gb');
+    assert.equal(cleanFacadeVariantKey('__proto__'), null);
+    assert.equal(cleanFacadeVariantKey('../bad'), null);
+    assert.equal(cleanFacadeVariantKey(''), null);
+
+    assert.equal(readVariantQueryParam('?v=256gb'), '256gb');
+    assert.equal(readVariantQueryParam('?utm_source=x&v=512GB'), '512gb');
+    assert.equal(readVariantQueryParam('?utm_source=x'), null);
+    assert.equal(readVariantQueryParam('?prev=256gb'), null);
+    assert.equal(readVariantQueryParam('?v='), null);
+    assert.equal(readVariantQueryParam(`?v=${'a'.repeat(9000)}`), null);
+    assert.equal(hasVariantQueryParam('?v=256gb'), true);
+    assert.equal(hasVariantQueryParam('?prev=256gb'), false);
+    assert.equal(hasVariantQueryParam(''), false);
+
+    const origWindow = globalThis.window;
+    const listeners = new Map<string, Set<() => void>>();
+    const dispatched: string[] = [];
+    const replacedUrls: string[] = [];
+    const mockLocation = {
+      href: 'https://rate.vn/smartphones/s24-ultra?utm_source=test#offers-table',
+      search: '?utm_source=test',
+    };
+    const mockWindow = {
+      location: mockLocation,
+      history: {
+        state: { idx: 1 },
+        replaceState: (_state: unknown, _unused: string, url: URL | string) => {
+          const next = String(url);
+          replacedUrls.push(next);
+          const parsed = new URL(next);
+          mockLocation.href = parsed.href;
+          mockLocation.search = parsed.search;
+        },
+      },
+      addEventListener: (type: string, fn: () => void) => {
+        const set = listeners.get(type) ?? new Set<() => void>();
+        set.add(fn);
+        listeners.set(type, set);
+      },
+      removeEventListener: (type: string, fn: () => void) => {
+        listeners.get(type)?.delete(fn);
+      },
+      dispatchEvent: (evt: Event) => {
+        dispatched.push(evt.type);
+        for (const fn of [...(listeners.get(evt.type) ?? [])]) {
+          fn();
+        }
+        return true;
+      },
+    };
+
+    try {
+      Object.defineProperty(globalThis, 'window', {
+        value: mockWindow,
+        configurable: true,
+        writable: true,
+      });
+
+      // Canonical URL without ?v= stays dormant until rate:item-variant fires
+      let activations = 0;
+      const dispose1 = observeVariantActivation(() => {
+        activations += 1;
+      });
+      assert.equal(
+        activations,
+        0,
+        'Canonical URL without ?v= must not auto-mount'
+      );
+      assert.equal(listeners.get('rate:item-variant')?.size, 1);
+      assert.equal(listeners.get('popstate')?.size, 1);
+
+      // Replaying selection rewrites ?v= in place, preserves utm & hash, and activates listeners
+      const applied = applyFacadeVariantSelection('512GB');
+      assert.equal(applied, '512gb');
+      assert.equal(
+        replacedUrls[0],
+        'https://rate.vn/smartphones/s24-ultra?utm_source=test&v=512gb#offers-table'
+      );
+      assert.deepEqual(dispatched, ['rate:item-variant']);
+      assert.equal(
+        activations,
+        1,
+        'rate:item-variant must activate dormant panels/picker'
+      );
+      assert.equal(listeners.get('rate:item-variant')?.size, 0);
+      assert.equal(listeners.get('popstate')?.size, 0);
+      dispose1();
+
+      // Deep link with ?v= activates immediately without attaching listeners
+      let deepActivations = 0;
+      const disposeDeep = observeVariantActivation(() => {
+        deepActivations += 1;
+      });
+      assert.equal(
+        deepActivations,
+        1,
+        '?v= deep link must auto-mount immediately'
+      );
+      assert.equal(listeners.get('rate:item-variant')?.size, 0);
+      disposeDeep();
+
+      // Canonical popstate (e.g. in-page #anchor jump without ?v=) stays dormant;
+      // popstate restoring ?v= activates strictly once and cleans up
+      mockLocation.href = 'https://rate.vn/smartphones/s24-ultra#offers-table';
+      mockLocation.search = '';
+      let popActivations = 0;
+      const disposePop = observeVariantActivation(() => {
+        popActivations += 1;
+      });
+      assert.equal(popActivations, 0);
+      for (const fn of [...(listeners.get('popstate') ?? [])]) fn();
+      assert.equal(
+        popActivations,
+        0,
+        'in-page hash popstate without ?v= must keep variant chunks dormant'
+      );
+      assert.equal(listeners.get('popstate')?.size, 1);
+
+      mockLocation.href = 'https://rate.vn/smartphones/s24-ultra?v=512gb';
+      mockLocation.search = '?v=512gb';
+      for (const fn of [...(listeners.get('popstate') ?? [])]) fn();
+      for (const fn of [...(listeners.get('rate:item-variant') ?? [])]) fn();
+      assert.equal(
+        popActivations,
+        1,
+        'popstate with ?v= must activate strictly once'
+      );
+      assert.equal(listeners.get('popstate')?.size, 0);
+      disposePop();
+
+      // Invalid variant key does not mutate URL or dispatch
+      assert.equal(applyFacadeVariantSelection('__proto__'), null);
+    } finally {
+      Object.defineProperty(globalThis, 'window', {
+        value: origWindow,
+        configurable: true,
+        writable: true,
+      });
+    }
   });
 
   it('contains zero em-dashes or en-dashes across modified picker/loader files and this test', () => {
