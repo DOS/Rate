@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useSyncExternalStore } from 'react';
 import { useTranslations } from 'next-intl';
 import {
   SpriteIcon,
@@ -36,51 +36,222 @@ export function sanitizeThemeChoice(value: unknown): ThemeChoice {
     : 'system';
 }
 
+interface ThemeChoiceSubscription {
+  readonly callback: () => void;
+}
+
+const themeSubscribers = new Set<ThemeChoiceSubscription>();
+let boundThemeWindow: Window | null = null;
+let stopFollowingSystemTheme: (() => void) | null = null;
+let themeStoreChoice: ThemeChoice | null = null;
+
+function notifyThemeSubscribers(): void {
+  const snapshot = Array.from(themeSubscribers);
+  for (let i = 0; i < snapshot.length; i += 1) {
+    const subscription = snapshot[i]!;
+    if (!themeSubscribers.has(subscription)) continue;
+    try {
+      subscription.callback();
+    } catch {
+      // Isolate subscriber errors so remaining controls stay synchronized.
+    }
+  }
+}
+
+function handleThemeChangeEvent(event: Event): void {
+  if (boundThemeWindow === null || themeSubscribers.size === 0) return;
+  let detail: unknown;
+  try {
+    detail = (event as CustomEvent<unknown>).detail;
+  } catch {
+    return;
+  }
+  const next = sanitizeThemeChoice(detail);
+  themeStoreChoice = next;
+  notifyThemeSubscribers();
+}
+
+function handleThemeStorageEvent(event: Event): void {
+  if (boundThemeWindow === null || themeSubscribers.size === 0) return;
+  let storageKey: string | null | undefined;
+  try {
+    if (event && typeof event === 'object' && 'key' in event) {
+      storageKey = (event as StorageEvent).key;
+    }
+  } catch {
+    return;
+  }
+  if (storageKey !== THEME_STORAGE_KEY && storageKey !== null) {
+    return;
+  }
+  const next = sanitizeThemeChoice(readThemeChoice());
+  applyThemeChoice(next);
+  // Keep subscribers synchronized even if CustomEvent/dispatchEvent was blocked.
+  if (
+    boundThemeWindow !== null &&
+    themeSubscribers.size > 0 &&
+    themeStoreChoice !== next
+  ) {
+    themeStoreChoice = next;
+    notifyThemeSubscribers();
+  }
+}
+
+function ensureInitialThemeAttribute(choice: ThemeChoice): void {
+  // A 404 is served as Next's error shell and its <head> script, inserted
+  // by React, never runs: set the theme here, after the first paint.
+  try {
+    if (typeof document === 'undefined' || document === null) return;
+    const root = document.documentElement;
+    if (root && !root.hasAttribute(THEME_ATTRIBUTE)) {
+      root.setAttribute(THEME_ATTRIBUTE, resolveTheme(choice));
+    }
+  } catch {
+    // Ignore detached DOM or throwing DOM access.
+  }
+}
+
+function detachThemeStoreListeners(): void {
+  const targetWindow = boundThemeWindow;
+  const stopFollowing = stopFollowingSystemTheme;
+  boundThemeWindow = null;
+  stopFollowingSystemTheme = null;
+  themeStoreChoice = null;
+  if (targetWindow) {
+    try {
+      targetWindow.removeEventListener(
+        THEME_CHANGE_EVENT,
+        handleThemeChangeEvent
+      );
+    } catch {
+      // Ignore cleanup errors.
+    }
+    try {
+      targetWindow.removeEventListener('storage', handleThemeStorageEvent);
+    } catch {
+      // Ignore cleanup errors.
+    }
+  }
+  if (stopFollowing) {
+    try {
+      stopFollowing();
+    } catch {
+      // Ignore matchMedia cleanup errors.
+    }
+  }
+}
+
+function attachThemeStoreListeners(targetWindow: Window): boolean {
+  if (boundThemeWindow === targetWindow && themeStoreChoice !== null) {
+    return true;
+  }
+  if (boundThemeWindow !== null) {
+    detachThemeStoreListeners();
+    themeSubscribers.clear();
+  }
+  const initialChoice = sanitizeThemeChoice(readThemeChoice());
+  ensureInitialThemeAttribute(initialChoice);
+  let changeAttached = false;
+  let storageAttached = false;
+  try {
+    targetWindow.addEventListener(THEME_CHANGE_EVENT, handleThemeChangeEvent);
+    changeAttached = true;
+    targetWindow.addEventListener('storage', handleThemeStorageEvent);
+    storageAttached = true;
+    themeStoreChoice = initialChoice;
+    stopFollowingSystemTheme = followSystemTheme(
+      () => themeStoreChoice ?? 'system'
+    );
+    boundThemeWindow = targetWindow;
+    return true;
+  } catch {
+    if (storageAttached) {
+      try {
+        targetWindow.removeEventListener('storage', handleThemeStorageEvent);
+      } catch {
+        // Ignore rollback cleanup errors.
+      }
+    }
+    if (changeAttached) {
+      try {
+        targetWindow.removeEventListener(
+          THEME_CHANGE_EVENT,
+          handleThemeChangeEvent
+        );
+      } catch {
+        // Ignore rollback cleanup errors.
+      }
+    }
+    themeStoreChoice = null;
+    stopFollowingSystemTheme = null;
+    boundThemeWindow = null;
+    return false;
+  }
+}
+
+/** Server snapshot stays null so initial hydration matches SSR HTML (DOS/Rate#1435). */
+export function getThemeChoiceServerSnapshot(): ThemeChoice | null {
+  return null;
+}
+
+/** Current client snapshot; null before the first subscriber mounts or after teardown. */
+export function getThemeChoiceSnapshot(): ThemeChoice | null {
+  return themeStoreChoice;
+}
+
+/**
+ * Ref-counted singleton theme store shared across ThemeCycleButton and
+ * ThemeToggle: reads localStorage once and registers a single set of window
+ * and matchMedia listeners until the last subscriber unmounts.
+ */
+export function subscribeThemeChoice(callback: () => void): () => void {
+  if (
+    typeof window === 'undefined' ||
+    window === null ||
+    typeof callback !== 'function'
+  ) {
+    return () => {};
+  }
+  const targetWindow = window;
+  if (!attachThemeStoreListeners(targetWindow)) {
+    return () => {};
+  }
+  const subscription: ThemeChoiceSubscription = { callback };
+  themeSubscribers.add(subscription);
+  let active = true;
+  return () => {
+    if (!active) return;
+    active = false;
+    themeSubscribers.delete(subscription);
+    if (themeSubscribers.size === 0 && boundThemeWindow === targetWindow) {
+      detachThemeStoreListeners();
+    }
+  };
+}
+
 /**
  * The stored choice, read after mount: the server HTML knows no choice, so
  * the first client render must match it (DOS/Rate#1435). Also follows an OS
  * change while the choice is "system".
  */
 function useThemeChoice() {
-  const [choice, setChoice] = useState<ThemeChoice | null>(null);
-  // The choice as this page knows it, also when storage is blocked.
-  const current = useRef<ThemeChoice>('system');
-  useEffect(() => {
-    current.current = sanitizeThemeChoice(readThemeChoice());
-    setChoice(current.current);
-    // A 404 is served as Next's error shell and its <head> script, inserted
-    // by React, never runs: set the theme here, after the first paint.
-    try {
-      const root = document.documentElement;
-      if (root && !root.hasAttribute(THEME_ATTRIBUTE)) {
-        root.setAttribute(THEME_ATTRIBUTE, resolveTheme(current.current));
-      }
-    } catch {
-      // Ignore detached DOM or throwing DOM access.
+  const choice = useSyncExternalStore(
+    subscribeThemeChoice,
+    getThemeChoiceSnapshot,
+    getThemeChoiceServerSnapshot
+  );
+  const choose = (next: ThemeChoice) => {
+    const safe = sanitizeThemeChoice(next);
+    applyThemeChoice(safe);
+    if (
+      boundThemeWindow !== null &&
+      themeSubscribers.size > 0 &&
+      themeStoreChoice !== safe
+    ) {
+      themeStoreChoice = safe;
+      notifyThemeSubscribers();
     }
-    // The desktop and phone controls are both mounted, and another tab may
-    // choose too: each control follows every change.
-    const onChange = (event: Event) => {
-      const next = sanitizeThemeChoice((event as CustomEvent<unknown>).detail);
-      current.current = next;
-      setChoice(next);
-    };
-    const onStorage = (event: StorageEvent) => {
-      if (event.key === THEME_STORAGE_KEY) {
-        applyThemeChoice(sanitizeThemeChoice(readThemeChoice()));
-      }
-    };
-    window.addEventListener(THEME_CHANGE_EVENT, onChange);
-    window.addEventListener('storage', onStorage);
-    const stopFollowing = followSystemTheme(() => current.current);
-    return () => {
-      window.removeEventListener(THEME_CHANGE_EVENT, onChange);
-      window.removeEventListener('storage', onStorage);
-      stopFollowing();
-    };
-  }, []);
-  const choose = (next: ThemeChoice) =>
-    applyThemeChoice(sanitizeThemeChoice(next));
+  };
   return [choice, choose] as const;
 }
 

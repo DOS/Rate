@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import Module from 'node:module';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -10,6 +11,7 @@ import ContentText, { sanitizeContentText } from '../ContentText';
 import ExportMenu, { sanitizeExportLabel } from '../ExportMenu';
 import InfoTip, { sanitizeInfoTipText } from '../InfoTip';
 import {
+  attachLocaleSwitcherOutsideClick,
   formatSwitcherAriaLabel,
   getSwitcherShortCode,
   sanitizeSwitcherLocale,
@@ -19,8 +21,17 @@ import {
 import SpecText, { sanitizeSpecText } from '../SpecText';
 import ThemeToggle, {
   ThemeCycleButton,
+  getThemeChoiceServerSnapshot,
+  getThemeChoiceSnapshot,
   sanitizeThemeChoice,
+  subscribeThemeChoice,
 } from '../ThemeToggle';
+import {
+  applyThemeChoice,
+  THEME_ATTRIBUTE,
+  THEME_CHANGE_EVENT,
+  THEME_STORAGE_KEY,
+} from '@/lib/theme';
 
 const catalogs = { vi: viMessages, en: enMessages } as const;
 
@@ -133,6 +144,121 @@ function testLocaleSwitcherGuards(): void {
     formatSwitcherAriaLabel(undefined as unknown as string, 'VI'),
     'VI'
   );
+
+  // DOS/Rate#4062: LocaleSwitcher attaches 0 document mousedown listeners while
+  // closed and attaches/detaches cleanly on open/close.
+  const originalDocument = globalThis.document;
+  try {
+    const docListeners = new Map<string, Set<EventListener>>();
+    let docAddCount = 0;
+    let docRemoveCount = 0;
+    (globalThis as unknown as { document: unknown }).document = {
+      addEventListener(type: string, listener: EventListener) {
+        docAddCount += 1;
+        let bucket = docListeners.get(type);
+        if (!bucket) {
+          bucket = new Set();
+          docListeners.set(type, bucket);
+        }
+        bucket.add(listener);
+      },
+      removeEventListener(type: string, listener: EventListener) {
+        docRemoveCount += 1;
+        docListeners.get(type)?.delete(listener);
+      },
+    };
+
+    const insideNode = {} as Node;
+    const outsideNode = {} as Node;
+    const container = {
+      contains: (target: Node | null) => target === insideNode,
+    } as unknown as Node;
+
+    let outsideClicks = 0;
+    const closedCleanup = attachLocaleSwitcherOutsideClick(
+      false,
+      () => container,
+      () => {
+        outsideClicks += 1;
+      }
+    );
+    assert.equal(
+      docAddCount,
+      0,
+      'Closed LocaleSwitcher must attach 0 document mousedown listeners'
+    );
+    assert.equal(docListeners.get('mousedown')?.size ?? 0, 0);
+    assert.doesNotThrow(() => closedCleanup());
+
+    const openCleanup = attachLocaleSwitcherOutsideClick(
+      true,
+      () => container,
+      () => {
+        outsideClicks += 1;
+      }
+    );
+    assert.equal(docAddCount, 1);
+    assert.equal(
+      docListeners.get('mousedown')?.size ?? 0,
+      1,
+      'Open LocaleSwitcher attaches 1 document mousedown listener'
+    );
+    const handler = Array.from(docListeners.get('mousedown') ?? [])[0];
+    assert.equal(typeof handler, 'function');
+    handler?.({ target: insideNode } as unknown as MouseEvent);
+    assert.equal(outsideClicks, 0, 'Click inside dropdown keeps switcher open');
+    handler?.({ target: outsideNode } as unknown as MouseEvent);
+    assert.equal(
+      outsideClicks,
+      1,
+      'Click outside dropdown closes open switcher'
+    );
+
+    openCleanup();
+    assert.equal(docRemoveCount, 1);
+    assert.equal(
+      docListeners.get('mousedown')?.size ?? 0,
+      0,
+      'Closing LocaleSwitcher detaches document mousedown listener cleanly'
+    );
+
+    // Throwing document listener methods must not crash.
+    (globalThis as unknown as { document: unknown }).document = {
+      addEventListener() {
+        throw new Error('blocked addEventListener');
+      },
+      removeEventListener() {
+        throw new Error('blocked removeEventListener');
+      },
+    };
+    const fallbackCleanup = attachLocaleSwitcherOutsideClick(
+      true,
+      () => container,
+      () => {}
+    );
+    assert.doesNotThrow(() => fallbackCleanup());
+  } finally {
+    if (originalDocument === undefined) {
+      delete (globalThis as { document?: Document }).document;
+    } else {
+      (globalThis as { document: Document }).document = originalDocument;
+    }
+  }
+
+  const localeSwitcherSource = readFileSync(
+    new URL('../LocaleSwitcher.tsx', import.meta.url),
+    'utf8'
+  );
+  assert.match(
+    localeSwitcherSource,
+    /useEffect\(\(\)\s*=>\s*\{\s*if\s*\(!isOpen\)\s*return;\s*return\s+attachLocaleSwitcherOutsideClick\(/,
+    'LocaleSwitcher gates its document mousedown effect on if (!isOpen) return'
+  );
+  assert.doesNotMatch(
+    localeSwitcherSource,
+    /document\.addEventListener\(\s*['"]mousedown['"][\s\S]{0,200}\},\s*\[\s*\]\s*\)/,
+    'LocaleSwitcher must not register an ungated document mousedown listener on mount'
+  );
 }
 
 function testThemeToggleGuards(): void {
@@ -145,15 +271,453 @@ function testThemeToggleGuards(): void {
   assert.equal(sanitizeThemeChoice(null), 'system');
   assert.equal(sanitizeThemeChoice(42), 'system');
 
+  // Hydration parity (DOS/Rate#1435): server and pre-mount snapshots are null.
+  assert.equal(getThemeChoiceServerSnapshot(), null);
+  assert.equal(getThemeChoiceSnapshot(), null);
+
   const toggleHtml = renderIntl('en', React.createElement(ThemeToggle));
   assertCleanOutput(toggleHtml, 'ThemeToggle');
   assert.match(toggleHtml, /data-theme-choice="light"/);
   assert.match(toggleHtml, /data-theme-choice="dark"/);
   assert.match(toggleHtml, /data-theme-choice="system"/);
+  assert.doesNotMatch(toggleHtml, /is-active/);
+  assert.doesNotMatch(toggleHtml, /aria-pressed="true"/);
 
   const cycleHtml = renderIntl('en', React.createElement(ThemeCycleButton));
   assertCleanOutput(cycleHtml, 'ThemeCycleButton');
   assert.match(cycleHtml, /data-testid="theme-cycle"/);
+  assert.doesNotMatch(cycleHtml, /data-theme-choice=/);
+
+  // DOS/Rate#4062: ref-counted singleton theme store shares 1 readThemeChoice()
+  // read and 1 listener set across dual mounts (ThemeCycleButton + ThemeToggle),
+  // invokes applyThemeChoice at most once per cross-tab storage event, and
+  // detaches cleanly when the last subscriber unmounts.
+  const originalWindowDesc = Object.getOwnPropertyDescriptor(
+    globalThis,
+    'window'
+  );
+  const originalDocumentDesc = Object.getOwnPropertyDescriptor(
+    globalThis,
+    'document'
+  );
+  try {
+    const storageMap = new Map<string, string>([[THEME_STORAGE_KEY, 'dark']]);
+    let getItemCount = 0;
+    let setItemCount = 0;
+    let removeItemCount = 0;
+    let windowAddCount = 0;
+    let windowRemoveCount = 0;
+    let themeChangeDispatchCount = 0;
+    const windowListeners = new Map<string, Set<EventListener>>();
+
+    let mediaMatches = false;
+    let mediaAddCount = 0;
+    let mediaRemoveCount = 0;
+    const mediaListeners = new Set<() => void>();
+    const mediaQuery = {
+      get matches() {
+        return mediaMatches;
+      },
+      addEventListener(type: string, listener: () => void) {
+        if (type === 'change') {
+          mediaAddCount += 1;
+          mediaListeners.add(listener);
+        }
+      },
+      removeEventListener(type: string, listener: () => void) {
+        if (type === 'change') {
+          mediaRemoveCount += 1;
+          mediaListeners.delete(listener);
+        }
+      },
+    };
+
+    const htmlAttrs = new Map<string, string>();
+    let setAttrCount = 0;
+    const mockDocument = {
+      documentElement: {
+        hasAttribute: (name: string) => htmlAttrs.has(name),
+        setAttribute: (name: string, value: string) => {
+          setAttrCount += 1;
+          htmlAttrs.set(name, value);
+        },
+        getAttribute: (name: string) => htmlAttrs.get(name) ?? null,
+      },
+    };
+
+    const mockWindow = {
+      localStorage: {
+        getItem(key: string) {
+          getItemCount += 1;
+          return storageMap.get(key) ?? null;
+        },
+        setItem(key: string, value: string) {
+          setItemCount += 1;
+          storageMap.set(key, value);
+        },
+        removeItem(key: string) {
+          removeItemCount += 1;
+          storageMap.delete(key);
+        },
+      },
+      matchMedia: () => mediaQuery,
+      addEventListener(type: string, listener: EventListener) {
+        windowAddCount += 1;
+        let bucket = windowListeners.get(type);
+        if (!bucket) {
+          bucket = new Set();
+          windowListeners.set(type, bucket);
+        }
+        bucket.add(listener);
+      },
+      removeEventListener(type: string, listener: EventListener) {
+        windowRemoveCount += 1;
+        windowListeners.get(type)?.delete(listener);
+      },
+      dispatchEvent(event: Event) {
+        if (event.type === THEME_CHANGE_EVENT) {
+          themeChangeDispatchCount += 1;
+        }
+        const listeners = Array.from(windowListeners.get(event.type) ?? []);
+        for (const listener of listeners) {
+          listener(event);
+        }
+        return true;
+      },
+    };
+
+    Object.defineProperty(globalThis, 'window', {
+      value: mockWindow,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(globalThis, 'document', {
+      value: mockDocument,
+      configurable: true,
+      writable: true,
+    });
+
+    let cycleNotifications = 0;
+    let toggleNotifications = 0;
+
+    // First mount (ThemeCycleButton): 0 -> 1 initializes singleton store.
+    const unsubCycle = subscribeThemeChoice(() => {
+      cycleNotifications += 1;
+    });
+    assert.equal(getThemeChoiceSnapshot(), 'dark');
+    assert.equal(getItemCount, 1, 'First mount reads localStorage once');
+    assert.equal(
+      htmlAttrs.get(THEME_ATTRIBUTE),
+      'dark',
+      'First mount fills missing 404 fallback data-bs-theme attribute'
+    );
+    assert.equal(setAttrCount, 1);
+    assert.equal(windowListeners.get(THEME_CHANGE_EVENT)?.size ?? 0, 1);
+    assert.equal(windowListeners.get('storage')?.size ?? 0, 1);
+    assert.equal(mediaListeners.size, 1);
+    assert.equal(windowAddCount, 2);
+    assert.equal(mediaAddCount, 1);
+
+    // Second mount (ThemeToggle): 1 -> 2 shares singleton without extra reads/listeners.
+    const unsubToggle = subscribeThemeChoice(() => {
+      toggleNotifications += 1;
+    });
+    assert.equal(getThemeChoiceSnapshot(), 'dark');
+    assert.equal(
+      getItemCount,
+      1,
+      'Dual mount must share the single readThemeChoice() read'
+    );
+    assert.equal(setAttrCount, 1);
+    assert.equal(windowListeners.get(THEME_CHANGE_EVENT)?.size ?? 0, 1);
+    assert.equal(windowListeners.get('storage')?.size ?? 0, 1);
+    assert.equal(mediaListeners.size, 1);
+    assert.equal(windowAddCount, 2);
+    assert.equal(mediaAddCount, 1);
+
+    // Same-tab change notifies both mounted controls once.
+    applyThemeChoice('light');
+    assert.equal(getThemeChoiceSnapshot(), 'light');
+    assert.equal(htmlAttrs.get(THEME_ATTRIBUTE), 'light');
+    assert.equal(cycleNotifications, 1);
+    assert.equal(toggleNotifications, 1);
+    assert.equal(themeChangeDispatchCount, 1);
+
+    // Unrelated cross-tab storage key is ignored completely.
+    const getItemBeforeUnrelated = getItemCount;
+    const setAttrBeforeUnrelated = setAttrCount;
+    const dispatchBeforeUnrelated = themeChangeDispatchCount;
+    mockWindow.dispatchEvent({
+      type: 'storage',
+      key: 'unrelated-key',
+    } as unknown as Event);
+    assert.equal(getItemCount, getItemBeforeUnrelated);
+    assert.equal(setAttrCount, setAttrBeforeUnrelated);
+    assert.equal(themeChangeDispatchCount, dispatchBeforeUnrelated);
+    assert.equal(cycleNotifications, 1);
+    assert.equal(toggleNotifications, 1);
+
+    // Cross-tab storage update for THEME_STORAGE_KEY invokes applyThemeChoice once.
+    storageMap.delete(THEME_STORAGE_KEY);
+    const setAttrBeforeCrossTab = setAttrCount;
+    const removeBeforeCrossTab = removeItemCount;
+    const dispatchBeforeCrossTab = themeChangeDispatchCount;
+    mockWindow.dispatchEvent({
+      type: 'storage',
+      key: THEME_STORAGE_KEY,
+    } as unknown as Event);
+    assert.equal(getThemeChoiceSnapshot(), 'system');
+    assert.equal(
+      setAttrCount - setAttrBeforeCrossTab,
+      1,
+      'Cross-tab storage event updates data-bs-theme once'
+    );
+    assert.equal(
+      removeItemCount - removeBeforeCrossTab,
+      1,
+      'Cross-tab storage event invokes applyThemeChoice at most once'
+    );
+    assert.equal(
+      themeChangeDispatchCount - dispatchBeforeCrossTab,
+      1,
+      'Cross-tab storage event dispatches THEME_CHANGE_EVENT once'
+    );
+    assert.equal(cycleNotifications, 2);
+    assert.equal(toggleNotifications, 2);
+
+    // OS matchMedia change updates data-bs-theme via the single shared listener.
+    mediaMatches = true;
+    const setAttrBeforeMedia = setAttrCount;
+    for (const listener of Array.from(mediaListeners)) {
+      listener();
+    }
+    assert.equal(htmlAttrs.get(THEME_ATTRIBUTE), 'dark');
+    assert.equal(setAttrCount - setAttrBeforeMedia, 1);
+
+    // Cross-tab localStorage.clear() (key === null) resets choice to system once.
+    applyThemeChoice('light');
+    assert.equal(getThemeChoiceSnapshot(), 'light');
+    storageMap.clear();
+    const dispatchBeforeClear = themeChangeDispatchCount;
+    mockWindow.dispatchEvent({
+      type: 'storage',
+      key: null,
+    } as unknown as Event);
+    assert.equal(getThemeChoiceSnapshot(), 'system');
+    assert.equal(themeChangeDispatchCount - dispatchBeforeClear, 1);
+
+    // Same-value cross-tab storage event invokes applyThemeChoice once with no double notification.
+    const setAttrBeforeSameValue = setAttrCount;
+    const dispatchBeforeSameValue = themeChangeDispatchCount;
+    const cycleBeforeSameValue = cycleNotifications;
+    const toggleBeforeSameValue = toggleNotifications;
+    mockWindow.dispatchEvent({
+      type: 'storage',
+      key: THEME_STORAGE_KEY,
+    } as unknown as Event);
+    assert.equal(getThemeChoiceSnapshot(), 'system');
+    assert.equal(setAttrCount - setAttrBeforeSameValue, 1);
+    assert.equal(themeChangeDispatchCount - dispatchBeforeSameValue, 1);
+    assert.equal(cycleNotifications - cycleBeforeSameValue, 1);
+    assert.equal(toggleNotifications - toggleBeforeSameValue, 1);
+
+    // Subscriber error isolation and re-entrant unsubscribe during notification.
+    let badCalls = 0;
+    let skippedSiblingCalls = 0;
+    let unsubSkippedSibling: (() => void) | null = null;
+    const unsubBad = subscribeThemeChoice(() => {
+      badCalls += 1;
+      unsubSkippedSibling?.();
+      throw new Error('subscriber failure');
+    });
+    unsubSkippedSibling = subscribeThemeChoice(() => {
+      skippedSiblingCalls += 1;
+    });
+    const cycleBeforeThrow = cycleNotifications;
+    const toggleBeforeThrow = toggleNotifications;
+    applyThemeChoice('dark');
+    assert.equal(badCalls, 1);
+    assert.equal(
+      skippedSiblingCalls,
+      0,
+      'Sibling unsubscribed re-entrantly during notification must be skipped'
+    );
+    assert.equal(cycleNotifications, cycleBeforeThrow + 1);
+    assert.equal(toggleNotifications, toggleBeforeThrow + 1);
+    assert.equal(setItemCount >= 1, true);
+
+    // Partial unmount keeps listeners attached; double-unsubscribe is idempotent.
+    unsubCycle();
+    unsubCycle();
+    unsubBad();
+    assert.equal(windowListeners.get(THEME_CHANGE_EVENT)?.size ?? 0, 1);
+    assert.equal(windowListeners.get('storage')?.size ?? 0, 1);
+    assert.equal(mediaListeners.size, 1);
+    assert.equal(getThemeChoiceSnapshot(), 'dark');
+
+    // Final unmount (1 -> 0) detaches all window + matchMedia listeners cleanly.
+    unsubToggle();
+    assert.equal(windowListeners.get(THEME_CHANGE_EVENT)?.size ?? 0, 0);
+    assert.equal(windowListeners.get('storage')?.size ?? 0, 0);
+    assert.equal(mediaListeners.size, 0);
+    assert.equal(windowRemoveCount, 2);
+    assert.equal(mediaRemoveCount, 1);
+    assert.equal(
+      getThemeChoiceSnapshot(),
+      null,
+      'Snapshot resets to null after final subscriber unmounts'
+    );
+
+    // Remount after full teardown re-reads fresh storage and re-attaches cleanly.
+    storageMap.set(THEME_STORAGE_KEY, 'light');
+    const unsubRemount = subscribeThemeChoice(() => {});
+    assert.equal(getThemeChoiceSnapshot(), 'light');
+    assert.equal(windowListeners.get(THEME_CHANGE_EVENT)?.size ?? 0, 1);
+    assert.equal(windowListeners.get('storage')?.size ?? 0, 1);
+    assert.equal(mediaListeners.size, 1);
+    unsubRemount();
+    assert.equal(windowListeners.get(THEME_CHANGE_EVENT)?.size ?? 0, 0);
+    assert.equal(windowListeners.get('storage')?.size ?? 0, 0);
+    assert.equal(mediaListeners.size, 0);
+    assert.equal(getThemeChoiceSnapshot(), null);
+
+    // Blocked dispatchEvent fallback on cross-tab storage event still updates snapshot and notifies.
+    {
+      const blockedListeners = new Map<string, EventListener>();
+      let blockedNotified = 0;
+      storageMap.set(THEME_STORAGE_KEY, 'light');
+      Object.defineProperty(globalThis, 'window', {
+        value: {
+          localStorage: mockWindow.localStorage,
+          matchMedia: () => mediaQuery,
+          addEventListener(type: string, listener: EventListener) {
+            blockedListeners.set(type, listener);
+          },
+          removeEventListener(type: string) {
+            blockedListeners.delete(type);
+          },
+          dispatchEvent() {
+            throw new Error('blocked dispatchEvent');
+          },
+        },
+        configurable: true,
+        writable: true,
+      });
+      const unsubBlocked = subscribeThemeChoice(() => {
+        blockedNotified += 1;
+      });
+      assert.equal(getThemeChoiceSnapshot(), 'light');
+      storageMap.set(THEME_STORAGE_KEY, 'dark');
+      blockedListeners.get('storage')?.({
+        type: 'storage',
+        key: THEME_STORAGE_KEY,
+      } as unknown as Event);
+      assert.equal(getThemeChoiceSnapshot(), 'dark');
+      assert.equal(blockedNotified, 1);
+      unsubBlocked();
+      assert.equal(getThemeChoiceSnapshot(), null);
+    }
+
+    // Orphaned listeners left behind when removeEventListener throws must stay inert after teardown.
+    {
+      const orphanedListeners = new Map<string, EventListener>();
+      storageMap.set(THEME_STORAGE_KEY, 'dark');
+      Object.defineProperty(globalThis, 'window', {
+        value: {
+          localStorage: mockWindow.localStorage,
+          matchMedia: () => mediaQuery,
+          addEventListener(type: string, listener: EventListener) {
+            orphanedListeners.set(type, listener);
+          },
+          removeEventListener() {
+            throw new Error('blocked removeEventListener');
+          },
+          dispatchEvent: () => true,
+        },
+        configurable: true,
+        writable: true,
+      });
+      const unsubOrphan = subscribeThemeChoice(() => {});
+      assert.equal(getThemeChoiceSnapshot(), 'dark');
+      unsubOrphan();
+      assert.equal(getThemeChoiceSnapshot(), null);
+      const setAttrBeforeOrphan = setAttrCount;
+      orphanedListeners.get(THEME_CHANGE_EVENT)?.({
+        type: THEME_CHANGE_EVENT,
+        detail: 'light',
+      } as unknown as Event);
+      orphanedListeners.get('storage')?.({
+        type: 'storage',
+        key: THEME_STORAGE_KEY,
+      } as unknown as Event);
+      assert.equal(
+        getThemeChoiceSnapshot(),
+        null,
+        'Orphaned listener must not resurrect snapshot state after teardown'
+      );
+      assert.equal(
+        setAttrCount,
+        setAttrBeforeOrphan,
+        'Orphaned storage listener must not invoke applyThemeChoice after teardown'
+      );
+    }
+
+    // Null window returns a safe noop without side effects.
+    Object.defineProperty(globalThis, 'window', {
+      value: null,
+      configurable: true,
+      writable: true,
+    });
+    const nullWindowUnsub = subscribeThemeChoice(() => {});
+    assert.doesNotThrow(() => nullWindowUnsub());
+    assert.equal(getThemeChoiceSnapshot(), null);
+
+    // Atomic rollback if second window.addEventListener throws.
+    let partialRemoved = 0;
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        localStorage: mockWindow.localStorage,
+        matchMedia: () => mediaQuery,
+        addEventListener(type: string) {
+          if (type === 'storage') {
+            throw new Error('blocked storage listener');
+          }
+        },
+        removeEventListener(type: string) {
+          if (type === THEME_CHANGE_EVENT) {
+            partialRemoved += 1;
+          }
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+    const failedUnsub = subscribeThemeChoice(() => {});
+    assert.equal(partialRemoved, 1);
+    assert.equal(getThemeChoiceSnapshot(), null);
+    assert.doesNotThrow(() => failedUnsub());
+  } finally {
+    if (originalWindowDesc) {
+      Object.defineProperty(globalThis, 'window', originalWindowDesc);
+    } else {
+      delete (globalThis as { window?: unknown }).window;
+    }
+    if (originalDocumentDesc) {
+      Object.defineProperty(globalThis, 'document', originalDocumentDesc);
+    } else {
+      delete (globalThis as { document?: unknown }).document;
+    }
+  }
+
+  const themeToggleSource = readFileSync(
+    new URL('../ThemeToggle.tsx', import.meta.url),
+    'utf8'
+  );
+  assert.match(
+    themeToggleSource,
+    /useSyncExternalStore\(\s*subscribeThemeChoice,\s*getThemeChoiceSnapshot,\s*getThemeChoiceServerSnapshot\s*\)/,
+    'ThemeToggle uses useSyncExternalStore backed by the singleton theme store'
+  );
 }
 
 function testInfoTipGuards(): void {

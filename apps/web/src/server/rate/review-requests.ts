@@ -348,6 +348,7 @@ export interface ListReviewRequestsResult {
   readonly totalOpenCount: number;
   readonly topRespondents: readonly PublicReviewerProfileSummary[];
   readonly schemaReady: boolean;
+  readonly degraded: boolean;
   readonly sort: ReviewRequestSort;
 }
 
@@ -983,6 +984,7 @@ export async function listReviewRequests(
       totalOpenCount: 0,
       topRespondents: [],
       schemaReady: false,
+      degraded: true,
       sort,
     };
   }
@@ -1015,15 +1017,37 @@ export async function listReviewRequests(
 
     const [listRes, openCountRes, topRes] = await Promise.all([
       query.limit(limit),
-      client
-        .from('review_requests')
-        .select('id', { count: 'exact', head: true })
-        .eq('status', 'open'),
-      client
-        .from('reviewer_profiles')
-        .select(REVIEWER_PROFILE_PUBLIC_COLUMNS)
-        .order('level', { ascending: false })
-        .limit(5),
+      Promise.resolve()
+        .then(() =>
+          client
+            .from('review_requests')
+            .select('id', { count: 'exact', head: true })
+            .eq('status', 'open')
+        )
+        .catch((err): PostgrestLikeResult => ({
+          data: null,
+          error: {
+            code: 'AUX_QUERY_THREW',
+            message: err instanceof Error ? err.message : String(err),
+          },
+          count: null,
+        })),
+      Promise.resolve()
+        .then(() =>
+          client
+            .from('reviewer_profiles')
+            .select(REVIEWER_PROFILE_PUBLIC_COLUMNS)
+            .order('level', { ascending: false })
+            .limit(5)
+        )
+        .catch((err): PostgrestLikeResult => ({
+          data: null,
+          error: {
+            code: 'AUX_QUERY_THREW',
+            message: err instanceof Error ? err.message : String(err),
+          },
+          count: null,
+        })),
     ]);
 
     if (listRes.error) {
@@ -1034,6 +1058,7 @@ export async function listReviewRequests(
           totalOpenCount: 0,
           topRespondents: [],
           schemaReady: false,
+          degraded: true,
           sort,
         };
       }
@@ -1046,9 +1071,12 @@ export async function listReviewRequests(
         totalOpenCount: 0,
         topRespondents: [],
         schemaReady: false,
+        degraded: true,
         sort,
       };
     }
+
+    let degraded = false;
 
     const rawRows = Array.isArray(listRes.data) ? listRes.data : [];
     const profileIds = Array.from(
@@ -1072,7 +1100,15 @@ export async function listReviewRequests(
     const profilesById = new Map<string, PublicReviewerProfileSummary>();
 
     const topRespondents: PublicReviewerProfileSummary[] = [];
-    if (!topRes.error && Array.isArray(topRes.data)) {
+    if (topRes.error) {
+      degraded = true;
+      log.warn('listReviewRequests topRespondents query error', {
+        code: topRes.error.code,
+        ...(topRes.error.code === 'AUX_QUERY_THREW'
+          ? { error: topRes.error.message }
+          : {}),
+      });
+    } else if (Array.isArray(topRes.data)) {
       for (const rawProfile of topRes.data) {
         const prof = normalizeProfileRow(rawProfile);
         if (prof) {
@@ -1084,17 +1120,29 @@ export async function listReviewRequests(
 
     const missingProfileIds = profileIds.filter((id) => !profilesById.has(id));
     if (missingProfileIds.length > 0) {
-      const profRes = await client
-        .from('reviewer_profiles')
-        .select(REVIEWER_PROFILE_PUBLIC_COLUMNS)
-        .in('id', missingProfileIds);
-      if (!profRes.error && Array.isArray(profRes.data)) {
-        for (const rawProfile of profRes.data) {
-          const prof = normalizeProfileRow(rawProfile);
-          if (prof) {
-            profilesById.set(prof.id, prof);
+      try {
+        const profRes = await client
+          .from('reviewer_profiles')
+          .select(REVIEWER_PROFILE_PUBLIC_COLUMNS)
+          .in('id', missingProfileIds);
+        if (profRes.error) {
+          degraded = true;
+          log.warn('listReviewRequests requester profiles query error', {
+            code: profRes.error.code,
+          });
+        } else if (Array.isArray(profRes.data)) {
+          for (const rawProfile of profRes.data) {
+            const prof = normalizeProfileRow(rawProfile);
+            if (prof) {
+              profilesById.set(prof.id, prof);
+            }
           }
         }
+      } catch (err) {
+        degraded = true;
+        log.warn('listReviewRequests requester profiles query threw', {
+          error: err instanceof Error ? err.message : String(err),
+        });
       }
     }
 
@@ -1102,6 +1150,16 @@ export async function listReviewRequests(
     for (const rawRow of rawRows) {
       const item = normalizeRequestRow(rawRow, profilesById);
       if (item) requests.push(item);
+    }
+
+    if (openCountRes.error) {
+      degraded = true;
+      log.warn('listReviewRequests openCount query error', {
+        code: openCountRes.error.code,
+        ...(openCountRes.error.code === 'AUX_QUERY_THREW'
+          ? { error: openCountRes.error.message }
+          : {}),
+      });
     }
 
     const totalOpenCount =
@@ -1115,6 +1173,7 @@ export async function listReviewRequests(
       totalOpenCount,
       topRespondents,
       schemaReady: true,
+      degraded,
       sort,
     };
   } catch (err) {
@@ -1129,6 +1188,7 @@ export async function listReviewRequests(
       totalOpenCount: 0,
       topRespondents: [],
       schemaReady: false,
+      degraded: true,
       sort,
     };
   }

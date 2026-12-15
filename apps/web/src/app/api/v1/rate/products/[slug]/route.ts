@@ -440,7 +440,9 @@ export async function GET(request: NextRequest, context: RouteContext) {
       setOwnProperty(notFoundBody, 'code', 'NOT_FOUND');
       return NextResponse.json(notFoundBody, {
         status: 404,
-        headers: buildCorsHeaders(),
+        headers: buildCorsHeaders({
+          'Cache-Control': 'no-store',
+        }),
       });
     }
 

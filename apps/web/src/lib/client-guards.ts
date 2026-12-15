@@ -18,6 +18,13 @@ export const CONTROL_CHARS_RE = /\p{Cc}+/gu;
 export const HAS_CONTROL_CHAR_RE = /\p{Cc}/u;
 export const RADIX_PREFIX_RE = /^[+-]?0[xbo]/i;
 export const ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/;
+export const MAX_EXTERNAL_HTTP_URL_CODE_POINTS = 500;
+
+const IPV4_HOST_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+const PRIVATE_172_HOST_RE = /^172\.(?:1[6-9]|2\d|3[01])\./;
+const CGNAT_100_HOST_RE = /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./;
+const MULTICAST_OR_RESERVED_IPV4_RE = /^(?:22[4-9]|2[34]\d|25[0-5])\./;
+const TRAILING_DOTS_RE = /\.+$/;
 
 export function normalizeZero(value: number): number {
   return Object.is(value, -0) ? 0 : value;
@@ -156,4 +163,102 @@ export function parseSafeDecimalNumber(value: unknown): number | null {
   }
   const parsed = Number(trimmed);
   return Number.isFinite(parsed) ? normalizeZero(parsed) : null;
+}
+
+function countCodePoints(value: string): number {
+  let count = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      i + 1 < value.length &&
+      value.charCodeAt(i + 1) >= 0xdc00 &&
+      value.charCodeAt(i + 1) <= 0xdfff
+    ) {
+      i += 1;
+    }
+    count += 1;
+  }
+  return count;
+}
+
+/**
+ * Validate and normalize an external `http:`/`https:` URL for client-side
+ * rendering (`<a href>`, `<img src>`). Rejects non-strings, lone surrogates,
+ * control characters, embedded credentials (`user:pass@`), non-HTTP schemes,
+ * localhost/private/link-local/IPv6 hosts, and URLs exceeding `maxCodePoints`
+ * (default 500 code points). Pure and dependency-free (DOS/Rate#4064).
+ */
+export function safeExternalHttpUrl(
+  raw: unknown,
+  maxCodePoints = MAX_EXTERNAL_HTTP_URL_CODE_POINTS
+): string | null {
+  if (typeof raw !== 'string') return null;
+  const limit =
+    typeof maxCodePoints === 'number' &&
+    Number.isFinite(maxCodePoints) &&
+    maxCodePoints >= 1
+      ? Math.min(Math.floor(maxCodePoints), 4_096)
+      : MAX_EXTERNAL_HTTP_URL_CODE_POINTS;
+  if (raw.length === 0 || raw.length > Math.max(limit * 4, 4_096)) {
+    return null;
+  }
+  if (HAS_LONE_SURROGATE_RE.test(raw) || HAS_CONTROL_CHAR_RE.test(raw)) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return null;
+    }
+    if (parsed.username || parsed.password) {
+      return null;
+    }
+    const rawHost = parsed.hostname.toLowerCase();
+    if (rawHost.endsWith('..')) {
+      return null;
+    }
+    const host = rawHost.replace(TRAILING_DOTS_RE, '');
+    if (
+      !host ||
+      host.startsWith('.') ||
+      host.includes('..') ||
+      host === 'localhost' ||
+      host === 'localhost.localdomain' ||
+      host.endsWith('.local') ||
+      host.endsWith('.localdomain') ||
+      host.endsWith('.internal') ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.lan') ||
+      host.endsWith('.home.arpa') ||
+      host.startsWith('[') ||
+      host.includes(':') ||
+      !host.includes('.')
+    ) {
+      return null;
+    }
+    if (
+      IPV4_HOST_RE.test(host) &&
+      (host.startsWith('0.') ||
+        host.startsWith('127.') ||
+        host.startsWith('10.') ||
+        host.startsWith('192.168.') ||
+        host.startsWith('169.254.') ||
+        PRIVATE_172_HOST_RE.test(host) ||
+        CGNAT_100_HOST_RE.test(host) ||
+        MULTICAST_OR_RESERVED_IPV4_RE.test(host))
+    ) {
+      return null;
+    }
+    const normalized = parsed.toString();
+    if (countCodePoints(normalized) > limit) {
+      return null;
+    }
+    return normalized;
+  } catch {
+    return null;
+  }
 }

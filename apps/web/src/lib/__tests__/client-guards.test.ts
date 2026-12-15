@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   ARRAY_INDEX_RE,
   CONTROL_CHARS_RE,
   HAS_CONTROL_CHAR_RE,
   HAS_LONE_SURROGATE_RE,
   LONE_SURROGATE_RE,
+  MAX_EXTERNAL_HTTP_URL_CODE_POINTS,
   RADIX_PREFIX_RE,
   UNSAFE_OBJECT_KEYS,
   forEachOwnArrayEntry,
@@ -12,6 +16,7 @@ import {
   normalizeZero,
   parseSafeDecimalNumber,
   readSafeOwnProp,
+  safeExternalHttpUrl,
   safeIsArray,
   sanitizeInlineText,
   sliceUtf16Safe,
@@ -209,5 +214,203 @@ assert.equal(parseSafeDecimalNumber(false), null);
 assert.equal(parseSafeDecimalNumber(Symbol('1')), null);
 assert.equal(parseSafeDecimalNumber({ valueOf: () => 5 }), null);
 assert.equal(parseSafeDecimalNumber(revokedObj), null);
+
+// 9. safeExternalHttpUrl (DOS/Rate#4064)
+assert.equal(MAX_EXTERNAL_HTTP_URL_CODE_POINTS, 500);
+assert.equal(safeExternalHttpUrl('https://anker.vn'), 'https://anker.vn/');
+assert.equal(
+  safeExternalHttpUrl('  https://anker.vn/store?ref=rate#top  '),
+  'https://anker.vn/store?ref=rate#top'
+);
+assert.equal(
+  safeExternalHttpUrl('http://anker.vn/catalog?page=2'),
+  'http://anker.vn/catalog?page=2'
+);
+assert.equal(
+  safeExternalHttpUrl('https://www.rtings.com/phone/reviews/apple/iphone'),
+  'https://www.rtings.com/phone/reviews/apple/iphone'
+);
+// Public IPv4 outside private ranges and numeric-label public domains stay valid
+assert.equal(
+  safeExternalHttpUrl('https://172.15.0.1/item'),
+  'https://172.15.0.1/item'
+);
+assert.equal(
+  safeExternalHttpUrl('https://172.32.0.1/item'),
+  'https://172.32.0.1/item'
+);
+assert.equal(
+  safeExternalHttpUrl('https://0.gravatar.com/avatar/123'),
+  'https://0.gravatar.com/avatar/123'
+);
+assert.equal(
+  safeExternalHttpUrl('https://10.cdn.example.com/img.jpg'),
+  'https://10.cdn.example.com/img.jpg'
+);
+// Exact 500 code-point boundary passes; 501 rejects
+const exact500Url = `https://anker.vn/p/${'a'.repeat(500 - 'https://anker.vn/p/'.length)}`;
+assert.equal(exact500Url.length, 500);
+assert.equal(safeExternalHttpUrl(exact500Url), exact500Url);
+assert.equal(safeExternalHttpUrl(`${exact500Url}a`), null);
+// Astral surrogate pairs are percent-encoded by URL serialization and still counted accurately
+const emojiUrl = 'https://anker.vn/p/\uD83D\uDE00';
+assert.equal(safeExternalHttpUrl(emojiUrl), 'https://anker.vn/p/%F0%9F%98%80');
+assert.equal(
+  safeExternalHttpUrl(emojiUrl, 31),
+  'https://anker.vn/p/%F0%9F%98%80'
+);
+assert.equal(safeExternalHttpUrl(emojiUrl, 30), null);
+// Custom maxCodePoints bound and safe fallback on invalid/fractional < 1 limits
+assert.equal(safeExternalHttpUrl(`${exact500Url}a`, 2_048), `${exact500Url}a`);
+assert.equal(
+  safeExternalHttpUrl(`https://anker.vn/p/${'a'.repeat(2_100)}`, 2_048),
+  null
+);
+assert.equal(safeExternalHttpUrl(exact500Url, Number.NaN), exact500Url);
+assert.equal(safeExternalHttpUrl(exact500Url, 0.5), exact500Url);
+assert.equal(safeExternalHttpUrl(`${exact500Url}a`, -10), null);
+// Giant input rejected in O(1)
+assert.equal(
+  safeExternalHttpUrl(`https://anker.vn/${'a'.repeat(50_000)}`),
+  null
+);
+
+for (const unsafeUrl of [
+  null,
+  undefined,
+  123,
+  true,
+  Symbol('url'),
+  {},
+  [],
+  revokedObj,
+  '',
+  '   ',
+  '/relative/path',
+  '//evil.example/path',
+  'javascript:alert(1)',
+  'JAVASCRIPT:alert(1)',
+  '  javascript:alert(1)  ',
+  'java\tscript:alert(1)',
+  'java\nscript:alert(1)',
+  'java\u0000script:alert(1)',
+  'data:text/html,<script>alert(1)</script>',
+  'vbscript:msgbox(1)',
+  'blob:https://anker.vn/123',
+  'file:///etc/passwd',
+  'ftp://anker.vn/file.zip',
+  'mailto:test@anker.vn',
+  'https://anker.vn/store\u0000',
+  'https://anker.vn/store\u0007',
+  'https://anker.vn/store\r\nX-Test: 1',
+  'https://anker.vn/bad\uD800high',
+  'https://anker.vn/bad\uDC00low',
+  'https://user:pass@anker.vn/store',
+  'https://user@anker.vn/store',
+  'https://:pass@anker.vn/store',
+  'http://localhost/admin',
+  'http://localhost./admin',
+  'http://localhost:3000',
+  'http://localhost.localdomain/admin',
+  'http://sub.localhost/test',
+  'http://printer.local/status',
+  'http://host.localdomain/status',
+  'http://service.internal/metrics',
+  'http://router.lan/admin',
+  'http://nas.home.arpa/files',
+  'http://intranet/secret',
+  'http://0.0.0.0/',
+  'http://0.1.2.3/',
+  'http://127.0.0.1/',
+  'http://127.0.0.1./',
+  'http://127.1/',
+  'http://0177.0.0.1/',
+  'http://0177.0.0.1../',
+  'http://0x7f.0.0.1../',
+  'http://0x7f000001/',
+  'http://2130706433/',
+  'https://.example.com/',
+  'https://example..com/',
+  'http://10.0.0.1/',
+  'http://172.16.0.1/',
+  'http://172.31.255.255/',
+  'http://192.168.1.1/',
+  'http://169.254.169.254/latest/meta-data',
+  'http://100.64.0.1/',
+  'http://100.127.255.255/',
+  'http://224.0.0.1/',
+  'http://255.255.255.255/',
+  'http://[::1]/',
+  'http://[fe80::1]/',
+  'http://[fc00::1]/',
+  'http://[::ffff:127.0.0.1]/',
+] as const) {
+  assert.equal(
+    safeExternalHttpUrl(unsafeUrl),
+    null,
+    `Expected safeExternalHttpUrl(${typeof unsafeUrl === 'string' ? JSON.stringify(unsafeUrl) : typeof unsafeUrl}) to return null`
+  );
+}
+
+// 10. Source guards: client-guards stays dependency-free and all 5 shopper components wire safeExternalHttpUrl
+const here = dirname(fileURLToPath(import.meta.url));
+const webSrcDir = join(here, '..', '..');
+const clientGuardsSrc = readFileSync(
+  join(webSrcDir, 'lib/client-guards.ts'),
+  'utf8'
+);
+assert.equal(
+  /^\s*import\s/m.test(clientGuardsSrc),
+  false,
+  'client-guards.ts must remain dependency-free with zero imports'
+);
+
+const shopperTargets = [
+  {
+    rel: 'components/merchants/MerchantListingsOverflow.tsx',
+    expectedRel: 'rel="noopener noreferrer nofollow"',
+    forbiddenPatterns: [/href=\{item\.url\}/],
+  },
+  {
+    rel: 'components/product/PlaceGooglePhotos.tsx',
+    expectedRel: 'rel="noopener noreferrer nofollow"',
+    forbiddenPatterns: [/href=\{author\.url\}/, /href=\{mapsUri\}/],
+  },
+  {
+    rel: 'components/places/PlacePhotoInteractivePanel.tsx',
+    expectedRel: 'rel="noopener noreferrer nofollow"',
+    forbiddenPatterns: [/href=\{photo\.url\}/, /src=\{photo\.thumb_url\}/],
+  },
+  {
+    rel: 'components/reviewers/ReviewerProfileClient.tsx',
+    expectedRel: 'rel="noopener noreferrer nofollow"',
+    forbiddenPatterns: [/href=\{item\.sourceUrl\}/],
+  },
+  {
+    rel: 'components/deals/LiveCouponsSection.tsx',
+    expectedRel: 'rel="noopener noreferrer nofollow sponsored"',
+    forbiddenPatterns: [/href=\{coupon\.outboundUrl\}/],
+  },
+] as const;
+
+for (const target of shopperTargets) {
+  const src = readFileSync(join(webSrcDir, target.rel), 'utf8');
+  assert.ok(
+    src.includes("from '@/lib/client-guards'") &&
+      src.includes('safeExternalHttpUrl'),
+    `${target.rel} must import and invoke safeExternalHttpUrl from @/lib/client-guards`
+  );
+  assert.ok(
+    src.includes(target.expectedRel),
+    `${target.rel} must enforce ${target.expectedRel}`
+  );
+  for (const forbidden of target.forbiddenPatterns) {
+    assert.doesNotMatch(
+      src,
+      forbidden,
+      `${target.rel} must not render raw unsanitized URL matching ${forbidden}`
+    );
+  }
+}
 
 console.log('client-guards.test.ts passed');

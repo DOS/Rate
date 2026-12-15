@@ -277,6 +277,43 @@ export function shouldCloseNavbarDrawerOnLinkClick(
   return true;
 }
 
+/**
+ * Syncs initial `window.scrollY > 50` on mount and attaches a passive scroll
+ * listener, returning a cleanup that removes the listener cleanly.
+ */
+export function attachNavbarScrollListener(
+  onScrollChange: (scrolled: boolean) => void
+): () => void {
+  if (
+    typeof window === 'undefined' ||
+    window === null ||
+    typeof onScrollChange !== 'function'
+  ) {
+    return () => {};
+  }
+  const targetWindow = window;
+  const handlerScroll = () => {
+    try {
+      onScrollChange(targetWindow.scrollY > 50);
+    } catch {
+      // Ignore scroll metric errors in restricted or headless browser contexts.
+    }
+  };
+  handlerScroll();
+  try {
+    targetWindow.addEventListener('scroll', handlerScroll, { passive: true });
+  } catch {
+    return () => {};
+  }
+  return () => {
+    try {
+      targetWindow.removeEventListener('scroll', handlerScroll);
+    } catch {
+      // Ignore cleanup errors in restricted or headless browser contexts.
+    }
+  };
+}
+
 export function NavbarDarkDynamic({
   links,
   logoUrl,
@@ -461,11 +498,7 @@ export function NavbarDarkDynamic({
     };
   }, [toggle, phoneMenu]);
 
-  useEffect(() => {
-    const handlerScroll = () => setScroll(window.scrollY > 50);
-    window.addEventListener('scroll', handlerScroll);
-    return () => window.removeEventListener('scroll', handlerScroll);
-  }, []);
+  useEffect(() => attachNavbarScrollListener(setScroll), []);
 
   const logo = (
     <IntentLink

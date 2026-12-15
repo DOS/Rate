@@ -10,6 +10,7 @@ import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { EMPTY_RADAR_SIGNAL } from '@/lib/deal-radar';
+import { productImageUrl, usableImageUrls } from '@/lib/rate-domain-core';
 import { compactCatalogCardProps } from '../compact-catalog-card';
 import type { ProductCardProps } from '../ProductCard';
 
@@ -96,7 +97,7 @@ function baseCardProps(
 
 async function main() {
   console.log(
-    'Running ProductCard LCP imageLoading/fetchPriority & sizes suite (DOS/Rate#3924)...'
+    'Running ProductCard LCP imageLoading/fetchPriority & sizes suite (DOS/Rate#3924, #4065)...'
   );
 
   const origLoad = (
@@ -130,27 +131,67 @@ async function main() {
   try {
     const { default: ProductCard } = await import('../ProductCard');
 
-    // 1. Category listing positions 0, 1, 2+ via compactCatalogCardProps + SSR render
-    const categoryGridCards = [0, 1, 2, 3].map((cardIndex) =>
-      compactCatalogCardProps(
-        baseCardProps({
-          slug: `product-${cardIndex}`,
-          href: `/laptops/product-${cardIndex}`,
-          imageLoading: cardIndex < 2 ? 'eager' : undefined,
-          fetchPriority: cardIndex === 0 ? 'high' : undefined,
-        })
-      )
-    );
+    // 1. Category listing Desktop Row 1 (0..2 eager, 3+ lazy) & firstThumbCardIndex
+    //    via compactCatalogCardProps + SSR render
+    const buildCatalogGridCards = (
+      items: readonly {
+        readonly thumbnail: string | null;
+        readonly images?: readonly string[];
+      }[]
+    ) => {
+      const firstThumbCardIndex = items.slice(0, 3).findIndex((item) => {
+        const thumb = productImageUrl(item);
+        return (
+          thumb !== null &&
+          (!thumb.startsWith('//') ||
+            usableImageUrls(item.images).some((url) => !url.startsWith('//')))
+        );
+      });
+      const cards = items.map((item, cardIndex) =>
+        compactCatalogCardProps(
+          baseCardProps({
+            slug: `product-${cardIndex}`,
+            href: `/laptops/product-${cardIndex}`,
+            thumbnail: productImageUrl(item),
+            imageFallbacks: Array.isArray(item.images)
+              ? item.images
+              : undefined,
+            imageLoading: cardIndex < 3 ? 'eager' : undefined,
+            fetchPriority:
+              cardIndex === firstThumbCardIndex ? 'high' : undefined,
+          })
+        )
+      );
+      return { firstThumbCardIndex, cards };
+    };
 
+    const validThumb =
+      '/img/devices/apple-macbook-pro-m4-pro-14-inch-512gb.jpg';
+    const { firstThumbCardIndex: standardFirstIdx, cards: categoryGridCards } =
+      buildCatalogGridCards([
+        { thumbnail: validThumb },
+        { thumbnail: validThumb },
+        { thumbnail: validThumb },
+        { thumbnail: validThumb },
+        { thumbnail: validThumb },
+      ]);
+
+    assert.equal(standardFirstIdx, 0);
     assert.equal(categoryGridCards[0]!.imageLoading, 'eager');
     assert.equal(categoryGridCards[0]!.fetchPriority, 'high');
-    assert.equal(categoryGridCards[1]!.imageLoading, 'eager');
-    assert.equal(
-      Object.hasOwn(categoryGridCards[1]!, 'fetchPriority'),
-      false,
-      'Card index 1 must omit fetchPriority from compacted props'
-    );
-    for (const idx of [2, 3]) {
+    for (const idx of [1, 2]) {
+      assert.equal(
+        categoryGridCards[idx]!.imageLoading,
+        'eager',
+        `Desktop Row 1 card index ${idx} must keep imageLoading="eager"`
+      );
+      assert.equal(
+        Object.hasOwn(categoryGridCards[idx]!, 'fetchPriority'),
+        false,
+        `Card index ${idx} must omit fetchPriority from compacted props`
+      );
+    }
+    for (const idx of [3, 4]) {
       assert.equal(
         Object.hasOwn(categoryGridCards[idx]!, 'imageLoading'),
         false,
@@ -198,38 +239,179 @@ async function main() {
         `${locale} card 0 must never render /10`
       );
 
-      // Card 1: eager, no fetchpriority
-      const card1Html = renderWithZeroConsoleErrors(
-        locale,
-        React.createElement(ProductCard, categoryGridCards[1]!)
-      );
-      const img1 = extractCardImgTag(card1Html);
-      assert.ok(
-        img1.includes('loading="eager"'),
-        `${locale} card 1 must render loading="eager": ${img1}`
-      );
-      assert.doesNotMatch(
-        img1,
-        /\bfetchpriority=/i,
-        `${locale} card 1 must not emit fetchPriority: ${img1}`
-      );
+      // Cards 1 and 2 (Desktop Row 1): eager, no fetchpriority
+      for (const idx of [1, 2]) {
+        const row1Html = renderWithZeroConsoleErrors(
+          locale,
+          React.createElement(ProductCard, categoryGridCards[idx]!)
+        );
+        const row1Img = extractCardImgTag(row1Html);
+        assert.ok(
+          row1Img.includes('loading="eager"'),
+          `${locale} card ${idx} must render loading="eager": ${row1Img}`
+        );
+        assert.doesNotMatch(
+          row1Img,
+          /\bfetchpriority=/i,
+          `${locale} card ${idx} must not emit fetchPriority: ${row1Img}`
+        );
+      }
 
-      // Card 2+: lazy, no fetchpriority
-      const card2Html = renderWithZeroConsoleErrors(
-        locale,
-        React.createElement(ProductCard, categoryGridCards[2]!)
-      );
-      const img2 = extractCardImgTag(card2Html);
-      assert.ok(
-        img2.includes('loading="lazy"'),
-        `${locale} card 2 must render loading="lazy": ${img2}`
-      );
-      assert.doesNotMatch(
-        img2,
-        /\bfetchpriority=/i,
-        `${locale} card 2 must not emit fetchPriority: ${img2}`
-      );
+      // Cards 3+: lazy, no fetchpriority
+      for (const idx of [3, 4]) {
+        const belowRow1Html = renderWithZeroConsoleErrors(
+          locale,
+          React.createElement(ProductCard, categoryGridCards[idx]!)
+        );
+        const belowRow1Img = extractCardImgTag(belowRow1Html);
+        assert.ok(
+          belowRow1Img.includes('loading="lazy"'),
+          `${locale} card ${idx} must render loading="lazy": ${belowRow1Img}`
+        );
+        assert.doesNotMatch(
+          belowRow1Img,
+          /\bfetchpriority=/i,
+          `${locale} card ${idx} must not emit fetchPriority: ${belowRow1Img}`
+        );
+      }
     }
+
+    // 1b. fetchPriority="high" fallback within Row 1 when card 0 (or cards 0..1) lack a thumbnail
+    const fallbackCard1 = buildCatalogGridCards([
+      { thumbnail: null, images: [] },
+      { thumbnail: validThumb },
+      { thumbnail: validThumb },
+      { thumbnail: validThumb },
+    ]);
+    assert.equal(fallbackCard1.firstThumbCardIndex, 1);
+    assert.equal(Object.hasOwn(fallbackCard1.cards[0]!, 'imageLoading'), false);
+    assert.equal(
+      Object.hasOwn(fallbackCard1.cards[0]!, 'fetchPriority'),
+      false
+    );
+    assert.equal(fallbackCard1.cards[1]!.imageLoading, 'eager');
+    assert.equal(fallbackCard1.cards[1]!.fetchPriority, 'high');
+    assert.equal(fallbackCard1.cards[2]!.imageLoading, 'eager');
+    assert.equal(
+      Object.hasOwn(fallbackCard1.cards[2]!, 'fetchPriority'),
+      false
+    );
+    assert.equal(Object.hasOwn(fallbackCard1.cards[3]!, 'imageLoading'), false);
+    assert.equal(
+      Object.hasOwn(fallbackCard1.cards[3]!, 'fetchPriority'),
+      false
+    );
+    const fallbackCard1Card0Html = renderWithZeroConsoleErrors(
+      'vi',
+      React.createElement(ProductCard, fallbackCard1.cards[0]!)
+    );
+    assert.equal(fallbackCard1Card0Html.includes('<img'), false);
+    const fallbackCard1Img = extractCardImgTag(
+      renderWithZeroConsoleErrors(
+        'vi',
+        React.createElement(ProductCard, fallbackCard1.cards[1]!)
+      )
+    );
+    assert.ok(fallbackCard1Img.includes('loading="eager"'));
+    assert.match(fallbackCard1Img, /\bfetchpriority="high"/i);
+    assert.ok(
+      fallbackCard1Img.search(/\bfetchpriority="high"/i) <
+        fallbackCard1Img.indexOf(' src="')
+    );
+
+    const fallbackCard2 = buildCatalogGridCards([
+      { thumbnail: 'javascript:alert(1)', images: [] },
+      { thumbnail: null, images: [] },
+      { thumbnail: null, images: [validThumb] },
+      { thumbnail: validThumb },
+    ]);
+    assert.equal(fallbackCard2.firstThumbCardIndex, 2);
+    assert.equal(fallbackCard2.cards[2]!.imageLoading, 'eager');
+    assert.equal(fallbackCard2.cards[2]!.fetchPriority, 'high');
+    assert.equal(Object.hasOwn(fallbackCard2.cards[3]!, 'imageLoading'), false);
+    assert.equal(
+      Object.hasOwn(fallbackCard2.cards[3]!, 'fetchPriority'),
+      false
+    );
+    const fallbackCard2Img = extractCardImgTag(
+      renderWithZeroConsoleErrors(
+        'en',
+        React.createElement(ProductCard, fallbackCard2.cards[2]!)
+      )
+    );
+    assert.ok(fallbackCard2Img.includes('loading="eager"'));
+    assert.match(fallbackCard2Img, /\bfetchpriority="high"/i);
+
+    // Protocol-relative `//...` thumbnail with no fallback images is dropped to
+    // ImagePlaceholder by ProductImage, so fetchPriority="high" must skip card 0
+    // and promote card 1.
+    const protoRelativeFallback = buildCatalogGridCards([
+      { thumbnail: '//cdn.example.com/proto-rel.jpg', images: [] },
+      { thumbnail: validThumb },
+      { thumbnail: validThumb },
+      { thumbnail: validThumb },
+    ]);
+    assert.equal(protoRelativeFallback.firstThumbCardIndex, 1);
+    assert.equal(
+      Object.hasOwn(protoRelativeFallback.cards[0]!, 'fetchPriority'),
+      false
+    );
+    assert.equal(protoRelativeFallback.cards[1]!.imageLoading, 'eager');
+    assert.equal(protoRelativeFallback.cards[1]!.fetchPriority, 'high');
+    const protoRelCard0Html = renderWithZeroConsoleErrors(
+      'vi',
+      React.createElement(ProductCard, protoRelativeFallback.cards[0]!)
+    );
+    assert.equal(protoRelCard0Html.includes('<img'), false);
+    const protoRelCard1Img = extractCardImgTag(
+      renderWithZeroConsoleErrors(
+        'vi',
+        React.createElement(ProductCard, protoRelativeFallback.cards[1]!)
+      )
+    );
+    assert.ok(protoRelCard1Img.includes('loading="eager"'));
+    assert.match(protoRelCard1Img, /\bfetchpriority="high"/i);
+
+    // Protocol-relative `//...` thumbnail WITH a valid fallback image still renders
+    // an <img> via ProductImage fallbackSrcs, so card 0 keeps fetchPriority="high".
+    const protoRelWithFallback = buildCatalogGridCards([
+      {
+        thumbnail: '//cdn.example.com/proto-rel.jpg',
+        images: [validThumb],
+      },
+      { thumbnail: validThumb },
+      { thumbnail: validThumb },
+    ]);
+    assert.equal(protoRelWithFallback.firstThumbCardIndex, 0);
+    assert.equal(protoRelWithFallback.cards[0]!.fetchPriority, 'high');
+    const protoRelWithFallbackImg = extractCardImgTag(
+      renderWithZeroConsoleErrors(
+        'vi',
+        React.createElement(ProductCard, protoRelWithFallback.cards[0]!)
+      )
+    );
+    assert.ok(protoRelWithFallbackImg.includes('loading="eager"'));
+    assert.match(protoRelWithFallbackImg, /\bfetchpriority="high"/i);
+
+    // When all Row 1 cards (0..2) lack thumbnails, no card gets fetchPriority="high"
+    // and card 3 stays lazy.
+    const noRow1Thumb = buildCatalogGridCards([
+      { thumbnail: null, images: [] },
+      { thumbnail: null, images: [] },
+      { thumbnail: null, images: [] },
+      { thumbnail: validThumb },
+    ]);
+    assert.equal(noRow1Thumb.firstThumbCardIndex, -1);
+    assert.equal(Object.hasOwn(noRow1Thumb.cards[3]!, 'imageLoading'), false);
+    assert.equal(Object.hasOwn(noRow1Thumb.cards[3]!, 'fetchPriority'), false);
+    const noRow1Card3Img = extractCardImgTag(
+      renderWithZeroConsoleErrors(
+        'cs',
+        React.createElement(ProductCard, noRow1Thumb.cards[3]!)
+      )
+    );
+    assert.ok(noRow1Card3Img.includes('loading="lazy"'));
+    assert.doesNotMatch(noRow1Card3Img, /\bfetchpriority=/i);
 
     // 2. Responsive sizes attribute matches .rate-product-card-media box (152px phone / 176px desktop)
     const squareImg = extractCardImgTag(
@@ -446,7 +628,13 @@ async function main() {
       join(webSrcDir, 'components/product/compact-catalog-card.ts'),
       'utf8'
     );
+    const selfSrc = readFileSync(fileURLToPath(import.meta.url), 'utf8');
 
+    assert.match(
+      pageSrc,
+      /const\s+firstThumbCardIndex\s*=\s*products\s*\.slice\(\s*0\s*,\s*3\s*\)\s*\.findIndex\(\s*\(\s*item\s*\)\s*=>\s*\{[\s\S]*?const\s+thumb\s*=\s*productImageUrl\(\s*item\s*\);[\s\S]*?!thumb\.startsWith\(\s*'\/\/'\s*\)\s*\|\|[\s\S]*?usableImageUrls\(\s*item\.images\s*\)\.some\(\s*\(\s*url\s*\)\s*=>\s*!url\.startsWith\(\s*'\/\/'\s*\)\s*\)/,
+      'CategoryCatalogContent must pre-compute firstThumbCardIndex across Desktop Row 1 cards 0..2 with ProductImage protocol-relative parity'
+    );
     assert.match(
       pageSrc,
       /products\.map\(\(storedItem,\s*cardIndex\)\s*=>\s*\{/,
@@ -454,13 +642,13 @@ async function main() {
     );
     assert.match(
       pageSrc,
-      /imageLoading:\s*cardIndex\s*<\s*2\s*\?\s*'eager'\s*:\s*undefined/,
-      'CategoryCatalogContent must pass eager loading for card index 0 and 1 only'
+      /imageLoading:\s*cardIndex\s*<\s*3\s*\?\s*'eager'\s*:\s*undefined/,
+      'CategoryCatalogContent must pass eager loading for Desktop Row 1 cards 0..2 only'
     );
     assert.match(
       pageSrc,
-      /fetchPriority:\s*cardIndex\s*===\s*0\s*\?\s*'high'\s*:\s*undefined/,
-      'CategoryCatalogContent must pass fetchPriority="high" for card index 0 only'
+      /fetchPriority:\s*cardIndex\s*===\s*firstThumbCardIndex\s*\?\s*'high'\s*:\s*undefined/,
+      'CategoryCatalogContent must pass fetchPriority="high" for firstThumbCardIndex only'
     );
     assert.ok(
       cardSrc.includes('...(safeFetchPriority'),
@@ -474,6 +662,7 @@ async function main() {
       ['ProductCard.tsx', cardSrc],
       ['compact-catalog-card.ts', helperSrc],
       ['smartphones/page.tsx', pageSrc],
+      ['product-card-lcp-priority.test.ts', selfSrc],
     ] as const) {
       assert.doesNotMatch(
         src,

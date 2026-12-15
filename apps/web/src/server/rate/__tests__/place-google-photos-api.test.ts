@@ -9,6 +9,7 @@ import {
   handleGooglePhotosRequest,
   type GalleryDeps,
 } from '../place-google-photos-api';
+import * as googlePhotosRoute from '../../../app/api/v1/rate/places/[id]/google-photos/route';
 
 const ID = '3f1c2a52-8c60-4d7e-9a53-0e4d6a1b2c3d';
 const PID = 'ChIJN1t_tDeuEmsRUsoyG83frY4';
@@ -156,5 +157,139 @@ describe('google photos gallery route (DOS/Rate#3575)', () => {
       }
     );
     assert.equal(asked.length, 0);
+  });
+
+  it('guards invalid request.url, thrown fetchPhotos, and rejected route params with private no-store (DOS/Rate#4063)', async () => {
+    const origError = console.error;
+    console.error = () => undefined;
+    try {
+      // Invalid request.url -> 400 clean JSON error with private no-store, without invoking loadPlace/fetchPhotos
+      let loadCalled = false;
+      const badUrlDeps = deps({
+        loadPlace: async () => {
+          loadCalled = true;
+          return {
+            googlePlaceId: PID,
+            storedPhotoCount: 0,
+            approvedPhotoCount: 0,
+          };
+        },
+      });
+      const badUrlReq = {
+        url: 'not-a-valid-url',
+        headers: new Headers(),
+      } as unknown as Request;
+      const badUrlRes = await handleGooglePhotosRequest(
+        badUrlReq,
+        ID,
+        badUrlDeps.d
+      );
+      assert.equal(badUrlRes.status, 400);
+      assert.equal(
+        badUrlRes.headers.get('cache-control'),
+        'private, no-store, max-age=0'
+      );
+      assert.deepEqual(await badUrlRes.json(), {
+        error: 'Invalid request URL',
+      });
+      assert.equal(loadCalled, false);
+      assert.equal(badUrlDeps.asked.length, 0);
+
+      // Throwing request.url getter -> 400 clean JSON error with private no-store
+      const throwingUrlReq = {
+        get url() {
+          throw new Error('url getter exploded');
+        },
+        headers: new Headers(),
+      } as unknown as Request;
+      const throwingUrlRes = await handleGooglePhotosRequest(
+        throwingUrlReq,
+        ID,
+        deps().d
+      );
+      assert.equal(throwingUrlRes.status, 400);
+      assert.equal(
+        throwingUrlRes.headers.get('cache-control'),
+        'private, no-store, max-age=0'
+      );
+
+      // Thrown transport error in deps.fetchPhotos -> fail-open 200 with private no-store (never raw 500)
+      const failingFetch = deps({
+        fetchPhotos: async () => {
+          throw new Error('ECONNRESET google places timeout');
+        },
+      });
+      const failOpenRes = await handleGooglePhotosRequest(
+        req('?skip=1'),
+        ID,
+        failingFetch.d
+      );
+      assert.equal(failOpenRes.status, 200);
+      assert.equal(
+        failOpenRes.headers.get('cache-control'),
+        'private, no-store, max-age=0'
+      );
+      assert.deepEqual(await failOpenRes.json(), {
+        photos: [],
+        mapsUri: `https://www.google.com/maps/place/?q=place_id:${PID}`,
+      });
+
+      // Thrown error in deps.loadPlace -> fail-open 200 with private no-store
+      const failingLoad = deps({
+        loadPlace: async () => {
+          throw new Error('database transport error');
+        },
+      });
+      const failLoadRes = await handleGooglePhotosRequest(
+        req(),
+        ID,
+        failingLoad.d
+      );
+      assert.equal(failLoadRes.status, 200);
+      assert.equal(
+        failLoadRes.headers.get('cache-control'),
+        'private, no-store, max-age=0'
+      );
+      assert.deepEqual(await failLoadRes.json(), {
+        photos: [],
+        mapsUri: null,
+      });
+
+      // Route wrapper: rejected params promise -> 404 clean JSON with private no-store
+      assert.deepEqual(
+        Object.keys(googlePhotosRoute).sort(),
+        ['GET', 'dynamic'],
+        'places/[id]/google-photos/route.ts must only export GET and dynamic'
+      );
+      const rejectedParamsRes = await googlePhotosRoute.GET(req(), {
+        params: Promise.reject(new Error('params rejected')),
+      });
+      assert.equal(rejectedParamsRes.status, 404);
+      assert.equal(
+        rejectedParamsRes.headers.get('cache-control'),
+        'private, no-store, max-age=0'
+      );
+      assert.deepEqual(await rejectedParamsRes.json(), { error: 'Not found' });
+
+      // Route wrapper: throwing id getter on resolved params -> 404 clean JSON with private no-store
+      const throwingParams = Object.defineProperty({}, 'id', {
+        get() {
+          throw new Error('id getter exploded');
+        },
+        enumerable: true,
+        configurable: true,
+      }) as { id: string };
+      const throwingIdRes = await googlePhotosRoute.GET(req(), {
+        params: Promise.resolve(throwingParams),
+      });
+      assert.equal(throwingIdRes.status, 404);
+      assert.equal(
+        throwingIdRes.headers.get('cache-control'),
+        'private, no-store, max-age=0'
+      );
+      assert.deepEqual(await throwingIdRes.json(), { error: 'Not found' });
+    } finally {
+      console.error = origError;
+    }
   });
 });

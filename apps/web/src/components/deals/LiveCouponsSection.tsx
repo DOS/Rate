@@ -5,6 +5,7 @@ import { useLocale, useTranslations } from 'next-intl';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import StoreBadge, { StoreLogoIcon } from '@/components/elementary/StoreBadge';
+import { safeExternalHttpUrl } from '@/lib/client-guards';
 import { contentLang } from '@/lib/content-lang';
 import type { LiveCouponItem } from '@/lib/live-coupons';
 
@@ -149,6 +150,10 @@ export default function LiveCouponsSection({
       <div className="grid grid-cols-1 gap-[12px] sm:grid-cols-2 lg:grid-cols-3">
         {visibleCoupons.map((coupon) => {
           const isCopied = copiedId === coupon.id;
+          const safeOutboundUrl = safeExternalHttpUrl(
+            coupon.outboundUrl,
+            2_048
+          );
           return (
             <div
               key={coupon.id}
@@ -192,20 +197,22 @@ export default function LiveCouponsSection({
                   >
                     {isCopied ? t('couponsCopiedBtn') : t('couponsCopyBtn')}
                   </Button>
-                  <Button
-                    size="sm"
-                    variant="primary"
-                    className="min-h-[44px] sm:min-h-9"
-                    asChild
-                  >
-                    <a
-                      href={coupon.outboundUrl}
-                      target="_blank"
-                      rel="noopener noreferrer sponsored"
+                  {safeOutboundUrl ? (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      className="min-h-[44px] sm:min-h-9"
+                      asChild
                     >
-                      {t('couponsApplyBtn')}
-                    </a>
-                  </Button>
+                      <a
+                        href={safeOutboundUrl}
+                        target="_blank"
+                        rel="noopener noreferrer nofollow sponsored"
+                      >
+                        {t('couponsApplyBtn')}
+                      </a>
+                    </Button>
+                  ) : null}
                 </div>
               </div>
             </div>

@@ -254,6 +254,10 @@ test('SSR renders external_expert mode across vi, en, cs using ExpertStarRating 
       `${locale}: uses ExpertStarRating`
     );
     assert.ok(html.includes('rate-stars-fill'), `${locale}: renders star fill`);
+    assert.ok(
+      html.includes('rel="noopener noreferrer nofollow"'),
+      `${locale}: external expert citation link enforces rel="noopener noreferrer nofollow"`
+    );
 
     const visibleHtml = html.replace(/<svg[\s\S]*?<\/svg>/g, '');
     // 8.8 / 2 = 4.4 stars; never prints 8.8 or 8,8 or /10
@@ -1350,5 +1354,50 @@ test('submitExpertClaimWithAbort aborts on re-submit, cleans up on unmount, and 
     assert.equal(outcome, 'aborted');
     assert.equal(called, false);
     assert.equal(abortRef.current, null);
+  }
+});
+
+test('expert citation links sanitize hostile sourceUrl values via safeExternalHttpUrl and fall back to plain span', () => {
+  const hostileUrls = [
+    'javascript:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    'https://user:pass@rtings.com/review',
+    'https://rtings.com/review\uD800',
+    'https://rtings.com/review\u0000',
+    'http://localhost:3000/review',
+    'http://127.0.0.1/review',
+    'http://10.0.0.1/review',
+    'http://[::1]/review',
+    `https://rtings.com/${'x'.repeat(500)}`,
+  ];
+
+  for (const hostileUrl of hostileUrls) {
+    const html = render('en', {
+      ...EXPERT_PROFILE,
+      recentExpertScores: [
+        {
+          ...EXPERT_PROFILE.recentExpertScores[0]!,
+          id: 'cit-hostile',
+          targetHref: null,
+          sourceUrl: hostileUrl,
+          sourceDomain: 'rtings.com',
+        },
+      ],
+    });
+    assert.equal(
+      html.includes('target="_blank"'),
+      false,
+      `hostile sourceUrl must not render external <a>: ${hostileUrl}`
+    );
+    assert.equal(
+      html.includes('javascript:'),
+      false,
+      `javascript: scheme must never render in HTML: ${hostileUrl}`
+    );
+    assert.match(
+      html,
+      /<span[^>]*>rtings\.com<\/span>/,
+      `hostile sourceUrl must fall back to plain <span> domain text: ${hostileUrl}`
+    );
   }
 });

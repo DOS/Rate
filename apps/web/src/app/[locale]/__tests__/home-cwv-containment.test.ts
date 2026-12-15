@@ -140,9 +140,19 @@ function extractVisibleText(html: string): string {
 function makeHomeCwvFixtures(options?: {
   productCount?: number;
   firstCardHasThumbnail?: boolean;
+  /**
+   * Number of leading featured Row 1 cards (0..3) forced to lack thumbnails
+   * while remaining ahead of thumbnail-bearing cards in `selectHomeFeaturedProducts`
+   * (tier 3: rated/priced without image, before tier 4: image without rating/price).
+   */
+  imagelessRow1Count?: number;
+  /** Override card #0 thumbnail with a raw string (e.g. protocol-relative `//...`) and empty images. */
+  firstCardRawThumbnail?: string;
 }) {
   const count = options?.productCount ?? 6;
   const firstCardHasThumbnail = options?.firstCardHasThumbnail ?? true;
+  const imagelessRow1Count = options?.imagelessRow1Count ?? 0;
+  const firstCardRawThumbnail = options?.firstCardRawThumbnail;
 
   const categories = [
     'smartphones',
@@ -159,36 +169,43 @@ function makeHomeCwvFixtures(options?: {
     productCount: 10 - idx,
   }));
 
-  const products = Array.from({ length: count }, (_, i) => ({
-    id: `prod-${i + 1}`,
-    slug: `apple-iphone-${16 - i}-pro-max-256gb`,
-    item_slug: `apple-iphone-${16 - i}-pro-max`,
-    name: `iPhone ${16 - i} Pro Max 256GB`,
-    brand: 'Apple',
-    category_id: 'cat-1',
-    entity_type: 'product',
-    min_price: 25_000_000 + i * 1_000_000,
-    max_price: 28_000_000 + i * 1_000_000,
-    user_rating_weighted: 4.8 - i * 0.1,
-    expert_rating: 9.0 - i * 0.2,
-    authentic_review_count: 100 - i * 10,
-    total_reviews: 110 - i * 10,
-    merchant_count: 6,
-    ram_gb: 8,
-    storage_gb: 256,
-    key_specs: { screen: '6.9" OLED', chip: 'A18 Pro', battery: '4685 mAh' },
-    specifications: { category_slug: 'smartphones' },
-    metadata: { category_slug: 'smartphones' },
-    thumbnail:
-      i === 0 && !firstCardHasThumbnail
-        ? null
-        : '/img/devices/apple-macbook-air-m3-13-inch-256gb.jpg',
-    images:
-      i === 0 && !firstCardHasThumbnail
-        ? []
-        : ['/img/devices/apple-macbook-air-m3-13-inch-256gb.jpg'],
-    status: 'published',
-  }));
+  const products = Array.from({ length: count }, (_, i) => {
+    const isImageless =
+      (i === 0 && !firstCardHasThumbnail) || i < imagelessRow1Count;
+    const isProtoRelativeFirst = i === 0 && firstCardRawThumbnail !== undefined;
+    const demoteBehindImageless = imagelessRow1Count > 0 && !isImageless;
+    return {
+      id: `prod-${i + 1}`,
+      slug: `apple-iphone-${16 - i}-pro-max-256gb`,
+      item_slug: `apple-iphone-${16 - i}-pro-max`,
+      name: `iPhone ${16 - i} Pro Max 256GB`,
+      brand: 'Apple',
+      category_id: 'cat-1',
+      entity_type: 'product',
+      min_price: demoteBehindImageless ? 0 : 25_000_000 + i * 1_000_000,
+      max_price: demoteBehindImageless ? 0 : 28_000_000 + i * 1_000_000,
+      user_rating_weighted: demoteBehindImageless ? 0 : 4.8 - i * 0.1,
+      expert_rating: demoteBehindImageless ? null : 9.0 - i * 0.2,
+      authentic_review_count: demoteBehindImageless ? 0 : 100 - i * 10,
+      total_reviews: demoteBehindImageless ? 0 : 110 - i * 10,
+      merchant_count: 6,
+      ram_gb: 8,
+      storage_gb: 256,
+      key_specs: { screen: '6.9" OLED', chip: 'A18 Pro', battery: '4685 mAh' },
+      specifications: { category_slug: 'smartphones' },
+      metadata: { category_slug: 'smartphones' },
+      thumbnail: isProtoRelativeFirst
+        ? firstCardRawThumbnail
+        : isImageless
+          ? null
+          : '/img/devices/apple-macbook-air-m3-13-inch-256gb.jpg',
+      images:
+        isProtoRelativeFirst || isImageless
+          ? []
+          : ['/img/devices/apple-macbook-air-m3-13-inch-256gb.jpg'],
+      status: 'published',
+    };
+  });
 
   const merchants = Array.from({ length: 4 }, (_, i) => ({
     id: `11111111-1111-4111-8111-11111111120${i}`,
@@ -422,8 +439,8 @@ async function renderHomeSsr(
   }
 }
 
-describe('Home (/) CWV featured LCP priority and screen-only CSS containment (DOS/Rate#3940)', () => {
-  it('wires eager + fetchPriority="high" on featured card #0, eager on card #1, and lazy on cards #2+ across vi/en/cs with 5-star ratings intact', async () => {
+describe('Home (/) CWV featured LCP priority and screen-only CSS containment (DOS/Rate#3940, #4065)', () => {
+  it('wires eager + fetchPriority="high" on featured card #0, eager on Row 1 cards #1..#2, and lazy on cards #3+ across vi/en/cs with 5-star ratings intact', async () => {
     const fixtures = makeHomeCwvFixtures({ productCount: 6 });
 
     for (const locale of LOCALES) {
@@ -441,6 +458,8 @@ describe('Home (/) CWV featured LCP priority and screen-only CSS containment (DO
         `${locale}: expected 6 featured ProductCard articles`
       );
 
+      let highPriorityCount = 0;
+
       for (let i = 0; i < cards.length; i += 1) {
         const cardHtml = cards[i]!;
         const imgTag = extractFirstImgTag(cardHtml);
@@ -448,6 +467,9 @@ describe('Home (/) CWV featured LCP priority and screen-only CSS containment (DO
           imgTag,
           `${locale}: card #${i} must render a thumbnail <img>`
         );
+        if (/\bfetchpriority="high"/i.test(imgTag)) {
+          highPriorityCount += 1;
+        }
 
         if (i === 0) {
           assert.match(
@@ -478,16 +500,16 @@ describe('Home (/) CWV featured LCP priority and screen-only CSS containment (DO
               sizesIdx < srcIdx,
             `${locale}: card #0 loading, fetchPriority, srcSet, and sizes must precede src`
           );
-        } else if (i === 1) {
+        } else if (i < 3) {
           assert.match(
             imgTag,
             /\bloading="eager"/,
-            `${locale}: featured card #1 must render loading="eager"`
+            `${locale}: featured Desktop Row 1 card #${i} must render loading="eager"`
           );
           assert.doesNotMatch(
             imgTag,
             /\bfetchpriority=/i,
-            `${locale}: featured card #1 must not set fetchPriority`
+            `${locale}: featured card #${i} must not set fetchPriority`
           );
         } else {
           assert.match(
@@ -514,6 +536,12 @@ describe('Home (/) CWV featured LCP priority and screen-only CSS containment (DO
           `${locale}: card #${i} must render buyer stars (rate-user-stars) before expert stars (rate-expert-stars)`
         );
       }
+
+      assert.equal(
+        highPriorityCount,
+        1,
+        `${locale}: homepage featured grid must emit strictly 1 fetchPriority="high" image`
+      );
 
       // Below-the-fold containment hooks must be present in SSR HTML.
       for (const expectedClass of [
@@ -560,7 +588,7 @@ describe('Home (/) CWV featured LCP priority and screen-only CSS containment (DO
     }
   });
 
-  it('handles edge cases: single featured product and missing thumbnail on card #0 without emitting broken priority attributes', async () => {
+  it('handles edge cases: single featured product and fallback of fetchPriority="high" to Row 1 card #1 or #2 when leading cards lack thumbnails', async () => {
     const singleFixtures = makeHomeCwvFixtures({ productCount: 1 });
     const { html: singleHtml, consoleErrors: singleErrors } =
       await renderHomeSsr('en', singleFixtures);
@@ -591,6 +619,117 @@ describe('Home (/) CWV featured LCP priority and screen-only CSS containment (DO
       noThumbCards[0]!.includes('rate-image-placeholder'),
       'imageless card #0 must render rate-image-placeholder'
     );
+
+    const countHighPriorityImgs = (cards: readonly string[]): number =>
+      cards.filter((card) => {
+        const img = extractFirstImgTag(card);
+        return img !== null && /\bfetchpriority="high"/i.test(img);
+      }).length;
+
+    // Card #0 lacks a thumbnail -> fetchPriority="high" falls back to card #1, card #2 stays eager, card #3 stays lazy.
+    const fallback1Fixtures = makeHomeCwvFixtures({
+      productCount: 4,
+      imagelessRow1Count: 1,
+    });
+    const { html: fallback1Html, consoleErrors: fallback1Errors } =
+      await renderHomeSsr('vi', fallback1Fixtures);
+    assert.equal(fallback1Errors.length, 0);
+    const fallback1Cards = extractProductCardBlocks(fallback1Html);
+    assert.equal(fallback1Cards.length, 4);
+    assert.equal(countHighPriorityImgs(fallback1Cards), 1);
+    assert.equal(extractFirstImgTag(fallback1Cards[0]!), null);
+    assert.ok(fallback1Cards[0]!.includes('rate-image-placeholder'));
+    const f1Img1 = extractFirstImgTag(fallback1Cards[1]!);
+    assert.ok(f1Img1);
+    assert.match(f1Img1, /\bloading="eager"/);
+    assert.match(f1Img1, /\bfetchpriority="high"/i);
+    assert.ok(
+      f1Img1.search(/\bloading=/i) < f1Img1.search(/\bsrc="/i) &&
+        f1Img1.search(/\bfetchpriority="high"/i) < f1Img1.search(/\bsrc="/i),
+      'fallback card #1 loading and fetchPriority must precede src'
+    );
+    const f1Img2 = extractFirstImgTag(fallback1Cards[2]!);
+    assert.ok(f1Img2);
+    assert.match(f1Img2, /\bloading="eager"/);
+    assert.doesNotMatch(f1Img2, /\bfetchpriority=/i);
+    const f1Img3 = extractFirstImgTag(fallback1Cards[3]!);
+    assert.ok(f1Img3);
+    assert.match(f1Img3, /\bloading="lazy"/);
+    assert.doesNotMatch(f1Img3, /\bfetchpriority=/i);
+
+    // Cards #0 and #1 lack thumbnails -> fetchPriority="high" falls back to Row 1 card #2, card #3 stays lazy.
+    const fallback2Fixtures = makeHomeCwvFixtures({
+      productCount: 4,
+      imagelessRow1Count: 2,
+    });
+    const { html: fallback2Html, consoleErrors: fallback2Errors } =
+      await renderHomeSsr('en', fallback2Fixtures);
+    assert.equal(fallback2Errors.length, 0);
+    const fallback2Cards = extractProductCardBlocks(fallback2Html);
+    assert.equal(fallback2Cards.length, 4);
+    assert.equal(countHighPriorityImgs(fallback2Cards), 1);
+    assert.equal(extractFirstImgTag(fallback2Cards[0]!), null);
+    assert.equal(extractFirstImgTag(fallback2Cards[1]!), null);
+    const f2Img2 = extractFirstImgTag(fallback2Cards[2]!);
+    assert.ok(f2Img2);
+    assert.match(f2Img2, /\bloading="eager"/);
+    assert.match(f2Img2, /\bfetchpriority="high"/i);
+    assert.ok(
+      f2Img2.search(/\bloading=/i) < f2Img2.search(/\bsrc="/i) &&
+        f2Img2.search(/\bfetchpriority="high"/i) < f2Img2.search(/\bsrc="/i),
+      'fallback card #2 loading and fetchPriority must precede src'
+    );
+    const f2Img3 = extractFirstImgTag(fallback2Cards[3]!);
+    assert.ok(f2Img3);
+    assert.match(f2Img3, /\bloading="lazy"/);
+    assert.doesNotMatch(f2Img3, /\bfetchpriority=/i);
+
+    // Card #0 has a protocol-relative `//...` URL with no fallback candidates -> ProductImage renders
+    // ImagePlaceholder, so fetchPriority="high" must skip card #0 and promote card #1.
+    const protoRelFixtures = makeHomeCwvFixtures({
+      productCount: 4,
+      firstCardRawThumbnail: '//cdn.example.com/proto-rel.jpg',
+    });
+    const { html: protoRelHtml, consoleErrors: protoRelErrors } =
+      await renderHomeSsr('en', protoRelFixtures);
+    assert.equal(protoRelErrors.length, 0);
+    const protoRelCards = extractProductCardBlocks(protoRelHtml);
+    assert.equal(protoRelCards.length, 4);
+    assert.equal(countHighPriorityImgs(protoRelCards), 1);
+    assert.equal(extractFirstImgTag(protoRelCards[0]!), null);
+    assert.ok(protoRelCards[0]!.includes('rate-image-placeholder'));
+    const protoImg1 = extractFirstImgTag(protoRelCards[1]!);
+    assert.ok(protoImg1);
+    assert.match(protoImg1, /\bloading="eager"/);
+    assert.match(protoImg1, /\bfetchpriority="high"/i);
+    const protoImg2 = extractFirstImgTag(protoRelCards[2]!);
+    assert.ok(protoImg2);
+    assert.match(protoImg2, /\bloading="eager"/);
+    assert.doesNotMatch(protoImg2, /\bfetchpriority=/i);
+    const protoImg3 = extractFirstImgTag(protoRelCards[3]!);
+    assert.ok(protoImg3);
+    assert.match(protoImg3, /\bloading="lazy"/);
+    assert.doesNotMatch(protoImg3, /\bfetchpriority=/i);
+
+    // All Row 1 cards (#0..#2) lack thumbnails -> 0 fetchPriority="high" images, card #3 stays lazy.
+    const noRow1ThumbFixtures = makeHomeCwvFixtures({
+      productCount: 4,
+      imagelessRow1Count: 3,
+    });
+    const { html: noRow1Html, consoleErrors: noRow1Errors } =
+      await renderHomeSsr('cs', noRow1ThumbFixtures);
+    assert.equal(noRow1Errors.length, 0);
+    const noRow1Cards = extractProductCardBlocks(noRow1Html);
+    assert.equal(noRow1Cards.length, 4);
+    assert.equal(countHighPriorityImgs(noRow1Cards), 0);
+    for (const idx of [0, 1, 2]) {
+      assert.equal(extractFirstImgTag(noRow1Cards[idx]!), null);
+      assert.ok(noRow1Cards[idx]!.includes('rate-image-placeholder'));
+    }
+    const noRow1Img3 = extractFirstImgTag(noRow1Cards[3]!);
+    assert.ok(noRow1Img3);
+    assert.match(noRow1Img3, /\bloading="lazy"/);
+    assert.doesNotMatch(noRow1Img3, /\bfetchpriority=/i);
   });
 
   it('scopes all home.css containment strictly inside @media screen, protects y=0 E2E sections and overlays, and keeps zero em-dashes', () => {
@@ -618,18 +757,23 @@ describe('Home (/) CWV featured LCP priority and screen-only CSS containment (DO
     // Source wiring checks for featured ProductCard priority.
     assert.match(
       pageSrc,
+      /const\s+firstThumbCardIndex\s*=\s*featuredGridProducts\s*\.slice\(\s*0\s*,\s*3\s*\)\s*\.findIndex\(\s*\(\s*item\s*\)\s*=>\s*\{[\s\S]*?const\s+thumb\s*=\s*productImageUrl\(\s*item\s*\);[\s\S]*?!thumb\.startsWith\(\s*'\/\/'\s*\)\s*\|\|[\s\S]*?imageCandidates\(\s*item\.thumbnail,\s*item\.images\s*\)\.length\s*>\s*0/,
+      'Home must pre-compute firstThumbCardIndex across Desktop Row 1 cards 0..2 with ProductImage protocol-relative parity'
+    );
+    assert.match(
+      pageSrc,
       /featuredGridProducts\.map\(\(storedItem,\s*cardIndex\)\s*=>\s*\{/,
       'Home must track cardIndex on featuredGridProducts.map'
     );
     assert.match(
       pageSrc,
-      /imageLoading=\{cardIndex\s*<\s*2\s*\?\s*'eager'\s*:\s*undefined\}/,
-      'Home must pass eager imageLoading for featured cards 0 and 1 only'
+      /imageLoading=\{cardIndex\s*<\s*3\s*\?\s*'eager'\s*:\s*undefined\}/,
+      'Home must pass eager imageLoading for Desktop Row 1 featured cards 0..2 only'
     );
     assert.match(
       pageSrc,
-      /fetchPriority=\{cardIndex\s*===\s*0\s*\?\s*'high'\s*:\s*undefined\}/,
-      'Home must pass fetchPriority="high" for featured card 0 only'
+      /fetchPriority=\{\s*cardIndex\s*===\s*firstThumbCardIndex\s*\?\s*'high'\s*:\s*undefined\s*\}/,
+      'Home must pass fetchPriority="high" for firstThumbCardIndex only'
     );
 
     // CompareTrayBar (position: fixed) must remain strictly outside every contained section.

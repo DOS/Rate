@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import Module from 'node:module';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider, createTranslator } from 'next-intl';
@@ -13,6 +15,7 @@ import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import NavbarDarkDynamic, {
+  attachNavbarScrollListener,
   shouldCloseNavbarDrawerOnLinkClick,
   type NavbarLinkClickEventLike,
   type NavbarLinkTargetLike,
@@ -272,6 +275,193 @@ assert.match(
   /if \(openForPathname !== pathname\) \{[\s\S]*?setToggle\(false\);[\s\S]*?setCategoriesOpen\(false\);/,
   'NavbarDarkDynamic resets toggle and categoriesOpen when pathname changes'
 );
+
+// DOS/Rate#4062: NavbarDarkDynamic registers a passive scroll listener, syncs
+// initial window.scrollY > 50 on mount, and detaches cleanly on unmount.
+assert.match(
+  navbarSource,
+  /useEffect\(\(\)\s*=>\s*attachNavbarScrollListener\(setScroll\),\s*\[\]\)/,
+  'NavbarDarkDynamic wires attachNavbarScrollListener in a mount effect'
+);
+assert.match(
+  navbarSource,
+  /(?:window|targetWindow)\.addEventListener\(\s*'scroll',\s*handlerScroll,\s*\{\s*passive:\s*true\s*\}\s*\)/,
+  'NavbarDarkDynamic registers its scroll listener with { passive: true }'
+);
+
+{
+  const originalWindowDesc = Object.getOwnPropertyDescriptor(
+    globalThis,
+    'window'
+  );
+  try {
+    let mockScrollY = 120;
+    const scrollListeners: Array<{
+      listener: EventListener;
+      options: boolean | AddEventListenerOptions | undefined;
+    }> = [];
+    let removeCount = 0;
+
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        get scrollY() {
+          return mockScrollY;
+        },
+        addEventListener(
+          type: string,
+          listener: EventListener,
+          options?: boolean | AddEventListenerOptions
+        ) {
+          if (type === 'scroll') {
+            scrollListeners.push({ listener, options });
+          }
+        },
+        removeEventListener(type: string, listener: EventListener) {
+          if (type === 'scroll') {
+            const idx = scrollListeners.findIndex(
+              (entry) => entry.listener === listener
+            );
+            if (idx >= 0) {
+              scrollListeners.splice(idx, 1);
+              removeCount += 1;
+            }
+          }
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    const states: boolean[] = [];
+    const cleanup = attachNavbarScrollListener((scrolled) => {
+      states.push(scrolled);
+    });
+    assert.deepEqual(
+      states,
+      [true],
+      'attachNavbarScrollListener syncs initial window.scrollY > 50 on mount'
+    );
+    assert.equal(scrollListeners.length, 1);
+    assert.equal(
+      typeof scrollListeners[0]?.options === 'object' &&
+        scrollListeners[0]?.options?.passive === true,
+      true,
+      'Navbar scroll listener must be registered with { passive: true }'
+    );
+
+    const handler = scrollListeners[0]!.listener;
+    mockScrollY = 50;
+    handler(new Event('scroll'));
+    mockScrollY = 51;
+    handler(new Event('scroll'));
+    assert.deepEqual(states, [true, false, true]);
+
+    cleanup();
+    assert.equal(scrollListeners.length, 0);
+    assert.equal(removeCount, 1);
+
+    // Unscrolled initial mount syncs false immediately.
+    mockScrollY = 0;
+    const topStates: boolean[] = [];
+    const topCleanup = attachNavbarScrollListener((scrolled) => {
+      topStates.push(scrolled);
+    });
+    assert.deepEqual(topStates, [false]);
+    topCleanup();
+    assert.equal(scrollListeners.length, 0);
+
+    // Restricted environments with throwing scroll/listener access never crash.
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        get scrollY() {
+          throw new Error('blocked scrollY');
+        },
+        addEventListener() {
+          throw new Error('blocked addEventListener');
+        },
+        removeEventListener() {
+          throw new Error('blocked removeEventListener');
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+    const noopCleanup = attachNavbarScrollListener(() => {});
+    assert.doesNotThrow(() => noopCleanup());
+  } finally {
+    if (originalWindowDesc) {
+      Object.defineProperty(globalThis, 'window', originalWindowDesc);
+    } else {
+      delete (globalThis as { window?: unknown }).window;
+    }
+  }
+}
+
+// DOS/Rate#4062: 0 non-passive scroll listeners may exist anywhere in apps/web/src/.
+{
+  const srcRoot = fileURLToPath(new URL('../../', import.meta.url));
+  const nonPassiveScrollCallers: string[] = [];
+  const extractBalancedCall = (
+    source: string,
+    openParenIdx: number
+  ): string => {
+    let depth = 0;
+    let quote: string | null = null;
+    let escaped = false;
+    for (let i = openParenIdx; i < source.length; i += 1) {
+      const ch = source[i]!;
+      if (quote) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === quote) {
+          quote = null;
+        }
+        continue;
+      }
+      if (ch === "'" || ch === '"' || ch === '`') {
+        quote = ch;
+      } else if (ch === '(') {
+        depth += 1;
+      } else if (ch === ')') {
+        depth -= 1;
+        if (depth === 0) {
+          return source.slice(openParenIdx, i + 1);
+        }
+      }
+    }
+    return source.slice(openParenIdx, openParenIdx + 160);
+  };
+  const walkSrc = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name !== '__tests__') walkSrc(fullPath);
+        continue;
+      }
+      if (!/\.tsx?$/.test(entry.name)) continue;
+      const content = readFileSync(fullPath, 'utf8');
+      for (const match of content.matchAll(
+        /addEventListener\s*\(\s*['"]scroll['"]/g
+      )) {
+        const openParenIdx = content.indexOf('(', match.index);
+        const callArgs = extractBalancedCall(content, openParenIdx);
+        if (!/\{\s*[^}]*\bpassive\s*:\s*true\b/.test(callArgs)) {
+          nonPassiveScrollCallers.push(
+            `${path.relative(srcRoot, fullPath)}: addEventListener${callArgs.replace(/\s+/g, ' ')}`
+          );
+        }
+      }
+    }
+  };
+  walkSrc(srcRoot);
+  assert.deepEqual(
+    nonPassiveScrollCallers,
+    [],
+    `Found non-passive scroll listeners in apps/web/src: ${nonPassiveScrollCallers.join('; ')}`
+  );
+}
 
 // DOS/Rate#1838: Czech Markdown exports in ProductOffersExplorer and
 // ProductShareAuditButton route VND and scores through locale-format helpers
