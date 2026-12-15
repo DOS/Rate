@@ -1234,6 +1234,7 @@ export function localeProxy(req: NextRequest): NextResponse {
     preview: readOwnEnv('VERCEL_ENV') === 'preview',
     supabaseUrl: readOwnEnv('NEXT_PUBLIC_SUPABASE_URL'),
     sentryDsn: readOwnEnv('NEXT_PUBLIC_SENTRY_DSN'),
+    gaMeasurementId: readOwnEnv('NEXT_PUBLIC_GA_MEASUREMENT_ID'),
     report,
     cached,
   };
