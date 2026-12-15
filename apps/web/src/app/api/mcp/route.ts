@@ -33,7 +33,7 @@ function buildSafeMcpHeaders(
   setOwnProperty(
     headers,
     'Access-Control-Allow-Headers',
-    'Content-Type, Accept, MCP-Protocol-Version'
+    'Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id, Authorization'
   );
   setOwnProperty(headers, 'Cache-Control', 'no-store');
   if (extra) {
