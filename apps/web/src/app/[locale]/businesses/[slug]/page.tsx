@@ -498,6 +498,8 @@ export default async function BusinessProfilePage({
     await getPublicBusinessOrganizationRating(business);
   const businessJsonLd = buildBusinessDetailJsonLd({
     business,
+    listings,
+    locale: lang,
     ratingValue: organizationRating?.ratingValue ?? null,
     reviewCount: organizationRating?.reviewCount ?? null,
     homeLabel: copy.homeLabel,

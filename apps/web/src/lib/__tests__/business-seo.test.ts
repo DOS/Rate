@@ -16,7 +16,9 @@ import {
   buildSitemapBusinessEntries,
   computeBusinessAggregateRating,
   sanitizeSitemapBusinessImageUrl,
+  type BusinessListingsItemListJsonLdNode,
   type BusinessOrganizationJsonLdNode,
+  type BusinessProfilePageJsonLdNode,
 } from '@/lib/business-seo';
 import sitemap, { staticEntries } from '@/app/sitemap';
 import {
@@ -813,13 +815,45 @@ async function main(): Promise<void> {
     });
 
     assert.equal(graph['@context'], 'https://schema.org');
-    assert.equal(graph['@graph'].length, 2);
+    assert.equal(graph['@graph'].length, 3);
 
     const breadcrumb = graph['@graph'][0];
     assert.equal(breadcrumb?.['@type'], 'BreadcrumbList');
 
-    const org = graph['@graph'][1] as BusinessOrganizationJsonLdNode;
+    const profilePage = graph['@graph'][1] as BusinessProfilePageJsonLdNode;
+    assert.equal(profilePage['@type'], 'ProfilePage');
+    assert.equal(
+      profilePage['@id'],
+      'https://rate.vn/businesses/cellphones-com-vn#webpage'
+    );
+    assert.equal(
+      profilePage.url,
+      'https://rate.vn/businesses/cellphones-com-vn'
+    );
+    assert.equal(profilePage.name, 'CellphoneS Vietnam');
+    assert.equal(
+      profilePage.description,
+      'Authorized technology retailer and warranty service network across Vietnam.'
+    );
+    assert.equal(profilePage.inLanguage, 'vi');
+    assert.equal(profilePage.dateCreated, '2026-12-01T00:00:00.000Z');
+    assert.equal(profilePage.dateModified, '2026-12-10T00:00:00.000Z');
+    assert.deepEqual(profilePage.isPartOf, {
+      '@id': 'https://rate.vn/#website',
+    });
+    assert.deepEqual(profilePage.publisher, {
+      '@id': 'https://rate.vn/#organization',
+    });
+    assert.deepEqual(profilePage.mainEntity, {
+      '@id': 'https://rate.vn/businesses/cellphones-com-vn#organization',
+    });
+
+    const org = graph['@graph'][2] as BusinessOrganizationJsonLdNode;
     assert.equal(org['@type'], 'Organization');
+    assert.equal(
+      org['@id'],
+      'https://rate.vn/businesses/cellphones-com-vn#organization'
+    );
     assert.equal(org.name, 'CellphoneS Vietnam');
     assert.equal(
       org.legalName,
@@ -827,6 +861,7 @@ async function main(): Promise<void> {
     );
     assert.equal(org.url, 'https://rate.vn/businesses/cellphones-com-vn');
     assert.equal(org.logo, 'https://cellphones.com.vn/media/logo.png');
+    assert.equal(org.image, 'https://cellphones.com.vn/media/logo.png');
     assert.equal(
       'areaServed' in org,
       false,
@@ -1359,6 +1394,11 @@ async function main(): Promise<void> {
     assert.equal(unsafeOrg.legalName, undefined);
     assert.equal(unsafeOrg.description, undefined);
     assert.equal(unsafeOrg.logo, undefined, 'non-HTTPS logo must be omitted');
+    assert.equal(
+      'image' in unsafeOrg,
+      false,
+      'non-HTTPS logo must not emit image'
+    );
     assert.equal(unsafeOrg.sameAs, undefined);
     assert.equal(unsafeOrg.aggregateRating, undefined);
 
@@ -1414,6 +1454,375 @@ async function main(): Promise<void> {
       (node) => node['@type'] === 'Organization'
     ) as BusinessOrganizationJsonLdNode;
     assert.equal(outOrg.aggregateRating, undefined);
+  }
+
+  // 6b. Linked ProfilePage + #1059 ItemList (#listings) across vi/en/cs & hostile input hardening (#4055)
+  {
+    const business = makeBusiness();
+    const mixedListings: PublicBusinessListing[] = [
+      makeListing({
+        id: 'list-valid-1',
+        item_name: 'iPhone 16 Pro Max',
+        title: 'Fallback Title 1',
+        status: 'approved',
+        public_href: '/smartphones/iphone-16-pro-max',
+      }),
+      // Duplicate canonical URL (locale-prefixed variant) must deduplicate
+      makeListing({
+        id: 'list-valid-1-dup',
+        item_name: 'iPhone 16 Pro Max Duplicate',
+        status: 'approved',
+        public_href: '/en/smartphones/iphone-16-pro-max',
+      }),
+      makeListing({
+        id: 'list-valid-2',
+        item_name: null,
+        title: 'Galaxy S25 Ultra',
+        status: 'approved',
+        public_href: '/cs/smartphones/galaxy-s25-ultra/',
+      }),
+      // Unapproved listings must be excluded
+      makeListing({
+        id: 'list-pending',
+        item_name: 'Pending Phone',
+        status: 'pending_review',
+        public_href: '/smartphones/pending-phone',
+      }),
+      makeListing({
+        id: 'list-draft',
+        item_name: 'Draft Phone',
+        status: 'draft',
+        public_href: '/smartphones/draft-phone',
+      }),
+      // Hostile / invalid public_href values must be excluded
+      makeListing({
+        id: 'list-ext',
+        item_name: 'External Phish',
+        status: 'approved',
+        public_href: 'https://evil.example/smartphones/x',
+      }),
+      makeListing({
+        id: 'list-proto-rel',
+        item_name: 'Proto Rel',
+        status: 'approved',
+        public_href: '//evil.example/smartphones/x',
+      }),
+      makeListing({
+        id: 'list-traversal',
+        item_name: 'Traversal',
+        status: 'approved',
+        public_href: '/smartphones/../admin',
+      }),
+      makeListing({
+        id: 'list-dot-seg',
+        item_name: 'Single Dot',
+        status: 'approved',
+        public_href: '/smartphones/.',
+      }),
+      makeListing({
+        id: 'list-dot-mid',
+        item_name: 'Mid Dot',
+        status: 'approved',
+        public_href: '/smartphones/./iphone-16',
+      }),
+      makeListing({
+        id: 'list-encoded-dot',
+        item_name: 'Encoded Dot',
+        status: 'approved',
+        public_href: '/smartphones/%2e',
+      }),
+      makeListing({
+        id: 'list-inline-dotdot',
+        item_name: 'Inline DotDot',
+        status: 'approved',
+        public_href: '/smartphones/phone..v2',
+      }),
+      makeListing({
+        id: 'list-html-href',
+        item_name: 'HTML Href',
+        status: 'approved',
+        public_href: '/smartphones/<script>alert(1)</script>',
+      }),
+      makeListing({
+        id: 'list-proto-key',
+        item_name: 'Proto Key',
+        status: 'approved',
+        public_href: '/smartphones/__proto__',
+      }),
+      makeListing({
+        id: 'list-query',
+        item_name: 'Query Href',
+        status: 'approved',
+        public_href: '/smartphones/pixel?utm=1',
+      }),
+      makeListing({
+        id: 'list-hash',
+        item_name: 'Hash Href',
+        status: 'approved',
+        public_href: '/smartphones/pixel#top',
+      }),
+      makeListing({
+        id: 'list-self',
+        item_name: 'Self Link',
+        status: 'approved',
+        public_href: '/businesses/cellphones-com-vn',
+      }),
+      makeListing({
+        id: 'list-root',
+        item_name: 'Root Link',
+        status: 'approved',
+        public_href: '/',
+      }),
+      makeListing({
+        id: 'list-ctrl',
+        item_name: 'Ctrl Href',
+        status: 'approved',
+        public_href: '/smartphones/bad\nline',
+      }),
+      makeListing({
+        id: 'list-surrogate',
+        item_name: 'Surrogate Href',
+        status: 'approved',
+        public_href: '/smartphones/\uD800',
+      }),
+      makeListing({
+        id: 'list-null',
+        item_name: 'No Href',
+        status: 'approved',
+        public_href: null,
+      }),
+    ];
+
+    for (const locale of ['vi', 'en', 'cs'] as const) {
+      const enriched = buildBusinessDetailJsonLd({
+        business,
+        listings: mixedListings,
+        locale,
+        ratingValue: null,
+        reviewCount: null,
+      });
+      assert.equal(enriched['@context'], 'https://schema.org');
+      assert.equal(
+        enriched['@graph'].length,
+        4,
+        `expected 4 linked nodes for locale=${locale}`
+      );
+      for (const node of enriched['@graph']) {
+        assert.equal(
+          '@context' in node,
+          false,
+          'nested @context must not appear in @graph nodes'
+        );
+      }
+      const pageNode = enriched['@graph'][1] as BusinessProfilePageJsonLdNode;
+      const orgNode = enriched['@graph'][2] as BusinessOrganizationJsonLdNode;
+      const listNode = enriched[
+        '@graph'
+      ][3] as BusinessListingsItemListJsonLdNode;
+
+      assert.equal(pageNode['@type'], 'ProfilePage');
+      assert.equal(pageNode.inLanguage, locale);
+      assert.deepEqual(pageNode.mainEntity, { '@id': orgNode['@id'] });
+      assert.equal('areaServed' in orgNode, false);
+
+      assert.equal(listNode['@type'], 'ItemList');
+      assert.equal(
+        listNode['@id'],
+        'https://rate.vn/businesses/cellphones-com-vn#listings'
+      );
+      assert.deepEqual(listNode.about, { '@id': orgNode['@id'] });
+      assert.equal(listNode.numberOfItems, 2);
+      assert.equal(listNode.itemListElement.length, 2);
+      assert.deepEqual(listNode.itemListElement, [
+        {
+          '@type': 'ListItem',
+          position: 1,
+          name: 'iPhone 16 Pro Max',
+          url: 'https://rate.vn/smartphones/iphone-16-pro-max',
+        },
+        {
+          '@type': 'ListItem',
+          position: 2,
+          name: 'Galaxy S25 Ultra',
+          url: 'https://rate.vn/smartphones/galaxy-s25-ultra',
+        },
+      ]);
+      for (const el of listNode.itemListElement) {
+        assert.equal(
+          'item' in el,
+          false,
+          '#1059 summary ItemList must not embed ListItem.item'
+        );
+      }
+      const serialized = serializeJsonLd(enriched);
+      assert.equal(
+        /[\u2013\u2014]|&[mn]dash;/i.test(serialized),
+        false,
+        `serialized JSON-LD (${locale}) must contain zero em-dashes or en-dashes`
+      );
+      assert.equal(
+        /https:\/\/rate\.vn\/(?:vi|en|cs)\//i.test(serialized),
+        false,
+        `serialized JSON-LD (${locale}) must never emit locale-prefixed URLs`
+      );
+    }
+
+    // Cap #listings at 15 items when > 15 approved listings exist (and rejected .. items must not steal cap slots)
+    const twentyListings = [
+      makeListing({
+        id: 'slot-thief-dotdot',
+        item_name: 'Slot Thief',
+        status: 'approved',
+        public_href: '/smartphones/phone..v2',
+      }),
+      ...Array.from({ length: 20 }, (_, idx) =>
+        makeListing({
+          id: `cap-${idx + 1}`,
+          item_name: `Catalog Item ${idx + 1}`,
+          status: 'approved',
+          public_href: `/smartphones/catalog-item-${idx + 1}`,
+        })
+      ),
+    ];
+    const cappedGraph = buildBusinessDetailJsonLd({
+      business,
+      listings: twentyListings,
+      locale: 'en',
+      ratingValue: null,
+      reviewCount: null,
+    });
+    const cappedList = cappedGraph['@graph'].find(
+      (node) => node['@type'] === 'ItemList'
+    ) as BusinessListingsItemListJsonLdNode | undefined;
+    assert.ok(cappedList);
+    assert.equal(cappedList.numberOfItems, 15);
+    assert.equal(cappedList.itemListElement.length, 15);
+
+    // Prototype keys as business.slug must never resolve to /businesses/<proto-key>
+    for (const protoSlug of ['__proto__', 'constructor', 'prototype']) {
+      const protoGraph = buildBusinessDetailJsonLd({
+        business: makeBusiness({ slug: protoSlug }),
+        locale: 'en',
+      });
+      const protoPage = protoGraph['@graph'].find(
+        (n) => n['@type'] === 'ProfilePage'
+      ) as BusinessProfilePageJsonLdNode;
+      const protoOrg = protoGraph['@graph'].find(
+        (n) => n['@type'] === 'Organization'
+      ) as BusinessOrganizationJsonLdNode;
+      assert.equal(protoPage.url, 'https://rate.vn/businesses');
+      assert.equal(protoOrg.url, 'https://rate.vn/businesses');
+    }
+
+    // Zero empty ItemList when all listings lack valid approved public_href
+    const unapprovedOnlyGraph = buildBusinessDetailJsonLd({
+      business,
+      listings: [
+        makeListing({
+          id: 'unapproved-only',
+          status: 'pending_review',
+          public_href: '/smartphones/unapproved-phone',
+        }),
+        makeListing({
+          id: 'no-href',
+          status: 'approved',
+          public_href: null,
+        }),
+      ],
+      locale: 'en',
+    });
+    assert.equal(unapprovedOnlyGraph['@graph'].length, 3);
+    assert.equal(
+      unapprovedOnlyGraph['@graph'].some((n) => n['@type'] === 'ItemList'),
+      false,
+      'must never emit an empty ItemList'
+    );
+
+    // Invalid ISO dates (calendar rollover, epoch fallback, far future, control chars, lone surrogates)
+    const invalidDates = [
+      'not-a-date',
+      '2026-02-30T00:00:00Z',
+      '2026-02-29T00:00:00Z',
+      '1970-01-01T00:00:00.000Z',
+      '2099-01-01T00:00:00Z',
+      '2026-12-01T00:00:00',
+      '2026-12-01T00:00:00Z\n',
+      '2026-12-01T00:00:00Z\u200B',
+      '2026-12-01T\uD800Z',
+      '',
+    ];
+    for (const badDate of invalidDates) {
+      const badDateGraph = buildBusinessDetailJsonLd({
+        business: makeBusiness({
+          created_at: badDate,
+          updated_at: badDate,
+        }),
+        locale: 'en',
+      });
+      const badPage = badDateGraph['@graph'].find(
+        (n) => n['@type'] === 'ProfilePage'
+      ) as BusinessProfilePageJsonLdNode;
+      assert.equal(
+        'dateCreated' in badPage,
+        false,
+        `must omit invalid dateCreated: ${JSON.stringify(badDate)}`
+      );
+      assert.equal(
+        'dateModified' in badPage,
+        false,
+        `must omit invalid dateModified: ${JSON.stringify(badDate)}`
+      );
+    }
+
+    // Throwing getters, prototype pollution, and sparse arrays never throw or leak
+    const hostileBusiness = Object.create({
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-10T00:00:00Z',
+      logo_url: 'https://inherited.example.com/logo.png',
+    }) as Record<string, unknown>;
+    hostileBusiness.slug = 'hostile-biz';
+    hostileBusiness.name = 'Hostile Biz';
+    Object.defineProperty(hostileBusiness, 'description', {
+      enumerable: true,
+      get() {
+        throw new Error('boom-desc');
+      },
+    });
+    const holeWatch = createHoleWatch();
+    const sparseListings = new Array(100_000) as PublicBusinessListing[];
+    sparseListings[99_999] = makeListing({
+      id: 'sparse-ok',
+      item_name: 'Sparse Safe Item',
+      status: 'approved',
+      public_href: '/smartphones/sparse-safe',
+    });
+    const hostileGraph = buildBusinessDetailJsonLd({
+      business: hostileBusiness as unknown as PublicBusinessProfile,
+      listings: holeWatch.track(sparseListings),
+      locale: '__proto__' as unknown as string,
+    });
+    holeWatch.assertNoHoleScan();
+    const hostilePage = hostileGraph['@graph'].find(
+      (n) => n['@type'] === 'ProfilePage'
+    ) as BusinessProfilePageJsonLdNode;
+    const hostileOrg = hostileGraph['@graph'].find(
+      (n) => n['@type'] === 'Organization'
+    ) as BusinessOrganizationJsonLdNode;
+    const hostileList = hostileGraph['@graph'].find(
+      (n) => n['@type'] === 'ItemList'
+    ) as BusinessListingsItemListJsonLdNode;
+    assert.equal(hostilePage.inLanguage, 'vi');
+    assert.equal('dateCreated' in hostilePage, false);
+    assert.equal('dateModified' in hostilePage, false);
+    assert.equal('description' in hostilePage, false);
+    assert.equal('logo' in hostileOrg, false);
+    assert.equal('image' in hostileOrg, false);
+    assert.equal('areaServed' in hostileOrg, false);
+    assert.equal(hostileList.numberOfItems, 1);
+    assert.equal(
+      hostileList.itemListElement[0]?.url,
+      'https://rate.vn/smartphones/sparse-safe'
+    );
   }
 
   // 7. XSS-safe JSON-LD serialization and <JsonLd /> rendering
@@ -1491,6 +1900,11 @@ async function main(): Promise<void> {
     assert.ok(
       detailPageSrc.includes('buildBusinessDetailJsonLd'),
       'businesses/[slug]/page.tsx must use buildBusinessDetailJsonLd'
+    );
+    assert.match(
+      detailPageSrc,
+      /buildBusinessDetailJsonLd\(\{[\s\S]*?\blistings,[\s\S]*?\blocale:\s*lang,/,
+      'businesses/[slug]/page.tsx must pass listings and locale to buildBusinessDetailJsonLd'
     );
     assert.ok(
       detailPageSrc.includes('getPublicBusinessOrganizationRating'),

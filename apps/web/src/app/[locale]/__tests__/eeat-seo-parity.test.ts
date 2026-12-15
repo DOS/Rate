@@ -264,6 +264,10 @@ describe('E-E-A-T & social card SEO parity (DOS/Rate#3778)', () => {
     const hostileInput = Object.create({
       expertSourceDomain: 'inherited.example.com',
       avatarUrl: 'https://inherited.example.com/a.png',
+      createdAt: '2026-12-01T00:00:00Z',
+      citationCount: 99,
+      realReviews: 88,
+      helpfulVotes: 77,
     }) as Record<string, unknown>;
     hostileInput.slug = 'safe-expert';
     hostileInput.locale = 'en';
@@ -278,29 +282,113 @@ describe('E-E-A-T & social card SEO parity (DOS/Rate#3778)', () => {
     });
     const doc = buildReviewerProfileJsonLd(hostileInput as never);
     const graph = assertCleanGraph(doc, 'hostile buildReviewerProfileJsonLd');
+    const hostilePage = graph.find((n) => n['@type'] === 'ProfilePage');
+    assert.ok(hostilePage);
+    assert.equal('dateCreated' in hostilePage, false);
     const orgNode = graph.find((n) => n['@type'] === 'Organization');
     assert.ok(orgNode);
+    assert.equal(orgNode.identifier, 'safe-expert');
     assert.equal('sameAs' in orgNode, false);
     assert.equal('image' in orgNode, false);
     assert.equal('description' in orgNode, false);
+    assert.equal('interactionStatistic' in orgNode, false);
     const serialized = serializeJsonLd(doc);
     assert.equal(serialized.includes('</script>'), false);
 
-    // Single-dot slug must never resolve to nonexistent https://rate.vn/reviewers
-    const dotSlugDoc = buildReviewerProfileJsonLd({
-      slug: '.',
-      locale: 'en',
-      displayName: 'Dot Slug',
+    // Single-dot, prototype-key, PII email-like, control-char, and lone-surrogate slugs must never emit identifier or bogus canonical
+    for (const badSlug of [
+      '.',
+      '__proto__',
+      'constructor',
+      'prototype',
+      'user@example.com',
+      'bad\nslug',
+      'bad\u200Bslug',
+      '\uD800slug',
+    ]) {
+      const badSlugDoc = buildReviewerProfileJsonLd({
+        slug: badSlug,
+        locale: 'en',
+        displayName: 'Bad Slug',
+        profileKind: 'rate_member',
+      });
+      const badSlugGraph = assertCleanGraph(
+        badSlugDoc,
+        `bad slug reviewer (${JSON.stringify(badSlug)})`
+      );
+      const badSlugPage = badSlugGraph.find(
+        (n) => n['@type'] === 'ProfilePage'
+      );
+      const badSlugEntity = badSlugGraph.find((n) => n['@type'] === 'Person');
+      assert.ok(badSlugPage);
+      assert.ok(badSlugEntity);
+      assert.equal(badSlugPage.url, SITE_URL);
+      assert.equal('identifier' in badSlugEntity, false);
+      assert.equal(
+        badSlugGraph.some((n) => n['@type'] === 'BreadcrumbList'),
+        false
+      );
+    }
+
+    // Invalid ISO dates and invalid interaction counts (NaN, Infinity, <= 0, float, strings) must be omitted
+    const badStatsDoc = buildReviewerProfileJsonLd({
+      slug: 'invalid-stats-user',
+      locale: 'cs',
+      displayName: 'Invalid Stats',
       profileKind: 'rate_member',
+      createdAt: '2026-02-30T00:00:00Z',
+      realReviews: Number.NaN,
+      helpfulVotes: Number.POSITIVE_INFINITY,
     });
-    const dotGraph = assertCleanGraph(dotSlugDoc, 'dot slug reviewer');
-    const dotPage = dotGraph.find((n) => n['@type'] === 'ProfilePage');
-    assert.ok(dotPage);
-    assert.equal(dotPage.url, SITE_URL);
-    assert.equal(
-      dotGraph.some((n) => n['@type'] === 'BreadcrumbList'),
-      false
+    const badStatsGraph = assertCleanGraph(
+      badStatsDoc,
+      'invalid stats reviewer'
     );
+    assert.equal('dateCreated' in badStatsGraph[1]!, false);
+    assert.equal('interactionStatistic' in badStatsGraph[2]!, false);
+
+    for (const badCount of [
+      0,
+      -0,
+      -5,
+      1.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      Number.MAX_SAFE_INTEGER,
+      '10' as unknown as number,
+    ]) {
+      const d = buildReviewerProfileJsonLd({
+        slug: 'bad-count-user',
+        displayName: 'Bad Count',
+        profileKind: 'rate_member',
+        realReviews: badCount,
+        helpfulVotes: badCount,
+      });
+      const g = assertCleanGraph(d, `bad count ${String(badCount)}`);
+      const entity = g.find((n) => n['@type'] === 'Person')!;
+      assert.equal('interactionStatistic' in entity, false);
+    }
+
+    for (const badDate of [
+      '1970-01-01T00:00:00.000Z',
+      '2099-01-01T00:00:00Z',
+      '2026-02-29T00:00:00Z',
+      'not-a-date',
+      '2026-12-01T00:00:00',
+      '2026-12-01T00:00:00Z\n',
+      '2026-12-01T00:00:00Z\uD800',
+    ]) {
+      const d = buildReviewerProfileJsonLd({
+        slug: 'bad-date-user',
+        displayName: 'Bad Date',
+        profileKind: 'rate_member',
+        createdAt: badDate,
+      });
+      const g = assertCleanGraph(d, `bad date ${JSON.stringify(badDate)}`);
+      const page = g.find((n) => n['@type'] === 'ProfilePage')!;
+      assert.equal('dateCreated' in page, false);
+    }
   });
 
   it('validates /businesses Twitter parity and unified CollectionPage + Summary ItemList JSON-LD', async () => {
@@ -575,6 +663,7 @@ describe('E-E-A-T & social card SEO parity (DOS/Rate#3778)', () => {
         assert.equal(profilePage.name, meta.title);
         assert.equal(profilePage.description, meta.description);
         assert.equal(profilePage.inLanguage, locale);
+        assert.equal(profilePage.dateCreated, '2026-12-01T00:00:00.000Z');
         assert.deepEqual(profilePage.isPartOf, {
           '@id': `${SITE_URL}/#website`,
         });
@@ -588,11 +677,19 @@ describe('E-E-A-T & social card SEO parity (DOS/Rate#3778)', () => {
         const orgEntity = graph[2]!;
         assert.equal(orgEntity['@type'], 'Organization');
         assert.equal(orgEntity['@id'], `${expectedCanonical}#entity`);
+        assert.equal(orgEntity.identifier, 'rtings');
         assert.equal(orgEntity.name, 'RTINGS.com');
         assert.equal(orgEntity.url, expectedCanonical);
         assert.equal(orgEntity.logo, 'https://cdn.rtings.com/assets/logo.png');
         assert.equal(orgEntity.image, 'https://cdn.rtings.com/assets/logo.png');
         assert.deepEqual(orgEntity.sameAs, ['https://rtings.com/']);
+        assert.deepEqual(orgEntity.interactionStatistic, [
+          {
+            '@type': 'InteractionCounter',
+            interactionType: 'https://schema.org/WriteAction',
+            userInteractionCount: 42,
+          },
+        ]);
         assert.equal('email' in orgEntity, false);
       }
 
@@ -626,16 +723,99 @@ describe('E-E-A-T & social card SEO parity (DOS/Rate#3778)', () => {
         memberScripts[0]!,
         '/reviewers/minh-nguyen'
       );
+      const memberPage = memberGraph[1]!;
+      assert.equal(memberPage.dateCreated, '2026-12-01T00:00:00.000Z');
       const personEntity = memberGraph[2]!;
       assert.equal(personEntity['@type'], 'Person');
       assert.equal(
         personEntity['@id'],
         `${SITE_URL}/reviewers/minh-nguyen#entity`
       );
+      assert.equal(personEntity.identifier, 'minh-nguyen');
       assert.equal(personEntity.name, 'Minh Nguyen');
       assert.equal('image' in personEntity, false);
       assert.equal('logo' in personEntity, false);
       assert.equal('sameAs' in personEntity, false);
+      assert.equal('interactionStatistic' in personEntity, false);
+
+      // 5a. Active rate_member emits authentic WriteAction + LikeAction interactionStatistic across vi/en/cs with zero PII
+      mockReviewer = makeReviewerProfile({
+        slug: 'lan-tran',
+        displayName: 'Lan Tran',
+        profileKind: 'rate_member',
+        avatarUrl: 'https://cdn.example.com/lan.png',
+        bio: 'Verified electronics buyer.',
+        createdAt: '2026-11-15T08:30:00Z',
+        memberStats: {
+          realReviews: 14,
+          verifiedOrders: 9,
+          helpfulVotes: 37,
+          extensionPrices: 22,
+        },
+        expertSource: null,
+        recentExpertScores: [],
+      });
+      for (const locale of LOCALES) {
+        const activeHtml = renderToStaticMarkup(
+          await reviewerMod.default({
+            params: Promise.resolve({ locale, slug: 'lan-tran' }),
+          })
+        );
+        const activeGraph = assertCleanGraph(
+          extractJsonLdScripts(activeHtml)[0]!,
+          `/reviewers/lan-tran (${locale})`
+        );
+        const activePage = activeGraph[1]!;
+        assert.equal(activePage.inLanguage, locale);
+        assert.equal(activePage.dateCreated, '2026-11-15T08:30:00.000Z');
+        const activePerson = activeGraph[2]!;
+        assert.equal(activePerson['@type'], 'Person');
+        assert.equal(activePerson.identifier, 'lan-tran');
+        assert.deepEqual(activePerson.interactionStatistic, [
+          {
+            '@type': 'InteractionCounter',
+            interactionType: 'https://schema.org/WriteAction',
+            userInteractionCount: 14,
+          },
+          {
+            '@type': 'InteractionCounter',
+            interactionType: 'https://schema.org/LikeAction',
+            userInteractionCount: 37,
+          },
+        ]);
+        assert.equal('email' in activePerson, false);
+        assert.equal('telephone' in activePerson, false);
+      }
+
+      // 5a2. Epoch fallback createdAt (1970-01-01) is omitted from ProfilePage.dateCreated
+      mockReviewer = makeReviewerProfile({
+        slug: 'epoch-fallback-lab',
+        displayName: 'Epoch Lab',
+        createdAt: new Date(0).toISOString(),
+        expertSource: {
+          id: 'src-epoch',
+          slug: 'epoch-fallback-lab',
+          name: 'Epoch Lab',
+          domain: 'epochlab.example.com',
+          sourceKind: 'lab_benchmark',
+          citationCount: 0,
+          labWeightMultiplier: 1.2,
+          categoryCount: 1,
+        },
+        recentExpertScores: [],
+      });
+      const epochHtml = renderToStaticMarkup(
+        await reviewerMod.default({
+          params: Promise.resolve({ locale: 'en', slug: 'epoch-fallback-lab' }),
+        })
+      );
+      const epochGraph = assertCleanGraph(
+        extractJsonLdScripts(epochHtml)[0]!,
+        '/reviewers/epoch-fallback-lab'
+      );
+      assert.equal('dateCreated' in epochGraph[1]!, false);
+      assert.equal(epochGraph[2]!.identifier, 'epoch-fallback-lab');
+      assert.equal('interactionStatistic' in epochGraph[2]!, false);
 
       // 5b. Expert with whitespace bio + hostile expertSource.domain uses domain-free copy (never invents .com)
       mockReviewer = makeReviewerProfile({

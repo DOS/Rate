@@ -23,6 +23,7 @@ import {
   POST as postMyWatches,
 } from '../requests/my-watches/route';
 import {
+  GET as getReviewRequests,
   OPTIONS as optionsReviewRequest,
   POST as postReviewRequest,
 } from '../requests/route';
@@ -397,10 +398,157 @@ afterEach(() => {
   resetReviewerProfilesRateLimitersForTests();
 });
 
+describe('GET /api/v1/rate/requests', () => {
+  it('emits public CDN Cache-Control on healthy 200 reads and preserves CORS/RateLimit headers', async () => {
+    const db: InMemoryReviewRequestsDb = {
+      profiles: [
+        {
+          id: 'prof-1',
+          slug: 'minh-anh-1111',
+          display_name: 'Minh Anh',
+          rank_tier: 'silver',
+          level: 3,
+          identity_level: 1,
+        },
+      ],
+      bindings: [],
+      requests: [
+        {
+          id: REQUEST_ID,
+          requester_profile_id: 'prof-1',
+          item_id: null,
+          requested_title: 'Sony WH-1000XM6',
+          source_url: null,
+          category_slug: 'headphones',
+          question_note: 'How is ANC on flights?',
+          bounty_rate: 0,
+          watcher_count: 5,
+          status: 'open',
+          fulfilled_review_id: null,
+          created_at: '2026-12-14T08:00:00.000Z',
+        },
+      ],
+      watchers: [],
+    };
+    setReviewRequestsTestOverrides({
+      readClient: makeReviewRequestsAdminClient(db),
+    });
+
+    const res = await getReviewRequests(
+      new NextRequest('https://rate.vn/api/v1/rate/requests?sort=hot&limit=10')
+    );
+    assert.equal(res.status, 200);
+    assert.equal(
+      res.headers.get('cache-control'),
+      'public, s-maxage=30, stale-while-revalidate=60'
+    );
+    assert.equal(res.headers.get('access-control-allow-origin'), '*');
+    assert.equal(res.headers.get('ratelimit-limit'), '120');
+    const json = (await res.json()) as {
+      ok: boolean;
+      schema_ready: boolean;
+      total_open_count: number;
+      requests: Array<{ id: string }>;
+    };
+    assert.equal(json.ok, true);
+    assert.equal(json.schema_ready, true);
+    assert.equal(json.total_open_count, 1);
+    assert.equal(json.requests.length, 1);
+    assert.equal(json.requests[0]?.id, REQUEST_ID);
+  });
+
+  it('emits Cache-Control: no-store when degraded (schemaReady: false) on null client or DB error', async () => {
+    setReviewRequestsTestOverrides({ readClient: null });
+    const nullClientRes = await getReviewRequests(
+      new NextRequest('https://rate.vn/api/v1/rate/requests')
+    );
+    assert.equal(nullClientRes.status, 200);
+    assert.equal(nullClientRes.headers.get('cache-control'), 'no-store');
+    assert.equal(nullClientRes.headers.get('access-control-allow-origin'), '*');
+    const nullClientJson = (await nullClientRes.json()) as {
+      ok: boolean;
+      schema_ready: boolean;
+    };
+    assert.equal(nullClientJson.ok, true);
+    assert.equal(nullClientJson.schema_ready, false);
+
+    const errorReadClient: ReviewRequestsSchemaClient = {
+      from() {
+        const builder: Record<string, unknown> = {
+          select() {
+            return builder;
+          },
+          eq() {
+            return builder;
+          },
+          gt() {
+            return builder;
+          },
+          in() {
+            return builder;
+          },
+          order() {
+            return builder;
+          },
+          limit() {
+            return builder;
+          },
+          maybeSingle: async () => ({
+            data: null,
+            error: { code: '42P01', message: 'relation does not exist' },
+          }),
+          single: async () => ({
+            data: null,
+            error: { code: '42P01', message: 'relation does not exist' },
+          }),
+          then(onFulfilled?: (v: unknown) => unknown) {
+            return Promise.resolve({
+              data: null,
+              error: { code: '42P01', message: 'relation does not exist' },
+            }).then(onFulfilled);
+          },
+        };
+        return builder as unknown as ReturnType<
+          ReviewRequestsSchemaClient['from']
+        >;
+      },
+    };
+    setReviewRequestsTestOverrides({ readClient: errorReadClient });
+
+    const dbErrRes = await getReviewRequests(
+      new NextRequest('https://rate.vn/api/v1/rate/requests?sort=newest')
+    );
+    assert.equal(dbErrRes.status, 200);
+    assert.equal(dbErrRes.headers.get('cache-control'), 'no-store');
+    const dbErrJson = (await dbErrRes.json()) as {
+      ok: boolean;
+      schema_ready: boolean;
+    };
+    assert.equal(dbErrJson.ok, true);
+    assert.equal(dbErrJson.schema_ready, false);
+  });
+
+  it('returns 500 with Cache-Control: no-store and no internal detail leakage when GET throws', async () => {
+    const brokenReq = {
+      url: 'not-a-valid-url',
+      headers: new Headers(),
+    } as unknown as NextRequest;
+
+    const res = await getReviewRequests(brokenReq);
+    assert.equal(res.status, 500);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.equal(res.headers.get('access-control-allow-origin'), '*');
+    const json = (await res.json()) as { ok: boolean; error: string };
+    assert.equal(json.ok, false);
+    assert.equal(json.error, 'Failed to load review requests');
+  });
+});
+
 describe('POST /api/v1/rate/requests', () => {
-  it('OPTIONS advertises GET, POST, OPTIONS in Access-Control-Allow-Methods', () => {
+  it('OPTIONS advertises GET, POST, OPTIONS in Access-Control-Allow-Methods and omits Cache-Control', () => {
     const res = optionsReviewRequest();
     assert.equal(res.status, 204);
+    assert.equal(res.headers.get('cache-control'), null);
     assert.equal(
       res.headers.get('access-control-allow-methods'),
       'GET, POST, OPTIONS'

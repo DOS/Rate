@@ -291,12 +291,17 @@ export function buildBusinessApiResponseHeaders(
   const origin = rawOrigin ? sanitizePlacePhotoText(rawOrigin, 256) : null;
   const originAllowed = origin === null || isAllowedWebOrigin(origin);
 
-  const headers: Record<string, string> = {
-    'Cache-Control': options?.publicCache
+  const cacheControl =
+    options?.publicCache === true
       ? 'public, s-maxage=120, stale-while-revalidate=300'
-      : 'private, no-store',
+      : options?.publicCache === false
+        ? 'no-store'
+        : 'private, no-store';
+
+  const headers: Record<string, string> = {
+    'Cache-Control': cacheControl,
     Vary: 'Origin',
-    ...(options?.publicCache
+    ...(options?.publicCache === true
       ? {
           ...PUBLIC_API_RATE_LIMIT_HEADERS,
           'Access-Control-Expose-Headers':
@@ -442,6 +447,7 @@ async function fetchEnrichedItemMetaMap(
 ): Promise<{
   byItemId: Map<string, EnrichedItemMeta>;
   byMasterId: Map<string, EnrichedItemMeta>;
+  degraded: boolean;
 }> {
   const byItemId = new Map<string, EnrichedItemMeta>();
   const byMasterId = new Map<string, EnrichedItemMeta>();
@@ -451,9 +457,10 @@ async function fetchEnrichedItemMetaMap(
   );
 
   if (cleanItemIds.length === 0 && cleanMasterIds.length === 0) {
-    return { byItemId, byMasterId };
+    return { byItemId, byMasterId, degraded: false };
   }
 
+  let degraded = false;
   const categoryIds = new Set<string>();
   const rawItems: Array<Record<string, unknown>> = [];
   const rawMasters: Array<Record<string, unknown>> = [];
@@ -467,7 +474,9 @@ async function fetchEnrichedItemMetaMap(
           'id, slug, name, entity_type, category_id, thumbnail, average_rating, user_rating_weighted, authentic_review_count, total_reviews, min_price'
         )
         .in('id', cleanItemIds);
-      if (!error && Array.isArray(data)) {
+      if (error || !Array.isArray(data)) {
+        degraded = true;
+      } else {
         for (const row of data) {
           if (row && typeof row === 'object') {
             const rec = row as Record<string, unknown>;
@@ -480,6 +489,7 @@ async function fetchEnrichedItemMetaMap(
       }
     } catch {
       // Fail-open enrichment
+      degraded = true;
     }
   }
 
@@ -492,7 +502,9 @@ async function fetchEnrichedItemMetaMap(
           'id, item_id, slug, name, entity_type, category_id, thumbnail, average_rating, user_rating_weighted, authentic_review_count, total_reviews, min_price'
         )
         .in('id', cleanMasterIds);
-      if (!error && Array.isArray(data)) {
+      if (error || !Array.isArray(data)) {
+        degraded = true;
+      } else {
         for (const row of data) {
           if (row && typeof row === 'object') {
             const rec = row as Record<string, unknown>;
@@ -505,6 +517,7 @@ async function fetchEnrichedItemMetaMap(
       }
     } catch {
       // Fail-open enrichment
+      degraded = true;
     }
   }
 
@@ -516,7 +529,9 @@ async function fetchEnrichedItemMetaMap(
         .from('categories')
         .select('id, slug')
         .in('id', Array.from(categoryIds));
-      if (!error && Array.isArray(data)) {
+      if (error || !Array.isArray(data)) {
+        degraded = true;
+      } else {
         for (const row of data) {
           if (
             row &&
@@ -533,6 +548,7 @@ async function fetchEnrichedItemMetaMap(
       }
     } catch {
       // Fail-open enrichment
+      degraded = true;
     }
   }
 
@@ -580,7 +596,7 @@ async function fetchEnrichedItemMetaMap(
     }
   }
 
-  return { byItemId, byMasterId };
+  return { byItemId, byMasterId, degraded };
 }
 
 function toPublicBusinessListing(
@@ -686,10 +702,11 @@ export async function listPublicBusinesses(
 ): Promise<{
   readonly businesses: readonly PublicBusinessProfile[];
   readonly total: number;
+  readonly degraded?: boolean;
 }> {
   const readClient = getBusinessesReadClient();
   if (!readClient) {
-    return { businesses: [], total: 0 };
+    return { businesses: [], total: 0, degraded: true };
   }
 
   const requestedRoles = new Set<BusinessType>();
@@ -760,7 +777,7 @@ export async function listPublicBusinesses(
       .range(offset, offset + limit - 1);
 
     if (error || !Array.isArray(data)) {
-      return { businesses: [], total: 0 };
+      return { businesses: [], total: 0, degraded: true };
     }
 
     const rows = (data as unknown[]).filter(
@@ -772,6 +789,7 @@ export async function listPublicBusinesses(
       .filter((id): id is string => Boolean(id));
 
     const listingCountByBusiness = new Map<string, number>();
+    let listingCountDegraded = false;
     if (businessIds.length > 0) {
       try {
         const { data: listingRows, error: listingErr } = await readClient
@@ -780,7 +798,9 @@ export async function listPublicBusinesses(
           .select('business_id')
           .in('business_id', businessIds)
           .eq('status', 'approved');
-        if (!listingErr && Array.isArray(listingRows)) {
+        if (listingErr || !Array.isArray(listingRows)) {
+          listingCountDegraded = true;
+        } else {
           for (const row of listingRows) {
             const bid =
               row && typeof row === 'object'
@@ -796,6 +816,7 @@ export async function listPublicBusinesses(
         }
       } catch {
         // Fail-open listing count
+        listingCountDegraded = true;
       }
     }
 
@@ -815,9 +836,10 @@ export async function listPublicBusinesses(
         typeof count === 'number' && Number.isFinite(count)
           ? count
           : businesses.length,
+      ...(listingCountDegraded ? { degraded: true } : {}),
     };
   } catch {
-    return { businesses: [], total: 0 };
+    return { businesses: [], total: 0, degraded: true };
   }
 }
 
@@ -928,23 +950,50 @@ export async function listPublicBusinessSitemapRows(
   }
 }
 
-export async function getPublicBusinessDetail(
-  slugOrDomain: string
-): Promise<PublicBusinessDetail | null> {
-  const readClient = getBusinessesReadClient();
-  if (!readClient) return null;
+export type PublicBusinessDetailResult =
+  | {
+      readonly status: 'ok';
+      readonly detail: PublicBusinessDetail;
+      readonly degraded?: boolean;
+    }
+  | { readonly status: 'invalid_slug' }
+  | { readonly status: 'not_found' }
+  | { readonly status: 'degraded' };
 
-  const trimmed =
-    typeof slugOrDomain === 'string'
-      ? decodeURIComponent(slugOrDomain).trim()
-      : '';
+export function safeDecodeBusinessSlugOrDomain(
+  slugOrDomain: string
+): string | null {
+  if (typeof slugOrDomain !== 'string') return null;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(slugOrDomain);
+  } catch {
+    return null;
+  }
+  const trimmed = decoded.trim();
   if (!trimmed || trimmed.length > 255) return null;
+  return trimmed;
+}
+
+export async function getPublicBusinessDetailResult(
+  slugOrDomain: string
+): Promise<PublicBusinessDetailResult> {
+  const trimmed = safeDecodeBusinessSlugOrDomain(slugOrDomain);
+  if (!trimmed) {
+    return { status: 'invalid_slug' };
+  }
+
+  const readClient = getBusinessesReadClient();
+  if (!readClient) {
+    return { status: 'degraded' };
+  }
 
   const normalizedSlug = trimmed.toLowerCase();
   const normalizedDomain = normalizeBusinessDomain(trimmed);
 
   try {
     let businessRow: Record<string, unknown> | null = null;
+    let queryErrored = false;
 
     if (isValidPublicBusinessSlug(normalizedSlug)) {
       const { data, error } = await readClient
@@ -954,7 +1003,9 @@ export async function getPublicBusinessDetail(
         .eq('verification_status', 'verified')
         .eq('slug', normalizedSlug)
         .maybeSingle();
-      if (!error && data && typeof data === 'object') {
+      if (error) {
+        queryErrored = true;
+      } else if (data && typeof data === 'object') {
         businessRow = data as Record<string, unknown>;
       }
     }
@@ -967,14 +1018,20 @@ export async function getPublicBusinessDetail(
         .eq('verification_status', 'verified')
         .eq('primary_domain', normalizedDomain)
         .maybeSingle();
-      if (!error && data && typeof data === 'object') {
+      if (error) {
+        queryErrored = true;
+      } else if (data && typeof data === 'object') {
         businessRow = data as Record<string, unknown>;
       }
     }
 
-    if (!businessRow) return null;
+    if (!businessRow) {
+      return queryErrored ? { status: 'degraded' } : { status: 'not_found' };
+    }
     const businessId = asString(businessRow.id);
-    if (!businessId) return null;
+    if (!businessId) {
+      return { status: 'not_found' };
+    }
 
     const { data: rawListings, error: listingsError } = await readClient
       .schema('rate')
@@ -985,13 +1042,14 @@ export async function getPublicBusinessDetail(
       .order('created_at', { ascending: false })
       .limit(100);
 
-    const listingRecords =
-      !listingsError && Array.isArray(rawListings)
-        ? (rawListings as unknown[]).filter(
-            (row): row is Record<string, unknown> =>
-              Boolean(row) && typeof row === 'object'
-          )
-        : [];
+    const listingsDegraded =
+      Boolean(listingsError) || !Array.isArray(rawListings);
+    const listingRecords = !listingsDegraded
+      ? (rawListings as unknown[]).filter(
+          (row): row is Record<string, unknown> =>
+            Boolean(row) && typeof row === 'object'
+        )
+      : [];
 
     const enrichment = await fetchEnrichedItemMetaMap(
       readClient,
@@ -1008,12 +1066,26 @@ export async function getPublicBusinessDetail(
       .filter((item): item is PublicBusinessListing => item !== null);
 
     const business = toPublicBusinessProfile(businessRow, listings.length);
-    if (!business) return null;
+    if (!business) {
+      return { status: 'not_found' };
+    }
 
-    return { business, listings };
+    const degraded = listingsDegraded || enrichment.degraded;
+    return {
+      status: 'ok',
+      detail: { business, listings },
+      ...(degraded ? { degraded: true } : {}),
+    };
   } catch {
-    return null;
+    return { status: 'degraded' };
   }
+}
+
+export async function getPublicBusinessDetail(
+  slugOrDomain: string
+): Promise<PublicBusinessDetail | null> {
+  const result = await getPublicBusinessDetailResult(slugOrDomain);
+  return result.status === 'ok' ? result.detail : null;
 }
 
 /**

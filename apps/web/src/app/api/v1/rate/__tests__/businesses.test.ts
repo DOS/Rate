@@ -12,6 +12,8 @@ import {
   type BusinessType,
 } from '@/lib/business-directory';
 import {
+  getPublicBusinessDetail,
+  getPublicBusinessDetailResult,
   listPublicBusinesses,
   resetBusinessesRateLimitersForTests,
   resetBusinessesTestOverrides,
@@ -23,8 +25,14 @@ import type {
   AuthenticatedRateRequest,
   RejectedRateRequest,
 } from '@/server/rate/request-auth';
-import { GET as getPublicBusinesses } from '../businesses/route';
-import { GET as getPublicBusinessBySlug } from '../businesses/[slug]/route';
+import {
+  GET as getPublicBusinesses,
+  OPTIONS as optionsPublicBusinesses,
+} from '../businesses/route';
+import {
+  GET as getPublicBusinessBySlug,
+  OPTIONS as optionsPublicBusinessBySlug,
+} from '../businesses/[slug]/route';
 import {
   GET as getOwnerWorkspace,
   PATCH as patchOwnerBusiness,
@@ -1131,6 +1139,7 @@ describe('Business Directory & Multi-Role Business Owner API (DOS/Rate#3683)', (
       })
     );
     assert.equal(pubList.status, 200);
+    assert.equal(pubList.headers.get('cache-control'), 'no-store');
     const pubJson = await pubList.json();
     assert.deepEqual(pubJson.data.businesses, []);
 
@@ -1506,5 +1515,396 @@ describe('Business Directory & Multi-Role Business Owner API (DOS/Rate#3683)', (
     assert.equal(rolesParam.explode, false);
     assert.equal(rolesParam.schema.type, 'array');
     assert.deepEqual(rolesParam.schema.items?.enum, [...BUSINESS_TYPES]);
+  });
+
+  it('prevents caching 4xx/5xx/degraded responses and handles malformed percent-encoding safely (DOS/Rate#4056)', async () => {
+    const now = '2026-12-14T10:00:00.000Z';
+    const verifiedBiz = {
+      id: '20000000-0000-4000-8000-000000000001',
+      slug: 'fptshop-com-vn',
+      name: 'FPT Shop',
+      legal_name: null,
+      primary_type: 'seller',
+      business_roles: ['seller'],
+      country_code: 'VN',
+      website_url: 'https://fptshop.com.vn',
+      primary_domain: 'fptshop.com.vn',
+      additional_domains: [],
+      logo_url: null,
+      description: null,
+      verification_status: 'verified',
+      domain_verified_at: now,
+      verified_at: now,
+      created_at: now,
+      updated_at: now,
+    };
+    state.businesses.push(verifiedBiz);
+
+    const assertNoStore = (res: Response, label: string) => {
+      assert.equal(
+        res.headers.get('cache-control'),
+        'no-store',
+        `${label}: expected Cache-Control: no-store`
+      );
+    };
+
+    // 1. OPTIONS 204 omits Cache-Control; disallowed origin returns 403 no-store
+    for (const [label, handler, url] of [
+      [
+        'businesses OPTIONS',
+        optionsPublicBusinesses,
+        'https://rate.vn/api/v1/rate/businesses',
+      ],
+      [
+        'businesses/[slug] OPTIONS',
+        optionsPublicBusinessBySlug,
+        'https://rate.vn/api/v1/rate/businesses/fptshop-com-vn',
+      ],
+    ] as const) {
+      const optAllowed = await handler(
+        new NextRequest(url, {
+          method: 'OPTIONS',
+          headers: { Origin: 'https://rate.vn' },
+        })
+      );
+      assert.equal(optAllowed.status, 204, `${label} allowed`);
+      assert.equal(
+        optAllowed.headers.get('cache-control'),
+        null,
+        `${label} allowed must omit Cache-Control`
+      );
+      assert.equal(
+        optAllowed.headers.get('access-control-allow-origin'),
+        'https://rate.vn',
+        `${label} allowed CORS`
+      );
+
+      const optNoOrigin = await handler(
+        new NextRequest(url, { method: 'OPTIONS' })
+      );
+      assert.equal(optNoOrigin.status, 204, `${label} no origin`);
+      assert.equal(
+        optNoOrigin.headers.get('cache-control'),
+        null,
+        `${label} no origin must omit Cache-Control`
+      );
+
+      const optForbidden = await handler(
+        new NextRequest(url, {
+          method: 'OPTIONS',
+          headers: { Origin: 'https://evil.example' },
+        })
+      );
+      assert.equal(optForbidden.status, 403, `${label} forbidden`);
+      assertNoStore(optForbidden, `${label} 403`);
+      assert.equal(
+        optForbidden.headers.get('access-control-allow-origin'),
+        null
+      );
+      assert.equal((await optForbidden.json()).code, 'ORIGIN_NOT_ALLOWED');
+    }
+
+    // 2. GET /businesses: healthy 200 (non-empty and empty) keeps public CDN cache + RateLimit headers
+    const healthyListRes = await getPublicBusinesses(
+      new NextRequest('https://rate.vn/api/v1/rate/businesses', {
+        method: 'GET',
+        headers: { Origin: 'https://rate.vn' },
+      })
+    );
+    assert.equal(healthyListRes.status, 200);
+    assert.equal(
+      healthyListRes.headers.get('cache-control'),
+      'public, s-maxage=120, stale-while-revalidate=300'
+    );
+    assert.equal(healthyListRes.headers.get('ratelimit-limit'), '120');
+    assert.equal(
+      healthyListRes.headers.get('access-control-allow-origin'),
+      'https://rate.vn'
+    );
+
+    const healthyEmptyRes = await getPublicBusinesses(
+      new NextRequest('https://rate.vn/api/v1/rate/businesses?q=no-match-xyz', {
+        method: 'GET',
+      })
+    );
+    assert.equal(healthyEmptyRes.status, 200);
+    assert.equal(
+      healthyEmptyRes.headers.get('cache-control'),
+      'public, s-maxage=120, stale-while-revalidate=300'
+    );
+
+    // 3. GET /businesses: 400 validation errors emit Cache-Control: no-store
+    const badTypeRes = await getPublicBusinesses(
+      new NextRequest('https://rate.vn/api/v1/rate/businesses?type=bogus', {
+        method: 'GET',
+      })
+    );
+    assert.equal(badTypeRes.status, 400);
+    assertNoStore(badTypeRes, 'businesses 400 INVALID_TYPE');
+    assert.equal((await badTypeRes.json()).code, 'INVALID_TYPE');
+
+    const badRoleRes = await getPublicBusinesses(
+      new NextRequest('https://rate.vn/api/v1/rate/businesses?role=bogus', {
+        method: 'GET',
+      })
+    );
+    assert.equal(badRoleRes.status, 400);
+    assertNoStore(badRoleRes, 'businesses 400 INVALID_ROLE');
+    assert.equal((await badRoleRes.json()).code, 'INVALID_ROLE');
+
+    // 4. GET /businesses: degraded reads (null client, DB error, partial listing-count error) emit no-store
+    setBusinessesTestOverrides({ readClient: null, adminClient: null });
+    const nullClientListRes = await getPublicBusinesses(
+      new NextRequest('https://rate.vn/api/v1/rate/businesses', {
+        method: 'GET',
+      })
+    );
+    assert.equal(nullClientListRes.status, 200);
+    assertNoStore(nullClientListRes, 'businesses degraded null readClient');
+
+    const partialErrorClient = {
+      schema(name: string) {
+        const inner = client.schema(name);
+        return {
+          from(table: string) {
+            if (table === 'business_listings') {
+              return {
+                select() {
+                  return this;
+                },
+                in() {
+                  return this;
+                },
+                eq() {
+                  return this;
+                },
+                order() {
+                  return this;
+                },
+                limit() {
+                  return this;
+                },
+                then(onFulfilled: (v: unknown) => unknown) {
+                  return Promise.resolve({
+                    data: null,
+                    error: {
+                      code: '57014',
+                      message: 'statement timeout on business_listings',
+                    },
+                  }).then(onFulfilled);
+                },
+              };
+            }
+            return inner.from(table);
+          },
+        };
+      },
+    } as unknown as BusinessesClient;
+    setBusinessesTestOverrides({
+      readClient: partialErrorClient,
+      adminClient: client,
+    });
+    const partialListRes = await getPublicBusinesses(
+      new NextRequest('https://rate.vn/api/v1/rate/businesses', {
+        method: 'GET',
+      })
+    );
+    assert.equal(partialListRes.status, 200);
+    assertNoStore(partialListRes, 'businesses partial listing error');
+
+    const partialDetailRes = await getPublicBusinessBySlug(
+      new NextRequest('https://rate.vn/api/v1/rate/businesses/fptshop-com-vn', {
+        method: 'GET',
+      }),
+      { params: Promise.resolve({ slug: 'fptshop-com-vn' }) }
+    );
+    assert.equal(partialDetailRes.status, 200);
+    assertNoStore(partialDetailRes, 'businesses/[slug] partial listing error');
+
+    // Partial enrichment failure (items table error) must also emit no-store on detail 200
+    state.business_listings.push({
+      id: '30000000-0000-4000-8000-000000000001',
+      business_id: verifiedBiz.id,
+      item_id: ITEM_ID_IPHONE,
+      master_product_id: null,
+      merchant_id: null,
+      listing_kind: 'product',
+      relationship_role: 'seller',
+      title: 'iPhone 16 Pro Max at FPT Shop',
+      category_slug: 'smartphones',
+      summary: null,
+      website_url: null,
+      address: null,
+      province: null,
+      price_vnd: 29990000,
+      status: 'approved',
+      created_at: now,
+      updated_at: now,
+    });
+    const enrichmentErrorClient = {
+      schema(name: string) {
+        const inner = client.schema(name);
+        return {
+          from(table: string) {
+            if (table === 'items') {
+              return {
+                select() {
+                  return this;
+                },
+                in() {
+                  return this;
+                },
+                then(onFulfilled: (v: unknown) => unknown) {
+                  return Promise.resolve({
+                    data: null,
+                    error: {
+                      code: '57014',
+                      message: 'statement timeout on items',
+                    },
+                  }).then(onFulfilled);
+                },
+              };
+            }
+            return inner.from(table);
+          },
+        };
+      },
+    } as unknown as BusinessesClient;
+    setBusinessesTestOverrides({
+      readClient: enrichmentErrorClient,
+      adminClient: client,
+    });
+    const enrichmentErrDetailRes = await getPublicBusinessBySlug(
+      new NextRequest('https://rate.vn/api/v1/rate/businesses/fptshop-com-vn', {
+        method: 'GET',
+      }),
+      { params: Promise.resolve({ slug: 'fptshop-com-vn' }) }
+    );
+    assert.equal(enrichmentErrDetailRes.status, 200);
+    assertNoStore(
+      enrichmentErrDetailRes,
+      'businesses/[slug] partial items enrichment error'
+    );
+
+    // Restore healthy client
+    setBusinessesTestOverrides({
+      readClient: client,
+      adminClient: client,
+      authenticate: mockAuthAs(USER_OWNER),
+    });
+
+    // 5. GET /businesses: 500 catch path returns clean JSON + no-store with no stack leakage
+    const throwingListReq = new NextRequest(
+      'https://rate.vn/api/v1/rate/businesses'
+    );
+    Object.defineProperty(throwingListReq, 'nextUrl', {
+      get() {
+        throw new Error('sensitive internal stack detail');
+      },
+    });
+    const list500Res = await getPublicBusinesses(throwingListReq);
+    assert.equal(list500Res.status, 500);
+    assertNoStore(list500Res, 'businesses 500');
+    const list500Body = (await list500Res.json()) as {
+      ok: boolean;
+      code?: string;
+      error?: string;
+    };
+    assert.equal(list500Body.ok, false);
+    assert.equal(list500Body.code, 'INTERNAL_ERROR');
+    assert.ok(!JSON.stringify(list500Body).includes('sensitive internal'));
+
+    // 6. Malformed percent-encoding never throws URIError and returns 400 no-store
+    for (const malformed of ['%E0%A4%A', '%', '%ZZ', '%20%20']) {
+      assert.equal(await getPublicBusinessDetail(malformed), null);
+      assert.deepEqual(await getPublicBusinessDetailResult(malformed), {
+        status: 'invalid_slug',
+      });
+      const badSlugRes = await getPublicBusinessBySlug(
+        new NextRequest('https://rate.vn/api/v1/rate/businesses/placeholder', {
+          method: 'GET',
+        }),
+        { params: Promise.resolve({ slug: malformed }) }
+      );
+      assert.equal(badSlugRes.status, 400, `malformed slug ${malformed}`);
+      assertNoStore(badSlugRes, `businesses/[slug] 400 (${malformed})`);
+      assert.equal((await badSlugRes.json()).code, 'INVALID_SLUG');
+    }
+
+    // 7. GET /businesses/[slug]: 400 empty/overlong, 404 not found, 503 degraded, 500 throw, 200 healthy
+    const overlongRes = await getPublicBusinessBySlug(
+      new NextRequest('https://rate.vn/api/v1/rate/businesses/placeholder'),
+      { params: Promise.resolve({ slug: 'a'.repeat(256) }) }
+    );
+    assert.equal(overlongRes.status, 400);
+    assertNoStore(overlongRes, 'businesses/[slug] 400 overlong');
+
+    const notFoundRes = await getPublicBusinessBySlug(
+      new NextRequest('https://rate.vn/api/v1/rate/businesses/missing-biz'),
+      { params: Promise.resolve({ slug: 'missing-biz' }) }
+    );
+    assert.equal(notFoundRes.status, 404);
+    assertNoStore(notFoundRes, 'businesses/[slug] 404');
+    assert.equal((await notFoundRes.json()).code, 'BUSINESS_NOT_FOUND');
+
+    setBusinessesTestOverrides({ readClient: null, adminClient: null });
+    const detailNullClientRes = await getPublicBusinessBySlug(
+      new NextRequest('https://rate.vn/api/v1/rate/businesses/fptshop-com-vn'),
+      { params: Promise.resolve({ slug: 'fptshop-com-vn' }) }
+    );
+    assert.equal(detailNullClientRes.status, 503);
+    assertNoStore(detailNullClientRes, 'businesses/[slug] 503 null readClient');
+    assert.equal(
+      (await detailNullClientRes.json()).code,
+      'SERVICE_UNAVAILABLE'
+    );
+
+    setBusinessesTestOverrides({ readClient: client, adminClient: client });
+    state.schemaUnavailable = true;
+    const detailSchemaErrRes = await getPublicBusinessBySlug(
+      new NextRequest('https://rate.vn/api/v1/rate/businesses/fptshop-com-vn'),
+      { params: Promise.resolve({ slug: 'fptshop-com-vn' }) }
+    );
+    assert.equal(detailSchemaErrRes.status, 503);
+    assertNoStore(detailSchemaErrRes, 'businesses/[slug] 503 DB error');
+    state.schemaUnavailable = false;
+
+    const detail500Res = await getPublicBusinessBySlug(
+      new NextRequest('https://rate.vn/api/v1/rate/businesses/fptshop-com-vn'),
+      { params: Promise.reject(new Error('sensitive params error')) }
+    );
+    assert.equal(detail500Res.status, 500);
+    assertNoStore(detail500Res, 'businesses/[slug] 500');
+    const detail500Body = (await detail500Res.json()) as {
+      ok: boolean;
+      code?: string;
+    };
+    assert.equal(detail500Body.ok, false);
+    assert.equal(detail500Body.code, 'INTERNAL_ERROR');
+    assert.ok(!JSON.stringify(detail500Body).includes('sensitive params'));
+
+    const healthyDetailRes = await getPublicBusinessBySlug(
+      new NextRequest('https://rate.vn/api/v1/rate/businesses/fptshop-com-vn', {
+        method: 'GET',
+        headers: { Origin: 'https://rate.vn' },
+      }),
+      { params: Promise.resolve({ slug: 'fptshop%2Ecom%2Evn' }) }
+    );
+    assert.equal(healthyDetailRes.status, 200);
+    assert.equal(
+      healthyDetailRes.headers.get('cache-control'),
+      'public, s-maxage=120, stale-while-revalidate=300'
+    );
+    assert.equal(healthyDetailRes.headers.get('ratelimit-limit'), '120');
+    assert.equal(
+      healthyDetailRes.headers.get('access-control-allow-origin'),
+      'https://rate.vn'
+    );
+    const healthyDetailJson = (await healthyDetailRes.json()) as {
+      ok: boolean;
+      data: { business: { id: string } };
+    };
+    assert.equal(healthyDetailJson.ok, true);
+    assert.equal(healthyDetailJson.data.business.id, verifiedBiz.id);
   });
 });
