@@ -95,9 +95,6 @@ const DEAL_CATEGORY_SLUGS = ALL_CANONICAL_CATEGORY_SLUGS.filter(
 );
 
 const API_ERROR_REF = { $ref: '#/components/schemas/ApiError' } as const;
-const ASSISTANT_API_ERROR_REF = {
-  $ref: '#/components/schemas/AssistantApiError',
-} as const;
 const RADAR_REF = {
   $ref: '#/components/schemas/ProductDealRadarSignal',
 } as const;
@@ -141,16 +138,6 @@ function errorResponse(description: string): OpenApiResponse {
   return {
     description,
     content: { 'application/json': { schema: { ...API_ERROR_REF } } },
-  };
-}
-
-/** An assistant BFF error answer using the structured `AssistantApiError` envelope. */
-function assistantErrorResponse(description: string): OpenApiResponse {
-  return {
-    description,
-    content: {
-      'application/json': { schema: { ...ASSISTANT_API_ERROR_REF } },
-    },
   };
 }
 
@@ -6607,21 +6594,13 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': assistantErrorResponse(
-              'Malformed JSON or invalid session options.'
-            ),
-            '403': assistantErrorResponse('Cross-origin request rejected.'),
-            '413': assistantErrorResponse('Request body exceeds 16 KB limit.'),
-            '429': assistantErrorResponse(
-              'Session creation rate limit exceeded.'
-            ),
-            '502': assistantErrorResponse(
-              'Sanitized upstream assistant error.'
-            ),
-            '503': assistantErrorResponse('DOS Claw assistant is unavailable.'),
-            '504': assistantErrorResponse(
-              'Upstream assistant request timed out.'
-            ),
+            '400': errorResponse('Malformed JSON or invalid session options.'),
+            '403': errorResponse('Cross-origin request rejected.'),
+            '413': errorResponse('Request body exceeds 16 KB limit.'),
+            '429': errorResponse('Session creation rate limit exceeded.'),
+            '502': errorResponse('Sanitized upstream assistant error.'),
+            '503': errorResponse('DOS Claw assistant is unavailable.'),
+            '504': errorResponse('Upstream assistant request timed out.'),
           },
         },
         get: {
@@ -6684,21 +6663,15 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': assistantErrorResponse(
-              'Invalid sessionId or pagination parameter.'
-            ),
-            '403': assistantErrorResponse(
+            '400': errorResponse('Invalid sessionId or pagination parameter.'),
+            '403': errorResponse(
               'Cross-origin request or session ownership mismatch.'
             ),
-            '404': assistantErrorResponse('Assistant session not found.'),
-            '429': assistantErrorResponse('Rate limit exceeded.'),
-            '502': assistantErrorResponse(
-              'Sanitized upstream assistant error.'
-            ),
-            '503': assistantErrorResponse('DOS Claw assistant is unavailable.'),
-            '504': assistantErrorResponse(
-              'Upstream assistant request timed out.'
-            ),
+            '404': errorResponse('Assistant session not found.'),
+            '429': errorResponse('Rate limit exceeded.'),
+            '502': errorResponse('Sanitized upstream assistant error.'),
+            '503': errorResponse('DOS Claw assistant is unavailable.'),
+            '504': errorResponse('Upstream assistant request timed out.'),
           },
         },
       },
@@ -6799,26 +6772,22 @@ function buildBaseRateOpenApiSpec(
                 }),
               },
             },
-            '400': assistantErrorResponse(
+            '400': errorResponse(
               'Invalid JSON, empty message, or invalid pageContext.'
             ),
-            '403': assistantErrorResponse(
+            '403': errorResponse(
               'Cross-origin request or session ownership mismatch.'
             ),
-            '404': assistantErrorResponse('Assistant session not found.'),
-            '413': assistantErrorResponse('Request body exceeds 16 KB limit.'),
-            '429': assistantErrorResponse(
-              'Quota or burst limit exceeded (`RATE_LIMITED`).'
+            '404': errorResponse('Assistant session not found.'),
+            '413': errorResponse('Request body exceeds 16 KB limit.'),
+            '429': errorResponse(
+              'Quota or burst limit exceeded (`RATE_LIMITED`, structured `{ ok: false, error: { code, tier, limitPerDay, loginUnlocksDailyLimit, retryAfterSeconds } }`).'
             ),
-            '502': assistantErrorResponse(
-              'Sanitized upstream assistant error.'
-            ),
-            '503': assistantErrorResponse(
+            '502': errorResponse('Sanitized upstream assistant error.'),
+            '503': errorResponse(
               'Assistant unavailable or waking up (`AGENT_STARTING`).'
             ),
-            '504': assistantErrorResponse(
-              'Upstream assistant request timed out.'
-            ),
+            '504': errorResponse('Upstream assistant request timed out.'),
           },
         },
       },
@@ -6873,22 +6842,16 @@ function buildBaseRateOpenApiSpec(
                 },
               }),
             },
-            '400': assistantErrorResponse(
-              'Invalid JSON or malformed sessionId.'
-            ),
-            '403': assistantErrorResponse(
+            '400': errorResponse('Invalid JSON or malformed sessionId.'),
+            '403': errorResponse(
               'Cross-origin request or session ownership mismatch.'
             ),
-            '404': assistantErrorResponse('Assistant session not found.'),
-            '413': assistantErrorResponse('Request body exceeds 16 KB limit.'),
-            '429': assistantErrorResponse('Rate limit exceeded.'),
-            '502': assistantErrorResponse(
-              'Sanitized upstream assistant error.'
-            ),
-            '503': assistantErrorResponse('DOS Claw assistant is unavailable.'),
-            '504': assistantErrorResponse(
-              'Upstream assistant request timed out.'
-            ),
+            '404': errorResponse('Assistant session not found.'),
+            '413': errorResponse('Request body exceeds 16 KB limit.'),
+            '429': errorResponse('Rate limit exceeded.'),
+            '502': errorResponse('Sanitized upstream assistant error.'),
+            '503': errorResponse('DOS Claw assistant is unavailable.'),
+            '504': errorResponse('Upstream assistant request timed out.'),
           },
         },
       },
@@ -7162,32 +7125,6 @@ function buildBaseRateOpenApiSpec(
               description:
                 'Machine-readable cause when there is one, e.g. `NOT_FOUND` on 404s and `RATE_LIMIT_EXCEEDED` on the `/lookup`, `/inspect`, `/extension/lookup`, `/extension/ingest` and `/watchlist/unsubscribe` 429.',
               example: 'NOT_FOUND',
-            },
-          },
-        },
-        AssistantApiError: {
-          type: 'object',
-          required: ['ok', 'error'],
-          additionalProperties: false,
-          description:
-            'Structured error envelope returned by `/api/v1/rate/assistant/*` BFF endpoints.',
-          properties: {
-            ok: { type: 'boolean', const: false, example: false },
-            error: {
-              type: 'object',
-              required: ['code', 'message'],
-              additionalProperties: true,
-              properties: {
-                code: { type: 'string', example: 'RATE_LIMITED' },
-                message: {
-                  type: 'string',
-                  example: 'Daily guest message limit reached.',
-                },
-                tier: { type: 'string', enum: ['guest', 'user'] },
-                limitPerDay: { type: 'integer', example: 10 },
-                loginUnlocksDailyLimit: { type: 'integer', example: 50 },
-                retryAfterSeconds: { type: 'integer', example: 60 },
-              },
             },
           },
         },
