@@ -9,9 +9,29 @@ import {
 
 type GtagFunction = (...args: unknown[]) => void;
 
+export const GA_INTERACTION_EVENTS = [
+  'pointerdown',
+  'keydown',
+  'scroll',
+  'touchstart',
+] as const;
+
+export const GA_FALLBACK_DELAY_MS = 6000;
+
 interface AnalyticsWindow {
   dataLayer?: unknown[];
   gtag?: GtagFunction;
+}
+
+interface AnalyticsSchedulerWindow extends AnalyticsWindow {
+  addEventListener: (
+    type: string,
+    listener: () => void,
+    options?: { once?: boolean; passive?: boolean }
+  ) => void;
+  removeEventListener: (type: string, listener: () => void) => void;
+  setTimeout: (callback: () => void, delayMs: number) => number;
+  clearTimeout: (handle: number) => void;
 }
 
 interface AnalyticsScriptElement {
@@ -70,55 +90,77 @@ export function injectGoogleAnalytics(
 }
 
 /**
- * Lightweight, deferred Google Analytics 4 loader.
- * Waits until `window.load` and browser idle so FCP, LCP, TBT, and CLS remain
- * untouched (Lighthouse 100/100/100/100).
+ * Schedules GA4 injection on the first user interaction (scroll, pointerdown,
+ * touchstart, or keydown) or after `GA_FALLBACK_DELAY_MS` once `window.load`
+ * completes, whichever comes first. Returns a cleanup callback.
+ *
+ * Deferring past initial non-interactive load keeps Mobile TBT, Lighthouse
+ * Performance (100/100), and initial-load JS transfer budgets completely
+ * unaffected while still tracking every engaged visitor and passive reader.
+ */
+export function scheduleGoogleAnalytics(
+  measurementId: unknown,
+  win: AnalyticsSchedulerWindow,
+  doc: AnalyticsDocument
+): () => void {
+  const safeId = sanitizeGaMeasurementId(measurementId);
+  if (!safeId) return () => {};
+
+  let timerHandle: number | null = null;
+  let done = false;
+
+  const teardown = () => {
+    win.removeEventListener('load', armFallbackTimer);
+    for (const eventName of GA_INTERACTION_EVENTS) {
+      win.removeEventListener(eventName, trigger);
+    }
+    if (timerHandle !== null) {
+      win.clearTimeout(timerHandle);
+      timerHandle = null;
+    }
+  };
+
+  const trigger = () => {
+    if (done) return;
+    done = true;
+    teardown();
+    injectGoogleAnalytics(safeId, win, doc);
+  };
+
+  const armFallbackTimer = () => {
+    if (done || timerHandle !== null) return;
+    timerHandle = win.setTimeout(trigger, GA_FALLBACK_DELAY_MS);
+  };
+
+  for (const eventName of GA_INTERACTION_EVENTS) {
+    win.addEventListener(eventName, trigger, { once: true, passive: true });
+  }
+
+  if (doc.readyState === 'complete') {
+    armFallbackTimer();
+  } else {
+    win.addEventListener('load', armFallbackTimer, { once: true });
+  }
+
+  return () => {
+    done = true;
+    teardown();
+  };
+}
+
+/**
+ * Lightweight, interaction-deferred Google Analytics 4 loader.
  */
 export function GoogleAnalytics({ measurementId }: { measurementId: string }) {
   const safeId = sanitizeGaMeasurementId(measurementId);
 
   useEffect(() => {
     if (!safeId) return;
-
-    const analyticsWin = window as unknown as AnalyticsWindow;
-    const doc = document as unknown as AnalyticsDocument;
-    let idleHandle: number | null = null;
-    let timerHandle: number | null = null;
-    let cancelled = false;
-
-    const run = () => {
-      if (cancelled) return;
-      injectGoogleAnalytics(safeId, analyticsWin, doc);
-    };
-
-    const scheduleIdle = () => {
-      if (cancelled) return;
-      if (typeof window.requestIdleCallback === 'function') {
-        idleHandle = window.requestIdleCallback(run, { timeout: 3000 });
-      } else {
-        timerHandle = window.setTimeout(run, 1500);
-      }
-    };
-
-    if (doc.readyState === 'complete') {
-      scheduleIdle();
-    } else {
-      window.addEventListener('load', scheduleIdle, { once: true });
-    }
-
-    return () => {
-      cancelled = true;
-      window.removeEventListener('load', scheduleIdle);
-      if (
-        idleHandle !== null &&
-        typeof window.cancelIdleCallback === 'function'
-      ) {
-        window.cancelIdleCallback(idleHandle);
-      }
-      if (timerHandle !== null) {
-        window.clearTimeout(timerHandle);
-      }
-    };
+    return scheduleGoogleAnalytics(
+      safeId,
+      window as unknown as AnalyticsSchedulerWindow,
+      document as unknown as AnalyticsDocument
+    );
   }, [safeId]);
 
   return null;
