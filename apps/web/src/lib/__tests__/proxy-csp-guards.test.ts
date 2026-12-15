@@ -614,11 +614,13 @@ async function main() {
   );
 
   // localeProxy must ignore Object.prototype pollution of env vars (RATE_CSP_REPORT_ONLY,
-  // VERCEL_ENV, NEXT_PUBLIC_SENTRY_DSN) so inherited keys cannot downgrade or inject CSP.
+  // VERCEL_ENV, NEXT_PUBLIC_SENTRY_DSN, NEXT_PUBLIC_GA_MEASUREMENT_ID) so inherited keys
+  // cannot downgrade or inject CSP.
   const envPolluteKeys = [
     ['RATE_CSP_REPORT_ONLY', '1'],
     ['VERCEL_ENV', 'preview'],
     ['NEXT_PUBLIC_SENTRY_DSN', 'https://key@evil-sentry.example/1'],
+    ['NEXT_PUBLIC_GA_MEASUREMENT_ID', 'G-EVILPROTO99'],
   ] as const;
   const savedProtoEnv = new Map<string, PropertyDescriptor | undefined>();
   const savedOwnEnv = new Map<string, string | undefined>();
@@ -654,7 +656,7 @@ async function main() {
     assert.equal(pollutedRes.headers.get(CSP_REPORT_ONLY_HEADER), null);
     assert.doesNotMatch(
       pollutedCsp,
-      /vercel\.live|evil-sentry\.example/,
+      /vercel\.live|evil-sentry\.example|googletagmanager\.com|google-analytics\.com/,
       'polluted Object.prototype env vars must not leak into enforced CSP'
     );
   } finally {

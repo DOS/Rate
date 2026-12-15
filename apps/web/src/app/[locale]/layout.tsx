@@ -7,8 +7,10 @@ import {
   setRequestLocale,
 } from 'next-intl/server';
 import { AppProviders } from '@/app/providers';
+import { GoogleAnalytics } from '@/components/analytics/GoogleAnalytics';
+import { sanitizeGaMeasurementId } from '@/lib/analytics';
 import { pickClientMessages } from '@/lib/client-messages';
-import { PAGE_META_CSP } from '@/lib/csp';
+import { PAGE_META_CSP, readOwnEnv } from '@/lib/csp';
 import { fontFaces } from '@/lib/fonts';
 import { routing } from '@/lib/navigation';
 import { THEME_INIT_SCRIPT } from '@/lib/theme';
@@ -74,6 +76,9 @@ export default async function LocaleLayout({
   // own scope with <ClientMessages> (DOS/Rate#736). Server Components read
   // the full catalog through getTranslations.
   const clientMessages = pickClientMessages(await getMessages());
+  const gaMeasurementId = sanitizeGaMeasurementId(
+    readOwnEnv('NEXT_PUBLIC_GA_MEASUREMENT_ID')
+  );
 
   return (
     <html
@@ -116,6 +121,9 @@ export default async function LocaleLayout({
         <NextIntlClientProvider locale={locale} messages={clientMessages}>
           <AppProviders>{children}</AppProviders>
         </NextIntlClientProvider>
+        {gaMeasurementId ? (
+          <GoogleAnalytics measurementId={gaMeasurementId} />
+        ) : null}
       </body>
     </html>
   );
