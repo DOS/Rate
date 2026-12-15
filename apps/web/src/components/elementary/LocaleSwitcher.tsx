@@ -192,6 +192,41 @@ const focusOption = (menu: HTMLElement | null, index: number) => {
   buttons[(index + buttons.length) % buttons.length]?.focus();
 };
 
+export function attachLocaleSwitcherOutsideClick(
+  isOpen: boolean,
+  getContainer: () => Node | null,
+  onOutsideClick: () => void
+): () => void {
+  if (
+    !isOpen ||
+    typeof document === 'undefined' ||
+    document === null ||
+    typeof getContainer !== 'function' ||
+    typeof onOutsideClick !== 'function'
+  ) {
+    return () => {};
+  }
+  const targetDocument = document;
+  const handleClickOutside = (event: MouseEvent) => {
+    const container = getContainer();
+    if (container && !container.contains(event.target as Node)) {
+      onOutsideClick();
+    }
+  };
+  try {
+    targetDocument.addEventListener('mousedown', handleClickOutside);
+  } catch {
+    return () => {};
+  }
+  return () => {
+    try {
+      targetDocument.removeEventListener('mousedown', handleClickOutside);
+    } catch {
+      // Ignore cleanup errors in restricted browser contexts.
+    }
+  };
+}
+
 export function LocaleSwitcher({
   locale: propLocale,
   className,
@@ -215,17 +250,13 @@ export function LocaleSwitcher({
   const router = useRouter();
 
   useEffect(() => {
-    const handleClickOutside = (event: MouseEvent) => {
-      if (
-        dropdownRef.current &&
-        !dropdownRef.current.contains(event.target as Node)
-      ) {
-        setIsOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
+    if (!isOpen) return;
+    return attachLocaleSwitcherOutsideClick(
+      isOpen,
+      () => dropdownRef.current,
+      () => setIsOpen(false)
+    );
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
