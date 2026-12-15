@@ -30,10 +30,6 @@ const exportMenuCssPath = join(
   webSrcDir,
   'components/elementary/export-menu.css'
 );
-const imagePlaceholderCssPath = join(
-  webSrcDir,
-  'components/elementary/image-placeholder.css'
-);
 const versusExpertBadgeCssPath = join(
   webSrcDir,
   'components/compare/versus-expert-badge.css'
@@ -90,10 +86,6 @@ const categoryCatalogToolbarPath = join(
 const jReviewsSsrFacadePath = join(
   webSrcDir,
   'components/reviews/JReviewsSsrFacade.tsx'
-);
-const imagePlaceholderPath = join(
-  webSrcDir,
-  'components/elementary/ImagePlaceholder.tsx'
 );
 const versusScoreboardSsrFacadePath = join(
   webSrcDir,
@@ -211,7 +203,6 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
       'utf8'
     );
     const jReviewsSsrFacade = readFileSync(jReviewsSsrFacadePath, 'utf8');
-    const imagePlaceholder = readFileSync(imagePlaceholderPath, 'utf8');
     const versusScoreboardSsrFacade = readFileSync(
       versusScoreboardSsrFacadePath,
       'utf8'
@@ -321,11 +312,6 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
       smartphonesPage,
       /import\s+['"]@\/components\/elementary\/export-menu\.css['"]\s*;/,
       'smartphones/page.tsx must import component-scoped export-menu.css'
-    );
-    assert.match(
-      imagePlaceholder,
-      /import\s+['"]\.\/image-placeholder\.css['"]\s*;/,
-      'ImagePlaceholder.tsx must import component-scoped image-placeholder.css'
     );
     assert.match(
       versusScoreboardSsrFacade,
@@ -452,13 +438,11 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
           `${rel} must not duplicate the export-menu.css component import`
         );
       }
-      if (filePath !== imagePlaceholderPath) {
-        assert.doesNotMatch(
-          src,
-          imagePlaceholderImportRe,
-          `${rel} must not duplicate the image-placeholder.css component import`
-        );
-      }
+      assert.doesNotMatch(
+        src,
+        imagePlaceholderImportRe,
+        `${rel} must not import deleted image-placeholder.css (re-inlined into _custom.scss in DOS/Rate#4080)`
+      );
       if (!versusExpertBadgeOwners.has(filePath)) {
         assert.doesNotMatch(
           src,
@@ -529,7 +513,6 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
       '.rate-wordmark-ink',
       '.rate-wordmark-light',
       '.rate-tap-link',
-      '.rate-image-placeholder',
     ]) {
       assert.equal(
         hasCompiledSelector(compiled, selector),
@@ -542,11 +525,31 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
     for (const shared of [
       '.rate-surface-dark .rate-chip-btn.is-active',
       '.rate-badge-stars .rate-stars-value',
+      '.rate-image-placeholder',
+      '.rate-image-placeholder-md',
+      '.rate-image-placeholder-lg',
+      '.rate-image-placeholder-fill',
     ]) {
       assert.equal(
         hasCompiledSelector(compiled, shared),
         true,
         `global style.scss must keep shared cross-route selector ${shared}`
+      );
+    }
+
+    // Pruned unused CSS custom properties (DOS/Rate#4080) must stay absent.
+    for (const unusedToken of [
+      '--headingColor',
+      '--rate-border-dark',
+      '--rate-risk-danger',
+      '--rate-risk-danger-bg',
+      '--rate-ink-secondary',
+      '--rate-input-bg',
+    ]) {
+      assert.equal(
+        compiled.includes(unusedToken),
+        false,
+        `global style.scss must omit pruned unused CSS custom property ${unusedToken}`
       );
     }
   });
@@ -670,8 +673,8 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
     }).css;
     const productBytes = Buffer.byteLength(productCompiled, 'utf8');
     assert.ok(
-      productBytes > 5_000 && productBytes <= 18_100,
-      `compiled product.scss (${productBytes} B) must stay <= 18,100 B (down from 19,000 B before #4046 and 20,767 B before #3909)`
+      productBytes > 5_000 && productBytes <= 17_300,
+      `compiled product.scss (${productBytes} B) must stay <= 17,300 B (down from 17,607 B before #4080, 19,000 B before #4046, and 20,767 B before #3909)`
     );
     for (const active of [
       '.rate-pdv-media',
@@ -689,7 +692,11 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
       '.rate-pdv-tag',
       '.rate-rehub-total-tile',
       '.rate-rv-big',
+      '.rate-rv-big-num',
       '.rate-rv-big-den',
+      '.rate-rv-count',
+      '.rate-rv-hist',
+      '.rate-rv-hist-pct',
       '.rate-rv-criteria-grid.is-single',
       '.rate-report-dialog',
       '.rate-report-option',
@@ -761,17 +768,6 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
           '.rate-export-menu-list',
           '.rate-export-menu-list button',
           '.rate-surface-dark .rate-export-menu-list',
-        ],
-      },
-      {
-        label: 'image-placeholder.css',
-        path: imagePlaceholderCssPath,
-        minBytes: 200,
-        maxBytes: 1_500,
-        activeSelectors: [
-          '.rate-image-placeholder',
-          '.rate-image-placeholder-md',
-          '.rate-image-placeholder-fill',
         ],
       },
       {
@@ -856,7 +852,6 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
       ['deal-radar-list.css', dealRadarListCssPath],
       ['responsive-table.css', responsiveTableCssPath],
       ['export-menu.css', exportMenuCssPath],
-      ['image-placeholder.css', imagePlaceholderCssPath],
       ['versus-expert-badge.css', versusExpertBadgeCssPath],
       ['ReviewReportDialog.module.css', reviewReportDialogCssPath],
       ['product.scss', productEntryPath],

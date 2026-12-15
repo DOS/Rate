@@ -12,7 +12,6 @@
 .rate-rv-crit-label,
 .rate-rv-inline-item,
 .rate-fc,
-.rate-rv-hist,
 .rate-rv-crit {
   min-width: 0;
 }
@@ -46,8 +45,9 @@
   -webkit-line-clamp: 3;
 }
 
-.rate-rv-count,
-.rate-rv-inline-label {
+.rate-rv-crit-label,
+.rate-rv-inline-label,
+.rate-rv-hist-row.is-empty .rate-rv-hist-meta {
   color: var(--rate-fg-secondary);
 }
 
@@ -657,17 +657,13 @@
 }
 
 // Compact review summary (DOS/Rate#2064, JReviews and Trustpilot style).
-// Overall score tile & compact histogram sizing live in JReviewsSection.module.css.
+// Overall score tile & compact histogram layout live in JReviewsSection.module.css.
 .rate-rv-summary {
   border: 1px solid var(--rate-border-subtle);
   border-radius: 0.875rem;
   background-color: var(--rate-bg-surface);
   padding: 1.25rem 1.5rem;
   color: var(--rate-fg-primary);
-}
-
-.rate-rv-big-num {
-  font-variant-numeric: tabular-nums;
 }
 
 .rate-rv-meta-bar {
@@ -688,40 +684,7 @@
   gap: 0.5rem;
 }
 
-// 5..1 histogram: thin bars, a button per tier, no per-row box.
-.rate-rv-hist {
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-}
-
-.rate-rv-hist-row {
-  display: grid;
-  align-items: center;
-  width: 100%;
-  border: 1px solid transparent;
-  border-radius: 0.375rem;
-  background: transparent;
-  color: var(--rate-fg-primary);
-  font-size: var(--rate-text-min);
-  text-align: left;
-  cursor: pointer;
-
-  &:hover {
-    background-color: var(--rate-bg-elevated);
-  }
-
-  &.is-selected,
-  &[aria-pressed='true'] {
-    background-color: var(--rate-bg-elevated);
-    border-color: var(--rate-fg-primary);
-  }
-
-  &.is-empty .rate-rv-hist-meta {
-    color: var(--rate-fg-secondary);
-  }
-}
-
+// 5..1 histogram interactive rows share button styling with criteria rows below.
 .rate-rv-hist-label {
   font-weight: 600;
   white-space: nowrap;
@@ -745,20 +708,6 @@
   &.is-star-1 {
     color: var(--rate-hist-1);
   }
-}
-
-.rate-rv-hist-meta {
-  display: inline-flex;
-  align-items: baseline;
-  justify-content: flex-end;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.rate-rv-hist-pct {
-  color: var(--rate-fg-secondary);
-  font-size: var(--rate-text-min);
-  text-align: right;
 }
 
 // Thin rating bar, shared by the histogram and criteria rows.
@@ -856,18 +805,22 @@
   }
 }
 
+.rate-rv-hist-row,
 .rate-rv-crit {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
   width: 100%;
-  padding: 0.25rem 0.375rem;
   border: 1px solid transparent;
   border-radius: 0.375rem;
   background: transparent;
   color: var(--rate-fg-primary);
   font-size: var(--rate-text-min);
   text-align: left;
+}
+
+.rate-rv-crit {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.25rem 0.375rem;
 }
 
 .rate-rv-crit-head {
@@ -877,21 +830,20 @@
   gap: 0.5rem;
 }
 
-.rate-rv-crit-label {
-  color: var(--rate-fg-secondary);
-}
-
+.rate-rv-hist-row,
 .rate-rv-crit-btn {
   cursor: pointer;
 
   &:hover {
     background-color: var(--rate-bg-elevated);
   }
+}
 
-  &[aria-pressed='true'] {
-    background-color: var(--rate-bg-elevated);
-    border-color: var(--rate-fg-primary);
-  }
+.rate-rv-hist-row.is-selected,
+.rate-rv-hist-row[aria-pressed='true'],
+.rate-rv-crit-btn[aria-pressed='true'] {
+  background-color: var(--rate-bg-elevated);
+  border-color: var(--rate-fg-primary);
 }
 
 .rate-rv-sources {
