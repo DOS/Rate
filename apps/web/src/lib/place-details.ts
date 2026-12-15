@@ -448,19 +448,105 @@ export function formatPlaceKindLabel(
   return PLACE_KIND_LABELS[categorySlug]![resolvePlaceAdminLocale(locale)];
 }
 
+const PLACE_HOUSE_NUMBER_ONLY_RE = /^\d+[a-z]?(?:\s*[-/]\s*\d+[a-z]?)*$/iu;
+const PLACE_STREET_PREFIX_AFTER_NUM_RE =
+  /^(\d+[a-z]?(?:\s*[-/]\s*\d+[a-z]?)*\s+)(?:đường|phố)\s+/iu;
+const PLACE_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+function normalizePlaceTokenForCompare(value: string): string {
+  return stripVietnameseDiacritics(value)
+    .toLowerCase()
+    .replace(/\b(thanh pho|tp\.?|tinh|quan|huyen|thi xa|q\.?)\s+/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function extractPlaceStreetDisambiguator(
+  rawAddress: string | null,
+  name: string,
+  district: string | null,
+  province: string | null,
+  districtCode: string | null,
+  provinceCode: string | null
+): string | null {
+  const cleanAddress = sanitizePlaceText(rawAddress, 300);
+  if (!cleanAddress) return null;
+  const safeAddress = cleanAddress
+    .replace(PLACE_LONE_SURROGATE_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!safeAddress) return null;
+
+  const stripped = stripAddressTail(safeAddress, [
+    district,
+    province,
+    formatVietnamDistrictLabel(districtCode, 'vi'),
+    formatVietnamProvinceLabel(provinceCode, 'vi'),
+  ]);
+  const rawSegments = stripped.split(',');
+  const segments: string[] = [];
+  for (let i = 0; i < rawSegments.length; i += 1) {
+    const seg = rawSegments[i]!.trim();
+    if (seg) appendItem(segments, seg);
+  }
+  if (segments.length === 0) return null;
+
+  let street = segments[0]!;
+  if (segments.length > 1 && PLACE_HOUSE_NUMBER_ONLY_RE.test(street)) {
+    street = `${street}, ${segments[1]!}`;
+  }
+  const normStreet = normalizePlaceTokenForCompare(street);
+  if (!normStreet) return null;
+  if (district && normStreet === normalizePlaceTokenForCompare(district)) {
+    return null;
+  }
+  if (province && normStreet === normalizePlaceTokenForCompare(province)) {
+    return null;
+  }
+  if (name.toLowerCase().includes(street.toLowerCase())) {
+    return null;
+  }
+  return street;
+}
+
+function shortenPlaceStreetDisambiguator(
+  street: string,
+  maxLen: number
+): string | null {
+  if (!Number.isFinite(maxLen) || maxLen < 8) return null;
+  const budget = Math.floor(maxLen);
+  if (street.length <= budget) return street;
+  const compacted = street.replace(PLACE_STREET_PREFIX_AFTER_NUM_RE, '$1');
+  if (compacted.length <= budget) return compacted;
+
+  let cut = '';
+  for (const ch of compacted) {
+    if (cut.length + ch.length > budget - 1) break;
+    cut += ch;
+  }
+  const space = cut.lastIndexOf(' ');
+  const kept = (space >= 4 ? cut.slice(0, space) : cut)
+    .replace(/[,;:\s-]+$/u, '')
+    .trimEnd();
+  return kept ? `${kept}…` : null;
+}
+
 /**
  * Title candidates for a place page, longest first, for `fitTitle`:
  * `<name> - <kind> <district>, <city> | Rate.vn`, then shorter forms, ending
- * with the bare name (DOS/Rate#2253). A name too long for the kind keeps its
- * location: `<name> - <district>, <city> | Rate.vn`, then `<name> - <city>`
- * (DOS/Rate#3636). The kind and the place names follow the locale; a place with
- * no kind or location keeps `<name> | Rate.vn`.
+ * with the bare name (DOS/Rate#2253). When `address` or `districtCode` is
+ * present, street- and district-disambiguated candidates keep same-city and
+ * same-district branches distinct within 60 characters (DOS/Rate#3636). The
+ * kind and the place names follow the locale; a place with no kind or location
+ * keeps `<name> | Rate.vn`.
  */
 export function buildPlaceTitleCandidates(options: {
   readonly name: string;
   readonly categorySlug: string | null | undefined;
   readonly districtCode?: string | null;
   readonly provinceCode?: string | null;
+  readonly address?: string | null;
   readonly locale?: string | null;
 }): string[] {
   if (!isPlainRecord(options)) return [];
@@ -471,36 +557,115 @@ export function buildPlaceTitleCandidates(options: {
     ownOptionalString(options, 'categorySlug'),
     lang
   );
-  const district = formatVietnamDistrictLabel(
-    ownOptionalString(options, 'districtCode'),
-    lang
-  );
-  const province = formatVietnamProvinceLabel(
-    ownOptionalString(options, 'provinceCode'),
-    lang
-  );
+  const rawDistrictCode = ownOptionalString(options, 'districtCode');
+  const rawProvinceCode = ownOptionalString(options, 'provinceCode');
+  const district = formatVietnamDistrictLabel(rawDistrictCode, lang);
+  const province = formatVietnamProvinceLabel(rawProvinceCode, lang);
+  const street = kind
+    ? extractPlaceStreetDisambiguator(
+        ownOptionalString(options, 'address'),
+        name,
+        district,
+        province,
+        rawDistrictCode,
+        rawProvinceCode
+      )
+    : null;
   const location = [district, province].filter(Boolean).join(', ');
   const joiner = lang === 'en' ? ' in ' : lang === 'cs' ? ', ' : ' ';
   const tail = (place: string) =>
     kind ? `${name} - ${kind}${place ? joiner + place : ''}` : null;
-  const candidates = [
-    tail(location),
-    province && district ? tail(province) : null,
-    tail(''),
-  ];
-  const out: string[] = [];
-  for (const full of candidates) {
-    if (full) out.push(`${full} | Rate.vn`);
+  const districtInName = Boolean(
+    district && name.toLowerCase().includes(district.toLowerCase())
+  );
+
+  const rawCandidates: Array<string | null> = [];
+  if (kind && street) {
+    const streetPrefix = `${name} (${street})`;
+    appendItem(
+      rawCandidates,
+      `${streetPrefix} - ${kind}${location ? joiner + location : ''} | Rate.vn`
+    );
+    if (district && province) {
+      appendItem(
+        rawCandidates,
+        `${streetPrefix} - ${kind}${joiner}${district} | Rate.vn`
+      );
+      appendItem(
+        rawCandidates,
+        `${streetPrefix} - ${kind}${joiner}${province} | Rate.vn`
+      );
+    }
+    appendItem(rawCandidates, `${streetPrefix} - ${kind} | Rate.vn`);
+    if (location) {
+      appendItem(rawCandidates, `${streetPrefix} - ${location} | Rate.vn`);
+    }
+    if (district && district !== location) {
+      appendItem(rawCandidates, `${streetPrefix} - ${district} | Rate.vn`);
+    }
+    if (province && province !== location) {
+      appendItem(rawCandidates, `${streetPrefix} - ${province} | Rate.vn`);
+    }
+    appendItem(rawCandidates, `${streetPrefix} | Rate.vn`);
+
+    if (!districtInName) {
+      const streetBudget = PLACE_TITLE_MAX_LENGTH - name.length - 13;
+      const shortStreet = shortenPlaceStreetDisambiguator(street, streetBudget);
+      if (shortStreet && shortStreet !== street) {
+        appendItem(rawCandidates, `${name} (${shortStreet}) | Rate.vn`);
+      }
+    }
   }
+
+  const tailLocation = tail(location);
+  if (tailLocation) appendItem(rawCandidates, `${tailLocation} | Rate.vn`);
+  if (province && district) {
+    if (districtInName || street !== null) {
+      const tailDistrict = tail(district);
+      const tailProvince = tail(province);
+      if (tailDistrict) appendItem(rawCandidates, `${tailDistrict} | Rate.vn`);
+      if (tailProvince) appendItem(rawCandidates, `${tailProvince} | Rate.vn`);
+    } else {
+      const tailProvince = tail(province);
+      const tailDistrict = tail(district);
+      if (tailProvince) appendItem(rawCandidates, `${tailProvince} | Rate.vn`);
+      if (tailDistrict) appendItem(rawCandidates, `${tailDistrict} | Rate.vn`);
+    }
+  }
+  if (kind && district && districtInName) {
+    appendItem(rawCandidates, `${name} - ${district} | Rate.vn`);
+  }
+  const tailKindOnly = tail('');
+  if (tailKindOnly) appendItem(rawCandidates, `${tailKindOnly} | Rate.vn`);
+
   // A long name leaves no room for the kind, but the place still says where it is, so two
-  // branches of one name in two cities never share a bare-name title (DOS/Rate#3636).
+  // branches of one name in two cities or districts never share a bare-name title (DOS/Rate#3636).
   // Only for a place with a kind: a place with no kind keeps its bare-name title.
-  if (kind && location) out.push(`${name} - ${location} | Rate.vn`);
-  if (kind && province && province !== location) {
-    out.push(`${name} - ${province} | Rate.vn`);
+  if (kind && location) {
+    appendItem(rawCandidates, `${name} - ${location} | Rate.vn`);
   }
-  out.push(`${name} | Rate.vn`, name);
-  return out.filter((c, i) => out.indexOf(c) === i);
+  if (kind && district && district !== location && street !== null) {
+    appendItem(rawCandidates, `${name} - ${district} | Rate.vn`);
+  }
+  if (kind && province && province !== location) {
+    appendItem(rawCandidates, `${name} - ${province} | Rate.vn`);
+  }
+  if (kind && district && district !== location) {
+    appendItem(rawCandidates, `${name} - ${district} | Rate.vn`);
+  }
+  appendItem(rawCandidates, `${name} | Rate.vn`);
+  appendItem(rawCandidates, name);
+
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < rawCandidates.length; i += 1) {
+    const candidate = rawCandidates[i];
+    if (candidate && !seen.has(candidate)) {
+      seen.add(candidate);
+      appendItem(out, candidate);
+    }
+  }
+  return out;
 }
 
 const PLACE_STARS_WORD: Readonly<Record<PlaceLocale, string>> = {

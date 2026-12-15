@@ -480,6 +480,23 @@ export function fitTitle(
   }
   const last = cleanedCandidates[cleanedCandidates.length - 1];
   if (!last) return '';
+  const suffixless = last.endsWith(' | Rate.vn')
+    ? last.slice(0, -10).trimEnd()
+    : last;
+  if (suffixless && suffixless.length <= limit) {
+    return suffixless;
+  }
+  if (
+    suffixless &&
+    limit >= MIN_HEAD_WITH_TAIL + 4 &&
+    !/\svs\s/iu.test(suffixless) &&
+    hasTrailingPackOrVariantToken(suffixless)
+  ) {
+    const shortened = shortenName(suffixless, limit, safeLocale);
+    if (shortened && shortened.length <= limit) {
+      return shortened;
+    }
+  }
   // Whole code points, so an emoji is never split, within the same UTF-16
   // length the candidates are measured in.
   let cut = '';
@@ -495,6 +512,20 @@ export function fitTitle(
     .replace(DANGLING_JOINER_RE, '')
     .trimEnd();
   return `${kept}…`;
+}
+
+function hasTrailingPackOrVariantToken(text: string): boolean {
+  const tokens = text.split(' ');
+  if (tokens.length <= 2) return false;
+  const last = tokens[tokens.length - 1]!;
+  if (VARIANT_UNIT_TOKEN_RE.test(last)) return true;
+  if (
+    PACK_WORD_RE.test(last) &&
+    BARE_NUMBER_RE.test(tokens[tokens.length - 2] ?? '')
+  ) {
+    return true;
+  }
+  return false;
 }
 
 // A category word a display title puts before the brand ("Laptop Apple MacBook ...", "Đồng hồ

@@ -462,6 +462,7 @@ export async function generateCategoryProductMetadata(
           categorySlug: metaCategorySlug,
           districtCode: metaPlaceDetail?.district_code,
           provinceCode: metaPlaceDetail?.province_code,
+          address: metaPlaceDetail?.address,
           locale: lang,
         }),
         PLACE_TITLE_MAX_LENGTH,
