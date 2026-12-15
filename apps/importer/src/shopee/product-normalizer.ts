@@ -8977,6 +8977,7 @@ export class ProductNormalizer {
     // 2. Extract Model
     let model = '';
     let appleSize = '';
+    let appleProled = false;
     // Spellings that split a tier word from its model number read like the joined ones
     // (DOS/Rate#1090). `title` has single spaces, so each gap is one optional space.
     // Each rewrite applies only where the name ends right after it: the title ends, or a
@@ -9314,6 +9315,10 @@ export class ProductNormalizer {
       // iPad mini, MacBook Neo) never carry one (DOS/Rate#1113).
       appleSize = readAppleSize(model, appleTitle);
       if (appleSize) model = `${model} ${appleSize}`;
+      if (/^MacBook\s+Pro\b/i.test(model) && /\bproled(?:\s+xdr)?\b/i.test(ownAppleTitle)) {
+        model = `${model} PROLED`;
+        appleProled = true;
+      }
     } else if (brand === 'Sony' && /w([fh])-?1000xm(\d+)/i.test(modelTitle)) {
       // "WF1000XM5" without the hyphen is the same model (DOS/Rate#815).
       const m = modelTitle.match(/w([fh])-?1000xm(\d+)/i);
@@ -10481,10 +10486,16 @@ export class ProductNormalizer {
 
     const baseKey = `${slugify(brand)}:${slugify(model)}`;
     // The registry holds one entry per line, not per size.
-    const registryModel = watchQualifier ? model.slice(0, -(watchQualifier.length + 1)) : model;
+    let registryModel = watchQualifier ? model.slice(0, -(watchQualifier.length + 1)) : model;
+    if (macQualifier && registryModel.endsWith(` ${macQualifier}`)) {
+      registryModel = registryModel.slice(0, -(macQualifier.length + 1));
+    }
+    if (appleProled && registryModel.endsWith(' PROLED')) {
+      registryModel = registryModel.slice(0, -' PROLED'.length);
+    }
     const registryKey = appleSize
       ? `${slugify(brand)}:${slugify(registryModel.slice(0, -appleSize.length))}`
-      : watchQualifier
+      : watchQualifier || macQualifier || appleProled
         ? `${slugify(brand)}:${slugify(registryModel)}`
         : baseKey;
     const benchmark = Object.hasOwn(CANONICAL_PHONE_REGISTRY, registryKey)

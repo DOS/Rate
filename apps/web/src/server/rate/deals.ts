@@ -862,6 +862,14 @@ function normalizeOfferRecord(raw: unknown): MerchantOffer | null {
   const observedAt = readNullableString(ownProp(raw, 'observed_at'));
   const rawCurrency = ownProp(raw, 'currency');
   const currency = typeof rawCurrency === 'string' ? rawCurrency : undefined;
+  const rawTitle = ownProp(raw, 'title');
+  const title =
+    typeof rawTitle === 'string'
+      ? stripLoneSurrogates(rawTitle)
+          .replace(/\p{Cc}+/gu, ' ')
+          .trim()
+          .slice(0, 300)
+      : '';
   const rawOriginal = ownProp(raw, 'price_original');
   const priceOriginal =
     typeof rawOriginal === 'number' || typeof rawOriginal === 'string'
@@ -871,6 +879,7 @@ function normalizeOfferRecord(raw: unknown): MerchantOffer | null {
   const normalized = {
     id: sanitizeDealEntityId(ownProp(raw, 'id')),
     platform: safePlatform,
+    ...(title ? { title } : {}),
     url: sanitizeDealOfferHttpUrl(ownProp(raw, 'url')),
     price_current: priceCurrent,
     price_original: priceOriginal,
@@ -884,6 +893,226 @@ function normalizeOfferRecord(raw: unknown): MerchantOffer | null {
     return null;
   }
   return normalized;
+}
+
+const OFFER_PROLED_RE = /\bproled(?:\s+xdr)?\b/i;
+const OFFER_NANO_TEXTURE_RE = /\bnano[\s-]*texture\b/i;
+const OFFER_CPU_CORES_RE =
+  /(?<![\p{L}\d])(\d{1,2})[\s-]{0,2}(?:core[\s-]{0,2}|nh[aâ]n[\s-]{0,2})?cpu(?![\p{L}\d])/iu;
+const OFFER_GPU_CORES_RE =
+  /(?<![\p{L}\d])(\d{1,2})[\s-]{0,2}(?:core[\s-]{0,2}|nh[aâ]n[\s-]{0,2})?gpu(?![\p{L}\d])/iu;
+const VALID_OFFER_RAM_GB = new Set([
+  4, 6, 8, 12, 16, 18, 24, 32, 36, 48, 64, 96, 128, 192,
+]);
+const NON_STORAGE_OFFER_RAM_RE =
+  /(?<![\p{L}\d.,])(12|18|24|36|48|96|192)\s{0,2}gb(?![\p{L}\d])/giu;
+const OFFER_RAM_WORD_BEFORE_RE =
+  /(?<![\p{L}\d.,])(\d{1,3})\s{0,2}gb\s{0,2}(?:(?:lp)?ddr\w{0,8}\s{1,2})?ram(?![\p{L}\d])/giu;
+const OFFER_RAM_WORD_AFTER_RE =
+  /(?<![\p{L}\d])ram\s{0,2}(?:[:-]\s{0,2})?(?:(?:lp)?ddr\w{0,8}\s{1,2})?(?:\d{3,5}\s{0,2}mhz\s{1,2})?(\d{1,3})\s{0,2}gb(?![\p{L}\d])/giu;
+const OFFER_RAM_DDR_RE =
+  /(?<![\p{L}\d.,])(\d{1,3})\s{0,2}gb\s{1,2}(?:lp)?ddr\d\w{0,8}(?![\p{L}\d])/giu;
+const OFFER_RAM_STORAGE_PAIR_RE =
+  /(?<![\p{L}\d.,])(\d{1,3})\s{0,2}gb(?:\s{0,2}[/+|,-]\s{0,2}|\s{1,3})(?:(?:ssd|rom|nvme)\s{1,2})?(?=(\d{1,4}(?:[.,]\d{1,2})?)\s{0,2}(gb|tb)(?![\p{L}\d]))/giu;
+const OFFER_CORE_ADJACENT_RAM_RE =
+  /\b\d{1,2}[\s-]{0,2}(?:core[\s-]{0,2}|nh[aâ]n[\s-]{0,2})?(?:cpu|gpu)\b[^,;()]{0,24}?(?<![\p{L}\d.,])(8|16|32|64)\s{0,2}gb(?![\p{L}\d])/giu;
+
+interface OfferVariantTokens {
+  hasProled: boolean;
+  hasNanoTexture: boolean;
+  ramGb: number | null;
+  cpuCores: number | null;
+  gpuCores: number | null;
+}
+
+interface SpreadOfferCandidateMeta {
+  offer: MerchantOffer;
+  platformKey: string;
+  merchantIdKey: string;
+  merchantNameKey: string;
+  variant: OfferVariantTokens;
+}
+
+function normalizeMerchantIdentityText(value: string): string {
+  return stripLoneSurrogates(value)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function extractExplicitOfferRamGb(title: string): number | null {
+  const rams = new Set<number>();
+  for (const re of [
+    OFFER_RAM_WORD_BEFORE_RE,
+    OFFER_RAM_WORD_AFTER_RE,
+    OFFER_RAM_DDR_RE,
+    OFFER_CORE_ADJACENT_RAM_RE,
+    NON_STORAGE_OFFER_RAM_RE,
+  ]) {
+    for (const match of title.matchAll(re)) {
+      const val = Number(match[1]);
+      if (VALID_OFFER_RAM_GB.has(val)) {
+        rams.add(val);
+      }
+    }
+  }
+  for (const match of title.matchAll(OFFER_RAM_STORAGE_PAIR_RE)) {
+    const ramVal = Number(match[1]);
+    const storageRaw = Number(match[2]!.replace(',', '.'));
+    const storageGb =
+      match[3]!.toLowerCase() === 'tb' ? storageRaw * 1024 : storageRaw;
+    if (
+      VALID_OFFER_RAM_GB.has(ramVal) &&
+      Number.isFinite(storageGb) &&
+      storageGb >= 64 &&
+      storageGb > ramVal
+    ) {
+      rams.add(ramVal);
+      const before = /(\d{1,3})\s{0,2}gb\s{0,2}[/+|,-]\s{0,2}$/iu.exec(
+        title.slice(0, match.index ?? 0)
+      );
+      if (before && VALID_OFFER_RAM_GB.has(Number(before[1]))) {
+        rams.add(Number(before[1]));
+      }
+    }
+  }
+  return rams.size === 1 ? [...rams][0]! : null;
+}
+
+function extractOfferVariantTokens(offer: MerchantOffer): OfferVariantTokens {
+  const rawTitle = isPlainRecord(offer) ? ownProp(offer, 'title') : undefined;
+  const title =
+    typeof rawTitle === 'string'
+      ? stripLoneSurrogates(rawTitle).normalize('NFC').slice(0, 300)
+      : '';
+  if (!title) {
+    return {
+      hasProled: false,
+      hasNanoTexture: false,
+      ramGb: null,
+      cpuCores: null,
+      gpuCores: null,
+    };
+  }
+  const cpuMatch = OFFER_CPU_CORES_RE.exec(title);
+  const gpuMatch = OFFER_GPU_CORES_RE.exec(title);
+  return {
+    hasProled: OFFER_PROLED_RE.test(title),
+    hasNanoTexture: OFFER_NANO_TEXTURE_RE.test(title),
+    ramGb: extractExplicitOfferRamGb(title),
+    cpuCores: cpuMatch ? Number(cpuMatch[1]) : null,
+    gpuCores: gpuMatch ? Number(gpuMatch[1]) : null,
+  };
+}
+
+function areSpreadOffersComparableAndDistinct(
+  cheapest: SpreadOfferCandidateMeta,
+  priciest: SpreadOfferCandidateMeta
+): boolean {
+  if (cheapest.platformKey === priciest.platformKey) {
+    return false;
+  }
+  if (
+    cheapest.merchantIdKey &&
+    priciest.merchantIdKey &&
+    cheapest.merchantIdKey === priciest.merchantIdKey
+  ) {
+    return false;
+  }
+  if (
+    cheapest.merchantNameKey &&
+    priciest.merchantNameKey &&
+    cheapest.merchantNameKey === priciest.merchantNameKey
+  ) {
+    return false;
+  }
+  const left = cheapest.variant;
+  const right = priciest.variant;
+  if (
+    left.hasProled !== right.hasProled ||
+    left.hasNanoTexture !== right.hasNanoTexture
+  ) {
+    return false;
+  }
+  if (
+    left.ramGb !== null &&
+    right.ramGb !== null &&
+    left.ramGb !== right.ramGb
+  ) {
+    return false;
+  }
+  if (
+    left.cpuCores !== null &&
+    right.cpuCores !== null &&
+    left.cpuCores !== right.cpuCores
+  ) {
+    return false;
+  }
+  if (
+    left.gpuCores !== null &&
+    right.gpuCores !== null &&
+    left.gpuCores !== right.gpuCores
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function selectBestComparableSpreadPair(
+  sortedByPrice: readonly MerchantOffer[],
+  platformFilter: string
+): { cheapestOffer: MerchantOffer; priciestOffer: MerchantOffer } | null {
+  if (sortedByPrice.length < 2) return null;
+  const candidates: SpreadOfferCandidateMeta[] = sortedByPrice.map((offer) => ({
+    offer,
+    platformKey: offer.platform.toLowerCase(),
+    merchantIdKey: offer.merchant.id.trim().toLowerCase(),
+    merchantNameKey: normalizeMerchantIdentityText(offer.merchant.name),
+    variant: extractOfferVariantTokens(offer),
+  }));
+
+  const maxOverallPrice =
+    candidates[candidates.length - 1]!.offer.price_current;
+  let bestSpreadRaw = 0;
+  let bestPair: {
+    cheapestOffer: MerchantOffer;
+    priciestOffer: MerchantOffer;
+  } | null = null;
+
+  for (let i = 0; i < candidates.length - 1; i += 1) {
+    const cheapest = candidates[i]!;
+    const minCandidatePrice = cheapest.offer.price_current;
+    if (maxOverallPrice - minCandidatePrice <= bestSpreadRaw) {
+      break;
+    }
+    const cheapestMatchesFilter =
+      platformFilter === 'all' || cheapest.platformKey === platformFilter;
+
+    for (let j = candidates.length - 1; j > i; j -= 1) {
+      const priciest = candidates[j]!;
+      const spreadRaw = priciest.offer.price_current - minCandidatePrice;
+      if (spreadRaw <= bestSpreadRaw) {
+        break;
+      }
+      if (!cheapestMatchesFilter && priciest.platformKey !== platformFilter) {
+        continue;
+      }
+      if (!areSpreadOffersComparableAndDistinct(cheapest, priciest)) {
+        continue;
+      }
+      bestSpreadRaw = spreadRaw;
+      bestPair = {
+        cheapestOffer: cheapest.offer,
+        priciestOffer: priciest.offer,
+      };
+      break;
+    }
+  }
+
+  return bestPair;
 }
 
 function normalizeCategorySlugMap(raw: unknown): Map<string, string> {
@@ -1220,54 +1449,61 @@ export function computeCrossPlatformDealRadarFromData(
     const sortedByPrice = [...validOffers].sort(
       (a, b) => a.price_current - b.price_current
     );
-    const cheapestOffer = sortedByPrice[0]!;
-    const priciestOffer = sortedByPrice[sortedByPrice.length - 1]!;
-    const spreadVnd = normalizeFiniteNumber(
-      sanitizeCurrencyPriceValue(
-        Math.max(0, marketMaxPrice - marketMinPrice),
-        offerCurrency
-      )
-    );
-    const spreadPct =
-      marketMinPrice > 0
-        ? normalizeFiniteNumber(
-            Math.round((spreadVnd / marketMinPrice) * 1000) / 10
-          )
-        : 0;
     const platformCount = new Set(
       validOffers.map((o) => o.platform.toLowerCase())
     ).size;
+    const bestSpreadPair =
+      platformCount >= 2
+        ? selectBestComparableSpreadPair(sortedByPrice, platformFilter)
+        : null;
 
-    if (
-      spreadVnd > 0 &&
-      (platformFilter === 'all' ||
-        cheapestOffer.platform.toLowerCase() === platformFilter ||
-        priciestOffer.platform.toLowerCase() === platformFilter)
-    ) {
-      priceSpreadLeaders.push({
-        id: `spread-${safeMasterSlug}`,
-        productSlug: safeMasterSlug,
-        ...canonicalItemFields,
-        productName: master.name,
-        brand: master.brand,
-        categorySlug,
-        productHref,
-        imageUrl,
-        currency: offerCurrency,
-        platformCount,
-        offerCount: validOffers.length,
-        minPrice: marketMinPrice,
-        maxPrice: marketMaxPrice,
-        medianPrice: marketMedianPrice,
-        spreadVnd,
-        spreadPct,
-        cheapestPlatform: cheapestOffer.platform,
-        cheapestMerchantName: cheapestOffer.merchant.name,
-        cheapestOfferUrl: cheapestOffer.url,
-        priciestPlatform: priciestOffer.platform,
-        priciestMerchantName: priciestOffer.merchant.name,
-        explanationVi: `Chênh lệch ${fmtOfferPrice(spreadVnd)} (${formatPlainPercent(spreadPct, 'vi')}%) giữa ${cheapestOffer.platform.toUpperCase()} (${fmtOfferPrice(marketMinPrice)}) và ${priciestOffer.platform.toUpperCase()} (${fmtOfferPrice(marketMaxPrice)}).`,
-      });
+    if (bestSpreadPair) {
+      const { cheapestOffer, priciestOffer } = bestSpreadPair;
+      const pairMinPrice = normalizeFiniteNumber(
+        sanitizeCurrencyPriceValue(cheapestOffer.price_current, offerCurrency)
+      );
+      const pairMaxPrice = normalizeFiniteNumber(
+        sanitizeCurrencyPriceValue(priciestOffer.price_current, offerCurrency)
+      );
+      const spreadVnd = normalizeFiniteNumber(
+        sanitizeCurrencyPriceValue(
+          Math.max(0, pairMaxPrice - pairMinPrice),
+          offerCurrency
+        )
+      );
+      const spreadPct =
+        pairMinPrice > 0
+          ? normalizeFiniteNumber(
+              Math.round((spreadVnd / pairMinPrice) * 1000) / 10
+            )
+          : 0;
+
+      if (spreadVnd > 0) {
+        priceSpreadLeaders.push({
+          id: `spread-${safeMasterSlug}`,
+          productSlug: safeMasterSlug,
+          ...canonicalItemFields,
+          productName: master.name,
+          brand: master.brand,
+          categorySlug,
+          productHref,
+          imageUrl,
+          currency: offerCurrency,
+          platformCount,
+          offerCount: validOffers.length,
+          minPrice: pairMinPrice,
+          maxPrice: pairMaxPrice,
+          medianPrice: marketMedianPrice,
+          spreadVnd,
+          spreadPct,
+          cheapestPlatform: cheapestOffer.platform,
+          cheapestMerchantName: cheapestOffer.merchant.name,
+          cheapestOfferUrl: cheapestOffer.url,
+          priciestPlatform: priciestOffer.platform,
+          priciestMerchantName: priciestOffer.merchant.name,
+          explanationVi: `Chênh lệch ${fmtOfferPrice(spreadVnd)} (${formatPlainPercent(spreadPct, 'vi')}%) giữa ${cheapestOffer.platform.toUpperCase()} (${fmtOfferPrice(pairMinPrice)}) và ${priciestOffer.platform.toUpperCase()} (${fmtOfferPrice(pairMaxPrice)}).`,
+        });
+      }
     }
 
     const bestOffer = sortedByPrice.find(
@@ -1692,9 +1928,11 @@ function normalizeClientOfferRow(raw: unknown): {
   const reviewRisk = readFiniteNumberOrNull(ownProp(raw, 'review_risk_score'));
   const riskScore = directRisk ?? threatRisk;
 
+  const rawTitle = readNullableString(ownProp(raw, 'title'));
   const offer = {
     id: readNullableString(ownProp(raw, 'id')) ?? '',
     platform,
+    ...(rawTitle ? { title: rawTitle } : {}),
     url: readNullableString(ownProp(raw, 'url')) ?? '',
     price_current: ownProp(raw, 'price_current'),
     price_original: ownProp(raw, 'price_original'),

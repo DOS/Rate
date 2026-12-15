@@ -83,7 +83,7 @@ const WAVE: ReadonlyArray<{ key: string; from: string; titles: string[] }> = [
   {
     key: 'apple:macbook-pro-m5-pro-14-18cpu-20gpu-48gb:1024gb',
     from: 'apple:macbook-pro-m5-pro-14:1024gb',
-    titles: ['MacBook Pro PROLED XDR 14 inch M5 Pro 18CPU 20GPU 48GB/1TB'],
+    titles: ['MacBook Pro 14 inch M5 Pro 18CPU 20GPU 48GB/1TB'],
   },
   {
     key: 'apple:macbook-pro-m5-pro-14-48gb:1024gb',

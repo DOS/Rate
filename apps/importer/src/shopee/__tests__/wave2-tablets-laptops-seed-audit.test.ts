@@ -71,22 +71,10 @@ const CENSUS_TITLES: ReadonlyArray<readonly [string, string]> = [
   ['Samsung Galaxy Tab S11 5G 12GB/128GB', 'samsung:galaxy-tab-s11:128gb'],
   ['Máy tính bảng Redmi Pad 2 Pro 5G 6GB/128GB', 'xiaomi:redmi-pad-2-pro:128gb'],
   ['Samsung Galaxy Tab S12 Plus 5G 12GB/256GB', 'samsung:galaxy-tab-s12-plus:256gb'],
-  [
-    'MacBook Pro PROLED XDR 16 inch M5 Pro 18CPU 20GPU 24GB/1TB',
-    'apple:macbook-pro-m5-pro-16:1024gb',
-  ],
-  [
-    'MacBook Pro PROLED XDR 14 inch M5 Pro 15CPU 16GPU 24GB/1TB',
-    'apple:macbook-pro-m5-pro-14:1024gb',
-  ],
-  [
-    'MacBook Pro PROLED XDR 16 inch M5 Max 18CPU 32GPU 36GB/2TB',
-    'apple:macbook-pro-m5-max-16:2048gb',
-  ],
-  [
-    'MacBook Pro PROLED XDR 14 inch M5 Max 18CPU 32GPU 36GB/2TB',
-    'apple:macbook-pro-m5-max-14:2048gb',
-  ],
+  ['MacBook Pro 16 inch M5 Pro 18CPU 20GPU 24GB/1TB', 'apple:macbook-pro-m5-pro-16:1024gb'],
+  ['MacBook Pro 14 inch M5 Pro 15CPU 16GPU 24GB/1TB', 'apple:macbook-pro-m5-pro-14:1024gb'],
+  ['MacBook Pro 16 inch M5 Max 18CPU 32GPU 36GB/2TB', 'apple:macbook-pro-m5-max-16:2048gb'],
+  ['MacBook Pro 14 inch M5 Max 18CPU 32GPU 36GB/2TB', 'apple:macbook-pro-m5-max-14:2048gb'],
 ];
 
 const ALL = [...SOURCED_SEEDS_WAVE2_TABLETS, ...SOURCED_SEEDS_WAVE2_LAPTOPS];
