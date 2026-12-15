@@ -43,6 +43,7 @@ import LazyAssistantHost, {
 } from '../LazyAssistantHost';
 import AssistantSidebar, {
   ASSISTANT_OPEN_DATA_ATTR,
+  abortAssistantStreamAndInterrupt,
   applyAssistantViewportOffset,
   classifyAssistantHttpError,
   extractAssistantCallerTier,
@@ -50,6 +51,9 @@ import AssistantSidebar, {
   parseAssistantHistoryEvents,
   parseAssistantSseChunk,
   reduceAssistantSseEvent,
+  sendAssistantChatMessage,
+  type AssistantChatMessage,
+  type AssistantNoticeKind,
 } from '../AssistantSidebar';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
@@ -961,6 +965,27 @@ function testSidebarSsrAndStaticGuards(): void {
     sidebarSrc,
     /tier:\s*callerTierRef\.current \?\? reducerState\.tier/
   );
+  // Shared abort + keepalive interrupt helper wired into Close, unmount, Stop, and New Chat (DOS/Rate#4133).
+  assert.match(
+    sidebarSrc,
+    /const abortActiveStreamAndInterrupt = useCallback\(\(\) => \{\s*abortAssistantStreamAndInterrupt\(\{/
+  );
+  assert.match(
+    sidebarSrc,
+    /const handleClose = useCallback\(\(\) => \{\s*abortActiveStreamAndInterrupt\(\);\s*onClose\(\);\s*\}/
+  );
+  assert.match(
+    sidebarSrc,
+    /return \(\) => \{\s*abortActiveStreamAndInterrupt\(\);\s*restoreTriggerFocus\(previousFocusRef\.current\);\s*\};/
+  );
+  assert.match(
+    sidebarSrc,
+    /const handleStop = useCallback\(\(\) => \{\s*abortActiveStreamAndInterrupt\(\);/
+  );
+  assert.match(
+    sidebarSrc,
+    /const handleNewChat = useCallback\(\(\) => \{\s*abortActiveStreamAndInterrupt\(\);[\s\S]*?persistSessionId\(null\);/
+  );
 
   // Open-sidebar PDV push layout coordination (DOS/Rate#4109).
   const productScssSrc = readFileSync(
@@ -979,14 +1004,510 @@ function testSidebarSsrAndStaticGuards(): void {
   assert.match(pdvPageSrc, /rate-pdv-hero-grid/);
 }
 
-function main(): void {
+interface SidebarChatHarness {
+  messages: AssistantChatMessage[];
+  draft: string;
+  streaming: boolean;
+  notice: AssistantNoticeKind | null;
+  persistedSessionId: string | null;
+  readonly abortRef: { current: AbortController | null };
+  readonly sessionIdRef: { current: string | null };
+  readonly activeRunIdRef: { current: string | null };
+  readonly callerTierRef: { current: 'guest' | 'user' | null };
+  readonly persistSessionId: (sid: string | null) => void;
+  readonly abortActiveStreamAndInterrupt: (fetchImpl?: typeof fetch) => boolean;
+  readonly send: (rawText: string, fetchImpl: typeof fetch) => Promise<void>;
+}
+
+function createSidebarChatHarness(initial?: {
+  sessionId?: string | null;
+  tier?: 'guest' | 'user' | null;
+  messages?: AssistantChatMessage[];
+  draft?: string;
+}): SidebarChatHarness {
+  const initialSid = initial?.sessionId ?? null;
+  const harness: SidebarChatHarness = {
+    messages: initial?.messages ? [...initial.messages] : [],
+    draft: initial?.draft ?? '',
+    streaming: false,
+    notice: null,
+    persistedSessionId: initialSid,
+    abortRef: { current: null },
+    sessionIdRef: { current: initialSid },
+    activeRunIdRef: { current: null },
+    callerTierRef: { current: initial?.tier ?? null },
+    persistSessionId(sid: string | null) {
+      harness.sessionIdRef.current = sid;
+      harness.persistedSessionId = sid;
+    },
+    abortActiveStreamAndInterrupt(fetchImpl?: typeof fetch) {
+      return abortAssistantStreamAndInterrupt(
+        {
+          abortRef: harness.abortRef,
+          sessionIdRef: harness.sessionIdRef,
+          activeRunIdRef: harness.activeRunIdRef,
+        },
+        fetchImpl
+      );
+    },
+    async send(rawText: string, fetchImpl: typeof fetch) {
+      const freshContext = extractAssistantPageContext({
+        pathname: '/smartphones/iphone-16-pro',
+        locale: 'vi',
+      });
+      await sendAssistantChatMessage({
+        rawText,
+        freshContext,
+        abortRef: harness.abortRef,
+        sessionIdRef: harness.sessionIdRef,
+        activeRunIdRef: harness.activeRunIdRef,
+        callerTierRef: harness.callerTierRef,
+        persistSessionId: harness.persistSessionId,
+        setContext: () => {},
+        setNotice: (next) => {
+          harness.notice = next;
+        },
+        setDraft: (updater) => {
+          harness.draft =
+            typeof updater === 'function' ? updater(harness.draft) : updater;
+        },
+        setStreaming: (next) => {
+          harness.streaming = next;
+        },
+        setMessages: (updater) => {
+          harness.messages =
+            typeof updater === 'function' ? updater(harness.messages) : updater;
+        },
+        fetchImpl,
+      });
+    },
+  };
+  return harness;
+}
+
+function makeSseStreamResponse(chunks: string[]): Response {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(encoder.encode(chunk));
+      }
+      controller.close();
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+  });
+}
+
+async function testStaleSessionAutoRecovery(): Promise<void> {
+  // 1. Cached session returning 403 or 404 transparently rotates session once and retries /messages.
+  for (const staleStatus of [403, 404] as const) {
+    const harness = createSidebarChatHarness({
+      sessionId: `ses_stale_cached_${staleStatus}`,
+      tier: 'guest',
+    });
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    let staleBodyCancelled = 0;
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      calls.push({ url, init });
+      if (url === '/api/v1/rate/assistant/messages' && calls.length === 1) {
+        return {
+          ok: false,
+          status: staleStatus,
+          headers: new Headers({ 'Content-Type': 'application/json' }),
+          body: {
+            cancel: () => {
+              staleBodyCancelled += 1;
+              return Promise.resolve();
+            },
+          },
+          json: async () => ({
+            ok: false,
+            error: { code: 'SESSION_NOT_FOUND' },
+          }),
+        } as unknown as Response;
+      }
+      if (url === '/api/v1/rate/assistant/sessions') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: { sessionId: `ses_fresh_after_${staleStatus}`, tier: 'user' },
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url === '/api/v1/rate/assistant/messages' && calls.length === 3) {
+        return makeSseStreamResponse([
+          'event: session.status_running\ndata: {"type":"session.status_running","run_id":"run_recovered_1"}\n\n',
+          'event: agent.message_delta\ndata: {"type":"agent.message_delta","text":"Recovered ★ 4.7 answer."}\n\n',
+          'event: session.status_idle\ndata: {"type":"session.status_idle","run_id":"run_recovered_1"}\n\n',
+        ]);
+      }
+      throw new Error(`Unexpected fetch call: ${url} (#${calls.length})`);
+    };
+
+    await harness.send('Check real price after stale session', mockFetch);
+
+    assert.equal(
+      calls.length,
+      3,
+      `Expected 3 fetch calls for stale ${staleStatus} recovery`
+    );
+    assert.equal(calls[0]?.url, '/api/v1/rate/assistant/messages');
+    assert.equal(
+      JSON.parse(String(calls[0]?.init?.body)).sessionId,
+      `ses_stale_cached_${staleStatus}`
+    );
+    assert.equal(staleBodyCancelled, 1);
+    assert.equal(calls[1]?.url, '/api/v1/rate/assistant/sessions');
+    assert.equal(calls[2]?.url, '/api/v1/rate/assistant/messages');
+    assert.equal(
+      JSON.parse(String(calls[2]?.init?.body)).sessionId,
+      `ses_fresh_after_${staleStatus}`
+    );
+    assert.equal(
+      harness.sessionIdRef.current,
+      `ses_fresh_after_${staleStatus}`
+    );
+    assert.equal(harness.persistedSessionId, `ses_fresh_after_${staleStatus}`);
+    assert.equal(harness.callerTierRef.current, 'user');
+    assert.equal(harness.notice, null);
+    assert.equal(harness.draft, '');
+    assert.equal(harness.streaming, false);
+    assert.equal(harness.messages.length, 2);
+    assert.equal(harness.messages[0]?.role, 'user');
+    assert.equal(
+      harness.messages[0]?.content,
+      'Check real price after stale session'
+    );
+    assert.equal(harness.messages[1]?.role, 'assistant');
+    assert.equal(harness.messages[1]?.content, 'Recovered ★ 4.7 answer.');
+  }
+
+  // 2. Freshly created session (no cached session) returning 403/404 does NOT retry.
+  for (const freshFailStatus of [403, 404] as const) {
+    const harness = createSidebarChatHarness({ sessionId: null });
+    const calls: string[] = [];
+
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      calls.push(url);
+      if (url === '/api/v1/rate/assistant/sessions') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: { sessionId: 'ses_fresh_created_01', tier: 'guest' },
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({ ok: false, error: { code: 'FORBIDDEN' } }),
+        {
+          status: freshFailStatus,
+          headers: { 'Content-Type': 'application/json' },
+        }
+      );
+    };
+
+    await harness.send('Prompt on fresh session', mockFetch);
+
+    assert.deepEqual(
+      calls,
+      ['/api/v1/rate/assistant/sessions', '/api/v1/rate/assistant/messages'],
+      `Fresh session returning ${freshFailStatus} must not loop or retry`
+    );
+    assert.equal(harness.sessionIdRef.current, null);
+    assert.equal(harness.persistedSessionId, null);
+    assert.equal(harness.callerTierRef.current, null);
+    assert.equal(harness.notice, 'generic');
+    assert.equal(harness.messages.length, 0);
+    assert.equal(harness.draft, 'Prompt on fresh session');
+  }
+
+  // 3. Cached session returning 404 where the single retry ALSO returns 404 stops after 1 retry.
+  {
+    const harness = createSidebarChatHarness({
+      sessionId: 'ses_cached_double_404',
+      tier: 'user',
+    });
+    const calls: string[] = [];
+
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      calls.push(url);
+      if (url === '/api/v1/rate/assistant/sessions') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: { sessionId: 'ses_rotated_still_404', tier: 'user' },
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(
+        JSON.stringify({ ok: false, error: { code: 'NOT_FOUND' } }),
+        { status: 404, headers: { 'Content-Type': 'application/json' } }
+      );
+    };
+
+    await harness.send('Single retry cap prompt', mockFetch);
+
+    assert.deepEqual(calls, [
+      '/api/v1/rate/assistant/messages',
+      '/api/v1/rate/assistant/sessions',
+      '/api/v1/rate/assistant/messages',
+    ]);
+    assert.equal(harness.sessionIdRef.current, null);
+    assert.equal(harness.persistedSessionId, null);
+    assert.equal(harness.notice, 'generic');
+    assert.equal(harness.messages.length, 0);
+    assert.equal(harness.draft, 'Single retry cap prompt');
+  }
+}
+
+async function testDraftPreservationAndOrphanBubbleCleanup(): Promise<void> {
+  const priorHistory: AssistantChatMessage[] = [
+    { id: 'u_prev', role: 'user', content: 'Previous question' },
+    { id: 'a_prev', role: 'assistant', content: 'Previous ★ 4.5 answer' },
+  ];
+
+  // 1. Session creation failure (503) removes both new user & assistant bubbles and restores draft.
+  {
+    const harness = createSidebarChatHarness({ messages: priorHistory });
+    await harness.send('Compare battery life', async () => {
+      return new Response(JSON.stringify({ code: 'RESTARTING' }), {
+        status: 503,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    assert.deepEqual(harness.messages, priorHistory);
+    assert.equal(harness.draft, 'Compare battery life');
+    assert.equal(harness.notice, 'restarting');
+    assert.equal(harness.streaming, false);
+  }
+
+  // 2. Message POST non-ok (429 user quota) removes both new bubbles and restores draft.
+  {
+    const harness = createSidebarChatHarness({
+      sessionId: 'ses_valid_001',
+      tier: 'user',
+      messages: priorHistory,
+    });
+    await harness.send('Show price history', async () => {
+      return new Response(null, { status: 429 });
+    });
+    assert.deepEqual(harness.messages, priorHistory);
+    assert.equal(harness.draft, 'Show price history');
+    assert.equal(harness.notice, 'user_quota');
+  }
+
+  // 3. Empty JSON / missing stream body removes both new bubbles and restores draft.
+  {
+    const harness = createSidebarChatHarness({
+      sessionId: 'ses_valid_002',
+      messages: priorHistory,
+    });
+    await harness.send('Check merchant warranty', async () => {
+      return new Response(JSON.stringify({ ok: true, text: '' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    assert.deepEqual(harness.messages, priorHistory);
+    assert.equal(harness.draft, 'Check merchant warranty');
+    assert.equal(harness.notice, 'generic');
+  }
+
+  // 4. Network throw (non-AbortError) before any streamed chars removes both bubbles and restores draft,
+  //    but does NOT overwrite non-empty draft if the user already started typing something new.
+  {
+    const harness = createSidebarChatHarness({
+      sessionId: 'ses_valid_003',
+      messages: priorHistory,
+    });
+    await harness.send('Original failed prompt', async () => {
+      harness.draft = 'User typed something new';
+      throw new Error('Network connection reset');
+    });
+    assert.deepEqual(harness.messages, priorHistory);
+    assert.equal(
+      harness.draft,
+      'User typed something new',
+      'Must not clobber non-empty composer draft'
+    );
+    assert.equal(harness.notice, 'generic');
+  }
+
+  // 5. Partial assistant output ALREADY streamed before a mid-stream error keeps BOTH user bubble and partial reply intact.
+  {
+    const harness = createSidebarChatHarness({
+      sessionId: 'ses_valid_004',
+      messages: priorHistory,
+    });
+    const encoder = new TextEncoder();
+    let step = 0;
+    const partialStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        step += 1;
+        if (step === 1) {
+          controller.enqueue(
+            encoder.encode(
+              'event: agent.message_delta\ndata: {"type":"agent.message_delta","text":"Partial verified ★ 4.6 reply"}\n\n'
+            )
+          );
+          return;
+        }
+        controller.error(new Error('Stream dropped mid-reply'));
+      },
+    });
+
+    await harness.send('Ask with partial stream', async () => {
+      return new Response(partialStream, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+      });
+    });
+
+    assert.equal(harness.messages.length, 4);
+    assert.equal(harness.messages[2]?.role, 'user');
+    assert.equal(harness.messages[2]?.content, 'Ask with partial stream');
+    assert.equal(harness.messages[3]?.role, 'assistant');
+    assert.equal(harness.messages[3]?.content, 'Partial verified ★ 4.6 reply');
+    assert.equal(
+      harness.draft,
+      '',
+      'Draft must stay cleared when partial assistant text was preserved in chat'
+    );
+    assert.equal(harness.notice, 'generic');
+  }
+}
+
+async function testStreamInterruptOnStopNewChatCloseAndUnmount(): Promise<void> {
+  for (const action of ['stop', 'newChat', 'close', 'unmount'] as const) {
+    const harness = createSidebarChatHarness({
+      sessionId: `ses_active_${action}`,
+      tier: 'user',
+    });
+    const interruptCalls: Array<{ url: string; init?: RequestInit }> = [];
+    let releaseStreamRead!: () => void;
+
+    const encoder = new TextEncoder();
+    let chunkDelivered = false;
+    const controlledStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (!chunkDelivered) {
+          chunkDelivered = true;
+          controller.enqueue(
+            encoder.encode(
+              `event: session.status_running\ndata: {"type":"session.status_running","run_id":"run_${action}_01"}\n\n`
+            )
+          );
+          return Promise.resolve();
+        }
+        return new Promise<void>((resolve) => {
+          releaseStreamRead = () => {
+            controller.close();
+            resolve();
+          };
+        });
+      },
+    });
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url === '/api/v1/rate/assistant/interrupt') {
+        interruptCalls.push({ url, init });
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (url === '/api/v1/rate/assistant/messages') {
+        init?.signal?.addEventListener('abort', () => {
+          releaseStreamRead?.();
+        });
+        return new Response(controlledStream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    const sendPromise = harness.send(`Active prompt for ${action}`, mockFetch);
+    // Allow first SSE frame (session.status_running) to be processed.
+    await new Promise((r) => setTimeout(r, 15));
+
+    assert.equal(harness.activeRunIdRef.current, `run_${action}_01`);
+    assert.ok(harness.abortRef.current !== null);
+    const activeSignal = harness.abortRef.current!.signal;
+    assert.equal(activeSignal.aborted, false);
+
+    if (action === 'stop') {
+      const sent = harness.abortActiveStreamAndInterrupt(mockFetch);
+      assert.equal(sent, true);
+      // Duplicate Stop click must not fire a second interrupt.
+      assert.equal(harness.abortActiveStreamAndInterrupt(mockFetch), false);
+    } else if (action === 'newChat') {
+      // handleNewChat calls abortActiveStreamAndInterrupt() BEFORE persistSessionId(null).
+      const sent = harness.abortActiveStreamAndInterrupt(mockFetch);
+      harness.persistSessionId(null);
+      assert.equal(sent, true);
+      assert.equal(harness.sessionIdRef.current, null);
+    } else if (action === 'close') {
+      // handleClose calls abortActiveStreamAndInterrupt(), then unmount cleanup runs it again.
+      const sentOnClose = harness.abortActiveStreamAndInterrupt(mockFetch);
+      const sentOnSubsequentUnmount =
+        harness.abortActiveStreamAndInterrupt(mockFetch);
+      assert.equal(sentOnClose, true);
+      assert.equal(
+        sentOnSubsequentUnmount,
+        false,
+        'Unmount after handleClose must not send duplicate interrupt'
+      );
+    } else {
+      // Direct unmount while streaming (e.g. Cmd/Ctrl+J toggle).
+      const sentOnUnmount = harness.abortActiveStreamAndInterrupt(mockFetch);
+      assert.equal(sentOnUnmount, true);
+    }
+
+    assert.equal(activeSignal.aborted, true);
+    assert.equal(harness.abortRef.current, null);
+    assert.equal(harness.activeRunIdRef.current, null);
+    await sendPromise;
+
+    assert.equal(
+      interruptCalls.length,
+      1,
+      `Expected exactly 1 interrupt POST for ${action}`
+    );
+    assert.equal(interruptCalls[0]?.init?.method, 'POST');
+    assert.equal(interruptCalls[0]?.init?.credentials, 'same-origin');
+    assert.equal(interruptCalls[0]?.init?.redirect, 'error');
+    assert.equal(interruptCalls[0]?.init?.keepalive, true);
+    assert.deepEqual(JSON.parse(String(interruptCalls[0]?.init?.body)), {
+      sessionId: `ses_active_${action}`,
+      runId: `run_${action}_01`,
+    });
+  }
+}
+
+async function main(): Promise<void> {
   testFeatureFlagAndLazyBoundary();
   testKeyboardShortcutAndViewportOffset();
   testPageContextExtractionAndQuickPrompts();
   testSafeMarkdownAndLinkSanitizer();
   testSseParserAndErrorClassifier();
   testSidebarSsrAndStaticGuards();
+  await testStaleSessionAutoRecovery();
+  await testDraftPreservationAndOrphanBubbleCleanup();
+  await testStreamInterruptOnStopNewChatCloseAndUnmount();
   console.log('✅ assistant sidebar suite passed');
 }
 
-main();
+void main().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});
