@@ -412,7 +412,8 @@ async function main() {
     }
     if (
       req === '@/components/leaderboard/LeaderboardExplorer' ||
-      req === '@/components/leaderboard/LeaderboardHubShell'
+      req === '@/components/leaderboard/LeaderboardHubShell' ||
+      req === '@/components/leaderboard/LazyLeaderboardHubShell'
     ) {
       return {
         __esModule: true,
@@ -420,6 +421,12 @@ async function main() {
           React.createElement('div', {
             'data-testid': 'mock-leaderboard-explorer',
           }),
+      };
+    }
+    if (req === '@/components/leaderboard/LeaderboardHubSsrFacade') {
+      return {
+        __esModule: true,
+        default: () => null,
       };
     }
     if (req === '@/components/compare/CompareQuickToggle') {

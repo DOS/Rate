@@ -50,6 +50,12 @@ async function runTests() {
   console.warn('Testing /leaderboard CWV payload guards (DOS/Rate#3868)...');
 
   const pageSrc = readWebSrc('app/[locale]/leaderboard/page.tsx');
+  const lazyHubShellSrc = readWebSrc(
+    'components/leaderboard/LazyLeaderboardHubShell.tsx'
+  );
+  const facadeSrc = readWebSrc(
+    'components/leaderboard/LeaderboardHubSsrFacade.tsx'
+  );
   const hubShellSrc = readWebSrc(
     'components/leaderboard/LeaderboardHubShell.tsx'
   );
@@ -68,6 +74,8 @@ async function runTests() {
   // 1. Source hygiene: zero em-dashes or en-dashes across all leaderboard perf files.
   for (const [name, src] of [
     ['leaderboard/page.tsx', pageSrc],
+    ['LazyLeaderboardHubShell.tsx', lazyHubShellSrc],
+    ['LeaderboardHubSsrFacade.tsx', facadeSrc],
     ['LeaderboardHubShell.tsx', hubShellSrc],
     ['LeaderboardExplorer.tsx', explorerSrc],
     ['CategoryPickerPopover.tsx', pickerSrc],
@@ -85,6 +93,8 @@ async function runTests() {
   // 2. Eliminate eager <Link> prefetch storm across /leaderboard route files.
   for (const [name, src] of [
     ['leaderboard/page.tsx', pageSrc],
+    ['LazyLeaderboardHubShell.tsx', lazyHubShellSrc],
+    ['LeaderboardHubSsrFacade.tsx', facadeSrc],
     ['LeaderboardHubShell.tsx', hubShellSrc],
     ['LeaderboardExplorer.tsx', explorerSrc],
     ['CategoryPickerPopover.tsx', pickerSrc],
@@ -101,6 +111,11 @@ async function runTests() {
     );
   }
   assert.match(
+    facadeSrc,
+    /<IntentLink[\s>]/,
+    'LeaderboardHubSsrFacade.tsx must render <IntentLink> for Hub links'
+  );
+  assert.match(
     hubShellSrc,
     /<IntentLink[\s>]/,
     'LeaderboardHubShell.tsx must render <IntentLink> for Hub links'
@@ -116,6 +131,8 @@ async function runTests() {
     /\bfrom\s+['"]react-icons(?:\/[^'"]+)?['"]|\bimport\s*\(\s*['"]react-icons(?:\/[^'"]+)?['"]\s*\)/;
   for (const [name, src] of [
     ['leaderboard/page.tsx', pageSrc],
+    ['LazyLeaderboardHubShell.tsx', lazyHubShellSrc],
+    ['LeaderboardHubSsrFacade.tsx', facadeSrc],
     ['LeaderboardHubShell.tsx', hubShellSrc],
     ['LeaderboardExplorer.tsx', explorerSrc],
     ['CategoryPickerPopover.tsx', pickerSrc],
@@ -129,11 +146,21 @@ async function runTests() {
     );
   }
 
-  // 4. Initial /leaderboard page renders LeaderboardHubShell with lean Hub-only RSC props (DOS/Rate#3868, #3918).
+  // 4. Initial /leaderboard page renders LazyLeaderboardHubShell with LeaderboardHubSsrFacade and lean Hub-only RSC props (DOS/Rate#3868, #3918, #4054).
   assert.match(
     pageSrc,
+    /import\s+LazyLeaderboardHubShell\s+from\s+['"]@\/components\/leaderboard\/LazyLeaderboardHubShell['"]/,
+    'leaderboard/page.tsx must import LazyLeaderboardHubShell'
+  );
+  assert.match(
+    pageSrc,
+    /import\s+LeaderboardHubSsrFacade\s+from\s+['"]@\/components\/leaderboard\/LeaderboardHubSsrFacade['"]/,
+    'leaderboard/page.tsx must import LeaderboardHubSsrFacade'
+  );
+  assert.doesNotMatch(
+    pageSrc,
     /import\s+LeaderboardHubShell\s+from\s+['"]@\/components\/leaderboard\/LeaderboardHubShell['"]/,
-    'leaderboard/page.tsx must import LeaderboardHubShell'
+    'leaderboard/page.tsx must not eagerly import LeaderboardHubShell (DOS/Rate#4054)'
   );
   assert.doesNotMatch(
     pageSrc,
@@ -150,36 +177,43 @@ async function runTests() {
     /\bbuildLeaderboardCategoryPayload\b/,
     'leaderboard/page.tsx must not build eager first-tab catalog rows on default Hub SSR (DOS/Rate#3918)'
   );
-  const shellJsxMatch = pageSrc.match(/<LeaderboardHubShell[\s\S]*?\/>/);
+  const shellJsxMatch = pageSrc.match(
+    /<LazyLeaderboardHubShell[\s\S]*?<LeaderboardHubSsrFacade[\s\S]*?\/>[\s\S]*?\/>/
+  );
   assert.ok(
     shellJsxMatch,
-    'leaderboard/page.tsx must render <LeaderboardHubShell />'
+    'leaderboard/page.tsx must render <LazyLeaderboardHubShell ssrFallback={<LeaderboardHubSsrFacade ... />} />'
   );
   const shellJsx = shellJsxMatch[0];
   assert.doesNotMatch(
     shellJsx,
     /\bproducts\s*=/,
-    'LeaderboardHubShell must not receive eager products rows from leaderboard/page.tsx (DOS/Rate#3918)'
+    'LazyLeaderboardHubShell must not receive eager products rows from leaderboard/page.tsx (DOS/Rate#3918)'
   );
   assert.doesNotMatch(
     shellJsx,
     /\bdealRadar\s*=/,
-    'LeaderboardHubShell must not receive eager dealRadar from leaderboard/page.tsx (DOS/Rate#3918)'
+    'LazyLeaderboardHubShell must not receive eager dealRadar from leaderboard/page.tsx (DOS/Rate#3918)'
   );
   assert.doesNotMatch(
     shellJsx,
     /\bfilteredReviewCounts\s*=/,
-    'LeaderboardHubShell must not receive eager filteredReviewCounts from leaderboard/page.tsx (DOS/Rate#3918)'
+    'LazyLeaderboardHubShell must not receive eager filteredReviewCounts from leaderboard/page.tsx (DOS/Rate#3918)'
   );
   assert.match(
     shellJsx,
     /\bhubPreviews=\{hubPreviews\}/,
-    'LeaderboardHubShell must receive compact hubPreviews'
+    'LazyLeaderboardHubShell must receive compact hubPreviews'
   );
   assert.match(
     shellJsx,
     /\bcategoryCounts=\{categoryCounts\}/,
-    'LeaderboardHubShell must receive categoryCounts'
+    'LazyLeaderboardHubShell must receive categoryCounts'
+  );
+  assert.match(
+    shellJsx,
+    /\bssrFallback=\{/,
+    'LazyLeaderboardHubShell must pass ssrFallback={<LeaderboardHubSsrFacade ... />}'
   );
 
   // 4b. CSS content-visibility containment with calibrated intrinsic sizing on .hubCard (DOS/Rate#3918).
@@ -222,10 +256,14 @@ async function runTests() {
     'CategoryPickerPopover.tsx must skip grouping all categories while closed'
   );
 
-  // 5. LeaderboardHubShell.tsx and CategoryPickerPopover.tsx keep zero heavy runtime deps.
+  // 5. LazyLeaderboardHubShell.tsx, LeaderboardHubSsrFacade.tsx, LeaderboardHubShell.tsx, and CategoryPickerPopover.tsx keep zero heavy runtime deps.
+  const lazyHubRuntime = stripTypeOnlyImports(lazyHubShellSrc);
+  const facadeRuntime = stripTypeOnlyImports(facadeSrc);
   const hubRuntime = stripTypeOnlyImports(hubShellSrc);
   const pickerRuntime = stripTypeOnlyImports(pickerSrc);
   for (const [name, runtimeSrc] of [
+    ['LazyLeaderboardHubShell.tsx', lazyHubRuntime],
+    ['LeaderboardHubSsrFacade.tsx', facadeRuntime],
     ['LeaderboardHubShell.tsx', hubRuntime],
     ['CategoryPickerPopover.tsx', pickerRuntime],
   ] as const) {

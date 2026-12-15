@@ -25,7 +25,8 @@ import { sumCountsByItemRow } from '@/lib/item-directory';
 import { Badge } from '@/components/ui/badge';
 import PageShell from '../components/page-shell';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
-import LeaderboardHubShell from '@/components/leaderboard/LeaderboardHubShell';
+import LazyLeaderboardHubShell from '@/components/leaderboard/LazyLeaderboardHubShell';
+import LeaderboardHubSsrFacade from '@/components/leaderboard/LeaderboardHubSsrFacade';
 import ClientMessages from '@/components/providers/ClientMessages';
 import JsonLd from '@/components/seo/JsonLd';
 import { withFormattedDisplayName } from '@/lib/product-display-title';
@@ -280,11 +281,19 @@ export default async function LeaderboardPage({ params }: PageProps) {
 
           {/* Main Interactive 4-Tier Leaderboard Explorer */}
           <section className="mx-auto mt-[16px] w-full max-w-[1320px] px-[12px] py-[0px]! sm:px-[16px]">
-            <LeaderboardHubShell
+            <LazyLeaderboardHubShell
               categoryCounts={categoryCounts}
               hubPreviews={hubPreviews}
               initialView="hub"
               locale={resolvedLocale}
+              ssrFallback={
+                <LeaderboardHubSsrFacade
+                  categoryCounts={categoryCounts}
+                  hubPreviews={hubPreviews}
+                  initialView="hub"
+                  locale={resolvedLocale}
+                />
+              }
             />
           </section>
         </div>
