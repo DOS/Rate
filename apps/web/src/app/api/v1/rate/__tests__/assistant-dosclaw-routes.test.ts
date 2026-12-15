@@ -1423,8 +1423,20 @@ async function testErrorSanitizationBodyBoundsAndAdversarialRequests() {
   assert.equal(errRes.status, 502);
   assertPrivateNoStore(errRes, 'upstream 500 -> 502');
   const errText = await errRes.text();
+  const errBody = JSON.parse(errText) as {
+    ok: boolean;
+    error: { code: string; message: string };
+  };
+  assert.deepEqual(errBody, {
+    ok: false,
+    error: {
+      code: 'UPSTREAM_ERROR',
+      message:
+        'AI assistant could not complete your request. Please try again.',
+    },
+  });
   assert.equal(errText.includes(TEST_API_KEY), false);
-  assert.equal(errText.includes(TEST_BASE_URL), false);
+  assert.equal(errText.includes('/secret'), false);
   assert.equal(errText.includes('gateway.ts'), false);
 
   // 3. Upstream 401 maps to 503 ASSISTANT_UNAVAILABLE (never exposes auth details).
