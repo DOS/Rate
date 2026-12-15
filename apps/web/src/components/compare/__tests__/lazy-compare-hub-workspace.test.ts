@@ -759,6 +759,7 @@ describe('LazyCompareHubWorkspace & CompareHubSsrFacade (DOS/Rate#4072)', () => 
       );
       assert.ok(
         wrappedHtml.includes('data-lazy-section="compare-hub"') &&
+          wrappedHtml.includes('data-compare-hub-hydrated="false"') &&
           wrappedHtml.includes('data-compare-hub-facade="true"'),
         `${locale}: wrapped LazyCompareHubWorkspace SSR must render compare-hub container and SSR facade`
       );

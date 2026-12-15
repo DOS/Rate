@@ -21,7 +21,6 @@ type CompareWorkspaceModule = typeof import('./CompareWorkspace');
 
 let compareWorkspaceModulePromise: Promise<CompareWorkspaceModule> | null =
   null;
-let loadedCompareWorkspace: CompareWorkspaceModule['default'] | null = null;
 
 /**
  * Loads the deferred `CompareWorkspace` client chunk on demand while allowing
@@ -30,17 +29,13 @@ let loadedCompareWorkspace: CompareWorkspaceModule['default'] | null = null;
  */
 function loadCompareWorkspace(): Promise<CompareWorkspaceModule> {
   if (!compareWorkspaceModulePromise) {
-    compareWorkspaceModulePromise = import('./CompareWorkspace')
-      .then((mod) => {
-        loadedCompareWorkspace = mod.default;
-        return mod;
-      })
-      .catch((err) => {
+    compareWorkspaceModulePromise = import('./CompareWorkspace').catch(
+      (err) => {
         compareWorkspaceModulePromise = null;
-        loadedCompareWorkspace = null;
         InnerCompareWorkspace = React.lazy(loadCompareWorkspace);
         throw err;
-      });
+      }
+    );
   }
   return compareWorkspaceModulePromise;
 }
@@ -1583,6 +1578,8 @@ function CompareHubMountCommitEffect({
   readonly onCommitted: () => void;
 }) {
   useIsomorphicLayoutEffect(() => {
+    // Detach facade listeners synchronously before paint so no live click or
+    // replayed event echoes back into the facade observer.
     onBeforeReplay();
     const cancelDeferred = replayPendingCompareHubInteraction(
       containerRef.current,
@@ -1630,9 +1627,7 @@ export function LazyCompareHubWorkspace({
     workspaceProps.hasExplicitEmpty !== true;
   // Always keep SSR and initial hydration on `CompareHubSsrFacade` so React 19
   // never renders a client `React.lazy` inside `<Suspense fallback={ssrFallback}>`
-  // during SSR (avoiding dual-DOM streaming/hydration overlap). Deep-link URLs
-  // kick off chunk loading at module evaluation time and commit synchronously
-  // in the layout effect as soon as the resolved module is ready.
+  // during SSR (avoiding dual-DOM streaming/hydration overlap).
   const [shouldMount, setShouldMount] = useState(false);
   const [hasCommitted, setHasCommitted] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -1652,7 +1647,7 @@ export function LazyCompareHubWorkspace({
     stop?.();
   }, []);
 
-  useIsomorphicLayoutEffect(() => {
+  useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
@@ -1674,10 +1669,6 @@ export function LazyCompareHubWorkspace({
       return;
     }
     deferredMountRef.current = false;
-    if (loadedCompareWorkspace) {
-      setShouldMount(true);
-      return;
-    }
     startTransition(() => {
       setShouldMount(true);
     });
@@ -1706,7 +1697,7 @@ export function LazyCompareHubWorkspace({
   // Immediately hydrate when `/compare` loads with active query params or a
   // saved localStorage Compare Tray so deep links and returning tray sessions
   // become interactive without a click.
-  useIsomorphicLayoutEffect(() => {
+  useEffect(() => {
     if (shouldMount) return;
     if (
       hasNonDefaultInitial ||
@@ -1754,53 +1745,31 @@ export function LazyCompareHubWorkspace({
 
   const resolvedFallback =
     ssrFallback ?? children ?? DEFAULT_COMPARE_HUB_FALLBACK;
-  const ResolvedWorkspace = loadedCompareWorkspace;
 
   return (
-    <div ref={containerRef} data-lazy-section="compare-hub">
+    <div
+      ref={containerRef}
+      data-lazy-section="compare-hub"
+      data-compare-hub-hydrated={hasCommitted ? 'true' : 'false'}
+    >
       {shouldMount ? (
         <CompareHubErrorBoundary fallback={resolvedFallback}>
-          {ResolvedWorkspace ? (
-            <>
-              <ResolvedWorkspace {...workspaceProps} />
-              <CompareHubMountCommitEffect
-                containerRef={containerRef}
-                pendingRef={pendingRef}
-                replayCleanupRef={replayCleanupRef}
-                onBeforeReplay={detachFacadeObserver}
-                onCommitted={handleCommitted}
-              />
-            </>
-          ) : (
-            <Suspense fallback={resolvedFallback}>
-              <InnerCompareWorkspace {...workspaceProps} />
-              <CompareHubMountCommitEffect
-                containerRef={containerRef}
-                pendingRef={pendingRef}
-                replayCleanupRef={replayCleanupRef}
-                onBeforeReplay={detachFacadeObserver}
-                onCommitted={handleCommitted}
-              />
-            </Suspense>
-          )}
+          <Suspense fallback={resolvedFallback}>
+            <InnerCompareWorkspace {...workspaceProps} />
+            <CompareHubMountCommitEffect
+              containerRef={containerRef}
+              pendingRef={pendingRef}
+              replayCleanupRef={replayCleanupRef}
+              onBeforeReplay={detachFacadeObserver}
+              onCommitted={handleCommitted}
+            />
+          </Suspense>
         </CompareHubErrorBoundary>
       ) : (
         resolvedFallback
       )}
     </div>
   );
-}
-
-// Start fetching the CompareWorkspace chunk during initial script evaluation
-// when the browser lands on a deep-linked `/compare?...` URL so the chunk is
-// ready before `window.onload` completes; canonical `/compare` stays at 0 B
-// eager `CompareWorkspace` JS.
-if (
-  typeof window !== 'undefined' &&
-  typeof document !== 'undefined' &&
-  hasCompareHubUrlParams(readWindowSearch())
-) {
-  preloadCompareWorkspace();
 }
 
 export default LazyCompareHubWorkspace;

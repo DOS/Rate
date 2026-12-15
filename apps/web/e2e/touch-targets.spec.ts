@@ -41,6 +41,10 @@ test('the compare remove button answers taps across 44x44px', async ({
   await page.goto(
     '/compare?slugs=iphone-16-pro-max-256gb,samsung-galaxy-s25-ultra-256gb'
   );
+  // Deep-link /compare?slugs=... upgrades from SSR facade to CompareWorkspace (DOS/Rate#4072).
+  await expect(
+    page.locator('[data-lazy-section="compare-hub"]')
+  ).toHaveAttribute('data-compare-hub-hydrated', 'true');
   const remove = page
     .getByRole('button', { name: /^(Xóa|Remove) .*Galaxy S25 Ultra/ })
     .first();
