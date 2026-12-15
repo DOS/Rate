@@ -1037,6 +1037,7 @@ export default async function MerchantProfilePage({
   const merchantLogoUrl = sanitizeMerchantLogoUrl(merchant.logo_url);
   const merchantJsonLd = buildMerchantDetailJsonLd({
     id: merchant.id,
+    locale,
     name: merchant.name,
     description: merchantDescription,
     externalUrl: merchant.url,

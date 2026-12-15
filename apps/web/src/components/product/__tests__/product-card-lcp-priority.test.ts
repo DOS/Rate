@@ -6,10 +6,12 @@ import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
+import * as sass from 'sass';
 import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
 import { EMPTY_RADAR_SIGNAL } from '@/lib/deal-radar';
+import { deviceImageSrcSet } from '@/lib/device-images';
 import { productImageUrl, usableImageUrls } from '@/lib/rate-domain-core';
 import { compactCatalogCardProps } from '../compact-catalog-card';
 import type { ProductCardProps } from '../ProductCard';
@@ -97,7 +99,7 @@ function baseCardProps(
 
 async function main() {
   console.log(
-    'Running ProductCard LCP imageLoading/fetchPriority & sizes suite (DOS/Rate#3924, #4065)...'
+    'Running ProductCard LCP imageLoading/fetchPriority & sizes suite (DOS/Rate#3924, #4065, #4116)...'
   );
 
   const origLoad = (
@@ -147,21 +149,26 @@ async function main() {
             usableImageUrls(item.images).some((url) => !url.startsWith('//')))
         );
       });
-      const cards = items.map((item, cardIndex) =>
-        compactCatalogCardProps(
+      const cards = items.map((item, cardIndex) => {
+        const thumb = productImageUrl(item);
+        return compactCatalogCardProps(
           baseCardProps({
             slug: `product-${cardIndex}`,
             href: `/laptops/product-${cardIndex}`,
-            thumbnail: productImageUrl(item),
+            thumbnail: thumb,
             imageFallbacks: Array.isArray(item.images)
               ? item.images
               : undefined,
-            imageLoading: cardIndex < 3 ? 'eager' : undefined,
+            imageLoading:
+              cardIndex === firstThumbCardIndex ||
+              (cardIndex < 3 && deviceImageSrcSet(thumb) !== null)
+                ? 'eager'
+                : undefined,
             fetchPriority:
               cardIndex === firstThumbCardIndex ? 'high' : undefined,
           })
-        )
-      );
+        );
+      });
       return { firstThumbCardIndex, cards };
     };
 
@@ -413,6 +420,99 @@ async function main() {
     assert.ok(noRow1Card3Img.includes('loading="lazy"'));
     assert.doesNotMatch(noRow1Card3Img, /\bfetchpriority=/i);
 
+    // 1c. External third-party retail CDN images in Desktop Row 1 are never eager unless primary LCP card (DOS/Rate#4116)
+    const externalCellphonesThumb =
+      'https://cdn2.cellphones.com.vn/insecure/rs:fill:358:358/q:90/plain/https://cellphones.com.vn/media/catalog/product/i/p/iphone-16-pro-max.jpg';
+    const externalViettelThumb =
+      'https://cdn1.viettelstore.vn/Images/Product/ProductImage/1778159146.jpeg';
+    assert.equal(deviceImageSrcSet(externalCellphonesThumb), null);
+    assert.equal(deviceImageSrcSet(externalViettelThumb), null);
+    assert.notEqual(deviceImageSrcSet(validThumb), null);
+
+    const mixedRow1External = buildCatalogGridCards([
+      { thumbnail: validThumb },
+      { thumbnail: externalCellphonesThumb },
+      { thumbnail: externalViettelThumb },
+      { thumbnail: validThumb },
+    ]);
+    assert.equal(mixedRow1External.firstThumbCardIndex, 0);
+    assert.equal(mixedRow1External.cards[0]!.imageLoading, 'eager');
+    assert.equal(mixedRow1External.cards[0]!.fetchPriority, 'high');
+    for (const idx of [1, 2, 3]) {
+      assert.equal(
+        Object.hasOwn(mixedRow1External.cards[idx]!, 'imageLoading'),
+        false,
+        `Non-primary card ${idx} with external CDN or below Row 1 must omit eager imageLoading`
+      );
+      assert.equal(
+        Object.hasOwn(mixedRow1External.cards[idx]!, 'fetchPriority'),
+        false,
+        `Non-primary card ${idx} must omit fetchPriority`
+      );
+    }
+    for (const locale of ['vi', 'en', 'cs'] as const) {
+      for (const idx of [1, 2]) {
+        const extCardImg = extractCardImgTag(
+          renderWithZeroConsoleErrors(
+            locale,
+            React.createElement(ProductCard, mixedRow1External.cards[idx]!)
+          )
+        );
+        assert.ok(
+          extCardImg.includes('loading="lazy"'),
+          `${locale} non-primary external CDN card ${idx} must render loading="lazy" so React 19 never hoists <link rel="preload" as="image">: ${extCardImg}`
+        );
+        assert.doesNotMatch(
+          extCardImg,
+          /\bfetchpriority=/i,
+          `${locale} non-primary external CDN card ${idx} must not emit fetchPriority: ${extCardImg}`
+        );
+      }
+    }
+
+    // When the primary LCP card itself uses an external CDN URL, it keeps eager + fetchPriority="high",
+    // while secondary external CDN cards in Row 1 stay lazy and local WebP rendition cards in Row 1 stay eager.
+    const primaryExternalRow1 = buildCatalogGridCards([
+      { thumbnail: externalCellphonesThumb },
+      { thumbnail: externalViettelThumb },
+      { thumbnail: validThumb },
+    ]);
+    assert.equal(primaryExternalRow1.firstThumbCardIndex, 0);
+    assert.equal(primaryExternalRow1.cards[0]!.imageLoading, 'eager');
+    assert.equal(primaryExternalRow1.cards[0]!.fetchPriority, 'high');
+    assert.equal(
+      Object.hasOwn(primaryExternalRow1.cards[1]!, 'imageLoading'),
+      false,
+      'Secondary external CDN card 1 must stay lazy when card 0 is already primary LCP candidate'
+    );
+    assert.equal(
+      primaryExternalRow1.cards[2]!.imageLoading,
+      'eager',
+      'Row 1 card 2 with local pre-sized WebP rendition must keep eager loading'
+    );
+    assert.equal(
+      Object.hasOwn(primaryExternalRow1.cards[2]!, 'fetchPriority'),
+      false
+    );
+
+    // When card 0 lacks a thumbnail and cards 1..2 use external CDN URLs, only promoted card 1 is eager + high.
+    const promotedExternalCard1 = buildCatalogGridCards([
+      { thumbnail: null, images: [] },
+      { thumbnail: externalCellphonesThumb },
+      { thumbnail: externalViettelThumb },
+    ]);
+    assert.equal(promotedExternalCard1.firstThumbCardIndex, 1);
+    assert.equal(
+      Object.hasOwn(promotedExternalCard1.cards[0]!, 'imageLoading'),
+      false
+    );
+    assert.equal(promotedExternalCard1.cards[1]!.imageLoading, 'eager');
+    assert.equal(promotedExternalCard1.cards[1]!.fetchPriority, 'high');
+    assert.equal(
+      Object.hasOwn(promotedExternalCard1.cards[2]!, 'imageLoading'),
+      false
+    );
+
     // 2. Responsive sizes attribute matches .rate-product-card-media box (152px phone / 176px desktop)
     const squareImg = extractCardImgTag(
       renderWithZeroConsoleErrors(
@@ -615,11 +715,15 @@ async function main() {
       'compactCatalogCardProps must ignore prototype-inherited fetchPriority'
     );
 
-    // 5. Static source wiring & RSC flight hygiene guards
+    // 5. Static source wiring, offscreen catalog containment & RSC flight hygiene guards
     const pageSrc = readFileSync(
       join(webSrcDir, 'app/[locale]/smartphones/page.tsx'),
       'utf8'
     );
+    const catalogPartialPath = join(webSrcDir, 'app/style/scss/_catalog.scss');
+    const catalogEntryPath = join(webSrcDir, 'app/style/scss/catalog.scss');
+    const styleEntryPath = join(webSrcDir, 'app/style/scss/style.scss');
+    const catalogPartialSrc = readFileSync(catalogPartialPath, 'utf8');
     const cardSrc = readFileSync(
       join(webSrcDir, 'components/product/ProductCard.tsx'),
       'utf8'
@@ -632,6 +736,11 @@ async function main() {
 
     assert.match(
       pageSrc,
+      /import\s+\{\s*deviceImageSrcSet\s*\}\s+from\s+['"]@\/lib\/device-images['"]\s*;/,
+      'smartphones/page.tsx must import deviceImageSrcSet from @/lib/device-images'
+    );
+    assert.match(
+      pageSrc,
       /const\s+firstThumbCardIndex\s*=\s*products\s*\.slice\(\s*0\s*,\s*3\s*\)\s*\.findIndex\(\s*\(\s*item\s*\)\s*=>\s*\{[\s\S]*?const\s+thumb\s*=\s*productImageUrl\(\s*item\s*\);[\s\S]*?!thumb\.startsWith\(\s*'\/\/'\s*\)\s*\|\|[\s\S]*?usableImageUrls\(\s*item\.images\s*\)\.some\(\s*\(\s*url\s*\)\s*=>\s*!url\.startsWith\(\s*'\/\/'\s*\)\s*\)/,
       'CategoryCatalogContent must pre-compute firstThumbCardIndex across Desktop Row 1 cards 0..2 with ProductImage protocol-relative parity'
     );
@@ -642,14 +751,37 @@ async function main() {
     );
     assert.match(
       pageSrc,
-      /imageLoading:\s*cardIndex\s*<\s*3\s*\?\s*'eager'\s*:\s*undefined/,
-      'CategoryCatalogContent must pass eager loading for Desktop Row 1 cards 0..2 only'
+      /imageLoading:\s*cardIndex\s*===\s*firstThumbCardIndex\s*\|\|\s*\(\s*cardIndex\s*<\s*3\s*&&\s*deviceImageSrcSet\(\s*thumb\s*\)\s*!==\s*null\s*\)\s*\?\s*'eager'\s*:\s*undefined/,
+      'CategoryCatalogContent must restrict eager imageLoading to firstThumbCardIndex or Row 1 cards with local pre-sized WebP renditions (DOS/Rate#4116)'
     );
     assert.match(
       pageSrc,
       /fetchPriority:\s*cardIndex\s*===\s*firstThumbCardIndex\s*\?\s*'high'\s*:\s*undefined/,
       'CategoryCatalogContent must pass fetchPriority="high" for firstThumbCardIndex only'
     );
+
+    const compiledCatalog = sass.compile(catalogEntryPath, {
+      style: 'compressed',
+    }).css;
+    const compiledGlobal = sass.compile(styleEntryPath, {
+      style: 'compressed',
+    }).css;
+    const catalogBytes = Buffer.byteLength(compiledCatalog, 'utf8');
+    assert.ok(
+      catalogBytes > 500 && catalogBytes <= 2_000,
+      `compiled catalog.scss (${catalogBytes} B) must stay <= 2,000 B`
+    );
+    assert.match(
+      compiledCatalog,
+      /@media screen\{\.rate-catalog-grid \.rate-product-card\{contain:layout style\}\.rate-catalog-grid>div:nth-child\(n\+7\)\{content-visibility:auto;contain-intrinsic-size:auto 560px\}\}/,
+      'compiled catalog.scss must scope card contain and offscreen nth-child(n+7) content-visibility inside @media screen'
+    );
+    assert.equal(
+      compiledGlobal.includes('.rate-catalog-grid'),
+      false,
+      'global style.scss must have 0 B impact from route-scoped .rate-catalog-grid rules'
+    );
+
     assert.ok(
       cardSrc.includes('...(safeFetchPriority'),
       'ProductCard must forward fetchPriority via conditional spread so React Flight never serializes "$undefined"'
@@ -662,6 +794,7 @@ async function main() {
       ['ProductCard.tsx', cardSrc],
       ['compact-catalog-card.ts', helperSrc],
       ['smartphones/page.tsx', pageSrc],
+      ['_catalog.scss', catalogPartialSrc],
       ['product-card-lcp-priority.test.ts', selfSrc],
     ] as const) {
       assert.doesNotMatch(
