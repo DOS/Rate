@@ -63,6 +63,7 @@ export const CLIENT_MESSAGE_SCOPES = {
   // signal controls that appear on most pages.
   shared: [
     'rate.nav',
+    'rate.assistant',
     'errors.global',
     'compare.tray*',
     'compare.quickToggle*',

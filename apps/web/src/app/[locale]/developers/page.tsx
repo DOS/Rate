@@ -157,12 +157,13 @@ const MCP_TOOL_KEYS = [
 
 const MCP_CLIENT_CONFIG_SNIPPET = [
   '// .mcp.json / .cursor/mcp.json / DOSClaw (native HTTP)',
+  '// Compatible aliases: https://rate.vn/mcp, https://rate.vn/api/mcp',
   JSON.stringify(
     {
       mcpServers: {
         'rate-vn': {
           type: 'streamable-http',
-          url: 'https://rate.vn/api/mcp',
+          url: 'https://mcp.rate.vn',
         },
       },
     },
@@ -176,7 +177,7 @@ const MCP_CLIENT_CONFIG_SNIPPET = [
       mcpServers: {
         'rate-vn': {
           command: 'npx',
-          args: ['-y', 'mcp-remote', 'https://rate.vn/api/mcp'],
+          args: ['-y', 'mcp-remote', 'https://mcp.rate.vn'],
         },
       },
     },
@@ -186,7 +187,9 @@ const MCP_CLIENT_CONFIG_SNIPPET = [
 ].join('\n');
 
 const MCP_JSON_RPC_CURL_SNIPPET = [
-  "curl -sS -X POST 'https://rate.vn/api/mcp' \\",
+  '# REST API v1 base: https://api.rate.vn/v1 (alias: https://rate.vn/api/v1/rate)',
+  '# MCP endpoint: https://mcp.rate.vn (aliases: https://rate.vn/mcp, https://rate.vn/api/mcp)',
+  "curl -sS -X POST 'https://mcp.rate.vn' \\",
   "  -H 'Content-Type: application/json' \\",
   "  -H 'Accept: application/json, text/event-stream' \\",
   '  --data-raw \'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"optimize_combo_cart","arguments":{"items":["apple-iphone-16-128gb","apple-airpods-pro-2-usb-c"],"maxStores":2,"minTrust":80}}}\'',
@@ -716,6 +719,20 @@ export default async function DevelopersPage({
                   {t('endpointsFullReference')}
                 </a>
               </p>
+              <div className="mt-[8px] flex flex-wrap items-center gap-[8px] font-mono text-[12px] text-fg-secondary">
+                <code className="rounded-[4px] bg-elevated px-[6px] py-[2px] text-ink-primary">
+                  https://api.rate.vn/v1
+                </code>
+                <code className="rounded-[4px] bg-elevated px-[6px] py-[2px] text-fg-secondary">
+                  https://rate.vn/api/v1/rate
+                </code>
+                <code className="rounded-[4px] bg-elevated px-[6px] py-[2px] text-ink-info">
+                  https://mcp.rate.vn
+                </code>
+                <code className="rounded-[4px] bg-elevated px-[6px] py-[2px] text-fg-secondary">
+                  https://rate.vn/mcp
+                </code>
+              </div>
             </div>
 
             <TableContainer

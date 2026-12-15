@@ -2,7 +2,6 @@
 :root,
 [data-bs-theme='light'] {
   --paragraphColor: #334155;
-  --headingColor: #0f172a;
   --rate-heading-color: inherit;
   --rate-link-color-rgb: 15, 23, 42;
   --rate-link-hover-color-rgb: 216, 48, 48;
@@ -21,7 +20,6 @@
   --rate-border-divider: #e2e8f0;
   // Text field outline: 3.3:1 on white, the WCAG 1.4.11 minimum for a control.
   --rate-input-border: #868e9c;
-  --rate-border-dark: rgba(255, 255, 255, 0.09);
   --rate-fg-primary: #0f172a;
   --rate-fg-secondary: #475569;
   --rate-fg-muted: #64748b;
@@ -37,8 +35,6 @@
   --rate-score-expert: #6366f1;
   --rate-score-expert-bg: #eef2ff;
   --rate-score-star: #f59e0b;
-  --rate-risk-danger: #f43f5e;
-  --rate-risk-danger-bg: #fff1f2;
   --rate-fg-paragraph: #334155;
   // Translucent panels on heroes (stats, badges) and their outline.
   --rate-glass-bg: rgba(255, 255, 255, 0.75);
@@ -82,7 +78,6 @@
   --rate-ink-primary: #b42828;
   --rate-ink-success: #146c43;
   --rate-ink-danger: #b02a37;
-  --rate-ink-secondary: #545b62;
   --rate-ink-warning: #7a5000;
   --rate-ink-info: #0a6c7d;
 
@@ -141,7 +136,6 @@
   --rate-hist-3: #facc15;
   --rate-hist-2: #fb923c;
   --rate-hist-1: #f87171;
-  --rate-risk-danger-bg: rgba(244, 63, 94, 0.14);
   // #d83030 is only ~3.8:1 on #12161f; the hero highlight color reads ~6.5:1
   --rate-crimson-text: #ff6b6b;
   --rate-focus-ring: #ff6b6b;
@@ -150,10 +144,8 @@
   --rate-ink-primary: #ff6b6b;
   --rate-ink-success: #34d399;
   --rate-ink-danger: #ff6b6b;
-  --rate-ink-secondary: #94a3b8;
   --rate-ink-warning: #ffc107;
   --rate-ink-info: #0dcaf0;
-  --headingColor: #f8fafc;
   // Element rules in style.scss and bootstrap.scss read these variables
   --paragraphColor: #cbd5e1;
   --rate-link-color-rgb: 248, 250, 252;
@@ -185,7 +177,6 @@
   --rate-ink-primary: #ff6b6b;
   --rate-ink-success: #34d399;
   --rate-ink-danger: #ff6b6b;
-  --rate-ink-secondary: #94a3b8;
   --rate-ink-warning: #ffc107;
   --rate-ink-info: #0dcaf0;
   --rate-code-color: #a5b4fc;
@@ -198,7 +189,6 @@
   --rate-ink-primary: #b42828;
   --rate-ink-success: #146c43;
   --rate-ink-danger: #b02a37;
-  --rate-ink-secondary: #545b62;
   --rate-ink-warning: #7a5000;
   --rate-ink-info: #0a6c7d;
   --rate-code-color: #4f46e5;
@@ -300,9 +290,7 @@
       }
     }
   }
-}
 
-@media (max-width: 991.98px) {
   // The menu toggle draws its icon with ::before; ::after is free.
   .navigation .nav-toggle::after {
     content: '';
@@ -506,4 +494,55 @@
     text-overflow: clip !important;
     overflow-wrap: anywhere;
   }
+}
+
+// Category-icon placeholder tile for entities with no usable image
+// (DOS/Rate#2198), kept in global _custom.scss (DOS/Rate#4080) because
+// ImagePlaceholder renders across all perf-budget routes.
+.rate-image-placeholder {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--rate-fg-muted);
+  background-color: var(--rate-bg-canvas);
+  border: 1px solid var(--rate-border-subtle);
+  border-radius: 1.25rem;
+  opacity: 0.85;
+}
+
+.rate-image-placeholder-md {
+  width: 5.5rem;
+  height: 5.5rem;
+}
+
+.rate-image-placeholder-md .rate-image-placeholder-icon {
+  width: 2.5rem;
+  height: 2.5rem;
+}
+
+.rate-image-placeholder-lg {
+  width: 9rem;
+  height: 9rem;
+  border-radius: 1.75rem;
+}
+
+.rate-image-placeholder-lg .rate-image-placeholder-icon {
+  width: 4rem;
+  height: 4rem;
+}
+
+// A tile that fills the thumbnail box it sits in (compare, watchlist, deals, leaderboard).
+.rate-image-placeholder-fill {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: inherit;
+  background-color: transparent;
+}
+
+.rate-image-placeholder-fill .rate-image-placeholder-icon {
+  width: 55%;
+  height: 55%;
+  max-width: 2rem;
+  max-height: 2rem;
 }

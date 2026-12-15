@@ -23,10 +23,6 @@ const exportMenuCssPath = join(
   webSrcDir,
   'components/elementary/export-menu.css'
 );
-const imagePlaceholderCssPath = join(
-  webSrcDir,
-  'components/elementary/image-placeholder.css'
-);
 const listSidebarCssPath = join(
   webSrcDir,
   'app/[locale]/components/list-sidebar-one.module.css'
@@ -86,7 +82,6 @@ function main() {
   const homeCss = readFileSync(homeCssPath, 'utf8');
   const responsiveTableCss = readFileSync(responsiveTableCssPath, 'utf8');
   const exportMenuCss = readFileSync(exportMenuCssPath, 'utf8');
-  const imagePlaceholderCss = readFileSync(imagePlaceholderCssPath, 'utf8');
   const listSidebarCss = readFileSync(listSidebarCssPath, 'utf8');
   const compareWorkspaceCss = readFileSync(compareWorkspaceCssPath, 'utf8');
   const versusExpertBadgeCss = readFileSync(versusExpertBadgeCssPath, 'utf8');
@@ -237,7 +232,10 @@ function main() {
     ['.rate-remove-dot', /\.rate-remove-dot\b/],
     ['.rate-score-badge-expert', /\.rate-score-badge-expert\b/],
     ['.rate-tap-link', /\.rate-tap-link\b/],
-    ['.rate-image-placeholder', /\.rate-image-placeholder\b/],
+    ['--headingColor', /--headingColor\b/],
+    ['--rate-border-dark', /--rate-border-dark\b/],
+    ['--rate-risk-danger', /--rate-risk-danger(?:-bg)?\b/],
+    ['--rate-ink-secondary', /--rate-ink-secondary\b/],
   ];
   for (const [label, pattern] of prunedCustomSelectors) {
     assert.doesNotMatch(
@@ -266,7 +264,11 @@ function main() {
     ['.rate-pdv-tag', /\.rate-pdv-tag\b/],
     ['.rate-rehub-total-tile', /\.rate-rehub-total-tile\b/],
     ['.rate-rv-big', /\.rate-rv-big(?![a-zA-Z0-9_-])/],
+    ['.rate-rv-big-num', /\.rate-rv-big-num\b/],
     ['.rate-rv-big-den', /\.rate-rv-big-den\b/],
+    ['.rate-rv-count', /\.rate-rv-count\b/],
+    ['.rate-rv-hist', /\.rate-rv-hist(?![a-zA-Z0-9_-])/],
+    ['.rate-rv-hist-pct', /\.rate-rv-hist-pct\b/],
     [
       '.rate-rv-criteria-grid.is-single',
       /\.rate-rv-criteria-grid\s*\{[^}]*&\.is-single\b|\.rate-rv-criteria-grid\.is-single\b/,
@@ -326,6 +328,10 @@ function main() {
     ['.btn-warning', /\.btn-warning\b/],
     ['.btn-outline-light', /\.btn-outline-light\b/],
     ['.rate-score-badge-expert', /\.rate-score-badge-expert\b/],
+    ['--headingColor', /--headingColor\b/],
+    ['--rate-risk-danger-bg', /--rate-risk-danger-bg\b/],
+    ['--rate-ink-secondary', /--rate-ink-secondary\b/],
+    ['--rate-input-bg', /--rate-input-bg\b/],
   ];
   for (const [label, pattern] of prunedThemeSelectors) {
     assert.doesNotMatch(
@@ -380,6 +386,7 @@ function main() {
       '.rate-badge-stars .rate-stars-value',
       /^\.rate-badge-stars\s+\.rate-stars-value\s*\{/m,
     ],
+    ['.rate-image-placeholder', /^\.rate-image-placeholder\s*\{/m],
   ] as const) {
     assert.match(
       customScss,
@@ -426,12 +433,6 @@ function main() {
       exportMenuCss,
       '.rate-export-menu-list',
       /^\.rate-export-menu-list\s*\{/m,
-    ],
-    [
-      'image-placeholder.css',
-      imagePlaceholderCss,
-      '.rate-image-placeholder',
-      /^\.rate-image-placeholder\s*\{/m,
     ],
     [
       'list-sidebar-one.module.css',
@@ -585,11 +586,11 @@ function main() {
     `compiled style.scss (${compiledBytes} B) must stay non-empty and under route-scoped ceiling (22,500 B vs 27,500 B pre-#4046, 36,000 B pre-#4026, 44,788 B pre-#3893, and 69,728 B pre-#3869)`
   );
   assert.ok(
-    compiledProductBytes > 5000 && compiledProductBytes <= 18100,
-    `compiled product.scss (${compiledProductBytes} B) must stay non-empty and under ceiling (18,100 B vs 19,000 B pre-#4046 and 20,767 B pre-#3909)`
+    compiledProductBytes > 5000 && compiledProductBytes <= 17300,
+    `compiled product.scss (${compiledProductBytes} B) must stay non-empty and under ceiling (17,300 B vs 17,607 B pre-#4080, 19,000 B pre-#4046, and 20,767 B pre-#3909)`
   );
   const prunedCompiledRe =
-    /spinner-border|slideInDown|\.nav-dropdown\s+\.nav-dropdown|\.nav-dropdown:before|li\.list-buttons\s+a|\.heroSearch|\.mobSearch|\.single-border|\.side-border|\.form-group|\.form-border|\.form-control|\.form-select|\.form-check|\.mt-n3|\.start-50|\.card-header|\.card-body|\.text-sm|\.text-md|\.text-muted|\.text-truncate|\.ps-5|\.me-1|\.border-start-0|\.border-end-0|\.col-xl|\.modal-lg|\.modal-xl|\.modal-content|\.fs-1|\.fs-2|\.inline-top-filter-wrap|\.container-fluid|\.container(?=[{.,:[ >~+])|\.btn(?=[{.,:[ >~+])|\.btn-sm|\.btn-light|\.btn-outline-dark|\.btn-outline-light|\.bg-white(?=[{.,:[ >~+])|\.table(?=[{.,:[ >~+])|\.table-light|\.visually-hidden-focusable|\.offcanvas|\.largeshow|\.nav-dropdown-left|\.rate-catalog-toolbar-label|\.rate-catalog-toolbar-vs|\.rate-pdv-variants|\.rate-report-dialog-close|\.rate-report-dialog-backdrop|\.rate-pdv-score-value|\.rate-pdv-score-sub|\.rate-radar-platform|\.rate-rv-summary-main|\.rate-rv-overall|\.rate-rv-rows|\.rate-rv-row(?=[{.,:[ >~+])|\.rate-rv-row-label|\.rate-rv-criteria-note|\.rate-rv-crit-value|\.rate-rv-inline-value|\.rate-pdv-tag(?=[{.,:[ >~+])|\.rate-rehub-total-tile(?=[{.,:[ >~+])|\.rate-rv-big(?=[{.,:[ >~+])|\.rate-rv-big-den(?=[{.,:[ >~+])|\.rate-rv-criteria-grid\.is-single(?=[{.,:[ >~+])|\.logo\b|\.rate-wordmark-ink\b|\.rate-wordmark-light\b|\.rate-report-dialog\b|\.rate-report-option\b/;
+    /spinner-border|slideInDown|\.nav-dropdown\s+\.nav-dropdown|\.nav-dropdown:before|li\.list-buttons\s+a|\.heroSearch|\.mobSearch|\.single-border|\.side-border|\.form-group|\.form-border|\.form-control|\.form-select|\.form-check|\.mt-n3|\.start-50|\.card-header|\.card-body|\.text-sm|\.text-md|\.text-muted|\.text-truncate|\.ps-5|\.me-1|\.border-start-0|\.border-end-0|\.col-xl|\.modal-lg|\.modal-xl|\.modal-content|\.fs-1|\.fs-2|\.inline-top-filter-wrap|\.container-fluid|\.container(?=[{.,:[ >~+])|\.btn(?=[{.,:[ >~+])|\.btn-sm|\.btn-light|\.btn-outline-dark|\.btn-outline-light|\.bg-white(?=[{.,:[ >~+])|\.table(?=[{.,:[ >~+])|\.table-light|\.visually-hidden-focusable|\.offcanvas|\.largeshow|\.nav-dropdown-left|\.rate-catalog-toolbar-label|\.rate-catalog-toolbar-vs|\.rate-pdv-variants|\.rate-report-dialog-close|\.rate-report-dialog-backdrop|\.rate-pdv-score-value|\.rate-pdv-score-sub|\.rate-radar-platform|\.rate-rv-summary-main|\.rate-rv-overall|\.rate-rv-rows|\.rate-rv-row(?=[{.,:[ >~+])|\.rate-rv-row-label|\.rate-rv-criteria-note|\.rate-rv-crit-value|\.rate-rv-inline-value|\.rate-pdv-tag(?=[{.,:[ >~+])|\.rate-rehub-total-tile(?=[{.,:[ >~+])|\.rate-rv-big(?=[{.,:[ >~+])|\.rate-rv-big-num(?=[{.,:[ >~+])|\.rate-rv-big-den(?=[{.,:[ >~+])|\.rate-rv-count(?=[{.,:[ >~+])|\.rate-rv-hist(?=[{.,:[ >~+])|\.rate-rv-hist-pct(?=[{.,:[ >~+])|\.rate-rv-criteria-grid\.is-single(?=[{.,:[ >~+])|\.logo\b|\.rate-wordmark-ink\b|\.rate-wordmark-light\b|\.rate-report-dialog\b|\.rate-report-option\b/;
   for (const [label, css] of [
     ['style.scss', compiled.css],
     ['product.scss', compiledProduct.css],
@@ -603,7 +604,7 @@ function main() {
   }
   assert.doesNotMatch(
     compiled.css,
-    /\.search-wrap\b|\.rc-slider-handle\b|\.rc-slider-track\b|\.rate-export-menu\b|\.rate-score-badge-expert\b|\.rate-remove-target\b|\.rate-remove-dot\b|\.rate-tap-link\b|\.rate-image-placeholder\b|table\s+thead\b/,
+    /\.search-wrap\b|\.rc-slider-handle\b|\.rc-slider-track\b|\.rate-export-menu\b|\.rate-score-badge-expert\b|\.rate-remove-target\b|\.rate-remove-dot\b|\.rate-tap-link\b|table\s+thead\b/,
     'compiled global style.scss must omit route/component-scoped selectors relocated in DOS/Rate#4046'
   );
 

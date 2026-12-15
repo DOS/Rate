@@ -5,7 +5,11 @@ import { createHoleWatch } from './sparse-guard';
 import { buildSitemapProductEntries, staticEntries } from '@/app/sitemap';
 import type { SitemapLastModified } from '@/lib/sitemap-lastmod';
 import { catalogPaginatedMetadata } from '../catalog-listing';
-import { buildChainBranchesItemListJsonLd, serializeJsonLd } from '../seo';
+import {
+  buildChainBranchesItemListJsonLd,
+  buildProductDetailJsonLd,
+  serializeJsonLd,
+} from '../seo';
 
 const WEB_ROOT = join(import.meta.dirname, '..', '..', '..');
 
@@ -365,7 +369,297 @@ const WEB_ROOT = join(import.meta.dirname, '..', '..', '..');
   assert.match(page2.twitter?.title ?? '', /Page 2/);
 }
 
-// 7. Route contract checks: zero duplicate JSON-LD, Twitter parity, zero /10 or em/en-dashes
+// 7. buildProductDetailJsonLd embeds branch ItemList into a single @graph with zero nested @context (DOS/Rate#4082)
+{
+  const countNestedContextKeys = (value: unknown): number => {
+    if (value === null || typeof value !== 'object') return 0;
+    if (Array.isArray(value)) {
+      return value.reduce(
+        (sum: number, entry) => sum + countNestedContextKeys(entry),
+        0
+      );
+    }
+    let count = 0;
+    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+      if (key === '@context') count += 1;
+      count += countNestedContextKeys(val);
+    }
+    return count;
+  };
+
+  const canonicalUrl = 'https://rate.vn/chains/highlands-coffee';
+  const branchListNode = buildChainBranchesItemListJsonLd({
+    canonicalUrl,
+    chainName: 'Highlands Coffee',
+    locale: 'vi',
+    totalBranches: 42,
+    branches: [
+      {
+        slug: 'highlands-coffee-le-loi-q1',
+        name: 'Highlands Coffee Le Loi',
+        display_name: 'Highlands Coffee Le Loi, Quan 1',
+        category_slug: 'cafes',
+      },
+      {
+        slug: 'highlands-coffee-vincom-ba-trieu',
+        name: 'Highlands Coffee Vincom Ba Trieu',
+        category_slug: 'cafes',
+      },
+    ],
+  });
+  assert.ok(branchListNode !== null);
+  assert.equal(branchListNode['@context'], 'https://schema.org');
+
+  const unifiedGraphDoc = buildProductDetailJsonLd({
+    canonicalUrl,
+    locale: 'vi',
+    name: 'Highlands Coffee',
+    description: 'Verified reviews for Highlands Coffee chain in Vietnam.',
+    breadcrumbs: [
+      { name: 'Trang chủ', item: 'https://rate.vn' },
+      { name: 'Chuỗi thương hiệu', item: 'https://rate.vn/chains' },
+      { name: 'Highlands Coffee', item: canonicalUrl },
+    ],
+    entityNode: {
+      '@type': 'Organization',
+      name: 'Highlands Coffee',
+      url: canonicalUrl,
+    },
+    extraGraphNodes: [branchListNode],
+  });
+
+  // Input node is never mutated
+  assert.equal(branchListNode['@context'], 'https://schema.org');
+
+  assert.equal(unifiedGraphDoc['@context'], 'https://schema.org');
+  const graph = unifiedGraphDoc['@graph'] as Record<string, unknown>[];
+  assert.deepEqual(
+    graph.map((node) => node['@type']),
+    ['BreadcrumbList', 'WebPage', 'Organization', 'ItemList']
+  );
+  assert.equal(
+    countNestedContextKeys(graph),
+    0,
+    'every node inside @graph must contain zero nested @context keys'
+  );
+
+  const webPageNode = graph[1]!;
+  const orgNode = graph[2]!;
+  const itemListNode = graph[3]!;
+  assert.equal(webPageNode['@id'], `${canonicalUrl}#webpage`);
+  assert.equal(orgNode['@id'], `${canonicalUrl}#entity`);
+  assert.equal(itemListNode['@id'], `${canonicalUrl}#branches`);
+  assert.equal('@context' in itemListNode, false);
+  assert.deepEqual(itemListNode.about, { '@id': orgNode['@id'] });
+  assert.deepEqual(itemListNode.isPartOf, { '@id': webPageNode['@id'] });
+  assert.equal(itemListNode.numberOfItems, 42);
+  assert.deepEqual(itemListNode.itemListElement, [
+    {
+      '@type': 'ListItem',
+      position: 1,
+      name: 'Highlands Coffee Le Loi, Quan 1',
+      url: 'https://rate.vn/cafes/highlands-coffee-le-loi-q1',
+    },
+    {
+      '@type': 'ListItem',
+      position: 2,
+      name: 'Highlands Coffee Vincom Ba Trieu',
+      url: 'https://rate.vn/cafes/highlands-coffee-vincom-ba-trieu',
+    },
+  ]);
+
+  const serializedUnified = serializeJsonLd(unifiedGraphDoc);
+  assert.equal(
+    (serializedUnified.match(/"@context"/g) ?? []).length,
+    1,
+    'unified @graph JSON-LD must serialize @context exactly once at the root'
+  );
+
+  // Empty branches omit ItemList from @graph
+  const emptyBranchNode = buildChainBranchesItemListJsonLd({
+    canonicalUrl,
+    chainName: 'Highlands Coffee',
+    locale: 'vi',
+    branches: [],
+    totalBranches: 0,
+  });
+  assert.equal(emptyBranchNode, null);
+  const emptyBranchesDoc = buildProductDetailJsonLd({
+    canonicalUrl,
+    locale: 'vi',
+    name: 'Highlands Coffee',
+    breadcrumbs: [
+      { name: 'Trang chủ', item: 'https://rate.vn' },
+      { name: 'Chuỗi thương hiệu', item: 'https://rate.vn/chains' },
+      { name: 'Highlands Coffee', item: canonicalUrl },
+    ],
+    entityNode: {
+      '@type': 'Organization',
+      name: 'Highlands Coffee',
+      url: canonicalUrl,
+    },
+    extraGraphNodes: [emptyBranchNode, undefined],
+  });
+  assert.deepEqual(
+    (emptyBranchesDoc['@graph'] as Record<string, unknown>[]).map(
+      (node) => node['@type']
+    ),
+    ['BreadcrumbList', 'WebPage', 'Organization'],
+    'empty branches must omit ItemList from @graph'
+  );
+
+  // Non-chain /smartphones/[slug] output stays unchanged when extraGraphNodes is omitted
+  const phoneDoc = buildProductDetailJsonLd({
+    canonicalUrl: 'https://rate.vn/smartphones/iphone-16',
+    locale: 'vi',
+    name: 'iPhone 16',
+    breadcrumbs: [
+      { name: 'Trang chủ', item: 'https://rate.vn' },
+      { name: 'Điện thoại', item: 'https://rate.vn/smartphones' },
+      { name: 'iPhone 16', item: 'https://rate.vn/smartphones/iphone-16' },
+    ],
+    brand: 'Apple',
+  });
+  assert.deepEqual(
+    (phoneDoc['@graph'] as Record<string, unknown>[]).map(
+      (node) => node['@type']
+    ),
+    ['BreadcrumbList', 'WebPage', 'Product']
+  );
+
+  // Adversarial extraGraphNodes: nested @context, reserved/duplicate @id, sparse holes,
+  // revoked Proxy, cyclic object, throwing getter, prototype keys, missing @type.
+  const { proxy: revokedExtraList, revoke: revokeExtraList } = Proxy.revocable(
+    [],
+    {}
+  );
+  revokeExtraList();
+  const revokedDoc = buildProductDetailJsonLd({
+    canonicalUrl,
+    locale: 'vi',
+    name: 'Highlands Coffee',
+    entityNode: { '@type': 'Organization', name: 'Highlands Coffee' },
+    extraGraphNodes: revokedExtraList as never,
+  });
+  assert.deepEqual(
+    (revokedDoc['@graph'] as Record<string, unknown>[]).map(
+      (node) => node['@type']
+    ),
+    ['WebPage', 'Organization']
+  );
+
+  const holeWatch = createHoleWatch();
+  const sparseExtras = new Array(10_000_000);
+  let deeplyNested: Record<string, unknown> = { leaf: 'too-deep' };
+  for (let d = 0; d < 12; d += 1) {
+    deeplyNested = { child: deeplyNested };
+  }
+  const cyclicNode: Record<string, unknown> = {
+    '@context': 'https://schema.org',
+    '@type': 'ItemList',
+    '@id': `${canonicalUrl}#branches`,
+    name: 'Safe \uD800\u0007 Branches',
+    nullProp: null,
+    nanProp: Number.NaN,
+    infProp: Number.POSITIVE_INFINITY,
+    negZeroProp: -0,
+    deepProp: deeplyNested,
+    'bad\uD800key': 'drop-surrogate-key',
+    'ctrl\u0007key': 'drop-control-key',
+    constructor: { polluted: true },
+    prototype: { polluted: true },
+    nested: {
+      '@context': 'https://schema.org',
+      label: 'keep\u0007',
+      items: [null, 'ok', Number.NaN],
+    },
+    itemListElement: [
+      null,
+      {
+        '@context': 'https://schema.org',
+        '@type': 'ListItem',
+        position: 1,
+        name: 'Branch 1',
+        url: 'https://rate.vn/cafes/branch-1',
+      },
+    ],
+  };
+  Object.defineProperty(cyclicNode, '__proto__', {
+    enumerable: true,
+    value: { polluted: true },
+  });
+  cyclicNode.self = cyclicNode;
+  Object.defineProperty(cyclicNode, 'badGetter', {
+    enumerable: true,
+    get() {
+      throw new Error('boom');
+    },
+  });
+  sparseExtras[0] = {
+    '@type': 'WebPage',
+    '@id': `${canonicalUrl}#webpage`,
+    name: 'Colliding reserved #webpage id must be skipped',
+  };
+  sparseExtras[1] = {
+    '@type': 'Organization',
+    '@id': `${canonicalUrl}#entity`,
+    name: 'Colliding reserved #entity id must be skipped',
+  };
+  sparseExtras[2] = {
+    '@context': 'https://schema.org',
+    name: 'Missing @type must be skipped',
+  };
+  sparseExtras[3] = cyclicNode;
+  sparseExtras[4] = {
+    '@type': 'ItemList',
+    '@id': `${canonicalUrl}#branches`,
+    name: 'Duplicate @id must be skipped',
+  };
+
+  const hardenedDoc = buildProductDetailJsonLd({
+    canonicalUrl,
+    locale: 'vi',
+    name: 'Highlands Coffee',
+    entityNode: { '@type': 'Organization', name: 'Highlands Coffee' },
+    extraGraphNodes: holeWatch.track(sparseExtras) as never,
+  });
+  holeWatch.assertNoHoleScan();
+  const hardenedGraph = hardenedDoc['@graph'] as Record<string, unknown>[];
+  assert.deepEqual(
+    hardenedGraph.map((node) => node['@type']),
+    ['WebPage', 'Organization', 'ItemList']
+  );
+  assert.equal(countNestedContextKeys(hardenedGraph), 0);
+  const hardenedList = hardenedGraph[2]!;
+  assert.equal(hardenedList.name, 'Safe  Branches');
+  assert.deepEqual(hardenedList.nested, { label: 'keep', items: ['ok'] });
+  assert.equal('nullProp' in hardenedList, false);
+  assert.equal('nanProp' in hardenedList, false);
+  assert.equal('infProp' in hardenedList, false);
+  assert.equal(hardenedList.negZeroProp, 0);
+  assert.equal(Object.is(hardenedList.negZeroProp, -0), false);
+  assert.equal('bad\uD800key' in hardenedList, false);
+  assert.equal('ctrl\u0007key' in hardenedList, false);
+  assert.equal(Object.hasOwn(hardenedList, '__proto__'), false);
+  assert.equal(Object.hasOwn(hardenedList, 'constructor'), false);
+  assert.equal(Object.hasOwn(hardenedList, 'prototype'), false);
+  assert.equal('self' in hardenedList, false);
+  assert.equal('badGetter' in hardenedList, false);
+  const serializedHardened = serializeJsonLd(hardenedDoc);
+  assert.equal(serializedHardened.includes('too-deep'), false);
+  assert.equal(serializedHardened.includes('\uD800'), false);
+  assert.equal(serializedHardened.includes('\u0007'), false);
+  assert.deepEqual(hardenedList.itemListElement, [
+    {
+      '@type': 'ListItem',
+      position: 1,
+      name: 'Branch 1',
+      url: 'https://rate.vn/cafes/branch-1',
+    },
+  ]);
+}
+
+// 8. Route contract checks: single unified @graph JSON-LD, Twitter parity, zero /10 or em/en-dashes
 {
   const chainsListingSource = readFileSync(
     join(WEB_ROOT, 'src', 'app', '[locale]', 'chains', 'page.tsx'),
@@ -403,12 +697,15 @@ const WEB_ROOT = join(import.meta.dirname, '..', '..', '..');
     '/chains/[slug]/page.tsx must guarantee Twitter card parity'
   );
   assert.ok(
-    chainDetailSource.includes('buildChainBranchesItemListJsonLd'),
-    '/chains/[slug]/page.tsx must emit branch ItemList JSON-LD via buildChainBranchesItemListJsonLd'
+    chainDetailSource.includes('ProductDetailView'),
+    '/chains/[slug]/page.tsx must delegate rendering and JSON-LD to ProductDetailView'
   );
-  assert.ok(
-    chainDetailSource.includes('<JsonLd data={branchListJsonLd} />'),
-    '/chains/[slug]/page.tsx must render branch ItemList via <JsonLd>'
+  assert.equal(
+    chainDetailSource.includes('<JsonLd') ||
+      chainDetailSource.includes('application/ld+json') ||
+      chainDetailSource.includes('ChainBranchesJsonLd'),
+    false,
+    '/chains/[slug]/page.tsx must not emit a second JSON-LD script tag (DOS/Rate#4082)'
   );
   assert.equal(
     chainDetailSource.includes('BreadcrumbList') &&
@@ -422,12 +719,35 @@ const WEB_ROOT = join(import.meta.dirname, '..', '..', '..');
     '/chains/[slug]/page.tsx must not duplicate Organization JSON-LD'
   );
 
+  const pdvSource = readFileSync(
+    join(
+      WEB_ROOT,
+      'src',
+      'app',
+      '[locale]',
+      'smartphones',
+      '[slug]',
+      'page.tsx'
+    ),
+    'utf8'
+  );
+  assert.ok(
+    pdvSource.includes('buildChainBranchesItemListJsonLd') &&
+      pdvSource.includes('extraGraphNodes'),
+    'ProductDetailView must pass chain branch ItemList into buildProductDetailJsonLd via extraGraphNodes'
+  );
+  assert.equal(
+    (pdvSource.match(/type="application\/ld\+json"/g) ?? []).length,
+    1,
+    'ProductDetailView must emit exactly one application/ld+json script tag'
+  );
+
   for (const [label, src] of [
     ['chains/page.tsx', chainsListingSource],
     ['chains/[slug]/page.tsx', chainDetailSource],
   ] as const) {
     assert.equal(
-      /\/10|[—–]/.test(src),
+      /\/10|[\u2013\u2014]/.test(src),
       false,
       `${label} must not contain /10 ratings or em/en-dashes`
     );

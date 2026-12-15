@@ -21,6 +21,7 @@ const PUBLIC_ALLOW_PATHS = [
   '/.well-known/ai-plugin.json',
   '/.well-known/api-catalog',
   '/.well-known/security.txt',
+  '/mcp',
   '/api/mcp',
   '/api/v1/rate/openapi.json',
   '/manifest.webmanifest',

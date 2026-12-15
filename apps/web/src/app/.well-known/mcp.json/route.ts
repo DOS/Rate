@@ -1,10 +1,14 @@
 import { NextResponse } from 'next/server';
 import {
+  CANONICAL_RATE_ORIGIN,
   MCP_DISCOVERY_CORS_HEADERS,
   buildRateWellKnownMcpDescriptor,
 } from '@/server/rate/mcp';
 
 export const dynamic = 'force-static';
+
+const CANONICAL_MCP_ORIGIN = 'https://mcp.rate.vn';
+const CANONICAL_API_V1_BASE_URL = 'https://api.rate.vn/v1';
 
 const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -34,6 +38,41 @@ function assembleCorsHeaders(): Record<string, string> {
   return headers;
 }
 
+function buildPublicWellKnownMcpDescriptor(): Record<string, unknown> {
+  const base = buildRateWellKnownMcpDescriptor();
+  return {
+    ...base,
+    url: CANONICAL_MCP_ORIGIN,
+    endpoints: {
+      mcp: CANONICAL_MCP_ORIGIN,
+      aliases: [
+        `${CANONICAL_RATE_ORIGIN}/mcp`,
+        `${CANONICAL_RATE_ORIGIN}/api/mcp`,
+      ],
+      transport: 'streamable-http',
+    },
+    remotes: [
+      {
+        type: 'streamable-http',
+        transport: 'streamable-http',
+        url: CANONICAL_MCP_ORIGIN,
+      },
+      {
+        type: 'streamable-http',
+        transport: 'streamable-http',
+        url: `${CANONICAL_RATE_ORIGIN}/mcp`,
+      },
+      {
+        type: 'streamable-http',
+        transport: 'streamable-http',
+        url: `${CANONICAL_RATE_ORIGIN}/api/mcp`,
+      },
+    ],
+    openApiUrl: `${CANONICAL_API_V1_BASE_URL}/openapi.json`,
+    openApiAliases: [`${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`],
+  };
+}
+
 export async function OPTIONS() {
   return new NextResponse(null, {
     status: 204,
@@ -46,7 +85,7 @@ export async function GET() {
   headers['Cache-Control'] =
     'public, s-maxage=3600, stale-while-revalidate=86400';
 
-  return NextResponse.json(buildRateWellKnownMcpDescriptor(), {
+  return NextResponse.json(buildPublicWellKnownMcpDescriptor(), {
     status: 200,
     headers,
   });
