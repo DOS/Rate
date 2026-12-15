@@ -556,6 +556,7 @@ export default function AssistantSidebar({
       void fetch('/api/v1/rate/assistant/interrupt', {
         method: 'POST',
         credentials: 'same-origin',
+        redirect: 'error',
         keepalive: true,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ sessionId: sid }),
@@ -630,6 +631,7 @@ export default function AssistantSidebar({
           const sessionRes = await fetch('/api/v1/rate/assistant/sessions', {
             method: 'POST',
             credentials: 'same-origin',
+            redirect: 'error',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ pageContext: freshContext }),
             signal: controller.signal,
@@ -656,6 +658,7 @@ export default function AssistantSidebar({
         const msgRes = await fetch('/api/v1/rate/assistant/messages', {
           method: 'POST',
           credentials: 'same-origin',
+          redirect: 'error',
           headers: {
             'Content-Type': 'application/json',
             Accept: 'text/event-stream',
