@@ -16,6 +16,7 @@ import csMessages from '../../../locales/cs.json';
 import enMessages from '../../../locales/en.json';
 import viMessages from '../../../locales/vi.json';
 import { pickClientMessages } from '../../lib/client-messages';
+import type { ExpertCitationItem } from '../../lib/expert-citations';
 import {
   parseEcommerceUrlOrQuery,
   type MerchantOffer,
@@ -27,6 +28,7 @@ import {
   expertScore10ToStars5,
   formatRatingAttr,
 } from '../../lib/rating-display';
+import type { JReviewsSectionProps } from '../reviews/JReviewsSection';
 import type { WatchlistItem } from '../watchlist/watchlist-store';
 
 // Stub CSS/SCSS module imports when rendering client/SSR components under node:test.
@@ -352,7 +354,6 @@ describe('DOS/Rate#4100 SSR rendering parity across vi/en/cs', () => {
         categoryPath: '/smartphones',
         thumbnail: null,
         priceWhenAdded: 20_000_000,
-        currentMinPrice: 20_000_000,
         targetPrice: 19_000_000,
         addedAt: '2026-12-01T00:00:00.000Z',
         currency: 'VND',
@@ -545,13 +546,13 @@ describe('DOS/Rate#4100 SSR rendering parity across vi/en/cs', () => {
         import('../reviews/JReviewsSsrFacade'),
       ]);
 
-    const citations = [
+    const citations: ExpertCitationItem[] = [
       {
         id: 'cit-midpoint',
         sourceSlug: 'gsmarena',
         sourceName: 'GSMArena',
         sourceDomain: 'gsmarena.com',
-        sourceKind: 'tech_publication' as const,
+        sourceKind: 'editorial_publication',
         sourceUrl: 'https://www.gsmarena.com/example-review.php',
         rawScore: 8.7,
         rawScaleMax: 10,
@@ -565,7 +566,7 @@ describe('DOS/Rate#4100 SSR rendering parity across vi/en/cs', () => {
         sourceSlug: 'notebookcheck',
         sourceName: 'Notebookcheck',
         sourceDomain: 'notebookcheck.net',
-        sourceKind: 'lab_benchmark' as const,
+        sourceKind: 'lab_benchmark',
         sourceUrl: 'https://www.notebookcheck.net/example-review.html',
         rawScore: 9.5,
         rawScaleMax: 10,
@@ -579,7 +580,7 @@ describe('DOS/Rate#4100 SSR rendering parity across vi/en/cs', () => {
         sourceSlug: 'tinhte',
         sourceName: 'TinhTe Lab',
         sourceDomain: 'tinhte.vn',
-        sourceKind: 'tech_publication' as const,
+        sourceKind: 'editorial_publication',
         sourceUrl: 'https://tinhte.vn/thread/example-review.123/',
         rawScore: 0.05,
         rawScaleMax: 10,
@@ -614,7 +615,7 @@ describe('DOS/Rate#4100 SSR rendering parity across vi/en/cs', () => {
       },
     ];
 
-    const sharedProps = {
+    const sharedProps: JReviewsSectionProps = {
       masterProductId: 'mp-1',
       categorySlug: 'smartphones' as const,
       reviewCategorySlug: 'smartphones',
