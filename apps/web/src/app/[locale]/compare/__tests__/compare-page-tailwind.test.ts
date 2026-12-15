@@ -274,7 +274,11 @@ async function main() {
         default: () => null,
       };
     }
-    if (req === '@/components/compare/CompareWorkspace') {
+    if (
+      req === '@/components/compare/CompareWorkspace' ||
+      req === '@/components/compare/LazyCompareHubWorkspace' ||
+      req === '@/components/compare/CompareHubSsrFacade'
+    ) {
       return {
         __esModule: true,
         default: () =>
