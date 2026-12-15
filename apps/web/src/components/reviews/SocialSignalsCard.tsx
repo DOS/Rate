@@ -61,18 +61,27 @@ export function sanitizeSocialText(raw: unknown): string {
     .trim();
 }
 
+function trimEdgeChar(value: string, ch: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value[start] === ch) start += 1;
+  while (end > start && value[end - 1] === ch) end -= 1;
+  return value.slice(start, end);
+}
+
 export function normalizeSocialKey(raw: unknown): string {
   const lowered = sanitizeSocialText(raw)
     .toLowerCase()
     .replace(/[\s-]+/g, '_');
   if (!lowered || UNSAFE_OBJECT_KEYS.has(lowered)) return '';
-  const cleaned = lowered.replace(/^_+|_+$/g, '');
+  const cleaned = trimEdgeChar(lowered, '_');
   if (!cleaned || UNSAFE_OBJECT_KEYS.has(cleaned)) return '';
   return cleaned;
 }
 
 function toSafeTestIdPart(raw: string): string {
-  return raw.replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'item';
+  const replaced = raw.replace(/[^a-z0-9_-]+/g, '-');
+  return trimEdgeChar(replaced, '-') || 'item';
 }
 
 function formatFallbackTokenLabel(raw: unknown): string {
