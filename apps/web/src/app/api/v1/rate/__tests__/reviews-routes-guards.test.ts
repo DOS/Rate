@@ -454,6 +454,56 @@ async function main() {
         'INVALID_REVIEW_ID'
       );
 
+      // Throwing context.params getter on PATCH and DELETE must return sanitized 500 with private, no-store
+      const throwingContext = Object.defineProperty({}, 'params', {
+        get() {
+          throw new Error('sensitive context.params getter failure');
+        },
+      }) as { params: Promise<{ id: string }> };
+
+      const patchThrowCtxRes = await reviewItemRoute.PATCH(
+        makeAuthedRequest(
+          `https://rate.vn/api/v1/rate/reviews/${REVIEW_ID}`,
+          'PATCH',
+          { ratingStar: 5 }
+        ),
+        throwingContext
+      );
+      assert.equal(patchThrowCtxRes.status, 500);
+      assert.equal(
+        patchThrowCtxRes.headers.get('cache-control'),
+        'private, no-store'
+      );
+      const patchThrowCtxBody = (await patchThrowCtxRes.json()) as {
+        ok: boolean;
+        error?: string;
+      };
+      assert.equal(patchThrowCtxBody.ok, false);
+      assert.ok(
+        !JSON.stringify(patchThrowCtxBody).includes('sensitive context.params')
+      );
+
+      const deleteThrowCtxRes = await reviewItemRoute.DELETE(
+        makeAuthedRequest(
+          `https://rate.vn/api/v1/rate/reviews/${REVIEW_ID}`,
+          'DELETE'
+        ),
+        throwingContext
+      );
+      assert.equal(deleteThrowCtxRes.status, 500);
+      assert.equal(
+        deleteThrowCtxRes.headers.get('cache-control'),
+        'private, no-store'
+      );
+      const deleteThrowCtxBody = (await deleteThrowCtxRes.json()) as {
+        ok: boolean;
+        error?: string;
+      };
+      assert.equal(deleteThrowCtxBody.ok, false);
+      assert.ok(
+        !JSON.stringify(deleteThrowCtxBody).includes('sensitive context.params')
+      );
+
       // Lone surrogate in route param id and comment/variation is sanitized
       lastRpcBody = null;
       const patchRes = await reviewItemRoute.PATCH(
@@ -641,6 +691,36 @@ async function main() {
         { params: Promise.reject(new Error('bad params')) }
       );
       assert.equal(rejectRes.status, 400);
+      assert.equal(rejectRes.headers.get('cache-control'), 'private, no-store');
+
+      // Throwing context.params getter on POST /api/reviews/[id]/vote must return sanitized 500 with private, no-store
+      const throwingVoteContext = Object.defineProperty({}, 'params', {
+        get() {
+          throw new Error('sensitive vote context.params getter failure');
+        },
+      }) as { params: Promise<{ id: string }> };
+      const voteThrowCtxRes = await voteRoute.POST(
+        makeAuthedRequest(
+          `https://rate.vn/api/reviews/${REVIEW_ID}/vote`,
+          'POST',
+          { voteType: 'up' }
+        ),
+        throwingVoteContext
+      );
+      assert.equal(voteThrowCtxRes.status, 500);
+      assert.equal(
+        voteThrowCtxRes.headers.get('cache-control'),
+        'private, no-store'
+      );
+      const voteThrowCtxBody = (await voteThrowCtxRes.json()) as {
+        ok: boolean;
+        error?: string;
+      };
+      assert.equal(voteThrowCtxBody.ok, false);
+      assert.equal(voteThrowCtxBody.error, 'Failed to vote on review');
+      assert.ok(
+        !JSON.stringify(voteThrowCtxBody).includes('sensitive vote context')
+      );
 
       // -0, NaN, Infinity counts normalize to safe non-negative finite numbers (+0)
       const origVoteRow = voteReviewRowResponder;

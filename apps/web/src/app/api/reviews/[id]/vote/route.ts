@@ -393,16 +393,15 @@ export async function POST(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
-  const reviewId = await resolveReviewIdParam(context?.params);
-
-  if (!reviewId || !UUID_REGEX.test(reviewId)) {
-    return NextResponse.json(
-      { ok: false, error: 'Invalid review ID format (expected UUID)' },
-      { status: 400, headers: REVIEW_VOTE_CORS_HEADERS }
-    );
-  }
-
   try {
+    const reviewId = await resolveReviewIdParam(context?.params);
+
+    if (!reviewId || !UUID_REGEX.test(reviewId)) {
+      return NextResponse.json(
+        { ok: false, error: 'Invalid review ID format (expected UUID)' },
+        { status: 400, headers: REVIEW_VOTE_CORS_HEADERS }
+      );
+    }
     const bodyRead = await readBoundedJsonBody(request);
     if (bodyRead.tooLarge)
       return payloadTooLargeResponse(REVIEW_VOTE_CORS_HEADERS);

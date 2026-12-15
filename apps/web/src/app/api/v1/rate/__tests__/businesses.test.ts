@@ -1602,6 +1602,28 @@ describe('Business Directory & Multi-Role Business Owner API (DOS/Rate#3683)', (
         null
       );
       assert.equal((await optForbidden.json()).code, 'ORIGIN_NOT_ALLOWED');
+
+      const throwingOptReq = new NextRequest(url, { method: 'OPTIONS' });
+      Object.defineProperty(throwingOptReq, 'headers', {
+        get() {
+          throw new Error('sensitive OPTIONS headers getter failure');
+        },
+      });
+      const opt500 = await handler(throwingOptReq);
+      assert.equal(opt500.status, 500, `${label} 500 on throwing headers`);
+      assertNoStore(opt500, `${label} 500`);
+      assert.equal(opt500.headers.get('vary'), 'Origin', `${label} 500 Vary`);
+      const opt500Body = (await opt500.json()) as {
+        ok: boolean;
+        code?: string;
+        error?: string;
+      };
+      assert.equal(opt500Body.ok, false);
+      assert.equal(opt500Body.code, 'INTERNAL_ERROR');
+      assert.ok(
+        !JSON.stringify(opt500Body).includes('sensitive OPTIONS'),
+        `${label} 500 must not leak internal error message`
+      );
     }
 
     // 2. GET /businesses: healthy 200 (non-empty and empty) keeps public CDN cache + RateLimit headers
@@ -1869,19 +1891,65 @@ describe('Business Directory & Multi-Role Business Owner API (DOS/Rate#3683)', (
     assertNoStore(detailSchemaErrRes, 'businesses/[slug] 503 DB error');
     state.schemaUnavailable = false;
 
-    const detail500Res = await getPublicBusinessBySlug(
-      new NextRequest('https://rate.vn/api/v1/rate/businesses/fptshop-com-vn'),
-      { params: Promise.reject(new Error('sensitive params error')) }
+    for (const [badCtxLabel, badCtx] of [
+      ['missing context', undefined],
+      ['null context', null],
+      ['null params', { params: null }],
+      [
+        'rejected params promise',
+        { params: Promise.reject(new Error('sensitive params error')) },
+      ],
+      [
+        'throwing params getter',
+        Object.defineProperty({}, 'params', {
+          get() {
+            throw new Error('sensitive params getter error');
+          },
+        }),
+      ],
+    ] as const) {
+      const badCtxRes = await getPublicBusinessBySlug(
+        new NextRequest(
+          'https://rate.vn/api/v1/rate/businesses/fptshop-com-vn'
+        ),
+        badCtx as unknown as { params: Promise<{ slug: string }> }
+      );
+      assert.equal(
+        badCtxRes.status,
+        400,
+        `businesses/[slug] 400 on ${badCtxLabel}`
+      );
+      assertNoStore(badCtxRes, `businesses/[slug] 400 (${badCtxLabel})`);
+      const badCtxBody = (await badCtxRes.json()) as {
+        ok: boolean;
+        code?: string;
+      };
+      assert.equal(badCtxBody.ok, false);
+      assert.equal(badCtxBody.code, 'INVALID_SLUG');
+      assert.ok(!JSON.stringify(badCtxBody).includes('sensitive params'));
+    }
+
+    const throwingDetailReq = new NextRequest(
+      'https://rate.vn/api/v1/rate/businesses/fptshop-com-vn'
     );
+    Object.defineProperty(throwingDetailReq, 'headers', {
+      get() {
+        throw new Error('sensitive detail headers error');
+      },
+    });
+    const detail500Res = await getPublicBusinessBySlug(throwingDetailReq, {
+      params: Promise.resolve({ slug: 'fptshop-com-vn' }),
+    });
     assert.equal(detail500Res.status, 500);
     assertNoStore(detail500Res, 'businesses/[slug] 500');
+    assert.equal(detail500Res.headers.get('vary'), 'Origin');
     const detail500Body = (await detail500Res.json()) as {
       ok: boolean;
       code?: string;
     };
     assert.equal(detail500Body.ok, false);
     assert.equal(detail500Body.code, 'INTERNAL_ERROR');
-    assert.ok(!JSON.stringify(detail500Body).includes('sensitive params'));
+    assert.ok(!JSON.stringify(detail500Body).includes('sensitive detail'));
 
     const healthyDetailRes = await getPublicBusinessBySlug(
       new NextRequest('https://rate.vn/api/v1/rate/businesses/fptshop-com-vn', {
