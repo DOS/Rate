@@ -3264,6 +3264,133 @@ function sanitizeNestedVariantNodes(
   return out;
 }
 
+const MAX_EXTRA_GRAPH_NODES = 16;
+const MAX_EXTRA_GRAPH_NODE_SCAN = 32;
+const MAX_EXTRA_GRAPH_ARRAY_ITEMS = 200;
+const MAX_EXTRA_GRAPH_DEPTH = 10;
+
+function sanitizeExtraGraphValue(
+  value: unknown,
+  depth: number,
+  seen: WeakSet<object>
+): unknown {
+  if (depth > MAX_EXTRA_GRAPH_DEPTH) return undefined;
+  if (value === null) return undefined;
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'string') {
+    return sanitizeLoneSurrogates(value).replace(CONTROL_CHARS_GLOBAL_RE, '');
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? normalizeZero(value) : undefined;
+  }
+  if (typeof value !== 'object') return undefined;
+
+  if (safeIsArray(value)) {
+    if (seen.has(value)) return undefined;
+    seen.add(value);
+    const out: unknown[] = [];
+    let inspected = 0;
+    forEachOwnArrayItem(value, (entry) => {
+      inspected += 1;
+      const cleaned = sanitizeExtraGraphValue(entry, depth + 1, seen);
+      if (cleaned !== undefined) {
+        appendItem(out, cleaned);
+      }
+      if (inspected >= MAX_EXTRA_GRAPH_ARRAY_ITEMS) {
+        return false;
+      }
+    });
+    seen.delete(value);
+    return out;
+  }
+
+  if (!isPlainRecord(value)) return undefined;
+  if (seen.has(value)) return undefined;
+  seen.add(value);
+
+  const cloned: Record<string, unknown> = {};
+  let keys: string[] = [];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    seen.delete(value);
+    return undefined;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (
+      UNSAFE_KEYS.has(key) ||
+      key === '@context' ||
+      HAS_LONE_SURROGATE_RE.test(key) ||
+      HAS_CONTROL_CHAR_RE.test(key)
+    ) {
+      continue;
+    }
+    const propVal = ownProp(value, key);
+    if (propVal === undefined) continue;
+    const cleaned = sanitizeExtraGraphValue(propVal, depth + 1, seen);
+    if (cleaned !== undefined) {
+      setOwnProperty(cloned, key, cleaned);
+    }
+  }
+  seen.delete(value);
+  return cloned;
+}
+
+function sanitizeExtraGraphNodes(
+  rawNodes: unknown,
+  reservedIds: ReadonlySet<string>
+): Record<string, unknown>[] {
+  if (!safeIsArray(rawNodes)) return [];
+  const out: Record<string, unknown>[] = [];
+  const seenIds = new Set<string>(reservedIds);
+  let inspected = 0;
+  forEachOwnArrayItem(rawNodes, (entry) => {
+    inspected += 1;
+    if (isPlainRecord(entry)) {
+      const nodeType = cleanJsonLdText(ownProp(entry, '@type'), 80);
+      if (nodeType) {
+        const rawId = ownProp(entry, '@id');
+        let skipNode = false;
+        let cleanId: string | undefined;
+        if (rawId !== undefined) {
+          cleanId = cleanJsonLdText(rawId, 500) || undefined;
+          if (!cleanId || seenIds.has(cleanId)) {
+            skipNode = true;
+          }
+        }
+        if (!skipNode) {
+          const sanitized = sanitizeExtraGraphValue(
+            entry,
+            0,
+            new WeakSet<object>()
+          );
+          if (isPlainRecord(sanitized)) {
+            setOwnProperty(sanitized, '@type', nodeType);
+            if (cleanId) {
+              setOwnProperty(sanitized, '@id', cleanId);
+              seenIds.add(cleanId);
+            } else {
+              delete sanitized['@id'];
+            }
+            appendItem(out, sanitized);
+          }
+        }
+      }
+    }
+    if (
+      inspected >= MAX_EXTRA_GRAPH_NODE_SCAN ||
+      out.length >= MAX_EXTRA_GRAPH_NODES
+    ) {
+      return false;
+    }
+  });
+  return out;
+}
+
+export type ProductDetailExtraGraphNode =
+  Readonly<Record<string, unknown>> | ChainBranchesItemListJsonLd;
+
 export interface ProductDetailJsonLdInput {
   readonly canonicalUrl: string;
   readonly locale?: string | null;
@@ -3277,6 +3404,8 @@ export interface ProductDetailJsonLdInput {
   readonly speakableSelectors?: readonly string[] | null;
   readonly sameAs?: readonly (string | null | undefined)[] | null;
   readonly entityNode?: Readonly<Record<string, unknown>> | null;
+  readonly extraGraphNodes?:
+    readonly (ProductDetailExtraGraphNode | null | undefined)[] | null;
   readonly brand?: string | null;
   readonly category?: string | null;
   readonly sku?: string | null;
@@ -3290,9 +3419,10 @@ export interface ProductDetailJsonLdInput {
 /**
  * Build Schema.org `@graph` JSON-LD for a product/entity detail page combining
  * `BreadcrumbList`, `WebPage` (with `dateModified` and `SpeakableSpecification`),
- * and the primary entity (`Product`, `ProductGroup`, `Service`, `Place`, or
- * `Organization`) with sanitized `sameAs` links and strict 5-star ratings
- * (DOS/Rate#3728, #3748).
+ * the primary entity (`Product`, `ProductGroup`, `Service`, `Place`, or
+ * `Organization`) with sanitized `sameAs` links and strict 5-star ratings, and
+ * optional sanitized `extraGraphNodes` (with any nested `@context` stripped)
+ * (DOS/Rate#3728, #3748, #4082).
  */
 export function buildProductDetailJsonLd(input: ProductDetailJsonLdInput) {
   const record = isPlainRecord(input) ? input : null;
@@ -3535,12 +3665,28 @@ export function buildProductDetailJsonLd(input: ProductDetailJsonLdInput) {
     },
   };
 
+  const rawExtraGraphNodes = record
+    ? ownProp(record, 'extraGraphNodes')
+    : undefined;
+  const extraGraphNodes = sanitizeExtraGraphNodes(
+    rawExtraGraphNodes,
+    new Set([
+      `${canonicalUrl}#webpage`,
+      entityId,
+      `${SITE_URL}/#website`,
+      `${SITE_URL}/#organization`,
+    ])
+  );
+
   const graph: Array<
     BreadcrumbListNode | typeof webPageNode | Record<string, unknown>
   > = [];
   if (breadcrumb) appendItem(graph, breadcrumb);
   appendItem(graph, webPageNode);
   appendItem(graph, entityNode);
+  for (let i = 0; i < extraGraphNodes.length; i += 1) {
+    appendItem(graph, extraGraphNodes[i]!);
+  }
 
   return {
     '@context': 'https://schema.org' as const,

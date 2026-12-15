@@ -588,6 +588,7 @@
   line-height: 1;
   font-weight: 800;
   letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
 }
 
 .tl :global(.rate-rv-big-den) {
@@ -600,15 +601,22 @@
   margin-bottom: 0;
   font-size: 12px;
   line-height: 1.3;
+  color: var(--rate-fg-secondary);
 }
 
 .hs,
 .hs:global(.rate-rv-hist) {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
   gap: 2px;
 }
 
 .hs :global(.rate-rv-hist-row) {
+  display: grid;
   grid-template-columns: 2.25rem minmax(0, 1fr) 4.75rem;
+  align-items: center;
   gap: 0.5rem;
   min-height: 24px;
   padding: 1px 4px;
@@ -620,11 +628,19 @@
 }
 
 .hs :global(.rate-rv-hist-meta) {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: flex-end;
   gap: 0.3rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .hs :global(.rate-rv-hist-pct) {
   min-width: 2.25rem;
+  color: var(--rate-fg-secondary);
+  font-size: var(--rate-text-min);
+  text-align: right;
 }
 
 .va {

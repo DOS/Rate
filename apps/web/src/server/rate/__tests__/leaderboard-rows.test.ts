@@ -5,6 +5,7 @@ import { resetRateClientForTests } from '@/lib/rate-api';
 import {
   DEFAULT_LEADERBOARD_CATEGORY,
   buildLeaderboardCategoryPayload,
+  buildLeaderboardHubPreviews,
   filteredCountsForRows,
   getLeaderboardCategoryProducts,
   getLeaderboardFilteredCounts,
@@ -725,4 +726,194 @@ test('Object.prototype and Array.prototype pollution cannot leak into any leader
       delete (Array.prototype as unknown as Record<number, unknown>)[0];
     }
   }
+});
+
+test('buildLeaderboardHubPreviews omits empty/null optional fields and default/single-variant metadata while preserving non-default pin data (DOS/Rate#4081)', () => {
+  const minimalOrgRow = {
+    id: 'org-1',
+    slug: 'vietcombank',
+    name: 'Vietcombank',
+    brand: '   ',
+    entity_type: 'organization',
+    images: [],
+    thumbnail: '',
+    min_price: 0,
+    rating_score: 4.5,
+    user_rating_weighted: 4.5,
+    average_rating: 4.5,
+    authentic_review_count: 15,
+    total_reviews: 15,
+    expert_rating: null,
+    item_slug: null,
+    variant_key: 'standard',
+    variant_count: 1,
+    default_variant_id: 'org-1',
+    metadata: {},
+  } as unknown as MasterProduct;
+
+  const defaultMultiVariantRow = makeTvProduct({
+    id: 'tv-default',
+    slug: 'lg-oled-c4-55',
+    name: 'LG OLED C4 55',
+    brand: 'LG',
+    item_slug: 'lg-oled-c4',
+    variant_key: '55-inch',
+    variant_count: 3,
+    default_variant_id: 'tv-default',
+    expert_rating: 9.2,
+    authentic_review_count: 42,
+    total_reviews: 42,
+  });
+
+  const nonDefaultMultiVariantRow = makeTvProduct({
+    id: 'tv-65',
+    slug: 'lg-oled-c4-65',
+    name: 'LG OLED C4 65',
+    brand: 'LG',
+    item_slug: 'lg-oled-c4',
+    variant_key: '65-inch',
+    variant_count: 3,
+    default_variant_id: 'tv-default',
+    expert_rating: 9.4,
+    authentic_review_count: 30,
+    total_reviews: 30,
+  });
+
+  const nonDefaultSingleCountFallbackRow = makeTvProduct({
+    id: 'tv-special',
+    slug: 'sony-bravia-8-special',
+    name: 'Sony Bravia 8 Special',
+    brand: 'Sony',
+    item_slug: 'sony-bravia-8',
+    variant_key: 'special',
+    variant_count: 1,
+    default_variant_id: 'tv-sony-default',
+    expert_rating: 0,
+    authentic_review_count: 10,
+    total_reviews: 10,
+    thumbnail: '',
+    images: [],
+    min_price: 0,
+  });
+
+  const previews = buildLeaderboardHubPreviews(
+    [
+      [
+        nonDefaultMultiVariantRow,
+        defaultMultiVariantRow,
+        minimalOrgRow,
+        nonDefaultSingleCountFallbackRow,
+      ],
+    ],
+    'vi',
+    {}
+  );
+  assert.equal(previews.length, 1);
+  const itemsById = new Map(previews[0]!.items.map((item) => [item.id, item]));
+
+  // Minimal / single-variant item omits all empty/null/default keys from JSON payload.
+  const orgItem = itemsById.get('org-1')!;
+  assert.ok(orgItem);
+  for (const omittedKey of [
+    'itemSlug',
+    'variantKey',
+    'variantCount',
+    'defaultVariantId',
+    'brand',
+    'thumbnail',
+    'expertScore10',
+    'priceText',
+  ] as const) {
+    assert.equal(
+      Object.hasOwn(orgItem, omittedKey),
+      false,
+      `minimal item must omit ${omittedKey}`
+    );
+  }
+  assert.equal(orgItem.userScore5, 4.5);
+  assert.equal(orgItem.authenticCount, 15);
+
+  // Confirmed default variant omits variantKey, variantCount, and defaultVariantId while keeping itemSlug + non-empty display fields.
+  const defaultItem = itemsById.get('tv-default')!;
+  assert.ok(defaultItem);
+  assert.equal(defaultItem.itemSlug, 'lg-oled-c4');
+  assert.equal(defaultItem.brand, 'LG');
+  assert.equal(defaultItem.thumbnail, '/img/tv.jpg');
+  assert.equal(defaultItem.expertScore10, 9.2);
+  assert.ok(defaultItem.priceText && defaultItem.priceText.length > 0);
+  assert.equal(Object.hasOwn(defaultItem, 'variantKey'), false);
+  assert.equal(Object.hasOwn(defaultItem, 'variantCount'), false);
+  assert.equal(Object.hasOwn(defaultItem, 'defaultVariantId'), false);
+
+  // Multi-variant non-default item preserves variantCount + variantKey and omits redundant defaultVariantId.
+  const nonDefaultItem = itemsById.get('tv-65')!;
+  assert.ok(nonDefaultItem);
+  assert.equal(nonDefaultItem.itemSlug, 'lg-oled-c4');
+  assert.equal(nonDefaultItem.variantKey, '65-inch');
+  assert.equal(nonDefaultItem.variantCount, 3);
+  assert.equal(Object.hasOwn(nonDefaultItem, 'defaultVariantId'), false);
+
+  // Non-default item whose variantCount <= 1 still preserves defaultVariantId + variantKey for compare-pin fallback, while omitting variantCount and empty fields.
+  const fallbackPinItem = itemsById.get('tv-special')!;
+  assert.ok(fallbackPinItem);
+  assert.equal(fallbackPinItem.itemSlug, 'sony-bravia-8');
+  assert.equal(fallbackPinItem.variantKey, 'special');
+  assert.equal(fallbackPinItem.defaultVariantId, 'tv-sony-default');
+  assert.equal(Object.hasOwn(fallbackPinItem, 'variantCount'), false);
+  assert.equal(Object.hasOwn(fallbackPinItem, 'expertScore10'), false);
+  assert.equal(Object.hasOwn(fallbackPinItem, 'thumbnail'), false);
+  assert.equal(Object.hasOwn(fallbackPinItem, 'priceText'), false);
+
+  // Measurable Flight/JSON payload reduction across 38 categories x 5 items (190 items).
+  const fullCategoryBatch: MasterProduct[][] = Array.from(
+    { length: 38 },
+    (_, catIdx) =>
+      Array.from({ length: 5 }, (__, itemIdx) => ({
+        id: `00000000-0000-4000-8000-${String(catIdx * 10 + itemIdx).padStart(12, '0')}`,
+        slug: `item-${catIdx}-${itemIdx}`,
+        name: `Sample Item ${catIdx}-${itemIdx}`,
+        brand: itemIdx % 2 === 0 ? 'Acme' : '',
+        entity_type: catIdx >= 12 ? 'organization' : 'product',
+        images: itemIdx < 2 ? [`/img/item-${catIdx}-${itemIdx}.webp`] : [],
+        thumbnail: itemIdx < 2 ? `/img/item-${catIdx}-${itemIdx}.webp` : '',
+        min_price: catIdx < 12 ? 12_990_000 : 0,
+        rating_score: 4.6,
+        user_rating_weighted: 4.6,
+        average_rating: 4.6,
+        authentic_review_count: 10 + itemIdx,
+        total_reviews: 10 + itemIdx,
+        expert_rating: catIdx < 8 ? 8.8 : null,
+        item_slug: null,
+        variant_count: 1,
+        default_variant_id: `00000000-0000-4000-8000-${String(catIdx * 10 + itemIdx).padStart(12, '0')}`,
+        metadata: {},
+      })) as unknown as MasterProduct[]
+  );
+
+  const slimPreviews = buildLeaderboardHubPreviews(fullCategoryBatch, 'vi', {});
+  assert.equal(slimPreviews.length, 38);
+  const slimBytes = Buffer.byteLength(JSON.stringify(slimPreviews), 'utf8');
+  const legacyExpanded = slimPreviews.map((preview) => ({
+    ...preview,
+    items: preview.items.map((item) => ({
+      id: item.id,
+      slug: item.slug,
+      itemSlug: item.itemSlug ?? null,
+      variantCount: item.variantCount ?? 1,
+      defaultVariantId: item.defaultVariantId ?? item.id,
+      name: item.name,
+      brand: item.brand ?? '',
+      productHref: item.productHref,
+      thumbnail: item.thumbnail ?? '',
+      userScore5: item.userScore5,
+      expertScore10: item.expertScore10 ?? null,
+      authenticCount: item.authenticCount,
+      priceText: item.priceText ?? null,
+    })),
+  }));
+  const legacyBytes = Buffer.byteLength(JSON.stringify(legacyExpanded), 'utf8');
+  assert.ok(
+    slimBytes < legacyBytes * 0.78,
+    `Expected >= 22% Flight JSON payload reduction across 190 hub items (slim=${slimBytes}B, legacy=${legacyBytes}B)`
+  );
 });

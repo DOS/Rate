@@ -172,20 +172,22 @@ test('names sit on elements that expose them (filter drawer, colour list)', asyn
   ).toHaveCount(1);
 });
 
-// DOS/Rate#3089: a product's image link next to its title link was a second tab stop and
-// read the name twice. It is hidden from assistive tech and the tab order, like the cards.
+// DOS/Rate#3089, #4081: a product's image next to its title link must never create a second
+// tab stop or duplicate accessible link (Hub thumbnails use decorative aria-hidden spans;
+// Detail thumbnails keep aria-hidden anchors).
 test('the leaderboard has no image-only link that repeats a title link', async ({
   page,
 }) => {
   await page.goto('/leaderboard');
   await page.waitForLoadState('networkidle');
   const repeated = await page.evaluate(() => {
-    // Rows rendered: their thumbnail links are the hidden ones (either an <img> or an <ImagePlaceholder> <svg>).
+    // Rows rendered: Hub thumbnails use [aria-hidden="true"] span wrappers and Detail keeps hidden anchors (containing an <img> or <ImagePlaceholder> <svg>).
     if (
-      document.querySelectorAll('main a[aria-hidden="true"] :is(img, svg)')
-        .length === 0
+      document.querySelectorAll(
+        'main [data-testid="hub-item-row"] [aria-hidden="true"] :is(img, svg), main a[aria-hidden="true"] :is(img, svg)'
+      ).length === 0
     ) {
-      return ['no leaderboard image links rendered'];
+      return ['no leaderboard image thumbnails rendered'];
     }
     const links = [
       ...document.querySelectorAll<HTMLAnchorElement>('a[href]'),

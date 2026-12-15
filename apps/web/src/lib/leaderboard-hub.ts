@@ -81,13 +81,13 @@ export interface LeaderboardHubPreviewItem {
   readonly variantCount?: number | null;
   readonly defaultVariantId?: string | null;
   readonly name: string;
-  readonly brand: string;
+  readonly brand?: string;
   readonly productHref: string;
-  readonly thumbnail: string;
+  readonly thumbnail?: string;
   readonly userScore5: number;
-  readonly expertScore10: number | null;
+  readonly expertScore10?: number | null;
   readonly authenticCount: number;
-  readonly priceText: string | null;
+  readonly priceText?: string | null;
 }
 
 export interface LeaderboardHubCategoryPreview {
