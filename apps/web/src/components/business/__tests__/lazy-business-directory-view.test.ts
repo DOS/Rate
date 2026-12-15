@@ -732,7 +732,9 @@ describe('LazyBusinessDirectoryView & BusinessDirectorySsrFacade (DOS/Rate#3999)
     }
   });
 
-  it('replays pending search query, role click, clear search, and focus restoration onto committed DOM', async () => {
+  it('replays pending search query, role click, clear search, and focus restoration onto committed DOM', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.after(() => t.mock.timers.reset());
     const events: string[] = [];
     let inputValue = '';
     let selectionRange: [number, number] | null = null;
@@ -823,7 +825,7 @@ describe('LazyBusinessDirectoryView & BusinessDirectorySsrFacade (DOS/Rate#3999)
       assert.ok(events.includes('focus:input'));
       // Deferred submit waits a macrotask after query update.
       assert.equal(events.includes('click:submit'), false);
-      await new Promise((resolve) => setTimeout(resolve, 15));
+      t.mock.timers.runAll();
       assert.ok(events.includes('click:submit'));
       cancel();
 
@@ -841,7 +843,7 @@ describe('LazyBusinessDirectoryView & BusinessDirectorySsrFacade (DOS/Rate#3999)
         fakeContainer,
         pending
       );
-      await new Promise((resolve) => setTimeout(resolve, 15));
+      t.mock.timers.runAll();
       assert.deepEqual(events, ['click:role']);
       cancelCombined();
 
@@ -855,7 +857,7 @@ describe('LazyBusinessDirectoryView & BusinessDirectorySsrFacade (DOS/Rate#3999)
         pending
       );
       cancelEarly();
-      await new Promise((resolve) => setTimeout(resolve, 15));
+      t.mock.timers.runAll();
       assert.equal(events.includes('click:submit'), false);
 
       // Disconnected container no-ops safely and still drains pending state.

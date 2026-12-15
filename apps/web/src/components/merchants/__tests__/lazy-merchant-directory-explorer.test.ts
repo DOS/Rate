@@ -1019,7 +1019,9 @@ describe('LazyMerchantDirectoryExplorer code-splitting and SSR facade (DOS/Rate#
     }
   });
 
-  it('replays pending searchbox value (plain and Shopee URL), select changes, and button clicks cleanly onto the hydrated explorer', async () => {
+  it('replays pending searchbox value (plain and Shopee URL), select changes, and button clicks cleanly onto the hydrated explorer', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.after(() => t.mock.timers.reset());
     const eventsLog: string[] = [];
     let inputVal = '';
     let riskVal = 'all';
@@ -1133,8 +1135,8 @@ describe('LazyMerchantDirectoryExplorer code-splitting and SSR facade (DOS/Rate#
       assert.equal(pending.browseAll, false);
       assert.equal(pending.platformIndex, null);
 
-      // Wait for deferred sequential clicks to flush.
-      await new Promise((r) => setTimeout(r, 30));
+      // Flush deferred sequential clicks deterministically.
+      t.mock.timers.runAll();
       cancel();
 
       assert.deepEqual(eventsLog, [

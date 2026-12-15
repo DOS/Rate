@@ -693,7 +693,9 @@ describe('LazyBusinessListingsExplorer code-splitting and containment (DOS/Rate#
     assert.equal(detectExplorerControlTestId(null), null);
   });
 
-  it('observes explorer controls only, prevents mid-press unmount, captures pending state, and ignores listing card links', async () => {
+  it('observes explorer controls only, prevents mid-press unmount, captures pending state, and ignores listing card links', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.after(() => t.mock.timers.reset());
     const originalWindow = globalThis.window;
     const { mockWindow, listeners: windowListeners } = createMockWindow();
     (globalThis as unknown as { window: typeof mockWindow }).window =
@@ -894,7 +896,7 @@ describe('LazyBusinessListingsExplorer code-splitting and containment (DOS/Rate#
         [true],
         'pointerup must keep pointerDownActive true until macrotask yields after click'
       );
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      t.mock.timers.runAll();
       assert.deepEqual(pointerStates, [true, false]);
 
       // pointercancel clears pointerDownActive synchronously.
@@ -932,7 +934,9 @@ describe('LazyBusinessListingsExplorer code-splitting and containment (DOS/Rate#
     }
   });
 
-  it('replays pending query, filter clicks, submit, and lost focus onto committed DOM', async () => {
+  it('replays pending query, filter clicks, submit, and lost focus onto committed DOM', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.after(() => t.mock.timers.reset());
     const dispatchedInputEvents: string[] = [];
     const clickedButtons: string[] = [];
     let inputVal = '';
@@ -1027,7 +1031,7 @@ describe('LazyBusinessListingsExplorer code-splitting and containment (DOS/Rate#
       assert.deepEqual(selection, [6, 6]);
       assert.deepEqual(clickedButtons, []);
 
-      await new Promise((resolve) => setTimeout(resolve, 15));
+      t.mock.timers.runAll();
       assert.deepEqual(clickedButtons, ['business-listings-search-submit']);
       cancelDeferred();
 
@@ -1041,7 +1045,7 @@ describe('LazyBusinessListingsExplorer code-splitting and containment (DOS/Rate#
         singleClickPending
       );
       assert.deepEqual(clickedButtons, ['business-listings-role-seller']);
-      await new Promise((resolve) => setTimeout(resolve, 15));
+      t.mock.timers.runAll();
       assert.deepEqual(clickedButtons, [
         'business-listings-role-seller',
         'business-listings-sort-rating',
@@ -1082,7 +1086,7 @@ describe('LazyBusinessListingsExplorer code-splitting and containment (DOS/Rate#
         cancelPending
       );
       cancelEarly();
-      await new Promise((resolve) => setTimeout(resolve, 15));
+      t.mock.timers.runAll();
       assert.deepEqual(clickedButtons, ['business-listings-role-seller']);
 
       // 6. Detached container and null container fail closed safely.

@@ -1234,7 +1234,9 @@ describe('detectInspectFacadeControl & interaction observation/replay', () => {
     stop();
   });
 
-  it('replays captured interactions onto live workspace DOM and resets pending state', async () => {
+  it('replays captured interactions onto live workspace DOM and resets pending state', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.after(() => t.mock.timers.reset());
     const liveInput = makeFakeEl('input');
     liveInput.value = '';
     const liveSubmit = makeFakeEl('button', { type: 'submit' });
@@ -1303,8 +1305,8 @@ describe('detectInspectFacadeControl & interaction observation/replay', () => {
       assert.equal(liveInput.focused, 1);
       assert.deepEqual(liveInput.selectionArgs, [0, 14]);
 
-      // Wait for queued macrotasks to replay submit, export, watchlist, compare, price-watch
-      await new Promise((resolvePromise) => setTimeout(resolvePromise, 40));
+      // Flush queued macrotasks to replay submit, export, watchlist, compare, price-watch
+      t.mock.timers.runAll();
       assert.equal(liveSubmit.clicked, 1);
       assert.equal(liveMdBtn.clicked, 1);
       assert.equal(liveWatchlist.clicked, 1);
