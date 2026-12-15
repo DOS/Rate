@@ -866,6 +866,18 @@ async function runTests() {
       3,
       'LeaderboardExplorer.tsx must guard criterion, brand, and preset/weights URL effects on isActiveCategoryLoaded (DOS/Rate#3918)'
     );
+
+    // 11. LeaderboardHubSsrFacade passes primitive fallbackCategory/fallbackSize to ProductImage instead of serializing <ImagePlaceholder /> JSX across RSC boundary (DOS/Rate#4125).
+    assert.match(
+      facadeSrc,
+      /<ProductImage[\s\S]*?\bfallbackCategory=\{preview\.slug\}[\s\S]*?\bfallbackSize="fill"[\s\S]*?\/>/,
+      'LeaderboardHubSsrFacade.tsx must pass primitive fallbackCategory={preview.slug} and fallbackSize="fill" to ProductImage (DOS/Rate#4125)'
+    );
+    assert.doesNotMatch(
+      facadeSrc,
+      /<ProductImage[\s\S]*?\bfallback=\{[\s\S]*?\/>/,
+      'LeaderboardHubSsrFacade.tsx must not serialize JSX fallback={<ImagePlaceholder ... />} into ProductImage client boundary (DOS/Rate#4125)'
+    );
   } finally {
     Module._load = origLoad;
     if (Module._extensions && !origCssExt) {

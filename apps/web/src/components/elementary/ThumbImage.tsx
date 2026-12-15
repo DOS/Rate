@@ -1,4 +1,3 @@
-import ImagePlaceholder from '@/components/elementary/ImagePlaceholder';
 import ProductImage from '@/components/elementary/ProductImage';
 
 export interface ThumbImageProps {
@@ -85,20 +84,11 @@ export default function ThumbImage({
       height={intrinsicSize}
       src={src}
       alt={safeAlt}
-      className={safeClassName}
+      {...(safeClassName ? { className: safeClassName } : {})}
       style={{ width: safeSize, height: safeSize, objectFit: 'contain' }}
-      fallback={
-        <span
-          className={`${safeClassName ? `${safeClassName} ` : ''}inline-flex items-center justify-center`}
-          style={{ width: safeSize, height: safeSize }}
-        >
-          <ImagePlaceholder
-            category={category}
-            entityType={entityType}
-            size="fill"
-          />
-        </span>
-      }
+      {...(category ? { fallbackCategory: category } : {})}
+      {...(entityType ? { fallbackEntityType: entityType } : {})}
+      fallbackSize="fill"
     />
   );
 }
