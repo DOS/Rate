@@ -6,7 +6,12 @@ import {
   buildGaScriptSrc,
   sanitizeGaMeasurementId,
 } from '@/lib/analytics';
-import { injectGoogleAnalytics } from '@/components/analytics/GoogleAnalytics';
+import {
+  GA_FALLBACK_DELAY_MS,
+  GA_INTERACTION_EVENTS,
+  injectGoogleAnalytics,
+  scheduleGoogleAnalytics,
+} from '@/components/analytics/GoogleAnalytics';
 import {
   buildContentSecurityPolicy,
   buildInlineScriptPolicy,
@@ -170,6 +175,100 @@ async function main() {
   assert.equal(injectGoogleAnalytics(validId, fakeWin, fakeDoc), false);
   assert.equal(appended.length, 1);
   assert.equal(fakeWin.dataLayer.length, 2);
+
+  // 5. scheduleGoogleAnalytics defers until first interaction or GA_FALLBACK_DELAY_MS
+  //    after window.load, keeping Lighthouse TBT and initial JS budgets untouched.
+  const makeHarness = (readyState: string) => {
+    const scripts: Array<{ id: string; async: boolean; src: string }> = [];
+    const listeners = new Map<string, Set<() => void>>();
+    const timers = new Map<number, { fn: () => void; delayMs: number }>();
+    let nextTimerId = 1;
+
+    const win = {
+      addEventListener(type: string, fn: () => void) {
+        const set = listeners.get(type) ?? new Set<() => void>();
+        set.add(fn);
+        listeners.set(type, set);
+      },
+      removeEventListener(type: string, fn: () => void) {
+        listeners.get(type)?.delete(fn);
+      },
+      setTimeout(fn: () => void, delayMs: number) {
+        const id = nextTimerId++;
+        timers.set(id, { fn, delayMs });
+        return id;
+      },
+      clearTimeout(id: number) {
+        timers.delete(id);
+      },
+    };
+    const doc = {
+      readyState,
+      getElementById(id: string) {
+        return scripts.find((s) => s.id === id) ?? null;
+      },
+      createElement() {
+        return { id: '', async: false, src: '' };
+      },
+      head: {
+        appendChild(node: { id: string; async: boolean; src: string }) {
+          scripts.push(node);
+          return node;
+        },
+      },
+      documentElement: null,
+    };
+    const emit = (type: string) => {
+      for (const fn of [...(listeners.get(type) ?? [])]) {
+        fn();
+      }
+    };
+    return { win, doc, scripts, listeners, timers, emit };
+  };
+
+  // 5a. Interaction immediately injects gtag.js and cleans up listeners + fallback timer.
+  {
+    const h = makeHarness('complete');
+    scheduleGoogleAnalytics(validId, h.win, h.doc);
+    assert.equal(h.scripts.length, 0, 'no eager script before interaction');
+    assert.equal(h.timers.size, 1);
+    assert.equal([...h.timers.values()][0]?.delayMs, GA_FALLBACK_DELAY_MS);
+    h.emit('scroll');
+    assert.equal(h.scripts.length, 1);
+    assert.equal(
+      h.timers.size,
+      0,
+      'fallback timer cancelled after interaction'
+    );
+    for (const ev of GA_INTERACTION_EVENTS) {
+      assert.equal(h.listeners.get(ev)?.size ?? 0, 0);
+    }
+  }
+
+  // 5b. Without interaction, waits for load event then fires after GA_FALLBACK_DELAY_MS.
+  {
+    const h = makeHarness('interactive');
+    scheduleGoogleAnalytics(validId, h.win, h.doc);
+    assert.equal(h.scripts.length, 0);
+    assert.equal(h.timers.size, 0, 'fallback timer waits for window.load');
+    h.emit('load');
+    assert.equal(h.timers.size, 1);
+    assert.equal(h.scripts.length, 0);
+    const timer = [...h.timers.values()][0];
+    assert.equal(timer?.delayMs, GA_FALLBACK_DELAY_MS);
+    timer?.fn();
+    assert.equal(h.scripts.length, 1);
+  }
+
+  // 5c. Cleanup on unmount cancels pending timer and listeners without injecting.
+  {
+    const h = makeHarness('complete');
+    const cleanup = scheduleGoogleAnalytics(validId, h.win, h.doc);
+    cleanup();
+    assert.equal(h.timers.size, 0);
+    h.emit('pointerdown');
+    assert.equal(h.scripts.length, 0);
+  }
 
   console.warn(
     '  ✅ Google Analytics 4 sanitizer, CSP, and loader tests passed'
