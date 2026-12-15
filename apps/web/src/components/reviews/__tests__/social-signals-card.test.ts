@@ -262,13 +262,14 @@ describe('SocialSignalsCard SSR rendering across vi/en/cs', () => {
       const criteriaWithProto = Object.assign(Object.create(null), {
         battery: 4.4,
         Battery: 3.1,
-        screen: 4.8,
+        screen: 4.0,
+        display: 4.8,
         'build_quality\u0000\uD800': 4.1,
         'build-quality': 2.2,
         'custom_feel\u001b\uDC00': 3.6,
         constructor: 5.0,
         prototype: 5.0,
-        __proto__: 5.0,
+        ['__proto__']: 5.0,
         out_of_range: 9.5,
       }) as Record<string, number>;
 
@@ -472,7 +473,21 @@ describe('SocialSignalsCard SSR rendering across vi/en/cs', () => {
         assert.equal(
           html.includes('constructor'),
           false,
-          `${locale}: unsafe prototype key dropped`
+          `${locale}: unsafe constructor key dropped`
+        );
+        assert.equal(
+          html.includes('data-testid="social-criterion-proto"'),
+          false,
+          `${locale}: own __proto__ key dropped without normalizing to proto`
+        );
+        assert.equal(
+          (html.match(/data-testid="social-criterion-display"/g) ?? []).length,
+          1,
+          `${locale}: legacy screen and canonical display deduplicate to one display pill`
+        );
+        assert.ok(
+          html.includes(locale === 'en' ? '4.8' : '4,8'),
+          `${locale}: canonical display score (4.8) takes precedence over legacy screen (4.0)`
         );
         assert.equal(
           html.includes('out of range'),
@@ -560,6 +575,29 @@ describe('SocialSignalsCard SSR rendering across vi/en/cs', () => {
           `${locale}: zero lone surrogates in SSR HTML`
         );
 
+        // Legacy screen-only summary still renders localized display label.
+        const screenOnlyElement = await SocialSignalsCard({
+          masterProductId: '11111111-1111-4111-8111-111111111111',
+          summary: {
+            ...summary,
+            criteria_averages: { screen: 4.6 },
+            recurring_warnings: [],
+            top_highlights: [],
+          },
+        });
+        const screenOnlyHtml = renderToStaticMarkup(
+          React.createElement(
+            Provider,
+            { locale, messages: fullMessages, timeZone: 'Asia/Ho_Chi_Minh' },
+            screenOnlyElement
+          )
+        );
+        assert.ok(
+          screenOnlyHtml.includes(exp.displayLabel) &&
+            screenOnlyHtml.includes('data-testid="social-criterion-display"'),
+          `${locale}: legacy screen-only criterion renders localized display label`
+        );
+
         // Empty state rendering (summary: null).
         const emptyElement = await SocialSignalsCard({
           masterProductId: '11111111-1111-4111-8111-111111111111',
@@ -615,7 +653,7 @@ describe('SocialLinkSubmitPanel eligibility error mapping and response body clea
       {
         code: 'FORBIDDEN_ORIGIN',
         expectedKind: 'error',
-        expectedKey: 'submitAccountIneligible',
+        expectedKey: 'submitNetworkError',
       },
     ];
 
@@ -692,7 +730,7 @@ describe('SocialLinkSubmitPanel eligibility error mapping and response body clea
     });
     assert.deepEqual(await resolveSocialLinkSubmitResponse(text403.response), {
       kind: 'error',
-      messageKey: 'submitAccountIneligible',
+      messageKey: 'submitNetworkError',
     });
     assert.equal(text403.getJsonCalls(), 0);
     assert.equal(text403.getCancelCalls(), 1);

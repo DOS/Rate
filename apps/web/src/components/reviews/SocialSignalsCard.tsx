@@ -7,6 +7,8 @@ import { safeExternalHttpUrl } from '@/lib/seo';
 import type { ProductSocialSummary } from '@/lib/social-signals';
 import SocialLinkSubmitForm from './SocialLinkSubmitForm';
 
+const DEFAULT_PLATFORM_LABEL = 'Web';
+
 const PLATFORM_LABELS: Readonly<Record<string, string>> = {
   youtube: 'YouTube',
   tinhte: 'Tinh Tế',
@@ -16,7 +18,7 @@ const PLATFORM_LABELS: Readonly<Record<string, string>> = {
   facebook: 'Facebook',
   tiktok: 'TikTok',
   threads: 'Threads',
-  other: 'Web',
+  other: DEFAULT_PLATFORM_LABEL,
 };
 
 const WARNING_TAG_MESSAGE_KEYS = {
@@ -60,10 +62,11 @@ export function sanitizeSocialText(raw: unknown): string {
 }
 
 export function normalizeSocialKey(raw: unknown): string {
-  const cleaned = sanitizeSocialText(raw)
+  const lowered = sanitizeSocialText(raw)
     .toLowerCase()
-    .replace(/[\s-]+/g, '_')
-    .replace(/^_+|_+$/g, '');
+    .replace(/[\s-]+/g, '_');
+  if (!lowered || UNSAFE_OBJECT_KEYS.has(lowered)) return '';
+  const cleaned = lowered.replace(/^_+|_+$/g, '');
   if (!cleaned || UNSAFE_OBJECT_KEYS.has(cleaned)) return '';
   return cleaned;
 }
@@ -81,10 +84,10 @@ function formatFallbackTokenLabel(raw: unknown): string {
 
 function resolvePlatformLabel(rawPlatform: unknown): string {
   const clean = sanitizeSocialText(rawPlatform);
-  if (!clean) return PLATFORM_LABELS.other;
+  if (!clean) return DEFAULT_PLATFORM_LABEL;
   const lower = clean.toLowerCase();
   if (Object.hasOwn(PLATFORM_LABELS, lower)) {
-    return PLATFORM_LABELS[lower];
+    return PLATFORM_LABELS[lower] ?? DEFAULT_PLATFORM_LABEL;
   }
   return clean;
 }
@@ -121,26 +124,27 @@ function resolveCriterionLabel(
   translateReviews: (
     key: NonNullable<ReturnType<typeof pointCriterionMessageKey>>
   ) => string
-): { key: string; label: string } | null {
+): { key: string; label: string; isLegacyAlias: boolean } | null {
   const normalized = normalizeSocialKey(rawKey);
   if (!normalized) return null;
-  const canonicalKey = Object.hasOwn(LEGACY_CRITERION_ALIASES, normalized)
-    ? LEGACY_CRITERION_ALIASES[normalized]
+  const isLegacyAlias = Object.hasOwn(LEGACY_CRITERION_ALIASES, normalized);
+  const canonicalKey = isLegacyAlias
+    ? (LEGACY_CRITERION_ALIASES[normalized] ?? normalized)
     : normalized;
   const msgKey = pointCriterionMessageKey(canonicalKey);
   if (msgKey) {
     try {
       const translated = sanitizeSocialText(translateReviews(msgKey));
       if (translated) {
-        return { key: normalized, label: translated };
+        return { key: canonicalKey, label: translated, isLegacyAlias };
       }
     } catch {
       // Fall through to sanitized fallback token.
     }
   }
-  const fallback = formatFallbackTokenLabel(normalized);
+  const fallback = formatFallbackTokenLabel(canonicalKey);
   if (!fallback) return null;
-  return { key: normalized, label: fallback };
+  return { key: canonicalKey, label: fallback, isLegacyAlias };
 }
 
 function normalizePositiveCount(raw: unknown): number | null {
@@ -187,30 +191,34 @@ export default async function SocialSignalsCard({
         })
       : [];
 
-  const seenCriteriaKeys = new Set<string>();
-  const safeCriteria =
+  const safeCriteriaByKey = new Map<
+    string,
+    { key: string; label: string; score: number; isLegacyAlias: boolean }
+  >();
+  if (
     summary &&
     summary.criteria_averages &&
     typeof summary.criteria_averages === 'object' &&
     !Array.isArray(summary.criteria_averages)
-      ? Object.entries(summary.criteria_averages).flatMap(
-          ([rawKey, rawScore]) => {
-            if (!isValidStarScore(rawScore)) return [];
-            const resolved = resolveCriterionLabel(rawKey, (key) =>
-              tReviews(key)
-            );
-            if (!resolved || seenCriteriaKeys.has(resolved.key)) return [];
-            seenCriteriaKeys.add(resolved.key);
-            return [
-              {
-                key: resolved.key,
-                label: resolved.label,
-                score: rawScore,
-              },
-            ];
-          }
-        )
-      : [];
+  ) {
+    for (const [rawKey, rawScore] of Object.entries(
+      summary.criteria_averages
+    )) {
+      if (!isValidStarScore(rawScore)) continue;
+      const resolved = resolveCriterionLabel(rawKey, (key) => tReviews(key));
+      if (!resolved) continue;
+      const existing = safeCriteriaByKey.get(resolved.key);
+      if (!existing || (existing.isLegacyAlias && !resolved.isLegacyAlias)) {
+        safeCriteriaByKey.set(resolved.key, {
+          key: resolved.key,
+          label: resolved.label,
+          score: rawScore,
+          isLegacyAlias: resolved.isLegacyAlias,
+        });
+      }
+    }
+  }
+  const safeCriteria = [...safeCriteriaByKey.values()];
 
   const safeHighlights =
     summary && Array.isArray(summary.top_highlights)

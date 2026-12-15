@@ -81,7 +81,10 @@ export function mapSocialLinkSubmitResult(
     if (payload?.code === 'ACCOUNT_TOO_NEW') {
       return { kind: 'error', messageKey: 'submitAccountTooNew' };
     }
-    return { kind: 'error', messageKey: 'submitAccountIneligible' };
+    if (payload?.code === 'ACCOUNT_INELIGIBLE') {
+      return { kind: 'error', messageKey: 'submitAccountIneligible' };
+    }
+    return { kind: 'error', messageKey: 'submitNetworkError' };
   }
   if (status === 409 && payload?.code === 'DUPLICATE_LINK') {
     return { kind: 'error', messageKey: 'submitDuplicate' };
