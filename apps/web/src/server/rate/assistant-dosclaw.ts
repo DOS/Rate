@@ -1267,6 +1267,17 @@ export function sanitizeUserMessage(raw: string): string {
   return sliceUtf16Safe(cleaned, MAX_ASSISTANT_MESSAGE_LENGTH).trim();
 }
 
+const LOCALE_LANGUAGE_NAMES: Readonly<
+  Record<(typeof ALLOWLISTED_LOCALES)[number], string>
+> = {
+  vi: 'Vietnamese',
+  en: 'English',
+  cs: 'Czech',
+};
+
+const ASSISTANT_RATING_SCALE_NOTE =
+  'Ratings in pageContext (including userRating and expertRating) are ALREADY on the 5-star scale (0 to 5 stars) and must NOT be divided by 2. Only MCP tool fields explicitly named *_10 (such as expert_rating_10 or expert_score_10) are converted to 5-star ratings by dividing by 2. Always display all ratings on the 5-star scale (e.g. ★ 4.6).';
+
 export function buildFramedAssistantMessage(
   sanitizedMessage: string,
   pageContext?: SanitizedPageContext
@@ -1274,7 +1285,21 @@ export function buildFramedAssistantMessage(
   if (!pageContext) {
     return sanitizedMessage;
   }
-  const serializedContext = JSON.stringify(pageContext);
+  const localeLanguage =
+    typeof pageContext.locale === 'string'
+      ? readSafeOwnProp(LOCALE_LANGUAGE_NAMES, pageContext.locale)
+      : undefined;
+  const replyLanguageNote =
+    typeof localeLanguage === 'string'
+      ? `Reply in the user's message language; if ambiguous, match the active page locale (${pageContext.locale}, ${localeLanguage}).`
+      : "Reply in the user's message language.";
+  const framedContext = {
+    ...pageContext,
+    ratingScale: '5-star' as const,
+    ratingScaleNote: ASSISTANT_RATING_SCALE_NOTE,
+    replyLanguageNote,
+  };
+  const serializedContext = JSON.stringify(framedContext);
   return `[PAGE_CONTEXT_JSON]\n${serializedContext}\n[/PAGE_CONTEXT_JSON]\n\n${sanitizedMessage}`;
 }
 
@@ -2366,6 +2391,7 @@ export async function handleAssistantListEvents(
 
     const responseData: Record<string, unknown> = {
       sessionId,
+      tier: caller.tier,
       events: safeEvents,
     };
     if (typeof rawTruncated === 'boolean') {

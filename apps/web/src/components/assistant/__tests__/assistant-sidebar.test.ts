@@ -45,6 +45,7 @@ import AssistantSidebar, {
   ASSISTANT_OPEN_DATA_ATTR,
   applyAssistantViewportOffset,
   classifyAssistantHttpError,
+  extractAssistantCallerTier,
   extractAssistantSessionId,
   parseAssistantHistoryEvents,
   parseAssistantSseChunk,
@@ -737,7 +738,7 @@ function testSseParserAndErrorClassifier(): void {
     'guest_quota'
   );
 
-  // Session ID extraction.
+  // Session ID & caller tier extraction.
   assert.equal(
     extractAssistantSessionId({ sessionId: 'sess_abc-123' }),
     'sess_abc-123'
@@ -749,7 +750,37 @@ function testSseParserAndErrorClassifier(): void {
   assert.equal(extractAssistantSessionId({ sessionId: '../bad/id' }), null);
   assert.equal(extractAssistantSessionId(null), null);
 
-  // HTTP error classification.
+  assert.equal(
+    extractAssistantCallerTier({
+      ok: true,
+      data: { sessionId: 'ses_restored_001', tier: 'user', events: [] },
+    }),
+    'user'
+  );
+  assert.equal(
+    extractAssistantCallerTier({ ok: true, data: { tier: 'guest' } }),
+    'guest'
+  );
+  assert.equal(extractAssistantCallerTier({ tier: 'user' }), 'user');
+  assert.equal(extractAssistantCallerTier({ data: { tier: 'admin' } }), null);
+  assert.equal(
+    extractAssistantCallerTier(Object.create({ tier: 'user' })),
+    null
+  );
+  assert.equal(
+    extractAssistantCallerTier({ data: Object.create({ tier: 'user' }) }),
+    null
+  );
+  assert.equal(extractAssistantCallerTier(null), null);
+
+  // HTTP error classification including non-JSON 429 fallbackTier forwarding.
+  assert.equal(classifyAssistantHttpError(429, null, 'user'), 'user_quota');
+  assert.equal(classifyAssistantHttpError(429, null, 'guest'), 'guest_quota');
+  assert.equal(classifyAssistantHttpError(429, null, null), 'guest_quota');
+  assert.equal(
+    classifyAssistantHttpError(429, { error: { tier: 'guest' } }, 'user'),
+    'guest_quota'
+  );
   assert.equal(
     classifyAssistantHttpError(429, { tier: 'guest', limit: 10 }),
     'guest_quota'
@@ -870,6 +901,11 @@ function testSidebarSsrAndStaticGuards(): void {
   assert.match(cssSrc, /\.disclaimer\s*\{[^}]*var\(--rate-fg-secondary\)/);
   assert.match(cssSrc, /\.markdownLink\s*\{[^}]*var\(--rate-ink-primary\)/);
   assert.match(cssSrc, /\.stopBtn\s*\{[^}]*var\(--rate-ink-primary\)/);
+  // Balanced composer textarea vertical padding & line-height inside 44px min-height (DOS/Rate#4113).
+  assert.match(
+    cssSrc,
+    /\.textarea\s*\{[^}]*box-sizing:\s*border-box[^}]*padding:\s*0\.6875rem 0\.75rem[^}]*line-height:\s*1\.25rem/s
+  );
 
   // Layout coordination checks.
   const pageShellSrc = readFileSync(
@@ -904,6 +940,27 @@ function testSidebarSsrAndStaticGuards(): void {
   assert.match(sidebarSrc, /backdrop \? \[panel, backdrop\] : \[panel\]/);
   // IME composition guard on Enter.
   assert.match(sidebarSrc, /event\.nativeEvent\.isComposing/);
+  // Hydrate callerTierRef from GET /sessions and forward it on non-JSON 429 fallback (DOS/Rate#4113).
+  assert.match(
+    sidebarSrc,
+    /const restoredTier = extractAssistantCallerTier\(payload\)/
+  );
+  assert.match(
+    sidebarSrc,
+    /classifyAssistantHttpError\(\s*msgRes\.status,\s*errBody,\s*callerTierRef\.current\s*\)/
+  );
+  assert.match(
+    sidebarSrc,
+    /classifyAssistantHttpError\(\s*sessionRes\.status,\s*errBody,\s*callerTierRef\.current\s*\)/
+  );
+  assert.match(
+    sidebarSrc,
+    /persistSessionId\(null\);\s*callerTierRef\.current = null;/
+  );
+  assert.match(
+    sidebarSrc,
+    /tier:\s*callerTierRef\.current \?\? reducerState\.tier/
+  );
 
   // Open-sidebar PDV push layout coordination (DOS/Rate#4109).
   const productScssSrc = readFileSync(

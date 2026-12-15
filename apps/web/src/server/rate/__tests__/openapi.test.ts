@@ -1702,6 +1702,28 @@ async function main() {
     )
   );
 
+  // DOS/Rate#4113: GET /api/v1/rate/assistant/sessions documents caller tier for restored-session hydration.
+  const assistantSessionsGet200Data = (
+    spec.paths['/api/v1/rate/assistant/sessions']?.get?.responses['200']
+      ?.content?.['application/json']?.schema as
+      | {
+          properties?: {
+            data?: OpenApiPropertyDoc & { required?: string[] };
+          };
+        }
+      | undefined
+  )?.properties?.data;
+  assert.deepEqual(assistantSessionsGet200Data?.required, [
+    'sessionId',
+    'tier',
+    'events',
+  ]);
+  assert.equal(assistantSessionsGet200Data?.properties?.tier?.type, 'string');
+  assert.deepEqual(assistantSessionsGet200Data?.properties?.tier?.enum, [
+    'guest',
+    'user',
+  ]);
+
   console.warn(
     `✅ OpenAPI ReviewItem schema, >=80% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729)`
   );

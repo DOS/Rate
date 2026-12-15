@@ -389,19 +389,21 @@
   min-width: 0;
   min-height: 44px;
   max-height: 120px;
+  box-sizing: border-box;
   resize: none;
-  padding: 0.625rem 0.75rem;
+  padding: 0.6875rem 0.75rem;
   border-radius: var(--rate-radius-btn);
   border: 1px solid var(--rate-input-border);
   background-color: var(--rate-input-bg, var(--rate-bg-surface));
   color: var(--rate-fg-primary);
   font-family: inherit;
   font-size: 0.875rem;
-  line-height: 1.4;
+  line-height: 1.25rem;
 }
 
 .textarea::placeholder {
   color: var(--rate-fg-muted);
+  line-height: inherit;
 }
 
 .textarea:focus-visible {
