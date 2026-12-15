@@ -78,12 +78,14 @@ import JsonLd from '@/components/seo/JsonLd';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import {
   MAX_TITLE_LENGTH,
+  SITE_URL,
   buildMerchantDetailJsonLd,
   defaultOpenGraph,
   defaultTwitterCard,
   fitTitle,
   fitDescription,
   shortenName,
+  type SummaryItemListInputItem,
 } from '@/lib/seo';
 import {
   formatDecimal,
@@ -1035,6 +1037,26 @@ export default async function MerchantProfilePage({
     locale
   );
   const merchantLogoUrl = sanitizeMerchantLogoUrl(merchant.logo_url);
+  const merchantJsonLdListings: SummaryItemListInputItem[] = [];
+  for (const item of merchant.listings) {
+    if (!item.master_product) continue;
+    const productHref = resolveSafeMerchantInternalHref(
+      resolveMerchantProductHref({
+        categorySlug: item.master_product.category_slug,
+        productSlug: item.master_product.slug,
+        itemSlugBySlug,
+      })
+    );
+    if (!productHref) continue;
+    const productName =
+      item.master_product.display_names?.[toFormatLocale(locale)] ||
+      item.master_product.name ||
+      item.title;
+    merchantJsonLdListings.push({
+      name: productName,
+      url: `${SITE_URL}${productHref}`,
+    });
+  }
   const merchantJsonLd = buildMerchantDetailJsonLd({
     id: merchant.id,
     locale,
@@ -1047,6 +1069,7 @@ export default async function MerchantProfilePage({
     ratingStar: merchant.rating_star,
     totalReviews: brk.total_reviews,
     recentReviews: merchant.recent_reviews,
+    listings: merchantJsonLdListings,
   });
 
   const flaggedReviewsCount = Math.max(

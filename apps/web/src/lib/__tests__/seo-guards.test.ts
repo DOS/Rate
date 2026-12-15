@@ -174,6 +174,7 @@ describe('seo metadata and json-ld guards (DOS/Rate#3136)', () => {
       'externalUrl',
       'ratingStar',
       'totalReviews',
+      'listings',
     ];
 
     const throwGet = () => {
@@ -326,6 +327,19 @@ describe('seo metadata and json-ld guards (DOS/Rate#3136)', () => {
       assert.equal(merchant['@graph'][0]?.['@type'], 'BreadcrumbList');
       assert.equal(merchant['@graph'][1]?.['@type'], 'ProfilePage');
       assert.equal(merchant['@graph'][2]?.['@type'], 'OnlineStore');
+
+      const merchantWithListings = buildMerchantDetailJsonLd({
+        ...merchantInput,
+        listings: [
+          {
+            name: 'iPhone 16 Pro',
+            url: `${SITE_URL}/smartphones/iphone-16-pro`,
+          },
+          {} as SummaryItemListInputItem,
+        ],
+      });
+      assert.equal(merchantWithListings['@graph'].length, 4);
+      assert.equal(merchantWithListings['@graph'][3]?.['@type'], 'ItemList');
     } finally {
       for (const key of pollutedKeys) {
         delete (Object.prototype as Record<string, unknown>)[key];
@@ -595,6 +609,19 @@ describe('seo metadata and json-ld guards (DOS/Rate#3136)', () => {
     const trackedSummary = watch.track(sparseSummary);
     assert.equal(
       buildSummaryItemListNode({ name: 'List', items: trackedSummary })
+        .numberOfItems,
+      1
+    );
+    const sparseMerchantDoc = buildMerchantDetailJsonLd({
+      id: 'sparse-shop',
+      name: 'Sparse Shop',
+      homeLabel: 'Home',
+      merchantsLabel: 'Merchants',
+      listings: trackedSummary,
+    });
+    assert.equal(sparseMerchantDoc['@graph'].length, 4);
+    assert.equal(
+      (sparseMerchantDoc['@graph'][3] as { numberOfItems: number })
         .numberOfItems,
       1
     );
