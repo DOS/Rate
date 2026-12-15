@@ -16,6 +16,15 @@ const __dirname = path.dirname(__filename)
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   output: env.NEXT_OUTPUT || undefined,
+  // Both come from the prebuilt deploy workflow (scripts/vercel_prebuilt.py,
+  // DOS/Rate#4141). The commit is inlined for /api/health, because Vercel has
+  // no Git metadata for a CLI deployment.
+  ...(process.env.NEXT_DEPLOYMENT_ID
+    ? { deploymentId: process.env.NEXT_DEPLOYMENT_ID }
+    : {}),
+  ...(process.env.RATE_BUILD_COMMIT_SHA
+    ? { env: { RATE_BUILD_COMMIT_SHA: process.env.RATE_BUILD_COMMIT_SHA } }
+    : {}),
   reactStrictMode: true,
   // No X-Powered-By: it only advertises the framework.
   poweredByHeader: false,
@@ -260,6 +269,9 @@ const withConfig = (() => {
     org: env.SENTRY_ORG,
     project: env.SENTRY_PROJECT,
     authToken: env.SENTRY_AUTH_TOKEN,
+
+    // Without a token nothing can be uploaded, so do not generate maps.
+    sourcemaps: { disable: !env.SENTRY_AUTH_TOKEN },
 
     // Only print logs for uploading source maps in CI
     silent: !process.env.CI,

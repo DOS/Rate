@@ -858,6 +858,24 @@ test('/api/health route sanitizes commit SHA, sets security headers, and returns
       assert.equal(body.commit, null, `expected null for badSha=${badSha}`);
     }
 
+    // 2b. A prebuilt deployment has no Git metadata: the commit of the build is
+    // reported, and a Git commit still wins over it (DOS/Rate#4141)
+    const buildSha = 'b'.repeat(40);
+    process.env.RATE_BUILD_COMMIT_SHA = buildSha;
+    for (const [gitSha, expected] of [
+      [undefined, buildSha],
+      ['', buildSha],
+      ['a1b2c3d', 'a1b2c3d'],
+    ] as const) {
+      resetHealthCacheForTests();
+      if (gitSha === undefined) delete process.env.VERCEL_GIT_COMMIT_SHA;
+      else process.env.VERCEL_GIT_COMMIT_SHA = gitSha;
+      const res = await healthRouteGET();
+      const body = (await res.json()) as { commit: string | null };
+      assert.equal(body.commit, expected);
+    }
+    delete process.env.RATE_BUILD_COMMIT_SHA;
+
     // 3. Throwing fetch / revoked Proxy rejection -> guaranteed clean 503 degraded
     globalThis.fetch = (() => {
       throw makeRevokedProxy();
@@ -904,6 +922,7 @@ test('/api/health route sanitizes commit SHA, sets security headers, and returns
     }
     if (prevCommit === undefined) delete process.env.VERCEL_GIT_COMMIT_SHA;
     else process.env.VERCEL_GIT_COMMIT_SHA = prevCommit;
+    delete process.env.RATE_BUILD_COMMIT_SHA;
     resetHealthCacheForTests();
     resetRateClientForTests();
   }

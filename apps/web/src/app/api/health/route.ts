@@ -31,15 +31,16 @@ function setOwnProperty<T extends object>(
 function safeReadCommitSha(): string | null {
   try {
     if (typeof process === 'undefined' || !process.env) return null;
-    if (
-      !Object.prototype.hasOwnProperty.call(
-        process.env,
-        'VERCEL_GIT_COMMIT_SHA'
-      )
-    ) {
-      return null;
-    }
-    const raw = process.env.VERCEL_GIT_COMMIT_SHA;
+    const gitCommit = Object.prototype.hasOwnProperty.call(
+      process.env,
+      'VERCEL_GIT_COMMIT_SHA'
+    )
+      ? process.env.VERCEL_GIT_COMMIT_SHA
+      : undefined;
+    // Git deployments report the commit at run time. For a prebuilt deployment
+    // that variable is unset or empty, and the commit is inlined at build time
+    // instead (next.config.mjs, DOS/Rate#4141).
+    const raw = gitCommit || process.env.RATE_BUILD_COMMIT_SHA;
     if (typeof raw !== 'string') return null;
     const cleaned = sanitizeLoneSurrogates(raw)
       .replace(CTRL_OR_REPLACEMENT_GLOBAL_RE, '')

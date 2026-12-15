@@ -52,6 +52,9 @@ jobs:
       - name: Test the Vercel production build guard
         run: node --test scripts/vercel-production-guard.test.mjs
 
+      - name: Test the prebuilt Beta deploy script and workflow
+        run: python3 scripts/test_vercel_prebuilt.py
+
       - name: Test the task-claim check
         run: node --test scripts/task-claim-check.test.mjs
 
