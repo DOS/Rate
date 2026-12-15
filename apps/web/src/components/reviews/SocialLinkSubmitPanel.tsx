@@ -3,6 +3,131 @@
 import { useState } from 'react';
 import { useTranslations } from 'next-intl';
 import { IntentLink } from '@/components/elementary/IntentLink';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+
+export type SocialLinkFeedbackKey =
+  | 'submitSuccess'
+  | 'submitAuthRequired'
+  | 'submitAccountAnonymous'
+  | 'submitAccountUnconfirmed'
+  | 'submitAccountTooNew'
+  | 'submitAccountIneligible'
+  | 'submitDuplicate'
+  | 'submitRateLimited'
+  | 'submitInvalidUrl'
+  | 'submitNetworkError';
+
+export interface SocialLinkSubmitOutcome {
+  readonly kind: 'success' | 'error' | 'auth';
+  readonly messageKey: SocialLinkFeedbackKey;
+}
+
+export interface SocialLinkSubmitPayload {
+  readonly ok?: boolean;
+  readonly code?: string;
+}
+
+export interface SocialLinkResponseLike {
+  readonly ok: boolean;
+  readonly status: number;
+  readonly headers?: { get?: (name: string) => string | null } | null;
+  readonly body?: { cancel?: () => unknown } | null;
+  json: () => Promise<unknown>;
+}
+
+function isJsonContentType(res: SocialLinkResponseLike): boolean {
+  let raw: string | null | undefined;
+  try {
+    raw = res.headers?.get?.('content-type');
+  } catch {
+    return false;
+  }
+  if (typeof raw !== 'string') return false;
+  const mime = raw.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return mime === 'application/json' || mime.endsWith('+json');
+}
+
+function parseSubmitPayload(raw: unknown): SocialLinkSubmitPayload | null {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const record = raw as Record<string, unknown>;
+  const ok =
+    Object.hasOwn(record, 'ok') && typeof record.ok === 'boolean'
+      ? record.ok
+      : undefined;
+  const code =
+    Object.hasOwn(record, 'code') && typeof record.code === 'string'
+      ? record.code.trim()
+      : undefined;
+  return { ok, code };
+}
+
+export function mapSocialLinkSubmitResult(
+  status: number,
+  ok: boolean,
+  payload: SocialLinkSubmitPayload | null
+): SocialLinkSubmitOutcome {
+  if (status === 401) {
+    return { kind: 'auth', messageKey: 'submitAuthRequired' };
+  }
+  if (status === 403) {
+    if (payload?.code === 'ACCOUNT_ANONYMOUS') {
+      return { kind: 'auth', messageKey: 'submitAccountAnonymous' };
+    }
+    if (payload?.code === 'ACCOUNT_UNCONFIRMED') {
+      return { kind: 'error', messageKey: 'submitAccountUnconfirmed' };
+    }
+    if (payload?.code === 'ACCOUNT_TOO_NEW') {
+      return { kind: 'error', messageKey: 'submitAccountTooNew' };
+    }
+    if (payload?.code === 'ACCOUNT_INELIGIBLE') {
+      return { kind: 'error', messageKey: 'submitAccountIneligible' };
+    }
+    return { kind: 'error', messageKey: 'submitNetworkError' };
+  }
+  if (status === 409 && payload?.code === 'DUPLICATE_LINK') {
+    return { kind: 'error', messageKey: 'submitDuplicate' };
+  }
+  if (status === 429) {
+    return { kind: 'error', messageKey: 'submitRateLimited' };
+  }
+  if (status === 400) {
+    return { kind: 'error', messageKey: 'submitInvalidUrl' };
+  }
+  if (!ok || !payload?.ok) {
+    if (status >= 500 || !payload) {
+      return { kind: 'error', messageKey: 'submitNetworkError' };
+    }
+    return { kind: 'error', messageKey: 'submitInvalidUrl' };
+  }
+  return { kind: 'success', messageKey: 'submitSuccess' };
+}
+
+export async function resolveSocialLinkSubmitResponse(
+  res: SocialLinkResponseLike
+): Promise<SocialLinkSubmitOutcome> {
+  if (res.status === 401) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'auth', messageKey: 'submitAuthRequired' };
+  }
+  if (res.status === 429) {
+    cancelUnreadResponseBody(res);
+    return { kind: 'error', messageKey: 'submitRateLimited' };
+  }
+  if (!isJsonContentType(res)) {
+    cancelUnreadResponseBody(res);
+    return mapSocialLinkSubmitResult(res.status, res.ok, null);
+  }
+  let raw: unknown = null;
+  try {
+    raw = await res.json();
+  } catch {
+    cancelUnreadResponseBody(res);
+    raw = null;
+  }
+  return mapSocialLinkSubmitResult(res.status, res.ok, parseSubmitPayload(raw));
+}
 
 export default function SocialLinkSubmitPanel({
   masterProductId,
@@ -21,6 +146,7 @@ export default function SocialLinkSubmitPanel({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     const trimmed = url.trim();
     if (!trimmed) return;
     setSubmitting(true);
@@ -36,29 +162,14 @@ export default function SocialLinkSubmitPanel({
           body: JSON.stringify({ url: trimmed }),
         }
       );
-      const payload = (await res.json().catch(() => null)) as {
-        ok?: boolean;
-        code?: string;
-      } | null;
-
-      if (res.status === 401) {
-        setFeedback({ kind: 'auth', message: t('submitAuthRequired') });
-        return;
+      const outcome = await resolveSocialLinkSubmitResponse(res);
+      if (outcome.kind === 'success') {
+        setUrl('');
       }
-      if (res.status === 409 && payload?.code === 'DUPLICATE_LINK') {
-        setFeedback({ kind: 'error', message: t('submitDuplicate') });
-        return;
-      }
-      if (res.status === 429) {
-        setFeedback({ kind: 'error', message: t('submitRateLimited') });
-        return;
-      }
-      if (!res.ok || !payload?.ok) {
-        setFeedback({ kind: 'error', message: t('submitInvalidUrl') });
-        return;
-      }
-      setUrl('');
-      setFeedback({ kind: 'success', message: t('submitSuccess') });
+      setFeedback({
+        kind: outcome.kind,
+        message: t(outcome.messageKey),
+      });
     } catch {
       setFeedback({ kind: 'error', message: t('submitNetworkError') });
     } finally {
