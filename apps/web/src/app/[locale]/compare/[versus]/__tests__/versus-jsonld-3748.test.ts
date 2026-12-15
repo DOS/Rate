@@ -43,6 +43,7 @@ describe('Compare Versus JSON-LD summary ItemList & WebPage graph (DOS/Rate#3748
       canonicalPath
     );
 
+    assert.equal('@context' in schema, false);
     assert.equal(schema['@type'], 'ItemList');
     assert.equal(schema['@id'], `${SITE_URL}${canonicalPath}#itemlist`);
     assert.equal(schema.name, 'iPhone 16 Pro Max vs Samsung Galaxy S24 Ultra');
@@ -89,6 +90,9 @@ describe('Compare Versus JSON-LD summary ItemList & WebPage graph (DOS/Rate#3748
     assert.ok(breadcrumb);
     assert.equal(webPage['@type'], 'WebPage');
     assert.equal(webPage['@id'], `${SITE_URL}${canonicalPath}#webpage`);
+    assert.deepEqual(webPage.breadcrumb, {
+      '@id': `${SITE_URL}${canonicalPath}#breadcrumb`,
+    });
     assert.deepEqual(webPage.mainEntity, {
       '@id': `${SITE_URL}${canonicalPath}#itemlist`,
     });

@@ -280,8 +280,7 @@ export function buildVersusItemListSchema(
     }
   }
   return {
-    '@context': 'https://schema.org',
-    '@type': 'ItemList',
+    '@type': 'ItemList' as const,
     ...(listId ? { '@id': listId } : {}),
     name: `${cleanNameA} vs ${cleanNameB}`,
     numberOfItems: itemListElement.length,
@@ -732,14 +731,17 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
   );
 
   // Summary ItemList: each item links to its product page, which carries the
-  // Product markup (DOS/Rate#1059). Linked from WebPage via @id (DOS/Rate#3748).
+  // Product markup (DOS/Rate#1059). Linked from WebPage via @id (DOS/Rate#3748, #4132).
   const itemListSchema = buildVersusItemListSchema(
     itemProdA.name,
     itemProdB.name,
     [scoreA, scoreB],
     canonicalPath
   );
-  const { '@context': _itemListContext, ...itemListNode } = itemListSchema;
+  const { '@context': _itemListContext, ...itemListNode } =
+    itemListSchema as typeof itemListSchema & { readonly '@context'?: string };
+  const canonicalUrl = normalizeCanonicalSiteUrl(canonicalPath);
+  const breadcrumbId = `${canonicalUrl}#breadcrumb`;
   const versusTitle = `${itemProdA.name} vs ${itemProdB.name}`;
   const versusDescription = fitDescription(
     t('versusMetaDescription', {
@@ -754,6 +756,7 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
     description: versusDescription,
     locale: lang,
     mainEntityId: itemListNode['@id'],
+    breadcrumbId,
   });
   const breadcrumbNode = buildBreadcrumbListNode([
     {
@@ -772,7 +775,7 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
   const structuredData = {
     '@context': 'https://schema.org',
     '@graph': [
-      ...(breadcrumbNode ? [breadcrumbNode] : []),
+      ...(breadcrumbNode ? [{ '@id': breadcrumbId, ...breadcrumbNode }] : []),
       webPageNode,
       itemListNode,
     ],

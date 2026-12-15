@@ -1178,6 +1178,10 @@ describe('SEO 2026 best practices (DOS/Rate#3284)', () => {
         inLanguage: 'en',
         isPartOf: { '@id': `${SITE_URL}/#website` },
         publisher: { '@id': `${SITE_URL}/#organization` },
+        breadcrumb: {
+          '@id':
+            'https://rate.vn/compare/iphone-16-pro-max-vs-samsung-galaxy-s25#breadcrumb',
+        },
         mainEntity: {
           '@id':
             'https://rate.vn/compare/iphone-16-pro-max-vs-samsung-galaxy-s25#itemlist',

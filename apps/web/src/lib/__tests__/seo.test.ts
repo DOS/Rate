@@ -3216,7 +3216,9 @@ async function runTrustAndMerchantsJsonLdSuite() {
         (graph[0]!.itemListElement as Array<{ item: string }>).map(
           (entry) => entry.item
         ),
-        [SITE_URL, `${SITE_URL}${expectedPath}`]
+        pageLabel === 'compare'
+          ? [SITE_URL, `${SITE_URL}/smartphones`, `${SITE_URL}${expectedPath}`]
+          : [SITE_URL, `${SITE_URL}${expectedPath}`]
       );
       assert.equal(graph[1]!['@type'], expectedType);
       assert.equal(graph[1]!.url, `${SITE_URL}${expectedPath}`);
