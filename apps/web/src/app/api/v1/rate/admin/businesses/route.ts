@@ -26,9 +26,31 @@ import {
 import { sanitizePlacePhotoText } from '@/server/rate/place-photos';
 
 const log = createLogger('api.admin.businesses');
+
+// DOS/Rate#4098: every exported handler runs inside a top-level try/catch so an
+// unexpected throw (header building, params, auth, body read or DB client)
+// returns a sanitized 500 with `Cache-Control: private, no-store`, never a raw
+// error message or a cacheable framework error page.
+const FALLBACK_NO_STORE_HEADERS: Readonly<Record<string, string>> =
+  Object.freeze({
+    'Cache-Control': 'private, no-store',
+    Vary: 'Origin',
+  });
+
+function ensurePrivateNoStore<T extends Response>(response: T): T {
+  response.headers.set('Cache-Control', 'private, no-store');
+  return response;
+}
+
+function internalErrorResponse(): NextResponse {
+  return NextResponse.json(
+    { ok: false, error: 'Internal server error', code: 'INTERNAL_ERROR' },
+    { status: 500, headers: { ...FALLBACK_NO_STORE_HEADERS } }
+  );
+}
 const METHODS = 'GET, PATCH, OPTIONS';
 
-export async function OPTIONS(request: NextRequest) {
+async function handleOptions(request: NextRequest) {
   const { headers, origin, originAllowed } = buildBusinessApiResponseHeaders(
     request,
     METHODS
@@ -42,7 +64,7 @@ export async function OPTIONS(request: NextRequest) {
   return new NextResponse(null, { status: 204, headers });
 }
 
-export async function GET(request: NextRequest) {
+async function handleGet(request: NextRequest) {
   const { headers } = buildBusinessApiResponseHeaders(request, METHODS);
 
   const secretCheck = verifyBusinessAdminSecret(request);
@@ -174,7 +196,7 @@ export async function GET(request: NextRequest) {
   );
 }
 
-export async function PATCH(request: NextRequest) {
+async function handlePatch(request: NextRequest) {
   const { headers } = buildBusinessApiResponseHeaders(request, METHODS);
 
   const secretCheck = verifyBusinessAdminSecret(request);
@@ -339,5 +361,38 @@ export async function PATCH(request: NextRequest) {
       { ok: false, error: 'Internal server error', code: 'INTERNAL_ERROR' },
       { status: 500, headers }
     );
+  }
+}
+
+export async function OPTIONS(request: NextRequest) {
+  try {
+    return ensurePrivateNoStore(await handleOptions(request));
+  } catch (error) {
+    log.error('unexpected error handling admin businesses OPTIONS', {
+      error: serializeError(error),
+    });
+    return internalErrorResponse();
+  }
+}
+
+export async function GET(request: NextRequest) {
+  try {
+    return ensurePrivateNoStore(await handleGet(request));
+  } catch (error) {
+    log.error('unexpected error handling admin businesses GET', {
+      error: serializeError(error),
+    });
+    return internalErrorResponse();
+  }
+}
+
+export async function PATCH(request: NextRequest) {
+  try {
+    return ensurePrivateNoStore(await handlePatch(request));
+  } catch (error) {
+    log.error('unexpected error handling admin businesses PATCH', {
+      error: serializeError(error),
+    });
+    return internalErrorResponse();
   }
 }
