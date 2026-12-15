@@ -663,7 +663,9 @@ describe('ApiPlaygroundClient clipboard, download, and feedback timer guards', (
     );
   });
 
-  test('schedulePlaygroundFeedbackReset clears prior timers on re-click and respects unmount', async () => {
+  test('schedulePlaygroundFeedbackReset clears prior timers on re-click and respects unmount', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.after(() => t.mock.timers.reset());
     const timerRef: { current: ReturnType<typeof setTimeout> | null } = {
       current: null,
     };
@@ -688,9 +690,12 @@ describe('ApiPlaygroundClient clipboard, download, and feedback timer guards', (
     );
     assert.notEqual(timerRef.current, firstTimer);
 
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    t.mock.timers.tick(20);
     assert.deepEqual(history, [true, true, false]);
     assert.equal(timerRef.current, null);
+    // Advancing past the canceled 40ms timer must not trigger a second reset.
+    t.mock.timers.tick(20);
+    assert.deepEqual(history, [true, true, false]);
 
     // Unmount prevents scheduled callback from firing
     schedulePlaygroundFeedbackReset(
@@ -702,7 +707,7 @@ describe('ApiPlaygroundClient clipboard, download, and feedback timer guards', (
     mountedRef.current = false;
     clearPlaygroundTimer(timerRef);
     assert.equal(timerRef.current, null);
-    await new Promise((resolve) => setTimeout(resolve, 35));
+    t.mock.timers.tick(35);
     assert.deepEqual(history, [true, true, false, true]);
   });
 });

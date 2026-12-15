@@ -661,7 +661,9 @@ describe('LazyJReviewsSection session cookie & mount triggers', () => {
 });
 
 describe('LazyJReviewsSection interaction capture & replay', () => {
-  it('captures criterion, histogram, multi-card vote queue, search, and replays onto committed DOM', async () => {
+  it('captures criterion, histogram, multi-card vote queue, search, and replays onto committed DOM', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.after(() => t.mock.timers.reset());
     const containerHandlers = new Map<string, Set<EventListener>>();
     const makeFakeElement = (
       attrs: Record<string, string | null>,
@@ -862,12 +864,9 @@ describe('LazyJReviewsSection interaction capture & replay', () => {
       pending
     );
 
-    // Wait for deferred macrotask replay queue to flush (bounded poll to avoid CI timing flakes)
-    const replayDeadline = Date.now() + 500;
+    // Flush deferred macrotask replay queue deterministically
     try {
-      while (replayed.length < 5 && Date.now() < replayDeadline) {
-        await new Promise((resolve) => setTimeout(resolve, 5));
-      }
+      t.mock.timers.runAll();
     } finally {
       cancelReplay();
     }
