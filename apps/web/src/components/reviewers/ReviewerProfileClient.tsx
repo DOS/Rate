@@ -12,6 +12,7 @@ import { useLocale, useTranslations } from 'next-intl';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import StarRating from '@/components/elementary/StarRating';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
+import { safeExternalHttpUrl } from '@/lib/client-guards';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { formatDecimal, formatNumber } from '@/lib/locale-format';
 import {
@@ -862,46 +863,49 @@ export default function ReviewerProfileClient({
                       </button>
                     </div>
                   ) : (
-                    filteredExpertScores.map((item) => (
-                      <div key={item.id} className={styles.expertScoreRow}>
-                        <div>
-                          {item.targetHref ? (
-                            <IntentLink
-                              href={item.targetHref}
-                              className={styles.reviewTitle}
-                            >
-                              {item.targetTitle}
-                            </IntentLink>
-                          ) : (
-                            <strong className={styles.reviewTitle}>
-                              {item.targetTitle}
-                            </strong>
-                          )}
+                    filteredExpertScores.map((item) => {
+                      const safeSourceUrl = safeExternalHttpUrl(item.sourceUrl);
+                      return (
+                        <div key={item.id} className={styles.expertScoreRow}>
                           <div>
-                            {item.sourceUrl ? (
-                              <a
-                                href={item.sourceUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className={styles.expertScoreDomain}
+                            {item.targetHref ? (
+                              <IntentLink
+                                href={item.targetHref}
+                                className={styles.reviewTitle}
                               >
-                                {item.sourceDomain ?? domain} ↗
-                              </a>
+                                {item.targetTitle}
+                              </IntentLink>
                             ) : (
-                              <span className={styles.expertScoreDomain}>
-                                {item.sourceDomain ?? domain}
-                              </span>
+                              <strong className={styles.reviewTitle}>
+                                {item.targetTitle}
+                              </strong>
                             )}
+                            <div>
+                              {safeSourceUrl ? (
+                                <a
+                                  href={safeSourceUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer nofollow"
+                                  className={styles.expertScoreDomain}
+                                >
+                                  {item.sourceDomain ?? domain} ↗
+                                </a>
+                              ) : (
+                                <span className={styles.expertScoreDomain}>
+                                  {item.sourceDomain ?? domain}
+                                </span>
+                              )}
+                            </div>
                           </div>
+                          <ExpertStarRating
+                            score10={item.score10}
+                            variant="single"
+                            compactLabel
+                            size="sm"
+                          />
                         </div>
-                        <ExpertStarRating
-                          score10={item.score10}
-                          variant="single"
-                          compactLabel
-                          size="sm"
-                        />
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </>
               )}

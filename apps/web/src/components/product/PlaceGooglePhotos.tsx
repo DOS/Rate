@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
+import { safeExternalHttpUrl } from '@/lib/client-guards';
 
 /**
  * The temporary Google Places photo bridge on a place page (DOS/Rate#3575).
@@ -63,38 +64,42 @@ function Attribution({
   const after =
     marker === -1 ? '' : labels.photoBy.slice(marker + '{name}'.length);
   const authors = photo.attributions;
+  const safeMapsUri = safeExternalHttpUrl(mapsUri);
   return (
     <p className="mt-[6px]! mb-[0px]! text-[13px]! leading-[1.5]! text-fg-secondary!">
       {authors.length > 0 && (
         <>
           {before}
-          {authors.map((author, i) => (
-            <React.Fragment key={`${author.name}-${i}`}>
-              {i > 0 && ', '}
-              {author.url ? (
-                <a
-                  href={author.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  data-slot="link"
-                  className="text-fg-secondary underline hover:text-fg-primary"
-                >
-                  {author.name}
-                </a>
-              ) : (
-                <span>{author.name}</span>
-              )}
-            </React.Fragment>
-          ))}
+          {authors.map((author, i) => {
+            const safeAuthorUrl = safeExternalHttpUrl(author.url);
+            return (
+              <React.Fragment key={`${author.name}-${i}`}>
+                {i > 0 && ', '}
+                {safeAuthorUrl ? (
+                  <a
+                    href={safeAuthorUrl}
+                    target="_blank"
+                    rel="noopener noreferrer nofollow"
+                    data-slot="link"
+                    className="text-fg-secondary underline hover:text-fg-primary"
+                  >
+                    {author.name}
+                  </a>
+                ) : (
+                  <span>{author.name}</span>
+                )}
+              </React.Fragment>
+            );
+          })}
           {after}
           {' · '}
         </>
       )}
-      {mapsUri ? (
+      {safeMapsUri ? (
         <a
-          href={mapsUri}
+          href={safeMapsUri}
           target="_blank"
-          rel="noopener noreferrer"
+          rel="noopener noreferrer nofollow"
           data-slot="link"
           aria-label={labels.viewOnMaps}
           className="text-fg-secondary underline hover:text-fg-primary"
@@ -166,11 +171,14 @@ export default function PlaceGooglePhotos({
   const [gallery, setGallery] = useState<GalleryState>({ status: 'closed' });
   const [failedUris, setFailedUris] = useState<ReadonlySet<string>>(new Set());
 
+  const safeCoverUri = cover ? safeExternalHttpUrl(cover.uri, 2_048) : null;
+  const showCover = cover !== null && safeCoverUri !== null && !coverFailed;
+
   const openGallery = async () => {
     setGallery({ status: 'loading' });
     try {
       const response = await fetch(
-        `/api/v1/rate/places/${encodeURIComponent(masterId)}/google-photos?skip=${cover && !coverFailed ? 1 : 0}`,
+        `/api/v1/rate/places/${encodeURIComponent(masterId)}/google-photos?skip=${showCover ? 1 : 0}`,
         { cache: 'no-store', redirect: 'error' }
       );
       const body: unknown = response.ok ? await response.json() : null;
@@ -192,19 +200,23 @@ export default function PlaceGooglePhotos({
     }
   };
 
-  const showCover = cover !== null && !coverFailed;
   const visiblePhotos =
     gallery.status === 'open'
-      ? gallery.photos.filter((p) => !failedUris.has(p.uri))
+      ? gallery.photos.flatMap((p) => {
+          if (!p || typeof p !== 'object') return [];
+          const safeUri = safeExternalHttpUrl(p.uri, 2_048);
+          if (!safeUri || failedUris.has(safeUri)) return [];
+          return [{ ...p, uri: safeUri }];
+        })
       : [];
 
   return (
     <div className="min-w-0">
-      {showCover ? (
+      {showCover && cover && safeCoverUri ? (
         <>
           <div className="rate-pdv-media is-studio relative flex flex-1 items-center justify-center">
             <GooglePhotoImage
-              photo={cover}
+              photo={{ ...cover, uri: safeCoverUri }}
               alt={alt}
               priority
               onFailed={() => setCoverFailed(true)}

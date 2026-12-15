@@ -378,6 +378,134 @@ describe('/deals desktop CLS and accessibility regression guards (DOS/Rate#3894)
         false,
         `${locale}: SSR coupon section must not emit low-contrast text-fg-muted`
       );
+      assert.ok(
+        html.includes('rel="noopener noreferrer nofollow sponsored"'),
+        `${locale}: SSR coupon CTA must enforce rel="noopener noreferrer nofollow sponsored"`
+      );
     }
+  });
+
+  test('LiveCouponsSection omits Apply CTA for hostile outboundUrl values while keeping safe coupons intact', () => {
+    const longWrappedAffiliateUrl = `https://go.isclix.com/deep_link/123456789?url=${encodeURIComponent(
+      `https://shopee.vn/product-slug-${'a'.repeat(420)}?sp_atk=abc&xptdk=def`
+    )}&utm_source=rate_vn&utm_medium=coupons`;
+    assert.ok(
+      longWrappedAffiliateUrl.length > 500 &&
+        longWrappedAffiliateUrl.length <= 2_048,
+      'fixture must represent a legitimate >500-char wrapped affiliate URL'
+    );
+
+    const mixedCoupons: LiveCouponItem[] = [
+      {
+        ...sampleCoupons[0]!,
+        id: 'safe-affiliate-long',
+        code: 'SAFEAFF',
+        outboundUrl: longWrappedAffiliateUrl,
+      },
+      {
+        ...sampleCoupons[0]!,
+        id: 'hostile-js',
+        code: 'JSBAD',
+        outboundUrl: 'javascript:alert(1)',
+      },
+      {
+        ...sampleCoupons[0]!,
+        id: 'hostile-data',
+        code: 'DATABAD',
+        outboundUrl: 'data:text/html,<script>alert(1)</script>',
+      },
+      {
+        ...sampleCoupons[0]!,
+        id: 'hostile-creds',
+        code: 'CREDBAD',
+        outboundUrl: 'https://user:pass@shopee.vn/deal',
+      },
+      {
+        ...sampleCoupons[0]!,
+        id: 'hostile-surrogate',
+        code: 'SURBAD',
+        outboundUrl: 'https://shopee.vn/\uD800deal',
+      },
+      {
+        ...sampleCoupons[0]!,
+        id: 'hostile-localhost',
+        code: 'LOCALBAD',
+        outboundUrl: 'http://localhost:3000/deal',
+      },
+    ];
+
+    const extraHostileCoupons: LiveCouponItem[] = [
+      {
+        ...sampleCoupons[0]!,
+        id: 'hostile-private-ip',
+        code: 'IPBAD',
+        outboundUrl: 'http://192.168.1.10/deal',
+      },
+      {
+        ...sampleCoupons[0]!,
+        id: 'hostile-oversized',
+        code: 'LONGBAD',
+        outboundUrl: `https://shopee.vn/deal/${'x'.repeat(2_100)}`,
+      },
+    ];
+
+    const messages = pickClientMessages(localeCatalogs.en, 'deals');
+    const html = renderToStaticMarkup(
+      React.createElement(
+        IntlProvider,
+        { locale: 'en', messages, timeZone: 'Asia/Ho_Chi_Minh' },
+        React.createElement(LiveCouponsSection, { coupons: mixedCoupons })
+      )
+    );
+
+    const anchorMatches = html.match(/<a\b[^>]*>/g) ?? [];
+    assert.equal(
+      anchorMatches.length,
+      1,
+      'only the single safe affiliate coupon must render an Apply CTA anchor'
+    );
+    assert.ok(
+      anchorMatches[0]!.includes(
+        'rel="noopener noreferrer nofollow sponsored"'
+      ),
+      'safe affiliate CTA must enforce rel="noopener noreferrer nofollow sponsored"'
+    );
+    assert.ok(
+      anchorMatches[0]!.includes('https://go.isclix.com/deep_link/123456789?'),
+      'legitimate >500-char wrapped affiliate URL must remain clickable'
+    );
+    assert.equal(
+      html.includes('javascript:') ||
+        html.includes('data:text/html') ||
+        html.includes('user:pass') ||
+        html.includes('localhost:3000'),
+      false,
+      'hostile outboundUrl schemes/hosts must never appear in rendered HTML'
+    );
+    assert.ok(
+      html.includes('SAFEAFF') &&
+        html.includes('JSBAD') &&
+        html.includes('LOCALBAD'),
+      'coupon codes remain visible even when hostile outbound CTAs are safely omitted'
+    );
+
+    const extraHtml = renderToStaticMarkup(
+      React.createElement(
+        IntlProvider,
+        { locale: 'en', messages, timeZone: 'Asia/Ho_Chi_Minh' },
+        React.createElement(LiveCouponsSection, {
+          coupons: extraHostileCoupons,
+        })
+      )
+    );
+    assert.equal(
+      extraHtml.includes('<a '),
+      false,
+      'private-IP and oversized (>2048) outboundUrl coupons must not render any <a> CTA'
+    );
+    assert.ok(
+      extraHtml.includes('IPBAD') && extraHtml.includes('LONGBAD'),
+      'coupon codes remain visible for private-IP and oversized hostile outboundUrl coupons'
+    );
   });
 });

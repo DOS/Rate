@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { safeExternalHttpUrl } from '@/lib/client-guards';
 import { contentLang } from '@/lib/content-lang';
 import styles from '@/app/[locale]/merchants/[id]/merchant-profile.module.css';
 
@@ -109,33 +110,35 @@ export default function MerchantListingsOverflow({
           {loading ? (
             <div className={styles.emptyLine}>...</div>
           ) : (
-            pageItems.map((item, idx) => (
-              <div
-                key={item.id ?? `p-${page}-${idx}`}
-                className="flex items-center justify-between gap-[10px] rounded-[8px] border border-solid border-border-subtle bg-elevated px-[12px] py-[8px] text-[13px]"
-              >
-                <span
-                  className="min-w-0 flex-1 truncate font-medium text-fg-primary"
-                  lang={contentLang(item.title, locale)}
+            pageItems.map((item, idx) => {
+              const safeUrl = safeExternalHttpUrl(item.url, 2_048);
+              return (
+                <div
+                  key={item.id ?? `p-${page}-${idx}`}
+                  className="flex items-center justify-between gap-[10px] rounded-[8px] border border-solid border-border-subtle bg-elevated px-[12px] py-[8px] text-[13px]"
                 >
-                  {item.title || '-'}
-                </span>
-                <strong className="rate-tabular shrink-0 whitespace-nowrap text-fg-primary">
-                  {formatPrice(item.price_current, locale)}
-                </strong>
-                {typeof item.url === 'string' &&
-                  /^https?:\/\//i.test(item.url) && (
+                  <span
+                    className="min-w-0 flex-1 truncate font-medium text-fg-primary"
+                    lang={contentLang(item.title, locale)}
+                  >
+                    {item.title || '-'}
+                  </span>
+                  <strong className="rate-tabular shrink-0 whitespace-nowrap text-fg-primary">
+                    {formatPrice(item.price_current, locale)}
+                  </strong>
+                  {safeUrl ? (
                     <a
-                      href={item.url}
+                      href={safeUrl}
                       target="_blank"
-                      rel="noopener noreferrer"
+                      rel="noopener noreferrer nofollow"
                       className="inline-flex min-h-[24px] shrink-0 items-center whitespace-nowrap text-[12.5px] font-semibold text-ink-primary no-underline hover:underline"
                     >
                       {verifySourceLabel}
                     </a>
-                  )}
-              </div>
-            ))
+                  ) : null}
+                </div>
+              );
+            })
           )}
         </div>
       )}

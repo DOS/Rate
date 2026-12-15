@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { IntentLink } from '@/components/elementary/IntentLink';
+import { safeExternalHttpUrl } from '@/lib/client-guards';
 import { REVIEW_IMAGES_MAX } from '@/lib/rate-domain-shell';
 import type { PlacePhotoItem } from '@/lib/place-photo-urls';
 import { Badge } from '@/components/ui/badge';
@@ -1038,79 +1039,92 @@ export default function PlacePhotoGallerySection({
         </p>
       ) : (
         <div className="mb-[24px] grid grid-cols-1 gap-[14px] sm:grid-cols-2 lg:grid-cols-3">
-          {photos.map((photo) => (
-            <figure
-              key={photo.id}
-              className="m-0 flex flex-col overflow-hidden rounded-[12px] border-[1px] border-solid border-border-default bg-bg-elevated"
-            >
-              <a
-                href={photo.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="block aspect-[4/3] w-full overflow-hidden bg-bg-subtle"
+          {photos.map((photo) => {
+            const safeUrl = safeExternalHttpUrl(photo.url);
+            const safeThumbUrl = safeExternalHttpUrl(photo.thumb_url);
+            const imageEl = safeThumbUrl ? (
+              <img
+                src={safeThumbUrl}
+                alt={`${placeName} - ${copy.photoBy(photo.uploader_display_name)}`}
+                width={photo.width || 480}
+                height={photo.height || 360}
+                loading="lazy"
+                decoding="async"
+                className="h-full w-full object-cover"
+              />
+            ) : null;
+            return (
+              <figure
+                key={photo.id}
+                className="m-0 flex flex-col overflow-hidden rounded-[12px] border-[1px] border-solid border-border-default bg-bg-elevated"
               >
-                <img
-                  src={photo.thumb_url}
-                  alt={`${placeName} - ${copy.photoBy(photo.uploader_display_name)}`}
-                  width={photo.width || 480}
-                  height={photo.height || 360}
-                  loading="lazy"
-                  decoding="async"
-                  className="h-full w-full object-cover"
-                />
-              </a>
-              <figcaption className="flex flex-wrap items-center justify-between gap-[8px] px-[12px] py-[10px] text-[12px] text-fg-secondary">
-                <div className="flex min-w-0 flex-wrap items-center gap-[6px]">
-                  <span className="truncate font-medium text-fg-primary">
-                    {copy.photoBy(photo.uploader_display_name)}
-                  </span>
-                  {photo.is_primary && (
-                    <Badge variant="default">{copy.primaryBadge}</Badge>
-                  )}
-                  {photo.source === 'owner' && (
-                    <Badge variant="secondary">{copy.ownerBadge}</Badge>
-                  )}
-                </div>
-                <div className="flex flex-wrap items-center gap-[6px]">
-                  {isVerifiedOwner && !photo.is_primary && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      data-testid="place-photo-set-primary"
-                      disabled={settingPrimaryId === photo.id}
-                      onClick={() => void handleSetPrimaryPhoto(photo.id)}
-                    >
-                      {settingPrimaryId === photo.id
-                        ? copy.settingPrimaryButton
-                        : copy.setPrimaryButton}
-                    </Button>
-                  )}
-                  {photo.is_own && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      disabled={deletingId === photo.id}
-                      onClick={() => void handleDeletePhoto(photo.id)}
-                    >
-                      {deletingId === photo.id
-                        ? copy.deletingButton
-                        : copy.deleteButton}
-                    </Button>
-                  )}
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => handleOpenReport(photo)}
+                {safeUrl && imageEl ? (
+                  <a
+                    href={safeUrl}
+                    target="_blank"
+                    rel="noopener noreferrer nofollow"
+                    className="block aspect-[4/3] w-full overflow-hidden bg-bg-subtle"
                   >
-                    {copy.reportButton}
-                  </Button>
-                </div>
-              </figcaption>
-            </figure>
-          ))}
+                    {imageEl}
+                  </a>
+                ) : imageEl ? (
+                  <div className="block aspect-[4/3] w-full overflow-hidden bg-bg-subtle">
+                    {imageEl}
+                  </div>
+                ) : null}
+                <figcaption className="flex flex-wrap items-center justify-between gap-[8px] px-[12px] py-[10px] text-[12px] text-fg-secondary">
+                  <div className="flex min-w-0 flex-wrap items-center gap-[6px]">
+                    <span className="truncate font-medium text-fg-primary">
+                      {copy.photoBy(photo.uploader_display_name)}
+                    </span>
+                    {photo.is_primary && (
+                      <Badge variant="default">{copy.primaryBadge}</Badge>
+                    )}
+                    {photo.source === 'owner' && (
+                      <Badge variant="secondary">{copy.ownerBadge}</Badge>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-[6px]">
+                    {isVerifiedOwner && !photo.is_primary && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        data-testid="place-photo-set-primary"
+                        disabled={settingPrimaryId === photo.id}
+                        onClick={() => void handleSetPrimaryPhoto(photo.id)}
+                      >
+                        {settingPrimaryId === photo.id
+                          ? copy.settingPrimaryButton
+                          : copy.setPrimaryButton}
+                      </Button>
+                    )}
+                    {photo.is_own && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={deletingId === photo.id}
+                        onClick={() => void handleDeletePhoto(photo.id)}
+                      >
+                        {deletingId === photo.id
+                          ? copy.deletingButton
+                          : copy.deleteButton}
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => handleOpenReport(photo)}
+                    >
+                      {copy.reportButton}
+                    </Button>
+                  </div>
+                </figcaption>
+              </figure>
+            );
+          })}
         </div>
       )}
 
@@ -1120,47 +1134,52 @@ export default function PlacePhotoGallerySection({
             {copy.myPendingHeading}
           </h3>
           <div className="flex flex-col gap-[10px]">
-            {myPhotos.map((photo) => (
-              <div
-                key={photo.id}
-                className="flex flex-wrap items-center justify-between gap-[10px] rounded-[8px] border-[1px] border-solid border-border-default bg-bg-surface px-[10px] py-[8px]"
-              >
-                <div className="flex items-center gap-[10px]">
-                  <img
-                    src={photo.thumb_url}
-                    alt={placeName}
-                    width={64}
-                    height={48}
-                    loading="lazy"
-                    decoding="async"
-                    className="h-[48px] w-[64px] rounded-[6px] object-cover"
-                  />
-                  <div className="flex flex-col gap-[2px] text-[12px]">
-                    <Badge variant="secondary">
-                      {photo.status === 'rejected'
-                        ? copy.statusRejected
-                        : copy.statusPending}
-                    </Badge>
-                    {photo.moderation_reason && (
-                      <span className="text-fg-secondary">
-                        {photo.moderation_reason}
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={deletingId === photo.id}
-                  onClick={() => void handleDeletePhoto(photo.id)}
+            {myPhotos.map((photo) => {
+              const safeThumbUrl = safeExternalHttpUrl(photo.thumb_url);
+              return (
+                <div
+                  key={photo.id}
+                  className="flex flex-wrap items-center justify-between gap-[10px] rounded-[8px] border-[1px] border-solid border-border-default bg-bg-surface px-[10px] py-[8px]"
                 >
-                  {deletingId === photo.id
-                    ? copy.deletingButton
-                    : copy.deleteButton}
-                </Button>
-              </div>
-            ))}
+                  <div className="flex items-center gap-[10px]">
+                    {safeThumbUrl ? (
+                      <img
+                        src={safeThumbUrl}
+                        alt={placeName}
+                        width={64}
+                        height={48}
+                        loading="lazy"
+                        decoding="async"
+                        className="h-[48px] w-[64px] rounded-[6px] object-cover"
+                      />
+                    ) : null}
+                    <div className="flex flex-col gap-[2px] text-[12px]">
+                      <Badge variant="secondary">
+                        {photo.status === 'rejected'
+                          ? copy.statusRejected
+                          : copy.statusPending}
+                      </Badge>
+                      {photo.moderation_reason && (
+                        <span className="text-fg-secondary">
+                          {photo.moderation_reason}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={deletingId === photo.id}
+                    onClick={() => void handleDeletePhoto(photo.id)}
+                  >
+                    {deletingId === photo.id
+                      ? copy.deletingButton
+                      : copy.deleteButton}
+                  </Button>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
