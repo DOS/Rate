@@ -1571,17 +1571,518 @@ export interface McpToolDefinition {
   annotations: McpToolAnnotations;
 }
 
+const MCP_SCHEMA_STRIPPED_KEYS = new Set([
+  '$schema',
+  'additionalProperties',
+  'propertyNames',
+  '$defs',
+  '$ref',
+  'default',
+]);
+
+function safeOwnKeys(record: Record<string, unknown>): string[] {
+  try {
+    return Object.keys(record);
+  } catch {
+    return [];
+  }
+}
+
+function isSafeSchemaBound(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isFinite(value) &&
+    Math.abs(value) < Number.MAX_SAFE_INTEGER
+  );
+}
+
+function applyTighterMinimum(
+  target: Record<string, unknown>,
+  candidate: number
+): void {
+  if (!isSafeSchemaBound(candidate)) return;
+  const norm = normalizeFiniteNumber(candidate);
+  const existing = safeGetOwn(target, 'minimum');
+  if (isSafeSchemaBound(existing)) {
+    setOwnProperty(target, 'minimum', existing > norm ? existing : norm);
+  } else {
+    setOwnProperty(target, 'minimum', norm);
+  }
+}
+
+function applyTighterMaximum(
+  target: Record<string, unknown>,
+  candidate: number
+): void {
+  if (!isSafeSchemaBound(candidate)) return;
+  const norm = normalizeFiniteNumber(candidate);
+  const existing = safeGetOwn(target, 'maximum');
+  if (isSafeSchemaBound(existing)) {
+    setOwnProperty(target, 'maximum', existing < norm ? existing : norm);
+  } else {
+    setOwnProperty(target, 'maximum', norm);
+  }
+}
+
+function isNullOnlySchemaBranch(branch: Record<string, unknown>): boolean {
+  return branch.type === 'null';
+}
+
+function isPureStringEnumBranch(
+  branch: Record<string, unknown>
+): branch is { type: 'string'; enum: string[] } {
+  const keys = safeOwnKeys(branch);
+  return (
+    keys.length === 2 &&
+    branch.type === 'string' &&
+    safeIsArray(branch.enum) &&
+    branch.enum.every((item) => typeof item === 'string')
+  );
+}
+
+function isPureNumericLiteralBranch(
+  branch: Record<string, unknown>
+): branch is { type: 'integer' | 'number'; minimum: number; maximum: number } {
+  const keys = safeOwnKeys(branch);
+  return (
+    keys.length === 3 &&
+    (branch.type === 'integer' || branch.type === 'number') &&
+    typeof branch.minimum === 'number' &&
+    typeof branch.maximum === 'number' &&
+    Object.is(branch.minimum, branch.maximum)
+  );
+}
+
+function mergeCompatibleUnionBranches(
+  branches: Record<string, unknown>[]
+): Record<string, unknown>[] {
+  const merged: Record<string, unknown>[] = [];
+  let stringEnumBranch: { type: 'string'; enum: string[] } | null = null;
+  let numericRangeBranch: {
+    type: 'integer' | 'number';
+    minimum: number;
+    maximum: number;
+  } | null = null;
+
+  for (let i = 0; i < branches.length; i += 1) {
+    const branch = branches[i]!;
+    if (isPureStringEnumBranch(branch)) {
+      if (stringEnumBranch) {
+        for (let j = 0; j < branch.enum.length; j += 1) {
+          const candidate = branch.enum[j]!;
+          if (!stringEnumBranch.enum.includes(candidate)) {
+            stringEnumBranch.enum.push(candidate);
+          }
+        }
+      } else {
+        const deduped: string[] = [];
+        for (let j = 0; j < branch.enum.length; j += 1) {
+          const candidate = branch.enum[j]!;
+          if (!deduped.includes(candidate)) {
+            deduped.push(candidate);
+          }
+        }
+        stringEnumBranch = { type: 'string', enum: deduped };
+        merged.push(stringEnumBranch);
+      }
+      continue;
+    }
+
+    if (isPureNumericLiteralBranch(branch)) {
+      const value = normalizeFiniteNumber(branch.minimum);
+      if (numericRangeBranch) {
+        if (branch.type === 'number') {
+          numericRangeBranch.type = 'number';
+        }
+        if (value < numericRangeBranch.minimum) {
+          numericRangeBranch.minimum = value;
+        }
+        if (value > numericRangeBranch.maximum) {
+          numericRangeBranch.maximum = value;
+        }
+      } else {
+        numericRangeBranch = {
+          type: branch.type,
+          minimum: value,
+          maximum: value,
+        };
+        merged.push(numericRangeBranch);
+      }
+      continue;
+    }
+
+    merged.push(branch);
+  }
+
+  return merged;
+}
+
+/**
+ * Recursively sanitize an exported JSON Schema node so every MCP tool
+ * inputSchema conforms to the OpenAPI 3.0 / Google Gemini FunctionDeclaration
+ * subset while server-side Zod `.strictObject()` validation remains unchanged.
+ */
+export function sanitizeMcpInputJsonSchema(node: unknown, depth = 0): unknown {
+  if (depth > MAX_DEEP_SANITIZE_DEPTH) {
+    return {};
+  }
+  if (safeIsArray(node)) {
+    return denseArrayElements(node).map((item) =>
+      sanitizeMcpInputJsonSchema(item, depth + 1)
+    );
+  }
+  if (!isPlainRecord(node)) {
+    return node;
+  }
+
+  const out: Record<string, unknown> = {};
+  const keys = safeOwnKeys(node);
+  const syntheticUnionBranches: Record<string, unknown>[] = [];
+
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (isUnsafeObjectKey(key) || MCP_SCHEMA_STRIPPED_KEYS.has(key)) {
+      continue;
+    }
+    if (
+      key === 'exclusiveMinimum' ||
+      key === 'exclusiveMaximum' ||
+      key === 'const' ||
+      key === 'anyOf' ||
+      key === 'oneOf' ||
+      key === 'type' ||
+      key === 'enum' ||
+      key === 'minimum' ||
+      key === 'maximum'
+    ) {
+      continue;
+    }
+
+    const val = safeGetOwn(node, key);
+    if (val === undefined) continue;
+
+    if (key === 'properties') {
+      if (isPlainRecord(val)) {
+        const cleanProperties: Record<string, unknown> = {};
+        const propKeys = safeOwnKeys(val);
+        for (let j = 0; j < propKeys.length; j += 1) {
+          const propKey = propKeys[j]!;
+          if (isUnsafeObjectKey(propKey)) continue;
+          const propSchema = safeGetOwn(val, propKey);
+          if (propSchema === undefined) continue;
+          setOwnProperty(
+            cleanProperties,
+            propKey,
+            sanitizeMcpInputJsonSchema(propSchema, depth + 1)
+          );
+        }
+        setOwnProperty(out, 'properties', cleanProperties);
+      }
+      continue;
+    }
+
+    if (key === 'items') {
+      if (isPlainRecord(val)) {
+        setOwnProperty(
+          out,
+          'items',
+          sanitizeMcpInputJsonSchema(val, depth + 1)
+        );
+      } else if (safeIsArray(val)) {
+        const denseItems = denseArrayElements(val);
+        const firstSchema = denseItems.find((item) => isPlainRecord(item));
+        setOwnProperty(
+          out,
+          'items',
+          firstSchema !== undefined
+            ? sanitizeMcpInputJsonSchema(firstSchema, depth + 1)
+            : {}
+        );
+      }
+      continue;
+    }
+
+    if (key === 'required') {
+      if (safeIsArray(val)) {
+        const denseRequired = denseArrayElements(val);
+        const seen = new Set<string>();
+        const reqKeys: string[] = [];
+        for (let j = 0; j < denseRequired.length; j += 1) {
+          const item = denseRequired[j];
+          if (
+            typeof item === 'string' &&
+            !isUnsafeObjectKey(item) &&
+            !seen.has(item)
+          ) {
+            seen.add(item);
+            reqKeys.push(item);
+          }
+        }
+        if (reqKeys.length > 0) {
+          setOwnProperty(out, 'required', reqKeys);
+        }
+      }
+      continue;
+    }
+
+    setOwnProperty(out, key, sanitizeMcpInputJsonSchema(val, depth + 1));
+  }
+
+  // Copy finite, non-sentinel inclusive bounds early (normalized for -0) so
+  // outer sentinels never shadow valid inner bounds during union flattening.
+  const rawMin = safeGetOwn(node, 'minimum');
+  if (isSafeSchemaBound(rawMin)) {
+    setOwnProperty(out, 'minimum', normalizeFiniteNumber(rawMin));
+  }
+  const rawMax = safeGetOwn(node, 'maximum');
+  if (isSafeSchemaBound(rawMax)) {
+    setOwnProperty(out, 'maximum', normalizeFiniteNumber(rawMax));
+  }
+
+  // Normalize `type` (handle draft-2020-12 type arrays like `["string", "null"]`
+  // and `["null"]`, deduplicating repeated types).
+  const rawType = safeGetOwn(node, 'type');
+  if (typeof rawType === 'string') {
+    setOwnProperty(out, 'type', rawType);
+  } else if (safeIsArray(rawType)) {
+    const denseTypes = denseArrayElements(rawType);
+    const seenTypes = new Set<string>();
+    const nonNullTypes: string[] = [];
+    let sawNullType = false;
+    for (let i = 0; i < denseTypes.length; i += 1) {
+      const entry = denseTypes[i];
+      if (typeof entry !== 'string') continue;
+      if (entry === 'null') {
+        sawNullType = true;
+        continue;
+      }
+      if (!seenTypes.has(entry)) {
+        seenTypes.add(entry);
+        nonNullTypes.push(entry);
+      }
+    }
+    if (nonNullTypes.length === 1) {
+      setOwnProperty(out, 'type', nonNullTypes[0]);
+    } else if (nonNullTypes.length > 1) {
+      for (let i = 0; i < nonNullTypes.length; i += 1) {
+        syntheticUnionBranches.push({ type: nonNullTypes[i]! });
+      }
+    } else if (sawNullType) {
+      setOwnProperty(out, 'type', 'null');
+    }
+  }
+
+  // Normalize `enum`: Gemini's OpenAPI 3.0 Schema only allows string enums.
+  // Fold numeric enum values into inclusive bounds (or typed union branches for
+  // mixed enums) so non-string `enum` arrays are never emitted.
+  const rawEnum = safeGetOwn(node, 'enum');
+  if (safeIsArray(rawEnum)) {
+    const denseEnum = denseArrayElements(rawEnum);
+    const stringVals: string[] = [];
+    const numericVals: number[] = [];
+    let hasBoolean = false;
+    for (let i = 0; i < denseEnum.length; i += 1) {
+      const entry = denseEnum[i];
+      if (typeof entry === 'string') {
+        if (!stringVals.includes(entry)) stringVals.push(entry);
+      } else if (typeof entry === 'number' && Number.isFinite(entry)) {
+        numericVals.push(normalizeFiniteNumber(entry));
+      } else if (typeof entry === 'boolean') {
+        hasBoolean = true;
+      }
+    }
+
+    const activeTypeGroups =
+      (stringVals.length > 0 ? 1 : 0) +
+      (numericVals.length > 0 ? 1 : 0) +
+      (hasBoolean ? 1 : 0);
+
+    if (activeTypeGroups === 1) {
+      if (stringVals.length > 0) {
+        if (out.type === undefined) {
+          setOwnProperty(out, 'type', 'string');
+        }
+        if (out.type === 'string') {
+          setOwnProperty(out, 'enum', stringVals);
+        }
+      } else if (numericVals.length > 0) {
+        let minNum = numericVals[0]!;
+        let maxNum = numericVals[0]!;
+        let allIntegers = true;
+        for (let i = 0; i < numericVals.length; i += 1) {
+          const val = numericVals[i]!;
+          if (val < minNum) minNum = val;
+          if (val > maxNum) maxNum = val;
+          if (!Number.isInteger(val)) allIntegers = false;
+        }
+        if (out.type === undefined || (out.type === 'number' && allIntegers)) {
+          setOwnProperty(out, 'type', allIntegers ? 'integer' : 'number');
+        }
+        applyTighterMinimum(out, minNum);
+        applyTighterMaximum(out, maxNum);
+      } else if (hasBoolean && out.type === undefined) {
+        setOwnProperty(out, 'type', 'boolean');
+      }
+    } else if (activeTypeGroups > 1) {
+      if (stringVals.length > 0) {
+        syntheticUnionBranches.push({ type: 'string', enum: stringVals });
+      }
+      if (numericVals.length > 0) {
+        let minNum = numericVals[0]!;
+        let maxNum = numericVals[0]!;
+        let allIntegers = true;
+        for (let i = 0; i < numericVals.length; i += 1) {
+          const val = numericVals[i]!;
+          if (val < minNum) minNum = val;
+          if (val > maxNum) maxNum = val;
+          if (!Number.isInteger(val)) allIntegers = false;
+        }
+        const numBranch: Record<string, unknown> = {
+          type: allIntegers ? 'integer' : 'number',
+        };
+        applyTighterMinimum(numBranch, minNum);
+        applyTighterMaximum(numBranch, maxNum);
+        syntheticUnionBranches.push(numBranch);
+      }
+      if (hasBoolean) {
+        syntheticUnionBranches.push({ type: 'boolean' });
+      }
+    }
+  }
+
+  // Convert `const` cleanly without emitting non-string enums.
+  if (Object.prototype.hasOwnProperty.call(node, 'const')) {
+    const constVal = safeGetOwn(node, 'const');
+    if (typeof constVal === 'string') {
+      if (out.type === undefined) {
+        setOwnProperty(out, 'type', 'string');
+      }
+      if (out.type === 'string' && out.enum === undefined) {
+        setOwnProperty(out, 'enum', [constVal]);
+      }
+    } else if (typeof constVal === 'number' && Number.isFinite(constVal)) {
+      const norm = normalizeFiniteNumber(constVal);
+      if (
+        out.type === undefined ||
+        (out.type === 'number' && Number.isInteger(norm))
+      ) {
+        setOwnProperty(
+          out,
+          'type',
+          Number.isInteger(norm) ? 'integer' : 'number'
+        );
+      }
+      applyTighterMinimum(out, norm);
+      applyTighterMaximum(out, norm);
+    } else if (typeof constVal === 'boolean') {
+      if (out.type === undefined) {
+        setOwnProperty(out, 'type', 'boolean');
+      }
+    } else if (constVal === null && out.type === undefined) {
+      setOwnProperty(out, 'type', 'null');
+    }
+  }
+
+  // Normalize `anyOf` and `oneOf` (strip null-only nullable branches, merge
+  // compatible string-enum / numeric-literal branches, and flatten a single
+  // remaining branch).
+  const rawUnionBranches: unknown[] = [];
+  const rawAnyOf = safeGetOwn(node, 'anyOf');
+  const rawOneOf = safeGetOwn(node, 'oneOf');
+  if (safeIsArray(rawAnyOf)) {
+    const denseAnyOf = denseArrayElements(rawAnyOf);
+    for (let i = 0; i < denseAnyOf.length; i += 1) {
+      rawUnionBranches.push(denseAnyOf[i]);
+    }
+  }
+  if (safeIsArray(rawOneOf)) {
+    const denseOneOf = denseArrayElements(rawOneOf);
+    for (let i = 0; i < denseOneOf.length; i += 1) {
+      rawUnionBranches.push(denseOneOf[i]);
+    }
+  }
+  if (rawUnionBranches.length === 0 && syntheticUnionBranches.length > 0) {
+    for (let i = 0; i < syntheticUnionBranches.length; i += 1) {
+      rawUnionBranches.push(syntheticUnionBranches[i]);
+    }
+  }
+
+  if (rawUnionBranches.length > 0) {
+    const sanitizedBranches: Record<string, unknown>[] = [];
+    for (let i = 0; i < rawUnionBranches.length; i += 1) {
+      const sanitizedBranch = sanitizeMcpInputJsonSchema(
+        rawUnionBranches[i],
+        depth + 1
+      );
+      if (isPlainRecord(sanitizedBranch)) {
+        sanitizedBranches.push(sanitizedBranch);
+      }
+    }
+    const nonNullBranches = sanitizedBranches.filter(
+      (branch) => !isNullOnlySchemaBranch(branch)
+    );
+    const activeBranches =
+      nonNullBranches.length > 0 ? nonNullBranches : sanitizedBranches;
+    const mergedBranches = mergeCompatibleUnionBranches(activeBranches);
+
+    if (mergedBranches.length === 1) {
+      const single = mergedBranches[0]!;
+      const singleKeys = safeOwnKeys(single);
+      for (let i = 0; i < singleKeys.length; i += 1) {
+        const singleKey = singleKeys[i]!;
+        if (isUnsafeObjectKey(singleKey)) continue;
+        if (!Object.prototype.hasOwnProperty.call(out, singleKey)) {
+          setOwnProperty(out, singleKey, safeGetOwn(single, singleKey));
+        }
+      }
+    } else if (mergedBranches.length > 1) {
+      setOwnProperty(out, 'anyOf', mergedBranches);
+    }
+  }
+
+  // Convert numeric exclusiveMinimum / exclusiveMaximum into inclusive bounds,
+  // ignoring sentinel bounds (+/-9007199254740991) before integer adjustment.
+  const resolvedType = typeof out.type === 'string' ? out.type : undefined;
+  const rawExclMin = safeGetOwn(node, 'exclusiveMinimum');
+  if (isSafeSchemaBound(rawExclMin)) {
+    const convertedMin =
+      resolvedType === 'integer' ? Math.floor(rawExclMin) + 1 : rawExclMin;
+    applyTighterMinimum(out, convertedMin);
+  }
+
+  const rawExclMax = safeGetOwn(node, 'exclusiveMaximum');
+  if (isSafeSchemaBound(rawExclMax)) {
+    const convertedMax =
+      resolvedType === 'integer' ? Math.ceil(rawExclMax) - 1 : rawExclMax;
+    applyTighterMaximum(out, convertedMax);
+  }
+
+  // Ensure every object schema has `properties` and every array schema has `items`.
+  if (out.type === 'object' && !isPlainRecord(out.properties)) {
+    setOwnProperty(out, 'properties', {});
+  }
+  if (out.type === 'array' && !isPlainRecord(out.items)) {
+    setOwnProperty(out, 'items', {});
+  }
+
+  return out;
+}
+
 function exportToolInputJsonSchema(schema: z.ZodType): Record<string, unknown> {
   const raw = z.toJSONSchema(schema, {
     io: 'input',
     target: 'draft-2020-12',
     unrepresentable: 'any',
   }) as Record<string, unknown>;
-  return {
-    ...raw,
-    type: 'object',
-    additionalProperties: false,
-  };
+  const sanitized = sanitizeMcpInputJsonSchema(raw);
+  const root = isPlainRecord(sanitized) ? sanitized : {};
+  if (root.type !== 'object') {
+    setOwnProperty(root, 'type', 'object');
+  }
+  if (!isPlainRecord(root.properties)) {
+    setOwnProperty(root, 'properties', {});
+  }
+  return root;
 }
 
 const READ_ONLY_ANNOTATIONS = (title: string): McpToolAnnotations => ({
