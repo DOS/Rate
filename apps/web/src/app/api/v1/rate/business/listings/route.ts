@@ -21,76 +21,95 @@ import {
 
 const log = createLogger('api.business.listings');
 const METHODS = 'GET, POST, PATCH, OPTIONS';
+const FALLBACK_NO_STORE_HEADERS: Record<string, string> = Object.freeze({
+  'Cache-Control': 'private, no-store',
+  Vary: 'Origin',
+});
+
+function ensurePrivateNoStore(response: NextResponse): NextResponse {
+  response.headers.set('Cache-Control', 'private, no-store');
+  return response;
+}
 
 export async function OPTIONS(request: NextRequest) {
-  const { headers, origin, originAllowed } = buildBusinessApiResponseHeaders(
-    request,
-    METHODS
-  );
-  if (origin !== null && !originAllowed) {
+  let headers: Record<string, string> = FALLBACK_NO_STORE_HEADERS;
+  try {
+    const cors = buildBusinessApiResponseHeaders(request, METHODS);
+    headers = cors.headers;
+    if (cors.origin !== null && !cors.originAllowed) {
+      return NextResponse.json(
+        { ok: false, error: 'Origin not allowed', code: 'ORIGIN_NOT_ALLOWED' },
+        { status: 403, headers }
+      );
+    }
+    return new NextResponse(null, { status: 204, headers });
+  } catch (error) {
+    log.error('unexpected error handling business listings OPTIONS', {
+      error: serializeError(error),
+    });
     return NextResponse.json(
-      { ok: false, error: 'Origin not allowed', code: 'ORIGIN_NOT_ALLOWED' },
-      { status: 403, headers }
+      { ok: false, error: 'Internal server error', code: 'INTERNAL_ERROR' },
+      { status: 500, headers }
     );
   }
-  return new NextResponse(null, { status: 204, headers });
 }
 
 export async function GET(request: NextRequest) {
-  const { headers } = buildBusinessApiResponseHeaders(request, METHODS);
+  let headers: Record<string, string> = FALLBACK_NO_STORE_HEADERS;
+  try {
+    headers = buildBusinessApiResponseHeaders(request, METHODS).headers;
 
-  const auth = await authenticateBusinessUser(
-    request,
-    'list business listings',
-    headers
-  );
-  if (!auth.ok) {
-    return auth.response;
-  }
-
-  const sp = request.nextUrl.searchParams;
-  const businessId = sp.get('business_id')?.trim() ?? '';
-  if (!businessId) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error: 'business_id query parameter is required',
-        code: 'INVALID_BUSINESS_ID',
-      },
-      { status: 400, headers }
+    const auth = await authenticateBusinessUser(
+      request,
+      'list business listings',
+      headers
     );
-  }
+    if (!auth.ok) {
+      return ensurePrivateNoStore(auth.response);
+    }
 
-  const rawStatus = sp.get('status')?.trim() ?? '';
-  let statusFilter: BusinessListingStatus | null = null;
-  if (rawStatus) {
-    if (!isBusinessListingStatus(rawStatus)) {
+    const sp = request.nextUrl.searchParams;
+    const businessId = sp.get('business_id')?.trim() ?? '';
+    if (!businessId) {
       return NextResponse.json(
         {
           ok: false,
-          error:
-            'Invalid status filter. Must be draft, pending_review, approved, rejected, or archived.',
-          code: 'INVALID_STATUS',
+          error: 'business_id query parameter is required',
+          code: 'INVALID_BUSINESS_ID',
         },
         { status: 400, headers }
       );
     }
-    statusFilter = rawStatus;
-  }
 
-  const adminClient = getBusinessesAdminClient();
-  if (!adminClient) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error: 'Business listings service is not configured yet.',
-        code: 'schema_unavailable',
-      },
-      { status: 503, headers }
-    );
-  }
+    const rawStatus = sp.get('status')?.trim() ?? '';
+    let statusFilter: BusinessListingStatus | null = null;
+    if (rawStatus) {
+      if (!isBusinessListingStatus(rawStatus)) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              'Invalid status filter. Must be draft, pending_review, approved, rejected, or archived.',
+            code: 'INVALID_STATUS',
+          },
+          { status: 400, headers }
+        );
+      }
+      statusFilter = rawStatus;
+    }
 
-  try {
+    const adminClient = getBusinessesAdminClient();
+    if (!adminClient) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: 'Business listings service is not configured yet.',
+          code: 'schema_unavailable',
+        },
+        { status: 503, headers }
+      );
+    }
+
     const result = await listOwnerBusinessListings(adminClient, auth.userId, {
       businessId,
       status: statusFilter,
@@ -118,61 +137,62 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const { headers, origin, originAllowed } = buildBusinessApiResponseHeaders(
-    request,
-    METHODS
-  );
-  if (origin !== null && !originAllowed) {
-    return NextResponse.json(
-      { ok: false, error: 'Origin not allowed', code: 'ORIGIN_NOT_ALLOWED' },
-      { status: 403, headers }
-    );
-  }
-
-  const auth = await authenticateBusinessUser(
-    request,
-    'create business listing',
-    headers
-  );
-  if (!auth.ok) {
-    return auth.response;
-  }
-
-  const limit = checkBusinessListingMutationRateLimit(auth.userId);
-  if (!limit.allowed) {
-    return rateLimitExceededResponse(
-      'Too many listing requests. Please wait before trying again.',
-      headers,
-      limit.retryAfterSeconds
-    );
-  }
-
-  const bodyResult = await readBoundedJsonBody(request, 16_384);
-  if (bodyResult.tooLarge) {
-    return payloadTooLargeResponse(headers);
-  }
-
-  const payload = bodyResult.value;
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    return NextResponse.json(
-      { ok: false, error: 'Invalid request body', code: 'INVALID_BODY' },
-      { status: 400, headers }
-    );
-  }
-
-  const adminClient = getBusinessesAdminClient();
-  if (!adminClient) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error: 'Business listings service is not configured yet.',
-        code: 'schema_unavailable',
-      },
-      { status: 503, headers }
-    );
-  }
-
+  let headers: Record<string, string> = FALLBACK_NO_STORE_HEADERS;
   try {
+    const cors = buildBusinessApiResponseHeaders(request, METHODS);
+    headers = cors.headers;
+    if (cors.origin !== null && !cors.originAllowed) {
+      return NextResponse.json(
+        { ok: false, error: 'Origin not allowed', code: 'ORIGIN_NOT_ALLOWED' },
+        { status: 403, headers }
+      );
+    }
+
+    const auth = await authenticateBusinessUser(
+      request,
+      'create business listing',
+      headers
+    );
+    if (!auth.ok) {
+      return ensurePrivateNoStore(auth.response);
+    }
+
+    const limit = checkBusinessListingMutationRateLimit(auth.userId);
+    if (!limit.allowed) {
+      return ensurePrivateNoStore(
+        rateLimitExceededResponse(
+          'Too many listing requests. Please wait before trying again.',
+          headers,
+          limit.retryAfterSeconds
+        )
+      );
+    }
+
+    const bodyResult = await readBoundedJsonBody(request, 16_384);
+    if (bodyResult.tooLarge) {
+      return ensurePrivateNoStore(payloadTooLargeResponse(headers));
+    }
+
+    const payload = bodyResult.value;
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return NextResponse.json(
+        { ok: false, error: 'Invalid request body', code: 'INVALID_BODY' },
+        { status: 400, headers }
+      );
+    }
+
+    const adminClient = getBusinessesAdminClient();
+    if (!adminClient) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: 'Business listings service is not configured yet.',
+          code: 'schema_unavailable',
+        },
+        { status: 503, headers }
+      );
+    }
+
     const rec = payload as Record<string, unknown>;
     const result = await createOwnerBusinessListing(adminClient, auth.userId, {
       business_id: rec.business_id,
@@ -213,61 +233,62 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
-  const { headers, origin, originAllowed } = buildBusinessApiResponseHeaders(
-    request,
-    METHODS
-  );
-  if (origin !== null && !originAllowed) {
-    return NextResponse.json(
-      { ok: false, error: 'Origin not allowed', code: 'ORIGIN_NOT_ALLOWED' },
-      { status: 403, headers }
-    );
-  }
-
-  const auth = await authenticateBusinessUser(
-    request,
-    'update business listing',
-    headers
-  );
-  if (!auth.ok) {
-    return auth.response;
-  }
-
-  const limit = checkBusinessListingMutationRateLimit(auth.userId);
-  if (!limit.allowed) {
-    return rateLimitExceededResponse(
-      'Too many listing updates. Please wait before trying again.',
-      headers,
-      limit.retryAfterSeconds
-    );
-  }
-
-  const bodyResult = await readBoundedJsonBody(request, 16_384);
-  if (bodyResult.tooLarge) {
-    return payloadTooLargeResponse(headers);
-  }
-
-  const payload = bodyResult.value;
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    return NextResponse.json(
-      { ok: false, error: 'Invalid request body', code: 'INVALID_BODY' },
-      { status: 400, headers }
-    );
-  }
-
-  const adminClient = getBusinessesAdminClient();
-  if (!adminClient) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error: 'Business listings service is not configured yet.',
-        code: 'schema_unavailable',
-      },
-      { status: 503, headers }
-    );
-  }
-
+  let headers: Record<string, string> = FALLBACK_NO_STORE_HEADERS;
   try {
+    const cors = buildBusinessApiResponseHeaders(request, METHODS);
+    headers = cors.headers;
+    if (cors.origin !== null && !cors.originAllowed) {
+      return NextResponse.json(
+        { ok: false, error: 'Origin not allowed', code: 'ORIGIN_NOT_ALLOWED' },
+        { status: 403, headers }
+      );
+    }
+
+    const auth = await authenticateBusinessUser(
+      request,
+      'update business listing',
+      headers
+    );
+    if (!auth.ok) {
+      return ensurePrivateNoStore(auth.response);
+    }
+
+    const limit = checkBusinessListingMutationRateLimit(auth.userId);
+    if (!limit.allowed) {
+      return ensurePrivateNoStore(
+        rateLimitExceededResponse(
+          'Too many listing updates. Please wait before trying again.',
+          headers,
+          limit.retryAfterSeconds
+        )
+      );
+    }
+
+    const bodyResult = await readBoundedJsonBody(request, 16_384);
+    if (bodyResult.tooLarge) {
+      return ensurePrivateNoStore(payloadTooLargeResponse(headers));
+    }
+
+    const payload = bodyResult.value;
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return NextResponse.json(
+        { ok: false, error: 'Invalid request body', code: 'INVALID_BODY' },
+        { status: 400, headers }
+      );
+    }
+
+    const adminClient = getBusinessesAdminClient();
+    if (!adminClient) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: 'Business listings service is not configured yet.',
+          code: 'schema_unavailable',
+        },
+        { status: 503, headers }
+      );
+    }
+
     const rec = payload as Record<string, unknown>;
     const result = await updateOwnerBusinessListing(adminClient, auth.userId, {
       listing_id: rec.listing_id,

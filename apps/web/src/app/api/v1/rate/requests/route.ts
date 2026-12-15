@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { createLogger, serializeError } from '@/lib/logger';
 import {
   PUBLIC_API_CORS_HEADERS,
   jsonApiError,
@@ -13,6 +14,8 @@ import {
   listReviewRequests,
   normalizeRequestSort,
 } from '@/server/rate/review-requests';
+
+const log = createLogger('api.requests');
 
 const REQUESTS_CORS_HEADERS: Record<string, string> = {
   ...PUBLIC_API_CORS_HEADERS,
@@ -33,6 +36,11 @@ const NO_STORE_HEADERS: Record<string, string> = {
   ...REQUESTS_CORS_HEADERS,
   'Cache-Control': 'private, no-store',
 };
+
+function ensurePrivateNoStore(response: NextResponse): NextResponse {
+  response.headers.set('Cache-Control', 'private, no-store');
+  return response;
+}
 
 export function OPTIONS() {
   return new NextResponse(null, {
@@ -77,50 +85,67 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const auth = await authenticateReviewRequestUser(
-    request,
-    'create a review request',
-    NO_STORE_HEADERS
-  );
-  if (!auth.ok) {
-    return auth.response;
-  }
-
-  const limit = checkReviewRequestCreateRateLimit(auth.userId);
-  if (!limit.allowed) {
-    return rateLimitExceededResponse(
-      'Too many review requests. Please wait before submitting again.',
-      NO_STORE_HEADERS,
-      limit.retryAfterSeconds
+  try {
+    const auth = await authenticateReviewRequestUser(
+      request,
+      'create a review request',
+      NO_STORE_HEADERS
     );
-  }
+    if (!auth.ok) {
+      return ensurePrivateNoStore(auth.response);
+    }
 
-  const parsedBody = await readBoundedJsonBody(request, 16_384);
-  if (parsedBody.tooLarge) {
-    return payloadTooLargeResponse(NO_STORE_HEADERS);
-  }
-  if (parsedBody.value === null) {
-    return jsonApiError(400, 'Invalid JSON body.', undefined, NO_STORE_HEADERS);
-  }
+    const limit = checkReviewRequestCreateRateLimit(auth.userId);
+    if (!limit.allowed) {
+      return ensurePrivateNoStore(
+        rateLimitExceededResponse(
+          'Too many review requests. Please wait before submitting again.',
+          NO_STORE_HEADERS,
+          limit.retryAfterSeconds
+        )
+      );
+    }
 
-  const result = await createReviewRequest(
-    { userId: auth.userId, email: auth.email, user: auth.user },
-    parsedBody.value
-  );
+    const parsedBody = await readBoundedJsonBody(request, 16_384);
+    if (parsedBody.tooLarge) {
+      return ensurePrivateNoStore(payloadTooLargeResponse(NO_STORE_HEADERS));
+    }
+    if (parsedBody.value === null) {
+      return jsonApiError(
+        400,
+        'Invalid JSON body.',
+        undefined,
+        NO_STORE_HEADERS
+      );
+    }
 
-  if (!result.ok) {
+    const result = await createReviewRequest(
+      { userId: auth.userId, email: auth.email, user: auth.user },
+      parsedBody.value
+    );
+
+    if (!result.ok) {
+      return NextResponse.json(
+        { ok: false, code: result.code, error: result.error },
+        { status: result.status, headers: NO_STORE_HEADERS }
+      );
+    }
+
     return NextResponse.json(
-      { ok: false, code: result.code, error: result.error },
-      { status: result.status, headers: NO_STORE_HEADERS }
+      {
+        ok: true,
+        request: result.request,
+        watching: result.watching,
+      },
+      { status: 201, headers: NO_STORE_HEADERS }
+    );
+  } catch (error) {
+    log.error('unexpected error creating review request', {
+      error: serializeError(error),
+    });
+    return NextResponse.json(
+      { ok: false, error: 'Internal server error', code: 'INTERNAL_ERROR' },
+      { status: 500, headers: NO_STORE_HEADERS }
     );
   }
-
-  return NextResponse.json(
-    {
-      ok: true,
-      request: result.request,
-      watching: result.watching,
-    },
-    { status: 201, headers: NO_STORE_HEADERS }
-  );
 }
