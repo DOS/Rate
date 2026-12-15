@@ -8,6 +8,9 @@ import {
 
 export const dynamic = 'force-static';
 
+const CANONICAL_MCP_ORIGIN = 'https://mcp.rate.vn';
+const CANONICAL_API_V1_BASE_URL = 'https://api.rate.vn/v1';
+
 const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const CONTROL_CHAR_RE = /\p{Cc}/u;
 const HAS_LONE_SURROGATE_RE =
@@ -67,19 +70,25 @@ function buildRateAgentCard() {
           required: false,
           params: {
             protocol: 'streamable-http',
-            endpointUrl: `${CANONICAL_RATE_ORIGIN}/api/mcp`,
+            endpointUrl: CANONICAL_MCP_ORIGIN,
+            compatibleAliases: [
+              `${CANONICAL_RATE_ORIGIN}/mcp`,
+              `${CANONICAL_RATE_ORIGIN}/api/mcp`,
+            ],
             descriptorUrl: `${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
             readOnly: true,
           },
         },
         {
-          uri: `${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
+          uri: `${CANONICAL_API_V1_BASE_URL}/openapi.json`,
           description:
             'Read-only Rate.vn REST OpenAPI v1 specification and RFC 9727 API Catalog.',
           required: false,
           params: {
-            baseUrl: `${CANONICAL_RATE_ORIGIN}/api/v1/rate`,
-            openApiUrl: `${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
+            baseUrl: CANONICAL_API_V1_BASE_URL,
+            compatibleBaseUrlAlias: `${CANONICAL_RATE_ORIGIN}/api/v1/rate`,
+            openApiUrl: `${CANONICAL_API_V1_BASE_URL}/openapi.json`,
+            compatibleOpenApiAlias: `${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
             apiCatalogUrl: `${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`,
             readOnly: true,
           },

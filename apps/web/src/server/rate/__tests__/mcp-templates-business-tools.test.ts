@@ -1207,14 +1207,47 @@ async function main() {
   // 7. Discovery manifest parity (/.well-known/mcp.json, /llms.txt, /llms-full.txt)
   const wellKnownRes = await getWellKnownMcpRoute();
   assert.equal(wellKnownRes.status, 200);
-  const wellKnownJson = (await wellKnownRes.json()) as {
+  const wellKnownJson = (await wellKnownRes.json()) as Record<
+    string,
+    unknown
+  > & {
+    url: string;
+    endpoints: { mcp: string; aliases?: string[]; transport: string };
+    openApiUrl: string;
+    openApiAliases?: string[];
     tools: Array<{ name: string }>;
     resourceTemplates: Array<{ uriTemplate: string }>;
   };
+  const baseDescriptor = buildRateWellKnownMcpDescriptor();
+  assert.equal(wellKnownJson.url, 'https://mcp.rate.vn');
+  assert.equal(wellKnownJson.endpoints.mcp, 'https://mcp.rate.vn');
+  assert.deepEqual(wellKnownJson.endpoints.aliases, [
+    'https://rate.vn/mcp',
+    'https://rate.vn/api/mcp',
+  ]);
+  assert.equal(wellKnownJson.openApiUrl, 'https://api.rate.vn/v1/openapi.json');
+  assert.deepEqual(wellKnownJson.openApiAliases, [
+    'https://rate.vn/api/v1/rate/openapi.json',
+  ]);
   assert.deepEqual(
-    wellKnownJson,
-    buildRateWellKnownMcpDescriptor(),
-    '/.well-known/mcp.json route must match buildRateWellKnownMcpDescriptor()'
+    wellKnownJson.tools,
+    baseDescriptor.tools,
+    '/.well-known/mcp.json tools must stay in parity with buildRateWellKnownMcpDescriptor()'
+  );
+  assert.deepEqual(
+    wellKnownJson.resources,
+    baseDescriptor.resources,
+    '/.well-known/mcp.json resources must stay in parity with buildRateWellKnownMcpDescriptor()'
+  );
+  assert.deepEqual(
+    wellKnownJson.resourceTemplates,
+    baseDescriptor.resourceTemplates,
+    '/.well-known/mcp.json resourceTemplates must stay in parity with buildRateWellKnownMcpDescriptor()'
+  );
+  assert.deepEqual(
+    wellKnownJson.prompts,
+    baseDescriptor.prompts,
+    '/.well-known/mcp.json prompts must stay in parity with buildRateWellKnownMcpDescriptor()'
   );
   assert.equal(wellKnownJson.tools.length, 16);
   assert.deepEqual(

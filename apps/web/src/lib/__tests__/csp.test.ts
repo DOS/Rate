@@ -500,16 +500,39 @@ async function main() {
     'next/dist/build/analysis/get-page-static-info' as string
   )) as {
     getMiddlewareMatchers: (
-      matchers: string[],
+      matchers: Array<
+        | string
+        | {
+            source: string;
+            has?: Array<{ type: string; key?: string; value?: string }>;
+          }
+      >,
       options: { i18n?: undefined }
-    ) => Array<{ regexp: string }>;
+    ) => Array<{
+      regexp: string;
+      has?: Array<{ type: string; key?: string; value?: string }>;
+    }>;
   };
   const { config: proxyConfig } = await import('../../proxy');
   // Next.js evaluates middleware matchers without /i (getMiddlewareRouteMatcher),
   // whereas routes-manifest.json headers run with caseSensitive: false (#1807).
-  const proxied = getMiddlewareMatchers(proxyConfig.matcher, {
+  const compiledProxied = getMiddlewareMatchers(proxyConfig.matcher, {
     i18n: undefined,
-  }).map((m) => new RegExp(m.regexp));
+  }).map((m) => ({
+    regex: new RegExp(m.regexp),
+    has: m.has,
+  }));
+  const matchesMainHostProxy = (p: string) =>
+    compiledProxied.some(({ regex, has }) => {
+      if (!regex.test(p)) return false;
+      if (!has || has.length === 0) return true;
+      return has.every(
+        (condition) =>
+          condition.type === 'host' &&
+          Boolean(condition.value) &&
+          new RegExp(`^${condition.value}$`).test('rate.vn')
+      );
+    });
   for (const p of [
     '/',
     '/smartphones',
@@ -549,7 +572,7 @@ async function main() {
     '/unknown/asset.js',
     '/en/foo.png',
   ]) {
-    const byProxy = proxied.some((re) => re.test(p));
+    const byProxy = matchesMainHostProxy(p);
     assert.notEqual(
       configPaths.test(p),
       byProxy,

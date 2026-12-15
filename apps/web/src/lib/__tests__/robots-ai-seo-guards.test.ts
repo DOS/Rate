@@ -18,6 +18,7 @@ const EXPECTED_ALLOW_PATHS = [
   '/.well-known/ai-plugin.json',
   '/.well-known/api-catalog',
   '/.well-known/security.txt',
+  '/mcp',
   '/api/mcp',
   '/api/v1/rate/openapi.json',
   '/manifest.webmanifest',
@@ -233,6 +234,10 @@ async function main(): Promise<void> {
       assert.ok(
         allowedList.includes('/.well-known/ai-plugin.json'),
         '/.well-known/ai-plugin.json must be explicitly allowed in robots.txt'
+      );
+      assert.ok(
+        allowedList.includes('/mcp'),
+        '/mcp alias must be explicitly allowed in robots.txt alongside /api/mcp'
       );
     }
 

@@ -243,7 +243,7 @@ describe('Well-known agent discovery manifests (DOS/Rate#3761)', () => {
       (ext) => ext.uri === `${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`
     );
     const openApiExt = card.capabilities.extensions.find(
-      (ext) => ext.uri === `${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`
+      (ext) => ext.uri === 'https://api.rate.vn/v1/openapi.json'
     );
     const markdownExt = card.capabilities.extensions.find(
       (ext) => ext.uri === `${CANONICAL_RATE_ORIGIN}/llms.txt`
@@ -255,10 +255,27 @@ describe('Well-known agent discovery manifests (DOS/Rate#3761)', () => {
     );
     assert.ok(mcpExt, 'extensions must advertise MCP');
     assert.equal(mcpExt.required, false);
-    assert.equal(mcpExt.params.endpointUrl, `${CANONICAL_RATE_ORIGIN}/api/mcp`);
+    assert.equal(mcpExt.params.endpointUrl, 'https://mcp.rate.vn');
+    assert.deepEqual(mcpExt.params.compatibleAliases, [
+      `${CANONICAL_RATE_ORIGIN}/mcp`,
+      `${CANONICAL_RATE_ORIGIN}/api/mcp`,
+    ]);
     assert.equal(mcpExt.params.readOnly, true);
 
     assert.ok(openApiExt, 'extensions must advertise OpenAPI + API catalog');
+    assert.equal(openApiExt.params.baseUrl, 'https://api.rate.vn/v1');
+    assert.equal(
+      openApiExt.params.compatibleBaseUrlAlias,
+      `${CANONICAL_RATE_ORIGIN}/api/v1/rate`
+    );
+    assert.equal(
+      openApiExt.params.openApiUrl,
+      'https://api.rate.vn/v1/openapi.json'
+    );
+    assert.equal(
+      openApiExt.params.compatibleOpenApiAlias,
+      `${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`
+    );
     assert.equal(
       openApiExt.params.apiCatalogUrl,
       `${CANONICAL_RATE_ORIGIN}/.well-known/api-catalog`
@@ -353,10 +370,27 @@ describe('Well-known agent discovery manifests (DOS/Rate#3761)', () => {
         `${CANONICAL_RATE_ORIGIN}/developers`
       )
     );
+    assert.ok(manifest.description_for_model.includes('https://mcp.rate.vn'));
+    assert.ok(
+      manifest.description_for_model.includes('https://api.rate.vn/v1')
+    );
+    assert.ok(
+      manifest.description_for_model.includes(`${CANONICAL_RATE_ORIGIN}/mcp`)
+    );
+    assert.ok(
+      manifest.description_for_model.includes(
+        `${CANONICAL_RATE_ORIGIN}/api/mcp`
+      )
+    );
+    assert.ok(
+      manifest.description_for_model.includes(
+        `${CANONICAL_RATE_ORIGIN}/api/v1/rate`
+      )
+    );
     assert.deepEqual(manifest.auth, { type: 'none' });
     assert.deepEqual(manifest.api, {
       type: 'openapi',
-      url: `${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
+      url: 'https://api.rate.vn/v1/openapi.json',
       is_user_authenticated: false,
     });
     assert.equal(manifest.logo_url, `${CANONICAL_RATE_ORIGIN}/icon.png`);

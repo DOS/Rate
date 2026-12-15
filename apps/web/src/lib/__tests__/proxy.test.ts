@@ -26,9 +26,19 @@ async function main() {
     'next/dist/build/analysis/get-page-static-info' as string
   )) as {
     getMiddlewareMatchers: (
-      matchers: string[],
+      matchers: Array<
+        | string
+        | {
+            source: string;
+            has?: Array<{ type: string; key?: string; value?: string }>;
+          }
+      >,
       options: { i18n?: undefined }
-    ) => Array<{ regexp: string; originalSource: string }>;
+    ) => Array<{
+      regexp: string;
+      originalSource: string;
+      has?: Array<{ type: string; key?: string; value?: string }>;
+    }>;
   };
 
   const { CSP_HEADER } = await import('../csp');
@@ -76,16 +86,31 @@ async function main() {
       delimiter: '/',
     }) as RegExp;
 
-  const middlewareRegexes = getMiddlewareMatchers(proxyConfig.matcher, {
-    i18n: undefined,
-  }).map((m) => new RegExp(m.regexp));
+  const compiledMiddlewareMatchers = getMiddlewareMatchers(
+    proxyConfig.matcher,
+    {
+      i18n: undefined,
+    }
+  ).map((m) => ({
+    regex: new RegExp(m.regexp),
+    has: m.has,
+  }));
   const staticCspRegex = compileCustomRoute(JSON.parse(cspRule[1]!));
   const notFoundRewriteRegex = compileCustomRoute(
     JSON.parse(notFoundRewriteRule[1]!)
   );
 
-  const byMiddleware = (p: string) =>
-    middlewareRegexes.some((re) => re.test(p));
+  const byMiddleware = (p: string, host = 'rate.vn') => {
+    const normalizedHost = host.split(':', 1)[0]!.toLowerCase();
+    return compiledMiddlewareMatchers.some(({ regex, has }) => {
+      if (!regex.test(p)) return false;
+      if (!has || has.length === 0) return true;
+      return has.every((condition) => {
+        if (condition.type !== 'host' || !condition.value) return false;
+        return new RegExp(`^${condition.value}$`).test(normalizedHost);
+      });
+    });
+  };
 
   const dottedDynamicPagePaths = [
     '/merchants/anker.vn',
@@ -1325,6 +1350,7 @@ async function main() {
       '/.well-known/ai-plugin.json',
       '/.well-known/api-catalog',
       '/.well-known/security.txt',
+      '/mcp',
       '/api/mcp',
       '/api/v1/rate/openapi.json',
       '/manifest.webmanifest',
