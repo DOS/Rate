@@ -216,28 +216,93 @@ async function runTests() {
     'LazyLeaderboardHubShell must pass ssrFallback={<LeaderboardHubSsrFacade ... />}'
   );
 
-  // 4b. CSS content-visibility containment with calibrated intrinsic sizing on .hubCard (DOS/Rate#3918).
-  const hubCardBlockMatch = explorerCssSrc.match(/\.hubCard\s*\{[\s\S]*?\}/);
+  // 4b. CSS content-visibility containment scoped to below-the-fold .hubCardDeferred (idx >= 4) inside @media screen (DOS/Rate#3918, #4081).
+  const uncommentedExplorerCss = explorerCssSrc.replace(
+    /\/\*[\s\S]*?\*\//g,
+    ''
+  );
+  const screenMediaBlocks: string[] = [];
+  for (const match of uncommentedExplorerCss.matchAll(
+    /@media\s+screen\s*\{/g
+  )) {
+    const start = match.index ?? 0;
+    const openBrace = uncommentedExplorerCss.indexOf('{', start);
+    if (openBrace === -1) continue;
+    let depth = 0;
+    for (let i = openBrace; i < uncommentedExplorerCss.length; i += 1) {
+      if (uncommentedExplorerCss[i] === '{') depth += 1;
+      else if (uncommentedExplorerCss[i] === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          screenMediaBlocks.push(uncommentedExplorerCss.slice(start, i + 1));
+          break;
+        }
+      }
+    }
+  }
   assert.ok(
-    hubCardBlockMatch,
-    'LeaderboardExplorer.module.css must define .hubCard'
+    screenMediaBlocks.length >= 1,
+    'LeaderboardExplorer.module.css must declare a @media screen containment block'
   );
-  const hubCardBlock = hubCardBlockMatch[0];
+  const screenMediaBlock = screenMediaBlocks.join('\n');
+  let nonScreenExplorerCss = uncommentedExplorerCss;
+  for (const block of screenMediaBlocks) {
+    nonScreenExplorerCss = nonScreenExplorerCss.replace(block, '');
+  }
+  const hubCardDeferredMatch = screenMediaBlock.match(
+    /\.hubCardDeferred\s*\{[\s\S]*?\}/
+  );
+  assert.ok(
+    hubCardDeferredMatch,
+    'LeaderboardExplorer.module.css must define .hubCardDeferred inside @media screen for below-the-fold hub cards'
+  );
+  const hubCardDeferredBlock = hubCardDeferredMatch[0];
   assert.match(
-    hubCardBlock,
+    hubCardDeferredBlock,
     /content-visibility\s*:\s*auto\s*;/,
-    '.hubCard must use content-visibility: auto to skip off-screen layout/paint'
+    '.hubCardDeferred must use content-visibility: auto to skip off-screen layout/paint'
   );
   assert.match(
-    hubCardBlock,
+    hubCardDeferredBlock,
     /contain-intrinsic-size\s*:\s*0\s+\d+px\s*;/,
-    '.hubCard must define contain-intrinsic-size with 0 inline width and calibrated block height'
+    '.hubCardDeferred must define contain-intrinsic-size with 0 inline width and calibrated block height'
   );
   assert.match(
-    hubCardBlock,
+    hubCardDeferredBlock,
     /contain-intrinsic-block-size\s*:\s*auto\s+\d+px\s*;/,
-    '.hubCard must define contain-intrinsic-block-size: auto <height> to remember rendered height'
+    '.hubCardDeferred must define contain-intrinsic-block-size: auto <height> to remember rendered height'
   );
+  assert.match(
+    screenMediaBlock,
+    /\.hubCard\s*\{\s*contain\s*:\s*layout\s+style\s*;\s*\}/,
+    '@media screen must isolate above-the-fold .hubCard via contain: layout style'
+  );
+  assert.doesNotMatch(
+    nonScreenExplorerCss,
+    /\.hubCard(?:Deferred)?\b[^}]*(?:contain:|content-visibility:)/,
+    'Hub card containment and content-visibility must remain scoped strictly to @media screen (preserving @media print)'
+  );
+  for (const [name, src] of [
+    ['LeaderboardHubSsrFacade.tsx', facadeSrc],
+    ['LeaderboardHubShell.tsx', hubShellSrc],
+    ['LeaderboardExplorer.tsx', explorerSrc],
+  ] as const) {
+    assert.match(
+      src,
+      /styles\.hubCardDeferred/,
+      `${name} must apply styles.hubCardDeferred to below-the-fold hub cards (idx >= 4)`
+    );
+    assert.match(
+      src,
+      /<span\b[^>]*className=\{styles\.hubThumbLink\}[^>]*aria-hidden="true"/,
+      `${name} must wrap hub thumbnails in <span className={styles.hubThumbLink} aria-hidden="true"> instead of a duplicate <IntentLink> (DOS/Rate#4081)`
+    );
+    assert.doesNotMatch(
+      src,
+      /<IntentLink\b[^>]*className=\{styles\.hubThumbLink\}/,
+      `${name} must not render duplicate hidden <IntentLink> wrappers around hub thumbnails (DOS/Rate#4081)`
+    );
+  }
 
   // 4c. Hub hydration guards: memoized HubCategoryCard, deferred search, and lazy-mounted CategoryPickerPopover body.
   assert.match(
@@ -523,8 +588,13 @@ async function runTests() {
   };
 
   try {
-    const { default: LeaderboardHubShell } =
-      await import('../LeaderboardHubShell');
+    const [
+      { default: LeaderboardHubShell },
+      { default: LeaderboardHubSsrFacade },
+    ] = await Promise.all([
+      import('../LeaderboardHubShell'),
+      import('../LeaderboardHubSsrFacade'),
+    ]);
     const samplePreview: LeaderboardHubCategoryPreview = {
       slug: 'smartphones' as CanonicalCategorySlug,
       totalCount: 12,
@@ -534,6 +604,7 @@ async function runTests() {
         {
           id: 'p1',
           slug: 'iphone-16-pro-max-256gb',
+          itemSlug: 'iphone-16-pro-max',
           name: 'iPhone 16 Pro Max 256GB',
           brand: 'Apple',
           productHref: '/smartphones/iphone-16-pro-max-256gb',
@@ -545,11 +616,14 @@ async function runTests() {
         },
         {
           id: 'p2',
-          slug: 'galaxy-s25-ultra-256gb',
-          name: 'Galaxy S25 Ultra 256GB',
+          slug: 'galaxy-s25-ultra-512gb',
+          itemSlug: 'galaxy-s25-ultra',
+          variantKey: '512gb',
+          variantCount: 2,
+          name: 'Galaxy S25 Ultra 512GB',
           brand: 'Samsung',
-          productHref: '/smartphones/galaxy-s25-ultra-256gb',
-          thumbnail: '/img/devices/samsung-galaxy-s25-ultra-256gb.jpg',
+          productHref: '/smartphones/galaxy-s25-ultra-512gb',
+          thumbnail: '/img/devices/samsung-galaxy-s25-ultra-512gb.jpg',
           userScore5: 4.7,
           authenticCount: 25,
           expertScore10: 9.0,
@@ -559,16 +633,48 @@ async function runTests() {
           id: 'p3',
           slug: 'google-pixel-9-pro-256gb',
           name: 'Google Pixel 9 Pro 256GB',
-          brand: 'Google',
           productHref: '/smartphones/google-pixel-9-pro-256gb',
-          thumbnail: '',
           userScore5: 4.6,
           authenticCount: 14,
-          expertScore10: 8.8,
-          priceText: '24.990.000 ₫',
         },
       ],
     };
+
+    const sixCategoryPreviews: LeaderboardHubCategoryPreview[] = [
+      samplePreview,
+      ...(
+        [
+          'laptops',
+          'tablets',
+          'smartwatches',
+          'earbuds',
+          'tvs',
+        ] as readonly CanonicalCategorySlug[]
+      ).map((catSlug, idx) => ({
+        slug: catSlug,
+        totalCount: 10 - idx,
+        viewCount: 1000 - idx * 100,
+        activityScore: 80 - idx * 5,
+        items: [
+          {
+            id: `${catSlug}-1`,
+            slug: `${catSlug}-top-1`,
+            name: `${catSlug} Top 1`,
+            productHref: `/${catSlug}/${catSlug}-top-1`,
+            userScore5: 4.7,
+            authenticCount: 12,
+          },
+          {
+            id: `${catSlug}-2`,
+            slug: `${catSlug}-top-2`,
+            name: `${catSlug} Top 2`,
+            productHref: `/${catSlug}/${catSlug}-top-2`,
+            userScore5: 4.5,
+            authenticCount: 8,
+          },
+        ],
+      })),
+    ];
 
     const IntlProvider = NextIntlClientProvider as React.ComponentType<{
       locale: string;
@@ -577,32 +683,123 @@ async function runTests() {
       children?: React.ReactNode;
     }>;
 
+    const normalizeDynamicAttrs = (html: string) =>
+      html
+        .replace(/\sdata-leaderboard-hub-facade="true"/g, '')
+        .replace(/aria-controls="[^"]*"/g, 'aria-controls="POPOVER_ID"')
+        .replace(/id="[^"]*"/g, 'id="POPOVER_ID"');
+
     for (const locale of ['vi', 'en', 'cs'] as const) {
+      const messages = pickClientMessages(
+        MESSAGES_BY_LOCALE[locale],
+        'leaderboard'
+      );
       const html = renderToStaticMarkup(
         React.createElement(
           IntlProvider,
           {
             locale,
-            messages: pickClientMessages(
-              MESSAGES_BY_LOCALE[locale],
-              'leaderboard'
-            ),
+            messages,
             timeZone: 'Asia/Ho_Chi_Minh',
           },
           React.createElement(LeaderboardHubShell, {
-            categoryCounts: { smartphones: 12 },
-            hubPreviews: [samplePreview],
+            categoryCounts: {
+              smartphones: 12,
+              laptops: 10,
+              tablets: 9,
+              smartwatches: 8,
+              earbuds: 7,
+              tvs: 6,
+            },
+            hubPreviews: sixCategoryPreviews,
             initialView: 'hub',
             locale,
           })
         )
       );
+      const facadeHtml = renderToStaticMarkup(
+        React.createElement(
+          IntlProvider,
+          {
+            locale,
+            messages,
+            timeZone: 'Asia/Ho_Chi_Minh',
+          },
+          React.createElement(LeaderboardHubSsrFacade, {
+            categoryCounts: {
+              smartphones: 12,
+              laptops: 10,
+              tablets: 9,
+              smartwatches: 8,
+              earbuds: 7,
+              tvs: 6,
+            },
+            hubPreviews: sixCategoryPreviews,
+            initialView: 'hub',
+            locale,
+          })
+        )
+      );
+      assert.equal(
+        normalizeDynamicAttrs(facadeHtml),
+        normalizeDynamicAttrs(html),
+        `${locale}: LeaderboardHubSsrFacade and LeaderboardHubShell must emit identical SSR HTML with slimmed hubPreviews`
+      );
       assert.match(html, /data-testid="leaderboard-hub-view"/);
       assert.match(html, /data-testid="hub-card-smartphones"/);
+      const totalRows = 3 + 5 * 2;
       assert.equal(
         html.match(/data-testid="hub-item-row"/g)?.length,
-        3,
+        totalRows,
         `${locale}: Hub SSR must render one hub-item-row per preview item without products prop`
+      );
+      // Exactly 1 <a> per hub row (item name link only) + 1 header Compare CTA = totalRows + 1 anchors total (halved from 2*totalRows + 1).
+      assert.equal(
+        facadeHtml.match(/<a\b/g)?.length,
+        totalRows + 1,
+        `${locale}: Hub SSR must emit only 1 anchor per hub row plus 1 compare CTA (zero duplicate hidden thumbnail anchors)`
+      );
+      assert.doesNotMatch(
+        facadeHtml,
+        /<a\b[^>]*tabindex="-1"/i,
+        `${locale}: Hub SSR must emit zero hidden tabindex=-1 thumbnail anchors`
+      );
+      assert.equal(
+        facadeHtml.match(
+          /<span\b[^>]*class="hubThumbLink"[^>]*aria-hidden="true"/g
+        )?.length,
+        totalRows,
+        `${locale}: Every hub row thumbnail must render as <span class="hubThumbLink" aria-hidden="true">`
+      );
+      // Above-the-fold cards (idx 0..3) omit hubCardDeferred; below-the-fold cards (idx >= 4) apply hubCardDeferred.
+      for (const aboveSlug of [
+        'smartphones',
+        'laptops',
+        'tablets',
+        'smartwatches',
+      ]) {
+        assert.match(
+          facadeHtml,
+          new RegExp(
+            `<article class="hubCard" data-testid="hub-card-${aboveSlug}"`
+          ),
+          `${locale}: Above-the-fold card ${aboveSlug} must not have hubCardDeferred`
+        );
+      }
+      for (const belowSlug of ['earbuds', 'tvs']) {
+        assert.match(
+          facadeHtml,
+          new RegExp(
+            `<article class="hubCard hubCardDeferred" data-testid="hub-card-${belowSlug}"`
+          ),
+          `${locale}: Below-the-fold card ${belowSlug} must apply hubCardDeferred`
+        );
+      }
+      // Compare-pin CTA preserves default bare slug + non-default @variantKey pin on slimmed payload.
+      assert.match(
+        facadeHtml,
+        /href="\/compare\?cat=smartphones&amp;slugs=iphone-16-pro-max,galaxy-s25-ultra@512gb,google-pixel-9-pro-256gb/,
+        `${locale}: Compare CTA must preserve identical variant-pinning with omitted defaultVariantId/variantCount`
       );
       assert.match(html, /href="\/smartphones\/iphone-16-pro-max-256gb"/);
       // Closed CategoryPickerPopover keeps aria-controls target container while omitting heavy hidden children.
@@ -627,7 +824,7 @@ async function runTests() {
         `${locale}: Hub SSR must follow 5-star rule (no /10 or thang 10)`
       );
       const itemStart = html.indexOf('iPhone 16 Pro Max 256GB');
-      const itemEnd = html.indexOf('Galaxy S25 Ultra 256GB');
+      const itemEnd = html.indexOf('Galaxy S25 Ultra 512GB');
       assert.ok(
         itemStart > 0 && itemEnd > itemStart,
         `${locale}: Hub SSR must render ranked items in order`

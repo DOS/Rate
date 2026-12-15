@@ -64,9 +64,6 @@
     gap: 0;
     height: 100%;
     min-width: 0;
-    content-visibility: auto;
-    contain-intrinsic-size: 0 440px;
-    contain-intrinsic-block-size: auto 440px;
     transition:
       border-color 0.16s ease,
       box-shadow 0.16s ease;
@@ -443,6 +440,17 @@
     .rankedList,
     .rankedRow {
       contain: layout style;
+    }
+
+    .hubCard {
+      contain: layout style;
+    }
+
+    .hubCardDeferred {
+      content-visibility: auto;
+      contain-intrinsic-size: 0 440px;
+      contain-intrinsic-block-size: auto 440px;
+      overflow-clip-margin: 20px;
     }
 
     .rankedRowDeferred {

@@ -516,7 +516,11 @@ export default function LeaderboardHubSsrFacade({
             return (
               <article
                 key={preview.slug}
-                className={styles.hubCard}
+                className={
+                  idx >= 4
+                    ? `${styles.hubCard} ${styles.hubCardDeferred}`
+                    : styles.hubCard
+                }
                 data-testid={`hub-card-${preview.slug}`}
               >
                 <div className={styles.hubCardHead}>
@@ -557,13 +561,7 @@ export default function LeaderboardHubSsrFacade({
                       >
                         {itemIdx + 1}
                       </span>
-                      <IntentLink
-                        href={item.productHref}
-                        data-slot="link"
-                        className={styles.hubThumbLink}
-                        tabIndex={-1}
-                        aria-hidden="true"
-                      >
+                      <span className={styles.hubThumbLink} aria-hidden="true">
                         {item.thumbnail ? (
                           <ProductImage
                             loading="lazy"
@@ -587,7 +585,7 @@ export default function LeaderboardHubSsrFacade({
                             size="fill"
                           />
                         )}
-                      </IntentLink>
+                      </span>
                       <div className={styles.hubItemMain}>
                         <IntentLink
                           href={item.productHref}
