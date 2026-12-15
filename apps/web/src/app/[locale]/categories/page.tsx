@@ -2,10 +2,12 @@ import type { Metadata } from 'next';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { CategorySpriteIcon } from '@/components/categories/CategoryIcon';
 import { IntentLink } from '@/components/elementary/IntentLink';
-import CategoriesDirectoryClient, {
+import CategoriesDirectorySsrFacade, {
+  type CategoriesDirectoryCopy,
   type CategoryDirectoryItem,
   type CategoryMacroGroupMeta,
-} from '@/components/categories/CategoriesDirectoryClient';
+} from '@/components/categories/CategoriesDirectorySsrFacade';
+import LazyCategoriesDirectoryClient from '@/components/categories/LazyCategoriesDirectoryClient';
 import JsonLd from '@/components/seo/JsonLd';
 import {
   LEADERBOARD_MACRO_GROUP_ORDER,
@@ -32,8 +34,9 @@ import {
 import { getCachedRatePlatformStats } from '@/server/rate';
 import PageShell from '../components/page-shell';
 
-// Cached ISR directory page: CategoriesDirectoryClient handles ?group= and
-// search interactively on the client so no request headers/params are read.
+// Cached ISR directory page: LazyCategoriesDirectoryClient defers the
+// interactive explorer behind CategoriesDirectorySsrFacade so canonical visits
+// ship 0 B of explorer JS while ?group= and ?q= hydrate client-side.
 export const revalidate = 60;
 
 const CORE_FALLBACK_SLUGS: readonly CanonicalCategorySlug[] = [
@@ -254,6 +257,25 @@ export default async function CategoriesPage({ params }: PageProps) {
     ],
   };
 
+  const directoryCopy: CategoriesDirectoryCopy = {
+    searchLabel: tPage('searchLabel'),
+    searchPlaceholder: tPage('searchPlaceholder'),
+    clearSearchAria: tPage('clearSearchAria'),
+    filterAll: tPage('filterAll'),
+    filterGroupAria: tPage('filterGroupAria'),
+    groupCountOneTemplate: tPage('groupCountOne', { count: '{count}' }),
+    groupCountFewTemplate: tPage('groupCountFew', { count: '{count}' }),
+    groupCountTemplate: tPage('groupCount', { count: '{count}' }),
+    emptyTitle: tPage('emptyTitle'),
+    emptyDesc: tPage('emptyDesc'),
+    resetFilters: tPage('resetFilters'),
+    exploreCategory: tPage('exploreCategory'),
+    showingSummaryTemplate: tPage('showingSummary', {
+      shown: '{shown}',
+      total: '{total}',
+    }),
+  };
+
   return (
     <PageShell
       locale={resolvedLocale}
@@ -339,28 +361,19 @@ export default async function CategoriesPage({ params }: PageProps) {
           </div>
         </section>
 
-        <CategoriesDirectoryClient
+        <LazyCategoriesDirectoryClient
           categories={categories}
           groups={groups}
           locale={resolvedLocale}
-          copy={{
-            searchLabel: tPage('searchLabel'),
-            searchPlaceholder: tPage('searchPlaceholder'),
-            clearSearchAria: tPage('clearSearchAria'),
-            filterAll: tPage('filterAll'),
-            filterGroupAria: tPage('filterGroupAria'),
-            groupCountOneTemplate: tPage('groupCountOne', { count: '{count}' }),
-            groupCountFewTemplate: tPage('groupCountFew', { count: '{count}' }),
-            groupCountTemplate: tPage('groupCount', { count: '{count}' }),
-            emptyTitle: tPage('emptyTitle'),
-            emptyDesc: tPage('emptyDesc'),
-            resetFilters: tPage('resetFilters'),
-            exploreCategory: tPage('exploreCategory'),
-            showingSummaryTemplate: tPage('showingSummary', {
-              shown: '{shown}',
-              total: '{total}',
-            }),
-          }}
+          copy={directoryCopy}
+          ssrFallback={
+            <CategoriesDirectorySsrFacade
+              categories={categories}
+              groups={groups}
+              locale={resolvedLocale}
+              copy={directoryCopy}
+            />
+          }
         />
       </div>
     </PageShell>
