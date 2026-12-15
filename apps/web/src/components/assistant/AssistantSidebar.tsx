@@ -15,6 +15,7 @@ import { subscribeCompareTray } from '@/components/compare/compare-tray';
 import {
   isPlainRecord,
   readSafeOwnProp,
+  safeIsArray,
   sliceUtf16Safe,
   stripLoneSurrogates,
 } from '@/lib/client-guards';
@@ -37,9 +38,13 @@ import styles from './AssistantSidebar.module.css';
 
 const DESKTOP_PUSH_QUERY = `(min-width: ${ASSISTANT_DESKTOP_MIN_WIDTH_PX}px)`;
 const SESSION_STORAGE_KEY = 'rate_assistant_session_v1';
+export const ASSISTANT_OPEN_DATA_ATTR = 'data-rate-assistant-open';
 const SAFE_SESSION_ID_RE = /^[A-Za-z0-9._-]{4,256}$/;
+const SAFE_RUN_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 const MAX_USER_MESSAGE_LEN = 2_000;
 const MAX_CHAT_MESSAGES = 40;
+const PAGE_CONTEXT_OPEN_MARKER = '[PAGE_CONTEXT_JSON]';
+const PAGE_CONTEXT_CLOSE_MARKER = '[/PAGE_CONTEXT_JSON]';
 
 export interface AssistantChatMessage {
   readonly id: string;
@@ -119,7 +124,8 @@ function readErrorMeta(
 
 export function classifyAssistantHttpError(
   status: number,
-  body: unknown
+  body: unknown,
+  fallbackTier?: 'guest' | 'user' | null
 ): AssistantNoticeKind {
   if (status === 503) return 'restarting';
   if (status === 429) {
@@ -130,7 +136,7 @@ export function classifyAssistantHttpError(
     const canSignIn = readErrorMeta(errObj, rec, 'canSignIn');
     const loginUnlocks = readErrorMeta(errObj, rec, 'loginUnlocksHigherQuota');
     const isGuest = readErrorMeta(errObj, rec, 'isGuest');
-    const tier = readErrorMeta(errObj, rec, 'tier');
+    const tier = readErrorMeta(errObj, rec, 'tier') ?? fallbackTier;
     const limit = readErrorMeta(errObj, rec, 'limit');
     if (
       authenticated === true ||
@@ -196,33 +202,159 @@ export function parseAssistantSseChunk(buffer: string): {
   return { events, rest };
 }
 
+function extractContentBlockText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (safeIsArray(value)) {
+    const parts: string[] = [];
+    for (let i = 0; i < value.length; i += 1) {
+      const item = value[i];
+      if (!isPlainRecord(item)) continue;
+      const blockType = readSafeOwnProp(item, 'type');
+      if (blockType !== undefined && blockType !== 'text') continue;
+      const text = readSafeOwnProp(item, 'text');
+      if (typeof text === 'string' && text.length > 0) {
+        parts.push(text);
+      }
+    }
+    return parts.join('');
+  }
+  return '';
+}
+
 function readEventText(data: unknown): string {
-  if (typeof data === 'string') return data;
+  const direct = extractContentBlockText(data);
+  if (direct) return direct;
   if (!isPlainRecord(data)) return '';
   for (const key of ['delta', 'text', 'content', 'message']) {
     const val = readSafeOwnProp(data, key);
-    if (typeof val === 'string') return val;
+    const extracted = extractContentBlockText(val);
+    if (extracted) return extracted;
+    if (isPlainRecord(val)) {
+      const nestedContent = extractContentBlockText(
+        readSafeOwnProp(val, 'content') ?? readSafeOwnProp(val, 'text')
+      );
+      if (nestedContent) return nestedContent;
+    }
   }
-  const nestedPayload = readSafeOwnProp(data, 'payload');
-  if (isPlainRecord(nestedPayload)) {
-    for (const key of ['delta', 'text', 'content', 'message']) {
-      const val = readSafeOwnProp(nestedPayload, key);
-      if (typeof val === 'string') return val;
+  for (const containerKey of ['payload', 'data']) {
+    const nested = readSafeOwnProp(data, containerKey);
+    if (isPlainRecord(nested)) {
+      for (const key of ['delta', 'text', 'content', 'message']) {
+        const val = readSafeOwnProp(nested, key);
+        const extracted = extractContentBlockText(val);
+        if (extracted) return extracted;
+      }
     }
   }
   return '';
+}
+
+function readEventRunId(data: unknown): string | null {
+  if (!isPlainRecord(data)) return null;
+  const candidates: unknown[] = [
+    readSafeOwnProp(data, 'run_id'),
+    readSafeOwnProp(data, 'runId'),
+  ];
+  const nestedPayload = readSafeOwnProp(data, 'payload');
+  if (isPlainRecord(nestedPayload)) {
+    candidates.push(
+      readSafeOwnProp(nestedPayload, 'run_id'),
+      readSafeOwnProp(nestedPayload, 'runId')
+    );
+  }
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string') {
+      const trimmed = candidate.trim();
+      if (SAFE_RUN_ID_RE.test(trimmed) && !trimmed.includes('..')) {
+        return trimmed;
+      }
+    }
+  }
+  return null;
+}
+
+function stripLeadingPageContextFrame(raw: string): string {
+  const trimmed = raw.trimStart();
+  if (!trimmed.startsWith(PAGE_CONTEXT_OPEN_MARKER)) {
+    return raw;
+  }
+  const closeIdx = trimmed.indexOf(
+    PAGE_CONTEXT_CLOSE_MARKER,
+    PAGE_CONTEXT_OPEN_MARKER.length
+  );
+  if (closeIdx === -1) {
+    return raw;
+  }
+  return trimmed
+    .slice(closeIdx + PAGE_CONTEXT_CLOSE_MARKER.length)
+    .replace(/^\s+/, '');
+}
+
+export function parseAssistantHistoryEvents(
+  payload: unknown
+): AssistantChatMessage[] {
+  let rawList: unknown = null;
+  if (safeIsArray(payload)) {
+    rawList = payload;
+  } else if (isPlainRecord(payload)) {
+    const dataProp = readSafeOwnProp(payload, 'data');
+    if (safeIsArray(dataProp)) {
+      rawList = dataProp;
+    } else if (isPlainRecord(dataProp)) {
+      rawList =
+        readSafeOwnProp(dataProp, 'events') ??
+        readSafeOwnProp(dataProp, 'data');
+    } else {
+      rawList = readSafeOwnProp(payload, 'events');
+    }
+  }
+  if (!safeIsArray(rawList)) return [];
+
+  const messages: AssistantChatMessage[] = [];
+  for (let i = 0; i < rawList.length; i += 1) {
+    const entry = rawList[i];
+    if (!isPlainRecord(entry)) continue;
+    const type = readSafeOwnProp(entry, 'type');
+    let role: 'user' | 'assistant' | null = null;
+    if (type === 'user.message') {
+      role = 'user';
+    } else if (type === 'agent.message') {
+      role = 'assistant';
+    }
+    if (!role) continue;
+
+    const rawText = stripLoneSurrogates(readEventText(entry));
+    const displayText =
+      role === 'user' ? stripLeadingPageContextFrame(rawText) : rawText;
+    const cleaned = displayText.trim();
+    if (!cleaned) continue;
+
+    const rawId = readSafeOwnProp(entry, 'id');
+    const id =
+      typeof rawId === 'string' && rawId.trim().length > 0
+        ? `hist_${rawId.trim().slice(0, 64)}`
+        : `hist_${role}_${i}`;
+    messages.push({ id, role, content: cleaned });
+  }
+
+  return messages.slice(-MAX_CHAT_MESSAGES);
 }
 
 export interface AssistantStreamReducerState {
   readonly content: string;
   readonly running: boolean;
   readonly errorKind: AssistantNoticeKind | null;
+  readonly runId?: string | null;
+  readonly tier?: 'guest' | 'user' | null;
 }
 
 export function reduceAssistantSseEvent(
   state: AssistantStreamReducerState,
   ev: AssistantSseEvent
 ): AssistantStreamReducerState {
+  const eventRunId = readEventRunId(ev.data);
+  const nextRunId = eventRunId ?? state.runId;
+
   switch (ev.event) {
     case 'agent.message_delta': {
       const delta = readEventText(ev.data);
@@ -230,6 +362,7 @@ export function reduceAssistantSseEvent(
         ...state,
         content: state.content + delta,
         running: true,
+        ...(nextRunId !== undefined ? { runId: nextRunId } : {}),
       };
     }
     case 'agent.message_snapshot':
@@ -239,31 +372,54 @@ export function reduceAssistantSseEvent(
         ...state,
         content: fullText || state.content,
         running: ev.event === 'agent.message_snapshot' ? state.running : false,
+        ...(nextRunId !== undefined ? { runId: nextRunId } : {}),
       };
     }
     case 'session.status_running':
-      return { ...state, running: true };
+      return {
+        ...state,
+        running: true,
+        ...(nextRunId !== undefined ? { runId: nextRunId } : {}),
+      };
     case 'session.status_idle':
-      return { ...state, running: false };
+      return { ...state, running: false, runId: null };
     case 'session.error': {
       const rec = isPlainRecord(ev.data) ? ev.data : null;
-      const code = rec ? readSafeOwnProp(rec, 'code') : undefined;
-      const status = rec ? readSafeOwnProp(rec, 'status') : undefined;
+      const nestedErr = rec ? readSafeOwnProp(rec, 'error') : undefined;
+      const errObj = isPlainRecord(nestedErr) ? nestedErr : null;
+      const code =
+        (rec ? readSafeOwnProp(rec, 'code') : undefined) ??
+        (errObj ? readSafeOwnProp(errObj, 'code') : undefined) ??
+        (errObj ? readSafeOwnProp(errObj, 'type') : undefined);
+      const status =
+        (rec ? readSafeOwnProp(rec, 'status') : undefined) ??
+        (errObj ? readSafeOwnProp(errObj, 'status') : undefined);
       if (
         status === 503 ||
         code === 'agent_starting' ||
         code === 'ASSISTANT_UNAVAILABLE'
       ) {
-        return { ...state, running: false, errorKind: 'restarting' };
-      }
-      if (status === 429 || code === 'RATE_LIMITED') {
         return {
           ...state,
           running: false,
-          errorKind: classifyAssistantHttpError(429, ev.data),
+          runId: null,
+          errorKind: 'restarting',
         };
       }
-      return { ...state, running: false, errorKind: 'generic' };
+      if (
+        status === 429 ||
+        code === 'RATE_LIMITED' ||
+        code === 'UPSTREAM_RATE_LIMITED' ||
+        code === 'rate_limit_error'
+      ) {
+        return {
+          ...state,
+          running: false,
+          runId: null,
+          errorKind: classifyAssistantHttpError(429, ev.data, state.tier),
+        };
+      }
+      return { ...state, running: false, runId: null, errorKind: 'generic' };
     }
     default:
       return state;
@@ -286,6 +442,13 @@ export function applyAssistantViewportOffset(
       ASSISTANT_WIDTH_CSS_VAR,
       isDesktop ? `${ASSISTANT_DESKTOP_WIDTH_PX}px` : '0px'
     );
+    if (isDesktop) {
+      if (typeof target.setAttribute === 'function') {
+        target.setAttribute(ASSISTANT_OPEN_DATA_ATTR, 'true');
+      }
+    } else if (typeof target.removeAttribute === 'function') {
+      target.removeAttribute(ASSISTANT_OPEN_DATA_ATTR);
+    }
   } catch {
     // Ignore style errors in restricted DOM environments.
   }
@@ -390,18 +553,64 @@ export default function AssistantSidebar({
   const bodyRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const sessionIdRef = useRef<string | null>(null);
+  const activeRunIdRef = useRef<string | null>(null);
+  const callerTierRef = useRef<'guest' | 'user' | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
-  // Restore saved session id lazily after open (never touched on initial page load).
+  // Restore saved session id and history lazily after open (never touched on initial page load).
   useEffect(() => {
+    let saved: string | null = null;
     try {
-      const saved = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
-      if (saved && SAFE_SESSION_ID_RE.test(saved)) {
-        sessionIdRef.current = saved;
+      const candidate = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+      if (candidate && SAFE_SESSION_ID_RE.test(candidate)) {
+        saved = candidate;
+        sessionIdRef.current = candidate;
       }
     } catch {
       // Ignore storage access errors in private browsing contexts.
     }
+    if (!saved || typeof fetch !== 'function') return;
+
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const res = await fetch(
+          `/api/v1/rate/assistant/sessions?sessionId=${encodeURIComponent(saved)}`,
+          {
+            method: 'GET',
+            credentials: 'same-origin',
+            redirect: 'error',
+            headers: { Accept: 'application/json' },
+            signal: controller.signal,
+          }
+        );
+        if (controller.signal.aborted) return;
+        if (res.status === 400 || res.status === 403 || res.status === 404) {
+          if (sessionIdRef.current === saved) {
+            sessionIdRef.current = null;
+            try {
+              window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+            } catch {
+              // Ignore storage access errors.
+            }
+          }
+          return;
+        }
+        if (!res.ok) return;
+        const payload: unknown = await res.json().catch(() => null);
+        if (controller.signal.aborted || sessionIdRef.current !== saved) return;
+        const restored = parseAssistantHistoryEvents(payload);
+        if (restored.length > 0) {
+          setMessages((prev) => (prev.length === 0 ? restored : prev));
+        }
+      } catch {
+        // Ignore transient history fetch errors; user can still send new messages.
+      }
+    })();
+
+    return () => {
+      controller.abort();
+    };
   }, []);
 
   // Track viewport width and coordinate --rate-assistant-width on <html>.
@@ -452,6 +661,7 @@ export default function AssistantSidebar({
   const handleClose = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
+    activeRunIdRef.current = null;
     onClose();
   }, [onClose]);
 
@@ -551,15 +761,20 @@ export default function AssistantSidebar({
     abortRef.current?.abort();
     abortRef.current = null;
     setStreaming(false);
+    setMessages((prev) =>
+      prev.filter((m) => !(m.role === 'assistant' && m.content.length === 0))
+    );
     const sid = sessionIdRef.current;
-    if (sid) {
+    const runId = activeRunIdRef.current;
+    activeRunIdRef.current = null;
+    if (sid && runId) {
       void fetch('/api/v1/rate/assistant/interrupt', {
         method: 'POST',
         credentials: 'same-origin',
         redirect: 'error',
         keepalive: true,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionId: sid }),
+        body: JSON.stringify({ sessionId: sid, runId }),
       }).catch(() => {
         // Best-effort interrupt notification.
       });
@@ -569,6 +784,7 @@ export default function AssistantSidebar({
   const handleNewChat = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
+    activeRunIdRef.current = null;
     setStreaming(false);
     setMessages([]);
     setNotice(null);
@@ -587,6 +803,7 @@ export default function AssistantSidebar({
 
       const controller = new AbortController();
       abortRef.current = controller;
+      activeRunIdRef.current = null;
       const isStale = () =>
         controller.signal.aborted || abortRef.current !== controller;
 
@@ -644,8 +861,19 @@ export default function AssistantSidebar({
             setNotice(classifyAssistantHttpError(sessionRes.status, errBody));
             return;
           }
-          const sessionBody = await sessionRes.json().catch(() => null);
+          const sessionBody: unknown = await sessionRes
+            .json()
+            .catch(() => null);
           if (isStale()) return;
+          if (isPlainRecord(sessionBody)) {
+            const sessionData = readSafeOwnProp(sessionBody, 'data');
+            const rawTier = isPlainRecord(sessionData)
+              ? readSafeOwnProp(sessionData, 'tier')
+              : readSafeOwnProp(sessionBody, 'tier');
+            if (rawTier === 'guest' || rawTier === 'user') {
+              callerTierRef.current = rawTier;
+            }
+          }
           sid = extractAssistantSessionId(sessionBody);
           if (!sid) {
             dropEmptyAssistantPlaceholder();
@@ -707,6 +935,8 @@ export default function AssistantSidebar({
           content: '',
           running: true,
           errorKind: null,
+          runId: null,
+          tier: callerTierRef.current,
         };
 
         while (true) {
@@ -721,6 +951,9 @@ export default function AssistantSidebar({
           sseBuffer = rest;
           for (const ev of events) {
             reducerState = reduceAssistantSseEvent(reducerState, ev);
+            if (reducerState.runId !== undefined) {
+              activeRunIdRef.current = reducerState.runId;
+            }
             if (reducerState.content) {
               updateAssistantMessage(reducerState.content);
             }
@@ -735,6 +968,9 @@ export default function AssistantSidebar({
           const { events } = parseAssistantSseChunk(`${sseBuffer}\n\n`);
           for (const ev of events) {
             reducerState = reduceAssistantSseEvent(reducerState, ev);
+            if (reducerState.runId !== undefined) {
+              activeRunIdRef.current = reducerState.runId;
+            }
             if (reducerState.content) {
               updateAssistantMessage(reducerState.content);
             }
@@ -759,6 +995,7 @@ export default function AssistantSidebar({
       } finally {
         if (abortRef.current === controller) {
           abortRef.current = null;
+          activeRunIdRef.current = null;
           setStreaming(false);
         }
       }
