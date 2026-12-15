@@ -720,7 +720,7 @@ function main() {
   assert.match(merchantPageSrc, /buildMerchantDetailJsonLd\(/);
   assert.match(
     merchantPageSrc,
-    /buildMerchantDetailJsonLd\(\{[\s\S]*?locale,[\s\S]*?description:\s*merchantDescription,[\s\S]*?recentReviews:\s*merchant\.recent_reviews/
+    /buildMerchantDetailJsonLd\(\{[\s\S]*?locale,[\s\S]*?description:\s*merchantDescription,[\s\S]*?recentReviews:\s*merchant\.recent_reviews,[\s\S]*?listings:\s*merchantJsonLdListings/
   );
 
   // safeExternalHttpUrl (#2714): allow clean http/https external hosts, reject unsafe schemes, creds, localhost/private IPs.
@@ -1044,6 +1044,177 @@ function main() {
     const storeNode = doc['@graph'][2] as Record<string, unknown>;
     assert.equal('sameAs' in storeNode, false);
     assert.equal('aggregateRating' in storeNode, false);
+  }
+
+  // buildMerchantDetailJsonLd (#4126): dot-segment and UNSAFE_KEYS IDs safely fall back to /merchants.
+  for (const unsafeId of [
+    '.',
+    '..',
+    ' . ',
+    ' .. ',
+    '\u0000.\u0000',
+    '\uD800..\uDC00',
+    '__proto__',
+    'constructor',
+    'prototype',
+    '__PROTO__',
+    'CONSTRUCTOR',
+    'PROTOTYPE',
+  ] as const) {
+    const idDoc = buildMerchantDetailJsonLd({
+      id: unsafeId,
+      name: 'Fallback Shop',
+      homeLabel: 'Home',
+      merchantsLabel: 'Merchants',
+    });
+    const pageNode = idDoc['@graph'][1] as Record<string, unknown>;
+    const storeNode = idDoc['@graph'][2] as Record<string, unknown>;
+    assert.equal(
+      pageNode.url,
+      `${SITE_URL}/merchants`,
+      `unsafe merchant id ${JSON.stringify(unsafeId)} must fall back to /merchants`
+    );
+    assert.equal(pageNode['@id'], `${SITE_URL}/merchants#webpage`);
+    assert.equal(storeNode.url, `${SITE_URL}/merchants`);
+    assert.equal(storeNode['@id'], `${SITE_URL}/merchants#store`);
+  }
+
+  // buildMerchantDetailJsonLd (#4126): optional #1059 summary ItemList (#listings) across vi/en/cs,
+  // deduplication, hostile URL filtering, 15-item cap, and omission when empty (#3166).
+  const mixedMerchantListings = [
+    {
+      name: '  iPhone\u0000 16 Pro Max 256GB  ',
+      url: '/smartphones/iphone-16-pro-max-256gb',
+    },
+    {
+      name: 'Duplicate Locale-Prefixed',
+      url: 'https://rate.vn/en/smartphones/iphone-16-pro-max-256gb/',
+    },
+    {
+      name: 'Samsung Galaxy S25 Ultra',
+      url: 'https://rate.vn/cs/smartphones/samsung-galaxy-s25-ultra/',
+    },
+    { name: 'External Phish', url: 'https://evil.example/smartphones/x' },
+    { name: 'Protocol Relative', url: '//evil.example/smartphones/x' },
+    { name: 'Traversal', url: '/smartphones/../admin' },
+    { name: 'Single Dot', url: '/smartphones/.' },
+    { name: 'Mid Dot', url: '/smartphones/./iphone-16' },
+    { name: 'Encoded Dot', url: '/smartphones/%2e' },
+    { name: 'Inline DotDot', url: '/smartphones/phone..v2' },
+    { name: 'HTML Href', url: '/smartphones/<script>alert(1)</script>' },
+    { name: 'Unsafe Key Segment', url: '/smartphones/__proto__' },
+    { name: 'Query Href', url: '/smartphones/pixel?utm=1' },
+    { name: 'Hash Href', url: '/smartphones/pixel#top' },
+    { name: 'Self Link Relative', url: '/merchants/cellphones-flagship' },
+    {
+      name: 'Self Link Canonical',
+      url: 'https://rate.vn/en/merchants/cellphones-flagship/',
+    },
+    { name: 'Merchants Index Link', url: '/merchants' },
+    { name: 'Root Link', url: '/' },
+    { name: 'Site Root Link', url: 'https://rate.vn' },
+    { name: 'Locale Root Link', url: '/vi' },
+    { name: 'Ctrl Char Href', url: '/smartphones/bad\nline' },
+    { name: 'Surrogate Href', url: '/smartphones/\uD800' },
+    { name: '   ', url: '/smartphones/valid-but-blank-name' },
+  ];
+
+  for (const [localeInput, expectedListName] of [
+    ['vi', 'Sản phẩm tại CellphoneS Flagship'],
+    ['en', 'CellphoneS Flagship listings'],
+    ['cs', 'Produkty obchodu CellphoneS Flagship'],
+  ] as const) {
+    const withListingsDoc = buildMerchantDetailJsonLd({
+      id: 'cellphones-flagship',
+      locale: localeInput,
+      name: 'CellphoneS Flagship',
+      homeLabel: 'Home',
+      merchantsLabel: 'Merchants',
+      listings: mixedMerchantListings,
+    });
+    assert.equal(withListingsDoc['@graph'].length, 4);
+    for (const node of withListingsDoc['@graph']) {
+      assert.equal(
+        '@context' in node,
+        false,
+        'nested @context must not appear in @graph nodes'
+      );
+    }
+    const listNode = withListingsDoc['@graph'][3];
+    assert.ok(listNode && listNode['@type'] === 'ItemList');
+    assert.equal(listNode['@type'], 'ItemList');
+    assert.equal(
+      listNode['@id'],
+      `${SITE_URL}/merchants/cellphones-flagship#listings`
+    );
+    assert.equal(listNode.name, expectedListName);
+    assert.equal(listNode.numberOfItems, 2);
+    assert.deepEqual(listNode.about, {
+      '@id': `${SITE_URL}/merchants/cellphones-flagship#store`,
+    });
+    assert.deepEqual(listNode.isPartOf, {
+      '@id': `${SITE_URL}/merchants/cellphones-flagship#webpage`,
+    });
+    assert.deepEqual(listNode.itemListElement, [
+      {
+        '@type': 'ListItem',
+        position: 1,
+        name: 'iPhone 16 Pro Max 256GB',
+        url: `${SITE_URL}/smartphones/iphone-16-pro-max-256gb`,
+      },
+      {
+        '@type': 'ListItem',
+        position: 2,
+        name: 'Samsung Galaxy S25 Ultra',
+        url: `${SITE_URL}/smartphones/samsung-galaxy-s25-ultra`,
+      },
+    ]);
+  }
+
+  // Cap #listings at 15 items and omit completely when 0 valid listings exist (#3166).
+  const twentyMerchantListings = Array.from({ length: 20 }, (_, idx) => ({
+    name: `Product ${idx + 1}`,
+    url: `${SITE_URL}/smartphones/product-${idx + 1}`,
+  }));
+  const cappedMerchantDoc = buildMerchantDetailJsonLd({
+    id: 'capped-shop',
+    locale: 'en',
+    name: 'Capped Shop',
+    homeLabel: 'Home',
+    merchantsLabel: 'Merchants',
+    listings: twentyMerchantListings,
+  });
+  assert.equal(cappedMerchantDoc['@graph'].length, 4);
+  const cappedListNode = cappedMerchantDoc['@graph'][3];
+  assert.ok(cappedListNode && cappedListNode['@type'] === 'ItemList');
+  assert.equal(cappedListNode.numberOfItems, 15);
+  assert.equal(cappedListNode.itemListElement.length, 15);
+  assert.equal(cappedListNode.itemListElement[0]?.position, 1);
+  assert.equal(cappedListNode.itemListElement[14]?.position, 15);
+
+  for (const emptyListings of [
+    undefined,
+    null,
+    [],
+    [{ name: 'Invalid External', url: 'https://evil.example/item' }],
+    [{ name: 'Self Reference', url: '/merchants/empty-shop' }],
+  ] as const) {
+    const emptyDoc = buildMerchantDetailJsonLd({
+      id: 'empty-shop',
+      name: 'Empty Shop',
+      homeLabel: 'Home',
+      merchantsLabel: 'Merchants',
+      listings: emptyListings,
+    });
+    assert.equal(
+      emptyDoc['@graph'].length,
+      3,
+      'must omit ItemList node when 0 valid listings remain (#3166)'
+    );
+    assert.equal(
+      emptyDoc['@graph'].some((n) => n['@type'] === 'ItemList'),
+      false
+    );
   }
 
   // The first title that fits wins; otherwise the last is cut at a word (#777).

@@ -2349,6 +2349,126 @@ export function safeExternalHttpUrl(raw: unknown): string | null {
   }
 }
 
+const MAX_MERCHANT_LISTING_JSONLD_ITEMS = 15;
+const UNSAFE_LISTING_HREF_CHARS_RE = /[<>"'`\\]/;
+
+function isUnsafeListingPathSegment(rawSegment: string): boolean {
+  const lower = rawSegment.toLowerCase();
+  if (
+    lower === '.' ||
+    lower === '..' ||
+    lower === '%2e' ||
+    lower === '%2e%2e' ||
+    lower === '.%2e' ||
+    lower === '%2e.' ||
+    UNSAFE_KEYS.has(lower)
+  ) {
+    return true;
+  }
+  try {
+    const decoded = decodeURIComponent(rawSegment).toLowerCase();
+    if (
+      decoded === '.' ||
+      decoded === '..' ||
+      decoded.includes('/') ||
+      decoded.includes('\\') ||
+      HAS_CONTROL_CHAR_RE.test(decoded) ||
+      UNSAFE_KEYS.has(decoded)
+    ) {
+      return true;
+    }
+  } catch {
+    return true;
+  }
+  return false;
+}
+
+function sanitizeMerchantListingCanonicalUrl(
+  rawUrl: unknown,
+  merchantCanonicalUrl: string
+): string | null {
+  if (typeof rawUrl !== 'string') return null;
+  if (
+    rawUrl.length === 0 ||
+    rawUrl.length > 2048 ||
+    HAS_LONE_SURROGATE_RE.test(rawUrl) ||
+    HAS_CONTROL_CHAR_RE.test(rawUrl)
+  ) {
+    return null;
+  }
+  const trimmed = rawUrl.trim();
+  if (
+    trimmed.length <= 1 ||
+    HAS_WHITESPACE_RE.test(trimmed) ||
+    UNSAFE_LISTING_HREF_CHARS_RE.test(trimmed) ||
+    trimmed.startsWith('//') ||
+    trimmed.includes('?') ||
+    trimmed.includes('#') ||
+    trimmed.includes('..') ||
+    DOT_DOT_SEGMENT_RE.test(trimmed)
+  ) {
+    return null;
+  }
+  const isSiteAbsolute = trimmed.startsWith(`${SITE_URL}/`);
+  const isRootRelative = trimmed.startsWith('/');
+  if (!isSiteAbsolute && !isRootRelative) {
+    return null;
+  }
+  const rawPath = isSiteAbsolute ? trimmed.slice(SITE_URL.length) : trimmed;
+  const rawSegments = rawPath.split('/').filter(Boolean);
+  if (rawSegments.length === 0) return null;
+  for (let i = 0; i < rawSegments.length; i += 1) {
+    if (isUnsafeListingPathSegment(rawSegments[i]!)) {
+      return null;
+    }
+  }
+  try {
+    const parsed = isSiteAbsolute
+      ? new URL(trimmed)
+      : new URL(trimmed, SITE_URL);
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.origin !== SITE_URL ||
+      parsed.username ||
+      parsed.password ||
+      Boolean(parsed.port) ||
+      parsed.search !== '' ||
+      parsed.hash !== ''
+    ) {
+      return null;
+    }
+    const parsedSegments = parsed.pathname.split('/').filter(Boolean);
+    if (parsedSegments.length === 0) return null;
+    for (let i = 0; i < parsedSegments.length; i += 1) {
+      if (isUnsafeListingPathSegment(parsedSegments[i]!)) {
+        return null;
+      }
+    }
+    const normalized = sanitizeSiteUrl(
+      normalizeCanonicalSiteUrl(parsed.pathname)
+    );
+    if (
+      !normalized ||
+      normalized === SITE_URL ||
+      normalized === `${SITE_URL}/merchants` ||
+      normalized === merchantCanonicalUrl ||
+      !normalized.startsWith(`${SITE_URL}/`) ||
+      normalized.includes('..')
+    ) {
+      return null;
+    }
+    return normalized;
+  } catch {
+    return null;
+  }
+}
+
+export interface MerchantListingsItemListJsonLdNode extends SummaryItemListNode {
+  readonly '@id': string;
+  readonly about: { readonly '@id': string };
+  readonly isPartOf: { readonly '@id': string };
+}
+
 export interface MerchantDetailJsonLdInput {
   readonly id: string;
   readonly locale?: string | null;
@@ -2363,14 +2483,16 @@ export interface MerchantDetailJsonLdInput {
   readonly totalReviews?: number | null;
   readonly recentReviews?: readonly JsonLdReviewInput[] | null;
   readonly reviews?: readonly JsonLdReviewInput[] | null;
+  readonly listings?: readonly SummaryItemListInputItem[] | null;
 }
 
 /**
  * Build Schema.org `@graph` JSON-LD for a merchant profile page combining
  * `BreadcrumbList`, `ProfilePage` (`@id: <canonical>#webpage`, `inLanguage`,
  * `isPartOf` -> `#website`, `publisher` -> `#organization`, `mainEntity` -> `#store`),
- * and hardened `OnlineStore` (`@id: <canonical>#store`)
- * (DOS/Rate#2714, #2989, #3763, #4118).
+ * hardened `OnlineStore` (`@id: <canonical>#store`), and an optional `#1059`
+ * summary `ItemList` (`@id: <canonical>#listings`) linking up to 15 canonical
+ * internal product URLs (DOS/Rate#2714, #2989, #3763, #4118, #4126).
  */
 export function buildMerchantDetailJsonLd(input: MerchantDetailJsonLdInput) {
   const record = isPlainRecord(input) ? input : null;
@@ -2387,7 +2509,12 @@ export function buildMerchantDetailJsonLd(input: MerchantDetailJsonLdInput) {
           256
         )
       : '';
-  const canonicalUrl = rawId
+  const hasSafeId =
+    rawId.length > 0 &&
+    rawId !== '.' &&
+    rawId !== '..' &&
+    !UNSAFE_KEYS.has(rawId.toLowerCase());
+  const canonicalUrl = hasSafeId
     ? absoluteUrl(`/merchants/${encodeURIComponent(rawId)}`)
     : absoluteUrl('/merchants');
   const safeName = cleanJsonLdText(
@@ -2448,10 +2575,11 @@ export function buildMerchantDetailJsonLd(input: MerchantDetailJsonLdInput) {
     { name: safeName, item: canonicalUrl },
   ]);
 
+  const webPageId = `${canonicalUrl}#webpage`;
   const storeId = `${canonicalUrl}#store`;
   const profilePageNode = {
     '@type': 'ProfilePage' as const,
-    '@id': `${canonicalUrl}#webpage`,
+    '@id': webPageId,
     url: canonicalUrl,
     name: safeName,
     ...(safeDescription ? { description: safeDescription } : {}),
@@ -2475,12 +2603,69 @@ export function buildMerchantDetailJsonLd(input: MerchantDetailJsonLdInput) {
     ...(safeReviews.length > 0 ? { review: safeReviews } : {}),
   };
 
+  const rawListings = record ? ownProp(record, 'listings') : undefined;
+  const summaryItems: SummaryItemListInputItem[] = [];
+  const seenListingUrls = new Set<string>();
+  let inspectedListings = 0;
+  forEachOwnArrayItem(rawListings, (rawListing) => {
+    inspectedListings += 1;
+    if (isPlainRecord(rawListing)) {
+      const listingUrl = sanitizeMerchantListingCanonicalUrl(
+        ownProp(rawListing, 'url'),
+        canonicalUrl
+      );
+      const listingName = cleanJsonLdText(ownProp(rawListing, 'name'), 200);
+      if (listingUrl && listingName && !seenListingUrls.has(listingUrl)) {
+        seenListingUrls.add(listingUrl);
+        appendItem(summaryItems, { name: listingName, url: listingUrl });
+      }
+    }
+    if (
+      summaryItems.length >= MAX_MERCHANT_LISTING_JSONLD_ITEMS ||
+      inspectedListings >= 200
+    ) {
+      return false;
+    }
+  });
+
+  let listingsItemListNode: MerchantListingsItemListJsonLdNode | undefined;
+  if (summaryItems.length > 0) {
+    const listingsListName = safeName
+      ? safeLocale === 'vi'
+        ? `Sản phẩm tại ${safeName}`
+        : safeLocale === 'cs'
+          ? `Produkty obchodu ${safeName}`
+          : `${safeName} listings`
+      : safeLocale === 'vi'
+        ? 'Danh sách sản phẩm'
+        : safeLocale === 'cs'
+          ? 'Produkty obchodu'
+          : 'Merchant listings';
+    const summaryList = buildSummaryItemListNode({
+      name: listingsListName,
+      items: summaryItems,
+      maxItems: MAX_MERCHANT_LISTING_JSONLD_ITEMS,
+    });
+    if (summaryList.itemListElement.length > 0) {
+      listingsItemListNode = {
+        '@id': `${canonicalUrl}#listings`,
+        ...summaryList,
+        about: { '@id': storeId },
+        isPartOf: { '@id': webPageId },
+      };
+    }
+  }
+
   const graph: Array<
-    BreadcrumbListNode | typeof profilePageNode | typeof onlineStoreNode
+    | BreadcrumbListNode
+    | typeof profilePageNode
+    | typeof onlineStoreNode
+    | MerchantListingsItemListJsonLdNode
   > = [];
   if (breadcrumb) appendItem(graph, breadcrumb);
   appendItem(graph, profilePageNode);
   appendItem(graph, onlineStoreNode);
+  if (listingsItemListNode) appendItem(graph, listingsItemListNode);
   return {
     '@context': 'https://schema.org' as const,
     '@graph': graph,

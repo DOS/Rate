@@ -122,7 +122,7 @@ Shoppers in Vietnam face fragmented specs, inflated strikethrough discounts, and
     </td>
   </tr>
   <tr>
-    <td colspan="2" valign="top">
+    <td width="50%" valign="top">
       <img
         src="./Docs/assets/readme/deals-discovery.png"
         alt="Rate.vn Verified Deal Discovery comparing real prices across 22 official stores with inflated list-price alerts"
@@ -132,6 +132,18 @@ Shoppers in Vietnam face fragmented specs, inflated strikethrough discounts, and
         <strong>Verified Deal Discovery</strong><br />
         Below-median real bargains and inflated list-price alerts compared
         across 22+ official stores and marketplaces.
+      </p>
+    </td>
+    <td width="50%" valign="top">
+      <img
+        src="./Docs/assets/readme/ask-rate-ai-sidebar.png"
+        alt="Rate.vn Ask Rate AI DOS Claw push right-sidebar assistant summarizing 5-star buyer and expert ratings, real-price checks, and buyer pros"
+        width="100%"
+      />
+      <p align="center">
+        <strong>Ask Rate AI (DOS Claw Push Sidebar)</strong><br />
+        Context-aware shopping assistant grounded in live 5-star buyer and
+        expert ratings, historical floor prices, and anti-seeding signals.
       </p>
     </td>
   </tr>
@@ -236,18 +248,18 @@ curl -s "https://api.rate.vn/v1/deals?category=smartphones&limit=5"
 
 ## Production Performance & Quality Scorecard
 
-Audited directly against live `https://rate.vn` production routes with Lighthouse:
+Audited directly against live `https://rate.vn` production routes with Lighthouse CI (run `49526856041`, `main 45bf34f2`):
 
 | Production Route | Mobile Perf | Desktop Perf | Accessibility | Best Practices | SEO |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| `/` (Homepage) | **99** | **100** | **100** | **100** | **100** |
-| Product Detail | **100** | **100** | **100** | **100** | **100** |
-| `/deals` | **99** | **100** | **100** | **100** | **100** |
-| `/leaderboard` | **99** | **100** | **100** | **100** | **100** |
-| `/smartphones` | **98** | **99** | **100** | **100** | **100** |
+| `/` (Homepage) | **97** (`1.24s` LCP, `0.000` CLS) | **100** (`390ms` LCP, `11ms` TBT) | **100** | **100** | **100** |
+| `/smartphones` | **97** (`1.09s` LCP, `0.000` CLS) | **99** (`818ms` LCP, `0ms` TBT) | **100** | **100** | **100** |
+| `/leaderboard` | **95** (`1.37s` LCP, `0.000` CLS) | **100** (`354ms` LCP, `13ms` TBT) | **100** | **100** | **100** |
+| `/deals` | **99** (`1.31s` LCP, `0.000` CLS) | **100** (`401ms` LCP, `4ms` TBT) | **100** | **100** | **100** |
+| `/smartphones/samsung-galaxy-s24-ultra` | **96** (`1.37s` LCP, `0.000` CLS) | **100** (`386ms` LCP, `11ms` TBT) | **100** | **100** | **100** |
 
-- **0ms Desktop Total Blocking Time (TBT)** across audited production routes.
-- **100 Accessibility, 100 Best Practices, and 100 SEO** on every audited route.
+- **Sub-1.4s Mobile LCP and `0.000` CLS** across all audited production routes, with **`354ms` to `818ms` Desktop LCP** and **`0ms` to `13ms` Desktop Total Blocking Time (TBT)**.
+- **100 Accessibility, 100 Best Practices, and 100 SEO** across all 10 mobile and desktop production audits.
 
 ---
 

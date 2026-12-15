@@ -284,12 +284,8 @@ export default function ProductCard({
                 ? { fallbackSrcs: safeImageFallbacks }
                 : {})}
               alt=""
-              fallback={
-                <ImagePlaceholder
-                  category={categoryPath}
-                  entityType={entityType}
-                />
-              }
+              fallbackCategory={categoryPath}
+              {...(entityType ? { fallbackEntityType: entityType } : {})}
             />
           ) : (
             <ImagePlaceholder category={categoryPath} entityType={entityType} />

@@ -572,12 +572,8 @@ export default function LeaderboardHubSsrFacade({
                             height={42}
                             sizes="48px"
                             className="max-h-full max-w-full object-contain"
-                            fallback={
-                              <ImagePlaceholder
-                                category={preview.slug}
-                                size="fill"
-                              />
-                            }
+                            fallbackCategory={preview.slug}
+                            fallbackSize="fill"
                           />
                         ) : (
                           <ImagePlaceholder

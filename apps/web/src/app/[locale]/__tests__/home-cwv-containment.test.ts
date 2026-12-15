@@ -148,11 +148,14 @@ function makeHomeCwvFixtures(options?: {
   imagelessRow1Count?: number;
   /** Override card #0 thumbnail with a raw string (e.g. protocol-relative `//...`) and empty images. */
   firstCardRawThumbnail?: string;
+  /** Optional per-index thumbnail overrides for testing mixed local WebP vs external retail CDN Row 1 cards (DOS/Rate#4125). */
+  thumbnailByIndex?: Readonly<Record<number, string | null>>;
 }) {
   const count = options?.productCount ?? 6;
   const firstCardHasThumbnail = options?.firstCardHasThumbnail ?? true;
   const imagelessRow1Count = options?.imagelessRow1Count ?? 0;
   const firstCardRawThumbnail = options?.firstCardRawThumbnail;
+  const thumbnailByIndex = options?.thumbnailByIndex;
 
   const categories = [
     'smartphones',
@@ -194,15 +197,22 @@ function makeHomeCwvFixtures(options?: {
       key_specs: { screen: '6.9" OLED', chip: 'A18 Pro', battery: '4685 mAh' },
       specifications: { category_slug: 'smartphones' },
       metadata: { category_slug: 'smartphones' },
-      thumbnail: isProtoRelativeFirst
-        ? firstCardRawThumbnail
-        : isImageless
-          ? null
-          : '/img/devices/apple-macbook-air-m3-13-inch-256gb.jpg',
+      thumbnail:
+        thumbnailByIndex && Object.hasOwn(thumbnailByIndex, i)
+          ? (thumbnailByIndex[i] ?? null)
+          : isProtoRelativeFirst
+            ? firstCardRawThumbnail
+            : isImageless
+              ? null
+              : '/img/devices/apple-macbook-air-m3-13-inch-256gb.jpg',
       images:
-        isProtoRelativeFirst || isImageless
-          ? []
-          : ['/img/devices/apple-macbook-air-m3-13-inch-256gb.jpg'],
+        thumbnailByIndex && Object.hasOwn(thumbnailByIndex, i)
+          ? thumbnailByIndex[i]
+            ? [thumbnailByIndex[i]!]
+            : []
+          : isProtoRelativeFirst || isImageless
+            ? []
+            : ['/img/devices/apple-macbook-air-m3-13-inch-256gb.jpg'],
       status: 'published',
     };
   });
@@ -730,6 +740,83 @@ describe('Home (/) CWV featured LCP priority and screen-only CSS containment (DO
     assert.ok(noRow1Img3);
     assert.match(noRow1Img3, /\bloading="lazy"/);
     assert.doesNotMatch(noRow1Img3, /\bfetchpriority=/i);
+
+    // Non-primary Row 1 external retail CDN thumbnails (cdn2.fptshop.com.vn, cdn.mediamart.vn)
+    // stay loading="lazy" so React 19 never hoists third-party <link rel="preload" as="image"> (DOS/Rate#4125).
+    const fptExternalThumb =
+      'https://cdn2.fptshop.com.vn/unsafe/384x0/filters:quality(100)/2024_3_25_638469823750217508_macbook-air-m3-13-2024-xam-1.png';
+    const mediamartExternalThumb =
+      'https://cdn.mediamart.vn/images/product/laptop-apple-macbook-air-136-inch-m3-8gb-256gb_29110356.webp';
+    const localDeviceThumb =
+      '/img/devices/apple-macbook-air-m3-13-inch-256gb.jpg';
+
+    const mixedExternalRow1Fixtures = makeHomeCwvFixtures({
+      productCount: 4,
+      thumbnailByIndex: {
+        0: localDeviceThumb,
+        1: fptExternalThumb,
+        2: mediamartExternalThumb,
+        3: localDeviceThumb,
+      },
+    });
+    for (const locale of LOCALES) {
+      const { html: mixedHtml, consoleErrors: mixedErrors } =
+        await renderHomeSsr(locale, mixedExternalRow1Fixtures);
+      assert.equal(mixedErrors.length, 0);
+      const mixedCards = extractProductCardBlocks(mixedHtml);
+      assert.equal(mixedCards.length, 4);
+      assert.equal(countHighPriorityImgs(mixedCards), 1);
+      const mixedImg0 = extractFirstImgTag(mixedCards[0]!);
+      assert.ok(mixedImg0);
+      assert.match(mixedImg0, /\bloading="eager"/);
+      assert.match(mixedImg0, /\bfetchpriority="high"/i);
+      for (const extIdx of [1, 2]) {
+        const extImg = extractFirstImgTag(mixedCards[extIdx]!);
+        assert.ok(extImg);
+        assert.match(
+          extImg,
+          /\bloading="lazy"/,
+          `${locale}: non-primary external CDN Row 1 card #${extIdx} must render loading="lazy"`
+        );
+        assert.doesNotMatch(
+          extImg,
+          /\bfetchpriority=/i,
+          `${locale}: non-primary external CDN Row 1 card #${extIdx} must omit fetchPriority`
+        );
+      }
+      const mixedImg3 = extractFirstImgTag(mixedCards[3]!);
+      assert.ok(mixedImg3);
+      assert.match(mixedImg3, /\bloading="lazy"/);
+    }
+
+    // When primary LCP card #0 itself uses an external CDN URL, card #0 keeps loading="eager" + fetchPriority="high",
+    // secondary external CDN card #1 stays loading="lazy", and local WebP rendition card #2 in Row 1 stays loading="eager".
+    const primaryExternalFixtures = makeHomeCwvFixtures({
+      productCount: 3,
+      thumbnailByIndex: {
+        0: fptExternalThumb,
+        1: mediamartExternalThumb,
+        2: localDeviceThumb,
+      },
+    });
+    const { html: primaryExtHtml, consoleErrors: primaryExtErrors } =
+      await renderHomeSsr('vi', primaryExternalFixtures);
+    assert.equal(primaryExtErrors.length, 0);
+    const primaryExtCards = extractProductCardBlocks(primaryExtHtml);
+    assert.equal(primaryExtCards.length, 3);
+    assert.equal(countHighPriorityImgs(primaryExtCards), 1);
+    const pExtImg0 = extractFirstImgTag(primaryExtCards[0]!);
+    assert.ok(pExtImg0);
+    assert.match(pExtImg0, /\bloading="eager"/);
+    assert.match(pExtImg0, /\bfetchpriority="high"/i);
+    const pExtImg1 = extractFirstImgTag(primaryExtCards[1]!);
+    assert.ok(pExtImg1);
+    assert.match(pExtImg1, /\bloading="lazy"/);
+    assert.doesNotMatch(pExtImg1, /\bfetchpriority=/i);
+    const pExtImg2 = extractFirstImgTag(primaryExtCards[2]!);
+    assert.ok(pExtImg2);
+    assert.match(pExtImg2, /\bloading="eager"/);
+    assert.doesNotMatch(pExtImg2, /\bfetchpriority=/i);
   });
 
   it('scopes all home.css containment strictly inside @media screen, protects y=0 E2E sections and overlays, and keeps zero em-dashes', () => {
@@ -754,7 +841,12 @@ describe('Home (/) CWV featured LCP priority and screen-only CSS containment (DO
       );
     }
 
-    // Source wiring checks for featured ProductCard priority.
+    // Source wiring checks for featured ProductCard priority and external CDN preload guard (DOS/Rate#4125).
+    assert.match(
+      pageSrc,
+      /import\s+\{\s*deviceImageSrcSet\s*\}\s+from\s+['"]@\/lib\/device-images['"]\s*;/,
+      'Home must import deviceImageSrcSet from @/lib/device-images'
+    );
     assert.match(
       pageSrc,
       /const\s+firstThumbCardIndex\s*=\s*featuredGridProducts\s*\.slice\(\s*0\s*,\s*3\s*\)\s*\.findIndex\(\s*\(\s*item\s*\)\s*=>\s*\{[\s\S]*?const\s+thumb\s*=\s*productImageUrl\(\s*item\s*\);[\s\S]*?!thumb\.startsWith\(\s*'\/\/'\s*\)\s*\|\|[\s\S]*?imageCandidates\(\s*item\.thumbnail,\s*item\.images\s*\)\.length\s*>\s*0/,
@@ -767,8 +859,8 @@ describe('Home (/) CWV featured LCP priority and screen-only CSS containment (DO
     );
     assert.match(
       pageSrc,
-      /imageLoading=\{cardIndex\s*<\s*3\s*\?\s*'eager'\s*:\s*undefined\}/,
-      'Home must pass eager imageLoading for Desktop Row 1 featured cards 0..2 only'
+      /imageLoading=\{\s*cardIndex\s*===\s*firstThumbCardIndex\s*\|\|\s*\(\s*cardIndex\s*<\s*3\s*&&\s*deviceImageSrcSet\(\s*thumb\s*\)\s*!==\s*null\s*\)\s*\?\s*'eager'\s*:\s*undefined\s*\}/,
+      'Home must restrict eager imageLoading to firstThumbCardIndex or Row 1 cards with local pre-sized WebP renditions (DOS/Rate#4125)'
     );
     assert.match(
       pageSrc,

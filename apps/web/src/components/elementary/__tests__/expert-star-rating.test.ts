@@ -383,4 +383,53 @@ for (const [name, catalog] of Object.entries(catalogs)) {
     `${name}: expertScoreHint names no 10-point scale`
   );
 }
+
+// DOS/Rate#4125: StarRating and ExpertStarRating conditionally omit title and
+// data-testid prop keys when undefined so React Server Components never
+// serialize `"title":"$undefined"` or `"data-testid":"$undefined"`.
+const starRatingSrc = readFileSync(
+  join(__dirname, '..', 'StarRating.tsx'),
+  'utf8'
+);
+const expertStarRatingSrc = readFileSync(
+  join(__dirname, '..', 'ExpertStarRating.tsx'),
+  'utf8'
+);
+assert.doesNotMatch(
+  starRatingSrc,
+  /\b(?:title|data-testid)=\{(?:safeTitle|safeTestId)\}/,
+  'StarRating.tsx must not unconditionally pass potentially-undefined title or data-testid props'
+);
+assert.equal(
+  (
+    starRatingSrc.match(
+      /\.\.\.\(safeTitle !== undefined \? \{ title: safeTitle \} : \{\}\)/g
+    ) ?? []
+  ).length,
+  3,
+  'StarRating.tsx must conditionally spread title across all 3 span branches'
+);
+assert.equal(
+  (
+    starRatingSrc.match(
+      /\.\.\.\(safeTestId !== undefined \? \{ 'data-testid': safeTestId \} : \{\}\)/g
+    ) ?? []
+  ).length,
+  3,
+  'StarRating.tsx must conditionally spread data-testid across all 3 span branches'
+);
+assert.doesNotMatch(
+  expertStarRatingSrc,
+  /\b(?:title|data-testid)=\{(?:emptyTitle|emptyTextTitle|ratedTitle|safeTestId)\}/,
+  'ExpertStarRating.tsx must not unconditionally pass potentially-undefined title or data-testid props'
+);
+assert.equal(
+  (
+    expertStarRatingSrc.match(
+      /\.\.\.\(safeTestId !== undefined \? \{ 'data-testid': safeTestId \} : \{\}\)/g
+    ) ?? []
+  ).length,
+  3,
+  'ExpertStarRating.tsx must conditionally spread data-testid across all 3 span branches'
+);
 console.warn('expert-star-rating.test.ts passed');

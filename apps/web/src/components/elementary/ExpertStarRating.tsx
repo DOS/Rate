@@ -97,8 +97,8 @@ export default function ExpertStarRating({
       return (
         <span
           className={emptyClasses}
-          title={emptyTitle}
-          data-testid={safeTestId}
+          {...(emptyTitle !== undefined ? { title: emptyTitle } : {})}
+          {...(safeTestId !== undefined ? { 'data-testid': safeTestId } : {})}
         >
           <RatingRoleIcon kind="expert" muted />
           <StarRating
@@ -118,8 +118,8 @@ export default function ExpertStarRating({
     return safeEmptyLabel ? (
       <span
         className={[classes, 'is-empty'].filter(Boolean).join(' ')}
-        title={emptyTextTitle}
-        data-testid={safeTestId}
+        {...(emptyTextTitle !== undefined ? { title: emptyTextTitle } : {})}
+        {...(safeTestId !== undefined ? { 'data-testid': safeTestId } : {})}
       >
         <RatingRoleIcon kind="expert" muted />
         <span>{safeEmptyLabel}</span>
@@ -130,7 +130,11 @@ export default function ExpertStarRating({
 
   const ratedTitle = safeTitle ?? (expertLabel || undefined);
   return (
-    <span className={classes} title={ratedTitle} data-testid={safeTestId}>
+    <span
+      className={classes}
+      {...(ratedTitle !== undefined ? { title: ratedTitle } : {})}
+      {...(safeTestId !== undefined ? { 'data-testid': safeTestId } : {})}
+    >
       <RatingRoleIcon kind="expert" />
       {expertLabel && <span className="sr-only">{expertLabel}</span>}
       <StarRating

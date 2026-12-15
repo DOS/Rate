@@ -790,6 +790,22 @@ async function main() {
       cardSrc.includes('...(cardSizes ? { sizes: cardSizes } : {})'),
       'ProductCard must forward sizes via conditional spread so React Flight never serializes "$undefined"'
     );
+    assert.match(
+      cardSrc,
+      /<ProductImage[\s\S]*?\bfallbackCategory=\{categoryPath\}[\s\S]*?\/>/,
+      'ProductCard must pass primitive fallbackCategory={categoryPath} to ProductImage instead of serializing <ImagePlaceholder /> JSX across RSC boundary (DOS/Rate#4125)'
+    );
+    assert.ok(
+      cardSrc.includes(
+        '...(entityType ? { fallbackEntityType: entityType } : {})'
+      ),
+      'ProductCard must forward fallbackEntityType via conditional spread when entityType is present (DOS/Rate#4125)'
+    );
+    assert.doesNotMatch(
+      cardSrc,
+      /<ProductImage[\s\S]*?\bfallback=\{[\s\S]*?\/>/,
+      'ProductCard must not pass JSX fallback={<ImagePlaceholder ... />} to ProductImage (DOS/Rate#4125)'
+    );
     for (const [label, src] of [
       ['ProductCard.tsx', cardSrc],
       ['compact-catalog-card.ts', helperSrc],

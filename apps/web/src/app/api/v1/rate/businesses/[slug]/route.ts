@@ -6,20 +6,60 @@ import {
 
 const METHODS = 'GET, OPTIONS';
 
+async function resolveSlugParam(
+  context: { params: Promise<{ slug: string }> } | undefined | null
+): Promise<string> {
+  try {
+    const paramsPromise = context?.params;
+    if (!paramsPromise) return '';
+    const resolved = await paramsPromise;
+    if (
+      resolved === null ||
+      typeof resolved !== 'object' ||
+      Array.isArray(resolved)
+    ) {
+      return '';
+    }
+    const rawSlug = Object.prototype.hasOwnProperty.call(resolved, 'slug')
+      ? (resolved as Record<string, unknown>).slug
+      : undefined;
+    return typeof rawSlug === 'string' ? rawSlug.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
 export async function OPTIONS(request: NextRequest) {
-  const { headers, origin, originAllowed } = buildBusinessApiResponseHeaders(
-    request,
-    METHODS,
-    { publicCache: false }
-  );
-  if (origin !== null && !originAllowed) {
+  let errorHeaders: Record<string, string> = {
+    'Cache-Control': 'no-store',
+    Vary: 'Origin',
+  };
+
+  try {
+    const { headers, origin, originAllowed } = buildBusinessApiResponseHeaders(
+      request,
+      METHODS,
+      { publicCache: false }
+    );
+    errorHeaders = { ...headers, 'Cache-Control': 'no-store' };
+    if (origin !== null && !originAllowed) {
+      return NextResponse.json(
+        { ok: false, error: 'Origin not allowed', code: 'ORIGIN_NOT_ALLOWED' },
+        { status: 403, headers }
+      );
+    }
+    delete headers['Cache-Control'];
+    return new NextResponse(null, { status: 204, headers });
+  } catch {
     return NextResponse.json(
-      { ok: false, error: 'Origin not allowed', code: 'ORIGIN_NOT_ALLOWED' },
-      { status: 403, headers }
+      {
+        ok: false,
+        error: 'Internal server error',
+        code: 'INTERNAL_ERROR',
+      },
+      { status: 500, headers: errorHeaders }
     );
   }
-  delete headers['Cache-Control'];
-  return new NextResponse(null, { status: 204, headers });
 }
 
 export async function GET(
@@ -36,8 +76,7 @@ export async function GET(
       publicCache: false,
     }).headers;
 
-    const { slug } = await context.params;
-    const rawSlug = typeof slug === 'string' ? slug.trim() : '';
+    const rawSlug = await resolveSlugParam(context);
     if (!rawSlug || rawSlug.length > 255) {
       return NextResponse.json(
         {
