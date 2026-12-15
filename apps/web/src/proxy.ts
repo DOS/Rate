@@ -716,6 +716,25 @@ function handleApiSubdomain(req: NextRequest, pathname: string): NextResponse {
     return response;
   }
 
+  const reviewVoteMatch = /^\/(?:api|v1)\/reviews\/([^/]+)\/vote\/?$/i.exec(
+    pathname
+  );
+  if (reviewVoteMatch && reviewVoteMatch[1]) {
+    stripClientCspHeaders(req);
+    const canonicalVotePath = `/api/reviews/${reviewVoteMatch[1]}/vote`;
+    const response =
+      pathname === canonicalVotePath
+        ? NextResponse.next({ request: { headers: req.headers } })
+        : NextResponse.rewrite(
+            buildInternalRewriteUrl(req, canonicalVotePath),
+            {
+              request: { headers: req.headers },
+            }
+          );
+    response.headers.set('X-Robots-Tag', SUBDOMAIN_NOINDEX_HEADER);
+    return response;
+  }
+
   const v1Match = /^\/v1\/(.+)$/i.exec(pathname);
   if (v1Match && v1Match[1]) {
     const v1Subpath = v1Match[1].replace(/\/+$/, '');

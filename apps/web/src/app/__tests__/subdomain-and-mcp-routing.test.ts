@@ -553,10 +553,11 @@ async function main() {
     }
   }
 
-  // 6d. /api/v1/rate/..., /health, and /.well-known/* on api.rate.vn
+  // 6d. /api/v1/rate/..., /api/reviews/<id>/vote, /health, and /.well-known/* on api.rate.vn
   for (const passPath of [
     '/api/v1/rate/products?q=iphone',
     '/api/v1/rate/openapi.json',
+    '/api/reviews/11111111-2222-3333-4444-555555555555/vote',
     '/api/health',
     '/.well-known/mcp.json',
     '/.well-known/agent-card.json',
@@ -572,6 +573,25 @@ async function main() {
     assert.equal(res.status, 200, `api.rate.vn${passPath} must pass through`);
     assert.equal(res.headers.get('x-middleware-next'), '1');
     assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
+  }
+
+  // /v1/reviews/<id>/vote also rewrites cleanly to /api/reviews/<id>/vote
+  {
+    const voteAliasRes = localeProxy(
+      makeReq(
+        'https://api.rate.vn/v1/reviews/11111111-2222-3333-4444-555555555555/vote',
+        {
+          method: 'POST',
+          headers: { host: 'api.rate.vn' },
+        }
+      )
+    );
+    assert.equal(voteAliasRes.status, 200);
+    assert.equal(
+      voteAliasRes.headers.get('x-middleware-rewrite'),
+      'https://api.rate.vn/api/reviews/11111111-2222-3333-4444-555555555555/vote'
+    );
+    assert.equal(voteAliasRes.headers.get('x-robots-tag'), 'noindex, nofollow');
   }
 
   for (const healthAlias of [
