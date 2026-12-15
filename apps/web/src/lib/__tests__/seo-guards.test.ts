@@ -310,7 +310,10 @@ describe('seo metadata and json-ld guards (DOS/Rate#3136)', () => {
         homeLabel: 'Home',
         developersLabel: 'Developers',
       });
-      assert.equal(devGraph['@graph'].length, 2);
+      assert.equal(devGraph['@graph'].length, 3);
+      assert.equal(devGraph['@graph'][0]?.['@type'], 'BreadcrumbList');
+      assert.equal(devGraph['@graph'][1]?.['@type'], 'WebPage');
+      assert.equal(devGraph['@graph'][2]?.['@type'], 'WebAPI');
 
       const summary = buildSummaryItemListNode({
         name: 'Top Deals',
@@ -445,7 +448,7 @@ describe('seo metadata and json-ld guards (DOS/Rate#3136)', () => {
       developersWebApiJsonLd(
         revObj.proxy as unknown as Parameters<typeof developersWebApiJsonLd>[0]
       )['@graph'].length,
-      1
+      2
     );
     assert.equal(
       buildSummaryItemListNode(

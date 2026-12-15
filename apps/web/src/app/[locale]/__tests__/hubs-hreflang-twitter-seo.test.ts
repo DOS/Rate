@@ -6,6 +6,8 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { Metadata } from 'next';
 import { createTranslator } from 'next-intl';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { SHARE_IMAGE, SITE_URL, buildOgTruthCardImage } from '@/lib/seo';
 import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
@@ -28,6 +30,65 @@ const MESSAGES_BY_LOCALE: Record<Locale, Record<string, unknown>> = {
   en: enMessages as unknown as Record<string, unknown>,
   cs: csMessages as unknown as Record<string, unknown>,
 };
+
+function extractJsonLdScripts(html: string): Array<Record<string, unknown>> {
+  const matches = [
+    ...html.matchAll(
+      /<script[^>]+type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi
+    ),
+  ];
+  return matches.map((m) => JSON.parse(m[1]!) as Record<string, unknown>);
+}
+
+function assertNoNestedContext(value: unknown, label: string): void {
+  if (!value || typeof value !== 'object') return;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      assertNoNestedContext(item, label);
+    }
+    return;
+  }
+  const rec = value as Record<string, unknown>;
+  assert.equal(
+    '@context' in rec,
+    false,
+    `${label}: nested @context is forbidden inside @graph nodes`
+  );
+  for (const child of Object.values(rec)) {
+    assertNoNestedContext(child, label);
+  }
+}
+
+function assertCleanGraph(
+  doc: Record<string, unknown>,
+  label: string
+): Array<Record<string, unknown>> {
+  assert.equal(
+    doc['@context'],
+    'https://schema.org',
+    `${label}: root @context must be https://schema.org`
+  );
+  assert.ok(
+    Array.isArray(doc['@graph']),
+    `${label}: root JSON-LD must use @graph array`
+  );
+  const graph = doc['@graph'] as Array<Record<string, unknown>>;
+  for (const node of graph) {
+    assertNoNestedContext(node, label);
+  }
+  const serialized = JSON.stringify(doc);
+  assert.equal(
+    /[\u2013\u2014]|&[mn]dash;/i.test(serialized),
+    false,
+    `${label}: JSON-LD must contain zero em-dashes or en-dashes`
+  );
+  assert.equal(
+    /\d\/10\b/.test(serialized),
+    false,
+    `${label}: JSON-LD must contain zero /10 ratings`
+  );
+  return graph;
+}
 
 function assertCookieOnlyCanonicalNoDuplicateHreflang(
   meta: Metadata,
@@ -191,8 +252,13 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
     );
   });
 
-  it('validates vi/en/cs canonical hygiene, OG + Twitter parity, unknown locale fallback, and query-param noindex across all 4 hubs', async () => {
+  it('validates vi/en/cs canonical hygiene, OG + Twitter parity, unknown locale fallback, query-param noindex, and unified /deals & /developers @graph JSON-LD', async () => {
     const requestedLocales: string[] = [];
+    let mockDealRadar: {
+      genuineDeals: Array<Record<string, unknown>>;
+      fakeSaleTraps: Array<Record<string, unknown>>;
+      priceSpreadLeaders: Array<Record<string, unknown>>;
+    } | null = null;
 
     const mod = Module as unknown as {
       _load: (req: string, parent: unknown, isMain: boolean) => unknown;
@@ -228,10 +294,26 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
       }
       if (
         req === '../components/page-shell' ||
-        req.endsWith('/components/page-shell') ||
-        req === '@/components/providers/ClientMessages' ||
+        req.endsWith('/components/page-shell')
+      ) {
+        return {
+          __esModule: true,
+          default: ({ children }: { children: React.ReactNode }) =>
+            React.createElement('main', null, children),
+        };
+      }
+      if (req === '@/components/providers/ClientMessages') {
+        return {
+          __esModule: true,
+          default: ({ children }: { children: React.ReactNode }) =>
+            React.createElement(React.Fragment, null, children),
+        };
+      }
+      if (
         req === '@/components/compare/CompareTrayBar' ||
         req === '@/components/deals/DealFinderWorkspace' ||
+        req === '@/components/deals/DealFinderSsrFacade' ||
+        req === '@/components/deals/LazyDealFinderWorkspace' ||
         req === '@/components/deals/LiveCouponsSection' ||
         req === '@/components/leaderboard/LeaderboardHubShell' ||
         req === '@/components/leaderboard/LazyLeaderboardHubShell' ||
@@ -240,8 +322,7 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
         req === '@/components/inspect/LazyDeepInspectWorkspace' ||
         req === '@/components/inspect/DeepInspectSsrFacade' ||
         req === '@/components/developers/LazyApiPlaygroundClient' ||
-        req === '@/components/seo/StaticPageJsonLd' ||
-        req === '@/components/seo/JsonLd'
+        req === '@/components/seo/StaticPageJsonLd'
       ) {
         return {
           __esModule: true,
@@ -290,7 +371,7 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
         return {
           getCachedMasterProducts: async () => [],
           getCachedPopulatedCategorySlugs: async () => [],
-          getCrossPlatformDealRadar: async () => null,
+          getCrossPlatformDealRadar: async () => mockDealRadar,
           getMasterProductCategorySlug: () => 'smartphones',
           getMasterProductHref: () => '/smartphones/sample',
           groupCatalogRowsByItem: async (rows: unknown[]) => rows,
@@ -575,6 +656,345 @@ describe('Public hubs OpenGraph and Twitter card parity (DOS/Rate#3983)', () => 
           'vi_VN',
           `${path} (unknown locale): og.locale must normalize to vi_VN`
         );
+      }
+
+      // Unified @graph JSON-LD SSR checks for /deals (DOS/Rate#4073)
+      const populatedRadar = {
+        genuineDeals: [
+          {
+            id: 'deal-1',
+            productName: 'Apple iPhone 16 Pro 256GB',
+            productSlug: 'apple-iphone-16-pro-256gb',
+            itemSlug: 'apple-iphone-16-pro',
+            categorySlug: 'smartphones',
+            productHref: '/smartphones/apple-iphone-16-pro',
+            brand: 'Apple',
+            platform: 'shopee',
+            currentPrice: 24_990_000,
+            medianPrice: 28_990_000,
+            discountPct: 14,
+          },
+          {
+            id: 'deal-2',
+            productName: 'Samsung Galaxy S25 Ultra 256GB',
+            productSlug: 'samsung-galaxy-s25-ultra-256gb',
+            itemSlug: 'samsung-galaxy-s25-ultra',
+            categorySlug: 'smartphones',
+            productHref: '/smartphones/samsung-galaxy-s25-ultra',
+            brand: 'Samsung',
+            platform: 'tiki',
+            currentPrice: 26_490_000,
+            medianPrice: 30_990_000,
+            discountPct: 15,
+          },
+        ],
+        fakeSaleTraps: [],
+        priceSpreadLeaders: [],
+      };
+
+      for (const locale of LOCALES) {
+        const dealsMsgs = MESSAGES_BY_LOCALE[locale].deals as Record<
+          string,
+          string
+        >;
+        const navMsgs = (
+          MESSAGES_BY_LOCALE[locale].rate as { nav: Record<string, string> }
+        ).nav;
+
+        // 1a. /deals populated: single script with linked BreadcrumbList + CollectionPage + ItemList
+        mockDealRadar = populatedRadar;
+        const dealsPopulatedHtml = renderToStaticMarkup(
+          await dealsMod.default({
+            params: Promise.resolve({ locale }),
+            searchParams: Promise.resolve({}),
+          })
+        );
+        const dealsPopulatedScripts = extractJsonLdScripts(dealsPopulatedHtml);
+        assert.equal(
+          dealsPopulatedScripts.length,
+          1,
+          `/deals (${locale}) populated must render exactly 1 JSON-LD script`
+        );
+        const dealsPopulatedGraph = assertCleanGraph(
+          dealsPopulatedScripts[0]!,
+          `/deals (${locale}) populated`
+        );
+        assert.equal(dealsPopulatedGraph.length, 3);
+        assert.deepEqual(dealsPopulatedGraph[0], {
+          '@type': 'BreadcrumbList',
+          itemListElement: [
+            {
+              '@type': 'ListItem',
+              position: 1,
+              name: navMsgs.home,
+              item: SITE_URL,
+            },
+            {
+              '@type': 'ListItem',
+              position: 2,
+              name: dealsMsgs.pageTitle,
+              item: `${SITE_URL}/deals`,
+            },
+          ],
+        });
+        const dealsCollection = dealsPopulatedGraph[1]!;
+        assert.equal(dealsCollection['@type'], 'CollectionPage');
+        assert.equal(dealsCollection['@id'], `${SITE_URL}/deals#webpage`);
+        assert.equal(dealsCollection.url, `${SITE_URL}/deals`);
+        assert.equal(dealsCollection.name, dealsMsgs.metaTitle);
+        assert.equal(dealsCollection.description, dealsMsgs.metaDescription);
+        assert.equal(dealsCollection.inLanguage, locale);
+        assert.deepEqual(dealsCollection.isPartOf, {
+          '@id': `${SITE_URL}/#website`,
+        });
+        assert.deepEqual(dealsCollection.publisher, {
+          '@id': `${SITE_URL}/#organization`,
+        });
+        assert.deepEqual(dealsCollection.mainEntity, {
+          '@id': `${SITE_URL}/deals#itemlist`,
+        });
+        const dealsItemList = dealsPopulatedGraph[2]!;
+        assert.equal(dealsItemList['@type'], 'ItemList');
+        assert.equal(dealsItemList['@id'], `${SITE_URL}/deals#itemlist`);
+        assert.equal(dealsItemList.numberOfItems, 2);
+        const dealElements = dealsItemList.itemListElement as Array<
+          Record<string, unknown>
+        >;
+        assert.equal(dealElements.length, 2);
+        assert.equal(
+          dealElements[0]?.url,
+          `${SITE_URL}/smartphones/apple-iphone-16-pro`
+        );
+        assert.equal(
+          dealElements[1]?.url,
+          `${SITE_URL}/smartphones/samsung-galaxy-s25-ultra`
+        );
+
+        // 1b. /deals empty: omits ItemList and CollectionPage.mainEntity
+        mockDealRadar = {
+          genuineDeals: [],
+          fakeSaleTraps: [],
+          priceSpreadLeaders: [],
+        };
+        const dealsEmptyHtml = renderToStaticMarkup(
+          await dealsMod.default({
+            params: Promise.resolve({ locale }),
+            searchParams: Promise.resolve({}),
+          })
+        );
+        const dealsEmptyScripts = extractJsonLdScripts(dealsEmptyHtml);
+        assert.equal(
+          dealsEmptyScripts.length,
+          1,
+          `/deals (${locale}) empty must render exactly 1 JSON-LD script`
+        );
+        const dealsEmptyGraph = assertCleanGraph(
+          dealsEmptyScripts[0]!,
+          `/deals (${locale}) empty`
+        );
+        assert.equal(dealsEmptyGraph.length, 2);
+        assert.equal(dealsEmptyGraph[0]!['@type'], 'BreadcrumbList');
+        assert.equal(dealsEmptyGraph[1]!['@type'], 'CollectionPage');
+        assert.equal(dealsEmptyGraph[1]!['@id'], `${SITE_URL}/deals#webpage`);
+        assert.equal(
+          'mainEntity' in dealsEmptyGraph[1]!,
+          false,
+          `/deals (${locale}) empty must omit CollectionPage.mainEntity`
+        );
+        assert.equal(
+          dealsEmptyGraph.some((n) => n['@type'] === 'ItemList'),
+          false,
+          `/deals (${locale}) empty must never emit an empty ItemList`
+        );
+      }
+
+      // 1c. /deals filtered noindex views omit hub JSON-LD even when deals exist
+      mockDealRadar = populatedRadar;
+      for (const query of [
+        { cat: 'smartphones' },
+        { q: 'iphone' },
+        { sort: 'discount' },
+        { page: '2' },
+      ]) {
+        const filteredDealsHtml = renderToStaticMarkup(
+          await dealsMod.default({
+            params: Promise.resolve({ locale: 'en' }),
+            searchParams: Promise.resolve(query),
+          })
+        );
+        assert.equal(
+          extractJsonLdScripts(filteredDealsHtml).length,
+          0,
+          `/deals with filtered noindex query ${JSON.stringify(query)} must omit hub JSON-LD`
+        );
+      }
+
+      // 1d. /deals with omitted searchParams or empty query stays indexable and emits unified JSON-LD
+      for (const searchParams of [undefined, Promise.resolve({ q: '' })]) {
+        const indexableDealsHtml = renderToStaticMarkup(
+          await dealsMod.default({
+            params: Promise.resolve({ locale: 'vi' }),
+            ...(searchParams ? { searchParams } : {}),
+          })
+        );
+        const scripts = extractJsonLdScripts(indexableDealsHtml);
+        assert.equal(
+          scripts.length,
+          1,
+          '/deals clean/empty query must still emit 1 unified JSON-LD script'
+        );
+        const graph = assertCleanGraph(scripts[0]!, '/deals clean query');
+        assert.equal(graph.length, 3);
+      }
+
+      // 1e. /deals normalizes unknown locale ('fr' -> 'vi') and omits ItemList/mainEntity when deals have only unresolvable hrefs
+      mockDealRadar = {
+        genuineDeals: [
+          {
+            id: 'deal-unresolvable',
+            productName: 'Unresolvable Deal',
+            productSlug: '',
+            itemSlug: '',
+            categorySlug: 'smartphones',
+            productHref: '/deals',
+            brand: 'Test',
+            platform: 'shopee',
+            currentPrice: 1_000_000,
+            medianPrice: 1_200_000,
+            discountPct: 17,
+          },
+          {
+            id: 'deal-blank-name',
+            productName: '   ',
+            productSlug: 'blank-name-item',
+            itemSlug: 'blank-name-item',
+            categorySlug: 'smartphones',
+            productHref: '/smartphones/blank-name-item',
+            brand: '',
+            platform: 'tiki',
+            currentPrice: 1_000_000,
+            medianPrice: 1_200_000,
+            discountPct: 17,
+          },
+        ],
+        fakeSaleTraps: [],
+        priceSpreadLeaders: [],
+      };
+      const dealsUnknownLocaleHtml = renderToStaticMarkup(
+        await dealsMod.default({
+          params: Promise.resolve({ locale: 'fr' }),
+          searchParams: Promise.resolve({}),
+        })
+      );
+      const dealsUnknownScripts = extractJsonLdScripts(dealsUnknownLocaleHtml);
+      assert.equal(
+        dealsUnknownScripts.length,
+        1,
+        '/deals (unknown locale + unresolvable deals) must render 1 JSON-LD script'
+      );
+      const dealsUnknownGraph = assertCleanGraph(
+        dealsUnknownScripts[0]!,
+        '/deals (unknown locale + unresolvable deals)'
+      );
+      assert.equal(dealsUnknownGraph.length, 2);
+      assert.equal(dealsUnknownGraph[0]!['@type'], 'BreadcrumbList');
+      assert.equal(dealsUnknownGraph[1]!['@type'], 'CollectionPage');
+      assert.equal(dealsUnknownGraph[1]!.inLanguage, 'vi');
+      assert.equal(
+        'mainEntity' in dealsUnknownGraph[1]!,
+        false,
+        '/deals must omit mainEntity when all genuineDeals resolve to /deals'
+      );
+      assert.equal(
+        dealsUnknownGraph.some((n) => n['@type'] === 'ItemList'),
+        false,
+        '/deals must omit ItemList when all genuineDeals resolve to /deals'
+      );
+
+      // Unified @graph JSON-LD SSR checks for /developers (DOS/Rate#4073)
+      for (const [inputLocale, expectedLocale] of [
+        ['vi', 'vi'],
+        ['en', 'en'],
+        ['cs', 'cs'],
+        ['fr', 'vi'],
+      ] as const) {
+        const devMsgs = MESSAGES_BY_LOCALE[expectedLocale].developers as Record<
+          string,
+          string
+        >;
+        const navMsgs = (
+          MESSAGES_BY_LOCALE[expectedLocale].rate as {
+            nav: Record<string, string>;
+          }
+        ).nav;
+        const devHtml = renderToStaticMarkup(
+          await developersMod.default({
+            params: Promise.resolve({ locale: inputLocale }),
+          })
+        );
+        const devScripts = extractJsonLdScripts(devHtml);
+        assert.equal(
+          devScripts.length,
+          1,
+          `/developers (${inputLocale}) must render exactly 1 JSON-LD script`
+        );
+        const devGraph = assertCleanGraph(
+          devScripts[0]!,
+          `/developers (${inputLocale})`
+        );
+        assert.equal(devGraph.length, 3);
+        assert.deepEqual(devGraph[0], {
+          '@type': 'BreadcrumbList',
+          itemListElement: [
+            {
+              '@type': 'ListItem',
+              position: 1,
+              name: navMsgs.home,
+              item: SITE_URL,
+            },
+            {
+              '@type': 'ListItem',
+              position: 2,
+              name: navMsgs.developers,
+              item: `${SITE_URL}/developers`,
+            },
+          ],
+        });
+        const devWebPage = devGraph[1]!;
+        assert.equal(devWebPage['@type'], 'WebPage');
+        assert.equal(devWebPage['@id'], `${SITE_URL}/developers#webpage`);
+        assert.equal(devWebPage.url, `${SITE_URL}/developers`);
+        assert.equal(devWebPage.inLanguage, expectedLocale);
+        assert.deepEqual(devWebPage.isPartOf, {
+          '@id': `${SITE_URL}/#website`,
+        });
+        assert.deepEqual(devWebPage.publisher, {
+          '@id': `${SITE_URL}/#organization`,
+        });
+        assert.deepEqual(devWebPage.mainEntity, {
+          '@id': `${SITE_URL}/developers#webapi`,
+        });
+        assert.ok(
+          String(devWebPage.name).includes('Rate.vn API') &&
+            String(devWebPage.name).includes('Rate.vn MCP Server'),
+          `/developers (${inputLocale}): WebPage.name must include Rate.vn API and Rate.vn MCP Server`
+        );
+        assert.ok(
+          String(devWebPage.description).includes(
+            devMsgs.seoDesc!.slice(0, 20)
+          ),
+          `/developers (${inputLocale}): WebPage.description must preserve localized seoDesc`
+        );
+        const devWebApi = devGraph[2]!;
+        assert.equal(devWebApi['@type'], 'WebAPI');
+        assert.equal(devWebApi['@id'], `${SITE_URL}/developers#webapi`);
+        assert.equal(devWebApi.url, `${SITE_URL}/api/v1/rate/openapi.json`);
+        assert.equal(devWebApi.documentation, `${SITE_URL}/developers`);
+        assert.equal(devWebApi.termsOfService, `${SITE_URL}/privacy-policy`);
+        assert.equal(devWebApi.inLanguage, expectedLocale);
+        assert.deepEqual(devWebApi.provider, {
+          '@id': `${SITE_URL}/#organization`,
+        });
       }
     } finally {
       mod._load = origLoad;
