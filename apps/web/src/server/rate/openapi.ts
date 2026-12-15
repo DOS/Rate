@@ -6662,6 +6662,7 @@ function buildBaseRateOpenApiSpec(
                         type: 'array',
                         items: { type: 'object', additionalProperties: true },
                       },
+                      truncated: { type: 'boolean' },
                     },
                   },
                 },
@@ -6806,12 +6807,17 @@ function buildBaseRateOpenApiSpec(
                 schema: {
                   type: 'object',
                   additionalProperties: false,
-                  required: ['sessionId'],
+                  required: ['sessionId', 'runId'],
                   properties: {
                     sessionId: {
                       type: 'string',
                       minLength: 12,
                       maxLength: 264,
+                    },
+                    runId: {
+                      type: 'string',
+                      minLength: 1,
+                      maxLength: 128,
                     },
                     sessionToken: {
                       type: 'string',
@@ -6833,16 +6839,19 @@ function buildBaseRateOpenApiSpec(
                   ok: { type: 'boolean', example: true },
                   data: {
                     type: 'object',
-                    required: ['sessionId', 'interrupted'],
+                    required: ['sessionId', 'runId', 'interrupted'],
                     properties: {
                       sessionId: { type: 'string' },
+                      runId: { type: 'string' },
                       interrupted: { type: 'boolean', example: true },
                     },
                   },
                 },
               }),
             },
-            '400': errorResponse('Invalid JSON or malformed sessionId.'),
+            '400': errorResponse(
+              'Invalid JSON or malformed sessionId or runId.'
+            ),
             '403': errorResponse(
               'Cross-origin request or session ownership mismatch.'
             ),
