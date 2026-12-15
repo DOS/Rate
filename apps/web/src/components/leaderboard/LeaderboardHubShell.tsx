@@ -377,7 +377,11 @@ const HubCategoryCard = memo(function HubCategoryCard({
 
   return (
     <article
-      className={styles.hubCard}
+      className={
+        rank > 4
+          ? `${styles.hubCard} ${styles.hubCardDeferred}`
+          : styles.hubCard
+      }
       data-testid={`hub-card-${preview.slug}`}
     >
       <div className={styles.hubCardHead}>
@@ -416,13 +420,7 @@ const HubCategoryCard = memo(function HubCategoryCard({
             >
               {itemIdx + 1}
             </span>
-            <IntentLink
-              href={item.productHref}
-              data-slot="link"
-              className={styles.hubThumbLink}
-              tabIndex={-1}
-              aria-hidden="true"
-            >
+            <span className={styles.hubThumbLink} aria-hidden="true">
               {item.thumbnail ? (
                 <ProductImage
                   loading="lazy"
@@ -440,7 +438,7 @@ const HubCategoryCard = memo(function HubCategoryCard({
               ) : (
                 <ImagePlaceholder category={preview.slug} size="fill" />
               )}
-            </IntentLink>
+            </span>
             <div className={styles.hubItemMain}>
               <IntentLink
                 href={item.productHref}
@@ -716,9 +714,9 @@ export default function LeaderboardHubShell(props: LeaderboardHubShellProps) {
       );
       if (catHay.includes(normalized)) return true;
       return preview.items.some((item) =>
-        normalizeCategorySearchText(`${item.name} ${item.brand}`).includes(
-          normalized
-        )
+        normalizeCategorySearchText(
+          `${item.name} ${item.brand ?? ''}`
+        ).includes(normalized)
       );
     });
   }, [hubPreviews, deferredHubQuery, tabBySlug]);

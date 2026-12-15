@@ -2472,9 +2472,9 @@ export default function LeaderboardExplorer({
       );
       if (catHay.includes(normalized)) return true;
       return preview.items.some((item) =>
-        normalizeCategorySearchText(`${item.name} ${item.brand}`).includes(
-          normalized
-        )
+        normalizeCategorySearchText(
+          `${item.name} ${item.brand ?? ''}`
+        ).includes(normalized)
       );
     });
   }, [hubPreviews, hubQuery, tabBySlug]);
@@ -2676,7 +2676,11 @@ export default function LeaderboardExplorer({
                 return (
                   <article
                     key={preview.slug}
-                    className={styles.hubCard}
+                    className={
+                      idx >= 4
+                        ? `${styles.hubCard} ${styles.hubCardDeferred}`
+                        : styles.hubCard
+                    }
                     data-testid={`hub-card-${preview.slug}`}
                   >
                     <div className={styles.hubCardHead}>
@@ -2720,30 +2724,34 @@ export default function LeaderboardExplorer({
                           >
                             {itemIdx + 1}
                           </span>
-                          <IntentLink
-                            href={item.productHref}
-                            data-slot="link"
+                          <span
                             className={styles.hubThumbLink}
-                            tabIndex={-1}
                             aria-hidden="true"
                           >
-                            <ProductImage
-                              loading="lazy"
-                              decoding="async"
-                              src={item.thumbnail}
-                              alt=""
-                              width={42}
-                              height={42}
-                              sizes="48px"
-                              className="max-h-full max-w-full object-contain"
-                              fallback={
-                                <ImagePlaceholder
-                                  category={preview.slug}
-                                  size="fill"
-                                />
-                              }
-                            />
-                          </IntentLink>
+                            {item.thumbnail ? (
+                              <ProductImage
+                                loading="lazy"
+                                decoding="async"
+                                src={item.thumbnail}
+                                alt=""
+                                width={42}
+                                height={42}
+                                sizes="48px"
+                                className="max-h-full max-w-full object-contain"
+                                fallback={
+                                  <ImagePlaceholder
+                                    category={preview.slug}
+                                    size="fill"
+                                  />
+                                }
+                              />
+                            ) : (
+                              <ImagePlaceholder
+                                category={preview.slug}
+                                size="fill"
+                              />
+                            )}
+                          </span>
                           <div className={styles.hubItemMain}>
                             <IntentLink
                               href={item.productHref}

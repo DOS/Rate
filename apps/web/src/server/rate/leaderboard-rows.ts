@@ -856,21 +856,51 @@ export function buildLeaderboardHubPreviews(
           typeof rawDefaultVariantId === 'string' && rawDefaultVariantId.trim()
             ? rawDefaultVariantId.trim()
             : null;
+        const isConfirmedDefault = Boolean(
+          defaultVariantId &&
+          entry.product.id &&
+          entry.product.id === defaultVariantId
+        );
+        const hasMultiVariants =
+          rawVariantCount !== null && rawVariantCount > 1;
+        const needsVariantPin =
+          !isConfirmedDefault &&
+          (hasMultiVariants || Boolean(defaultVariantId));
+        const brand = typeof entry.brand === 'string' ? entry.brand.trim() : '';
+        const thumbnail =
+          typeof entry.thumbnail === 'string' ? entry.thumbnail.trim() : '';
+        const positiveExpertScore =
+          typeof entry.expertScore10 === 'number' &&
+          Number.isFinite(entry.expertScore10) &&
+          entry.expertScore10 > 0
+            ? entry.expertScore10
+            : null;
+        const priceText = formatHubPreviewPrice(
+          entry.product,
+          slug,
+          safeLocale
+        );
         return {
           id: entry.product.id,
           slug: entry.slug,
-          itemSlug,
-          ...(variantKey ? { variantKey } : {}),
-          ...(rawVariantCount != null ? { variantCount: rawVariantCount } : {}),
-          ...(defaultVariantId ? { defaultVariantId } : {}),
+          ...(itemSlug ? { itemSlug } : {}),
+          ...(needsVariantPin && variantKey ? { variantKey } : {}),
+          ...(needsVariantPin && hasMultiVariants
+            ? { variantCount: rawVariantCount }
+            : {}),
+          ...(needsVariantPin && !hasMultiVariants && defaultVariantId
+            ? { defaultVariantId }
+            : {}),
           name: entry.name,
-          brand: entry.brand,
+          ...(brand ? { brand } : {}),
           productHref: entry.productHref,
-          thumbnail: entry.thumbnail,
+          ...(thumbnail ? { thumbnail } : {}),
           userScore5: entry.userScore5,
-          expertScore10: entry.expertScore10,
+          ...(positiveExpertScore !== null
+            ? { expertScore10: positiveExpertScore }
+            : {}),
           authenticCount: entry.authenticReviewCount,
-          priceText: formatHubPreviewPrice(entry.product, slug, safeLocale),
+          ...(priceText ? { priceText } : {}),
         };
       });
 
