@@ -1,6 +1,9 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
+import ImagePlaceholder, {
+  type ImagePlaceholderProps,
+} from '@/components/elementary/ImagePlaceholder';
 import { nextUnfailedImage } from '@/lib/image-placeholder';
 
 export interface ProductImageProps extends Omit<
@@ -13,7 +16,11 @@ export interface ProductImageProps extends Omit<
   /** Other stored images of the same entity, tried in order when one fails to load. */
   readonly fallbackSrcs?: readonly string[];
   /** Shown when every image has failed (a store CDN answers 404 for a dropped image). */
-  readonly fallback: React.ReactNode;
+  readonly fallback?: React.ReactNode;
+  /** Primitive fallback props so Server Components need not serialize <ImagePlaceholder /> JSX across the RSC boundary. */
+  readonly fallbackCategory?: ImagePlaceholderProps['category'];
+  readonly fallbackEntityType?: ImagePlaceholderProps['entityType'];
+  readonly fallbackSize?: ImagePlaceholderProps['size'];
 }
 
 /**
@@ -170,6 +177,9 @@ export default function ProductImage({
   srcSet,
   fallbackSrcs = [],
   fallback,
+  fallbackCategory,
+  fallbackEntityType,
+  fallbackSize,
   ...imgProps
 }: ProductImageProps) {
   const [failed, setFailed] = useState<readonly string[]>([]);
@@ -192,16 +202,43 @@ export default function ProductImage({
     }
   }, [current]);
 
-  if (current === null) return <>{fallback}</>;
+  const safeClassName = sanitizeOptionalText(imgProps.className);
+  const safeStyle = sanitizeStyleDimensions(imgProps.style);
+
+  if (current === null) {
+    if (fallback !== undefined) return <>{fallback}</>;
+    const placeholder = (
+      <ImagePlaceholder
+        category={fallbackCategory}
+        entityType={fallbackEntityType}
+        size={fallbackSize}
+      />
+    );
+    if (
+      fallbackSize === 'fill' &&
+      typeof safeStyle?.width === 'number' &&
+      safeStyle.width > 0 &&
+      typeof safeStyle?.height === 'number' &&
+      safeStyle.height > 0
+    ) {
+      return (
+        <span
+          className={`${safeClassName ? `${safeClassName} ` : ''}inline-flex items-center justify-center`}
+          style={{ width: safeStyle.width, height: safeStyle.height }}
+        >
+          {placeholder}
+        </span>
+      );
+    }
+    return placeholder;
+  }
   const markFailed = () =>
     setFailed((prev) => (prev.includes(current) ? prev : [...prev, current]));
   const safeSrcSet = current === safeSrc ? sanitizeSrcSet(srcSet) : undefined;
   const safeAlt = sanitizeText(imgProps.alt ?? '');
   const safeTitle = sanitizeOptionalText(imgProps.title);
-  const safeClassName = sanitizeOptionalText(imgProps.className);
   const safeWidth = sanitizeDimensionAttr(imgProps.width);
   const safeHeight = sanitizeDimensionAttr(imgProps.height);
-  const safeStyle = sanitizeStyleDimensions(imgProps.style);
   return (
     <img
       {...imgProps}

@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
@@ -444,6 +447,53 @@ function testProductImageGuards(): void {
   );
   assert.equal(extractAttr(badStringDims, 'width'), null);
   assert.equal(extractAttr(badStringDims, 'height'), null);
+
+  // Primitive fallback props (fallbackCategory, fallbackEntityType, fallbackSize) render
+  // <ImagePlaceholder /> internally when current === null and custom fallback is omitted (DOS/Rate#4125).
+  const primitivePlaceholderHtml = renderToStaticMarkup(
+    React.createElement(ProductImage, {
+      src: null,
+      fallbackCategory: '/laptops',
+      fallbackEntityType: 'product',
+      alt: '',
+    })
+  );
+  assert.equal(primitivePlaceholderHtml.includes('<img'), false);
+  assert.match(primitivePlaceholderHtml, /\brate-image-placeholder-md\b/);
+  assert.equal(extractAttr(primitivePlaceholderHtml, 'data-kind'), 'laptop');
+  assertCleanOutput(
+    primitivePlaceholderHtml,
+    'ProductImage primitive fallback'
+  );
+
+  const primitiveFillHtml = renderToStaticMarkup(
+    React.createElement(ProductImage, {
+      src: 'javascript:alert(1)',
+      fallbackCategory: 'cafes',
+      fallbackSize: 'fill',
+      alt: '',
+    })
+  );
+  assert.equal(primitiveFillHtml.includes('<img'), false);
+  assert.match(primitiveFillHtml, /\brate-image-placeholder-fill\b/);
+  assert.equal(extractAttr(primitiveFillHtml, 'data-kind'), 'cafe');
+  assertCleanOutput(primitiveFillHtml, 'ProductImage primitive fill fallback');
+
+  // Custom fallback ReactNode still takes precedence over primitive fallback props when provided.
+  const customOverPrimitiveHtml = renderToStaticMarkup(
+    React.createElement(ProductImage, {
+      src: null,
+      fallback,
+      fallbackCategory: 'cafes',
+      fallbackSize: 'fill',
+      alt: '',
+    })
+  );
+  assert.equal(extractAttr(customOverPrimitiveHtml, 'data-fb'), '1');
+  assert.equal(
+    customOverPrimitiveHtml.includes('rate-image-placeholder'),
+    false
+  );
 }
 
 function testThumbImageGuards(): void {
@@ -497,6 +547,20 @@ function testThumbImageGuards(): void {
     })
   );
   assert.match(huge, /width:1024px;height:1024px/);
+
+  // ThumbImage forwards primitive fallback props to ProductImage without serializing <ImagePlaceholder /> JSX (DOS/Rate#4125).
+  const hereDir = dirname(fileURLToPath(import.meta.url));
+  const thumbSrc = readFileSync(join(hereDir, '..', 'ThumbImage.tsx'), 'utf8');
+  assert.doesNotMatch(
+    thumbSrc,
+    /<ImagePlaceholder\b/,
+    'ThumbImage.tsx must not render <ImagePlaceholder /> JSX across ProductImage client boundary (DOS/Rate#4125)'
+  );
+  assert.match(
+    thumbSrc,
+    /\bfallbackSize="fill"/,
+    'ThumbImage.tsx must pass primitive fallbackSize="fill" to ProductImage'
+  );
 }
 
 function testImagePlaceholderGuards(): void {

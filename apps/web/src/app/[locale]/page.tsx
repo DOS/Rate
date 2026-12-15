@@ -104,6 +104,7 @@ import {
   productImageUrl,
 } from '@/lib/rate-domain-core';
 import { imageCandidates } from '@/lib/image-placeholder';
+import { deviceImageSrcSet } from '@/lib/device-images';
 import { applyCategorySpecTemplate } from '@repo/shared-data/rules';
 import {
   hasReviewRiskEvidence,
@@ -1763,7 +1764,12 @@ export default async function Home({
                           item.thumbnail,
                           item.images
                         ).filter((url) => url !== thumb)}
-                        imageLoading={cardIndex < 3 ? 'eager' : undefined}
+                        imageLoading={
+                          cardIndex === firstThumbCardIndex ||
+                          (cardIndex < 3 && deviceImageSrcSet(thumb) !== null)
+                            ? 'eager'
+                            : undefined
+                        }
                         fetchPriority={
                           cardIndex === firstThumbCardIndex ? 'high' : undefined
                         }

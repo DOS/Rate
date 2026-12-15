@@ -141,8 +141,8 @@ export default function StarRating({
           className={`${classes} is-empty`}
           role="img"
           aria-label={emptyLabelAria}
-          title={safeTitle}
-          data-testid={safeTestId}
+          {...(safeTitle !== undefined ? { title: safeTitle } : {})}
+          {...(safeTestId !== undefined ? { 'data-testid': safeTestId } : {})}
         >
           <span className={iconClass} aria-hidden="true">
             <span className="rate-stars-track">{iconNode}</span>
@@ -160,8 +160,8 @@ export default function StarRating({
     return (
       <span
         className={`${classes} is-empty`}
-        title={safeTitle}
-        data-testid={safeTestId}
+        {...(safeTitle !== undefined ? { title: safeTitle } : {})}
+        {...(safeTestId !== undefined ? { 'data-testid': safeTestId } : {})}
       >
         {emptyText}
         {safeTitle && <span className="sr-only">. {safeTitle}</span>}
@@ -200,8 +200,8 @@ export default function StarRating({
       className={`${classes} ${toneClass}`}
       role="img"
       aria-label={label}
-      title={safeTitle}
-      data-testid={safeTestId}
+      {...(safeTitle !== undefined ? { title: safeTitle } : {})}
+      {...(safeTestId !== undefined ? { 'data-testid': safeTestId } : {})}
       data-rating={sanitizeText(formatRatingAttr(rating, locale, safeDigits))}
     >
       <span className={iconClass} aria-hidden="true">
