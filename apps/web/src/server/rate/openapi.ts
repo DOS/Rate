@@ -6548,6 +6548,7 @@ function buildBaseRateOpenApiSpec(
               'application/json': {
                 schema: {
                   type: 'object',
+                  additionalProperties: false,
                   properties: {
                     locale: {
                       type: 'string',
@@ -6555,43 +6556,7 @@ function buildBaseRateOpenApiSpec(
                       example: 'vi',
                     },
                     pageContext: {
-                      type: 'object',
-                      required: ['pageType'],
-                      properties: {
-                        pageType: {
-                          type: 'string',
-                          enum: [
-                            'home',
-                            'pdv',
-                            'product',
-                            'category',
-                            'leaderboard',
-                            'compare',
-                            'deals',
-                            'merchant',
-                            'business',
-                            'chain',
-                            'reviewer',
-                            'inspect',
-                            'other',
-                          ],
-                        },
-                        locale: { type: 'string', enum: ['vi', 'en', 'cs'] },
-                        pathname: { type: 'string', maxLength: 240 },
-                        category: { type: 'string' },
-                        slug: { type: 'string' },
-                        title: { type: 'string' },
-                        variant: { type: 'string' },
-                        traySlugs: {
-                          type: 'array',
-                          items: { type: 'string' },
-                          maxItems: 8,
-                        },
-                        filters: {
-                          type: 'object',
-                          additionalProperties: true,
-                        },
-                      },
+                      $ref: '#/components/schemas/AssistantPageContext',
                     },
                   },
                 },
@@ -6745,50 +6710,31 @@ function buildBaseRateOpenApiSpec(
               'application/json': {
                 schema: {
                   type: 'object',
+                  additionalProperties: false,
                   required: ['sessionId', 'message'],
                   properties: {
-                    sessionId: { type: 'string' },
-                    sessionToken: { type: 'string' },
-                    message: { type: 'string', maxLength: 2000 },
-                    idempotencyKey: { type: 'string' },
+                    sessionId: {
+                      type: 'string',
+                      minLength: 12,
+                      maxLength: 264,
+                    },
+                    sessionToken: {
+                      type: 'string',
+                      minLength: 16,
+                      maxLength: 256,
+                    },
+                    message: {
+                      type: 'string',
+                      minLength: 1,
+                      maxLength: 4000,
+                    },
+                    idempotencyKey: {
+                      type: 'string',
+                      minLength: 8,
+                      maxLength: 128,
+                    },
                     pageContext: {
-                      type: 'object',
-                      required: ['pageType'],
-                      properties: {
-                        pageType: {
-                          type: 'string',
-                          enum: [
-                            'home',
-                            'pdv',
-                            'product',
-                            'category',
-                            'leaderboard',
-                            'compare',
-                            'deals',
-                            'merchant',
-                            'business',
-                            'chain',
-                            'reviewer',
-                            'inspect',
-                            'other',
-                          ],
-                        },
-                        locale: { type: 'string', enum: ['vi', 'en', 'cs'] },
-                        pathname: { type: 'string', maxLength: 240 },
-                        category: { type: 'string' },
-                        slug: { type: 'string' },
-                        title: { type: 'string' },
-                        variant: { type: 'string' },
-                        traySlugs: {
-                          type: 'array',
-                          items: { type: 'string' },
-                          maxItems: 8,
-                        },
-                        filters: {
-                          type: 'object',
-                          additionalProperties: true,
-                        },
-                      },
+                      $ref: '#/components/schemas/AssistantPageContext',
                     },
                   },
                 },
@@ -6809,7 +6755,10 @@ function buildBaseRateOpenApiSpec(
                   properties: {
                     ok: { type: 'boolean', example: true },
                     text: { type: 'string' },
-                    data: { type: 'object', additionalProperties: true },
+                    data: {
+                      description:
+                        'Sanitized upstream JSON reply payload (object, array, or primitive).',
+                    },
                   },
                 }),
               },
@@ -6856,10 +6805,19 @@ function buildBaseRateOpenApiSpec(
               'application/json': {
                 schema: {
                   type: 'object',
+                  additionalProperties: false,
                   required: ['sessionId'],
                   properties: {
-                    sessionId: { type: 'string' },
-                    sessionToken: { type: 'string' },
+                    sessionId: {
+                      type: 'string',
+                      minLength: 12,
+                      maxLength: 264,
+                    },
+                    sessionToken: {
+                      type: 'string',
+                      minLength: 16,
+                      maxLength: 256,
+                    },
                   },
                 },
               },
@@ -7149,6 +7107,54 @@ function buildBaseRateOpenApiSpec(
               },
             },
           ],
+        },
+        AssistantPageContext: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['pageType'],
+          description:
+            'Untrusted client page context validated and framed inside `[PAGE_CONTEXT_JSON]...[/PAGE_CONTEXT_JSON]` before forwarding to DOS Claw.',
+          properties: {
+            pageType: {
+              type: 'string',
+              enum: [
+                'home',
+                'pdv',
+                'product',
+                'category',
+                'leaderboard',
+                'compare',
+                'deals',
+                'merchant',
+                'business',
+                'chain',
+                'reviewer',
+                'inspect',
+                'other',
+              ],
+            },
+            locale: { type: 'string', enum: ['vi', 'en', 'cs'] },
+            pathname: { type: 'string', maxLength: 240 },
+            category: { type: 'string', maxLength: 80 },
+            slug: { type: 'string', maxLength: 160 },
+            title: { type: 'string', maxLength: 240 },
+            variant: { type: 'string', maxLength: 120 },
+            traySlugs: {
+              type: 'array',
+              items: { type: 'string', maxLength: 160 },
+              maxItems: 8,
+            },
+            filters: {
+              type: 'object',
+              additionalProperties: {
+                oneOf: [
+                  { type: 'string', maxLength: 120 },
+                  { type: 'number' },
+                  { type: 'boolean' },
+                ],
+              },
+            },
+          },
         },
         ApiError: {
           type: 'object',

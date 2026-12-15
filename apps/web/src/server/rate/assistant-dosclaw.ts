@@ -23,7 +23,6 @@ import {
 } from '@/lib/client-guards';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import {
-  BoundedSlidingWindowRateLimiter,
   buildRateLimitHeaders,
   extractClientRateLimitKey,
   readBoundedJsonBody,
@@ -49,8 +48,12 @@ export const GUEST_MINUTE_MESSAGE_LIMIT = 5;
 export const USER_DAILY_MESSAGE_LIMIT = 50;
 export const USER_MINUTE_MESSAGE_LIMIT = 15;
 export const ASSISTANT_CONTROL_MINUTE_LIMIT = 30;
+export const ASSISTANT_CONTROL_IP_MINUTE_LIMIT = 60;
 export const MAX_AGENT_STARTING_RETRY_SECONDS = 5;
 export const DEFAULT_AGENT_STARTING_RETRY_SECONDS = 2;
+const MAX_AGENT_STARTING_CLIENT_RETRY_SECONDS = 60;
+const MAX_SESSION_COOKIE_ENTRIES = 8;
+const MAX_SESSION_COOKIE_LENGTH = 2_048;
 
 const DAY_WINDOW_MS = 86_400_000;
 const MINUTE_WINDOW_MS = 60_000;
@@ -244,6 +247,7 @@ export interface AssistantQuotaLimiters {
   userDaily: AssistantQuotaBucket;
   userMinute: AssistantQuotaBucket;
   controlMinute: AssistantQuotaBucket;
+  controlMinuteIp: AssistantQuotaBucket;
 }
 
 export interface AssistantRuntimeDeps {
@@ -286,9 +290,14 @@ const DEFAULT_LIMITERS: AssistantQuotaLimiters = {
     maxRequests: USER_MINUTE_MESSAGE_LIMIT,
     maxBuckets: 20_000,
   }),
-  controlMinute: new BoundedSlidingWindowRateLimiter({
+  controlMinute: new PeekableSlidingWindowRateLimiter({
     windowMs: MINUTE_WINDOW_MS,
     maxRequests: ASSISTANT_CONTROL_MINUTE_LIMIT,
+    maxBuckets: 20_000,
+  }),
+  controlMinuteIp: new PeekableSlidingWindowRateLimiter({
+    windowMs: MINUTE_WINDOW_MS,
+    maxRequests: ASSISTANT_CONTROL_IP_MINUTE_LIMIT,
     maxBuckets: 20_000,
   }),
 };
@@ -320,9 +329,14 @@ export function createAssistantQuotaLimiters(): AssistantQuotaLimiters {
       maxRequests: USER_MINUTE_MESSAGE_LIMIT,
       maxBuckets: 5_000,
     }),
-    controlMinute: new BoundedSlidingWindowRateLimiter({
+    controlMinute: new PeekableSlidingWindowRateLimiter({
       windowMs: MINUTE_WINDOW_MS,
       maxRequests: ASSISTANT_CONTROL_MINUTE_LIMIT,
+      maxBuckets: 5_000,
+    }),
+    controlMinuteIp: new PeekableSlidingWindowRateLimiter({
+      windowMs: MINUTE_WINDOW_MS,
+      maxRequests: ASSISTANT_CONTROL_IP_MINUTE_LIMIT,
       maxBuckets: 5_000,
     }),
   };
@@ -468,30 +482,43 @@ function readSafeAbortSignal(request: Request): AbortSignal | undefined {
   return undefined;
 }
 
-function readSafeEnvValue(
+function readOptionalEnvResult(
   env: Readonly<Record<string, string | undefined>> | undefined,
   key: string
-): string {
+): { kind: 'absent' } | { kind: 'invalid' } | { kind: 'ok'; value: string } {
   const source =
     env ??
     (typeof process === 'object' && process !== null ? process.env : undefined);
-  if (!source || typeof source !== 'object') return '';
+  if (!source || typeof source !== 'object') return { kind: 'absent' };
   try {
-    if (!Object.prototype.hasOwnProperty.call(source, key)) return '';
+    if (!Object.prototype.hasOwnProperty.call(source, key)) {
+      return { kind: 'absent' };
+    }
     const raw = source[key];
-    if (typeof raw !== 'string') return '';
+    if (raw === undefined || raw === null) return { kind: 'absent' };
+    if (typeof raw !== 'string') return { kind: 'invalid' };
+    if (raw.length === 0) return { kind: 'absent' };
     if (
-      raw.length === 0 ||
       raw.length > MAX_ENV_LENGTH ||
       HAS_CONTROL_CHAR_RE.test(raw) ||
       HAS_LONE_SURROGATE_RE.test(raw)
     ) {
-      return '';
+      return { kind: 'invalid' };
     }
-    return raw.trim();
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) return { kind: 'absent' };
+    return { kind: 'ok', value: trimmed };
   } catch {
-    return '';
+    return { kind: 'invalid' };
   }
+}
+
+function readSafeEnvValue(
+  env: Readonly<Record<string, string | undefined>> | undefined,
+  key: string
+): string {
+  const result = readOptionalEnvResult(env, key);
+  return result.kind === 'ok' ? result.value : '';
 }
 
 export function validateDosClawBaseUrl(rawUrl: string): string | null {
@@ -565,9 +592,14 @@ export function resolveAssistantConfig(
     return null;
   }
 
-  const rawBaseUrl = readSafeEnvValue(env, 'DOSCLAW_API_BASE_URL');
+  const baseUrlOverride = readOptionalEnvResult(env, 'DOSCLAW_API_BASE_URL');
+  if (baseUrlOverride.kind === 'invalid') {
+    return null;
+  }
   const apiBaseUrl = validateDosClawBaseUrl(
-    rawBaseUrl || DEFAULT_DOSCLAW_API_BASE_URL
+    baseUrlOverride.kind === 'ok'
+      ? baseUrlOverride.value
+      : DEFAULT_DOSCLAW_API_BASE_URL
   );
   if (!apiBaseUrl) {
     return null;
@@ -710,20 +742,69 @@ function parseSafeCookies(request: Request): Map<string, string> {
   return result;
 }
 
+function parseSessionCookieEntries(
+  cookies: Map<string, string>
+): Array<{ sessionId: string; sig: string }> {
+  const raw = cookies.get(RATE_AI_SESSION_COOKIE);
+  if (!raw || raw.length > MAX_SESSION_COOKIE_LENGTH) return [];
+  const parts = raw.split(',');
+  const limit = Math.min(parts.length, MAX_SESSION_COOKIE_ENTRIES * 2);
+  const entries: Array<{ sessionId: string; sig: string }> = [];
+  for (let i = 0; i < limit; i += 1) {
+    const token = parts[i]?.trim();
+    if (!token || token.length > 350) continue;
+    const dotIdx = token.lastIndexOf('.');
+    if (dotIdx <= 0) continue;
+    const sid = token.slice(0, dotIdx);
+    const sig = token.slice(dotIdx + 1);
+    if (isValidAssistantSessionId(sid) && HEX_SIG_RE.test(sig)) {
+      entries.push({ sessionId: sid, sig });
+    }
+  }
+  return entries;
+}
+
 function parseSessionCookieToken(
   cookies: Map<string, string>,
   expectedSessionId: string
 ): string | null {
-  const raw = cookies.get(RATE_AI_SESSION_COOKIE);
-  if (!raw || raw.length > 350) return null;
-  const dotIdx = raw.lastIndexOf('.');
-  if (dotIdx <= 0) return null;
-  const sid = raw.slice(0, dotIdx);
-  const sig = raw.slice(dotIdx + 1);
-  if (sid !== expectedSessionId || !HEX_SIG_RE.test(sig)) {
-    return null;
+  const entries = parseSessionCookieEntries(cookies);
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i]!;
+    if (entry.sessionId === expectedSessionId) {
+      return entry.sig;
+    }
   }
-  return sig;
+  return null;
+}
+
+function buildUpdatedSessionCookieValue(
+  cookies: Map<string, string>,
+  newSessionId: string,
+  newSessionToken: string,
+  externalUser: string,
+  hmacKey: Buffer
+): string {
+  const existing = parseSessionCookieEntries(cookies);
+  const retained: Array<{ sessionId: string; sig: string }> = [];
+  const seen = new Set<string>([newSessionId]);
+  for (const entry of existing) {
+    if (seen.has(entry.sessionId)) continue;
+    if (
+      verifyAssistantSessionToken(
+        entry.sessionId,
+        externalUser,
+        entry.sig,
+        hmacKey
+      )
+    ) {
+      seen.add(entry.sessionId);
+      retained.push(entry);
+    }
+  }
+  retained.push({ sessionId: newSessionId, sig: newSessionToken });
+  const bounded = retained.slice(-MAX_SESSION_COOKIE_ENTRIES);
+  return bounded.map((entry) => `${entry.sessionId}.${entry.sig}`).join(',');
 }
 
 function extractSessionTokenCandidate(
@@ -745,10 +826,16 @@ function extractSessionTokenCandidate(
   return parseSessionCookieToken(cookies, sessionId);
 }
 
-async function defaultResolveAuthenticatedUserId(
+type AuthResolutionOutcome =
+  | { kind: 'user'; userId: string }
+  | { kind: 'none' }
+  | { kind: 'auth_invalid' }
+  | { kind: 'auth_unavailable' };
+
+async function defaultResolveAuthenticatedUser(
   request: Request,
   authenticateImpl: typeof authenticateRateRequest = authenticateRateRequest
-): Promise<string | null> {
+): Promise<AuthResolutionOutcome> {
   const bearer = readBearerToken(request);
   const cookies = parseSafeCookies(request);
   const cookieList = Array.from(cookies.entries()).map(([name, value]) => ({
@@ -758,7 +845,7 @@ async function defaultResolveAuthenticatedUserId(
   const accessToken =
     bearer || (await readCookieAccessToken(cookieList)) || null;
   if (!accessToken) {
-    return null;
+    return { kind: 'none' };
   }
   try {
     // Callers already passed route-level origin checks (`isSameOriginRequest`
@@ -773,19 +860,27 @@ async function defaultResolveAuthenticatedUserId(
         });
     const auth = await authenticateImpl(authRequest, 'assistant');
     if (auth.ok && auth.userId) {
-      return auth.userId;
+      return { kind: 'user', userId: auth.userId };
     }
+    if (!auth.ok && auth.response.status >= 500) {
+      return { kind: 'auth_unavailable' };
+    }
+    return { kind: 'auth_invalid' };
   } catch {
-    // Fall back to guest identity on auth check failure.
+    return { kind: 'auth_unavailable' };
   }
-  return null;
 }
+
+type CallerIdentityResult =
+  | { ok: true; caller: AssistantCallerIdentity }
+  | { ok: false; status: number; code: string; message: string };
 
 async function resolveCallerIdentity(
   request: Request,
   config: AssistantConfig,
-  deps: AssistantRuntimeDeps
-): Promise<AssistantCallerIdentity> {
+  deps: AssistantRuntimeDeps,
+  options?: { preserveExistingSignedInSession?: boolean }
+): Promise<CallerIdentityResult> {
   let ipKey = 'anon';
   try {
     if (request && typeof request === 'object' && request.headers) {
@@ -795,33 +890,59 @@ async function resolveCallerIdentity(
     ipKey = 'anon';
   }
 
-  const resolveUser =
-    deps.resolveAuthenticatedUserId ??
-    ((req: Request) =>
-      defaultResolveAuthenticatedUserId(req, deps.authenticateRequest));
-  let userId: string | null = null;
-  try {
-    const rawUserId = await resolveUser(request);
+  let authOutcome: AuthResolutionOutcome;
+  if (deps.resolveAuthenticatedUserId) {
+    try {
+      const rawUserId = await deps.resolveAuthenticatedUserId(request);
+      if (
+        typeof rawUserId === 'string' &&
+        rawUserId.length > 0 &&
+        rawUserId.length <= 128 &&
+        !/[\s\p{Cc}]/u.test(rawUserId) &&
+        !HAS_LONE_SURROGATE_RE.test(rawUserId)
+      ) {
+        authOutcome = { kind: 'user', userId: rawUserId };
+      } else {
+        authOutcome = { kind: 'none' };
+      }
+    } catch {
+      authOutcome = { kind: 'auth_unavailable' };
+    }
+  } else {
+    authOutcome = await defaultResolveAuthenticatedUser(
+      request,
+      deps.authenticateRequest
+    );
+  }
+
+  if (authOutcome.kind === 'auth_unavailable') {
+    return {
+      ok: false,
+      status: 503,
+      code: 'AUTH_UNAVAILABLE',
+      message:
+        'Authentication verification is temporarily unavailable. Please try again.',
+    };
+  }
+
+  if (authOutcome.kind === 'user') {
+    const rawUserId = authOutcome.userId;
     if (
-      typeof rawUserId === 'string' &&
       rawUserId.length > 0 &&
       rawUserId.length <= 128 &&
       !/[\s\p{Cc}]/u.test(rawUserId) &&
       !HAS_LONE_SURROGATE_RE.test(rawUserId)
     ) {
-      userId = rawUserId;
+      return {
+        ok: true,
+        caller: {
+          tier: 'user',
+          externalUser: `uid:${rawUserId}`,
+          ipKey,
+          setCookieHeaders: [],
+        },
+      };
     }
-  } catch {
-    userId = null;
-  }
-
-  if (userId) {
-    return {
-      tier: 'user',
-      externalUser: `uid:${userId}`,
-      ipKey,
-      setCookieHeaders: [],
-    };
   }
 
   const cookies = parseSafeCookies(request);
@@ -829,12 +950,34 @@ async function resolveCallerIdentity(
     cookies.get(RATE_AI_ANON_COOKIE),
     config.hmacKey
   );
+
+  // If the caller presented auth credentials on an existing-session request
+  // and has no valid guest cookie, do not silently downgrade to a new guest
+  // identity (which would return 403 and clear their saved session ID during
+  // a transient Supabase verification error).
+  if (
+    authOutcome.kind === 'auth_invalid' &&
+    options?.preserveExistingSignedInSession &&
+    !existingAnonId
+  ) {
+    return {
+      ok: false,
+      status: 503,
+      code: 'AUTH_UNAVAILABLE',
+      message:
+        'Session authentication could not be verified right now. Please try again.',
+    };
+  }
+
   if (existingAnonId) {
     return {
-      tier: 'guest',
-      externalUser: `anon:${existingAnonId}`,
-      ipKey,
-      setCookieHeaders: [],
+      ok: true,
+      caller: {
+        tier: 'guest',
+        externalUser: `anon:${existingAnonId}`,
+        ipKey,
+        setCookieHeaders: [],
+      },
     };
   }
 
@@ -847,16 +990,19 @@ async function resolveCallerIdentity(
   const signedCookie = signAnonVisitorCookie(safeAnonId, config.hmacKey);
 
   return {
-    tier: 'guest',
-    externalUser: `anon:${safeAnonId}`,
-    ipKey,
-    setCookieHeaders: [
-      buildCookieHeader(
-        RATE_AI_ANON_COOKIE,
-        signedCookie,
-        ANON_COOKIE_MAX_AGE_SECONDS
-      ),
-    ],
+    ok: true,
+    caller: {
+      tier: 'guest',
+      externalUser: `anon:${safeAnonId}`,
+      ipKey,
+      setCookieHeaders: [
+        buildCookieHeader(
+          RATE_AI_ANON_COOKIE,
+          signedCookie,
+          ANON_COOKIE_MAX_AGE_SECONDS
+        ),
+      ],
+    },
   };
 }
 
@@ -1298,18 +1444,26 @@ async function readBoundedResponseText(
   return new TextDecoder().decode(combined);
 }
 
+function parseRawRetryAfterSeconds(rawHeader: string | null): number | null {
+  if (!rawHeader) return null;
+  const trimmed = rawHeader.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const parsed = Number.parseInt(trimmed, 10);
+    if (Number.isFinite(parsed) && parsed >= 1) {
+      return parsed;
+    }
+  }
+  return null;
+}
+
 function parseRetryAfterSeconds(
   rawHeader: string | null,
   fallback = DEFAULT_AGENT_STARTING_RETRY_SECONDS,
   maxSeconds = MAX_AGENT_STARTING_RETRY_SECONDS
 ): number {
-  if (!rawHeader) return fallback;
-  const trimmed = rawHeader.trim();
-  if (/^\d+$/.test(trimmed)) {
-    const parsed = Number.parseInt(trimmed, 10);
-    if (Number.isFinite(parsed) && parsed >= 1) {
-      return Math.min(parsed, maxSeconds);
-    }
+  const parsed = parseRawRetryAfterSeconds(rawHeader);
+  if (parsed !== null) {
+    return Math.min(parsed, maxSeconds);
   }
   return fallback;
 }
@@ -1414,6 +1568,8 @@ function resolveLimiters(deps: AssistantRuntimeDeps): AssistantQuotaLimiters {
     userMinute: deps.limiters?.userMinute ?? DEFAULT_LIMITERS.userMinute,
     controlMinute:
       deps.limiters?.controlMinute ?? DEFAULT_LIMITERS.controlMinute,
+    controlMinuteIp:
+      deps.limiters?.controlMinuteIp ?? DEFAULT_LIMITERS.controlMinuteIp,
   };
 }
 
@@ -1457,7 +1613,7 @@ function mapUpstreamFailureResponse(
     const retryAfter = parseRetryAfterSeconds(
       options?.retryAfterHeader ?? null,
       DEFAULT_AGENT_STARTING_RETRY_SECONDS,
-      MAX_AGENT_STARTING_RETRY_SECONDS
+      MAX_AGENT_STARTING_CLIENT_RETRY_SECONDS
     );
     return buildErrorResponse(
       request,
@@ -1543,13 +1699,74 @@ export async function handleAssistantCreateSession(
       );
     }
 
-    const caller = await resolveCallerIdentity(request, config, deps);
+    const callerResult = await resolveCallerIdentity(request, config, deps);
+    if (!callerResult.ok) {
+      return buildErrorResponse(
+        request,
+        callerResult.status,
+        callerResult.code,
+        callerResult.message
+      );
+    }
+    const caller = callerResult.caller;
     const limiters = resolveLimiters(deps);
     const nowMs = deps.now ? deps.now() : Date.now();
-    const controlCheck = limiters.controlMinute.check(
-      `${caller.externalUser}:${caller.ipKey}`,
-      nowMs
-    );
+    const controlKey = `${caller.externalUser}:${caller.ipKey}`;
+    const controlPeek = limiters.controlMinute.peek
+      ? limiters.controlMinute.peek(controlKey, nowMs)
+      : null;
+    if (controlPeek && !controlPeek.allowed) {
+      return buildErrorResponse(
+        request,
+        429,
+        'RATE_LIMITED',
+        'Too many assistant session requests. Please try again shortly.',
+        {
+          details: {
+            tier: caller.tier,
+            limitPerDay:
+              caller.tier === 'guest'
+                ? GUEST_DAILY_MESSAGE_LIMIT
+                : USER_DAILY_MESSAGE_LIMIT,
+            loginUnlocksDailyLimit: USER_DAILY_MESSAGE_LIMIT,
+            retryAfterSeconds: controlPeek.resetSeconds,
+          },
+          extraHeaders: {
+            ...buildRateLimitHeaders(controlPeek),
+            'Retry-After': String(controlPeek.resetSeconds),
+          },
+          setCookieHeaders: caller.setCookieHeaders,
+        }
+      );
+    }
+    if (caller.tier === 'guest') {
+      const ipControlCheck = limiters.controlMinuteIp.check(
+        caller.ipKey,
+        nowMs
+      );
+      if (!ipControlCheck.allowed) {
+        return buildErrorResponse(
+          request,
+          429,
+          'RATE_LIMITED',
+          'Too many assistant session requests from this network. Please try again shortly.',
+          {
+            details: {
+              tier: caller.tier,
+              limitPerDay: GUEST_DAILY_MESSAGE_LIMIT,
+              loginUnlocksDailyLimit: USER_DAILY_MESSAGE_LIMIT,
+              retryAfterSeconds: ipControlCheck.resetSeconds,
+            },
+            extraHeaders: {
+              ...buildRateLimitHeaders(ipControlCheck),
+              'Retry-After': String(ipControlCheck.resetSeconds),
+            },
+            setCookieHeaders: caller.setCookieHeaders,
+          }
+        );
+      }
+    }
+    const controlCheck = limiters.controlMinute.check(controlKey, nowMs);
     if (!controlCheck.allowed) {
       return buildErrorResponse(
         request,
@@ -1698,6 +1915,24 @@ export async function handleAssistantCreateSession(
             MAX_UPSTREAM_ERROR_BODY_BYTES,
             controller.signal
           );
+          if (clientSignal?.aborted) {
+            return buildErrorResponse(
+              request,
+              499,
+              'CLIENT_ABORTED',
+              'Request cancelled by client.',
+              { setCookieHeaders: caller.setCookieHeaders }
+            );
+          }
+          if (isTimedOut()) {
+            return buildErrorResponse(
+              request,
+              504,
+              'UPSTREAM_TIMEOUT',
+              'AI assistant timed out while reading session error response.',
+              { setCookieHeaders: caller.setCookieHeaders }
+            );
+          }
           starting = isAgentStartingPayload(errText);
         } else {
           cancelUnreadResponseBody(upstreamRes);
@@ -1780,9 +2015,17 @@ export async function handleAssistantCreateSession(
       caller.externalUser,
       config.hmacKey
     );
+    const existingCookies = parseSafeCookies(request);
+    const updatedSessionCookieVal = buildUpdatedSessionCookieValue(
+      existingCookies,
+      candidateSessionId,
+      sessionToken,
+      caller.externalUser,
+      config.hmacKey
+    );
     const sessionCookie = buildCookieHeader(
       RATE_AI_SESSION_COOKIE,
-      `${candidateSessionId}.${sessionToken}`,
+      updatedSessionCookieVal,
       SESSION_COOKIE_MAX_AGE_SECONDS
     );
 
@@ -1907,7 +2150,18 @@ export async function handleAssistantListEvents(
       );
     }
 
-    const caller = await resolveCallerIdentity(request, config, deps);
+    const callerResult = await resolveCallerIdentity(request, config, deps, {
+      preserveExistingSignedInSession: true,
+    });
+    if (!callerResult.ok) {
+      return buildErrorResponse(
+        request,
+        callerResult.status,
+        callerResult.code,
+        callerResult.message
+      );
+    }
+    const caller = callerResult.caller;
     const limiters = resolveLimiters(deps);
     const nowMs = deps.now ? deps.now() : Date.now();
     const controlCheck = limiters.controlMinute.check(
@@ -2021,6 +2275,22 @@ export async function handleAssistantListEvents(
             MAX_UPSTREAM_ERROR_BODY_BYTES,
             controller.signal
           );
+          if (clientSignal?.aborted) {
+            return buildErrorResponse(
+              request,
+              499,
+              'CLIENT_ABORTED',
+              'Request cancelled by client.'
+            );
+          }
+          if (isTimedOut()) {
+            return buildErrorResponse(
+              request,
+              504,
+              'UPSTREAM_TIMEOUT',
+              'AI assistant timed out while reading session error response.'
+            );
+          }
           starting = isAgentStartingPayload(errText);
         } else {
           cancelUnreadResponseBody(upstreamRes);
@@ -2208,7 +2478,18 @@ export async function handleAssistantSendMessage(
       rawIdem ||
       (deps.randomIdempotencyKey ? deps.randomIdempotencyKey() : randomUUID());
 
-    const caller = await resolveCallerIdentity(request, config, deps);
+    const callerResult = await resolveCallerIdentity(request, config, deps, {
+      preserveExistingSignedInSession: true,
+    });
+    if (!callerResult.ok) {
+      return buildErrorResponse(
+        request,
+        callerResult.status,
+        callerResult.code,
+        callerResult.message
+      );
+    }
+    const caller = callerResult.caller;
     const cookies = parseSafeCookies(request);
     const tokenCandidate = extractSessionTokenCandidate(
       request,
@@ -2425,6 +2706,7 @@ export async function handleAssistantSendMessage(
           MAX_UPSTREAM_ERROR_BODY_BYTES,
           linked.controller.signal
         );
+        const timedOut = linked.isTimedOut();
         const agentStarting = isAgentStartingPayload(errText);
         linked.cleanup();
 
@@ -2438,12 +2720,26 @@ export async function handleAssistantSendMessage(
           );
         }
 
-        if (agentStarting && attempt === 0) {
-          const retryDelaySeconds = parseRetryAfterSeconds(
-            retryAfterHeader,
-            DEFAULT_AGENT_STARTING_RETRY_SECONDS,
-            MAX_AGENT_STARTING_RETRY_SECONDS
+        if (timedOut) {
+          return buildErrorResponse(
+            request,
+            504,
+            'UPSTREAM_TIMEOUT',
+            'AI assistant timed out while reading error response.',
+            { setCookieHeaders: caller.setCookieHeaders }
           );
+        }
+
+        const advertisedRetrySeconds =
+          parseRawRetryAfterSeconds(retryAfterHeader);
+        const canAutoRetry =
+          agentStarting &&
+          attempt === 0 &&
+          (advertisedRetrySeconds === null ||
+            advertisedRetrySeconds <= MAX_AGENT_STARTING_RETRY_SECONDS);
+        if (canAutoRetry) {
+          const retryDelaySeconds =
+            advertisedRetrySeconds ?? DEFAULT_AGENT_STARTING_RETRY_SECONDS;
           try {
             await sleepImpl(retryDelaySeconds * 1000, clientSignal);
           } catch {
@@ -2519,12 +2815,37 @@ export async function handleAssistantSendMessage(
         }
       };
 
+      const emitSanitizedSseError = (
+        streamController: ReadableStreamDefaultController<Uint8Array>,
+        code: string,
+        status: number
+      ) => {
+        if (streamClosed) return;
+        try {
+          const payload = JSON.stringify({
+            type: 'session.error',
+            code,
+            status,
+          });
+          streamController.enqueue(
+            new TextEncoder().encode(
+              `event: session.error\ndata: ${payload}\n\n`
+            )
+          );
+        } catch {
+          // Ignore if controller cannot accept chunks.
+        }
+      };
+
       const sseStream = new ReadableStream<Uint8Array>({
         start(streamController) {
           reader = upstreamBodyStream.getReader();
           onAbortSignal = () => {
             if (reader) {
               reader.cancel().catch(() => {});
+            }
+            if (!clientSignal?.aborted && activeIsTimedOut?.()) {
+              emitSanitizedSseError(streamController, 'UPSTREAM_TIMEOUT', 504);
             }
             finalize();
             safeClose(streamController);
@@ -2568,6 +2889,14 @@ export async function handleAssistantSendMessage(
               }
             }
           } catch {
+            if (!clientSignal?.aborted) {
+              const timedOut = Boolean(activeIsTimedOut?.());
+              emitSanitizedSseError(
+                streamController,
+                timedOut ? 'UPSTREAM_TIMEOUT' : 'UPSTREAM_ERROR',
+                timedOut ? 504 : 502
+              );
+            }
             finalize();
             try {
               reader.releaseLock();
@@ -2767,7 +3096,18 @@ export async function handleAssistantInterrupt(
     }
 
     const { sessionId, sessionToken } = parsed.data;
-    const caller = await resolveCallerIdentity(request, config, deps);
+    const callerResult = await resolveCallerIdentity(request, config, deps, {
+      preserveExistingSignedInSession: true,
+    });
+    if (!callerResult.ok) {
+      return buildErrorResponse(
+        request,
+        callerResult.status,
+        callerResult.code,
+        callerResult.message
+      );
+    }
+    const caller = callerResult.caller;
     const limiters = resolveLimiters(deps);
     const nowMs = deps.now ? deps.now() : Date.now();
     const controlCheck = limiters.controlMinute.check(

@@ -440,16 +440,7 @@ async function testSessionOwnershipIsolationAndEventsAndInterrupt() {
     assert.equal(init?.redirect, 'error');
     if (url.includes('/events')) {
       return new Response(
-        JSON.stringify({
-          events: [
-            {
-              id: 'evt-1',
-              type: 'agent.message',
-              content: 'Safe reply \uD800 clean',
-              __proto__: { pollutedUpstream: true },
-            },
-          ],
-        }),
+        '{"events":[{"id":"evt-1","type":"agent.message","content":"Safe reply \\uD800 clean","__proto__":{"pollutedUpstream":true}}]}',
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
     }
@@ -582,9 +573,17 @@ async function testSessionOwnershipIsolationAndEventsAndInterrupt() {
   assert.equal(eventsBody.ok, true);
   assert.equal(eventsBody.data.events.length, 1);
   assert.equal(
-    HAS_LONE_SURROGATE_RE.test(JSON.stringify(eventsBody)),
+    HAS_LONE_SURROGATE_RE.test(eventsBody.data.events[0]!.content),
     false,
-    'Events payload must strip lone UTF-16 surrogates'
+    'Decoded event content must strip lone UTF-16 surrogates'
+  );
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(
+      eventsBody.data.events[0]!,
+      '__proto__'
+    ),
+    false,
+    'Sanitized event object must not retain own __proto__ property'
   );
   assert.equal(
     Object.prototype.hasOwnProperty.call(Object.prototype, 'pollutedUpstream'),
@@ -1007,6 +1006,11 @@ async function testSseStreamingIdempotencyAndAbortPropagation() {
   assert.equal(fallbackBody.ok, true);
   assert.equal(fallbackBody.data.reply, 'Verified price');
   assert.equal(
+    Object.prototype.hasOwnProperty.call(fallbackBody.data, '__proto__'),
+    false,
+    'Sanitized JSON fallback data must not retain own __proto__ property'
+  );
+  assert.equal(
     Object.prototype.hasOwnProperty.call(Object.prototype, 'pollutedFallback'),
     false
   );
@@ -1022,7 +1026,7 @@ async function testAgentStarting503RetryOnce() {
     config.hmacKey
   );
 
-  // Case 1: First attempt 503 agent_starting (Retry-After: 12 -> clamped to 5000ms), retry succeeds with SAME Idempotency-Key.
+  // Case 1: First attempt 503 agent_starting (Retry-After: 3 <= 5s), retry succeeds with SAME Idempotency-Key.
   const seenKeys: string[] = [];
   const sleepCalls: number[] = [];
   let attempt = 0;
@@ -1038,7 +1042,7 @@ async function testAgentStarting503RetryOnce() {
           status: 503,
           headers: {
             'Content-Type': 'application/json',
-            'Retry-After': '12',
+            'Retry-After': '3',
           },
         }
       );
@@ -1072,7 +1076,11 @@ async function testAgentStarting503RetryOnce() {
 
   assert.equal(res1.status, 200);
   assert.equal(attempt, 2);
-  assert.deepEqual(sleepCalls, [5000], 'Retry-After must be clamped to <= 5s');
+  assert.deepEqual(
+    sleepCalls,
+    [3000],
+    'Retry-After within budget must sleep exact advertised delay'
+  );
   assert.equal(seenKeys.length, 2);
   assert.equal(
     seenKeys[0],
@@ -1080,6 +1088,58 @@ async function testAgentStarting503RetryOnce() {
     '503 agent_starting retry must reuse exact same Idempotency-Key'
   );
   assert.ok((await res1.text()).includes('Ready'));
+
+  // Case 1b: 503 agent_starting with Retry-After > 5s (e.g. 12s) skips early retry and preserves Retry-After: 12.
+  let longRetryAttempts = 0;
+  const longSleepCalls: number[] = [];
+  const resLongRetry = await handleAssistantSendMessage(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+      },
+      body: JSON.stringify({
+        sessionId: TEST_SESSION_ID,
+        sessionToken,
+        message: 'Long wake up test',
+      }),
+    }),
+    makeDeps({
+      fetchImpl: async () => {
+        longRetryAttempts += 1;
+        return new Response(
+          JSON.stringify({
+            error: { code: 'agent_starting', message: 'booting slowly' },
+          }),
+          {
+            status: 503,
+            headers: {
+              'Content-Type': 'application/json',
+              'Retry-After': '12',
+            },
+          }
+        );
+      },
+      sleep: async (ms) => {
+        longSleepCalls.push(ms);
+      },
+    })
+  );
+  assert.equal(resLongRetry.status, 503);
+  assert.equal(
+    longRetryAttempts,
+    1,
+    'Must not retry early when upstream Retry-After exceeds 5s budget'
+  );
+  assert.deepEqual(longSleepCalls, []);
+  assert.equal(resLongRetry.headers.get('retry-after'), '12');
+  const longRetryBody = (await resLongRetry.json()) as {
+    error: { code: string; retryAfterSeconds: number };
+  };
+  assert.equal(longRetryBody.error.code, 'AGENT_STARTING');
+  assert.equal(longRetryBody.error.retryAfterSeconds, 12);
 
   // Case 2: Persistent 503 agent_starting stops after 1 retry (2 total calls) and returns clean 503 AGENT_STARTING.
   let persistAttempts = 0;
@@ -1976,6 +2036,332 @@ async function testSidebarUiToBffEndToEndContract() {
   assert.equal(delimiterPathCtx.pathname, '/smartphones/evil');
 }
 
+async function testReviewHardeningGuards() {
+  // 1. Invalid DOSCLAW_API_BASE_URL override (control char or >512 chars) is rejected, not defaulted to api.dos.ai.
+  assert.equal(
+    resolveAssistantConfig({
+      ...BASE_ENV,
+      DOSCLAW_API_BASE_URL: 'https://staging.dos.ai\n',
+    }),
+    null,
+    'Control char in DOSCLAW_API_BASE_URL must fail closed'
+  );
+  assert.equal(
+    resolveAssistantConfig({
+      ...BASE_ENV,
+      DOSCLAW_API_BASE_URL: `https://staging.dos.ai/${'a'.repeat(600)}`,
+    }),
+    null,
+    'Overlong DOSCLAW_API_BASE_URL must fail closed'
+  );
+
+  // 2. Transient auth failure preserves signed-in session (503 AUTH_UNAVAILABLE, not 403 guest downgrade).
+  const config = resolveAssistantConfig(BASE_ENV)!;
+  const userSid = 'ses_01JRateSignedInTransient01';
+  const userTok = signAssistantSessionToken(
+    userSid,
+    'uid:user-transient',
+    config.hmacKey
+  );
+  const authOutageRes = await handleAssistantSendMessage(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer transient-token',
+        Cookie: `${RATE_AI_SESSION_COOKIE}=${userSid}.${userTok}`,
+      },
+      body: JSON.stringify({
+        sessionId: userSid,
+        message: 'Keep my session',
+      }),
+    }),
+    {
+      env: BASE_ENV,
+      limiters: createAssistantQuotaLimiters(),
+      authenticateRequest: async () => {
+        throw new Error('Supabase auth temporarily unreachable');
+      },
+    }
+  );
+  assert.equal(authOutageRes.status, 503);
+  assert.equal(
+    ((await authOutageRes.json()) as { error: { code: string } }).error.code,
+    'AUTH_UNAVAILABLE'
+  );
+
+  // Also when authenticateRequest returns 401 on an existing-session request without guest cookie, do not return 403.
+  const auth401Res = await handleAssistantSendMessage(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer stale-or-blip-token',
+        Cookie: `${RATE_AI_SESSION_COOKIE}=${userSid}.${userTok}`,
+      },
+      body: JSON.stringify({
+        sessionId: userSid,
+        message: 'Do not wipe sessionStorage',
+      }),
+    }),
+    {
+      env: BASE_ENV,
+      limiters: createAssistantQuotaLimiters(),
+      authenticateRequest: async () => ({
+        ok: false,
+        response: new Response(JSON.stringify({ ok: false }), {
+          status: 401,
+        }) as unknown as import('next/server').NextResponse,
+      }),
+    }
+  );
+  assert.equal(auth401Res.status, 503);
+  assert.equal(
+    ((await auth401Res.json()) as { error: { code: string } }).error.code,
+    'AUTH_UNAVAILABLE'
+  );
+
+  // 3. Cookieless guest session creation flood from one IP is capped by controlMinuteIp.
+  const floodLimiters = createAssistantQuotaLimiters();
+  const okSessionFetch: typeof fetch = async () =>
+    new Response(JSON.stringify({ session_id: TEST_SESSION_ID }), {
+      status: 201,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  for (let i = 0; i < 60; i += 1) {
+    const r = await handleAssistantCreateSession(
+      new NextRequest(`${ORIGIN}/api/v1/rate/assistant/sessions`, {
+        method: 'POST',
+        headers: {
+          Origin: ORIGIN,
+          'x-forwarded-for': '198.51.100.77',
+        },
+      }),
+      makeDeps({
+        fetchImpl: okSessionFetch,
+        limiters: floodLimiters,
+        randomAnonId: () => (i + 1).toString(16).padStart(32, '0'),
+      })
+    );
+    assert.equal(r.status, 201, `Cookieless session #${i + 1} should pass`);
+  }
+  const floodBlocked = await handleAssistantCreateSession(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/sessions`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'x-forwarded-for': '198.51.100.77',
+      },
+    }),
+    makeDeps({
+      fetchImpl: okSessionFetch,
+      limiters: floodLimiters,
+      randomAnonId: () => (61).toString(16).padStart(32, '0'),
+    })
+  );
+  assert.equal(
+    floodBlocked.status,
+    429,
+    'Cookieless session flood from one IP must be rate-limited'
+  );
+
+  // 4. Multi-tab sessions: creating Tab B session preserves Tab A credential in rate_ai_sid cookie.
+  const tabSidA = 'ses_01JRateMultiTabSessionA01';
+  const tabSidB = 'ses_01JRateMultiTabSessionB02';
+  let nextTabSid = tabSidA;
+  const multiTabFetch: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.endsWith('/sessions')) {
+      return new Response(JSON.stringify({ session_id: nextTabSid }), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.endsWith('/messages')) {
+      return makeSseResponse([
+        'event: agent.message_delta\ndata: {"delta":"ok"}\n\n',
+      ]);
+    }
+    if (url.endsWith('/interrupt')) {
+      return new Response(JSON.stringify({ interrupted: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    throw new Error(`Unexpected URL ${url}`);
+  };
+  const multiTabLimiters = createAssistantQuotaLimiters();
+  const tabACreate = await handleAssistantCreateSession(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/sessions`, {
+      method: 'POST',
+      headers: { Origin: ORIGIN },
+    }),
+    makeDeps({ fetchImpl: multiTabFetch, limiters: multiTabLimiters })
+  );
+  assert.equal(tabACreate.status, 201);
+  const cookiesAfterA = tabACreate.headers
+    .getSetCookie()
+    .map((line) => line.split(';', 1)[0] ?? '')
+    .filter(Boolean);
+  const anonCookiePair = cookiesAfterA.find((c) =>
+    c.startsWith(`${RATE_AI_ANON_COOKIE}=`)
+  )!;
+  const sidCookieAfterA = cookiesAfterA.find((c) =>
+    c.startsWith(`${RATE_AI_SESSION_COOKIE}=`)
+  )!;
+
+  nextTabSid = tabSidB;
+  const tabBCreate = await handleAssistantCreateSession(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/sessions`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        Cookie: `${anonCookiePair}; ${sidCookieAfterA}`,
+      },
+    }),
+    makeDeps({ fetchImpl: multiTabFetch, limiters: multiTabLimiters })
+  );
+  assert.equal(tabBCreate.status, 201);
+  const sidCookieAfterB = tabBCreate.headers
+    .getSetCookie()
+    .map((line) => line.split(';', 1)[0] ?? '')
+    .find((c) => c.startsWith(`${RATE_AI_SESSION_COOKIE}=`))!;
+  const sharedBrowserCookie = `${anonCookiePair}; ${sidCookieAfterB}`;
+
+  // Both Tab A and Tab B succeed on send AND interrupt using the shared browser cookies!
+  for (const sid of [tabSidA, tabSidB]) {
+    const sendRes = await handleAssistantSendMessage(
+      new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+        method: 'POST',
+        headers: {
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+          Cookie: sharedBrowserCookie,
+        },
+        body: JSON.stringify({ sessionId: sid, message: `Hello from ${sid}` }),
+      }),
+      makeDeps({ fetchImpl: multiTabFetch, limiters: multiTabLimiters })
+    );
+    assert.equal(sendRes.status, 200, `Multi-tab send should pass for ${sid}`);
+    await sendRes.text();
+
+    const intRes = await handleAssistantInterrupt(
+      new NextRequest(`${ORIGIN}/api/v1/rate/assistant/interrupt`, {
+        method: 'POST',
+        headers: {
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+          Cookie: sharedBrowserCookie,
+        },
+        body: JSON.stringify({ sessionId: sid }),
+      }),
+      makeDeps({ fetchImpl: multiTabFetch, limiters: multiTabLimiters })
+    );
+    assert.equal(
+      intRes.status,
+      200,
+      `Multi-tab interrupt should pass for ${sid}`
+    );
+  }
+
+  // 5. Mid-stream SSE failure emits sanitized session.error instead of quiet EOF.
+  const sseAnonId = '99999999999999999999999999999999';
+  const sseCookie = `${RATE_AI_ANON_COOKIE}=${signAnonVisitorCookie(sseAnonId, config.hmacKey)}`;
+  const sseTok = signAssistantSessionToken(
+    TEST_SESSION_ID,
+    `anon:${sseAnonId}`,
+    config.hmacKey
+  );
+  const truncatedSseRes = await handleAssistantSendMessage(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+        Cookie: sseCookie,
+      },
+      body: JSON.stringify({
+        sessionId: TEST_SESSION_ID,
+        sessionToken: sseTok,
+        message: 'Mid-stream crash test',
+      }),
+    }),
+    makeDeps({
+      fetchImpl: async () => {
+        let sentFirst = false;
+        const failingStream = new ReadableStream<Uint8Array>({
+          pull(ctrl) {
+            if (!sentFirst) {
+              sentFirst = true;
+              ctrl.enqueue(
+                new TextEncoder().encode(
+                  'event: agent.message_delta\ndata: {"delta":"Partial "}\n\n'
+                )
+              );
+              return;
+            }
+            ctrl.error(new Error('Upstream TCP reset'));
+          },
+        });
+        return new Response(failingStream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+        });
+      },
+    })
+  );
+  assert.equal(truncatedSseRes.status, 200);
+  const truncatedText = await truncatedSseRes.text();
+  const parsedTruncated = parseAssistantSseChunk(truncatedText);
+  let truncState = {
+    content: '',
+    running: true,
+    errorKind: null as ReturnType<typeof classifyAssistantHttpError> | null,
+  };
+  for (const ev of parsedTruncated.events) {
+    truncState = reduceAssistantSseEvent(truncState, ev);
+  }
+  assert.equal(truncState.content, 'Partial ');
+  assert.equal(
+    truncState.errorKind,
+    'generic',
+    'Mid-stream failure must surface sanitized session.error to AssistantSidebar'
+  );
+
+  // 6. Upstream 503 headers followed by stalled error body returns 504 UPSTREAM_TIMEOUT (not 503).
+  const stalled503Res = await handleAssistantCreateSession(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/sessions`, {
+      method: 'POST',
+      headers: { Origin: ORIGIN },
+    }),
+    makeDeps({
+      controlTimeoutMs: 15,
+      fetchImpl: async (_input, init) => {
+        const stalledBody = new ReadableStream<Uint8Array>({
+          start(ctrl) {
+            init?.signal?.addEventListener(
+              'abort',
+              () => ctrl.error(new Error('Timed out reading 503 body')),
+              { once: true }
+            );
+          },
+        });
+        return new Response(stalledBody, {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+    })
+  );
+  assert.equal(stalled503Res.status, 504);
+  assert.equal(
+    ((await stalled503Res.json()) as { error: { code: string } }).error.code,
+    'UPSTREAM_TIMEOUT'
+  );
+}
+
 async function main() {
   await testRouteExportSurfaces();
   await testConfigAndBaseUrlValidation();
@@ -1989,6 +2375,7 @@ async function main() {
   await testTwoTierQuotasGuestVsSignedInUser();
   await testErrorSanitizationBodyBoundsAndAdversarialRequests();
   await testSidebarUiToBffEndToEndContract();
+  await testReviewHardeningGuards();
   console.log('✅ assistant-dosclaw-routes suite passed');
 }
 
