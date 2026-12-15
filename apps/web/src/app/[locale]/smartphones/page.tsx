@@ -1,5 +1,6 @@
 import '@/app/style/deal-radar-list.css';
 import '@/app/style/scss/catalog.scss';
+import '@/components/elementary/export-menu.css';
 import { Suspense } from 'react';
 import {
   MAX_VALID_VND_PRICE,

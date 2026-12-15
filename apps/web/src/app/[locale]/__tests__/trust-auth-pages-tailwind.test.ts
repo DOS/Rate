@@ -623,12 +623,17 @@ async function main() {
       assert.match(termsHtml, /hero-banner rate-surface-dark rate-ink-on-dark/);
       assert.match(termsHtml, /<h1[^>]*mt-\[0px\]!/);
       assert.match(termsHtml, /<h2[^>]*text-fg-primary!/);
-      for (const href of ['/privacy', '/contact-us']) {
+      for (const href of ['/privacy-policy', '/contact-us']) {
         assert.ok(
           termsHtml.includes(`href="${href}"`),
           `${locale} terms must keep link ${href}`
         );
       }
+      assert.equal(
+        termsHtml.includes('href="/privacy"'),
+        false,
+        `${locale} terms must link directly to canonical /privacy-policy instead of /privacy alias`
+      );
       assert.ok(termsHtml.includes(msgs.termsS1Title));
       assert.ok(termsHtml.includes(msgs.termsS5Title));
       assert.ok(termsHtml.includes('data-slot="badge"'));
@@ -723,7 +728,7 @@ async function main() {
       '/tablets',
       '/faq',
       '/contact-us',
-      '/privacy',
+      '/privacy-policy',
       '/inspect?q=',
     ]) {
       assert.ok(

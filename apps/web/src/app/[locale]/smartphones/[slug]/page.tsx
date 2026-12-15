@@ -247,7 +247,9 @@ import { pickEffectivePriceCandidates } from '@/lib/effective-price';
 import ProductDetailClientMessages from '@/components/product/ProductDetailClientMessages';
 import {
   compactByOfferForOffersExplorer,
+  compactOffersForOffersExplorer,
   compactOffersForPriceHistory,
+  compactPriceHistoryForClient,
   compactProductPointsForClient,
   compactRadarSignalForClient,
   compactReviewsForClient,
@@ -1409,10 +1411,10 @@ export async function ProductDetailView({
         metadata: product.metadata,
       })}
       // Its "current lowest" is the page's "from" price (DOS/Rate#1141).
-      history={{
+      history={compactPriceHistoryForClient({
         ...v.priceHistory,
         currentMinPrice: v.minPrice > 0 ? v.minPrice : null,
-      }}
+      })}
       radarSignal={v.radarSignal}
       offers={compactOffersForPriceHistory(v.offers)}
     />
@@ -1444,7 +1446,7 @@ export async function ProductDetailView({
         <ProductOffersExplorer
           productName={v.product.name}
           productSlug={v.product.slug}
-          offers={v.offers}
+          offers={compactOffersForOffersExplorer(v.offers)}
           byOffer={compactByOfferForOffersExplorer(v.priceHistory.byOffer)}
           radarSignal={v.radarSignal}
           storeBrandByPlatform={buildOfferStoreBrandMap(v.offers)}
@@ -2928,7 +2930,9 @@ export async function ProductDetailView({
                     <ProductOffersExplorer
                       productName={displayName}
                       productSlug={itemPage.item.slug}
-                      offers={itemPage.unknownOffers}
+                      offers={compactOffersForOffersExplorer(
+                        itemPage.unknownOffers
+                      )}
                       byOffer={compactByOfferForOffersExplorer(
                         itemPage.unknownByOffer
                       )}

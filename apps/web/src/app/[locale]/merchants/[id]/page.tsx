@@ -1,3 +1,4 @@
+import '@/app/style/responsive-table.css';
 import type { Metadata } from 'next';
 import { startRenderTiming } from '@/lib/render-timing';
 import { getTranslations, setRequestLocale } from 'next-intl/server';

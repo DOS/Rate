@@ -1,5 +1,6 @@
 'use client';
 
+import './versus-expert-badge.css';
 import {
   Suspense,
   useCallback,

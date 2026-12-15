@@ -461,14 +461,150 @@ export function normalizeCompareTrayItems(
   return sameCategory;
 }
 
+interface CompareTraySnapshotCache {
+  initialized: boolean;
+  raw: string | null;
+  items: readonly CompareTrayItem[];
+}
+
+interface CompareTraySubscription {
+  readonly callback: () => void;
+}
+
+const trayCache: CompareTraySnapshotCache = {
+  initialized: false,
+  raw: null,
+  items: [],
+};
+
+const traySubscribers = new Set<CompareTraySubscription>();
+let boundTrayWindow: Window | null = null;
+
+function invalidateCompareTrayCache(): void {
+  trayCache.initialized = false;
+  trayCache.raw = null;
+  trayCache.items = [];
+}
+
+function cloneCompareTrayItems(
+  items: readonly CompareTrayItem[]
+): CompareTrayItem[] {
+  if (items.length === 0) return [];
+  const cloned = new Array<CompareTrayItem>(items.length);
+  for (let i = 0; i < items.length; i += 1) {
+    cloned[i] = { ...items[i]! };
+  }
+  return cloned;
+}
+
+function notifyCompareTraySubscribers(): void {
+  const snapshot = Array.from(traySubscribers);
+  for (let i = 0; i < snapshot.length; i += 1) {
+    const subscription = snapshot[i]!;
+    if (!traySubscribers.has(subscription)) continue;
+    try {
+      subscription.callback();
+    } catch {
+      // Isolate subscriber errors so remaining listeners still receive updates
+    }
+  }
+}
+
+function handleCompareTrayCustomEvent(): void {
+  notifyCompareTraySubscribers();
+}
+
+function handleCompareTrayStorageEvent(event: Event): void {
+  try {
+    if (event && typeof event === 'object' && 'key' in event) {
+      const storageKey = (event as StorageEvent).key;
+      if (typeof storageKey === 'string' && storageKey !== STORAGE_KEY) {
+        return;
+      }
+    }
+  } catch {
+    // Fall through and refresh subscribers if reading event.key throws
+  }
+  invalidateCompareTrayCache();
+  notifyCompareTraySubscribers();
+}
+
+function detachCompareTrayWindowListeners(): void {
+  const targetWindow = boundTrayWindow;
+  if (!targetWindow) return;
+  boundTrayWindow = null;
+  try {
+    targetWindow.removeEventListener(EVENT_NAME, handleCompareTrayCustomEvent);
+  } catch {
+    // Ignore cleanup errors
+  }
+  try {
+    targetWindow.removeEventListener('storage', handleCompareTrayStorageEvent);
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
+function attachCompareTrayWindowListeners(targetWindow: Window): boolean {
+  if (boundTrayWindow === targetWindow) return true;
+  if (boundTrayWindow !== null) {
+    detachCompareTrayWindowListeners();
+    traySubscribers.clear();
+  }
+  let customAttached = false;
+  try {
+    targetWindow.addEventListener(EVENT_NAME, handleCompareTrayCustomEvent);
+    customAttached = true;
+    targetWindow.addEventListener('storage', handleCompareTrayStorageEvent);
+    boundTrayWindow = targetWindow;
+    return true;
+  } catch {
+    if (customAttached) {
+      try {
+        targetWindow.removeEventListener(
+          EVENT_NAME,
+          handleCompareTrayCustomEvent
+        );
+      } catch {
+        // Ignore rollback cleanup errors
+      }
+    }
+    return false;
+  }
+}
+
 export function getCompareTray(): CompareTrayItem[] {
   if (typeof window === 'undefined') return [];
+  let raw: unknown;
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    const parsed = parseSafeJsonArray(raw);
-    if (!parsed) return [];
-    return normalizeCompareTrayItems(parsed as CompareTrayItem[]);
+    raw = window.localStorage.getItem(STORAGE_KEY);
   } catch {
+    invalidateCompareTrayCache();
+    return [];
+  }
+  const normalizedRaw = typeof raw === 'string' ? raw : null;
+  if (normalizedRaw !== null && normalizedRaw.length > MAX_STORAGE_BYTES) {
+    invalidateCompareTrayCache();
+    return [];
+  }
+  if (trayCache.initialized && trayCache.raw === normalizedRaw) {
+    return cloneCompareTrayItems(trayCache.items);
+  }
+  try {
+    const parsed = parseSafeJsonArray(normalizedRaw);
+    if (!parsed) {
+      trayCache.initialized = true;
+      trayCache.raw = normalizedRaw;
+      trayCache.items = [];
+      return [];
+    }
+    const normalized = normalizeCompareTrayItems(parsed as CompareTrayItem[]);
+    trayCache.initialized = true;
+    trayCache.raw = normalizedRaw;
+    trayCache.items = normalized;
+    return cloneCompareTrayItems(normalized);
+  } catch {
+    invalidateCompareTrayCache();
     return [];
   }
 }
@@ -476,17 +612,30 @@ export function getCompareTray(): CompareTrayItem[] {
 export function setCompareTray(items: CompareTrayItem[]): CompareTrayItem[] {
   if (typeof window === 'undefined') return [];
   const sameCategory = normalizeCompareTrayItems(items);
+  const serialized = JSON.stringify(sameCategory);
+  let persisted = false;
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(sameCategory));
+    window.localStorage.setItem(STORAGE_KEY, serialized);
+    persisted = true;
   } catch {
     // Ignore storage quota or security errors in private mode
   }
+  if (persisted) {
+    trayCache.initialized = true;
+    trayCache.raw = serialized;
+    trayCache.items = sameCategory;
+  } else {
+    invalidateCompareTrayCache();
+  }
+  const detailSnapshot = cloneCompareTrayItems(sameCategory);
   try {
-    window.dispatchEvent(new CustomEvent(EVENT_NAME, { detail: sameCategory }));
+    window.dispatchEvent(
+      new CustomEvent(EVENT_NAME, { detail: detailSnapshot })
+    );
   } catch {
     // Ignore dispatch errors in restricted environments
   }
-  return sameCategory;
+  return cloneCompareTrayItems(sameCategory);
 }
 
 export function toggleCompareTrayItem(item: CompareTrayItem): {
@@ -540,19 +689,19 @@ export function subscribeCompareTray(callback: () => void): () => void {
   if (typeof window === 'undefined' || typeof callback !== 'function') {
     return () => {};
   }
-  const handler = () => callback();
-  try {
-    window.addEventListener(EVENT_NAME, handler);
-    window.addEventListener('storage', handler);
-  } catch {
+  const targetWindow = window;
+  if (!attachCompareTrayWindowListeners(targetWindow)) {
     return () => {};
   }
+  const subscription: CompareTraySubscription = { callback };
+  traySubscribers.add(subscription);
+  let active = true;
   return () => {
-    try {
-      window.removeEventListener(EVENT_NAME, handler);
-      window.removeEventListener('storage', handler);
-    } catch {
-      // Ignore cleanup errors
+    if (!active) return;
+    active = false;
+    traySubscribers.delete(subscription);
+    if (traySubscribers.size === 0 && boundTrayWindow === targetWindow) {
+      detachCompareTrayWindowListeners();
     }
   };
 }

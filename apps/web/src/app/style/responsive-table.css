@@ -1,0 +1,66 @@
+/* Route-scoped responsive stacked data tables on phones and tablets
+   (moved from global style.scss in DOS/Rate#4046). */
+@media (max-width: 991.98px) {
+  table {
+    border: 0;
+  }
+
+  table caption {
+    font-size: 1.3em;
+  }
+
+  table thead {
+    border: none;
+    clip: rect(0 0 0 0);
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    padding: 0;
+    position: absolute;
+    width: 1px;
+  }
+
+  /* The header is clipped to 1px here, so a control inside it would take
+     focus with nothing to see. Reveal the header while focus is inside it
+     (the visually-hidden-focusable pattern) so the focused control shows
+     (DOS/Rate#2300). */
+  table thead:focus-within {
+    clip: auto;
+    height: auto;
+    margin: 0;
+    overflow: visible;
+    position: static;
+    width: auto;
+  }
+
+  /* The card strip above the matrix carries the Replace, Remove and Add
+     controls on phones, so the copies inside the clipped header leave the
+     tab order and the accessibility tree (DOS/Rate#2337). */
+  table thead .rate-compare-head-actions {
+    visibility: hidden;
+  }
+
+  table tr {
+    border-bottom: 2px solid var(--rate-border-divider);
+    display: block;
+    margin-bottom: 0.625em;
+  }
+
+  table td {
+    border-bottom: 1px solid var(--rate-border-divider);
+    display: block;
+    text-align: right;
+  }
+
+  table td::before {
+    content: attr(data-label);
+    float: left;
+    font-weight: 600;
+    text-transform: uppercase;
+    font-size: 13px;
+  }
+
+  table td:last-child {
+    border-bottom: 0;
+  }
+}

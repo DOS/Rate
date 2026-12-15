@@ -7,8 +7,14 @@ import {
 import type { OmnibusReferenceOfferInput } from '@/lib/omnibus-price-audit';
 import type { OfferAvailability } from '@/lib/product-market-stats';
 import type { StoredProductPointRow } from '@/lib/product-points-display';
-import type { OfferDiscountAnalysis } from '@/lib/rate-domain';
+import type {
+  MasterProductPriceHistorySummary,
+  MerchantOffer,
+  OfferDiscountAnalysis,
+  PriceHistoryPoint,
+} from '@/lib/rate-domain';
 import type { ReviewItem } from '@/lib/rate-domain-core';
+import { hasReviewRiskEvidence } from '@/lib/rate-domain-shell';
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -143,10 +149,40 @@ function ownProp(obj: Record<string, unknown>, key: string): unknown {
   }
 }
 
-function finiteNumberOrZero(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return 0;
-  return Object.is(value, -0) ? 0 : value;
+const NON_DECIMAL_RADIX_RE = /^[+-]?0[xbo]/i;
+
+function finiteNumberOrNull(value: unknown): number | null {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return null;
+    return Object.is(value, -0) ? 0 : value;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed || NON_DECIMAL_RADIX_RE.test(trimmed)) return null;
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) return null;
+    return Object.is(parsed, -0) ? 0 : parsed;
+  }
+  return null;
 }
+
+function finiteNumberOrZero(value: unknown): number {
+  return finiteNumberOrNull(value) ?? 0;
+}
+
+function normalizeOfferAvailability(
+  value: unknown
+): OfferAvailability | undefined {
+  return value === 'in_stock' ||
+    value === 'out_of_stock' ||
+    value === 'discontinued'
+    ? value
+    : undefined;
+}
+
+const NO_REVIEW_RISK_EVIDENCE_SENTINEL: Readonly<Record<string, number>> = {
+  total_reviews: 0,
+};
 
 /**
  * Strips server-only Deal Radar fields before crossing the RSC boundary into
@@ -383,6 +419,261 @@ export function compactByOfferForOffersExplorer(
   }
 
   return out;
+}
+
+/**
+ * Strips unused offer and merchant columns before crossing the RSC boundary
+ * into `ProductOffersExplorer` (DOS/Rate#4044).
+ *
+ * Drops `stock`, `rating_star`, `rating_count`, `merchant.platform`,
+ * `merchant.rating_star`, `merchant.follower_count`, `merchant.location`, and
+ * replaces large `merchant.review_risk_breakdown` blobs with a minimal
+ * `{ total_reviews: 0 }` sentinel when `hasReviewRiskEvidence(...)` is false
+ * (and omits the field when true, preserving exact `hasReviewRiskEvidence`
+ * parity).
+ */
+export function compactOffersForOffersExplorer(
+  offers: readonly MerchantOffer[] | null | undefined
+): MerchantOffer[] {
+  const out: MerchantOffer[] = [];
+  forEachOwnArrayItem(offers, (rawOffer) => {
+    if (!isPlainRecord(rawOffer)) return;
+    const id = ownProp(rawOffer, 'id');
+    if (typeof id !== 'string' || id.trim().length === 0) return;
+
+    const rawPlatform = ownProp(rawOffer, 'platform');
+    const rawTitle = ownProp(rawOffer, 'title');
+    const rawUrl = ownProp(rawOffer, 'url');
+    const rawCurrency = ownProp(rawOffer, 'currency');
+    const currency =
+      rawCurrency === 'VND' || rawCurrency === 'PCT' ? rawCurrency : undefined;
+    const priceCurrent = finiteNumberOrZero(ownProp(rawOffer, 'price_current'));
+    const priceOriginal = finiteNumberOrNull(
+      ownProp(rawOffer, 'price_original')
+    );
+    const availability = normalizeOfferAvailability(
+      ownProp(rawOffer, 'availability')
+    );
+    const rawObservedAt = ownProp(rawOffer, 'observed_at');
+    const observedAt = hasUsableToken(rawObservedAt)
+      ? rawObservedAt
+      : undefined;
+
+    const rawMerchant = ownProp(rawOffer, 'merchant');
+    const merchantObj = isPlainRecord(rawMerchant) ? rawMerchant : null;
+    const rawMerchantId = merchantObj ? ownProp(merchantObj, 'id') : undefined;
+    const rawMerchantName = merchantObj
+      ? ownProp(merchantObj, 'name')
+      : undefined;
+    const isOfficial = merchantObj
+      ? Boolean(ownProp(merchantObj, 'is_official'))
+      : false;
+    const riskScore = merchantObj
+      ? finiteNumberOrNull(ownProp(merchantObj, 'risk_score'))
+      : null;
+    const dosafeRiskScore = merchantObj
+      ? finiteNumberOrNull(ownProp(merchantObj, 'dosafe_risk_score'))
+      : null;
+    const reviewRiskScore = merchantObj
+      ? finiteNumberOrNull(ownProp(merchantObj, 'review_risk_score'))
+      : null;
+    const rawBreakdown = merchantObj
+      ? ownProp(merchantObj, 'review_risk_breakdown')
+      : undefined;
+    const hasEvidence = hasReviewRiskEvidence(
+      rawBreakdown as { total_reviews?: unknown } | null | undefined
+    );
+    const baitPriceWarning =
+      merchantObj !== null &&
+      ownProp(merchantObj, 'bait_price_warning') === true;
+
+    const compactMerchant = {
+      id: typeof rawMerchantId === 'string' ? rawMerchantId : '',
+      name: typeof rawMerchantName === 'string' ? rawMerchantName : '',
+      is_official: isOfficial,
+      ...(riskScore !== null ? { risk_score: riskScore } : {}),
+      ...(dosafeRiskScore !== null
+        ? { dosafe_risk_score: dosafeRiskScore }
+        : {}),
+      ...(reviewRiskScore !== null
+        ? { review_risk_score: reviewRiskScore }
+        : {}),
+      ...(!hasEvidence
+        ? { review_risk_breakdown: { ...NO_REVIEW_RISK_EVIDENCE_SENTINEL } }
+        : {}),
+      ...(baitPriceWarning ? { bait_price_warning: true } : {}),
+    };
+
+    const compactOffer = {
+      id,
+      platform: typeof rawPlatform === 'string' ? rawPlatform : '',
+      title: typeof rawTitle === 'string' ? rawTitle : '',
+      price_current: priceCurrent,
+      ...(priceOriginal !== null ? { price_original: priceOriginal } : {}),
+      ...(currency !== undefined ? { currency } : {}),
+      url: typeof rawUrl === 'string' ? rawUrl : '',
+      ...(availability !== undefined ? { availability } : {}),
+      ...(observedAt !== undefined ? { observed_at: observedAt } : {}),
+      merchant: compactMerchant,
+    } as unknown as MerchantOffer;
+
+    out.push(compactOffer);
+  });
+  return out;
+}
+
+/**
+ * Compacts `MasterProductPriceHistorySummary` before crossing the RSC boundary
+ * into `PriceHistorySection` (DOS/Rate#4044).
+ *
+ * Strips unused `byOffer` prose and server metadata (`explanation`, `title`,
+ * `badge_label`, `sample_count`, `window_days`, extra keys) and unused point
+ * columns (`id`, `is_official`, null `price_original`/`source`) while
+ * preserving every field consumed by the chart, Omnibus audit, merchant audit
+ * table, and Markdown/CSV/JSON exports.
+ */
+export function compactPriceHistoryForClient(
+  history: MasterProductPriceHistorySummary | null | undefined
+): MasterProductPriceHistorySummary {
+  const empty: MasterProductPriceHistorySummary = {
+    points: [],
+    byOffer: {},
+    lowestEverPrice: null,
+    lowestEverDate: null,
+    lowestEverMerchant: null,
+    highestEverPrice: null,
+    currentMinPrice: null,
+    fakeDiscountCount: 0,
+    genuineDealCount: 0,
+  };
+  if (!isPlainRecord(history)) return empty;
+
+  const points: PriceHistoryPoint[] = [];
+  forEachOwnArrayItem(ownProp(history, 'points'), (rawPoint) => {
+    if (!isPlainRecord(rawPoint)) return;
+    const productId = ownProp(rawPoint, 'product_id');
+    const recordedAt = ownProp(rawPoint, 'recorded_at');
+    const price = finiteNumberOrNull(ownProp(rawPoint, 'price'));
+    if (
+      typeof productId !== 'string' ||
+      productId.trim().length === 0 ||
+      typeof recordedAt !== 'string' ||
+      recordedAt.trim().length === 0 ||
+      price === null
+    ) {
+      return;
+    }
+    const rawMerchantName = ownProp(rawPoint, 'merchant_name');
+    const rawPlatform = ownProp(rawPoint, 'platform');
+    const priceOriginal = finiteNumberOrNull(
+      ownProp(rawPoint, 'price_original')
+    );
+    const rawCurrency = ownProp(rawPoint, 'currency');
+    const currency =
+      rawCurrency === 'VND' || rawCurrency === 'PCT' ? rawCurrency : undefined;
+    const rawSource = ownProp(rawPoint, 'source');
+    const source = hasUsableToken(rawSource) ? rawSource : undefined;
+
+    points.push({
+      product_id: productId,
+      merchant_name: typeof rawMerchantName === 'string' ? rawMerchantName : '',
+      platform: typeof rawPlatform === 'string' ? rawPlatform : '',
+      price,
+      ...(priceOriginal !== null ? { price_original: priceOriginal } : {}),
+      ...(currency !== undefined ? { currency } : {}),
+      recorded_at: recordedAt,
+      ...(source !== undefined ? { source } : {}),
+    } as unknown as PriceHistoryPoint);
+  });
+
+  const byOffer: Record<string, OfferDiscountAnalysis> = {};
+  const rawByOffer = ownProp(history, 'byOffer');
+  if (isPlainRecord(rawByOffer)) {
+    let keys: string[] = [];
+    try {
+      keys = Object.keys(rawByOffer);
+    } catch {
+      keys = [];
+    }
+    for (let i = 0; i < keys.length; i += 1) {
+      const offerId = keys[i]!;
+      if (UNSAFE_KEYS.has(offerId)) continue;
+      const rawEntry = ownProp(rawByOffer, offerId);
+      if (!isPlainRecord(rawEntry)) continue;
+      const verdict = ownProp(rawEntry, 'verdict');
+      if (typeof verdict !== 'string' || verdict.trim().length === 0) continue;
+
+      const rawProductId = ownProp(rawEntry, 'product_id');
+      const productId =
+        typeof rawProductId === 'string' && rawProductId.trim().length > 0
+          ? rawProductId
+          : offerId;
+      const rawMerchantName = ownProp(rawEntry, 'merchant_name');
+      const rawPlatform = ownProp(rawEntry, 'platform');
+      const rawCurrency = ownProp(rawEntry, 'currency');
+      const currency =
+        rawCurrency === 'VND' || rawCurrency === 'PCT'
+          ? rawCurrency
+          : undefined;
+      const priceOriginal = finiteNumberOrNull(
+        ownProp(rawEntry, 'price_original')
+      );
+      const availability = normalizeOfferAvailability(
+        ownProp(rawEntry, 'availability')
+      );
+
+      const compactEntry = {
+        product_id: productId,
+        merchant_name:
+          typeof rawMerchantName === 'string' ? rawMerchantName : '',
+        platform: typeof rawPlatform === 'string' ? rawPlatform : '',
+        price_current: finiteNumberOrZero(ownProp(rawEntry, 'price_current')),
+        ...(priceOriginal !== null ? { price_original: priceOriginal } : {}),
+        ...(currency !== undefined ? { currency } : {}),
+        claimed_discount_pct: finiteNumberOrZero(
+          ownProp(rawEntry, 'claimed_discount_pct')
+        ),
+        real_discount_vs_median_pct: finiteNumberOrZero(
+          ownProp(rawEntry, 'real_discount_vs_median_pct')
+        ),
+        historical_min_price: finiteNumberOrZero(
+          ownProp(rawEntry, 'historical_min_price')
+        ),
+        historical_max_price: finiteNumberOrZero(
+          ownProp(rawEntry, 'historical_max_price')
+        ),
+        historical_median_price: finiteNumberOrZero(
+          ownProp(rawEntry, 'historical_median_price')
+        ),
+        observation_count: finiteNumberOrZero(
+          ownProp(rawEntry, 'observation_count')
+        ),
+        verdict,
+        ...(availability !== undefined ? { availability } : {}),
+      } as unknown as OfferDiscountAnalysis;
+
+      setOwnProperty(byOffer, offerId, compactEntry);
+    }
+  }
+
+  const rawLowestDate = ownProp(history, 'lowestEverDate');
+  const rawLowestMerchant = ownProp(history, 'lowestEverMerchant');
+
+  return {
+    points,
+    byOffer,
+    lowestEverPrice: finiteNumberOrNull(ownProp(history, 'lowestEverPrice')),
+    lowestEverDate: hasUsableToken(rawLowestDate) ? rawLowestDate : null,
+    lowestEverMerchant: hasUsableToken(rawLowestMerchant)
+      ? rawLowestMerchant
+      : null,
+    highestEverPrice: finiteNumberOrNull(ownProp(history, 'highestEverPrice')),
+    currentMinPrice: finiteNumberOrNull(ownProp(history, 'currentMinPrice')),
+    fakeDiscountCount: finiteNumberOrZero(
+      ownProp(history, 'fakeDiscountCount')
+    ),
+    genuineDealCount: finiteNumberOrZero(ownProp(history, 'genuineDealCount')),
+  };
 }
 
 /**

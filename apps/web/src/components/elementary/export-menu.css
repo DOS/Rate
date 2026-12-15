@@ -1,0 +1,60 @@
+/* Native disclosure menu for developer exports (Markdown, CSV, JSON),
+   route-scoped out of global _custom.scss (DOS/Rate#623, #3869, #4046). */
+.rate-export-menu {
+  position: relative;
+}
+
+.rate-export-menu summary {
+  list-style: none;
+}
+
+.rate-export-menu summary::-webkit-details-marker {
+  display: none;
+}
+
+.rate-export-menu[open] summary {
+  color: var(--rate-fg-primary);
+  background-color: var(--rate-bg-elevated);
+}
+
+.rate-export-menu-list {
+  position: absolute;
+  right: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-width: 15rem;
+  max-width: calc(100vw - 1rem);
+  margin-top: 0.375rem;
+  padding: 0.375rem;
+  background-color: var(--rate-bg-surface);
+  border: 1px solid var(--rate-border-subtle);
+  border-radius: 10px;
+  box-shadow: 0 12px 28px -8px rgba(15, 23, 42, 0.18);
+}
+
+.rate-export-menu-list button {
+  padding: 0.5rem 0.75rem;
+  font-size: 0.875rem;
+  color: var(--rate-fg-primary);
+  text-align: left;
+  background: none;
+  border: 0;
+  border-radius: 6px;
+}
+
+.rate-export-menu-list button:hover {
+  background-color: var(--rate-bg-canvas);
+}
+
+/* On dark heroes the light-theme shadow disappears; give the menu real depth. */
+.rate-surface-dark .rate-export-menu-list {
+  box-shadow: 0 16px 36px -10px rgba(0, 0, 0, 0.6);
+}
+
+/* ExportMenu measures on open and sets data-align="start" where the list would
+   run off the left edge (DOS/Rate#623). */
+.rate-export-menu[data-align='start'] .rate-export-menu-list {
+  right: auto;
+  left: 0;
+}

@@ -29,6 +29,9 @@ const PUBLIC_ALLOW_PATHS = [
 
 const PRIVATE_DISALLOW_PATHS = [
   '/login',
+  '/register',
+  '/forgot-password',
+  '/two-factor-auth',
   '/account',
   '/admin',
   // Scope private /business portal rules so they never prefix-match /businesses.

@@ -1,3 +1,4 @@
+import './image-placeholder.css';
 import { imagePlaceholderKind } from '@/lib/image-placeholder';
 import {
   PLACEHOLDER_ICON_BY_KIND,

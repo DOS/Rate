@@ -1,3 +1,4 @@
+import '@/app/style/responsive-table.css';
 import type { Metadata } from 'next';
 import JsonLd from '@/components/seo/JsonLd';
 import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';

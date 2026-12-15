@@ -1332,6 +1332,9 @@ async function main() {
     ];
     const expectedDisallow = [
       '/login',
+      '/register',
+      '/forgot-password',
+      '/two-factor-auth',
       '/account',
       '/admin',
       '/business$',

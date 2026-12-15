@@ -117,3 +117,10 @@
     }
   }
 }
+
+/* Inline text links on phones and tablets keep >= 24px touch target (WCAG 2.2 2.5.8; DOS/Rate#2235, #4046). */
+@media (max-width: 991.98px) {
+  .tbl :global(.rate-tap-link) {
+    padding-block: 0.25rem;
+  }
+}

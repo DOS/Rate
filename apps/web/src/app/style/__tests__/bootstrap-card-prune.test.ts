@@ -18,6 +18,10 @@ const productCardCssPath = join(
   webSrcDir,
   'components/product/product-card.css'
 );
+const imagePlaceholderCssPath = join(
+  webSrcDir,
+  'components/elementary/image-placeholder.css'
+);
 
 function collectStyleFiles(dir: string): string[] {
   const out: string[] = [];
@@ -78,6 +82,7 @@ function main() {
   const tailwindCss = readFileSync(tailwindCssPath, 'utf8');
   const productCardCss = readFileSync(productCardCssPath, 'utf8');
   const categoryGridCss = readFileSync(categoryGridCssPath, 'utf8');
+  const imagePlaceholderCss = readFileSync(imagePlaceholderCssPath, 'utf8');
   const selfSrc = readFileSync(__filename, 'utf8');
 
   // 0. Zero em-dashes or en-dashes in touched files.
@@ -330,18 +335,26 @@ function main() {
     ['.rate-stars-sm rule', /^\.rate-stars-sm\s*\{/m],
     ['.rate-stars-md rule', /^\.rate-stars-md\s*\{/m],
     ['.rate-stars-lg rule', /^\.rate-stars-lg\s*\{/m],
-    ['.rate-image-placeholder-md rule', /^\.rate-image-placeholder-md\s*\{/m],
-    ['.rate-image-placeholder-lg rule', /^\.rate-image-placeholder-lg\s*\{/m],
-    [
-      '.rate-image-placeholder-fill rule',
-      /^\.rate-image-placeholder-fill\s*\{/m,
-    ],
   ];
   for (const [label, re] of requiredCustomPatterns) {
     assert.match(
       customScss,
       re,
       `_custom.scss must preserve required rule ${label}`
+    );
+  }
+  for (const [label, re] of [
+    ['.rate-image-placeholder-md rule', /^\.rate-image-placeholder-md\s*\{/m],
+    ['.rate-image-placeholder-lg rule', /^\.rate-image-placeholder-lg\s*\{/m],
+    [
+      '.rate-image-placeholder-fill rule',
+      /^\.rate-image-placeholder-fill\s*\{/m,
+    ],
+  ] as const) {
+    assert.match(
+      imagePlaceholderCss,
+      re,
+      `image-placeholder.css must preserve ${label} (component-scoped in DOS/Rate#4046)`
     );
   }
   assert.match(

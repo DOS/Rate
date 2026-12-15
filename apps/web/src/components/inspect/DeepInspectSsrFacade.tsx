@@ -1,3 +1,7 @@
+// Route-scoped CSS for /inspect (statically imported on /inspect/page.tsx so both
+// this SSR facade and the lazy DeepInspectWorkspace share responsive-table.css and export-menu.css).
+import '@/app/style/responsive-table.css';
+import '@/components/elementary/export-menu.css';
 import { useLocale, useTranslations } from 'next-intl';
 import type { KeySpecs } from '@repo/shared-data';
 import {

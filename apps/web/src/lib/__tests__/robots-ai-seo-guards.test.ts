@@ -26,6 +26,9 @@ const EXPECTED_ALLOW_PATHS = [
 
 const EXPECTED_PRIVATE_DISALLOW_PATHS = [
   '/login',
+  '/register',
+  '/forgot-password',
+  '/two-factor-auth',
   '/account',
   '/admin',
   '/business$',
@@ -266,6 +269,11 @@ async function main(): Promise<void> {
       '/.well-known/mcp.json',
     ];
     const expectedDisallowedPrivatePaths = [
+      '/login',
+      '/register',
+      '/register?next=/watchlist',
+      '/forgot-password',
+      '/two-factor-auth',
       '/business',
       '/business/',
       '/business/settings',

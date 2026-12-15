@@ -46,10 +46,6 @@ a:where(:not([data-slot])) {
 }
 
 /* ----------------- Default Style: Custom Forms Styles ----------------------- */
-.search-wrap {
-  border-radius: 12px;
-}
-
 ::placeholder {
   color: var(--rate-fg-muted);
 }
@@ -298,20 +294,11 @@ nav a:where(:not([data-slot])) {
 }
 
 /*--------------------------------------------------
-Intro Banner & Hero Header
+Intro Banner
 ---------------------------------------------------*/
 
 .hero-banner {
   padding: 5em 0;
-}
-
-.hero-header {
-  padding: 5em 0;
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  align-items: center;
-  min-height: 650px;
 }
 
 /*--------------------------------------------------
@@ -349,18 +336,6 @@ Responsiveness Start
     > a:where(:not([data-slot])) {
     color: var(--rate-crimson-text);
   }
-
-  .hero-header {
-    min-height: 650px;
-    padding: 120px 0;
-  }
-}
-
-@media (min-width: 1024px) {
-  .hero-header h1 {
-    font-size: 2.8em;
-    line-height: 1.31818182em;
-  }
 }
 
 @media (min-width: 1200px) {
@@ -370,16 +345,6 @@ Responsiveness Start
 
   h2 {
     font-size: 2.5rem;
-  }
-
-  .hero-header {
-    min-height: 700px;
-    padding: 120px 0;
-  }
-
-  .hero-header h1 {
-    font-size: 3.4em;
-    line-height: 1.31818182em;
   }
 }
 
@@ -394,17 +359,6 @@ Responsiveness Start
 
   .hero-banner {
     padding: 7em 0;
-  }
-
-  .hero-header h1 {
-    font-size: 4em;
-    line-height: 1.31818182em;
-  }
-
-  .hero-header {
-    min-height: 750px;
-    height: 100vh;
-    padding: 170px 0;
   }
 }
 
@@ -537,69 +491,6 @@ Responsiveness Start
     width: 100%;
   }
 
-  table {
-    border: 0;
-  }
-
-  table caption {
-    font-size: 1.3em;
-  }
-
-  table thead {
-    border: none;
-    clip: rect(0 0 0 0);
-    height: 1px;
-    margin: -1px;
-    overflow: hidden;
-    padding: 0;
-    position: absolute;
-    width: 1px;
-  }
-
-  /* The header is clipped to 1px here, so a control inside it would take
-     focus with nothing to see. Reveal the header while focus is inside it
-     (the visually-hidden-focusable pattern) so the focused control shows
-     (DOS/Rate#2300). */
-  table thead:focus-within {
-    clip: auto;
-    height: auto;
-    margin: 0;
-    overflow: visible;
-    position: static;
-    width: auto;
-  }
-
-  /* The card strip above the matrix carries the Replace, Remove and Add
-     controls on phones, so the copies inside the clipped header leave the
-     tab order and the accessibility tree (DOS/Rate#2337). */
-  table thead .rate-compare-head-actions {
-    visibility: hidden;
-  }
-
-  table tr {
-    border-bottom: 2px solid var(--rate-border-divider);
-    display: block;
-    margin-bottom: 0.625em;
-  }
-
-  table td {
-    border-bottom: 1px solid var(--rate-border-divider);
-    display: block;
-    text-align: right;
-  }
-
-  table td::before {
-    content: attr(data-label);
-    float: left;
-    font-weight: 600;
-    text-transform: uppercase;
-    font-size: 13px;
-  }
-
-  table td:last-child {
-    border-bottom: 0;
-  }
-
   /* Links that fill a clipping box (the 320px mobile drawer)
      would lose the outer ring; draw it inside instead. */
   .navigation .nav-menu > li > a:focus-visible {
@@ -649,17 +540,6 @@ Responsiveness Start
     max-width: 110px;
     position: relative;
   }
-}
-
-.rc-slider-handle {
-  border: 2px solid var(--rate-brand) !important;
-}
-.rc-slider-track,
-.rc-slider-tracks {
-  background-color: var(--rate-brand) !important;
-}
-.rc-slider-handle-dragging {
-  box-shadow: 0 0 0 2px var(--rate-brand) !important;
 }
 
 /* ==========================================================================
@@ -728,20 +608,6 @@ Responsiveness Start
   font-variant-numeric: tabular-nums;
 }
 
-.rate-score-badge-expert {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  padding: 0.25rem 0.6rem;
-  font-size: 0.875rem;
-  font-weight: 700;
-  color: #3730a3;
-  background-color: #eef2ff;
-  border: 1px solid #c7d2fe;
-  border-radius: 8px;
-  font-variant-numeric: tabular-nums;
-}
-
 /* Rate.vn wordmark (src/components/brand/RateWordmark.tsx) */
 .rate-wordmark {
   display: inline-flex;
@@ -756,14 +622,6 @@ Responsiveness Start
 
 .rate-wordmark .rate-mark {
   flex-shrink: 0;
-}
-
-.rate-wordmark-ink {
-  color: var(--rate-fg-primary);
-}
-
-.rate-wordmark-light {
-  color: #f8fafc;
 }
 
 /* Visible keyboard focus (WCAG 2.4.7). The template strips outlines and box-shadows
@@ -784,11 +642,6 @@ select:focus-visible,
 textarea:focus-visible {
   outline: 2px solid var(--rate-focus-ring) !important;
   outline-offset: 1px;
-}
-
-/* One ring only: drop the slider handle's own blue halo. */
-.rc-slider-handle:focus-visible {
-  box-shadow: none !important;
 }
 
 /* Nested small text (code or small inside small) never drops below the 13px floor. */

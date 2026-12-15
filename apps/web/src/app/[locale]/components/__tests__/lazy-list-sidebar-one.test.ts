@@ -9,11 +9,13 @@ import csMessages from '../../../../../locales/cs.json';
 import enMessages from '../../../../../locales/en.json';
 import viMessages from '../../../../../locales/vi.json';
 import LazyListSidebarOne, {
+  DESKTOP_SIDEBAR_IDLE_TIMEOUT_MS,
   SIDEBAR_DESKTOP_MEDIA_QUERY,
   isDesktopSidebarViewport,
   observeDesktopSidebarMount,
   preloadListSidebarOne,
   sanitizeInitialActiveFilterCount,
+  scheduleDesktopSidebarIdleMount,
 } from '../LazyListSidebarOne';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -205,14 +207,33 @@ describe('LazyListSidebarOne code-splitting & SSR facade (DOS/Rate#3974)', () =>
       'LazyListSidebarOne.tsx must only have react as a static runtime import'
     );
 
-    // Interaction triggers for mobile lazy loading.
+    // Interaction triggers for mobile lazy loading and immediate desktop wake-up.
     assert.match(lazySrc, /onPointerDown=\{handleTriggerPointerDown\}/);
     assert.match(lazySrc, /onClick=\{handleTriggerClick\}/);
     assert.match(lazySrc, /onKeyDown=\{handleTriggerKeyDown\}/);
+    assert.match(lazySrc, /onPointerEnter=\{handleDesktopFacadeInteract\}/);
+    assert.match(lazySrc, /onFocus=\{handleDesktopFacadeInteract\}/);
+    assert.match(lazySrc, /onClick=\{handleDesktopFacadeInteract\}/);
     assert.match(lazySrc, /event\.key === ' '/);
     assert.match(lazySrc, /event\.key === 'Enter'/);
     assert.match(lazySrc, /if \(event\.repeat\) return;/);
+    assert.match(
+      lazySrc,
+      /scheduleDesktopSidebarIdleMount\(/,
+      'LazyListSidebarOne must idle-defer desktop auto-mount via scheduleDesktopSidebarIdleMount'
+    );
+    assert.match(
+      lazySrc,
+      /React\.startTransition\(\s*\(\)\s*=>\s*\{[\s\S]*?setShouldMount\(true\)/,
+      'LazyListSidebarOne must wrap setShouldMount(true) in React.startTransition'
+    );
+    assert.match(
+      lazySrc,
+      /const requestMount = useCallback\([\s\S]*?cancelScheduledIdleMount\(\);/,
+      'LazyListSidebarOne requestMount must cancel any pending idle mount on interactive trigger'
+    );
     assert.equal(typeof preloadListSidebarOne, 'function');
+    assert.equal(typeof scheduleDesktopSidebarIdleMount, 'function');
   });
 
   it('switches list-sidebar-one.tsx runtime isCanonicalCategorySlug to rate-domain-shell while preserving type import and initialDrawerOpen', () => {
@@ -490,6 +511,141 @@ describe('LazyListSidebarOne code-splitting & SSR facade (DOS/Rate#3974)', () =>
         cleanup();
       }
     );
+  });
+
+  it('idle-defers desktop auto-mount via requestIdleCallback with bounded <= 250ms fallback and clean cancellation (DOS/Rate#4045)', () => {
+    assert.equal(DESKTOP_SIDEBAR_IDLE_TIMEOUT_MS, 250);
+    assert.ok(DESKTOP_SIDEBAR_IDLE_TIMEOUT_MS <= 250);
+
+    // 1. SSR (no window): fails closed without throwing.
+    withMockWindow(undefined, () => {
+      let called = 0;
+      const cancel = scheduleDesktopSidebarIdleMount(() => {
+        called += 1;
+      });
+      assert.equal(called, 0);
+      cancel();
+      cancel();
+    });
+
+    // 2. Uses window.requestIdleCallback when available, bounded to <= 250ms, and does not run synchronously.
+    {
+      let scheduledCb: (() => void) | null = null;
+      let capturedOptions: { timeout?: number } | undefined;
+      let cancelledHandles: number[] = [];
+
+      withMockWindow(
+        {
+          requestIdleCallback(
+            cb: () => void,
+            options?: { timeout?: number }
+          ): number {
+            scheduledCb = cb;
+            capturedOptions = options;
+            return 42;
+          },
+          cancelIdleCallback(handle: number) {
+            cancelledHandles.push(handle);
+          },
+        },
+        () => {
+          let called = 0;
+          const cancel = scheduleDesktopSidebarIdleMount(() => {
+            called += 1;
+          }, 999);
+          assert.equal(
+            called,
+            0,
+            'desktop auto-mount must not execute synchronously before idle callback'
+          );
+          assert.deepEqual(
+            capturedOptions,
+            { timeout: 250 },
+            'requestIdleCallback timeout must be bounded to <= 250ms'
+          );
+          assert.ok(scheduledCb);
+
+          // Cancelling before idle fires invokes cancelIdleCallback and blocks late invocations.
+          cancel();
+          cancel();
+          assert.deepEqual(cancelledHandles, [42]);
+          (scheduledCb as () => void)();
+          assert.equal(
+            called,
+            0,
+            'cancelled idle callback must never trigger mount'
+          );
+
+          // Non-cancelled idle callback fires exactly once.
+          scheduledCb = null;
+          cancelledHandles = [];
+          const cancel2 = scheduleDesktopSidebarIdleMount(() => {
+            called += 1;
+          });
+          assert.equal(called, 0);
+          (scheduledCb as unknown as () => void)();
+          assert.equal(called, 1);
+          // Cleanup after firing is a no-op.
+          cancel2();
+          assert.deepEqual(cancelledHandles, []);
+        }
+      );
+    }
+
+    // 3. Falls back to bounded setTimeout (<= 250ms) when requestIdleCallback is unavailable or throws.
+    for (const mode of ['missing', 'throwing'] as const) {
+      let timerCb: (() => void) | null = null;
+      let capturedDelay = -1;
+      const clearedHandles: number[] = [];
+
+      const mockWin: Record<string, unknown> = {
+        setTimeout(cb: () => void, delay: number) {
+          timerCb = cb;
+          capturedDelay = delay;
+          return 77;
+        },
+        clearTimeout(handle: number) {
+          clearedHandles.push(handle);
+        },
+      };
+      if (mode === 'throwing') {
+        mockWin.requestIdleCallback = () => {
+          throw new Error('blocked requestIdleCallback');
+        };
+      }
+
+      withMockWindow(mockWin, () => {
+        let called = 0;
+        const cancel = scheduleDesktopSidebarIdleMount(() => {
+          called += 1;
+        }, 500);
+        assert.equal(called, 0);
+        assert.equal(
+          capturedDelay,
+          250,
+          `${mode}: fallback setTimeout delay must be bounded to <= 250ms`
+        );
+        assert.ok(timerCb);
+
+        // Cancel clears timeout and prevents mount.
+        cancel();
+        cancel();
+        assert.deepEqual(clearedHandles, [77]);
+        (timerCb as () => void)();
+        assert.equal(called, 0);
+
+        // Uncancelled fallback timer fires once.
+        timerCb = null;
+        const cancel2 = scheduleDesktopSidebarIdleMount(() => {
+          called += 1;
+        }, 120);
+        assert.equal(capturedDelay, 120);
+        (timerCb as unknown as () => void)();
+        assert.equal(called, 1);
+        cancel2();
+        assert.deepEqual(clearedHandles, [77]);
+      });
+    }
   });
 
   it('contains zero em-dashes, en-dashes, or HTML dash entities across all 4 touched files', () => {

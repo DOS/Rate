@@ -1627,8 +1627,8 @@ async function main() {
   );
   assert.match(
     pdvRouteSrc,
-    /<PriceHistorySection[\s\S]*?\boffers=\{v\.offers\}/,
-    'ProductDetailView must forward offers={v.offers} into PriceHistorySection'
+    /<PriceHistorySection[\s\S]*?\boffers=\{compactOffersForPriceHistory\(v\.offers\)\}/,
+    'ProductDetailView must forward compactOffersForPriceHistory(v.offers) into PriceHistorySection'
   );
   assert.match(
     lazySizePanelSrc,
