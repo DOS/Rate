@@ -1,0 +1,34 @@
+@layer components {
+  /* Screen only: isolate layout/style recalc and defer off-screen layout/paint
+     for the below-the-fold #live-coupons section and individual coupon cards
+     while preserving 100% SSR HTML, @media print, find-in-page, focus rings,
+     and #live-coupons anchor jumps (DOS/Rate#4097). */
+  @media screen {
+    .section {
+      contain: layout style;
+      content-visibility: auto;
+      contain-intrinsic-block-size: 900px;
+      contain-intrinsic-block-size: auto 900px;
+      overflow-clip-margin: 8px;
+    }
+
+    .grid,
+    .card {
+      contain: layout style;
+    }
+  }
+
+  @media screen and (min-width: 640px) {
+    .section {
+      contain-intrinsic-block-size: 680px;
+      contain-intrinsic-block-size: auto 680px;
+    }
+  }
+
+  @media screen and (min-width: 1024px) {
+    .section {
+      contain-intrinsic-block-size: 520px;
+      contain-intrinsic-block-size: auto 520px;
+    }
+  }
+}
