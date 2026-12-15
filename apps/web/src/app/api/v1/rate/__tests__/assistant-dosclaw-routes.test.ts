@@ -19,6 +19,7 @@ import { extractAssistantPageContext } from '@/components/assistant/assistant-co
 import {
   classifyAssistantHttpError,
   extractAssistantSessionId,
+  parseAssistantHistoryEvents,
   parseAssistantSseChunk,
   reduceAssistantSseEvent,
 } from '@/components/assistant/AssistantSidebar';
@@ -43,6 +44,7 @@ const TEST_API_KEY = 'dos_ag_super_secret_test_key_4089';
 const TEST_AGENT_ID = 'agent_rate_shopping_01';
 const TEST_BASE_URL = 'https://api.dos.ai';
 const TEST_SESSION_ID = 'ses_01JRateAssistantTestSession01';
+const TEST_RUN_ID = 'run_01JRateAssistantTestRun01';
 const ORIGIN = 'https://rate.vn';
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
@@ -286,7 +288,10 @@ async function testOriginAndCorsGuards() {
       new NextRequest(`${ORIGIN}/api/v1/rate/assistant/interrupt`, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ sessionId: TEST_SESSION_ID }),
+        body: JSON.stringify({
+          sessionId: TEST_SESSION_ID,
+          runId: TEST_RUN_ID,
+        }),
       }),
       makeDeps()
     );
@@ -323,10 +328,17 @@ async function testGuestSessionCreationAndTamperedCookie() {
         ? (JSON.parse(init.body) as Record<string, unknown>)
         : undefined;
     upstreamCalls.push({ url, init, body });
-    return new Response(JSON.stringify({ session_id: TEST_SESSION_ID }), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    return new Response(
+      JSON.stringify({
+        type: 'session',
+        id: TEST_SESSION_ID,
+        agent_id: TEST_AGENT_ID,
+      }),
+      {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      }
+    );
   };
 
   // Fresh guest with tampered cookie cannot spoof anon ID.
@@ -363,7 +375,17 @@ async function testGuestSessionCreationAndTamperedCookie() {
   assert.equal(json.data.quota.loginUnlocksDailyLimit, 50);
   assert.match(json.data.sessionToken, /^[a-f0-9]{64}$/);
 
-  // Upstream received newly minted anon:<id> (NOT tampered bbb...), with Bearer key & redirect: 'error'.
+  // Upstream receives strictly `{}` (api.dos.ai POST /sessions rejects unknown fields like user/metadata),
+  // with Bearer key & redirect: 'error', while BFF binds sessionToken to newly minted anon:<id> (NOT tampered bbb...).
+  const config = resolveAssistantConfig(BASE_ENV)!;
+  assert.equal(
+    json.data.sessionToken,
+    signAssistantSessionToken(
+      TEST_SESSION_ID,
+      'anon:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      config.hmacKey
+    )
+  );
   assert.equal(upstreamCalls.length, 1);
   assert.equal(
     upstreamCalls[0]!.url,
@@ -374,10 +396,7 @@ async function testGuestSessionCreationAndTamperedCookie() {
     'authorization'
   );
   assert.equal(authHeader, `Bearer ${TEST_API_KEY}`);
-  assert.equal(
-    upstreamCalls[0]!.body?.user,
-    'anon:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
-  );
+  assert.deepEqual(upstreamCalls[0]!.body, {});
 
   // Both HttpOnly, SameSite=Lax, Secure cookies were set.
   const setCookies = getSetCookies(res);
@@ -410,7 +429,7 @@ async function testGuestSessionCreationAndTamperedCookie() {
     ),
     makeDeps({
       fetchImpl: async () =>
-        new Response(JSON.stringify({ events: [] }), {
+        new Response(JSON.stringify({ data: [], truncated: false }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         }),
@@ -434,17 +453,22 @@ async function testSessionOwnershipIsolationAndEventsAndInterrupt() {
   );
 
   let upstreamCallCount = 0;
+  let lastInterruptBody: Record<string, unknown> | null = null;
   const mockFetch: typeof fetch = async (input, init) => {
     upstreamCallCount += 1;
     const url = typeof input === 'string' ? input : input.toString();
     assert.equal(init?.redirect, 'error');
     if (url.includes('/events')) {
       return new Response(
-        '{"events":[{"id":"evt-1","type":"agent.message","content":"Safe reply \\uD800 clean","__proto__":{"pollutedUpstream":true}}]}',
+        '{"data":[{"id":"evt-1","type":"agent.message","content":[{"type":"text","text":"Safe reply \\uD800 clean"}],"created_at":"2026-12-15T07:00:00Z","__proto__":{"pollutedUpstream":true}}],"truncated":false}',
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
     }
     if (url.endsWith('/interrupt')) {
+      lastInterruptBody =
+        typeof init?.body === 'string'
+          ? (JSON.parse(init.body) as Record<string, unknown>)
+          : null;
       return new Response(JSON.stringify({ ok: true }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
@@ -522,7 +546,10 @@ async function testSessionOwnershipIsolationAndEventsAndInterrupt() {
         Cookie: cookieB,
         [ASSISTANT_SESSION_TOKEN_HEADER]: tokenForA,
       },
-      body: JSON.stringify({ sessionId: TEST_SESSION_ID }),
+      body: JSON.stringify({
+        sessionId: TEST_SESSION_ID,
+        runId: TEST_RUN_ID,
+      }),
     }),
     makeDeps({ fetchImpl: mockFetch })
   );
@@ -537,7 +564,10 @@ async function testSessionOwnershipIsolationAndEventsAndInterrupt() {
         'Content-Type': 'application/json',
         [ASSISTANT_SESSION_TOKEN_HEADER]: tokenForA,
       },
-      body: JSON.stringify({ sessionId: TEST_SESSION_ID }),
+      body: JSON.stringify({
+        sessionId: TEST_SESSION_ID,
+        runId: TEST_RUN_ID,
+      }),
     }),
     makeDeps({
       fetchImpl: mockFetch,
@@ -568,12 +598,19 @@ async function testSessionOwnershipIsolationAndEventsAndInterrupt() {
   assertPrivateNoStore(aRead, 'owner GET events 200');
   const eventsBody = (await aRead.json()) as {
     ok: boolean;
-    data: { sessionId: string; events: Array<{ content: string }> };
+    data: {
+      sessionId: string;
+      truncated?: boolean;
+      events: Array<{
+        content: Array<{ type: string; text: string }>;
+      }>;
+    };
   };
   assert.equal(eventsBody.ok, true);
+  assert.equal(eventsBody.data.truncated, false);
   assert.equal(eventsBody.data.events.length, 1);
   assert.equal(
-    HAS_LONE_SURROGATE_RE.test(eventsBody.data.events[0]!.content),
+    HAS_LONE_SURROGATE_RE.test(eventsBody.data.events[0]!.content[0]!.text),
     false,
     'Decoded event content must strip lone UTF-16 surrogates'
   );
@@ -590,7 +627,32 @@ async function testSessionOwnershipIsolationAndEventsAndInterrupt() {
     false
   );
 
-  // Visitor A succeeds on POST interrupt.
+  // POST interrupt requires valid runId (missing or malformed runId -> 400 without upstream call).
+  const callsBeforeBadRun = upstreamCallCount;
+  for (const badBody of [
+    { sessionId: TEST_SESSION_ID },
+    { sessionId: TEST_SESSION_ID, runId: '' },
+    { sessionId: TEST_SESSION_ID, runId: '../bad/run' },
+  ]) {
+    const badInt = await handleAssistantInterrupt(
+      new NextRequest(`${ORIGIN}/api/v1/rate/assistant/interrupt`, {
+        method: 'POST',
+        headers: {
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+          Cookie: cookieA,
+          [ASSISTANT_SESSION_TOKEN_HEADER]: tokenForA,
+        },
+        body: JSON.stringify(badBody),
+      }),
+      makeDeps({ fetchImpl: mockFetch })
+    );
+    assert.equal(badInt.status, 400);
+    assertPrivateNoStore(badInt, 'invalid runId interrupt 400');
+  }
+  assert.equal(upstreamCallCount, callsBeforeBadRun);
+
+  // Visitor A succeeds on POST interrupt with strictly { run_id } sent upstream.
   const aInterrupt = await handleAssistantInterrupt(
     new NextRequest(`${ORIGIN}/api/v1/rate/assistant/interrupt`, {
       method: 'POST',
@@ -600,17 +662,22 @@ async function testSessionOwnershipIsolationAndEventsAndInterrupt() {
         Cookie: cookieA,
         [ASSISTANT_SESSION_TOKEN_HEADER]: tokenForA,
       },
-      body: JSON.stringify({ sessionId: TEST_SESSION_ID }),
+      body: JSON.stringify({
+        sessionId: TEST_SESSION_ID,
+        runId: TEST_RUN_ID,
+      }),
     }),
     makeDeps({ fetchImpl: mockFetch })
   );
   assert.equal(aInterrupt.status, 200);
   assertPrivateNoStore(aInterrupt, 'owner interrupt 200');
+  assert.deepEqual(lastInterruptBody, { run_id: TEST_RUN_ID });
   const intBody = (await aInterrupt.json()) as {
     ok: boolean;
-    data: { sessionId: string; interrupted: boolean };
+    data: { sessionId: string; runId: string; interrupted: boolean };
   };
   assert.equal(intBody.ok, true);
+  assert.equal(intBody.data.runId, TEST_RUN_ID);
   assert.equal(intBody.data.interrupted, true);
 
   // Query-string ?sessionToken= is NEVER accepted on GET /sessions (prevents log/Referer token leaks).
@@ -704,13 +771,22 @@ async function testPageContextSanitizationAndFraming() {
   let forwardedContent = '';
   const mockFetch: typeof fetch = async (_input, init) => {
     const parsed = JSON.parse(String(init?.body ?? '{}')) as {
-      content?: string;
-      stream?: boolean;
+      type?: unknown;
+      content?: Array<{ type?: unknown; text?: unknown }>;
+      stream?: unknown;
     };
-    forwardedContent = parsed.content ?? '';
-    assert.equal(parsed.stream, true);
+    assert.deepEqual(
+      Object.keys(parsed).sort(),
+      ['content', 'type'],
+      'Upstream POST /messages must send strictly { type, content } with no unknown fields'
+    );
+    assert.equal(parsed.type, 'user.message');
+    assert.equal(parsed.stream, undefined);
+    assert.ok(Array.isArray(parsed.content) && parsed.content.length === 1);
+    assert.equal(parsed.content[0]?.type, 'text');
+    forwardedContent = String(parsed.content[0]?.text ?? '');
     return makeSseResponse([
-      'event: agent.message_delta\ndata: {"text":"OK"}\n\n',
+      'event: agent.message_delta\ndata: {"type":"agent.message_delta","text":"OK"}\n\n',
     ]);
   };
 
@@ -1014,6 +1090,43 @@ async function testSseStreamingIdempotencyAndAbortPropagation() {
     Object.prototype.hasOwnProperty.call(Object.prototype, 'pollutedFallback'),
     false
   );
+
+  // 4b. Non-SSE JSON fallback extracts text from api.dos.ai content block array shape.
+  const blockFallbackRes = await handleAssistantSendMessage(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+      },
+      body: JSON.stringify({
+        sessionId: TEST_SESSION_ID,
+        sessionToken,
+        message: 'JSON content-block fallback reply',
+      }),
+    }),
+    makeDeps({
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            type: 'agent.message',
+            content: [{ type: 'text', text: 'Structured fallback reply' }],
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }
+        ),
+    })
+  );
+  assert.equal(blockFallbackRes.status, 200);
+  const blockFallbackBody = (await blockFallbackRes.json()) as {
+    ok: boolean;
+    text?: string;
+  };
+  assert.equal(blockFallbackBody.ok, true);
+  assert.equal(blockFallbackBody.text, 'Structured fallback reply');
 }
 
 async function testAgentStarting503RetryOnce() {
@@ -1530,6 +1643,76 @@ async function testErrorSanitizationBodyBoundsAndAdversarialRequests() {
   const unauthText = await unauthRes.text();
   assert.equal(unauthText.includes('dos_ag_'), false);
 
+  // 3b. Upstream 429 UPSTREAM_RATE_LIMITED preserves caller tier so signed-in users are never misclassified as guest_quota.
+  const upstream429Fetch: typeof fetch = async () =>
+    new Response(JSON.stringify({ error: { type: 'rate_limit_error' } }), {
+      status: 429,
+      headers: { 'Content-Type': 'application/json', 'Retry-After': '30' },
+    });
+
+  const guestUpstream429 = await handleAssistantSendMessage(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+      },
+      body: JSON.stringify({
+        sessionId: TEST_SESSION_ID,
+        sessionToken,
+        message: 'Guest upstream 429',
+      }),
+    }),
+    makeDeps({ fetchImpl: upstream429Fetch })
+  );
+  assert.equal(guestUpstream429.status, 429);
+  const guestUpstream429Body = (await guestUpstream429.json()) as {
+    error: { code: string; tier?: string; retryAfterSeconds?: number };
+  };
+  assert.equal(guestUpstream429Body.error.code, 'UPSTREAM_RATE_LIMITED');
+  assert.equal(guestUpstream429Body.error.tier, 'guest');
+  assert.equal(
+    classifyAssistantHttpError(429, guestUpstream429Body),
+    'guest_quota'
+  );
+
+  const signedInUserId429 = 'dosme-user-upstream-429';
+  const signedInSid429 = 'ses_01JRateSignedInUp4290001';
+  const signedInTok429 = signAssistantSessionToken(
+    signedInSid429,
+    `uid:${signedInUserId429}`,
+    config.hmacKey
+  );
+  const userUpstream429 = await handleAssistantSendMessage(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        sessionId: signedInSid429,
+        sessionToken: signedInTok429,
+        message: 'User upstream 429',
+      }),
+    }),
+    makeDeps({
+      fetchImpl: upstream429Fetch,
+      resolveAuthenticatedUserId: async () => signedInUserId429,
+    })
+  );
+  assert.equal(userUpstream429.status, 429);
+  const userUpstream429Body = (await userUpstream429.json()) as {
+    error: { code: string; tier?: string; retryAfterSeconds?: number };
+  };
+  assert.equal(userUpstream429Body.error.code, 'UPSTREAM_RATE_LIMITED');
+  assert.equal(userUpstream429Body.error.tier, 'user');
+  assert.equal(
+    classifyAssistantHttpError(429, userUpstream429Body),
+    'user_quota'
+  );
+
   // 4. Revoked Proxy requests never crash any route handler and always return Cache-Control: private, no-store.
   const sessionsRoute = await import('../assistant/sessions/route');
   const messagesRoute = await import('../assistant/messages/route');
@@ -1673,48 +1856,95 @@ async function testSidebarUiToBffEndToEndContract() {
   // 2. Simulate exact AssistantSidebar.tsx browser flow:
   //    POST /sessions { pageContext } -> read sessionId + Set-Cookie ->
   //    POST /messages { sessionId, message, pageContext } with Cookie + Idempotency-Key ->
-  //    SSE stream parsed by AssistantSidebar reducer -> POST /interrupt { sessionId } with Cookie.
+  //    SSE stream parsed by AssistantSidebar reducer -> GET /sessions history ->
+  //    POST /interrupt { sessionId, runId } with Cookie.
   const captured: {
-    sessionMetadata: Record<string, unknown> | null;
-    messageBody: { content?: string; stream?: boolean } | null;
+    sessionBody: Record<string, unknown> | null;
+    messageBody: Record<string, unknown> | null;
+    interruptBody: Record<string, unknown> | null;
     idempotencyKey: string | null;
   } = {
-    sessionMetadata: null,
+    sessionBody: null,
     messageBody: null,
+    interruptBody: null,
     idempotencyKey: null,
   };
 
   const contractFetch: typeof fetch = async (input, init) => {
     const url = String(input);
     if (url.endsWith('/sessions')) {
-      const parsed = JSON.parse(String(init?.body ?? '{}')) as {
-        metadata?: Record<string, unknown>;
-      };
-      captured.sessionMetadata = parsed.metadata ?? null;
-      return new Response(JSON.stringify({ session_id: TEST_SESSION_ID }), {
-        status: 201,
-        headers: { 'Content-Type': 'application/json' },
-      });
+      captured.sessionBody = JSON.parse(String(init?.body ?? '{}')) as Record<
+        string,
+        unknown
+      >;
+      return new Response(
+        JSON.stringify({
+          type: 'session',
+          id: TEST_SESSION_ID,
+          agent_id: TEST_AGENT_ID,
+        }),
+        {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        }
+      );
     }
     if (url.endsWith('/messages')) {
       const headers = new Headers(init?.headers);
       captured.idempotencyKey = headers.get('idempotency-key');
-      captured.messageBody = JSON.parse(String(init?.body ?? '{}')) as {
-        content?: string;
-        stream?: boolean;
-      };
+      captured.messageBody = JSON.parse(String(init?.body ?? '{}')) as Record<
+        string,
+        unknown
+      >;
       const ssePayload = [
-        'event: session.status_running\ndata: {"type":"session.status_running"}\n\n',
-        'event: agent.message_delta\ndata: {"delta":"iPhone 16 Pro "}\n\n',
-        'event: agent.message_delta\ndata: {"delta":"scores 4.6 stars."}\n\n',
-        'event: session.status_idle\ndata: {"type":"session.status_idle"}\n\n',
+        `event: session.status_running\ndata: {"type":"session.status_running","run_id":"${TEST_RUN_ID}"}\n\n`,
+        'event: agent.message_delta\ndata: {"type":"agent.message_delta","text":"iPhone 16 Pro scores 4.6 stars."}\n\n',
+        'event: agent.message\ndata: {"type":"agent.message","content":[{"type":"text","text":"iPhone 16 Pro scores 4.6 stars."}]}\n\n',
+        `event: session.status_idle\ndata: {"type":"session.status_idle","stop_reason":{"type":"end_turn"},"run_id":"${TEST_RUN_ID}"}\n\n`,
       ].join('');
       return new Response(ssePayload, {
         status: 200,
         headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
       });
     }
+    if (url.includes('/events')) {
+      return new Response(
+        JSON.stringify({
+          data: [
+            {
+              type: 'user.message',
+              content: [
+                {
+                  type: 'text',
+                  text: '[PAGE_CONTEXT_JSON]\n{"pageType":"pdv"}\n[/PAGE_CONTEXT_JSON]\n\nIs this a real deal?',
+                },
+              ],
+              created_at: '2026-12-15T07:01:00Z',
+            },
+            {
+              type: 'agent.message',
+              content: [
+                {
+                  type: 'text',
+                  text: 'iPhone 16 Pro scores 4.6 stars.',
+                },
+              ],
+              created_at: '2026-12-15T07:01:02Z',
+            },
+          ],
+          truncated: false,
+        }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }
+      );
+    }
     if (url.endsWith('/interrupt')) {
+      captured.interruptBody = JSON.parse(String(init?.body ?? '{}')) as Record<
+        string,
+        unknown
+      >;
       return new Response(JSON.stringify({ interrupted: true }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
@@ -1736,11 +1966,11 @@ async function testSidebarUiToBffEndToEndContract() {
     makeDeps({ fetchImpl: contractFetch, limiters })
   );
   assert.equal(createRes.status, 201);
-  assert.deepEqual(captured.sessionMetadata, {
-    source: 'rate.vn',
-    locale: 'en',
-    tier: 'guest',
-  });
+  assert.deepEqual(
+    captured.sessionBody,
+    {},
+    'Upstream POST /sessions must send strictly empty JSON object {}'
+  );
   const createJson = await createRes.json();
   const extractedSid = extractAssistantSessionId(createJson);
   assert.equal(extractedSid, TEST_SESSION_ID);
@@ -1777,30 +2007,72 @@ async function testSidebarUiToBffEndToEndContract() {
   assert.equal(msgRes.status, 200);
   assertPrivateNoStore(msgRes, 'UI->BFF SSE message');
   assert.equal(captured.idempotencyKey, idemKey);
-  assert.equal(captured.messageBody?.stream, true);
+  assert.deepEqual(
+    Object.keys(captured.messageBody ?? {}).sort(),
+    ['content', 'type'],
+    'Upstream POST /messages must strictly match api.dos.ai schema'
+  );
+  assert.equal(captured.messageBody?.type, 'user.message');
+  const forwardedBlocks = captured.messageBody?.content as Array<{
+    type: string;
+    text: string;
+  }>;
+  assert.ok(Array.isArray(forwardedBlocks) && forwardedBlocks.length === 1);
+  assert.equal(forwardedBlocks[0]?.type, 'text');
   assert.ok(
-    captured.messageBody?.content?.includes(
+    forwardedBlocks[0]?.text.includes(
       '"pageType":"pdv","locale":"en","pathname":"/smartphones/apple-iphone-16-pro-256gb"'
     ),
     'Framed pageContext must preserve pdv pageType, locale, and pathname'
   );
 
-  // Verify AssistantSidebar SSE parser & reducer consume the streamed BFF output cleanly.
+  // Verify AssistantSidebar SSE parser & reducer consume exact api.dos.ai SSE sequence cleanly without double-append.
   const rawSse = await msgRes.text();
   const { events } = parseAssistantSseChunk(rawSse);
-  let reducerState = {
+  let reducerState: {
+    content: string;
+    running: boolean;
+    errorKind: ReturnType<typeof classifyAssistantHttpError> | null;
+    runId?: string | null;
+  } = {
     content: '',
     running: true,
-    errorKind: null as ReturnType<typeof classifyAssistantHttpError> | null,
+    errorKind: null,
+    runId: null,
   };
+  let observedRunningRunId: string | null = null;
   for (const ev of events) {
     reducerState = reduceAssistantSseEvent(reducerState, ev);
+    if (ev.event === 'session.status_running') {
+      observedRunningRunId = reducerState.runId ?? null;
+    }
   }
+  assert.equal(observedRunningRunId, TEST_RUN_ID);
   assert.equal(reducerState.content, 'iPhone 16 Pro scores 4.6 stars.');
   assert.equal(reducerState.running, false);
+  assert.equal(reducerState.runId, null);
   assert.equal(reducerState.errorKind, null);
 
-  // Interrupt using ONLY cookies + { sessionId }, as AssistantSidebar.tsx does.
+  // Verify GET /sessions history restores user/assistant messages cleanly via parseAssistantHistoryEvents.
+  const histRes = await handleAssistantListEvents(
+    new NextRequest(
+      `${ORIGIN}/api/v1/rate/assistant/sessions?sessionId=${extractedSid}`,
+      {
+        method: 'GET',
+        headers: { Cookie: browserCookieHeader },
+      }
+    ),
+    makeDeps({ fetchImpl: contractFetch, limiters })
+  );
+  assert.equal(histRes.status, 200);
+  const restoredMessages = parseAssistantHistoryEvents(await histRes.json());
+  assert.equal(restoredMessages.length, 2);
+  assert.equal(restoredMessages[0]?.role, 'user');
+  assert.equal(restoredMessages[0]?.content, 'Is this a real deal?');
+  assert.equal(restoredMessages[1]?.role, 'assistant');
+  assert.equal(restoredMessages[1]?.content, 'iPhone 16 Pro scores 4.6 stars.');
+
+  // Interrupt using ONLY cookies + { sessionId, runId }, as AssistantSidebar.tsx does.
   const intRes = await handleAssistantInterrupt(
     new NextRequest(`${ORIGIN}/api/v1/rate/assistant/interrupt`, {
       method: 'POST',
@@ -1809,12 +2081,16 @@ async function testSidebarUiToBffEndToEndContract() {
         'Content-Type': 'application/json',
         Cookie: browserCookieHeader,
       },
-      body: JSON.stringify({ sessionId: extractedSid }),
+      body: JSON.stringify({
+        sessionId: extractedSid,
+        runId: observedRunningRunId,
+      }),
     }),
     makeDeps({ fetchImpl: contractFetch, limiters })
   );
   assert.equal(intRes.status, 200);
   assertPrivateNoStore(intRes, 'UI->BFF cookie interrupt');
+  assert.deepEqual(captured.interruptBody, { run_id: TEST_RUN_ID });
 
   // 3. Verify all remaining AssistantPageTypes pass POST /sessions validation.
   for (const ctx of samples.slice(1)) {
@@ -2255,7 +2531,7 @@ async function testReviewHardeningGuards() {
           'Content-Type': 'application/json',
           Cookie: sharedBrowserCookie,
         },
-        body: JSON.stringify({ sessionId: sid }),
+        body: JSON.stringify({ sessionId: sid, runId: TEST_RUN_ID }),
       }),
       makeDeps({ fetchImpl: multiTabFetch, limiters: multiTabLimiters })
     );

@@ -42,9 +42,11 @@ import LazyAssistantHost, {
   toggleAssistant,
 } from '../LazyAssistantHost';
 import AssistantSidebar, {
+  ASSISTANT_OPEN_DATA_ATTR,
   applyAssistantViewportOffset,
   classifyAssistantHttpError,
   extractAssistantSessionId,
+  parseAssistantHistoryEvents,
   parseAssistantSseChunk,
   reduceAssistantSseEvent,
 } from '../AssistantSidebar';
@@ -282,8 +284,9 @@ function testKeyboardShortcutAndViewportOffset(): void {
     false
   );
 
-  // Viewport push CSS variable helper.
+  // Viewport push CSS variable + open-state data attribute helper.
   const props = new Map<string, string>();
+  const attrs = new Map<string, string>();
   const fakeRoot = {
     style: {
       setProperty(name: string, value: string) {
@@ -293,14 +296,22 @@ function testKeyboardShortcutAndViewportOffset(): void {
         props.delete(name);
       },
     },
+    setAttribute(name: string, value: string) {
+      attrs.set(name, value);
+    },
+    removeAttribute(name: string) {
+      attrs.delete(name);
+    },
   } as unknown as HTMLElement;
   applyAssistantViewportOffset(true, fakeRoot);
   assert.equal(
     props.get(ASSISTANT_WIDTH_CSS_VAR),
     `${ASSISTANT_DESKTOP_WIDTH_PX}px`
   );
+  assert.equal(attrs.get(ASSISTANT_OPEN_DATA_ATTR), 'true');
   applyAssistantViewportOffset(false, fakeRoot);
   assert.equal(props.get(ASSISTANT_WIDTH_CSS_VAR), '0px');
+  assert.equal(attrs.has(ASSISTANT_OPEN_DATA_ATTR), false);
 }
 
 function testPageContextExtractionAndQuickPrompts(): void {
@@ -592,6 +603,140 @@ function testSseParserAndErrorClassifier(): void {
   assert.equal(restartState.running, false);
   assert.equal(restartState.errorKind, 'restarting');
 
+  // Exact api.dos.ai wire sequence: run_id capture, agent.message_delta + authoritative agent.message (no double-append),
+  // session.status_idle clears runId, and nested session.error.
+  let wireState: {
+    content: string;
+    running: boolean;
+    errorKind: 'guest_quota' | 'user_quota' | 'restarting' | 'generic' | null;
+    runId?: string | null;
+  } = {
+    content: '',
+    running: true,
+    errorKind: null,
+    runId: null,
+  };
+  wireState = reduceAssistantSseEvent(wireState, {
+    event: 'session.status_running',
+    data: { type: 'session.status_running', run_id: 'run_abc123' },
+  });
+  assert.equal(wireState.runId, 'run_abc123');
+  assert.equal(wireState.running, true);
+
+  wireState = reduceAssistantSseEvent(wireState, {
+    event: 'agent.message_delta',
+    data: { type: 'agent.message_delta', text: 'Final verified answer.' },
+  });
+  assert.equal(wireState.content, 'Final verified answer.');
+
+  wireState = reduceAssistantSseEvent(wireState, {
+    event: 'agent.message',
+    data: {
+      type: 'agent.message',
+      content: [{ type: 'text', text: 'Final verified answer.' }],
+    },
+  });
+  assert.equal(
+    wireState.content,
+    'Final verified answer.',
+    'Authoritative agent.message must replace rather than double-append after agent.message_delta'
+  );
+
+  wireState = reduceAssistantSseEvent(wireState, {
+    event: 'session.status_idle',
+    data: {
+      type: 'session.status_idle',
+      stop_reason: { type: 'end_turn' },
+      run_id: 'run_abc123',
+    },
+  });
+  assert.equal(wireState.running, false);
+  assert.equal(wireState.runId, null);
+
+  const nestedErrState = reduceAssistantSseEvent(
+    { content: '', running: true, errorKind: null, runId: 'run_abc123' },
+    {
+      event: 'session.error',
+      data: { type: 'session.error', error: { type: 'agent_error' } },
+    }
+  );
+  assert.equal(nestedErrState.running, false);
+  assert.equal(nestedErrState.runId, null);
+  assert.equal(nestedErrState.errorKind, 'generic');
+
+  // In-stream SSE rate_limit_error preserves known signed-in user tier.
+  const userStreamRateLimit = reduceAssistantSseEvent(
+    {
+      content: '',
+      running: true,
+      errorKind: null,
+      runId: 'run_abc123',
+      tier: 'user',
+    },
+    {
+      event: 'session.error',
+      data: { type: 'session.error', error: { type: 'rate_limit_error' } },
+    }
+  );
+  assert.equal(userStreamRateLimit.running, false);
+  assert.equal(userStreamRateLimit.runId, null);
+  assert.equal(userStreamRateLimit.errorKind, 'user_quota');
+
+  // History restoration parser (GET /v1/agent/:id/sessions/:sid/events).
+  const restored = parseAssistantHistoryEvents({
+    ok: true,
+    data: {
+      sessionId: 'ses_history_001',
+      truncated: false,
+      events: [
+        {
+          type: 'session.status_running',
+          run_id: 'run_1',
+        },
+        {
+          type: 'user.message',
+          content: [
+            {
+              type: 'text',
+              text: '[PAGE_CONTEXT_JSON]\n{"pageType":"pdv"}\n[/PAGE_CONTEXT_JSON]\n\nCheck real price',
+            },
+          ],
+          created_at: '2026-12-15T07:00:00Z',
+        },
+        {
+          type: 'agent.message',
+          content: [{ type: 'text', text: 'Lowest verified price is 22M.' }],
+          created_at: '2026-12-15T07:00:02Z',
+        },
+        {
+          type: 'session.status_idle',
+          stop_reason: { type: 'end_turn' },
+        },
+      ],
+    },
+  });
+  assert.equal(restored.length, 2);
+  assert.equal(restored[0]?.role, 'user');
+  assert.equal(restored[0]?.content, 'Check real price');
+  assert.equal(restored[1]?.role, 'assistant');
+  assert.equal(restored[1]?.content, 'Lowest verified price is 22M.');
+
+  // Upstream 429 UPSTREAM_RATE_LIMITED with tier field.
+  assert.equal(
+    classifyAssistantHttpError(429, {
+      ok: false,
+      error: { code: 'UPSTREAM_RATE_LIMITED', tier: 'user' },
+    }),
+    'user_quota'
+  );
+  assert.equal(
+    classifyAssistantHttpError(429, {
+      ok: false,
+      error: { code: 'UPSTREAM_RATE_LIMITED', tier: 'guest' },
+    }),
+    'guest_quota'
+  );
+
   // Session ID extraction.
   assert.equal(
     extractAssistantSessionId({ sessionId: 'sess_abc-123' }),
@@ -759,6 +904,22 @@ function testSidebarSsrAndStaticGuards(): void {
   assert.match(sidebarSrc, /backdrop \? \[panel, backdrop\] : \[panel\]/);
   // IME composition guard on Enter.
   assert.match(sidebarSrc, /event\.nativeEvent\.isComposing/);
+
+  // Open-sidebar PDV push layout coordination (DOS/Rate#4109).
+  const productScssSrc = readFileSync(
+    join(webSrcDir, 'app/style/scss/_product.scss'),
+    'utf8'
+  );
+  assert.match(productScssSrc, /:root\[data-rate-assistant-open='true'\]/);
+  assert.match(productScssSrc, /\.rate-pdv-shell/);
+  assert.match(productScssSrc, /\.rate-pdv-hero-grid/);
+
+  const pdvPageSrc = readFileSync(
+    join(webSrcDir, 'app/[locale]/smartphones/[slug]/page.tsx'),
+    'utf8'
+  );
+  assert.match(pdvPageSrc, /rate-pdv-shell/);
+  assert.match(pdvPageSrc, /rate-pdv-hero-grid/);
 }
 
 function main(): void {

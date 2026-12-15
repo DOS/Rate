@@ -70,6 +70,7 @@ const MAX_JSON_DEPTH = 16;
 
 const AGENT_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
 export const SESSION_ID_RE = /^ses_[A-Za-z0-9._-]{8,256}$/;
+export const RUN_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 const ANON_ID_RE = /^[a-f0-9]{32}$/;
 const HEX_SIG_RE = /^[a-f0-9]{64}$/;
 const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9._:-]{8,128}$/;
@@ -414,6 +415,7 @@ const SendMessageBodySchema = z.strictObject({
 
 const InterruptBodySchema = z.strictObject({
   sessionId: z.string().min(12).max(264),
+  runId: z.string().min(1).max(128),
   sessionToken: z.string().min(16).max(256).optional(),
 });
 
@@ -669,6 +671,12 @@ export function isValidAssistantSessionId(value: unknown): value is string {
     typeof value === 'string' &&
     SESSION_ID_RE.test(value) &&
     !value.includes('..')
+  );
+}
+
+export function isValidAssistantRunId(value: unknown): value is string {
+  return (
+    typeof value === 'string' && RUN_ID_RE.test(value) && !value.includes('..')
   );
 }
 
@@ -1580,6 +1588,7 @@ function mapUpstreamFailureResponse(
     retryAfterHeader?: string | null;
     isAgentStarting?: boolean;
     setCookieHeaders?: readonly string[];
+    tier?: AssistantTier;
   }
 ): NextResponse {
   if (status === 404) {
@@ -1597,13 +1606,19 @@ function mapUpstreamFailureResponse(
       15,
       120
     );
+    const details: Record<string, unknown> = {
+      retryAfterSeconds: retryAfter,
+    };
+    if (options?.tier) {
+      details.tier = options.tier;
+    }
     return buildErrorResponse(
       request,
       429,
       'UPSTREAM_RATE_LIMITED',
       'Assistant is busy right now. Please retry shortly.',
       {
-        details: { retryAfterSeconds: retryAfter },
+        details,
         extraHeaders: { 'Retry-After': String(retryAfter) },
         setCookieHeaders: options?.setCookieHeaders,
       }
@@ -1792,7 +1807,6 @@ export async function handleAssistantCreateSession(
       );
     }
 
-    let locale: (typeof ALLOWLISTED_LOCALES)[number] = 'vi';
     const rawContentType = readSafeHeader(request, 'content-type');
     if (rawContentType && rawContentType.toLowerCase().includes('json')) {
       const bodyResult = await readOptionalBoundedJsonBody(
@@ -1840,11 +1854,6 @@ export async function handleAssistantCreateSession(
             { setCookieHeaders: caller.setCookieHeaders }
           );
         }
-        if (parsed.data.locale) {
-          locale = parsed.data.locale;
-        } else if (parsed.data.pageContext?.locale) {
-          locale = parsed.data.pageContext.locale;
-        }
       }
     }
 
@@ -1867,14 +1876,7 @@ export async function handleAssistantCreateSession(
             'Content-Type': 'application/json',
             Accept: 'application/json',
           },
-          body: JSON.stringify({
-            user: caller.externalUser,
-            metadata: {
-              source: 'rate.vn',
-              locale,
-              tier: caller.tier,
-            },
-          }),
+          body: '{}',
           redirect: 'error',
           signal: controller.signal,
         });
@@ -1941,6 +1943,7 @@ export async function handleAssistantCreateSession(
           retryAfterHeader,
           isAgentStarting: starting,
           setCookieHeaders: caller.setCookieHeaders,
+          tier: caller.tier,
         });
       }
 
@@ -1995,9 +1998,9 @@ export async function handleAssistantCreateSession(
     }
 
     const candidateSessionId = isPlainRecord(parsedBody)
-      ? (readSafeOwnProp(parsedBody, 'session_id') ??
-        readSafeOwnProp(parsedBody, 'sessionId') ??
-        readSafeOwnProp(parsedBody, 'id'))
+      ? (readSafeOwnProp(parsedBody, 'id') ??
+        readSafeOwnProp(parsedBody, 'session_id') ??
+        readSafeOwnProp(parsedBody, 'sessionId'))
       : null;
 
     if (!isValidAssistantSessionId(candidateSessionId)) {
@@ -2298,6 +2301,7 @@ export async function handleAssistantListEvents(
         return mapUpstreamFailureResponse(request, upstreamRes.status, {
           retryAfterHeader,
           isAgentStarting: starting,
+          tier: caller.tier,
         });
       }
 
@@ -2348,20 +2352,29 @@ export async function handleAssistantListEvents(
     }
 
     const rawEvents = isPlainRecord(parsedBody)
-      ? readSafeOwnProp(parsedBody, 'events')
+      ? (readSafeOwnProp(parsedBody, 'data') ??
+        readSafeOwnProp(parsedBody, 'events'))
       : safeIsArray(parsedBody)
         ? parsedBody
         : [];
+    const rawTruncated = isPlainRecord(parsedBody)
+      ? readSafeOwnProp(parsedBody, 'truncated')
+      : undefined;
     const safeEvents = safeIsArray(rawEvents)
       ? sanitizeUpstreamJsonValue(rawEvents)
       : [];
 
+    const responseData: Record<string, unknown> = {
+      sessionId,
+      events: safeEvents,
+    };
+    if (typeof rawTruncated === 'boolean') {
+      responseData.truncated = rawTruncated;
+    }
+
     return buildJsonResponse(request, 200, {
       ok: true,
-      data: {
-        sessionId,
-        events: safeEvents,
-      },
+      data: responseData,
     });
   } catch {
     return buildErrorResponse(
@@ -2641,8 +2654,8 @@ export async function handleAssistantSendMessage(
     const sleepImpl = deps.sleep ?? defaultSleep;
     const upstreamUrl = `${config.apiBaseUrl}/v1/agent/${encodeURIComponent(config.agentId)}/sessions/${encodeURIComponent(sessionId)}/messages`;
     const upstreamBody = JSON.stringify({
-      content: framedContent,
-      stream: true,
+      type: 'user.message',
+      content: [{ type: 'text', text: framedContent }],
     });
     const timeoutMs = deps.upstreamTimeoutMs ?? DEFAULT_UPSTREAM_TIMEOUT_MS;
 
@@ -2758,6 +2771,7 @@ export async function handleAssistantSendMessage(
           retryAfterHeader,
           isAgentStarting: agentStarting,
           setCookieHeaders: caller.setCookieHeaders,
+          tier: caller.tier,
         });
       }
 
@@ -2782,6 +2796,7 @@ export async function handleAssistantSendMessage(
       return mapUpstreamFailureResponse(request, upstreamRes.status, {
         retryAfterHeader,
         setCookieHeaders: caller.setCookieHeaders,
+        tier: caller.tier,
       });
     }
 
@@ -2985,18 +3000,39 @@ export async function handleAssistantSendMessage(
     }
 
     const sanitizedData = sanitizeUpstreamJsonValue(parsedJson);
+    const extractContentText = (val: unknown): string | null => {
+      if (typeof val === 'string' && val.length > 0) return val;
+      if (safeIsArray(val)) {
+        const parts: string[] = [];
+        for (let i = 0; i < val.length; i += 1) {
+          const item = val[i];
+          if (!isPlainRecord(item)) continue;
+          const blockType = readSafeOwnProp(item, 'type');
+          if (blockType !== undefined && blockType !== 'text') continue;
+          const text = readSafeOwnProp(item, 'text');
+          if (typeof text === 'string' && text.length > 0) {
+            parts.push(text);
+          }
+        }
+        return parts.length > 0 ? parts.join('') : null;
+      }
+      return null;
+    };
     const extractReplyText = (node: unknown): string | null => {
-      if (typeof node === 'string' && node.length > 0) return node;
+      const direct = extractContentText(node);
+      if (direct) return direct;
       if (!isPlainRecord(node)) return null;
       for (const key of ['text', 'content', 'message', 'delta']) {
         const val = readSafeOwnProp(node, key);
-        if (typeof val === 'string' && val.length > 0) return val;
+        const extracted = extractContentText(val);
+        if (extracted) return extracted;
       }
       const nestedPayload = readSafeOwnProp(node, 'payload');
       if (isPlainRecord(nestedPayload)) {
         for (const key of ['text', 'content', 'message', 'delta']) {
           const val = readSafeOwnProp(nestedPayload, key);
-          if (typeof val === 'string' && val.length > 0) return val;
+          const extracted = extractContentText(val);
+          if (extracted) return extracted;
         }
       }
       return null;
@@ -3086,16 +3122,20 @@ export async function handleAssistantInterrupt(
     }
 
     const parsed = InterruptBodySchema.safeParse(bodyResult.value);
-    if (!parsed.success || !isValidAssistantSessionId(parsed.data.sessionId)) {
+    if (
+      !parsed.success ||
+      !isValidAssistantSessionId(parsed.data.sessionId) ||
+      !isValidAssistantRunId(parsed.data.runId)
+    ) {
       return buildErrorResponse(
         request,
         400,
         'INVALID_REQUEST',
-        'Invalid or missing sessionId.'
+        'Invalid or missing sessionId or runId.'
       );
     }
 
-    const { sessionId, sessionToken } = parsed.data;
+    const { sessionId, runId, sessionToken } = parsed.data;
     const callerResult = await resolveCallerIdentity(request, config, deps, {
       preserveExistingSignedInSession: true,
     });
@@ -3178,7 +3218,7 @@ export async function handleAssistantInterrupt(
           'Content-Type': 'application/json',
           Accept: 'application/json',
         },
-        body: '{}',
+        body: JSON.stringify({ run_id: runId }),
         redirect: 'error',
         signal: controller.signal,
       });
@@ -3214,6 +3254,7 @@ export async function handleAssistantInterrupt(
       cancelUnreadResponseBody(upstreamRes);
       return mapUpstreamFailureResponse(request, upstreamRes.status, {
         retryAfterHeader,
+        tier: caller.tier,
       });
     }
 
@@ -3222,6 +3263,7 @@ export async function handleAssistantInterrupt(
       ok: true,
       data: {
         sessionId,
+        runId,
         interrupted: true,
       },
     });

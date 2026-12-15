@@ -1,112 +1,367 @@
-# ⭐ Rate Platform (`rate.vn`) - Open-Core Product Intelligence & Anti-Scam Ecosystem
+<div align="center">
+  <a href="https://rate.vn">
+    <img
+      src="./apps/web/public/img/rate-logo-512.png"
+      alt="Rate.vn logo"
+      width="72"
+      height="72"
+    />
+  </a>
 
-![Verify Build & Typecheck](https://github.com/DOS/Rate/actions/workflows/ci.yml/badge.svg?branch=dev)
-![Commitlint](https://github.com/DOS/Rate/actions/workflows/commitlint.yml/badge.svg?branch=dev)
-![PR Auto Label](https://github.com/DOS/Rate/actions/workflows/pr-auto-label.yml/badge.svg?branch=dev)
-![Labels Sync](https://github.com/DOS/Rate/actions/workflows/labels-sync.yml/badge.svg?branch=dev)
+  <h1>Rate.vn</h1>
 
-Nền tảng đối chiếu giá đa sàn, chuẩn hóa **10 nhóm thông số kỹ thuật (PhoneArena + GSMArena standard)**, kiểm chứng **Giảm giá ảo (Fake Discount Detector)** và **phát hiện đánh giá ảo (Seeding / Spam xu) & chấm điểm rủi ro gian hàng kép (DOSafe + AI Review)** theo triết lý **Open-Core minh bạch**.
+  <p>
+    <strong>
+      Open-core consumer intelligence, price truth, and anti-scam review
+      platform for Vietnam.
+    </strong>
+  </p>
 
-- 🌐 **Production Web:** [https://rate.vn](https://rate.vn)
-- 📋 **GitHub Project Board (Multi-Agent Task Queue):** [https://github.com/orgs/DOS/projects/9](https://github.com/orgs/DOS/projects/9)
-- 🗺️ **Roadmap chi tiết:** [`Docs/Resources/ROADMAP.md`](./Docs/Resources/ROADMAP.md)
-- 🔬 **Báo cáo Thiết kế Kiến trúc & Tech Stack 2026 (Dark HTML):** [`Docs/Proposals/2026-10-14-full-stack-tech-architecture-audit.html`](./Docs/Proposals/2026-10-14-full-stack-tech-architecture-audit.html)
-- 🤖 **Quy chuẩn làm việc cho AI Agents:** [`AGENTS.md`](./AGENTS.md)
+  <p>
+    <a href="https://rate.vn">Live App</a> ·
+    <a href="https://api.rate.vn/v1/openapi.json">REST API</a> ·
+    <a href="https://mcp.rate.vn">MCP Server</a> ·
+    <a href="./Docs/Resources/ROADMAP.md">Roadmap</a> ·
+    <a href="./Docs/Resources/design-system/README.md">Design System</a> ·
+    <a href="./SECURITY.md">Security</a>
+  </p>
+
+  <p>
+    <a href="https://github.com/DOS/Rate/actions/workflows/ci.yml">
+      <img
+        src="https://img.shields.io/github/actions/workflow/status/DOS/Rate/ci.yml?branch=dev&style=flat-square&label=CI"
+        alt="CI Status"
+      />
+    </a>
+    <img
+      src="https://img.shields.io/badge/Next.js-16.4-000000?style=flat-square&logo=nextdotjs&logoColor=white"
+      alt="Next.js 16.4"
+    />
+    <img
+      src="https://img.shields.io/badge/TypeScript-7.0-3178C6?style=flat-square&logo=typescript&logoColor=white"
+      alt="TypeScript 7.0"
+    />
+    <img
+      src="https://img.shields.io/badge/Tailwind_CSS-v4-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white"
+      alt="Tailwind CSS v4"
+    />
+    <img
+      src="https://img.shields.io/badge/Lighthouse-100-00C853?style=flat-square&logo=lighthouse&logoColor=white"
+      alt="Lighthouse 100"
+    />
+    <img
+      src="https://img.shields.io/badge/MCP-16_Tools-FF2E29?style=flat-square"
+      alt="MCP 16 Tools"
+    />
+    <img
+      src="https://img.shields.io/badge/OpenAPI-3.1-6BA539?style=flat-square&logo=openapiinitiative&logoColor=white"
+      alt="OpenAPI 3.1"
+    />
+  </p>
+
+  <br />
+
+  <picture>
+    <source
+      media="(prefers-color-scheme: dark)"
+      srcset="./Docs/assets/readme/home-dark.png"
+    />
+    <source
+      media="(prefers-color-scheme: light)"
+      srcset="./Docs/assets/readme/home-light.png"
+    />
+    <img
+      alt="Rate.vn homepage showing real prices, seller trust scores, and live consumer metrics"
+      src="./Docs/assets/readme/home-dark.png"
+      width="100%"
+    />
+  </picture>
+</div>
 
 ---
 
-## 🛠️ Tech Stack Chuẩn Hóa 2026 (Zero-Strapi Architecture)
+## Why Rate.vn
 
-| Tầng Kiến Trúc                    | Công Nghệ & Phiên Bản Chuẩn                                                                                              | Vai Trò Cốt Lõi                                                                                                                                          |
-| :-------------------------------- | :----------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Ngôn ngữ & Trình biên dịch**    | **TypeScript 7.0 (`^7.0.2`)** + **Node.js `>= 22 / 26`**                                                                 | Kiểm tra kiểu dữ liệu nghiêm ngặt (`ignoreBuildErrors: false`) trên toàn Monorepo                                                                        |
-| **Monorepo & Build System**       | **`pnpm@10.34.5`** Workspaces + **`Turborepo ^2.10.12`**                                                                 | Điều phối build song song, bộ nhớ đệm `.turbo` cho `@repo/shared-data`, `@repo/crawlers`, `@repo/web`                                                    |
-| **Web Frontend & BFF Layer**      | **Next.js 16.3.8** (App Router + Turbopack) + **React 19.3.0** + **Bootstrap 5.3.8** + **`next-intl 4.14.8`**            | Server Components mặc định, URL-driven 10-Field-Group Faceted Filter, SVG Time-Series Price History Chart, JReviews Dual-Rating UI                       |
-| **Backend Server & REST API**     | **Next.js 16 Server Data Layer (`apps/web/src/server/rate/`)** + **Route Handlers (`/api/v1/rate/*`, `/api/reviews/*`)** | Deduplication với `React.cache()`, REST JSON API v1 phục vụ Web Client, Browser Extension MV3 và đối tác                                                 |
-| **Open-Core Intelligence Engine** | **`apps/importer` (`@repo/crawlers`)** + **`packages/shared-data`** (Zod `^3.25.76`)                                     | `ProductNormalizer` (RAM/ROM), `EntityMatcher` (3-Tier Dedupe), `AiSpecEnricher` (10 nhóm thông số), `AiReviewAnalyzer` (Anti-Seeding & Dual Risk Score) |
-| **AI Gateway & LLM Providers**    | **OpenAI-Compatible Multi-Provider SDK** (`dos-ai`, `openai`, `gemini`, `deepseek`, `groq`, `openrouter`, `ollama`)      | Kết nối trực tiếp DOS-AI Gateway (`api.dos.ai` / vLLM Qwen) hoặc bất kỳ LLM nào qua cấu hình biến môi trường                                             |
-| **Private Anti-Detect Workers**   | **`DOS/Rate-Services`** (Playwright Stealth + `mproxy.vn` + Slider Captcha Solver)                                       | Worker nhận job từ hàng đợi Postgres (`rate.crawl_jobs`), vượt tường lửa sàn TMĐT và đẩy dữ liệu thô về DB                                               |
-| **Database, Queue & Auth**        | **Supabase Cloud PostgreSQL 17 (`rate` schema)** + **DOS.Me Auth**                                                       | Kiến trúc sản phẩm 2 tầng, `JSONB` GIN Index, `pg_trgm` fuzzy matching, `SECURITY DEFINER` triggers & RLS                                                |
+Shoppers in Vietnam face fragmented specs, inflated strikethrough discounts, and astroturfed reviews across dozens of marketplaces and retail chains. Rate.vn brings transparent consumer intelligence into a public Open-Core monorepo.
+
+- **5-Star Buyer-First Truth Cards:** Every rating across products, services, and places is always rendered on a unified 5-star scale (`★`), with verified Buyer ratings always shown before Expert ratings.
+- **AI Review Anti-Seeding Filter:** Separates genuine buyer reviews from coin-farming, spam, and promotional astroturfing with transparent source-quality breakdowns, confidence meters, and AI pros/cons synthesis.
+- **Anti-Scam Price History & Fake Discount Detector:** Tracks historical prices across 22+ official retailers and marketplaces to expose inflated list prices and bait-price traps before checkout.
+- **38 Standardized Categories & 3 Locales:** Covers Products (smartphones, laptops, appliances, cameras, monitors, and more), Services (bank savings, credit cards, telecom, VPS hosting), and Places (restaurants, cafes, clinics, hotels, real estate) in `vi`, `en`, and `cs`.
+- **AI-Native by Default:** Live Model Context Protocol server (`https://mcp.rate.vn`), OpenAPI 3.1 REST API (`https://api.rate.vn`), Browser Extension MV3, and the DOS Claw Push Right-Sidebar Shopping Assistant.
 
 ---
 
-## 🏗️ Kiến Trúc Backend & Full-Stack 4 Tầng (Open-Core 2 Repositories)
+## Product Tour
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img
+        src="./Docs/assets/readme/product-truth-card.png"
+        alt="Rate.vn Product Truth Card with 5-star buyer-first and expert ratings, variant pricing, and cheapest verified sellers"
+        width="100%"
+      />
+      <p align="center">
+        <strong>Product Truth Card</strong><br />
+        5-star Buyer-first and Expert ratings, storage/color variants, all-time
+        low tracker, and cheapest verified sellers.
+      </p>
+    </td>
+    <td width="50%" valign="top">
+      <img
+        src="./Docs/assets/readme/reviews-ai-authenticity.png"
+        alt="Rate.vn AI Review Authenticity breakdown showing genuine reviews, coin-spam filter, confidence meter, and buyer pros"
+        width="100%"
+      />
+      <p align="center">
+        <strong>AI Review Authenticity</strong><br />
+        Genuine vs coin-spam and fake review breakdown, confidence meter, AI
+        summary, and weighted buyer reviews.
+      </p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <img
+        src="./Docs/assets/readme/deals-discovery.png"
+        alt="Rate.vn Verified Deal Discovery comparing real prices across 22 official stores with inflated list-price alerts"
+        width="100%"
+      />
+      <p align="center">
+        <strong>Verified Deal Discovery</strong><br />
+        Below-median real bargains and inflated list-price alerts compared
+        across 22+ official stores and marketplaces.
+      </p>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 10-Second Quickstart for AI Agents & Developers
+
+### Connect via MCP (`https://mcp.rate.vn`)
+
+Rate.vn exposes a live **Streamable HTTP** Model Context Protocol server at `https://mcp.rate.vn` (alias: `https://rate.vn/mcp`). No API key is required for the public read-only tier.
+
+**Cursor / `.mcp.json` (native Streamable HTTP):**
+
+```json
+{
+  "mcpServers": {
+    "rate-vn": {
+      "type": "streamable-http",
+      "url": "https://mcp.rate.vn"
+    }
+  }
+}
+```
+
+**Claude Desktop:** Add `https://mcp.rate.vn` as a custom connector in **Settings > Connectors** (recommended for remote MCP servers), or use the `mcp-remote` stdio bridge in `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "rate-vn": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "https://mcp.rate.vn"]
+    }
+  }
+}
+```
+
+**OpenClaw (`mcp.servers`):**
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "rate-vn": {
+        "transport": "streamable-http",
+        "url": "https://mcp.rate.vn"
+      }
+    }
+  }
+}
+```
+
+<details>
+<summary><strong>Explore all 16 live read-only MCP tools</strong></summary>
+
+| Tool | Description |
+| :--- | :--- |
+| `search_verified_catalog` | Search normalized products, services, and places across all 38 categories with brand, price, location, sector, and bank-type filters |
+| `get_22_store_offers_and_price_truth` | Fetch verified in-stock offers across 22 retail platforms, historical floor/median price truth, Deal Radar flags, and review trust summary |
+| `compare_devices_by_use_case` | Compare 2 to 4 same-category items side-by-side across standardized specs, floor prices, and weighted 5-star criteria |
+| `audit_listing_url` | Inspect any marketplace or retail listing URL for catalog match, 5-level fake-discount verdict, and DOSafe + AI review seller risk |
+| `get_genuine_deals` | List verified below-median and cross-platform floor deals while filtering out sold-out listings, bait traps, and inflated fake sales |
+| `optimize_combo_cart` | Compute single-store and bounded multi-store purchase plans for 2 to 5 items while checking verified-safe merchant badges |
+| `calculate_effective_price` | Estimate net payable cash, installment cost, and trade-in vs resale spread after vouchers and card fees |
+| `get_chain_branches` | Resolve a brand chain or bank organization and return paginated branches with province/district location facets |
+| `get_place_location_facets` | Return Vietnam province and district item counts for canonical Place categories |
+| `get_item_relations` | Return outgoing and incoming item relations (`part_of_chain`, `developed_by`, `issued_by`, `made_by`, `provided_by`, and more) |
+| `get_bank_type_facets` | Return canonical bank classification counts (`state_owned`, `joint_stock`, `foreign`, `digital_bank`) |
+| `search_verified_businesses` | Search domain-verified public businesses by query, role, and ISO country code with zero PII |
+| `get_business_profile` | Fetch a domain-verified public business profile, approved catalog listings, and 5-star aggregate rating |
+| `get_merchant_trust_profile` | Look up a storefront trust profile directly by merchant ID or slug with DOSafe risk and AI review manipulation score |
+| `get_category_leaderboard` | Rank items within a category (or across all 38 categories) by combined, buyer, expert, or criterion 5-star scores |
+| `get_reviewer_profile` | Fetch a public community reviewer or expert publication profile with rank tier, trust XP, and recent 5-star reviews |
+
+</details>
+
+### Query the Public REST API (`https://api.rate.vn`)
+
+Inspect the full OpenAPI 3.1 specification at [`https://api.rate.vn/v1/openapi.json`](https://api.rate.vn/v1/openapi.json), or query live endpoints immediately:
+
+```bash
+# Search verified smartphones with standardized specs and floor prices
+curl -s "https://api.rate.vn/v1/products?category=smartphones&q=iphone+16&limit=5"
+
+# Fetch genuine below-median deals filtered for fake discounts
+curl -s "https://api.rate.vn/v1/deals?category=smartphones&limit=5"
+```
+
+### Live Endpoints & Discovery Manifests
+
+| Surface | Live URL | Notes |
+| :--- | :--- | :--- |
+| **Web Application** | [`https://rate.vn`](https://rate.vn) | Public catalog, truth cards, comparisons, and DOS Claw Assistant (`vi`, `en`, `cs`) |
+| **REST API v1** | [`https://api.rate.vn`](https://api.rate.vn) | OpenAPI 3.1 schema at [`https://api.rate.vn/v1/openapi.json`](https://api.rate.vn/v1/openapi.json) |
+| **MCP Server** | [`https://mcp.rate.vn`](https://mcp.rate.vn) | Streamable HTTP, 16 read-only tools (alias: `https://rate.vn/mcp`) |
+| **MCP Discovery** | [`https://rate.vn/.well-known/mcp.json`](https://rate.vn/.well-known/mcp.json) | Machine-readable MCP server descriptor and transport metadata |
+| **Agent Card** | [`https://rate.vn/.well-known/agent-card.json`](https://rate.vn/.well-known/agent-card.json) | Agent discovery card for autonomous shopping workflows |
+
+---
+
+## Production Performance & Quality Scorecard
+
+Audited directly against live `https://rate.vn` production routes with Lighthouse:
+
+| Production Route | Mobile Perf | Desktop Perf | Accessibility | Best Practices | SEO |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `/` (Homepage) | **99** | **100** | **100** | **100** | **100** |
+| Product Detail | **100** | **100** | **100** | **100** | **100** |
+| `/deals` | **99** | **100** | **100** | **100** | **100** |
+| `/leaderboard` | **99** | **100** | **100** | **100** | **100** |
+| `/smartphones` | **98** | **99** | **100** | **100** | **100** |
+
+- **0ms Desktop Total Blocking Time (TBT)** across audited production routes.
+- **100 Accessibility, 100 Best Practices, and 100 SEO** on every audited route.
+
+---
+
+## Open-Core Architecture & Monorepo Map
 
 ```mermaid
 flowchart TB
-    subgraph PrivateRepo["🔒 Tầng 3 - Repo Private: DOS/Rate-Services (Anti-Detect Worker Engine)"]
-        S1["shopee-scraper.ts (Playwright Stealth)"]
-        S2["shopee-captcha-solver.ts (Slider Captcha Solver)"]
-        S3["proxy-manager.ts (mproxy.vn IP Rotation)"]
-        S4["queue-worker.ts (PostgreSQL SKIP LOCKED Consumer)"]
+    subgraph PublicRepo["Public Open-Core Monorepo (DOS/Rate)"]
+        Web["apps/web - Next.js 16.4 + React 19.3 + Tailwind CSS v4 (rate.vn)"]
+        Ext["apps/extension - Browser Extension MV3"]
+        Imp["apps/importer - Normalization, Entity Matching & AI Analysis (@repo/crawlers)"]
+        Shared["packages/shared-data - Zod 4 Schemas, Rules & Domain Contracts"]
+        DS["packages/design-system - Shared Theme Tokens & Tailwind v4 CSS"]
     end
 
-    subgraph PublicRepo["🌍 Tầng 1 & 2 - Repo Public: DOS/Rate (Open-Core Monorepo - TypeScript 7.0)"]
-        W1["apps/web: Next.js 16.3.8 + React 19.3 UI (rate.vn)"]
-        W2["apps/web/src/server/rate: Memoized Server Data Layer (React.cache)"]
-        W3["apps/web/src/app/api/v1/rate: REST JSON API v1 & Review Vote/Flag Handlers"]
-        P2["apps/extension: Browser Extension MV3"]
-        P3["packages/shared-data: 10 Field Groups Zod Schema & Supabase Client"]
-        P4["apps/importer (@repo/crawlers - Open Intelligence Engine):<br/>• product-normalizer.ts (RAM/ROM & Canonical Key)<br/>• entity-matcher.ts (3-Tier Dedupe)<br/>• ai-spec-enricher.ts (Multi-LLM 10 Groups)<br/>• ai-review-analyzer.ts (Anti-Seeding & Dual Risk Score)"]
+    subgraph AgentSurface["Dedicated API, MCP & AI Surfaces"]
+        Api["api.rate.vn - OpenAPI 3.1 REST API v1"]
+        Mcp["mcp.rate.vn - Streamable HTTP MCP Server (16 Tools)"]
+        Claw["DOS Claw - Push Right-Sidebar Shopping Assistant"]
     end
 
-    subgraph DatabaseLayer["🗄️ Tầng 4 - Shared Supabase Cloud PostgreSQL 17 (DOS/DOS.Me - Schema: rate)"]
-        DB1[("rate.master_products & rate.categories<br/>(10-Group JSONB GIN + pg_trgm + JReviews Dual Rating)")]
-        DB2[("rate.products, rate.merchants & rate.price_history<br/>(Offers + DOSafe/Review Risk + Fake Discount Detection)")]
-        DB3[("rate.reviews, rate.review_flags & rate.review_votes<br/>(AI Seeding Filter + Weighted Helpfulness Triggers)")]
-        DB4[("rate.crawl_jobs & rate.crawl_runs<br/>(Atomic Postgres Queue RPCs)")]
+    subgraph CloudData["Shared Supabase Cloud PostgreSQL 17 (rate schema via DOS-Me)"]
+        Catalog[("Items, Master Products & 38 Categories")]
+        Offers[("Merchant Offers, Risk Scores & Price History")]
+        Reviews[("Buyer/Expert Reviews & AI Anti-Seeding Signals")]
+        Queue[("Atomic Crawl Queue & Run Checkpoints")]
     end
 
-    PrivateRepo <-->|"Dequeue / Heartbeat / Checkpoint / Ack"| DB4
-    PrivateRepo -->|"Raw Scraped Payload"| P4
-    P4 <-->|"Upsert Canonical Specs, Offers, Price History & AI Flags"| DatabaseLayer
-    W2 <-->|"Read via PostgREST / RPC (rate schema)"| DatabaseLayer
-    W1 --> W2
-    W3 --> W2
-    P2 -->|"GET /api/v1/rate/products/[slug]"| W3
+    subgraph PrivateRepo["Private Worker Engine (DOS/Rate-Services)"]
+        Workers["Anti-Detect Playwright Workers & Scheduled Price Refresh"]
+    end
+
+    Web --> DS
+    Web --> Shared
+    Ext -->|"REST API v1"| Api
+    Imp --> Shared
+    Api --> Web
+    Mcp --> Web
+    Claw --> Web
+    Web <-->|"PostgREST & RPCs"| CloudData
+    Imp <-->|"Upsert Canonical Specs, Offers & AI Flags"| CloudData
+    Workers <-->|"Dequeue / Heartbeat / Ack"| Queue
+    Workers -->|"Raw Marketplace Payloads"| Imp
 ```
 
+### Monorepo Directory Tree
+
+```text
+.
+├── apps/
+│   ├── web/                # @repo/web - Next.js 16.4 storefront, REST API v1, MCP server, DOS Claw UI
+│   ├── extension/          # @repo/extension - Browser Extension (Manifest V3) price & trust overlay
+│   └── importer/           # @repo/crawlers - Product normalizer, entity matcher, AI spec & review pipelines
+├── packages/
+│   ├── design-system/      # @repo/design-system - Shared dark/light tokens and Tailwind CSS v4 styling
+│   ├── shared-data/        # @repo/shared-data - Zod 4 schemas, rating/spec rules, Supabase client helpers
+│   ├── eslint-config/      # @repo/eslint-config - Shared ESLint 9 rules
+│   ├── prettier-config/    # @repo/prettier-config - Shared Prettier 3 formatting rules
+│   └── typescript-config/  # @repo/typescript-config - Shared TypeScript 7.0 configs
+├── supabase/
+│   └── migrations/         # Open-Core SQL reference migrations (deployed via DOS-Me migration ledger)
+└── Docs/                   # Roadmap, release runbook, design system docs, and README assets
+```
+
+### Verified 2026 Tech Stack
+
+| Layer | Technology & Version | Role |
+| :--- | :--- | :--- |
+| **Web Framework** | Next.js `16.4` + React `19.3` | App Router, Server Components, Turbopack, Route Handlers, Proxy Routing |
+| **Language & Validation** | TypeScript `7.0` + Zod `4` | Strict monorepo type checking and runtime schema validation |
+| **Styling & UI** | Tailwind CSS `v4` + `@repo/design-system` | Tokenized Dark/Light UI, accessible components, zero legacy CSS frameworks |
+| **Internationalization** | `next-intl` `4.14` | Full `vi`, `en`, and `cs` localized UI and formatted metrics |
+| **Monorepo & Tooling** | `pnpm 10.34` + Turborepo `2.11` | Workspace orchestration, task caching, ESLint 9, and Prettier 3 |
+| **Database & Auth** | Supabase Cloud PostgreSQL 17 (`rate` schema) | Relational + JSONB GIN catalog, `pg_trgm` fuzzy search, RLS, and DOS.Me Auth |
+| **AI & Agent Protocols** | Streamable HTTP MCP + OpenAPI 3.1 | 16 live MCP tools, `.well-known` agent manifests, and DOS Claw shopping assistant |
+| **Testing & CI** | Playwright `1.65` + Node Test Runner | End-to-end verification, 5-star rating guards, and GitHub Actions CI |
+
 ---
 
-## 📊 Mô Hình Dữ Liệu 2 Tầng Trên PostgreSQL 17 (`rate` Schema)
+## Local Development Quickstart
 
-1. **Tầng 1 - `rate.master_products` (Sản phẩm gốc chuẩn hóa):**
-   - Định danh duy nhất qua `model_key` (`brand:model:storage`, ví dụ `samsung:galaxy-s24-ultra:256gb`).
-   - Lưu trữ **10 Field Groups** chuẩn hóa trong cột `specifications` (`JSONB` với GIN index): `availability`, `design`, `display`, `hardware`, `battery`, `camera`, `connectivity`, `cellular`, `multimedia`, `regulatory`.
-   - Tổng hợp tự động `min_price`, `max_price`, `merchant_count`, `user_rating_weighted`, `expert_rating`, `authentic_review_count`.
-2. **Tầng 2 - `rate.products` (Listings / Chào giá từ các sàn):**
-   - Lưu trữ từng gian hàng bán sản phẩm trên Shopee/Lazada/Tiki, liên kết về sản phẩm gốc qua `cluster_id`.
-   - Tách bạch điểm rủi ro gian hàng thành `dosafe_risk_score` (từ `dosafe.threat_intel`) và `review_risk_score` (từ tỷ lệ review seeding/ảo).
-   - Theo dõi lịch sử biến động giá theo thời gian (`rate.price_history`) để phát hiện hành vi nâng khống giá gốc trước ngày Sale.
+### Prerequisites
 
----
+- **Node.js** `>= 22.0.0`
+- **pnpm** `10.34.5` (`corepack enable`)
 
-## 🚀 Hướng Dẫn Cài Đặt & Phát Triển Nhanh
-
-### Yêu cầu hệ thống
-
-- **Node.js**: `>= 22.0.0` (khuyến nghị `24.x` / `26.x`)
-- **Package Manager**: `pnpm@10.34.5`
-- **TypeScript**: `7.0.2`
-
-### Các lệnh thường dùng (`~/Projects/Rate`)
+### Run Locally
 
 ```bash
-# 1. Cài đặt dependencies toàn monorepo
+# 1. Install workspace dependencies
 pnpm install
 
-# 2. Build gói schema dùng chung (@repo/shared-data)
-pnpm --filter @repo/shared-data build
+# 2. Configure Supabase environment variables (required for data-backed pages)
+cp apps/web/.env.example apps/web/.env.local
+# Edit apps/web/.env.local and set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY
 
-# 3. Kiểm tra kiểu dữ liệu TypeScript 7.0 & Build Web UI (Next.js 16)
+# 3. Start the web application at http://localhost:3000
+pnpm dev:web
+
+# 4. Run typecheck, lint, and unit tests for @repo/web
 pnpm --filter @repo/web typecheck
-pnpm --filter @repo/web build
-
-# 4. Chạy Web UI ở chế độ Development (http://localhost:3000)
-pnpm --filter @repo/web dev
-
-# 5. Build & chạy kiểm thử bộ não chuẩn hóa AI (@repo/crawlers)
-pnpm --filter @repo/crawlers build
-pnpm --filter @repo/crawlers exec tsx src/shopee/test-ai-enricher.ts
-pnpm --filter @repo/crawlers exec tsx src/shopee/test-review-analyzer.ts
+pnpm --filter @repo/web lint
+pnpm --filter @repo/web test
 ```
+
+> **Note on Database Migrations:** Production PostgreSQL (`rate` schema) is shared across the DOS ecosystem and deployed exclusively through the `DOS-Me` migration ledger (`preview -> beta -> prod`). Files under `supabase/migrations/` serve as Open-Core reference snapshots.
+
+---
+
+## Ecosystem Documentation
+
+- **Product Roadmap:** [`Docs/Resources/ROADMAP.md`](./Docs/Resources/ROADMAP.md)
+- **Release & Promotion Runbook:** [`Docs/Resources/RELEASE.md`](./Docs/Resources/RELEASE.md)
+- **Design System & 5-Star Rating Guidelines:** [`Docs/Resources/design-system/README.md`](./Docs/Resources/design-system/README.md) & [`DESIGN.md`](./DESIGN.md)
+- **Security Policy:** [`SECURITY.md`](./SECURITY.md)
+- **AI Coding Agent Standards:** [`AGENTS.md`](./AGENTS.md)
+- **Live Engineering Board:** [GitHub Project #9](https://github.com/orgs/DOS/projects/9)

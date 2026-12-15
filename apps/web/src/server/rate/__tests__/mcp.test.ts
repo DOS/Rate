@@ -19,6 +19,7 @@ import {
   buildRateLlmsTxt,
   buildRateWellKnownMcpDescriptor,
   handleMcpHttpPost,
+  sanitizeMcpInputJsonSchema,
   type McpDataReaders,
 } from '../mcp';
 import { computeEffectivePrice } from '../../../lib/effective-price';
@@ -713,7 +714,32 @@ async function runMcpTestSuite() {
   );
   for (const tool of listJson.result.tools) {
     assert.equal(tool.inputSchema.type, 'object');
-    assert.equal(tool.inputSchema.additionalProperties, false);
+    assert.equal(
+      typeof tool.inputSchema.properties,
+      'object',
+      `${tool.name} inputSchema must expose a properties object`
+    );
+    assert.ok(
+      tool.inputSchema.properties !== null &&
+        !Array.isArray(tool.inputSchema.properties),
+      `${tool.name} inputSchema.properties must be a plain object`
+    );
+    // DOS/Rate#4107: Omit additionalProperties and $schema from exported JSON Schema
+    // for strict Google Gemini FunctionDeclaration compatibility while keeping
+    // server-side Zod .strictObject() validation intact on tools/call.
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(
+        tool.inputSchema,
+        'additionalProperties'
+      ),
+      false,
+      `${tool.name} inputSchema must omit additionalProperties`
+    );
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(tool.inputSchema, '$schema'),
+      false,
+      `${tool.name} inputSchema must omit $schema`
+    );
     assert.equal(tool.annotations.readOnlyHint, true);
     assert.equal(tool.annotations.destructiveHint, false);
   }
@@ -5951,7 +5977,12 @@ async function runMcpTestSuite() {
       additionalProperties?: boolean;
       properties?: Record<string, { type?: string }>;
     };
-    assert.equal(schema.additionalProperties, false);
+    // DOS/Rate#4107: Exported JSON Schema omits additionalProperties for Gemini clients;
+    // server-side Zod .strictObject() still enforces unknown-key rejection.
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(schema, 'additionalProperties'),
+      false
+    );
     assert.equal(schema.properties?.locale?.type, 'string');
     assert.equal(
       schema.required?.includes('locale') ?? false,
@@ -6827,8 +6858,410 @@ async function runMcpTestSuite() {
     '/llms.txt must contain zero em-dashes or en-dashes'
   );
 
+  // DOS/Rate#4107: Gemini / OpenAPI 3.0 subset schema hygiene across all 16 MCP tools
+  const FORBIDDEN_GEMINI_SCHEMA_KEYS = new Set([
+    '$schema',
+    'additionalProperties',
+    'exclusiveMinimum',
+    'exclusiveMaximum',
+    'propertyNames',
+    'const',
+    'oneOf',
+    '$ref',
+    '$defs',
+    'default',
+  ]);
+
+  const assertGeminiCompatibleSchemaNode = (
+    node: unknown,
+    nodePath: string
+  ): void => {
+    if (Array.isArray(node)) {
+      node.forEach((item, index) => {
+        assertGeminiCompatibleSchemaNode(item, `${nodePath}[${index}]`);
+      });
+      return;
+    }
+    if (node === null || typeof node !== 'object') {
+      return;
+    }
+    const record = node as Record<string, unknown>;
+    for (const [key, value] of Object.entries(record)) {
+      assert.equal(
+        FORBIDDEN_GEMINI_SCHEMA_KEYS.has(key),
+        false,
+        `${nodePath} must not contain forbidden JSON Schema key "${key}"`
+      );
+      if (
+        (key === 'minimum' || key === 'maximum') &&
+        typeof value === 'number'
+      ) {
+        assert.ok(
+          Number.isFinite(value) &&
+            !Object.is(value, -0) &&
+            Math.abs(value) < Number.MAX_SAFE_INTEGER,
+          `${nodePath}.${key} must not contain unsafe/sentinel bound (${value})`
+        );
+      }
+      if (key === 'enum') {
+        assert.equal(
+          record.type,
+          'string',
+          `${nodePath}.enum is only allowed on type: "string" for strict Gemini Schema`
+        );
+        assert.ok(
+          Array.isArray(value) &&
+            value.every((entry) => typeof entry === 'string'),
+          `${nodePath}.enum must contain only string values`
+        );
+      } else if (key === 'properties') {
+        assert.ok(
+          value !== null && typeof value === 'object' && !Array.isArray(value),
+          `${nodePath}.properties must be a plain object`
+        );
+        for (const [propName, propSchema] of Object.entries(
+          value as Record<string, unknown>
+        )) {
+          assertGeminiCompatibleSchemaNode(
+            propSchema,
+            `${nodePath}.properties.${propName}`
+          );
+        }
+      } else if (key === 'required') {
+        assert.ok(
+          Array.isArray(value) &&
+            value.every((entry) => typeof entry === 'string'),
+          `${nodePath}.required must be a string array`
+        );
+      } else {
+        assertGeminiCompatibleSchemaNode(value, `${nodePath}.${key}`);
+      }
+    }
+    if (record.type === 'object') {
+      assert.ok(
+        record.properties !== null &&
+          typeof record.properties === 'object' &&
+          !Array.isArray(record.properties),
+        `${nodePath} (type: object) must declare a properties object`
+      );
+    }
+    if (record.type === 'array') {
+      assert.ok(
+        record.items !== null &&
+          typeof record.items === 'object' &&
+          !Array.isArray(record.items),
+        `${nodePath} (type: array) must declare an items schema object`
+      );
+    }
+  };
+
+  assert.equal(MCP_TOOL_DEFINITIONS.length, 16);
+  for (const tool of MCP_TOOL_DEFINITIONS) {
+    assert.equal(
+      tool.inputSchema.type,
+      'object',
+      `${tool.name} root inputSchema must have type: object`
+    );
+    assert.ok(
+      tool.inputSchema.properties !== null &&
+        typeof tool.inputSchema.properties === 'object' &&
+        !Array.isArray(tool.inputSchema.properties),
+      `${tool.name} root inputSchema must have a properties object`
+    );
+    assertGeminiCompatibleSchemaNode(tool.inputSchema, tool.name);
+  }
+
+  // Spot-check key sanitized properties on real MCP tools
+  const searchCatalogProps = (
+    MCP_TOOL_DEFINITIONS.find((t) => t.name === 'search_verified_catalog')!
+      .inputSchema as { properties: Record<string, Record<string, unknown>> }
+  ).properties;
+  assert.equal(searchCatalogProps.minPriceVnd?.type, 'number');
+  assert.equal(searchCatalogProps.minPriceVnd?.minimum, 0);
+  assert.equal(searchCatalogProps.minPriceVnd?.maximum, 1_000_000_000);
+  assert.equal(
+    'exclusiveMinimum' in (searchCatalogProps.minPriceVnd ?? {}),
+    false
+  );
+  assert.equal('default' in (searchCatalogProps.category ?? {}), false);
+
+  const calcPriceProps = (
+    MCP_TOOL_DEFINITIONS.find((t) => t.name === 'calculate_effective_price')!
+      .inputSchema as { properties: Record<string, Record<string, unknown>> }
+  ).properties;
+  assert.equal(calcPriceProps.discountMaxCapVnd?.type, 'integer');
+  assert.equal(calcPriceProps.discountMaxCapVnd?.minimum, 0);
+  assert.equal(calcPriceProps.discountMaxCapVnd?.maximum, 1_000_000_000);
+  assert.equal('anyOf' in (calcPriceProps.discountMaxCapVnd ?? {}), false);
+  assert.ok(
+    typeof calcPriceProps.discountMaxCapVnd?.description === 'string' &&
+      calcPriceProps.discountMaxCapVnd.description.length > 0
+  );
+  assert.deepEqual(calcPriceProps.installmentTerm?.anyOf, [
+    { type: 'string', enum: ['cash'] },
+    { type: 'integer', minimum: 3, maximum: 12 },
+  ]);
+  assert.equal('default' in (calcPriceProps.installmentTerm ?? {}), false);
+
+  const compareProps = (
+    MCP_TOOL_DEFINITIONS.find((t) => t.name === 'compare_devices_by_use_case')!
+      .inputSchema as { properties: Record<string, Record<string, unknown>> }
+  ).properties;
+  assert.equal(compareProps.weights?.type, 'object');
+  assert.equal('additionalProperties' in (compareProps.weights ?? {}), false);
+  assert.ok(
+    compareProps.weights?.properties !== null &&
+      typeof compareProps.weights?.properties === 'object'
+  );
+
+  // Direct unit coverage for sanitizeMcpInputJsonSchema edge cases
+  const sparseRequired = new Array<string>(100_000);
+  sparseRequired[0] = 'intExclusive';
+  sparseRequired[1] = 'intExclusive';
+  sparseRequired[2] = '__proto__';
+  sparseRequired[3] = 'constructor';
+  sparseRequired[4] = 'constField';
+
+  const syntheticSanitized = sanitizeMcpInputJsonSchema({
+    $schema: 'https://json-schema.org/draft/2020-12/schema',
+    $defs: { Unused: { type: 'string' } },
+    type: 'object',
+    additionalProperties: false,
+    propertyNames: { minLength: 1 },
+    required: sparseRequired,
+    properties: {
+      intExclusive: {
+        type: 'integer',
+        exclusiveMinimum: 0,
+        exclusiveMaximum: 10,
+        default: 5,
+      },
+      intFractionalExclusive: {
+        type: 'integer',
+        exclusiveMinimum: 2.3,
+        exclusiveMaximum: 10.5,
+      },
+      numExclusive: {
+        type: 'number',
+        exclusiveMinimum: -0,
+        exclusiveMaximum: 5.5,
+      },
+      safeIntBounds: {
+        type: 'integer',
+        minimum: Number.MIN_SAFE_INTEGER,
+        maximum: Number.MAX_SAFE_INTEGER,
+      },
+      sentinelExclusiveBounds: {
+        type: 'integer',
+        exclusiveMinimum: Number.MIN_SAFE_INTEGER,
+        exclusiveMaximum: Number.MAX_SAFE_INTEGER,
+      },
+      outerSentinelAnyOf: {
+        minimum: Number.MIN_SAFE_INTEGER,
+        anyOf: [{ type: 'integer', minimum: 1 }, { type: 'null' }],
+      },
+      constField: {
+        type: 'string',
+        const: 'fixed_token',
+      },
+      numericConstUnion: {
+        oneOf: [
+          { type: 'number', const: 3 },
+          { type: 'number', const: 6 },
+          { type: 'number', const: 12 },
+        ],
+      },
+      numericEnumField: {
+        type: 'number',
+        enum: [1.5, 2.5, 5],
+      },
+      nullableAnyOf: {
+        description: 'Nullable integer',
+        anyOf: [{ type: 'integer', exclusiveMinimum: 0 }, { type: ['null'] }],
+      },
+      nullableTypeArray: {
+        type: ['string', 'string', 'null'],
+        minLength: 1,
+      },
+      oneOfLiterals: {
+        oneOf: [
+          { type: 'string', const: 'alpha' },
+          { type: 'string', const: 'beta' },
+        ],
+      },
+      bareObject: {
+        type: 'object',
+        $ref: '#/$defs/Unused',
+      },
+      bareArray: {
+        type: 'array',
+      },
+    },
+  }) as {
+    required?: string[];
+    properties: Record<string, Record<string, unknown>>;
+  };
+  assertGeminiCompatibleSchemaNode(syntheticSanitized, 'synthetic');
+  assert.deepEqual(syntheticSanitized.required, ['intExclusive', 'constField']);
+  assert.equal(syntheticSanitized.properties.intExclusive?.minimum, 1);
+  assert.equal(syntheticSanitized.properties.intExclusive?.maximum, 9);
+  assert.equal(
+    'default' in (syntheticSanitized.properties.intExclusive ?? {}),
+    false
+  );
+  assert.equal(
+    syntheticSanitized.properties.intFractionalExclusive?.minimum,
+    3
+  );
+  assert.equal(
+    syntheticSanitized.properties.intFractionalExclusive?.maximum,
+    10
+  );
+  assert.equal(
+    Object.is(syntheticSanitized.properties.numExclusive?.minimum, 0),
+    true
+  );
+  assert.equal(syntheticSanitized.properties.numExclusive?.maximum, 5.5);
+  assert.equal(
+    'minimum' in (syntheticSanitized.properties.safeIntBounds ?? {}),
+    false
+  );
+  assert.equal(
+    'maximum' in (syntheticSanitized.properties.safeIntBounds ?? {}),
+    false
+  );
+  assert.equal(
+    'minimum' in (syntheticSanitized.properties.sentinelExclusiveBounds ?? {}),
+    false
+  );
+  assert.equal(
+    'maximum' in (syntheticSanitized.properties.sentinelExclusiveBounds ?? {}),
+    false
+  );
+  assert.equal(
+    syntheticSanitized.properties.outerSentinelAnyOf?.type,
+    'integer'
+  );
+  assert.equal(syntheticSanitized.properties.outerSentinelAnyOf?.minimum, 1);
+  assert.deepEqual(syntheticSanitized.properties.constField?.enum, [
+    'fixed_token',
+  ]);
+  assert.equal(
+    syntheticSanitized.properties.numericConstUnion?.type,
+    'integer'
+  );
+  assert.equal(syntheticSanitized.properties.numericConstUnion?.minimum, 3);
+  assert.equal(syntheticSanitized.properties.numericConstUnion?.maximum, 12);
+  assert.equal(
+    'enum' in (syntheticSanitized.properties.numericConstUnion ?? {}),
+    false
+  );
+  assert.equal(syntheticSanitized.properties.numericEnumField?.type, 'number');
+  assert.equal(syntheticSanitized.properties.numericEnumField?.minimum, 1.5);
+  assert.equal(syntheticSanitized.properties.numericEnumField?.maximum, 5);
+  assert.equal(
+    'enum' in (syntheticSanitized.properties.numericEnumField ?? {}),
+    false
+  );
+  assert.equal(syntheticSanitized.properties.nullableAnyOf?.type, 'integer');
+  assert.equal(syntheticSanitized.properties.nullableAnyOf?.minimum, 1);
+  assert.equal(
+    syntheticSanitized.properties.nullableAnyOf?.description,
+    'Nullable integer'
+  );
+  assert.equal(syntheticSanitized.properties.nullableTypeArray?.type, 'string');
+  assert.equal(syntheticSanitized.properties.oneOfLiterals?.type, 'string');
+  assert.deepEqual(syntheticSanitized.properties.oneOfLiterals?.enum, [
+    'alpha',
+    'beta',
+  ]);
+  assert.deepEqual(syntheticSanitized.properties.bareObject?.properties, {});
+  assert.deepEqual(syntheticSanitized.properties.bareArray?.items, {});
+
+  // Verify server-side Zod .strictObject() validation still rejects unknown keys
+  // and strict positive-number violations even after JSON Schema sanitization.
+  const strictValidationLimiter = new BoundedSlidingWindowRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 100,
+    maxBuckets: 50,
+  });
+  const unknownKeyRes = await handleMcpHttpPost(
+    makeMcpRequest(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'strict-unknown-key-4107',
+        method: 'tools/call',
+        params: {
+          name: 'search_verified_catalog',
+          arguments: { category: 'smartphones', unknownExtraParam: 'nope' },
+        },
+      })
+    ),
+    {
+      readers,
+      rateLimiter: strictValidationLimiter,
+      auditUrlRateLimiter: strictValidationLimiter,
+    }
+  );
+  assert.equal(unknownKeyRes.status, 200);
+  const unknownKeyJson = (await unknownKeyRes.json()) as {
+    error?: { code: number; message: string };
+  };
+  assert.equal(unknownKeyJson.error?.code, -32602);
+
+  const nestedUnknownKeyRes = await handleMcpHttpPost(
+    makeMcpRequest(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'strict-nested-unknown-key-4107',
+        method: 'tools/call',
+        params: {
+          name: 'compare_devices_by_use_case',
+          arguments: {
+            slugs: [iphoneProduct.slug, galaxyProduct.slug],
+            weights: { performance: 50, unexpectedAxis: 10 },
+          },
+        },
+      })
+    ),
+    {
+      readers,
+      rateLimiter: strictValidationLimiter,
+      auditUrlRateLimiter: strictValidationLimiter,
+    }
+  );
+  assert.equal(nestedUnknownKeyRes.status, 200);
+  const nestedUnknownKeyJson = (await nestedUnknownKeyRes.json()) as {
+    error?: { code: number; message: string };
+  };
+  assert.equal(nestedUnknownKeyJson.error?.code, -32602);
+
+  const nonPositivePriceRes = await handleMcpHttpPost(
+    makeMcpRequest(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'strict-positive-price-4107',
+        method: 'tools/call',
+        params: {
+          name: 'search_verified_catalog',
+          arguments: { category: 'smartphones', minPriceVnd: 0 },
+        },
+      })
+    ),
+    {
+      readers,
+      rateLimiter: strictValidationLimiter,
+      auditUrlRateLimiter: strictValidationLimiter,
+    }
+  );
+  assert.equal(nonPositivePriceRes.status, 200);
+  const nonPositivePriceJson = (await nonPositivePriceRes.json()) as {
+    error?: { code: number; message: string };
+  };
+  assert.equal(nonPositivePriceJson.error?.code, -32602);
+
   console.warn(
-    '  ✅ Rate Shopping MCP Server v1.1.0 (/api/mcp), /llms.txt & /.well-known/mcp.json suite passed (#1896, #3729)'
+    '  ✅ Rate Shopping MCP Server v1.1.0 (/api/mcp), /llms.txt & /.well-known/mcp.json suite passed (#1896, #3729, #4107)'
   );
 }
 
