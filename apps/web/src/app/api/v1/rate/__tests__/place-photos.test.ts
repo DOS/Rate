@@ -1760,4 +1760,128 @@ describe('place-photos API & allowlist (DOS/Rate#3576)', () => {
     assert.equal(aborted, true);
     assert.ok(Date.now() - started < 1000);
   });
+
+  it('returns sanitized 500 INTERNAL_ERROR with private no-store when admin GET throws unexpectedly (DOS/Rate#4063)', async () => {
+    const origError = console.error;
+    console.error = () => undefined;
+    try {
+      // 1. Thrown transport error from admin DB query
+      const throwingDbClient = {
+        schema() {
+          return {
+            from() {
+              const q: Record<string, unknown> = {
+                select: () => q,
+                order: () => q,
+                limit: () => q,
+                eq: () => q,
+                gt: () => q,
+                or: () => q,
+                then(
+                  _resolve: (v: unknown) => unknown,
+                  reject?: (e: unknown) => unknown
+                ) {
+                  return Promise.reject(
+                    new Error('ECONNRESET internal pg host 10.0.0.5')
+                  ).then(_resolve, reject);
+                },
+              };
+              return q;
+            },
+          };
+        },
+      } as unknown as PlacePhotosAdminClient;
+
+      setPlacePhotosTestOverrides({ adminClient: throwingDbClient });
+
+      const transportErrRes = await getAdminPhotos(
+        new NextRequest(
+          'http://localhost/api/v1/rate/admin/place-photos?filter=pending',
+          {
+            headers: { 'X-Rate-Moderation-Secret': ADMIN_SECRET },
+          }
+        )
+      );
+      assert.equal(transportErrRes.status, 500);
+      assertPrivateNoStore(transportErrRes, 'admin GET transport throw 500');
+      const transportErrBody = (await transportErrRes.json()) as {
+        ok: boolean;
+        error: string;
+        code: string;
+      };
+      assert.equal(transportErrBody.ok, false);
+      assert.equal(transportErrBody.code, 'INTERNAL_ERROR');
+      assert.equal(transportErrBody.error, 'Internal server error');
+      assert.equal(
+        transportErrBody.error.includes('10.0.0.5'),
+        false,
+        '500 error message must never leak internal transport details'
+      );
+
+      // 2. Thrown error from malformed/broken request.nextUrl getter
+      setPlacePhotosTestOverrides({
+        adminClient: createFakeAdminClient(state),
+      });
+      const brokenNextUrlReq = {
+        headers: new Headers({ 'X-Rate-Moderation-Secret': ADMIN_SECRET }),
+        get nextUrl() {
+          throw new Error('synthetic nextUrl failure');
+        },
+      } as unknown as NextRequest;
+      const brokenUrlRes = await getAdminPhotos(brokenNextUrlReq);
+      assert.equal(brokenUrlRes.status, 500);
+      assertPrivateNoStore(brokenUrlRes, 'admin GET broken nextUrl 500');
+      const brokenUrlBody = (await brokenUrlRes.json()) as {
+        ok: boolean;
+        code: string;
+      };
+      assert.equal(brokenUrlBody.ok, false);
+      assert.equal(brokenUrlBody.code, 'INTERNAL_ERROR');
+
+      // 3. Thrown schema-unavailable error still fails open cleanly with 200 empty photos + private no-store
+      const schemaThrowClient = {
+        schema() {
+          return {
+            from() {
+              const q: Record<string, unknown> = {
+                select: () => q,
+                order: () => q,
+                limit: () => q,
+                eq: () => q,
+                gt: () => q,
+                or: () => q,
+                then(
+                  _resolve: (v: unknown) => unknown,
+                  reject?: (e: unknown) => unknown
+                ) {
+                  return Promise.reject({
+                    code: '42P01',
+                    message: 'relation "rate.place_photos" does not exist',
+                  }).then(_resolve, reject);
+                },
+              };
+              return q;
+            },
+          };
+        },
+      } as unknown as PlacePhotosAdminClient;
+      setPlacePhotosTestOverrides({ adminClient: schemaThrowClient });
+      const schemaThrowRes = await getAdminPhotos(
+        new NextRequest(
+          'http://localhost/api/v1/rate/admin/place-photos?filter=pending',
+          {
+            headers: { 'X-Rate-Moderation-Secret': ADMIN_SECRET },
+          }
+        )
+      );
+      assert.equal(schemaThrowRes.status, 200);
+      assertPrivateNoStore(schemaThrowRes, 'admin GET schema throw 200');
+      assert.deepEqual(await schemaThrowRes.json(), {
+        ok: true,
+        data: { photos: [] },
+      });
+    } finally {
+      console.error = origError;
+    }
+  });
 });

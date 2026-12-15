@@ -300,9 +300,9 @@ async function main() {
       const res = await productsRoute.GET(req);
       assert.equal(res.status, 200);
       assert.equal(res.headers.get('access-control-allow-origin'), '*');
-      assert.match(
-        res.headers.get('cache-control') ?? '',
-        /public, s-maxage=60/
+      assert.equal(
+        res.headers.get('cache-control'),
+        'public, s-maxage=60, stale-while-revalidate=300'
       );
       const body = (await res.json()) as {
         ok: boolean;
@@ -415,9 +415,9 @@ async function main() {
       });
       assert.equal(res.status, 200);
       assert.equal(res.headers.get('access-control-allow-origin'), '*');
-      assert.match(
-        res.headers.get('cache-control') ?? '',
-        /public, s-maxage=60/
+      assert.equal(
+        res.headers.get('cache-control'),
+        'public, s-maxage=60, stale-while-revalidate=300'
       );
       const body = (await res.json()) as {
         ok: boolean;
@@ -446,12 +446,13 @@ async function main() {
       });
       assert.equal(revokedReqRes.status, 200);
 
-      // 404 for unknown product preserves code and CORS headers
+      // 404 for unknown product preserves code, CORS headers, and Cache-Control: no-store (DOS/Rate#4063)
       const notFoundRes = await productDetailRoute.GET(req, {
         params: Promise.resolve({ slug: 'missing-guard-slug' }),
       });
       assert.equal(notFoundRes.status, 404);
       assert.equal(notFoundRes.headers.get('access-control-allow-origin'), '*');
+      assert.equal(notFoundRes.headers.get('cache-control'), 'no-store');
       const notFoundBody = (await notFoundRes.json()) as {
         ok: boolean;
         code: string;

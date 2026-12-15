@@ -222,6 +222,7 @@ async function runAsyncTests() {
     const listed = await listReviewRequests({ sort: 'hot', client });
     assert.equal(listed.ok, true);
     assert.equal(listed.schemaReady, false);
+    assert.equal(listed.degraded, true);
     assert.deepEqual(listed.requests, []);
     assert.equal(listed.totalOpenCount, 0);
 
@@ -1841,6 +1842,311 @@ async function runAsyncTests() {
       assert.equal(res.watcherCount, 3);
     }
     resetReviewRequestsTestOverrides();
+  }
+
+  // 6h. listReviewRequests degraded flag & auxiliary query warning semantics (DOS/Rate#4063)
+  {
+    const sampleRequestRow = {
+      id: requestId,
+      requester_profile_id: profileId,
+      item_id: null,
+      requested_title: 'Sony WH-1000XM6',
+      source_url: 'https://shopee.vn/sony-wh-1000xm6',
+      category_slug: 'audio',
+      question_note: 'How is the mic quality?',
+      bounty_rate: 0,
+      watcher_count: 7,
+      status: 'open',
+      fulfilled_review_id: null,
+      created_at: '2026-12-10T02:00:00.000Z',
+    };
+    const topProfileRow = {
+      id: 'aaaaaaaa-1111-4111-8111-111111111111',
+      slug: 'top-reviewer',
+      display_name: 'Top Reviewer',
+      rank_tier: 'gold',
+      level: 20,
+      identity_level: 2,
+    };
+    const requesterProfileRow = {
+      id: profileId,
+      slug: 'requester-one',
+      display_name: 'Requester One',
+      rank_tier: 'silver',
+      level: 5,
+      identity_level: 1,
+    };
+
+    function makeListMockClient(opts: {
+      listMode?: 'ok' | 'error' | 'throw';
+      openCountMode?: 'ok' | 'error' | 'reject';
+      topMode?: 'ok' | 'error' | 'reject';
+      profMode?: 'ok' | 'error' | 'throw';
+    }): ReviewRequestsSchemaClient {
+      return {
+        from(table: string) {
+          if (table === 'review_requests' && opts.listMode === 'throw') {
+            throw new Error('simulated transport throw on review_requests');
+          }
+          let isHead = false;
+          let hasIn = false;
+          const run = () => {
+            if (table === 'review_requests' && isHead) {
+              if (opts.openCountMode === 'reject') {
+                return Promise.reject(new Error('open count transport drop'));
+              }
+              if (opts.openCountMode === 'error') {
+                return Promise.resolve({
+                  data: null,
+                  error: { code: '57014', message: 'statement timeout' },
+                  count: null,
+                });
+              }
+              return Promise.resolve({ data: null, error: null, count: 42 });
+            }
+            if (table === 'review_requests') {
+              if (opts.listMode === 'error') {
+                return Promise.resolve({
+                  data: null,
+                  error: { code: '57014', message: 'primary list timeout' },
+                  count: null,
+                });
+              }
+              return Promise.resolve({
+                data: [sampleRequestRow],
+                error: null,
+                count: 1,
+              });
+            }
+            if (table === 'reviewer_profiles' && hasIn) {
+              if (opts.profMode === 'throw') {
+                return Promise.reject(new Error('profile batch lookup threw'));
+              }
+              if (opts.profMode === 'error') {
+                return Promise.resolve({
+                  data: null,
+                  error: { code: '57014', message: 'profiles lookup timeout' },
+                  count: null,
+                });
+              }
+              return Promise.resolve({
+                data: [requesterProfileRow],
+                error: null,
+              });
+            }
+            if (table === 'reviewer_profiles') {
+              if (opts.topMode === 'reject') {
+                return Promise.reject(new Error('top respondents threw'));
+              }
+              if (opts.topMode === 'error') {
+                return Promise.resolve({
+                  data: null,
+                  error: { code: '57014', message: 'top respondents timeout' },
+                  count: null,
+                });
+              }
+              return Promise.resolve({
+                data: [topProfileRow],
+                error: null,
+              });
+            }
+            return Promise.resolve({ data: [], error: null, count: 0 });
+          };
+          const builder: Record<string, unknown> = {
+            select(_cols: string, selectOpts?: { head?: boolean }) {
+              if (selectOpts?.head) isHead = true;
+              return builder;
+            },
+            eq: () => builder,
+            gt: () => builder,
+            in() {
+              hasIn = true;
+              return builder;
+            },
+            order: () => builder,
+            limit: () => builder,
+            maybeSingle: () => run(),
+            single: () => run(),
+            then(
+              onFulfilled?: (v: unknown) => unknown,
+              onRejected?: (e: unknown) => unknown
+            ) {
+              return run().then(onFulfilled, onRejected);
+            },
+          };
+          return builder;
+        },
+      } as unknown as ReviewRequestsSchemaClient;
+    }
+
+    const captureWarns = async <T>(
+      fn: () => Promise<T>
+    ): Promise<{ result: T; warns: string[] }> => {
+      const origError = console.error;
+      const warns: string[] = [];
+      console.error = (...args: unknown[]) => {
+        const line = args.map(String).join(' ');
+        if (line.includes('"level":"warn"')) {
+          warns.push(line);
+        }
+      };
+      try {
+        const result = await fn();
+        return { result, warns };
+      } finally {
+        console.error = origError;
+      }
+    };
+
+    // Healthy read -> schemaReady: true, degraded: false, zero warnings
+    {
+      const { result, warns } = await captureWarns(() =>
+        listReviewRequests({ sort: 'hot', client: makeListMockClient({}) })
+      );
+      assert.equal(result.ok, true);
+      assert.equal(result.schemaReady, true);
+      assert.equal(result.degraded, false);
+      assert.equal(result.totalOpenCount, 42);
+      assert.equal(result.topRespondents.length, 1);
+      assert.equal(result.requests.length, 1);
+      assert.equal(result.requests[0]?.requester?.slug, 'requester-one');
+      assert.equal(warns.length, 0);
+    }
+
+    // Missing client -> schemaReady: false, degraded: true
+    {
+      const listed = await listReviewRequests({ sort: 'hot', client: null });
+      assert.equal(listed.ok, true);
+      assert.equal(listed.schemaReady, false);
+      assert.equal(listed.degraded, true);
+    }
+
+    // Primary list query error -> schemaReady: false, degraded: true, warning logged
+    {
+      const { result, warns } = await captureWarns(() =>
+        listReviewRequests({
+          sort: 'hot',
+          client: makeListMockClient({ listMode: 'error' }),
+        })
+      );
+      assert.equal(result.schemaReady, false);
+      assert.equal(result.degraded, true);
+      assert.deepEqual(result.requests, []);
+      assert.ok(
+        warns.some((w) => w.includes('listReviewRequests query error'))
+      );
+    }
+
+    // Caught throw on primary query -> schemaReady: false, degraded: true, warning logged
+    {
+      const { result, warns } = await captureWarns(() =>
+        listReviewRequests({
+          sort: 'hot',
+          client: makeListMockClient({ listMode: 'throw' }),
+        })
+      );
+      assert.equal(result.schemaReady, false);
+      assert.equal(result.degraded, true);
+      assert.deepEqual(result.requests, []);
+      assert.ok(
+        warns.some((w) => w.includes('listReviewRequests failed open'))
+      );
+    }
+
+    // Auxiliary openCountRes.error -> schemaReady: true, degraded: true, warns, falls back count
+    {
+      const { result, warns } = await captureWarns(() =>
+        listReviewRequests({
+          sort: 'hot',
+          client: makeListMockClient({ openCountMode: 'error' }),
+        })
+      );
+      assert.equal(result.schemaReady, true);
+      assert.equal(result.degraded, true);
+      assert.equal(result.requests.length, 1);
+      assert.equal(result.totalOpenCount, 1);
+      assert.ok(
+        warns.some((w) =>
+          w.includes('listReviewRequests openCount query error')
+        )
+      );
+    }
+
+    // Auxiliary topRes.error -> schemaReady: true, degraded: true, warns, keeps requests
+    {
+      const { result, warns } = await captureWarns(() =>
+        listReviewRequests({
+          sort: 'hot',
+          client: makeListMockClient({ topMode: 'error' }),
+        })
+      );
+      assert.equal(result.schemaReady, true);
+      assert.equal(result.degraded, true);
+      assert.equal(result.requests.length, 1);
+      assert.deepEqual(result.topRespondents, []);
+      assert.ok(
+        warns.some((w) =>
+          w.includes('listReviewRequests topRespondents query error')
+        )
+      );
+    }
+
+    // Auxiliary profRes.error -> schemaReady: true, degraded: true, warns, keeps requests with null requester
+    {
+      const { result, warns } = await captureWarns(() =>
+        listReviewRequests({
+          sort: 'hot',
+          client: makeListMockClient({ profMode: 'error' }),
+        })
+      );
+      assert.equal(result.schemaReady, true);
+      assert.equal(result.degraded, true);
+      assert.equal(result.requests.length, 1);
+      assert.equal(result.requests[0]?.requester, null);
+      assert.ok(
+        warns.some((w) =>
+          w.includes('listReviewRequests requester profiles query error')
+        )
+      );
+    }
+
+    // Auxiliary profRes throw -> schemaReady: true, degraded: true, warns, keeps requests
+    {
+      const { result, warns } = await captureWarns(() =>
+        listReviewRequests({
+          sort: 'hot',
+          client: makeListMockClient({ profMode: 'throw' }),
+        })
+      );
+      assert.equal(result.schemaReady, true);
+      assert.equal(result.degraded, true);
+      assert.equal(result.requests.length, 1);
+      assert.equal(result.requests[0]?.requester, null);
+      assert.ok(
+        warns.some((w) =>
+          w.includes('listReviewRequests requester profiles query threw')
+        )
+      );
+    }
+
+    // Auxiliary openCount/top rejection -> schemaReady: true, degraded: true, warns, keeps primary requests
+    {
+      const { result, warns } = await captureWarns(() =>
+        listReviewRequests({
+          sort: 'hot',
+          client: makeListMockClient({
+            openCountMode: 'reject',
+            topMode: 'reject',
+          }),
+        })
+      );
+      assert.equal(result.schemaReady, true);
+      assert.equal(result.degraded, true);
+      assert.equal(result.requests.length, 1);
+      assert.equal(result.totalOpenCount, 1);
+      assert.deepEqual(result.topRespondents, []);
+      assert.ok(warns.length >= 2);
+    }
   }
 
   resetReviewRequestsRateLimitersForTests();

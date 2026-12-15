@@ -56,95 +56,115 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const adminClient = getPlacePhotosAdminClient();
-  if (!adminClient) {
+  try {
+    const adminClient = getPlacePhotosAdminClient();
+    if (!adminClient) {
+      return NextResponse.json(
+        { ok: true, data: { photos: [] } },
+        { status: 200, headers }
+      );
+    }
+
+    const filterParam = request.nextUrl.searchParams.get('filter') ?? 'queue';
+    const rawLimit = Number.parseInt(
+      request.nextUrl.searchParams.get('limit') ?? '50',
+      10
+    );
+    const limit = Number.isFinite(rawLimit)
+      ? Math.max(1, Math.min(rawLimit, 100))
+      : 50;
+
+    let query = adminClient
+      .schema('rate')
+      .from('place_photos')
+      .select(
+        'id, place_id, uploader_id, uploader_display_name, source, review_id, storage_path, thumb_storage_path, width, height, status, is_primary, moderation_reason, report_count, created_at'
+      )
+      .order('created_at', { ascending: true })
+      .limit(limit);
+
+    if (filterParam === 'pending') {
+      query = query.eq('status', 'pending');
+    } else if (filterParam === 'reported') {
+      query = query.gt('report_count', 0);
+    } else if (filterParam === 'approved') {
+      query = query.eq('status', 'approved');
+    } else if (filterParam === 'rejected') {
+      query = query.eq('status', 'rejected');
+    } else {
+      query = query.or('status.eq.pending,report_count.gt.0');
+    }
+
+    const { data, error } = await query;
+    if (error) {
+      if (isSchemaUnavailableError(error)) {
+        return NextResponse.json(
+          { ok: true, data: { photos: [] } },
+          { status: 200, headers }
+        );
+      }
+      log.error('failed to query moderation queue for place photos', {
+        error: serializeError(error),
+      });
+      return NextResponse.json(
+        {
+          ok: false,
+          error: 'Could not load moderation queue',
+          code: 'QUERY_FAILED',
+        },
+        { status: 500, headers }
+      );
+    }
+
+    const rawPhotos: PlacePhotoApiItem[] = [];
+    for (const raw of Array.isArray(data) ? data : []) {
+      if (!raw || typeof raw !== 'object') continue;
+      const item = toPlacePhotoApiItem(raw as Record<string, unknown>, {
+        includeModeration: true,
+      });
+      if (item) {
+        rawPhotos.push(item);
+      }
+    }
+
+    const placeSummaries = await batchLookupPlaceSummaries(
+      adminClient,
+      'master_products',
+      rawPhotos.map((photo) => photo.place_id)
+    );
+
+    const photos: PlacePhotoApiItem[] = rawPhotos.map((photo) => {
+      const summary = placeSummaries.get(photo.place_id.trim().toLowerCase());
+      return {
+        ...photo,
+        place_title: summary?.place_title ?? null,
+        place_slug: summary?.place_slug ?? null,
+      };
+    });
+
     return NextResponse.json(
-      { ok: true, data: { photos: [] } },
+      { ok: true, data: { photos } },
       { status: 200, headers }
     );
-  }
-
-  const filterParam = request.nextUrl.searchParams.get('filter') ?? 'queue';
-  const rawLimit = Number.parseInt(
-    request.nextUrl.searchParams.get('limit') ?? '50',
-    10
-  );
-  const limit = Number.isFinite(rawLimit)
-    ? Math.max(1, Math.min(rawLimit, 100))
-    : 50;
-
-  let query = adminClient
-    .schema('rate')
-    .from('place_photos')
-    .select(
-      'id, place_id, uploader_id, uploader_display_name, source, review_id, storage_path, thumb_storage_path, width, height, status, is_primary, moderation_reason, report_count, created_at'
-    )
-    .order('created_at', { ascending: true })
-    .limit(limit);
-
-  if (filterParam === 'pending') {
-    query = query.eq('status', 'pending');
-  } else if (filterParam === 'reported') {
-    query = query.gt('report_count', 0);
-  } else if (filterParam === 'approved') {
-    query = query.eq('status', 'approved');
-  } else if (filterParam === 'rejected') {
-    query = query.eq('status', 'rejected');
-  } else {
-    query = query.or('status.eq.pending,report_count.gt.0');
-  }
-
-  const { data, error } = await query;
-  if (error) {
+  } catch (error) {
     if (isSchemaUnavailableError(error)) {
       return NextResponse.json(
         { ok: true, data: { photos: [] } },
         { status: 200, headers }
       );
     }
-    log.error('failed to query moderation queue for place photos', {
+    log.error('unexpected error while loading place photo moderation queue', {
       error: serializeError(error),
     });
     return NextResponse.json(
       {
         ok: false,
-        error: 'Could not load moderation queue',
-        code: 'QUERY_FAILED',
+        error: 'Internal server error',
+        code: 'INTERNAL_ERROR',
       },
       { status: 500, headers }
     );
   }
-
-  const rawPhotos: PlacePhotoApiItem[] = [];
-  for (const raw of Array.isArray(data) ? data : []) {
-    if (!raw || typeof raw !== 'object') continue;
-    const item = toPlacePhotoApiItem(raw as Record<string, unknown>, {
-      includeModeration: true,
-    });
-    if (item) {
-      rawPhotos.push(item);
-    }
-  }
-
-  const placeSummaries = await batchLookupPlaceSummaries(
-    adminClient,
-    'master_products',
-    rawPhotos.map((photo) => photo.place_id)
-  );
-
-  const photos: PlacePhotoApiItem[] = rawPhotos.map((photo) => {
-    const summary = placeSummaries.get(photo.place_id.trim().toLowerCase());
-    return {
-      ...photo,
-      place_title: summary?.place_title ?? null,
-      place_slug: summary?.place_slug ?? null,
-    };
-  });
-
-  return NextResponse.json(
-    { ok: true, data: { photos } },
-    { status: 200, headers }
-  );
 }
 
 export async function PATCH(request: NextRequest) {
