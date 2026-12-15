@@ -130,6 +130,7 @@ import {
 import { NavTabLink, NavTabs } from '@/components/ui/tabs';
 import {
   absoluteUrl,
+  buildChainBranchesItemListJsonLd,
   buildExpertAggregateRatingJsonLd,
   buildExpertReviewJsonLdNodes,
   buildOgTruthCardImage,
@@ -1783,9 +1784,20 @@ export async function ProductDetailView({
     offerFallbackTimestamp,
     ...itemVariants.map((v) => v.product.updated_at),
   ]);
+  const normalizedLocale = normalizeRateLocale(locale);
+  const chainBranchesItemListNode =
+    isChainEntity && chainBranches.branches.length > 0
+      ? buildChainBranchesItemListJsonLd({
+          canonicalUrl,
+          chainName: displayName,
+          locale: normalizedLocale,
+          branches: chainBranches.branches,
+          totalBranches: chainBranches.total,
+        })
+      : null;
   const structuredDataGraph = buildProductDetailJsonLd({
     canonicalUrl,
-    locale: normalizeRateLocale(locale),
+    locale: normalizedLocale,
     name: displayName,
     description: webPageDescription,
     breadcrumbs: [
@@ -1807,6 +1819,9 @@ export async function ProductDetailView({
     speakableSelectors,
     sameAs: sameAsCandidates,
     entityNode: structuredDataEntityNode,
+    ...(chainBranchesItemListNode
+      ? { extraGraphNodes: [chainBranchesItemListNode] }
+      : {}),
   });
 
   // Server-rendered sidebar data (Mockup v5, DOS/Rate#3427): capped strictly
