@@ -847,7 +847,9 @@ function matchesAtom(el: MockElement, atom: string): boolean {
 }
 
 describe('LazyDealFinderWorkspace facade interaction capture, replay & window triggers', () => {
-  it('captures show-more idempotently (boolean), defers click past mount effects, and never clobbers focus shift', async () => {
+  it('captures show-more idempotently (boolean), defers click past mount effects, and never clobbers focus shift', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.after(() => t.mock.timers.reset());
     const facadeRoot = makeMockElement('div', {
       attrs: { 'data-deals-facade': 'true' },
     });
@@ -928,7 +930,7 @@ describe('LazyDealFinderWorkspace facade interaction capture, replay & window tr
       0,
       'show-more replay must wait for DealFinderWorkspace mount useEffect before setting focusCardIndex'
     );
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    t.mock.timers.runAll();
     assert.equal(liveShowMore.clicks, 1);
     assert.equal(liveShowMore.focused, false);
     assert.equal(pending.showMore, false);
@@ -1113,7 +1115,9 @@ describe('LazyDealFinderWorkspace facade interaction capture, replay & window tr
     stop();
   });
 
-  it('captures and replays chips, pills, export triggers, and card quick toggles', async () => {
+  it('captures and replays chips, pills, export triggers, and card quick toggles', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.after(() => t.mock.timers.reset());
     const facadeRoot = makeMockElement('div', {
       attrs: { 'data-deals-facade': 'true' },
     });
@@ -1242,8 +1246,8 @@ describe('LazyDealFinderWorkspace facade interaction capture, replay & window tr
     } as unknown as HTMLElement;
 
     const cancel = replayPendingDealsInteraction(liveContainer, pending);
-    // Allow queued macrotasks to flush
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    // Flush queued macrotasks deterministically
+    t.mock.timers.runAll();
 
     assert.equal(liveCatPills[2]!.clicks, 1);
     assert.equal(liveCampaign.clicks, 1);
@@ -1302,7 +1306,9 @@ describe('LazyDealFinderWorkspace facade interaction capture, replay & window tr
     }
   });
 
-  it('preserves keyboard focus on show-more, card actions, and empty-reset; preloads <select> click without mounting; clamps budget floor; defers export/card clicks past layout', async () => {
+  it('preserves keyboard focus on show-more, card actions, and empty-reset; preloads <select> click without mounting; clamps budget floor; defers export/card clicks past layout', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.after(() => t.mock.timers.reset());
     const facadeRoot = makeMockElement('div', {
       attrs: { 'data-deals-facade': 'true' },
     });
@@ -1480,7 +1486,7 @@ describe('LazyDealFinderWorkspace facade interaction capture, replay & window tr
         0,
         'export menu click must wait for passive useEffect listeners'
       );
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      t.mock.timers.runAll();
       assert.equal(liveExport.clicks, 1);
       cancel4();
     } finally {

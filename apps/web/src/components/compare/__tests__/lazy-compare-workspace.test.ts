@@ -180,7 +180,7 @@ describe('LazyCompareWorkspace viewport code-splitting (DOS/Rate#3955)', () => {
   const a11yCompareSpecSrc = readFileSync(a11yCompareSpecPath, 'utf8');
   const selfSrc = readFileSync(testFilePath, 'utf8');
 
-  it('removes static CompareWorkspace import from /compare/[versus]/page.tsx while preserving SSR hero, JSON-LD, and eager /compare', () => {
+  it('removes static CompareWorkspace import from /compare/[versus]/page.tsx while preserving SSR hero, JSON-LD, and /compare SSR facade boundary', () => {
     assert.doesNotMatch(
       versusPageSrc,
       /import\s+(?!type\b)[^;]*from\s+['"]@\/components\/compare\/CompareWorkspace['"]/,
@@ -217,12 +217,21 @@ describe('LazyCompareWorkspace viewport code-splitting (DOS/Rate#3955)', () => {
       /<section\s+className="bg-elevated py-\[48px\]!">[\s\S]*?<LazyCompareWorkspace\b/
     );
 
-    // /compare/page.tsx remains eager SSR.
+    // /compare/page.tsx uses LazyCompareHubWorkspace + CompareHubSsrFacade (DOS/Rate#4072),
+    // not the viewport-gated versus LazyCompareWorkspace or an eager CompareWorkspace import.
+    assert.doesNotMatch(
+      comparePageSrc,
+      /import\s+(?!type\b)[^;]*from\s+['"]@\/components\/compare\/CompareWorkspace['"]/
+    );
     assert.match(
       comparePageSrc,
-      /import\s+CompareWorkspace\s+from\s+['"]@\/components\/compare\/CompareWorkspace['"]/
+      /import\s+LazyCompareHubWorkspace\s+from\s+['"]@\/components\/compare\/LazyCompareHubWorkspace['"]/
     );
-    assert.match(comparePageSrc, /<CompareWorkspace\b/);
+    assert.match(
+      comparePageSrc,
+      /import\s+CompareHubSsrFacade\s+from\s+['"]@\/components\/compare\/CompareHubSsrFacade['"]/
+    );
+    assert.match(comparePageSrc, /<LazyCompareHubWorkspace\b/);
     assert.doesNotMatch(comparePageSrc, /\bLazyCompareWorkspace\b/);
   });
 

@@ -2157,7 +2157,9 @@ export function buildBreadcrumbListNode(
 
 /**
  * Build Schema.org `@graph` JSON-LD for `/developers` combining
- * `BreadcrumbList` and `WebAPI` (DOS/Rate#2695).
+ * `BreadcrumbList`, `WebPage` (`@id: <canonical>#webpage`, `mainEntity` -> `#webapi`),
+ * and `WebAPI` (`@id: <canonical>#webapi`) without nested `@context`
+ * (DOS/Rate#2695, #4073).
  */
 export function developersWebApiJsonLd(options: {
   readonly locale: string;
@@ -2174,6 +2176,17 @@ export function developersWebApiJsonLd(options: {
   const rawDevelopersLabel = record
     ? ownProp(record, 'developersLabel')
     : undefined;
+  const canonicalUrl = `${SITE_URL}/developers`;
+  const webPageId = `${canonicalUrl}#webpage`;
+  const webApiId = `${canonicalUrl}#webapi`;
+  const safeName = cleanJsonLdText(
+    record ? ownProp(record, 'name') : undefined,
+    200
+  );
+  const safeDescription = cleanJsonLdText(
+    record ? ownProp(record, 'description') : undefined,
+    500
+  );
   const breadcrumb = buildBreadcrumbListNode([
     {
       name: typeof rawHomeLabel === 'string' ? rawHomeLabel : '',
@@ -2181,25 +2194,36 @@ export function developersWebApiJsonLd(options: {
     },
     {
       name: typeof rawDevelopersLabel === 'string' ? rawDevelopersLabel : '',
-      item: `${SITE_URL}/developers`,
+      item: canonicalUrl,
     },
   ]);
+  const webPageNode = {
+    '@type': 'WebPage' as const,
+    '@id': webPageId,
+    url: canonicalUrl,
+    name: safeName,
+    description: safeDescription,
+    inLanguage: safeLocale,
+    isPartOf: { '@id': `${SITE_URL}/#website` },
+    publisher: { '@id': `${SITE_URL}/#organization` },
+    mainEntity: { '@id': webApiId },
+  };
   const webApiNode = {
     '@type': 'WebAPI' as const,
-    '@id': `${SITE_URL}/developers#webapi`,
-    name: cleanJsonLdText(record ? ownProp(record, 'name') : undefined, 200),
-    description: cleanJsonLdText(
-      record ? ownProp(record, 'description') : undefined,
-      500
-    ),
+    '@id': webApiId,
+    name: safeName,
+    description: safeDescription,
     url: `${SITE_URL}/api/v1/rate/openapi.json`,
-    documentation: `${SITE_URL}/developers`,
+    documentation: canonicalUrl,
     termsOfService: `${SITE_URL}/privacy-policy`,
     inLanguage: safeLocale,
     provider: { '@id': `${SITE_URL}/#organization` },
   };
-  const graph: Array<BreadcrumbListNode | typeof webApiNode> = [];
+  const graph: Array<
+    BreadcrumbListNode | typeof webPageNode | typeof webApiNode
+  > = [];
   if (breadcrumb) appendItem(graph, breadcrumb);
+  appendItem(graph, webPageNode);
   appendItem(graph, webApiNode);
   return {
     '@context': 'https://schema.org' as const,

@@ -172,9 +172,10 @@ describe('LazyApiPlaygroundClient viewport code-splitting (DOS/Rate#3959)', () =
       'developers/page.tsx must not call useSearchParams'
     );
     assert.ok(
-      developersPageSrc.includes('<StaticPageJsonLd') &&
-        developersPageSrc.includes('developersWebApiJsonLd('),
-      'developers/page.tsx must preserve StaticPageJsonLd and developersWebApiJsonLd SSR JSON-LD'
+      developersPageSrc.includes('<JsonLd') &&
+        developersPageSrc.includes('developersWebApiJsonLd(') &&
+        !developersPageSrc.includes('<StaticPageJsonLd'),
+      'developers/page.tsx must preserve unified developersWebApiJsonLd SSR JSON-LD without duplicate StaticPageJsonLd'
     );
   });
 

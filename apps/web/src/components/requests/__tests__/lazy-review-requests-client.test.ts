@@ -763,7 +763,9 @@ describe('LazyReviewRequestsClient code-splitting, rate-domain-shell swap, and c
     assert.equal(detectRequestsControlTestId(null), null);
   });
 
-  it('observes hub controls only, prevents mid-press unmount, captures pending composer/filter state, and ignores navigation links', async () => {
+  it('observes hub controls only, prevents mid-press unmount, captures pending composer/filter state, and ignores navigation links', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.after(() => t.mock.timers.reset());
     const originalWindow = globalThis.window;
     const { mockWindow, listeners: windowListeners } = createMockWindow();
     (globalThis as unknown as { window: typeof mockWindow }).window =
@@ -973,7 +975,7 @@ describe('LazyReviewRequestsClient code-splitting, rate-domain-shell swap, and c
       assert.deepEqual(pointerStates, [true]);
       dispatch(windowListeners, 'pointerup', {});
       assert.deepEqual(pointerStates, [true]);
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      t.mock.timers.runAll();
       assert.deepEqual(pointerStates, [true, false]);
 
       // pointercancel clears pointerDownActive synchronously.
@@ -1003,7 +1005,9 @@ describe('LazyReviewRequestsClient code-splitting, rate-domain-shell swap, and c
     }
   });
 
-  it('replays pending composer fields, filter clicks, submit, and lost focus onto committed DOM', async () => {
+  it('replays pending composer fields, filter clicks, submit, and lost focus onto committed DOM', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.after(() => t.mock.timers.reset());
     const dispatchedEvents: string[] = [];
     const clickedButtons: string[] = [];
     const replayOrder: string[] = [];
@@ -1151,7 +1155,7 @@ describe('LazyReviewRequestsClient code-splitting, rate-domain-shell swap, and c
       assert.deepEqual(selection, [22, 22]);
       assert.deepEqual(clickedButtons, []);
 
-      await new Promise((resolve) => setTimeout(resolve, 15));
+      t.mock.timers.runAll();
       assert.deepEqual(clickedButtons, ['review-requests-submit-btn']);
       cancelDeferred();
 
@@ -1174,7 +1178,7 @@ describe('LazyReviewRequestsClient code-splitting, rate-domain-shell swap, and c
         fakeContainer,
         existingPending
       );
-      await new Promise((resolve) => setTimeout(resolve, 25));
+      t.mock.timers.runAll();
       assert.deepEqual(replayOrder, [
         'click:review-requests-mode-existing',
         'title:Daikin Inverter 1HP',
@@ -1193,7 +1197,7 @@ describe('LazyReviewRequestsClient code-splitting, rate-domain-shell swap, and c
         filterPending
       );
       assert.deepEqual(clickedButtons, ['review-requests-sort-bounty']);
-      await new Promise((resolve) => setTimeout(resolve, 15));
+      t.mock.timers.runAll();
       assert.deepEqual(clickedButtons, [
         'review-requests-sort-bounty',
         'review-requests-category-air-conditioners',
@@ -1235,7 +1239,7 @@ describe('LazyReviewRequestsClient code-splitting, rate-domain-shell swap, and c
         cancelPending
       );
       cancelEarly();
-      await new Promise((resolve) => setTimeout(resolve, 15));
+      t.mock.timers.runAll();
       assert.deepEqual(clickedButtons, ['review-requests-sort-bounty']);
 
       // 6. Detached and null containers fail closed safely.

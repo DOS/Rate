@@ -1629,9 +1629,9 @@ function main() {
     ['about-us', 'type="AboutPage"'],
     ['contact-us', 'type="ContactPage"'],
     ['privacy-policy', 'type="WebPage"'],
-    ['developers', 'type="WebPage"'],
+    ['developers', 'developersWebApiJsonLd('],
     ['merchants', "'@type': 'CollectionPage'"],
-    ['deals', 'type="CollectionPage"'],
+    ['deals', "'@type': 'CollectionPage'"],
     ['requests', 'type="CollectionPage"'],
     ['inspect', 'type="WebPage"'],
     ['compare', "'@type': 'CollectionPage'"],
@@ -1838,7 +1838,7 @@ function main() {
     developersLabel: 'API',
   });
   assert.equal(devWebApi['@context'], 'https://schema.org');
-  assert.equal(devWebApi['@graph'].length, 2);
+  assert.equal(devWebApi['@graph'].length, 3);
   assert.deepEqual(devWebApi['@graph'][0], {
     '@type': 'BreadcrumbList',
     itemListElement: [
@@ -1857,6 +1857,17 @@ function main() {
     ],
   });
   assert.deepEqual(devWebApi['@graph'][1], {
+    '@type': 'WebPage',
+    '@id': 'https://rate.vn/developers#webpage',
+    url: 'https://rate.vn/developers',
+    name: 'REST API v1 docs for developers | Rate.vn',
+    description: 'Open-Core REST API and MCP documentation.',
+    inLanguage: 'en',
+    isPartOf: { '@id': 'https://rate.vn/#website' },
+    publisher: { '@id': 'https://rate.vn/#organization' },
+    mainEntity: { '@id': 'https://rate.vn/developers#webapi' },
+  });
+  assert.deepEqual(devWebApi['@graph'][2], {
     '@type': 'WebAPI',
     '@id': 'https://rate.vn/developers#webapi',
     name: 'REST API v1 docs for developers | Rate.vn',
@@ -1867,16 +1878,26 @@ function main() {
     inLanguage: 'en',
     provider: { '@id': 'https://rate.vn/#organization' },
   });
+  for (const node of devWebApi['@graph']) {
+    assert.equal(
+      '@context' in node,
+      false,
+      'developersWebApiJsonLd @graph nodes must never contain nested @context'
+    );
+  }
+  const fallbackDevGraph = developersWebApiJsonLd({
+    locale: 'zz',
+    name: 'API',
+    description: 'Docs',
+    homeLabel: 'Trang chủ',
+    developersLabel: 'API',
+  })['@graph'];
   assert.equal(
-    (
-      developersWebApiJsonLd({
-        locale: 'zz',
-        name: 'API',
-        description: 'Docs',
-        homeLabel: 'Trang chủ',
-        developersLabel: 'API',
-      })['@graph'][1] as { inLanguage: string }
-    ).inLanguage,
+    (fallbackDevGraph[1] as { inLanguage: string }).inLanguage,
+    'vi'
+  );
+  assert.equal(
+    (fallbackDevGraph[2] as { inLanguage: string }).inLanguage,
     'vi'
   );
 
@@ -1948,11 +1969,12 @@ function main() {
     'utf8'
   );
   assert.ok(
-    developersPageSrc.includes('<StaticPageJsonLd') &&
+    !developersPageSrc.includes('<StaticPageJsonLd') &&
+      developersPageSrc.includes('<JsonLd') &&
       developersPageSrc.includes('developersWebApiJsonLd({') &&
       developersPageSrc.includes("tNav('home')") &&
       developersPageSrc.includes("tNav('developers')"),
-    'developers/page.tsx must emit both StaticPageJsonLd and developersWebApiJsonLd'
+    'developers/page.tsx must emit a single unified developersWebApiJsonLd @graph without StaticPageJsonLd'
   );
 
   const dealsPageSrc = readFileSync(
@@ -1960,12 +1982,15 @@ function main() {
     'utf8'
   );
   assert.ok(
-    dealsPageSrc.includes('<StaticPageJsonLd') &&
-      dealsPageSrc.includes('type="CollectionPage"') &&
+    !dealsPageSrc.includes('<StaticPageJsonLd') &&
+      dealsPageSrc.includes("'@type': 'CollectionPage'") &&
+      dealsPageSrc.includes('`${canonicalUrl}#webpage`') &&
+      dealsPageSrc.includes('`${canonicalUrl}#itemlist`') &&
       dealsPageSrc.includes('buildBreadcrumbListNode(') &&
       dealsPageSrc.includes('buildSummaryItemListNode(') &&
-      dealsPageSrc.includes("'@graph':"),
-    'deals/page.tsx must keep StaticPageJsonLd and emit BreadcrumbList + genuine deals ItemList @graph'
+      dealsPageSrc.includes("'@graph':") &&
+      dealsPageSrc.includes('catalogRobotsMetadata(resolvedSearch, [])'),
+    'deals/page.tsx must emit a single unified CollectionPage + BreadcrumbList + optional ItemList @graph and omit hub JSON-LD on filtered noindex queries'
   );
 
   // sanitizeOgCardText normalizes NFD Vietnamese/Czech diacritics, strips U+00AD SHY & unmapped codepoints, replaces ₫ and dashes, and strips emojis
@@ -2486,7 +2511,9 @@ async function runTrustAndMerchantsJsonLdSuite() {
       req === '@/components/inspect/DeepInspectWorkspace' ||
       req === '@/components/inspect/LazyDeepInspectWorkspace' ||
       req === '@/components/inspect/DeepInspectSsrFacade' ||
-      req === '@/components/compare/CompareWorkspace'
+      req === '@/components/compare/CompareWorkspace' ||
+      req === '@/components/compare/LazyCompareHubWorkspace' ||
+      req === '@/components/compare/CompareHubSsrFacade'
     ) {
       return {
         __esModule: true,
@@ -2751,7 +2778,7 @@ async function runTrustAndMerchantsJsonLdSuite() {
     assert.equal('@graph' in rootDoc, false);
 
     // Source contracts: owned trust pages opt into StaticPageJsonLd breadcrumbs;
-    // /developers and /deals keep StaticPageJsonLd without breadcrumb so they emit only 1 BreadcrumbList each.
+    // /developers and /deals emit a single unified @graph via <JsonLd /> without <StaticPageJsonLd />.
     for (const rel of [
       'about-us',
       'contact-us',
@@ -2776,12 +2803,14 @@ async function runTrustAndMerchantsJsonLdSuite() {
         new URL(`../../app/[locale]/${rel}/page.tsx`, import.meta.url),
         'utf8'
       );
-      const tagMatch = src.match(/<StaticPageJsonLd[\s\S]*?\/>/);
-      assert.ok(tagMatch, `${rel}/page.tsx must render <StaticPageJsonLd />`);
       assert.equal(
-        /\bbreadcrumb\b/.test(tagMatch[0]!),
+        src.includes('<StaticPageJsonLd'),
         false,
-        `${rel}/page.tsx must NOT enable StaticPageJsonLd breadcrumb (emits its own single BreadcrumbList)`
+        `${rel}/page.tsx must NOT render <StaticPageJsonLd /> (emits a single unified @graph via <JsonLd />)`
+      );
+      assert.ok(
+        src.includes('<JsonLd'),
+        `${rel}/page.tsx must render unified <JsonLd />`
       );
     }
 

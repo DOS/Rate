@@ -19,253 +19,332 @@ import {
 } from '@/server/rate/place-photos';
 
 const log = createLogger('api.places.photos.report');
+const REPORT_METHODS = 'POST, OPTIONS';
+const FALLBACK_NO_STORE_HEADERS: Record<string, string> = Object.freeze({
+  'Cache-Control': 'private, no-store',
+  Vary: 'Origin',
+});
 
 const REASON_SET: ReadonlySet<string> = new Set(PLACE_PHOTO_REPORT_REASONS);
 
+function ensurePrivateNoStore(response: NextResponse): NextResponse {
+  response.headers.set('Cache-Control', 'private, no-store');
+  return response;
+}
+
+async function resolvePhotoRouteParams(
+  context: { params: Promise<{ id: string; photoId: string }> } | undefined
+): Promise<
+  | { readonly ok: true; readonly placeId: string; readonly photoId: string }
+  | { readonly ok: false }
+> {
+  try {
+    const resolved = await context?.params;
+    if (!resolved || typeof resolved !== 'object' || Array.isArray(resolved)) {
+      return { ok: false };
+    }
+    const rawId = Object.prototype.hasOwnProperty.call(resolved, 'id')
+      ? (resolved as Record<string, unknown>).id
+      : undefined;
+    const rawPhotoId = Object.prototype.hasOwnProperty.call(resolved, 'photoId')
+      ? (resolved as Record<string, unknown>).photoId
+      : undefined;
+    const placeId = typeof rawId === 'string' ? rawId.trim() : '';
+    const photoId = typeof rawPhotoId === 'string' ? rawPhotoId.trim() : '';
+    if (!isValidUuid(placeId) || !isValidUuid(photoId)) {
+      return { ok: false };
+    }
+    return { ok: true, placeId, photoId };
+  } catch {
+    return { ok: false };
+  }
+}
+
 export async function OPTIONS(request: NextRequest) {
-  const { headers, origin, originAllowed } = buildPlacePhotosResponseHeaders(
-    request,
-    'POST, OPTIONS'
-  );
-  if (origin !== null && !originAllowed) {
+  let headers: Record<string, string> = FALLBACK_NO_STORE_HEADERS;
+  try {
+    const cors = buildPlacePhotosResponseHeaders(request, REPORT_METHODS);
+    headers = cors.headers;
+    if (cors.origin !== null && !cors.originAllowed) {
+      return NextResponse.json(
+        { ok: false, error: 'Origin not allowed', code: 'ORIGIN_NOT_ALLOWED' },
+        { status: 403, headers }
+      );
+    }
+    return new NextResponse(null, { status: 204, headers });
+  } catch (error) {
+    log.error('unexpected error handling place photo report OPTIONS', {
+      error: serializeError(error),
+    });
     return NextResponse.json(
-      { ok: false, error: 'Origin not allowed', code: 'ORIGIN_NOT_ALLOWED' },
-      { status: 403, headers }
+      { ok: false, error: 'Internal server error', code: 'INTERNAL_ERROR' },
+      { status: 500, headers }
     );
   }
-  return new NextResponse(null, { status: 204, headers });
 }
 
 export async function POST(
   request: NextRequest,
   context: { params: Promise<{ id: string; photoId: string }> }
 ) {
-  const { headers, origin, originAllowed } = buildPlacePhotosResponseHeaders(
-    request,
-    'POST, OPTIONS'
-  );
-  if (origin !== null && !originAllowed) {
-    return NextResponse.json(
-      { ok: false, error: 'Origin not allowed', code: 'ORIGIN_NOT_ALLOWED' },
-      { status: 403, headers }
+  let headers: Record<string, string> = FALLBACK_NO_STORE_HEADERS;
+  let placeId = '';
+  let cleanPhotoId = '';
+
+  try {
+    const cors = buildPlacePhotosResponseHeaders(request, REPORT_METHODS);
+    headers = cors.headers;
+    if (cors.origin !== null && !cors.originAllowed) {
+      return NextResponse.json(
+        { ok: false, error: 'Origin not allowed', code: 'ORIGIN_NOT_ALLOWED' },
+        { status: 403, headers }
+      );
+    }
+
+    const paramsResult = await resolvePhotoRouteParams(context);
+    if (!paramsResult.ok) {
+      return NextResponse.json(
+        { ok: false, error: 'Invalid place or photo ID', code: 'INVALID_ID' },
+        { status: 400, headers }
+      );
+    }
+    placeId = paramsResult.placeId;
+    cleanPhotoId = paramsResult.photoId;
+
+    const auth = await authenticatePlacePhotoUser(
+      request,
+      'report place photo',
+      headers
     );
-  }
+    if (!auth.ok) {
+      return ensurePrivateNoStore(auth.response);
+    }
 
-  const { id, photoId } = await context.params;
-  const placeId = typeof id === 'string' ? id.trim() : '';
-  const cleanPhotoId = typeof photoId === 'string' ? photoId.trim() : '';
+    const limit = checkPlacePhotoReportRateLimit(auth.userId);
+    if (!limit.allowed) {
+      return ensurePrivateNoStore(
+        rateLimitExceededResponse(
+          'Too many photo reports. Please wait before submitting another report.',
+          headers,
+          limit.retryAfterSeconds
+        )
+      );
+    }
 
-  if (!isValidUuid(placeId) || !isValidUuid(cleanPhotoId)) {
-    return NextResponse.json(
-      { ok: false, error: 'Invalid place or photo ID', code: 'INVALID_ID' },
-      { status: 400, headers }
-    );
-  }
+    const bodyResult = await readBoundedJsonBody(request, 8_192);
+    if (bodyResult.tooLarge) {
+      return ensurePrivateNoStore(payloadTooLargeResponse(headers));
+    }
 
-  const auth = await authenticatePlacePhotoUser(
-    request,
-    'report place photo',
-    headers
-  );
-  if (!auth.ok) {
-    return auth.response;
-  }
+    const payload = bodyResult.value;
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return NextResponse.json(
+        { ok: false, error: 'Invalid request body', code: 'INVALID_BODY' },
+        { status: 400, headers }
+      );
+    }
 
-  const limit = checkPlacePhotoReportRateLimit(auth.userId);
-  if (!limit.allowed) {
-    return rateLimitExceededResponse(
-      'Too many photo reports. Please wait before submitting another report.',
-      headers,
-      limit.retryAfterSeconds
-    );
-  }
-
-  const bodyResult = await readBoundedJsonBody(request, 8_192);
-  if (bodyResult.tooLarge) {
-    return payloadTooLargeResponse(headers);
-  }
-
-  const payload = bodyResult.value;
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    return NextResponse.json(
-      { ok: false, error: 'Invalid request body', code: 'INVALID_BODY' },
-      { status: 400, headers }
-    );
-  }
-
-  const record = payload as Record<string, unknown>;
-  const rawReason =
-    typeof record.reason === 'string' ? record.reason.trim() : '';
-  if (!REASON_SET.has(rawReason)) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error: `Invalid reason. Must be one of: ${PLACE_PHOTO_REPORT_REASONS.join(', ')}.`,
-        code: 'INVALID_REASON',
-      },
-      { status: 400, headers }
-    );
-  }
-  const reason = rawReason as PlacePhotoReportReason;
-
-  let note: string | null = null;
-  if (record.note !== undefined && record.note !== null && record.note !== '') {
-    if (typeof record.note !== 'string') {
+    const record = payload as Record<string, unknown>;
+    const ownReason = Object.prototype.hasOwnProperty.call(record, 'reason')
+      ? record.reason
+      : undefined;
+    const rawReason = typeof ownReason === 'string' ? ownReason.trim() : '';
+    if (!REASON_SET.has(rawReason)) {
       return NextResponse.json(
         {
           ok: false,
-          error: 'Field "note" must be a string',
-          code: 'INVALID_NOTE',
+          error: `Invalid reason. Must be one of: ${PLACE_PHOTO_REPORT_REASONS.join(', ')}.`,
+          code: 'INVALID_REASON',
         },
         { status: 400, headers }
       );
     }
-    if (record.note.trim().length > PLACE_PHOTO_REPORT_NOTE_MAX) {
-      return NextResponse.json(
-        {
-          ok: false,
-          error: `Note must be ${PLACE_PHOTO_REPORT_NOTE_MAX} characters or fewer.`,
-          code: 'NOTE_TOO_LONG',
-        },
-        { status: 400, headers }
+    const reason = rawReason as PlacePhotoReportReason;
+
+    const ownNote = Object.prototype.hasOwnProperty.call(record, 'note')
+      ? record.note
+      : undefined;
+    let note: string | null = null;
+    if (ownNote !== undefined && ownNote !== null && ownNote !== '') {
+      if (typeof ownNote !== 'string') {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: 'Field "note" must be a string',
+            code: 'INVALID_NOTE',
+          },
+          { status: 400, headers }
+        );
+      }
+      if (ownNote.trim().length > PLACE_PHOTO_REPORT_NOTE_MAX) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: `Note must be ${PLACE_PHOTO_REPORT_NOTE_MAX} characters or fewer.`,
+            code: 'NOTE_TOO_LONG',
+          },
+          { status: 400, headers }
+        );
+      }
+      const cleaned = sanitizePlacePhotoText(
+        ownNote,
+        PLACE_PHOTO_REPORT_NOTE_MAX
       );
+      note = cleaned || null;
     }
-    const cleaned = sanitizePlacePhotoText(
-      record.note,
-      PLACE_PHOTO_REPORT_NOTE_MAX
-    );
-    note = cleaned || null;
-  }
 
-  const adminClient = getPlacePhotosAdminClient();
-  if (!adminClient) {
-    return NextResponse.json(
-      {
-        ok: false,
-        error: 'Place photos service is not configured',
-        code: 'schema_unavailable',
-      },
-      { status: 503, headers }
-    );
-  }
-
-  const { data: photo, error: photoError } = await adminClient
-    .schema('rate')
-    .from('place_photos')
-    .select('id, place_id, status, report_count')
-    .eq('id', cleanPhotoId)
-    .eq('place_id', placeId)
-    .maybeSingle();
-
-  if (photoError) {
-    if (isSchemaUnavailableError(photoError)) {
+    const adminClient = getPlacePhotosAdminClient();
+    if (!adminClient) {
       return NextResponse.json(
         {
           ok: false,
-          error: 'Place photos schema is not available yet',
+          error: 'Place photos service is not configured',
           code: 'schema_unavailable',
         },
         { status: 503, headers }
       );
     }
-    log.error('failed to fetch place photo before report', {
-      placeId,
-      photoId: cleanPhotoId,
-      error: serializeError(photoError),
-    });
-    return NextResponse.json(
-      { ok: false, error: 'Failed to load photo', code: 'QUERY_FAILED' },
-      { status: 500, headers }
-    );
-  }
 
-  if (!photo || photo.status !== 'approved') {
-    return NextResponse.json(
-      { ok: false, error: 'Photo not found', code: 'NOT_FOUND' },
-      { status: 404, headers }
-    );
-  }
+    const { data: photo, error: photoError } = await adminClient
+      .schema('rate')
+      .from('place_photos')
+      .select('id, place_id, status, report_count')
+      .eq('id', cleanPhotoId)
+      .eq('place_id', placeId)
+      .maybeSingle();
 
-  const { error: insertError } = await adminClient
-    .schema('rate')
-    .from('place_photo_reports')
-    .insert({
-      photo_id: cleanPhotoId,
-      reporter_id: auth.userId,
-      reason,
-      note,
-    });
-
-  if (insertError) {
-    if (isSchemaUnavailableError(insertError)) {
+    if (photoError) {
+      if (isSchemaUnavailableError(photoError)) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: 'Place photos schema is not available yet',
+            code: 'schema_unavailable',
+          },
+          { status: 503, headers }
+        );
+      }
+      log.error('failed to fetch place photo before report', {
+        placeId,
+        photoId: cleanPhotoId,
+        error: serializeError(photoError),
+      });
       return NextResponse.json(
-        {
-          ok: false,
-          error: 'Place photos schema is not available yet',
-          code: 'schema_unavailable',
-        },
-        { status: 503, headers }
+        { ok: false, error: 'Failed to load photo', code: 'QUERY_FAILED' },
+        { status: 500, headers }
       );
     }
-    const errCode =
-      typeof (insertError as { code?: unknown }).code === 'string'
-        ? (insertError as { code: string }).code
-        : '';
-    if (errCode === '23505') {
+
+    if (!photo || photo.status !== 'approved') {
       return NextResponse.json(
-        {
-          ok: false,
-          error: 'You have already reported this photo.',
-          code: 'ALREADY_REPORTED',
-        },
-        { status: 409, headers }
+        { ok: false, error: 'Photo not found', code: 'NOT_FOUND' },
+        { status: 404, headers }
       );
     }
-    log.error('failed to insert place photo report', {
-      placeId,
-      photoId: cleanPhotoId,
-      error: serializeError(insertError),
-    });
-    return NextResponse.json(
-      { ok: false, error: 'Could not submit report', code: 'REPORT_FAILED' },
-      { status: 500, headers }
-    );
-  }
 
-  const nextReportCount =
-    (typeof photo.report_count === 'number' &&
-    Number.isFinite(photo.report_count)
-      ? photo.report_count
-      : 0) + 1;
-
-  const { error: countError } = await adminClient
-    .schema('rate')
-    .from('place_photos')
-    .update({
-      report_count: nextReportCount,
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', cleanPhotoId)
-    .eq('place_id', placeId);
-
-  if (countError) {
-    log.warn('report inserted but report_count increment failed', {
-      placeId,
-      photoId: cleanPhotoId,
-      error: serializeError(countError),
-    });
-  }
-
-  return NextResponse.json(
-    {
-      ok: true,
-      data: {
-        reported: true,
+    const { error: insertError } = await adminClient
+      .schema('rate')
+      .from('place_photo_reports')
+      .insert({
         photo_id: cleanPhotoId,
+        reporter_id: auth.userId,
         reason,
-        report_count: nextReportCount,
+        note,
+      });
+
+    if (insertError) {
+      if (isSchemaUnavailableError(insertError)) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: 'Place photos schema is not available yet',
+            code: 'schema_unavailable',
+          },
+          { status: 503, headers }
+        );
+      }
+      const errCode =
+        typeof (insertError as { code?: unknown }).code === 'string'
+          ? (insertError as { code: string }).code
+          : '';
+      if (errCode === '23505') {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: 'You have already reported this photo.',
+            code: 'ALREADY_REPORTED',
+          },
+          { status: 409, headers }
+        );
+      }
+      log.error('failed to insert place photo report', {
+        placeId,
+        photoId: cleanPhotoId,
+        error: serializeError(insertError),
+      });
+      return NextResponse.json(
+        {
+          ok: false,
+          error: 'Could not submit report',
+          code: 'REPORT_FAILED',
+        },
+        { status: 500, headers }
+      );
+    }
+
+    const nextReportCount =
+      (typeof photo.report_count === 'number' &&
+      Number.isFinite(photo.report_count)
+        ? photo.report_count
+        : 0) + 1;
+
+    try {
+      const { error: countError } = await adminClient
+        .schema('rate')
+        .from('place_photos')
+        .update({
+          report_count: nextReportCount,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', cleanPhotoId)
+        .eq('place_id', placeId);
+
+      if (countError) {
+        log.warn('report inserted but report_count increment failed', {
+          placeId,
+          photoId: cleanPhotoId,
+          error: serializeError(countError),
+        });
+      }
+    } catch (countError) {
+      log.warn('report inserted but report_count increment threw error', {
+        placeId,
+        photoId: cleanPhotoId,
+        error: serializeError(countError),
+      });
+    }
+
+    return NextResponse.json(
+      {
+        ok: true,
+        data: {
+          reported: true,
+          photo_id: cleanPhotoId,
+          reason,
+          report_count: nextReportCount,
+        },
       },
-    },
-    { status: 201, headers }
-  );
+      { status: 201, headers }
+    );
+  } catch (error) {
+    log.error('unexpected error reporting place photo', {
+      placeId: placeId || undefined,
+      photoId: cleanPhotoId || undefined,
+      error: serializeError(error),
+    });
+    return NextResponse.json(
+      { ok: false, error: 'Internal server error', code: 'INTERNAL_ERROR' },
+      { status: 500, headers }
+    );
+  }
 }

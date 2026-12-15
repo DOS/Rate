@@ -1,6 +1,5 @@
 import type { Metadata } from 'next';
 import JsonLd from '@/components/seo/JsonLd';
-import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import { slimDealRadarForDealsPage, withDealRow } from '@/lib/hero-products';
@@ -21,6 +20,7 @@ import {
   buildBreadcrumbListNode,
   buildOgTruthCardImage,
   buildSummaryItemListNode,
+  cleanJsonLdText,
   defaultOpenGraph,
   defaultTwitterCard,
 } from '@/lib/seo';
@@ -220,9 +220,9 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
   const { locale } = await params;
   setRequestLocale(locale);
   const lang = normalizeRateLocale(locale);
-  const initialUrlState = parseDealsUrlParams(
-    searchParams ? await searchParams : undefined
-  );
+  const resolvedSearch = searchParams ? await searchParams : undefined;
+  const initialUrlState = parseDealsUrlParams(resolvedSearch);
+  const isNoIndexView = Boolean(catalogRobotsMetadata(resolvedSearch, []));
   const [
     t,
     tNav,
@@ -258,46 +258,87 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
   );
   const dealRadar = mergeDealRadarResponses(baseDealRadar, categoryDealRadar);
 
-  const breadcrumbNode = buildBreadcrumbListNode([
-    { name: tNav('home'), item: SITE_URL },
-    { name: t('pageTitle'), item: `${SITE_URL}/deals` },
-  ]);
+  let dealsStructuredData: Record<string, unknown> | null = null;
+  if (!isNoIndexView) {
+    const canonicalUrl = `${SITE_URL}/deals`;
+    const itemListId = `${canonicalUrl}#itemlist`;
+    const breadcrumbNode = buildBreadcrumbListNode([
+      { name: tNav('home'), item: SITE_URL },
+      { name: t('pageTitle'), item: canonicalUrl },
+    ]);
 
-  const seenDealUrls = new Set<string>();
-  const genuineDealItems: { name: string; url: string }[] = [];
-  for (const deal of dealRadar?.genuineDeals ?? []) {
-    const radarHref = resolveRadarProductHref(deal);
-    const resolvedHref =
-      radarHref !== '/deals'
-        ? radarHref
-        : deal.productSlug
-          ? getMasterProductHref({
-              slug: deal.itemSlug || deal.productSlug,
-              metadata: { category_slug: deal.categorySlug },
-            })
-          : '/deals';
-    if (!resolvedHref || resolvedHref === '/deals') continue;
-    const url = absoluteUrl(resolvedHref);
-    if (seenDealUrls.has(url)) continue;
-    seenDealUrls.add(url);
-    genuineDealItems.push({
-      name: localizedDealProductName(deal, lang),
-      url,
-    });
-    if (genuineDealItems.length >= 15) break;
+    const seenDealUrls = new Set<string>();
+    const genuineDealItems: { name: string; url: string }[] = [];
+    for (const deal of dealRadar?.genuineDeals ?? []) {
+      const radarHref = resolveRadarProductHref(deal);
+      const resolvedHref =
+        radarHref !== '/deals'
+          ? radarHref
+          : deal.productSlug
+            ? getMasterProductHref({
+                slug: deal.itemSlug || deal.productSlug,
+                metadata: { category_slug: deal.categorySlug },
+              })
+            : '/deals';
+      if (
+        !resolvedHref ||
+        resolvedHref === '/deals' ||
+        !/^\/[^/?#]+\/[^/?#]+/.test(resolvedHref)
+      ) {
+        continue;
+      }
+      const url = absoluteUrl(resolvedHref);
+      if (seenDealUrls.has(url)) continue;
+      seenDealUrls.add(url);
+      genuineDealItems.push({
+        name: localizedDealProductName(deal, lang),
+        url,
+      });
+      if (genuineDealItems.length >= 15) break;
+    }
+
+    const dealsItemListNode =
+      genuineDealItems.length > 0
+        ? buildSummaryItemListNode({
+            name: t('pageTitle'),
+            description: t('pageSubtitle'),
+            items: genuineDealItems,
+            maxItems: 15,
+          })
+        : null;
+    const hasGenuineDeals = Boolean(
+      dealsItemListNode && dealsItemListNode.numberOfItems > 0
+    );
+
+    const collectionName =
+      cleanJsonLdText(t('metaTitle'), 200) ||
+      cleanJsonLdText(t('pageTitle'), 200);
+    const collectionDescription =
+      cleanJsonLdText(t('metaDescription'), 500) ||
+      cleanJsonLdText(t('pageSubtitle'), 500);
+    const collectionPageNode = {
+      '@type': 'CollectionPage' as const,
+      '@id': `${canonicalUrl}#webpage`,
+      url: canonicalUrl,
+      ...(collectionName ? { name: collectionName } : {}),
+      ...(collectionDescription ? { description: collectionDescription } : {}),
+      inLanguage: lang,
+      isPartOf: { '@id': `${SITE_URL}/#website` },
+      publisher: { '@id': `${SITE_URL}/#organization` },
+      ...(hasGenuineDeals ? { mainEntity: { '@id': itemListId } } : {}),
+    };
+
+    dealsStructuredData = {
+      '@context': 'https://schema.org',
+      '@graph': [
+        ...(breadcrumbNode ? [breadcrumbNode] : []),
+        collectionPageNode,
+        ...(hasGenuineDeals && dealsItemListNode
+          ? [{ '@id': itemListId, ...dealsItemListNode }]
+          : []),
+      ],
+    };
   }
-
-  const dealsItemListNode = buildSummaryItemListNode({
-    name: t('pageTitle'),
-    description: t('pageSubtitle'),
-    items: genuineDealItems,
-    maxItems: 15,
-  });
-
-  const dealsStructuredData = {
-    '@context': 'https://schema.org',
-    '@graph': [...(breadcrumbNode ? [breadcrumbNode] : []), dealsItemListNode],
-  };
 
   const dealProducts = products.map((p) =>
     withDealRow(
@@ -315,15 +356,7 @@ export default async function DealsPage({ params, searchParams }: PageProps) {
         mainClassName="bg-canvas"
         populatedCategorySlugs={populatedCategorySlugs}
       >
-        <StaticPageJsonLd
-          locale={locale}
-          type="CollectionPage"
-          path="/deals"
-          namespace="deals"
-          titleKey="metaTitle"
-          descriptionKey="metaDescription"
-        />
-        <JsonLd data={dealsStructuredData} />
+        {dealsStructuredData && <JsonLd data={dealsStructuredData} />}
         <section className="bg-canvas py-[24px]!">
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
             <Card className="rate-scoreboard-dark rate-surface-dark mb-[20px] p-[16px] sm:p-[20px]">

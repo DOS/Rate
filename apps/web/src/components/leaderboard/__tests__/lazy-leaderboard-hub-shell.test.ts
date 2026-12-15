@@ -991,7 +991,9 @@ describe('LazyLeaderboardHubShell & LeaderboardHubSsrFacade (DOS/Rate#4054)', ()
     }
   });
 
-  it('preloads on hover/pointerdown, skips navigation links, captures interactions, and replays cleanly after commit', async () => {
+  it('preloads on hover/pointerdown, skips navigation links, captures interactions, and replays cleanly after commit', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.after(() => t.mock.timers.reset());
     const facadeTree = buildFakeHubTree(true);
 
     // Control detection skips links and passive text, resolves all 5 interactive control kinds.
@@ -1099,7 +1101,7 @@ describe('LazyLeaderboardHubShell & LeaderboardHubSsrFacade (DOS/Rate#4054)', ()
       liveTree1.container as unknown as HTMLElement,
       pending
     );
-    await new Promise((r) => setTimeout(r, 10));
+    t.mock.timers.runAll();
     assert.equal(liveTree1.pickerTriggerBtn.clickCount, 1);
     assert.equal(
       liveTree1.pickerTriggerBtn.focusCount,
@@ -1161,7 +1163,7 @@ describe('LazyLeaderboardHubShell & LeaderboardHubSsrFacade (DOS/Rate#4054)', ()
       liveTree3.container as unknown as HTMLElement,
       pending
     );
-    await new Promise((r) => setTimeout(r, 10));
+    t.mock.timers.runAll();
     assert.equal(
       liveTree3.searchInput.value,
       '',
@@ -1179,7 +1181,7 @@ describe('LazyLeaderboardHubShell & LeaderboardHubSsrFacade (DOS/Rate#4054)', ()
       liveTree4.container as unknown as HTMLElement,
       pending
     );
-    await new Promise((r) => setTimeout(r, 10));
+    t.mock.timers.runAll();
     assert.equal(liveTree4.quickSmartphonesBtn.clickCount, 1);
     cancel4();
 
@@ -1216,7 +1218,9 @@ describe('LazyLeaderboardHubShell & LeaderboardHubSsrFacade (DOS/Rate#4054)', ()
     stop();
   });
 
-  it('clears stale category/picker intents when user switches to search, supports paste & inline-hub, and guards Space/focusout/hostile slugs', async () => {
+  it('clears stale category/picker intents when user switches to search, supports paste & inline-hub, and guards Space/focusout/hostile slugs', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.after(() => t.mock.timers.reset());
     const origWindow = globalThis.window;
     const origDocument = globalThis.document;
     const windowListeners = new Map<string, Set<EventListener>>();
@@ -1344,7 +1348,7 @@ describe('LazyLeaderboardHubShell & LeaderboardHubSsrFacade (DOS/Rate#4054)', ()
         liveInlineHub.container as unknown as HTMLElement,
         pending
       );
-      await new Promise((r) => setTimeout(r, 10));
+      t.mock.timers.runAll();
       assert.equal(liveInlineHub.inlineHubBtn.clickCount, 1);
       cancelInline();
 
@@ -1403,7 +1407,7 @@ describe('LazyLeaderboardHubShell & LeaderboardHubSsrFacade (DOS/Rate#4054)', ()
       emitWindow('keyup', { key: ' ' });
       // Guard stays active synchronously until click or next macrotask.
       assert.deepEqual(activationStates, [true]);
-      await new Promise((r) => setTimeout(r, 10));
+      t.mock.timers.runAll();
       assert.deepEqual(activationStates, [true, false]);
 
       // pointerdown -> pointercancel and pointerup-without-click release activation guard cleanly.
@@ -1416,7 +1420,7 @@ describe('LazyLeaderboardHubShell & LeaderboardHubSsrFacade (DOS/Rate#4054)', ()
       facadeTree.container.dispatch('pointerdown', facadeTree.pickerTriggerBtn);
       emitWindow('pointerup');
       assert.deepEqual(activationStates, [true]);
-      await new Promise((r) => setTimeout(r, 10));
+      t.mock.timers.runAll();
       assert.deepEqual(activationStates, [true, false]);
 
       stop();
@@ -1450,7 +1454,7 @@ describe('LazyLeaderboardHubShell & LeaderboardHubSsrFacade (DOS/Rate#4054)', ()
         liveHostile.container as unknown as HTMLElement,
         hostilePending
       );
-      await new Promise((r) => setTimeout(r, 10));
+      t.mock.timers.runAll();
       assert.equal(liveHostile.hubOpenLaptopsBtn.clickCount, 0);
       assert.equal(liveHostile.quickSmartphonesBtn.clickCount, 0);
       cancelHostile();

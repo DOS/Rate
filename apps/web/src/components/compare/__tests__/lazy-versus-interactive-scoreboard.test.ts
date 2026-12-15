@@ -764,7 +764,9 @@ describe('facade interaction capture and replay', () => {
     });
   });
 
-  it('holds mount during pointerdown and replays captured preset, sliders, swap, and export clicks once', async () => {
+  it('holds mount during pointerdown and replays captured preset, sliders, swap, and export clicks once', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.after(() => t.mock.timers.reset());
     const listeners = new Map<string, Set<EventListener>>();
     const clicks: string[] = [];
     const focuses: string[] = [];
@@ -881,7 +883,7 @@ describe('facade interaction capture and replay', () => {
     assert.equal(pending.toggleSwap, false);
     assert.equal(pending.exportAction, null);
 
-    await new Promise((r) => setTimeout(r, 25));
+    t.mock.timers.runAll();
     assert.deepEqual(clicks, [
       'swap',
       'preset-gaming',
@@ -894,7 +896,7 @@ describe('facade interaction capture and replay', () => {
       fakeContainer,
       pending
     );
-    await new Promise((r) => setTimeout(r, 15));
+    t.mock.timers.runAll();
     assert.deepEqual(clicks, [
       'swap',
       'preset-gaming',

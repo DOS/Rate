@@ -888,7 +888,9 @@ describe('LazyReviewerProfileClient code-splitting, SSR facade, and containment 
     assert.equal(toolbarHandlers.size, 0);
   });
 
-  it('replays pending search, sort, filter, review actions, claim form, and focus safely on commit', async () => {
+  it('replays pending search, sort, filter, review actions, claim form, and focus safely on commit', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.after(() => t.mock.timers.reset());
     let searchVal = '';
     let sortVal = 'newest';
     let emailVal = '';
@@ -1044,7 +1046,7 @@ describe('LazyReviewerProfileClient code-splitting, SSR facade, and containment 
       );
       assert.equal(emailVal, 'editor@rtings.com');
       assert.deepEqual(events, ['email:input']);
-      await new Promise((resolve) => setTimeout(resolve, 15));
+      t.mock.timers.runAll();
       assert.deepEqual(events, ['email:input', 'click:claim-submit']);
       cleanup2();
 
