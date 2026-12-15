@@ -17,6 +17,28 @@ import { authenticateRateRequest } from '@/server/rate/request-auth';
 
 const log = createLogger('api.merchants.bait-report');
 
+// DOS/Rate#4098: every exported handler runs inside a top-level try/catch so an
+// unexpected throw (header building, params, auth, body read or DB client)
+// returns a sanitized 500 with `Cache-Control: private, no-store`, never a raw
+// error message or a cacheable framework error page.
+const FALLBACK_NO_STORE_HEADERS: Readonly<Record<string, string>> =
+  Object.freeze({
+    'Cache-Control': 'private, no-store',
+    Vary: 'Origin',
+  });
+
+function ensurePrivateNoStore<T extends Response>(response: T): T {
+  response.headers.set('Cache-Control', 'private, no-store');
+  return response;
+}
+
+function internalErrorResponse(): NextResponse {
+  return NextResponse.json(
+    { ok: false, error: 'Internal server error', code: 'INTERNAL_ERROR' },
+    { status: 500, headers: { ...FALLBACK_NO_STORE_HEADERS } }
+  );
+}
+
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CHROME_EXTENSION_ORIGIN_RE = /^chrome-extension:\/\/[a-p]{32}$/;
@@ -280,7 +302,25 @@ function sanitizeReportRow(raw: unknown): MerchantBaitReportRow | null {
   };
 }
 
-export async function OPTIONS(request: NextRequest) {
+/**
+ * Resolves and validates the `[id]` route param without ever throwing: a
+ * rejected, missing or malformed `context.params` yields null (400
+ * INVALID_MERCHANT_ID) instead of an unhandled rejection (DOS/Rate#4098).
+ */
+async function resolveMerchantIdParam(
+  context: { params: Promise<{ id: string }> } | undefined
+): Promise<string | null> {
+  try {
+    const resolved: unknown = await context?.params;
+    const raw = safeReadOwnField(resolved, 'id');
+    const merchantId = typeof raw === 'string' ? sanitizeText(raw) : '';
+    return UUID_REGEX.test(merchantId) ? merchantId : null;
+  } catch {
+    return null;
+  }
+}
+
+async function handleOptions(request: NextRequest) {
   const { headers, origin, originAllowed } = buildResponseHeaders(request);
   if (origin !== null && !originAllowed) {
     return new NextResponse(null, { status: 403, headers });
@@ -288,7 +328,7 @@ export async function OPTIONS(request: NextRequest) {
   return new NextResponse(null, { status: 204, headers });
 }
 
-export async function GET(
+async function handleGet(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -319,10 +359,8 @@ export async function GET(
     }
   }
 
-  const params = await context.params;
-  const merchantId =
-    typeof params?.id === 'string' ? sanitizeText(params.id) : '';
-  if (!UUID_REGEX.test(merchantId)) {
+  const merchantId = await resolveMerchantIdParam(context);
+  if (merchantId === null) {
     return NextResponse.json(
       { ok: false, error: 'Invalid merchant ID', code: 'INVALID_MERCHANT_ID' },
       { status: 400, headers }
@@ -412,7 +450,7 @@ export async function GET(
   }
 }
 
-export async function POST(
+async function handlePost(
   request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -443,10 +481,8 @@ export async function POST(
     }
   }
 
-  const params = await context.params;
-  const merchantId =
-    typeof params?.id === 'string' ? sanitizeText(params.id) : '';
-  if (!UUID_REGEX.test(merchantId)) {
+  const merchantId = await resolveMerchantIdParam(context);
+  if (merchantId === null) {
     return NextResponse.json(
       { ok: false, error: 'Invalid merchant ID', code: 'INVALID_MERCHANT_ID' },
       { status: 400, headers }
@@ -858,5 +894,44 @@ export async function POST(
       { ok: false, error: 'Failed to save merchant bait report' },
       { status: 500, headers }
     );
+  }
+}
+
+export async function OPTIONS(request: NextRequest) {
+  try {
+    return ensurePrivateNoStore(await handleOptions(request));
+  } catch (error) {
+    log.error('unexpected error handling merchant bait report OPTIONS', {
+      error: serializeError(error),
+    });
+    return internalErrorResponse();
+  }
+}
+
+export async function GET(
+  request: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  try {
+    return ensurePrivateNoStore(await handleGet(request, context));
+  } catch (error) {
+    log.error('unexpected error handling merchant bait report GET', {
+      error: serializeError(error),
+    });
+    return internalErrorResponse();
+  }
+}
+
+export async function POST(
+  request: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  try {
+    return ensurePrivateNoStore(await handlePost(request, context));
+  } catch (error) {
+    log.error('unexpected error handling merchant bait report POST', {
+      error: serializeError(error),
+    });
+    return internalErrorResponse();
   }
 }
