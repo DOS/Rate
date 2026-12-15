@@ -167,6 +167,7 @@ function main(): void {
       'APP_ENV',
       'APP_PUBLIC_URL',
       'NEXT_OUTPUT',
+      'NEXT_PUBLIC_GA_MEASUREMENT_ID',
       'NEXT_PUBLIC_REVALIDATE',
       'NEXT_PUBLIC_SENTRY_DSN',
       'NEXT_PUBLIC_SUPABASE_ANON_KEY',
