@@ -1140,7 +1140,8 @@ function main() {
         'nested @context must not appear in @graph nodes'
       );
     }
-    const listNode = withListingsDoc['@graph'][3] as Record<string, unknown>;
+    const listNode = withListingsDoc['@graph'][3];
+    assert.ok(listNode && listNode['@type'] === 'ItemList');
     assert.equal(listNode['@type'], 'ItemList');
     assert.equal(
       listNode['@id'],
@@ -1184,10 +1185,8 @@ function main() {
     listings: twentyMerchantListings,
   });
   assert.equal(cappedMerchantDoc['@graph'].length, 4);
-  const cappedListNode = cappedMerchantDoc['@graph'][3] as {
-    numberOfItems: number;
-    itemListElement: Array<{ position: number; name: string; url: string }>;
-  };
+  const cappedListNode = cappedMerchantDoc['@graph'][3];
+  assert.ok(cappedListNode && cappedListNode['@type'] === 'ItemList');
   assert.equal(cappedListNode.numberOfItems, 15);
   assert.equal(cappedListNode.itemListElement.length, 15);
   assert.equal(cappedListNode.itemListElement[0]?.position, 1);
