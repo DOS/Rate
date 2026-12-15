@@ -415,6 +415,80 @@ export function observeCompareBeforePrintMount(
   };
 }
 
+const STICKY_SCROLL_TRIGGER_BOTTOM_PX = 160;
+
+/**
+ * Upgrades to `CompareWorkspace` when the visitor scrolls down past the
+ * comparison matrix header (`table thead`) so `CompareStickyHeader` can
+ * activate cleanly without loading `CompareWorkspace` at `y = 0`.
+ */
+export function observeCompareScrollStickyMount(
+  container: HTMLElement | null,
+  onMount: () => void
+): () => void {
+  if (
+    !container ||
+    typeof window === 'undefined' ||
+    typeof window.addEventListener !== 'function'
+  ) {
+    return () => {};
+  }
+
+  let triggered = false;
+  const check = () => {
+    if (triggered || container.isConnected === false) return;
+    try {
+      const scrollY =
+        typeof window.scrollY === 'number' && Number.isFinite(window.scrollY)
+          ? window.scrollY
+          : 0;
+      if (scrollY <= 0) return;
+      if (typeof container.querySelector !== 'function') return;
+      const thead = container.querySelector('table thead');
+      if (!thead || typeof thead.getBoundingClientRect !== 'function') return;
+      const rect = thead.getBoundingClientRect();
+      if (
+        rect &&
+        typeof rect.bottom === 'number' &&
+        Number.isFinite(rect.bottom) &&
+        rect.bottom <= STICKY_SCROLL_TRIGGER_BOTTOM_PX
+      ) {
+        triggered = true;
+        onMount();
+      }
+    } catch {
+      // Ignore layout-read errors in non-standard environments.
+    }
+  };
+
+  check();
+  if (triggered) {
+    return () => {};
+  }
+
+  let attached = false;
+  try {
+    window.addEventListener('scroll', check, { passive: true });
+    attached = true;
+  } catch {
+    return () => {};
+  }
+
+  return () => {
+    if (
+      attached &&
+      typeof window !== 'undefined' &&
+      typeof window.removeEventListener === 'function'
+    ) {
+      try {
+        window.removeEventListener('scroll', check);
+      } catch {
+        // Ignore cleanup errors.
+      }
+    }
+  };
+}
+
 export type CompareHubFacadeControlDescriptor =
   | { readonly kind: 'search' }
   | { readonly kind: 'category-picker' }
@@ -1034,7 +1108,8 @@ export function observeCompareHubFacadeInteraction(
         control.kind === 'category-picker' ||
         control.kind === 'add-product' ||
         control.kind === 'replace-slot' ||
-        control.kind === 'weight-sliders'
+        control.kind === 'weight-sliders' ||
+        control.kind === 'spec-collapse'
           ? null
           : control;
       shouldTriggerMount = true;
@@ -1195,6 +1270,19 @@ function clickElement(el: Element | null | undefined): void {
   const clickable = el as HTMLElement;
   if (typeof clickable.click === 'function') {
     clickable.click();
+  }
+}
+
+function focusWithoutScroll(el: HTMLElement): void {
+  if (typeof el.focus !== 'function') return;
+  try {
+    el.focus({ preventScroll: true });
+  } catch {
+    try {
+      el.focus();
+    } catch {
+      // Ignore focus errors in unsupported environments.
+    }
   }
 }
 
@@ -1449,7 +1537,7 @@ export function replayPendingCompareHubInteraction(
         snapshot.focusControl
       );
       if (targetEl && typeof targetEl.focus === 'function') {
-        targetEl.focus();
+        focusWithoutScroll(targetEl);
         if (
           snapshot.focusControl.kind === 'search' &&
           snapshot.selectionStart !== null &&
@@ -1531,7 +1619,15 @@ export function LazyCompareHubWorkspace({
   children,
   ...workspaceProps
 }: LazyCompareHubWorkspaceProps) {
-  const [shouldMount, setShouldMount] = useState(false);
+  const hasNonDefaultInitial = hasNonDefaultCompareHubProps(workspaceProps);
+  const canRestoreTray =
+    workspaceProps.hasExplicitSlugs !== true &&
+    workspaceProps.hasExplicitEmpty !== true;
+  // Deep-link visits (`?slugs=...`, `?empty=1`, non-default layout/weights)
+  // mount `InnerCompareWorkspace` directly on both server and client so there
+  // is zero post-load facade-to-workspace DOM swap; canonical `/compare` stays
+  // on `CompareHubSsrFacade` with 0 B eager `CompareWorkspace` JS.
+  const [shouldMount, setShouldMount] = useState(hasNonDefaultInitial);
   const [hasCommitted, setHasCommitted] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const isMountedRef = useRef(true);
@@ -1597,14 +1693,9 @@ export function LazyCompareHubWorkspace({
     [commitMount]
   );
 
-  const hasNonDefaultInitial = hasNonDefaultCompareHubProps(workspaceProps);
-  const canRestoreTray =
-    workspaceProps.hasExplicitSlugs !== true &&
-    workspaceProps.hasExplicitEmpty !== true;
-
-  // Immediately hydrate when `/compare` loads with active query params,
-  // explicit deep-link props, or a saved localStorage Compare Tray so deep
-  // links and returning tray sessions become interactive without a click.
+  // Immediately hydrate when `/compare` loads with active query params or a
+  // saved localStorage Compare Tray so deep links and returning tray sessions
+  // become interactive without a click.
   useEffect(() => {
     if (shouldMount) return;
     if (
@@ -1616,14 +1707,20 @@ export function LazyCompareHubWorkspace({
     }
   }, [shouldMount, hasNonDefaultInitial, canRestoreTray, requestMount]);
 
-  // Upgrade on browser back/forward into deep-linked URLs and before print.
+  // Upgrade on browser back/forward into deep-linked URLs, before print, and
+  // when scrolling past the matrix header so CompareStickyHeader activates.
   useEffect(() => {
     if (shouldMount) return;
     const stopPopState = observeComparePopStateMount(requestMount);
     const stopBeforePrint = observeCompareBeforePrintMount(requestMount);
+    const stopScrollSticky = observeCompareScrollStickyMount(
+      containerRef.current,
+      requestMount
+    );
     return () => {
       stopPopState();
       stopBeforePrint();
+      stopScrollSticky();
     };
   }, [shouldMount, requestMount]);
 

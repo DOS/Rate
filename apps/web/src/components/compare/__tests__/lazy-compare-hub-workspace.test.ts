@@ -22,6 +22,7 @@ import LazyCompareHubWorkspace, {
   observeCompareBeforePrintMount,
   observeCompareHubFacadeInteraction,
   observeComparePopStateMount,
+  observeCompareScrollStickyMount,
   replayPendingCompareHubInteraction,
 } from '../LazyCompareHubWorkspace';
 
@@ -249,9 +250,12 @@ interface MockElement {
   isConnected: boolean;
   clicked: number;
   focused: number;
+  lastFocusOptions: unknown;
+  rectBottom: number;
   dispatchedEvents: string[];
   listeners: Map<string, Set<EventListener>>;
   getAttribute: (name: string) => string | null;
+  getBoundingClientRect: () => { bottom: number };
   closest: (selector: string) => MockElement | null;
   contains: (node: unknown) => boolean;
   querySelector: (selector: string) => MockElement | null;
@@ -261,7 +265,7 @@ interface MockElement {
   dispatch: (type: string, extra?: Record<string, unknown>) => void;
   dispatchEvent: (event: Event) => boolean;
   click: () => void;
-  focus: () => void;
+  focus: (options?: unknown) => void;
   setSelectionRange: (start: number, end: number) => void;
 }
 
@@ -329,10 +333,15 @@ function createMockElement(
     isConnected: true,
     clicked: 0,
     focused: 0,
+    lastFocusOptions: undefined,
+    rectBottom: 500,
     dispatchedEvents: [],
     listeners: new Map(),
     getAttribute(name: string) {
       return Object.hasOwn(el.attrs, name) ? el.attrs[name]! : null;
+    },
+    getBoundingClientRect() {
+      return { bottom: el.rectBottom };
     },
     closest(selector: string) {
       let cur: MockElement | null = el;
@@ -400,8 +409,9 @@ function createMockElement(
         el.checked = !el.checked;
       }
     },
-    focus() {
+    focus(options?: unknown) {
       el.focused += 1;
+      el.lastFocusOptions = options;
     },
     setSelectionRange(start: number, end: number) {
       el.selectionStart = start;
@@ -421,6 +431,7 @@ function withMockWindow<T>(
   initialSearch: string,
   fn: (ctx: {
     setSearch: (s: string) => void;
+    setScrollY: (y: number) => void;
     dispatchWindow: (type: string, extra?: Record<string, unknown>) => void;
     windowListenerCount: (type: string) => number;
     setActiveElement: (el: unknown) => void;
@@ -430,6 +441,7 @@ function withMockWindow<T>(
   const prevWindow = g.window;
   const prevDocument = g.document;
   let search = initialSearch;
+  let scrollY = 0;
   const listeners = new Map<string, Set<EventListener>>();
   const mockBody = createMockElement('body');
   const mockDoc = {
@@ -443,6 +455,9 @@ function withMockWindow<T>(
       get search() {
         return search;
       },
+    },
+    get scrollY() {
+      return scrollY;
     },
     addEventListener(type: string, listener: EventListener) {
       let set = listeners.get(type);
@@ -462,6 +477,9 @@ function withMockWindow<T>(
     return fn({
       setSearch: (s: string) => {
         search = s;
+      },
+      setScrollY: (y: number) => {
+        scrollY = y;
       },
       dispatchWindow: (type: string, extra: Record<string, unknown> = {}) => {
         const set = listeners.get(type);
@@ -1264,6 +1282,7 @@ describe('LazyCompareHubWorkspace & CompareHubSsrFacade (DOS/Rate#4072)', () => 
         desktopFocusPending
       );
       assert.equal(desktopRemove.focused, 1);
+      assert.deepEqual(desktopRemove.lastFocusOptions, { preventScroll: true });
       assert.equal(mobileRemove.focused, 0);
       stopReplay1();
 
@@ -1335,7 +1354,53 @@ describe('LazyCompareHubWorkspace & CompareHubSsrFacade (DOS/Rate#4072)', () => 
       assert.equal(enterPending.focusControl, null);
       assert.equal(mountCount, 2);
 
+      // Clicking compare-spec-collapse-btn does not force scroll-hijacking focus.
+      const specCollapseBtn = appendChild(
+        facadeNode,
+        createMockElement('button', {
+          'data-testid': 'compare-spec-collapse-btn',
+        })
+      );
+      facadeContainer.dispatch('click', { target: specCollapseBtn });
+      assert.deepEqual(enterPending.clickedControl, { kind: 'spec-collapse' });
+      assert.equal(enterPending.focusControl, null);
+
       stopObserver();
+    });
+
+    // Scroll sticky mount upgrades only after scrolling past table thead.
+    withMockWindow('', (win) => {
+      const container = createMockElement('div');
+      const tbl = appendChild(container, createMockElement('table'));
+      const th = appendChild(tbl, createMockElement('thead'));
+      th.rectBottom = 420;
+      let stickyMounts = 0;
+
+      const stopScroll = observeCompareScrollStickyMount(
+        container as unknown as HTMLElement,
+        () => {
+          stickyMounts += 1;
+        }
+      );
+
+      assert.equal(win.windowListenerCount('scroll'), 1);
+      assert.equal(stickyMounts, 0);
+
+      // Scrolling while thead is still well below the sticky threshold stays idle.
+      win.setScrollY(80);
+      th.rectBottom = 340;
+      win.dispatchWindow('scroll');
+      assert.equal(stickyMounts, 0);
+
+      // Scrolling past thead triggers mount once.
+      win.setScrollY(500);
+      th.rectBottom = -80;
+      win.dispatchWindow('scroll');
+      win.dispatchWindow('scroll');
+      assert.equal(stickyMounts, 1);
+
+      stopScroll();
+      assert.equal(win.windowListenerCount('scroll'), 0);
     });
   });
 });
