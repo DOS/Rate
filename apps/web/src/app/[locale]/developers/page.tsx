@@ -1,7 +1,6 @@
 import '@/app/style/responsive-table.css';
 import type { Metadata } from 'next';
 import JsonLd from '@/components/seo/JsonLd';
-import StaticPageJsonLd from '@/components/seo/StaticPageJsonLd';
 import {
   defaultTwitterCard,
   developersWebApiJsonLd,
@@ -200,11 +199,12 @@ export default async function DevelopersPage({
 }) {
   const { locale } = await params;
   setRequestLocale(locale);
+  const lang = normalizeRateLocale(locale);
   const [stats, t, tNav] = await Promise.all([
     // Counters are decorative here: show zeros rather than an error page.
     getCachedRatePlatformStats().catch(() => EMPTY_RATE_PLATFORM_STATS),
-    getTranslations({ locale, namespace: 'developers' }),
-    getTranslations({ locale, namespace: 'rate.nav' }),
+    getTranslations({ locale: lang, namespace: 'developers' }),
+    getTranslations({ locale: lang, namespace: 'rate.nav' }),
   ]);
 
   const apiEndpointsSpec = [
@@ -444,17 +444,9 @@ export default async function DevelopersPage({
         locale={locale}
         populatedCategorySlugs={populatedCategorySlugs}
       >
-        <StaticPageJsonLd
-          locale={locale}
-          type="WebPage"
-          path="/developers"
-          namespace="developers"
-          titleKey="seoTitle"
-          descriptionKey="seoDesc"
-        />
         <JsonLd
           data={developersWebApiJsonLd({
-            locale,
+            locale: lang,
             name: buildDevelopersSeoTitle(t('seoTitle')),
             description: buildDevelopersSeoDescription(t('seoDesc')),
             homeLabel: tNav('home'),
