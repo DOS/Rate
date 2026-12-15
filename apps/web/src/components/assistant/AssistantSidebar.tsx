@@ -530,6 +530,339 @@ export interface AssistantSidebarProps {
   readonly initialContext?: AssistantPageContext;
 }
 
+export interface AssistantStreamRefs {
+  readonly abortRef: { current: AbortController | null };
+  readonly sessionIdRef: { current: string | null };
+  readonly activeRunIdRef: { current: string | null };
+}
+
+export function abortAssistantStreamAndInterrupt(
+  refs: AssistantStreamRefs,
+  fetchImpl: typeof fetch | undefined = typeof fetch === 'function'
+    ? fetch
+    : undefined
+): boolean {
+  const controller = refs.abortRef.current;
+  refs.abortRef.current = null;
+  controller?.abort();
+  const sid = refs.sessionIdRef.current;
+  const runId = refs.activeRunIdRef.current;
+  refs.activeRunIdRef.current = null;
+  if (
+    sid &&
+    runId &&
+    SAFE_SESSION_ID_RE.test(sid) &&
+    SAFE_RUN_ID_RE.test(runId) &&
+    !runId.includes('..') &&
+    typeof fetchImpl === 'function'
+  ) {
+    try {
+      void fetchImpl('/api/v1/rate/assistant/interrupt', {
+        method: 'POST',
+        credentials: 'same-origin',
+        redirect: 'error',
+        keepalive: true,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId: sid, runId }),
+      }).catch(() => {
+        // Best-effort interrupt notification.
+      });
+      return true;
+    } catch {
+      // Ignore synchronous fetch errors during teardown.
+    }
+  }
+  return false;
+}
+
+export interface SendAssistantChatMessageOptions {
+  readonly rawText: string;
+  readonly freshContext: AssistantPageContext;
+  readonly abortRef: { current: AbortController | null };
+  readonly sessionIdRef: { current: string | null };
+  readonly activeRunIdRef: { current: string | null };
+  readonly callerTierRef: { current: 'guest' | 'user' | null };
+  readonly persistSessionId: (sid: string | null) => void;
+  readonly setContext: (ctx: AssistantPageContext) => void;
+  readonly setNotice: (notice: AssistantNoticeKind | null) => void;
+  readonly setDraft: (updater: string | ((prev: string) => string)) => void;
+  readonly setStreaming: (streaming: boolean) => void;
+  readonly setMessages: (
+    updater:
+      | AssistantChatMessage[]
+      | ((prev: AssistantChatMessage[]) => AssistantChatMessage[])
+  ) => void;
+  readonly fetchImpl?: typeof fetch;
+}
+
+export async function sendAssistantChatMessage(
+  options: SendAssistantChatMessageOptions
+): Promise<void> {
+  const {
+    rawText,
+    freshContext,
+    abortRef,
+    sessionIdRef,
+    activeRunIdRef,
+    callerTierRef,
+    persistSessionId,
+    setContext,
+    setNotice,
+    setDraft,
+    setStreaming,
+    setMessages,
+    fetchImpl = fetch,
+  } = options;
+
+  const cleaned = sanitizeUserMessage(rawText);
+  if (!cleaned || abortRef.current !== null) return;
+
+  const controller = new AbortController();
+  abortRef.current = controller;
+  activeRunIdRef.current = null;
+  const isStale = () =>
+    controller.signal.aborted || abortRef.current !== controller;
+
+  setContext(freshContext);
+  setNotice(null);
+  setDraft('');
+  setStreaming(true);
+
+  const userMsgId = createClientId('u');
+  const assistantMsgId = createClientId('a');
+  setMessages((prev) =>
+    [
+      ...prev,
+      { id: userMsgId, role: 'user' as const, content: cleaned },
+      { id: assistantMsgId, role: 'assistant' as const, content: '' },
+    ].slice(-MAX_CHAT_MESSAGES)
+  );
+
+  let streamedChars = 0;
+
+  const updateAssistantMessage = (nextText: string) => {
+    if (isStale()) return;
+    streamedChars = nextText.length;
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === assistantMsgId ? { ...m, content: nextText } : m
+      )
+    );
+  };
+
+  const rollbackZeroOutputSend = () => {
+    if (isStale() || streamedChars > 0) return;
+    setMessages((prev) =>
+      prev.filter((m) => m.id !== assistantMsgId && m.id !== userMsgId)
+    );
+    setDraft((prev) => (prev.trim().length > 0 ? prev : cleaned));
+  };
+
+  const createFreshSession = async (): Promise<string | null> => {
+    const sessionRes = await fetchImpl('/api/v1/rate/assistant/sessions', {
+      method: 'POST',
+      credentials: 'same-origin',
+      redirect: 'error',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pageContext: freshContext }),
+      signal: controller.signal,
+    });
+    if (isStale()) return null;
+    if (!sessionRes.ok) {
+      const errBody = await sessionRes.json().catch(() => null);
+      if (isStale()) return null;
+      rollbackZeroOutputSend();
+      setNotice(
+        classifyAssistantHttpError(
+          sessionRes.status,
+          errBody,
+          callerTierRef.current
+        )
+      );
+      return null;
+    }
+    const sessionBody: unknown = await sessionRes.json().catch(() => null);
+    if (isStale()) return null;
+    const createdTier = extractAssistantCallerTier(sessionBody);
+    if (createdTier) {
+      callerTierRef.current = createdTier;
+    }
+    const nextSid = extractAssistantSessionId(sessionBody);
+    if (!nextSid) {
+      rollbackZeroOutputSend();
+      setNotice('generic');
+      return null;
+    }
+    persistSessionId(nextSid);
+    return nextSid;
+  };
+
+  const postAssistantMessage = (targetSid: string) =>
+    fetchImpl('/api/v1/rate/assistant/messages', {
+      method: 'POST',
+      credentials: 'same-origin',
+      redirect: 'error',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+        'Idempotency-Key': createClientId('idem'),
+      },
+      body: JSON.stringify({
+        sessionId: targetSid,
+        message: cleaned,
+        pageContext: freshContext,
+      }),
+      signal: controller.signal,
+    });
+
+  try {
+    let sid = sessionIdRef.current;
+    const usedCachedSession = Boolean(sid);
+    if (!sid) {
+      sid = await createFreshSession();
+      if (!sid || isStale()) return;
+    }
+
+    let msgRes = await postAssistantMessage(sid);
+    if (isStale()) return;
+
+    if (usedCachedSession && (msgRes.status === 403 || msgRes.status === 404)) {
+      try {
+        void msgRes.body?.cancel().catch(() => {});
+      } catch {
+        // Ignore unread response stream cancel errors.
+      }
+      persistSessionId(null);
+      callerTierRef.current = null;
+      sid = await createFreshSession();
+      if (!sid || isStale()) return;
+      msgRes = await postAssistantMessage(sid);
+      if (isStale()) return;
+    }
+
+    if (!msgRes.ok) {
+      const errBody = await msgRes.json().catch(() => null);
+      if (isStale()) return;
+      if (msgRes.status === 404 || msgRes.status === 403) {
+        persistSessionId(null);
+        callerTierRef.current = null;
+      }
+      rollbackZeroOutputSend();
+      setNotice(
+        classifyAssistantHttpError(
+          msgRes.status,
+          errBody,
+          callerTierRef.current
+        )
+      );
+      return;
+    }
+
+    const contentType = (
+      msgRes.headers.get('content-type') ?? ''
+    ).toLowerCase();
+    if (!msgRes.body || contentType.includes('application/json')) {
+      const jsonBody = await msgRes.json().catch(() => null);
+      if (isStale()) return;
+      const replyText = readEventText(jsonBody);
+      if (replyText) {
+        updateAssistantMessage(replyText);
+      } else {
+        rollbackZeroOutputSend();
+        setNotice('generic');
+      }
+      return;
+    }
+
+    const reader = msgRes.body.getReader();
+    const decoder = new TextDecoder();
+    let sseBuffer = '';
+    let reducerState: AssistantStreamReducerState = {
+      content: '',
+      running: true,
+      errorKind: null,
+      runId: null,
+      tier: callerTierRef.current,
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (isStale()) {
+        void reader.cancel().catch(() => {});
+        return;
+      }
+      if (done) break;
+      sseBuffer += decoder.decode(value, { stream: true });
+      const { events, rest } = parseAssistantSseChunk(sseBuffer);
+      sseBuffer = rest;
+      for (const ev of events) {
+        reducerState = reduceAssistantSseEvent(
+          {
+            ...reducerState,
+            tier: callerTierRef.current ?? reducerState.tier,
+          },
+          ev
+        );
+        if (reducerState.runId !== undefined) {
+          activeRunIdRef.current = reducerState.runId;
+        }
+        if (reducerState.content) {
+          updateAssistantMessage(reducerState.content);
+        }
+        if (reducerState.errorKind) {
+          setNotice(reducerState.errorKind);
+        }
+      }
+    }
+
+    sseBuffer += decoder.decode();
+    if (!isStale() && sseBuffer.trim()) {
+      const { events } = parseAssistantSseChunk(`${sseBuffer}\n\n`);
+      for (const ev of events) {
+        reducerState = reduceAssistantSseEvent(
+          {
+            ...reducerState,
+            tier: callerTierRef.current ?? reducerState.tier,
+          },
+          ev
+        );
+        if (reducerState.runId !== undefined) {
+          activeRunIdRef.current = reducerState.runId;
+        }
+        if (reducerState.content) {
+          updateAssistantMessage(reducerState.content);
+        }
+        if (reducerState.errorKind) {
+          setNotice(reducerState.errorKind);
+        }
+      }
+    }
+
+    if (!isStale() && !reducerState.content) {
+      rollbackZeroOutputSend();
+      if (!reducerState.errorKind) {
+        setNotice('generic');
+      }
+    }
+  } catch (err: unknown) {
+    const isAbort =
+      controller.signal.aborted ||
+      abortRef.current !== controller ||
+      (err instanceof Error && err.name === 'AbortError') ||
+      (isPlainRecord(err) && readSafeOwnProp(err, 'name') === 'AbortError');
+    if (!isAbort) {
+      rollbackZeroOutputSend();
+      setNotice('generic');
+    }
+  } finally {
+    if (abortRef.current === controller) {
+      abortRef.current = null;
+      activeRunIdRef.current = null;
+      setStreaming(false);
+    }
+  }
+}
+
 export default function AssistantSidebar({
   onClose,
   initialContext,
@@ -680,12 +1013,18 @@ export default function AssistantSidebar({
     return subscribeCompareTray(refresh);
   }, [pathname, locale, initialContext]);
 
+  const abortActiveStreamAndInterrupt = useCallback(() => {
+    abortAssistantStreamAndInterrupt({
+      abortRef,
+      sessionIdRef,
+      activeRunIdRef,
+    });
+  }, []);
+
   const handleClose = useCallback(() => {
-    abortRef.current?.abort();
-    abortRef.current = null;
-    activeRunIdRef.current = null;
+    abortActiveStreamAndInterrupt();
     onClose();
-  }, [onClose]);
+  }, [abortActiveStreamAndInterrupt, onClose]);
 
   // Mobile (< 1024px) overlay drawer focus trap and background inerting.
   // Declared before the unmount focus-restoration effect so `restore()` removes
@@ -736,11 +1075,10 @@ export default function AssistantSidebar({
       // Ignore focus errors in headless environments.
     }
     return () => {
-      abortRef.current?.abort();
-      abortRef.current = null;
+      abortActiveStreamAndInterrupt();
       restoreTriggerFocus(previousFocusRef.current);
     };
-  }, []);
+  }, [abortActiveStreamAndInterrupt]);
 
   // Close cleanly on Escape.
   useEffect(() => {
@@ -766,7 +1104,7 @@ export default function AssistantSidebar({
     }
   }, [messages, streaming, notice]);
 
-  const persistSessionId = (sid: string | null) => {
+  const persistSessionId = useCallback((sid: string | null) => {
     sessionIdRef.current = sid;
     try {
       if (sid) {
@@ -777,36 +1115,18 @@ export default function AssistantSidebar({
     } catch {
       // Ignore storage access errors.
     }
-  };
+  }, []);
 
   const handleStop = useCallback(() => {
-    abortRef.current?.abort();
-    abortRef.current = null;
+    abortActiveStreamAndInterrupt();
     setStreaming(false);
     setMessages((prev) =>
       prev.filter((m) => !(m.role === 'assistant' && m.content.length === 0))
     );
-    const sid = sessionIdRef.current;
-    const runId = activeRunIdRef.current;
-    activeRunIdRef.current = null;
-    if (sid && runId) {
-      void fetch('/api/v1/rate/assistant/interrupt', {
-        method: 'POST',
-        credentials: 'same-origin',
-        redirect: 'error',
-        keepalive: true,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionId: sid, runId }),
-      }).catch(() => {
-        // Best-effort interrupt notification.
-      });
-    }
-  }, []);
+  }, [abortActiveStreamAndInterrupt]);
 
   const handleNewChat = useCallback(() => {
-    abortRef.current?.abort();
-    abortRef.current = null;
-    activeRunIdRef.current = null;
+    abortActiveStreamAndInterrupt();
     setStreaming(false);
     setMessages([]);
     setNotice(null);
@@ -816,233 +1136,28 @@ export default function AssistantSidebar({
     } catch {
       // Ignore focus errors.
     }
-  }, []);
+  }, [abortActiveStreamAndInterrupt, persistSessionId]);
 
   const sendMessage = useCallback(
     async (rawText: string) => {
-      const cleaned = sanitizeUserMessage(rawText);
-      if (!cleaned || abortRef.current !== null) return;
-
-      const controller = new AbortController();
-      abortRef.current = controller;
-      activeRunIdRef.current = null;
-      const isStale = () =>
-        controller.signal.aborted || abortRef.current !== controller;
-
       const freshContext =
         initialContext ?? extractAssistantPageContext(undefined, locale);
-      setContext(freshContext);
-      setNotice(null);
-      setDraft('');
-      setStreaming(true);
-
-      const userMsgId = createClientId('u');
-      const assistantMsgId = createClientId('a');
-      setMessages((prev) =>
-        [
-          ...prev,
-          { id: userMsgId, role: 'user' as const, content: cleaned },
-          { id: assistantMsgId, role: 'assistant' as const, content: '' },
-        ].slice(-MAX_CHAT_MESSAGES)
-      );
-
-      const updateAssistantMessage = (nextText: string) => {
-        if (isStale()) return;
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === assistantMsgId ? { ...m, content: nextText } : m
-          )
-        );
-      };
-
-      const dropEmptyAssistantPlaceholder = () => {
-        if (isStale()) return;
-        setMessages((prev) =>
-          prev.filter(
-            (m) => !(m.id === assistantMsgId && m.content.length === 0)
-          )
-        );
-      };
-
-      try {
-        let sid = sessionIdRef.current;
-        if (!sid) {
-          const sessionRes = await fetch('/api/v1/rate/assistant/sessions', {
-            method: 'POST',
-            credentials: 'same-origin',
-            redirect: 'error',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ pageContext: freshContext }),
-            signal: controller.signal,
-          });
-          if (isStale()) return;
-          if (!sessionRes.ok) {
-            const errBody = await sessionRes.json().catch(() => null);
-            if (isStale()) return;
-            dropEmptyAssistantPlaceholder();
-            setNotice(
-              classifyAssistantHttpError(
-                sessionRes.status,
-                errBody,
-                callerTierRef.current
-              )
-            );
-            return;
-          }
-          const sessionBody: unknown = await sessionRes
-            .json()
-            .catch(() => null);
-          if (isStale()) return;
-          const createdTier = extractAssistantCallerTier(sessionBody);
-          if (createdTier) {
-            callerTierRef.current = createdTier;
-          }
-          sid = extractAssistantSessionId(sessionBody);
-          if (!sid) {
-            dropEmptyAssistantPlaceholder();
-            setNotice('generic');
-            return;
-          }
-          persistSessionId(sid);
-        }
-
-        const msgRes = await fetch('/api/v1/rate/assistant/messages', {
-          method: 'POST',
-          credentials: 'same-origin',
-          redirect: 'error',
-          headers: {
-            'Content-Type': 'application/json',
-            Accept: 'text/event-stream',
-            'Idempotency-Key': createClientId('idem'),
-          },
-          body: JSON.stringify({
-            sessionId: sid,
-            message: cleaned,
-            pageContext: freshContext,
-          }),
-          signal: controller.signal,
-        });
-        if (isStale()) return;
-
-        if (!msgRes.ok) {
-          const errBody = await msgRes.json().catch(() => null);
-          if (isStale()) return;
-          if (msgRes.status === 404 || msgRes.status === 403) {
-            persistSessionId(null);
-            callerTierRef.current = null;
-          }
-          dropEmptyAssistantPlaceholder();
-          setNotice(
-            classifyAssistantHttpError(
-              msgRes.status,
-              errBody,
-              callerTierRef.current
-            )
-          );
-          return;
-        }
-
-        const contentType = (
-          msgRes.headers.get('content-type') ?? ''
-        ).toLowerCase();
-        if (!msgRes.body || contentType.includes('application/json')) {
-          const jsonBody = await msgRes.json().catch(() => null);
-          if (isStale()) return;
-          const replyText = readEventText(jsonBody);
-          if (replyText) {
-            updateAssistantMessage(replyText);
-          } else {
-            dropEmptyAssistantPlaceholder();
-            setNotice('generic');
-          }
-          return;
-        }
-
-        const reader = msgRes.body.getReader();
-        const decoder = new TextDecoder();
-        let sseBuffer = '';
-        let reducerState: AssistantStreamReducerState = {
-          content: '',
-          running: true,
-          errorKind: null,
-          runId: null,
-          tier: callerTierRef.current,
-        };
-
-        while (true) {
-          const { value, done } = await reader.read();
-          if (isStale()) {
-            void reader.cancel().catch(() => {});
-            return;
-          }
-          if (done) break;
-          sseBuffer += decoder.decode(value, { stream: true });
-          const { events, rest } = parseAssistantSseChunk(sseBuffer);
-          sseBuffer = rest;
-          for (const ev of events) {
-            reducerState = reduceAssistantSseEvent(
-              {
-                ...reducerState,
-                tier: callerTierRef.current ?? reducerState.tier,
-              },
-              ev
-            );
-            if (reducerState.runId !== undefined) {
-              activeRunIdRef.current = reducerState.runId;
-            }
-            if (reducerState.content) {
-              updateAssistantMessage(reducerState.content);
-            }
-            if (reducerState.errorKind) {
-              setNotice(reducerState.errorKind);
-            }
-          }
-        }
-
-        sseBuffer += decoder.decode();
-        if (!isStale() && sseBuffer.trim()) {
-          const { events } = parseAssistantSseChunk(`${sseBuffer}\n\n`);
-          for (const ev of events) {
-            reducerState = reduceAssistantSseEvent(
-              {
-                ...reducerState,
-                tier: callerTierRef.current ?? reducerState.tier,
-              },
-              ev
-            );
-            if (reducerState.runId !== undefined) {
-              activeRunIdRef.current = reducerState.runId;
-            }
-            if (reducerState.content) {
-              updateAssistantMessage(reducerState.content);
-            }
-            if (reducerState.errorKind) {
-              setNotice(reducerState.errorKind);
-            }
-          }
-        }
-
-        if (!isStale() && !reducerState.content) {
-          dropEmptyAssistantPlaceholder();
-        }
-      } catch (err: unknown) {
-        const isAbort =
-          controller.signal.aborted ||
-          abortRef.current !== controller ||
-          (err instanceof Error && err.name === 'AbortError');
-        if (!isAbort) {
-          dropEmptyAssistantPlaceholder();
-          setNotice('generic');
-        }
-      } finally {
-        if (abortRef.current === controller) {
-          abortRef.current = null;
-          activeRunIdRef.current = null;
-          setStreaming(false);
-        }
-      }
+      await sendAssistantChatMessage({
+        rawText,
+        freshContext,
+        abortRef,
+        sessionIdRef,
+        activeRunIdRef,
+        callerTierRef,
+        persistSessionId,
+        setContext,
+        setNotice,
+        setDraft,
+        setStreaming,
+        setMessages,
+      });
     },
-    [initialContext, locale]
+    [initialContext, locale, persistSessionId]
   );
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
