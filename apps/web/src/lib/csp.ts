@@ -1,3 +1,8 @@
+import {
+  GA_CONNECT_ORIGINS,
+  GA_SCRIPT_ORIGIN,
+  sanitizeGaMeasurementId,
+} from './analytics';
 import { THEME_INIT_SCRIPT_HASH } from './theme';
 
 const MAX_CSP_NONCE_LENGTH = 256;
@@ -184,6 +189,7 @@ function sanitizeCspReportUri(value: unknown): string | null {
 export interface PageMetaCspOptions {
   dev?: boolean;
   preview?: boolean;
+  gaMeasurementId?: string;
 }
 
 export interface CspReportSamplingOptions {
@@ -201,6 +207,8 @@ export interface ContentSecurityPolicyOptions {
   supabaseUrl?: string;
   /** Optional Sentry client DSN; only its http(s) origin is added to `connect-src`. */
   sentryDsn?: string;
+  /** Optional GA4 Measurement ID (`G-XXXXXXXXXX`); enables Google Analytics hosts when valid. */
+  gaMeasurementId?: string;
   report?: boolean;
   scriptHashes?: readonly string[];
   reportUri?: string;
@@ -217,6 +225,7 @@ export interface ContentSecurityPolicyOptions {
 
 export interface InlineScriptPolicyOptions {
   dev?: boolean;
+  gaMeasurementId?: string;
   report?: boolean;
   reportUri?: string;
   reportTo?: string;
@@ -304,7 +313,12 @@ export function buildPageMetaCsp(options: PageMetaCspOptions = {}): string {
     ? safeGetOwn(safeOptions, 'preview') === true
     : false;
   const dev = safeOptions ? safeGetOwn(safeOptions, 'dev') === true : false;
+  const gaEnabled = Boolean(
+    safeOptions &&
+    sanitizeGaMeasurementId(safeGetOwn(safeOptions, 'gaMeasurementId'))
+  );
   const script = ["'self'", "'unsafe-inline'"];
+  if (gaEnabled) script.push(GA_SCRIPT_ORIGIN);
   if (preview) script.push('https://vercel.live');
   if (dev) script.push("'unsafe-eval'");
   return [
@@ -316,10 +330,11 @@ export function buildPageMetaCsp(options: PageMetaCspOptions = {}): string {
   ].join('; ');
 }
 
-/** The page policy for this build: development and preview get their extras. */
+/** The page policy for this build: development, preview, and optional GA4 get their extras. */
 export const PAGE_META_CSP = buildPageMetaCsp({
   dev: readOwnEnv('NODE_ENV') === 'development',
   preview: readOwnEnv('VERCEL_ENV') === 'preview',
+  gaMeasurementId: readOwnEnv('NEXT_PUBLIC_GA_MEASUREMENT_ID'),
 });
 const CSP_REPORT_PATH = '/api/csp-report';
 
@@ -519,6 +534,10 @@ export function buildContentSecurityPolicy(
   const sentry = safeOptions
     ? originOf(safeGetOwn(safeOptions, 'sentryDsn'), { allowUsername: true })
     : null;
+  const gaEnabled = Boolean(
+    safeOptions &&
+    sanitizeGaMeasurementId(safeGetOwn(safeOptions, 'gaMeasurementId'))
+  );
   const connect = ["'self'"];
   const pushUniqueConnect = (entry: string) => {
     if (!connect.includes(entry)) connect.push(entry);
@@ -529,6 +548,11 @@ export function buildContentSecurityPolicy(
   }
   if (sentry) {
     pushUniqueConnect(sentry);
+  }
+  if (gaEnabled) {
+    for (const origin of GA_CONNECT_ORIGINS) {
+      pushUniqueConnect(origin);
+    }
   }
   if (allowVercelToolbar) {
     pushUniqueConnect('https://vercel.live');
@@ -544,6 +568,7 @@ export function buildContentSecurityPolicy(
     // A cached page is rendered once, without a nonce: its inline Next.js flight scripts
     // can only be allowed as a class, and `'strict-dynamic'` would ignore `'unsafe-inline'`.
     script.push("'unsafe-inline'");
+    if (gaEnabled) script.push(GA_SCRIPT_ORIGIN);
     if (allowVercelToolbar) script.push('https://vercel.live');
   } else {
     if (safeNonce) {
@@ -623,6 +648,10 @@ export function buildInlineScriptPolicy(
 ): string {
   const safeOptions = isPlainRecord(options) ? options : null;
   const dev = safeOptions ? safeGetOwn(safeOptions, 'dev') === true : false;
+  const gaEnabled = Boolean(
+    safeOptions &&
+    sanitizeGaMeasurementId(safeGetOwn(safeOptions, 'gaMeasurementId'))
+  );
   const report = safeOptions
     ? safeGetOwn(safeOptions, 'report') !== false
     : true;
@@ -636,6 +665,7 @@ export function buildInlineScriptPolicy(
       : null) ?? CSP_INLINE_REPORT_GROUP;
 
   const script = ["'self'", "'unsafe-inline'"];
+  if (gaEnabled) script.push(GA_SCRIPT_ORIGIN);
   // React Refresh evaluates code in development.
   if (dev) script.push("'unsafe-eval'");
   return [
