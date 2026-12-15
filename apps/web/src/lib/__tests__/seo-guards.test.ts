@@ -322,7 +322,10 @@ describe('seo metadata and json-ld guards (DOS/Rate#3136)', () => {
       assert.equal(summary.numberOfItems, 1);
 
       const merchant = buildMerchantDetailJsonLd(merchantInput);
-      assert.equal(merchant['@graph'].length, 2);
+      assert.equal(merchant['@graph'].length, 3);
+      assert.equal(merchant['@graph'][0]?.['@type'], 'BreadcrumbList');
+      assert.equal(merchant['@graph'][1]?.['@type'], 'ProfilePage');
+      assert.equal(merchant['@graph'][2]?.['@type'], 'OnlineStore');
     } finally {
       for (const key of pollutedKeys) {
         delete (Object.prototype as Record<string, unknown>)[key];
@@ -462,7 +465,7 @@ describe('seo metadata and json-ld guards (DOS/Rate#3136)', () => {
       buildMerchantDetailJsonLd(
         revObj.proxy as unknown as MerchantDetailJsonLdInput
       )['@graph'].length,
-      1
+      2
     );
   });
 

@@ -720,7 +720,7 @@ function main() {
   assert.match(merchantPageSrc, /buildMerchantDetailJsonLd\(/);
   assert.match(
     merchantPageSrc,
-    /buildMerchantDetailJsonLd\(\{[\s\S]*?description:\s*merchantDescription,[\s\S]*?recentReviews:\s*merchant\.recent_reviews/
+    /buildMerchantDetailJsonLd\(\{[\s\S]*?locale,[\s\S]*?description:\s*merchantDescription,[\s\S]*?recentReviews:\s*merchant\.recent_reviews/
   );
 
   // safeExternalHttpUrl (#2714): allow clean http/https external hosts, reject unsafe schemes, creds, localhost/private IPs.
@@ -770,7 +770,7 @@ function main() {
     );
   }
 
-  // buildMerchantDetailJsonLd (#2714): BreadcrumbList + hardened OnlineStore.
+  // buildMerchantDetailJsonLd (#2714, #4118): BreadcrumbList + ProfilePage + hardened OnlineStore.
   const merchantDoc = buildMerchantDetailJsonLd({
     id: 'shopee-anker-official',
     name: '  Anker\u0000 Official Store  ',
@@ -781,7 +781,7 @@ function main() {
     totalReviews: 120,
   });
   assert.equal(merchantDoc['@context'], 'https://schema.org');
-  assert.equal(merchantDoc['@graph'].length, 2);
+  assert.equal(merchantDoc['@graph'].length, 3);
   assert.deepEqual(merchantDoc['@graph'][0], {
     '@type': 'BreadcrumbList',
     itemListElement: [
@@ -801,7 +801,18 @@ function main() {
     ],
   });
   assert.deepEqual(merchantDoc['@graph'][1], {
+    '@type': 'ProfilePage',
+    '@id': `${SITE_URL}/merchants/shopee-anker-official#webpage`,
+    url: `${SITE_URL}/merchants/shopee-anker-official`,
+    name: 'Anker Official Store',
+    inLanguage: 'vi',
+    isPartOf: { '@id': `${SITE_URL}/#website` },
+    publisher: { '@id': `${SITE_URL}/#organization` },
+    mainEntity: { '@id': `${SITE_URL}/merchants/shopee-anker-official#store` },
+  });
+  assert.deepEqual(merchantDoc['@graph'][2], {
     '@type': 'OnlineStore',
+    '@id': `${SITE_URL}/merchants/shopee-anker-official#store`,
     name: 'Anker Official Store',
     url: `${SITE_URL}/merchants/shopee-anker-official`,
     areaServed: 'VN',
@@ -815,11 +826,59 @@ function main() {
     },
   });
 
+  // buildMerchantDetailJsonLd (#4118): ProfilePage inLanguage across vi/en/cs locales and fallback when omitted/invalid.
+  for (const [localeInput, expectedInLanguage] of [
+    ['vi', 'vi'],
+    ['en', 'en'],
+    ['cs', 'cs'],
+    [undefined, 'vi'],
+    [null, 'vi'],
+    ['fr', 'vi'],
+    ['EN', 'vi'],
+  ] as const) {
+    const localeDoc = buildMerchantDetailJsonLd({
+      id: 'tiki-trading',
+      locale: localeInput,
+      name: 'Tiki Trading',
+      description: 'Official Tiki store profile.',
+      homeLabel: 'Home',
+      merchantsLabel: 'Merchants',
+    });
+    const profilePage = localeDoc['@graph'].find(
+      (n) => n['@type'] === 'ProfilePage'
+    ) as Record<string, unknown> | undefined;
+    const onlineStore = localeDoc['@graph'].find(
+      (n) => n['@type'] === 'OnlineStore'
+    ) as Record<string, unknown> | undefined;
+    assert.ok(profilePage);
+    assert.ok(onlineStore);
+    assert.equal(profilePage.inLanguage, expectedInLanguage);
+    assert.equal(
+      profilePage['@id'],
+      `${SITE_URL}/merchants/tiki-trading#webpage`
+    );
+    assert.equal(profilePage.url, `${SITE_URL}/merchants/tiki-trading`);
+    assert.equal(profilePage.name, 'Tiki Trading');
+    assert.equal(profilePage.description, 'Official Tiki store profile.');
+    assert.deepEqual(profilePage.isPartOf, { '@id': `${SITE_URL}/#website` });
+    assert.deepEqual(profilePage.publisher, {
+      '@id': `${SITE_URL}/#organization`,
+    });
+    assert.deepEqual(profilePage.mainEntity, {
+      '@id': `${SITE_URL}/merchants/tiki-trading#store`,
+    });
+    assert.equal(
+      onlineStore['@id'],
+      `${SITE_URL}/merchants/tiki-trading#store`
+    );
+  }
+
   // buildMerchantDetailJsonLd (#2989): areaServed, bounded description, verified 1-5 star reviews,
   // plus prototype-pollution & throwing-getter resilience.
   const longMerchantDesc = `Official store ${'x'.repeat(600)}`;
   const enrichedMerchantInput = {
     id: 'lazada-flagship',
+    locale: 'en',
     name: 'Flagship Store',
     description: `  ${longMerchantDesc}\u0000  `,
     externalUrl: 'https://flagship.vn',
@@ -853,7 +912,14 @@ function main() {
     ],
   };
   const enrichedMerchantDoc = buildMerchantDetailJsonLd(enrichedMerchantInput);
-  const enrichedStore = enrichedMerchantDoc['@graph'][1] as Record<
+  const enrichedProfilePage = enrichedMerchantDoc['@graph'][1] as Record<
+    string,
+    unknown
+  >;
+  assert.equal(enrichedProfilePage['@type'], 'ProfilePage');
+  assert.equal(enrichedProfilePage.inLanguage, 'en');
+  assert.equal((enrichedProfilePage.description as string).length, 500);
+  const enrichedStore = enrichedMerchantDoc['@graph'][2] as Record<
     string,
     unknown
   >;
@@ -882,6 +948,7 @@ function main() {
 
   const protoMerchantInput = Object.assign(
     Object.create({
+      locale: 'cs',
       description: 'Inherited evil description',
       externalUrl: 'https://inherited.example',
       recentReviews: [
@@ -916,7 +983,14 @@ function main() {
   const guardedMerchantDoc = buildMerchantDetailJsonLd(
     protoMerchantInput as never
   );
-  const guardedStore = guardedMerchantDoc['@graph'][1] as Record<
+  const guardedProfilePage = guardedMerchantDoc['@graph'][1] as Record<
+    string,
+    unknown
+  >;
+  assert.equal(guardedProfilePage['@type'], 'ProfilePage');
+  assert.equal(guardedProfilePage.inLanguage, 'vi');
+  assert.equal('description' in guardedProfilePage, false);
+  const guardedStore = guardedMerchantDoc['@graph'][2] as Record<
     string,
     unknown
   >;
@@ -935,11 +1009,15 @@ function main() {
     ratingStar: 5.5,
     totalReviews: 10,
   });
-  const unsafeStoreNode = merchantUnsafeUrlDoc['@graph'][1] as Record<
+  const unsafeStoreNode = merchantUnsafeUrlDoc['@graph'][2] as Record<
     string,
     unknown
   >;
   assert.equal(unsafeStoreNode.url, `${SITE_URL}/merchants/shop%201%2Fid`);
+  assert.equal(
+    unsafeStoreNode['@id'],
+    `${SITE_URL}/merchants/shop%201%2Fid#store`
+  );
   assert.equal('sameAs' in unsafeStoreNode, false);
   assert.equal('aggregateRating' in unsafeStoreNode, false);
 
@@ -963,7 +1041,7 @@ function main() {
       ratingStar,
       totalReviews,
     });
-    const storeNode = doc['@graph'][1] as Record<string, unknown>;
+    const storeNode = doc['@graph'][2] as Record<string, unknown>;
     assert.equal('sameAs' in storeNode, false);
     assert.equal('aggregateRating' in storeNode, false);
   }
