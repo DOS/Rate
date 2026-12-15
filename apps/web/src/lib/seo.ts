@@ -2948,14 +2948,16 @@ export interface CompareVersusWebPageNode {
   readonly inLanguage: SupportedSeoLocale;
   readonly isPartOf: { readonly '@id': string };
   readonly publisher: { readonly '@id': string };
+  readonly breadcrumb: { readonly '@id': string };
   readonly mainEntity?: { readonly '@id': string };
 }
 
 /**
  * Build a Schema.org `WebPage` node for `/compare/[versus]` `@graph`, linking
- * the comparison page to the site `WebSite`, `Organization`, and summary
- * `ItemList` (`#itemlist`) while enforcing canonical cookie-only URLs
- * (`https://rate.vn/...`, never `/en/` or `/cs/`) (DOS/Rate#3748, #1059).
+ * the comparison page to the site `WebSite`, `Organization`, `BreadcrumbList`
+ * (`#breadcrumb`), and summary `ItemList` (`#itemlist`) while enforcing
+ * canonical cookie-only URLs (`https://rate.vn/...`, never `/en/` or `/cs/`)
+ * (DOS/Rate#3748, #1059, #4132).
  */
 export function buildCompareVersusWebPageNode(input: {
   readonly canonicalPath: string;
@@ -2963,6 +2965,7 @@ export function buildCompareVersusWebPageNode(input: {
   readonly description?: string | null;
   readonly locale?: string | null;
   readonly mainEntityId?: string | null;
+  readonly breadcrumbId?: string | null;
 }): CompareVersusWebPageNode {
   const record = isPlainRecord(input) ? input : null;
   const rawLocale = record ? ownProp(record, 'locale') : undefined;
@@ -3024,6 +3027,7 @@ export function buildCompareVersusWebPageNode(input: {
     inLanguage: safeLocale,
     isPartOf: { '@id': `${SITE_URL}/#website` },
     publisher: { '@id': `${SITE_URL}/#organization` },
+    breadcrumb: { '@id': `${canonicalUrl}#breadcrumb` },
     ...(safeMainEntityId ? { mainEntity: { '@id': safeMainEntityId } } : {}),
   };
 }
