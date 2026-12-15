@@ -1349,6 +1349,20 @@ export default async function Home({
     6,
     catSlugById
   );
+  // Desktop Row 1 renders 3 cards in `lg:grid-cols-3`; target the first
+  // renderable thumbnail in 0..2 so fetchPriority="high" is never wasted on a
+  // placeholder card (DOS/Rate#4065). ProductImage drops protocol-relative
+  // `//...` URLs unless an http(s) or root-relative fallback candidate exists.
+  const firstThumbCardIndex = featuredGridProducts
+    .slice(0, 3)
+    .findIndex((item) => {
+      const thumb = productImageUrl(item);
+      return (
+        thumb !== null &&
+        (!thumb.startsWith('//') ||
+          imageCandidates(item.thumbnail, item.images).length > 0)
+      );
+    });
   const homePlaceIds = featuredGridProducts
     .filter(
       (item) =>
@@ -1749,8 +1763,10 @@ export default async function Home({
                           item.thumbnail,
                           item.images
                         ).filter((url) => url !== thumb)}
-                        imageLoading={cardIndex < 2 ? 'eager' : undefined}
-                        fetchPriority={cardIndex === 0 ? 'high' : undefined}
+                        imageLoading={cardIndex < 3 ? 'eager' : undefined}
+                        fetchPriority={
+                          cardIndex === firstThumbCardIndex ? 'high' : undefined
+                        }
                         tags={[
                           ...(homePlaceSummary?.price_tier
                             ? [homePlaceSummary.price_tier]

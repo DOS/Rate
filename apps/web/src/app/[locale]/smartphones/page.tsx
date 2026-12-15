@@ -122,7 +122,7 @@ import {
 } from '@repo/shared-data/rules';
 import ClientMessages from '@/components/providers/ClientMessages';
 import CatalogSortDropdown from '../components/catalog-sort-dropdown';
-import { productImageUrl } from '@/lib/rate-domain-core';
+import { productImageUrl, usableImageUrls } from '@/lib/rate-domain-core';
 import {
   localizeDecimalPoints,
   formatDecimal,
@@ -777,6 +777,18 @@ export async function CategoryCatalogContent({
 
   const hasNextPage = pageRows.length > CATALOG_PAGE_SIZE;
   const products = pageRows.slice(0, CATALOG_PAGE_SIZE);
+  // Desktop Row 1 renders 3 cards in `.rate-catalog-grid`; target the first
+  // renderable thumbnail in 0..2 so fetchPriority="high" is never wasted on a
+  // placeholder card (DOS/Rate#4065). ProductImage drops protocol-relative
+  // `//...` URLs unless an http(s) or root-relative fallback image exists.
+  const firstThumbCardIndex = products.slice(0, 3).findIndex((item) => {
+    const thumb = productImageUrl(item);
+    return (
+      thumb !== null &&
+      (!thumb.startsWith('//') ||
+        usableImageUrls(item.images).some((url) => !url.startsWith('//')))
+    );
+  });
   const placeMasterIds = isPlaceCatalog
     ? products.map((p) => p.id)
     : products.filter((p) => p.entity_type === 'place').map((p) => p.id);
@@ -2152,8 +2164,11 @@ export async function CategoryCatalogContent({
                         imageFallbacks: Array.isArray(item.images)
                           ? item.images
                           : undefined,
-                        imageLoading: cardIndex < 2 ? 'eager' : undefined,
-                        fetchPriority: cardIndex === 0 ? 'high' : undefined,
+                        imageLoading: cardIndex < 3 ? 'eager' : undefined,
+                        fetchPriority:
+                          cardIndex === firstThumbCardIndex
+                            ? 'high'
+                            : undefined,
                         tags,
                         specs: cardSpecs,
                         userScore: effectiveRating,
