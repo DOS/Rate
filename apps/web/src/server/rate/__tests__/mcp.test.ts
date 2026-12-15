@@ -2077,7 +2077,7 @@ async function runMcpTestSuite() {
     serverInfo: { name: string; version: string };
     transport: string;
     url: string;
-    endpoints: { mcp: string; transport: string };
+    endpoints: { mcp: string; aliases?: string[]; transport: string };
     tools: Array<{ name: string; description: string }>;
   };
   assert.match(wkJson.description, /38 categories/);
@@ -2098,8 +2098,12 @@ async function runMcpTestSuite() {
   assert.equal(wkJson.mcpVersion, '2025-06-18');
   assert.equal(wkJson.serverInfo.version, '1.1.0');
   assert.equal(wkJson.transport, 'streamable-http');
-  assert.equal(wkJson.url, 'https://rate.vn/api/mcp');
-  assert.equal(wkJson.endpoints.mcp, 'https://rate.vn/api/mcp');
+  assert.equal(wkJson.url, 'https://mcp.rate.vn');
+  assert.equal(wkJson.endpoints.mcp, 'https://mcp.rate.vn');
+  assert.deepEqual(wkJson.endpoints.aliases, [
+    'https://rate.vn/mcp',
+    'https://rate.vn/api/mcp',
+  ]);
   assert.equal(wkJson.endpoints.transport, 'streamable-http');
   assert.equal(wkJson.tools.length, 16);
   assert.deepEqual(

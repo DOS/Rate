@@ -142,11 +142,31 @@ async function main() {
     );
   }
 
-  // 3. /.well-known/mcp.json exposes llmsFullTxtUrl validated via URL parsing
+  // 3. /.well-known/mcp.json exposes canonical subdomain endpoints, compatible aliases, and llmsFullTxtUrl
   const mcpRes = await getWellKnownMcpJson();
   assert.equal(mcpRes.status, 200);
   const mcpDescriptor = (await mcpRes.json()) as Record<string, unknown>;
-  assert.deepEqual(mcpDescriptor, buildRateWellKnownMcpDescriptor());
+  const baseDescriptor = buildRateWellKnownMcpDescriptor();
+  assert.equal(mcpDescriptor.url, 'https://mcp.rate.vn');
+  assert.deepEqual(mcpDescriptor.endpoints, {
+    mcp: 'https://mcp.rate.vn',
+    aliases: [
+      `${CANONICAL_RATE_ORIGIN}/mcp`,
+      `${CANONICAL_RATE_ORIGIN}/api/mcp`,
+    ],
+    transport: 'streamable-http',
+  });
+  assert.equal(mcpDescriptor.openApiUrl, 'https://api.rate.vn/v1/openapi.json');
+  assert.deepEqual(mcpDescriptor.openApiAliases, [
+    `${CANONICAL_RATE_ORIGIN}/api/v1/rate/openapi.json`,
+  ]);
+  assert.deepEqual(mcpDescriptor.tools, baseDescriptor.tools);
+  assert.deepEqual(mcpDescriptor.resources, baseDescriptor.resources);
+  assert.deepEqual(
+    mcpDescriptor.resourceTemplates,
+    baseDescriptor.resourceTemplates
+  );
+  assert.deepEqual(mcpDescriptor.prompts, baseDescriptor.prompts);
 
   assert.equal(typeof mcpDescriptor.llmsTxtUrl, 'string');
   assert.equal(typeof mcpDescriptor.llmsFullTxtUrl, 'string');
@@ -183,6 +203,7 @@ async function main() {
       '/.well-known/ai-plugin.json',
       '/.well-known/api-catalog',
       '/.well-known/security.txt',
+      '/mcp',
       '/api/mcp',
       '/api/v1/rate/openapi.json',
       '/manifest.webmanifest',

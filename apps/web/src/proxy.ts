@@ -43,6 +43,88 @@ const intlMiddleware = createMiddleware(routing);
 const MAX_PROXY_PATHNAME_LENGTH = 2048;
 const MAX_HOST_HEADER_LENGTH = 255;
 const MAX_FORWARDED_PROTO_LENGTH = 256;
+const SUBDOMAIN_NOINDEX_HEADER = 'noindex, nofollow';
+const MCP_SUBDOMAIN_HOST = 'mcp.rate.vn';
+const API_SUBDOMAIN_HOST = 'api.rate.vn';
+const KNOWN_RATE_HOSTS: ReadonlySet<string> = new Set([
+  'rate.vn',
+  'www.rate.vn',
+  API_SUBDOMAIN_HOST,
+  MCP_SUBDOMAIN_HOST,
+]);
+const MCP_SUBDOMAIN_WELL_KNOWN_PATHS: ReadonlySet<string> = new Set([
+  '/.well-known/mcp.json',
+  '/.well-known/agent-card.json',
+  '/.well-known/ai-plugin.json',
+]);
+const API_SUBDOMAIN_WELL_KNOWN_PATHS: ReadonlySet<string> = new Set([
+  '/.well-known/mcp.json',
+  '/.well-known/agent-card.json',
+  '/.well-known/ai-plugin.json',
+  '/.well-known/api-catalog',
+  '/.well-known/security.txt',
+]);
+const EXACT_RATE_API_SUBPATHS: ReadonlySet<string> = new Set([
+  'admin/businesses',
+  'admin/place-claims',
+  'admin/place-photos',
+  'business',
+  'business/listings',
+  'businesses',
+  'combo-cart',
+  'compare',
+  'deals',
+  'extension/ingest',
+  'extension/lookup',
+  'extension/observation',
+  'extension/submitter',
+  'inspect',
+  'leaderboard',
+  'lookup',
+  'markdown',
+  'merchants',
+  'merchants/directory',
+  'og',
+  'openapi',
+  'openapi.json',
+  'products',
+  'requests',
+  'requests/my-watches',
+  'revalidate',
+  'reviews',
+  'reviews/my-ids',
+  'reviews/my-values',
+  'rewards/summary',
+  'stats',
+  'versus',
+  'watchlist',
+  'watchlist/unsubscribe',
+]);
+const DYNAMIC_RATE_API_PATTERNS: readonly RegExp[] = [
+  /^business\/reviews\/[^/]+\/reply$/,
+  /^businesses\/[^/]+$/,
+  /^chains\/[^/]+\/branches$/,
+  /^item-size\/[^/]+$/,
+  /^merchants\/[^/]+$/,
+  /^merchants\/[^/]+\/bait-report$/,
+  /^places\/[^/]+\/claim$/,
+  /^places\/[^/]+\/google-photos$/,
+  /^places\/[^/]+\/photos$/,
+  /^places\/[^/]+\/photos\/[^/]+$/,
+  /^places\/[^/]+\/photos\/[^/]+\/report$/,
+  /^products\/[^/]+$/,
+  /^products\/[^/]+\/social-link$/,
+  /^requests\/[^/]+\/watch$/,
+  /^reviewers\/[^/]+\/claim$/,
+  /^reviews\/[^/]+$/,
+];
+const MAX_PATH_DECODE_PASSES = 3;
+const API_INDEX_PAYLOAD = {
+  name: 'Rate.vn API',
+  docs: 'https://rate.vn/developers',
+  openapi: 'https://api.rate.vn/v1/openapi.json',
+  mcp: 'https://mcp.rate.vn',
+} as const;
 
 const LOCAL_HOST_RE = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::(\d{1,5}))?$/i;
 const IPV6_HOST_RE = /^\[[0-9a-fA-F:]+\](?::(\d{1,5}))?$/;
@@ -316,6 +398,362 @@ export function sanitizeHostHeader(host: unknown): string | null {
   return host;
 }
 
+/** Validates the first comma-separated entry of x-forwarded-host. */
+export function sanitizeForwardedHostHeader(header: unknown): string | null {
+  if (
+    typeof header !== 'string' ||
+    header.length === 0 ||
+    header.length > MAX_HOST_HEADER_LENGTH
+  ) {
+    return null;
+  }
+  if (hasControlOrLoneSurrogate(header)) {
+    return null;
+  }
+  const tokens = header.split(',');
+  for (const rawToken of tokens) {
+    if (isProtoPollutionKey(rawToken.trim())) {
+      return null;
+    }
+  }
+  return sanitizeHostHeader(tokens[0]!.trim());
+}
+
+/** Extracts a validated lowercase hostname (port stripped) from a host header. */
+export function extractNormalizedHostname(host: unknown): string | null {
+  const sanitized = sanitizeHostHeader(host);
+  if (!sanitized) return null;
+  try {
+    const parsed = new URL(`https://${sanitized}`);
+    const hostname = parsed.hostname.toLowerCase();
+    if (
+      hostname.length === 0 ||
+      hasControlOrLoneSurrogate(hostname) ||
+      isProtoPollutionKey(hostname)
+    ) {
+      return null;
+    }
+    return hostname;
+  } catch {
+    return null;
+  }
+}
+
+function resolveRequestHostInfo(req: NextRequest): {
+  redirectHost: string | null;
+  hostname: string | null;
+} {
+  const sanitizedForwardedHost = sanitizeForwardedHostHeader(
+    req.headers.get('x-forwarded-host')
+  );
+  const sanitizedHeaderHost = sanitizeHostHeader(req.headers.get('host'));
+  const sanitizedNextUrlHost = sanitizeHostHeader(req.nextUrl.host);
+
+  const forwardedHostname = sanitizedForwardedHost
+    ? extractNormalizedHostname(sanitizedForwardedHost)
+    : null;
+  const trustedForwardedHost =
+    sanitizedForwardedHost &&
+    forwardedHostname &&
+    KNOWN_RATE_HOSTS.has(forwardedHostname)
+      ? sanitizedForwardedHost
+      : null;
+  const effectiveHost =
+    trustedForwardedHost ?? sanitizedHeaderHost ?? sanitizedNextUrlHost;
+  const hostname = effectiveHost
+    ? extractNormalizedHostname(effectiveHost)
+    : null;
+
+  return { redirectHost: effectiveHost, hostname };
+}
+
+function isSafeSubdomainPathname(pathname: string): boolean {
+  if (
+    typeof pathname !== 'string' ||
+    pathname.length === 0 ||
+    pathname.length > MAX_PROXY_PATHNAME_LENGTH ||
+    !pathname.startsWith('/') ||
+    pathname.includes('//') ||
+    pathname.includes('\\') ||
+    pathname.includes('?') ||
+    pathname.includes('#') ||
+    hasControlOrLoneSurrogate(pathname)
+  ) {
+    return false;
+  }
+  const segments = pathname.split('/');
+  for (const segment of segments) {
+    if (segment.length === 0) continue;
+    if (segment === '.' || segment === '..' || isProtoPollutionKey(segment)) {
+      return false;
+    }
+    let current = segment;
+    for (let pass = 0; pass < MAX_PATH_DECODE_PASSES; pass += 1) {
+      let decoded: string;
+      try {
+        decoded = decodeURIComponent(current);
+      } catch {
+        return false;
+      }
+      if (
+        decoded === '.' ||
+        decoded === '..' ||
+        decoded.includes('/') ||
+        decoded.includes('\\') ||
+        decoded.includes('?') ||
+        decoded.includes('#') ||
+        hasControlOrLoneSurrogate(decoded) ||
+        isProtoPollutionKey(decoded)
+      ) {
+        return false;
+      }
+      if (decoded === current) {
+        break;
+      }
+      current = decoded;
+      if (pass === MAX_PATH_DECODE_PASSES - 1) {
+        try {
+          if (decodeURIComponent(current) !== current) {
+            return false;
+          }
+        } catch {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+function isKnownRateApiSubpath(subpath: string): boolean {
+  if (EXACT_RATE_API_SUBPATHS.has(subpath)) {
+    return true;
+  }
+  return DYNAMIC_RATE_API_PATTERNS.some((pattern) => pattern.test(subpath));
+}
+
+/** Matches /mcp and /mcp/ alias paths on the main domain. */
+export function isMcpAliasPath(pathname: string): boolean {
+  if (!isSafeSubdomainPathname(pathname)) {
+    return false;
+  }
+  return /^\/mcp\/?$/i.test(pathname);
+}
+
+function isDedicatedSubdomainHost(hostname: string | null): boolean {
+  return hostname === MCP_SUBDOMAIN_HOST || hostname === API_SUBDOMAIN_HOST;
+}
+
+function stripClientCspHeaders(req: NextRequest): void {
+  req.headers.delete('content-security-policy');
+  req.headers.delete('content-security-policy-report-only');
+}
+
+function buildInternalRewriteUrl(req: NextRequest, pathname: string): URL {
+  const rewriteUrl = new URL(pathname, req.nextUrl.origin);
+  rewriteUrl.search = req.nextUrl.search;
+  return rewriteUrl;
+}
+
+function buildSubdomainJsonResponse(
+  method: string,
+  body: Record<string, unknown>,
+  status: number,
+  extraHeaders?: Record<string, string>
+): NextResponse {
+  const headers: Record<string, string> = {
+    'Access-Control-Allow-Origin': '*',
+    'Content-Type': 'application/json; charset=utf-8',
+    'X-Robots-Tag': SUBDOMAIN_NOINDEX_HEADER,
+    'X-Content-Type-Options': 'nosniff',
+    ...extraHeaders,
+  };
+  if (method === 'HEAD') {
+    return new NextResponse(null, { status, headers });
+  }
+  return NextResponse.json(body, { status, headers });
+}
+
+function handleMcpSubdomain(req: NextRequest, pathname: string): NextResponse {
+  const notFound = () =>
+    buildSubdomainJsonResponse(
+      req.method,
+      {
+        error: {
+          code: 'NOT_FOUND',
+          message: 'Use POST https://mcp.rate.vn for MCP JSON-RPC 2.0.',
+        },
+      },
+      404,
+      { 'Cache-Control': 'no-store' }
+    );
+
+  if (!isSafeSubdomainPathname(pathname)) {
+    return notFound();
+  }
+
+  const lowerPath = pathname.toLowerCase();
+  if (
+    lowerPath === '/' ||
+    lowerPath === '/mcp' ||
+    lowerPath === '/mcp/' ||
+    lowerPath === '/api/mcp' ||
+    lowerPath === '/api/mcp/'
+  ) {
+    stripClientCspHeaders(req);
+    const response =
+      pathname === '/api/mcp'
+        ? NextResponse.next({ request: { headers: req.headers } })
+        : NextResponse.rewrite(buildInternalRewriteUrl(req, '/api/mcp'), {
+            request: { headers: req.headers },
+          });
+    response.headers.set('X-Robots-Tag', SUBDOMAIN_NOINDEX_HEADER);
+    return response;
+  }
+
+  if (MCP_SUBDOMAIN_WELL_KNOWN_PATHS.has(lowerPath)) {
+    stripClientCspHeaders(req);
+    const response =
+      pathname === lowerPath
+        ? NextResponse.next({ request: { headers: req.headers } })
+        : NextResponse.rewrite(buildInternalRewriteUrl(req, lowerPath), {
+            request: { headers: req.headers },
+          });
+    response.headers.set('X-Robots-Tag', SUBDOMAIN_NOINDEX_HEADER);
+    return response;
+  }
+
+  return notFound();
+}
+
+function handleApiSubdomain(req: NextRequest, pathname: string): NextResponse {
+  const notFound = () =>
+    buildSubdomainJsonResponse(
+      req.method,
+      {
+        error: {
+          code: 'NOT_FOUND',
+          message:
+            'Unknown Rate.vn API endpoint. See https://api.rate.vn/v1/openapi.json or https://rate.vn/developers.',
+        },
+      },
+      404,
+      { 'Cache-Control': 'no-store' }
+    );
+
+  if (!isSafeSubdomainPathname(pathname)) {
+    return notFound();
+  }
+
+  const lowerPath = pathname.toLowerCase();
+  if (lowerPath === '/') {
+    if (req.method === 'OPTIONS') {
+      return new NextResponse(null, {
+        status: 204,
+        headers: {
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+          'Cache-Control': 'public, max-age=300',
+          'X-Robots-Tag': SUBDOMAIN_NOINDEX_HEADER,
+          'X-Content-Type-Options': 'nosniff',
+        },
+      });
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      return buildSubdomainJsonResponse(
+        req.method,
+        {
+          error: {
+            code: 'METHOD_NOT_ALLOWED',
+            message: 'Use GET https://api.rate.vn for the API index.',
+          },
+        },
+        405,
+        {
+          Allow: 'GET, HEAD, OPTIONS',
+          'Cache-Control': 'no-store',
+        }
+      );
+    }
+    return buildSubdomainJsonResponse(
+      req.method,
+      { ...API_INDEX_PAYLOAD },
+      200,
+      {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+        'Cache-Control': 'public, max-age=300',
+      }
+    );
+  }
+
+  if (
+    lowerPath === '/health' ||
+    lowerPath === '/health/' ||
+    lowerPath === '/api/health' ||
+    lowerPath === '/api/health/'
+  ) {
+    stripClientCspHeaders(req);
+    const response =
+      pathname === '/api/health'
+        ? NextResponse.next({ request: { headers: req.headers } })
+        : NextResponse.rewrite(buildInternalRewriteUrl(req, '/api/health'), {
+            request: { headers: req.headers },
+          });
+    response.headers.set('X-Robots-Tag', SUBDOMAIN_NOINDEX_HEADER);
+    return response;
+  }
+
+  if (API_SUBDOMAIN_WELL_KNOWN_PATHS.has(lowerPath)) {
+    stripClientCspHeaders(req);
+    const response =
+      pathname === lowerPath
+        ? NextResponse.next({ request: { headers: req.headers } })
+        : NextResponse.rewrite(buildInternalRewriteUrl(req, lowerPath), {
+            request: { headers: req.headers },
+          });
+    response.headers.set('X-Robots-Tag', SUBDOMAIN_NOINDEX_HEADER);
+    return response;
+  }
+
+  const v1Match = /^\/v1\/(.+)$/i.exec(pathname);
+  if (v1Match && v1Match[1]) {
+    const v1Subpath = v1Match[1].replace(/\/+$/, '');
+    if (v1Subpath.length === 0 || !isKnownRateApiSubpath(v1Subpath)) {
+      return notFound();
+    }
+    stripClientCspHeaders(req);
+    const response = NextResponse.rewrite(
+      buildInternalRewriteUrl(req, `/api/v1/rate/${v1Subpath}`),
+      {
+        request: { headers: req.headers },
+      }
+    );
+    response.headers.set('X-Robots-Tag', SUBDOMAIN_NOINDEX_HEADER);
+    return response;
+  }
+
+  const apiV1RateMatch = /^\/api\/v1\/rate\/(.+)$/i.exec(pathname);
+  if (apiV1RateMatch && apiV1RateMatch[1]) {
+    const apiSubpath = apiV1RateMatch[1].replace(/\/+$/, '');
+    if (apiSubpath.length === 0 || !isKnownRateApiSubpath(apiSubpath)) {
+      return notFound();
+    }
+    stripClientCspHeaders(req);
+    const canonicalApiPath = `/api/v1/rate/${apiSubpath}`;
+    const response =
+      pathname === canonicalApiPath
+        ? NextResponse.next({ request: { headers: req.headers } })
+        : NextResponse.rewrite(buildInternalRewriteUrl(req, canonicalApiPath), {
+            request: { headers: req.headers },
+          });
+    response.headers.set('X-Robots-Tag', SUBDOMAIN_NOINDEX_HEADER);
+    return response;
+  }
+
+  return notFound();
+}
+
 function sanitizeCookieOptions(
   rawOptions: unknown
 ): Parameters<NextResponse['cookies']['set']>[2] {
@@ -575,10 +1013,7 @@ export function localeProxy(req: NextRequest): NextResponse {
   req.headers.delete(MARKDOWN_COOKIE_LOCALE_HEADER);
 
   const xForwardedProtoHeader = req.headers.get('x-forwarded-proto');
-  const rawHostHeader = req.headers.get('host');
-  const sanitizedHeaderHost = sanitizeHostHeader(rawHostHeader);
-  const effectiveHost =
-    sanitizedHeaderHost ?? sanitizeHostHeader(req.nextUrl.host);
+  const { redirectHost: effectiveHost, hostname } = resolveRequestHostInfo(req);
   const isLocalHost =
     effectiveHost !== null && isLocalHostHeader(effectiveHost);
 
@@ -596,7 +1031,11 @@ export function localeProxy(req: NextRequest): NextResponse {
       const parsedHost = new URL(`https://${effectiveHost}`);
       redirectUrl.hostname = parsedHost.hostname;
       redirectUrl.port = parsedHost.port;
-      return NextResponse.redirect(redirectUrl, 301);
+      const redirectResponse = NextResponse.redirect(redirectUrl, 301);
+      if (isDedicatedSubdomainHost(hostname)) {
+        redirectResponse.headers.set('X-Robots-Tag', SUBDOMAIN_NOINDEX_HEADER);
+      }
+      return redirectResponse;
     } catch {
       return new NextResponse('Bad Request', { status: 400 });
     }
@@ -604,9 +1043,22 @@ export function localeProxy(req: NextRequest): NextResponse {
 
   // Strip any explicit /vi, /en, /cs URL prefix so URLs never contain a locale slug
   const pathname = req.nextUrl.pathname;
+  if (hostname === MCP_SUBDOMAIN_HOST) {
+    return handleMcpSubdomain(req, pathname);
+  }
+  if (hostname === API_SUBDOMAIN_HOST) {
+    return handleApiSubdomain(req, pathname);
+  }
+  if (isMcpAliasPath(pathname)) {
+    stripClientCspHeaders(req);
+    return NextResponse.rewrite(buildInternalRewriteUrl(req, '/api/mcp'), {
+      request: {
+        headers: req.headers,
+      },
+    });
+  }
   if (isDirectNonLocalePath(pathname)) {
-    req.headers.delete('content-security-policy');
-    req.headers.delete('content-security-policy-report-only');
+    stripClientCspHeaders(req);
     return NextResponse.next({
       request: {
         headers: req.headers,
@@ -811,6 +1263,7 @@ export function localeProxy(req: NextRequest): NextResponse {
 }
 
 export async function proxy(req: NextRequest): Promise<NextResponse> {
+  const { hostname } = resolveRequestHostInfo(req);
   const response = localeProxy(req);
   const rewriteTarget = response.headers.get('x-middleware-rewrite');
   const isMarkdownRewrite = Boolean(
@@ -824,8 +1277,10 @@ export async function proxy(req: NextRequest): Promise<NextResponse> {
         ?.toLowerCase()
         .startsWith('text/markdown')
     );
-  // Redirects and stateless API / AI discovery routes skip cookie session refresh.
+  // Redirects, dedicated API/MCP subdomains, /mcp alias, and stateless discovery routes skip cookie session refresh.
   if (
+    isDedicatedSubdomainHost(hostname) ||
+    isMcpAliasPath(req.nextUrl.pathname) ||
     isDirectNonLocalePath(req.nextUrl.pathname) ||
     isMarkdownRewrite ||
     isMarkdownNotFound ||
@@ -843,9 +1298,17 @@ export async function proxy(req: NextRequest): Promise<NextResponse> {
 // nonces (DOS/Rate#1807); next.config.mjs mirrors this in headers() and rewrites().
 // Next.js compiles config.matcher without the /i flag while routes-manifest.json
 // sets caseSensitive: false, so literal prefixes here match both cases explicitly.
+// Dedicated api.rate.vn and mcp.rate.vn subdomains match all paths via a host-scoped
+// rule so dotted/API paths (/v1/openapi.json, /v1/products/nokia-8.1, /.well-known/*,
+// /api/*) and unknown paths are handled cleanly with X-Robots-Tag: noindex, nofollow
+// and JSON 404s before next.config.mjs HTML not-found rewrites (DOS/Rate#4091).
 export const config = {
   matcher: [
     '/',
     '/((?!_[nN][eE][xX][tT]|_[vV][eE][rR][cC][eE][lL]|[aA][pP][iI]|[mM][oO][nN][iI][tT][oO][rR][iI][nN][gG]|[sS][iI][tT][eE][mM][aA][pP]|(?!(?:(?:[cC][sS]|[eE][nN]|[vV][iI])/)?(?:[mM][eE][rR][cC][hH][aA][nN][tT][sS]|[cC][oO][mM][pP][aA][rR][eE]|[sS][mM][aA][rR][tT][pP][hH][oO][nN][eE][sS]|[lL][aA][pP][tT][oO][pP][sS]|[tT][aA][bB][lL][eE][tT][sS]|[sS][mM][aA][rR][tT][wW][aA][tT][cC][hH][eE][sS]|[eE][aA][rR][bB][uU][dD][sS]|[tT][vV][sS]|[aA][iI][rR]-[cC][oO][nN][dD][iI][tT][iI][oO][nN][eE][rR][sS]|[rR][eE][fF][rR][iI][gG][eE][rR][aA][tT][oO][rR][sS]|[wW][aA][sS][hH][iI][nN][gG]-[mM][aA][cC][hH][iI][nN][eE][sS]|[aA][iI][rR]-[pP][uU][rR][iI][fF][iI][eE][rR][sS]|[bB][aA][nN][kK]-[sS][aA][vV][iI][nN][gG][sS]|[iI][nN][tT][eE][rR][nN][eE][tT]-[tT][eE][lL][eE][cC][oO][mM]|[sS][uU][pP][pP][lL][eE][mM][eE][nN][tT][sS]|[cC][oO][sS][mM][eE][tT][iI][cC][sS]|[mM][oO][tT][hH][eE][rR]-[bB][aA][bB][yY]|[rR][eE][sS][tT][aA][uU][rR][aA][nN][tT][sS]|[cC][aA][fF][eE][sS]|[hH][oO][tT][eE][lL][sS]|[hH][oO][mM][eE][sS][tT][aA][yY][sS]|[dD][eE][nN][tT][aA][lL]-[cC][lL][iI][nN][iI][cC][sS]|[gG][yY][mM][sS]-[fF][iI][tT][nN][eE][sS][sS]|[sS][pP][aA][sS]-[aA][eE][sS][tT][hH][eE][tT][iI][cC][sS]|[eE][nN][gG][lL][iI][sS][hH]-[cC][eE][nN][tT][eE][rR][sS]|[cC][rR][eE][dD][iI][tT]-[cC][aA][rR][dD][sS]|[mM][oO][nN][iI][tT][oO][rR][sS]|[cC][aA][mM][eE][rR][aA][sS]|[vV][pP][sS]-[hH][oO][sS][tT][iI][nN][gG]|[rR][eE][aA][lL]-[eE][sS][tT][aA][tT][eE]-[pP][rR][oO][jJ][eE][cC][tT][sS]|[rR][eE][aA][lL]-[eE][sS][tT][aA][tT][eE]-[dD][eE][vV][eE][lL][oO][pP][eE][rR][sS]|[rR][eE][aA][lL]-[eE][sS][tT][aA][tT][eE]-[cC][oO][nN][tT][rR][aA][cC][tT][oO][rR][sS]|[pP][rR][oO][pP][eE][rR][tT][yY]-[mM][aA][nN][aA][gG][eE][mM][eE][nN][tT]|[cC][hH][aA][iI][nN][sS]|[bB][aA][nN][kK][sS]|[bB][aA][nN][kK]-[bB][rR][aA][nN][cC][hH][eE][sS]|[hH][oO][sS][tT][iI][nN][gG]-[pP][rR][oO][vV][iI][dD][eE][rR][sS]|[tT][eE][lL][eE][cC][oO][mM]-[pP][rR][oO][vV][iI][dD][eE][rR][sS]|[hH][oO][sS][pP][iI][tT][aA][lL][sS]-[cC][lL][iI][nN][iI][cC][sS]|[sS][cC][hH][oO][oO][lL][sS])/[a-zA-Z0-9][a-zA-Z0-9_-]*(?:[.][a-zA-Z0-9_-]+)*/?$)[^.]*\\..*).*)',
+    {
+      source: '/:path*',
+      has: [{ type: 'host', value: '(?:api|mcp)\\.rate\\.vn' }],
+    },
   ],
 };

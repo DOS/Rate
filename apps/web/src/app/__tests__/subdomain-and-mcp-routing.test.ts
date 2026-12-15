@@ -1,0 +1,780 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+
+// Next's build-time matcher compiler reads AsyncLocalStorage from globalThis.
+Object.assign(globalThis, { AsyncLocalStorage });
+
+process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://abc.supabase.co';
+
+async function main() {
+  const { NextRequest } = await import('next/server');
+  const { getMiddlewareMatchers } = (await import(
+    'next/dist/build/analysis/get-page-static-info' as string
+  )) as {
+    getMiddlewareMatchers: (
+      matchers: Array<
+        | string
+        | {
+            source: string;
+            has?: Array<{ type: string; key?: string; value?: string }>;
+          }
+      >,
+      options: { i18n?: undefined }
+    ) => Array<{
+      regexp: string;
+      originalSource: string;
+      has?: Array<{ type: string; key?: string; value?: string }>;
+    }>;
+  };
+
+  const {
+    config: proxyConfig,
+    extractNormalizedHostname,
+    isMcpAliasPath,
+    localeProxy,
+    proxy,
+    sanitizeForwardedHostHeader,
+  } = await import('../../proxy');
+  const { default: robots } = await import('../robots');
+
+  const compiledMatchers = getMiddlewareMatchers(proxyConfig.matcher, {
+    i18n: undefined,
+  }).map((m) => ({
+    regex: new RegExp(m.regexp),
+    has: m.has,
+  }));
+
+  const matchesProxy = (pathname: string, host = 'rate.vn'): boolean => {
+    const normalizedHost = host.split(':', 1)[0]!.toLowerCase();
+    return compiledMatchers.some(({ regex, has }) => {
+      if (!regex.test(pathname)) return false;
+      if (!has || has.length === 0) return true;
+      return has.every((condition) => {
+        if (condition.type !== 'host' || !condition.value) return false;
+        return new RegExp(`^${condition.value}$`).test(normalizedHost);
+      });
+    });
+  };
+
+  const makeReq = (
+    url: string,
+    options?: {
+      method?: string;
+      headers?: Record<string, string>;
+    }
+  ) =>
+    new NextRequest(url, {
+      method: options?.method ?? 'GET',
+      headers: {
+        'x-forwarded-proto': 'https',
+        ...options?.headers,
+      },
+    });
+
+  // 1. Host header parsing, normalization, and validation guards
+  assert.equal(sanitizeForwardedHostHeader('api.rate.vn'), 'api.rate.vn');
+  assert.equal(
+    sanitizeForwardedHostHeader('MCP.RATE.VN:443, edge.internal'),
+    'MCP.RATE.VN:443'
+  );
+  assert.equal(sanitizeForwardedHostHeader(''), null);
+  assert.equal(sanitizeForwardedHostHeader(null), null);
+  assert.equal(
+    sanitizeForwardedHostHeader('api.rate.vn\r\nX-Injected: 1'),
+    null
+  );
+  assert.equal(sanitizeForwardedHostHeader('api.rate.vn\u0000'), null);
+  assert.equal(sanitizeForwardedHostHeader('api.rate.vn\uD800'), null);
+  assert.equal(sanitizeForwardedHostHeader('__proto__, api.rate.vn'), null);
+  assert.equal(sanitizeForwardedHostHeader('api.rate.vn, constructor'), null);
+  assert.equal(sanitizeForwardedHostHeader('api.rate.vn/evil'), null);
+  assert.equal(sanitizeForwardedHostHeader('user@api.rate.vn'), null);
+
+  assert.equal(extractNormalizedHostname('API.RATE.VN'), 'api.rate.vn');
+  assert.equal(extractNormalizedHostname('mcp.rate.vn:443'), 'mcp.rate.vn');
+  assert.equal(extractNormalizedHostname('rate.vn:8443'), 'rate.vn');
+  assert.equal(
+    extractNormalizedHostname('api.rate.vn.evil.com'),
+    'api.rate.vn.evil.com'
+  );
+  assert.equal(extractNormalizedHostname('api.rate.vn:99999'), null);
+  assert.equal(extractNormalizedHostname('bad host'), null);
+  assert.equal(extractNormalizedHostname('prototype'), null);
+
+  assert.equal(isMcpAliasPath('/mcp'), true);
+  assert.equal(isMcpAliasPath('/mcp/'), true);
+  assert.equal(isMcpAliasPath('/MCP'), true);
+  assert.equal(isMcpAliasPath('/MCP/'), true);
+  assert.equal(isMcpAliasPath('/mcp/extra'), false);
+  assert.equal(isMcpAliasPath('/api/mcp'), false);
+  assert.equal(isMcpAliasPath('/mcp/../admin'), false);
+  assert.equal(isMcpAliasPath('/mcp%2f..'), false);
+  assert.equal(isMcpAliasPath('/mcp\u0000'), false);
+
+  // 2. Compiled proxy matcher covers subdomains (including dotted paths) without widening rate.vn
+  for (const host of ['api.rate.vn', 'mcp.rate.vn', 'API.RATE.VN:443']) {
+    for (const p of [
+      '/',
+      '/mcp',
+      '/mcp/',
+      '/api/mcp',
+      '/health',
+      '/api/health',
+      '/v1/openapi.json',
+      '/v1/products/nokia-8.1',
+      '/v1/merchants/anker.vn',
+      '/api/v1/rate/openapi.json',
+      '/.well-known/mcp.json',
+      '/.well-known/agent-card.json',
+      '/.well-known/ai-plugin.json',
+      '/.well-known/api-catalog',
+      '/.well-known/security.txt',
+      '/foo.png',
+      '/robots.txt',
+      '/sitemap.xml',
+      '/smartphones',
+    ]) {
+      assert.equal(
+        matchesProxy(p, host),
+        true,
+        `${host}${p} must enter proxy.ts`
+      );
+    }
+  }
+  assert.equal(matchesProxy('/mcp', 'rate.vn'), true);
+  assert.equal(matchesProxy('/mcp/', 'rate.vn'), true);
+  assert.equal(matchesProxy('/api/mcp', 'rate.vn'), false);
+  assert.equal(matchesProxy('/foo.png', 'rate.vn'), false);
+  assert.equal(matchesProxy('/sitemap.xml', 'rate.vn'), false);
+  assert.equal(matchesProxy('/foo.png', 'api.rate.vn.evil.com'), false);
+
+  // 3. Main domain rate.vn/mcp and rate.vn/mcp/ alias behavior
+  for (const path of ['/mcp', '/mcp/', '/MCP']) {
+    for (const method of ['POST', 'GET', 'OPTIONS', 'DELETE']) {
+      const req = makeReq(`https://rate.vn${path}?session=abc`, {
+        method,
+        headers: {
+          host: 'rate.vn',
+          accept: 'application/json, text/event-stream',
+          'content-security-policy': "default-src 'none'",
+          'content-security-policy-report-only': "default-src 'none'",
+          cookie: 'sb-abc-auth-token=stale-session-cookie',
+        },
+      });
+      const res = localeProxy(req);
+      assert.equal(
+        res.status,
+        200,
+        `${method} rate.vn${path} must rewrite cleanly`
+      );
+      assert.equal(
+        res.headers.get('x-middleware-rewrite'),
+        'https://rate.vn/api/mcp?session=abc',
+        `${method} rate.vn${path} must rewrite internally to /api/mcp preserving query`
+      );
+      assert.equal(
+        res.headers.get('location'),
+        null,
+        `${method} rate.vn${path} must not trigger locale redirect`
+      );
+      assert.equal(
+        res.headers.get('set-cookie'),
+        null,
+        `${method} rate.vn${path} must not set locale or session cookies`
+      );
+      assert.equal(
+        res.headers.get('x-robots-tag'),
+        null,
+        'main domain /mcp alias must not force noindex'
+      );
+      assert.equal(
+        req.headers.get('content-security-policy'),
+        null,
+        'client CSP header must be stripped on /mcp alias'
+      );
+    }
+  }
+
+  // proxy() must skip refreshSupabaseSession for /mcp alias and dedicated subdomains
+  // even when a Supabase auth cookie is present and no network is available.
+  {
+    const prevFetch = globalThis.fetch;
+    let fetchCalls = 0;
+    globalThis.fetch = (async () => {
+      fetchCalls += 1;
+      throw new Error(
+        'fetch should not be called for /mcp or dedicated subdomains'
+      );
+    }) as typeof fetch;
+    try {
+      for (const req of [
+        makeReq('https://rate.vn/mcp', {
+          method: 'POST',
+          headers: {
+            host: 'rate.vn',
+            cookie: 'sb-abc-auth-token=fake-token',
+          },
+        }),
+        makeReq('https://mcp.rate.vn/', {
+          method: 'POST',
+          headers: {
+            host: 'mcp.rate.vn',
+            cookie: 'sb-abc-auth-token=fake-token',
+          },
+        }),
+        makeReq('https://api.rate.vn/v1/products', {
+          method: 'GET',
+          headers: {
+            host: 'api.rate.vn',
+            cookie: 'sb-abc-auth-token=fake-token',
+          },
+        }),
+      ]) {
+        const res = await proxy(req);
+        assert.equal(res.status, 200);
+        assert.equal(res.headers.get('set-cookie'), null);
+      }
+      assert.equal(
+        fetchCalls,
+        0,
+        'Supabase session refresh must never run on /mcp alias, mcp.rate.vn, or api.rate.vn'
+      );
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  }
+
+  // 4. robots.ts allows /mcp alongside /api/mcp in production
+  {
+    const prevVercelEnv = process.env.VERCEL_ENV;
+    try {
+      process.env.VERCEL_ENV = 'production';
+      const prodRobots = robots();
+      assert.ok(Array.isArray(prodRobots.rules));
+      for (const rule of prodRobots.rules) {
+        const allowList = Array.isArray(rule.allow)
+          ? rule.allow
+          : rule.allow
+            ? [rule.allow]
+            : [];
+        assert.ok(
+          allowList.includes('/mcp'),
+          `robots.ts must allow /mcp for ${String(rule.userAgent)}`
+        );
+        assert.ok(
+          allowList.includes('/api/mcp'),
+          `robots.ts must continue allowing /api/mcp for ${String(rule.userAgent)}`
+        );
+      }
+    } finally {
+      if (prevVercelEnv === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = prevVercelEnv;
+    }
+  }
+
+  // 5. mcp.rate.vn dedicated subdomain routing
+  for (const [hostHeader, fwdHost] of [
+    ['mcp.rate.vn', undefined],
+    ['MCP.RATE.VN:443', undefined],
+    ['rate.vn', 'mcp.rate.vn'],
+    ['internal.vercel.app', 'mcp.rate.vn, edge.vercel.internal'],
+  ] as const) {
+    const baseHeaders: Record<string, string> = { host: hostHeader };
+    if (fwdHost) baseHeaders['x-forwarded-host'] = fwdHost;
+
+    for (const mcpPath of ['/', '/mcp', '/mcp/', '/api/mcp/']) {
+      const res = localeProxy(
+        makeReq(`https://mcp.rate.vn${mcpPath}?foo=1`, {
+          method: 'POST',
+          headers: baseHeaders,
+        })
+      );
+      assert.equal(res.status, 200, `mcp.rate.vn${mcpPath} must succeed`);
+      assert.equal(
+        res.headers.get('x-middleware-rewrite'),
+        'https://mcp.rate.vn/api/mcp?foo=1',
+        `mcp.rate.vn${mcpPath} must rewrite internally to /api/mcp`
+      );
+      assert.equal(
+        res.headers.get('x-robots-tag'),
+        'noindex, nofollow',
+        `mcp.rate.vn${mcpPath} must send X-Robots-Tag: noindex, nofollow`
+      );
+    }
+
+    // Exact /api/mcp passes through directly with noindex
+    {
+      const res = localeProxy(
+        makeReq('https://mcp.rate.vn/api/mcp?foo=1', {
+          method: 'POST',
+          headers: baseHeaders,
+        })
+      );
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get('x-middleware-next'), '1');
+      assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
+    }
+
+    for (const wkPath of [
+      '/.well-known/mcp.json',
+      '/.well-known/agent-card.json',
+      '/.well-known/ai-plugin.json',
+    ]) {
+      const res = localeProxy(
+        makeReq(`https://mcp.rate.vn${wkPath}`, {
+          method: 'GET',
+          headers: baseHeaders,
+        })
+      );
+      assert.equal(res.status, 200, `mcp.rate.vn${wkPath} must pass through`);
+      assert.equal(
+        res.headers.get('x-middleware-next'),
+        '1',
+        `mcp.rate.vn${wkPath} must pass through via NextResponse.next()`
+      );
+      assert.equal(
+        res.headers.get('x-robots-tag'),
+        'noindex, nofollow',
+        `mcp.rate.vn${wkPath} must send X-Robots-Tag: noindex, nofollow`
+      );
+    }
+  }
+
+  // Case-insensitive well-known path on mcp.rate.vn rewrites to canonical lowercase
+  {
+    const res = localeProxy(
+      makeReq('https://mcp.rate.vn/.WELL-KNOWN/MCP.JSON', {
+        headers: { host: 'mcp.rate.vn' },
+      })
+    );
+    assert.equal(
+      res.headers.get('x-middleware-rewrite'),
+      'https://mcp.rate.vn/.well-known/mcp.json'
+    );
+    assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
+  }
+
+  // Non-MCP paths on mcp.rate.vn MUST return JSON 404 (never HTML)
+  for (const blockedPath of [
+    '/smartphones',
+    '/vi/smartphones',
+    '/developers',
+    '/v1/products',
+    '/v1/openapi.json',
+    '/api/v1/rate/products',
+    '/health',
+    '/.well-known/security.txt',
+    '/.well-known/api-catalog',
+    '/robots.txt',
+    '/sitemap.xml',
+    '/foo.png',
+    '/mcp/extra',
+    '/mcp/%2e%2e/admin',
+  ]) {
+    const res = localeProxy(
+      makeReq(`https://mcp.rate.vn${blockedPath}`, {
+        method: 'GET',
+        headers: { host: 'mcp.rate.vn' },
+      })
+    );
+    assert.equal(res.status, 404, `mcp.rate.vn${blockedPath} must return 404`);
+    assert.equal(
+      res.headers.get('content-type'),
+      'application/json; charset=utf-8',
+      `mcp.rate.vn${blockedPath} must return JSON`
+    );
+    assert.equal(res.headers.get('access-control-allow-origin'), '*');
+    assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    const body = (await res.json()) as {
+      error: { code: string; message: string };
+    };
+    assert.equal(body.error.code, 'NOT_FOUND');
+    assert.equal(
+      body.error.message,
+      'Use POST https://mcp.rate.vn for MCP JSON-RPC 2.0.'
+    );
+  }
+
+  // HEAD 404 on mcp.rate.vn returns empty body
+  {
+    const res = localeProxy(
+      makeReq('https://mcp.rate.vn/smartphones', {
+        method: 'HEAD',
+        headers: { host: 'mcp.rate.vn' },
+      })
+    );
+    assert.equal(res.status, 404);
+    assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.equal(await res.text(), '');
+  }
+
+  // 6. api.rate.vn dedicated subdomain routing
+  // 6a. GET / compact JSON index
+  for (const [hostHeader, fwdHost] of [
+    ['api.rate.vn', undefined],
+    ['API.RATE.VN:443', undefined],
+    ['rate.vn', 'api.rate.vn'],
+  ] as const) {
+    const headers: Record<string, string> = { host: hostHeader };
+    if (fwdHost) headers['x-forwarded-host'] = fwdHost;
+
+    const indexRes = localeProxy(
+      makeReq('https://api.rate.vn/', { method: 'GET', headers })
+    );
+    assert.equal(indexRes.status, 200);
+    assert.equal(
+      indexRes.headers.get('content-type'),
+      'application/json; charset=utf-8'
+    );
+    assert.equal(indexRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+    assert.equal(indexRes.headers.get('cache-control'), 'public, max-age=300');
+    assert.equal(indexRes.headers.get('access-control-allow-origin'), '*');
+    assert.equal(indexRes.headers.get('x-content-type-options'), 'nosniff');
+    assert.deepEqual(await indexRes.json(), {
+      name: 'Rate.vn API',
+      docs: 'https://rate.vn/developers',
+      openapi: 'https://api.rate.vn/v1/openapi.json',
+      mcp: 'https://mcp.rate.vn',
+    });
+  }
+
+  // 6b. HEAD, OPTIONS, POST on api.rate.vn/
+  {
+    const headRes = localeProxy(
+      makeReq('https://api.rate.vn/', {
+        method: 'HEAD',
+        headers: { host: 'api.rate.vn' },
+      })
+    );
+    assert.equal(headRes.status, 200);
+    assert.equal(headRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+    assert.equal(headRes.headers.get('cache-control'), 'public, max-age=300');
+    assert.equal(await headRes.text(), '');
+
+    const optionsRes = localeProxy(
+      makeReq('https://api.rate.vn/', {
+        method: 'OPTIONS',
+        headers: { host: 'api.rate.vn' },
+      })
+    );
+    assert.equal(optionsRes.status, 204);
+    assert.equal(optionsRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+    assert.equal(optionsRes.headers.get('access-control-allow-origin'), '*');
+
+    const postRes = localeProxy(
+      makeReq('https://api.rate.vn/', {
+        method: 'POST',
+        headers: { host: 'api.rate.vn' },
+      })
+    );
+    assert.equal(postRes.status, 405);
+    assert.equal(postRes.headers.get('allow'), 'GET, HEAD, OPTIONS');
+    assert.equal(postRes.headers.get('access-control-allow-origin'), '*');
+    assert.equal(postRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+    assert.equal(postRes.headers.get('cache-control'), 'no-store');
+    const postJson = (await postRes.json()) as { error: { code: string } };
+    assert.equal(postJson.error.code, 'METHOD_NOT_ALLOWED');
+  }
+
+  // 6c. /v1/... rewrites internally to /api/v1/rate/... preserving query params & dotted slugs
+  for (const [src, expected] of [
+    ['/v1/openapi.json', '/api/v1/rate/openapi.json'],
+    ['/v1/products', '/api/v1/rate/products'],
+    ['/v1/products/', '/api/v1/rate/products'],
+    ['/v1/products/nokia-8.1', '/api/v1/rate/products/nokia-8.1'],
+    ['/v1/merchants/anker.vn', '/api/v1/rate/merchants/anker.vn'],
+    [
+      '/v1/deals?cat=smartphones&limit=10',
+      '/api/v1/rate/deals?cat=smartphones&limit=10',
+    ],
+    ['/V1/stats', '/api/v1/rate/stats'],
+  ] as const) {
+    const res = localeProxy(
+      makeReq(`https://api.rate.vn${src}`, {
+        method: 'GET',
+        headers: { host: 'api.rate.vn' },
+      })
+    );
+    assert.equal(res.status, 200, `api.rate.vn${src} must rewrite`);
+    assert.equal(
+      res.headers.get('x-middleware-rewrite'),
+      `https://api.rate.vn${expected}`,
+      `api.rate.vn${src} must rewrite to ${expected}`
+    );
+    assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
+  }
+
+  // 6c-bis. Every real route file under apps/web/src/app/api/v1/rate/ must be accepted on api.rate.vn/v1/...
+  {
+    const apiRateDir = path.join(__dirname, '../api/v1/rate');
+    const discoveredSubpaths: string[] = [];
+    const walk = (dir: string, prefix: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          walk(
+            path.join(dir, entry.name),
+            prefix ? `${prefix}/${entry.name}` : entry.name
+          );
+        } else if (entry.name === 'route.ts') {
+          discoveredSubpaths.push(prefix);
+        }
+      }
+    };
+    walk(apiRateDir, '');
+    assert.ok(
+      discoveredSubpaths.length >= 40,
+      `expected >= 40 /api/v1/rate routes on disk, found ${discoveredSubpaths.length}`
+    );
+    for (const templateSubpath of discoveredSubpaths) {
+      const sampleSubpath = templateSubpath.replace(
+        /\[[^\]]+\]/g,
+        'sample-id.v1'
+      );
+      const res = localeProxy(
+        makeReq(`https://api.rate.vn/v1/${sampleSubpath}`, {
+          headers: { host: 'api.rate.vn' },
+        })
+      );
+      assert.equal(
+        res.status,
+        200,
+        `api.rate.vn/v1/${sampleSubpath} (from ${templateSubpath}) must rewrite, not 404`
+      );
+      assert.equal(
+        res.headers.get('x-middleware-rewrite'),
+        `https://api.rate.vn/api/v1/rate/${sampleSubpath}`
+      );
+      assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
+    }
+  }
+
+  // 6d. /api/v1/rate/..., /health, and /.well-known/* on api.rate.vn
+  for (const passPath of [
+    '/api/v1/rate/products?q=iphone',
+    '/api/v1/rate/openapi.json',
+    '/api/health',
+    '/.well-known/mcp.json',
+    '/.well-known/agent-card.json',
+    '/.well-known/ai-plugin.json',
+    '/.well-known/api-catalog',
+    '/.well-known/security.txt',
+  ]) {
+    const res = localeProxy(
+      makeReq(`https://api.rate.vn${passPath}`, {
+        headers: { host: 'api.rate.vn' },
+      })
+    );
+    assert.equal(res.status, 200, `api.rate.vn${passPath} must pass through`);
+    assert.equal(res.headers.get('x-middleware-next'), '1');
+    assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
+  }
+
+  for (const healthAlias of [
+    '/health',
+    '/health/',
+    '/api/health/',
+    '/HEALTH',
+  ]) {
+    const res = localeProxy(
+      makeReq(`https://api.rate.vn${healthAlias}`, {
+        headers: { host: 'api.rate.vn' },
+      })
+    );
+    assert.equal(
+      res.status,
+      200,
+      `api.rate.vn${healthAlias} must rewrite to /api/health`
+    );
+    assert.equal(
+      res.headers.get('x-middleware-rewrite'),
+      'https://api.rate.vn/api/health'
+    );
+    assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
+  }
+
+  // 6e. Non-API paths, unknown /v1/* routes, and encoded traversal payloads on api.rate.vn MUST return JSON 404 (never HTML)
+  for (const blockedPath of [
+    '/smartphones',
+    '/vi/smartphones',
+    '/developers',
+    '/login',
+    '/v1',
+    '/v1/',
+    '/v1/does-not-exist',
+    '/v1/smartphones',
+    '/v1/foo.png',
+    '/v1/Products',
+    '/api/v1/rate',
+    '/api/v1/rate/',
+    '/api/v1/rate/does-not-exist',
+    '/api/v1/rate/Products',
+    '/api/mcp',
+    '/mcp',
+    '/robots.txt',
+    '/sitemap.xml',
+    '/foo.png',
+    '/.well-known/unknown.json',
+    '/v1/%2e%2e/admin',
+    '/v1/%252e%252e/admin',
+    '/v1/%252f..',
+    '/v1/%255cadmin',
+    '/v1/%2500',
+    '/v1/%255f%255fproto%255f%255f',
+    '/v1/products/%25252561',
+    '/v1/__proto__/products',
+    '/v1/products%5cadmin',
+  ]) {
+    const res = localeProxy(
+      makeReq(`https://api.rate.vn${blockedPath}`, {
+        headers: { host: 'api.rate.vn' },
+      })
+    );
+    assert.equal(res.status, 404, `api.rate.vn${blockedPath} must return 404`);
+    assert.equal(
+      res.headers.get('content-type'),
+      'application/json; charset=utf-8'
+    );
+    assert.equal(res.headers.get('access-control-allow-origin'), '*');
+    assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow');
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    const body = (await res.json()) as {
+      error: { code: string; message: string };
+    };
+    assert.equal(body.error.code, 'NOT_FOUND');
+    assert.match(
+      body.error.message,
+      /https:\/\/api\.rate\.vn\/v1\/openapi\.json/
+    );
+  }
+
+  // 7. Production HTTP -> HTTPS 301 redirect behavior & open-redirect protection
+  {
+    const prevNodeEnv = process.env.NODE_ENV;
+    (process.env as Record<string, string | undefined>).NODE_ENV = 'production';
+    try {
+      const apiHttpRes = localeProxy(
+        new NextRequest('http://api.rate.vn/v1/products?limit=5', {
+          headers: {
+            host: 'api.rate.vn',
+            'x-forwarded-proto': 'http',
+          },
+        })
+      );
+      assert.equal(apiHttpRes.status, 301);
+      assert.equal(
+        apiHttpRes.headers.get('location'),
+        'https://api.rate.vn/v1/products?limit=5'
+      );
+      assert.equal(apiHttpRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+
+      const mcpHttpRes = localeProxy(
+        new NextRequest('http://mcp.rate.vn/', {
+          headers: {
+            host: 'mcp.rate.vn',
+            'x-forwarded-proto': 'http',
+          },
+        })
+      );
+      assert.equal(mcpHttpRes.status, 301);
+      assert.equal(mcpHttpRes.headers.get('location'), 'https://mcp.rate.vn/');
+      assert.equal(mcpHttpRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+
+      // Spoofed x-forwarded-host outside KNOWN_RATE_HOSTS must NEVER trigger an open redirect
+      const spoofedRes = localeProxy(
+        new NextRequest('http://rate.vn/smartphones', {
+          headers: {
+            host: 'rate.vn',
+            'x-forwarded-host': 'evil.example.com',
+            'x-forwarded-proto': 'http',
+          },
+        })
+      );
+      assert.equal(spoofedRes.status, 301);
+      assert.equal(
+        spoofedRes.headers.get('location'),
+        'https://rate.vn/smartphones',
+        'untrusted x-forwarded-host must never override Host in HTTP -> HTTPS redirects'
+      );
+
+      // Spoofed x-forwarded-host on dedicated subdomains must NEVER bypass subdomain isolation or strip noindex
+      for (const [subHost, probePath] of [
+        ['api.rate.vn', '/smartphones'],
+        ['mcp.rate.vn', '/smartphones'],
+      ] as const) {
+        const spoofedHttp = localeProxy(
+          new NextRequest(`http://${subHost}${probePath}`, {
+            headers: {
+              host: subHost,
+              'x-forwarded-host': 'evil.example.com',
+              'x-forwarded-proto': 'http',
+            },
+          })
+        );
+        assert.equal(spoofedHttp.status, 301);
+        assert.equal(
+          spoofedHttp.headers.get('location'),
+          `https://${subHost}${probePath}`
+        );
+        assert.equal(
+          spoofedHttp.headers.get('x-robots-tag'),
+          'noindex, nofollow',
+          `untrusted x-forwarded-host must not strip X-Robots-Tag on ${subHost}`
+        );
+
+        const spoofedHttps = localeProxy(
+          new NextRequest(`https://${subHost}${probePath}`, {
+            headers: {
+              host: subHost,
+              'x-forwarded-host': 'evil.example.com',
+              'x-forwarded-proto': 'https',
+            },
+          })
+        );
+        assert.equal(
+          spoofedHttps.status,
+          404,
+          `untrusted x-forwarded-host must not bypass subdomain isolation on ${subHost}`
+        );
+        assert.equal(
+          spoofedHttps.headers.get('content-type'),
+          'application/json; charset=utf-8'
+        );
+        assert.equal(
+          spoofedHttps.headers.get('x-robots-tag'),
+          'noindex, nofollow'
+        );
+      }
+
+      // Lookalike host (api.rate.vn.evil.com) must NOT be treated as api.rate.vn
+      const lookalikeRes = localeProxy(
+        new NextRequest('https://api.rate.vn.evil.com/', {
+          headers: {
+            host: 'api.rate.vn.evil.com',
+            'x-forwarded-proto': 'https',
+          },
+        })
+      );
+      assert.notEqual(
+        lookalikeRes.headers.get('content-type'),
+        'application/json; charset=utf-8',
+        'lookalike host must not match api.rate.vn handler'
+      );
+    } finally {
+      (process.env as Record<string, string | undefined>).NODE_ENV =
+        prevNodeEnv;
+    }
+  }
+
+  console.log('subdomain-and-mcp-routing.test.ts: ALL PASSED');
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
