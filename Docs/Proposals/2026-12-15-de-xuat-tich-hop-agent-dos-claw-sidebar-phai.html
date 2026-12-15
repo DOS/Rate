@@ -1,0 +1,683 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
+  <title>Đề xuất Tích hợp Agent DOS Claw dạng Push Right-Sidebar cho Rate.vn</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f1113;
+      --surface: #161a1e;
+      --surface-2: #1d2228;
+      --border: #2a313a;
+      --text: #e8edf2;
+      --muted: #9ba5b0;
+      --accent: #FF2E29;
+      --accent-soft: rgba(255, 46, 41, 0.14);
+      --green: #22c55e;
+      --green-soft: rgba(34, 197, 94, 0.14);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.14);
+      --blue: #38bdf8;
+      --blue-soft: rgba(56, 189, 248, 0.14);
+      --code-bg: #0b0d0f;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 32px 16px 72px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      line-height: 1.65;
+    }
+    .container { max-width: 1100px; margin: 0 auto; }
+    h1 { font-size: 28px; margin: 12px 0 8px; letter-spacing: -0.02em; color: #fff; }
+    h2 {
+      font-size: 20px;
+      margin: 38px 0 14px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border);
+      color: #fff;
+    }
+    h3 { font-size: 16px; margin: 22px 0 8px; color: #fff; }
+    p, li { color: var(--text); }
+    .muted { color: var(--muted); }
+    .badges { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .badge {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    .badge-accent { background: var(--accent-soft); color: var(--accent); border: 1px solid rgba(255,46,41,0.35); }
+    .badge-green { background: var(--green-soft); color: var(--green); border: 1px solid rgba(34,197,94,0.35); }
+    .badge-amber { background: var(--amber-soft); color: var(--amber); border: 1px solid rgba(245,158,11,0.35); }
+    .badge-blue { background: var(--blue-soft); color: var(--blue); border: 1px solid rgba(56,189,248,0.35); }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px 20px;
+      margin: 14px 0;
+    }
+    .card.rec { border-color: rgba(34,197,94,0.45); }
+    .card.warn { border-color: rgba(245,158,11,0.45); }
+    .card.info { border-color: rgba(56,189,248,0.45); }
+    .card.danger { border-color: rgba(255,46,41,0.45); }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 14px;
+    }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 12px;
+    }
+    .kpi {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px 16px;
+    }
+    .kpi .label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .kpi .value { font-size: 22px; font-weight: 800; color: #fff; margin-top: 4px; }
+    .kpi .sub { font-size: 13px; color: var(--muted); margin-top: 2px; }
+    code {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      padding: 1px 6px;
+      border-radius: 5px;
+      font-size: 13px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      color: #f3f6fa;
+    }
+    pre {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px 16px;
+      overflow-x: auto;
+      font-size: 13px;
+      line-height: 1.55;
+      color: #dbe4ee;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 14px 0;
+      font-size: 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    th, td {
+      padding: 11px 13px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      vertical-align: top;
+    }
+    th {
+      background: var(--surface-2);
+      color: #fff;
+      font-weight: 700;
+      font-size: 13px;
+    }
+    tr:last-child td { border-bottom: none; }
+    .pill {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .pill-green { background: var(--green-soft); color: var(--green); }
+    .pill-amber { background: var(--amber-soft); color: var(--amber); }
+    .pill-red { background: var(--accent-soft); color: var(--accent); }
+    .pill-blue { background: var(--blue-soft); color: var(--blue); }
+
+    /* Interactive Push-Sidebar Wireframe Preview */
+    .preview-shell {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+      background: #0b0d0f;
+      margin: 16px 0;
+    }
+    .preview-toolbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 10px 14px;
+      background: var(--surface-2);
+      border-bottom: 1px solid var(--border);
+      font-size: 13px;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .preview-btn {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: 6px;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .preview-btn.secondary {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    .preview-viewport {
+      display: flex;
+      min-height: 360px;
+      position: relative;
+      overflow: hidden;
+    }
+    .preview-main {
+      flex: 1 1 auto;
+      min-width: 0;
+      transition: all 0.22s ease;
+      display: flex;
+      flex-direction: column;
+    }
+    .preview-nav {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 10px 16px;
+      background: #14181d;
+      border-bottom: 1px solid var(--border);
+      font-size: 13px;
+    }
+    .preview-content {
+      padding: 16px;
+      flex: 1;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 10px;
+      align-content: start;
+    }
+    .preview-product-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      font-size: 12px;
+    }
+    .preview-tray {
+      margin: 0 16px 12px;
+      padding: 8px 12px;
+      border-radius: 8px;
+      background: #1a1f26;
+      border: 1px solid var(--border);
+      font-size: 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      color: var(--muted);
+    }
+    .preview-sidebar {
+      width: 340px;
+      flex: 0 0 340px;
+      background: #13171c;
+      border-left: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      transition: width 0.22s ease, flex-basis 0.22s ease, opacity 0.2s ease;
+    }
+    .preview-viewport.closed .preview-sidebar {
+      width: 0;
+      flex-basis: 0;
+      border-left: none;
+      opacity: 0;
+      pointer-events: none;
+      overflow: hidden;
+    }
+    .preview-sb-header {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 13px;
+      font-weight: 700;
+    }
+    .preview-sb-ctx {
+      margin: 10px 12px 0;
+      padding: 7px 10px;
+      border-radius: 7px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .preview-sb-body {
+      padding: 12px;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 12px;
+    }
+    .msg-user {
+      align-self: flex-end;
+      background: rgba(255, 46, 41, 0.16);
+      border: 1px solid rgba(255, 46, 41, 0.35);
+      padding: 8px 10px;
+      border-radius: 8px;
+      max-width: 88%;
+    }
+    .msg-ai {
+      align-self: flex-start;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 8px 10px;
+      border-radius: 8px;
+      max-width: 95%;
+    }
+    .chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .chip {
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    .preview-sb-input {
+      padding: 10px 12px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      gap: 6px;
+    }
+    .preview-sb-input div {
+      flex: 1;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 8px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .arch-flow {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin: 12px 0;
+    }
+    .arch-node {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 13px;
+      flex: 1 1 170px;
+    }
+    .arch-node strong { display: block; color: #fff; margin-bottom: 3px; }
+    .arch-arrow { color: var(--accent); font-weight: 800; font-size: 16px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="badges">
+      <span class="badge badge-accent">Đề xuất Kiến trúc</span>
+      <span class="badge badge-green">Khuyên dùng: Phương án A</span>
+      <span class="badge badge-blue">DOS Claw + Push Right-Sidebar</span>
+      <span class="badge badge-amber">Ngày 2026-12-15</span>
+    </div>
+
+    <h1>Tích hợp Agent DOS Claw dạng Push Right-Sidebar cho Rate.vn</h1>
+    <p class="muted">
+      Tài liệu đối chiếu trực tiếp từ mã nguồn thật của <code>DOS/DOS.AI</code> (bản Production <code>gateway-2026.12.14-2</code>) và <code>DOS/Rate</code> (<code>origin/dev</code>), đánh giá kiến trúc, ngữ cảnh trang, chi phí, giới hạn tốc độ và cách giữ nguyên điểm hiệu năng CWV 95-100 / 0.000 CLS của <code>rate.vn</code>.
+    </p>
+
+    <div class="grid-3">
+      <div class="kpi">
+        <div class="label">Hiện trạng trên Rate.vn</div>
+        <div class="value">Chưa có</div>
+        <div class="sub">Mới có <code>/api/mcp</code> (16 tool) cho client ngoài gọi vào; chưa nhúng DOS Claw và chưa có sidebar phải.</div>
+      </div>
+      <div class="kpi">
+        <div class="label">Nền tảng DOS Claw sẵn sàng</div>
+        <div class="value">Đã live Production</div>
+        <div class="sub">Agent API Key (<code>dos_ag_*</code>) + Custom MCP Registry đã chạy trên <code>api.dos.ai</code> từ 14/12.</div>
+      </div>
+      <div class="kpi">
+        <div class="label">Ảnh hưởng CWV khi chưa mở</div>
+        <div class="value">0 B CSS / 0.000 CLS</div>
+        <div class="sub">Tách <code>React.lazy</code> hoàn toàn; chỉ tải bundle & mở session khi người dùng bấm nút hoặc <code>Cmd+J</code>.</div>
+      </div>
+    </div>
+
+    <h2>1. Tóm tắt nhanh &amp; Mô phỏng giao diện Push Right-Sidebar</h2>
+    <div class="card rec">
+      <strong>Kết luận đề xuất:</strong> Dùng <strong>Phương án A - Agent DOS Claw quản trị trên <code>app.dos.ai</code> (qua <code>dos_ag_*</code> Agent API Key) kết nối trực tiếp vào <code>https://rate.vn/api/mcp</code> qua Custom MCP Registry</strong>, bọc bởi một lớp BFF mỏng trên <code>rate.vn</code> (<code>/api/v1/rate/assistant/*</code>) và giao diện <strong>Push Right-Sidebar tải lười (<code>React.lazy</code>)</strong>.
+      <ul>
+        <li><strong>Không cần migration database trên DOS.Me</strong> (lịch sử hội thoại và phiên chạy do DOS Claw quản lý sẵn).</li>
+        <li><strong>Không cần viết lại vòng lặp gọi tool AI</strong> (tận dụng ngay 16 MCP tool &amp; 7 resource thật đã chuẩn 5 sao của <code>rate.vn</code>).</li>
+        <li><strong>An toàn tuyệt đối về bảo mật &amp; CSP:</strong> trình duyệt chỉ gọi cùng nguồn <code>rate.vn</code>; key <code>dos_ag_*</code> nằm 100% ở phía server Vercel.</li>
+        <li><strong>Đúng chất hệ sinh thái DOS:</strong> dogfood chính DOS Claw làm trợ lý mua sắm thực tế trên sản phẩm tiêu dùng của DOS.</li>
+      </ul>
+    </div>
+
+    <div class="preview-shell">
+      <div class="preview-toolbar">
+        <span><strong>Mô phỏng tương tác Push Right-Sidebar (Desktop &gt;= 1024px)</strong> - bấm nút bên phải để thấy nội dung tự co gọn sang trái, không che nội dung trang:</span>
+        <div style="display:flex; gap:8px;">
+          <button class="preview-btn" id="togglePreviewBtn" type="button">Đóng / Mở Sidebar DOS Claw (Cmd+J)</button>
+        </div>
+      </div>
+      <div class="preview-viewport" id="previewViewport">
+        <div class="preview-main">
+          <div class="preview-nav">
+            <span><strong style="color:#FF2E29;">RATE.VN</strong> &nbsp; Điện thoại &nbsp; Laptop &nbsp; So sánh &nbsp; Deals</span>
+            <span class="pill pill-red">Hỏi DOS Claw (Cmd+J)</span>
+          </div>
+          <div class="preview-content">
+            <div class="preview-product-card">
+              <strong>Samsung Galaxy S24 Ultra</strong><br />
+              <span class="muted">Người dùng: ★ 4.9 (40) - Chuyên gia: ★ 4.8</span><br />
+              <strong style="color:#22c55e;">22.490.000 đ</strong> (thấp hơn trung vị 8%)
+            </div>
+            <div class="preview-product-card">
+              <strong>iPhone 16 Pro Max 256GB</strong><br />
+              <span class="muted">Người dùng: ★ 4.8 (65) - Chuyên gia: ★ 4.9</span><br />
+              <strong style="color:#e8edf2;">31.990.000 đ</strong> (giá ổn định 30 ngày)
+            </div>
+            <div class="preview-product-card">
+              <strong>So sánh độ tin cậy đánh giá</strong><br />
+              <span class="muted">Thực chất 96% - Cày xu 3% - Ảo 1%</span><br />
+              <span class="muted">Đã kiểm tra 22 sàn chính hãng</span>
+            </div>
+          </div>
+          <div class="preview-tray">
+            <span>Khay so sánh (2 máy) - tự động căn giữa phần màn hình còn lại</span>
+            <span class="pill pill-blue">So sánh ngay</span>
+          </div>
+        </div>
+        <aside class="preview-sidebar" aria-label="DOS Claw Sidebar Preview">
+          <div class="preview-sb-header">
+            <span>Trợ lý Rate (DOS Claw)</span>
+            <span class="muted" style="font-size:11px;">380px - Push</span>
+          </div>
+          <div class="preview-sb-ctx">
+            Ngữ cảnh trang: <strong>Galaxy S24 Ultra</strong> (PDV) - Khay so sánh: 2 máy
+          </div>
+          <div class="preview-sb-body">
+            <div class="msg-user">Máy này mua lúc này có bị kê giá không? So với iPhone 16 Pro Max thì chọn con nào?</div>
+            <div class="msg-ai">
+              <div style="font-size:11px; color:#38bdf8; margin-bottom:4px;">Đã tra 2 tool: giá 22 sàn &amp; so sánh</div>
+              <strong>Giá thật S24 Ultra:</strong> Đang ở đáy 30 ngày (22.490.000 đ), không có dấu hiệu tăng giá ảo.<br />
+              <strong>Điểm Rate:</strong> Người dùng ★ 4.9 - Chuyên gia ★ 4.8.<br />
+              Nếu ưu tiên giá/hiệu năng + bút S-Pen chọn S24 Ultra; nếu ưu tiên quay video chọn 16 Pro Max.
+              <div class="chip-row">
+                <span class="chip">+ Thêm vào So sánh</span>
+                <span class="chip">Mở trang So sánh 1v1</span>
+                <span class="chip">Xem lịch sử giá</span>
+              </div>
+            </div>
+          </div>
+          <div class="preview-sb-input">
+            <div>Hỏi về giá thật, review ảo, so sánh...</div>
+            <span class="pill pill-red">Gửi</span>
+          </div>
+        </aside>
+      </div>
+    </div>
+
+    <h2>2. Hiện trạng DOS Claw trên DOS.AI (đã kiểm chứng từ code thật)</h2>
+    <div class="grid-2">
+      <div class="card info">
+        <h3>A. Agent API Keys (<code>dos_ag_*</code>) - Đã live Production</h3>
+        <ul>
+          <li>Phát hành trong bản <code>gateway-2026.12.14-2</code> (PR <code>#10480</code>) trên <code>https://api.dos.ai</code>.</li>
+          <li>API chuẩn đầy đủ cho app tích hợp:
+            <ul>
+              <li><code>POST /v1/agent/:id/sessions</code> - tạo phiên độc lập theo từng user (<code>ses_...</code> ký HMAC-SHA256, tách riêng bộ nhớ).</li>
+              <li><code>POST /v1/agent/:id/sessions/:sid/messages</code> - hỗ trợ SSE streaming thật (<code>agent.message_delta</code>, <code>session.status_running</code>, <code>session.status_idle</code>) + bắt buộc <code>Idempotency-Key</code> chống gửi trùng.</li>
+              <li><code>GET .../events</code> (lấy lại lịch sử tối đa 100 sự kiện) &amp; <code>POST .../interrupt</code> (dừng câu trả lời giữa chừng).</li>
+            </ul>
+          </li>
+          <li>Tự động bật bộ lọc phản hồi khách hàng &amp; chặn các tool nội bộ nguy hiểm (<code>sessions_list</code>, <code>sessions_history</code>).</li>
+          <li><strong>Lưu ý kỹ thuật bắt buộc:</strong> Hiện tại <code>dos_ag_*</code> chỉ hỗ trợ agent chạy runtime <strong>OpenClaw</strong> (Hermes chưa mở).</li>
+        </ul>
+      </div>
+
+      <div class="card info">
+        <h3>B. Custom MCP Registry - Kết nối thẳng <code>rate.vn/api/mcp</code></h3>
+        <ul>
+          <li><code>DOS.AI</code> đã có sẵn bảng <code>dosai.custom_mcp_servers</code> + proxy chống SSRF, hỗ trợ đúng chuẩn <strong>Streamable HTTP (JSON-RPC 2.0)</strong> của <code>https://rate.vn/api/mcp</code>.</li>
+          <li>Token xác thực được mã hóa AES-256-GCM ở tầng gateway DOS.AI và không bị lộ vào prompt hay container.</li>
+          <li>Custom MCP không bị tắt trên kênh khách hàng (chỉ Google/Gmail/WordPress/MISA mới bị khóa ở chế độ khách).</li>
+          <li><strong>Chưa có Embed Widget / Iframe SDK:</strong> <code>DOS.AI</code> hiện chưa có widget nhúng sẵn, nên vẽ UI Push Right-Sidebar bản địa bằng React ngay trong <code>DOS/Rate</code> là lựa chọn duy nhất sạch và đồng bộ design system Obsidian của Rate.</li>
+        </ul>
+      </div>
+    </div>
+
+    <h2>3. So sánh 3 phương án kiến trúc</h2>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:18%;">Tiêu chí</th>
+          <th style="width:30%;">Phương án A (Khuyên dùng)<br /><span class="pill pill-green">DOS Claw OpenClaw + Rate MCP</span></th>
+          <th style="width:28%;">Phương án B<br /><span class="pill pill-amber">DOS.AI Gateway LLM + Tự viết Agent Loop</span></th>
+          <th style="width:24%;">Phương án C<br /><span class="pill pill-red">Iframe / Widget từ app.dos.ai</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Cách hoạt động</strong></td>
+          <td>Tạo 1 agent OpenClaw "Trợ lý Rate" trên <code>app.dos.ai</code>, gắn Custom MCP <code>rate.vn/api/mcp</code>, cấp <code>dos_ag_*</code> key. Rate BFF chuyển tiếp SSE từ sidebar sang <code>api.dos.ai</code>.</td>
+          <td>Rate BFF gọi thẳng <code>/v1/chat/completions</code> bằng <code>dos_sk_*</code> và tự code vòng lặp tool-calling gọi hàm <code>server/rate/*</code> trong Next.js.</td>
+          <td>Nhúng iframe từ <code>app.dos.ai</code> vào sidebar của <code>rate.vn</code>.</td>
+        </tr>
+        <tr>
+          <td><strong>Tận dụng hệ sinh thái</strong></td>
+          <td><strong>Cao nhất</strong> - xài đúng agent DOS Claw, SOUL.md, bộ nhớ phiên, lọc phản hồi khách và 16 MCP tool có sẵn của Rate. Chỉnh prompt/model trực tiếp trên <code>app.dos.ai</code> không cần deploy lại Rate.</td>
+          <td>Trung bình - chỉ dùng DOS.AI như cổng gọi model, bỏ qua runtime DOS Claw.</td>
+          <td><strong>Bị chặn</strong> - DOS.AI hiện chưa xây widget/iframe SDK.</td>
+        </tr>
+        <tr>
+          <td><strong>Khối lượng code &amp; Migration DB</strong></td>
+          <td><strong>Gọn, 0 migration DB</strong> - chỉ cần 3 route BFF mỏng + 1 component lazy sidebar + thêm token ưu tiên trên <code>/api/mcp</code>.</td>
+          <td>Nặng (~1.500+ dòng agent loop) và <strong>phải xin migration DOS.Me</strong> nếu muốn lưu lịch sử hội thoại nhiều lượt.</td>
+          <td>Rất nặng (phải code toàn bộ SDK widget + auth chéo domain bên DOS.AI trước).</td>
+        </tr>
+        <tr>
+          <td><strong>CSP, CWV &amp; Ngân sách</strong></td>
+          <td><strong>Đạt 100%</strong> - giữ nguyên <code>connect-src 'self'</code>, <code>0 B</code> vào <code>style.scss</code>, <code>0.000 CLS</code>, không tăng JS ban đầu.</td>
+          <td>Đạt 100% (cùng UI lazy sidebar trên Rate).</td>
+          <td><strong>Phá vỡ CSP &amp; CWV</strong> - phải mở <code>frame-src</code>, tốn tải 2 lần JS/CSS, kẹt cookie chéo domain.</td>
+        </tr>
+        <tr>
+          <td><strong>Độ trễ &amp; Mở rộng</strong></td>
+          <td>Thêm 1 bước mạng (Rate BFF -&gt; <code>api.dos.ai</code> -&gt; MCP Rate). Giới hạn <strong>120 tin/phút/key</strong> (mở rộng tối đa 10 key = 1.200 tin/phút).</td>
+          <td>Độ trễ thấp nhất (gọi hàm DB nội bộ), mở rộng theo Vercel Function.</td>
+          <td>Độ trễ tệ nhất (khởi động cả app iframe).</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>4. Kiến trúc chi tiết Phương án A &amp; Điểm nghẽn bắt buộc xử lý</h2>
+
+    <div class="arch-flow">
+      <div class="arch-node">
+        <strong>1. Trình duyệt (Rate.vn)</strong>
+        Nút mở ở Navbar (<code>Cmd+J</code>) -&gt; <code>React.lazy</code> tải Push Sidebar (380px) + đọc ngữ cảnh trang hiện tại.
+      </div>
+      <div class="arch-arrow">-&gt;</div>
+      <div class="arch-node">
+        <strong>2. Rate Next.js BFF</strong>
+        <code>/api/v1/rate/assistant/*</code><br />
+        Kiểm tra user/guest quota, sanitize context bằng Zod, giữ bí mật <code>dos_ag_*</code>, pipe SSE về UI.
+      </div>
+      <div class="arch-arrow">-&gt;</div>
+      <div class="arch-node">
+        <strong>3. DOS Claw (<code>api.dos.ai</code>)</strong>
+        OpenClaw Agent chạy <code>SOUL.md</code> chuẩn Rate (5 sao, người dùng trước chuyên gia), quản lý phiên &amp; bộ lọc khách.
+      </div>
+      <div class="arch-arrow">-&gt;</div>
+      <div class="arch-node">
+        <strong>4. Rate MCP Server</strong>
+        <code>https://rate.vn/api/mcp</code><br />
+        16 tool thật (giá 22 sàn, review 6 trục, so sánh, deals, combo cart, doanh nghiệp, địa điểm).
+      </div>
+    </div>
+
+    <div class="card warn">
+      <h3>2 điểm nghẽn thực tế phát hiện được khi kiểm tra code (cần khóa ngay từ Phase 1)</h3>
+      <ol>
+        <li><strong>Nút cổ chai 60 request/phút trên <code>/api/mcp</code>:</strong> Hiện tại <code>rate.vn/api/mcp</code> giới hạn <code>60 req/phút/IP</code>. Khi DOS Claw gọi về <code>rate.vn/api/mcp</code>, toàn bộ lượt gọi đi qua cùng IP egress của Cloud Run DOS.AI, nên nếu nhiều khách hỏi cùng lúc sẽ bị chạm trần 60 req/phút.
+          <br /><strong>Cách xử lý:</strong> Thêm biến môi trường <code>RATE_MCP_INTERNAL_TOKEN</code> trên Rate (và lưu mã hóa trong <code>dosai.custom_mcp_servers.token_enc</code> phía DOS.AI) để cấp riêng hạn mức cao hơn (ví dụ <code>600 req/phút</code>) cho đúng agent DOS Claw chính chủ.
+        </li>
+        <li><strong>Trạng thái khởi động container OpenClaw (<code>503 agent_starting</code>):</strong> Khi agent đang restart hoặc nâng cấp phiên bản, DOS Claw trả <code>503</code> kèm <code>Retry-After</code>.
+          <br /><strong>Cách xử lý:</strong> Rate BFF tự retry 1 lần với đúng <code>Idempotency-Key</code> cũ và hiển thị thông báo tiếng Việt thân thiện ("Trợ lý đang khởi động lại, vui lòng thử lại sau vài giây") thay vì báo lỗi thô.
+        </li>
+      </ol>
+    </div>
+
+    <h2>5. Thiết kế Push Right-Sidebar, Ngữ cảnh trang &amp; Bảo vệ tuyệt đối CWV</h2>
+
+    <div class="grid-2">
+      <div class="card">
+        <h3>A. Layout Push không vỡ giao diện &amp; 0.000 CLS</h3>
+        <ul>
+          <li><strong>Vì sao đẩy được mượt toàn trang?</strong> Thanh điều hướng <code>NavbarDarkDynamic</code> hiện dùng <code>position: sticky</code> (không phải <code>fixed</code>). Chỉ cần gắn biến CSS <code>--rate-assistant-width</code> (mặc định <code>0px</code>, khi mở trên desktop <code>&gt;= 1024px</code> là <code>380px</code>) vào khung bao ngoài, cả <strong>Navbar + Nội dung chính + Footer</strong> sẽ tự co gọn sang trái mượt mà, không phát sinh thanh cuộn ngang.</li>
+          <li><strong>Đồng bộ các thành phần <code>fixed</code>:</strong>
+            <ul>
+              <li><code>CompareTrayBarContent</code> (khay so sánh ở đáy): đổi tâm căn giữa theo <code>calc((100vw - var(--rate-assistant-width, 0px)) / 2)</code> để không bao giờ bị sidebar che mất nút So sánh.</li>
+              <li><code>BackToTop</code>: dịch trái theo <code>calc(var(--rate-assistant-width, 0px) + 20px)</code>.</li>
+            </ul>
+          </li>
+          <li><strong>Trên Mobile / Tablet (<code>&lt; 1024px</code>):</strong> Tự chuyển sang dạng ngăn kéo trượt (overlay bottom/right sheet, <code>z-index: 1060</code>) có nền mờ, bẫy focus và bấm <code>Esc</code> để đóng.</li>
+          <li><strong>Cam kết 0.000 CLS:</strong> Sidebar luôn bắt đầu ở trạng thái <strong>đóng</strong> khi tải trang (không tự bật từ <code>localStorage</code> lúc vừa render).</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h3>B. Tự động hiểu ngữ cảnh trang đang xem</h3>
+        <p class="muted" style="margin-top:0;">Chỉ đọc ngữ cảnh khi người dùng mở sidebar hoặc gửi câu hỏi (0 B chi phí khi đóng):</p>
+        <ul>
+          <li><strong>Trang sản phẩm / địa điểm / dịch vụ (38 danh mục):</strong> gửi slug, danh mục, tên hiển thị, biến thể đang chọn, giá sàn, điểm người dùng (5 sao) &amp; chuyên gia (5 sao).</li>
+          <li><strong>Trang So sánh (<code>/compare</code>, <code>/compare/[versus]</code>):</strong> gửi danh sách slug đang so sánh + các máy trong Khay so sánh (<code>CompareTray</code>).</li>
+          <li><strong>Danh mục / Bảng xếp hạng / Deals:</strong> gửi bộ lọc đang chọn (hãng, tầm giá, tỉnh/quận, tiêu chí xếp hạng).</li>
+          <li><strong>Gợi ý câu hỏi nhanh theo từng trang:</strong> ví dụ ở trang sản phẩm hiện sẵn 3 chip: <em>"Giá hôm nay có phải sale ảo không?"</em>, <em>"Tóm tắt điểm chê thật từ người mua"</em>, <em>"So sánh với đối thủ cùng tầm giá"</em>.</li>
+          <li><strong>Nút hành động an toàn:</strong> các link <code>https://rate.vn/...</code> trong câu trả lời cho phép hiện chip <em>"+ Thêm vào khay so sánh"</em> ngay trong sidebar.</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>C. Ngân sách hiệu năng (CWV / CSS / JS) &amp; Tuân thủ Hard Rules của anh</h3>
+      <table>
+        <thead>
+          <tr>
+            <th>Hạng mục kiểm soát</th>
+            <th>Giới hạn hiện tại của Rate.vn</th>
+            <th>Cách đảm bảo 0% thoái lui</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Global CSS (<code>style.scss</code>)</strong></td>
+            <td>Cứng <code>&lt;= 22,500 B</code> (CI chặn merge)</td>
+            <td>Thêm <strong>0 byte</strong> vào <code>style.scss</code>. Toàn bộ CSS của sidebar nằm trong <code>AssistantSidebar.module.css</code> chỉ tải khi người dùng bấm mở.</td>
+          </tr>
+          <tr>
+            <td><strong>JS ban đầu &amp; TBT Mobile</strong></td>
+            <td>Home 353 KB, PDV 402-430 KB, Leaderboard 340 KB</td>
+            <td>Chỉ gắn 1 nút nhẹ (~0.3 KB) trên Navbar + <code>React.lazy(() =&gt; import('.../AssistantSidebar'))</code>. Không import Markdown parser hay logic chat ở tải trang đầu.</td>
+          </tr>
+          <tr>
+            <td><strong>Quy tắc 5 sao &amp; Thứ tự điểm</strong></td>
+            <td>Tuyệt đối không hiện <code>/10</code>; Người dùng trước Chuyên gia</td>
+            <td>Khóa đủ 3 tầng: (1) 16 tool MCP Rate đã trả thang 5 sao, (2) <code>SOUL.md</code> của agent cấm <code>/10</code>, (3) bộ lọc &amp; unit test <code>rating-stars-guard</code> kiểm tra toàn bộ chuỗi UI.</td>
+          </tr>
+          <tr>
+            <td><strong>Bảo mật &amp; Chống Prompt Injection</strong></td>
+            <td>CSP <code>connect-src 'self'</code>; không lộ link độc hại</td>
+            <td>Render Markdown thành React node an toàn (không dùng <code>dangerouslySetInnerHTML</code>), lọc mọi URL qua <code>client-guards.ts</code>, bọc ngữ cảnh trang trong khối dữ liệu riêng có Zod validate.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>6. Phân quyền Khách / Tài khoản, Chi phí &amp; Kiểm soát lạm dụng</h2>
+    <div class="card">
+      <ul>
+        <li><strong>Cơ chế tính phí của <code>dos_ag_*</code>:</strong> Toàn bộ chi phí container OpenClaw + token LLM được trừ vào <strong>ví tổ chức chủ sở hữu của Rate trên <code>app.dos.ai</code></strong> (người dùng <code>rate.vn</code> được dùng miễn phí, không cần nạp credit riêng để thử).</li>
+        <li><strong>Model đề xuất:</strong> Dùng alias <code>dos</code> (hoặc <code>gemini-4-hydrogen</code> qua credit Google trên DOS.AI) để tối ưu chất lượng tiếng Việt + chi phí mỗi lượt tra cứu, có thể đổi model bất cứ lúc nào trên <code>app.dos.ai</code> mà không cần sửa code Rate.</li>
+        <li><strong>Hạn mức chống spam 2 tầng ngay tại Rate BFF:</strong>
+          <ul>
+            <li><strong>Khách chưa đăng nhập:</strong> cấp cookie ẩn danh ký HMAC (<code>rate_ai_anon</code>, <code>HttpOnly</code>), giới hạn đề xuất <strong>10 câu hỏi / ngày</strong> (và 5 câu / phút theo IP) để ai vào web cũng thử được ngay, hết lượt thì mời đăng nhập DOS.Me.</li>
+            <li><strong>Người dùng đã đăng nhập DOS.Me (dùng chung Supabase <code>gulptwduchsjcsbndmua</code>):</strong> nhận diện theo <code>uid:&lt;user_id&gt;</code>, giới hạn cao hơn (<strong>50 câu hỏi / ngày</strong>), giữ phiên hội thoại liên tục khi chuyển trang.</li>
+          </ul>
+        </li>
+        <li><strong>Công tắc bật/tắt an toàn (Kill Switch):</strong> Biến <code>NEXT_PUBLIC_RATE_ASSISTANT_ENABLED</code> cho phép bật thử trước trên Preview/Beta hoặc tắt ngay lập tức nếu cần mà không phải rollback code.</li>
+      </ul>
+    </div>
+
+    <h2>7. Lộ trình triển khai gọn theo 2 giai đoạn</h2>
+    <div class="grid-2">
+      <div class="card rec">
+        <h3>Giai đoạn 1 - MVP Đưa lên Production (3 PR gọn)</h3>
+        <ol>
+          <li><strong>Cấu hình trên <code>app.dos.ai</code> (không sửa code DOS.AI):</strong> Tạo 1 OpenClaw agent <code>Rate Shopping Assistant</code> (nạp <code>SOUL.md</code> chuẩn 5 sao + trích dẫn nguồn thật), đăng ký Custom MCP <code>https://rate.vn/api/mcp</code> kèm token nội bộ, phát hành 1 key <code>dos_ag_*</code> và nạp env vào Vercel.</li>
+          <li><strong>PR 1 (Backend &amp; Bảo mật - <code>DOS/Rate</code>):</strong> Thêm <code>RATE_MCP_INTERNAL_TOKEN</code> (hạn mức 600 req/phút trên <code>/api/mcp</code>) + 3 route BFF <code>/api/v1/rate/assistant/sessions</code>, <code>/messages</code> (SSE streaming + Zod context validation + guest/user rate limit), <code>/interrupt</code> + unit tests đầy đủ.</li>
+          <li><strong>PR 2 (UI Push Right-Sidebar - <code>DOS/Rate</code>):</strong> Gắn nút gọi ở Navbar (<code>Cmd+J</code>), CSS variable <code>--rate-assistant-width</code> đẩy mượt toàn trang + căn lại <code>CompareTrayBarContent</code> &amp; <code>BackToTop</code>, lazy-loaded <code>AssistantSidebar</code> (SSE streaming, chip gợi ý theo trang, Markdown an toàn, i18n <code>vi/en/cs</code>), E2E + kiểm tra 0% thoái lui CWV/CSS.</li>
+        </ol>
+      </div>
+
+      <div class="card">
+        <h3>Giai đoạn 2 - Nâng cấp Trợ lý Mua Sắm Chuyên Sâu</h3>
+        <ol>
+          <li><strong>Thêm 2 MCP tool mới trên <code>rate.vn/api/mcp</code>:</strong>
+            <ul>
+              <li><code>get_price_history_summary</code>: mở dữ liệu lịch sử giá (hàm server đã có sẵn) để trả lời chính xác câu hỏi <em>"Nên mua ngay hay chờ giảm?"</em>.</li>
+              <li><code>get_item_review_highlights</code>: trích xuất ưu/nhược điểm cụ thể từ review thật đã lọc AI thay vì chỉ trả thống kê tổng.</li>
+            </ul>
+          </li>
+          <li><strong>Hành động 1 chạm trong sidebar:</strong> Nút <em>"+ Thêm vào khay so sánh"</em>, <em>"Theo dõi giảm giá"</em> ngay dưới thẻ gợi ý của AI.</li>
+          <li><strong>Mở rộng tải lớn:</strong> Hỗ trợ xoay vòng nhiều key <code>dos_ag_*</code> (tối đa 10 key = 1.200 tin/phút) khi lưu lượng <code>rate.vn</code> tăng cao.</li>
+        </ol>
+      </div>
+    </div>
+
+    <h2>8. Các quyết định cần anh JOY chốt trước khi bắt tay làm</h2>
+    <div class="card danger">
+      <ol>
+        <li><strong>Chốt kiến trúc:</strong> Dùng <strong>Phương án A (DOS Claw OpenClaw + <code>dos_ag_*</code> + Custom MCP <code>rate.vn/api/mcp</code>)</strong> hay Phương án B?</li>
+        <li><strong>Chốt phạm vi người dùng cho MVP:</strong> Cho <strong>cả khách chưa đăng nhập (giới hạn 10 câu/ngày) + tài khoản DOS.Me (50 câu/ngày)</strong>, hay chỉ mở cho người đã đăng nhập?</li>
+        <li><strong>Chốt quyền tạo agent &amp; cấu hình trên <code>app.dos.ai</code>:</strong> Khi anh duyệt triển khai, em sẽ phối hợp cấu hình OpenClaw agent + Custom MCP + env Vercel theo đúng quy trình an toàn (chỉ xin duyệt lại nếu phát sinh bước thay đổi cấu hình Production bên <code>DOS.AI</code>).</li>
+      </ol>
+    </div>
+
+    <p class="muted" style="font-size:12px; margin-top:32px;">
+      Tệp đề xuất: <code>Docs/Proposals/2026-12-15-de-xuat-tich-hop-agent-dos-claw-sidebar-phai.html</code> - Soạn bởi Rate Core PO dựa trên kiểm chứng trực tiếp mã nguồn <code>DOS/DOS.AI</code> và <code>DOS/Rate</code> ngày 2026-12-15.
+    </p>
+  </div>
+
+  <script>
+    (function () {
+      var btn = document.getElementById('togglePreviewBtn');
+      var vp = document.getElementById('previewViewport');
+      if (btn && vp) {
+        btn.addEventListener('click', function () {
+          vp.classList.toggle('closed');
+        });
+      }
+    })();
+  </script>
+</body>
+</html>

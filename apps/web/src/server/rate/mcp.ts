@@ -1,4 +1,5 @@
 import 'server-only';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import {
@@ -244,7 +245,13 @@ const MAX_MCP_CHAIN_BRANCH_LIMIT = 50;
 const MAX_MCP_CHAIN_BRANCH_OFFSET = 500;
 const MCP_RATE_LIMIT_WINDOW_MS = 60_000;
 const MCP_RATE_LIMIT_MAX_REQUESTS = 60;
+export const MCP_INTERNAL_RATE_LIMIT_MAX_REQUESTS = 600;
 const MCP_RETRY_AFTER_SECONDS = 60;
+const MAX_MCP_INTERNAL_TOKEN_LENGTH = 512;
+const MAX_MCP_AUTH_HEADER_LENGTH = 4_096;
+const MCP_INTERNAL_BUCKET_KEY = 'internal:dosclaw';
+const HAS_LONE_SURROGATE_TOKEN_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
 const MAX_JSON_NESTING_DEPTH = 24;
 const MAX_JSON_OBJECT_KEYS = 64;
@@ -589,7 +596,7 @@ const MCP_CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
   'Access-Control-Allow-Headers':
-    'Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id',
+    'Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id, Authorization',
   'Access-Control-Expose-Headers': 'Retry-After, MCP-Protocol-Version',
 };
 
@@ -604,6 +611,12 @@ const mcpRateLimiter = new BoundedSlidingWindowRateLimiter({
   windowMs: MCP_RATE_LIMIT_WINDOW_MS,
   maxRequests: MCP_RATE_LIMIT_MAX_REQUESTS,
   maxBuckets: 5_000,
+});
+
+const mcpInternalRateLimiter = new BoundedSlidingWindowRateLimiter({
+  windowMs: MCP_RATE_LIMIT_WINDOW_MS,
+  maxRequests: MCP_INTERNAL_RATE_LIMIT_MAX_REQUESTS,
+  maxBuckets: 100,
 });
 
 const SUPPORTED_PLATFORM_LIST = Array.from(SUPPORTED_PLATFORM_SLUGS) as [
@@ -8446,7 +8459,91 @@ const InitializeParamsSchema = z
 export interface HandleMcpRequestOptions {
   readers?: Partial<McpDataReaders>;
   rateLimiter?: BoundedSlidingWindowRateLimiter;
+  internalRateLimiter?: BoundedSlidingWindowRateLimiter;
+  internalToken?: string | null;
   auditUrlRateLimiter?: BoundedSlidingWindowRateLimiter;
+}
+
+function sanitizeMcpInternalToken(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > MAX_MCP_INTERNAL_TOKEN_LENGTH ||
+    /[\s\p{Cc}]/u.test(trimmed) ||
+    HAS_LONE_SURROGATE_TOKEN_RE.test(trimmed)
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
+function extractMcpBearerToken(rawHeader: string | null): string | null {
+  if (
+    typeof rawHeader !== 'string' ||
+    rawHeader.length === 0 ||
+    rawHeader.length > MAX_MCP_AUTH_HEADER_LENGTH ||
+    /\p{Cc}/u.test(rawHeader) ||
+    HAS_LONE_SURROGATE_TOKEN_RE.test(rawHeader)
+  ) {
+    return null;
+  }
+  const trimmed = rawHeader.trim();
+  if (trimmed.length <= 7 || trimmed.slice(0, 6).toLowerCase() !== 'bearer') {
+    return null;
+  }
+  const sep = trimmed[6];
+  if (!sep || !/\s/.test(sep)) {
+    return null;
+  }
+  return sanitizeMcpInternalToken(trimmed.slice(7));
+}
+
+function constantTimeTokenMatches(
+  candidate: string,
+  expected: string
+): boolean {
+  const candidateDigest = createHash('sha256')
+    .update(candidate, 'utf8')
+    .digest();
+  const expectedDigest = createHash('sha256').update(expected, 'utf8').digest();
+  return timingSafeEqual(candidateDigest, expectedDigest);
+}
+
+function resolveConfiguredMcpInternalToken(
+  explicitToken?: unknown
+): string | null {
+  if (explicitToken !== undefined) {
+    return sanitizeMcpInternalToken(explicitToken);
+  }
+  if (typeof process !== 'object' || process === null) return null;
+  try {
+    const env = process.env;
+    if (!env || typeof env !== 'object') return null;
+    if (!Object.prototype.hasOwnProperty.call(env, 'RATE_MCP_INTERNAL_TOKEN')) {
+      return null;
+    }
+    return sanitizeMcpInternalToken(env.RATE_MCP_INTERNAL_TOKEN);
+  } catch {
+    return null;
+  }
+}
+
+function isVerifiedInternalMcpCaller(
+  request: Request,
+  explicitToken?: unknown
+): boolean {
+  try {
+    const expected = resolveConfiguredMcpInternalToken(explicitToken);
+    if (!expected) return false;
+    const candidate = extractMcpBearerToken(
+      safeGetRequestHeader(request, 'authorization')
+    );
+    if (!candidate) return false;
+    return constantTimeTokenMatches(candidate, expected);
+  } catch {
+    return false;
+  }
 }
 
 export function buildMcpMethodNotAllowedResponse(): NextResponse {
@@ -8733,9 +8830,17 @@ export async function handleMcpHttpPost(
       safeGetOwn(safeOptions, 'rateLimiter'),
       mcpRateLimiter
     );
+    const internalLimiter = resolveLimiterCandidate(
+      safeGetOwn(safeOptions, 'internalRateLimiter'),
+      mcpInternalRateLimiter
+    );
     const auditLimiter = resolveLimiterCandidate(
       safeGetOwn(safeOptions, 'auditUrlRateLimiter'),
       inspectRateLimiter
+    );
+    const isInternalCaller = isVerifiedInternalMcpCaller(
+      request,
+      safeGetOwn(safeOptions, 'internalToken')
     );
     let clientKey = 'anonymous';
     try {
@@ -8771,12 +8876,20 @@ export async function handleMcpHttpPost(
       ? rawHeaderVersion!
       : MCP_LATEST_PROTOCOL_VERSION;
 
-    if (!limiter.allow(clientKey)) {
+    const activeLimiter = isInternalCaller ? internalLimiter : limiter;
+    const activeBucketKey = isInternalCaller
+      ? MCP_INTERNAL_BUCKET_KEY
+      : clientKey;
+    const activeRateLimitMax = isInternalCaller
+      ? MCP_INTERNAL_RATE_LIMIT_MAX_REQUESTS
+      : MCP_RATE_LIMIT_MAX_REQUESTS;
+
+    if (!activeLimiter.allow(activeBucketKey)) {
       return jsonRpcErrorResponse(
         429,
         null,
         -32029,
-        `Rate limit exceeded. Maximum ${MCP_RATE_LIMIT_MAX_REQUESTS} MCP requests per minute.`,
+        `Rate limit exceeded. Maximum ${activeRateLimitMax} MCP requests per minute.`,
         {
           code: 'RATE_LIMIT_EXCEEDED',
           retryAfterSeconds: MCP_RETRY_AFTER_SECONDS,
