@@ -70,7 +70,7 @@ export const SESSION_ID_RE = /^ses_[A-Za-z0-9._-]{8,256}$/;
 const ANON_ID_RE = /^[a-f0-9]{32}$/;
 const HEX_SIG_RE = /^[a-f0-9]{64}$/;
 const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9._:-]{8,128}$/;
-const SLUG_TOKEN_RE = /^[A-Za-z0-9._-]{1,120}$/;
+const SLUG_TOKEN_RE = /^[A-Za-z0-9._-]{1,160}$/;
 const CATEGORY_SLUG_RE = /^[a-z0-9-]{1,64}$/;
 const FILTER_KEY_RE = /^[A-Za-z0-9_-]{1,40}$/;
 const CURSOR_TOKEN_RE = /^[A-Za-z0-9._:-]{1,128}$/;
@@ -330,6 +330,7 @@ export function createAssistantQuotaLimiters(): AssistantQuotaLimiters {
 
 const ALLOWLISTED_PAGE_TYPES = [
   'home',
+  'pdv',
   'product',
   'category',
   'leaderboard',
@@ -354,6 +355,7 @@ const PageContextFilterValueSchema = z.union([
 export const AssistantPageContextSchema = z.strictObject({
   pageType: z.enum(ALLOWLISTED_PAGE_TYPES),
   locale: z.enum(ALLOWLISTED_LOCALES).optional(),
+  pathname: z.string().max(240).optional(),
   category: z.string().max(80).optional(),
   slug: z.string().max(160).optional(),
   title: z.string().max(240).optional(),
@@ -371,6 +373,7 @@ export type AssistantPageContextInput = z.infer<
 export interface SanitizedPageContext {
   pageType: (typeof ALLOWLISTED_PAGE_TYPES)[number];
   locale?: (typeof ALLOWLISTED_LOCALES)[number];
+  pathname?: string;
   category?: string;
   slug?: string;
   title?: string;
@@ -381,6 +384,7 @@ export interface SanitizedPageContext {
 
 const CreateSessionBodySchema = z.strictObject({
   locale: z.enum(ALLOWLISTED_LOCALES).optional(),
+  pageContext: AssistantPageContextSchema.optional(),
 });
 
 const SendMessageBodySchema = z.strictObject({
@@ -978,7 +982,7 @@ function neutralizeContextDelimiters(value: string): string {
 
 function sanitizeSlugToken(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
-  const cleaned = sanitizeInlineText(raw, 120, false);
+  const cleaned = sanitizeInlineText(raw, 160, false);
   if (!cleaned || cleaned.includes('..') || !SLUG_TOKEN_RE.test(cleaned)) {
     return null;
   }
@@ -995,6 +999,25 @@ function sanitizeCategoryToken(raw: unknown): string | null {
   return cleaned;
 }
 
+function sanitizePathnameToken(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = neutralizeContextDelimiters(
+    sanitizeInlineText(raw, 240, false)
+  );
+  if (!cleaned) return null;
+  const withoutQuery = cleaned.split(/[?#]/, 1)[0] ?? '';
+  if (!withoutQuery || /\s/.test(withoutQuery) || withoutQuery.includes('\\')) {
+    return null;
+  }
+  const segments = withoutQuery
+    .split('/')
+    .filter((seg) => seg.length > 0 && seg !== '.' && seg !== '..');
+  if (segments.some((seg) => seg.includes('..') || !SLUG_TOKEN_RE.test(seg))) {
+    return null;
+  }
+  return segments.length > 0 ? `/${segments.join('/')}` : '/';
+}
+
 export function sanitizePageContext(
   input: AssistantPageContextInput
 ): SanitizedPageContext {
@@ -1003,6 +1026,10 @@ export function sanitizePageContext(
   };
   if (input.locale) {
     out.locale = input.locale;
+  }
+  const pathname = sanitizePathnameToken(input.pathname);
+  if (pathname) {
+    out.pathname = pathname;
   }
   const category = sanitizeCategoryToken(input.category);
   if (category) {
@@ -1598,6 +1625,8 @@ export async function handleAssistantCreateSession(
         }
         if (parsed.data.locale) {
           locale = parsed.data.locale;
+        } else if (parsed.data.pageContext?.locale) {
+          locale = parsed.data.pageContext.locale;
         }
       }
     }
@@ -2626,18 +2655,36 @@ export async function handleAssistantSendMessage(
       );
     }
 
-    return buildJsonResponse(
-      request,
-      200,
-      {
-        ok: true,
-        data: sanitizeUpstreamJsonValue(parsedJson),
-      },
-      {
-        extraHeaders: buildRateLimitHeaders(dailyCheck),
-        setCookieHeaders: caller.setCookieHeaders,
+    const sanitizedData = sanitizeUpstreamJsonValue(parsedJson);
+    const extractReplyText = (node: unknown): string | null => {
+      if (typeof node === 'string' && node.length > 0) return node;
+      if (!isPlainRecord(node)) return null;
+      for (const key of ['text', 'content', 'message', 'delta']) {
+        const val = readSafeOwnProp(node, key);
+        if (typeof val === 'string' && val.length > 0) return val;
       }
-    );
+      const nestedPayload = readSafeOwnProp(node, 'payload');
+      if (isPlainRecord(nestedPayload)) {
+        for (const key of ['text', 'content', 'message', 'delta']) {
+          const val = readSafeOwnProp(nestedPayload, key);
+          if (typeof val === 'string' && val.length > 0) return val;
+        }
+      }
+      return null;
+    };
+    const replyText = extractReplyText(sanitizedData);
+    const jsonPayload: Record<string, unknown> = {
+      ok: true,
+      data: sanitizedData,
+    };
+    if (replyText) {
+      setOwnProp(jsonPayload, 'text', replyText);
+    }
+
+    return buildJsonResponse(request, 200, jsonPayload, {
+      extraHeaders: buildRateLimitHeaders(dailyCheck),
+      setCookieHeaders: caller.setCookieHeaders,
+    });
   } catch {
     return buildErrorResponse(
       request,

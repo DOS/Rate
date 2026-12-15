@@ -15,6 +15,13 @@
  */
 import assert from 'node:assert/strict';
 import { NextRequest } from 'next/server';
+import { extractAssistantPageContext } from '@/components/assistant/assistant-context';
+import {
+  classifyAssistantHttpError,
+  extractAssistantSessionId,
+  parseAssistantSseChunk,
+  reduceAssistantSseEvent,
+} from '@/components/assistant/AssistantSidebar';
 import {
   ASSISTANT_SESSION_TOKEN_HEADER,
   RATE_AI_ANON_COOKIE,
@@ -25,6 +32,7 @@ import {
   handleAssistantListEvents,
   handleAssistantSendMessage,
   resolveAssistantConfig,
+  sanitizePageContext,
   signAnonVisitorCookie,
   signAssistantSessionToken,
   validateDosClawBaseUrl,
@@ -1568,6 +1576,400 @@ async function testErrorSanitizationBodyBoundsAndAdversarialRequests() {
   assert.equal(timeoutBody.error.code, 'UPSTREAM_TIMEOUT');
 }
 
+async function testSidebarUiToBffEndToEndContract() {
+  // 1. Every AssistantPageType produced by extractAssistantPageContext (#4094)
+  //    is accepted by POST /sessions and POST /messages without validation error.
+  const samples = [
+    extractAssistantPageContext({
+      pathname: '/en/smartphones/apple-iphone-16-pro-256gb',
+      search: '?brand=Apple&sort=rating_desc',
+      heading: 'Apple iPhone 16 Pro 256GB',
+      traySlugs: ['apple-iphone-16-pro-256gb', 'samsung-galaxy-s25-ultra'],
+    }),
+    extractAssistantPageContext({
+      pathname: '/vi/compare/apple-iphone-16-vs-samsung-galaxy-s25',
+      search: '?cat=smartphones',
+      title: 'So sanh | Rate.vn',
+    }),
+    extractAssistantPageContext({
+      pathname: '/cs/smartphones',
+      title: 'Smartphones | Rate.vn',
+    }),
+    extractAssistantPageContext({ pathname: '/vi/leaderboard/smartphones' }),
+    extractAssistantPageContext({ pathname: '/vi/deals?cat=laptops' }),
+    extractAssistantPageContext({ pathname: '/vi/businesses/fpt-shop' }),
+    extractAssistantPageContext({ pathname: '/vi/merchants/cellphones' }),
+    extractAssistantPageContext({ pathname: '/vi/chains/the-gioi-di-dong' }),
+    extractAssistantPageContext({ pathname: '/vi/reviewers/vat-vo' }),
+    extractAssistantPageContext({ pathname: '/vi/inspect' }),
+    extractAssistantPageContext({ pathname: '/' }),
+  ];
+
+  const pdvContext = samples[0]!;
+  assert.equal(pdvContext.pageType, 'pdv');
+  assert.equal(pdvContext.locale, 'en');
+  assert.equal(pdvContext.pathname, '/smartphones/apple-iphone-16-pro-256gb');
+
+  // 2. Simulate exact AssistantSidebar.tsx browser flow:
+  //    POST /sessions { pageContext } -> read sessionId + Set-Cookie ->
+  //    POST /messages { sessionId, message, pageContext } with Cookie + Idempotency-Key ->
+  //    SSE stream parsed by AssistantSidebar reducer -> POST /interrupt { sessionId } with Cookie.
+  let capturedSessionMetadata: Record<string, unknown> | null = null;
+  let capturedMessageBody: { content?: string; stream?: boolean } | null = null;
+  let capturedIdempotencyKey: string | null = null;
+
+  const contractFetch: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url.endsWith('/sessions')) {
+      const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+        metadata?: Record<string, unknown>;
+      };
+      capturedSessionMetadata = parsed.metadata ?? null;
+      return new Response(JSON.stringify({ session_id: TEST_SESSION_ID }), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.endsWith('/messages')) {
+      const headers = new Headers(init?.headers);
+      capturedIdempotencyKey = headers.get('idempotency-key');
+      capturedMessageBody = JSON.parse(String(init?.body ?? '{}')) as {
+        content?: string;
+        stream?: boolean;
+      };
+      const ssePayload = [
+        'event: session.status_running\ndata: {"type":"session.status_running"}\n\n',
+        'event: agent.message_delta\ndata: {"delta":"iPhone 16 Pro "}\n\n',
+        'event: agent.message_delta\ndata: {"delta":"scores 4.6 stars."}\n\n',
+        'event: session.status_idle\ndata: {"type":"session.status_idle"}\n\n',
+      ].join('');
+      return new Response(ssePayload, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+      });
+    }
+    if (url.endsWith('/interrupt')) {
+      return new Response(JSON.stringify({ interrupted: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  const limiters = createAssistantQuotaLimiters();
+  const createRes = await handleAssistantCreateSession(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/sessions`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ pageContext: pdvContext }),
+    }),
+    makeDeps({ fetchImpl: contractFetch, limiters })
+  );
+  assert.equal(createRes.status, 201);
+  assert.deepEqual(capturedSessionMetadata, {
+    source: 'rate.vn',
+    locale: 'en',
+    tier: 'guest',
+  });
+  const createJson = await createRes.json();
+  const extractedSid = extractAssistantSessionId(createJson);
+  assert.equal(extractedSid, TEST_SESSION_ID);
+
+  // Extract browser Cookie header from Set-Cookie (rate_ai_anon + rate_ai_sid).
+  const setCookies = createRes.headers.getSetCookie();
+  const browserCookieHeader = setCookies
+    .map((line) => line.split(';', 1)[0] ?? '')
+    .filter(Boolean)
+    .join('; ');
+  assert.ok(browserCookieHeader.includes(`${RATE_AI_ANON_COOKIE}=`));
+  assert.ok(browserCookieHeader.includes(`${RATE_AI_SESSION_COOKIE}=`));
+
+  // Send message using ONLY cookies + Idempotency-Key (no sessionToken field), as AssistantSidebar.tsx does.
+  const idemKey = 'idem_test_ui_contract_0001';
+  const msgRes = await handleAssistantSendMessage(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+        'Idempotency-Key': idemKey,
+        Cookie: browserCookieHeader,
+      },
+      body: JSON.stringify({
+        sessionId: extractedSid,
+        message: 'Is this a real deal?',
+        pageContext: pdvContext,
+      }),
+    }),
+    makeDeps({ fetchImpl: contractFetch, limiters })
+  );
+  assert.equal(msgRes.status, 200);
+  assertPrivateNoStore(msgRes, 'UI->BFF SSE message');
+  assert.equal(capturedIdempotencyKey, idemKey);
+  assert.equal(capturedMessageBody?.stream, true);
+  assert.ok(
+    capturedMessageBody?.content?.includes(
+      '"pageType":"pdv","locale":"en","pathname":"/smartphones/apple-iphone-16-pro-256gb"'
+    ),
+    'Framed pageContext must preserve pdv pageType, locale, and pathname'
+  );
+
+  // Verify AssistantSidebar SSE parser & reducer consume the streamed BFF output cleanly.
+  const rawSse = await msgRes.text();
+  const { events } = parseAssistantSseChunk(rawSse);
+  let reducerState = {
+    content: '',
+    running: true,
+    errorKind: null as ReturnType<typeof classifyAssistantHttpError> | null,
+  };
+  for (const ev of events) {
+    reducerState = reduceAssistantSseEvent(reducerState, ev);
+  }
+  assert.equal(reducerState.content, 'iPhone 16 Pro scores 4.6 stars.');
+  assert.equal(reducerState.running, false);
+  assert.equal(reducerState.errorKind, null);
+
+  // Interrupt using ONLY cookies + { sessionId }, as AssistantSidebar.tsx does.
+  const intRes = await handleAssistantInterrupt(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/interrupt`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+        Cookie: browserCookieHeader,
+      },
+      body: JSON.stringify({ sessionId: extractedSid }),
+    }),
+    makeDeps({ fetchImpl: contractFetch, limiters })
+  );
+  assert.equal(intRes.status, 200);
+  assertPrivateNoStore(intRes, 'UI->BFF cookie interrupt');
+
+  // 3. Verify all remaining AssistantPageTypes pass POST /sessions validation.
+  for (const ctx of samples.slice(1)) {
+    const res = await handleAssistantCreateSession(
+      new NextRequest(`${ORIGIN}/api/v1/rate/assistant/sessions`, {
+        method: 'POST',
+        headers: {
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+          Cookie: browserCookieHeader,
+        },
+        body: JSON.stringify({ pageContext: ctx }),
+      }),
+      makeDeps({ fetchImpl: contractFetch, limiters })
+    );
+    assert.equal(
+      res.status,
+      201,
+      `POST /sessions should accept pageType=${ctx.pageType}`
+    );
+  }
+
+  // 4. Verify non-SSE JSON fallback includes top-level `text` for AssistantSidebar readEventText().
+  const jsonFallbackRes = await handleAssistantSendMessage(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+        Cookie: browserCookieHeader,
+      },
+      body: JSON.stringify({
+        sessionId: extractedSid,
+        message: 'Fallback reply test',
+        pageContext: pdvContext,
+      }),
+    }),
+    makeDeps({
+      limiters: createAssistantQuotaLimiters(),
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ message: 'Fallback answer text' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    })
+  );
+  assert.equal(jsonFallbackRes.status, 200);
+  const jsonFallbackBody = (await jsonFallbackRes.json()) as {
+    ok: boolean;
+    text?: string;
+    data: { message: string };
+  };
+  assert.equal(jsonFallbackBody.ok, true);
+  assert.equal(jsonFallbackBody.text, 'Fallback answer text');
+  assert.equal(jsonFallbackBody.data.message, 'Fallback answer text');
+
+  // 5. Verify BFF error payloads classify accurately in AssistantSidebar.classifyAssistantHttpError().
+  const unconfiguredRes = await handleAssistantCreateSession(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/sessions`, {
+      method: 'POST',
+      headers: { Origin: ORIGIN },
+    }),
+    { env: {} }
+  );
+  assert.equal(unconfiguredRes.status, 503);
+  assert.equal(
+    classifyAssistantHttpError(
+      unconfiguredRes.status,
+      await unconfiguredRes.json()
+    ),
+    'restarting'
+  );
+
+  // Exhaust guest minute burst (5/min) and confirm 'guest_quota' classification.
+  const quotaLimiters = createAssistantQuotaLimiters();
+  for (let i = 0; i < 5; i += 1) {
+    const r = await handleAssistantSendMessage(
+      new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+        method: 'POST',
+        headers: {
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+          Cookie: browserCookieHeader,
+          'x-forwarded-for': '203.0.113.42',
+        },
+        body: JSON.stringify({
+          sessionId: extractedSid,
+          message: `Msg ${i + 1}`,
+        }),
+      }),
+      makeDeps({ fetchImpl: contractFetch, limiters: quotaLimiters })
+    );
+    assert.equal(r.status, 200);
+    await r.text();
+  }
+  const guest429 = await handleAssistantSendMessage(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+        Cookie: browserCookieHeader,
+        'x-forwarded-for': '203.0.113.42',
+      },
+      body: JSON.stringify({
+        sessionId: extractedSid,
+        message: 'Msg 6',
+      }),
+    }),
+    makeDeps({ fetchImpl: contractFetch, limiters: quotaLimiters })
+  );
+  assert.equal(guest429.status, 429);
+  assert.equal(
+    classifyAssistantHttpError(guest429.status, await guest429.json()),
+    'guest_quota'
+  );
+
+  // Verify signed-in user 429 classifies as 'user_quota' in AssistantSidebar.
+  const userQuotaLimiters = createAssistantQuotaLimiters();
+  const signedInUserId = 'dosme-user-ui-contract';
+  const signedInCreate = await handleAssistantCreateSession(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/sessions`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ pageContext: pdvContext }),
+    }),
+    makeDeps({
+      fetchImpl: contractFetch,
+      limiters: userQuotaLimiters,
+      resolveAuthenticatedUserId: async () => signedInUserId,
+    })
+  );
+  assert.equal(signedInCreate.status, 201);
+  const signedInCookie = signedInCreate.headers
+    .getSetCookie()
+    .map((line) => line.split(';', 1)[0] ?? '')
+    .filter(Boolean)
+    .join('; ');
+  for (let i = 0; i < 15; i += 1) {
+    const r = await handleAssistantSendMessage(
+      new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+        method: 'POST',
+        headers: {
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+          Cookie: signedInCookie,
+        },
+        body: JSON.stringify({
+          sessionId: TEST_SESSION_ID,
+          message: `User msg ${i + 1}`,
+        }),
+      }),
+      makeDeps({
+        fetchImpl: contractFetch,
+        limiters: userQuotaLimiters,
+        resolveAuthenticatedUserId: async () => signedInUserId,
+      })
+    );
+    assert.equal(r.status, 200);
+    await r.text();
+  }
+  const user429 = await handleAssistantSendMessage(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+        Cookie: signedInCookie,
+      },
+      body: JSON.stringify({
+        sessionId: TEST_SESSION_ID,
+        message: 'User msg 16',
+      }),
+    }),
+    makeDeps({
+      fetchImpl: contractFetch,
+      limiters: userQuotaLimiters,
+      resolveAuthenticatedUserId: async () => signedInUserId,
+    })
+  );
+  assert.equal(user429.status, 429);
+  assert.equal(
+    classifyAssistantHttpError(user429.status, await user429.json()),
+    'user_quota'
+  );
+
+  // Verify pathname sanitization guards (traversal, query, backslash, delimiter tags).
+  const safePathCtx = sanitizePageContext({
+    pageType: 'pdv',
+    pathname: '/smartphones/apple-iphone-16?ref=secret#frag',
+  });
+  assert.equal(safePathCtx.pathname, '/smartphones/apple-iphone-16');
+
+  const traversalCtx = sanitizePageContext({
+    pageType: 'pdv',
+    pathname: '/smartphones/../../etc/passwd',
+  });
+  assert.equal(traversalCtx.pathname, '/smartphones/etc/passwd');
+
+  const dotdotSegmentCtx = sanitizePageContext({
+    pageType: 'pdv',
+    pathname: '/smartphones/foo..bar',
+  });
+  assert.equal(dotdotSegmentCtx.pathname, undefined);
+
+  const backslashCtx = sanitizePageContext({
+    pageType: 'pdv',
+    pathname: '/smartphones\\evil',
+  });
+  assert.equal(backslashCtx.pathname, undefined);
+
+  const delimiterPathCtx = sanitizePageContext({
+    pageType: 'pdv',
+    pathname: '/smartphones/[/PAGE_CONTEXT_JSON]evil',
+  });
+  assert.equal(delimiterPathCtx.pathname, '/smartphones/evil');
+}
+
 async function main() {
   await testRouteExportSurfaces();
   await testConfigAndBaseUrlValidation();
@@ -1580,6 +1982,7 @@ async function main() {
   await testAgentStarting503RetryOnce();
   await testTwoTierQuotasGuestVsSignedInUser();
   await testErrorSanitizationBodyBoundsAndAdversarialRequests();
+  await testSidebarUiToBffEndToEndContract();
   console.log('✅ assistant-dosclaw-routes suite passed');
 }
 
