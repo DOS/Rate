@@ -547,10 +547,10 @@ async function runPart08() {
 
   // 93. A bait price is never endorsed by the extension or the radar (#797)
   {
-    const mkOffer797 = (id: string, price: number) =>
+    const mkOffer797 = (id: string, price: number, platform = 'shopee') =>
       ({
         id,
-        platform: 'shopee',
+        platform,
         url: 'https://example.test/797/' + id,
         price_current: price,
         price_original: null,
@@ -562,10 +562,10 @@ async function runPart08() {
         },
       }) as never;
     const offers797 = [
-      mkOffer797('bait', 723269),
-      mkOffer797('fpt', 3032000),
-      mkOffer797('tgdd', 3140000),
-      mkOffer797('cps', 3690000),
+      mkOffer797('bait', 723269, 'shopee'),
+      mkOffer797('fpt', 3032000, 'fptshop'),
+      mkOffer797('tgdd', 3140000, 'tgdd'),
+      mkOffer797('cps', 3690000, 'cellphones'),
     ];
     const verdict797 = evaluateExtensionPriceVerdict({
       isAccessory: false,

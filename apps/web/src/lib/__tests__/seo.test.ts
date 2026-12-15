@@ -1297,6 +1297,58 @@ function main() {
       'iPhone 16 Pro Max 256GB vs Galaxy S25 Ultra 256GB 😀😀😀😀😀😀😀😀😀😀 extra words',
     ]).length <= MAX_TITLE_LENGTH
   );
+  // DOS/Rate#3636: fitTitle fallback preserves trailing pack / variant tokens ("1 gói" vs "3 gói")
+  // instead of raw left-slice truncation that drops the pack count.
+  const damode1Name =
+    'Damode DMAXX thức uống bổ sung vitamin năng lượng không đường 1 gói';
+  const damode3Name =
+    'Damode DMAXX thức uống bổ sung vitamin năng lượng không đường 3 gói';
+  for (const limit of [60, MAX_TITLE_LENGTH] as const) {
+    const damode1Title = fitTitle(
+      [`${damode1Name} | Rate.vn`, damode1Name],
+      limit,
+      'vi'
+    );
+    const damode3Title = fitTitle(
+      [`${damode3Name} | Rate.vn`, damode3Name],
+      limit,
+      'vi'
+    );
+    assert.notEqual(
+      damode1Title,
+      damode3Title,
+      `Damode 1 gói vs 3 gói must remain distinct at limit=${limit}`
+    );
+    assert.ok(
+      damode1Title.endsWith('… 1 gói') && damode1Title.length <= limit,
+      damode1Title
+    );
+    assert.ok(
+      damode3Title.endsWith('… 3 gói') && damode3Title.length <= limit,
+      damode3Title
+    );
+  }
+  const singleCandidateBrand1 = fitTitle(
+    [`${damode1Name} | Rate.vn`],
+    60,
+    'vi'
+  );
+  const singleCandidateBrand3 = fitTitle(
+    [`${damode3Name} | Rate.vn`],
+    60,
+    'vi'
+  );
+  assert.notEqual(singleCandidateBrand1, singleCandidateBrand3);
+  assert.ok(
+    singleCandidateBrand1.endsWith('… 1 gói') &&
+      singleCandidateBrand1.length <= 60,
+    singleCandidateBrand1
+  );
+  assert.ok(
+    singleCandidateBrand3.endsWith('… 3 gói') &&
+      singleCandidateBrand3.length <= 60,
+    singleCandidateBrand3
+  );
 
   // Descriptions built from long names are cut at a word under 160 (#793).
   const longDesc = `So sánh giá ${'Galaxy Z Fold7 Ultra '.repeat(8)}từ 5 gian hàng trên Rate.vn.`;
@@ -3216,7 +3268,9 @@ async function runTrustAndMerchantsJsonLdSuite() {
         (graph[0]!.itemListElement as Array<{ item: string }>).map(
           (entry) => entry.item
         ),
-        [SITE_URL, `${SITE_URL}${expectedPath}`]
+        pageLabel === 'compare'
+          ? [SITE_URL, `${SITE_URL}/smartphones`, `${SITE_URL}${expectedPath}`]
+          : [SITE_URL, `${SITE_URL}${expectedPath}`]
       );
       assert.equal(graph[1]!['@type'], expectedType);
       assert.equal(graph[1]!.url, `${SITE_URL}${expectedPath}`);

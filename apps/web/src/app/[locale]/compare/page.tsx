@@ -15,6 +15,7 @@ import {
 import { getItemSlugsFor } from '@/server/rate/item-directory';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import type { CanonicalCategorySlug } from '@/lib/rate-api';
+import { isCanonicalCategorySlug } from '@/lib/rate-domain-shell';
 import { buildPopular1v1BattlesForCategory } from '@/lib/leaderboard-engine';
 import { isParseableVersusPair, versusHref } from '@/lib/item-compare';
 import { catalogRowSlug } from '@/lib/item-directory';
@@ -280,14 +281,29 @@ export default async function ComparePhonesPage({
     })
   );
 
+  const safeActiveCategory =
+    typeof activeCategory === 'string' &&
+    isCanonicalCategorySlug(activeCategory.trim())
+      ? activeCategory.trim()
+      : null;
+
   let compareHubStructuredData: Record<string, unknown> | null = null;
   if (!hasExplicitSlugs) {
     const canonicalUrl = `${SITE_URL}/compare`;
+    const breadcrumbId = `${canonicalUrl}#breadcrumb`;
     const itemListId = `${canonicalUrl}#itemlist`;
     const hubName = cleanJsonLdText(t('compareMetaDefaultTitle'), 200);
     const hubDescription = cleanJsonLdText(t('compareMetaDefaultDesc'), 500);
     const breadcrumbNode = buildBreadcrumbListNode([
       { name: t('breadcrumbHome'), item: SITE_URL },
+      ...(safeActiveCategory
+        ? [
+            {
+              name: t('breadcrumbCatalog'),
+              item: `${SITE_URL}/${safeActiveCategory}`,
+            },
+          ]
+        : []),
       { name: t('breadcrumbCompare'), item: canonicalUrl },
     ]);
     const popularPairItems = buildCompareHubPopularPairItems(
@@ -315,12 +331,13 @@ export default async function ComparePhonesPage({
       inLanguage: lang,
       isPartOf: { '@id': `${SITE_URL}/#website` },
       publisher: { '@id': `${SITE_URL}/#organization` },
+      ...(breadcrumbNode ? { breadcrumb: { '@id': breadcrumbId } } : {}),
       ...(hasPopularPairs ? { mainEntity: { '@id': itemListId } } : {}),
     };
     compareHubStructuredData = {
       '@context': 'https://schema.org',
       '@graph': [
-        ...(breadcrumbNode ? [breadcrumbNode] : []),
+        ...(breadcrumbNode ? [{ '@id': breadcrumbId, ...breadcrumbNode }] : []),
         collectionPageNode,
         ...(hasPopularPairs
           ? [{ '@id': itemListId, ...popularPairsItemList }]
@@ -362,18 +379,22 @@ export default async function ComparePhonesPage({
                         {t('breadcrumbHome')}
                       </IntentLink>
                     </li>
-                    <li aria-hidden="true" className="text-fg-muted">
-                      /
-                    </li>
-                    <li>
-                      <IntentLink
-                        href={`/${activeCategory}`}
-                        data-slot="link"
-                        className="inline-flex min-h-[24px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring lg:min-h-0"
-                      >
-                        {t('breadcrumbCatalog')}
-                      </IntentLink>
-                    </li>
+                    {safeActiveCategory && (
+                      <>
+                        <li aria-hidden="true" className="text-fg-muted">
+                          /
+                        </li>
+                        <li>
+                          <IntentLink
+                            href={`/${safeActiveCategory}`}
+                            data-slot="link"
+                            className="inline-flex min-h-[24px] items-center text-fg-secondary no-underline hover:text-fg-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring lg:min-h-0"
+                          >
+                            {t('breadcrumbCatalog')}
+                          </IntentLink>
+                        </li>
+                      </>
+                    )}
                     <li aria-hidden="true" className="text-fg-muted">
                       /
                     </li>

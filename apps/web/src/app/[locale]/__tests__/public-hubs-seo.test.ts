@@ -674,11 +674,12 @@ describe('Public discovery hubs SEO parity (DOS/Rate#3768)', () => {
       const cmpGraph = assertCleanGraph(cmpScripts[0]!, '/compare populated');
       assert.equal(cmpGraph.length, 3);
       assert.equal(cmpGraph[0]!['@type'], 'BreadcrumbList');
+      assert.equal(cmpGraph[0]!['@id'], `${SITE_URL}/compare#breadcrumb`);
       assert.deepEqual(
         (cmpGraph[0]!.itemListElement as Array<{ item: string }>).map(
           (entry) => entry.item
         ),
-        [SITE_URL, `${SITE_URL}/compare`]
+        [SITE_URL, `${SITE_URL}/smartphones`, `${SITE_URL}/compare`]
       );
       const cmpCollection = cmpGraph[1]!;
       assert.equal(cmpCollection['@type'], 'CollectionPage');
@@ -690,6 +691,9 @@ describe('Public discovery hubs SEO parity (DOS/Rate#3768)', () => {
       });
       assert.deepEqual(cmpCollection.publisher, {
         '@id': `${SITE_URL}/#organization`,
+      });
+      assert.deepEqual(cmpCollection.breadcrumb, {
+        '@id': `${SITE_URL}/compare#breadcrumb`,
       });
       assert.deepEqual(cmpCollection.mainEntity, {
         '@id': `${SITE_URL}/compare#itemlist`,

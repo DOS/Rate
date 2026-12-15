@@ -480,6 +480,23 @@ export function fitTitle(
   }
   const last = cleanedCandidates[cleanedCandidates.length - 1];
   if (!last) return '';
+  const suffixless = last.endsWith(' | Rate.vn')
+    ? last.slice(0, -10).trimEnd()
+    : last;
+  if (suffixless && suffixless.length <= limit) {
+    return suffixless;
+  }
+  if (
+    suffixless &&
+    limit >= MIN_HEAD_WITH_TAIL + 4 &&
+    !/\svs\s/iu.test(suffixless) &&
+    hasTrailingPackOrVariantToken(suffixless)
+  ) {
+    const shortened = shortenName(suffixless, limit, safeLocale);
+    if (shortened && shortened.length <= limit) {
+      return shortened;
+    }
+  }
   // Whole code points, so an emoji is never split, within the same UTF-16
   // length the candidates are measured in.
   let cut = '';
@@ -495,6 +512,20 @@ export function fitTitle(
     .replace(DANGLING_JOINER_RE, '')
     .trimEnd();
   return `${kept}…`;
+}
+
+function hasTrailingPackOrVariantToken(text: string): boolean {
+  const tokens = text.split(' ');
+  if (tokens.length <= 2) return false;
+  const last = tokens[tokens.length - 1]!;
+  if (VARIANT_UNIT_TOKEN_RE.test(last)) return true;
+  if (
+    PACK_WORD_RE.test(last) &&
+    BARE_NUMBER_RE.test(tokens[tokens.length - 2] ?? '')
+  ) {
+    return true;
+  }
+  return false;
 }
 
 // A category word a display title puts before the brand ("Laptop Apple MacBook ...", "Đồng hồ
@@ -2948,14 +2979,16 @@ export interface CompareVersusWebPageNode {
   readonly inLanguage: SupportedSeoLocale;
   readonly isPartOf: { readonly '@id': string };
   readonly publisher: { readonly '@id': string };
+  readonly breadcrumb: { readonly '@id': string };
   readonly mainEntity?: { readonly '@id': string };
 }
 
 /**
  * Build a Schema.org `WebPage` node for `/compare/[versus]` `@graph`, linking
- * the comparison page to the site `WebSite`, `Organization`, and summary
- * `ItemList` (`#itemlist`) while enforcing canonical cookie-only URLs
- * (`https://rate.vn/...`, never `/en/` or `/cs/`) (DOS/Rate#3748, #1059).
+ * the comparison page to the site `WebSite`, `Organization`, `BreadcrumbList`
+ * (`#breadcrumb`), and summary `ItemList` (`#itemlist`) while enforcing
+ * canonical cookie-only URLs (`https://rate.vn/...`, never `/en/` or `/cs/`)
+ * (DOS/Rate#3748, #1059, #4132).
  */
 export function buildCompareVersusWebPageNode(input: {
   readonly canonicalPath: string;
@@ -2963,6 +2996,7 @@ export function buildCompareVersusWebPageNode(input: {
   readonly description?: string | null;
   readonly locale?: string | null;
   readonly mainEntityId?: string | null;
+  readonly breadcrumbId?: string | null;
 }): CompareVersusWebPageNode {
   const record = isPlainRecord(input) ? input : null;
   const rawLocale = record ? ownProp(record, 'locale') : undefined;
@@ -3024,6 +3058,7 @@ export function buildCompareVersusWebPageNode(input: {
     inLanguage: safeLocale,
     isPartOf: { '@id': `${SITE_URL}/#website` },
     publisher: { '@id': `${SITE_URL}/#organization` },
+    breadcrumb: { '@id': `${canonicalUrl}#breadcrumb` },
     ...(safeMainEntityId ? { mainEntity: { '@id': safeMainEntityId } } : {}),
   };
 }

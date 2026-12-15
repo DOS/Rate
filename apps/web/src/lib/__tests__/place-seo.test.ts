@@ -128,6 +128,222 @@ assert.deepEqual(
 assert.equal(formatPlaceKindLabel('cafes', 'cs'), 'kavárna');
 assert.equal(formatPlaceKindLabel('smartphones', 'vi'), null);
 
+// --- #3636: street & district disambiguation keeps same-city/same-district place pairs distinct <= 60 chars ---
+const placePairs3636: ReadonlyArray<
+  readonly [string, TitleOptions, TitleOptions]
+> = [
+  [
+    'FOSCO International School Q3 street disambiguation',
+    {
+      name: 'FOSCO International School',
+      categorySlug: 'schools',
+      districtCode: 'q3',
+      provinceCode: 'hcm',
+      address: '88/40 Đường Bà Huyện Thanh Quan, Quận 3',
+      locale: 'vi',
+    },
+    {
+      name: 'FOSCO International School',
+      categorySlug: 'schools',
+      districtCode: 'q3',
+      provinceCode: 'hcm',
+      address: '40 Bà Huyện Thanh Quan, Quận 3',
+      locale: 'vi',
+    },
+  ],
+  [
+    'Trường Tiểu Học Phù Đổng null district vs Q7',
+    {
+      name: 'Trường Tiểu Học Phù Đổng',
+      categorySlug: 'schools',
+      districtCode: null,
+      provinceCode: 'hcm',
+      address: null,
+      locale: 'vi',
+    },
+    {
+      name: 'Trường Tiểu Học Phù Đổng',
+      categorySlug: 'schools',
+      districtCode: 'q7',
+      provinceCode: 'hcm',
+      address: '36B, Lâm Văn Bền, Quận 7',
+      locale: 'vi',
+    },
+  ],
+  [
+    'Z Kids Preschool Long Biên street disambiguation',
+    {
+      name: 'Z Kids Preschool',
+      categorySlug: 'schools',
+      districtCode: null,
+      provinceCode: 'hanoi',
+      address: '17 Ngõ 103 Lý Sơn',
+      locale: 'vi',
+    },
+    {
+      name: 'Z Kids Preschool',
+      categorySlug: 'schools',
+      districtCode: 'long-bien',
+      provinceCode: 'hanoi',
+      address: '99/68 Ngõ 43 Lý Sơn, Quận Long Biên',
+      locale: 'vi',
+    },
+  ],
+  [
+    'Bệnh viện K Hoàn Kiếm vs 43 Quán Sứ',
+    {
+      name: 'Bệnh viện K',
+      categorySlug: 'hospitals-clinics',
+      districtCode: 'hoan-kiem',
+      provinceCode: 'hanoi',
+      address: '43 Phố Quán Sứ, Hoàn Kiếm, Hà Nội',
+      locale: 'vi',
+    },
+    {
+      name: 'Bệnh viện K',
+      categorySlug: 'hospitals-clinics',
+      districtCode: 'q43',
+      provinceCode: 'hanoi',
+      address: '43 Quán Sứ, Hà Nội',
+      locale: 'vi',
+    },
+  ],
+  [
+    'Bệnh viện Đa Khoa Quốc Tế Bắc Hà Long Biên street disambiguation',
+    {
+      name: 'Bệnh viện Đa Khoa Quốc Tế Bắc Hà',
+      categorySlug: 'hospitals-clinics',
+      districtCode: null,
+      provinceCode: 'hanoi',
+      address: '137 Đường Nguyễn Văn Cừ',
+      locale: 'vi',
+    },
+    {
+      name: 'Bệnh viện Đa Khoa Quốc Tế Bắc Hà',
+      categorySlug: 'hospitals-clinics',
+      districtCode: 'long-bien',
+      provinceCode: 'hanoi',
+      address: '136 Đường Nguyễn Văn Cừ, Quận Long Biên',
+      locale: 'vi',
+    },
+  ],
+  [
+    'Regalia Gold Nha Trang null district vs Nha Trang',
+    {
+      name: 'Regalia Gold Nha Trang',
+      categorySlug: 'hotels',
+      districtCode: null,
+      provinceCode: 'khanhhoa',
+      locale: 'vi',
+    },
+    {
+      name: 'Regalia Gold Nha Trang',
+      categorySlug: 'hotels',
+      districtCode: 'nha-trang',
+      provinceCode: 'khanhhoa',
+      locale: 'vi',
+    },
+  ],
+  [
+    'Khách sạn Regalia Gold Nha Trang full DB name null district vs Nha Trang',
+    {
+      name: 'Khách sạn Regalia Gold Nha Trang',
+      categorySlug: 'hotels',
+      districtCode: null,
+      provinceCode: 'khanhhoa',
+      address: '39-41 Nguyễn Thị Minh Khai',
+      locale: 'vi',
+    },
+    {
+      name: 'Khách sạn Regalia Gold Nha Trang',
+      categorySlug: 'hotels',
+      districtCode: 'nha-trang',
+      provinceCode: 'khanhhoa',
+      address:
+        '39 - 41, Nguyễn Thị Minh Khai, Thành Phố Nha Trang, Khánh Hòa, Việt Nam',
+      locale: 'vi',
+    },
+  ],
+  [
+    'StarCity Bayfront Nha Trang null district vs Nha Trang',
+    {
+      name: 'StarCity Bayfront Nha Trang',
+      categorySlug: 'hotels',
+      districtCode: null,
+      provinceCode: 'khanhhoa',
+      locale: 'vi',
+    },
+    {
+      name: 'StarCity Bayfront Nha Trang',
+      categorySlug: 'hotels',
+      districtCode: 'nha-trang',
+      provinceCode: 'khanhhoa',
+      locale: 'vi',
+    },
+  ],
+  [
+    'Starcity Bayfront Nha Trang Hotel full DB name with shared address',
+    {
+      name: 'Starcity Bayfront Nha Trang Hotel',
+      categorySlug: 'hotels',
+      districtCode: null,
+      provinceCode: 'khanhhoa',
+      address: '72 - 74 Tran Phu Street, Loc Tho Ward',
+      locale: 'vi',
+    },
+    {
+      name: 'Starcity Bayfront Nha Trang Hotel',
+      categorySlug: 'hotels',
+      districtCode: 'nha-trang',
+      provinceCode: 'khanhhoa',
+      address: '72 - 74 Tran Phu Street, Loc Tho Ward',
+      locale: 'vi',
+    },
+  ],
+];
+
+for (const [label, leftOpts, rightOpts] of placePairs3636) {
+  const leftTitle = title(leftOpts);
+  const rightTitle = title(rightOpts);
+  assert.notEqual(
+    leftTitle.toLowerCase(),
+    rightTitle.toLowerCase(),
+    `${label}: titles must be distinct (${leftTitle} vs ${rightTitle})`
+  );
+  assert.ok(
+    leftTitle.length > 0 && leftTitle.length <= PLACE_TITLE_MAX_LENGTH,
+    `${label} left <= 60 chars (${leftTitle.length}): ${leftTitle}`
+  );
+  assert.ok(
+    rightTitle.length > 0 && rightTitle.length <= PLACE_TITLE_MAX_LENGTH,
+    `${label} right <= 60 chars (${rightTitle.length}): ${rightTitle}`
+  );
+}
+
+// Street already present in name or equal to district/province is not duplicated; control chars stripped.
+assert.equal(
+  title({
+    name: 'Gong Cha Vietnam 118 Hồ Tùng Mậu Q.1',
+    categorySlug: 'cafes',
+    districtCode: 'q1',
+    provinceCode: 'hcm',
+    address: '118\u0000 Hồ Tùng Mậu, Quận 1, TP. Hồ Chí Minh',
+    locale: 'vi',
+  }),
+  'Gong Cha Vietnam 118 Hồ Tùng Mậu Q.1 - quán cà phê | Rate.vn'
+);
+assert.equal(
+  title({
+    name: 'CAFE YÊN',
+    categorySlug: 'cafes',
+    districtCode: 'long-bien',
+    provinceCode: 'hanoi',
+    address: 'Quận Long Biên, Hà Nội',
+    locale: 'vi',
+  }),
+  'CAFE YÊN - quán cà phê Long Biên, Hà Nội | Rate.vn'
+);
+
 // --- #2249: descriptions read as a place, not a store ------------------
 const viDesc = buildPlaceDescription({
   name: 'CAFE YÊN',
