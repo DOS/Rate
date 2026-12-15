@@ -77,6 +77,27 @@
       "groupHealthEducation": "Zdraví a vzdělávání",
       "groupRealEstateLifestyle": "Reality a životní styl"
     },
+    "assistant": {
+      "btn": "Rate AI",
+      "btnAria": "Otevřít asistenta Rate AI (Cmd+J)",
+      "title": "Rate AI",
+      "closeAria": "Zavřít asistenta Rate AI",
+      "newChat": "Nový",
+      "newChatAria": "Začít novou konverzaci",
+      "contextPrefix": "Stránka:",
+      "trayCount": "{count} ve srovnání",
+      "placeholder": "Zeptejte se na ceny, parametry, recenze...",
+      "send": "Odeslat",
+      "stop": "Zastavit",
+      "thinking": "Analyzuji data z Rate.vn...",
+      "emptyHint": "Zeptejte se na produkty, skutečné ceny a 5hvězdičkové recenze na této stránce.",
+      "guestQuota": "Vyčerpali jste limit 10 dotazů/den pro hosty. Přihlaste se přes DOS.Me pro 50/den.",
+      "signInCta": "Přihlásit přes DOS.Me",
+      "userQuota": "Vyčerpali jste dnešní limit 50 dotazů/den. Zkuste to znovu zítra.",
+      "restarting": "Asistent se krátce restartuje. Zkuste to za pár sekund.",
+      "errorGeneric": "Asistent je teď nedostupný. Zkuste to prosím znovu.",
+      "disclaimer": "Ceny a 5hvězdičková hodnocení vycházejí z živých dat Rate.vn."
+    },
     "footer": {
       "copyRight": "© {YEAR} Rate.vn, součást ekosystému DOS. Porovnání parametrů, skutečná historie cen a recenze z mnoha obchodů.",
       "col1Title": "Kategorie",

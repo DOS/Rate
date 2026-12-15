@@ -77,6 +77,27 @@
       "groupHealthEducation": "Sức khỏe & giáo dục",
       "groupRealEstateLifestyle": "BĐS & đời sống"
     },
+    "assistant": {
+      "btn": "Hỏi Rate AI",
+      "btnAria": "Mở trợ lý Rate AI (Cmd+J)",
+      "title": "Rate AI",
+      "closeAria": "Đóng trợ lý Rate AI",
+      "newChat": "Mới",
+      "newChatAria": "Bắt đầu cuộc trò chuyện mới",
+      "contextPrefix": "Đang xem:",
+      "trayCount": "{count} máy so sánh",
+      "placeholder": "Hỏi về giá thật, thông số, đánh giá...",
+      "send": "Gửi",
+      "stop": "Dừng",
+      "thinking": "Đang phân tích dữ liệu Rate.vn...",
+      "emptyHint": "Hỏi nhanh về sản phẩm, giá thật và đánh giá trên trang này.",
+      "guestQuota": "Bạn đã dùng hết 10 câu/ngày cho khách. Đăng nhập DOS.Me để có 50 câu/ngày.",
+      "signInCta": "Đăng nhập DOS.Me",
+      "userQuota": "Bạn đã dùng hết 50 câu/ngày hôm nay. Hãy quay lại vào ngày mai.",
+      "restarting": "Trợ lý đang khởi động lại trong giây lát. Thử gửi lại sau vài giây.",
+      "errorGeneric": "Không thể kết nối trợ lý lúc này. Vui lòng thử lại.",
+      "disclaimer": "Dữ liệu giá và đánh giá 5 sao tham khảo trực tiếp từ Rate.vn."
+    },
     "footer": {
       "copyRight": "© {YEAR} Rate.vn, thuộc hệ sinh thái DOS. So sánh thông số, lịch sử giá thật và đánh giá từ nhiều sàn.",
       "col1Title": "Danh mục sản phẩm",
