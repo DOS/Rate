@@ -115,20 +115,43 @@ export async function handleGooglePhotosRequest(
   masterId: string,
   deps: GalleryDeps = defaultDeps
 ): Promise<NextResponse> {
-  if (!UUID_RE.test(masterId)) return json({ error: 'Not found' }, 404);
-  if (!deps.allow(extractClientRateLimitKey(request.headers))) {
+  if (typeof masterId !== 'string' || !UUID_RE.test(masterId)) {
+    return json({ error: 'Not found' }, 404);
+  }
+  let allowed: boolean;
+  try {
+    allowed = deps.allow(extractClientRateLimitKey(request.headers));
+  } catch (err) {
+    log.warn('gallery rate limit check failed', {
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return json({ photos: [], mapsUri: null });
+  }
+  if (!allowed) {
     return rateLimitExceededResponse(
       'Rate limit exceeded. Maximum 12 gallery opens per minute.',
       NO_STORE_HEADERS
     );
   }
-  const skipParam = new URL(request.url).searchParams.get('skip');
-  const skip = skipParam === '1' ? 1 : 0;
+
+  let skip: 0 | 1 = 0;
+  try {
+    const skipParam = new URL(request.url).searchParams.get('skip');
+    skip = skipParam === '1' ? 1 : 0;
+  } catch (err) {
+    log.warn('gallery request url parse failed', {
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return json({ error: 'Invalid request URL' }, 400);
+  }
 
   let place: GalleryPlace | null;
   try {
     place = await deps.loadPlace(masterId);
-  } catch {
+  } catch (err) {
+    log.warn('gallery place load failed', {
+      message: err instanceof Error ? err.message : String(err),
+    });
     return json({ photos: [], mapsUri: null });
   }
   if (!place) return json({ error: 'Not found' }, 404);
@@ -142,10 +165,20 @@ export async function handleGooglePhotosRequest(
   if (!plan.gallery || !place.googlePlaceId) {
     return json({ photos: [], mapsUri: null });
   }
-  const set = await deps.fetchPhotos(place.googlePlaceId, {
-    skip,
-    count: GALLERY_PHOTO_COUNT,
-  });
+
+  let set: GooglePlacePhotoSet | null;
+  try {
+    set = await deps.fetchPhotos(place.googlePlaceId, {
+      skip,
+      count: GALLERY_PHOTO_COUNT,
+    });
+  } catch (err) {
+    log.warn('gallery photos fetch failed', {
+      message: err instanceof Error ? err.message : String(err),
+    });
+    set = null;
+  }
+
   return json({
     photos: set?.photos ?? [],
     mapsUri: set?.mapsUri ?? googleMapsPlaceUrl(place.googlePlaceId),
