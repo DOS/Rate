@@ -841,7 +841,7 @@ test('ci.yml preserves required check names, pins actions, avoids run injection,
   assert.equal(emOrEnDash.test(rateDbSrc), false);
   assert.equal(emOrEnDash.test(rateDbTestSrc), false);
 
-  // Required branch-ruleset job names stay intact, and `verify` gates all 3 parallel jobs.
+  // Required branch-ruleset job names stay intact, and `verify` gates all 5 parallel jobs.
   assert.equal(
     [...ciYaml.matchAll(/^\s*name:\s*Typecheck & Build Monorepo\s*$/gm)].length,
     1
@@ -853,11 +853,15 @@ test('ci.yml preserves required check names, pins actions, avoids run injection,
   assert.ok(ciYaml.includes('  changes:\n'));
   assert.ok(ciYaml.includes('  verify:\n'));
   assert.ok(ciYaml.includes('  verify-full:\n'));
+  assert.ok(ciYaml.includes('  unit-packages:\n'));
+  assert.ok(ciYaml.includes('  unit-web:\n'));
   assert.ok(ciYaml.includes('  db-core:\n'));
   assert.ok(ciYaml.includes('  db-proposals:\n'));
   assert.ok(
-    ciYaml.includes('needs: [changes, verify-full, db-core, db-proposals]'),
-    'required verify job must gate changes, verify-full, db-core, and db-proposals'
+    ciYaml.includes(
+      'needs: [changes, verify-full, unit-web, unit-packages, db-core, db-proposals]'
+    ),
+    'required verify job must gate changes, verify-full, unit-web, unit-packages, db-core, and db-proposals'
   );
 
   // Every actions/checkout step sets persist-credentials: false.
@@ -877,7 +881,7 @@ test('ci.yml preserves required check names, pins actions, avoids run injection,
     if (ref.startsWith('./')) continue;
     assert.match(
       ref,
-      /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@[0-9a-f]{40}$/,
+      /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+@[0-9a-f]{40}$/,
       `unpinned GitHub Action reference in ci.yml: ${ref}`
     );
   }
@@ -916,13 +920,23 @@ test('ci.yml preserves required check names, pins actions, avoids run injection,
     }
   }
 
-  // Split job sections verify Docker DB replays moved out of serial `verify-full`.
+  // Split job sections verify Docker DB replays, package tests, and web unit tests moved out of
+  // serial `verify-full`, and E2E shards + caches preserve distinct job/artifact names and fetch-cache exclusions.
   const verifyGateSection = ciYaml
     .split(/\n  verify:\n/)[1]
     .split(/\n  e2e:\n/)[0];
   const verifyFullSection = ciYaml
     .split(/\n  verify-full:\n/)[1]
+    .split(/\n  unit-packages:\n/)[0];
+  const unitPackagesSection = ciYaml
+    .split(/\n  unit-packages:\n/)[1]
+    .split(/\n  unit-web:\n/)[0];
+  const unitWebSection = ciYaml
+    .split(/\n  unit-web:\n/)[1]
     .split(/\n  e2e-full:\n/)[0];
+  const e2eFullSection = ciYaml
+    .split(/\n  e2e-full:\n/)[1]
+    .split(/\n  # RATE_ITEM_MODEL=/)[0];
   const dbCoreSection = ciYaml
     .split(/\n  db-core:\n/)[1]
     .split(/\n  db-proposals:\n/)[0];
@@ -932,12 +946,77 @@ test('ci.yml preserves required check names, pins actions, avoids run injection,
   assert.ok(verifyGateSection.includes('DOCS_ONLY'));
   assert.ok(verifyGateSection.includes('CHANGES_RESULT'));
   assert.ok(verifyGateSection.includes('FULL_RESULT'));
+  assert.ok(verifyGateSection.includes('UNIT_WEB_RESULT'));
+  assert.ok(verifyGateSection.includes('UNIT_PACKAGES_RESULT'));
   assert.ok(verifyGateSection.includes('DB_CORE_RESULT'));
   assert.ok(verifyGateSection.includes('DB_PROPOSALS_RESULT'));
 
   assert.ok(verifyFullSection.includes('scripts/lib/rate-db.test.mjs'));
+  assert.ok(verifyFullSection.includes('.turbo/cache'));
+  assert.ok(verifyFullSection.includes('!apps/web/.next/cache/fetch-cache'));
+  assert.equal(verifyFullSection.includes('pnpm --filter @repo/web test'), false);
+  assert.equal(
+    verifyFullSection.includes('pnpm --filter @repo/crawlers test'),
+    false
+  );
+  assert.equal(
+    verifyFullSection.includes('pnpm --filter @repo/extension test'),
+    false
+  );
   assert.equal(verifyFullSection.includes('test-migration-replay.mjs'), false);
   assert.equal(verifyFullSection.includes('pnpm check:db-types'), false);
+
+  assert.ok(unitPackagesSection.includes('needs: [changes]'));
+  assert.ok(
+    unitPackagesSection.includes("if: needs.changes.outputs.docs_only != 'true'")
+  );
+  assert.ok(unitPackagesSection.includes('pnpm --filter @repo/crawlers test'));
+  assert.ok(
+    unitPackagesSection.includes('pnpm --filter @repo/crawlers test:dist')
+  );
+  assert.ok(unitPackagesSection.includes('pnpm --filter @repo/extension test'));
+
+  assert.ok(unitWebSection.includes('needs: [changes]'));
+  assert.ok(
+    unitWebSection.includes("if: needs.changes.outputs.docs_only != 'true'")
+  );
+  assert.ok(unitWebSection.includes('pnpm --filter @repo/web test'));
+
+  assert.ok(
+    e2eFullSection.includes(
+      'name: E2E (Playwright, shard ${{ matrix.shard }}/3)'
+    )
+  );
+  assert.ok(e2eFullSection.includes('shard: [1, 2, 3]'));
+  assert.ok(e2eFullSection.includes('.turbo/cache'));
+  assert.ok(e2eFullSection.includes('!apps/web/.next/cache/fetch-cache'));
+  assert.ok(
+    e2eFullSection.includes(
+      'name: playwright-report-shard-${{ matrix.shard }}'
+    )
+  );
+
+  const turboJson = JSON.parse(
+    readFileSync(path.join(repoRoot, 'turbo.json'), 'utf8')
+  );
+  assert.equal(turboJson.cacheMaxAge, '7d');
+  assert.equal(turboJson.cacheMaxSize, '1GB');
+  for (const envVar of [
+    'RATE_ITEM_MODEL',
+    'CSP_REPORT_SAMPLE_RATE',
+    'NEXT_DEPLOYMENT_ID',
+    'RATE_BUILD_COMMIT_SHA',
+    'NEXT_PUBLIC_SUPABASE_URL',
+  ]) {
+    assert.ok(
+      turboJson.globalEnv.includes(envVar),
+      `turbo.json globalEnv must include ${envVar}`
+    );
+  }
+  assert.ok(
+    turboJson.globalDependencies.includes('supabase/migrations/**/*.sql'),
+    'turbo.json globalDependencies must track supabase/migrations/**/*.sql'
+  );
 
   assert.ok(dbCoreSection.includes('needs: [changes]'));
   assert.ok(
