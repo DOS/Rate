@@ -394,8 +394,14 @@ test('cases.pilot.json and generated report respect dataset schema, no em/en-das
     );
     assert.ok(
       typeof c.groundTruth?.primaryListingUrl === 'string' &&
-        c.groundTruth.primaryListingUrl.startsWith('https://') &&
-        !c.groundTruth.primaryListingUrl.includes('rate.vn'),
+        c.groundTruth.primaryListingUrl.startsWith('https://'),
+      `groundTruth.primaryListingUrl must be an HTTPS URL on ${c.id}`
+    );
+    const primaryHost = new URL(
+      c.groundTruth.primaryListingUrl
+    ).hostname.toLowerCase();
+    assert.ok(
+      primaryHost !== 'rate.vn' && !primaryHost.endsWith('.rate.vn'),
       `groundTruth.primaryListingUrl must be an independent external retailer URL on ${c.id}`
     );
   }

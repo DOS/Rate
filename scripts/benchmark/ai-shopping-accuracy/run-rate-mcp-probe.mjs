@@ -239,10 +239,13 @@ async function verifyLiveRetailerOfferUrl(
     };
   }
 
+  const isDomainOrSubdomain = (host, domain) =>
+    host === domain || host.endsWith(`.${domain}`);
+
   if (
-    parsedHost.includes('shopee.vn') ||
-    parsedHost.includes('lazada.vn') ||
-    parsedHost.includes('tiktok.com')
+    isDomainOrSubdomain(parsedHost, 'shopee.vn') ||
+    isDomainOrSubdomain(parsedHost, 'lazada.vn') ||
+    isDomainOrSubdomain(parsedHost, 'tiktok.com')
   ) {
     return {
       status: 'marketplace_auth_gated',
