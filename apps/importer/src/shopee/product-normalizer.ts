@@ -10195,7 +10195,7 @@ export class ProductNormalizer {
             !(
               categorySlug === 'laptops' &&
               modelTokens.length === tokenCap &&
-              namesLaptopSkuCode((tok.split('/', 1)[0] ?? tok).replace(/[,;]+$/g, ''))
+              namesLaptopSkuCode(trimTrailingCharSet(tok.split('/', 1)[0] ?? tok, ',;'))
             )
           ) {
             break;
@@ -10422,6 +10422,7 @@ export class ProductNormalizer {
       if (
         trailingFactorySku !== null &&
         model.length > 0 &&
+        modelTokens.length <= 4 &&
         !namesLaptopSkuCode(model)
       ) {
         model = `${model} ${trailingFactorySku}`;

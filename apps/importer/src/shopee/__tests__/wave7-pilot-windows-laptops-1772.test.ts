@@ -409,14 +409,16 @@ test('Fix 3: Apple AirPods 4 and AirPods 4 ANC split cleanly without colliding o
 });
 
 test('Fix 4: Xiaomi Redmi Note 14, 14 Pro and 15 Pro keep 4G and 5G variants apart', () => {
-  const cases: ReadonlyArray<readonly [string, string, boolean]> = [
-    ['Điện thoại Xiaomi Redmi Note 14 6GB/128GB', 'xiaomi:redmi-note-14:128gb', false],
-    ['[Tặng SIM 5G] Điện thoại Xiaomi Redmi Note 14 6GB/128GB', 'xiaomi:redmi-note-14:128gb', false],
-    ['Điện thoại Xiaomi Redmi Note 14 8GB/256GB', 'xiaomi:redmi-note-14:256gb', false],
+  const cases: ReadonlyArray<readonly [string, string, boolean | null]> = [
+    ['Điện thoại Xiaomi Redmi Note 14 6GB/128GB', 'xiaomi:redmi-note-14:128gb', null],
+    ['Xiaomi Redmi Note 14 4G 8GB/128GB Chính hãng', 'xiaomi:redmi-note-14:128gb', null],
+    ['[Tặng SIM 5G] Điện thoại Xiaomi Redmi Note 14 6GB/128GB', 'xiaomi:redmi-note-14:128gb', null],
+    ['Điện thoại Xiaomi Redmi Note 14 8GB/256GB', 'xiaomi:redmi-note-14:256gb', null],
     ['Điện thoại Xiaomi Redmi Note 14 5G 8GB/256GB', 'xiaomi:redmi-note-14-5g:256gb', true],
-    ['Điện thoại Xiaomi Redmi Note 14 Pro 8GB/256GB', 'xiaomi:redmi-note-14-pro:256gb', false],
+    ['Điện thoại Xiaomi Redmi Note 14 Pro 8GB/256GB', 'xiaomi:redmi-note-14-pro:256gb', null],
     ['Điện thoại Xiaomi Redmi Note 14 Pro 5G 8GB/256GB', 'xiaomi:redmi-note-14-pro-5g:256gb', true],
-    ['Điện thoại Xiaomi Redmi Note 15 Pro 8GB/256GB', 'xiaomi:redmi-note-15-pro:256gb', false],
+    ['Điện thoại Xiaomi Redmi Note 15 Pro 8GB/256GB', 'xiaomi:redmi-note-15-pro:256gb', null],
+    ['Xiaomi Redmi Note 15 Pro 4G 12GB/256GB', 'xiaomi:redmi-note-15-pro:256gb', null],
     ['Điện thoại Xiaomi Redmi Note 15 Pro 5G 12GB/256GB', 'xiaomi:redmi-note-15-pro-5g:256gb', true],
     ['Xiaomi Redmi Note 15 Pro 12GB 5G 256GB Chính hãng', 'xiaomi:redmi-note-15-pro-5g:256gb', true],
   ];
