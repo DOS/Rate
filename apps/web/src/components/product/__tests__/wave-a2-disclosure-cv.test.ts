@@ -788,6 +788,8 @@ describe('Wave A2 modern disclosures, until-found search & content-visibility (D
       ['.rate-cv-auto-sm', '280px'],
       ['.rate-cv-auto-md', '520px'],
       ['.rate-cv-auto-lg', '840px'],
+      ['.rate-cv-auto-desktop-sm', '240px'],
+      ['.rate-cv-auto-desktop-md', '520px'],
     ] as const) {
       const escaped = selector.replace('.', '\\.');
       assert.match(
@@ -825,16 +827,19 @@ describe('Wave A2 modern disclosures, until-found search & content-visibility (D
       'PhoneCollapsible effect must depend on children so sorting/reordering re-syncs stamps'
     );
 
-    // Positive below-the-fold placements.
+    // Positive below-the-fold placements: left-column blocks sitting above the
+    // mobile-stacked PDV sidebar use desktop-scoped >=1024px deferral so mobile
+    // scroll-to-tap on pdv-sidebar-score never jumps, while terminal blocks at
+    // the bottom of the DOM use all-screen rate-cv-auto.
     assert.match(
       socialSignalsSrc,
-      /data-testid="social-signals-card"[\s\S]{0,160}\brate-cv-auto\s+rate-cv-auto-sm\b/,
-      'SocialSignalsCard below #jreviews-section must apply rate-cv-auto rate-cv-auto-sm'
+      /data-testid="social-signals-card"[\s\S]{0,160}\brate-cv-auto-desktop-sm\b/,
+      'SocialSignalsCard below #jreviews-section must apply rate-cv-auto-desktop-sm'
     );
     assert.match(
       pdvPageSrc,
-      /\brate-cv-auto\s+rate-cv-auto-md\b[\s\S]{0,160}data-testid="same-category-value-alternatives"/,
-      'PDV same-category-value-alternatives grid must apply rate-cv-auto rate-cv-auto-md'
+      /\brate-cv-auto-desktop-md\b[\s\S]{0,160}data-testid="same-category-value-alternatives"/,
+      'PDV same-category-value-alternatives grid must apply rate-cv-auto-desktop-md'
     );
     assert.match(
       pdvPageSrc,

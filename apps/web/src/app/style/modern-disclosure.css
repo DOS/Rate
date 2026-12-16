@@ -93,6 +93,29 @@
   }
 }
 
+/* Desktop 2-column PDV layout (>= 1024px): defer lower left-column sections
+ * only when the right-hand scoreboard sidebar sits in its own grid column so
+ * scrolling to the mobile-stacked sidebar never shifts tap coordinates.
+ */
+@media screen and (min-width: 1024px) {
+  .rate-cv-auto-desktop-sm,
+  .rate-cv-auto-desktop-md {
+    min-width: 0;
+  }
+
+  .rate-cv-auto-desktop-sm {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 240px;
+    contain-intrinsic-inline-size: none;
+  }
+
+  .rate-cv-auto-desktop-md {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 520px;
+    contain-intrinsic-inline-size: none;
+  }
+}
+
 /* Override _product.scss display:none on hydrated phone-collapsed items so
  * native Find-in-Page (Ctrl+F / Cmd+F) indexes hidden="until-found" cards
  * and dispatches beforematch while keeping collapsed card height at 0px.
