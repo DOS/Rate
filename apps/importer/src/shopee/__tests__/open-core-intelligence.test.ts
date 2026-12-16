@@ -1750,7 +1750,8 @@ async function runSuite() {
   assert.equal(keyOf('MacBook M4'), 'apple:macbook:unknown');
   assert.equal(keyOf('Apple "iPad" 256GB'), 'apple:ipad:256gb');
   assert.equal(keyOf('Đặt trước iPhone mới, ưu đãi MacBook'), 'apple:iphone:unknown');
-  assert.equal(keyOf('Túi MacBook, iPhone mới'), 'apple:macbook:unknown');
+  assert.equal(keyOf('Đặt trước MacBook mới, ưu đãi iPhone'), 'apple:macbook:unknown');
+  assert.equal(keyOf('Túi MacBook, iPhone mới'), 'apple:unkeyed:unknown');
   assert.equal(keyOf('Apple Watch Band 45mm'), 'apple:watch:unknown');
   assert.equal(keyOf('Apple AirPods Case'), 'apple:airpods:unknown');
   assert.equal(keyOf('Apple Swatch band'), 'apple:iphone:unknown');
