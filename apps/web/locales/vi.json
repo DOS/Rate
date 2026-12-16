@@ -1345,7 +1345,7 @@
     "intentClearBtn": "Xóa bộ lọc",
     "intentExamplesLabel": "Gợi ý thử nhanh:",
     "intentExample1": "Tìm laptop dưới 25 triệu, RAM ít nhất 32GB, gian hàng uy tín, giá giảm thật",
-    "intentExample2": "Điện thoại từ 10 đến 18 triệu, bộ nhớ 256GB, shop chính hãng, từ 4.5 sao",
+    "intentExample2": "Điện thoại từ 10 đến 18 triệu, bộ nhớ 256GB, shop chính hãng, từ 4,5 sao",
     "intentExample3": "Tai nghe dưới 5 triệu, gian hàng uy tín, khuyến mãi thật",
     "intentCriteriaLabel": "Tiêu chí đã tách và tinh chỉnh nhanh:",
     "intentRemoveChipAria": "Gỡ tiêu chí {label}",

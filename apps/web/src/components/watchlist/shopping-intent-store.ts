@@ -413,6 +413,8 @@ function sanitizeSavedIntentRecord(raw: unknown): SavedShoppingIntent | null {
   };
 }
 
+let fallbackIntentSeq = 0;
+
 function generateIntentId(): string {
   try {
     if (
@@ -421,11 +423,23 @@ function generateIntentId(): string {
     ) {
       return `intent-${crypto.randomUUID().slice(0, 12)}`;
     }
+    if (
+      typeof crypto !== 'undefined' &&
+      typeof crypto.getRandomValues === 'function'
+    ) {
+      const bytes = new Uint8Array(6);
+      crypto.getRandomValues(bytes);
+      let hex = '';
+      for (let i = 0; i < bytes.length; i += 1) {
+        hex += bytes[i]!.toString(16).padStart(2, '0');
+      }
+      return `intent-${hex}`;
+    }
   } catch {
-    // Fall back to timestamp + random base36 token.
+    // Fall back to deterministic timestamp and monotonic sequence counter.
   }
-  const rand = Math.random().toString(36).slice(2, 10);
-  return `intent-${Date.now().toString(36)}-${rand}`;
+  fallbackIntentSeq += 1;
+  return `intent-${Date.now().toString(36)}-${fallbackIntentSeq.toString(36)}`;
 }
 
 function readLocalStorageRaw(): string | null {

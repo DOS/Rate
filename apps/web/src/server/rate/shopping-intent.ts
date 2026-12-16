@@ -59,7 +59,7 @@ import {
   resolveNewestFreshnessIso,
 } from './agent-telemetry';
 import { PublicApiError } from './api-handler';
-import { computeProductRadarSignal } from './deals';
+import { FAKE_MARKUP_THRESHOLD_PCT } from './deals';
 import { getCachedMasterProducts } from './index';
 import { getCachedItemLinksForMasters } from './item-directory';
 import { getCachedCategorySlugById } from './item-route';
@@ -908,7 +908,11 @@ function collectRegexSpans(
 }
 
 function parsePriceMultiplier(unitFolded: string): number {
-  const u = unitFolded.trim().toLowerCase();
+  const u = unitFolded
+    .replace(/\s*(?:₫|vndong|vnd|dong|d)$/i, '')
+    .replace(/\.+$/, '')
+    .trim()
+    .toLowerCase();
   if (!u) return 1;
   if (
     u === 'tr' ||
@@ -1038,7 +1042,7 @@ function parseBoundedPriceValue(
 }
 
 const PRICE_UNIT_PATTERN =
-  '(?:trieu|tr|cu|millions?|milionu|miliony|milion|mil|m|nghin|ngan|thousand|tisic|tis|k|vnd|dong|czk|kc|d|₫)';
+  '(?:(?:trieu|tr|cu|millions?|milionu|miliony|milion|mil|m|nghin|ngan|thousand|tisic|tis|k)\\.?(?:\\s*(?:₫|vnd\\b))?|vnd|dong|czk|kc|d|₫)';
 
 const PRICE_MULTIPLIER_LOOKAHEAD =
   '(?:trieu|tr|cu|millions?|milionu|miliony|milion|mil|m|nghin|ngan|thousand|tisic|tis|k)';
@@ -2164,8 +2168,115 @@ interface EvaluatedOffer {
   readonly isTrustedMerchant: boolean;
   readonly verifiedSafe: boolean;
   readonly trustScore: number | null;
+  readonly effectiveRiskScore: number | null;
   readonly url: string;
   readonly observedAt: string | null;
+}
+
+const MIN_OFFERS_FOR_ALL_TIME_LOW = 3;
+
+function resolveOfferEffectiveMerchantRisk(
+  merchantObj: Record<string, unknown> | null
+): number | null {
+  if (!merchantObj) return null;
+  const risk = ownProp(merchantObj, 'risk_score');
+  if (typeof risk !== 'number' || !Number.isFinite(risk)) {
+    return null;
+  }
+  const rawDosafe = ownProp(merchantObj, 'dosafe_risk_score');
+  const dosafe =
+    typeof rawDosafe === 'number' && Number.isFinite(rawDosafe) ? rawDosafe : 0;
+  const rawReview = ownProp(merchantObj, 'review_risk_score');
+  const review =
+    typeof rawReview === 'number' && Number.isFinite(rawReview) ? rawReview : 0;
+  return normalizeZero(
+    Math.min(100, Math.max(0, Math.max(risk, dosafe, review)))
+  );
+}
+
+function computeEvaluatedOffersMedianVnd(
+  sortedOffers: readonly EvaluatedOffer[],
+  currency: 'VND' | 'PCT'
+): number {
+  if (sortedOffers.length === 0) return 0;
+  const mid = Math.floor(sortedOffers.length / 2);
+  if (sortedOffers.length % 2 === 1) {
+    return sortedOffers[mid]!.priceVnd;
+  }
+  return sanitizeCurrencyPriceValue(
+    (sortedOffers[mid - 1]!.priceVnd + sortedOffers[mid]!.priceVnd) / 2,
+    currency
+  );
+}
+
+function evaluateSelectedOfferDealSignal(
+  offer: EvaluatedOffer,
+  marketMinPriceVnd: number,
+  marketMedianPriceVnd: number,
+  marketOfferCount: number
+): {
+  readonly dealVerdict: ShoppingIntentDealVerdict;
+  readonly savingsVsMedianPct: number | null;
+  readonly savingsVsMedianVnd: number | null;
+} {
+  if (marketOfferCount < 2 || marketMedianPriceVnd <= 0) {
+    return {
+      dealVerdict: 'none',
+      savingsVsMedianPct: null,
+      savingsVsMedianVnd: null,
+    };
+  }
+
+  if (
+    offer.originalPriceVnd !== null &&
+    offer.originalPriceVnd > offer.priceVnd
+  ) {
+    const fakeMarkupPct = Number(
+      (
+        ((offer.originalPriceVnd - marketMedianPriceVnd) /
+          marketMedianPriceVnd) *
+        100
+      ).toFixed(1)
+    );
+    if (
+      Number.isFinite(fakeMarkupPct) &&
+      fakeMarkupPct >= FAKE_MARKUP_THRESHOLD_PCT &&
+      offer.priceVnd >= marketMedianPriceVnd
+    ) {
+      return {
+        dealVerdict: 'fake_sale_trap',
+        savingsVsMedianPct: null,
+        savingsVsMedianVnd: null,
+      };
+    }
+  }
+
+  if (
+    (offer.effectiveRiskScore ?? 100) <= 30 &&
+    offer.priceVnd < marketMedianPriceVnd
+  ) {
+    const rawSavVnd = Math.round(marketMedianPriceVnd - offer.priceVnd);
+    const rawPct = Number(
+      ((rawSavVnd / marketMedianPriceVnd) * 100).toFixed(1)
+    );
+    if (rawSavVnd > 0 && Number.isFinite(rawPct) && rawPct > 0) {
+      const isAllTimeLow =
+        marketOfferCount >= MIN_OFFERS_FOR_ALL_TIME_LOW &&
+        offer.priceVnd <= marketMinPriceVnd &&
+        rawPct >= 2.0;
+      return {
+        dealVerdict: isAllTimeLow ? 'all_time_low' : 'genuine_deal',
+        savingsVsMedianPct: normalizeZero(rawPct),
+        savingsVsMedianVnd: normalizeZero(rawSavVnd),
+      };
+    }
+  }
+
+  return {
+    dealVerdict: 'none',
+    savingsVsMedianPct: null,
+    savingsVsMedianVnd: null,
+  };
 }
 
 function evaluatePlausibleOffers(rawOffers: readonly MerchantOffer[]): {
@@ -2307,6 +2418,8 @@ function evaluatePlausibleOffers(rawOffers: readonly MerchantOffer[]): {
           })()
         : null;
 
+    const effectiveRiskScore = resolveOfferEffectiveMerchantRisk(merchantObj);
+
     appendItem(evaluated, {
       id,
       platform,
@@ -2320,6 +2433,7 @@ function evaluatePlausibleOffers(rawOffers: readonly MerchantOffer[]): {
       isTrustedMerchant,
       verifiedSafe,
       trustScore,
+      effectiveRiskScore,
       url: isSafeHttpOfferUrl(ownProp(src, 'url')),
       observedAt,
     });
@@ -2467,7 +2581,14 @@ function buildMatchedCriteriaTags(input: {
   }
 
   if (bestOffer?.isOfficialMall) {
-    appendItem(tags, 'Official Mall');
+    appendItem(
+      tags,
+      locale === 'cs'
+        ? 'Oficiální obchod'
+        : locale === 'vi'
+          ? 'Gian hàng chính hãng'
+          : 'Official Mall'
+    );
   } else if (bestOffer?.isTrustedMerchant) {
     appendItem(
       tags,
@@ -2541,29 +2662,16 @@ export async function matchShoppingIntent(
       : getCachedCategorySlugById;
 
   const candidateFetchLimit =
-    criteria.categorySlug === null || criteria.keywords.length > 0
-      ? 160
-      : MAX_CANDIDATE_FETCH;
+    criteria.categorySlug === null ? 160 : MAX_CANDIDATE_FETCH;
 
-  const [rawMasters, rawCategoryMap] = await Promise.all([
-    readMasterProducts({
-      categorySlug: criteria.categorySlug ?? 'all',
-      minPrice: criteria.trustedMerchantsOnly ? 1 : (criteria.minPriceVnd ?? 1),
-      maxPrice: criteria.maxPriceVnd ?? undefined,
-      brands: criteria.brands.length > 0 ? criteria.brands : undefined,
-      sort: 'merchants_desc',
-      limit: candidateFetchLimit,
-    }),
-    readCategorySlugById().catch(() => new Map<string, string>()),
-  ]);
+  const baseFilterParams: MasterProductFilterParams = {
+    categorySlug: criteria.categorySlug ?? 'all',
+    minPrice: criteria.trustedMerchantsOnly ? 1 : (criteria.minPriceVnd ?? 1),
+    maxPrice: criteria.maxPriceVnd ?? undefined,
+    brands: criteria.brands.length > 0 ? criteria.brands : undefined,
+    sort: 'merchants_desc',
+  };
 
-  const categorySlugById =
-    rawCategoryMap instanceof Map ? rawCategoryMap : new Map<string, string>();
-
-  const candidateMasters = denseOwnElements<MasterProduct>(
-    rawMasters,
-    candidateFetchLimit
-  );
   const brandFilterSet = new Set<string>(
     criteria.brands.map((b) => foldDiacritics(b))
   );
@@ -2583,116 +2691,205 @@ export async function matchShoppingIntent(
     readonly ratingStars5: number | null;
   }
 
+  const rawCategoryMap = await readCategorySlugById().catch(
+    () => new Map<string, string>()
+  );
+  const categorySlugById =
+    rawCategoryMap instanceof Map ? rawCategoryMap : new Map<string, string>();
+
   const preFiltered: PreFilteredCandidate[] = [];
-  for (let i = 0; i < candidateMasters.length; i += 1) {
-    const master = candidateMasters[i];
-    if (!isPlainRecord(master)) continue;
-    const rawId = cleanText(ownProp(master, 'id'));
-    const rawSlug = cleanText(ownProp(master, 'slug'));
-    if (!rawId || !rawSlug || isUnsafeKey(rawId) || isUnsafeKey(rawSlug)) {
-      continue;
-    }
+  const seenMasterIds = new Set<string>();
+  let totalCandidatesScanned = 0;
 
-    const catSlug = getMasterProductCategorySlug(master, categorySlugById);
-    if (
-      !isCanonicalCategorySlug(catSlug) ||
-      catSlug === 'bank-savings' ||
-      isNonRetailCategoryOrEntity(catSlug, master.entity_type)
-    ) {
-      continue;
-    }
-    if (criteria.categorySlug !== null && catSlug !== criteria.categorySlug) {
-      continue;
-    }
-    const candidateCurrency = resolveListingPriceCurrency({
-      categorySlug: catSlug,
-      metadata: master.metadata,
-    });
-    if (candidateCurrency === 'PCT') {
-      continue;
-    }
+  const ingestCandidateBatch = (
+    rawBatch: unknown,
+    batchLimit: number
+  ): number => {
+    const batch = denseOwnElements<MasterProduct>(rawBatch, batchLimit);
+    let newlySeenCount = 0;
+    for (let i = 0; i < batch.length; i += 1) {
+      const master = batch[i];
+      if (!isPlainRecord(master)) continue;
+      const rawId = cleanText(ownProp(master, 'id'));
+      const rawSlug = cleanText(ownProp(master, 'slug'));
+      if (!rawId || !rawSlug || isUnsafeKey(rawId) || isUnsafeKey(rawSlug)) {
+        continue;
+      }
+      if (seenMasterIds.has(rawId)) {
+        continue;
+      }
+      seenMasterIds.add(rawId);
+      newlySeenCount += 1;
+      totalCandidatesScanned += 1;
 
-    if (brandFilterSet.size > 0) {
-      const prodBrandFolded = foldDiacritics(
-        cleanText(ownProp(master, 'brand'))
-      );
-      const prodNameFolded = foldDiacritics(cleanText(ownProp(master, 'name')));
-      let brandMatched = brandFilterSet.has(prodBrandFolded);
-      if (!brandMatched) {
-        for (const wantedBrand of brandFilterSet) {
-          if (
-            wantedBrand &&
-            (prodBrandFolded.includes(wantedBrand) ||
-              findWholePhraseSpans(prodNameFolded, wantedBrand).length > 0)
-          ) {
-            brandMatched = true;
+      const catSlug = getMasterProductCategorySlug(master, categorySlugById);
+      if (
+        !isCanonicalCategorySlug(catSlug) ||
+        catSlug === 'bank-savings' ||
+        isNonRetailCategoryOrEntity(catSlug, master.entity_type)
+      ) {
+        continue;
+      }
+      if (criteria.categorySlug !== null && catSlug !== criteria.categorySlug) {
+        continue;
+      }
+      const candidateCurrency = resolveListingPriceCurrency({
+        categorySlug: catSlug,
+        metadata: master.metadata,
+      });
+      if (candidateCurrency === 'PCT') {
+        continue;
+      }
+
+      if (brandFilterSet.size > 0) {
+        const prodBrandFolded = foldDiacritics(
+          cleanText(ownProp(master, 'brand'))
+        );
+        const prodNameFolded = foldDiacritics(
+          cleanText(ownProp(master, 'name'))
+        );
+        let brandMatched = brandFilterSet.has(prodBrandFolded);
+        if (!brandMatched) {
+          for (const wantedBrand of brandFilterSet) {
+            if (
+              wantedBrand &&
+              (prodBrandFolded.includes(wantedBrand) ||
+                findWholePhraseSpans(prodNameFolded, wantedBrand).length > 0)
+            ) {
+              brandMatched = true;
+              break;
+            }
+          }
+        }
+        if (!brandMatched) continue;
+      }
+
+      const ramGb = resolveCandidateRamGb(master);
+      if (
+        criteria.minRamGb !== null &&
+        (ramGb === null || ramGb < criteria.minRamGb)
+      ) {
+        continue;
+      }
+
+      const storageGb = resolveCandidateStorageGb(master);
+      if (
+        criteria.minStorageGb !== null &&
+        (storageGb === null || storageGb < criteria.minStorageGb)
+      ) {
+        continue;
+      }
+
+      const rawBuyer = resolveCompareEffectiveUserRating(master);
+      const buyerStars5 =
+        Number.isFinite(rawBuyer) && rawBuyer > 0
+          ? normalizeZero(displayedScore5(Math.min(5, rawBuyer)))
+          : null;
+      const reviewCount =
+        buyerStars5 !== null ? resolveProductReviewCount(master) : null;
+      const rawExpert10 = resolveCompareExpertRating10(master);
+      const expertStars5 =
+        rawExpert10 !== null ? expertScore10ToStars5(rawExpert10) : null;
+      const ratingStars5 = buyerStars5 ?? expertStars5;
+
+      if (
+        criteria.minStars5 !== null &&
+        (ratingStars5 === null || ratingStars5 < criteria.minStars5)
+      ) {
+        continue;
+      }
+
+      if (foldedKeywords.length > 0) {
+        const haystack = buildProductSearchHaystackFolded(master);
+        let allKeywordsMatch = true;
+        for (let k = 0; k < foldedKeywords.length; k += 1) {
+          if (!haystack.includes(foldedKeywords[k]!)) {
+            allKeywordsMatch = false;
             break;
           }
         }
+        if (!allKeywordsMatch) continue;
       }
-      if (!brandMatched) continue;
+
+      appendItem(preFiltered, {
+        master,
+        record: master,
+        id: rawId,
+        slug: rawSlug,
+        categorySlug: catSlug,
+        ramGb,
+        storageGb,
+        buyerStars5,
+        reviewCount,
+        expertStars5,
+        ratingStars5,
+      });
     }
+    return newlySeenCount;
+  };
 
-    const ramGb = resolveCandidateRamGb(master);
-    if (
-      criteria.minRamGb !== null &&
-      (ramGb === null || ramGb < criteria.minRamGb)
-    ) {
-      continue;
-    }
-
-    const storageGb = resolveCandidateStorageGb(master);
-    if (
-      criteria.minStorageGb !== null &&
-      (storageGb === null || storageGb < criteria.minStorageGb)
-    ) {
-      continue;
-    }
-
-    const rawBuyer = resolveCompareEffectiveUserRating(master);
-    const buyerStars5 =
-      Number.isFinite(rawBuyer) && rawBuyer > 0
-        ? normalizeZero(displayedScore5(Math.min(5, rawBuyer)))
-        : null;
-    const reviewCount =
-      buyerStars5 !== null ? resolveProductReviewCount(master) : null;
-    const rawExpert10 = resolveCompareExpertRating10(master);
-    const expertStars5 =
-      rawExpert10 !== null ? expertScore10ToStars5(rawExpert10) : null;
-    const ratingStars5 = buyerStars5 ?? expertStars5;
-
-    if (
-      criteria.minStars5 !== null &&
-      (ratingStars5 === null || ratingStars5 < criteria.minStars5)
-    ) {
-      continue;
-    }
-
-    if (foldedKeywords.length > 0) {
-      const haystack = buildProductSearchHaystackFolded(master);
-      let allKeywordsMatch = true;
-      for (let k = 0; k < foldedKeywords.length; k += 1) {
-        if (!haystack.includes(foldedKeywords[k]!)) {
-          allKeywordsMatch = false;
-          break;
-        }
-      }
-      if (!allKeywordsMatch) continue;
-    }
-
-    appendItem(preFiltered, {
-      master,
-      record: master,
-      id: rawId,
-      slug: rawSlug,
-      categorySlug: catSlug,
-      ramGb,
-      storageGb,
-      buyerStars5,
-      reviewCount,
-      expertStars5,
-      ratingStars5,
+  if (criteria.keywords.length === 0) {
+    const rawMasters = await readMasterProducts({
+      ...baseFilterParams,
+      limit: candidateFetchLimit,
     });
+    ingestCandidateBatch(rawMasters, candidateFetchLimit);
+  } else {
+    // 1. Run keyword-targeted catalog retrieval first so niche models outside the
+    //    default popularity window are retrieved directly via the search index.
+    const searchQuerySet = new Set<string>();
+    const combinedQuery = sliceUtf16Safe(criteria.keywords.join(' '), 120);
+    if (combinedQuery) searchQuerySet.add(combinedQuery);
+    if (criteria.keywords.length > 1) {
+      const longestKeywords = [...criteria.keywords]
+        .sort((a, b) => b.length - a.length)
+        .slice(0, 3);
+      for (let i = 0; i < longestKeywords.length; i += 1) {
+        const kw = longestKeywords[i];
+        if (kw && kw.length >= 2) searchQuerySet.add(kw);
+      }
+    }
+
+    const searchQueries = [...searchQuerySet];
+    const KEYWORD_SEARCH_BATCH_LIMIT = 160;
+    const searchBatches = await Promise.all(
+      searchQueries.map((search) =>
+        readMasterProducts({
+          ...baseFilterParams,
+          search,
+          limit: KEYWORD_SEARCH_BATCH_LIMIT,
+        })
+      )
+    );
+    for (let i = 0; i < searchBatches.length; i += 1) {
+      ingestCandidateBatch(searchBatches[i], KEYWORD_SEARCH_BATCH_LIMIT);
+    }
+
+    // 2. If keyword-targeted batches under-filled the offer-evaluation window
+    //    (e.g. keywords matching JSONB spec fields or folded diacritics not covered
+    //    by SQL ILIKE), page deeper into the filtered catalog up to 1,000 items.
+    const KEYWORD_FALLBACK_PAGE_SIZE = 200;
+    const MAX_KEYWORD_FALLBACK_PAGES = 5;
+    for (
+      let page = 0;
+      page < MAX_KEYWORD_FALLBACK_PAGES &&
+      preFiltered.length < MAX_OFFER_BATCH_CANDIDATES;
+      page += 1
+    ) {
+      const rawPage = await readMasterProducts({
+        ...baseFilterParams,
+        limit: KEYWORD_FALLBACK_PAGE_SIZE,
+        offset: page * KEYWORD_FALLBACK_PAGE_SIZE,
+      });
+      const pageCount = safeIsArray(rawPage) ? rawPage.length : 0;
+      const newlySeen = ingestCandidateBatch(
+        rawPage,
+        KEYWORD_FALLBACK_PAGE_SIZE
+      );
+      if (pageCount < KEYWORD_FALLBACK_PAGE_SIZE || newlySeen === 0) {
+        break;
+      }
+    }
   }
 
   preFiltered.sort((a, b) => {
@@ -2742,37 +2939,46 @@ export async function matchShoppingIntent(
     const rawOffers = offersByMaster.get(candidate.id) ?? [];
     const { evaluated, platformCount } = evaluatePlausibleOffers(rawOffers);
 
-    const eligibleOffers = criteria.trustedMerchantsOnly
-      ? evaluated.filter((o) => o.isTrustedMerchant)
-      : evaluated;
-
-    if (criteria.trustedMerchantsOnly && eligibleOffers.length === 0) {
-      continue;
-    }
-
-    const selectedOffer = eligibleOffers[0] ?? null;
     const currency = resolveListingPriceCurrency({
       categorySlug: candidate.categorySlug,
       metadata: candidate.master.metadata,
     });
 
-    const rawMasterMin =
-      typeof ownProp(candidate.record, 'min_price') === 'number'
-        ? (ownProp(candidate.record, 'min_price') as number)
-        : 0;
-    const rawMasterMax =
-      typeof ownProp(candidate.record, 'max_price') === 'number'
-        ? (ownProp(candidate.record, 'max_price') as number)
+    const marketMinPriceVnd =
+      evaluated.length >= 2 ? evaluated[0]!.priceVnd : 0;
+    const marketMedianPriceVnd =
+      evaluated.length >= 2
+        ? computeEvaluatedOffersMedianVnd(evaluated, currency)
         : 0;
 
-    const fallbackMinPrice =
-      !criteria.trustedMerchantsOnly && evaluated.length === 0
-        ? sanitizeCurrencyPriceValue(rawMasterMin, currency)
-        : 0;
+    const trustFilteredOffers = criteria.trustedMerchantsOnly
+      ? evaluated.filter((o) => o.isTrustedMerchant)
+      : evaluated;
 
-    const lowestVerifiedPriceVnd = selectedOffer
-      ? selectedOffer.priceVnd
-      : fallbackMinPrice;
+    const eligibleOffers = criteria.genuineDealsOnly
+      ? trustFilteredOffers.filter((o) => {
+          const sig = evaluateSelectedOfferDealSignal(
+            o,
+            marketMinPriceVnd,
+            marketMedianPriceVnd,
+            evaluated.length
+          );
+          return (
+            sig.dealVerdict === 'all_time_low' ||
+            sig.dealVerdict === 'genuine_deal'
+          );
+        })
+      : trustFilteredOffers;
+
+    // Require at least one verified, current, plausible offer. Never fall back
+    // to stored aggregate master.min_price after stale/unavailable/bait offers
+    // have been rejected.
+    const selectedOffer = eligibleOffers[0] ?? null;
+    if (!selectedOffer) {
+      continue;
+    }
+
+    const lowestVerifiedPriceVnd = selectedOffer.priceVnd;
 
     if (
       lowestVerifiedPriceVnd <= 0 ||
@@ -2793,54 +2999,18 @@ export async function matchShoppingIntent(
       continue;
     }
 
-    const highestOfferPrice =
-      evaluated.length > 0
-        ? Math.max(...evaluated.map((o) => o.priceVnd))
-        : sanitizeCurrencyPriceValue(rawMasterMax, currency);
+    const highestOfferPrice = Math.max(...evaluated.map((o) => o.priceVnd));
     const maxPriceVnd = Math.max(lowestVerifiedPriceVnd, highestOfferPrice);
 
-    const radarSignal = computeProductRadarSignal(candidate.master, rawOffers);
-    let dealVerdict: ShoppingIntentDealVerdict = 'none';
-    let savingsVsMedianPct: number | null = null;
-    let savingsVsMedianVnd: number | null = null;
-
-    if (radarSignal.verdict === 'genuine_deal') {
-      dealVerdict =
-        radarSignal.genuineDeal?.verdict === 'genuine_all_time_low'
-          ? 'all_time_low'
-          : 'genuine_deal';
-      const rawPct =
-        radarSignal.genuineDeal?.savingsVsMedianPct ?? radarSignal.savingsPct;
-      if (typeof rawPct === 'number' && Number.isFinite(rawPct) && rawPct > 0) {
-        savingsVsMedianPct = normalizeZero(Math.round(rawPct * 10) / 10);
-      }
-      const rawSavVnd = radarSignal.genuineDeal?.savingsVsMedianVnd;
-      if (
-        typeof rawSavVnd === 'number' &&
-        Number.isFinite(rawSavVnd) &&
-        rawSavVnd > 0
-      ) {
-        savingsVsMedianVnd = normalizeZero(Math.round(rawSavVnd));
-      }
-    } else if (radarSignal.verdict === 'fake_sale_trap') {
-      dealVerdict = 'fake_sale_trap';
-    }
-
-    if (criteria.genuineDealsOnly) {
-      if (dealVerdict !== 'all_time_low' && dealVerdict !== 'genuine_deal') {
-        continue;
-      }
-      // If both trustedMerchantsOnly and genuineDealsOnly are requested, ensure the
-      // trusted offer itself is also below the recorded market median when known.
-      const marketMedian = radarSignal.genuineDeal?.marketMedianPrice ?? 0;
-      if (
-        criteria.trustedMerchantsOnly &&
-        marketMedian > 0 &&
-        lowestVerifiedPriceVnd >= marketMedian
-      ) {
-        continue;
-      }
-    }
+    // Bind deal verdict and savings strictly to the selected merchant offer
+    // rather than copying a verdict computed for a different seller.
+    const { dealVerdict, savingsVsMedianPct, savingsVsMedianVnd } =
+      evaluateSelectedOfferDealSignal(
+        selectedOffer,
+        marketMinPriceVnd,
+        marketMedianPriceVnd,
+        evaluated.length
+      );
 
     const displayName = formatProductDisplayTitle(candidate.master, locale, {
       categorySlug: candidate.categorySlug,
@@ -2996,7 +3166,7 @@ export async function matchShoppingIntent(
     locale,
     criteria,
     summaryChips: buildShoppingIntentSummary(criteria, locale),
-    totalCandidatesScanned: candidateMasters.length,
+    totalCandidatesScanned,
     count: topMatches.length,
     matches: topMatches,
     freshness,

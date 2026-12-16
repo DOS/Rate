@@ -868,6 +868,220 @@ describe('Zero-token live catalog matcher (DOS/Rate#4166)', () => {
     assert.equal(relaxed.matches[0]?.slug, 'asus-zenbook-14-oled-32gb');
     assert.equal(relaxed.matches[1]?.slug, 'lenovo-ideapad-pro-32gb');
   });
+
+  it('retrieves keyword matches outside the top-160 popularity window, rejects products with only stale/unavailable offers, and binds deal verdicts strictly to the selected offer', async () => {
+    // 1. Czech "mil. ₫" currency range phrasing parses cleanly without leaking keywords
+    const csRange = parseShoppingIntent(
+      'Telefon od 10 mil. ₫ do 18 mil. ₫, úložiště 256GB, oficiální obchod, alespoň 4,5 hvězdy',
+      'cs'
+    );
+    assert.equal(csRange.criteria.categorySlug, 'smartphones');
+    assert.equal(csRange.criteria.minPriceVnd, 10_000_000);
+    assert.equal(csRange.criteria.maxPriceVnd, 18_000_000);
+    assert.equal(csRange.criteria.minStorageGb, 256);
+    assert.equal(csRange.criteria.trustedMerchantsOnly, true);
+    assert.equal(csRange.criteria.minStars5, 4.5);
+    assert.deepEqual(csRange.criteria.keywords, []);
+
+    // 2. Niche model ranked #210 (outside top 160) + stale-only product + split-offer deal test
+    const fillerCatalog: MasterProduct[] = Array.from(
+      { length: 205 },
+      (_, idx) =>
+        makeMasterProduct({
+          id: `mp-filler-${idx}`,
+          slug: `generic-laptop-${idx}`,
+          name: `Generic Laptop ${idx}`,
+          brand: 'ASUS',
+          min_price: 15_000_000,
+          max_price: 16_000_000,
+          merchant_count: 300 - idx,
+          specifications: { ram_gb: 16, storage_gb: 512 },
+          metadata: { category_slug: 'laptops' },
+        })
+    );
+
+    const staleSoldOutProduct = makeMasterProduct({
+      id: 'mp-sold-out',
+      slug: 'thinkpad-t14s-sold-out',
+      name: 'Lenovo ThinkPad T14s Gen 4',
+      brand: 'Lenovo',
+      min_price: 19_000_000,
+      max_price: 21_000_000,
+      merchant_count: 95,
+      specifications: { ram_gb: 32, storage_gb: 512 },
+      metadata: { category_slug: 'laptops' },
+    });
+
+    const nicheThinkPad = makeMasterProduct({
+      id: 'mp-niche-thinkpad',
+      slug: 'thinkpad-x1-carbon-gen12',
+      name: 'Lenovo ThinkPad X1 Carbon Gen 12',
+      brand: 'Lenovo',
+      min_price: 10_000_000,
+      max_price: 12_500_000,
+      merchant_count: 4,
+      specifications: { ram_gb: 32, storage_gb: 512 },
+      metadata: { category_slug: 'laptops' },
+    });
+
+    const fullCatalog = [...fillerCatalog, staleSoldOutProduct, nicheThinkPad];
+    const searchParamsSeen: string[] = [];
+
+    const edgeOffers = new Map<string, MerchantOffer[]>([
+      [
+        'mp-sold-out',
+        [
+          makeOffer({
+            id: 'off-soldout',
+            master_product_id: 'mp-sold-out',
+            platform: 'shopee',
+            price_current: 19_000_000,
+            availability: 'out_of_stock',
+          }),
+        ],
+      ],
+      [
+        'mp-niche-thinkpad',
+        [
+          // Cheaper unofficial seller with risk 25 (<= 30 radar risk, NOT trusted/official)
+          makeOffer({
+            id: 'off-untrusted-10m',
+            master_product_id: 'mp-niche-thinkpad',
+            platform: 'lazada',
+            price_current: 10_000_000,
+            price_original: 12_000_000,
+            merchant: {
+              id: 'm-untrusted-midrisk',
+              name: 'Unofficial MidRisk Shop',
+              platform: 'lazada',
+              is_official: false,
+              risk_score: 25,
+              dosafe_risk_score: 25,
+              dosafe_risk_known: true,
+              review_risk_score: 22,
+              trust_score: 68,
+            },
+          }),
+          // Selected Official Store offer at 11.9M (market median of [10M, 11.9M, 12.1M] is 11.9M)
+          makeOffer({
+            id: 'off-official-11m9',
+            master_product_id: 'mp-niche-thinkpad',
+            platform: 'tiki',
+            price_current: 11_900_000,
+            price_original: 12_500_000,
+            merchant: {
+              id: 'm-lenovo-official',
+              name: 'Lenovo Official Store',
+              platform: 'tiki',
+              is_official: true,
+              risk_score: 5,
+              dosafe_risk_score: 3,
+              dosafe_risk_known: true,
+              review_risk_score: 5,
+              trust_score: 96,
+            },
+          }),
+          makeOffer({
+            id: 'off-official-12m1',
+            master_product_id: 'mp-niche-thinkpad',
+            platform: 'shopee',
+            price_current: 12_100_000,
+            price_original: 12_500_000,
+            merchant: {
+              id: 'm-fpt',
+              name: 'FPT Shop Official',
+              platform: 'shopee',
+              is_official: true,
+              risk_score: 6,
+              dosafe_risk_score: 4,
+              dosafe_risk_known: true,
+              review_risk_score: 5,
+              trust_score: 95,
+            },
+          }),
+        ],
+      ],
+    ]);
+
+    const edgeDeps = {
+      getMasterProducts: async (params?: {
+        search?: string;
+        limit?: number;
+        offset?: number;
+      }) => {
+        const q = params?.search?.trim().toLowerCase() ?? '';
+        if (q) searchParamsSeen.push(q);
+        const filtered = q
+          ? fullCatalog.filter((item) => item.name.toLowerCase().includes(q))
+          : fullCatalog;
+        const start = params?.offset ?? 0;
+        const lim = params?.limit ?? 200;
+        return filtered.slice(start, start + lim);
+      },
+      getMasterProductOffersBatch: async () => edgeOffers,
+      getItemLinksForMasters: async () => new Map(),
+      getCategorySlugById: async () => new Map(),
+    };
+
+    const trustedRes = await matchShoppingIntent(
+      {
+        criteria: {
+          categorySlug: 'laptops',
+          minPriceVnd: null,
+          maxPriceVnd: 22_000_000,
+          minRamGb: 32,
+          minStorageGb: null,
+          brands: [],
+          trustedMerchantsOnly: true,
+          genuineDealsOnly: false,
+          minStars5: null,
+          keywords: ['thinkpad'],
+        },
+        locale: 'en',
+      },
+      edgeDeps
+    );
+
+    assert.ok(
+      searchParamsSeen.includes('thinkpad'),
+      'Expected keyword search query to be forwarded to getMasterProducts'
+    );
+    // Sold-out product must be excluded (never falling back to master.min_price)
+    assert.equal(trustedRes.count, 1);
+    const matchedThinkPad = trustedRes.matches[0]!;
+    assert.equal(matchedThinkPad.slug, 'thinkpad-x1-carbon-gen12');
+    assert.equal(matchedThinkPad.lowestVerifiedPriceVnd, 11_900_000);
+    assert.equal(
+      matchedThinkPad.bestOffer?.merchantName,
+      'Lenovo Official Store'
+    );
+    // Crucial: the 11.9M Official Store offer sits AT the 11.9M median (not below it and not the 10M floor),
+    // so it must NOT inherit the 10M untrusted seller's all-time-low verdict or savings!
+    assert.equal(matchedThinkPad.dealVerdict, 'none');
+    assert.equal(matchedThinkPad.savingsVsMedianPct, null);
+    assert.equal(matchedThinkPad.savingsVsMedianVnd, null);
+
+    // Even with trustedMerchantsOnly=false, sold-out products with rejected offers must never match via master.min_price
+    const soldOutOnlyRes = await matchShoppingIntent(
+      {
+        criteria: {
+          categorySlug: 'laptops',
+          minPriceVnd: null,
+          maxPriceVnd: 22_000_000,
+          minRamGb: 32,
+          minStorageGb: null,
+          brands: [],
+          trustedMerchantsOnly: false,
+          genuineDealsOnly: false,
+          minStars5: null,
+          keywords: ['t14s'],
+        },
+        locale: 'en',
+      },
+      edgeDeps
+    );
+    assert.equal(soldOutOnlyRes.count, 0);
+  });
 });
 
 describe('API route guardrails for intent-parse and intent-match (DOS/Rate#4166)', () => {
@@ -1243,7 +1457,90 @@ describe('Shopping Intent localStorage store and SSR UI panel (DOS/Rate#4166)', 
       assert.doesNotMatch(html, /[\u2013\u2014]/);
     }
 
-    // Source file audit for zero em/en-dashes and zero /10 text
+    // Expert-only product (buyerStars5: null, expertStars5: 4.5) must render empty buyer stars
+    // (never duplicating expertStars5 into buyer StarRating) and disable the pin button when already watched
+    const expertOnlyPayload: ShoppingIntentMatchPayload = {
+      locale: 'en',
+      criteria: sampleCriteria,
+      summaryChips: buildShoppingIntentSummary(sampleCriteria, 'en'),
+      totalCandidatesScanned: 5,
+      count: 1,
+      freshness: '2026-12-16T04:15:00.000Z',
+      matches: [
+        {
+          masterProductId: 'mp-expert-only',
+          slug: 'expert-only-laptop',
+          name: 'Expert Only Laptop 32GB',
+          displayName: 'Expert Only Laptop 32GB',
+          brand: 'ASUS',
+          categorySlug: 'laptops',
+          productHref: '/laptops/expert-only-laptop',
+          imageUrl: null,
+          currency: 'VND',
+          lowestVerifiedPriceVnd: 21_990_000,
+          maxPriceVnd: 23_990_000,
+          ramGb: 32,
+          storageGb: 512,
+          ratingStars5: 4.5,
+          buyerStars5: null,
+          reviewCount: null,
+          expertStars5: 4.5,
+          merchantCount: 2,
+          platformCount: 2,
+          bestOffer: {
+            id: 'off-e1',
+            platform: 'tiki',
+            merchantName: 'Tiki Trading',
+            priceVnd: 21_990_000,
+            originalPriceVnd: null,
+            isOfficialMall: true,
+            isTrustedMerchant: true,
+            verifiedSafe: true,
+            trustScore: 96,
+            url: 'https://tiki.vn/expert-only-p1.html',
+          },
+          dealVerdict: 'none',
+          savingsVsMedianPct: null,
+          savingsVsMedianVnd: null,
+          matchedTags: ['RAM 32GB'],
+          matchScore: 80,
+          observedAt: '2026-12-16T04:15:00.000Z',
+        },
+      ],
+    };
+
+    const enMessages = pickClientMessages(localeCatalogs.en, 'watchlist');
+    const expertOnlyHtml = renderToStaticMarkup(
+      React.createElement(
+        AppRouterContext.Provider,
+        { value: mockRouter },
+        React.createElement(
+          IntlProvider,
+          {
+            locale: 'en',
+            timeZone: 'Asia/Ho_Chi_Minh',
+            messages: enMessages,
+          },
+          React.createElement(ShoppingIntentPanel, {
+            locale: 'en',
+            initialCriteria: sampleCriteria,
+            initialMatchResult: expertOnlyPayload,
+            initialWatchedSlugs: ['expert-only-laptop'],
+          })
+        )
+      )
+    );
+    assert.ok(
+      expertOnlyHtml.includes('rate-stars rate-stars-sm is-empty'),
+      'Buyer StarRating must render empty state when buyerStars5 is null even if expertStars5 is present'
+    );
+    assert.match(
+      expertOnlyHtml,
+      /<button[^>]*disabled=""[^>]*data-testid="shopping-intent-pin-alert-btn"|<button[^>]*data-testid="shopping-intent-pin-alert-btn"[^>]*disabled=""/,
+      'Already-watched match card must render a disabled pin button so existing alert settings are preserved'
+    );
+
+    // Source file audit for zero em/en-dashes, zero Math.random(), and zero /10 text
     for (const relPath of [
       'lib/shopping-intent-types.ts',
       'components/watchlist/shopping-intent-store.ts',
@@ -1257,6 +1554,11 @@ describe('Shopping Intent localStorage store and SSR UI panel (DOS/Rate#4166)', 
         src,
         /[\u2013\u2014]|&[mn]dash;/i,
         `${relPath} must contain zero em-dashes or en-dashes`
+      );
+      assert.doesNotMatch(
+        src,
+        /\bMath\.random\s*\(/,
+        `${relPath} must not use Math.random()`
       );
     }
   });

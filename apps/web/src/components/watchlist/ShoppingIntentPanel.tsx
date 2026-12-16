@@ -333,17 +333,18 @@ export default function ShoppingIntentPanel({
           locale: resolvedLocale,
           limit: MATCH_RESULT_LIMIT,
         }),
+        redirect: 'error',
         signal: controller.signal,
       });
 
       if (controller.signal.aborted) {
-        await cancelUnreadResponseBody(response);
+        cancelUnreadResponseBody(response);
         return;
       }
 
       const contentType = response.headers.get('content-type') ?? '';
       if (!contentType.toLowerCase().includes('application/json')) {
-        await cancelUnreadResponseBody(response);
+        cancelUnreadResponseBody(response);
         setErrorKind(
           response.status === 429
             ? 'rate_limit'
@@ -449,17 +450,18 @@ export default function ShoppingIntentPanel({
             query: trimmed,
             locale: resolvedLocale,
           }),
+          redirect: 'error',
           signal: controller.signal,
         });
 
         if (controller.signal.aborted) {
-          await cancelUnreadResponseBody(parseRes);
+          cancelUnreadResponseBody(parseRes);
           return;
         }
 
         const contentType = parseRes.headers.get('content-type') ?? '';
         if (!contentType.toLowerCase().includes('application/json')) {
-          await cancelUnreadResponseBody(parseRes);
+          cancelUnreadResponseBody(parseRes);
           setErrorKind(
             parseRes.status === 429
               ? 'rate_limit'
@@ -578,6 +580,16 @@ export default function ShoppingIntentPanel({
   };
 
   const handlePinMatchToWatchlist = (match: ShoppingIntentMatchItem) => {
+    const normalizedSlug = match.slug.trim().toLowerCase();
+    if (!normalizedSlug) return;
+    if (
+      watchedSlugs.has(normalizedSlug) ||
+      getWatchlist().some(
+        (entry) => entry.slug.trim().toLowerCase() === normalizedSlug
+      )
+    ) {
+      return;
+    }
     const targetPrice = computeWatchlistTargetPrice(
       match.lowestVerifiedPriceVnd,
       5,
@@ -1132,7 +1144,7 @@ export default function ShoppingIntentPanel({
                       data-testid="shopping-intent-match-ratings"
                     >
                       <StarRating
-                        value={match.buyerStars5 ?? match.ratingStars5}
+                        value={match.buyerStars5}
                         count={match.reviewCount ?? undefined}
                         size="sm"
                       />
@@ -1235,6 +1247,7 @@ export default function ShoppingIntentPanel({
                         variant={isPinned ? 'outline-success' : 'primary'}
                         size="sm"
                         wrap
+                        disabled={isPinned}
                         onClick={() => handlePinMatchToWatchlist(match)}
                         className="w-full"
                         data-testid="shopping-intent-pin-alert-btn"
