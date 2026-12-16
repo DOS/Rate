@@ -631,7 +631,13 @@ const RECORD_TIMESTAMP_KEYS = [
   'last_crawled_at',
   'updated_at',
   'review_risk_updated_at',
-  'generatedAt',
+] as const;
+
+const NESTED_RECORD_ARRAY_KEYS = [
+  'variants',
+  'genuineDeals',
+  'fakeSaleTraps',
+  'priceSpreadLeaders',
 ] as const;
 
 function collectRecordTimestamps(
@@ -645,13 +651,15 @@ function collectRecordTimestamps(
       target.push(val);
     }
   }
-  const nestedVariants = safeGetOwn(record, 'variants');
-  if (safeIsArray(nestedVariants)) {
-    forEachDenseOwnItem(nestedVariants, 32, (variant) => {
-      if (!isPlainRecord(variant)) return;
+  for (let n = 0; n < NESTED_RECORD_ARRAY_KEYS.length; n += 1) {
+    const arrayKey = NESTED_RECORD_ARRAY_KEYS[n]!;
+    const nestedItems = safeGetOwn(record, arrayKey);
+    if (!safeIsArray(nestedItems)) continue;
+    forEachDenseOwnItem(nestedItems, 250, (nested) => {
+      if (!isPlainRecord(nested)) return;
       for (let i = 0; i < RECORD_TIMESTAMP_KEYS.length; i += 1) {
         const key = RECORD_TIMESTAMP_KEYS[i]!;
-        const val = safeGetOwn(variant, key);
+        const val = safeGetOwn(nested, key);
         if (typeof val === 'string') {
           target.push(val);
         }

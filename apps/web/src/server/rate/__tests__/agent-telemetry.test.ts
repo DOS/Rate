@@ -30,6 +30,7 @@ import {
   type MetricAttributes,
   type PublicApiEndpoint,
 } from '@/server/rate/agent-telemetry';
+import { computeCrossPlatformDealRadarFromData } from '@/server/rate/deals';
 import { handleMcpHttpPost } from '@/server/rate/mcp';
 import * as mcpRoute from '@/app/api/mcp/route';
 
@@ -346,6 +347,141 @@ describe('Non-PII MCP/API custom metrics, freshness header & /developers Early A
       ),
       DATA_FRESHNESS_UNKNOWN
     );
+
+    // Response generation time (generatedAt) must NEVER spoof X-Rate-Data-Freshness.
+    assert.equal(
+      extractRecordsFreshness({
+        generatedAt: '2026-12-16T04:10:00.000Z',
+        genuineDeals: [{ id: 'd1', priceCurrent: 10_000_000 }],
+        fakeSaleTraps: [],
+        priceSpreadLeaders: [],
+      }),
+      DATA_FRESHNESS_UNKNOWN
+    );
+
+    const radarMaster = {
+      id: '11111111-2222-4333-8444-555555554158',
+      slug: 'deal-radar-phone-4158',
+      name: 'Deal Radar Phone 4158',
+      brand: 'Alpha',
+      model: 'Phone 4158',
+      status: 'published',
+      min_price: 15_000_000,
+      max_price: 17_500_000,
+      merchant_count: 2,
+      metadata: { category_slug: 'smartphones' },
+      specifications: { category_slug: 'smartphones' },
+    };
+
+    // Radar built from offers without source observation timestamps returns 'unknown' despite fresh generatedAt.
+    const radarWithoutSourceObs = computeCrossPlatformDealRadarFromData([
+      {
+        master: radarMaster as never,
+        offers: [
+          {
+            id: 'off-1',
+            platform: 'shopee',
+            url: 'https://shopee.vn/product/1/101',
+            price_current: 15_000_000,
+            price_original: 16_000_000,
+            availability: 'in_stock',
+            merchant: {
+              id: 'm-1',
+              name: 'Alpha Mall',
+              platform: 'shopee',
+              is_official: true,
+              risk_score: 5,
+            },
+          },
+          {
+            id: 'off-2',
+            platform: 'lazada',
+            url: 'https://www.lazada.vn/products/p-i102.html',
+            price_current: 17_500_000,
+            price_original: 21_500_000,
+            availability: 'in_stock',
+            merchant: {
+              id: 'm-2',
+              name: 'Beta Store',
+              platform: 'lazada',
+              is_official: false,
+              risk_score: 20,
+            },
+          },
+        ] as never,
+      },
+    ]);
+    assert.ok(radarWithoutSourceObs.genuineDeals.length === 1);
+    assert.ok(radarWithoutSourceObs.priceSpreadLeaders.length === 1);
+    assert.ok(radarWithoutSourceObs.fakeSaleTraps.length === 1);
+    assert.equal(
+      Object.hasOwn(radarWithoutSourceObs.genuineDeals[0]!, 'observed_at'),
+      false
+    );
+    assert.ok(
+      parseValidIsoTimestampMs(radarWithoutSourceObs.generatedAt) !== null
+    );
+    assert.equal(
+      extractRecordsFreshness(radarWithoutSourceObs),
+      DATA_FRESHNESS_UNKNOWN
+    );
+
+    // Radar built from offers with real source timestamps selects newest underlying offer observation over generatedAt.
+    const OLDER_OFFER_OBS = '2026-12-15T14:00:00.000Z';
+    const NEWER_OFFER_OBS = '2026-12-16T01:45:00.000Z';
+    const radarWithSourceObs = computeCrossPlatformDealRadarFromData([
+      {
+        master: radarMaster as never,
+        offers: [
+          {
+            id: 'off-1',
+            platform: 'shopee',
+            url: 'https://shopee.vn/product/1/101',
+            price_current: 15_000_000,
+            price_original: 16_000_000,
+            availability: 'in_stock',
+            observed_at: OLDER_OFFER_OBS,
+            merchant: {
+              id: 'm-1',
+              name: 'Alpha Mall',
+              platform: 'shopee',
+              is_official: true,
+              risk_score: 5,
+            },
+          },
+          {
+            id: 'off-2',
+            platform: 'lazada',
+            url: 'https://www.lazada.vn/products/p-i102.html',
+            price_current: 17_500_000,
+            price_original: 21_500_000,
+            availability: 'in_stock',
+            last_crawled_at: NEWER_OFFER_OBS,
+            merchant: {
+              id: 'm-2',
+              name: 'Beta Store',
+              platform: 'lazada',
+              is_official: false,
+              risk_score: 20,
+            },
+          },
+        ] as never,
+      },
+    ]);
+    assert.equal(
+      radarWithSourceObs.genuineDeals[0]?.observed_at,
+      OLDER_OFFER_OBS
+    );
+    assert.equal(
+      radarWithSourceObs.fakeSaleTraps[0]?.observed_at,
+      NEWER_OFFER_OBS
+    );
+    assert.equal(
+      radarWithSourceObs.priceSpreadLeaders[0]?.observed_at,
+      NEWER_OFFER_OBS
+    );
+    assert.notEqual(radarWithSourceObs.generatedAt, NEWER_OFFER_OBS);
+    assert.equal(extractRecordsFreshness(radarWithSourceObs), NEWER_OFFER_OBS);
   });
 
   test('/api/mcp emits bounded metrics and exposes X-Rate-Data-Freshness header', async () => {
@@ -445,7 +581,89 @@ describe('Non-PII MCP/API custom metrics, freshness header & /developers Early A
         outcome: 'success',
       });
 
-      // 3. GET /api/mcp 405 -> http_method_not_allowed + X-Rate-Data-Freshness: unknown.
+      // 3. tools/call get_genuine_deals -> freshness reflects underlying deal offer observed_at, not radar.generatedAt.
+      captured.length = 0;
+      const mcpDealsRes = await handleMcpHttpPost(
+        new Request('https://rate.vn/api/mcp', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            'User-Agent': 'Claude-User/1.0',
+            'x-forwarded-for': '198.51.100.73',
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 3,
+            method: 'tools/call',
+            params: {
+              name: 'get_genuine_deals',
+              arguments: { category: 'smartphones', limit: 2 },
+            },
+          }),
+        }),
+        {
+          readers: {
+            nowIso: () => '2026-12-16T04:05:00.000Z',
+            getCrossPlatformDealRadar: async () => ({
+              generatedAt: '2026-12-16T04:05:00.000Z',
+              categoryFilter: 'smartphones',
+              platformFilter: 'all',
+              totalClustersAnalyzed: 1,
+              totalOffersAnalyzed: 2,
+              totalMerchantsAnalyzed: 2,
+              genuineDeals: [
+                {
+                  id: 'deal-iphone-16-shopee',
+                  verdict: 'best_market_deal',
+                  verdictBadgeVi: 'Gia Tot Nhat Hien Co',
+                  productSlug: 'apple-iphone-16-256gb',
+                  productName: 'Apple iPhone 16 256GB',
+                  brand: 'Apple',
+                  categorySlug: 'smartphones',
+                  productHref: '/smartphones/apple-iphone-16-256gb',
+                  imageUrl: null,
+                  platform: 'shopee',
+                  merchantId: 'dddddddd-4444-4444-8444-444444444158',
+                  merchantName: 'Alpha Official Mall',
+                  isOfficialMall: true,
+                  merchantRiskScore: 5,
+                  offerUrl: 'https://shopee.vn/product/88201679/41580001',
+                  priceCurrent: 15_000_000,
+                  priceOriginal: 16_000_000,
+                  marketMedianPrice: 15_700_000,
+                  marketMinPrice: 15_000_000,
+                  marketMaxPrice: 16_400_000,
+                  savingsVsMedianVnd: 700_000,
+                  savingsVsMedianPct: 4.5,
+                  marketOfferCount: 2,
+                  claimedDiscountPct: 6,
+                  fakeMarkupPct: 0,
+                  jreviewsScore10: 9.2,
+                  explanationVi: 'Deal',
+                  observed_at: '2026-12-15T21:10:00.000Z',
+                },
+              ],
+              fakeSaleTraps: [],
+              priceSpreadLeaders: [],
+            }),
+          } as never,
+        }
+      );
+      assert.equal(mcpDealsRes.status, 200);
+      assert.equal(
+        mcpDealsRes.headers.get('x-rate-data-freshness'),
+        '2026-12-15T21:10:00.000Z'
+      );
+      assert.equal(captured.length, 2);
+      assert.deepEqual(captured[0]!.attributes, {
+        method: 'tools/call',
+        tool: 'get_genuine_deals',
+        client_group: 'claude',
+        outcome: 'success',
+      });
+
+      // 4. GET /api/mcp 405 -> http_method_not_allowed + X-Rate-Data-Freshness: unknown.
       captured.length = 0;
       const get405 = await mcpRoute.GET(
         new NextRequest('https://rate.vn/api/mcp', {
@@ -476,6 +694,7 @@ describe('Non-PII MCP/API custom metrics, freshness header & /developers Early A
 
     const FIXTURE_PRODUCT_UPDATED = '2026-12-14T09:00:00.000Z';
     const FIXTURE_OFFER_OBSERVED = '2026-12-16T02:15:00.000Z';
+    const FIXTURE_OFFER_2_OBSERVED = '2026-12-16T01:20:00.000Z';
     const FIXTURE_MERCHANT_UPDATED = '2026-12-15T16:45:00.000Z';
 
     const phoneA = {
@@ -511,7 +730,12 @@ describe('Non-PII MCP/API custom metrics, freshness header & /developers Early A
       id: 'cccccccc-3333-4333-8333-333333334158',
       cluster_id: phoneA.id,
       master_product_id: phoneA.id,
+      merchant_id: 'dddddddd-4444-4444-8444-444444444158',
       merchant_name: 'Alpha Official Mall',
+      merchant_is_official: true,
+      threat_risk_score: 5,
+      dosafe_risk_score: 5,
+      review_risk_score: 5,
       platform: 'shopee',
       title: 'Phone Alpha 4158 Official',
       price: 15_000_000,
@@ -539,6 +763,46 @@ describe('Non-PII MCP/API custom metrics, freshness header & /developers Early A
         risk_score: 5,
         review_risk_score: 5,
         review_risk_breakdown: { total_reviews: 12 },
+        updated_at: FIXTURE_MERCHANT_UPDATED,
+      },
+    };
+    const offerRow2 = {
+      id: 'ffffffff-6666-4666-8666-666666664158',
+      cluster_id: phoneA.id,
+      master_product_id: phoneA.id,
+      merchant_id: 'eeeeeeee-5555-4555-8555-555555554158',
+      merchant_name: 'Beta Authorized Store',
+      merchant_is_official: false,
+      threat_risk_score: 15,
+      dosafe_risk_score: 15,
+      review_risk_score: 15,
+      platform: 'lazada',
+      title: 'Phone Alpha 4158 Lazada',
+      price: 16_400_000,
+      original_price: 19_200_000,
+      price_current: 16_400_000,
+      price_original: 19_200_000,
+      in_stock: true,
+      stock: 6,
+      availability: 'in_stock',
+      rating_star: 4.8,
+      rating_count: 22,
+      url: 'https://www.lazada.vn/products/phone-alpha-4158-i41580002.html',
+      scraped_at: FIXTURE_OFFER_2_OBSERVED,
+      last_crawled_at: FIXTURE_OFFER_2_OBSERVED,
+      updated_at: FIXTURE_PRODUCT_UPDATED,
+      merchants: {
+        id: 'eeeeeeee-5555-4555-8555-555555554158',
+        name: 'Beta Authorized Store',
+        platform: 'lazada',
+        platform_shop_id: '99104158',
+        is_official: false,
+        rating_star: 4.8,
+        follower_count: 1800,
+        location: 'Ha Noi',
+        risk_score: 15,
+        review_risk_score: 15,
+        review_risk_breakdown: { total_reviews: 8 },
         updated_at: FIXTURE_MERCHANT_UPDATED,
       },
     };
@@ -587,22 +851,36 @@ describe('Non-PII MCP/API custom metrics, freshness header & /developers Early A
         (rangeMatch ? Number(rangeMatch[1]) : 0);
 
       if (url.pathname === '/rest/v1/categories') {
-        const cat = {
-          id: 'cat-smartphones',
-          slug: 'smartphones',
-          name: 'Smartphones',
-        };
+        const categories = [
+          {
+            id: 'cat-smartphones',
+            slug: 'smartphones',
+            name: 'Smartphones',
+          },
+          {
+            id: 'cat-laptops',
+            slug: 'laptops',
+            name: 'Laptops',
+          },
+        ];
+        const slugParam = url.searchParams.get('slug') ?? '';
+        const matched = slugParam.startsWith('eq.')
+          ? categories.filter((c) => c.slug === slugParam.slice(3))
+          : categories;
         return jsonStubResponse(
           200,
-          isSingle ? cat : offset > 0 ? [] : [cat],
-          1
+          isSingle ? (matched[0] ?? null) : offset > 0 ? [] : matched,
+          matched.length
         );
       }
       if (url.pathname === '/rest/v1/master_products') {
         const slugParam = url.searchParams.get('slug') ?? '';
         const idParam = url.searchParams.get('id') ?? '';
+        const catIdParam = url.searchParams.get('category_id') ?? '';
         let rows = [phoneA, phoneB];
-        if (
+        if (catIdParam && catIdParam !== 'eq.cat-smartphones') {
+          rows = [];
+        } else if (
           slugParam.startsWith('eq.phone-alpha-4158') ||
           idParam === `eq.${phoneA.id}`
         ) {
@@ -623,10 +901,17 @@ describe('Non-PII MCP/API custom metrics, freshness header & /developers Early A
         url.pathname === '/rest/v1/products' ||
         url.pathname === '/rest/v1/v_products_with_merchant_trust'
       ) {
+        const platformParam = url.searchParams.get('platform') ?? '';
+        let offers = [offerRow, offerRow2];
+        if (platformParam === 'eq.shopee') {
+          offers = [offerRow];
+        } else if (platformParam === 'eq.lazada') {
+          offers = [offerRow2];
+        }
         return jsonStubResponse(
           200,
-          isSingle ? offerRow : offset > 0 ? [] : [offerRow],
-          1
+          isSingle ? (offers[0] ?? null) : offset > 0 ? [] : offers,
+          offers.length
         );
       }
       if (
@@ -641,7 +926,20 @@ describe('Non-PII MCP/API custom metrics, freshness header & /developers Early A
         );
       }
       if (url.pathname === '/rest/v1/rpc/search_master_products') {
-        return jsonStubResponse(200, offset > 0 ? [] : [phoneA], 1);
+        let rpcCategoryId: string | null = null;
+        if (typeof init?.body === 'string' && init.body.length > 0) {
+          try {
+            const parsed = JSON.parse(init.body) as {
+              p_category_id?: string | null;
+            };
+            rpcCategoryId = parsed.p_category_id ?? null;
+          } catch {
+            rpcCategoryId = null;
+          }
+        }
+        const rpcRows =
+          rpcCategoryId && rpcCategoryId !== 'cat-smartphones' ? [] : [phoneA];
+        return jsonStubResponse(200, offset > 0 ? [] : rpcRows, rpcRows.length);
       }
       return jsonStubResponse(200, isSingle ? null : [], 0);
     }) as typeof globalThis.fetch;
@@ -687,7 +985,7 @@ describe('Non-PII MCP/API custom metrics, freshness header & /developers Early A
         outcome: 'success',
       });
 
-      // 2. /api/v1/rate/deals
+      // 2. /api/v1/rate/deals (real offer freshness selected over generatedAt; empty radar -> 'unknown')
       captured.length = 0;
       const dealsRes = await dealsRoute.GET(
         new Request('https://rate.vn/api/v1/rate/deals?category=smartphones', {
@@ -695,11 +993,19 @@ describe('Non-PII MCP/API custom metrics, freshness header & /developers Early A
         })
       );
       assert.equal(dealsRes.status, 200);
+      const dealsBody = (await dealsRes.json()) as {
+        ok: boolean;
+        data: { generatedAt: string; genuineDeals: unknown[] };
+      };
+      assert.equal(dealsBody.ok, true);
+      assert.ok(dealsBody.data.genuineDeals.length >= 1);
       const dealsFreshness = dealsRes.headers.get(DATA_FRESHNESS_HEADER);
-      assert.ok(
-        dealsFreshness && parseValidIsoTimestampMs(dealsFreshness) !== null,
-        `deals freshness must be valid ISO-8601 UTC, got: ${dealsFreshness}`
+      assert.equal(
+        dealsFreshness,
+        FIXTURE_OFFER_OBSERVED,
+        'deals freshness must match newest underlying offer observation, not generatedAt'
       );
+      assert.notEqual(dealsFreshness, dealsBody.data.generatedAt);
       assert.match(
         dealsRes.headers.get('access-control-expose-headers') ?? '',
         /X-Rate-Data-Freshness/
@@ -710,6 +1016,28 @@ describe('Non-PII MCP/API custom metrics, freshness header & /developers Early A
         client_group: 'gemini',
         outcome: 'success',
       });
+
+      captured.length = 0;
+      const emptyDealsRes = await dealsRoute.GET(
+        new Request('https://rate.vn/api/v1/rate/deals?category=laptops', {
+          headers: { 'User-Agent': 'Google-Extended/1.0' },
+        })
+      );
+      assert.equal(emptyDealsRes.status, 200);
+      const emptyDealsBody = (await emptyDealsRes.json()) as {
+        ok: boolean;
+        data: { generatedAt: string; genuineDeals: unknown[] };
+      };
+      assert.equal(emptyDealsBody.data.genuineDeals.length, 0);
+      assert.ok(
+        parseValidIsoTimestampMs(emptyDealsBody.data.generatedAt) !== null
+      );
+      assert.equal(
+        emptyDealsRes.headers.get(DATA_FRESHNESS_HEADER),
+        DATA_FRESHNESS_UNKNOWN,
+        'empty deal radar with fresh generatedAt must report X-Rate-Data-Freshness: unknown'
+      );
+      assert.equal(captured.length, 2);
 
       // 3. /api/v1/rate/compare (200 + 400 missing slugs)
       captured.length = 0;

@@ -9,6 +9,7 @@ import {
   normalizeMcpMethodTag,
   normalizeMcpToolTag,
   recordMcpCallMetric,
+  resolveNewestFreshnessIso,
   type McpMethodTag,
   type McpToolTag,
   type TelemetryOutcome,
@@ -6202,6 +6203,10 @@ async function executeGetGenuineDeals(
           locale,
           { categorySlug }
         );
+      const sourceDealObservedAt =
+        resolveValidIsoTimestamp(safeGetOwn(deal, 'price_observed_at')) ??
+        resolveValidIsoTimestamp(safeGetOwn(deal, 'observed_at'));
+      const effectiveDealObservedAt = sourceDealObservedAt ?? radarObservedAt;
       return {
         id: sanitizeMcpPublicText(safeGetOwn(deal, 'id'), 128),
         verdict: safeGetOwn(deal, 'verdict') ?? null,
@@ -6255,10 +6260,18 @@ async function executeGetGenuineDeals(
         canonical_citation_url: buildCanonicalRateUrl(
           safeStringOrEmpty(safeGetOwn(deal, 'productHref'))
         ),
-        price_observed_at: radarObservedAt,
-        observed_at: radarObservedAt,
+        price_observed_at: effectiveDealObservedAt,
+        observed_at: effectiveDealObservedAt,
       };
     });
+
+  const newestDealPriceObserved = resolveNewestFreshnessIso(
+    filteredDeals.map((d) => d.price_observed_at)
+  );
+  const summaryPriceObservedAt =
+    newestDealPriceObserved !== DATA_FRESHNESS_UNKNOWN
+      ? newestDealPriceObserved
+      : radarObservedAt;
 
   return buildToolCallResult({
     ok: true,
@@ -6281,7 +6294,9 @@ async function executeGetGenuineDeals(
     max_limit: MAX_MCP_RESULT_ITEMS,
     canonical_citation_url: buildCanonicalRateUrl('/deals'),
     observed_at: radarObservedAt,
-    price_observed_at: radarObservedAt,
+    ...(filteredDeals.length > 0
+      ? { price_observed_at: summaryPriceObservedAt }
+      : {}),
     deals: filteredDeals,
   });
 }

@@ -51,6 +51,10 @@ import {
 } from './cache-tags';
 import { getCachedItemLinksForMasters } from './item-directory';
 import { getCachedCategorySlugById } from './item-route';
+import {
+  DATA_FRESHNESS_UNKNOWN,
+  resolveNewestFreshnessIso,
+} from './agent-telemetry';
 
 export type DealRadarVerdict =
   'genuine_all_time_low' | 'best_market_deal' | 'inflated_fake_sale';
@@ -89,6 +93,7 @@ export interface CrossPlatformDealRadarItem {
   fakeMarkupPct: number;
   jreviewsScore10: number | null;
   explanationVi: string;
+  observed_at?: string;
 }
 
 export interface CrossPlatformPriceSpreadItem {
@@ -116,6 +121,7 @@ export interface CrossPlatformPriceSpreadItem {
   priciestPlatform: string;
   priciestMerchantName: string;
   explanationVi: string;
+  observed_at?: string;
 }
 
 export interface CrossPlatformDealRadarResponse {
@@ -895,6 +901,17 @@ function normalizeOfferRecord(raw: unknown): MerchantOffer | null {
   return normalized;
 }
 
+function extractOfferSourceFreshness(raw: unknown): string | null {
+  if (!isPlainRecord(raw)) return null;
+  const freshness = resolveNewestFreshnessIso([
+    ownProp(raw, 'price_observed_at'),
+    ownProp(raw, 'observed_at'),
+    ownProp(raw, 'last_crawled_at'),
+    ownProp(raw, 'updated_at'),
+  ]);
+  return freshness !== DATA_FRESHNESS_UNKNOWN ? freshness : null;
+}
+
 const OFFER_PROLED_RE = /\bproled(?:\s+xdr)?\b/i;
 const OFFER_NANO_TEXTURE_RE = /\bnano[\s-]*texture\b/i;
 const OFFER_CPU_CORES_RE =
@@ -1297,6 +1314,7 @@ export function computeCrossPlatformDealRadarFromData(
   const genuineDeals: CrossPlatformDealRadarItem[] = [];
   const fakeSaleTraps: CrossPlatformDealRadarItem[] = [];
   const priceSpreadLeaders: CrossPlatformPriceSpreadItem[] = [];
+  const offerFreshnessByRef = new WeakMap<object, string>();
   let totalClustersAnalyzed = 0;
   let totalOffersAnalyzed = 0;
   const analyzedMerchantKeys = new Set<string>();
@@ -1334,10 +1352,15 @@ export function computeCrossPlatformDealRadarFromData(
     for (const rawOffer of clusterOffers) {
       const normalized = normalizeOfferRecord(rawOffer);
       if (normalized) {
-        normalizedOffers.push({
+        const offerEntry: MerchantOffer = {
           ...normalized,
           id: normalized.id || `offer-${normalizedOffers.length + 1}`,
-        });
+        };
+        const sourceFreshness = extractOfferSourceFreshness(rawOffer);
+        if (sourceFreshness) {
+          offerFreshnessByRef.set(offerEntry, sourceFreshness);
+        }
+        normalizedOffers.push(offerEntry);
       }
     }
     const validOffers = plausibleOffers(normalizedOffers);
@@ -1479,6 +1502,10 @@ export function computeCrossPlatformDealRadarFromData(
           : 0;
 
       if (spreadVnd > 0) {
+        const spreadObservedAt = resolveNewestFreshnessIso([
+          offerFreshnessByRef.get(cheapestOffer),
+          offerFreshnessByRef.get(priciestOffer),
+        ]);
         priceSpreadLeaders.push({
           id: `spread-${safeMasterSlug}`,
           productSlug: safeMasterSlug,
@@ -1502,6 +1529,9 @@ export function computeCrossPlatformDealRadarFromData(
           priciestPlatform: priciestOffer.platform,
           priciestMerchantName: priciestOffer.merchant.name,
           explanationVi: `Chênh lệch ${fmtOfferPrice(spreadVnd)} (${formatPlainPercent(spreadPct, 'vi')}%) giữa ${cheapestOffer.platform.toUpperCase()} (${fmtOfferPrice(pairMinPrice)}) và ${priciestOffer.platform.toUpperCase()} (${fmtOfferPrice(pairMaxPrice)}).`,
+          ...(spreadObservedAt !== DATA_FRESHNESS_UNKNOWN
+            ? { observed_at: spreadObservedAt }
+            : {}),
         });
       }
     }
@@ -1551,6 +1581,7 @@ export function computeCrossPlatformDealRadarFromData(
         ? 'genuine_all_time_low'
         : 'best_market_deal';
 
+      const bestOfferObservedAt = offerFreshnessByRef.get(bestOffer);
       genuineDeals.push({
         id: `deal-${safeMasterSlug}-${bestOffer.platform}`,
         verdict,
@@ -1583,6 +1614,7 @@ export function computeCrossPlatformDealRadarFromData(
         fakeMarkupPct: 0,
         jreviewsScore10,
         explanationVi: `Rẻ hơn giá trung vị của ${validOffers.length} tin bán ${fmtOfferPrice(savingsVsMedianVnd)} (-${formatPlainPercent(savingsVsMedianPct, 'vi')}%) tại ${bestOffer.merchant.name} (${bestOffer.platform.toUpperCase()}).`,
+        ...(bestOfferObservedAt ? { observed_at: bestOfferObservedAt } : {}),
       });
     }
 
@@ -1631,6 +1663,7 @@ export function computeCrossPlatformDealRadarFromData(
             ).toFixed(1)
           )
         );
+        const trapOfferObservedAt = offerFreshnessByRef.get(off);
         const candidateTrap: CrossPlatformDealRadarItem = {
           id: `trap-${safeMasterSlug}-${off.platform}-${off.id}`,
           verdict: 'inflated_fake_sale',
@@ -1661,6 +1694,7 @@ export function computeCrossPlatformDealRadarFromData(
           fakeMarkupPct,
           jreviewsScore10,
           explanationVi: `Gian hàng treo giá gốc gạch ngang ${fmtOfferPrice(validOrig)} (cao hơn trung vị thị trường +${formatPlainPercent(fakeMarkupPct, 'vi')}%) để tạo cảm giác giảm ${formatPlainPercent(claimedDiscountPct, 'vi')}%, nhưng giá thực bán cao hơn đáy thị trường ${fmtOfferPrice(trapOverFloor)}.`,
+          ...(trapOfferObservedAt ? { observed_at: trapOfferObservedAt } : {}),
         };
 
         if (
@@ -1929,6 +1963,11 @@ function normalizeClientOfferRow(raw: unknown): {
   const riskScore = directRisk ?? threatRisk;
 
   const rawTitle = readNullableString(ownProp(raw, 'title'));
+  const rawPriceObservedAt = readNullableString(
+    ownProp(raw, 'price_observed_at')
+  );
+  const rawLastCrawledAt = readNullableString(ownProp(raw, 'last_crawled_at'));
+  const rawUpdatedAt = readNullableString(ownProp(raw, 'updated_at'));
   const offer = {
     id: readNullableString(ownProp(raw, 'id')) ?? '',
     platform,
@@ -1938,8 +1977,10 @@ function normalizeClientOfferRow(raw: unknown): {
     price_original: ownProp(raw, 'price_original'),
     availability: ownProp(raw, 'availability'),
     observed_at:
-      readNullableString(ownProp(raw, 'observed_at')) ??
-      readNullableString(ownProp(raw, 'last_crawled_at')),
+      readNullableString(ownProp(raw, 'observed_at')) ?? rawLastCrawledAt,
+    ...(rawPriceObservedAt ? { price_observed_at: rawPriceObservedAt } : {}),
+    ...(rawLastCrawledAt ? { last_crawled_at: rawLastCrawledAt } : {}),
+    ...(rawUpdatedAt ? { updated_at: rawUpdatedAt } : {}),
     currency: ownProp(raw, 'currency'),
     merchant: {
       id: readNullableString(ownProp(raw, 'merchant_id')) ?? '',
@@ -2233,7 +2274,8 @@ const _getCrossPlatformDealRadarByKey = cache(
         // v5: emit canonical Item URLs for productHref (DOS/Rate#2040).
         // v6: include localized displayNames for appliances (DOS/Rate#2060).
         // v7: filter priced retail masters sorted by merchant_count so non-retail places cannot crowd out category=all radar (DOS/Rate#3433).
-        'rate-cross-platform-deal-radar-v7',
+        // v8: attach real source offer observed_at to included deal/trap/spread items (DOS/Rate#4158).
+        'rate-cross-platform-deal-radar-v8',
         categorySlug,
         platformFilter,
         String(limit),
