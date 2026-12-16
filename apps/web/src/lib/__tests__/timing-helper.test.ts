@@ -2,6 +2,12 @@
 import assert from 'node:assert/strict';
 import { assertLinearTime, measureLinearTime } from './timing';
 
+/** Blocks for `ms`, so a run's cost is set by the test instead of by the machine. */
+function busy(ms: number): void {
+  const end = performance.now() + ms;
+  while (performance.now() < end);
+}
+
 function main(): void {
   // A linear scan passes.
   const linear = assertLinearTime(
@@ -47,6 +53,34 @@ function main(): void {
         30_000
       ),
     /polynomial regex: not linear/
+  );
+
+  // DOS/Rate#4155: noise that slows every large run of the first round is measured again, and the
+  // real (linear) ratio wins.
+  let largeRuns = 0;
+  const noisy = (count: number) => () => {
+    if (count < 40) return busy(1);
+    largeRuns += 1;
+    return busy(largeRuns <= 8 ? 30 : 4); // the warm-up and the 7 runs of round one
+  };
+  assert.throws(
+    () => assertLinearTime('one round', noisy, 40, { extraRounds: 0 }),
+    /one round: not linear/
+  );
+  largeRuns = 0;
+  const recovered = assertLinearTime('noisy round', noisy, 40);
+  assert.ok(recovered.ratio <= 10, `recovered ratio ${recovered.ratio}`);
+  assert.ok(largeRuns > 8, 'an over-limit ratio is measured again');
+
+  // Extra rounds do not excuse work that is over the limit on every run.
+  assert.throws(
+    () =>
+      assertLinearTime(
+        'steady blow-up',
+        (count) => () => busy(count < 40 ? 1 : 30),
+        40
+      ),
+    /steady blow-up: not linear/
   );
 
   // Work too short to judge is not failed on timer noise.

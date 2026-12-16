@@ -9,6 +9,14 @@ import {
   parseBoundedStringParam,
   SUPPORTED_PLATFORM_SLUGS,
 } from '@/server/rate/api-handler';
+import {
+  DATA_FRESHNESS_HEADER,
+  DATA_FRESHNESS_UNKNOWN,
+  classifyHttpOutcome,
+  extractRecordsFreshness,
+  extractRequestUserAgent,
+  recordPublicApiCallMetric,
+} from '@/server/rate/agent-telemetry';
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -37,6 +45,7 @@ const MAX_SANITIZE_ARRAY_ITEMS = 50_000;
 const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {
   ...PUBLIC_API_CORS_HEADERS,
   'Cache-Control': 'no-store',
+  [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
 };
 
 function normalizeZero(value: number): number {
@@ -266,7 +275,7 @@ export async function OPTIONS() {
  * GET /api/v1/rate/merchants
  * Returns tracked merchants with Dual Risk Scores (DOSafe + AI Review Risk) and listing counts.
  */
-export async function GET(request: NextRequest) {
+async function handleMerchantsGet(request: NextRequest): Promise<NextResponse> {
   try {
     const sp = extractSearchParams(request);
     const q =
@@ -367,6 +376,7 @@ export async function GET(request: NextRequest) {
       headers: {
         ...PUBLIC_API_CORS_HEADERS,
         'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
+        [DATA_FRESHNESS_HEADER]: extractRecordsFreshness(safeMerchants),
       },
     });
   } catch (error) {
@@ -377,4 +387,20 @@ export async function GET(request: NextRequest) {
       PUBLIC_API_ERROR_HEADERS
     );
   }
+}
+
+export async function GET(request: NextRequest) {
+  const startedAt = Date.now();
+  const userAgent = extractRequestUserAgent(request);
+  const response = await handleMerchantsGet(request);
+  if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
+    response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+  }
+  recordPublicApiCallMetric({
+    endpoint: '/api/v1/rate/merchants',
+    userAgent,
+    outcome: classifyHttpOutcome(response.status),
+    durationMs: Date.now() - startedAt,
+  });
+  return response;
 }

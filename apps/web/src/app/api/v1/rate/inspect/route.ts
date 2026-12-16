@@ -28,6 +28,14 @@ import {
   resolveInspectObservedPrices,
   withPublicOfferReviewRisk,
 } from '@/server/rate/api-handler';
+import {
+  DATA_FRESHNESS_HEADER,
+  DATA_FRESHNESS_UNKNOWN,
+  classifyHttpOutcome,
+  extractRecordsFreshness,
+  extractRequestUserAgent,
+  recordPublicApiCallMetric,
+} from '@/server/rate/agent-telemetry';
 import { parseApiDisplayLocale, withApiDisplayName } from '../display-name';
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
@@ -235,6 +243,7 @@ function safeDisplayLocale(request: NextRequest) {
 const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {
   ...PUBLIC_API_CORS_HEADERS,
   'Cache-Control': 'no-store',
+  [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
 };
 
 export async function OPTIONS() {
@@ -250,7 +259,7 @@ export async function OPTIONS() {
  * Combines getCachedInspectProductOrShopUrl with 5-level evidence-based price verdict
  * and accessory gatekeeper check.
  */
-export async function GET(request: NextRequest) {
+async function handleInspectGet(request: NextRequest): Promise<NextResponse> {
   let rateLimitCheck: RateLimitCheckResult | null = null;
   try {
     rateLimitCheck = inspectRateLimiter.check(
@@ -427,6 +436,14 @@ export async function GET(request: NextRequest) {
     setOwnProperty(data, 'priceVerdict', priceVerdict);
     setOwnProperty(data, 'radarSignal', radarSignal);
 
+    const freshnessCandidates: unknown[] = [];
+    if (rawMatchedOffer) appendItem(freshnessCandidates, rawMatchedOffer);
+    for (let i = 0; i < safeAllOffers.length; i += 1) {
+      appendItem(freshnessCandidates, safeAllOffers[i]);
+    }
+    if (rawMasterProduct) appendItem(freshnessCandidates, rawMasterProduct);
+    if (rawMerchantProfile) appendItem(freshnessCandidates, rawMerchantProfile);
+
     return NextResponse.json(
       {
         ok: true,
@@ -438,6 +455,7 @@ export async function GET(request: NextRequest) {
           ...PUBLIC_API_CORS_HEADERS,
           ...buildPublicPolicyRateLimitHeaders(rateLimitCheck.limit, 60),
           'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=120',
+          [DATA_FRESHNESS_HEADER]: extractRecordsFreshness(freshnessCandidates),
         },
       }
     );
@@ -454,4 +472,20 @@ export async function GET(request: NextRequest) {
       }
     );
   }
+}
+
+export async function GET(request: NextRequest) {
+  const startedAt = Date.now();
+  const userAgent = extractRequestUserAgent(request);
+  const response = await handleInspectGet(request);
+  if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
+    response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+  }
+  recordPublicApiCallMetric({
+    endpoint: '/api/v1/rate/inspect',
+    userAgent,
+    outcome: classifyHttpOutcome(response.status),
+    durationMs: Date.now() - startedAt,
+  });
+  return response;
 }

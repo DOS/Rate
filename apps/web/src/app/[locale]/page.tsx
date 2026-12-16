@@ -1463,7 +1463,7 @@ export default async function Home({
               <HomeIcon name="shieldCheck" className="text-ink-success" />
               <span>{tRate('home.heroBadge')}</span>
             </div>
-            <h1 className="mt-[0px]! mb-[12px]! text-[clamp(2rem,4.2vw,3.25rem)]! leading-[1.15]! font-bold! tracking-[-0.03em]! text-fg-primary!">
+            <h1 className="mt-[0px]! mb-[12px]! text-[clamp(2rem,4.4vw,2.85rem)]! leading-[1.14]! font-bold! tracking-[-0.03em]! text-fg-primary!">
               {tRate('home.heroTitlePrefix')}{' '}
               <span
                 className="inline-block rounded-[var(--rate-radius-btn)] border-[1px] border-solid px-[12px] py-[4px] text-crimson"

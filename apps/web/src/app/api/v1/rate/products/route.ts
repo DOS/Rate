@@ -32,6 +32,14 @@ import type { MasterProduct, MerchantOffer } from '@/lib/rate-api';
 import { listApiItems } from '@/server/rate/item-api';
 import { collectServerTiming, timeStep } from '@/lib/server-timing';
 import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
+import {
+  DATA_FRESHNESS_HEADER,
+  DATA_FRESHNESS_UNKNOWN,
+  classifyHttpOutcome,
+  extractRecordsFreshness,
+  extractRequestUserAgent,
+  recordPublicApiCallMetric,
+} from '@/server/rate/agent-telemetry';
 import { parseApiDisplayLocale, withApiDisplayName } from '../display-name';
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
@@ -586,6 +594,7 @@ async function answerItemGroup(
     status: 200,
     headers: buildCorsHeaders({
       'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
+      [DATA_FRESHNESS_HEADER]: extractRecordsFreshness(rows),
     }),
   });
 }
@@ -618,7 +627,7 @@ const VALID_PRODUCT_SORTS = new Set<
  * stay per variant. Without `group=item`, or with the flag off, the response
  * is the variant list as before (DOS/Rate#1158, Q7).
  */
-export async function GET(request: NextRequest) {
+async function handleProductsGet(request: NextRequest): Promise<NextResponse> {
   try {
     const sp = safeGetSearchParams(request);
     const locale = safeParseDisplayLocale(request, sp);
@@ -919,6 +928,11 @@ export async function GET(request: NextRequest) {
       'Cache-Control',
       'public, s-maxage=60, stale-while-revalidate=300'
     );
+    setOwnProperty(
+      extraHeaders,
+      DATA_FRESHNESS_HEADER,
+      extractRecordsFreshness(products, offersByMasterId)
+    );
     if (typeof serverTiming === 'string' && serverTiming.length > 0) {
       const cleanTiming = sanitizeToken(serverTiming);
       if (cleanTiming.length > 0) {
@@ -938,4 +952,20 @@ export async function GET(request: NextRequest) {
       buildCorsHeaders()
     );
   }
+}
+
+export async function GET(request: NextRequest) {
+  const startedAt = Date.now();
+  const userAgent = extractRequestUserAgent(request);
+  const response = await handleProductsGet(request);
+  if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
+    response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+  }
+  recordPublicApiCallMetric({
+    endpoint: '/api/v1/rate/products',
+    userAgent,
+    outcome: classifyHttpOutcome(response.status),
+    durationMs: Date.now() - startedAt,
+  });
+  return response;
 }

@@ -1,0 +1,1268 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { NextRequest } from 'next/server';
+
+import {
+  AGENT_CLIENT_GROUPS,
+  DATA_FRESHNESS_HEADER,
+  DATA_FRESHNESS_UNKNOWN,
+  MCP_CALLS_METRIC,
+  MCP_DURATION_METRIC,
+  MCP_METHOD_TAGS,
+  MCP_TOOL_TAGS,
+  PUBLIC_API_CALLS_METRIC,
+  PUBLIC_API_DURATION_METRIC,
+  PUBLIC_API_ENDPOINTS,
+  TELEMETRY_OUTCOMES,
+  classifyAgentClientGroup,
+  extractMcpPayloadFreshness,
+  extractRecordsFreshness,
+  normalizeMcpMethodTag,
+  normalizeMcpToolTag,
+  parseValidIsoTimestampMs,
+  recordMcpCallMetric,
+  recordPublicApiCallMetric,
+  resolveNewestFreshnessIso,
+  setTelemetryMetricSinkForTests,
+  type MetricAttributes,
+  type PublicApiEndpoint,
+} from '@/server/rate/agent-telemetry';
+import { computeCrossPlatformDealRadarFromData } from '@/server/rate/deals';
+import { handleMcpHttpPost } from '@/server/rate/mcp';
+import * as mcpRoute from '@/app/api/mcp/route';
+
+interface CapturedMetric {
+  name: string;
+  value: number;
+  attributes?: MetricAttributes;
+}
+
+const testDir = path.dirname(fileURLToPath(import.meta.url));
+const webRoot = path.resolve(testDir, '../../../..');
+
+function jsonStubResponse(
+  status: number,
+  body: unknown,
+  totalCount?: number
+): Response {
+  const count =
+    totalCount ?? (Array.isArray(body) ? body.length : body !== null ? 1 : 0);
+  const contentRange =
+    Array.isArray(body) && body.length > 0
+      ? `0-${body.length - 1}/${Math.max(count, body.length)}`
+      : `*/${count}`;
+  return new Response(body === null ? null : JSON.stringify(body), {
+    status,
+    headers: {
+      'Content-Type': 'application/json',
+      'Content-Range': contentRange,
+    },
+  });
+}
+
+describe('Non-PII MCP/API custom metrics, freshness header & /developers Early Access (DOS/Rate#4158)', () => {
+  test('classifyAgentClientGroup maps User-Agents into strict 8-value bounded enum', () => {
+    const allowedSet = new Set<string>(AGENT_CLIENT_GROUPS);
+    assert.equal(AGENT_CLIENT_GROUPS.length, 8);
+
+    const cases: Array<[unknown, (typeof AGENT_CLIENT_GROUPS)[number]]> = [
+      [
+        'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; ChatGPT-User/1.0; +https://openai.com/bot',
+        'chatgpt',
+      ],
+      ['OAI-SearchBot/1.0; +https://openai.com/searchbot', 'chatgpt'],
+      ['GPTBot/1.2 (+https://openai.com/gptbot)', 'chatgpt'],
+      [
+        'Mozilla/5.0 (compatible; ClaudeBot/1.0; +claudebot@anthropic.com)',
+        'claude',
+      ],
+      ['Claude-User/1.0 (+https://anthropic.com)', 'claude'],
+      ['claude-code/1.0.24', 'claude'],
+      [
+        'Mozilla/5.0 (compatible; Google-Extended/1.0; +http://www.google.com/bot.html)',
+        'gemini',
+      ],
+      ['Gemini-Deep-Research/1.0', 'gemini'],
+      ['Antigravity/2.0', 'gemini'],
+      [
+        'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; PerplexityBot/1.0; +https://perplexity.ai/perplexitybot)',
+        'perplexity',
+      ],
+      ['Perplexity-User/1.0', 'perplexity'],
+      ['ModelContextProtocol/1.0 (mcp-remote 0.1.18)', 'mcp-client'],
+      ['Cursor/0.49.6', 'mcp-client'],
+      ['DOSClaw/2.4.0', 'mcp-client'],
+      ['Windsurf/1.4.2', 'mcp-client'],
+      [
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        'browser',
+      ],
+      [
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1',
+        'browser',
+      ],
+      [
+        'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)',
+        'bot',
+      ],
+      ['curl/8.7.1', 'bot'],
+      ['python-requests/2.32.3', 'bot'],
+      ['undici', 'bot'],
+      ['MyCustomDesktopApp/1.0', 'other'],
+      ['', 'other'],
+      ['   ', 'other'],
+      [null, 'other'],
+      [undefined, 'other'],
+      [42, 'other'],
+      [`\uD800${'x'.repeat(5000)}`, 'other'],
+    ];
+
+    for (const [ua, expected] of cases) {
+      const group = classifyAgentClientGroup(ua);
+      assert.ok(allowedSet.has(group), `unexpected client_group: ${group}`);
+      assert.equal(group, expected, `UA ${String(ua)} expected ${expected}`);
+    }
+  });
+
+  test('recordMcpCallMetric and recordPublicApiCallMetric enforce bounded tags, max 2 calls, zero PII, and safe error isolation', () => {
+    const captured: CapturedMetric[] = [];
+    const sink = (
+      name: string,
+      value: number,
+      attributes?: MetricAttributes
+    ) => {
+      captured.push({ name, value, attributes });
+    };
+
+    const piiUa =
+      'ChatGPT-User/1.0 user=joy@rate.vn ip=203.0.113.42 query="iphone 16 pro max" token=secret_abc123';
+    recordMcpCallMetric({
+      method: 'tools/call',
+      tool: 'search_verified_catalog',
+      userAgent: piiUa,
+      outcome: 'success',
+      durationMs: 42.7,
+      emit: sink,
+    });
+
+    assert.equal(captured.length, 2, 'must emit at most 2 metrics per request');
+    assert.equal(captured[0]!.name, MCP_CALLS_METRIC);
+    assert.equal(captured[0]!.value, 1);
+    assert.deepEqual(captured[0]!.attributes, {
+      method: 'tools/call',
+      tool: 'search_verified_catalog',
+      client_group: 'chatgpt',
+      outcome: 'success',
+    });
+    assert.equal(captured[1]!.name, MCP_DURATION_METRIC);
+    assert.equal(captured[1]!.value, 43);
+    assert.deepEqual(captured[1]!.attributes, captured[0]!.attributes);
+
+    // High-cardinality / untrusted method & tool strings collapse to bounded fallbacks.
+    captured.length = 0;
+    recordMcpCallMetric({
+      method: 'custom/search?q=iphone-16&ip=198.51.100.9',
+      tool: 'injected_tool_joy@rate.vn',
+      userAgent: 'ClaudeBot/1.0 (ip=198.51.100.9)',
+      outcome: 'untrusted_outcome',
+      durationMs: -0,
+      emit: sink,
+    });
+
+    assert.equal(captured.length, 2);
+    assert.equal(Object.is(captured[1]!.value, -0), false);
+    assert.equal(captured[1]!.value, 0);
+    assert.deepEqual(captured[0]!.attributes, {
+      method: 'other',
+      tool: 'none',
+      client_group: 'claude',
+      outcome: 'error',
+    });
+
+    captured.length = 0;
+    recordMcpCallMetric({
+      method: 'tools/call',
+      tool: '__proto__',
+      userAgent: 'ModelContextProtocol/1.0',
+      outcome: 'client_error',
+      durationMs: Number.NaN,
+      emit: sink,
+    });
+    assert.equal(captured.length, 2);
+    assert.deepEqual(captured[0]!.attributes, {
+      method: 'tools/call',
+      tool: 'unknown',
+      client_group: 'mcp-client',
+      outcome: 'client_error',
+    });
+    assert.equal(captured[1]!.value, 0);
+
+    // Public API metric tags stay strictly within bounded sets and reject unlisted paths.
+    captured.length = 0;
+    recordPublicApiCallMetric({
+      endpoint: '/api/v1/rate/products',
+      userAgent: piiUa,
+      outcome: 'success',
+      durationMs: 18.2,
+      emit: sink,
+    });
+    assert.equal(captured.length, 2);
+    assert.equal(captured[0]!.name, PUBLIC_API_CALLS_METRIC);
+    assert.equal(captured[0]!.value, 1);
+    assert.equal(captured[1]!.name, PUBLIC_API_DURATION_METRIC);
+    assert.equal(captured[1]!.value, 18);
+    assert.deepEqual(captured[0]!.attributes, {
+      endpoint: '/api/v1/rate/products',
+      client_group: 'chatgpt',
+      outcome: 'success',
+    });
+
+    const serializedMetrics = JSON.stringify(captured);
+    for (const forbiddenPii of [
+      'joy@rate.vn',
+      '203.0.113.42',
+      'iphone 16',
+      'secret_abc123',
+      'ChatGPT-User',
+    ]) {
+      assert.equal(
+        serializedMetrics.includes(forbiddenPii),
+        false,
+        `telemetry must never leak raw PII/UA token: ${forbiddenPii}`
+      );
+    }
+
+    // Unlisted dynamic paths are ignored to prevent cardinality explosion.
+    captured.length = 0;
+    recordPublicApiCallMetric({
+      endpoint: '/api/v1/rate/products/iphone-16-pro-max' as PublicApiEndpoint,
+      userAgent: 'curl/8.7.1',
+      outcome: 'success',
+      durationMs: 10,
+      emit: sink,
+    });
+    assert.equal(captured.length, 0);
+
+    // Throwing emitters are safely isolated.
+    assert.doesNotThrow(() => {
+      recordMcpCallMetric({
+        method: 'ping',
+        userAgent: 'curl/8.7.1',
+        outcome: 'success',
+        durationMs: 5,
+        emit: () => {
+          throw new Error('synthetic metric sink failure');
+        },
+      });
+      recordPublicApiCallMetric({
+        endpoint: '/api/v1/rate/deals',
+        userAgent: 'curl/8.7.1',
+        outcome: 'success',
+        durationMs: 5,
+        emit: () => {
+          throw new Error('synthetic metric sink failure');
+        },
+      });
+    });
+
+    // Exhaustively verify tag helper allowlists.
+    assert.ok(MCP_METHOD_TAGS.includes(normalizeMcpMethodTag('__proto__')));
+    assert.ok(
+      MCP_TOOL_TAGS.includes(normalizeMcpToolTag('constructor', 'tools/call'))
+    );
+    assert.equal(TELEMETRY_OUTCOMES.length, 4);
+    assert.equal(PUBLIC_API_ENDPOINTS.length, 5);
+  });
+
+  test('freshness timestamp helpers normalize valid ISO-8601 UTC, reject corrupt dates, and avoid sparse-array holes', () => {
+    assert.equal(parseValidIsoTimestampMs('2026-02-30T00:00:00Z'), null);
+    assert.equal(parseValidIsoTimestampMs('2026-11-04T09:59:60Z'), null);
+    assert.equal(parseValidIsoTimestampMs('2026-12-16'), null);
+    assert.equal(parseValidIsoTimestampMs('yesterday'), null);
+    assert.equal(parseValidIsoTimestampMs('1999-12-31T23:59:59Z'), null);
+
+    assert.equal(
+      resolveNewestFreshnessIso([
+        '2026-12-15T10:00:00Z',
+        '2026-12-15T19:30:00+07:00', // 12:30:00Z -> newest!
+        '2026-02-30T00:00:00Z',
+        null,
+      ]),
+      '2026-12-15T12:30:00.000Z'
+    );
+    assert.equal(resolveNewestFreshnessIso([]), DATA_FRESHNESS_UNKNOWN);
+    assert.equal(
+      resolveNewestFreshnessIso(['not-a-timestamp', 12345]),
+      DATA_FRESHNESS_UNKNOWN
+    );
+
+    // Sparse array hole safety: getters on Array.prototype or sparse holes must not be read.
+    const sparse = new Array<unknown>(50);
+    sparse[3] = { observed_at: '2026-12-14T08:00:00Z' };
+    sparse[42] = { price_observed_at: '2026-12-16T01:15:00Z' };
+    const sparseProxy = new Proxy(sparse, {
+      get(target, prop, receiver) {
+        if (
+          typeof prop === 'string' &&
+          /^\d+$/.test(prop) &&
+          !Object.hasOwn(target, prop)
+        ) {
+          throw new Error(`Sparse hole accessed at index ${prop}`);
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    assert.equal(
+      extractRecordsFreshness(sparseProxy),
+      '2026-12-16T01:15:00.000Z'
+    );
+
+    // MCP payload freshness prioritizes underlying item price_observed_at over request snapshotAt.
+    assert.equal(
+      extractMcpPayloadFreshness({
+        ok: true,
+        observed_at: '2026-12-16T03:30:00.000Z',
+        items: [
+          {
+            slug: 'apple-iphone-16-256gb',
+            observed_at: '2026-12-15T20:00:00.000Z',
+            price_observed_at: '2026-12-15T20:00:00.000Z',
+          },
+          {
+            slug: 'samsung-galaxy-s25-256gb',
+            observed_at: '2026-12-15T22:45:00.000Z',
+            price_observed_at: '2026-12-15T22:45:00.000Z',
+          },
+        ],
+      }),
+      '2026-12-15T22:45:00.000Z'
+    );
+    assert.equal(
+      extractMcpPayloadFreshness(
+        { ok: false, observed_at: '2026-12-16T03:30:00.000Z' },
+        true
+      ),
+      DATA_FRESHNESS_UNKNOWN
+    );
+
+    // Response generation time (generatedAt) must NEVER spoof X-Rate-Data-Freshness.
+    assert.equal(
+      extractRecordsFreshness({
+        generatedAt: '2026-12-16T04:10:00.000Z',
+        genuineDeals: [{ id: 'd1', priceCurrent: 10_000_000 }],
+        fakeSaleTraps: [],
+        priceSpreadLeaders: [],
+      }),
+      DATA_FRESHNESS_UNKNOWN
+    );
+
+    const radarMaster = {
+      id: '11111111-2222-4333-8444-555555554158',
+      slug: 'deal-radar-phone-4158',
+      name: 'Deal Radar Phone 4158',
+      brand: 'Alpha',
+      model: 'Phone 4158',
+      status: 'published',
+      min_price: 15_000_000,
+      max_price: 17_500_000,
+      merchant_count: 2,
+      metadata: { category_slug: 'smartphones' },
+      specifications: { category_slug: 'smartphones' },
+    };
+
+    // Radar built from offers without source observation timestamps returns 'unknown' despite fresh generatedAt.
+    const radarWithoutSourceObs = computeCrossPlatformDealRadarFromData([
+      {
+        master: radarMaster as never,
+        offers: [
+          {
+            id: 'off-1',
+            platform: 'shopee',
+            url: 'https://shopee.vn/product/1/101',
+            price_current: 15_000_000,
+            price_original: 16_000_000,
+            availability: 'in_stock',
+            merchant: {
+              id: 'm-1',
+              name: 'Alpha Mall',
+              platform: 'shopee',
+              is_official: true,
+              risk_score: 5,
+            },
+          },
+          {
+            id: 'off-2',
+            platform: 'lazada',
+            url: 'https://www.lazada.vn/products/p-i102.html',
+            price_current: 17_500_000,
+            price_original: 21_500_000,
+            availability: 'in_stock',
+            merchant: {
+              id: 'm-2',
+              name: 'Beta Store',
+              platform: 'lazada',
+              is_official: false,
+              risk_score: 20,
+            },
+          },
+        ] as never,
+      },
+    ]);
+    assert.ok(radarWithoutSourceObs.genuineDeals.length === 1);
+    assert.ok(radarWithoutSourceObs.priceSpreadLeaders.length === 1);
+    assert.ok(radarWithoutSourceObs.fakeSaleTraps.length === 1);
+    assert.equal(
+      Object.hasOwn(radarWithoutSourceObs.genuineDeals[0]!, 'observed_at'),
+      false
+    );
+    assert.ok(
+      parseValidIsoTimestampMs(radarWithoutSourceObs.generatedAt) !== null
+    );
+    assert.equal(
+      extractRecordsFreshness(radarWithoutSourceObs),
+      DATA_FRESHNESS_UNKNOWN
+    );
+
+    // Radar built from offers with real source timestamps selects newest underlying offer observation over generatedAt.
+    const OLDER_OFFER_OBS = '2026-12-15T14:00:00.000Z';
+    const NEWER_OFFER_OBS = '2026-12-16T01:45:00.000Z';
+    const radarWithSourceObs = computeCrossPlatformDealRadarFromData([
+      {
+        master: radarMaster as never,
+        offers: [
+          {
+            id: 'off-1',
+            platform: 'shopee',
+            url: 'https://shopee.vn/product/1/101',
+            price_current: 15_000_000,
+            price_original: 16_000_000,
+            availability: 'in_stock',
+            observed_at: OLDER_OFFER_OBS,
+            merchant: {
+              id: 'm-1',
+              name: 'Alpha Mall',
+              platform: 'shopee',
+              is_official: true,
+              risk_score: 5,
+            },
+          },
+          {
+            id: 'off-2',
+            platform: 'lazada',
+            url: 'https://www.lazada.vn/products/p-i102.html',
+            price_current: 17_500_000,
+            price_original: 21_500_000,
+            availability: 'in_stock',
+            last_crawled_at: NEWER_OFFER_OBS,
+            merchant: {
+              id: 'm-2',
+              name: 'Beta Store',
+              platform: 'lazada',
+              is_official: false,
+              risk_score: 20,
+            },
+          },
+        ] as never,
+      },
+    ]);
+    assert.equal(
+      radarWithSourceObs.genuineDeals[0]?.observed_at,
+      OLDER_OFFER_OBS
+    );
+    assert.equal(
+      radarWithSourceObs.fakeSaleTraps[0]?.observed_at,
+      NEWER_OFFER_OBS
+    );
+    assert.equal(
+      radarWithSourceObs.priceSpreadLeaders[0]?.observed_at,
+      NEWER_OFFER_OBS
+    );
+    assert.notEqual(radarWithSourceObs.generatedAt, NEWER_OFFER_OBS);
+    assert.equal(extractRecordsFreshness(radarWithSourceObs), NEWER_OFFER_OBS);
+  });
+
+  test('/api/mcp emits bounded metrics and exposes X-Rate-Data-Freshness header', async () => {
+    const captured: CapturedMetric[] = [];
+    setTelemetryMetricSinkForTests((name, value, attributes) => {
+      captured.push({ name, value, attributes });
+    });
+
+    try {
+      // 1. Protocol ping -> freshness is "unknown", 2 metrics emitted.
+      const pingRes = await handleMcpHttpPost(
+        new Request('https://rate.vn/api/mcp', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            'User-Agent': 'ClaudeBot/1.0 (+https://anthropic.com)',
+            'x-forwarded-for': '198.51.100.71',
+          },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+        })
+      );
+      assert.equal(pingRes.status, 200);
+      assert.equal(
+        pingRes.headers.get('x-rate-data-freshness'),
+        DATA_FRESHNESS_UNKNOWN
+      );
+      assert.match(
+        pingRes.headers.get('access-control-expose-headers') ?? '',
+        /X-Rate-Data-Freshness/
+      );
+      assert.equal(captured.length, 2);
+      assert.deepEqual(captured[0]!.attributes, {
+        method: 'ping',
+        tool: 'none',
+        client_group: 'claude',
+        outcome: 'success',
+      });
+
+      // 2. tools/call search_verified_catalog -> freshness reflects product updated_at, 2 metrics emitted.
+      captured.length = 0;
+      const toolRes = await handleMcpHttpPost(
+        new Request('https://rate.vn/api/mcp', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            'User-Agent': 'ChatGPT-User/1.0',
+            'x-forwarded-for': '198.51.100.72',
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 2,
+            method: 'tools/call',
+            params: {
+              name: 'search_verified_catalog',
+              arguments: { category: 'smartphones', limit: 2 },
+            },
+          }),
+        }),
+        {
+          readers: {
+            nowIso: () => '2026-12-16T03:50:00.000Z',
+            getCachedMasterProducts: async () =>
+              [
+                {
+                  id: '11111111-1111-4111-8111-111111114158',
+                  slug: 'apple-iphone-16-256gb',
+                  name: 'Apple iPhone 16 256GB',
+                  brand: 'Apple',
+                  model: 'iPhone 16',
+                  status: 'published',
+                  rating_score: 4.7,
+                  authentic_review_count: 18,
+                  updated_at: '2026-12-15T18:30:00.000Z',
+                  metadata: { category_slug: 'smartphones' },
+                  specifications: { category_slug: 'smartphones' },
+                  key_specs: {},
+                },
+              ] as never,
+            getCachedMasterProductOffers: async () => [],
+          } as never,
+        }
+      );
+      assert.equal(toolRes.status, 200);
+      assert.equal(
+        toolRes.headers.get('x-rate-data-freshness'),
+        '2026-12-15T18:30:00.000Z'
+      );
+      assert.equal(captured.length, 2);
+      assert.equal(captured[0]!.name, MCP_CALLS_METRIC);
+      assert.equal(captured[1]!.name, MCP_DURATION_METRIC);
+      assert.deepEqual(captured[0]!.attributes, {
+        method: 'tools/call',
+        tool: 'search_verified_catalog',
+        client_group: 'chatgpt',
+        outcome: 'success',
+      });
+
+      // 3. tools/call get_genuine_deals -> freshness reflects underlying deal offer observed_at, not radar.generatedAt.
+      captured.length = 0;
+      const mcpDealsRes = await handleMcpHttpPost(
+        new Request('https://rate.vn/api/mcp', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            'User-Agent': 'Claude-User/1.0',
+            'x-forwarded-for': '198.51.100.73',
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 3,
+            method: 'tools/call',
+            params: {
+              name: 'get_genuine_deals',
+              arguments: { category: 'smartphones', limit: 2 },
+            },
+          }),
+        }),
+        {
+          readers: {
+            nowIso: () => '2026-12-16T04:05:00.000Z',
+            getCrossPlatformDealRadar: async () => ({
+              generatedAt: '2026-12-16T04:05:00.000Z',
+              categoryFilter: 'smartphones',
+              platformFilter: 'all',
+              totalClustersAnalyzed: 1,
+              totalOffersAnalyzed: 2,
+              totalMerchantsAnalyzed: 2,
+              genuineDeals: [
+                {
+                  id: 'deal-iphone-16-shopee',
+                  verdict: 'best_market_deal',
+                  verdictBadgeVi: 'Gia Tot Nhat Hien Co',
+                  productSlug: 'apple-iphone-16-256gb',
+                  productName: 'Apple iPhone 16 256GB',
+                  brand: 'Apple',
+                  categorySlug: 'smartphones',
+                  productHref: '/smartphones/apple-iphone-16-256gb',
+                  imageUrl: null,
+                  platform: 'shopee',
+                  merchantId: 'dddddddd-4444-4444-8444-444444444158',
+                  merchantName: 'Alpha Official Mall',
+                  isOfficialMall: true,
+                  merchantRiskScore: 5,
+                  offerUrl: 'https://shopee.vn/product/88201679/41580001',
+                  priceCurrent: 15_000_000,
+                  priceOriginal: 16_000_000,
+                  marketMedianPrice: 15_700_000,
+                  marketMinPrice: 15_000_000,
+                  marketMaxPrice: 16_400_000,
+                  savingsVsMedianVnd: 700_000,
+                  savingsVsMedianPct: 4.5,
+                  marketOfferCount: 2,
+                  claimedDiscountPct: 6,
+                  fakeMarkupPct: 0,
+                  jreviewsScore10: 9.2,
+                  explanationVi: 'Deal',
+                  observed_at: '2026-12-15T21:10:00.000Z',
+                },
+              ],
+              fakeSaleTraps: [],
+              priceSpreadLeaders: [],
+            }),
+          } as never,
+        }
+      );
+      assert.equal(mcpDealsRes.status, 200);
+      assert.equal(
+        mcpDealsRes.headers.get('x-rate-data-freshness'),
+        '2026-12-15T21:10:00.000Z'
+      );
+      assert.equal(captured.length, 2);
+      assert.deepEqual(captured[0]!.attributes, {
+        method: 'tools/call',
+        tool: 'get_genuine_deals',
+        client_group: 'claude',
+        outcome: 'success',
+      });
+
+      // 4. GET /api/mcp 405 -> http_method_not_allowed + X-Rate-Data-Freshness: unknown.
+      captured.length = 0;
+      const get405 = await mcpRoute.GET(
+        new NextRequest('https://rate.vn/api/mcp', {
+          headers: { 'User-Agent': 'PerplexityBot/1.0' },
+        })
+      );
+      assert.equal(get405.status, 405);
+      assert.equal(
+        get405.headers.get('x-rate-data-freshness'),
+        DATA_FRESHNESS_UNKNOWN
+      );
+      assert.equal(captured.length, 2);
+      assert.deepEqual(captured[0]!.attributes, {
+        method: 'http_method_not_allowed',
+        tool: 'none',
+        client_group: 'perplexity',
+        outcome: 'client_error',
+      });
+    } finally {
+      setTelemetryMetricSinkForTests(null);
+    }
+  });
+
+  test('instrumented public read API routes emit bounded metrics and X-Rate-Data-Freshness', async () => {
+    const originalFetch = globalThis.fetch;
+    const originalSupabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const originalSupabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+
+    const FIXTURE_PRODUCT_UPDATED = '2026-12-14T09:00:00.000Z';
+    const FIXTURE_OFFER_OBSERVED = '2026-12-16T02:15:00.000Z';
+    const FIXTURE_OFFER_2_OBSERVED = '2026-12-16T01:20:00.000Z';
+    const FIXTURE_MERCHANT_UPDATED = '2026-12-15T16:45:00.000Z';
+
+    const phoneA = {
+      id: 'aaaaaaaa-1111-4111-8111-111111114158',
+      slug: 'phone-alpha-4158',
+      name: 'Phone Alpha 4158',
+      brand: 'Alpha',
+      model: 'Alpha',
+      status: 'published',
+      category_id: 'cat-smartphones',
+      rating_score: 4.6,
+      user_rating_weighted: 4.6,
+      average_rating: 4.6,
+      expert_rating: null,
+      total_reviews: 12,
+      authentic_review_count: 12,
+      min_price: 15_000_000,
+      max_price: 16_000_000,
+      merchant_count: 1,
+      updated_at: FIXTURE_PRODUCT_UPDATED,
+      metadata: { category_slug: 'smartphones' },
+      specifications: { category_slug: 'smartphones' },
+      key_specs: {},
+      images: [],
+    };
+    const phoneB = {
+      ...phoneA,
+      id: 'bbbbbbbb-2222-4222-8222-222222224158',
+      slug: 'phone-beta-4158',
+      name: 'Phone Beta 4158',
+    };
+    const offerRow = {
+      id: 'cccccccc-3333-4333-8333-333333334158',
+      cluster_id: phoneA.id,
+      master_product_id: phoneA.id,
+      merchant_id: 'dddddddd-4444-4444-8444-444444444158',
+      merchant_name: 'Alpha Official Mall',
+      merchant_is_official: true,
+      threat_risk_score: 5,
+      dosafe_risk_score: 5,
+      review_risk_score: 5,
+      platform: 'shopee',
+      title: 'Phone Alpha 4158 Official',
+      price: 15_000_000,
+      original_price: 16_500_000,
+      price_current: 15_000_000,
+      price_original: 16_500_000,
+      in_stock: true,
+      stock: 10,
+      availability: 'in_stock',
+      rating_star: 4.9,
+      rating_count: 50,
+      url: 'https://shopee.vn/product/88201679/41580001',
+      scraped_at: FIXTURE_OFFER_OBSERVED,
+      last_crawled_at: FIXTURE_OFFER_OBSERVED,
+      updated_at: FIXTURE_PRODUCT_UPDATED,
+      merchants: {
+        id: 'dddddddd-4444-4444-8444-444444444158',
+        name: 'Alpha Official Mall',
+        platform: 'shopee',
+        platform_shop_id: '88201679',
+        is_official: true,
+        rating_star: 4.9,
+        follower_count: 5000,
+        location: 'TP.HCM',
+        risk_score: 5,
+        review_risk_score: 5,
+        review_risk_breakdown: { total_reviews: 12 },
+        updated_at: FIXTURE_MERCHANT_UPDATED,
+      },
+    };
+    const offerRow2 = {
+      id: 'ffffffff-6666-4666-8666-666666664158',
+      cluster_id: phoneA.id,
+      master_product_id: phoneA.id,
+      merchant_id: 'eeeeeeee-5555-4555-8555-555555554158',
+      merchant_name: 'Beta Authorized Store',
+      merchant_is_official: false,
+      threat_risk_score: 15,
+      dosafe_risk_score: 15,
+      review_risk_score: 15,
+      platform: 'lazada',
+      title: 'Phone Alpha 4158 Lazada',
+      price: 16_400_000,
+      original_price: 19_200_000,
+      price_current: 16_400_000,
+      price_original: 19_200_000,
+      in_stock: true,
+      stock: 6,
+      availability: 'in_stock',
+      rating_star: 4.8,
+      rating_count: 22,
+      url: 'https://www.lazada.vn/products/phone-alpha-4158-i41580002.html',
+      scraped_at: FIXTURE_OFFER_2_OBSERVED,
+      last_crawled_at: FIXTURE_OFFER_2_OBSERVED,
+      updated_at: FIXTURE_PRODUCT_UPDATED,
+      merchants: {
+        id: 'eeeeeeee-5555-4555-8555-555555554158',
+        name: 'Beta Authorized Store',
+        platform: 'lazada',
+        platform_shop_id: '99104158',
+        is_official: false,
+        rating_star: 4.8,
+        follower_count: 1800,
+        location: 'Ha Noi',
+        risk_score: 15,
+        review_risk_score: 15,
+        review_risk_breakdown: { total_reviews: 8 },
+        updated_at: FIXTURE_MERCHANT_UPDATED,
+      },
+    };
+    const merchantRow = {
+      id: 'dddddddd-4444-4444-8444-444444444158',
+      platform: 'shopee',
+      platform_shop_id: '88201679',
+      name: 'Alpha Official Mall',
+      slug: 'alpha-official-mall-4158',
+      url: 'https://shopee.vn/alpha-official-mall',
+      is_official: true,
+      rating_star: 4.9,
+      follower_count: 5000,
+      location: 'TP.HCM',
+      risk_score: 5,
+      dosafe_risk_score: 5,
+      review_risk_score: 5,
+      trust_score: 95,
+      product_count: 8,
+      min_price: 15_000_000,
+      max_price: 16_000_000,
+      review_risk_breakdown: { total_reviews: 12 },
+      updated_at: FIXTURE_MERCHANT_UPDATED,
+    };
+
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://stub-4158.supabase.test';
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-4158-key';
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit
+    ) => {
+      const url = new URL(
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url
+      );
+      const reqHeaders = new Headers(init?.headers);
+      const accept = reqHeaders.get('accept') ?? '';
+      const isSingle = accept.includes('application/vnd.pgrst.object+json');
+      const rangeHeader = reqHeaders.get('range') ?? '';
+      const rangeMatch = /^(\d+)-/.exec(rangeHeader);
+      const offset =
+        Number(url.searchParams.get('offset') ?? 0) ||
+        (rangeMatch ? Number(rangeMatch[1]) : 0);
+
+      if (url.pathname === '/rest/v1/categories') {
+        const categories = [
+          {
+            id: 'cat-smartphones',
+            slug: 'smartphones',
+            name: 'Smartphones',
+          },
+          {
+            id: 'cat-laptops',
+            slug: 'laptops',
+            name: 'Laptops',
+          },
+        ];
+        const slugParam = url.searchParams.get('slug') ?? '';
+        const matched = slugParam.startsWith('eq.')
+          ? categories.filter((c) => c.slug === slugParam.slice(3))
+          : categories;
+        return jsonStubResponse(
+          200,
+          isSingle ? (matched[0] ?? null) : offset > 0 ? [] : matched,
+          matched.length
+        );
+      }
+      if (url.pathname === '/rest/v1/master_products') {
+        const slugParam = url.searchParams.get('slug') ?? '';
+        const idParam = url.searchParams.get('id') ?? '';
+        const catIdParam = url.searchParams.get('category_id') ?? '';
+        let rows = [phoneA, phoneB];
+        if (catIdParam && catIdParam !== 'eq.cat-smartphones') {
+          rows = [];
+        } else if (
+          slugParam.startsWith('eq.phone-alpha-4158') ||
+          idParam === `eq.${phoneA.id}`
+        ) {
+          rows = [phoneA];
+        } else if (
+          slugParam.startsWith('eq.phone-beta-4158') ||
+          idParam === `eq.${phoneB.id}`
+        ) {
+          rows = [phoneB];
+        }
+        return jsonStubResponse(
+          200,
+          isSingle ? (rows[0] ?? null) : offset > 0 ? [] : rows,
+          rows.length
+        );
+      }
+      if (
+        url.pathname === '/rest/v1/products' ||
+        url.pathname === '/rest/v1/v_products_with_merchant_trust'
+      ) {
+        const platformParam = url.searchParams.get('platform') ?? '';
+        let offers = [offerRow, offerRow2];
+        if (platformParam === 'eq.shopee') {
+          offers = [offerRow];
+        } else if (platformParam === 'eq.lazada') {
+          offers = [offerRow2];
+        }
+        return jsonStubResponse(
+          200,
+          isSingle ? (offers[0] ?? null) : offset > 0 ? [] : offers,
+          offers.length
+        );
+      }
+      if (
+        url.pathname === '/rest/v1/merchants' ||
+        url.pathname === '/rest/v1/merchants_public_safe' ||
+        url.pathname === '/rest/v1/rpc/get_merchants_directory_summary'
+      ) {
+        return jsonStubResponse(
+          200,
+          isSingle ? merchantRow : offset > 0 ? [] : [merchantRow],
+          1
+        );
+      }
+      if (url.pathname === '/rest/v1/rpc/search_master_products') {
+        let rpcCategoryId: string | null = null;
+        if (typeof init?.body === 'string' && init.body.length > 0) {
+          try {
+            const parsed = JSON.parse(init.body) as {
+              p_category_id?: string | null;
+            };
+            rpcCategoryId = parsed.p_category_id ?? null;
+          } catch {
+            rpcCategoryId = null;
+          }
+        }
+        const rpcRows =
+          rpcCategoryId && rpcCategoryId !== 'cat-smartphones' ? [] : [phoneA];
+        return jsonStubResponse(200, offset > 0 ? [] : rpcRows, rpcRows.length);
+      }
+      return jsonStubResponse(200, isSingle ? null : [], 0);
+    }) as typeof globalThis.fetch;
+
+    const captured: CapturedMetric[] = [];
+    setTelemetryMetricSinkForTests((name, value, attributes) => {
+      captured.push({ name, value, attributes });
+    });
+
+    try {
+      const productsRoute = await import('@/app/api/v1/rate/products/route');
+      const dealsRoute = await import('@/app/api/v1/rate/deals/route');
+      const compareRoute = await import('@/app/api/v1/rate/compare/route');
+      const inspectRoute = await import('@/app/api/v1/rate/inspect/route');
+      const merchantsRoute = await import('@/app/api/v1/rate/merchants/route');
+
+      // 1. /api/v1/rate/products
+      captured.length = 0;
+      const prodRes = await productsRoute.GET(
+        new NextRequest(
+          'https://rate.vn/api/v1/rate/products?category=smartphones&limit=2',
+          {
+            headers: {
+              'User-Agent': 'ChatGPT-User/1.0',
+              'x-forwarded-for': '198.51.100.81',
+            },
+          }
+        )
+      );
+      assert.equal(prodRes.status, 200);
+      assert.equal(
+        prodRes.headers.get(DATA_FRESHNESS_HEADER),
+        FIXTURE_OFFER_OBSERVED
+      );
+      assert.match(
+        prodRes.headers.get('access-control-expose-headers') ?? '',
+        /X-Rate-Data-Freshness/
+      );
+      assert.equal(captured.length, 2);
+      assert.deepEqual(captured[0]!.attributes, {
+        endpoint: '/api/v1/rate/products',
+        client_group: 'chatgpt',
+        outcome: 'success',
+      });
+
+      // 2. /api/v1/rate/deals (real offer freshness selected over generatedAt; empty radar -> 'unknown')
+      captured.length = 0;
+      const dealsRes = await dealsRoute.GET(
+        new Request('https://rate.vn/api/v1/rate/deals?category=smartphones', {
+          headers: { 'User-Agent': 'Google-Extended/1.0' },
+        })
+      );
+      assert.equal(dealsRes.status, 200);
+      const dealsBody = (await dealsRes.json()) as {
+        ok: boolean;
+        data: { generatedAt: string; genuineDeals: unknown[] };
+      };
+      assert.equal(dealsBody.ok, true);
+      assert.ok(dealsBody.data.genuineDeals.length >= 1);
+      const dealsFreshness = dealsRes.headers.get(DATA_FRESHNESS_HEADER);
+      assert.equal(
+        dealsFreshness,
+        FIXTURE_OFFER_OBSERVED,
+        'deals freshness must match newest underlying offer observation, not generatedAt'
+      );
+      assert.notEqual(dealsFreshness, dealsBody.data.generatedAt);
+      assert.match(
+        dealsRes.headers.get('access-control-expose-headers') ?? '',
+        /X-Rate-Data-Freshness/
+      );
+      assert.equal(captured.length, 2);
+      assert.deepEqual(captured[0]!.attributes, {
+        endpoint: '/api/v1/rate/deals',
+        client_group: 'gemini',
+        outcome: 'success',
+      });
+
+      captured.length = 0;
+      const emptyDealsRes = await dealsRoute.GET(
+        new Request('https://rate.vn/api/v1/rate/deals?category=laptops', {
+          headers: { 'User-Agent': 'Google-Extended/1.0' },
+        })
+      );
+      assert.equal(emptyDealsRes.status, 200);
+      const emptyDealsBody = (await emptyDealsRes.json()) as {
+        ok: boolean;
+        data: { generatedAt: string; genuineDeals: unknown[] };
+      };
+      assert.equal(emptyDealsBody.data.genuineDeals.length, 0);
+      assert.ok(
+        parseValidIsoTimestampMs(emptyDealsBody.data.generatedAt) !== null
+      );
+      assert.equal(
+        emptyDealsRes.headers.get(DATA_FRESHNESS_HEADER),
+        DATA_FRESHNESS_UNKNOWN,
+        'empty deal radar with fresh generatedAt must report X-Rate-Data-Freshness: unknown'
+      );
+      assert.equal(captured.length, 2);
+
+      // 3. /api/v1/rate/compare (200 + 400 missing slugs)
+      captured.length = 0;
+      const cmpRes = await compareRoute.GET(
+        new NextRequest(
+          'https://rate.vn/api/v1/rate/compare?slugs=phone-alpha-4158,phone-beta-4158',
+          {
+            headers: { 'User-Agent': 'Perplexity-User/1.0' },
+          }
+        )
+      );
+      assert.equal(cmpRes.status, 200);
+      assert.equal(
+        cmpRes.headers.get(DATA_FRESHNESS_HEADER),
+        FIXTURE_OFFER_OBSERVED
+      );
+      assert.equal(captured.length, 2);
+      assert.deepEqual(captured[0]!.attributes, {
+        endpoint: '/api/v1/rate/compare',
+        client_group: 'perplexity',
+        outcome: 'success',
+      });
+
+      captured.length = 0;
+      const cmp400 = await compareRoute.GET(
+        new NextRequest('https://rate.vn/api/v1/rate/compare', {
+          headers: { 'User-Agent': 'curl/8.7.1' },
+        })
+      );
+      assert.equal(cmp400.status, 400);
+      assert.equal(
+        cmp400.headers.get(DATA_FRESHNESS_HEADER),
+        DATA_FRESHNESS_UNKNOWN
+      );
+      assert.equal(captured.length, 2);
+      assert.deepEqual(captured[0]!.attributes, {
+        endpoint: '/api/v1/rate/compare',
+        client_group: 'bot',
+        outcome: 'client_error',
+      });
+
+      // 4. /api/v1/rate/inspect
+      captured.length = 0;
+      const inspectRes = await inspectRoute.GET(
+        new NextRequest(
+          'https://rate.vn/api/v1/rate/inspect?url=https%3A%2F%2Fshopee.vn%2Fproduct%2F88201679%2F41580001',
+          {
+            headers: {
+              'User-Agent': 'Cursor/0.49.6',
+              'x-forwarded-for': '198.51.100.82',
+            },
+          }
+        )
+      );
+      assert.equal(inspectRes.status, 200);
+      assert.equal(
+        inspectRes.headers.get(DATA_FRESHNESS_HEADER),
+        FIXTURE_OFFER_OBSERVED
+      );
+      assert.match(
+        inspectRes.headers.get('access-control-expose-headers') ?? '',
+        /X-Rate-Data-Freshness/
+      );
+      assert.equal(captured.length, 2);
+      assert.deepEqual(captured[0]!.attributes, {
+        endpoint: '/api/v1/rate/inspect',
+        client_group: 'mcp-client',
+        outcome: 'success',
+      });
+
+      // 5. /api/v1/rate/merchants
+      captured.length = 0;
+      const merchantsRes = await merchantsRoute.GET(
+        new NextRequest(
+          'https://rate.vn/api/v1/rate/merchants?platform=shopee',
+          {
+            headers: {
+              'User-Agent':
+                'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+            },
+          }
+        )
+      );
+      assert.equal(merchantsRes.status, 200);
+      const merchantsFreshness = merchantsRes.headers.get(
+        DATA_FRESHNESS_HEADER
+      );
+      assert.ok(
+        merchantsFreshness === FIXTURE_MERCHANT_UPDATED ||
+          merchantsFreshness === DATA_FRESHNESS_UNKNOWN
+      );
+      assert.match(
+        merchantsRes.headers.get('access-control-expose-headers') ?? '',
+        /X-Rate-Data-Freshness/
+      );
+      assert.equal(captured.length, 2);
+      assert.deepEqual(captured[0]!.attributes, {
+        endpoint: '/api/v1/rate/merchants',
+        client_group: 'browser',
+        outcome: 'success',
+      });
+    } finally {
+      setTelemetryMetricSinkForTests(null);
+      globalThis.fetch = originalFetch;
+      if (originalSupabaseUrl === undefined) {
+        delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+      } else {
+        process.env.NEXT_PUBLIC_SUPABASE_URL = originalSupabaseUrl;
+      }
+      if (originalSupabaseAnonKey === undefined) {
+        delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+      } else {
+        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = originalSupabaseAnonKey;
+      }
+    }
+  });
+
+  test('/developers renders Commercial Data API & Freshness SLA (Early Access) across vi, en, and cs with zero guardrail violations', () => {
+    const pageSrc = fs.readFileSync(
+      path.join(webRoot, 'src/app/[locale]/developers/page.tsx'),
+      'utf8'
+    );
+
+    assert.ok(
+      pageSrc.includes('id="commercial-api"'),
+      'developers/page.tsx must include #commercial-api section'
+    );
+    assert.ok(
+      pageSrc.includes(
+        'mailto:security@rate.vn?subject=Rate.vn%20Commercial%20Data%20API%20Early%20Access'
+      ),
+      'developers/page.tsx must include official Rate Early Access mailto CTA'
+    );
+    assert.ok(
+      pageSrc.includes('<IntentLink href="/contact-us">'),
+      'developers/page.tsx must link partnership channels via IntentLink'
+    );
+
+    const commercialKeys = [
+      'commercialBadge',
+      'commercialTitle',
+      'commercialSubtitle',
+      'commercialFreeBadge',
+      'commercialFreePrice',
+      'commercialFreeTitle',
+      'commercialFreeDesc',
+      'commercialFreePoint1',
+      'commercialFreePoint2',
+      'commercialFreePoint3',
+      'commercialFreePoint4',
+      'commercialFreeCta',
+      'commercialProBadge',
+      'commercialProPrice',
+      'commercialProTitle',
+      'commercialProDesc',
+      'commercialProPoint1',
+      'commercialProPoint2',
+      'commercialProPoint3',
+      'commercialProPoint4',
+      'commercialProCtaEmail',
+      'commercialProCtaContact',
+    ] as const;
+
+    for (const key of commercialKeys) {
+      assert.ok(
+        pageSrc.includes(`t('${key}')`),
+        `developers/page.tsx must render localized key ${key}`
+      );
+    }
+
+    const catalogs = Object.fromEntries(
+      (['vi', 'en', 'cs'] as const).map((locale) => [
+        locale,
+        JSON.parse(
+          fs.readFileSync(path.join(webRoot, `locales/${locale}.json`), 'utf8')
+        ) as Record<string, Record<string, unknown>>,
+      ])
+    );
+
+    for (const locale of ['vi', 'en', 'cs'] as const) {
+      const dev = catalogs[locale]!.developers!;
+      for (const key of commercialKeys) {
+        const val = dev[key];
+        assert.ok(
+          typeof val === 'string' && val.trim().length > 0,
+          `${locale}.developers.${key} must be a non-empty string`
+        );
+        assert.equal(
+          /[\u2013\u2014]/.test(val),
+          false,
+          `${locale}.developers.${key} must not contain em-dashes or en-dashes`
+        );
+        assert.equal(
+          /\/10\b|thang\s*10|jreviews/i.test(val),
+          false,
+          `${locale}.developers.${key} must respect 5-star and plain-wording rules`
+        );
+      }
+
+      assert.ok(
+        String(dev.commercialFreePoint3).includes('X-Rate-Data-Freshness') &&
+          String(dev.commercialProPoint3).includes('X-Rate-Data-Freshness'),
+        `${locale}.developers commercial comparison must document X-Rate-Data-Freshness`
+      );
+    }
+
+    // Verify prose localization (not left in English on vi and cs).
+    for (const locale of ['vi', 'cs'] as const) {
+      for (const proseKey of [
+        'commercialBadge',
+        'commercialSubtitle',
+        'commercialFreeBadge',
+        'commercialFreeTitle',
+        'commercialFreeDesc',
+        'commercialFreeCta',
+        'commercialProDesc',
+        'commercialProCtaEmail',
+        'commercialProCtaContact',
+      ] as const) {
+        assert.notEqual(
+          catalogs[locale]!.developers![proseKey],
+          catalogs.en!.developers![proseKey],
+          `${locale}.developers.${proseKey} must be localized`
+        );
+      }
+    }
+  });
+});

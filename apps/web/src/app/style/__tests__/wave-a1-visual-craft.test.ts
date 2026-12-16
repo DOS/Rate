@@ -14,7 +14,9 @@ const webSrcDir = join(here, '../../..');
 const repoRoot = join(webSrcDir, '../../..');
 
 const tailwindCssPath = join(styleDir, 'tailwind.css');
+const homeCssPath = join(styleDir, 'home.css');
 const themeScssPath = join(scssDir, '_theme.scss');
+const homePagePath = join(webSrcDir, 'app/[locale]/page.tsx');
 const productCardCssPath = join(
   webSrcDir,
   'components/product/product-card.css'
@@ -75,6 +77,9 @@ function collectSourceFiles(dir: string): string[] {
 describe('Wave A1 visual craft, spring motion, typography & subgrid (DOS/Rate#4146)', () => {
   const tailwindRaw = readFileSync(tailwindCssPath, 'utf8');
   const tailwindCss = stripCssComments(tailwindRaw);
+  const homeCssRaw = readFileSync(homeCssPath, 'utf8');
+  const homeCss = stripCssComments(homeCssRaw);
+  const homePageRaw = readFileSync(homePagePath, 'utf8');
   const themeRaw = readFileSync(themeScssPath, 'utf8');
   const themeScss = stripCssComments(themeRaw, true);
   const productCardRaw = readFileSync(productCardCssPath, 'utf8');
@@ -147,6 +152,64 @@ describe('Wave A1 visual craft, spring motion, typography & subgrid (DOS/Rate#41
       productCardCss,
       /\.rate-product-card-scores\s*\{[^}]*font-variant-numeric:\s*tabular-nums;/,
       'product-card.css must enforce tabular-nums on .rate-product-card-scores'
+    );
+  });
+
+  it('pairs 800-weight homepage hero H1 with DESIGN.md 2.85rem / 1.14 scale and removes conflicting home.css h1 overrides to prevent desktop font-swap CLS (DOS/Rate#4157)', () => {
+    const heroIdx = homePageRaw.indexOf('className="hero-header ');
+    assert.notEqual(
+      heroIdx,
+      -1,
+      'app/[locale]/page.tsx must render .hero-header'
+    );
+    const heroSlice = homePageRaw.slice(heroIdx, heroIdx + 1_600);
+    const h1Match = heroSlice.match(/<h1\s+className="([^"]+)"/);
+    assert.ok(
+      h1Match && h1Match[1],
+      '.hero-header must contain an <h1 className="..."> headline'
+    );
+    const h1Classes = h1Match[1];
+
+    const clampMatch = h1Classes.match(
+      /\btext-\[clamp\(([0-9.]+)rem,([0-9.]+)vw,([0-9.]+)rem\)\]!/
+    );
+    assert.ok(
+      clampMatch,
+      `.hero-header h1 must declare fluid clamp() rem/vw/rem sizing (found: ${h1Classes})`
+    );
+    const minRem = Number(clampMatch[1]);
+    const fluidVw = Number(clampMatch[2]);
+    const maxRem = Number(clampMatch[3]);
+
+    assert.equal(
+      minRem,
+      2,
+      '.hero-header h1 must keep 2rem mobile floor so mobile CLS stays 0'
+    );
+    assert.ok(
+      maxRem <= 2.85,
+      `.hero-header h1 max size (${maxRem}rem) must not exceed DESIGN.md 2.85rem at 800 weight; 3.25rem overflows max-w-[960px] from 2 to 3 lines when deferred fontInter swaps in (CLS 0.2325)`
+    );
+    const maxCapViewportPx = (maxRem * 16) / (fluidVw / 100);
+    assert.ok(
+      maxCapViewportPx <= 1_050,
+      `.hero-header h1 fluid slope (${fluidVw}vw -> cap at ${Math.round(maxCapViewportPx)}px) must reach ${maxRem}rem by 1050px alongside max-w-[960px] so 1024-1150px viewports never flip line counts on font swap`
+    );
+    assert.match(
+      h1Classes,
+      /\bleading-\[1\.14\]!/,
+      '.hero-header h1 must use DESIGN.md 1.14 display line-height'
+    );
+
+    assert.match(
+      homeCss,
+      /^\.hero-header\s*\{/m,
+      'home.css must preserve .hero-header flex container layout'
+    );
+    assert.doesNotMatch(
+      homeCss,
+      /\.hero-header\s+h1\b/,
+      'home.css must not declare legacy .hero-header h1 font-size/line-height overrides'
     );
   });
 
@@ -332,6 +395,8 @@ describe('Wave A1 visual craft, spring motion, typography & subgrid (DOS/Rate#41
         proposalHtml,
       ],
       ['tailwind.css', tailwindRaw],
+      ['home.css', homeCssRaw],
+      ['app/[locale]/page.tsx', homePageRaw],
       ['_theme.scss', themeRaw],
       ['product-card.css', productCardRaw],
       ['wave-a1-visual-craft.test.ts', readFileSync(selfTestPath, 'utf8')],
