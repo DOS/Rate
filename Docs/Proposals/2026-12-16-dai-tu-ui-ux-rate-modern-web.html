@@ -1,0 +1,2274 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
+    <title>Đề xuất Đại tu UI/UX Rate.vn - Modern Web 2026</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        interpolate-size: allow-keywords;
+        --bg-canvas: #0b0d11;
+        --bg-surface: #12161f;
+        --bg-elevated: #171d29;
+        --bg-glass: rgba(18, 22, 31, 0.72);
+        --border-subtle: rgba(255, 255, 255, 0.08);
+        --border-strong: rgba(255, 255, 255, 0.16);
+        --border-glow: rgba(255, 255, 255, 0.22);
+        --fg-primary: #f8fafc;
+        --fg-secondary: #a3b0c2;
+        --fg-muted: #7e8b9d;
+        --brand-red: #ff2e29;
+        --brand-red-soft: rgba(255, 46, 41, 0.14);
+        --user-green: #2dba69;
+        --user-green-ink: #4ade80;
+        --user-green-soft: rgba(45, 186, 105, 0.14);
+        --expert-indigo: #818cf8;
+        --expert-indigo-soft: rgba(99, 102, 241, 0.16);
+        --warn-amber: #fbbf24;
+        --warn-amber-soft: rgba(245, 158, 11, 0.14);
+        --info-sky: #38bdf8;
+        --info-sky-soft: rgba(56, 189, 248, 0.14);
+        --radius-sm: 8px;
+        --radius-md: 12px;
+        --radius-lg: 18px;
+        --spring-snappy: linear(
+          0,
+          0.009,
+          0.035 2.1%,
+          0.141,
+          0.281 6.7%,
+          0.723 12.9%,
+          0.938 16.7%,
+          1.017,
+          1.077,
+          1.121,
+          1.149 24.3%,
+          1.159,
+          1.163,
+          1.161,
+          1.154 29.9%,
+          1.129 32.8%,
+          1.051 39.6%,
+          1.017 43.1%,
+          0.991,
+          0.977 51%,
+          0.974 53.8%,
+          0.975 57.1%,
+          0.997 69.8%,
+          1.003 76.9%,
+          1.004 83.8%,
+          1
+        );
+        --font-sans:
+          'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
+          sans-serif;
+        --font-mono:
+          'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas,
+          monospace;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html {
+        scroll-behavior: smooth;
+        scrollbar-gutter: stable;
+        background: var(--bg-canvas);
+        color: var(--fg-primary);
+        font-family: var(--font-sans);
+        line-height: 1.6;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      body {
+        margin: 0;
+        min-height: 100svh;
+        background:
+          radial-gradient(
+            900px 420px at 14% -5%,
+            rgba(255, 46, 41, 0.15),
+            transparent 60%
+          ),
+          radial-gradient(
+            820px 380px at 88% 0%,
+            rgba(99, 102, 241, 0.14),
+            transparent 58%
+          ),
+          var(--bg-canvas);
+      }
+
+      /* Scroll progress bar (pure CSS Scroll-Driven Animation, zero JS) */
+      .scroll-progress {
+        position: fixed;
+        inset: 0 0 auto 0;
+        height: 3px;
+        background: linear-gradient(
+          90deg,
+          var(--brand-red),
+          #ff6b6b 55%,
+          var(--expert-indigo)
+        );
+        transform-origin: 0 50%;
+        z-index: 100;
+        transform: scaleX(0);
+      }
+
+      @supports (animation-timeline: scroll()) {
+        .scroll-progress {
+          animation: grow-progress linear both;
+          animation-timeline: scroll(root block);
+        }
+        @keyframes grow-progress {
+          from {
+            transform: scaleX(0);
+          }
+          to {
+            transform: scaleX(1);
+          }
+        }
+      }
+
+      .container {
+        max-width: 1180px;
+        margin: 0 auto;
+        padding: 0 20px;
+      }
+
+      /* Sticky glass top navigation */
+      .topbar {
+        position: sticky;
+        top: 0;
+        z-index: 50;
+        backdrop-filter: blur(16px) saturate(140%);
+        -webkit-backdrop-filter: blur(16px) saturate(140%);
+        background: rgba(11, 13, 17, 0.8);
+        border-bottom: 1px solid var(--border-subtle);
+      }
+
+      .topbar-inner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        min-height: 60px;
+        padding: 8px 0;
+      }
+
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 800;
+        font-size: 1rem;
+        letter-spacing: -0.02em;
+        color: var(--fg-primary);
+        text-decoration: none;
+      }
+
+      .brand-mark {
+        width: 24px;
+        height: 24px;
+        border-radius: 6px;
+        background: linear-gradient(
+          135deg,
+          var(--user-green) 48%,
+          #0b0d11 48%,
+          #0b0d11 52%,
+          var(--brand-red) 52%
+        );
+        display: inline-grid;
+        place-items: center;
+        font-size: 13px;
+        box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14);
+      }
+
+      .nav-links {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        overflow-x: auto;
+        scrollbar-width: none;
+      }
+
+      .nav-links a {
+        color: var(--fg-secondary);
+        text-decoration: none;
+        font-size: 0.875rem;
+        font-weight: 600;
+        padding: 6px 10px;
+        border-radius: var(--radius-sm);
+        white-space: nowrap;
+        transition:
+          color 150ms ease,
+          background-color 150ms ease;
+      }
+
+      .nav-links a:hover,
+      .nav-links a:focus-visible {
+        color: var(--fg-primary);
+        background: rgba(255, 255, 255, 0.06);
+        outline: none;
+      }
+
+      .cmd-trigger {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 6px 12px;
+        border-radius: var(--radius-sm);
+        border: 1px solid var(--border-strong);
+        background: var(--bg-surface);
+        color: var(--fg-secondary);
+        font: inherit;
+        font-size: 0.84rem;
+        font-weight: 600;
+        cursor: pointer;
+        transition:
+          border-color 150ms ease,
+          color 150ms ease,
+          scale 180ms ease-out;
+      }
+
+      .cmd-trigger:hover {
+        border-color: var(--border-glow);
+        color: var(--fg-primary);
+      }
+
+      .cmd-trigger:active {
+        scale: 0.96;
+      }
+
+      kbd {
+        font-family: var(--font-mono);
+        font-size: 0.75rem;
+        padding: 2px 6px;
+        border-radius: 5px;
+        border: 1px solid var(--border-strong);
+        background: var(--bg-elevated);
+        color: var(--fg-primary);
+      }
+
+      /* Hero */
+      .hero {
+        padding: 56px 0 40px;
+        border-bottom: 1px solid var(--border-subtle);
+      }
+
+      .eyebrow {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 0.8125rem;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        color: #ff6b6b;
+        background: var(--brand-red-soft);
+        border: 1px solid rgba(255, 46, 41, 0.34);
+        padding: 5px 12px;
+        border-radius: 999px;
+        margin-bottom: 18px;
+      }
+
+      h1 {
+        margin: 0 0 16px;
+        font-size: clamp(2rem, 4.2vw, 3.15rem);
+        font-weight: 800;
+        line-height: 1.12;
+        letter-spacing: -0.03em;
+        text-wrap: balance;
+      }
+
+      .hero-sub {
+        max-width: 72ch;
+        margin: 0 0 28px;
+        font-size: 1.0625rem;
+        color: var(--fg-secondary);
+        text-wrap: pretty;
+      }
+
+      .kpi-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: 14px;
+      }
+
+      .kpi-card {
+        background:
+          linear-gradient(
+            180deg,
+            rgba(255, 255, 255, 0.03),
+            rgba(255, 255, 255, 0.01)
+          ),
+          var(--bg-surface);
+        border: 1px solid var(--border-subtle);
+        border-top-color: rgba(255, 255, 255, 0.14);
+        border-radius: var(--radius-md);
+        padding: 16px 18px;
+      }
+
+      .kpi-label {
+        font-size: 0.8125rem;
+        font-weight: 600;
+        color: var(--fg-secondary);
+        margin-bottom: 6px;
+      }
+
+      .kpi-value {
+        font-size: 1.65rem;
+        font-weight: 800;
+        letter-spacing: -0.025em;
+        font-variant-numeric: tabular-nums;
+        line-height: 1.15;
+      }
+
+      .kpi-note {
+        margin-top: 6px;
+        font-size: 0.82rem;
+        color: var(--fg-muted);
+      }
+
+      .tone-red {
+        color: #ff6b6b;
+      }
+      .tone-green {
+        color: var(--user-green-ink);
+      }
+      .tone-indigo {
+        color: var(--expert-indigo);
+      }
+      .tone-amber {
+        color: var(--warn-amber);
+      }
+
+      /* Sections */
+      section {
+        padding: 48px 0;
+        border-bottom: 1px solid var(--border-subtle);
+      }
+
+      .section-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-end;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 24px;
+      }
+
+      h2 {
+        margin: 0;
+        font-size: clamp(1.4rem, 2.4vw, 1.9rem);
+        font-weight: 800;
+        letter-spacing: -0.025em;
+        text-wrap: balance;
+      }
+
+      .section-desc {
+        margin: 8px 0 0;
+        max-width: 72ch;
+        color: var(--fg-secondary);
+        font-size: 0.96rem;
+        text-wrap: pretty;
+      }
+
+      /* Audit grid */
+      .audit-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+        gap: 16px;
+      }
+
+      .panel {
+        background: var(--bg-surface);
+        border: 1px solid var(--border-subtle);
+        border-top-color: rgba(255, 255, 255, 0.13);
+        border-radius: var(--radius-md);
+        padding: 20px;
+      }
+
+      .panel h3 {
+        margin: 0 0 10px;
+        font-size: 1.05rem;
+        font-weight: 700;
+        letter-spacing: -0.015em;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .panel p {
+        margin: 0 0 12px;
+        font-size: 0.93rem;
+        color: var(--fg-secondary);
+        text-wrap: pretty;
+      }
+
+      .list-clean {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+        display: grid;
+        gap: 10px;
+      }
+
+      .list-clean li {
+        display: flex;
+        gap: 10px;
+        align-items: flex-start;
+        font-size: 0.9rem;
+        color: var(--fg-secondary);
+      }
+
+      .dot {
+        flex: 0 0 8px;
+        height: 8px;
+        border-radius: 999px;
+        margin-top: 8px;
+      }
+
+      .dot-red {
+        background: var(--brand-red);
+        box-shadow: 0 0 10px rgba(255, 46, 41, 0.55);
+      }
+      .dot-green {
+        background: var(--user-green);
+        box-shadow: 0 0 10px rgba(45, 186, 105, 0.55);
+      }
+      .dot-indigo {
+        background: var(--expert-indigo);
+        box-shadow: 0 0 10px rgba(129, 140, 248, 0.55);
+      }
+      .dot-amber {
+        background: var(--warn-amber);
+        box-shadow: 0 0 10px rgba(251, 191, 36, 0.5);
+      }
+
+      code {
+        font-family: var(--font-mono);
+        font-size: 0.82rem;
+        padding: 2px 6px;
+        border-radius: 5px;
+        background: rgba(129, 140, 248, 0.12);
+        color: #c7d2fe;
+        border: 1px solid rgba(129, 140, 248, 0.22);
+      }
+
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 3px 9px;
+        border-radius: 999px;
+        font-size: 0.78rem;
+        font-weight: 700;
+        border: 1px solid var(--border-strong);
+        background: var(--bg-elevated);
+        color: var(--fg-primary);
+        white-space: nowrap;
+      }
+
+      .pill-green {
+        background: var(--user-green-soft);
+        border-color: rgba(45, 186, 105, 0.35);
+        color: var(--user-green-ink);
+      }
+
+      .pill-indigo {
+        background: var(--expert-indigo-soft);
+        border-color: rgba(129, 140, 248, 0.35);
+        color: #c7d2fe;
+      }
+
+      .pill-red {
+        background: var(--brand-red-soft);
+        border-color: rgba(255, 46, 41, 0.36);
+        color: #fca5a5;
+      }
+
+      .pill-amber {
+        background: var(--warn-amber-soft);
+        border-color: rgba(251, 191, 36, 0.36);
+        color: var(--warn-amber);
+      }
+
+      /* Pillar cards */
+      .pillars-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
+        gap: 16px;
+      }
+
+      .pillar {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        background:
+          linear-gradient(
+            180deg,
+            rgba(255, 255, 255, 0.028),
+            rgba(255, 255, 255, 0.008)
+          ),
+          var(--bg-surface);
+        border: 1px solid var(--border-subtle);
+        border-top-color: rgba(255, 255, 255, 0.14);
+        border-radius: var(--radius-lg);
+        padding: 22px;
+        transition:
+          transform 220ms ease-out,
+          border-color 180ms ease,
+          box-shadow 220ms ease;
+      }
+
+      .pillar:hover {
+        transform: translateY(-2px);
+        border-color: rgba(255, 255, 255, 0.22);
+        box-shadow: 0 14px 36px rgba(0, 0, 0, 0.38);
+      }
+
+      .pillar-num {
+        font-family: var(--font-mono);
+        font-size: 0.78rem;
+        font-weight: 700;
+        color: #ff6b6b;
+        letter-spacing: 0.06em;
+      }
+
+      .pillar h3 {
+        margin: 0;
+        font-size: 1.15rem;
+        font-weight: 800;
+        letter-spacing: -0.02em;
+        text-wrap: balance;
+      }
+
+      .pillar-meta {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: auto;
+        padding-top: 8px;
+        border-top: 1px solid var(--border-subtle);
+      }
+
+      /* Interactive Demo Playground */
+      .demo-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+        gap: 18px;
+      }
+
+      .demo-box {
+        background: var(--bg-surface);
+        border: 1px solid var(--border-strong);
+        border-radius: var(--radius-lg);
+        padding: 20px;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+
+      .demo-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+
+      .demo-title {
+        font-weight: 700;
+        font-size: 0.98rem;
+      }
+
+      /* Demo 1: Tactile Rate Product Card */
+      .tactile-card {
+        position: relative;
+        background: linear-gradient(145deg, #10141d, #151c2a);
+        border: 1px solid rgba(255, 255, 255, 0.11);
+        border-top-color: rgba(255, 255, 255, 0.22);
+        border-radius: 14px;
+        padding: 16px;
+        transition:
+          transform 280ms ease-out,
+          border-color 180ms ease,
+          box-shadow 260ms ease;
+      }
+
+      @supports (transition-timing-function: linear(0, 1)) {
+        .tactile-card {
+          transition-timing-function: var(--spring-snappy);
+        }
+      }
+
+      .tactile-card:hover {
+        transform: translateY(-3px);
+        border-color: rgba(255, 46, 41, 0.45);
+        box-shadow:
+          0 18px 40px rgba(0, 0, 0, 0.45),
+          0 0 0 1px rgba(255, 46, 41, 0.18);
+      }
+
+      .card-top {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 10px;
+        margin-bottom: 10px;
+      }
+
+      .card-name {
+        font-weight: 800;
+        font-size: 1.05rem;
+        letter-spacing: -0.02em;
+        text-wrap: balance;
+      }
+
+      .card-brand {
+        font-size: 0.8rem;
+        color: var(--fg-secondary);
+        margin-bottom: 2px;
+      }
+
+      .star-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 10px 0 12px;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .star-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 10px;
+        border-radius: 8px;
+        font-size: 0.84rem;
+        font-weight: 700;
+      }
+
+      .star-chip.user {
+        background: var(--user-green-soft);
+        border: 1px solid rgba(45, 186, 105, 0.32);
+        color: var(--user-green-ink);
+      }
+
+      .star-chip.expert {
+        background: var(--expert-indigo-soft);
+        border: 1px solid rgba(129, 140, 248, 0.34);
+        color: #c7d2fe;
+      }
+
+      .btn-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-top: 12px;
+      }
+
+      .tactile-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        min-height: 38px;
+        padding: 0 14px;
+        border-radius: var(--radius-sm);
+        border: 1px solid var(--border-strong);
+        background: var(--bg-elevated);
+        color: var(--fg-primary);
+        font: inherit;
+        font-size: 0.85rem;
+        font-weight: 600;
+        cursor: pointer;
+        transition:
+          background-color 150ms ease,
+          border-color 150ms ease,
+          scale 260ms ease-out;
+      }
+
+      @supports (transition-timing-function: linear(0, 1)) {
+        .tactile-btn {
+          transition-timing-function: ease, ease, var(--spring-snappy);
+        }
+      }
+
+      .tactile-btn:hover {
+        border-color: var(--border-glow);
+        background: #202737;
+      }
+
+      .tactile-btn:active {
+        scale: 0.94;
+      }
+
+      .tactile-btn.primary {
+        background: var(--brand-red);
+        border-color: var(--brand-red);
+        color: #fff;
+      }
+
+      .tactile-btn.primary:hover {
+        background: #e32420;
+      }
+
+      .tactile-btn.is-active {
+        background: var(--user-green-soft);
+        border-color: rgba(45, 186, 105, 0.5);
+        color: var(--user-green-ink);
+      }
+
+      /* Demo 2: Native Popover + Top Layer */
+      .clipped-card {
+        overflow: hidden;
+        border: 1px dashed rgba(255, 255, 255, 0.22);
+        border-radius: 12px;
+        padding: 14px;
+        background: rgba(255, 255, 255, 0.02);
+      }
+
+      [popover].rate-popover {
+        margin: auto;
+        max-width: 340px;
+        padding: 16px 18px;
+        border-radius: 14px;
+        border: 1px solid var(--border-glow);
+        background: #151b27;
+        color: var(--fg-primary);
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+        opacity: 0;
+        transform: translateY(6px) scale(0.96);
+        transition-property: opacity, transform, display, overlay;
+        transition-duration: 220ms;
+        transition-timing-function: ease-out;
+        transition-behavior: allow-discrete;
+      }
+
+      [popover].rate-popover:popover-open {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+      }
+
+      @starting-style {
+        [popover].rate-popover:popover-open {
+          opacity: 0;
+          transform: translateY(8px) scale(0.94);
+        }
+      }
+
+      [popover].rate-popover::backdrop {
+        background: rgba(5, 7, 11, 0.55);
+        backdrop-filter: blur(4px);
+      }
+
+      /* Demo 3: Smooth Accordion + Scroll-Fade Chip Bar */
+      .smooth-details {
+        border: 1px solid var(--border-subtle);
+        border-radius: 12px;
+        background: rgba(255, 255, 255, 0.02);
+        overflow: hidden;
+      }
+
+      .smooth-details summary {
+        list-style: none;
+        cursor: pointer;
+        padding: 12px 14px;
+        font-weight: 700;
+        font-size: 0.92rem;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        user-select: none;
+      }
+
+      .smooth-details summary::-webkit-details-marker {
+        display: none;
+      }
+
+      .smooth-details summary .chev {
+        transition: transform 240ms ease;
+        color: var(--fg-secondary);
+      }
+
+      .smooth-details[open] summary .chev {
+        transform: rotate(180deg);
+      }
+
+      .smooth-details::details-content {
+        block-size: 0;
+        opacity: 0;
+        overflow: hidden;
+        transition-property: block-size, opacity, content-visibility;
+        transition-duration: 320ms;
+        transition-timing-function: ease-out;
+        transition-behavior: allow-discrete;
+      }
+
+      .smooth-details[open]::details-content {
+        block-size: auto;
+        opacity: 1;
+      }
+
+      .spec-mini {
+        padding: 0 14px 14px;
+        display: grid;
+        gap: 6px;
+        font-size: 0.86rem;
+        color: var(--fg-secondary);
+        border-top: 1px solid var(--border-subtle);
+        padding-top: 10px;
+      }
+
+      .spec-mini-row {
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+        font-variant-numeric: tabular-nums;
+      }
+
+      /* Scroll fade horizontal chips */
+      @property --fade-start {
+        syntax: '<length>';
+        inherits: false;
+        initial-value: 0px;
+      }
+      @property --fade-end {
+        syntax: '<length>';
+        inherits: false;
+        initial-value: 0px;
+      }
+
+      .chip-scroller {
+        display: flex;
+        gap: 8px;
+        overflow-x: auto;
+        padding: 4px 2px 8px;
+        scroll-snap-type: x proximity;
+        scrollbar-width: thin;
+        scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+        --fade-size: 2.5rem;
+      }
+
+      @supports (animation-timeline: scroll(self inline)) {
+        .chip-scroller {
+          mask:
+            linear-gradient(black, black) no-clip subtract,
+            linear-gradient(to right, black, transparent) 0 0 /
+              var(--fade-start) 100% no-repeat no-clip,
+            linear-gradient(to right, transparent, black) 100% 0 /
+              var(--fade-end) 100% no-repeat no-clip;
+          animation:
+            reveal-fade-start linear both,
+            hide-fade-end linear both;
+          animation-timeline: scroll(self inline);
+          animation-range:
+            0 var(--fade-size),
+            calc(100% - var(--fade-size)) 100%;
+        }
+        @keyframes reveal-fade-start {
+          to {
+            --fade-start: var(--fade-size);
+          }
+        }
+        @keyframes hide-fade-end {
+          from {
+            --fade-end: var(--fade-size);
+          }
+        }
+      }
+
+      .chip-item {
+        flex: 0 0 auto;
+        scroll-snap-align: start;
+        padding: 6px 12px;
+        border-radius: 999px;
+        border: 1px solid var(--border-strong);
+        background: var(--bg-elevated);
+        color: var(--fg-primary);
+        font-size: 0.83rem;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+
+      /* Comparison table */
+      .table-wrap {
+        overflow-x: auto;
+        border: 1px solid var(--border-subtle);
+        border-radius: var(--radius-md);
+        background: var(--bg-surface);
+      }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        min-width: 720px;
+        font-size: 0.9rem;
+      }
+
+      th,
+      td {
+        text-align: left;
+        padding: 13px 16px;
+        border-bottom: 1px solid var(--border-subtle);
+        vertical-align: top;
+      }
+
+      th {
+        font-size: 0.8rem;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--fg-secondary);
+        background: rgba(255, 255, 255, 0.03);
+        font-weight: 700;
+      }
+
+      tr:last-child td {
+        border-bottom: 0;
+      }
+
+      /* Roadmap waves */
+      .waves {
+        display: grid;
+        gap: 16px;
+      }
+
+      .wave-card {
+        display: grid;
+        grid-template-columns: 180px 1fr;
+        gap: 20px;
+        background: var(--bg-surface);
+        border: 1px solid var(--border-subtle);
+        border-left: 3px solid var(--brand-red);
+        border-radius: var(--radius-md);
+        padding: 20px;
+      }
+
+      .wave-card.wave-2 {
+        border-left-color: var(--expert-indigo);
+      }
+      .wave-card.wave-3 {
+        border-left-color: var(--user-green);
+      }
+      .wave-card.wave-4 {
+        border-left-color: var(--warn-amber);
+      }
+
+      @media (max-width: 720px) {
+        .wave-card {
+          grid-template-columns: 1fr;
+          gap: 12px;
+        }
+      }
+
+      .wave-badge {
+        font-family: var(--font-mono);
+        font-size: 0.8rem;
+        font-weight: 700;
+        color: var(--fg-primary);
+        margin-bottom: 6px;
+      }
+
+      .wave-sub {
+        font-size: 0.84rem;
+        color: var(--fg-secondary);
+      }
+
+      /* Native Command Palette Dialog */
+      dialog.cmd-dialog {
+        width: min(620px, calc(100vw - 24px));
+        padding: 0;
+        border-radius: 16px;
+        border: 1px solid var(--border-glow);
+        background: #121722;
+        color: var(--fg-primary);
+        box-shadow: 0 28px 80px rgba(0, 0, 0, 0.72);
+        opacity: 0;
+        transform: translateY(-10px) scale(0.97);
+        transition-property: opacity, transform, display, overlay;
+        transition-duration: 200ms;
+        transition-timing-function: ease-out;
+        transition-behavior: allow-discrete;
+      }
+
+      dialog.cmd-dialog[open] {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+      }
+
+      @starting-style {
+        dialog.cmd-dialog[open] {
+          opacity: 0;
+          transform: translateY(-12px) scale(0.95);
+        }
+      }
+
+      dialog.cmd-dialog::backdrop {
+        background: rgba(5, 7, 11, 0.68);
+        backdrop-filter: blur(6px);
+      }
+
+      .cmd-input-wrap {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 14px 16px;
+        border-bottom: 1px solid var(--border-subtle);
+      }
+
+      .cmd-input {
+        flex: 1;
+        background: transparent;
+        border: 0;
+        color: var(--fg-primary);
+        font: inherit;
+        font-size: 0.98rem;
+        outline: none;
+      }
+
+      .cmd-list {
+        padding: 10px;
+        display: grid;
+        gap: 4px;
+      }
+
+      .cmd-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        background: transparent;
+        border: 0;
+        color: var(--fg-primary);
+        font: inherit;
+        font-size: 0.9rem;
+        text-align: left;
+        cursor: pointer;
+      }
+
+      .cmd-item:hover,
+      .cmd-item:focus-visible {
+        background: rgba(255, 255, 255, 0.07);
+        outline: none;
+      }
+
+      .cmd-foot {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 10px 16px;
+        border-top: 1px solid var(--border-subtle);
+        font-size: 0.78rem;
+        color: var(--fg-muted);
+      }
+
+      footer {
+        padding: 32px 0 48px;
+        color: var(--fg-muted);
+        font-size: 0.85rem;
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: 12px;
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation-duration: 0.01ms !important;
+          transition-duration: 0.01ms !important;
+          scroll-behavior: auto !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="scroll-progress" aria-hidden="true"></div>
+
+    <header class="topbar">
+      <div class="container topbar-inner">
+        <a class="brand" href="#top">
+          <span class="brand-mark" aria-hidden="true">★</span>
+          <span>Rate.vn · Đề xuất UI/UX 2026</span>
+        </a>
+        <nav class="nav-links" aria-label="Điều hướng tài liệu">
+          <a href="#audit">Chẩn đoán</a>
+          <a href="#pillars">5 Trụ cột</a>
+          <a href="#demos">Thử trực tiếp</a>
+          <a href="#matrix">Đối chiếu</a>
+          <a href="#roadmap">Lộ trình 4 đợt</a>
+        </nav>
+        <button type="button" class="cmd-trigger" id="openCmdBtn">
+          <span>Thử Tìm nhanh</span>
+          <kbd>⌘K</kbd>
+        </button>
+      </div>
+    </header>
+
+    <main id="top" class="container">
+      <!-- HERO -->
+      <section class="hero">
+        <div class="eyebrow">Review Modern Web Guidance + Stack 2026</div>
+        <h1>
+          Đại tu UI/UX Rate.vn: Siêu mượt chuẩn App Native, Đẹp sắc nét, 0 KB
+          phình JS
+        </h1>
+        <p class="hero-sub">
+          Rate.vn hiện đã có nền tảng kỹ thuật rất mạnh (<strong
+            >Next.js 16.4.5</strong
+          >, <strong>React 19.3</strong>, <strong>Tailwind v4.1</strong>,
+          Lighthouse <strong>97-100/100/100/100</strong>), nhưng cảm giác dùng
+          vẫn còn "tĩnh" do chưa mở khóa loạt API trình duyệt 2025-2026 từ
+          <strong>Modern Web Guidance</strong> (Google Chrome, Edge, Firefox,
+          MDN). Đề xuất này nâng trải nghiệm lên đẳng cấp
+          <strong>Linear / Raycast / RTINGS</strong> mà vẫn khóa chặt kỷ lục
+          hiệu năng và quy chuẩn <strong>5 sao (★)</strong>.
+        </p>
+
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-label">Tính năng Modern Web đang dùng</div>
+            <div class="kpi-value tone-red">0 / 13</div>
+            <div class="kpi-note">
+              Chưa bật View Transitions, Popover, Anchor, Scroll-Driven,
+              Subgrid, Content-Visibility
+            </div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Nợ CSS Legacy còn tồn</div>
+            <div class="kpi-value tone-amber">~100 KB</div>
+            <div class="kpi-note">
+              _custom.scss (37 KB), _product.scss (23 KB), style.scss (22 KB),
+              bootstrap.scss (7.5 KB)
+            </div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Legacy JS (Modern Web Scan)</div>
+            <div class="kpi-value tone-indigo">15 điểm</div>
+            <div class="kpi-note">
+              toSorted, toReversed, Object.groupBy, AbortSignal.timeout trên 374
+              file nguồn
+            </div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Cam kết hiệu năng sau đại tu</div>
+            <div class="kpi-value tone-green">98-100</div>
+            <div class="kpi-note">
+              Giữ 4/4 Prod Perf Budget, 100 A11y/BP/SEO, 0 thư viện animation
+              nặng
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- AUDIT -->
+      <section id="audit">
+        <div class="section-head">
+          <div>
+            <h2>
+              1. Chẩn đoán thực tế từ Modern Web Guidance & Codebase Rate.vn
+            </h2>
+            <p class="section-desc">
+              Kết quả kiểm tra trực tiếp plugin
+              <code>modern-web-guidance-plugin</code> (284 web features, 212 use
+              cases) và quét toàn bộ 374 file trong <code>apps/web/src</code> +
+              <code>packages/design-system/src</code>.
+            </p>
+          </div>
+        </div>
+
+        <div class="audit-grid">
+          <div class="panel">
+            <h3>
+              <span class="dot dot-green"></span> Điểm mạnh đang có (phải giữ
+              nguyên)
+            </h3>
+            <ul class="list-clean">
+              <li>
+                <span class="dot dot-green"></span
+                ><span
+                  ><strong>Định vị "Product Lab" sắc nét:</strong> Bảng điểm kép
+                  5 sao (Người dùng ★ + Chuyên gia ★), lọc đánh giá Seeding bằng
+                  AI, Deal Radar, không biến thành web rác affiliate.</span
+                >
+              </li>
+              <li>
+                <span class="dot dot-green"></span
+                ><span
+                  ><strong>Nền tảng cực hiện đại:</strong> Đã lên sẵn Next.js
+                  16.4.5, React 19.3, React Compiler 1.0, Tailwind CSS v4.1 và
+                  Ask Rate AI (DOS Claw) sidebar dạng push.</span
+                >
+              </li>
+              <li>
+                <span class="dot dot-green"></span
+                ><span
+                  ><strong>Hiệu năng & SEO đỉnh:</strong> 4/4 Prod Perf Budget
+                  xanh, 100 Accessibility / 100 Best Practices / 100 SEO, hỗ trợ
+                  Dark/Light mode đầy đủ.</span
+                >
+              </li>
+            </ul>
+          </div>
+
+          <div class="panel">
+            <h3>
+              <span class="dot dot-red"></span> 6 điểm khiến trải nghiệm chưa
+              "WOW"
+            </h3>
+            <ul class="list-clean">
+              <li>
+                <span class="dot dot-red"></span
+                ><span
+                  ><strong
+                    >Chuyển trang & đổi bộ lọc bị "cắt cảnh" cứng:</strong
+                  >
+                  Bấm từ thẻ sản phẩm vào trang chi tiết hoặc đổi sort trên
+                  Leaderboard/Deals nhảy bụp, chưa có
+                  <code>&lt;ViewTransition&gt;</code> morphing.</span
+                >
+              </li>
+              <li>
+                <span class="dot dot-red"></span
+                ><span
+                  ><strong>Bề mặt phẳng & thiếu phản hồi xúc giác:</strong> Nút
+                  bấm, thẻ sản phẩm, chip lọc chưa có lực nhấn
+                  <code>scale</code> vật lý <code>linear()</code> và viền sáng
+                  hairline 1px tinh tế.</span
+                >
+              </li>
+              <li>
+                <span class="dot dot-red"></span
+                ><span
+                  ><strong>Overlay viết tay dễ lỗi cắt mép:</strong>
+                  <code>InfoTip.tsx</code> tốn 121 dòng JS thủ công, định vị
+                  tương đối nên dễ bị cắt trong card
+                  <code>overflow: hidden</code> thay vì Top Layer Popover +
+                  Anchor.</span
+                >
+              </li>
+              <li>
+                <span class="dot dot-red"></span
+                ><span
+                  ><strong>Mục thu gọn giật cục & mù Ctrl+F:</strong>
+                  <code>PhoneCollapsible.tsx</code> ẩn bằng CSS làm trình duyệt
+                  không tìm thấy chữ khi bấm Ctrl+F và không có chuyển động
+                  mượt.</span
+                >
+              </li>
+              <li>
+                <span class="dot dot-red"></span
+                ><span
+                  ><strong>Chưa có lối tắt tìm kiếm toàn cục:</strong> Người
+                  dùng muốn nhảy nhanh sang sản phẩm, dán link Shopee/Lazada
+                  kiểm định giá, hoặc hỏi AI phải cuộn về đầu trang.</span
+                >
+              </li>
+              <li>
+                <span class="dot dot-red"></span
+                ><span
+                  ><strong>Chữ dài & mật độ dày trên trang sản phẩm:</strong>
+                  Chưa bật <code>text-wrap: balance/pretty</code>, các cụm gian
+                  hàng/thông số dễ bị dài thòng trên mobile, thẻ sản phẩm lệch
+                  hàng khi thiếu thông số.</span
+                >
+              </li>
+            </ul>
+          </div>
+
+          <div class="panel">
+            <h3>
+              <span class="dot dot-indigo"></span> Plugin
+              <code>modern-web-guidance</code> giúp gì cho Rate?
+            </h3>
+            <p>
+              Đây là bộ chuẩn chính thức do đội ngũ
+              <strong
+                >Google Chrome, Microsoft Edge, Mozilla Firefox và MDN</strong
+              >
+              đồng bảo trì, giúp agent luôn chọn API gốc của trình duyệt thay vì
+              cài thêm thư viện JS nặng.
+            </p>
+            <ul class="list-clean">
+              <li>
+                <span class="dot dot-indigo"></span
+                ><span
+                  ><strong>Thay thư viện JS bằng CSS/HTML chuẩn:</strong> View
+                  Transitions, Popover API, Anchor Positioning, Scroll-Driven
+                  Animations, <code>interpolate-size</code>,
+                  <code>&lt;dialog&gt;</code>,
+                  <code>linear()</code> spring.</span
+                >
+              </li>
+              <li>
+                <span class="dot dot-indigo"></span
+                ><span
+                  ><strong>Có sẵn Baseline & Fallback an toàn:</strong> Mỗi kỹ
+                  thuật đều ghi rõ trình duyệt hỗ trợ và fallback gọn nhẹ (không
+                  làm gãy Safari/Firefox hay làm tụt Lighthouse).</span
+                >
+              </li>
+              <li>
+                <span class="dot dot-indigo"></span
+                ><span
+                  ><strong>Tích hợp làm quy chuẩn dev cho Rate:</strong> Đưa
+                  rule "tra Modern Web Guidance trước khi làm UI mới" vào quy
+                  trình của team agent.</span
+                >
+              </li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5 PILLARS -->
+      <section id="pillars">
+        <div class="section-head">
+          <div>
+            <h2>2. Kiến trúc 5 Trụ cột Đại tu UI/UX</h2>
+            <p class="section-desc">
+              Thiết kế riêng cho Rate.vn: kết hợp chuẩn trình duyệt 2026 từ
+              Modern Web Guidance + sức mạnh React 19.3 / Next.js 16 + ngôn ngữ
+              thẩm mỹ Obsidian Telemetry Lab.
+            </p>
+          </div>
+        </div>
+
+        <div class="pillars-grid">
+          <article class="pillar">
+            <div class="pillar-num">TRỤ CỘT 01 · MOTION & APP FEEL</div>
+            <h3>Chuyển cảnh mượt kiểu App Native bằng 0 KB thư viện</h3>
+            <ul class="list-clean">
+              <li>
+                <span class="dot dot-red"></span
+                ><span
+                  ><strong>Shared-Element View Transitions:</strong> Bật
+                  <code>viewTransition: true</code> (Next.js 16) + React 19.3
+                  <code>&lt;ViewTransition&gt;</code>. Ảnh sản phẩm trên thẻ bay
+                  mượt thành ảnh Hero trang chi tiết; bấm Back thu ngược lại tự
+                  nhiên.</span
+                >
+              </li>
+              <li>
+                <span class="dot dot-red"></span
+                ><span
+                  ><strong>Trượt vị trí khi sắp xếp/lọc:</strong> Dùng
+                  <code>view-transition-name: match-element</code> cho bảng xếp
+                  hạng <code>/leaderboard</code> và <code>/deals</code> - đổi bộ
+                  lọc là thẻ tự trượt vào chỗ mới.</span
+                >
+              </li>
+              <li>
+                <span class="dot dot-red"></span
+                ><span
+                  ><strong
+                    >Vật lý lò xo <code>linear()</code> + Tactile
+                    Feedback:</strong
+                  >
+                  Nút bấm lún nhẹ <code>scale: 0.96</code> khi chạm,
+                  dropdown/popover bật từ đúng góc nút kích hoạt với đường cong
+                  lò xo mượt, tôn trọng
+                  <code>prefers-reduced-motion</code>.</span
+                >
+              </li>
+              <li>
+                <span class="dot dot-red"></span
+                ><span
+                  ><strong>Mở rộng mượt + Ctrl+F xuyên qua mục đóng:</strong>
+                  Dùng <code>interpolate-size: allow-keywords</code> và
+                  <code>hidden="until-found"</code> cho
+                  <code>PhoneCollapsible</code> và thông số kỹ thuật.</span
+                >
+              </li>
+            </ul>
+            <div class="pillar-meta">
+              <span class="pill pill-green">Baseline 2025</span>
+              <span class="pill">0 KB JS thừa</span>
+              <span class="pill pill-indigo">60-120fps GPU</span>
+            </div>
+          </article>
+
+          <article class="pillar">
+            <div class="pillar-num">TRỤ CỘT 02 · INSTANT SPEED</div>
+            <h3>Cảm giác phản hồi "0ms" & chống khựng trên Mobile</h3>
+            <ul class="list-clean">
+              <li>
+                <span class="dot dot-indigo"></span
+                ><span
+                  ><strong>Speculation Rules thông minh:</strong> Kết hợp với
+                  <code>IntentLink</code> để prerender/prefetch trang sản phẩm
+                  và bảng xếp hạng khi người dùng rê chuột hoặc chạm nhẹ (<code
+                    >eagerness: "moderate"</code
+                  >), loại trừ tuyệt đối đường dẫn thay đổi trạng thái.</span
+                >
+              </li>
+              <li>
+                <span class="dot dot-indigo"></span
+                ><span
+                  ><strong
+                    >Optimistic UI (React 19
+                    <code>useOptimistic</code>):</strong
+                  >
+                  Bấm nút So sánh, Theo dõi giá, Hữu ích cho review là giao diện
+                  cập nhật tức thì dưới 16ms, đồng bộ ngầm phía sau.</span
+                >
+              </li>
+              <li>
+                <span class="dot dot-indigo"></span
+                ><span
+                  ><strong
+                    ><code>content-visibility: auto</code> +
+                    <code>contain-intrinsic-size</code>:</strong
+                  >
+                  Hoãn tính layout cho 10 nhóm thông số, danh sách review dài và
+                  các hàng sản phẩm bên dưới màn hình đầu -> tăng tốc cuộn
+                  Mobile rõ rệt.</span
+                >
+              </li>
+              <li>
+                <span class="dot dot-indigo"></span
+                ><span
+                  ><strong>Zero Layout Jitter:</strong> Thêm
+                  <code>scrollbar-gutter: stable</code> và khung skeleton khớp
+                  kích thước thật để trang không bao giờ rung ngang hay nhảy
+                  dòng.</span
+                >
+              </li>
+            </ul>
+            <div class="pillar-meta">
+              <span class="pill pill-green">Bảo vệ Lighthouse 98-100</span>
+              <span class="pill">INP cực thấp</span>
+            </div>
+          </article>
+
+          <article class="pillar">
+            <div class="pillar-num">TRỤ CỘT 03 · VISUAL CRAFT</div>
+            <h3>Nâng tầm thẩm mỹ "Obsidian Lab" sắc nét từng pixel</h3>
+            <ul class="list-clean">
+              <li>
+                <span class="dot dot-amber"></span
+                ><span
+                  ><strong>Typography Việt chuẩn biên tập:</strong> Áp dụng
+                  <code>text-wrap: balance</code> cho mọi H1/H2/tiêu đề thẻ sản
+                  phẩm (hết từ mồ côi), <code>text-wrap: pretty</code> cho tóm
+                  tắt AI/review, và bật đúng <strong>weight 800</strong> cho
+                  tiêu đề & điểm số theo <code>DESIGN.md</code>.</span
+                >
+              </li>
+              <li>
+                <span class="dot dot-amber"></span
+                ><span
+                  ><strong>Bề mặt tinh tế kiểu Linear/Vercel:</strong> Viền sáng
+                  hairline 1px ở cạnh trên thẻ tối, sắc độ pha bằng
+                  <code>color-mix(in oklab, ...)</code> (đúng khuyến nghị chống
+                  lỗi lệch sắc hồng của Chrome), chiều sâu ánh sáng dịu thay vì
+                  nền phẳng đục.</span
+                >
+              </li>
+              <li>
+                <span class="dot dot-amber"></span
+                ><span
+                  ><strong>CSS Subgrid cho lưới thẻ sản phẩm:</strong> Mọi hàng
+                  thẻ sản phẩm thẳng hàng tuyệt đối từ tiêu đề, sao người dùng
+                  ★, sao chuyên gia ★, thông số tới giá tham khảo.</span
+                >
+              </li>
+              <li>
+                <span class="dot dot-amber"></span
+                ><span
+                  ><strong>Gọn hóa mật độ trang sản phẩm:</strong> Giảm nhiễu
+                  thị giác (<code>content-first-noise-reduction</code>), thu gọn
+                  khối đối chiếu nhiều gian hàng thành bảng tóm lược dễ quét +
+                  nút bung chi tiết.</span
+                >
+              </li>
+            </ul>
+            <div class="pillar-meta">
+              <span class="pill pill-green">100% 5 sao (★)</span>
+              <span class="pill pill-amber">WCAG AA >= 4.5:1</span>
+            </div>
+          </article>
+
+          <article class="pillar">
+            <div class="pillar-num">TRỤ CỘT 04 · EFFORTLESS UX</div>
+            <h3>Dễ xài gấp đôi: ⌘K toàn cục, Hovercard & Top-Layer Native</h3>
+            <ul class="list-clean">
+              <li>
+                <span class="dot dot-green"></span
+                ><span
+                  ><strong
+                    >Global Command Palette (<code>⌘K</code> /
+                    <code>Ctrl+K</code>):</strong
+                  >
+                  Mở trong Top Layer bằng <code>&lt;dialog&gt;</code> +
+                  <code>@starting-style</code>. Một ô duy nhất làm 4 việc: tìm
+                  sản phẩm, dán link Shopee/Lazada/Tiki kiểm định giá, so sánh
+                  1v1 nhanh, hoặc hỏi thẳng <strong>Ask Rate AI</strong>.</span
+                >
+              </li>
+              <li>
+                <span class="dot dot-green"></span
+                ><span
+                  ><strong>Native Popover + CSS Anchor Positioning:</strong>
+                  Nâng cấp <code>InfoTip</code> (rút gọn mạnh mã JS) và mọi menu
+                  lọc lên Top Layer - tự lật vị trí khi chạm mép màn hình, không
+                  bao giờ bị cắt mất chữ.</span
+                >
+              </li>
+              <li>
+                <span class="dot dot-green"></span
+                ><span
+                  ><strong
+                    >Product Hovercard (<code>popover="hint"</code> +
+                    <code>interestfor</code>):</strong
+                  >
+                  Rê chuột trên bảng xếp hạng hoặc bảng so sánh sẽ xem nhanh
+                  điểm 5 sao người dùng + chuyên gia + Deal Radar ngay tại
+                  chỗ.</span
+                >
+              </li>
+              <li>
+                <span class="dot dot-green"></span
+                ><span
+                  ><strong>Sticky Jump Bar & Scroll Progress 0 JS:</strong>
+                  Thanh nhảy nhanh 1 dòng trên trang sản phẩm (Điểm & Review ·
+                  Thông số · Giá · Nơi bán) kèm vạch tiến độ đọc 2px và hiệu ứng
+                  mờ mép cho hàng chip cuộn ngang.</span
+                >
+              </li>
+            </ul>
+            <div class="pillar-meta">
+              <span class="pill pill-indigo">Top Layer Native</span>
+              <span class="pill">Hỗ trợ bàn phím 100%</span>
+            </div>
+          </article>
+
+          <article class="pillar">
+            <div class="pillar-num">TRỤ CỘT 05 · MOBILE ERGONOMICS</div>
+            <h3>Cầm 1 tay trên điện thoại mượt như iOS / Native App</h3>
+            <ul class="list-clean">
+              <li>
+                <span class="dot dot-red"></span
+                ><span
+                  ><strong>Swipe-to-Dismiss Drawer & Filter Sheet:</strong> Menu
+                  mobile và bộ lọc danh mục dùng <code>&lt;dialog&gt;</code> +
+                  CSS Scroll Snap 2 điểm dừng + Scroll-Driven Backdrop -> kéo
+                  vuốt bám theo ngón tay tự nhiên, dùng
+                  <code>100svh</code> không giật khi thanh địa chỉ Safari thu
+                  phóng.</span
+                >
+              </li>
+              <li>
+                <span class="dot dot-red"></span
+                ><span
+                  ><strong>Smart Hide-on-Scroll Header & Bottom Dock:</strong>
+                  Thanh tiêu đề tự ẩn gọn khi cuộn xuống đọc review và hiện ngay
+                  khi nhích lên (CSS <code>scroll-state</code> + fallback nhẹ).
+                  Dưới đáy trang sản phẩm có dock 1 chạm:
+                  <strong>Hỏi AI · So sánh · Theo dõi giá</strong>.</span
+                >
+              </li>
+              <li>
+                <span class="dot dot-red"></span
+                ><span
+                  ><strong>Carousel cuộn ngang có Snap & Fade:</strong> Các hàng
+                  sản phẩm liên quan, chip phiên bản dung lượng và ảnh sản phẩm
+                  tự bắt khớp từng item (<code
+                    >scroll-snap-type: x mandatory</code
+                  >) kèm viền mờ báo còn nội dung.</span
+                >
+              </li>
+              <li>
+                <span class="dot dot-red"></span
+                ><span
+                  ><strong>Dọn sạch nợ SCSS & JS legacy:</strong> Thay dần 100
+                  KB SCSS Bootstrap cũ về Tailwind v4 tokens sạch + sửa gọn 15
+                  điểm từ <code>modern-web-guidance legacy-scan</code>.</span
+                >
+              </li>
+            </ul>
+            <div class="pillar-meta">
+              <span class="pill pill-green">Safe-area iPhone</span>
+              <span class="pill">Thumb-zone chuẩn</span>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- INTERACTIVE PLAYGROUND -->
+      <section id="demos">
+        <div class="section-head">
+          <div>
+            <h2>
+              3. Trải nghiệm thử ngay trong tài liệu này (Live Native Demos)
+            </h2>
+            <p class="section-desc">
+              Tất cả hiệu ứng bên dưới chạy bằng
+              <strong>CSS &amp; HTML gốc của trình duyệt 2026</strong> (không
+              tải bất kỳ thư viện UI hay animation ngoài nào). Anh bấm thử từng
+              ô để cảm nhận độ mượt!
+            </p>
+          </div>
+        </div>
+
+        <div class="demo-grid">
+          <!-- Demo 1 -->
+          <div class="demo-box">
+            <div class="demo-head">
+              <span class="demo-title"
+                >Demo A · Tactile Card, Spring <code>linear()</code> &amp; 5 sao
+                chuẩn</span
+              >
+              <span class="pill pill-green">Thử bấm nút</span>
+            </div>
+            <div class="tactile-card">
+              <div class="card-top">
+                <div>
+                  <div class="card-brand">
+                    Xiaomi · Điện thoại · 256GB / 512GB
+                  </div>
+                  <div class="card-name">
+                    Xiaomi 18 Pro Max (Bản Chính Hãng)
+                  </div>
+                </div>
+                <span class="pill pill-green">Giá đáy 30 ngày</span>
+              </div>
+              <div class="star-row">
+                <span
+                  class="star-chip user"
+                  aria-label="Người dùng 4.8 trên 5 sao"
+                  >★ 4.8 Người dùng (142)</span
+                >
+                <span
+                  class="star-chip expert"
+                  aria-label="Chuyên gia 4.6 trên 5 sao"
+                  >★ 4.6 Chuyên gia</span
+                >
+              </div>
+              <div class="btn-row">
+                <button
+                  type="button"
+                  class="tactile-btn primary"
+                  id="demoCompareBtn"
+                >
+                  So sánh đối đầu
+                </button>
+                <button type="button" class="tactile-btn" id="demoWatchBtn">
+                  Theo dõi giá
+                </button>
+                <button
+                  type="button"
+                  class="tactile-btn"
+                  popovertarget="demo-infotip"
+                >
+                  Giải thích điểm (i)
+                </button>
+              </div>
+            </div>
+            <div
+              style="font-size: 0.83rem; color: var(--fg-muted)"
+              id="demoStatusText"
+            >
+              Rê chuột lên thẻ và bấm thử các nút: cảm giác nhấn lún lò xo và
+              phản hồi trạng thái tức thì (Optimistic UI).
+            </div>
+          </div>
+
+          <!-- Demo 2 -->
+          <div class="demo-box">
+            <div class="demo-head">
+              <span class="demo-title"
+                >Demo B · Top-Layer Popover &amp; <code>⌘K</code> không bị cắt
+                mép</span
+              >
+              <span class="pill pill-indigo">Top Layer</span>
+            </div>
+            <div class="clipped-card">
+              <p
+                style="
+                  margin: 0 0 12px;
+                  font-size: 0.88rem;
+                  color: var(--fg-secondary);
+                "
+              >
+                Khung này đang đặt <code>overflow: hidden</code>. Với cách viết
+                cũ, tooltip hay dropdown mở bên trong sẽ bị cắt cụt. Với
+                <strong
+                  >Native Popover API + <code>@starting-style</code></strong
+                >, nó bật thẳng lên Top Layer, mượt và tự đóng khi nhấn
+                <code>Esc</code> hoặc bấm ra ngoài.
+              </p>
+              <div class="btn-row" style="margin-top: 0">
+                <button
+                  type="button"
+                  class="tactile-btn"
+                  popovertarget="demo-infotip"
+                >
+                  Mở Tooltip Top Layer
+                </button>
+                <button
+                  type="button"
+                  class="tactile-btn primary"
+                  id="openCmdBtn2"
+                >
+                  Mở Command Palette (⌘K)
+                </button>
+              </div>
+            </div>
+            <div style="font-size: 0.83rem; color: var(--fg-muted)">
+              Mẹo: Anh có thể nhấn phím <kbd>⌘K</kbd> (hoặc <kbd>Ctrl+K</kbd>) ở
+              bất kỳ đâu trên trang này để mở thử thanh tìm kiếm thông minh.
+            </div>
+          </div>
+
+          <!-- Demo 3 -->
+          <div class="demo-box">
+            <div class="demo-head">
+              <span class="demo-title"
+                >Demo C · Accordion mượt <code>interpolate-size</code> &amp;
+                Scroll Fade</span
+              >
+              <span class="pill pill-amber">0 dòng JS</span>
+            </div>
+            <details class="smooth-details">
+              <summary>
+                <span
+                  >Xem thông số kỹ thuật chuẩn hóa (bấm để mở trượt mượt)</span
+                >
+                <span class="chev" aria-hidden="true">▾</span>
+              </summary>
+              <div class="spec-mini">
+                <div class="spec-mini-row">
+                  <span>Màn hình</span
+                  ><strong>6.85" LTPO AMOLED · 120 Hz</strong>
+                </div>
+                <div class="spec-mini-row">
+                  <span>Pin &amp; Sạc</span
+                  ><strong>6.100 mAh · 120W có dây</strong>
+                </div>
+                <div class="spec-mini-row">
+                  <span>Độ tin cậy đánh giá</span
+                  ><strong class="tone-green">94% Review thật đã lọc AI</strong>
+                </div>
+              </div>
+            </details>
+            <div>
+              <div
+                style="
+                  font-size: 0.82rem;
+                  color: var(--fg-secondary);
+                  margin-bottom: 6px;
+                "
+              >
+                Hàng chip cuộn ngang có hiệu ứng mờ mép tự động theo vị trí kéo:
+              </div>
+              <div
+                class="chip-scroller"
+                tabindex="0"
+                role="region"
+                aria-label="Danh mục lọc nhanh"
+              >
+                <span class="chip-item">Tất cả danh mục</span>
+                <span class="chip-item">Điện thoại</span>
+                <span class="chip-item">Laptop</span>
+                <span class="chip-item">Tai nghe</span>
+                <span class="chip-item">Smartwatch</span>
+                <span class="chip-item">Máy lọc không khí</span>
+                <span class="chip-item">Màn hình PC</span>
+                <span class="chip-item">Camera</span>
+                <span class="chip-item">Nhà hàng &amp; Địa điểm</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- BEFORE / AFTER MATRIX -->
+      <section id="matrix">
+        <div class="section-head">
+          <div>
+            <h2>4. Đối chiếu Hiện tại vs Sau Đại tu</h2>
+            <p class="section-desc">
+              Mỗi nâng cấp đều có mục tiêu UX cụ thể, công nghệ chuẩn đi kèm và
+              cam kết không đánh đổi hiệu năng.
+            </p>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Khu vực trải nghiệm</th>
+                <th>Hiện tại trên Rate.vn</th>
+                <th>Sau đại tu (Modern Web 2026)</th>
+                <th>Tác động cho người dùng</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Chuyển trang &amp; Lọc danh sách</strong></td>
+                <td>
+                  Nhảy cảnh cứng khi mở sản phẩm hoặc đổi bộ lọc
+                  Leaderboard/Deals.
+                </td>
+                <td>
+                  Next.js 16 <code>viewTransition</code> + React 19
+                  <code>&lt;ViewTransition&gt;</code> +
+                  <code>match-element</code>.
+                </td>
+                <td>
+                  Ảnh &amp; thẻ trượt mượt như app native, giữ mạch mắt nhìn.
+                </td>
+              </tr>
+              <tr>
+                <td><strong>Tìm kiếm &amp; Kiểm định Link</strong></td>
+                <td>
+                  Phải cuộn lên ô Hero hoặc vào riêng trang
+                  <code>/inspect</code>.
+                </td>
+                <td>
+                  Global Command Palette <code>⌘K</code> trên Top Layer (Tìm ·
+                  Dán Link · So sánh · Hỏi AI).
+                </td>
+                <td>1 phím tắt làm mọi thứ từ bất kỳ trang nào.</td>
+              </tr>
+              <tr>
+                <td><strong>Tooltip, Menu &amp; Xem nhanh</strong></td>
+                <td>
+                  <code>InfoTip.tsx</code> 121 dòng JS thủ công, dễ bị cắt cạnh;
+                  chưa có xem nhanh sản phẩm.
+                </td>
+                <td>
+                  Native <code>popover</code> + CSS Anchor Positioning + Product
+                  Hovercard.
+                </td>
+                <td>
+                  Không bao giờ bị cắt khung, xem nhanh điểm 5 sao ★ trước khi
+                  bấm.
+                </td>
+              </tr>
+              <tr>
+                <td><strong>Trang sản phẩm dài (Mobile)</strong></td>
+                <td>
+                  <code>PhoneCollapsible</code> bật/tắt cứng, không Ctrl+F được;
+                  thiếu thanh nhảy mục nhanh.
+                </td>
+                <td>
+                  <code>interpolate-size</code> +
+                  <code>hidden="until-found"</code> + Sticky Jump Bar +
+                  <code>content-visibility: auto</code>.
+                </td>
+                <td>
+                  Mở mượt, tìm chữ xuyên mục đóng, cuộn nhanh tới Review / Giá /
+                  Thông số.
+                </td>
+              </tr>
+              <tr>
+                <td><strong>Thẩm mỹ &amp; Căn lề lưới</strong></td>
+                <td>
+                  Tiêu đề hay rớt 1 chữ cuối dòng; card lệch chiều cao; nút bấm
+                  ít phản hồi xúc giác.
+                </td>
+                <td>
+                  <code>text-wrap: balance/pretty</code>, CSS Subgrid, bề mặt
+                  kính hairline 1px, lò xo <code>linear()</code>.
+                </td>
+                <td>
+                  Đọc sướng mắt, bảng lưới thẳng tắp như phòng lab cao cấp.
+                </td>
+              </tr>
+              <tr>
+                <td><strong>Menu &amp; Bộ lọc trên Điện thoại</strong></td>
+                <td>
+                  Drawer kiểu toggle truyền thống, không bám tay khi vuốt đóng.
+                </td>
+                <td>
+                  Swipeable <code>&lt;dialog&gt;</code> Drawer bằng Scroll Snap
+                  + Scroll-Driven Backdrop + Mobile Quick Dock.
+                </td>
+                <td>Cầm 1 tay vuốt đóng/mở mượt tự nhiên như iOS/Android.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ROADMAP -->
+      <section id="roadmap">
+        <div class="section-head">
+          <div>
+            <h2>
+              5. Lộ trình triển khai 4 Đợt (An toàn, đo Lighthouse từng đợt)
+            </h2>
+            <p class="section-desc">
+              Chia thành 4 đợt độc lập, mỗi đợt đều kiểm chứng trực tiếp bằng
+              Production Perf Budget (4/4) và Lighthouse Mobile/Desktop trước
+              khi sang đợt tiếp theo.
+            </p>
+          </div>
+        </div>
+
+        <div class="waves">
+          <div class="wave-card">
+            <div>
+              <div class="wave-badge">ĐỢT A · NỀN TẢNG "WOW" TỨC THÌ</div>
+              <div class="wave-sub">
+                Tác động thị giác &amp; độ mượt lớn nhất, rủi ro thấp
+              </div>
+            </div>
+            <ul class="list-clean">
+              <li>
+                <span class="dot dot-red"></span
+                ><span
+                  ><strong>Visual &amp; Tactile Polish toàn site:</strong> Bật
+                  <code>text-wrap: balance/pretty</code>, weight 800 cho tiêu
+                  đề/điểm số, viền hairline sáng 1px, phản hồi lò xo
+                  <code>linear()</code> cho nút/thẻ,
+                  <code>scrollbar-gutter: stable</code>, CSS Subgrid cho
+                  <code>ProductCard</code>.</span
+                >
+              </li>
+              <li>
+                <span class="dot dot-red"></span
+                ><span
+                  ><strong>Smooth Disclosure &amp; Offscreen Speed:</strong> Bật
+                  <code>interpolate-size: allow-keywords</code>, nâng cấp
+                  <code>PhoneCollapsible</code> hỗ trợ
+                  <code>hidden="until-found"</code>, áp dụng
+                  <code>content-visibility: auto</code> cho các khối nặng dưới
+                  màn hình đầu.</span
+                >
+              </li>
+              <li>
+                <span class="dot dot-red"></span
+                ><span
+                  ><strong>Scroll Progress &amp; Scroll-Fade Chips:</strong>
+                  Vạch tiến độ đọc 2px (0 JS) và hiệu ứng mờ mép tự động cho
+                  toàn bộ hàng chip/bảng cuộn ngang.</span
+                >
+              </li>
+            </ul>
+          </div>
+
+          <div class="wave-card wave-2">
+            <div>
+              <div class="wave-badge">ĐỢT B · VIEW TRANSITIONS &amp; ⌘K</div>
+              <div class="wave-sub">
+                Cảm giác "App Native" khi chuyển trang &amp; thao tác nhanh
+              </div>
+            </div>
+            <ul class="list-clean">
+              <li>
+                <span class="dot dot-indigo"></span
+                ><span
+                  ><strong
+                    >Next.js 16 + React 19
+                    <code>&lt;ViewTransition&gt;</code>:</strong
+                  >
+                  Morph ảnh &amp; tiêu đề sản phẩm mượt từ danh sách/trang chủ
+                  vào trang chi tiết và ngược lại; trượt mượt khi sắp xếp
+                  Leaderboard/Deals.</span
+                >
+              </li>
+              <li>
+                <span class="dot dot-indigo"></span
+                ><span
+                  ><strong
+                    >Global Command Palette (<code>⌘K</code> /
+                    <code>Ctrl+K</code>):</strong
+                  >
+                  Hộp lệnh nhanh trong Top Layer <code>&lt;dialog&gt;</code> gắn
+                  trên Navbar - tìm sản phẩm, dán link Shopee/Lazada/Tiki kiểm
+                  định giá, so sánh 1v1, hoặc gọi Ask Rate AI tức thì.</span
+                >
+              </li>
+              <li>
+                <span class="dot dot-indigo"></span
+                ><span
+                  ><strong>Speculation Rules + Optimistic UI:</strong> Nâng tốc
+                  độ mở trang kế tiếp gần như 0ms và phản hồi tức thì dưới 16ms
+                  cho So sánh / Theo dõi giá.</span
+                >
+              </li>
+            </ul>
+          </div>
+
+          <div class="wave-card wave-3">
+            <div>
+              <div class="wave-badge">ĐỢT C · PRODUCT LAB &amp; MOBILE UX</div>
+              <div class="wave-sub">
+                Tối ưu trang sản phẩm &amp; trải nghiệm 1 tay trên điện thoại
+              </div>
+            </div>
+            <ul class="list-clean">
+              <li>
+                <span class="dot dot-green"></span
+                ><span
+                  ><strong
+                    >Nâng cấp <code>InfoTip</code> &amp; Menu sang Native
+                    Popover + Anchor Positioning:</strong
+                  >
+                  Xóa lỗi cắt mép, thêm <strong>Product Hovercard</strong> trên
+                  Leaderboard/Deals/Compare.</span
+                >
+              </li>
+              <li>
+                <span class="dot dot-green"></span
+                ><span
+                  ><strong
+                    >Product Sticky Jump Bar &amp; Mobile Quick Dock:</strong
+                  >
+                  Thanh nhảy nhanh 4 mục (Điểm &amp; Review · Thông số · Giá ·
+                  Nơi bán) + thanh dock dưới đáy cho mobile (Hỏi AI · So sánh ·
+                  Theo dõi giá) tự ẩn khi cuộn xuống.</span
+                >
+              </li>
+              <li>
+                <span class="dot dot-green"></span
+                ><span
+                  ><strong
+                    >Swipeable Mobile Drawer &amp; Filter Bottom Sheet:</strong
+                  >
+                  Kéo vuốt mượt bằng CSS Scroll Snap + Scroll-Driven Backdrop,
+                  chuẩn safe-area iPhone.</span
+                >
+              </li>
+            </ul>
+          </div>
+
+          <div class="wave-card wave-4">
+            <div>
+              <div class="wave-badge">ĐỢT D · DỌN SẠCH NỢ CSS &amp; JS</div>
+              <div class="wave-sub">
+                Tinh gọn kiến trúc lâu dài &amp; khóa chuẩn agent
+              </div>
+            </div>
+            <ul class="list-clean">
+              <li>
+                <span class="dot dot-amber"></span
+                ><span
+                  ><strong>Rút gọn 100 KB SCSS legacy:</strong> Loại bỏ dần
+                  <code>bootstrap.scss</code> / <code>style.scss</code> cũ về
+                  một bộ Tailwind v4 tokens sạch (giảm CSS transfer, tăng
+                  headroom Mobile Perf lên 99-100).</span
+                >
+              </li>
+              <li>
+                <span class="dot dot-amber"></span
+                ><span
+                  ><strong
+                    >Xử lý 15 điểm
+                    <code>modern-web-guidance legacy-scan</code>:</strong
+                  >
+                  Nâng cấp sang <code>toSorted</code>, <code>toReversed</code>,
+                  <code>Object.groupBy</code>,
+                  <code>AbortSignal.timeout</code>.</span
+                >
+              </li>
+              <li>
+                <span class="dot dot-amber"></span
+                ><span
+                  ><strong
+                    >Khóa quy chuẩn vào <code>AGENTS.md</code> &amp; Design
+                    System:</strong
+                  >
+                  Mọi UI mới sau này đều mặc định theo chuẩn Modern Web Guidance
+                  + Baseline policy rõ ràng.</span
+                >
+              </li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <footer>
+        <span
+          >Rate.vn · Đề xuất Đại tu UI/UX (2026-12-16) · Nguồn chuẩn: Google
+          Chrome / Edge / Firefox / MDN Modern Web Guidance</span
+        >
+        <span
+          >Bảo toàn 100% quy chuẩn 5 sao (★), Dark/Light theme &amp; Lighthouse
+          98-100</span
+        >
+      </footer>
+    </main>
+
+    <!-- Native Popover Demo -->
+    <div id="demo-infotip" popover="auto" class="rate-popover">
+      <div style="font-weight: 800; margin-bottom: 6px; color: #4ade80">
+        ★ Điểm thực chất đã lọc AI
+      </div>
+      <p
+        style="margin: 0 0 10px; font-size: 0.88rem; color: var(--fg-secondary)"
+      >
+        Tooltip này hiển thị trong
+        <strong>Top Layer gốc của trình duyệt</strong> - không bị cắt bởi
+        <code>overflow: hidden</code>, không cần tính <code>z-index</code>, tự
+        đóng khi bấm ra ngoài hoặc nhấn <kbd>Esc</kbd>.
+      </p>
+      <button
+        type="button"
+        class="tactile-btn"
+        popovertarget="demo-infotip"
+        popovertargetaction="hide"
+        style="width: 100%"
+      >
+        Đóng gọn
+      </button>
+    </div>
+
+    <!-- Native Command Palette Dialog Demo -->
+    <dialog
+      id="cmdDialog"
+      class="cmd-dialog"
+      aria-label="Tìm kiếm và lệnh nhanh Rate.vn"
+    >
+      <div class="cmd-input-wrap">
+        <span aria-hidden="true" style="color: var(--fg-muted)">⌕</span>
+        <input
+          id="cmdInput"
+          class="cmd-input"
+          type="search"
+          placeholder="Tìm sản phẩm, dán link Shopee/Lazada/Tiki, hoặc hỏi AI..."
+          autocomplete="off"
+        />
+        <kbd>ESC</kbd>
+      </div>
+      <div class="cmd-list" id="cmdList">
+        <button
+          type="button"
+          class="cmd-item"
+          data-msg="Đã mở nhanh: Xiaomi 18 Pro Max (★ 4.8 Người dùng · ★ 4.6 Chuyên gia)"
+        >
+          <span>📱 <strong>Xiaomi 18 Pro Max</strong> · Điện thoại</span>
+          <span class="pill pill-green">★ 4.8</span>
+        </button>
+        <button
+          type="button"
+          class="cmd-item"
+          data-msg="Đã chuyển sang So sánh 1v1: iPhone 17 Pro Max vs Samsung S26 Ultra"
+        >
+          <span
+            >⚖️ <strong>So sánh đối đầu</strong> · iPhone 17 Pro Max vs Galaxy
+            S26 Ultra</span
+          >
+          <span class="pill pill-indigo">1v1</span>
+        </button>
+        <button
+          type="button"
+          class="cmd-item"
+          data-msg="Đã kích hoạt Kiểm định Link: phát hiện giá nâng khống & lọc đánh giá Seeding"
+        >
+          <span
+            >🔍 <strong>Kiểm định Link sàn TMĐT</strong> · Dán URL Shopee /
+            Lazada / Tiki</span
+          >
+          <span class="pill pill-red">Radar</span>
+        </button>
+        <button
+          type="button"
+          class="cmd-item"
+          data-msg="Đã mở sidebar Ask Rate AI (DOS Claw) với ngữ cảnh trang hiện tại"
+        >
+          <span
+            >✨ <strong>Hỏi Ask Rate AI (DOS Claw)</strong> · Tư vấn chọn máy
+            theo ngân sách</span
+          >
+          <span class="pill pill-amber">AI</span>
+        </button>
+      </div>
+      <div class="cmd-foot">
+        <span id="cmdHint">Thử bấm chọn 1 mục hoặc gõ từ khóa để lọc</span>
+        <button
+          type="button"
+          class="tactile-btn"
+          id="closeCmdBtn"
+          style="min-height: 30px; padding: 0 10px; font-size: 0.78rem"
+        >
+          Đóng
+        </button>
+      </div>
+    </dialog>
+
+    <script>
+      (() => {
+        const dialog = document.getElementById('cmdDialog');
+        const input = document.getElementById('cmdInput');
+        const hint = document.getElementById('cmdHint');
+        const items = Array.from(document.querySelectorAll('.cmd-item'));
+        const openCmd = () => {
+          if (!dialog.open) dialog.showModal();
+          requestAnimationFrame(() => input.focus());
+        };
+
+        document
+          .getElementById('openCmdBtn')
+          .addEventListener('click', openCmd);
+        document
+          .getElementById('openCmdBtn2')
+          .addEventListener('click', openCmd);
+        document
+          .getElementById('closeCmdBtn')
+          .addEventListener('click', () => dialog.close());
+        dialog.addEventListener('click', (e) => {
+          if (e.target === dialog) dialog.close();
+        });
+
+        document.addEventListener('keydown', (e) => {
+          if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+            e.preventDefault();
+            dialog.open ? dialog.close() : openCmd();
+          }
+        });
+
+        input.addEventListener('input', () => {
+          const q = input.value.trim().toLowerCase();
+          items.forEach((el) => {
+            el.style.display =
+              !q || el.textContent.toLowerCase().includes(q) ? 'flex' : 'none';
+          });
+        });
+
+        items.forEach((el) => {
+          el.addEventListener('click', () => {
+            hint.textContent = el.dataset.msg || 'Đã chọn';
+            document.getElementById('demoStatusText').textContent =
+              '⌘K Demo -> ' + (el.dataset.msg || '');
+          });
+        });
+
+        const cmpBtn = document.getElementById('demoCompareBtn');
+        const watchBtn = document.getElementById('demoWatchBtn');
+        const status = document.getElementById('demoStatusText');
+
+        cmpBtn.addEventListener('click', () => {
+          const active = cmpBtn.classList.toggle('is-active');
+          cmpBtn.classList.toggle('primary', !active);
+          cmpBtn.textContent = active
+            ? '✓ Đã thêm vào khay So sánh'
+            : 'So sánh đối đầu';
+          status.textContent = active
+            ? 'Phản hồi Optimistic 0ms: Đã thêm Xiaomi 18 Pro Max vào khay So sánh.'
+            : 'Đã gỡ khỏi khay So sánh.';
+        });
+
+        watchBtn.addEventListener('click', () => {
+          const active = watchBtn.classList.toggle('is-active');
+          watchBtn.textContent = active
+            ? '🔔 Đang theo dõi giá đáy'
+            : 'Theo dõi giá';
+          status.textContent = active
+            ? 'Phản hồi Optimistic 0ms: Sẽ báo ngay khi giá phá đáy 30 ngày.'
+            : 'Đã tắt theo dõi giá.';
+        });
+      })();
+    </script>
+  </body>
+</html>

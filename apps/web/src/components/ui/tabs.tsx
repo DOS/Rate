@@ -1,12 +1,14 @@
 import * as React from 'react';
 
 import { cn } from '@/lib/utils';
+import scrollStyles from '@/components/elementary/scroll-affordance.module.css';
 
 function NavTabs({ className, ...props }: React.ComponentProps<'nav'>) {
   return (
     <nav
       data-slot="nav-tabs"
       className={cn(
+        scrollStyles.scrollFadeX,
         'inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[4px] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
         className
       )}
@@ -40,6 +42,7 @@ function TabsList({ className, ...props }: React.ComponentProps<'div'>) {
       role="tablist"
       data-slot="tabs-list"
       className={cn(
+        scrollStyles.scrollFadeX,
         'inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface p-[4px] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
         className
       )}

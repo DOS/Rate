@@ -15,6 +15,7 @@
 @theme inline {
   --color-canvas: var(--rate-bg-canvas);
   --color-surface: var(--rate-bg-surface);
+  --color-surface-hover: var(--rate-surface-hover);
   --color-elevated: var(--rate-bg-elevated);
   --color-brand: var(--rate-brand);
   --color-brand-hover: var(--rate-brand-hover);
@@ -35,6 +36,7 @@
   --color-fg-paragraph: var(--rate-fg-paragraph);
   --color-border-subtle: var(--rate-border-subtle);
   --color-border-strong: var(--rate-border-strong);
+  --color-border-hover: var(--rate-border-hover);
   --color-focus-ring: var(--rate-focus-ring);
   --color-status-good-bg: var(--rate-status-good-bg);
   --color-status-good-fg: var(--rate-status-good-fg);
@@ -47,6 +49,146 @@
   --radius-btn: var(--rate-radius-btn);
 }
 
+/* Wave A1 visual craft tokens (DOS/Rate#4146): physics-based spring easings
+   with progressive linear() upgrade and perceptual Oklab surface/border/ring
+   mixes across light and dark obsidian themes. */
+@layer theme {
+  :root {
+    --rate-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+    --rate-ease-spring-snappy: cubic-bezier(0.2, 0, 0, 1);
+    --rate-duration-spring: 260ms;
+    --rate-duration-snappy: 180ms;
+    --rate-surface-hover: color-mix(
+      in oklab,
+      var(--rate-bg-surface) 94%,
+      var(--rate-fg-primary)
+    );
+    --rate-border-hover: color-mix(
+      in oklab,
+      var(--rate-border-strong) 72%,
+      var(--rate-fg-primary)
+    );
+    --rate-ring-soft: color-mix(
+      in oklab,
+      var(--rate-focus-ring) 20%,
+      transparent
+    );
+    --rate-brand-tint: color-mix(
+      in oklab,
+      var(--rate-brand) 10%,
+      var(--rate-bg-surface)
+    );
+    --rate-card-hairline: color-mix(
+      in oklab,
+      var(--rate-bg-surface) 82%,
+      var(--rate-border-subtle)
+    );
+  }
+
+  @supports (transition-timing-function: linear(0, 1)) {
+    :root {
+      --rate-ease-spring: linear(
+        0,
+        0.009,
+        0.035 2.1%,
+        0.141 4.4%,
+        0.723 12.9%,
+        0.938 16.7%,
+        1.017,
+        1.046 21.3%,
+        1.056 23.4%,
+        1.052 26.2%,
+        1.012 35.8%,
+        0.996 42.4%,
+        0.995 47.6%,
+        1.001 61.8%,
+        1
+      );
+      --rate-ease-spring-snappy: linear(
+        0,
+        0.014,
+        0.054 2.3%,
+        0.214 5.1%,
+        0.793 13.8%,
+        0.967 17.6%,
+        1.022 21.2%,
+        1.031 23.6%,
+        1.018 28.9%,
+        0.999 38.4%,
+        1
+      );
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    :root {
+      --rate-ease-spring: ease-out;
+      --rate-ease-spring-snappy: ease-out;
+      --rate-duration-spring: 0ms;
+      --rate-duration-snappy: 0ms;
+    }
+  }
+
+  .rate-surface-dark,
+  .rate-scoreboard-dark,
+  :root[data-bs-theme='dark'] {
+    --rate-surface-hover: color-mix(
+      in oklab,
+      var(--rate-bg-surface) 90%,
+      var(--rate-fg-primary)
+    );
+    --rate-border-hover: color-mix(
+      in oklab,
+      var(--rate-border-strong) 68%,
+      var(--rate-fg-primary)
+    );
+    --rate-ring-soft: color-mix(
+      in oklab,
+      var(--rate-focus-ring) 24%,
+      transparent
+    );
+    --rate-brand-tint: color-mix(
+      in oklab,
+      var(--rate-brand) 16%,
+      var(--rate-bg-surface)
+    );
+    --rate-card-hairline: color-mix(
+      in oklab,
+      var(--rate-fg-primary) 14%,
+      transparent
+    );
+  }
+
+  :root:not([data-bs-theme='dark'])
+    :is(.rate-surface-dark, .rate-scoreboard-dark, .rate-ink-on-dark) {
+    --rate-surface-hover: color-mix(
+      in oklab,
+      var(--rate-bg-surface) 94%,
+      var(--rate-fg-primary)
+    );
+    --rate-border-hover: color-mix(
+      in oklab,
+      var(--rate-border-strong) 72%,
+      var(--rate-fg-primary)
+    );
+    --rate-ring-soft: color-mix(
+      in oklab,
+      var(--rate-focus-ring) 20%,
+      transparent
+    );
+    --rate-brand-tint: color-mix(
+      in oklab,
+      var(--rate-brand) 10%,
+      var(--rate-bg-surface)
+    );
+    --rate-card-hairline: color-mix(
+      in oklab,
+      var(--rate-bg-surface) 82%,
+      var(--rate-border-subtle)
+    );
+  }
+}
+
 /* Match Tailwind Preflight's zero default border-width inside the lowest
    bootstrap-reboot layer so directional utilities like border-b-[1px]
    border-solid never inherit CSS's 3px medium width on the other 3 sides.
@@ -54,10 +196,26 @@
    so Tailwind p-* / px-* / py-* utilities on <section> always win cleanly
    without requiring ! overrides. */
 @layer bootstrap-reboot {
+  html {
+    scrollbar-gutter: stable;
+  }
+
   *,
   *::before,
   *::after {
     border-width: 0;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    text-wrap: balance;
+  }
+
+  p,
+  blockquote {
+    text-wrap: pretty;
   }
 
   section {
@@ -79,8 +237,12 @@
     font-weight: 600;
     text-transform: none;
     text-decoration: none;
-    transition-property: color, background-color, border-color;
-    transition-duration: 150ms;
+    transition:
+      color 150ms ease-out,
+      background-color 150ms ease-out,
+      border-color 150ms ease-out,
+      box-shadow 150ms ease-out,
+      scale var(--rate-duration-snappy) var(--rate-ease-spring-snappy);
     cursor: pointer;
     user-select: none;
   }
@@ -93,10 +255,36 @@
   [data-slot='button']:focus-visible {
     outline: 2px solid var(--rate-focus-ring);
     outline-offset: 2px;
+    box-shadow: 0 0 0 4px var(--rate-ring-soft);
   }
 
   [data-slot='button'] svg {
     flex-shrink: 0;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    [data-slot='button']:not(:disabled):not([aria-disabled='true']):active,
+    .nf-cta:active,
+    .nf-btn-o:active,
+    .nf-chip:active,
+    .ft-soc:active {
+      scale: 0.97;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    [data-slot='button'],
+    .nf-cta,
+    .nf-btn-o,
+    .nf-chip,
+    .ft-soc {
+      transition:
+        color 120ms ease-out,
+        background-color 120ms ease-out,
+        border-color 120ms ease-out;
+      scale: none !important;
+      transform: none !important;
+    }
   }
 
   [data-slot='badge'] {
@@ -115,6 +303,64 @@
   [data-slot='card'] {
     border: 1px solid var(--rate-border-subtle);
     color: var(--rate-fg-primary);
+    box-shadow: inset 0 1px 0 0 var(--rate-card-hairline);
+  }
+
+  .rate-card {
+    box-shadow:
+      inset 0 1px 0 0 var(--rate-card-hairline),
+      0 1px 2px rgba(15, 23, 42, 0.03);
+  }
+
+  .rate-card-interactive {
+    transition:
+      border-color 160ms ease-out,
+      box-shadow 200ms ease-out,
+      transform var(--rate-duration-spring) var(--rate-ease-spring);
+  }
+
+  .rate-card-interactive:hover {
+    border-color: var(--rate-border-hover);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .rate-card-interactive,
+    .rate-card-interactive:hover {
+      transition:
+        border-color 120ms ease-out,
+        box-shadow 120ms ease-out;
+      transform: none;
+    }
+  }
+
+  /* Editorial display headings and scoreboard numerals (DESIGN.md section 3):
+     800 weight on hero and product H1 titles plus primary score numerals,
+     paired with tabular numeral discipline across rating and price readouts. */
+  .hero-header h1,
+  [data-testid='pdv-hero-card'] h1 {
+    font-weight: 800 !important;
+  }
+
+  [data-testid='pdv-hero-card'] h1 {
+    letter-spacing: -0.025em;
+  }
+
+  [data-testid='jreviews-overall-value'],
+  .rate-stars-lg .rate-stars-value,
+  [data-testid='pdv-hero-score'] .rate-stars-value {
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+  }
+
+  [data-testid='jreviews-overall-value'] {
+    letter-spacing: -0.04em;
+  }
+
+  .rate-user-stars,
+  .rate-stars-value,
+  .rate-stars-count,
+  .rate-pdv-price-line {
+    font-variant-numeric: tabular-nums;
   }
 
   /* Compact RootNotFound classes (DOS/Rate#2151) keep root RSC flight payloads
@@ -659,10 +905,82 @@
 }
 
 .rate-product-card-sizes {
+  grid-row: 6;
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
   margin: 0 0 8px;
   padding: 0;
   list-style: none;
+}
+
+/* Progressive multi-column CSS Subgrid alignment (DOS/Rate#4146): aligns all
+   8 vertical ProductCard tracks (media, meta, title, 5-star scores, Deal Radar
+   verdict, specs, variant chips, and bottom price/CTA footer) across sibling
+   cards in multi-column home and catalog grids with 0 extra DOM nodes. */
+@supports (grid-template-rows: subgrid) {
+  @media (min-width: 768px) {
+    :is(.rate-catalog-grid, .grid):has(> div > .rate-product-card) {
+      --rate-card-row-gap: 1.5rem;
+      row-gap: 0;
+      margin-block-end: calc(-1 * var(--rate-card-row-gap));
+    }
+
+    .rate-catalog-grid.rate-catalog-grid:has(> div > .rate-product-card) {
+      --rate-card-row-gap: 1rem;
+    }
+
+    :is(.rate-catalog-grid.rate-catalog-grid, .grid.grid)
+      > div:has(> .rate-product-card),
+    :is(.rate-catalog-grid, .grid) > div > .rate-product-card,
+    :is(.rate-catalog-grid, .grid) .rate-product-card-body {
+      display: grid;
+      grid-template-rows: subgrid;
+      row-gap: 0;
+      min-width: 0;
+    }
+
+    :is(.rate-catalog-grid.rate-catalog-grid, .grid.grid)
+      > div:has(> .rate-product-card) {
+      grid-row: span 8;
+      margin-block-end: var(--rate-card-row-gap);
+      content-visibility: visible;
+    }
+
+    :is(.rate-catalog-grid, .grid) > div > .rate-product-card {
+      grid-row: 1 / -1;
+      height: auto;
+      contain: style;
+    }
+
+    :is(.rate-catalog-grid, .grid) .rate-product-card-body {
+      grid-row: 2 / -1;
+    }
+
+    :is(.rate-catalog-grid, .grid)
+      .rate-product-card-body
+      > :not(.rate-product-card-footer) {
+      min-width: 0;
+      align-self: start;
+    }
+
+    :is(.rate-catalog-grid, .grid) .rate-product-card-footer {
+      display: flex;
+      flex-direction: column;
+      grid-row: 7;
+      align-self: stretch;
+      min-width: 0;
+      margin-top: 0;
+    }
+
+    :is(.rate-catalog-grid, .grid) .rate-product-card-cta {
+      margin-top: auto;
+    }
+  }
+
+  @media (min-width: 1200px) {
+    .rate-catalog-grid.rate-catalog-grid:has(> div > .rate-product-card) {
+      --rate-card-row-gap: 1.25rem;
+    }
+  }
 }

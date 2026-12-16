@@ -1,0 +1,53 @@
+/* Pure-CSS document reading progress bar (DOS/Rate#4148).
+   Zero client JavaScript and zero scroll event listeners: driven by CSS
+   Scroll-Driven Animations on the root scroller with compositor-only scaleX.
+   Sits at z-index 1990: above sticky header (999 desktop / 1030 mobile),
+   strictly below NavigationProgress (z-index 2000, 3px) and mobile drawers (20000).
+   Explicit animation longhands prevent minifiers from folding scroll(root) into
+   the animation shorthand across browserslist floor upgrades. */
+
+@layer components {
+  .bar {
+    display: none;
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: var(--rate-assistant-width, 0px);
+    z-index: 1990;
+    height: 2.5px;
+    background: var(--rate-brand);
+    pointer-events: none;
+    transform-origin: 0 50%;
+    transform: scaleX(0);
+  }
+
+  @supports (animation-timeline: scroll()) {
+    @media screen and (prefers-reduced-motion: no-preference) {
+      .bar {
+        display: block;
+        will-change: transform;
+        animation-name: scrollReadingGrow;
+        animation-duration: 1ms;
+        animation-timing-function: linear;
+        animation-fill-mode: both;
+        animation-timeline: scroll(root);
+      }
+    }
+  }
+
+  @media print {
+    .bar {
+      display: none;
+    }
+  }
+}
+
+@keyframes scrollReadingGrow {
+  from {
+    transform: scaleX(0);
+  }
+
+  to {
+    transform: scaleX(1);
+  }
+}

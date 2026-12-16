@@ -45,6 +45,7 @@ import {
   selectMerchantRadar,
 } from '@/lib/deal-radar';
 import RadarBadge from '@/components/radar/RadarBadge';
+import ScrollReadingProgress from '@/components/elementary/ScrollReadingProgress';
 import PageShell from '../../components/page-shell';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import MerchantShareAuditButton from '@/components/merchants/MerchantShareAuditButton';
@@ -1087,6 +1088,7 @@ export default async function MerchantProfilePage({
 
   return (
     <PageShell locale={locale} populatedCategorySlugs={populatedCategorySlugs}>
+      <ScrollReadingProgress />
       <JsonLd data={merchantJsonLd} />
 
       <section className={styles.sec}>

@@ -163,6 +163,7 @@ import {
 import CompareQuickToggle from '@/components/compare/CompareQuickToggle';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
 import PriceWatchButton from '@/components/watchlist/PriceWatchButton';
+import ScrollReadingProgress from '@/components/elementary/ScrollReadingProgress';
 import PageShell from '../../components/page-shell';
 import type { KeySpecs, ProductSpecifications } from '@repo/shared-data';
 
@@ -2085,6 +2086,7 @@ export async function ProductDetailView({
         locale={locale}
         populatedCategorySlugs={populatedCategorySlugs}
       >
+        <ScrollReadingProgress />
         <script
           type="application/ld+json"
           dangerouslySetInnerHTML={{
