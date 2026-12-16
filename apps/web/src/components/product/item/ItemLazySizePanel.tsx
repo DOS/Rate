@@ -416,6 +416,8 @@ export function ItemSizePriceStrip({
           modelKey={product.model_key}
           userScore5={context.userScore5}
           expertScore10={context.expertScore10}
+          isAutomatedBenchmark={context.isAutomatedBenchmark}
+          expertScoreOrigin={context.expertScoreOrigin}
           authenticReviews={context.authenticReviews}
           minPriceVnd={minPrice}
           currency={effectiveCurrency}

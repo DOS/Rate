@@ -12,6 +12,7 @@ import type {
 import { IntentLink } from '@/components/elementary/IntentLink';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
+import { readExpertScoreOrigin } from '@/lib/expert-citations';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -149,6 +150,7 @@ export function sanitizeReverseRelations(raw: unknown): ReverseItemRelation[] {
         MAX_TEXT_LEN,
         true
       ) || null;
+    const itemExpertScoreOrigin = readExpertScoreOrigin(rawItem);
 
     const item: RelatedItemSourceSummary = {
       id: itemId,
@@ -177,6 +179,9 @@ export function sanitizeReverseRelations(raw: unknown): ReverseItemRelation[] {
       expert_rating: parseSafeDecimalNumber(
         readSafeOwnProp(rawItem, 'expert_rating')
       ),
+      ...(itemExpertScoreOrigin
+        ? { expert_score_origin: itemExpertScoreOrigin }
+        : {}),
       min_price: parseSafeDecimalNumber(readSafeOwnProp(rawItem, 'min_price')),
       max_price: parseSafeDecimalNumber(readSafeOwnProp(rawItem, 'max_price')),
     };
@@ -235,6 +240,7 @@ export function sanitizeReverseStats(raw: unknown): ReverseItemRelationStats[] {
       readSafeOwnProp(entry, 'relation_type')
     );
     if (!relationType) return;
+    const statExpertScoreOrigin = readExpertScoreOrigin(entry);
     result.push({
       relation_type: relationType,
       reverse_label_vi: sanitizeInlineText(
@@ -260,6 +266,9 @@ export function sanitizeReverseStats(raw: unknown): ReverseItemRelationStats[] {
       avg_expert_rating: sanitizePositiveNumber(
         readSafeOwnProp(entry, 'avg_expert_rating')
       ),
+      ...(statExpertScoreOrigin
+        ? { expert_score_origin: statExpertScoreOrigin }
+        : {}),
       avg_user_rating: sanitizePositiveNumber(
         readSafeOwnProp(entry, 'avg_user_rating')
       ),
@@ -820,6 +829,22 @@ export default function ReverseRelatedItemsSection({
   const avgExpertScore10 = resolveCompareExpertRating10({
     expert_rating: rawAvgExpert,
   });
+  const expertScoredUniqueItems = uniqueItems.filter(
+    (item) =>
+      resolveCompareExpertRating10({ expert_rating: item.expert_rating }) !=
+      null
+  );
+  const allUniqueExpertItemsAutomated =
+    expertScoredUniqueItems.length > 0 &&
+    expertScoredUniqueItems.every(
+      (item) => item.expert_score_origin === 'automated_benchmark'
+    );
+  const isAutomatedPortfolio =
+    singleRoleStat && singleRoleStat.item_count >= uniqueItems.length
+      ? singleRoleStat.expert_score_origin === 'automated_benchmark' ||
+        (singleRoleStat.expert_score_origin == null &&
+          allUniqueExpertItemsAutomated)
+      : allUniqueExpertItemsAutomated;
 
   const rawAvgUser =
     singleRoleStat && singleRoleStat.item_count >= uniqueItems.length
@@ -925,10 +950,20 @@ export default function ReverseRelatedItemsSection({
 
             <div className="h-full rounded-[10px] border-[1px] border-solid border-border-subtle bg-elevated p-[14px]">
               <div className="mb-[4px] text-[13px] text-fg-secondary">
-                {t('relatedKpiAvgExpertLabel')}
+                {isAutomatedPortfolio
+                  ? t('relatedKpiAvgAutomatedBenchmarkLabel')
+                  : t('relatedKpiAvgExpertLabel')}
               </div>
               {avgExpertScore10 != null ? (
-                <ExpertStarRating score10={avgExpertScore10} size="sm" />
+                !isAutomatedPortfolio ? (
+                  <ExpertStarRating score10={avgExpertScore10} size="sm" />
+                ) : (
+                  <ExpertStarRating
+                    score10={avgExpertScore10}
+                    size="sm"
+                    isAutomatedBenchmark
+                  />
+                )
               ) : (
                 <span className="font-semibold text-fg-secondary">-</span>
               )}
@@ -1126,6 +1161,10 @@ export default function ReverseRelatedItemsSection({
                                 <ExpertStarRating
                                   score10={expertScore10}
                                   size="sm"
+                                  isAutomatedBenchmark={
+                                    rel.item.expert_score_origin ===
+                                    'automated_benchmark'
+                                  }
                                 />
                               )}
                             </div>

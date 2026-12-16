@@ -7,6 +7,7 @@ import {
   resolveCompareStorageGb,
 } from '@/lib/compare-spec-extractors';
 import { resolveCanonicalItemTarget } from '@/lib/item-page';
+import { readExpertScoreOrigin } from '@/lib/expert-citations';
 import {
   formatListingPrice,
   formatPriceVnd,
@@ -3740,6 +3741,8 @@ export async function matchShoppingIntent(
       ratingStars5: candidate.ratingStars5,
     });
 
+    const expertScoreOrigin = readExpertScoreOrigin(candidate.master);
+
     appendItem(matchedItems, {
       masterProductId: candidate.id,
       slug: candidate.slug,
@@ -3758,6 +3761,7 @@ export async function matchShoppingIntent(
       buyerStars5: candidate.buyerStars5,
       reviewCount: candidate.reviewCount,
       expertStars5: candidate.expertStars5,
+      ...(expertScoreOrigin ? { expertScoreOrigin } : {}),
       merchantCount,
       platformCount: Math.max(platformCount, selectedOffer ? 1 : 0),
       bestOffer,

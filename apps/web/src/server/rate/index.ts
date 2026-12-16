@@ -93,6 +93,7 @@ import {
   getCategorySlugMap,
   getRateClient,
   normalizeMasterProductRow,
+  attachMasterProductsExpertScoreOrigins,
   RateDataUnavailableError,
   computeJReviewsWeight,
   filterAndSortMerchants,
@@ -640,9 +641,10 @@ async function _getHomeExpertMasterProducts(
     return [];
   }
   const categorySlugById = await categorySlugMapRead;
-  return (safeDenseArrayElements(data, safeLimit) as MasterProduct[]).map(
-    (row) => normalizeMasterProductRow(row, null, categorySlugById)
-  );
+  const normalized = (
+    safeDenseArrayElements(data, safeLimit) as MasterProduct[]
+  ).map((row) => normalizeMasterProductRow(row, null, categorySlugById));
+  return attachMasterProductsExpertScoreOrigins(normalized);
 }
 
 const _getCachedHomeExpertMasterProductsByLimit = cache((safeLimit: number) =>

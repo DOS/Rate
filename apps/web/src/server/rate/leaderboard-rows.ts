@@ -93,6 +93,7 @@ const PRODUCT_POLLUTION_GUARD_KEYS = [
   'total_reviews',
   'storage_gb',
   'screen_size_inch',
+  'expert_score_origin',
   'entity_type',
   'currency',
   'price_unit',
@@ -924,7 +925,12 @@ export function buildLeaderboardHubPreviews(
           ...(thumbnail ? { thumbnail } : {}),
           userScore5: entry.userScore5,
           ...(validExpertScore !== null
-            ? { expertScore10: validExpertScore }
+            ? {
+                expertScore10: validExpertScore,
+                ...(entry.expertScoreOrigin
+                  ? { expertScoreOrigin: entry.expertScoreOrigin }
+                  : {}),
+              }
             : {}),
           authenticCount: entry.authenticReviewCount,
           ...(priceText ? { priceText } : {}),

@@ -291,6 +291,12 @@ import {
 } from '@/lib/locale-format';
 import { localizeVariantLabel } from '@/lib/variant-label-locale';
 import { displayedScore5, expertScore10ToStars5 } from '@/lib/rating-display';
+import {
+  filterExternalExpertCitations,
+  mergeExpertScoreOrigins,
+  readExpertScoreOrigin,
+  resolveExpertScoreOrigin,
+} from '@/lib/expert-citations';
 import { catalogRowSlug } from '@/lib/item-directory';
 import { isParseableVersusPair } from '@/lib/item-compare';
 import StarRating from '@/components/elementary/StarRating';
@@ -1088,24 +1094,56 @@ export async function ProductDetailView({
   // items with 0 authentic buyer reviews (or non-positive buyer rating) fall
   // back to verified 5-star expert scores/citations (DOS/Rate#3870).
   const hasBuyerAggregateRating = displayUserRating > 0 && authenticCount > 0;
+  const totalCitationCount = Array.isArray(expertCitations)
+    ? expertCitations.length
+    : 0;
+  const expertScoreOrigin = mergeExpertScoreOrigins(
+    resolveExpertScoreOrigin(expertCitations),
+    readExpertScoreOrigin(product)
+  );
+  const isAutomatedBenchmarkOnly = expertScoreOrigin === 'automated_benchmark';
+  const externalExpertCitations =
+    filterExternalExpertCitations(expertCitations);
+  const externalExpertRating10 = (() => {
+    if (isAutomatedBenchmarkOnly) return null;
+    if (
+      expertScoreOrigin === 'mixed' ||
+      externalExpertCitations.length < totalCitationCount
+    ) {
+      if (externalExpertCitations.length === 0) return null;
+      let sum = 0;
+      for (const c of externalExpertCitations) {
+        sum += c.normalizedScore10;
+      }
+      return Number((sum / externalExpertCitations.length).toFixed(2));
+    }
+    return expertRating10;
+  })();
   const buyerJsonLdReviews = buildVerifiedReviewJsonLdNodes(
     Array.isArray(reviews) ? reviews : [],
     3
   );
-  const expertJsonLdReviews = hasBuyerAggregateRating
-    ? []
-    : buildExpertReviewJsonLdNodes(
-        expertCitations,
-        product.expert_review_summary,
-        expertRating10,
-        3
-      );
+  const expertJsonLdSummaryFallback =
+    externalExpertCitations.length > 0 ||
+    expertScoreOrigin === 'external_expert'
+      ? product.expert_review_summary
+      : null;
+  const expertJsonLdReviews =
+    hasBuyerAggregateRating || isAutomatedBenchmarkOnly
+      ? []
+      : buildExpertReviewJsonLdNodes(
+          externalExpertCitations,
+          expertJsonLdSummaryFallback,
+          externalExpertRating10,
+          3
+        );
   const jsonLdReviews = hasBuyerAggregateRating
     ? buyerJsonLdReviews
     : expertJsonLdReviews;
-  const expertJsonLdReviewCount =
-    expertCitations.length > 0
-      ? expertCitations.length
+  const expertJsonLdReviewCount = isAutomatedBenchmarkOnly
+    ? 0
+    : externalExpertCitations.length > 0
+      ? externalExpertCitations.length
       : expertJsonLdReviews.length;
   const aggregateRating = hasBuyerAggregateRating
     ? {
@@ -1115,10 +1153,12 @@ export async function ProductDetailView({
         bestRating: 5 as const,
         worstRating: 1 as const,
       }
-    : (buildExpertAggregateRatingJsonLd(
-        expertRating10,
-        expertJsonLdReviewCount
-      ) ?? null);
+    : isAutomatedBenchmarkOnly
+      ? null
+      : (buildExpertAggregateRatingJsonLd(
+          externalExpertRating10,
+          expertJsonLdReviewCount
+        ) ?? null);
   const entityJsonLdRatingValue = hasBuyerAggregateRating
     ? displayUserRating
     : (aggregateRating?.ratingValue ?? 0);
@@ -1575,6 +1615,8 @@ export async function ProductDetailView({
             modelKey={v.product.model_key}
             userScore5={displayUserRating}
             expertScore10={expertRating10}
+            isAutomatedBenchmark={isAutomatedBenchmarkOnly}
+            expertScoreOrigin={expertScoreOrigin}
             authenticReviews={authenticCount}
             minPriceVnd={v.stats.minPrice}
             currency={effectiveCurrency}
@@ -1632,6 +1674,8 @@ export async function ProductDetailView({
     priceUnit: effectivePriceUnit,
     userScore5: displayUserRating,
     expertScore10: expertRating10,
+    isAutomatedBenchmark: isAutomatedBenchmarkOnly,
+    expertScoreOrigin,
     authenticReviews: authenticCount,
     keySpecLine,
   };
@@ -2047,6 +2091,7 @@ export async function ProductDetailView({
     expertRating: resolveCompareExpertRating5(product),
     expertReviewSummary: product.expert_review_summary || null,
     expertCitations,
+    isAutomatedBenchmarkOnly,
     authenticReviewCount: authenticCount,
     ignoredReviewCount: ignoredCount,
     reviews: compactReviews,
@@ -2255,14 +2300,23 @@ export async function ProductDetailView({
                           <span className="inline-flex items-center gap-[5px]">
                             {expertRoleIcon}
                             <span className="sr-only">
-                              {t('expertScoreLabel')}:
+                              {t(
+                                isAutomatedBenchmarkOnly
+                                  ? 'automatedBenchmarkScoreLabel'
+                                  : 'expertScoreLabel'
+                              )}
+                              :
                             </span>
                             <StarRating
                               value={expertScore10ToStars5(expertRating10)}
                               count={expertReviewCount}
                               tone="expert"
                               size="sm"
-                              title={t('expertScoreHint')}
+                              title={t(
+                                isAutomatedBenchmarkOnly
+                                  ? 'automatedBenchmarkScoreHint'
+                                  : 'expertScoreHint'
+                              )}
                             />
                           </span>
                         )}
@@ -3297,14 +3351,22 @@ export async function ProductDetailView({
                     <div className="rate-pdv-score-grid-row is-expert">
                       <span className="rate-pdv-score-role rate-pdv-score-label is-expert">
                         {expertRoleIcon}
-                        {t('sidebarExpertRoleLabel')}
+                        {t(
+                          isAutomatedBenchmarkOnly
+                            ? 'sidebarAutomatedBenchmarkRoleLabel'
+                            : 'sidebarExpertRoleLabel'
+                        )}
                       </span>
                       <StarRating
                         value={expertScore10ToStars5(expertRating10)}
                         count={expertReviewCount}
                         tone="expert"
                         size="sm"
-                        title={t('expertScoreHint')}
+                        title={t(
+                          isAutomatedBenchmarkOnly
+                            ? 'automatedBenchmarkScoreHint'
+                            : 'expertScoreHint'
+                        )}
                         testId="pdv-expert-score"
                       />
                     </div>

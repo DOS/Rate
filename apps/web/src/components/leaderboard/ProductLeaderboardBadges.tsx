@@ -345,11 +345,13 @@ export function resolveBadgeCriterionLabel(
 interface ProductLeaderboardBadgesProps {
   badges: ProductLeaderboardBadgeInfo[];
   locale?: string;
+  isAutomatedBenchmark?: boolean;
 }
 
 export default async function ProductLeaderboardBadges({
   badges,
   locale,
+  isAutomatedBenchmark = false,
 }: ProductLeaderboardBadgesProps) {
   const validBadges = sanitizeLeaderboardBadges(badges);
   if (validBadges.length === 0) {
@@ -405,7 +407,9 @@ export default async function ProductLeaderboardBadges({
   const critLabels: Record<LeaderboardCriterionKey, string> = {
     combined: t('badgeCombined'),
     user: t('badgeUser'),
-    expert: t('badgeExpert'),
+    expert: isAutomatedBenchmark
+      ? t('critAutomatedBenchmark')
+      : t('badgeExpert'),
     screen: t('badgeScreen'),
     performance: t('badgePerformance'),
     camera: t('badgeCamera'),

@@ -3,6 +3,7 @@ import {
   isNonRetailCategoryOrEntity,
   productRatingScore5,
 } from '@/lib/rate-domain';
+import { readExpertScoreOrigin } from '@/lib/expert-citations';
 import type { MerchantOffer } from '@/lib/rate-api';
 import {
   getCachedCompareMasterProducts,
@@ -726,6 +727,11 @@ async function handleCompareGet(request: NextRequest): Promise<NextResponse> {
         itemRecord,
         'rating_score_5',
         normalizeFiniteOrNull(productRatingScore5(p))
+      );
+      setOwnProperty(
+        itemRecord,
+        'expert_score_origin',
+        readExpertScoreOrigin(p)
       );
       copySafeOwnProperties(itemRecord, {
         deal_radar: radarExportFields(radarSignal),

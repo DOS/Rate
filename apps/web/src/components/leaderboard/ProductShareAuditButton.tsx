@@ -36,6 +36,7 @@ import {
   isValidOgSlug,
   isValidOgVariantKey,
 } from '@/lib/og-truth-card-path';
+import type { ExpertScoreOrigin } from '@/lib/expert-citations';
 import {
   CONTROL_CHARS_RE,
   HAS_LONE_SURROGATE_RE,
@@ -52,6 +53,8 @@ interface ProductShareAuditButtonProps {
   readonly modelKey: string;
   readonly userScore5: number;
   readonly expertScore10: number | null;
+  readonly isAutomatedBenchmark?: boolean;
+  readonly expertScoreOrigin?: ExpertScoreOrigin | null;
   readonly authenticReviews: number;
   readonly minPriceVnd: number;
   readonly currency?: 'VND' | 'PCT';
@@ -223,6 +226,7 @@ export type ShareAuditMarkdownTranslatorKey =
   | 'shareAuditMdTitle'
   | 'shareAuditMdUserScore'
   | 'shareAuditMdExpertScore'
+  | 'shareAuditMdAutomatedBenchmarkScore'
   | 'shareAuditMdKeySpecs'
   | 'shareAuditMdMinPrice'
   | 'shareAuditMdRadar'
@@ -235,6 +239,7 @@ export function buildShareAuditMarkdown(params: {
   readonly modelKey: string;
   readonly userScore5: number;
   readonly expertScore10: number | null;
+  readonly isAutomatedBenchmark?: boolean;
   readonly authenticReviews: number;
   readonly minPriceVnd: number;
   readonly currency?: string | null;
@@ -311,10 +316,17 @@ export function buildShareAuditMarkdown(params: {
   const radarSignalLabel = rawRadarSignal
     ? radarLabel(rawRadarSignal, 0, locale)
     : '';
+  const isAutomatedBenchmark =
+    readSafeOwnProp(params, 'isAutomatedBenchmark') === true;
   const lines = [
     t('shareAuditMdTitle', { name: safeName, brand: safeBrand }),
     t('shareAuditMdUserScore', { score: userScoreStr }),
-    t('shareAuditMdExpertScore', { score: expertScoreStr }),
+    t(
+      isAutomatedBenchmark
+        ? 'shareAuditMdAutomatedBenchmarkScore'
+        : 'shareAuditMdExpertScore',
+      { score: expertScoreStr }
+    ),
     ...(safeKeySpecLine
       ? [t('shareAuditMdKeySpecs', { specs: safeKeySpecLine })]
       : []),
@@ -401,6 +413,8 @@ export default function ProductShareAuditButton({
   modelKey,
   userScore5,
   expertScore10,
+  isAutomatedBenchmark = false,
+  expertScoreOrigin,
   authenticReviews,
   minPriceVnd,
   currency,
@@ -466,6 +480,7 @@ export default function ProductShareAuditButton({
         modelKey,
         userScore5,
         expertScore10,
+        isAutomatedBenchmark,
         authenticReviews,
         minPriceVnd,
         currency,
@@ -522,7 +537,11 @@ export default function ProductShareAuditButton({
         t('shareAuditCsvColBrand'),
         t('shareAuditCsvColModelKey'),
         t('shareAuditCsvColUserScore'),
-        t('shareAuditCsvColExpertScore'),
+        t(
+          isAutomatedBenchmark
+            ? 'shareAuditCsvColAutomatedBenchmarkScore'
+            : 'shareAuditCsvColExpertScore'
+        ),
         t('shareAuditCsvColAuthenticReviews'),
         t('shareAuditCsvColMinPrice'),
         t('shareAuditCsvColOfferCount'),
@@ -576,6 +595,16 @@ export default function ProductShareAuditButton({
           modelKey: safeModelKey,
           userScore5: safeUserScore5 > 0 ? safeUserScore5 : null,
           expertScore10: safeExpertScore10,
+          expertScoreOrigin:
+            safeExpertScore10 === null
+              ? null
+              : expertScoreOrigin === 'external_expert' ||
+                  expertScoreOrigin === 'automated_benchmark' ||
+                  expertScoreOrigin === 'mixed'
+                ? expertScoreOrigin
+                : isAutomatedBenchmark
+                  ? 'automated_benchmark'
+                  : 'external_expert',
           authenticReviews: safeAuthenticReviews,
           currency: currency ?? 'VND',
           minPrice: safeMinPriceVnd,

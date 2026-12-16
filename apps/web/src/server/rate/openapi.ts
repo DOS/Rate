@@ -250,6 +250,13 @@ const DISPLAY_NAME_SCHEMA = {
     'Localized human-readable product title for the requested `?locale=` (`vi`, `en`, or `cs`, defaulting to `vi`). Raw `name` stays unchanged.',
 } as const;
 
+const EXPERT_SCORE_ORIGIN_SCHEMA = {
+  type: ['string', 'null'],
+  enum: ['external_expert', 'automated_benchmark', 'mixed', null],
+  description:
+    'Provenance of the stored expert score: `external_expert` for independent publications, labs, or external regulators, `automated_benchmark` when derived solely from first-party Rate.vn telemetry benchmarks (`source_kind = "public_telemetry"` on `rate.vn`), `mixed` when both external expert sources and Rate.vn automated benchmarks exist, or `null` when absent.',
+} as const;
+
 const LOCALIZED_DISPLAY_NAMES_MAP_SCHEMA = {
   type: 'object',
   description:
@@ -386,6 +393,7 @@ const LEADERBOARD_ENTRY = {
     name: { type: 'string' },
     display_name: DISPLAY_NAME_SCHEMA,
     rating_score_5: RATING_SCORE_5,
+    expert_score_origin: EXPERT_SCORE_ORIGIN_SCHEMA,
     criteria_scores: CRITERIA_SCORES,
     category_criteria_scores: CATEGORY_CRITERIA_SCORES,
     category_criteria_keys: {
@@ -1088,12 +1096,13 @@ function buildBaseRateOpenApiSpec(
                       expert_score_10: {
                         type: ['number', 'null'],
                         description:
-                          'Independent expert score on a 0-10 scale (null when no expert evaluation exists).',
+                          'Stored expert or automated-benchmark score on a 0-10 storage scale (null when no evaluation exists; UI surfaces render on the 5-star scale).',
                       },
+                      expert_score_origin: EXPERT_SCORE_ORIGIN_SCHEMA,
                       expert_citations: {
                         type: 'array',
                         description:
-                          'Published external expert review citations backing the expert score (source metadata, raw score, normalized score, and outbound review link).',
+                          'Published citations backing the score (external expert reviews or first-party Rate.vn automated benchmarks flagged with `is_automated_benchmark: true` and linking to `/methodology#automated-benchmark`).',
                         items: {
                           $ref: '#/components/schemas/ExpertCitation',
                         },
@@ -1333,7 +1342,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Render a clean, bounded Markdown view for negotiable public Rate.vn routes',
           description:
-            'Renders a token-efficient Markdown representation (`text/markdown; charset=utf-8`) for negotiable public Rate.vn routes (`/`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, `/{category}/{slug}`), backed strictly by cached server loaders and static locale catalogs. Also served transparently via `Accept: text/markdown` content negotiation in the proxy, including agent-friendly HTTP 404 Markdown responses for nonexistent paths.',
+            'Renders a token-efficient Markdown representation (`text/markdown; charset=utf-8`) for negotiable public Rate.vn routes (`/`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/methodology`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, `/{category}/{slug}`), backed strictly by cached server loaders and static locale catalogs. Also served transparently via `Accept: text/markdown` content negotiation in the proxy, including agent-friendly HTTP 404 Markdown responses for nonexistent paths.',
           tags: ['Products & Specs'],
           parameters: [
             {
@@ -1341,7 +1350,7 @@ function buildBaseRateOpenApiSpec(
               in: 'query',
               required: true,
               description:
-                'Canonical public Rate.vn route path to render (e.g. `/`, `/businesses`, `/businesses/cellphones-com-vn`, `/deals`, `/inspect`, `/compare`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/smartphones/apple-iphone-16-pro-max-256gb`, `/merchants/anker.vn`, `/compare/iphone-16-vs-galaxy-s25`).',
+                'Canonical public Rate.vn route path to render (e.g. `/`, `/businesses`, `/businesses/cellphones-com-vn`, `/deals`, `/inspect`, `/compare`, `/developers`, `/methodology`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/smartphones/apple-iphone-16-pro-max-256gb`, `/merchants/anker.vn`, `/compare/iphone-16-vs-galaxy-s25`).',
               schema: { type: 'string', maxLength: 512 },
             },
             {
@@ -1591,6 +1600,7 @@ function buildBaseRateOpenApiSpec(
                         display_name: DISPLAY_NAME_SCHEMA,
                         canonical_href: { type: 'string' },
                         rating_score_5: RATING_SCORE_5,
+                        expert_score_origin: EXPERT_SCORE_ORIGIN_SCHEMA,
                         deal_radar: RADAR_REF,
                         sale_state: {
                           $ref: '#/components/schemas/ProductSaleState',
@@ -1859,6 +1869,7 @@ function buildBaseRateOpenApiSpec(
                       rating_score_5: RATING_SCORE_5,
                       overall_score_5: VERSUS_OVERALL_SCORE_5,
                       overall_score_source: VERSUS_OVERALL_SCORE_SOURCE,
+                      expert_score_origin: EXPERT_SCORE_ORIGIN_SCHEMA,
                       criteria_scores: CRITERIA_SCORES,
                       category_criteria_scores: CATEGORY_CRITERIA_SCORES,
                       deal_radar: RADAR_REF,
@@ -1875,6 +1886,7 @@ function buildBaseRateOpenApiSpec(
                       rating_score_5: RATING_SCORE_5,
                       overall_score_5: VERSUS_OVERALL_SCORE_5,
                       overall_score_source: VERSUS_OVERALL_SCORE_SOURCE,
+                      expert_score_origin: EXPERT_SCORE_ORIGIN_SCHEMA,
                       criteria_scores: CRITERIA_SCORES,
                       category_criteria_scores: CATEGORY_CRITERIA_SCORES,
                       deal_radar: RADAR_REF,
@@ -7964,6 +7976,11 @@ function buildBaseRateOpenApiSpec(
                 'public_telemetry',
               ],
             },
+            is_automated_benchmark: {
+              type: 'boolean',
+              description:
+                'True when this citation originates from a first-party Rate.vn automated benchmark (`source_kind = "public_telemetry"` on `rate.vn`), in which case `source_url` links to `https://rate.vn/methodology#automated-benchmark`.',
+            },
             source_url: { type: 'string', format: 'uri' },
             raw_score: { type: 'number', example: 8.2 },
             raw_scale_max: { type: 'number', example: 10 },
@@ -8984,6 +9001,7 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
         description:
           'Stored expert rating on a 0-10 scale (`null` when absent). UI surfaces display 5-star ratings.',
       },
+      expert_score_origin: EXPERT_SCORE_ORIGIN_SCHEMA,
       expert_source_count: { type: 'integer', minimum: 0 },
       address: { type: ['string', 'null'] },
       province_code: { type: ['string', 'null'] },
@@ -9342,7 +9360,13 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
         minimum: 0,
         maximum: 5,
         description:
-          'Expert consensus rating converted to 5-star scale (`0..5`).',
+          'Expert consensus or automated benchmark rating converted to 5-star scale (`0..5`).',
+      },
+      expertScoreOrigin: {
+        type: ['string', 'null'],
+        enum: ['external_expert', 'automated_benchmark', 'mixed', null],
+        description:
+          'Provenance of `expertStars5` (`external_expert`, `automated_benchmark` for Rate.vn first-party telemetry benchmarks, or `mixed`).',
       },
       merchantCount: { type: 'integer', minimum: 0 },
       platformCount: { type: 'integer', minimum: 0 },

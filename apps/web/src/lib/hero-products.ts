@@ -794,6 +794,13 @@ export function withDealRow<T extends MasterProduct>(p: T): T {
   const userRatingWeighted = ownProp(record, 'user_rating_weighted');
   const authenticReviews = ownProp(record, 'authentic_review_count');
   const expertRating = ownProp(record, 'expert_rating');
+  const rawExpertOrigin = ownProp(record, 'expert_score_origin');
+  const expertScoreOrigin =
+    rawExpertOrigin === 'external_expert' ||
+    rawExpertOrigin === 'automated_benchmark' ||
+    rawExpertOrigin === 'mixed'
+      ? rawExpertOrigin
+      : undefined;
   const expertCriteriaScores = copyNonEmptyOwnRecord(
     ownProp(record, 'expert_criteria_scores')
   );
@@ -839,6 +846,9 @@ export function withDealRow<T extends MasterProduct>(p: T): T {
       ? { authentic_review_count: authenticReviews }
       : {}),
     ...(expertRating !== undefined ? { expert_rating: expertRating } : {}),
+    ...(expertScoreOrigin !== undefined
+      ? { expert_score_origin: expertScoreOrigin }
+      : {}),
     ...(expertCriteriaScores
       ? { expert_criteria_scores: expertCriteriaScores }
       : {}),

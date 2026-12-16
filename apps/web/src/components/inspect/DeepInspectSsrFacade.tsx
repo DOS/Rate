@@ -18,6 +18,7 @@ import {
 import { CatalogUiIcon } from '@/components/elementary/CatalogUiIcon';
 import ContentText from '@/components/elementary/ContentText';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
+import { isRecordAutomatedBenchmarkOnly } from '@/lib/expert-citations';
 import SpecText from '@/components/elementary/SpecText';
 import StarRating from '@/components/elementary/StarRating';
 import { StoreLogoIcon } from '@/components/elementary/StoreBadge';
@@ -2164,7 +2165,10 @@ export default function DeepInspectSsrFacade({
                       <ExpertStarRating
                         score10={masterExpertRating10}
                         size="sm"
-                        emptyLabel={`${t('expertLabel')} ${t('expertNoScore')}`}
+                        isAutomatedBenchmark={isRecordAutomatedBenchmarkOnly(
+                          master
+                        )}
+                        emptyLabel={`${t(isRecordAutomatedBenchmarkOnly(master) ? 'automatedBenchmarkLabel' : 'expertLabel')} ${t('expertNoScore')}`}
                       />
                       {!suppressRetailPriceVerdict && (
                         <RadarBadge signal={radarSignal} />

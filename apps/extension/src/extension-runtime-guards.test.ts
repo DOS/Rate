@@ -3328,6 +3328,57 @@ function testTrustPillViewGuards(): void {
   );
   assert.equal(/\/\s*10\b/i.test(hostileHtml), false);
   assert.ok(hostileHtml.includes('data-pill-expert-stars="4.3"'));
+
+  // 6. Automated benchmark score origin uses distinct label in Trust Pill & Side Panel (#4170)
+  const autoLookup = {
+    matchStatus: 'canonical_model',
+    isAccessoryOrPart: false,
+    priceAssessment: {
+      verdict: 'fair_market_price',
+      badgeLabel: 'Fair market price',
+      explanation: 'Aligned with median.',
+      cheaperOfferCount: 0,
+      maxSavingsAmount: 0,
+      marketMinPrice: 12_990_000,
+    },
+    masterProduct: {
+      rating_score_5: null,
+      expert_rating: 7.6,
+      expert_score_origin: 'automated_benchmark',
+    },
+    reviewSummary: null,
+    radarSignal: null,
+  } as unknown as ExtensionLookupData;
+  const autoPillModel = buildTrustPillViewModel(autoLookup, 'en');
+  assert.ok(autoPillModel);
+  assert.equal(autoPillModel.isAutomatedBenchmark, true);
+  assert.equal(autoPillModel.expertLabel, t('pillAutomatedBenchmarkLabel'));
+  assert.notEqual(autoPillModel.expertLabel, t('pillExpertLabel'));
+
+  const autoPillHtml = renderTrustPillShadowHtml(autoLookup, 'en');
+  assert.ok(autoPillHtml.includes('data-score-origin="automated_benchmark"'));
+  assert.ok(autoPillHtml.includes(t('pillAutomatedBenchmarkLabel')));
+
+  const autoReviewCardHtml = renderReviewCardHtml(
+    null,
+    {
+      rating_score_5: null,
+      rating_score: null,
+      user_rating_weighted: 0,
+      average_rating: 0,
+      expert_rating: 7.6,
+      expert_score_origin: 'automated_benchmark',
+    },
+    'en'
+  );
+  assert.ok(
+    autoReviewCardHtml.includes('data-score-origin="automated_benchmark"')
+  );
+  assert.ok(autoReviewCardHtml.includes(t('reviewAutomatedBenchmarkLabel')));
+  assert.equal(
+    autoReviewCardHtml.includes(`>${t('reviewExpertLabel')}<`),
+    false
+  );
 }
 
 async function main(): Promise<void> {

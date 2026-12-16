@@ -24,6 +24,7 @@ export interface CompareStickyHeaderItem {
   readonly userRating: number | null;
   readonly reviewCount: number;
   readonly expertRating10: number | null;
+  readonly isAutomatedBenchmark?: boolean;
 }
 
 export interface CompareStickyHeaderProps {
@@ -150,6 +151,9 @@ export default function CompareStickyHeader({
                         score10={item.expertRating10}
                         size="sm"
                         variant="single"
+                        isAutomatedBenchmark={
+                          item.isAutomatedBenchmark === true
+                        }
                       />
                     )}
                   </div>

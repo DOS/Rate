@@ -330,6 +330,7 @@ export interface ProductTruthCardData {
   readonly sellerCount: number;
   readonly userScore5: number;
   readonly expertScore10: number | null;
+  readonly isAutomatedBenchmark?: boolean;
   readonly authenticReviews: number;
   readonly filteredReviews: number;
   readonly radarKind: ProductTruthRadarBadgeKind;
@@ -353,6 +354,7 @@ interface VersusTruthCardSide {
   readonly criterionWins: number;
   readonly authenticReviews?: number;
   readonly expertScore10?: number | null;
+  readonly isAutomatedBenchmark?: boolean;
 }
 
 export interface VersusTruthCardData {
@@ -908,7 +910,7 @@ function OgStarRating(params: {
   readonly prefix?: string;
   readonly suffix?: string;
 }) {
-  const safePrefix = params.prefix ? sanitizeOgCardText(params.prefix, 24) : '';
+  const safePrefix = params.prefix ? sanitizeOgCardText(params.prefix, 36) : '';
   const safeScore = sanitizeOgCardText(params.score, 16);
   const safeSuffix = params.suffix ? sanitizeOgCardText(params.suffix, 24) : '';
   if (!safeScore) return null;
@@ -974,7 +976,9 @@ interface OgCopyDict {
   readonly unpricedEntityBoxLabel: string;
   readonly unpricedEntityValue: string;
   readonly nonRetailCommunityFocusLine: string;
+  readonly nonRetailAutomatedFocusLine: string;
   readonly orgTrustBoxLabel: string;
+  readonly orgAutomatedTrustBoxLabel: string;
   readonly orgReviewSplitLine: (
     authenticCount: string,
     filteredCount: string,
@@ -988,6 +992,7 @@ interface OgCopyDict {
   readonly bayesianNote: string;
   readonly unratedPill: string;
   readonly expertLabel: string;
+  readonly automatedBenchmarkLabel: string;
   readonly authenticPctPill: (pct: number, count: string) => string;
   readonly collectingReviewsPill: string;
   readonly zeroTrapsPill: string;
@@ -1120,7 +1125,10 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
     unpricedEntityBoxLabel: 'THÔNG TIN ĐÁNH GIÁ & GIÁ THAM KHẢO',
     unpricedEntityValue: 'Chưa niêm yết giá',
     nonRetailCommunityFocusLine: 'Tập trung đánh giá thực tế từ cộng đồng',
+    nonRetailAutomatedFocusLine:
+      'Tập trung đánh giá cộng đồng & benchmark tự động',
     orgTrustBoxLabel: 'ĐIỂM UY TÍN TỔNG HỢP (THANG 5 SAO)',
+    orgAutomatedTrustBoxLabel: 'ĐIỂM UY TÍN TỔNG HỢP (THANG 5 SAO)',
     orgReviewSplitLine: (authenticCount, filteredCount, authenticPct) =>
       `${authenticCount} đánh giá thật · ${filteredCount} đã lọc (${authenticPct}% tin cậy)`,
     filteredNoisePill: (count) => `Đã lọc ${count} đánh giá nhiễu`,
@@ -1135,6 +1143,7 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
     bayesianNote: '(Bayes)',
     unratedPill: 'Chưa đủ đánh giá',
     expertLabel: 'Chuyên gia',
+    automatedBenchmarkLabel: 'Điểm benchmark tự động',
     authenticPctPill: (pct, count) =>
       `${pct}% đánh giá thật (${count} mẫu 6 trục v2)`,
     collectingReviewsPill: 'Đang lọc đánh giá thật (6 trục v2)',
@@ -1231,7 +1240,10 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
     unpricedEntityBoxLabel: 'COMMUNITY RATING & REFERENCE INFO',
     unpricedEntityValue: 'Reference price not listed',
     nonRetailCommunityFocusLine: 'Community & expert audit active',
+    nonRetailAutomatedFocusLine: 'Community & automated benchmark active',
     orgTrustBoxLabel: 'COMMUNITY & EXPERT TRUST RATING (5-STAR SCALE)',
+    orgAutomatedTrustBoxLabel:
+      'COMMUNITY & AUTOMATED BENCHMARK RATING (5-STAR SCALE)',
     orgReviewSplitLine: (authenticCount, filteredCount, authenticPct) =>
       `${authenticCount} authentic · ${filteredCount} filtered (${authenticPct}% genuine)`,
     filteredNoisePill: (count) => `${count} noisy reviews filtered`,
@@ -1246,6 +1258,7 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
     bayesianNote: '(Bayes)',
     unratedPill: 'Not enough ratings yet',
     expertLabel: 'Expert',
+    automatedBenchmarkLabel: 'Automated benchmark score',
     authenticPctPill: (pct, count) =>
       `${pct}% genuine reviews (${count} v2 6-axis)`,
     collectingReviewsPill: 'AI 6-axis review filter active',
@@ -1343,7 +1356,10 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
     unpricedEntityBoxLabel: 'HODNOCENÍ A REFERENČNÍ ÚDAJE',
     unpricedEntityValue: 'Referenční cena neuvedena',
     nonRetailCommunityFocusLine: 'Aktivní hodnocení komunity a expertů',
+    nonRetailAutomatedFocusLine:
+      'Aktivní hodnocení komunity a automatický benchmark',
     orgTrustBoxLabel: 'HODNOCENÍ DŮVĚRYHODNOSTI (5HVĚZDIČKOVÁ ŠKÁLA)',
+    orgAutomatedTrustBoxLabel: 'HODNOCENÍ DŮVĚRYHODNOSTI (5HVĚZDIČKOVÁ ŠKÁLA)',
     orgReviewSplitLine: (authenticCount, filteredCount, authenticPct) =>
       `${authenticCount} pravých · ${filteredCount} vyfiltrováno (${authenticPct} %)`,
     filteredNoisePill: (count) => `${count} šumových recenzí odfiltrováno`,
@@ -1358,6 +1374,7 @@ const OG_COPY: Record<OgTruthCardLocale, OgCopyDict> = {
     bayesianNote: '(Bayes)',
     unratedPill: 'Zatím málo hodnocení',
     expertLabel: 'Experti',
+    automatedBenchmarkLabel: 'Automatické benchmarkové skóre',
     authenticPctPill: (pct, count) =>
       `${pct} % pravých recenzí (${count} 6osých v2)`,
     collectingReviewsPill: 'Aktivní 6osý filtr falešných recenzí',
@@ -1735,7 +1752,9 @@ function renderProductCardElement(
       : '';
 
   const heroBoxLabel = isOrganization
-    ? copy.orgTrustBoxLabel
+    ? data.isAutomatedBenchmark
+      ? copy.orgAutomatedTrustBoxLabel
+      : copy.orgTrustBoxLabel
     : isNonRetail
       ? minPrice > 0
         ? productCurrency === 'PCT'
@@ -1757,8 +1776,14 @@ function renderProductCardElement(
   const heroBoxSecondary = isOrganization
     ? reviewSplitLine || copy.collectingReviewsPill
     : isNonRetail && minPrice <= 0
-      ? reviewSplitLine || copy.nonRetailCommunityFocusLine
+      ? reviewSplitLine ||
+        (data.isAutomatedBenchmark
+          ? copy.nonRetailAutomatedFocusLine
+          : copy.nonRetailCommunityFocusLine)
       : spreadText;
+  const expertRatingPrefix = data.isAutomatedBenchmark
+    ? copy.automatedBenchmarkLabel
+    : copy.expertLabel;
 
   const suppressRetailTrapPill =
     isOrganization || (isNonRetail && minPrice <= 0 && !data.hasFakeSaleTrap);
@@ -1901,7 +1926,7 @@ function renderProductCardElement(
                 />
               ) : isOrganization && expertScoreStr ? (
                 <OgStarRating
-                  prefix={copy.expertLabel}
+                  prefix={expertRatingPrefix}
                   score={expertScoreStr}
                   iconSize={isPortrait ? 48 : 40}
                   gap={isPortrait ? 14 : 12}
@@ -1969,7 +1994,7 @@ function renderProductCardElement(
                   {sanitizeOgCardText('·', 4)}
                 </div>
                 <OgStarRating
-                  prefix={copy.expertLabel}
+                  prefix={expertRatingPrefix}
                   score={expertScoreStr}
                   iconSize={isPortrait ? 20 : 16}
                   gap={isPortrait ? 8 : 6}
@@ -2270,7 +2295,11 @@ function renderVersusSideBox(params: {
           >
             {leftExpertScore ? (
               <OgStarRating
-                prefix={copy.expertLabel}
+                prefix={
+                  params.side.isAutomatedBenchmark
+                    ? copy.automatedBenchmarkLabel
+                    : copy.expertLabel
+                }
                 score={leftExpertScore}
                 iconSize={17}
                 gap={6}

@@ -274,6 +274,8 @@ export function LazyProductShareAuditButton({
   modelKey,
   userScore5,
   expertScore10,
+  isAutomatedBenchmark = false,
+  expertScoreOrigin,
   authenticReviews,
   minPriceVnd,
   currency,
@@ -345,6 +347,7 @@ export function LazyProductShareAuditButton({
         modelKey,
         userScore5,
         expertScore10,
+        isAutomatedBenchmark,
         authenticReviews,
         minPriceVnd,
         currency,
@@ -427,7 +430,11 @@ export function LazyProductShareAuditButton({
         t('shareAuditCsvColBrand'),
         t('shareAuditCsvColModelKey'),
         t('shareAuditCsvColUserScore'),
-        t('shareAuditCsvColExpertScore'),
+        t(
+          isAutomatedBenchmark
+            ? 'shareAuditCsvColAutomatedBenchmarkScore'
+            : 'shareAuditCsvColExpertScore'
+        ),
         t('shareAuditCsvColAuthenticReviews'),
         t('shareAuditCsvColMinPrice'),
         t('shareAuditCsvColOfferCount'),
@@ -499,6 +506,16 @@ export function LazyProductShareAuditButton({
           modelKey: safeModelKey,
           userScore5: safeUserScore5 > 0 ? safeUserScore5 : null,
           expertScore10: safeExpertScore10,
+          expertScoreOrigin:
+            safeExpertScore10 === null
+              ? null
+              : expertScoreOrigin === 'external_expert' ||
+                  expertScoreOrigin === 'automated_benchmark' ||
+                  expertScoreOrigin === 'mixed'
+                ? expertScoreOrigin
+                : isAutomatedBenchmark
+                  ? 'automated_benchmark'
+                  : 'external_expert',
           authenticReviews: safeAuthenticReviews,
           currency: currency ?? 'VND',
           minPrice: safeMinPriceVnd,

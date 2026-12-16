@@ -17,7 +17,15 @@ import {
   type ReverseItemRelationStats,
 } from '@repo/shared-data/rules';
 import { createLogger } from './logger';
-import { getRateClient, RateDataUnavailableError } from './rate-api';
+import {
+  getRateClient,
+  RateDataUnavailableError,
+  resolveExpertScoreOriginsBatch,
+} from './rate-api';
+import {
+  readExpertScoreOrigin,
+  type ExpertScoreOrigin,
+} from './expert-citations';
 
 const log = createLogger('lib.item-relations');
 
@@ -438,6 +446,9 @@ function normalizeTargetSummary(raw: unknown): RelatedItemTargetSummary | null {
     sanitizeRelationCategorySlug(ownProp(raw, 'category_slug')) || null;
   const categoryName = cleanText(ownProp(raw, 'category_name'), 120) || null;
   const thumbnail = sanitizeRelationSourceUrl(ownProp(raw, 'thumbnail'));
+  const expertRating = parseOptionalRating(ownProp(raw, 'expert_rating'));
+  const expertScoreOrigin =
+    expertRating !== null ? readExpertScoreOrigin(raw) : null;
   return {
     id,
     item_key: itemKey,
@@ -448,7 +459,8 @@ function normalizeTargetSummary(raw: unknown): RelatedItemTargetSummary | null {
     category_name: categoryName,
     entity_type: parseEntityType(ownProp(raw, 'entity_type')),
     thumbnail,
-    expert_rating: parseOptionalRating(ownProp(raw, 'expert_rating')),
+    expert_rating: expertRating,
+    ...(expertScoreOrigin ? { expert_score_origin: expertScoreOrigin } : {}),
     user_rating_weighted: parseOptionalRating(
       ownProp(raw, 'user_rating_weighted')
     ),
@@ -611,6 +623,11 @@ export function normalizeItemRelationsPayload(
       ownProp(entry, 'relation_count'),
       itemCount
     );
+    const avgExpertRating = parseOptionalRating(
+      ownProp(entry, 'avg_expert_rating')
+    );
+    const statExpertOrigin =
+      avgExpertRating !== null ? readExpertScoreOrigin(entry) : null;
     appendItem(reverseStats, {
       relation_type: relType,
       reverse_label_vi:
@@ -625,9 +642,8 @@ export function normalizeItemRelationsPayload(
       ),
       item_count: itemCount,
       relation_count: relationCount > 0 ? relationCount : itemCount,
-      avg_expert_rating: parseOptionalRating(
-        ownProp(entry, 'avg_expert_rating')
-      ),
+      avg_expert_rating: avgExpertRating,
+      ...(statExpertOrigin ? { expert_score_origin: statExpertOrigin } : {}),
       avg_user_rating: parseOptionalRating(ownProp(entry, 'avg_user_rating')),
       total_authentic_reviews: parseNonNegativeInt(
         ownProp(entry, 'total_authentic_reviews'),
@@ -680,13 +696,21 @@ export function normalizeCategoryRelationFacets(
         continue;
       }
       seenTargets.add(itemId);
+      const targetExpertRating = parseOptionalRating(
+        ownProp(tRaw, 'expert_rating')
+      );
+      const targetExpertOrigin =
+        targetExpertRating !== null ? readExpertScoreOrigin(tRaw) : null;
       appendItem(targets, {
         item_id: itemId,
         slug,
         name,
         category_slug:
           sanitizeRelationCategorySlug(ownProp(tRaw, 'category_slug')) || null,
-        expert_rating: parseOptionalRating(ownProp(tRaw, 'expert_rating')),
+        expert_rating: targetExpertRating,
+        ...(targetExpertOrigin
+          ? { expert_score_origin: targetExpertOrigin }
+          : {}),
         rating_score: parseOptionalRating(ownProp(tRaw, 'rating_score')),
         count,
       });
@@ -820,7 +844,85 @@ async function getItemRelations(itemId: string): Promise<ItemRelationsPayload> {
     );
   }
 
-  return normalizeItemRelationsPayload(data);
+  const normalized = normalizeItemRelationsPayload(data);
+  const scoredItemIds = new Set<string>();
+  for (const rel of normalized.forward) {
+    if (
+      rel.item.expert_rating !== null &&
+      rel.item.expert_rating > 0 &&
+      !rel.item.expert_score_origin
+    ) {
+      scoredItemIds.add(rel.item.id);
+    }
+  }
+  for (const rel of normalized.reverse) {
+    if (
+      rel.item.expert_rating !== null &&
+      rel.item.expert_rating > 0 &&
+      !rel.item.expert_score_origin
+    ) {
+      scoredItemIds.add(rel.item.id);
+    }
+  }
+  if (scoredItemIds.size === 0) {
+    return normalized;
+  }
+
+  const { byItemId } = await resolveExpertScoreOriginsBatch({
+    itemIds: Array.from(scoredItemIds),
+  });
+  if (byItemId.size === 0) {
+    return normalized;
+  }
+
+  const forward = normalized.forward.map((rel) => {
+    if (rel.item.expert_rating === null || rel.item.expert_score_origin) {
+      return rel;
+    }
+    const origin = byItemId.get(rel.item.id);
+    return origin
+      ? { ...rel, item: { ...rel.item, expert_score_origin: origin } }
+      : rel;
+  });
+
+  const reverse = normalized.reverse.map((rel) => {
+    if (rel.item.expert_rating === null || rel.item.expert_score_origin) {
+      return rel;
+    }
+    const origin = byItemId.get(rel.item.id);
+    return origin
+      ? { ...rel, item: { ...rel.item, expert_score_origin: origin } }
+      : rel;
+  });
+
+  const originsByRelType = new Map<RelationTypeCode, ExpertScoreOrigin>();
+  for (const rel of reverse) {
+    if (rel.item.expert_rating === null || rel.item.expert_rating <= 0) {
+      continue;
+    }
+    const origin = rel.item.expert_score_origin;
+    if (!origin) continue;
+    const prev = originsByRelType.get(rel.relation_type);
+    if (!prev) {
+      originsByRelType.set(rel.relation_type, origin);
+    } else if (prev !== origin) {
+      originsByRelType.set(rel.relation_type, 'mixed');
+    }
+  }
+
+  const reverseStats = normalized.reverse_stats.map((stat) => {
+    if (stat.avg_expert_rating === null || stat.expert_score_origin) {
+      return stat;
+    }
+    const aggOrigin = originsByRelType.get(stat.relation_type);
+    return aggOrigin ? { ...stat, expert_score_origin: aggOrigin } : stat;
+  });
+
+  return {
+    forward,
+    reverse,
+    reverse_stats: reverseStats,
+  };
 }
 
 /**
@@ -855,7 +957,40 @@ async function getCategoryRelationFacets(
     );
   }
 
-  return normalizeCategoryRelationFacets(data);
+  const facets = normalizeCategoryRelationFacets(data);
+  const scoredTargetIds: string[] = [];
+  for (const facet of facets) {
+    for (const target of facet.targets) {
+      if (
+        target.expert_rating !== null &&
+        target.expert_rating > 0 &&
+        !target.expert_score_origin
+      ) {
+        scoredTargetIds.push(target.item_id);
+      }
+    }
+  }
+  if (scoredTargetIds.length === 0) {
+    return facets;
+  }
+
+  const { byItemId } = await resolveExpertScoreOriginsBatch({
+    itemIds: scoredTargetIds,
+  });
+  if (byItemId.size === 0) {
+    return facets;
+  }
+
+  return facets.map((facet) => ({
+    ...facet,
+    targets: facet.targets.map((target) => {
+      if (target.expert_rating === null || target.expert_score_origin) {
+        return target;
+      }
+      const origin = byItemId.get(target.item_id);
+      return origin ? { ...target, expert_score_origin: origin } : target;
+    }),
+  }));
 }
 
 /**

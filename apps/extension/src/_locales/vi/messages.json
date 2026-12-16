@@ -171,11 +171,22 @@
   "reviewExpertLabel": {
     "message": "Chuyên gia"
   },
+  "reviewAutomatedBenchmarkLabel": {
+    "message": "Điểm benchmark tự động"
+  },
   "reviewExpertUnrated": {
     "message": "Chưa có đánh giá"
   },
   "reviewExpertAria": {
     "message": "Chuyên gia: $VALUE$ trên 5 sao",
+    "placeholders": {
+      "value": {
+        "content": "$1"
+      }
+    }
+  },
+  "reviewAutomatedBenchmarkAria": {
+    "message": "Điểm benchmark tự động: $VALUE$ trên 5 sao",
     "placeholders": {
       "value": {
         "content": "$1"
@@ -296,6 +307,9 @@
   },
   "pillExpertLabel": {
     "message": "Chuyên gia"
+  },
+  "pillAutomatedBenchmarkLabel": {
+    "message": "Điểm benchmark tự động"
   },
   "pillDismissAria": {
     "message": "Ẩn thanh Rate.vn cho sản phẩm này"

@@ -75,6 +75,7 @@ function row(over: Record<string, unknown>): ItemCatalogRow {
     variant_key: '128gb',
     sort_order: null,
     expert_source_count: 3,
+    expert_score_origin: 'external_expert',
     item_slug: 'apple-iphone-16',
     item_variants: [
       {
@@ -198,6 +199,7 @@ const payload = {
 } as unknown as CrossPlatformDealRadarResponse;
 
 delete (rows[2] as { item_slug?: string }).item_slug;
+delete (rows[2] as { expert_score_origin?: string }).expert_score_origin;
 const slugs = rows.map((r) => r.slug);
 
 function run(
@@ -308,7 +310,8 @@ function main() {
     'a row keeps exactly the toolbar fields'
   );
   assert.ok(
-    !('item_slug' in (slimRows[2] ?? {})),
+    !('item_slug' in (slimRows[2] ?? {})) &&
+      !('expert_score_origin' in (slimRows[2] ?? {})),
     'an absent field stays absent'
   );
 

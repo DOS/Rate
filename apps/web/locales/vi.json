@@ -595,7 +595,13 @@
     "catHospitalsClinics": "Bệnh viện & phòng khám",
     "catHospitalsClinicsUnit": "cơ sở y tế",
     "catSchools": "Trường học",
-    "catSchoolsUnit": "trường học"
+    "catSchoolsUnit": "trường học",
+    "overallSourceAutomatedBenchmarkBadge": "Từ benchmark tự động/tiêu chí",
+    "overallSourceAutomatedBenchmarkNote": "{name} chưa có đánh giá của người mua, nên số sao là điểm tổng hợp từ điểm benchmark tự động và/hoặc điểm tiêu chí, không phải từ người mua hay chuyên gia.",
+    "versusVerdictAutomatedBenchmarkSource": "Sao của {name} là từ benchmark tự động/tiêu chí, chưa có điểm người mua.",
+    "csvRowAutomatedBenchmarkScore": "Điểm benchmark tự động (sao, thang 5)",
+    "rowAutomatedBenchmarkRating": "Điểm benchmark tự động",
+    "mdRowAutomatedBenchmarkRating": "Điểm benchmark tự động"
   },
   "leaderboard": {
     "criteriaSourceExpert": "Điểm tiêu chí từ người review hoặc chuyên gia",
@@ -834,7 +840,10 @@
     "hubViewFullBtn": "Xem bảng đầy đủ",
     "hubViewFullAria": "Xem bảng đầy đủ: {category}",
     "hubEmptyFilter": "Không tìm thấy bảng xếp hạng phù hợp với từ khóa này.",
-    "backToHubBtn": "← Tất cả bảng xếp hạng"
+    "backToHubBtn": "← Tất cả bảng xếp hạng",
+    "dualBadgeAutomatedBenchmarkLabel": "Điểm benchmark tự động",
+    "critAutomatedBenchmark": "Điểm benchmark tự động",
+    "automatedBenchmarkUnrated": "Điểm benchmark tự động: chưa có"
   },
   "reviews": {
     "reviewsShowMore": "Xem thêm {count} đánh giá",
@@ -1168,7 +1177,12 @@
     "paginationPrev": "Trang trước",
     "paginationNext": "Trang sau",
     "paginationPageAria": "Trang {page}",
-    "paginationStatus": "Hiển thị {from}-{to} / {total} đánh giá"
+    "paginationStatus": "Hiển thị {from}-{to} / {total} đánh giá",
+    "automatedBenchmarkScoreTitle": "Điểm benchmark tự động",
+    "automatedBenchmarkBadge": "Điểm benchmark tự động",
+    "automatedBenchmarkMethodologyLinkLabel": "Xem phương pháp chấm",
+    "blendNoteBlendedAutomated": "60% người dùng · 40% benchmark tự động",
+    "blendNoteAutomatedOnly": "100% điểm benchmark tự động"
   },
   "watchlist": {
     "metaTitle": "Theo dõi giá thật và cảnh báo giảm giá | Rate.vn",
@@ -1617,7 +1631,9 @@
     "loading": "Đang tải...",
     "reviewRiskNoData": "chưa đủ dữ liệu",
     "omnibusScopeListing": "Đối chiếu trực tiếp tin bán: {merchant} ({platform})",
-    "omnibusScopeProduct": "Đối chiếu mức giá thấp nhất đang còn hàng của sản phẩm này"
+    "omnibusScopeProduct": "Đối chiếu mức giá thấp nhất đang còn hàng của sản phẩm này",
+    "mdAutomatedBenchmarkScore": "Điểm benchmark tự động",
+    "automatedBenchmarkLabel": "Điểm benchmark tự động"
   },
   "merchants": {
     "dirMetaTitle": "Độ tin cậy gian hàng trên các sàn | Rate.vn",
@@ -2230,7 +2246,13 @@
     "relatedKpiBranchCountLabel": "Chi nhánh trực thuộc",
     "relatedForward_provided_by": "Nhà cung cấp dịch vụ",
     "relatedReverse_provided_by": "Gói dịch vụ đang cung cấp",
-    "breadcrumbAriaLabel": "Đường dẫn"
+    "breadcrumbAriaLabel": "Đường dẫn",
+    "sidebarAutomatedBenchmarkRoleLabel": "Điểm benchmark tự động",
+    "automatedBenchmarkScoreLabel": "Điểm benchmark tự động",
+    "automatedBenchmarkScoreHint": "Tính tự động từ dữ liệu cấu trúc theo danh mục, quy ra thang 5 sao",
+    "shareAuditMdAutomatedBenchmarkScore": "- **Điểm benchmark tự động:** {score}",
+    "shareAuditCsvColAutomatedBenchmarkScore": "Điểm benchmark tự động (sao, /5,0)",
+    "relatedKpiAvgAutomatedBenchmarkLabel": "Điểm benchmark tự động TB"
   },
   "bankDetail": {
     "jumpNavBankProducts": "Sản phẩm tài chính ({count})",
@@ -2269,7 +2291,8 @@
     "chainBranchesLoading": "Đang tải danh sách chi nhánh...",
     "chainBranchesError": "Không tải được danh sách chi nhánh lúc này.",
     "chainBranchesRetry": "Thử lại",
-    "chainBranchesNoScore": "Chưa có đánh giá"
+    "chainBranchesNoScore": "Chưa có đánh giá",
+    "chainBranchesSortAutomatedBenchmark": "Điểm benchmark tự động cao nhất"
   },
   "homePage": {
     "catDescSmartphones": "Lọc theo chipset, RAM/ROM, tần số quét Hz, pin mAh & sạc nhanh W",
@@ -2761,7 +2784,39 @@
       "rateLimited": "Bạn gửi hơi nhanh. Vui lòng đợi một phút rồi thử lại.",
       "invalidInput": "Thông tin chưa hợp lệ. Hãy kiểm tra link, tên sản phẩm (3 đến 320 ký tự), giá và phiên bản.",
       "failed": "Không gửi được lúc này. Vui lòng thử lại sau."
-    }
+    },
+    "methodologySeoTitle": "Phương pháp chấm điểm và benchmark tự động | Rate.vn",
+    "methodologySeoDesc": "Cách Rate.vn tách biệt đánh giá người mua thật, nguồn chuyên gia độc lập và điểm benchmark tự động trên thang 5 sao.",
+    "methodologyHeroBadge": "Minh bạch phương pháp chấm",
+    "methodologyHeroTitle": "Ba nguồn tín hiệu tách bạch trên thang 5 sao",
+    "methodologyHeroSubtitle": "Rate.vn hiển thị mọi điểm số trên thang 5 sao thống nhất và phân biệt rõ ràng đánh giá của người mua thật, bài đo kiểm chuyên gia độc lập và điểm benchmark tự động từ dữ liệu cấu trúc.",
+    "methodologyTiersTitle": "Cách phân loại nguồn điểm trên Rate.vn",
+    "methodologyTier1Title": "1. Đánh giá người mua thật",
+    "methodologyTier1Desc": "Tổng hợp từ người dùng đã xác thực và đánh giá đã qua bộ lọc chống đánh giá ảo, ưu tiên hóa đơn mua hàng thật và lịch sử hoạt động độc lập.",
+    "methodologyTier2Title": "2. Điểm chuyên gia & phòng lab độc lập",
+    "methodologyTier2Desc": "Quy đổi về thang 5 sao từ các phòng đo kiểm và tạp chí độc lập bên thứ ba (như RTINGS, DXOMARK, Notebookcheck, VNNIC i-Speed), luôn kèm liên kết tới bài đo gốc.",
+    "methodologyTier3Title": "3. Điểm benchmark tự động của Rate.vn",
+    "methodologyTier3Desc": "Tính toán tự động bằng công thức định sẵn từ thông số kỹ thuật, dữ liệu mở và tín hiệu vận hành công khai khi chưa có bài review chuyên gia bên ngoài. Không phải bài kiểm nghiệm trực tiếp của con người và không gắn nhãn dữ liệu có cấu trúc đánh giá chuyên gia.",
+    "methodologyAutoTitle": "Chi tiết 8 bộ điểm benchmark tự động",
+    "methodologyAutoSubtitle": "Mỗi bộ chỉ số dưới đây đọc dữ liệu cấu trúc theo ngành hàng, chuẩn hóa về thang 5 sao và tự động cập nhật khi thông số nguồn thay đổi.",
+    "methodologyAutoDisclaimer": "Lưu ý minh bạch: Điểm benchmark tự động chỉ phản ánh mức độ đầy đủ của dữ liệu cấu trúc, thông số công bố và tín hiệu đo kiểm tự động. Đây không phải khảo sát thực địa hay bài đánh giá biên tập viên.",
+    "methodologyInputsLabel": "Dữ liệu đầu vào cấu trúc:",
+    "methodologyBenchPlacesTitle": "Bộ điểm địa điểm của Rate.vn (địa điểm, ăn uống, lưu trú, y tế, giáo dục)",
+    "methodologyBenchPlacesInputs": "Tọa độ địa lý đã xác minh, địa chỉ chi tiết, khung giờ mở cửa, kênh liên hệ chính thức, mức độ hoàn thiện hồ sơ dịch vụ và độ phủ chuỗi chi nhánh từ bản đồ mở (OSM) cùng danh bạ công khai.",
+    "methodologyBenchFinanceTitle": "Bộ điểm tài chính của Rate.vn (ngân hàng, thẻ, ví điện tử, bảo hiểm, chứng khoán)",
+    "methodologyBenchFinanceInputs": "Biểu phí công bố, lãi suất niêm yết, giấy phép hoạt động, độ phủ mạng lưới chi nhánh/ATM, tính năng bảo mật ứng dụng và kênh hỗ trợ khách hàng chính thức.",
+    "methodologyBenchAppliancesTitle": "Bộ điểm điện gia dụng của Rate.vn (điện lạnh, gia dụng, lọc khí, nhà thông minh)",
+    "methodologyBenchAppliancesInputs": "Nhãn năng lượng và công suất tiêu thụ, độ ồn công bố (dB), lưu lượng lọc/làm lạnh, công nghệ biến tần tiết kiệm điện, thời hạn bảo hành chính hãng và linh kiện thay thế.",
+    "methodologyBenchDisplaysTitle": "Bộ điểm màn hình hiển thị của Rate.vn (TV, màn hình máy tính, máy chiếu)",
+    "methodologyBenchDisplaysInputs": "Công nghệ tấm nền, độ phân giải, tần số quét, độ sáng đỉnh và chuẩn HDR công bố, độ phủ màu, cổng kết nối (HDMI 2.1, USB-C PD) và thời gian phản hồi.",
+    "methodologyBenchRetailTitle": "Bộ điểm bán lẻ của Rate.vn (sàn TMĐT, chuỗi bán lẻ, nhà bán hàng)",
+    "methodologyBenchRetailInputs": "Độ ổn định lịch sử giá thật theo dõi trên Rate.vn, tỷ lệ biến động giá niêm yết so với giá bán, chính sách đổi trả/bảo hành công khai và phạm vi giao hàng.",
+    "methodologyBenchRealEstateTitle": "Bộ điểm bất động sản của Rate.vn (dự án bất động sản, chủ đầu tư, tổng thầu, quản lý vận hành)",
+    "methodologyBenchRealEstateInputs": "Tình trạng pháp lý công bố, tiến độ bàn giao lịch sử của chủ đầu tư/nhà thầu, mật độ xây dựng, hạ tầng tiện ích nội khu và minh bạch phí quản lý vận hành.",
+    "methodologyBenchServicesTitle": "Bộ điểm dịch vụ của Rate.vn (viễn thông, vận chuyển, dịch vụ số, tiện ích)",
+    "methodologyBenchServicesInputs": "Cam kết chất lượng dịch vụ (SLA) công bố, minh bạch bảng cước và chu kỳ gia hạn, độ phủ hạ tầng phục vụ, kênh hỗ trợ kỹ thuật 24/7 và chính sách hoàn tiền.",
+    "methodologyBenchVpsTitle": "Bộ đo kiểm hạ tầng VPS và đám mây của Rate.vn (máy chủ ảo, hosting, hạ tầng đám mây)",
+    "methodologyBenchVpsInputs": "Tỷ lệ uptime quan sát tự động, độ trễ mạng từ các cụm đo kiểm, hiệu năng CPU/NVMe IOPS định kỳ, băng thông cam kết và mức giá theo cấu hình thực tế."
   },
   "catalog": {
     "meta": {
@@ -3481,7 +3536,8 @@
       "mdColExpertScore": "Điểm chuyên gia (sao, thang 5)",
       "mdColAuthenticReviews": "Đánh giá thật",
       "mdColMinPrice": "Giá thấp nhất (VNĐ)",
-      "mdColPriceSignal": "Tín hiệu giá"
+      "mdColPriceSignal": "Tín hiệu giá",
+      "mdColAutomatedBenchmarkScore": "Điểm benchmark tự động (sao, thang 5)"
     },
     "sidebar": {
       "filterTitle": "Bộ lọc thông số",
@@ -3649,7 +3705,8 @@
     "aria": "{value} trên 5 sao",
     "ariaWithCount": "{value} trên 5 sao, {countText} đánh giá",
     "empty": "Chưa có đánh giá",
-    "expertLabel": "Chuyên gia"
+    "expertLabel": "Chuyên gia",
+    "automatedBenchmarkLabel": "Điểm benchmark tự động"
   },
   "productCard": {
     "noReviews": "Chưa có đánh giá",
@@ -4013,7 +4070,14 @@
     "searchClear": "Xóa",
     "reviewsCountShowing": "Hiển thị {shown} trên {total} đánh giá",
     "emptyFilteredReviews": "Không có đánh giá nào khớp bộ lọc hiện tại.",
-    "resetFilters": "Đặt lại bộ lọc"
+    "resetFilters": "Đặt lại bộ lọc",
+    "metaAutomatedBenchmarkTitle": "{name} - Phương pháp benchmark tự động | Rate.vn",
+    "metaAutomatedBenchmarkDescription": "Điểm benchmark tự động {name} được Rate.vn tính toán từ dữ liệu cấu trúc và tín hiệu đo kiểm công khai trên thang 5 sao.",
+    "sourceKindAutomatedBenchmark": "⚙ Benchmark tự động Rate.vn",
+    "automatedBenchmarkStatusFirstParty": "Hệ thống tự động Rate.vn",
+    "automatedBenchmarkDefaultBio": "Chỉ số benchmark tự động nội bộ của Rate.vn, tính từ dữ liệu cấu trúc công khai và hiển thị trên thang 5 sao (không phải đánh giá trực tiếp của biên tập viên hay chuyên gia).",
+    "automatedBenchmarkMethodologyCta": "Xem phương pháp chấm",
+    "emptyAutomatedBenchmarkScores": "Chưa có mục nào được đồng bộ từ nguồn benchmark tự động này."
   },
   "baitReport": {
     "baitReportButton": "Báo giá ảo / hết hàng",

@@ -595,7 +595,13 @@
     "catHospitalsClinics": "Nemocnice a kliniky",
     "catHospitalsClinicsUnit": "zařízení",
     "catSchools": "Školy",
-    "catSchoolsUnit": "školy"
+    "catSchoolsUnit": "školy",
+    "overallSourceAutomatedBenchmarkBadge": "Z automatického benchmarku/kritérií",
+    "overallSourceAutomatedBenchmarkNote": "{name} zatím nemá hodnocení kupujících, proto hvězdičky pocházejí z automatického benchmarku Rate a/nebo metadat kritérií, nikoli z recenzí kupujících či expertů.",
+    "versusVerdictAutomatedBenchmarkSource": "Hvězdičky položky {name} pocházejí z automatického benchmarku a/nebo kritérií, ne od kupujících.",
+    "csvRowAutomatedBenchmarkScore": "Automatické benchmarkové skóre (hvězdy, škála 5)",
+    "rowAutomatedBenchmarkRating": "Automatické benchmarkové skóre",
+    "mdRowAutomatedBenchmarkRating": "Automatické benchmarkové skóre"
   },
   "leaderboard": {
     "criteriaSourceExpert": "Hodnocení kritérií od recenzentů nebo expertů",
@@ -834,7 +840,10 @@
     "hubViewFullBtn": "Zobrazit celý žebříček",
     "hubViewFullAria": "Zobrazit celý žebříček: {category}",
     "hubEmptyFilter": "Žádný žebříček neodpovídá vašemu filtru.",
-    "backToHubBtn": "← Všechny žebříčky"
+    "backToHubBtn": "← Všechny žebříčky",
+    "dualBadgeAutomatedBenchmarkLabel": "Automatické benchmarkové skóre",
+    "critAutomatedBenchmark": "Automatické benchmarkové skóre",
+    "automatedBenchmarkUnrated": "Automatické benchmarkové skóre: nehodnoceno"
   },
   "reviews": {
     "reviewsShowMore": "Zobrazit {count, plural, one {# další recenzi} few {# další recenze} other {# dalších recenzí}}",
@@ -1168,7 +1177,12 @@
     "paginationPrev": "Předchozí stránka",
     "paginationNext": "Další stránka",
     "paginationPageAria": "Strana {page}",
-    "paginationStatus": "Zobrazeno {from}-{to} z {total} recenzí"
+    "paginationStatus": "Zobrazeno {from}-{to} z {total} recenzí",
+    "automatedBenchmarkScoreTitle": "Automatické benchmarkové skóre",
+    "automatedBenchmarkBadge": "Automatické benchmarkové skóre",
+    "automatedBenchmarkMethodologyLinkLabel": "Zobrazit metodiku",
+    "blendNoteBlendedAutomated": "60 % uživatelé · 40 % automatický benchmark",
+    "blendNoteAutomatedOnly": "100 % automatické benchmarkové skóre"
   },
   "watchlist": {
     "metaTitle": "Seznam hlídaných cen a upozornění na slevy | Rate.vn",
@@ -1617,7 +1631,9 @@
     "loading": "Načítání...",
     "reviewRiskNoData": "nedostatek dat",
     "omnibusScopeListing": "Kontrola vybrané nabídky: {merchant} ({platform})",
-    "omnibusScopeProduct": "Kontrola nejnižší ověřené ceny skladem napříč obchody"
+    "omnibusScopeProduct": "Kontrola nejnižší ověřené ceny skladem napříč obchody",
+    "mdAutomatedBenchmarkScore": "Automatické benchmarkové skóre",
+    "automatedBenchmarkLabel": "Automatické benchmarkové skóre"
   },
   "merchants": {
     "dirMetaTitle": "Důvěryhodnost prodejců | Rate.vn",
@@ -2230,7 +2246,13 @@
     "relatedKpiBranchCountLabel": "Propojené pobočky",
     "relatedForward_provided_by": "Poskytovatel",
     "relatedReverse_provided_by": "Poskytované služby",
-    "breadcrumbAriaLabel": "Drobečková navigace"
+    "breadcrumbAriaLabel": "Drobečková navigace",
+    "sidebarAutomatedBenchmarkRoleLabel": "Automatické benchmarkové skóre",
+    "automatedBenchmarkScoreLabel": "Automatické benchmarkové skóre",
+    "automatedBenchmarkScoreHint": "Vypočteno automaticky ze strukturovaných dat kategorie, zobrazeno na škále 5 hvězdiček",
+    "shareAuditMdAutomatedBenchmarkScore": "- **Automatické benchmarkové skóre:** {score}",
+    "shareAuditCsvColAutomatedBenchmarkScore": "Automatické benchmarkové skóre (hvězdičky, /5,0)",
+    "relatedKpiAvgAutomatedBenchmarkLabel": "Průměr automatického benchmarku"
   },
   "bankDetail": {
     "jumpNavBankProducts": "Finanční produkty ({count})",
@@ -2269,7 +2291,8 @@
     "chainBranchesLoading": "Načítání poboček...",
     "chainBranchesError": "Pobočky se nyní nepodařilo načíst.",
     "chainBranchesRetry": "Zkusit znovu",
-    "chainBranchesNoScore": "Zatím bez hodnocení"
+    "chainBranchesNoScore": "Zatím bez hodnocení",
+    "chainBranchesSortAutomatedBenchmark": "Nejvyšší automatické benchmarkové skóre"
   },
   "homePage": {
     "catDescSmartphones": "Filtrovat podle čipsetu, RAM/ROM, obnovovací frekvence Hz, baterie mAh a nabíjení W",
@@ -2761,7 +2784,39 @@
       "rateLimited": "Příliš mnoho odkazů najednou. Počkejte minutu a zkuste to znovu.",
       "invalidInput": "Některé údaje nejsou platné. Zkontrolujte odkaz, název produktu (3 až 320 znaků), cenu a variantu.",
       "failed": "Teď se to nepodařilo odeslat. Zkuste to prosím později."
-    }
+    },
+    "methodologySeoTitle": "Metodika hodnocení a automatické benchmarky | Rate.vn",
+    "methodologySeoDesc": "Jak Rate.vn odděluje ověřená hodnocení kupujících, nezávislé expertní recenze a automatická benchmarková skóre na škále 5 hvězdiček.",
+    "methodologyHeroBadge": "Transparentní metodika",
+    "methodologyHeroTitle": "Tři oddělené zdroje hodnocení na jednotné škále 5 hvězdiček",
+    "methodologyHeroSubtitle": "Rate.vn zobrazuje každé skóre na jednotné pětihvězdičkové škále a jasně rozlišuje recenze skutečných kupujících, nezávislé expertní testy a automatická benchmarková skóre ze strukturovaných dat.",
+    "methodologyTiersTitle": "Jak Rate.vn rozlišuje zdroje hodnocení",
+    "methodologyTier1Title": "1. Skutečná hodnocení kupujících",
+    "methodologyTier1Desc": "Agregováno z ověřených účtů a recenzí filtrovaných proti falešnému hodnocení, s vyšší váhou pro doložené nákupy a dlouhodobou historii recenzenta.",
+    "methodologyTier2Title": "2. Nezávislí experti a testovací laboratoře",
+    "methodologyTier2Desc": "Přepočteno na pětihvězdičkovou škálu z testů nezávislých laboratoří a odborných médií třetích stran (např. RTINGS, DXOMARK, Notebookcheck, VNNIC i-Speed), vždy s odkazem na původní článek.",
+    "methodologyTier3Title": "3. Automatické benchmarkové skóre Rate.vn",
+    "methodologyTier3Desc": "Deterministicky vypočteno ze zveřejněných specifikací, otevřených strukturovaných databází a veřejné provozní telemetrie tam, kde zatím chybí externí expertní recenze. Nejde o osobní návštěvu ani redakční recenzi a tato data nejsou označována jako expertní Review ve strukturovaných datech pro vyhledávače.",
+    "methodologyAutoTitle": "Přehled 8 sad automatických benchmarků",
+    "methodologyAutoSubtitle": "Každá sada níže vyhodnocuje strukturované vstupy dané kategorie, normalizuje výsledek na škálu 5 hvězdiček a automaticky se přepočítá při změně zdrojových dat.",
+    "methodologyAutoDisclaimer": "Poznámka k transparentnosti: Automatické benchmarkové skóre vyjadřuje úplnost strukturovaných metadat, deklarované parametry a automatickou telemetrii. Nepředstavuje osobní kontrolu na místě ani redakční test.",
+    "methodologyInputsLabel": "Strukturované vstupní údaje:",
+    "methodologyBenchPlacesTitle": "Rate Places Benchmark (Restaurace, kavárny, hotely, zdravotnictví, místní pobočky)",
+    "methodologyBenchPlacesInputs": "Ověřené souřadnice, úplnost adresy, otevírací doba, oficiální kontakty, pokrytí metadat služeb a konzistence poboček z OpenStreetMap a veřejných registrů.",
+    "methodologyBenchFinanceTitle": "Rate Finance Benchmark (Banky, karty, e-peněženky, pojišťovny, brokeři)",
+    "methodologyBenchFinanceInputs": "Zveřejněné sazebníky poplatků, úrokové sazby, licenční metadata, dostupnost poboček a bankomatů, bezpečnostní prvky mobilní aplikace a oficiální podpora.",
+    "methodologyBenchAppliancesTitle": "Rate Appliance Benchmark (Chlazení, domácí spotřebiče, čističky vzduchu, chytrá domácnost)",
+    "methodologyBenchAppliancesInputs": "Energetické štítky a spotřeba, deklarovaná hlučnost (dB), chladicí nebo filtrační výkon, technologie invertoru, délka záruky výrobce a dostupnost dílů.",
+    "methodologyBenchDisplaysTitle": "Rate Display Benchmark (Televizory, monitory, projektory)",
+    "methodologyBenchDisplaysInputs": "Typ panelu, nativní rozlišení, obnovovací frekvence, deklarovaný jas a standardy HDR, barevný gamut, konektivita (HDMI 2.1, USB-C PD) a doba odezvy.",
+    "methodologyBenchRetailTitle": "Rate Retail Benchmark (E-shopy, obchodní řetězce, prodejci)",
+    "methodologyBenchRetailInputs": "Stabilita reálné historie cen sledované na Rate.vn, rozdíl mezi deklarovanou a tržní cenou, zveřejněné podmínky vrácení či reklamace a pokrytí doručení.",
+    "methodologyBenchRealEstateTitle": "Rate Real Estate Benchmark (Developerské projekty, developeři, dodavatelé, správa budov)",
+    "methodologyBenchRealEstateInputs": "Zveřejněný právní stav projektu, historie včasného předání developera či zhotovitele, hustota zástavby, občanská vybavenost a transparentnost poplatků za správu.",
+    "methodologyBenchServicesTitle": "Rate Service Benchmark (Telekomunikace, logistika, digitální služby, energie)",
+    "methodologyBenchServicesInputs": "Deklarované parametry SLA, transparentnost ceníků a prodlužování smluv, pokrytí infrastruktury, dostupnost podpory 24/7 a podmínky reklamace.",
+    "methodologyBenchVpsTitle": "Rate VPS & Cloud Telemetry (VPS, webhosting, cloudová infrastruktura)",
+    "methodologyBenchVpsInputs": "Automaticky měřená dostupnost (uptime), síťová latence z více regionů, pravidelná telemetrie CPU a NVMe IOPS, garantovaná šířka pásma a poměr ceny k výkonu."
   },
   "catalog": {
     "meta": {
@@ -3481,7 +3536,8 @@
       "mdColExpertScore": "Hodnocení expertů (hvězdy, škála 5)",
       "mdColAuthenticReviews": "Skutečné recenze",
       "mdColMinPrice": "Nejnižší cena (VND)",
-      "mdColPriceSignal": "Cenový signál"
+      "mdColPriceSignal": "Cenový signál",
+      "mdColAutomatedBenchmarkScore": "Automatické benchmarkové skóre (hvězdy, škála 5)"
     },
     "sidebar": {
       "filterTitle": "Filtry parametrů",
@@ -3649,7 +3705,8 @@
     "aria": "{value} z 5 hvězdiček",
     "ariaWithCount": "{value} z 5 hvězdiček, {countText} hodnocení",
     "empty": "Zatím bez hodnocení",
-    "expertLabel": "Experti"
+    "expertLabel": "Experti",
+    "automatedBenchmarkLabel": "Automatické benchmarkové skóre"
   },
   "productCard": {
     "noReviews": "Zatím bez recenzí",
@@ -4013,7 +4070,14 @@
     "searchClear": "Vymazat",
     "reviewsCountShowing": "Zobrazeno {shown} z {total} recenzí",
     "emptyFilteredReviews": "Aktuálnímu filtru neodpovídají žádné recenze.",
-    "resetFilters": "Obnovit filtry"
+    "resetFilters": "Obnovit filtry",
+    "metaAutomatedBenchmarkTitle": "{name} - Metodika automatického benchmarku | Rate.vn",
+    "metaAutomatedBenchmarkDescription": "Automatické benchmarkové skóre {name} vypočtené systémem Rate.vn ze strukturovaných metadat a veřejné telemetrie na škále 5 hvězdiček.",
+    "sourceKindAutomatedBenchmark": "⚙ Automatický benchmark Rate.vn",
+    "automatedBenchmarkStatusFirstParty": "Automatický systém Rate.vn",
+    "automatedBenchmarkDefaultBio": "Interní automatický benchmark Rate.vn vypočtený z veřejných strukturovaných dat a zobrazený na škále 5 hvězdiček (nejde o redakční ani laboratorní recenzi).",
+    "automatedBenchmarkMethodologyCta": "Zobrazit metodiku",
+    "emptyAutomatedBenchmarkScores": "Pro tento zdroj automatického benchmarku zatím nejsou synchronizovány žádné položky."
   },
   "baitReport": {
     "baitReportButton": "Nahlásit lákavou cenu / nedostupnost",

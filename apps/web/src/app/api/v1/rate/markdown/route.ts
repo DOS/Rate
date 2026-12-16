@@ -11,6 +11,7 @@ import {
   getCachedFilteredReviewCountsByMaster,
   getCachedItemRelations,
   getCachedMasterProductBySlug,
+  getCachedMasterProductExpertCitations,
   getCachedMasterProductOffers,
   getCachedMasterProductPriceHistory,
   getCachedMasterProductReviewSummary,
@@ -106,6 +107,7 @@ import {
   renderLeaderboardMarkdown,
   renderMerchantMarkdown,
   renderMerchantsDirectoryMarkdown,
+  renderMethodologyMarkdown,
   renderNotFoundMarkdown,
   renderPrivacyPolicyMarkdown,
   renderProductMarkdown,
@@ -1036,6 +1038,91 @@ export async function GET(request: NextRequest) {
       );
     }
 
+    if (cleanPath === '/methodology') {
+      const tStatic = localeMessages.staticPages;
+      return markdownResponse(
+        renderMethodologyMarkdown({
+          locale,
+          observedAt,
+          title: tStatic.methodologyHeroTitle,
+          subtitle: tStatic.methodologyHeroSubtitle,
+          tiersTitle: tStatic.methodologyTiersTitle,
+          tiers: [
+            {
+              title: tStatic.methodologyTier1Title,
+              desc: tStatic.methodologyTier1Desc,
+            },
+            {
+              title: tStatic.methodologyTier2Title,
+              desc: tStatic.methodologyTier2Desc,
+            },
+            {
+              title: tStatic.methodologyTier3Title,
+              desc: tStatic.methodologyTier3Desc,
+            },
+          ],
+          automatedTitle: tStatic.methodologyAutoTitle,
+          automatedSubtitle: tStatic.methodologyAutoSubtitle,
+          automatedDisclaimer: tStatic.methodologyAutoDisclaimer,
+          benchmarks: [
+            {
+              slug: 'rate-places-benchmark',
+              title: tStatic.methodologyBenchPlacesTitle,
+              inputsLabel: tStatic.methodologyInputsLabel,
+              inputs: tStatic.methodologyBenchPlacesInputs,
+            },
+            {
+              slug: 'rate-finance-benchmark',
+              title: tStatic.methodologyBenchFinanceTitle,
+              inputsLabel: tStatic.methodologyInputsLabel,
+              inputs: tStatic.methodologyBenchFinanceInputs,
+            },
+            {
+              slug: 'rate-appliance-benchmark',
+              title: tStatic.methodologyBenchAppliancesTitle,
+              inputsLabel: tStatic.methodologyInputsLabel,
+              inputs: tStatic.methodologyBenchAppliancesInputs,
+            },
+            {
+              slug: 'rate-display-benchmark',
+              title: tStatic.methodologyBenchDisplaysTitle,
+              inputsLabel: tStatic.methodologyInputsLabel,
+              inputs: tStatic.methodologyBenchDisplaysInputs,
+            },
+            {
+              slug: 'rate-retail-benchmark',
+              title: tStatic.methodologyBenchRetailTitle,
+              inputsLabel: tStatic.methodologyInputsLabel,
+              inputs: tStatic.methodologyBenchRetailInputs,
+            },
+            {
+              slug: 'rate-real-estate-benchmark',
+              title: tStatic.methodologyBenchRealEstateTitle,
+              inputsLabel: tStatic.methodologyInputsLabel,
+              inputs: tStatic.methodologyBenchRealEstateInputs,
+            },
+            {
+              slug: 'rate-service-benchmark',
+              title: tStatic.methodologyBenchServicesTitle,
+              inputsLabel: tStatic.methodologyInputsLabel,
+              inputs: tStatic.methodologyBenchServicesInputs,
+            },
+            {
+              slug: 'rate-vps-telemetry',
+              title: tStatic.methodologyBenchVpsTitle,
+              inputsLabel: tStatic.methodologyInputsLabel,
+              inputs: tStatic.methodologyBenchVpsInputs,
+            },
+          ],
+        }),
+        {
+          isNegotiated,
+          isCookieCustomized,
+          cacheControl: STATIC_MARKDOWN_CACHE_CONTROL,
+        }
+      );
+    }
+
     if (cleanPath === '/privacy-policy') {
       const tStatic = localeMessages.staticPages;
       return markdownResponse(
@@ -1861,6 +1948,7 @@ export async function GET(request: NextRequest) {
       const [
         rawOffers,
         reviewSummary,
+        expertCitations,
         placeDetail,
         itemRelations,
         chainBranches,
@@ -1869,6 +1957,13 @@ export async function GET(request: NextRequest) {
           ? Promise.resolve<MerchantOffer[]>([])
           : getCachedMasterProductOffers(product.id),
         getCachedMasterProductReviewSummary(product.id).catch(() => null),
+        product.expert_rating != null
+          ? getCachedMasterProductExpertCitations(
+              product.slug,
+              relationItemId,
+              product.id
+            ).catch(() => [])
+          : Promise.resolve([]),
         isPlace
           ? getCachedMarkdownPlaceDetail(storedProduct.id).catch(() => {
               placeEnrichmentFailed = true;
@@ -1955,6 +2050,7 @@ export async function GET(request: NextRequest) {
           offers,
           priceHistory,
           reviewSummary,
+          expertCitations,
           radarSignal,
           placeDetail,
           itemRelations,

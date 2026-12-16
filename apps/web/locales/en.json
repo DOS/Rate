@@ -595,7 +595,13 @@
     "catHospitalsClinics": "Hospitals & clinics",
     "catHospitalsClinicsUnit": "facilities",
     "catSchools": "Schools",
-    "catSchoolsUnit": "schools"
+    "catSchoolsUnit": "schools",
+    "overallSourceAutomatedBenchmarkBadge": "From automated benchmark/criteria",
+    "overallSourceAutomatedBenchmarkNote": "{name} has no buyer rating yet, so its stars come from Rate's automated benchmark and/or criterion metadata, not buyer or human expert reviews.",
+    "versusVerdictAutomatedBenchmarkSource": "The stars of {name} come from automated benchmark/criteria, not buyers.",
+    "csvRowAutomatedBenchmarkScore": "Automated benchmark score (5-star scale)",
+    "rowAutomatedBenchmarkRating": "Automated benchmark score",
+    "mdRowAutomatedBenchmarkRating": "Automated benchmark score"
   },
   "leaderboard": {
     "criteriaSourceExpert": "Criterion scores from reviewers or experts",
@@ -834,7 +840,10 @@
     "hubViewFullBtn": "View full ranking",
     "hubViewFullAria": "View full ranking: {category}",
     "hubEmptyFilter": "No leaderboards match your filter.",
-    "backToHubBtn": "← All leaderboards"
+    "backToHubBtn": "← All leaderboards",
+    "dualBadgeAutomatedBenchmarkLabel": "Automated benchmark score",
+    "critAutomatedBenchmark": "Automated benchmark score",
+    "automatedBenchmarkUnrated": "Automated benchmark score: unrated"
   },
   "reviews": {
     "reviewsShowMore": "Show {count, plural, one {# more review} other {# more reviews}}",
@@ -1168,7 +1177,12 @@
     "paginationPrev": "Previous page",
     "paginationNext": "Next page",
     "paginationPageAria": "Page {page}",
-    "paginationStatus": "Showing {from}-{to} of {total} reviews"
+    "paginationStatus": "Showing {from}-{to} of {total} reviews",
+    "automatedBenchmarkScoreTitle": "Automated benchmark score",
+    "automatedBenchmarkBadge": "Automated benchmark score",
+    "automatedBenchmarkMethodologyLinkLabel": "View methodology",
+    "blendNoteBlendedAutomated": "60% users · 40% automated benchmark",
+    "blendNoteAutomatedOnly": "100% automated benchmark score"
   },
   "watchlist": {
     "metaTitle": "True price watchlist and drop alerts | Rate.vn",
@@ -1617,7 +1631,9 @@
     "loading": "Loading...",
     "reviewRiskNoData": "not enough data",
     "omnibusScopeListing": "Checking matched listing: {merchant} ({platform})",
-    "omnibusScopeProduct": "Checking lowest verified in-stock price across tracked stores"
+    "omnibusScopeProduct": "Checking lowest verified in-stock price across tracked stores",
+    "mdAutomatedBenchmarkScore": "Automated benchmark score",
+    "automatedBenchmarkLabel": "Automated benchmark score"
   },
   "merchants": {
     "dirMetaTitle": "Seller trust directory | Rate.vn",
@@ -2230,7 +2246,13 @@
     "relatedKpiBranchCountLabel": "Linked branches",
     "relatedForward_provided_by": "Service provider",
     "relatedReverse_provided_by": "Services provided",
-    "breadcrumbAriaLabel": "Breadcrumb"
+    "breadcrumbAriaLabel": "Breadcrumb",
+    "sidebarAutomatedBenchmarkRoleLabel": "Automated benchmark score",
+    "automatedBenchmarkScoreLabel": "Automated benchmark score",
+    "automatedBenchmarkScoreHint": "Computed automatically from structured category inputs, shown on a 5-star scale",
+    "shareAuditMdAutomatedBenchmarkScore": "- **Automated benchmark score:** {score}",
+    "shareAuditCsvColAutomatedBenchmarkScore": "Automated benchmark score (stars, /5.0)",
+    "relatedKpiAvgAutomatedBenchmarkLabel": "Avg automated benchmark score"
   },
   "bankDetail": {
     "jumpNavBankProducts": "Financial products ({count})",
@@ -2269,7 +2291,8 @@
     "chainBranchesLoading": "Loading branches...",
     "chainBranchesError": "Could not load branches right now.",
     "chainBranchesRetry": "Try again",
-    "chainBranchesNoScore": "No reviews yet"
+    "chainBranchesNoScore": "No reviews yet",
+    "chainBranchesSortAutomatedBenchmark": "Top automated benchmark score"
   },
   "homePage": {
     "catDescSmartphones": "Filter by chipset, RAM/ROM, refresh rate Hz, battery mAh & fast charge W",
@@ -2761,7 +2784,39 @@
       "rateLimited": "Too many links at once. Please wait a minute and try again.",
       "invalidInput": "Some details are not valid. Check the link, the product name (3 to 320 characters), the price and the variant.",
       "failed": "Could not send right now. Please try again later."
-    }
+    },
+    "methodologySeoTitle": "Scoring methodology and automated benchmarks | Rate.vn",
+    "methodologySeoDesc": "How Rate.vn separates verified buyer ratings, independent expert reviews, and first-party automated benchmark scores on a 5-star scale.",
+    "methodologyHeroBadge": "Scoring transparency",
+    "methodologyHeroTitle": "Three distinct rating signals on one 5-star scale",
+    "methodologyHeroSubtitle": "Rate.vn displays every rating on a unified 5-star scale while clearly separating real buyer reviews, third-party expert evaluations, and automated benchmark scores derived from structured data.",
+    "methodologyTiersTitle": "How rating sources are classified on Rate.vn",
+    "methodologyTier1Title": "1. Authentic buyer ratings",
+    "methodologyTier1Desc": "Aggregated from verified accounts and fake-review filtered buyer feedback, weighted toward verified purchase receipts and independent reviewer history.",
+    "methodologyTier2Title": "2. Independent expert & lab scores",
+    "methodologyTier2Desc": "Normalized to a 5-star scale from third-party testing labs and editorial publications (such as RTINGS, DXOMARK, Notebookcheck, and VNNIC i-Speed), always linking to the original review.",
+    "methodologyTier3Title": "3. Rate.vn automated benchmark scores",
+    "methodologyTier3Desc": "Computed deterministically from published specifications, open structured datasets, and public operational telemetry when external expert reviews are unavailable. These are not human visits or editorial reviews and are excluded from search-engine review schema markup.",
+    "methodologyAutoTitle": "All 8 automated benchmark engines",
+    "methodologyAutoSubtitle": "Each automated benchmark below evaluates category-specific structured inputs, normalizes the result to a 5-star scale, and updates automatically when underlying data changes.",
+    "methodologyAutoDisclaimer": "Transparency note: Automated benchmark scores reflect structured metadata completeness, published specifications, and automated telemetry signals. They do not represent in-person inspections or human editorial reviews.",
+    "methodologyInputsLabel": "Structured inputs:",
+    "methodologyBenchPlacesTitle": "Rate places benchmark (dining, cafes, hotels, healthcare, local venues)",
+    "methodologyBenchPlacesInputs": "Verified coordinates, street address completeness, opening hours, official contact channels, service metadata coverage, and chain branch consistency from open map datasets (OSM) and public directories.",
+    "methodologyBenchFinanceTitle": "Rate finance benchmark (banks, cards, e-wallets, insurance, brokerages)",
+    "methodologyBenchFinanceInputs": "Published fee schedules, listed interest rates, regulatory licensing metadata, branch and ATM coverage, mobile banking security features, and official support channels.",
+    "methodologyBenchAppliancesTitle": "Rate appliance benchmark (cooling, home appliances, air purifiers, smart home)",
+    "methodologyBenchAppliancesInputs": "Official energy efficiency ratings and power draw, published noise levels (dB), airflow or cooling capacity, inverter drive specs, manufacturer warranty length, and filter/part availability.",
+    "methodologyBenchDisplaysTitle": "Rate display benchmark (TVs, monitors, projectors)",
+    "methodologyBenchDisplaysInputs": "Panel technology, native resolution, refresh rate, published peak brightness and HDR standards, color gamut coverage, port bandwidth (HDMI 2.1, USB-C PD), and response time.",
+    "methodologyBenchRetailTitle": "Rate retail benchmark (marketplaces, retail chains, merchants)",
+    "methodologyBenchRetailInputs": "Historical real-price stability tracked on Rate.vn, list-price inflation versus observed street prices, published return and warranty terms, and fulfillment coverage.",
+    "methodologyBenchRealEstateTitle": "Rate real-estate benchmark (developments, developers, contractors, property managers)",
+    "methodologyBenchRealEstateInputs": "Published legal milestone records, developer and contractor delivery track record, building density, on-site amenity infrastructure, and management fee transparency.",
+    "methodologyBenchServicesTitle": "Rate service benchmark (telecom, logistics, digital services, utilities)",
+    "methodologyBenchServicesInputs": "Published SLA commitments, pricing and renewal transparency, network or service area coverage, 24/7 support availability, and refund policy clarity.",
+    "methodologyBenchVpsTitle": "Rate VPS and cloud telemetry (VPS, web hosting, cloud infrastructure)",
+    "methodologyBenchVpsInputs": "Automated uptime probe history, multi-region network latency, periodic CPU and NVMe IOPS telemetry, committed bandwidth specs, and price-to-resource ratio."
   },
   "catalog": {
     "meta": {
@@ -3481,7 +3536,8 @@
       "mdColExpertScore": "Expert score (5-star scale)",
       "mdColAuthenticReviews": "Authentic reviews",
       "mdColMinPrice": "Min price (VND)",
-      "mdColPriceSignal": "Price signal"
+      "mdColPriceSignal": "Price signal",
+      "mdColAutomatedBenchmarkScore": "Automated benchmark score (5-star scale)"
     },
     "sidebar": {
       "filterTitle": "Spec filters",
@@ -3649,7 +3705,8 @@
     "aria": "{value} out of 5 stars",
     "ariaWithCount": "{value} out of 5 stars, {countText} {count, plural, one {review} other {reviews}}",
     "empty": "No reviews yet",
-    "expertLabel": "Expert"
+    "expertLabel": "Expert",
+    "automatedBenchmarkLabel": "Automated benchmark score"
   },
   "productCard": {
     "noReviews": "No reviews yet",
@@ -4013,7 +4070,14 @@
     "searchClear": "Clear",
     "reviewsCountShowing": "Showing {shown} of {total} reviews",
     "emptyFilteredReviews": "No reviews match your current filter.",
-    "resetFilters": "Reset filters"
+    "resetFilters": "Reset filters",
+    "metaAutomatedBenchmarkTitle": "{name} - Automated benchmark methodology | Rate.vn",
+    "metaAutomatedBenchmarkDescription": "{name} automated benchmark scores computed by Rate.vn from structured metadata and public telemetry on a 5-star scale.",
+    "sourceKindAutomatedBenchmark": "⚙ Rate.vn automated benchmark",
+    "automatedBenchmarkStatusFirstParty": "Rate.vn automated system",
+    "automatedBenchmarkDefaultBio": "First-party Rate.vn automated benchmark computed from public structured metadata and displayed on a 5-star scale (not a human editorial or lab review).",
+    "automatedBenchmarkMethodologyCta": "View methodology",
+    "emptyAutomatedBenchmarkScores": "No items have been synced for this automated benchmark source yet."
   },
   "baitReport": {
     "baitReportButton": "Report bait price / OOS",

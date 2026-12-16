@@ -32,6 +32,7 @@ export const CATALOG_TOOLBAR_ROW_FIELDS = [
   'user_rating_weighted',
   'rating_score',
   'expert_rating',
+  'expert_score_origin',
 ] as const satisfies readonly (keyof ItemCatalogRow)[];
 
 export type CatalogToolbarRow = Pick<

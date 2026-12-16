@@ -1156,6 +1156,9 @@ export default function DealFinderSsrFacade({
                         <ExpertStarRating
                           score10={deal.expertScore10}
                           size="sm"
+                          isAutomatedBenchmark={
+                            deal.expertScoreOrigin === 'automated_benchmark'
+                          }
                         />
                         <RadarBadge
                           signal={dealSignal}
