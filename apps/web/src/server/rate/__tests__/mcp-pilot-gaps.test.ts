@@ -28,6 +28,7 @@ import {
   BoundedSlidingWindowRateLimiter,
   productsCatalogRateLimiter,
 } from '@/server/rate/api-handler';
+import { executeComboCartOptimization } from '@/server/rate/combo-cart';
 import { handleMcpHttpPost, type McpDataReaders } from '@/server/rate/mcp';
 
 function modelSlug(value: string): string {
@@ -1362,6 +1363,29 @@ describe('MCP pilot benchmark alphanumeric search tokenization & offer verificat
           review_risk_breakdown: {},
         },
       },
+      // Offer 5: updated_at only (no last_crawled_at / observed_at / price_history) -> falls back to updated_at.
+      {
+        id: 'off-updated-fallback',
+        platform: 'fptshop',
+        title: 'Apple iPhone 16 128GB VN/A Official',
+        price_current: 20_190_000,
+        price_original: 22_990_000,
+        currency: 'VND',
+        stock: 4,
+        availability: 'in_stock',
+        updated_at: newestUpdatedIso,
+        url: 'https://fptshop.com.vn/dien-thoai/iphone-16-vna',
+        merchant: {
+          id: 'm-fpt',
+          name: 'FPT Shop',
+          platform: 'fptshop',
+          is_official: true,
+          risk_score: 5,
+          dosafe_risk_score: 5,
+          review_risk_score: 5,
+          review_risk_breakdown: { total_reviews: 15 },
+        },
+      },
     ];
 
     const limiter = new BoundedSlidingWindowRateLimiter({
@@ -1493,8 +1517,18 @@ describe('MCP pilot benchmark alphanumeric search tokenization & offer verificat
     const byId = new Map(sc.offers.map((o) => [o.id, o]));
     assert.equal(byId.get('off-recrawled')?.price_observed_at, freshCrawlIso);
     assert.equal(byId.get('off-recrawled')?.observed_at, freshCrawlIso);
-    assert.equal(byId.get('off-updated')?.price_observed_at, newestUpdatedIso);
-    assert.equal(byId.get('off-updated')?.observed_at, newestUpdatedIso);
+    // Offer 2 has last_crawled_at (4h ago) + newer row updated_at (1h ago): explicit crawl timestamp wins over row updated_at!
+    assert.equal(byId.get('off-updated')?.price_observed_at, productUpdatedIso);
+    assert.equal(byId.get('off-updated')?.observed_at, productUpdatedIso);
+    // Offer 5 has no crawl/price observation timestamp, so it falls back to its own row updated_at (1h ago).
+    assert.equal(
+      byId.get('off-updated-fallback')?.price_observed_at,
+      newestUpdatedIso
+    );
+    assert.equal(
+      byId.get('off-updated-fallback')?.observed_at,
+      newestUpdatedIso
+    );
     assert.equal(
       byId.get('off-price-changed')?.price_observed_at,
       newerPriceHistoryIso
@@ -1503,7 +1537,8 @@ describe('MCP pilot benchmark alphanumeric search tokenization & offer verificat
     assert.equal(byId.get('off-unverified')?.price_observed_at, null);
     assert.equal(byId.get('off-unverified')?.observed_at, null);
 
-    // 2. When unchanged-price re-crawls are newer than all price_history points, freshness_source is 'offer_verification'.
+    // 2. When unchanged-price re-crawls are newer than all price_history points, freshness_source is 'offer_verification'
+    // and row updated_at on off-updated (1h ago) does NOT override explicit crawl timestamps (freshCrawlIso 2h ago).
     const recrawlOnlyReaders = {
       ...baseReaders,
       getCachedMasterProductOffers: async () =>
@@ -1542,10 +1577,7 @@ describe('MCP pilot benchmark alphanumeric search tokenization & offer verificat
         auditUrlRateLimiter: auditLimiter,
       }
     );
-    assert.equal(
-      recrawlRes.headers.get(DATA_FRESHNESS_HEADER),
-      newestUpdatedIso
-    );
+    assert.equal(recrawlRes.headers.get(DATA_FRESHNESS_HEADER), freshCrawlIso);
     const recrawlBody = (await recrawlRes.json()) as {
       result: {
         structuredContent: {
@@ -1556,7 +1588,7 @@ describe('MCP pilot benchmark alphanumeric search tokenization & offer verificat
     };
     assert.equal(
       recrawlBody.result.structuredContent.price_observed_at,
-      newestUpdatedIso
+      freshCrawlIso
     );
     assert.equal(
       recrawlBody.result.structuredContent.freshness_source,
@@ -2634,7 +2666,7 @@ describe('MCP pilot benchmark alphanumeric search tokenization & offer verificat
     };
     const budsWithUpdatedOnly = {
       ...buds3Pro,
-      updated_at: '2026-12-16T01:00:00.000Z',
+      updated_at: new Date(nowMs - 5 * 60 * 60 * 1000).toISOString(),
     };
     const watch44BaseOffer = watch8Offers.find(
       (o) => o.id === 'off-w8-44-cps'
@@ -3075,8 +3107,14 @@ describe('MCP pilot benchmark alphanumeric search tokenization & offer verificat
 
     // 3. Production @-splitting resolveCompareTokenTarget & resolveWatchlistSlug ([P0-1] & [P1-1])
     // AND non-smartwatch "Sony 50mm" camera query ([P1-2]).
-    const snapshotIso = '2026-12-16T06:00:00.000Z';
-    const watchOfferIso = '2026-12-16T05:00:00.000Z';
+    const snapshotIso = new Date(nowMs).toISOString();
+    const watchOfferIso = new Date(nowMs - 60 * 60 * 1000).toISOString();
+    const watchMasterUpdatedIso = new Date(
+      nowMs - 4 * 60 * 60 * 1000
+    ).toISOString();
+    const sonyMasterUpdatedIso = new Date(
+      nowMs - 2 * 60 * 60 * 1000
+    ).toISOString();
     const watchCluster = {
       id: 'w8-prod-split',
       slug: 'samsung-galaxy-watch8-32gb',
@@ -3096,7 +3134,7 @@ describe('MCP pilot benchmark alphanumeric search tokenization & offer verificat
       total_reviews: 20,
       authentic_review_count: 20,
       criteria_scores: { battery: 4.5, screen: 4.8 },
-      updated_at: '2026-12-16T02:00:00.000Z',
+      updated_at: watchMasterUpdatedIso,
       metadata: { category_slug: 'smartwatches' },
       specifications: { category_slug: 'smartwatches' },
       key_specs: {},
@@ -3121,7 +3159,7 @@ describe('MCP pilot benchmark alphanumeric search tokenization & offer verificat
       total_reviews: 30,
       authentic_review_count: 30,
       criteria_scores: { battery: 4.9, screen: 4.7 },
-      updated_at: '2026-12-16T02:00:00.000Z',
+      updated_at: watchMasterUpdatedIso,
       metadata: { category_slug: 'smartwatches' },
       specifications: { category_slug: 'smartwatches' },
       key_specs: {},
@@ -3144,7 +3182,7 @@ describe('MCP pilot benchmark alphanumeric search tokenization & offer verificat
       average_rating: 4.7,
       total_reviews: 15,
       authentic_review_count: 15,
-      updated_at: '2026-12-16T04:00:00.000Z',
+      updated_at: sonyMasterUpdatedIso,
       metadata: { category_slug: 'cameras' },
       specifications: { category_slug: 'cameras' },
       key_specs: {},
@@ -3167,7 +3205,7 @@ describe('MCP pilot benchmark alphanumeric search tokenization & offer verificat
       average_rating: 4.8,
       total_reviews: 18,
       authentic_review_count: 18,
-      updated_at: '2026-12-16T04:00:00.000Z',
+      updated_at: sonyMasterUpdatedIso,
       metadata: { category_slug: 'tvs' },
       specifications: { category_slug: 'tvs' },
       key_specs: {},
@@ -4299,5 +4337,550 @@ describe('MCP pilot benchmark alphanumeric search tokenization & offer verificat
       }
       resetRateClientForTests();
     }
+  });
+
+  test('Plus->+ variant contraction, 300-row literal top-up pagination, compare pin dedup ordering & retention, combo selected-allocation freshness isolation (>1024 pool), and live 400 rate-limit headers work end-to-end', async () => {
+    const nowMs = Date.now();
+    const snapshotIso = new Date(nowMs).toISOString();
+    const selectedYesterdayIso = new Date(
+      nowMs - 24 * 60 * 60 * 1000
+    ).toISOString();
+    const unselectedTodayIso = new Date(nowMs - 15 * 60 * 1000).toISOString();
+    const peerTwoDaysAgoIso = new Date(
+      nowMs - 48 * 60 * 60 * 1000
+    ).toISOString();
+
+    // 1. Reverse Plus -> + contraction in buildAlphanumericSearchVariants.
+    const tabPlusVariants = buildAlphanumericSearchVariants(
+      'Samsung Galaxy Tab S10 Plus'
+    );
+    assert.ok(
+      tabPlusVariants.includes('Samsung Galaxy Tab S10+'),
+      `expected "Samsung Galaxy Tab S10+" in variants: ${JSON.stringify(tabPlusVariants)}`
+    );
+    const s25PlusVariants = buildAlphanumericSearchVariants('Galaxy S25 Plus');
+    assert.ok(
+      s25PlusVariants.includes('Galaxy S25+'),
+      `expected "Galaxy S25+" in variants: ${JSON.stringify(s25PlusVariants)}`
+    );
+
+    // 2. 151 literal "Samsung Galaxy Buds 3" matches + 0 "Samsung Galaxy Buds3" matches
+    // returns the 151st literal row at offset: 150, limit: 1 via top-up within the 300-row cap.
+    const origFetch = globalThis.fetch;
+    const origSupabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const origSupabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://pilot-topup.supabase.co';
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-pilot-topup-key';
+    resetRateClientForTests();
+    productsCatalogRateLimiter.pruneExpired(Date.now() + 120_000);
+
+    const literalPool = Array.from({ length: 151 }, (_, idx) => ({
+      id: `literal-buds-${idx}`,
+      slug: `samsung-galaxy-buds-3-ed-${idx}`,
+      name: `Samsung Galaxy Buds 3 Edition ${idx}`,
+      brand: 'Samsung',
+      model: `Galaxy Buds 3 ${idx}`,
+      model_key: modelSlug(`samsung-galaxy-buds-3-ed-${idx}`),
+      category_id: 'cat-earbuds',
+      status: 'published',
+      min_price: 3_490_000 + idx * 1_000,
+      max_price: 3_990_000 + idx * 1_000,
+      merchant_count: 2,
+      rating_score: 4.5,
+      created_at: new Date(nowMs - (idx + 1) * 60_000).toISOString(),
+      updated_at: unselectedTodayIso,
+    }));
+    let totalTopUpMaterialized = 0;
+
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit
+    ) => {
+      const url =
+        typeof input === 'string'
+          ? new URL(input)
+          : input instanceof URL
+            ? input
+            : new URL(input.url);
+      if (url.pathname.endsWith('/rest/v1/categories')) {
+        return new Response(
+          JSON.stringify([{ id: 'cat-earbuds', slug: 'earbuds' }]),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.pathname.endsWith('/rest/v1/rpc/search_master_products')) {
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        const q = String(body.p_search ?? '');
+        const reqOffset = Number(body.p_offset ?? 0);
+        const reqLimit = Number(body.p_limit ?? 200);
+        if (q === 'Samsung Galaxy Buds 3') {
+          const slice = literalPool.slice(reqOffset, reqOffset + reqLimit);
+          totalTopUpMaterialized += slice.length;
+          return new Response(JSON.stringify(slice), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    try {
+      const page151 = await getMasterProducts({
+        search: 'Samsung Galaxy Buds 3',
+        sort: 'newest',
+        offset: 150,
+        limit: 1,
+      });
+      assert.equal(page151.length, 1);
+      assert.equal(page151[0]!.id, 'literal-buds-150');
+      assert.ok(
+        totalTopUpMaterialized <= 300,
+        `expected <= 300 materialized rows, got ${totalTopUpMaterialized}`
+      );
+
+      // 3. /api/v1/rate/products 400 validation errors report live RateLimit-Remaining,
+      // while 200 public-cache responses keep static policy headers.
+      const productsRoute = await import('@/app/api/v1/rate/products/route');
+      const quotaTestIp = '198.51.100.212';
+      const err400First = await productsRoute.GET(
+        new NextRequest(
+          'https://rate.vn/api/v1/rate/products?category=nonexistent-cat',
+          { headers: { 'x-forwarded-for': quotaTestIp } }
+        )
+      );
+      assert.equal(err400First.status, 400);
+      assert.equal(err400First.headers.get('cache-control'), 'no-store');
+      assert.equal(err400First.headers.get('ratelimit-limit'), '120');
+      assert.equal(err400First.headers.get('ratelimit-remaining'), '119');
+
+      const err400Second = await productsRoute.GET(
+        new NextRequest(
+          'https://rate.vn/api/v1/rate/products?category=smartwatches&has5g=1',
+          { headers: { 'x-forwarded-for': quotaTestIp } }
+        )
+      );
+      assert.equal(err400Second.status, 400);
+      assert.equal(err400Second.headers.get('ratelimit-remaining'), '118');
+
+      const public200Res = await productsRoute.GET(
+        new NextRequest(
+          'https://rate.vn/api/v1/rate/products?category=earbuds&limit=1',
+          { headers: { 'x-forwarded-for': quotaTestIp } }
+        )
+      );
+      assert.equal(public200Res.status, 200);
+      assert.equal(
+        public200Res.headers.get('ratelimit-remaining'),
+        '120',
+        'CDN-cached 200 response must keep static public policy RateLimit-Remaining'
+      );
+    } finally {
+      productsCatalogRateLimiter.pruneExpired(Date.now() + 120_000);
+      globalThis.fetch = origFetch;
+      if (origSupabaseUrl === undefined) {
+        delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+      } else {
+        process.env.NEXT_PUBLIC_SUPABASE_URL = origSupabaseUrl;
+      }
+      if (origSupabaseAnonKey === undefined) {
+        delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+      } else {
+        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = origSupabaseAnonKey;
+      }
+      resetRateClientForTests();
+    }
+
+    // 4. Compare pin ordering & explicit pin retention:
+    // - [watch8@42mm, watch8@44mm, garmin] puts unavailable watch8@42mm in not_found_slugs
+    //   without blocking watch8@44mm on the same Item, while a trailing watch8@40mm lands in deduplicated_slugs.
+    // - Explicit size pin on a size-bearing master whose offers all match (watch8-44mm-pure@44mm)
+    //   is preserved in devices[i].slug while canonical_citation_url stays unpinned.
+    const watch8Cluster = {
+      id: 'w8-cmp-order',
+      slug: 'samsung-galaxy-watch8-44mm',
+      name: 'Samsung Galaxy Watch8 44mm',
+      brand: 'Samsung',
+      model: 'Galaxy Watch8 44mm',
+      model_key: modelSlug('samsung-galaxy-watch8-44mm'),
+      category_id: 'cat-smartwatches',
+      status: 'published',
+      min_price: 5_490_000,
+      max_price: 7_490_000,
+      merchant_count: 2,
+      rating_score: 4.7,
+      user_rating_weighted: 4.7,
+      average_rating: 4.7,
+      expert_rating: 8.6,
+      total_reviews: 20,
+      authentic_review_count: 20,
+      criteria_scores: { battery: 4.6, screen: 4.8 },
+      updated_at: peerTwoDaysAgoIso,
+      metadata: { category_slug: 'smartwatches' },
+      specifications: { category_slug: 'smartwatches' },
+      key_specs: {},
+      images: [],
+    };
+    const garminWatch = {
+      id: 'garmin-cmp-order',
+      slug: 'garmin-forerunner-265',
+      name: 'Garmin Forerunner 265',
+      brand: 'Garmin',
+      model: 'Forerunner 265',
+      model_key: modelSlug('garmin-forerunner-265'),
+      category_id: 'cat-smartwatches',
+      status: 'published',
+      min_price: 9_990_000,
+      max_price: 9_990_000,
+      merchant_count: 1,
+      rating_score: 4.8,
+      user_rating_weighted: 4.8,
+      average_rating: 4.8,
+      expert_rating: 8.9,
+      total_reviews: 30,
+      authentic_review_count: 30,
+      criteria_scores: { battery: 4.9, screen: 4.7 },
+      updated_at: peerTwoDaysAgoIso,
+      metadata: { category_slug: 'smartwatches' },
+      specifications: { category_slug: 'smartwatches' },
+      key_specs: {},
+      images: [],
+    };
+
+    // Build 1,030 offers for watch8Cluster:
+    // - Offer 0: cheaper 5.49M 44mm offer verified yesterday (selected by combo optimizer).
+    // - Offers 1..1029: more expensive 6.89M 44mm offers, with offer #1029 verified TODAY.
+    const largeWatchOffers: Array<Record<string, unknown>> = [
+      {
+        id: 'w8-cheaper-yesterday',
+        platform: 'shopee',
+        title: 'Samsung Galaxy Watch8 44mm Bluetooth Official',
+        price_current: 5_490_000,
+        price_original: 6_990_000,
+        currency: 'VND',
+        availability: 'in_stock',
+        stock: 10,
+        url: 'https://shopee.vn/product/10/1',
+        observed_at: selectedYesterdayIso,
+        merchant: {
+          id: '00000000-0000-4000-8000-000000004201',
+          name: 'Samsung Official Mall',
+          platform: 'shopee',
+          is_official: true,
+          risk_score: 5,
+          dosafe_risk_score: 5,
+          review_risk_score: 5,
+          review_risk_breakdown: { total_reviews: 25 },
+        },
+      },
+      ...Array.from({ length: 1_029 }, (_, idx) => ({
+        id: `w8-expensive-${idx + 1}`,
+        platform: 'lazada',
+        title: `Samsung Galaxy Watch8 44mm Bluetooth Store ${idx + 1}`,
+        price_current: 6_890_000,
+        price_original: 7_490_000,
+        currency: 'VND',
+        availability: 'in_stock',
+        stock: 4,
+        url: `https://www.lazada.vn/products/w8-${idx + 1}-i${10000 + idx}.html`,
+        observed_at: idx === 1_028 ? unselectedTodayIso : selectedYesterdayIso,
+        merchant: {
+          id: `00000000-0000-4000-8000-${String(5000 + idx).padStart(12, '0')}`,
+          name: `Authorized Watch Store ${idx + 1}`,
+          platform: 'lazada',
+          is_official: true,
+          risk_score: 6,
+          dosafe_risk_score: 6,
+          review_risk_score: 6,
+          review_risk_breakdown: { total_reviews: 12 },
+        },
+      })),
+    ];
+    const garminOffers: Array<Record<string, unknown>> = [
+      {
+        id: 'garmin-cheaper-2d',
+        platform: 'shopee',
+        title: 'Garmin Forerunner 265 Official',
+        price_current: 9_990_000,
+        price_original: 11_490_000,
+        currency: 'VND',
+        availability: 'in_stock',
+        stock: 6,
+        url: 'https://shopee.vn/product/10/265',
+        observed_at: peerTwoDaysAgoIso,
+        merchant: {
+          id: '00000000-0000-4000-8000-000000004201',
+          name: 'Samsung Official Mall',
+          platform: 'shopee',
+          is_official: true,
+          risk_score: 5,
+          dosafe_risk_score: 5,
+          review_risk_score: 5,
+          review_risk_breakdown: { total_reviews: 25 },
+        },
+      },
+    ];
+
+    const bySlug = new Map([
+      [watch8Cluster.slug, watch8Cluster],
+      [garminWatch.slug, garminWatch],
+    ]);
+    const offersById = new Map([
+      [watch8Cluster.id, largeWatchOffers],
+      [garminWatch.id, garminOffers],
+    ]);
+
+    // 4a. Verify executeComboCartOptimization folds >1,024 plausible offers without truncation.
+    const rawComboOpt = await executeComboCartOptimization(
+      {
+        items: ['samsung-galaxy-watch8-44mm@44mm', garminWatch.slug],
+        officialOnly: false,
+        minTrust: 0,
+        maxStores: 3,
+        shippingVnd: 30_000,
+        locale: 'en',
+      },
+      {
+        resolveWatchlistSlug: async (rawToken: string) => {
+          const atIdx = rawToken.indexOf('@');
+          const base = (atIdx === -1 ? rawToken : rawToken.slice(0, atIdx))
+            .trim()
+            .toLowerCase();
+          const hit = bySlug.get(base);
+          return hit
+            ? ({
+                itemId: `item-${hit.id}`,
+                itemSlug: hit.slug,
+                itemName: hit.name,
+                itemBrand: hit.brand,
+                itemCategoryId: hit.category_id,
+                variantId: hit.id,
+                variantSlug: hit.slug,
+                variantKey: '44mm',
+                variantName: hit.name,
+                sizeRequired: false,
+              } as never)
+            : null;
+        },
+        getCachedMasterProductBySlug: async (s: string) =>
+          (bySlug.get(s.toLowerCase()) as never) ?? null,
+        getMasterProductOffersBatch: async (ids: readonly string[]) => {
+          const m = new Map<string, never[]>();
+          for (const id of ids) {
+            m.set(id, ((offersById.get(id) as never[]) ?? []) as never[]);
+          }
+          return m;
+        },
+        getCachedMerchantProfileById: async () => null,
+        getCachedCategorySlugById: async () =>
+          new Map([['cat-smartwatches', 'smartwatches']]),
+        getCategorySlugByIdUncached: async () => 'smartwatches',
+      }
+    );
+    assert.equal(rawComboOpt.ok, true);
+    if (rawComboOpt.ok) {
+      assert.equal(
+        rawComboOpt.itemOfferPriceObservedAtBySlug?.[
+          'samsung-galaxy-watch8-44mm@44mm'
+        ],
+        unselectedTodayIso,
+        'folding >1,024 plausible offers must reach offer #1,030 timestamp'
+      );
+    }
+
+    // 4b. Verify MCP compare_devices_by_use_case & optimize_combo_cart behaviors.
+    const crFixReaders = {
+      nowIso: () => snapshotIso,
+      resolveCompareTokenTarget: async (rawToken: string) => {
+        const atIdx = rawToken.indexOf('@');
+        const base = (atIdx === -1 ? rawToken : rawToken.slice(0, atIdx))
+          .trim()
+          .toLowerCase();
+        const hit = bySlug.get(base);
+        return hit
+          ? { variantSlug: hit.slug, itemId: `item-${hit.id}` }
+          : { variantSlug: null, itemId: null };
+      },
+      resolveWatchlistSlug: async (rawToken: string) => {
+        const atIdx = rawToken.indexOf('@');
+        const base = (atIdx === -1 ? rawToken : rawToken.slice(0, atIdx))
+          .trim()
+          .toLowerCase();
+        const hit = bySlug.get(base);
+        return hit
+          ? ({
+              itemId: `item-${hit.id}`,
+              itemSlug: hit.slug,
+              itemName: hit.name,
+              itemBrand: hit.brand,
+              itemCategoryId: hit.category_id,
+              variantId: hit.id,
+              variantSlug: hit.slug,
+              variantKey: '44mm',
+              variantName: hit.name,
+              sizeRequired: false,
+            } as never)
+          : null;
+      },
+      getCachedMasterProducts: async () =>
+        [watch8Cluster, garminWatch] as never,
+      getCachedMasterProductBySlug: async (s: string) =>
+        (bySlug.get(s.toLowerCase()) as never) ?? null,
+      getCachedCompareMasterProducts: async (csv: string) =>
+        csv
+          .split(',')
+          .map((s) => bySlug.get(s.trim().toLowerCase()))
+          .filter(Boolean) as never,
+      getCachedMasterProductOffers: async (id: string) =>
+        (offersById.get(id) as never) ?? [],
+      getCachedMasterProductReviews: async () => [],
+      getCachedMasterProductReviewSummary: async () => null,
+      getCachedMasterProductPriceHistory: async () => ({
+        points: [],
+        byOffer: {},
+      }),
+      getCachedFilteredReviewCountsByMaster: async () => ({}),
+      getCachedInspectProductOrShopUrl: async () => null as never,
+      getCrossPlatformDealRadar: async () => null as never,
+    } as unknown as McpDataReaders;
+
+    const limiter = new BoundedSlidingWindowRateLimiter({
+      maxRequests: 200,
+      windowMs: 60_000,
+    });
+    const auditLimiter = new BoundedSlidingWindowRateLimiter({
+      maxRequests: 200,
+      windowMs: 60_000,
+    });
+
+    const cmpOrderRes = await handleMcpHttpPost(
+      makeMcpPostRequest({
+        jsonrpc: '2.0',
+        id: 'cmp-pin-order-and-retention',
+        method: 'tools/call',
+        params: {
+          name: 'compare_devices_by_use_case',
+          arguments: {
+            slugs: [
+              'samsung-galaxy-watch8-44mm@42mm',
+              'samsung-galaxy-watch8-44mm@44mm',
+              'samsung-galaxy-watch8-44mm@44mm-gps',
+              garminWatch.slug,
+            ],
+          },
+        },
+      }),
+      {
+        readers: crFixReaders,
+        rateLimiter: limiter,
+        auditUrlRateLimiter: auditLimiter,
+      }
+    );
+    const cmpOrderBody = (await cmpOrderRes.json()) as {
+      result: {
+        structuredContent: {
+          ok: boolean;
+          not_found_slugs: string[];
+          deduplicated_slugs: string[];
+          canonical_citation_url: string;
+          devices: Array<{
+            slug: string;
+            canonical_citation_url: string;
+            verified_min_price_vnd: number | null;
+          }>;
+        };
+      };
+    };
+    assert.equal(cmpOrderBody.result.structuredContent.ok, true);
+    assert.deepEqual(cmpOrderBody.result.structuredContent.not_found_slugs, [
+      'samsung-galaxy-watch8-44mm@42mm',
+    ]);
+    assert.deepEqual(cmpOrderBody.result.structuredContent.deduplicated_slugs, [
+      'samsung-galaxy-watch8-44mm@44mm-gps',
+    ]);
+    const comparedWatch = cmpOrderBody.result.structuredContent.devices.find(
+      (d) => d.slug.startsWith('samsung-galaxy-watch8-44mm')
+    );
+    assert.ok(comparedWatch);
+    assert.equal(
+      comparedWatch.slug,
+      'samsung-galaxy-watch8-44mm@44mm',
+      'explicit size pin must be preserved even when all 1,030 offers already match 44mm'
+    );
+    assert.equal(
+      comparedWatch.canonical_citation_url.includes('@'),
+      false,
+      'device canonical_citation_url must stay unpinned'
+    );
+    assert.equal(
+      cmpOrderBody.result.structuredContent.canonical_citation_url.includes(
+        '@'
+      ),
+      false
+    );
+
+    // 4c. optimize_combo_cart selects the cheaper 5.49M offer verified YESTERDAY and must NOT
+    // allow unselected 6.89M offer #1,030 verified TODAY to advance cart or item price_observed_at!
+    const comboSelectedFreshnessRes = await handleMcpHttpPost(
+      makeMcpPostRequest({
+        jsonrpc: '2.0',
+        id: 'combo-selected-freshness-only',
+        method: 'tools/call',
+        params: {
+          name: 'optimize_combo_cart',
+          arguments: {
+            items: ['samsung-galaxy-watch8-44mm@44mm', garminWatch.slug],
+          },
+        },
+      }),
+      {
+        readers: crFixReaders,
+        rateLimiter: limiter,
+        auditUrlRateLimiter: auditLimiter,
+      }
+    );
+    assert.equal(
+      comboSelectedFreshnessRes.headers.get(DATA_FRESHNESS_HEADER),
+      selectedYesterdayIso,
+      'X-Rate-Data-Freshness must reflect selected cart allocations, not unselected newer expensive offers'
+    );
+    const comboSelectedFreshnessBody =
+      (await comboSelectedFreshnessRes.json()) as {
+        result: {
+          structuredContent: {
+            ok: boolean;
+            price_observed_at: string | null;
+            freshness_source: string;
+            items: Array<{
+              requested_slug: string;
+              price_observed_at: string | null;
+              freshness_source: string;
+            }>;
+          };
+        };
+      };
+    assert.equal(comboSelectedFreshnessBody.result.structuredContent.ok, true);
+    assert.equal(
+      comboSelectedFreshnessBody.result.structuredContent.price_observed_at,
+      selectedYesterdayIso
+    );
+    assert.equal(
+      comboSelectedFreshnessBody.result.structuredContent.freshness_source,
+      'offer_verification'
+    );
+    const allocatedWatchItem =
+      comboSelectedFreshnessBody.result.structuredContent.items.find(
+        (it) => it.requested_slug === 'samsung-galaxy-watch8-44mm@44mm'
+      );
+    assert.ok(allocatedWatchItem);
+    assert.equal(allocatedWatchItem.price_observed_at, selectedYesterdayIso);
+    assert.equal(allocatedWatchItem.freshness_source, 'offer_verification');
   });
 });

@@ -1005,10 +1005,12 @@ export async function getMasterProducts(
       rpcFailureError = rpcErr;
     } else {
       // Bound multi-variant search to ONE shared candidate window (300 total
-      // rows across all variants combined - smaller than a single 500-row RPC
-      // ceiling - with at most 1 RPC call per variant) so public catalog search
-      // stays deterministic across pages without multi-page RPC or memory
-      // amplification.
+      // rows materialized across all variants combined - smaller than a single
+      // 500-row RPC ceiling). Pass 1 allocates a fair-share budget per variant
+      // so every spelling gets queried; if sparse/empty alternate spellings
+      // leave unused budget in the 300-row window, Pass 2 performs at most one
+      // bounded top-up RPC per saturated variant so literal matches inside the
+      // 300-row window are never dropped.
       const SHARED_RPC_VARIANT_WINDOW = 300;
       if (boundedOffset >= SHARED_RPC_VARIANT_WINDOW) {
         return [];
@@ -1017,6 +1019,8 @@ export async function getMasterProducts(
       const variantOutcomes: Array<{
         variantIndex: number;
         rows: MasterProduct[];
+        nextOffset: number;
+        saturated: boolean;
       }> = [];
       let variantRpcFailed: { message?: string; code?: string } | null = null;
       let remainingWindowBudget = SHARED_RPC_VARIANT_WINDOW;
@@ -1052,7 +1056,41 @@ export async function getMasterProducts(
           variantOutcomes.push({
             variantIndex,
             rows: chunk,
+            nextOffset: chunk.length,
+            saturated: chunk.length >= perVariantLimit,
           });
+        }
+
+        for (
+          let outcomeIdx = 0;
+          outcomeIdx < variantOutcomes.length && remainingWindowBudget > 0;
+          outcomeIdx += 1
+        ) {
+          const outcome = variantOutcomes[outcomeIdx]!;
+          if (!outcome.saturated) continue;
+          const topUpLimit = remainingWindowBudget;
+          const { data: topUpData, error: topUpErr } = await runSearchRpc(
+            searchVariants[outcome.variantIndex],
+            topUpLimit,
+            outcome.nextOffset
+          );
+          if (topUpErr || !safeIsArray(topUpData)) {
+            variantRpcFailed = topUpErr ?? { message: 'no rows array' };
+            return;
+          }
+          const topUpChunk = denseArrayValues<MasterProduct>(topUpData).slice(
+            0,
+            topUpLimit
+          );
+          remainingWindowBudget = Math.max(
+            0,
+            remainingWindowBudget - topUpChunk.length
+          );
+          for (let i = 0; i < topUpChunk.length; i += 1) {
+            outcome.rows.push(topUpChunk[i]!);
+          }
+          outcome.nextOffset += topUpChunk.length;
+          outcome.saturated = false;
         }
       });
 

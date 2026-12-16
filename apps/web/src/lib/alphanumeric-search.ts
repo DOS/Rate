@@ -591,6 +591,26 @@ export function buildAlphanumericSearchVariants(
   }
   addVariant(plusWordExpanded.join(' '));
 
+  // 4b. Contract "Plus" following a numeric/alphanumeric model token into '+' ("Tab S10 Plus" -> "Tab S10+", "S25 Plus" -> "S25+").
+  for (const sourceTokens of [shortSeriesJoined, allLetterDigitsJoined]) {
+    const plusSymbolContracted: string[] = [];
+    for (let i = 0; i < sourceTokens.length; i += 1) {
+      const cur = sourceTokens[i]!;
+      const next = i + 1 < sourceTokens.length ? sourceTokens[i + 1]! : '';
+      const curSplit = splitAlphaPlusDigitsWithOptionalPlus(cur);
+      const canAttachPlus =
+        (curSplit !== null && !curSplit.hasTrailingPlus) ||
+        isPureAsciiDigitsToken(cur, 4);
+      if (canAttachPlus && next.length === 4 && next.toLowerCase() === 'plus') {
+        pushItem(plusSymbolContracted, `${cur}+`);
+        i += 1;
+      } else {
+        pushItem(plusSymbolContracted, cur);
+      }
+    }
+    addVariant(plusSymbolContracted.join(' '));
+  }
+
   // 5. Split multi-letter WordDigits ("Buds3" -> "Buds 3", "Watch8" -> "Watch 8"), keeping 1..2 letter codes intact.
   const multiLetterSplit: string[] = [];
   for (let i = 0; i < expandedTokens.length; i += 1) {

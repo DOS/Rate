@@ -2088,15 +2088,24 @@ export async function executeComboCartOptimization(
     const extractComboOfferFreshnessIso = (
       candidateOffer: MerchantOffer
     ): string | null => {
-      const validIso = isPlainRecord(candidateOffer)
-        ? resolveNewestFreshnessIso([
-            ownProp(candidateOffer, 'price_observed_at'),
-            ownProp(candidateOffer, 'observed_at'),
-            ownProp(candidateOffer, 'last_crawled_at'),
-            ownProp(candidateOffer, 'updated_at'),
-          ])
-        : resolveNewestFreshnessIso([candidateOffer.observed_at]);
-      return validIso === DATA_FRESHNESS_UNKNOWN ? null : validIso;
+      if (!isPlainRecord(candidateOffer)) {
+        const direct = resolveNewestFreshnessIso([candidateOffer.observed_at]);
+        return direct === DATA_FRESHNESS_UNKNOWN ? null : direct;
+      }
+      const explicitObservation = resolveNewestFreshnessIso([
+        ownProp(candidateOffer, 'price_observed_at'),
+        ownProp(candidateOffer, 'observed_at'),
+        ownProp(candidateOffer, 'last_crawled_at'),
+      ]);
+      if (explicitObservation !== DATA_FRESHNESS_UNKNOWN) {
+        return explicitObservation;
+      }
+      const fallbackUpdated = resolveNewestFreshnessIso([
+        ownProp(candidateOffer, 'updated_at'),
+      ]);
+      return fallbackUpdated === DATA_FRESHNESS_UNKNOWN
+        ? null
+        : fallbackUpdated;
     };
 
     for (let idx = 0; idx < inStockValid.length; idx += 1) {
@@ -2117,9 +2126,16 @@ export async function executeComboCartOptimization(
     }
 
     const plausibleItemOffers = plausibleOffers(inStockValid);
-    const latestItemOfferIso = resolveNewestFreshnessIso(
-      plausibleItemOffers.map((offer) => extractComboOfferFreshnessIso(offer))
-    );
+    let latestItemOfferIso = DATA_FRESHNESS_UNKNOWN;
+    for (let idx = 0; idx < plausibleItemOffers.length; idx += 1) {
+      const offerIso = extractComboOfferFreshnessIso(plausibleItemOffers[idx]!);
+      if (offerIso) {
+        latestItemOfferIso = resolveNewestFreshnessIso([
+          latestItemOfferIso,
+          offerIso,
+        ]);
+      }
+    }
     setOwnProperty(
       itemOfferPriceObservedAtBySlug as Record<string, unknown>,
       requestedSlugKey,

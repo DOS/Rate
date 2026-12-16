@@ -16,6 +16,7 @@ import { applyCategorySpecTemplate } from '@repo/shared-data/rules';
 import { listingCountForSaleState, saleStateOfMaster } from '@/lib/sale-state';
 import {
   PUBLIC_API_CORS_HEADERS,
+  buildRateLimitHeaders,
   extractClientRateLimitKey,
   jsonApiError,
   parseBoundedIntParam,
@@ -30,6 +31,7 @@ import {
   resolveCatalogLocationSectorItemIds,
   specFiltersOutsideCategory,
   type CatalogLocationSectorFilters,
+  type RateLimitCheckResult,
 } from '@/server/rate/api-handler';
 import type { MasterProduct, MerchantOffer } from '@/lib/rate-api';
 import { listApiItems } from '@/server/rate/item-api';
@@ -480,7 +482,8 @@ async function answerItemGroup(
   categorySlug: string,
   filterParams: MasterProductFilterParams,
   locationFilters: CatalogLocationSectorFilters,
-  locale: SupportedRateLocale
+  locale: SupportedRateLocale,
+  rateLimitCheck: RateLimitCheckResult
 ): Promise<NextResponse | null> {
   const locationAndSectorFilters: string[] = [];
   if (isPlainRecord(locationFilters)) {
@@ -543,7 +546,7 @@ async function answerItemGroup(
       400,
       `Filters not available with group=item: ${combined.join(', ')}`,
       undefined,
-      buildCorsHeaders()
+      buildCorsHeaders(buildRateLimitHeaders(rateLimitCheck))
     );
   }
   const sort = filterParams.sort ?? 'default';
@@ -566,7 +569,7 @@ async function answerItemGroup(
       400,
       `Filters not available with group=item: ${specFilters.join(', ')}`,
       undefined,
-      buildCorsHeaders()
+      buildCorsHeaders(buildRateLimitHeaders(rateLimitCheck))
     );
   }
   const data: unknown[] = [];
@@ -631,6 +634,7 @@ const VALID_PRODUCT_SORTS = new Set<
  * is the variant list as before (DOS/Rate#1158, Q7).
  */
 async function handleProductsGet(request: NextRequest): Promise<NextResponse> {
+  let rateLimitCheck: RateLimitCheckResult | null = null;
   try {
     let requestHeaders = new Headers();
     try {
@@ -641,9 +645,10 @@ async function handleProductsGet(request: NextRequest): Promise<NextResponse> {
     } catch {
       // Fall back to empty headers for malformed or revoked request objects.
     }
-    const rateLimitCheck = productsCatalogRateLimiter.check(
+    rateLimitCheck = productsCatalogRateLimiter.check(
       extractClientRateLimitKey(requestHeaders)
     );
+    const liveRateLimitHeaders = buildRateLimitHeaders(rateLimitCheck);
     if (!rateLimitCheck.allowed) {
       return rateLimitExceededResponse(
         'Rate limit exceeded. Maximum 120 catalog requests per minute.',
@@ -664,7 +669,7 @@ async function handleProductsGet(request: NextRequest): Promise<NextResponse> {
         400,
         'Invalid category slug or price filter range (minPrice must not exceed maxPrice)',
         undefined,
-        buildCorsHeaders()
+        buildCorsHeaders(liveRateLimitHeaders)
       );
     }
     const rawCategorySlug = safeGetOwn(filterBounds, 'categorySlug');
@@ -673,7 +678,7 @@ async function handleProductsGet(request: NextRequest): Promise<NextResponse> {
         400,
         'Invalid category slug or price filter range (minPrice must not exceed maxPrice)',
         undefined,
-        buildCorsHeaders()
+        buildCorsHeaders(liveRateLimitHeaders)
       );
     }
     const categorySlug = sanitizeLoneSurrogates(rawCategorySlug);
@@ -698,7 +703,7 @@ async function handleProductsGet(request: NextRequest): Promise<NextResponse> {
         400,
         sanitizeLoneSurrogates(locationFilterResult.error),
         undefined,
-        buildCorsHeaders()
+        buildCorsHeaders(liveRateLimitHeaders)
       );
     }
     const locationFilters = locationFilterResult.filters;
@@ -807,7 +812,8 @@ async function handleProductsGet(request: NextRequest): Promise<NextResponse> {
         categorySlug,
         filterParams,
         locationFilters,
-        locale
+        locale,
+        rateLimitCheck
       );
       if (itemResponse) return itemResponse;
     }
@@ -831,7 +837,7 @@ async function handleProductsGet(request: NextRequest): Promise<NextResponse> {
           400,
           `Filters not available for category ${categorySlug}: ${cleanUnsupported.join(', ')}`,
           undefined,
-          buildCorsHeaders()
+          buildCorsHeaders(liveRateLimitHeaders)
         );
       }
     }
@@ -847,7 +853,7 @@ async function handleProductsGet(request: NextRequest): Promise<NextResponse> {
         400,
         `offset above ${SCOPED_ALL_MAX_OFFSET} is not available for category=all with spec filters`,
         undefined,
-        buildCorsHeaders()
+        buildCorsHeaders(liveRateLimitHeaders)
       );
     }
 
@@ -976,7 +982,9 @@ async function handleProductsGet(request: NextRequest): Promise<NextResponse> {
       500,
       'Failed to fetch products catalog',
       safeIsError(error) ? error : undefined,
-      buildCorsHeaders()
+      buildCorsHeaders(
+        rateLimitCheck ? buildRateLimitHeaders(rateLimitCheck) : undefined
+      )
     );
   }
 }
