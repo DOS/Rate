@@ -854,6 +854,8 @@ function runTsxFileAsync(tsxCli, file, rawOptions = {}) {
         '../web/tsconfig.test.json',
         '--import',
         '../web/scripts/register-css-module-stub.mjs',
+        '--import',
+        '../web/scripts/register-offline-supabase.mjs',
         `../web/${file}`,
       ],
       {
