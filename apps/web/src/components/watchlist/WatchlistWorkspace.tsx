@@ -103,6 +103,10 @@ const LazyWatchlistComboOptimizer = React.lazy(
   () => import('./WatchlistComboOptimizer')
 );
 
+const LazyShoppingIntentPanel = React.lazy(
+  () => import('./ShoppingIntentPanel')
+);
+
 export const WATCHLIST_COMBO_OBSERVER_OPTIONS: IntersectionObserverInit = {
   rootMargin: '400px 0px',
 };
@@ -268,6 +272,15 @@ const COMBO_OPTIMIZER_FALLBACK = (
     aria-busy="true"
     data-testid="watchlist-combo-optimizer"
     data-lazy-section="watchlist-combo-optimizer"
+  />
+);
+
+const SHOPPING_INTENT_FALLBACK = (
+  <div
+    className="rate-scoreboard-dark rate-surface-dark mb-[24px] min-h-[540px] p-[16px] sm:min-h-[450px] md:p-[24px] lg:min-h-[410px]"
+    aria-busy="true"
+    data-testid="watchlist-shopping-intent"
+    data-lazy-section="watchlist-shopping-intent"
   />
 );
 
@@ -2093,6 +2106,22 @@ export default function WatchlistWorkspace({
     );
   }, [shouldMountComboOptimizer, handleMountComboOptimizer]);
 
+  const [shoppingIntentMounted, setShoppingIntentMounted] =
+    useState<boolean>(false);
+  const shoppingIntentSentinelRef = useRef<HTMLDivElement | null>(null);
+  const handleMountShoppingIntent = useCallback(() => {
+    setShoppingIntentMounted(true);
+  }, []);
+
+  useEffect(() => {
+    if (shoppingIntentMounted) return;
+    return observeWatchlistComboViewportMount(
+      shoppingIntentSentinelRef.current,
+      handleMountShoppingIntent,
+      WATCHLIST_COMBO_OBSERVER_OPTIONS
+    );
+  }, [shoppingIntentMounted, handleMountShoppingIntent]);
+
   useEffect(() => {
     const sync = () => setItems(getWatchlist());
     sync();
@@ -2667,6 +2696,20 @@ export default function WatchlistWorkspace({
     link.click();
     URL.revokeObjectURL(url);
   };
+
+  const shoppingIntentSection = shoppingIntentMounted ? (
+    <Suspense fallback={SHOPPING_INTENT_FALLBACK}>
+      <LazyShoppingIntentPanel locale={locale || 'vi'} />
+    </Suspense>
+  ) : (
+    <div
+      ref={shoppingIntentSentinelRef}
+      className="rate-scoreboard-dark rate-surface-dark mb-[24px] min-h-[540px] p-[16px] sm:min-h-[450px] md:p-[24px] lg:min-h-[410px]"
+      aria-busy="true"
+      data-testid="watchlist-shopping-intent"
+      data-lazy-section="watchlist-shopping-intent"
+    />
+  );
 
   const comboOptimizerSection = shouldMountComboOptimizer ? (
     <Suspense fallback={COMBO_OPTIMIZER_FALLBACK}>
@@ -4004,6 +4047,8 @@ export default function WatchlistWorkspace({
           )}
         </>
       )}
+
+      {shoppingIntentSection}
 
       {!prioritizeComboOptimizer && comboOptimizerSection}
     </div>
