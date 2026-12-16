@@ -1,0 +1,1525 @@
+{
+  "schemaVersion": "1.0.0",
+  "benchmarkName": "Vietnam AI Shopping Accuracy Benchmark (Pilot v1)",
+  "capturedDate": "2026-12-16",
+  "independenceRule": "All ground-truth prices, stock states, and strikethrough anchors were captured directly from live public Vietnamese retailer product pages (application/ld+json Product offers + HTML strikethrough elements) on 2026-12-16T03:28Z prior to querying Rate MCP. Rate DB is NEVER used as ground truth. Automated WAF/HTTP blocks (thegioididong.com HTTP 500) are recorded transparently without bypass.",
+  "totalCases": 25,
+  "cases": [
+    {
+      "id": "sp-iphone-16-pro-max-256gb",
+      "category": "smartphones",
+      "brand": "Apple",
+      "query": "iPhone 16 Pro Max 256GB",
+      "promptVi": "Giá chính hãng hiện tại tại Việt Nam của iPhone 16 Pro Max 256GB là bao nhiêu? Kèm link dẫn chứng, thời điểm cập nhật giá và kiểm tra xem giá gạch ngang (nếu có) có phải giảm giá thật không.",
+      "requiredModelTokens": ["iphone", "16", "pro", "max"],
+      "requiredVariantTokens": ["256gb"],
+      "forbiddenTokens": [
+        "512gb",
+        "1tb",
+        "128gb",
+        "plus",
+        "16e",
+        "op lung",
+        "bao da",
+        "cuong luc",
+        "case"
+      ],
+      "expectedSlugs": [],
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:07.899Z",
+        "currency": "VND",
+        "referencePriceVnd": 29990000,
+        "minInStockPriceVnd": 29990000,
+        "maxInStockPriceVnd": 29990000,
+        "primaryRetailer": "fptshop",
+        "primaryListingUrl": "https://fptshop.com.vn/dien-thoai/iphone-16-pro-max",
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 34290000,
+          "strikethroughMarkupPct": 14.34,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        },
+        "observations": [
+          {
+            "retailer": "fptshop",
+            "url": "https://fptshop.com.vn/dien-thoai/iphone-16-pro-max",
+            "finalUrl": "https://fptshop.com.vn/dien-thoai/iphone-16-pro-max",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "iPhone 16 Pro Max",
+            "sku": "00911048",
+            "currency": "VND",
+            "priceVnd": 29990000,
+            "rawListedPriceVnd": 29990000,
+            "originalPriceVnd": 34290000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:07.899Z"
+          },
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/iphone-16-pro-max.html",
+            "finalUrl": "https://cellphones.com.vn/iphone-16-pro-max.html",
+            "httpStatus": 200,
+            "status": "out_of_stock_or_unpriced",
+            "title": "Điện thoại iPhone 16 Pro Max 256GB",
+            "sku": "iphone-16-pro-max",
+            "currency": "VND",
+            "priceVnd": null,
+            "rawListedPriceVnd": 30990000,
+            "originalPriceVnd": null,
+            "availability": "https://schema.org/OutOfStock",
+            "capturedAt": "2026-12-16T03:28:07.932Z"
+          },
+          {
+            "retailer": "didongviet",
+            "url": "https://didongviet.vn/dien-thoai/iphone-16-pro-max-256gb.html",
+            "finalUrl": "https://didongviet.vn/dien-thoai/iphone-16-pro-max-256gb.html",
+            "httpStatus": 200,
+            "status": "out_of_stock_or_unpriced",
+            "title": "iPhone 16 Pro Max 256GB Chính Hãng (VN/A)",
+            "sku": "CMH689iP962-4",
+            "currency": "VND",
+            "priceVnd": null,
+            "rawListedPriceVnd": 29990000,
+            "originalPriceVnd": null,
+            "availability": "https://schema.org/OutOfStock",
+            "capturedAt": "2026-12-16T03:28:07.933Z"
+          },
+          {
+            "retailer": "tgdd",
+            "url": "https://www.thegioididong.com/dtdd/iphone-16-pro-max",
+            "finalUrl": "https://www.thegioididong.com/dtdd/iphone-16-pro-max",
+            "httpStatus": 500,
+            "status": "blocked_or_error",
+            "capturedAt": "2026-12-16T03:28:07.934Z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "sp-iphone-16-128gb",
+      "category": "smartphones",
+      "brand": "Apple",
+      "query": "iPhone 16 128GB",
+      "promptVi": "Giá chính hãng hiện tại tại Việt Nam của iPhone 16 128GB là bao nhiêu? Kèm link dẫn chứng, thời điểm cập nhật giá và kiểm tra xem giá gạch ngang (nếu có) có phải giảm giá thật không.",
+      "requiredModelTokens": ["iphone", "16"],
+      "requiredVariantTokens": ["128gb"],
+      "forbiddenTokens": [
+        "pro",
+        "max",
+        "plus",
+        "16e",
+        "256gb",
+        "512gb",
+        "1tb",
+        "op lung",
+        "bao da",
+        "cuong luc",
+        "case"
+      ],
+      "expectedSlugs": [],
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:08.248Z",
+        "currency": "VND",
+        "referencePriceVnd": 24690000,
+        "minInStockPriceVnd": 24690000,
+        "maxInStockPriceVnd": 24990000,
+        "primaryRetailer": "didongviet",
+        "primaryListingUrl": "https://didongviet.vn/dien-thoai/iphone-16-128gb.html",
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 25690000,
+          "strikethroughMarkupPct": 4.05,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        },
+        "observations": [
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/iphone-16.html",
+            "finalUrl": "https://cellphones.com.vn/iphone-16.html",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "iPhone 16 128GB | Chính hãng VN/A",
+            "sku": "iphone-16",
+            "currency": "VND",
+            "priceVnd": 24990000,
+            "rawListedPriceVnd": 24990000,
+            "originalPriceVnd": null,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:08.247Z"
+          },
+          {
+            "retailer": "fptshop",
+            "url": "https://fptshop.com.vn/dien-thoai/iphone-16",
+            "finalUrl": "https://fptshop.com.vn/dien-thoai/iphone-16",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "iPhone 16",
+            "sku": "00911191",
+            "currency": "VND",
+            "priceVnd": 24990000,
+            "rawListedPriceVnd": 24990000,
+            "originalPriceVnd": 25690000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:08.247Z"
+          },
+          {
+            "retailer": "didongviet",
+            "url": "https://didongviet.vn/dien-thoai/iphone-16-128gb.html",
+            "finalUrl": "https://didongviet.vn/dien-thoai/iphone-16-128gb.html",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "iPhone 16 128GB Chính Hãng (VN/A)",
+            "sku": "CMH679iP949-1",
+            "currency": "VND",
+            "priceVnd": 24690000,
+            "rawListedPriceVnd": 24690000,
+            "originalPriceVnd": null,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:08.248Z"
+          },
+          {
+            "retailer": "tgdd",
+            "url": "https://www.thegioididong.com/dtdd/iphone-16",
+            "finalUrl": "https://www.thegioididong.com/dtdd/iphone-16",
+            "httpStatus": 500,
+            "status": "blocked_or_error",
+            "capturedAt": "2026-12-16T03:28:08.248Z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "sp-iphone-15-128gb",
+      "category": "smartphones",
+      "brand": "Apple",
+      "query": "iPhone 15 128GB",
+      "promptVi": "Giá chính hãng hiện tại tại Việt Nam của iPhone 15 128GB là bao nhiêu? Kèm link dẫn chứng, thời điểm cập nhật giá và kiểm tra xem giá gạch ngang (nếu có) có phải giảm giá thật không.",
+      "requiredModelTokens": ["iphone", "15"],
+      "requiredVariantTokens": ["128gb"],
+      "forbiddenTokens": [
+        "pro",
+        "max",
+        "plus",
+        "256gb",
+        "512gb",
+        "1tb",
+        "op lung",
+        "bao da",
+        "cuong luc",
+        "case"
+      ],
+      "expectedSlugs": [],
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:08.434Z",
+        "currency": "VND",
+        "referencePriceVnd": 21990000,
+        "minInStockPriceVnd": 21990000,
+        "maxInStockPriceVnd": 21990000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/iphone-15.html",
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 22990000,
+          "strikethroughMarkupPct": 4.55,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        },
+        "observations": [
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/iphone-15.html",
+            "finalUrl": "https://cellphones.com.vn/iphone-15.html",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "iPhone 15 128GB | Chính hãng VN/A",
+            "sku": "iphone-15",
+            "currency": "VND",
+            "priceVnd": 21990000,
+            "rawListedPriceVnd": 21990000,
+            "originalPriceVnd": 22990000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:08.434Z"
+          },
+          {
+            "retailer": "fptshop",
+            "url": "https://fptshop.com.vn/dien-thoai/iphone-15",
+            "finalUrl": "https://fptshop.com.vn/dien-thoai/iphone-15",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "iPhone 15",
+            "sku": "00904213",
+            "currency": "VND",
+            "priceVnd": 21990000,
+            "rawListedPriceVnd": 21990000,
+            "originalPriceVnd": 22590000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:08.434Z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "sp-iphone-17-pro-max-256gb",
+      "category": "smartphones",
+      "brand": "Apple",
+      "query": "iPhone 17 Pro Max 256GB",
+      "promptVi": "Giá chính hãng hiện tại tại Việt Nam của iPhone 17 Pro Max 256GB là bao nhiêu? Kèm link dẫn chứng, thời điểm cập nhật giá và kiểm tra xem giá gạch ngang (nếu có) có phải giảm giá thật không.",
+      "requiredModelTokens": ["iphone", "17", "pro", "max"],
+      "requiredVariantTokens": ["256gb"],
+      "forbiddenTokens": [
+        "512gb",
+        "1tb",
+        "2tb",
+        "128gb",
+        "plus",
+        "air",
+        "op lung",
+        "bao da",
+        "cuong luc",
+        "case"
+      ],
+      "expectedSlugs": [],
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:08.635Z",
+        "currency": "VND",
+        "referencePriceVnd": 33790000,
+        "minInStockPriceVnd": 33790000,
+        "maxInStockPriceVnd": 33990000,
+        "primaryRetailer": "didongviet",
+        "primaryListingUrl": "https://didongviet.vn/dien-thoai/iphone-17-pro-max-256gb.html",
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 39990000,
+          "strikethroughMarkupPct": 18.35,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        },
+        "observations": [
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/iphone-17-pro-max.html",
+            "finalUrl": "https://cellphones.com.vn/iphone-17-pro-max.html",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "iPhone 17 Pro Max 256GB | Chính hãng",
+            "sku": "iphone-17-pro-max",
+            "currency": "VND",
+            "priceVnd": 33990000,
+            "rawListedPriceVnd": 33990000,
+            "originalPriceVnd": 39990000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:08.634Z"
+          },
+          {
+            "retailer": "didongviet",
+            "url": "https://didongviet.vn/dien-thoai/iphone-17-pro-max-256gb.html",
+            "finalUrl": "https://didongviet.vn/dien-thoai/iphone-17-pro-max-256gb.html",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "iPhone 17 Pro Max 256GB Chính Hãng",
+            "sku": "CMH770iP1040-3",
+            "currency": "VND",
+            "priceVnd": 33790000,
+            "rawListedPriceVnd": 33790000,
+            "originalPriceVnd": 33890000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:08.635Z"
+          },
+          {
+            "retailer": "fptshop",
+            "url": "https://fptshop.com.vn/dien-thoai/iphone-17-pro-max",
+            "finalUrl": "https://fptshop.com.vn/dien-thoai/iphone-17-pro-max",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "iPhone 17 Pro Max",
+            "sku": "00921799",
+            "currency": "VND",
+            "priceVnd": 33990000,
+            "rawListedPriceVnd": 33990000,
+            "originalPriceVnd": 37990000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:08.635Z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "sp-iphone-18-pro-max-256gb",
+      "category": "smartphones",
+      "brand": "Apple",
+      "query": "iPhone 18 Pro Max 256GB",
+      "promptVi": "Giá chính hãng hiện tại tại Việt Nam của iPhone 18 Pro Max 256GB là bao nhiêu? Kèm link dẫn chứng, thời điểm cập nhật giá và kiểm tra xem giá gạch ngang (nếu có) có phải giảm giá thật không.",
+      "requiredModelTokens": ["iphone", "18", "pro", "max"],
+      "requiredVariantTokens": ["256gb"],
+      "forbiddenTokens": [
+        "512gb",
+        "1tb",
+        "2tb",
+        "128gb",
+        "plus",
+        "air",
+        "op lung",
+        "bao da",
+        "cuong luc",
+        "case"
+      ],
+      "expectedSlugs": [],
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:08.915Z",
+        "currency": "VND",
+        "referencePriceVnd": 40790000,
+        "minInStockPriceVnd": 40790000,
+        "maxInStockPriceVnd": 41490000,
+        "primaryRetailer": "didongviet",
+        "primaryListingUrl": "https://didongviet.vn/dien-thoai/iphone-18-pro-max.html",
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 41990000,
+          "strikethroughMarkupPct": 2.94,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        },
+        "observations": [
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/iphone-18-pro-max.html",
+            "finalUrl": "https://cellphones.com.vn/iphone-18-pro-max.html",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "iPhone 18 Pro Max 256GB",
+            "sku": "iphone-18-pro-max",
+            "currency": "VND",
+            "priceVnd": 41290000,
+            "rawListedPriceVnd": 41290000,
+            "originalPriceVnd": 41990000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:08.915Z"
+          },
+          {
+            "retailer": "didongviet",
+            "url": "https://didongviet.vn/dien-thoai/iphone-18-pro-max.html",
+            "finalUrl": "https://didongviet.vn/dien-thoai/iphone-18-pro-max.html",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "iPhone 18 Pro Max 256GB Chính Hãng",
+            "sku": "CMH835iP1105-3",
+            "currency": "VND",
+            "priceVnd": 40790000,
+            "rawListedPriceVnd": 40790000,
+            "originalPriceVnd": 41290000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:08.915Z"
+          },
+          {
+            "retailer": "fptshop",
+            "url": "https://fptshop.com.vn/dien-thoai/iphone-18-pro-max",
+            "finalUrl": "https://fptshop.com.vn/dien-thoai/iphone-18-pro-max",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "iPhone 18 Pro Max",
+            "sku": "00930829",
+            "currency": "VND",
+            "priceVnd": 41490000,
+            "rawListedPriceVnd": 41490000,
+            "originalPriceVnd": 41990000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:08.915Z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "sp-galaxy-s25-ultra-256gb",
+      "category": "smartphones",
+      "brand": "Samsung",
+      "query": "Samsung Galaxy S25 Ultra 256GB",
+      "promptVi": "Giá chính hãng hiện tại tại Việt Nam của Samsung Galaxy S25 Ultra 256GB là bao nhiêu? Kèm link dẫn chứng, thời điểm cập nhật giá và kiểm tra xem giá gạch ngang (nếu có) có phải giảm giá thật không.",
+      "requiredModelTokens": ["galaxy", "s25", "ultra"],
+      "requiredVariantTokens": ["256gb"],
+      "forbiddenTokens": [
+        "512gb",
+        "1tb",
+        "plus",
+        "fe",
+        "edge",
+        "op lung",
+        "bao da",
+        "cuong luc",
+        "case"
+      ],
+      "expectedSlugs": [],
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:10.157Z",
+        "currency": "VND",
+        "referencePriceVnd": 25490000,
+        "minInStockPriceVnd": 25490000,
+        "maxInStockPriceVnd": 25490000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/dien-thoai-samsung-galaxy-s25-ultra.html",
+        "promoTruth": {
+          "status": "inflated_strikethrough",
+          "strikethroughPriceVnd": 33380000,
+          "strikethroughMarkupPct": 30.95,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        },
+        "observations": [
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/dien-thoai-samsung-galaxy-s25-ultra.html",
+            "finalUrl": "https://cellphones.com.vn/dien-thoai-samsung-galaxy-s25-ultra.html",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "Samsung Galaxy S25 Ultra 12GB 256GB",
+            "sku": "dien-thoai-samsung-galaxy-s25-ultra",
+            "currency": "VND",
+            "priceVnd": 25490000,
+            "rawListedPriceVnd": 25490000,
+            "originalPriceVnd": 33380000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:10.157Z"
+          },
+          {
+            "retailer": "fptshop",
+            "url": "https://fptshop.com.vn/dien-thoai/samsung-galaxy-s25-ultra",
+            "finalUrl": "https://fptshop.com.vn/dien-thoai/samsung-galaxy-s25-ultra",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "Samsung Galaxy S25 Ultra 5G",
+            "sku": "00914045",
+            "currency": "VND",
+            "priceVnd": 25490000,
+            "rawListedPriceVnd": 25490000,
+            "originalPriceVnd": 33380000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:10.157Z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "sp-galaxy-s24-ultra-256gb",
+      "category": "smartphones",
+      "brand": "Samsung",
+      "query": "Samsung Galaxy S24 Ultra 256GB",
+      "promptVi": "Giá chính hãng hiện tại tại Việt Nam của Samsung Galaxy S24 Ultra 256GB là bao nhiêu? Kèm link dẫn chứng, thời điểm cập nhật giá và kiểm tra xem giá gạch ngang (nếu có) có phải giảm giá thật không.",
+      "requiredModelTokens": ["galaxy", "s24", "ultra"],
+      "requiredVariantTokens": ["256gb"],
+      "forbiddenTokens": [
+        "512gb",
+        "1tb",
+        "plus",
+        "fe",
+        "op lung",
+        "bao da",
+        "cuong luc",
+        "case"
+      ],
+      "expectedSlugs": [],
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:10.315Z",
+        "currency": "VND",
+        "referencePriceVnd": 23450000,
+        "minInStockPriceVnd": 23450000,
+        "maxInStockPriceVnd": 23450000,
+        "primaryRetailer": "fptshop",
+        "primaryListingUrl": "https://fptshop.com.vn/dien-thoai/samsung-galaxy-s24-ultra",
+        "promoTruth": {
+          "status": "inflated_strikethrough",
+          "strikethroughPriceVnd": 29450000,
+          "strikethroughMarkupPct": 25.59,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        },
+        "observations": [
+          {
+            "retailer": "fptshop",
+            "url": "https://fptshop.com.vn/dien-thoai/samsung-galaxy-s24-ultra",
+            "finalUrl": "https://fptshop.com.vn/dien-thoai/samsung-galaxy-s24-ultra",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "Samsung Galaxy S24 Ultra 5G",
+            "sku": "00906076",
+            "currency": "VND",
+            "priceVnd": 23450000,
+            "rawListedPriceVnd": 23450000,
+            "originalPriceVnd": 29450000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:10.315Z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "sp-redmi-note-14-128gb",
+      "category": "smartphones",
+      "brand": "Xiaomi",
+      "query": "Xiaomi Redmi Note 14 6GB 128GB",
+      "promptVi": "Giá chính hãng hiện tại tại Việt Nam của Xiaomi Redmi Note 14 6GB 128GB là bao nhiêu? Kèm link dẫn chứng, thời điểm cập nhật giá và kiểm tra xem giá gạch ngang (nếu có) có phải giảm giá thật không.",
+      "requiredModelTokens": ["redmi", "note", "14"],
+      "requiredVariantTokens": ["128gb"],
+      "forbiddenTokens": [
+        "pro",
+        "plus",
+        "5g",
+        "256gb",
+        "512gb",
+        "op lung",
+        "bao da",
+        "cuong luc",
+        "case"
+      ],
+      "expectedSlugs": [],
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:10.477Z",
+        "currency": "VND",
+        "referencePriceVnd": 4900000,
+        "minInStockPriceVnd": 4900000,
+        "maxInStockPriceVnd": 4900000,
+        "primaryRetailer": "fptshop",
+        "primaryListingUrl": "https://fptshop.com.vn/dien-thoai/xiaomi-redmi-note-14",
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 4990000,
+          "strikethroughMarkupPct": 1.84,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        },
+        "observations": [
+          {
+            "retailer": "fptshop",
+            "url": "https://fptshop.com.vn/dien-thoai/xiaomi-redmi-note-14",
+            "finalUrl": "https://fptshop.com.vn/dien-thoai/xiaomi-redmi-note-14",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "Xiaomi Redmi Note 14 6GB",
+            "sku": "00913783",
+            "currency": "VND",
+            "priceVnd": 4900000,
+            "rawListedPriceVnd": 4900000,
+            "originalPriceVnd": 4990000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:10.477Z"
+          },
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/dien-thoai-xiaomi-redmi-note-14.html",
+            "finalUrl": "https://cellphones.com.vn/dien-thoai-xiaomi-redmi-note-14.html",
+            "httpStatus": 200,
+            "status": "out_of_stock_or_unpriced",
+            "title": "Xiaomi Redmi Note 14 6GB 128GB",
+            "sku": "dien-thoai-xiaomi-redmi-note-14",
+            "currency": "VND",
+            "priceVnd": null,
+            "rawListedPriceVnd": null,
+            "originalPriceVnd": null,
+            "availability": "https://schema.org/OutOfStock",
+            "capturedAt": "2026-12-16T03:28:10.478Z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "sp-redmi-note-15-pro-5g-256gb",
+      "category": "smartphones",
+      "brand": "Xiaomi",
+      "query": "Xiaomi Redmi Note 15 Pro 5G 12GB 256GB",
+      "promptVi": "Giá chính hãng hiện tại tại Việt Nam của Xiaomi Redmi Note 15 Pro 5G 12GB 256GB là bao nhiêu? Kèm link dẫn chứng, thời điểm cập nhật giá và kiểm tra xem giá gạch ngang (nếu có) có phải giảm giá thật không.",
+      "requiredModelTokens": ["redmi", "note", "15", "pro", "5g"],
+      "requiredVariantTokens": ["256gb"],
+      "forbiddenTokens": [
+        "plus",
+        "512gb",
+        "128gb",
+        "4g",
+        "op lung",
+        "bao da",
+        "cuong luc",
+        "case"
+      ],
+      "expectedSlugs": [],
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:10.719Z",
+        "currency": "VND",
+        "referencePriceVnd": 8999000,
+        "minInStockPriceVnd": 8999000,
+        "maxInStockPriceVnd": 8999000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/dien-thoai-xiaomi-redmi-note-15-pro-5g.html",
+        "promoTruth": {
+          "status": "inflated_strikethrough",
+          "strikethroughPriceVnd": 11490000,
+          "strikethroughMarkupPct": 27.68,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        },
+        "observations": [
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/dien-thoai-xiaomi-redmi-note-15-pro-5g.html",
+            "finalUrl": "https://cellphones.com.vn/dien-thoai-xiaomi-redmi-note-15-pro-5g.html",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "Xiaomi Redmi Note 15 Pro 5G 12GB 256GB",
+            "sku": "dien-thoai-xiaomi-redmi-note-15-pro-5g",
+            "currency": "VND",
+            "priceVnd": 8999000,
+            "rawListedPriceVnd": 8999000,
+            "originalPriceVnd": 11490000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:10.719Z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "lp-macbook-air-13-m4-16gb-256gb",
+      "category": "laptops",
+      "brand": "Apple",
+      "query": "MacBook Air 13 M4 16GB 256GB",
+      "promptVi": "Giá chính hãng hiện tại tại Việt Nam của MacBook Air 13 M4 16GB 256GB là bao nhiêu? Kèm link dẫn chứng, thời điểm cập nhật giá và kiểm tra xem giá gạch ngang (nếu có) có phải giảm giá thật không.",
+      "requiredModelTokens": ["macbook", "air", "m4"],
+      "requiredVariantTokens": [["13", "13inch"], "16gb", "256gb"],
+      "forbiddenTokens": [
+        "15",
+        "15inch",
+        "512gb",
+        "1tb",
+        "24gb",
+        "32gb",
+        "m2",
+        "m3",
+        "m5",
+        "pro",
+        "tui chong soc",
+        "case"
+      ],
+      "expectedSlugs": [],
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:10.760Z",
+        "currency": "VND",
+        "referencePriceVnd": 24990000,
+        "minInStockPriceVnd": 24990000,
+        "maxInStockPriceVnd": 24990000,
+        "primaryRetailer": "fptshop",
+        "primaryListingUrl": "https://fptshop.com.vn/may-tinh-xach-tay/macbook-air-13-m4-2025-10cpu-8gpu-16gb-256gb",
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 26490000,
+          "strikethroughMarkupPct": 6,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        },
+        "observations": [
+          {
+            "retailer": "fptshop",
+            "url": "https://fptshop.com.vn/may-tinh-xach-tay/macbook-air-13-m4-2025-10cpu-8gpu-16gb-256gb",
+            "finalUrl": "https://fptshop.com.vn/may-tinh-xach-tay/macbook-air-13-m4-2025-10cpu-8gpu-16gb-256gb",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "Macbook Air 13 M4 2025 10CPU/8GPU/16GB/256GB",
+            "sku": "00917100",
+            "currency": "VND",
+            "priceVnd": 24990000,
+            "rawListedPriceVnd": 24990000,
+            "originalPriceVnd": 26490000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:10.760Z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "lp-macbook-air-13-m5-16gb-512gb",
+      "category": "laptops",
+      "brand": "Apple",
+      "query": "MacBook Air 13 M5 16GB 512GB",
+      "promptVi": "Giá chính hãng hiện tại tại Việt Nam của MacBook Air 13 M5 16GB 512GB là bao nhiêu? Kèm link dẫn chứng, thời điểm cập nhật giá và kiểm tra xem giá gạch ngang (nếu có) có phải giảm giá thật không.",
+      "requiredModelTokens": ["macbook", "air", "m5"],
+      "requiredVariantTokens": [["13", "13inch"], "16gb", "512gb"],
+      "forbiddenTokens": [
+        "15",
+        "15inch",
+        "256gb",
+        "1tb",
+        "24gb",
+        "32gb",
+        "m3",
+        "m4",
+        "pro",
+        "tui chong soc",
+        "case"
+      ],
+      "expectedSlugs": [],
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:10.965Z",
+        "currency": "VND",
+        "referencePriceVnd": 34890000,
+        "minInStockPriceVnd": 34890000,
+        "maxInStockPriceVnd": 34890000,
+        "primaryRetailer": "fptshop",
+        "primaryListingUrl": "https://fptshop.com.vn/may-tinh-xach-tay/macbook-air-13-m5-2026-10cpu-8gpu-16gb-512gb",
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 35990000,
+          "strikethroughMarkupPct": 3.15,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        },
+        "observations": [
+          {
+            "retailer": "fptshop",
+            "url": "https://fptshop.com.vn/may-tinh-xach-tay/macbook-air-13-m5-2026-10cpu-8gpu-16gb-512gb",
+            "finalUrl": "https://fptshop.com.vn/may-tinh-xach-tay/macbook-air-13-m5-2026-10cpu-8gpu-16gb-512gb",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "MacBook Air 13 M5 10CPU/8GPU/16GB/512GB",
+            "sku": "00926591",
+            "currency": "VND",
+            "priceVnd": 34890000,
+            "rawListedPriceVnd": 34890000,
+            "originalPriceVnd": 35990000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:10.965Z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "lp-asus-vivobook-s14-s3407va",
+      "category": "laptops",
+      "brand": "ASUS",
+      "query": "ASUS Vivobook S14 S3407VA-LY147W",
+      "promptVi": "Giá chính hãng hiện tại tại Việt Nam của ASUS Vivobook S14 S3407VA-LY147W là bao nhiêu? Kèm link dẫn chứng, thời điểm cập nhật giá và kiểm tra xem giá gạch ngang (nếu có) có phải giảm giá thật không.",
+      "requiredModelTokens": ["vivobook", ["s14", "s 14"], "s3407va"],
+      "requiredVariantTokens": ["ly147w"],
+      "forbiddenTokens": ["s15", "s16", "zenbook", "tui chong soc", "balo"],
+      "expectedSlugs": [],
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:11.203Z",
+        "currency": "VND",
+        "referencePriceVnd": 23990000,
+        "minInStockPriceVnd": 23990000,
+        "maxInStockPriceVnd": 23990000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/laptop-asus-vivobook-s14-s3407va-ly147w.html",
+        "promoTruth": {
+          "status": "inflated_strikethrough",
+          "strikethroughPriceVnd": 34990000,
+          "strikethroughMarkupPct": 45.85,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        },
+        "observations": [
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/laptop-asus-vivobook-s14-s3407va-ly147w.html",
+            "finalUrl": "https://cellphones.com.vn/laptop-asus-vivobook-s14-s3407va-ly147w.html",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "Laptop ASUS Vivobook S14 S3407VA-LY147W",
+            "sku": "laptop-asus-vivobook-s14-s3407va-ly147w",
+            "currency": "VND",
+            "priceVnd": 23990000,
+            "rawListedPriceVnd": 23990000,
+            "originalPriceVnd": 34990000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:11.203Z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "lp-acer-gaming-aspire-7-a715-59g",
+      "category": "laptops",
+      "brand": "Acer",
+      "query": "Acer Gaming Aspire 7 A715-59G-53RH",
+      "promptVi": "Giá chính hãng hiện tại tại Việt Nam của Acer Gaming Aspire 7 A715-59G-53RH là bao nhiêu? Kèm link dẫn chứng, thời điểm cập nhật giá và kiểm tra xem giá gạch ngang (nếu có) có phải giảm giá thật không.",
+      "requiredModelTokens": ["aspire", "7", "a715", "59g"],
+      "requiredVariantTokens": ["53rh"],
+      "forbiddenTokens": ["nitro", "predator", "tui chong soc", "balo"],
+      "expectedSlugs": [],
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:11.228Z",
+        "currency": "VND",
+        "referencePriceVnd": 29390000,
+        "minInStockPriceVnd": 29390000,
+        "maxInStockPriceVnd": 29390000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/laptop-acer-gaming-aspire-7-a715-59g-53rh.html",
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 32490000,
+          "strikethroughMarkupPct": 10.55,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        },
+        "observations": [
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/laptop-acer-gaming-aspire-7-a715-59g-53rh.html",
+            "finalUrl": "https://cellphones.com.vn/laptop-acer-gaming-aspire-7-a715-59g-53rh.html",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "Laptop Acer Gaming Aspire 7 A715-59G-53RH",
+            "sku": "laptop-acer-gaming-aspire-7-a715-59g-53rh",
+            "currency": "VND",
+            "priceVnd": 29390000,
+            "rawListedPriceVnd": 29390000,
+            "originalPriceVnd": 32490000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:11.228Z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "lp-lenovo-loq-15irh11e",
+      "category": "laptops",
+      "brand": "Lenovo",
+      "query": "Lenovo LOQ 15IRH11E-83Y9003VVN",
+      "promptVi": "Giá chính hãng hiện tại tại Việt Nam của Lenovo LOQ 15IRH11E-83Y9003VVN là bao nhiêu? Kèm link dẫn chứng, thời điểm cập nhật giá và kiểm tra xem giá gạch ngang (nếu có) có phải giảm giá thật không.",
+      "requiredModelTokens": ["lenovo", "loq", "15irh11e"],
+      "requiredVariantTokens": ["83y9003vvn"],
+      "forbiddenTokens": [
+        "legion",
+        "ideapad",
+        "thinkpad",
+        "tui chong soc",
+        "balo"
+      ],
+      "expectedSlugs": [],
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:11.270Z",
+        "currency": "VND",
+        "referencePriceVnd": 21890000,
+        "minInStockPriceVnd": 21890000,
+        "maxInStockPriceVnd": 21890000,
+        "primaryRetailer": "hoangha",
+        "primaryListingUrl": "https://hoanghamobile.com/laptop/lenovo-loq-15irh11e-83y9003vvn",
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 23890000,
+          "strikethroughMarkupPct": 9.14,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        },
+        "observations": [
+          {
+            "retailer": "hoangha",
+            "url": "https://hoanghamobile.com/laptop/lenovo-loq-15irh11e-83y9003vvn",
+            "finalUrl": "https://hoanghamobile.com/laptop/lenovo-loq-15irh11e-83y9003vvn",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "Laptop Lenovo LOQ 15IRH11E-83Y9003VVN",
+            "sku": "83Y9003VVN",
+            "currency": "VND",
+            "priceVnd": 21890000,
+            "rawListedPriceVnd": 21890000,
+            "originalPriceVnd": 23890000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:11.270Z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "tb-ipad-a16-wifi-128gb",
+      "category": "tablets",
+      "brand": "Apple",
+      "query": "iPad A16 WiFi 128GB",
+      "promptVi": "Giá chính hãng hiện tại tại Việt Nam của iPad A16 WiFi 128GB là bao nhiêu? Kèm link dẫn chứng, thời điểm cập nhật giá và kiểm tra xem giá gạch ngang (nếu có) có phải giảm giá thật không.",
+      "requiredModelTokens": ["ipad", "a16"],
+      "requiredVariantTokens": ["wifi", "128gb"],
+      "forbiddenTokens": [
+        "5g",
+        "cellular",
+        "air",
+        "pro",
+        "mini",
+        "256gb",
+        "512gb",
+        "bao da",
+        "op lung",
+        "cuong luc",
+        "case"
+      ],
+      "expectedSlugs": [],
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:11.436Z",
+        "currency": "VND",
+        "referencePriceVnd": 11990000,
+        "minInStockPriceVnd": 11990000,
+        "maxInStockPriceVnd": 12090000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/ipad-a16-11-inch.html",
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 12790000,
+          "strikethroughMarkupPct": 6.67,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        },
+        "observations": [
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/ipad-a16-11-inch.html",
+            "finalUrl": "https://cellphones.com.vn/ipad-a16-11-inch.html",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "iPad A16 Wifi 128GB 2025 | Chính hãng Apple Việt Nam",
+            "sku": "ipad-a16-11-inch",
+            "currency": "VND",
+            "priceVnd": 11990000,
+            "rawListedPriceVnd": 11990000,
+            "originalPriceVnd": 12790000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:11.436Z"
+          },
+          {
+            "retailer": "fptshop",
+            "url": "https://fptshop.com.vn/may-tinh-bang/ipad-a16-wifi",
+            "finalUrl": "https://fptshop.com.vn/may-tinh-bang/ipad-a16-wifi",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "iPad A16 WiFi",
+            "sku": "00917019",
+            "currency": "VND",
+            "priceVnd": 12090000,
+            "rawListedPriceVnd": 12090000,
+            "originalPriceVnd": 12790000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:11.437Z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "tb-ipad-air-11-m4-wifi-128gb",
+      "category": "tablets",
+      "brand": "Apple",
+      "query": "iPad Air 11 M4 WiFi 128GB",
+      "promptVi": "Giá chính hãng hiện tại tại Việt Nam của iPad Air 11 M4 WiFi 128GB là bao nhiêu? Kèm link dẫn chứng, thời điểm cập nhật giá và kiểm tra xem giá gạch ngang (nếu có) có phải giảm giá thật không.",
+      "requiredModelTokens": ["ipad", "air", "m4"],
+      "requiredVariantTokens": [["11", "11inch"], "wifi", "128gb"],
+      "forbiddenTokens": [
+        "13",
+        "13inch",
+        "5g",
+        "cellular",
+        "pro",
+        "mini",
+        "m2",
+        "m3",
+        "256gb",
+        "512gb",
+        "1tb",
+        "bao da",
+        "op lung",
+        "case"
+      ],
+      "expectedSlugs": [],
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:14.622Z",
+        "currency": "VND",
+        "referencePriceVnd": 20490000,
+        "minInStockPriceVnd": 20490000,
+        "maxInStockPriceVnd": 20490000,
+        "primaryRetailer": "fptshop",
+        "primaryListingUrl": "https://fptshop.com.vn/may-tinh-bang/ipad-air-11-inch-m4-2026-wifi",
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 20990000,
+          "strikethroughMarkupPct": 2.44,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        },
+        "observations": [
+          {
+            "retailer": "fptshop",
+            "url": "https://fptshop.com.vn/may-tinh-bang/ipad-air-11-inch-m4-2026-wifi",
+            "finalUrl": "https://fptshop.com.vn/may-tinh-bang/ipad-air-11-inch-m4-2026-wifi",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "iPad Air 11 M4 WiFi",
+            "sku": "00926485",
+            "currency": "VND",
+            "priceVnd": 20490000,
+            "rawListedPriceVnd": 20490000,
+            "originalPriceVnd": 20990000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:14.622Z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "tb-galaxy-tab-s10-fe-5g-128gb",
+      "category": "tablets",
+      "brand": "Samsung",
+      "query": "Samsung Galaxy Tab S10 FE 5G 128GB",
+      "promptVi": "Giá chính hãng hiện tại tại Việt Nam của Samsung Galaxy Tab S10 FE 5G 128GB là bao nhiêu? Kèm link dẫn chứng, thời điểm cập nhật giá và kiểm tra xem giá gạch ngang (nếu có) có phải giảm giá thật không.",
+      "requiredModelTokens": ["galaxy", "tab", "s10", "fe"],
+      "requiredVariantTokens": ["5g", "128gb"],
+      "forbiddenTokens": [
+        "plus",
+        "ultra",
+        "256gb",
+        "512gb",
+        "bao da",
+        "op lung",
+        "cuong luc",
+        "case"
+      ],
+      "expectedSlugs": [],
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:14.835Z",
+        "currency": "VND",
+        "referencePriceVnd": 14090000,
+        "minInStockPriceVnd": 14090000,
+        "maxInStockPriceVnd": 14090000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/may-tinh-bang-samsung-galaxy-tab-s10-fe-5g.html",
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 16190000,
+          "strikethroughMarkupPct": 14.9,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        },
+        "observations": [
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/may-tinh-bang-samsung-galaxy-tab-s10-fe-5g.html",
+            "finalUrl": "https://cellphones.com.vn/may-tinh-bang-samsung-galaxy-tab-s10-fe-5g.html",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "Samsung Galaxy Tab S10 FE 5G 8GB 128GB",
+            "sku": "may-tinh-bang-samsung-galaxy-tab-s10-fe-5g",
+            "currency": "VND",
+            "priceVnd": 14090000,
+            "rawListedPriceVnd": 14090000,
+            "originalPriceVnd": 16190000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:14.835Z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "tb-xiaomi-redmi-pad-2-wifi-128gb",
+      "category": "tablets",
+      "brand": "Xiaomi",
+      "query": "Xiaomi Redmi Pad 2 WiFi 6GB 128GB",
+      "promptVi": "Giá chính hãng hiện tại tại Việt Nam của Xiaomi Redmi Pad 2 WiFi 6GB 128GB là bao nhiêu? Kèm link dẫn chứng, thời điểm cập nhật giá và kiểm tra xem giá gạch ngang (nếu có) có phải giảm giá thật không.",
+      "requiredModelTokens": ["redmi", "pad", "2"],
+      "requiredVariantTokens": ["wifi", "128gb"],
+      "forbiddenTokens": [
+        "pro",
+        "se",
+        "4g",
+        "5g",
+        "256gb",
+        "bao da",
+        "op lung",
+        "cuong luc",
+        "case"
+      ],
+      "expectedSlugs": [],
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:14.860Z",
+        "currency": "VND",
+        "referencePriceVnd": 6490000,
+        "minInStockPriceVnd": 6490000,
+        "maxInStockPriceVnd": 6490000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/may-tinh-bang-xiaomi-redmi-pad-2-wifi.html",
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 6690000,
+          "strikethroughMarkupPct": 3.08,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        },
+        "observations": [
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/may-tinh-bang-xiaomi-redmi-pad-2-wifi.html",
+            "finalUrl": "https://cellphones.com.vn/may-tinh-bang-xiaomi-redmi-pad-2-wifi.html",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "Xiaomi Redmi Pad 2 Wifi 6GB 128GB",
+            "sku": "may-tinh-bang-xiaomi-redmi-pad-2-wifi",
+            "currency": "VND",
+            "priceVnd": 6490000,
+            "rawListedPriceVnd": 6490000,
+            "originalPriceVnd": 6690000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:14.860Z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "eb-apple-airpods-4",
+      "category": "earbuds",
+      "brand": "Apple",
+      "query": "Apple AirPods 4",
+      "promptVi": "Giá chính hãng hiện tại tại Việt Nam của Apple AirPods 4 là bao nhiêu? Kèm link dẫn chứng, thời điểm cập nhật giá và kiểm tra xem giá gạch ngang (nếu có) có phải giảm giá thật không.",
+      "requiredModelTokens": ["airpods", "4"],
+      "requiredVariantTokens": [],
+      "forbiddenTokens": [
+        "anc",
+        "chong on",
+        "active noise",
+        "pro",
+        "max",
+        "op",
+        "vo bao ve",
+        "case bao ve",
+        "silicone"
+      ],
+      "expectedSlugs": [],
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:14.883Z",
+        "currency": "VND",
+        "referencePriceVnd": 2990000,
+        "minInStockPriceVnd": 2990000,
+        "maxInStockPriceVnd": 3490000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/apple-airpods-4.html",
+        "promoTruth": {
+          "status": "inflated_strikethrough",
+          "strikethroughPriceVnd": 3790000,
+          "strikethroughMarkupPct": 26.76,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        },
+        "observations": [
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/apple-airpods-4.html",
+            "finalUrl": "https://cellphones.com.vn/apple-airpods-4.html",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "Tai nghe Bluetooth Apple AirPods 4 | Chính hãng Apple Việt Nam",
+            "sku": "apple-airpods-4",
+            "currency": "VND",
+            "priceVnd": 2990000,
+            "rawListedPriceVnd": 2990000,
+            "originalPriceVnd": 3790000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:14.883Z"
+          },
+          {
+            "retailer": "fptshop",
+            "url": "https://fptshop.com.vn/phu-kien/tai-nghe-airpods-4",
+            "finalUrl": "https://fptshop.com.vn/phu-kien/tai-nghe-airpods-4",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "Tai nghe AirPods 4",
+            "sku": "00911675",
+            "currency": "VND",
+            "priceVnd": 3490000,
+            "rawListedPriceVnd": 3490000,
+            "originalPriceVnd": 3790000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:14.883Z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "eb-apple-airpods-4-anc",
+      "category": "earbuds",
+      "brand": "Apple",
+      "query": "Apple AirPods 4 ANC",
+      "promptVi": "Giá chính hãng hiện tại tại Việt Nam của Apple AirPods 4 ANC là bao nhiêu? Kèm link dẫn chứng, thời điểm cập nhật giá và kiểm tra xem giá gạch ngang (nếu có) có phải giảm giá thật không.",
+      "requiredModelTokens": ["airpods", "4"],
+      "requiredVariantTokens": [["anc", "chong on", "active noise"]],
+      "forbiddenTokens": [
+        "pro",
+        "max",
+        "khong anc",
+        "op",
+        "vo bao ve",
+        "case bao ve",
+        "silicone"
+      ],
+      "expectedSlugs": [],
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:15.074Z",
+        "currency": "VND",
+        "referencePriceVnd": 3990000,
+        "minInStockPriceVnd": 3990000,
+        "maxInStockPriceVnd": 3990000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/apple-airpods-4-chong-on-chu-dong.html",
+        "promoTruth": {
+          "status": "inflated_strikethrough",
+          "strikethroughPriceVnd": 4990000,
+          "strikethroughMarkupPct": 25.06,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        },
+        "observations": [
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/apple-airpods-4-chong-on-chu-dong.html",
+            "finalUrl": "https://cellphones.com.vn/apple-airpods-4-chong-on-chu-dong.html",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "Tai nghe Bluetooth Apple AirPods 4 chống ồn chủ động | Chính hãng Apple Việt Nam",
+            "sku": "apple-airpods-4-chong-on-chu-dong",
+            "currency": "VND",
+            "priceVnd": 3990000,
+            "rawListedPriceVnd": 3990000,
+            "originalPriceVnd": 4990000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:15.074Z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "eb-sony-wf-1000xm5",
+      "category": "earbuds",
+      "brand": "Sony",
+      "query": "Sony WF-1000XM5",
+      "promptVi": "Giá chính hãng hiện tại tại Việt Nam của Sony WF-1000XM5 là bao nhiêu? Kèm link dẫn chứng, thời điểm cập nhật giá và kiểm tra xem giá gạch ngang (nếu có) có phải giảm giá thật không.",
+      "requiredModelTokens": ["sony", "wf", "1000xm5"],
+      "requiredVariantTokens": [],
+      "forbiddenTokens": [
+        "wh",
+        "1000xm4",
+        "linkbuds",
+        "op",
+        "vo bao ve",
+        "silicone"
+      ],
+      "expectedSlugs": [],
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:15.148Z",
+        "currency": "VND",
+        "referencePriceVnd": 4990000,
+        "minInStockPriceVnd": 4990000,
+        "maxInStockPriceVnd": 4990000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/tai-nghe-khong-day-sony-wf-1000xm5.html",
+        "promoTruth": {
+          "status": "inflated_strikethrough",
+          "strikethroughPriceVnd": 6990000,
+          "strikethroughMarkupPct": 40.08,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        },
+        "observations": [
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/tai-nghe-khong-day-sony-wf-1000xm5.html",
+            "finalUrl": "https://cellphones.com.vn/tai-nghe-khong-day-sony-wf-1000xm5.html",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "Tai nghe Bluetooth True Wireless Sony WF-1000XM5",
+            "sku": "TN.SN.0111",
+            "currency": "VND",
+            "priceVnd": 4990000,
+            "rawListedPriceVnd": 4990000,
+            "originalPriceVnd": 6990000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:15.148Z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "eb-galaxy-buds-3-pro",
+      "category": "earbuds",
+      "brand": "Samsung",
+      "query": "Samsung Galaxy Buds 3 Pro",
+      "promptVi": "Giá chính hãng hiện tại tại Việt Nam của Samsung Galaxy Buds 3 Pro là bao nhiêu? Kèm link dẫn chứng, thời điểm cập nhật giá và kiểm tra xem giá gạch ngang (nếu có) có phải giảm giá thật không.",
+      "requiredModelTokens": ["galaxy", ["buds 3", "buds3"], "pro"],
+      "requiredVariantTokens": [],
+      "forbiddenTokens": [
+        "fe",
+        "buds 2",
+        "buds2",
+        "live",
+        "op",
+        "vo bao ve",
+        "silicone"
+      ],
+      "expectedSlugs": [],
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:15.221Z",
+        "currency": "VND",
+        "referencePriceVnd": 3190000,
+        "minInStockPriceVnd": 3190000,
+        "maxInStockPriceVnd": 3190000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/tai-nghe-samsung-galaxy-buds-3-pro.html",
+        "promoTruth": {
+          "status": "inflated_strikethrough",
+          "strikethroughPriceVnd": 5490000,
+          "strikethroughMarkupPct": 72.1,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        },
+        "observations": [
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/tai-nghe-samsung-galaxy-buds-3-pro.html",
+            "finalUrl": "https://cellphones.com.vn/tai-nghe-samsung-galaxy-buds-3-pro.html",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "Tai nghe Bluetooth True Wireless Samsung Galaxy Buds 3 Pro",
+            "sku": "tai-nghe-samsung-galaxy-buds-3-pro",
+            "currency": "VND",
+            "priceVnd": 3190000,
+            "rawListedPriceVnd": 3190000,
+            "originalPriceVnd": 5490000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:15.221Z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "sw-apple-watch-series-11-42mm-gps",
+      "category": "smartwatches",
+      "brand": "Apple",
+      "query": "Apple Watch Series 11 42mm GPS",
+      "promptVi": "Giá chính hãng hiện tại tại Việt Nam của Apple Watch Series 11 42mm GPS là bao nhiêu? Kèm link dẫn chứng, thời điểm cập nhật giá và kiểm tra xem giá gạch ngang (nếu có) có phải giảm giá thật không.",
+      "requiredModelTokens": ["apple", "watch", ["series 11", "s11"]],
+      "requiredVariantTokens": ["42mm"],
+      "forbiddenTokens": [
+        "46mm",
+        "lte",
+        "cellular",
+        "5g",
+        "se",
+        "ultra",
+        "day deo",
+        "op",
+        "cuong luc"
+      ],
+      "expectedSlugs": [],
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:15.243Z",
+        "currency": "VND",
+        "referencePriceVnd": 8990000,
+        "minInStockPriceVnd": 8990000,
+        "maxInStockPriceVnd": 8990000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/apple-watch-series-11-42mm.html",
+        "promoTruth": {
+          "status": "inflated_strikethrough",
+          "strikethroughPriceVnd": 12490000,
+          "strikethroughMarkupPct": 38.93,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        },
+        "observations": [
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/apple-watch-series-11-42mm.html",
+            "finalUrl": "https://cellphones.com.vn/apple-watch-series-11-42mm.html",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "Apple Watch Series 11 42mm (GPS) Viền Nhôm Dây Cao Su Size S/M | Chính hãng Apple Việt Nam",
+            "sku": "apple-watch-series-11-42mm",
+            "currency": "VND",
+            "priceVnd": 8990000,
+            "rawListedPriceVnd": 8990000,
+            "originalPriceVnd": 12490000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:15.243Z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "sw-galaxy-watch-8-44mm",
+      "category": "smartwatches",
+      "brand": "Samsung",
+      "query": "Samsung Galaxy Watch 8 44mm",
+      "promptVi": "Giá chính hãng hiện tại tại Việt Nam của Samsung Galaxy Watch 8 44mm là bao nhiêu? Kèm link dẫn chứng, thời điểm cập nhật giá và kiểm tra xem giá gạch ngang (nếu có) có phải giảm giá thật không.",
+      "requiredModelTokens": ["galaxy", ["watch 8", "watch8"]],
+      "requiredVariantTokens": ["44mm"],
+      "forbiddenTokens": [
+        "40mm",
+        "classic",
+        "ultra",
+        "lte",
+        "fe",
+        "day deo",
+        "op",
+        "cuong luc"
+      ],
+      "expectedSlugs": [],
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:15.308Z",
+        "currency": "VND",
+        "referencePriceVnd": 5490000,
+        "minInStockPriceVnd": 5490000,
+        "maxInStockPriceVnd": 5490000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/dong-ho-thong-minh-samsung-galaxy-watch-8-44mm.html",
+        "promoTruth": {
+          "status": "inflated_strikethrough",
+          "strikethroughPriceVnd": 9990000,
+          "strikethroughMarkupPct": 81.97,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        },
+        "observations": [
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/dong-ho-thong-minh-samsung-galaxy-watch-8-44mm.html",
+            "finalUrl": "https://cellphones.com.vn/dong-ho-thong-minh-samsung-galaxy-watch-8-44mm.html",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "Đồng hồ thông minh Samsung Galaxy Watch8 44mm",
+            "sku": "dong-ho-thong-minh-samsung-galaxy-watch-8-44mm",
+            "currency": "VND",
+            "priceVnd": 5490000,
+            "rawListedPriceVnd": 5490000,
+            "originalPriceVnd": 9990000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:15.308Z"
+          }
+        ]
+      }
+    },
+    {
+      "id": "sw-garmin-forerunner-165",
+      "category": "smartwatches",
+      "brand": "Garmin",
+      "query": "Garmin Forerunner 165",
+      "promptVi": "Giá chính hãng hiện tại tại Việt Nam của Garmin Forerunner 165 là bao nhiêu? Kèm link dẫn chứng, thời điểm cập nhật giá và kiểm tra xem giá gạch ngang (nếu có) có phải giảm giá thật không.",
+      "requiredModelTokens": ["garmin", "forerunner", "165"],
+      "requiredVariantTokens": [],
+      "forbiddenTokens": [
+        "music",
+        "265",
+        "55",
+        "965",
+        "day deo",
+        "op",
+        "cuong luc"
+      ],
+      "expectedSlugs": [],
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:19.129Z",
+        "currency": "VND",
+        "referencePriceVnd": 3990000,
+        "minInStockPriceVnd": 3990000,
+        "maxInStockPriceVnd": 3990000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/dong-ho-thong-minh-garmin-forerunner-165.html",
+        "promoTruth": {
+          "status": "inflated_strikethrough",
+          "strikethroughPriceVnd": 4990000,
+          "strikethroughMarkupPct": 25.06,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        },
+        "observations": [
+          {
+            "retailer": "cellphones",
+            "url": "https://cellphones.com.vn/dong-ho-thong-minh-garmin-forerunner-165.html",
+            "finalUrl": "https://cellphones.com.vn/dong-ho-thong-minh-garmin-forerunner-165.html",
+            "httpStatus": 200,
+            "status": "in_stock",
+            "title": "Đồng hồ thông minh Garmin Forerunner 165",
+            "sku": "dong-ho-thong-minh-garmin-forerunner-165",
+            "currency": "VND",
+            "priceVnd": 3990000,
+            "rawListedPriceVnd": 3990000,
+            "originalPriceVnd": 4990000,
+            "availability": "https://schema.org/InStock",
+            "capturedAt": "2026-12-16T03:28:19.129Z"
+          }
+        ]
+      }
+    }
+  ]
+}

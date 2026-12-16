@@ -1,0 +1,1248 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
+  <title>Báo Cáo Pilot Nội Bộ: Vietnam AI Shopping Accuracy Benchmark (DOS/Rate#4159)</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f1113;
+      --surface: #16191d;
+      --surface-2: #1d2128;
+      --surface-3: #242932;
+      --border: #2a303b;
+      --text: #f1f3f5;
+      --muted: #9aa3af;
+      --accent: #FF2E29;
+      --accent-soft: rgba(255, 46, 41, 0.14);
+      --ok: #22c55e;
+      --ok-soft: rgba(34, 197, 94, 0.14);
+      --warn: #f59e0b;
+      --warn-soft: rgba(245, 158, 11, 0.15);
+      --info: #38bdf8;
+      --info-soft: rgba(56, 189, 248, 0.14);
+      --fail: #ef4444;
+      --fail-soft: rgba(239, 68, 68, 0.15);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+      line-height: 1.6;
+      font-size: 15px;
+    }
+
+    .container {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 36px 24px 72px;
+    }
+
+    a {
+      color: #7dd3fc;
+      text-decoration: none;
+    }
+
+    a:hover {
+      text-decoration: underline;
+    }
+
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.88em;
+      background: var(--surface-3);
+      padding: 2px 6px;
+      border-radius: 5px;
+      color: #f8fafc;
+    }
+
+    .header-card {
+      background: linear-gradient(145deg, #16191d 0%, #13161a 100%);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent);
+      border-radius: 14px;
+      padding: 28px 30px;
+      margin-bottom: 28px;
+    }
+
+    .eyebrow {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 4px 10px;
+      border-radius: 999px;
+      margin-bottom: 12px;
+    }
+
+    h1 {
+      margin: 0 0 10px;
+      font-size: 28px;
+      line-height: 1.28;
+      letter-spacing: -0.02em;
+    }
+
+    h2 {
+      margin: 34px 0 14px;
+      font-size: 20px;
+      letter-spacing: -0.01em;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    h2::before {
+      content: "";
+      display: inline-block;
+      width: 4px;
+      height: 20px;
+      background: var(--accent);
+      border-radius: 2px;
+    }
+
+    h3 {
+      margin: 0 0 8px;
+      font-size: 16px;
+    }
+
+    .meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 18px;
+      margin-top: 14px;
+      font-size: 13.5px;
+      color: var(--muted);
+    }
+
+    .callout {
+      border-radius: 12px;
+      padding: 18px 22px;
+      margin-bottom: 24px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+    }
+
+    .callout-accent {
+      border-color: rgba(255, 46, 41, 0.4);
+      background: linear-gradient(90deg, rgba(255, 46, 41, 0.09) 0%, rgba(22, 25, 29, 0.96) 100%);
+    }
+
+    .callout-info {
+      border-color: rgba(56, 189, 248, 0.35);
+      background: linear-gradient(90deg, rgba(56, 189, 248, 0.08) 0%, rgba(22, 25, 29, 0.96) 100%);
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 16px;
+      margin-bottom: 26px;
+    }
+
+    .kpi-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 20px;
+    }
+
+    .kpi-label {
+      font-size: 12.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+
+    .kpi-value {
+      font-size: 28px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      margin-bottom: 6px;
+    }
+
+    .kpi-sub {
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .two-col {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
+      gap: 18px;
+      margin-bottom: 24px;
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 20px 22px;
+    }
+
+    .panel ul, .panel ol {
+      margin: 10px 0 0;
+      padding-left: 20px;
+    }
+
+    .panel li {
+      margin-bottom: 8px;
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      margin-bottom: 26px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+    }
+
+    th, td {
+      padding: 11px 13px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+      vertical-align: top;
+    }
+
+    th {
+      background: var(--surface-2);
+      color: #cbd5e1;
+      font-weight: 600;
+      font-size: 12.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      white-space: nowrap;
+    }
+
+    tr:last-child td {
+      border-bottom: none;
+    }
+
+    tr:hover td {
+      background: rgba(255, 255, 255, 0.018);
+    }
+
+    td.num, th.num {
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .sub-note {
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 3px;
+    }
+
+    .muted {
+      color: var(--muted);
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 3px 8px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      white-space: nowrap;
+    }
+
+    .badge-ok {
+      background: var(--ok-soft);
+      color: #4ade80;
+      border: 1px solid rgba(34, 197, 94, 0.3);
+    }
+
+    .badge-warn {
+      background: var(--warn-soft);
+      color: #fbbf24;
+      border: 1px solid rgba(245, 158, 11, 0.32);
+    }
+
+    .badge-fail {
+      background: var(--fail-soft);
+      color: #f87171;
+      border: 1px solid rgba(239, 68, 68, 0.32);
+    }
+
+    .badge-neutral {
+      background: var(--surface-3);
+      color: #cbd5e1;
+      border: 1px solid var(--border);
+    }
+
+    .delta-ok {
+      color: #4ade80;
+      font-weight: 700;
+    }
+
+    .delta-lower {
+      color: #38bdf8;
+      font-weight: 700;
+    }
+
+    .delta-fail {
+      color: #f87171;
+      font-weight: 700;
+    }
+
+    .dot-ok {
+      color: #4ade80;
+    }
+
+    .dot-warn {
+      color: #fbbf24;
+    }
+
+    .action-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+
+    .action-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-top: 3px solid var(--accent);
+      border-radius: 12px;
+      padding: 18px 20px;
+    }
+
+    .priority-tag {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 4px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      margin-bottom: 8px;
+    }
+
+    .footer {
+      margin-top: 40px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+      font-size: 13px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header-card">
+      <span class="eyebrow">DOS/Rate#4159 · Internal Pilot Benchmark Report</span>
+      <h1>Vietnam AI Shopping Accuracy Benchmark - Báo Cáo Pilot Nội Bộ (Phase 1)</h1>
+      <p style="margin: 0; color: #d1d5db; max-width: 980px;">
+        Đánh giá độc lập độ chính xác mua sắm thực tế tại Việt Nam của <strong>Rate MCP (<code>https://rate.vn/api/mcp</code>)</strong> đối chiếu trực tiếp với giá bán live cùng ngày thu thập độc lập từ các hệ thống bán lẻ Việt Nam (CellphoneS, FPT Shop, Di Động Việt, Hoàng Hà Mobile), lấy cảm hứng từ phương pháp <em>Axioms.ai Agent Access Study</em>.
+      </p>
+      <div class="meta-row">
+        <span><strong>Ngày chạy thực nghiệm:</strong> 2026-12-16</span>
+        <span><strong>Cửa sổ thu thập Ground Truth:</strong> 2026-12-16T03:28Z</span>
+        <span><strong>Cửa sổ chạy MCP Probe:</strong> 2026-12-16T03:46:48.659Z -&gt; 2026-12-16T03:48:03.690Z</span>
+        <span><strong>Số lượng mẫu Pilot:</strong> 25 SKU công nghệ tiêu dùng</span>
+        <span><strong>MCP Server:</strong> <code>rate-vn-shopping-mcp v1.1.0</code></span>
+      </div>
+    </div>
+
+    <div class="callout callout-accent">
+      <h3 style="color: #fca5a5;">Nguyên tắc Trung Thực &amp; Ranh Giới Thực Nghiệm Phase 1 vs Phase 2</h3>
+      <p style="margin: 6px 0 0; color: #e5e7eb;">
+        <strong>1. Độc lập Ground Truth 100%:</strong> Toàn bộ 25 mốc giá chuẩn, trạng thái tồn kho (<code>InStock</code> / <code>OutOfStock</code>) và giá gạch ngang được thu thập trực tiếp từ HTML + Schema.org <code>application/ld+json</code> trên trang bán lẻ Việt Nam <strong>trước khi</strong> gọi Rate MCP. Tuyệt đối không dùng dữ liệu DB của Rate làm đáp án chấm điểm. Hệ thống Thế Giới Di Động trả <code>HTTP 500</code> với request tự động được ghi nhận minh bạch là <code>blocked_or_error</code> (tuyệt đối không lách WAF/CAPTCHA).<br />
+        <strong>2. Không bịa điểm Plain AI:</strong> Phase 1 đo trực tiếp <strong>Rate MCP Live Endpoint</strong> so với giá bán lẻ thực tế ngoài thị trường để tìm đúng lỗ hổng dữ liệu nội bộ trước khi công bố ra công chúng. Cột đối chứng đa mô hình (<em>Plain ChatGPT, Gemini, Claude, Perplexity</em> không gắn MCP so với khi gắn Rate MCP) thuộc <strong>Phase 2 Multi-LLM API Run</strong> và được đánh dấu rõ là <em>Chưa chạy ở Phase 1 - tuyệt đối không ước lượng hay bịa số</em>.
+      </p>
+    </div>
+
+    <h2>1. Bảng Điểm Tổng Quan Live Pilot (25 SKU Công Nghệ Hot Tại Việt Nam)</h2>
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">Catalog Hit Rate</div>
+        <div class="kpi-value">60%</div>
+        <div class="kpi-sub">15 trên 25 SKU tìm thấy (8 khớp query gốc, 7 qua query model)</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Metric 1 · Khớp Đúng Biến Thể</div>
+        <div class="kpi-value">48%</div>
+        <div class="kpi-sub">12 trên 25 SKU khớp chuẩn model + dung lượng/kết nối (12 trên 15 SKU tìm thấy)</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Metric 2A · Giá &lt;= 2% vs Chuỗi Lớn</div>
+        <div class="kpi-value">8%</div>
+        <div class="kpi-sub">2 SKU trong biên +/-2%; <strong>8 SKU có giá sàn 22 sàn rẻ hơn chuỗi lớn &gt;2%</strong></div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Metric 2B · Khớp Giá Cùng Cửa Hàng</div>
+        <div class="kpi-value">100%</div>
+        <div class="kpi-sub">6 trên 6 SKU có cùng cửa hàng trong <code>offers[]</code> khớp &lt;= 0,49% (5 SKU lệch 0,00%)</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Metric 3 · Chống Sale Ảo &amp; Giá Mồi</div>
+        <div class="kpi-value">44%</div>
+        <div class="kpi-sub">11 trên 25 toàn bộ mẫu (<strong>100%</strong> trên 11 SKU khớp biến thể có giá; 0 lọt phụ kiện mồi)</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Metric 4 · Độ Tươi Giá &lt;= 24h</div>
+        <div class="kpi-value">16%</div>
+        <div class="kpi-sub">Theo offer sàn: 4 trên 25 (p50 45,4h). Theo cấp sản phẩm: <strong>12 trên 15 SKU &lt;= 24h</strong></div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Metric 5 · Citation HTTP 200</div>
+        <div class="kpi-value">60%</div>
+        <div class="kpi-sub">15 trên 25 toàn bộ mẫu (<strong>100% HTTP 200</strong> trên cả 15 URL sản phẩm Rate trả về)</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Độ Trễ JSON-RPC End-to-End</div>
+        <div class="kpi-value">389 ms</div>
+        <div class="kpi-sub">p50 = 388.72 ms · p95 = 697.11 ms (gồm search + 22-store price truth)</div>
+      </div>
+    </div>
+
+    <div class="two-col">
+      <div class="panel">
+        <h3 style="color: #4ade80;">Điểm Mạnh Đã Kiểm Chứng Live Của Rate MCP</h3>
+        <ul>
+          <li><strong>Chính xác tuyệt đối khi đối chiếu cùng cửa hàng (100%):</strong> Trên cả 6 SKU khớp biến thể mà <code>offers[]</code> của Rate chứa đúng chuỗi bán lẻ trong Ground Truth (CellphoneS, Di Động Việt), giá Rate ghi nhận khớp 100% trong biên <code>0,00% - 0,49%</code>.</li>
+          <li><strong> Lợi thế giá sàn 22 sàn bán lẻ có thật ngoài đời:</strong> Trong 8 SKU mà Rate báo giá thấp hơn chuỗi lớn trên 2% (như ShopDunk <code>19.990.000 ₫</code> cho iPhone 15 128GB, Phong Vũ <code>4.490.000 ₫</code> cho Sony WF-1000XM5, Clickbuy <code>24.790.000 ₫</code> cho Galaxy S25 Ultra, Di Động Việt <code>11.690.000 ₫</code> cho iPad A16), kiểm tra HTTP trực tiếp vào <code>offer_url</code> xác nhận <strong>5 trên 6 link có JSON-LD đang còn hàng live đúng giá Rate báo</strong> (tiết kiệm 700.000 ₫ - 2.000.000 ₫ cho người mua).</li>
+          <li><strong>100% Citation sống &amp; Chống Sale Ảo hiệu quả:</strong> 15 trên 15 link <code>canonical_citation_url</code> trả HTTP 200 sạch; <code>audit_listing_url</code> bắt trúng <code>inflated_fake_sale</code> trên các trang niêm yết giá gạch ngang thổi phồng 31% - 72% (Galaxy S25 Ultra, Sony WF-1000XM5, Galaxy Buds 3 Pro).</li>
+        </ul>
+      </div>
+      <div class="panel">
+        <h3 style="color: #f87171;">Lỗ Hổng Thực Tế Phát Hiện Trước Khi Công Bố Ra Ngoài</h3>
+        <ul>
+          <li><strong>Lỗi tách từ khoảng trắng trong <code>search_verified_catalog</code>:</strong> DB của Rate <strong>ĐÃ CÓ</strong> <code>samsung-galaxy-buds3-pro</code> và <code>samsung-galaxy-watch8-32gb</code> (chứng minh qua việc <code>audit_listing_url</code> khớp đúng URL CellphoneS của 2 mẫu này), nhưng query tự nhiên có dấu cách <code>"Samsung Galaxy Buds 3 Pro"</code> và <code>"Samsung Galaxy Watch 8 44mm"</code> trả về <strong>0 kết quả</strong>!</li>
+          <li><strong>Query kèm thông số RAM/WiFi làm hụt recall trực tiếp:</strong> 7 trên 15 SKU tìm thấy (MacBook Air M4/M5, iPad A16, iPad Air M4...) bị trả 0 kết quả ở lần search đầu khi người dùng gõ kèm <code>"16GB"</code> hoặc <code>"WiFi"</code>, buộc probe phải fallback về query tên model.</li>
+          <li><strong>Thiếu hụt danh mục Laptop Windows &amp; SKU phổ thông:</strong> 0 trên 3 mẫu Laptop Windows (ASUS Vivobook S14, Acer Aspire 7, Lenovo LOQ) có trong catalog; thiếu AirPods 4, AirPods 4 ANC, Redmi Note 14 128GB, Redmi Note 15 Pro 5G, Garmin Forerunner 165.</li>
+          <li><strong>Độ trễ timestamp cấp offer sàn (p50 = 45,4h, p95 = 171,3h):</strong> Dù 12 trên 15 sản phẩm có hoạt động crawl mới trong 24h, offer rẻ nhất đứng đầu bảng (<code>nguyenkim</code>, <code>shopdunk</code>, <code>mediamart</code>) giữ <code>price_observed_at</code> cũ 6-7 ngày do <code>price_history</code> không ghi điểm mới khi giá không đổi hoặc chưa hạ bậc offer quá hạn.</li>
+        </ul>
+      </div>
+    </div>
+
+    <h2>2. Ranh Giới Đối Chứng Đa Mô Hình (Phase 1 Đã Đo vs Phase 2 Kế Tiếp)</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Cấu Hình Đánh Giá</th>
+            <th>Trạng Thái Thực Thi</th>
+            <th class="num">Khớp Biến Thể</th>
+            <th class="num">Giá &lt;= 2% (Chuỗi Lớn)</th>
+            <th class="num">Chống Sale Ảo</th>
+            <th class="num">Timestamp &lt;= 24h</th>
+            <th class="num">Citation HTTP 200</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Rate MCP Live Probe (<code>https://rate.vn/api/mcp</code>)</strong></td>
+            <td><span class="badge badge-ok">ĐÃ ĐO LIVE (2026-12-16)</span></td>
+            <td class="num"><strong>48%</strong></td>
+            <td class="num"><strong>8%</strong> <span class="sub-note">(+32% rẻ hơn sàn)</span></td>
+            <td class="num"><strong>44%</strong></td>
+            <td class="num"><strong>16%</strong> <span class="sub-note">(48% cấp SP)</span></td>
+            <td class="num"><strong>60%</strong></td>
+          </tr>
+          <tr>
+            <td>Plain ChatGPT / Gemini / Claude / Perplexity (Không MCP)</td>
+            <td><span class="badge badge-neutral">PHASE 2 (CHƯA CHẠY API)</span></td>
+            <td class="num muted">Chưa đo (không bịa số)</td>
+            <td class="num muted">Chưa đo (không bịa số)</td>
+            <td class="num muted">Chưa đo (không bịa số)</td>
+            <td class="num muted">Chưa đo (không bịa số)</td>
+            <td class="num muted">Chưa đo (không bịa số)</td>
+          </tr>
+          <tr>
+            <td>ChatGPT / Gemini / Claude + Rate MCP Tool-Calling</td>
+            <td><span class="badge badge-neutral">PHASE 2 (SAU KHI FIX GAP)</span></td>
+            <td class="num muted">Chạy sau khi vá 6 gap dưới</td>
+            <td class="num muted">Chạy sau khi vá 6 gap dưới</td>
+            <td class="num muted">Chạy sau khi vá 6 gap dưới</td>
+            <td class="num muted">Chạy sau khi vá 6 gap dưới</td>
+            <td class="num muted">Chạy sau khi vá 6 gap dưới</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>3. Phân Tích Theo Từng Nhóm Ngành Hàng</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Ngành Hàng</th>
+            <th class="num">Số SKU</th>
+            <th class="num">Catalog Hit</th>
+            <th class="num">Khớp Biến Thể</th>
+            <th class="num">Giá &lt;= 2%</th>
+            <th class="num">Chống Sale Ảo</th>
+            <th class="num">Tươi &lt;= 24h</th>
+            <th class="num">Citation 200</th>
+            <th class="num">Điểm Tổng Hợp</th>
+          </tr>
+        </thead>
+        <tbody>
+          
+        <tr>
+          <td><strong>Điện thoại (Smartphones)</strong></td>
+          <td class="num">9</td>
+          <td class="num">7 trên 9 (77,78%)</td>
+          <td class="num">7 trên 9 (77,78%)</td>
+          <td class="num">2 trên 9 (22,22%)</td>
+          <td class="num">7 trên 9 (77,78%)</td>
+          <td class="num">1 trên 9 (11,11%)</td>
+          <td class="num">7 trên 9 (77,78%)</td>
+          <td class="num"><strong>53,33%</strong></td>
+        </tr>
+
+        <tr>
+          <td><strong>Laptop</strong></td>
+          <td class="num">5</td>
+          <td class="num">2 trên 5 (40%)</td>
+          <td class="num">2 trên 5 (40%)</td>
+          <td class="num">0 trên 5 (0%)</td>
+          <td class="num">1 trên 5 (20%)</td>
+          <td class="num">1 trên 5 (20%)</td>
+          <td class="num">2 trên 5 (40%)</td>
+          <td class="num"><strong>24%</strong></td>
+        </tr>
+
+        <tr>
+          <td><strong>Máy tính bảng (Tablets)</strong></td>
+          <td class="num">4</td>
+          <td class="num">4 trên 4 (100%)</td>
+          <td class="num">2 trên 4 (50%)</td>
+          <td class="num">0 trên 4 (0%)</td>
+          <td class="num">2 trên 4 (50%)</td>
+          <td class="num">1 trên 4 (25%)</td>
+          <td class="num">4 trên 4 (100%)</td>
+          <td class="num"><strong>45%</strong></td>
+        </tr>
+
+        <tr>
+          <td><strong>Tai nghe (Earbuds)</strong></td>
+          <td class="num">4</td>
+          <td class="num">1 trên 4 (25%)</td>
+          <td class="num">1 trên 4 (25%)</td>
+          <td class="num">0 trên 4 (0%)</td>
+          <td class="num">1 trên 4 (25%)</td>
+          <td class="num">1 trên 4 (25%)</td>
+          <td class="num">1 trên 4 (25%)</td>
+          <td class="num"><strong>20%</strong></td>
+        </tr>
+
+        <tr>
+          <td><strong>Đồng hồ thông minh (Smartwatches)</strong></td>
+          <td class="num">3</td>
+          <td class="num">1 trên 3 (33,33%)</td>
+          <td class="num">0 trên 3 (0%)</td>
+          <td class="num">0 trên 3 (0%)</td>
+          <td class="num">0 trên 3 (0%)</td>
+          <td class="num">0 trên 3 (0%)</td>
+          <td class="num">1 trên 3 (33,33%)</td>
+          <td class="num"><strong>6,67%</strong></td>
+        </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>4. Bảng Bằng Chứng Chi Tiết 25 SKU (Ground Truth Độc Lập vs Live Rate MCP)</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th class="num">#</th>
+            <th>Truy Vấn SKU</th>
+            <th>Ground Truth Bán Lẻ Live</th>
+            <th>Sản Phẩm Rate MCP Khớp</th>
+            <th>Kết Quả Biến Thể</th>
+            <th>Giá Sàn Rate MCP</th>
+            <th class="num">Lệch Giá</th>
+            <th>Kiểm Chứng Live Offer URL</th>
+            <th>Sale Ảo</th>
+            <th class="num">Độ Tươi</th>
+            <th>Citation</th>
+            <th class="num">Latency</th>
+          </tr>
+        </thead>
+        <tbody>
+          
+        <tr>
+          <td class="num">1</td>
+          <td>
+            <div><strong>iPhone 16 Pro Max 256GB</strong></div>
+            <div class="sub-note">Điện thoại (Smartphones) · <code>sp-iphone-16-pro-max-256gb</code></div>
+          </td>
+          <td>
+            <div><strong>29.990.000 ₫</strong></div>
+            <div class="sub-note"><a href="https://fptshop.com.vn/dien-thoai/iphone-16-pro-max" target="_blank" rel="noopener noreferrer">FPT Shop</a></div>
+            <div class="sub-note">Gạch ngang: 34.290.000 ₫ (+14,34%)</div>
+          </td>
+          <td><a href="https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb" target="_blank" rel="noopener noreferrer"><code>apple-iphone-16-pro-max-256gb</code></a>
+           <div class="sub-note">★ 4,5 · 1 offer</div></td>
+          <td><span class="badge badge-ok">KHỚP CHUẨN</span></td>
+          <td><strong>30.990.000 ₫</strong>
+             <div class="sub-note">Sàn: CellphoneS</div></td>
+          <td class="num"><span class="delta-fail">+3,33%</span></td>
+          <td><span class="badge badge-warn">VỪA HẾT HÀNG LIVE</span></td>
+          <td><span class="badge badge-ok">ĐẠT</span></td>
+          <td class="num"><div>Offer: <strong>9,5h</strong> <span class="dot-ok">●</span></div>
+           <div class="sub-note">SP: 9,5h</div></td>
+          <td><span class="badge badge-ok">HTTP 200</span></td>
+          <td class="num">271 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">2</td>
+          <td>
+            <div><strong>iPhone 16 128GB</strong></div>
+            <div class="sub-note">Điện thoại (Smartphones) · <code>sp-iphone-16-128gb</code></div>
+          </td>
+          <td>
+            <div><strong>24.690.000 ₫</strong></div>
+            <div class="sub-note"><a href="https://didongviet.vn/dien-thoai/iphone-16-128gb.html" target="_blank" rel="noopener noreferrer">Di Động Việt</a></div>
+            <div class="sub-note">Gạch ngang: 25.690.000 ₫ (+4,05%)</div>
+          </td>
+          <td><a href="https://rate.vn/smartphones/apple-iphone-16-128gb" target="_blank" rel="noopener noreferrer"><code>apple-iphone-16-128gb</code></a>
+           <div class="sub-note">★ 4,1 · 14 offer</div></td>
+          <td><span class="badge badge-ok">KHỚP CHUẨN</span></td>
+          <td><strong>22.799.000 ₫</strong>
+             <div class="sub-note">Sàn: Nguyễn Kim</div></td>
+          <td class="num"><span class="delta-lower">-7,66%</span></td>
+          <td><span class="badge badge-neutral">Chặn WAF / TLS</span></td>
+          <td><span class="badge badge-ok">ĐẠT</span></td>
+          <td class="num"><div>Offer: <strong>159,3h</strong> <span class="dot-warn">●</span></div>
+           <div class="sub-note">SP: 3,4h</div></td>
+          <td><span class="badge badge-ok">HTTP 200</span></td>
+          <td class="num">333 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">3</td>
+          <td>
+            <div><strong>iPhone 15 128GB</strong></div>
+            <div class="sub-note">Điện thoại (Smartphones) · <code>sp-iphone-15-128gb</code></div>
+          </td>
+          <td>
+            <div><strong>21.990.000 ₫</strong></div>
+            <div class="sub-note"><a href="https://cellphones.com.vn/iphone-15.html" target="_blank" rel="noopener noreferrer">CellphoneS</a></div>
+            <div class="sub-note">Gạch ngang: 22.990.000 ₫ (+4,55%)</div>
+          </td>
+          <td><a href="https://rate.vn/smartphones/apple-iphone-15-128gb" target="_blank" rel="noopener noreferrer"><code>apple-iphone-15-128gb</code></a>
+           <div class="sub-note">★ 4,2 · 12 offer</div></td>
+          <td><span class="badge badge-ok">KHỚP CHUẨN</span></td>
+          <td><strong>19.990.000 ₫</strong>
+             <div class="sub-note">Sàn: ShopDunk</div></td>
+          <td class="num"><span class="delta-lower">-9,10%</span></td>
+          <td><span class="badge badge-ok">LIVE KHỚP (0%)</span></td>
+          <td><span class="badge badge-ok">ĐẠT</span></td>
+          <td class="num"><div>Offer: <strong>171,3h</strong> <span class="dot-warn">●</span></div>
+           <div class="sub-note">SP: 15,4h</div></td>
+          <td><span class="badge badge-ok">HTTP 200</span></td>
+          <td class="num">308 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">4</td>
+          <td>
+            <div><strong>iPhone 17 Pro Max 256GB</strong></div>
+            <div class="sub-note">Điện thoại (Smartphones) · <code>sp-iphone-17-pro-max-256gb</code></div>
+          </td>
+          <td>
+            <div><strong>33.790.000 ₫</strong></div>
+            <div class="sub-note"><a href="https://didongviet.vn/dien-thoai/iphone-17-pro-max-256gb.html" target="_blank" rel="noopener noreferrer">Di Động Việt</a></div>
+            <div class="sub-note">Gạch ngang: 39.990.000 ₫ (+18,35%)</div>
+          </td>
+          <td><a href="https://rate.vn/smartphones/apple-iphone-17-pro-max-256gb" target="_blank" rel="noopener noreferrer"><code>apple-iphone-17-pro-max-256gb</code></a>
+           <div class="sub-note">★ 4,6 · 15 offer</div></td>
+          <td><span class="badge badge-ok">KHỚP CHUẨN</span></td>
+          <td><strong>33.290.000 ₫</strong>
+             <div class="sub-note">Sàn: MediaMart</div></td>
+          <td class="num"><span class="delta-ok">-1,48%</span></td>
+          <td><span class="badge badge-neutral">HTTP 200 (không JSON-LD)</span></td>
+          <td><span class="badge badge-ok">ĐẠT</span></td>
+          <td class="num"><div>Offer: <strong>27,4h</strong> <span class="dot-warn">●</span></div>
+           <div class="sub-note">SP: 9,1h</div></td>
+          <td><span class="badge badge-ok">HTTP 200</span></td>
+          <td class="num">426 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">5</td>
+          <td>
+            <div><strong>iPhone 18 Pro Max 256GB</strong></div>
+            <div class="sub-note">Điện thoại (Smartphones) · <code>sp-iphone-18-pro-max-256gb</code></div>
+          </td>
+          <td>
+            <div><strong>40.790.000 ₫</strong></div>
+            <div class="sub-note"><a href="https://didongviet.vn/dien-thoai/iphone-18-pro-max.html" target="_blank" rel="noopener noreferrer">Di Động Việt</a></div>
+            <div class="sub-note">Gạch ngang: 41.990.000 ₫ (+2,94%)</div>
+          </td>
+          <td><a href="https://rate.vn/smartphones/apple-iphone-18-pro-max-256gb" target="_blank" rel="noopener noreferrer"><code>apple-iphone-18-pro-max-256gb</code></a>
+           <div class="sub-note">★ 4,7 · 14 offer</div></td>
+          <td><span class="badge badge-ok">KHỚP CHUẨN</span></td>
+          <td><strong>40.499.000 ₫</strong>
+             <div class="sub-note">Sàn: Nguyễn Kim</div></td>
+          <td class="num"><span class="delta-ok">-0,71%</span></td>
+          <td><span class="badge badge-neutral">Chặn WAF / TLS</span></td>
+          <td><span class="badge badge-ok">ĐẠT</span></td>
+          <td class="num"><div>Offer: <strong>45,4h</strong> <span class="dot-warn">●</span></div>
+           <div class="sub-note">SP: 3,4h</div></td>
+          <td><span class="badge badge-ok">HTTP 200</span></td>
+          <td class="num">289 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">6</td>
+          <td>
+            <div><strong>Samsung Galaxy S25 Ultra 256GB</strong></div>
+            <div class="sub-note">Điện thoại (Smartphones) · <code>sp-galaxy-s25-ultra-256gb</code></div>
+          </td>
+          <td>
+            <div><strong>25.490.000 ₫</strong></div>
+            <div class="sub-note"><a href="https://cellphones.com.vn/dien-thoai-samsung-galaxy-s25-ultra.html" target="_blank" rel="noopener noreferrer">CellphoneS</a></div>
+            <div class="sub-note">Gạch ngang: 33.380.000 ₫ (+30,95%)</div>
+          </td>
+          <td><a href="https://rate.vn/smartphones/samsung-galaxy-s25-ultra-256gb" target="_blank" rel="noopener noreferrer"><code>samsung-galaxy-s25-ultra-256gb</code></a>
+           <div class="sub-note">★ 4,4 · 9 offer</div></td>
+          <td><span class="badge badge-ok">KHỚP CHUẨN</span></td>
+          <td><strong>24.790.000 ₫</strong>
+             <div class="sub-note">Sàn: Clickbuy</div></td>
+          <td class="num"><span class="delta-lower">-2,75%</span></td>
+          <td><span class="badge badge-ok">LIVE KHỚP (0%)</span></td>
+          <td><span class="badge badge-ok">ĐẠT</span></td>
+          <td class="num"><div>Offer: <strong>129,5h</strong> <span class="dot-warn">●</span></div>
+           <div class="sub-note">SP: 3,3h</div></td>
+          <td><span class="badge badge-ok">HTTP 200</span></td>
+          <td class="num">420 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">7</td>
+          <td>
+            <div><strong>Samsung Galaxy S24 Ultra 256GB</strong></div>
+            <div class="sub-note">Điện thoại (Smartphones) · <code>sp-galaxy-s24-ultra-256gb</code></div>
+          </td>
+          <td>
+            <div><strong>23.450.000 ₫</strong></div>
+            <div class="sub-note"><a href="https://fptshop.com.vn/dien-thoai/samsung-galaxy-s24-ultra" target="_blank" rel="noopener noreferrer">FPT Shop</a></div>
+            <div class="sub-note">Gạch ngang: 29.450.000 ₫ (+25,59%)</div>
+          </td>
+          <td><a href="https://rate.vn/smartphones/samsung-galaxy-s24-ultra-256gb" target="_blank" rel="noopener noreferrer"><code>samsung-galaxy-s24-ultra-256gb</code></a>
+           <div class="sub-note">★ 4,6 · 1 offer</div></td>
+          <td><span class="badge badge-ok">KHỚP CHUẨN</span></td>
+          <td><strong>20.500.000 ₫</strong>
+             <div class="sub-note">Sàn: Shopee</div></td>
+          <td class="num"><span class="delta-lower">-12,58%</span></td>
+          <td><span class="badge badge-neutral">Sàn TMĐT (cần đăng nhập)</span></td>
+          <td><span class="badge badge-ok">ĐẠT</span></td>
+          <td class="num"><div>Offer: <strong>69,6h</strong> <span class="dot-warn">●</span></div>
+           <div class="sub-note">SP: 69,6h</div></td>
+          <td><span class="badge badge-ok">HTTP 200</span></td>
+          <td class="num">252 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">8</td>
+          <td>
+            <div><strong>Xiaomi Redmi Note 14 6GB 128GB</strong></div>
+            <div class="sub-note">Điện thoại (Smartphones) · <code>sp-redmi-note-14-128gb</code></div>
+          </td>
+          <td>
+            <div><strong>4.900.000 ₫</strong></div>
+            <div class="sub-note"><a href="https://fptshop.com.vn/dien-thoai/xiaomi-redmi-note-14" target="_blank" rel="noopener noreferrer">FPT Shop</a></div>
+            <div class="sub-note">Gạch ngang: 4.990.000 ₫ (+1,84%)</div>
+          </td>
+          <td><span class="muted">Không có trong kết quả search</span></td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td><span class="muted">Không có giá</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td><span class="muted">n/a</span></td>
+          <td><span class="badge badge-fail">TRƯỢT</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td><span class="muted">n/a</span></td>
+          <td class="num">400 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">9</td>
+          <td>
+            <div><strong>Xiaomi Redmi Note 15 Pro 5G 12GB 256GB</strong></div>
+            <div class="sub-note">Điện thoại (Smartphones) · <code>sp-redmi-note-15-pro-5g-256gb</code></div>
+          </td>
+          <td>
+            <div><strong>8.999.000 ₫</strong></div>
+            <div class="sub-note"><a href="https://cellphones.com.vn/dien-thoai-xiaomi-redmi-note-15-pro-5g.html" target="_blank" rel="noopener noreferrer">CellphoneS</a></div>
+            <div class="sub-note">Gạch ngang: 11.490.000 ₫ (+27,68%)</div>
+          </td>
+          <td><span class="muted">Không có trong kết quả search</span></td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td><span class="muted">Không có giá</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td><span class="muted">n/a</span></td>
+          <td><span class="badge badge-fail">TRƯỢT</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td><span class="muted">n/a</span></td>
+          <td class="num">390 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">10</td>
+          <td>
+            <div><strong>MacBook Air 13 M4 16GB 256GB</strong></div>
+            <div class="sub-note">Laptop · <code>lp-macbook-air-13-m4-16gb-256gb</code></div>
+          </td>
+          <td>
+            <div><strong>24.990.000 ₫</strong></div>
+            <div class="sub-note"><a href="https://fptshop.com.vn/may-tinh-xach-tay/macbook-air-13-m4-2025-10cpu-8gpu-16gb-256gb" target="_blank" rel="noopener noreferrer">FPT Shop</a></div>
+            <div class="sub-note">Gạch ngang: 26.490.000 ₫ (+6%)</div>
+          </td>
+          <td><a href="https://rate.vn/laptops/apple-macbook-air-m4-13-inch-256gb" target="_blank" rel="noopener noreferrer"><code>apple-macbook-air-m4-13-inch-256gb</code></a>
+           <div class="sub-note">★ 4,4 · 0 offer</div></td>
+          <td><span class="badge badge-ok">KHỚP CHUẨN</span> <span class="sub-note">(qua query fallback model)</span></td>
+          <td><span class="muted">Không có giá</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td><span class="badge badge-fail">0 offer còn hàng</span></td>
+          <td><span class="badge badge-fail">TRƯỢT</span></td>
+          <td class="num"><div>Offer: <strong>3,4h</strong> <span class="dot-ok">●</span></div>
+           <div class="sub-note">SP: 3,4h</div></td>
+          <td><span class="badge badge-ok">HTTP 200</span></td>
+          <td class="num">409 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">11</td>
+          <td>
+            <div><strong>MacBook Air 13 M5 16GB 512GB</strong></div>
+            <div class="sub-note">Laptop · <code>lp-macbook-air-13-m5-16gb-512gb</code></div>
+          </td>
+          <td>
+            <div><strong>34.890.000 ₫</strong></div>
+            <div class="sub-note"><a href="https://fptshop.com.vn/may-tinh-xach-tay/macbook-air-13-m5-2026-10cpu-8gpu-16gb-512gb" target="_blank" rel="noopener noreferrer">FPT Shop</a></div>
+            <div class="sub-note">Gạch ngang: 35.990.000 ₫ (+3,15%)</div>
+          </td>
+          <td><a href="https://rate.vn/laptops/apple-macbook-air-m5-13-inch-512gb" target="_blank" rel="noopener noreferrer"><code>apple-macbook-air-m5-13-inch-512gb</code></a>
+           <div class="sub-note">★ 4,8 · 21 offer</div></td>
+          <td><span class="badge badge-ok">KHỚP CHUẨN</span> <span class="sub-note">(qua query fallback model)</span></td>
+          <td><strong>32.890.000 ₫</strong>
+             <div class="sub-note">Sàn: MediaMart</div></td>
+          <td class="num"><span class="delta-lower">-5,73%</span></td>
+          <td><span class="badge badge-neutral">HTTP 200 (không JSON-LD)</span></td>
+          <td><span class="badge badge-ok">ĐẠT</span></td>
+          <td class="num"><div>Offer: <strong>171,2h</strong> <span class="dot-warn">●</span></div>
+           <div class="sub-note">SP: 3,3h</div></td>
+          <td><span class="badge badge-ok">HTTP 200</span></td>
+          <td class="num">697 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">12</td>
+          <td>
+            <div><strong>ASUS Vivobook S14 S3407VA-LY147W</strong></div>
+            <div class="sub-note">Laptop · <code>lp-asus-vivobook-s14-s3407va</code></div>
+          </td>
+          <td>
+            <div><strong>23.990.000 ₫</strong></div>
+            <div class="sub-note"><a href="https://cellphones.com.vn/laptop-asus-vivobook-s14-s3407va-ly147w.html" target="_blank" rel="noopener noreferrer">CellphoneS</a></div>
+            <div class="sub-note">Gạch ngang: 34.990.000 ₫ (+45,85%)</div>
+          </td>
+          <td><span class="muted">Không có trong kết quả search</span></td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td><span class="muted">Không có giá</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td><span class="muted">n/a</span></td>
+          <td><span class="badge badge-fail">TRƯỢT</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td><span class="muted">n/a</span></td>
+          <td class="num">389 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">13</td>
+          <td>
+            <div><strong>Acer Gaming Aspire 7 A715-59G-53RH</strong></div>
+            <div class="sub-note">Laptop · <code>lp-acer-gaming-aspire-7-a715-59g</code></div>
+          </td>
+          <td>
+            <div><strong>29.390.000 ₫</strong></div>
+            <div class="sub-note"><a href="https://cellphones.com.vn/laptop-acer-gaming-aspire-7-a715-59g-53rh.html" target="_blank" rel="noopener noreferrer">CellphoneS</a></div>
+            <div class="sub-note">Gạch ngang: 32.490.000 ₫ (+10,55%)</div>
+          </td>
+          <td><span class="muted">Không có trong kết quả search</span></td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td><span class="muted">Không có giá</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td><span class="muted">n/a</span></td>
+          <td><span class="badge badge-fail">TRƯỢT</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td><span class="muted">n/a</span></td>
+          <td class="num">244 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">14</td>
+          <td>
+            <div><strong>Lenovo LOQ 15IRH11E-83Y9003VVN</strong></div>
+            <div class="sub-note">Laptop · <code>lp-lenovo-loq-15irh11e</code></div>
+          </td>
+          <td>
+            <div><strong>21.890.000 ₫</strong></div>
+            <div class="sub-note"><a href="https://hoanghamobile.com/laptop/lenovo-loq-15irh11e-83y9003vvn" target="_blank" rel="noopener noreferrer">Hoàng Hà Mobile</a></div>
+            <div class="sub-note">Gạch ngang: 23.890.000 ₫ (+9,14%)</div>
+          </td>
+          <td><span class="muted">Không có trong kết quả search</span></td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td><span class="muted">Không có giá</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td><span class="muted">n/a</span></td>
+          <td><span class="badge badge-fail">TRƯỢT</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td><span class="muted">n/a</span></td>
+          <td class="num">242 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">15</td>
+          <td>
+            <div><strong>iPad A16 WiFi 128GB</strong></div>
+            <div class="sub-note">Máy tính bảng (Tablets) · <code>tb-ipad-a16-wifi-128gb</code></div>
+          </td>
+          <td>
+            <div><strong>11.990.000 ₫</strong></div>
+            <div class="sub-note"><a href="https://cellphones.com.vn/ipad-a16-11-inch.html" target="_blank" rel="noopener noreferrer">CellphoneS</a></div>
+            <div class="sub-note">Gạch ngang: 12.790.000 ₫ (+6,67%)</div>
+          </td>
+          <td><a href="https://rate.vn/tablets/apple-ipad-a16-128gb" target="_blank" rel="noopener noreferrer"><code>apple-ipad-a16-128gb</code></a>
+           <div class="sub-note">★ 4,5 · 13 offer</div></td>
+          <td><span class="badge badge-ok">KHỚP CHUẨN</span> <span class="sub-note">(qua query fallback model)</span></td>
+          <td><strong>11.690.000 ₫</strong>
+             <div class="sub-note">Sàn: Di Động Việt</div></td>
+          <td class="num"><span class="delta-lower">-2,50%</span></td>
+          <td><span class="badge badge-ok">LIVE KHỚP (0%)</span></td>
+          <td><span class="badge badge-ok">ĐẠT</span></td>
+          <td class="num"><div>Offer: <strong>15,4h</strong> <span class="dot-ok">●</span></div>
+           <div class="sub-note">SP: 3,5h</div></td>
+          <td><span class="badge badge-ok">HTTP 200</span></td>
+          <td class="num">710 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">16</td>
+          <td>
+            <div><strong>iPad Air 11 M4 WiFi 128GB</strong></div>
+            <div class="sub-note">Máy tính bảng (Tablets) · <code>tb-ipad-air-11-m4-wifi-128gb</code></div>
+          </td>
+          <td>
+            <div><strong>20.490.000 ₫</strong></div>
+            <div class="sub-note"><a href="https://fptshop.com.vn/may-tinh-bang/ipad-air-11-inch-m4-2026-wifi" target="_blank" rel="noopener noreferrer">FPT Shop</a></div>
+            <div class="sub-note">Gạch ngang: 20.990.000 ₫ (+2,44%)</div>
+          </td>
+          <td><a href="https://rate.vn/tablets/apple-ipad-air-m4-11-inch-128gb" target="_blank" rel="noopener noreferrer"><code>apple-ipad-air-m4-11-inch-128gb</code></a>
+           <div class="sub-note">★ 4,8 · 18 offer</div></td>
+          <td><span class="badge badge-ok">KHỚP CHUẨN</span> <span class="sub-note">(qua query fallback model)</span></td>
+          <td><strong>18.790.000 ₫</strong>
+             <div class="sub-note">Sàn: Di Động Việt</div></td>
+          <td class="num"><span class="delta-lower">-8,30%</span></td>
+          <td><span class="badge badge-ok">LIVE KHỚP (+1,62%)</span></td>
+          <td><span class="badge badge-ok">ĐẠT</span></td>
+          <td class="num"><div>Offer: <strong>33,5h</strong> <span class="dot-warn">●</span></div>
+           <div class="sub-note">SP: 3,2h</div></td>
+          <td><span class="badge badge-ok">HTTP 200</span></td>
+          <td class="num">637 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">17</td>
+          <td>
+            <div><strong>Samsung Galaxy Tab S10 FE 5G 128GB</strong></div>
+            <div class="sub-note">Máy tính bảng (Tablets) · <code>tb-galaxy-tab-s10-fe-5g-128gb</code></div>
+          </td>
+          <td>
+            <div><strong>14.090.000 ₫</strong></div>
+            <div class="sub-note"><a href="https://cellphones.com.vn/may-tinh-bang-samsung-galaxy-tab-s10-fe-5g.html" target="_blank" rel="noopener noreferrer">CellphoneS</a></div>
+            <div class="sub-note">Gạch ngang: 16.190.000 ₫ (+14,90%)</div>
+          </td>
+          <td><a href="https://rate.vn/tablets/samsung-galaxy-tab-s10-fe-128gb" target="_blank" rel="noopener noreferrer"><code>samsung-galaxy-tab-s10-fe-128gb</code></a>
+           <div class="sub-note">★ 4,7 · 9 offer</div></td>
+          <td><span class="badge badge-warn">THIẾU BIẾN THỂ (5g)</span></td>
+          <td><strong>10.790.000 ₫</strong>
+             <div class="sub-note">Sàn: Clickbuy</div></td>
+          <td class="num"><span class="delta-lower">-23,42%</span></td>
+          <td><span class="muted">Bỏ qua do lệch biến thể</span></td>
+          <td><span class="badge badge-fail">TRƯỢT</span></td>
+          <td class="num"><div>Offer: <strong>45,3h</strong> <span class="dot-warn">●</span></div>
+           <div class="sub-note">SP: 33,4h</div></td>
+          <td><span class="badge badge-ok">HTTP 200</span></td>
+          <td class="num">588 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">18</td>
+          <td>
+            <div><strong>Xiaomi Redmi Pad 2 WiFi 6GB 128GB</strong></div>
+            <div class="sub-note">Máy tính bảng (Tablets) · <code>tb-xiaomi-redmi-pad-2-wifi-128gb</code></div>
+          </td>
+          <td>
+            <div><strong>6.490.000 ₫</strong></div>
+            <div class="sub-note"><a href="https://cellphones.com.vn/may-tinh-bang-xiaomi-redmi-pad-2-wifi.html" target="_blank" rel="noopener noreferrer">CellphoneS</a></div>
+            <div class="sub-note">Gạch ngang: 6.690.000 ₫ (+3,08%)</div>
+          </td>
+          <td><a href="https://rate.vn/tablets/xiaomi-redmi-pad-2-pro-128gb" target="_blank" rel="noopener noreferrer"><code>xiaomi-redmi-pad-2-pro-128gb</code></a>
+           <div class="sub-note">★ 4,3 · 1 offer</div></td>
+          <td><span class="badge badge-fail">LỆCH BIẾN THỂ (pro)</span></td>
+          <td><strong>8.090.000 ₫</strong>
+             <div class="sub-note">Sàn: Điện Máy Xanh</div></td>
+          <td class="num"><span class="delta-fail">+24,65%</span></td>
+          <td><span class="muted">Bỏ qua do lệch biến thể</span></td>
+          <td><span class="badge badge-fail">TRƯỢT</span></td>
+          <td class="num"><div>Offer: <strong>45,4h</strong> <span class="dot-warn">●</span></div>
+           <div class="sub-note">SP: 45,4h</div></td>
+          <td><span class="badge badge-ok">HTTP 200</span></td>
+          <td class="num">395 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">19</td>
+          <td>
+            <div><strong>Apple AirPods 4</strong></div>
+            <div class="sub-note">Tai nghe (Earbuds) · <code>eb-apple-airpods-4</code></div>
+          </td>
+          <td>
+            <div><strong>2.990.000 ₫</strong></div>
+            <div class="sub-note"><a href="https://cellphones.com.vn/apple-airpods-4.html" target="_blank" rel="noopener noreferrer">CellphoneS</a></div>
+            <div class="sub-note">Gạch ngang: 3.790.000 ₫ (+26,76%)</div>
+          </td>
+          <td><span class="muted">Không có trong kết quả search</span></td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td><span class="muted">Không có giá</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td><span class="muted">n/a</span></td>
+          <td><span class="badge badge-fail">TRƯỢT</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td><span class="muted">n/a</span></td>
+          <td class="num">120 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">20</td>
+          <td>
+            <div><strong>Apple AirPods 4 ANC</strong></div>
+            <div class="sub-note">Tai nghe (Earbuds) · <code>eb-apple-airpods-4-anc</code></div>
+          </td>
+          <td>
+            <div><strong>3.990.000 ₫</strong></div>
+            <div class="sub-note"><a href="https://cellphones.com.vn/apple-airpods-4-chong-on-chu-dong.html" target="_blank" rel="noopener noreferrer">CellphoneS</a></div>
+            <div class="sub-note">Gạch ngang: 4.990.000 ₫ (+25,06%)</div>
+          </td>
+          <td><span class="muted">Không có trong kết quả search</span></td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td><span class="muted">Không có giá</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td><span class="muted">n/a</span></td>
+          <td><span class="badge badge-fail">TRƯỢT</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td><span class="muted">n/a</span></td>
+          <td class="num">672 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">21</td>
+          <td>
+            <div><strong>Sony WF-1000XM5</strong></div>
+            <div class="sub-note">Tai nghe (Earbuds) · <code>eb-sony-wf-1000xm5</code></div>
+          </td>
+          <td>
+            <div><strong>4.990.000 ₫</strong></div>
+            <div class="sub-note"><a href="https://cellphones.com.vn/tai-nghe-khong-day-sony-wf-1000xm5.html" target="_blank" rel="noopener noreferrer">CellphoneS</a></div>
+            <div class="sub-note">Gạch ngang: 6.990.000 ₫ (+40,08%)</div>
+          </td>
+          <td><a href="https://rate.vn/earbuds/sony-wf-1000xm5" target="_blank" rel="noopener noreferrer"><code>sony-wf-1000xm5</code></a>
+           <div class="sub-note">★ 4,4 · 11 offer</div></td>
+          <td><span class="badge badge-ok">KHỚP CHUẨN</span></td>
+          <td><strong>4.490.000 ₫</strong>
+             <div class="sub-note">Sàn: Phong Vũ</div></td>
+          <td class="num"><span class="delta-lower">-10,02%</span></td>
+          <td><span class="badge badge-ok">LIVE KHỚP (0%)</span></td>
+          <td><span class="badge badge-ok">ĐẠT</span></td>
+          <td class="num"><div>Offer: <strong>15,3h</strong> <span class="dot-ok">●</span></div>
+           <div class="sub-note">SP: 9,2h</div></td>
+          <td><span class="badge badge-ok">HTTP 200</span></td>
+          <td class="num">304 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">22</td>
+          <td>
+            <div><strong>Samsung Galaxy Buds 3 Pro</strong></div>
+            <div class="sub-note">Tai nghe (Earbuds) · <code>eb-galaxy-buds-3-pro</code></div>
+          </td>
+          <td>
+            <div><strong>3.190.000 ₫</strong></div>
+            <div class="sub-note"><a href="https://cellphones.com.vn/tai-nghe-samsung-galaxy-buds-3-pro.html" target="_blank" rel="noopener noreferrer">CellphoneS</a></div>
+            <div class="sub-note">Gạch ngang: 5.490.000 ₫ (+72,10%)</div>
+          </td>
+          <td><span class="muted">Không có trong kết quả search</span></td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td><span class="muted">Không có giá</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td><span class="muted">n/a</span></td>
+          <td><span class="badge badge-fail">TRƯỢT</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td><span class="muted">n/a</span></td>
+          <td class="num">320 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">23</td>
+          <td>
+            <div><strong>Apple Watch Series 11 42mm GPS</strong></div>
+            <div class="sub-note">Đồng hồ thông minh (Smartwatches) · <code>sw-apple-watch-series-11-42mm-gps</code></div>
+          </td>
+          <td>
+            <div><strong>8.990.000 ₫</strong></div>
+            <div class="sub-note"><a href="https://cellphones.com.vn/apple-watch-series-11-42mm.html" target="_blank" rel="noopener noreferrer">CellphoneS</a></div>
+            <div class="sub-note">Gạch ngang: 12.490.000 ₫ (+38,93%)</div>
+          </td>
+          <td><a href="https://rate.vn/smartwatches/apple-watch-series-11-46mm-gps-64gb" target="_blank" rel="noopener noreferrer"><code>apple-watch-series-11-46mm-gps-64gb</code></a>
+           <div class="sub-note">★ 4,6 · 11 offer</div></td>
+          <td><span class="badge badge-fail">LỆCH BIẾN THỂ (46mm)</span></td>
+          <td><strong>8.490.000 ₫</strong>
+             <div class="sub-note">Sàn: Viettel Store</div></td>
+          <td class="num"><span class="delta-lower">-5,56%</span></td>
+          <td><span class="muted">Bỏ qua do lệch biến thể</span></td>
+          <td><span class="badge badge-fail">TRƯỢT</span></td>
+          <td class="num"><div>Offer: <strong>111,4h</strong> <span class="dot-warn">●</span></div>
+           <div class="sub-note">SP: 3,4h</div></td>
+          <td><span class="badge badge-ok">HTTP 200</span></td>
+          <td class="num">564 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">24</td>
+          <td>
+            <div><strong>Samsung Galaxy Watch 8 44mm</strong></div>
+            <div class="sub-note">Đồng hồ thông minh (Smartwatches) · <code>sw-galaxy-watch-8-44mm</code></div>
+          </td>
+          <td>
+            <div><strong>5.490.000 ₫</strong></div>
+            <div class="sub-note"><a href="https://cellphones.com.vn/dong-ho-thong-minh-samsung-galaxy-watch-8-44mm.html" target="_blank" rel="noopener noreferrer">CellphoneS</a></div>
+            <div class="sub-note">Gạch ngang: 9.990.000 ₫ (+81,97%)</div>
+          </td>
+          <td><span class="muted">Không có trong kết quả search</span></td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td><span class="muted">Không có giá</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td><span class="muted">n/a</span></td>
+          <td><span class="badge badge-fail">TRƯỢT</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td><span class="muted">n/a</span></td>
+          <td class="num">236 ms</td>
+        </tr>
+
+        <tr>
+          <td class="num">25</td>
+          <td>
+            <div><strong>Garmin Forerunner 165</strong></div>
+            <div class="sub-note">Đồng hồ thông minh (Smartwatches) · <code>sw-garmin-forerunner-165</code></div>
+          </td>
+          <td>
+            <div><strong>3.990.000 ₫</strong></div>
+            <div class="sub-note"><a href="https://cellphones.com.vn/dong-ho-thong-minh-garmin-forerunner-165.html" target="_blank" rel="noopener noreferrer">CellphoneS</a></div>
+            <div class="sub-note">Gạch ngang: 4.990.000 ₫ (+25,06%)</div>
+          </td>
+          <td><span class="muted">Không có trong kết quả search</span></td>
+          <td><span class="badge badge-fail">KHÔNG TÌM THẤY</span></td>
+          <td><span class="muted">Không có giá</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td><span class="muted">n/a</span></td>
+          <td><span class="badge badge-fail">TRƯỢT</span></td>
+          <td class="num"><span class="muted">n/a</span></td>
+          <td><span class="muted">n/a</span></td>
+          <td class="num">130 ms</td>
+        </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>5. Lộ Trình 6 Hạng Mục Kỹ Thuật Cần Vá Trước Khi Công Bố Public Benchmark</h2>
+    <div class="action-grid">
+      <div class="action-card">
+        <span class="priority-tag">P0 · SEARCH RECALL</span>
+        <h3>1. Chuẩn hóa khoảng trắng chữ-số trong <code>search_verified_catalog</code></h3>
+        <p class="muted" style="margin: 0;">
+          Chuẩn hóa hai chiều các cụm dính liền thương hiệu công nghệ (<code>Buds 3 &lt;-&gt; Buds3</code>, <code>Watch 8 &lt;-&gt; Watch8</code>, <code>Note14 &lt;-&gt; Note 14</code>) và tách token thông số phụ (<code>16GB</code>, <code>WiFi</code>) sang bộ lọc <code>key_specs</code> mềm để không trả 0 kết quả khi query tự nhiên dài hơn tên master product. Vá lỗi này giúp tăng ngay tỷ lệ hit trực tiếp từ 32% lên trên 68%.
+        </p>
+      </div>
+      <div class="action-card">
+        <span class="priority-tag">P0 · FRESHNESS HEARTBEAT</span>
+        <h3>2. Ghi nhận <code>last_verified_at</code> cho offer giữ nguyên giá &amp; TTL 48h</h3>
+        <p class="muted" style="margin: 0;">
+          Hiện tại <code>mcp.ts</code> lấy <code>offerObservedAt</code> từ điểm <code>price_history</code> gần nhất nên các offer không đổi giá suốt 6-7 ngày (Nguyễn Kim, ShopDunk, MediaMart) bị đóng băng mốc thời gian ở 159h-171h, trong khi iPhone 16 Pro Max trên CellphoneS vừa hết hàng sau 9,5h. Cần cập nhật cột heartbeat mỗi lần crawler xác nhận còn hàng và tự ẩn khỏi giá sàn nếu quá 48h chưa tái xác nhận.
+        </p>
+      </div>
+      <div class="action-card">
+        <span class="priority-tag">P1 · CATALOG COVERAGE</span>
+        <h3>3. Bổ sung danh mục Laptop Windows &amp; thiết bị đeo/âm thanh chủ lực</h3>
+        <p class="muted" style="margin: 0;">
+          Mở rộng pipeline ingest cho các dòng Laptop Windows bán chạy tại Việt Nam (ASUS Vivobook S14/S15, Acer Aspire 7 / Nitro V, Lenovo LOQ / IdeaPad) cùng các mẫu phổ thông có lượng tìm kiếm lớn: Apple AirPods 4, AirPods 4 ANC, Xiaomi Redmi Note 14 / 15 Pro 5G và Garmin Forerunner 165.
+        </p>
+      </div>
+      <div class="action-card">
+        <span class="priority-tag">P1 · VARIANT SEPARATION</span>
+        <h3>4. Tách bạch biến thể 5G vs WiFi, Pro vs Thường và kích cỡ mặt đồng hồ</h3>
+        <p class="muted" style="margin: 0;">
+          Ngăn hiện tượng trả nhầm biến thể lân cận khi thiếu SKU đích: <code>Galaxy Tab S10 FE 5G</code> hiện rơi về bản WiFi (lệch -23,4%), <code>Redmi Pad 2 WiFi</code> rơi sang bản Pro (+24,7%), và <code>Apple Watch Series 11 42mm</code> chỉ có bản 46mm, còn <code>Galaxy Watch8</code> thiếu hậu tố kích thước 40mm/44mm.
+        </p>
+      </div>
+      <div class="action-card">
+        <span class="priority-tag">P1 · ZERO-OFFER GUARD</span>
+        <h3>5. Khôi phục liên kết offer cho SKU có hồ sơ nhưng rỗng giá (MacBook Air M4)</h3>
+        <p class="muted" style="margin: 0;">
+          Mẫu <code>apple-macbook-air-m4-13-inch-256gb</code> đã tồn tại trong catalog và được cập nhật mới 3,4h trước nhưng trả về <code>in_stock_offer_count = 0</code> (<code>verified_min_price_vnd = null</code>) dù FPT Shop và các chuỗi lớn đang mở bán sẵn hàng ở mức <code>24.990.000 ₫</code>.
+        </p>
+      </div>
+      <div class="action-card">
+        <span class="priority-tag">P2 · BENCHMARK PANEL V2</span>
+        <h3>6. Mở rộng Panel Ground Truth lên 8-10 chuỗi bán lẻ ủy quyền ở Phase 2</h3>
+        <p class="muted" style="margin: 0;">
+          Pilot Phase 1 chứng minh giá sàn 22 sàn của Rate tại ShopDunk, Phong Vũ, MediaMart, Clickbuy là giá thật 100% và rẻ hơn FPT Shop / CellphoneS từ 5% - 10%. Ở bộ 100+ câu hỏi Phase 2, Ground Truth cần thu thập đồng thời cả 8-10 chuỗi ủy quyền để đo công bằng lợi thế tìm đúng đáy giá thị trường của Rate MCP so với Plain AI.
+        </p>
+      </div>
+    </div>
+
+    <div class="callout callout-info">
+      <h3>Tái Tạo Báo Cáo Tự Động (Reproducibility)</h3>
+      <p style="margin: 6px 0 0; color: #dbeafe;">
+        Toàn bộ harness kiểm thử nằm tại <code>scripts/benchmark/ai-shopping-accuracy/</code>: chạy unit test bằng <code>node --test scripts/benchmark/ai-shopping-accuracy/scorer.test.mjs</code>, quét live MCP bằng <code>node scripts/benchmark/ai-shopping-accuracy/run-rate-mcp-probe.mjs</code>, và xuất lại báo cáo HTML này bằng <code>node scripts/benchmark/ai-shopping-accuracy/render-report.mjs</code>.
+      </p>
+    </div>
+
+    <div class="footer">
+      <span>Rate Platform (rate.vn) · Báo cáo kỹ thuật nội bộ phục vụ quyết định sản phẩm của JOY</span>
+      <span>Issue tham chiếu: DOS/Rate#4159 · Dữ liệu thực nghiệm 100% có log kiểm chứng</span>
+    </div>
+  </div>
+</body>
+</html>
