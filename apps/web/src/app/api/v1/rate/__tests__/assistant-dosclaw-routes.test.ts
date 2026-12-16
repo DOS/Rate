@@ -3366,6 +3366,98 @@ async function testDurableCrossInstancePostgresDailyAndGlobalQuotas() {
     'Expected rate_limited_global_day custom metric emission'
   );
 
+  // 20 rejected retries during global exhaustion (10 user + 10 guest) short-circuit via L1 cache:
+  // zero extra DB RPCs, and actor/network daily buckets remain completely untouched.
+  const blockedUserKey = buildAssistantDurableQuotaKey(
+    'user-day',
+    `user:${blockedUid}`,
+    config.hmacKey
+  );
+  const freshGuestKey = buildAssistantDurableQuotaKey(
+    'guest-day',
+    `anon:${freshGuestHex}`,
+    config.hmacKey
+  );
+  const freshGuestNetKey = buildAssistantDurableQuotaKey(
+    'guest-net-day',
+    '198.51.100.199',
+    config.hmacKey
+  );
+  assert.equal(simGlobal.rows.get(blockedUserKey)?.hits ?? 0, 0);
+  assert.equal(simGlobal.rows.get(freshGuestKey)?.hits ?? 0, 0);
+  assert.equal(simGlobal.rows.get(freshGuestNetKey)?.hits ?? 0, 0);
+  const rpcBeforeRetries = simGlobal.rpcCalls;
+  for (let r = 0; r < 10; r += 1) {
+    const uRetry = await handleAssistantSendMessage(
+      new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+        method: 'POST',
+        headers: {
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          sessionId: blockedSid,
+          sessionToken: blockedTok,
+          message: `Global retry user ${r}`,
+        }),
+      }),
+      makeDeps({
+        env: globalEnv,
+        now: () => globalNowMs,
+        limiters: createAssistantQuotaLimiters(),
+        getAdminClient: () => simGlobal.adminClient,
+        resolveAuthenticatedUserId: async () => blockedUid,
+        fetchImpl: globalFetch,
+      })
+    );
+    assert.equal(uRetry.status, 429);
+    const gRetry = await handleAssistantSendMessage(
+      new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+        method: 'POST',
+        headers: {
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+          Cookie: freshGuestCookie,
+          'x-forwarded-for': '198.51.100.199',
+        },
+        body: JSON.stringify({
+          sessionId: TEST_SESSION_ID,
+          sessionToken: freshGuestTok,
+          message: `Global retry guest ${r}`,
+        }),
+      }),
+      makeDeps({
+        env: globalEnv,
+        now: () => globalNowMs,
+        limiters: createAssistantQuotaLimiters(),
+        getAdminClient: () => simGlobal.adminClient,
+        fetchImpl: globalFetch,
+      })
+    );
+    assert.equal(gRetry.status, 429);
+  }
+  assert.equal(
+    simGlobal.rpcCalls,
+    rpcBeforeRetries,
+    '20 retries during cached global exhaustion must consume 0 DB RPCs'
+  );
+  assert.equal(
+    simGlobal.rows.get(blockedUserKey)?.hits ?? 0,
+    0,
+    'Global cap retries must not burn signed-in user daily quota'
+  );
+  assert.equal(
+    simGlobal.rows.get(freshGuestKey)?.hits ?? 0,
+    0,
+    'Global cap retries must not burn guest daily quota'
+  );
+  assert.equal(
+    simGlobal.rows.get(freshGuestNetKey)?.hits ?? 0,
+    0,
+    'Global cap retries must not burn guest network daily quota'
+  );
+  assert.equal(globalUpstreamCalls, 5);
+
   // Advancing past the 24h window resets the global cap cleanly.
   globalNowMs += 86_401_000;
   const afterResetRes = await handleAssistantSendMessage(

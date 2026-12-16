@@ -2167,7 +2167,7 @@ async function consumeDurableDailyBucket(
   key: string,
   limit: number,
   nowMs: number,
-  options?: { readonly cacheExhaustion?: boolean }
+  options?: { readonly cacheExhaustion?: boolean; readonly cacheKey?: string }
 ): Promise<RateLimitCheckResult | null> {
   const consumeFn = resolveSafeObjectMethod<
     AssistantDurableQuotaStore['consumeDailyLimit']
@@ -2184,13 +2184,14 @@ async function consumeDurableDailyBucket(
   if (!res) {
     return null;
   }
+  const exhaustionCacheKey = options?.cacheKey ?? key;
   if (res.isBlocked) {
     const resetSeconds = Math.max(
       1,
       res.timeToBlockExpireSec || res.timeToExpireSec
     );
     if (options?.cacheExhaustion !== false) {
-      recordDurableExhaustion(store, key, resetSeconds, nowMs);
+      recordDurableExhaustion(store, exhaustionCacheKey, resetSeconds, nowMs);
     }
     return {
       allowed: false,
@@ -2202,7 +2203,7 @@ async function consumeDurableDailyBucket(
   const remaining = Math.max(0, limit - res.totalHits);
   const resetSeconds = Math.max(1, res.timeToExpireSec);
   if (remaining === 0 && options?.cacheExhaustion !== false) {
-    recordDurableExhaustion(store, key, resetSeconds, nowMs);
+    recordDurableExhaustion(store, exhaustionCacheKey, resetSeconds, nowMs);
   }
   return {
     allowed: true,
@@ -3350,6 +3351,19 @@ export async function handleAssistantSendMessage(
     let dailyCheck: RateLimitCheckResult;
     if (quotaBackend.kind === 'durable') {
       const store = quotaBackend.store;
+      const globalExhaustionCacheKey = `${ASSISTANT_GLOBAL_DAILY_QUOTA_KEY}:${globalDailyLimit}`;
+      const cachedGlobalDay = peekDurableExhaustion(
+        store,
+        globalExhaustionCacheKey,
+        globalDailyLimit,
+        nowMs
+      );
+      if (cachedGlobalDay) {
+        return finishWithMetric(
+          'rate_limited_global_day',
+          buildGlobalQuotaExceededResponse(cachedGlobalDay)
+        );
+      }
       if (caller.tier === 'guest') {
         const guestDayKey = buildAssistantDurableQuotaKey(
           'guest-day',
@@ -3469,7 +3483,7 @@ export async function handleAssistantSendMessage(
           ASSISTANT_GLOBAL_DAILY_QUOTA_KEY,
           globalDailyLimit,
           nowMs,
-          { cacheExhaustion: false }
+          { cacheKey: globalExhaustionCacheKey }
         );
         if (!globalDailyRes) {
           return finishWithMetric(
@@ -3571,7 +3585,7 @@ export async function handleAssistantSendMessage(
           ASSISTANT_GLOBAL_DAILY_QUOTA_KEY,
           globalDailyLimit,
           nowMs,
-          { cacheExhaustion: false }
+          { cacheKey: globalExhaustionCacheKey }
         );
         if (!globalDailyRes) {
           return finishWithMetric(
