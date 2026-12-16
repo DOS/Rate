@@ -1235,7 +1235,7 @@ test('Follow-up Fix 3: Preserve (5G, 2 SIM) / (2 SIM, 5G) device specs while str
     [
       'Tặng SIM 5G - Điện thoại Samsung Galaxy A17 256GB',
       'samsung:galaxy-a17',
-      'samsung:galaxy-a17:unknown',
+      'samsung:galaxy-a17:256gb',
     ],
     [
       'Tặng SIM 5G - Điện thoại Samsung Galaxy A17 128GB',
