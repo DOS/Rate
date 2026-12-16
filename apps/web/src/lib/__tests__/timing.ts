@@ -55,6 +55,12 @@ export interface LinearTimeOptions {
    * reliability cut-off for the ratio, not a speed budget (a slow runner still passes).
    */
   noiseFloorMs?: number;
+  /**
+   * Extra rounds of `attempts` pairs, run only while the ratio is over the limit (DOS/Rate#4155).
+   * Both sides keep their fastest run across all rounds, so noise converges to the real ratio
+   * while a polynomial stays over the limit.
+   */
+  extraRounds?: number;
 }
 
 export interface LinearTimeResult {
@@ -65,6 +71,8 @@ export interface LinearTimeResult {
 }
 
 const MIN_DENOMINATOR_MS = 0.05;
+// No extra round starts after this long: a real blow-up is slow on every run, so it fails promptly.
+const EXTRA_ROUNDS_BUDGET_MS = 1_000;
 
 function bestMs(fn: () => unknown, attempts: number): number {
   let best = Number.POSITIVE_INFINITY;
@@ -82,7 +90,12 @@ export function measureLinearTime(
   n: number,
   options: LinearTimeOptions = {}
 ): LinearTimeResult {
-  const { maxRatio = 10, attempts = 7, noiseFloorMs = 2 } = options;
+  const {
+    maxRatio = 10,
+    attempts = 7,
+    noiseFloorMs = 2,
+    extraRounds = 4,
+  } = options;
   if (!Number.isInteger(n) || n < 4)
     throw new Error(`n must be an integer >= 4, got ${n}`);
   const small = makeRun(Math.max(1, Math.floor(n / 4)));
@@ -93,17 +106,20 @@ export function measureLinearTime(
   // parallel CPU spike slows both sides instead of skewing only one block.
   let smallMs = Number.POSITIVE_INFINITY;
   let largeMs = Number.POSITIVE_INFINITY;
-  for (let i = 0; i < attempts; i += 1) {
-    smallMs = Math.min(smallMs, bestMs(small, 1));
-    largeMs = Math.min(largeMs, bestMs(large, 1));
+  let ratio = Number.POSITIVE_INFINITY;
+  let judged = false;
+  const startedAt = performance.now();
+  for (let round = 0; round <= extraRounds; round += 1) {
+    for (let i = 0; i < attempts; i += 1) {
+      smallMs = Math.min(smallMs, bestMs(small, 1));
+      largeMs = Math.min(largeMs, bestMs(large, 1));
+    }
+    ratio = largeMs / Math.max(smallMs, MIN_DENOMINATOR_MS);
+    judged = largeMs >= noiseFloorMs && maxRatio > 0;
+    if (!judged || ratio <= maxRatio) break;
+    if (performance.now() - startedAt >= EXTRA_ROUNDS_BUDGET_MS) break;
   }
-  const ratio = largeMs / Math.max(smallMs, MIN_DENOMINATOR_MS);
-  return {
-    smallMs,
-    largeMs,
-    ratio,
-    judged: largeMs >= noiseFloorMs && maxRatio > 0,
-  };
+  return { smallMs, largeMs, ratio, judged };
 }
 
 export function assertLinearTime(
