@@ -2276,7 +2276,7 @@ export async function CategoryCatalogContent({
                             />
                             {t('page.radarDealsTitle')}
                           </h3>
-                          <ul className="rate-radar-list">
+                          <ul className="rate-radar-list rate-cv-auto rate-cv-auto-sm">
                             {validGenuineDeals.slice(0, 2).map((g) => {
                               const dealTitle = localizedDealProductName(
                                 g,
@@ -2339,7 +2339,7 @@ export async function CategoryCatalogContent({
                             />
                             {t('page.radarTrapsTitle')}
                           </h3>
-                          <ul className="rate-radar-list">
+                          <ul className="rate-radar-list rate-cv-auto rate-cv-auto-sm">
                             {validFakeSaleTraps.slice(0, 2).map((trap) => {
                               const trapTitle = localizedDealProductName(
                                 trap,
@@ -2413,7 +2413,7 @@ export async function CategoryCatalogContent({
                               {t('page.spreadSub')}
                             </span>
                           </div>
-                          <div className="grid grid-cols-1 gap-[8px]">
+                          <div className="rate-cv-auto rate-cv-auto-sm grid grid-cols-1 gap-[8px]">
                             {validPriceSpreadLeaders.slice(0, 2).map((sp) => {
                               const safeSpread = sanitizeCatalogRadarPriceVnd(
                                 sp.spreadVnd,

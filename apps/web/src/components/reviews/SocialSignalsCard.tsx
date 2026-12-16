@@ -263,7 +263,7 @@ export default async function SocialSignalsCard({
   return (
     <section
       data-testid="social-signals-card"
-      className="mt-[16px] rounded-[var(--rate-radius-card)] border-[1px] border-solid border-border-subtle bg-surface p-[16px]"
+      className="rate-cv-auto rate-cv-auto-sm mt-[16px] rounded-[var(--rate-radius-card)] border-[1px] border-solid border-border-subtle bg-surface p-[16px]"
     >
       <div className="flex flex-wrap items-center justify-between gap-[8px]">
         <h3 className="m-0 text-[15px] font-bold text-fg-primary">

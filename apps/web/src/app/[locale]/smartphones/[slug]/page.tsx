@@ -3035,7 +3035,7 @@ export async function ProductDetailView({
                   </div>
 
                   <div
-                    className="grid grid-cols-1 gap-[16px] md:grid-cols-2 lg:grid-cols-3"
+                    className="rate-cv-auto rate-cv-auto-md grid grid-cols-1 gap-[16px] md:grid-cols-2 lg:grid-cols-3"
                     data-testid="same-category-value-alternatives"
                   >
                     {relatedCompetitors.map((peer) => {
@@ -3603,7 +3603,10 @@ export async function ProductDetailView({
 
               {/* Card 5: Related Products (max 3) */}
               {sidebarRelatedPeers.length > 0 && (
-                <div className="rate-sb-card" data-testid="pdv-sidebar-related">
+                <div
+                  className="rate-sb-card rate-cv-auto rate-cv-auto-sm"
+                  data-testid="pdv-sidebar-related"
+                >
                   <h2 className="rate-sb-title">
                     <span>{t('sidebarRelatedProductsTitle')}</span>
                   </h2>
