@@ -96,6 +96,7 @@
       "guestQuota": "You reached the 10 questions/day guest limit. Sign in with DOS.Me for 50/day.",
       "signInCta": "Sign in with DOS.Me",
       "userQuota": "You reached today's 50 questions/day limit. Please try again tomorrow.",
+      "globalQuota": "Rate AI reached today's shared capacity. Please try again later.",
       "restarting": "Assistant is restarting briefly. Please retry in a few seconds.",
       "errorGeneric": "Unable to reach the assistant right now. Please try again.",
       "disclaimer": "Prices and 5-star ratings are grounded in live Rate.vn data."

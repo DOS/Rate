@@ -578,8 +578,7 @@ function testSseParserAndErrorClassifier(): void {
   let state = {
     content: '',
     running: true,
-    errorKind: null as
-      'guest_quota' | 'user_quota' | 'restarting' | 'generic' | null,
+    errorKind: null as AssistantNoticeKind | null,
   };
   for (const evt of [...first.events, ...second.events]) {
     state = reduceAssistantSseEvent(state, evt);
@@ -613,7 +612,7 @@ function testSseParserAndErrorClassifier(): void {
   let wireState: {
     content: string;
     running: boolean;
-    errorKind: 'guest_quota' | 'user_quota' | 'restarting' | 'generic' | null;
+    errorKind: AssistantNoticeKind | null;
     runId?: string | null;
   } = {
     content: '',
@@ -815,6 +814,45 @@ function testSseParserAndErrorClassifier(): void {
     }),
     'user_quota'
   );
+  // Site-wide global cap classifies as global_quota for both guests and signed-in users (no misleading sign-in CTA).
+  assert.equal(
+    classifyAssistantHttpError(429, {
+      ok: false,
+      error: {
+        code: 'GLOBAL_QUOTA_EXCEEDED',
+        tier: 'guest',
+        quotaScope: 'global_daily',
+        limitPerDay: 10,
+      },
+    }),
+    'global_quota'
+  );
+  assert.equal(
+    classifyAssistantHttpError(429, {
+      ok: false,
+      error: {
+        code: 'GLOBAL_QUOTA_EXCEEDED',
+        tier: 'user',
+        quotaScope: 'global_daily',
+        limitPerDay: 50,
+      },
+    }),
+    'global_quota'
+  );
+  assert.equal(
+    classifyAssistantHttpError(
+      429,
+      {
+        error: {
+          code: 'RATE_LIMITED',
+          quotaScope: 'global_daily',
+          tier: 'guest',
+        },
+      },
+      'user'
+    ),
+    'global_quota'
+  );
   assert.equal(
     classifyAssistantHttpError(503, { code: 'RESTARTING' }),
     'restarting'
@@ -939,6 +977,7 @@ function testSidebarSsrAndStaticGuards(): void {
   assert.match(sidebarSrc, /\/api\/v1\/rate\/assistant\/sessions/);
   assert.match(sidebarSrc, /\/api\/v1\/rate\/assistant\/messages/);
   assert.match(sidebarSrc, /\/api\/v1\/rate\/assistant\/interrupt/);
+  assert.match(sidebarSrc, /data-testid="assistant-global-quota"/);
   // Mobile backdrop stays live inside inertOutside so tapping outside closes the drawer.
   assert.match(sidebarSrc, /inertOutside\(keepLive\)/);
   assert.match(sidebarSrc, /backdrop \? \[panel, backdrop\] : \[panel\]/);
@@ -1304,6 +1343,36 @@ async function testDraftPreservationAndOrphanBubbleCleanup(): Promise<void> {
     assert.deepEqual(harness.messages, priorHistory);
     assert.equal(harness.draft, 'Show price history');
     assert.equal(harness.notice, 'user_quota');
+  }
+
+  // 2b. Message POST non-ok (429 GLOBAL_QUOTA_EXCEEDED for guest) sets global_quota instead of guest_quota.
+  {
+    const harness = createSidebarChatHarness({
+      sessionId: 'ses_valid_global',
+      tier: 'guest',
+      messages: priorHistory,
+    });
+    await harness.send('Check live deals', async () => {
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          error: {
+            code: 'GLOBAL_QUOTA_EXCEEDED',
+            tier: 'guest',
+            quotaScope: 'global_daily',
+            limitPerDay: 10,
+            retryAfterSeconds: 3600,
+          },
+        }),
+        {
+          status: 429,
+          headers: { 'Content-Type': 'application/json' },
+        }
+      );
+    });
+    assert.deepEqual(harness.messages, priorHistory);
+    assert.equal(harness.draft, 'Check live deals');
+    assert.equal(harness.notice, 'global_quota');
   }
 
   // 3. Empty JSON / missing stream body removes both new bubbles and restores draft.

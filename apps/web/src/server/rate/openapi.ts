@@ -6959,7 +6959,9 @@ function buildBaseRateOpenApiSpec(
             '400': errorResponse('Malformed JSON or invalid session options.'),
             '403': errorResponse('Cross-origin request rejected.'),
             '413': errorResponse('Request body exceeds 16 KB limit.'),
-            '429': errorResponse('Session creation rate limit exceeded.'),
+            '429': errorResponse(
+              'Best-effort per-instance session creation burst rate limit exceeded.'
+            ),
             '502': errorResponse('Sanitized upstream assistant error.'),
             '503': errorResponse('DOS Claw assistant is unavailable.'),
             '504': errorResponse('Upstream assistant request timed out.'),
@@ -7032,7 +7034,9 @@ function buildBaseRateOpenApiSpec(
               'Cross-origin request or session ownership mismatch.'
             ),
             '404': errorResponse('Assistant session not found.'),
-            '429': errorResponse('Rate limit exceeded.'),
+            '429': errorResponse(
+              'Best-effort per-instance session event burst rate limit exceeded.'
+            ),
             '502': errorResponse('Sanitized upstream assistant error.'),
             '503': errorResponse('DOS Claw assistant is unavailable.'),
             '504': errorResponse('Upstream assistant request timed out.'),
@@ -7044,7 +7048,7 @@ function buildBaseRateOpenApiSpec(
           operationId: 'sendAssistantMessage',
           summary: 'Send a message to DOS Claw assistant and stream SSE reply',
           description:
-            'Validates message and optional untrusted `pageContext` (wrapped in `[PAGE_CONTEXT_JSON]...[/PAGE_CONTEXT_JSON]`), enforces caller session ownership and 2-tier quotas (guest 10/day + 5/min per IP; signed-in DOS.Me user 50/day + 15/min), forwards with `Idempotency-Key` and 1x retry on `503 agent_starting`, and pipes `text/event-stream` with `Cache-Control: private, no-store` and client `AbortSignal` cancellation.',
+            'Validates message and optional untrusted `pageContext` (wrapped in `[PAGE_CONTEXT_JSON]...[/PAGE_CONTEXT_JSON]`), enforces caller session ownership, evaluates best-effort per-instance per-minute burst limits first (guest 5/min per IP; signed-in DOS.Me user 15/min), and enforces durable cross-instance daily quotas via PostgreSQL `consume_api_rate_limit` in actor-before-global order (guest 10/day per session and 50/day per network; signed-in DOS.Me user 50/day; plus a site-wide global daily safety cap configured via `RATE_ASSISTANT_GLOBAL_DAILY_LIMIT`, default 2000/day, failing closed with `503 QUOTA_STORE_UNAVAILABLE` in production when the durable quota store is unavailable). Forwards accepted requests with `Idempotency-Key` and 1x retry on `503 agent_starting`, and pipes `text/event-stream` with `Cache-Control: private, no-store` and client `AbortSignal` cancellation.',
           tags: ['Platform Telemetry'],
           parameters: [
             {
@@ -7132,11 +7136,11 @@ function buildBaseRateOpenApiSpec(
             '404': errorResponse('Assistant session not found.'),
             '413': errorResponse('Request body exceeds 16 KB limit.'),
             '429': errorResponse(
-              'Quota or burst limit exceeded (`RATE_LIMITED`, structured `{ ok: false, error: { code, tier, limitPerDay, loginUnlocksDailyLimit, retryAfterSeconds } }`).'
+              'Durable daily quota (per-session, per-network, or per-user) or per-instance burst limit exceeded (`RATE_LIMITED`, structured `{ ok: false, error: { code, tier, limitPerDay, loginUnlocksDailyLimit, retryAfterSeconds } }`), or site-wide global cap reached (`GLOBAL_QUOTA_EXCEEDED`, structured `{ ok: false, error: { code, tier, quotaScope: "global_daily", limitPerDay, retryAfterSeconds } }`).'
             ),
             '502': errorResponse('Sanitized upstream assistant error.'),
             '503': errorResponse(
-              'Assistant unavailable or waking up (`AGENT_STARTING`).'
+              'Assistant unavailable, durable quota verification unavailable (`QUOTA_STORE_UNAVAILABLE`), or waking up (`AGENT_STARTING`).'
             ),
             '504': errorResponse('Upstream assistant request timed out.'),
           },
@@ -7216,7 +7220,9 @@ function buildBaseRateOpenApiSpec(
             ),
             '404': errorResponse('Assistant session not found.'),
             '413': errorResponse('Request body exceeds 16 KB limit.'),
-            '429': errorResponse('Rate limit exceeded.'),
+            '429': errorResponse(
+              'Best-effort per-instance interrupt burst rate limit exceeded.'
+            ),
             '502': errorResponse('Sanitized upstream assistant error.'),
             '503': errorResponse('DOS Claw assistant is unavailable.'),
             '504': errorResponse('Upstream assistant request timed out.'),
