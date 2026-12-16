@@ -49,6 +49,7 @@ import {
   countBrandsByItem,
   countCatalogEntriesByCategory,
   displayPlaceBrand,
+  sumCatalogEntryReviewsByCategory,
 } from '@/lib/item-directory';
 import { masterSiblingKeyPrefix } from '@/lib/product-variant-links';
 import {
@@ -5622,12 +5623,16 @@ async function loadCatalogEntryCounts(
     id: string;
     slug: string;
     category_id: string | null;
+    authentic_review_count?: number | string | null;
     metadata?: Record<string, unknown> | null;
     specifications?: Record<string, unknown> | null;
   }>,
   catSlugById: ReadonlyMap<string, string>,
   catIdBySlug: ReadonlyMap<string, string>
-): Promise<Map<string, number> | null> {
+): Promise<{
+  entryCounts: Map<string, number>;
+  reviewCounts: Map<string, number>;
+} | null> {
   try {
     const linkRows = (await fetchAllRows(
       'catalog entry links',
@@ -5652,6 +5657,7 @@ async function loadCatalogEntryCounts(
     }
     const linkedIds = Array.from(new Set(itemIdByMaster.values()));
     const publishedItemIds = new Set<string>();
+    const itemReviewCountById = new Map<string, number>();
     if (linkedIds.length > 0) {
       const itemRows = (await readInChunks(
         linkedIds,
@@ -5659,7 +5665,7 @@ async function loadCatalogEntryCounts(
         (chunk) =>
           untypedRate()
             .from('items')
-            .select('id')
+            .select('id, authentic_review_count')
             .in('id', chunk)
             .eq('status', 'published')
             .then(
@@ -5668,26 +5674,45 @@ async function loadCatalogEntryCounts(
             data: unknown[] | null;
             error: { message?: string } | null;
           }>
-      )) as Array<{ id?: unknown }>;
+      )) as Array<{ id?: unknown; authentic_review_count?: unknown }>;
       for (const r of itemRows) {
         const id = sanitizeRateEntityId(r.id);
-        if (id) publishedItemIds.add(id);
+        if (!id) continue;
+        publishedItemIds.add(id);
+        if (
+          r.authentic_review_count !== undefined &&
+          r.authentic_review_count !== null
+        ) {
+          itemReviewCountById.set(
+            id,
+            Math.trunc(toNonNegative(r.authentic_review_count))
+          );
+        }
       }
     }
-    return countCatalogEntriesByCategory(
-      masterRows.map((m) => {
-        const resolvedSlug = getMasterProductCategorySlug(m, catSlugById);
-        return {
-          id: m.id,
-          categoryId:
-            (m.category_id && catSlugById.has(m.category_id)
-              ? m.category_id
-              : null) ?? catIdBySlug.get(resolvedSlug),
-          itemId: itemIdByMaster.get(m.id) ?? null,
-        };
-      }),
-      publishedItemIds
-    );
+    const normalizedEntries = masterRows.map((m) => {
+      const resolvedSlug = getMasterProductCategorySlug(m, catSlugById);
+      return {
+        id: m.id,
+        categoryId:
+          (m.category_id && catSlugById.has(m.category_id)
+            ? m.category_id
+            : null) ?? catIdBySlug.get(resolvedSlug),
+        itemId: itemIdByMaster.get(m.id) ?? null,
+        authenticReviewCount: m.authentic_review_count ?? null,
+      };
+    });
+    return {
+      entryCounts: countCatalogEntriesByCategory(
+        normalizedEntries,
+        publishedItemIds
+      ),
+      reviewCounts: sumCatalogEntryReviewsByCategory(
+        normalizedEntries,
+        publishedItemIds,
+        itemReviewCountById
+      ),
+    };
   } catch (error) {
     log.warn('catalog entry counts fell back to variants', {
       message: error instanceof Error ? error.message : String(error),
@@ -5826,9 +5851,10 @@ export async function getRatePlatformStats(): Promise<RatePlatformStats> {
     catIdBySlug.set(c.slug, c.id);
   }
 
-  // One count per catalog entry, as the category pages list them (#2202).
-  // Falls back to counting variants when the Item tables cannot be read.
-  const catalogEntriesByCatId = await loadCatalogEntryCounts(
+  // One entry count and one review rollup per catalog entry, matching category
+  // pages (#2202, #4163). Falls back to counting variants when Item tables
+  // cannot be read.
+  const catalogRollupsByCatId = await loadCatalogEntryCounts(
     masterRows,
     catSlugById,
     catIdBySlug
@@ -5887,9 +5913,15 @@ export async function getRatePlatformStats(): Promise<RatePlatformStats> {
       }
     }
   }
-  if (catalogEntriesByCatId) {
+  if (catalogRollupsByCatId) {
     countByCatId.clear();
-    for (const [catId, n] of catalogEntriesByCatId) countByCatId.set(catId, n);
+    for (const [catId, n] of catalogRollupsByCatId.entryCounts) {
+      countByCatId.set(catId, n);
+    }
+    reviewCountByCatId.clear();
+    for (const [catId, n] of catalogRollupsByCatId.reviewCounts) {
+      if (n > 0) reviewCountByCatId.set(catId, n);
+    }
   }
 
   const displayNamesByClusterId = new Map<

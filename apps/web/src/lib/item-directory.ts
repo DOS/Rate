@@ -513,6 +513,71 @@ export function countCatalogEntriesByCategory(
   return result;
 }
 
+const safeIntReviewCount = (raw: unknown): number =>
+  normalizeZero(Math.min(100_000_000, Math.trunc(nonNegativeCount(raw))));
+
+/**
+ * Authentic review counts per category, deduplicated by catalog entry the same
+ * way `countCatalogEntriesByCategory` counts entries (DOS/Rate#4163):
+ * `rate.refresh_item_rating` copies an Item's total `authentic_review_count`
+ * onto both `rate.items` and every sibling `rate.master_products` variant row,
+ * so summing variant rows directly would multiply an Item's reviews by its
+ * variant count.
+ */
+export function sumCatalogEntryReviewsByCategory(
+  rows: readonly {
+    id: string;
+    categoryId: string | null | undefined;
+    itemId?: string | null;
+    authenticReviewCount?: number | string | null;
+  }[],
+  publishedItemIds: ReadonlySet<string>,
+  itemReviewCountById?: ReadonlyMap<string, number | string | null | undefined>
+): Map<string, number> {
+  const countsByCategory = new Map<string, Map<string, number>>();
+  const safeRows = readOwnArrayItems<unknown>(rows);
+  for (let i = 0; i < safeRows.length; i += 1) {
+    const row = safeRows[i];
+    if (!isPlainRecord(row)) continue;
+    const categoryId = ownString(row, 'categoryId');
+    const id = ownString(row, 'id');
+    if (!categoryId || !id) continue;
+    const itemId = ownString(row, 'itemId');
+    const isPublishedItem = Boolean(
+      itemId && safeSetHas(publishedItemIds, itemId)
+    );
+    const key = isPublishedItem ? `item:${itemId}` : `master:${id}`;
+    const rowCount = safeIntReviewCount(ownProp(row, 'authenticReviewCount'));
+    let entryMap = countsByCategory.get(categoryId);
+    if (!entryMap) {
+      entryMap = new Map<string, number>();
+      countsByCategory.set(categoryId, entryMap);
+    }
+    if (isPublishedItem) {
+      const rawItemCount = safeMapGet<string, unknown>(
+        itemReviewCountById,
+        itemId
+      );
+      if (rawItemCount !== undefined && rawItemCount !== null) {
+        entryMap.set(key, safeIntReviewCount(rawItemCount));
+      } else {
+        entryMap.set(key, Math.max(entryMap.get(key) ?? 0, rowCount));
+      }
+    } else {
+      entryMap.set(key, Math.max(entryMap.get(key) ?? 0, rowCount));
+    }
+  }
+  const result = new Map<string, number>();
+  for (const [categoryId, entryMap] of countsByCategory) {
+    let total = 0;
+    for (const count of entryMap.values()) {
+      total += count;
+    }
+    result.set(categoryId, normalizeZero(total));
+  }
+  return result;
+}
+
 /**
  * Sitemap product entries per Item: one URL per Item (its slug) with the
  * newest `updated_at` over its variants; a master with no Item keeps its own

@@ -588,11 +588,172 @@ async function testStatsRouteLocalizationAndNonMutation() {
   }
 }
 
+async function testGetRatePlatformStatsItemReviewDeduplication() {
+  const prevFetch = globalThis.fetch;
+  let fullMasterPageReturned = false;
+  let linkMasterPageReturned = false;
+
+  const variantA = {
+    id: 'mp-phone-256',
+    slug: 'apple-iphone-16-pro-256gb',
+    name: 'Apple iPhone 16 Pro 256GB',
+    brand: 'Apple',
+    model: 'iPhone 16 Pro',
+    category_id: 'cat-phones',
+    authentic_review_count: 10,
+    metadata: { category_slug: 'smartphones' },
+    specifications: { category_slug: 'smartphones' },
+  };
+  const variantB = {
+    ...variantA,
+    id: 'mp-phone-512',
+    slug: 'apple-iphone-16-pro-512gb',
+    name: 'Apple iPhone 16 Pro 512GB',
+    authentic_review_count: 10,
+  };
+  const variantC = {
+    ...variantA,
+    id: 'mp-phone-1tb',
+    slug: 'apple-iphone-16-pro-1024gb',
+    name: 'Apple iPhone 16 Pro 1TB',
+    authentic_review_count: 10,
+  };
+  const unlinkedPhone = {
+    id: 'mp-phone-unlinked',
+    slug: 'nothing-phone-2a',
+    name: 'Nothing Phone (2a)',
+    brand: 'Nothing',
+    model: 'Phone (2a)',
+    category_id: 'cat-phones',
+    authentic_review_count: 4,
+    metadata: { category_slug: 'smartphones' },
+    specifications: { category_slug: 'smartphones' },
+  };
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
+    const method = (init?.method ?? 'GET').toUpperCase();
+
+    if (url.includes('/rest/v1/categories')) {
+      return new Response(
+        JSON.stringify([
+          {
+            id: 'cat-phones',
+            parent_id: null,
+            name: 'Dien thoai',
+            slug: 'smartphones',
+            icon: 'phone',
+            display_order: 1,
+          },
+        ]),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+
+    if (url.includes('/rest/v1/master_products')) {
+      if (url.includes('item_id')) {
+        if (linkMasterPageReturned) {
+          return new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        linkMasterPageReturned = true;
+        return new Response(
+          JSON.stringify([
+            {
+              id: 'mp-phone-256',
+              item_id: '11111111-1111-4111-8111-111111111111',
+            },
+            {
+              id: 'mp-phone-512',
+              item_id: '11111111-1111-4111-8111-111111111111',
+            },
+            {
+              id: 'mp-phone-1tb',
+              item_id: '11111111-1111-4111-8111-111111111111',
+            },
+            { id: 'mp-phone-unlinked', item_id: null },
+          ]),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (fullMasterPageReturned) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      fullMasterPageReturned = true;
+      return new Response(
+        JSON.stringify([variantA, variantB, variantC, unlinkedPhone]),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+
+    if (url.includes('/rest/v1/items')) {
+      return new Response(
+        JSON.stringify([
+          {
+            id: '11111111-1111-4111-8111-111111111111',
+            authentic_review_count: 10,
+          },
+        ]),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+
+    if (method === 'HEAD') {
+      return new Response(null, {
+        status: 200,
+        headers: {
+          'content-type': 'application/json',
+          'content-range': '0-0/14',
+        },
+      });
+    }
+
+    return new Response(JSON.stringify([]), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    const stats = await getRatePlatformStats();
+    const phonesCat = stats.categoriesWithCounts.find(
+      (c) => c.slug === 'smartphones'
+    );
+    assert.ok(phonesCat, 'smartphones category must exist in stats');
+    assert.equal(
+      phonesCat.productCount,
+      2,
+      '3 variants of 1 published Item + 1 unlinked master = 2 catalog entries'
+    );
+    assert.equal(
+      phonesCat.authenticReviewCount,
+      14,
+      'Item review count (10) must be counted once across its 3 variants + unlinked master (4) = 14, never 34 (#4163)'
+    );
+    console.warn(
+      '  - getRatePlatformStats Item authenticReviewCount deduplication passed'
+    );
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+}
+
 async function main() {
   console.warn('Stats & homepage review display_name test suite (#2498)');
   testResolveRecentReviewProductTitle();
   await testGetRatePlatformStatsDisplayNames();
   await testStatsRouteLocalizationAndNonMutation();
+  await testGetRatePlatformStatsItemReviewDeduplication();
 }
 
 main().catch((err) => {

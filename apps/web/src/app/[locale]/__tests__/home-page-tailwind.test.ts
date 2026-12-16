@@ -176,6 +176,32 @@ function assertValidHeadingHierarchy(levels: number[], label: string) {
   }
 }
 
+function stripTagContent(html: string, tagName: string): string {
+  const lower = html.toLowerCase();
+  const openPrefix = `<${tagName.toLowerCase()}`;
+  const closeToken = `</${tagName.toLowerCase()}>`;
+  let out = '';
+  let cursor = 0;
+  while (cursor < html.length) {
+    const start = lower.indexOf(openPrefix, cursor);
+    if (start === -1) {
+      out += html.slice(cursor);
+      break;
+    }
+    const nextChar = lower[start + openPrefix.length];
+    if (nextChar && nextChar !== '>' && !/\s/.test(nextChar)) {
+      out += html.slice(cursor, start + openPrefix.length);
+      cursor = start + openPrefix.length;
+      continue;
+    }
+    out += html.slice(cursor, start);
+    const end = lower.indexOf(closeToken, start + openPrefix.length);
+    if (end === -1) break;
+    cursor = end + closeToken.length;
+  }
+  return out;
+}
+
 function extractSvgContexts(
   html: string
 ): { openTag: string; context: string }[] {
@@ -1092,10 +1118,7 @@ async function main() {
         0,
         `${locale}: homepage SSR must not emit MISSING_MESSAGE or console.error warnings`
       );
-      const htmlWithoutScripts = html.replace(
-        /<script\b[^>]*>[\s\S]*?<\/script>/gi,
-        ''
-      );
+      const htmlWithoutScripts = stripTagContent(html, 'script');
       assert.doesNotMatch(
         htmlWithoutScripts,
         /\{[a-zA-Z0-9_]+\s*(?:,|\})/,
