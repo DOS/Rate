@@ -678,36 +678,46 @@ export function parseLeaderboardCategory(
 export async function getLeaderboardCategoryViewCounts(options?: {
   readonly days?: number;
   readonly limit?: number;
+  readonly client?: {
+    rpc?: (
+      fn: string,
+      args: Record<string, unknown>
+    ) => PromiseLike<{ data?: unknown; error?: unknown }>;
+  } | null;
 }): Promise<Record<string, number>> {
+  const safeOptions = isPlainRecord(options) ? options : null;
+  const rawDays = safeOptions ? safeGetOwn(safeOptions, 'days') : undefined;
   const days =
-    typeof options?.days === 'number' &&
-    Number.isFinite(options.days) &&
-    options.days > 0
-      ? Math.min(365, Math.trunc(options.days))
+    typeof rawDays === 'number' && Number.isFinite(rawDays) && rawDays > 0
+      ? Math.min(365, Math.trunc(rawDays))
       : 30;
+  const rawLimit = safeOptions ? safeGetOwn(safeOptions, 'limit') : undefined;
   const limit =
-    typeof options?.limit === 'number' &&
-    Number.isFinite(options.limit) &&
-    options.limit > 0
-      ? Math.min(200, Math.trunc(options.limit))
+    typeof rawLimit === 'number' && Number.isFinite(rawLimit) && rawLimit > 0
+      ? Math.min(200, Math.trunc(rawLimit))
       : 100;
   try {
-    const client = getRateClient() as unknown as {
+    const customClient = safeOptions
+      ? safeGetOwn(safeOptions, 'client')
+      : undefined;
+    const client = (customClient !== undefined
+      ? customClient
+      : getRateClient()) as unknown as {
       rpc?: (
         fn: string,
         args: Record<string, unknown>
-      ) => Promise<{ data?: unknown; error?: unknown }>;
+      ) => PromiseLike<{ data?: unknown; error?: unknown }>;
     };
     if (!client || typeof client.rpc !== 'function') return {};
     const result = await client.rpc('get_most_viewed_categories', {
       p_days: days,
       p_limit: limit,
     });
-    if (!result || result.error || !Array.isArray(result.data)) {
+    if (!result || result.error || !safeIsArray(result.data)) {
       return {};
     }
     const counts: Record<string, number> = {};
-    for (const row of result.data) {
+    for (const row of denseArrayElements(result.data, limit)) {
       if (!isPlainRecord(row)) continue;
       const rawSlug =
         safeGetOwn(row, 'category_slug') ?? safeGetOwn(row, 'slug');
@@ -716,10 +726,28 @@ export async function getLeaderboardCategoryViewCounts(options?: {
       );
       if (!slug) continue;
       const rawViews =
-        safeGetOwn(row, 'view_count') ?? safeGetOwn(row, 'views');
-      const views = Number(rawViews);
-      if (Number.isFinite(views) && views > 0) {
-        setOwnProperty(counts, slug, Math.trunc(views), true);
+        safeGetOwn(row, 'total_views') ??
+        safeGetOwn(row, 'view_count') ??
+        safeGetOwn(row, 'views');
+      const parsedViews =
+        typeof rawViews === 'number'
+          ? rawViews
+          : typeof rawViews === 'bigint'
+            ? rawViews > 0n
+              ? rawViews > BigInt(Number.MAX_SAFE_INTEGER)
+                ? Number.MAX_SAFE_INTEGER
+                : Number(rawViews)
+              : NaN
+            : typeof rawViews === 'string' && /^\d+$/.test(rawViews.trim())
+              ? Number(rawViews.trim())
+              : NaN;
+      if (Number.isFinite(parsedViews) && parsedViews > 0) {
+        setOwnProperty(
+          counts,
+          slug,
+          Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(parsedViews)),
+          true
+        );
       }
     }
     return counts;

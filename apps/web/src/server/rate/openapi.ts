@@ -4706,6 +4706,138 @@ function buildBaseRateOpenApiSpec(
           },
         },
       },
+      '/api/v1/rate/telemetry/item-view': {
+        post: {
+          operationId: 'recordItemView',
+          summary:
+            'Record an anonymous same-origin daily item and category view beacon',
+          description:
+            'Records a post-hydration item detail page view into `rate.item_view_daily` and `rate.category_view_daily` through `rate.record_item_view`. Enforces same-origin `Origin` and `Sec-Fetch-Site` headers, skips bots/crawlers/prefetches without database writes, hashes trusted client network keys via daily-rotated HMAC-SHA256 (zero PII stored), enforces atomic durable cross-instance quotas and deduplication via PostgreSQL `public.consume_api_rate_limit` (`SELECT ... FOR UPDATE` row serialization: 15-minute deduplication per `(networkHash, itemId)`, 20 requests/min per client network, 60 requests/min per item, 600 requests/min and 200,000 requests/day deployment caps, failing closed with `503` whenever the atomic quota store is unavailable) backed by a bounded L1 per-instance fast-path shield, verifies that `itemId` is a published `rate.items` record belonging to `categorySlug`, and coalesces concurrent increments safely. Always responds with `Cache-Control: no-store`.',
+          tags: ['Platform Telemetry'],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  additionalProperties: false,
+                  required: ['itemId', 'categorySlug'],
+                  properties: {
+                    itemId: {
+                      type: 'string',
+                      format: 'uuid',
+                      description:
+                        'Non-nil UUID of the published `rate.items` entity rendered on the detail page.',
+                    },
+                    categorySlug: {
+                      type: 'string',
+                      enum: [...categorySlugs],
+                      description:
+                        'Canonical category slug matching the published item category.',
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '202': {
+              description:
+                'View beacon processed (`accepted: true` when persisted, or `accepted: false` with `reason` when skipped as a bot, prefetch, or 15-minute duplicate). Always includes `Cache-Control: no-store`.',
+              headers: {
+                'Cache-Control': {
+                  description: 'Disables browser and CDN caching (`no-store`).',
+                  schema: { type: 'string', example: 'no-store' },
+                },
+                Vary: {
+                  description:
+                    'Response varies by `Origin` and `Sec-Fetch-Site` headers.',
+                  schema: {
+                    type: 'string',
+                    example: 'Origin, Sec-Fetch-Site',
+                  },
+                },
+                'RateLimit-Limit': {
+                  description:
+                    'Maximum requests permitted per 60-second client network window.',
+                  schema: { type: 'integer', example: 20 },
+                },
+                'RateLimit-Remaining': {
+                  description:
+                    'Remaining requests in the active 60-second client network window.',
+                  schema: { type: 'integer', example: 19 },
+                },
+                'RateLimit-Reset': {
+                  description:
+                    'Seconds until the active 60-second rate-limit window resets.',
+                  schema: { type: 'integer', example: 60 },
+                },
+              },
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', const: true },
+                  data: {
+                    type: 'object',
+                    required: ['accepted'],
+                    properties: {
+                      accepted: {
+                        type: 'boolean',
+                        description:
+                          'True when the view increment was persisted to daily item and category counters; false when skipped by bot, prefetch, or duplicate suppression.',
+                      },
+                      reason: {
+                        type: 'string',
+                        enum: ['bot', 'prefetch', 'duplicate'],
+                        description:
+                          'Present when `accepted` is `false` to indicate why no database write occurred.',
+                      },
+                    },
+                  },
+                },
+              }),
+            },
+            '400': errorResponse(
+              'Malformed HTTP request or JSON body, unknown property, invalid `itemId` UUID, unrecognized `categorySlug`, or `categorySlug` mismatch against the published item (`code: "INVALID_REQUEST" | "INVALID_JSON" | "INVALID_PAYLOAD" | "CATEGORY_MISMATCH"`).'
+            ),
+            '403': errorResponse(
+              'Missing or cross-origin `Origin` header, cross-scheme `Origin`, or non-same-origin `Sec-Fetch-Site` header (`code: "ORIGIN_NOT_ALLOWED"`).'
+            ),
+            '404': errorResponse(
+              'No published `rate.items` row exists for `itemId` (`code: "ITEM_NOT_FOUND"`).'
+            ),
+            '413': errorResponse(
+              'Request body exceeds 1,024 bytes (`code: "PAYLOAD_TOO_LARGE"`).'
+            ),
+            '415': errorResponse(
+              'Request `Content-Type` is not `application/json` (`code: "UNSUPPORTED_MEDIA_TYPE"`).'
+            ),
+            '429': (() => {
+              const base429 = rateLimitedResponse(
+                'Atomic cross-instance or L1 per-instance quota exceeded (more than 20 requests/min per client network, 60 requests/min for a single item, or deployment rate budget).'
+              );
+              return {
+                ...base429,
+                headers: {
+                  ...base429.headers,
+                  'RateLimit-Limit': {
+                    description:
+                      'Maximum requests permitted in the active 60-second rate-limit window.',
+                    schema: { type: 'integer', example: 20 },
+                  },
+                },
+              };
+            })(),
+            '500': errorResponse(
+              'Unexpected internal error while handling the item view beacon (`code: "INTERNAL_ERROR"`).'
+            ),
+            '503': errorResponse(
+              'Telemetry write service or configured shared quota store is temporarily unavailable (`code: "TELEMETRY_UNAVAILABLE" | "QUOTA_STORE_UNAVAILABLE"`).'
+            ),
+          },
+        },
+      },
       '/api/v1/rate/leaderboard': {
         get: {
           operationId: 'getJReviewsLeaderboard',
