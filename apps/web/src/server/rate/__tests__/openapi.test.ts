@@ -1724,6 +1724,39 @@ async function main() {
     'user',
   ]);
 
+  // DOS/Rate#4152: POST /api/v1/rate/assistant/messages documents durable PostgreSQL daily + site-wide global daily quotas vs per-instance burst limits and fail-closed 503.
+  const assistantMessagesPost =
+    spec.paths['/api/v1/rate/assistant/messages']?.post;
+  assert.ok(assistantMessagesPost);
+  assert.match(
+    assistantMessagesPost.description ?? '',
+    /best-effort per-instance per-minute burst limits/i
+  );
+  assert.match(
+    assistantMessagesPost.description ?? '',
+    /durable cross-instance daily quotas via PostgreSQL `consume_api_rate_limit`/i
+  );
+  assert.match(
+    assistantMessagesPost.description ?? '',
+    /10\/day per session and 50\/day per network/i
+  );
+  assert.match(
+    assistantMessagesPost.description ?? '',
+    /RATE_ASSISTANT_GLOBAL_DAILY_LIMIT/
+  );
+  assert.match(
+    assistantMessagesPost.description ?? '',
+    /QUOTA_STORE_UNAVAILABLE/
+  );
+  assert.match(
+    assistantMessagesPost.responses['429']?.description ?? '',
+    /site-wide global cap/i
+  );
+  assert.match(
+    assistantMessagesPost.responses['503']?.description ?? '',
+    /QUOTA_STORE_UNAVAILABLE/
+  );
+
   console.warn(
     `✅ OpenAPI ReviewItem schema, >=80% response coverage (${(totalCoverage * 100).toFixed(1)}% total, ${(twoXxCoverage * 100).toFixed(1)}% 2xx) & endpoint parity suite passed (#2041, #2080, #2095, #2122, #2173, #2444, #2456, #2467, #2547, #2552, #3729)`
   );

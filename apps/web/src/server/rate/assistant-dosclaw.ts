@@ -6,6 +6,7 @@ import {
   randomUUID,
   timingSafeEqual,
 } from 'node:crypto';
+import { metric } from '@vercel/functions';
 import { NextResponse } from 'next/server';
 import { parseCookieHeader } from '@supabase/ssr';
 import { z } from 'zod';
@@ -22,18 +23,35 @@ import {
   stripLoneSurrogates,
 } from '@/lib/client-guards';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
+import { type MetricEmitterFn } from './agent-telemetry';
 import {
   buildRateLimitHeaders,
   extractClientRateLimitKey,
   readBoundedJsonBody,
   type RateLimitCheckResult,
 } from './api-handler';
+import { getPlacePhotosAdminClient } from './place-photos';
 import {
   authenticateRateRequest,
   isSameOriginRequest,
   readBearerToken,
   readCookieAccessToken,
 } from './request-auth';
+
+export const ASSISTANT_MESSAGES_METRIC = 'rate.assistant.messages';
+export const ASSISTANT_MESSAGE_OUTCOMES = [
+  'allowed',
+  'rate_limited_minute',
+  'rate_limited_actor_day',
+  'rate_limited_network_day',
+  'rate_limited_global_day',
+  'quota_store_unavailable',
+  'rejected',
+  'unavailable',
+  'upstream_error',
+] as const;
+export type AssistantMessageOutcome =
+  (typeof ASSISTANT_MESSAGE_OUTCOMES)[number];
 
 export const DEFAULT_DOSCLAW_API_BASE_URL = 'https://api.dos.ai';
 export const RATE_AI_ANON_COOKIE = 'rate_ai_anon';
@@ -47,16 +65,26 @@ export const GUEST_DAILY_IP_MESSAGE_LIMIT = 50;
 export const GUEST_MINUTE_MESSAGE_LIMIT = 5;
 export const USER_DAILY_MESSAGE_LIMIT = 50;
 export const USER_MINUTE_MESSAGE_LIMIT = 15;
+export const DEFAULT_ASSISTANT_GLOBAL_DAILY_LIMIT = 2_000;
+export const MIN_ASSISTANT_GLOBAL_DAILY_LIMIT = 1;
+export const MAX_ASSISTANT_GLOBAL_DAILY_LIMIT = 1_000_000;
+export const ASSISTANT_GLOBAL_DAILY_QUOTA_KEY = 'rate:assistant:global-day:all';
 export const ASSISTANT_CONTROL_MINUTE_LIMIT = 30;
 export const ASSISTANT_CONTROL_IP_MINUTE_LIMIT = 60;
 export const MAX_AGENT_STARTING_RETRY_SECONDS = 5;
 export const DEFAULT_AGENT_STARTING_RETRY_SECONDS = 2;
 const MAX_AGENT_STARTING_CLIENT_RETRY_SECONDS = 60;
+const DEFAULT_QUOTA_STORE_RETRY_SECONDS = 5;
 const MAX_SESSION_COOKIE_ENTRIES = 8;
 const MAX_SESSION_COOKIE_LENGTH = 2_048;
 
 const DAY_WINDOW_MS = 86_400_000;
 const MINUTE_WINDOW_MS = 60_000;
+const MIN_DURABLE_TTL_MS = 100;
+const MAX_DURABLE_KEY_LENGTH = 512;
+const MAX_DURABLE_EXHAUSTION_CACHE_ENTRIES = 5_000;
+const MAX_SUPABASE_URL_LENGTH = 2_048;
+const MAX_PROTO_DEPTH = 16;
 const ANON_COOKIE_MAX_AGE_SECONDS = 30 * 86_400;
 const SESSION_COOKIE_MAX_AGE_SECONDS = 7 * 86_400;
 const DEFAULT_UPSTREAM_TIMEOUT_MS = 60_000;
@@ -119,6 +147,50 @@ export interface AssistantQuotaBucket {
   peek?(clientKey: string, now?: number): RateLimitCheckResult;
 }
 
+/**
+ * Public-schema Supabase admin client contract required for atomic durable
+ * daily quota consumption via PostgreSQL `consume_api_rate_limit`.
+ */
+export interface AssistantQuotaAdminClient {
+  rpc?: (
+    fn: 'consume_api_rate_limit',
+    args: {
+      p_key: string;
+      p_ttl_ms: number;
+      p_limit: number;
+      p_block_duration_ms?: number;
+    }
+  ) => PromiseLike<{
+    data: unknown;
+    error: { message?: string; code?: string } | null;
+  }>;
+}
+
+export interface AssistantAtomicRateLimitConsumeResult {
+  readonly totalHits: number;
+  readonly timeToExpireSec: number;
+  readonly isBlocked: boolean;
+  readonly timeToBlockExpireSec: number;
+}
+
+export interface AssistantDurableQuotaStore {
+  consumeDailyLimit: (
+    key: string,
+    ttlMs: number,
+    limit: number
+  ) => Promise<AssistantAtomicRateLimitConsumeResult | null>;
+}
+
+/**
+ * Bounded per-instance sliding-window limiter used for:
+ * - Fast best-effort per-minute burst protection (`guestMinuteIp`, `userMinute`,
+ *   `controlMinute`, `controlMinuteIp`) evaluated before durable daily quota RPCs.
+ * - Offline / local development fallback when no durable PostgreSQL admin client
+ *   is configured outside production.
+ *
+ * `peek()` is strictly non-consuming and never mutates local counters or calls
+ * PostgreSQL.
+ */
 class PeekableSlidingWindowRateLimiter implements AssistantQuotaBucket {
   private readonly buckets = new Map<
     string,
@@ -127,15 +199,21 @@ class PeekableSlidingWindowRateLimiter implements AssistantQuotaBucket {
   private readonly windowMs: number;
   private readonly maxRequests: number;
   private readonly maxBuckets: number;
+  public readonly allowsDynamicLimit: boolean;
 
   constructor(options: {
     windowMs: number;
     maxRequests: number;
     maxBuckets: number;
+    allowsDynamicLimit?: boolean;
   }) {
     this.windowMs = Math.max(1_000, Math.min(DAY_WINDOW_MS, options.windowMs));
-    this.maxRequests = Math.max(1, Math.min(100_000, options.maxRequests));
+    this.maxRequests = Math.max(
+      1,
+      Math.min(MAX_ASSISTANT_GLOBAL_DAILY_LIMIT, options.maxRequests)
+    );
     this.maxBuckets = Math.max(1, Math.min(50_000, options.maxBuckets));
+    this.allowsDynamicLimit = Boolean(options.allowsDynamicLimit);
   }
 
   private normalizeKey(clientKey: string): string {
@@ -149,6 +227,18 @@ class PeekableSlidingWindowRateLimiter implements AssistantQuotaBucket {
     );
   }
 
+  private resolveEffectiveLimit(limitOverride?: number): number {
+    if (
+      this.allowsDynamicLimit &&
+      typeof limitOverride === 'number' &&
+      Number.isSafeInteger(limitOverride) &&
+      limitOverride >= 1
+    ) {
+      return Math.min(MAX_ASSISTANT_GLOBAL_DAILY_LIMIT, limitOverride);
+    }
+    return this.maxRequests;
+  }
+
   private pruneExpired(safeNow: number): void {
     for (const [key, bucket] of this.buckets.entries()) {
       if (safeNow >= bucket.windowResetAt) {
@@ -157,9 +247,14 @@ class PeekableSlidingWindowRateLimiter implements AssistantQuotaBucket {
     }
   }
 
-  public peek(clientKey: string, now = Date.now()): RateLimitCheckResult {
+  public peekWithLimit(
+    clientKey: string,
+    limitOverride?: number,
+    now = Date.now()
+  ): RateLimitCheckResult {
     const safeNow =
       typeof now === 'number' && Number.isFinite(now) ? now : Date.now();
+    const effectiveMax = this.resolveEffectiveLimit(limitOverride);
     const normalizedKey = this.normalizeKey(clientKey);
     const existing = this.buckets.get(normalizedKey);
     if (existing && safeNow < existing.windowResetAt) {
@@ -167,32 +262,41 @@ class PeekableSlidingWindowRateLimiter implements AssistantQuotaBucket {
         1,
         Math.ceil((existing.windowResetAt - safeNow) / 1000)
       );
-      if (existing.count >= this.maxRequests) {
+      if (existing.count >= effectiveMax) {
         return {
           allowed: false,
-          limit: this.maxRequests,
+          limit: effectiveMax,
           remaining: 0,
           resetSeconds,
         };
       }
       return {
         allowed: true,
-        limit: this.maxRequests,
-        remaining: Math.max(0, this.maxRequests - existing.count),
+        limit: effectiveMax,
+        remaining: Math.max(0, effectiveMax - existing.count),
         resetSeconds,
       };
     }
     return {
       allowed: true,
-      limit: this.maxRequests,
-      remaining: this.maxRequests,
+      limit: effectiveMax,
+      remaining: effectiveMax,
       resetSeconds: Math.max(1, Math.ceil(this.windowMs / 1000)),
     };
   }
 
-  public check(clientKey: string, now = Date.now()): RateLimitCheckResult {
+  public peek(clientKey: string, now = Date.now()): RateLimitCheckResult {
+    return this.peekWithLimit(clientKey, undefined, now);
+  }
+
+  public checkWithLimit(
+    clientKey: string,
+    limitOverride?: number,
+    now = Date.now()
+  ): RateLimitCheckResult {
     const safeNow =
       typeof now === 'number' && Number.isFinite(now) ? now : Date.now();
+    const effectiveMax = this.resolveEffectiveLimit(limitOverride);
     const normalizedKey = this.normalizeKey(clientKey);
     const existing = this.buckets.get(normalizedKey);
     if (existing && safeNow < existing.windowResetAt) {
@@ -200,10 +304,10 @@ class PeekableSlidingWindowRateLimiter implements AssistantQuotaBucket {
         1,
         Math.ceil((existing.windowResetAt - safeNow) / 1000)
       );
-      if (existing.count >= this.maxRequests) {
+      if (existing.count >= effectiveMax) {
         return {
           allowed: false,
-          limit: this.maxRequests,
+          limit: effectiveMax,
           remaining: 0,
           resetSeconds,
         };
@@ -213,8 +317,8 @@ class PeekableSlidingWindowRateLimiter implements AssistantQuotaBucket {
       this.buckets.set(normalizedKey, existing);
       return {
         allowed: true,
-        limit: this.maxRequests,
-        remaining: Math.max(0, this.maxRequests - existing.count),
+        limit: effectiveMax,
+        remaining: Math.max(0, effectiveMax - existing.count),
         resetSeconds,
       };
     }
@@ -234,10 +338,14 @@ class PeekableSlidingWindowRateLimiter implements AssistantQuotaBucket {
     this.buckets.set(normalizedKey, { count: 1, windowResetAt });
     return {
       allowed: true,
-      limit: this.maxRequests,
-      remaining: Math.max(0, this.maxRequests - 1),
+      limit: effectiveMax,
+      remaining: Math.max(0, effectiveMax - 1),
       resetSeconds: Math.max(1, Math.ceil(this.windowMs / 1000)),
     };
+  }
+
+  public check(clientKey: string, now = Date.now()): RateLimitCheckResult {
+    return this.checkWithLimit(clientKey, undefined, now);
   }
 }
 
@@ -247,6 +355,7 @@ export interface AssistantQuotaLimiters {
   guestMinuteIp: AssistantQuotaBucket;
   userDaily: AssistantQuotaBucket;
   userMinute: AssistantQuotaBucket;
+  globalDaily: AssistantQuotaBucket;
   controlMinute: AssistantQuotaBucket;
   controlMinuteIp: AssistantQuotaBucket;
 }
@@ -259,6 +368,9 @@ export interface AssistantRuntimeDeps {
   resolveAuthenticatedUserId?: (request: Request) => Promise<string | null>;
   authenticateRequest?: typeof authenticateRateRequest;
   limiters?: Partial<AssistantQuotaLimiters>;
+  getAdminClient?: () => AssistantQuotaAdminClient | null;
+  durableQuotaStore?: AssistantDurableQuotaStore | null;
+  emitMetric?: MetricEmitterFn;
   randomAnonId?: () => string;
   randomIdempotencyKey?: () => string;
   upstreamTimeoutMs?: number;
@@ -291,6 +403,12 @@ const DEFAULT_LIMITERS: AssistantQuotaLimiters = {
     maxRequests: USER_MINUTE_MESSAGE_LIMIT,
     maxBuckets: 20_000,
   }),
+  globalDaily: new PeekableSlidingWindowRateLimiter({
+    windowMs: DAY_WINDOW_MS,
+    maxRequests: DEFAULT_ASSISTANT_GLOBAL_DAILY_LIMIT,
+    maxBuckets: 4,
+    allowsDynamicLimit: true,
+  }),
   controlMinute: new PeekableSlidingWindowRateLimiter({
     windowMs: MINUTE_WINDOW_MS,
     maxRequests: ASSISTANT_CONTROL_MINUTE_LIMIT,
@@ -303,7 +421,21 @@ const DEFAULT_LIMITERS: AssistantQuotaLimiters = {
   }),
 };
 
-export function createAssistantQuotaLimiters(): AssistantQuotaLimiters {
+export function createAssistantQuotaLimiters(options?: {
+  globalDailyLimit?: number;
+}): AssistantQuotaLimiters {
+  const hasExplicitGlobalLimit =
+    typeof options?.globalDailyLimit === 'number' &&
+    Number.isFinite(options.globalDailyLimit);
+  const clampedGlobalLimit = hasExplicitGlobalLimit
+    ? Math.max(
+        MIN_ASSISTANT_GLOBAL_DAILY_LIMIT,
+        Math.min(
+          MAX_ASSISTANT_GLOBAL_DAILY_LIMIT,
+          Math.trunc(options!.globalDailyLimit!)
+        )
+      )
+    : DEFAULT_ASSISTANT_GLOBAL_DAILY_LIMIT;
   return {
     guestDaily: new PeekableSlidingWindowRateLimiter({
       windowMs: DAY_WINDOW_MS,
@@ -329,6 +461,12 @@ export function createAssistantQuotaLimiters(): AssistantQuotaLimiters {
       windowMs: MINUTE_WINDOW_MS,
       maxRequests: USER_MINUTE_MESSAGE_LIMIT,
       maxBuckets: 5_000,
+    }),
+    globalDaily: new PeekableSlidingWindowRateLimiter({
+      windowMs: DAY_WINDOW_MS,
+      maxRequests: clampedGlobalLimit,
+      maxBuckets: 4,
+      allowsDynamicLimit: !hasExplicitGlobalLimit,
     }),
     controlMinute: new PeekableSlidingWindowRateLimiter({
       windowMs: MINUTE_WINDOW_MS,
@@ -1599,11 +1737,530 @@ function resolveLimiters(deps: AssistantRuntimeDeps): AssistantQuotaLimiters {
       deps.limiters?.guestMinuteIp ?? DEFAULT_LIMITERS.guestMinuteIp,
     userDaily: deps.limiters?.userDaily ?? DEFAULT_LIMITERS.userDaily,
     userMinute: deps.limiters?.userMinute ?? DEFAULT_LIMITERS.userMinute,
+    globalDaily: deps.limiters?.globalDaily ?? DEFAULT_LIMITERS.globalDaily,
     controlMinute:
       deps.limiters?.controlMinute ?? DEFAULT_LIMITERS.controlMinute,
     controlMinuteIp:
       deps.limiters?.controlMinuteIp ?? DEFAULT_LIMITERS.controlMinuteIp,
   };
+}
+
+const SIGNED_INT_STRING_RE = /^([+-])?(\d+)$/;
+const UNSIGNED_SAFE_INT_RE = /^(?:0|[1-9]\d*)$/;
+
+/**
+ * Parses and clamps `RATE_ASSISTANT_GLOBAL_DAILY_LIMIT` into a safe positive
+ * integer within `[MIN_ASSISTANT_GLOBAL_DAILY_LIMIT, MAX_ASSISTANT_GLOBAL_DAILY_LIMIT]`,
+ * falling back to `DEFAULT_ASSISTANT_GLOBAL_DAILY_LIMIT` (2000/day) when absent
+ * or malformed.
+ */
+export function resolveAssistantGlobalDailyLimit(
+  env?: Readonly<Record<string, string | undefined>>
+): number {
+  const result = readOptionalEnvResult(
+    env,
+    'RATE_ASSISTANT_GLOBAL_DAILY_LIMIT'
+  );
+  if (result.kind !== 'ok') {
+    return DEFAULT_ASSISTANT_GLOBAL_DAILY_LIMIT;
+  }
+  const match = SIGNED_INT_STRING_RE.exec(result.value);
+  if (!match) {
+    return DEFAULT_ASSISTANT_GLOBAL_DAILY_LIMIT;
+  }
+  const sign = match[1];
+  const digits = (match[2] ?? '').replace(/^0+/, '');
+  if (sign === '-' || digits.length === 0) {
+    return MIN_ASSISTANT_GLOBAL_DAILY_LIMIT;
+  }
+  if (digits.length > 7) {
+    return MAX_ASSISTANT_GLOBAL_DAILY_LIMIT;
+  }
+  const parsed = Number.parseInt(digits, 10);
+  if (!Number.isSafeInteger(parsed)) {
+    return DEFAULT_ASSISTANT_GLOBAL_DAILY_LIMIT;
+  }
+  return Math.max(
+    MIN_ASSISTANT_GLOBAL_DAILY_LIMIT,
+    Math.min(MAX_ASSISTANT_GLOBAL_DAILY_LIMIT, parsed)
+  );
+}
+
+function isObjectCandidate(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !safeIsArray(value);
+}
+
+function resolveSafeObjectMethod<T extends (...args: never[]) => unknown>(
+  obj: unknown,
+  methodName: string
+): T | null {
+  if (!isObjectCandidate(obj) || UNSAFE_OBJECT_KEYS.has(methodName)) {
+    return null;
+  }
+  try {
+    let cur: object | null = obj;
+    for (
+      let depth = 0;
+      cur && cur !== Object.prototype && depth < MAX_PROTO_DEPTH;
+      depth += 1
+    ) {
+      const desc = Object.getOwnPropertyDescriptor(cur, methodName);
+      if (desc) {
+        if (
+          Object.prototype.hasOwnProperty.call(desc, 'value') &&
+          typeof desc.value === 'function'
+        ) {
+          const fn = (obj as Record<string, unknown>)[methodName];
+          return typeof fn === 'function' ? (fn.bind(obj) as T) : null;
+        }
+        return null;
+      }
+      cur = Object.getPrototypeOf(cur) as object | null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function parseNonNegativeSafeInteger(value: unknown): number | null {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value >= 0 ? value : null;
+  }
+  if (typeof value === 'string' && UNSIGNED_SAFE_INT_RE.test(value)) {
+    const parsed = Number(value);
+    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+  }
+  return null;
+}
+
+function parseAssistantAtomicRateLimitPayload(
+  raw: unknown,
+  limit: number
+): AssistantAtomicRateLimitConsumeResult | null {
+  if (!isPlainRecord(raw)) return null;
+  const totalHits = parseNonNegativeSafeInteger(
+    readSafeOwnProp(raw, 'totalHits')
+  );
+  const timeToExpire = parseNonNegativeSafeInteger(
+    readSafeOwnProp(raw, 'timeToExpire')
+  );
+  const timeToBlockExpire = parseNonNegativeSafeInteger(
+    readSafeOwnProp(raw, 'timeToBlockExpire')
+  );
+  const rawBlocked = readSafeOwnProp(raw, 'isBlocked');
+  if (
+    totalHits === null ||
+    totalHits < 1 ||
+    timeToExpire === null ||
+    timeToBlockExpire === null ||
+    typeof rawBlocked !== 'boolean'
+  ) {
+    return null;
+  }
+  const timeToExpireSec = Math.max(1, timeToExpire);
+  const isBlocked = rawBlocked || totalHits > limit;
+  const timeToBlockExpireSec = isBlocked
+    ? Math.max(1, timeToBlockExpire || timeToExpireSec)
+    : 0;
+  return {
+    totalHits,
+    timeToExpireSec,
+    isBlocked,
+    timeToBlockExpireSec,
+  };
+}
+
+const POSTGRES_QUOTA_STORE_CACHE = new WeakMap<
+  object,
+  AssistantDurableQuotaStore
+>();
+
+/**
+ * Creates a durable cross-instance daily quota store backed by PostgreSQL
+ * `consume_api_rate_limit`. Contains zero read-modify-write fallbacks and
+ * returns `null` on missing RPC capability or invalid responses so callers
+ * fail closed in production.
+ */
+export function createAssistantPostgresQuotaStore(
+  adminClient: AssistantQuotaAdminClient | null | undefined
+): AssistantDurableQuotaStore | null {
+  if (!adminClient || !isObjectCandidate(adminClient)) {
+    return null;
+  }
+  const cached = POSTGRES_QUOTA_STORE_CACHE.get(adminClient);
+  if (cached) {
+    return cached;
+  }
+  const rpcFn = resolveSafeObjectMethod<
+    NonNullable<AssistantQuotaAdminClient['rpc']>
+  >(adminClient, 'rpc');
+  if (!rpcFn) {
+    return null;
+  }
+
+  const store: AssistantDurableQuotaStore = {
+    consumeDailyLimit: async (
+      key: string,
+      ttlMs: number,
+      limit: number
+    ): Promise<AssistantAtomicRateLimitConsumeResult | null> => {
+      if (
+        typeof key !== 'string' ||
+        key.length === 0 ||
+        key.length > MAX_DURABLE_KEY_LENGTH ||
+        HAS_CONTROL_CHAR_RE.test(key) ||
+        HAS_LONE_SURROGATE_RE.test(key)
+      ) {
+        return null;
+      }
+      const cleanTtlMs = Math.trunc(ttlMs);
+      const cleanLimit = Math.trunc(limit);
+      if (
+        !Number.isSafeInteger(cleanTtlMs) ||
+        cleanTtlMs < MIN_DURABLE_TTL_MS ||
+        cleanTtlMs > DAY_WINDOW_MS ||
+        !Number.isSafeInteger(cleanLimit) ||
+        cleanLimit < MIN_ASSISTANT_GLOBAL_DAILY_LIMIT ||
+        cleanLimit > MAX_ASSISTANT_GLOBAL_DAILY_LIMIT
+      ) {
+        return null;
+      }
+      try {
+        const res = await rpcFn('consume_api_rate_limit', {
+          p_key: key,
+          p_ttl_ms: cleanTtlMs,
+          p_limit: cleanLimit,
+          p_block_duration_ms: 0,
+        });
+        if (!res || res.error) {
+          return null;
+        }
+        return parseAssistantAtomicRateLimitPayload(res.data, cleanLimit);
+      } catch {
+        return null;
+      }
+    },
+  };
+
+  POSTGRES_QUOTA_STORE_CACHE.set(adminClient, store);
+  return store;
+}
+
+function isAssistantDurableQuotaStore(
+  candidate: unknown
+): candidate is AssistantDurableQuotaStore {
+  if (!isObjectCandidate(candidate)) return false;
+  return (
+    typeof resolveSafeObjectMethod(candidate, 'consumeDailyLimit') ===
+    'function'
+  );
+}
+
+export type AssistantDurableQuotaScope =
+  'guest-day' | 'guest-net-day' | 'user-day';
+
+/**
+ * Derives a deterministic, domain-separated, zero-PII quota key across
+ * serverless instances using the assistant HMAC key.
+ */
+export function buildAssistantDurableQuotaKey(
+  scope: AssistantDurableQuotaScope,
+  identifier: string,
+  hmacKey: Buffer
+): string {
+  const digest = hmacHex(hmacKey, `quota-v1|${scope}|${identifier}`).slice(
+    0,
+    32
+  );
+  return `rate:assistant:${scope}:${digest}`;
+}
+
+function isSafeAdminSupabaseUrl(
+  rawUrl: string,
+  isProduction: boolean
+): boolean {
+  if (
+    typeof rawUrl !== 'string' ||
+    rawUrl.length === 0 ||
+    rawUrl.length > MAX_SUPABASE_URL_LENGTH ||
+    HAS_CONTROL_CHAR_RE.test(rawUrl) ||
+    HAS_LONE_SURROGATE_RE.test(rawUrl)
+  ) {
+    return false;
+  }
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol === 'https:') {
+      return true;
+    }
+    if (
+      !isProduction &&
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === '127.0.0.1' ||
+        parsed.hostname === 'localhost' ||
+        parsed.hostname === '[::1]')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+type AssistantQuotaBackendResolution =
+  | { readonly kind: 'durable'; readonly store: AssistantDurableQuotaStore }
+  | { readonly kind: 'in_memory' }
+  | { readonly kind: 'unavailable' };
+
+function resolveAssistantDurableQuotaBackend(
+  deps: AssistantRuntimeDeps
+): AssistantQuotaBackendResolution {
+  const nodeEnv = readSafeEnvValue(deps.env, 'NODE_ENV');
+  const vercelEnv = readSafeEnvValue(deps.env, 'VERCEL');
+  const isProductionRuntime = nodeEnv === 'production' || vercelEnv.length > 0;
+
+  if (Object.prototype.hasOwnProperty.call(deps, 'durableQuotaStore')) {
+    const explicitCandidate = deps.durableQuotaStore;
+    if (explicitCandidate === null || explicitCandidate === undefined) {
+      return isProductionRuntime
+        ? { kind: 'unavailable' }
+        : { kind: 'in_memory' };
+    }
+    if (!isAssistantDurableQuotaStore(explicitCandidate)) {
+      return { kind: 'unavailable' };
+    }
+    return { kind: 'durable', store: explicitCandidate };
+  }
+
+  if (typeof deps.getAdminClient === 'function') {
+    let adminClient: AssistantQuotaAdminClient | null = null;
+    try {
+      adminClient = deps.getAdminClient();
+    } catch {
+      return { kind: 'unavailable' };
+    }
+    const pgStore = createAssistantPostgresQuotaStore(adminClient);
+    return pgStore
+      ? { kind: 'durable', store: pgStore }
+      : { kind: 'unavailable' };
+  }
+
+  const publicSupabaseUrl = readOptionalEnvResult(
+    deps.env,
+    'NEXT_PUBLIC_SUPABASE_URL'
+  );
+  const serverSupabaseUrl = readOptionalEnvResult(deps.env, 'SUPABASE_URL');
+  if (
+    publicSupabaseUrl.kind === 'invalid' ||
+    (publicSupabaseUrl.kind === 'absent' &&
+      serverSupabaseUrl.kind === 'invalid')
+  ) {
+    return { kind: 'unavailable' };
+  }
+  const configuredUrl =
+    publicSupabaseUrl.kind === 'ok'
+      ? publicSupabaseUrl.value
+      : serverSupabaseUrl.kind === 'ok'
+        ? serverSupabaseUrl.value
+        : '';
+
+  if (configuredUrl) {
+    if (!isSafeAdminSupabaseUrl(configuredUrl, nodeEnv === 'production')) {
+      return { kind: 'unavailable' };
+    }
+    let defaultAdminClient: AssistantQuotaAdminClient | null = null;
+    try {
+      defaultAdminClient =
+        getPlacePhotosAdminClient() as unknown as AssistantQuotaAdminClient | null;
+    } catch {
+      return { kind: 'unavailable' };
+    }
+    if (defaultAdminClient !== null) {
+      const pgStore = createAssistantPostgresQuotaStore(defaultAdminClient);
+      return pgStore
+        ? { kind: 'durable', store: pgStore }
+        : { kind: 'unavailable' };
+    }
+  }
+
+  if (isProductionRuntime) {
+    return { kind: 'unavailable' };
+  }
+  return { kind: 'in_memory' };
+}
+
+interface DurableExhaustionEntry {
+  readonly cacheExpiresAt: number;
+  readonly windowResetAt: number;
+}
+
+const DURABLE_EXHAUSTION_CACHE = new WeakMap<
+  AssistantDurableQuotaStore,
+  Map<string, DurableExhaustionEntry>
+>();
+
+function peekDurableExhaustion(
+  store: AssistantDurableQuotaStore,
+  key: string,
+  limit: number,
+  nowMs: number
+): RateLimitCheckResult | null {
+  const safeNow = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const map = DURABLE_EXHAUSTION_CACHE.get(store);
+  if (!map) return null;
+  const entry = map.get(key);
+  if (!entry) return null;
+  if (safeNow >= entry.cacheExpiresAt || safeNow >= entry.windowResetAt) {
+    map.delete(key);
+    return null;
+  }
+  return {
+    allowed: false,
+    limit,
+    remaining: 0,
+    resetSeconds: Math.max(
+      1,
+      Math.ceil((entry.windowResetAt - safeNow) / 1000)
+    ),
+  };
+}
+
+function recordDurableExhaustion(
+  store: AssistantDurableQuotaStore,
+  key: string,
+  resetSeconds: number,
+  nowMs: number
+): void {
+  const safeNow = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const safeResetMs = Math.max(1_000, Math.trunc(resetSeconds) * 1_000);
+  let map = DURABLE_EXHAUSTION_CACHE.get(store);
+  if (!map) {
+    map = new Map<string, DurableExhaustionEntry>();
+    DURABLE_EXHAUSTION_CACHE.set(store, map);
+  }
+  if (map.size >= MAX_DURABLE_EXHAUSTION_CACHE_ENTRIES && !map.has(key)) {
+    for (const [existingKey, existingEntry] of map.entries()) {
+      if (
+        safeNow >= existingEntry.cacheExpiresAt ||
+        safeNow >= existingEntry.windowResetAt
+      ) {
+        map.delete(existingKey);
+      }
+    }
+    while (map.size >= MAX_DURABLE_EXHAUSTION_CACHE_ENTRIES) {
+      const oldestKey = map.keys().next().value;
+      if (oldestKey === undefined) break;
+      map.delete(oldestKey);
+    }
+  }
+  map.delete(key);
+  map.set(key, {
+    cacheExpiresAt: safeNow + Math.min(safeResetMs, MINUTE_WINDOW_MS),
+    windowResetAt: safeNow + safeResetMs,
+  });
+}
+
+async function consumeDurableDailyBucket(
+  store: AssistantDurableQuotaStore,
+  key: string,
+  limit: number,
+  nowMs: number,
+  options?: { readonly cacheExhaustion?: boolean }
+): Promise<RateLimitCheckResult | null> {
+  const consumeFn = resolveSafeObjectMethod<
+    AssistantDurableQuotaStore['consumeDailyLimit']
+  >(store, 'consumeDailyLimit');
+  if (!consumeFn) {
+    return null;
+  }
+  let res: AssistantAtomicRateLimitConsumeResult | null;
+  try {
+    res = await consumeFn(key, DAY_WINDOW_MS, limit);
+  } catch {
+    return null;
+  }
+  if (!res) {
+    return null;
+  }
+  if (res.isBlocked) {
+    const resetSeconds = Math.max(
+      1,
+      res.timeToBlockExpireSec || res.timeToExpireSec
+    );
+    if (options?.cacheExhaustion !== false) {
+      recordDurableExhaustion(store, key, resetSeconds, nowMs);
+    }
+    return {
+      allowed: false,
+      limit,
+      remaining: 0,
+      resetSeconds,
+    };
+  }
+  const remaining = Math.max(0, limit - res.totalHits);
+  const resetSeconds = Math.max(1, res.timeToExpireSec);
+  if (remaining === 0 && options?.cacheExhaustion !== false) {
+    recordDurableExhaustion(store, key, resetSeconds, nowMs);
+  }
+  return {
+    allowed: true,
+    limit,
+    remaining,
+    resetSeconds,
+  };
+}
+
+function peekGlobalDailyBucket(
+  bucket: AssistantQuotaBucket,
+  globalDailyLimit: number,
+  nowMs: number
+): RateLimitCheckResult | null {
+  if (bucket instanceof PeekableSlidingWindowRateLimiter) {
+    return bucket.peekWithLimit(
+      ASSISTANT_GLOBAL_DAILY_QUOTA_KEY,
+      globalDailyLimit,
+      nowMs
+    );
+  }
+  return bucket.peek
+    ? bucket.peek(ASSISTANT_GLOBAL_DAILY_QUOTA_KEY, nowMs)
+    : null;
+}
+
+function checkGlobalDailyBucket(
+  bucket: AssistantQuotaBucket,
+  globalDailyLimit: number,
+  nowMs: number
+): RateLimitCheckResult {
+  if (bucket instanceof PeekableSlidingWindowRateLimiter) {
+    return bucket.checkWithLimit(
+      ASSISTANT_GLOBAL_DAILY_QUOTA_KEY,
+      globalDailyLimit,
+      nowMs
+    );
+  }
+  return bucket.check(ASSISTANT_GLOBAL_DAILY_QUOTA_KEY, nowMs);
+}
+
+const ASSISTANT_MESSAGE_OUTCOME_SET: ReadonlySet<string> = new Set(
+  ASSISTANT_MESSAGE_OUTCOMES
+);
+
+function emitAssistantMessageMetric(
+  outcome: AssistantMessageOutcome,
+  tier: AssistantTier | 'unknown',
+  customEmitter?: MetricEmitterFn
+): void {
+  if (!ASSISTANT_MESSAGE_OUTCOME_SET.has(outcome)) return;
+  const safeTier = tier === 'guest' || tier === 'user' ? tier : 'unknown';
+  const emit: MetricEmitterFn = customEmitter ?? metric;
+  try {
+    emit(ASSISTANT_MESSAGES_METRIC, 1, { outcome, tier: safeTier });
+  } catch {
+    // Telemetry emission must never disrupt request handling.
+  }
 }
 
 function mapUpstreamFailureResponse(
@@ -2412,35 +3069,75 @@ export async function handleAssistantListEvents(
   }
 }
 
+/**
+ * Handles `POST /api/v1/rate/assistant/messages` with layered burst and durable
+ * daily spend bounds:
+ * 1. Validates origin, payload schema, caller auth, and HMAC session ownership
+ *    first so malformed or unauthorized requests consume zero quota tokens.
+ * 2. Evaluates non-consuming L1 `peek()` guards and fast best-effort per-instance
+ *    per-minute burst limits (`5/min` guest IP, `15/min` signed-in user) before
+ *    touching durable daily or global counters.
+ * 3. Enforces durable cross-instance daily quotas via PostgreSQL
+ *    `consume_api_rate_limit` in strict actor-before-global order:
+ *    - Guest: `10/day` per session (`rate:assistant:guest-day:<hash>`), then
+ *      `50/day` per network (`rate:assistant:guest-net-day:<hash>`), then the
+ *      site-wide global daily safety cap (`rate:assistant:global-day:all`,
+ *      configured via `RATE_ASSISTANT_GLOBAL_DAILY_LIMIT`, default `2000/day`).
+ *    - Signed-in user: `50/day` per user (`rate:assistant:user-day:<hash>`),
+ *      then the site-wide global daily safety cap.
+ * 4. Fails closed with a structured `503 QUOTA_STORE_UNAVAILABLE` JSON response
+ *    (`Cache-Control: private, no-store`) whenever the durable PostgreSQL quota
+ *    store is unavailable or errors in production.
+ */
 export async function handleAssistantSendMessage(
   request: Request,
   deps: AssistantRuntimeDeps = {}
 ): Promise<NextResponse | Response> {
+  const metricEmitter =
+    typeof deps.emitMetric === 'function' ? deps.emitMetric : undefined;
+  let resolvedTier: AssistantTier | 'unknown' = 'unknown';
+  const finishWithMetric = <T extends NextResponse | Response>(
+    outcome: AssistantMessageOutcome,
+    response: T
+  ): T => {
+    emitAssistantMessageMetric(outcome, resolvedTier, metricEmitter);
+    return response;
+  };
+
   try {
     if (!request || typeof request !== 'object') {
-      return buildErrorResponse(
-        request,
-        400,
-        'INVALID_REQUEST',
-        'Malformed HTTP request.'
+      return finishWithMetric(
+        'rejected',
+        buildErrorResponse(
+          request,
+          400,
+          'INVALID_REQUEST',
+          'Malformed HTTP request.'
+        )
       );
     }
     if (!isSameOriginRequest(request)) {
-      return buildErrorResponse(
-        request,
-        403,
-        'ORIGIN_NOT_ALLOWED',
-        'Cross-origin requests are not allowed.'
+      return finishWithMetric(
+        'rejected',
+        buildErrorResponse(
+          request,
+          403,
+          'ORIGIN_NOT_ALLOWED',
+          'Cross-origin requests are not allowed.'
+        )
       );
     }
 
     const config = resolveAssistantConfig(deps.env);
     if (!config) {
-      return buildErrorResponse(
-        request,
-        503,
-        'ASSISTANT_UNAVAILABLE',
-        'AI assistant is temporarily unavailable.'
+      return finishWithMetric(
+        'unavailable',
+        buildErrorResponse(
+          request,
+          503,
+          'ASSISTANT_UNAVAILABLE',
+          'AI assistant is temporarily unavailable.'
+        )
       );
     }
 
@@ -2449,68 +3146,89 @@ export async function handleAssistantSendMessage(
       MAX_ASSISTANT_BODY_BYTES
     );
     if (bodyResult.tooLarge) {
-      return buildErrorResponse(
-        request,
-        413,
-        'PAYLOAD_TOO_LARGE',
-        'Request body exceeds maximum size.'
+      return finishWithMetric(
+        'rejected',
+        buildErrorResponse(
+          request,
+          413,
+          'PAYLOAD_TOO_LARGE',
+          'Request body exceeds maximum size.'
+        )
       );
     }
     if (bodyResult.value === null || !isPlainRecord(bodyResult.value)) {
-      return buildErrorResponse(
-        request,
-        400,
-        'INVALID_JSON',
-        'Request body must be a valid JSON object.'
+      return finishWithMetric(
+        'rejected',
+        buildErrorResponse(
+          request,
+          400,
+          'INVALID_JSON',
+          'Request body must be a valid JSON object.'
+        )
       );
     }
     if (hasForbiddenObjectKey(bodyResult.value)) {
-      return buildErrorResponse(
-        request,
-        400,
-        'INVALID_REQUEST',
-        'Invalid request payload.'
+      return finishWithMetric(
+        'rejected',
+        buildErrorResponse(
+          request,
+          400,
+          'INVALID_REQUEST',
+          'Invalid request payload.'
+        )
       );
     }
 
     const parsed = SendMessageBodySchema.safeParse(bodyResult.value);
     if (!parsed.success) {
-      return buildErrorResponse(
-        request,
-        400,
-        'INVALID_REQUEST',
-        'Invalid message payload.'
+      return finishWithMetric(
+        'rejected',
+        buildErrorResponse(
+          request,
+          400,
+          'INVALID_REQUEST',
+          'Invalid message payload.'
+        )
       );
     }
 
     const { sessionId, sessionToken, pageContext } = parsed.data;
     if (!isValidAssistantSessionId(sessionId)) {
-      return buildErrorResponse(
-        request,
-        400,
-        'INVALID_REQUEST',
-        'Invalid sessionId format.'
+      return finishWithMetric(
+        'rejected',
+        buildErrorResponse(
+          request,
+          400,
+          'INVALID_REQUEST',
+          'Invalid sessionId format.'
+        )
       );
     }
 
     const sanitizedMessage = sanitizeUserMessage(parsed.data.message);
     if (!sanitizedMessage) {
-      return buildErrorResponse(
-        request,
-        400,
-        'INVALID_REQUEST',
-        'Message must not be empty.'
+      return finishWithMetric(
+        'rejected',
+        buildErrorResponse(
+          request,
+          400,
+          'INVALID_REQUEST',
+          'Message must not be empty.'
+        )
       );
     }
 
     const headerIdem = readSafeHeader(request, 'idempotency-key')?.trim();
     const rawIdem = parsed.data.idempotencyKey ?? headerIdem;
     if (rawIdem && !IDEMPOTENCY_KEY_RE.test(rawIdem)) {
-      return buildErrorResponse(
-        request,
-        400,
-        'INVALID_REQUEST',
-        'Invalid Idempotency-Key format.'
+      return finishWithMetric(
+        'rejected',
+        buildErrorResponse(
+          request,
+          400,
+          'INVALID_REQUEST',
+          'Invalid Idempotency-Key format.'
+        )
       );
     }
     const idempotencyKey =
@@ -2521,14 +3239,18 @@ export async function handleAssistantSendMessage(
       preserveExistingSignedInSession: true,
     });
     if (!callerResult.ok) {
-      return buildErrorResponse(
-        request,
-        callerResult.status,
-        callerResult.code,
-        callerResult.message
+      return finishWithMetric(
+        callerResult.status >= 500 ? 'unavailable' : 'rejected',
+        buildErrorResponse(
+          request,
+          callerResult.status,
+          callerResult.code,
+          callerResult.message
+        )
       );
     }
     const caller = callerResult.caller;
+    resolvedTier = caller.tier;
     const cookies = parseSafeCookies(request);
     const tokenCandidate = extractSessionTokenCandidate(
       request,
@@ -2544,12 +3266,15 @@ export async function handleAssistantSendMessage(
         config.hmacKey
       )
     ) {
-      return buildErrorResponse(
-        request,
-        403,
-        'SESSION_OWNERSHIP_INVALID',
-        'Session ownership verification failed.',
-        { setCookieHeaders: caller.setCookieHeaders }
+      return finishWithMetric(
+        'rejected',
+        buildErrorResponse(
+          request,
+          403,
+          'SESSION_OWNERSHIP_INVALID',
+          'Session ownership verification failed.',
+          { setCookieHeaders: caller.setCookieHeaders }
+        )
       );
     }
 
@@ -2559,6 +3284,8 @@ export async function handleAssistantSendMessage(
       caller.tier === 'guest'
         ? GUEST_DAILY_MESSAGE_LIMIT
         : USER_DAILY_MESSAGE_LIMIT;
+    const globalDailyLimit = resolveAssistantGlobalDailyLimit(deps.env);
+    const quotaBackend = resolveAssistantDurableQuotaBackend(deps);
 
     const buildQuotaExceededResponse = (
       checkResult: RateLimitCheckResult,
@@ -2578,13 +3305,349 @@ export async function handleAssistantSendMessage(
         setCookieHeaders: caller.setCookieHeaders,
       });
 
+    const buildGlobalQuotaExceededResponse = (
+      globalResult: RateLimitCheckResult
+    ) =>
+      buildQuotaExceededResponse(
+        {
+          allowed: false,
+          limit: limitPerDay,
+          remaining: 0,
+          resetSeconds: globalResult.resetSeconds,
+        },
+        'Daily assistant message capacity reached. Please try again later.'
+      );
+
+    const buildQuotaStoreUnavailableResponse = () =>
+      buildErrorResponse(
+        request,
+        503,
+        'QUOTA_STORE_UNAVAILABLE',
+        'AI assistant quota verification is temporarily unavailable. Please try again shortly.',
+        {
+          details: { retryAfterSeconds: DEFAULT_QUOTA_STORE_RETRY_SECONDS },
+          extraHeaders: {
+            'Retry-After': String(DEFAULT_QUOTA_STORE_RETRY_SECONDS),
+          },
+          setCookieHeaders: caller.setCookieHeaders,
+        }
+      );
+
     let dailyCheck: RateLimitCheckResult;
-    if (caller.tier === 'guest') {
+    if (quotaBackend.kind === 'durable') {
+      const store = quotaBackend.store;
+      if (caller.tier === 'guest') {
+        const guestDayKey = buildAssistantDurableQuotaKey(
+          'guest-day',
+          caller.externalUser,
+          config.hmacKey
+        );
+        const guestNetDayKey = buildAssistantDurableQuotaKey(
+          'guest-net-day',
+          caller.ipKey,
+          config.hmacKey
+        );
+
+        const cachedGuestDay = peekDurableExhaustion(
+          store,
+          guestDayKey,
+          GUEST_DAILY_MESSAGE_LIMIT,
+          nowMs
+        );
+        if (cachedGuestDay) {
+          return finishWithMetric(
+            'rate_limited_actor_day',
+            buildQuotaExceededResponse(
+              cachedGuestDay,
+              'Daily guest message limit reached. Sign in with DOS.Me to unlock 50 messages per day.'
+            )
+          );
+        }
+        const cachedGuestNetDay = peekDurableExhaustion(
+          store,
+          guestNetDayKey,
+          GUEST_DAILY_IP_MESSAGE_LIMIT,
+          nowMs
+        );
+        if (cachedGuestNetDay) {
+          return finishWithMetric(
+            'rate_limited_network_day',
+            buildQuotaExceededResponse(
+              cachedGuestNetDay,
+              'Daily guest message limit reached for this network. Sign in with DOS.Me to unlock 50 messages per day.'
+            )
+          );
+        }
+        const minutePeek = limiters.guestMinuteIp.peek?.(
+          `ip:${caller.ipKey}`,
+          nowMs
+        );
+        if (minutePeek && !minutePeek.allowed) {
+          return finishWithMetric(
+            'rate_limited_minute',
+            buildQuotaExceededResponse(
+              minutePeek,
+              'Too many messages per minute. Sign in with DOS.Me for higher limits.'
+            )
+          );
+        }
+
+        const minuteCheck = limiters.guestMinuteIp.check(
+          `ip:${caller.ipKey}`,
+          nowMs
+        );
+        if (!minuteCheck.allowed) {
+          return finishWithMetric(
+            'rate_limited_minute',
+            buildQuotaExceededResponse(
+              minuteCheck,
+              'Too many messages per minute. Sign in with DOS.Me for higher limits.'
+            )
+          );
+        }
+
+        const guestDailyRes = await consumeDurableDailyBucket(
+          store,
+          guestDayKey,
+          GUEST_DAILY_MESSAGE_LIMIT,
+          nowMs
+        );
+        if (!guestDailyRes) {
+          return finishWithMetric(
+            'quota_store_unavailable',
+            buildQuotaStoreUnavailableResponse()
+          );
+        }
+        if (!guestDailyRes.allowed) {
+          return finishWithMetric(
+            'rate_limited_actor_day',
+            buildQuotaExceededResponse(
+              guestDailyRes,
+              'Daily guest message limit reached. Sign in with DOS.Me to unlock 50 messages per day.'
+            )
+          );
+        }
+
+        const guestNetDailyRes = await consumeDurableDailyBucket(
+          store,
+          guestNetDayKey,
+          GUEST_DAILY_IP_MESSAGE_LIMIT,
+          nowMs
+        );
+        if (!guestNetDailyRes) {
+          return finishWithMetric(
+            'quota_store_unavailable',
+            buildQuotaStoreUnavailableResponse()
+          );
+        }
+        if (!guestNetDailyRes.allowed) {
+          return finishWithMetric(
+            'rate_limited_network_day',
+            buildQuotaExceededResponse(
+              guestNetDailyRes,
+              'Daily guest message limit reached for this network. Sign in with DOS.Me to unlock 50 messages per day.'
+            )
+          );
+        }
+
+        const globalDailyRes = await consumeDurableDailyBucket(
+          store,
+          ASSISTANT_GLOBAL_DAILY_QUOTA_KEY,
+          globalDailyLimit,
+          nowMs,
+          { cacheExhaustion: false }
+        );
+        if (!globalDailyRes) {
+          return finishWithMetric(
+            'quota_store_unavailable',
+            buildQuotaStoreUnavailableResponse()
+          );
+        }
+        if (!globalDailyRes.allowed) {
+          return finishWithMetric(
+            'rate_limited_global_day',
+            buildGlobalQuotaExceededResponse(globalDailyRes)
+          );
+        }
+
+        dailyCheck = {
+          allowed: true,
+          limit: GUEST_DAILY_MESSAGE_LIMIT,
+          remaining: Math.min(
+            guestDailyRes.remaining,
+            guestNetDailyRes.remaining,
+            globalDailyRes.remaining
+          ),
+          resetSeconds: guestDailyRes.resetSeconds,
+        };
+      } else {
+        const userDayKey = buildAssistantDurableQuotaKey(
+          'user-day',
+          caller.externalUser,
+          config.hmacKey
+        );
+
+        const cachedUserDay = peekDurableExhaustion(
+          store,
+          userDayKey,
+          USER_DAILY_MESSAGE_LIMIT,
+          nowMs
+        );
+        if (cachedUserDay) {
+          return finishWithMetric(
+            'rate_limited_actor_day',
+            buildQuotaExceededResponse(
+              cachedUserDay,
+              'Daily message limit reached. Please try again tomorrow.'
+            )
+          );
+        }
+        const minutePeek = limiters.userMinute.peek?.(
+          caller.externalUser,
+          nowMs
+        );
+        if (minutePeek && !minutePeek.allowed) {
+          return finishWithMetric(
+            'rate_limited_minute',
+            buildQuotaExceededResponse(
+              minutePeek,
+              'Too many messages per minute. Please wait a moment.'
+            )
+          );
+        }
+
+        const minuteCheck = limiters.userMinute.check(
+          caller.externalUser,
+          nowMs
+        );
+        if (!minuteCheck.allowed) {
+          return finishWithMetric(
+            'rate_limited_minute',
+            buildQuotaExceededResponse(
+              minuteCheck,
+              'Too many messages per minute. Please wait a moment.'
+            )
+          );
+        }
+
+        const userDailyRes = await consumeDurableDailyBucket(
+          store,
+          userDayKey,
+          USER_DAILY_MESSAGE_LIMIT,
+          nowMs
+        );
+        if (!userDailyRes) {
+          return finishWithMetric(
+            'quota_store_unavailable',
+            buildQuotaStoreUnavailableResponse()
+          );
+        }
+        if (!userDailyRes.allowed) {
+          return finishWithMetric(
+            'rate_limited_actor_day',
+            buildQuotaExceededResponse(
+              userDailyRes,
+              'Daily message limit reached. Please try again tomorrow.'
+            )
+          );
+        }
+
+        const globalDailyRes = await consumeDurableDailyBucket(
+          store,
+          ASSISTANT_GLOBAL_DAILY_QUOTA_KEY,
+          globalDailyLimit,
+          nowMs,
+          { cacheExhaustion: false }
+        );
+        if (!globalDailyRes) {
+          return finishWithMetric(
+            'quota_store_unavailable',
+            buildQuotaStoreUnavailableResponse()
+          );
+        }
+        if (!globalDailyRes.allowed) {
+          return finishWithMetric(
+            'rate_limited_global_day',
+            buildGlobalQuotaExceededResponse(globalDailyRes)
+          );
+        }
+
+        dailyCheck = {
+          allowed: true,
+          limit: USER_DAILY_MESSAGE_LIMIT,
+          remaining: Math.min(userDailyRes.remaining, globalDailyRes.remaining),
+          resetSeconds: userDailyRes.resetSeconds,
+        };
+      }
+    } else if (quotaBackend.kind === 'unavailable') {
+      if (caller.tier === 'guest') {
+        const minutePeek = limiters.guestMinuteIp.peek?.(
+          `ip:${caller.ipKey}`,
+          nowMs
+        );
+        if (minutePeek && !minutePeek.allowed) {
+          return finishWithMetric(
+            'rate_limited_minute',
+            buildQuotaExceededResponse(
+              minutePeek,
+              'Too many messages per minute. Sign in with DOS.Me for higher limits.'
+            )
+          );
+        }
+        const minuteCheck = limiters.guestMinuteIp.check(
+          `ip:${caller.ipKey}`,
+          nowMs
+        );
+        if (!minuteCheck.allowed) {
+          return finishWithMetric(
+            'rate_limited_minute',
+            buildQuotaExceededResponse(
+              minuteCheck,
+              'Too many messages per minute. Sign in with DOS.Me for higher limits.'
+            )
+          );
+        }
+      } else {
+        const minutePeek = limiters.userMinute.peek?.(
+          caller.externalUser,
+          nowMs
+        );
+        if (minutePeek && !minutePeek.allowed) {
+          return finishWithMetric(
+            'rate_limited_minute',
+            buildQuotaExceededResponse(
+              minutePeek,
+              'Too many messages per minute. Please wait a moment.'
+            )
+          );
+        }
+        const minuteCheck = limiters.userMinute.check(
+          caller.externalUser,
+          nowMs
+        );
+        if (!minuteCheck.allowed) {
+          return finishWithMetric(
+            'rate_limited_minute',
+            buildQuotaExceededResponse(
+              minuteCheck,
+              'Too many messages per minute. Please wait a moment.'
+            )
+          );
+        }
+      }
+      return finishWithMetric(
+        'quota_store_unavailable',
+        buildQuotaStoreUnavailableResponse()
+      );
+    } else if (caller.tier === 'guest') {
       const dailyPeek = limiters.guestDaily.peek?.(caller.externalUser, nowMs);
       if (dailyPeek && !dailyPeek.allowed) {
-        return buildQuotaExceededResponse(
-          dailyPeek,
-          'Daily guest message limit reached. Sign in with DOS.Me to unlock 50 messages per day.'
+        return finishWithMetric(
+          'rate_limited_actor_day',
+          buildQuotaExceededResponse(
+            dailyPeek,
+            'Daily guest message limit reached. Sign in with DOS.Me to unlock 50 messages per day.'
+          )
         );
       }
       const dailyIpPeek = limiters.guestDailyIp.peek?.(
@@ -2592,9 +3655,23 @@ export async function handleAssistantSendMessage(
         nowMs
       );
       if (dailyIpPeek && !dailyIpPeek.allowed) {
-        return buildQuotaExceededResponse(
-          dailyIpPeek,
-          'Daily guest message limit reached for this network. Sign in with DOS.Me to unlock 50 messages per day.'
+        return finishWithMetric(
+          'rate_limited_network_day',
+          buildQuotaExceededResponse(
+            dailyIpPeek,
+            'Daily guest message limit reached for this network. Sign in with DOS.Me to unlock 50 messages per day.'
+          )
+        );
+      }
+      const globalPeek = peekGlobalDailyBucket(
+        limiters.globalDaily,
+        globalDailyLimit,
+        nowMs
+      );
+      if (globalPeek && !globalPeek.allowed) {
+        return finishWithMetric(
+          'rate_limited_global_day',
+          buildGlobalQuotaExceededResponse(globalPeek)
         );
       }
       const minutePeek = limiters.guestMinuteIp.peek?.(
@@ -2602,9 +3679,12 @@ export async function handleAssistantSendMessage(
         nowMs
       );
       if (minutePeek && !minutePeek.allowed) {
-        return buildQuotaExceededResponse(
-          minutePeek,
-          'Too many messages per minute. Sign in with DOS.Me for higher limits.'
+        return finishWithMetric(
+          'rate_limited_minute',
+          buildQuotaExceededResponse(
+            minutePeek,
+            'Too many messages per minute. Sign in with DOS.Me for higher limits.'
+          )
         );
       }
 
@@ -2613,16 +3693,25 @@ export async function handleAssistantSendMessage(
         nowMs
       );
       if (!minuteCheck.allowed) {
-        return buildQuotaExceededResponse(
-          minuteCheck,
-          'Too many messages per minute. Sign in with DOS.Me for higher limits.'
+        return finishWithMetric(
+          'rate_limited_minute',
+          buildQuotaExceededResponse(
+            minuteCheck,
+            'Too many messages per minute. Sign in with DOS.Me for higher limits.'
+          )
         );
       }
-      dailyCheck = limiters.guestDaily.check(caller.externalUser, nowMs);
-      if (!dailyCheck.allowed) {
-        return buildQuotaExceededResponse(
-          dailyCheck,
-          'Daily guest message limit reached. Sign in with DOS.Me to unlock 50 messages per day.'
+      const actorDailyCheck = limiters.guestDaily.check(
+        caller.externalUser,
+        nowMs
+      );
+      if (!actorDailyCheck.allowed) {
+        return finishWithMetric(
+          'rate_limited_actor_day',
+          buildQuotaExceededResponse(
+            actorDailyCheck,
+            'Daily guest message limit reached. Sign in with DOS.Me to unlock 50 messages per day.'
+          )
         );
       }
       const dailyIpCheck = limiters.guestDailyIp.check(
@@ -2630,41 +3719,104 @@ export async function handleAssistantSendMessage(
         nowMs
       );
       if (!dailyIpCheck.allowed) {
-        return buildQuotaExceededResponse(
-          dailyIpCheck,
-          'Daily guest message limit reached for this network. Sign in with DOS.Me to unlock 50 messages per day.'
+        return finishWithMetric(
+          'rate_limited_network_day',
+          buildQuotaExceededResponse(
+            dailyIpCheck,
+            'Daily guest message limit reached for this network. Sign in with DOS.Me to unlock 50 messages per day.'
+          )
         );
       }
+      const globalCheck = checkGlobalDailyBucket(
+        limiters.globalDaily,
+        globalDailyLimit,
+        nowMs
+      );
+      if (!globalCheck.allowed) {
+        return finishWithMetric(
+          'rate_limited_global_day',
+          buildGlobalQuotaExceededResponse(globalCheck)
+        );
+      }
+      dailyCheck = {
+        ...actorDailyCheck,
+        remaining: Math.min(
+          actorDailyCheck.remaining,
+          dailyIpCheck.remaining,
+          globalCheck.remaining
+        ),
+      };
     } else {
       const dailyPeek = limiters.userDaily.peek?.(caller.externalUser, nowMs);
       if (dailyPeek && !dailyPeek.allowed) {
-        return buildQuotaExceededResponse(
-          dailyPeek,
-          'Daily message limit reached. Please try again tomorrow.'
+        return finishWithMetric(
+          'rate_limited_actor_day',
+          buildQuotaExceededResponse(
+            dailyPeek,
+            'Daily message limit reached. Please try again tomorrow.'
+          )
+        );
+      }
+      const globalPeek = peekGlobalDailyBucket(
+        limiters.globalDaily,
+        globalDailyLimit,
+        nowMs
+      );
+      if (globalPeek && !globalPeek.allowed) {
+        return finishWithMetric(
+          'rate_limited_global_day',
+          buildGlobalQuotaExceededResponse(globalPeek)
         );
       }
       const minutePeek = limiters.userMinute.peek?.(caller.externalUser, nowMs);
       if (minutePeek && !minutePeek.allowed) {
-        return buildQuotaExceededResponse(
-          minutePeek,
-          'Too many messages per minute. Please wait a moment.'
+        return finishWithMetric(
+          'rate_limited_minute',
+          buildQuotaExceededResponse(
+            minutePeek,
+            'Too many messages per minute. Please wait a moment.'
+          )
         );
       }
 
       const minuteCheck = limiters.userMinute.check(caller.externalUser, nowMs);
       if (!minuteCheck.allowed) {
-        return buildQuotaExceededResponse(
-          minuteCheck,
-          'Too many messages per minute. Please wait a moment.'
+        return finishWithMetric(
+          'rate_limited_minute',
+          buildQuotaExceededResponse(
+            minuteCheck,
+            'Too many messages per minute. Please wait a moment.'
+          )
         );
       }
-      dailyCheck = limiters.userDaily.check(caller.externalUser, nowMs);
-      if (!dailyCheck.allowed) {
-        return buildQuotaExceededResponse(
-          dailyCheck,
-          'Daily message limit reached. Please try again tomorrow.'
+      const actorDailyCheck = limiters.userDaily.check(
+        caller.externalUser,
+        nowMs
+      );
+      if (!actorDailyCheck.allowed) {
+        return finishWithMetric(
+          'rate_limited_actor_day',
+          buildQuotaExceededResponse(
+            actorDailyCheck,
+            'Daily message limit reached. Please try again tomorrow.'
+          )
         );
       }
+      const globalCheck = checkGlobalDailyBucket(
+        limiters.globalDaily,
+        globalDailyLimit,
+        nowMs
+      );
+      if (!globalCheck.allowed) {
+        return finishWithMetric(
+          'rate_limited_global_day',
+          buildGlobalQuotaExceededResponse(globalCheck)
+        );
+      }
+      dailyCheck = {
+        ...actorDailyCheck,
+        remaining: Math.min(actorDailyCheck.remaining, globalCheck.remaining),
+      };
     }
 
     const sanitizedContext = pageContext
@@ -2712,29 +3864,38 @@ export async function handleAssistantSendMessage(
       } catch {
         linked.cleanup();
         if (clientSignal?.aborted) {
-          return buildErrorResponse(
-            request,
-            499,
-            'CLIENT_ABORTED',
-            'Request cancelled by client.',
-            { setCookieHeaders: caller.setCookieHeaders }
+          return finishWithMetric(
+            'rejected',
+            buildErrorResponse(
+              request,
+              499,
+              'CLIENT_ABORTED',
+              'Request cancelled by client.',
+              { setCookieHeaders: caller.setCookieHeaders }
+            )
           );
         }
         if (linked.isTimedOut()) {
-          return buildErrorResponse(
-            request,
-            504,
-            'UPSTREAM_TIMEOUT',
-            'AI assistant timed out while answering your message.',
-            { setCookieHeaders: caller.setCookieHeaders }
+          return finishWithMetric(
+            'upstream_error',
+            buildErrorResponse(
+              request,
+              504,
+              'UPSTREAM_TIMEOUT',
+              'AI assistant timed out while answering your message.',
+              { setCookieHeaders: caller.setCookieHeaders }
+            )
           );
         }
-        return buildErrorResponse(
-          request,
-          502,
-          'UPSTREAM_ERROR',
-          'AI assistant could not be reached while answering your message.',
-          { setCookieHeaders: caller.setCookieHeaders }
+        return finishWithMetric(
+          'upstream_error',
+          buildErrorResponse(
+            request,
+            502,
+            'UPSTREAM_ERROR',
+            'AI assistant could not be reached while answering your message.',
+            { setCookieHeaders: caller.setCookieHeaders }
+          )
         );
       }
 
@@ -2750,22 +3911,28 @@ export async function handleAssistantSendMessage(
         linked.cleanup();
 
         if (clientSignal?.aborted) {
-          return buildErrorResponse(
-            request,
-            499,
-            'CLIENT_ABORTED',
-            'Request cancelled by client.',
-            { setCookieHeaders: caller.setCookieHeaders }
+          return finishWithMetric(
+            'rejected',
+            buildErrorResponse(
+              request,
+              499,
+              'CLIENT_ABORTED',
+              'Request cancelled by client.',
+              { setCookieHeaders: caller.setCookieHeaders }
+            )
           );
         }
 
         if (timedOut) {
-          return buildErrorResponse(
-            request,
-            504,
-            'UPSTREAM_TIMEOUT',
-            'AI assistant timed out while reading error response.',
-            { setCookieHeaders: caller.setCookieHeaders }
+          return finishWithMetric(
+            'upstream_error',
+            buildErrorResponse(
+              request,
+              504,
+              'UPSTREAM_TIMEOUT',
+              'AI assistant timed out while reading error response.',
+              { setCookieHeaders: caller.setCookieHeaders }
+            )
           );
         }
 
@@ -2782,23 +3949,29 @@ export async function handleAssistantSendMessage(
           try {
             await sleepImpl(retryDelaySeconds * 1000, clientSignal);
           } catch {
-            return buildErrorResponse(
-              request,
-              499,
-              'CLIENT_ABORTED',
-              'Request cancelled by client.',
-              { setCookieHeaders: caller.setCookieHeaders }
+            return finishWithMetric(
+              'rejected',
+              buildErrorResponse(
+                request,
+                499,
+                'CLIENT_ABORTED',
+                'Request cancelled by client.',
+                { setCookieHeaders: caller.setCookieHeaders }
+              )
             );
           }
           continue;
         }
 
-        return mapUpstreamFailureResponse(request, 503, {
-          retryAfterHeader,
-          isAgentStarting: agentStarting,
-          setCookieHeaders: caller.setCookieHeaders,
-          tier: caller.tier,
-        });
+        return finishWithMetric(
+          'unavailable',
+          mapUpstreamFailureResponse(request, 503, {
+            retryAfterHeader,
+            isAgentStarting: agentStarting,
+            setCookieHeaders: caller.setCookieHeaders,
+            tier: caller.tier,
+          })
+        );
       }
 
       break;
@@ -2806,12 +3979,15 @@ export async function handleAssistantSendMessage(
 
     if (!upstreamRes) {
       activeCleanup?.();
-      return buildErrorResponse(
-        request,
-        503,
-        'ASSISTANT_UNAVAILABLE',
-        'AI assistant is temporarily unavailable.',
-        { setCookieHeaders: caller.setCookieHeaders }
+      return finishWithMetric(
+        'unavailable',
+        buildErrorResponse(
+          request,
+          503,
+          'ASSISTANT_UNAVAILABLE',
+          'AI assistant is temporarily unavailable.',
+          { setCookieHeaders: caller.setCookieHeaders }
+        )
       );
     }
 
@@ -2819,11 +3995,15 @@ export async function handleAssistantSendMessage(
       const retryAfterHeader = upstreamRes.headers.get('retry-after');
       cancelUnreadResponseBody(upstreamRes);
       activeCleanup?.();
-      return mapUpstreamFailureResponse(request, upstreamRes.status, {
+      const mapped = mapUpstreamFailureResponse(request, upstreamRes.status, {
         retryAfterHeader,
         setCookieHeaders: caller.setCookieHeaders,
         tier: caller.tier,
       });
+      return finishWithMetric(
+        mapped.status === 503 ? 'unavailable' : 'upstream_error',
+        mapped
+      );
     }
 
     const upstreamContentType =
@@ -2972,7 +4152,10 @@ export async function handleAssistantSendMessage(
         ...buildRateLimitHeaders(dailyCheck),
       });
       appendSetCookies(headers, caller.setCookieHeaders);
-      return new Response(sseStream, { status: 200, headers });
+      return finishWithMetric(
+        'allowed',
+        new Response(sseStream, { status: 200, headers })
+      );
     }
 
     let rawText: string | null = null;
@@ -2987,41 +4170,53 @@ export async function handleAssistantSendMessage(
     }
     if (!rawText) {
       if (clientSignal?.aborted) {
-        return buildErrorResponse(
-          request,
-          499,
-          'CLIENT_ABORTED',
-          'Request cancelled by client.',
-          { setCookieHeaders: caller.setCookieHeaders }
+        return finishWithMetric(
+          'rejected',
+          buildErrorResponse(
+            request,
+            499,
+            'CLIENT_ABORTED',
+            'Request cancelled by client.',
+            { setCookieHeaders: caller.setCookieHeaders }
+          )
         );
       }
       if (activeIsTimedOut?.()) {
-        return buildErrorResponse(
-          request,
-          504,
-          'UPSTREAM_TIMEOUT',
-          'AI assistant timed out while reading the response.',
-          { setCookieHeaders: caller.setCookieHeaders }
+        return finishWithMetric(
+          'upstream_error',
+          buildErrorResponse(
+            request,
+            504,
+            'UPSTREAM_TIMEOUT',
+            'AI assistant timed out while reading the response.',
+            { setCookieHeaders: caller.setCookieHeaders }
+          )
         );
       }
-      return buildErrorResponse(
-        request,
-        502,
-        'UPSTREAM_ERROR',
-        'AI assistant returned an invalid response.',
-        { setCookieHeaders: caller.setCookieHeaders }
+      return finishWithMetric(
+        'upstream_error',
+        buildErrorResponse(
+          request,
+          502,
+          'UPSTREAM_ERROR',
+          'AI assistant returned an invalid response.',
+          { setCookieHeaders: caller.setCookieHeaders }
+        )
       );
     }
     let parsedJson: unknown;
     try {
       parsedJson = JSON.parse(rawText);
     } catch {
-      return buildErrorResponse(
-        request,
-        502,
-        'UPSTREAM_ERROR',
-        'AI assistant returned an invalid response.',
-        { setCookieHeaders: caller.setCookieHeaders }
+      return finishWithMetric(
+        'upstream_error',
+        buildErrorResponse(
+          request,
+          502,
+          'UPSTREAM_ERROR',
+          'AI assistant returned an invalid response.',
+          { setCookieHeaders: caller.setCookieHeaders }
+        )
       );
     }
 
@@ -3072,16 +4267,22 @@ export async function handleAssistantSendMessage(
       setOwnProp(jsonPayload, 'text', replyText);
     }
 
-    return buildJsonResponse(request, 200, jsonPayload, {
-      extraHeaders: buildRateLimitHeaders(dailyCheck),
-      setCookieHeaders: caller.setCookieHeaders,
-    });
+    return finishWithMetric(
+      'allowed',
+      buildJsonResponse(request, 200, jsonPayload, {
+        extraHeaders: buildRateLimitHeaders(dailyCheck),
+        setCookieHeaders: caller.setCookieHeaders,
+      })
+    );
   } catch {
-    return buildErrorResponse(
-      request,
-      500,
-      'INTERNAL_ERROR',
-      'Unexpected assistant error.'
+    return finishWithMetric(
+      'unavailable',
+      buildErrorResponse(
+        request,
+        500,
+        'INTERNAL_ERROR',
+        'Unexpected assistant error.'
+      )
     );
   }
 }
