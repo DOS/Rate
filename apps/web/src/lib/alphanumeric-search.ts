@@ -13,6 +13,7 @@ export const MAX_ALPHANUMERIC_SEARCH_LEN = 256;
 export const MAX_ALPHANUMERIC_HAYSTACK_LEN = 2_048;
 const MAX_SEARCH_TOKENS = 48;
 const MAX_SEARCH_VARIANTS_CAP = 8;
+const MAX_VARIANT_OFFERS_SCAN = 5_000;
 
 const UNSAFE_OBJECT_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -29,7 +30,7 @@ const GLUED_SERIES_STEMS: ReadonlyArray<
   ['mate', ['x']],
 ];
 
-const STRICT_MODEL_SUFFIX_TOKENS: ReadonlySet<string> = new Set([
+const STRICT_MODEL_TIER_TOKENS: ReadonlySet<string> = new Set([
   'plus',
   'pro',
   'max',
@@ -47,13 +48,25 @@ const STRICT_MODEL_SUFFIX_TOKENS: ReadonlySet<string> = new Set([
   'classic',
   'active',
   'titanium',
-  'lte',
-  'esim',
-  'cellular',
   'anc',
 ]);
 
-const DEFAULT_WATCH_CONNECTIVITY_TOKENS: ReadonlySet<string> = new Set([
+const STRICT_WATCH_CELLULAR_SKU_TOKENS: ReadonlySet<string> = new Set([
+  'lte',
+  'esim',
+  'cellular',
+  '4g',
+]);
+
+const CELLULAR_CONNECTIVITY_TOKENS: ReadonlySet<string> = new Set([
+  'lte',
+  'esim',
+  'cellular',
+  '4g',
+  '5g',
+]);
+
+const NON_CELLULAR_WATCH_CONNECTIVITY_TOKENS: ReadonlySet<string> = new Set([
   'gps',
   'bluetooth',
 ]);
@@ -701,18 +714,18 @@ export function matchesAlphanumericSearchQuery(
   }
   if (combinedParts.length === 0) return false;
 
-  const combinedRawLower = combinedParts.join(' ').toLowerCase();
+  const combinedRaw = combinedParts.join(' ');
 
   const normalizedQuery = normalizeAlphanumericSearchText(
     cleanQuery,
     MAX_ALPHANUMERIC_SEARCH_LEN
   );
   if (!normalizedQuery) {
-    return combinedRawLower.includes(cleanQuery.toLowerCase());
+    return combinedRaw.toLowerCase().includes(cleanQuery.toLowerCase());
   }
 
   const normalizedHaystack = normalizeAlphanumericSearchText(
-    combinedRawLower,
+    combinedRaw,
     MAX_ALPHANUMERIC_HAYSTACK_LEN
   );
   if (!normalizedHaystack) return false;
@@ -733,10 +746,36 @@ export function matchesAlphanumericSearchQuery(
   return true;
 }
 
+function isAsciiWrapPunct(code: number): boolean {
+  return (
+    code === 40 || // (
+    code === 41 || // )
+    code === 91 || // [
+    code === 93 || // ]
+    code === 123 || // {
+    code === 125 || // }
+    code === 44 || // ,
+    code === 59 || // ;
+    code === 58 // :
+  );
+}
+
+function stripOuterWrapPunct(token: string): string {
+  let start = 0;
+  let end = token.length;
+  while (start < end && isAsciiWrapPunct(token.charCodeAt(start))) {
+    start += 1;
+  }
+  while (end > start && isAsciiWrapPunct(token.charCodeAt(end - 1))) {
+    end -= 1;
+  }
+  return start === 0 && end === token.length ? token : token.slice(start, end);
+}
+
 /**
- * Extracts explicit millimeter case-size tokens (e.g. "44mm" or "44 mm" in
- * "Samsung Galaxy Watch 8 44mm" or "Samsung Galaxy Watch 8 44mm GPS") so
- * catalog search can resolve parent smartwatch clusters whose case size lives
+ * Extracts explicit millimeter case-size tokens (e.g. "44mm", "(44mm)", or
+ * "44 mm" in "Samsung Galaxy Watch 8 44mm" or "Samsung Galaxy Watch 8 44mm GPS")
+ * so catalog search can resolve parent smartwatch clusters whose case size lives
  * on offer listings while strictly verifying the requested size and
  * connectivity tier against offer titles.
  */
@@ -757,9 +796,10 @@ export function extractMillimeterCaseSizeFallback(rawQuery: unknown): {
 
   for (let i = 0; i < tokens.length; i += 1) {
     const cur = tokens[i]!;
-    const lower = cur.toLowerCase();
+    const unwrapped = stripOuterWrapPunct(cur);
+    const lower = unwrapped.toLowerCase();
 
-    // Case 1: glued "<digits>mm" (e.g. "44mm", "42mm").
+    // Case 1: glued "<digits>mm" (e.g. "44mm", "(44mm)", "42mm,").
     if (
       lower.length >= 4 &&
       lower.length <= 5 &&
@@ -774,8 +814,11 @@ export function extractMillimeterCaseSizeFallback(rawQuery: unknown): {
       continue;
     }
 
-    // Case 2: spaced "<digits> mm" (e.g. "44 mm").
-    const next = i + 1 < tokens.length ? tokens[i + 1]!.toLowerCase() : '';
+    // Case 2: spaced "<digits> mm" (e.g. "44 mm", "(44 mm)").
+    const next =
+      i + 1 < tokens.length
+        ? stripOuterWrapPunct(tokens[i + 1]!).toLowerCase()
+        : '';
     if (
       next === 'mm' &&
       isPureAsciiDigitsToken(lower, 3) &&
@@ -796,15 +839,30 @@ export function extractMillimeterCaseSizeFallback(rawQuery: unknown): {
     return null;
   }
 
-  // Strip default non-cellular watch connectivity tokens ("GPS", "Bluetooth")
-  // from `baseQuery` so parent clusters like "Samsung Galaxy Watch8" remain
-  // discoverable while `fullQuery` retains full tier/connectivity checks.
+  // Strip watch connectivity qualifiers ("GPS", "Bluetooth", "LTE", "eSIM",
+  // "Cellular", "4G", "5G") from `baseQuery` so neutral parent clusters like
+  // "Samsung Galaxy Watch8" remain discoverable while `fullQuery` retains full
+  // model-tier and connectivity checks.
   const strippedTokens: string[] = [];
   for (let i = 0; i < keptTokens.length; i += 1) {
     const tok = keptTokens[i]!;
-    if (!DEFAULT_WATCH_CONNECTIVITY_TOKENS.has(tok.toLowerCase())) {
-      pushItem(strippedTokens, tok);
+    const unwrappedTok = stripOuterWrapPunct(tok);
+    const lowerTok = unwrappedTok.toLowerCase();
+    if (
+      NON_CELLULAR_WATCH_CONNECTIVITY_TOKENS.has(lowerTok) ||
+      CELLULAR_CONNECTIVITY_TOKENS.has(lowerTok)
+    ) {
+      continue;
     }
+    if (
+      (lowerTok === '4' || lowerTok === '5') &&
+      i + 1 < keptTokens.length &&
+      stripOuterWrapPunct(keptTokens[i + 1]!).toLowerCase() === 'g'
+    ) {
+      i += 1;
+      continue;
+    }
+    pushItem(strippedTokens, unwrappedTok || tok);
   }
   const effectiveBaseTokens =
     strippedTokens.length > 0 ? strippedTokens : keptTokens;
@@ -835,25 +893,48 @@ function extractMillimeterValuesFromNormalized(
   return found;
 }
 
-function collectStrictModelSuffixes(normalizedText: string): Set<string> {
+function collectModelTierTokens(normalizedText: string): Set<string> {
   const found = new Set<string>();
   if (!normalizedText) return found;
   const tokens = splitOnSingleSpaceBounded(normalizedText, 128);
   for (let i = 0; i < tokens.length; i += 1) {
     const cur = tokens[i]!;
-    if (STRICT_MODEL_SUFFIX_TOKENS.has(cur)) {
+    if (STRICT_MODEL_TIER_TOKENS.has(cur)) {
       found.add(cur);
-    }
-    // Check "4 g" / "5 g" network designations.
-    if (
-      (cur === '4' || cur === '5') &&
-      i + 1 < tokens.length &&
-      tokens[i + 1] === 'g'
-    ) {
-      found.add(`${cur}g`);
     }
   }
   return found;
+}
+
+function inspectWatchConnectivityTokens(normalizedText: string): {
+  hasCellular: boolean;
+  hasStrictWatchCellular: boolean;
+  hasNonCellular: boolean;
+} {
+  let hasCellular = false;
+  let hasStrictWatchCellular = false;
+  let hasNonCellular = false;
+  if (!normalizedText) {
+    return { hasCellular, hasStrictWatchCellular, hasNonCellular };
+  }
+  const tokens = splitOnSingleSpaceBounded(normalizedText, 128);
+  for (let i = 0; i < tokens.length; i += 1) {
+    const cur = tokens[i]!;
+    if (STRICT_WATCH_CELLULAR_SKU_TOKENS.has(cur)) {
+      hasCellular = true;
+      hasStrictWatchCellular = true;
+    } else if (CELLULAR_CONNECTIVITY_TOKENS.has(cur)) {
+      hasCellular = true;
+    } else if (cur === '4' && i + 1 < tokens.length && tokens[i + 1] === 'g') {
+      hasCellular = true;
+      hasStrictWatchCellular = true;
+    } else if (cur === '5' && i + 1 < tokens.length && tokens[i + 1] === 'g') {
+      hasCellular = true;
+    } else if (NON_CELLULAR_WATCH_CONNECTIVITY_TOKENS.has(cur)) {
+      hasNonCellular = true;
+    }
+  }
+  return { hasCellular, hasStrictWatchCellular, hasNonCellular };
 }
 
 function hasEqualTokenSet(
@@ -875,7 +956,12 @@ function readSafeRequiredMmSizes(rawSizes: readonly string[]): string[] {
     try {
       if (!Object.hasOwn(rawSizes, i)) continue;
       const item = rawSizes[i];
-      if (typeof item === 'string' && isPureAsciiDigitsToken(item, 3)) {
+      if (
+        typeof item === 'string' &&
+        item.length >= 2 &&
+        item.length <= 3 &&
+        isPureAsciiDigitsToken(item, 3)
+      ) {
         pushItem(out, item);
       }
     } catch {
@@ -885,20 +971,33 @@ function readSafeRequiredMmSizes(rawSizes: readonly string[]): string[] {
   return out;
 }
 
-function offerTitleMatchesRequestedMmVariant(
-  offer: unknown,
-  requiredMmSizes: readonly string[],
-  requiredSet: ReadonlySet<string>,
-  querySuffixes: ReadonlySet<string>,
-  requireExplicitMmInOfferTitle: boolean
-): boolean {
-  const title = readOwnString(offer, 'title');
-  if (!title) return !requireExplicitMmInOfferTitle;
+function offerTitleMatchesRequestedMmVariant(params: {
+  offer: unknown;
+  requiredMmSizes: readonly string[];
+  requiredSet: ReadonlySet<string>;
+  allowedTiers: ReadonlySet<string>;
+  requireExplicitMmInOfferTitle: boolean;
+  queryRequestsCellular: boolean;
+  queryExcludesCellular: boolean;
+  requireExplicitCellularInOfferTitle: boolean;
+}): boolean {
+  const title = readOwnString(params.offer, 'title');
+  if (!title) {
+    return (
+      !params.requireExplicitMmInOfferTitle &&
+      !params.requireExplicitCellularInOfferTitle
+    );
+  }
   const normTitle = normalizeAlphanumericSearchText(
     title,
     MAX_ALPHANUMERIC_HAYSTACK_LEN
   );
-  if (!normTitle) return !requireExplicitMmInOfferTitle;
+  if (!normTitle) {
+    return (
+      !params.requireExplicitMmInOfferTitle &&
+      !params.requireExplicitCellularInOfferTitle
+    );
+  }
 
   const paddedTitle = ` ${normTitle} `;
   for (let a = 0; a < OFFER_ACCESSORY_GUARD_PHRASES.length; a += 1) {
@@ -909,22 +1008,44 @@ function offerTitleMatchesRequestedMmVariant(
 
   const offerMmSizes = extractMillimeterValuesFromNormalized(normTitle);
   for (const mm of offerMmSizes) {
-    if (!requiredSet.has(mm)) {
+    if (!params.requiredSet.has(mm)) {
       return false;
     }
   }
-  if (requireExplicitMmInOfferTitle) {
+  if (params.requireExplicitMmInOfferTitle) {
     if (offerMmSizes.size === 0) return false;
-    for (let i = 0; i < requiredMmSizes.length; i += 1) {
-      if (!offerMmSizes.has(requiredMmSizes[i]!)) {
+    for (let i = 0; i < params.requiredMmSizes.length; i += 1) {
+      if (!offerMmSizes.has(params.requiredMmSizes[i]!)) {
         return false;
       }
     }
   }
 
-  const offerSuffixes = collectStrictModelSuffixes(normTitle);
-  for (const suffix of offerSuffixes) {
-    if (!querySuffixes.has(suffix)) {
+  const offerTiers = collectModelTierTokens(normTitle);
+  for (const tier of offerTiers) {
+    if (!params.allowedTiers.has(tier)) {
+      return false;
+    }
+  }
+
+  const offerConnectivity = inspectWatchConnectivityTokens(normTitle);
+  if (!params.queryRequestsCellular) {
+    if (params.queryExcludesCellular) {
+      if (offerConnectivity.hasCellular) {
+        return false;
+      }
+    } else if (offerConnectivity.hasStrictWatchCellular) {
+      return false;
+    }
+  } else {
+    // Reject Bluetooth/GPS-only offers even under a cellular master product.
+    if (offerConnectivity.hasNonCellular && !offerConnectivity.hasCellular) {
+      return false;
+    }
+    if (
+      params.requireExplicitCellularInOfferTitle &&
+      !offerConnectivity.hasCellular
+    ) {
       return false;
     }
   }
@@ -932,36 +1053,130 @@ function offerTitleMatchesRequestedMmVariant(
   return true;
 }
 
+export interface MillimeterScopePin {
+  baseSlug: string;
+  pin: string;
+  mmSize: string;
+  cellular: boolean;
+  excludeCellular?: boolean;
+}
+
 /**
- * Verifies that a candidate retrieved via millimeter-stripped base-model fallback
- * genuinely represents the requested case-size variant without any conflicting
- * model tier, connectivity tier, or case dimension, and scopes mixed-size parent
- * cluster offers down to only those matching the requested millimeter variant so
- * cheaper sibling sizes (e.g. 40mm vs 44mm) or unrequested cellular tiers (LTE)
- * never contaminate `verified_min_price_vnd` or `in_stock_offer_count`.
+ * Formats a deterministic `@<digits>mm`, `@<digits>mm-lte`, or `@<digits>mm-gps`
+ * scope pin suffix for mixed-variant parent smartwatch clusters so downstream MCP
+ * tools (`get_22_store_offers_and_price_truth`, `compare_devices_by_use_case`,
+ * `calculate_effective_price`, `optimize_combo_cart`) preserve the exact
+ * millimeter and connectivity scope selected during `search_verified_catalog`.
  */
-export function filterOffersForMillimeterFallback<T>(params: {
-  fullQuery: string;
-  baseQuery: string;
-  requiredMmSizes: readonly string[];
-  product: unknown;
-  offers: readonly T[];
-  plausibleOffers?: readonly T[];
-}): { matches: boolean; scopedOffers: T[] } {
-  const safeRequiredSizes = readSafeRequiredMmSizes(params.requiredMmSizes);
-  if (!isPlainObject(params.product) || safeRequiredSizes.length === 0) {
-    return { matches: false, scopedOffers: [] };
+export function buildMillimeterScopePinSuffix(
+  requiredMmSizes: readonly string[],
+  fullQuery: unknown
+): string | null {
+  const safeSizes = readSafeRequiredMmSizes(requiredMmSizes);
+  if (safeSizes.length !== 1) return null;
+  const normalizedFullQuery = normalizeAlphanumericSearchText(
+    fullQuery,
+    MAX_ALPHANUMERIC_SEARCH_LEN
+  );
+  const { hasCellular, hasNonCellular } =
+    inspectWatchConnectivityTokens(normalizedFullQuery);
+  if (hasCellular) return `${safeSizes[0]!}mm-lte`;
+  if (hasNonCellular) return `${safeSizes[0]!}mm-gps`;
+  return `${safeSizes[0]!}mm`;
+}
+
+/**
+ * Parses a millimeter variant scope pin of the form `<baseSlug>@<2-3 digits>mm`
+ * or `<baseSlug>@<2-3 digits>mm-(lte|esim|cellular|4g|5g|gps|bluetooth)` in O(n)
+ * time without backtracking regular expressions.
+ */
+export function parseMillimeterScopePin(
+  rawToken: unknown
+): MillimeterScopePin | null {
+  if (typeof rawToken !== 'string') return null;
+  const trimmed = rawToken.trim();
+  if (trimmed.length < 6 || trimmed.length > 185) return null;
+  const atIdx = trimmed.indexOf('@');
+  if (atIdx <= 0 || trimmed.indexOf('@', atIdx + 1) !== -1) return null;
+
+  const baseSlug = trimmed.slice(0, atIdx);
+  const pinRaw = trimmed.slice(atIdx + 1).toLowerCase();
+  if (pinRaw.length < 4 || pinRaw.length > 20) return null;
+
+  const dashIdx = pinRaw.indexOf('-');
+  const mmPart = dashIdx === -1 ? pinRaw : pinRaw.slice(0, dashIdx);
+  const connPart = dashIdx === -1 ? '' : pinRaw.slice(dashIdx + 1);
+
+  if (
+    mmPart.length < 4 ||
+    mmPart.length > 5 ||
+    !mmPart.endsWith('mm') ||
+    !isPureAsciiDigitsToken(mmPart.slice(0, -2), 3)
+  ) {
+    return null;
+  }
+  const mmSize = mmPart.slice(0, -2);
+
+  let cellular = false;
+  let excludeCellular = false;
+  if (connPart.length > 0) {
+    if (CELLULAR_CONNECTIVITY_TOKENS.has(connPart)) {
+      cellular = true;
+    } else if (NON_CELLULAR_WATCH_CONNECTIVITY_TOKENS.has(connPart)) {
+      excludeCellular = true;
+    } else {
+      return null;
+    }
   }
 
-  const normalizedFullQuery = normalizeAlphanumericSearchText(
-    params.fullQuery,
+  return {
+    baseSlug,
+    pin: cellular
+      ? `${mmSize}mm-lte`
+      : excludeCellular
+        ? `${mmSize}mm-gps`
+        : `${mmSize}mm`,
+    mmSize,
+    cellular,
+    excludeCellular,
+  };
+}
+
+/**
+ * Checks whether a resolved slug token already embeds a specific millimeter
+ * size (e.g. `apple-watch-series-11-42mm` for `mmSize = "42"`).
+ */
+export function slugCarriesMillimeterSize(
+  rawSlug: unknown,
+  mmSize: unknown
+): boolean {
+  if (typeof rawSlug !== 'string' || typeof mmSize !== 'string') return false;
+  if (
+    mmSize.length < 2 ||
+    mmSize.length > 3 ||
+    !isPureAsciiDigitsToken(mmSize, 3)
+  ) {
+    return false;
+  }
+  const normalized = normalizeAlphanumericSearchText(
+    rawSlug,
     MAX_ALPHANUMERIC_SEARCH_LEN
   );
-  const normalizedBaseQuery = normalizeAlphanumericSearchText(
-    params.baseQuery,
-    MAX_ALPHANUMERIC_SEARCH_LEN
-  );
-  if (!normalizedBaseQuery) {
+  return extractMillimeterValuesFromNormalized(normalized).has(mmSize);
+}
+
+/**
+ * Scopes a master product's offers to a parsed `@<digits>mm[-lte|-gps]` variant pin,
+ * verifying that either the product identity itself or at least one matching
+ * offer represents the requested case size and connectivity tier.
+ */
+export function scopeOffersByMillimeterPin<T>(params: {
+  product: unknown;
+  offers: readonly T[];
+  pin: Pick<MillimeterScopePin, 'mmSize' | 'cellular' | 'excludeCellular'>;
+}): { matches: boolean; scopedOffers: T[] } {
+  const safeRequiredSizes = readSafeRequiredMmSizes([params.pin.mmSize]);
+  if (!isPlainObject(params.product) || safeRequiredSizes.length !== 1) {
     return { matches: false, scopedOffers: [] };
   }
 
@@ -979,6 +1194,143 @@ export function filterOffersForMillimeterFallback<T>(params: {
     return { matches: false, scopedOffers: [] };
   }
 
+  const requiredSet = new Set<string>(safeRequiredSizes);
+  const productMmSizes =
+    extractMillimeterValuesFromNormalized(productIdentityNorm);
+  for (const mm of productMmSizes) {
+    if (!requiredSet.has(mm)) {
+      return { matches: false, scopedOffers: [] };
+    }
+  }
+  const productHasAllMm = productMmSizes.has(safeRequiredSizes[0]!);
+
+  const productConnectivity =
+    inspectWatchConnectivityTokens(productIdentityNorm);
+  const excludeCellular = Boolean(params.pin.excludeCellular);
+  if (!params.pin.cellular) {
+    if (excludeCellular) {
+      if (productConnectivity.hasCellular) {
+        return { matches: false, scopedOffers: [] };
+      }
+    } else if (productConnectivity.hasStrictWatchCellular) {
+      return { matches: false, scopedOffers: [] };
+    }
+  } else if (
+    productConnectivity.hasNonCellular &&
+    !productConnectivity.hasCellular
+  ) {
+    return { matches: false, scopedOffers: [] };
+  }
+
+  const productTiers = collectModelTierTokens(productIdentityNorm);
+  const requireExplicitMm = !productHasAllMm;
+  const requireExplicitCellular =
+    params.pin.cellular && !productConnectivity.hasCellular;
+
+  const scopedOffers: T[] = [];
+  if (safeIsArray(params.offers)) {
+    const maxOffers = Math.min(
+      safeArrayLength(params.offers),
+      MAX_VARIANT_OFFERS_SCAN
+    );
+    for (let i = 0; i < maxOffers; i += 1) {
+      let offer: T;
+      try {
+        if (!Object.hasOwn(params.offers, i)) continue;
+        offer = params.offers[i]!;
+      } catch {
+        continue;
+      }
+      if (
+        offerTitleMatchesRequestedMmVariant({
+          offer,
+          requiredMmSizes: safeRequiredSizes,
+          requiredSet,
+          allowedTiers: productTiers,
+          requireExplicitMmInOfferTitle: requireExplicitMm,
+          queryRequestsCellular: params.pin.cellular,
+          queryExcludesCellular: excludeCellular,
+          requireExplicitCellularInOfferTitle: requireExplicitCellular,
+        })
+      ) {
+        pushItem(scopedOffers, offer);
+      }
+    }
+  }
+
+  if (
+    (requireExplicitMm || requireExplicitCellular) &&
+    scopedOffers.length === 0
+  ) {
+    return { matches: false, scopedOffers: [] };
+  }
+
+  return { matches: true, scopedOffers };
+}
+
+/**
+ * Verifies that a candidate product genuinely represents the requested
+ * millimeter case-size and connectivity variant without any conflicting model
+ * tier, connectivity tier, or case dimension, and scopes mixed-size parent
+ * cluster offers down to only those matching the requested variant so sibling
+ * sizes (e.g. 40mm vs 44mm) or unrequested cellular tiers (LTE vs GPS) never
+ * contaminate `verified_min_price_vnd`, plausibility medians, or offer counts.
+ */
+export function filterOffersForMillimeterFallback<T>(params: {
+  fullQuery: string;
+  baseQuery: string;
+  requiredMmSizes: readonly string[];
+  product: unknown;
+  offers: readonly T[];
+  plausibleOffers?: readonly T[];
+}): {
+  matches: boolean;
+  scopedOffers: T[];
+  requiresOfferVerification: boolean;
+} {
+  const safeRequiredSizes = readSafeRequiredMmSizes(params.requiredMmSizes);
+  if (!isPlainObject(params.product) || safeRequiredSizes.length === 0) {
+    return {
+      matches: false,
+      scopedOffers: [],
+      requiresOfferVerification: false,
+    };
+  }
+
+  const normalizedFullQuery = normalizeAlphanumericSearchText(
+    params.fullQuery,
+    MAX_ALPHANUMERIC_SEARCH_LEN
+  );
+  const normalizedBaseQuery = normalizeAlphanumericSearchText(
+    params.baseQuery,
+    MAX_ALPHANUMERIC_SEARCH_LEN
+  );
+  if (!normalizedBaseQuery) {
+    return {
+      matches: false,
+      scopedOffers: [],
+      requiresOfferVerification: false,
+    };
+  }
+
+  const productIdentityNorm = normalizeAlphanumericSearchText(
+    [
+      readOwnString(params.product, 'brand'),
+      readOwnString(params.product, 'name'),
+      readOwnString(params.product, 'model'),
+      readOwnString(params.product, 'variant_name'),
+      readOwnString(params.product, 'slug'),
+    ].join(' '),
+    MAX_ALPHANUMERIC_HAYSTACK_LEN
+  );
+  if (!productIdentityNorm) {
+    return {
+      matches: false,
+      scopedOffers: [],
+      requiresOfferVerification: false,
+    };
+  }
+
   // 1. Base model query must match the candidate product identity.
   if (
     !matchesAlphanumericSearchQuery(params.baseQuery, [
@@ -989,38 +1341,96 @@ export function filterOffersForMillimeterFallback<T>(params: {
       readOwnString(params.product, 'variant_name'),
     ])
   ) {
-    return { matches: false, scopedOffers: [] };
+    return {
+      matches: false,
+      scopedOffers: [],
+      requiresOfferVerification: false,
+    };
   }
 
-  // 2. Strict model/tier suffix equality between full query and product identity
-  // (rejects "Ultra", "Classic", "Active", "Titanium", "SE", "FE", "Pro", "LTE", "eSIM", "4G", "5G", "Cellular" mismatches).
-  const querySuffixes = collectStrictModelSuffixes(normalizedFullQuery);
-  const productSuffixes = collectStrictModelSuffixes(productIdentityNorm);
-  if (!hasEqualTokenSet(querySuffixes, productSuffixes)) {
-    return { matches: false, scopedOffers: [] };
+  // 2. Strict model-tier equality between full query and product identity
+  // (rejects "Ultra", "Classic", "Active", "Titanium", "SE", "FE", "Pro", etc.).
+  const queryTiers = collectModelTierTokens(normalizedFullQuery);
+  const productTiers = collectModelTierTokens(productIdentityNorm);
+  if (!hasEqualTokenSet(queryTiers, productTiers)) {
+    return {
+      matches: false,
+      scopedOffers: [],
+      requiresOfferVerification: false,
+    };
   }
 
-  // 3. Product identity must never carry a conflicting millimeter size
+  // 3. Connectivity compatibility:
+  // - Non-cellular queries reject cellular master products.
+  // - Cellular queries accept cellular or neutral parent clusters, and reject
+  //   explicitly GPS/Bluetooth-only master products.
+  const queryConnectivity = inspectWatchConnectivityTokens(normalizedFullQuery);
+  const productConnectivity =
+    inspectWatchConnectivityTokens(productIdentityNorm);
+  const queryExcludesCellular =
+    !queryConnectivity.hasCellular && queryConnectivity.hasNonCellular;
+  if (!queryConnectivity.hasCellular) {
+    if (queryExcludesCellular) {
+      if (productConnectivity.hasCellular) {
+        return {
+          matches: false,
+          scopedOffers: [],
+          requiresOfferVerification: false,
+        };
+      }
+    } else if (productConnectivity.hasStrictWatchCellular) {
+      return {
+        matches: false,
+        scopedOffers: [],
+        requiresOfferVerification: false,
+      };
+    }
+  } else if (
+    productConnectivity.hasNonCellular &&
+    !productConnectivity.hasCellular
+  ) {
+    return {
+      matches: false,
+      scopedOffers: [],
+      requiresOfferVerification: false,
+    };
+  }
+
+  // 4. Product identity must never carry a conflicting millimeter size
   // (e.g. rejects "Apple Watch Series 11 46mm" when "42mm" was queried).
   const requiredSet = new Set<string>(safeRequiredSizes);
   const productMmSizes =
     extractMillimeterValuesFromNormalized(productIdentityNorm);
   for (const mm of productMmSizes) {
     if (!requiredSet.has(mm)) {
-      return { matches: false, scopedOffers: [] };
+      return {
+        matches: false,
+        scopedOffers: [],
+        requiresOfferVerification: false,
+      };
     }
   }
   const productHasAllMm = safeRequiredSizes.every((mm) =>
     productMmSizes.has(mm)
   );
+  const requireExplicitCellular =
+    queryConnectivity.hasCellular && !productConnectivity.hasCellular;
+  const requiresOfferVerification = !productHasAllMm || requireExplicitCellular;
 
   const verificationPool = params.plausibleOffers ?? params.offers;
-  if (!productHasAllMm) {
+  if (requiresOfferVerification) {
     if (!safeIsArray(verificationPool)) {
-      return { matches: false, scopedOffers: [] };
+      return {
+        matches: false,
+        scopedOffers: [],
+        requiresOfferVerification,
+      };
     }
-    const maxCheck = Math.min(safeArrayLength(verificationPool), 128);
-    let hasPlausibleMatchingOffer = false;
+    const maxCheck = Math.min(
+      safeArrayLength(verificationPool),
+      MAX_VARIANT_OFFERS_SCAN
+    );
+    let hasMatchingOffer = false;
     for (let i = 0; i < maxCheck; i += 1) {
       let offer: unknown;
       try {
@@ -1030,26 +1440,36 @@ export function filterOffersForMillimeterFallback<T>(params: {
         continue;
       }
       if (
-        offerTitleMatchesRequestedMmVariant(
+        offerTitleMatchesRequestedMmVariant({
           offer,
-          safeRequiredSizes,
+          requiredMmSizes: safeRequiredSizes,
           requiredSet,
-          querySuffixes,
-          true
-        )
+          allowedTiers: queryTiers,
+          requireExplicitMmInOfferTitle: !productHasAllMm,
+          queryRequestsCellular: queryConnectivity.hasCellular,
+          queryExcludesCellular,
+          requireExplicitCellularInOfferTitle: requireExplicitCellular,
+        })
       ) {
-        hasPlausibleMatchingOffer = true;
+        hasMatchingOffer = true;
         break;
       }
     }
-    if (!hasPlausibleMatchingOffer) {
-      return { matches: false, scopedOffers: [] };
+    if (!hasMatchingOffer) {
+      return {
+        matches: false,
+        scopedOffers: [],
+        requiresOfferVerification,
+      };
     }
   }
 
   const scopedOffers: T[] = [];
   if (safeIsArray(params.offers)) {
-    const maxOffers = Math.min(safeArrayLength(params.offers), 256);
+    const maxOffers = Math.min(
+      safeArrayLength(params.offers),
+      MAX_VARIANT_OFFERS_SCAN
+    );
     for (let i = 0; i < maxOffers; i += 1) {
       let offer: T;
       try {
@@ -1059,20 +1479,23 @@ export function filterOffersForMillimeterFallback<T>(params: {
         continue;
       }
       if (
-        offerTitleMatchesRequestedMmVariant(
+        offerTitleMatchesRequestedMmVariant({
           offer,
-          safeRequiredSizes,
+          requiredMmSizes: safeRequiredSizes,
           requiredSet,
-          querySuffixes,
-          !productHasAllMm
-        )
+          allowedTiers: queryTiers,
+          requireExplicitMmInOfferTitle: !productHasAllMm,
+          queryRequestsCellular: queryConnectivity.hasCellular,
+          queryExcludesCellular,
+          requireExplicitCellularInOfferTitle: requireExplicitCellular,
+        })
       ) {
         pushItem(scopedOffers, offer);
       }
     }
   }
 
-  return { matches: true, scopedOffers };
+  return { matches: true, scopedOffers, requiresOfferVerification };
 }
 
 /**

@@ -61,8 +61,13 @@ import { EMPTY_RADAR_SIGNAL, radarExportFields } from '@/lib/deal-radar';
 import { sanitizeMerchantLogoUrl } from '@/lib/merchant-logo';
 import {
   buildAlphanumericSearchVariants,
+  buildMillimeterScopePinSuffix,
   extractMillimeterCaseSizeFallback,
   filterOffersForMillimeterFallback,
+  parseMillimeterScopePin,
+  scopeOffersByMillimeterPin,
+  slugCarriesMillimeterSize,
+  type MillimeterScopePin,
 } from '@/lib/alphanumeric-search';
 import { rankModelCandidates } from '@/lib/model-match';
 import { getCategoryFilterSchema } from '@/lib/category-filters';
@@ -926,10 +931,10 @@ const GetStoreOffersAndPriceTruthInputSchema = z.strictObject({
     .string()
     .trim()
     .min(1)
-    .max(120)
-    .refine((v) => isValidSlugToken(v, 120), 'Invalid product slug')
+    .max(185)
+    .refine(isValidCompareSlugOrPin, 'Invalid product slug')
     .describe(
-      'Canonical product or item slug on Rate.vn (for example "apple-iphone-16-pro-max-256gb").'
+      'Canonical product, Item, or variant-pinned slug on Rate.vn (for example "apple-iphone-16-pro-max-256gb" or "samsung-galaxy-watch8-32gb@44mm").'
     ),
   officialOnly: z
     .boolean()
@@ -1094,13 +1099,13 @@ const OptimizeComboCartInputSchema = z
           .string()
           .trim()
           .min(1)
-          .max(120)
+          .max(185)
           .refine(isSafeComboSlugToken, 'Invalid product or item slug')
       )
       .min(COMBO_CART_MIN_ITEMS)
       .max(COMBO_CART_MAX_ITEMS)
       .describe(
-        '2 to 5 distinct canonical product or Item slugs (for example ["apple-iphone-16-128gb", "apple-airpods-pro-2-usb-c"]).'
+        '2 to 5 distinct canonical product, Item, or variant-pinned slugs (for example ["apple-iphone-16-128gb", "apple-airpods-pro-2-usb-c"]).'
       ),
     officialOnly: z
       .boolean()
@@ -4760,6 +4765,22 @@ function resolveProductObservedAt(
   return { observedAt: fallbackIso, freshnessSource: 'cache_snapshot' };
 }
 
+function resolveOfferCrawlObservedAt(rawOffer: unknown): string | null {
+  const record = isPlainRecord(rawOffer) ? rawOffer : null;
+  if (!record) return null;
+  const newest = resolveNewestFreshnessIso([
+    safeGetOwn(record, 'price_observed_at'),
+    safeGetOwn(record, 'observed_at'),
+    safeGetOwn(record, 'last_crawled_at'),
+  ]);
+  if (newest !== DATA_FRESHNESS_UNKNOWN) return newest;
+  return (
+    safeStringOrNull(safeGetOwn(record, 'observed_at')) ??
+    safeStringOrNull(safeGetOwn(record, 'price_observed_at')) ??
+    safeStringOrNull(safeGetOwn(record, 'last_crawled_at'))
+  );
+}
+
 function resolveOfferVerificationObservedAt(
   rawOffer: unknown,
   historyPointIso?: string | null
@@ -4775,16 +4796,36 @@ function resolveOfferVerificationObservedAt(
   return newest !== DATA_FRESHNESS_UNKNOWN ? newest : null;
 }
 
+interface OfferHistoryTimestampBucket {
+  byPrice: Map<number, string>;
+  latestUnpricedIso: string | null;
+}
+
 function collectLatestOfferHistoryTimestamps(
-  historyPointsInput: unknown,
-  plausibleOfferIdSet?: ReadonlySet<string>
-): {
-  byOfferId: Map<string, string>;
-  latestPlausiblePriceIso: string | null;
-} {
-  const byOfferId = new Map<string, string>();
-  let latestPlausiblePriceIso: string | null = null;
+  historyPointsInput: unknown
+): Map<string, OfferHistoryTimestampBucket> {
+  const byOfferId = new Map<string, OfferHistoryTimestampBucket>();
   const historyPoints = denseArrayElements<unknown>(historyPointsInput);
+  const recordPoint = (
+    offerKey: string,
+    iso: string,
+    pointPrice: number | null
+  ): void => {
+    let bucket = byOfferId.get(offerKey);
+    if (!bucket) {
+      bucket = { byPrice: new Map<number, string>(), latestUnpricedIso: null };
+      byOfferId.set(offerKey, bucket);
+    }
+    if (pointPrice !== null) {
+      const existing = bucket.byPrice.get(pointPrice);
+      if (!existing || iso > existing) {
+        bucket.byPrice.set(pointPrice, iso);
+      }
+    } else if (!bucket.latestUnpricedIso || iso > bucket.latestUnpricedIso) {
+      bucket.latestUnpricedIso = iso;
+    }
+  };
+
   for (let i = 0; i < historyPoints.length; i += 1) {
     const pt = historyPoints[i];
     if (!isPlainRecord(pt)) continue;
@@ -4799,29 +4840,151 @@ function collectLatestOfferHistoryTimestamps(
     if (!iso) continue;
     const rawPtOfferId = safeStringOrEmpty(safeGetOwn(pt, 'product_id'));
     const normPtOfferId = normalizeOfferId(rawPtOfferId);
+    const rawPrice = parseFiniteDecimalInput(safeGetOwn(pt, 'price'));
+    const pointPrice =
+      Number.isFinite(rawPrice) &&
+      rawPrice > 0 &&
+      rawPrice <= MAX_VALID_VND_PRICE
+        ? normalizeFiniteNumber(rawPrice)
+        : null;
     if (rawPtOfferId) {
-      const existing = byOfferId.get(rawPtOfferId);
-      if (!existing || iso > existing) {
-        byOfferId.set(rawPtOfferId, iso);
-      }
+      recordPoint(rawPtOfferId, iso, pointPrice);
     }
     if (normPtOfferId && normPtOfferId !== rawPtOfferId) {
-      const existingNorm = byOfferId.get(normPtOfferId);
-      if (!existingNorm || iso > existingNorm) {
-        byOfferId.set(normPtOfferId, iso);
-      }
-    }
-    if (
-      plausibleOfferIdSet &&
-      ((rawPtOfferId && plausibleOfferIdSet.has(rawPtOfferId)) ||
-        (normPtOfferId && plausibleOfferIdSet.has(normPtOfferId)))
-    ) {
-      if (!latestPlausiblePriceIso || iso > latestPlausiblePriceIso) {
-        latestPlausiblePriceIso = iso;
-      }
+      recordPoint(normPtOfferId, iso, pointPrice);
     }
   }
-  return { byOfferId, latestPlausiblePriceIso };
+  return byOfferId;
+}
+
+function lookupOfferHistoryIsoForPrice(
+  byOfferId: ReadonlyMap<string, OfferHistoryTimestampBucket> | undefined,
+  offerId: string,
+  normOfferId: string | null | undefined,
+  currentPrice: number | null | undefined
+): string | null {
+  if (!byOfferId) return null;
+  const targetPrice =
+    typeof currentPrice === 'number' &&
+    Number.isFinite(currentPrice) &&
+    currentPrice > 0 &&
+    currentPrice <= MAX_VALID_VND_PRICE
+      ? normalizeFiniteNumber(currentPrice)
+      : null;
+
+  let bestIso: string | null = null;
+  const checkBucket = (key: string | null | undefined): void => {
+    if (!key) return;
+    const bucket = byOfferId.get(key);
+    if (!bucket) return;
+    let candidateIso: string | null = null;
+    if (targetPrice !== null) {
+      candidateIso =
+        bucket.byPrice.get(targetPrice) ??
+        (bucket.byPrice.size === 0 ? bucket.latestUnpricedIso : null);
+    } else if (bucket.byPrice.size === 0) {
+      candidateIso = bucket.latestUnpricedIso;
+    }
+    if (candidateIso && (!bestIso || candidateIso > bestIso)) {
+      bestIso = candidateIso;
+    }
+  };
+
+  checkBucket(offerId);
+  if (normOfferId && normOfferId !== offerId) {
+    checkBucket(normOfferId);
+  }
+  return bestIso;
+}
+
+async function resolveSlugWithOptionalMillimeterPin(
+  rawSlug: string,
+  readers: McpDataReaders
+): Promise<{
+  resolvedSlug: string;
+  mmPin: MillimeterScopePin | null;
+  unresolvedVariantPin: boolean;
+}> {
+  const parsedPin = rawSlug.includes('@')
+    ? parseMillimeterScopePin(rawSlug)
+    : null;
+
+  if (parsedPin) {
+    if (readers.resolveCompareTokenTarget) {
+      const directResolved = await readers.resolveCompareTokenTarget(rawSlug);
+      const directVariant = safeStringOrNull(
+        safeGetOwn(directResolved, 'variantSlug')
+      );
+      if (
+        directVariant &&
+        !directVariant.includes('@') &&
+        slugCarriesMillimeterSize(directVariant, parsedPin.mmSize)
+      ) {
+        return {
+          resolvedSlug: directVariant,
+          mmPin: parsedPin,
+          unresolvedVariantPin: false,
+        };
+      }
+      const baseResolved = await readers.resolveCompareTokenTarget(
+        parsedPin.baseSlug
+      );
+      const baseVariant = safeStringOrNull(
+        safeGetOwn(baseResolved, 'variantSlug')
+      );
+      return {
+        resolvedSlug:
+          baseVariant && !baseVariant.includes('@')
+            ? baseVariant
+            : parsedPin.baseSlug,
+        mmPin: parsedPin,
+        unresolvedVariantPin: false,
+      };
+    }
+    return {
+      resolvedSlug: parsedPin.baseSlug,
+      mmPin: parsedPin,
+      unresolvedVariantPin: false,
+    };
+  }
+
+  if (readers.resolveCompareTokenTarget) {
+    const resolved = await readers.resolveCompareTokenTarget(rawSlug);
+    const variantSlug = safeStringOrNull(safeGetOwn(resolved, 'variantSlug'));
+    if (variantSlug && !variantSlug.includes('@')) {
+      return {
+        resolvedSlug: variantSlug,
+        mmPin: null,
+        unresolvedVariantPin: false,
+      };
+    }
+    if (rawSlug.includes('@')) {
+      return {
+        resolvedSlug: rawSlug,
+        mmPin: null,
+        unresolvedVariantPin: true,
+      };
+    }
+    return {
+      resolvedSlug: rawSlug,
+      mmPin: null,
+      unresolvedVariantPin: false,
+    };
+  }
+
+  if (rawSlug.includes('@')) {
+    return {
+      resolvedSlug: rawSlug,
+      mmPin: null,
+      unresolvedVariantPin: true,
+    };
+  }
+
+  return {
+    resolvedSlug: rawSlug,
+    mmPin: null,
+    unresolvedVariantPin: false,
+  };
 }
 
 function computeMedianPrice(
@@ -4875,9 +5038,7 @@ function getPlausibleInStockMerchantOffers(offers: readonly MerchantOffer[]): {
   for (let i = 0; i < safeAll.length; i += 1) {
     const o = safeAll[i]!;
     try {
-      const effectiveObservedAt =
-        resolveOfferVerificationObservedAt(o, null) ??
-        safeStringOrNull(safeGetOwn(o, 'observed_at'));
+      const crawlObservedAt = resolveOfferCrawlObservedAt(o);
       if (
         !isOfferCurrent({
           availability: safeGetOwn(
@@ -4885,7 +5046,7 @@ function getPlausibleInStockMerchantOffers(offers: readonly MerchantOffer[]): {
             'availability'
           ) as MerchantOffer['availability'],
           platform: safeStringOrNull(safeGetOwn(o, 'platform')),
-          observed_at: effectiveObservedAt,
+          observed_at: crawlObservedAt,
         })
       ) {
         continue;
@@ -5049,8 +5210,21 @@ async function executeSearchVerifiedCatalog(
     });
   }
 
+  const rawQueryText =
+    typeof rawArgs.query === 'string' ? rawArgs.query.trim() : '';
+  const canUseSmartwatchMmFallback =
+    rawArgs.category === 'smartwatches' || rawArgs.category === 'all';
+  const mmFallback =
+    canUseSmartwatchMmFallback && rawQueryText.length > 0
+      ? extractMillimeterCaseSizeFallback(rawQueryText)
+      : null;
+  const mmScopePinSuffix = mmFallback
+    ? buildMillimeterScopePinSuffix(mmFallback.requiredMmSizes, rawQueryText)
+    : null;
+
   const limit = Math.min(rawArgs.limit, MAX_MCP_RESULT_ITEMS);
   const needsVerifiedPriceFilteringOrSorting =
+    mmFallback !== null ||
     rawArgs.minPriceVnd !== undefined ||
     rawArgs.maxPriceVnd !== undefined ||
     rawArgs.sort === 'price_asc' ||
@@ -5059,17 +5233,21 @@ async function executeSearchVerifiedCatalog(
     ? Math.min(MAX_SEARCH_PRICE_FILTER_CANDIDATES, Math.max(limit * 3, 24))
     : limit;
 
+  // Defer SQL min_price/max_price pre-filtering when millimeter variant scoping
+  // is active so mixed-size parent clusters (e.g. 40mm min_price 4.79M with
+  // 44mm offer 5.49M) are not excluded before variant offer scoping.
   const queryMasterProducts = (
     searchOverride: string | undefined,
-    limitOverride = candidateLimit
+    limitOverride = candidateLimit,
+    categoryOverride: string = rawArgs.category
   ) =>
     readers.getCachedMasterProducts({
-      categorySlug: rawArgs.category,
+      categorySlug: categoryOverride,
       brands: rawArgs.brand ? [rawArgs.brand] : undefined,
       ...(resolvedItemIds !== undefined ? { itemIds: resolvedItemIds } : {}),
       search: searchOverride,
-      minPrice: rawArgs.minPriceVnd,
-      maxPrice: rawArgs.maxPriceVnd,
+      minPrice: mmFallback ? undefined : rawArgs.minPriceVnd,
+      maxPrice: mmFallback ? undefined : rawArgs.maxPriceVnd,
       sort: rawArgs.sort,
       limit: limitOverride,
     });
@@ -5080,9 +5258,6 @@ async function executeSearchVerifiedCatalog(
     products,
     candidateLimit
   ).filter((p): p is MasterProduct => isPlainRecord(p));
-
-  const rawQueryText =
-    typeof rawArgs.query === 'string' ? rawArgs.query.trim() : '';
 
   if (
     boundedCandidates.length === 0 &&
@@ -5127,9 +5302,100 @@ async function executeSearchVerifiedCatalog(
     );
 
   let preloadedOffersList: MerchantOffer[][] | null = null;
-  if (boundedCandidates.length === 0 && rawQueryText.length > 0) {
-    const mmFallback = extractMillimeterCaseSizeFallback(rawQueryText);
-    if (mmFallback) {
+  let emitScopePinFlags: boolean[] | null = null;
+  if (mmFallback) {
+    const verifyMmCandidates = (
+      candidates: readonly MasterProduct[],
+      candidateOffers: readonly MerchantOffer[][]
+    ): Array<{
+      product: MasterProduct;
+      offers: MerchantOffer[];
+      emitScopePin: boolean;
+    }> => {
+      const verified: Array<{
+        product: MasterProduct;
+        offers: MerchantOffer[];
+        emitScopePin: boolean;
+      }> = [];
+      for (
+        let i = 0;
+        i < candidates.length && verified.length < candidateLimit;
+        i += 1
+      ) {
+        const candidate = candidates[i]!;
+        const offers = candidateOffers[i] ?? [];
+        if (getMasterProductCategorySlug(candidate) !== 'smartwatches') {
+          verified.push({
+            product: candidate,
+            offers,
+            emitScopePin: false,
+          });
+          continue;
+        }
+        const mmFilter = filterOffersForMillimeterFallback({
+          fullQuery: rawQueryText,
+          baseQuery: mmFallback.baseQuery,
+          requiredMmSizes: mmFallback.requiredMmSizes,
+          product: candidate,
+          offers,
+        });
+        if (!mmFilter.matches) continue;
+        if (mmFilter.requiresOfferVerification) {
+          const { plausibleInStockOffers } = getPlausibleInStockMerchantOffers(
+            mmFilter.scopedOffers
+          );
+          if (plausibleInStockOffers.length === 0) {
+            continue;
+          }
+        }
+        verified.push({
+          product: candidate,
+          offers: mmFilter.scopedOffers,
+          emitScopePin:
+            mmFilter.requiresOfferVerification && mmScopePinSuffix !== null,
+        });
+      }
+      return verified;
+    };
+
+    const seenCandidateIds = new Set<string>();
+    const seenCandidateSlugs = new Set<string>();
+    const markCandidateSeen = (p: MasterProduct): void => {
+      const pid = safeStringOrEmpty(safeGetOwn(p, 'id'));
+      const pslug = safeStringOrEmpty(safeGetOwn(p, 'slug')).toLowerCase();
+      if (pid) seenCandidateIds.add(pid);
+      if (pslug) seenCandidateSlugs.add(pslug);
+    };
+    const isCandidateSeen = (p: MasterProduct): boolean => {
+      const pid = safeStringOrEmpty(safeGetOwn(p, 'id'));
+      const pslug = safeStringOrEmpty(safeGetOwn(p, 'slug')).toLowerCase();
+      return (
+        (pid.length > 0 && seenCandidateIds.has(pid)) ||
+        (pslug.length > 0 && seenCandidateSlugs.has(pslug))
+      );
+    };
+
+    const verifiedPairs: Array<{
+      product: MasterProduct;
+      offers: MerchantOffer[];
+      emitScopePin: boolean;
+    }> = [];
+
+    if (boundedCandidates.length > 0) {
+      for (let i = 0; i < boundedCandidates.length; i += 1) {
+        markCandidateSeen(boundedCandidates[i]!);
+      }
+      const directOffers = await loadOffersForCandidates(boundedCandidates);
+      const directVerified = verifyMmCandidates(
+        boundedCandidates,
+        directOffers
+      );
+      for (let i = 0; i < directVerified.length; i += 1) {
+        verifiedPairs.push(directVerified[i]!);
+      }
+    }
+
+    if (verifiedPairs.length < candidateLimit) {
       const mmFetchLimit = Math.min(
         MAX_SEARCH_PRICE_FILTER_CANDIDATES,
         Math.max(candidateLimit, 10)
@@ -5143,12 +5409,13 @@ async function executeSearchVerifiedCatalog(
       for (let i = 0; i < baseVariants.length; i += 1) {
         const altProducts = await queryMasterProducts(
           baseVariants[i],
-          mmFetchLimit
+          mmFetchLimit,
+          'smartwatches'
         );
-        const found = denseArrayElements<unknown>(
-          altProducts,
-          mmFetchLimit
-        ).filter((p): p is MasterProduct => isPlainRecord(p));
+        const found = denseArrayElements<unknown>(altProducts, mmFetchLimit)
+          .filter((p): p is MasterProduct => isPlainRecord(p))
+          .filter((p) => getMasterProductCategorySlug(p) === 'smartwatches')
+          .filter((p) => !isCandidateSeen(p));
         if (found.length > 0) {
           baseCandidates =
             rawArgs.sort === 'default' && found.length > 1
@@ -5159,38 +5426,23 @@ async function executeSearchVerifiedCatalog(
       }
       if (baseCandidates.length > 0) {
         const candidateOffers = await loadOffersForCandidates(baseCandidates);
-        const verifiedPairs: Array<{
-          product: MasterProduct;
-          offers: MerchantOffer[];
-        }> = [];
+        const baseVerified = verifyMmCandidates(
+          baseCandidates,
+          candidateOffers
+        );
         for (
           let i = 0;
-          i < baseCandidates.length && verifiedPairs.length < candidateLimit;
+          i < baseVerified.length && verifiedPairs.length < candidateLimit;
           i += 1
         ) {
-          const candidate = baseCandidates[i]!;
-          const offers = candidateOffers[i] ?? [];
-          const { plausibleInStockOffers } =
-            getPlausibleInStockMerchantOffers(offers);
-          const mmFilter = filterOffersForMillimeterFallback({
-            fullQuery: rawQueryText,
-            baseQuery: mmFallback.baseQuery,
-            requiredMmSizes: mmFallback.requiredMmSizes,
-            product: candidate,
-            offers,
-            plausibleOffers: plausibleInStockOffers,
-          });
-          if (mmFilter.matches) {
-            verifiedPairs.push({
-              product: candidate,
-              offers: mmFilter.scopedOffers,
-            });
-          }
+          verifiedPairs.push(baseVerified[i]!);
         }
-        boundedCandidates = verifiedPairs.map((pair) => pair.product);
-        preloadedOffersList = verifiedPairs.map((pair) => pair.offers);
       }
     }
+
+    boundedCandidates = verifiedPairs.map((pair) => pair.product);
+    preloadedOffersList = verifiedPairs.map((pair) => pair.offers);
+    emitScopePinFlags = verifiedPairs.map((pair) => pair.emitScopePin);
   }
 
   const offersList =
@@ -5255,9 +5507,17 @@ async function executeSearchVerifiedCatalog(
           (freshnessSource === 'product_updated_at' ? observedAt : null);
         const itemFreshnessSource =
           newestItemOfferIso !== null ? 'offer_verification' : freshnessSource;
+        const baseSlug = sanitizeMcpPublicText(safeGetOwn(scoped, 'slug'), 120);
+        const emittedSlug =
+          emitScopePinFlags?.[idx] === true &&
+          mmScopePinSuffix &&
+          baseSlug.length > 0 &&
+          !baseSlug.includes('@')
+            ? sanitizeMcpPublicText(`${baseSlug}@${mmScopePinSuffix}`, 185)
+            : baseSlug;
 
         return {
-          slug: sanitizeMcpPublicText(safeGetOwn(scoped, 'slug'), 120),
+          slug: emittedSlug,
           name: sanitizeMcpPublicText(safeGetOwn(scoped, 'name'), 240),
           display_name: sanitizeMcpDisplayName(scoped, locale, category),
           brand: sanitizeMcpPublicText(safeGetOwn(scoped, 'brand'), 80),
@@ -5356,15 +5616,12 @@ async function executeGetStoreOffersAndPriceTruth(
   const snapshotAt = safeNowIso(readers);
   const limit = Math.min(rawArgs.limit, MAX_MCP_RESULT_ITEMS);
 
-  let resolvedSlug = rawArgs.slug;
-  if (readers.resolveCompareTokenTarget) {
-    const resolved = await readers.resolveCompareTokenTarget(rawArgs.slug);
-    const variantSlug = safeStringOrNull(safeGetOwn(resolved, 'variantSlug'));
-    if (variantSlug) resolvedSlug = variantSlug;
-  }
+  const { resolvedSlug, mmPin, unresolvedVariantPin } =
+    await resolveSlugWithOptionalMillimeterPin(rawArgs.slug, readers);
 
-  const rawStoredProduct =
-    await readers.getCachedMasterProductBySlug(resolvedSlug);
+  const rawStoredProduct = unresolvedVariantPin
+    ? null
+    : await readers.getCachedMasterProductBySlug(resolvedSlug);
   const storedProduct = isPlainRecord(rawStoredProduct)
     ? (rawStoredProduct as unknown as MasterProduct)
     : null;
@@ -5388,9 +5645,30 @@ async function executeGetStoreOffersAndPriceTruth(
     readers.getCachedMasterProductOffers(productId),
     readers.getCachedMasterProductReviews(productId),
   ]);
-  const rawOffers = denseArrayElements<unknown>(fetchedOffers).filter(
+  const unscopedRawOffers = denseArrayElements<unknown>(fetchedOffers).filter(
     (o): o is MerchantOffer => isPlainRecord(o)
   );
+  let rawOffers = unscopedRawOffers;
+  if (mmPin) {
+    const mmScoped = scopeOffersByMillimeterPin({
+      product,
+      offers: unscopedRawOffers,
+      pin: mmPin,
+    });
+    if (!mmScoped.matches) {
+      return buildToolCallResult(
+        {
+          ok: false,
+          error: 'Product not found in Rate.vn verified catalog',
+          requested_slug: rawArgs.slug,
+          canonical_citation_url: CANONICAL_RATE_ORIGIN,
+          observed_at: snapshotAt,
+        },
+        true
+      );
+    }
+    rawOffers = mmScoped.scopedOffers;
+  }
   const rawReviews = denseArrayElements<unknown>(fetchedReviews).filter(
     (r): r is ReviewItem => isPlainRecord(r)
   );
@@ -5412,30 +5690,50 @@ async function executeGetStoreOffersAndPriceTruth(
     excludedBaitCount,
   } = getPlausibleInStockMerchantOffers(rawOffers);
 
-  const plausibleOfferIdSet = new Set<string>();
-  for (const offer of plausibleInStockOffers) {
-    const offerId = safeStringOrEmpty(safeGetOwn(offer, 'id'));
-    if (offerId) {
-      plausibleOfferIdSet.add(offerId);
-      const normalized = normalizeOfferId(offerId);
-      if (normalized) plausibleOfferIdSet.add(normalized);
-    }
-  }
+  const productCurrency = resolveListingPriceCurrency({
+    categorySlug: category,
+    master: product,
+    offers: plausibleInStockOffers,
+  });
 
-  const {
-    byOfferId: latestPointIsoByOfferId,
-    latestPlausiblePriceIso: latestGlobalPriceIso,
-  } = collectLatestOfferHistoryTimestamps(
-    safeGetOwn(priceHistory, 'points'),
-    plausibleOfferIdSet
+  const latestPointIsoByOfferId = collectLatestOfferHistoryTimestamps(
+    safeGetOwn(priceHistory, 'points')
   );
 
+  let latestGlobalPriceIso: string | null = null;
   let latestGlobalOfferCrawlIso: string | null = null;
+  const allPlausiblePrices: number[] = [];
   for (let i = 0; i < plausibleInStockOffers.length; i += 1) {
-    const crawlIso = resolveOfferVerificationObservedAt(
-      plausibleInStockOffers[i],
-      null
+    const o = plausibleInStockOffers[i]!;
+    const offerCur = normalizePriceCurrency(
+      safeStringOrNull(safeGetOwn(o, 'currency')) ?? productCurrency
     );
+    const p = sanitizeCurrencyPriceValue(
+      parseFiniteDecimalInput(safeGetOwn(o, 'price_current')),
+      offerCur
+    );
+    const validPrice =
+      Number.isFinite(p) && p > 0 && p <= MAX_VALID_VND_PRICE
+        ? normalizeFiniteNumber(p)
+        : null;
+    if (validPrice !== null) {
+      allPlausiblePrices.push(validPrice);
+    }
+    const offerId = safeStringOrEmpty(safeGetOwn(o, 'id'));
+    const normOfferId = normalizeOfferId(offerId);
+    const matchedHistIso = lookupOfferHistoryIsoForPrice(
+      latestPointIsoByOfferId,
+      offerId,
+      normOfferId,
+      validPrice
+    );
+    if (
+      matchedHistIso &&
+      (!latestGlobalPriceIso || matchedHistIso > latestGlobalPriceIso)
+    ) {
+      latestGlobalPriceIso = matchedHistIso;
+    }
+    const crawlIso = resolveOfferVerificationObservedAt(o, null);
     if (
       crawlIso &&
       (!latestGlobalOfferCrawlIso || crawlIso > latestGlobalOfferCrawlIso)
@@ -5454,9 +5752,7 @@ async function executeGetStoreOffersAndPriceTruth(
 
   const { observedAt: productObservedAt, freshnessSource } =
     resolveProductObservedAt(product, snapshotAt);
-  const productPriceObservedAt =
-    newestPlausibleOfferIso ??
-    (freshnessSource === 'product_updated_at' ? productObservedAt : null);
+  const productPriceObservedAt = newestPlausibleOfferIso;
   const effectiveFreshnessSource =
     newestPlausibleOfferIso !== null
       ? latestGlobalOfferCrawlIso &&
@@ -5466,24 +5762,6 @@ async function executeGetStoreOffersAndPriceTruth(
         : 'price_history'
       : freshnessSource;
 
-  const productCurrency = resolveListingPriceCurrency({
-    categorySlug: category,
-    master: product,
-    offers: plausibleInStockOffers,
-  });
-  const allPlausiblePrices: number[] = [];
-  for (let i = 0; i < plausibleInStockOffers.length; i += 1) {
-    const o = plausibleInStockOffers[i]!;
-    const offerCur =
-      safeStringOrNull(safeGetOwn(o, 'currency')) ?? productCurrency;
-    const p = sanitizeCurrencyPriceValue(
-      parseFiniteDecimalInput(safeGetOwn(o, 'price_current')),
-      offerCur
-    );
-    if (Number.isFinite(p) && p > 0 && p <= MAX_VALID_VND_PRICE) {
-      allPlausiblePrices.push(normalizeFiniteNumber(p));
-    }
-  }
   const verifiedMinPrice = safeMinNumber(allPlausiblePrices);
   const verifiedMaxPrice = safeMaxNumber(allPlausiblePrices);
   const verifiedMedianPrice = computeMedianPrice(
@@ -5552,10 +5830,12 @@ async function executeGetStoreOffersAndPriceTruth(
     const offerAnalysis = isPlainRecord(rawOfferAnalysis)
       ? rawOfferAnalysis
       : null;
-    const offerHistoryIso =
-      latestPointIsoByOfferId.get(pubOfferId) ??
-      (normOfferId ? latestPointIsoByOfferId.get(normOfferId) : undefined) ??
-      null;
+    const offerHistoryIso = lookupOfferHistoryIsoForPrice(
+      latestPointIsoByOfferId,
+      pubOfferId,
+      normOfferId,
+      currentPrice
+    );
     const offerObservedAt = resolveOfferVerificationObservedAt(
       rawOffer,
       offerHistoryIso
@@ -5703,18 +5983,74 @@ async function executeCompareDevicesByUseCase(
 
   const rawResolved = await Promise.all(
     rawArgs.slugs.map(async (requested) => {
-      const target = await resolveToken(requested);
-      return { requested, target };
+      const mmPin = requested.includes('@')
+        ? parseMillimeterScopePin(requested)
+        : null;
+      if (mmPin) {
+        const directTarget = await resolveToken(requested);
+        const directVariantSlug = safeStringOrNull(
+          safeGetOwn(directTarget, 'variantSlug')
+        );
+        if (
+          directVariantSlug &&
+          !directVariantSlug.includes('@') &&
+          slugCarriesMillimeterSize(directVariantSlug, mmPin.mmSize)
+        ) {
+          return {
+            requested,
+            target: {
+              variantSlug: directVariantSlug,
+              itemId: safeStringOrNull(safeGetOwn(directTarget, 'itemId')),
+            },
+            mmPin,
+          };
+        }
+        const baseTarget = await resolveToken(mmPin.baseSlug);
+        const baseVariantSlug =
+          safeStringOrNull(safeGetOwn(baseTarget, 'variantSlug')) ??
+          (baseTarget === null ? mmPin.baseSlug : null);
+        return {
+          requested,
+          target: {
+            variantSlug:
+              baseVariantSlug && !baseVariantSlug.includes('@')
+                ? baseVariantSlug
+                : null,
+            itemId: safeStringOrNull(safeGetOwn(baseTarget, 'itemId')),
+          },
+          mmPin,
+        };
+      }
+      const directTarget = await resolveToken(requested);
+      const directVariantSlug = safeStringOrNull(
+        safeGetOwn(directTarget, 'variantSlug')
+      );
+      if (directVariantSlug && !directVariantSlug.includes('@')) {
+        return {
+          requested,
+          target: {
+            variantSlug: directVariantSlug,
+            itemId: safeStringOrNull(safeGetOwn(directTarget, 'itemId')),
+          },
+          mmPin: null as MillimeterScopePin | null,
+        };
+      }
+      return {
+        requested,
+        target: { variantSlug: null as string | null, itemId: null },
+        mmPin: null as MillimeterScopePin | null,
+      };
     })
   );
 
   const seenItems = new Set<string>();
   const seenVariantSlugs = new Set<string>();
-  const resolvedEntries = rawResolved.map(({ requested, target }) => {
+  const resolvedEntries = rawResolved.map(({ requested, target, mmPin }) => {
     if (!target.variantSlug) {
       return {
         requested,
         variantSlug: null as string | null,
+        mmPin,
         deduplicated: false,
       };
     }
@@ -5726,6 +6062,7 @@ async function executeCompareDevicesByUseCase(
       return {
         requested,
         variantSlug: target.variantSlug,
+        mmPin,
         deduplicated: true,
       };
     }
@@ -5734,6 +6071,7 @@ async function executeCompareDevicesByUseCase(
     return {
       requested,
       variantSlug: target.variantSlug,
+      mmPin,
       deduplicated: false,
     };
   });
@@ -5741,17 +6079,30 @@ async function executeCompareDevicesByUseCase(
   const deduplicatedSlugs = resolvedEntries
     .filter((entry) => entry.deduplicated)
     .map((entry) => entry.requested);
-  const comparedSlugs = resolvedEntries
-    .filter(
-      (
-        entry
-      ): entry is {
-        requested: string;
-        variantSlug: string;
-        deduplicated: false;
-      } => !entry.deduplicated && entry.variantSlug !== null
-    )
-    .map((entry) => entry.variantSlug);
+  const activeEntries = resolvedEntries.filter(
+    (
+      entry
+    ): entry is {
+      requested: string;
+      variantSlug: string;
+      mmPin: MillimeterScopePin | null;
+      deduplicated: false;
+    } => !entry.deduplicated && entry.variantSlug !== null
+  );
+  const mmPinByVariantSlug = new Map<
+    string,
+    { mmPin: MillimeterScopePin; requested: string }
+  >();
+  for (let i = 0; i < activeEntries.length; i += 1) {
+    const entry = activeEntries[i]!;
+    if (entry.mmPin) {
+      mmPinByVariantSlug.set(entry.variantSlug.toLowerCase(), {
+        mmPin: entry.mmPin,
+        requested: entry.requested,
+      });
+    }
+  }
+  const comparedSlugs = activeEntries.map((entry) => entry.variantSlug);
 
   const [rawComparedProducts, rawFilteredReviewCounts] = await Promise.all([
     comparedSlugs.length >= 2
@@ -5842,19 +6193,75 @@ async function executeCompareDevicesByUseCase(
     })
   );
 
-  const scoredEntries = comparedProducts.map((stored, idx) => {
-    const scoped = applyCategorySpecTemplate(lockedCategory, stored);
-    const scored = scoreMasterProductForLeaderboard(
-      scoped,
-      'combined',
-      filteredReviewCounts
+  const scopedCompareInputs: Array<{
+    stored: MasterProduct;
+    rawOffers: MerchantOffer[];
+    mmPin: MillimeterScopePin | null;
+  }> = [];
+  for (let idx = 0; idx < comparedProducts.length; idx += 1) {
+    const stored = comparedProducts[idx]!;
+    const slugLower = safeStringOrEmpty(
+      safeGetOwn(stored, 'slug')
+    ).toLowerCase();
+    const pinEntry = mmPinByVariantSlug.get(slugLower);
+    const unscopedOffers = offersList[idx] ?? [];
+    if (!pinEntry) {
+      scopedCompareInputs.push({
+        stored,
+        rawOffers: unscopedOffers,
+        mmPin: null,
+      });
+      continue;
+    }
+    const mmScoped = scopeOffersByMillimeterPin({
+      product: stored,
+      offers: unscopedOffers,
+      pin: pinEntry.mmPin,
+    });
+    if (!mmScoped.matches) {
+      notFoundSlugs.push(pinEntry.requested);
+      continue;
+    }
+    scopedCompareInputs.push({
+      stored,
+      rawOffers: mmScoped.scopedOffers,
+      mmPin: pinEntry.mmPin,
+    });
+  }
+
+  if (scopedCompareInputs.length < 2) {
+    return buildToolCallResult(
+      {
+        ok: false,
+        error:
+          'At least 2 distinct published products in the same category are required for side-by-side comparison.',
+        requested_slugs: rawArgs.slugs,
+        deduplicated_slugs: deduplicatedSlugs,
+        excluded_cross_category_slugs: excludedCrossCategorySlugs,
+        not_found_slugs: notFoundSlugs,
+        canonical_citation_url: buildCanonicalRateUrl('/compare'),
+        observed_at: snapshotAt,
+      },
+      true
     );
-    return {
-      scoped,
-      scored,
-      rawOffers: offersList[idx] ?? [],
-    };
-  });
+  }
+
+  const scoredEntries = scopedCompareInputs.map(
+    ({ stored, rawOffers, mmPin }) => {
+      const scoped = applyCategorySpecTemplate(lockedCategory, stored);
+      const scored = scoreMasterProductForLeaderboard(
+        scoped,
+        'combined',
+        filteredReviewCounts
+      );
+      return {
+        scoped,
+        scored,
+        rawOffers,
+        mmPin,
+      };
+    }
+  );
 
   // Only criteria where every compared model meets CRITERION_RANK_WRITERS (>= 5) participate.
   const sharedCriteria: RatingCriterionKey[] = categoryKeys.filter((key) =>
@@ -5911,7 +6318,7 @@ async function executeCompareDevicesByUseCase(
     }
   }
 
-  const devices = scoredEntries.map(({ scoped, scored, rawOffers }) => {
+  const devices = scoredEntries.map(({ scoped, scored, rawOffers, mmPin }) => {
     const {
       inStockOffers,
       plausibleInStockOffers,
@@ -5984,8 +6391,22 @@ async function executeCompareDevicesByUseCase(
     const deviceFreshnessSource =
       newestDeviceOfferIso !== null ? 'offer_verification' : freshnessSource;
 
+    const baseDeviceSlug = sanitizeMcpPublicText(scoped.slug, 120);
+    const omitRedundantSizePin =
+      mmPin !== null &&
+      !mmPin.cellular &&
+      !mmPin.excludeCellular &&
+      slugCarriesMillimeterSize(baseDeviceSlug, mmPin.mmSize);
+    const emittedDeviceSlug =
+      mmPin &&
+      !omitRedundantSizePin &&
+      baseDeviceSlug &&
+      !baseDeviceSlug.includes('@')
+        ? sanitizeMcpPublicText(`${baseDeviceSlug}@${mmPin.pin}`, 185)
+        : baseDeviceSlug;
+
     return {
-      slug: sanitizeMcpPublicText(scoped.slug, 120),
+      slug: emittedDeviceSlug,
       name: sanitizeMcpPublicText(scoped.name, 240),
       display_name: sanitizeMcpDisplayName(scoped, locale, lockedCategory),
       brand: sanitizeMcpPublicText(scoped.brand, 80),
@@ -6033,8 +6454,10 @@ async function executeCompareDevicesByUseCase(
     return priceA - priceB;
   });
 
-  const compareSlugsParam = devices
-    .map((d) => encodeURIComponent(d.slug))
+  const compareSlugsParam = scoredEntries
+    .map(({ scoped }) =>
+      encodeURIComponent(sanitizeMcpPublicText(scoped.slug, 120))
+    )
     .join(',');
   const compareCitationUrl = buildCanonicalRateUrl(
     `/compare?cat=${lockedCategory}&slugs=${compareSlugsParam}`
@@ -6217,23 +6640,20 @@ async function executeAuditListingUrl(
         )
       : null;
 
-  const { byOfferId: latestAuditPointIsoByOfferId } =
-    collectLatestOfferHistoryTimestamps(
-      safeGetOwn(inspection.priceHistory, 'points')
-    );
+  const latestAuditPointIsoByOfferId = collectLatestOfferHistoryTimestamps(
+    safeGetOwn(inspection.priceHistory, 'points')
+  );
 
   const matchedOfferId = matchedOfferPublic
     ? safeStringOrEmpty(matchedOfferPublic.id)
     : '';
   const matchedOfferNormId = normalizeOfferId(matchedOfferId);
-  const matchedOfferHistoryIso =
-    (matchedOfferId
-      ? latestAuditPointIsoByOfferId.get(matchedOfferId)
-      : undefined) ??
-    (matchedOfferNormId
-      ? latestAuditPointIsoByOfferId.get(matchedOfferNormId)
-      : undefined) ??
-    null;
+  const matchedOfferHistoryIso = lookupOfferHistoryIsoForPrice(
+    latestAuditPointIsoByOfferId,
+    matchedOfferId,
+    matchedOfferNormId,
+    matchedOfferPriceCurrent
+  );
   const matchedOfferRawObservedAt = matchedOfferPublic
     ? resolveOfferVerificationObservedAt(
         matchedOfferPublic,
@@ -6246,9 +6666,7 @@ async function executeAuditListingUrl(
     isOfferCurrent({
       availability: matchedOfferPublic.availability,
       platform: matchedOfferPublic.platform,
-      observed_at:
-        matchedOfferRawObservedAt ??
-        safeStringOrNull(safeGetOwn(matchedOfferPublic, 'observed_at')),
+      observed_at: resolveOfferCrawlObservedAt(matchedOfferPublic),
     });
   const matchedOfferObservedAt = matchedOfferIsCurrent
     ? matchedOfferRawObservedAt
@@ -6268,10 +6686,16 @@ async function executeAuditListingUrl(
       );
       const pubId = safeStringOrEmpty(pub.id);
       const pubNormId = normalizeOfferId(pubId);
-      const offerHistoryIso =
-        (pubId ? latestAuditPointIsoByOfferId.get(pubId) : undefined) ??
-        (pubNormId ? latestAuditPointIsoByOfferId.get(pubNormId) : undefined) ??
-        null;
+      const competingPriceVnd = sanitizeCurrencyPriceValue(
+        parseFiniteDecimalInput(pub.price_current),
+        offerCurrency
+      );
+      const offerHistoryIso = lookupOfferHistoryIsoForPrice(
+        latestAuditPointIsoByOfferId,
+        pubId,
+        pubNormId,
+        competingPriceVnd
+      );
       const offerObservedAt = resolveOfferVerificationObservedAt(
         pub,
         offerHistoryIso
@@ -6284,10 +6708,7 @@ async function executeAuditListingUrl(
         ).toLowerCase(),
         title: sanitizeMcpPublicText(pub.title, 240),
         currency: offerCurrency,
-        price_current_vnd: sanitizeCurrencyPriceValue(
-          parseFiniteDecimalInput(pub.price_current),
-          offerCurrency
-        ),
+        price_current_vnd: competingPriceVnd,
         merchant_name: sanitizeMcpPublicText(pub.merchant?.name, 160),
         is_official_mall: Boolean(pub.merchant?.is_official),
         merchant_risk_score: pub.merchant?.risk_score ?? null,
@@ -6305,6 +6726,7 @@ async function executeAuditListingUrl(
     const scoped = applyCategorySpecTemplate(cat, s);
     const { observedAt, freshnessSource: suggestionFreshnessSource } =
       resolveProductObservedAt(scoped, snapshotAt);
+
     return {
       slug: sanitizeMcpPublicText(scoped.slug, 120),
       name: sanitizeMcpPublicText(scoped.name, 240),
@@ -6594,6 +7016,15 @@ async function executeGetGenuineDeals(
   });
 }
 
+function stripComboCitationSlugPin(rawItem: string): string {
+  const trimmed = rawItem.trim();
+  if (!trimmed) return '';
+  if (!trimmed.includes('@')) return trimmed;
+  const mmPin = parseMillimeterScopePin(trimmed);
+  if (mmPin) return mmPin.baseSlug.trim();
+  return splitComparePinToken(trimmed, true).slug.trim();
+}
+
 function buildComboCartCitationUrl(params: {
   items: readonly string[];
   officialOnly: boolean;
@@ -6601,7 +7032,19 @@ function buildComboCartCitationUrl(params: {
   maxStores: number;
   shippingVndPerOrder: number;
 }): string {
-  const encodedItems = params.items.map((s) => encodeURIComponent(s)).join(',');
+  const cleanedItems: string[] = [];
+  const seenLower = new Set<string>();
+  for (let i = 0; i < params.items.length; i += 1) {
+    const raw = params.items[i];
+    if (typeof raw !== 'string') continue;
+    const base = stripComboCitationSlugPin(raw);
+    if (!base) continue;
+    const lower = base.toLowerCase();
+    if (seenLower.has(lower)) continue;
+    seenLower.add(lower);
+    cleanedItems.push(base);
+  }
+  const encodedItems = cleanedItems.map((s) => encodeURIComponent(s)).join(',');
   const qs = new URLSearchParams();
   if (params.officialOnly) qs.set('officialOnly', '1');
   if (params.minTrust !== COMBO_CART_DEFAULT_MIN_TRUST) {
@@ -6614,6 +7057,11 @@ function buildComboCartCitationUrl(params: {
     qs.set('shippingVnd', String(params.shippingVndPerOrder));
   }
   const suffix = qs.toString();
+  if (!encodedItems) {
+    return buildCanonicalRateUrl(
+      suffix ? `/watchlist?${suffix}` : '/watchlist'
+    );
+  }
   return buildCanonicalRateUrl(
     `/watchlist?items=${encodedItems}${suffix ? `&${suffix}` : ''}`
   );
@@ -6672,9 +7120,25 @@ function formatMcpMerchantBadge(
   };
 }
 
+function lookupComboAllocationObservedAt(
+  alloc: Record<string, unknown>,
+  offerObservedAtByAllocationKey?: Record<string, string | null>
+): string | null {
+  if (!offerObservedAtByAllocationKey) return null;
+  const itemSlug = safeStringOrEmpty(
+    safeGetOwn(alloc, 'itemSlug')
+  ).toLowerCase();
+  const offerId = safeStringOrEmpty(safeGetOwn(alloc, 'offerId'));
+  if (!itemSlug || !offerId) return null;
+  return resolveValidIsoTimestamp(
+    safeGetOwn(offerObservedAtByAllocationKey, `${itemSlug}::${offerId}`)
+  );
+}
+
 function formatMcpComboPlan(
   plan: ComboCartApiPlan | null,
-  fallbackCitationUrl: string
+  fallbackCitationUrl: string,
+  offerObservedAtByAllocationKey?: Record<string, string | null>
 ) {
   if (!isPlainRecord(plan)) return null;
   const allocations = denseArrayElements<unknown>(
@@ -6700,8 +7164,12 @@ function formatMcpComboPlan(
     ),
     allocations: allocations.map((alloc) => {
       const allocMerchantId = safeStringOrNull(safeGetOwn(alloc, 'merchantId'));
+      const allocObservedAt = lookupComboAllocationObservedAt(
+        alloc,
+        offerObservedAtByAllocationKey
+      );
       return {
-        item_slug: sanitizeMcpPublicText(safeGetOwn(alloc, 'itemSlug'), 160),
+        item_slug: sanitizeMcpPublicText(safeGetOwn(alloc, 'itemSlug'), 185),
         item_name: sanitizeMcpPublicText(safeGetOwn(alloc, 'itemName'), 240),
         display_name: sanitizeMcpPublicText(
           safeGetOwn(alloc, 'display_name'),
@@ -6733,6 +7201,8 @@ function formatMcpComboPlan(
           allocMerchantId,
           fallbackCitationUrl
         ),
+        observed_at: allocObservedAt,
+        price_observed_at: allocObservedAt,
       };
     }),
     store_groups: storeGroups.map((group) => {
@@ -6774,21 +7244,35 @@ function formatMcpComboPlan(
           safeGetOwn(group, 'trustBadge') as ComboCartApiMerchantBadge,
           fallbackCitationUrl
         ),
-        items: groupItems.map((alloc) => ({
-          item_slug: sanitizeMcpPublicText(safeGetOwn(alloc, 'itemSlug'), 160),
-          item_name: sanitizeMcpPublicText(safeGetOwn(alloc, 'itemName'), 240),
-          display_name: sanitizeMcpPublicText(
-            safeGetOwn(alloc, 'display_name'),
-            240
-          ),
-          offer_id: sanitizeMcpPublicText(safeGetOwn(alloc, 'offerId'), 128),
-          offer_title: sanitizeMcpPublicText(
-            safeGetOwn(alloc, 'offerTitle'),
-            280
-          ),
-          offer_url: sanitizeExternalOfferUrl(safeGetOwn(alloc, 'offerUrl')),
-          price_vnd: toSafeFiniteNumberOrNull(safeGetOwn(alloc, 'priceVnd')),
-        })),
+        items: groupItems.map((alloc) => {
+          const itemAllocObservedAt = lookupComboAllocationObservedAt(
+            alloc,
+            offerObservedAtByAllocationKey
+          );
+          return {
+            item_slug: sanitizeMcpPublicText(
+              safeGetOwn(alloc, 'itemSlug'),
+              185
+            ),
+            item_name: sanitizeMcpPublicText(
+              safeGetOwn(alloc, 'itemName'),
+              240
+            ),
+            display_name: sanitizeMcpPublicText(
+              safeGetOwn(alloc, 'display_name'),
+              240
+            ),
+            offer_id: sanitizeMcpPublicText(safeGetOwn(alloc, 'offerId'), 128),
+            offer_title: sanitizeMcpPublicText(
+              safeGetOwn(alloc, 'offerTitle'),
+              280
+            ),
+            offer_url: sanitizeExternalOfferUrl(safeGetOwn(alloc, 'offerUrl')),
+            price_vnd: toSafeFiniteNumberOrNull(safeGetOwn(alloc, 'priceVnd')),
+            observed_at: itemAllocObservedAt,
+            price_observed_at: itemAllocObservedAt,
+          };
+        }),
       };
     }),
   };
@@ -6854,18 +7338,55 @@ async function executeOptimizeComboCart(
     );
   }
 
-  const { data, masterUpdatedAtById } = result;
+  const {
+    data,
+    masterUpdatedAtById,
+    offerObservedAtByAllocationKey,
+    itemOfferPriceObservedAtBySlug,
+  } = result;
+  const safeDataItems = denseArrayElements<(typeof data.items)[number]>(
+    data.items
+  );
+  const citationItems =
+    safeDataItems.length > 0
+      ? safeDataItems.map(
+          (item) => item.resolvedSlug ?? item.itemSlug ?? item.requestedSlug
+        )
+      : data.query.items;
   const canonicalCitationUrl = buildComboCartCitationUrl({
-    items: data.query.items,
+    items: citationItems,
     officialOnly: data.query.officialOnly,
     minTrust: data.query.minTrust,
     maxStores: data.query.maxStores,
     shippingVndPerOrder: data.query.shippingVnd,
   });
 
-  const safeDataItems = denseArrayElements<(typeof data.items)[number]>(
-    data.items
+  const formattedSingleStoreBest = formatMcpComboPlan(
+    data.singleStoreBest,
+    canonicalCitationUrl,
+    offerObservedAtByAllocationKey
   );
+  const formattedMultiStoreOptimal = formatMcpComboPlan(
+    data.multiStoreOptimal,
+    canonicalCitationUrl,
+    offerObservedAtByAllocationKey
+  );
+
+  const selectedAllocIsoBySlug = new Map<string, string>();
+  for (const plan of [formattedMultiStoreOptimal, formattedSingleStoreBest]) {
+    if (!plan) continue;
+    for (let i = 0; i < plan.allocations.length; i += 1) {
+      const alloc = plan.allocations[i]!;
+      const iso = alloc.price_observed_at;
+      const slugKey = alloc.item_slug.toLowerCase();
+      if (!iso || !slugKey) continue;
+      const prev = selectedAllocIsoBySlug.get(slugKey);
+      if (!prev || iso > prev) {
+        selectedAllocIsoBySlug.set(slugKey, iso);
+      }
+    }
+  }
+
   const items = safeDataItems.map((item) => {
     const rawUpdated = item.masterProductId
       ? safeGetOwn(masterUpdatedAtById, item.masterProductId)
@@ -6874,11 +7395,23 @@ async function executeOptimizeComboCart(
       rawUpdated ? { updated_at: rawUpdated } : null,
       snapshotAt
     );
+    const slugKey = item.requestedSlug.toLowerCase();
+    const itemOfferRaw = resolveNewestFreshnessIso([
+      selectedAllocIsoBySlug.get(slugKey),
+      safeGetOwn(itemOfferPriceObservedAtBySlug, slugKey),
+    ]);
+    const itemOfferIso =
+      itemOfferRaw !== DATA_FRESHNESS_UNKNOWN ? itemOfferRaw : null;
+    const itemPriceObservedAt =
+      itemOfferIso ??
+      (freshnessSource === 'product_updated_at' ? observedAt : null);
+    const itemFreshnessSource =
+      itemOfferIso !== null ? 'offer_verification' : freshnessSource;
     const itemCitation = item.productHref
       ? buildCanonicalRateUrl(item.productHref)
       : canonicalCitationUrl;
     return {
-      requested_slug: sanitizeMcpPublicText(item.requestedSlug, 160),
+      requested_slug: sanitizeMcpPublicText(item.requestedSlug, 185),
       resolved_slug: item.resolvedSlug
         ? sanitizeMcpPublicText(item.resolvedSlug, 160)
         : null,
@@ -6896,20 +7429,45 @@ async function executeOptimizeComboCart(
       deal_radar: item.dealRadar,
       canonical_citation_url: itemCitation,
       observed_at: observedAt,
-      price_observed_at:
-        freshnessSource === 'product_updated_at' ? observedAt : null,
-      freshness_source: freshnessSource,
+      price_observed_at: itemPriceObservedAt,
+      freshness_source: itemFreshnessSource,
     };
   });
 
   const displayNameBySlug = new Map(
     safeDataItems.map((item) => [item.requestedSlug, item.display_name])
   );
-  const newestComboPriceRaw = resolveNewestFreshnessIso(
-    items.map((item) => item.price_observed_at)
-  );
+  const newestSelectedComboOfferRaw = resolveNewestFreshnessIso([
+    ...(formattedMultiStoreOptimal?.allocations ?? []).map(
+      (a) => a.price_observed_at
+    ),
+    ...(formattedSingleStoreBest?.allocations ?? []).map(
+      (a) => a.price_observed_at
+    ),
+    ...items
+      .filter((item) => item.freshness_source === 'offer_verification')
+      .map((item) => item.price_observed_at),
+  ]);
+  const newestSelectedComboOfferIso =
+    newestSelectedComboOfferRaw !== DATA_FRESHNESS_UNKNOWN
+      ? newestSelectedComboOfferRaw
+      : null;
+  const allComboItemsHavePriceTimestamp =
+    items.length > 0 && items.every((item) => item.price_observed_at !== null);
+  const newestComboProductRaw = allComboItemsHavePriceTimestamp
+    ? resolveNewestFreshnessIso(items.map((item) => item.price_observed_at))
+    : DATA_FRESHNESS_UNKNOWN;
   const comboPriceObservedAt =
-    newestComboPriceRaw !== DATA_FRESHNESS_UNKNOWN ? newestComboPriceRaw : null;
+    newestSelectedComboOfferIso ??
+    (newestComboProductRaw !== DATA_FRESHNESS_UNKNOWN
+      ? newestComboProductRaw
+      : null);
+  const comboFreshnessSource =
+    newestSelectedComboOfferIso !== null
+      ? 'offer_verification'
+      : comboPriceObservedAt !== null
+        ? 'product_updated_at'
+        : 'cache_snapshot';
 
   return buildToolCallResult({
     ok: true,
@@ -6925,19 +7483,12 @@ async function executeOptimizeComboCart(
     canonical_citation_url: canonicalCitationUrl,
     observed_at: snapshotAt,
     price_observed_at: comboPriceObservedAt,
-    freshness_source:
-      comboPriceObservedAt !== null ? 'product_updated_at' : 'cache_snapshot',
+    freshness_source: comboFreshnessSource,
     items,
     missing_slugs: data.missingSlugs,
     uncovered_slugs: data.uncoveredSlugs,
-    single_store_best: formatMcpComboPlan(
-      data.singleStoreBest,
-      canonicalCitationUrl
-    ),
-    multi_store_optimal: formatMcpComboPlan(
-      data.multiStoreOptimal,
-      canonicalCitationUrl
-    ),
+    single_store_best: formattedSingleStoreBest,
+    multi_store_optimal: formattedMultiStoreOptimal,
     savings_vs_single_store_vnd: data.savingsVsSingleStoreVnd,
     savings_vs_single_store_pct: data.savingsVsSingleStorePct,
     cheapest_per_item_subtotal_vnd: data.cheapestPerItemSubtotalVnd,
@@ -6959,7 +7510,7 @@ async function executeOptimizeComboCart(
       item_diagnostics: denseArrayElements<
         (typeof data.diagnostics.itemDiagnostics)[number]
       >(data.diagnostics.itemDiagnostics).map((diag) => ({
-        slug: sanitizeMcpPublicText(diag.slug, 160),
+        slug: sanitizeMcpPublicText(diag.slug, 185),
         name: sanitizeMcpPublicText(diag.name, 240),
         display_name: sanitizeMcpPublicText(
           displayNameBySlug.get(diag.slug) ?? diag.name,
@@ -6979,15 +7530,17 @@ async function executeOptimizeComboCart(
 function formatSelectedEffectiveOffer(
   candidate: SelectedOfferCandidate<MerchantOffer>,
   productCitationUrl: string,
-  latestPointIsoByOfferId?: ReadonlyMap<string, string>
+  latestPointIsoByOfferId?: ReadonlyMap<string, OfferHistoryTimestampBucket>
 ) {
   const publicOffer = withPublicOfferReviewRisk(candidate.offer);
   const pubId = safeStringOrEmpty(publicOffer.id);
   const pubNormId = normalizeOfferId(pubId);
-  const offerHistoryIso =
-    (pubId ? latestPointIsoByOfferId?.get(pubId) : undefined) ??
-    (pubNormId ? latestPointIsoByOfferId?.get(pubNormId) : undefined) ??
-    null;
+  const offerHistoryIso = lookupOfferHistoryIsoForPrice(
+    latestPointIsoByOfferId,
+    pubId,
+    pubNormId,
+    candidate.priceVnd
+  );
   const offerObservedAt = resolveOfferVerificationObservedAt(
     publicOffer,
     offerHistoryIso
@@ -7054,20 +7607,8 @@ async function executeCalculateEffectivePrice(
 ): Promise<McpToolCallResult> {
   const locale = normalizeRateLocale(rawArgs.locale);
   const snapshotAt = safeNowIso(readers);
-  let resolvedSlug = rawArgs.slug;
-  let unresolvedVariantPin = false;
-
-  if (readers.resolveCompareTokenTarget) {
-    const resolved = await readers.resolveCompareTokenTarget(rawArgs.slug);
-    const variantSlug = safeStringOrNull(safeGetOwn(resolved, 'variantSlug'));
-    if (variantSlug) {
-      resolvedSlug = variantSlug;
-    } else if (rawArgs.slug.includes('@')) {
-      unresolvedVariantPin = true;
-    }
-  } else if (rawArgs.slug.includes('@')) {
-    unresolvedVariantPin = true;
-  }
+  const { resolvedSlug, mmPin, unresolvedVariantPin } =
+    await resolveSlugWithOptionalMillimeterPin(rawArgs.slug, readers);
 
   const rawStoredProduct = unresolvedVariantPin
     ? null
@@ -7095,20 +7636,44 @@ async function executeCalculateEffectivePrice(
   const product = applyCategorySpecTemplate(category, storedProduct);
   const productId = safeStringOrEmpty(safeGetOwn(product, 'id'));
   const rawOffers = await readers.getCachedMasterProductOffers(productId);
-  const publicOffers = denseArrayElements<unknown>(rawOffers)
-    .filter((o): o is MerchantOffer => isPlainRecord(o))
-    .map(withPublicOfferReviewRisk);
+  const unscopedOffers = denseArrayElements<unknown>(rawOffers).filter(
+    (o): o is MerchantOffer => isPlainRecord(o)
+  );
+  let scopedRawOffers = unscopedOffers;
+  if (mmPin) {
+    const mmScoped = scopeOffersByMillimeterPin({
+      product,
+      offers: unscopedOffers,
+      pin: mmPin,
+    });
+    if (!mmScoped.matches) {
+      return buildToolCallResult(
+        {
+          ok: false,
+          tool: 'calculate_effective_price',
+          error: 'Product not found in Rate.vn verified catalog',
+          requested_slug: rawArgs.slug,
+          is_reference_estimate: true,
+          canonical_citation_url: CANONICAL_RATE_ORIGIN,
+          observed_at: snapshotAt,
+          price_observed_at: null,
+        },
+        true
+      );
+    }
+    scopedRawOffers = mmScoped.scopedOffers;
+  }
+  const publicOffers = scopedRawOffers.map(withPublicOfferReviewRisk);
   const rawPriceHistory = readers.getCachedMasterProductPriceHistory
     ? await Promise.resolve(
         readers.getCachedMasterProductPriceHistory(productId, publicOffers)
       ).catch(() => null)
     : null;
-  const { byOfferId: latestEffPointIsoByOfferId } =
-    collectLatestOfferHistoryTimestamps(
-      isPlainRecord(rawPriceHistory)
-        ? safeGetOwn(rawPriceHistory, 'points')
-        : undefined
-    );
+  const latestEffPointIsoByOfferId = collectLatestOfferHistoryTimestamps(
+    isPlainRecord(rawPriceHistory)
+      ? safeGetOwn(rawPriceHistory, 'points')
+      : undefined
+  );
   const { excludedUnavailableCount, excludedBaitCount } =
     getPlausibleInStockMerchantOffers(publicOffers);
   const { observedAt: productObservedAt, freshnessSource } =
@@ -7119,7 +7684,7 @@ async function executeCalculateEffectivePrice(
 
   const selection = selectEffectivePriceBaseOffers(
     publicOffers,
-    product.min_price ?? 0
+    mmPin ? 0 : (product.min_price ?? 0)
   );
   if (selection.bestPlausiblePriceVnd <= 0) {
     return buildToolCallResult(

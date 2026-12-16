@@ -983,47 +983,168 @@ export async function getMasterProducts(
         p_limit: limitArg,
         p_offset: offsetArg,
       });
-    const { data: rpcRows, error: rpcErr } = await timeStep('search-rpc', () =>
-      runSearchRpc(cleanSearch || undefined)
-    );
-    if (!rpcErr && safeIsArray(rpcRows)) {
-      const categorySlugById = await categorySlugMapRead;
-      let resolvedRows = denseArrayValues<MasterProduct>(rpcRows);
-      let usedVariantWindowFallback = false;
-      if (resolvedRows.length === 0 && cleanSearch.length > 0) {
-        const variants = buildAlphanumericSearchVariants(cleanSearch);
-        const useRankedWindow = sort === 'default';
-        const altLimit = useRankedWindow
-          ? Math.min(200, boundedOffset + Math.max(boundedLimit, 24))
-          : boundedLimit;
-        const altOffset = useRankedWindow ? 0 : boundedOffset;
-        for (let i = 1; i < variants.length; i += 1) {
-          const { data: altRows, error: altErr } = await timeStep(
-            'search-rpc-alphanumeric',
-            () => runSearchRpc(variants[i], altLimit, altOffset)
-          );
-          if (!altErr && safeIsArray(altRows)) {
-            const denseAlt = denseArrayValues<MasterProduct>(altRows);
-            const requiredCount = useRankedWindow ? boundedOffset + 1 : 1;
-            if (denseAlt.length >= requiredCount) {
-              resolvedRows = denseAlt;
-              usedVariantWindowFallback = useRankedWindow;
-              break;
+    const searchVariants =
+      cleanSearch.length > 0
+        ? buildAlphanumericSearchVariants(cleanSearch)
+        : [];
+    let rpcFailureError: { message?: string; code?: string } | null = null;
+
+    if (searchVariants.length <= 1) {
+      const { data: rpcRows, error: rpcErr } = await timeStep(
+        'search-rpc',
+        () => runSearchRpc(cleanSearch || undefined)
+      );
+      if (!rpcErr && safeIsArray(rpcRows)) {
+        const categorySlugById = await categorySlugMapRead;
+        return denseArrayValues<MasterProduct>(rpcRows).map((r) =>
+          normalizeMasterProductRow(r, categoryHint, categorySlugById)
+        );
+      }
+      rpcFailureError = rpcErr;
+    } else {
+      const RPC_VARIANT_PAGE_SIZE = 500;
+      const MAX_RPC_VARIANT_SCAN = 5_000;
+      const variantOutcomes = await timeStep('search-rpc', () =>
+        Promise.all(
+          searchVariants.map(async (variant, variantIndex) => {
+            const collected: MasterProduct[] = [];
+            for (
+              let pageOffset = 0;
+              pageOffset < MAX_RPC_VARIANT_SCAN;
+              pageOffset += RPC_VARIANT_PAGE_SIZE
+            ) {
+              const { data: pageData, error: pageErr } = await runSearchRpc(
+                variant,
+                RPC_VARIANT_PAGE_SIZE,
+                pageOffset
+              );
+              if (pageErr || !safeIsArray(pageData)) {
+                return {
+                  ok: false as const,
+                  error: pageErr,
+                  variantIndex,
+                  rows: [] as MasterProduct[],
+                };
+              }
+              const chunk = denseArrayValues<MasterProduct>(pageData);
+              for (let c = 0; c < chunk.length; c += 1) {
+                collected.push(chunk[c]!);
+              }
+              if (chunk.length < RPC_VARIANT_PAGE_SIZE) {
+                break;
+              }
             }
+            return {
+              ok: true as const,
+              error: null,
+              variantIndex,
+              rows: collected,
+            };
+          })
+        )
+      );
+
+      const failedOutcome = variantOutcomes.find((o) => !o.ok);
+      if (!failedOutcome) {
+        const categorySlugById = await categorySlugMapRead;
+        const seenRowKeys = new Set<string>();
+        const mergedRows: MasterProduct[] = [];
+        for (let v = 0; v < variantOutcomes.length; v += 1) {
+          const outcome = variantOutcomes[v]!;
+          for (let rIdx = 0; rIdx < outcome.rows.length; rIdx += 1) {
+            const row = outcome.rows[rIdx]!;
+            if (
+              outcome.variantIndex >= 1 &&
+              !matchesAlphanumericSearchQuery(cleanSearch, [
+                row.brand,
+                row.name,
+                row.model,
+                row.model_key,
+                row.variant_name || '',
+                row.key_specs?.chip || '',
+                row.specifications?.hardware?.chipset || '',
+              ])
+            ) {
+              continue;
+            }
+            const rawId =
+              typeof row.id === 'string' && row.id.trim().length > 0
+                ? `id:${row.id.trim().toLowerCase()}`
+                : typeof row.slug === 'string' && row.slug.trim().length > 0
+                  ? `slug:${row.slug.trim().toLowerCase()}`
+                  : '';
+            if (rawId) {
+              if (seenRowKeys.has(rawId)) continue;
+              seenRowKeys.add(rawId);
+            }
+            mergedRows.push(row);
           }
         }
-      }
-      const normalized = resolvedRows.map((r) =>
-        normalizeMasterProductRow(r, categoryHint, categorySlugById)
-      );
-      if (usedVariantWindowFallback && cleanSearch.length > 0) {
-        const ranked =
-          normalized.length > 1
+
+        const normalized = mergedRows.map((r) =>
+          normalizeMasterProductRow(r, categoryHint, categorySlugById)
+        );
+
+        normalized.sort((a, b) => {
+          if (sort === 'price_asc' || sort === 'price_desc') {
+            const aPrice = safeFiniteNumber(safeGetOwn(a, 'min_price'));
+            const bPrice = safeFiniteNumber(safeGetOwn(b, 'min_price'));
+            if (aPrice === null && bPrice !== null) return 1;
+            if (aPrice !== null && bPrice === null) return -1;
+            if (aPrice !== null && bPrice !== null && aPrice !== bPrice) {
+              return sort === 'price_asc' ? aPrice - bPrice : bPrice - aPrice;
+            }
+          } else if (sort === 'merchants_desc') {
+            const aMerchants = safeFiniteNumber(
+              safeGetOwn(a, 'merchant_count')
+            );
+            const bMerchants = safeFiniteNumber(
+              safeGetOwn(b, 'merchant_count')
+            );
+            if (aMerchants === null && bMerchants !== null) return 1;
+            if (aMerchants !== null && bMerchants === null) return -1;
+            if (
+              aMerchants !== null &&
+              bMerchants !== null &&
+              aMerchants !== bMerchants
+            ) {
+              return bMerchants - aMerchants;
+            }
+          } else if (sort === 'rating_desc') {
+            const aRating = resolveCompareEffectiveUserRating(a);
+            const bRating = resolveCompareEffectiveUserRating(b);
+            if (bRating !== aRating) return bRating - aRating;
+          }
+          const aCreated =
+            typeof a.created_at === 'string'
+              ? Date.parse(a.created_at)
+              : Number.NaN;
+          const bCreated =
+            typeof b.created_at === 'string'
+              ? Date.parse(b.created_at)
+              : Number.NaN;
+          const aValidCreated = Number.isFinite(aCreated);
+          const bValidCreated = Number.isFinite(bCreated);
+          if (aValidCreated && bValidCreated) {
+            if (bCreated !== aCreated) {
+              return bCreated - aCreated;
+            }
+            const aId = String(a.id || '');
+            const bId = String(b.id || '');
+            return aId < bId ? -1 : aId > bId ? 1 : 0;
+          }
+          if (!aValidCreated && bValidCreated) return 1;
+          if (aValidCreated && !bValidCreated) return -1;
+          return 0;
+        });
+
+        const ordered =
+          sort === 'default' && normalized.length > 1
             ? rankModelCandidates(cleanSearch, normalized)
             : normalized;
-        return ranked.slice(boundedOffset, boundedOffset + boundedLimit);
+        return ordered.slice(boundedOffset, boundedOffset + boundedLimit);
       }
-      return normalized;
+      rpcFailureError = failedOutcome.error;
     }
     // The fallback reads every matching row in this process: say why, so a
     // slow catalogue is not blamed on the RPC when it never ran (#1353). Once
@@ -1031,8 +1152,8 @@ export async function getMasterProducts(
     if (Date.now() - searchRpcFallbackLoggedAt >= 60_000) {
       searchRpcFallbackLoggedAt = Date.now();
       log.warn('search_master_products failed; using the fallback query', {
-        message: rpcErr?.message ?? 'no rows array',
-        code: rpcErr?.code,
+        message: rpcFailureError?.message ?? 'no rows array',
+        code: rpcFailureError?.code,
       });
     }
   }
@@ -1493,6 +1614,7 @@ interface RawTrustViewRow {
   rating_star: number | string;
   rating_count: number;
   url: string;
+  updated_at?: string | null;
   merchant_name?: string | null;
   merchant_is_official?: boolean | null;
   merchant_location?: string | null;
@@ -1565,7 +1687,17 @@ export interface RawOfferRow {
   rating_star: number | string;
   rating_count: number;
   url: string;
+  last_crawled_at?: string | null;
+  updated_at?: string | null;
   merchants?: RawMerchantRow | RawMerchantRow[] | null;
+}
+
+function toOptionalOfferIsoTimestamp(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = sanitizeOfferString(raw, 128);
+  return trimmed.length > 0 && Number.isFinite(Date.parse(trimmed))
+    ? trimmed
+    : null;
 }
 
 function toSafeRiskScore100(raw: unknown, fallback = 0): number {
@@ -1820,6 +1952,9 @@ export function mapTrustViewRowToMerchantOffer(
     unscored && hasSeller
       ? { ...NO_ANALYSED_REVIEWS_BREAKDOWN }
       : safeClonedBreakdown;
+  const validUpdatedAt = toOptionalOfferIsoTimestamp(
+    safeGetOwn(safeRow, 'updated_at')
+  );
   return {
     id: sanitizeOfferString(rawId, 128),
     platform: cleanPlatform,
@@ -1835,6 +1970,7 @@ export function mapTrustViewRowToMerchantOffer(
     rating_star: toSafeStarRating5(rawRatingStar),
     rating_count: toSafeNonNegativeVoteCount(rawRatingCount, 100_000_000),
     url: sanitizeOfferUrl(rawUrl),
+    ...(validUpdatedAt ? { updated_at: validUpdatedAt } : {}),
     merchant: {
       id: cleanMerchantId,
       name: sanitizeOfferString(rawMerchantName, 200) || 'Gian hàng',
@@ -2022,6 +2158,12 @@ export function mapOfferRowToMerchantOffer(item: RawOfferRow): MerchantOffer {
     merchantObj ? safeGetOwn(merchantObj, 'location') : undefined,
     200
   );
+  const validLastCrawledAt = toOptionalOfferIsoTimestamp(
+    safeGetOwn(safeItem, 'last_crawled_at')
+  );
+  const validUpdatedAt = toOptionalOfferIsoTimestamp(
+    safeGetOwn(safeItem, 'updated_at')
+  );
   return {
     id: sanitizeOfferString(safeGetOwn(safeItem, 'id'), 128),
     platform: cleanItemPlatform,
@@ -2043,6 +2185,10 @@ export function mapOfferRowToMerchantOffer(item: RawOfferRow): MerchantOffer {
       100_000_000
     ),
     url: sanitizeOfferUrl(safeGetOwn(safeItem, 'url')),
+    ...(validLastCrawledAt
+      ? { observed_at: validLastCrawledAt, last_crawled_at: validLastCrawledAt }
+      : {}),
+    ...(validUpdatedAt ? { updated_at: validUpdatedAt } : {}),
     merchant: {
       id: sanitizeOfferString(
         merchantObj ? safeGetOwn(merchantObj, 'id') : undefined,
@@ -2079,12 +2225,12 @@ export function mapOfferRowToMerchantOffer(item: RawOfferRow): MerchantOffer {
  * uncapped now that they page.
  */
 const TRUST_VIEW_SELECT =
-  'id, cluster_id, merchant_id, platform, title, price_current, price_original, currency, stock, rating_star, rating_count, url, merchant_name, merchant_is_official, merchant_location, threat_risk_score, threat_source, dosafe_risk_score, review_risk_score, review_risk_breakdown';
+  'id, cluster_id, merchant_id, platform, title, price_current, price_original, currency, stock, rating_star, rating_count, url, updated_at, merchant_name, merchant_is_official, merchant_location, threat_risk_score, threat_source, dosafe_risk_score, review_risk_score, review_risk_breakdown';
 
 /** Offer columns readable through rate.merchants' column-level grants. */
 const OFFER_FALLBACK_SELECT = `
   id, cluster_id, platform, title, price_current, price_original, currency, stock,
-  rating_star, rating_count, url,
+  rating_star, rating_count, url, last_crawled_at, updated_at,
   merchants (
     id, name, platform, is_official, rating_star, follower_count, location,
     risk_score, review_risk_score, review_risk_breakdown, metadata

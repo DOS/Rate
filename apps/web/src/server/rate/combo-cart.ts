@@ -11,6 +11,16 @@ import {
   type MerchantProfileDetail,
 } from '@/lib/rate-api';
 import {
+  parseMillimeterScopePin,
+  scopeOffersByMillimeterPin,
+  slugCarriesMillimeterSize,
+  type MillimeterScopePin,
+} from '@/lib/alphanumeric-search';
+import {
+  DATA_FRESHNESS_UNKNOWN,
+  resolveNewestFreshnessIso,
+} from '@/server/rate/agent-telemetry';
+import {
   isOfferCurrent,
   toOfferAvailability,
 } from '@/lib/product-market-stats';
@@ -416,7 +426,7 @@ function readSafeMasterSlug(value: unknown): string | null {
   return cleaned;
 }
 
-export function isSafeComboSlugToken(token: string): boolean {
+function isSafeBaseComboSlugToken(token: string): boolean {
   if (typeof token !== 'string' || !VALID_ITEM_SLUG_REGEX.test(token)) {
     return false;
   }
@@ -433,6 +443,20 @@ export function isSafeComboSlugToken(token: string): boolean {
     return false;
   }
   return true;
+}
+
+export function isSafeComboSlugToken(token: string): boolean {
+  if (typeof token !== 'string') {
+    return false;
+  }
+  if (isSafeBaseComboSlugToken(token)) {
+    return true;
+  }
+  const mmPin = parseMillimeterScopePin(token);
+  if (!mmPin) {
+    return false;
+  }
+  return isSafeBaseComboSlugToken(mmPin.baseSlug);
 }
 
 export function deduplicateComboSlugs(rawSlugs: readonly string[]): string[] {
@@ -859,7 +883,7 @@ function resolveComboItemHref(
   }
   setOwnProperty(patchedMeta, 'category_slug', resolvedItemCategory);
   const candidateItemHref =
-    target && resolvedItemCategory && isSafeComboSlugToken(target.itemSlug)
+    target && resolvedItemCategory && isSafeBaseComboSlugToken(target.itemSlug)
       ? getMasterProductHref({
           ...master,
           slug: target.itemSlug,
@@ -880,7 +904,7 @@ function resolveRetiredItemHref(
   },
   itemCategorySlugs: ReadonlyMap<string, CanonicalCategorySlug | false>
 ): string | null {
-  if (!target.itemCategoryId || !isSafeComboSlugToken(target.itemSlug)) {
+  if (!target.itemCategoryId || !isSafeBaseComboSlugToken(target.itemSlug)) {
     return null;
   }
   const cat = itemCategorySlugs.get(target.itemCategoryId);
@@ -1077,6 +1101,32 @@ function normalizeOfferMerchantRecord(
   return out as unknown as MerchantOffer['merchant'];
 }
 
+function resolveOfferCrawlObservationValue(
+  rawRecord: Record<string, unknown>
+): string | null {
+  const rawPriceObservedAt = sanitizeBoundedString(
+    ownProp(rawRecord, 'price_observed_at'),
+    128
+  );
+  const rawObservedAt = sanitizeBoundedString(
+    ownProp(rawRecord, 'observed_at'),
+    128
+  );
+  const rawLastCrawledAt = sanitizeBoundedString(
+    ownProp(rawRecord, 'last_crawled_at'),
+    128
+  );
+  const resolvedIso = resolveNewestFreshnessIso([
+    rawPriceObservedAt,
+    rawObservedAt,
+    rawLastCrawledAt,
+  ]);
+  if (resolvedIso !== DATA_FRESHNESS_UNKNOWN) {
+    return resolvedIso;
+  }
+  return rawObservedAt ?? rawPriceObservedAt ?? rawLastCrawledAt ?? null;
+}
+
 function normalizeOfferRecord(raw: unknown): MerchantOffer | null {
   if (!isPlainRecord(raw)) return null;
   const out = Object.create(null) as Record<string, unknown>;
@@ -1098,7 +1148,16 @@ function normalizeOfferRecord(raw: unknown): MerchantOffer | null {
     MAX_SAFE_NAME_LENGTH
   );
   const rawUrl = ownProp(raw, 'url');
-  const rawObservedAt = sanitizeBoundedString(ownProp(raw, 'observed_at'), 128);
+  const rawObservedAt = resolveOfferCrawlObservationValue(raw);
+  const rawPriceObservedAt = sanitizeBoundedString(
+    ownProp(raw, 'price_observed_at'),
+    128
+  );
+  const rawLastCrawledAt = sanitizeBoundedString(
+    ownProp(raw, 'last_crawled_at'),
+    128
+  );
+  const rawUpdatedAt = sanitizeBoundedString(ownProp(raw, 'updated_at'), 128);
   const rawCurrency = sanitizeBoundedString(ownProp(raw, 'currency'), 32);
   const rawAvailability = ownProp(raw, 'availability');
 
@@ -1134,6 +1193,15 @@ function normalizeOfferRecord(raw: unknown): MerchantOffer | null {
     toOfferAvailability(rawAvailability) ?? undefined
   );
   setOwnProperty(out, 'observed_at', rawObservedAt);
+  if (rawPriceObservedAt) {
+    setOwnProperty(out, 'price_observed_at', rawPriceObservedAt);
+  }
+  if (rawLastCrawledAt) {
+    setOwnProperty(out, 'last_crawled_at', rawLastCrawledAt);
+  }
+  if (rawUpdatedAt) {
+    setOwnProperty(out, 'updated_at', rawUpdatedAt);
+  }
   setOwnProperty(out, 'currency', rawCurrency ?? undefined);
   setOwnProperty(
     out,
@@ -1212,10 +1280,7 @@ function normalizeProfileListings(
           ? sanitizeBoundedString(rawOrig, 64)
           : null;
     const rawPlatform = sanitizeBoundedString(ownProp(entry, 'platform'), 128);
-    const rawObservedAt = sanitizeBoundedString(
-      ownProp(entry, 'observed_at'),
-      128
-    );
+    const rawObservedAt = resolveOfferCrawlObservationValue(entry);
     const rawAnalysis = ownProp(entry, 'discount_analysis');
     let discountAnalysis: { verdict: string | null } | null = null;
     if (isPlainRecord(rawAnalysis)) {
@@ -1473,6 +1538,8 @@ export type ComboCartOrchestrationResult =
       ok: true;
       data: ComboCartOrchestrationData;
       masterUpdatedAtById: Record<string, string | null>;
+      offerObservedAtByAllocationKey?: Record<string, string | null>;
+      itemOfferPriceObservedAtBySlug?: Record<string, string | null>;
     }
   | {
       ok: false;
@@ -1732,24 +1799,62 @@ export async function executeComboCartOptimization(
 
   const resolvedTargets = await Promise.all(
     requestedSlugs.map(async (requestedSlug) => {
-      const target = normalizeWatchlistSlugTarget(
+      const mmPin: MillimeterScopePin | null = requestedSlug.includes('@')
+        ? parseMillimeterScopePin(requestedSlug)
+        : null;
+      if (mmPin) {
+        const directTarget = normalizeWatchlistSlugTarget(
+          await resolveWatchlistSlugFn(requestedSlug)
+        );
+        const directCarriesMm =
+          directTarget !== null &&
+          slugCarriesMillimeterSize(directTarget.variantSlug, mmPin.mmSize);
+        const target = directCarriesMm
+          ? directTarget
+          : normalizeWatchlistSlugTarget(
+              await resolveWatchlistSlugFn(mmPin.baseSlug)
+            );
+        const lookupSlug = mmPin.baseSlug;
+        const isRetiredVariantSubstitution =
+          target !== null &&
+          target.sizeRequired &&
+          target.itemSlug.toLowerCase() !== lookupSlug.toLowerCase() &&
+          target.variantSlug.toLowerCase() !== lookupSlug.toLowerCase() &&
+          !directCarriesMm;
+        const master = isRetiredVariantSubstitution
+          ? null
+          : normalizeMasterProductRecord(
+              await getMasterBySlugFn(target?.variantSlug ?? lookupSlug)
+            );
+        return {
+          requestedSlug,
+          mmPin,
+          target,
+          isRetiredVariantSubstitution,
+          master,
+        };
+      }
+      const directTarget = normalizeWatchlistSlugTarget(
         await resolveWatchlistSlugFn(requestedSlug)
       );
+      const lookupSlug = requestedSlug;
+      const target = directTarget;
       // Never substitute another live variant's offers for a retired variant
       // slug; require explicit size selection instead while preserving Item
       // slug default-variant resolution.
       const isRetiredVariantSubstitution =
         target !== null &&
         target.sizeRequired &&
-        target.itemSlug.toLowerCase() !== requestedSlug.toLowerCase() &&
-        target.variantSlug.toLowerCase() !== requestedSlug.toLowerCase();
+        target.itemSlug.toLowerCase() !== lookupSlug.toLowerCase() &&
+        target.variantSlug.toLowerCase() !== lookupSlug.toLowerCase();
       const master = isRetiredVariantSubstitution
         ? null
         : normalizeMasterProductRecord(
-            await getMasterBySlugFn(target?.variantSlug ?? requestedSlug)
+            await getMasterBySlugFn(target?.variantSlug ?? lookupSlug)
           );
       return {
         requestedSlug,
+        mmPin: null,
         target,
         isRetiredVariantSubstitution,
         master,
@@ -1815,6 +1920,10 @@ export async function executeComboCartOptimization(
   const optimizerItems: ComboCartItemInput[] = [];
   const itemSummaries: ComboCartItemSummary[] = [];
   const displayNameByRequestedSlug = new Map<string, string>();
+  const offerObservedAtByAllocationKey: Record<string, string | null> =
+    Object.create(null) as Record<string, string | null>;
+  const itemOfferPriceObservedAtBySlug: Record<string, string | null> =
+    Object.create(null) as Record<string, string | null>;
 
   for (const entry of resolvedTargets) {
     if (!entry.master) {
@@ -1848,7 +1957,45 @@ export async function executeComboCartOptimization(
     }
 
     const master = entry.master;
-    const rawOffers = offersByMaster.get(master.id) ?? [];
+    const unscopedOffers = offersByMaster.get(master.id) ?? [];
+    let rawOffers = unscopedOffers;
+    if (entry.mmPin) {
+      const mmScoped = scopeOffersByMillimeterPin({
+        product: master,
+        offers: unscopedOffers,
+        pin: entry.mmPin,
+      });
+      if (!mmScoped.matches) {
+        missingSlugs.push(entry.requestedSlug);
+        displayNameByRequestedSlug.set(
+          entry.requestedSlug,
+          entry.requestedSlug
+        );
+        optimizerItems.push({
+          slug: entry.requestedSlug,
+          name: entry.requestedSlug,
+          offers: [],
+        });
+        itemSummaries.push({
+          requestedSlug: entry.requestedSlug,
+          resolvedSlug: null,
+          itemSlug: entry.target?.itemSlug ?? null,
+          masterProductId: null,
+          name: entry.requestedSlug,
+          display_name: entry.requestedSlug,
+          brand: null,
+          categorySlug: null,
+          productHref: null,
+          sizeRequired: false,
+          retiredVariant: false,
+          found: false,
+          offerCount: 0,
+          dealRadar: null,
+        });
+        continue;
+      }
+      rawOffers = mmScoped.scopedOffers;
+    }
     const categorySlug = getMasterProductCategorySlug(
       master,
       resolvedCategorySlugById
@@ -1935,6 +2082,49 @@ export async function executeComboCartOptimization(
         o.price_current <= MAX_VALID_VND_PRICE
     );
     const baitIds = implausiblyLowOfferIds(inStockValid);
+    const itemIndex = optimizerItems.length;
+    const requestedSlugKey = entry.requestedSlug.toLowerCase();
+
+    const extractComboOfferFreshnessIso = (
+      candidateOffer: MerchantOffer
+    ): string | null => {
+      const validIso = isPlainRecord(candidateOffer)
+        ? resolveNewestFreshnessIso([
+            ownProp(candidateOffer, 'price_observed_at'),
+            ownProp(candidateOffer, 'observed_at'),
+            ownProp(candidateOffer, 'last_crawled_at'),
+            ownProp(candidateOffer, 'updated_at'),
+          ])
+        : resolveNewestFreshnessIso([candidateOffer.observed_at]);
+      return validIso === DATA_FRESHNESS_UNKNOWN ? null : validIso;
+    };
+
+    for (let idx = 0; idx < inStockValid.length; idx += 1) {
+      const offer = inStockValid[idx]!;
+      const identity = resolveComboStoreIdentity(
+        offer,
+        `offer-${itemIndex}-${idx + 1}`
+      );
+      const offerIso = extractComboOfferFreshnessIso(offer);
+      const allocKey = `${requestedSlugKey}::${identity.offerId}`;
+      const existingIso = safeGetOwn(offerObservedAtByAllocationKey, allocKey);
+      const mergedIso = resolveNewestFreshnessIso([existingIso, offerIso]);
+      setOwnProperty(
+        offerObservedAtByAllocationKey as Record<string, unknown>,
+        allocKey,
+        mergedIso === DATA_FRESHNESS_UNKNOWN ? null : mergedIso
+      );
+    }
+
+    const plausibleItemOffers = plausibleOffers(inStockValid);
+    const latestItemOfferIso = resolveNewestFreshnessIso(
+      plausibleItemOffers.map((offer) => extractComboOfferFreshnessIso(offer))
+    );
+    setOwnProperty(
+      itemOfferPriceObservedAtBySlug as Record<string, unknown>,
+      requestedSlugKey,
+      latestItemOfferIso === DATA_FRESHNESS_UNKNOWN ? null : latestItemOfferIso
+    );
 
     accumulateMerchantSignals(
       publicOffers,
@@ -2106,6 +2296,8 @@ export async function executeComboCartOptimization(
   return {
     ok: true,
     masterUpdatedAtById,
+    offerObservedAtByAllocationKey,
+    itemOfferPriceObservedAtBySlug,
     data: {
       query: normalized.value,
       items: itemSummaries,
