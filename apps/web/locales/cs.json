@@ -244,6 +244,7 @@
     "overallSourceBuyers": "Kupující",
     "csvRowOverallSource": "Zdroj celkových hvězdiček",
     "criterionNoData": "Nedostatek dat",
+    "notRatedYet": "Zatím nehodnoceno",
     "versusMetaTitle": "{nameA} vs {nameB}: standardizované parametry a hodnocení | Rate.vn",
     "versusMetaTitleShort": "{nameA} vs {nameB} | Rate.vn",
     "versusMetaDescription": "Přímé porovnání {nameA} a {nameB}: hodnocení v kritériích, standardizované parametry a skutečné ceny v obchodech.",
@@ -606,6 +607,7 @@
   "leaderboard": {
     "criteriaSourceExpert": "Hodnocení kritérií od recenzentů nebo expertů",
     "criterionNoData": "Nedostatek dat",
+    "notRatedYet": "Zatím nehodnoceno",
     "metaTitle": "Nezávislý žebříček podle kategorií | Rate.vn",
     "metaDescription": "Nezávislý žebříček podle kategorií: hodnocení expertů a ověřených kupujících podle kritérií kategorií, bez reklam a affiliate odkazů.",
     "kicker": "Nezávislý žebříček",
@@ -1182,7 +1184,8 @@
     "automatedBenchmarkBadge": "Automatické benchmarkové skóre",
     "automatedBenchmarkMethodologyLinkLabel": "Zobrazit metodiku",
     "blendNoteBlendedAutomated": "60 % uživatelé · 40 % automatický benchmark",
-    "blendNoteAutomatedOnly": "100 % automatické benchmarkové skóre"
+    "blendNoteAutomatedOnly": "100 % automatické benchmarkové skóre",
+    "notRatedYet": "Zatím nehodnoceno"
   },
   "watchlist": {
     "metaTitle": "Seznam hlídaných cen a upozornění na slevy | Rate.vn",

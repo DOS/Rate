@@ -12,7 +12,11 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { CompareIcon } from './CompareIcon';
 import { buildWatchlistComboHref } from '@/lib/combo-cart-links';
-import { isRecordAutomatedBenchmarkOnly } from '@/lib/expert-citations';
+import {
+  hasSubjectiveAutomatedBenchmarkCriteria,
+  isRecordAutomatedBenchmarkOnly,
+  isSubjectiveAutomatedBenchmarkCriterion,
+} from '@/lib/expert-citations';
 import {
   CRITERION_RANK_WRITERS,
   sharedScoredCriteria,
@@ -230,6 +234,7 @@ export default function VersusScoreboardSsrFacade({
     .map((entry) => entry.name);
 
   const noData = t('criterionNoData');
+  const notRatedYet = t('notRatedYet');
 
   const categoryCriteriaRows = versusCategoryCriteriaHeadToHead(
     scoreA,
@@ -271,6 +276,10 @@ export default function VersusScoreboardSsrFacade({
   const hasAnyCriterionScore = categoryCriteriaRows.some(
     (row) => row.aVal != null || row.bVal != null
   );
+  const showAutomatedSubjectiveCriteriaRows =
+    (isAutomatedA || isAutomatedB) &&
+    hasSubjectiveAutomatedBenchmarkCriteria(catSlug) &&
+    categoryCriteriaRows.length > 0;
 
   const actionButtons = (
     <>
@@ -511,7 +520,7 @@ export default function VersusScoreboardSsrFacade({
         )}
 
         {/* Category-Driven Criteria Dual Progress Bar Comparison Rows */}
-        {!hasAnyCriterionScore ? (
+        {!hasAnyCriterionScore && !showAutomatedSubjectiveCriteriaRows ? (
           <div
             data-testid="versus-criteria-empty"
             className="mt-[8px] rounded-[8px] border border-border-subtle bg-surface/40 px-[12px] py-[10px] text-[13px] text-fg-secondary"
@@ -525,6 +534,14 @@ export default function VersusScoreboardSsrFacade({
             </div>
             {categoryCriteriaRows.map((row) => {
               const { aWins, bWins } = row;
+              const isSubjRow = isSubjectiveAutomatedBenchmarkCriterion(
+                catSlug,
+                row.key
+              );
+              const emptyLabelA =
+                isAutomatedA && isSubjRow ? notRatedYet : noData;
+              const emptyLabelB =
+                isAutomatedB && isSubjRow ? notRatedYet : noData;
               const aPct = Math.min(
                 100,
                 Math.round(((row.aVal ?? 0) / 5) * 100)
@@ -549,7 +566,7 @@ export default function VersusScoreboardSsrFacade({
                           value={row.aVal}
                           size="sm"
                           variant="single"
-                          emptyLabel={noData}
+                          emptyLabel={emptyLabelA}
                         />
                         {aWins && (
                           <span aria-hidden="true" className="ml-[4px]">
@@ -603,7 +620,7 @@ export default function VersusScoreboardSsrFacade({
                           value={row.bVal}
                           size="sm"
                           variant="single"
-                          emptyLabel={noData}
+                          emptyLabel={emptyLabelB}
                         />
                       </span>
                     </div>

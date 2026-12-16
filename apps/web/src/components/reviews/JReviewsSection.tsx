@@ -114,8 +114,12 @@ import {
 import {
   AUTOMATED_BENCHMARK_METHODOLOGY_PATH,
   AUTOMATED_BENCHMARK_METHODOLOGY_URL,
+  extractObjectiveAutomatedBenchmarkCriteria5,
   formatCitationMonthYear,
+  hasSubjectiveAutomatedBenchmarkCriteria,
   isAutomatedBenchmarkSource,
+  isSubjectiveAutomatedBenchmarkCriterion,
+  readStoredCommunityCriterionScore5,
   resolveExpertScoreOrigin,
   sanitizeCitationUrl,
   type ExpertCitationItem,
@@ -396,6 +400,10 @@ export interface JReviewsSectionProps {
   expertCitations?: readonly ExpertCitationItem[];
   /** True when the score comes strictly from Rate's automated benchmark (DOS/Rate#4170). */
   isAutomatedBenchmarkOnly?: boolean;
+  /** Raw 0-10 objective benchmark criteria scores (`master_products.expert_criteria_scores`, converted via `/ 2` inside JReviews) for automated-benchmark-only items (DOS/Rate#4175). */
+  expertCriteriaScores?: Record<string, unknown> | null;
+  /** Stored community criterion aggregates (`product.criteria_scores`) used when review pagination omits older pages (DOS/Rate#4175). */
+  communityCriteriaScores?: Record<string, unknown> | null;
   authenticReviewCount: number;
   ignoredReviewCount: number;
   reviews: ReviewItem[];
@@ -978,6 +986,8 @@ export default function JReviewsSection({
   expertReviewSummary,
   expertCitations = [],
   isAutomatedBenchmarkOnly,
+  expertCriteriaScores,
+  communityCriteriaScores,
   authenticReviewCount,
   ignoredReviewCount,
   reviews: initialReviews,
@@ -1122,6 +1132,8 @@ export default function JReviewsSection({
   const [sessionOwnedReviewIds, setSessionOwnedReviewIds] = useState<
     Set<string>
   >(() => new Set());
+  const [invalidatedFallbackCriteria, setInvalidatedFallbackCriteria] =
+    useState<ReadonlySet<string>>(() => new Set());
   const [editingReviewId, setEditingReviewId] = useState<string | null>(null);
   const [confirmDeleteReviewId, setConfirmDeleteReviewId] = useState<
     string | null
@@ -1435,6 +1447,18 @@ export default function JReviewsSection({
       ),
     }));
 
+    const initialReviewsCount = Array.isArray(initialReviews)
+      ? initialReviews.length
+      : 0;
+    const canUseStoredCommunityFallback =
+      Boolean(allNextCursor) ||
+      (typeof allKnownTotalCount === 'number' &&
+        allKnownTotalCount > allReviews.length) ||
+      (initialReviewsCount === 0 &&
+        typeof authenticReviewCount === 'number' &&
+        Number.isFinite(authenticReviewCount) &&
+        authenticReviewCount > 0);
+
     const criteriaAverages = shownCriteriaMeta.map((crit) => {
       let wSum = 0;
       let valSum = 0;
@@ -1451,6 +1475,23 @@ export default function JReviewsSection({
           // Unrounded: printed once, at one decimal (D3, DOS/Rate#1647).
           score: (valSum / wSum) as number | null,
         };
+      }
+      if (
+        canUseStoredCommunityFallback &&
+        !invalidatedFallbackCriteria.has(crit.key)
+      ) {
+        const storedCommunityScore = readStoredCommunityCriterionScore5(
+          communityCriteriaScores,
+          effectiveCategorySlug,
+          crit.key,
+          1
+        );
+        if (storedCommunityScore !== null) {
+          return {
+            ...crit,
+            score: storedCommunityScore as number | null,
+          };
+        }
       }
       return {
         ...crit,
@@ -1474,6 +1515,12 @@ export default function JReviewsSection({
     };
   }, [
     allReviews,
+    allNextCursor,
+    allKnownTotalCount,
+    authenticReviewCount,
+    communityCriteriaScores,
+    invalidatedFallbackCriteria,
+    initialReviews,
     averageRating,
     userRatingWeighted,
     ratingScore,
@@ -1620,7 +1667,47 @@ export default function JReviewsSection({
     };
   }, [reviewIdsKey]);
 
+  function invalidateStoredCriteriaForReviews(
+    candidates: readonly ReviewItem[]
+  ) {
+    const keysToInvalidate: string[] = [];
+    for (const candidate of candidates) {
+      const normalized = normalizeReviewCriteriaRatings(
+        effectiveCategorySlug,
+        candidate.criteria_ratings,
+        candidate.criteria_version
+      );
+      for (const k of Object.keys(normalized)) {
+        keysToInvalidate.push(k);
+      }
+    }
+    if (keysToInvalidate.length === 0) return;
+    setInvalidatedFallbackCriteria((prev) => {
+      if (keysToInvalidate.every((k) => prev.has(k))) return prev;
+      const next = new Set(prev);
+      for (const k of keysToInvalidate) {
+        next.add(k);
+      }
+      return next;
+    });
+  }
+
   function removeReviewAcrossLists(reviewId: string) {
+    const affected: ReviewItem[] = [];
+    for (const r of allReviews) {
+      if (r.id === reviewId) affected.push(r);
+    }
+    for (const r of sessionAddedReviews) {
+      if (r.id === reviewId) affected.push(r);
+    }
+    for (const tier of STAR_TIERS_DESC) {
+      const slice = starSlices[tier];
+      if (!slice) continue;
+      for (const r of slice.reviews) {
+        if (r.id === reviewId) affected.push(r);
+      }
+    }
+    invalidateStoredCriteriaForReviews(affected);
     setAllReviews((prevList) => prevList.filter((r) => r.id !== reviewId));
     setSessionAddedReviews((prevList) =>
       prevList.filter((r) => r.id !== reviewId)
@@ -1649,6 +1736,27 @@ export default function JReviewsSection({
     reviewId: string,
     updater: (r: ReviewItem) => ReviewItem
   ) {
+    const affected: ReviewItem[] = [];
+    for (const r of allReviews) {
+      if (r.id === reviewId) {
+        affected.push(r, updater(r));
+      }
+    }
+    for (const r of sessionAddedReviews) {
+      if (r.id === reviewId) {
+        affected.push(r, updater(r));
+      }
+    }
+    for (const tier of STAR_TIERS_DESC) {
+      const slice = starSlices[tier];
+      if (!slice) continue;
+      for (const r of slice.reviews) {
+        if (r.id === reviewId) {
+          affected.push(r, updater(r));
+        }
+      }
+    }
+    invalidateStoredCriteriaForReviews(affected);
     setAllReviews((prevList) =>
       prevList.map((r) => (r.id === reviewId ? updater(r) : r))
     );
@@ -2445,14 +2553,47 @@ export default function JReviewsSection({
     counts.expert > 0 ? counts.expert : safeExpertCitations.length;
   const hasExpertData =
     displayRating(liveScores.expert) != null || safeExpertCitations.length > 0;
+  const showAutomatedSubjectiveCriteria =
+    effectiveAutomatedBenchmarkOnly &&
+    hasSubjectiveAutomatedBenchmarkCriteria(effectiveCategorySlug);
+  const objectiveAutomatedCriteria5 = effectiveAutomatedBenchmarkOnly
+    ? extractObjectiveAutomatedBenchmarkCriteria5(
+        expertCriteriaScores,
+        effectiveCategorySlug,
+        true
+      )
+    : {};
+  const automatedObjectiveCriteriaRows = effectiveAutomatedBenchmarkOnly
+    ? shownCriteriaMeta
+        .filter(
+          (crit) =>
+            !isSubjectiveAutomatedBenchmarkCriterion(
+              effectiveCategorySlug,
+              crit.key
+            ) && Object.hasOwn(objectiveAutomatedCriteria5, crit.key)
+        )
+        .map((crit) => ({
+          ...crit,
+          score: objectiveAutomatedCriteria5[crit.key]!,
+        }))
+    : [];
+  const summaryCriteria = liveScores.criteriaAverages.filter(
+    (crit) =>
+      crit.score != null ||
+      availablePointCriteria.has(crit.key) ||
+      (showAutomatedSubjectiveCriteria &&
+        (isSubjectiveAutomatedBenchmarkCriterion(
+          effectiveCategorySlug,
+          crit.key
+        ) ||
+          !Object.hasOwn(objectiveAutomatedCriteria5, crit.key)))
+  );
   const hasSummaryData =
     overallStars != null ||
     displayRating(liveScores.bayesianUser) != null ||
     hasExpertData ||
-    effectiveStarCounts.total > 0;
-  const summaryCriteria = liveScores.criteriaAverages.filter(
-    (crit) => crit.score != null || availablePointCriteria.has(crit.key)
-  );
+    effectiveStarCounts.total > 0 ||
+    summaryCriteria.length > 0;
   const mostMentionedChips = useMemo(
     () =>
       buildMostMentionedChips({
@@ -3094,7 +3235,11 @@ export default function JReviewsSection({
                                   variant="single"
                                   value={crit.score}
                                   size="sm"
-                                  emptyLabel={t('notAvailableShort')}
+                                  emptyLabel={
+                                    showAutomatedSubjectiveCriteria
+                                      ? t('notRatedYet')
+                                      : t('notAvailableShort')
+                                  }
                                 />
                               </span>
                               <span
@@ -3174,6 +3319,57 @@ export default function JReviewsSection({
                           {expertReviewSummary}
                         </span>
                       </p>
+                    )}
+                    {automatedObjectiveCriteriaRows.length > 0 && (
+                      <div
+                        className="rate-rv-criteria"
+                        data-testid="automated-benchmark-objective-criteria"
+                      >
+                        <div className={`rate-rv-criteria-grid ${styles.cg}`}>
+                          {automatedObjectiveCriteriaRows.map((crit) => {
+                            const pct = Math.min(
+                              100,
+                              Math.round((crit.score / 5) * 100)
+                            );
+                            const critTone =
+                              crit.score >= 4.5
+                                ? ' is-high'
+                                : crit.score >= 3.8
+                                  ? ' is-mid'
+                                  : ' is-low';
+                            return (
+                              <div
+                                key={crit.key}
+                                data-criterion-card={crit.key}
+                                className="rate-rv-crit"
+                              >
+                                <span className="rate-rv-crit-head">
+                                  <span className="rate-rv-crit-label">
+                                    {crit.label}
+                                  </span>
+                                  <StarRating
+                                    variant="single"
+                                    value={crit.score}
+                                    size="sm"
+                                    tone="expert"
+                                    className="rate-stars-expert"
+                                    emptyLabel={t('notRatedYet')}
+                                  />
+                                </span>
+                                <span
+                                  className="rate-rv-bar is-thin rate-rehub-crit-bar"
+                                  aria-hidden="true"
+                                >
+                                  <span
+                                    className={`rate-rv-bar-fill${critTone}`}
+                                    style={{ width: `${pct}%` }}
+                                  />
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
                     )}
                     {safeExpertCitations.length > 0 && (
                       <details className="rate-rv-sources">

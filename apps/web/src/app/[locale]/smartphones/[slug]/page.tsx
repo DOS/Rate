@@ -261,6 +261,7 @@ import {
 import {
   applyCategorySpecTemplate,
   getCategorySpecTemplate,
+  getRatingCriteria,
   hasRatingCriteria,
   implausiblyLowOfferIds,
   isOfferImplausiblyLowAgainstInStock,
@@ -292,6 +293,8 @@ import {
 import { localizeVariantLabel } from '@/lib/variant-label-locale';
 import { displayedScore5, expertScore10ToStars5 } from '@/lib/rating-display';
 import {
+  extractStoredCommunityCriteria5,
+  filterExpertCriteriaScoresForOrigin,
   filterExternalExpertCitations,
   mergeExpertScoreOrigins,
   readExpertScoreOrigin,
@@ -2077,6 +2080,39 @@ export async function ProductDetailView({
     reviewPage.totalCount > reviews.length ||
     reviews.some((rev) => rev.criteria_version != null);
   const compactReviews = compactReviewsForClient(reviews);
+  const rawObjectiveAutomatedCriteriaScores = isAutomatedBenchmarkOnly
+    ? filterExpertCriteriaScoresForOrigin(
+        product.expert_criteria_scores,
+        reviewCategory ?? categorySlug,
+        true
+      )
+    : undefined;
+  const objectiveAutomatedCriteriaScores =
+    rawObjectiveAutomatedCriteriaScores &&
+    typeof rawObjectiveAutomatedCriteriaScores === 'object' &&
+    !Array.isArray(rawObjectiveAutomatedCriteriaScores)
+      ? (rawObjectiveAutomatedCriteriaScores as Record<string, unknown>)
+      : undefined;
+  const hasObjectiveAutomatedCriteriaScores = Boolean(
+    objectiveAutomatedCriteriaScores &&
+    Object.keys(objectiveAutomatedCriteriaScores).length > 0
+  );
+  const effectiveReviewCriteriaCategory = reviewCategory ?? categorySlug;
+  const shouldIncludeStoredCommunityCriteria =
+    authenticCount > 0 &&
+    (reviewPage.nextCursor != null || reviewPage.totalCount > reviews.length);
+  const storedCommunityCriteriaScores = shouldIncludeStoredCommunityCriteria
+    ? extractStoredCommunityCriteria5(
+        product.criteria_scores,
+        effectiveReviewCriteriaCategory,
+        getRatingCriteria(effectiveReviewCriteriaCategory).map((c) => c.key),
+        1
+      )
+    : undefined;
+  const hasStoredCommunityCriteriaScores = Boolean(
+    storedCommunityCriteriaScores &&
+    Object.keys(storedCommunityCriteriaScores).length > 0
+  );
   const jReviewsSectionProps = {
     masterProductId: product.id,
     categorySlug: isCanonicalCategorySlug(categorySlug)
@@ -2092,6 +2128,12 @@ export async function ProductDetailView({
     expertReviewSummary: product.expert_review_summary || null,
     expertCitations,
     isAutomatedBenchmarkOnly,
+    ...(hasObjectiveAutomatedCriteriaScores
+      ? { expertCriteriaScores: objectiveAutomatedCriteriaScores }
+      : {}),
+    ...(hasStoredCommunityCriteriaScores
+      ? { communityCriteriaScores: storedCommunityCriteriaScores }
+      : {}),
     authenticReviewCount: authenticCount,
     ignoredReviewCount: ignoredCount,
     reviews: compactReviews,

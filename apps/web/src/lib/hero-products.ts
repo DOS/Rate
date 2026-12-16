@@ -13,6 +13,10 @@ import {
 } from './rate-domain-core';
 import { leaderboardSpecsOnly } from './leaderboard-engine';
 import {
+  filterExpertCriteriaScoresForOrigin,
+  isRecordAutomatedBenchmarkOnly,
+} from './expert-citations';
+import {
   localizedDealProductName,
   resolveDisplayTitleCategorySlug,
   type DisplayTitleCategory,
@@ -627,8 +631,25 @@ export function withoutSpecSheet<T extends MasterProduct>(
   const record = isPlainRecord(p) ? p : {};
   const rawKeySpecs = ownProp(record, 'key_specs') as T['key_specs'];
   const rawSpecs = ownProp(record, 'specifications');
+  const rawExpertCriteria = ownProp(record, 'expert_criteria_scores');
+  const shouldSanitizeExpertCriteria =
+    rawExpertCriteria !== undefined &&
+    rawExpertCriteria !== null &&
+    isRecordAutomatedBenchmarkOnly(record);
+  const resolvedCatSlug = shouldSanitizeExpertCriteria
+    ? getMasterProductCategorySlug(record as unknown as MasterProduct)
+    : null;
   return {
     ...(record as T),
+    ...(shouldSanitizeExpertCriteria
+      ? {
+          expert_criteria_scores: filterExpertCriteriaScoresForOrigin(
+            rawExpertCriteria,
+            resolvedCatSlug,
+            'automated_benchmark'
+          ) as T['expert_criteria_scores'],
+        }
+      : {}),
     key_specs: withoutPriceAudit(rawKeySpecs),
     // The lists that take these rows never show a row's timestamps; empty
     // values keep the row's type.
@@ -801,8 +822,15 @@ export function withDealRow<T extends MasterProduct>(p: T): T {
     rawExpertOrigin === 'mixed'
       ? rawExpertOrigin
       : undefined;
+  const resolvedCategorySlug = getMasterProductCategorySlug(
+    record as unknown as MasterProduct
+  );
   const expertCriteriaScores = copyNonEmptyOwnRecord(
-    ownProp(record, 'expert_criteria_scores')
+    filterExpertCriteriaScoresForOrigin(
+      ownProp(record, 'expert_criteria_scores'),
+      resolvedCategorySlug,
+      expertScoreOrigin
+    )
   );
   const criteriaScores = copyNonEmptyOwnRecord(
     ownProp(record, 'criteria_scores')

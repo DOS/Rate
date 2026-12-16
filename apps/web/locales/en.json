@@ -244,6 +244,7 @@
     "overallSourceBuyers": "Buyers",
     "csvRowOverallSource": "Overall stars source",
     "criterionNoData": "Not enough data",
+    "notRatedYet": "Not rated yet",
     "versusMetaTitle": "{nameA} vs {nameB}: standardized specs and review scores | Rate.vn",
     "versusMetaTitleShort": "{nameA} vs {nameB} | Rate.vn",
     "versusMetaDescription": "Compare {nameA} and {nameB} head to head: review scores across criteria, standardized specs and real store prices.",
@@ -606,6 +607,7 @@
   "leaderboard": {
     "criteriaSourceExpert": "Criterion scores from reviewers or experts",
     "criterionNoData": "Not enough data",
+    "notRatedYet": "Not rated yet",
     "metaTitle": "Independent category leaderboard | Rate.vn",
     "metaDescription": "Independent rankings by category: expert and verified buyer scores across category criteria, with no ads or affiliate bias.",
     "kicker": "Independent rankings",
@@ -1182,7 +1184,8 @@
     "automatedBenchmarkBadge": "Automated benchmark score",
     "automatedBenchmarkMethodologyLinkLabel": "View methodology",
     "blendNoteBlendedAutomated": "60% users · 40% automated benchmark",
-    "blendNoteAutomatedOnly": "100% automated benchmark score"
+    "blendNoteAutomatedOnly": "100% automated benchmark score",
+    "notRatedYet": "Not rated yet"
   },
   "watchlist": {
     "metaTitle": "True price watchlist and drop alerts | Rate.vn",
