@@ -1041,11 +1041,6 @@
       max-height: 104px;
     }
   }
-
-  // Jump row under the price box (DOS/Rate#1469, #1986): rendered with NavTabs.
-  .rate-pdv-jumpnav {
-    mask-image: linear-gradient(to right, #000 90%, transparent);
-  }
 }
 
 @media (max-width: 575.98px) {

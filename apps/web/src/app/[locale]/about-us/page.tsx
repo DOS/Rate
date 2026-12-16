@@ -8,6 +8,7 @@ import {
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { IntentLink } from '@/components/elementary/IntentLink';
+import ScrollReadingProgress from '@/components/elementary/ScrollReadingProgress';
 import PageShell from '../components/page-shell';
 import { Badge } from '@/components/ui/badge';
 import { Button, type ButtonProps } from '@/components/ui/button';
@@ -193,6 +194,7 @@ export default async function AboutUsPage({
 
   return (
     <PageShell locale={locale} populatedCategorySlugs={populatedCategorySlugs}>
+      <ScrollReadingProgress />
       <StaticPageJsonLd
         locale={locale}
         type="AboutPage"

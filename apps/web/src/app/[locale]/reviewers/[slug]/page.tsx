@@ -46,6 +46,7 @@ import {
   isExpertClaimEnabled,
   isValidReviewerSlug,
 } from '@/server/rate/reviewer-profiles';
+import ScrollReadingProgress from '@/components/elementary/ScrollReadingProgress';
 import PageShell from '../../components/page-shell';
 
 export const revalidate = 120;
@@ -1358,6 +1359,7 @@ export default async function ReviewerProfilePage({
   return (
     <ClientMessages scope="reviewers">
       <PageShell locale={lang} populatedCategorySlugs={populatedCategorySlugs}>
+        <ScrollReadingProgress />
         <JsonLd data={structuredData} />
         <LazyReviewerProfileClient
           profile={profile}

@@ -54,6 +54,8 @@ import ContentText from '@/components/elementary/ContentText';
 import StoreBadge, { StoreLogoIcon } from '@/components/elementary/StoreBadge';
 import MerchantAvatar from '@/components/merchants/MerchantAvatar';
 import { MerchantDirectoryIcon } from '@/components/merchants/MerchantDirectoryIcon';
+import { cn } from '@/lib/utils';
+import scrollStyles from '@/components/elementary/scroll-affordance.module.css';
 import styles from './MerchantDirectoryExplorer.module.css';
 import { sanitizeMerchantLogoUrl } from '@/lib/merchant-logo';
 import { buildAffiliateOutboundLink } from '@/lib/affiliate-outbound';
@@ -1888,7 +1890,11 @@ export default function MerchantDirectoryExplorer({
           {/* Each filter exposes its pressed choice, not only its colour
               (DOS/Rate#1069). */}
           <div
-            className="flex w-full flex-nowrap items-center gap-[8px] overflow-x-auto pb-[6px] [scrollbar-width:thin]"
+            className={cn(
+              scrollStyles.scrollFadeX,
+              scrollStyles.scrollFadeRail,
+              'flex w-full flex-nowrap items-center gap-[8px] overflow-x-auto pb-[6px] [scrollbar-width:thin]'
+            )}
             role="group"
             aria-label={labels.platformFilterAria}
           >

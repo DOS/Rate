@@ -63,6 +63,7 @@ import BusinessListingCtaLink, {
 import type { PublicBusinessListingWithMeta } from '@/components/business/BusinessListingsExplorer';
 import LazyBusinessListingsExplorer from '@/components/business/LazyBusinessListingsExplorer';
 import BusinessLogoImage from '@/components/business/BusinessLogoImage';
+import ScrollReadingProgress from '@/components/elementary/ScrollReadingProgress';
 import PageShell from '../../components/page-shell';
 
 export const revalidate = 300;
@@ -508,6 +509,7 @@ export default async function BusinessProfilePage({
 
   return (
     <PageShell locale={lang} populatedCategorySlugs={populatedCategorySlugs}>
+      <ScrollReadingProgress />
       <JsonLd data={businessJsonLd} />
       <section
         className="mx-auto flex w-full max-w-[1160px] flex-col gap-[24px] px-[16px] py-[28px] sm:px-[24px]"

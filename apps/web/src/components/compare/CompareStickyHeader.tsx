@@ -7,6 +7,8 @@ import ImagePlaceholder from '@/components/elementary/ImagePlaceholder';
 import ProductImage from '@/components/elementary/ProductImage';
 import StarRating from '@/components/elementary/StarRating';
 import type { CanonicalCategorySlug } from '@/lib/rate-domain';
+import { cn } from '@/lib/utils';
+import scrollStyles from '@/components/elementary/scroll-affordance.module.css';
 import styles from './CompareWorkspace.module.css';
 
 export interface CompareStickyHeaderItem {
@@ -83,7 +85,7 @@ export default function CompareStickyHeader({
           ref={scrollRef}
           onScroll={onScroll}
           data-testid="compare-sticky-scroll"
-          className={styles.floatingStickyScroll}
+          className={cn(styles.floatingStickyScroll, scrollStyles.scrollFadeX)}
         >
           <div className={styles.floatingStickyGrid} data-cols={items.length}>
             <div className={styles.floatingStickyMeta}>

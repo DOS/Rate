@@ -65,6 +65,8 @@ import {
   sanitizeCurrencyPriceValue,
 } from '@/lib/locale-format';
 import { trimOuterChars, trimTrailingChars } from '@/lib/string-trim';
+import { cn } from '@/lib/utils';
+import scrollStyles from '@/components/elementary/scroll-affordance.module.css';
 import styles from './ProductOffersExplorer.module.css';
 
 // A fixed zone, so the server render and the browser print the same day.
@@ -1040,7 +1042,10 @@ export default function ProductOffersExplorer({
           // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- scrollable table region requires keyboard focusability
           tabIndex={0}
           aria-label={t('offersTitle', { count: filteredOffers.length })}
-          className="overflow-x-auto rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+          className={cn(
+            scrollStyles.scrollFadeX,
+            'overflow-x-auto rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring'
+          )}
         >
           <table className={styles.tbl}>
             <thead>
