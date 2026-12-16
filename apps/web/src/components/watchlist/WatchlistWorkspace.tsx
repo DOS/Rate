@@ -46,10 +46,6 @@ import {
   upsertWatchlistItem,
   type WatchlistItem,
 } from './watchlist-store';
-import {
-  cancelWatchlistAlertCloudSync,
-  syncWatchlistAlertToCloudIfSignedIn,
-} from './watchlist-cloud-sync';
 import CompareQuickToggle from '@/components/compare/CompareQuickToggle';
 import {
   getRadarSignal,
@@ -1469,6 +1465,12 @@ export function filterAndSortWatchlistItems(params: {
   return decorated.map((entry) => entry.item);
 }
 
+export interface WatchlistCloudSyncStatus {
+  readonly ok: boolean;
+  readonly message: string;
+  readonly needsLogin?: boolean;
+}
+
 interface WatchlistWorkspaceProps {
   catalogProducts: MasterProduct[];
   locale?: string;
@@ -1490,6 +1492,8 @@ interface WatchlistWorkspaceProps {
   initialFilterMode?: WatchlistFilterMode;
   /** SSR/unit-test fixture override (#3815). */
   initialSortMode?: WatchlistSortMode;
+  /** SSR/unit-test fixture override (#4176). */
+  initialCloudSyncStatus?: WatchlistCloudSyncStatus | null;
 }
 
 export interface LiveWatchlistDeal {
@@ -2019,6 +2023,33 @@ export function startSizePickerLoad({
     });
 }
 
+const SAFE_WATCHLIST_CALLBACK_PATH_RE = /^\/(?:(?:vi|en|cs)\/)?watchlist\/?$/;
+
+export function buildWatchlistSignInHref(
+  locationLike?: { pathname?: unknown } | null
+): string {
+  let rawPathname: unknown = undefined;
+  try {
+    const src =
+      locationLike !== undefined
+        ? locationLike
+        : typeof window !== 'undefined'
+          ? window.location
+          : null;
+    if (src && typeof src === 'object') {
+      rawPathname = (src as { pathname?: unknown }).pathname;
+    }
+  } catch {
+    rawPathname = undefined;
+  }
+  const cleanPath =
+    typeof rawPathname === 'string' &&
+    SAFE_WATCHLIST_CALLBACK_PATH_RE.test(rawPathname.trim())
+      ? rawPathname.trim()
+      : '/watchlist';
+  return `/login?callbackUrl=${encodeURIComponent(cleanPath)}`;
+}
+
 export default function WatchlistWorkspace({
   catalogProducts,
   locale: localeProp,
@@ -2031,6 +2062,7 @@ export default function WatchlistWorkspace({
   initialComboResult,
   initialFilterMode,
   initialSortMode,
+  initialCloudSyncStatus,
 }: WatchlistWorkspaceProps) {
   const t = useTranslations('watchlist');
   const contextLocale = useLocale();
@@ -2075,10 +2107,8 @@ export default function WatchlistWorkspace({
         )
       : 0
   );
-  const [cloudSyncStatus, setCloudSyncStatus] = useState<{
-    ok: boolean;
-    message: string;
-  } | null>(null);
+  const [cloudSyncStatus, setCloudSyncStatus] =
+    useState<WatchlistCloudSyncStatus | null>(initialCloudSyncStatus ?? null);
   const [isSyncingCloud, setIsSyncingCloud] = useState<boolean>(false);
   const [copiedPortfolioMd, setCopiedPortfolioMd] = useState<boolean>(false);
   const [unsubBanner, setUnsubBanner] =
@@ -2147,25 +2177,8 @@ export default function WatchlistWorkspace({
   );
 
   const handleQuickAddCatalog = (p: MasterProduct) => {
-    const nextList = addProductToLocalWatchlist(p);
+    addProductToLocalWatchlist(p);
     setFilterMode('all');
-    const added = nextList.find(
-      (entry) => entry.slug.toLowerCase() === p.slug.toLowerCase()
-    );
-    if (added) {
-      void syncWatchlistAlertToCloudIfSignedIn({
-        slug: added.slug,
-        targetPrice: added.targetPrice,
-        fallbackBasePrice: added.priceWhenAdded,
-        currency: added.currency,
-        categoryPath: added.categoryPath,
-        locale,
-      }).then((result) => {
-        if (result.sizeRequired) {
-          openSizePicker(added.slug);
-        }
-      });
-    }
   };
 
   // `/watchlist?add=<slug>&target=<vnd>` (MV3 Side Panel & extension links,
@@ -2173,7 +2186,6 @@ export default function WatchlistWorkspace({
   // parameters so a reload adds nothing.
   const initialLocaleRef = useRef(locale);
   const initialCatalogProductsRef = useRef(catalogProducts);
-  const openSizePickerRef = useRef<(slug: string) => void>(() => {});
   useEffect(() => {
     const url = new URL(window.location.href);
     const hasAdd = url.searchParams.has('add');
@@ -2221,18 +2233,6 @@ export default function WatchlistWorkspace({
           });
           setEditingSlug(existing.slug);
           setEditTarget(customTarget);
-          void syncWatchlistAlertToCloudIfSignedIn({
-            slug: existing.slug,
-            targetPrice: customTarget,
-            fallbackBasePrice: existing.priceWhenAdded,
-            currency: existingCurrency,
-            categoryPath: existing.categoryPath,
-            locale: initialLocaleRef.current,
-          }).then((result) => {
-            if (result.sizeRequired) {
-              openSizePickerRef.current(existing.slug);
-            }
-          });
         }
       }
       dropParams();
@@ -2284,35 +2284,10 @@ export default function WatchlistWorkspace({
               : withFormattedDisplayName(product, initialLocaleRef.current, {
                   categorySlug,
                 });
-          const nextList = addProductToLocalWatchlist(
-            formattedProduct,
-            customTarget
-          );
+          addProductToLocalWatchlist(formattedProduct, customTarget);
           if (customTarget !== null) {
             setEditingSlug(product.slug);
             setEditTarget(customTarget);
-          }
-          const added = nextList.find(
-            (entry) => entry.slug.toLowerCase() === product.slug.toLowerCase()
-          );
-          if (added) {
-            void syncWatchlistAlertToCloudIfSignedIn({
-              slug: added.slug,
-              targetPrice: added.targetPrice,
-              fallbackBasePrice: added.priceWhenAdded,
-              currency: added.currency,
-              categoryPath: added.categoryPath,
-              locale: initialLocaleRef.current,
-              signal: controller.signal,
-            }).then((result) => {
-              if (
-                !cancelled &&
-                !controller.signal.aborted &&
-                result.sizeRequired
-              ) {
-                openSizePickerRef.current(added.slug);
-              }
-            });
           }
         }
       })
@@ -2434,7 +2409,6 @@ export default function WatchlistWorkspace({
       onFail: fail,
     });
   };
-  openSizePickerRef.current = openSizePicker;
 
   const chooseSize = async (
     item: WatchlistItem,
@@ -2443,7 +2417,6 @@ export default function WatchlistWorkspace({
     setSizePicker(null);
     // A size already watched keeps its own entry and target.
     const already = getWatchlist().find((x) => x.slug === choice.slug);
-    cancelWatchlistAlertCloudSync(item.slug);
     removeWatchlistItem(item.slug);
     if (already) return;
     const itemCurrency = resolveWatchlistItemCurrency(
@@ -2567,13 +2540,16 @@ export default function WatchlistWorkspace({
             error?: string;
             code?: string;
           } | null;
+          const sizeRequired = isSizeRequiredAnswer(res.status, payload);
           return {
+            slug: item.slug,
+            sizeRequired,
             unauthorized: res.status === 401,
             saved:
               res.ok &&
               payload?.ok === true &&
               payload.persistedInCloud === true,
-            error: isSizeRequiredAnswer(res.status, payload)
+            error: sizeRequired
               ? t('sizeRequiredTitle')
               : typeof payload?.error === 'string'
                 ? payload.error
@@ -2585,8 +2561,13 @@ export default function WatchlistWorkspace({
         setCloudSyncStatus({
           ok: false,
           message: t('cloudLoginRequired'),
+          needsLogin: true,
         });
         return;
+      }
+      const firstSizeRequiredSlug = results.find((r) => r.sizeRequired)?.slug;
+      if (firstSizeRequiredSlug) {
+        openSizePicker(firstSizeRequiredSlug);
       }
       const saved = results.filter((r) => r.saved).length;
       const firstError = results.find((r) => !r.saved && r.error)?.error;
@@ -3019,7 +3000,7 @@ export default function WatchlistWorkspace({
               <div
                 role="status"
                 className={cn(
-                  'mt-[4px] flex items-center gap-[6px] text-[13px] font-medium md:col-span-12',
+                  'mt-[4px] flex flex-wrap items-center gap-[6px] text-[13px] font-medium md:col-span-12',
                   cloudSyncStatus.ok ? 'text-ink-success' : 'text-ink-warning'
                 )}
               >
@@ -3036,7 +3017,16 @@ export default function WatchlistWorkspace({
                     className="shrink-0"
                   />
                 )}
-                {cloudSyncStatus.message}
+                <span>{cloudSyncStatus.message}</span>
+                {cloudSyncStatus.needsLogin && (
+                  <IntentLink
+                    href={buildWatchlistSignInHref()}
+                    data-testid="watchlist-cloud-signin-cta"
+                    className="font-semibold text-ink-primary underline hover:opacity-90"
+                  >
+                    {t('cloudSignInCta')}
+                  </IntentLink>
+                )}
               </div>
             )}
           </form>
@@ -4064,10 +4054,7 @@ export default function WatchlistWorkspace({
                         variant="outline-primary"
                         size="sm"
                         wrap
-                        onClick={() => {
-                          cancelWatchlistAlertCloudSync(item.slug);
-                          removeWatchlistItem(item.slug);
-                        }}
+                        onClick={() => removeWatchlistItem(item.slug)}
                         aria-label={t('removeFromWatchlistAria', {
                           name: itemDisplayName,
                         })}

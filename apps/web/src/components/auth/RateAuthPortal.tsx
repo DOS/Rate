@@ -155,6 +155,30 @@ export function buildAuthModeHref(
   return `${basePath}?callbackUrl=${encodeURIComponent(safeTarget)}`;
 }
 
+export function buildAuthEmailRedirectUrl(
+  rawOrigin: unknown,
+  redirectTarget: unknown
+): string {
+  let safeOrigin = CANONICAL_AUTH_ORIGIN;
+  if (typeof rawOrigin === 'string') {
+    try {
+      const parsed = new URL(rawOrigin.trim());
+      if (
+        (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+        !parsed.username &&
+        !parsed.password &&
+        parsed.origin !== 'null'
+      ) {
+        safeOrigin = parsed.origin;
+      }
+    } catch {
+      safeOrigin = CANONICAL_AUTH_ORIGIN;
+    }
+  }
+  const safeTarget = sanitizeAuthRedirectTarget(redirectTarget);
+  return `${safeOrigin}${safeTarget}`;
+}
+
 export function sanitizeAuthEmail(rawEmail: unknown): string {
   if (typeof rawEmail !== 'string') return '';
   const cleaned = stripLoneSurrogates(rawEmail)
@@ -419,10 +443,12 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
           return;
         }
 
+        const origin = getSafeAuthOrigin();
         const { data, error } = await supabase.auth.signUp({
           email: trimmedEmail,
           password,
           options: {
+            emailRedirectTo: buildAuthEmailRedirectUrl(origin, redirectTarget),
             data: {
               full_name: sanitizeAuthFullName(fullName, trimmedEmail),
             },

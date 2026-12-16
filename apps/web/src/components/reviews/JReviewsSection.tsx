@@ -551,6 +551,165 @@ const JREVIEWS_CONTROL_CHARS_RE = /\p{Cc}+/gu;
 
 export { cancelUnreadResponseBody };
 
+export interface ReviewVoteSuccessPayload {
+  readonly ok: true;
+  readonly upvotes: number;
+  readonly downvotes: number;
+  readonly reports: number;
+  readonly helpfulnessWeight: number;
+}
+
+export function isValidReviewVoteSuccessPayload(
+  payload: unknown
+): payload is ReviewVoteSuccessPayload {
+  if (
+    !payload ||
+    typeof payload !== 'object' ||
+    Array.isArray(payload) ||
+    (payload as { ok?: unknown }).ok !== true
+  ) {
+    return false;
+  }
+  const rec = payload as Record<string, unknown>;
+  return (
+    typeof rec.helpfulnessWeight === 'number' &&
+    Number.isFinite(rec.helpfulnessWeight) &&
+    typeof rec.upvotes === 'number' &&
+    Number.isFinite(rec.upvotes) &&
+    rec.upvotes >= 0 &&
+    typeof rec.downvotes === 'number' &&
+    Number.isFinite(rec.downvotes) &&
+    rec.downvotes >= 0 &&
+    typeof rec.reports === 'number' &&
+    Number.isFinite(rec.reports) &&
+    rec.reports >= 0
+  );
+}
+
+export function resolveReviewVoteTransition({
+  reviewId,
+  clickedVote,
+  userVotes,
+  guestSimulatedIds,
+  hasActiveSession,
+}: {
+  reviewId: string;
+  clickedVote: VoteChoice;
+  userVotes: Record<string, VoteChoice>;
+  guestSimulatedIds: ReadonlySet<string>;
+  hasActiveSession: boolean;
+}): {
+  displayedPrevVote: VoteChoice | null;
+  accountPrevVote: VoteChoice | null;
+  nextAction: VoteChoice | 'clear';
+  isPromotingGuestSimulation: boolean;
+} {
+  const displayedPrevVote: VoteChoice | null =
+    getOwnRecordValue(userVotes, reviewId) ?? null;
+  const isPromotingGuestSimulation = Boolean(
+    displayedPrevVote && guestSimulatedIds.has(reviewId) && hasActiveSession
+  );
+  const accountPrevVote: VoteChoice | null = isPromotingGuestSimulation
+    ? null
+    : displayedPrevVote;
+  const nextAction: VoteChoice | 'clear' =
+    accountPrevVote === clickedVote ? 'clear' : clickedVote;
+  return {
+    displayedPrevVote,
+    accountPrevVote,
+    nextAction,
+    isPromotingGuestSimulation,
+  };
+}
+
+export function applyOptimisticReviewVote(
+  r: ReviewItem,
+  displayedPrevVote: VoteChoice | null,
+  nextAction: VoteChoice | 'clear'
+): ReviewItem {
+  let u = r.upvotes;
+  let d = r.downvotes;
+  let rep = r.report_count;
+
+  if (displayedPrevVote === 'up') u = Math.max(0, u - 1);
+  if (displayedPrevVote === 'down') d = Math.max(0, d - 1);
+  if (displayedPrevVote === 'report') rep = Math.max(0, rep - 1);
+
+  if (nextAction === 'up') u += 1;
+  if (nextAction === 'down') d += 1;
+  if (nextAction === 'report') rep += 1;
+
+  const nextWeight = computeJReviewsWeight({
+    upvotes: u,
+    downvotes: d,
+    reports: rep,
+    flagCategory: r.flag_category,
+    verdict: r.verdict,
+    includeInRating: r.include_in_rating,
+  });
+  return {
+    ...r,
+    upvotes: u,
+    downvotes: d,
+    report_count: rep,
+    helpfulness_weight: nextWeight,
+  };
+}
+
+export function rollbackOptimisticReviewVote(
+  current: ReviewItem,
+  reviewBefore: ReviewItem | undefined,
+  isPromotingGuestSimulation: boolean,
+  displayedPrevVote: VoteChoice | null
+): ReviewItem {
+  if (!reviewBefore) return current;
+  const restoredUp =
+    isPromotingGuestSimulation && displayedPrevVote === 'up'
+      ? Math.max(0, reviewBefore.upvotes - 1)
+      : reviewBefore.upvotes;
+  const restoredDown =
+    isPromotingGuestSimulation && displayedPrevVote === 'down'
+      ? Math.max(0, reviewBefore.downvotes - 1)
+      : reviewBefore.downvotes;
+  const restoredRep =
+    isPromotingGuestSimulation && displayedPrevVote === 'report'
+      ? Math.max(0, reviewBefore.report_count - 1)
+      : reviewBefore.report_count;
+  const moderationChanged =
+    isPromotingGuestSimulation ||
+    current.flag_category !== reviewBefore.flag_category ||
+    current.verdict !== reviewBefore.verdict ||
+    current.include_in_rating !== reviewBefore.include_in_rating;
+  return {
+    ...current,
+    upvotes: restoredUp,
+    downvotes: restoredDown,
+    report_count: restoredRep,
+    helpfulness_weight: moderationChanged
+      ? computeJReviewsWeight({
+          upvotes: restoredUp,
+          downvotes: restoredDown,
+          reports: restoredRep,
+          flagCategory: current.flag_category,
+          verdict: current.verdict,
+          includeInRating: current.include_in_rating,
+        })
+      : reviewBefore.helpfulness_weight,
+  };
+}
+
+export function scrubVoteFromPersistedMap(
+  rawStoredJson: string | null,
+  reviewId: string,
+  restoredChoice: VoteChoice | null
+): Record<string, VoteChoice> {
+  const currentPersisted = parseStoredUserVotes(rawStoredJson);
+  if (restoredChoice && isSafeRecordKey(reviewId)) {
+    return { ...currentPersisted, [reviewId]: restoredChoice };
+  }
+  return deleteOwnRecordKey(currentPersisted, reviewId);
+}
+
 export async function readJsonOrCancelBody<T = unknown>(
   res: Response
 ): Promise<T | null> {
@@ -970,6 +1129,17 @@ export default function JReviewsSection({
   const [searchKeyword, setSearchKeyword] = useState('');
   const [starFilter, setStarFilter] = useState<StarFilter>('all');
   const [currentPage, setCurrentPage] = useState(1);
+  const activeTabRef = useRef<FilterTab>(activeTab);
+  activeTabRef.current = activeTab;
+  const starFilterRef = useRef<StarFilter>(starFilter);
+  starFilterRef.current = starFilter;
+  const pageNavigationEpochRef = useRef(0);
+  const guestSimulatedVotesRef = useRef<Set<string>>(new Set());
+
+  function goToPage(nextPage: number) {
+    pageNavigationEpochRef.current += 1;
+    setCurrentPage(nextPage);
+  }
   const [selectedPointCriterion, setSelectedPointCriterion] = useState<
     string | null
   >(null);
@@ -1571,8 +1741,9 @@ export default function JReviewsSection({
     starFetchControllerRef.current?.abort();
     starFetchControllerRef.current = null;
     setStarFilterError(null);
+    starFilterRef.current = nextFilter;
     setStarFilter(nextFilter);
-    setCurrentPage(1);
+    goToPage(1);
 
     if (nextFilter === 'all') {
       setStarFilterLoading(false);
@@ -1599,14 +1770,26 @@ export default function JReviewsSection({
   ) {
     if (getOwnRecordValue(pendingIds, reviewId)) return;
 
-    const prevVote: VoteChoice | null =
-      getOwnRecordValue(userVotes, reviewId) ?? null;
-    const nextAction: VoteChoice | 'clear' =
-      prevVote === clickedVote ? 'clear' : clickedVote;
+    const hasActiveSession =
+      typeof document !== 'undefined' && hasSessionCookie(document.cookie);
+    const {
+      displayedPrevVote,
+      accountPrevVote,
+      nextAction,
+      isPromotingGuestSimulation,
+    } = resolveReviewVoteTransition({
+      reviewId,
+      clickedVote,
+      userVotes,
+      guestSimulatedIds: guestSimulatedVotesRef.current,
+      hasActiveSession,
+    });
+    guestSimulatedVotesRef.current.delete(reviewId);
 
     // Only this review's entry changes: votes on other reviews may be in
     // flight, so the map is never restored from a render-time copy
-    // (DOS/Rate#799).
+    // (DOS/Rate#799). Unpersisted 401 guest simulations never leak into
+    // localStorage so returning after sign-in casts a real vote (#4176).
     const setVoteFor = (choice: VoteChoice | null) => {
       setUserVotes((prev) => {
         let next: Record<string, VoteChoice>;
@@ -1618,7 +1801,15 @@ export default function JReviewsSection({
           if (next === prev) return prev;
         }
         try {
-          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+          let persisted = next;
+          if (guestSimulatedVotesRef.current.size > 0) {
+            for (const guestId of guestSimulatedVotesRef.current) {
+              if (guestId !== reviewId) {
+                persisted = deleteOwnRecordKey(persisted, guestId);
+              }
+            }
+          }
+          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(persisted));
         } catch {
           // Ignore storage errors
         }
@@ -1626,16 +1817,25 @@ export default function JReviewsSection({
       });
     };
 
-    // Kept to roll back the optimistic update when the server refuses the
-    // vote for a signed-in reader (DOS/Rate#790).
+    // Kept to roll back only this request's optimistic vote fields when the
+    // server refuses the vote or returns an invalid payload, without reverting
+    // concurrent review edits (DOS/Rate#790, #4176).
     const reviewBefore =
       allReviews.find((r) => r.id === reviewId) ??
       activeSourceReviews.find((r) => r.id === reviewId);
     const rollBack = (notice: string) => {
+      guestSimulatedVotesRef.current.delete(reviewId);
       if (reviewBefore) {
-        updateReviewAcrossLists(reviewId, () => reviewBefore);
+        updateReviewAcrossLists(reviewId, (current) =>
+          rollbackOptimisticReviewVote(
+            current,
+            reviewBefore,
+            isPromotingGuestSimulation,
+            displayedPrevVote
+          )
+        );
       }
-      setVoteFor(prevVote);
+      setVoteFor(accountPrevVote);
       setAuthNotice(notice);
     };
 
@@ -1648,35 +1848,9 @@ export default function JReviewsSection({
     setPendingIds((prev) =>
       isSafeRecordKey(reviewId) ? { ...prev, [reviewId]: true } : prev
     );
-    updateReviewAcrossLists(reviewId, (r) => {
-      let u = r.upvotes;
-      let d = r.downvotes;
-      let rep = r.report_count;
-
-      if (prevVote === 'up') u = Math.max(0, u - 1);
-      if (prevVote === 'down') d = Math.max(0, d - 1);
-      if (prevVote === 'report') rep = Math.max(0, rep - 1);
-
-      if (nextAction === 'up') u += 1;
-      if (nextAction === 'down') d += 1;
-      if (nextAction === 'report') rep += 1;
-
-      const nextWeight = computeJReviewsWeight({
-        upvotes: u,
-        downvotes: d,
-        reports: rep,
-        flagCategory: r.flag_category,
-        verdict: r.verdict,
-        includeInRating: r.include_in_rating,
-      });
-      return {
-        ...r,
-        upvotes: u,
-        downvotes: d,
-        report_count: rep,
-        helpfulness_weight: nextWeight,
-      };
-    });
+    updateReviewAcrossLists(reviewId, (r) =>
+      applyOptimisticReviewVote(r, displayedPrevVote, nextAction)
+    );
 
     setVoteFor(nextAction === 'clear' ? null : nextAction);
 
@@ -1702,43 +1876,39 @@ export default function JReviewsSection({
         ),
       });
       if (res.ok) {
-        const payload = (await res.json().catch(() => null)) as Record<
-          string,
-          unknown
-        > | null;
-        if (
-          !payload ||
-          typeof payload !== 'object' ||
-          Array.isArray(payload) ||
-          payload.ok !== true
-        ) {
+        const payload: unknown = await res.json().catch(() => null);
+        if (!isValidReviewVoteSuccessPayload(payload)) {
           rollBack(t('voteFailedNotice'));
         } else {
+          guestSimulatedVotesRef.current.delete(reviewId);
           setAuthNotice(null);
-          if (
-            typeof payload.helpfulnessWeight === 'number' &&
-            Number.isFinite(payload.helpfulnessWeight)
-          ) {
-            const nextWeight = payload.helpfulnessWeight;
-            updateReviewAcrossLists(reviewId, (r) => {
-              const up = Number(payload.upvotes);
-              const down = Number(payload.downvotes);
-              const rep = Number(payload.reports);
-              return {
-                ...r,
-                upvotes: Number.isFinite(up) && up >= 0 ? up : r.upvotes,
-                downvotes:
-                  Number.isFinite(down) && down >= 0 ? down : r.downvotes,
-                report_count:
-                  Number.isFinite(rep) && rep >= 0 ? rep : r.report_count,
-                helpfulness_weight: nextWeight,
-              };
-            });
-          }
+          updateReviewAcrossLists(reviewId, (r) => ({
+            ...r,
+            upvotes: payload.upvotes,
+            downvotes: payload.downvotes,
+            report_count: payload.reports,
+            helpfulness_weight: payload.helpfulnessWeight,
+          }));
         }
       } else if (res.status === 401) {
         cancelUnreadResponseBody(res);
-        // Signed out: the vote stays as a browser-only simulation.
+        // Signed out: keep the vote as an in-memory browser simulation, but do
+        // not persist it into localStorage as an authenticated vote (#4176).
+        if (nextAction === 'clear') {
+          guestSimulatedVotesRef.current.delete(reviewId);
+        } else {
+          guestSimulatedVotesRef.current.add(reviewId);
+        }
+        try {
+          const scrubbed = scrubVoteFromPersistedMap(
+            window.localStorage.getItem(STORAGE_KEY),
+            reviewId,
+            null
+          );
+          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(scrubbed));
+        } catch {
+          // Ignore storage errors
+        }
         setAuthNotice(t('authVoteNotice'));
       } else {
         const payload = (await res.json().catch(() => null)) as {
@@ -1763,6 +1933,7 @@ export default function JReviewsSection({
   async function handleLoadMoreReviews(advanceToPage?: number) {
     const cursorToFetch = activeNextCursor;
     const targetFilter = starFilter;
+    const navEpoch = pageNavigationEpochRef.current;
     if (!cursorToFetch || loadingMore || (!masterProductId && !productSlug)) {
       return;
     }
@@ -1846,6 +2017,7 @@ export default function JReviewsSection({
         });
       }
       if (
+        pageNavigationEpochRef.current === navEpoch &&
         typeof advanceToPage === 'number' &&
         advanceToPage > 1 &&
         (payload.data?.length ?? 0) > 0
@@ -1930,16 +2102,18 @@ export default function JReviewsSection({
     });
     setAllKnownTotalCount((prev) => (prev !== null ? prev + 1 : null));
     setMutationError(null);
+    activeTabRef.current = 'all';
     setActiveTab('all');
     setSortMode('weight_desc');
+    const latestStarFilter = starFilterRef.current;
     if (
-      typeof starFilter === 'number' &&
-      Math.round(newRev.rating_star) !== starFilter
+      typeof latestStarFilter === 'number' &&
+      Math.round(newRev.rating_star) !== latestStarFilter
     ) {
       handleSelectStarFilter('all');
     }
     setSearchKeyword('');
-    setCurrentPage(1);
+    goToPage(1);
 
     try {
       const cacheKey = `${LOCAL_REVIEWS_PREFIX}${masterProductId || productSlug || productName}`;
@@ -2002,12 +2176,14 @@ export default function JReviewsSection({
     }
     setEditingReviewId(null);
     setMutationError(null);
-    if (!updatedRev.include_in_rating && activeTab === 'authentic') {
+    if (!updatedRev.include_in_rating && activeTabRef.current === 'authentic') {
+      activeTabRef.current = 'all';
       setActiveTab('all');
     }
+    const latestStarFilter = starFilterRef.current;
     if (
-      typeof starFilter === 'number' &&
-      Math.round(updatedRev.rating_star) !== starFilter
+      typeof latestStarFilter === 'number' &&
+      Math.round(updatedRev.rating_star) !== latestStarFilter
     ) {
       handleSelectStarFilter('all');
     }
@@ -3240,8 +3416,9 @@ export default function JReviewsSection({
                 type="button"
                 className={`${styles.tb}${effectiveTab === 'all' ? ` ${styles.tba}` : ''}`}
                 onClick={() => {
+                  activeTabRef.current = 'all';
                   setActiveTab('all');
-                  setCurrentPage(1);
+                  goToPage(1);
                 }}
                 aria-pressed={effectiveTab === 'all'}
               >
@@ -3251,8 +3428,9 @@ export default function JReviewsSection({
                 type="button"
                 className={`${styles.tb}${effectiveTab === 'authentic' ? ` ${styles.tba}` : ''}`}
                 onClick={() => {
+                  activeTabRef.current = 'authentic';
                   setActiveTab('authentic');
-                  setCurrentPage(1);
+                  goToPage(1);
                 }}
                 aria-pressed={effectiveTab === 'authentic'}
               >
@@ -3262,8 +3440,9 @@ export default function JReviewsSection({
                 type="button"
                 className={`${styles.tb}${effectiveTab === 'expert' ? ` ${styles.tba}` : ''}`}
                 onClick={() => {
+                  activeTabRef.current = 'expert';
                   setActiveTab('expert');
-                  setCurrentPage(1);
+                  goToPage(1);
                 }}
                 aria-pressed={effectiveTab === 'expert'}
               >
@@ -3278,7 +3457,7 @@ export default function JReviewsSection({
               value={searchKeyword}
               onChange={(e) => {
                 setSearchKeyword(e.target.value);
-                setCurrentPage(1);
+                goToPage(1);
               }}
               placeholder={t('searchReviewsPlaceholder')}
               className={`${styles.si} border-[1px] border-solid border-[var(--rate-input-border)] focus-visible:outline-2 focus-visible:outline-focus-ring`}
@@ -3290,7 +3469,7 @@ export default function JReviewsSection({
               value={sortMode}
               onChange={(e) => {
                 setSortMode(e.target.value as SortMode);
-                setCurrentPage(1);
+                goToPage(1);
               }}
               aria-label={t('sortByLabel')}
               className={`w-auto ${styles.ss}`}
@@ -3325,7 +3504,7 @@ export default function JReviewsSection({
                     className={`${styles.mc}${isActive ? ` ${styles.mca}` : ''}`}
                     onClick={() => {
                       setSearchKeyword(isActive ? '' : chip.keyword);
-                      setCurrentPage(1);
+                      goToPage(1);
                     }}
                   >
                     {chip.label}
@@ -4152,7 +4331,7 @@ export default function JReviewsSection({
                 className={styles.pg}
                 disabled={safePage <= 1}
                 aria-label={t('paginationPrev')}
-                onClick={() => setCurrentPage(Math.max(1, safePage - 1))}
+                onClick={() => goToPage(Math.max(1, safePage - 1))}
               >
                 ←
               </button>
@@ -4172,7 +4351,7 @@ export default function JReviewsSection({
                     className={`${styles.pg}${item === safePage ? ` ${styles.pga}` : ''}`}
                     aria-label={t('paginationPageAria', { page: item })}
                     aria-current={item === safePage ? 'page' : undefined}
-                    onClick={() => setCurrentPage(item)}
+                    onClick={() => goToPage(item)}
                   >
                     {item}
                   </button>
@@ -4187,7 +4366,7 @@ export default function JReviewsSection({
                 aria-label={t('paginationNext')}
                 onClick={() => {
                   if (safePage < totalPages) {
-                    setCurrentPage(safePage + 1);
+                    goToPage(safePage + 1);
                   } else if (activeNextCursor) {
                     void handleLoadMoreReviews(safePage + 1);
                   }

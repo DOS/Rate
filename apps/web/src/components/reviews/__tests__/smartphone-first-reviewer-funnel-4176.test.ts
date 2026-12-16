@@ -5,6 +5,11 @@ import { NextRequest } from 'next/server';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { NextIntlClientProvider } from 'next-intl';
+import {
+  AppRouterContext,
+  type AppRouterInstance,
+} from 'next/dist/shared/lib/app-router-context.shared-runtime';
+import type { MasterProduct } from '@repo/shared-data';
 import csMessages from '../../../../locales/cs.json';
 import enMessages from '../../../../locales/en.json';
 import viMessages from '../../../../locales/vi.json';
@@ -16,21 +21,37 @@ import type {
 } from '../../../lib/rate-domain';
 import { buildReviewSignInHref } from '../../../lib/review-display';
 import {
+  buildAuthEmailRedirectUrl,
   buildAuthModeHref,
   resolveAuthPortalRedirectTarget,
   sanitizeAuthRedirectTarget,
 } from '../../auth/RateAuthPortal';
-import {
-  cancelWatchlistAlertCloudSync,
-  hasWatchlistSessionCookie,
-  syncWatchlistAlertToCloudIfSignedIn,
-} from '../../watchlist/watchlist-cloud-sync';
+import PriceWatchPopover from '../../watchlist/PriceWatchPopover';
+import WatchlistWorkspace, {
+  buildWatchlistSignInHref,
+} from '../../watchlist/WatchlistWorkspace';
+import type { WatchlistItem } from '../../watchlist/watchlist-store';
 import JReviewsSection, {
+  applyOptimisticReviewVote,
+  isValidReviewVoteSuccessPayload,
   orderFilteredReviewsForDisplay,
+  resolveReviewVoteTransition,
+  rollbackOptimisticReviewVote,
+  scrubVoteFromPersistedMap,
 } from '../JReviewsSection';
 import ReviewFormV2 from '../ReviewFormV2';
 
 type SupportedLocale = 'vi' | 'en' | 'cs';
+
+const MOCK_APP_ROUTER: AppRouterInstance = {
+  back: () => {},
+  forward: () => {},
+  refresh: () => {},
+  push: () => {},
+  replace: () => {},
+  prefetch: () => {},
+  bfcacheId: 'test-4176',
+};
 
 const LOCALE_MESSAGES: Record<SupportedLocale, Record<string, unknown>> = {
   vi: viMessages as unknown as Record<string, unknown>,
@@ -285,6 +306,39 @@ describe('DOS/Rate#4176 Stage 1 - Smartphone Sign-In & Return-to-Product Redirec
       );
     }
   });
+
+  test('buildAuthEmailRedirectUrl preserves smartphone PDV return target for signUp email confirmation and sanitizes origins', () => {
+    assert.equal(
+      buildAuthEmailRedirectUrl('https://rate.vn', smartphoneReturnTarget),
+      `https://rate.vn${smartphoneReturnTarget}`
+    );
+    assert.equal(
+      buildAuthEmailRedirectUrl(
+        'http://localhost:3000',
+        smartphoneReturnTarget
+      ),
+      `http://localhost:3000${smartphoneReturnTarget}`
+    );
+    assert.equal(
+      buildAuthEmailRedirectUrl('javascript:alert(1)', smartphoneReturnTarget),
+      `https://rate.vn${smartphoneReturnTarget}`
+    );
+    assert.equal(
+      buildAuthEmailRedirectUrl(
+        'https://user:secret@rate.vn',
+        smartphoneReturnTarget
+      ),
+      `https://rate.vn${smartphoneReturnTarget}`
+    );
+    assert.equal(
+      buildAuthEmailRedirectUrl('https://rate.vn', '//evil.example/phish'),
+      'https://rate.vn/'
+    );
+    assert.equal(
+      buildAuthEmailRedirectUrl('https://rate.vn', '/register'),
+      'https://rate.vn/'
+    );
+  });
 });
 
 describe('DOS/Rate#4176 Stage 2 - Authentic Smartphone Review Submission & Neutral Disclosure', () => {
@@ -323,6 +377,16 @@ describe('DOS/Rate#4176 Stage 2 - Authentic Smartphone Review Submission & Neutr
     ]) {
       assert.equal(buildReviewSignInHref(hostile), '/login');
     }
+
+    const oversizedTrackingQuery = `?utm_campaign=${'x'.repeat(520)}`;
+    assert.equal(
+      buildReviewSignInHref({
+        pathname: '/smartphones/apple-iphone-16-pro-max-256gb',
+        search: oversizedTrackingQuery,
+      }),
+      `/login?callbackUrl=${encodeURIComponent('/smartphones/apple-iphone-16-pro-max-256gb#jreviews-section')}`,
+      'oversized query strings (>512 chars) must strip the query while preserving the smartphone pathname and #jreviews-section anchor'
+    );
   });
 
   test('ReviewFormV2 & JReviewsSection render localized neutral First-Reviewer disclosure in vi, en, and cs on 5-star scale', () => {
@@ -523,6 +587,141 @@ describe('DOS/Rate#4176 Stage 2 - Authentic Smartphone Review Submission & Neutr
   });
 });
 
+describe('DOS/Rate#4176 Stage 3 - Client Helpful Vote Validation, Rollback, & Guest Promotion', () => {
+  test('isValidReviewVoteSuccessPayload rejects malformed or null-coercible 200 responses', () => {
+    assert.equal(
+      isValidReviewVoteSuccessPayload({
+        ok: true,
+        upvotes: 3,
+        downvotes: 0,
+        reports: 0,
+        helpfulnessWeight: 1.22,
+      }),
+      true
+    );
+    for (const invalidPayload of [
+      null,
+      undefined,
+      [],
+      { ok: false, upvotes: 1, downvotes: 0, reports: 0, helpfulnessWeight: 1 },
+      { ok: true },
+      {
+        ok: true,
+        upvotes: null,
+        downvotes: 0,
+        reports: 0,
+        helpfulnessWeight: 1.1,
+      },
+      {
+        ok: true,
+        upvotes: -1,
+        downvotes: 0,
+        reports: 0,
+        helpfulnessWeight: 1.1,
+      },
+      {
+        ok: true,
+        upvotes: 1,
+        downvotes: 0,
+        reports: 0,
+        helpfulnessWeight: Number.NaN,
+      },
+    ]) {
+      assert.equal(
+        isValidReviewVoteSuccessPayload(invalidPayload),
+        false,
+        `must reject malformed vote payload: ${JSON.stringify(invalidPayload)}`
+      );
+    }
+  });
+
+  test('resolveReviewVoteTransition, scrubVoteFromPersistedMap, and rollbackOptimisticReviewVote preserve concurrent edits and promote guest 401 simulations cleanly', () => {
+    const baseReview = makeCrawledSmartphoneReviews(1)[0]!;
+    const reviewId = baseReview.id;
+
+    // 1. Guest clicks Helpful (`up`) while signed out: optimistic storage gets scrubbed on 401.
+    const optimisticStorageJson = JSON.stringify({ [reviewId]: 'up' });
+    const scrubbedAfter401 = scrubVoteFromPersistedMap(
+      optimisticStorageJson,
+      reviewId,
+      null
+    );
+    assert.deepEqual(
+      scrubbedAfter401,
+      {},
+      '401 guest simulation must be scrubbed from persisted localStorage so post-login mount does not treat it as an account vote'
+    );
+
+    // 2. If user signs in within the same SPA session while guest simulation is still in memory,
+    // clicking Helpful casts a real `up` vote instead of sending `clear`.
+    const guestSimSet = new Set<string>([reviewId]);
+    const promoteTransition = resolveReviewVoteTransition({
+      reviewId,
+      clickedVote: 'up',
+      userVotes: { [reviewId]: 'up' },
+      guestSimulatedIds: guestSimSet,
+      hasActiveSession: true,
+    });
+    assert.equal(promoteTransition.isPromotingGuestSimulation, true);
+    assert.equal(promoteTransition.accountPrevVote, null);
+    assert.equal(promoteTransition.nextAction, 'up');
+
+    // Once promoted (`guestSimSet` cleared), clicking Helpful again toggles off (`clear`).
+    const toggleOffTransition = resolveReviewVoteTransition({
+      reviewId,
+      clickedVote: 'up',
+      userVotes: { [reviewId]: 'up' },
+      guestSimulatedIds: new Set<string>(),
+      hasActiveSession: true,
+    });
+    assert.equal(toggleOffTransition.isPromotingGuestSimulation, false);
+    assert.equal(toggleOffTransition.accountPrevVote, 'up');
+    assert.equal(toggleOffTransition.nextAction, 'clear');
+
+    // 3. Optimistic vote + concurrent content edit rollback safety:
+    const optimisticVoted = applyOptimisticReviewVote(baseReview, null, 'up');
+    assert.equal(optimisticVoted.upvotes, baseReview.upvotes + 1);
+
+    const concurrentlyEditedWhileVoteInFlight: ReviewItem = {
+      ...optimisticVoted,
+      rating_star: 4,
+      comment: 'Updated smartphone battery notes after 2 weeks of travel.',
+      writer_verdict: 'Updated verdict after travel.',
+    };
+
+    const rolledBack = rollbackOptimisticReviewVote(
+      concurrentlyEditedWhileVoteInFlight,
+      baseReview,
+      false,
+      null
+    );
+    assert.equal(rolledBack.upvotes, baseReview.upvotes);
+    assert.equal(rolledBack.downvotes, baseReview.downvotes);
+    assert.equal(rolledBack.report_count, baseReview.report_count);
+    assert.equal(rolledBack.helpfulness_weight, baseReview.helpfulness_weight);
+    assert.equal(
+      rolledBack.comment,
+      'Updated smartphone battery notes after 2 weeks of travel.',
+      'vote rollback must never overwrite concurrent review content edits'
+    );
+    assert.equal(rolledBack.rating_star, 4);
+    assert.equal(rolledBack.writer_verdict, 'Updated verdict after travel.');
+
+    // 4. Failed guest-simulation promotion rolls the simulated +1 back to server baseline.
+    const guestSimulatedReview: ReviewItem = {
+      ...baseReview,
+      upvotes: baseReview.upvotes + 1,
+    };
+    const rolledBackGuestPromo = rollbackOptimisticReviewVote(
+      guestSimulatedReview,
+      guestSimulatedReview,
+      true,
+      'up'
+    );
+    assert.equal(rolledBackGuestPromo.upvotes, baseReview.upvotes);
+  });
+});
+
 describe('DOS/Rate#4176 Stage 2, 3, & 4 - API Route Handlers & Watchlist Cloud Sync', () => {
   test('POST /api/v1/rate/reviews, POST /api/reviews/[id]/vote, and POST /api/v1/rate/watchlist enforce auth, Cache-Control: private, no-store, idempotency, and honest responses', async () => {
     const savedEnv = {
@@ -606,11 +805,11 @@ describe('DOS/Rate#4176 Stage 2, 3, & 4 - API Route Handlers & Watchlist Cloud S
         }
         recordedCalls.push({ url, method, headers, body });
 
-        if (url.startsWith('https://api.resend.com/')) {
+        const parsedUrl = new URL(url);
+        if (parsedUrl.origin === 'https://api.resend.com') {
           return jsonRes(200, { id: 'contact_4176' });
         }
 
-        const parsedUrl = new URL(url);
         const { pathname, searchParams } = parsedUrl;
         const isSingleObject = headers.accept?.includes(
           'application/vnd.pgrst.object+json'
@@ -1008,7 +1207,9 @@ describe('DOS/Rate#4176 Stage 2, 3, & 4 - API Route Handlers & Watchlist Cloud S
 
       assert.ok(
         recordedCalls
-          .filter((c) => c.url.startsWith(SUPABASE_URL) && c.method === 'POST')
+          .filter(
+            (c) => new URL(c.url).origin === SUPABASE_URL && c.method === 'POST'
+          )
           .every((c) => !JSON.stringify(c.headers).includes(SERVICE_KEY)),
         'no write request may ever use the service-role key'
       );
@@ -1059,166 +1260,207 @@ describe('DOS/Rate#4176 Stage 2, 3, & 4 - API Route Handlers & Watchlist Cloud S
     }
   });
 
-  test('hasWatchlistSessionCookie & syncWatchlistAlertToCloudIfSignedIn gate signed-out visitors with zero network overhead and sync signed-in smartphone alerts', async () => {
-    assert.equal(hasWatchlistSessionCookie(''), false);
-    assert.equal(hasWatchlistSessionCookie(null), false);
+  test('Stage 4 UI & helpers: PriceWatchPopover renders unwatched/watched smartphone controls and WatchlistWorkspace renders localized 401 cloud sign-in CTA', () => {
     assert.equal(
-      hasWatchlistSessionCookie('NEXT_LOCALE=vi; theme=dark'),
-      false
+      buildWatchlistSignInHref({ pathname: '/watchlist' }),
+      '/login?callbackUrl=%2Fwatchlist'
     );
     assert.equal(
-      hasWatchlistSessionCookie(
-        'NEXT_LOCALE=vi; sb-gulptwduchsjcsbndmua-auth-token=base64-eyJ...'
-      ),
-      true
+      buildWatchlistSignInHref({ pathname: '/en/watchlist' }),
+      '/login?callbackUrl=%2Fen%2Fwatchlist'
     );
     assert.equal(
-      hasWatchlistSessionCookie(
-        'sb-gulptwduchsjcsbndmua-auth-token.0=chunk0; sb-gulptwduchsjcsbndmua-auth-token.1=chunk1'
-      ),
-      true
+      buildWatchlistSignInHref({ pathname: '/cs/watchlist' }),
+      '/login?callbackUrl=%2Fcs%2Fwatchlist'
     );
-
-    let fetchCount = 0;
-    let headerCalls = 0;
-    const signedOutRes = await syncWatchlistAlertToCloudIfSignedIn({
-      slug: 'apple-iphone-16-pro-max-256gb',
-      targetPrice: 28500000,
-      categoryPath: '/smartphones/apple-iphone-16-pro-max-256gb',
-      locale: 'vi',
-      hasSession: () => false,
-      getHeaders: async () => {
-        headerCalls += 1;
-        return { 'Content-Type': 'application/json' };
-      },
-      fetchImpl: (async () => {
-        fetchCount += 1;
-        return new Response('{}', { status: 200 });
-      }) as typeof fetch,
-    });
-    assert.deepEqual(signedOutRes, {
-      synced: false,
-      sizeRequired: false,
-      status: null,
-    });
-    assert.equal(headerCalls, 0);
-    assert.equal(fetchCount, 0);
-
-    // Organization and Place non-retail categories never trigger price alert cloud sync.
-    for (const [slug, categoryPath] of [
-      ['vinhomes', '/real-estate-developers/vinhomes'],
-      ['katinat-q1', '/cafes/katinat-q1'],
-    ] as const) {
-      const nonRetailRes = await syncWatchlistAlertToCloudIfSignedIn({
-        slug,
-        targetPrice: 1000000,
-        categoryPath,
-        locale: 'vi',
-        hasSession: () => true,
-        getHeaders: async () => {
-          headerCalls += 1;
-          return { 'Content-Type': 'application/json' };
-        },
-        fetchImpl: (async () => {
-          fetchCount += 1;
-          return new Response('{}', { status: 200 });
-        }) as typeof fetch,
-      });
-      assert.equal(nonRetailRes.synced, false);
-      assert.equal(headerCalls, 0);
-      assert.equal(fetchCount, 0);
+    for (const unsafeLoc of [
+      null,
+      {},
+      { pathname: '//evil.example/watchlist' },
+      { pathname: '/smartphones/apple-iphone-16-128gb' },
+      { pathname: '/login' },
+    ]) {
+      assert.equal(
+        buildWatchlistSignInHref(unsafeLoc),
+        '/login?callbackUrl=%2Fwatchlist'
+      );
     }
 
-    // Signed-in smartphone alert posts with redirect: 'error' and normalized locale/price.
-    let capturedInit: RequestInit | undefined;
-    let capturedUrl = '';
-    const syncedRes = await syncWatchlistAlertToCloudIfSignedIn({
-      slug: 'apple-iphone-16-pro-max-256gb',
-      targetPrice: 28500000,
-      categoryPath: '/smartphones/apple-iphone-16-pro-max-256gb',
-      locale: 'en-US',
-      hasSession: () => true,
-      getHeaders: async () => ({
-        'Content-Type': 'application/json',
-        Authorization: 'Bearer test-jwt',
-      }),
-      fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
-        capturedUrl = String(input);
-        capturedInit = init;
-        return new Response(
-          JSON.stringify({ ok: true, persistedInCloud: true }),
-          { status: 200, headers: { 'content-type': 'application/json' } }
-        );
-      }) as typeof fetch,
-    });
-    assert.deepEqual(syncedRes, {
-      synced: true,
-      sizeRequired: false,
-      status: 200,
-    });
-    assert.equal(capturedUrl, '/api/v1/rate/watchlist');
-    assert.equal(capturedInit?.method, 'POST');
-    assert.equal(capturedInit?.redirect, 'error');
-    assert.deepEqual(JSON.parse(String(capturedInit?.body)), {
-      slug: 'apple-iphone-16-pro-max-256gb',
-      targetPrice: 28500000,
-      locale: 'en',
-    });
-
-    // Multi-size parent slug returning 422 SIZE_REQUIRED surfaces sizeRequired: true.
-    const sizeReqRes = await syncWatchlistAlertToCloudIfSignedIn({
-      slug: 'apple-iphone-16-pro-max',
-      targetPrice: 28500000,
-      categoryPath: '/smartphones/apple-iphone-16-pro-max',
-      locale: 'vi',
-      hasSession: () => true,
-      getHeaders: async () => ({ 'Content-Type': 'application/json' }),
-      fetchImpl: (async () =>
-        new Response(
-          JSON.stringify({
-            ok: false,
-            code: 'SIZE_REQUIRED',
-            error: 'Choose a size before setting a price alert',
-          }),
-          { status: 422, headers: { 'content-type': 'application/json' } }
-        )) as typeof fetch,
-    });
-    assert.deepEqual(sizeReqRes, {
-      synced: false,
-      sizeRequired: true,
-      status: 422,
-    });
-
-    // Rapid Watch -> Unwatch cancels the in-flight cloud sync before fetch fires.
-    let resolveHeadersGate: ((h: Record<string, string>) => void) | null = null;
-    let abortedFetchCount = 0;
-    const inFlightPromise = syncWatchlistAlertToCloudIfSignedIn({
+    const sampleWatchedSmartphone: WatchlistItem = {
       slug: 'apple-iphone-16-128gb',
-      targetPrice: 19500000,
-      categoryPath: '/smartphones/apple-iphone-16-128gb',
-      locale: 'vi',
-      hasSession: () => true,
-      getHeaders: () =>
-        new Promise<Record<string, string>>((resolve) => {
-          resolveHeadersGate = resolve;
-        }),
-      fetchImpl: (async () => {
-        abortedFetchCount += 1;
-        return new Response('{}', { status: 200 });
-      }) as typeof fetch,
-    });
-    cancelWatchlistAlertCloudSync('APPLE-IPHONE-16-128GB');
-    resolveHeadersGate!({ 'Content-Type': 'application/json' });
-    const cancelledRes = await inFlightPromise;
-    assert.deepEqual(cancelledRes, {
-      synced: false,
-      sizeRequired: false,
-      status: null,
-    });
-    assert.equal(
-      abortedFetchCount,
-      0,
-      'cancelWatchlistAlertCloudSync must prevent in-flight Watch -> Unwatch phantom cloud alerts'
-    );
+      name: 'Apple iPhone 16 128GB',
+      brand: 'Apple',
+      categoryPath: '/smartphones',
+      thumbnail: null,
+      priceWhenAdded: 20_500_000,
+      targetPrice: 19_475_000,
+      currency: 'VND',
+      addedAt: '2026-12-16T10:00:00.000Z',
+    };
+    const sampleCatalogSmartphone = {
+      id: '99999999-8888-4777-8666-555555555555',
+      slug: 'apple-iphone-16-128gb',
+      name: 'Apple iPhone 16 128GB',
+      brand: 'Apple',
+      model: 'iPhone 16 128GB',
+      category_id: '77777777-8888-4777-8666-555555555555',
+      status: 'published',
+      min_price: 20_500_000,
+      max_price: 22_990_000,
+      rating_score: 4.6,
+      user_rating_weighted: 4.6,
+      average_rating: 4.6,
+      authentic_review_count: 12,
+      total_reviews: 14,
+      expert_rating: 8.8,
+      merchant_count: 3,
+      created_at: '2026-10-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+      specifications: {},
+      metadata: { category_slug: 'smartphones' },
+    } as unknown as MasterProduct;
+
+    const dummyContainerRef = { current: null };
+    const dummyTriggerRef = { current: null };
+
+    for (const locale of ['vi', 'en', 'cs'] as const) {
+      const watchlistDict = (
+        LOCALE_MESSAGES[locale] as {
+          watchlist: {
+            viewWatchlistLink: string;
+            unwatchBtn: string;
+            saveTargetBtn: string;
+            cloudNeedLogin: string;
+            cloudSignInCta: string;
+          };
+        }
+      ).watchlist;
+      const watchlistMessages = pickClientMessages(
+        LOCALE_MESSAGES[locale],
+        'watchlist'
+      );
+      const Provider = NextIntlClientProvider as React.ComponentType<{
+        locale: string;
+        messages: typeof watchlistMessages;
+        timeZone: string;
+        children?: React.ReactNode;
+      }>;
+
+      const unwatchedPopoverHtml = renderToStaticMarkup(
+        React.createElement(
+          AppRouterContext.Provider,
+          { value: MOCK_APP_ROUTER },
+          React.createElement(
+            Provider,
+            {
+              locale,
+              messages: watchlistMessages,
+              timeZone: 'Asia/Ho_Chi_Minh',
+            },
+            React.createElement(PriceWatchPopover, {
+              containerRef: dummyContainerRef,
+              triggerBtnRef: dummyTriggerRef,
+              editorId: 'pw-editor-4176',
+              targetInputId: 'pw-input-4176',
+              slug: 'apple-iphone-16-128gb',
+              name: 'Apple iPhone 16 128GB',
+              brand: 'Apple',
+              categoryPath: '/smartphones',
+              thumbnail: null,
+              currentMinPrice: 20_500_000,
+              currency: 'VND',
+              priceUnit: null,
+              watchedItem: null,
+              onClose: () => {},
+            })
+          )
+        )
+      );
+      assert.ok(
+        unwatchedPopoverHtml.includes('href="/watchlist"') &&
+          unwatchedPopoverHtml.includes(watchlistDict.viewWatchlistLink) &&
+          unwatchedPopoverHtml.includes(watchlistDict.saveTargetBtn),
+        `[${locale}] unwatched PriceWatchPopover must expose /watchlist link and save button`
+      );
+
+      const watchedPopoverHtml = renderToStaticMarkup(
+        React.createElement(
+          AppRouterContext.Provider,
+          { value: MOCK_APP_ROUTER },
+          React.createElement(
+            Provider,
+            {
+              locale,
+              messages: watchlistMessages,
+              timeZone: 'Asia/Ho_Chi_Minh',
+            },
+            React.createElement(PriceWatchPopover, {
+              containerRef: dummyContainerRef,
+              triggerBtnRef: dummyTriggerRef,
+              editorId: 'pw-editor-4176',
+              targetInputId: 'pw-input-4176',
+              slug: 'apple-iphone-16-128gb',
+              name: 'Apple iPhone 16 128GB',
+              brand: 'Apple',
+              categoryPath: '/smartphones',
+              thumbnail: null,
+              currentMinPrice: 20_500_000,
+              currency: 'VND',
+              priceUnit: null,
+              watchedItem: sampleWatchedSmartphone,
+              onClose: () => {},
+            })
+          )
+        )
+      );
+      assert.ok(
+        watchedPopoverHtml.includes('value="19475000"') &&
+          watchedPopoverHtml.includes(watchlistDict.unwatchBtn) &&
+          watchedPopoverHtml.includes(watchlistDict.saveTargetBtn),
+        `[${locale}] watched PriceWatchPopover must initialize watched targetPrice and expose Unwatch + Save`
+      );
+
+      const workspace401Html = renderToStaticMarkup(
+        React.createElement(
+          AppRouterContext.Provider,
+          { value: MOCK_APP_ROUTER },
+          React.createElement(
+            Provider,
+            {
+              locale,
+              messages: watchlistMessages,
+              timeZone: 'Asia/Ho_Chi_Minh',
+            },
+            React.createElement(WatchlistWorkspace, {
+              catalogProducts: [sampleCatalogSmartphone],
+              locale,
+              initialItems: [sampleWatchedSmartphone],
+              initialCloudSyncStatus: {
+                ok: false,
+                message: watchlistDict.cloudNeedLogin,
+                needsLogin: true,
+              },
+            })
+          )
+        )
+      );
+      assert.ok(
+        workspace401Html.includes('data-testid="watchlist-cloud-signin-cta"'),
+        `[${locale}] WatchlistWorkspace must render watchlist-cloud-signin-cta on 401`
+      );
+      assert.ok(
+        workspace401Html.includes('href="/login?callbackUrl=%2Fwatchlist"'),
+        `[${locale}] watchlist-cloud-signin-cta must return shoppers to /watchlist after login`
+      );
+      assert.ok(
+        workspace401Html.includes(watchlistDict.cloudSignInCta),
+        `[${locale}] watchlist-cloud-signin-cta must render localized label`
+      );
+      assert.equal(
+        /8\.8\s*\/\s*10/.test(workspace401Html),
+        false,
+        `[${locale}] WatchlistWorkspace must never render raw /10 expert scores`
+      );
+    }
   });
 });

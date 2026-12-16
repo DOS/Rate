@@ -784,19 +784,29 @@ export function buildReviewSignInHref(
       : '';
 
   const pathWithoutHash = (cleanPath.split('#')[0] ?? '').trim();
+  const querySeparatorIdx = pathWithoutHash.indexOf('?');
+  const pathnameOnly =
+    querySeparatorIdx >= 0
+      ? pathWithoutHash.slice(0, querySeparatorIdx).trim()
+      : pathWithoutHash;
+  const inlineSearch =
+    querySeparatorIdx >= 0
+      ? pathWithoutHash.slice(querySeparatorIdx).trim()
+      : '';
   const searchWithoutHash = (cleanSearch.split('#')[0] ?? '').trim();
   const normalizedSearch =
     searchWithoutHash.length > 0
       ? searchWithoutHash.startsWith('?')
         ? searchWithoutHash
         : `?${searchWithoutHash}`
-      : '';
-  const basePath =
-    normalizedSearch.length > 0
-      ? (pathWithoutHash.split('?')[0] ?? '').trim()
-      : pathWithoutHash;
+      : inlineSearch;
 
-  const candidate = `${basePath}${normalizedSearch}${cleanAnchor}`;
+  const fullCandidate = `${pathnameOnly}${normalizedSearch}${cleanAnchor}`;
+  const candidate =
+    fullCandidate.length > MAX_SIGN_IN_RETURN_TARGET_LEN &&
+    normalizedSearch.length > 0
+      ? `${pathnameOnly}${cleanAnchor}`
+      : fullCandidate;
   if (
     !candidate ||
     candidate.length > MAX_SIGN_IN_RETURN_TARGET_LEN ||
@@ -844,8 +854,18 @@ export function buildReviewSignInHref(
     ) {
       return '/login';
     }
-    const safeTarget = `${parsed.pathname}${parsed.search}${parsed.hash}`;
-    if (safeTarget === '/') return '/login';
+    const fullSafeTarget = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    const safeTarget =
+      fullSafeTarget.length > MAX_SIGN_IN_RETURN_TARGET_LEN &&
+      parsed.search.length > 0
+        ? `${parsed.pathname}${parsed.hash}`
+        : fullSafeTarget;
+    if (
+      safeTarget === '/' ||
+      safeTarget.length > MAX_SIGN_IN_RETURN_TARGET_LEN
+    ) {
+      return '/login';
+    }
     return `/login?callbackUrl=${encodeURIComponent(safeTarget)}`;
   } catch {
     return '/login';

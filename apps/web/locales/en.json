@@ -1187,6 +1187,7 @@
     "viewWatchlistLink": "View watchlist ↗",
     "saveTargetBtn": "Save target",
     "cloudLoginRequired": "Please sign in with your DOS ID account to sync price alerts to Rate Cloud. Your watchlist remains saved in this browser.",
+    "cloudSignInCta": "Sign in with DOS ID",
     "cloudSavedAll": "Saved {saved, plural, one {# price alert} other {# price alerts}} to Rate Cloud. Notifications will be sent to your account email.",
     "cloudSavedPartial": "Saved {saved}/{total} alerts to Rate Cloud{errorSuffix}. Remaining alerts are kept in this browser.",
     "cloudSaveError": "Network error while syncing alerts to Rate Cloud.",

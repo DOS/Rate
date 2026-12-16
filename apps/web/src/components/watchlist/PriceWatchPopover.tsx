@@ -24,10 +24,6 @@ import {
   type WatchlistItem,
 } from './watchlist-store';
 import {
-  cancelWatchlistAlertCloudSync,
-  syncWatchlistAlertToCloudIfSignedIn,
-} from './watchlist-cloud-sync';
-import {
   formatListingPrice,
   formatNumber,
   formatPriceVnd,
@@ -168,21 +164,12 @@ export default function PriceWatchPopover({
     } catch {
       // Ignore storage errors
     }
-    void syncWatchlistAlertToCloudIfSignedIn({
-      slug: safeSlug,
-      targetPrice: cleanTarget,
-      fallbackBasePrice: safeCurrentMinPrice,
-      currency: resolvedCurrency,
-      categoryPath: safeCategoryPath,
-      locale,
-    });
     onClose();
     triggerBtnRef.current?.focus();
   };
 
   const handleRemove = () => {
     if (!safeSlug) return;
-    cancelWatchlistAlertCloudSync(safeSlug);
     try {
       removeWatchlistItem(safeSlug);
     } catch {

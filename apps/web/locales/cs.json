@@ -1187,6 +1187,7 @@
     "viewWatchlistLink": "Zobrazit hlídané ceny ↗",
     "saveTargetBtn": "Uložit cíl",
     "cloudLoginRequired": "Pro uložení upozornění do Rate Cloud se prosím přihlaste účtem DOS ID. Seznam zůstává uložen v tomto prohlížeči.",
+    "cloudSignInCta": "Přihlásit se účtem DOS ID",
     "cloudSavedAll": "{saved, plural, one {Uloženo # cenové upozornění} few {Uložena # cenová upozornění} other {Uloženo # cenových upozornění}} do Rate Cloud. Notifikace budou zaslány na váš e-mail.",
     "cloudSavedPartial": "Uloženo pouze {saved}/{total} upozornění do Rate Cloud{errorSuffix}. Ostatní zůstávají v prohlížeči.",
     "cloudSaveError": "Chyba připojení, upozornění se nepodařilo uložit do Rate Cloud.",
