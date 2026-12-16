@@ -1,4 +1,7 @@
 import {
+  filterExpertCriteriaScoresForOrigin,
+  isRecordAutomatedBenchmarkOnly,
+  isSubjectiveAutomatedBenchmarkCriterion,
   readExpertScoreOrigin,
   type ExpertScoreOrigin,
 } from '@/lib/expert-citations';
@@ -779,31 +782,90 @@ function readCriterionScoreFromStores(
   return null;
 }
 
+function readDealCriterion(
+  applies: ReadonlySet<DealScoreCriterion>,
+  community: unknown,
+  expert: unknown,
+  isAutomatedOnly: boolean,
+  categorySlug: CanonicalCategorySlug,
+  criterion: DealScoreCriterion,
+  minWriters: number
+): number | null {
+  if (!applies.has(criterion)) return null;
+  const effectiveExpert =
+    isAutomatedOnly &&
+    isSubjectiveAutomatedBenchmarkCriterion(categorySlug, criterion)
+      ? undefined
+      : expert;
+  return readCriterionScoreFromStores(
+    community,
+    effectiveExpert,
+    DEAL_CRITERION_SCORE_KEYS[criterion],
+    minWriters
+  );
+}
+
 function computeDealCriteriaScores(
   safeItem: Record<string, unknown>,
   categorySlug: CanonicalCategorySlug,
   minWriters: number
 ): DealCriteriaBreakdown {
   const community = ownEntry(safeItem, 'criteria_scores');
-  const expert = ownEntry(safeItem, 'expert_criteria_scores');
+  const isAutomatedOnly = isRecordAutomatedBenchmarkOnly(safeItem);
+  const expert = filterExpertCriteriaScoresForOrigin(
+    ownEntry(safeItem, 'expert_criteria_scores'),
+    categorySlug,
+    isAutomatedOnly
+  );
   const applies = new Set<DealScoreCriterion>(
     dealCriteriaForCategory(categorySlug)
   );
-  const readOne = (criterion: DealScoreCriterion): number | null => {
-    if (!applies.has(criterion)) return null;
-    return readCriterionScoreFromStores(
+  return {
+    screen: readDealCriterion(
+      applies,
       community,
       expert,
-      DEAL_CRITERION_SCORE_KEYS[criterion],
+      isAutomatedOnly,
+      categorySlug,
+      'screen',
       minWriters
-    );
-  };
-  return {
-    screen: readOne('screen'),
-    performance: readOne('performance'),
-    camera: readOne('camera'),
-    battery: readOne('battery'),
-    value: readOne('value'),
+    ),
+    performance: readDealCriterion(
+      applies,
+      community,
+      expert,
+      isAutomatedOnly,
+      categorySlug,
+      'performance',
+      minWriters
+    ),
+    camera: readDealCriterion(
+      applies,
+      community,
+      expert,
+      isAutomatedOnly,
+      categorySlug,
+      'camera',
+      minWriters
+    ),
+    battery: readDealCriterion(
+      applies,
+      community,
+      expert,
+      isAutomatedOnly,
+      categorySlug,
+      'battery',
+      minWriters
+    ),
+    value: readDealCriterion(
+      applies,
+      community,
+      expert,
+      isAutomatedOnly,
+      categorySlug,
+      'value',
+      minWriters
+    ),
   };
 }
 
@@ -813,16 +875,31 @@ function computeDealCategoryCriteriaScores(
   minWriters: number
 ): DealCategoryCriteriaBreakdown {
   const community = ownEntry(safeItem, 'criteria_scores');
-  const expert = ownEntry(safeItem, 'expert_criteria_scores');
+  const isAutomatedOnly = isRecordAutomatedBenchmarkOnly(safeItem);
+  const expert = filterExpertCriteriaScoresForOrigin(
+    ownEntry(safeItem, 'expert_criteria_scores'),
+    categorySlug,
+    isAutomatedOnly
+  );
   const out: DealCategoryCriteriaBreakdown = {};
   const keys = categoryCriterionKeysForSlug(categorySlug);
   for (let i = 0; i < keys.length; i += 1) {
     const key = keys[i]!;
     const lookupKeys = [key, ...categoryCriterionAliases(categorySlug, key)];
+    const effectiveExpert =
+      isAutomatedOnly &&
+      isSubjectiveAutomatedBenchmarkCriterion(categorySlug, key)
+        ? undefined
+        : expert;
     setOwnProperty(
       out,
       key,
-      readCriterionScoreFromStores(community, expert, lookupKeys, minWriters)
+      readCriterionScoreFromStores(
+        community,
+        effectiveExpert,
+        lookupKeys,
+        minWriters
+      )
     );
   }
   return out;

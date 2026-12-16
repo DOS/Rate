@@ -77,6 +77,10 @@ import SpecText from '@/components/elementary/SpecText';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
 import {
+  isAutomatedBenchmarkOnlyOrigin,
+  isSubjectiveAutomatedBenchmarkCriterion,
+} from '@/lib/expert-citations';
+import {
   formatListingPrice,
   formatPriceVnd,
   sanitizeCurrencyPriceValue,
@@ -3492,7 +3496,17 @@ export default function LeaderboardExplorer({
                                             digits={2}
                                             size="sm"
                                             variant="single"
-                                            emptyLabel={t('criterionNoData')}
+                                            emptyLabel={
+                                              isAutomatedBenchmarkOnlyOrigin(
+                                                entry.expertScoreOrigin
+                                              ) &&
+                                              isSubjectiveAutomatedBenchmarkCriterion(
+                                                entry.categorySlug,
+                                                criterion.key
+                                              )
+                                                ? t('notRatedYet')
+                                                : t('criterionNoData')
+                                            }
                                           />
                                         </div>
                                         {val != null && (
@@ -3891,7 +3905,17 @@ export default function LeaderboardExplorer({
                                       digits={2}
                                       size="sm"
                                       variant="single"
-                                      emptyLabel={t('criterionNoData')}
+                                      emptyLabel={
+                                        isAutomatedBenchmarkOnlyOrigin(
+                                          entry.expertScoreOrigin
+                                        ) &&
+                                        isSubjectiveAutomatedBenchmarkCriterion(
+                                          entry.categorySlug,
+                                          criterion.key
+                                        )
+                                          ? t('notRatedYet')
+                                          : t('criterionNoData')
+                                      }
                                     />
                                   </div>
                                 );

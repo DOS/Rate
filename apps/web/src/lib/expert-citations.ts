@@ -683,3 +683,314 @@ export function toApiExpertCitation(
     published_at: cleanText(ownProp(citation, 'publishedAt')),
   };
 }
+
+/**
+ * Objective measurable criteria keys allowed from Rate's first-party automated
+ * place and chain benchmarks (matching DOS/Rate-Services#1771). Every other
+ * criterion on place, chain, and generic service categories represents
+ * subjective human experience (hygiene, staff attitude, teaching/medical
+ * expertise, ambiance, service quality, wait-time experience, etc.) and must
+ * display "Not rated yet" until rated by real users or verified external experts.
+ */
+export const OBJECTIVE_PLACE_BENCHMARK_CRITERIA_KEYS: ReadonlySet<string> =
+  new Set(['location', 'convenience']);
+
+export const OBJECTIVE_REAL_ESTATE_PROJECT_BENCHMARK_CRITERIA_KEYS: ReadonlySet<string> =
+  new Set(['location', 'legal_progress', 'amenities']);
+
+export const AUTOMATED_PLACE_AND_SERVICE_BENCHMARK_CATEGORIES: ReadonlySet<string> =
+  new Set([
+    'restaurants',
+    'cafes',
+    'hotels',
+    'homestays',
+    'dental-clinics',
+    'gyms-fitness',
+    'spas-aesthetics',
+    'english-centers',
+    'bank-branches',
+    'hospitals-clinics',
+    'schools',
+    'chains',
+    'services',
+  ]);
+
+/**
+ * Subjective human-care, hygiene, staff-attitude, and customer-support
+ * criteria keys that an automated telemetry/metadata formula cannot evaluate
+ * across any category when `expert_score_origin === 'automated_benchmark'`.
+ */
+export const UNIVERSAL_SUBJECTIVE_HUMAN_CRITERIA_KEYS: ReadonlySet<string> =
+  new Set([
+    'hygiene',
+    'cleanliness',
+    'security_hygiene',
+    'service_attitude',
+    'attitude',
+    'response_attitude',
+    'service_quality',
+    'service',
+    'support_quality',
+    'customer_service',
+    'after_sales',
+    'food_quality',
+    'room_quality',
+    'ambiance',
+    'handover_quality',
+  ]);
+
+const CATEGORIES_WITH_SUBJECTIVE_AUTOMATED_CRITERIA: ReadonlySet<string> =
+  new Set([
+    ...AUTOMATED_PLACE_AND_SERVICE_BENCHMARK_CATEGORIES,
+    'real-estate-projects',
+    'real-estate-developers',
+    'real-estate-contractors',
+    'property-management',
+    'banks',
+    'hosting-providers',
+    'telecom-providers',
+    'bank-savings',
+    'credit-cards',
+    'internet-telecom',
+    'vps-hosting',
+  ]);
+
+/**
+ * True when `categorySlug` contains one or more subjective human criteria that
+ * must render "Not rated yet" instead of formula scores on automated-benchmark-only
+ * items with zero user reviews.
+ */
+export function hasSubjectiveAutomatedBenchmarkCriteria(
+  categorySlug: unknown
+): boolean {
+  const cat = cleanText(categorySlug, 64).toLowerCase();
+  if (!cat) return false;
+  return CATEGORIES_WITH_SUBJECTIVE_AUTOMATED_CRITERIA.has(cat);
+}
+
+/**
+ * True when `criterionKey` on `categorySlug` represents subjective human
+ * judgment that must never display a formula-generated score on an
+ * automated-benchmark-only item (`expert_score_origin === 'automated_benchmark'`).
+ */
+export function isSubjectiveAutomatedBenchmarkCriterion(
+  categorySlug: unknown,
+  criterionKey: unknown
+): boolean {
+  const key = cleanText(criterionKey, 64);
+  if (!key) return false;
+  if (UNIVERSAL_SUBJECTIVE_HUMAN_CRITERIA_KEYS.has(key)) {
+    return true;
+  }
+  const cat = cleanText(categorySlug, 64).toLowerCase();
+  if (AUTOMATED_PLACE_AND_SERVICE_BENCHMARK_CATEGORIES.has(cat)) {
+    return !OBJECTIVE_PLACE_BENCHMARK_CRITERIA_KEYS.has(key);
+  }
+  if (cat === 'real-estate-projects') {
+    return !OBJECTIVE_REAL_ESTATE_PROJECT_BENCHMARK_CRITERIA_KEYS.has(key);
+  }
+  if (cat === 'real-estate-contractors') {
+    return (
+      key === 'structural_quality' ||
+      key === 'finishing_me' ||
+      key === 'warranty'
+    );
+  }
+  return false;
+}
+
+function resolveIsAutomatedOnlyFlag(originOrRecord: unknown): boolean {
+  if (typeof originOrRecord === 'boolean') return originOrRecord;
+  if (typeof originOrRecord === 'string') {
+    return isAutomatedBenchmarkOnlyOrigin(originOrRecord);
+  }
+  return isRecordAutomatedBenchmarkOnly(originOrRecord);
+}
+
+/**
+ * Strips formula-scored subjective criteria keys from `expert_criteria_scores`
+ * when an item's expert provenance is automated-benchmark-only
+ * (`'automated_benchmark'`). External expert (`'external_expert'`), `'mixed'`,
+ * and unannotated records return `rawScores` untouched.
+ */
+export function filterExpertCriteriaScoresForOrigin(
+  rawScores: unknown,
+  categorySlug: unknown,
+  originOrRecord: unknown
+): unknown {
+  if (!resolveIsAutomatedOnlyFlag(originOrRecord)) {
+    return rawScores;
+  }
+  if (!isPlainRecord(rawScores)) {
+    return {};
+  }
+  let rawKeys: string[];
+  try {
+    rawKeys = Object.keys(rawScores);
+  } catch {
+    return {};
+  }
+  const clean: Record<string, unknown> = {};
+  const limit = Math.min(rawKeys.length, 128);
+  for (let i = 0; i < limit; i += 1) {
+    const key = rawKeys[i]!;
+    if (UNSAFE_KEYS.has(key)) continue;
+    if (isSubjectiveAutomatedBenchmarkCriterion(categorySlug, key)) continue;
+    const val = ownProp(rawScores, key);
+    if (val === undefined) continue;
+    setOwnProperty(clean, key, val);
+  }
+  return clean;
+}
+
+/**
+ * Extracts objective automated benchmark criterion scores from stored 0-10
+ * `master_products.expert_criteria_scores` and normalizes them to the strict
+ * 5-star scale (`0 < stars <= 5`, deterministically converting 0-10 inputs via
+ * `score10 / 2`, so `5.0/10` becomes `2.5` stars). Preserves the unrounded 0-5
+ * value so display formatters round once (AGENTS.md 0.8). Subjective human
+ * criteria are always excluded.
+ */
+export function extractObjectiveAutomatedBenchmarkCriteria5(
+  rawScores: unknown,
+  categorySlug: unknown,
+  originOrRecord: unknown
+): Record<string, number> {
+  if (
+    !resolveIsAutomatedOnlyFlag(originOrRecord) ||
+    !isPlainRecord(rawScores)
+  ) {
+    return {};
+  }
+  let rawKeys: string[];
+  try {
+    rawKeys = Object.keys(rawScores);
+  } catch {
+    return {};
+  }
+  const out: Record<string, number> = {};
+  const limit = Math.min(rawKeys.length, 128);
+  for (let i = 0; i < limit; i += 1) {
+    const key = rawKeys[i]!;
+    if (UNSAFE_KEYS.has(key)) continue;
+    if (isSubjectiveAutomatedBenchmarkCriterion(categorySlug, key)) continue;
+    const num = parsePositiveFiniteNumber(ownProp(rawScores, key));
+    if (num === null || num > 10) continue;
+    const stars5 = Math.min(5, num / 2);
+    if (stars5 > 0) {
+      setOwnProperty(out, key, normalizeZero(stars5));
+    }
+  }
+  return out;
+}
+
+function communityCriterionAliases(
+  categorySlug: string,
+  key: string
+): readonly string[] {
+  switch (key) {
+    case 'display':
+      return categorySlug === 'earbuds' ? [] : ['screen', 'man_hinh'];
+    case 'sound':
+      return categorySlug === 'earbuds'
+        ? ['screen', 'audio', 'multimedia']
+        : ['audio', 'multimedia'];
+    case 'anc':
+      return categorySlug === 'earbuds' ? ['camera'] : [];
+    case 'health':
+      return categorySlug === 'smartwatches' ? ['sensors'] : [];
+    case 'apps':
+      return categorySlug === 'smartwatches' ? ['connectivity'] : [];
+    case 'performance':
+      return ['hardware', 'hieu_nang'];
+    case 'battery':
+      return ['pin', 'endurance'];
+    case 'value':
+      return ['price_value', 'dang_tien', 'price'];
+    case 'price':
+      return ['value', 'price_value', 'dang_tien'];
+    default:
+      return [];
+  }
+}
+
+/**
+ * Reads a stored 0-5 community criterion score from `product.criteria_scores`
+ * (either `{ score, writers }` entries or pre-flattened numbers), resolving
+ * canonical keys first and falling back to historical legacy key aliases.
+ */
+export function readStoredCommunityCriterionScore5(
+  rawCommunityScores: unknown,
+  categorySlug: unknown,
+  criterionKey: unknown,
+  minWriters = 1
+): number | null {
+  if (!isPlainRecord(rawCommunityScores)) return null;
+  const key = cleanText(criterionKey, 64);
+  if (!key || UNSAFE_KEYS.has(key)) return null;
+  const cat = cleanText(categorySlug, 64).toLowerCase();
+  const requiredWriters =
+    typeof minWriters === 'number' &&
+    Number.isFinite(minWriters) &&
+    minWriters > 0
+      ? minWriters
+      : 1;
+  const candidates = [key, ...communityCriterionAliases(cat, key)];
+  for (let i = 0; i < candidates.length; i += 1) {
+    const candidate = candidates[i]!;
+    if (UNSAFE_KEYS.has(candidate)) continue;
+    const entry = ownProp(rawCommunityScores, candidate);
+    if (entry === undefined || entry === null) continue;
+    if (typeof entry === 'number' || typeof entry === 'string') {
+      const score = parsePositiveFiniteNumber(entry);
+      if (score !== null && score <= 5) {
+        return normalizeZero(score);
+      }
+      continue;
+    }
+    if (isPlainRecord(entry)) {
+      const writersRaw = ownProp(entry, 'writers');
+      if (writersRaw !== undefined) {
+        const writers = parsePositiveFiniteNumber(writersRaw);
+        if (writers === null || writers < requiredWriters) continue;
+      }
+      const score = parsePositiveFiniteNumber(ownProp(entry, 'score'));
+      if (score !== null && score <= 5) {
+        return normalizeZero(score);
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Extracts a compact `Record<criterionKey, number>` map of stored 0-5
+ * community criterion scores for the given category's canonical keys.
+ */
+export function extractStoredCommunityCriteria5(
+  rawCommunityScores: unknown,
+  categorySlug: unknown,
+  criterionKeys: readonly string[],
+  minWriters = 1
+): Record<string, number> {
+  if (!isPlainRecord(rawCommunityScores) || !Array.isArray(criterionKeys)) {
+    return {};
+  }
+  const out: Record<string, number> = {};
+  const limit = Math.min(criterionKeys.length, 64);
+  for (let i = 0; i < limit; i += 1) {
+    const rawKey = criterionKeys[i];
+    const key = cleanText(rawKey, 64);
+    if (!key || UNSAFE_KEYS.has(key)) continue;
+    const score = readStoredCommunityCriterionScore5(
+      rawCommunityScores,
+      categorySlug,
+      key,
+      minWriters
+    );
+    if (score !== null) {
+      setOwnProperty(out, key, score);
+    }
+  }
+  return out;
+}

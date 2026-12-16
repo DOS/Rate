@@ -23,7 +23,10 @@ import { Input } from '@/components/ui/input';
 import { ListGroup, ListGroupItem } from '@/components/ui/list-group';
 import { TableContainer } from '@/components/ui/table';
 import { buildWatchlistComboHref } from '@/lib/combo-cart-links';
-import { isRecordAutomatedBenchmarkOnly } from '@/lib/expert-citations';
+import {
+  hasSubjectiveAutomatedBenchmarkCriteria,
+  isRecordAutomatedBenchmarkOnly,
+} from '@/lib/expert-citations';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import type {
   KeySpecs,
@@ -5754,6 +5757,11 @@ export default function CompareWorkspace({
                                             size="sm"
                                             variant="single"
                                           />
+                                        ) : isRecordAutomatedBenchmarkOnly(p) &&
+                                          hasSubjectiveAutomatedBenchmarkCriteria(
+                                            activeCategory
+                                          ) ? (
+                                          t('notRatedYet')
                                         ) : (
                                           t('criterionNoData')
                                         )}
@@ -5814,6 +5822,11 @@ export default function CompareWorkspace({
                                   size="sm"
                                   variant="single"
                                 />
+                              ) : isRecordAutomatedBenchmarkOnly(p) &&
+                                hasSubjectiveAutomatedBenchmarkCriteria(
+                                  activeCategory
+                                ) ? (
+                                t('notRatedYet')
                               ) : (
                                 t('criterionNoData')
                               )}

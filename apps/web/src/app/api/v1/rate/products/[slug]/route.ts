@@ -21,6 +21,7 @@ import {
   resolveCompareExpertRating10,
 } from '@/lib/rate-domain';
 import {
+  filterExpertCriteriaScoresForOrigin,
   mergeExpertScoreOrigins,
   readExpertScoreOrigin,
   resolveExpertScoreOrigin,
@@ -555,6 +556,23 @@ export async function GET(request: NextRequest, context: RouteContext) {
     const productRecord = Object.create(null) as Record<string, unknown>;
     copySafeOwnProperties(productRecord, product);
     setOwnProperty(productRecord, 'expert_score_origin', resolvedScoreOrigin);
+    if (resolvedScoreOrigin === 'automated_benchmark') {
+      const rawExpertCriteria = safeGetOwn(
+        productRecord,
+        'expert_criteria_scores'
+      );
+      if (rawExpertCriteria !== undefined && rawExpertCriteria !== null) {
+        setOwnProperty(
+          productRecord,
+          'expert_criteria_scores',
+          filterExpertCriteriaScoresForOrigin(
+            rawExpertCriteria,
+            categorySlug,
+            resolvedScoreOrigin
+          )
+        );
+      }
+    }
     setOwnProperty(
       productRecord,
       'rating_score_5',

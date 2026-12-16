@@ -79,10 +79,14 @@ import type {
 import { computeBusinessAggregateRating } from '@/lib/business-seo';
 import {
   AUTOMATED_BENCHMARK_METHODOLOGY_URL,
+  extractObjectiveAutomatedBenchmarkCriteria5,
+  hasSubjectiveAutomatedBenchmarkCriteria,
   isAutomatedBenchmarkSource,
   isRecordAutomatedBenchmarkOnly,
+  isSubjectiveAutomatedBenchmarkCriterion,
   mergeExpertScoreOrigins,
   readExpertScoreOrigin,
+  readStoredCommunityCriterionScore5,
   resolveExpertScoreOrigin,
   type ExpertCitationItem,
 } from '@/lib/expert-citations';
@@ -1213,6 +1217,12 @@ function formatAutomatedBenchmarkScoreLabel(
   if (locale === 'vi') return 'Điểm benchmark tự động';
   if (locale === 'cs') return 'Automatické benchmarkové skóre';
   return 'Automated benchmark score';
+}
+
+function formatNotRatedYetMarkdownLabel(locale: SupportedRateLocale): string {
+  if (locale === 'vi') return 'Chưa có đánh giá';
+  if (locale === 'cs') return 'Zatím nehodnoceno';
+  return 'Not rated yet';
 }
 
 function formatAutomatedBenchmarkMethodologyLabel(
@@ -2618,26 +2628,57 @@ export function renderProductMarkdown(
   }
 
   const criteriaObj: unknown = ownProp(product, 'criteria_scores');
-  if (isPlainRecord(criteriaObj)) {
+
+  if (
+    isAutomatedOnlyProduct &&
+    hasSubjectiveAutomatedBenchmarkCriteria(categorySlug)
+  ) {
+    const criterionMeta = new Map(
+      getRatingCriteria(categorySlug).map((c) => [c.key, c.label[locale]])
+    );
+    const objectiveScores = extractObjectiveAutomatedBenchmarkCriteria5(
+      ownProp(product, 'expert_criteria_scores'),
+      categorySlug,
+      true
+    );
+    const activeKeys = categoryCriteriaForSlug(categorySlug);
+    const notRatedLabel = formatNotRatedYetMarkdownLabel(locale);
+    for (const key of activeKeys) {
+      const label = escapeMarkdownText(criterionMeta.get(key) ?? key, 48);
+      const userVal = readStoredCommunityCriterionScore5(
+        criteriaObj,
+        categorySlug,
+        key,
+        1
+      );
+      if (userVal !== null) {
+        lines.push(`- ${label}: ${formatMarkdownStars5(userVal, locale)}`);
+        continue;
+      }
+      if (
+        !isSubjectiveAutomatedBenchmarkCriterion(categorySlug, key) &&
+        Object.hasOwn(objectiveScores, key)
+      ) {
+        lines.push(
+          `- ${label}: ${formatMarkdownStars5(objectiveScores[key]!, locale)}`
+        );
+        continue;
+      }
+      lines.push(`- ${label}: ${notRatedLabel}`);
+    }
+  } else if (isPlainRecord(criteriaObj)) {
     const criterionMeta = new Map(
       getRatingCriteria(categorySlug).map((c) => [c.key, c.label[locale]])
     );
     const activeKeys = categoryCriteriaForSlug(categorySlug);
     for (const key of activeKeys) {
-      const entry = ownProp(criteriaObj, key);
-      let rawScore = NaN;
-      if (typeof entry === 'number') {
-        rawScore = entry;
-      } else if (isPlainRecord(entry)) {
-        const ownScore = ownProp(entry, 'score');
-        rawScore =
-          typeof ownScore === 'number'
-            ? ownScore
-            : typeof ownScore === 'string' && ownScore.trim()
-              ? Number(ownScore)
-              : NaN;
-      }
-      if (Number.isFinite(rawScore) && rawScore > 0 && rawScore <= 5) {
+      const rawScore = readStoredCommunityCriterionScore5(
+        criteriaObj,
+        categorySlug,
+        key,
+        1
+      );
+      if (rawScore !== null) {
         const label = criterionMeta.get(key) ?? key;
         lines.push(
           `- ${escapeMarkdownText(label, 48)}: ${formatMarkdownStars5(rawScore, locale)}`
@@ -2955,14 +2996,55 @@ export function renderVersusMarkdown(input: RenderVersusMarkdownInput): string {
   const criteriaMeta = new Map(
     getRatingCriteria(categorySlug).map((c) => [c.key, c.label[locale]])
   );
+  const showSubjectiveNotRatedRows =
+    (isAutoA || isAutoB) &&
+    hasSubjectiveAutomatedBenchmarkCriteria(categorySlug);
+  const criteriaObjA: unknown = ownProp(productA, 'criteria_scores');
+  const criteriaObjB: unknown = ownProp(productB, 'criteria_scores');
+  const notRatedLabel = formatNotRatedYetMarkdownLabel(locale);
   for (const key of categoryCriteriaForSlug(categorySlug)) {
-    const valA = scoreA.categoryCriteria[key] ?? null;
-    const valB = scoreB.categoryCriteria[key] ?? null;
-    if (valA !== null || valB !== null) {
+    const isSubj = isSubjectiveAutomatedBenchmarkCriterion(categorySlug, key);
+    const rawValA = scoreA.categoryCriteria[key] ?? null;
+    const rawValB = scoreB.categoryCriteria[key] ?? null;
+    const valA =
+      isAutoA && isSubj
+        ? (readStoredCommunityCriterionScore5(
+            criteriaObjA,
+            categorySlug,
+            key,
+            1
+          ) ??
+          (scoreA.expertScoreOrigin === 'automated_benchmark' ? rawValA : null))
+        : rawValA;
+    const valB =
+      isAutoB && isSubj
+        ? (readStoredCommunityCriterionScore5(
+            criteriaObjB,
+            categorySlug,
+            key,
+            1
+          ) ??
+          (scoreB.expertScoreOrigin === 'automated_benchmark' ? rawValB : null))
+        : rawValB;
+    if (
+      valA !== null ||
+      valB !== null ||
+      (showSubjectiveNotRatedRows && isSubj)
+    ) {
       const label = escapeMarkdownText(criteriaMeta.get(key) ?? key, 48);
-      lines.push(
-        `| ${label} | ${formatMarkdownStars5(valA, locale)} | ${formatMarkdownStars5(valB, locale)} |`
-      );
+      const cellA =
+        valA !== null
+          ? formatMarkdownStars5(valA, locale)
+          : isAutoA && isSubj
+            ? notRatedLabel
+            : formatMarkdownStars5(null, locale);
+      const cellB =
+        valB !== null
+          ? formatMarkdownStars5(valB, locale)
+          : isAutoB && isSubj
+            ? notRatedLabel
+            : formatMarkdownStars5(null, locale);
+      lines.push(`| ${label} | ${cellA} | ${cellB} |`);
     }
   }
 

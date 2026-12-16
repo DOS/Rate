@@ -27,6 +27,11 @@ import {
   type LeaderboardCriteriaBreakdown,
   type LeaderboardCriteriaWeights,
 } from './leaderboard-engine';
+import {
+  filterExpertCriteriaScoresForOrigin,
+  isRecordAutomatedBenchmarkOnly,
+  isSubjectiveAutomatedBenchmarkCriterion,
+} from './expert-citations';
 import { formatPercent } from './locale-format';
 import {
   getMasterProductCategorySlug,
@@ -1287,8 +1292,13 @@ export function extractCategoryCriteriaScores(
     ? ownValue(safeProduct, 'criteria_scores')
     : undefined;
   const community = isPlainRecord(rawCommunity) ? rawCommunity : null;
+  const isAutomatedOnly = isRecordAutomatedBenchmarkOnly(safeProduct);
   const rawExpert = safeProduct
-    ? ownValue(safeProduct, 'expert_criteria_scores')
+    ? filterExpertCriteriaScoresForOrigin(
+        ownValue(safeProduct, 'expert_criteria_scores'),
+        resolvedCat,
+        isAutomatedOnly
+      )
     : undefined;
   const expert = isPlainRecord(rawExpert) ? rawExpert : null;
 
@@ -1316,7 +1326,14 @@ export function extractCategoryCriteriaScores(
         }
       }
     }
-    if (resolvedScore === null && expert) {
+    if (
+      resolvedScore === null &&
+      expert &&
+      !(
+        isAutomatedOnly &&
+        isSubjectiveAutomatedBenchmarkCriterion(resolvedCat, criterion.key)
+      )
+    ) {
       for (let j = 0; j < keysToTry.length; j += 1) {
         const exp = readExpertCriterionScore(expert, keysToTry[j]!);
         if (exp !== null) {

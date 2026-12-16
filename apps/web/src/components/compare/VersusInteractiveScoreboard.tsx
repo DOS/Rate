@@ -21,7 +21,11 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { buildWatchlistComboHref } from '@/lib/combo-cart-links';
-import { isRecordAutomatedBenchmarkOnly } from '@/lib/expert-citations';
+import {
+  hasSubjectiveAutomatedBenchmarkCriteria,
+  isRecordAutomatedBenchmarkOnly,
+  isSubjectiveAutomatedBenchmarkCriterion,
+} from '@/lib/expert-citations';
 import {
   MAX_VALID_VND_PRICE,
   resolveListingPriceCurrency,
@@ -689,6 +693,7 @@ export default function VersusInteractiveScoreboard({
     value: t('criteriaValue'),
   };
   const noData = t('criterionNoData');
+  const notRatedYet = t('notRatedYet');
   // The same rows and criterion winners as the API, on the shown stars
   // (DOS/Rate#1647).
   const criteriaRows = versusCriteriaHeadToHead(scoreA, scoreB).map((row) => ({
@@ -724,8 +729,55 @@ export default function VersusInteractiveScoreboard({
     bWins: row.winner === 'B',
     compared: row.winner != null,
   }));
-  const criterionCell = (v: number | null) =>
-    v != null ? `${formatScoreFixed(v, 1)}/5.0` : noData;
+  const criterionCell = (
+    v: number | null,
+    isAutomatedSide = false,
+    criterionKey?: string
+  ) =>
+    v != null
+      ? formatStarsText(v, locale)
+      : isAutomatedSide &&
+          criterionKey &&
+          isSubjectiveAutomatedBenchmarkCriterion(catSlug, criterionKey)
+        ? notRatedYet
+        : noData;
+  const hasAnyCriterionScore = categoryCriteriaRows.some(
+    (row) => row.aVal != null || row.bVal != null
+  );
+  const showAutomatedSubjectiveCriteriaRows =
+    (isAutomatedA || isAutomatedB) &&
+    hasSubjectiveAutomatedBenchmarkCriteria(catSlug) &&
+    categoryCriteriaRows.length > 0;
+  const visibleCategoryCriteriaRows =
+    hasAnyCriterionScore || showAutomatedSubjectiveCriteriaRows
+      ? categoryCriteriaRows.map((r) => ({
+          key: r.key,
+          label: r.label,
+          weightPercent:
+            typeof r.weightPercent === 'number' &&
+            Number.isFinite(r.weightPercent)
+              ? r.weightPercent
+              : 0,
+          aVal: r.aVal,
+          bVal: r.bVal,
+          aWins: r.aWins,
+          bWins: r.bWins,
+          compared: r.compared,
+        }))
+      : [];
+  const exportCriteriaRows =
+    criteriaRows.length > 0
+      ? criteriaRows.map((r) => ({
+          key: r.key,
+          label: r.label,
+          weightPercent: activeWeights[r.key] ?? 0,
+          aVal: r.aVal,
+          bVal: r.bVal,
+          aWins: r.aWins,
+          bWins: r.bWins,
+          compared: r.compared,
+        }))
+      : visibleCategoryCriteriaRows;
 
   const personaLabels: Partial<Record<PersonaPresetKey, string>> & {
     custom: string;
@@ -874,7 +926,7 @@ export default function VersusInteractiveScoreboard({
         `| ${t('mdColCriterion')} | ${safeNameA} | ${safeNameB} | ${t('mdColAdvantage')} |`,
         `| --- | --- | --- | --- |`,
         weightedScoreRow,
-        ...criteriaRows.map((r) => {
+        ...exportCriteriaRows.map((r) => {
           const winName = !r.compared
             ? '-'
             : r.aWins
@@ -882,7 +934,7 @@ export default function VersusInteractiveScoreboard({
               : r.bWins
                 ? safeNameB
                 : sanitizeVersusMarkdownCell(t('mdRowTie'));
-          return `| ${sanitizeVersusMarkdownCell(r.label)} | ${sanitizeVersusMarkdownCell(criterionCell(r.aVal))} | ${sanitizeVersusMarkdownCell(criterionCell(r.bVal))} | ${winName} |`;
+          return `| ${sanitizeVersusMarkdownCell(r.label)} | ${sanitizeVersusMarkdownCell(criterionCell(r.aVal, isAutomatedA, r.key))} | ${sanitizeVersusMarkdownCell(criterionCell(r.bVal, isAutomatedB, r.key))} | ${winName} |`;
         }),
         buildVersusMarkdownMinPriceRow(
           t('mdRowMinPrice'),
@@ -963,9 +1015,9 @@ export default function VersusInteractiveScoreboard({
               ],
             ]
           : []),
-      ...criteriaRows.map((r) => [
+      ...exportCriteriaRows.map((r) => [
         r.label,
-        activeWeights[r.key],
+        r.weightPercent,
         r.aVal != null ? formatScoreFixed(r.aVal, 1) : '',
         r.bVal != null ? formatScoreFixed(r.bVal, 1) : '',
         !r.compared
@@ -1130,6 +1182,31 @@ export default function VersusInteractiveScoreboard({
         scoreA: r.aVal,
         scoreB: r.bVal,
       })),
+      categoryCriteriaBreakdown: visibleCategoryCriteriaRows.map((r) => {
+        const isSubjRow = isSubjectiveAutomatedBenchmarkCriterion(
+          catSlug,
+          r.key
+        );
+        return {
+          key: r.key,
+          label: r.label,
+          weightPercent: r.weightPercent,
+          scoreA: r.aVal,
+          scoreB: r.bVal,
+          emptyStateA:
+            r.aVal != null
+              ? null
+              : isAutomatedA && isSubjRow
+                ? notRatedYet
+                : noData,
+          emptyStateB:
+            r.bVal != null
+              ? null
+              : isAutomatedB && isSubjRow
+                ? notRatedYet
+                : noData,
+        };
+      }),
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
       type: 'application/json;charset=utf-8;',
@@ -1165,10 +1242,6 @@ export default function VersusInteractiveScoreboard({
         minItems: 2,
       }),
     [scoreA.slug, scoreB.slug]
-  );
-
-  const hasAnyCriterionScore = categoryCriteriaRows.some(
-    (row) => row.aVal != null || row.bVal != null
   );
 
   const actionButtons = (
@@ -1471,7 +1544,7 @@ export default function VersusInteractiveScoreboard({
         )}
 
         {/* Category-Driven Criteria Dual Progress Bar Comparison Rows */}
-        {!hasAnyCriterionScore ? (
+        {!hasAnyCriterionScore && !showAutomatedSubjectiveCriteriaRows ? (
           <div
             data-testid="versus-criteria-empty"
             className="mt-[8px] rounded-[8px] border border-border-subtle bg-surface/40 px-[12px] py-[10px] text-[13px] text-fg-secondary"
@@ -1485,6 +1558,14 @@ export default function VersusInteractiveScoreboard({
             </div>
             {categoryCriteriaRows.map((row) => {
               const { aWins, bWins } = row;
+              const isSubjRow = isSubjectiveAutomatedBenchmarkCriterion(
+                catSlug,
+                row.key
+              );
+              const emptyLabelA =
+                isAutomatedA && isSubjRow ? notRatedYet : noData;
+              const emptyLabelB =
+                isAutomatedB && isSubjRow ? notRatedYet : noData;
               const aPct = Math.min(
                 100,
                 Math.round(((row.aVal ?? 0) / 5) * 100)
@@ -1509,7 +1590,7 @@ export default function VersusInteractiveScoreboard({
                           value={row.aVal}
                           size="sm"
                           variant="single"
-                          emptyLabel={noData}
+                          emptyLabel={emptyLabelA}
                         />
                         {aWins && (
                           <span aria-hidden="true" className="ml-[4px]">
@@ -1563,7 +1644,7 @@ export default function VersusInteractiveScoreboard({
                           value={row.bVal}
                           size="sm"
                           variant="single"
-                          emptyLabel={noData}
+                          emptyLabel={emptyLabelB}
                         />
                       </span>
                     </div>

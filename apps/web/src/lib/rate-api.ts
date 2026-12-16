@@ -65,6 +65,7 @@ import { extractMerchantLogoUrl } from './merchant-logo';
 import {
   EXPERT_CITATION_ORIGIN_SELECT,
   EXPERT_CITATION_PUBLIC_SELECT,
+  filterExpertCriteriaScoresForOrigin,
   isExpertCitationsMissingSchemaError,
   mergeExpertScoreOrigins,
   normalizeExpertCitationRows,
@@ -8474,6 +8475,33 @@ export async function resolveExpertScoreOriginsBatch(params: {
   return { byItemId, byMasterProductId };
 }
 
+function hasSameOwnEntries(
+  left: Record<string, unknown>,
+  right: Record<string, unknown>
+): boolean {
+  let leftKeys: string[];
+  let rightKeys: string[];
+  try {
+    leftKeys = Object.keys(left);
+    rightKeys = Object.keys(right);
+  } catch {
+    return false;
+  }
+  if (leftKeys.length !== rightKeys.length) {
+    return false;
+  }
+  for (let i = 0; i < leftKeys.length; i += 1) {
+    const key = leftKeys[i]!;
+    if (!Object.hasOwn(right, key)) {
+      return false;
+    }
+    if (!Object.is(safeGetOwn(left, key), safeGetOwn(right, key))) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Attaches `expert_score_origin` to normalized `MasterProduct` rows that carry a
  * positive `expert_rating`, resolving by `item_id` first (matching sibling-variant
@@ -8491,10 +8519,39 @@ export async function attachMasterProductsExpertScoreOrigins<
   const itemIdsToQuery: string[] = [];
   const masterIdsToQuery: string[] = [];
 
+  let preSanitized = false;
+  const initialOut = products.slice();
   for (let i = 0; i < products.length; i += 1) {
     const row = products[i];
     if (!isPlainRecord(row)) continue;
-    if (readExpertScoreOrigin(row) !== null) continue;
+    const existingOrigin = readExpertScoreOrigin(row);
+    if (existingOrigin !== null) {
+      if (existingOrigin === 'automated_benchmark') {
+        const rawExpertCriteria = safeGetOwn(row, 'expert_criteria_scores');
+        if (isPlainRecord(rawExpertCriteria)) {
+          const catSlug = getMasterProductCategorySlug(
+            row as unknown as MasterProduct
+          );
+          const filtered = filterExpertCriteriaScoresForOrigin(
+            rawExpertCriteria,
+            catSlug,
+            existingOrigin
+          );
+          if (
+            isPlainRecord(filtered) &&
+            !hasSameOwnEntries(rawExpertCriteria, filtered)
+          ) {
+            const copy = cloneSafePlainRecord(row);
+            if (copy) {
+              setOwnProperty(copy, 'expert_criteria_scores', filtered);
+              initialOut[i] = copy as T;
+              preSanitized = true;
+            }
+          }
+        }
+      }
+      continue;
+    }
     const rawRating = safeGetOwn(row, 'expert_rating');
     const numRating =
       typeof rawRating === 'number'
@@ -8518,7 +8575,7 @@ export async function attachMasterProductsExpertScoreOrigins<
   }
 
   if (candidateIndices.length === 0) {
-    return products as T[];
+    return preSanitized ? initialOut : (products as T[]);
   }
 
   const batch = await resolveExpertScoreOriginsBatch({
@@ -8526,8 +8583,8 @@ export async function attachMasterProductsExpertScoreOrigins<
     masterProductIds: masterIdsToQuery,
   });
 
-  let mutated = false;
-  const out = products.slice();
+  let mutated = preSanitized;
+  const out = initialOut;
   for (const idx of candidateIndices) {
     const row = products[idx];
     if (!isPlainRecord(row)) continue;
@@ -8542,6 +8599,23 @@ export async function attachMasterProductsExpertScoreOrigins<
     const copy = cloneSafePlainRecord(row);
     if (!copy) continue;
     setOwnProperty(copy, 'expert_score_origin', resolved);
+    if (resolved === 'automated_benchmark') {
+      const rawExpertCriteria = safeGetOwn(copy, 'expert_criteria_scores');
+      if (rawExpertCriteria !== undefined && rawExpertCriteria !== null) {
+        const catSlug = getMasterProductCategorySlug(
+          copy as unknown as MasterProduct
+        );
+        setOwnProperty(
+          copy,
+          'expert_criteria_scores',
+          filterExpertCriteriaScoresForOrigin(
+            rawExpertCriteria,
+            catSlug,
+            resolved
+          )
+        );
+      }
+    }
     out[idx] = copy as T;
     mutated = true;
   }

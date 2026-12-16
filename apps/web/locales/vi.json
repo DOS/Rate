@@ -244,6 +244,7 @@
     "overallSourceBuyers": "Người mua",
     "csvRowOverallSource": "Nguồn số sao tổng",
     "criterionNoData": "Chưa đủ dữ liệu",
+    "notRatedYet": "Chưa có đánh giá",
     "versusMetaTitle": "So sánh {nameA} và {nameB}: thông số chuẩn hóa và điểm đánh giá | Rate.vn",
     "versusMetaTitleShort": "{nameA} vs {nameB} | Rate.vn",
     "versusMetaDescription": "So sánh trực tiếp {nameA} và {nameB}: điểm đánh giá theo tiêu chí, thông số kỹ thuật chuẩn hóa và giá thật trên các sàn.",
@@ -606,6 +607,7 @@
   "leaderboard": {
     "criteriaSourceExpert": "Điểm tiêu chí từ người review hoặc chuyên gia",
     "criterionNoData": "Chưa đủ dữ liệu",
+    "notRatedYet": "Chưa có đánh giá",
     "metaTitle": "Bảng xếp hạng độc lập theo ngành hàng | Rate.vn",
     "metaDescription": "Bảng xếp hạng độc lập theo danh mục: điểm chuyên gia và điểm người mua thật theo tiêu chí từng ngành hàng, không bị chi phối bởi quảng cáo hay link affiliate.",
     "kicker": "Bảng xếp hạng độc lập",
@@ -1182,7 +1184,8 @@
     "automatedBenchmarkBadge": "Điểm benchmark tự động",
     "automatedBenchmarkMethodologyLinkLabel": "Xem phương pháp chấm",
     "blendNoteBlendedAutomated": "60% người dùng · 40% benchmark tự động",
-    "blendNoteAutomatedOnly": "100% điểm benchmark tự động"
+    "blendNoteAutomatedOnly": "100% điểm benchmark tự động",
+    "notRatedYet": "Chưa có đánh giá"
   },
   "watchlist": {
     "metaTitle": "Theo dõi giá thật và cảnh báo giảm giá | Rate.vn",
