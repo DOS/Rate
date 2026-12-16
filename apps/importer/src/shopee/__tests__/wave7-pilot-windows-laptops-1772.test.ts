@@ -1081,7 +1081,8 @@ test('Follow-up Fix 2: Glued AirPods 4 and AirPods 4 ANC spellings without regre
     assert.equal(normalize(title).model_key, expectedKey, title);
   }
 
-  assert.equal(isAccessoryTitle('Bao case silicon cho Airpods4ANC', 'earbuds'), true);
+  assert.equal(isAccessoryTitle('Ốp silicon cho Airpods4ANC', 'earbuds'), true);
+  assert.equal(isAccessoryTitle('Ốp silicon + Airpod4ANC', 'earbuds'), false);
   assert.notEqual(
     detectFuzzyIdentityConflict(
       { title: 'Apple Airpods4ANC' },
