@@ -24,6 +24,10 @@ import {
 } from '@/lib/locale-format';
 import { timeStep } from '@/lib/server-timing';
 import { trimOuterChars } from './string-trim';
+import {
+  buildAlphanumericSearchVariants,
+  matchesAlphanumericSearchQuery,
+} from '@/lib/alphanumeric-search';
 import { rankModelCandidates } from '@/lib/model-match';
 import {
   extractWriterReviewPoints,
@@ -571,6 +575,12 @@ export interface MerchantOffer {
    * (DOS/Rate#2531, `isOfferStale`).
    */
   observed_at?: string | null;
+  /** Optional explicit price-observation timestamp from `price_history` or upstream feed projections. */
+  price_observed_at?: string | null;
+  /** Optional raw `rate.products.last_crawled_at` timestamp when preserved alongside or without `observed_at`. */
+  last_crawled_at?: string | null;
+  /** Optional raw `rate.products.updated_at` row timestamp from direct row projections or test fixtures. */
+  updated_at?: string | null;
   merchant: {
     id: string;
     name: string;
@@ -951,11 +961,15 @@ export async function getMasterProducts(
     // The slug map is read alongside the RPC, not after it: one round trip
     // less on a cold instance (DOS/Rate#1353). It never rejects.
     const categorySlugMapRead = timeStep('slug-map', getCategorySlugMap);
-    const { data: rpcRows, error: rpcErr } = await timeStep('search-rpc', () =>
+    const runSearchRpc = (
+      searchTerm: string | undefined,
+      limitArg = boundedLimit,
+      offsetArg = boundedOffset
+    ) =>
       supabase.rpc('search_master_products', {
         p_category_id: resolvedCategoryId ?? undefined,
         p_brands: brandList && brandList.length > 0 ? brandList : undefined,
-        p_search: cleanSearch || undefined,
+        p_search: searchTerm,
         p_min_price: minPrice,
         p_max_price: maxPrice,
         p_min_rating: minRating,
@@ -968,15 +982,219 @@ export async function getMasterProducts(
         p_has_nfc: hasNfc,
         p_max_screen_size_inch: maxScreenSizeInch,
         p_sort: sort,
-        p_limit: boundedLimit,
-        p_offset: boundedOffset,
-      })
-    );
-    if (!rpcErr && safeIsArray(rpcRows)) {
-      const categorySlugById = await categorySlugMapRead;
-      return denseArrayValues<MasterProduct>(rpcRows).map((r) =>
-        normalizeMasterProductRow(r, categoryHint, categorySlugById)
+        p_limit: limitArg,
+        p_offset: offsetArg,
+      });
+    const searchVariants =
+      cleanSearch.length > 0
+        ? buildAlphanumericSearchVariants(cleanSearch)
+        : [];
+    let rpcFailureError: { message?: string; code?: string } | null = null;
+
+    if (searchVariants.length <= 1) {
+      const { data: rpcRows, error: rpcErr } = await timeStep(
+        'search-rpc',
+        () => runSearchRpc(cleanSearch || undefined)
       );
+      if (!rpcErr && safeIsArray(rpcRows)) {
+        const categorySlugById = await categorySlugMapRead;
+        return denseArrayValues<MasterProduct>(rpcRows).map((r) =>
+          normalizeMasterProductRow(r, categoryHint, categorySlugById)
+        );
+      }
+      rpcFailureError = rpcErr;
+    } else {
+      // Bound multi-variant search to ONE shared candidate window (300 total
+      // rows materialized across all variants combined - smaller than a single
+      // 500-row RPC ceiling). Pass 1 allocates a fair-share budget per variant
+      // so every spelling gets queried; if sparse/empty alternate spellings
+      // leave unused budget in the 300-row window, Pass 2 performs at most one
+      // bounded top-up RPC per saturated variant so literal matches inside the
+      // 300-row window are never dropped.
+      const SHARED_RPC_VARIANT_WINDOW = 300;
+      if (boundedOffset >= SHARED_RPC_VARIANT_WINDOW) {
+        return [];
+      }
+
+      const variantOutcomes: Array<{
+        variantIndex: number;
+        rows: MasterProduct[];
+        nextOffset: number;
+        saturated: boolean;
+      }> = [];
+      let variantRpcFailed: { message?: string; code?: string } | null = null;
+      let remainingWindowBudget = SHARED_RPC_VARIANT_WINDOW;
+
+      await timeStep('search-rpc', async () => {
+        for (
+          let variantIndex = 0;
+          variantIndex < searchVariants.length && remainingWindowBudget > 0;
+          variantIndex += 1
+        ) {
+          const variantsLeft = searchVariants.length - variantIndex;
+          const perVariantLimit = Math.max(
+            1,
+            Math.ceil(remainingWindowBudget / variantsLeft)
+          );
+          const { data: pageData, error: pageErr } = await runSearchRpc(
+            searchVariants[variantIndex],
+            perVariantLimit,
+            0
+          );
+          if (pageErr || !safeIsArray(pageData)) {
+            variantRpcFailed = pageErr ?? { message: 'no rows array' };
+            return;
+          }
+          const chunk = denseArrayValues<MasterProduct>(pageData).slice(
+            0,
+            perVariantLimit
+          );
+          remainingWindowBudget = Math.max(
+            0,
+            remainingWindowBudget - chunk.length
+          );
+          variantOutcomes.push({
+            variantIndex,
+            rows: chunk,
+            nextOffset: chunk.length,
+            saturated: chunk.length >= perVariantLimit,
+          });
+        }
+
+        for (
+          let outcomeIdx = 0;
+          outcomeIdx < variantOutcomes.length && remainingWindowBudget > 0;
+          outcomeIdx += 1
+        ) {
+          const outcome = variantOutcomes[outcomeIdx]!;
+          if (!outcome.saturated) continue;
+          const topUpLimit = remainingWindowBudget;
+          const { data: topUpData, error: topUpErr } = await runSearchRpc(
+            searchVariants[outcome.variantIndex],
+            topUpLimit,
+            outcome.nextOffset
+          );
+          if (topUpErr || !safeIsArray(topUpData)) {
+            variantRpcFailed = topUpErr ?? { message: 'no rows array' };
+            return;
+          }
+          const topUpChunk = denseArrayValues<MasterProduct>(topUpData).slice(
+            0,
+            topUpLimit
+          );
+          remainingWindowBudget = Math.max(
+            0,
+            remainingWindowBudget - topUpChunk.length
+          );
+          for (let i = 0; i < topUpChunk.length; i += 1) {
+            outcome.rows.push(topUpChunk[i]!);
+          }
+          outcome.nextOffset += topUpChunk.length;
+          outcome.saturated = false;
+        }
+      });
+
+      if (!variantRpcFailed) {
+        const categorySlugById = await categorySlugMapRead;
+        const seenRowKeys = new Set<string>();
+        const mergedRows: MasterProduct[] = [];
+        for (let v = 0; v < variantOutcomes.length; v += 1) {
+          const outcome = variantOutcomes[v]!;
+          for (let rIdx = 0; rIdx < outcome.rows.length; rIdx += 1) {
+            if (mergedRows.length >= SHARED_RPC_VARIANT_WINDOW) break;
+            const row = outcome.rows[rIdx]!;
+            if (
+              outcome.variantIndex >= 1 &&
+              !matchesAlphanumericSearchQuery(cleanSearch, [
+                row.brand,
+                row.name,
+                row.model,
+                row.model_key,
+                row.variant_name || '',
+                row.key_specs?.chip || '',
+                row.specifications?.hardware?.chipset || '',
+              ])
+            ) {
+              continue;
+            }
+            const rawId =
+              typeof row.id === 'string' && row.id.trim().length > 0
+                ? `id:${row.id.trim().toLowerCase()}`
+                : typeof row.slug === 'string' && row.slug.trim().length > 0
+                  ? `slug:${row.slug.trim().toLowerCase()}`
+                  : '';
+            if (rawId) {
+              if (seenRowKeys.has(rawId)) continue;
+              seenRowKeys.add(rawId);
+            }
+            mergedRows.push(row);
+          }
+        }
+
+        const normalized = mergedRows.map((r) =>
+          normalizeMasterProductRow(r, categoryHint, categorySlugById)
+        );
+
+        normalized.sort((a, b) => {
+          if (sort === 'price_asc' || sort === 'price_desc') {
+            const aPrice = safeFiniteNumber(safeGetOwn(a, 'min_price'));
+            const bPrice = safeFiniteNumber(safeGetOwn(b, 'min_price'));
+            if (aPrice === null && bPrice !== null) return 1;
+            if (aPrice !== null && bPrice === null) return -1;
+            if (aPrice !== null && bPrice !== null && aPrice !== bPrice) {
+              return sort === 'price_asc' ? aPrice - bPrice : bPrice - aPrice;
+            }
+          } else if (sort === 'merchants_desc') {
+            const aMerchants = safeFiniteNumber(
+              safeGetOwn(a, 'merchant_count')
+            );
+            const bMerchants = safeFiniteNumber(
+              safeGetOwn(b, 'merchant_count')
+            );
+            if (aMerchants === null && bMerchants !== null) return 1;
+            if (aMerchants !== null && bMerchants === null) return -1;
+            if (
+              aMerchants !== null &&
+              bMerchants !== null &&
+              aMerchants !== bMerchants
+            ) {
+              return bMerchants - aMerchants;
+            }
+          } else if (sort === 'rating_desc') {
+            const aRating = resolveCompareEffectiveUserRating(a);
+            const bRating = resolveCompareEffectiveUserRating(b);
+            if (bRating !== aRating) return bRating - aRating;
+          }
+          const aCreated =
+            typeof a.created_at === 'string'
+              ? Date.parse(a.created_at)
+              : Number.NaN;
+          const bCreated =
+            typeof b.created_at === 'string'
+              ? Date.parse(b.created_at)
+              : Number.NaN;
+          const aValidCreated = Number.isFinite(aCreated);
+          const bValidCreated = Number.isFinite(bCreated);
+          if (aValidCreated && bValidCreated) {
+            if (bCreated !== aCreated) {
+              return bCreated - aCreated;
+            }
+            const aId = String(a.id || '');
+            const bId = String(b.id || '');
+            return aId < bId ? -1 : aId > bId ? 1 : 0;
+          }
+          if (!aValidCreated && bValidCreated) return 1;
+          if (aValidCreated && !bValidCreated) return -1;
+          return 0;
+        });
+
+        const ordered =
+          sort === 'default' && normalized.length > 1
+            ? rankModelCandidates(cleanSearch, normalized)
+            : normalized;
+        return ordered.slice(boundedOffset, boundedOffset + boundedLimit);
+      }
+      rpcFailureError = variantRpcFailed;
     }
     // The fallback reads every matching row in this process: say why, so a
     // slow catalogue is not blamed on the RPC when it never ran (#1353). Once
@@ -984,8 +1202,8 @@ export async function getMasterProducts(
     if (Date.now() - searchRpcFallbackLoggedAt >= 60_000) {
       searchRpcFallbackLoggedAt = Date.now();
       log.warn('search_master_products failed; using the fallback query', {
-        message: rpcErr?.message ?? 'no rows array',
-        code: rpcErr?.code,
+        message: rpcFailureError?.message ?? 'no rows array',
+        code: rpcFailureError?.code,
       });
     }
   }
@@ -1121,12 +1339,10 @@ export async function getMasterProducts(
     );
   }
 
-  // Keyword search across combined brand + name + model + chipset + key_specs (supports multi-token queries like "Apple iPhone 16 Pro Max")
+  // Keyword search across combined brand + name + model + chipset + key_specs (supports multi-token and alphanumeric-boundary queries like "Samsung Galaxy Buds 3 Pro" <-> "Buds3")
   if (cleanSearch.length > 0) {
-    const q = cleanSearch.toLowerCase();
-    const tokens = q.split(/\s+/).filter((t) => t.length >= 2);
-    items = items.filter((item) => {
-      const combined = [
+    items = items.filter((item) =>
+      matchesAlphanumericSearchQuery(cleanSearch, [
         item.brand,
         item.name,
         item.model,
@@ -1134,13 +1350,8 @@ export async function getMasterProducts(
         item.variant_name || '',
         item.key_specs?.chip || '',
         item.specifications?.hardware?.chipset || '',
-      ]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase();
-      if (combined.includes(q)) return true;
-      return tokens.length > 0 && tokens.every((tok) => combined.includes(tok));
-    });
+      ])
+    );
   }
 
   // The rating every page shows (D3), as search_master_products reads it
@@ -1453,6 +1664,7 @@ interface RawTrustViewRow {
   rating_star: number | string;
   rating_count: number;
   url: string;
+  updated_at?: string | null;
   merchant_name?: string | null;
   merchant_is_official?: boolean | null;
   merchant_location?: string | null;
@@ -1525,7 +1737,17 @@ export interface RawOfferRow {
   rating_star: number | string;
   rating_count: number;
   url: string;
+  last_crawled_at?: string | null;
+  updated_at?: string | null;
   merchants?: RawMerchantRow | RawMerchantRow[] | null;
+}
+
+function toOptionalOfferIsoTimestamp(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = sanitizeOfferString(raw, 128);
+  return trimmed.length > 0 && Number.isFinite(Date.parse(trimmed))
+    ? trimmed
+    : null;
 }
 
 function toSafeRiskScore100(raw: unknown, fallback = 0): number {
@@ -1780,6 +2002,9 @@ export function mapTrustViewRowToMerchantOffer(
     unscored && hasSeller
       ? { ...NO_ANALYSED_REVIEWS_BREAKDOWN }
       : safeClonedBreakdown;
+  const validUpdatedAt = toOptionalOfferIsoTimestamp(
+    safeGetOwn(safeRow, 'updated_at')
+  );
   return {
     id: sanitizeOfferString(rawId, 128),
     platform: cleanPlatform,
@@ -1795,6 +2020,7 @@ export function mapTrustViewRowToMerchantOffer(
     rating_star: toSafeStarRating5(rawRatingStar),
     rating_count: toSafeNonNegativeVoteCount(rawRatingCount, 100_000_000),
     url: sanitizeOfferUrl(rawUrl),
+    ...(validUpdatedAt ? { updated_at: validUpdatedAt } : {}),
     merchant: {
       id: cleanMerchantId,
       name: sanitizeOfferString(rawMerchantName, 200) || 'Gian hàng',
@@ -1982,6 +2208,12 @@ export function mapOfferRowToMerchantOffer(item: RawOfferRow): MerchantOffer {
     merchantObj ? safeGetOwn(merchantObj, 'location') : undefined,
     200
   );
+  const validLastCrawledAt = toOptionalOfferIsoTimestamp(
+    safeGetOwn(safeItem, 'last_crawled_at')
+  );
+  const validUpdatedAt = toOptionalOfferIsoTimestamp(
+    safeGetOwn(safeItem, 'updated_at')
+  );
   return {
     id: sanitizeOfferString(safeGetOwn(safeItem, 'id'), 128),
     platform: cleanItemPlatform,
@@ -2003,6 +2235,10 @@ export function mapOfferRowToMerchantOffer(item: RawOfferRow): MerchantOffer {
       100_000_000
     ),
     url: sanitizeOfferUrl(safeGetOwn(safeItem, 'url')),
+    ...(validLastCrawledAt
+      ? { observed_at: validLastCrawledAt, last_crawled_at: validLastCrawledAt }
+      : {}),
+    ...(validUpdatedAt ? { updated_at: validUpdatedAt } : {}),
     merchant: {
       id: sanitizeOfferString(
         merchantObj ? safeGetOwn(merchantObj, 'id') : undefined,
@@ -2039,12 +2275,12 @@ export function mapOfferRowToMerchantOffer(item: RawOfferRow): MerchantOffer {
  * uncapped now that they page.
  */
 const TRUST_VIEW_SELECT =
-  'id, cluster_id, merchant_id, platform, title, price_current, price_original, currency, stock, rating_star, rating_count, url, merchant_name, merchant_is_official, merchant_location, threat_risk_score, threat_source, dosafe_risk_score, review_risk_score, review_risk_breakdown';
+  'id, cluster_id, merchant_id, platform, title, price_current, price_original, currency, stock, rating_star, rating_count, url, updated_at, merchant_name, merchant_is_official, merchant_location, threat_risk_score, threat_source, dosafe_risk_score, review_risk_score, review_risk_breakdown';
 
 /** Offer columns readable through rate.merchants' column-level grants. */
 const OFFER_FALLBACK_SELECT = `
   id, cluster_id, platform, title, price_current, price_original, currency, stock,
-  rating_star, rating_count, url,
+  rating_star, rating_count, url, last_crawled_at, updated_at,
   merchants (
     id, name, platform, is_official, rating_star, follower_count, location,
     risk_score, review_risk_score, review_risk_breakdown, metadata
@@ -2255,8 +2491,8 @@ function withOfferAvailability(
   const state = states.get(offer.id);
   return {
     ...offer,
-    availability: state?.availability ?? null,
-    observed_at: state?.observedAt ?? null,
+    availability: state?.availability ?? offer.availability ?? null,
+    observed_at: state?.observedAt ?? offer.observed_at ?? null,
   };
 }
 

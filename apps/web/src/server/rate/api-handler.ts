@@ -1780,6 +1780,12 @@ export const inspectRateLimiter = new BoundedSlidingWindowRateLimiter({
   maxBuckets: 5_000,
 });
 
+export const productsCatalogRateLimiter = new BoundedSlidingWindowRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 120,
+  maxBuckets: 5_000,
+});
+
 /**
  * The 429 a rate-limited public route answers: `code: RATE_LIMIT_EXCEEDED`
  * and `Retry-After` (seconds; the limit's window, one minute by default),

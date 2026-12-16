@@ -909,7 +909,8 @@ async function runMcpTestSuite() {
           price_current_vnd: number;
           merchant: { review_risk_score: number | null };
           canonical_citation_url: string;
-          price_observed_at: string;
+          price_observed_at: string | null;
+          observed_at: string | null;
         }>;
       };
     };
@@ -941,7 +942,15 @@ async function runMcpTestSuite() {
       offer.canonical_citation_url,
       'https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb#offers-table'
     );
-    assert.ok(Date.parse(offer.price_observed_at) > 0);
+  }
+  assert.equal(
+    offersData.offers[0]!.price_observed_at,
+    '2026-11-22T13:45:00.000Z'
+  );
+  assert.equal(offersData.offers[0]!.observed_at, '2026-11-22T13:45:00.000Z');
+  for (const unverifiedSibling of offersData.offers.slice(1)) {
+    assert.equal(unverifiedSibling.price_observed_at, null);
+    assert.equal(unverifiedSibling.observed_at, null);
   }
 
   // DOS/Rate#2531: an in-stock offer last crawled long ago is no verified floor.
