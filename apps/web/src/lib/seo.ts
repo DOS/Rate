@@ -1854,7 +1854,7 @@ export function buildExpertReviewJsonLdNodes(
   }
 
   const AUTOMATED_BENCHMARK_SUMMARY_RE =
-    /\brate\s+(?:places|finance|appliance|display|real[\s-]+estate|retail|service)\s+benchmark\b|\brate\s+vps\s+telemetry\b/i;
+    /\brate\s+(?:places|finance|appliance|display|real[\s-]+estate|retail|service)\s+benchmarks?\b|\brate\s+vps\s+(?:(?:&|and)\s+cloud\s+)?telemetry\b/i;
 
   if (
     candidates.length === 0 &&

@@ -43,9 +43,11 @@ import {
   isAutomatedBenchmarkOnlyOrigin,
   isAutomatedBenchmarkSource,
   isRecordAutomatedBenchmarkOnly,
+  mergeExpertScoreOrigins,
   normalizeExpertCitationRows,
   readExpertScoreOrigin,
   resolveExpertScoreOrigin,
+  sanitizeCitationUrl,
   toApiExpertCitation,
   type ExpertCitationItem,
 } from '../expert-citations';
@@ -1447,9 +1449,14 @@ describe('DOS/Rate#4170 automated benchmark labeling & JSON-LD compliance', () =
     );
     assert.equal(upgradedResolved.expertStars5, 4.2);
     assert.equal(
-      upgradedResolved.isAutomatedBenchmark,
+      Boolean(upgradedResolved.isAutomatedBenchmark),
       false,
       'live mixed origin must override stale cached automated_benchmark in localStorage'
+    );
+    assert.equal(
+      Object.hasOwn(upgradedResolved, 'isAutomatedBenchmark'),
+      false,
+      'non-automated watchlist ratings omit isAutomatedBenchmark so existing deepEqual shapes hold'
     );
 
     // 3. Deals Markdown + JSON exports and Leaderboard export headers
@@ -1549,6 +1556,24 @@ describe('DOS/Rate#4170 automated benchmark labeling & JSON-LD compliance', () =
       ),
       []
     );
+    assert.deepEqual(
+      buildExpertReviewJsonLdNodes(
+        [],
+        'Rate VPS & Cloud Telemetry: 30-day multi-region uptime and NVMe IOPS probe.',
+        8.0,
+        3
+      ),
+      []
+    );
+    assert.deepEqual(
+      buildExpertReviewJsonLdNodes(
+        [],
+        'Rate Places Benchmarks: verified coordinates and OpenStreetMap coverage.',
+        7.2,
+        3
+      ),
+      []
+    );
     const legitimateEditorialFallback = buildExpertReviewJsonLdNodes(
       [],
       'RTINGS lab measurement: high peak brightness and near-instant pixel response.',
@@ -1556,5 +1581,32 @@ describe('DOS/Rate#4170 automated benchmark labeling & JSON-LD compliance', () =
       3
     );
     assert.equal(legitimateEditorialFallback.length, 1);
+
+    // 5. Truncated 20-citation slice origin merging and locale-prefixed methodology URL canonicalization
+    assert.equal(
+      mergeExpertScoreOrigins('external_expert', 'mixed'),
+      'mixed',
+      'truncated external-only citation slice must preserve full mixed provenance from product'
+    );
+    assert.equal(
+      mergeExpertScoreOrigins('external_expert', 'automated_benchmark'),
+      'mixed'
+    );
+    assert.equal(
+      mergeExpertScoreOrigins('automated_benchmark', null),
+      'automated_benchmark'
+    );
+    assert.equal(
+      sanitizeCitationUrl('/vi/methodology#automated-benchmark'),
+      'https://rate.vn/methodology#automated-benchmark'
+    );
+    assert.equal(
+      sanitizeCitationUrl('/en/methodology'),
+      'https://rate.vn/methodology'
+    );
+    assert.equal(
+      sanitizeCitationUrl('/cs/methodology#automated-benchmark'),
+      'https://rate.vn/methodology#automated-benchmark'
+    );
   });
 });

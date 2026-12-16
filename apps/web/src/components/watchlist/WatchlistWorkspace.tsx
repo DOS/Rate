@@ -1129,12 +1129,13 @@ export function resolveWatchlistProductRatings(
   const expertStars5 =
     rawExpert !== null ? expertScore10ToStars5(rawExpert) : null;
   const normalizedExpert = expertStars5 !== null ? rawExpert : null;
+  const isAutomated = isRecordAutomatedBenchmarkOnly(product);
   return {
     buyerRating,
     reviewCount,
     expertScore10: normalizedExpert,
     expertStars5,
-    isAutomatedBenchmark: isRecordAutomatedBenchmarkOnly(product),
+    ...(isAutomated ? { isAutomatedBenchmark: true } : {}),
   };
 }
 
@@ -1245,17 +1246,19 @@ export function resolveWatchlistItemRatings(
     readExpertScoreOrigin(hasLiveProduct ? liveProduct : null) ??
     readExpertScoreOrigin(item);
 
+  const isAutomated =
+    resolvedScoreOrigin != null
+      ? resolvedScoreOrigin === 'automated_benchmark'
+      : isRecordAutomatedBenchmarkOnly(liveDeal) ||
+        prodRatings.isAutomatedBenchmark === true ||
+        isRecordAutomatedBenchmarkOnly(item);
+
   return {
     buyerRating,
     reviewCount,
     expertScore10: normalizedExpert,
     expertStars5,
-    isAutomatedBenchmark:
-      resolvedScoreOrigin != null
-        ? resolvedScoreOrigin === 'automated_benchmark'
-        : isRecordAutomatedBenchmarkOnly(liveDeal) ||
-          prodRatings.isAutomatedBenchmark === true ||
-          isRecordAutomatedBenchmarkOnly(item),
+    ...(isAutomated ? { isAutomatedBenchmark: true } : {}),
   };
 }
 

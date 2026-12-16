@@ -66,6 +66,7 @@ import {
   EXPERT_CITATION_ORIGIN_SELECT,
   EXPERT_CITATION_PUBLIC_SELECT,
   isExpertCitationsMissingSchemaError,
+  mergeExpertScoreOrigins,
   normalizeExpertCitationRows,
   readExpertScoreOrigin,
   resolveExpertScoreOrigin,
@@ -8290,15 +8291,6 @@ export async function getMasterProductExpertCitations(params: {
 }
 
 const EXPERT_ORIGIN_BATCH_CHUNK_SIZE = 100;
-
-function mergeExpertScoreOrigins(
-  first: ExpertScoreOrigin | null | undefined,
-  second: ExpertScoreOrigin | null | undefined
-): ExpertScoreOrigin | null {
-  if (!first) return second ?? null;
-  if (!second) return first;
-  return first === second ? first : 'mixed';
-}
 
 /**
  * Batch-resolves `ExpertScoreOrigin` (`'external_expert' | 'automated_benchmark' | 'mixed'`)

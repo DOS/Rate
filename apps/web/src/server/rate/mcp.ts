@@ -2576,7 +2576,7 @@ export function buildRateTrustModelMethodologyMarkdown(): string {
       '## 1. Strict 5-Star Display Scale & Provenance Separation',
       '',
       '- Every user-facing Rate.vn score (buyer rating, expert rating, automated benchmark score, category criteria, leaderboards, OG cards, and AI citations) MUST be presented on the 5-star scale formatted as `★ X.X/5` (for example `★ 4.8/5`).',
-      '- Independent third-party publications, laboratories, and external regulator benchmarks (such as RTINGS, DXOMARK, GSMArena, NotebookCheck, and VNNIC i-Speed) are normalized to the 5-star scale, rounded once to 1 decimal place, and labeled as Expert Rating alongside Buyer Rating.',
+      '- Independent third-party publications, laboratories, and external regulator benchmarks (such as RTINGS, DXOMARK, NotebookCheck, and VNNIC i-Speed) are normalized to the 5-star scale, rounded once to 1 decimal place, and labeled as Expert Rating alongside Buyer Rating.',
       `- First-party Rate.vn telemetry benchmarks (\`source_kind = 'public_telemetry'\` on \`rate.vn\`) are labeled distinctly as Automated benchmark score (\`Điểm benchmark tự động\` / \`Automated benchmark score\` / \`Automatické benchmarkové skóre\`), link to ${AUTOMATED_BENCHMARK_METHODOLOGY_URL} instead of an external review article, and are excluded from Search Review Snippet JSON-LD (\`aggregateRating\` and \`Review\`).`,
       '- Never report bare unscaled numbers or alternative scales when presenting ratings to users.',
       '',

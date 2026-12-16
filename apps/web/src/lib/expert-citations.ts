@@ -365,6 +365,21 @@ export function isRecordAutomatedBenchmarkOnly(record: unknown): boolean {
   return readExpertScoreOrigin(record) === 'automated_benchmark';
 }
 
+export function mergeExpertScoreOrigins(
+  first: ExpertScoreOrigin | null | undefined,
+  second: ExpertScoreOrigin | null | undefined
+): ExpertScoreOrigin | null {
+  const validFirst =
+    typeof first === 'string' && VALID_SCORE_ORIGINS.has(first) ? first : null;
+  const validSecond =
+    typeof second === 'string' && VALID_SCORE_ORIGINS.has(second)
+      ? second
+      : null;
+  if (!validFirst) return validSecond;
+  if (!validSecond) return validFirst;
+  return validFirst === validSecond ? validFirst : 'mixed';
+}
+
 export function filterExternalExpertCitations<T>(
   citations: readonly T[] | null | undefined
 ): T[] {
@@ -410,10 +425,9 @@ export function sanitizeCitationUrl(raw: unknown): string | null {
   if (!trimmed || trimmed.length > 2048 || CONTROL_CHAR_REGEX.test(trimmed)) {
     return null;
   }
-  const candidate =
-    trimmed === '/methodology' || trimmed.startsWith('/methodology#')
-      ? `https://rate.vn${trimmed}`
-      : trimmed;
+  const candidate = /^\/(?:(?:vi|en|cs)\/)?methodology(?:#|$)/i.test(trimmed)
+    ? `https://rate.vn${trimmed}`
+    : trimmed;
   try {
     const parsed = new URL(candidate);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {

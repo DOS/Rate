@@ -293,6 +293,7 @@ import { localizeVariantLabel } from '@/lib/variant-label-locale';
 import { displayedScore5, expertScore10ToStars5 } from '@/lib/rating-display';
 import {
   filterExternalExpertCitations,
+  mergeExpertScoreOrigins,
   readExpertScoreOrigin,
   resolveExpertScoreOrigin,
 } from '@/lib/expert-citations';
@@ -1093,17 +1094,23 @@ export async function ProductDetailView({
   // items with 0 authentic buyer reviews (or non-positive buyer rating) fall
   // back to verified 5-star expert scores/citations (DOS/Rate#3870).
   const hasBuyerAggregateRating = displayUserRating > 0 && authenticCount > 0;
-  const expertScoreOrigin =
-    resolveExpertScoreOrigin(expertCitations) ?? readExpertScoreOrigin(product);
+  const totalCitationCount = Array.isArray(expertCitations)
+    ? expertCitations.length
+    : 0;
+  const expertScoreOrigin = mergeExpertScoreOrigins(
+    resolveExpertScoreOrigin(expertCitations),
+    readExpertScoreOrigin(product)
+  );
   const isAutomatedBenchmarkOnly = expertScoreOrigin === 'automated_benchmark';
   const externalExpertCitations =
     filterExternalExpertCitations(expertCitations);
   const externalExpertRating10 = (() => {
     if (isAutomatedBenchmarkOnly) return null;
     if (
-      externalExpertCitations.length > 0 &&
-      externalExpertCitations.length < expertCitations.length
+      expertScoreOrigin === 'mixed' ||
+      externalExpertCitations.length < totalCitationCount
     ) {
+      if (externalExpertCitations.length === 0) return null;
       let sum = 0;
       for (const c of externalExpertCitations) {
         sum += c.normalizedScore10;

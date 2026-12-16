@@ -2794,7 +2794,7 @@
     "methodologyTier1Title": "1. Skutečná hodnocení kupujících",
     "methodologyTier1Desc": "Agregováno z ověřených účtů a recenzí filtrovaných proti falešnému hodnocení, s vyšší váhou pro doložené nákupy a dlouhodobou historii recenzenta.",
     "methodologyTier2Title": "2. Nezávislí experti a testovací laboratoře",
-    "methodologyTier2Desc": "Přepočteno na pětihvězdičkovou škálu z testů nezávislých laboratoří a odborných médií třetích stran (např. RTINGS, DXOMARK, Notebookcheck, GSMArena, VNNIC i-Speed), vždy s odkazem na původní článek.",
+    "methodologyTier2Desc": "Přepočteno na pětihvězdičkovou škálu z testů nezávislých laboratoří a odborných médií třetích stran (např. RTINGS, DXOMARK, Notebookcheck, VNNIC i-Speed), vždy s odkazem na původní článek.",
     "methodologyTier3Title": "3. Automatické benchmarkové skóre Rate.vn",
     "methodologyTier3Desc": "Deterministicky vypočteno ze zveřejněných specifikací, otevřených strukturovaných databází a veřejné provozní telemetrie tam, kde zatím chybí externí expertní recenze. Nejde o osobní návštěvu ani redakční recenzi a tato data nejsou označována jako expertní Review ve strukturovaných datech pro vyhledávače.",
     "methodologyAutoTitle": "Přehled 8 sad automatických benchmarků",
