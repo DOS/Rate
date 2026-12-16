@@ -3282,17 +3282,21 @@ async function testDurableCrossInstancePostgresDailyAndGlobalQuotas() {
     error: {
       code: string;
       tier: string;
+      quotaScope?: string;
       limitPerDay: number;
+      loginUnlocksDailyLimit?: number;
       retryAfterSeconds: number;
     };
   };
   assert.equal(globalUser429Body.ok, false);
-  assert.equal(globalUser429Body.error.code, 'RATE_LIMITED');
+  assert.equal(globalUser429Body.error.code, 'GLOBAL_QUOTA_EXCEEDED');
   assert.equal(globalUser429Body.error.tier, 'user');
+  assert.equal(globalUser429Body.error.quotaScope, 'global_daily');
   assert.equal(globalUser429Body.error.limitPerDay, 50);
+  assert.equal(globalUser429Body.error.loginUnlocksDailyLimit, undefined);
   assert.equal(
     classifyAssistantHttpError(429, globalUser429Body),
-    'user_quota'
+    'global_quota'
   );
   assert.equal(globalUpstreamCalls, 5);
 
@@ -3331,10 +3335,24 @@ async function testDurableCrossInstancePostgresDailyAndGlobalQuotas() {
   assertPrivateNoStore(globalGuest429, 'global daily cap guest 429');
   assert.equal(globalGuest429.headers.get('ratelimit-limit'), '10');
   assert.equal(globalGuest429.headers.get('ratelimit-remaining'), '0');
-  const globalGuest429Body = await globalGuest429.json();
+  const globalGuest429Body = (await globalGuest429.json()) as {
+    ok: boolean;
+    error: {
+      code: string;
+      tier: string;
+      quotaScope?: string;
+      limitPerDay: number;
+      loginUnlocksDailyLimit?: number;
+    };
+  };
+  assert.equal(globalGuest429Body.ok, false);
+  assert.equal(globalGuest429Body.error.code, 'GLOBAL_QUOTA_EXCEEDED');
+  assert.equal(globalGuest429Body.error.tier, 'guest');
+  assert.equal(globalGuest429Body.error.quotaScope, 'global_daily');
+  assert.equal(globalGuest429Body.error.loginUnlocksDailyLimit, undefined);
   assert.equal(
     classifyAssistantHttpError(429, globalGuest429Body),
-    'guest_quota'
+    'global_quota'
   );
   assert.equal(globalUpstreamCalls, 5);
   assert.ok(

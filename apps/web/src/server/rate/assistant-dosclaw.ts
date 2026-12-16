@@ -3308,14 +3308,28 @@ export async function handleAssistantSendMessage(
     const buildGlobalQuotaExceededResponse = (
       globalResult: RateLimitCheckResult
     ) =>
-      buildQuotaExceededResponse(
+      buildErrorResponse(
+        request,
+        429,
+        'GLOBAL_QUOTA_EXCEEDED',
+        'Daily assistant message capacity reached. Please try again later.',
         {
-          allowed: false,
-          limit: limitPerDay,
-          remaining: 0,
-          resetSeconds: globalResult.resetSeconds,
-        },
-        'Daily assistant message capacity reached. Please try again later.'
+          details: {
+            tier: caller.tier,
+            quotaScope: 'global_daily',
+            limitPerDay,
+            retryAfterSeconds: globalResult.resetSeconds,
+          },
+          extraHeaders: {
+            ...buildRateLimitHeaders({
+              limit: limitPerDay,
+              remaining: 0,
+              resetSeconds: globalResult.resetSeconds,
+            }),
+            'Retry-After': String(globalResult.resetSeconds),
+          },
+          setCookieHeaders: caller.setCookieHeaders,
+        }
       );
 
     const buildQuotaStoreUnavailableResponse = () =>

@@ -96,6 +96,7 @@
       "guestQuota": "Vyčerpali jste limit 10 dotazů/den pro hosty. Přihlaste se přes DOS.Me pro 50/den.",
       "signInCta": "Přihlásit přes DOS.Me",
       "userQuota": "Vyčerpali jste dnešní limit 50 dotazů/den. Zkuste to znovu zítra.",
+      "globalQuota": "Rate AI dočasně dosáhl dnešní sdílené kapacity. Zkuste to později.",
       "restarting": "Asistent se krátce restartuje. Zkuste to za pár sekund.",
       "errorGeneric": "Asistent je teď nedostupný. Zkuste to prosím znovu.",
       "disclaimer": "Ceny a 5hvězdičková hodnocení vycházejí z živých dat Rate.vn."

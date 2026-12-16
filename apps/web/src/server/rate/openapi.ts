@@ -7136,7 +7136,7 @@ function buildBaseRateOpenApiSpec(
             '404': errorResponse('Assistant session not found.'),
             '413': errorResponse('Request body exceeds 16 KB limit.'),
             '429': errorResponse(
-              'Durable daily quota (per-session, per-network, per-user, or site-wide global cap) or per-instance burst limit exceeded (`RATE_LIMITED`, structured `{ ok: false, error: { code, tier, limitPerDay, loginUnlocksDailyLimit, retryAfterSeconds } }`).'
+              'Durable daily quota (per-session, per-network, or per-user) or per-instance burst limit exceeded (`RATE_LIMITED`, structured `{ ok: false, error: { code, tier, limitPerDay, loginUnlocksDailyLimit, retryAfterSeconds } }`), or site-wide global cap reached (`GLOBAL_QUOTA_EXCEEDED`, structured `{ ok: false, error: { code, tier, quotaScope: "global_daily", limitPerDay, retryAfterSeconds } }`).'
             ),
             '502': errorResponse('Sanitized upstream assistant error.'),
             '503': errorResponse(

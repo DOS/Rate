@@ -1753,6 +1753,10 @@ async function main() {
     /site-wide global cap/i
   );
   assert.match(
+    assistantMessagesPost.responses['429']?.description ?? '',
+    /GLOBAL_QUOTA_EXCEEDED/
+  );
+  assert.match(
     assistantMessagesPost.responses['503']?.description ?? '',
     /QUOTA_STORE_UNAVAILABLE/
   );
