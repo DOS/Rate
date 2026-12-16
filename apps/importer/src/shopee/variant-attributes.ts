@@ -554,10 +554,17 @@ export function namesLaptopSkuCode(model: string): boolean {
     .some(
       token =>
         (/^[a-z0-9]{4,}-[a-z0-9]{3,}$/i.test(token) && /\d/.test(token) && /[a-z]/i.test(token)) ||
-        // An unhyphenated factory SKU: Lenovo "83Y9003XVN", "21KC008PVN" (two digits, a letter or
-        // two, the digits of the build, the letters of the market). A family code such as
-        // "15IRH11E" or "15IAH8" has no letters after its last digits.
-        /^\d{2}[a-z]{1,2}\d{2,4}[a-z]{2,4}$/i.test(token)
+        // Acer three-segment factory SKUs ("A715-59G-53RH", "AL16-51P-55N7", "ANV15-51-76B9").
+        /^[a-z]{1,4}\d{2,3}-[a-z0-9]{2,4}-[a-z0-9]{3,6}$/i.test(token) ||
+        // HP factory configuration SKUs ("14-fr0033TU", "15-fa2731TX").
+        /^\d{2}-[a-z]{2}\d{4}[a-z]{2}$/i.test(token) ||
+        // Dell Vietnam factory SKUs ("N5I5407W1", "N5I5340W1").
+        /^n[357]i[357]\d{3,4}w\d?$/i.test(token) ||
+        // An unhyphenated factory SKU: Lenovo "83Y9003XVN", "21KC008PVN", "83Y9003VVN" (two digits,
+        // a letter or two, the digits of the build, the letters of the market). A family code such
+        // as "15IRH11E" or "15IAH8" has no letters after its last digits.
+        /^\d{2}[a-z]{1,2}\d{2,4}[a-z]{2,4}$/i.test(token) ||
+        /^\d{2}(?=[a-z0-9]{0,2}[a-z])[a-z0-9]{2}\d{2}[a-z0-9]{2}[a-z]{2}$/i.test(token)
     );
 }
 

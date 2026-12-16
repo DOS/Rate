@@ -49,8 +49,21 @@ const RAM_SOLD_IN_SEVERAL_SIZES: Readonly<Record<string, string>> = {
     'Samsung Vietnam sells SM-A276B in 6GB/128GB and 8GB/128GB',
   'samsung:galaxy-a37:128gb':
     'samsung.com/vn lists 128GB with 6GB and with 8GB',
+  'xiaomi:redmi-note-14:128gb':
+    'mi.com/vn lists 6GB+128GB and 8GB+128GB',
+  'xiaomi:redmi-note-15-pro:256gb':
+    'mi.com/vn lists 8GB+256GB and 12GB+256GB',
+  'xiaomi:redmi-note-15-pro-5g:256gb':
+    'mi.com/vn lists 8GB+256GB and 12GB+256GB',
   'xiaomi:redmi-note-17-pro:256gb':
     'mi.com/vn lists 6GB+256GB, 8GB+256GB and 12GB+256GB',
+};
+
+const WATCH_CHIP_NOT_PUBLISHED: Readonly<Record<string, string>> = {
+  'garmin:forerunner-165:unknown':
+    'garmin.com and Garmin owner manual state no processor/SoC',
+  'garmin:forerunner-165-music:4gb':
+    'garmin.com and Garmin owner manual state no processor/SoC',
 };
 
 // The table is a plain const that is exported below: the browser-safety test in
@@ -90,11 +103,15 @@ const REQUIRED_KEY_SPECS: Record<string, RequiredKeySpecRule> = {
   },
   smartwatches: {
     store: 'key_specs',
-    // Huawei's Vietnam watch pages state no chip (checked 2026-12-12 on seven models).
+    // Huawei's watch pages state no chip (checked 2026-12-12); Garmin states none on Forerunner 165.
     keys: [
       { key: 'screen' },
       { key: 'battery' },
-      { key: 'chip', notPublishedByMaker: ['huawei'] },
+      {
+        key: 'chip',
+        notPublishedByMaker: ['huawei'],
+        notStatedForModelKeys: WATCH_CHIP_NOT_PUBLISHED,
+      },
     ],
   },
   earbuds: { store: 'key_specs', keys: [{ key: 'battery' }] },

@@ -844,7 +844,7 @@ const APPLE_PART_NUMBERS: Readonly<Record<string, readonly [string, string]>> = 
   MME73: ['AirPods', 'AirPods 3'],
   MPNY3: ['AirPods', 'AirPods 3'],
   MXP63: ['AirPods', 'AirPods 4'],
-  MXP93: ['AirPods', 'AirPods 4'],
+  MXP93: ['AirPods', 'AirPods 4 ANC'],
   MQD83: ['AirPods Pro', 'AirPods Pro 2'],
   MTJV3: ['AirPods Pro', 'AirPods Pro 2'],
   MQHV2: ['HomePod', 'HomePod 1'],
@@ -1358,7 +1358,7 @@ function categorySlugOf(t: string): CanonicalCategorySlug | null {
     hasNonMonitorLaptopMention(t);
   if (
     !isNonMonitorItem &&
-    (/(?<![\p{L}\d])(?:màn[\s-]{0,2}hình[\s-]{0,2}(?:máy[\s-]{0,2}tính|pc|gaming|đồ[\s-]{0,2}họa|đồ[\s-]{0,2}hoạ|chuyên[\s-]{0,2}đồ[\s-]{0,2}họa|văn[\s-]{0,2}phòng|rời|di[\s-]{0,2}động|chơi[\s-]{0,2}game|ultrawide|tương[\s-]{0,2}tác)|man[\s-]{0,2}hinh[\s-]{0,2}(?:may[\s-]{0,2}tinh|pc|gaming|do[\s-]{0,2}hoa|chuyen[\s-]{0,2}do[\s-]{0,2}hoa|van[\s-]{0,2}phong|roi|di[\s-]{0,2}dong|choi[\s-]{0,2}game|ultrawide|tuong[\s-]{0,2}tac)|(?:gaming|ultrawide|computer|pc|curved|oled|4k|2k|portable|ips)[\s-]{0,2}monitors?|apple[\s-]{0,2}(?:studio[\s-]{0,2}display|pro[\s-]{0,2}display[\s-]{0,2}xdr)|ultrasharp|zenscreen|odyssey[\s-]{0,2}(?:g\d[a-z0-9-]{0,12}|neo|oled|ark)|proart(?:[\s-]{0,2}display|[\s-]{0,2}pa(?:2[2-9]|3[0-9])[a-z0-9-]{1,13})|tuf[\s-]{0,2}gaming[\s-]{0,2}vg\d[a-z0-9-]{0,12}|rog[\s-]{0,2}(?:strix|swift)[\s-]{0,2}(?:(?:oled|qd[\s-]{0,2}oled)[\s-]{0,2})?(?:xg|pg)\d[a-z0-9-]{0,12}|ultragear|benq[\s-]{0,2}(?:mobiuz|(?:pd|sw|gw|ex)\d[a-z0-9-]{0,12}|zowie[\s-]{0,2}xl\d[a-z0-9-]{0,12})|zowie[\s-]{0,2}xl\d[a-z0-9-]{0,12}|viewsonic[\s-]{0,2}(?:vx|vg|va|vp|xg|omni)\d[a-z0-9-]{0,12}|aoc[\s-]{0,2}(?:(?:24g|27g|q27g|cu34|c24g|c27g|ag|24b|27b)[a-z0-9-]{0,12}|agon)|msi[\s-]{0,2}(?:optix|modern[\s-]{0,2}md\d[a-z0-9-]{0,12}|pro[\s-]{0,2}mp\d[a-z0-9-]{0,12}|g(?:2[4-9]|3[0-9])\d{0,2}[a-z][a-z0-9-]{0,12}|(?:mpg|mag)[\s-]{0,2}(?:(?:2[4-9]|3[0-9]|4[0-9])\d[a-z0-9-]{0,12}|artymis|qd[\s-]{0,2}oled|qr[a-z0-9-]{0,10}|cq[a-z0-9-]{0,10}|curv[a-z0-9-]{0,10}))|gigabyte[\s-]{0,2}(?:m27|m28|m32|g24|g27|g32|gs27|gs32|fo\d|fi\d|aorus[\s-]{0,2}(?:fo|fi|fv|co))[a-z0-9-]{0,12}|dell[\s-]{0,2}(?:ultrasharp|u|p|s|e|g|se|aw)(?:19|2[0-9]|3[0-9]|4[0-9])\d{2}[a-z0-9-]{0,12}|alienware[\s-]{0,2}aw\d{4}[a-z0-9-]{0,12}|lg[\s-]{0,2}(?:(?:2[2-9]|3[0-8])(?:up|uk|ul|un|uq)[a-z0-9-]{0,12}|(?:2[2-9]|3[0-9]|4[0-9])(?:gp|gn|gr|gs|gq|gl|gx|mr|mp|mn|ba|bp|bq|wq|wn|wp|sr|bn)[a-z0-9-]{0,12}|dualup|ergo)|philips[\s-]{0,2}(?:evnia|(?:2[2-9]|3[0-9]|4[0-9])[a-z]\d[a-z0-9-]{0,12})|hkc[\s-]{0,2}(?:mg|mb|ant|gs|g\d)[a-z0-9-]{0,12}|ktc[\s-]{0,2}(?:h|m|g)\d{2}[a-z0-9-]{0,12}|acer[\s-]{0,2}(?:nitro[\s-]{0,2}(?:vg|xv|kg|ed|qg|xf)|predator[\s-]{0,2}(?:xb|x(?:2[4-9]|3[0-9]|4[0-9])|cg)|(?:ka|ek|sa)\d{3})[a-z0-9-]{0,12}|lenovo[\s-]{0,2}(?:thinkvision|legion[\s-]{0,2}(?:r|y|g)(?:2[4-9]|3[0-9]|4[0-9])[a-z][a-z0-9-]{0,12})|hp[\s-]{0,2}(?:omen[\s-]{0,2}(?:2[4-9]|3[0-9])[a-z][a-z0-9-]{0,12}|(?:e|m|z)(?:2[2-9]|3[0-9])[a-z0-9-]{0,10})|xiaomi[\s-]{0,2}(?:mi[\s-]{0,2})?(?:desktop[\s-]{0,2}monitor|gaming[\s-]{0,2}monitor|curved[\s-]{0,2}gaming[\s-]{0,2}monitor|(?:g24|g27|a24|a27|p27)[a-z0-9-]{0,12}))(?![\p{L}\d])/iu.test(
+    (/(?<![\p{L}\d])(?:màn[\s-]{0,2}hình[\s-]{0,2}(?:máy[\s-]{0,2}tính|pc|gaming|đồ[\s-]{0,2}họa|đồ[\s-]{0,2}hoạ|chuyên[\s-]{0,2}đồ[\s-]{0,2}họa|văn[\s-]{0,2}phòng|rời|di[\s-]{0,2}động|chơi[\s-]{0,2}game|ultrawide|tương[\s-]{0,2}tác)|man[\s-]{0,2}hinh[\s-]{0,2}(?:may[\s-]{0,2}tinh|pc|gaming|do[\s-]{0,2}hoa|chuyen[\s-]{0,2}do[\s-]{0,2}hoa|van[\s-]{0,2}phong|roi|di[\s-]{0,2}dong|choi[\s-]{0,2}game|ultrawide|tuong[\s-]{0,2}tac)|(?:gaming|ultrawide|computer|pc|curved|oled|4k|2k|portable|ips)[\s-]{0,2}monitors?|apple[\s-]{0,2}(?:studio[\s-]{0,2}display|pro[\s-]{0,2}display[\s-]{0,2}xdr)|ultrasharp|zenscreen|odyssey[\s-]{0,2}(?:g\d[a-z0-9-]{0,12}|neo|oled|ark)|proart(?:[\s-]{0,2}display|[\s-]{0,2}pa(?:2[2-9]|3[0-9])[a-z0-9-]{1,13})|tuf[\s-]{0,2}gaming[\s-]{0,2}vg\d[a-z0-9-]{0,12}|rog[\s-]{0,2}(?:strix|swift)[\s-]{0,2}(?:(?:oled|qd[\s-]{0,2}oled)[\s-]{0,2})?(?:xg|pg)\d[a-z0-9-]{0,12}|ultragear|benq[\s-]{0,2}(?:mobiuz|(?:pd|sw|gw|ex)\d[a-z0-9-]{0,12}|zowie[\s-]{0,2}xl\d[a-z0-9-]{0,12})|zowie[\s-]{0,2}xl\d[a-z0-9-]{0,12}|viewsonic[\s-]{0,2}(?:vx|vg|va|vp|xg|omni)\d[a-z0-9-]{0,12}|aoc[\s-]{0,2}(?:(?:24g|27g|q27g|cu34|c24g|c27g|ag|24b|27b)[a-z0-9-]{0,12}|agon)|msi[\s-]{0,2}(?:optix|modern[\s-]{0,2}md\d[a-z0-9-]{0,12}|pro[\s-]{0,2}mp\d[a-z0-9-]{0,12}|g(?:2[4-9]|3[0-9])\d{0,2}[a-z][a-z0-9-]{0,12}|(?:mpg|mag)[\s-]{0,2}(?:(?:2[4-9]|3[0-9]|4[0-9])\d[a-z0-9-]{0,12}|artymis|qd[\s-]{0,2}oled|qr[a-z0-9-]{0,10}|cq[a-z0-9-]{0,10}|curv[a-z0-9-]{0,10}))|gigabyte[\s-]{0,2}(?:m27|m28|m32|g24|g27|g32|gs27|gs32|fo\d|fi\d|aorus[\s-]{0,2}(?:fo|fi|fv|co))[a-z0-9-]{0,12}|dell[\s-]{0,2}(?:ultrasharp|u|p|s|e|g|se|aw)(?:19|2[0-9]|3[0-9]|4[0-9])\d{2}[a-z0-9-]{0,12}|alienware[\s-]{0,2}aw\d{4}[a-z0-9-]{0,12}|lg[\s-]{0,2}(?:(?:2[2-9]|3[0-8])(?:up|uk|ul|un|uq)[a-z0-9-]{0,12}|(?:2[2-9]|3[0-9]|4[0-9])(?:gp|gn|gr|gs|gq|gl|gx|mr|mp|mn|ba|bp|bq|wq|wn|wp|sr|bn)[a-z0-9-]{0,12}|dualup|ergo)|philips[\s-]{0,2}(?:evnia|(?:2[2-9]|3[0-9]|4[0-9])[a-z]\d[a-z0-9-]{0,12})|hkc[\s-]{0,2}(?:mg|mb|ant|gs|g\d)[a-z0-9-]{0,12}|ktc[\s-]{0,2}(?:h|m|g)\d{2}[a-z0-9-]{0,12}|acer[\s-]{0,2}(?:nitro[\s-]{0,2}(?:vg|xv|kg|ed|qg|xf)|predator[\s-]{0,2}(?:xb|x(?:2[4-9]|3[0-9]|4[0-9])|cg)|(?:ka|ek|sa)\d{3})[a-z0-9-]{0,12}|lenovo[\s-]{0,2}(?:thinkvision|legion[\s-]{0,2}(?:r|y|g)(?:2[4-9]|3[0-9]|4[0-9])[a-z][a-z0-9-]{0,12}|loq[\s-]{0,2}(?:2[2-9]|3[0-9])[a-z0-9-]{0,12})|hp[\s-]{0,2}(?:omen[\s-]{0,2}(?:2[4-9]|3[0-9])[a-z][a-z0-9-]{0,12}|(?:e|m|z)(?:2[2-9]|3[0-9])[a-z0-9-]{0,10})|xiaomi[\s-]{0,2}(?:mi[\s-]{0,2})?(?:desktop[\s-]{0,2}monitor|gaming[\s-]{0,2}monitor|curved[\s-]{0,2}gaming[\s-]{0,2}monitor|(?:g24|g27|a24|a27|p27)[a-z0-9-]{0,12}))(?![\p{L}\d])/iu.test(
       t
     ) ||
       /^\s{0,4}(?:(?:\[[^\]]{0,40}\]|\([^)]{0,40}\)|【[^】]{0,40}】)\s{0,4}){0,3}(?:màn[\s-]{0,2}hình|man[\s-]{0,2}hinh)(?![\p{L}\d])/iu.test(
@@ -1368,9 +1368,10 @@ function categorySlugOf(t: string): CanonicalCategorySlug | null {
     return 'monitors';
   }
   if (
-    /macbook|galaxy[\s-]{0,2}book(?![a-z])|thinkpad|ideapad|legion|vivo\s*book|zenbook|rog\s*(?:strix|zephyrus|flow)|tuf\s*(?:gaming|dash)|inspiron|\bxps\b|latitude|pavilion|envy|victus|omen|nitro\s*(?:v\s*)?\d|swift|predator|surface\s*laptop|\blaptop\b|máy\s*tính\s*xách\s*tay|ultrabook/i.test(
+    /macbook|galaxy[\s-]{0,2}book(?![a-z])|thinkpad|ideapad|legion|\bloq\b|\bthinkbook\b|vivo\s*book|zenbook|\bexpertbook\b|rog\s*(?:strix|zephyrus|flow)|tuf\s*(?:gaming|dash)|inspiron|\bxps\b|latitude|\bvostro\b|pavilion|envy|victus|omen|\bprobook\b|\belitebook\b|\bomnibook\b|\baspire\b|\btravelmate\b|nitro\s*(?:v(?:\s*\d|\b)|\d)|swift|predator|\bkatana\b|\bcyborg\b|\bmodern\s+\d|\bprestige\b|\bmatebook\b|\bmagicbook\b|surface\s*laptop|\blaptop\b|máy\s*tính\s*xách\s*tay|ultrabook/i.test(
       t
-    )
+    ) ||
+    hasLenovoYogaLaptopMention(t)
   ) {
     return 'laptops';
   }
@@ -1565,12 +1566,117 @@ function categorySlugOf(t: string): CanonicalCategorySlug | null {
  * 4G/non-5G titles keep the base key (`samsung:galaxy-a17:...`). Models sold only as 5G
  * are excluded so their existing keys remain unchanged (DOS/Rate#2029).
  */
+const NON_LAPTOP_YOGA_RE =
+  /(?<![\p{L}\d])(?:fitness|gym|pilates|aerobics?|zumba|meditation|thiền|thien|studio|center|centre|club|clb|phòng[\s-]{0,2}tập|phong[\s-]{0,2}tap|trung[\s-]{0,2}tâm|trung[\s-]{0,2}tam|thảm|tham|bóng|bong|gạch|gach|khối|khoi|vòng|vong|con[\s-]{0,2}lăn|quần|quan|áo|ao|đồ[\s-]{0,2}tập|do[\s-]{0,2}tap|khăn|khan|vớ|vo|tất|tat|gối|goi|giày|giay|mat|mats|block|blocks|strap|wheel|roller|pants|leggings?|bra|shorts?)(?![\p{L}\d])/iu;
+
+function hasLenovoYogaLaptopMention(text: string): boolean {
+  if (!/\byoga\b/i.test(text) || /\byoga\s*tab\b/i.test(text)) return false;
+  if (
+    /\blenovo\b|\blaptop\b|máy\s*tính\s*xách\s*tay|ultrabook|\byoga\s*(?:slim|pro|book|\di?\b)/i.test(
+      text
+    )
+  ) {
+    return !/(?<![\p{L}\d])(?:california\s*fitness|phòng[\s-]{0,2}tập|phong[\s-]{0,2}tap)(?![\p{L}\d])/iu.test(
+      text
+    );
+  }
+  return !NON_LAPTOP_YOGA_RE.test(text);
+}
+
+const AIRPODS_4_ANC_RE =
+  /\b(?:anc|active\s+noise\s+cancellation|mxp93[a-z0-9/]*)\b|chống\s+ồn(?:\s+chủ\s+động)?|chong\s+on(?:\s+chu\s+dong)?/iu;
+const AIRPODS_4_ANC_NEGATED_RE =
+  /(?<![\p{L}\d])(?:không|khong|no|non|without)[\s-]+(?:có\s+|co\s+|hỗ\s+trợ\s+|ho\s+tro\s+)?(?:anc|active\s+noise\s+cancellation|chống\s+ồn|chong\s+on)(?![\p{L}\d])/iu;
+
+function isAirpods4AncTitle(text: string): boolean {
+  return AIRPODS_4_ANC_RE.test(text) && !AIRPODS_4_ANC_NEGATED_RE.test(text);
+}
+
+function normalizeWindowsLaptopCleanedTitle(text: string, brand: string): string {
+  let out = text;
+  if (brand === 'Asus') {
+    out = out.replace(
+      /\b([A-Z]{1,3}\d{3,4}[A-Z]{0,3})\s+-\s+([A-Z]{2}\d{3,4}[A-Z]{0,2})\b/gi,
+      '$1-$2'
+    );
+  } else if (brand === 'Acer') {
+    out = out.replace(
+      /\b(A\d{3}|AL\d{2}|ANV\d{2}|AN\d{3}|SF\d{2,3}|PHN?\d{2})(?:\s+-\s+|\s+)(\d{2}[A-Z]{0,2})(?:\s+-\s+|\s+|-)([A-Z0-9]{4})\b/gi,
+      '$1-$2-$3'
+    );
+  } else if (brand === 'HP') {
+    out = out.replace(/\b(1[3-7])(?:\s+-\s+|\s+)([a-z]{2}\d{4}[a-z]{2})\b/gi, '$1-$2');
+  }
+  out = out
+    // Non-line "Gaming" descriptor before a laptop line ("Acer Gaming Aspire 7 ...",
+    // "Lenovo Gaming LOQ ...", "HP Gaming Victus ...", "MSI Gaming Thin ...") or after
+    // "Aspire <N>" ("Acer Aspire 7 Gaming A715-59G-53RH"); preserves "TUF Gaming" and "ROG".
+    .replace(
+      /^Gaming\s+(?=(?:Aspire|Nitro|Predator|LOQ|IdeaPad|Legion|Victus|Omen|Pavilion|Thin|Cyborg|Katana|Stealth|Bravo|GF\d|Inspiron)\b)/i,
+      ''
+    )
+    .replace(/\b(Aspire(?:\s+\d{1,2})?)\s+Gaming\b/gi, '$1')
+    // "Vivobook S 14" and "Vivobook S14" are the same ASUS line when followed by a factory SKU
+    // ("S3407VA-LY147W"); bare family titles ("ASUS Vivobook S 14 OLED S5406SA") keep "s-14".
+    .replace(
+      /\b(Vivobook\s+S)\s+(1[3-6])(?=\s+(?:OLED\s+)?\(?\s*[A-Z]{1,4}\d{2,4}[A-Z]{0,3}-[A-Z0-9-]{3,12}\b)/gi,
+      '$1$2'
+    )
+    // "OLED" right before a factory SKU ("Zenbook 14 OLED UX3405CA-PZ188WS",
+    // "Vivobook S14 OLED S3407VA-LY147W") otherwise stops model token collection before the SKU.
+    .replace(/\bOLED\s+(?=\(?\s*[A-Z]{1,4}\d{2,4}[A-Z]{0,3}-[A-Z0-9-]{3,12}\b)/gi, '')
+    // Hyphenated Lenovo chassis + 10-character MTM ("15IRH11E-83Y9003VVN" -> "15IRH11E 83Y9003VVN").
+    .replace(
+      /\b(\d{2}[A-Z]{2,4}\d{1,2}[A-Z]?)-(\d{2}(?=[A-Z0-9]{0,2}[A-Z])[A-Z0-9]{2}\d{2}[A-Z0-9]{2}[A-Z]{2})\b/gi,
+      '$1 $2'
+    )
+    // Unwrap parenthesized factory SKUs (Lenovo 10-char MTMs "(83Y9003VVN)", hyphenated SKUs
+    // "(S3407VA-LY147W)", "(A715-59G-53RH)", Dell "(N5I5407W1)") while leaving HP 7-char
+    // regional part codes "(C1MN2PA)" / "(B85LNPA)" parenthesized.
+    .replace(
+      /\(\s*([A-Z]{1,4}\d{2,4}[A-Z]{0,3}-[A-Z0-9-]{3,12}|\d{2}-[A-Z]{2}\d{4}[A-Z]{2}|N[357]I[357]\d{3,4}W\d?|\d{2}(?=[A-Z0-9]{0,2}[A-Z])[A-Z0-9]{2}\d{2}[A-Z0-9]{2}[A-Z]{2})\s*\)/gi,
+      '$1'
+    )
+    // Drop a standalone hyphen separator right before a recognized factory SKU ("... - S3407VA-LY147W").
+    .replace(
+      /\s+-\s+(?=(?:[A-Z]{1,4}\d{2,4}[A-Z]{0,3}-[A-Z0-9-]{3,12}|\d{2}-[A-Z]{2}\d{4}[A-Z]{2}|N[357]I[357]\d{3,4}W\d?|\d{2}(?=[A-Z0-9]{0,2}[A-Z])[A-Z0-9]{2}\d{2}[A-Z0-9]{2}[A-Z]{2})\b)/gi,
+      ' '
+    )
+    // Separate a slash spec chain glued directly onto a factory SKU ("S3407VA-LY147W/16GB/512GB").
+    .replace(
+      /\b([A-Z]{1,4}\d{2,4}[A-Z]{0,3}-[A-Z0-9-]{3,12}|\d{2}-[A-Z]{2}\d{4}[A-Z]{2}|N[357]I[357]\d{3,4}W\d?|\d{2}(?=[A-Z0-9]{0,2}[A-Z])[A-Z0-9]{2}\d{2}[A-Z0-9]{2}[A-Z]{2})\//gi,
+      '$1 /'
+    );
+  if (brand === 'Acer') {
+    out = out.replace(
+      /\bNitro(?:\s+V)?(?:\s+15)?(?:\s+ProPanel)?\s+(?=ANV15-)/gi,
+      'Nitro V 15 '
+    );
+  } else if (brand === 'HP') {
+    out = out
+      .replace(
+        /\b(OmniBook\s+(?:[357X]|Ultra))\s+(?:1[3-6]\s+)?(?:Laptop\s+)?(?:AI\s+)?(?=\d{2}-[a-z]{2}\d{4}[a-z]{2}\b)/gi,
+        '$1 '
+      )
+      .replace(
+        /\b(Victus|Omen|Pavilion)\s+(?:1[4-7]\s+)?(?:Gaming\s+)?(?:Laptop\s+)?(?=1[3-7]-[a-z]{2}\d{4}[a-z]{2}\b)/gi,
+        '$1 '
+      );
+  } else if (brand === 'Dell') {
+    out = out.replace(/\bInspiron\s+(?=35[23]\d\b)/gi, 'Inspiron 15 ');
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
 export const DUAL_4G_5G_PHONE_ITEM_KEYS: ReadonlySet<string> = new Set([
   'samsung:galaxy-a17',
   'samsung:galaxy-a07',
   'samsung:galaxy-a18',
   'xiaomi:redmi-note-17',
   'xiaomi:redmi-note-15',
+  'xiaomi:redmi-note-15-pro',
+  'xiaomi:redmi-note-14',
+  'xiaomi:redmi-note-14-pro',
   'xiaomi:redmi-17',
   'honor:x7d',
 ]);
@@ -2981,6 +3087,24 @@ const SINGLE_STORAGE_GB_BY_ITEM_KEY: Readonly<Record<string, number>> = {
   'apple:watch-se-3': 64,
   'samsung:galaxy-watch8': 32,
   'samsung:galaxy-watch9': 32,
+  'garmin:forerunner-165-music': 4,
+  // Factory-SKU Windows laptops whose exact part code fixes the SSD capacity (DOS/Rate-Services#1772).
+  'asus:vivobook-s14-s3407va-ly147w': 512,
+  'asus:vivobook-15-x1504va-nj070w': 512,
+  'asus:zenbook-14-ux3405ca-pz188ws': 1024,
+  'asus:tuf-gaming-a15-fa507nur-lp101w': 512,
+  'asus:tuf-gaming-f16-fx607vu-rl045w': 512,
+  'acer:aspire-7-a715-59g-53rh': 512,
+  'acer:aspire-lite-16-al16-51p-55n7': 512,
+  'acer:nitro-v-15-anv15-51-76b9': 512,
+  'lenovo:loq-15irh11e-83y9003vvn': 512,
+  'lenovo:ideapad-slim-3-15iah8-83er000evn': 512,
+  'lenovo:thinkbook-14-g6-irl-21kg00bqvn': 512,
+  'lenovo:loq-15arp9-83jc007hvn': 512,
+  'hp:omnibook-7-14-fr0033tu': 512,
+  'hp:victus-15-fa2731tx': 512,
+  'dell:inspiron-15-3530-n5i5407w1': 512,
+  'msi:modern-15-b12mo-628vn': 512,
 };
 const isSharedAccessoryOrRetailStop = (
   bareNormTok: string,
@@ -8906,7 +9030,13 @@ export class ProductNormalizer {
         )
       )
         brand = 'Garmin';
-      else if (/\blenovo\b|thinkpad|ideapad|legion/i.test(identityTitle)) brand = 'Lenovo';
+      else if (
+        /\blenovo\b|thinkpad|ideapad|legion|\bloq\b|\bthinkbook\b|\byoga\s*tab\b/i.test(
+          identityTitle
+        ) ||
+        hasLenovoYogaLaptopMention(identityTitle)
+      )
+        brand = 'Lenovo';
       else if (/oppo|\benco\s{0,2}(?:air|buds|free|w\d|x\d)/i.test(identityTitle)) brand = 'OPPO';
       // Not "Vivobook" / "Vivo Book" (Asus) (DOS/Rate#761); Garmin's Vivo lines are matched above.
       else if (/\bvivo(?!\s*book)/i.test(identityTitle)) brand = 'Vivo';
@@ -8914,18 +9044,30 @@ export class ProductNormalizer {
       // Not "Google TV" / "Google Ti vi": the TV OS is no brand (DOS/Rate#3607, Coocaa 55V75).
       else if (/google[\s-]*pixel|(?<![\p{L}\d])pixel(?![\p{L}\d])/iu.test(identityTitle))
         brand = 'Google';
-      else if (/\basus\b|\brog\b|zenbook|vivo\s*book|tuf\s*gaming/i.test(identityTitle))
+      else if (
+        /\basus\b|\brog\b|zenbook|vivo\s*book|tuf\s*(?:gaming|dash)|\bexpertbook\b/i.test(
+          identityTitle
+        )
+      )
         brand = 'Asus';
-      else if (/\bdell\b|inspiron|\bxps\b|alienware|latitude/i.test(identityTitle)) brand = 'Dell';
+      else if (/\bdell\b|inspiron|\bxps\b|alienware|latitude|\bvostro\b/i.test(identityTitle))
+        brand = 'Dell';
       // "Omen" as a word: Sennheiser "Momentum" is not HP; skip horsepower like "1 HP".
       else if (
         /\bhp\b/i.test(identityTitle.replace(/\b(?:0?[.,]\d+|[1-9](?:[.,]\d+)?)\s*hp\b/gi, ' ')) ||
-        /pavilion|victus|\bomen\b|elitebook|envy/i.test(identityTitle)
+        /pavilion|victus|\bomen\b|elitebook|\bprobook\b|\bomnibook\b|envy/i.test(identityTitle)
       )
         brand = 'HP';
-      else if (/\bacer\b|nitro\s*\d|swift|predator|aspire/i.test(identityTitle)) brand = 'Acer';
-      else if (/\bmsi\b|katana|cyborg|stealth|prestige/i.test(identityTitle)) brand = 'MSI';
-      else if (/\bhuawei\b|matepad|freebuds|watch\s*gt/i.test(identityTitle)) brand = 'Huawei';
+      else if (
+        /\bacer\b|nitro\s*(?:v\b|\d)|swift|predator|aspire|\btravelmate\b/i.test(identityTitle)
+      )
+        brand = 'Acer';
+      else if (
+        /\bmsi\b|katana|cyborg|stealth|prestige|\bmodern\s+1[3-7]\b/i.test(identityTitle)
+      )
+        brand = 'MSI';
+      else if (/\bhuawei\b|matepad|\bmatebook\b|freebuds|watch\s*gt/i.test(identityTitle))
+        brand = 'Huawei';
       else if (/\bbose\b/i.test(identityTitle)) brand = 'Bose';
       else if (/\bjbl\b/i.test(identityTitle)) brand = 'JBL';
       else if (/\bsennheiser\b/i.test(identityTitle)) brand = 'Sennheiser';
@@ -9085,6 +9227,7 @@ export class ProductNormalizer {
       // AirPods Pro 2" the Apple TV (DOS/Rate#1407), "AirPods Pro 2 tặng ốp iPhone 16" the
       // AirPods (DOS/Rate#1422).
       const ownAppleTitle = ownProductPart(appleTitle);
+      const rawOwnAppleTitle = ownProductPart(rawIdentityTitle);
       const lineTitle = (line: string) =>
         namesAppleFamilyOtherThan(ownAppleTitle, line) ? ownAppleTitle : appleTitle;
       const iphoneMatch = lineTitle('iPhone').match(
@@ -9254,7 +9397,10 @@ export class ProductNormalizer {
         } else if (airpodsMatch[3]) {
           model = 'AirPods Max';
         } else if (airpodsMatch[4]) {
-          model = `AirPods ${airpodsMatch[4]}`;
+          model =
+            airpodsMatch[4] === '4' && isAirpods4AncTitle(rawOwnAppleTitle)
+              ? 'AirPods 4 ANC'
+              : `AirPods ${airpodsMatch[4]}`;
         } else {
           model = 'AirPods';
         }
@@ -9308,6 +9454,9 @@ export class ProductNormalizer {
           ([line, chipPattern]) => model === line && chipPattern.test(ownTitle)
         );
         if (chipGeneration) model = chipGeneration[2];
+      }
+      if (model === 'AirPods 4' && isAirpods4AncTitle(rawOwnAppleTitle)) {
+        model = 'AirPods 4 ANC';
       }
       // A line Apple sells in more than one size keys each size apart: the 11 and 13 inch
       // iPad Pro, or the 42 and 46mm Watch Series, are two products at two prices. A title
@@ -9835,10 +9984,10 @@ export class ProductNormalizer {
       );
       const escapedBrand = escapeRegExp(brand);
       const brandStrip = brandStripPattern(brand);
-      const cleaned = withoutLeadingEarbud
+      const rawCleaned = withoutLeadingEarbud
         .replace(
           new RegExp(
-            `^(?:(?:Hàng\\s+)?Chính\\s+hãng\\s+)?(?:(?:Điện\\s+thoại(?:\\s+thông\\s+minh|\\s+di\\s+động)?|Smartphone|Máy\\s+tính\\s+bảng|Tablet|Laptop|Máy\\s+tính\\s+xách\\s+tay|Đồng\\s+hồ(?:\\s+đeo\\s+tay)?(?:\\s+thông\\s+minh)?|Vòng\\s+đeo\\s+tay(?:\\s+thông\\s+minh)?|Vòng\\s+tay\\s+thông\\s+minh|Smartwatch|Tai\\s+nghe(?:\\s+Bluetooth|\\s+chống\\s+ồn|\\s+không\\s+dây)?|Earbuds|(?:Máy|Thiết\\s+bị)\\s+định\\s+vị(?:\\s+GPS(?=\\s+(?:cầm\\s+tay\\s+)?(?:(?:Hàng\\s+)?Chính\\s+hãng\\s+)?${escapedBrand}\\b))?(?:\\s+cầm\\s+tay)?(?:\\s+GPS(?=\\s+(?:(?:Hàng\\s+)?Chính\\s+hãng\\s+)?${escapedBrand}\\b))?)\\s+(?:(?:Hàng\\s+)?Chính\\s+hãng\\s+)?)?(?:${brandStrip}\\b\\s*)?`,
+            `^(?:(?:Hàng\\s+)?Chính\\s+hãng\\s+)?(?:(?:Điện\\s+thoại(?:\\s+thông\\s+minh|\\s+di\\s+động)?|Smartphone|Máy\\s+tính\\s+bảng|Tablet|Laptop(?:\\s+(?:Gaming|AI))?|Máy\\s+tính\\s+xách\\s+tay(?:\\s+(?:Gaming|AI))?|Đồng\\s+hồ(?:\\s+đeo\\s+tay)?(?:\\s+thông\\s+minh)?|Vòng\\s+đeo\\s+tay(?:\\s+thông\\s+minh)?|Vòng\\s+tay\\s+thông\\s+minh|Smartwatch|Tai\\s+nghe(?:\\s+Bluetooth|\\s+chống\\s+ồn|\\s+không\\s+dây)?|Earbuds|(?:Máy|Thiết\\s+bị)\\s+định\\s+vị(?:\\s+GPS(?=\\s+(?:cầm\\s+tay\\s+)?(?:(?:Hàng\\s+)?Chính\\s+hãng\\s+)?${escapedBrand}\\b))?(?:\\s+cầm\\s+tay)?(?:\\s+GPS(?=\\s+(?:(?:Hàng\\s+)?Chính\\s+hãng\\s+)?${escapedBrand}\\b))?)\\s+(?:(?:Hàng\\s+)?Chính\\s+hãng\\s+)?)?(?:${brandStrip}\\b\\s*)?`,
             'iu'
           ),
           ''
@@ -9859,6 +10008,20 @@ export class ProductNormalizer {
         // Fold8 Ultra").
         .replace(/\bGalaxy\s+(?=(?:Fold|Flip)(?:[5-9]|1\d)(?!\d))/gi, 'Galaxy Z ')
         .trim();
+      const cleaned =
+        categorySlug === 'laptops'
+          ? normalizeWindowsLaptopCleanedTitle(rawCleaned, brand)
+          : rawCleaned;
+      const trailingFactorySku =
+        categorySlug === 'laptops' && brand === 'Lenovo'
+          ? /(?<![a-z0-9-])(\d{2}(?=[a-z0-9]{0,2}[a-z])[a-z0-9]{2}\d{2}[a-z0-9]{2}vn)(?![a-z0-9-])/i.exec(
+              ownProductPart(withoutLeadingEarbud)
+            )?.[1] ?? null
+          : categorySlug === 'laptops' && brand === 'Dell'
+            ? /(?<![a-z0-9-])(n[357]i[357]\d{3,4}w\d?)(?![a-z0-9-])/i.exec(
+                ownProductPart(withoutLeadingEarbud)
+              )?.[1] ?? null
+            : null;
       const rawTokens = cleaned.split(/\s+/).filter(Boolean);
       // Only the lines Titan or Titanium names: Lenovo's ThinkPad X1 Titanium and MSI's
       // GT and Titan laptops. Elsewhere ("Dell Latitude 7440 Titan Xám/") it is a colour.
@@ -10028,7 +10191,19 @@ export class ProductNormalizer {
             !(
               /^pro$/i.test(modelTokens[modelTokens.length - 1] ?? '') && /^max[,;]?$/i.test(tok)
             ) &&
-            !generation
+            !generation &&
+            !(
+              categorySlug === 'laptops' &&
+              modelTokens.length === tokenCap &&
+              namesLaptopSkuCode((tok.split('/', 1)[0] ?? tok).replace(/[,;]+$/g, ''))
+            )
+          ) {
+            break;
+          }
+          if (
+            trailingFactorySku !== null &&
+            (hasProductCode || (brand === 'Dell' && modelTokens.length >= 2 && /^\d{4}$/.test(lastModelToken))) &&
+            /^(?:i[3579]|core|ultra|ryzen|r[3579])(?:[-/]|[,;]?$)/i.test(tok)
           ) {
             break;
           }
@@ -10213,6 +10388,9 @@ export class ProductNormalizer {
           modelTokens.push(tok);
           hasProductCode ||= isProductCodeToken(tok);
           if (endsAfterBoundary) break;
+          if (categorySlug === 'laptops' && modelTokens.length >= 2 && namesLaptopSkuCode(tok)) {
+            break;
+          }
           // The model code ends a generic noun title ("... Philips HX3806"): what follows it
           // (colour, packaging, shop words) names no other model (DOS/Rate#3656).
           if (genericNounTitle && modelTokens.length > 1 && /\d/.test(tok) && /\p{L}/u.test(tok)) {
@@ -10241,6 +10419,13 @@ export class ProductNormalizer {
       // keyed on whatever came first, which linked different phones to one master
       // (DOS/Rate#1429).
       model = modelTokens.join(' ');
+      if (
+        trailingFactorySku !== null &&
+        model.length > 0 &&
+        !namesLaptopSkuCode(model)
+      ) {
+        model = `${model} ${trailingFactorySku}`;
+      }
     }
     model = model.replace(/\s+/g, ' ').trim().slice(0, 120).trim();
     // A cellular or titanium watch keys apart from the GPS aluminium one; the registry below
@@ -10441,7 +10626,7 @@ export class ProductNormalizer {
       // ("24GB | SSD 512GB"). A RAM above 32GB is the first when a TB storage follows it
       // ("36GB 2TB", "128GB 2TB"): a TB is never a RAM (DOS/Rate#3495).
       if (
-        /^[\s/,+|-]+(?:(?:SSD|ROM|NVMe|eMMC)\s+)?$/i.test(between) &&
+        /^[\s/,+|-]+(?:(?:4G|5G)\s+)?(?:(?:SSD|ROM|NVMe|eMMC)\s+)?$/i.test(between) &&
         second.value >= 64 &&
         (first.value <= 32 ||
           (categorySlug === 'laptops' &&

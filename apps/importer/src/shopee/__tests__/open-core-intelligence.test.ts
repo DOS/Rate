@@ -750,7 +750,7 @@ async function runSuite() {
     // brand after the model stays in it, as for any laptop line typed that way.
     ['Folio 13 HP Core i5 8GB 256GB', 'hp:folio-13-hp-core:256gb'],
     ['[Chính hãng] Folio 13 HP i5 8GB', 'hp:folio-13-hp-i5:8gb'],
-    ['HP EliteBook Folio 1040 G3 i7 16GB', 'hp:elitebook-folio-1040-g3:16gb'],
+    ['HP EliteBook Folio 1040 G3 i7 16GB', 'hp:elitebook-folio-1040-g3:unknown'],
   ] as const) {
     assert.equal(keyOf(title), expectedKey, title);
   }
@@ -1254,7 +1254,7 @@ async function runSuite() {
   for (const [title, key] of [
     ['Xiaomi Redmi 13/8GB/256GB', 'xiaomi:redmi-13:256gb'],
     ['Asus Vivobook 14/8GB/512GB', 'asus:vivobook-14-8gb-ram:512gb'],
-    ['Lenovo LOQ 15/16GB/512GB/RTX 4050', 'lenovo:loq-15:512gb'],
+    ['Lenovo LOQ 15/16GB/512GB/RTX 4050', 'lenovo:loq-15-16gb-ram:512gb'],
     ['Samsung Galaxy Tab S9 11/8GB/128GB', 'samsung:galaxy-tab-s9:128gb'],
     ['Xiaomi Pad 6 11/8GB/256GB', 'xiaomi:pad-6:256gb'],
     ['Realme GT 6 16/12GB/512GB', 'realme:gt-6:512gb'],
@@ -1440,7 +1440,7 @@ async function runSuite() {
     // A laptop's "Titan Gray" or "Titanium Gray" is still its colour name.
     ['Laptop Dell Latitude 7440 Titan Gray/16GB/512GB', 'dell:latitude-7440-16gb-ram:512gb'],
     ['Laptop Lenovo Yoga Slim 7 Titanium Gray/16GB/512GB', 'lenovo:yoga-slim-7-16gb-ram:512gb'],
-    ['MSI Prestige 14 Titan Gray/16GB/512GB', 'msi:prestige-14:512gb'],
+    ['MSI Prestige 14 Titan Gray/16GB/512GB', 'msi:prestige-14-16gb-ram:512gb'],
     // Nor is it a model word in other laptop lines, before a Vietnamese colour or after one.
     ['Laptop Dell Latitude 7440 Titan Xám/16GB/512GB', 'dell:latitude-7440-16gb-ram:512gb'],
     ['Laptop Dell Latitude 7440 Gray Titanium/16GB/512GB', 'dell:latitude-7440-16gb-ram:512gb'],

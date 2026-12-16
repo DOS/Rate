@@ -153,7 +153,7 @@ test('no new size appears where none is stated', () => {
   // VRAM after a graphics card, and a model name ending in T, are no storage.
   assert.equal(
     keyOf('laptops', 'Laptop Gaming Asus TUF F15 i7 16GB 512GB RTX 4060 8G'),
-    'asus:gaming-asus-tuf-f15:512gb'
+    'asus:tuf-f15-i7:512gb'
   );
   assert.equal(keyOf('smartphones', 'OnePlus 8T 5G 256GB'), 'oneplus:8t:256gb');
   assert.equal(keyOf('smartphones', 'OPPO Reno 8T 5G 256GB'), 'oppo:reno-8t:256gb');
