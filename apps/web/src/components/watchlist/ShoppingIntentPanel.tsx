@@ -414,6 +414,8 @@ export default function ShoppingIntentPanel({
       const controller = new AbortController();
       abortRef.current = controller;
       setActiveCriteria(nextCriteria);
+      setSummaryChips([]);
+      setMatchResult(null);
       setIsMatching(true);
       setErrorKind('none');
 
@@ -452,6 +454,8 @@ export default function ShoppingIntentPanel({
       abortRef.current = controller;
       setSavedFeedback(false);
       setCriteriaModifiedFromQuery(false);
+      setSummaryChips([]);
+      setMatchResult(null);
       setIsMatching(true);
       setErrorKind('none');
 
@@ -564,6 +568,8 @@ export default function ShoppingIntentPanel({
     if (
       isMatching ||
       hasUnparsedQueryDraft ||
+      errorKind !== 'none' ||
+      matchResult === null ||
       !activeCriteria ||
       !hasActiveShoppingIntentCriteria(activeCriteria)
     ) {
@@ -580,17 +586,24 @@ export default function ShoppingIntentPanel({
     );
     if (!effectiveQuery) return;
 
+    const writeResult = saveShoppingIntent({
+      query: effectiveQuery,
+      criteria: activeCriteria,
+    });
+    setSavedIntents(writeResult.items);
+    if (!writeResult.persisted) {
+      setSavedFeedback(false);
+      setErrorKind('generic');
+      return;
+    }
+
     if (criteriaModifiedFromQuery) {
       setQuery(effectiveQuery);
       setMatchedQuery(normalizeGoalQueryText(effectiveQuery));
       setCriteriaModifiedFromQuery(false);
     }
 
-    const updated = saveShoppingIntent({
-      query: effectiveQuery,
-      criteria: activeCriteria,
-    });
-    setSavedIntents(updated);
+    setErrorKind('none');
     setSavedFeedback(true);
     if (feedbackTimerRef.current !== null) {
       clearTimeout(feedbackTimerRef.current);
@@ -608,8 +621,11 @@ export default function ShoppingIntentPanel({
   };
 
   const handleRemoveSaved = (id: string) => {
-    const updated = removeShoppingIntent(id);
-    setSavedIntents(updated);
+    const writeResult = removeShoppingIntent(id);
+    setSavedIntents(writeResult.items);
+    if (!writeResult.persisted) {
+      setErrorKind('generic');
+    }
   };
 
   const handlePinMatchToWatchlist = (match: ShoppingIntentMatchItem) => {
@@ -628,7 +644,7 @@ export default function ShoppingIntentPanel({
       5,
       match.currency
     );
-    const nextList = upsertWatchlistItem({
+    upsertWatchlistItem({
       slug: match.slug,
       name: match.displayName || match.name,
       brand: match.brand,
@@ -644,13 +660,27 @@ export default function ShoppingIntentPanel({
         ? { expertScore10: Math.round(match.expertStars5 * 2 * 100) / 100 }
         : {}),
     });
-    setWatchedSlugs(new Set(nextList.map((entry) => entry.slug.toLowerCase())));
+    const persistedWatchlist = getWatchlist();
+    const didPersist = persistedWatchlist.some(
+      (entry) => entry.slug.trim().toLowerCase() === normalizedSlug
+    );
+    if (!didPersist) {
+      setErrorKind('generic');
+      return;
+    }
+    setWatchedSlugs(
+      new Set(persistedWatchlist.map((entry) => entry.slug.toLowerCase()))
+    );
   };
 
   const hasActiveFilters =
     activeCriteria !== null && hasActiveShoppingIntentCriteria(activeCriteria);
   const canSaveActiveIntent =
-    hasActiveFilters && !isMatching && !hasUnparsedQueryDraft;
+    hasActiveFilters &&
+    !isMatching &&
+    !hasUnparsedQueryDraft &&
+    errorKind === 'none' &&
+    matchResult !== null;
 
   return (
     <section
@@ -1219,25 +1249,37 @@ export default function ShoppingIntentPanel({
                             })}
                           </Badge>
                         )}
-                      {match.bestOffer?.isOfficialMall && (
-                        <Badge variant="brand">
-                          {t('intentBadgeOfficialMall')}
-                        </Badge>
-                      )}
-                      {match.bestOffer?.verifiedSafe ? (
-                        <Badge variant="success">
+                      {match.bestOffer?.baitPriceWarning ? (
+                        <Badge variant="danger">
                           <CatalogUiIcon
-                            name="shieldCheck"
+                            name="exclamationTriangle"
                             aria-hidden="true"
                           />
-                          {t('intentBadgeVerifiedSafe')}
+                          {t('intentBadgeBaitWarning')}
                         </Badge>
                       ) : (
-                        match.bestOffer?.isTrustedMerchant && (
-                          <Badge variant="secondary">
-                            {t('intentBadgeTrustedSeller')}
-                          </Badge>
-                        )
+                        <>
+                          {match.bestOffer?.isOfficialMall && (
+                            <Badge variant="brand">
+                              {t('intentBadgeOfficialMall')}
+                            </Badge>
+                          )}
+                          {match.bestOffer?.verifiedSafe ? (
+                            <Badge variant="success">
+                              <CatalogUiIcon
+                                name="shieldCheck"
+                                aria-hidden="true"
+                              />
+                              {t('intentBadgeVerifiedSafe')}
+                            </Badge>
+                          ) : (
+                            match.bestOffer?.isTrustedMerchant && (
+                              <Badge variant="secondary">
+                                {t('intentBadgeTrustedSeller')}
+                              </Badge>
+                            )
+                          )}
+                        </>
                       )}
                     </div>
 

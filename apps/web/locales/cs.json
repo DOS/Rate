@@ -1376,6 +1376,7 @@
     "intentBadgeOfficialMall": "Oficiální obchod",
     "intentBadgeVerifiedSafe": "Ověřený bezpečný obchod",
     "intentBadgeTrustedSeller": "Ověřený prodejce",
+    "intentBadgeBaitWarning": "Varování na návnadovou cenu",
     "intentSavingsBadge": "O {pct} pod mediánem trhu",
     "intentBestStoreMeta": "Nejnižší ověřená cena u {merchant} ({platform}) · {stores} obchodů",
     "intentStoreCoverageOnly": "Sledováno v {stores} obchodech na {platforms} platformách",

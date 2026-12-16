@@ -49,8 +49,10 @@ import {
   BoundedSlidingWindowRateLimiter,
   PublicApiError,
 } from '../api-handler';
+import { buildRateOpenApiSpec } from '../openapi';
 import {
   INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
+  INTENT_MATCH_DEGRADED_INSTANCE_LIMIT_PER_MIN,
   INTENT_MATCH_DEPLOYMENT_LIMIT_PER_MIN,
   buildShoppingIntentSummary,
   checkIntentMatchDeploymentQuota,
@@ -126,6 +128,8 @@ function makeMasterProduct(
     ...overrides,
   } as unknown as MasterProduct;
 }
+
+const FIXED_TEST_NOW_MS = Date.parse('2026-12-16T12:00:00.000Z');
 
 function makeOffer(
   overrides: Record<string, unknown> & {
@@ -587,6 +591,62 @@ describe('Shopping Intent natural-language parser (DOS/Rate#4166)', () => {
     assert.equal(validatedMatch.limit, 5);
     assert.equal(validatedMatch.criteria.maxPriceVnd, 25_000_000);
   });
+
+  it('parses decimal TB capacities without partial trailing-digit matches, handles mixed literal-to-shorthand price ranges, and rejects sub-0.1 star floors', () => {
+    const decimalTbVi = parseShoppingIntent('Laptop 1.5TB SSD dưới 35tr', 'vi');
+    assert.equal(decimalTbVi.criteria.categorySlug, 'laptops');
+    assert.equal(decimalTbVi.criteria.minStorageGb, 1536);
+    assert.equal(decimalTbVi.criteria.maxPriceVnd, 35_000_000);
+    assert.deepEqual(decimalTbVi.criteria.keywords, []);
+
+    const decimalTbCs = parseShoppingIntent('Notebook 1,5TB pod 35 mil', 'cs');
+    assert.equal(decimalTbCs.criteria.categorySlug, 'laptops');
+    assert.equal(decimalTbCs.criteria.minStorageGb, 1536);
+    assert.equal(decimalTbCs.criteria.maxPriceVnd, 35_000_000);
+    assert.deepEqual(decimalTbCs.criteria.keywords, []);
+
+    const mixedRangeEn = parseShoppingIntent(
+      'Laptop between 10,000,000 and 20M',
+      'en'
+    );
+    assert.equal(mixedRangeEn.criteria.categorySlug, 'laptops');
+    assert.equal(mixedRangeEn.criteria.minPriceVnd, 10_000_000);
+    assert.equal(mixedRangeEn.criteria.maxPriceVnd, 20_000_000);
+    assert.deepEqual(mixedRangeEn.criteria.keywords, []);
+
+    const mixedRangeThousand = parseShoppingIntent(
+      'Tai nghe từ 500,000 đến 900k',
+      'vi'
+    );
+    assert.equal(mixedRangeThousand.criteria.categorySlug, 'earbuds');
+    assert.equal(mixedRangeThousand.criteria.minPriceVnd, 500_000);
+    assert.equal(mixedRangeThousand.criteria.maxPriceVnd, 900_000);
+    assert.deepEqual(mixedRangeThousand.criteria.keywords, []);
+
+    assert.throws(
+      () =>
+        validateShoppingIntentCriteria({
+          categorySlug: 'laptops',
+          minStars5: 0.01,
+        }),
+      PublicApiError
+    );
+    assert.throws(
+      () =>
+        validateShoppingIntentCriteria({
+          categorySlug: 'laptops',
+          minStars5: 0.04,
+        }),
+      PublicApiError
+    );
+    assert.equal(
+      sanitizeShoppingIntentCriteriaClient({
+        categorySlug: 'laptops',
+        minStars5: 0.01,
+      })?.minStars5,
+      null
+    );
+  });
 });
 
 describe('Zero-token live catalog matcher (DOS/Rate#4166)', () => {
@@ -797,6 +857,7 @@ describe('Zero-token live catalog matcher (DOS/Rate#4166)', () => {
   ]);
 
   const deps = {
+    nowMs: FIXED_TEST_NOW_MS,
     getMasterProducts: async () => [zenbook, lowRamLaptop, riskyFakeDealLaptop],
     getMasterProductOffersBatch: async () => offersMap,
     getItemLinksForMasters: async () => itemLinksMap,
@@ -936,6 +997,7 @@ describe('Zero-token live catalog matcher (DOS/Rate#4166)', () => {
         locale: 'en',
       },
       {
+        nowMs: FIXED_TEST_NOW_MS,
         getMasterProducts: async (params) => {
           capturedMinPriceArg = params?.minPrice;
           return [bankSavingsItem, titleSlashChipsetLaptop];
@@ -1117,6 +1179,7 @@ describe('Zero-token live catalog matcher (DOS/Rate#4166)', () => {
     ]);
 
     const edgeDeps = {
+      nowMs: FIXED_TEST_NOW_MS,
       getMasterProducts: async (params?: {
         categorySlug?: string;
         minPrice?: number;
@@ -1269,6 +1332,7 @@ describe('Zero-token live catalog matcher (DOS/Rate#4166)', () => {
         locale: 'vi',
       },
       {
+        nowMs: FIXED_TEST_NOW_MS,
         getMasterProducts: async (params) => {
           smallCatalogCalls.push({ ...(params ?? {}) });
           return [pixel8With90Hz, pixel9];
@@ -1286,6 +1350,247 @@ describe('Zero-token live catalog matcher (DOS/Rate#4166)', () => {
     );
     assert.equal(pixelRes.count, 1);
     assert.equal(pixelRes.matches[0]?.slug, 'google-pixel-9-128gb');
+  });
+
+  it('excludes merchant bait_price_warning offers, scans past >64 sold-out rows, rejects stale or unverified null observations, and resolves decimal TB title specs accurately', async () => {
+    const decimalTbTitleLaptop = makeMasterProduct({
+      id: 'mp-1p5tb',
+      slug: 'asus-expertbook-16gb-1-5tb',
+      name: 'ASUS ExpertBook 16GB 1.5TB',
+      brand: 'ASUS',
+      min_price: 20_990_000,
+      max_price: 23_990_000,
+      specifications: {},
+      metadata: { category_slug: 'laptops' },
+    });
+
+    const manySoldOutBeforeInStock = makeMasterProduct({
+      id: 'mp-many-sold-out',
+      slug: 'dell-inspiron-many-sold-out',
+      name: 'Dell Inspiron 14 Plus 32GB 1TB',
+      brand: 'Dell',
+      min_price: 15_000_000,
+      max_price: 22_000_000,
+      specifications: { ram_gb: 32, storage_gb: 1024 },
+      metadata: { category_slug: 'laptops' },
+    });
+
+    const staleOnlyProduct = makeMasterProduct({
+      id: 'mp-stale-offer',
+      slug: 'acer-swift-stale',
+      name: 'Acer Swift Go 14 32GB 1TB',
+      brand: 'Acer',
+      min_price: 18_500_000,
+      max_price: 19_500_000,
+      updated_at: '2026-12-16T11:55:00.000Z',
+      specifications: { ram_gb: 32, storage_gb: 1024 },
+      metadata: { category_slug: 'laptops' },
+    });
+
+    const nullObservationProduct = makeMasterProduct({
+      id: 'mp-null-obs',
+      slug: 'msi-prestige-null-obs',
+      name: 'MSI Prestige 14 32GB 1TB',
+      brand: 'MSI',
+      min_price: 19_000_000,
+      max_price: 20_000_000,
+      updated_at: '2026-12-16T11:59:00.000Z',
+      specifications: { ram_gb: 32, storage_gb: 1024 },
+      metadata: { category_slug: 'laptops' },
+    });
+
+    const soldOut70Offers: MerchantOffer[] = Array.from(
+      { length: 70 },
+      (_, idx) =>
+        makeOffer({
+          id: `off-soldout-${idx}`,
+          master_product_id: 'mp-many-sold-out',
+          platform: 'shopee',
+          price_current: 15_000_000 + idx * 10_000,
+          availability: 'out_of_stock',
+          observed_at: '2026-12-16T08:00:00.000Z',
+        })
+    );
+
+    const round3Offers = new Map<string, MerchantOffer[]>([
+      [
+        'mp-1p5tb',
+        [
+          // Bait-price offer on an otherwise official/low-risk merchant must be excluded completely
+          makeOffer({
+            id: 'off-bait-accessory',
+            master_product_id: 'mp-1p5tb',
+            platform: 'shopee',
+            price_current: 4_990_000,
+            price_original: 5_500_000,
+            observed_at: '2026-12-16T10:00:00.000Z',
+            merchant: {
+              id: 'm-bait-official',
+              name: 'Official Store Bait Variant',
+              platform: 'shopee',
+              is_official: true,
+              bait_price_warning: true,
+              risk_score: 4,
+              dosafe_risk_score: 2,
+              dosafe_risk_known: true,
+              review_risk_score: 4,
+              trust_score: 96,
+            },
+          }),
+          makeOffer({
+            id: 'off-real-21m9',
+            master_product_id: 'mp-1p5tb',
+            platform: 'tiki',
+            price_current: 21_990_000,
+            price_original: 22_490_000,
+            observed_at: '2026-12-16T09:00:00.000Z',
+          }),
+          makeOffer({
+            id: 'off-real-22m1',
+            master_product_id: 'mp-1p5tb',
+            platform: 'cellphones',
+            price_current: 22_100_000,
+            price_original: 22_490_000,
+            observed_at: '2026-12-16T08:30:00.000Z',
+          }),
+        ],
+      ],
+      [
+        'mp-many-sold-out',
+        [
+          ...soldOut70Offers,
+          makeOffer({
+            id: 'off-instock-71',
+            master_product_id: 'mp-many-sold-out',
+            platform: 'tiki',
+            price_current: 21_000_000,
+            price_original: 23_500_000,
+            availability: 'in_stock',
+            observed_at: '2026-12-16T10:30:00.000Z',
+          }),
+        ],
+      ],
+      [
+        'mp-stale-offer',
+        [
+          makeOffer({
+            id: 'off-stale-nov',
+            master_product_id: 'mp-stale-offer',
+            platform: 'shopee',
+            price_current: 18_500_000,
+            availability: 'in_stock',
+            observed_at: '2026-11-01T00:00:00.000Z',
+          }),
+        ],
+      ],
+      [
+        'mp-null-obs',
+        [
+          makeOffer({
+            id: 'off-null-obs',
+            master_product_id: 'mp-null-obs',
+            platform: 'shopee',
+            price_current: 19_000_000,
+            availability: 'in_stock',
+            observed_at: null,
+          }),
+          makeOffer({
+            id: 'off-null-avail',
+            master_product_id: 'mp-null-obs',
+            platform: 'tiki',
+            price_current: 19_200_000,
+            availability: null,
+            observed_at: '2026-12-16T11:00:00.000Z',
+          }),
+        ],
+      ],
+    ]);
+
+    const round3Deps = {
+      nowMs: FIXED_TEST_NOW_MS,
+      getMasterProducts: async () => [
+        decimalTbTitleLaptop,
+        manySoldOutBeforeInStock,
+        staleOnlyProduct,
+        nullObservationProduct,
+      ],
+      getMasterProductOffersBatch: async () => round3Offers,
+      getItemLinksForMasters: async () => new Map(),
+      getCategorySlugById: async () => new Map([['cat-laptops', 'laptops']]),
+    };
+
+    // 1.5TB title-only laptop matches minStorageGb: 1536 and excludes the 4.99M bait_price_warning offer
+    const match1536 = await matchShoppingIntent(
+      {
+        criteria: {
+          categorySlug: 'laptops',
+          minPriceVnd: null,
+          maxPriceVnd: 25_000_000,
+          minRamGb: 16,
+          minStorageGb: 1536,
+          brands: ['ASUS'],
+          trustedMerchantsOnly: true,
+          genuineDealsOnly: false,
+          minStars5: null,
+          keywords: [],
+        },
+        locale: 'en',
+      },
+      round3Deps
+    );
+    assert.equal(match1536.count, 1);
+    assert.equal(match1536.matches[0]?.slug, 'asus-expertbook-16gb-1-5tb');
+    assert.equal(match1536.matches[0]?.storageGb, 1536);
+    assert.equal(match1536.matches[0]?.lowestVerifiedPriceVnd, 21_990_000);
+    assert.equal(match1536.matches[0]?.bestOffer?.baitPriceWarning, false);
+    assert.equal(match1536.freshness, '2026-12-16T09:00:00.000Z');
+
+    // Requesting 2TB (2048GB) must NOT match "1.5TB" via a partial trailing "5TB" match
+    const match2048 = await matchShoppingIntent(
+      {
+        criteria: {
+          categorySlug: 'laptops',
+          minPriceVnd: null,
+          maxPriceVnd: 25_000_000,
+          minRamGb: 16,
+          minStorageGb: 2048,
+          brands: ['ASUS'],
+          trustedMerchantsOnly: false,
+          genuineDealsOnly: false,
+          minStars5: null,
+          keywords: [],
+        },
+        locale: 'en',
+      },
+      round3Deps
+    );
+    assert.equal(match2048.count, 0);
+    assert.equal(match2048.freshness, 'unknown');
+
+    // Product with 70 sold-out offers before an in-stock offer at index 70 matches at 21M,
+    // while stale (>14d) and null-observed/null-availability products are rejected (never falling back to master.updated_at).
+    const match32Gb = await matchShoppingIntent(
+      {
+        criteria: {
+          categorySlug: 'laptops',
+          minPriceVnd: null,
+          maxPriceVnd: 25_000_000,
+          minRamGb: 32,
+          minStorageGb: 1024,
+          brands: [],
+          trustedMerchantsOnly: false,
+          genuineDealsOnly: false,
+          minStars5: null,
+          keywords: [],
+        },
+        locale: 'en',
+      },
+      round3Deps
+    );
+    assert.equal(match32Gb.count, 1);
+    assert.equal(match32Gb.matches[0]?.slug, 'dell-inspiron-many-sold-out');
+    assert.equal(match32Gb.matches[0]?.lowestVerifiedPriceVnd, 21_000_000);
+    assert.equal(match32Gb.freshness, '2026-12-16T10:30:00.000Z');
   });
 });
 
@@ -1551,7 +1856,8 @@ describe('API route guardrails for intent-parse and intent-match (DOS/Rate#4166)
     });
     const instanceA = makeInstanceLimiters();
     const instanceB = makeInstanceLimiters();
-    const window1NowMs = 1_760_000_010_000;
+    const window1NowMs =
+      Math.floor((Date.now() + 180_000) / 60_000) * 60_000 + 10_000;
 
     for (let i = 0; i < INTENT_MATCH_CLIENT_LIMIT_PER_MIN; i += 1) {
       const inst = i % 2 === 0 ? instanceA : instanceB;
@@ -1605,6 +1911,164 @@ describe('API route guardrails for intent-parse and intent-match (DOS/Rate#4166)
       false,
       '241st request across distributed IPs must be blocked by deployment-wide shared Runtime Cache budget'
     );
+
+    // 4. Concurrent Promise.all burst against an async yielding get/set sharedStore never loses increments
+    const raceMap = new Map<string, unknown>();
+    const asyncYieldingStore: IntentQuotaCacheStore = {
+      async get(key) {
+        await Promise.resolve();
+        return raceMap.get(key) ?? null;
+      },
+      async set(key, value) {
+        await Promise.resolve();
+        raceMap.set(key, value);
+      },
+    };
+    const raceInstanceA = makeInstanceLimiters();
+    const raceInstanceB = makeInstanceLimiters();
+    const window3NowMs = window2NowMs + 60_000;
+    const concurrentChecks = await Promise.all(
+      Array.from({ length: 25 }, (_, idx) =>
+        checkIntentMatchDeploymentQuota('198.51.100.88', {
+          nowMs: window3NowMs,
+          sharedStore: asyncYieldingStore,
+          ...(idx % 2 === 0 ? raceInstanceA : raceInstanceB),
+        })
+      )
+    );
+    const allowedCount = concurrentChecks.filter((c) => c.allowed).length;
+    const blockedCount = concurrentChecks.filter((c) => !c.allowed).length;
+    assert.equal(
+      allowedCount,
+      INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
+      'Concurrent burst across shared async store must allow at most 20 requests'
+    );
+    assert.equal(blockedCount, 5);
+
+    // 5. Failing configured sharedStore fails closed with quotaStoreUnavailable=true (never falling back to 240/min per worker)
+    const failingStore: IntentQuotaCacheStore = {
+      async get() {
+        throw new Error('Runtime cache timeout');
+      },
+      async set() {
+        throw new Error('Runtime cache timeout');
+      },
+    };
+    const failedStoreCheck = await checkIntentMatchDeploymentQuota(
+      '198.51.100.89',
+      {
+        nowMs: window3NowMs,
+        sharedStore: failingStore,
+        ...makeInstanceLimiters(),
+      }
+    );
+    assert.equal(failedStoreCheck.allowed, false);
+    assert.equal(failedStoreCheck.quotaStoreUnavailable, true);
+
+    // 6. Unconfigured sharedStore (null) enforces the degraded 60/min single-instance budget across distinct IPs
+    const degradedClientLimiter = new BoundedSlidingWindowRateLimiter({
+      windowMs: 60_000,
+      maxRequests: INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
+      maxBuckets: 500,
+    });
+    const window4NowMs = window3NowMs + 60_000;
+    for (let i = 0; i < INTENT_MATCH_DEGRADED_INSTANCE_LIMIT_PER_MIN; i += 1) {
+      const check = await checkIntentMatchDeploymentQuota(
+        `192.0.2.${(i % 50) + 1}`,
+        {
+          nowMs: window4NowMs,
+          sharedStore: null,
+          clientLimiter: degradedClientLimiter,
+        }
+      );
+      assert.equal(check.allowed, true);
+    }
+    const overDegradedCap = await checkIntentMatchDeploymentQuota(
+      '192.0.2.200',
+      {
+        nowMs: window4NowMs,
+        sharedStore: null,
+        clientLimiter: degradedClientLimiter,
+      }
+    );
+    assert.equal(overDegradedCap.allowed, false);
+
+    // 7. HTTP 429 on intent-match preserves Access-Control-Expose-Headers (including X-Rate-Data-Freshness and RateLimit-Policy)
+    let match429Res: Response | null = null;
+    for (let i = 0; i < INTENT_MATCH_CLIENT_LIMIT_PER_MIN + 2; i += 1) {
+      const res = await intentMatchPost(
+        new NextRequest('https://rate.vn/api/v1/rate/watchlist/intent-match', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            origin: 'https://rate.vn',
+            'x-forwarded-for': '198.51.100.199',
+          },
+          body: JSON.stringify({
+            criteria: { categorySlug: 'smartphones', minStars5: 9 },
+          }),
+        })
+      );
+      if (res.status === 429) {
+        match429Res = res;
+        break;
+      }
+    }
+    assert.ok(match429Res, 'Expected intent-match to return 429 after 20/min');
+    assert.equal(match429Res.headers.get('Cache-Control'), 'no-store');
+    assert.equal(match429Res.headers.get(DATA_FRESHNESS_HEADER), 'unknown');
+    assert.equal(
+      match429Res.headers.get('Access-Control-Allow-Origin'),
+      'https://rate.vn'
+    );
+    const exposedOn429 =
+      match429Res.headers.get('Access-Control-Expose-Headers') ?? '';
+    assert.ok(exposedOn429.includes('X-Rate-Data-Freshness'));
+    assert.ok(exposedOn429.includes('RateLimit-Policy'));
+    assert.ok(exposedOn429.includes('Retry-After'));
+  });
+
+  it('maintains OpenAPI schema parity with runtime 1B VND cap, active-filter anyOf requirement, baitPriceWarning, and 503 response', () => {
+    const spec = buildRateOpenApiSpec('https://rate.vn') as unknown as {
+      components: {
+        schemas: Record<
+          string,
+          {
+            properties?: Record<string, { maximum?: number; type?: unknown }>;
+            anyOf?: unknown[];
+          }
+        >;
+      };
+      paths: Record<string, { post?: { responses?: Record<string, unknown> } }>;
+    };
+
+    const criteriaSchema = spec.components.schemas.ShoppingIntentCriteria!;
+    const inputSchema = spec.components.schemas.ShoppingIntentCriteriaInput!;
+    const offerSchema = spec.components.schemas.ShoppingIntentBestOffer!;
+    const itemSchema = spec.components.schemas.ShoppingIntentMatchItem!;
+
+    assert.equal(
+      criteriaSchema.properties?.minPriceVnd?.maximum,
+      1_000_000_000
+    );
+    assert.equal(
+      criteriaSchema.properties?.maxPriceVnd?.maximum,
+      1_000_000_000
+    );
+    assert.equal(inputSchema.properties?.minPriceVnd?.maximum, 1_000_000_000);
+    assert.equal(inputSchema.properties?.maxPriceVnd?.maximum, 1_000_000_000);
+    assert.equal(offerSchema.properties?.priceVnd?.maximum, 1_000_000_000);
+    assert.equal(
+      itemSchema.properties?.lowestVerifiedPriceVnd?.maximum,
+      1_000_000_000
+    );
+    assert.equal(Array.isArray(inputSchema.anyOf), true);
+    assert.equal(inputSchema.anyOf?.length, 10);
+    assert.ok(offerSchema.properties?.baitPriceWarning);
+
+    const matchResponses =
+      spec.paths['/api/v1/rate/watchlist/intent-match']?.post?.responses ?? {};
+    assert.ok(matchResponses['503']);
   });
 });
 
@@ -1647,16 +2111,18 @@ describe('Shopping Intent localStorage store and SSR UI panel (DOS/Rate#4166)', 
         query: 'Tìm laptop dưới 25 triệu, RAM 32GB, gian hàng uy tín',
         criteria,
       });
-      assert.equal(afterFirst.length, 1);
-      assert.equal(afterFirst[0]?.syncState, 'local_only');
+      assert.equal(afterFirst.persisted, true);
+      assert.equal(afterFirst.items.length, 1);
+      assert.equal(afterFirst.items[0]?.syncState, 'local_only');
 
       // Duplicate save updates timestamp in-place rather than multiplying entries
       const afterDuplicate = saveShoppingIntent({
         query: 'Tìm laptop dưới 25 triệu, RAM 32GB, gian hàng uy tín',
         criteria,
       });
-      assert.equal(afterDuplicate.length, 1);
-      assert.equal(afterDuplicate[0]?.id, afterFirst[0]?.id);
+      assert.equal(afterDuplicate.persisted, true);
+      assert.equal(afterDuplicate.items.length, 1);
+      assert.equal(afterDuplicate.items[0]?.id, afterFirst.items[0]?.id);
 
       const secondCriteria = parseShoppingIntent(
         'Earbuds under 5M, genuine deal',
@@ -1666,11 +2132,16 @@ describe('Shopping Intent localStorage store and SSR UI panel (DOS/Rate#4166)', 
         query: 'Earbuds under 5M, genuine deal',
         criteria: secondCriteria,
       });
-      assert.equal(afterSecond.length, 2);
+      assert.equal(afterSecond.persisted, true);
+      assert.equal(afterSecond.items.length, 2);
 
-      const afterRemove = removeShoppingIntent(afterFirst[0]!.id);
-      assert.equal(afterRemove.length, 1);
-      assert.equal(afterRemove[0]?.query, 'Earbuds under 5M, genuine deal');
+      const afterRemove = removeShoppingIntent(afterFirst.items[0]!.id);
+      assert.equal(afterRemove.persisted, true);
+      assert.equal(afterRemove.items.length, 1);
+      assert.equal(
+        afterRemove.items[0]?.query,
+        'Earbuds under 5M, genuine deal'
+      );
 
       // Deeply nested or polluted storage payloads fail closed to []
       storageBacking.set(
@@ -1680,19 +2151,22 @@ describe('Shopping Intent localStorage store and SSR UI panel (DOS/Rate#4166)', 
       assert.deepEqual(getSavedShoppingIntents(), []);
 
       // Private-browsing throwing localStorage never throws uncaught exceptions
-      // and still returns the transient in-memory item for the active session
+      // and honestly reports persisted=false instead of claiming the intent was saved
       (globalThis as unknown as { window: unknown }).window = {
         get localStorage() {
           throw new Error('SecurityError: The operation is insecure.');
         },
       };
       assert.deepEqual(getSavedShoppingIntents(), []);
-      const transientSaved = saveShoppingIntent({
+      const failedSave = saveShoppingIntent({
         query: 'Laptop 16GB',
         criteria,
       });
-      assert.equal(transientSaved.length, 1);
-      assert.equal(transientSaved[0]?.query, 'Laptop 16GB');
+      assert.equal(failedSave.persisted, false);
+      assert.deepEqual(failedSave.items, []);
+      const failedRemove = removeShoppingIntent('intent-nonexistent');
+      assert.equal(failedRemove.persisted, false);
+      assert.deepEqual(failedRemove.items, []);
       assert.equal(
         sanitizeShoppingIntentCriteriaClient({
           categorySlug: 'laptops',
@@ -1979,6 +2453,46 @@ describe('Shopping Intent localStorage store and SSR UI panel (DOS/Rate#4166)', 
       /<button[^>]*disabled=""[^>]*data-testid="shopping-intent-save-btn"|<button[^>]*data-testid="shopping-intent-save-btn"[^>]*disabled=""/,
       'Save intent button must be disabled whenever input draft query diverges from matchedQuery'
     );
+
+    // Defensive SSR check: if an upstream payload carries baitPriceWarning=true, render danger warning badge and suppress Official/VerifiedSafe/Trusted badges
+    const baitWarningPayload: ShoppingIntentMatchPayload = {
+      ...expertOnlyPayload,
+      matches: [
+        {
+          ...expertOnlyPayload.matches[0]!,
+          bestOffer: {
+            ...expertOnlyPayload.matches[0]!.bestOffer!,
+            isOfficialMall: true,
+            isTrustedMerchant: true,
+            verifiedSafe: true,
+            baitPriceWarning: true,
+          },
+        },
+      ],
+    };
+    const baitWarningHtml = renderToStaticMarkup(
+      React.createElement(
+        AppRouterContext.Provider,
+        { value: mockRouter },
+        React.createElement(
+          IntlProvider,
+          {
+            locale: 'en',
+            timeZone: 'Asia/Ho_Chi_Minh',
+            messages: enMessages,
+          },
+          React.createElement(ShoppingIntentPanel, {
+            locale: 'en',
+            initialCriteria: sampleCriteria,
+            initialMatchResult: baitWarningPayload,
+            initialWatchedSlugs: [],
+          })
+        )
+      )
+    );
+    assert.ok(baitWarningHtml.includes('Bait-price warning'));
+    assert.equal(baitWarningHtml.includes('Official Mall'), false);
+    assert.equal(baitWarningHtml.includes('DOSafe verified'), false);
 
     // Source file audit for zero em/en-dashes, zero Math.random(), and zero /10 text
     for (const relPath of [

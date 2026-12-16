@@ -237,9 +237,9 @@ function parseOptionalBoundedInt(
 function parseOptionalStars5(raw: unknown): number | null {
   if (raw === null || raw === undefined) return null;
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return null;
-  if (raw <= 0 || raw > 5) return null;
+  if (raw < 0.1 || raw > 5) return null;
   const rounded = roundScore(raw, 1);
-  return rounded > 0 && rounded <= 5 ? normalizeZero(rounded) : null;
+  return rounded >= 0.1 && rounded <= 5 ? normalizeZero(rounded) : null;
 }
 
 function sanitizeRetailCategorySlug(
@@ -451,15 +451,22 @@ function readLocalStorageRaw(): string | null {
   }
 }
 
-function writeLocalStorageList(list: readonly SavedShoppingIntent[]): void {
+export interface ShoppingIntentStorageWriteResult {
+  readonly persisted: boolean;
+  readonly items: SavedShoppingIntent[];
+}
+
+function writeLocalStorageList(list: readonly SavedShoppingIntent[]): boolean {
+  let persisted = false;
   try {
-    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (typeof window === 'undefined' || !window.localStorage) return false;
     window.localStorage.setItem(
       SHOPPING_INTENT_STORAGE_KEY,
       JSON.stringify(list)
     );
+    persisted = true;
   } catch {
-    // Ignore private browsing / quota exceeded write failures.
+    return false;
   }
   try {
     if (
@@ -470,8 +477,9 @@ function writeLocalStorageList(list: readonly SavedShoppingIntent[]): void {
       window.dispatchEvent(new CustomEvent(SHOPPING_INTENT_EVENT_NAME));
     }
   } catch {
-    // Ignore synthetic event dispatch errors.
+    // Ignore synthetic event dispatch errors after localStorage commit.
   }
+  return persisted;
 }
 
 export function getSavedShoppingIntents(): SavedShoppingIntent[] {
@@ -494,8 +502,10 @@ export function saveShoppingIntent(input: {
   readonly id?: string;
   readonly query: string;
   readonly criteria: ShoppingIntentCriteria;
-}): SavedShoppingIntent[] {
-  if (!isPlainRecord(input)) return getSavedShoppingIntents();
+}): ShoppingIntentStorageWriteResult {
+  if (!isPlainRecord(input)) {
+    return { persisted: false, items: getSavedShoppingIntents() };
+  }
   const query = cleanBoundedText(
     ownProp(input, 'query'),
     MAX_SHOPPING_INTENT_QUERY_LENGTH
@@ -504,7 +514,7 @@ export function saveShoppingIntent(input: {
     ownProp(input, 'criteria')
   );
   if (!query || !criteria || !hasActiveShoppingIntentCriteria(criteria)) {
-    return getSavedShoppingIntents();
+    return { persisted: false, items: getSavedShoppingIntents() };
   }
 
   const nowIso = new Date().toISOString();
@@ -546,19 +556,40 @@ export function saveShoppingIntent(input: {
   };
 
   const next = [saved, ...remaining].slice(0, MAX_SAVED_SHOPPING_INTENTS);
-  writeLocalStorageList(next);
-  return next;
+  if (!writeLocalStorageList(next)) {
+    return { persisted: false, items: current };
+  }
+  return { persisted: true, items: next };
 }
 
-export function removeShoppingIntent(id: string): SavedShoppingIntent[] {
+export function removeShoppingIntent(
+  id: string
+): ShoppingIntentStorageWriteResult {
   const cleanId = cleanBoundedText(id, 64);
-  if (!cleanId) return getSavedShoppingIntents();
+  if (!cleanId) {
+    return { persisted: false, items: getSavedShoppingIntents() };
+  }
+  let storageReadable = false;
+  try {
+    if (typeof window !== 'undefined' && Boolean(window.localStorage)) {
+      window.localStorage.getItem(SHOPPING_INTENT_STORAGE_KEY);
+      storageReadable = true;
+    }
+  } catch {
+    storageReadable = false;
+  }
+  if (!storageReadable) {
+    return { persisted: false, items: [] };
+  }
   const current = getSavedShoppingIntents();
   const next = current.filter((item) => item.id !== cleanId);
-  if (next.length !== current.length) {
-    writeLocalStorageList(next);
+  if (next.length === current.length) {
+    return { persisted: true, items: current };
   }
-  return next;
+  if (!writeLocalStorageList(next)) {
+    return { persisted: false, items: current };
+  }
+  return { persisted: true, items: next };
 }
 
 export function subscribeShoppingIntents(listener: () => void): () => void {

@@ -2,6 +2,7 @@ import 'server-only';
 import { getCategoryFilterSchema } from '@/lib/category-filters';
 import {
   ALL_CANONICAL_CATEGORY_SLUGS,
+  MAX_VALID_VND_PRICE,
   isOrganizationCategorySlug,
   isPlaceCategorySlug,
 } from '@/lib/rate-domain';
@@ -2248,7 +2249,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Match typed shopping intent criteria against the live Rate catalog at zero token cost',
           description:
-            'Validates `ShoppingIntentCriteria` and executes zero-token live matching across Rate master products, 22-platform store offers, DOSafe merchant trust badges, and Deal Radar genuine-deal verdicts under a bounded 2-read DB work budget backed by deployment-wide `unstable_cache` snapshots. Returns ranked matches with 5-star ratings (`ratingStars5`, `buyerStars5`, `expertStars5`), lowest verified price, canonical product URL, and real observation freshness in `X-Rate-Data-Freshness`. Restricted to allowed Rate web origins when `Origin` is sent, and gated by a 20/minute per-client limit plus a 240/minute deployment-wide quota. Always responds with `Cache-Control: no-store`.',
+            'Validates `ShoppingIntentCriteria` and executes zero-token live matching across Rate master products, 22-platform store offers, DOSafe merchant trust badges, community bait-price warnings, and Deal Radar genuine-deal verdicts under a bounded cached read budget (at most 2 cached master-product reads of 500 + 100 rows, 1 cached category map read, 1 cached item-link batch read, and at most 12 cached per-master offer lookups). Returns ranked matches with 5-star ratings (`ratingStars5`, `buyerStars5`, `expertStars5`), lowest verified in-stock price, canonical product URL, and real offer observation freshness in `X-Rate-Data-Freshness`. Restricted to allowed Rate web origins when `Origin` is sent, and gated by a 20/minute per-client limit plus a 240/minute shared Runtime Cache budget (or 60/minute degraded single-instance cap when unconfigured locally; fails closed with HTTP 503 if a configured quota store or live offer store is unavailable). Always responds with `Cache-Control: no-store`.',
           tags: ['Comparison & Watchlist'],
           requestBody: {
             required: true,
@@ -2357,10 +2358,13 @@ function buildBaseRateOpenApiSpec(
               'Request body exceeds 16,384 bytes (`code: "PAYLOAD_TOO_LARGE"`).'
             ),
             '429': rateLimitedResponse(
-              'More than 20 shopping intent match requests per minute from this client IP or 240 per minute across the deployment.'
+              'More than 20 shopping intent match requests per minute from this client IP, 240 per minute across the shared deployment budget, or 60 per minute on a degraded single instance.'
             ),
             '500': errorResponse(
               'Internal error while matching shopping intent against catalog.'
+            ),
+            '503': errorResponse(
+              'Configured shared quota store or live catalog/offer store is temporarily unavailable.'
             ),
           },
         },
@@ -8932,12 +8936,12 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
       minPriceVnd: {
         type: ['integer', 'null'],
         minimum: 1000,
-        maximum: 50000000000,
+        maximum: MAX_VALID_VND_PRICE,
       },
       maxPriceVnd: {
         type: ['integer', 'null'],
         minimum: 1000,
-        maximum: 50000000000,
+        maximum: MAX_VALID_VND_PRICE,
       },
       minRamGb: {
         type: ['integer', 'null'],
@@ -8975,6 +8979,64 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
     minProperties: 1,
     description:
       'Partial or complete shopping intent criteria accepted by `POST /api/v1/rate/watchlist/intent-match` (at least one active filter field must be set).',
+    anyOf: [
+      {
+        required: ['categorySlug'],
+        properties: { categorySlug: { type: 'string' } },
+      },
+      {
+        required: ['minPriceVnd'],
+        properties: { minPriceVnd: { type: 'integer' } },
+      },
+      {
+        required: ['maxPriceVnd'],
+        properties: { maxPriceVnd: { type: 'integer' } },
+      },
+      {
+        required: ['minRamGb'],
+        properties: { minRamGb: { type: 'integer' } },
+      },
+      {
+        required: ['minStorageGb'],
+        properties: { minStorageGb: { type: 'integer' } },
+      },
+      {
+        required: ['minStars5'],
+        properties: { minStars5: { type: 'number' } },
+      },
+      {
+        required: ['trustedMerchantsOnly'],
+        properties: {
+          trustedMerchantsOnly: { type: 'boolean', enum: [true] },
+        },
+      },
+      {
+        required: ['genuineDealsOnly'],
+        properties: {
+          genuineDealsOnly: { type: 'boolean', enum: [true] },
+        },
+      },
+      {
+        required: ['brands'],
+        properties: {
+          brands: {
+            type: 'array',
+            minItems: 1,
+            items: { type: 'string', maxLength: 40 },
+          },
+        },
+      },
+      {
+        required: ['keywords'],
+        properties: {
+          keywords: {
+            type: 'array',
+            minItems: 1,
+            items: { type: 'string', maxLength: 40 },
+          },
+        },
+      },
+    ],
     properties: {
       categorySlug: {
         type: ['string', 'null'],
@@ -8983,12 +9045,12 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
       minPriceVnd: {
         type: ['integer', 'null'],
         minimum: 1000,
-        maximum: 50000000000,
+        maximum: MAX_VALID_VND_PRICE,
       },
       maxPriceVnd: {
         type: ['integer', 'null'],
         minimum: 1000,
-        maximum: 50000000000,
+        maximum: MAX_VALID_VND_PRICE,
       },
       minRamGb: {
         type: ['integer', 'null'],
@@ -9064,11 +9126,12 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
       id: { type: 'string' },
       platform: { type: 'string' },
       merchantName: { type: 'string' },
-      priceVnd: { type: 'integer', minimum: 1 },
+      priceVnd: { type: 'integer', minimum: 1, maximum: MAX_VALID_VND_PRICE },
       originalPriceVnd: { type: ['integer', 'null'] },
       isOfficialMall: { type: 'boolean' },
       isTrustedMerchant: { type: 'boolean' },
       verifiedSafe: { type: 'boolean' },
+      baitPriceWarning: { type: 'boolean' },
       trustScore: { type: ['number', 'null'], minimum: 0, maximum: 100 },
       url: { type: 'string' },
     },
@@ -9117,8 +9180,16 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
       productHref: { type: 'string' },
       imageUrl: { type: ['string', 'null'] },
       currency: PRICE_CURRENCY_SCHEMA,
-      lowestVerifiedPriceVnd: { type: 'number', minimum: 0 },
-      maxPriceVnd: { type: 'number', minimum: 0 },
+      lowestVerifiedPriceVnd: {
+        type: 'number',
+        minimum: 1,
+        maximum: MAX_VALID_VND_PRICE,
+      },
+      maxPriceVnd: {
+        type: 'number',
+        minimum: 1,
+        maximum: MAX_VALID_VND_PRICE,
+      },
       ramGb: { type: ['integer', 'null'] },
       storageGb: { type: ['integer', 'null'] },
       ratingStars5: {

@@ -1376,6 +1376,7 @@
     "intentBadgeOfficialMall": "Official Mall",
     "intentBadgeVerifiedSafe": "Verified safe merchant",
     "intentBadgeTrustedSeller": "Trusted merchant",
+    "intentBadgeBaitWarning": "Bait-price warning",
     "intentSavingsBadge": "{pct} below market median",
     "intentBestStoreMeta": "Lowest verified at {merchant} ({platform}) · {stores} stores",
     "intentStoreCoverageOnly": "Tracked across {stores} stores on {platforms} platforms",

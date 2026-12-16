@@ -42,6 +42,7 @@ export interface ShoppingIntentBestOffer {
   readonly isOfficialMall: boolean;
   readonly isTrustedMerchant: boolean;
   readonly verifiedSafe: boolean;
+  readonly baitPriceWarning?: boolean;
   readonly trustScore: number | null;
   readonly url: string;
 }

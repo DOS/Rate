@@ -21,6 +21,7 @@ import {
 } from '@/lib/product-market-stats';
 import {
   MAX_VALID_VND_PRICE,
+  RateDataUnavailableError,
   normalizeOfferOriginalPrice,
   type MasterItemLink,
   type MasterProduct,
@@ -56,7 +57,6 @@ import type {
 } from '@/lib/shopping-intent-types';
 import {
   DATA_FRESHNESS_UNKNOWN,
-  extractRecordsFreshness,
   resolveNewestFreshnessIso,
 } from './agent-telemetry';
 import {
@@ -77,13 +77,15 @@ export const DEFAULT_SHOPPING_INTENT_MATCH_LIMIT = 8;
 export const MAX_SHOPPING_INTENT_MATCH_LIMIT = 20;
 export const INTENT_MATCH_CLIENT_LIMIT_PER_MIN = 20;
 export const INTENT_MATCH_DEPLOYMENT_LIMIT_PER_MIN = 240;
+export const INTENT_MATCH_DEGRADED_INSTANCE_LIMIT_PER_MIN = 60;
 
 const MAX_RAM_GB = 2048;
 const MAX_STORAGE_GB = 65536;
 const SNAPSHOT_CATALOG_FETCH_LIMIT = 500;
 const KEYWORD_SEARCH_BATCH_LIMIT = 100;
 const MAX_CATALOG_READS_PER_REQUEST = 2;
-const MAX_OFFER_BATCH_CANDIDATES = 16;
+const MAX_OFFER_BATCH_CANDIDATES = 12;
+const MAX_RAW_OFFERS_SCAN_PER_MASTER = 2_000;
 const MAX_OFFERS_PER_MASTER = 64;
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
@@ -1197,27 +1199,45 @@ const PRICE_NUM_PATTERN = `(?:\\d{1,3}(?:[.,]\\d{3})+|\\d{1,3}(?: \\d{3}){2,}|\\
 const NON_PRICE_SPEC_MASK_RE =
   /\b(?:\d{1,6}(?:[.,]\d{1,2})?\s*(?:mah|wh|hz|khz|w|inch|in\b|mp|nit|nits)|(?:1[0-5][4679]00|[89][679]00)k[fs]?)\b/gi;
 
+function parseCapacityToGb(rawNumber: string, rawUnit: string): number | null {
+  const normalized = rawNumber.trim().replace(',', '.');
+  const unit = rawUnit.trim().toLowerCase();
+  if (unit === 'tb') {
+    if (!/^\d{1,2}(?:\.\d{1,2})?$/.test(normalized)) return null;
+    const tb = Number(normalized);
+    if (!Number.isFinite(tb) || tb <= 0) return null;
+    const gb = Math.round(tb * 1024);
+    return gb >= 1 && gb <= MAX_STORAGE_GB ? normalizeZero(gb) : null;
+  }
+  if (!/^\d{1,5}$/.test(normalized)) return null;
+  const gb = Number.parseInt(normalized, 10);
+  return Number.isSafeInteger(gb) && gb >= 1 && gb <= MAX_STORAGE_GB
+    ? normalizeZero(gb)
+    : null;
+}
+
 const SLASH_MEMORY_RE =
-  /(?:\bram\s+)?(?<![0-9.,])\b(\d{1,3})\s*(?:gb|g)?\s*\/\s*(\d{1,4})\s*(tb|gb)(?:\s*(?:ssd|rom|nvme|storage|o\s+cung))?\b/gi;
+  /(?:\bram\s+)?(?<![0-9.,])\b(\d{1,3})\s*(?:gb|g)?\s*\/\s*(\d{1,4}(?:[.,]\d{1,2})?)\s*(tb|gb)(?:\s*(?:ssd|rom|nvme|storage|o\s+cung))?\b/gi;
 
 const RAM_PREFIX_RE =
-  /\bram(?:\s+(?:it\s+nhat|toi\s+thieu|tu|tren|at\s+least|minimum|min|from|over|alespon|minimalne|od|nad))?\s*(?:>=|≥)?\s*(\d{1,4})\s*(?:gb|g)?\b/gi;
+  /\bram(?:\s+(?:it\s+nhat|toi\s+thieu|tu|tren|at\s+least|minimum|min|from|over|alespon|minimalne|od|nad))?\s*(?:>=|≥)?\s*(?<![0-9.,])(\d{1,4})\s*(?:gb|g)?\b/gi;
 
 const RAM_SUFFIX_RE =
   /(?:(?:it\s+nhat|toi\s+thieu|tu|tren|at\s+least|minimum|min|from|over|alespon|minimalne|od|nad)\s+)?(?:>=|≥)?\s*(?<![0-9.,])\b(\d{1,4})\s*(?:gb|g)\s*(?:bo\s+nho\s+)?ram\b/gi;
 
 const RAM_CZECH_RE =
-  /\boperacni\s+pamet(?:\s+(?:alespon|minimalne|od|nad))?\s*(?:>=|≥)?\s*(\d{1,4})\s*(?:gb|g)?\b/gi;
+  /\boperacni\s+pamet(?:\s+(?:alespon|minimalne|od|nad))?\s*(?:>=|≥)?\s*(?<![0-9.,])(\d{1,4})\s*(?:gb|g)?\b/gi;
 
 const STORAGE_LABELED_PREFIX_RE =
-  /\b(?:ssd|rom|nvme|storage|o\s+cung(?:\s+ssd)?|bo\s+nho(?:\s+trong)?|dung\s+luong|uloziste|disk)(?:\s+(?:it\s+nhat|toi\s+thieu|tu|tren|at\s+least|minimum|min|from|over|alespon|minimalne|od|nad))?\s*(?:>=|≥)?\s*(\d{1,5})\s*(tb|gb)\b/gi;
+  /\b(?:ssd|rom|nvme|storage|o\s+cung(?:\s+ssd)?|bo\s+nho(?:\s+trong)?|dung\s+luong|uloziste|disk)(?:\s+(?:it\s+nhat|toi\s+thieu|tu|tren|at\s+least|minimum|min|from|over|alespon|minimalne|od|nad))?\s*(?:>=|≥)?\s*(?<![0-9.,])(\d{1,5}(?:[.,]\d{1,2})?)\s*(tb|gb)\b/gi;
 
 const STORAGE_LABELED_SUFFIX_RE =
-  /(?<![0-9.,])\b(\d{1,5})\s*(tb|gb)\s*(?:ssd|rom|nvme|storage|o\s+cung|bo\s+nho(?:\s+trong)?|uloziste)\b/gi;
+  /(?<![0-9.,])\b(\d{1,5}(?:[.,]\d{1,2})?)\s*(tb|gb)\s*(?:ssd|rom|nvme|storage|o\s+cung|bo\s+nho(?:\s+trong)?|uloziste)\b/gi;
 
-const STORAGE_STANDALONE_TB_RE = /\b(\d{1,2})\s*tb\b/gi;
+const STORAGE_STANDALONE_TB_RE =
+  /(?<![0-9.,])\b(\d{1,2}(?:[.,]\d{1,2})?)\s*tb\b/gi;
 
-const STORAGE_STANDALONE_GB_RE = /\b(\d{2,5})\s*gb\b/gi;
+const STORAGE_STANDALONE_GB_RE = /(?<![0-9.,])\b(\d{2,5})\s*gb\b/gi;
 
 const STARS_SUFFIX_RE =
   /(?:(?:tu|it\s+nhat|toi\s+thieu|tren|danh\s+gia|rating|rated|at\s+least|minimum|min|over|above|alespon|minimalne|nad|hodnoceni)\s+)?(?:>=|≥)?\s*(?<![0-9.,])(\d{1,2}(?:[.,]\d)?)\s*\+?\s*(?:★|⭐|sao|stars?|hvezdicek|hvezdicky|hvezdy|hvezda|hvezd)(?=$|[^a-z0-9])/gi;
@@ -1527,10 +1547,9 @@ export function parseShoppingIntent(
 
   const slashSpans = collectRegexSpans(workingFolded, SLASH_MEMORY_RE, (m) => {
     const ramVal = Number.parseInt(m[1]!, 10);
-    const rawStorage = Number.parseInt(m[2]!, 10);
-    const storageUnit = m[3]!.toLowerCase();
-    const storageVal = storageUnit === 'tb' ? rawStorage * 1024 : rawStorage;
+    const storageVal = parseCapacityToGb(m[2]!, m[3]!);
     if (
+      storageVal !== null &&
       ramVal >= 1 &&
       ramVal <= 128 &&
       storageVal >= 64 &&
@@ -1568,10 +1587,8 @@ export function parseShoppingIntent(
     STORAGE_LABELED_SUFFIX_RE,
   ]) {
     const spans = collectRegexSpans(workingFolded, storageRe, (m) => {
-      const rawVal = Number.parseInt(m[1]!, 10);
-      const unit = m[2]!.toLowerCase();
-      const gb = unit === 'tb' ? rawVal * 1024 : rawVal;
-      if (gb >= 1 && gb <= MAX_STORAGE_GB) {
+      const gb = parseCapacityToGb(m[1]!, m[2]!);
+      if (gb !== null && gb >= 1 && gb <= MAX_STORAGE_GB) {
         if (minStorageGb === null || gb > minStorageGb) {
           minStorageGb = gb;
         }
@@ -1587,9 +1604,8 @@ export function parseShoppingIntent(
     workingFolded,
     STORAGE_STANDALONE_TB_RE,
     (m) => {
-      const rawTb = Number.parseInt(m[1]!, 10);
-      const gb = rawTb * 1024;
-      if (gb >= 1024 && gb <= MAX_STORAGE_GB) {
+      const gb = parseCapacityToGb(m[1]!, 'tb');
+      if (gb !== null && gb >= 512 && gb <= MAX_STORAGE_GB) {
         if (minStorageGb === null || gb > minStorageGb) {
           minStorageGb = gb;
         }
@@ -1659,7 +1675,17 @@ export function parseShoppingIntent(
     const rightUnit = m[5]!;
     const rightSub = m[6] ?? '';
     if (!isExplicitPriceUnit(rightUnit)) return false;
-    const effectiveLeftUnit = leftUnit || rightUnit;
+    const trimmedLeftNum = leftNum.trim();
+    const isLeftAlreadyLiteralVnd =
+      !leftUnit &&
+      (/^\d{1,3}(?:[,.\s]\d{3}){2,}$/.test(trimmedLeftNum) ||
+        /^\d{6,10}$/.test(trimmedLeftNum) ||
+        (parsePriceMultiplier(rightUnit) === 1_000 &&
+          (/^\d{1,3}[,.\s]\d{3}$/.test(trimmedLeftNum) ||
+            /^\d{5,10}$/.test(trimmedLeftNum))));
+    const effectiveLeftUnit = isLeftAlreadyLiteralVnd
+      ? ''
+      : leftUnit || rightUnit;
     const minVal = parseBoundedPriceValue(leftNum, effectiveLeftUnit, leftSub);
     const maxVal = parseBoundedPriceValue(rightNum, rightUnit, rightSub);
     if (minVal !== null && maxVal !== null) {
@@ -1879,15 +1905,21 @@ function parseStrictOptionalStars5(raw: unknown): number | null {
   if (raw === null || raw === undefined) return null;
   if (typeof raw !== 'number' || !Number.isFinite(raw)) {
     throw new PublicApiError(
-      'Field "minStars5" must be a 5-star number between 0 and 5 or null'
+      'Field "minStars5" must be a 5-star number between 0.1 and 5 or null'
     );
   }
-  if (raw <= 0 || raw > 5) {
+  if (raw < 0.1 || raw > 5) {
     throw new PublicApiError(
-      'Field "minStars5" must be on the 5-star scale (> 0 and <= 5)'
+      'Field "minStars5" must be on the 5-star scale (>= 0.1 and <= 5)'
     );
   }
-  return normalizeZero(roundScore(raw, 1));
+  const rounded = roundScore(raw, 1);
+  if (rounded < 0.1 || rounded > 5) {
+    throw new PublicApiError(
+      'Field "minStars5" must be on the 5-star scale (>= 0.1 and <= 5)'
+    );
+  }
+  return normalizeZero(rounded);
 }
 
 function parseStrictStringArray(
@@ -2098,6 +2130,7 @@ export function validateIntentMatchRequest(rawBody: unknown): {
 }
 
 export interface ShoppingIntentMatchDeps {
+  readonly nowMs?: number;
   readonly getMasterProducts?: (
     params?: MasterProductFilterParams
   ) => Promise<MasterProduct[]>;
@@ -2152,12 +2185,13 @@ function resolvePositiveSpecInt(
   }
   if (typeof raw === 'string') {
     const cleaned = cleanText(raw);
-    const m = /^(\d{1,5})(?:\s*(tb|gb))?$/i.exec(cleaned);
+    const m = /^(\d{1,5}(?:[.,]\d{1,2})?)(?:\s*(tb|gb))?$/i.exec(cleaned);
     if (m?.[1]) {
-      const n = Number.parseInt(m[1], 10);
-      const mult = m[2]?.toUpperCase() === 'TB' ? 1024 : 1;
-      const val = n * mult;
-      return val > 0 && val <= maxInclusive ? normalizeZero(val) : null;
+      const unit = m[2]?.toLowerCase() ?? 'gb';
+      const val = parseCapacityToGb(m[1], unit);
+      return val !== null && val > 0 && val <= maxInclusive
+        ? normalizeZero(val)
+        : null;
     }
   }
   return null;
@@ -2184,17 +2218,19 @@ function resolveCandidateRamGb(master: MasterProduct): number | null {
 
   const title = cleanText(ownProp(master, 'name'));
   if (title) {
-    const slash = /\b(\d{1,3})\s*(?:GB|G)?\s*\/\s*(\d{1,4})\s*(TB|GB)\b/i.exec(
-      title
-    );
+    const slash =
+      /\b(\d{1,3})\s*(?:GB|G)?\s*\/\s*(\d{1,4}(?:[.,]\d{1,2})?)\s*(TB|GB)\b/i.exec(
+        title
+      );
     if (slash?.[1] && slash?.[2] && slash?.[3]) {
       const rawRam = resolvePositiveSpecInt(slash[1], MAX_RAM_GB);
-      const rawSt = Number.parseInt(slash[2], 10);
-      const stGb = slash[3].toUpperCase() === 'TB' ? rawSt * 1024 : rawSt;
-      if (rawRam !== null && stGb >= 32 && rawRam < stGb) return rawRam;
+      const stGb = parseCapacityToGb(slash[2], slash[3]);
+      if (rawRam !== null && stGb !== null && stGb >= 32 && rawRam < stGb) {
+        return rawRam;
+      }
     }
     const pair =
-      /\b(4|6|8|12|16|18|24|32|36|48|64|96|128)\s*GB\s+(?:128|256|512|1024|2048)\s*GB\b|\b(8|12|16|18|24|32|36|48|64|96|128)\s*GB\s+[1-8]\s*TB\b/i.exec(
+      /\b(4|6|8|12|16|18|24|32|36|48|64|96|128)\s*GB\s+(?:128|256|512|1024|2048)\s*GB\b|\b(8|12|16|18|24|32|36|48|64|96|128)\s*GB\s+[1-8](?:[.,]\d{1,2})?\s*TB\b/i.exec(
         title
       );
     const pairRam = pair?.[1] ?? pair?.[2];
@@ -2230,19 +2266,20 @@ function resolveCandidateStorageGb(master: MasterProduct): number | null {
 
   const title = cleanText(ownProp(master, 'name'));
   if (title) {
-    const slash = /\b\d{1,3}\s*(?:GB|G)?\s*\/\s*(\d{1,4})\s*(TB|GB)\b/i.exec(
-      title
-    );
+    const slash =
+      /\b\d{1,3}\s*(?:GB|G)?\s*\/\s*(\d{1,4}(?:[.,]\d{1,2})?)\s*(TB|GB)\b/i.exec(
+        title
+      );
     if (slash?.[1] && slash?.[2]) {
-      const n = Number.parseInt(slash[1], 10);
-      const gb = slash[2].toUpperCase() === 'TB' ? n * 1024 : n;
-      if (gb >= 32 && gb <= MAX_STORAGE_GB) return gb;
+      const gb = parseCapacityToGb(slash[1], slash[2]);
+      if (gb !== null && gb >= 32 && gb <= MAX_STORAGE_GB) return gb;
     }
-    const tb = /\b([1-8])\s*TB\b/i.exec(title);
+    const tb = /(?<![0-9.,])\b(\d{1,2}(?:[.,]\d{1,2})?)\s*TB\b/i.exec(title);
     if (tb?.[1]) {
-      return Number.parseInt(tb[1], 10) * 1024;
+      const gb = parseCapacityToGb(tb[1], 'tb');
+      if (gb !== null && gb >= 512 && gb <= MAX_STORAGE_GB) return gb;
     }
-    const rom = /\b(128|256|512|1024|2048)\s*GB\b/i.exec(title);
+    const rom = /(?<![0-9.,])\b(128|256|512|1024|2048)\s*GB\b/i.exec(title);
     if (rom?.[1]) {
       return Number.parseInt(rom[1], 10);
     }
@@ -2333,10 +2370,11 @@ interface EvaluatedOffer {
   readonly isOfficialMall: boolean;
   readonly isTrustedMerchant: boolean;
   readonly verifiedSafe: boolean;
+  readonly baitPriceWarning: boolean;
   readonly trustScore: number | null;
   readonly effectiveRiskScore: number | null;
   readonly url: string;
-  readonly observedAt: string | null;
+  readonly observedAt: string;
 }
 
 const MIN_OFFERS_FOR_ALL_TIME_LOW = 3;
@@ -2445,19 +2483,30 @@ function evaluateSelectedOfferDealSignal(
   };
 }
 
-function evaluatePlausibleOffers(rawOffers: readonly MerchantOffer[]): {
+function evaluatePlausibleOffers(
+  rawOffers: readonly MerchantOffer[],
+  nowMs?: number
+): {
   readonly evaluated: EvaluatedOffer[];
   readonly platformCount: number;
 } {
+  const evalNowMs =
+    typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
   const currentCandidates: Array<{
     price_current: number;
-    availability?: 'in_stock' | 'out_of_stock' | 'discontinued' | null;
+    availability: OfferAvailability;
+    platform: string;
+    observed_at: string;
     source: Record<string, unknown>;
+    merchantObj: Record<string, unknown> | null;
   }> = [];
 
+  // Scan up to MAX_RAW_OFFERS_SCAN_PER_MASTER first, filter for verified current
+  // in-stock unflagged offers, sort by price ASC, and apply MAX_OFFERS_PER_MASTER
+  // AFTER eligibility filtering so sold-out/stale/bait rows never crowd out live stock.
   const denseOffers = denseOwnElements<unknown>(
     rawOffers,
-    MAX_OFFERS_PER_MASTER
+    MAX_RAW_OFFERS_SCAN_PER_MASTER
   );
   for (let i = 0; i < denseOffers.length; i += 1) {
     const entry = denseOffers[i];
@@ -2474,25 +2523,60 @@ function evaluatePlausibleOffers(rawOffers: readonly MerchantOffer[]): {
     const availability: OfferAvailability | null = toOfferAvailability(
       ownProp(entry, 'availability')
     );
+    if (availability !== 'in_stock') {
+      continue;
+    }
     const rawObs = ownProp(entry, 'observed_at');
+    if (typeof rawObs !== 'string') {
+      continue;
+    }
+    const normalizedObsIso = resolveNewestFreshnessIso([rawObs]);
+    if (normalizedObsIso === DATA_FRESHNESS_UNKNOWN) {
+      continue;
+    }
+
+    const rawMerchant = ownProp(entry, 'merchant');
+    const merchantObj = isPlainRecord(rawMerchant) ? rawMerchant : null;
+    if (merchantObj && ownProp(merchantObj, 'bait_price_warning') === true) {
+      continue;
+    }
+
+    const merchantPlatform = merchantObj
+      ? cleanText(ownProp(merchantObj, 'platform')).toLowerCase()
+      : '';
+    const offerPlatform = cleanText(ownProp(entry, 'platform')).toLowerCase();
+    const platform = sliceUtf16Safe(
+      merchantPlatform || offerPlatform || 'shopee',
+      32
+    );
+
     const snap = {
       price_current: rawPrice,
       availability,
-      observed_at: typeof rawObs === 'string' ? rawObs : null,
+      platform,
+      observed_at: normalizedObsIso,
       source: entry,
+      merchantObj,
     };
-    if (isOfferCurrent(snap)) {
+    if (isOfferCurrent(snap, evalNowMs)) {
       appendItem(currentCandidates, snap);
     }
   }
 
-  const plausible = plausibleOffers(currentCandidates);
+  currentCandidates.sort((a, b) => a.price_current - b.price_current);
+  const boundedCandidates =
+    currentCandidates.length > MAX_OFFERS_PER_MASTER
+      ? currentCandidates.slice(0, MAX_OFFERS_PER_MASTER)
+      : currentCandidates;
+
+  const plausible = plausibleOffers(boundedCandidates);
   const evaluated: EvaluatedOffer[] = [];
   const platforms = new Set<string>();
 
   for (let i = 0; i < plausible.length; i += 1) {
     const item = plausible[i]!;
     const src = item.source;
+    const merchantObj = item.merchantObj;
     const priceVnd = Math.round(item.price_current);
     if (priceVnd <= 0 || priceVnd > MAX_VALID_VND_PRICE) continue;
 
@@ -2501,8 +2585,9 @@ function evaluatePlausibleOffers(rawOffers: readonly MerchantOffer[]): {
       typeof rawOrig === 'number' && Number.isFinite(rawOrig) ? rawOrig : 0;
     const originalPriceVnd = normalizeOfferOriginalPrice(priceVnd, origNum);
 
-    const rawMerchant = ownProp(src, 'merchant');
-    const merchantObj = isPlainRecord(rawMerchant) ? rawMerchant : null;
+    const baitPriceWarning = merchantObj
+      ? ownProp(merchantObj, 'bait_price_warning') === true
+      : false;
     const isOfficialMall = merchantObj
       ? ownProp(merchantObj, 'is_official') === true
       : false;
@@ -2541,25 +2626,20 @@ function evaluatePlausibleOffers(rawOffers: readonly MerchantOffer[]): {
     const dosafeRisk = badge?.signals.dosafeRiskScore ?? null;
     const reviewRisk = badge?.signals.reviewRiskScore ?? null;
     const trustScore = badge?.signals.combinedTrustScore ?? null;
-    const verifiedSafe = badge?.verifiedSafe === true;
+    const verifiedSafe = !baitPriceWarning && badge?.verifiedSafe === true;
     const hasElevatedRisk =
+      baitPriceWarning ||
       (dosafeRisk !== null && dosafeRisk > 20) ||
       (reviewRisk !== null && reviewRisk > 25);
     const isTrustedMerchant =
+      !baitPriceWarning &&
       !hasElevatedRisk &&
       (isOfficialMall ||
         verifiedSafe ||
         (trustScore !== null && trustScore >= 80) ||
         (dosafeRisk !== null && dosafeRisk <= 15));
 
-    const merchantPlatform = merchantObj
-      ? cleanText(ownProp(merchantObj, 'platform')).toLowerCase()
-      : '';
-    const offerPlatform = cleanText(ownProp(src, 'platform')).toLowerCase();
-    const platform = sliceUtf16Safe(
-      merchantPlatform || offerPlatform || 'shopee',
-      32
-    );
+    const platform = item.platform;
     platforms.add(platform);
 
     const merchantName =
@@ -2575,15 +2655,6 @@ function evaluatePlausibleOffers(rawOffers: readonly MerchantOffer[]): {
         ? sliceUtf16Safe(cleanText(String(rawId)), 128)
         : '';
 
-    const rawObs = ownProp(src, 'observed_at');
-    const observedAt =
-      typeof rawObs === 'string'
-        ? (() => {
-            const iso = resolveNewestFreshnessIso([rawObs]);
-            return iso === DATA_FRESHNESS_UNKNOWN ? null : iso;
-          })()
-        : null;
-
     const effectiveRiskScore = resolveOfferEffectiveMerchantRisk(merchantObj);
 
     appendItem(evaluated, {
@@ -2598,10 +2669,11 @@ function evaluatePlausibleOffers(rawOffers: readonly MerchantOffer[]): {
       isOfficialMall,
       isTrustedMerchant,
       verifiedSafe,
+      baitPriceWarning,
       trustScore,
       effectiveRiskScore,
       url: isSafeHttpOfferUrl(ownProp(src, 'url')),
-      observedAt,
+      observedAt: item.observed_at,
     });
   }
 
@@ -2860,7 +2932,17 @@ export interface IntentQuotaCacheStore {
     value: unknown,
     options?: { readonly ttl?: number; readonly name?: string }
   ): Promise<void>;
+  increment?(
+    key: string,
+    options?: { readonly ttl?: number; readonly name?: string }
+  ): Promise<number>;
 }
+
+export interface IntentMatchQuotaCheckResult extends RateLimitCheckResult {
+  readonly quotaStoreUnavailable?: boolean;
+}
+
+const VERCEL_REQ_CONTEXT_SYMBOL = Symbol.for('@vercel/request-context');
 
 const localIntentMatchClientLimiter = new BoundedSlidingWindowRateLimiter({
   windowMs: 60_000,
@@ -2874,8 +2956,61 @@ const localIntentMatchDeploymentLimiter = new BoundedSlidingWindowRateLimiter({
   maxBuckets: 4,
 });
 
+const localIntentMatchDegradedDeploymentLimiter =
+  new BoundedSlidingWindowRateLimiter({
+    windowMs: 60_000,
+    maxRequests: INTENT_MATCH_DEGRADED_INSTANCE_LIMIT_PER_MIN,
+    maxBuckets: 4,
+  });
+
+const sharedQuotaKeyLocks = new Map<string, Promise<unknown>>();
+
+async function withPerKeyQuotaLock<T>(
+  lockKey: string,
+  task: () => Promise<T>
+): Promise<T> {
+  const previous = sharedQuotaKeyLocks.get(lockKey) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = previous.then(
+    () => gate,
+    () => gate
+  );
+  sharedQuotaKeyLocks.set(lockKey, chained);
+  try {
+    await previous.catch(() => undefined);
+    return await task();
+  } finally {
+    release();
+    if (sharedQuotaKeyLocks.get(lockKey) === chained) {
+      sharedQuotaKeyLocks.delete(lockKey);
+    }
+  }
+}
+
+function hasVercelRuntimeCacheBackend(): boolean {
+  try {
+    const ctxGetter = (globalThis as Record<symbol, unknown>)[
+      VERCEL_REQ_CONTEXT_SYMBOL
+    ] as { get?: () => { cache?: unknown } } | undefined;
+    if (ctxGetter && typeof ctxGetter.get === 'function') {
+      const ctx = ctxGetter.get();
+      if (ctx && typeof ctx === 'object' && Boolean(ctx.cache)) {
+        return true;
+      }
+    }
+  } catch {
+    // Fall through to build/runtime cache env check.
+  }
+  return Boolean(
+    process.env.RUNTIME_CACHE_ENDPOINT && process.env.RUNTIME_CACHE_HEADERS
+  );
+}
+
 function resolveVercelIntentQuotaStore(): IntentQuotaCacheStore | null {
-  if (!process.env.VERCEL) return null;
+  if (!hasVercelRuntimeCacheBackend()) return null;
   try {
     return getCache({
       namespace: 'rate-shopping-intent-quota-v1',
@@ -2891,31 +3026,46 @@ async function incrementSharedWindowCounter(
   ttlSeconds: number
 ): Promise<number | null> {
   try {
-    const existing = await store.get(key);
-    const prevCount =
-      isPlainRecord(existing) &&
-      typeof ownProp(existing, 'count') === 'number' &&
-      Number.isSafeInteger(ownProp(existing, 'count')) &&
-      (ownProp(existing, 'count') as number) >= 0
-        ? (ownProp(existing, 'count') as number)
-        : 0;
-    const nextCount = prevCount + 1;
-    await store.set(
-      key,
-      { count: nextCount },
-      { ttl: ttlSeconds, name: 'shopping-intent-match-quota' }
-    );
-    return nextCount;
+    if (typeof store.increment === 'function') {
+      const next = await store.increment(key, {
+        ttl: ttlSeconds,
+        name: 'shopping-intent-match-quota',
+      });
+      return typeof next === 'number' && Number.isSafeInteger(next) && next >= 1
+        ? next
+        : null;
+    }
+    return await withPerKeyQuotaLock(key, async () => {
+      const existing = await store.get(key);
+      const prevCount =
+        isPlainRecord(existing) &&
+        typeof ownProp(existing, 'count') === 'number' &&
+        Number.isSafeInteger(ownProp(existing, 'count')) &&
+        (ownProp(existing, 'count') as number) >= 0
+          ? (ownProp(existing, 'count') as number)
+          : 0;
+      const nextCount = prevCount + 1;
+      await store.set(
+        key,
+        { count: nextCount },
+        { ttl: ttlSeconds, name: 'shopping-intent-match-quota' }
+      );
+      return nextCount;
+    });
   } catch {
     return null;
   }
 }
 
 /**
- * Enforces both a per-client quota (`20/min`) and a deployment-wide budget (`240/min`)
- * before `matchShoppingIntent` runs. Uses Vercel Runtime Cache (`@vercel/functions`
- * `getCache`) across warm and cold serverless instances when deployed on Vercel (or
- * an injected shared store in tests), paired with local sliding-window limiters.
+ * Enforces a per-client quota (`20/min`) and a deployment budget (`240/min` when
+ * a shared quota store is attached, or `60/min` degraded single-instance budget
+ * when unconfigured locally) before `matchShoppingIntent` runs:
+ * - Uses atomic `store.increment` when provided, or per-key isolate-serialized
+ *   Vercel Runtime Cache (`@vercel/functions` `getCache`) `get`+`set` counters.
+ * - Fails closed (`allowed: false, quotaStoreUnavailable: true`) whenever a
+ *   configured shared quota store fails so multi-worker bursts never bypass the
+ *   shared quota by falling back to `240/min` per worker.
  */
 export async function checkIntentMatchDeploymentQuota(
   clientKey: string,
@@ -2925,7 +3075,7 @@ export async function checkIntentMatchDeploymentQuota(
     readonly clientLimiter?: BoundedSlidingWindowRateLimiter;
     readonly deploymentLimiter?: BoundedSlidingWindowRateLimiter;
   }
-): Promise<RateLimitCheckResult> {
+): Promise<IntentMatchQuotaCheckResult> {
   const nowMs =
     typeof options?.nowMs === 'number' && Number.isFinite(options.nowMs)
       ? options.nowMs
@@ -2935,9 +3085,23 @@ export async function checkIntentMatchDeploymentQuota(
   const resetAtMs = (windowSlot + 1) * windowMs;
   const retryAfterSec = Math.max(1, Math.ceil((resetAtMs - nowMs) / 1000));
 
+  const sharedStoreConfigured =
+    options?.sharedStore !== undefined
+      ? options.sharedStore !== null
+      : hasVercelRuntimeCacheBackend() ||
+        (Boolean(process.env.VERCEL) && process.env.NODE_ENV === 'production');
+
+  const sharedStore =
+    options?.sharedStore !== undefined
+      ? options.sharedStore
+      : resolveVercelIntentQuotaStore();
+
   const clientLimiter = options?.clientLimiter ?? localIntentMatchClientLimiter;
   const deploymentLimiter =
-    options?.deploymentLimiter ?? localIntentMatchDeploymentLimiter;
+    options?.deploymentLimiter ??
+    (sharedStoreConfigured
+      ? localIntentMatchDeploymentLimiter
+      : localIntentMatchDegradedDeploymentLimiter);
 
   const localClient = clientLimiter.check(clientKey, nowMs);
   if (!localClient.allowed) {
@@ -2954,15 +3118,20 @@ export async function checkIntentMatchDeploymentQuota(
     };
   }
 
-  const sharedStore =
-    options?.sharedStore !== undefined
-      ? options.sharedStore
-      : resolveVercelIntentQuotaStore();
-
-  if (!sharedStore) {
+  if (!sharedStoreConfigured) {
     return {
       ...localClient,
       remaining: Math.min(localClient.remaining, localDeployment.remaining),
+    };
+  }
+
+  if (!sharedStore) {
+    return {
+      allowed: false,
+      limit: INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
+      remaining: 0,
+      resetSeconds: retryAfterSec,
+      quotaStoreUnavailable: true,
     };
   }
 
@@ -2985,10 +3154,17 @@ export async function checkIntentMatchDeploymentQuota(
     ),
   ]);
 
-  if (
-    sharedClientCount !== null &&
-    sharedClientCount > INTENT_MATCH_CLIENT_LIMIT_PER_MIN
-  ) {
+  if (sharedClientCount === null || sharedGlobalCount === null) {
+    return {
+      allowed: false,
+      limit: INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
+      remaining: 0,
+      resetSeconds: retryAfterSec,
+      quotaStoreUnavailable: true,
+    };
+  }
+
+  if (sharedClientCount > INTENT_MATCH_CLIENT_LIMIT_PER_MIN) {
     return {
       allowed: false,
       limit: INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
@@ -2997,10 +3173,7 @@ export async function checkIntentMatchDeploymentQuota(
     };
   }
 
-  if (
-    sharedGlobalCount !== null &&
-    sharedGlobalCount > INTENT_MATCH_DEPLOYMENT_LIMIT_PER_MIN
-  ) {
+  if (sharedGlobalCount > INTENT_MATCH_DEPLOYMENT_LIMIT_PER_MIN) {
     return {
       allowed: false,
       limit: INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
@@ -3009,14 +3182,14 @@ export async function checkIntentMatchDeploymentQuota(
     };
   }
 
-  const sharedClientRemaining =
-    sharedClientCount !== null
-      ? Math.max(0, INTENT_MATCH_CLIENT_LIMIT_PER_MIN - sharedClientCount)
-      : localClient.remaining;
-  const sharedGlobalRemaining =
-    sharedGlobalCount !== null
-      ? Math.max(0, INTENT_MATCH_DEPLOYMENT_LIMIT_PER_MIN - sharedGlobalCount)
-      : localDeployment.remaining;
+  const sharedClientRemaining = Math.max(
+    0,
+    INTENT_MATCH_CLIENT_LIMIT_PER_MIN - sharedClientCount
+  );
+  const sharedGlobalRemaining = Math.max(
+    0,
+    INTENT_MATCH_DEPLOYMENT_LIMIT_PER_MIN - sharedGlobalCount
+  );
 
   return {
     allowed: true,
@@ -3062,12 +3235,13 @@ function selectPrimaryCatalogSearchToken(
 /**
  * Executes zero-token live catalog matching for a validated `ShoppingIntentCriteria`
  * across Rate master products, live multi-store offers, DOSafe merchant trust,
- * and Deal Radar genuine-deal verdicts under a strict DB-side work budget:
- * - Primary catalog lookup uses a coarse, fixed-key deployment-wide `unstable_cache`
- *   snapshot keyed only by `categorySlug` (never caller-varied prices or brands).
- * - At most 1 additional bounded `search` read is allowed only when `keywords` are
- *   present and the 500-row category snapshot saturated (`MAX_CATALOG_READS_PER_REQUEST = 2`).
- * - Offer reads default to deployment-wide cached `getCachedMasterProductOffers`.
+ * and Deal Radar genuine-deal verdicts under a strict bounded read budget:
+ * - `<= 2` cached master-product reads (`500`-row coarse `categorySlug` snapshot +
+ *   at most `1` `100`-row keyword search only when the snapshot saturates).
+ * - `1` cached category-slug map lookup + `1` cached item-link batch lookup.
+ * - `<= 12` (`MAX_OFFER_BATCH_CANDIDATES`) cached per-master offer lookups via
+ *   `getCachedMasterProductOffers`, failing closed with `RateDataUnavailableError`
+ *   if offer verification fails instead of returning a false empty match list.
  */
 export async function matchShoppingIntent(
   input: {
@@ -3095,6 +3269,8 @@ export async function matchShoppingIntent(
     typeof deps?.getMasterProductOffersBatch === 'function'
       ? deps.getMasterProductOffersBatch
       : null;
+  let failedOfferReadsCount = 0;
+  let firstOfferReadError: unknown = null;
   const readOffersBatch = async (
     masterIds: readonly string[]
   ): Promise<ReadonlyMap<string, MerchantOffer[]>> => {
@@ -3103,13 +3279,22 @@ export async function matchShoppingIntent(
     }
     const entries = await Promise.all(
       masterIds.map(async (id) => {
-        const offers = await getCachedMasterProductOffers(id).catch(
-          () => [] as MerchantOffer[]
-        );
-        return [
-          id,
-          denseOwnElements<MerchantOffer>(offers, MAX_OFFERS_PER_MASTER),
-        ] as const;
+        try {
+          const offers = await getCachedMasterProductOffers(id);
+          return [
+            id,
+            denseOwnElements<MerchantOffer>(
+              offers,
+              MAX_RAW_OFFERS_SCAN_PER_MASTER
+            ),
+          ] as const;
+        } catch (err) {
+          failedOfferReadsCount += 1;
+          if (firstOfferReadError === null) {
+            firstOfferReadError = err;
+          }
+          return [id, [] as MerchantOffer[]] as const;
+        }
       })
     );
     return new Map<string, MerchantOffer[]>(entries);
@@ -3366,7 +3551,11 @@ export async function matchShoppingIntent(
     return a.slug.localeCompare(b.slug);
   });
 
-  const batchCandidates = preFiltered.slice(0, MAX_OFFER_BATCH_CANDIDATES);
+  const offerBatchCap = Math.min(
+    MAX_OFFER_BATCH_CANDIDATES,
+    Math.max(8, limit + 4)
+  );
+  const batchCandidates = preFiltered.slice(0, offerBatchCap);
   const candidateIds = batchCandidates.map((c) => c.id);
 
   const [rawOffersMap, rawItemLinksMap] =
@@ -3389,13 +3578,15 @@ export async function matchShoppingIntent(
       : new Map<string, MasterItemLink>();
 
   const matchedItems: ShoppingIntentMatchItem[] = [];
-  const matchedMasterRecords: MasterProduct[] = [];
-  const matchedOffersForFreshness = new Map<string, MerchantOffer[]>();
+  const matchedVerifiedOfferIsos = new Map<string, string[]>();
 
   for (let i = 0; i < batchCandidates.length; i += 1) {
     const candidate = batchCandidates[i]!;
     const rawOffers = offersByMaster.get(candidate.id) ?? [];
-    const { evaluated, platformCount } = evaluatePlausibleOffers(rawOffers);
+    const { evaluated, platformCount } = evaluatePlausibleOffers(
+      rawOffers,
+      deps?.nowMs
+    );
 
     const currency = resolveListingPriceCurrency({
       categorySlug: candidate.categorySlug,
@@ -3483,28 +3674,21 @@ export async function matchShoppingIntent(
       categorySlugById
     );
 
-    const bestOffer: ShoppingIntentBestOffer | null = selectedOffer
-      ? {
-          id: selectedOffer.id,
-          platform: selectedOffer.platform,
-          merchantName: selectedOffer.merchantName,
-          priceVnd: selectedOffer.priceVnd,
-          originalPriceVnd: selectedOffer.originalPriceVnd,
-          isOfficialMall: selectedOffer.isOfficialMall,
-          isTrustedMerchant: selectedOffer.isTrustedMerchant,
-          verifiedSafe: selectedOffer.verifiedSafe,
-          trustScore: selectedOffer.trustScore,
-          url: selectedOffer.url,
-        }
-      : null;
+    const bestOffer: ShoppingIntentBestOffer = {
+      id: selectedOffer.id,
+      platform: selectedOffer.platform,
+      merchantName: selectedOffer.merchantName,
+      priceVnd: selectedOffer.priceVnd,
+      originalPriceVnd: selectedOffer.originalPriceVnd,
+      isOfficialMall: selectedOffer.isOfficialMall,
+      isTrustedMerchant: selectedOffer.isTrustedMerchant,
+      verifiedSafe: selectedOffer.verifiedSafe,
+      baitPriceWarning: selectedOffer.baitPriceWarning,
+      trustScore: selectedOffer.trustScore,
+      url: selectedOffer.url,
+    };
 
-    const itemFreshness = extractRecordsFreshness(
-      [candidate.master],
-      new Map([[candidate.id, rawOffers]])
-    );
-    const observedAt =
-      selectedOffer?.observedAt ??
-      (itemFreshness === DATA_FRESHNESS_UNKNOWN ? null : itemFreshness);
+    const observedAt = selectedOffer.observedAt;
 
     const rawMerchantCount = ownProp(candidate.record, 'merchant_count');
     const merchantCount = Math.max(
@@ -3584,8 +3768,28 @@ export async function matchShoppingIntent(
       matchScore: normalizeZero(matchScore),
       observedAt,
     });
-    appendItem(matchedMasterRecords, candidate.master);
-    matchedOffersForFreshness.set(candidate.id, rawOffers);
+    matchedVerifiedOfferIsos.set(
+      candidate.id,
+      evaluated.map((o) => o.observedAt)
+    );
+  }
+
+  if (
+    candidateIds.length > 0 &&
+    failedOfferReadsCount > 0 &&
+    (failedOfferReadsCount === candidateIds.length || matchedItems.length === 0)
+  ) {
+    if (firstOfferReadError instanceof RateDataUnavailableError) {
+      throw firstOfferReadError;
+    }
+    const cause =
+      firstOfferReadError instanceof Error
+        ? { message: firstOfferReadError.message }
+        : null;
+    throw new RateDataUnavailableError(
+      'Live offer verification temporarily unavailable',
+      cause
+    );
   }
 
   matchedItems.sort((a, b) => {
@@ -3600,24 +3804,22 @@ export async function matchShoppingIntent(
   });
 
   const topMatches = matchedItems.slice(0, limit);
-  const topSlugSet = new Set(topMatches.map((m) => m.slug));
-  const topMasters = matchedMasterRecords.filter((m) =>
-    topSlugSet.has(
-      cleanText(ownProp(m as unknown as Record<string, unknown>, 'slug'))
-    )
-  );
-  const topOffersMap = new Map<string, MerchantOffer[]>();
+  const verifiedObservationIsos: string[] = [];
   for (let i = 0; i < topMatches.length; i += 1) {
     const m = topMatches[i]!;
-    const offs = matchedOffersForFreshness.get(m.masterProductId);
-    if (offs) {
-      topOffersMap.set(m.masterProductId, offs);
+    const verifiedIsos = matchedVerifiedOfferIsos.get(m.masterProductId);
+    if (verifiedIsos && verifiedIsos.length > 0) {
+      for (let j = 0; j < verifiedIsos.length; j += 1) {
+        appendItem(verifiedObservationIsos, verifiedIsos[j]!);
+      }
+    } else if (m.observedAt) {
+      appendItem(verifiedObservationIsos, m.observedAt);
     }
   }
 
   const freshness =
-    topMatches.length > 0
-      ? extractRecordsFreshness(topMasters, topOffersMap)
+    verifiedObservationIsos.length > 0
+      ? resolveNewestFreshnessIso(verifiedObservationIsos)
       : DATA_FRESHNESS_UNKNOWN;
 
   return {

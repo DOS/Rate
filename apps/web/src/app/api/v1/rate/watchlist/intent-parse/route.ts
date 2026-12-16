@@ -103,12 +103,17 @@ export async function POST(request: NextRequest) {
     const clientKey = extractClientRateLimitKey(safeRequestHeaders(request));
     rateLimitCheck = intentParseRateLimiter.check(clientKey);
     if (!rateLimitCheck.allowed) {
-      return rateLimitExceededResponse(
+      const rlRes = rateLimitExceededResponse(
         'Rate limit exceeded. Maximum 60 shopping intent parse requests per minute.',
         baseNoStoreHeaders,
         60,
         rateLimitCheck
       );
+      rlRes.headers.set(
+        'Access-Control-Expose-Headers',
+        'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, Retry-After'
+      );
+      return rlRes;
     }
 
     const rlHeaders = buildRateLimitHeaders(rateLimitCheck);
