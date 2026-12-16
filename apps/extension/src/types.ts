@@ -231,6 +231,8 @@ export interface ExtensionLookupData {
     rating_score?: number | null;
     rating_score_5?: number | null;
     expert_rating: number | null;
+    expert_score_origin?:
+      'external_expert' | 'automated_benchmark' | 'mixed' | null;
     authentic_review_count: number;
     total_reviews: number;
     key_specs?: {

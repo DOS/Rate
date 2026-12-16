@@ -5,6 +5,7 @@
  * so the RSC payload does not grow with every size (#1281 measured about
  * 30 KB per size). Types and the trigger only: no server code.
  */
+import type { ExpertScoreOrigin } from './expert-citations';
 import type {
   MasterProductPriceHistorySummary,
   MerchantOffer,
@@ -40,6 +41,8 @@ export interface ItemSizeStripContext {
   priceUnit?: string | null;
   userScore5: number;
   expertScore10: number | null;
+  isAutomatedBenchmark?: boolean;
+  expertScoreOrigin?: ExpertScoreOrigin | null;
   authenticReviews: number;
   keySpecLine: string;
 }

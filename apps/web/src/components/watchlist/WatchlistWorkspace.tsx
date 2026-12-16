@@ -88,6 +88,11 @@ import {
 } from '@/lib/locale-format';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
+import {
+  isRecordAutomatedBenchmarkOnly,
+  readExpertScoreOrigin,
+  type ExpertScoreOrigin,
+} from '@/lib/expert-citations';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -957,6 +962,9 @@ export function addProductToLocalWatchlist(
     ...(productRatings.expertScore10 !== null
       ? { expertScore10: productRatings.expertScore10 }
       : {}),
+    ...(p.expert_score_origin
+      ? { expertScoreOrigin: p.expert_score_origin }
+      : {}),
   });
 }
 
@@ -968,6 +976,7 @@ export interface WatchlistResolvedRatings {
   readonly reviewCount: number | null;
   readonly expertScore10: number | null;
   readonly expertStars5: number | null;
+  readonly isAutomatedBenchmark?: boolean;
 }
 
 export interface WatchlistControlsCopy {
@@ -1125,13 +1134,18 @@ export function resolveWatchlistProductRatings(
     reviewCount,
     expertScore10: normalizedExpert,
     expertStars5,
+    isAutomatedBenchmark: isRecordAutomatedBenchmarkOnly(product),
   };
 }
 
 export function resolveWatchlistItemRatings(
   item: Pick<
     WatchlistItem,
-    'slug' | 'buyerRating' | 'reviewCount' | 'expertScore10'
+    | 'slug'
+    | 'buyerRating'
+    | 'reviewCount'
+    | 'expertScore10'
+    | 'expertScoreOrigin'
   >,
   liveDeal?: LiveWatchlistDeal | null,
   liveProduct?: MasterProduct | null
@@ -1226,11 +1240,22 @@ export function resolveWatchlistItemRatings(
     candidateExpert !== null ? expertScore10ToStars5(candidateExpert) : null;
   const normalizedExpert = expertStars5 !== null ? candidateExpert : null;
 
+  const resolvedScoreOrigin =
+    readExpertScoreOrigin(liveDeal) ??
+    readExpertScoreOrigin(hasLiveProduct ? liveProduct : null) ??
+    readExpertScoreOrigin(item);
+
   return {
     buyerRating,
     reviewCount,
     expertScore10: normalizedExpert,
     expertStars5,
+    isAutomatedBenchmark:
+      resolvedScoreOrigin != null
+        ? resolvedScoreOrigin === 'automated_benchmark'
+        : isRecordAutomatedBenchmarkOnly(liveDeal) ||
+          prodRatings.isAutomatedBenchmark === true ||
+          isRecordAutomatedBenchmarkOnly(item),
   };
 }
 
@@ -1515,6 +1540,7 @@ export interface LiveWatchlistDeal {
   total_reviews?: number | null;
   expert_rating?: number | null;
   expert_score_10?: number | null;
+  expert_score_origin?: ExpertScoreOrigin | null;
   best_offer: {
     id: string;
     title: string;
@@ -3250,6 +3276,9 @@ export default function WatchlistWorkspace({
                           score10={quickRatings.expertScore10}
                           size="sm"
                           showEmptyStars
+                          isAutomatedBenchmark={
+                            quickRatings.isAutomatedBenchmark
+                          }
                         />
                       </div>
                       <Button
@@ -3646,6 +3675,7 @@ export default function WatchlistWorkspace({
                         score10={itemRatings.expertScore10}
                         size="sm"
                         showEmptyStars
+                        isAutomatedBenchmark={itemRatings.isAutomatedBenchmark}
                       />
                     </div>
 

@@ -1,4 +1,5 @@
 import type { CanonicalCategorySlug } from '@/lib/rate-domain-core';
+import type { ExpertScoreOrigin } from '@/lib/expert-citations';
 
 export type LeaderboardMacroGroupId =
   | 'tech'
@@ -86,6 +87,7 @@ export interface LeaderboardHubPreviewItem {
   readonly thumbnail?: string;
   readonly userScore5: number;
   readonly expertScore10?: number | null;
+  readonly expertScoreOrigin?: ExpertScoreOrigin | null;
   readonly authenticCount: number;
   readonly priceText?: string | null;
 }

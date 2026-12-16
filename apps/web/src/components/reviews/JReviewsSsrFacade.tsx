@@ -3,6 +3,7 @@ import React, { useId } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import { CatalogUiIcon } from '@/components/elementary/CatalogUiIcon';
 import ContentText from '@/components/elementary/ContentText';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import StarRating from '@/components/elementary/StarRating';
 import PhoneCollapsible from '@/components/product/PhoneCollapsible';
 import { ProductUiIcon } from '@/components/product/ProductUiIcon';
@@ -22,7 +23,10 @@ import {
 } from '@/lib/client-guards';
 import { contentLang } from '@/lib/content-lang';
 import {
+  AUTOMATED_BENCHMARK_METHODOLOGY_PATH,
   formatCitationMonthYear,
+  isAutomatedBenchmarkSource,
+  resolveExpertScoreOrigin,
   sanitizeCitationUrl,
   type ExpertCitationItem,
 } from '@/lib/expert-citations';
@@ -427,6 +431,7 @@ export default function JReviewsSsrFacade({
   expertRating,
   expertReviewSummary,
   expertCitations = [],
+  isAutomatedBenchmarkOnly,
   authenticReviewCount,
   ignoredReviewCount,
   reviews: initialReviews,
@@ -550,6 +555,14 @@ export default function JReviewsSsrFacade({
       });
     }
   }
+  const effectiveAutomatedBenchmarkOnly =
+    isAutomatedBenchmarkOnly === true ||
+    resolveExpertScoreOrigin(safeExpertCitations) === 'automated_benchmark';
+  const expertHeadingLabel = t(
+    effectiveAutomatedBenchmarkOnly
+      ? 'automatedBenchmarkScoreTitle'
+      : 'expertLabScoreTitle'
+  );
 
   const v2Enabled = isReviewFormV2Enabled() || Boolean(useReviewFormV2);
   const canWriteReview =
@@ -1090,7 +1103,7 @@ export default function JReviewsSsrFacade({
                   >
                     <div className="rate-rehub-col-head is-expert">
                       <span className="rate-rehub-col-title">
-                        {t('expertLabScoreTitle')}
+                        {expertHeadingLabel}
                       </span>
                       <StarRating
                         value={computedExpert}
@@ -1119,7 +1132,7 @@ export default function JReviewsSsrFacade({
                     {safeExpertCitations.length > 0 && (
                       <details className="rate-rv-sources">
                         <summary>
-                          <span>{t('expertLabScoreTitle')}</span>
+                          <span>{expertHeadingLabel}</span>
                           <span data-testid="expert-sources-count-badge">
                             {t('expertSourcesCountBadge', {
                               count: safeExpertCitations.length,
@@ -1134,6 +1147,8 @@ export default function JReviewsSsrFacade({
                             const monthYear = formatCitationMonthYear(
                               citation.publishedAt
                             );
+                            const isCitationAutomated =
+                              isAutomatedBenchmarkSource(citation);
                             return (
                               <li
                                 key={citation.id}
@@ -1143,6 +1158,12 @@ export default function JReviewsSsrFacade({
                                 <span className="truncate font-semibold">
                                   {citation.sourceName}
                                 </span>
+                                {!effectiveAutomatedBenchmarkOnly &&
+                                  isCitationAutomated && (
+                                    <span className="text-[11px] font-medium text-fg-secondary">
+                                      ({t('automatedBenchmarkBadge')})
+                                    </span>
+                                  )}
                                 {monthYear && (
                                   <span className="text-fg-secondary">
                                     {monthYear}
@@ -1156,17 +1177,29 @@ export default function JReviewsSsrFacade({
                                   tone="expert"
                                   className="rate-stars-expert"
                                 />
-                                <a
-                                  data-slot="link"
-                                  href={citation.sourceUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  aria-label={`${t('expertSourceLinkLabel')} - ${citation.sourceName}`}
-                                  className="font-medium text-ink-primary no-underline hover:underline"
-                                >
-                                  {t('expertSourceLinkLabel')}
-                                  <span aria-hidden="true"> ↗</span>
-                                </a>
+                                {isCitationAutomated ? (
+                                  <IntentLink
+                                    href={AUTOMATED_BENCHMARK_METHODOLOGY_PATH}
+                                    aria-label={`${t('automatedBenchmarkMethodologyLinkLabel')} - ${citation.sourceName}`}
+                                    className="font-medium text-ink-primary no-underline hover:underline"
+                                  >
+                                    {t(
+                                      'automatedBenchmarkMethodologyLinkLabel'
+                                    )}
+                                  </IntentLink>
+                                ) : (
+                                  <a
+                                    data-slot="link"
+                                    href={citation.sourceUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    aria-label={`${t('expertSourceLinkLabel')} - ${citation.sourceName}`}
+                                    className="font-medium text-ink-primary no-underline hover:underline"
+                                  >
+                                    {t('expertSourceLinkLabel')}
+                                    <span aria-hidden="true"> ↗</span>
+                                  </a>
+                                )}
                               </li>
                             );
                           })}
@@ -1216,9 +1249,17 @@ export default function JReviewsSsrFacade({
             </div>
             <p
               className="rate-rv-blend"
-              title={t(blendNoteKey(dualScore.blendMode))}
+              title={t(
+                blendNoteKey(dualScore.blendMode, {
+                  isAutomatedBenchmark: effectiveAutomatedBenchmarkOnly,
+                })
+              )}
             >
-              {t(blendNoteKey(dualScore.blendMode))}
+              {t(
+                blendNoteKey(dualScore.blendMode, {
+                  isAutomatedBenchmark: effectiveAutomatedBenchmarkOnly,
+                })
+              )}
             </p>
           </div>
         </section>

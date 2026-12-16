@@ -171,11 +171,22 @@
   "reviewExpertLabel": {
     "message": "Experti"
   },
+  "reviewAutomatedBenchmarkLabel": {
+    "message": "Automatické benchmarkové skóre"
+  },
   "reviewExpertUnrated": {
     "message": "Zatím bez hodnocení"
   },
   "reviewExpertAria": {
     "message": "Experti: $VALUE$ z 5 hvězdiček",
+    "placeholders": {
+      "value": {
+        "content": "$1"
+      }
+    }
+  },
+  "reviewAutomatedBenchmarkAria": {
+    "message": "Automatické benchmarkové skóre: $VALUE$ z 5 hvězdiček",
     "placeholders": {
       "value": {
         "content": "$1"
@@ -296,6 +307,9 @@
   },
   "pillExpertLabel": {
     "message": "Experti"
+  },
+  "pillAutomatedBenchmarkLabel": {
+    "message": "Automatické benchmarkové skóre"
   },
   "pillDismissAria": {
     "message": "Skrýt lištu Rate.vn pro tento produkt"

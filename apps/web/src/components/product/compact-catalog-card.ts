@@ -881,6 +881,14 @@ export function compactCatalogCardProduct<T extends ItemCatalogRow>(
   const expertRating = parsePositiveNumber(ownProp(row, 'expert_rating'));
   if (expertRating !== null) {
     setOwnProperty(out, 'expert_rating', expertRating);
+    const rawExpertOrigin = ownProp(row, 'expert_score_origin');
+    if (
+      rawExpertOrigin === 'external_expert' ||
+      rawExpertOrigin === 'automated_benchmark' ||
+      rawExpertOrigin === 'mixed'
+    ) {
+      setOwnProperty(out, 'expert_score_origin', rawExpertOrigin);
+    }
   }
 
   const slimKeySpecs = compactKeySpecs(ownProp(row, 'key_specs'));
@@ -1164,6 +1172,9 @@ export function compactCatalogCardProps(
   if (ownProp(props, 'hasMultipleVariantPrices') === true) {
     setOwnProperty(out, 'hasMultipleVariantPrices', true);
   }
+  if (ownProp(props, 'isAutomatedBenchmark') === true) {
+    setOwnProperty(out, 'isAutomatedBenchmark', true);
+  }
   if (safeEntityType) {
     setOwnProperty(out, 'entityType', safeEntityType);
   }
@@ -1320,6 +1331,14 @@ export function compactCatalogToolbarRows(
     }
     if (expertScore10 !== null && rawExpert !== null) {
       setOwnProperty(entry, 'expert_rating', rawExpert);
+      const rawExpertOrigin = ownProp(rawRow, 'expert_score_origin');
+      if (
+        rawExpertOrigin === 'external_expert' ||
+        rawExpertOrigin === 'automated_benchmark' ||
+        rawExpertOrigin === 'mixed'
+      ) {
+        setOwnProperty(entry, 'expert_score_origin', rawExpertOrigin);
+      }
     }
 
     const needsCategory =

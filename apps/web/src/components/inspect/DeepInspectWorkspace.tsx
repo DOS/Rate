@@ -32,6 +32,7 @@ import {
   formatScoreFixed,
   roundScore,
 } from '@/lib/rating-display';
+import { isRecordAutomatedBenchmarkOnly } from '@/lib/expert-citations';
 import AnalyzerText from '@/components/reviews/AnalyzerText';
 import ExportMenu from '@/components/elementary/ExportMenu';
 import { Badge } from '@/components/ui/badge';
@@ -1181,6 +1182,7 @@ type InspectMarkdownKey =
   | 'mdBuyerScore'
   | 'userNoScore'
   | 'mdExpertScore'
+  | 'mdAutomatedBenchmarkScore'
   | 'verifiedReviewsCount'
   | 'mdPriceSignal'
   | 'mdPriceVerdict'
@@ -1370,7 +1372,7 @@ export function buildInspectAuditMarkdown(params: {
               : t('userNoScore')
           }${
             hasShownExpertRating10
-              ? ` | ${t('mdExpertScore')}: ${formatExpertStarsText(clampedExpertRating10, locale)}`
+              ? ` | ${t(isRecordAutomatedBenchmarkOnly(master) ? 'mdAutomatedBenchmarkScore' : 'mdExpertScore')}: ${formatExpertStarsText(clampedExpertRating10, locale)}`
               : ''
           } ${t('verifiedReviewsCount', { count: safeReviewCount })}`,
           ...(suppressRetailPriceVerdict
@@ -3375,7 +3377,10 @@ export default function DeepInspectWorkspace({
                       <ExpertStarRating
                         score10={masterExpertRating10}
                         size="sm"
-                        emptyLabel={`${t('expertLabel')} ${t('expertNoScore')}`}
+                        isAutomatedBenchmark={isRecordAutomatedBenchmarkOnly(
+                          master
+                        )}
+                        emptyLabel={`${t(isRecordAutomatedBenchmarkOnly(master) ? 'automatedBenchmarkLabel' : 'expertLabel')} ${t('expertNoScore')}`}
                       />
                       {!suppressRetailPriceAudit && (
                         <RadarBadge signal={radarSignal} />

@@ -30,6 +30,8 @@ export interface WatchlistItem {
   reviewCount?: number;
   /** Optional cached expert score on stored 0-10 scale; displayed only as 5 stars (#3815). */
   expertScore10?: number;
+  /** Optional cached score origin so automated benchmarks are never mislabeled as expert scores (#4170). */
+  expertScoreOrigin?: 'external_expert' | 'automated_benchmark' | 'mixed';
 }
 
 const STORAGE_KEY = 'rate_price_watchlist_v1';
@@ -522,6 +524,10 @@ export function normalizeWatchlistItem(item: WatchlistItem): WatchlistItem {
   const rawExpertScore = safeRecord
     ? ownProp(safeRecord, 'expertScore10')
     : undefined;
+  const rawExpertScoreOrigin = safeRecord
+    ? (ownProp(safeRecord, 'expertScoreOrigin') ??
+      ownProp(safeRecord, 'expert_score_origin'))
+    : undefined;
 
   const cleanSlug = sanitizeWatchlistSlug(rawSlug);
   const cleanName = sanitizeWatchlistText(rawName, 300);
@@ -563,6 +569,12 @@ export function normalizeWatchlistItem(item: WatchlistItem): WatchlistItem {
   const safeBuyerRating = sanitizeWatchlistBuyerRating(rawBuyerRating);
   const safeReviewCount = sanitizeWatchlistReviewCount(rawReviewCount);
   const safeExpertScore = sanitizeWatchlistExpertScore10(rawExpertScore);
+  const safeExpertScoreOrigin =
+    rawExpertScoreOrigin === 'external_expert' ||
+    rawExpertScoreOrigin === 'automated_benchmark' ||
+    rawExpertScoreOrigin === 'mixed'
+      ? rawExpertScoreOrigin
+      : undefined;
   return {
     slug: cleanSlug,
     name: cleanName,
@@ -579,6 +591,9 @@ export function normalizeWatchlistItem(item: WatchlistItem): WatchlistItem {
     ...(safeReviewCount !== undefined ? { reviewCount: safeReviewCount } : {}),
     ...(safeExpertScore !== undefined
       ? { expertScore10: safeExpertScore }
+      : {}),
+    ...(safeExpertScoreOrigin !== undefined
+      ? { expertScoreOrigin: safeExpertScoreOrigin }
       : {}),
   };
 }

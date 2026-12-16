@@ -70,6 +70,8 @@ export interface ProductCardProps {
   readonly userScore: number | null;
   readonly reviewCount: number;
   readonly expertScore: number | null;
+  /** True when `expertScore` comes strictly from Rate's automated benchmark (DOS/Rate#4170). */
+  readonly isAutomatedBenchmark?: boolean;
   readonly radarSignal: RadarSignal;
   readonly minPrice: number;
   readonly maxPrice: number;
@@ -210,6 +212,7 @@ export default function ProductCard({
   userScore,
   reviewCount,
   expertScore,
+  isAutomatedBenchmark = false,
   radarSignal,
   minPrice,
   maxPrice,
@@ -457,6 +460,7 @@ export default function ProductCard({
             score10={safeExpertScore}
             size="sm"
             showEmptyStars
+            isAutomatedBenchmark={isAutomatedBenchmark === true}
           />
         </div>
 

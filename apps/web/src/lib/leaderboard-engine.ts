@@ -13,6 +13,10 @@ import { sanitizeCurrencyPriceValue } from './locale-format';
 import type { ItemCatalogRow } from './item-directory';
 import { canonicalVersusOrder } from './item-compare';
 import { displayedScore5, roundScore } from './rating-display';
+import {
+  readExpertScoreOrigin,
+  type ExpertScoreOrigin,
+} from './expert-citations';
 import type { CanonicalCategorySlug, MasterProduct } from './rate-api';
 import type { ProductSpecifications } from '@repo/shared-data';
 import {
@@ -87,6 +91,7 @@ export interface ScoredLeaderboardItem {
   /** The one rating (D3): the stored `rating_score`, unrounded. */
   userScore5: number;
   expertScore10: number | null;
+  expertScoreOrigin?: ExpertScoreOrigin | null;
   /** The composite: it only breaks ties between equal ratings (D3). */
   combinedScore5: number;
   activeScore5: number;
@@ -1035,6 +1040,8 @@ export function scoreMasterProductForLeaderboard(
     expertScore10 != null
       ? normalizeZero(roundScore(expertScore10 / 2, 2))
       : null;
+  const expertScoreOrigin: ExpertScoreOrigin | null =
+    expertScore10 != null ? readExpertScoreOrigin(safeItem) : null;
 
   // Only real criterion scores join the composite; a product without them
   // ranks on its user and expert scores alone (DOS/Rate#1143). Ranking reads
@@ -1154,6 +1161,7 @@ export function scoreMasterProductForLeaderboard(
     thumbnail,
     userScore5,
     expertScore10,
+    ...(expertScoreOrigin ? { expertScoreOrigin } : {}),
     combinedScore5: normalizeZero(combinedScore5),
     activeScore5: normalizeZero(activeScore5),
     activeScore10: normalizeZero(

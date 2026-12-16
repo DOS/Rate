@@ -28,6 +28,7 @@ function makeCatalogTranslator(
     'toolbar.mdColBrand': 'Brand',
     'toolbar.mdColUserRating': 'User rating',
     'toolbar.mdColExpertScore': 'Expert score',
+    'toolbar.mdColAutomatedBenchmarkScore': 'Automated benchmark score',
     'toolbar.mdColAuthenticReviews': 'Authentic reviews',
     'toolbar.mdColMinPrice': 'Min price (VND)',
     'toolbar.mdColPriceSignal': 'Price signal',

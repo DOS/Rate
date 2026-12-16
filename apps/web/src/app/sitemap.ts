@@ -366,6 +366,12 @@ const STATIC_PAGES: Array<{
   { path: '/developers', date: null, changeFrequency: 'weekly', priority: 0.8 },
   { path: '/rewards', date: null, changeFrequency: 'weekly', priority: 0.78 },
   { path: '/about-us', date: null, changeFrequency: 'monthly', priority: 0.7 },
+  {
+    path: '/methodology',
+    date: null,
+    changeFrequency: 'monthly',
+    priority: 0.7,
+  },
   { path: '/faq', date: null, changeFrequency: 'monthly', priority: 0.7 },
   {
     path: '/privacy-policy',

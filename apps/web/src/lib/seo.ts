@@ -1,4 +1,5 @@
 import { collapseRun } from './locale-format';
+import { isAutomatedBenchmarkSource } from './expert-citations';
 import { displayedScore5, expertScore10ToStars5 } from './rating-display';
 import {
   MAX_VALID_VND_PRICE,
@@ -1576,7 +1577,15 @@ export interface VerifiedReviewJsonLdNode {
 }
 
 export interface ExpertCitationJsonLdInput {
+  readonly sourceSlug?: string | null;
+  readonly source_slug?: string | null;
   readonly sourceName?: string | null;
+  readonly sourceDomain?: string | null;
+  readonly source_domain?: string | null;
+  readonly sourceKind?: string | null;
+  readonly source_kind?: string | null;
+  readonly sourceUrl?: string | null;
+  readonly source_url?: string | null;
   readonly normalizedScore5?: number | null;
   readonly normalizedScore10?: number | null;
   readonly testedVariantNote?: string | null;
@@ -1770,6 +1779,7 @@ export function buildExpertReviewJsonLdNodes(
       : 3;
   const cleanSummary = cleanJsonLdText(expertSummary, 500);
   const candidates: unknown[] = [];
+  let sawAutomatedBenchmarkCitation = false;
 
   if (safeIsArray(citations)) {
     let scanned = 0;
@@ -1777,6 +1787,10 @@ export function buildExpertReviewJsonLdNodes(
       scanned += 1;
       if (scanned > 100) return false;
       if (!isPlainRecord(citation)) return;
+      if (isAutomatedBenchmarkSource(citation)) {
+        sawAutomatedBenchmarkCitation = true;
+        return;
+      }
       const sourceName = cleanJsonLdText(ownProp(citation, 'sourceName'), 120);
       if (!sourceName) return;
 
@@ -1839,7 +1853,15 @@ export function buildExpertReviewJsonLdNodes(
     });
   }
 
-  if (candidates.length === 0 && cleanSummary) {
+  const AUTOMATED_BENCHMARK_SUMMARY_RE =
+    /\brate\s+(?:places|finance|appliance|display|real[\s-]+estate|retail|service)\s+benchmark\b|\brate\s+vps\s+telemetry\b/i;
+
+  if (
+    candidates.length === 0 &&
+    !sawAutomatedBenchmarkCitation &&
+    cleanSummary &&
+    !AUTOMATED_BENCHMARK_SUMMARY_RE.test(cleanSummary)
+  ) {
     const editorialRating = convertExpertScore10ToStrictStar5(expertRating10);
     if (editorialRating !== null) {
       appendItem(candidates, {

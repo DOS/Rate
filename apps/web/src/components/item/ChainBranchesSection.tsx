@@ -12,6 +12,7 @@ import type {
 import { IntentLink } from '@/components/elementary/IntentLink';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
+import { readExpertScoreOrigin } from '@/lib/expert-citations';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -218,6 +219,7 @@ function sanitizeChainBranchSummary(
     null;
   const phone =
     sanitizeInlineText(readSafeOwnProp(raw, 'phone'), 64, true) || null;
+  const expertScoreOrigin = readExpertScoreOrigin(raw);
 
   return {
     item_id: itemId,
@@ -245,6 +247,7 @@ function sanitizeChainBranchSummary(
       0,
       MAX_COUNT
     ),
+    ...(expertScoreOrigin ? { expert_score_origin: expertScoreOrigin } : {}),
     address,
     province_code: sanitizeLocationCode(readSafeOwnProp(raw, 'province_code')),
     district_code: sanitizeLocationCode(readSafeOwnProp(raw, 'district_code')),
@@ -920,7 +923,21 @@ export default function ChainBranchesSection({
                   {t('chainBranchesSortReviews')}
                 </option>
                 <option value="expert_desc">
-                  {t('chainBranchesSortExpert')}
+                  {data.branches.some(
+                    (b) =>
+                      resolveCompareExpertRating10({
+                        expert_rating: b.expert_rating,
+                      }) != null
+                  ) &&
+                  data.branches.every(
+                    (b) =>
+                      resolveCompareExpertRating10({
+                        expert_rating: b.expert_rating,
+                      }) == null ||
+                      b.expert_score_origin === 'automated_benchmark'
+                  )
+                    ? t('chainBranchesSortAutomatedBenchmark')
+                    : t('chainBranchesSortExpert')}
                 </option>
                 <option value="name_asc">{t('chainBranchesSortName')}</option>
               </Select>
@@ -1235,6 +1252,10 @@ export default function ChainBranchesSection({
                             <ExpertStarRating
                               score10={expertScore10}
                               size="sm"
+                              isAutomatedBenchmark={
+                                branch.expert_score_origin ===
+                                'automated_benchmark'
+                              }
                             />
                           )}
                         </div>

@@ -63,10 +63,14 @@ import {
 import { displayedScore5 } from '@/lib/rating-display';
 import { extractMerchantLogoUrl } from './merchant-logo';
 import {
+  EXPERT_CITATION_ORIGIN_SELECT,
   EXPERT_CITATION_PUBLIC_SELECT,
   isExpertCitationsMissingSchemaError,
   normalizeExpertCitationRows,
+  readExpertScoreOrigin,
+  resolveExpertScoreOrigin,
   type ExpertCitationItem,
+  type ExpertScoreOrigin,
 } from '@/lib/expert-citations';
 import {
   brandHasForeignBranchLabel,
@@ -998,9 +1002,10 @@ export async function getMasterProducts(
       );
       if (!rpcErr && safeIsArray(rpcRows)) {
         const categorySlugById = await categorySlugMapRead;
-        return denseArrayValues<MasterProduct>(rpcRows).map((r) =>
+        const normalized = denseArrayValues<MasterProduct>(rpcRows).map((r) =>
           normalizeMasterProductRow(r, categoryHint, categorySlugById)
         );
+        return attachMasterProductsExpertScoreOrigins(normalized);
       }
       rpcFailureError = rpcErr;
     } else {
@@ -1192,7 +1197,9 @@ export async function getMasterProducts(
           sort === 'default' && normalized.length > 1
             ? rankModelCandidates(cleanSearch, normalized)
             : normalized;
-        return ordered.slice(boundedOffset, boundedOffset + boundedLimit);
+        return attachMasterProductsExpertScoreOrigins(
+          ordered.slice(boundedOffset, boundedOffset + boundedLimit)
+        );
       }
       rpcFailureError = variantRpcFailed;
     }
@@ -1453,9 +1460,10 @@ export async function getMasterProducts(
     : items.slice(0, boundedLimit);
 
   const categorySlugById = await getCategorySlugMap();
-  return items.map((r) =>
+  const normalized = items.map((r) =>
     normalizeMasterProductRow(r, categoryHint, categorySlugById)
   );
+  return attachMasterProductsExpertScoreOrigins(normalized);
 }
 
 /**
@@ -1563,11 +1571,13 @@ export async function getMasterProductBySlug(
   if (!data) {
     return null;
   }
-  return normalizeMasterProductRow(
+  const normalized = normalizeMasterProductRow(
     data as MasterProduct,
     null,
     await getCategorySlugMap()
   );
+  const [enriched] = await attachMasterProductsExpertScoreOrigins([normalized]);
+  return enriched ?? normalized;
 }
 
 /** A published master of the same model, for the product page's variant links. */
@@ -3550,8 +3560,10 @@ export async function compareMasterProducts(
     return [];
   }
   const categorySlugById = await getCategorySlugMap();
-  const rows = (data as MasterProduct[]).map((row) =>
-    normalizeMasterProductRow(row, null, categorySlugById)
+  const rows = await attachMasterProductsExpertScoreOrigins(
+    (data as MasterProduct[]).map((row) =>
+      normalizeMasterProductRow(row, null, categorySlugById)
+    )
   );
   const bySlug = new Map(rows.map((r) => [r.slug, r]));
   const ordered = uniqueSlugs
@@ -6676,12 +6688,17 @@ export async function inspectProductOrShopUrl(
         );
       }
 
-      const masterProduct = masterData
+      const normalizedMaster = masterData
         ? normalizeMasterProductRow(
             masterData as MasterProduct,
             null,
             await getCategorySlugMap()
           )
+        : null;
+      const masterProduct = normalizedMaster
+        ? ((
+            await attachMasterProductsExpertScoreOrigins([normalizedMaster])
+          )[0] ?? normalizedMaster)
         : null;
       if (masterProduct) {
         const [offers, reviews, merchantsList] = await Promise.all([
@@ -8270,6 +8287,274 @@ export async function getMasterProductExpertCitations(params: {
   }
 
   return normalizeExpertCitationRows(Array.isArray(data) ? data : []);
+}
+
+const EXPERT_ORIGIN_BATCH_CHUNK_SIZE = 100;
+
+function mergeExpertScoreOrigins(
+  first: ExpertScoreOrigin | null | undefined,
+  second: ExpertScoreOrigin | null | undefined
+): ExpertScoreOrigin | null {
+  if (!first) return second ?? null;
+  if (!second) return first;
+  return first === second ? first : 'mixed';
+}
+
+/**
+ * Batch-resolves `ExpertScoreOrigin` (`'external_expert' | 'automated_benchmark' | 'mixed'`)
+ * across sets of `item_id` and/or `master_product_id` UUIDs without N+1 queries.
+ * Fails soft to empty maps when Supabase env is unset or citation tables are unavailable.
+ */
+export async function resolveExpertScoreOriginsBatch(params: {
+  itemIds?: readonly (string | null | undefined)[];
+  masterProductIds?: readonly (string | null | undefined)[];
+}): Promise<{
+  byItemId: Map<string, ExpertScoreOrigin>;
+  byMasterProductId: Map<string, ExpertScoreOrigin>;
+}> {
+  const byItemId = new Map<string, ExpertScoreOrigin>();
+  const byMasterProductId = new Map<string, ExpertScoreOrigin>();
+  if (!isPlainRecord(params)) {
+    return { byItemId, byMasterProductId };
+  }
+  if (!process.env.NEXT_PUBLIC_SUPABASE_URL && !process.env.SUPABASE_URL) {
+    return { byItemId, byMasterProductId };
+  }
+
+  const rawItemIds = safeGetOwn(params, 'itemIds');
+  const rawMasterIds = safeGetOwn(params, 'masterProductIds');
+  const uniqueItemIds = Array.from(
+    new Set(
+      (safeIsArray(rawItemIds) ? denseArrayValues(rawItemIds) : [])
+        .map((id) => sanitizeExpertCitationUuid(id))
+        .filter(Boolean)
+    )
+  );
+  const uniqueMasterIds = Array.from(
+    new Set(
+      (safeIsArray(rawMasterIds) ? denseArrayValues(rawMasterIds) : [])
+        .map((id) => sanitizeExpertCitationUuid(id))
+        .filter(Boolean)
+    )
+  );
+
+  if (uniqueItemIds.length === 0 && uniqueMasterIds.length === 0) {
+    return { byItemId, byMasterProductId };
+  }
+
+  const itemRowsByKey = new Map<string, unknown[]>();
+  const masterRowsByKey = new Map<string, unknown[]>();
+
+  const collectRows = (rows: unknown) => {
+    if (!safeIsArray(rows)) return;
+    for (const raw of denseArrayValues(rows)) {
+      if (!isPlainRecord(raw)) continue;
+      const itemId = sanitizeExpertCitationUuid(safeGetOwn(raw, 'item_id'));
+      const masterId = sanitizeExpertCitationUuid(
+        safeGetOwn(raw, 'master_product_id')
+      );
+      if (itemId) {
+        let bucket = itemRowsByKey.get(itemId);
+        if (!bucket) {
+          bucket = [];
+          itemRowsByKey.set(itemId, bucket);
+        }
+        bucket.push(raw);
+      }
+      if (masterId) {
+        let bucket = masterRowsByKey.get(masterId);
+        if (!bucket) {
+          bucket = [];
+          masterRowsByKey.set(masterId, bucket);
+        }
+        bucket.push(raw);
+      }
+    }
+  };
+
+  const MAX_ORIGIN_PAGES = 25;
+
+  const queryColumnChunks = async (
+    column: 'item_id' | 'master_product_id',
+    ids: readonly string[]
+  ) => {
+    const tasks: Promise<void>[] = [];
+    for (let i = 0; i < ids.length; i += EXPERT_ORIGIN_BATCH_CHUNK_SIZE) {
+      const chunk = ids.slice(i, i + EXPERT_ORIGIN_BATCH_CHUNK_SIZE);
+      const pageSize = Math.max(200, chunk.length * 8);
+      tasks.push(
+        (async () => {
+          for (let page = 0; page < MAX_ORIGIN_PAGES; page += 1) {
+            let baseQuery: {
+              order?: (
+                col: string,
+                opts: { ascending: boolean }
+              ) => {
+                range?: (
+                  from: number,
+                  to: number
+                ) => PromiseLike<{
+                  data: unknown;
+                  error: { code?: string; message?: string } | null;
+                }>;
+                limit: (n: number) => PromiseLike<{
+                  data: unknown;
+                  error: { code?: string; message?: string } | null;
+                }>;
+              };
+              limit: (n: number) => PromiseLike<{
+                data: unknown;
+                error: { code?: string; message?: string } | null;
+              }>;
+            };
+            try {
+              baseQuery = untypedRate()
+                .from('expert_citations')
+                .select(EXPERT_CITATION_ORIGIN_SELECT)
+                .eq('status', 'published')
+                .in(column, chunk);
+            } catch (err) {
+              if (err instanceof TypeError) {
+                return;
+              }
+              throw err;
+            }
+
+            const ordered =
+              typeof baseQuery.order === 'function'
+                ? baseQuery.order('id', { ascending: true })
+                : null;
+            const supportsRange =
+              ordered !== null && typeof ordered.range === 'function';
+            const offset = page * pageSize;
+            const { data, error } = supportsRange
+              ? await ordered!.range!(offset, offset + pageSize - 1)
+              : await (ordered ?? baseQuery).limit(pageSize);
+
+            if (error) {
+              if (isExpertCitationsMissingSchemaError(error)) {
+                return;
+              }
+              log.error('expert citation provenance batch lookup failed', {
+                column,
+                code: error.code,
+                message: error.message,
+              });
+              throw new RateDataUnavailableError(
+                'expert citation provenance',
+                error
+              );
+            }
+
+            collectRows(data);
+            if (
+              !supportsRange ||
+              !safeIsArray(data) ||
+              data.length < pageSize
+            ) {
+              break;
+            }
+          }
+        })()
+      );
+    }
+    await Promise.all(tasks);
+  };
+
+  await Promise.all([
+    uniqueItemIds.length > 0
+      ? queryColumnChunks('item_id', uniqueItemIds)
+      : Promise.resolve(),
+    uniqueMasterIds.length > 0
+      ? queryColumnChunks('master_product_id', uniqueMasterIds)
+      : Promise.resolve(),
+  ]);
+
+  for (const [itemId, rows] of itemRowsByKey.entries()) {
+    const origin = resolveExpertScoreOrigin(rows);
+    if (origin) byItemId.set(itemId, origin);
+  }
+  for (const [masterId, rows] of masterRowsByKey.entries()) {
+    const origin = resolveExpertScoreOrigin(rows);
+    if (origin) byMasterProductId.set(masterId, origin);
+  }
+
+  return { byItemId, byMasterProductId };
+}
+
+/**
+ * Attaches `expert_score_origin` to normalized `MasterProduct` rows that carry a
+ * positive `expert_rating`, resolving by `item_id` first (matching sibling-variant
+ * score rollups in `rate.apply_expert_score_for_target`) and falling back to
+ * `master_product_id` (`row.id`) when `item_id` is absent or unmatched.
+ */
+export async function attachMasterProductsExpertScoreOrigins<
+  T extends MasterProduct,
+>(products: readonly T[]): Promise<T[]> {
+  if (!safeIsArray(products) || products.length === 0) {
+    return products as T[];
+  }
+
+  const candidateIndices: number[] = [];
+  const itemIdsToQuery: string[] = [];
+  const masterIdsToQuery: string[] = [];
+
+  for (let i = 0; i < products.length; i += 1) {
+    const row = products[i];
+    if (!isPlainRecord(row)) continue;
+    if (readExpertScoreOrigin(row) !== null) continue;
+    const rawRating = safeGetOwn(row, 'expert_rating');
+    const numRating =
+      typeof rawRating === 'number'
+        ? rawRating
+        : typeof rawRating === 'string'
+          ? Number(rawRating)
+          : 0;
+    if (!Number.isFinite(numRating) || numRating <= 0) continue;
+
+    const cleanItemId = sanitizeExpertCitationUuid(safeGetOwn(row, 'item_id'));
+    const cleanMasterId = sanitizeExpertCitationUuid(safeGetOwn(row, 'id'));
+    if (!cleanItemId && !cleanMasterId) continue;
+
+    candidateIndices.push(i);
+    if (cleanItemId) {
+      itemIdsToQuery.push(cleanItemId);
+    }
+    if (cleanMasterId) {
+      masterIdsToQuery.push(cleanMasterId);
+    }
+  }
+
+  if (candidateIndices.length === 0) {
+    return products as T[];
+  }
+
+  const batch = await resolveExpertScoreOriginsBatch({
+    itemIds: itemIdsToQuery,
+    masterProductIds: masterIdsToQuery,
+  });
+
+  let mutated = false;
+  const out = products.slice();
+  for (const idx of candidateIndices) {
+    const row = products[idx];
+    if (!isPlainRecord(row)) continue;
+    const cleanItemId = sanitizeExpertCitationUuid(safeGetOwn(row, 'item_id'));
+    const cleanMasterId = sanitizeExpertCitationUuid(safeGetOwn(row, 'id'));
+    const fromItem = cleanItemId ? batch.byItemId.get(cleanItemId) : null;
+    const fromMaster = cleanMasterId
+      ? batch.byMasterProductId.get(cleanMasterId)
+      : null;
+    const resolved = mergeExpertScoreOrigins(fromItem, fromMaster);
+    if (!resolved) continue;
+    const copy = cloneSafePlainRecord(row);
+    if (!copy) continue;
+    setOwnProperty(copy, 'expert_score_origin', resolved);
+    out[idx] = copy as T;
+    mutated = true;
+  }
+
+  return mutated ? out : (products as T[]);
 }
 
 export type { PlacePhotoItem, PlacePhotosSummary } from './place-photo-urls';

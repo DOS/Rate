@@ -13,6 +13,7 @@ import LazyWatchlistWorkspace from '@/components/watchlist/LazyWatchlistWorkspac
 import ClientMessages from '@/components/providers/ClientMessages';
 import { CatalogUiIcon } from '@/components/elementary/CatalogUiIcon';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
+import { isRecordAutomatedBenchmarkOnly } from '@/lib/expert-citations';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import StarRating from '@/components/elementary/StarRating';
 import ThumbImage from '@/components/elementary/ThumbImage';
@@ -397,6 +398,7 @@ export default async function WatchlistPage({
                       score10={quickRatings.expertScore10}
                       size="sm"
                       showEmptyStars
+                      isAutomatedBenchmark={isRecordAutomatedBenchmarkOnly(p)}
                     />
                   </div>
                   <Button

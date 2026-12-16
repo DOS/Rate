@@ -112,10 +112,14 @@ import {
   roundScore,
 } from '@/lib/rating-display';
 import {
+  AUTOMATED_BENCHMARK_METHODOLOGY_PATH,
   formatCitationMonthYear,
+  isAutomatedBenchmarkSource,
+  resolveExpertScoreOrigin,
   sanitizeCitationUrl,
   type ExpertCitationItem,
 } from '@/lib/expert-citations';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import {
   deleteOwnRecordKey,
   getOwnRecordValue,
@@ -390,6 +394,8 @@ export interface JReviewsSectionProps {
   expertRating: number | null;
   expertReviewSummary?: string | null;
   expertCitations?: readonly ExpertCitationItem[];
+  /** True when the score comes strictly from Rate's automated benchmark (DOS/Rate#4170). */
+  isAutomatedBenchmarkOnly?: boolean;
   authenticReviewCount: number;
   ignoredReviewCount: number;
   reviews: ReviewItem[];
@@ -971,6 +977,7 @@ export default function JReviewsSection({
   expertRating,
   expertReviewSummary,
   expertCitations = [],
+  isAutomatedBenchmarkOnly,
   authenticReviewCount,
   ignoredReviewCount,
   reviews: initialReviews,
@@ -1181,6 +1188,14 @@ export default function JReviewsSection({
     }
     return out;
   }, [expertCitations]);
+  const effectiveAutomatedBenchmarkOnly =
+    isAutomatedBenchmarkOnly === true ||
+    resolveExpertScoreOrigin(safeExpertCitations) === 'automated_benchmark';
+  const expertHeadingLabel = t(
+    effectiveAutomatedBenchmarkOnly
+      ? 'automatedBenchmarkScoreTitle'
+      : 'expertLabScoreTitle'
+  );
 
   // 5-Criteria Write Review Form State
   const v2Enabled = isReviewFormV2Enabled() || Boolean(useReviewFormV2);
@@ -3128,7 +3143,7 @@ export default function JReviewsSection({
                   >
                     <div className="rate-rehub-col-head is-expert">
                       <span className="rate-rehub-col-title">
-                        {t('expertLabScoreTitle')}
+                        {expertHeadingLabel}
                       </span>
                       {/* The expert score is stored 0-10 and kept 0-5 here, so it
                           prints as stars like the buyer rating, never as x/10. */}
@@ -3159,7 +3174,7 @@ export default function JReviewsSection({
                     {safeExpertCitations.length > 0 && (
                       <details className="rate-rv-sources">
                         <summary>
-                          <span>{t('expertLabScoreTitle')}</span>
+                          <span>{expertHeadingLabel}</span>
                           <span data-testid="expert-sources-count-badge">
                             {t('expertSourcesCountBadge', {
                               count: safeExpertCitations.length,
@@ -3174,6 +3189,8 @@ export default function JReviewsSection({
                             const monthYear = formatCitationMonthYear(
                               citation.publishedAt
                             );
+                            const isCitationAutomated =
+                              isAutomatedBenchmarkSource(citation);
                             return (
                               <li
                                 key={citation.id}
@@ -3183,6 +3200,12 @@ export default function JReviewsSection({
                                 <span className="truncate font-semibold">
                                   {citation.sourceName}
                                 </span>
+                                {!effectiveAutomatedBenchmarkOnly &&
+                                  isCitationAutomated && (
+                                    <span className="text-[11px] font-medium text-fg-secondary">
+                                      ({t('automatedBenchmarkBadge')})
+                                    </span>
+                                  )}
                                 {monthYear && (
                                   <span className="text-fg-secondary">
                                     {monthYear}
@@ -3196,17 +3219,29 @@ export default function JReviewsSection({
                                   tone="expert"
                                   className="rate-stars-expert"
                                 />
-                                <a
-                                  data-slot="link"
-                                  href={citation.sourceUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  aria-label={`${t('expertSourceLinkLabel')} - ${citation.sourceName}`}
-                                  className="font-medium text-ink-primary no-underline hover:underline"
-                                >
-                                  {t('expertSourceLinkLabel')}
-                                  <span aria-hidden="true"> ↗</span>
-                                </a>
+                                {isCitationAutomated ? (
+                                  <IntentLink
+                                    href={AUTOMATED_BENCHMARK_METHODOLOGY_PATH}
+                                    aria-label={`${t('automatedBenchmarkMethodologyLinkLabel')} - ${citation.sourceName}`}
+                                    className="font-medium text-ink-primary no-underline hover:underline"
+                                  >
+                                    {t(
+                                      'automatedBenchmarkMethodologyLinkLabel'
+                                    )}
+                                  </IntentLink>
+                                ) : (
+                                  <a
+                                    data-slot="link"
+                                    href={citation.sourceUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    aria-label={`${t('expertSourceLinkLabel')} - ${citation.sourceName}`}
+                                    className="font-medium text-ink-primary no-underline hover:underline"
+                                  >
+                                    {t('expertSourceLinkLabel')}
+                                    <span aria-hidden="true"> ↗</span>
+                                  </a>
+                                )}
                               </li>
                             );
                           })}
@@ -3261,9 +3296,17 @@ export default function JReviewsSection({
             </div>
             <p
               className="rate-rv-blend"
-              title={t(blendNoteKey(liveScores.blendMode))}
+              title={t(
+                blendNoteKey(liveScores.blendMode, {
+                  isAutomatedBenchmark: effectiveAutomatedBenchmarkOnly,
+                })
+              )}
             >
-              {t(blendNoteKey(liveScores.blendMode))}
+              {t(
+                blendNoteKey(liveScores.blendMode, {
+                  isAutomatedBenchmark: effectiveAutomatedBenchmarkOnly,
+                })
+              )}
             </p>
           </div>
         </section>

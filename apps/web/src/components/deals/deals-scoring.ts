@@ -1,3 +1,7 @@
+import {
+  readExpertScoreOrigin,
+  type ExpertScoreOrigin,
+} from '@/lib/expert-citations';
 import type { MasterProduct } from '@repo/shared-data';
 import type { DealsPersonaKey } from '@/lib/deals-url';
 import type {
@@ -82,6 +86,7 @@ export type ScoredDealRow = {
   thumbnail: string;
   userScore5: number;
   expertScore10: number | null;
+  expertScoreOrigin?: ExpertScoreOrigin | null;
   combinedScore5: number;
   activeScore5: number;
   activeScore10: number;
@@ -891,6 +896,8 @@ export function scoreDealRow(item: MasterProduct): ScoredDealRow {
     expertScore10 != null
       ? normalizeZero(roundScore(expertScore10 / 2, 2))
       : null;
+  const expertScoreOrigin: ExpertScoreOrigin | null =
+    expertScore10 != null ? readExpertScoreOrigin(safeRecord) : null;
 
   const criteria = computeDealCriteriaScores(
     safeRecord,
@@ -987,6 +994,7 @@ export function scoreDealRow(item: MasterProduct): ScoredDealRow {
     thumbnail,
     userScore5,
     expertScore10,
+    ...(expertScoreOrigin ? { expertScoreOrigin } : {}),
     combinedScore5: normalizeZero(combinedScore5),
     activeScore5: normalizeZero(activeScore5),
     activeScore10: normalizeZero(

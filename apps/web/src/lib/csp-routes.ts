@@ -24,6 +24,7 @@ export const CACHED_STATIC_PAGE_SEGMENTS: readonly string[] = [
   'faq',
   'leaderboard',
   'merchants',
+  'methodology',
   'privacy',
   'privacy-policy',
   'requests',

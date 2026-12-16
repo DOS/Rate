@@ -885,17 +885,22 @@ async function main() {
   assert.ok(!pageSrc.includes('weightedResult.'));
   // The overall stars of a model with no buyer rating carry their source
   // label in the header, the banner, the note and the exports (#1663).
+  const normalizedPageSrc = pageSrc.replace(/\s+/g, ' ');
   for (const wired of [
-    'expertSourceBadge(overallResult.sourceA, scoreA.name',
-    'expertSourceBadge(overallResult.sourceB, scoreB.name',
-    'sourceSuffix(overallResult.sourceA)',
-    'sourceSuffix(overallResult.sourceB)',
+    'expertSourceBadge( overallResult.sourceA, scoreA.name',
+    'expertSourceBadge( overallResult.sourceB, scoreB.name',
+    'sourceSuffix(overallResult.sourceA',
+    'sourceSuffix(overallResult.sourceB',
     'overallScoreSource: overallResult.sourceA',
     'overallScoreSource: overallResult.sourceB',
     "expertSourceTag: t('overallSourceExpertBadge')",
     "t('versusVerdictExpertSource'",
+    "t('versusVerdictAutomatedBenchmarkSource'",
   ]) {
-    assert.ok(pageSrc.includes(wired), `the versus page runs ${wired}`);
+    assert.ok(
+      pageSrc.includes(wired) || normalizedPageSrc.includes(wired),
+      `the versus page runs ${wired}`
+    );
   }
   // The preset lead never stands in for the overall result: it is read only
   // for its own line, its CSV row and its JSON field.

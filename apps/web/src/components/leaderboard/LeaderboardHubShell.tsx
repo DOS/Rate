@@ -478,6 +478,9 @@ const HubCategoryCard = memo(function HubCategoryCard({
                     size="sm"
                     variant="single"
                     compactLabel
+                    isAutomatedBenchmark={
+                      item.expertScoreOrigin === 'automated_benchmark'
+                    }
                   />
                 )}
               </div>

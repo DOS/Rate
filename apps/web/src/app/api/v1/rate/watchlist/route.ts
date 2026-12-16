@@ -560,6 +560,10 @@ export async function GET(request: NextRequest) {
           ),
           platform_count: offerPlatforms.length,
           offer_platforms: offerPlatforms,
+          expert_rating: master.expert_rating ?? null,
+          ...(master.expert_score_origin
+            ? { expert_score_origin: master.expert_score_origin }
+            : {}),
           best_offer: bestOffer,
           deal_radar: radarExportFields(radarSignal),
           radar_signal: radarSignal,

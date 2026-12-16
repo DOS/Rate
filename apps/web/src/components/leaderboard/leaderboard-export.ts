@@ -32,6 +32,11 @@ import {
   formatExpertStarsText,
   formatScoreFixed,
 } from '@/lib/rating-display';
+import {
+  isRecordAutomatedBenchmarkOnly,
+  readExpertScoreOrigin,
+  type ExpertScoreOrigin,
+} from '@/lib/expert-citations';
 
 const LEADERBOARD_CONTROL_CHARS_RE = /\p{Cc}+/gu;
 const LEGACY_SCORE_CRITERIA = [
@@ -49,9 +54,34 @@ export interface LeaderboardExportEntry {
   readonly categorySlug: CanonicalCategorySlug;
   readonly userScore5: number;
   readonly expertScore10: number | null;
+  readonly expertScoreOrigin?: ExpertScoreOrigin | null;
   readonly activeScore5: number;
   readonly criteria: LeaderboardCriteriaBreakdown;
   readonly categoryCriteria?: CategoryCriteriaBreakdown;
+}
+
+function areAllExpertEntriesAutomatedBenchmark(
+  entries: ReadonlyArray<
+    Pick<
+      LeaderboardExportEntry,
+      'product' | 'expertScore10' | 'expertScoreOrigin'
+    >
+  >
+): boolean {
+  const expertScored = entries.filter(
+    (entry) =>
+      typeof entry.expertScore10 === 'number' &&
+      Number.isFinite(entry.expertScore10) &&
+      entry.expertScore10 > 0
+  );
+  return (
+    expertScored.length > 0 &&
+    expertScored.every(
+      (entry) =>
+        entry.expertScoreOrigin === 'automated_benchmark' ||
+        isRecordAutomatedBenchmarkOnly(entry.product)
+    )
+  );
 }
 
 function sanitizeExportPriceVnd(
@@ -160,7 +190,8 @@ export function resolveLeaderboardExportCurrencyMode(
 }
 
 export function buildLeaderboardMarkdownHeaders(
-  currencyMode: LeaderboardExportCurrencyMode = 'VND'
+  currencyMode: LeaderboardExportCurrencyMode = 'VND',
+  options?: { readonly isAutomatedBenchmarkOnly?: boolean }
 ): string[] {
   return [
     'Rank',
@@ -168,7 +199,9 @@ export function buildLeaderboardMarkdownHeaders(
     'Brand',
     'Active Score (/5.0)',
     'User Rating (/5.0)',
-    'Expert Score (/5.0)',
+    options?.isAutomatedBenchmarkOnly
+      ? 'Automated Benchmark Score (/5.0)'
+      : 'Expert Score (/5.0)',
     currencyMode === 'PCT'
       ? 'Reference Price (PCT)'
       : currencyMode === 'MIXED'
@@ -180,7 +213,8 @@ export function buildLeaderboardMarkdownHeaders(
 
 export function buildLeaderboardCsvHeaders(
   criteria: readonly RatingCriterion[],
-  currencyMode: LeaderboardExportCurrencyMode = 'VND'
+  currencyMode: LeaderboardExportCurrencyMode = 'VND',
+  options?: { readonly isAutomatedBenchmarkOnly?: boolean }
 ): string[] {
   const minPriceHeader =
     currencyMode === 'PCT'
@@ -196,7 +230,9 @@ export function buildLeaderboardCsvHeaders(
     'Category',
     'ActiveScore5',
     'UserScore5',
-    'ExpertScore5',
+    options?.isAutomatedBenchmarkOnly
+      ? 'AutomatedBenchmarkScore5'
+      : 'ExpertScore5',
     ...criteria.map((criterion) => `${criterion.key}5`),
     minPriceHeader,
     ...RADAR_CSV_HEADERS,
@@ -310,6 +346,7 @@ export function buildLeaderboardJsonItem(
     | 'activeScore5'
     | 'userScore5'
     | 'expertScore10'
+    | 'expertScoreOrigin'
     | 'criteria'
     | 'categoryCriteria'
   >,
@@ -335,6 +372,11 @@ export function buildLeaderboardJsonItem(
     ratingScore5:
       entry.userScore5 > 0 ? displayedScore5(entry.userScore5) : null,
     expertScore10: entry.expertScore10,
+    ...(entry.expertScoreOrigin
+      ? { expertScoreOrigin: entry.expertScoreOrigin }
+      : readExpertScoreOrigin(entry.product)
+        ? { expertScoreOrigin: readExpertScoreOrigin(entry.product)! }
+        : {}),
     criteria: entry.criteria,
     ...(entry.categoryCriteria
       ? { categoryCriteria: entry.categoryCriteria }
@@ -365,7 +407,10 @@ export function buildLeaderboardMarkdownDocument(params: {
     locale,
   } = params;
   const headers = buildLeaderboardMarkdownHeaders(
-    resolveLeaderboardExportCurrencyMode(entries, activeCategory)
+    resolveLeaderboardExportCurrencyMode(entries, activeCategory),
+    {
+      isAutomatedBenchmarkOnly: areAllExpertEntriesAutomatedBenchmark(entries),
+    }
   );
   const sep = headers.map(() => '---');
   const rows = entries.map((entry, idx) =>
@@ -404,7 +449,10 @@ export function buildLeaderboardCsvContent(params: {
   const escapeCsv = escapeCsvCell;
   const headers = buildLeaderboardCsvHeaders(
     activeCategoryCriteria,
-    resolveLeaderboardExportCurrencyMode(entries, activeCategory)
+    resolveLeaderboardExportCurrencyMode(entries, activeCategory),
+    {
+      isAutomatedBenchmarkOnly: areAllExpertEntriesAutomatedBenchmark(entries),
+    }
   );
   const rows = entries.map((entry, idx) =>
     buildLeaderboardCsvRow(

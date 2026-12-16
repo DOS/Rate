@@ -18,6 +18,9 @@ const RELATION_CODES = Object.freeze([
 
 type RelationTypeCode = (typeof RELATION_CODES)[number];
 
+type RelationExpertScoreOrigin =
+  'external_expert' | 'automated_benchmark' | 'mixed';
+
 interface RelationLocalizedLabel {
   readonly vi: string;
   readonly en: string;
@@ -45,6 +48,7 @@ interface RelatedItemTargetSummary {
   readonly entity_type: string | null;
   readonly thumbnail: string | null;
   readonly expert_rating: number | null;
+  readonly expert_score_origin?: RelationExpertScoreOrigin | null;
   readonly user_rating_weighted: number | null;
   readonly rating_score: number | null;
   readonly authentic_review_count: number;
@@ -94,6 +98,7 @@ interface ReverseItemRelationStats {
   readonly item_count: number;
   readonly relation_count: number;
   readonly avg_expert_rating: number | null;
+  readonly expert_score_origin?: RelationExpertScoreOrigin | null;
   readonly avg_user_rating: number | null;
   readonly total_authentic_reviews: number;
 }
@@ -110,6 +115,7 @@ interface CategoryRelationFacetTarget {
   readonly name: string;
   readonly category_slug: string | null;
   readonly expert_rating: number | null;
+  readonly expert_score_origin?: RelationExpertScoreOrigin | null;
   readonly rating_score: number | null;
   readonly count: number;
 }
@@ -147,6 +153,7 @@ interface ChainBranchSummary {
   readonly authentic_review_count: number;
   readonly expert_rating: number | null;
   readonly expert_source_count: number;
+  readonly expert_score_origin?: RelationExpertScoreOrigin | null;
   readonly address: string | null;
   readonly province_code: string | null;
   readonly district_code: string | null;

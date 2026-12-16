@@ -10,6 +10,7 @@ import {
 import { EMPTY_RADAR_SIGNAL, radarExportFields } from '@/lib/deal-radar';
 import type { MerchantOffer } from '@/lib/rate-api';
 import { isNonRetailCategoryOrEntity } from '@/lib/rate-domain';
+import { readExpertScoreOrigin } from '@/lib/expert-citations';
 import { getCategoryFilterSchema } from '@/lib/category-filters';
 import {
   categoryCriteriaForSlug,
@@ -464,6 +465,8 @@ export async function GET(req: NextRequest) {
           Number.isFinite(r.expertScore10)
             ? normalizeZero(r.expertScore10)
             : r.expertScore10,
+        expert_score_origin:
+          r.expertScoreOrigin ?? readExpertScoreOrigin(r.product),
         authentic_review_count: normalizeZero(r.authenticReviewCount),
         filtered_noise_review_count: normalizeZero(r.filteredNoiseReviewCount),
         criteria_scores: r.criteria,

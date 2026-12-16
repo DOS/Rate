@@ -2077,11 +2077,15 @@ function main() {
   );
   assert.match(
     detailPageSrc,
-    /buildExpertReviewJsonLdNodes\(\s*expertCitations,\s*product\.expert_review_summary,\s*expertRating10,\s*3\s*\)/
+    /const\s+expertJsonLdSummaryFallback\s*=\s*externalExpertCitations\.length\s*>\s*0\s*\|\|\s*expertScoreOrigin\s*===\s*'external_expert'/
   );
   assert.match(
     detailPageSrc,
-    /buildExpertAggregateRatingJsonLd\(\s*expertRating10,\s*expertJsonLdReviewCount\s*\)/
+    /buildExpertReviewJsonLdNodes\(\s*externalExpertCitations,\s*expertJsonLdSummaryFallback,\s*externalExpertRating10,\s*3\s*\)/
+  );
+  assert.match(
+    detailPageSrc,
+    /buildExpertAggregateRatingJsonLd\(\s*externalExpertRating10,\s*expertJsonLdReviewCount\s*\)/
   );
   assert.match(
     detailPageSrc,

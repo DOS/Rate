@@ -659,6 +659,9 @@ export default function ShoppingIntentPanel({
       ...(match.expertStars5 !== null
         ? { expertScore10: Math.round(match.expertStars5 * 2 * 100) / 100 }
         : {}),
+      ...(match.expertScoreOrigin
+        ? { expertScoreOrigin: match.expertScoreOrigin }
+        : {}),
     });
     const persistedWatchlist = getWatchlist();
     const didPersist = persistedWatchlist.some(
@@ -1222,6 +1225,9 @@ export default function ShoppingIntentPanel({
                         }
                         size="sm"
                         showEmptyStars
+                        isAutomatedBenchmark={
+                          match.expertScoreOrigin === 'automated_benchmark'
+                        }
                       />
                     </div>
 

@@ -20,6 +20,7 @@ import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { TableContainer } from '@/components/ui/table';
 import { buildWatchlistComboHref } from '@/lib/combo-cart-links';
+import { isRecordAutomatedBenchmarkOnly } from '@/lib/expert-citations';
 import {
   resolveCompareBatteryMah,
   resolveCompareMemoryScore,
@@ -1985,6 +1986,9 @@ export default function CompareHubSsrFacade({
                                     size="sm"
                                     variant="single"
                                     compactLabel
+                                    isAutomatedBenchmark={isRecordAutomatedBenchmarkOnly(
+                                      p
+                                    )}
                                   />
                                 )}
                               </div>
@@ -2102,41 +2106,67 @@ export default function CompareHubSsrFacade({
                   </tr>
 
                   {/* Expert Rating Row (5-star scale, strictly after User Rating) */}
-                  <tr>
-                    <td className={`${tdLabelCls} font-medium`}>
-                      {t('rowExpertRating')}
-                    </td>
-                    {products.map((p) => {
-                      const exp5 = resolveExpertRating5Shown(p);
-                      const isWinner =
-                        bestExpertRating !== null &&
-                        exp5 !== null &&
-                        exp5 === bestExpertRating;
-                      return (
-                        <td
-                          key={`expert_rating-${p.id}`}
-                          className={
-                            isWinner
-                              ? tdWinnerCls
-                              : `${tdBaseCls} text-fg-primary`
-                          }
-                        >
-                          <StarRating
-                            value={exp5}
-                            size="sm"
-                            variant="single"
-                            tone="expert"
-                            emptyLabel="-"
-                          />
-                          {isWinner && (
-                            <Badge variant="success" className="ml-[4px]">
-                              {t('bestBadge')}
-                            </Badge>
-                          )}
-                        </td>
+                  {(() => {
+                    const expertScored = products.filter(
+                      (p) => resolveExpertRating5Shown(p) != null
+                    );
+                    const allAutomated =
+                      expertScored.length > 0 &&
+                      expertScored.every((p) =>
+                        isRecordAutomatedBenchmarkOnly(p)
                       );
-                    })}
-                  </tr>
+                    return (
+                      <tr>
+                        <td className={`${tdLabelCls} font-medium`}>
+                          {allAutomated
+                            ? t('rowAutomatedBenchmarkRating')
+                            : t('rowExpertRating')}
+                        </td>
+                        {products.map((p) => {
+                          const exp5 = resolveExpertRating5Shown(p);
+                          const isWinner =
+                            bestExpertRating !== null &&
+                            exp5 !== null &&
+                            exp5 === bestExpertRating;
+                          return (
+                            <td
+                              key={`expert_rating-${p.id}`}
+                              className={
+                                isWinner
+                                  ? tdWinnerCls
+                                  : `${tdBaseCls} text-fg-primary`
+                              }
+                            >
+                              {!allAutomated &&
+                              isRecordAutomatedBenchmarkOnly(p) &&
+                              exp5 !== null ? (
+                                <ExpertStarRating
+                                  score10={exp5 * 2}
+                                  size="sm"
+                                  variant="single"
+                                  compactLabel={false}
+                                  isAutomatedBenchmark
+                                />
+                              ) : (
+                                <StarRating
+                                  value={exp5}
+                                  size="sm"
+                                  variant="single"
+                                  tone="expert"
+                                  emptyLabel="-"
+                                />
+                              )}
+                              {isWinner && (
+                                <Badge variant="success" className="ml-[4px]">
+                                  {t('bestBadge')}
+                                </Badge>
+                              )}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    );
+                  })()}
 
                   {/* Min Price Row */}
                   {!isOrganizationCategorySlug(activeCategory) && (

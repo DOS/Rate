@@ -358,9 +358,11 @@ export function weightExplanationCopy(
 
 export type BlendNoteKey =
   | 'blendNoteBlended'
+  | 'blendNoteBlendedAutomated'
   | 'blendNoteSeparateLowConfidence'
   | 'blendNoteUserOnly'
   | 'blendNoteExpertOnly'
+  | 'blendNoteAutomatedOnly'
   | 'blendNoteInsufficientData';
 
 const BLEND_NOTE_KEY_MAP = new Map<string, BlendNoteKey>([
@@ -372,9 +374,16 @@ const BLEND_NOTE_KEY_MAP = new Map<string, BlendNoteKey>([
 ]);
 
 /** Localized key for the `blendFormulaNoteVi` case `computeCombinedDualScore` picked. */
-export function blendNoteKey(mode: CombinedDualScoreBlendMode): BlendNoteKey {
+export function blendNoteKey(
+  mode: CombinedDualScoreBlendMode,
+  options?: { readonly isAutomatedBenchmark?: boolean }
+): BlendNoteKey {
   if (typeof mode !== 'string') {
     return 'blendNoteInsufficientData';
+  }
+  if (options?.isAutomatedBenchmark === true) {
+    if (mode === 'blended') return 'blendNoteBlendedAutomated';
+    if (mode === 'expert_only') return 'blendNoteAutomatedOnly';
   }
   return BLEND_NOTE_KEY_MAP.get(mode) ?? 'blendNoteInsufficientData';
 }

@@ -3,6 +3,15 @@ import { formatPercent, formatPlainNumber } from './locale-format';
 export type ExpertSourceKind =
   'lab_benchmark' | 'editorial_publication' | 'public_telemetry';
 
+export type ExpertScoreOrigin =
+  'external_expert' | 'automated_benchmark' | 'mixed';
+
+export const AUTOMATED_BENCHMARK_METHODOLOGY_PATH =
+  '/methodology#automated-benchmark' as const;
+
+export const AUTOMATED_BENCHMARK_METHODOLOGY_URL =
+  'https://rate.vn/methodology#automated-benchmark' as const;
+
 export interface ExpertCitationItem {
   id: string;
   sourceSlug: string;
@@ -24,6 +33,7 @@ export interface ApiExpertCitation {
   source_name: string;
   source_domain: string;
   source_kind: ExpertSourceKind;
+  is_automated_benchmark: boolean;
   source_url: string;
   raw_score: number;
   raw_scale_max: number;
@@ -42,6 +52,13 @@ export const EXPERT_CITATION_PUBLIC_SELECT =
   'id, item_id, master_product_id, source_id, source_url, raw_score, raw_scale_max, normalized_score_5, tested_variant_note, published_at, status, expert_sources!inner(id, slug, name, domain, source_kind, is_active)';
 
 /**
+ * Minimal column projection for batch provenance checks across catalog cards,
+ * leaderboards, comparisons, branches, relations, and MCP responses.
+ */
+export const EXPERT_CITATION_ORIGIN_SELECT =
+  'id, item_id, master_product_id, status, expert_sources!inner(domain, source_kind, is_active)';
+
+/**
  * PostgreSQL and PostgREST error codes indicating the expert citation tables,
  * columns, or foreign-key relationship have not been migrated yet.
  */
@@ -52,6 +69,12 @@ const VALID_SOURCE_KINDS: ReadonlySet<ExpertSourceKind> = new Set([
   'lab_benchmark',
   'editorial_publication',
   'public_telemetry',
+]);
+
+const VALID_SCORE_ORIGINS: ReadonlySet<ExpertScoreOrigin> = new Set([
+  'external_expert',
+  'automated_benchmark',
+  'mixed',
 ]);
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
@@ -232,6 +255,130 @@ function ownFiniteNumber(obj: unknown, key: string, fallback: number): number {
     : fallback;
 }
 
+function normalizeSourceDomain(raw: unknown): string {
+  return cleanText(raw, 253)
+    .toLowerCase()
+    .replace(/\.+$/, '')
+    .replace(/^www\./, '');
+}
+
+/**
+ * True when a citation or `rate.expert_sources` record belongs to one of Rate's
+ * first-party automated benchmarks (`source_kind = 'public_telemetry'` on
+ * `rate.vn`). External telemetry such as `vnnic-ispeed` (`speedtest.vn`),
+ * independent labs (`rtings.com`, `dxomark.com`), and editorial publications
+ * (`gsmarena.com`, `techradar.com`) return `false`.
+ */
+export function isAutomatedBenchmarkSource(input: unknown): boolean {
+  if (!isPlainRecord(input)) return false;
+  const embedded =
+    ownProp(input, 'expert_sources') !== undefined
+      ? extractEmbeddedSource(input)
+      : null;
+  const target = embedded ?? input;
+  const rawKind =
+    ownProp(target, 'sourceKind') ?? ownProp(target, 'source_kind');
+  const rawDomain =
+    ownProp(target, 'domain') ??
+    ownProp(target, 'sourceDomain') ??
+    ownProp(target, 'source_domain');
+  const kind = cleanText(rawKind, 64).toLowerCase();
+  if (kind !== 'public_telemetry') return false;
+  const domain = normalizeSourceDomain(rawDomain);
+  return domain === 'rate.vn';
+}
+
+/**
+ * Classifies an item's citation list as `'external_expert'`,
+ * `'automated_benchmark'`, `'mixed'`, or `null` when no valid active published
+ * citations are present.
+ */
+export function resolveExpertScoreOrigin(
+  citations: unknown
+): ExpertScoreOrigin | null {
+  const rows = readOwnArrayItems(citations, 2000);
+  if (rows.length === 0) return null;
+
+  let hasAutomated = false;
+  let hasExternal = false;
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const raw = rows[i];
+    if (!isPlainRecord(raw)) continue;
+
+    const rawStatus = ownProp(raw, 'status');
+    if (rawStatus !== undefined && rawStatus !== 'published') continue;
+
+    const hasEmbedded = ownProp(raw, 'expert_sources') !== undefined;
+    const source = hasEmbedded ? extractEmbeddedSource(raw) : raw;
+    if (!source) continue;
+
+    if (hasEmbedded && ownProp(source, 'is_active') !== true) continue;
+    if (!hasEmbedded) {
+      const explicitActive = ownProp(source, 'is_active');
+      if (explicitActive === false) continue;
+    }
+
+    const kind = cleanText(
+      ownProp(source, 'sourceKind') ?? ownProp(source, 'source_kind'),
+      64
+    ).toLowerCase() as ExpertSourceKind;
+    const domain = normalizeSourceDomain(
+      ownProp(source, 'domain') ??
+        ownProp(source, 'sourceDomain') ??
+        ownProp(source, 'source_domain')
+    );
+    if (!VALID_SOURCE_KINDS.has(kind) || !domain) continue;
+
+    if (kind === 'public_telemetry' && domain === 'rate.vn') {
+      hasAutomated = true;
+    } else {
+      hasExternal = true;
+    }
+    if (hasAutomated && hasExternal) return 'mixed';
+  }
+
+  if (hasAutomated && hasExternal) return 'mixed';
+  if (hasAutomated) return 'automated_benchmark';
+  if (hasExternal) return 'external_expert';
+  return null;
+}
+
+export function isAutomatedBenchmarkOnlyOrigin(origin: unknown): boolean {
+  return origin === 'automated_benchmark';
+}
+
+export function readExpertScoreOrigin(
+  record: unknown
+): ExpertScoreOrigin | null {
+  if (!isPlainRecord(record)) return null;
+  const candidate =
+    ownProp(record, 'expert_score_origin') ??
+    ownProp(record, 'expertScoreOrigin');
+  return typeof candidate === 'string' &&
+    VALID_SCORE_ORIGINS.has(candidate as ExpertScoreOrigin)
+    ? (candidate as ExpertScoreOrigin)
+    : null;
+}
+
+export function isRecordAutomatedBenchmarkOnly(record: unknown): boolean {
+  return readExpertScoreOrigin(record) === 'automated_benchmark';
+}
+
+export function filterExternalExpertCitations<T>(
+  citations: readonly T[] | null | undefined
+): T[] {
+  const safeRows = readOwnArrayItems(citations);
+  const out: T[] = [];
+  for (let i = 0; i < safeRows.length; i += 1) {
+    const entry = safeRows[i];
+    if (!isPlainRecord(entry)) continue;
+    if (isAutomatedBenchmarkSource(entry)) continue;
+    appendItem(out, entry as T);
+  }
+  return out;
+}
+
 export function isExpertCitationsMissingSchemaError(
   error: { code?: unknown } | null | undefined
 ): boolean {
@@ -263,8 +410,12 @@ export function sanitizeCitationUrl(raw: unknown): string | null {
   if (!trimmed || trimmed.length > 2048 || CONTROL_CHAR_REGEX.test(trimmed)) {
     return null;
   }
+  const candidate =
+    trimmed === '/methodology' || trimmed.startsWith('/methodology#')
+      ? `https://rate.vn${trimmed}`
+      : trimmed;
   try {
-    const parsed = new URL(trimmed);
+    const parsed = new URL(candidate);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
       return null;
     }
@@ -395,8 +546,14 @@ export function normalizeExpertCitationRows(
       continue;
     }
 
-    const sourceUrl = sanitizeCitationUrl(ownProp(raw, 'source_url'));
-    if (!sourceUrl) continue;
+    const sanitizedUrl = sanitizeCitationUrl(ownProp(raw, 'source_url'));
+    if (!sanitizedUrl) continue;
+    const sourceUrl = isAutomatedBenchmarkSource({
+      sourceKind: rawKind,
+      domain: sourceDomain,
+    })
+      ? AUTOMATED_BENCHMARK_METHODOLOGY_URL
+      : sanitizedUrl;
 
     const rawScore = parsePositiveFiniteNumber(ownProp(raw, 'raw_score'));
     const rawScaleMax = parsePositiveFiniteNumber(
@@ -475,13 +632,25 @@ export function toApiExpertCitation(
   const testedVariantNote =
     typeof rawNote === 'string' ? cleanText(rawNote) || null : null;
 
+  const sourceDomain = cleanText(ownProp(citation, 'sourceDomain'));
+  const isAutomatedBenchmark = isAutomatedBenchmarkSource({
+    sourceKind,
+    domain: sourceDomain,
+  });
+  const sanitizedUrl = sanitizeCitationUrl(ownProp(citation, 'sourceUrl'));
+  const sourceUrl =
+    isAutomatedBenchmark && sanitizedUrl
+      ? AUTOMATED_BENCHMARK_METHODOLOGY_URL
+      : (sanitizedUrl ?? '');
+
   return {
     id: cleanText(ownProp(citation, 'id')),
     source_slug: cleanText(ownProp(citation, 'sourceSlug')),
     source_name: cleanText(ownProp(citation, 'sourceName')),
-    source_domain: cleanText(ownProp(citation, 'sourceDomain')),
+    source_domain: sourceDomain,
     source_kind: sourceKind,
-    source_url: sanitizeCitationUrl(ownProp(citation, 'sourceUrl')) ?? '',
+    is_automated_benchmark: isAutomatedBenchmark,
+    source_url: sourceUrl,
     raw_score: ownFiniteNumber(citation, 'rawScore', 0),
     raw_scale_max: ownFiniteNumber(citation, 'rawScaleMax', 0),
     normalized_score_5: ownFiniteNumber(citation, 'normalizedScore5', 0),

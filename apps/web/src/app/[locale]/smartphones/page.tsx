@@ -20,6 +20,7 @@ import {
   resolveCardPricePair,
   sanitizePlaceAdminCode,
 } from '@/lib/place-details';
+import { isRecordAutomatedBenchmarkOnly } from '@/lib/expert-citations';
 import type { Metadata } from 'next';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { CatalogUiIcon } from '@/components/elementary/CatalogUiIcon';
@@ -2113,6 +2114,8 @@ export async function CategoryCatalogContent({
                           item.authentic_review_count || item.total_reviews || 0
                         ),
                         expertScore,
+                        isAutomatedBenchmark:
+                          isRecordAutomatedBenchmarkOnly(item),
                         minPrice: cardPricing.minPrice,
                         maxPrice: cardPricing.maxPrice,
                         currency: resolveListingPriceCurrency({
