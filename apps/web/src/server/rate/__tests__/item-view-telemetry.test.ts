@@ -7,6 +7,8 @@ import {
   ITEM_VIEW_CALLS_METRIC,
   ITEM_VIEW_DEDUP_WINDOW_MS,
   ITEM_VIEW_DURATION_METRIC,
+  ITEM_VIEW_PER_ITEM_LIMIT_PER_MIN,
+  ITEM_VIEW_RATE_LIMIT_MAX_REQUESTS,
   ItemCategoryVerificationCache,
   ItemViewWriteCoalescer,
   extractHashedClientRateKey,
@@ -14,6 +16,7 @@ import {
   handleItemViewTelemetryPost,
   resetItemViewTelemetryStateForTests,
   type ItemViewAdminClient,
+  type ItemViewQuotaCacheStore,
   type ItemViewRateSchemaClient,
 } from '../item-view-telemetry';
 import * as routeModule from '@/app/api/v1/rate/telemetry/item-view/route';
@@ -772,7 +775,7 @@ test('route.ts exports OPTIONS and POST with force-dynamic and handles revoked P
   assert.equal(revokedRes.headers.get('cache-control'), 'no-store');
 });
 
-test('fail-closed scheme check on >4096-char URLs, blank/overlong Sec-Fetch-Site rejection, specifications.category_slug fallback, and Object.prototype pollution immunity', async () => {
+test('isolates MAX_URL_LENGTH scheme check boundary, blank/overlong Sec-Fetch-Site rejection, specifications.category_slug fallback, and Object.prototype pollution immunity', async () => {
   resetItemViewTelemetryStateForTests();
   const SPEC_ONLY_ITEM_ID = '33333333-4444-4555-8666-777777777777';
   const sparseCategories: Array<{ id: string; slug: string }> = [];
@@ -793,13 +796,18 @@ test('fail-closed scheme check on >4096-char URLs, blank/overlong Sec-Fetch-Site
     },
   });
 
-  // 1. Cross-scheme Origin against > 4096-char HTTPS URL without X-Forwarded-Proto fails closed (403).
-  const longHttpsUrl = `${ENDPOINT_URL}?pad=${'a'.repeat(4_500)}`;
-  const longCrossSchemeReq = new Request(longHttpsUrl, {
+  // 1. Matching HTTPS Origin + explicit Host without X-Forwarded-Proto passes at exact MAX_URL_LENGTH (8192) and fails closed at 8193.
+  const urlPrefix = `${ENDPOINT_URL}?pad=`;
+  const exactLimitUrl = `${urlPrefix}${'a'.repeat(8_192 - urlPrefix.length)}`;
+  assert.equal(exactLimitUrl.length, 8_192);
+  const overLimitUrl = `${exactLimitUrl}a`;
+  assert.equal(overLimitUrl.length, 8_193);
+
+  const overLimitReq = new Request(overLimitUrl, {
     method: 'POST',
     headers: {
       Host: 'rate.vn',
-      Origin: 'http://rate.vn',
+      Origin: 'https://rate.vn',
       'Sec-Fetch-Site': 'same-origin',
       'Content-Type': 'application/json',
       'User-Agent': BROWSER_UA,
@@ -810,11 +818,35 @@ test('fail-closed scheme check on >4096-char URLs, blank/overlong Sec-Fetch-Site
       categorySlug: 'tablets',
     }),
   });
-  const longCrossSchemeRes = await handleItemViewTelemetryPost(
-    longCrossSchemeReq,
-    { getAdminClient: () => db.adminClient }
-  );
-  assert.equal(longCrossSchemeRes.status, 403);
+  const overLimitRes = await handleItemViewTelemetryPost(overLimitReq, {
+    getAdminClient: () => db.adminClient,
+  });
+  assert.equal(overLimitRes.status, 403);
+
+  const exactLimitReq = new Request(exactLimitUrl, {
+    method: 'POST',
+    headers: {
+      Host: 'rate.vn',
+      Origin: 'https://rate.vn',
+      'Sec-Fetch-Site': 'same-origin',
+      'Content-Type': 'application/json',
+      'User-Agent': BROWSER_UA,
+      'X-Forwarded-For': '198.51.100.204',
+    },
+    body: JSON.stringify({
+      itemId: SPEC_ONLY_ITEM_ID,
+      categorySlug: 'tablets',
+    }),
+  });
+  const exactLimitRes = await handleItemViewTelemetryPost(exactLimitReq, {
+    getAdminClient: () => db.adminClient,
+  });
+  assert.equal(exactLimitRes.status, 202);
+  assert.deepEqual(await exactLimitRes.json(), {
+    ok: true,
+    data: { accepted: true },
+  });
+  db.rpcCalls.length = 0;
 
   // 2. Empty or overlong Sec-Fetch-Site headers fail closed (403).
   for (const badSecFetch of ['   ', 'x'.repeat(2_500)]) {
@@ -868,6 +900,256 @@ test('fail-closed scheme check on >4096-char URLs, blank/overlong Sec-Fetch-Site
       Object.defineProperty(proto, 'headers', prevDesc);
     } else {
       delete proto.headers;
+    }
+  }
+});
+
+function createInMemorySharedQuotaStore(): ItemViewQuotaCacheStore & {
+  readonly entries: Map<string, unknown>;
+} {
+  const entries = new Map<string, unknown>();
+  return {
+    entries,
+    get: async (key) => entries.get(key) ?? null,
+    set: async (key, value) => {
+      entries.set(key, value);
+    },
+    delete: async (key) => {
+      entries.delete(key);
+    },
+  };
+}
+
+test('persists client rate limits, 15-minute deduplication, and per-item burst caps across separate function instances and fails closed when shared store fails', async () => {
+  resetItemViewTelemetryStateForTests();
+  const prevDeploymentId = process.env.VERCEL_DEPLOYMENT_ID;
+  process.env.VERCEL_DEPLOYMENT_ID = 'dpl_cross_instance_test_4171';
+
+  try {
+    const db = createMockAdminDb();
+    const sharedStore = createInMemorySharedQuotaStore();
+    const fixedNow = 1_760_000_010_000;
+
+    // Simulate two independent serverless isolates with isolated local Maps.
+    const makeInstanceDeps = () => ({
+      now: () => fixedNow,
+      getAdminClient: () => db.adminClient,
+      rateLimiter: new BoundedSlidingWindowRateLimiter({
+        windowMs: 60_000,
+        maxRequests: ITEM_VIEW_RATE_LIMIT_MAX_REQUESTS,
+        maxBuckets: 100,
+      }),
+      deploymentLimiter: new BoundedSlidingWindowRateLimiter({
+        windowMs: 60_000,
+        maxRequests: 600,
+        maxBuckets: 4,
+      }),
+      deduplicator: new BoundedItemViewDeduplicator({
+        windowMs: ITEM_VIEW_DEDUP_WINDOW_MS,
+        maxEntries: 100,
+      }),
+      verificationCache: new ItemCategoryVerificationCache(),
+      coalescer: new ItemViewWriteCoalescer(),
+      sharedQuotaStore: sharedStore,
+    });
+
+    const instanceA = makeInstanceDeps();
+    const instanceB = makeInstanceDeps();
+
+    // 1. View recorded on Instance A is deduplicated on Instance B within 15 minutes!
+    const firstOnA = await handleItemViewTelemetryPost(
+      buildBeaconRequest({ ip: '203.0.113.10' }),
+      instanceA
+    );
+    assert.equal(firstOnA.status, 202);
+    assert.deepEqual(await firstOnA.json(), {
+      ok: true,
+      data: { accepted: true },
+    });
+    assert.equal(db.rpcCalls.length, 1);
+
+    const repeatOnB = await handleItemViewTelemetryPost(
+      buildBeaconRequest({ ip: '203.0.113.10' }),
+      instanceB
+    );
+    assert.equal(repeatOnB.status, 202);
+    assert.deepEqual(await repeatOnB.json(), {
+      ok: true,
+      data: { accepted: false, reason: 'duplicate' },
+    });
+    assert.equal(db.rpcCalls.length, 1);
+
+    // 2. Per-client 20 req/min limit holds across Instance A + Instance B (10 on A + 10 on B -> 21st on B returns 429).
+    for (let i = 0; i < 10; i += 1) {
+      const resA = await handleItemViewTelemetryPost(
+        buildBeaconRequest({
+          ip: '203.0.113.55',
+          userAgent: 'Googlebot/2.1 (+http://www.google.com/bot.html)',
+        }),
+        instanceA
+      );
+      assert.equal(resA.status, 202);
+    }
+    for (let i = 0; i < 10; i += 1) {
+      const resB = await handleItemViewTelemetryPost(
+        buildBeaconRequest({
+          ip: '203.0.113.55',
+          userAgent: 'Googlebot/2.1 (+http://www.google.com/bot.html)',
+        }),
+        instanceB
+      );
+      assert.equal(resB.status, 202);
+    }
+    const overClientAcrossInstances = await handleItemViewTelemetryPost(
+      buildBeaconRequest({
+        ip: '203.0.113.55',
+        userAgent: 'Googlebot/2.1 (+http://www.google.com/bot.html)',
+      }),
+      instanceB
+    );
+    assert.equal(overClientAcrossInstances.status, 429);
+    assert.equal(
+      overClientAcrossInstances.headers.get('cache-control'),
+      'no-store'
+    );
+
+    // 3. Per-item 60/min cap across distributed IPs across instances prevents flooding a single item/category.
+    for (let i = 2; i <= ITEM_VIEW_PER_ITEM_LIMIT_PER_MIN; i += 1) {
+      const targetInstance = i % 2 === 0 ? instanceA : instanceB;
+      const res = await handleItemViewTelemetryPost(
+        buildBeaconRequest({ ip: `198.51.100.${i}` }),
+        targetInstance
+      );
+      assert.equal(res.status, 202);
+    }
+    const overItemCapRes = await handleItemViewTelemetryPost(
+      buildBeaconRequest({ ip: '192.0.2.250' }),
+      instanceB
+    );
+    assert.equal(overItemCapRes.status, 429);
+    assert.equal(overItemCapRes.headers.get('cache-control'), 'no-store');
+
+    // 4. Configured shared store failure fails closed with 503 QUOTA_STORE_UNAVAILABLE.
+    const failingStore: ItemViewQuotaCacheStore = {
+      get: async () => {
+        throw new Error('Runtime cache timeout');
+      },
+      set: async () => {
+        throw new Error('Runtime cache timeout');
+      },
+    };
+    const failedStoreRes = await handleItemViewTelemetryPost(
+      buildBeaconRequest({ ip: '192.0.2.251' }),
+      {
+        ...makeInstanceDeps(),
+        sharedQuotaStore: failingStore,
+      }
+    );
+    assert.equal(failedStoreRes.status, 503);
+    assert.equal(failedStoreRes.headers.get('cache-control'), 'no-store');
+    const failedStoreBody = (await failedStoreRes.json()) as {
+      ok: boolean;
+      code: string;
+    };
+    assert.equal(failedStoreBody.ok, false);
+    assert.equal(failedStoreBody.code, 'QUOTA_STORE_UNAVAILABLE');
+  } finally {
+    if (prevDeploymentId === undefined) {
+      delete process.env.VERCEL_DEPLOYMENT_ID;
+    } else {
+      process.env.VERCEL_DEPLOYMENT_ID = prevDeploymentId;
+    }
+  }
+});
+
+test('releases both local and shared dedup claims when getAdminClient or schema throws before persistence and enforces trusted Vercel IP header', async () => {
+  resetItemViewTelemetryStateForTests();
+  const db = createMockAdminDb();
+  const sharedStore = createInMemorySharedQuotaStore();
+  const deduplicator = new BoundedItemViewDeduplicator({
+    windowMs: ITEM_VIEW_DEDUP_WINDOW_MS,
+    maxEntries: 100,
+  });
+
+  // 1. Thrown getAdminClient() returns 500 AND rolls back local + shared dedup claims.
+  let throwMode: 'factory' | 'schema' | 'none' = 'factory';
+  const makeDeps = () => ({
+    deduplicator,
+    sharedQuotaStore: sharedStore,
+    getAdminClient: (): ItemViewAdminClient => {
+      if (throwMode === 'factory') {
+        throw new Error('Admin client factory exploded');
+      }
+      if (throwMode === 'schema') {
+        return {
+          schema: () => {
+            throw new Error('Schema binding exploded');
+          },
+        };
+      }
+      return db.adminClient;
+    },
+  });
+
+  const factoryThrowRes = await handleItemViewTelemetryPost(
+    buildBeaconRequest({ ip: '203.0.113.77' }),
+    makeDeps()
+  );
+  assert.equal(factoryThrowRes.status, 500);
+  assert.equal(factoryThrowRes.headers.get('cache-control'), 'no-store');
+
+  throwMode = 'schema';
+  const schemaThrowRes = await handleItemViewTelemetryPost(
+    buildBeaconRequest({ ip: '203.0.113.77' }),
+    makeDeps()
+  );
+  assert.equal(schemaThrowRes.status, 500);
+
+  // Recovery: same network + item must NOT be marked duplicate after pre-write throws!
+  throwMode = 'none';
+  const recoveredRes = await handleItemViewTelemetryPost(
+    buildBeaconRequest({ ip: '203.0.113.77' }),
+    makeDeps()
+  );
+  assert.equal(recoveredRes.status, 202);
+  assert.deepEqual(await recoveredRes.json(), {
+    ok: true,
+    data: { accepted: true },
+  });
+  assert.equal(db.rpcCalls.length, 1);
+
+  // 2. On Vercel (VERCEL=1), spoofed X-Forwarded-For / X-Real-IP cannot rotate client buckets.
+  const prevVercel = process.env.VERCEL;
+  process.env.VERCEL = '1';
+  try {
+    const reqSpoofA = new Request(ENDPOINT_URL, {
+      method: 'POST',
+      headers: {
+        Origin: 'https://rate.vn',
+        'x-vercel-forwarded-for': '198.51.100.9',
+        'x-forwarded-for': '10.0.0.1',
+        'x-real-ip': '10.0.0.1',
+      },
+    });
+    const reqSpoofB = new Request(ENDPOINT_URL, {
+      method: 'POST',
+      headers: {
+        Origin: 'https://rate.vn',
+        'x-vercel-forwarded-for': '198.51.100.9',
+        'x-forwarded-for': '10.0.0.2',
+        'x-real-ip': '10.0.0.2',
+      },
+    });
+    const salt = Buffer.from('0123456789abcdef0123456789abcdef', 'utf8');
+    assert.equal(
+      extractHashedClientRateKey(reqSpoofA, salt, 1_760_000_000_000),
+      extractHashedClientRateKey(reqSpoofB, salt, 1_760_000_000_000)
+    );
+  } finally {
+    if (prevVercel === undefined) {
+      delete process.env.VERCEL;
+    } else {
+      process.env.VERCEL = prevVercel;
     }
   }
 });

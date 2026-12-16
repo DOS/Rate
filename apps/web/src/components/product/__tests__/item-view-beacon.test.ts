@@ -75,6 +75,7 @@ test('dispatchItemViewBeaconOnce fires keepalive POST once per sessionStorage it
   assert.equal(calls[0]?.init.method, 'POST');
   assert.equal(calls[0]?.init.keepalive, true);
   assert.equal(calls[0]?.init.credentials, 'same-origin');
+  assert.equal(calls[0]?.init.redirect, 'error');
   assert.deepEqual(JSON.parse(String(calls[0]?.init.body)), {
     itemId: SAMPLE_ITEM_ID,
     categorySlug: 'smartphones',
@@ -148,6 +149,93 @@ test('dispatchItemViewBeaconOnce degrades gracefully when sessionStorage throws 
 
   // Wait a microtask to ensure the rejected fetch promise causes no unhandledRejection.
   await new Promise((resolve) => setTimeout(resolve, 5));
+});
+
+test('dispatchItemViewBeaconOnce does not mark item as viewed when fetchImpl throws synchronously', () => {
+  const storage = createMemoryStorage();
+  const memorySeen = new Set<string>();
+
+  const failedSync = dispatchItemViewBeaconOnce(SAMPLE_ITEM_ID, 'smartphones', {
+    storage,
+    memorySeen,
+    fetchImpl: () => {
+      throw new TypeError('Synchronous fetch failure');
+    },
+  });
+
+  assert.equal(failedSync, false);
+  assert.equal(memorySeen.has(SAMPLE_ITEM_ID), false);
+  assert.equal(storage.getItem(buildItemViewSessionKey(SAMPLE_ITEM_ID)), null);
+
+  let retriedCalls = 0;
+  const retried = dispatchItemViewBeaconOnce(SAMPLE_ITEM_ID, 'smartphones', {
+    storage,
+    memorySeen,
+    fetchImpl: async () => {
+      retriedCalls += 1;
+      return new Response(null, { status: 202 });
+    },
+  });
+
+  assert.equal(retried, true);
+  assert.equal(retriedCalls, 1);
+  assert.equal(memorySeen.has(SAMPLE_ITEM_ID), true);
+  assert.equal(storage.getItem(buildItemViewSessionKey(SAMPLE_ITEM_ID)), '1');
+});
+
+test('scheduleIdleItemViewBeacon rechecks visibility before firing when tab hides mid-schedule', () => {
+  let timerCb: (() => void) | null = null;
+  const listeners = new Map<string, () => void>();
+  let fired = 0;
+
+  const mockWin = {
+    setTimeout: (cb: () => void) => {
+      timerCb = cb;
+      return 1 as unknown as ReturnType<typeof globalThis.setTimeout>;
+    },
+    clearTimeout: () => {
+      timerCb = null;
+    },
+  };
+
+  const mockDoc = {
+    visibilityState: 'visible',
+    prerendering: false,
+    addEventListener: (type: string, fn: () => void) => {
+      listeners.set(type, fn);
+    },
+    removeEventListener: (type: string) => {
+      listeners.delete(type);
+    },
+  };
+
+  const cleanup = scheduleIdleItemViewBeacon(
+    () => {
+      fired += 1;
+    },
+    mockWin,
+    mockDoc
+  );
+
+  // Initially visible -> fallback timer scheduled.
+  assert.equal(typeof timerCb, 'function');
+
+  // User switches tabs before timer runs -> timer fires while hidden, must NOT dispatch!
+  mockDoc.visibilityState = 'hidden';
+  const runFirstTimer: () => void = timerCb ?? (() => undefined);
+  timerCb = null;
+  runFirstTimer();
+  assert.equal(fired, 0);
+  assert.equal(listeners.has('visibilitychange'), true);
+
+  // User returns to tab -> re-schedules and fires once visible.
+  mockDoc.visibilityState = 'visible';
+  listeners.get('visibilitychange')?.();
+  assert.equal(typeof timerCb, 'function');
+  const runSecondTimer: () => void = timerCb ?? (() => undefined);
+  runSecondTimer();
+  assert.equal(fired, 1);
+  cleanup();
 });
 
 test('scheduleIdleItemViewBeacon defers hidden/prerendered tabs until visible and cleans up on unmount', () => {

@@ -4712,7 +4712,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Record an anonymous same-origin daily item and category view beacon',
           description:
-            'Records a post-hydration item detail page view into `rate.item_view_daily` and `rate.category_view_daily` through `rate.record_item_view`. Enforces same-origin `Origin` and `Sec-Fetch-Site` headers, skips bots/crawlers/prefetches without database writes, hashes client network keys with an ephemeral random salt (zero PII stored), deduplicates repeated views per `(networkHash, itemId)` over a 15-minute window, caps bursts at 20 requests per minute per client network, verifies that `itemId` is a published `rate.items` record belonging to `categorySlug`, and coalesces concurrent increments safely. Always responds with `Cache-Control: no-store`.',
+            'Records a post-hydration item detail page view into `rate.item_view_daily` and `rate.category_view_daily` through `rate.record_item_view`. Enforces same-origin `Origin` and `Sec-Fetch-Site` headers, skips bots/crawlers/prefetches without database writes, hashes trusted client network keys via daily-rotated HMAC-SHA256 (zero PII stored), enforces best-effort regional Runtime Cache and bounded per-instance controls (15-minute deduplication per `(networkHash, itemId)`, 20 requests/min per client network, 60 requests/min per item, 600 requests/min and 200,000 requests/day deployment caps, failing closed with `503` when a configured shared quota store is unavailable), verifies that `itemId` is a published `rate.items` record belonging to `categorySlug`, and coalesces concurrent increments safely. Always responds with `Cache-Control: no-store`.',
           tags: ['Platform Telemetry'],
           requestBody: {
             required: true,
@@ -4815,7 +4815,7 @@ function buildBaseRateOpenApiSpec(
             ),
             '429': (() => {
               const base429 = rateLimitedResponse(
-                'More than 20 item view beacon requests per minute from this client network.'
+                'Best-effort regional or per-instance quota exceeded (more than 20 requests/min per client network, 60 requests/min for a single item, or deployment rate budget).'
               );
               return {
                 ...base429,
@@ -4833,7 +4833,7 @@ function buildBaseRateOpenApiSpec(
               'Unexpected internal error while handling the item view beacon (`code: "INTERNAL_ERROR"`).'
             ),
             '503': errorResponse(
-              'Telemetry write service is temporarily unavailable (`code: "TELEMETRY_UNAVAILABLE"`).'
+              'Telemetry write service or configured shared quota store is temporarily unavailable (`code: "TELEMETRY_UNAVAILABLE" | "QUOTA_STORE_UNAVAILABLE"`).'
             ),
           },
         },

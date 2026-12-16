@@ -939,6 +939,22 @@ test('getLeaderboardCategoryViewCounts reads total_views bigint strings and numb
             rows[6] = { category_slug: 'hotels', total_views: true };
             rows[7] = { category_slug: 'unknown-category', total_views: 9999 };
             rows[8] = { category_slug: '__proto__', total_views: 9999 };
+            rows[9] = {
+              category_slug: 'smartwatches',
+              total_views: BigInt(640),
+            };
+            rows[10] = {
+              category_slug: 'restaurants',
+              total_views: BigInt(0),
+            };
+            rows[11] = {
+              category_slug: 'banks',
+              total_views: BigInt(-5),
+            };
+            rows[12] = {
+              category_slug: 'monitors',
+              total_views: BigInt(Number.MAX_SAFE_INTEGER) + BigInt(100),
+            };
             return rows;
           })(),
           error: null,
@@ -951,8 +967,10 @@ test('getLeaderboardCategoryViewCounts reads total_views bigint strings and numb
   assert.deepEqual(counts, {
     laptops: 4820,
     smartphones: 1950,
+    smartwatches: 640,
     earbuds: 310,
     tablets: 85,
+    monitors: Number.MAX_SAFE_INTEGER,
   });
 
   // Verify fail-open fallback on RPC error.

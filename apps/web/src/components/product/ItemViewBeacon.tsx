@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect } from 'react';
+import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 
 export const ITEM_VIEW_BEACON_ENDPOINT = '/api/v1/rate/telemetry/item-view';
 export const ITEM_VIEW_SESSION_KEY_PREFIX = 'rate:item-view:v1:';
@@ -129,7 +130,11 @@ function resolveDefaultSessionStorage(): ItemViewStorageLike | null {
 
 function resolveDefaultFetch(): ItemViewFetchLike | null {
   if (typeof globalThis.fetch !== 'function') return null;
-  return (url, init) => globalThis.fetch(url, init);
+  return (url, init) =>
+    globalThis.fetch(url, {
+      ...init,
+      redirect: 'error',
+    });
 }
 
 /**
@@ -181,6 +186,25 @@ export function dispatchItemViewBeaconOnce(
     return false;
   }
 
+  let pending: PromiseLike<unknown>;
+  try {
+    pending = fetchImpl(ITEM_VIEW_BEACON_ENDPOINT, {
+      method: 'POST',
+      keepalive: true,
+      credentials: 'same-origin',
+      redirect: 'error',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        itemId: normalized.itemId,
+        categorySlug: normalized.categorySlug,
+      }),
+    });
+  } catch {
+    return false;
+  }
+
   recordInBoundedMemorySet(seen, normalized.itemId, maxEntries);
   if (storage) {
     try {
@@ -190,25 +214,14 @@ export function dispatchItemViewBeaconOnce(
     }
   }
 
-  try {
-    void Promise.resolve(
-      fetchImpl(ITEM_VIEW_BEACON_ENDPOINT, {
-        method: 'POST',
-        keepalive: true,
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          itemId: normalized.itemId,
-          categorySlug: normalized.categorySlug,
-        }),
-      })
-    ).catch(() => undefined);
-    return true;
-  } catch {
-    return false;
-  }
+  void Promise.resolve(pending)
+    .then((res) => {
+      cancelUnreadResponseBody(
+        res as { body?: { cancel?: () => unknown } | null } | null | undefined
+      );
+    })
+    .catch(() => undefined);
+  return true;
 }
 
 /**
@@ -227,13 +240,22 @@ export function scheduleIdleItemViewBeacon(
   let waitingForVisible = false;
   let waitingForPrerenderExit = false;
 
+  const runScheduledCallback = () => {
+    if (cancelled) return;
+    if (doc?.prerendering === true || doc?.visibilityState === 'hidden') {
+      maybeStartWhenVisible();
+      return;
+    }
+    onFire();
+  };
+
   const scheduleIdle = () => {
     if (cancelled) return;
     if (typeof win.requestIdleCallback === 'function') {
       idleHandle = win.requestIdleCallback(
         () => {
           idleHandle = null;
-          if (!cancelled) onFire();
+          runScheduledCallback();
         },
         { timeout: IDLE_CALLBACK_TIMEOUT_MS }
       );
@@ -241,7 +263,7 @@ export function scheduleIdleItemViewBeacon(
     }
     timerHandle = win.setTimeout(() => {
       timerHandle = null;
-      if (!cancelled) onFire();
+      runScheduledCallback();
     }, FALLBACK_TIMER_DELAY_MS);
   };
 
@@ -328,3 +350,5 @@ export default function ItemViewBeacon({
 
   return null;
 }
+
+ItemViewBeacon.displayName = 'ItemViewBeacon';

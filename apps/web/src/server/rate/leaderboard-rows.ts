@@ -732,9 +732,15 @@ export async function getLeaderboardCategoryViewCounts(options?: {
       const parsedViews =
         typeof rawViews === 'number'
           ? rawViews
-          : typeof rawViews === 'string' && /^\d+$/.test(rawViews.trim())
-            ? Number(rawViews.trim())
-            : NaN;
+          : typeof rawViews === 'bigint'
+            ? rawViews > 0n
+              ? rawViews > BigInt(Number.MAX_SAFE_INTEGER)
+                ? Number.MAX_SAFE_INTEGER
+                : Number(rawViews)
+              : NaN
+            : typeof rawViews === 'string' && /^\d+$/.test(rawViews.trim())
+              ? Number(rawViews.trim())
+              : NaN;
       if (Number.isFinite(parsedViews) && parsedViews > 0) {
         setOwnProperty(
           counts,

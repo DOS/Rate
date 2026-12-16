@@ -1,6 +1,6 @@
 import 'server-only';
-import { createHash, randomBytes } from 'node:crypto';
-import { metric } from '@vercel/functions';
+import { createHmac, randomBytes } from 'node:crypto';
+import { getCache, metric } from '@vercel/functions';
 import { NextResponse } from 'next/server';
 import {
   isCanonicalCategorySlug,
@@ -50,7 +50,12 @@ export const ITEM_VIEW_VERIFIED_ITEM_NEGATIVE_TTL_MS = 60_000;
 export const ITEM_VIEW_CATEGORIES_CACHE_TTL_MS = 10 * 60_000;
 export const ITEM_VIEW_MAX_COALESCER_KEYS = 1_024;
 export const ITEM_VIEW_MAX_RPC_DELTA = 50;
+export const ITEM_VIEW_DEPLOYMENT_LIMIT_PER_MIN = 600;
+export const ITEM_VIEW_DEGRADED_INSTANCE_LIMIT_PER_MIN = 120;
+export const ITEM_VIEW_PER_ITEM_LIMIT_PER_MIN = 60;
+export const ITEM_VIEW_GLOBAL_DAILY_LIMIT = 200_000;
 
+const VERCEL_REQ_CONTEXT_SYMBOL = Symbol.for('@vercel/request-context');
 const MAX_HEADER_VALUE_LENGTH = 2_048;
 const MAX_URL_LENGTH = 8_192;
 const MAX_PROTO_DEPTH = 16;
@@ -140,10 +145,35 @@ export interface ItemViewAdminClient {
   schema: (name: 'rate') => ItemViewRateSchemaClient;
 }
 
+export interface ItemViewQuotaCacheStore {
+  get: (key: string) => Promise<unknown>;
+  set: (
+    key: string,
+    value: unknown,
+    options?: { ttl?: number; tags?: string[]; name?: string }
+  ) => Promise<void>;
+  delete?: (key: string) => Promise<void>;
+  increment?: (
+    key: string,
+    options?: { ttl?: number; name?: string }
+  ) => Promise<number>;
+  setIfAbsent?: (
+    key: string,
+    value: unknown,
+    options?: { ttl?: number; name?: string }
+  ) => Promise<boolean>;
+}
+
+export interface ItemViewQuotaCheckResult extends RateLimitCheckResult {
+  readonly quotaStoreUnavailable?: boolean;
+}
+
 export interface ItemViewTelemetryDeps {
   readonly now?: () => number;
   readonly getAdminClient?: () => ItemViewAdminClient | null;
   readonly rateLimiter?: BoundedSlidingWindowRateLimiter;
+  readonly deploymentLimiter?: BoundedSlidingWindowRateLimiter;
+  readonly sharedQuotaStore?: ItemViewQuotaCacheStore | null;
   readonly deduplicator?: BoundedItemViewDeduplicator;
   readonly verificationCache?: ItemCategoryVerificationCache;
   readonly coalescer?: ItemViewWriteCoalescer;
@@ -835,7 +865,365 @@ function createDefaultRateLimiter(): BoundedSlidingWindowRateLimiter {
   });
 }
 
+function createDefaultDeploymentLimiter(
+  maxRequests: number
+): BoundedSlidingWindowRateLimiter {
+  return new BoundedSlidingWindowRateLimiter({
+    windowMs: ITEM_VIEW_RATE_LIMIT_WINDOW_MS,
+    maxRequests,
+    maxBuckets: 4,
+  });
+}
+
 let defaultRateLimiter = createDefaultRateLimiter();
+let defaultDeploymentLimiter = createDefaultDeploymentLimiter(
+  ITEM_VIEW_DEPLOYMENT_LIMIT_PER_MIN
+);
+let defaultDegradedDeploymentLimiter = createDefaultDeploymentLimiter(
+  ITEM_VIEW_DEGRADED_INSTANCE_LIMIT_PER_MIN
+);
+
+const sharedQuotaKeyLocks = new Map<string, Promise<unknown>>();
+
+async function withPerKeyQuotaLock<T>(
+  lockKey: string,
+  task: () => Promise<T>
+): Promise<T> {
+  const previous = sharedQuotaKeyLocks.get(lockKey) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = previous.then(
+    () => gate,
+    () => gate
+  );
+  sharedQuotaKeyLocks.set(lockKey, chained);
+  try {
+    await previous.catch(() => undefined);
+    return await task();
+  } finally {
+    release();
+    if (sharedQuotaKeyLocks.get(lockKey) === chained) {
+      sharedQuotaKeyLocks.delete(lockKey);
+    }
+  }
+}
+
+function hasVercelRuntimeCacheBackend(): boolean {
+  try {
+    const ctxGetter = (globalThis as Record<symbol, unknown>)[
+      VERCEL_REQ_CONTEXT_SYMBOL
+    ] as { get?: () => { cache?: unknown } } | undefined;
+    if (ctxGetter && typeof ctxGetter.get === 'function') {
+      const ctx = ctxGetter.get();
+      if (ctx && typeof ctx === 'object' && Boolean(ctx.cache)) {
+        return true;
+      }
+    }
+  } catch {
+    // Fall through to build/runtime cache env check.
+  }
+  return Boolean(
+    process.env.RUNTIME_CACHE_ENDPOINT && process.env.RUNTIME_CACHE_HEADERS
+  );
+}
+
+function resolveVercelItemViewQuotaStore(): ItemViewQuotaCacheStore | null {
+  if (!hasVercelRuntimeCacheBackend()) return null;
+  try {
+    return getCache({
+      namespace: 'rate-item-view-quota-v1',
+    }) as ItemViewQuotaCacheStore;
+  } catch {
+    return null;
+  }
+}
+
+async function incrementSharedWindowCounter(
+  store: ItemViewQuotaCacheStore,
+  key: string,
+  ttlSeconds: number,
+  metricName = 'item-view-quota'
+): Promise<number | null> {
+  try {
+    if (typeof store.increment === 'function') {
+      const next = await store.increment(key, {
+        ttl: ttlSeconds,
+        name: metricName,
+      });
+      return typeof next === 'number' && Number.isSafeInteger(next) && next >= 1
+        ? next
+        : null;
+    }
+    return await withPerKeyQuotaLock(key, async () => {
+      const existing = await store.get(key);
+      const existingCount = isPlainRecord(existing)
+        ? safeGetOwn(existing, 'count')
+        : undefined;
+      const prevCount =
+        typeof existingCount === 'number' &&
+        Number.isSafeInteger(existingCount) &&
+        existingCount >= 0
+          ? existingCount
+          : 0;
+      const nextCount = prevCount + 1;
+      await store.set(
+        key,
+        { count: nextCount },
+        { ttl: ttlSeconds, name: metricName }
+      );
+      return nextCount;
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function tryAcquireSharedDedupClaim(
+  store: ItemViewQuotaCacheStore,
+  key: string,
+  token: string,
+  nowMs: number,
+  windowMs: number
+): Promise<'acquired' | 'duplicate' | 'unavailable'> {
+  const ttlSeconds = Math.max(1, Math.ceil(windowMs / 1000));
+  const expiresAtMs = nowMs + windowMs;
+  try {
+    if (typeof store.setIfAbsent === 'function') {
+      const created = await store.setIfAbsent(
+        key,
+        { token, expiresAtMs },
+        { ttl: ttlSeconds, name: 'item-view-dedup' }
+      );
+      return created ? 'acquired' : 'duplicate';
+    }
+    return await withPerKeyQuotaLock(key, async () => {
+      const existing = await store.get(key);
+      if (isPlainRecord(existing)) {
+        const existingExpires = safeGetOwn(existing, 'expiresAtMs');
+        if (
+          typeof existingExpires === 'number' &&
+          Number.isFinite(existingExpires) &&
+          existingExpires > nowMs
+        ) {
+          return 'duplicate';
+        }
+      }
+      await store.set(
+        key,
+        { token, expiresAtMs },
+        { ttl: ttlSeconds, name: 'item-view-dedup' }
+      );
+      return 'acquired';
+    });
+  } catch {
+    return 'unavailable';
+  }
+}
+
+async function releaseSharedDedupClaim(
+  store: ItemViewQuotaCacheStore,
+  key: string,
+  expectedToken: string
+): Promise<void> {
+  try {
+    await withPerKeyQuotaLock(key, async () => {
+      const existing = await store.get(key);
+      if (
+        !isPlainRecord(existing) ||
+        safeGetOwn(existing, 'token') !== expectedToken
+      ) {
+        return;
+      }
+      if (typeof store.delete === 'function') {
+        await store.delete(key);
+        return;
+      }
+      await store.set(
+        key,
+        { released: true, expiresAtMs: 0 },
+        { ttl: 1, name: 'item-view-dedup' }
+      );
+    });
+  } catch {
+    // Cleanup errors must never mask primary response status.
+  }
+}
+
+/**
+ * Enforces cross-instance item-view quotas (`20/min` per client network,
+ * `600/min` deployment-wide, and `200,000/day` global durable budget when a
+ * shared quota store is configured, or `120/min` degraded single-instance
+ * budget in unconfigured local environments). Fails closed (`503`) whenever a
+ * configured shared quota store is unavailable so multi-instance bursts cannot
+ * bypass quotas across serverless isolates.
+ */
+export async function checkItemViewDeploymentQuota(
+  hashedClientKey: string,
+  options?: {
+    readonly nowMs?: number;
+    readonly sharedStore?: ItemViewQuotaCacheStore | null;
+    readonly clientLimiter?: BoundedSlidingWindowRateLimiter;
+    readonly deploymentLimiter?: BoundedSlidingWindowRateLimiter;
+  }
+): Promise<ItemViewQuotaCheckResult> {
+  const nowMs =
+    typeof options?.nowMs === 'number' && Number.isFinite(options.nowMs)
+      ? options.nowMs
+      : Date.now();
+  const windowMs = ITEM_VIEW_RATE_LIMIT_WINDOW_MS;
+  const windowSlot = Math.floor(nowMs / windowMs);
+  const resetAtMs = (windowSlot + 1) * windowMs;
+  const retryAfterSec = Math.max(1, Math.ceil((resetAtMs - nowMs) / 1000));
+
+  const dayMs = 86_400_000;
+  const daySlot = Math.floor(nowMs / dayMs);
+  const dayResetAtMs = (daySlot + 1) * dayMs;
+  const dayRetryAfterSec = Math.max(
+    1,
+    Math.ceil((dayResetAtMs - nowMs) / 1000)
+  );
+  const utcDay = new Date(nowMs).toISOString().slice(0, 10);
+
+  const sharedStoreConfigured =
+    options?.sharedStore !== undefined
+      ? options.sharedStore !== null
+      : hasVercelRuntimeCacheBackend() ||
+        (Boolean(process.env.VERCEL) && process.env.NODE_ENV === 'production');
+
+  const sharedStore =
+    options?.sharedStore !== undefined
+      ? options.sharedStore
+      : resolveVercelItemViewQuotaStore();
+
+  const clientLimiter = options?.clientLimiter ?? defaultRateLimiter;
+  const deploymentLimiter =
+    options?.deploymentLimiter ??
+    (sharedStoreConfigured
+      ? defaultDeploymentLimiter
+      : defaultDegradedDeploymentLimiter);
+
+  const localClient = clientLimiter.check(hashedClientKey, nowMs);
+  if (!localClient.allowed) {
+    return localClient;
+  }
+
+  const localDeployment = deploymentLimiter.check('__deployment__', nowMs);
+  if (!localDeployment.allowed) {
+    return {
+      allowed: false,
+      limit: ITEM_VIEW_RATE_LIMIT_MAX_REQUESTS,
+      remaining: 0,
+      resetSeconds: localDeployment.resetSeconds,
+    };
+  }
+
+  if (!sharedStoreConfigured) {
+    return {
+      ...localClient,
+      remaining: Math.min(localClient.remaining, localDeployment.remaining),
+    };
+  }
+
+  if (!sharedStore) {
+    return {
+      allowed: false,
+      limit: ITEM_VIEW_RATE_LIMIT_MAX_REQUESTS,
+      remaining: 0,
+      resetSeconds: retryAfterSec,
+      quotaStoreUnavailable: true,
+    };
+  }
+
+  const ttlSeconds = Math.max(5, retryAfterSec + 5);
+  const dayTtlSeconds = Math.max(60, dayRetryAfterSec + 60);
+
+  const [sharedClientCount, sharedGlobalCount, sharedGlobalDayCount] =
+    await Promise.all([
+      incrementSharedWindowCounter(
+        sharedStore,
+        `client:${windowSlot}:${hashedClientKey}`,
+        ttlSeconds
+      ),
+      incrementSharedWindowCounter(
+        sharedStore,
+        `global:${windowSlot}`,
+        ttlSeconds
+      ),
+      incrementSharedWindowCounter(
+        sharedStore,
+        `global-day:${utcDay}`,
+        dayTtlSeconds
+      ),
+    ]);
+
+  if (
+    sharedClientCount === null ||
+    sharedGlobalCount === null ||
+    sharedGlobalDayCount === null
+  ) {
+    return {
+      allowed: false,
+      limit: ITEM_VIEW_RATE_LIMIT_MAX_REQUESTS,
+      remaining: 0,
+      resetSeconds: retryAfterSec,
+      quotaStoreUnavailable: true,
+    };
+  }
+
+  if (sharedClientCount > ITEM_VIEW_RATE_LIMIT_MAX_REQUESTS) {
+    return {
+      allowed: false,
+      limit: ITEM_VIEW_RATE_LIMIT_MAX_REQUESTS,
+      remaining: 0,
+      resetSeconds: retryAfterSec,
+    };
+  }
+
+  if (sharedGlobalCount > ITEM_VIEW_DEPLOYMENT_LIMIT_PER_MIN) {
+    return {
+      allowed: false,
+      limit: ITEM_VIEW_RATE_LIMIT_MAX_REQUESTS,
+      remaining: 0,
+      resetSeconds: retryAfterSec,
+    };
+  }
+
+  if (sharedGlobalDayCount > ITEM_VIEW_GLOBAL_DAILY_LIMIT) {
+    return {
+      allowed: false,
+      limit: ITEM_VIEW_RATE_LIMIT_MAX_REQUESTS,
+      remaining: 0,
+      resetSeconds: dayRetryAfterSec,
+    };
+  }
+
+  const sharedClientRemaining = Math.max(
+    0,
+    ITEM_VIEW_RATE_LIMIT_MAX_REQUESTS - sharedClientCount
+  );
+  const sharedGlobalRemaining = Math.max(
+    0,
+    ITEM_VIEW_DEPLOYMENT_LIMIT_PER_MIN - sharedGlobalCount
+  );
+  const sharedDayRemaining = Math.max(
+    0,
+    ITEM_VIEW_GLOBAL_DAILY_LIMIT - sharedGlobalDayCount
+  );
+
+  return {
+    allowed: true,
+    limit: ITEM_VIEW_RATE_LIMIT_MAX_REQUESTS,
+    remaining: Math.min(
+      localClient.remaining,
+      sharedClientRemaining,
+      sharedGlobalRemaining,
+      sharedDayRemaining
+    ),
+    resetSeconds: localClient.resetSeconds,
+  };
+}
 
 const defaultDeduplicator = new BoundedItemViewDeduplicator({
   windowMs: ITEM_VIEW_DEDUP_WINDOW_MS,
@@ -855,6 +1243,12 @@ export function setItemViewMetricSinkForTests(
 
 export function resetItemViewTelemetryStateForTests(): void {
   defaultRateLimiter = createDefaultRateLimiter();
+  defaultDeploymentLimiter = createDefaultDeploymentLimiter(
+    ITEM_VIEW_DEPLOYMENT_LIMIT_PER_MIN
+  );
+  defaultDegradedDeploymentLimiter = createDefaultDeploymentLimiter(
+    ITEM_VIEW_DEGRADED_INSTANCE_LIMIT_PER_MIN
+  );
   defaultDeduplicator.clear();
   defaultVerificationCache.clear();
   testMetricSink = null;
@@ -885,20 +1279,101 @@ function emitItemViewMetrics(
   }
 }
 
+function resolveDeploymentHashSalt(
+  explicitSalt?: Buffer,
+  nowMs = Date.now()
+): Buffer {
+  if (Buffer.isBuffer(explicitSalt) && explicitSalt.length > 0) {
+    return explicitSalt;
+  }
+  const deploymentSecret =
+    process.env.RATE_TELEMETRY_HASH_SECRET?.trim() ||
+    process.env.RATE_REVALIDATE_SECRET?.trim() ||
+    process.env.VERCEL_DEPLOYMENT_ID?.trim() ||
+    process.env.VERCEL_GIT_COMMIT_SHA?.trim();
+  if (deploymentSecret) {
+    const safeNow =
+      typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
+    const utcDay = new Date(safeNow).toISOString().slice(0, 10);
+    return createHmac('sha256', deploymentSecret)
+      .update(`rate-item-view-salt-v1:${utcDay}`)
+      .digest();
+  }
+  return DEFAULT_HASH_SALT;
+}
+
+function extractTrustedRawClientKey(request: unknown): string {
+  const headers = safeRequestHeaders(request);
+  if (!headers) return 'anon';
+  // On Vercel, trust exclusively the platform-overwritten x-vercel-forwarded-for
+  // header and never fall back to client-supplied x-forwarded-for or x-real-ip.
+  if (process.env.VERCEL === '1') {
+    const rawPlatformHeader = readSafeHeader(request, 'x-vercel-forwarded-for');
+    if (!rawPlatformHeader) return 'anon';
+    const firstIp = rawPlatformHeader
+      .split(',')[0]
+      ?.replace(/\p{Cc}+/gu, '')
+      .replace(/\s+/g, '')
+      .slice(0, 128);
+    return firstIp || 'anon';
+  }
+  return extractClientRateLimitKey(headers);
+}
+
+function isSafeAdminSupabaseUrl(rawUrl: string | undefined): boolean {
+  if (typeof rawUrl !== 'string') return false;
+  const trimmed = rawUrl.trim();
+  if (
+    !trimmed ||
+    trimmed.length > MAX_URL_LENGTH ||
+    hasLoneSurrogate(trimmed)
+  ) {
+    return false;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:') {
+      return true;
+    }
+    if (
+      process.env.NODE_ENV !== 'production' &&
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === '127.0.0.1' ||
+        parsed.hostname === 'localhost' ||
+        parsed.hostname === '[::1]')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function resolveSafeDefaultItemViewAdminClient(): ItemViewAdminClient | null {
+  const configuredUrl =
+    process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() ||
+    process.env.SUPABASE_URL?.trim();
+  if (!isSafeAdminSupabaseUrl(configuredUrl)) {
+    return null;
+  }
+  return getPlacePhotosAdminClient() as unknown as ItemViewAdminClient | null;
+}
+
 /**
- * Derives an ephemeral, non-reversible client key from the request's network
- * headers using a per-instance random 256-bit salt so raw IP addresses are
- * never stored even in transient memory maps.
+ * Derives a non-reversible, zero-PII client key from trusted ingress headers.
+ * Across deployed Vercel function instances, keys are deterministically
+ * derived via daily-rotated HMAC-SHA256 so shared quota and 15-minute
+ * deduplication keys match across isolates without persisting raw IP addresses.
  */
 export function extractHashedClientRateKey(
   request: unknown,
-  salt: Buffer = DEFAULT_HASH_SALT
+  salt?: Buffer,
+  nowMs = Date.now()
 ): string {
-  const headers = safeRequestHeaders(request);
-  const rawKey = headers ? extractClientRateLimitKey(headers) : 'anon';
-  const digest = createHash('sha256')
-    .update(salt)
-    .update(':')
+  const rawKey = extractTrustedRawClientKey(request);
+  const resolvedSalt = resolveDeploymentHashSalt(salt, nowMs);
+  const digest = createHmac('sha256', resolvedSalt)
     .update(rawKey)
     .digest('hex')
     .slice(0, 32);
@@ -1137,7 +1612,43 @@ export async function handleItemViewTelemetryPost(
   const startedAt = nowFn();
   const customMetricEmitter =
     typeof safeDeps.emitMetric === 'function' ? safeDeps.emitMetric : undefined;
-  let rateLimitCheck: RateLimitCheckResult | null = null;
+  let rateLimitCheck: ItemViewQuotaCheckResult | null = null;
+  let activeDeduplicator: BoundedItemViewDeduplicator | null = null;
+  let activeSharedStore: ItemViewQuotaCacheStore | null = null;
+  let activeDedupClaim: {
+    dedupKey: string;
+    localToken: number;
+    sharedDedupKey: string | null;
+    sharedToken: string;
+    persisted: boolean;
+    released: boolean;
+  } | null = null;
+
+  const releaseUnpersistedDedupClaim = async (): Promise<void> => {
+    if (
+      !activeDedupClaim ||
+      activeDedupClaim.persisted ||
+      activeDedupClaim.released
+    ) {
+      return;
+    }
+    activeDedupClaim.released = true;
+    try {
+      activeDeduplicator?.release(
+        activeDedupClaim.dedupKey,
+        activeDedupClaim.localToken
+      );
+    } catch {
+      // Ignore local cleanup failure.
+    }
+    if (activeDedupClaim.sharedDedupKey && activeSharedStore) {
+      await releaseSharedDedupClaim(
+        activeSharedStore,
+        activeDedupClaim.sharedDedupKey,
+        activeDedupClaim.sharedToken
+      );
+    }
+  };
 
   const finish = (
     outcome: ItemViewTelemetryOutcome,
@@ -1193,14 +1704,57 @@ export async function handleItemViewTelemetryPost(
       safeDeps.rateLimiter instanceof BoundedSlidingWindowRateLimiter
         ? safeDeps.rateLimiter
         : defaultRateLimiter;
-    const salt = Buffer.isBuffer(safeDeps.hashSalt)
+    const deploymentLimiter =
+      safeDeps.deploymentLimiter instanceof BoundedSlidingWindowRateLimiter
+        ? safeDeps.deploymentLimiter
+        : undefined;
+    const explicitSalt = Buffer.isBuffer(safeDeps.hashSalt)
       ? safeDeps.hashSalt
-      : DEFAULT_HASH_SALT;
-    const hashedClientKey = extractHashedClientRateKey(request, salt);
+      : undefined;
     const nowMs = nowFn();
+    const hashedClientKey = extractHashedClientRateKey(
+      request,
+      explicitSalt,
+      nowMs
+    );
 
-    rateLimitCheck = limiter.check(hashedClientKey, nowMs);
+    const hasExplicitSharedStore = Object.prototype.hasOwnProperty.call(
+      safeDeps,
+      'sharedQuotaStore'
+    );
+    const sharedStoreConfigured = hasExplicitSharedStore
+      ? safeDeps.sharedQuotaStore !== null &&
+        safeDeps.sharedQuotaStore !== undefined
+      : hasVercelRuntimeCacheBackend() ||
+        (Boolean(process.env.VERCEL) && process.env.NODE_ENV === 'production');
+    const resolvedSharedStore = hasExplicitSharedStore
+      ? (safeDeps.sharedQuotaStore ?? null)
+      : resolveVercelItemViewQuotaStore();
+    activeSharedStore = resolvedSharedStore;
+
+    rateLimitCheck = await checkItemViewDeploymentQuota(hashedClientKey, {
+      nowMs,
+      clientLimiter: limiter,
+      deploymentLimiter,
+      ...(hasExplicitSharedStore
+        ? { sharedStore: resolvedSharedStore }
+        : undefined),
+    });
     if (!rateLimitCheck.allowed) {
+      if (rateLimitCheck.quotaStoreUnavailable) {
+        return finish(
+          'unavailable',
+          buildTelemetryErrorResponse(
+            503,
+            'QUOTA_STORE_UNAVAILABLE',
+            'Item view telemetry quota store is temporarily unavailable.',
+            {
+              ...buildResponseHeaders(rateLimitCheck),
+              'Retry-After': String(rateLimitCheck.resetSeconds),
+            }
+          )
+        );
+      }
       return finish(
         'rate_limited',
         rateLimitExceededResponse(
@@ -1283,8 +1837,10 @@ export async function handleItemViewTelemetryPost(
       safeDeps.deduplicator instanceof BoundedItemViewDeduplicator
         ? safeDeps.deduplicator
         : defaultDeduplicator;
+    activeDeduplicator = deduplicator;
+    const dedupNowMs = nowFn();
     const dedupKey = `${hashedClientKey}:${validated.itemId}`;
-    const dedupClaim = deduplicator.tryAcquire(dedupKey, nowFn());
+    const dedupClaim = deduplicator.tryAcquire(dedupKey, dedupNowMs);
     if (!dedupClaim.acquired) {
       return finish(
         'duplicate',
@@ -1301,14 +1857,120 @@ export async function handleItemViewTelemetryPost(
       );
     }
 
+    activeDedupClaim = {
+      dedupKey,
+      localToken: dedupClaim.token,
+      sharedDedupKey: null,
+      sharedToken: `${dedupNowMs}:${randomBytes(8).toString('hex')}`,
+      persisted: false,
+      released: false,
+    };
+
+    if (sharedStoreConfigured) {
+      if (!resolvedSharedStore) {
+        await releaseUnpersistedDedupClaim();
+        return finish(
+          'unavailable',
+          buildTelemetryErrorResponse(
+            503,
+            'QUOTA_STORE_UNAVAILABLE',
+            'Item view telemetry quota store is temporarily unavailable.',
+            responseHeaders
+          )
+        );
+      }
+      const sharedDedupKey = `dedup:${dedupKey}`;
+      const sharedDedupOutcome = await tryAcquireSharedDedupClaim(
+        resolvedSharedStore,
+        sharedDedupKey,
+        activeDedupClaim.sharedToken,
+        dedupNowMs,
+        ITEM_VIEW_DEDUP_WINDOW_MS
+      );
+      if (sharedDedupOutcome === 'unavailable') {
+        await releaseUnpersistedDedupClaim();
+        return finish(
+          'unavailable',
+          buildTelemetryErrorResponse(
+            503,
+            'QUOTA_STORE_UNAVAILABLE',
+            'Item view telemetry quota store is temporarily unavailable.',
+            responseHeaders
+          )
+        );
+      }
+      if (sharedDedupOutcome === 'duplicate') {
+        await releaseUnpersistedDedupClaim();
+        return finish(
+          'duplicate',
+          NextResponse.json(
+            {
+              ok: true,
+              data: {
+                accepted: false,
+                reason: 'duplicate',
+              },
+            },
+            { status: 202, headers: responseHeaders }
+          )
+        );
+      }
+      activeDedupClaim.sharedDedupKey = sharedDedupKey;
+
+      const itemWindowSlot = Math.floor(
+        dedupNowMs / ITEM_VIEW_RATE_LIMIT_WINDOW_MS
+      );
+      const itemResetAtMs =
+        (itemWindowSlot + 1) * ITEM_VIEW_RATE_LIMIT_WINDOW_MS;
+      const itemRetryAfterSec = Math.max(
+        1,
+        Math.ceil((itemResetAtMs - dedupNowMs) / 1000)
+      );
+      const itemWindowCount = await incrementSharedWindowCounter(
+        resolvedSharedStore,
+        `item:${itemWindowSlot}:${validated.itemId}`,
+        Math.max(5, itemRetryAfterSec + 5),
+        'item-view-item-cap'
+      );
+      if (itemWindowCount === null) {
+        await releaseUnpersistedDedupClaim();
+        return finish(
+          'unavailable',
+          buildTelemetryErrorResponse(
+            503,
+            'QUOTA_STORE_UNAVAILABLE',
+            'Item view telemetry quota store is temporarily unavailable.',
+            responseHeaders
+          )
+        );
+      }
+      if (itemWindowCount > ITEM_VIEW_PER_ITEM_LIMIT_PER_MIN) {
+        await releaseUnpersistedDedupClaim();
+        const perItemCheck: RateLimitCheckResult = {
+          allowed: false,
+          limit: ITEM_VIEW_PER_ITEM_LIMIT_PER_MIN,
+          remaining: 0,
+          resetSeconds: itemRetryAfterSec,
+        };
+        return finish(
+          'rate_limited',
+          rateLimitExceededResponse(
+            'Too many item view beacon requests for this item.',
+            { ...BASE_NO_STORE_HEADERS },
+            itemRetryAfterSec,
+            perItemCheck
+          )
+        );
+      }
+    }
+
     const resolveAdminClient =
       typeof safeDeps.getAdminClient === 'function'
         ? safeDeps.getAdminClient
-        : () =>
-            getPlacePhotosAdminClient() as unknown as ItemViewAdminClient | null;
+        : resolveSafeDefaultItemViewAdminClient;
     const adminClient = resolveAdminClient();
     if (!adminClient || typeof adminClient.schema !== 'function') {
-      deduplicator.release(dedupKey, dedupClaim.token);
+      await releaseUnpersistedDedupClaim();
       return finish(
         'unavailable',
         buildTelemetryErrorResponse(
@@ -1333,7 +1995,7 @@ export async function handleItemViewTelemetryPost(
     );
 
     if (verification.kind === 'not_found') {
-      deduplicator.release(dedupKey, dedupClaim.token);
+      await releaseUnpersistedDedupClaim();
       return finish(
         'rejected',
         buildTelemetryErrorResponse(
@@ -1346,7 +2008,7 @@ export async function handleItemViewTelemetryPost(
     }
 
     if (verification.kind === 'category_mismatch') {
-      deduplicator.release(dedupKey, dedupClaim.token);
+      await releaseUnpersistedDedupClaim();
       return finish(
         'rejected',
         buildTelemetryErrorResponse(
@@ -1359,7 +2021,7 @@ export async function handleItemViewTelemetryPost(
     }
 
     if (verification.kind === 'db_error') {
-      deduplicator.release(dedupKey, dedupClaim.token);
+      await releaseUnpersistedDedupClaim();
       return finish(
         'unavailable',
         buildTelemetryErrorResponse(
@@ -1381,7 +2043,7 @@ export async function handleItemViewTelemetryPost(
       verification.categorySlug
     );
     if (!recorded) {
-      deduplicator.release(dedupKey, dedupClaim.token);
+      await releaseUnpersistedDedupClaim();
       return finish(
         'unavailable',
         buildTelemetryErrorResponse(
@@ -1392,6 +2054,8 @@ export async function handleItemViewTelemetryPost(
         )
       );
     }
+
+    activeDedupClaim.persisted = true;
 
     return finish(
       'recorded',
@@ -1406,6 +2070,7 @@ export async function handleItemViewTelemetryPost(
       )
     );
   } catch {
+    await releaseUnpersistedDedupClaim();
     return finish(
       'error',
       buildTelemetryErrorResponse(
