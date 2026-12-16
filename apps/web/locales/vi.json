@@ -865,6 +865,8 @@
     "errCommentTooShort": "Vui lòng nhập ít nhất 15 ký tự mô tả trải nghiệm thực tế của bạn.",
     "errMissingMasterId": "Không xác định được mã sản phẩm chuẩn hóa để gửi đánh giá.",
     "errLoginRequired": "Bạn cần đăng nhập tài khoản DOS ID để gửi đánh giá. Mỗi tài khoản chỉ gửi một đánh giá cho mỗi sản phẩm.",
+    "signInToContinueCta": "Đăng nhập DOS ID",
+    "independentDisclosureNote": "Cam kết đánh giá độc lập: mọi đánh giá trên Rate.vn phản ánh trải nghiệm thật từ 1 đến 5 sao. Mọi quyền lợi Người đánh giá đầu tiên hoặc ưu đãi cộng đồng đều được công khai minh bạch và không bao giờ phụ thuộc vào việc chấm sao cao.",
     "errSubmitFailed": "Không thể gửi đánh giá lúc này.",
     "flagPendingLabel": "Đang chờ phân tích",
     "flagPendingDesc": "Đánh giá cộng đồng mới gửi, chưa được hệ thống phân tích nên chưa tính vào điểm trung bình.",

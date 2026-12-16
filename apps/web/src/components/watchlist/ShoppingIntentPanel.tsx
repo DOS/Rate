@@ -43,6 +43,7 @@ import {
   saveShoppingIntent,
   subscribeShoppingIntents,
 } from './shopping-intent-store';
+import { syncWatchlistAlertToCloudIfSignedIn } from './watchlist-cloud-sync';
 import {
   computeWatchlistTargetPrice,
   getWatchlist,
@@ -671,6 +672,14 @@ export default function ShoppingIntentPanel({
     setWatchedSlugs(
       new Set(persistedWatchlist.map((entry) => entry.slug.toLowerCase()))
     );
+    void syncWatchlistAlertToCloudIfSignedIn({
+      slug: match.slug,
+      targetPrice,
+      fallbackBasePrice: match.lowestVerifiedPriceVnd,
+      currency: match.currency,
+      categoryPath: `/${match.categorySlug}`,
+      locale: resolvedLocale,
+    });
   };
 
   const hasActiveFilters =

@@ -35,7 +35,10 @@ const CONTROL_CHARS_GLOBAL_RE = /\p{Cc}+/gu;
 const WHITESPACE_RE = /\s/;
 const SCHEME_PREFIX_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const ENCODED_BACKSLASH_RE = /%5c/i;
+const ENCODED_PATH_SEPARATOR_RE = /%2f|%5c/i;
 const ENCODED_LEADING_SLASH_RE = /^\/(?:%2f|%5c)/i;
+const AUTH_PORTAL_ROUTE_RE =
+  /^\/(?:(?:vi|en|cs)\/)?(?:login|register|forgot-password|two-factor-auth)\/?$/i;
 const NON_DIGIT_GLOBAL_RE = /[^0-9]+/g;
 const DANGEROUS_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -105,13 +108,35 @@ export function sanitizeAuthRedirectTarget(rawTarget: unknown): string {
   try {
     const parsed = new URL(cleaned, CANONICAL_AUTH_ORIGIN);
     // Dot segments ("/.//x", "/%2e//x", "/a/..//x") normalize to a "//x" path,
-    // which a router reads as another host: never a target.
+    // which a router reads as another host: never a target. Also block encoded
+    // path separators in pathname and percent-encoded / multi-slash auth loops.
     if (
       parsed.origin !== CANONICAL_AUTH_ORIGIN ||
       !parsed.pathname.startsWith('/') ||
       parsed.pathname.startsWith('//') ||
       parsed.pathname.includes('\\') ||
-      ENCODED_BACKSLASH_RE.test(parsed.pathname)
+      ENCODED_PATH_SEPARATOR_RE.test(parsed.pathname)
+    ) {
+      return '/';
+    }
+    const decodedPathname = decodeURIComponent(parsed.pathname);
+    if (
+      !decodedPathname.startsWith('/') ||
+      decodedPathname.startsWith('//') ||
+      decodedPathname.includes('\\') ||
+      ENCODED_PATH_SEPARATOR_RE.test(decodedPathname) ||
+      CONTROL_CHARS_RE.test(decodedPathname) ||
+      WHITESPACE_RE.test(decodedPathname)
+    ) {
+      return '/';
+    }
+    const collapsedPathname = new URL(
+      decodedPathname.replace(/\/+/g, '/'),
+      CANONICAL_AUTH_ORIGIN
+    ).pathname;
+    if (
+      AUTH_PORTAL_ROUTE_RE.test(parsed.pathname) ||
+      AUTH_PORTAL_ROUTE_RE.test(collapsedPathname)
     ) {
       return '/';
     }
@@ -119,6 +144,15 @@ export function sanitizeAuthRedirectTarget(rawTarget: unknown): string {
   } catch {
     return '/';
   }
+}
+
+export function buildAuthModeHref(
+  basePath: '/login' | '/register' | '/two-factor-auth' | '/forgot-password',
+  redirectTarget: unknown
+): string {
+  const safeTarget = sanitizeAuthRedirectTarget(redirectTarget);
+  if (safeTarget === '/') return basePath;
+  return `${basePath}?callbackUrl=${encodeURIComponent(safeTarget)}`;
 }
 
 export function sanitizeAuthEmail(rawEmail: unknown): string {
@@ -209,6 +243,18 @@ function safeSearchParam(
   } catch {
     return null;
   }
+}
+
+export function resolveAuthPortalRedirectTarget(
+  params: Readonly<Pick<URLSearchParams, 'get'>> | null | undefined
+): string {
+  const callbackUrl = safeSearchParam(params, 'callbackUrl');
+  const trimmedCallback = callbackUrl ? callbackUrl.trim() : '';
+  const rawTarget =
+    trimmedCallback.length > 0
+      ? trimmedCallback
+      : safeSearchParam(params, 'returnTo');
+  return sanitizeAuthRedirectTarget(rawTarget);
 }
 
 function getSafeAuthOrigin(): string {
@@ -302,9 +348,11 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
   );
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
-  const redirectTarget = sanitizeAuthRedirectTarget(
-    safeSearchParam(searchParams, 'callbackUrl')
-  );
+  const redirectTarget = resolveAuthPortalRedirectTarget(searchParams);
+  const loginHref = buildAuthModeHref('/login', redirectTarget);
+  const registerHref = buildAuthModeHref('/register', redirectTarget);
+  const otpHref = buildAuthModeHref('/two-factor-auth', redirectTarget);
+  const forgotHref = buildAuthModeHref('/forgot-password', redirectTarget);
 
   const navigateAfterAuth = (target: string, refreshAfter: boolean) => {
     try {
@@ -390,7 +438,7 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
 
         setSuccessMessage(copy.okRegister);
         if (data?.session) {
-          navigateAfterAuth(redirectTarget, false);
+          navigateAfterAuth(redirectTarget, true);
         }
         return;
       }
@@ -400,7 +448,7 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
         const { error } = await supabase.auth.resetPasswordForEmail(
           trimmedEmail,
           {
-            redirectTo: `${origin}/login`,
+            redirectTo: `${origin}${loginHref}`,
           }
         );
 
@@ -547,10 +595,10 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
     href: string;
     label: string;
   }> = [
-    { id: 'login', href: '/login', label: t('tabLogin') },
-    { id: 'register', href: '/register', label: t('tabRegister') },
-    { id: 'two-factor-auth', href: '/two-factor-auth', label: t('tabOtp') },
-    { id: 'forgot-password', href: '/forgot-password', label: t('tabReset') },
+    { id: 'login', href: loginHref, label: t('tabLogin') },
+    { id: 'register', href: registerHref, label: t('tabRegister') },
+    { id: 'two-factor-auth', href: otpHref, label: t('tabOtp') },
+    { id: 'forgot-password', href: forgotHref, label: t('tabReset') },
   ];
 
   return (
@@ -750,7 +798,7 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
                         </label>
                         {mode === 'login' && (
                           <IntentLink
-                            href="/forgot-password"
+                            href={forgotHref}
                             data-slot="link"
                             className="text-[13px] font-medium text-ink-primary no-underline hover:text-brand-hover hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                           >
@@ -867,14 +915,14 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
                   {mode === 'login' ? (
                     <>
                       <IntentLink
-                        href="/register"
+                        href={registerHref}
                         data-slot="link"
                         className="font-semibold text-fg-primary no-underline hover:text-ink-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                       >
                         {copy.switchToRegister}
                       </IntentLink>
                       <IntentLink
-                        href="/two-factor-auth"
+                        href={otpHref}
                         data-slot="link"
                         className="text-fg-secondary no-underline hover:text-fg-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                       >
@@ -883,7 +931,7 @@ export default function RateAuthPortal({ mode }: RateAuthPortalProps) {
                     </>
                   ) : (
                     <IntentLink
-                      href="/login"
+                      href={loginHref}
                       data-slot="link"
                       className="font-semibold text-fg-primary no-underline hover:text-ink-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                     >

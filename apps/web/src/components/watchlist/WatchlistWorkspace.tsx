@@ -46,6 +46,10 @@ import {
   upsertWatchlistItem,
   type WatchlistItem,
 } from './watchlist-store';
+import {
+  cancelWatchlistAlertCloudSync,
+  syncWatchlistAlertToCloudIfSignedIn,
+} from './watchlist-cloud-sync';
 import CompareQuickToggle from '@/components/compare/CompareQuickToggle';
 import {
   getRadarSignal,
@@ -2143,8 +2147,25 @@ export default function WatchlistWorkspace({
   );
 
   const handleQuickAddCatalog = (p: MasterProduct) => {
-    addProductToLocalWatchlist(p);
+    const nextList = addProductToLocalWatchlist(p);
     setFilterMode('all');
+    const added = nextList.find(
+      (entry) => entry.slug.toLowerCase() === p.slug.toLowerCase()
+    );
+    if (added) {
+      void syncWatchlistAlertToCloudIfSignedIn({
+        slug: added.slug,
+        targetPrice: added.targetPrice,
+        fallbackBasePrice: added.priceWhenAdded,
+        currency: added.currency,
+        categoryPath: added.categoryPath,
+        locale,
+      }).then((result) => {
+        if (result.sizeRequired) {
+          openSizePicker(added.slug);
+        }
+      });
+    }
   };
 
   // `/watchlist?add=<slug>&target=<vnd>` (MV3 Side Panel & extension links,
@@ -2152,6 +2173,7 @@ export default function WatchlistWorkspace({
   // parameters so a reload adds nothing.
   const initialLocaleRef = useRef(locale);
   const initialCatalogProductsRef = useRef(catalogProducts);
+  const openSizePickerRef = useRef<(slug: string) => void>(() => {});
   useEffect(() => {
     const url = new URL(window.location.href);
     const hasAdd = url.searchParams.has('add');
@@ -2199,6 +2221,18 @@ export default function WatchlistWorkspace({
           });
           setEditingSlug(existing.slug);
           setEditTarget(customTarget);
+          void syncWatchlistAlertToCloudIfSignedIn({
+            slug: existing.slug,
+            targetPrice: customTarget,
+            fallbackBasePrice: existing.priceWhenAdded,
+            currency: existingCurrency,
+            categoryPath: existing.categoryPath,
+            locale: initialLocaleRef.current,
+          }).then((result) => {
+            if (result.sizeRequired) {
+              openSizePickerRef.current(existing.slug);
+            }
+          });
         }
       }
       dropParams();
@@ -2250,10 +2284,35 @@ export default function WatchlistWorkspace({
               : withFormattedDisplayName(product, initialLocaleRef.current, {
                   categorySlug,
                 });
-          addProductToLocalWatchlist(formattedProduct, customTarget);
+          const nextList = addProductToLocalWatchlist(
+            formattedProduct,
+            customTarget
+          );
           if (customTarget !== null) {
             setEditingSlug(product.slug);
             setEditTarget(customTarget);
+          }
+          const added = nextList.find(
+            (entry) => entry.slug.toLowerCase() === product.slug.toLowerCase()
+          );
+          if (added) {
+            void syncWatchlistAlertToCloudIfSignedIn({
+              slug: added.slug,
+              targetPrice: added.targetPrice,
+              fallbackBasePrice: added.priceWhenAdded,
+              currency: added.currency,
+              categoryPath: added.categoryPath,
+              locale: initialLocaleRef.current,
+              signal: controller.signal,
+            }).then((result) => {
+              if (
+                !cancelled &&
+                !controller.signal.aborted &&
+                result.sizeRequired
+              ) {
+                openSizePickerRef.current(added.slug);
+              }
+            });
           }
         }
       })
@@ -2375,6 +2434,7 @@ export default function WatchlistWorkspace({
       onFail: fail,
     });
   };
+  openSizePickerRef.current = openSizePicker;
 
   const chooseSize = async (
     item: WatchlistItem,
@@ -2383,6 +2443,7 @@ export default function WatchlistWorkspace({
     setSizePicker(null);
     // A size already watched keeps its own entry and target.
     const already = getWatchlist().find((x) => x.slug === choice.slug);
+    cancelWatchlistAlertCloudSync(item.slug);
     removeWatchlistItem(item.slug);
     if (already) return;
     const itemCurrency = resolveWatchlistItemCurrency(
@@ -4003,7 +4064,10 @@ export default function WatchlistWorkspace({
                         variant="outline-primary"
                         size="sm"
                         wrap
-                        onClick={() => removeWatchlistItem(item.slug)}
+                        onClick={() => {
+                          cancelWatchlistAlertCloudSync(item.slug);
+                          removeWatchlistItem(item.slug);
+                        }}
                         aria-label={t('removeFromWatchlistAria', {
                           name: itemDisplayName,
                         })}

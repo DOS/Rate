@@ -10,6 +10,7 @@ import React, {
 } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import ExportMenu from '@/components/elementary/ExportMenu';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import PhoneCollapsible from '@/components/product/PhoneCollapsible';
 import StarRating from '@/components/elementary/StarRating';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
@@ -53,6 +54,7 @@ import {
 } from '@/lib/auth/access-token';
 import {
   blendNoteKey,
+  buildReviewSignInHref,
   buildReviewVoteRequestBody,
   isFilteredOutReview,
   mergeEditedReview,
@@ -285,7 +287,69 @@ export function buildPaginationItems(
 
 type VoteChoice = StoredVoteChoice;
 type FilterTab = 'all' | 'authentic' | 'expert';
-type SortMode = 'weight_desc' | 'newest' | 'rating_desc' | 'rating_asc';
+export type ReviewSortMode =
+  'weight_desc' | 'newest' | 'rating_desc' | 'rating_asc';
+type SortMode = ReviewSortMode;
+
+/**
+ * Orders filtered reviews for display. Under the default `weight_desc` sort,
+ * reviews owned by the signed-in or active-session writer (`myReviewIds` /
+ * `sessionOwnedReviewIds`) pin to the top so a newly submitted `unanalyzed`
+ * community review (`helpfulness_weight = 0`) stays visible on page 1 instead
+ * of sinking behind crawled reviews while awaiting moderation (#4176).
+ */
+export function orderFilteredReviewsForDisplay(
+  reviews: readonly ReviewItem[],
+  options: {
+    sortMode: ReviewSortMode;
+    myReviewIds?: ReadonlySet<string>;
+    sessionOwnedReviewIds?: ReadonlySet<string>;
+  }
+): ReviewItem[] {
+  const { sortMode, myReviewIds, sessionOwnedReviewIds } = options;
+  const normalizedOwnedIds = new Set<string>();
+  if (myReviewIds) {
+    for (const id of myReviewIds) {
+      if (typeof id === 'string' && id) {
+        normalizedOwnedIds.add(id.toLowerCase());
+      }
+    }
+  }
+  if (sessionOwnedReviewIds) {
+    for (const id of sessionOwnedReviewIds) {
+      if (typeof id === 'string' && id) {
+        normalizedOwnedIds.add(id.toLowerCase());
+      }
+    }
+  }
+  const isOwnedId = (rawId: unknown): boolean => {
+    if (typeof rawId !== 'string' || !rawId || normalizedOwnedIds.size === 0) {
+      return false;
+    }
+    return normalizedOwnedIds.has(rawId.toLowerCase());
+  };
+  return [...reviews].sort((a, b) => {
+    if (sortMode === 'weight_desc') {
+      const aOwned = isOwnedId(a.id);
+      const bOwned = isOwnedId(b.id);
+      if (aOwned !== bOwned) {
+        return aOwned ? -1 : 1;
+      }
+      // The public quality tier leads (DOS/Rate#1547, D7).
+      return compareByQuality(a, b, computeWilsonLowerBound);
+    }
+    if (sortMode === 'rating_desc') {
+      return b.rating_star - a.rating_star;
+    }
+    if (sortMode === 'rating_asc') {
+      return a.rating_star - b.rating_star;
+    }
+    return (
+      new Date(b.created_at || 0).getTime() -
+      new Date(a.created_at || 0).getTime()
+    );
+  });
+}
 
 function isVisibleReview(review: ReviewItem): boolean {
   if (review.reviewer_type === 'expert') {
@@ -1312,21 +1376,10 @@ export default function JReviewsSection({
       return true;
     });
 
-    return [...filtered].sort((a, b) => {
-      if (sortMode === 'weight_desc') {
-        // The public quality tier leads (DOS/Rate#1547, D7).
-        return compareByQuality(a, b, computeWilsonLowerBound);
-      }
-      if (sortMode === 'rating_desc') {
-        return b.rating_star - a.rating_star;
-      }
-      if (sortMode === 'rating_asc') {
-        return a.rating_star - b.rating_star;
-      }
-      return (
-        new Date(b.created_at || 0).getTime() -
-        new Date(a.created_at || 0).getTime()
-      );
+    return orderFilteredReviewsForDisplay(filtered, {
+      sortMode,
+      myReviewIds,
+      sessionOwnedReviewIds,
     });
   }, [
     activeSourceReviews,
@@ -1649,16 +1702,39 @@ export default function JReviewsSection({
         ),
       });
       if (res.ok) {
-        const payload = await res.json();
-        setAuthNotice(null);
-        if (payload && typeof payload.helpfulnessWeight === 'number') {
-          updateReviewAcrossLists(reviewId, (r) => ({
-            ...r,
-            upvotes: Number(payload.upvotes ?? r.upvotes),
-            downvotes: Number(payload.downvotes ?? r.downvotes),
-            report_count: Number(payload.reports ?? r.report_count),
-            helpfulness_weight: Number(payload.helpfulnessWeight),
-          }));
+        const payload = (await res.json().catch(() => null)) as Record<
+          string,
+          unknown
+        > | null;
+        if (
+          !payload ||
+          typeof payload !== 'object' ||
+          Array.isArray(payload) ||
+          payload.ok !== true
+        ) {
+          rollBack(t('voteFailedNotice'));
+        } else {
+          setAuthNotice(null);
+          if (
+            typeof payload.helpfulnessWeight === 'number' &&
+            Number.isFinite(payload.helpfulnessWeight)
+          ) {
+            const nextWeight = payload.helpfulnessWeight;
+            updateReviewAcrossLists(reviewId, (r) => {
+              const up = Number(payload.upvotes);
+              const down = Number(payload.downvotes);
+              const rep = Number(payload.reports);
+              return {
+                ...r,
+                upvotes: Number.isFinite(up) && up >= 0 ? up : r.upvotes,
+                downvotes:
+                  Number.isFinite(down) && down >= 0 ? down : r.downvotes,
+                report_count:
+                  Number.isFinite(rep) && rep >= 0 ? rep : r.report_count,
+                helpfulness_weight: nextWeight,
+              };
+            });
+          }
         }
       } else if (res.status === 401) {
         cancelUnreadResponseBody(res);
@@ -1854,6 +1930,16 @@ export default function JReviewsSection({
     });
     setAllKnownTotalCount((prev) => (prev !== null ? prev + 1 : null));
     setMutationError(null);
+    setActiveTab('all');
+    setSortMode('weight_desc');
+    if (
+      typeof starFilter === 'number' &&
+      Math.round(newRev.rating_star) !== starFilter
+    ) {
+      handleSelectStarFilter('all');
+    }
+    setSearchKeyword('');
+    setCurrentPage(1);
 
     try {
       const cacheKey = `${LOCAL_REVIEWS_PREFIX}${masterProductId || productSlug || productName}`;
@@ -1916,6 +2002,15 @@ export default function JReviewsSection({
     }
     setEditingReviewId(null);
     setMutationError(null);
+    if (!updatedRev.include_in_rating && activeTab === 'authentic') {
+      setActiveTab('all');
+    }
+    if (
+      typeof starFilter === 'number' &&
+      Math.round(updatedRev.rating_star) !== starFilter
+    ) {
+      handleSelectStarFilter('all');
+    }
     setSubmitSuccess(t('editSuccessNotice'));
   }
 
@@ -2361,13 +2456,22 @@ export default function JReviewsSection({
           className="mb-[16px] flex items-center justify-between gap-[8px] rounded-[10px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg px-[12px] py-[8px] text-[13px] font-medium text-status-bad-fg"
           data-testid="review-mutation-error"
         >
-          <span className="flex items-center gap-[6px]">
+          <span className="flex flex-wrap items-center gap-[6px]">
             <ProductUiIcon
               name="exclamationTriangle"
               aria-hidden="true"
               className="shrink-0"
             />
-            {mutationError}
+            <span>{mutationError}</span>
+            {mutationError === t('errLoginRequired') && (
+              <IntentLink
+                href={buildReviewSignInHref()}
+                data-testid="review-signin-cta"
+                className="font-semibold text-status-bad-fg underline"
+              >
+                {t('signInToContinueCta')}
+              </IntentLink>
+            )}
           </span>
           <Button
             type="button"
@@ -2414,14 +2518,30 @@ export default function JReviewsSection({
             <Badge variant="brand">{t('aiModerationBadge')}</Badge>
           </div>
 
+          <p
+            data-testid="review-independent-disclosure"
+            className="mt-[0px]! mb-[12px]! rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface px-[12px] py-[8px] text-[12px]! leading-[1.5]! text-fg-secondary!"
+          >
+            {t('independentDisclosureNote')}
+          </p>
+
           {submitError && (
-            <div className="mb-[12px] flex items-center gap-[8px] rounded-[10px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg px-[12px] py-[8px] text-[13px] font-medium text-status-bad-fg">
+            <div className="mb-[12px] flex flex-wrap items-center gap-[8px] rounded-[10px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg px-[12px] py-[8px] text-[13px] font-medium text-status-bad-fg">
               <ProductUiIcon
                 name="exclamationTriangle"
                 aria-hidden="true"
                 className="shrink-0"
               />
               <span>{submitError}</span>
+              {submitError === t('errLoginRequired') && (
+                <IntentLink
+                  href={buildReviewSignInHref()}
+                  data-testid="review-signin-cta"
+                  className="ml-auto shrink-0 font-semibold text-status-bad-fg underline"
+                >
+                  {t('signInToContinueCta')}
+                </IntentLink>
+              )}
             </div>
           )}
 
@@ -2559,13 +2679,22 @@ export default function JReviewsSection({
 
       {authNotice && (
         <div className="mb-[16px] flex items-center justify-between gap-[8px] rounded-[10px] border-[1px] border-solid border-status-info-fg/35 bg-status-info-bg px-[12px] py-[8px] text-[13px] font-medium text-status-info-fg">
-          <span className="flex items-center gap-[6px]">
+          <span className="flex flex-wrap items-center gap-[6px]">
             <ProductUiIcon
               name="infoCircle"
               aria-hidden="true"
               className="shrink-0"
             />
-            {authNotice}
+            <span>{authNotice}</span>
+            {authNotice === t('authVoteNotice') && (
+              <IntentLink
+                href={buildReviewSignInHref()}
+                data-testid="review-signin-cta"
+                className="font-semibold text-status-info-fg underline"
+              >
+                {t('signInToContinueCta')}
+              </IntentLink>
+            )}
           </span>
           <Button
             type="button"
@@ -3661,9 +3790,18 @@ export default function JReviewsSection({
                       {editV1Error && (
                         <div
                           role="alert"
-                          className="mb-[8px] rounded-[10px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg px-[8px] py-[4px] text-[13px] text-status-bad-fg"
+                          className="mb-[8px] flex flex-wrap items-center gap-[8px] rounded-[10px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg px-[8px] py-[4px] text-[13px] text-status-bad-fg"
                         >
-                          {editV1Error}
+                          <span>{editV1Error}</span>
+                          {editV1Error === t('errLoginRequired') && (
+                            <IntentLink
+                              href={buildReviewSignInHref()}
+                              data-testid="review-signin-cta"
+                              className="ml-auto shrink-0 font-semibold text-status-bad-fg underline"
+                            >
+                              {t('signInToContinueCta')}
+                            </IntentLink>
+                          )}
                         </div>
                       )}
                       <div className="mb-[8px]">

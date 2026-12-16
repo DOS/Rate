@@ -865,6 +865,8 @@
     "errCommentTooShort": "Please enter at least 15 characters describing your real-world experience.",
     "errMissingMasterId": "Unable to determine the normalized product ID for review submission.",
     "errLoginRequired": "Please sign in with your DOS ID account to submit a review. One review per product per account.",
+    "signInToContinueCta": "Sign in with DOS ID",
+    "independentDisclosureNote": "Independent review pledge: reviews on Rate.vn reflect real user experience from 1 to 5 stars. Any First-Reviewer or community perk is disclosed transparently and never depends on giving a positive rating.",
     "errSubmitFailed": "Unable to submit your review at this time.",
     "flagPendingLabel": "Pending analysis",
     "flagPendingDesc": "New community review that has not been analyzed yet, so it is not counted in the average.",

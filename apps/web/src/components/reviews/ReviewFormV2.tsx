@@ -2,6 +2,7 @@
 
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import { ProductUiIcon } from '@/components/product/ProductUiIcon';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -17,7 +18,7 @@ import {
 import type { ReviewItem } from '@/lib/rate-domain';
 import { jsonWriteHeaders } from '@/lib/auth/access-token';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
-import { submitErrorKey } from '@/lib/review-display';
+import { buildReviewSignInHref, submitErrorKey } from '@/lib/review-display';
 import { formatDecimal } from '@/lib/locale-format';
 import {
   REVIEW_FORM_VERSION,
@@ -739,10 +740,19 @@ export default function ReviewFormV2({
             })}
       </h3>
 
+      {!isEditMode && (
+        <p
+          data-testid="review-independent-disclosure"
+          className="mt-[0px]! mb-[12px]! rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface px-[12px] py-[8px] text-[12px]! leading-[1.5]! text-fg-secondary!"
+        >
+          {t('independentDisclosureNote')}
+        </p>
+      )}
+
       {submitError && (
         <div
           role="alert"
-          className="mb-[12px] flex items-center gap-[8px] rounded-[10px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg px-[12px] py-[8px] text-[13px] font-medium text-status-bad-fg"
+          className="mb-[12px] flex flex-wrap items-center gap-[8px] rounded-[10px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg px-[12px] py-[8px] text-[13px] font-medium text-status-bad-fg"
         >
           <ProductUiIcon
             name="exclamationTriangle"
@@ -750,6 +760,15 @@ export default function ReviewFormV2({
             className="shrink-0"
           />
           <span>{submitError}</span>
+          {submitError === t('errLoginRequired') && (
+            <IntentLink
+              href={buildReviewSignInHref()}
+              data-testid="review-signin-cta"
+              className="ml-auto shrink-0 font-semibold text-status-bad-fg underline"
+            >
+              {t('signInToContinueCta')}
+            </IntentLink>
+          )}
         </div>
       )}
 

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { useTranslations } from 'next-intl';
+import { useLocale, useTranslations } from 'next-intl';
 import { SpriteIcon } from '@/components/elementary/IconSprite';
 import {
   computeWatchlistTargetPrice,
@@ -12,6 +12,10 @@ import {
   subscribeWatchlist,
   upsertWatchlistItem,
 } from './watchlist-store';
+import {
+  cancelWatchlistAlertCloudSync,
+  syncWatchlistAlertToCloudIfSignedIn,
+} from './watchlist-cloud-sync';
 import { Button } from '@/components/ui/button';
 import { resolveListingPriceCurrency } from '@/lib/rate-domain-shell';
 import { cn } from '@/lib/utils';
@@ -114,6 +118,7 @@ export default function WatchlistQuickToggle({
   compact = false,
 }: WatchlistQuickToggleProps) {
   const t = useTranslations('watchlist');
+  const locale = useLocale();
   const [watched, setWatched] = useState(false);
   const safeSlug = normalizeQuickWatchlistSlug(readSafeOwnProp(item, 'slug'));
   const safeName = cleanQuickToggleText(readSafeOwnProp(item, 'name'));
@@ -143,6 +148,7 @@ export default function WatchlistQuickToggle({
     if (!safeSlug) return;
 
     if (watched) {
+      cancelWatchlistAlertCloudSync(safeSlug);
       try {
         removeWatchlistItem(safeSlug);
       } catch {
@@ -197,6 +203,14 @@ export default function WatchlistQuickToggle({
     } catch {
       // Ignore storage errors
     }
+    void syncWatchlistAlertToCloudIfSignedIn({
+      slug: safeSlug,
+      targetPrice: defaultTarget,
+      fallbackBasePrice: basePrice,
+      currency: resolvedCurrency,
+      categoryPath: rawCategoryPath || '/smartphones',
+      locale,
+    });
   };
 
   if (compact) {
