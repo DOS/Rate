@@ -396,6 +396,7 @@ function normalizeRateItem(raw: unknown): RateItem | null {
   const id = readNonEmptyString(ownProp(raw, 'id'));
   const slug = readNonEmptyString(ownProp(raw, 'slug'));
   if (!id || !slug) return null;
+  const description = readStringOrEmpty(ownProp(raw, 'description')).trim();
   return {
     id,
     item_key: readStringOrEmpty(ownProp(raw, 'item_key')),
@@ -403,6 +404,7 @@ function normalizeRateItem(raw: unknown): RateItem | null {
     name: readStringOrEmpty(ownProp(raw, 'name')),
     brand: readStringOrEmpty(ownProp(raw, 'brand')),
     model: readStringOrEmpty(ownProp(raw, 'model')),
+    ...(description ? { description } : {}),
     category_id: readNonEmptyString(ownProp(raw, 'category_id')),
     default_variant_id: readNonEmptyString(ownProp(raw, 'default_variant_id')),
     min_price: readNonNegativeNumber(ownProp(raw, 'min_price')),

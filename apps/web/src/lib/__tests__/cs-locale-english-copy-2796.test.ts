@@ -40,6 +40,7 @@ const SAME_IN_CZECH = new Set([
   'REST API v1',
   '123456',
   '{stars}★',
+  '{items} · {reviews}',
   '{nameA} vs {nameB} | Rate.vn',
   '{names} | Rate.vn',
 ]);

@@ -176,6 +176,32 @@ function assertValidHeadingHierarchy(levels: number[], label: string) {
   }
 }
 
+function stripTagContent(html: string, tagName: string): string {
+  const lower = html.toLowerCase();
+  const openPrefix = `<${tagName.toLowerCase()}`;
+  const closeToken = `</${tagName.toLowerCase()}>`;
+  let out = '';
+  let cursor = 0;
+  while (cursor < html.length) {
+    const start = lower.indexOf(openPrefix, cursor);
+    if (start === -1) {
+      out += html.slice(cursor);
+      break;
+    }
+    const nextChar = lower[start + openPrefix.length];
+    if (nextChar && nextChar !== '>' && !/\s/.test(nextChar)) {
+      out += html.slice(cursor, start + openPrefix.length);
+      cursor = start + openPrefix.length;
+      continue;
+    }
+    out += html.slice(cursor, start);
+    const end = lower.indexOf(closeToken, start + openPrefix.length);
+    if (end === -1) break;
+    cursor = end + closeToken.length;
+  }
+  return out;
+}
+
 function extractSvgContexts(
   html: string
 ): { openTag: string; context: string }[] {
@@ -237,6 +263,9 @@ function makeHomeFixtures() {
     name: slug,
     routeHref: `/${slug}`,
     productCount: idx < 18 ? 12 - (idx % 5) : 0,
+    authenticReviewCount: idx < 12 ? 90 - idx * 5 : 0,
+    sampleThumbnail:
+      idx === 5 ? 'https://cdn.example.com/lg-oled-c4-studio.webp' : null,
   }));
 
   const products = Array.from({ length: 6 }, (_, i) => ({
@@ -247,6 +276,12 @@ function makeHomeFixtures() {
     brand: 'Apple',
     category_id: 'cat-1',
     entity_type: 'product',
+    ...(i === 0
+      ? {
+          description:
+            'Titanium flagship smartphone with 5x tetraprism telephoto camera.',
+        }
+      : {}),
     min_price: 25_000_000 + i * 1_000_000,
     max_price: 28_000_000 + i * 1_000_000,
     user_rating_weighted: 4.7 - i * 0.1,
@@ -465,9 +500,10 @@ async function main() {
     'data-slot="link"',
     'rate-category-grid',
     'rate-category-card',
-    'rate-home-more-cats',
-    'rate-home-more-cats-grid',
-    'data-testid="home-more-categories"',
+    'rate-home-photo-cat',
+    'rate-home-directory',
+    'rate-home-directory-grid',
+    'data-testid="home-category-directory"',
     'rate-scoreboard-dark rate-surface-dark',
     'text-ink-success',
     'text-ink-primary',
@@ -595,14 +631,23 @@ async function main() {
           name,
           href,
           slug,
+          description,
+          specs,
         }: {
           name: string;
           href: string;
           slug: string;
+          description?: string | null;
+          specs?: readonly unknown[];
         }) =>
           React.createElement(
             'article',
-            { 'data-testid': 'mock-product-card', 'data-slug': slug },
+            {
+              'data-testid': 'mock-product-card',
+              'data-slug': slug,
+              'data-description': description ?? '',
+              'data-has-specs': String(Boolean(specs && specs.length > 0)),
+            },
             React.createElement('a', { href }, name)
           ),
       };
@@ -1038,7 +1083,6 @@ async function main() {
 
     for (const locale of LOCALES) {
       activeLocale = locale;
-      const el = await Home({ params: Promise.resolve({ locale }) });
       const intlErrors: unknown[] = [];
       const origConsoleError = console.error;
       console.error = (...args: unknown[]) => {
@@ -1047,6 +1091,7 @@ async function main() {
       };
       let html = '';
       try {
+        const el = await Home({ params: Promise.resolve({ locale }) });
         html = renderToStaticMarkup(
           React.createElement(
             IntlProvider,
@@ -1073,6 +1118,12 @@ async function main() {
         0,
         `${locale}: homepage SSR must not emit MISSING_MESSAGE or console.error warnings`
       );
+      const htmlWithoutScripts = stripTagContent(html, 'script');
+      assert.doesNotMatch(
+        htmlWithoutScripts,
+        /\{[a-zA-Z0-9_]+\s*(?:,|\})/,
+        `${locale}: homepage SSR HTML must never leak uninterpolated ICU placeholders`
+      );
 
       assertValidHeadingHierarchy(extractHeadingLevels(html), `${locale} home`);
       assert.ok(html.includes('id="main-content"'), `${locale}: main landmark`);
@@ -1085,8 +1136,33 @@ async function main() {
         `${locale}: hero dark surface classes`
       );
       assert.ok(
-        html.includes('data-testid="home-more-categories"'),
-        `${locale}: native details disclosure for overflow categories`
+        html.includes('rate-home-photo-cat'),
+        `${locale}: featured horizontal photo category cards (#4163)`
+      );
+      assert.ok(
+        html.includes('width="64"') && html.includes('height="64"'),
+        `${locale}: explicit 64x64 category card dimensions for zero CLS (#4163)`
+      );
+      assert.ok(
+        html.includes('https://cdn.example.com/lg-oled-c4-studio.webp'),
+        `${locale}: category card renders clean DB sampleThumbnail when available (#4163)`
+      );
+      const catSectionStart = html.indexOf('id="mains"');
+      const catSectionEnd = html.indexOf('</section>', catSectionStart);
+      assert.ok(
+        catSectionStart !== -1 && catSectionEnd > catSectionStart,
+        `${locale}: featured categories section #mains must exist`
+      );
+      const catSectionHtml = html.slice(catSectionStart, catSectionEnd);
+      assert.equal(
+        catSectionHtml.includes('rate-category-card-desc'),
+        false,
+        `${locale}: featured category cards must drop repetitive "Loc theo..." descriptions (#4163)`
+      );
+      assert.equal(
+        catSectionHtml.includes('rate-category-card-cta'),
+        false,
+        `${locale}: featured category cards must drop repetitive "Xem danh muc ->" footer links (#4163)`
       );
       const primaryCategoryGridMatches = html.match(
         /class="[^"]*\brate-category-grid\b/g
@@ -1096,28 +1172,41 @@ async function main() {
         1,
         `${locale}: .rate-category-grid must remain strictly unique (1 match) in SSR HTML`
       );
-      const moreCategoriesIdx = html.indexOf(
-        'data-testid="home-more-categories"'
+      const directoryIdx = html.indexOf(
+        'data-testid="home-category-directory"'
       );
-      const moreCategoriesEndIdx = html.indexOf(
-        '</details>',
-        moreCategoriesIdx
+      const directoryEndIdx = html.indexOf('</section>', directoryIdx);
+      assert.ok(
+        directoryIdx !== -1 && directoryEndIdx > directoryIdx,
+        `${locale}: bottom grouped home-category-directory section must render (#4163)`
+      );
+      const directoryHtml = html.slice(directoryIdx, directoryEndIdx);
+      assert.ok(
+        directoryHtml.includes('rate-home-directory-grid'),
+        `${locale}: .rate-home-directory-grid must render inside home-category-directory`
+      );
+      const directoryH2Match = directoryHtml.match(/<h2[^>]*>([\s\S]*?)<\/h2>/);
+      assert.ok(
+        directoryH2Match?.[1]?.includes('18'),
+        `${locale}: home-category-directory h2 must interpolate active category count (18)`
       );
       assert.ok(
-        moreCategoriesIdx !== -1 && moreCategoriesEndIdx > moreCategoriesIdx,
-        `${locale}: home-more-categories details block must be closed cleanly`
-      );
-      const moreCategoriesHtml = html.slice(
-        moreCategoriesIdx,
-        moreCategoriesEndIdx
-      );
-      assert.ok(
-        moreCategoriesHtml.includes('rate-home-more-cats-grid'),
-        `${locale}: .rate-home-more-cats-grid must render inside home-more-categories`
+        directoryHtml.includes('href="/washing-machines"') &&
+          directoryHtml.includes('href="/restaurants"') &&
+          directoryHtml.includes('href="/bank-savings"') &&
+          directoryHtml.includes('href="/cosmetics"'),
+        `${locale}: grouped directory must surface all active published categories across verticals in SSR HTML (#4163)`
       );
       assert.ok(
-        moreCategoriesHtml.includes('href="/washing-machines"'),
-        `${locale}: overflow category link must remain present inside home-more-categories SSR HTML`
+        html.includes(
+          'data-description="Titanium flagship smartphone with 5x tetraprism telephoto camera."'
+        ) && html.includes('data-has-specs="false"'),
+        `${locale}: homepage ProductCard must pass short description instead of 3-line hardware specs (#4163)`
+      );
+      assert.equal(
+        html.includes('data-has-specs="true"'),
+        false,
+        `${locale}: homepage ProductCard must omit 3-line hardware specs (#4163)`
       );
       assert.ok(
         html.includes('rate-merchant-note whitespace-nowrap'),

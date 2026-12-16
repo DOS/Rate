@@ -75,7 +75,9 @@
       "groupFoodStays": "Food & stays",
       "groupFinanceTelecom": "Finance & telecom",
       "groupHealthEducation": "Health & education",
-      "groupRealEstateLifestyle": "Real estate & lifestyle"
+      "groupRealEstateLifestyle": "Real estate & lifestyle",
+      "browseByGroup": "Browse by group",
+      "hideGroups": "Hide category groups"
     },
     "assistant": {
       "btn": "Ask Rate AI",
@@ -208,7 +210,13 @@
       "whyTitleHighlight": "Rate.vn",
       "whySubtitle": "Three independent checks protect you from inflated list prices and fake reviews",
       "catModelCount": "{count, plural, one {# model} other {# models}}",
-      "catViewLink": "Browse category"
+      "catReviewCount": "{count, plural, one {# review} other {# reviews}}",
+      "catVerifiedMeta": "{items} · {reviews}",
+      "catViewLink": "Browse category",
+      "dirBadge": "Full category directory",
+      "dirTitlePrefix": "Browse",
+      "dirTitleHighlight": "{count, plural, one {# active category} other {all # categories}} on Rate.vn",
+      "dirSubtitle": "Browse every active category across tech, appliances, cosmetics, places, services, finance, and real estate grouped by vertical."
     }
   },
   "errors": {
@@ -3604,7 +3612,16 @@
     "fromPrice": "From",
     "sizesLabel": "Sizes",
     "plansLabel": "Plans",
-    "optionsLabel": "Options"
+    "optionsLabel": "Options",
+    "fallbackProductBrandCat": "<catVal>{category}</catVal> by <brandVal>{brand}</brandVal> with standardized specs, verified price history, and filtered 5-star reviews.",
+    "fallbackProductCat": "<catVal>{category}</catVal> with standardized specs, cross-store price history, and filtered 5-star buyer reviews.",
+    "fallbackProductBrand": "<brandVal>{brand}</brandVal> product with standardized specs, verified price history, and filtered 5-star buyer reviews.",
+    "fallbackPlaceBrandCat": "<catVal>{category}</catVal> by <brandVal>{brand}</brandVal> with verified location details, reference pricing, and filtered 5-star visitor reviews.",
+    "fallbackPlaceCat": "<catVal>{category}</catVal> with standardized location details, reference pricing, and filtered 5-star visitor reviews.",
+    "fallbackServiceBrandCat": "<catVal>{category}</catVal> from <brandVal>{brand}</brandVal> with transparent plan terms, fee comparison, and filtered 5-star customer reviews.",
+    "fallbackServiceCat": "<catVal>{category}</catVal> with standardized plan terms, transparent fee tracking, and filtered 5-star customer reviews.",
+    "fallbackOrgCat": "<catVal>{category}</catVal> profile covering track record, portfolio scale, and filtered 5-star customer reviews.",
+    "fallbackGeneric": "Standardized details, cross-store price history, and filtered 5-star reviews on Rate.vn."
   },
   "priceVerdict": {
     "labelFake": "Fake discount alert",

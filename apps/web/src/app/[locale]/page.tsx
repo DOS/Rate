@@ -4,12 +4,18 @@ import '@/app/style/home.css';
 import type { Metadata } from 'next';
 import {
   MAX_VALID_VND_PRICE,
+  isCanonicalCategorySlug,
   isCategoryVisibleInDirectory,
   isPlaceCategorySlug,
   resolveCompareEffectiveUserRating,
   resolveCompareExpertRating10,
   resolveListingPriceCurrency,
 } from '@/lib/rate-domain';
+import {
+  LEADERBOARD_MACRO_GROUP_ORDER,
+  getCategoryMacroGroup,
+  type LeaderboardMacroGroupId,
+} from '@/lib/leaderboard-hub';
 import {
   formatPlaceLocationBadge,
   resolveCardPricePair,
@@ -20,12 +26,14 @@ import {
   setRequestLocale,
 } from 'next-intl/server';
 import { IntentLink } from '@/components/elementary/IntentLink';
+import ProductImage from '@/components/elementary/ProductImage';
 import StoreBadge, { StoreLogoIcon } from '@/components/elementary/StoreBadge';
 import ThumbImage from '@/components/elementary/ThumbImage';
 import PageShell from './components/page-shell';
 import {
   EMPTY_RATE_PLATFORM_STATS,
   getMasterProductHref,
+  resolveCategoryRepresentativeThumbnail,
   resolveRecentReviewProductTitle,
 } from '@/lib/rate-api';
 import {
@@ -58,19 +66,13 @@ import {
 } from '@/lib/item-directory';
 import { formatStorageLabel } from '@/lib/category-filters';
 import type { MasterProduct } from '@repo/shared-data';
-import {
-  HomeCategoryIcon,
-  HomeIcon,
-  HomeReviewStars,
-} from '@/components/home/HomeIcon';
+import { HomeIcon, HomeReviewStars } from '@/components/home/HomeIcon';
 import HomeHeroMessages from '@/components/home/HomeHeroMessages';
 import { compactHomeHeroProducts } from '@/components/home/compact-hero-products';
 import HeroSearchSsrFacade from '@/components/home/HeroSearchSsrFacade';
 import LazyHeroSearchInspector from '@/components/home/LazyHeroSearchInspector';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
-import ProductCard, {
-  type ProductCardSpec,
-} from '@/components/product/ProductCard';
+import ProductCard from '@/components/product/ProductCard';
 import { saleStateOfMaster } from '@/lib/sale-state';
 import {
   buildRadarIndex,
@@ -86,10 +88,8 @@ import { toHeroProductSuggestions } from '@/lib/hero-products';
 import {
   formatProductDisplayTitle,
   localizedDealProductName,
-  resolveTvScreenSizeInch,
 } from '@/lib/product-display-title';
 import ContentText from '@/components/elementary/ContentText';
-import { localizeSpecValue } from '@/lib/spec-localizer';
 import { contentLang } from '@/lib/content-lang';
 import JsonLd from '@/components/seo/JsonLd';
 import {
@@ -115,7 +115,6 @@ import {
   formatDate,
   formatListingPrice,
   formatNumber,
-  formatPlainNumber,
   formatPriceVnd,
   hasListingUnitSuffix,
   sanitizeCurrencyPriceValue,
@@ -157,56 +156,21 @@ export async function generateMetadata({
   };
 }
 
-const CATEGORY_DESC_KEYS = {
-  smartphones: 'catDescSmartphones',
-  laptops: 'catDescLaptops',
-  tablets: 'catDescTablets',
-  smartwatches: 'catDescSmartwatches',
-  earbuds: 'catDescEarbuds',
-  tvs: 'catDescTvs',
-  'air-conditioners': 'catDescAirConditioners',
-  refrigerators: 'catDescRefrigerators',
-  'washing-machines': 'catDescWashingMachines',
-  'air-purifiers': 'catDescAirPurifiers',
-  'bank-savings': 'catDescBankSavings',
-  'internet-telecom': 'catDescInternetTelecom',
-  supplements: 'catDescSupplements',
-  cosmetics: 'catDescCosmetics',
-  'mother-baby': 'catDescMotherBaby',
-  restaurants: 'catDescRestaurants',
-  cafes: 'catDescCafes',
-  hotels: 'catDescHotels',
-  homestays: 'catDescHomestays',
-  'dental-clinics': 'catDescDentalClinics',
-  'gyms-fitness': 'catDescGymsFitness',
-  'spas-aesthetics': 'catDescSpasAesthetics',
-  'english-centers': 'catDescEnglishCenters',
-  'credit-cards': 'catDescCreditCards',
-  monitors: 'catDescMonitors',
-  cameras: 'catDescCameras',
-  'vps-hosting': 'catDescVpsHosting',
-  'real-estate-projects': 'catDescRealEstateProjects',
-  'real-estate-developers': 'catDescRealEstateDevelopers',
-  'real-estate-contractors': 'catDescRealEstateContractors',
-  'property-management': 'catDescPropertyManagement',
-  chains: 'catDescChains',
-  banks: 'catDescBanks',
-  'bank-branches': 'catDescBankBranches',
-  'hosting-providers': 'catDescHostingProviders',
-  'telecom-providers': 'catDescTelecomProviders',
-  'hospitals-clinics': 'catDescHospitalsClinics',
-  schools: 'catDescSchools',
-} as const;
-
-type KnownCategorySlug = keyof typeof CATEGORY_DESC_KEYS;
+const HOME_DIRECTORY_GROUP_NAV_KEY: Readonly<
+  Record<LeaderboardMacroGroupId, string>
+> = {
+  tech: 'nav.groupTech',
+  appliances: 'nav.groupAppliances',
+  foodStays: 'nav.groupFoodStays',
+  financeTelecom: 'nav.groupFinanceTelecom',
+  healthEducation: 'nav.groupHealthEducation',
+  realEstateLifestyle: 'nav.groupRealEstateLifestyle',
+};
 
 // The trust section is a preview with a link to /merchants; rendering every
 // store made the page grow with the directory (DOS/Rate#450). The list comes
 // ordered official first, then by followers.
 const HOME_MERCHANT_PREVIEW_COUNT = 6;
-
-const isKnownCategory = (slug: string): slug is KnownCategorySlug =>
-  Object.hasOwn(CATEGORY_DESC_KEYS, slug);
 
 function parseStrictFiniteNumber(value: unknown): number | null {
   if (typeof value === 'number') {
@@ -1386,49 +1350,87 @@ export default async function Home({
     isCategoryVisibleInDirectory(cat.slug, cat.productCount)
   );
   const featuredCategories = visibleCategories.slice(0, 8);
-  const overflowCategories = visibleCategories.slice(8);
+
+  const directoryBuckets = new Map<
+    LeaderboardMacroGroupId,
+    RatePlatformStats['categoriesWithCounts'][number][]
+  >();
+  for (const groupId of LEADERBOARD_MACRO_GROUP_ORDER) {
+    directoryBuckets.set(groupId, []);
+  }
+  for (const cat of visibleCategories) {
+    const groupId = isCanonicalCategorySlug(cat.slug)
+      ? getCategoryMacroGroup(cat.slug)
+      : 'realEstateLifestyle';
+    directoryBuckets.get(groupId)!.push(cat);
+  }
+  const directoryGroups = LEADERBOARD_MACRO_GROUP_ORDER.map((groupId) => ({
+    id: groupId,
+    title: tRate(HOME_DIRECTORY_GROUP_NAV_KEY[groupId]),
+    categories: directoryBuckets.get(groupId) ?? [],
+  })).filter((group) => group.categories.length > 0);
 
   const renderCategoryCard = (
     cat: RatePlatformStats['categoriesWithCounts'][number]
   ) => {
-    const known = isKnownCategory(cat.slug);
+    const known = isCanonicalCategorySlug(cat.slug);
+    const catThumb = resolveCategoryRepresentativeThumbnail(
+      cat.slug,
+      cat.sampleThumbnail
+    );
+    const catSrcSet = catThumb ? deviceImageSrcSet(catThumb) : null;
+    const reviewCount = sanitizeNonNegativeInt(cat.authenticReviewCount);
+    const metaLabel =
+      cat.productCount > 0
+        ? reviewCount > 0
+          ? tRate('home.catVerifiedMeta', {
+              items: tRate('home.catModelCount', {
+                count: cat.productCount,
+              }),
+              reviews: tRate('home.catReviewCount', {
+                count: reviewCount,
+              }),
+            })
+          : tRate('home.catModelCount', {
+              count: cat.productCount,
+            })
+        : tRate('home.catExpanding');
     return (
       <IntentLink
         key={cat.id}
         href={cat.routeHref}
         data-slot="link"
-        className="rate-card rate-card-interactive rate-category-card"
+        className="rate-card rate-card-interactive rate-category-card rate-home-photo-cat"
       >
-        <div className="rate-category-card-top">
-          <div className="rate-category-card-head">
-            <span className="rate-category-card-icon" aria-hidden="true">
-              <HomeCategoryIcon slug={cat.slug} />
-            </span>
-            <h3 className="rate-category-card-title">
-              {known ? tRate(`nav.${cat.slug}`) : cat.name}
-            </h3>
-          </div>
+        <span className="rate-home-photo-cat-media" aria-hidden="true">
+          <ProductImage
+            loading="lazy"
+            decoding="async"
+            width={64}
+            height={64}
+            src={catThumb}
+            srcSet={catSrcSet ?? undefined}
+            sizes={catSrcSet ? '64px' : undefined}
+            alt=""
+            fallbackCategory={cat.slug}
+            fallbackSize="fill"
+          />
+        </span>
+        <div className="rate-home-photo-cat-body flex min-w-0 flex-1 flex-col gap-[4px]">
+          <h3
+            className="rate-category-card-title"
+            lang={known ? undefined : contentLang(cat.name, locale)}
+          >
+            {known ? tRate(`nav.${cat.slug}`) : cat.name}
+          </h3>
           <span
-            className={`rate-category-card-count${
+            className={`rate-home-photo-cat-meta${
               cat.productCount > 0 ? '' : ' is-empty'
             }`}
           >
-            {cat.productCount > 0
-              ? tRate('home.catModelCount', {
-                  count: cat.productCount,
-                })
-              : tRate('home.catExpanding')}
+            {metaLabel}
           </span>
         </div>
-        {isKnownCategory(cat.slug) && (
-          <p className="rate-category-card-desc">
-            {tHome(CATEGORY_DESC_KEYS[cat.slug])}
-          </p>
-        )}
-        <span className="rate-category-card-cta">
-          {tRate('home.catViewLink')}
-          <HomeIcon name="arrowRight" />
-        </span>
       </IntentLink>
     );
   };
@@ -1583,27 +1585,20 @@ export default async function Home({
                 <HomeIcon name="shop" />
                 {tRate('nav.merchants')}
               </IntentLink>
+              {visibleCategories.length > 0 && (
+                <IntentLink href="/categories" data-slot="link">
+                  {tRate('nav.viewAllCategoriesCount', {
+                    count: visibleCategories.length,
+                  })}
+                  <HomeIcon name="arrowRight" />
+                </IntentLink>
+              )}
             </div>
           </div>
 
           <div className="rate-category-grid">
             {featuredCategories.map(renderCategoryCard)}
           </div>
-          {overflowCategories.length > 0 && (
-            <details
-              className="rate-home-more-cats mt-[16px]"
-              data-testid="home-more-categories"
-            >
-              <summary className="inline-flex min-h-[44px] cursor-pointer items-center gap-[8px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-strong bg-surface px-[14px] py-[8px] text-[13px] font-semibold text-fg-primary hover:bg-elevated focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-9">
-                {tHome('moreCategoriesToggle', {
-                  count: overflowCategories.length,
-                })}
-              </summary>
-              <div className="rate-home-more-cats-grid mt-[16px]">
-                {overflowCategories.map(renderCategoryCard)}
-              </div>
-            </details>
-          )}
         </div>
       </section>
 
@@ -1663,57 +1658,12 @@ export default async function Home({
                     categorySlug: homeCatSlug,
                   });
                   const thumb = productImageUrl(item);
-                  const keySpecs = item.key_specs || {};
                   const productHref = getMasterProductHref(
                     { ...item, slug: catalogRowSlug(item) },
                     catSlugById
                   );
                   const rawUser = resolveCompareEffectiveUserRating(item);
                   const expertScore = resolveCompareExpertRating10(item);
-                  const specs: ProductCardSpec[] = [];
-                  const tvSizeInch =
-                    homeCatSlug === 'tvs'
-                      ? resolveTvScreenSizeInch(item)
-                      : null;
-                  const screenSpecLabel = keySpecs.screen
-                    ? localizeSpecValue(String(keySpecs.screen), locale)
-                    : tvSizeInch !== null
-                      ? `${formatPlainNumber(tvSizeInch, locale)}"`
-                      : '';
-                  if (screenSpecLabel) {
-                    specs.push({
-                      key: 'screen',
-                      icon: (
-                        <HomeIcon
-                          name={
-                            homeCatSlug === 'tvs'
-                              ? 'tv'
-                              : homeCatSlug === 'monitors'
-                                ? 'display'
-                                : 'phone'
-                          }
-                        />
-                      ),
-                      label: screenSpecLabel,
-                    });
-                  }
-                  if (keySpecs.chip) {
-                    specs.push({
-                      key: 'chip',
-                      icon: <HomeIcon name="cpu" />,
-                      label: localizeSpecValue(String(keySpecs.chip), locale),
-                    });
-                  }
-                  if (keySpecs.battery) {
-                    specs.push({
-                      key: 'battery',
-                      icon: <HomeIcon name="batteryHalf" />,
-                      label: localizeSpecValue(
-                        String(keySpecs.battery),
-                        locale
-                      ),
-                    });
-                  }
 
                   const homePlaceSummary =
                     homePlaceDetailsByMaster.get(item.id) ?? null;
@@ -1784,7 +1734,7 @@ export default async function Home({
                           item.ram_gb ? `${item.ram_gb}GB RAM` : '',
                           item.storage_gb ? `${item.storage_gb}GB` : '',
                         ].filter(Boolean)}
-                        specs={specs}
+                        description={item.description}
                         userScore={rawUser > 0 ? rawUser : null}
                         reviewCount={Number(
                           item.authentic_review_count || item.total_reviews || 0
@@ -2071,6 +2021,86 @@ export default async function Home({
           </div>
         </div>
       </section>
+
+      {/* Section 6: Grouped Full Category Directory for all active published categories (DOS/Rate#4163) */}
+      {directoryGroups.length > 0 && (
+        <section
+          id="home-category-directory"
+          data-testid="home-category-directory"
+          className="rate-home-directory rate-cv-auto border-t-[1px] border-solid border-border-subtle bg-surface py-[48px]!"
+        >
+          <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+            <div className="rate-section-head">
+              <div>
+                <span className="rate-eyebrow mb-[8px]">
+                  {tRate('home.dirBadge')}
+                </span>
+                <h2 className="mt-[0px]! mb-[4px]! text-[24px]! leading-tight! font-semibold! text-fg-primary!">
+                  {tRate('home.dirTitlePrefix')}{' '}
+                  <span className="text-ink-primary">
+                    {tRate('home.dirTitleHighlight', {
+                      count: visibleCategories.length,
+                    })}
+                  </span>
+                </h2>
+                <p className="mb-[0px]! text-[15px]! leading-[1.6]! text-fg-secondary!">
+                  {tRate('home.dirSubtitle')}
+                </p>
+              </div>
+              <div className="rate-section-links">
+                <IntentLink href="/categories" data-slot="link">
+                  {tRate('nav.viewAllCategoriesCount', {
+                    count: visibleCategories.length,
+                  })}
+                  <HomeIcon name="arrowRight" />
+                </IntentLink>
+              </div>
+            </div>
+
+            <div className="rate-home-directory-grid grid grid-cols-1 gap-[20px] md:grid-cols-2 lg:grid-cols-3">
+              {directoryGroups.map((group) => (
+                <div
+                  key={group.id}
+                  className="flex flex-col gap-[10px] rounded-[14px] border-[1px] border-solid border-border-subtle bg-elevated p-[18px]"
+                >
+                  <h3 className="m-[0px]! border-b-[1px] border-solid border-border-subtle pb-[8px] text-[12px]! font-bold! tracking-[0.05em] uppercase text-fg-secondary!">
+                    {group.title}
+                  </h3>
+                  <ul className="m-[0px]! flex list-none! flex-col gap-[2px] p-[0px]!">
+                    {group.categories.map((cat) => (
+                      <li key={cat.id}>
+                        <IntentLink
+                          href={cat.routeHref}
+                          data-slot="link"
+                          className="rate-home-directory-link -mx-[8px] flex min-h-[32px] items-center justify-between gap-[8px] rounded-[8px] px-[8px] py-[3px] text-[14px] font-medium text-fg-primary no-underline hover:bg-surface hover:text-ink-primary focus-visible:bg-surface focus-visible:text-ink-primary"
+                        >
+                          <span
+                            className="min-w-0"
+                            lang={
+                              isCanonicalCategorySlug(cat.slug)
+                                ? undefined
+                                : contentLang(cat.name, locale)
+                            }
+                          >
+                            {isCanonicalCategorySlug(cat.slug)
+                              ? tRate(`nav.${cat.slug}`)
+                              : cat.name}
+                          </span>
+                          {cat.productCount > 0 && (
+                            <span className="rate-tabular shrink-0 text-[12px] font-semibold text-fg-secondary">
+                              {formatNumber(cat.productCount, locale)}
+                            </span>
+                          )}
+                        </IntentLink>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
 
       <CompareTrayBar />
     </PageShell>

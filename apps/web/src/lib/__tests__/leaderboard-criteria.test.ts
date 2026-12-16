@@ -1975,7 +1975,7 @@ test('DOS/Rate#1694: ProductOffersExplorer filter a11y and localized Deal Radar 
     ...smartphonesPageSrc.matchAll(/<CatalogUiIcon\b[^>]*>/g),
   ].map((m) => m[0]);
   assert.ok(
-    catalogUiIconTags.length >= 11,
+    catalogUiIconTags.length >= 8,
     'smartphones/page.tsx decorative CatalogUiIcon tags matched'
   );
   for (const tag of catalogUiIconTags) {

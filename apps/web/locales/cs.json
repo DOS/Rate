@@ -75,7 +75,9 @@
       "groupFoodStays": "Jídlo a ubytování",
       "groupFinanceTelecom": "Finance a telekom",
       "groupHealthEducation": "Zdraví a vzdělávání",
-      "groupRealEstateLifestyle": "Reality a životní styl"
+      "groupRealEstateLifestyle": "Reality a životní styl",
+      "browseByGroup": "Procházet podle skupin",
+      "hideGroups": "Skrýt skupiny kategorií"
     },
     "assistant": {
       "btn": "Rate AI",
@@ -208,7 +210,13 @@
       "whyTitleHighlight": "Rate.vn",
       "whySubtitle": "Tři nezávislé kontroly vás chrání před nadsazenými cenami a falešnými recenzemi",
       "catModelCount": "{count, plural, one {# model} few {# modely} other {# modelů}}",
-      "catViewLink": "Zobrazit kategorii"
+      "catReviewCount": "{count, plural, one {# recenze} few {# recenze} other {# recenzí}}",
+      "catVerifiedMeta": "{items} · {reviews}",
+      "catViewLink": "Zobrazit kategorii",
+      "dirBadge": "Kompletní katalog kategorií",
+      "dirTitlePrefix": "Přehled:",
+      "dirTitleHighlight": "{count, plural, one {# kategorie} few {# kategorie} other {# kategorií}} na Rate.vn",
+      "dirSubtitle": "Procházejte všechny aktivní kategorie napříč technologiemi, spotřebiči, kosmetikou, místy, službami, financemi a realitami podle oborů."
     }
   },
   "errors": {
@@ -3604,7 +3612,16 @@
     "fromPrice": "Cena od",
     "sizesLabel": "Varianty úložiště",
     "plansLabel": "Plány",
-    "optionsLabel": "Varianty"
+    "optionsLabel": "Varianty",
+    "fallbackProductBrandCat": "<catVal>{category}</catVal> značky <brandVal>{brand}</brandVal> se standardizovanými parametry, ověřenou historií cen a 5hvězdičkovými recenzemi.",
+    "fallbackProductCat": "<catVal>{category}</catVal> se standardizovanými parametry, historií cen napříč obchody a 5hvězdičkovými recenzemi.",
+    "fallbackProductBrand": "Produkt značky <brandVal>{brand}</brandVal> se standardizovanými parametry, historií cen a filtrovanými 5hvězdičkovými recenzemi.",
+    "fallbackPlaceBrandCat": "<catVal>{category}</catVal> sítě <brandVal>{brand}</brandVal> s ověřenými údaji o pobočce, orientačními cenami a 5hvězdičkovými recenzemi návštěvníků.",
+    "fallbackPlaceCat": "<catVal>{category}</catVal> se standardizovanými údaji o místě, orientačními cenami a filtrovanými 5hvězdičkovými recenzemi.",
+    "fallbackServiceBrandCat": "<catVal>{category}</catVal> od <brandVal>{brand}</brandVal> s přehlednými podmínkami tarifů, srovnáním poplatků a 5hvězdičkovými recenzemi zákazníků.",
+    "fallbackServiceCat": "<catVal>{category}</catVal> se standardizovanými podmínkami služeb, přehledem poplatků a 5hvězdičkovými recenzemi.",
+    "fallbackOrgCat": "Profil v kategorii <catVal>{category}</catVal> s přehledem historie, rozsahu působení a 5hvězdičkovými recenzemi klientů.",
+    "fallbackGeneric": "Standardizované informace, historie cen napříč obchody a filtrované 5hvězdičkové recenze na Rate.vn."
   },
   "priceVerdict": {
     "labelFake": "Varování: falešná sleva",

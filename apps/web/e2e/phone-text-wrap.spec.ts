@@ -15,32 +15,40 @@ const clipped = () =>
     })
     .map((el) => el.textContent!.trim().slice(0, 60));
 
-// The seed has product cards with specs on /smartphones only.
+// The seed has product cards with short descriptions on /smartphones (DOS/Rate#4163).
 for (const path of ['/smartphones']) {
   test(`no ellipsis-clipped text on ${path} at 375px`, async ({ page }) => {
     await page.setViewportSize({ width: 375, height: 812 });
     await page.goto(path);
     await page.waitForLoadState('networkidle');
-    await expect(
-      page.locator('.rate-product-card-specs').first()
-    ).toBeVisible();
+    await expect(page.locator('.rate-product-card-desc').first()).toBeVisible();
     expect(await page.evaluate(clipped)).toEqual([]);
   });
 }
 
-test('card spec lines wrap on phones and stay one line on desktop', async ({
+test('card descriptions wrap cleanly and radar rows wrap on phones while staying one line on desktop', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto('/smartphones');
   await page.waitForLoadState('networkidle');
-  const spec = page.locator('.rate-product-card-specs li span.rate-wrap-phone');
-  await expect(spec.first()).toBeVisible();
+  const desc = page.locator('.rate-product-card-desc');
+  await expect(desc.first()).toBeVisible();
   expect(
-    await spec.first().evaluate((el) => getComputedStyle(el).whiteSpace)
+    await desc.first().evaluate((el) => getComputedStyle(el).whiteSpace)
+  ).toBe('normal');
+
+  await page.goto('/');
+  await page.waitForLoadState('networkidle');
+  const radarRow = page.locator(
+    '[data-testid="homepage-deal-radar"] .rate-wrap-phone'
+  );
+  await expect(radarRow.first()).toBeVisible();
+  expect(
+    await radarRow.first().evaluate((el) => getComputedStyle(el).whiteSpace)
   ).toBe('normal');
   await page.setViewportSize({ width: 1280, height: 800 });
   expect(
-    await spec.first().evaluate((el) => getComputedStyle(el).whiteSpace)
+    await radarRow.first().evaluate((el) => getComputedStyle(el).whiteSpace)
   ).toBe('nowrap');
 });

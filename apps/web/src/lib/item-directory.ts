@@ -39,7 +39,13 @@ export type ItemCatalogRow = MasterProduct & {
 
 /** The Item fields grouping needs (a subset of `MasterItemLink`). */
 export interface ItemLinkInput {
-  item: { id: string; slug: string; name: string; merchant_count: number };
+  item: {
+    id: string;
+    slug: string;
+    name: string;
+    merchant_count: number;
+    description?: string | null;
+  };
   variants: readonly {
     id: string;
     variant_key: string;
@@ -344,6 +350,7 @@ export function groupRowsByItem<T extends MasterProduct>(
       byItem.set(itemId, out.length);
       const itemName = ownString(linkItem, 'name') || ownString(row, 'name');
       const itemSlug = ownString(linkItem, 'slug');
+      const itemDescription = ownString(linkItem, 'description').trim();
       const merchantCount = Math.max(
         nonNegativeCount(ownProp(linkItem, 'merchant_count')),
         nonNegativeCount(ownProp(row, 'merchant_count'))
@@ -351,6 +358,9 @@ export function groupRowsByItem<T extends MasterProduct>(
       const card = copyOwnPlainProps(row as Record<string, unknown>) as T &
         ItemCatalogRow;
       setOwnProperty(card, 'name', itemName);
+      if (itemDescription) {
+        setOwnProperty(card, 'description', itemDescription);
+      }
       setOwnProperty(card, 'min_price', min);
       setOwnProperty(card, 'max_price', max);
       setOwnProperty(card, 'merchant_count', merchantCount);
@@ -366,12 +376,23 @@ export function groupRowsByItem<T extends MasterProduct>(
     const card = out[at]!;
     const cardMin = positivePrice(ownProp(card, 'min_price'));
     const cardMax = Math.max(positivePrice(ownProp(card, 'max_price')), max);
+    const existingDesc = ownString(card, 'description').trim();
+    const incomingDesc =
+      ownString(linkItem, 'description').trim() ||
+      ownString(row, 'description').trim();
     if (min > 0 && (cardMin === 0 || min < cardMin)) {
       // The cheapest size stands for the Item: its slug is what compare and
       // the watchlist save, so the card's "from" price is that size's price.
       const replaced = copyOwnPlainProps(row as Record<string, unknown>) as T &
         ItemCatalogRow;
       setOwnProperty(replaced, 'name', ownString(card, 'name'));
+      const preferredDesc =
+        ownString(linkItem, 'description').trim() ||
+        ownString(replaced, 'description').trim() ||
+        existingDesc;
+      if (preferredDesc) {
+        setOwnProperty(replaced, 'description', preferredDesc);
+      }
       setOwnProperty(replaced, 'min_price', min);
       setOwnProperty(replaced, 'max_price', cardMax);
       setOwnProperty(
@@ -384,6 +405,9 @@ export function groupRowsByItem<T extends MasterProduct>(
       setOwnProperty(out, at, replaced);
     } else {
       setOwnProperty(card, 'max_price', cardMax);
+      if (!existingDesc && incomingDesc) {
+        setOwnProperty(card, 'description', incomingDesc);
+      }
     }
   }
   return out;
@@ -485,6 +509,71 @@ export function countCatalogEntriesByCategory(
   const result = new Map<string, number>();
   for (const [categoryId, keys] of keysByCategory) {
     result.set(categoryId, keys.size);
+  }
+  return result;
+}
+
+const safeIntReviewCount = (raw: unknown): number =>
+  normalizeZero(Math.min(100_000_000, Math.trunc(nonNegativeCount(raw))));
+
+/**
+ * Authentic review counts per category, deduplicated by catalog entry the same
+ * way `countCatalogEntriesByCategory` counts entries (DOS/Rate#4163):
+ * `rate.refresh_item_rating` copies an Item's total `authentic_review_count`
+ * onto both `rate.items` and every sibling `rate.master_products` variant row,
+ * so summing variant rows directly would multiply an Item's reviews by its
+ * variant count.
+ */
+export function sumCatalogEntryReviewsByCategory(
+  rows: readonly {
+    id: string;
+    categoryId: string | null | undefined;
+    itemId?: string | null;
+    authenticReviewCount?: number | string | null;
+  }[],
+  publishedItemIds: ReadonlySet<string>,
+  itemReviewCountById?: ReadonlyMap<string, number | string | null | undefined>
+): Map<string, number> {
+  const countsByCategory = new Map<string, Map<string, number>>();
+  const safeRows = readOwnArrayItems<unknown>(rows);
+  for (let i = 0; i < safeRows.length; i += 1) {
+    const row = safeRows[i];
+    if (!isPlainRecord(row)) continue;
+    const categoryId = ownString(row, 'categoryId');
+    const id = ownString(row, 'id');
+    if (!categoryId || !id) continue;
+    const itemId = ownString(row, 'itemId');
+    const isPublishedItem = Boolean(
+      itemId && safeSetHas(publishedItemIds, itemId)
+    );
+    const key = isPublishedItem ? `item:${itemId}` : `master:${id}`;
+    const rowCount = safeIntReviewCount(ownProp(row, 'authenticReviewCount'));
+    let entryMap = countsByCategory.get(categoryId);
+    if (!entryMap) {
+      entryMap = new Map<string, number>();
+      countsByCategory.set(categoryId, entryMap);
+    }
+    if (isPublishedItem) {
+      const rawItemCount = safeMapGet<string, unknown>(
+        itemReviewCountById,
+        itemId
+      );
+      if (rawItemCount !== undefined && rawItemCount !== null) {
+        entryMap.set(key, safeIntReviewCount(rawItemCount));
+      } else {
+        entryMap.set(key, Math.max(entryMap.get(key) ?? 0, rowCount));
+      }
+    } else {
+      entryMap.set(key, Math.max(entryMap.get(key) ?? 0, rowCount));
+    }
+  }
+  const result = new Map<string, number>();
+  for (const [categoryId, entryMap] of countsByCategory) {
+    let total = 0;
+    for (const count of entryMap.values()) {
+      total += count;
+    }
+    result.set(categoryId, normalizeZero(total));
   }
   return result;
 }

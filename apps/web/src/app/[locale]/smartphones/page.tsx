@@ -84,9 +84,7 @@ import {
   resolveRadarProductHref,
 } from '@/lib/deal-radar';
 import { deviceImageSrcSet } from '@/lib/device-images';
-import ProductCard, {
-  type ProductCardSpec,
-} from '@/components/product/ProductCard';
+import ProductCard from '@/components/product/ProductCard';
 import {
   compactCatalogCardProduct,
   compactCatalogCardProps,
@@ -112,10 +110,9 @@ import {
 import PageShell from '../components/page-shell';
 import LazyListSidebarOne from '../components/LazyListSidebarOne';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
-import { localizeSpecValue } from '@/lib/spec-localizer';
 import LazyCategoryCatalogToolbar from '@/components/leaderboard/LazyCategoryCatalogToolbar';
 import JsonLd from '@/components/seo/JsonLd';
-import type { KeySpecs, ProductSpecifications } from '@repo/shared-data';
+import type { ProductSpecifications } from '@repo/shared-data';
 import {
   applyCategorySpecTemplate,
   relationFilterParamName,
@@ -125,11 +122,9 @@ import ClientMessages from '@/components/providers/ClientMessages';
 import CatalogSortDropdown from '../components/catalog-sort-dropdown';
 import { productImageUrl, usableImageUrls } from '@/lib/rate-domain-core';
 import {
-  localizeDecimalPoints,
   formatDecimal,
   formatListingPrice,
   formatNumber,
-  formatPlainNumber,
   formatPriceVnd,
   hasListingUnitSuffix,
   sanitizeCurrencyPriceValue,
@@ -145,7 +140,6 @@ import { toCatalogToolbarRow } from '@/lib/catalog-toolbar-row';
 import {
   formatProductDisplayTitle,
   localizedDealProductName,
-  resolveTvScreenSizeInch,
   withFormattedDisplayName,
 } from '@/lib/product-display-title';
 import { Badge } from '@/components/ui/badge';
@@ -1967,7 +1961,6 @@ export async function CategoryCatalogContent({
                         applyCategorySpecTemplate(categorySlug, storedItem),
                         { categorySlug }
                       );
-                      const keySpecs = (item.key_specs || {}) as KeySpecs;
                       const specs = (item.specifications ||
                         {}) as ProductSpecifications;
                       const thumb = productImageUrl(item);
@@ -1977,7 +1970,6 @@ export async function CategoryCatalogContent({
                       const expertScore = resolveCompareExpertRating10(item);
 
                       const refreshHz = specs.display?.refresh_rate_hz;
-                      const fastChargeW = specs.battery?.fast_charging_w;
                       const memoryLabel = [
                         item.ram_gb ? `${item.ram_gb}GB` : '',
                         item.storage_gb
@@ -2067,66 +2059,6 @@ export async function CategoryCatalogContent({
                         specs.connectivity?.nfc ? 'NFC' : '',
                       ].filter(Boolean);
 
-                      const cardSpecs: ProductCardSpec[] = [];
-                      const chip = keySpecs.chip || specs.hardware?.chipset;
-                      if (chip) {
-                        cardSpecs.push({
-                          key: 'chip',
-                          icon: <CatalogUiIcon name="cpu" aria-hidden="true" />,
-                          label: localizeSpecValue(String(chip), locale),
-                        });
-                      }
-                      const tvSizeInch =
-                        categorySlug === 'tvs'
-                          ? resolveTvScreenSizeInch(item)
-                          : null;
-                      // An empty key spec is not a value: the localizer would
-                      // answer "-" and hide the fallback sizes below.
-                      const keyScreen = localizeDecimalPoints(
-                        keySpecs.screen,
-                        locale
-                      );
-                      const screen =
-                        (keyScreen
-                          ? localizeSpecValue(keyScreen, locale)
-                          : '') ||
-                        (categorySlug === 'tvs' && tvSizeInch !== null
-                          ? `${formatPlainNumber(tvSizeInch, locale)}"`
-                          : item.screen_size_inch
-                            ? `${formatPlainNumber(item.screen_size_inch, locale)}"`
-                            : '');
-                      if (screen) {
-                        cardSpecs.push({
-                          key: 'screen',
-                          icon:
-                            categorySlug === 'tvs' ? (
-                              <CatalogUiIcon name="tv" aria-hidden="true" />
-                            ) : categorySlug === 'monitors' ? (
-                              <CatalogUiIcon
-                                name="display"
-                                aria-hidden="true"
-                              />
-                            ) : (
-                              <CatalogUiIcon name="phone" aria-hidden="true" />
-                            ),
-                          label: String(screen),
-                        });
-                      }
-                      if (item.battery_mah) {
-                        cardSpecs.push({
-                          key: 'battery',
-                          icon: (
-                            <CatalogUiIcon
-                              name="batteryHalf"
-                              aria-hidden="true"
-                            />
-                          ),
-                          label: `${item.battery_mah} mAh${
-                            fastChargeW ? ` · ${fastChargeW}W` : ''
-                          }`,
-                        });
-                      }
-
                       const cardPricing = resolveCardPricePair({
                         masterMinPrice: item.min_price,
                         masterMaxPrice: item.max_price,
@@ -2175,7 +2107,7 @@ export async function CategoryCatalogContent({
                             ? 'high'
                             : undefined,
                         tags,
-                        specs: cardSpecs,
+                        description: item.description,
                         userScore: effectiveRating,
                         reviewCount: Number(
                           item.authentic_review_count || item.total_reviews || 0
