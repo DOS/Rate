@@ -5981,7 +5981,7 @@ export async function getRatePlatformStats(): Promise<RatePlatformStats> {
     merchantsRes,
     priceHistCountRes,
     reviewsCountRes,
-    reviewsRes,
+    reviewIdsRes,
     unanalyzedCountRes,
     filteredExplicitCountRes,
     filteredDerivedCountRes,
@@ -6006,10 +6006,14 @@ export async function getRatePlatformStats(): Promise<RatePlatformStats> {
       .from('price_history')
       .select('id', { count: 'estimated', head: true }),
     supabase.from('reviews').select('id', { count: 'exact', head: true }),
+    // Two-step newest-60 review lookup (DOS/Rate#4153): read ordered IDs first
+    // without REVIEW_SELECT embeds so Postgres sorts and limits on reviews
+    // before joining review_flags and review_points.
     supabase
       .from('reviews')
-      .select(REVIEW_SELECT)
+      .select('id')
       .order('created_at', { ascending: false })
+      .order('id', { ascending: false })
       .limit(60),
     // Platform-wide review verdict counts (DOS/Rate#455), with the same rules
     // as the per-review mapping below: a review without a flag row counts as
@@ -6041,7 +6045,7 @@ export async function getRatePlatformStats(): Promise<RatePlatformStats> {
     merchantsRes.error ??
     priceHistCountRes.error ??
     reviewsCountRes.error ??
-    reviewsRes.error ??
+    reviewIdsRes.error ??
     unanalyzedCountRes.error ??
     filteredExplicitCountRes.error ??
     filteredDerivedCountRes.error;
@@ -6066,10 +6070,44 @@ export async function getRatePlatformStats(): Promise<RatePlatformStats> {
       specifications?: Record<string, unknown> | null;
     }>) || [];
 
-  const rawReviews =
-    (reviewsRes.data as unknown as Array<
-      RawReviewRow & { product_id: string }
-    >) || [];
+  const seenReviewIds = new Set<string>();
+  const reviewIds: string[] = [];
+  for (const row of denseArrayValues<{ id?: unknown }>(reviewIdsRes.data)) {
+    const id = isPlainRecord(row) ? safeGetOwn(row, 'id') : undefined;
+    if (
+      typeof id === 'string' &&
+      id.trim().length > 0 &&
+      !seenReviewIds.has(id)
+    ) {
+      seenReviewIds.add(id);
+      reviewIds.push(id);
+    }
+  }
+
+  type SampleReviewRow = RawReviewRow & { product_id: string };
+  const rawReviews: SampleReviewRow[] = [];
+  if (reviewIds.length > 0) {
+    const { data: reviewRows, error: reviewsErr } = await supabase
+      .from('reviews')
+      .select(REVIEW_SELECT)
+      .in('id', reviewIds);
+    if (reviewsErr) {
+      throw new RateDataUnavailableError('platform stats', reviewsErr);
+    }
+    const reviewById = new Map<string, SampleReviewRow>();
+    for (const row of denseArrayValues<SampleReviewRow>(reviewRows)) {
+      const id = isPlainRecord(row) ? safeGetOwn(row, 'id') : undefined;
+      if (typeof id === 'string' && !reviewById.has(id)) {
+        reviewById.set(id, row);
+      }
+    }
+    for (const id of reviewIds) {
+      const row = reviewById.get(id);
+      if (row) {
+        rawReviews.push(row);
+      }
+    }
+  }
   const sampleProductIds = Array.from(
     new Set(rawReviews.map((r) => r.product_id).filter(Boolean))
   );
