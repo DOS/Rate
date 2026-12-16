@@ -807,8 +807,8 @@ const DUAL_4G_5G_MODEL_PATTERNS: ReadonlyArray<{
       .map(tok => tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
     const endsWithPro = modelSlug.endsWith('-pro');
     const trailingGuard = endsWithPro
-      ? '(?![\\s-]*(?:plus|\\+|max|ultra)\\b)'
-      : '(?![\\s-]*(?:pro|plus|\\+|max|ultra|fe|lite|se)\\b)';
+      ? '(?![\\s-]*(?:\\+|(?:plus|max|ultra)(?![\\p{L}\\d])))'
+      : '(?![\\s-]*(?:\\+|(?:pro|plus|max|ultra|fe|lite|se)(?![\\p{L}\\d])))';
     return {
       baseKey,
       pattern: new RegExp(`(?<![\\p{L}\\d])${escapedTokens.join('[\\s-]+')}${trailingGuard}(?![\\p{L}\\d])`, 'iu'),

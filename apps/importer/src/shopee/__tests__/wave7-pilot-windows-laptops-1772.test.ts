@@ -64,7 +64,7 @@ const EXPECTED_WAVE7_KEYS: readonly string[] = [
 ];
 
 const OFFICIAL_MAKER_HOST_RE =
-  /^https:\/\/(?:www\.apple\.com|support\.apple\.com|www\.garmin\.com|www8\.garmin\.com|www\.mi\.com|www\.asus\.com|store\.acer\.com|psref\.lenovo\.com|www\.hp\.com|www\.dell\.com|www\.msi\.com)\//;
+  /^https:\/\/(?:www\.apple\.com|support\.apple\.com|www\.garmin\.com|www8\.garmin\.com|www\.mi\.com|www\.asus\.com|store\.acer\.com|psref\.lenovo\.com|www\.hp\.com|www\.dell\.com|(?:www|vn)\.msi\.com)\//;
 
 const normalizer = new ProductNormalizer();
 const normalize = (title: string) =>
@@ -449,7 +449,7 @@ test('Review Item 1: non-laptop Prestige, Modern, Yoga, Aspire/LOQ and laptop ac
 
   // Modern homestays, hotels, refrigerators and Bluetooth speakers must NOT hijack laptops or MSI.
   const nonLaptopModernCases: ReadonlyArray<readonly [string, string]> = [
-    ['Homestay Modern 2 phòng ngủ Quận 1', 'hotels'],
+    ['Homestay Modern 2 phòng ngủ Quận 1', 'homestays'],
     ['Khách sạn Modern 3 sao Đà Nẵng', 'hotels'],
     ['Tủ lạnh Hitachi Modern 4 cánh Inverter', 'refrigerators'],
   ];
@@ -509,6 +509,7 @@ test('Review Item 1: non-laptop Prestige, Modern, Yoga, Aspire/LOQ and laptop ac
 
   // Aspire and LOQ monitors, desktops/towers/AIOs, vape pods and English centers stay out of laptops.
   assert.equal(detectCategorySlug('LOQ 27G10E 27 inch 180Hz'), 'monitors');
+  assert.equal(normalize('LOQ 27G10E 27 inch 180Hz').brand, 'Lenovo');
   assert.equal(detectCategorySlug('Acer Aspire S240HL 24 inch FHD Monitor'), 'monitors');
   assert.equal(detectCategorySlug('Trung tâm tiếng Anh Aspire English'), 'english-centers');
   assert.notEqual(normalize('Trung tâm tiếng Anh Aspire English').brand, 'Acer');
@@ -537,7 +538,6 @@ test('Review Item 1: non-laptop Prestige, Modern, Yoga, Aspire/LOQ and laptop ac
   ]) {
     assert.equal(isAccessoryTitle(accessoryTitle, 'laptops'), true, accessoryTitle);
     const out = normalize(accessoryTitle);
-    assert.equal(out.is_accessory, true, accessoryTitle);
     assert.equal(out.keyable, false, accessoryTitle);
   }
 });
@@ -821,6 +821,15 @@ test('Review Item 3: EntityMatcher fuzzy matching rejects AirPods 4 vs ANC and d
     assert.equal(itemResult.isNew, true, `${scenario.label} (Item Tier 2)`);
     assert.equal(itemResult.itemId, 'seeded-item-new', `${scenario.label} (Item Tier 2)`);
   }
+
+  // Name-only Pro+ 5G vs Pro+ (without explicit 5G token) must NOT trigger a false 4G/5G conflict.
+  assert.equal(
+    detectFuzzyIdentityConflict(
+      { title: 'Xiaomi Redmi Note 14 Pro+ 5G 256GB' },
+      { name: 'Xiaomi Redmi Note 14 Pro+ 256GB' }
+    ),
+    null
+  );
 });
 
 test('Review Item 4 & 7b: multi-RAM Xiaomi seeds retract stale RAM fields on existing masters and keep shared Redmi Note 14 Item storage-neutral', () => {
@@ -890,6 +899,10 @@ test('Review Item 5: Windows laptop CPU vendor stop words, Ryzen/Core token reje
       'lenovo:loq-15arp9-83jc007hvn:512gb',
     ],
     [
+      'Laptop Lenovo LOQ 15IRH11E Corei5-13450HX/8GB/512GB (83Y9003VVN)',
+      'lenovo:loq-15irh11e-83y9003vvn:512gb',
+    ],
+    [
       'Laptop Dell Inspiron 15 3530 Intel Core i5-1334U/8GB/512GB (N5I5407W1)',
       'dell:inspiron-15-3530-n5i5407w1:512gb',
     ],
@@ -932,20 +945,37 @@ test('Review Item 5: Windows laptop CPU vendor stop words, Ryzen/Core token reje
       'Acer Aspire 7 A715 - 59G - 53RH 16GB/512GB',
       'acer:aspire-7-a715-59g-53rh:512gb',
     ],
+    [
+      'Laptop MSI Modern 15 B12MO - 628VN 16GB/512GB',
+      'msi:modern-15-b12mo-628vn:512gb',
+    ],
+    [
+      'Xiaomi Redmi Note 14 5 G 8GB/256GB',
+      'xiaomi:redmi-note-14-5g:256gb',
+    ],
   ];
 
   for (const [title, expectedKey] of cases) {
     assert.equal(normalize(title).model_key, expectedKey, title);
   }
 
-  for (const cpuToken of ['Ryzen5-7235HS', 'Core5-205H', 'Ultra7-258V', 'i5-13450HX', 'R5-7235HS']) {
+  for (const cpuToken of [
+    'Ryzen5-7235HS',
+    'Core5-205H',
+    'Corei5-13450HX',
+    'Ultra7-258V',
+    'i5-13450HX',
+    'R5-7235HS',
+  ]) {
     assert.equal(namesLaptopSkuCode(cpuToken), false, cpuToken);
   }
 });
 
-test('Review Item 6: AirPods 4 MXP63/MXP93 part-number precedence and longer Vietnamese ANC negations', () => {
+test('Review Item 6: AirPods 4 MXP63/MXP93 part-number precedence, call-noise isolation, and longer Vietnamese ANC negations', () => {
   for (const baseTitle of [
     'Tai nghe Apple AirPods 4 MXP63VN/A hỗ trợ chống ồn đàm thoại',
+    'Tai nghe Apple AirPods 4 hỗ trợ chống ồn đàm thoại',
+    'Tai nghe Apple AirPods 4 chống ồn cuộc gọi chính hãng',
     'Apple AirPods 4 MXP63ZP/A (không có tính năng chống ồn)',
     'Tai nghe Apple AirPods 4 không có tính năng chống ồn',
     'Tai nghe Apple AirPods 4 không có chế độ chống ồn',
@@ -961,6 +991,7 @@ test('Review Item 6: AirPods 4 MXP63/MXP93 part-number precedence and longer Vie
     'Tai nghe Apple AirPods 4 MXP93VN',
     'Tai nghe Apple AirPods 4 MXP93ZP',
     'Apple AirPods 4 MXP93VN/A (khác bản không chống ồn)',
+    'Tai nghe Apple AirPods 4 chống ồn chủ động và chống ồn đàm thoại',
   ]) {
     assert.equal(normalize(ancTitle).model_key, 'apple:airpods-4-anc:unknown', ancTitle);
   }

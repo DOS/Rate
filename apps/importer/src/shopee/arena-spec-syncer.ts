@@ -1804,14 +1804,22 @@ export async function syncArenaSpecsToItem(
   }
   // What a replaced, unsourced seed wrote stays retracted (DOS/Rate#1459).
   const retractedSet = new Set<string>();
+  const retractedByVariantKey = new Map<string, Set<string>>();
   for (const seed of FLAGSHIP_DEVICES_TO_SEED) {
     if (!isPlainRecord(seed)) continue;
     const mk = readOwnString(seed, 'model_key');
-    if (!mk || splitModelKey(mk)?.itemKey !== itemKey) continue;
+    const parsedMk = mk ? splitModelKey(mk) : null;
+    if (!parsedMk || parsedMk.itemKey !== itemKey) continue;
     const rawRetract = ownProp(seed, 'retract_spec_fields');
+    let variantSet = retractedByVariantKey.get(parsedMk.variantKey);
     for (const path of denseArrayElements<string>(rawRetract, MAX_DENSE_ARRAY_ITEMS)) {
       if (isSafeSpecPath(path)) {
         retractedSet.add(path);
+        if (!variantSet) {
+          variantSet = new Set<string>();
+          retractedByVariantKey.set(parsedMk.variantKey, variantSet);
+        }
+        variantSet.add(path);
       }
     }
   }
@@ -1916,6 +1924,11 @@ export async function syncArenaSpecsToItem(
     // One RAM per variant: a stored value (number, else label) wins over Arena's, so
     // the number and the label never disagree.
     // A stored label that names no single size also blocks Arena's RAM.
+    const rawVariantKey = readOwnString(raw, 'variant_key')?.trim().toLowerCase() ?? '';
+    const variantRetracted = retractedByVariantKey.get(rawVariantKey);
+    const variantRetractsRam =
+      variantRetracted !== undefined &&
+      (variantRetracted.has('hardware.ram_gb') || variantRetracted.has('key_specs.ram'));
     const storedRamGb = toPositiveInt(ownProp(raw, 'ram_gb'), 2048);
     const storedKeySpecRam = ownProp(keySpecs, 'ram');
     const hasRamLabel = typeof storedKeySpecRam === 'string' && storedKeySpecRam.trim() !== '';
@@ -1923,7 +1936,9 @@ export async function syncArenaSpecsToItem(
       storedRamGb ??
       (hasRamLabel
         ? gbOfLabel(storedKeySpecRam)
-        : toPositiveInt(ramByStorage.get(storageGb), 2048));
+        : variantRetractsRam
+          ? null
+          : toPositiveInt(ramByStorage.get(storageGb), 2048));
     const storedStorageGb = toPositiveInt(ownProp(raw, 'storage_gb'), 65536);
     const update: Record<string, unknown> = {};
     const keySpecUpdate: Record<string, unknown> = {};

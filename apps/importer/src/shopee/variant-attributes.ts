@@ -553,7 +553,7 @@ export function namesLaptopSkuCode(model: string): boolean {
     .split(/\s+/)
     .some(token => {
       if (
-        /^(?:(?:core|ryzen|ultra|intel|amd|pentium|celeron|athlon|snapdragon|xeon|threadripper)(?:\d|[-])|[ir][3579]-\d)/i.test(
+        /^(?:(?:core|ryzen|ultra|intel|amd|pentium|celeron|athlon|snapdragon|xeon|threadripper)(?:i[3579]|\d|[-])|[ir][3579]-\d)/i.test(
           token
         )
       ) {

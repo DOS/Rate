@@ -1675,17 +1675,59 @@ const AIRPODS_4_ANC_RE =
   /\b(?:anc|active\s+noise\s+cancellation|mxp93[a-z0-9/]*)\b|chống\s+ồn(?:\s+chủ\s+động)?|chong\s+on(?:\s+chu\s+dong)?/iu;
 const AIRPODS_4_ANC_NEGATED_RE =
   /(?<![\p{L}\d])(?:không|khong|no|non|without|chưa|chua)[\s-]+(?:(?:có|co|hỗ\s+trợ|ho\s+tro|tích\s+hợp|tich\s+hop)\s+)?(?:(?:tính\s+năng|tinh\s+nang|chế\s+độ|che\s+do|chức\s+năng|chuc\s+nang|bản|ban)\s+)?(?:anc|active\s+noise\s+cancellation|chống\s+ồn|chong\s+on)(?![\p{L}\d])/iu;
+const AIRPODS_4_CALL_NOISE_ONLY_RE =
+  /(?:chống\s+ồn|chong\s+on|khử\s+ồn|khu\s+on|lọc\s+ồn|loc\s+on|noise\s+(?:reduction|isolation|canceling|cancellation))[\s-]+(?:khi\s+)?(?:đàm\s+thoại|dam\s+thoai|cuộc\s+gọi|cuoc\s+goi|gọi\s+điện|goi\s+dien|thoại|thoai|mic(?:ro(?:phone)?)?|for\s+calls?|on\s+calls?)\b/giu;
 
 export function isAirpods4AncTitle(text: string): boolean {
   if (/\bmxp63(?:[a-z]{1,2}(?:\/a)?)?\b/i.test(text)) return false;
   if (/\bmxp93(?:[a-z]{1,2}(?:\/a)?)?\b/i.test(text)) return true;
-  return AIRPODS_4_ANC_RE.test(text) && !AIRPODS_4_ANC_NEGATED_RE.test(text);
+  const withoutCallNoise = text.replace(AIRPODS_4_CALL_NOISE_ONLY_RE, ' ');
+  return (
+    AIRPODS_4_ANC_RE.test(withoutCallNoise) && !AIRPODS_4_ANC_NEGATED_RE.test(withoutCallNoise)
+  );
+}
+
+function extractTrailingWindowsLaptopSku(text: string, brand: string): string | null {
+  if (brand === 'Lenovo') {
+    return (
+      /(?<![a-z0-9-])(\d{2}(?=[a-z0-9]{0,2}[a-z])[a-z0-9]{2}\d{2}[a-z0-9]{2}vn)(?![a-z0-9-])/i.exec(
+        text
+      )?.[1] ?? null
+    );
+  }
+  if (brand === 'Dell') {
+    return /(?<![a-z0-9-])(n[357]i[357]\d{3,4}w\d?)(?![a-z0-9-])/i.exec(text)?.[1] ?? null;
+  }
+  if (brand === 'Asus') {
+    return (
+      /(?<![a-z0-9-])([a-z]{1,3}\d{3,4}[a-z]{0,3}-[a-z]{2}\d{3,4}[a-z]{0,2})(?![a-z0-9-])/i.exec(
+        text
+      )?.[1] ?? null
+    );
+  }
+  if (brand === 'Acer') {
+    return (
+      /(?<![a-z0-9-])((?:a\d{3}|al\d{2}|anv\d{2}|an\d{3}|sfg?\d{2,3}|phn?\d{2})-\d{2}[a-z]{0,2}-[a-z0-9]{4})(?![a-z0-9-])/i.exec(
+        text
+      )?.[1] ?? null
+    );
+  }
+  if (brand === 'HP') {
+    return /(?<![a-z0-9-])(1[3-7]-[a-z]{2}\d{4}[a-z]{2})(?![a-z0-9-])/i.exec(text)?.[1] ?? null;
+  }
+  if (brand === 'MSI') {
+    return (
+      /(?<![a-z0-9-])([a-z]\d{1,2}[a-z]{1,4}-\d{3,4}[a-z]{0,3})(?![a-z0-9-])/i.exec(text)?.[1] ??
+      null
+    );
+  }
+  return null;
 }
 
 function normalizeWindowsLaptopCleanedTitle(
   text: string,
   brand: string,
-  hasTrailingFactorySku = false
+  hasDellTrailingSku = false
 ): string {
   let out = text.replace(/(\d{1,3}\s?gb)\s?\+\s?(\d{1,4}\s?(?:gb|tb))\b/giu, '$1/$2');
   if (brand === 'Asus') {
@@ -1695,11 +1737,16 @@ function normalizeWindowsLaptopCleanedTitle(
     );
   } else if (brand === 'Acer') {
     out = out.replace(
-      /\b(A\d{3}|AL\d{2}|ANV\d{2}|AN\d{3}|SF\d{2,3}|PHN?\d{2})(?:\s+-\s+|\s+|-)(\d{2}[A-Z]{0,2})(?:\s+-\s+|\s+|-)([A-Z0-9]{4})\b/gi,
+      /\b(A\d{3}|AL\d{2}|ANV\d{2}|AN\d{3}|SFG?\d{2,3}|PHN?\d{2})(?:\s+-\s+|\s+|-)(\d{2}[A-Z]{0,2})(?:\s+-\s+|\s+|-)([A-Z0-9]{4})\b/gi,
       '$1-$2-$3'
     );
   } else if (brand === 'HP') {
     out = out.replace(/\b(1[3-7])(?:\s+-\s+|\s+)([a-z]{2}\d{4}[a-z]{2})\b/gi, '$1-$2');
+  } else if (brand === 'MSI') {
+    out = out.replace(
+      /\b([A-Z]\d{1,2}[A-Z]{1,4})\s+-\s+(\d{3,4}[A-Z]{0,3})\b/gi,
+      '$1-$2'
+    );
   }
   out = out
     // Non-line "Gaming" descriptor before a laptop line ("Acer Gaming Aspire 7 ...",
@@ -1758,7 +1805,7 @@ function normalizeWindowsLaptopCleanedTitle(
         /\b(Victus|Omen|Pavilion)\s+(?:1[4-7]\s+)?(?:Gaming\s+)?(?:Laptop\s+)?(?=1[3-7]-[a-z]{2}\d{4}[a-z]{2}\b)/gi,
         '$1 '
       );
-  } else if (brand === 'Dell' && hasTrailingFactorySku) {
+  } else if (brand === 'Dell' && hasDellTrailingSku) {
     out = out.replace(/\bInspiron\s+(?=35[23]\d\b)/gi, 'Inspiron 15 ');
   }
   return out.replace(/\s+/g, ' ').trim();
@@ -8866,7 +8913,12 @@ export class ProductNormalizer {
           if (/\bktc\b/i.test(src)) return 'KTC';
           if (/\bsamsung\b|odyssey/i.test(src)) return 'Samsung';
           if (/\bhp\b|\bomen\b/i.test(src)) return 'HP';
-          if (/\blenovo\b|thinkvision|legion/i.test(src)) return 'Lenovo';
+          if (
+            /\blenovo\b|thinkvision|legion|\bloq[\s-]{0,2}(?:2[2-9]|3[0-9])(?:g\d{1,2}[a-z]?|-\d{1,2})\b/i.test(
+              src
+            )
+          )
+            return 'Lenovo';
           if (/\bxiaomi\b|\bredmi\b/i.test(src)) return 'Xiaomi';
           if (/\bapple\b|studio\s*display|pro\s*display\s*xdr/i.test(src)) return 'Apple';
         } else if (categorySlug === 'cameras') {
@@ -10114,29 +10166,26 @@ export class ProductNormalizer {
         // Fold8 Ultra").
         .replace(/\bGalaxy\s+(?=(?:Fold|Flip)(?:[5-9]|1\d)(?!\d))/gi, 'Galaxy Z ')
         .trim();
-      const ownLaptopTitleForSku =
-        categorySlug === 'laptops' && (brand === 'Lenovo' || brand === 'Dell')
-          ? ownProductPart(
-              withoutLeadingEarbud.replace(
-                /(\d{1,3}\s?gb)\s?\+\s?(\d{1,4}\s?(?:gb|tb))\b/giu,
-                '$1/$2'
-              )
+      const hasDellTrailingSku =
+        categorySlug === 'laptops' &&
+        brand === 'Dell' &&
+        extractTrailingWindowsLaptopSku(
+          ownProductPart(
+            withoutLeadingEarbud.replace(
+              /(\d{1,3}\s?gb)\s?\+\s?(\d{1,4}\s?(?:gb|tb))\b/giu,
+              '$1/$2'
             )
-          : '';
-      const trailingFactorySku =
-        categorySlug === 'laptops' && brand === 'Lenovo'
-          ? /(?<![a-z0-9-])(\d{2}(?=[a-z0-9]{0,2}[a-z])[a-z0-9]{2}\d{2}[a-z0-9]{2}vn)(?![a-z0-9-])/i.exec(
-              ownLaptopTitleForSku
-            )?.[1] ?? null
-          : categorySlug === 'laptops' && brand === 'Dell'
-            ? /(?<![a-z0-9-])(n[357]i[357]\d{3,4}w\d?)(?![a-z0-9-])/i.exec(
-                ownLaptopTitleForSku
-              )?.[1] ?? null
-            : null;
+          ),
+          'Dell'
+        ) !== null;
       const cleaned =
         categorySlug === 'laptops'
-          ? normalizeWindowsLaptopCleanedTitle(rawCleaned, brand, trailingFactorySku !== null)
+          ? normalizeWindowsLaptopCleanedTitle(rawCleaned, brand, hasDellTrailingSku)
           : rawCleaned;
+      const trailingFactorySku =
+        categorySlug === 'laptops'
+          ? extractTrailingWindowsLaptopSku(ownProductPart(cleaned), brand)
+          : null;
       const rawTokens = cleaned.split(/\s+/).filter(Boolean);
       // Only the lines Titan or Titanium names: Lenovo's ThinkPad X1 Titanium and MSI's
       // GT and Titan laptops. Elsewhere ("Dell Latitude 7440 Titan Xám/") it is a colour.
@@ -10317,8 +10366,10 @@ export class ProductNormalizer {
           }
           if (
             trailingFactorySku !== null &&
-            (hasProductCode || (brand === 'Dell' && modelTokens.length >= 2 && /^\d{4}$/.test(lastModelToken))) &&
-            /^(?:intel|amd|pentium|celeron|athlon|snapdragon|i[3579]|core[3579]?|ultra[579]?|ryzen[3579]?|r[3579])(?:[-/]|[,;]?$)/i.test(
+            (hasProductCode ||
+              (modelTokens.length >= 2 &&
+                (/^\d{1,4}$/.test(lastModelToken) || /^[a-z]\d{2}$/i.test(lastModelToken)))) &&
+            /^(?:intel|amd|pentium|celeron|athlon|snapdragon|i[3579]|core(?:i[3579]|[3579])?|ultra[579]?|ryzen[3579]?|r[3579])(?:[-/]|[,;]?$)/i.test(
               tok
             )
           ) {
@@ -10476,10 +10527,16 @@ export class ProductNormalizer {
               (hasNumberToken &&
                 (/^(?:band|viền|vỏ|mặt|khung|nhôm|nhom)[,;]?$/iu.test(bareNormTok) ||
                   (/^sport$/iu.test(bareNormTok) && /^(?:band|loop)$/iu.test(bareNextNormTok)))));
+          const spacedMobileGenStop =
+            (categorySlug === 'smartphones' || categorySlug === 'tablets') &&
+            hasNumberToken &&
+            /^[45]$/u.test(bareNormTok) &&
+            /^g$/iu.test(bareNextNormTok);
           if (
             sharedSpecStop ||
             earbudSpecStop ||
             smartwatchSpecStop ||
+            spacedMobileGenStop ||
             (stop && !startsWithStopWord) ||
             // A size written apart, "256 GB" or "42.9 mm", ends the model (DOS/Rate#815, #2048).
             isSpacedStoragePair(tok, rawTokens[i + 1]) ||

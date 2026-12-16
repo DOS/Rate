@@ -100,7 +100,7 @@ const DELL_3530_WIRELESS =
   'https://www.dell.com/support/manuals/en-us/inspiron-15-3530-laptop/inspiron_3530_rpl_om/wireless-module?guid=guid-17e9c29d-abc5-44bd-95ce-79e58b869635&lang=en-us';
 
 const MSI_MODERN15_SPEC =
-  'https://www.msi.com/Business-Productivity/Modern-15-B12X/Specification';
+  'https://vn.msi.com/Business-Productivity/Modern-15-B12X/Specification';
 
 const CAMERA_FIELDS = [
   'rear_setup',
@@ -1174,7 +1174,6 @@ export const SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS: FlagshipDeviceSeed[] = [
       battery: {
         type: '70Wh, 4-cell (2S2P) Li-ion',
         charging: '65W USB Type-C AC adapter (20V DC, 3.25A)',
-        fast_charging_w: 65,
       },
       camera: {
         front_camera: 'FHD camera with IR function for Windows Hello and privacy shutter',
@@ -1368,7 +1367,6 @@ export const SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS: FlagshipDeviceSeed[] = [
       battery: {
         type: '60Wh integrated battery',
         charging: '135W slim tip (3-pin) AC adapter; USB-C supports 65-100W PD input',
-        fast_charging_w: 135,
       },
       camera: {
         front_camera: 'HD 720p camera with E-shutter',
@@ -1472,7 +1470,6 @@ export const SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS: FlagshipDeviceSeed[] = [
       battery: {
         type: '42Wh, 3-cell (3S1P) Li-ion',
         charging: '45W AC adapter (19V DC, 2.37A)',
-        fast_charging_w: 45,
       },
       camera: {
         front_camera: '720p HD camera with privacy shutter',
@@ -1573,7 +1570,6 @@ export const SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS: FlagshipDeviceSeed[] = [
       battery: {
         type: '75Wh, 4-cell (2S2P) Li-ion',
         charging: '65W USB Type-C AC adapter (20V DC, 3.25A)',
-        fast_charging_w: 65,
       },
       camera: {
         front_camera: 'FHD IR camera supporting Windows Hello with privacy shutter',
@@ -1630,7 +1626,7 @@ export const SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS: FlagshipDeviceSeed[] = [
     name: 'ASUS TUF Gaming A15 FA507NUR-LP101W 512GB',
     slug: 'asus-tuf-gaming-a15-fa507nur-lp101w-512gb',
     description:
-      'Laptop Gaming ASUS TUF Gaming A15 FA507NUR-LP101W: vi xử lý AMD Ryzen 7 7435HS (8 nhân, 16 luồng, tối đa 4.5 GHz), GPU NVIDIA GeForce RTX 4050 6GB GDDR6 TGP tối đa 140W kèm MUX Switch + NVIDIA Advanced Optimus, RAM 16GB DDR5-4800, SSD 512GB PCIe 4.0, màn hình 15.6 inch FHD 144Hz 100% sRGB G-Sync, pin 90Wh.',
+      'Laptop Gaming ASUS TUF Gaming A15 FA507NUR-LP101W: vi xử lý AMD Ryzen 7 7435HS (8 nhân, 16 luồng, tối đa 4.5 GHz), GPU NVIDIA GeForce RTX 4050 6GB GDDR6 TGP tối đa 140W kèm MUX Switch, RAM 16GB DDR5-4800, SSD 512GB PCIe 4.0, màn hình 15.6 inch FHD 144Hz 100% sRGB G-Sync, pin 90Wh.',
     ram_gb: 16,
     storage_gb: 512,
     screen_size_inch: 15.6,
@@ -1656,7 +1652,7 @@ export const SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS: FlagshipDeviceSeed[] = [
         type: 'IPS-level, anti-glare, 250 nits, 100% sRGB',
         resolution: '1920 x 1080 pixels (Full HD)',
         refresh_rate_hz: 144,
-        features: 'NVIDIA G-Sync, MUX Switch + NVIDIA Advanced Optimus',
+        features: 'NVIDIA G-Sync, MUX Switch',
       },
       hardware: {
         chipset: 'AMD Ryzen 7 7435HS',
@@ -1670,7 +1666,6 @@ export const SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS: FlagshipDeviceSeed[] = [
       battery: {
         type: '90Wh, 4-cell (4S1P) Li-ion',
         charging: '240W AC adapter (20V DC, 12A); USB-C Power Delivery supported',
-        fast_charging_w: 240,
       },
       camera: {
         front_camera: '720p HD webcam',
@@ -1767,7 +1762,6 @@ export const SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS: FlagshipDeviceSeed[] = [
       battery: {
         type: '56Wh, 4-cell (4S1P) Li-ion',
         charging: '240W AC adapter; USB-C Power Delivery supported',
-        fast_charging_w: 240,
       },
       camera: {
         front_camera: '720p HD camera',
@@ -1955,7 +1949,6 @@ export const SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS: FlagshipDeviceSeed[] = [
       battery: {
         type: '57Wh, 4-cell Li-ion battery',
         charging: '135W AC power adapter',
-        fast_charging_w: 135,
       },
       camera: {
         front_camera: '720p HD webcam with Acer PurifiedVoice dual microphones',
@@ -2054,7 +2047,6 @@ export const SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS: FlagshipDeviceSeed[] = [
       battery: {
         type: '47Wh integrated battery',
         charging: '65W round tip (3-pin) AC adapter; USB-C Power Delivery supported',
-        fast_charging_w: 65,
       },
       camera: {
         front_camera: 'FHD 1080p camera with privacy shutter',
@@ -2157,7 +2149,6 @@ export const SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS: FlagshipDeviceSeed[] = [
       battery: {
         type: '45Wh integrated battery',
         charging: '65W USB-C (3-pin) AC power adapter',
-        fast_charging_w: 65,
       },
       camera: {
         front_camera: 'FHD 1080p camera with privacy shutter',
@@ -2259,7 +2250,6 @@ export const SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS: FlagshipDeviceSeed[] = [
       battery: {
         type: '60Wh integrated battery',
         charging: '170W Slim Tip (3-pin) AC adapter; USB-C supports Lenovo PD 140W',
-        fast_charging_w: 170,
       },
       camera: {
         front_camera: 'HD 720p camera with E-shutter',
@@ -2355,7 +2345,6 @@ export const SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS: FlagshipDeviceSeed[] = [
       battery: {
         type: '68Wh, 4-cell Li-ion polymer; up to 16 hours battery life',
         charging: '65W USB Type-C power adapter; fast charge approximately 50% in 45 minutes',
-        fast_charging_w: 65,
       },
       camera: {
         front_camera:
@@ -2452,7 +2441,6 @@ export const SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS: FlagshipDeviceSeed[] = [
       battery: {
         type: '52.5Wh, 3-cell Li-ion polymer',
         charging: '120W AC power adapter; supports fast charge approximately 50% in 30 minutes',
-        fast_charging_w: 120,
       },
       camera: {
         front_camera:
@@ -2552,7 +2540,6 @@ export const SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS: FlagshipDeviceSeed[] = [
       battery: {
         type: '41Wh, 3-cell "smart" lithium-ion integrated battery',
         charging: '65W AC adapter with Dell ExpressCharge',
-        fast_charging_w: 65,
       },
       camera: {
         front_camera: 'HD 720p RGB camera at 30 fps with single integrated microphone',
@@ -2608,7 +2595,7 @@ export const SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS: FlagshipDeviceSeed[] = [
     name: 'MSI Modern 15 B12MO-628VN 512GB',
     slug: 'msi-modern-15-b12mo-628vn-512gb',
     description:
-      'Laptop MSI Modern 15 B12MO-628VN: vi xử lý Intel Core i5-1235U (10 nhân, 12 luồng, tới 4.4 GHz), đồ họa Intel Iris Xe, RAM 16GB DDR4-3200 onboard kênh đôi, SSD 512GB NVMe PCIe Gen3x4, màn hình 15.6 inch FHD IPS-Level 60Hz chống chói, bản lề mở 180 độ, Wi-Fi 6 + Bluetooth 5.2, pin 39.3Wh sạc 65W, đạt độ bền MIL-STD-810G, nhẹ 1.70 kg.',
+      'Laptop MSI Modern 15 B12MO-628VN: vi xử lý Intel Core i5-1235U (10 nhân, 12 luồng, tới 4.4 GHz), đồ họa Intel Iris Xe, RAM 16GB DDR4-3200 onboard kênh đôi, SSD 512GB NVMe PCIe Gen3x4, màn hình 15.6 inch FHD IPS-Level 60Hz chống chói, bản lề mở 180 độ, Wi-Fi 6E + Bluetooth 5.4, pin 39.3Wh sạc 65W, đạt độ bền MIL-STD-810G, nhẹ 1.70 kg.',
     ram_gb: 16,
     storage_gb: 512,
     screen_size_inch: 15.6,
@@ -2622,7 +2609,7 @@ export const SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS: FlagshipDeviceSeed[] = [
       category_slug: 'laptops',
       availability: {
         status:
-          'Series specification matrix listed on official MSI Modern 15 B12M specification page (covers Vietnam retail configuration B12MO-628VN)',
+          'Listed on MSI Vietnam Modern 15 B12X specification page (Vietnam configuration Modern 15 B12MO-628VN)',
       },
       design: {
         dimensions: '359 x 241 x 19.9 mm',
@@ -2650,15 +2637,14 @@ export const SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS: FlagshipDeviceSeed[] = [
       battery: {
         type: '39.3Wh, 3-cell Li-Polymer battery',
         charging: '65W AC power adapter; USB-C PD charging supported',
-        fast_charging_w: 65,
       },
       camera: {
         front_camera: 'HD type (30fps at 720p) webcam',
       },
       connectivity: {
-        bluetooth: '5.2',
-        wlan: 'Intel Wi-Fi 6 AX201 (802.11ax 2x2)',
-        usb: '1x Type-C USB 3.2 Gen 2 with PD charging, 1x Type-A USB 3.2 Gen 2, 2x Type-A USB 2.0, 1x HDMI (4K at 30Hz), 1x microSD card reader',
+        bluetooth: '5.4',
+        wlan: 'Intel Wi-Fi 6E AX211',
+        usb: '1x Type-C (USB 3.2 Gen 2 / DisplayPort / Power Delivery 3.0), 1x Type-A USB 3.2 Gen 2, 2x Type-A USB 2.0, 1x HDMI (4K at 30Hz), 1x microSD card reader',
       },
       cellular: { has_5g: false },
       multimedia: {
