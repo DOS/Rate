@@ -65,10 +65,11 @@ jobs:
 
   # Required status check in branch rulesets `dev-main-light` and `main-release`.
   # Reports `success` in seconds when `changes` proves a PR into `dev` is
-  # docs-only, and fails closed unless `verify-full` succeeded on all other runs.
+  # docs-only, and fails closed unless `verify-full`, `db-core`, and
+  # `db-proposals` all succeeded on all other runs.
   verify:
     name: Typecheck & Build Monorepo
-    needs: [changes, verify-full]
+    needs: [changes, verify-full, db-core, db-proposals]
     if: always()
     timeout-minutes: 5
     runs-on: ubuntu-latest
@@ -78,15 +79,17 @@ jobs:
           DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
           CHANGES_RESULT: ${{ needs.changes.result }}
           FULL_RESULT: ${{ needs.verify-full.result }}
+          DB_CORE_RESULT: ${{ needs.db-core.result }}
+          DB_PROPOSALS_RESULT: ${{ needs.db-proposals.result }}
         run: |
-          if [ "$DOCS_ONLY" = "true" ] && [ "$CHANGES_RESULT" = "success" ] && [ "$FULL_RESULT" = "skipped" ]; then
-            echo "Docs-only PR verified by fast-path gate; skipped full monorepo build."
+          if [ "$DOCS_ONLY" = "true" ] && [ "$CHANGES_RESULT" = "success" ] && [ "$FULL_RESULT" = "skipped" ] && [ "$DB_CORE_RESULT" = "skipped" ] && [ "$DB_PROPOSALS_RESULT" = "skipped" ]; then
+            echo "Docs-only PR verified by fast-path gate; skipped full monorepo build and DB replays."
             exit 0
           fi
-          if [ "$DOCS_ONLY" != "true" ] && [ "$CHANGES_RESULT" = "success" ] && [ "$FULL_RESULT" = "success" ]; then
+          if [ "$DOCS_ONLY" != "true" ] && [ "$CHANGES_RESULT" = "success" ] && [ "$FULL_RESULT" = "success" ] && [ "$DB_CORE_RESULT" = "success" ] && [ "$DB_PROPOSALS_RESULT" = "success" ]; then
             exit 0
           fi
-          echo "::error::Typecheck & Build Monorepo gate failed (changes='$CHANGES_RESULT', docs_only='$DOCS_ONLY', full='$FULL_RESULT')."
+          echo "::error::Typecheck & Build Monorepo gate failed (changes='$CHANGES_RESULT', docs_only='$DOCS_ONLY', full='$FULL_RESULT', db-core='$DB_CORE_RESULT', db-proposals='$DB_PROPOSALS_RESULT')."
           exit 1
 
   # Required status check in branch ruleset `dev-main-light`.
@@ -158,47 +161,8 @@ jobs:
       - name: Test the AI shopping accuracy benchmark scorer
         run: node --test scripts/benchmark/ai-shopping-accuracy/scorer.test.mjs
 
-      - name: Replay rate migrations on PostgreSQL 17 (Docker)
-        run: node scripts/test-migration-replay.mjs
-
-      - name: Replay the DOS-Me Item migration proposal (Docker)
-        run: node scripts/test-item-migration-proposal.mjs
-
-      - name: Replay the DOS-Me M0 seed re-key proposal (Docker)
-        run: node scripts/test-m0-seed-rekey-proposal.mjs
-
-      - name: Replay the DOS-Me Item RPC and M3/M4 proposals (Docker)
-        run: node scripts/test-m3-m4-item-rpcs-proposal.mjs
-
-      - name: Replay the DOS-Me advisor hardening proposal (Docker)
-        run: node scripts/test-advisor-hardening-proposal.mjs
-
-      - name: Replay the DOS-Me criteria ratings proposal (Docker)
-        run: node scripts/test-criteria-ratings-proposal.mjs
-
-      - name: Replay the DOS-Me review submission v2 proposal (Docker)
-        run: pnpm --filter @repo/shared-data build && node scripts/test-review-submission-v2-proposal.mjs
-
-      - name: Replay the DOS-Me search rating proposal (Docker)
-        run: node scripts/test-search-rating-score-proposal.mjs
-
-      - name: Replay the DOS-Me search rating zero-authentic proposal (Docker)
-        run: node scripts/test-search-rating-zero-authentic-proposal.mjs
-
-      - name: Replay the DOS-Me place google_place_id proposal (Docker)
-        run: node scripts/test-place-google-place-id-proposal.mjs
-
-      - name: Replay the DOS-Me review value proposal (Docker)
-        run: pnpm --filter @repo/shared-data build && node scripts/test-review-value-proposal.mjs
-
-      - name: Replay the DOS-Me review AI points proposal (Docker)
-        run: node scripts/test-review-ai-points-proposal.mjs
-
-      - name: Replay the DOS-Me extension observations proposal (Docker)
-        run: pnpm --filter @repo/shared-data build && node scripts/test-extension-observations-proposal.mjs
-
-      - name: Check generated rate schema types match the migrations
-        run: pnpm check:db-types
+      - name: Test the DB replay and schema helper scripts
+        run: node --test scripts/lib/rate-db.test.mjs scripts/lib/test-completion.test.mjs scripts/gen-db-types.test.mjs scripts/check-migration-drift.test.mjs
 
       - name: Build, Lint & Test @repo/shared-data (strict --max-warnings 0)
         run: |
@@ -339,3 +303,128 @@ jobs:
             playwright-report-item-model/
             test-results/e2e-item-model/
           retention-days: 7
+
+  db-core:
+    name: DB Migration Replay & Schema Types
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.34.5
+
+      - name: Setup Node.js environment
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Replay rate migrations on PostgreSQL 17 (Docker)
+        run: node scripts/test-migration-replay.mjs
+
+      - name: Check generated rate schema types match the migrations
+        run: pnpm check:db-types
+
+  db-proposals:
+    name: DB Historical Proposal Replays
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Check whether DB proposal paths changed
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          should_run=false
+          if [ "${EVENT_NAME}" != "pull_request" ] || [ "${BASE_REF}" = "main" ]; then
+            should_run=true
+          elif ! git rev-parse --verify --quiet HEAD^2 >/dev/null; then
+            should_run=true
+          elif ! changed_files="$(git -c core.quotepath=false diff --no-renames --name-only HEAD^1 HEAD 2>/dev/null)"; then
+            should_run=true
+          else
+            while IFS= read -r file; do
+              case "$file" in
+                supabase/migrations/*|\
+                Docs/Proposals/*|\
+                packages/shared-data/*|\
+                packages/typescript-config/*|\
+                scripts/lib/rate-db.mjs|\
+                scripts/lib/rate-db.test.mjs|\
+                scripts/test-*-proposal.mjs|\
+                .github/workflows/ci.yml|\
+                package.json|\
+                pnpm-lock.yaml|\
+                pnpm-workspace.yaml)
+                  should_run=true
+                  break
+                  ;;
+              esac
+            done <<< "${changed_files}"
+          fi
+          echo "should_run=${should_run}"
+          echo "should_run=${should_run}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup pnpm
+        if: steps.filter.outputs.should_run == 'true'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.34.5
+
+      - name: Setup Node.js environment
+        if: steps.filter.outputs.should_run == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        if: steps.filter.outputs.should_run == 'true'
+        run: pnpm install --frozen-lockfile
+
+      - name: Build @repo/shared-data
+        if: steps.filter.outputs.should_run == 'true'
+        run: pnpm --filter @repo/shared-data build
+
+      - name: Replay DOS-Me historical migration proposals (Docker)
+        if: steps.filter.outputs.should_run == 'true'
+        run: |
+          set -euo pipefail
+          for script in \
+            scripts/test-item-migration-proposal.mjs \
+            scripts/test-m0-seed-rekey-proposal.mjs \
+            scripts/test-m3-m4-item-rpcs-proposal.mjs \
+            scripts/test-advisor-hardening-proposal.mjs \
+            scripts/test-criteria-ratings-proposal.mjs \
+            scripts/test-review-submission-v2-proposal.mjs \
+            scripts/test-search-rating-score-proposal.mjs \
+            scripts/test-search-rating-zero-authentic-proposal.mjs \
+            scripts/test-place-google-place-id-proposal.mjs \
+            scripts/test-review-value-proposal.mjs \
+            scripts/test-review-ai-points-proposal.mjs \
+            scripts/test-extension-observations-proposal.mjs; do
+            echo "::group::Replay ${script}"
+            node "$script"
+            echo "::endgroup::"
+          done

@@ -106,6 +106,35 @@ CREATE POLICY "Service role manages business_claims"
   WITH CHECK (true);
 `;
 
+// Supabase-shaped fixture: API roles (authenticator is PostgREST's login
+// role, the only member of rate_worker), auth.uid() from request.jwt.claims,
+// and the prod extension placement (uuid-ossp in `extensions`, pg_trgm in
+// `sign`, neither on the default search_path and neither usable by anon).
+export const BOOTSTRAP_SQL = `CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;
+  CREATE ROLE authenticator NOINHERIT;
+  CREATE SCHEMA auth;
+  CREATE TABLE auth.users (id UUID PRIMARY KEY, email TEXT, email_confirmed_at TIMESTAMPTZ,
+    phone_confirmed_at TIMESTAMPTZ, is_anonymous BOOLEAN NOT NULL DEFAULT false,
+    created_at TIMESTAMPTZ DEFAULT now());
+  CREATE FUNCTION auth.uid() RETURNS UUID LANGUAGE sql STABLE AS $$
+    SELECT NULLIF(NULLIF(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub', '')::uuid
+  $$;
+  CREATE SCHEMA extensions;
+  CREATE EXTENSION IF NOT EXISTS "uuid-ossp" SCHEMA extensions;
+  CREATE SCHEMA sign;
+  CREATE EXTENSION IF NOT EXISTS pg_trgm SCHEMA sign;
+  CREATE SCHEMA dosafe;
+  CREATE TABLE dosafe.threat_intel (entity_hash text, risk_score int, category text, source text);`;
+
+// Restores superuser authority, session GUC defaults (search_path, lock_timeout,
+// role, request.jwt.claims, plan_cache_mode), prepared statements, advisory
+// locks, temp tables, and `psql` `ON_ERROR_STOP` between batched migration
+// passes so a single piped `psql` session isolates session state just like
+// separate `psql` spawns, while failing immediately if a migration leaves an
+// uncommitted `BEGIN` open.
+export const SESSION_RESET_SQL =
+  'RESET ROLE;\nRESET SESSION AUTHORIZATION;\nDISCARD ALL;\n\\set ON_ERROR_STOP 1';
+
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_RE = /[\u0000-\u001F\u007F-\u009F]/;
 // eslint-disable-next-line no-control-regex
@@ -125,9 +154,15 @@ const MAX_RUN_ARGS = 64;
 const MAX_PASSES = 20;
 const MAX_MIGRATIONS = 10_000;
 const MAX_TIMEOUT_MS = 600_000;
+const DEFAULT_MIGRATION_TIMEOUT_MS = 180_000;
 const MAX_BUFFER_BYTES = 256 * 1024 * 1024;
+const DEFAULT_BATCH_MAX_BUFFER_BYTES = 16 * 1024 * 1024;
 const MAX_SLEEP_MS = 60_000;
 const DEFAULT_ERROR_MAX_LEN = 4_000;
+const MAX_MARKER_LABEL_LEN = 200;
+const STEP_MARKER_LINE_RE = /^=== MIGRATION \[(\d+)\] [^\r\n]* ===\r?$/gm;
+const BATCH_COMPLETE_LINE_RE =
+  /^=== RATE_DB_BATCH_COMPLETE \[(\d+)\] ===\r?$/gm;
 
 function hasLoneSurrogate(str) {
   for (let i = 0; i < str.length; i += 1) {
@@ -521,6 +556,23 @@ export function validateStartRateDbConfig(config) {
       ? 120_000
       : assertSafePositiveInt(rawRunTimeoutMs, MAX_TIMEOUT_MS, 'runTimeoutMs');
 
+  const rawMigrationTimeoutMs = readOwnProp(
+    config,
+    'migrationTimeoutMs',
+    'startRateDb config'
+  );
+  const migrationTimeoutMs =
+    rawMigrationTimeoutMs === undefined
+      ? Math.min(
+          MAX_TIMEOUT_MS,
+          Math.max(runTimeoutMs, DEFAULT_MIGRATION_TIMEOUT_MS)
+        )
+      : assertSafePositiveInt(
+          rawMigrationTimeoutMs,
+          MAX_TIMEOUT_MS,
+          'migrationTimeoutMs'
+        );
+
   const rawMigrations = readOwnProp(config, 'migrations', 'startRateDb config');
   const migrations =
     rawMigrations === undefined
@@ -533,6 +585,7 @@ export function validateStartRateDbConfig(config) {
     passes,
     readyTimeoutMs,
     runTimeoutMs,
+    migrationTimeoutMs,
     migrations,
   };
 }
@@ -555,16 +608,19 @@ export function readMigrations(
     .map((f) => ({ name: f, sql: readFileSync(path.join(migDir, f), 'utf8') }));
 }
 
-export function docker(args, options = {}) {
+export function docker(args, options = {}, spawnSyncImpl = spawnSync) {
+  if (typeof spawnSyncImpl !== 'function') {
+    throw new TypeError('spawnSyncImpl must be a function');
+  }
   const safeArgs = validateDockerArgs(args);
   const safeOptions = validateDockerOptions(options);
-  const result = spawnSync('docker', safeArgs, safeOptions);
-  if (result.error || result.status !== 0) {
+  const result = spawnSyncImpl('docker', safeArgs, safeOptions);
+  if (!result || result.error || result.status !== 0) {
     const rawMsg =
-      result.error?.message ||
-      (typeof result.stderr === 'string' && result.stderr) ||
-      (typeof result.stdout === 'string' && result.stdout) ||
-      `docker exited with status ${String(result.status)}`;
+      result?.error?.message ||
+      (typeof result?.stderr === 'string' && result.stderr) ||
+      (typeof result?.stdout === 'string' && result.stdout) ||
+      `docker exited with status ${String(result?.status)}`;
     throw new Error(sanitizeErrorText(rawMsg));
   }
   return typeof result.stdout === 'string' ? result.stdout.trim() : '';
@@ -579,22 +635,289 @@ const sleep = (ms) => {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 };
 
+// Keep `\warn` marker labels strictly within safe ASCII identifier/punctuation
+// characters (no `:`, `\`, quotes, backticks, or `$`) so `psql`'s meta-command
+// scanner can never evaluate shell backticks or `:var` interpolations.
+export function sanitizeMarkerLabel(label) {
+  if (typeof label !== 'string') return 'step';
+  const cleaned = stripLoneSurrogates(label)
+    .replace(/[^a-zA-Z0-9._()/ -]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_MARKER_LABEL_LEN);
+  return cleaned.length > 0 ? cleaned : 'step';
+}
+
+export function normalizeSqlBody(rawSql, label = 'SQL body') {
+  const valid = validateSqlInput(rawSql, label);
+  const withoutBom =
+    valid.length > 0 && valid.charCodeAt(0) === 0xfeff ? valid.slice(1) : valid;
+  // A guaranteed trailing newline closes any final `--` single-line comment, and
+  // a standalone `;` terminates any final SQL statement missing a semicolon.
+  const withNewline = withoutBom.endsWith('\n')
+    ? withoutBom
+    : `${withoutBom}\n`;
+  return `${withNewline};\n`;
+}
+
+function buildBusinessClaimsPrereqBlock() {
+  if (
+    BUSINESS_CLAIMS_PREREQ_SQL.includes('$rate_db_business_claims_prereq$') ||
+    BUSINESS_CLAIMS_PREREQ_SQL.includes('$rate_db_business_claims_sql$')
+  ) {
+    throw new Error(
+      'BUSINESS_CLAIMS_PREREQ_SQL contains reserved dollar-quote delimiter'
+    );
+  }
+  return `DO $rate_db_business_claims_prereq$
+BEGIN
+  IF to_regclass('rate.business_claims') IS NULL THEN
+    EXECUTE $rate_db_business_claims_sql$
+${BUSINESS_CLAIMS_PREREQ_SQL}
+    $rate_db_business_claims_sql$;
+  END IF;
+END
+$rate_db_business_claims_prereq$;`;
+}
+
+export function buildMigrationBatchStream(options = {}) {
+  if (!isPlainObject(options)) {
+    throw new TypeError('buildMigrationBatchStream options must be a plain object');
+  }
+  assertNoForbiddenOwnKeys(options, 'buildMigrationBatchStream options');
+
+  const rawMigrations = readOwnProp(
+    options,
+    'migrations',
+    'buildMigrationBatchStream options'
+  );
+  const safeMigrations = validateMigrationsList(
+    rawMigrations === undefined ? [] : rawMigrations
+  );
+
+  const rawPasses = readOwnProp(
+    options,
+    'passes',
+    'buildMigrationBatchStream options'
+  );
+  const safePasses =
+    rawPasses === undefined
+      ? 1
+      : assertSafePositiveInt(rawPasses, MAX_PASSES, 'passes');
+
+  const rawIncludeBootstrap = readOwnProp(
+    options,
+    'includeBootstrap',
+    'buildMigrationBatchStream options'
+  );
+  if (
+    rawIncludeBootstrap !== undefined &&
+    typeof rawIncludeBootstrap !== 'boolean'
+  ) {
+    throw new TypeError('includeBootstrap must be a boolean');
+  }
+  const includeBootstrap = rawIncludeBootstrap ?? true;
+
+  const steps = [];
+  const chunks = [];
+  const pushStep = (step, sqlBody, sqlLabel) => {
+    const index = steps.length;
+    const safeLabel = sanitizeMarkerLabel(step.label);
+    steps.push({
+      index,
+      kind: step.kind,
+      name: step.name,
+      pass: step.pass,
+      label: safeLabel,
+    });
+    chunks.push(
+      `\\warn === MIGRATION [${index}] ${safeLabel} ===\n` +
+        normalizeSqlBody(sqlBody, sqlLabel) +
+        `${SESSION_RESET_SQL}\n`
+    );
+  };
+
+  if (includeBootstrap) {
+    pushStep(
+      { kind: 'bootstrap', name: 'bootstrap', pass: 1, label: 'bootstrap' },
+      BOOTSTRAP_SQL,
+      'bootstrap SQL'
+    );
+  }
+
+  for (let i = 0; i < safeMigrations.length; i += 1) {
+    const m = safeMigrations[i];
+    if (m.name === BUSINESS_PROFILES_MIGRATION) {
+      pushStep(
+        {
+          kind: 'prereq',
+          name: m.name,
+          pass: 1,
+          label: `${m.name} (prereq)`,
+        },
+        buildBusinessClaimsPrereqBlock(),
+        `${m.name} prerequisite SQL`
+      );
+    }
+    for (let pass = 1; pass <= safePasses; pass += 1) {
+      pushStep(
+        {
+          kind: 'migration',
+          name: m.name,
+          pass,
+          label: `${m.name} (pass ${pass})`,
+        },
+        m.sql,
+        `migrations[${i}].sql`
+      );
+    }
+  }
+
+  chunks.push(`\\warn === RATE_DB_BATCH_COMPLETE [${steps.length}] ===\n`);
+
+  return { stream: chunks.join(''), steps };
+}
+
+export function hasMigrationBatchCompletionMarker(stderr, stepCount) {
+  if (
+    typeof stderr !== 'string' ||
+    !isSafeIntInRange(stepCount, 0, MAX_MIGRATIONS * MAX_PASSES + 2)
+  ) {
+    return false;
+  }
+  const matches = [...stderr.matchAll(BATCH_COMPLETE_LINE_RE)];
+  return matches.some((m) => Number(m[1]) === stepCount);
+}
+
+function extractRelevantErrorSnippet(text) {
+  const trimmed = text.trim();
+  if (!trimmed) return '';
+  if (trimmed.length <= DEFAULT_ERROR_MAX_LEN) return trimmed;
+  const errMatch = /(?:^|\n)[^\n]*\b(?:ERROR|FATAL|PANIC):/.exec(trimmed);
+  if (errMatch) {
+    const start = errMatch.index === 0 ? 0 : errMatch.index + 1;
+    return trimmed.slice(start);
+  }
+  return trimmed.slice(-DEFAULT_ERROR_MAX_LEN);
+}
+
+export function parseMigrationBatchFailure({ result, steps } = {}) {
+  const safeSteps = Array.isArray(steps) ? steps : [];
+  const stderr = typeof result?.stderr === 'string' ? result.stderr : '';
+  const stdout = typeof result?.stdout === 'string' ? result.stdout : '';
+  const spawnErrMsg =
+    typeof result?.error?.message === 'string' ? result.error.message.trim() : '';
+
+  const matches = [...stderr.matchAll(STEP_MARKER_LINE_RE)];
+  const lastMatch = matches.at(-1) ?? null;
+
+  let step = null;
+  let stepStderr = '';
+  if (lastMatch) {
+    const idx = Number(lastMatch[1]);
+    if (Number.isSafeInteger(idx) && idx >= 0 && idx < safeSteps.length) {
+      step = safeSteps[idx];
+    }
+    stepStderr = extractRelevantErrorSnippet(
+      stderr
+        .slice(lastMatch.index + lastMatch[0].length)
+        .replace(BATCH_COMPLETE_LINE_RE, '')
+    );
+  } else {
+    stepStderr = extractRelevantErrorSnippet(
+      stderr.replace(BATCH_COMPLETE_LINE_RE, '')
+    );
+  }
+
+  const cleanStdout = extractRelevantErrorSnippet(
+    stdout.replace(STEP_MARKER_LINE_RE, '').replace(BATCH_COMPLETE_LINE_RE, '')
+  );
+
+  const prematureSuccess =
+    result?.status === 0 &&
+    !result?.error &&
+    !hasMigrationBatchCompletionMarker(stderr, safeSteps.length);
+
+  let rawDetail = '';
+  if (prematureSuccess) {
+    const baseMsg = `psql exited early before completing batch (${matches.length}/${safeSteps.length} steps started)`;
+    rawDetail = stepStderr ? `${baseMsg}: ${stepStderr}` : baseMsg;
+  } else if (spawnErrMsg && stepStderr) {
+    rawDetail = `${spawnErrMsg}: ${stepStderr}`;
+  } else if (spawnErrMsg) {
+    rawDetail = spawnErrMsg;
+  } else if (stepStderr) {
+    rawDetail = stepStderr;
+  } else if (cleanStdout) {
+    rawDetail = cleanStdout;
+  } else {
+    rawDetail = `docker exited with status ${String(result?.status)}`;
+  }
+
+  const msg = sanitizeErrorText(rawDetail);
+  if (!step || step.kind === 'bootstrap') {
+    return msg;
+  }
+  if (step.kind === 'prereq') {
+    return `${step.name} prerequisite (rate.business_claims) failed: ${msg}`;
+  }
+  return `${step.name} failed on pass ${step.pass}: ${msg}`;
+}
+
+function validateStartRateDbRuntime(runtime = {}) {
+  if (runtime === undefined) {
+    return { spawnSyncImpl: spawnSync, sleepImpl: sleep, nowImpl: Date.now };
+  }
+  if (!isPlainObject(runtime)) {
+    throw new TypeError('startRateDb runtime must be a plain object');
+  }
+  assertNoForbiddenOwnKeys(runtime, 'startRateDb runtime');
+
+  const rawSpawnSync = readOwnProp(
+    runtime,
+    'spawnSyncImpl',
+    'startRateDb runtime'
+  );
+  const spawnSyncImpl = rawSpawnSync === undefined ? spawnSync : rawSpawnSync;
+  if (typeof spawnSyncImpl !== 'function') {
+    throw new TypeError('startRateDb runtime.spawnSyncImpl must be a function');
+  }
+
+  const rawSleep = readOwnProp(runtime, 'sleepImpl', 'startRateDb runtime');
+  const sleepImpl = rawSleep === undefined ? sleep : rawSleep;
+  if (typeof sleepImpl !== 'function') {
+    throw new TypeError('startRateDb runtime.sleepImpl must be a function');
+  }
+
+  const rawNow = readOwnProp(runtime, 'nowImpl', 'startRateDb runtime');
+  const nowImpl = rawNow === undefined ? Date.now : rawNow;
+  if (typeof nowImpl !== 'function') {
+    throw new TypeError('startRateDb runtime.nowImpl must be a function');
+  }
+
+  return { spawnSyncImpl, sleepImpl, nowImpl };
+}
+
 /**
  * Starts the container and applies the migrations (each `passes` times, to
- * prove idempotency). `runArgs` are extra `docker run` flags such as
+ * prove idempotency) in a single batched `psql` stream (`<= 2` `docker exec`
+ * calls per DB boot). `runArgs` are extra `docker run` flags such as
  * `--network`. Returns helpers bound to the container; call `stop()` in a
  * finally block. A timed-out `docker run` may still have created the
  * container, so `stop()` is safe to call after any failure.
  */
-export function startRateDb(config) {
+export function startRateDb(config, runtime = {}) {
   const {
     name,
     runArgs,
     passes,
     readyTimeoutMs,
     runTimeoutMs,
+    migrationTimeoutMs,
     migrations: validatedMigrations,
   } = validateStartRateDbConfig(config);
+  const { spawnSyncImpl, sleepImpl, nowImpl } =
+    validateStartRateDbRuntime(runtime);
   const migrations = validatedMigrations ?? readMigrations();
 
   const sql = (input) => {
@@ -611,7 +934,8 @@ export function startRateDb(config) {
         '-U',
         'postgres',
       ],
-      { input: safeInput }
+      { input: safeInput },
+      spawnSyncImpl
     );
   };
   const asRole = (role, query) => {
@@ -620,7 +944,7 @@ export function startRateDb(config) {
     return sql(`SET ROLE ${safeRole}; ${safeQuery}; RESET ROLE;`);
   };
   const stop = () =>
-    spawnSync('docker', ['rm', '--force', name], { timeout: 30_000 });
+    spawnSyncImpl('docker', ['rm', '--force', name], { timeout: 30_000 });
 
   docker(
     [
@@ -636,71 +960,82 @@ export function startRateDb(config) {
     ],
     {
       timeout: runTimeoutMs,
-    }
+    },
+    spawnSyncImpl
   );
-  const deadline = Date.now() + readyTimeoutMs;
+  const deadline = nowImpl() + readyTimeoutMs;
   for (;;) {
-    const logs = spawnSync('docker', ['logs', name], {
+    const logs = spawnSyncImpl('docker', ['logs', name], {
       encoding: 'utf8',
       timeout: 5_000,
     });
-    const ready = spawnSync(
-      'docker',
-      ['exec', name, 'pg_isready', '-U', 'postgres'],
-      { timeout: 5_000 }
-    );
     const boots =
-      `${logs.stdout ?? ''}\n${logs.stderr ?? ''}`.match(
+      `${logs?.stdout ?? ''}\n${logs?.stderr ?? ''}`.match(
         /database system is ready to accept connections/g
       )?.length ?? 0;
-    if (boots >= 2 && ready.status === 0) break;
-    if (Date.now() >= deadline)
+    if (boots >= 2) {
+      const remainingMs = deadline - nowImpl();
+      if (!Number.isFinite(remainingMs) || remainingMs <= 0) {
+        throw new Error('temporary PostgreSQL did not become ready');
+      }
+      const ready = spawnSyncImpl(
+        'docker',
+        [
+          'exec',
+          name,
+          'sh',
+          '-c',
+          'until pg_isready -U postgres >/dev/null 2>&1; do sleep 0.1; done',
+        ],
+        {
+          timeout: Math.min(
+            MAX_TIMEOUT_MS,
+            Math.max(1, Math.trunc(remainingMs))
+          ),
+        }
+      );
+      if (!ready || ready.error || ready.status !== 0) {
+        throw new Error('temporary PostgreSQL did not become ready');
+      }
+      break;
+    }
+    if (nowImpl() >= deadline)
       throw new Error('temporary PostgreSQL did not become ready');
-    sleep(250);
+    sleepImpl(250);
   }
 
-  // Supabase-shaped fixture: API roles (authenticator is PostgREST's login
-  // role, the only member of rate_worker), auth.uid() from request.jwt.claims,
-  // and the prod extension placement (uuid-ossp in `extensions`, pg_trgm in
-  // `sign`, neither on the default search_path and neither usable by anon).
-  sql(`CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;
-    CREATE ROLE authenticator NOINHERIT;
-    CREATE SCHEMA auth;
-    CREATE TABLE auth.users (id UUID PRIMARY KEY, email TEXT, email_confirmed_at TIMESTAMPTZ,
-      phone_confirmed_at TIMESTAMPTZ, is_anonymous BOOLEAN NOT NULL DEFAULT false,
-      created_at TIMESTAMPTZ DEFAULT now());
-    CREATE FUNCTION auth.uid() RETURNS UUID LANGUAGE sql STABLE AS $$
-      SELECT NULLIF(NULLIF(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub', '')::uuid
-    $$;
-    CREATE SCHEMA extensions;
-    CREATE EXTENSION IF NOT EXISTS "uuid-ossp" SCHEMA extensions;
-    CREATE SCHEMA sign;
-    CREATE EXTENSION IF NOT EXISTS pg_trgm SCHEMA sign;
-    CREATE SCHEMA dosafe;
-    CREATE TABLE dosafe.threat_intel (entity_hash text, risk_score int, category text, source text);`);
-
-  for (const m of migrations) {
-    if (
-      m.name === BUSINESS_PROFILES_MIGRATION &&
-      sql(`SELECT to_regclass('rate.business_claims') IS NULL;`) === 't'
-    ) {
-      try {
-        sql(BUSINESS_CLAIMS_PREREQ_SQL);
-      } catch (err) {
-        const msg = sanitizeErrorText(err instanceof Error ? err.message : '');
-        throw new Error(
-          `${m.name} prerequisite (rate.business_claims) failed: ${msg}`
-        );
-      }
-    }
-    for (let pass = 1; pass <= passes; pass++) {
-      try {
-        sql(m.sql);
-      } catch (err) {
-        const msg = sanitizeErrorText(err instanceof Error ? err.message : '');
-        throw new Error(`${m.name} failed on pass ${pass}: ${msg}`);
-      }
-    }
+  const { stream, steps } = buildMigrationBatchStream({
+    migrations,
+    passes,
+    includeBootstrap: true,
+  });
+  const batchArgs = validateDockerArgs([
+    'exec',
+    '-i',
+    name,
+    'psql',
+    '-XqAt',
+    '-v',
+    'ON_ERROR_STOP=1',
+    '-U',
+    'postgres',
+  ]);
+  const batchOptions = validateDockerOptions({
+    input: stream,
+    encoding: 'utf8',
+    timeout: migrationTimeoutMs,
+    maxBuffer: DEFAULT_BATCH_MAX_BUFFER_BYTES,
+  });
+  const batchResult = spawnSyncImpl('docker', batchArgs, batchOptions);
+  if (
+    !batchResult ||
+    batchResult.error ||
+    batchResult.status !== 0 ||
+    !hasMigrationBatchCompletionMarker(batchResult.stderr, steps.length)
+  ) {
+    throw new Error(
+      parseMigrationBatchFailure({ result: batchResult, steps })
+    );
   }
 
   return { sql, asRole, stop };
