@@ -255,11 +255,10 @@ export function parseCliArgs(argv) {
   if (shard !== null && serveOnly) {
     throw new Error('--shard cannot be combined with --serve');
   }
-  if (
-    shard !== null &&
-    playwrightArgs.some((a) => a === '--shard' || a.startsWith('--shard='))
-  ) {
-    throw new Error('--shard must not be passed both before and after --');
+  if (playwrightArgs.some((a) => a === '--shard' || a.startsWith('--shard='))) {
+    throw new Error(
+      'pass --shard=<current>/<total> before -- so the runner can validate it'
+    );
   }
   return { skipBuild, serveOnly, itemModel, shard, playwrightArgs };
 }
@@ -440,10 +439,12 @@ export async function waitForHttp(
   const deadline = nowImpl() + safeTimeout;
   for (;;) {
     if (child?.spawnError) throw child.spawnError;
-    if (child && child.exitCode !== null)
-      throw new Error(
-        `${safeLabel} exited with ${child.exitCode} before it was ready`
-      );
+    if (child && (child.exitCode !== null || child.signalCode)) {
+      const reason = child.signalCode
+        ? `killed by ${sanitizeLogText(String(child.signalCode))}`
+        : `exited with ${child.exitCode}`;
+      throw new Error(`${safeLabel} ${reason} before it was ready`);
+    }
     try {
       const res = await fetchImpl(parsedUrl.toString(), {
         signal: AbortSignal.timeout(5_000),
@@ -569,7 +570,7 @@ async function main() {
   let proxyServer;
   function cleanup() {
     for (const child of children) {
-      if (child.exitCode !== null) continue;
+      if (child.exitCode !== null || child.signalCode !== null) continue;
       if (process.platform === 'win32')
         spawnSync('taskkill', ['/pid', String(child.pid), '/t', '/f']);
       else {
@@ -640,12 +641,14 @@ async function main() {
     return new Promise((resolve, reject) => {
       const child = start(command, commandArgs, env);
       child.on('error', reject);
-      child.on('exit', (code) =>
+      child.on('exit', (code, signal) =>
         code === 0
           ? resolve()
           : reject(
               new Error(
-                `${command} ${commandArgs.join(' ')} exited with ${code}`
+                `${command} ${commandArgs.join(' ')} ${
+                  signal ? `killed by ${signal}` : `exited with ${code}`
+                }`
               )
             )
       );
@@ -827,7 +830,7 @@ async function main() {
           'run',
           'build',
           '--filter=@repo/web',
-          '--cache-dir=.turbo',
+          '--cache-dir=.turbo/cache',
           '--ui=stream',
         ],
         env

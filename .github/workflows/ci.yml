@@ -23,6 +23,8 @@ env:
   NEXT_PUBLIC_SUPABASE_ANON_KEY: ci-placeholder-anon-key
   SUPABASE_URL: https://example.supabase.co
   SUPABASE_SECRET_KEY: ci-placeholder-secret-key
+  TURBO_CACHE_MAX_AGE: '7d'
+  TURBO_CACHE_MAX_SIZE: '200MB'
 
 jobs:
   changes:
@@ -65,11 +67,11 @@ jobs:
 
   # Required status check in branch rulesets `dev-main-light` and `main-release`.
   # Reports `success` in seconds when `changes` proves a PR into `dev` is
-  # docs-only, and fails closed unless `verify-full`, `unit-web`, `db-core`,
-  # and `db-proposals` all succeeded on all other runs.
+  # docs-only, and fails closed unless `verify-full`, `unit-web`,
+  # `unit-packages`, `db-core`, and `db-proposals` all succeeded on all other runs.
   verify:
     name: Typecheck & Build Monorepo
-    needs: [changes, verify-full, unit-web, db-core, db-proposals]
+    needs: [changes, verify-full, unit-web, unit-packages, db-core, db-proposals]
     if: always()
     timeout-minutes: 5
     runs-on: ubuntu-latest
@@ -80,17 +82,18 @@ jobs:
           CHANGES_RESULT: ${{ needs.changes.result }}
           FULL_RESULT: ${{ needs.verify-full.result }}
           UNIT_WEB_RESULT: ${{ needs.unit-web.result }}
+          UNIT_PACKAGES_RESULT: ${{ needs.unit-packages.result }}
           DB_CORE_RESULT: ${{ needs.db-core.result }}
           DB_PROPOSALS_RESULT: ${{ needs.db-proposals.result }}
         run: |
-          if [ "$DOCS_ONLY" = "true" ] && [ "$CHANGES_RESULT" = "success" ] && [ "$FULL_RESULT" = "skipped" ] && [ "$UNIT_WEB_RESULT" = "skipped" ] && [ "$DB_CORE_RESULT" = "skipped" ] && [ "$DB_PROPOSALS_RESULT" = "skipped" ]; then
-            echo "Docs-only PR verified by fast-path gate; skipped full monorepo build, web unit tests, and DB replays."
+          if [ "$DOCS_ONLY" = "true" ] && [ "$CHANGES_RESULT" = "success" ] && [ "$FULL_RESULT" = "skipped" ] && [ "$UNIT_WEB_RESULT" = "skipped" ] && [ "$UNIT_PACKAGES_RESULT" = "skipped" ] && [ "$DB_CORE_RESULT" = "skipped" ] && [ "$DB_PROPOSALS_RESULT" = "skipped" ]; then
+            echo "Docs-only PR verified by fast-path gate; skipped full monorepo build, unit tests, and DB replays."
             exit 0
           fi
-          if [ "$DOCS_ONLY" != "true" ] && [ "$CHANGES_RESULT" = "success" ] && [ "$FULL_RESULT" = "success" ] && [ "$UNIT_WEB_RESULT" = "success" ] && [ "$DB_CORE_RESULT" = "success" ] && [ "$DB_PROPOSALS_RESULT" = "success" ]; then
+          if [ "$DOCS_ONLY" != "true" ] && [ "$CHANGES_RESULT" = "success" ] && [ "$FULL_RESULT" = "success" ] && [ "$UNIT_WEB_RESULT" = "success" ] && [ "$UNIT_PACKAGES_RESULT" = "success" ] && [ "$DB_CORE_RESULT" = "success" ] && [ "$DB_PROPOSALS_RESULT" = "success" ]; then
             exit 0
           fi
-          echo "::error::Typecheck & Build Monorepo gate failed (changes='$CHANGES_RESULT', docs_only='$DOCS_ONLY', full='$FULL_RESULT', unit-web='$UNIT_WEB_RESULT', db-core='$DB_CORE_RESULT', db-proposals='$DB_PROPOSALS_RESULT')."
+          echo "::error::Typecheck & Build Monorepo gate failed (changes='$CHANGES_RESULT', docs_only='$DOCS_ONLY', full='$FULL_RESULT', unit-web='$UNIT_WEB_RESULT', unit-packages='$UNIT_PACKAGES_RESULT', db-core='$DB_CORE_RESULT', db-proposals='$DB_PROPOSALS_RESULT')."
           exit 1
 
   # Required status check in branch ruleset `dev-main-light`.
@@ -148,7 +151,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            .turbo
+            .turbo/cache
             apps/web/.next/cache
             !apps/web/.next/cache/fetch-cache
           key: next-turbo-verify-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json', 'apps/web/next.config.mjs') }}-${{ github.sha }}
@@ -181,8 +184,47 @@ jobs:
         run: |
           node --test packages/shared-data/scripts/run-tests.test.mjs
           pnpm --filter @repo/shared-data lint
-          pnpm exec turbo run build --filter=@repo/shared-data --cache-dir=.turbo --ui=stream
+          pnpm exec turbo run build --filter=@repo/shared-data --cache-dir=.turbo/cache --ui=stream
           pnpm --filter @repo/shared-data test -- --if-missing
+
+      - name: Typecheck @repo/web
+        run: pnpm --filter @repo/web typecheck
+
+      - name: Lint @repo/web (strict --max-warnings 0)
+        run: pnpm --filter @repo/web lint
+
+      # Fonts come from local files (DOS/Rate#447): the build needs no network.
+      - name: Build @repo/web (Next.js 16)
+        run: pnpm exec turbo run build --filter=@repo/web --cache-dir=.turbo/cache --ui=stream
+
+  unit-packages:
+    name: Crawlers & Extension Build & Tests
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.34.5
+
+      - name: Setup Node.js environment
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build @repo/shared-data
+        run: pnpm --filter @repo/shared-data build
 
       - name: Build & Typecheck @repo/crawlers
         run: |
@@ -205,16 +247,6 @@ jobs:
 
       - name: Run @repo/extension E2E Pipeline Tests
         run: pnpm --filter @repo/extension test
-
-      - name: Typecheck @repo/web
-        run: pnpm --filter @repo/web typecheck
-
-      - name: Lint @repo/web (strict --max-warnings 0)
-        run: pnpm --filter @repo/web lint
-
-      # Fonts come from local files (DOS/Rate#447): the build needs no network.
-      - name: Build @repo/web (Next.js 16)
-        run: pnpm exec turbo run build --filter=@repo/web --cache-dir=.turbo --ui=stream
 
   unit-web:
     name: Web Core Architecture Unit Tests
@@ -282,7 +314,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            .turbo
+            .turbo/cache
             apps/web/.next/cache
             !apps/web/.next/cache/fetch-cache
           key: next-turbo-e2e-default-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json', 'apps/web/next.config.mjs', 'supabase/migrations/**', 'Docs/Proposals/*.sql', 'scripts/lib/rate-db.mjs', 'apps/web/e2e/seed.sql') }}-${{ github.sha }}
@@ -295,7 +327,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            .turbo
+            .turbo/cache
             apps/web/.next/cache
             !apps/web/.next/cache/fetch-cache
           key: next-turbo-e2e-default-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json', 'apps/web/next.config.mjs', 'supabase/migrations/**', 'Docs/Proposals/*.sql', 'scripts/lib/rate-db.mjs', 'apps/web/e2e/seed.sql') }}-${{ github.sha }}
@@ -368,7 +400,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            .turbo
+            .turbo/cache
             apps/web/.next/cache
             !apps/web/.next/cache/fetch-cache
           key: next-turbo-e2e-item-model-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json', 'apps/web/next.config.mjs', 'supabase/migrations/**', 'Docs/Proposals/*.sql', 'scripts/lib/rate-db.mjs', 'apps/web/e2e/seed.sql', 'apps/web/e2e/item-model/seed.sql') }}-${{ github.sha }}

@@ -128,7 +128,11 @@ test('parseCliArgs and parseShard parse runner flags, validate shard bounds, and
   );
   assert.throws(
     () => parseCliArgs(['--shard=1/3', '--', '--shard=1/3']),
-    /--shard must not be passed both before and after --/
+    /pass --shard=<current>\/<total> before --/
+  );
+  assert.throws(
+    () => parseCliArgs(['--', '--shard=0/99']),
+    /pass --shard=<current>\/<total> before --/
   );
   assert.throws(
     () => parseCliArgs(['--serve\u0000']),
@@ -444,6 +448,17 @@ test('waitForHttp validates inputs, retries until healthy, and fails fast on chi
       { sleepImpl: async () => {} }
     ),
     /next start exited with 1/
+  );
+
+  await assert.rejects(
+    waitForHttp(
+      'http://127.0.0.1:54321/api/health',
+      'next start',
+      5_000,
+      { exitCode: null, signalCode: 'SIGKILL' },
+      { sleepImpl: async () => {} }
+    ),
+    /next start killed by SIGKILL before it was ready/
   );
 
   let now = 0;
