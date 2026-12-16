@@ -16,7 +16,7 @@ import {
   handleItemViewTelemetryPost,
   resetItemViewTelemetryStateForTests,
   type ItemViewAdminClient,
-  type ItemViewQuotaCacheStore,
+  type ItemViewAtomicQuotaStore,
   type ItemViewRateSchemaClient,
 } from '../item-view-telemetry';
 import * as routeModule from '@/app/api/v1/rate/telemetry/item-view/route';
@@ -45,6 +45,10 @@ interface MockDbOptions {
   categories?: Array<{ id: string; slug: string }>;
   failItemsRead?: boolean;
   failRpc?: boolean;
+  failRateLimitRpc?: boolean;
+  enableAtomicRateLimits?: boolean;
+  rateLimitAsyncDelayMs?: number;
+  now?: () => number;
   onRpc?: (args: {
     p_item_id: string;
     p_category_slug: string;
@@ -72,11 +76,45 @@ function createMockAdminDb(options: MockDbOptions = {}) {
 
   let itemReads = 0;
   let categoryReads = 0;
+  let rateLimitRpcCalls = 0;
   const rpcCalls: Array<{
     p_item_id: string;
     p_category_slug: string;
     p_delta: number;
   }> = [];
+
+  // Simulates PostgreSQL public.api_rate_limits with row-level FOR UPDATE serialization.
+  const apiRateLimitRows = new Map<
+    string,
+    { hits: number; expiresAtMs: number; blockedUntilMs: number | null }
+  >();
+  const rowLocks = new Map<string, Promise<unknown>>();
+  const clock = options.now ?? (() => Date.now());
+
+  async function withSimulatedPgRowLock<T>(
+    key: string,
+    fn: () => Promise<T>
+  ): Promise<T> {
+    const prev = rowLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const next = prev.then(
+      () => gate,
+      () => gate
+    );
+    rowLocks.set(key, next);
+    try {
+      await prev.catch(() => undefined);
+      return await fn();
+    } finally {
+      release();
+      if (rowLocks.get(key) === next) {
+        rowLocks.delete(key);
+      }
+    }
+  }
 
   const rateSchema: ItemViewRateSchemaClient = {
     from: (table: string) => {
@@ -143,18 +181,112 @@ function createMockAdminDb(options: MockDbOptions = {}) {
     },
   };
 
+  const enableAtomic = options.enableAtomicRateLimits !== false;
   const adminClient: ItemViewAdminClient = {
     schema: (name) => {
       assert.equal(name, 'rate');
       return rateSchema;
     },
+    ...(enableAtomic
+      ? {
+          rpc: async (fn, args) => {
+            assert.equal(fn, 'consume_api_rate_limit');
+            rateLimitRpcCalls += 1;
+            if (options.rateLimitAsyncDelayMs) {
+              await new Promise((resolve) =>
+                setTimeout(resolve, options.rateLimitAsyncDelayMs)
+              );
+            }
+            if (options.failRateLimitRpc) {
+              return {
+                data: null,
+                error: { message: 'rate limit postgres timeout' },
+              };
+            }
+            const cleanKey = args.p_key.trim();
+            return withSimulatedPgRowLock(cleanKey, async () => {
+              const nowMs = clock();
+              const existing = apiRateLimitRows.get(cleanKey);
+              let hits: number;
+              let expiresAtMs: number;
+              let isBlocked = false;
+              if (!existing || existing.expiresAtMs <= nowMs) {
+                hits = 1;
+                expiresAtMs = nowMs + args.p_ttl_ms;
+              } else {
+                hits = existing.hits + 1;
+                expiresAtMs = existing.expiresAtMs;
+              }
+              if (hits > args.p_limit) {
+                isBlocked = true;
+              }
+              apiRateLimitRows.set(cleanKey, {
+                hits,
+                expiresAtMs,
+                blockedUntilMs: null,
+              });
+              const ttlSecs = Math.max(
+                0,
+                Math.ceil((expiresAtMs - nowMs) / 1000)
+              );
+              const blockSecs = isBlocked ? Math.max(1, ttlSecs) : 0;
+              return {
+                data: {
+                  totalHits: hits,
+                  timeToExpire: ttlSecs,
+                  isBlocked,
+                  timeToBlockExpire: blockSecs,
+                },
+                error: null,
+              };
+            });
+          },
+          from: (table) => {
+            assert.equal(table, 'api_rate_limits');
+            return {
+              update: (values) => ({
+                eq: (col, keyVal) => {
+                  assert.equal(col, 'key');
+                  const applyUpdate = async (maxIso?: string) =>
+                    withSimulatedPgRowLock(keyVal, async () => {
+                      const existing = apiRateLimitRows.get(keyVal);
+                      if (existing) {
+                        const maxMs = maxIso
+                          ? Date.parse(maxIso)
+                          : Number.POSITIVE_INFINITY;
+                        if (existing.expiresAtMs <= maxMs) {
+                          apiRateLimitRows.set(keyVal, {
+                            hits: values.hits,
+                            expiresAtMs: Date.parse(values.expires_at),
+                            blockedUntilMs: values.blocked_until,
+                          });
+                        }
+                      }
+                      return { error: null };
+                    });
+                  return {
+                    lte: (col2: 'expires_at', maxIso: string) => {
+                      assert.equal(col2, 'expires_at');
+                      return applyUpdate(maxIso);
+                    },
+                    then: (onfulfilled, onrejected) =>
+                      applyUpdate().then(onfulfilled, onrejected),
+                  };
+                },
+              }),
+            };
+          },
+        }
+      : undefined),
   };
 
   return {
     adminClient,
     rpcCalls,
+    apiRateLimitRows,
     getItemReads: () => itemReads,
     getCategoryReads: () => categoryReads,
+    getRateLimitRpcCalls: () => rateLimitRpcCalls,
   };
 }
 
@@ -489,13 +621,14 @@ test('bots, AI crawlers, headless probes, empty User-Agent, and prefetches retur
   });
 
   assert.equal(db.getItemReads(), 0);
+  assert.equal(db.getRateLimitRpcCalls(), 0);
   assert.equal(db.rpcCalls.length, 0);
 });
 
 test('per-network+item 15-minute cooldown deduplicates sequential and concurrent views while hashing client IPs with zero PII', async () => {
   resetItemViewTelemetryStateForTests();
-  const db = createMockAdminDb();
   let nowMs = 1_700_000_000_000;
+  const db = createMockAdminDb({ now: () => nowMs });
   const deduplicator = new BoundedItemViewDeduplicator({
     windowMs: ITEM_VIEW_DEDUP_WINDOW_MS,
     maxEntries: 3,
@@ -904,36 +1037,23 @@ test('isolates MAX_URL_LENGTH scheme check boundary, blank/overlong Sec-Fetch-Si
   }
 });
 
-function createInMemorySharedQuotaStore(): ItemViewQuotaCacheStore & {
-  readonly entries: Map<string, unknown>;
-} {
-  const entries = new Map<string, unknown>();
-  return {
-    entries,
-    get: async (key) => entries.get(key) ?? null,
-    set: async (key, value) => {
-      entries.set(key, value);
-    },
-    delete: async (key) => {
-      entries.delete(key);
-    },
-  };
-}
-
-test('persists client rate limits, 15-minute deduplication, and per-item burst caps across separate function instances and fails closed when shared store fails', async () => {
+test('enforces atomic cross-instance deduplication, 20/min client quota, and 60/min item burst cap under concurrent multi-instance races and fails closed when unavailable', async () => {
   resetItemViewTelemetryStateForTests();
   const prevDeploymentId = process.env.VERCEL_DEPLOYMENT_ID;
   process.env.VERCEL_DEPLOYMENT_ID = 'dpl_cross_instance_test_4171';
 
   try {
-    const db = createMockAdminDb();
-    const sharedStore = createInMemorySharedQuotaStore();
     const fixedNow = 1_760_000_010_000;
-
-    // Simulate two independent serverless isolates with isolated local Maps.
-    const makeInstanceDeps = () => ({
+    const db = createMockAdminDb({
       now: () => fixedNow,
-      getAdminClient: () => db.adminClient,
+      rateLimitAsyncDelayMs: 3,
+    });
+
+    // Factory creating completely isolated serverless function instances (isolated L1 Maps,
+    // isolated caches, isolated coalescers) sharing ONLY the PostgreSQL database.
+    const makeIsolatedInstanceDeps = (customDb = db) => ({
+      now: () => fixedNow,
+      getAdminClient: () => customDb.adminClient,
       rateLimiter: new BoundedSlidingWindowRateLimiter({
         windowMs: 60_000,
         maxRequests: ITEM_VIEW_RATE_LIMIT_MAX_REQUESTS,
@@ -950,109 +1070,167 @@ test('persists client rate limits, 15-minute deduplication, and per-item burst c
       }),
       verificationCache: new ItemCategoryVerificationCache(),
       coalescer: new ItemViewWriteCoalescer(),
-      sharedQuotaStore: sharedStore,
     });
 
-    const instanceA = makeInstanceDeps();
-    const instanceB = makeInstanceDeps();
-
-    // 1. View recorded on Instance A is deduplicated on Instance B within 15 minutes!
-    const firstOnA = await handleItemViewTelemetryPost(
-      buildBeaconRequest({ ip: '203.0.113.10' }),
-      instanceA
+    // 1. Concurrent cross-instance dedup race: 10 simultaneous requests for the same (IP, itemId)
+    // across 10 independent serverless instances with async network delay -> EXACTLY 1 accepted, 9 duplicates!
+    const concurrentDedupResponses = await Promise.all(
+      Array.from({ length: 10 }, () =>
+        handleItemViewTelemetryPost(
+          buildBeaconRequest({ ip: '203.0.113.10' }),
+          makeIsolatedInstanceDeps()
+        )
+      )
     );
-    assert.equal(firstOnA.status, 202);
-    assert.deepEqual(await firstOnA.json(), {
-      ok: true,
-      data: { accepted: true },
-    });
-    assert.equal(db.rpcCalls.length, 1);
-
-    const repeatOnB = await handleItemViewTelemetryPost(
-      buildBeaconRequest({ ip: '203.0.113.10' }),
-      instanceB
-    );
-    assert.equal(repeatOnB.status, 202);
-    assert.deepEqual(await repeatOnB.json(), {
-      ok: true,
-      data: { accepted: false, reason: 'duplicate' },
-    });
-    assert.equal(db.rpcCalls.length, 1);
-
-    // 2. Per-client 20 req/min limit holds across Instance A + Instance B (10 on A + 10 on B -> 21st on B returns 429).
-    for (let i = 0; i < 10; i += 1) {
-      const resA = await handleItemViewTelemetryPost(
-        buildBeaconRequest({
-          ip: '203.0.113.55',
-          userAgent: 'Googlebot/2.1 (+http://www.google.com/bot.html)',
-        }),
-        instanceA
-      );
-      assert.equal(resA.status, 202);
-    }
-    for (let i = 0; i < 10; i += 1) {
-      const resB = await handleItemViewTelemetryPost(
-        buildBeaconRequest({
-          ip: '203.0.113.55',
-          userAgent: 'Googlebot/2.1 (+http://www.google.com/bot.html)',
-        }),
-        instanceB
-      );
-      assert.equal(resB.status, 202);
-    }
-    const overClientAcrossInstances = await handleItemViewTelemetryPost(
-      buildBeaconRequest({
-        ip: '203.0.113.55',
-        userAgent: 'Googlebot/2.1 (+http://www.google.com/bot.html)',
-      }),
-      instanceB
-    );
-    assert.equal(overClientAcrossInstances.status, 429);
+    const concurrentDedupBodies = (await Promise.all(
+      concurrentDedupResponses.map((res) => {
+        assert.equal(res.status, 202);
+        return res.json();
+      })
+    )) as Array<{ ok: boolean; data: { accepted: boolean; reason?: string } }>;
     assert.equal(
-      overClientAcrossInstances.headers.get('cache-control'),
-      'no-store'
+      concurrentDedupBodies.filter((b) => b.data.accepted === true).length,
+      1
+    );
+    assert.equal(
+      concurrentDedupBodies.filter(
+        (b) => b.data.accepted === false && b.data.reason === 'duplicate'
+      ).length,
+      9
+    );
+    assert.equal(
+      db.rpcCalls.reduce((sum, call) => sum + call.p_delta, 0),
+      1
     );
 
-    // 3. Per-item 60/min cap across distributed IPs across instances prevents flooding a single item/category.
-    for (let i = 2; i <= ITEM_VIEW_PER_ITEM_LIMIT_PER_MIN; i += 1) {
-      const targetInstance = i % 2 === 0 ? instanceA : instanceB;
-      const res = await handleItemViewTelemetryPost(
-        buildBeaconRequest({ ip: `198.51.100.${i}` }),
-        targetInstance
-      );
-      assert.equal(res.status, 202);
+    // 2. Concurrent cross-instance client 20/min quota race: 30 simultaneous browser requests
+    // from the same IP across 30 separate instances -> EXACTLY 20 pass client quota, 10 rejected 429!
+    const concurrentClientResponses = await Promise.all(
+      Array.from({ length: 30 }, () =>
+        handleItemViewTelemetryPost(
+          buildBeaconRequest({ ip: '203.0.113.55' }),
+          makeIsolatedInstanceDeps()
+        )
+      )
+    );
+    const client202Count = concurrentClientResponses.filter(
+      (res) => res.status === 202
+    ).length;
+    const client429Responses = concurrentClientResponses.filter(
+      (res) => res.status === 429
+    );
+    assert.equal(client202Count, ITEM_VIEW_RATE_LIMIT_MAX_REQUESTS);
+    assert.equal(client429Responses.length, 10);
+    for (const r429 of client429Responses) {
+      assert.equal(r429.headers.get('cache-control'), 'no-store');
+      assert.ok(r429.headers.get('retry-after'));
     }
-    const overItemCapRes = await handleItemViewTelemetryPost(
-      buildBeaconRequest({ ip: '192.0.2.250' }),
-      instanceB
-    );
-    assert.equal(overItemCapRes.status, 429);
-    assert.equal(overItemCapRes.headers.get('cache-control'), 'no-store');
 
-    // 4. Configured shared store failure fails closed with 503 QUOTA_STORE_UNAVAILABLE.
-    const failingStore: ItemViewQuotaCacheStore = {
-      get: async () => {
-        throw new Error('Runtime cache timeout');
-      },
-      set: async () => {
-        throw new Error('Runtime cache timeout');
-      },
-    };
-    const failedStoreRes = await handleItemViewTelemetryPost(
+    // 3. Concurrent cross-instance per-item 60/min burst cap race: 75 simultaneous requests
+    // from 75 distinct IPs for LAPTOP_ITEM_ID across 75 separate instances -> EXACTLY 60 persisted, 15 rejected 429!
+    const concurrentItemResponses = await Promise.all(
+      Array.from({ length: 75 }, (_, idx) =>
+        handleItemViewTelemetryPost(
+          buildBeaconRequest({
+            ip: `198.51.200.${idx + 1}`,
+            body: { itemId: LAPTOP_ITEM_ID, categorySlug: 'laptops' },
+          }),
+          makeIsolatedInstanceDeps()
+        )
+      )
+    );
+    const item202Count = concurrentItemResponses.filter(
+      (res) => res.status === 202
+    ).length;
+    const item429Count = concurrentItemResponses.filter(
+      (res) => res.status === 429
+    ).length;
+    assert.equal(item202Count, ITEM_VIEW_PER_ITEM_LIMIT_PER_MIN);
+    assert.equal(item429Count, 15);
+    const laptopPersistedViews = db.rpcCalls
+      .filter((call) => call.p_item_id === LAPTOP_ITEM_ID)
+      .reduce((sum, call) => sum + call.p_delta, 0);
+    assert.equal(laptopPersistedViews, ITEM_VIEW_PER_ITEM_LIMIT_PER_MIN);
+
+    // 4. Fail-closed checks:
+    // 4a. Postgres consume_api_rate_limit failure -> 503 QUOTA_STORE_UNAVAILABLE.
+    const failingRpcDb = createMockAdminDb({
+      now: () => fixedNow,
+      failRateLimitRpc: true,
+    });
+    const failedRpcRes = await handleItemViewTelemetryPost(
       buildBeaconRequest({ ip: '192.0.2.251' }),
+      makeIsolatedInstanceDeps(failingRpcDb)
+    );
+    assert.equal(failedRpcRes.status, 503);
+    assert.equal(failedRpcRes.headers.get('cache-control'), 'no-store');
+    assert.equal(
+      ((await failedRpcRes.json()) as { code: string }).code,
+      'QUOTA_STORE_UNAVAILABLE'
+    );
+    assert.equal(failingRpcDb.rpcCalls.length, 0);
+
+    // 4b. Non-atomic store object (only get/set, missing atomic methods) -> 503 QUOTA_STORE_UNAVAILABLE.
+    const nonAtomicStore = {
+      get: async () => null,
+      set: async () => undefined,
+    } as unknown as ItemViewAtomicQuotaStore;
+    const nonAtomicRes = await handleItemViewTelemetryPost(
+      buildBeaconRequest({ ip: '192.0.2.252' }),
       {
-        ...makeInstanceDeps(),
-        sharedQuotaStore: failingStore,
+        ...makeIsolatedInstanceDeps(),
+        sharedQuotaStore: nonAtomicStore,
       }
     );
-    assert.equal(failedStoreRes.status, 503);
-    assert.equal(failedStoreRes.headers.get('cache-control'), 'no-store');
-    const failedStoreBody = (await failedStoreRes.json()) as {
-      ok: boolean;
-      code: string;
-    };
-    assert.equal(failedStoreBody.ok, false);
-    assert.equal(failedStoreBody.code, 'QUOTA_STORE_UNAVAILABLE');
+    assert.equal(nonAtomicRes.status, 503);
+    assert.equal(
+      ((await nonAtomicRes.json()) as { code: string }).code,
+      'QUOTA_STORE_UNAVAILABLE'
+    );
+
+    // 4c. On Vercel (VERCEL=1), missing atomic RPC or null sharedQuotaStore fails closed with 503.
+    const prevVercel = process.env.VERCEL;
+    process.env.VERCEL = '1';
+    try {
+      const noAtomicDb = createMockAdminDb({
+        now: () => fixedNow,
+        enableAtomicRateLimits: false,
+      });
+      const vercelMissingAtomicRes = await handleItemViewTelemetryPost(
+        buildBeaconRequest({
+          ip: '192.0.2.253',
+          extraHeaders: { 'x-vercel-forwarded-for': '192.0.2.253' },
+        }),
+        makeIsolatedInstanceDeps(noAtomicDb)
+      );
+      assert.equal(vercelMissingAtomicRes.status, 503);
+      assert.equal(
+        ((await vercelMissingAtomicRes.json()) as { code: string }).code,
+        'QUOTA_STORE_UNAVAILABLE'
+      );
+
+      const vercelNullStoreRes = await handleItemViewTelemetryPost(
+        buildBeaconRequest({
+          ip: '192.0.2.254',
+          extraHeaders: { 'x-vercel-forwarded-for': '192.0.2.254' },
+        }),
+        {
+          ...makeIsolatedInstanceDeps(),
+          sharedQuotaStore: null,
+        }
+      );
+      assert.equal(vercelNullStoreRes.status, 503);
+      assert.equal(
+        ((await vercelNullStoreRes.json()) as { code: string }).code,
+        'QUOTA_STORE_UNAVAILABLE'
+      );
+    } finally {
+      if (prevVercel === undefined) {
+        delete process.env.VERCEL;
+      } else {
+        process.env.VERCEL = prevVercel;
+      }
+    }
   } finally {
     if (prevDeploymentId === undefined) {
       delete process.env.VERCEL_DEPLOYMENT_ID;
@@ -1062,26 +1240,37 @@ test('persists client rate limits, 15-minute deduplication, and per-item burst c
   }
 });
 
-test('releases both local and shared dedup claims when getAdminClient or schema throws before persistence and enforces trusted Vercel IP header', async () => {
+test('releases both local and shared atomic dedup claims when getAdminClient, schema, or coalescer throws before persistence and enforces trusted Vercel IP header', async () => {
   resetItemViewTelemetryStateForTests();
   const db = createMockAdminDb();
-  const sharedStore = createInMemorySharedQuotaStore();
   const deduplicator = new BoundedItemViewDeduplicator({
     windowMs: ITEM_VIEW_DEDUP_WINDOW_MS,
     maxEntries: 100,
   });
 
-  // 1. Thrown getAdminClient() returns 500 AND rolls back local + shared dedup claims.
-  let throwMode: 'factory' | 'schema' | 'none' = 'factory';
+  // 1. Thrown getAdminClient(), schema(), or coalescer.record() rolls back local + shared dedup claims.
+  let throwMode: 'factory' | 'schema' | 'coalescer' | 'none' = 'factory';
+  const throwingCoalescer = new ItemViewWriteCoalescer();
+  const realRecord = throwingCoalescer.record.bind(throwingCoalescer);
+  throwingCoalescer.record = async (rateSchema, itemId, categorySlug) => {
+    if (throwMode === 'coalescer') {
+      throw new Error(
+        'Unexpected write coalescer crash after shared dedup claim'
+      );
+    }
+    return realRecord(rateSchema, itemId, categorySlug);
+  };
+
   const makeDeps = () => ({
     deduplicator,
-    sharedQuotaStore: sharedStore,
+    coalescer: throwingCoalescer,
     getAdminClient: (): ItemViewAdminClient => {
       if (throwMode === 'factory') {
         throw new Error('Admin client factory exploded');
       }
       if (throwMode === 'schema') {
         return {
+          ...db.adminClient,
           schema: () => {
             throw new Error('Schema binding exploded');
           },
@@ -1105,11 +1294,21 @@ test('releases both local and shared dedup claims when getAdminClient or schema 
   );
   assert.equal(schemaThrowRes.status, 500);
 
-  // Recovery: same network + item must NOT be marked duplicate after pre-write throws!
+  throwMode = 'coalescer';
+  const coalescerThrowRes = await handleItemViewTelemetryPost(
+    buildBeaconRequest({ ip: '203.0.113.77' }),
+    makeDeps()
+  );
+  assert.equal(coalescerThrowRes.status, 500);
+
+  // Recovery across BOTH same instance and a second instance: same network + item must NOT be marked duplicate!
   throwMode = 'none';
   const recoveredRes = await handleItemViewTelemetryPost(
     buildBeaconRequest({ ip: '203.0.113.77' }),
-    makeDeps()
+    {
+      ...makeDeps(),
+      deduplicator: new BoundedItemViewDeduplicator(),
+    }
   );
   assert.equal(recoveredRes.status, 202);
   assert.deepEqual(await recoveredRes.json(), {

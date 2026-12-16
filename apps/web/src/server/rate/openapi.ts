@@ -4712,7 +4712,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Record an anonymous same-origin daily item and category view beacon',
           description:
-            'Records a post-hydration item detail page view into `rate.item_view_daily` and `rate.category_view_daily` through `rate.record_item_view`. Enforces same-origin `Origin` and `Sec-Fetch-Site` headers, skips bots/crawlers/prefetches without database writes, hashes trusted client network keys via daily-rotated HMAC-SHA256 (zero PII stored), enforces best-effort regional Runtime Cache and bounded per-instance controls (15-minute deduplication per `(networkHash, itemId)`, 20 requests/min per client network, 60 requests/min per item, 600 requests/min and 200,000 requests/day deployment caps, failing closed with `503` when a configured shared quota store is unavailable), verifies that `itemId` is a published `rate.items` record belonging to `categorySlug`, and coalesces concurrent increments safely. Always responds with `Cache-Control: no-store`.',
+            'Records a post-hydration item detail page view into `rate.item_view_daily` and `rate.category_view_daily` through `rate.record_item_view`. Enforces same-origin `Origin` and `Sec-Fetch-Site` headers, skips bots/crawlers/prefetches without database writes, hashes trusted client network keys via daily-rotated HMAC-SHA256 (zero PII stored), enforces atomic durable cross-instance quotas and deduplication via PostgreSQL `public.consume_api_rate_limit` (`SELECT ... FOR UPDATE` row serialization: 15-minute deduplication per `(networkHash, itemId)`, 20 requests/min per client network, 60 requests/min per item, 600 requests/min and 200,000 requests/day deployment caps, failing closed with `503` whenever the atomic quota store is unavailable) backed by a bounded L1 per-instance fast-path shield, verifies that `itemId` is a published `rate.items` record belonging to `categorySlug`, and coalesces concurrent increments safely. Always responds with `Cache-Control: no-store`.',
           tags: ['Platform Telemetry'],
           requestBody: {
             required: true,
@@ -4815,7 +4815,7 @@ function buildBaseRateOpenApiSpec(
             ),
             '429': (() => {
               const base429 = rateLimitedResponse(
-                'Best-effort regional or per-instance quota exceeded (more than 20 requests/min per client network, 60 requests/min for a single item, or deployment rate budget).'
+                'Atomic cross-instance or L1 per-instance quota exceeded (more than 20 requests/min per client network, 60 requests/min for a single item, or deployment rate budget).'
               );
               return {
                 ...base429,

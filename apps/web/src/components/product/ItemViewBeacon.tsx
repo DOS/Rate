@@ -41,6 +41,18 @@ export interface ItemViewDispatchEnv {
   readonly memorySeen?: Set<string>;
   readonly maxMemoryEntries?: number;
   readonly fetchImpl?: ItemViewFetchLike | null;
+  readonly isAutomated?: boolean;
+}
+
+export function isAutomatedBrowserEnvironment(): boolean {
+  if (typeof navigator === 'undefined' || navigator === null) {
+    return false;
+  }
+  try {
+    return navigator.webdriver === true;
+  } catch {
+    return false;
+  }
 }
 
 export interface IdleSchedulerWindowLike {
@@ -148,6 +160,14 @@ export function dispatchItemViewBeaconOnce(
   rawCategorySlug: unknown,
   env?: ItemViewDispatchEnv
 ): boolean {
+  const isAutomated =
+    env && typeof env.isAutomated === 'boolean'
+      ? env.isAutomated
+      : isAutomatedBrowserEnvironment();
+  if (isAutomated) {
+    return false;
+  }
+
   const normalized = normalizeItemViewBeaconInput(rawItemId, rawCategorySlug);
   if (!normalized) {
     return false;
@@ -336,7 +356,11 @@ export default function ItemViewBeacon({
 }: ItemViewBeaconProps) {
   useEffect(() => {
     const normalized = normalizeItemViewBeaconInput(itemId, categorySlug);
-    if (!normalized || typeof window === 'undefined') {
+    if (
+      !normalized ||
+      typeof window === 'undefined' ||
+      isAutomatedBrowserEnvironment()
+    ) {
       return;
     }
     return scheduleIdleItemViewBeacon(

@@ -109,6 +109,23 @@ test('dispatchItemViewBeaconOnce fires keepalive POST once per sessionStorage it
   });
   assert.equal(secondItemSent, true);
   assert.equal(calls.length, 2);
+
+  // Automated WebDriver / headless browser sessions skip beacon dispatch completely.
+  const automatedSent = dispatchItemViewBeaconOnce(
+    '33333333-4444-4555-8666-777777777777',
+    'tablets',
+    {
+      storage,
+      memorySeen: new Set(),
+      isAutomated: true,
+      fetchImpl: async (url, init) => {
+        calls.push({ url, init });
+        return new Response(null, { status: 202 });
+      },
+    }
+  );
+  assert.equal(automatedSent, false);
+  assert.equal(calls.length, 2);
 });
 
 test('dispatchItemViewBeaconOnce degrades gracefully when sessionStorage throws or fetch rejects', async () => {
