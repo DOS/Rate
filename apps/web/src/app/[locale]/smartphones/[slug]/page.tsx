@@ -162,6 +162,7 @@ import {
 } from '@/lib/product-variant-links';
 import CompareQuickToggle from '@/components/compare/CompareQuickToggle';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
+import ItemViewBeacon from '@/components/product/ItemViewBeacon';
 import PriceWatchButton from '@/components/watchlist/PriceWatchButton';
 import ScrollReadingProgress from '@/components/elementary/ScrollReadingProgress';
 import PageShell from '../../components/page-shell';
@@ -3713,6 +3714,12 @@ export async function ProductDetailView({
           </div>
         </div>
         <CompareTrayBar />
+        {expertCitationItemId && isCanonicalCategorySlug(categorySlug) ? (
+          <ItemViewBeacon
+            itemId={expertCitationItemId}
+            categorySlug={categorySlug}
+          />
+        ) : null}
       </PageShell>
     </ProductDetailClientMessages>
   );
