@@ -2655,16 +2655,16 @@ export function renderProductMarkdown(
         lines.push(`- ${label}: ${formatMarkdownStars5(userVal, locale)}`);
         continue;
       }
-      if (
-        !isSubjectiveAutomatedBenchmarkCriterion(categorySlug, key) &&
-        Object.hasOwn(objectiveScores, key)
-      ) {
+      const isSubj = isSubjectiveAutomatedBenchmarkCriterion(categorySlug, key);
+      if (!isSubj && Object.hasOwn(objectiveScores, key)) {
         lines.push(
           `- ${label}: ${formatMarkdownStars5(objectiveScores[key]!, locale)}`
         );
         continue;
       }
-      lines.push(`- ${label}: ${notRatedLabel}`);
+      lines.push(
+        `- ${label}: ${isSubj ? notRatedLabel : formatMarkdownStars5(null, locale)}`
+      );
     }
   } else if (isPlainRecord(criteriaObj)) {
     const criterionMeta = new Map(

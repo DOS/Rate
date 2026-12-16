@@ -765,8 +765,22 @@ export default function VersusInteractiveScoreboard({
           compared: r.compared,
         }))
       : [];
+  const legacyExportCriteriaRows = criteriaRows.some(
+    (r) => r.aVal != null || r.bVal != null
+  )
+    ? criteriaRows.map((r) => ({
+        key: r.key,
+        label: r.label,
+        weightPercent: activeWeights[r.key] ?? 0,
+        aVal: r.aVal,
+        bVal: r.bVal,
+        aWins: r.aWins,
+        bWins: r.bWins,
+        compared: r.compared,
+      }))
+    : [];
   const exportCriteriaRows =
-    criteriaRows.length > 0
+    catSlug === 'smartphones'
       ? criteriaRows.map((r) => ({
           key: r.key,
           label: r.label,
@@ -777,7 +791,9 @@ export default function VersusInteractiveScoreboard({
           bWins: r.bWins,
           compared: r.compared,
         }))
-      : visibleCategoryCriteriaRows;
+      : visibleCategoryCriteriaRows.length > 0
+        ? visibleCategoryCriteriaRows
+        : legacyExportCriteriaRows;
 
   const personaLabels: Partial<Record<PersonaPresetKey, string>> & {
     custom: string;

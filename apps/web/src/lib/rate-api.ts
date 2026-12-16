@@ -8475,6 +8475,24 @@ export async function resolveExpertScoreOriginsBatch(params: {
   return { byItemId, byMasterProductId };
 }
 
+const RAW_EXPERT_CRITERIA_BY_PRODUCT = new WeakMap<object, unknown>();
+
+/**
+ * Returns the original unfiltered `expert_criteria_scores` stored on a
+ * `MasterProduct` before `attachMasterProductsExpertScoreOrigins` stripped
+ * subjective automated-benchmark keys, so callers that merge additional
+ * citation provenance (e.g. upgrading `automated_benchmark` to `mixed` on
+ * `/api/v1/rate/products/[slug]`) can apply `filterExpertCriteriaScoresForOrigin`
+ * against the final merged origin.
+ */
+export function readRawExpertCriteriaScores(record: unknown): unknown {
+  if (!isPlainRecord(record)) return undefined;
+  if (RAW_EXPERT_CRITERIA_BY_PRODUCT.has(record)) {
+    return RAW_EXPERT_CRITERIA_BY_PRODUCT.get(record);
+  }
+  return safeGetOwn(record, 'expert_criteria_scores');
+}
+
 function hasSameOwnEntries(
   left: Record<string, unknown>,
   right: Record<string, unknown>
@@ -8543,6 +8561,10 @@ export async function attachMasterProductsExpertScoreOrigins<
           ) {
             const copy = cloneSafePlainRecord(row);
             if (copy) {
+              const preservedRaw = RAW_EXPERT_CRITERIA_BY_PRODUCT.has(row)
+                ? RAW_EXPERT_CRITERIA_BY_PRODUCT.get(row)
+                : rawExpertCriteria;
+              RAW_EXPERT_CRITERIA_BY_PRODUCT.set(copy, preservedRaw);
               setOwnProperty(copy, 'expert_criteria_scores', filtered);
               initialOut[i] = copy as T;
               preSanitized = true;
@@ -8602,6 +8624,10 @@ export async function attachMasterProductsExpertScoreOrigins<
     if (resolved === 'automated_benchmark') {
       const rawExpertCriteria = safeGetOwn(copy, 'expert_criteria_scores');
       if (rawExpertCriteria !== undefined && rawExpertCriteria !== null) {
+        const preservedRaw = RAW_EXPERT_CRITERIA_BY_PRODUCT.has(row)
+          ? RAW_EXPERT_CRITERIA_BY_PRODUCT.get(row)
+          : rawExpertCriteria;
+        RAW_EXPERT_CRITERIA_BY_PRODUCT.set(copy, preservedRaw);
         const catSlug = getMasterProductCategorySlug(
           copy as unknown as MasterProduct
         );

@@ -562,6 +562,55 @@ describe('DOS/Rate#4175 unrated subjective criteria on automated place and servi
       location: 4.3,
       price: null,
     });
+
+    // 2b. Unified 0-10 -> 0-5 scaling at boundary 5.0 across leaderboard, deals, and use-case weights,
+    // plus legacy community `value` -> `price` alias resolution in `extractCategoryCriteriaScores`
+    const boundaryAndAliasCafe = makePlaceMaster({
+      id: 'cafe-4175-boundary-alias',
+      slug: 'cafe-boundary-alias-4175',
+      name: 'Cafe Boundary Alias 4175',
+      categorySlug: 'cafes',
+      authentic_review_count: 5,
+      total_reviews: 5,
+      average_rating: 4.8,
+      user_rating_weighted: 4.8,
+      rating_score: 4.8,
+      criteria_scores: {
+        value: { score: 4.8, writers: 5 },
+      },
+      expert_criteria_scores: {
+        location: 5.0,
+        price: 8.0,
+        hygiene: 5.0,
+      },
+    });
+    assert.deepEqual(computeCategoryCriteriaScores(boundaryAndAliasCafe), {
+      food_quality: null,
+      ambiance: null,
+      service_attitude: null,
+      hygiene: null,
+      location: 2.5,
+      price: 4.8,
+    });
+    assert.deepEqual(
+      extractCategoryCriteriaScores(boundaryAndAliasCafe, 'cafes'),
+      {
+        food_quality: null,
+        ambiance: null,
+        service_attitude: null,
+        hygiene: null,
+        location: 2.5,
+        price: 4.8,
+      }
+    );
+    assert.deepEqual(scoreDealRow(boundaryAndAliasCafe).categoryCriteria, {
+      food_quality: null,
+      ambiance: null,
+      service_attitude: null,
+      hygiene: null,
+      location: 2.5,
+      price: 4.8,
+    });
     assert.equal(
       computeJReviewsCriteriaScores(preResyncCafe).value,
       null,
@@ -579,7 +628,7 @@ describe('DOS/Rate#4175 unrated subjective criteria on automated place and servi
       location: 8.6,
     });
 
-    // 3. Post-resync school ({}) and post-resync hotel ({ location: 4.4 }) and chain ({ convenience: 4.1 })
+    // 3. Post-resync school ({}) and post-resync hotel ({ location: 8.8 }) and chain ({ convenience: 8.2 })
     const postResyncSchool = makePlaceMaster({
       id: 'school-4175-post',
       slug: 'school-post-resync-4175',
@@ -600,7 +649,7 @@ describe('DOS/Rate#4175 unrated subjective criteria on automated place and servi
       slug: 'hotel-post-resync-4175',
       name: 'Hotel Post Resync 4175',
       categorySlug: 'hotels',
-      expert_criteria_scores: { location: 4.4 },
+      expert_criteria_scores: { location: 8.8 },
     });
     assert.deepEqual(computeCategoryCriteriaScores(postResyncHotel), {
       cleanliness: null,
@@ -617,7 +666,7 @@ describe('DOS/Rate#4175 unrated subjective criteria on automated place and servi
       name: 'Chain Post Resync 4175',
       categorySlug: 'chains',
       entity_type: 'organization',
-      expert_criteria_scores: { convenience: 4.1, consistency: 8.4 },
+      expert_criteria_scores: { convenience: 8.2, consistency: 8.4 },
     });
     assert.deepEqual(computeCategoryCriteriaScores(postResyncChain), {
       consistency: null,
@@ -1317,6 +1366,32 @@ describe('DOS/Rate#4175 unrated subjective criteria on automated place and servi
         `${locale}: hygiene (community) + location (objective 2.5) rated leaves 4 unrated subjective criteria`
       );
 
+      // Automated cafe missing objective `location` score prints `N/A` for missing objective data while subjective rows print `notRatedLabel`
+      const missingLocationCafe = makePlaceMaster({
+        id: 'cafe-no-loc-4175',
+        slug: 'cafe-no-loc-4175',
+        name: 'Cafe Missing Location 4175',
+        categorySlug: 'cafes',
+        expert_rating: 7.0,
+        expert_criteria_scores: {},
+      });
+      const missingLocMd = renderProductMarkdown({
+        product: missingLocationCafe,
+        offers: [],
+        locale,
+        observedAt,
+        expertCitations: [makeAutomatedCitation('rate-places-benchmark')],
+      });
+      assert.equal(
+        missingLocMd.split(notRatedLabel).length - 1,
+        5,
+        `${locale}: missing objective location must not print "${notRatedLabel}" (only 5 subjective criteria use "${notRatedLabel}")`
+      );
+      assert.ok(
+        missingLocMd.includes(': N/A'),
+        `${locale}: missing objective location must print N/A`
+      );
+
       const versusHospMd = renderVersusMarkdown({
         locale,
         observedAt,
@@ -1387,6 +1462,15 @@ describe('DOS/Rate#4175 unrated subjective criteria on automated place and servi
             ? cafeBeta
             : null,
       getCachedMasterProductOffers: async () => [],
+      getCachedMasterProductReviewSummary: async () => ({
+        total_analyzed: 0,
+        authentic_pct: 0,
+        suspicious_pct: 0,
+        fake_pct: 0,
+        pros: [],
+        cons: [],
+        ai_summary: '',
+      }),
       getCachedMasterProductExpertCitations: async () => [
         makeAutomatedCitation('rate-places-benchmark'),
       ],
@@ -1485,6 +1569,17 @@ describe('DOS/Rate#4175 unrated subjective criteria on automated place and servi
     process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://stub-4175.supabase.test';
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-test';
 
+    const cafeMixedUpgrade = makePlaceMaster({
+      id: '33333333-3333-4333-8333-000000004175',
+      slug: 'cafe-mixed-upgrade-4175',
+      name: 'Cafe Mixed Upgrade 4175',
+      categorySlug: 'cafes',
+      expert_rating: 8.5,
+      expert_criteria_scores: {
+        hygiene: 8.4,
+        location: 8.6,
+      },
+    });
     const dbRows = [
       {
         ...cafeAlpha,
@@ -1493,6 +1588,11 @@ describe('DOS/Rate#4175 unrated subjective criteria on automated place and servi
       },
       {
         ...cafeBeta,
+        category_id: 'cat-cafes-uuid',
+        expert_score_origin: undefined,
+      },
+      {
+        ...cafeMixedUpgrade,
         category_id: 'cat-cafes-uuid',
         expert_score_origin: undefined,
       },
@@ -1553,9 +1653,16 @@ describe('DOS/Rate#4175 unrated subjective criteria on automated place and servi
         );
       }
       if (parsed.pathname === '/rest/v1/expert_citations') {
-        return jsonRes(
-          200,
-          dbRows.map((r, idx) => ({
+        const selectParam = parsed.searchParams.get('select') ?? '';
+        const isFullDetailCitationSelect = selectParam.includes('raw_score');
+        const wantedMasterIds = postgrestWanted(
+          parsed.searchParams.get('master_product_id')
+        );
+        const matchingRows = wantedMasterIds
+          ? dbRows.filter((r) => wantedMasterIds.includes(r.id))
+          : dbRows;
+        const citations = matchingRows.flatMap((r, idx) => {
+          const autoCit = {
             id: `es-4175-${idx}`,
             master_product_id: r.id,
             item_id: null,
@@ -1574,8 +1681,38 @@ describe('DOS/Rate#4175 unrated subjective criteria on automated place and servi
               source_kind: 'public_telemetry',
               is_active: true,
             },
-          }))
-        );
+          };
+          if (
+            isFullDetailCitationSelect &&
+            r.id === '33333333-3333-4333-8333-000000004175'
+          ) {
+            return [
+              autoCit,
+              {
+                id: 'es-4175-ext-mixed',
+                master_product_id: r.id,
+                item_id: null,
+                status: 'published',
+                source_url: 'https://guide.michelin.com/vn/en/cafe-mixed-4175',
+                raw_score: 90,
+                raw_scale_max: 100,
+                normalized_score_5: 4.5,
+                tested_variant_note: null,
+                published_at: '2026-12-15T00:00:00.000Z',
+                expert_sources: {
+                  id: 'src-michelin',
+                  slug: 'michelin-guide',
+                  name: 'Michelin Guide',
+                  domain: 'guide.michelin.com',
+                  source_kind: 'editorial_publication',
+                  is_active: true,
+                },
+              },
+            ];
+          }
+          return [autoCit];
+        });
+        return jsonRes(200, citations);
       }
       return jsonRes(200, []);
     }) as typeof fetch;
@@ -1606,6 +1743,25 @@ describe('DOS/Rate#4175 unrated subjective criteria on automated place and servi
       };
       assert.equal(prodBody.data.expert_score_origin, 'automated_benchmark');
       assert.deepEqual(prodBody.data.product.expert_criteria_scores, {
+        location: 8.6,
+      });
+
+      const mixedProdRes = await getProductBySlug(
+        new NextRequest(
+          'https://rate.vn/api/v1/rate/products/cafe-mixed-upgrade-4175'
+        ),
+        { params: Promise.resolve({ slug: 'cafe-mixed-upgrade-4175' }) }
+      );
+      assert.equal(mixedProdRes.status, 200);
+      const mixedProdBody = (await mixedProdRes.json()) as {
+        data: {
+          expert_score_origin: string;
+          product: { expert_criteria_scores: Record<string, number> };
+        };
+      };
+      assert.equal(mixedProdBody.data.expert_score_origin, 'mixed');
+      assert.deepEqual(mixedProdBody.data.product.expert_criteria_scores, {
+        hygiene: 8.4,
         location: 8.6,
       });
 
@@ -1648,16 +1804,29 @@ describe('DOS/Rate#4175 unrated subjective criteria on automated place and servi
       };
       const breakdown = vsBody.category_criteria_head_to_head;
       assert.ok(
-        Array.isArray(breakdown) && breakdown.length === 6,
-        'versus API must return all 6 cafe category_criteria_head_to_head rows'
+        Array.isArray(breakdown),
+        'versus API must return category_criteria_head_to_head array'
       );
+      assert.deepEqual(
+        breakdown.map((r) => r.criterion),
+        [
+          'food_quality',
+          'ambiance',
+          'service_attitude',
+          'hygiene',
+          'location',
+          'price',
+        ],
+        'versus API must return the exact 6 cafe criterion keys including objective location'
+      );
+      const locationRow = breakdown.find((r) => r.criterion === 'location');
+      assert.ok(locationRow, 'versus API must include objective location row');
+      assert.equal(locationRow.score_a_5, 4.3);
+      assert.equal(locationRow.score_b_5, 4.0);
+      assert.equal(locationRow.score_a_10, 8.6);
+      assert.equal(locationRow.score_b_10, 8.0);
       for (const row of breakdown) {
-        if (row.criterion === 'location') {
-          assert.equal(row.score_a_5, 4.3);
-          assert.equal(row.score_b_5, 4.0);
-          assert.equal(row.score_a_10, 8.6);
-          assert.equal(row.score_b_10, 8.0);
-        } else {
+        if (row.criterion !== 'location') {
           assert.equal(row.score_a_5, null);
           assert.equal(row.score_b_5, null);
           assert.equal(row.score_a_10, null);

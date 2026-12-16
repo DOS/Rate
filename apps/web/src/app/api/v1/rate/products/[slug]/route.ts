@@ -10,9 +10,10 @@ import {
 import { computeProductRadarSignal } from '@/server/rate/deals';
 import { EMPTY_RADAR_SIGNAL } from '@/lib/deal-radar';
 import { isOfferCurrent } from '@/lib/product-market-stats';
-import type {
-  MasterProductPriceHistorySummary,
-  MerchantOffer,
+import {
+  readRawExpertCriteriaScores,
+  type MasterProductPriceHistorySummary,
+  type MerchantOffer,
 } from '@/lib/rate-api';
 import {
   getMasterProductCategorySlug,
@@ -556,22 +557,22 @@ export async function GET(request: NextRequest, context: RouteContext) {
     const productRecord = Object.create(null) as Record<string, unknown>;
     copySafeOwnProperties(productRecord, product);
     setOwnProperty(productRecord, 'expert_score_origin', resolvedScoreOrigin);
-    if (resolvedScoreOrigin === 'automated_benchmark') {
-      const rawExpertCriteria = safeGetOwn(
+    const rawStoredExpertCriteria =
+      readRawExpertCriteriaScores(storedProduct) ??
+      safeGetOwn(productRecord, 'expert_criteria_scores');
+    if (
+      rawStoredExpertCriteria !== undefined &&
+      rawStoredExpertCriteria !== null
+    ) {
+      setOwnProperty(
         productRecord,
-        'expert_criteria_scores'
+        'expert_criteria_scores',
+        filterExpertCriteriaScoresForOrigin(
+          rawStoredExpertCriteria,
+          categorySlug,
+          resolvedScoreOrigin
+        )
       );
-      if (rawExpertCriteria !== undefined && rawExpertCriteria !== null) {
-        setOwnProperty(
-          productRecord,
-          'expert_criteria_scores',
-          filterExpertCriteriaScoresForOrigin(
-            rawExpertCriteria,
-            categorySlug,
-            resolvedScoreOrigin
-          )
-        );
-      }
     }
     setOwnProperty(
       productRecord,

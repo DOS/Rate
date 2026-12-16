@@ -758,7 +758,8 @@ function readCriterionScoreFromStores(
   community: unknown,
   expert: unknown,
   keys: readonly string[],
-  minWriters: number
+  minWriters: number,
+  expertScale10Only = false
 ): number | null {
   if (isPlainRecord(community)) {
     for (let i = 0; i < keys.length; i += 1) {
@@ -775,7 +776,7 @@ function readCriterionScoreFromStores(
     for (let i = 0; i < keys.length; i += 1) {
       const v = toSafePositiveNumber(ownEntry(expert, keys[i]!));
       if (v > 0 && v <= 10) {
-        return clampScore5(v > 5 ? v / 2 : v);
+        return clampScore5(expertScale10Only ? v / 2 : v > 5 ? v / 2 : v);
       }
     }
   }
@@ -801,7 +802,8 @@ function readDealCriterion(
     community,
     effectiveExpert,
     DEAL_CRITERION_SCORE_KEYS[criterion],
-    minWriters
+    minWriters,
+    isAutomatedOnly
   );
 }
 
@@ -898,7 +900,8 @@ function computeDealCategoryCriteriaScores(
         community,
         effectiveExpert,
         lookupKeys,
-        minWriters
+        minWriters,
+        isAutomatedOnly
       )
     );
   }

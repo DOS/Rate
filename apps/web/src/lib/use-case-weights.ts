@@ -1192,7 +1192,9 @@ function legacyAliasesForCriterion(
     case 'battery':
       return ['pin', 'endurance'];
     case 'value':
-      return ['price_value', 'dang_tien'];
+      return ['price_value', 'dang_tien', 'price'];
+    case 'price':
+      return ['value', 'price_value', 'dang_tien'];
     default:
       return [];
   }
@@ -1222,7 +1224,7 @@ function legacyBreakdownFallback(
     candidate = ownValue(breakdown, 'camera');
   } else if (key === 'battery') {
     candidate = ownValue(breakdown, 'battery');
-  } else if (key === 'value') {
+  } else if (key === 'value' || key === 'price') {
     candidate = ownValue(breakdown, 'value');
   }
   const n = toSafePositiveNumber(candidate);
@@ -1241,10 +1243,16 @@ function readCommunityCriterionScore(
   return writers >= minWriters && score > 0 && score <= 5 ? score : null;
 }
 
-function readExpertCriterionScore(expert: unknown, key: string): number | null {
+function readExpertCriterionScore(
+  expert: unknown,
+  key: string,
+  expertScale10Only = false
+): number | null {
   const v = toSafePositiveNumber(ownValue(expert, key));
   if (v > 0 && v <= 10) {
-    return normalizeZero(roundScore(Math.min(5, v > 5 ? v / 2 : v), 2));
+    return normalizeZero(
+      roundScore(Math.min(5, expertScale10Only ? v / 2 : v > 5 ? v / 2 : v), 2)
+    );
   }
   return null;
 }
@@ -1335,7 +1343,11 @@ export function extractCategoryCriteriaScores(
       )
     ) {
       for (let j = 0; j < keysToTry.length; j += 1) {
-        const exp = readExpertCriterionScore(expert, keysToTry[j]!);
+        const exp = readExpertCriterionScore(
+          expert,
+          keysToTry[j]!,
+          isAutomatedOnly
+        );
         if (exp !== null) {
           resolvedScore = exp;
           break;

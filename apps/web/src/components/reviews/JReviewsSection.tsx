@@ -1132,6 +1132,8 @@ export default function JReviewsSection({
   const [sessionOwnedReviewIds, setSessionOwnedReviewIds] = useState<
     Set<string>
   >(() => new Set());
+  const [invalidatedFallbackCriteria, setInvalidatedFallbackCriteria] =
+    useState<ReadonlySet<string>>(() => new Set());
   const [editingReviewId, setEditingReviewId] = useState<string | null>(null);
   const [confirmDeleteReviewId, setConfirmDeleteReviewId] = useState<
     string | null
@@ -1474,7 +1476,10 @@ export default function JReviewsSection({
           score: (valSum / wSum) as number | null,
         };
       }
-      if (canUseStoredCommunityFallback) {
+      if (
+        canUseStoredCommunityFallback &&
+        !invalidatedFallbackCriteria.has(crit.key)
+      ) {
         const storedCommunityScore = readStoredCommunityCriterionScore5(
           communityCriteriaScores,
           effectiveCategorySlug,
@@ -1514,6 +1519,7 @@ export default function JReviewsSection({
     allKnownTotalCount,
     authenticReviewCount,
     communityCriteriaScores,
+    invalidatedFallbackCriteria,
     initialReviews,
     averageRating,
     userRatingWeighted,
@@ -1661,7 +1667,47 @@ export default function JReviewsSection({
     };
   }, [reviewIdsKey]);
 
+  function invalidateStoredCriteriaForReviews(
+    candidates: readonly ReviewItem[]
+  ) {
+    const keysToInvalidate: string[] = [];
+    for (const candidate of candidates) {
+      const normalized = normalizeReviewCriteriaRatings(
+        effectiveCategorySlug,
+        candidate.criteria_ratings,
+        candidate.criteria_version
+      );
+      for (const k of Object.keys(normalized)) {
+        keysToInvalidate.push(k);
+      }
+    }
+    if (keysToInvalidate.length === 0) return;
+    setInvalidatedFallbackCriteria((prev) => {
+      if (keysToInvalidate.every((k) => prev.has(k))) return prev;
+      const next = new Set(prev);
+      for (const k of keysToInvalidate) {
+        next.add(k);
+      }
+      return next;
+    });
+  }
+
   function removeReviewAcrossLists(reviewId: string) {
+    const affected: ReviewItem[] = [];
+    for (const r of allReviews) {
+      if (r.id === reviewId) affected.push(r);
+    }
+    for (const r of sessionAddedReviews) {
+      if (r.id === reviewId) affected.push(r);
+    }
+    for (const tier of STAR_TIERS_DESC) {
+      const slice = starSlices[tier];
+      if (!slice) continue;
+      for (const r of slice.reviews) {
+        if (r.id === reviewId) affected.push(r);
+      }
+    }
+    invalidateStoredCriteriaForReviews(affected);
     setAllReviews((prevList) => prevList.filter((r) => r.id !== reviewId));
     setSessionAddedReviews((prevList) =>
       prevList.filter((r) => r.id !== reviewId)
@@ -1690,6 +1736,27 @@ export default function JReviewsSection({
     reviewId: string,
     updater: (r: ReviewItem) => ReviewItem
   ) {
+    const affected: ReviewItem[] = [];
+    for (const r of allReviews) {
+      if (r.id === reviewId) {
+        affected.push(r, updater(r));
+      }
+    }
+    for (const r of sessionAddedReviews) {
+      if (r.id === reviewId) {
+        affected.push(r, updater(r));
+      }
+    }
+    for (const tier of STAR_TIERS_DESC) {
+      const slice = starSlices[tier];
+      if (!slice) continue;
+      for (const r of slice.reviews) {
+        if (r.id === reviewId) {
+          affected.push(r, updater(r));
+        }
+      }
+    }
+    invalidateStoredCriteriaForReviews(affected);
     setAllReviews((prevList) =>
       prevList.map((r) => (r.id === reviewId ? updater(r) : r))
     );

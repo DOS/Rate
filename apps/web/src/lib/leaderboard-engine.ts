@@ -727,7 +727,8 @@ function readCriterionScoreFromStores(
   community: unknown,
   expert: unknown,
   keys: readonly string[],
-  minWriters: number
+  minWriters: number,
+  expertScale10Only = false
 ): number | null {
   if (isPlainRecord(community)) {
     for (const k of keys) {
@@ -744,7 +745,7 @@ function readCriterionScoreFromStores(
     for (const k of keys) {
       const v = toSafePositiveNumber(ownEntry(expert, k));
       if (v > 0 && v <= 10) {
-        return clampScore5(v > 5 ? v / 2 : v);
+        return clampScore5(expertScale10Only ? v / 2 : v > 5 ? v / 2 : v);
       }
     }
   }
@@ -812,7 +813,8 @@ export function computeCategoryCriteriaScores(
         community,
         effectiveExpert,
         keys,
-        effectiveMinWriters
+        effectiveMinWriters,
+        isAutomatedOnly
       )
     );
   }
@@ -824,14 +826,16 @@ function readJReviewsCriterion(
   community: unknown,
   expert: unknown,
   criterion: LeaderboardScoreCriterion,
-  effectiveMinWriters: number
+  effectiveMinWriters: number,
+  expertScale10Only = false
 ): number | null {
   if (!applies.has(criterion)) return null;
   return readCriterionScoreFromStores(
     community,
     expert,
     CRITERION_SCORE_KEYS[criterion],
-    effectiveMinWriters
+    effectiveMinWriters,
+    expertScale10Only
   );
 }
 
@@ -897,7 +901,8 @@ export function computeJReviewsCriteriaScores(
         'screen'
       ),
       'screen',
-      effectiveMinWriters
+      effectiveMinWriters,
+      isAutomatedOnly
     ),
     performance: readJReviewsCriterion(
       applies,
@@ -909,7 +914,8 @@ export function computeJReviewsCriteriaScores(
         'performance'
       ),
       'performance',
-      effectiveMinWriters
+      effectiveMinWriters,
+      isAutomatedOnly
     ),
     camera: readJReviewsCriterion(
       applies,
@@ -921,7 +927,8 @@ export function computeJReviewsCriteriaScores(
         'camera'
       ),
       'camera',
-      effectiveMinWriters
+      effectiveMinWriters,
+      isAutomatedOnly
     ),
     battery: readJReviewsCriterion(
       applies,
@@ -933,7 +940,8 @@ export function computeJReviewsCriteriaScores(
         'battery'
       ),
       'battery',
-      effectiveMinWriters
+      effectiveMinWriters,
+      isAutomatedOnly
     ),
     value: readJReviewsCriterion(
       applies,
@@ -945,7 +953,8 @@ export function computeJReviewsCriteriaScores(
         'value'
       ),
       'value',
-      effectiveMinWriters
+      effectiveMinWriters,
+      isAutomatedOnly
     ),
   };
 }
