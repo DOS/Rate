@@ -1371,7 +1371,7 @@
     "intentErrorInvalid": "Your shopping goal or criteria filter is invalid. Please review and try again.",
     "intentErrorRateLimit": "Too many intent checks in a short window. Please wait a few seconds and retry.",
     "intentResultsHeader": "{count, plural, one {# live match} other {# live matches}} found ({scanned} catalog candidates scanned)",
-    "intentBadgeAllTimeLow": "All-time low · genuine deal",
+    "intentBadgeAllTimeLow": "Lowest across stores · genuine deal",
     "intentBadgeGenuineDeal": "Genuine deal",
     "intentBadgeOfficialMall": "Official Mall",
     "intentBadgeVerifiedSafe": "Verified safe merchant",

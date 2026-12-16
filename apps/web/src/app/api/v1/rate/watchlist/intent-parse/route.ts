@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
   BoundedSlidingWindowRateLimiter,
-  PUBLIC_API_CORS_HEADERS,
   PublicApiError,
   buildPublicPolicyRateLimitHeaders,
   buildRateLimitHeaders,
@@ -14,6 +13,7 @@ import {
 } from '@/server/rate/api-handler';
 import {
   parseShoppingIntent,
+  resolveShoppingIntentOriginHeaders,
   validateIntentParseRequest,
 } from '@/server/rate/shopping-intent';
 
@@ -25,14 +25,9 @@ const intentParseRateLimiter = new BoundedSlidingWindowRateLimiter({
   maxBuckets: 5_000,
 });
 
-const INTENT_PARSE_CORS_HEADERS: Record<string, string> = {
-  ...PUBLIC_API_CORS_HEADERS,
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
-};
-
-const INTENT_PARSE_NO_STORE_HEADERS: Record<string, string> = {
-  ...INTENT_PARSE_CORS_HEADERS,
+const FALLBACK_NO_STORE_HEADERS: Record<string, string> = {
   'Cache-Control': 'no-store',
+  Vary: 'Origin',
 };
 
 function safeRequestHeaders(request: NextRequest | Request): Headers {
@@ -55,14 +50,28 @@ function safeIsPublicApiError(value: unknown): value is PublicApiError {
   }
 }
 
-export async function OPTIONS() {
+export async function OPTIONS(request?: NextRequest) {
   try {
+    const cors = resolveShoppingIntentOriginHeaders(request, 'POST, OPTIONS');
+    if (cors.origin !== null && !cors.originAllowed) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: 'Origin not allowed',
+          code: 'ORIGIN_NOT_ALLOWED',
+        },
+        { status: 403, headers: cors.headers }
+      );
+    }
     return new NextResponse(null, {
       status: 204,
-      headers: INTENT_PARSE_CORS_HEADERS,
+      headers: cors.headers,
     });
   } catch {
-    return new NextResponse(null, { status: 204 });
+    return new NextResponse(null, {
+      status: 204,
+      headers: FALLBACK_NO_STORE_HEADERS,
+    });
   }
 }
 
@@ -70,17 +79,33 @@ export async function OPTIONS() {
  * POST /api/v1/rate/watchlist/intent-parse
  * Deterministically parses a Vietnamese, English, or Czech natural-language
  * shopping goal into typed `ShoppingIntentCriteria` and localized summary chips
- * at zero LLM token cost.
+ * at zero LLM token cost. Rejects untrusted cross-origin browser requests and
+ * unsupported non-VND currencies.
  */
 export async function POST(request: NextRequest) {
   let rateLimitCheck: RateLimitCheckResult | null = null;
+  let baseNoStoreHeaders: Record<string, string> = FALLBACK_NO_STORE_HEADERS;
   try {
+    const cors = resolveShoppingIntentOriginHeaders(request, 'POST, OPTIONS');
+    baseNoStoreHeaders = cors.headers;
+
+    if (cors.origin !== null && !cors.originAllowed) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: 'Origin not allowed',
+          code: 'ORIGIN_NOT_ALLOWED',
+        },
+        { status: 403, headers: baseNoStoreHeaders }
+      );
+    }
+
     const clientKey = extractClientRateLimitKey(safeRequestHeaders(request));
     rateLimitCheck = intentParseRateLimiter.check(clientKey);
     if (!rateLimitCheck.allowed) {
       return rateLimitExceededResponse(
         'Rate limit exceeded. Maximum 60 shopping intent parse requests per minute.',
-        INTENT_PARSE_NO_STORE_HEADERS,
+        baseNoStoreHeaders,
         60,
         rateLimitCheck
       );
@@ -88,7 +113,7 @@ export async function POST(request: NextRequest) {
 
     const rlHeaders = buildRateLimitHeaders(rateLimitCheck);
     const responseHeaders: Record<string, string> = {
-      ...INTENT_PARSE_NO_STORE_HEADERS,
+      ...baseNoStoreHeaders,
       ...rlHeaders,
     };
 
@@ -123,7 +148,7 @@ export async function POST(request: NextRequest) {
     );
   } catch (error) {
     const errorHeaders: Record<string, string> = {
-      ...INTENT_PARSE_NO_STORE_HEADERS,
+      ...baseNoStoreHeaders,
       ...(rateLimitCheck
         ? buildRateLimitHeaders(rateLimitCheck)
         : buildPublicPolicyRateLimitHeaders(60, 60)),

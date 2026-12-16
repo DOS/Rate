@@ -2161,7 +2161,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Parse a natural-language shopping goal into deterministic typed criteria',
           description:
-            'Deterministically parses a Vietnamese (`vi`), English (`en`), or Czech (`cs`) natural-language shopping goal (up to 300 characters) into typed `ShoppingIntentCriteria` and localized `summaryChips` at zero LLM token cost. Rate-limited to 60 requests per minute per client IP. Always responds with `Cache-Control: no-store`.',
+            'Deterministically parses a Vietnamese (`vi`), English (`en`), or Czech (`cs`) natural-language shopping goal (up to 300 characters, VND budgets only) into typed `ShoppingIntentCriteria` and localized `summaryChips` at zero LLM token cost. Restricted to allowed Rate web origins when `Origin` is sent, and rate-limited to 60 requests per minute per client IP. Always responds with `Cache-Control: no-store`.',
           tags: ['Comparison & Watchlist'],
           requestBody: {
             required: true,
@@ -2225,7 +2225,10 @@ function buildBaseRateOpenApiSpec(
               }),
             },
             '400': errorResponse(
-              'Malformed JSON body, empty or overlong `query`, or unsupported `locale`.'
+              'Malformed JSON body, empty or overlong `query`, unsupported non-VND currency, or unsupported `locale`.'
+            ),
+            '403': errorResponse(
+              'Cross-origin browser request from an untrusted `Origin` (`code: "ORIGIN_NOT_ALLOWED"`).'
             ),
             '413': errorResponse(
               'Request body exceeds 8,192 bytes (`code: "PAYLOAD_TOO_LARGE"`).'
@@ -2245,7 +2248,7 @@ function buildBaseRateOpenApiSpec(
           summary:
             'Match typed shopping intent criteria against the live Rate catalog at zero token cost',
           description:
-            'Validates `ShoppingIntentCriteria` and executes zero-token live matching across Rate master products, 22-platform store offers, DOSafe merchant trust badges, and Deal Radar genuine-deal verdicts. Returns ranked matches with 5-star ratings (`ratingStars5`, `buyerStars5`, `expertStars5`), lowest verified price, canonical product URL, and real observation freshness in `X-Rate-Data-Freshness`. Rate-limited to 60 requests per minute per client IP. Always responds with `Cache-Control: no-store`.',
+            'Validates `ShoppingIntentCriteria` and executes zero-token live matching across Rate master products, 22-platform store offers, DOSafe merchant trust badges, and Deal Radar genuine-deal verdicts under a bounded 2-read DB work budget backed by deployment-wide `unstable_cache` snapshots. Returns ranked matches with 5-star ratings (`ratingStars5`, `buyerStars5`, `expertStars5`), lowest verified price, canonical product URL, and real observation freshness in `X-Rate-Data-Freshness`. Restricted to allowed Rate web origins when `Origin` is sent, and gated by a 20/minute per-client limit plus a 240/minute deployment-wide quota. Always responds with `Cache-Control: no-store`.',
           tags: ['Comparison & Watchlist'],
           requestBody: {
             required: true,
@@ -2347,11 +2350,14 @@ function buildBaseRateOpenApiSpec(
             '400': errorResponse(
               'Malformed JSON body, empty criteria object, out-of-range numeric bounds, or non-retail `categorySlug`.'
             ),
+            '403': errorResponse(
+              'Cross-origin browser request from an untrusted `Origin` (`code: "ORIGIN_NOT_ALLOWED"`).'
+            ),
             '413': errorResponse(
               'Request body exceeds 16,384 bytes (`code: "PAYLOAD_TOO_LARGE"`).'
             ),
             '429': rateLimitedResponse(
-              'More than 60 shopping intent match requests per minute from this client IP.'
+              'More than 20 shopping intent match requests per minute from this client IP or 240 per minute across the deployment.'
             ),
             '500': errorResponse(
               'Internal error while matching shopping intent against catalog.'
@@ -9146,6 +9152,8 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
       dealVerdict: {
         type: 'string',
         enum: ['all_time_low', 'genuine_deal', 'fake_sale_trap', 'none'],
+        description:
+          'Current multi-store market verdict for the selected offer (`all_time_low` indicates the lowest current offer across 3+ active stores at least 2% below market median).',
       },
       savingsVsMedianPct: { type: ['number', 'null'] },
       savingsVsMedianVnd: { type: ['number', 'null'] },

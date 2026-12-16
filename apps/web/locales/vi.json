@@ -1371,7 +1371,7 @@
     "intentErrorInvalid": "Nội dung nhu cầu hoặc bộ lọc chưa hợp lệ. Vui lòng kiểm tra lại.",
     "intentErrorRateLimit": "Bạn thao tác hơi nhanh. Vui lòng chờ ít giây rồi thử lại.",
     "intentResultsHeader": "Tìm thấy {count} sản phẩm khớp tiêu chí (đã quét {scanned} sản phẩm)",
-    "intentBadgeAllTimeLow": "Đáy lịch sử · giảm thật",
+    "intentBadgeAllTimeLow": "Đáy giá đa sàn · giảm thật",
     "intentBadgeGenuineDeal": "Giá giảm thật",
     "intentBadgeOfficialMall": "Official Mall",
     "intentBadgeVerifiedSafe": "Gian hàng chuẩn an toàn",

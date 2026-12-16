@@ -1,4 +1,6 @@
 import 'server-only';
+import { createHash } from 'node:crypto';
+import { getCache } from '@vercel/functions';
 import { plausibleOffers } from '@repo/shared-data/rules';
 import {
   resolveCompareRamGb,
@@ -19,7 +21,6 @@ import {
 } from '@/lib/product-market-stats';
 import {
   MAX_VALID_VND_PRICE,
-  getMasterProductOffersBatch,
   normalizeOfferOriginalPrice,
   type MasterItemLink,
   type MasterProduct,
@@ -58,22 +59,31 @@ import {
   extractRecordsFreshness,
   resolveNewestFreshnessIso,
 } from './agent-telemetry';
-import { PublicApiError } from './api-handler';
+import {
+  BoundedSlidingWindowRateLimiter,
+  PublicApiError,
+  type RateLimitCheckResult,
+} from './api-handler';
 import { FAKE_MARKUP_THRESHOLD_PCT } from './deals';
-import { getCachedMasterProducts } from './index';
+import { getCachedMasterProductOffers, getCachedMasterProducts } from './index';
 import { getCachedItemLinksForMasters } from './item-directory';
 import { getCachedCategorySlugById } from './item-route';
+import { isSameOriginRequest } from './request-auth';
 
 export const MAX_SHOPPING_INTENT_QUERY_CHARS = 300;
 export const MAX_SHOPPING_INTENT_BRANDS = 5;
 export const MAX_SHOPPING_INTENT_KEYWORDS = 8;
 export const DEFAULT_SHOPPING_INTENT_MATCH_LIMIT = 8;
 export const MAX_SHOPPING_INTENT_MATCH_LIMIT = 20;
+export const INTENT_MATCH_CLIENT_LIMIT_PER_MIN = 20;
+export const INTENT_MATCH_DEPLOYMENT_LIMIT_PER_MIN = 240;
 
 const MAX_RAM_GB = 2048;
 const MAX_STORAGE_GB = 65536;
-const MAX_CANDIDATE_FETCH = 80;
-const MAX_OFFER_BATCH_CANDIDATES = 40;
+const SNAPSHOT_CATALOG_FETCH_LIMIT = 500;
+const KEYWORD_SEARCH_BATCH_LIMIT = 100;
+const MAX_CATALOG_READS_PER_REQUEST = 2;
+const MAX_OFFER_BATCH_CANDIDATES = 16;
 const MAX_OFFERS_PER_MASTER = 64;
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
@@ -595,11 +605,17 @@ const TRUSTED_PHRASES_FOLDED: readonly string[] = [
   'verified merchant',
   'overeny obchod',
   'overene obchody',
+  'overeneho obchodu',
+  'overenych obchodu',
+  'v overenem obchode',
   'overeny prodejce',
   'overeni prodejci',
   'duveryhodny obchod',
+  'duveryhodneho obchodu',
   'duveryhodny prodejce',
   'oficialni obchod',
+  'oficialniho obchodu',
+  'v oficialnim obchode',
   'oficialni distribuce',
   'uy tin',
   'chinh hang',
@@ -767,6 +783,7 @@ const STOPWORDS_FOLDED: ReadonlySet<string> = new Set([
   'na',
   's',
   'a',
+  'i',
   'nebo',
   'chytre',
 ]);
@@ -950,9 +967,7 @@ function isExplicitPriceUnit(unitFolded: string): boolean {
       u === '₫' ||
       u === 'vnd' ||
       u === 'vndong' ||
-      u === 'dong' ||
-      u === 'kc' ||
-      u === 'czk')
+      u === 'dong')
   );
 }
 
@@ -1042,7 +1057,135 @@ function parseBoundedPriceValue(
 }
 
 const PRICE_UNIT_PATTERN =
-  '(?:(?:trieu|tr|cu|millions?|milionu|miliony|milion|mil|m|nghin|ngan|thousand|tisic|tis|k)\\.?(?:\\s*(?:₫|vnd\\b))?|vnd|dong|czk|kc|d|₫)';
+  '(?:(?:trieu|tr|cu|millions?|milionu|miliony|milion|mil|m|nghin|ngan|thousand|tisic|tis|k)\\.?(?:\\s*(?:₫|vnd\\b))?|vnd|dong|d|₫)';
+
+const UNSUPPORTED_CURRENCY_SYMBOL_ADJACENT_RE =
+  /(?:[$€£¥₩])\s*\d|\d\s*(?:[$€£¥₩])/;
+const UNSUPPORTED_CZECH_KC_PREFIX_RE = /\bkč\s*\d/iu;
+const UNSUPPORTED_ISO_CURRENCY_PREFIX_RE = /\b(czk|usd|eur|gbp)\s*\d/i;
+const UNSUPPORTED_CURRENCY_SUFFIX_RE =
+  /\d(?:\s*(?:k|m|mil|millions?|milionu|miliony|milion|tis|tisic|thousands?)\.?)?\s*(kc|czk|korun|koruny|koruna|usd|dollars?|dolars?|dolaru|dolary|eur|euros?|gbp)\b/i;
+
+/**
+ * Detects explicit non-VND currency budgets (`Kč`/`CZK`, `USD`/`$`, `EUR`/`€`, `GBP`/`£`)
+ * in linear O(N) time so foreign-currency amounts are explicitly rejected instead of
+ * being relabeled 1:1 as VND.
+ */
+export function detectUnsupportedCurrencyInQuery(
+  cleanedQuery: string,
+  foldedQuery?: string
+): string | null {
+  if (!cleanedQuery) return null;
+  if (UNSUPPORTED_CURRENCY_SYMBOL_ADJACENT_RE.test(cleanedQuery)) {
+    return 'FOREIGN_SYMBOL';
+  }
+  if (UNSUPPORTED_CZECH_KC_PREFIX_RE.test(cleanedQuery)) {
+    return 'CZK';
+  }
+  const folded = foldedQuery ?? foldDiacritics(cleanedQuery);
+  const isoPrefix = UNSUPPORTED_ISO_CURRENCY_PREFIX_RE.exec(folded);
+  if (isoPrefix?.[1]) {
+    return isoPrefix[1].toUpperCase();
+  }
+  const suffixMatch = UNSUPPORTED_CURRENCY_SUFFIX_RE.exec(folded);
+  if (suffixMatch?.[1]) {
+    const unit = suffixMatch[1].toLowerCase();
+    if (unit === 'kc' || unit === 'czk' || unit.startsWith('korun')) {
+      return 'CZK';
+    }
+    if (
+      unit === 'usd' ||
+      unit.startsWith('dollar') ||
+      unit.startsWith('dolar')
+    ) {
+      return 'USD';
+    }
+    if (unit === 'eur' || unit.startsWith('euro')) return 'EUR';
+    if (unit === 'gbp') return 'GBP';
+    return unit.toUpperCase();
+  }
+  return null;
+}
+
+const MODEL_Z_PREDECESSORS: ReadonlySet<string> = new Set([
+  'galaxy',
+  'rog',
+  'flow',
+  'moto',
+  'nikon',
+  'sony',
+  'walkman',
+]);
+const MODEL_Z_FOLLOWERS: ReadonlySet<string> = new Set([
+  'fold',
+  'flip',
+  'book',
+  'pro',
+  'ultra',
+  'plus',
+  'max',
+  'mini',
+]);
+const MODEL_S_PREDECESSORS: ReadonlySet<string> = new Set([
+  'series',
+  'model',
+  'xbox',
+  'one',
+  'iphone',
+  'ipad',
+  'galaxy',
+  'watch',
+]);
+const CZECH_SINGLE_LETTER_PREPOSITIONS: ReadonlySet<string> = new Set([
+  'k',
+  'o',
+  'u',
+  'v',
+]);
+
+function shouldKeepSingleCharKeywordToken(
+  rawTok: string,
+  lowerTok: string,
+  allRawTokens: readonly string[],
+  tokenIdx: number
+): boolean {
+  if (/^[0-9]$/.test(rawTok)) {
+    return true;
+  }
+  if (!/^[A-Za-z]$/.test(rawTok)) {
+    return false;
+  }
+  if (lowerTok === 'a' || lowerTok === 'i') {
+    return false;
+  }
+  const prevLower =
+    tokenIdx > 0 ? allRawTokens[tokenIdx - 1]!.toLowerCase() : '';
+  const nextLower =
+    tokenIdx + 1 < allRawTokens.length
+      ? allRawTokens[tokenIdx + 1]!.toLowerCase()
+      : '';
+  const isUppercaseOriginal = rawTok >= 'A' && rawTok <= 'Z';
+
+  if (lowerTok === 'z') {
+    if (
+      MODEL_Z_PREDECESSORS.has(prevLower) ||
+      MODEL_Z_FOLLOWERS.has(nextLower)
+    ) {
+      return true;
+    }
+    return isUppercaseOriginal && (tokenIdx > 0 || /^\d/.test(nextLower));
+  }
+
+  if (lowerTok === 's') {
+    return MODEL_S_PREDECESSORS.has(prevLower);
+  }
+
+  if (CZECH_SINGLE_LETTER_PREPOSITIONS.has(lowerTok)) {
+    return isUppercaseOriginal && tokenIdx > 0;
+  }
+
+  return true;
+}
 
 const PRICE_MULTIPLIER_LOOKAHEAD =
   '(?:trieu|tr|cu|millions?|milionu|miliony|milion|mil|m|nghin|ngan|thousand|tisic|tis|k)';
@@ -1270,6 +1413,12 @@ export function parseShoppingIntent(
   }
 
   const { folded, mapSpansToOriginal } = foldTextWithSpanMap(query);
+  const unsupportedCurrency = detectUnsupportedCurrencyInQuery(query, folded);
+  if (unsupportedCurrency !== null) {
+    throw new PublicApiError(
+      `Unsupported currency (${unsupportedCurrency}) in shopping goal; specify budgets in VND (for example 25tr or 25,000,000 VND)`
+    );
+  }
   const consumedSpans: Array<[number, number]> = [];
 
   // 1. Category detection (ordered specificity).
@@ -1610,24 +1759,35 @@ export function parseShoppingIntent(
     maxPriceVnd = swap;
   }
 
-  // 7. Clean remaining keywords (stripping consumed clauses, stopwords, and generic brand nouns).
+  // 7. Clean remaining keywords (stripping consumed clauses, stopwords, and generic brand nouns,
+  //    while preserving single-digit model generations and single-letter model family tokens).
   const unconsumedOriginal = maskSpans(
     query,
     mapSpansToOriginal(consumedSpans)
   );
-  const rawWordTokens = unconsumedOriginal.split(/[^\p{L}\p{N}.+-]+/u);
+  const rawWordTokens = unconsumedOriginal
+    .split(/[^\p{L}\p{N}.+-]+/u)
+    .map((tok) => tok.replace(/^[.+-]+|[.+-]+$/g, '').trim())
+    .filter((tok) => tok.length > 0);
   const keywords: string[] = [];
   const seenKeywords = new Set<string>();
 
   for (let i = 0; i < rawWordTokens.length; i += 1) {
     if (keywords.length >= MAX_SHOPPING_INTENT_KEYWORDS) break;
-    const rawTok = rawWordTokens[i]!.replace(/^[.+-]+|[.+-]+$/g, '').trim();
-    if (!rawTok || rawTok.length < 2 || rawTok.length > 40) continue;
+    const rawTok = rawWordTokens[i]!;
+    if (rawTok.length > 40) continue;
     const lowerTok = rawTok.toLowerCase();
+    if (
+      rawTok.length === 1 &&
+      !shouldKeepSingleCharKeywordToken(rawTok, lowerTok, rawWordTokens, i)
+    ) {
+      continue;
+    }
     if (isUnsafeKey(lowerTok)) continue;
     const foldedTok = foldDiacritics(lowerTok);
+    if (!foldedTok) continue;
     if (
-      STOPWORDS_FOLDED.has(foldedTok) ||
+      (rawTok.length > 1 && STOPWORDS_FOLDED.has(foldedTok)) ||
       exactBrandNounsFolded.has(foldedTok)
     ) {
       continue;
@@ -1681,6 +1841,12 @@ export function validateIntentParseRequest(rawBody: unknown): {
   if (cleaned.length > MAX_SHOPPING_INTENT_QUERY_CHARS) {
     throw new PublicApiError(
       `Field "query" must be at most ${MAX_SHOPPING_INTENT_QUERY_CHARS} characters`
+    );
+  }
+  const unsupportedCurrency = detectUnsupportedCurrencyInQuery(cleaned);
+  if (unsupportedCurrency !== null) {
+    throw new PublicApiError(
+      `Unsupported currency (${unsupportedCurrency}) in shopping goal; specify budgets in VND (for example 25tr or 25,000,000 VND)`
     );
   }
   const locale = parseStrictSupportedLocale(ownProp(rawBody, 'locale'), true);
@@ -2621,10 +2787,287 @@ function buildMatchedCriteriaTags(input: {
   return tags;
 }
 
+const ALLOWED_PROD_INTENT_ORIGINS: ReadonlySet<string> = new Set([
+  'https://rate.vn',
+  'https://www.rate.vn',
+  'https://api.rate.vn',
+]);
+const ALLOWED_DEV_INTENT_ORIGINS: ReadonlySet<string> = new Set([
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+]);
+
+/**
+ * Enforces first-party / allowed web `Origin` headers for watchlist shopping intent
+ * POST/OPTIONS endpoints instead of wildcard `Access-Control-Allow-Origin: *`, so
+ * arbitrary third-party origins cannot trigger cross-origin catalog queries.
+ */
+export function resolveShoppingIntentOriginHeaders(
+  request: Request | undefined,
+  methods = 'POST, OPTIONS'
+): {
+  readonly headers: Record<string, string>;
+  readonly origin: string | null;
+  readonly originAllowed: boolean;
+} {
+  let rawOrigin: string | null = null;
+  try {
+    const hdrs = request?.headers;
+    if (hdrs && typeof hdrs.get === 'function') {
+      rawOrigin = hdrs.get('origin');
+    }
+  } catch {
+    rawOrigin = null;
+  }
+
+  const origin =
+    typeof rawOrigin === 'string'
+      ? sliceUtf16Safe(cleanText(rawOrigin), 256)
+      : '';
+  const normalizedOrigin = origin.length > 0 ? origin : null;
+
+  const originAllowed =
+    normalizedOrigin === null ||
+    ALLOWED_PROD_INTENT_ORIGINS.has(normalizedOrigin) ||
+    (process.env.NODE_ENV !== 'production' &&
+      ALLOWED_DEV_INTENT_ORIGINS.has(normalizedOrigin)) ||
+    (request !== undefined && isSameOriginRequest(request));
+
+  const headers: Record<string, string> = {
+    'Cache-Control': 'no-store',
+    Vary: 'Origin',
+    'Access-Control-Allow-Methods': methods,
+    'Access-Control-Allow-Headers': 'Content-Type, Accept',
+    'Access-Control-Expose-Headers':
+      'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, Retry-After, X-Rate-Data-Freshness',
+  };
+
+  if (normalizedOrigin !== null && originAllowed) {
+    headers['Access-Control-Allow-Origin'] = normalizedOrigin;
+  }
+
+  return {
+    headers,
+    origin: normalizedOrigin,
+    originAllowed,
+  };
+}
+
+export interface IntentQuotaCacheStore {
+  get(key: string): Promise<unknown>;
+  set(
+    key: string,
+    value: unknown,
+    options?: { readonly ttl?: number; readonly name?: string }
+  ): Promise<void>;
+}
+
+const localIntentMatchClientLimiter = new BoundedSlidingWindowRateLimiter({
+  windowMs: 60_000,
+  maxRequests: INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
+  maxBuckets: 5_000,
+});
+
+const localIntentMatchDeploymentLimiter = new BoundedSlidingWindowRateLimiter({
+  windowMs: 60_000,
+  maxRequests: INTENT_MATCH_DEPLOYMENT_LIMIT_PER_MIN,
+  maxBuckets: 4,
+});
+
+function resolveVercelIntentQuotaStore(): IntentQuotaCacheStore | null {
+  if (!process.env.VERCEL) return null;
+  try {
+    return getCache({
+      namespace: 'rate-shopping-intent-quota-v1',
+    }) as IntentQuotaCacheStore;
+  } catch {
+    return null;
+  }
+}
+
+async function incrementSharedWindowCounter(
+  store: IntentQuotaCacheStore,
+  key: string,
+  ttlSeconds: number
+): Promise<number | null> {
+  try {
+    const existing = await store.get(key);
+    const prevCount =
+      isPlainRecord(existing) &&
+      typeof ownProp(existing, 'count') === 'number' &&
+      Number.isSafeInteger(ownProp(existing, 'count')) &&
+      (ownProp(existing, 'count') as number) >= 0
+        ? (ownProp(existing, 'count') as number)
+        : 0;
+    const nextCount = prevCount + 1;
+    await store.set(
+      key,
+      { count: nextCount },
+      { ttl: ttlSeconds, name: 'shopping-intent-match-quota' }
+    );
+    return nextCount;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Enforces both a per-client quota (`20/min`) and a deployment-wide budget (`240/min`)
+ * before `matchShoppingIntent` runs. Uses Vercel Runtime Cache (`@vercel/functions`
+ * `getCache`) across warm and cold serverless instances when deployed on Vercel (or
+ * an injected shared store in tests), paired with local sliding-window limiters.
+ */
+export async function checkIntentMatchDeploymentQuota(
+  clientKey: string,
+  options?: {
+    readonly nowMs?: number;
+    readonly sharedStore?: IntentQuotaCacheStore | null;
+    readonly clientLimiter?: BoundedSlidingWindowRateLimiter;
+    readonly deploymentLimiter?: BoundedSlidingWindowRateLimiter;
+  }
+): Promise<RateLimitCheckResult> {
+  const nowMs =
+    typeof options?.nowMs === 'number' && Number.isFinite(options.nowMs)
+      ? options.nowMs
+      : Date.now();
+  const windowMs = 60_000;
+  const windowSlot = Math.floor(nowMs / windowMs);
+  const resetAtMs = (windowSlot + 1) * windowMs;
+  const retryAfterSec = Math.max(1, Math.ceil((resetAtMs - nowMs) / 1000));
+
+  const clientLimiter = options?.clientLimiter ?? localIntentMatchClientLimiter;
+  const deploymentLimiter =
+    options?.deploymentLimiter ?? localIntentMatchDeploymentLimiter;
+
+  const localClient = clientLimiter.check(clientKey, nowMs);
+  if (!localClient.allowed) {
+    return localClient;
+  }
+
+  const localDeployment = deploymentLimiter.check('__deployment__', nowMs);
+  if (!localDeployment.allowed) {
+    return {
+      allowed: false,
+      limit: INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
+      remaining: 0,
+      resetSeconds: localDeployment.resetSeconds,
+    };
+  }
+
+  const sharedStore =
+    options?.sharedStore !== undefined
+      ? options.sharedStore
+      : resolveVercelIntentQuotaStore();
+
+  if (!sharedStore) {
+    return {
+      ...localClient,
+      remaining: Math.min(localClient.remaining, localDeployment.remaining),
+    };
+  }
+
+  const clientHash = createHash('sha256')
+    .update(clientKey || 'anonymous')
+    .digest('hex')
+    .slice(0, 24);
+  const ttlSeconds = Math.max(5, retryAfterSec + 5);
+
+  const [sharedClientCount, sharedGlobalCount] = await Promise.all([
+    incrementSharedWindowCounter(
+      sharedStore,
+      `client:${windowSlot}:${clientHash}`,
+      ttlSeconds
+    ),
+    incrementSharedWindowCounter(
+      sharedStore,
+      `global:${windowSlot}`,
+      ttlSeconds
+    ),
+  ]);
+
+  if (
+    sharedClientCount !== null &&
+    sharedClientCount > INTENT_MATCH_CLIENT_LIMIT_PER_MIN
+  ) {
+    return {
+      allowed: false,
+      limit: INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
+      remaining: 0,
+      resetSeconds: retryAfterSec,
+    };
+  }
+
+  if (
+    sharedGlobalCount !== null &&
+    sharedGlobalCount > INTENT_MATCH_DEPLOYMENT_LIMIT_PER_MIN
+  ) {
+    return {
+      allowed: false,
+      limit: INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
+      remaining: 0,
+      resetSeconds: retryAfterSec,
+    };
+  }
+
+  const sharedClientRemaining =
+    sharedClientCount !== null
+      ? Math.max(0, INTENT_MATCH_CLIENT_LIMIT_PER_MIN - sharedClientCount)
+      : localClient.remaining;
+  const sharedGlobalRemaining =
+    sharedGlobalCount !== null
+      ? Math.max(0, INTENT_MATCH_DEPLOYMENT_LIMIT_PER_MIN - sharedGlobalCount)
+      : localDeployment.remaining;
+
+  return {
+    allowed: true,
+    limit: INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
+    remaining: Math.min(
+      localClient.remaining,
+      sharedClientRemaining,
+      sharedGlobalRemaining
+    ),
+    resetSeconds: localClient.resetSeconds,
+  };
+}
+
+function matchesFoldedKeyword(
+  haystackFolded: string,
+  foldedKeyword: string
+): boolean {
+  if (!foldedKeyword) return true;
+  if (foldedKeyword.length === 1) {
+    return findWholePhraseSpans(haystackFolded, foldedKeyword).length > 0;
+  }
+  return haystackFolded.includes(foldedKeyword);
+}
+
+function selectPrimaryCatalogSearchToken(
+  keywords: readonly string[]
+): string | null {
+  if (keywords.length === 0) return null;
+  let longestMultiChar = '';
+  for (let i = 0; i < keywords.length; i += 1) {
+    const kw = keywords[i]!.trim();
+    if (kw.length >= 2 && kw.length > longestMultiChar.length) {
+      longestMultiChar = kw;
+    }
+  }
+  if (longestMultiChar) {
+    return sliceUtf16Safe(longestMultiChar, 80);
+  }
+  const joined = sliceUtf16Safe(keywords.join(' ').trim(), 80);
+  return joined || null;
+}
+
 /**
  * Executes zero-token live catalog matching for a validated `ShoppingIntentCriteria`
  * across Rate master products, live multi-store offers, DOSafe merchant trust,
- * and Deal Radar genuine-deal verdicts.
+ * and Deal Radar genuine-deal verdicts under a strict DB-side work budget:
+ * - Primary catalog lookup uses a coarse, fixed-key deployment-wide `unstable_cache`
+ *   snapshot keyed only by `categorySlug` (never caller-varied prices or brands).
+ * - At most 1 additional bounded `search` read is allowed only when `keywords` are
+ *   present and the 500-row category snapshot saturated (`MAX_CATALOG_READS_PER_REQUEST = 2`).
+ * - Offer reads default to deployment-wide cached `getCachedMasterProductOffers`.
  */
 export async function matchShoppingIntent(
   input: {
@@ -2648,10 +3091,29 @@ export async function matchShoppingIntent(
     typeof deps?.getMasterProducts === 'function'
       ? deps.getMasterProducts
       : getCachedMasterProducts;
-  const readOffersBatch =
+  const customReadOffersBatch =
     typeof deps?.getMasterProductOffersBatch === 'function'
       ? deps.getMasterProductOffersBatch
-      : getMasterProductOffersBatch;
+      : null;
+  const readOffersBatch = async (
+    masterIds: readonly string[]
+  ): Promise<ReadonlyMap<string, MerchantOffer[]>> => {
+    if (customReadOffersBatch) {
+      return customReadOffersBatch(masterIds);
+    }
+    const entries = await Promise.all(
+      masterIds.map(async (id) => {
+        const offers = await getCachedMasterProductOffers(id).catch(
+          () => [] as MerchantOffer[]
+        );
+        return [
+          id,
+          denseOwnElements<MerchantOffer>(offers, MAX_OFFERS_PER_MASTER),
+        ] as const;
+      })
+    );
+    return new Map<string, MerchantOffer[]>(entries);
+  };
   const readItemLinks =
     typeof deps?.getItemLinksForMasters === 'function'
       ? deps.getItemLinksForMasters
@@ -2661,14 +3123,11 @@ export async function matchShoppingIntent(
       ? deps.getCategorySlugById
       : getCachedCategorySlugById;
 
-  const candidateFetchLimit =
-    criteria.categorySlug === null ? 160 : MAX_CANDIDATE_FETCH;
-
-  const baseFilterParams: MasterProductFilterParams = {
+  // Coarse cache-friendly filter params keyed strictly by `categorySlug` so
+  // varying prices, brands, or specs reuses the shared deployment-wide Data Cache.
+  const coarseCategoryParams: MasterProductFilterParams = {
     categorySlug: criteria.categorySlug ?? 'all',
-    minPrice: criteria.trustedMerchantsOnly ? 1 : (criteria.minPriceVnd ?? 1),
-    maxPrice: criteria.maxPriceVnd ?? undefined,
-    brands: criteria.brands.length > 0 ? criteria.brands : undefined,
+    minPrice: 1,
     sort: 'merchants_desc',
   };
 
@@ -2689,6 +3148,7 @@ export async function matchShoppingIntent(
     readonly reviewCount: number | null;
     readonly expertStars5: number | null;
     readonly ratingStars5: number | null;
+    readonly priceLikelyInRange: boolean;
   }
 
   const rawCategoryMap = await readCategorySlugById().catch(
@@ -2803,13 +3263,33 @@ export async function matchShoppingIntent(
         const haystack = buildProductSearchHaystackFolded(master);
         let allKeywordsMatch = true;
         for (let k = 0; k < foldedKeywords.length; k += 1) {
-          if (!haystack.includes(foldedKeywords[k]!)) {
+          if (!matchesFoldedKeyword(haystack, foldedKeywords[k]!)) {
             allKeywordsMatch = false;
             break;
           }
         }
         if (!allKeywordsMatch) continue;
       }
+
+      const rawMinPrice = ownProp(master, 'min_price');
+      const storedMinPrice =
+        typeof rawMinPrice === 'number' && Number.isFinite(rawMinPrice)
+          ? rawMinPrice
+          : 0;
+      const rawMaxPrice = ownProp(master, 'max_price');
+      const storedMaxPrice =
+        typeof rawMaxPrice === 'number' && Number.isFinite(rawMaxPrice)
+          ? rawMaxPrice
+          : storedMinPrice;
+      const fitsUpperHint =
+        criteria.maxPriceVnd === null ||
+        storedMinPrice <= 0 ||
+        storedMinPrice <= criteria.maxPriceVnd;
+      const fitsLowerHint =
+        criteria.minPriceVnd === null ||
+        (criteria.trustedMerchantsOnly
+          ? storedMaxPrice <= 0 || storedMaxPrice >= criteria.minPriceVnd
+          : storedMinPrice <= 0 || storedMinPrice >= criteria.minPriceVnd);
 
       appendItem(preFiltered, {
         master,
@@ -2823,76 +3303,54 @@ export async function matchShoppingIntent(
         reviewCount,
         expertStars5,
         ratingStars5,
+        priceLikelyInRange: fitsUpperHint && fitsLowerHint,
       });
     }
     return newlySeenCount;
   };
 
-  if (criteria.keywords.length === 0) {
-    const rawMasters = await readMasterProducts({
-      ...baseFilterParams,
-      limit: candidateFetchLimit,
-    });
-    ingestCandidateBatch(rawMasters, candidateFetchLimit);
-  } else {
-    // 1. Run keyword-targeted catalog retrieval first so niche models outside the
-    //    default popularity window are retrieved directly via the search index.
-    const searchQuerySet = new Set<string>();
-    const combinedQuery = sliceUtf16Safe(criteria.keywords.join(' '), 120);
-    if (combinedQuery) searchQuerySet.add(combinedQuery);
-    if (criteria.keywords.length > 1) {
-      const longestKeywords = [...criteria.keywords]
-        .sort((a, b) => b.length - a.length)
-        .slice(0, 3);
-      for (let i = 0; i < longestKeywords.length; i += 1) {
-        const kw = longestKeywords[i];
-        if (kw && kw.length >= 2) searchQuerySet.add(kw);
-      }
+  let catalogReadsUsed = 0;
+  const runBoundedCatalogRead = async (
+    params: MasterProductFilterParams
+  ): Promise<MasterProduct[]> => {
+    if (catalogReadsUsed >= MAX_CATALOG_READS_PER_REQUEST) {
+      return [];
     }
+    catalogReadsUsed += 1;
+    return readMasterProducts(params);
+  };
 
-    const searchQueries = [...searchQuerySet];
-    const KEYWORD_SEARCH_BATCH_LIMIT = 160;
-    const searchBatches = await Promise.all(
-      searchQueries.map((search) =>
-        readMasterProducts({
-          ...baseFilterParams,
-          search,
-          limit: KEYWORD_SEARCH_BATCH_LIMIT,
-        })
-      )
-    );
-    for (let i = 0; i < searchBatches.length; i += 1) {
-      ingestCandidateBatch(searchBatches[i], KEYWORD_SEARCH_BATCH_LIMIT);
-    }
+  const rawSnapshot = await runBoundedCatalogRead({
+    ...coarseCategoryParams,
+    limit: SNAPSHOT_CATALOG_FETCH_LIMIT,
+  });
+  const snapshotRowCount = safeIsArray(rawSnapshot) ? rawSnapshot.length : 0;
+  ingestCandidateBatch(rawSnapshot, SNAPSHOT_CATALOG_FETCH_LIMIT);
 
-    // 2. If keyword-targeted batches under-filled the offer-evaluation window
-    //    (e.g. keywords matching JSONB spec fields or folded diacritics not covered
-    //    by SQL ILIKE), page deeper into the filtered catalog up to 1,000 items.
-    const KEYWORD_FALLBACK_PAGE_SIZE = 200;
-    const MAX_KEYWORD_FALLBACK_PAGES = 5;
-    for (
-      let page = 0;
-      page < MAX_KEYWORD_FALLBACK_PAGES &&
-      preFiltered.length < MAX_OFFER_BATCH_CANDIDATES;
-      page += 1
-    ) {
-      const rawPage = await readMasterProducts({
-        ...baseFilterParams,
-        limit: KEYWORD_FALLBACK_PAGE_SIZE,
-        offset: page * KEYWORD_FALLBACK_PAGE_SIZE,
+  // Only issue 1 bounded keyword search query when the 500-item coarse snapshot
+  // saturated (meaning items #501+ exist outside the cached popularity slice) and
+  // pre-filtering has not yet filled the offer-evaluation window.
+  if (
+    criteria.keywords.length > 0 &&
+    snapshotRowCount >= SNAPSHOT_CATALOG_FETCH_LIMIT &&
+    preFiltered.length < MAX_OFFER_BATCH_CANDIDATES &&
+    catalogReadsUsed < MAX_CATALOG_READS_PER_REQUEST
+  ) {
+    const primarySearch = selectPrimaryCatalogSearchToken(criteria.keywords);
+    if (primarySearch) {
+      const keywordBatch = await runBoundedCatalogRead({
+        ...coarseCategoryParams,
+        search: primarySearch,
+        limit: KEYWORD_SEARCH_BATCH_LIMIT,
       });
-      const pageCount = safeIsArray(rawPage) ? rawPage.length : 0;
-      const newlySeen = ingestCandidateBatch(
-        rawPage,
-        KEYWORD_FALLBACK_PAGE_SIZE
-      );
-      if (pageCount < KEYWORD_FALLBACK_PAGE_SIZE || newlySeen === 0) {
-        break;
-      }
+      ingestCandidateBatch(keywordBatch, KEYWORD_SEARCH_BATCH_LIMIT);
     }
   }
 
   preFiltered.sort((a, b) => {
+    if (a.priceLikelyInRange !== b.priceLikelyInRange) {
+      return a.priceLikelyInRange ? -1 : 1;
+    }
     const mcA =
       typeof ownProp(a.record, 'merchant_count') === 'number'
         ? (ownProp(a.record, 'merchant_count') as number)

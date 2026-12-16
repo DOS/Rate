@@ -45,14 +45,23 @@ import {
   POST as intentParsePost,
 } from '../../../app/api/v1/rate/watchlist/intent-parse/route';
 import { DATA_FRESHNESS_HEADER } from '../agent-telemetry';
-import { PublicApiError } from '../api-handler';
 import {
+  BoundedSlidingWindowRateLimiter,
+  PublicApiError,
+} from '../api-handler';
+import {
+  INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
+  INTENT_MATCH_DEPLOYMENT_LIMIT_PER_MIN,
   buildShoppingIntentSummary,
+  checkIntentMatchDeploymentQuota,
+  detectUnsupportedCurrencyInQuery,
   matchShoppingIntent,
   parseShoppingIntent,
+  resolveShoppingIntentOriginHeaders,
   validateIntentMatchRequest,
   validateIntentParseRequest,
   validateShoppingIntentCriteria,
+  type IntentQuotaCacheStore,
 } from '../shopping-intent';
 
 process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://stub.supabase.test';
@@ -352,6 +361,7 @@ describe('Shopping Intent natural-language parser (DOS/Rate#4166)', () => {
 
     const miBand = parseShoppingIntent('Mi Band 8 790k', 'vi');
     assert.equal(miBand.criteria.maxPriceVnd, 790_000);
+    assert.deepEqual(miBand.criteria.keywords, ['mi', 'band', '8']);
 
     // P1-4: Single-digit TB slash specs ("32GB/1TB", "RAM 16/512GB SSD"), "o cung 512GB", and "20tr5 - 25tr5"
     const slashTb = parseShoppingIntent('Laptop 32GB/1TB dưới 30tr', 'vi');
@@ -392,6 +402,108 @@ describe('Shopping Intent natural-language parser (DOS/Rate#4166)', () => {
     );
     assert.equal(googlePixel.criteria.categorySlug, 'smartphones');
     assert.deepEqual(googlePixel.criteria.brands, ['Google']);
+    assert.deepEqual(googlePixel.criteria.keywords, ['pixel', '9']);
+  });
+
+  it('rejects unsupported foreign currencies (Kč/CZK, USD/$, EUR/€, GBP/£) instead of mispricing them 1:1 in VND', () => {
+    assert.equal(
+      detectUnsupportedCurrencyInQuery('notebook pod 30 000 Kč'),
+      'CZK'
+    );
+    assert.equal(
+      detectUnsupportedCurrencyInQuery('notebook do 25 tis. Kč'),
+      'CZK'
+    );
+    assert.equal(
+      detectUnsupportedCurrencyInQuery('notebook za 25 tisíc korun'),
+      'CZK'
+    );
+    assert.equal(
+      detectUnsupportedCurrencyInQuery('laptop under $1000'),
+      'FOREIGN_SYMBOL'
+    );
+    assert.equal(detectUnsupportedCurrencyInQuery('900 EUR laptop'), 'EUR');
+    assert.equal(
+      detectUnsupportedCurrencyInQuery('notebook pod 1000 dolarů'),
+      'USD'
+    );
+
+    for (const [foreignQuery, loc] of [
+      ['notebook pod 30 000 Kč', 'cs'],
+      ['notebook do 25 tis. Kč', 'cs'],
+      ['notebook za 25 tisíc korun', 'cs'],
+      ['laptop under $1000', 'en'],
+      ['900 EUR laptop', 'en'],
+      ['smartphone under £700', 'en'],
+    ] as const) {
+      assert.throws(
+        () => parseShoppingIntent(foreignQuery, loc),
+        PublicApiError,
+        `Expected parseShoppingIntent to reject foreign currency query: ${foreignQuery}`
+      );
+      assert.throws(
+        () => validateIntentParseRequest({ query: foreignQuery, locale: loc }),
+        PublicApiError,
+        `Expected validateIntentParseRequest to reject foreign currency query: ${foreignQuery}`
+      );
+    }
+
+    // Valid Czech VND query and model numbers containing "KC-" must succeed
+    const csVnd = parseShoppingIntent('Hledám notebook pod 25 mil. ₫', 'cs');
+    assert.equal(csVnd.criteria.categorySlug, 'laptops');
+    assert.equal(csVnd.criteria.maxPriceVnd, 25_000_000);
+
+    const sharpKcModel = parseShoppingIntent(
+      'Máy lọc không khí Sharp KC-G40 dưới 8 triệu',
+      'vi'
+    );
+    assert.equal(sharpKcModel.criteria.categorySlug, 'air-purifiers');
+    assert.equal(sharpKcModel.criteria.maxPriceVnd, 8_000_000);
+    assert.ok(sharpKcModel.criteria.keywords.includes('kc-g40'));
+  });
+
+  it('preserves single-character model generations and family letters while filtering single-char stopwords across vi, en, and cs', () => {
+    const zFoldVi = parseShoppingIntent(
+      'Samsung Galaxy Z Fold 6 dưới 40tr',
+      'vi'
+    );
+    assert.deepEqual(zFoldVi.criteria.brands, ['Samsung']);
+    assert.deepEqual(zFoldVi.criteria.keywords, ['galaxy', 'z', 'fold', '6']);
+
+    const zFoldLowerEn = parseShoppingIntent('galaxy z fold 6 under 40M', 'en');
+    assert.deepEqual(zFoldLowerEn.criteria.keywords, [
+      'galaxy',
+      'z',
+      'fold',
+      '6',
+    ]);
+
+    const xboxSeriesS = parseShoppingIntent('Xbox Series S under 10M', 'en');
+    assert.deepEqual(xboxSeriesS.criteria.keywords, ['xbox', 'series', 's']);
+
+    const canonEosR = parseShoppingIntent(
+      'Máy ảnh Canon EOS R dưới 30tr',
+      'vi'
+    );
+    assert.deepEqual(canonEosR.criteria.keywords, ['eos', 'r']);
+
+    // Single-letter stopwords and prepositions ("I", "a", Czech "z", "s", Vietnamese "ở") must be filtered
+    assert.deepEqual(
+      parseShoppingIntent('I want a laptop under 25M', 'en').criteria.keywords,
+      []
+    );
+    assert.deepEqual(
+      parseShoppingIntent(
+        'Hledám telefon z oficiálního obchodu s 256GB pod 20 mil',
+        'cs'
+      ).criteria.keywords,
+      []
+    );
+    assert.deepEqual(
+      parseShoppingIntent('Mua laptop ở shop uy tín dưới 20tr', 'vi').criteria
+        .keywords,
+      []
+    );
   });
 
   it('resists ReDoS, prototype pollution, lone surrogates, and malformed requests', () => {
@@ -869,7 +981,7 @@ describe('Zero-token live catalog matcher (DOS/Rate#4166)', () => {
     assert.equal(relaxed.matches[1]?.slug, 'lenovo-ideapad-pro-32gb');
   });
 
-  it('retrieves keyword matches outside the top-160 popularity window, rejects products with only stale/unavailable offers, and binds deal verdicts strictly to the selected offer', async () => {
+  it('retrieves keyword matches outside the top-500 popularity snapshot under a 2-read DB budget, enforces whole-token single-char keyword boundaries, reuses coarse cache keys, and binds deal verdicts strictly to the selected offer', async () => {
     // 1. Czech "mil. ₫" currency range phrasing parses cleanly without leaking keywords
     const csRange = parseShoppingIntent(
       'Telefon od 10 mil. ₫ do 18 mil. ₫, úložiště 256GB, oficiální obchod, alespoň 4,5 hvězdy',
@@ -883,9 +995,9 @@ describe('Zero-token live catalog matcher (DOS/Rate#4166)', () => {
     assert.equal(csRange.criteria.minStars5, 4.5);
     assert.deepEqual(csRange.criteria.keywords, []);
 
-    // 2. Niche model ranked #210 (outside top 160) + stale-only product + split-offer deal test
+    // 2. Niche model ranked #507 (outside top-500 coarse snapshot) + stale-only product + split-offer deal test
     const fillerCatalog: MasterProduct[] = Array.from(
-      { length: 205 },
+      { length: 505 },
       (_, idx) =>
         makeMasterProduct({
           id: `mp-filler-${idx}`,
@@ -894,7 +1006,7 @@ describe('Zero-token live catalog matcher (DOS/Rate#4166)', () => {
           brand: 'ASUS',
           min_price: 15_000_000,
           max_price: 16_000_000,
-          merchant_count: 300 - idx,
+          merchant_count: 700 - idx,
           specifications: { ram_gb: 16, storage_gb: 512 },
           metadata: { category_slug: 'laptops' },
         })
@@ -926,6 +1038,7 @@ describe('Zero-token live catalog matcher (DOS/Rate#4166)', () => {
 
     const fullCatalog = [...fillerCatalog, staleSoldOutProduct, nicheThinkPad];
     const searchParamsSeen: string[] = [];
+    const catalogReadCalls: Array<Record<string, unknown>> = [];
 
     const edgeOffers = new Map<string, MerchantOffer[]>([
       [
@@ -1005,17 +1118,23 @@ describe('Zero-token live catalog matcher (DOS/Rate#4166)', () => {
 
     const edgeDeps = {
       getMasterProducts: async (params?: {
+        categorySlug?: string;
+        minPrice?: number;
+        maxPrice?: number;
+        brand?: string;
+        sort?: string;
         search?: string;
         limit?: number;
         offset?: number;
       }) => {
+        catalogReadCalls.push({ ...(params ?? {}) });
         const q = params?.search?.trim().toLowerCase() ?? '';
         if (q) searchParamsSeen.push(q);
         const filtered = q
           ? fullCatalog.filter((item) => item.name.toLowerCase().includes(q))
           : fullCatalog;
         const start = params?.offset ?? 0;
-        const lim = params?.limit ?? 200;
+        const lim = params?.limit ?? 500;
         return filtered.slice(start, start + lim);
       },
       getMasterProductOffersBatch: async () => edgeOffers,
@@ -1027,24 +1146,35 @@ describe('Zero-token live catalog matcher (DOS/Rate#4166)', () => {
       {
         criteria: {
           categorySlug: 'laptops',
-          minPriceVnd: null,
+          minPriceVnd: 10_000_000,
           maxPriceVnd: 22_000_000,
           minRamGb: 32,
           minStorageGb: null,
-          brands: [],
+          brands: ['Lenovo'],
           trustedMerchantsOnly: true,
           genuineDealsOnly: false,
           minStars5: null,
-          keywords: ['thinkpad'],
+          keywords: ['thinkpad', 'carbon', 'x1', '12'],
         },
         locale: 'en',
       },
       edgeDeps
     );
 
+    assert.equal(
+      catalogReadCalls.length,
+      2,
+      'Must execute at most 2 bounded catalog reads (1 coarse 500-item snapshot + 1 primary keyword search) even with 4 keywords'
+    );
+    assert.deepEqual(catalogReadCalls[0], {
+      categorySlug: 'laptops',
+      minPrice: 1,
+      sort: 'merchants_desc',
+      limit: 500,
+    });
     assert.ok(
       searchParamsSeen.includes('thinkpad'),
-      'Expected keyword search query to be forwarded to getMasterProducts'
+      'Expected primary keyword search query to be forwarded to getMasterProducts'
     );
     // Sold-out product must be excluded (never falling back to master.min_price)
     assert.equal(trustedRes.count, 1);
@@ -1081,6 +1211,81 @@ describe('Zero-token live catalog matcher (DOS/Rate#4166)', () => {
       edgeDeps
     );
     assert.equal(soldOutOnlyRes.count, 0);
+
+    // 3. Single-character digit keywords ('9') enforce whole-token boundaries so 'Pixel 9'
+    // matches 'Google Pixel 9 128GB' without false-matching '90Hz' in 'Google Pixel 8 (90Hz OLED)'.
+    const pixel9 = makeMasterProduct({
+      id: 'mp-pixel-9',
+      slug: 'google-pixel-9-128gb',
+      name: 'Google Pixel 9 128GB',
+      brand: 'Google',
+      category_id: 'cat-smartphones',
+      min_price: 16_990_000,
+      max_price: 17_990_000,
+      specifications: { ram_gb: 12, storage_gb: 128 },
+      metadata: { category_slug: 'smartphones' },
+    });
+    const pixel8With90Hz = makeMasterProduct({
+      id: 'mp-pixel-8-90hz',
+      slug: 'google-pixel-8-128gb',
+      name: 'Google Pixel 8 128GB (90Hz OLED)',
+      brand: 'Google',
+      category_id: 'cat-smartphones',
+      min_price: 13_990_000,
+      max_price: 14_990_000,
+      specifications: { ram_gb: 8, storage_gb: 128 },
+      metadata: { category_slug: 'smartphones' },
+    });
+    const smallCatalogCalls: Array<Record<string, unknown>> = [];
+    const pixelOffers = new Map<string, MerchantOffer[]>([
+      [
+        'mp-pixel-9',
+        [
+          makeOffer({
+            id: 'off-p9',
+            master_product_id: 'mp-pixel-9',
+            price_current: 16_990_000,
+          }),
+        ],
+      ],
+      [
+        'mp-pixel-8-90hz',
+        [
+          makeOffer({
+            id: 'off-p8',
+            master_product_id: 'mp-pixel-8-90hz',
+            price_current: 13_990_000,
+          }),
+        ],
+      ],
+    ]);
+
+    const pixelRes = await matchShoppingIntent(
+      {
+        criteria: parseShoppingIntent(
+          'Điện thoại Google Pixel 9 dưới 20 triệu',
+          'vi'
+        ).criteria,
+        locale: 'vi',
+      },
+      {
+        getMasterProducts: async (params) => {
+          smallCatalogCalls.push({ ...(params ?? {}) });
+          return [pixel8With90Hz, pixel9];
+        },
+        getMasterProductOffersBatch: async () => pixelOffers,
+        getItemLinksForMasters: async () => new Map(),
+        getCategorySlugById: async () => new Map(),
+      }
+    );
+
+    assert.equal(
+      smallCatalogCalls.length,
+      1,
+      'Non-saturated (<500) category snapshot must satisfy keyword matching in-memory with 1 coarse read'
+    );
+    assert.equal(pixelRes.count, 1);
+    assert.equal(pixelRes.matches[0]?.slug, 'google-pixel-9-128gb');
   });
 });
 
@@ -1214,6 +1419,192 @@ describe('API route guardrails for intent-parse and intent-match (DOS/Rate#4166)
     assert.equal(oversizeRes.status, 413);
     assert.equal(oversizeRes.headers.get('Cache-Control'), 'no-store');
     assert.equal(oversizeRes.headers.get(DATA_FRESHNESS_HEADER), 'unknown');
+  });
+
+  it('blocks cross-site Origins with 403 ORIGIN_NOT_ALLOWED (no wildcard CORS), reflects allowed first-party Origins, rejects foreign currencies with 400, and enforces shared multi-instance deployment quotas', async () => {
+    // 1. Foreign-currency POST on intent-parse returns 400 with Cache-Control: no-store
+    const czkReq = new NextRequest(
+      'https://rate.vn/api/v1/rate/watchlist/intent-parse',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'https://rate.vn',
+          'x-forwarded-for': '198.51.100.41',
+        },
+        body: JSON.stringify({
+          query: 'notebook pod 30 000 Kč',
+          locale: 'cs',
+        }),
+      }
+    );
+    const czkRes = await intentParsePost(czkReq);
+    assert.equal(czkRes.status, 400);
+    assert.equal(czkRes.headers.get('Cache-Control'), 'no-store');
+    assert.equal(
+      czkRes.headers.get('Access-Control-Allow-Origin'),
+      'https://rate.vn'
+    );
+    assert.equal(czkRes.headers.get('Vary'), 'Origin');
+
+    // 2. Cross-site Origin is rejected with 403 ORIGIN_NOT_ALLOWED on OPTIONS & POST across both endpoints
+    const evilParseOpt = await intentParseOptions(
+      new NextRequest('https://rate.vn/api/v1/rate/watchlist/intent-parse', {
+        method: 'OPTIONS',
+        headers: { origin: 'https://evil.example' },
+      })
+    );
+    assert.equal(evilParseOpt.status, 403);
+    assert.equal(evilParseOpt.headers.get('Cache-Control'), 'no-store');
+    assert.equal(evilParseOpt.headers.get('Access-Control-Allow-Origin'), null);
+
+    const evilParsePost = await intentParsePost(
+      new NextRequest('https://rate.vn/api/v1/rate/watchlist/intent-parse', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'https://evil.example',
+          'x-forwarded-for': '198.51.100.42',
+        },
+        body: JSON.stringify({ query: 'laptop under 25M', locale: 'en' }),
+      })
+    );
+    assert.equal(evilParsePost.status, 403);
+    assert.equal(evilParsePost.headers.get('Cache-Control'), 'no-store');
+    assert.equal(
+      evilParsePost.headers.get('Access-Control-Allow-Origin'),
+      null
+    );
+    const evilParseBody = (await evilParsePost.json()) as {
+      ok: boolean;
+      code: string;
+    };
+    assert.equal(evilParseBody.ok, false);
+    assert.equal(evilParseBody.code, 'ORIGIN_NOT_ALLOWED');
+
+    const evilMatchOpt = await intentMatchOptions(
+      new NextRequest('https://rate.vn/api/v1/rate/watchlist/intent-match', {
+        method: 'OPTIONS',
+        headers: { origin: 'https://evil.example' },
+      })
+    );
+    assert.equal(evilMatchOpt.status, 403);
+    assert.equal(evilMatchOpt.headers.get('Cache-Control'), 'no-store');
+    assert.equal(evilMatchOpt.headers.get(DATA_FRESHNESS_HEADER), 'unknown');
+    assert.equal(evilMatchOpt.headers.get('Access-Control-Allow-Origin'), null);
+
+    const evilMatchPost = await intentMatchPost(
+      new NextRequest('https://rate.vn/api/v1/rate/watchlist/intent-match', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: 'https://evil.example',
+          'x-forwarded-for': '198.51.100.43',
+        },
+        body: JSON.stringify({
+          criteria: { categorySlug: 'laptops', maxPriceVnd: 25_000_000 },
+        }),
+      })
+    );
+    assert.equal(evilMatchPost.status, 403);
+    assert.equal(evilMatchPost.headers.get('Cache-Control'), 'no-store');
+    assert.equal(evilMatchPost.headers.get(DATA_FRESHNESS_HEADER), 'unknown');
+    assert.equal(
+      evilMatchPost.headers.get('Access-Control-Allow-Origin'),
+      null
+    );
+
+    // Allowed first-party Origin reflects exact origin, never wildcard "*"
+    const allowedOriginCheck = resolveShoppingIntentOriginHeaders(
+      new Request('https://api.rate.vn/api/v1/rate/watchlist/intent-match', {
+        method: 'POST',
+        headers: { origin: 'https://www.rate.vn' },
+      })
+    );
+    assert.equal(allowedOriginCheck.originAllowed, true);
+    assert.equal(
+      allowedOriginCheck.headers['Access-Control-Allow-Origin'],
+      'https://www.rate.vn'
+    );
+
+    // 3. Multi-instance shared Runtime Cache quota enforcement across two separate instance limiters
+    const sharedMap = new Map<string, unknown>();
+    const sharedStore: IntentQuotaCacheStore = {
+      async get(key) {
+        return sharedMap.get(key) ?? null;
+      },
+      async set(key, value) {
+        sharedMap.set(key, value);
+      },
+    };
+    const makeInstanceLimiters = () => ({
+      clientLimiter: new BoundedSlidingWindowRateLimiter({
+        windowMs: 60_000,
+        maxRequests: INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
+        maxBuckets: 500,
+      }),
+      deploymentLimiter: new BoundedSlidingWindowRateLimiter({
+        windowMs: 60_000,
+        maxRequests: INTENT_MATCH_DEPLOYMENT_LIMIT_PER_MIN,
+        maxBuckets: 4,
+      }),
+    });
+    const instanceA = makeInstanceLimiters();
+    const instanceB = makeInstanceLimiters();
+    const window1NowMs = 1_760_000_010_000;
+
+    for (let i = 0; i < INTENT_MATCH_CLIENT_LIMIT_PER_MIN; i += 1) {
+      const inst = i % 2 === 0 ? instanceA : instanceB;
+      const check = await checkIntentMatchDeploymentQuota('198.51.100.77', {
+        nowMs: window1NowMs,
+        sharedStore,
+        ...inst,
+      });
+      assert.equal(
+        check.allowed,
+        true,
+        `Expected request #${i + 1} within per-client limit to succeed`
+      );
+    }
+    const overClientQuota = await checkIntentMatchDeploymentQuota(
+      '198.51.100.77',
+      {
+        nowMs: window1NowMs,
+        sharedStore,
+        ...instanceA,
+      }
+    );
+    assert.equal(
+      overClientQuota.allowed,
+      false,
+      '21st request from same client across two warm instances must be blocked by shared Runtime Cache quota'
+    );
+
+    // Next 60s window: distribute 240 requests across 40 distinct client IPs (6 each < 20/min) across two instances
+    const window2NowMs = window1NowMs + 60_000;
+    for (let i = 0; i < INTENT_MATCH_DEPLOYMENT_LIMIT_PER_MIN; i += 1) {
+      const inst = i % 2 === 0 ? instanceA : instanceB;
+      const distinctIp = `203.0.113.${(i % 40) + 1}`;
+      const check = await checkIntentMatchDeploymentQuota(distinctIp, {
+        nowMs: window2NowMs,
+        sharedStore,
+        ...inst,
+      });
+      assert.equal(check.allowed, true);
+    }
+    const overDeploymentQuota = await checkIntentMatchDeploymentQuota(
+      '203.0.113.250',
+      {
+        nowMs: window2NowMs,
+        sharedStore,
+        ...instanceB,
+      }
+    );
+    assert.equal(
+      overDeploymentQuota.allowed,
+      false,
+      '241st request across distributed IPs must be blocked by deployment-wide shared Runtime Cache budget'
+    );
   });
 });
 
@@ -1440,6 +1831,26 @@ describe('Shopping Intent localStorage store and SSR UI panel (DOS/Rate#4166)', 
       assert.ok(html.includes('data-testid="shopping-intent-saved-list"'));
       assert.ok(html.includes('data-testid="shopping-intent-match-card"'));
       assert.ok(html.includes('data-testid="shopping-intent-pin-alert-btn"'));
+      // When input query equals matchedQuery and matching is idle, Save intent button is enabled
+      assert.ok(html.includes('data-testid="shopping-intent-save-btn"'));
+      assert.doesNotMatch(
+        html,
+        /<button[^>]*disabled=""[^>]*data-testid="shopping-intent-save-btn"|<button[^>]*data-testid="shopping-intent-save-btn"[^>]*disabled=""/
+      );
+
+      // Current multi-store floor badge never claims historical all-time low without history series
+      if (locale === 'vi') {
+        assert.ok(html.includes('Đáy giá đa sàn · giảm thật'));
+        assert.equal(html.toLowerCase().includes('lịch sử'), false);
+      } else if (locale === 'en') {
+        assert.ok(html.includes('Lowest across stores · genuine deal'));
+        assert.equal(html.toLowerCase().includes('all-time low'), false);
+      } else {
+        assert.ok(
+          html.includes('Nejnižší cena napříč obchody · skutečná sleva')
+        );
+        assert.equal(html.toLowerCase().includes('historick'), false);
+      }
       // Outbound offer link inside <Button asChild> must preserve data-slot="button" (never overwritten by data-slot="link")
       assert.match(
         html,
@@ -1538,6 +1949,35 @@ describe('Shopping Intent localStorage store and SSR UI panel (DOS/Rate#4166)', 
       expertOnlyHtml,
       /<button[^>]*disabled=""[^>]*data-testid="shopping-intent-pin-alert-btn"|<button[^>]*data-testid="shopping-intent-pin-alert-btn"[^>]*disabled=""/,
       'Already-watched match card must render a disabled pin button so existing alert settings are preserved'
+    );
+
+    // Unparsed draft query in <Input> (query !== matchedQuery) disables Save intent button so stale criteria cannot be saved under a new draft label
+    const divergedDraftHtml = renderToStaticMarkup(
+      React.createElement(
+        AppRouterContext.Provider,
+        { value: mockRouter },
+        React.createElement(
+          IntlProvider,
+          {
+            locale: 'en',
+            timeZone: 'Asia/Ho_Chi_Minh',
+            messages: enMessages,
+          },
+          React.createElement(ShoppingIntentPanel, {
+            locale: 'en',
+            initialQuery: 'iPhone 16 Pro under 28M',
+            initialMatchedQuery: 'Find laptop under 25M, 32GB RAM',
+            initialCriteria: sampleCriteria,
+            initialMatchResult: expertOnlyPayload,
+            initialWatchedSlugs: [],
+          })
+        )
+      )
+    );
+    assert.match(
+      divergedDraftHtml,
+      /<button[^>]*disabled=""[^>]*data-testid="shopping-intent-save-btn"|<button[^>]*data-testid="shopping-intent-save-btn"[^>]*disabled=""/,
+      'Save intent button must be disabled whenever input draft query diverges from matchedQuery'
     );
 
     // Source file audit for zero em/en-dashes, zero Math.random(), and zero /10 text

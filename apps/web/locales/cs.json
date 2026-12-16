@@ -1371,7 +1371,7 @@
     "intentErrorInvalid": "Zadaný záměr nebo filtr kritérií není platný. Zkontrolujte prosím zadání.",
     "intentErrorRateLimit": "Příliš mnoho dotazů v krátkém čase. Počkejte prosím několik sekund a zkuste to znovu.",
     "intentResultsHeader": "{count, plural, one {Nalezena # shoda} few {Nalezeny # shody} other {Nalezeno # shod}} (prohledáno {scanned} kandidátů v katalogu)",
-    "intentBadgeAllTimeLow": "Historické minimum · skutečná sleva",
+    "intentBadgeAllTimeLow": "Nejnižší cena napříč obchody · skutečná sleva",
     "intentBadgeGenuineDeal": "Skutečná sleva",
     "intentBadgeOfficialMall": "Oficiální obchod",
     "intentBadgeVerifiedSafe": "Ověřený bezpečný obchod",

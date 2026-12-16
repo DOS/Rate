@@ -4,8 +4,6 @@ import {
   DATA_FRESHNESS_UNKNOWN,
 } from '@/server/rate/agent-telemetry';
 import {
-  BoundedSlidingWindowRateLimiter,
-  PUBLIC_API_CORS_HEADERS,
   PublicApiError,
   buildPublicPolicyRateLimitHeaders,
   buildRateLimitHeaders,
@@ -17,26 +15,18 @@ import {
   type RateLimitCheckResult,
 } from '@/server/rate/api-handler';
 import {
+  INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
+  checkIntentMatchDeploymentQuota,
   matchShoppingIntent,
+  resolveShoppingIntentOriginHeaders,
   validateIntentMatchRequest,
 } from '@/server/rate/shopping-intent';
 
 const MAX_INTENT_MATCH_BODY_BYTES = 16_384;
 
-const intentMatchRateLimiter = new BoundedSlidingWindowRateLimiter({
-  windowMs: 60_000,
-  maxRequests: 60,
-  maxBuckets: 5_000,
-});
-
-const INTENT_MATCH_CORS_HEADERS: Record<string, string> = {
-  ...PUBLIC_API_CORS_HEADERS,
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
-};
-
-const INTENT_MATCH_NO_STORE_HEADERS: Record<string, string> = {
-  ...INTENT_MATCH_CORS_HEADERS,
+const FALLBACK_NO_STORE_HEADERS: Record<string, string> = {
   'Cache-Control': 'no-store',
+  Vary: 'Origin',
 };
 
 function safeRequestHeaders(request: NextRequest | Request): Headers {
@@ -66,34 +56,80 @@ function ensureFreshnessHeader(response: NextResponse): NextResponse {
   return response;
 }
 
-export async function OPTIONS() {
+export async function OPTIONS(request?: NextRequest) {
   try {
+    const cors = resolveShoppingIntentOriginHeaders(request, 'POST, OPTIONS');
+    if (cors.origin !== null && !cors.originAllowed) {
+      return ensureFreshnessHeader(
+        NextResponse.json(
+          {
+            ok: false,
+            error: 'Origin not allowed',
+            code: 'ORIGIN_NOT_ALLOWED',
+          },
+          {
+            status: 403,
+            headers: {
+              ...cors.headers,
+              [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
+            },
+          }
+        )
+      );
+    }
     return new NextResponse(null, {
       status: 204,
-      headers: INTENT_MATCH_CORS_HEADERS,
+      headers: cors.headers,
     });
   } catch {
-    return new NextResponse(null, { status: 204 });
+    return new NextResponse(null, {
+      status: 204,
+      headers: FALLBACK_NO_STORE_HEADERS,
+    });
   }
 }
 
 /**
  * POST /api/v1/rate/watchlist/intent-match
- * Validates typed `ShoppingIntentCriteria` and runs zero-token live catalog matching
- * across Rate master products, 22-platform offers, DOSafe merchant trust, and
- * Deal Radar genuine-deal verdicts. Returns 5-star ratings and `X-Rate-Data-Freshness`.
+ * Enforces allowed first-party web Origin policy and a deployment-wide quota
+ * (`20/min` per client + `240/min` deployment budget via Vercel Runtime Cache),
+ * validates typed `ShoppingIntentCriteria`, and executes zero-token live catalog
+ * matching under a bounded 2-read DB work budget.
  */
 export async function POST(request: NextRequest) {
   let rateLimitCheck: RateLimitCheckResult | null = null;
+  let baseNoStoreHeaders: Record<string, string> = FALLBACK_NO_STORE_HEADERS;
   try {
+    const cors = resolveShoppingIntentOriginHeaders(request, 'POST, OPTIONS');
+    baseNoStoreHeaders = cors.headers;
+
+    if (cors.origin !== null && !cors.originAllowed) {
+      return ensureFreshnessHeader(
+        NextResponse.json(
+          {
+            ok: false,
+            error: 'Origin not allowed',
+            code: 'ORIGIN_NOT_ALLOWED',
+          },
+          {
+            status: 403,
+            headers: {
+              ...baseNoStoreHeaders,
+              [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
+            },
+          }
+        )
+      );
+    }
+
     const clientKey = extractClientRateLimitKey(safeRequestHeaders(request));
-    rateLimitCheck = intentMatchRateLimiter.check(clientKey);
+    rateLimitCheck = await checkIntentMatchDeploymentQuota(clientKey);
     if (!rateLimitCheck.allowed) {
       return ensureFreshnessHeader(
         rateLimitExceededResponse(
-          'Rate limit exceeded. Maximum 60 shopping intent match requests per minute.',
+          `Rate limit exceeded. Maximum ${INTENT_MATCH_CLIENT_LIMIT_PER_MIN} shopping intent match requests per minute.`,
           {
-            ...INTENT_MATCH_NO_STORE_HEADERS,
+            ...baseNoStoreHeaders,
             [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
           },
           60,
@@ -104,7 +140,7 @@ export async function POST(request: NextRequest) {
 
     const rlHeaders = buildRateLimitHeaders(rateLimitCheck);
     const errorBaseHeaders: Record<string, string> = {
-      ...INTENT_MATCH_NO_STORE_HEADERS,
+      ...baseNoStoreHeaders,
       ...rlHeaders,
       [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
     };
@@ -142,7 +178,7 @@ export async function POST(request: NextRequest) {
       {
         status: 200,
         headers: {
-          ...INTENT_MATCH_NO_STORE_HEADERS,
+          ...baseNoStoreHeaders,
           ...rlHeaders,
           [DATA_FRESHNESS_HEADER]: freshness,
         },
@@ -150,10 +186,13 @@ export async function POST(request: NextRequest) {
     );
   } catch (error) {
     const errorHeaders: Record<string, string> = {
-      ...INTENT_MATCH_NO_STORE_HEADERS,
+      ...baseNoStoreHeaders,
       ...(rateLimitCheck
         ? buildRateLimitHeaders(rateLimitCheck)
-        : buildPublicPolicyRateLimitHeaders(60, 60)),
+        : buildPublicPolicyRateLimitHeaders(
+            INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
+            60
+          )),
       [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
     };
     if (safeIsPublicApiError(error)) {

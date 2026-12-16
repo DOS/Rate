@@ -53,6 +53,7 @@ import {
 export interface ShoppingIntentPanelProps {
   readonly locale?: string;
   readonly initialQuery?: string;
+  readonly initialMatchedQuery?: string;
   readonly initialSavedIntents?: readonly SavedShoppingIntent[];
   readonly initialCriteria?: ShoppingIntentCriteria | null;
   readonly initialSummaryChips?: readonly ShoppingIntentSummaryChip[];
@@ -248,9 +249,17 @@ function normalizeResolvedLocale(raw: string | undefined): 'vi' | 'en' | 'cs' {
   return 'vi';
 }
 
+function normalizeGoalQueryText(raw: string): string {
+  return raw
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_SHOPPING_INTENT_QUERY_LENGTH);
+}
+
 export default function ShoppingIntentPanel({
   locale: localeProp,
   initialQuery = '',
+  initialMatchedQuery,
   initialSavedIntents,
   initialCriteria = null,
   initialSummaryChips,
@@ -263,6 +272,9 @@ export default function ShoppingIntentPanel({
   const sectionId = useId();
 
   const [query, setQuery] = useState<string>(initialQuery);
+  const [matchedQuery, setMatchedQuery] = useState<string>(() =>
+    normalizeGoalQueryText(initialMatchedQuery ?? initialQuery)
+  );
   const [activeCriteria, setActiveCriteria] =
     useState<ShoppingIntentCriteria | null>(
       initialCriteria ?? initialMatchResult?.criteria ?? null
@@ -393,6 +405,7 @@ export default function ShoppingIntentPanel({
         setActiveCriteria(null);
         setSummaryChips([]);
         setMatchResult(null);
+        setMatchedQuery('');
         setIsMatching(false);
         setErrorKind('none');
         return;
@@ -490,14 +503,18 @@ export default function ShoppingIntentPanel({
         }
 
         const nextCriteria = parsedJson.data.criteria;
-        setActiveCriteria(nextCriteria);
-        setSummaryChips(parsedJson.data.summaryChips);
-
         if (!hasActiveShoppingIntentCriteria(nextCriteria)) {
+          setActiveCriteria(null);
+          setSummaryChips([]);
           setMatchResult(null);
+          setMatchedQuery('');
           setErrorKind('invalid');
           return;
         }
+
+        setMatchedQuery(trimmed);
+        setActiveCriteria(nextCriteria);
+        setSummaryChips(parsedJson.data.summaryChips);
 
         await executeMatchRequest(nextCriteria, controller);
       } catch (err) {
@@ -530,6 +547,7 @@ export default function ShoppingIntentPanel({
   const handleClearAll = () => {
     abortRef.current?.abort();
     setQuery('');
+    setMatchedQuery('');
     setActiveCriteria(null);
     setSummaryChips([]);
     setMatchResult(null);
@@ -539,20 +557,34 @@ export default function ShoppingIntentPanel({
     setCriteriaModifiedFromQuery(false);
   };
 
+  const normalizedDraftQuery = normalizeGoalQueryText(query);
+  const hasUnparsedQueryDraft = normalizedDraftQuery !== matchedQuery;
+
   const handleSaveIntent = () => {
-    if (!activeCriteria || !hasActiveShoppingIntentCriteria(activeCriteria)) {
+    if (
+      isMatching ||
+      hasUnparsedQueryDraft ||
+      !activeCriteria ||
+      !hasActiveShoppingIntentCriteria(activeCriteria)
+    ) {
       return;
     }
     const fallbackLabel = summaryChips.map((chip) => chip.label).join(', ');
     const preferredLabel =
       criteriaModifiedFromQuery && fallbackLabel
         ? fallbackLabel
-        : query.trim() || fallbackLabel;
+        : matchedQuery || fallbackLabel;
     const effectiveQuery = preferredLabel.slice(
       0,
       MAX_SHOPPING_INTENT_QUERY_LENGTH
     );
     if (!effectiveQuery) return;
+
+    if (criteriaModifiedFromQuery) {
+      setQuery(effectiveQuery);
+      setMatchedQuery(normalizeGoalQueryText(effectiveQuery));
+      setCriteriaModifiedFromQuery(false);
+    }
 
     const updated = saveShoppingIntent({
       query: effectiveQuery,
@@ -571,6 +603,7 @@ export default function ShoppingIntentPanel({
 
   const handleRefreshSaved = (item: SavedShoppingIntent) => {
     setQuery(item.query);
+    setMatchedQuery(normalizeGoalQueryText(item.query));
     void runMatchForCriteria(item.criteria, { fromSaved: true });
   };
 
@@ -616,6 +649,8 @@ export default function ShoppingIntentPanel({
 
   const hasActiveFilters =
     activeCriteria !== null && hasActiveShoppingIntentCriteria(activeCriteria);
+  const canSaveActiveIntent =
+    hasActiveFilters && !isMatching && !hasUnparsedQueryDraft;
 
   return (
     <section
@@ -647,6 +682,7 @@ export default function ShoppingIntentPanel({
                 variant="outline-primary"
                 size="sm"
                 wrap
+                disabled={!canSaveActiveIntent}
                 onClick={handleSaveIntent}
                 data-testid="shopping-intent-save-btn"
               >
