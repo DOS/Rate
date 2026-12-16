@@ -1,13 +1,33 @@
 {
   "$schema": "https://turbo.build/schema.json",
-  "globalDependencies": ["**/.env", "**/.env.*local"],
+  "globalDependencies": [
+    "**/.env",
+    "**/.env.*local",
+    "supabase/migrations/**/*.sql",
+    "Docs/Proposals/*.sql",
+    "scripts/lib/rate-db.mjs"
+  ],
   "globalEnv": [
-    "NEXT_OUTPUT",
+    "APP_ENV",
     "APP_PUBLIC_URL",
-    "NEXT_PUBLIC_SUPABASE_URL",
+    "CSP_REPORT_SAMPLE_RATE",
+    "NEXT_DEPLOYMENT_ID",
+    "NEXT_OUTPUT",
+    "NEXT_PUBLIC_GA_MEASUREMENT_ID",
+    "NEXT_PUBLIC_REVALIDATE",
+    "NEXT_PUBLIC_SENTRY_DSN",
     "NEXT_PUBLIC_SUPABASE_ANON_KEY",
-    "SUPABASE_URL",
+    "NEXT_PUBLIC_SUPABASE_URL",
+    "NODE_ENV",
+    "RATE_BUILD_COMMIT_SHA",
+    "RATE_ITEM_MODEL",
+    "SENTRY_AUTH_TOKEN",
+    "SENTRY_ORG",
+    "SENTRY_PROJECT",
     "SENTRY_SUPPRESS_GLOBAL_ERROR_HANDLER_FILE_WARNING",
+    "SUPABASE_ANON_KEY",
+    "SUPABASE_URL",
+    "TURBOPACK",
     "WEBPACK_CACHE_TYPE"
   ],
   "globalPassThroughEnv": [

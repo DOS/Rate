@@ -29,6 +29,10 @@ const PAGES = [
   },
 ];
 
+// Keep all 22 theme screenshots grouped in a single Playwright shard so CI
+// uploads one complete `theme-screenshots` artifact without duplicate-name conflicts.
+test.describe.configure({ mode: 'default' });
+
 for (const theme of ['light', 'dark'] as const) {
   for (const { name, path: url, status = 200, width = 1280 } of PAGES) {
     test(`screenshot ${name} (${theme})`, async ({ page }, testInfo) => {
