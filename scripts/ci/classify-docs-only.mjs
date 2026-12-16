@@ -31,6 +31,8 @@ const ALLOWED_DIFF_STATUSES = new Set(['A', 'M', 'D']);
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const DASH_OR_ENTITY_RE = /[\u2013\u2014]|&(?:m|n)dash;/i;
 const PUBLIC_ASSET_DIR_RE = /^apps\/[^/]+\/public\//i;
+const DOCS_ALLOWED_EXT_RE =
+  /\.(?:md|html|css|svg|json|png|jpe?g|gif|webp|pdf|txt)$/i;
 
 /** Markdown files coupled to build artifacts or manifest tests. */
 const NON_SKIPPABLE_DOCS = new Set([
@@ -64,7 +66,9 @@ export function isDocsOnlyPath(rawPath) {
   if (PUBLIC_ASSET_DIR_RE.test(rawPath)) return false;
   if (NON_SKIPPABLE_DOCS.has(rawPath)) return false;
 
-  if (rawPath.startsWith('Docs/')) return true;
+  if (rawPath.startsWith('Docs/')) {
+    return DOCS_ALLOWED_EXT_RE.test(rawPath);
+  }
   if (/\.md$/i.test(rawPath)) return true;
 
   return false;

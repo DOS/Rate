@@ -31,13 +31,22 @@ function assertNoExpressionInRunBlocks(yamlText, label) {
   let runIndent = 0;
   for (const line of lines) {
     const trimmed = line.trim();
-    const indent = line.length - line.trimStart().length;
-    if (/^run:\s*(?:[|>][-+]?)?\s*$/.test(trimmed)) {
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const leadingSpaces = line.length - line.trimStart().length;
+    const listRunMatch = /^-\s+run:/.exec(trimmed);
+    const keyIndent = listRunMatch
+      ? line.indexOf('run:', leadingSpaces)
+      : leadingSpaces;
+
+    if (inRunBlock && leadingSpaces <= runIndent) {
+      inRunBlock = false;
+    }
+    if (/^(?:-\s+)?run:\s*(?:[|>][-+]?)?\s*$/.test(trimmed)) {
       inRunBlock = true;
-      runIndent = indent;
+      runIndent = keyIndent;
       continue;
     }
-    if (/^run:\s*\S/.test(trimmed)) {
+    if (/^(?:-\s+)?run:\s*\S/.test(trimmed)) {
       assert.equal(
         /\$\{\{/.test(trimmed),
         false,
@@ -47,15 +56,11 @@ function assertNoExpressionInRunBlocks(yamlText, label) {
       continue;
     }
     if (inRunBlock) {
-      if (trimmed && indent <= runIndent) {
-        inRunBlock = false;
-      } else {
-        assert.equal(
-          /\$\{\{/.test(line),
-          false,
-          `${label}: expression interpolated directly in run block: ${line}`
-        );
-      }
+      assert.equal(
+        /\$\{\{/.test(line),
+        false,
+        `${label}: expression interpolated directly in run block: ${line}`
+      );
     }
   }
 }
@@ -104,6 +109,11 @@ test('isDocsOnlyPath allows Docs/** (non-SQL) and **/*.md while blocking code, S
     'Docs/Resources/ROADMAP.md\u0000.ts',
     'Docs/Proposals/2026-10-31-dos-me-criteria-ratings.sql',
     'Docs/Proposals/2026-12-16-MIGRATION.SQL',
+    'Docs/Proposals/helper.mjs',
+    'Docs/Proposals/script.py',
+    'Docs/Proposals/deploy.sh',
+    'Docs/Proposals/workflow.yml',
+    'Docs/Proposals/extensionless-binary',
     'apps/web/public/img/devices/CREDITS.md',
     'apps/web/public/img/devices/sized/README.md',
     'apps/extension/CHROMEWEBSTORE.md',
@@ -556,4 +566,33 @@ test('CodeQL workflow, CodeQL config, CI docs gate, and ROADMAP satisfy security
   assertAllExternalUsesPinnedToSha(ciClean, 'ci.yml');
   assertNoExpressionInRunBlocks(codeqlClean, 'codeql.yml');
   assertNoExpressionInRunBlocks(ciClean, 'ci.yml');
+
+  // Regression tests for assertNoExpressionInRunBlocks parser edge cases:
+  // consecutive run blocks at equal/lower indentation and `- run:` list items.
+  assert.throws(
+    () =>
+      assertNoExpressionInRunBlocks(
+        [
+          '      - name: First',
+          '        run: |',
+          '          echo safe',
+          '      - run: echo ${{ github.event.pull_request.title }}',
+        ].join('\n'),
+        'fixture-inline-after-multiline'
+      ),
+    /expression interpolated directly in inline run/
+  );
+  assert.throws(
+    () =>
+      assertNoExpressionInRunBlocks(
+        [
+          '        run: |',
+          '          echo safe',
+          '        run: |',
+          '          echo ${{ github.head_ref }}',
+        ].join('\n'),
+        'fixture-consecutive-multiline'
+      ),
+    /expression interpolated directly in run block/
+  );
 });
