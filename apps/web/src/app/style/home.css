@@ -55,52 +55,57 @@
   color: currentColor;
 }
 
-/* Home expandable category directory disclosure. */
-.rate-home-more-cats-grid {
-  display: grid;
-  grid-template-columns: repeat(1, minmax(0, 1fr));
+/* Homepage featured horizontal category cards with real product thumbnails (DOS/Rate#4163). */
+.rate-home-photo-cat {
+  flex-direction: row;
+  align-items: center;
   gap: 0.875rem;
+  padding: 0.875rem 1rem;
 }
 
-@media (min-width: 576px) {
-  .rate-home-more-cats-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+.rate-home-photo-cat-media {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 4rem;
+  height: 4rem;
+  overflow: hidden;
+  background: var(--rate-bg-elevated);
+  border: 1px solid var(--rate-border-subtle);
+  border-radius: 12px;
+}
+
+.rate-home-photo-cat-media img {
+  width: 100%;
+  height: 100%;
+  padding: 0.375rem;
+  object-fit: contain;
+  border-radius: inherit;
+  transition: transform 0.18s ease;
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .rate-home-photo-cat:hover .rate-home-photo-cat-media img {
+    transform: scale(1.06);
   }
 }
 
-@media (min-width: 992px) {
-  .rate-home-more-cats-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
+.rate-home-photo-cat:hover .rate-category-card-title,
+.rate-home-photo-cat:focus-visible .rate-category-card-title {
+  color: var(--rate-crimson-text);
 }
 
-@media (min-width: 1200px) {
-  .rate-home-more-cats-grid {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
+.rate-home-photo-cat-meta {
+  font-size: var(--rate-text-min);
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--rate-fg-secondary);
+  font-variant-numeric: tabular-nums;
 }
 
-.rate-home-more-cats > summary {
-  list-style: none;
-}
-
-.rate-home-more-cats > summary::-webkit-details-marker {
-  display: none;
-}
-
-.rate-home-more-cats > summary::after {
-  content: '';
-  display: inline-block;
-  width: 0.45rem;
-  height: 0.45rem;
-  border-right: 1.5px solid currentcolor;
-  border-bottom: 1.5px solid currentcolor;
-  transform: rotate(45deg) translateY(-1px);
-  transition: transform 0.16s ease;
-}
-
-.rate-home-more-cats[open] > summary::after {
-  transform: rotate(-135deg) translateY(-1px);
+.rate-home-photo-cat-meta.is-empty {
+  color: var(--rate-fg-muted);
 }
 
 /* Home 1v1 showdowns: dark scoreboard with whole-card battle links. */
@@ -521,6 +526,12 @@
     content-visibility: auto;
     contain-intrinsic-block-size: 480px;
     contain-intrinsic-block-size: auto 480px;
+  }
+
+  .rate-home-directory {
+    content-visibility: auto;
+    contain-intrinsic-block-size: 420px;
+    contain-intrinsic-block-size: auto 420px;
   }
 }
 

@@ -70,12 +70,14 @@ test('home category grid renders 4 columns on desktop with inline icon and title
     expect(new Set(firstFourLefts).size).toBe(4);
   }
 
-  // Both Category Directory cards and Why Rate cards place icon + title on the same horizontal row.
+  // Both Featured Photo Category cards and Why Rate cards place media/icon + title horizontally.
   const allCategoryCards = page.locator('.rate-category-card');
-  expect(await allCategoryCards.count()).toBeGreaterThanOrEqual(5);
+  expect(await allCategoryCards.count()).toBeGreaterThanOrEqual(4);
   const inlineChecks = await allCategoryCards.evaluateAll((cards) =>
     cards.map((card) => {
-      const icon = card.querySelector('.rate-category-card-icon');
+      const icon = card.querySelector(
+        '.rate-home-photo-cat-media, .rate-category-card-icon'
+      );
       const title = card.querySelector('.rate-category-card-title');
       if (!icon || !title)
         return { ok: false, reason: 'missing icon or title' };
@@ -85,7 +87,7 @@ test('home category grid renders 4 columns on desktop with inline icon and title
       const titleCenterY = tr.top + tr.height / 2;
       return {
         ok:
-          ir.right <= tr.left + 1 && Math.abs(iconCenterY - titleCenterY) < 16,
+          ir.right <= tr.left + 1 && Math.abs(iconCenterY - titleCenterY) < 28,
         iconRight: ir.right,
         titleLeft: tr.left,
         dy: Math.abs(iconCenterY - titleCenterY),

@@ -75,7 +75,9 @@
       "groupFoodStays": "Ẩm thực & lưu trú",
       "groupFinanceTelecom": "Tài chính & viễn thông",
       "groupHealthEducation": "Sức khỏe & giáo dục",
-      "groupRealEstateLifestyle": "BĐS & đời sống"
+      "groupRealEstateLifestyle": "BĐS & đời sống",
+      "browseByGroup": "Xem theo nhóm ngành",
+      "hideGroups": "Thu gọn nhóm ngành"
     },
     "assistant": {
       "btn": "Hỏi Rate AI",
@@ -208,7 +210,13 @@
       "whyTitleHighlight": "Rate.vn",
       "whySubtitle": "Ba lớp kiểm tra độc lập giúp bạn tránh hàng nâng giá ảo và đánh giá ảo",
       "catModelCount": "{count, number} mẫu",
-      "catViewLink": "Xem danh mục"
+      "catReviewCount": "{count, number} đánh giá",
+      "catVerifiedMeta": "{items} · {reviews}",
+      "catViewLink": "Xem danh mục",
+      "dirBadge": "Danh bạ toàn ngành",
+      "dirTitlePrefix": "Toàn bộ",
+      "dirTitleHighlight": "{count, number} danh mục trên Rate.vn",
+      "dirSubtitle": "Tra cứu nhanh mọi ngành hàng công nghệ, gia dụng, mỹ phẩm, dịch vụ, tài chính và bất động sản theo từng nhóm chuyên mục."
     }
   },
   "errors": {
@@ -3604,7 +3612,16 @@
     "fromPrice": "Giá từ",
     "sizesLabel": "Các dung lượng",
     "plansLabel": "Các gói dịch vụ",
-    "optionsLabel": "Các phiên bản"
+    "optionsLabel": "Các phiên bản",
+    "fallbackProductBrandCat": "<catVal>{category}</catVal> chính hãng từ <brandVal>{brand}</brandVal>, đối chiếu thông số chuẩn hóa, lịch sử giá thật và đánh giá 5 sao.",
+    "fallbackProductCat": "<catVal>{category}</catVal> đã chuẩn hóa thông số, đối chiếu lịch sử giá thật và lọc đánh giá 5 sao trên các sàn.",
+    "fallbackProductBrand": "Sản phẩm <brandVal>{brand}</brandVal> đã chuẩn hóa thông số, đối chiếu lịch sử giá thật và lọc đánh giá 5 sao.",
+    "fallbackPlaceBrandCat": "<catVal>{category}</catVal> thuộc <brandVal>{brand}</brandVal>, tổng hợp thông tin địa điểm, mức giá tham khảo và đánh giá 5 sao từ khách thực tế.",
+    "fallbackPlaceCat": "<catVal>{category}</catVal> với thông tin địa điểm chuẩn hóa, mức giá tham khảo và đánh giá 5 sao đã lọc ảo.",
+    "fallbackServiceBrandCat": "<catVal>{category}</catVal> của <brandVal>{brand}</brandVal>, so sánh quyền lợi gói dịch vụ, biểu phí minh bạch và đánh giá 5 sao thực tế.",
+    "fallbackServiceCat": "<catVal>{category}</catVal> được chuẩn hóa gói dịch vụ, đối chiếu biểu phí minh bạch và lọc đánh giá 5 sao.",
+    "fallbackOrgCat": "Hồ sơ <catVal>{category}</catVal> tổng hợp pháp lý, quy mô hoạt động và đánh giá 5 sao từ khách hàng thực tế.",
+    "fallbackGeneric": "Thông tin chuẩn hóa, lịch sử giá thật đa sàn và đánh giá 5 sao đã lọc bình luận ảo trên Rate.vn."
   },
   "priceVerdict": {
     "labelFake": "Cảnh báo giảm giá ảo",

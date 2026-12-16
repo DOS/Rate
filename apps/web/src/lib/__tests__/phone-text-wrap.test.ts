@@ -18,7 +18,7 @@ assert.match(block, /overflow-wrap:\s*anywhere/);
 const marked: Array<[string, RegExp]> = [
   [
     '../../components/product/ProductCard.tsx',
-    /truncate rate-wrap-phone">\s*\{spec\.label\}/,
+    /className="rate-product-card-desc"/,
   ],
   [
     '../../app/[locale]/page.tsx',

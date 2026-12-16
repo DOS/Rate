@@ -874,13 +874,19 @@ describe('Home (/) CWV featured LCP priority and screen-only CSS containment (DO
       capabilitiesIdx !== -1
         ? pageSrc.indexOf('</section>', capabilitiesIdx)
         : -1;
+    const directoryIdx = pageSrc.indexOf('rate-home-directory');
+    const directoryCloseIdx =
+      directoryIdx !== -1 ? pageSrc.indexOf('</section>', directoryIdx) : -1;
     const compareTrayIdx = pageSrc.indexOf('<CompareTrayBar />');
     assert.ok(
       capabilitiesIdx !== -1 &&
         capabilitiesCloseIdx !== -1 &&
+        directoryIdx !== -1 &&
+        directoryCloseIdx !== -1 &&
         compareTrayIdx !== -1 &&
-        compareTrayIdx > capabilitiesCloseIdx,
-      'CompareTrayBar must stay outside and after all contained sections'
+        compareTrayIdx > directoryCloseIdx &&
+        directoryIdx > capabilitiesCloseIdx,
+      'CompareTrayBar must stay outside and after all contained sections (including .rate-home-directory)'
     );
 
     // Every contain / content-visibility rule in home.css must live strictly inside @media screen.
@@ -923,6 +929,10 @@ describe('Home (/) CWV featured LCP priority and screen-only CSS containment (DO
     assert.match(
       screenCss,
       /\.rate-home-reviews-section\s*\{[^}]*content-visibility:\s*auto;[^}]*contain-intrinsic-block-size:\s*480px;[^}]*contain-intrinsic-block-size:\s*auto\s+480px;/s
+    );
+    assert.match(
+      screenCss,
+      /\.rate-home-directory\s*\{[^}]*content-visibility:\s*auto;[^}]*contain-intrinsic-block-size:\s*420px;[^}]*contain-intrinsic-block-size:\s*auto\s+420px;/s
     );
 
     // Never apply containment to above-fold hero, dropdown/autocomplete ancestors, category grid, or sticky/fixed overlays.

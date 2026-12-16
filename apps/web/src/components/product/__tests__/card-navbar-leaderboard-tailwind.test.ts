@@ -463,7 +463,7 @@ async function main() {
       await import('../../../app/[locale]/leaderboard/page');
 
     for (const locale of LOCALES) {
-      // ProductCard: retail product with specs, sizeChips, and 5-star ratings
+      // ProductCard: retail product with short description, sizeChips, and 5-star ratings (DOS/Rate#4163)
       const retailCardHtml = renderWithIntl(
         locale,
         React.createElement(ProductCard, {
@@ -474,23 +474,8 @@ async function main() {
           brand: 'Apple',
           thumbnail: '/img/devices/apple-iphone-16-pro-max-256gb.jpg',
           tags: ['5G', '120Hz'],
-          specs: [
-            {
-              key: 'cpu',
-              icon: React.createElement('span', null, 'C'),
-              label: 'Apple A18 Pro',
-            },
-            {
-              key: 'ram',
-              icon: React.createElement('span', null, 'R'),
-              label: '8GB',
-            },
-            {
-              key: 'bat',
-              icon: React.createElement('span', null, 'B'),
-              label: '4685mAh',
-            },
-          ],
+          description:
+            'Titanium flagship smartphone with 5x tetraprism telephoto camera and A18 Pro processor.',
           userScore: 4.8,
           reviewCount: 120,
           expertScore: 8.6,
@@ -514,10 +499,9 @@ async function main() {
         'class="rate-card rate-product-card h-full"',
         'class="rate-product-card-body"',
         'class="rate-product-card-title"',
-        'class="rate-product-card-specs"',
-        'class="truncate rate-wrap-phone"',
+        'class="rate-product-card-desc"',
+        'Titanium flagship smartphone with 5x tetraprism telephoto camera and A18 Pro processor.',
         'rate-product-card-sizes',
-        'list-none',
         'data-slot="badge"',
         'data-slot="button"',
         'rate-stars',
@@ -528,6 +512,11 @@ async function main() {
           `${locale}: ProductCard must include ${hook}`
         );
       }
+      assert.equal(
+        retailCardHtml.includes('rate-product-card-specs'),
+        false,
+        `${locale}: ProductCard must replace 3-line hardware spec list with short description (#4163)`
+      );
       const visibleCard = stripTagContent(
         stripTagContent(retailCardHtml, 'script'),
         'svg'
@@ -567,6 +556,11 @@ async function main() {
         unpricedPlaceHtml.includes('text-fg-muted!'),
         `${locale}: unpriced place ProductCard must use text-fg-muted!`
       );
+      assert.ok(
+        unpricedPlaceHtml.includes('class="rate-product-card-desc"') &&
+          unpricedPlaceHtml.includes(fullMessages(locale).rate.nav.cafes),
+        `${locale}: unpriced place ProductCard with null description must render localized category fallback`
+      );
       assertNoLegacyBootstrap(
         extractHtmlClasses(unpricedPlaceHtml),
         `${locale} unpriced ProductCard`
@@ -596,6 +590,67 @@ async function main() {
           discontinuedHtml.includes('data-sale-state="discontinued"'),
         `${locale}: discontinued ProductCard must use font-semibold`
       );
+
+      // Hostile prototype and non-category rate.nav keys in categoryPath must never
+      // leak rate.nav.constructor or uninterpolated ICU placeholders (#4163).
+      for (const hostileCategoryPath of [
+        '/constructor',
+        '/toString',
+        '/__proto__',
+        '/viewAllCategoriesCount',
+      ]) {
+        const hostileErrors: unknown[] = [];
+        const prevConsoleError = console.error;
+        console.error = (...args: unknown[]) => {
+          hostileErrors.push(args);
+          prevConsoleError(...args);
+        };
+        let hostileCardHtml = '';
+        try {
+          hostileCardHtml = renderWithIntl(
+            locale,
+            React.createElement(ProductCard, {
+              slug: 'hostile-cat-card',
+              href: '/smartphones/hostile-cat-card',
+              categoryPath: hostileCategoryPath,
+              name: 'Hostile Category Card',
+              brand: 'Cà Phê Phúc Long',
+              thumbnail: null,
+              description: null,
+              userScore: 4.5,
+              reviewCount: 5,
+              expertScore: null,
+              radarSignal: EMPTY_RADAR_SIGNAL,
+              minPrice: 100_000,
+              maxPrice: 100_000,
+              merchantCount: 1,
+            })
+          );
+        } finally {
+          console.error = prevConsoleError;
+        }
+        assert.equal(
+          hostileErrors.length,
+          0,
+          `${locale} (${hostileCategoryPath}): ProductCard fallback must not log next-intl errors`
+        );
+        assert.equal(
+          hostileCardHtml.includes('rate.nav.'),
+          false,
+          `${locale} (${hostileCategoryPath}): ProductCard must not leak raw rate.nav keys`
+        );
+        assert.doesNotMatch(
+          hostileCardHtml,
+          /\{[a-zA-Z0-9_]+\s*(?:,|\})/,
+          `${locale} (${hostileCategoryPath}): ProductCard must not leak uninterpolated ICU placeholders`
+        );
+        if (locale !== 'vi') {
+          assert.ok(
+            hostileCardHtml.includes('<span lang="vi">Cà Phê Phúc Long</span>'),
+            `${locale}: Vietnamese brand inside localized fallback sentence must carry lang="vi" span (WCAG 3.1.2)`
+          );
+        }
+      }
 
       // NavbarDarkDynamic
       const navHtml = renderWithIntl(

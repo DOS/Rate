@@ -590,7 +590,8 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
     );
     for (const active of [
       '.rate-section-head',
-      '.rate-home-more-cats',
+      '.rate-home-photo-cat',
+      '.rate-home-directory',
       '.rate-battles',
       '.rate-merchant-card',
       '.rate-review-card',
@@ -622,6 +623,7 @@ describe('global CSS budget and route-scoped SCSS (DOS/Rate#3869, #3893, #3909, 
       '.rate-product-card-media-link',
       '.rate-surface-dark .rate-product-card-media-link img',
       '.rate-product-card-title',
+      '.rate-product-card-desc',
       '.rate-product-card-cta',
     ]) {
       assert.equal(
