@@ -592,6 +592,7 @@ async function testGetRatePlatformStatsItemReviewDeduplication() {
   const prevFetch = globalThis.fetch;
   let fullMasterPageReturned = false;
   let linkMasterPageReturned = false;
+  let itemsEndpointDown = false;
 
   const variantA = {
     id: 'mp-phone-256',
@@ -697,6 +698,12 @@ async function testGetRatePlatformStatsItemReviewDeduplication() {
     }
 
     if (url.includes('/rest/v1/items')) {
+      if (itemsEndpointDown) {
+        return new Response(
+          JSON.stringify({ code: '57014', message: 'statement timeout' }),
+          { status: 500, headers: { 'content-type': 'application/json' } }
+        );
+      }
       return new Response(
         JSON.stringify([
           {
@@ -740,6 +747,25 @@ async function testGetRatePlatformStatsItemReviewDeduplication() {
       14,
       'Item review count (10) must be counted once across its 3 variants + unlinked master (4) = 14, never 34 (#4163)'
     );
+
+    // When Item tables are unreadable, fallback must omit authenticReviewCount
+    // rather than summing mirrored variant rows (which would overcount 34).
+    fullMasterPageReturned = false;
+    linkMasterPageReturned = false;
+    itemsEndpointDown = true;
+    const degradedStats = await getRatePlatformStats();
+    const degradedPhones = degradedStats.categoriesWithCounts.find(
+      (c) => c.slug === 'smartphones'
+    );
+    assert.ok(degradedPhones, 'smartphones category must exist on fallback');
+    assert.equal(degradedPhones.productCount, 4);
+    assert.equal(
+      degradedPhones.authenticReviewCount,
+      undefined,
+      'Fallback must omit authenticReviewCount instead of double-counting sibling variants (#4163)'
+    );
+    assert.equal('authenticReviewCount' in degradedPhones, false);
+
     console.warn(
       '  - getRatePlatformStats Item authenticReviewCount deduplication passed'
     );

@@ -5852,8 +5852,9 @@ export async function getRatePlatformStats(): Promise<RatePlatformStats> {
   }
 
   // One entry count and one review rollup per catalog entry, matching category
-  // pages (#2202, #4163). Falls back to counting variants when Item tables
-  // cannot be read.
+  // pages (#2202, #4163). When Item tables cannot be read, productCount falls
+  // back to variant count while authenticReviewCount is omitted so mirrored
+  // sibling variant counts are never double-counted.
   const catalogRollupsByCatId = await loadCatalogEntryCounts(
     masterRows,
     catSlugById,
@@ -5883,12 +5884,6 @@ export async function getRatePlatformStats(): Promise<RatePlatformStats> {
         (countByCatId.get(resolvedCatId) || 0) + 1
       );
       const authRevs = Math.trunc(toNonNegative(m.authentic_review_count));
-      if (authRevs > 0) {
-        reviewCountByCatId.set(
-          resolvedCatId,
-          (reviewCountByCatId.get(resolvedCatId) || 0) + authRevs
-        );
-      }
       const rawCandidateImages = [
         m.thumbnail,
         ...(safeIsArray(m.images) ? m.images : []),
@@ -5918,7 +5913,6 @@ export async function getRatePlatformStats(): Promise<RatePlatformStats> {
     for (const [catId, n] of catalogRollupsByCatId.entryCounts) {
       countByCatId.set(catId, n);
     }
-    reviewCountByCatId.clear();
     for (const [catId, n] of catalogRollupsByCatId.reviewCounts) {
       if (n > 0) reviewCountByCatId.set(catId, n);
     }
