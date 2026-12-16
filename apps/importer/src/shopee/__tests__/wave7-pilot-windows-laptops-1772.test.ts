@@ -1009,6 +1009,7 @@ test('Follow-up Fix 1: AirPods 4 ANC Apple Vietnam synonyms and comparison claus
     'Tai nghe Apple AirPods 4 chu dong khu tieng on',
     'Tai nghe Apple AirPods 4 khu tieng on chu dong',
     'Tai nghe Apple AirPods 4 Chủ động khử tiếng ồn và khử tiếng ồn đàm thoại',
+    'Tai nghe Apple AirPods 4 Chủ động khử tiếng ồn và chống tiếng ồn đàm thoại',
     'Apple AirPods 4 ANC (khác với bản thường)',
     'Apple AirPods 4 ANC (khác bản thường)',
     'Apple AirPods 4 ANC (khác bản không chống ồn)',
@@ -1028,6 +1029,10 @@ test('Follow-up Fix 1: AirPods 4 ANC Apple Vietnam synonyms and comparison claus
     'Tai nghe Apple AirPods 4 không chống ồn',
     'Tai nghe Apple AirPods 4 hỗ trợ khử tiếng ồn đàm thoại',
     'Tai nghe Apple AirPods 4 chống ồn đàm thoại',
+    'Apple AirPods 4 chống tiếng ồn đàm thoại',
+    'Apple AirPods 4 chong tieng on dam thoai',
+    'Apple AirPods 4 chống tiếng ồn khi gọi điện',
+    'Apple AirPods 4 lọc tiếng ồn mic',
     'Apple AirPods 4 (khác với bản chống ồn)',
     'Apple AirPods 4 (khác bản chống ồn)',
     'Apple AirPods 4 (khác với bản ANC)',
@@ -1126,6 +1131,18 @@ test('Follow-up Fix 3: Preserve (5G, 2 SIM) / (2 SIM, 5G) device specs while str
       'xiaomi:redmi-note-14-5g:256gb',
     ],
     [
+      'Điện thoại Xiaomi Redmi Note 14 (eSIM, 5G) 8GB/256GB',
+      'xiaomi:redmi-note-14-5g:256gb',
+    ],
+    [
+      'Điện thoại Xiaomi Redmi Note 14 (SIM vật lý, 5G) 8GB/256GB',
+      'xiaomi:redmi-note-14-5g:256gb',
+    ],
+    [
+      'Điện thoại Xiaomi Redmi Note 14 (SIM vật lý + eSIM, 5G) 8GB/256GB',
+      'xiaomi:redmi-note-14-5g:256gb',
+    ],
+    [
       'Điện thoại Xiaomi Redmi Note 15 Pro (5G, 2 SIM) 8GB/256GB',
       'xiaomi:redmi-note-15-pro-5g:256gb',
     ],
@@ -1169,6 +1186,15 @@ test('Follow-up Fix 3: Preserve (5G, 2 SIM) / (2 SIM, 5G) device specs while str
     'Tặng Sim 5G 120GB/tháng - Điện thoại Xiaomi Redmi Note 14 8GB/256GB',
     'Điện thoại Xiaomi Redmi Note 14 8GB/256GB (SIM 5G Data)',
     'Điện thoại Xiaomi Redmi Note 14 8GB/256GB [Sim 5G]',
+    'Điện thoại Xiaomi Redmi Note 14 8GB/256GB [SIM Viettel 120GB 5G]',
+    'Điện thoại Xiaomi Redmi Note 14 256GB [SIM Viettel 120GB 5G]',
+    'Điện thoại Xiaomi Redmi Note 14 8GB/256GB (SIM VinaPhone 6GB/ngày 5G)',
+    'Điện thoại Xiaomi Redmi Note 14 8GB/256GB [SIM Mobifone Free Data 5G]',
+    'Điện thoại Xiaomi Redmi Note 14 8GB/256GB [SIM Local 100GB/tháng 5G]',
+    'Điện thoại Xiaomi Redmi Note 14 8GB/256GB (SIM Wintel Unlimited 5G)',
+    'Điện thoại Xiaomi Redmi Note 14 8GB/256GB [SIM Reddi 1.5GB/ngày 5G]',
+    'Điện thoại Xiaomi Redmi Note 14 8GB/256GB [SIM FPT 180GB 5G]',
+    'Điện thoại Xiaomi Redmi Note 14 8GB/256GB [SIM Miễn phí 120GB 5G]',
     'Điện thoại Xiaomi Redmi Note 14 (2 SIM) 8GB/256GB',
     'Điện thoại Xiaomi Redmi Note 14 (4G, 2 SIM) 8GB/256GB',
   ]) {
@@ -1188,5 +1214,57 @@ test('Follow-up Fix 3: Preserve (5G, 2 SIM) / (2 SIM, 5G) device specs while str
       { name: 'Xiaomi Redmi Note 14', key: 'xiaomi:redmi-note-14:256gb' }
     ),
     null
+  );
+
+  for (const [accessoryTitle, category] of [
+    ['Tặng SIM 5G - Ốp lưng Samsung Galaxy A17 256GB', 'smartphones'],
+    ['[Hot] Tặng SIM 5G - Ốp lưng Samsung Galaxy A17 256GB', 'smartphones'],
+    ['Kèm SIM Data 5G - Kính cường lực iPhone 16 Pro Max', 'smartphones'],
+    ['Tặng SIM 5G - Ốp silicon cho AirPods 4', 'earbuds'],
+  ] as const) {
+    assert.equal(
+      isAccessoryTitle(accessoryTitle, category),
+      true,
+      `isAccessoryTitle(${accessoryTitle})`
+    );
+    const normalizedAccessory = normalize(accessoryTitle);
+    assert.equal(normalizedAccessory.keyable, false, `keyable(${accessoryTitle})`);
+  }
+
+  for (const [phoneTitle, expectedItemKey, expectedModelKey] of [
+    [
+      'Tặng SIM 5G - Điện thoại Samsung Galaxy A17 256GB',
+      'samsung:galaxy-a17',
+      'samsung:galaxy-a17:unknown',
+    ],
+    [
+      'Tặng SIM 5G - Điện thoại Samsung Galaxy A17 128GB',
+      'samsung:galaxy-a17',
+      'samsung:galaxy-a17:128gb',
+    ],
+    [
+      '[Hot] Tặng SIM 5G - Điện thoại Samsung Galaxy A17 128GB',
+      'samsung:galaxy-a17',
+      'samsung:galaxy-a17:128gb',
+    ],
+    [
+      'Tặng SIM 5G - Sạc nhanh + iPhone 16 Pro Max 256GB',
+      'apple:iphone-16-pro-max',
+      'apple:iphone-16-pro-max:256gb',
+    ],
+  ] as const) {
+    assert.equal(
+      isAccessoryTitle(phoneTitle, 'smartphones'),
+      false,
+      `isAccessoryTitle(${phoneTitle})`
+    );
+    const normalizedPhone = normalize(phoneTitle);
+    assert.equal(normalizedPhone.keyable, true, `keyable(${phoneTitle})`);
+    assert.equal(normalizedPhone.item_key, expectedItemKey, `item_key(${phoneTitle})`);
+    assert.equal(normalizedPhone.model_key, expectedModelKey, `model_key(${phoneTitle})`);
+  }
+  assert.equal(
+    isAccessoryTitle('Tặng SIM 5G - Ốp lưng + Samsung Galaxy A17 128GB', 'smartphones'),
+    false
   );
 });

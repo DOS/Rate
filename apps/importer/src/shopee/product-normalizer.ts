@@ -667,24 +667,36 @@ function normalizeAirpods4Spelling(text: string): string {
 
 const LEADING_PROMO_SIM_PREFIX_RE =
   /^\s{0,4}(?:(?:qu[aà]\s{1,2})?(?:tặng|tang)(?:\s{1,2}(?:kèm|kem))?|kèm|kem|ưu\s{0,2}đãi|uu\s{0,2}dai|khuyến\s{0,2}mãi|khuyen\s{0,2}mai|km)\s{1,3}(?:[^\s|()[\]:-]{1,24}\s{1,3}){0,4}?(?:e-?sim|sim|data|gói\s{0,2}cước|goi\s{0,2}cuoc)\b[^-|:\n]{0,48}(?:[-|:]{1,3}|\s{1,3}\/)\s{0,4}/iu;
+const LEADING_NON_PRODUCT_BRACKETS_RE =
+  /^\s{0,4}(?:(?:\[[^[\]]{0,48}\]|\([^()]{0,48}\)|【[^】]{0,48}】)\s{0,4}){1,3}/u;
 
 function stripLeadingPromoSimPrefix(text: string): string {
-  const match = LEADING_PROMO_SIM_PREFIX_RE.exec(text);
+  const direct = LEADING_PROMO_SIM_PREFIX_RE.exec(text);
+  if (direct) {
+    const rest = text.slice(direct[0].length).trim();
+    return rest && namesDevice(rest) ? rest : text;
+  }
+  const leadBrackets = LEADING_NON_PRODUCT_BRACKETS_RE.exec(text);
+  if (!leadBrackets || namesProduct(leadBrackets[0])) return text;
+  const afterBrackets = text.slice(leadBrackets[0].length);
+  const match = LEADING_PROMO_SIM_PREFIX_RE.exec(afterBrackets);
   if (!match) return text;
-  const rest = text.slice(match[0].length).trim();
-  return rest && namesDevice(rest) ? rest : text;
+  const rest = afterBrackets.slice(match[0].length).trim();
+  return rest && namesDevice(rest) ? `${leadBrackets[0]}${rest}` : text;
 }
 
-function withoutGiftSizes(title: string): string {
+function blankLeadingPromoSimPrefix(text: string): string {
   const blank = (whole: string): string => ' '.repeat(whole.length);
-  const leadSim = LEADING_PROMO_SIM_PREFIX_RE.exec(title);
-  const withoutLeadSim =
-    leadSim && namesDevice(title.slice(leadSim[0].length).trim())
-      ? blank(leadSim[0]) + title.slice(leadSim[0].length)
-      : title;
-  return withoutLeadSim
-    .replace(GIFT_ITEM_THEN_SIZE_RE, blank)
-    .replace(GIFT_SIZE_THEN_ITEM_RE, blank);
+  const direct = LEADING_PROMO_SIM_PREFIX_RE.exec(text);
+  if (direct && namesDevice(text.slice(direct[0].length).trim())) {
+    return blank(direct[0]) + text.slice(direct[0].length);
+  }
+  const leadBrackets = LEADING_NON_PRODUCT_BRACKETS_RE.exec(text);
+  if (!leadBrackets || namesProduct(leadBrackets[0])) return text;
+  const afterBrackets = text.slice(leadBrackets[0].length);
+  const match = LEADING_PROMO_SIM_PREFIX_RE.exec(afterBrackets);
+  if (!match || !namesDevice(afterBrackets.slice(match[0].length).trim())) return text;
+  return leadBrackets[0] + blank(match[0]) + afterBrackets.slice(match[0].length);
 }
 
 /** Categories with a storage axis where a bare `512G` / `1T` names the size (DOS/Rate#3495, #3574). */
@@ -702,8 +714,21 @@ const PROMO_SIM_OR_DATA_TOKEN_RE =
   /(?<![\p{L}\d])(?:e-?sim|sim|data|gói|goi)(?![\p{L}\d])/iu;
 const PROMO_TELECOM_PLAN_IN_BRACKET_RE =
   /(?<![\p{L}\d])(?:gói\s{0,2}cước|goi\s{0,2}cuoc)(?![\p{L}\d])/iu;
-const STANDALONE_PROMO_SIM_BRACKET_RE =
-  /^[([【]\s{0,4}(?:(?:(?:thẻ|the)\s{1,2})?(?:e-?sim|sim)(?:\s{1,2}(?:data|4g\/5g|5g\/4g|4g|vật\s{0,2}lý|vat\s{0,2}ly|du\s{0,2}lịch|du\s{0,2}lich|viettel|vinaphone|mobifone|vietnamobile|wintel|local)){0,3}\s{1,2}5\s?g|data\s{1,2}5\s?g|5\s?g\s{1,2}(?:data\s{1,2}(?:e-?sim|sim)|(?:e-?sim|sim)\s{1,2}(?:card|data)))(?![\p{L}\d])[^[\]()【】]{0,120}[)\]】]$/iu;
+const PROMO_SIM_CARRIER_SRC =
+  '(?:viettel|vinaphone|vina|mobifone|mobi|vietnamobile|local|wintel|reddi|fpt|itel|gmobile)';
+const PROMO_SIM_DATA_ALLOWANCE_SRC = String.raw`\d{1,4}(?:[.,]\d{1,2})?\s{0,2}(?:(?:gb|mb|tb)(?:\s{0,2}/\s{0,2}(?:ngày|ngay|tháng|thang|năm|nam|day|month|d|m|\d{1,3}\s{0,2}(?:ngày|ngay|d)))?|g\s{0,2}/\s{0,2}(?:ngày|ngay|tháng|thang|day|month))`;
+const PROMO_SIM_OFFER_TOKEN_SRC = String.raw`(?:${PROMO_SIM_CARRIER_SRC}|${PROMO_SIM_DATA_ALLOWANCE_SRC}|data|free|miễn\s{0,2}phí|mien\s{0,2}phi|không\s{0,2}giới\s{0,2}hạn|khong\s{0,2}gioi\s{0,2}han|unlimited|trọn\s{0,2}gói|tron\s{0,2}goi|4g/5g|5g/4g|du\s{0,2}lịch|du\s{0,2}lich|quốc\s{0,2}tế|quoc\s{0,2}te|siêu\s{0,2}tốc|sieu\s{0,2}toc|tốc\s{0,2}độ\s{0,2}cao|toc\s{0,2}do\s{0,2}cao|nghe\s{0,2}gọi|nghe\s{0,2}goi|\d{1,2}\s{0,2}(?:tháng|thang|năm|nam)|(?:1[0-2]|[1-9])t)`;
+const STANDALONE_PROMO_SIM_BRACKET_RE = new RegExp(
+  String.raw`^[([【]\s{0,4}(?:` +
+    String.raw`(?:${PROMO_SIM_CARRIER_SRC}\s{1,2})?(?:(?:thẻ|the)\s{1,2})?(?:e-?sim|sim)(?:` +
+    String.raw`(?:\s{1,2}(?:4g|vật\s{0,2}lý|vat\s{0,2}ly))?\s{1,2}5\s?g|` +
+    String.raw`(?:(?:[\s+-]{1,3}|,\s{0,2})(?:4g|vật\s{0,2}lý|vat\s{0,2}ly))?(?:(?:[\s+-]{1,3}|,\s{0,2})${PROMO_SIM_OFFER_TOKEN_SRC}){1,6}(?:(?:[\s+-]{1,3}|,\s{0,2})5\s?g)?` +
+    String.raw`)|` +
+    String.raw`data\s{1,2}5\s?g|` +
+    String.raw`5\s?g\s{1,2}(?:data\s{1,2}(?:e-?sim|sim)|(?:e-?sim|sim)\s{1,2}(?:card|data|${PROMO_SIM_CARRIER_SRC}|${PROMO_SIM_DATA_ALLOWANCE_SRC}))` +
+    String.raw`)(?![\p{L}\d])[^[\]()【】]{0,120}[)\]】]$`,
+  'iu'
+);
 
 function isPromoSimBracket(bracket: string): boolean {
   if (PROMO_TELECOM_PLAN_IN_BRACKET_RE.test(bracket)) return true;
@@ -716,8 +741,18 @@ function isPromoSimBracket(bracket: string): boolean {
   return STANDALONE_PROMO_SIM_BRACKET_RE.test(bracket);
 }
 
-const SIM_5G_PHRASE_RE =
-  /(?<![\p{L}\d])(?:e-?sim|sim)(?:\s{1,2}(?:data|4g\/5g|5g\/4g|4g|vật\s{0,2}lý|vat\s{0,2}ly))?\s{0,2}5\s?g(?![\p{L}\d])/giu;
+function withoutGiftSizes(title: string): string {
+  const blank = (whole: string): string => ' '.repeat(whole.length);
+  return blankLeadingPromoSimPrefix(title)
+    .replace(PROMO_SIM_BRACKET_RE, bracket => (isPromoSimBracket(bracket) ? blank(bracket) : bracket))
+    .replace(GIFT_ITEM_THEN_SIZE_RE, blank)
+    .replace(GIFT_SIZE_THEN_ITEM_RE, blank);
+}
+
+const SIM_5G_PHRASE_RE = new RegExp(
+  String.raw`(?<![\p{L}\d])(?:${PROMO_SIM_CARRIER_SRC}\s{1,2})?(?:e-?sim|sim)(?:(?:\s{1,2}(?:vật\s{0,2}lý|vat\s{0,2}ly|4g))?(?:\s{1,2}${PROMO_SIM_OFFER_TOKEN_SRC}){1,5}\s{1,2}|\s{0,2})5\s?g(?![\p{L}\d])`,
+  'giu'
+);
 const TRAILING_GIFT_SIM_TRIGGER_RE =
   /(?<![\p{L}\d])(?:tang|tặng|kem|kèm|uu\s{0,2}dai|ưu\s{0,2}đãi|khuyến\s{0,2}mãi|khuyen\s{0,2}mai|km)\s{1,3}(?:[^\s|()[\]]{1,24}\s{1,3}){0,4}?(?:sim|e-?sim|data|goi|gói)\b/iu;
 
@@ -1117,12 +1152,14 @@ export function isAccessoryTitle(
   }
   const t =
     typeof title === 'string'
-      ? normalizeAirpods4Spelling(foldLookalikes(title).normalize('NFC'))
+      ? stripLeadingPromoSimPrefix(
+          normalizeAirpods4Spelling(foldLookalikes(title).normalize('NFC'))
+        )
       : '';
   // What the title sells, not a gift it opens with: "Ốp lưng tặng kèm khi mua iPhone 16 Pro
   // Max" sells the iPhone (DOS/Rate#1407).
-  const ownPart = ownProductPart(t);
-  const opening = openingWords(ownPart);
+  const ownPart = stripLeadingPromoSimPrefix(ownProductPart(t));
+  const opening = stripLeadingPromoSimPrefix(openingWords(ownPart));
   if (categorySlug === 'monitors') {
     if (
       /(?<![\p{L}\d])(?:giá[\s-]{0,2}treo[\s-]{0,2}màn[\s-]{0,2}hình|gia[\s-]{0,2}treo[\s-]{0,2}man[\s-]{0,2}hinh|tay[\s-]{0,2}(?:đỡ|do|nâng|nang)[\s-]{0,2}(?:màn[\s-]{0,2}hình|man[\s-]{0,2}hinh)|arm[\s-]{0,2}(?:màn[\s-]{0,2}hình|man[\s-]{0,2}hinh)|chân[\s-]{0,2}đế[\s-]{0,2}rời|chan[\s-]{0,2}de[\s-]{0,2}roi|dán[\s-]{0,2}màn[\s-]{0,2}hình|dan[\s-]{0,2}man[\s-]{0,2}hinh|kính[\s-]{0,2}cường[\s-]{0,2}lực|kinh[\s-]{0,2}cuong[\s-]{0,2}luc|miếng[\s-]{0,2}dán[\s-]{0,2}(?:màn[\s-]{0,2}hình|man[\s-]{0,2}hinh)|mieng[\s-]{0,2}dan[\s-]{0,2}man[\s-]{0,2}hinh|đèn[\s-]{0,2}treo[\s-]{0,2}màn[\s-]{0,2}hình|den[\s-]{0,2}treo[\s-]{0,2}man[\s-]{0,2}hinh|monitor[\s-]{0,2}(?:arm|mount|stand|light[\s-]{0,2}bar|riser|hood|protector)|screen[\s-]{0,2}protectors?)(?![\p{L}\d])/iu.test(
@@ -1760,13 +1797,13 @@ export function isAirpods4AncTitle(text: string): boolean {
   }
   const withoutComparisons = own
     .replace(AIRPODS_4_BRACKETED_COMPARISON_RE, ' ')
+    .replace(AIRPODS_4_CALL_NOISE_ONLY_RE, ' ')
     .replace(AIRPODS_4_VN_ANC_SYNONYM_RE, 'chống ồn chủ động')
     .replace(AIRPODS_4_INLINE_COMPARISON_RE, ' ');
   if (/\bmxp63(?:[a-z]{1,2}(?:\/a)?)?\b/i.test(withoutComparisons)) return false;
   if (/\bmxp93(?:[a-z]{1,2}(?:\/a)?)?\b/i.test(withoutComparisons)) return true;
-  const withoutCallNoise = withoutComparisons.replace(AIRPODS_4_CALL_NOISE_ONLY_RE, ' ');
   return (
-    AIRPODS_4_ANC_RE.test(withoutCallNoise) && !AIRPODS_4_ANC_NEGATED_RE.test(withoutCallNoise)
+    AIRPODS_4_ANC_RE.test(withoutComparisons) && !AIRPODS_4_ANC_NEGATED_RE.test(withoutComparisons)
   );
 }
 
