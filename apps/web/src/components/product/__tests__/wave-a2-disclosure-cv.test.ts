@@ -549,6 +549,106 @@ describe('Wave A2 modern disclosures, until-found search & content-visibility (D
     );
     cleanupResponsive();
     assert.equal(disconnected, true);
+
+    // Partially clipped specification groups (including when the very first
+    // group crosses 460px) must preserve visible rows while stamping clipped
+    // descendant rows below the cutoff so Find-in-Page fires beforematch.
+    const specsPanel = createFakeElement('DIV', {
+      top: 100,
+      height: FADE_DEFAULT_CUTOFF_PX,
+    });
+    const specsTable = createFakeElement('DIV', { top: 100, height: 920 });
+    specsPanel.children.push(specsTable);
+
+    // First group straddles 460px (starts at 0px, extends to 560px).
+    const firstStraddlingGroup = createFakeElement('DIV', {
+      top: 100,
+      height: 560,
+    });
+    const firstHeading = createFakeElement('H3', { top: 100, height: 32 });
+    const firstDl = createFakeElement('DL', { top: 132, height: 528 });
+    const visibleRowA = createFakeElement('DIV', { top: 132, height: 280 });
+    const straddlingRow = createFakeElement('DIV', { top: 412, height: 168 });
+    const straddlingDt = createFakeElement('DT', { top: 412, height: 140 });
+    const clippedMobileDd = createFakeElement('DD', {
+      top: 100 + FADE_DEFAULT_CUTOFF_PX,
+      height: 20,
+    });
+    straddlingRow.children.push(straddlingDt, clippedMobileDd);
+    const clippedGroup0Row = createFakeElement('DIV', {
+      top: 100 + FADE_DEFAULT_CUTOFF_PX + 20,
+      height: 80,
+    });
+    firstDl.children.push(visibleRowA, straddlingRow, clippedGroup0Row);
+    firstStraddlingGroup.children.push(firstHeading, firstDl);
+
+    // Second group is completely below 460px and should be stamped whole.
+    const trailingGroup = createFakeElement('DIV', {
+      top: 100 + 570,
+      height: 240,
+    });
+    const trailingDl = createFakeElement('DL', {
+      top: 100 + 600,
+      height: 210,
+    });
+    const trailingRow = createFakeElement('DIV', {
+      top: 100 + 600,
+      height: 60,
+    });
+    trailingDl.children.push(trailingRow);
+    trailingGroup.children.push(trailingDl);
+
+    specsTable.children.push(firstStraddlingGroup, trailingGroup);
+
+    let specsExpanded = false;
+    const cleanupSpecs = bindUntilFoundCollapsible(
+      specsPanel as unknown as HTMLElement,
+      {
+        mode: 'fade',
+        fadeSize: 'default',
+        collapsible: true,
+        open: false,
+        onExpand: () => {
+          specsExpanded = true;
+        },
+      }
+    );
+
+    // Visible preview ancestors and visible rows remain unstamped.
+    assert.equal(firstStraddlingGroup.getAttribute('hidden'), null);
+    assert.equal(firstHeading.getAttribute('hidden'), null);
+    assert.equal(firstDl.getAttribute('hidden'), null);
+    assert.equal(visibleRowA.getAttribute('hidden'), null);
+    assert.equal(straddlingRow.getAttribute('hidden'), null);
+    assert.equal(straddlingDt.getAttribute('hidden'), null);
+
+    // Clipped descendants inside the partially visible first group ARE stamped.
+    assert.equal(
+      clippedMobileDd.getAttribute('hidden'),
+      'until-found',
+      'clipped mobile <dd> inside a straddling specification row must gain hidden="until-found"'
+    );
+    assert.equal(
+      clippedGroup0Row.getAttribute('hidden'),
+      'until-found',
+      'clipped specification row inside a partially visible first group must gain hidden="until-found"'
+    );
+
+    // Completely clipped trailing group is stamped as a whole unit.
+    assert.equal(trailingGroup.getAttribute('hidden'), 'until-found');
+    assert.equal(
+      trailingRow.getAttribute('hidden'),
+      null,
+      'children inside an already-stamped group must not receive redundant stamps'
+    );
+
+    // Finding text inside the clipped row of the partially visible group expands the disclosure.
+    clippedGroup0Row.dispatch('beforematch');
+    assert.equal(specsExpanded, true);
+    assert.equal(clippedMobileDd.getAttribute('hidden'), null);
+    assert.equal(clippedGroup0Row.getAttribute('hidden'), null);
+    assert.equal(trailingGroup.getAttribute('hidden'), null);
+    cleanupSpecs();
   });
 
   it('handles mode="panel", open=true residual cleanup, and hostile DOM environments safely', () => {

@@ -80,6 +80,24 @@ function clearUntilFoundOnElement(el: Element | null | undefined): void {
   }
 }
 
+const MAX_FADE_TRAVERSAL_DEPTH = 5;
+
+function clearResidualTreeFallback(container: Element, depth: number): void {
+  if (depth > MAX_FADE_TRAVERSAL_DEPTH + 1) return;
+  try {
+    const direct = container.children;
+    if (!direct) return;
+    for (let i = 0; i < direct.length; i += 1) {
+      const child = direct[i];
+      if (!child) continue;
+      clearUntilFoundOnElement(child);
+      clearResidualTreeFallback(child, depth + 1);
+    }
+  } catch {
+    // Ignore child traversal errors.
+  }
+}
+
 function clearResidualUntilFound(panelEl: HTMLElement): void {
   clearUntilFoundOnElement(panelEl);
   try {
@@ -91,24 +109,9 @@ function clearResidualUntilFound(panelEl: HTMLElement): void {
       return;
     }
   } catch {
-    // Fall back to direct child traversal below.
+    // Fall back to bounded recursive child traversal below.
   }
-  try {
-    const direct = panelEl.children;
-    if (!direct) return;
-    for (let i = 0; i < direct.length; i += 1) {
-      const child = direct[i];
-      clearUntilFoundOnElement(child);
-      const nested = child?.children;
-      if (nested) {
-        for (let j = 0; j < nested.length; j += 1) {
-          clearUntilFoundOnElement(nested[j]);
-        }
-      }
-    }
-  } catch {
-    // Ignore child traversal errors.
-  }
+  clearResidualTreeFallback(panelEl, 0);
 }
 
 /**
@@ -191,17 +194,11 @@ export function bindUntilFoundCollapsible(
     }
 
     // mode === 'fade': keep items visible inside the preview window untouched
-    // and mark items clipped completely below the fade cutoff as until-found.
+    // and mark elements clipped completely below the fade cutoff (including
+    // clipped rows inside partially visible specification groups) as until-found.
     try {
       const direct = panelEl.children;
       if (!direct || direct.length === 0) return;
-      const firstChild = direct[0];
-      const items =
-        direct.length === 1 &&
-        firstChild?.children &&
-        firstChild.children.length > 1
-          ? firstChild.children
-          : direct;
       if (typeof panelEl.getBoundingClientRect !== 'function') return;
       const panelRect = panelEl.getBoundingClientRect();
       if (
@@ -219,18 +216,39 @@ export function bindUntilFoundCollapsible(
         options.fadeSize === 'compact'
           ? FADE_COMPACT_CUTOFF_PX
           : FADE_DEFAULT_CUTOFF_PX;
-      for (let i = 1; i < items.length; i += 1) {
-        const item = items[i];
-        if (!item || typeof item.getBoundingClientRect !== 'function') continue;
-        const itemRect = item.getBoundingClientRect();
-        if (
-          itemRect &&
-          Number.isFinite(itemRect.top) &&
-          itemRect.top - panelRect.top >= cutoffPx - 0.5
-        ) {
-          stampNode(item);
+      const cutoffBottom = panelRect.top + cutoffPx - 0.5;
+      const minStampTop = panelRect.top + 0.5;
+
+      const stampFadeClippedChildren = (
+        container: Element,
+        depth: number
+      ): void => {
+        if (depth > MAX_FADE_TRAVERSAL_DEPTH) return;
+        const children = container.children;
+        if (!children || children.length === 0) return;
+        for (let i = 0; i < children.length; i += 1) {
+          const child = children[i];
+          if (!child || typeof child.getBoundingClientRect !== 'function') {
+            continue;
+          }
+          const childRect = child.getBoundingClientRect();
+          if (!childRect || !Number.isFinite(childRect.top)) continue;
+          if (childRect.top >= cutoffBottom && childRect.top > minStampTop) {
+            stampNode(child);
+            continue;
+          }
+          const childBottom = Number.isFinite(childRect.bottom)
+            ? childRect.bottom
+            : Number.isFinite(childRect.height)
+              ? childRect.top + childRect.height
+              : Number.POSITIVE_INFINITY;
+          if (childBottom > cutoffBottom) {
+            stampFadeClippedChildren(child, depth + 1);
+          }
         }
-      }
+      };
+
+      stampFadeClippedChildren(panelEl, 0);
     } catch {
       // Ignore layout measurement errors in non-standard environments.
     }
