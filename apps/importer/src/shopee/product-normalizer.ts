@@ -756,6 +756,9 @@ const SIM_5G_PHRASE_RE = new RegExp(
 const TRAILING_GIFT_SIM_TRIGGER_RE =
   /(?<![\p{L}\d])(?:tang|tặng|kem|kèm|uu\s{0,2}dai|ưu\s{0,2}đãi|khuyến\s{0,2}mãi|khuyen\s{0,2}mai|km)\s{1,3}(?:[^\s|()[\]]{1,24}\s{1,3}){0,4}?(?:sim|e-?sim|data|goi|gói)\b/iu;
 
+const DUAL_SIM_PLUS_ESIM_SPEC_RE =
+  /(\bsim(?:\s{1,2}(?:vật\s{0,2}lý|vat\s{0,2}ly))?)\s?\+\s?(e-?sim\b(?!\s{1,2}5\s?g\b))/giu;
+
 /**
  * True when a listing title indicates 5G on the device itself rather than in a
  * bundled SIM/promo clause (`tặng sim 5G`, `tang sim 5G`, `[Sim 5G]`, `(Sim 5G)`,
@@ -763,7 +766,10 @@ const TRAILING_GIFT_SIM_TRIGGER_RE =
  * such as `(5G, 2 SIM)`, `(2 SIM, 5G)`, `(5G / 2 SIM)`, and `(Dual SIM, 5G)`.
  */
 export function hasOwnProduct5gToken(title: string): boolean {
-  const leadStripped = stripLeadingPromoSimPrefix(title.normalize('NFC'));
+  const leadStripped = stripLeadingPromoSimPrefix(title.normalize('NFC')).replace(
+    DUAL_SIM_PLUS_ESIM_SPEC_RE,
+    '$1 & $2'
+  );
   const own = stripLeadingPromoSimPrefix(ownProductPart(leadStripped).normalize('NFC'));
   const withoutPromoBrackets = stripLeadingPromoSimPrefix(
     own.replace(PROMO_SIM_BRACKET_RE, bracket => (isPromoSimBracket(bracket) ? ' ' : bracket))
