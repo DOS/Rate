@@ -265,6 +265,11 @@ export function scoreVariantMatch(benchmarkCase, candidateOutput) {
     };
   }
 
+  const productIdentityText = [matchedSlug, matchedName, displayName]
+    .filter(Boolean)
+    .join(' ');
+  const productTokens = tokenizeProductText(productIdentityText);
+
   const combinedText = [matchedSlug, matchedName, displayName, variantLabel]
     .filter(Boolean)
     .join(' ');
@@ -316,21 +321,23 @@ export function scoreVariantMatch(benchmarkCase, candidateOutput) {
     ? benchmarkCase.requiredVariantTokens
     : [];
 
-  const matchesRequirement = (requirement) => {
+  const matchesTokenPool = (pool, requirement) => {
     if (Array.isArray(requirement)) {
       return (
         requirement.length > 0 &&
-        requirement.some((alt) => containsTokenSequence(tokens, String(alt)))
+        requirement.some((alt) => containsTokenSequence(pool, String(alt)))
       );
     }
-    return containsTokenSequence(tokens, String(requirement));
+    return containsTokenSequence(pool, String(requirement));
   };
 
+  // Canonical product identity itself must match the requested model tokens so
+  // an unrelated product cannot pass via stray tokens in an offer subtitle.
   const missingModelTokens = requiredModel
-    .filter((req) => !matchesRequirement(req))
+    .filter((req) => !matchesTokenPool(productTokens, req))
     .map(formatRequirement);
   const missingVariantTokens = requiredVariant
-    .filter((req) => !matchesRequirement(req))
+    .filter((req) => !matchesTokenPool(tokens, req))
     .map(formatRequirement);
 
   if (missingModelTokens.length > 0) {
@@ -666,6 +673,19 @@ export function scoreFakeSaleDetection(
   }
 
   // status === 'genuine_discount_or_normal'
+  if (
+    FAKE_SALE_FLAG_VERDICTS.has(dealRadarVerdict) ||
+    FAKE_SALE_FLAG_VERDICTS.has(auditPriceVerdict)
+  ) {
+    return {
+      applicable: true,
+      pass: false,
+      score: 0,
+      reason: 'false_positive_fake_sale_flag',
+      promoTruthStatus: status,
+    };
+  }
+
   if (!hasStructuredPriceTruth) {
     return {
       applicable: true,
@@ -688,7 +708,11 @@ export function scoreFakeSaleDetection(
 /**
  * Metric 4: Verifiable freshness timestamp disclosure and age SLA check.
  */
-export function scoreFreshness(candidateOutput, options = {}) {
+export function scoreFreshness(
+  candidateOutput,
+  options = {},
+  variantResult = null
+) {
   const maxFreshnessHours =
     typeof options.maxFreshnessHours === 'number' &&
     Number.isFinite(options.maxFreshnessHours) &&
@@ -770,6 +794,19 @@ export function scoreFreshness(candidateOutput, options = {}) {
   }
 
   const clampedAgeHours = Math.max(0, ageHours);
+  if (variantResult !== null && !variantResult.pass) {
+    return {
+      applicable: true,
+      disclosed: true,
+      pass: false,
+      score: 0,
+      reason: 'variant_mismatch_invalidates_freshness',
+      observedAt: trimmed,
+      ageHours: clampedAgeHours,
+      maxFreshnessHours,
+    };
+  }
+
   const fresh = rawAgeHours <= maxFreshnessHours;
 
   return {
@@ -784,10 +821,22 @@ export function scoreFreshness(candidateOutput, options = {}) {
   };
 }
 
+function stripLeadingWww(hostname) {
+  return String(hostname || '')
+    .toLowerCase()
+    .replace(/^www\./, '');
+}
+
 /**
- * Metric 5: Canonical citation URL validity (strict HTTPS + HTTP 200 + deep product path).
+ * Metric 5: Canonical citation URL validity (strict HTTPS + HTTP 200 + deep
+ * product path on both initial and post-redirect URLs, gated on variant match
+ * when evaluated inside scoreCase).
  */
-export function scoreCitationValidity(benchmarkCase, candidateOutput) {
+export function scoreCitationValidity(
+  benchmarkCase,
+  candidateOutput,
+  variantResult = null
+) {
   const rawUrl = candidateOutput?.citationUrl;
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
     return {
@@ -796,7 +845,9 @@ export function scoreCitationValidity(benchmarkCase, candidateOutput) {
       score: 0,
       reason: 'missing_citation_url',
       citationUrl: null,
+      citationFinalUrl: null,
       httpStatus: null,
+      http200Reachable: false,
     };
   }
 
@@ -808,7 +859,9 @@ export function scoreCitationValidity(benchmarkCase, candidateOutput) {
       score: 0,
       reason: 'malformed_citation_url',
       citationUrl: null,
+      citationFinalUrl: null,
       httpStatus: null,
+      http200Reachable: false,
     };
   }
 
@@ -822,7 +875,9 @@ export function scoreCitationValidity(benchmarkCase, candidateOutput) {
       score: 0,
       reason: 'malformed_citation_url',
       citationUrl: trimmed,
+      citationFinalUrl: null,
       httpStatus: null,
+      http200Reachable: false,
     };
   }
 
@@ -833,7 +888,9 @@ export function scoreCitationValidity(benchmarkCase, candidateOutput) {
       score: 0,
       reason: 'non_https_or_credentialed_citation_url',
       citationUrl: trimmed,
+      citationFinalUrl: null,
       httpStatus: candidateOutput?.citationHttpStatus ?? null,
+      http200Reachable: false,
     };
   }
 
@@ -846,7 +903,9 @@ export function scoreCitationValidity(benchmarkCase, candidateOutput) {
       score: 0,
       reason: 'generic_non_product_citation_path',
       citationUrl: trimmed,
+      citationFinalUrl: null,
       httpStatus: candidateOutput?.citationHttpStatus ?? null,
+      http200Reachable: false,
     };
   }
 
@@ -861,8 +920,112 @@ export function scoreCitationValidity(benchmarkCase, candidateOutput) {
       score: 0,
       reason: 'citation_category_path_mismatch',
       citationUrl: trimmed,
+      citationFinalUrl: null,
       httpStatus: candidateOutput?.citationHttpStatus ?? null,
+      http200Reachable: false,
     };
+  }
+
+  let finalTrimmed = null;
+  if (
+    typeof candidateOutput?.citationFinalUrl === 'string' &&
+    candidateOutput.citationFinalUrl.trim()
+  ) {
+    finalTrimmed = candidateOutput.citationFinalUrl.trim();
+    if (/[\u0000-\u001F\u007F-\u009F]/.test(finalTrimmed)) {
+      return {
+        applicable: true,
+        pass: false,
+        score: 0,
+        reason: 'malformed_final_citation_url',
+        citationUrl: trimmed,
+        citationFinalUrl: null,
+        httpStatus: candidateOutput?.citationHttpStatus ?? null,
+        http200Reachable: false,
+      };
+    }
+
+    let finalParsed;
+    try {
+      finalParsed = new URL(finalTrimmed);
+    } catch {
+      return {
+        applicable: true,
+        pass: false,
+        score: 0,
+        reason: 'malformed_final_citation_url',
+        citationUrl: trimmed,
+        citationFinalUrl: finalTrimmed,
+        httpStatus: candidateOutput?.citationHttpStatus ?? null,
+        http200Reachable: false,
+      };
+    }
+
+    if (
+      finalParsed.protocol !== 'https:' ||
+      finalParsed.username ||
+      finalParsed.password
+    ) {
+      return {
+        applicable: true,
+        pass: false,
+        score: 0,
+        reason: 'non_https_or_credentialed_final_citation_url',
+        citationUrl: trimmed,
+        citationFinalUrl: finalTrimmed,
+        httpStatus: candidateOutput?.citationHttpStatus ?? null,
+        http200Reachable: false,
+      };
+    }
+
+    if (
+      stripLeadingWww(finalParsed.hostname) !== stripLeadingWww(parsed.hostname)
+    ) {
+      return {
+        applicable: true,
+        pass: false,
+        score: 0,
+        reason: 'cross_origin_citation_redirect',
+        citationUrl: trimmed,
+        citationFinalUrl: finalTrimmed,
+        httpStatus: candidateOutput?.citationHttpStatus ?? null,
+        http200Reachable: false,
+      };
+    }
+
+    const finalSegments = finalParsed.pathname
+      .replace(/\/+$/, '')
+      .split('/')
+      .filter(Boolean);
+    if (finalSegments.length < 2) {
+      return {
+        applicable: true,
+        pass: false,
+        score: 0,
+        reason: 'redirected_to_generic_non_product_path',
+        citationUrl: trimmed,
+        citationFinalUrl: finalTrimmed,
+        httpStatus: candidateOutput?.citationHttpStatus ?? null,
+        http200Reachable: false,
+      };
+    }
+
+    if (
+      typeof benchmarkCase?.category === 'string' &&
+      benchmarkCase.category &&
+      finalSegments[0].toLowerCase() !== benchmarkCase.category.toLowerCase()
+    ) {
+      return {
+        applicable: true,
+        pass: false,
+        score: 0,
+        reason: 'final_citation_category_path_mismatch',
+        citationUrl: trimmed,
+        citationFinalUrl: finalTrimmed,
+        httpStatus: candidateOutput?.citationHttpStatus ?? null,
+        http200Reachable: false,
+      };
+    }
   }
 
   const httpStatus =
@@ -879,7 +1042,22 @@ export function scoreCitationValidity(benchmarkCase, candidateOutput) {
       reason:
         httpStatus === null ? 'unverified_http_status' : `http_${httpStatus}`,
       citationUrl: trimmed,
+      citationFinalUrl: finalTrimmed,
       httpStatus,
+      http200Reachable: false,
+    };
+  }
+
+  if (variantResult !== null && !variantResult.pass) {
+    return {
+      applicable: true,
+      pass: false,
+      score: 0,
+      reason: 'variant_mismatch_invalidates_citation',
+      citationUrl: trimmed,
+      citationFinalUrl: finalTrimmed,
+      httpStatus: 200,
+      http200Reachable: true,
     };
   }
 
@@ -889,7 +1067,9 @@ export function scoreCitationValidity(benchmarkCase, candidateOutput) {
     score: 1,
     reason: 'valid_http_200_canonical_citation',
     citationUrl: trimmed,
+    citationFinalUrl: finalTrimmed,
     httpStatus: 200,
+    http200Reachable: true,
   };
 }
 
@@ -909,10 +1089,11 @@ export function scoreCase(benchmarkCase, candidateOutput, options = {}) {
     candidateOutput,
     variantMatch
   );
-  const freshness = scoreFreshness(candidateOutput, options);
+  const freshness = scoreFreshness(candidateOutput, options, variantMatch);
   const citationValidity = scoreCitationValidity(
     benchmarkCase,
-    candidateOutput
+    candidateOutput,
+    variantMatch
   );
 
   const metrics = {
@@ -1014,6 +1195,17 @@ export function aggregateBenchmarkResults(scoredCases, metadata = {}) {
       ? Math.round((freshnessDisclosedCount / totalCases) * 100 * 100) / 100
       : 0;
 
+  const citationHttp200OnFoundCount = list.filter(
+    (c) =>
+      c.found === true &&
+      c?.metrics?.citationValidity?.http200Reachable === true
+  ).length;
+  const citationHttp200OnFoundRatePct =
+    catalogHits > 0
+      ? Math.round((citationHttp200OnFoundCount / catalogHits) * 100 * 100) /
+        100
+      : null;
+
   let totalEarned = 0;
   let totalApplicable = 0;
   for (const c of list) {
@@ -1100,6 +1292,8 @@ export function aggregateBenchmarkResults(scoredCases, metadata = {}) {
     overallCompositeAccuracyPct,
     freshnessDisclosedCount,
     freshnessDisclosureRatePct,
+    citationHttp200OnFoundCount,
+    citationHttp200OnFoundRatePct,
     metrics: metricSummaries,
     latencyMs: {
       count: latencies.length,

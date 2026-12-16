@@ -406,13 +406,13 @@
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Metric 4 · Độ Tươi Giá &lt;= 24h</div>
-        <div class="kpi-value">16%</div>
-        <div class="kpi-sub">Theo offer sàn: 4 trên 25 (p50 45,4h). Theo cấp sản phẩm: <strong>12 trên 15 SKU &lt;= 24h</strong></div>
+        <div class="kpi-value">12%</div>
+        <div class="kpi-sub">Theo offer sàn có giá: 3 trên 25 (p50 45,4h). Theo cấp sản phẩm: <strong>12 trên 15 SKU &lt;= 24h</strong></div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">Metric 5 · Citation HTTP 200</div>
-        <div class="kpi-value">60%</div>
-        <div class="kpi-sub">15 trên 25 toàn bộ mẫu (<strong>100% HTTP 200</strong> trên cả 15 URL sản phẩm Rate trả về)</div>
+        <div class="kpi-label">Metric 5 · Citation Chuẩn Biến Thể</div>
+        <div class="kpi-value">48%</div>
+        <div class="kpi-sub">12 trên 25 chuẩn SKU (<strong>100% HTTP 200</strong> trên cả 15 URL sản phẩm Rate trả về)</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Độ Trễ JSON-RPC End-to-End</div>
@@ -423,17 +423,17 @@
 
     <div class="two-col">
       <div class="panel">
-        <h3 style="color: #4ade80;">Điểm Mạnh Đã Kiểm Chứng Live Của Rate MCP</h3>
+        <h3 style="color: #4ade80;">Điểm Mạnh Đã Kiểm Chứng Live Của Rate MCP (Đợt Pilot 2026-12-16)</h3>
         <ul>
           <li><strong>Chính xác tuyệt đối khi đối chiếu cùng cửa hàng (100%):</strong> Trên cả 6 SKU khớp biến thể mà <code>offers[]</code> của Rate chứa đúng chuỗi bán lẻ trong Ground Truth (CellphoneS, Di Động Việt), giá Rate ghi nhận khớp 100% trong biên <code>0,00% - 0,49%</code>.</li>
-          <li><strong> Lợi thế giá sàn 22 sàn bán lẻ có thật ngoài đời:</strong> Trong 8 SKU mà Rate báo giá thấp hơn chuỗi lớn trên 2% (như ShopDunk <code>19.990.000 ₫</code> cho iPhone 15 128GB, Phong Vũ <code>4.490.000 ₫</code> cho Sony WF-1000XM5, Clickbuy <code>24.790.000 ₫</code> cho Galaxy S25 Ultra, Di Động Việt <code>11.690.000 ₫</code> cho iPad A16), kiểm tra HTTP trực tiếp vào <code>offer_url</code> xác nhận <strong>5 trên 6 link có JSON-LD đang còn hàng live đúng giá Rate báo</strong> (tiết kiệm 700.000 ₫ - 2.000.000 ₫ cho người mua).</li>
-          <li><strong>100% Citation sống &amp; Chống Sale Ảo hiệu quả:</strong> 15 trên 15 link <code>canonical_citation_url</code> trả HTTP 200 sạch; <code>audit_listing_url</code> bắt trúng <code>inflated_fake_sale</code> trên các trang niêm yết giá gạch ngang thổi phồng 31% - 72% (Galaxy S25 Ultra, Sony WF-1000XM5, Galaxy Buds 3 Pro).</li>
+          <li><strong>Lợi thế giá sàn 22 sàn bán lẻ có thật ngoài đời:</strong> Trong 8 SKU mà Rate báo giá thấp hơn chuỗi lớn trên 2% (như ShopDunk <code>19.990.000 ₫</code> cho iPhone 15 128GB, Phong Vũ <code>4.490.000 ₫</code> cho Sony WF-1000XM5, Clickbuy <code>24.790.000 ₫</code> cho Galaxy S25 Ultra, Di Động Việt <code>11.690.000 ₫</code> cho iPad A16), kiểm tra HTTP trực tiếp vào <code>offer_url</code> xác nhận <strong>5 trên 6 link có JSON-LD đang còn hàng live đúng giá Rate báo</strong> (tiết kiệm 700.000 ₫ - 2.000.000 ₫ cho người mua).</li>
+          <li><strong>100% Citation sống &amp; Chống Sale Ảo hiệu quả:</strong> 15 trên 15 link <code>canonical_citation_url</code> trả HTTP 200 sạch (12 trên 25 đạt chuẩn khớp đúng biến thể); dữ liệu <code>price_truth</code> và chẩn đoán phụ trợ <code>audit_listing_url</code> bắt trúng giá gạch ngang thổi phồng 31% - 72% (Galaxy S25 Ultra, Galaxy S24 Ultra, Sony WF-1000XM5, Galaxy Buds 3 Pro).</li>
         </ul>
       </div>
       <div class="panel">
-        <h3 style="color: #f87171;">Lỗ Hổng Thực Tế Phát Hiện Trước Khi Công Bố Ra Ngoài</h3>
+        <h3 style="color: #f87171;">Lỗ Hổng Thực Tế Phát Hiện Trước Khi Công Bố Ra Ngoài (Đợt Pilot 2026-12-16)</h3>
         <ul>
-          <li><strong>Lỗi tách từ khoảng trắng trong <code>search_verified_catalog</code>:</strong> DB của Rate <strong>ĐÃ CÓ</strong> <code>samsung-galaxy-buds3-pro</code> và <code>samsung-galaxy-watch8-32gb</code> (chứng minh qua việc <code>audit_listing_url</code> khớp đúng URL CellphoneS của 2 mẫu này), nhưng query tự nhiên có dấu cách <code>"Samsung Galaxy Buds 3 Pro"</code> và <code>"Samsung Galaxy Watch 8 44mm"</code> trả về <strong>0 kết quả</strong>!</li>
+          <li><strong>Lỗi tách từ khoảng trắng trong <code>search_verified_catalog</code>:</strong> DB của Rate <strong>ĐÃ CÓ</strong> <code>samsung-galaxy-buds3-pro</code> và <code>samsung-galaxy-watch8-32gb</code> (chứng minh qua việc chẩn đoán <code>audit_listing_url</code> khớp đúng URL CellphoneS của 2 mẫu này), nhưng query tự nhiên có dấu cách <code>"Samsung Galaxy Buds 3 Pro"</code> và <code>"Samsung Galaxy Watch 8 44mm"</code> trả về <strong>0 kết quả</strong>!</li>
           <li><strong>Query kèm thông số RAM/WiFi làm hụt recall trực tiếp:</strong> 7 trên 15 SKU tìm thấy (MacBook Air M4/M5, iPad A16, iPad Air M4...) bị trả 0 kết quả ở lần search đầu khi người dùng gõ kèm <code>"16GB"</code> hoặc <code>"WiFi"</code>, buộc probe phải fallback về query tên model.</li>
           <li><strong>Thiếu hụt danh mục Laptop Windows &amp; SKU phổ thông:</strong> 0 trên 3 mẫu Laptop Windows (ASUS Vivobook S14, Acer Aspire 7, Lenovo LOQ) có trong catalog; thiếu AirPods 4, AirPods 4 ANC, Redmi Note 14 128GB, Redmi Note 15 Pro 5G, Garmin Forerunner 165.</li>
           <li><strong>Độ trễ timestamp cấp offer sàn (p50 = 45,4h, p95 = 171,3h):</strong> Dù 12 trên 15 sản phẩm có hoạt động crawl mới trong 24h, offer rẻ nhất đứng đầu bảng (<code>nguyenkim</code>, <code>shopdunk</code>, <code>mediamart</code>) giữ <code>price_observed_at</code> cũ 6-7 ngày do <code>price_history</code> không ghi điểm mới khi giá không đổi hoặc chưa hạ bậc offer quá hạn.</li>
@@ -462,8 +462,8 @@
             <td class="num"><strong>48%</strong></td>
             <td class="num"><strong>8%</strong> <span class="sub-note">(+32% rẻ hơn sàn)</span></td>
             <td class="num"><strong>44%</strong></td>
-            <td class="num"><strong>16%</strong> <span class="sub-note">(48% cấp SP)</span></td>
-            <td class="num"><strong>60%</strong></td>
+            <td class="num"><strong>12%</strong> <span class="sub-note">(48% cấp SP)</span></td>
+            <td class="num"><strong>48%</strong> <span class="sub-note">(15/15 HTTP 200)</span></td>
           </tr>
           <tr>
             <td>Plain ChatGPT / Gemini / Claude / Perplexity (Không MCP)</td>
@@ -524,9 +524,9 @@
           <td class="num">2 trên 5 (40%)</td>
           <td class="num">0 trên 5 (0%)</td>
           <td class="num">1 trên 5 (20%)</td>
-          <td class="num">1 trên 5 (20%)</td>
+          <td class="num">0 trên 5 (0%)</td>
           <td class="num">2 trên 5 (40%)</td>
-          <td class="num"><strong>24%</strong></td>
+          <td class="num"><strong>20%</strong></td>
         </tr>
 
         <tr>
@@ -537,8 +537,8 @@
           <td class="num">0 trên 4 (0%)</td>
           <td class="num">2 trên 4 (50%)</td>
           <td class="num">1 trên 4 (25%)</td>
-          <td class="num">4 trên 4 (100%)</td>
-          <td class="num"><strong>45%</strong></td>
+          <td class="num">2 trên 4 (50%)</td>
+          <td class="num"><strong>35%</strong></td>
         </tr>
 
         <tr>
@@ -561,8 +561,8 @@
           <td class="num">0 trên 3 (0%)</td>
           <td class="num">0 trên 3 (0%)</td>
           <td class="num">0 trên 3 (0%)</td>
-          <td class="num">1 trên 3 (33,33%)</td>
-          <td class="num"><strong>6,67%</strong></td>
+          <td class="num">0 trên 3 (0%)</td>
+          <td class="num"><strong>0%</strong></td>
         </tr>
         </tbody>
       </table>
@@ -826,8 +826,7 @@
           <td class="num"><span class="muted">n/a</span></td>
           <td><span class="badge badge-fail">0 offer còn hàng</span></td>
           <td><span class="badge badge-fail">TRƯỢT</span></td>
-          <td class="num"><div>Offer: <strong>3,4h</strong> <span class="dot-ok">●</span></div>
-           <div class="sub-note">SP: 3,4h</div></td>
+          <td class="num"><span class="muted">n/a</span></td>
           <td><span class="badge badge-ok">HTTP 200</span></td>
           <td class="num">409 ms</td>
         </tr>
@@ -994,7 +993,7 @@
           <td><span class="badge badge-fail">TRƯỢT</span></td>
           <td class="num"><div>Offer: <strong>45,3h</strong> <span class="dot-warn">●</span></div>
            <div class="sub-note">SP: 33,4h</div></td>
-          <td><span class="badge badge-ok">HTTP 200</span></td>
+          <td><span class="badge badge-warn">HTTP 200 (lệch SKU)</span></td>
           <td class="num">588 ms</td>
         </tr>
 
@@ -1019,7 +1018,7 @@
           <td><span class="badge badge-fail">TRƯỢT</span></td>
           <td class="num"><div>Offer: <strong>45,4h</strong> <span class="dot-warn">●</span></div>
            <div class="sub-note">SP: 45,4h</div></td>
-          <td><span class="badge badge-ok">HTTP 200</span></td>
+          <td><span class="badge badge-warn">HTTP 200 (lệch SKU)</span></td>
           <td class="num">395 ms</td>
         </tr>
 
@@ -1135,7 +1134,7 @@
           <td><span class="badge badge-fail">TRƯỢT</span></td>
           <td class="num"><div>Offer: <strong>111,4h</strong> <span class="dot-warn">●</span></div>
            <div class="sub-note">SP: 3,4h</div></td>
-          <td><span class="badge badge-ok">HTTP 200</span></td>
+          <td><span class="badge badge-warn">HTTP 200 (lệch SKU)</span></td>
           <td class="num">564 ms</td>
         </tr>
 

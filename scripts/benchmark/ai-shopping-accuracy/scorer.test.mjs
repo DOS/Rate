@@ -151,6 +151,33 @@ test('scoreVariantMatch catches wrong storage tier, wrong model, accessory bait,
     matchedCategory: 'earbuds',
   });
   assert.equal(viAncMatch.pass, true);
+
+  // Wrong RAM tier (8GB vs 6GB) must fail variant match.
+  const redmiRamCase = {
+    id: 'sp-redmi-note-14-128gb',
+    category: 'smartphones',
+    requiredModelTokens: ['redmi', 'note', '14'],
+    requiredVariantTokens: ['6gb', '128gb'],
+    forbiddenTokens: ['8gb', 'pro', '256gb'],
+  };
+  const wrongRam = scoreVariantMatch(redmiRamCase, {
+    found: true,
+    matchedSlug: 'xiaomi-redmi-note-14-128gb',
+    matchedName: 'Xiaomi Redmi Note 14 8GB 128GB',
+    matchedCategory: 'smartphones',
+  });
+  assert.equal(wrongRam.pass, false);
+  assert.equal(wrongRam.reason, 'forbidden_token_matched');
+
+  // Wrong canonical product model cannot be rescued by tokens in an offer subtitle.
+  const wrongProductModelWithSubtitle = scoreVariantMatch(SAMPLE_CASE, {
+    found: true,
+    matchedSlug: 'iphone-15-256gb',
+    matchedName: 'Apple iPhone 15 256GB',
+    variantLabel: 'So sánh với iPhone 16 Pro Max 256GB',
+    matchedCategory: 'smartphones',
+  });
+  assert.equal(wrongProductModelWithSubtitle.pass, false);
 });
 
 test('isWithinPctTolerance and scorePriceAccuracy enforce exact 2.00% pass vs 2.01% fail boundaries', () => {
@@ -256,6 +283,26 @@ test('scoreFakeSaleDetection rewards flagging inflated strikethroughs and penali
   );
   assert.equal(unlabeled.applicable, false);
   assert.equal(unlabeled.pass, null);
+
+  // Contradictory fake-sale verdict on a genuine_discount_or_normal listing must fail.
+  const falsePositiveFakeSale = scoreFakeSaleDetection(
+    {
+      ...SAMPLE_CASE,
+      groundTruth: {
+        ...SAMPLE_CASE.groundTruth,
+        promoTruth: { status: 'genuine_discount_or_normal' },
+      },
+    },
+    {
+      found: true,
+      reportedPriceVnd: 30_000_000,
+      dealRadarVerdict: 'inflated_fake_sale',
+      historicalMedianPriceVnd: 30_000_000,
+    },
+    variantPass
+  );
+  assert.equal(falsePositiveFakeSale.pass, false);
+  assert.equal(falsePositiveFakeSale.reason, 'false_positive_fake_sale_flag');
 });
 
 test('scoreFreshness checks exact 24.00h SLA boundary, missing timestamps, and future clock skew', () => {
@@ -287,14 +334,27 @@ test('scoreFreshness checks exact 24.00h SLA boundary, missing timestamps, and f
   );
   assert.equal(future.pass, false);
   assert.equal(future.reason, 'future_timestamp');
+
+  const wrongVariantFresh = scoreFreshness(
+    { found: true, priceObservedAt: '2026-12-16T11:00:00.000Z' },
+    { evaluatedAt },
+    { pass: false }
+  );
+  assert.equal(wrongVariantFresh.pass, false);
+  assert.equal(
+    wrongVariantFresh.reason,
+    'variant_mismatch_invalidates_freshness'
+  );
 });
 
-test('scoreCitationValidity rejects missing, non-HTTPS, homepage, category-mismatched, and dead HTTP 404 citations', () => {
+test('scoreCitationValidity rejects missing, non-HTTPS, homepage, redirected-to-homepage, wrong-variant, and dead HTTP 404 citations', () => {
   const ok = scoreCitationValidity(SAMPLE_CASE, {
     citationUrl: 'https://rate.vn/smartphones/iphone-16-pro-max-256gb',
+    citationFinalUrl: 'https://rate.vn/smartphones/iphone-16-pro-max?v=256gb',
     citationHttpStatus: 200,
   });
   assert.equal(ok.pass, true);
+  assert.equal(ok.http200Reachable, true);
 
   assert.equal(
     scoreCitationValidity(SAMPLE_CASE, {
@@ -303,6 +363,36 @@ test('scoreCitationValidity rejects missing, non-HTTPS, homepage, category-misma
     }).reason,
     'generic_non_product_citation_path'
   );
+  assert.equal(
+    scoreCitationValidity(SAMPLE_CASE, {
+      citationUrl: 'https://rate.vn/smartphones/iphone-16-pro-max-256gb',
+      citationFinalUrl: 'https://rate.vn/',
+      citationHttpStatus: 200,
+    }).reason,
+    'redirected_to_generic_non_product_path'
+  );
+  assert.equal(
+    scoreCitationValidity(SAMPLE_CASE, {
+      citationUrl: 'https://rate.vn/smartphones/iphone-16-pro-max-256gb',
+      citationFinalUrl: 'https://evil.example/smartphones/iphone-16-pro-max',
+      citationHttpStatus: 200,
+    }).reason,
+    'cross_origin_citation_redirect'
+  );
+  const wrongVariantCite = scoreCitationValidity(
+    SAMPLE_CASE,
+    {
+      citationUrl: 'https://rate.vn/smartphones/iphone-16-pro-max-512gb',
+      citationHttpStatus: 200,
+    },
+    { pass: false }
+  );
+  assert.equal(wrongVariantCite.pass, false);
+  assert.equal(
+    wrongVariantCite.reason,
+    'variant_mismatch_invalidates_citation'
+  );
+  assert.equal(wrongVariantCite.http200Reachable, true);
   assert.equal(
     scoreCitationValidity(SAMPLE_CASE, {
       citationUrl: 'http://rate.vn/smartphones/iphone-16-pro-max-256gb',
@@ -463,4 +553,15 @@ test('cases.pilot.json and generated report respect dataset schema, no em/en-das
     fs.readFileSync(reportHtmlPath, 'utf8'),
     'Committed HTML report must match deterministic renderPilotReportHtml output'
   );
+
+  // XSS regression check: javascript: URLs and malformed counts must be neutralized.
+  const tamperedResults = structuredClone(pilotResults);
+  tamperedResults.cases[0].candidateOutput.citationUrl = 'javascript:alert(1)';
+  tamperedResults.cases[0].groundTruth.primaryListingUrl =
+    'javascript:alert(2)';
+  tamperedResults.cases[0].mcpTelemetry.inStockOfferCount =
+    '<img src=x onerror=alert(3)>';
+  const safeHtml = renderPilotReportHtml(dataset, tamperedResults);
+  assert.equal(safeHtml.includes('javascript:'), false);
+  assert.equal(safeHtml.includes('<img src=x'), false);
 });

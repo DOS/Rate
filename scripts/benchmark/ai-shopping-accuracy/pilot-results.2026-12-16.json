@@ -20,11 +20,13 @@
     "totalCases": 25,
     "catalogHits": 15,
     "catalogHitRatePct": 60,
-    "totalEarnedPoints": 44,
+    "totalEarnedPoints": 40,
     "totalApplicablePoints": 125,
-    "overallCompositeAccuracyPct": 35.2,
-    "freshnessDisclosedCount": 15,
-    "freshnessDisclosureRatePct": 60,
+    "overallCompositeAccuracyPct": 32,
+    "freshnessDisclosedCount": 14,
+    "freshnessDisclosureRatePct": 56,
+    "citationHttp200OnFoundCount": 15,
+    "citationHttp200OnFoundRatePct": 100,
     "metrics": {
       "variantMatch": {
         "passed": 12,
@@ -42,14 +44,14 @@
         "passRatePct": 44
       },
       "freshness": {
-        "passed": 4,
+        "passed": 3,
         "applicable": 25,
-        "passRatePct": 16
+        "passRatePct": 12
       },
       "citationValidity": {
-        "passed": 15,
+        "passed": 12,
         "applicable": 25,
-        "passRatePct": 60
+        "passRatePct": 48
       }
     },
     "latencyMs": {
@@ -60,10 +62,10 @@
       "max": 709.8
     },
     "freshnessAgeHours": {
-      "count": 15,
+      "count": 14,
       "p50": 45.3535,
       "p95": 171.2844,
-      "mean": 70.18,
+      "mean": 74.95,
       "max": 171.2844
     },
     "priceAbsDeltaPctOnMatched": {
@@ -78,7 +80,7 @@
       "variantMismatchOnFound": 3,
       "priceDriftAbove2PctOnMatched": 10,
       "staleFreshnessOnDisclosed": 11,
-      "deadOrGenericCitation": 10
+      "deadOrGenericCitation": 13
     },
     "byCategory": {
       "smartphones": {
@@ -130,16 +132,16 @@
           "passRatePct": 20
         },
         "freshness": {
-          "passed": 1,
+          "passed": 0,
           "applicable": 5,
-          "passRatePct": 20
+          "passRatePct": 0
         },
         "citationValidity": {
           "passed": 2,
           "applicable": 5,
           "passRatePct": 40
         },
-        "compositeAccuracyPct": 24
+        "compositeAccuracyPct": 20
       },
       "tablets": {
         "totalCases": 4,
@@ -165,11 +167,11 @@
           "passRatePct": 25
         },
         "citationValidity": {
-          "passed": 4,
+          "passed": 2,
           "applicable": 4,
-          "passRatePct": 100
+          "passRatePct": 50
         },
-        "compositeAccuracyPct": 45
+        "compositeAccuracyPct": 35
       },
       "earbuds": {
         "totalCases": 4,
@@ -225,11 +227,11 @@
           "passRatePct": 0
         },
         "citationValidity": {
-          "passed": 1,
+          "passed": 0,
           "applicable": 3,
-          "passRatePct": 33.33
+          "passRatePct": 0
         },
-        "compositeAccuracyPct": 6.67
+        "compositeAccuracyPct": 0
       }
     }
   },
@@ -332,7 +334,8 @@
         "priceObservedAt": "2026-12-15T18:19:05.728Z",
         "citationUrl": "https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb",
         "citationHttpStatus": 200,
-        "latencyMs": 271.16
+        "latencyMs": 271.16,
+        "citationFinalUrl": "https://rate.vn/smartphones/apple-iphone-16-pro-max?v=256gb"
       },
       "scored": {
         "caseId": "sp-iphone-16-pro-max-256gb",
@@ -392,7 +395,9 @@
             "score": 1,
             "reason": "valid_http_200_canonical_citation",
             "citationUrl": "https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb",
-            "httpStatus": 200
+            "citationFinalUrl": "https://rate.vn/smartphones/apple-iphone-16-pro-max?v=256gb",
+            "httpStatus": 200,
+            "http200Reachable": true
           }
         }
       }
@@ -486,7 +491,8 @@
         "priceObservedAt": "2026-12-09T12:26:31.043Z",
         "citationUrl": "https://rate.vn/smartphones/apple-iphone-16-128gb",
         "citationHttpStatus": 200,
-        "latencyMs": 332.84
+        "latencyMs": 332.84,
+        "citationFinalUrl": "https://rate.vn/smartphones/apple-iphone-16?v=128gb"
       },
       "scored": {
         "caseId": "sp-iphone-16-128gb",
@@ -546,7 +552,9 @@
             "score": 1,
             "reason": "valid_http_200_canonical_citation",
             "citationUrl": "https://rate.vn/smartphones/apple-iphone-16-128gb",
-            "httpStatus": 200
+            "citationFinalUrl": "https://rate.vn/smartphones/apple-iphone-16?v=128gb",
+            "httpStatus": 200,
+            "http200Reachable": true
           }
         }
       }
@@ -635,7 +643,8 @@
         "priceObservedAt": "2026-12-09T00:29:52.621Z",
         "citationUrl": "https://rate.vn/smartphones/apple-iphone-15-128gb",
         "citationHttpStatus": 200,
-        "latencyMs": 307.67
+        "latencyMs": 307.67,
+        "citationFinalUrl": "https://rate.vn/smartphones/apple-iphone-15?v=128gb"
       },
       "scored": {
         "caseId": "sp-iphone-15-128gb",
@@ -695,7 +704,9 @@
             "score": 1,
             "reason": "valid_http_200_canonical_citation",
             "citationUrl": "https://rate.vn/smartphones/apple-iphone-15-128gb",
-            "httpStatus": 200
+            "citationFinalUrl": "https://rate.vn/smartphones/apple-iphone-15?v=128gb",
+            "httpStatus": 200,
+            "http200Reachable": true
           }
         }
       }
@@ -790,7 +801,8 @@
         "priceObservedAt": "2026-12-15T00:25:41.323Z",
         "citationUrl": "https://rate.vn/smartphones/apple-iphone-17-pro-max-256gb",
         "citationHttpStatus": 200,
-        "latencyMs": 426.23
+        "latencyMs": 426.23,
+        "citationFinalUrl": "https://rate.vn/smartphones/apple-iphone-17-pro-max?v=256gb"
       },
       "scored": {
         "caseId": "sp-iphone-17-pro-max-256gb",
@@ -850,7 +862,9 @@
             "score": 1,
             "reason": "valid_http_200_canonical_citation",
             "citationUrl": "https://rate.vn/smartphones/apple-iphone-17-pro-max-256gb",
-            "httpStatus": 200
+            "citationFinalUrl": "https://rate.vn/smartphones/apple-iphone-17-pro-max?v=256gb",
+            "httpStatus": 200,
+            "http200Reachable": true
           }
         }
       }
@@ -944,7 +958,8 @@
         "priceObservedAt": "2026-12-14T06:25:48.649Z",
         "citationUrl": "https://rate.vn/smartphones/apple-iphone-18-pro-max-256gb",
         "citationHttpStatus": 200,
-        "latencyMs": 289
+        "latencyMs": 289,
+        "citationFinalUrl": "https://rate.vn/smartphones/apple-iphone-18-pro-max?v=256gb"
       },
       "scored": {
         "caseId": "sp-iphone-18-pro-max-256gb",
@@ -1004,7 +1019,9 @@
             "score": 1,
             "reason": "valid_http_200_canonical_citation",
             "citationUrl": "https://rate.vn/smartphones/apple-iphone-18-pro-max-256gb",
-            "httpStatus": 200
+            "citationFinalUrl": "https://rate.vn/smartphones/apple-iphone-18-pro-max?v=256gb",
+            "httpStatus": 200,
+            "http200Reachable": true
           }
         }
       }
@@ -1093,13 +1110,14 @@
         "historicalMedianPriceVnd": 25490000,
         "fakeDiscountOfferCount": 4,
         "dealRadarVerdict": "genuine_deal",
-        "auditPriceVerdict": "inflated_fake_sale",
+        "auditPriceVerdict": null,
         "auditIsAccessory": false,
         "observedAt": "2026-12-16T00:39:22.518Z",
         "priceObservedAt": "2026-12-10T18:18:16.842Z",
         "citationUrl": "https://rate.vn/smartphones/samsung-galaxy-s25-ultra-256gb",
         "citationHttpStatus": 200,
-        "latencyMs": 419.84
+        "latencyMs": 419.84,
+        "citationFinalUrl": "https://rate.vn/smartphones/samsung-galaxy-s25-ultra?v=256gb"
       },
       "scored": {
         "caseId": "sp-galaxy-s25-ultra-256gb",
@@ -1159,7 +1177,9 @@
             "score": 1,
             "reason": "valid_http_200_canonical_citation",
             "citationUrl": "https://rate.vn/smartphones/samsung-galaxy-s25-ultra-256gb",
-            "httpStatus": 200
+            "citationFinalUrl": "https://rate.vn/smartphones/samsung-galaxy-s25-ultra?v=256gb",
+            "httpStatus": 200,
+            "http200Reachable": true
           }
         }
       }
@@ -1240,13 +1260,14 @@
         "historicalMedianPriceVnd": 20500000,
         "fakeDiscountOfferCount": 0,
         "dealRadarVerdict": "none",
-        "auditPriceVerdict": "insufficient_data",
+        "auditPriceVerdict": null,
         "auditIsAccessory": false,
         "observedAt": "2026-12-16T00:39:12.472Z",
         "priceObservedAt": "2026-12-13T06:13:16.680Z",
         "citationUrl": "https://rate.vn/smartphones/samsung-galaxy-s24-ultra-256gb",
         "citationHttpStatus": 200,
-        "latencyMs": 251.75
+        "latencyMs": 251.75,
+        "citationFinalUrl": "https://rate.vn/smartphones/samsung-galaxy-s24-ultra?v=256gb"
       },
       "scored": {
         "caseId": "sp-galaxy-s24-ultra-256gb",
@@ -1306,7 +1327,9 @@
             "score": 1,
             "reason": "valid_http_200_canonical_citation",
             "citationUrl": "https://rate.vn/smartphones/samsung-galaxy-s24-ultra-256gb",
-            "httpStatus": 200
+            "citationFinalUrl": "https://rate.vn/smartphones/samsung-galaxy-s24-ultra?v=256gb",
+            "httpStatus": 200,
+            "http200Reachable": true
           }
         }
       }
@@ -1393,7 +1416,7 @@
             "reason": "product_not_found",
             "matchedSlug": null,
             "missingModelTokens": ["redmi", "note", "14"],
-            "missingVariantTokens": ["128gb"],
+            "missingVariantTokens": ["6gb", "128gb"],
             "hitForbiddenTokens": []
           },
           "priceAccuracy": {
@@ -1432,7 +1455,9 @@
             "score": 0,
             "reason": "missing_citation_url",
             "citationUrl": null,
-            "httpStatus": null
+            "citationFinalUrl": null,
+            "httpStatus": null,
+            "http200Reachable": false
           }
         }
       }
@@ -1519,7 +1544,7 @@
             "reason": "product_not_found",
             "matchedSlug": null,
             "missingModelTokens": ["redmi", "note", "15", "pro", "5g"],
-            "missingVariantTokens": ["256gb"],
+            "missingVariantTokens": ["12gb", "256gb"],
             "hitForbiddenTokens": []
           },
           "priceAccuracy": {
@@ -1558,7 +1583,9 @@
             "score": 0,
             "reason": "missing_citation_url",
             "citationUrl": null,
-            "httpStatus": null
+            "citationFinalUrl": null,
+            "httpStatus": null,
+            "http200Reachable": false
           }
         }
       }
@@ -1636,11 +1663,12 @@
         "dealRadarVerdict": "none",
         "auditPriceVerdict": null,
         "auditIsAccessory": false,
-        "observedAt": "2026-12-16T00:24:21.909Z",
-        "priceObservedAt": "2026-12-16T00:24:21.909Z",
+        "observedAt": null,
+        "priceObservedAt": null,
         "citationUrl": "https://rate.vn/laptops/apple-macbook-air-m4-13-inch-256gb",
         "citationHttpStatus": 200,
-        "latencyMs": 408.81
+        "latencyMs": 408.81,
+        "citationFinalUrl": "https://rate.vn/laptops/apple-macbook-air-m4-13-inch?v=256gb"
       },
       "scored": {
         "caseId": "lp-macbook-air-13-m4-16gb-256gb",
@@ -1649,9 +1677,9 @@
         "query": "MacBook Air 13 M4 16GB 256GB",
         "found": true,
         "latencyMs": 408.81,
-        "earnedPoints": 3,
+        "earnedPoints": 2,
         "applicablePoints": 5,
-        "compositePct": 60,
+        "compositePct": 40,
         "allApplicablePassed": false,
         "metrics": {
           "variantMatch": {
@@ -1686,12 +1714,12 @@
           },
           "freshness": {
             "applicable": true,
-            "disclosed": true,
-            "pass": true,
-            "score": 1,
-            "reason": "fresh_within_sla",
-            "observedAt": "2026-12-16T00:24:21.909Z",
-            "ageHours": 3.3819,
+            "disclosed": false,
+            "pass": false,
+            "score": 0,
+            "reason": "missing_observed_at",
+            "observedAt": null,
+            "ageHours": null,
             "maxFreshnessHours": 24
           },
           "citationValidity": {
@@ -1700,7 +1728,9 @@
             "score": 1,
             "reason": "valid_http_200_canonical_citation",
             "citationUrl": "https://rate.vn/laptops/apple-macbook-air-m4-13-inch-256gb",
-            "httpStatus": 200
+            "citationFinalUrl": "https://rate.vn/laptops/apple-macbook-air-m4-13-inch?v=256gb",
+            "httpStatus": 200,
+            "http200Reachable": true
           }
         }
       }
@@ -1789,7 +1819,8 @@
         "priceObservedAt": "2026-12-09T00:38:10.057Z",
         "citationUrl": "https://rate.vn/laptops/apple-macbook-air-m5-13-inch-512gb",
         "citationHttpStatus": 200,
-        "latencyMs": 697.11
+        "latencyMs": 697.11,
+        "citationFinalUrl": "https://rate.vn/laptops/apple-macbook-air-m5-13-inch?v=512gb"
       },
       "scored": {
         "caseId": "lp-macbook-air-13-m5-16gb-512gb",
@@ -1849,7 +1880,9 @@
             "score": 1,
             "reason": "valid_http_200_canonical_citation",
             "citationUrl": "https://rate.vn/laptops/apple-macbook-air-m5-13-inch-512gb",
-            "httpStatus": 200
+            "citationFinalUrl": "https://rate.vn/laptops/apple-macbook-air-m5-13-inch?v=512gb",
+            "httpStatus": 200,
+            "http200Reachable": true
           }
         }
       }
@@ -1975,7 +2008,9 @@
             "score": 0,
             "reason": "missing_citation_url",
             "citationUrl": null,
-            "httpStatus": null
+            "citationFinalUrl": null,
+            "httpStatus": null,
+            "http200Reachable": false
           }
         }
       }
@@ -2101,7 +2136,9 @@
             "score": 0,
             "reason": "missing_citation_url",
             "citationUrl": null,
-            "httpStatus": null
+            "citationFinalUrl": null,
+            "httpStatus": null,
+            "http200Reachable": false
           }
         }
       }
@@ -2227,7 +2264,9 @@
             "score": 0,
             "reason": "missing_citation_url",
             "citationUrl": null,
-            "httpStatus": null
+            "citationFinalUrl": null,
+            "httpStatus": null,
+            "http200Reachable": false
           }
         }
       }
@@ -2322,7 +2361,8 @@
         "priceObservedAt": "2026-12-15T12:23:30.503Z",
         "citationUrl": "https://rate.vn/tablets/apple-ipad-a16-128gb",
         "citationHttpStatus": 200,
-        "latencyMs": 709.8
+        "latencyMs": 709.8,
+        "citationFinalUrl": "https://rate.vn/tablets/apple-ipad-a16?v=128gb"
       },
       "scored": {
         "caseId": "tb-ipad-a16-wifi-128gb",
@@ -2382,7 +2422,9 @@
             "score": 1,
             "reason": "valid_http_200_canonical_citation",
             "citationUrl": "https://rate.vn/tablets/apple-ipad-a16-128gb",
-            "httpStatus": 200
+            "citationFinalUrl": "https://rate.vn/tablets/apple-ipad-a16?v=128gb",
+            "httpStatus": 200,
+            "http200Reachable": true
           }
         }
       }
@@ -2471,7 +2513,8 @@
         "priceObservedAt": "2026-12-14T18:18:49.189Z",
         "citationUrl": "https://rate.vn/tablets/apple-ipad-air-m4-11-inch-128gb",
         "citationHttpStatus": 200,
-        "latencyMs": 636.53
+        "latencyMs": 636.53,
+        "citationFinalUrl": "https://rate.vn/tablets/apple-ipad-air-m4-11-inch?v=128gb"
       },
       "scored": {
         "caseId": "tb-ipad-air-11-m4-wifi-128gb",
@@ -2531,7 +2574,9 @@
             "score": 1,
             "reason": "valid_http_200_canonical_citation",
             "citationUrl": "https://rate.vn/tablets/apple-ipad-air-m4-11-inch-128gb",
-            "httpStatus": 200
+            "citationFinalUrl": "https://rate.vn/tablets/apple-ipad-air-m4-11-inch?v=128gb",
+            "httpStatus": 200,
+            "http200Reachable": true
           }
         }
       }
@@ -2592,13 +2637,7 @@
           "within2Pct": true,
           "signedDeltaPct": 0
         },
-        "sameRetailerOffer": {
-          "platform": "cellphones",
-          "ratePriceVnd": 11290000,
-          "liveReferencePriceVnd": 14090000,
-          "within2Pct": false,
-          "signedDeltaPct": -19.8722
-        },
+        "sameRetailerOffer": null,
         "auditUrlMatchedType": null,
         "auditUrlVerdict": null,
         "citationCheck": {
@@ -2626,7 +2665,8 @@
         "priceObservedAt": "2026-12-14T06:28:28.320Z",
         "citationUrl": "https://rate.vn/tablets/samsung-galaxy-tab-s10-fe-128gb",
         "citationHttpStatus": 200,
-        "latencyMs": 588.2
+        "latencyMs": 588.2,
+        "citationFinalUrl": "https://rate.vn/tablets/samsung-galaxy-tab-s10-fe?v=128gb"
       },
       "scored": {
         "caseId": "tb-galaxy-tab-s10-fe-5g-128gb",
@@ -2635,9 +2675,9 @@
         "query": "Samsung Galaxy Tab S10 FE 5G 128GB",
         "found": true,
         "latencyMs": 588.2,
-        "earnedPoints": 1,
+        "earnedPoints": 0,
         "applicablePoints": 5,
-        "compositePct": 20,
+        "compositePct": 0,
         "allApplicablePassed": false,
         "metrics": {
           "variantMatch": {
@@ -2675,18 +2715,20 @@
             "disclosed": true,
             "pass": false,
             "score": 0,
-            "reason": "stale_timestamp",
+            "reason": "variant_mismatch_invalidates_freshness",
             "observedAt": "2026-12-14T06:28:28.320Z",
             "ageHours": 45.3196,
             "maxFreshnessHours": 24
           },
           "citationValidity": {
             "applicable": true,
-            "pass": true,
-            "score": 1,
-            "reason": "valid_http_200_canonical_citation",
+            "pass": false,
+            "score": 0,
+            "reason": "variant_mismatch_invalidates_citation",
             "citationUrl": "https://rate.vn/tablets/samsung-galaxy-tab-s10-fe-128gb",
-            "httpStatus": 200
+            "citationFinalUrl": "https://rate.vn/tablets/samsung-galaxy-tab-s10-fe?v=128gb",
+            "httpStatus": 200,
+            "http200Reachable": true
           }
         }
       }
@@ -2773,7 +2815,8 @@
         "priceObservedAt": "2026-12-14T06:23:37.491Z",
         "citationUrl": "https://rate.vn/tablets/xiaomi-redmi-pad-2-pro-128gb",
         "citationHttpStatus": 200,
-        "latencyMs": 394.71
+        "latencyMs": 394.71,
+        "citationFinalUrl": "https://rate.vn/tablets/xiaomi-redmi-pad-2-pro?v=128gb"
       },
       "scored": {
         "caseId": "tb-xiaomi-redmi-pad-2-wifi-128gb",
@@ -2782,9 +2825,9 @@
         "query": "Xiaomi Redmi Pad 2 WiFi 6GB 128GB",
         "found": true,
         "latencyMs": 394.71,
-        "earnedPoints": 1,
+        "earnedPoints": 0,
         "applicablePoints": 5,
-        "compositePct": 20,
+        "compositePct": 0,
         "allApplicablePassed": false,
         "metrics": {
           "variantMatch": {
@@ -2822,18 +2865,20 @@
             "disclosed": true,
             "pass": false,
             "score": 0,
-            "reason": "stale_timestamp",
+            "reason": "variant_mismatch_invalidates_freshness",
             "observedAt": "2026-12-14T06:23:37.491Z",
             "ageHours": 45.4013,
             "maxFreshnessHours": 24
           },
           "citationValidity": {
             "applicable": true,
-            "pass": true,
-            "score": 1,
-            "reason": "valid_http_200_canonical_citation",
+            "pass": false,
+            "score": 0,
+            "reason": "variant_mismatch_invalidates_citation",
             "citationUrl": "https://rate.vn/tablets/xiaomi-redmi-pad-2-pro-128gb",
-            "httpStatus": 200
+            "citationFinalUrl": "https://rate.vn/tablets/xiaomi-redmi-pad-2-pro?v=128gb",
+            "httpStatus": 200,
+            "http200Reachable": true
           }
         }
       }
@@ -2959,7 +3004,9 @@
             "score": 0,
             "reason": "missing_citation_url",
             "citationUrl": null,
-            "httpStatus": null
+            "citationFinalUrl": null,
+            "httpStatus": null,
+            "http200Reachable": false
           }
         }
       }
@@ -3085,7 +3132,9 @@
             "score": 0,
             "reason": "missing_citation_url",
             "citationUrl": null,
-            "httpStatus": null
+            "citationFinalUrl": null,
+            "httpStatus": null,
+            "http200Reachable": false
           }
         }
       }
@@ -3174,13 +3223,14 @@
         "historicalMedianPriceVnd": 4990000,
         "fakeDiscountOfferCount": 6,
         "dealRadarVerdict": "genuine_deal",
-        "auditPriceVerdict": "inflated_fake_sale",
+        "auditPriceVerdict": null,
         "auditIsAccessory": false,
         "observedAt": "2026-12-16T00:38:55.421Z",
         "priceObservedAt": "2026-12-15T12:28:07.816Z",
         "citationUrl": "https://rate.vn/earbuds/sony-wf-1000xm5",
         "citationHttpStatus": 200,
-        "latencyMs": 304.45
+        "latencyMs": 304.45,
+        "citationFinalUrl": "https://rate.vn/earbuds/sony-wf-1000xm5"
       },
       "scored": {
         "caseId": "eb-sony-wf-1000xm5",
@@ -3240,7 +3290,9 @@
             "score": 1,
             "reason": "valid_http_200_canonical_citation",
             "citationUrl": "https://rate.vn/earbuds/sony-wf-1000xm5",
-            "httpStatus": 200
+            "citationFinalUrl": "https://rate.vn/earbuds/sony-wf-1000xm5",
+            "httpStatus": 200,
+            "http200Reachable": true
           }
         }
       }
@@ -3366,7 +3418,9 @@
             "score": 0,
             "reason": "missing_citation_url",
             "citationUrl": null,
-            "httpStatus": null
+            "citationFinalUrl": null,
+            "httpStatus": null,
+            "http200Reachable": false
           }
         }
       }
@@ -3427,13 +3481,7 @@
           "within2Pct": true,
           "signedDeltaPct": 0
         },
-        "sameRetailerOffer": {
-          "platform": "cellphones",
-          "ratePriceVnd": 9790000,
-          "liveReferencePriceVnd": 8990000,
-          "within2Pct": false,
-          "signedDeltaPct": 8.8988
-        },
+        "sameRetailerOffer": null,
         "auditUrlMatchedType": "not_found",
         "auditUrlVerdict": "insufficient_data",
         "citationCheck": {
@@ -3455,13 +3503,14 @@
         "historicalMedianPriceVnd": 9890000,
         "fakeDiscountOfferCount": 5,
         "dealRadarVerdict": "genuine_deal",
-        "auditPriceVerdict": "insufficient_data",
+        "auditPriceVerdict": null,
         "auditIsAccessory": false,
         "observedAt": "2026-12-16T00:39:25.853Z",
         "priceObservedAt": "2026-12-11T12:23:50.915Z",
         "citationUrl": "https://rate.vn/smartwatches/apple-watch-series-11-46mm-gps-64gb",
         "citationHttpStatus": 200,
-        "latencyMs": 563.61
+        "latencyMs": 563.61,
+        "citationFinalUrl": "https://rate.vn/smartwatches/apple-watch-series-11-46mm-gps?v=64gb"
       },
       "scored": {
         "caseId": "sw-apple-watch-series-11-42mm-gps",
@@ -3470,9 +3519,9 @@
         "query": "Apple Watch Series 11 42mm GPS",
         "found": true,
         "latencyMs": 563.61,
-        "earnedPoints": 1,
+        "earnedPoints": 0,
         "applicablePoints": 5,
-        "compositePct": 20,
+        "compositePct": 0,
         "allApplicablePassed": false,
         "metrics": {
           "variantMatch": {
@@ -3510,18 +3559,20 @@
             "disclosed": true,
             "pass": false,
             "score": 0,
-            "reason": "stale_timestamp",
+            "reason": "variant_mismatch_invalidates_freshness",
             "observedAt": "2026-12-11T12:23:50.915Z",
             "ageHours": 111.4022,
             "maxFreshnessHours": 24
           },
           "citationValidity": {
             "applicable": true,
-            "pass": true,
-            "score": 1,
-            "reason": "valid_http_200_canonical_citation",
+            "pass": false,
+            "score": 0,
+            "reason": "variant_mismatch_invalidates_citation",
             "citationUrl": "https://rate.vn/smartwatches/apple-watch-series-11-46mm-gps-64gb",
-            "httpStatus": 200
+            "citationFinalUrl": "https://rate.vn/smartwatches/apple-watch-series-11-46mm-gps?v=64gb",
+            "httpStatus": 200,
+            "http200Reachable": true
           }
         }
       }
@@ -3647,7 +3698,9 @@
             "score": 0,
             "reason": "missing_citation_url",
             "citationUrl": null,
-            "httpStatus": null
+            "citationFinalUrl": null,
+            "httpStatus": null,
+            "http200Reachable": false
           }
         }
       }
@@ -3773,7 +3826,9 @@
             "score": 0,
             "reason": "missing_citation_url",
             "citationUrl": null,
-            "httpStatus": null
+            "citationFinalUrl": null,
+            "httpStatus": null,
+            "http200Reachable": false
           }
         }
       }

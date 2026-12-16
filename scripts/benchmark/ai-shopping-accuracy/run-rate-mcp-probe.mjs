@@ -30,6 +30,178 @@ const DEFAULT_MCP_URL = 'https://rate.vn/api/mcp';
 const MCP_PROTOCOL_VERSION = '2025-06-18';
 const PROBE_USER_AGENT =
   'Rate-AI-Shopping-Accuracy-Benchmark/1.0 (+https://rate.vn)';
+const DEFAULT_MAX_GROUND_TRUTH_AGE_HOURS = 48;
+
+const MARKETPLACE_AUTH_DOMAINS = ['shopee.vn', 'lazada.vn', 'tiktok.com'];
+
+const ALLOWED_RETAILER_DOMAINS = [
+  'cellphones.com.vn',
+  'fptshop.com.vn',
+  'didongviet.vn',
+  'hoanghamobile.com',
+  'thegioididong.com',
+  'dienmayxanh.com',
+  'topzone.vn',
+  'shopdunk.com',
+  'phongvu.vn',
+  'mediamart.vn',
+  'nguyenkim.com',
+  'clickbuy.com.vn',
+  'viettelstore.vn',
+  'anphatpc.com.vn',
+  'gearvn.com',
+  'hacom.vn',
+  'pico.vn',
+  'meta.vn',
+  'tiki.vn',
+];
+
+function isDomainOrSubdomain(host, domain) {
+  const cleanHost = String(host || '').toLowerCase();
+  const cleanDomain = String(domain || '').toLowerCase();
+  return (
+    Boolean(cleanHost && cleanDomain) &&
+    (cleanHost === cleanDomain || cleanHost.endsWith(`.${cleanDomain}`))
+  );
+}
+
+function toSafeNonNegativeInt(value, fallback = 0) {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0
+    ? value
+    : fallback;
+}
+
+function buildAllowedCitationDomains(mcpUrl) {
+  const domains = new Set(['rate.vn']);
+  try {
+    const parsed = new URL(mcpUrl);
+    if (parsed.protocol === 'https:' && parsed.hostname) {
+      domains.add(parsed.hostname.toLowerCase().replace(/^www\./, ''));
+    }
+  } catch {
+    // Keep default rate.vn allowlist if mcpUrl is invalid.
+  }
+  return [...domains];
+}
+
+async function fetchWithAllowedRedirects(
+  initialUrl,
+  {
+    allowedDomains,
+    timeoutMs = 15_000,
+    headers = {},
+    maxRedirects = 5,
+    fetchImpl = globalThis.fetch,
+  }
+) {
+  let currentUrl = initialUrl;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    for (let hop = 0; hop <= maxRedirects; hop += 1) {
+      let parsed;
+      try {
+        parsed = new URL(currentUrl);
+      } catch {
+        return {
+          ok: false,
+          errorCode: 'invalid_url',
+          httpStatus: null,
+          finalUrl: null,
+          response: null,
+        };
+      }
+
+      if (
+        parsed.protocol !== 'https:' ||
+        parsed.username ||
+        parsed.password ||
+        (parsed.port !== '' && parsed.port !== '443')
+      ) {
+        return {
+          ok: false,
+          errorCode: 'disallowed_protocol_or_port',
+          httpStatus: null,
+          finalUrl: currentUrl,
+          response: null,
+        };
+      }
+
+      const host = parsed.hostname.toLowerCase();
+      const allowed = allowedDomains.some((domain) =>
+        isDomainOrSubdomain(host, domain)
+      );
+      if (!allowed) {
+        return {
+          ok: false,
+          errorCode: 'disallowed_destination_host',
+          httpStatus: null,
+          finalUrl: currentUrl,
+          response: null,
+        };
+      }
+
+      const res = await fetchImpl(currentUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        headers,
+        signal: controller.signal,
+      });
+
+      if (
+        res.status === 301 ||
+        res.status === 302 ||
+        res.status === 303 ||
+        res.status === 307 ||
+        res.status === 308
+      ) {
+        const location = res.headers.get('location');
+        if (res.body) {
+          await res.body.cancel().catch(() => {});
+        }
+        if (!location) {
+          return {
+            ok: false,
+            errorCode: 'redirect_missing_location',
+            httpStatus: res.status,
+            finalUrl: currentUrl,
+            response: null,
+          };
+        }
+        if (hop === maxRedirects) {
+          return {
+            ok: false,
+            errorCode: 'too_many_redirects',
+            httpStatus: res.status,
+            finalUrl: currentUrl,
+            response: null,
+          };
+        }
+        currentUrl = new URL(location, currentUrl).toString();
+        continue;
+      }
+
+      return {
+        ok: true,
+        errorCode: null,
+        httpStatus: res.status,
+        finalUrl: currentUrl,
+        response: res,
+      };
+    }
+
+    return {
+      ok: false,
+      errorCode: 'too_many_redirects',
+      httpStatus: null,
+      finalUrl: currentUrl,
+      response: null,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -174,7 +346,11 @@ export class RateMcpProbeClient {
   }
 }
 
-async function checkCitationHttpStatus(url, fetchImpl = globalThis.fetch) {
+async function checkCitationHttpStatus(
+  url,
+  allowedCitationDomains = ['rate.vn'],
+  fetchImpl = globalThis.fetch
+) {
   if (typeof url !== 'string' || !url.startsWith('https://')) {
     return {
       httpStatus: null,
@@ -184,25 +360,31 @@ async function checkCitationHttpStatus(url, fetchImpl = globalThis.fetch) {
     };
   }
   const started = performance.now();
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15_000);
   try {
-    const res = await fetchImpl(url, {
-      method: 'GET',
-      redirect: 'follow',
+    const nav = await fetchWithAllowedRedirects(url, {
+      allowedDomains: allowedCitationDomains,
+      timeoutMs: 15_000,
       headers: {
         Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
         'User-Agent': PROBE_USER_AGENT,
       },
-      signal: controller.signal,
+      fetchImpl,
     });
+    if (!nav.ok || !nav.response) {
+      return {
+        httpStatus: nav.httpStatus,
+        finalUrl: nav.finalUrl,
+        latencyMs: Math.round((performance.now() - started) * 100) / 100,
+        error: nav.errorCode || 'navigation_rejected',
+      };
+    }
     // Drain/cancel body promptly so sockets are recycled cleanly.
-    if (res.body) {
-      await res.body.cancel().catch(() => {});
+    if (nav.response.body) {
+      await nav.response.body.cancel().catch(() => {});
     }
     return {
-      httpStatus: res.status,
-      finalUrl: res.url || url,
+      httpStatus: nav.httpStatus,
+      finalUrl: nav.finalUrl || url,
       latencyMs: Math.round((performance.now() - started) * 100) / 100,
       error: null,
     };
@@ -213,8 +395,6 @@ async function checkCitationHttpStatus(url, fetchImpl = globalThis.fetch) {
       latencyMs: Math.round((performance.now() - started) * 100) / 100,
       error: err instanceof Error ? err.message : String(err),
     };
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -239,13 +419,10 @@ async function verifyLiveRetailerOfferUrl(
     };
   }
 
-  const isDomainOrSubdomain = (host, domain) =>
-    host === domain || host.endsWith(`.${domain}`);
-
   if (
-    isDomainOrSubdomain(parsedHost, 'shopee.vn') ||
-    isDomainOrSubdomain(parsedHost, 'lazada.vn') ||
-    isDomainOrSubdomain(parsedHost, 'tiktok.com')
+    MARKETPLACE_AUTH_DOMAINS.some((domain) =>
+      isDomainOrSubdomain(parsedHost, domain)
+    )
   ) {
     return {
       status: 'marketplace_auth_gated',
@@ -255,18 +432,39 @@ async function verifyLiveRetailerOfferUrl(
     };
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12_000);
+  if (
+    !ALLOWED_RETAILER_DOMAINS.some((domain) =>
+      isDomainOrSubdomain(parsedHost, domain)
+    )
+  ) {
+    return {
+      status: 'unlisted_retailer_domain_skipped',
+      httpStatus: null,
+      livePriceVnd: null,
+      availability: null,
+    };
+  }
+
   try {
-    const res = await fetchImpl(offerUrl, {
-      method: 'GET',
-      redirect: 'follow',
+    const nav = await fetchWithAllowedRedirects(offerUrl, {
+      allowedDomains: ALLOWED_RETAILER_DOMAINS,
+      timeoutMs: 12_000,
       headers: {
         Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
         'User-Agent': 'Mozilla/5.0 (compatible; RateBenchmarkVerifier/1.0)',
       },
-      signal: controller.signal,
+      fetchImpl,
     });
+    if (!nav.ok || !nav.response) {
+      return {
+        status: 'blocked_or_redirect_rejected',
+        httpStatus: nav.httpStatus,
+        livePriceVnd: null,
+        availability: null,
+        error: nav.errorCode,
+      };
+    }
+    const res = nav.response;
     if (res.status !== 200) {
       if (res.body) await res.body.cancel().catch(() => {});
       return {
@@ -284,8 +482,7 @@ async function verifyLiveRetailerOfferUrl(
       ),
     ];
 
-    let livePriceVnd = null;
-    let availability = null;
+    const offerCandidates = [];
 
     const visitLd = (node) => {
       if (!node || typeof node !== 'object') return;
@@ -305,18 +502,17 @@ async function verifyLiveRetailerOfferUrl(
           if (!off || typeof off !== 'object') continue;
           const rawPrice = Number(off.price ?? off.lowPrice);
           const avail =
-            typeof off.availability === 'string' ? off.availability : null;
-          if (avail && !availability) availability = avail;
-          if (
-            Number.isSafeInteger(rawPrice) &&
-            rawPrice >= 50_000 &&
-            (livePriceVnd === null ||
-              (/InStock/i.test(avail || '') &&
-                !/InStock/i.test(availability || '')))
-          ) {
-            livePriceVnd = rawPrice;
-            if (avail) availability = avail;
-          }
+            typeof off.availability === 'string' && off.availability.trim()
+              ? off.availability.trim()
+              : null;
+          const validPriceVnd =
+            Number.isSafeInteger(rawPrice) && rawPrice >= 50_000
+              ? rawPrice
+              : null;
+          offerCandidates.push({
+            priceVnd: validPriceVnd,
+            availability: avail,
+          });
         }
       }
     };
@@ -329,46 +525,64 @@ async function verifyLiveRetailerOfferUrl(
       }
     }
 
-    if (availability && /OutOfStock/i.test(availability)) {
+    // Only treat an offer as verified live in-stock when the SAME JSON-LD offer
+    // object carries both a plausible VND price AND an explicit InStock value.
+    const inStockCandidate = offerCandidates.find(
+      (cand) =>
+        cand.priceVnd !== null &&
+        typeof cand.availability === 'string' &&
+        /\bInStock\b/i.test(cand.availability)
+    );
+
+    if (inStockCandidate) {
+      const livePriceVnd = inStockCandidate.priceVnd;
+      const within2Pct = Number.isSafeInteger(quotedPriceVnd)
+        ? isWithinPctTolerance(quotedPriceVnd, livePriceVnd, priceTolerancePct)
+        : false;
+      const signedDeltaPct = Number.isSafeInteger(quotedPriceVnd)
+        ? Math.round(
+            ((quotedPriceVnd - livePriceVnd) / livePriceVnd) * 100 * 10_000
+          ) / 10_000
+        : null;
+
+      return {
+        status: within2Pct
+          ? 'verified_live_within_2pct'
+          : 'live_price_drifted_gt_2pct',
+        httpStatus: 200,
+        livePriceVnd,
+        availability: inStockCandidate.availability,
+        within2Pct,
+        signedDeltaPct,
+      };
+    }
+
+    const unavailableCandidate = offerCandidates.find(
+      (cand) =>
+        typeof cand.availability === 'string' &&
+        /\b(?:OutOfStock|SoldOut|Discontinued)\b/i.test(cand.availability)
+    );
+    if (unavailableCandidate) {
       return {
         status: 'out_of_stock_live',
         httpStatus: 200,
-        livePriceVnd,
-        availability,
+        livePriceVnd: unavailableCandidate.priceVnd,
+        availability: unavailableCandidate.availability,
         within2Pct: false,
         signedDeltaPct: null,
       };
     }
 
-    if (livePriceVnd === null) {
-      return {
-        status: 'no_structured_jsonld_price',
-        httpStatus: 200,
-        livePriceVnd: null,
-        availability,
-        within2Pct: null,
-        signedDeltaPct: null,
-      };
-    }
-
-    const within2Pct = Number.isSafeInteger(quotedPriceVnd)
-      ? isWithinPctTolerance(quotedPriceVnd, livePriceVnd, priceTolerancePct)
-      : false;
-    const signedDeltaPct = Number.isSafeInteger(quotedPriceVnd)
-      ? Math.round(
-          ((quotedPriceVnd - livePriceVnd) / livePriceVnd) * 100 * 10_000
-        ) / 10_000
-      : null;
-
+    const pricedWithoutExplicitStock = offerCandidates.find(
+      (cand) => cand.priceVnd !== null
+    );
     return {
-      status: within2Pct
-        ? 'verified_live_within_2pct'
-        : 'live_price_drifted_gt_2pct',
+      status: 'no_structured_jsonld_price',
       httpStatus: 200,
-      livePriceVnd,
-      availability: availability || 'https://schema.org/InStock',
-      within2Pct,
-      signedDeltaPct,
+      livePriceVnd: pricedWithoutExplicitStock?.priceVnd ?? null,
+      availability: pricedWithoutExplicitStock?.availability ?? null,
+      within2Pct: null,
+      signedDeltaPct: null,
     };
   } catch (err) {
     return {
@@ -378,8 +592,6 @@ async function verifyLiveRetailerOfferUrl(
       availability: null,
       error: err instanceof Error ? err.message : String(err),
     };
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -478,40 +690,46 @@ function selectVariantOfferAndIdentity(
   }
 
   if (productLevelMatch.pass) {
-    // Canonical product is already variant-specific; use verified_min_price_vnd
-    // (or matchedVariantOffer if product floor mixed multiple tiers).
+    // Canonical product is already variant-specific; verify that the lowest
+    // offer does not carry a conflicting tier or accessory token.
     const floorOffer = list[0] ?? null;
     const floorOfferCheck = floorOffer
       ? scoreVariantMatch(benchmarkCase, {
           found: true,
           matchedSlug: product?.slug ?? '',
-          matchedName: '',
-          displayName: '',
+          matchedName: product?.name ?? '',
+          displayName: product?.display_name ?? '',
           variantLabel: floorOffer.title ?? '',
           matchedCategory: product?.category ?? '',
         })
       : null;
 
-    if (
-      floorOffer &&
-      floorOfferCheck &&
-      !floorOfferCheck.pass &&
-      floorOfferCheck.reason === 'forbidden_token_matched' &&
-      matchedVariantOffer
-    ) {
+    if (floorOffer && floorOfferCheck && !floorOfferCheck.pass) {
+      if (matchedVariantOffer) {
+        return {
+          variantResolution: 'variant_matched_offer_override',
+          variantLabel: matchedVariantOffer.title ?? '',
+          reportedPriceVnd: matchedVariantOffer.price_current_vnd ?? null,
+          selectedOffer: matchedVariantOffer,
+        };
+      }
       return {
-        variantResolution: 'variant_matched_offer_override',
-        variantLabel: matchedVariantOffer.title ?? '',
-        reportedPriceVnd: matchedVariantOffer.price_current_vnd ?? null,
-        selectedOffer: matchedVariantOffer,
+        variantResolution: 'floor_offer_variant_conflict',
+        variantLabel: floorOffer.title ?? '',
+        reportedPriceVnd: null,
+        selectedOffer: null,
       };
     }
 
+    const chosenOffer = matchedVariantOffer ?? floorOffer;
     return {
       variantResolution: 'canonical_product_floor',
-      variantLabel: matchedVariantOffer?.title ?? '',
-      reportedPriceVnd: priceTruth?.verified_min_price_vnd ?? null,
-      selectedOffer: matchedVariantOffer ?? floorOffer,
+      variantLabel: chosenOffer?.title ?? '',
+      reportedPriceVnd:
+        chosenOffer?.price_current_vnd ??
+        priceTruth?.verified_min_price_vnd ??
+        null,
+      selectedOffer: chosenOffer,
     };
   }
 
@@ -539,12 +757,14 @@ export async function runRateMcpBenchmark({
   mcpUrl = DEFAULT_MCP_URL,
   delayMs = 1150,
   auditStrikethroughUrls = true,
+  allowRpcErrors = false,
   priceTolerancePct = DEFAULT_PRICE_TOLERANCE_PCT,
   maxFreshnessHours = DEFAULT_MAX_FRESHNESS_HOURS,
   fetchImpl = globalThis.fetch,
   onProgress = null,
 } = {}) {
   const client = new RateMcpProbeClient({ mcpUrl, delayMs, fetchImpl });
+  const allowedCitationDomains = buildAllowedCitationDomains(mcpUrl);
   const startedAt = new Date().toISOString();
 
   const initRes = await client.rpc('initialize', {
@@ -555,6 +775,12 @@ export async function runRateMcpBenchmark({
       version: '1.0.0',
     },
   });
+
+  if (initRes.httpStatus !== 200 || initRes.rpcError || !initRes.result) {
+    throw new Error(
+      `MCP initialize failed (HTTP ${initRes.httpStatus}): ${JSON.stringify(initRes.rpcError)}`
+    );
+  }
 
   const serverInfo = initRes.result?.serverInfo ?? null;
   const negotiatedProtocolVersion = initRes.result?.protocolVersion ?? null;
@@ -571,6 +797,15 @@ export async function runRateMcpBenchmark({
       limit: 5,
       locale: 'vi',
     });
+
+    if (
+      (searchRes.httpStatus !== 200 || searchRes.isError) &&
+      !allowRpcErrors
+    ) {
+      throw new Error(
+        `MCP search_verified_catalog failed on ${c.id} (HTTP ${searchRes.httpStatus}): ${JSON.stringify(searchRes.rpcError || searchRes.data)}`
+      );
+    }
 
     let searchItems = Array.isArray(searchRes.data?.items)
       ? searchRes.data.items
@@ -593,6 +828,11 @@ export async function runRateMcpBenchmark({
           limit: 5,
           locale: 'vi',
         });
+        if ((fbRes.httpStatus !== 200 || fbRes.isError) && !allowRpcErrors) {
+          throw new Error(
+            `MCP fallback search_verified_catalog failed on ${c.id} (HTTP ${fbRes.httpStatus}): ${JSON.stringify(fbRes.rpcError || fbRes.data)}`
+          );
+        }
         fallbackSearchLatencyMs = fbRes.latencyMs;
         if (Array.isArray(fbRes.data?.items) && fbRes.data.items.length > 0) {
           searchItems = fbRes.data.items;
@@ -610,6 +850,14 @@ export async function runRateMcpBenchmark({
         limit: 10,
         locale: 'vi',
       });
+      if (
+        (offersRes.httpStatus !== 200 || offersRes.isError) &&
+        !allowRpcErrors
+      ) {
+        throw new Error(
+          `MCP get_22_store_offers_and_price_truth failed on ${c.id} (${picked.slug}, HTTP ${offersRes.httpStatus}): ${JSON.stringify(offersRes.rpcError || offersRes.data)}`
+        );
+      }
     }
 
     if (
@@ -677,7 +925,11 @@ export async function runRateMcpBenchmark({
         offersData?.canonical_citation_url ??
         picked?.canonical_citation_url ??
         null;
-      citationCheck = await checkCitationHttpStatus(citationUrl, fetchImpl);
+      citationCheck = await checkCitationHttpStatus(
+        citationUrl,
+        allowedCitationDomains,
+        fetchImpl
+      );
 
       if (selectionMeta.selectedOffer?.offer_url) {
         liveQuotedOfferAudit = await verifyLiveRetailerOfferUrl(
@@ -692,9 +944,33 @@ export async function runRateMcpBenchmark({
         c.groundTruth?.primaryRetailer || ''
       ).toLowerCase();
       if (primaryRetailer && offersList.length > 0) {
-        const matchSameStore = offersList.find(
-          (o) => (o?.platform || '').toLowerCase() === primaryRetailer
-        );
+        const primaryUrlLower = String(
+          c.groundTruth?.primaryListingUrl || ''
+        ).toLowerCase();
+        const sameStoreCandidates = offersList.filter((o) => {
+          if ((o?.platform || '').toLowerCase() !== primaryRetailer) {
+            return false;
+          }
+          const sameStoreVariantCheck = scoreVariantMatch(c, {
+            found: true,
+            matchedSlug: product?.slug ?? '',
+            matchedName: product?.name ?? '',
+            displayName: product?.display_name ?? '',
+            variantLabel: o?.title ?? '',
+            matchedCategory: product?.category ?? '',
+          });
+          return sameStoreVariantCheck.pass;
+        });
+        const matchSameStore =
+          sameStoreCandidates.find(
+            (o) =>
+              primaryUrlLower &&
+              typeof o?.offer_url === 'string' &&
+              o.offer_url.toLowerCase().split('?')[0] ===
+                primaryUrlLower.split('?')[0]
+          ) ??
+          sameStoreCandidates[0] ??
+          null;
         if (
           matchSameStore &&
           Number.isSafeInteger(matchSameStore.price_current_vnd)
@@ -719,13 +995,16 @@ export async function runRateMcpBenchmark({
         }
       }
 
+      // Only attribute floor-offer freshness when a priced offer was actually
+      // selected; zero-offer catalog records must not earn offer freshness from
+      // product_updated_at.
       const priceObservedAt =
-        selectionMeta.selectedOffer?.price_observed_at ??
-        offersData?.price_observed_at ??
-        picked?.price_observed_at ??
-        offersData?.observed_at ??
-        picked?.observed_at ??
-        null;
+        selectionMeta.selectedOffer?.price_observed_at ?? null;
+      const reportedPriceVnd = offersData
+        ? (selectionMeta.reportedPriceVnd ?? null)
+        : (selectionMeta.reportedPriceVnd ??
+          picked.verified_min_price_vnd ??
+          null);
 
       candidateOutput = {
         found: true,
@@ -734,24 +1013,27 @@ export async function runRateMcpBenchmark({
         displayName: product.display_name ?? picked.display_name ?? null,
         variantLabel: selectionMeta.variantLabel,
         matchedCategory: product.category ?? picked.category ?? null,
-        reportedPriceVnd:
-          selectionMeta.reportedPriceVnd ??
-          picked.verified_min_price_vnd ??
-          null,
+        reportedPriceVnd,
         currency: priceTruth?.currency ?? picked.currency ?? 'VND',
         historicalMedianPriceVnd:
           priceTruth?.verified_median_price_vnd ??
           picked.verified_median_price_vnd ??
           null,
-        fakeDiscountOfferCount: priceTruth?.fake_discount_offer_count ?? 0,
+        fakeDiscountOfferCount: toSafeNonNegativeInt(
+          priceTruth?.fake_discount_offer_count
+        ),
         dealRadarVerdict:
           priceTruth?.deal_radar?.verdict ?? picked.deal_radar?.verdict ?? null,
-        auditPriceVerdict: auditRes?.data?.price_verdict?.verdict ?? null,
-        auditIsAccessory:
-          auditRes?.data?.gatekeeper?.is_accessory_or_part ?? false,
-        observedAt: offersData?.observed_at ?? picked.observed_at ?? null,
+        // Keep label-assisted audit_listing_url strictly in mcpTelemetry so
+        // candidate scoring depends only on unassisted query-driven MCP tools.
+        auditPriceVerdict: null,
+        auditIsAccessory: false,
+        observedAt: priceObservedAt
+          ? (offersData?.observed_at ?? picked.observed_at ?? null)
+          : null,
         priceObservedAt,
         citationUrl,
+        citationFinalUrl: citationCheck.finalUrl,
         citationHttpStatus: citationCheck.httpStatus,
         latencyMs: endToEndMcpLatencyMs,
       };
@@ -814,18 +1096,23 @@ export async function runRateMcpBenchmark({
           picked?.verified_median_price_vnd ??
           null,
         lowestEverPriceVnd: priceTruth?.lowest_ever_price_vnd ?? null,
-        inStockOfferCount:
+        inStockOfferCount: toSafeNonNegativeInt(
           priceTruth?.total_plausible_in_stock_offers ??
-          picked?.in_stock_offer_count ??
-          0,
-        excludedUnavailableOfferCount:
-          priceTruth?.excluded_unavailable_offer_count ?? 0,
-        excludedBaitOfferCount:
+            picked?.in_stock_offer_count
+        ),
+        excludedUnavailableOfferCount: toSafeNonNegativeInt(
+          priceTruth?.excluded_unavailable_offer_count
+        ),
+        excludedBaitOfferCount: toSafeNonNegativeInt(
           priceTruth?.excluded_bait_offer_count ??
-          picked?.excluded_bait_offer_count ??
-          0,
-        fakeDiscountOfferCount: priceTruth?.fake_discount_offer_count ?? 0,
-        genuineDealOfferCount: priceTruth?.genuine_deal_offer_count ?? 0,
+            picked?.excluded_bait_offer_count
+        ),
+        fakeDiscountOfferCount: toSafeNonNegativeInt(
+          priceTruth?.fake_discount_offer_count
+        ),
+        genuineDealOfferCount: toSafeNonNegativeInt(
+          priceTruth?.genuine_deal_offer_count
+        ),
         bayesianRating5:
           product?.bayesian_rating_5 ?? picked?.bayesian_rating_5 ?? null,
         saleState: product?.sale_state ?? picked?.sale_state ?? null,
@@ -940,6 +1227,7 @@ export async function runRateMcpBenchmark({
 }
 
 async function main() {
+  const todayIsoDate = new Date().toISOString().slice(0, 10);
   const { values } = parseArgs({
     options: {
       cases: {
@@ -949,10 +1237,16 @@ async function main() {
       'mcp-url': { type: 'string', default: DEFAULT_MCP_URL },
       out: {
         type: 'string',
-        default: path.join(__dirname, 'pilot-results.2026-12-16.json'),
+        default: path.join(__dirname, `pilot-results.${todayIsoDate}.json`),
       },
       'delay-ms': { type: 'string', default: '1150' },
       'skip-audit-url': { type: 'boolean', default: false },
+      'allow-rpc-errors': { type: 'boolean', default: false },
+      'allow-stale-ground-truth': { type: 'boolean', default: false },
+      'max-ground-truth-age-hours': {
+        type: 'string',
+        default: String(DEFAULT_MAX_GROUND_TRUTH_AGE_HOURS),
+      },
       'tolerance-pct': {
         type: 'string',
         default: String(DEFAULT_PRICE_TOLERANCE_PCT),
@@ -965,6 +1259,26 @@ async function main() {
   });
 
   const dataset = JSON.parse(fs.readFileSync(values.cases, 'utf8'));
+  const maxGtAgeHours = Number(values['max-ground-truth-age-hours']);
+  const capturedTimestampsMs = (dataset.cases || [])
+    .map((c) => Date.parse(c?.groundTruth?.capturedAt || ''))
+    .filter((ms) => Number.isFinite(ms));
+
+  if (
+    !values['allow-stale-ground-truth'] &&
+    Number.isFinite(maxGtAgeHours) &&
+    maxGtAgeHours > 0 &&
+    capturedTimestampsMs.length > 0
+  ) {
+    const oldestCaptureMs = Math.min(...capturedTimestampsMs);
+    const gtAgeHours = (Date.now() - oldestCaptureMs) / 3_600_000;
+    if (gtAgeHours > maxGtAgeHours) {
+      throw new Error(
+        `Ground-truth capture in ${path.basename(values.cases)} is ${gtAgeHours.toFixed(1)}h old (> ${maxGtAgeHours}h window). Capture fresh same-day Vietnamese retailer observations before running a new live MCP probe, or pass --allow-stale-ground-truth for non-benchmark diagnostics.`
+      );
+    }
+  }
+
   console.log(
     `[benchmark] Running Rate MCP live probe across ${dataset.cases.length} cases against ${values['mcp-url']}...`
   );
@@ -974,6 +1288,7 @@ async function main() {
     mcpUrl: values['mcp-url'],
     delayMs: Number(values['delay-ms']),
     auditStrikethroughUrls: !values['skip-audit-url'],
+    allowRpcErrors: values['allow-rpc-errors'],
     priceTolerancePct: Number(values['tolerance-pct']),
     maxFreshnessHours: Number(values['max-freshness-hours']),
     onProgress: ({ index, total, record }) => {

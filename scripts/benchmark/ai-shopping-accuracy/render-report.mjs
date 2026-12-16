@@ -46,6 +46,27 @@ function escapeHtml(raw) {
     .replace(/'/g, '&#39;');
 }
 
+function sanitizeHttpsHref(rawUrl) {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /[\u0000-\u001F\u007F-\u009F]/.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function toSafeNonNegativeInt(value, fallback = 0) {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0
+    ? value
+    : fallback;
+}
+
 function formatVnd(amount) {
   if (typeof amount !== 'number' || !Number.isFinite(amount))
     return 'Không có giá';
@@ -151,6 +172,64 @@ export function renderPilotReportHtml(dataset, results) {
   const sameStoreMatched = sameStoreChecked.filter(
     (c) => c.mcpTelemetry.sameRetailerOffer.within2Pct === true
   );
+  const sameStoreExactZeroCount = sameStoreMatched.filter(
+    (c) => Math.abs(c.mcpTelemetry.sameRetailerOffer.signedDeltaPct || 0) === 0
+  ).length;
+  const sameStoreMaxAbsPct = sameStoreMatched.reduce(
+    (mx, c) =>
+      Math.max(
+        mx,
+        Math.abs(c.mcpTelemetry.sameRetailerOffer.signedDeltaPct || 0)
+      ),
+    0
+  );
+
+  const pricedMatchedCount = results.cases.filter(
+    (c) =>
+      c.scored.metrics.variantMatch.pass &&
+      c.candidateOutput.reportedPriceVnd !== null &&
+      c.candidateOutput.reportedPriceVnd !== undefined
+  ).length;
+  const fakeSalePassOnPricedCount = results.cases.filter(
+    (c) =>
+      c.scored.metrics.variantMatch.pass &&
+      c.candidateOutput.reportedPriceVnd !== null &&
+      c.candidateOutput.reportedPriceVnd !== undefined &&
+      c.scored.metrics.fakeSaleDetection.pass === true
+  ).length;
+  const fakeSaleOnPricedRatePct =
+    pricedMatchedCount > 0
+      ? (fakeSalePassOnPricedCount / pricedMatchedCount) * 100
+      : 0;
+
+  const citationHttp200Count = toSafeNonNegativeInt(
+    s.citationHttp200OnFoundCount,
+    results.cases.filter(
+      (c) =>
+        c.scored.found && c.scored.metrics.citationValidity.httpStatus === 200
+    ).length
+  );
+  const citationHttp200OnFoundPct =
+    s.catalogHits > 0 ? (citationHttp200Count / s.catalogHits) * 100 : 0;
+
+  const lowerFloorOverallPct =
+    s.totalCases > 0
+      ? (d.lowerVerifiedMarketplaceFloorGt2PctCount / s.totalCases) * 100
+      : 0;
+  const productFreshOverallPct =
+    s.totalCases > 0
+      ? (d.productLevelFreshWithin24hCount / s.totalCases) * 100
+      : 0;
+
+  const gtTimestamps = results.cases
+    .map((c) => c.groundTruth?.capturedAt)
+    .filter((ts) => typeof ts === 'string' && ts.length >= 16)
+    .sort();
+  const gtWindowLabel =
+    gtTimestamps.length > 0
+      ? `${gtTimestamps[0].slice(0, 16)}Z`
+      : String(dataset.capturedDate || 'n/a');
+  const isPilot20261216 = dataset.capturedDate === '2026-12-16';
 
   const categoryRowsHtml = Object.entries(s.byCategory)
     .map(([cat, info]) => {
@@ -180,9 +259,18 @@ export function renderPilotReportHtml(dataset, results) {
           ? `<div class="sub-note">Gạch ngang: ${escapeHtml(formatVnd(promo.strikethroughPriceVnd))} (${escapeHtml(formatPct(promo.strikethroughMarkupPct, true))})</div>`
           : '<div class="sub-note">Không có giá gạch ngang ảo</div>';
 
+      const safeCitationHref = sanitizeHttpsHref(c.candidateOutput.citationUrl);
+      const safeOfferCount = toSafeNonNegativeInt(
+        c.mcpTelemetry.inStockOfferCount
+      );
+      const slugCodeHtml = `<code>${escapeHtml(c.candidateOutput.matchedSlug)}</code>`;
       const rateSlugHtml = c.candidateOutput.matchedSlug
-        ? `<a href="${escapeHtml(c.candidateOutput.citationUrl || '#')}" target="_blank" rel="noopener noreferrer"><code>${escapeHtml(c.candidateOutput.matchedSlug)}</code></a>
-           <div class="sub-note">${escapeHtml(formatStars5(c.mcpTelemetry.bayesianRating5))} · ${c.mcpTelemetry.inStockOfferCount} offer</div>`
+        ? `${
+            safeCitationHref
+              ? `<a href="${escapeHtml(safeCitationHref)}" target="_blank" rel="noopener noreferrer">${slugCodeHtml}</a>`
+              : slugCodeHtml
+          }
+           <div class="sub-note">${escapeHtml(formatStars5(c.mcpTelemetry.bayesianRating5))} · ${safeOfferCount} offer</div>`
         : '<span class="muted">Không có trong kết quả search</span>';
 
       const ratePriceHtml =
@@ -210,14 +298,29 @@ export function renderPilotReportHtml(dataset, results) {
            <div class="sub-note">SP: ${escapeHtml(formatHours(c.mcpTelemetry.productLevelFreshnessAgeHours))}</div>`
         : '<span class="muted">n/a</span>';
 
+      const safeHttpStatus =
+        typeof m.citationValidity.httpStatus === 'number' &&
+        Number.isInteger(m.citationValidity.httpStatus)
+          ? m.citationValidity.httpStatus
+          : null;
       const citeHtml =
-        m.citationValidity.httpStatus !== null
-          ? renderStatusBadge(
-              m.citationValidity.pass,
-              `HTTP ${m.citationValidity.httpStatus}`,
-              `HTTP ${m.citationValidity.httpStatus}`
-            )
+        safeHttpStatus !== null
+          ? m.citationValidity.pass
+            ? renderStatusBadge(true, `HTTP ${safeHttpStatus}`)
+            : m.citationValidity.reason ===
+                'variant_mismatch_invalidates_citation'
+              ? `<span class="badge badge-warn">HTTP ${safeHttpStatus} (lệch SKU)</span>`
+              : renderStatusBadge(
+                  false,
+                  `HTTP ${safeHttpStatus}`,
+                  `HTTP ${safeHttpStatus}`
+                )
           : '<span class="muted">n/a</span>';
+
+      const safePrimaryListingHref = sanitizeHttpsHref(gt.primaryListingUrl);
+      const primaryRetailerHtml = safePrimaryListingHref
+        ? `<a href="${escapeHtml(safePrimaryListingHref)}" target="_blank" rel="noopener noreferrer">${escapeHtml(formatRetailer(gt.primaryRetailer))}</a>`
+        : escapeHtml(formatRetailer(gt.primaryRetailer));
 
       return `
         <tr>
@@ -228,7 +331,7 @@ export function renderPilotReportHtml(dataset, results) {
           </td>
           <td>
             <div><strong>${escapeHtml(formatVnd(gt.referencePriceVnd))}</strong></div>
-            <div class="sub-note"><a href="${escapeHtml(gt.primaryListingUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(formatRetailer(gt.primaryRetailer))}</a></div>
+            <div class="sub-note">${primaryRetailerHtml}</div>
             ${strikeHtml}
           </td>
           <td>${rateSlugHtml}</td>
@@ -608,9 +711,9 @@ export function renderPilotReportHtml(dataset, results) {
       </p>
       <div class="meta-row">
         <span><strong>Ngày chạy thực nghiệm:</strong> ${escapeHtml(dataset.capturedDate)}</span>
-        <span><strong>Cửa sổ thu thập Ground Truth:</strong> 2026-12-16T03:28Z</span>
+        <span><strong>Cửa sổ thu thập Ground Truth:</strong> ${escapeHtml(gtWindowLabel)}</span>
         <span><strong>Cửa sổ chạy MCP Probe:</strong> ${escapeHtml(s.startedAt)} -&gt; ${escapeHtml(s.finishedAt)}</span>
-        <span><strong>Số lượng mẫu Pilot:</strong> ${s.totalCases} SKU công nghệ tiêu dùng</span>
+        <span><strong>Số lượng mẫu Pilot:</strong> ${toSafeNonNegativeInt(s.totalCases)} SKU công nghệ tiêu dùng</span>
         <span><strong>MCP Server:</strong> <code>${escapeHtml(s.serverInfo?.name || 'rate-vn-shopping-mcp')} v${escapeHtml(s.serverInfo?.version || '1.1.0')}</code></span>
       </div>
     </div>
@@ -633,7 +736,7 @@ export function renderPilotReportHtml(dataset, results) {
       <div class="kpi-card">
         <div class="kpi-label">Metric 1 · Khớp Đúng Biến Thể</div>
         <div class="kpi-value">${escapeHtml(formatPct(s.metrics.variantMatch.passRatePct))}</div>
-        <div class="kpi-sub">${s.metrics.variantMatch.passed} trên ${s.totalCases} SKU khớp chuẩn model + dung lượng/kết nối (12 trên 15 SKU tìm thấy)</div>
+        <div class="kpi-sub">${s.metrics.variantMatch.passed} trên ${s.totalCases} SKU khớp chuẩn model + dung lượng/kết nối (${s.metrics.variantMatch.passed} trên ${s.catalogHits} SKU tìm thấy)</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Metric 2A · Giá &lt;= 2% vs Chuỗi Lớn</div>
@@ -643,22 +746,22 @@ export function renderPilotReportHtml(dataset, results) {
       <div class="kpi-card">
         <div class="kpi-label">Metric 2B · Khớp Giá Cùng Cửa Hàng</div>
         <div class="kpi-value">${escapeHtml(formatPct(sameStoreChecked.length > 0 ? (sameStoreMatched.length / sameStoreChecked.length) * 100 : 0))}</div>
-        <div class="kpi-sub">${sameStoreMatched.length} trên ${sameStoreChecked.length} SKU có cùng cửa hàng trong <code>offers[]</code> khớp &lt;= 0,49% (5 SKU lệch 0,00%)</div>
+        <div class="kpi-sub">${sameStoreMatched.length} trên ${sameStoreChecked.length} SKU có cùng cửa hàng trong <code>offers[]</code> khớp &lt;= ${escapeHtml(formatPct(sameStoreMaxAbsPct))} (${sameStoreExactZeroCount} SKU lệch 0,00%)</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Metric 3 · Chống Sale Ảo &amp; Giá Mồi</div>
         <div class="kpi-value">${escapeHtml(formatPct(s.metrics.fakeSaleDetection.passRatePct))}</div>
-        <div class="kpi-sub">${s.metrics.fakeSaleDetection.passed} trên ${s.totalCases} toàn bộ mẫu (<strong>100%</strong> trên 11 SKU khớp biến thể có giá; 0 lọt phụ kiện mồi)</div>
+        <div class="kpi-sub">${s.metrics.fakeSaleDetection.passed} trên ${s.totalCases} toàn bộ mẫu (<strong>${escapeHtml(formatPct(fakeSaleOnPricedRatePct))}</strong> trên ${pricedMatchedCount} SKU khớp biến thể có giá; 0 lọt phụ kiện mồi)</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Metric 4 · Độ Tươi Giá &lt;= 24h</div>
         <div class="kpi-value">${escapeHtml(formatPct(s.metrics.freshness.passRatePct))}</div>
-        <div class="kpi-sub">Theo offer sàn: ${s.metrics.freshness.passed} trên ${s.totalCases} (p50 ${escapeHtml(formatHours(s.freshnessAgeHours.p50))}). Theo cấp sản phẩm: <strong>${d.productLevelFreshWithin24hCount} trên ${s.catalogHits} SKU &lt;= 24h</strong></div>
+        <div class="kpi-sub">Theo offer sàn có giá: ${s.metrics.freshness.passed} trên ${s.totalCases} (p50 ${escapeHtml(formatHours(s.freshnessAgeHours.p50))}). Theo cấp sản phẩm: <strong>${d.productLevelFreshWithin24hCount} trên ${s.catalogHits} SKU &lt;= 24h</strong></div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">Metric 5 · Citation HTTP 200</div>
+        <div class="kpi-label">Metric 5 · Citation Chuẩn Biến Thể</div>
         <div class="kpi-value">${escapeHtml(formatPct(s.metrics.citationValidity.passRatePct))}</div>
-        <div class="kpi-sub">${s.metrics.citationValidity.passed} trên ${s.totalCases} toàn bộ mẫu (<strong>100% HTTP 200</strong> trên cả 15 URL sản phẩm Rate trả về)</div>
+        <div class="kpi-sub">${s.metrics.citationValidity.passed} trên ${s.totalCases} chuẩn SKU (<strong>${escapeHtml(formatPct(citationHttp200OnFoundPct))} HTTP 200</strong> trên cả ${citationHttp200Count} URL sản phẩm Rate trả về)</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Độ Trễ JSON-RPC End-to-End</div>
@@ -667,25 +770,34 @@ export function renderPilotReportHtml(dataset, results) {
       </div>
     </div>
 
-    <div class="two-col">
+    ${
+      isPilot20261216
+        ? `<div class="two-col">
       <div class="panel">
-        <h3 style="color: #4ade80;">Điểm Mạnh Đã Kiểm Chứng Live Của Rate MCP</h3>
+        <h3 style="color: #4ade80;">Điểm Mạnh Đã Kiểm Chứng Live Của Rate MCP (Đợt Pilot 2026-12-16)</h3>
         <ul>
-          <li><strong>Chính xác tuyệt đối khi đối chiếu cùng cửa hàng (100%):</strong> Trên cả 6 SKU khớp biến thể mà <code>offers[]</code> của Rate chứa đúng chuỗi bán lẻ trong Ground Truth (CellphoneS, Di Động Việt), giá Rate ghi nhận khớp 100% trong biên <code>0,00% - 0,49%</code>.</li>
-          <li><strong> Lợi thế giá sàn 22 sàn bán lẻ có thật ngoài đời:</strong> Trong 8 SKU mà Rate báo giá thấp hơn chuỗi lớn trên 2% (như ShopDunk <code>19.990.000 ₫</code> cho iPhone 15 128GB, Phong Vũ <code>4.490.000 ₫</code> cho Sony WF-1000XM5, Clickbuy <code>24.790.000 ₫</code> cho Galaxy S25 Ultra, Di Động Việt <code>11.690.000 ₫</code> cho iPad A16), kiểm tra HTTP trực tiếp vào <code>offer_url</code> xác nhận <strong>5 trên 6 link có JSON-LD đang còn hàng live đúng giá Rate báo</strong> (tiết kiệm 700.000 ₫ - 2.000.000 ₫ cho người mua).</li>
-          <li><strong>100% Citation sống &amp; Chống Sale Ảo hiệu quả:</strong> 15 trên 15 link <code>canonical_citation_url</code> trả HTTP 200 sạch; <code>audit_listing_url</code> bắt trúng <code>inflated_fake_sale</code> trên các trang niêm yết giá gạch ngang thổi phồng 31% - 72% (Galaxy S25 Ultra, Sony WF-1000XM5, Galaxy Buds 3 Pro).</li>
+          <li><strong>Chính xác tuyệt đối khi đối chiếu cùng cửa hàng (${escapeHtml(formatPct(sameStoreChecked.length > 0 ? (sameStoreMatched.length / sameStoreChecked.length) * 100 : 0))}):</strong> Trên cả ${sameStoreChecked.length} SKU khớp biến thể mà <code>offers[]</code> của Rate chứa đúng chuỗi bán lẻ trong Ground Truth (CellphoneS, Di Động Việt), giá Rate ghi nhận khớp 100% trong biên <code>0,00% - ${escapeHtml(formatPct(sameStoreMaxAbsPct))}</code>.</li>
+          <li><strong>Lợi thế giá sàn 22 sàn bán lẻ có thật ngoài đời:</strong> Trong ${d.lowerVerifiedMarketplaceFloorGt2PctCount} SKU mà Rate báo giá thấp hơn chuỗi lớn trên 2% (như ShopDunk <code>19.990.000 ₫</code> cho iPhone 15 128GB, Phong Vũ <code>4.490.000 ₫</code> cho Sony WF-1000XM5, Clickbuy <code>24.790.000 ₫</code> cho Galaxy S25 Ultra, Di Động Việt <code>11.690.000 ₫</code> cho iPad A16), kiểm tra HTTP trực tiếp vào <code>offer_url</code> xác nhận <strong>${d.liveQuotedOfferVerifiedWithin2PctCount} trên ${d.liveQuotedOfferVerifiableCount} link có JSON-LD đang còn hàng live đúng giá Rate báo</strong> (tiết kiệm 700.000 ₫ - 2.000.000 ₫ cho người mua).</li>
+          <li><strong>100% Citation sống &amp; Chống Sale Ảo hiệu quả:</strong> ${citationHttp200Count} trên ${s.catalogHits} link <code>canonical_citation_url</code> trả HTTP 200 sạch (${s.metrics.citationValidity.passed} trên ${s.totalCases} đạt chuẩn khớp đúng biến thể); dữ liệu <code>price_truth</code> và chẩn đoán phụ trợ <code>audit_listing_url</code> bắt trúng giá gạch ngang thổi phồng 31% - 72% (Galaxy S25 Ultra, Galaxy S24 Ultra, Sony WF-1000XM5, Galaxy Buds 3 Pro).</li>
         </ul>
       </div>
       <div class="panel">
-        <h3 style="color: #f87171;">Lỗ Hổng Thực Tế Phát Hiện Trước Khi Công Bố Ra Ngoài</h3>
+        <h3 style="color: #f87171;">Lỗ Hổng Thực Tế Phát Hiện Trước Khi Công Bố Ra Ngoài (Đợt Pilot 2026-12-16)</h3>
         <ul>
-          <li><strong>Lỗi tách từ khoảng trắng trong <code>search_verified_catalog</code>:</strong> DB của Rate <strong>ĐÃ CÓ</strong> <code>samsung-galaxy-buds3-pro</code> và <code>samsung-galaxy-watch8-32gb</code> (chứng minh qua việc <code>audit_listing_url</code> khớp đúng URL CellphoneS của 2 mẫu này), nhưng query tự nhiên có dấu cách <code>"Samsung Galaxy Buds 3 Pro"</code> và <code>"Samsung Galaxy Watch 8 44mm"</code> trả về <strong>0 kết quả</strong>!</li>
-          <li><strong>Query kèm thông số RAM/WiFi làm hụt recall trực tiếp:</strong> 7 trên 15 SKU tìm thấy (MacBook Air M4/M5, iPad A16, iPad Air M4...) bị trả 0 kết quả ở lần search đầu khi người dùng gõ kèm <code>"16GB"</code> hoặc <code>"WiFi"</code>, buộc probe phải fallback về query tên model.</li>
+          <li><strong>Lỗi tách từ khoảng trắng trong <code>search_verified_catalog</code>:</strong> DB của Rate <strong>ĐÃ CÓ</strong> <code>samsung-galaxy-buds3-pro</code> và <code>samsung-galaxy-watch8-32gb</code> (chứng minh qua việc chẩn đoán <code>audit_listing_url</code> khớp đúng URL CellphoneS của 2 mẫu này), nhưng query tự nhiên có dấu cách <code>"Samsung Galaxy Buds 3 Pro"</code> và <code>"Samsung Galaxy Watch 8 44mm"</code> trả về <strong>0 kết quả</strong>!</li>
+          <li><strong>Query kèm thông số RAM/WiFi làm hụt recall trực tiếp:</strong> ${d.fallbackModelSearchHitCount} trên ${s.catalogHits} SKU tìm thấy (MacBook Air M4/M5, iPad A16, iPad Air M4...) bị trả 0 kết quả ở lần search đầu khi người dùng gõ kèm <code>"16GB"</code> hoặc <code>"WiFi"</code>, buộc probe phải fallback về query tên model.</li>
           <li><strong>Thiếu hụt danh mục Laptop Windows &amp; SKU phổ thông:</strong> 0 trên 3 mẫu Laptop Windows (ASUS Vivobook S14, Acer Aspire 7, Lenovo LOQ) có trong catalog; thiếu AirPods 4, AirPods 4 ANC, Redmi Note 14 128GB, Redmi Note 15 Pro 5G, Garmin Forerunner 165.</li>
-          <li><strong>Độ trễ timestamp cấp offer sàn (p50 = 45,4h, p95 = 171,3h):</strong> Dù 12 trên 15 sản phẩm có hoạt động crawl mới trong 24h, offer rẻ nhất đứng đầu bảng (<code>nguyenkim</code>, <code>shopdunk</code>, <code>mediamart</code>) giữ <code>price_observed_at</code> cũ 6-7 ngày do <code>price_history</code> không ghi điểm mới khi giá không đổi hoặc chưa hạ bậc offer quá hạn.</li>
+          <li><strong>Độ trễ timestamp cấp offer sàn (p50 = ${escapeHtml(formatHours(s.freshnessAgeHours.p50))}, p95 = ${escapeHtml(formatHours(s.freshnessAgeHours.p95))}):</strong> Dù ${d.productLevelFreshWithin24hCount} trên ${s.catalogHits} sản phẩm có hoạt động crawl mới trong 24h, offer rẻ nhất đứng đầu bảng (<code>nguyenkim</code>, <code>shopdunk</code>, <code>mediamart</code>) giữ <code>price_observed_at</code> cũ 6-7 ngày do <code>price_history</code> không ghi điểm mới khi giá không đổi hoặc chưa hạ bậc offer quá hạn.</li>
         </ul>
       </div>
-    </div>
+    </div>`
+        : `<div class="callout">
+      <h3>Tóm Tắt Chẩn Đoán Tự Động Cho Đợt Chạy ${escapeHtml(dataset.capturedDate)}</h3>
+      <p style="margin: 6px 0 0; color: #e5e7eb;">
+        Tìm thấy <strong>${s.catalogHits} trên ${s.totalCases}</strong> SKU trong catalog (${d.strictSearchDirectHitCount} khớp trực tiếp, ${d.fallbackModelSearchHitCount} qua fallback model); khớp chuẩn biến thể <strong>${s.metrics.variantMatch.passed} trên ${s.totalCases}</strong>; kiểm chứng cùng cửa hàng đạt <strong>${sameStoreMatched.length} trên ${sameStoreChecked.length}</strong>; kiểm chứng trực tiếp URL offer sàn xác nhận <strong>${d.liveQuotedOfferVerifiedWithin2PctCount} trên ${d.liveQuotedOfferVerifiableCount}</strong> link JSON-LD còn hàng đúng giá.
+      </p>
+    </div>`
+    }
 
     <h2>2. Ranh Giới Đối Chứng Đa Mô Hình (Phase 1 Đã Đo vs Phase 2 Kế Tiếp)</h2>
     <div class="table-wrap">
@@ -704,12 +816,12 @@ export function renderPilotReportHtml(dataset, results) {
         <tbody>
           <tr>
             <td><strong>Rate MCP Live Probe (<code>https://rate.vn/api/mcp</code>)</strong></td>
-            <td><span class="badge badge-ok">ĐÃ ĐO LIVE (2026-12-16)</span></td>
+            <td><span class="badge badge-ok">ĐÃ ĐO LIVE (${escapeHtml(dataset.capturedDate)})</span></td>
             <td class="num"><strong>${escapeHtml(formatPct(s.metrics.variantMatch.passRatePct))}</strong></td>
-            <td class="num"><strong>${escapeHtml(formatPct(s.metrics.priceAccuracy.passRatePct))}</strong> <span class="sub-note">(+32% rẻ hơn sàn)</span></td>
+            <td class="num"><strong>${escapeHtml(formatPct(s.metrics.priceAccuracy.passRatePct))}</strong> <span class="sub-note">(+${escapeHtml(formatPct(lowerFloorOverallPct))} rẻ hơn sàn)</span></td>
             <td class="num"><strong>${escapeHtml(formatPct(s.metrics.fakeSaleDetection.passRatePct))}</strong></td>
-            <td class="num"><strong>${escapeHtml(formatPct(s.metrics.freshness.passRatePct))}</strong> <span class="sub-note">(48% cấp SP)</span></td>
-            <td class="num"><strong>${escapeHtml(formatPct(s.metrics.citationValidity.passRatePct))}</strong></td>
+            <td class="num"><strong>${escapeHtml(formatPct(s.metrics.freshness.passRatePct))}</strong> <span class="sub-note">(${escapeHtml(formatPct(productFreshOverallPct))} cấp SP)</span></td>
+            <td class="num"><strong>${escapeHtml(formatPct(s.metrics.citationValidity.passRatePct))}</strong> <span class="sub-note">(${citationHttp200Count}/${s.catalogHits} HTTP 200)</span></td>
           </tr>
           <tr>
             <td>Plain ChatGPT / Gemini / Claude / Perplexity (Không MCP)</td>
