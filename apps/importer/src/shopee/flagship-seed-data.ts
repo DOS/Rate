@@ -35,6 +35,7 @@ import { SOURCED_SEEDS_3491_HONOR } from './flagship-seed-sourced-3491-honor.js'
 import { SOURCED_SEEDS_3491_SONY } from './flagship-seed-sourced-3491-sony.js';
 import { SOURCED_SEEDS_3514 } from './flagship-seed-sourced-3514.js';
 import { SOURCED_SEEDS_3664_LAPTOP_RAM } from './flagship-seed-sourced-3664-laptop-ram.js';
+import { SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS } from './flagship-seed-sourced-wave7-pilot-laptops.js';
 
 /**
  * Spec-only device catalog entry. It deliberately carries no listings, prices, merchants,
@@ -1703,6 +1704,8 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
   ...SOURCED_SEEDS_3514,
   // DOS/Rate#3664: the 11 laptop RAM-variant keys of #3608 (flagship-seed-sourced-3664-laptop-ram.ts).
   ...SOURCED_SEEDS_3664_LAPTOP_RAM,
+  // DOS/Rate-Services#1772: Wave 7 pilot benchmark SKUs and Vietnam Windows laptops.
+  ...SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS,
 ];
 
 /**

@@ -54,7 +54,7 @@ export interface AssistantChatMessage {
 }
 
 export type AssistantNoticeKind =
-  'guest_quota' | 'user_quota' | 'restarting' | 'generic';
+  'guest_quota' | 'user_quota' | 'global_quota' | 'restarting' | 'generic';
 
 export interface AssistantSseEvent {
   readonly event: string;
@@ -150,6 +150,15 @@ export function classifyAssistantHttpError(
     const rec = isPlainRecord(body) ? body : null;
     const nestedErr = rec ? readSafeOwnProp(rec, 'error') : null;
     const errObj = isPlainRecord(nestedErr) ? nestedErr : null;
+    const code = readErrorMeta(errObj, rec, 'code');
+    const quotaScope = readErrorMeta(errObj, rec, 'quotaScope');
+    if (
+      code === 'GLOBAL_QUOTA_EXCEEDED' ||
+      quotaScope === 'global_daily' ||
+      quotaScope === 'global'
+    ) {
+      return 'global_quota';
+    }
     const authenticated = readErrorMeta(errObj, rec, 'authenticated');
     const canSignIn = readErrorMeta(errObj, rec, 'canSignIn');
     const loginUnlocks = readErrorMeta(errObj, rec, 'loginUnlocksHigherQuota');
@@ -1329,6 +1338,16 @@ export default function AssistantSidebar({
               data-testid="assistant-user-quota"
             >
               <span>{t('userQuota')}</span>
+            </div>
+          ) : null}
+
+          {notice === 'global_quota' ? (
+            <div
+              className={styles.noticeBanner}
+              role="alert"
+              data-testid="assistant-global-quota"
+            >
+              <span>{t('globalQuota')}</span>
             </div>
           ) : null}
 

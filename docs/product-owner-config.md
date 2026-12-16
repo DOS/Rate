@@ -105,28 +105,29 @@ side as "Triage" in that skill says.
 - claim_gate: the required `task-claim` check (`.github/workflows/task-claim.yml`,
   ruleset `dev-task-claim`), re-run by
   `.github/workflows/task-claim-revalidate.yml`
-- local_reviews: as "Review gate" in `.claude/skills/product-owner/SKILL.md`
-  says (D-041, 2026-12-14): a fresh-context subagent review of the diff
-  (`AGENTS.md` sections 0.2 and 5) is always required for non-trivial changes;
-  local `codex review -c model_reasoning_effort=xhigh --base origin/dev`
-  (`gpt-6.3-astra`) runs as a **single pre-PR pass** concurrently in parallel
-  with the fresh-context subagent review ONLY for high-risk / `critical` /
-  protected-path PRs (security, auth, permissions, money/billing/pricing/
-  scoring/ledger, DB schema/migrations, CI/deploy/release config, mandatory
-  rules) and design specs/plans/ADRs/runbooks covering production, security,
-  billing, or release behavior. Skip local `codex review` on normal
-  (`standard`) and ordinary docs-only PRs. Do NOT re-run full-branch
-  `codex review` on post-PR fix commits unless high-risk scope changes
-  materially (review fix deltas via fresh-context subagent + GitHub PR bots);
-  on OpenAI Pro weekly quota exhaustion or CLI unavailability, disclose once
-  in the PR and immediately fall back to fresh-context subagent review without
-  loop-retrying.
-- promotion_reviews: `codex review -c model_reasoning_effort=xhigh --base origin/main`
-  (`gpt-6.3-astra`, single pre-PR pass run concurrently in parallel with the
-  fresh-context subagent review; quota exhaustion discloses once and falls back
-  to fresh-context subagent review without loop-retrying).
+- local_reviews: under `D-041` (updated 2026-12-16) and `CC-PO v2.28.0`:
+  pass scoped local checks cleanly first (no push-and-pray), then launch
+  `claude-review` concurrently in parallel with the fresh-context subagent
+  review (never sequential): normal/`standard` PRs run
+  `claude-review --base origin/dev` (Sonnet) + fresh-context subagent (skip
+  `codex review`); high-risk/`critical`/protected-path PRs (security, auth,
+  permissions, money/billing/pricing/scoring/ledger, DB schema/migrations,
+  CI/deploy/release config, mandatory rules, and production/security/billing/
+  release design specs/ADRs/runbooks) run
+  `claude-review --critical --base origin/dev` (Opus) +
+  `codex review -c model_reasoning_effort=high --base origin/dev`
+  (`gpt-6.3-astra`) + fresh-context subagent in parallel; ultra-sensitive core
+  auth/RLS/billing/money/release changes use `-c model_reasoning_effort=xhigh`
+  (single pre-PR pass; skip post-PR re-runs unless high-risk scope changes
+  materially; on quota exhaustion disclose once and fall back immediately
+  without loop-retrying; after green CI with 0 P0/P1, freeze P2/P3 nit pushes).
+- promotion_reviews: `claude-review --critical --base origin/main` (Opus) +
+  `codex review -c model_reasoning_effort=xhigh --base origin/main`
+  (`gpt-6.3-astra`) run concurrently in parallel with the fresh-context
+  subagent review (single pre-PR pass; quota exhaustion discloses once and
+  falls back to fresh-context subagent review without loop-retrying).
 - agent_model: sonnet (Antigravity: inherit on Orchestrator (Neon), Orchestrator (Carbon), Gemini 4 Neon, or Gemini 4 Carbon)
-- subagent_effort: high (for in-process subagents; local `codex review` runs at `-c model_reasoning_effort=xhigh` on `gpt-6.3-astra` per 2026-12-14 owner decision D-041)
+- subagent_effort: high (for in-process subagents; local `codex review` runs at `-c model_reasoning_effort=high` for critical PRs and `xhigh` for promotions/ultra-sensitive changes on `gpt-6.3-astra` per D-041)
 
 ## Claim lock and parallel POs
 

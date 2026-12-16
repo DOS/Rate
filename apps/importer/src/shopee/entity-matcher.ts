@@ -457,6 +457,7 @@ function filterConflictingFuzzyRows<T>(
         model: candidateInfo.model,
         rawTitle: candidateInfo.rawTitle,
         categorySlug: candidateInfo.categorySlug,
+        modelKey: candidateInfo.modelKey,
       },
       matchInfo
     );

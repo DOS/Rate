@@ -25,20 +25,29 @@ import {
   reduceAssistantSseEvent,
 } from '@/components/assistant/AssistantSidebar';
 import {
+  ASSISTANT_GLOBAL_DAILY_QUOTA_KEY,
+  ASSISTANT_MESSAGES_METRIC,
   ASSISTANT_SESSION_TOKEN_HEADER,
+  DEFAULT_ASSISTANT_GLOBAL_DAILY_LIMIT,
+  MAX_ASSISTANT_GLOBAL_DAILY_LIMIT,
+  MIN_ASSISTANT_GLOBAL_DAILY_LIMIT,
   RATE_AI_ANON_COOKIE,
   RATE_AI_SESSION_COOKIE,
+  buildAssistantDurableQuotaKey,
   buildFramedAssistantMessage,
+  createAssistantPostgresQuotaStore,
   createAssistantQuotaLimiters,
   handleAssistantCreateSession,
   handleAssistantInterrupt,
   handleAssistantListEvents,
   handleAssistantSendMessage,
   resolveAssistantConfig,
+  resolveAssistantGlobalDailyLimit,
   sanitizePageContext,
   signAnonVisitorCookie,
   signAssistantSessionToken,
   validateDosClawBaseUrl,
+  type AssistantQuotaAdminClient,
   type AssistantRuntimeDeps,
 } from '@/server/rate/assistant-dosclaw';
 
@@ -2735,6 +2744,1290 @@ async function testReviewHardeningGuards() {
   );
 }
 
+interface SimulatedRpcCall {
+  readonly fn: string;
+  readonly key: string;
+  readonly ttlMs: number;
+  readonly limit: number;
+  readonly blockDurationMs: number;
+}
+
+function createSimulatedPostgresQuotaAdminClient(getNowMs: () => number): {
+  adminClient: AssistantQuotaAdminClient;
+  rpcCalls: SimulatedRpcCall[];
+  rows: Map<string, { hits: number; expiresAtMs: number }>;
+} {
+  const rpcCalls: SimulatedRpcCall[] = [];
+  const rows = new Map<string, { hits: number; expiresAtMs: number }>();
+
+  const adminClient: AssistantQuotaAdminClient = {
+    rpc: async (fn, args) => {
+      const nowMs = getNowMs();
+      rpcCalls.push({
+        fn,
+        key: args.p_key,
+        ttlMs: args.p_ttl_ms,
+        limit: args.p_limit,
+        blockDurationMs: args.p_block_duration_ms ?? 0,
+      });
+      const existing = rows.get(args.p_key);
+      let entry: { hits: number; expiresAtMs: number };
+      if (!existing || existing.expiresAtMs <= nowMs) {
+        entry = {
+          hits: 1,
+          expiresAtMs: nowMs + args.p_ttl_ms,
+        };
+      } else {
+        entry = {
+          hits: existing.hits + 1,
+          expiresAtMs: existing.expiresAtMs,
+        };
+      }
+      rows.set(args.p_key, entry);
+      const timeToExpire = Math.max(
+        1,
+        Math.ceil((entry.expiresAtMs - nowMs) / 1000)
+      );
+      const isBlocked = entry.hits > args.p_limit;
+      return {
+        data: {
+          totalHits: entry.hits,
+          timeToExpire,
+          isBlocked,
+          timeToBlockExpire: isBlocked ? timeToExpire : 0,
+        },
+        error: null,
+      };
+    },
+  };
+
+  return { adminClient, rpcCalls, rows };
+}
+
+async function testGlobalDailyLimitEnvParsingAndClamping() {
+  assert.equal(
+    resolveAssistantGlobalDailyLimit({}),
+    DEFAULT_ASSISTANT_GLOBAL_DAILY_LIMIT
+  );
+  assert.equal(
+    resolveAssistantGlobalDailyLimit({
+      RATE_ASSISTANT_GLOBAL_DAILY_LIMIT: undefined,
+    }),
+    2_000
+  );
+  for (const invalid of [
+    '',
+    '   ',
+    'abc',
+    '12.5',
+    '1e4',
+    '2000msg',
+    '500\u0000',
+    '9'.repeat(600),
+  ]) {
+    assert.equal(
+      resolveAssistantGlobalDailyLimit({
+        RATE_ASSISTANT_GLOBAL_DAILY_LIMIT: invalid,
+      }),
+      DEFAULT_ASSISTANT_GLOBAL_DAILY_LIMIT,
+      `Expected malformed value ${JSON.stringify(invalid)} to fall back to 2000`
+    );
+  }
+
+  assert.equal(
+    resolveAssistantGlobalDailyLimit({
+      RATE_ASSISTANT_GLOBAL_DAILY_LIMIT: '1',
+    }),
+    1
+  );
+  assert.equal(
+    resolveAssistantGlobalDailyLimit({
+      RATE_ASSISTANT_GLOBAL_DAILY_LIMIT: '  750  ',
+    }),
+    750
+  );
+  assert.equal(
+    resolveAssistantGlobalDailyLimit({
+      RATE_ASSISTANT_GLOBAL_DAILY_LIMIT: '+3500',
+    }),
+    3_500
+  );
+  assert.equal(
+    resolveAssistantGlobalDailyLimit({
+      RATE_ASSISTANT_GLOBAL_DAILY_LIMIT: '1000000',
+    }),
+    MAX_ASSISTANT_GLOBAL_DAILY_LIMIT
+  );
+
+  for (const nonPositive of ['0', '0000', '-1', '-50', '-99999999999']) {
+    assert.equal(
+      resolveAssistantGlobalDailyLimit({
+        RATE_ASSISTANT_GLOBAL_DAILY_LIMIT: nonPositive,
+      }),
+      MIN_ASSISTANT_GLOBAL_DAILY_LIMIT,
+      `Expected ${nonPositive} to clamp to MIN_ASSISTANT_GLOBAL_DAILY_LIMIT`
+    );
+  }
+
+  for (const huge of ['1000001', '5000000', '99999999999999999999999']) {
+    assert.equal(
+      resolveAssistantGlobalDailyLimit({
+        RATE_ASSISTANT_GLOBAL_DAILY_LIMIT: huge,
+      }),
+      MAX_ASSISTANT_GLOBAL_DAILY_LIMIT,
+      `Expected ${huge} to clamp to MAX_ASSISTANT_GLOBAL_DAILY_LIMIT`
+    );
+  }
+}
+
+async function testDurableCrossInstancePostgresDailyAndGlobalQuotas() {
+  const config = resolveAssistantConfig(BASE_ENV)!;
+  let upstreamCalls = 0;
+  const okJsonFetch: typeof fetch = async () => {
+    upstreamCalls += 1;
+    return new Response(JSON.stringify({ ok: true, text: 'Reply' }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  // 1. Cross-instance guest daily (10/day) and zero-PII hashed key format.
+  let nowMs = 1_780_000_000_000;
+  const simGuest = createSimulatedPostgresQuotaAdminClient(() => nowMs);
+  const rawAnonId = '11223344556677889900aabbccddeeff';
+  const rawGuestIp = '203.0.113.42';
+  const guestCookie = `${RATE_AI_ANON_COOKIE}=${signAnonVisitorCookie(rawAnonId, config.hmacKey)}`;
+  const guestSessionToken = signAssistantSessionToken(
+    TEST_SESSION_ID,
+    `anon:${rawAnonId}`,
+    config.hmacKey
+  );
+
+  for (let i = 0; i < 10; i += 1) {
+    nowMs += 15_000;
+    const res = await handleAssistantSendMessage(
+      new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+        method: 'POST',
+        headers: {
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+          Cookie: guestCookie,
+          'x-forwarded-for': rawGuestIp,
+        },
+        body: JSON.stringify({
+          sessionId: TEST_SESSION_ID,
+          sessionToken: guestSessionToken,
+          message: `Cross-instance guest message ${i + 1}`,
+        }),
+      }),
+      // Fresh per-call limiters simulate 10 distinct cold-start serverless instances.
+      makeDeps({
+        now: () => nowMs,
+        limiters: createAssistantQuotaLimiters(),
+        getAdminClient: () => simGuest.adminClient,
+        fetchImpl: okJsonFetch,
+      })
+    );
+    assert.equal(res.status, 200, `Guest message #${i + 1} should pass`);
+  }
+  assert.equal(upstreamCalls, 10);
+  assert.equal(simGuest.rpcCalls.length, 30);
+
+  for (const call of simGuest.rpcCalls) {
+    assert.equal(call.fn, 'consume_api_rate_limit');
+    assert.equal(call.ttlMs, 86_400_000);
+    assert.equal(call.blockDurationMs, 0);
+    assert.equal(
+      call.key.includes(rawAnonId),
+      false,
+      'Durable key must never contain raw anonId'
+    );
+    assert.equal(
+      call.key.includes(rawGuestIp),
+      false,
+      'Durable key must never contain raw IP'
+    );
+  }
+  const expectedGuestDayKey = buildAssistantDurableQuotaKey(
+    'guest-day',
+    `anon:${rawAnonId}`,
+    config.hmacKey
+  );
+  const expectedGuestNetKey = buildAssistantDurableQuotaKey(
+    'guest-net-day',
+    rawGuestIp,
+    config.hmacKey
+  );
+  assert.match(expectedGuestDayKey, /^rate:assistant:guest-day:[a-f0-9]{32}$/);
+  assert.match(
+    expectedGuestNetKey,
+    /^rate:assistant:guest-net-day:[a-f0-9]{32}$/
+  );
+  assert.equal(simGuest.rows.get(expectedGuestDayKey)?.hits, 10);
+  assert.equal(simGuest.rows.get(expectedGuestNetKey)?.hits, 10);
+  assert.equal(simGuest.rows.get(ASSISTANT_GLOBAL_DAILY_QUOTA_KEY)?.hits, 10);
+
+  // 11th request on a brand-new cold-start instance (bypassing L1 exhaustion cache via fresh store wrapper)
+  // is rejected by durable guest-day BEFORE touching guest-net-day or global-day:all!
+  const coldInstanceStoreFor11th = createAssistantPostgresQuotaStore({
+    rpc: (fn, args) => simGuest.adminClient.rpc!(fn, args),
+  })!;
+  nowMs += 15_000;
+  const guest11th = await handleAssistantSendMessage(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+        Cookie: guestCookie,
+        'x-forwarded-for': rawGuestIp,
+      },
+      body: JSON.stringify({
+        sessionId: TEST_SESSION_ID,
+        sessionToken: guestSessionToken,
+        message: 'Cross-instance guest message 11',
+      }),
+    }),
+    makeDeps({
+      now: () => nowMs,
+      limiters: createAssistantQuotaLimiters(),
+      durableQuotaStore: coldInstanceStoreFor11th,
+      fetchImpl: okJsonFetch,
+    })
+  );
+  assert.equal(guest11th.status, 429);
+  assertPrivateNoStore(guest11th, 'durable guest daily 429');
+  assert.ok(Number(guest11th.headers.get('retry-after')) > 0);
+  assert.equal(upstreamCalls, 10);
+  assert.equal(
+    simGuest.rows.get(expectedGuestNetKey)?.hits,
+    10,
+    'Actor daily rejection must NOT increment network daily counter'
+  );
+  assert.equal(
+    simGuest.rows.get(ASSISTANT_GLOBAL_DAILY_QUOTA_KEY)?.hits,
+    10,
+    'Actor daily rejection must NOT increment site-wide global counter'
+  );
+
+  // 2. Cross-instance guest network daily (50/day across distinct guest cookies on one IP).
+  let netNowMs = 1_781_000_000_000;
+  const simNet = createSimulatedPostgresQuotaAdminClient(() => netNowMs);
+  const sharedIp = '198.51.100.88';
+  for (let guestIdx = 0; guestIdx < 5; guestIdx += 1) {
+    const anonHex = `${String(guestIdx + 1).padStart(2, '0')}${'ab'.repeat(15)}`;
+    const c = `${RATE_AI_ANON_COOKIE}=${signAnonVisitorCookie(anonHex, config.hmacKey)}`;
+    const tok = signAssistantSessionToken(
+      TEST_SESSION_ID,
+      `anon:${anonHex}`,
+      config.hmacKey
+    );
+    for (let msgIdx = 0; msgIdx < 10; msgIdx += 1) {
+      netNowMs += 15_000;
+      const res = await handleAssistantSendMessage(
+        new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+          method: 'POST',
+          headers: {
+            Origin: ORIGIN,
+            'Content-Type': 'application/json',
+            Cookie: c,
+            'x-forwarded-for': sharedIp,
+          },
+          body: JSON.stringify({
+            sessionId: TEST_SESSION_ID,
+            sessionToken: tok,
+            message: `Net guest ${guestIdx} msg ${msgIdx}`,
+          }),
+        }),
+        makeDeps({
+          now: () => netNowMs,
+          limiters: createAssistantQuotaLimiters(),
+          getAdminClient: () => simNet.adminClient,
+          fetchImpl: okJsonFetch,
+        })
+      );
+      assert.equal(res.status, 200);
+    }
+  }
+  assert.equal(simNet.rows.get(ASSISTANT_GLOBAL_DAILY_QUOTA_KEY)?.hits, 50);
+
+  // 6th fresh guest on the same IP hits 50/day network cap and does NOT increment global-day:all!
+  const sixthAnonHex = `06${'cd'.repeat(15)}`;
+  const sixthCookie = `${RATE_AI_ANON_COOKIE}=${signAnonVisitorCookie(sixthAnonHex, config.hmacKey)}`;
+  const sixthToken = signAssistantSessionToken(
+    TEST_SESSION_ID,
+    `anon:${sixthAnonHex}`,
+    config.hmacKey
+  );
+  netNowMs += 15_000;
+  const net51st = await handleAssistantSendMessage(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+        Cookie: sixthCookie,
+        'x-forwarded-for': sharedIp,
+      },
+      body: JSON.stringify({
+        sessionId: TEST_SESSION_ID,
+        sessionToken: sixthToken,
+        message: '51st network guest message',
+      }),
+    }),
+    makeDeps({
+      now: () => netNowMs,
+      limiters: createAssistantQuotaLimiters(),
+      durableQuotaStore: createAssistantPostgresQuotaStore({
+        rpc: (fn, args) => simNet.adminClient.rpc!(fn, args),
+      }),
+      fetchImpl: okJsonFetch,
+    })
+  );
+  assert.equal(net51st.status, 429);
+  assertPrivateNoStore(net51st, 'durable guest network 429');
+  assert.equal(
+    simNet.rows.get(ASSISTANT_GLOBAL_DAILY_QUOTA_KEY)?.hits,
+    50,
+    'Guest network daily rejection must NOT increment site-wide global counter'
+  );
+
+  // 3. Cross-instance signed-in user daily (50/day) and non-increment of global-day:all on 51st.
+  let userNowMs = 1_782_000_000_000;
+  const simUser = createSimulatedPostgresQuotaAdminClient(() => userNowMs);
+  const rawUserId = 'user-uuid-durable-4152';
+  const userSid = 'ses_01JRateDurableUserSession01';
+  const userTok = signAssistantSessionToken(
+    userSid,
+    `uid:${rawUserId}`,
+    config.hmacKey
+  );
+  for (let i = 0; i < 50; i += 1) {
+    userNowMs += 5_000;
+    const res = await handleAssistantSendMessage(
+      new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+        method: 'POST',
+        headers: {
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          sessionId: userSid,
+          sessionToken: userTok,
+          message: `Durable user message ${i + 1}`,
+        }),
+      }),
+      makeDeps({
+        now: () => userNowMs,
+        limiters: createAssistantQuotaLimiters(),
+        getAdminClient: () => simUser.adminClient,
+        resolveAuthenticatedUserId: async () => rawUserId,
+        fetchImpl: okJsonFetch,
+      })
+    );
+    assert.equal(res.status, 200);
+  }
+  for (const call of simUser.rpcCalls) {
+    assert.equal(
+      call.key.includes(rawUserId),
+      false,
+      'Durable user key must never contain raw userId'
+    );
+  }
+  const expectedUserKey = buildAssistantDurableQuotaKey(
+    'user-day',
+    `uid:${rawUserId}`,
+    config.hmacKey
+  );
+  assert.match(expectedUserKey, /^rate:assistant:user-day:[a-f0-9]{32}$/);
+  assert.equal(simUser.rows.get(expectedUserKey)?.hits, 50);
+  assert.equal(simUser.rows.get(ASSISTANT_GLOBAL_DAILY_QUOTA_KEY)?.hits, 50);
+
+  userNowMs += 5_000;
+  const user51st = await handleAssistantSendMessage(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        sessionId: userSid,
+        sessionToken: userTok,
+        message: 'Durable user message 51',
+      }),
+    }),
+    makeDeps({
+      now: () => userNowMs,
+      limiters: createAssistantQuotaLimiters(),
+      durableQuotaStore: createAssistantPostgresQuotaStore({
+        rpc: (fn, args) => simUser.adminClient.rpc!(fn, args),
+      }),
+      resolveAuthenticatedUserId: async () => rawUserId,
+      fetchImpl: okJsonFetch,
+    })
+  );
+  assert.equal(user51st.status, 429);
+  assertPrivateNoStore(user51st, 'durable user daily 429');
+  const user51stBody = await user51st.json();
+  assert.equal(classifyAssistantHttpError(429, user51stBody), 'user_quota');
+  assert.equal(
+    simUser.rows.get(ASSISTANT_GLOBAL_DAILY_QUOTA_KEY)?.hits,
+    50,
+    'User daily rejection must NOT increment site-wide global counter'
+  );
+
+  // 4. Site-wide global daily safety cap across distinct users and guests on cold instances.
+  let globalNowMs = 1_783_000_000_000;
+  const simGlobal = createSimulatedPostgresQuotaAdminClient(() => globalNowMs);
+  const globalEnv = {
+    ...BASE_ENV,
+    RATE_ASSISTANT_GLOBAL_DAILY_LIMIT: '5',
+  };
+  let globalUpstreamCalls = 0;
+  const globalFetch: typeof fetch = async () => {
+    globalUpstreamCalls += 1;
+    return new Response(JSON.stringify({ ok: true, text: 'Global OK' }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+  const recordedMetrics: Array<{
+    name: string;
+    value: number;
+    attributes?: Record<string, string>;
+  }> = [];
+
+  for (let i = 0; i < 5; i += 1) {
+    globalNowMs += 1_000;
+    const distinctUid = `global-cap-user-${i + 1}`;
+    const sid = `ses_01JRateGlobalCapSession0${i + 1}`;
+    const tok = signAssistantSessionToken(
+      sid,
+      `uid:${distinctUid}`,
+      config.hmacKey
+    );
+    const res = await handleAssistantSendMessage(
+      new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+        method: 'POST',
+        headers: {
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          sessionId: sid,
+          sessionToken: tok,
+          message: `Global budget message ${i + 1}`,
+        }),
+      }),
+      makeDeps({
+        env: globalEnv,
+        now: () => globalNowMs,
+        limiters: createAssistantQuotaLimiters(),
+        getAdminClient: () => simGlobal.adminClient,
+        resolveAuthenticatedUserId: async () => distinctUid,
+        fetchImpl: globalFetch,
+        emitMetric: (name, value, attributes) => {
+          recordedMetrics.push({ name, value, attributes });
+        },
+      })
+    );
+    assert.equal(res.status, 200);
+    // RateLimit-Limit reflects user tier (50) while RateLimit-Remaining clamps to remaining global budget.
+    assert.equal(res.headers.get('ratelimit-limit'), '50');
+    assert.equal(res.headers.get('ratelimit-remaining'), String(4 - i));
+  }
+  assert.equal(globalUpstreamCalls, 5);
+
+  // 6th message from a brand-new signed-in user hits global daily cap -> clean 429.
+  const blockedUid = 'global-cap-user-blocked';
+  const blockedSid = 'ses_01JRateGlobalCapBlocked01';
+  const blockedTok = signAssistantSessionToken(
+    blockedSid,
+    `uid:${blockedUid}`,
+    config.hmacKey
+  );
+  const globalUser429 = await handleAssistantSendMessage(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        sessionId: blockedSid,
+        sessionToken: blockedTok,
+        message: 'Exceeds global cap (user)',
+      }),
+    }),
+    makeDeps({
+      env: globalEnv,
+      now: () => globalNowMs,
+      limiters: createAssistantQuotaLimiters(),
+      getAdminClient: () => simGlobal.adminClient,
+      resolveAuthenticatedUserId: async () => blockedUid,
+      fetchImpl: globalFetch,
+      emitMetric: (name, value, attributes) => {
+        recordedMetrics.push({ name, value, attributes });
+      },
+    })
+  );
+  assert.equal(globalUser429.status, 429);
+  assertPrivateNoStore(globalUser429, 'global daily cap user 429');
+  assert.equal(globalUser429.headers.get('ratelimit-limit'), '50');
+  assert.equal(globalUser429.headers.get('ratelimit-remaining'), '0');
+  assert.ok(Number(globalUser429.headers.get('retry-after')) > 0);
+  const globalUser429Body = (await globalUser429.json()) as {
+    ok: boolean;
+    error: {
+      code: string;
+      tier: string;
+      quotaScope?: string;
+      limitPerDay: number;
+      loginUnlocksDailyLimit?: number;
+      retryAfterSeconds: number;
+    };
+  };
+  assert.equal(globalUser429Body.ok, false);
+  assert.equal(globalUser429Body.error.code, 'GLOBAL_QUOTA_EXCEEDED');
+  assert.equal(globalUser429Body.error.tier, 'user');
+  assert.equal(globalUser429Body.error.quotaScope, 'global_daily');
+  assert.equal(globalUser429Body.error.limitPerDay, 50);
+  assert.equal(globalUser429Body.error.loginUnlocksDailyLimit, undefined);
+  assert.equal(
+    classifyAssistantHttpError(429, globalUser429Body),
+    'global_quota'
+  );
+  assert.equal(globalUpstreamCalls, 5);
+
+  // 7th message from a brand-new guest on a new IP also hits global daily cap -> clean 429.
+  const freshGuestHex = `99${'ef'.repeat(15)}`;
+  const freshGuestCookie = `${RATE_AI_ANON_COOKIE}=${signAnonVisitorCookie(freshGuestHex, config.hmacKey)}`;
+  const freshGuestTok = signAssistantSessionToken(
+    TEST_SESSION_ID,
+    `anon:${freshGuestHex}`,
+    config.hmacKey
+  );
+  const globalGuest429 = await handleAssistantSendMessage(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+        Cookie: freshGuestCookie,
+        'x-forwarded-for': '198.51.100.199',
+      },
+      body: JSON.stringify({
+        sessionId: TEST_SESSION_ID,
+        sessionToken: freshGuestTok,
+        message: 'Exceeds global cap (guest)',
+      }),
+    }),
+    makeDeps({
+      env: globalEnv,
+      now: () => globalNowMs,
+      limiters: createAssistantQuotaLimiters(),
+      getAdminClient: () => simGlobal.adminClient,
+      fetchImpl: globalFetch,
+    })
+  );
+  assert.equal(globalGuest429.status, 429);
+  assertPrivateNoStore(globalGuest429, 'global daily cap guest 429');
+  assert.equal(globalGuest429.headers.get('ratelimit-limit'), '10');
+  assert.equal(globalGuest429.headers.get('ratelimit-remaining'), '0');
+  const globalGuest429Body = (await globalGuest429.json()) as {
+    ok: boolean;
+    error: {
+      code: string;
+      tier: string;
+      quotaScope?: string;
+      limitPerDay: number;
+      loginUnlocksDailyLimit?: number;
+    };
+  };
+  assert.equal(globalGuest429Body.ok, false);
+  assert.equal(globalGuest429Body.error.code, 'GLOBAL_QUOTA_EXCEEDED');
+  assert.equal(globalGuest429Body.error.tier, 'guest');
+  assert.equal(globalGuest429Body.error.quotaScope, 'global_daily');
+  assert.equal(globalGuest429Body.error.loginUnlocksDailyLimit, undefined);
+  assert.equal(
+    classifyAssistantHttpError(429, globalGuest429Body),
+    'global_quota'
+  );
+  assert.equal(globalUpstreamCalls, 5);
+  assert.ok(
+    recordedMetrics.some(
+      (m) =>
+        m.name === ASSISTANT_MESSAGES_METRIC &&
+        m.value === 1 &&
+        m.attributes?.outcome === 'rate_limited_global_day' &&
+        m.attributes?.tier === 'user'
+    ),
+    'Expected rate_limited_global_day custom metric emission'
+  );
+
+  // 20 rejected retries during global exhaustion (10 user + 10 guest) short-circuit via L1 cache:
+  // zero extra DB RPCs, and actor/network daily buckets remain completely untouched.
+  const blockedUserKey = buildAssistantDurableQuotaKey(
+    'user-day',
+    `user:${blockedUid}`,
+    config.hmacKey
+  );
+  const freshGuestKey = buildAssistantDurableQuotaKey(
+    'guest-day',
+    `anon:${freshGuestHex}`,
+    config.hmacKey
+  );
+  const freshGuestNetKey = buildAssistantDurableQuotaKey(
+    'guest-net-day',
+    '198.51.100.199',
+    config.hmacKey
+  );
+  assert.equal(simGlobal.rows.get(blockedUserKey)?.hits ?? 0, 0);
+  assert.equal(simGlobal.rows.get(freshGuestKey)?.hits ?? 0, 0);
+  assert.equal(simGlobal.rows.get(freshGuestNetKey)?.hits ?? 0, 0);
+  const rpcBeforeRetries = simGlobal.rpcCalls;
+  for (let r = 0; r < 10; r += 1) {
+    const uRetry = await handleAssistantSendMessage(
+      new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+        method: 'POST',
+        headers: {
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          sessionId: blockedSid,
+          sessionToken: blockedTok,
+          message: `Global retry user ${r}`,
+        }),
+      }),
+      makeDeps({
+        env: globalEnv,
+        now: () => globalNowMs,
+        limiters: createAssistantQuotaLimiters(),
+        getAdminClient: () => simGlobal.adminClient,
+        resolveAuthenticatedUserId: async () => blockedUid,
+        fetchImpl: globalFetch,
+      })
+    );
+    assert.equal(uRetry.status, 429);
+    const gRetry = await handleAssistantSendMessage(
+      new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+        method: 'POST',
+        headers: {
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+          Cookie: freshGuestCookie,
+          'x-forwarded-for': '198.51.100.199',
+        },
+        body: JSON.stringify({
+          sessionId: TEST_SESSION_ID,
+          sessionToken: freshGuestTok,
+          message: `Global retry guest ${r}`,
+        }),
+      }),
+      makeDeps({
+        env: globalEnv,
+        now: () => globalNowMs,
+        limiters: createAssistantQuotaLimiters(),
+        getAdminClient: () => simGlobal.adminClient,
+        fetchImpl: globalFetch,
+      })
+    );
+    assert.equal(gRetry.status, 429);
+  }
+  assert.equal(
+    simGlobal.rpcCalls,
+    rpcBeforeRetries,
+    '20 retries during cached global exhaustion must consume 0 DB RPCs'
+  );
+  assert.equal(
+    simGlobal.rows.get(blockedUserKey)?.hits ?? 0,
+    0,
+    'Global cap retries must not burn signed-in user daily quota'
+  );
+  assert.equal(
+    simGlobal.rows.get(freshGuestKey)?.hits ?? 0,
+    0,
+    'Global cap retries must not burn guest daily quota'
+  );
+  assert.equal(
+    simGlobal.rows.get(freshGuestNetKey)?.hits ?? 0,
+    0,
+    'Global cap retries must not burn guest network daily quota'
+  );
+  assert.equal(globalUpstreamCalls, 5);
+
+  // Advancing past the 24h window resets the global cap cleanly.
+  globalNowMs += 86_401_000;
+  const afterResetRes = await handleAssistantSendMessage(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        sessionId: blockedSid,
+        sessionToken: blockedTok,
+        message: 'After 24h global reset',
+      }),
+    }),
+    makeDeps({
+      env: globalEnv,
+      now: () => globalNowMs,
+      limiters: createAssistantQuotaLimiters(),
+      getAdminClient: () => simGlobal.adminClient,
+      resolveAuthenticatedUserId: async () => blockedUid,
+      fetchImpl: globalFetch,
+    })
+  );
+  assert.equal(afterResetRes.status, 200);
+  assert.equal(globalUpstreamCalls, 6);
+}
+
+async function testQuotaOrderingTokenHygieneAndNonConsumingPeek() {
+  const config = resolveAssistantConfig(BASE_ENV)!;
+  let nowMs = 1_784_000_000_000;
+  const sim = createSimulatedPostgresQuotaAdminClient(() => nowMs);
+  const okFetch: typeof fetch = async () =>
+    new Response(JSON.stringify({ ok: true, text: 'OK' }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+
+  const anonId = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const cookie = `${RATE_AI_ANON_COOKIE}=${signAnonVisitorCookie(anonId, config.hmacKey)}`;
+  const sessionToken = signAssistantSessionToken(
+    TEST_SESSION_ID,
+    `anon:${anonId}`,
+    config.hmacKey
+  );
+
+  // 1. Malformed / cross-origin / unauthorized requests consume 0 durable RPC calls.
+  const invalidRequests = [
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+      method: 'POST',
+      headers: {
+        Origin: 'https://attacker.example',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        sessionId: TEST_SESSION_ID,
+        sessionToken,
+        message: 'Cross origin',
+      }),
+    }),
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+      },
+      body: '{invalid-json',
+    }),
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+      },
+      body: JSON.stringify({
+        sessionId: TEST_SESSION_ID,
+        sessionToken,
+        message: '   ',
+      }),
+    }),
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+      },
+      body: JSON.stringify({
+        sessionId: TEST_SESSION_ID,
+        sessionToken: 'f'.repeat(64),
+        message: 'Wrong ownership token',
+      }),
+    }),
+  ];
+
+  for (const req of invalidRequests) {
+    const res = await handleAssistantSendMessage(
+      req,
+      makeDeps({
+        now: () => nowMs,
+        getAdminClient: () => sim.adminClient,
+        fetchImpl: okFetch,
+      })
+    );
+    assert.ok(res.status >= 400 && res.status < 500);
+  }
+  assert.equal(
+    sim.rpcCalls.length,
+    0,
+    'Invalid or unauthorized requests must consume 0 durable quota RPC calls'
+  );
+
+  // 2. Per-minute burst denial (5/min guest IP) runs BEFORE durable daily/global consumption.
+  const warmLimiters = createAssistantQuotaLimiters();
+  for (let i = 0; i < 5; i += 1) {
+    const res = await handleAssistantSendMessage(
+      new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+        method: 'POST',
+        headers: {
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+          Cookie: cookie,
+          'x-forwarded-for': '203.0.113.55',
+        },
+        body: JSON.stringify({
+          sessionId: TEST_SESSION_ID,
+          sessionToken,
+          message: `Burst guest ${i + 1}`,
+        }),
+      }),
+      makeDeps({
+        now: () => nowMs,
+        limiters: warmLimiters,
+        getAdminClient: () => sim.adminClient,
+        fetchImpl: okFetch,
+      })
+    );
+    assert.equal(res.status, 200);
+  }
+  const callsAfterFiveAllowed = sim.rpcCalls.length;
+  assert.equal(callsAfterFiveAllowed, 15);
+
+  const burst6th = await handleAssistantSendMessage(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+        'x-forwarded-for': '203.0.113.55',
+      },
+      body: JSON.stringify({
+        sessionId: TEST_SESSION_ID,
+        sessionToken,
+        message: 'Burst guest 6th (must stop at minute limiter)',
+      }),
+    }),
+    makeDeps({
+      now: () => nowMs,
+      limiters: warmLimiters,
+      getAdminClient: () => sim.adminClient,
+      fetchImpl: okFetch,
+    })
+  );
+  assert.equal(burst6th.status, 429);
+  assert.equal(
+    sim.rpcCalls.length,
+    callsAfterFiveAllowed,
+    'Per-minute burst rejection must consume 0 durable daily/global RPC calls'
+  );
+  assert.equal(sim.rows.get(ASSISTANT_GLOBAL_DAILY_QUOTA_KEY)?.hits, 5);
+
+  // 3. NAT non-poisoning under durable daily exhaustion:
+  // Guest 1 exhausts remaining 5/10 daily quota after 61s, then retries 8 times on the same NAT IP.
+  nowMs += 61_000;
+  for (let i = 0; i < 5; i += 1) {
+    const res = await handleAssistantSendMessage(
+      new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+        method: 'POST',
+        headers: {
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+          Cookie: cookie,
+          'x-forwarded-for': '203.0.113.55',
+        },
+        body: JSON.stringify({
+          sessionId: TEST_SESSION_ID,
+          sessionToken,
+          message: `Finish daily quota ${i + 6}`,
+        }),
+      }),
+      makeDeps({
+        now: () => nowMs,
+        limiters: warmLimiters,
+        getAdminClient: () => sim.adminClient,
+        fetchImpl: okFetch,
+      })
+    );
+    assert.equal(res.status, 200);
+  }
+  // Immediate retry storm (within 60s L1 exhaustion TTL): 0 extra Postgres RPCs and 0 IP minute tokens burned.
+  nowMs += 1_000;
+  const callsBeforeImmediateStorm = sim.rpcCalls.length;
+  for (let retry = 0; retry < 8; retry += 1) {
+    const retryRes = await handleAssistantSendMessage(
+      new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+        method: 'POST',
+        headers: {
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+          Cookie: cookie,
+          'x-forwarded-for': '203.0.113.55',
+        },
+        body: JSON.stringify({
+          sessionId: TEST_SESSION_ID,
+          sessionToken,
+          message: `Immediate exhausted guest retry ${retry + 1}`,
+        }),
+      }),
+      makeDeps({
+        now: () => nowMs,
+        limiters: warmLimiters,
+        getAdminClient: () => sim.adminClient,
+        fetchImpl: okFetch,
+      })
+    );
+    assert.equal(retryRes.status, 429);
+  }
+  assert.equal(
+    sim.rpcCalls.length,
+    callsBeforeImmediateStorm,
+    'L1 exhaustion shield must absorb immediate retry storm with 0 extra Postgres RPCs'
+  );
+
+  // After 61s (L1 re-verification TTL elapsed), a second 8-request retry storm re-verifies guest-day once (1 RPC) and absorbs the other 7 retries without poisoning NAT IP minute quota.
+  nowMs += 61_000;
+  const callsBeforeSecondStorm = sim.rpcCalls.length;
+  for (let retry = 0; retry < 8; retry += 1) {
+    const retryRes = await handleAssistantSendMessage(
+      new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+        method: 'POST',
+        headers: {
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+          Cookie: cookie,
+          'x-forwarded-for': '203.0.113.55',
+        },
+        body: JSON.stringify({
+          sessionId: TEST_SESSION_ID,
+          sessionToken,
+          message: `Post-TTL exhausted guest retry ${retry + 1}`,
+        }),
+      }),
+      makeDeps({
+        now: () => nowMs,
+        limiters: warmLimiters,
+        getAdminClient: () => sim.adminClient,
+        fetchImpl: okFetch,
+      })
+    );
+    assert.equal(retryRes.status, 429);
+  }
+  assert.equal(
+    sim.rpcCalls.length,
+    callsBeforeSecondStorm + 1,
+    'Post-TTL retry storm must re-verify guest-day once and absorb subsequent retries in L1'
+  );
+  assert.equal(sim.rows.get(ASSISTANT_GLOBAL_DAILY_QUOTA_KEY)?.hits, 10);
+
+  // Guest 2 on the same NAT IP 203.0.113.55 immediately succeeds!
+  const natGuest2Id = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+  const natGuest2Cookie = `${RATE_AI_ANON_COOKIE}=${signAnonVisitorCookie(natGuest2Id, config.hmacKey)}`;
+  const natGuest2Tok = signAssistantSessionToken(
+    TEST_SESSION_ID,
+    `anon:${natGuest2Id}`,
+    config.hmacKey
+  );
+  const natGuest2Res = await handleAssistantSendMessage(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+        Cookie: natGuest2Cookie,
+        'x-forwarded-for': '203.0.113.55',
+      },
+      body: JSON.stringify({
+        sessionId: TEST_SESSION_ID,
+        sessionToken: natGuest2Tok,
+        message: 'Second guest behind same NAT IP',
+      }),
+    }),
+    makeDeps({
+      now: () => nowMs,
+      limiters: warmLimiters,
+      getAdminClient: () => sim.adminClient,
+      fetchImpl: okFetch,
+    })
+  );
+  assert.equal(
+    natGuest2Res.status,
+    200,
+    'Exhausted guest retries must not poison shared IP minute bucket for another NAT guest'
+  );
+
+  // 4. Non-consuming peek() and control-plane endpoints never consume durable daily quotas.
+  const peekTestLimiters = createAssistantQuotaLimiters({
+    globalDailyLimit: 3,
+  });
+  for (let i = 0; i < 25; i += 1) {
+    assert.equal(
+      peekTestLimiters.guestDaily.peek!('anon:test', nowMs).remaining,
+      10
+    );
+    assert.equal(
+      peekTestLimiters.guestDailyIp.peek!('ip:1.2.3.4', nowMs).remaining,
+      50
+    );
+    assert.equal(
+      peekTestLimiters.userDaily.peek!('uid:u1', nowMs).remaining,
+      50
+    );
+    assert.equal(
+      peekTestLimiters.globalDaily.peek!(
+        ASSISTANT_GLOBAL_DAILY_QUOTA_KEY,
+        nowMs
+      ).remaining,
+      3
+    );
+  }
+
+  const rpcCallsBeforeControlRoutes = sim.rpcCalls.length;
+  const createRes = await handleAssistantCreateSession(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/sessions`, {
+      method: 'POST',
+      headers: { Origin: ORIGIN },
+    }),
+    makeDeps({
+      getAdminClient: () => sim.adminClient,
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ id: TEST_SESSION_ID }), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    })
+  );
+  assert.equal(createRes.status, 201);
+
+  const eventsRes = await handleAssistantListEvents(
+    new NextRequest(
+      `${ORIGIN}/api/v1/rate/assistant/sessions?sessionId=${TEST_SESSION_ID}`,
+      {
+        method: 'GET',
+        headers: {
+          Cookie: cookie,
+          [ASSISTANT_SESSION_TOKEN_HEADER]: sessionToken,
+        },
+      }
+    ),
+    makeDeps({
+      getAdminClient: () => sim.adminClient,
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ events: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    })
+  );
+  assert.equal(eventsRes.status, 200);
+
+  const interruptRes = await handleAssistantInterrupt(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/interrupt`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+        Cookie: cookie,
+      },
+      body: JSON.stringify({
+        sessionId: TEST_SESSION_ID,
+        runId: TEST_RUN_ID,
+        sessionToken,
+      }),
+    }),
+    makeDeps({
+      getAdminClient: () => sim.adminClient,
+      fetchImpl: async () => new Response('{}', { status: 200 }),
+    })
+  );
+  assert.equal(interruptRes.status, 200);
+  assert.equal(
+    sim.rpcCalls.length,
+    rpcCallsBeforeControlRoutes,
+    'Session creation, history read, and interrupt endpoints must never call consume_api_rate_limit'
+  );
+}
+
+async function testFailClosedProductionAndQuotaStoreErrors() {
+  const config = resolveAssistantConfig(BASE_ENV)!;
+  const uid = 'fail-closed-user-4152';
+  const sid = 'ses_01JRateFailClosedSession01';
+  const tok = signAssistantSessionToken(sid, `uid:${uid}`, config.hmacKey);
+
+  let upstreamCalled = false;
+  const forbiddenFetch: typeof fetch = async () => {
+    upstreamCalled = true;
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  };
+
+  const makeValidUserRequest = () =>
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        sessionId: sid,
+        sessionToken: tok,
+        message: 'Must fail closed when durable quota store fails',
+      }),
+    });
+
+  // 1. RPC returning DB error, throwing exception, returning malformed payload, or failing on global step.
+  const failingClients: Array<{
+    label: string;
+    adminClient: AssistantQuotaAdminClient | null;
+  }> = [
+    { label: 'null adminClient', adminClient: null },
+    {
+      label: 'missing rpc method',
+      adminClient: {} as AssistantQuotaAdminClient,
+    },
+    {
+      label: 'Postgres RPC error object',
+      adminClient: {
+        rpc: async () => ({
+          data: null,
+          error: {
+            message: 'secret internal postgres timeout detail',
+            code: '57014',
+          },
+        }),
+      },
+    },
+    {
+      label: 'Postgres RPC thrown exception',
+      adminClient: {
+        rpc: async () => {
+          throw new Error('ECONNRESET internal pgpool host');
+        },
+      },
+    },
+    {
+      label: 'malformed RPC payload (totalHits=0)',
+      adminClient: {
+        rpc: async () => ({
+          data: {
+            totalHits: 0,
+            timeToExpire: 60,
+            isBlocked: false,
+            timeToBlockExpire: 0,
+          },
+          error: null,
+        }),
+      },
+    },
+    {
+      label: 'RPC succeeds on actor key then fails on global-day:all',
+      adminClient: {
+        rpc: async (_fn, args) => {
+          if (args.p_key === ASSISTANT_GLOBAL_DAILY_QUOTA_KEY) {
+            return {
+              data: null,
+              error: { message: 'global row lock timeout', code: '55P03' },
+            };
+          }
+          return {
+            data: {
+              totalHits: 1,
+              timeToExpire: 86_400,
+              isBlocked: false,
+              timeToBlockExpire: 0,
+            },
+            error: null,
+          };
+        },
+      },
+    },
+  ];
+
+  for (const scenario of failingClients) {
+    const res = await handleAssistantSendMessage(
+      makeValidUserRequest(),
+      makeDeps({
+        getAdminClient: () => scenario.adminClient,
+        resolveAuthenticatedUserId: async () => uid,
+        fetchImpl: forbiddenFetch,
+      })
+    );
+    assert.equal(
+      res.status,
+      503,
+      `${scenario.label}: expected fail-closed 503`
+    );
+    assertPrivateNoStore(res, `${scenario.label} 503`);
+    assert.equal(res.headers.get('retry-after'), '5');
+    const rawText = await res.text();
+    assert.equal(rawText.includes('57014'), false);
+    assert.equal(rawText.includes('ECONNRESET'), false);
+    assert.equal(rawText.includes('pgpool'), false);
+    assert.equal(rawText.includes('55P03'), false);
+    const body = JSON.parse(rawText) as {
+      ok: boolean;
+      error: { code: string; retryAfterSeconds?: number };
+    };
+    assert.equal(body.ok, false);
+    assert.equal(body.error.code, 'QUOTA_STORE_UNAVAILABLE');
+    assert.equal(classifyAssistantHttpError(503, body), 'restarting');
+  }
+  assert.equal(
+    upstreamCalled,
+    false,
+    'Fail-closed quota store failures must never invoke upstream DOS Claw'
+  );
+
+  // 2. Production (NODE_ENV=production) and Vercel (VERCEL=1) runtimes without a durable store MUST fail closed!
+  for (const prodEnv of [
+    { ...BASE_ENV, NODE_ENV: 'production' },
+    { ...BASE_ENV, VERCEL: '1' },
+    {
+      ...BASE_ENV,
+      NODE_ENV: 'production',
+      NEXT_PUBLIC_SUPABASE_URL: 'http://insecure.example.com',
+    },
+  ]) {
+    const prodRes = await handleAssistantSendMessage(
+      makeValidUserRequest(),
+      makeDeps({
+        env: prodEnv,
+        resolveAuthenticatedUserId: async () => uid,
+        fetchImpl: forbiddenFetch,
+      })
+    );
+    assert.equal(prodRes.status, 503);
+    assertPrivateNoStore(prodRes, 'production missing durable store 503');
+    const prodBody = (await prodRes.json()) as { error: { code: string } };
+    assert.equal(prodBody.error.code, 'QUOTA_STORE_UNAVAILABLE');
+  }
+
+  // Even explicitly passing durableQuotaStore: null in production fails closed (no silent in-memory fallback).
+  const nullStoreProdRes = await handleAssistantSendMessage(
+    makeValidUserRequest(),
+    makeDeps({
+      env: { ...BASE_ENV, NODE_ENV: 'production' },
+      durableQuotaStore: null,
+      resolveAuthenticatedUserId: async () => uid,
+      fetchImpl: forbiddenFetch,
+    })
+  );
+  assert.equal(nullStoreProdRes.status, 503);
+  assert.equal(
+    ((await nullStoreProdRes.json()) as { error: { code: string } }).error.code,
+    'QUOTA_STORE_UNAVAILABLE'
+  );
+  assert.equal(upstreamCalled, false);
+}
+
 async function main() {
   await testRouteExportSurfaces();
   await testConfigAndBaseUrlValidation();
@@ -2749,6 +4042,10 @@ async function main() {
   await testErrorSanitizationBodyBoundsAndAdversarialRequests();
   await testSidebarUiToBffEndToEndContract();
   await testReviewHardeningGuards();
+  await testGlobalDailyLimitEnvParsingAndClamping();
+  await testDurableCrossInstancePostgresDailyAndGlobalQuotas();
+  await testQuotaOrderingTokenHygieneAndNonConsumingPeek();
+  await testFailClosedProductionAndQuotaStoreErrors();
   console.log('✅ assistant-dosclaw-routes suite passed');
 }
 
