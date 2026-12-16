@@ -25,8 +25,98 @@ env:
   SUPABASE_SECRET_KEY: ci-placeholder-secret-key
 
 jobs:
+  changes:
+    name: Classify changed paths
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    outputs:
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+    steps:
+      - name: Check out CI scripts and audited docs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout: |
+            /.github/
+            /scripts/ci/
+            /scripts/benchmark/ai-shopping-accuracy/
+            /Docs/Resources/CHANGELOG.md
+            /Docs/Resources/ROADMAP.md
+            /Docs/Proposals/2026-12-16-dai-tu-ui-ux-rate-modern-web.html
+            /Docs/Proposals/2026-12-16-pilot-ai-shopping-accuracy-benchmark.html
+            /CLAUDE.md
+            /DESIGN.md
+          sparse-checkout-cone-mode: false
+
+      - name: Test CI workflow guards and docs-only classifier
+        run: node --test scripts/ci/codeql-and-docs-gate.test.mjs
+
+      - name: Classify PR diff and verify docs invariants
+        id: classify
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_SHA: ${{ github.sha }}
+        run: node scripts/ci/classify-docs-only.mjs
+
+  # Required status check in branch rulesets `dev-main-light` and `main-release`.
+  # Reports `success` in seconds when `changes` proves a PR into `dev` is
+  # docs-only, and fails closed unless `verify-full` succeeded on all other runs.
   verify:
     name: Typecheck & Build Monorepo
+    needs: [changes, verify-full]
+    if: always()
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report required status check
+        env:
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          FULL_RESULT: ${{ needs.verify-full.result }}
+        run: |
+          if [ "$DOCS_ONLY" = "true" ] && [ "$CHANGES_RESULT" = "success" ] && [ "$FULL_RESULT" = "skipped" ]; then
+            echo "Docs-only PR verified by fast-path gate; skipped full monorepo build."
+            exit 0
+          fi
+          if [ "$DOCS_ONLY" != "true" ] && [ "$CHANGES_RESULT" = "success" ] && [ "$FULL_RESULT" = "success" ]; then
+            exit 0
+          fi
+          echo "::error::Typecheck & Build Monorepo gate failed (changes='$CHANGES_RESULT', docs_only='$DOCS_ONLY', full='$FULL_RESULT')."
+          exit 1
+
+  # Required status check in branch ruleset `dev-main-light`.
+  e2e:
+    name: E2E (Playwright)
+    needs: [changes, e2e-full]
+    if: always()
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report required status check
+        env:
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          FULL_RESULT: ${{ needs.e2e-full.result }}
+        run: |
+          if [ "$DOCS_ONLY" = "true" ] && [ "$CHANGES_RESULT" = "success" ] && [ "$FULL_RESULT" = "skipped" ]; then
+            echo "Docs-only PR verified by fast-path gate; skipped full Playwright E2E."
+            exit 0
+          fi
+          if [ "$DOCS_ONLY" != "true" ] && [ "$CHANGES_RESULT" = "success" ] && [ "$FULL_RESULT" = "success" ]; then
+            exit 0
+          fi
+          echo "::error::E2E (Playwright) gate failed (changes='$CHANGES_RESULT', docs_only='$DOCS_ONLY', full='$FULL_RESULT')."
+          exit 1
+
+  verify-full:
+    name: Typecheck & Build Monorepo (full)
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
     timeout-minutes: 40
     runs-on: ubuntu-latest
     steps:
@@ -34,6 +124,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -150,13 +241,17 @@ jobs:
       - name: Build @repo/web (Next.js 16)
         run: pnpm --filter @repo/web build
 
-  e2e:
-    name: E2E (Playwright)
+  e2e-full:
+    name: E2E (Playwright, full)
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
     timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
       - name: Check out code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -205,11 +300,15 @@ jobs:
   # the Item routes, redirects and canonicals. The default E2E job above stays flag-off.
   e2e-item-model:
     name: E2E (Playwright, Item model)
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
     timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
       - name: Check out code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
