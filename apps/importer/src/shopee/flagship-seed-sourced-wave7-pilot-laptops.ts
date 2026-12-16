@@ -538,7 +538,7 @@ export const SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS: FlagshipDeviceSeed[] = [
     name: 'Xiaomi Redmi Note 14 128GB',
     slug: 'xiaomi-redmi-note-14-128gb',
     description:
-      'Xiaomi Redmi Note 14 bản 128GB: màn hình AMOLED 6.67 inch FHD+ (2400 x 1080) 120Hz độ sáng đỉnh 1800 nit bảo vệ bởi kính Corning Gorilla Glass 5, vi xử lý MediaTek Helio G99-Ultra (6 nm), bộ ba camera sau 108MP + 2MP + 2MP và camera trước 20MP, pin 5500 mAh sạc nhanh turbo 33W, loa kép Dolby Atmos, kháng bụi và tia nước IP54.',
+      'Xiaomi Redmi Note 14: màn hình AMOLED 6.67 inch FHD+ (2400 x 1080) 120Hz độ sáng đỉnh 1800 nit bảo vệ bởi kính Corning Gorilla Glass 5, vi xử lý MediaTek Helio G99-Ultra (6 nm), bộ ba camera sau 108MP + 2MP + 2MP và camera trước 20MP, pin 5500 mAh sạc nhanh turbo 33W, loa kép Dolby Atmos, kháng bụi và tia nước IP54.',
     ram_gb: null,
     storage_gb: 128,
     screen_size_inch: 6.67,
@@ -552,7 +552,7 @@ export const SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS: FlagshipDeviceSeed[] = [
       category_slug: 'smartphones',
       availability: {
         announced: '2025, January',
-        status: 'Listed on mi.com/vn (6GB+128GB and 8GB+128GB configurations)',
+        status: 'Listed on mi.com/vn (6GB+128GB, 8GB+128GB and 8GB+256GB configurations)',
       },
       design: {
         dimensions: '163.25 x 76.55 x 8.16 mm',
@@ -573,7 +573,7 @@ export const SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS: FlagshipDeviceSeed[] = [
       hardware: {
         chipset: 'MediaTek Helio G99-Ultra (6 nm)',
         cpu: 'Octa-core CPU, up to 2.2 GHz',
-        gpu: 'Mali-G57 MC2; LPDDR4X RAM + UFS 2.2 storage (sold in 6GB+128GB and 8GB+128GB on mi.com/vn)',
+        gpu: 'Mali-G57 MC2; LPDDR4X RAM + UFS 2.2 storage (sold in 6GB+128GB, 8GB+128GB and 8GB+256GB on mi.com/vn)',
         storage_gb: 128,
         storage_expansion: 'Hybrid SIM or microSD slot',
         os: 'Xiaomi HyperOS',
@@ -644,6 +644,7 @@ export const SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS: FlagshipDeviceSeed[] = [
       'Xiaomi Redmi Note 14 4G 8GB 128GB',
       'Điện thoại Redmi Note 14 6GB 128GB Chính hãng',
     ],
+    retract_spec_fields: ['hardware.ram_gb', 'key_specs.ram'],
   },
   {
     categorySlug: 'smartphones',
@@ -1001,6 +1002,7 @@ export const SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS: FlagshipDeviceSeed[] = [
       'Xiaomi Redmi Note 15 Pro 5G 12GB 256GB',
       'Xiaomi Redmi Note 15 Pro 5G 8GB/256GB Chính hãng',
     ],
+    retract_spec_fields: ['hardware.ram_gb', 'key_specs.ram'],
   },
   {
     categorySlug: 'smartphones',
@@ -1115,6 +1117,7 @@ export const SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS: FlagshipDeviceSeed[] = [
       'Xiaomi Redmi Note 15 Pro 4G 12GB/256GB',
       'Redmi Note 15 Pro 8GB 256GB Chính hãng',
     ],
+    retract_spec_fields: ['hardware.ram_gb', 'key_specs.ram'],
   },
 
   // ---------------------------------------------------------------------------
@@ -1235,7 +1238,9 @@ export const SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS: FlagshipDeviceSeed[] = [
     battery_mah: null,
     has_5g: false,
     colors: ['Titanium Black'],
-    images: [],
+    images: [
+      'https://www.acervietnam.com.vn/wp-content/uploads/2021/03/acer-aspire-7-a715-59g-non-fingerprint-with-backlit-on-wp-titanium-black-04-custom.png',
+    ],
     specifications: {
       category_slug: 'laptops',
       availability: {
@@ -1826,7 +1831,9 @@ export const SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS: FlagshipDeviceSeed[] = [
     battery_mah: null,
     has_5g: false,
     colors: ['Steel Gray'],
-    images: [],
+    images: [
+      'https://www.acervietnam.com.vn/wp-content/uploads/2024/01/Acer-Aspire-Lite-16-AL16-51P.webp',
+    ],
     specifications: {
       category_slug: 'laptops',
       availability: {
@@ -1916,7 +1923,9 @@ export const SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS: FlagshipDeviceSeed[] = [
     battery_mah: null,
     has_5g: false,
     colors: ['Obsidian Black'],
-    images: [],
+    images: [
+      'https://www.acervietnam.com.vn/wp-content/uploads/2024/07/acer-nitro-v-15-anv15-51-non-fingerprint-with-backlit-on-wp-logo-black-03-custom-1.png',
+    ],
     specifications: {
       category_slug: 'laptops',
       availability: {
@@ -2515,7 +2524,8 @@ export const SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS: FlagshipDeviceSeed[] = [
     specifications: {
       category_slug: 'laptops',
       availability: {
-        status: 'Documented in Dell Inspiron 15 3530 Owner Manual (Vietnam SKU N5I5407W1)',
+        status:
+          'Series specification matrix documented in Dell Inspiron 15 3530 Owner Manual (covers Vietnam retail configuration N5I5407W1)',
       },
       design: {
         dimensions: '358.50 x 235.56 x 16.96-18.99 mm (plastic chassis)',
@@ -2611,7 +2621,8 @@ export const SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS: FlagshipDeviceSeed[] = [
     specifications: {
       category_slug: 'laptops',
       availability: {
-        status: 'Listed on MSI official Modern 15 B12M specification (Vietnam SKU B12MO-628VN)',
+        status:
+          'Series specification matrix listed on official MSI Modern 15 B12M specification page (covers Vietnam retail configuration B12MO-628VN)',
       },
       design: {
         dimensions: '359 x 241 x 19.9 mm',

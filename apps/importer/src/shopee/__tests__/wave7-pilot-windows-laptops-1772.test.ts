@@ -12,11 +12,19 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { KeySpecsSchema, ProductSpecificationsSchema, splitModelKey } from '@repo/shared-data';
 import { applyCategorySpecTemplate, missingRequiredKeySpecs } from '@repo/shared-data/rules';
+import type { AiSpecEnricher } from '../ai-spec-enricher.js';
+import { EntityMatcher } from '../entity-matcher.js';
 import { FLAGSHIP_DEVICES_TO_SEED, flagshipSeedsByItem } from '../flagship-seed-data.js';
 import { SOURCED_SEEDS_WAVE7_PILOT_LAPTOPS as SEEDS } from '../flagship-seed-sourced-wave7-pilot-laptops.js';
 import { auditedSpecGroups, seedMasterSpecUpdate } from '../jobs/backfill-specs.js';
 import { publishBlockers } from '../jobs/publish-masters.js';
-import { ProductNormalizer, detectCategorySlug } from '../product-normalizer.js';
+import { detectFuzzyIdentityConflict } from '../model-code-conflict.js';
+import {
+  ProductNormalizer,
+  detectCategorySlug,
+  isAccessoryTitle,
+  type NormalizedProductCandidate,
+} from '../product-normalizer.js';
 import {
   SOURCED_SEED_SETS,
   evaluateElectronicsDraftPublish,
@@ -24,7 +32,7 @@ import {
   isSourcedSeedModelKey,
   unsourcedSpecGroups,
 } from '../publish-predicate.js';
-import type { ShopeeProduct } from '../types.js';
+import type { RateSupabaseClient, ShopeeProduct } from '../types.js';
 import { namesLaptopSkuCode } from '../variant-attributes.js';
 
 const EXPECTED_WAVE7_KEYS: readonly string[] = [
@@ -197,15 +205,11 @@ test('publish-masters seed mode and crawled publish predicate accept Wave 7 draf
       thumbnail: seed.images[0] ?? null,
       specifications: update.specifications as never,
     };
-    if (seed.images.length > 0) {
-      assert.deepEqual(publishBlockers(row, seed, categoryId), [], seed.model_key);
-    } else {
-      assert.deepEqual(
-        publishBlockers(row, seed, categoryId),
-        ['the seed has no images'],
-        seed.model_key
-      );
+    assert.ok(seed.images.length >= 1, `${seed.model_key}: expected >= 1 official product image`);
+    for (const imageUrl of seed.images) {
+      assert.match(imageUrl, /^https:\/\/\S+$/, `${seed.model_key}: invalid image URL ${imageUrl}`);
     }
+    assert.deepEqual(publishBlockers(row, seed, categoryId), [], seed.model_key);
 
     const crawledDecision = evaluateElectronicsDraftPublish({
       master: {
@@ -426,5 +430,538 @@ test('Fix 4: Xiaomi Redmi Note 14, 14 Pro and 15 Pro keep 4G and 5G variants apa
     const out = normalize(title);
     assert.equal(out.model_key, expectedKey, title);
     assert.equal(out.has_5g, expected5g, title);
+  }
+});
+
+test('Review Item 1: non-laptop Prestige, Modern, Yoga, Aspire/LOQ and laptop accessories never hijack laptops or brands', () => {
+  // Prestige cosmetics, baby formula, air purifiers and hotels must NOT hijack laptops or MSI.
+  const nonLaptopPrestigeCases: ReadonlyArray<readonly [string, string]> = [
+    ['Serum Dior Prestige 30ml', 'cosmetics'],
+    ['Kem dưỡng Dior Prestige La Crème 50ml', 'cosmetics'],
+    ['Sữa bột Friso Gold Prestige số 1 700g', 'mother-baby'],
+    ['Máy lọc không khí Philips Prestige AC3033', 'air-purifiers'],
+    ['Khách sạn Prestige Hotel Hà Nội', 'hotels'],
+  ];
+  for (const [title, expectedCategory] of nonLaptopPrestigeCases) {
+    assert.equal(detectCategorySlug(title), expectedCategory, title);
+    assert.notEqual(normalize(title).brand, 'MSI', title);
+  }
+
+  // Modern homestays, hotels, refrigerators and Bluetooth speakers must NOT hijack laptops or MSI.
+  const nonLaptopModernCases: ReadonlyArray<readonly [string, string]> = [
+    ['Homestay Modern 2 phòng ngủ Quận 1', 'hotels'],
+    ['Khách sạn Modern 3 sao Đà Nẵng', 'hotels'],
+    ['Tủ lạnh Hitachi Modern 4 cánh Inverter', 'refrigerators'],
+  ];
+  for (const [title, expectedCategory] of nonLaptopModernCases) {
+    assert.equal(detectCategorySlug(title), expectedCategory, title);
+    assert.notEqual(normalize(title).brand, 'MSI', title);
+  }
+  for (const speakerTitle of ['Loa Bluetooth Modern 5', 'Homestay Modern 15 phòng ngủ Quận 1']) {
+    assert.notEqual(detectCategorySlug(speakerTitle), 'laptops', speakerTitle);
+    assert.notEqual(normalize(speakerTitle).brand, 'MSI', speakerTitle);
+  }
+  // Legitimate MSI Prestige and Modern laptops still detect as laptops + MSI.
+  for (const msiTitle of [
+    'MSI Prestige 14 Titan Gray/16GB/512GB',
+    'Laptop Prestige 16 AI Studio B1VGG 32GB/1TB',
+    'Modern 15 B12MO-628VN 16GB/512GB',
+  ]) {
+    assert.equal(detectCategorySlug(msiTitle), 'laptops', msiTitle);
+    assert.equal(normalize(msiTitle).brand, 'MSI', msiTitle);
+  }
+
+  // Yoga tablets must classify as tablets (Lenovo), and yoga mats/hammocks/retreats/books must NOT classify as laptops.
+  for (const yogaTablet of [
+    'Máy tính bảng Lenovo Yoga Smart Tab 4GB/64GB',
+    'Tablet Lenovo Yoga Tab3 10.1 2GB/16GB',
+    'Máy tính bảng Lenovo Yoga Pad Pro 13 8GB/256GB',
+    'Lenovo Yoga Tab 11 4GB/128GB',
+  ]) {
+    assert.equal(detectCategorySlug(yogaTablet), 'tablets', yogaTablet);
+    assert.equal(normalize(yogaTablet).brand, 'Lenovo', yogaTablet);
+  }
+  for (const nonLaptopYoga of [
+    'Thảm yoga 2 lớp TPE',
+    'Thảm tập yoga Pro',
+    'Võng yoga bay',
+    'Đai tập yoga co giãn',
+    'Ghế tập yoga đa năng',
+    'Sách yoga cho người mới bắt đầu',
+    'Homestay Đà Lạt Retreat & Yoga',
+    'Lớp học Yoga cơ bản tại nhà',
+  ]) {
+    assert.notEqual(detectCategorySlug(nonLaptopYoga), 'laptops', nonLaptopYoga);
+    assert.notEqual(normalize(nonLaptopYoga).brand, 'Lenovo', nonLaptopYoga);
+  }
+  // Legitimate Lenovo Yoga laptops (including brandless Yoga Slim / Pro / Book / 2-in-1 and "chính sách" copy) stay laptops + Lenovo.
+  for (const yogaLaptop of [
+    'Lenovo ThinkPad X1 Yoga Gen 8 16GB/512GB',
+    'Yoga Slim 7 14IMH9 Ultra 7 155H 32GB/1TB',
+    'Yoga Pro 7 14IMH9 32GB/1TB',
+    'Yoga Book 9i 13IRU8 16GB/512GB',
+    'Yoga 7 2-in-1 14AHP9 16GB/512GB',
+    'Laptop Lenovo Yoga Slim 7 14IMH9 - Chính sách bảo hành 24 tháng',
+  ]) {
+    assert.equal(detectCategorySlug(yogaLaptop), 'laptops', yogaLaptop);
+    assert.equal(normalize(yogaLaptop).brand, 'Lenovo', yogaLaptop);
+  }
+
+  // Aspire and LOQ monitors, desktops/towers/AIOs, vape pods and English centers stay out of laptops.
+  assert.equal(detectCategorySlug('LOQ 27G10E 27 inch 180Hz'), 'monitors');
+  assert.equal(detectCategorySlug('Acer Aspire S240HL 24 inch FHD Monitor'), 'monitors');
+  assert.equal(detectCategorySlug('Trung tâm tiếng Anh Aspire English'), 'english-centers');
+  assert.notEqual(normalize('Trung tâm tiếng Anh Aspire English').brand, 'Acer');
+
+  for (const nonLaptopAspireOrLoq of [
+    'PC Acer Aspire XC-1780 i5-13400 8GB/512GB',
+    'Máy tính để bàn Acer Aspire TC-1785',
+    'Acer Aspire C24-1800 All-in-One 23.8 inch',
+    'PC Gaming Lenovo LOQ Tower 17IRR9 i5-14400F',
+    'Aspire Gotek X Pod Kit chính hãng',
+    'Pod Kit Aspire Favostix 30W',
+  ]) {
+    assert.notEqual(detectCategorySlug(nonLaptopAspireOrLoq), 'laptops', nonLaptopAspireOrLoq);
+  }
+  assert.notEqual(normalize('Aspire Gotek X Pod Kit chính hãng').brand, 'Acer');
+
+  // Laptop accessories opening with Pin, Battery, Phụ kiện, Túi, Balo, Đế tản nhiệt, Adapter nguồn stay unkeyable accessories.
+  for (const accessoryTitle of [
+    'Pin Honor MagicBook X16 chính hãng',
+    'Battery Acer Aspire 7 A715',
+    'Phụ kiện Lenovo LOQ 15',
+    'Túi Honor MagicBook 14',
+    'Balo Lenovo Legion 15.6 inch',
+    'Đế tản nhiệt Laptop Gaming Acer Nitro V 15',
+    'Adapter nguồn Laptop Dell Inspiron 3530 65W',
+  ]) {
+    assert.equal(isAccessoryTitle(accessoryTitle, 'laptops'), true, accessoryTitle);
+    const out = normalize(accessoryTitle);
+    assert.equal(out.is_accessory, true, accessoryTitle);
+    assert.equal(out.keyable, false, accessoryTitle);
+  }
+});
+
+test('Review Item 2: SKU-less Dell Inspiron 3530 preserves Core i5 vs Core i7 distinction while SKU-backed titles converge', () => {
+  const i5 = normalize('Laptop Dell Inspiron 3530 Core i5 16GB/512GB');
+  const i7 = normalize('Laptop Dell Inspiron 3530 Core i7 16GB/512GB');
+  assert.notEqual(i5.model_key, i7.model_key);
+  assert.equal(i5.model_key, 'dell:inspiron-3530-core-i5-16gb-ram:512gb');
+  assert.equal(i7.model_key, 'dell:inspiron-3530-core-i7-16gb-ram:512gb');
+
+  for (const skuTitle of [
+    'Laptop Dell Inspiron 3530 N5I5407W1 8GB/512GB',
+    'Laptop Dell Inspiron 3530 Intel Core i5-1334U/8GB/512GB (N5I5407W1)',
+    'Laptop Dell Inspiron 15 3530 Intel Core i5-1334U/8GB/512GB (N5I5407W1)',
+  ]) {
+    assert.equal(normalize(skuTitle).model_key, 'dell:inspiron-15-3530-n5i5407w1:512gb', skuTitle);
+  }
+});
+
+interface FakeMasterHit {
+  master_id: string;
+  name: string;
+  model_key?: string;
+  similarity: number;
+}
+
+interface FakeItemHit {
+  item_id: string;
+  item_key: string;
+  name: string;
+  brand?: string;
+  similarity: number;
+}
+
+function buildFuzzyOnlyFakeDb(
+  masterHits: FakeMasterHit[],
+  itemHits: FakeItemHit[],
+  variantsByItemId: Record<string, Array<{ id: string; variant_key: string }>> = {}
+) {
+  const builder = (table: string, op: string) => {
+    const b: Record<string, unknown> = {};
+    let byMasterId = false;
+    let itemId = '';
+    for (const method of ['neq', 'gt', 'gte', 'lte', 'lt', 'in', 'order', 'limit', 'is', 'select']) {
+      b[method] = () => b;
+    }
+    b.eq = (column: string, value: string) => {
+      if (table === 'master_products' && column === 'id') byMasterId = true;
+      if (table === 'master_products' && column === 'item_id') itemId = value;
+      return b;
+    };
+    const answer = () => {
+      if (table === 'products' && op === 'select') {
+        return { data: null, count: 0, error: null };
+      }
+      if (table === 'master_products' && op === 'select' && byMasterId) {
+        return { data: { item_id: 'seeded-item-new' }, error: null };
+      }
+      if (table === 'master_products' && op === 'select' && itemId) {
+        return {
+          data: (variantsByItemId[itemId] ?? []).map(v => ({
+            ...v,
+            variant_name: null,
+            sort_order: null,
+            status: 'published',
+          })),
+          error: null,
+        };
+      }
+      return op === 'upsert'
+        ? { data: [{ id: 'seeded-master-new' }], error: null }
+        : { data: null, error: null };
+    };
+    b.maybeSingle = () => Promise.resolve(answer());
+    b.single = () => Promise.resolve(answer());
+    b.then = (resolve: (r: unknown) => unknown, reject?: (e: unknown) => unknown) =>
+      Promise.resolve(answer()).then(resolve, reject);
+    return b;
+  };
+  return {
+    from(table: string) {
+      return {
+        select: () => builder(table, 'select'),
+        upsert: () => builder(table, 'upsert'),
+        insert: () => builder(table, 'insert'),
+        update: () => builder(table, 'update'),
+      };
+    },
+    rpc(fn: string) {
+      const data = fn === 'match_master_product' ? masterHits : fn === 'match_item' ? itemHits : [];
+      return Promise.resolve({ data, error: null });
+    },
+  } as unknown as RateSupabaseClient;
+}
+
+const passthroughEnricher = {
+  enrichCandidate: async <T>(candidate: T) => candidate,
+} as unknown as AiSpecEnricher;
+
+test('Review Item 3: EntityMatcher fuzzy matching rejects AirPods 4 vs ANC and dual 4G vs 5G Xiaomi cross-variant merges when only one sibling exists', async () => {
+  // Direct detectFuzzyIdentityConflict checks (both key-backed and name-only).
+  assert.ok(
+    detectFuzzyIdentityConflict(
+      { title: 'Apple AirPods 4 ANC', model: 'AirPods 4 ANC', modelKey: 'apple:airpods-4-anc:unknown' },
+      { name: 'Apple AirPods 4', key: 'apple:airpods-4' }
+    ) !== null
+  );
+  assert.ok(
+    detectFuzzyIdentityConflict(
+      { title: 'Apple AirPods 4 ANC' },
+      { name: 'Apple AirPods 4' }
+    ) !== null
+  );
+  assert.ok(
+    detectFuzzyIdentityConflict(
+      { title: 'Xiaomi Redmi Note 14 5G', model: 'Redmi Note 14 5G', modelKey: 'xiaomi:redmi-note-14-5g:256gb' },
+      { name: 'Xiaomi Redmi Note 14', key: 'xiaomi:redmi-note-14' }
+    ) !== null
+  );
+  assert.ok(
+    detectFuzzyIdentityConflict(
+      { title: 'Xiaomi Redmi Note 14 5G' },
+      { name: 'Xiaomi Redmi Note 14' }
+    ) !== null
+  );
+  // Same variant never conflicts, and 5G-only phones outside DUAL_4G_5G_PHONE_ITEM_KEYS still fuzzy-match.
+  assert.equal(
+    detectFuzzyIdentityConflict(
+      { title: 'Apple AirPods 4 ANC', modelKey: 'apple:airpods-4-anc:unknown' },
+      { name: 'Apple AirPods 4 ANC', key: 'apple:airpods-4-anc' }
+    ),
+    null
+  );
+  assert.equal(
+    detectFuzzyIdentityConflict(
+      { title: 'Samsung Galaxy S24 5G', modelKey: 'samsung:galaxy-s24:256gb' },
+      { name: 'Samsung Galaxy S24', key: 'samsung:galaxy-s24' }
+    ),
+    null
+  );
+
+  const siblingScenarios: ReadonlyArray<{
+    label: string;
+    candidateTitle: string;
+    onlyMasterInDb: FakeMasterHit;
+    onlyItemInDb: FakeItemHit;
+  }> = [
+    {
+      label: 'AirPods 4 ANC when only base AirPods 4 exists',
+      candidateTitle: 'Tai nghe Apple AirPods 4 ANC MXP93VN/A',
+      onlyMasterInDb: {
+        master_id: 'm-airpods4-base',
+        name: 'Apple AirPods 4',
+        model_key: 'apple:airpods-4:unknown',
+        similarity: 0.92,
+      },
+      onlyItemInDb: {
+        item_id: 'i-airpods4-base',
+        item_key: 'apple:airpods-4',
+        name: 'Apple AirPods 4',
+        brand: 'Apple',
+        similarity: 0.833,
+      },
+    },
+    {
+      label: 'base AirPods 4 when only AirPods 4 ANC exists',
+      candidateTitle: 'Tai nghe Apple AirPods 4 MXP63VN/A',
+      onlyMasterInDb: {
+        master_id: 'm-airpods4-anc',
+        name: 'Apple AirPods 4 ANC',
+        model_key: 'apple:airpods-4-anc:unknown',
+        similarity: 0.92,
+      },
+      onlyItemInDb: {
+        item_id: 'i-airpods4-anc',
+        item_key: 'apple:airpods-4-anc',
+        name: 'Apple AirPods 4 ANC',
+        brand: 'Apple',
+        similarity: 0.833,
+      },
+    },
+    {
+      label: 'Redmi Note 14 5G when only base Redmi Note 14 (4G) exists',
+      candidateTitle: 'Điện thoại Xiaomi Redmi Note 14 5G 8GB/256GB',
+      onlyMasterInDb: {
+        master_id: 'm-rn14-4g',
+        name: 'Xiaomi Redmi Note 14 256GB',
+        model_key: 'xiaomi:redmi-note-14:256gb',
+        similarity: 0.94,
+      },
+      onlyItemInDb: {
+        item_id: 'i-rn14-4g',
+        item_key: 'xiaomi:redmi-note-14',
+        name: 'Xiaomi Redmi Note 14',
+        brand: 'Xiaomi',
+        similarity: 0.87,
+      },
+    },
+    {
+      label: 'base Redmi Note 14 (4G) when only Redmi Note 14 5G exists',
+      candidateTitle: 'Điện thoại Xiaomi Redmi Note 14 8GB/256GB',
+      onlyMasterInDb: {
+        master_id: 'm-rn14-5g',
+        name: 'Xiaomi Redmi Note 14 5G 256GB',
+        model_key: 'xiaomi:redmi-note-14-5g:256gb',
+        similarity: 0.94,
+      },
+      onlyItemInDb: {
+        item_id: 'i-rn14-5g',
+        item_key: 'xiaomi:redmi-note-14-5g',
+        name: 'Xiaomi Redmi Note 14 5G',
+        brand: 'Xiaomi',
+        similarity: 0.87,
+      },
+    },
+    {
+      label: 'Redmi Note 15 Pro 5G when only base Redmi Note 15 Pro (4G) exists',
+      candidateTitle: 'Điện thoại Xiaomi Redmi Note 15 Pro 5G 12GB/256GB',
+      onlyMasterInDb: {
+        master_id: 'm-rn15pro-4g',
+        name: 'Xiaomi Redmi Note 15 Pro 256GB',
+        model_key: 'xiaomi:redmi-note-15-pro:256gb',
+        similarity: 0.95,
+      },
+      onlyItemInDb: {
+        item_id: 'i-rn15pro-4g',
+        item_key: 'xiaomi:redmi-note-15-pro',
+        name: 'Xiaomi Redmi Note 15 Pro',
+        brand: 'Xiaomi',
+        similarity: 0.89,
+      },
+    },
+    {
+      label: 'Redmi Note 14 Pro 5G when only base Redmi Note 14 Pro (4G) exists',
+      candidateTitle: 'Điện thoại Xiaomi Redmi Note 14 Pro 5G 8GB/256GB',
+      onlyMasterInDb: {
+        master_id: 'm-rn14pro-4g',
+        name: 'Xiaomi Redmi Note 14 Pro 256GB',
+        model_key: 'xiaomi:redmi-note-14-pro:256gb',
+        similarity: 0.95,
+      },
+      onlyItemInDb: {
+        item_id: 'i-rn14pro-4g',
+        item_key: 'xiaomi:redmi-note-14-pro',
+        name: 'Xiaomi Redmi Note 14 Pro',
+        brand: 'Xiaomi',
+        similarity: 0.89,
+      },
+    },
+  ];
+
+  for (const scenario of siblingScenarios) {
+    const candidate = normalize(scenario.candidateTitle) as NormalizedProductCandidate;
+    const existingVariantKey = splitModelKey(scenario.onlyMasterInDb.model_key ?? '')?.variantKey ?? 'unknown';
+    const matcher = new EntityMatcher(
+      buildFuzzyOnlyFakeDb(
+        [scenario.onlyMasterInDb],
+        [scenario.onlyItemInDb],
+        {
+          [scenario.onlyItemInDb.item_id]: [
+            { id: scenario.onlyMasterInDb.master_id, variant_key: existingVariantKey },
+          ],
+        }
+      ),
+      passthroughEnricher
+    );
+    const masterResult = await matcher.resolveOrCreateMasterProduct(
+      candidate,
+      undefined,
+      scenario.candidateTitle
+    );
+    assert.equal(masterResult.isNew, true, `${scenario.label} (Master Tier 2)`);
+    assert.equal(masterResult.masterId, 'seeded-master-new', `${scenario.label} (Master Tier 2)`);
+
+    const itemResult = await matcher.resolveItemAndVariant(
+      candidate,
+      undefined,
+      scenario.candidateTitle
+    );
+    assert.equal(itemResult.isNew, true, `${scenario.label} (Item Tier 2)`);
+    assert.equal(itemResult.itemId, 'seeded-item-new', `${scenario.label} (Item Tier 2)`);
+  }
+});
+
+test('Review Item 4 & 7b: multi-RAM Xiaomi seeds retract stale RAM fields on existing masters and keep shared Redmi Note 14 Item storage-neutral', () => {
+  const multiRamKeys = [
+    'xiaomi:redmi-note-14:128gb',
+    'xiaomi:redmi-note-15-pro-5g:256gb',
+    'xiaomi:redmi-note-15-pro:256gb',
+  ] as const;
+
+  for (const key of multiRamKeys) {
+    const seed = SEEDS.find(s => s.model_key === key);
+    assert.ok(seed, `missing seed ${key}`);
+    assert.deepEqual(seed.retract_spec_fields, ['hardware.ram_gb', 'key_specs.ram'], key);
+
+    const existingStaleMaster = {
+      ram_gb: 6,
+      specifications: {
+        category_slug: 'smartphones',
+        hardware: {
+          chipset: 'Legacy Chipset',
+          ram_gb: 6,
+          storage_gb: 128,
+        },
+      },
+      key_specs: {
+        ram: '6GB',
+        storage: '128GB',
+      },
+    };
+    const update = seedMasterSpecUpdate(existingStaleMaster, seed);
+    assert.equal(update.ram_gb, null, `${key}: flat ram_gb must be cleared to null`);
+    const updatedSpecs = update.specifications as { hardware?: { ram_gb?: unknown } };
+    const updatedKeySpecs = update.key_specs as { ram?: unknown };
+    assert.equal(updatedSpecs.hardware?.ram_gb, undefined, `${key}: hardware.ram_gb must be retracted`);
+    assert.equal(updatedKeySpecs.ram, undefined, `${key}: key_specs.ram must be retracted`);
+  }
+
+  // Single-RAM 8GB/256GB Redmi Note 14 sibling preserves its 8GB RAM, while shared Item stays storage-neutral.
+  const rn14256 = SEEDS.find(s => s.model_key === 'xiaomi:redmi-note-14:256gb');
+  assert.ok(rn14256);
+  assert.equal(rn14256.ram_gb, 8);
+  assert.equal(rn14256.specifications.hardware?.ram_gb, 8);
+  assert.equal(rn14256.key_specs.ram, '8GB LPDDR4X');
+
+  const sharedRn14Item = flagshipSeedsByItem().find(item => item.itemKey === 'xiaomi:redmi-note-14');
+  assert.ok(sharedRn14Item, 'missing shared Item xiaomi:redmi-note-14');
+  assert.doesNotMatch(sharedRn14Item.description, /bản\s+128GB/i);
+  assert.match(sharedRn14Item.specifications.availability?.status ?? '', /256GB/);
+  assert.match(sharedRn14Item.specifications.hardware?.gpu ?? '', /256GB/);
+  assert.equal(sharedRn14Item.specifications.hardware?.ram_gb, undefined);
+  assert.equal(sharedRn14Item.specifications.hardware?.storage_gb, undefined);
+});
+
+test('Review Item 5: Windows laptop CPU vendor stop words, Ryzen/Core token rejection, separator ordering, spaced + memory pairs, and symmetric Acer SKUs', () => {
+  const cases: ReadonlyArray<readonly [string, string]> = [
+    // 5a: CPU vendor stop words (Intel, AMD, Core5, Ryzen5, Ultra7)
+    [
+      'Laptop Gaming Lenovo LOQ 15IRH11E Intel Core 5 205H/8GB/512GB (83Y9003VVN)',
+      'lenovo:loq-15irh11e-83y9003vvn:512gb',
+    ],
+    [
+      'Laptop Lenovo LOQ 15ARP9 AMD Ryzen 5 7235HS/12GB/512GB (83JC007HVN)',
+      'lenovo:loq-15arp9-83jc007hvn:512gb',
+    ],
+    [
+      'Laptop Lenovo LOQ 15ARP9 Ryzen5-7235HS/12GB/512GB (83JC007HVN)',
+      'lenovo:loq-15arp9-83jc007hvn:512gb',
+    ],
+    [
+      'Laptop Dell Inspiron 15 3530 Intel Core i5-1334U/8GB/512GB (N5I5407W1)',
+      'dell:inspiron-15-3530-n5i5407w1:512gb',
+    ],
+    // 5b: Standalone " - " separator before SKU when preceded by OLED or "Vivobook S 14"
+    [
+      'Laptop ASUS Zenbook 14 OLED - UX3405CA-PZ188WS 32GB/1TB',
+      'asus:zenbook-14-ux3405ca-pz188ws:1024gb',
+    ],
+    [
+      'Laptop ASUS Vivobook S 14 - S3407VA-LY147W 16GB/512GB',
+      'asus:vivobook-s14-s3407va-ly147w:512gb',
+    ],
+    [
+      'Laptop ASUS Vivobook S 14 OLED - S3407VA-LY147W 16GB/512GB',
+      'asus:vivobook-s14-s3407va-ly147w:512gb',
+    ],
+    // 5c: Spaced " + " RAM + storage pairs before parenthesized or trailing factory SKUs
+    [
+      'Laptop Dell Inspiron 15 3530 8GB + 512GB (N5I5407W1)',
+      'dell:inspiron-15-3530-n5i5407w1:512gb',
+    ],
+    [
+      'Laptop Gaming Lenovo LOQ 15IRH11E 8GB + 512GB (83Y9003VVN)',
+      'lenovo:loq-15irh11e-83y9003vvn:512gb',
+    ],
+    [
+      'Laptop ASUS Vivobook S14 16GB + 512GB S3407VA-LY147W',
+      'asus:vivobook-s14-s3407va-ly147w:512gb',
+    ],
+    // 5d: Symmetric Acer 3-segment SKU separators
+    [
+      'Laptop Acer Aspire 7 A715-59G - 53RH 16GB/512GB',
+      'acer:aspire-7-a715-59g-53rh:512gb',
+    ],
+    [
+      'Acer Aspire 7 A715-59G 53RH 16GB/512GB',
+      'acer:aspire-7-a715-59g-53rh:512gb',
+    ],
+    [
+      'Acer Aspire 7 A715 - 59G - 53RH 16GB/512GB',
+      'acer:aspire-7-a715-59g-53rh:512gb',
+    ],
+  ];
+
+  for (const [title, expectedKey] of cases) {
+    assert.equal(normalize(title).model_key, expectedKey, title);
+  }
+
+  for (const cpuToken of ['Ryzen5-7235HS', 'Core5-205H', 'Ultra7-258V', 'i5-13450HX', 'R5-7235HS']) {
+    assert.equal(namesLaptopSkuCode(cpuToken), false, cpuToken);
+  }
+});
+
+test('Review Item 6: AirPods 4 MXP63/MXP93 part-number precedence and longer Vietnamese ANC negations', () => {
+  for (const baseTitle of [
+    'Tai nghe Apple AirPods 4 MXP63VN/A hỗ trợ chống ồn đàm thoại',
+    'Apple AirPods 4 MXP63ZP/A (không có tính năng chống ồn)',
+    'Tai nghe Apple AirPods 4 không có tính năng chống ồn',
+    'Tai nghe Apple AirPods 4 không có chế độ chống ồn',
+    'Tai nghe Apple AirPods 4 không có chống ồn',
+    'Tai nghe Apple AirPods 4 không ANC Chính hãng',
+    'Tai nghe Apple AirPods 4 khong co chong on',
+    'Tai nghe Apple AirPods 4 khong anc',
+  ]) {
+    assert.equal(normalize(baseTitle).model_key, 'apple:airpods-4:unknown', baseTitle);
+  }
+
+  for (const ancTitle of [
+    'Tai nghe Apple AirPods 4 MXP93VN',
+    'Tai nghe Apple AirPods 4 MXP93ZP',
+    'Apple AirPods 4 MXP93VN/A (khác bản không chống ồn)',
+  ]) {
+    assert.equal(normalize(ancTitle).model_key, 'apple:airpods-4-anc:unknown', ancTitle);
   }
 });

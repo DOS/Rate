@@ -1,5 +1,10 @@
 import { splitModelKey } from '@repo/shared-data';
-import { extractTvScreenSizeFromModelCode } from './product-normalizer.js';
+import {
+  DUAL_4G_5G_PHONE_ITEM_KEYS,
+  extractTvScreenSizeFromModelCode,
+  hasOwnProduct5gToken,
+  isAirpods4AncTitle,
+} from './product-normalizer.js';
 
 export interface FuzzyIdentityConflict {
   kind: 'screen_size' | 'model_code';
@@ -789,6 +794,90 @@ function collectMatchModelCodes(name?: string | null, key?: string | null): stri
   return extractModelCodeTokens(seg);
 }
 
+const DUAL_4G_5G_MODEL_PATTERNS: ReadonlyArray<{
+  baseKey: string;
+  pattern: RegExp;
+}> = [...DUAL_4G_5G_PHONE_ITEM_KEYS]
+  .sort((a, b) => b.length - a.length)
+  .map(baseKey => {
+    const [, modelSlug = ''] = baseKey.split(':');
+    const escapedTokens = modelSlug
+      .split('-')
+      .filter(Boolean)
+      .map(tok => tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    const endsWithPro = modelSlug.endsWith('-pro');
+    const trailingGuard = endsWithPro
+      ? '(?![\\s-]*(?:plus|\\+|max|ultra)\\b)'
+      : '(?![\\s-]*(?:pro|plus|\\+|max|ultra|fe|lite|se)\\b)';
+    return {
+      baseKey,
+      pattern: new RegExp(`(?<![\\p{L}\\d])${escapedTokens.join('[\\s-]+')}${trailingGuard}(?![\\p{L}\\d])`, 'iu'),
+    };
+  });
+
+function extractItemKeyFromAnyKey(key?: string | null): string {
+  const safeKey = sanitizeOptionalText(key)?.toLowerCase() ?? '';
+  if (!safeKey) return '';
+  const parsed = splitModelKey(safeKey);
+  if (parsed) return parsed.itemKey;
+  const parts = safeKey.split(':');
+  if (
+    parts.length === 2 &&
+    /^[a-z0-9-]+$/.test(parts[0] ?? '') &&
+    /^[a-z0-9-]+$/.test(parts[1] ?? '')
+  ) {
+    return `${parts[0]}:${parts[1]}`;
+  }
+  return '';
+}
+
+function resolveAirpods4Variant(
+  itemKey: string,
+  primaryText: string,
+  extraText?: string | null
+): 'airpods-4' | 'airpods-4-anc' | null {
+  if (itemKey === 'apple:airpods-4') return 'airpods-4';
+  if (itemKey === 'apple:airpods-4-anc') return 'airpods-4-anc';
+  if (itemKey) return null;
+  const combined = [primaryText, extraText ?? ''].filter(Boolean).join(' ');
+  if (!combined) return null;
+  const isGen4 =
+    (/\bair\s*pods?\s*(?:gen(?:eration)?\s*)?4\b/iu.test(combined) ||
+      /\bmxp(?:63|93)(?:[a-z]{1,2}(?:\/a)?)?\b/iu.test(combined)) &&
+    !/\bair\s*pods?\s*(?:pro|max)\b/iu.test(combined);
+  if (!isGen4) return null;
+  return isAirpods4AncTitle(combined) ? 'airpods-4-anc' : 'airpods-4';
+}
+
+function resolveDual4g5gVariant(
+  itemKey: string,
+  primaryText: string,
+  modelText?: string | null,
+  rawText?: string | null
+): { baseKey: string; is5g: boolean } | null {
+  if (itemKey) {
+    if (DUAL_4G_5G_PHONE_ITEM_KEYS.has(itemKey)) {
+      return { baseKey: itemKey, is5g: false };
+    }
+    if (itemKey.endsWith('-5g')) {
+      const baseKey = itemKey.slice(0, -3);
+      if (DUAL_4G_5G_PHONE_ITEM_KEYS.has(baseKey)) {
+        return { baseKey, is5g: true };
+      }
+    }
+    return null;
+  }
+  const combined = [primaryText, modelText ?? ''].filter(Boolean).join(' ');
+  if (!combined) return null;
+  for (const { baseKey, pattern } of DUAL_4G_5G_MODEL_PATTERNS) {
+    if (pattern.test(combined)) {
+      const textFor5g = rawText || primaryText;
+      return { baseKey, is5g: hasOwnProduct5gToken(textFor5g) };
+    }
+  }
+  return null;
+}
+
 /**
  * Detects whether a Tier 2 fuzzy match candidate provably conflicts on screen size or model code.
  * Returns `null` when either side lacks enough identity tokens or when all tokens are compatible.
@@ -799,6 +888,7 @@ export function detectFuzzyIdentityConflict(
     model?: string | null;
     rawTitle?: string | null;
     categorySlug?: string | null;
+    modelKey?: string | null;
   },
   match: { name?: string | null; key?: string | null }
 ): FuzzyIdentityConflict | null {
@@ -810,9 +900,38 @@ export function detectFuzzyIdentityConflict(
   const model = sanitizeOptionalText(ownProp(candidate, 'model'));
   const rawTitle = sanitizeOptionalText(ownProp(candidate, 'rawTitle'));
   const categorySlug = sanitizeCategorySlug(ownProp(candidate, 'categorySlug'));
+  const candidateModelKey = sanitizeOptionalText(ownProp(candidate, 'modelKey'));
 
   const matchName = sanitizeOptionalText(ownProp(match, 'name'));
   const matchKey = sanitizeOptionalText(ownProp(match, 'key'));
+
+  const candItemKey = extractItemKeyFromAnyKey(candidateModelKey);
+  const matchItemKey = extractItemKeyFromAnyKey(matchKey);
+
+  const candAirpods4 = resolveAirpods4Variant(candItemKey, rawTitle ?? title, model);
+  const matchAirpods4 = resolveAirpods4Variant(matchItemKey, matchName ?? '');
+  if (candAirpods4 !== null && matchAirpods4 !== null && candAirpods4 !== matchAirpods4) {
+    return {
+      kind: 'model_code',
+      candidateValue: candAirpods4,
+      matchValue: matchAirpods4,
+    };
+  }
+
+  const candDual = resolveDual4g5gVariant(candItemKey, title, model, rawTitle);
+  const matchDual = resolveDual4g5gVariant(matchItemKey, matchName ?? '');
+  if (
+    candDual !== null &&
+    matchDual !== null &&
+    candDual.baseKey === matchDual.baseKey &&
+    candDual.is5g !== matchDual.is5g
+  ) {
+    return {
+      kind: 'model_code',
+      candidateValue: candDual.is5g ? `${candDual.baseKey}-5g` : candDual.baseKey,
+      matchValue: matchDual.is5g ? `${matchDual.baseKey}-5g` : matchDual.baseKey,
+    };
+  }
 
   const sizeA = collectCandidateScreenSize(title, model, rawTitle, categorySlug);
   const sizeB = collectMatchScreenSize(matchName, matchKey, categorySlug);

@@ -551,8 +551,15 @@ export function conflictingVariantAttributes(
 export function namesLaptopSkuCode(model: string): boolean {
   return String(model ?? '')
     .split(/\s+/)
-    .some(
-      token =>
+    .some(token => {
+      if (
+        /^(?:(?:core|ryzen|ultra|intel|amd|pentium|celeron|athlon|snapdragon|xeon|threadripper)(?:\d|[-])|[ir][3579]-\d)/i.test(
+          token
+        )
+      ) {
+        return false;
+      }
+      return (
         (/^[a-z0-9]{4,}-[a-z0-9]{3,}$/i.test(token) && /\d/.test(token) && /[a-z]/i.test(token)) ||
         // Acer three-segment factory SKUs ("A715-59G-53RH", "AL16-51P-55N7", "ANV15-51-76B9").
         /^[a-z]{1,4}\d{2,3}-[a-z0-9]{2,4}-[a-z0-9]{3,6}$/i.test(token) ||
@@ -565,7 +572,8 @@ export function namesLaptopSkuCode(model: string): boolean {
         // as "15IRH11E" or "15IAH8" has no letters after its last digits.
         /^\d{2}[a-z]{1,2}\d{2,4}[a-z]{2,4}$/i.test(token) ||
         /^\d{2}(?=[a-z0-9]{0,2}[a-z])[a-z0-9]{2}\d{2}[a-z0-9]{2}[a-z]{2}$/i.test(token)
-    );
+      );
+    });
 }
 
 /**
