@@ -9,7 +9,7 @@ import {
   AppRouterContext,
   type AppRouterInstance,
 } from 'next/dist/shared/lib/app-router-context.shared-runtime';
-import type { KeySpecs, ProductSpecifications } from '@repo/shared-data';
+import type { ProductSpecifications } from '@repo/shared-data';
 import { applyCategorySpecTemplate } from '@repo/shared-data/rules';
 import csMessages from '../../../../../locales/cs.json';
 import enMessages from '../../../../../locales/en.json';
@@ -25,7 +25,6 @@ import {
 } from '@/components/leaderboard/CategoryCatalogToolbar';
 import ProductCard, {
   type ProductCardProps,
-  type ProductCardSpec,
 } from '@/components/product/ProductCard';
 import {
   compactCatalogCardFallbacks,
@@ -34,9 +33,11 @@ import {
   compactCatalogSidebarCategories,
   compactCatalogToolbarRadar,
   compactCatalogToolbarRows,
+  MAX_CATALOG_CARD_DESCRIPTION_LEN,
   MAX_CATALOG_CARD_FALLBACK_IMAGES,
   MAX_CATALOG_CARD_SPECS,
   MAX_CATALOG_SIDEBAR_CATEGORIES,
+  sanitizeCatalogCardDescription,
   type CompactCatalogSidebarCategory,
 } from '@/components/product/compact-catalog-card';
 import type { ListSidebarOneProps } from '../../components/list-sidebar-one';
@@ -350,31 +351,8 @@ function buildPropsFromRow(
   const item = useCompactHelpers
     ? compactCatalogCardProduct(templated, { categorySlug })
     : templated;
-  const keySpecs = (item.key_specs || {}) as KeySpecs;
   const specs = (item.specifications || {}) as ProductSpecifications;
   const thumb = productImageUrl(item);
-  const cardSpecs: ProductCardSpec[] = [];
-  if (keySpecs.chip || specs.hardware?.chipset) {
-    cardSpecs.push({
-      key: 'chip',
-      icon: React.createElement('span', { 'data-icon': 'chip' }),
-      label: String(keySpecs.chip || specs.hardware?.chipset),
-    });
-  }
-  if (keySpecs.screen) {
-    cardSpecs.push({
-      key: 'screen',
-      icon: React.createElement('span', { 'data-icon': 'screen' }),
-      label: String(keySpecs.screen),
-    });
-  }
-  if (item.battery_mah) {
-    cardSpecs.push({
-      key: 'battery',
-      icon: React.createElement('span', { 'data-icon': 'battery' }),
-      label: `${item.battery_mah} mAh`,
-    });
-  }
 
   const rawProps: ProductCardProps = {
     slug: item.slug,
@@ -405,7 +383,7 @@ function buildPropsFromRow(
         : '',
       specs.connectivity?.nfc ? 'NFC' : '',
     ].filter(Boolean),
-    specs: cardSpecs,
+    description: item.description,
     userScore: resolveCompareEffectiveUserRating(item) || null,
     reviewCount: Number(item.authentic_review_count || item.total_reviews || 0),
     expertScore: resolveCompareExpertRating10(item),
@@ -463,7 +441,6 @@ function run() {
   for (const row of compactedRows) {
     const rec = row as unknown as Record<string, unknown>;
     for (const forbidden of [
-      'description',
       'expert_review_summary',
       'spec_provenance',
       'criteria_scores',
@@ -479,6 +456,12 @@ function run() {
         `Compacted row must strip unrendered field "${forbidden}"`
       );
     }
+    assert.ok(
+      typeof row.description === 'string' &&
+        row.description.length > 0 &&
+        row.description.length <= MAX_CATALOG_CARD_DESCRIPTION_LEN,
+      `Compacted row must preserve bounded description (<= ${MAX_CATALOG_CARD_DESCRIPTION_LEN} chars)`
+    );
     assert.ok(
       Array.isArray(row.images) &&
         row.images.length <= MAX_CATALOG_CARD_FALLBACK_IMAGES,
@@ -1338,6 +1321,19 @@ function run() {
   assert.equal(safeHostile.slug, 'hostile-slug');
   assert.equal(safeHostile.name, 'HostileName');
   assert.equal(safeHostile.expert_rating, undefined);
+  assert.equal(
+    Object.hasOwn(safeHostile, 'description'),
+    false,
+    'Throwing or empty description must be omitted from compacted row'
+  );
+  const rawEmDash = String.fromCharCode(0x2014);
+  const rawHtmlNdash = `&${'ndash'};`;
+  assert.equal(
+    sanitizeCatalogCardDescription(
+      `<p>Flagship camera ${rawEmDash} lab score 9.2/10 ${rawHtmlNdash} Titanium frame</p>`
+    ),
+    'Flagship camera - lab score ★ 4.6 - Titanium frame'
+  );
   assert.equal(safeHostile.thumbnail, 'https://cdn.example.com/ok.webp');
 
   const { proxy: revokedProxy, revoke } = Proxy.revocable({}, {});

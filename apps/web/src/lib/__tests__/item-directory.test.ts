@@ -14,6 +14,10 @@ import {
   sitemapRowsByItem,
   type ItemLinkInput,
 } from '../item-directory';
+import {
+  isCleanCategorySampleImageUrl,
+  resolveCategoryRepresentativeThumbnail,
+} from '../rate-api';
 
 // One card, one leaderboard slot, one brand count and one sitemap URL per
 // Item (DOS/Rate#1155).
@@ -641,7 +645,146 @@ function main() {
     assert.ok(msgs.productCard.sizesLabel?.trim(), `${locale}: sizesLabel`);
     assert.ok(msgs.productCard.plansLabel?.trim(), `${locale}: plansLabel`);
     assert.ok(msgs.productCard.optionsLabel?.trim(), `${locale}: optionsLabel`);
+    for (const fallbackKey of [
+      'fallbackProductBrandCat',
+      'fallbackProductCat',
+      'fallbackProductBrand',
+      'fallbackPlaceBrandCat',
+      'fallbackPlaceCat',
+      'fallbackServiceBrandCat',
+      'fallbackServiceCat',
+      'fallbackOrgCat',
+      'fallbackGeneric',
+    ]) {
+      assert.ok(
+        msgs.productCard[fallbackKey]?.trim(),
+        `${locale}: productCard.${fallbackKey}`
+      );
+    }
   }
+
+  // DOS/Rate#4163: groupRowsByItem preserves canonical item.description over variant description,
+  // and backfills non-empty variant description when a cheaper variant has null description.
+  const sharedItem1Link: ItemLinkInput = {
+    item: {
+      id: 'item-1',
+      slug: 'iphone-16-pro',
+      name: 'iPhone 16 Pro',
+      merchant_count: 3,
+      description: 'Canonical rate.items short description.',
+    },
+    variants: [
+      {
+        id: 'mp-256',
+        variant_key: '256gb',
+        storage_gb: 256,
+        min_price: 28_990_000,
+      },
+      {
+        id: 'mp-128',
+        variant_key: '128gb',
+        storage_gb: 128,
+        min_price: 24_990_000,
+      },
+    ],
+  };
+  const descLinks = new Map<string, ItemLinkInput>([
+    ['mp-256', sharedItem1Link],
+    ['mp-128', sharedItem1Link],
+  ]);
+  const groupedWithItemDesc = groupRowsByItem(
+    [
+      row('mp-256', 'iphone-16-pro-256gb', 28_990_000, 29_990_000, {
+        description: 'Variant 256GB description',
+      }),
+      row('mp-128', 'iphone-16-pro-128gb', 24_990_000, 25_990_000, {
+        description: 'Variant 128GB description',
+      }),
+    ],
+    descLinks
+  );
+  assert.equal(
+    groupedWithItemDesc[0]?.description,
+    'Canonical rate.items short description.'
+  );
+
+  const sharedItem2Link: ItemLinkInput = {
+    item: {
+      id: 'item-2',
+      slug: 'galaxy-s25',
+      name: 'Galaxy S25',
+      merchant_count: 2,
+      description: null,
+    },
+    variants: [
+      {
+        id: 'mp-rich',
+        variant_key: '512gb',
+        storage_gb: 512,
+        min_price: 26_990_000,
+      },
+      {
+        id: 'mp-cheap',
+        variant_key: '256gb',
+        storage_gb: 256,
+        min_price: 22_990_000,
+      },
+    ],
+  };
+  const nullItemDescLinks = new Map<string, ItemLinkInput>([
+    ['mp-rich', sharedItem2Link],
+    ['mp-cheap', sharedItem2Link],
+  ]);
+  const groupedBackfillDesc = groupRowsByItem(
+    [
+      row('mp-rich', 'galaxy-s25-512gb', 26_990_000, 27_990_000, {
+        description: 'Backfilled from first variant with description.',
+      }),
+      row('mp-cheap', 'galaxy-s25-256gb', 22_990_000, 23_990_000, {
+        description: null,
+      }),
+    ],
+    nullItemDescLinks
+  );
+  assert.equal(
+    groupedBackfillDesc[0]?.description,
+    'Backfilled from first variant with description.'
+  );
+
+  // DOS/Rate#4163: category representative photo resolver prefers studio cutouts and rejects promo banners.
+  assert.equal(
+    resolveCategoryRepresentativeThumbnail(
+      'smartphones',
+      'https://cdn.example.com/noisy-promo-banner.jpg'
+    ),
+    '/img/devices/apple-iphone-16-pro-max-256gb.jpg'
+  );
+  assert.equal(
+    isCleanCategorySampleImageUrl(
+      'https://cdn.example.com/flash-sale-voucher-frame.jpg'
+    ),
+    false
+  );
+  assert.equal(
+    isCleanCategorySampleImageUrl(
+      'https://cdn.example.com/products/lg-oled-c4-front.webp'
+    ),
+    true
+  );
+  assert.equal(
+    resolveCategoryRepresentativeThumbnail(
+      'tvs',
+      'https://cdn.example.com/flash-sale-banner.jpg'
+    ),
+    null
+  );
+  assert.equal(
+    resolveCategoryRepresentativeThumbnail(
+      'tvs',
+      'https://cdn.example.com/products/lg-oled-c4-front.webp'
+    ),
+    'https://cdn.example.com/products/lg-oled-c4-front.webp'
+  );
 
   console.warn('  ✅ item directory suite passed');
 }

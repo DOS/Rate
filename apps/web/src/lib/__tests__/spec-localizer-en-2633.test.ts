@@ -175,19 +175,15 @@ function main() {
     /spec-localizer/
   );
 
-  // The cards, the leaderboard rows and the inspectors read key specs through
-  // the localizer.
+  // DOS/Rate#4163 replaced the 3-line hardware spec block on listing cards
+  // with short descriptions; compare, leaderboard rows and inspectors continue
+  // reading key specs through the localizer.
   const cards = read('../../app/[locale]/smartphones/page.tsx');
-  assert.match(cards, /label: localizeSpecValue\(String\(chip\), locale\)/);
-  assert.match(cards, /localizeSpecValue\(keyScreen, locale\)/);
+  assert.match(cards, /description:\s*item\.description/);
   const home = read('../../app/[locale]/page.tsx');
-  for (const key of ['screen', 'chip', 'battery']) {
-    assert.match(
-      home,
-      new RegExp(`localizeSpecValue\\(\\s*String\\(keySpecs\\.${key}\\)`),
-      `home card ${key}`
-    );
-  }
+  assert.match(home, /description=\{item\.description\}/);
+  const compare = read('../../components/compare/CompareWorkspace.tsx');
+  assert.match(compare, /localizeSpecValue\(/);
   const board = read('../../components/leaderboard/LeaderboardExplorer.tsx');
   assert.equal(
     (board.match(/<SpecText\s+text=\{keySpecs\.chip\}/g) ?? []).length,

@@ -101,6 +101,8 @@ const EXACT_RATE_API_SUBPATHS: ReadonlySet<string> = new Set([
   'stats',
   'versus',
   'watchlist',
+  'watchlist/intent-match',
+  'watchlist/intent-parse',
   'watchlist/unsubscribe',
 ]);
 const DYNAMIC_RATE_API_PATTERNS: readonly RegExp[] = [

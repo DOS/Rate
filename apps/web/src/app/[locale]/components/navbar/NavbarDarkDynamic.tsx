@@ -151,6 +151,7 @@ const MACRO_GROUP_NAV_KEYS: Readonly<Record<LeaderboardMacroGroupId, string>> =
 export interface NavbarMegaMenuGroup {
   readonly id: LeaderboardMacroGroupId;
   readonly navKey: string;
+  readonly allItems: readonly NavbarLinkItem[];
   readonly visibleItems: readonly NavbarLinkItem[];
   readonly overflowCount: number;
   readonly totalCount: number;
@@ -220,6 +221,7 @@ export function buildNavbarCategoryMenuData(
     groups.push({
       id: groupId,
       navKey: MACRO_GROUP_NAV_KEYS[groupId],
+      allItems: items,
       visibleItems,
       overflowCount: Math.max(0, items.length - visibleItems.length),
       totalCount: items.length,
@@ -342,6 +344,7 @@ export function NavbarDarkDynamic({
   const toggleRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const [categoriesOpen, setCategoriesOpen] = useState(false);
+  const [mobileGroupsOpen, setMobileGroupsOpen] = useState(false);
   const categoriesRef = useRef<HTMLLIElement>(null);
   const [openForPathname, setOpenForPathname] = useState(pathname);
 
@@ -349,6 +352,7 @@ export function NavbarDarkDynamic({
     setOpenForPathname(pathname);
     if (toggle) setToggle(false);
     if (categoriesOpen) setCategoriesOpen(false);
+    if (mobileGroupsOpen) setMobileGroupsOpen(false);
   }
 
   const handleNavLinkClick = (e: ReactMouseEvent<HTMLAnchorElement>) => {
@@ -363,6 +367,7 @@ export function NavbarDarkDynamic({
     }
     setToggle(false);
     setCategoriesOpen(false);
+    setMobileGroupsOpen(false);
   };
 
   useEffect(() => {
@@ -647,6 +652,12 @@ export function NavbarDarkDynamic({
               </button>
 
               {(() => {
+                const effectiveExtraCategorySlugs =
+                  populatedCategorySlugs && populatedCategorySlugs.length > 0
+                    ? EXTRA_NAV_CATEGORY_SLUGS.filter((slug) =>
+                        populatedCategorySlugs.includes(slug)
+                      )
+                    : EXTRA_NAV_CATEGORY_SLUGS;
                 const defaultLinks: NavbarLinkItem[] = [
                   {
                     id: 'home',
@@ -678,9 +689,7 @@ export function NavbarDarkDynamic({
                     label: tNav('earbuds'),
                     href: '/earbuds',
                   },
-                  ...EXTRA_NAV_CATEGORY_SLUGS.filter((slug) =>
-                    populatedCategorySlugs?.includes(slug)
-                  ).map((slug) => ({
+                  ...effectiveExtraCategorySlugs.map((slug) => ({
                     id: slug,
                     label: tNav(slug),
                     href: `/${slug}`,
@@ -747,9 +756,7 @@ export function NavbarDarkDynamic({
                 );
                 const menuData = buildNavbarCategoryMenuData(
                   categoryLinks,
-                  Boolean(
-                    populatedCategorySlugs && populatedCategorySlugs.length > 0
-                  )
+                  categoryLinks.length > 5
                 );
                 const viewAllCategoriesLabel = menuData.showExactCount
                   ? tNav('viewAllCategoriesCount', {
@@ -790,14 +797,16 @@ export function NavbarDarkDynamic({
                         {tNav('categories')}
                         <SpriteIcon name="chevronDown" aria-hidden="true" />
                       </button>
-                      {/* Desktop multi-column mega menu: layout classes and
-                      content mount only when opened so closed SSR HTML stays
-                      minimal across all pages. */}
+                      {/* Desktop multi-column grouped directory mega menu (#4163):
+                      layout classes and grouped links mount only when opened so
+                      closed SSR HTML stays ultra-compact across all routes. */}
                       <div
                         id="rate-nav-categories"
+                        role="region"
+                        aria-label={tNav('categories')}
                         className={
                           categoriesOpen
-                            ? `rate-nav-mega absolute top-[calc(100%+4px)] left-0 z-[120] hidden max-h-[calc(100vh-88px)] max-w-full flex-col overflow-x-hidden overflow-y-auto rounded-[12px] border-[1px] border-solid border-[var(--rate-border-strong)] bg-[var(--rate-bg-surface)] text-left whitespace-normal shadow-xl min-[992px]:flex ${
+                            ? `rate-nav-mega absolute top-[calc(100%+4px)] left-0 z-[120] hidden max-h-[calc(100vh-96px)] max-w-full flex-col overflow-hidden rounded-[12px] border-[1px] border-solid border-[var(--rate-border-strong)] bg-[var(--rate-bg-surface)] text-left whitespace-normal shadow-xl min-[992px]:flex ${
                                 menuData.groups.length <= 1
                                   ? 'w-[min(300px,calc(100vw-32px))]'
                                   : menuData.groups.length === 2
@@ -810,42 +819,22 @@ export function NavbarDarkDynamic({
                       >
                         {categoriesOpen ? (
                           <>
-                            {menuData.groups.length > 1 ? (
-                              <div className="flex flex-col gap-[8px] border-b-[1px] border-solid border-[var(--rate-border-subtle)] bg-[var(--rate-bg-elevated)] px-[18px] py-[12px]">
-                                <span className="text-[11px] font-bold tracking-[0.06em] uppercase text-fg-secondary">
-                                  {tNav('popularLabel')}
-                                </span>
-                                <div className="flex flex-wrap gap-[6px]">
-                                  {menuData.desktopPopular.map((link) => (
-                                    <IntentLink
-                                      key={`pop-${String(link.id)}`}
-                                      href={link.href!}
-                                      data-slot="link"
-                                      className="inline-flex min-h-[28px] items-center rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-border-subtle)] bg-[var(--rate-bg-surface)] px-[10px] py-[4px] text-[12.5px] leading-[1.2] font-semibold text-fg-primary no-underline transition-colors hover:border-[var(--rate-crimson-text)] hover:bg-[var(--rate-brand-bg)] hover:text-crimson focus-visible:border-[var(--rate-crimson-text)] focus-visible:text-crimson"
-                                      onClick={handleNavLinkClick}
-                                    >
-                                      {link.label}
-                                    </IntentLink>
-                                  ))}
-                                </div>
-                              </div>
-                            ) : null}
                             <div
-                              className={`rate-nav-mega-grid grid gap-x-[18px] gap-y-[14px] px-[18px] py-[14px] ${
+                              className={`rate-nav-mega-grid grid min-h-0 flex-1 gap-x-[18px] gap-y-[12px] overflow-x-hidden overflow-y-auto px-[18px] py-[14px] ${
                                 menuData.groups.length <= 1
                                   ? 'grid-cols-1'
                                   : menuData.groups.length === 2
                                     ? 'grid-cols-1 min-[992px]:grid-cols-2'
-                                    : 'grid-cols-2 min-[1100px]:grid-cols-3'
+                                    : 'grid-cols-2 min-[992px]:grid-cols-3'
                               }`}
                             >
                               {menuData.groups.map((group) => (
                                 <div key={group.id} className="min-w-0">
-                                  <div className="mb-[6px] px-[6px] text-[11.5px] font-bold tracking-[0.04em] uppercase text-fg-muted">
+                                  <div className="mb-[4px] px-[6px] text-[11px] font-bold tracking-[0.05em] uppercase text-fg-muted">
                                     {tNav(group.navKey)}
                                   </div>
-                                  <ul className="m-[0px]! flex list-none flex-col gap-[2px] p-[0px]!">
-                                    {group.visibleItems.map((link) => (
+                                  <ul className="m-[0px]! flex list-none flex-col gap-[1px] p-[0px]!">
+                                    {group.allItems.map((link) => (
                                       <li
                                         key={String(link.id)}
                                         className="w-full"
@@ -853,36 +842,22 @@ export function NavbarDarkDynamic({
                                         <IntentLink
                                           href={link.href!}
                                           data-slot="link"
-                                          className="flex min-h-[28px] w-full items-center rounded-[6px] px-[6px] py-[4px] text-[13px] leading-[1.3] font-medium text-fg-primary no-underline transition-colors hover:bg-[var(--rate-bg-elevated)] hover:text-crimson focus-visible:bg-[var(--rate-bg-elevated)] focus-visible:text-crimson"
+                                          className="flex min-h-[26px] w-full items-center rounded-[6px] px-[6px] py-[3px] text-[12.5px] leading-[1.25] font-medium text-fg-primary no-underline transition-colors hover:bg-[var(--rate-bg-elevated)] hover:text-ink-primary focus-visible:bg-[var(--rate-bg-elevated)] focus-visible:text-ink-primary"
                                           onClick={handleNavLinkClick}
                                         >
                                           {link.label}
                                         </IntentLink>
                                       </li>
                                     ))}
-                                    {group.overflowCount > 0 ? (
-                                      <li className="w-full">
-                                        <IntentLink
-                                          href={`/categories?group=${group.id}`}
-                                          data-slot="link"
-                                          className="flex min-h-[28px] w-full items-center rounded-[6px] px-[6px] py-[4px] text-[13px] leading-[1.3] font-semibold text-crimson no-underline transition-colors hover:bg-[var(--rate-brand-bg)]"
-                                          onClick={handleNavLinkClick}
-                                        >
-                                          {tNav('moreCategories', {
-                                            count: group.overflowCount,
-                                          })}
-                                        </IntentLink>
-                                      </li>
-                                    ) : null}
                                   </ul>
                                 </div>
                               ))}
                             </div>
-                            <div className="border-t-[1px] border-solid border-[var(--rate-border-subtle)] bg-[var(--rate-bg-elevated)] px-[14px] py-[10px]">
+                            <div className="shrink-0 border-t-[1px] border-solid border-[var(--rate-border-subtle)] bg-[var(--rate-bg-elevated)] px-[14px] py-[8px]">
                               <IntentLink
                                 href="/categories"
                                 data-slot="link"
-                                className="flex min-h-[36px] w-full items-center justify-between gap-[12px] rounded-[var(--rate-radius-btn)] px-[10px] py-[6px] text-[13px] font-bold text-ink-primary no-underline transition-colors hover:bg-[var(--rate-brand-bg)] focus-visible:bg-[var(--rate-brand-bg)]"
+                                className="flex min-h-[34px] w-full items-center justify-between gap-[12px] rounded-[var(--rate-radius-btn)] px-[10px] py-[4px] text-[13px] font-bold text-ink-primary no-underline transition-colors hover:bg-[var(--rate-brand-bg)] focus-visible:bg-[var(--rate-brand-bg)]"
                                 onClick={handleNavLinkClick}
                               >
                                 <span className="inline-flex items-center gap-[8px]">
@@ -899,7 +874,8 @@ export function NavbarDarkDynamic({
                         ) : null}
                       </div>
                       {/* Phone off-canvas drawer: compact popular categories plus
-                      expand CTA to /categories (no 38-item flat wall). */}
+                      on-demand grouped disclosure for all 38 categories and
+                      dedicated /categories link (no 38-item flat SSR wall). */}
                       <ul className="nav-dropdown rate-nav-mobile-categories min-[992px]:hidden!">
                         {menuData.mobilePopular.map((link) => (
                           <li key={`mob-${String(link.id)}`}>
@@ -911,6 +887,62 @@ export function NavbarDarkDynamic({
                             </IntentLink>
                           </li>
                         ))}
+                        {menuData.groups.length > 1 ? (
+                          <li className="rate-nav-mobile-groups-item">
+                            <button
+                              type="button"
+                              className="flex min-h-[40px] w-full items-center justify-between border-0 bg-transparent px-[15px] py-[8px] text-left text-[13.5px] font-semibold text-ink-primary"
+                              aria-expanded={mobileGroupsOpen}
+                              aria-controls="rate-nav-mobile-groups"
+                              onClick={() => setMobileGroupsOpen((o) => !o)}
+                            >
+                              <span>
+                                {mobileGroupsOpen
+                                  ? tNav('hideGroups')
+                                  : tNav('browseByGroup')}
+                              </span>
+                              <SpriteIcon
+                                name="chevronDown"
+                                aria-hidden="true"
+                                className={
+                                  mobileGroupsOpen
+                                    ? 'rotate-180 transition-transform'
+                                    : 'transition-transform'
+                                }
+                              />
+                            </button>
+                            {mobileGroupsOpen ? (
+                              <div
+                                id="rate-nav-mobile-groups"
+                                role="region"
+                                aria-label={tNav('categories')}
+                                className="flex flex-col gap-[12px] px-[15px] pt-[4px] pb-[10px]"
+                              >
+                                {menuData.groups.map((group) => (
+                                  <div key={`mob-grp-${group.id}`}>
+                                    <div className="mb-[4px] text-[11px] font-bold tracking-[0.05em] uppercase text-fg-muted">
+                                      {tNav(group.navKey)}
+                                    </div>
+                                    <ul className="m-[0px]! flex list-none flex-col gap-[2px] p-[0px]!">
+                                      {group.allItems.map((link) => (
+                                        <li key={`mob-all-${String(link.id)}`}>
+                                          <IntentLink
+                                            href={link.href!}
+                                            data-slot="link"
+                                            className="flex min-h-[34px] items-center rounded-[6px] px-[8px] py-[4px] text-[13.5px] font-medium text-fg-primary no-underline hover:bg-[var(--rate-bg-elevated)] hover:text-ink-primary focus-visible:bg-[var(--rate-bg-elevated)] focus-visible:text-ink-primary"
+                                            onClick={handleNavLinkClick}
+                                          >
+                                            {link.label}
+                                          </IntentLink>
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  </div>
+                                ))}
+                              </div>
+                            ) : null}
+                          </li>
+                        ) : null}
                         <li className="rate-nav-mobile-all-item">
                           <IntentLink
                             href="/categories"

@@ -32,6 +32,7 @@ import {
   resolveListingPriceCurrency,
 } from '@/lib/rate-domain';
 import { productImageUrl } from '@/lib/rate-domain-core';
+import { expertScore10ToStars5 } from '@/lib/rating-display';
 import { SALE_STATES, type SaleState } from '@/lib/sale-state';
 import { compactRadarSignalForClient } from './compact-client-props';
 import type { ProductCardProps, ProductCardSpec } from './ProductCard';
@@ -46,6 +47,9 @@ export const MAX_CATALOG_CARD_FALLBACK_IMAGES = 2;
 
 /** Maximum number of key-spec rows rendered by `ProductCard`. */
 export const MAX_CATALOG_CARD_SPECS = 3;
+
+/** Maximum length of the 2-line short description passed to `ProductCard` (#4163). */
+export const MAX_CATALOG_CARD_DESCRIPTION_LEN = 220;
 
 /** Maximum number of sidebar category links kept in RSC Flight payload. */
 export const MAX_CATALOG_SIDEBAR_CATEGORIES = 64;
@@ -234,6 +238,36 @@ function sanitizeCollapsedText(value: unknown, maxLen: number): string {
       ? truncateUtf16Safe(value, MAX_RAW_TEXT_LEN)
       : value;
   const cleaned = stripLoneSurrogates(bounded)
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(CONTROL_CHARS_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  return truncateUtf16Safe(cleaned, maxLen).trim();
+}
+
+const DESCRIPTION_HTML_TAG_RE = /<[^>]*>/g;
+const DESCRIPTION_EM_EN_DASH_RE = /[\u2013\u2014]|&(?:m|n)dash;/gi;
+const DESCRIPTION_TEN_SCALE_RE = /\b(\d{1,2}(?:[.,]\d+)?)\s*\/\s*10\b/g;
+
+export function sanitizeCatalogCardDescription(
+  value: unknown,
+  maxLen = MAX_CATALOG_CARD_DESCRIPTION_LEN
+): string {
+  if (typeof value !== 'string') return '';
+  const bounded =
+    value.length > MAX_RAW_TEXT_LEN
+      ? truncateUtf16Safe(value, MAX_RAW_TEXT_LEN)
+      : value;
+  const cleaned = stripLoneSurrogates(bounded)
+    .replace(DESCRIPTION_HTML_TAG_RE, ' ')
+    .replace(DESCRIPTION_EM_EN_DASH_RE, '-')
+    .replace(DESCRIPTION_TEN_SCALE_RE, (_match, rawScore: string) => {
+      const numeric = Number(String(rawScore).replace(',', '.'));
+      if (!Number.isFinite(numeric) || numeric < 0 || numeric > 10) return '';
+      const stars5 = expertScore10ToStars5(numeric);
+      return stars5 !== null ? `★ ${stars5.toFixed(1)}` : '';
+    })
     .replace(/[\r\n\t]+/g, ' ')
     .replace(CONTROL_CHARS_RE, '')
     .replace(/\s+/g, ' ')
@@ -668,11 +702,11 @@ export interface CompactCatalogCardOptions {
 
 /**
  * Strict projection of a catalog `ItemCatalogRow` / `MasterProduct` row that
- * keeps only fields rendered by catalog `ProductCard` tiles, strips heavy
- * unrendered metadata (`description`, `expert_review_summary`,
- * `spec_provenance`, `criteria_scores`, `expert_criteria_scores`, `colors`,
- * timestamps, and non-card spec groups), and caps fallback image arrays
- * (DOS/Rate#3805).
+ * keeps only fields rendered by catalog `ProductCard` tiles, bounds short
+ * `description` text to `MAX_CATALOG_CARD_DESCRIPTION_LEN` (#4163), strips
+ * heavy unrendered metadata (`expert_review_summary`, `spec_provenance`,
+ * `criteria_scores`, `expert_criteria_scores`, `colors`, timestamps, and
+ * non-card spec groups), and caps fallback image arrays (DOS/Rate#3805).
  *
  * Call this AFTER server-only `ItemList` JSON-LD generation when full row
  * metadata is needed earlier in the page.
@@ -728,6 +762,9 @@ export function compactCatalogCardProduct<T extends ItemCatalogRow>(
   const brand = sanitizeText(ownProp(row, 'brand'), 128);
   const model = sanitizeText(ownProp(row, 'model'), MAX_TEXT_LEN);
   const variantName = sanitizeText(ownProp(row, 'variant_name'), 128);
+  const cleanDescription = sanitizeCatalogCardDescription(
+    ownProp(row, 'description')
+  );
 
   const rawThumb = ownProp(row, 'thumbnail');
   const rawImages = ownProp(row, 'images');
@@ -767,6 +804,9 @@ export function compactCatalogCardProduct<T extends ItemCatalogRow>(
   }
   if (variantName) {
     setOwnProperty(out, 'variant_name', variantName);
+  }
+  if (cleanDescription) {
+    setOwnProperty(out, 'description', cleanDescription);
   }
   if (canonicalCategoryId) {
     setOwnProperty(out, 'category_id', canonicalCategoryId);
@@ -994,6 +1034,13 @@ export function compactCatalogCardProps(
       ? normalizedCurrency
       : undefined;
 
+  const cleanDescription = sanitizeCatalogCardDescription(
+    ownProp(props, 'description')
+  );
+  const cleanCategoryLabel = sanitizeCollapsedText(
+    ownProp(props, 'categoryLabel'),
+    120
+  );
   const cleanPriceUnit = sanitizeText(ownProp(props, 'priceUnit'), 64);
   const rawSaleState = ownProp(props, 'saleState');
   const safeSaleState =
@@ -1089,6 +1136,12 @@ export function compactCatalogCardProps(
   }
   if (compactedTags.length > 0) {
     setOwnProperty(out, 'tags', compactedTags);
+  }
+  if (cleanDescription) {
+    setOwnProperty(out, 'description', cleanDescription);
+  }
+  if (cleanCategoryLabel) {
+    setOwnProperty(out, 'categoryLabel', cleanCategoryLabel);
   }
   if (compactedSpecs.length > 0) {
     setOwnProperty(out, 'specs', compactedSpecs);

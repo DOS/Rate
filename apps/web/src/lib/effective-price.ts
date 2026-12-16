@@ -676,6 +676,26 @@ function normalizeOfferEntry<T extends EffectivePriceOfferCandidate>(
   const priceVnd = sanitizePositiveCatalogPrice(ownProp(raw, 'price_current'));
   const availability = toOfferAvailabilityValue(ownProp(raw, 'availability'));
   const observedAt = ownOptionalString(raw, 'observed_at', MAX_OBSERVED_AT_LEN);
+  // Exclude `updated_at` from staleness gating (`isOfferCurrent`) so non-crawl
+  // row touches neither resurrect stale offers nor reject uncrawled (`last_crawled_at: null`)
+  // offers; `cloneOwnProperties(raw)` below still preserves `updated_at` for
+  // MCP freshness reporting.
+  const candidateObsTimestamps = [
+    observedAt,
+    ownOptionalString(raw, 'price_observed_at', MAX_OBSERVED_AT_LEN),
+    ownOptionalString(raw, 'last_crawled_at', MAX_OBSERVED_AT_LEN),
+  ];
+  let plausibilityObservedAt: string | null = observedAt;
+  let newestObsMs = Number.NEGATIVE_INFINITY;
+  for (let i = 0; i < candidateObsTimestamps.length; i += 1) {
+    const candidate = candidateObsTimestamps[i];
+    if (!candidate) continue;
+    const ms = Date.parse(candidate);
+    if (Number.isFinite(ms) && ms > newestObsMs) {
+      newestObsMs = ms;
+      plausibilityObservedAt = candidate;
+    }
+  }
 
   const plausibilitySnapshot = {
     id,
@@ -683,7 +703,7 @@ function normalizeOfferEntry<T extends EffectivePriceOfferCandidate>(
     title,
     price_current: priceVnd,
     availability,
-    observed_at: observedAt,
+    observed_at: plausibilityObservedAt,
   };
 
   if (!isOfferCurrent(plausibilitySnapshot)) {

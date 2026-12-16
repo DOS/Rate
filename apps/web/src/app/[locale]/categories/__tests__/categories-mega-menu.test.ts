@@ -373,6 +373,11 @@ async function main() {
       [...LEADERBOARD_MACRO_GROUP_ORDER]
     );
     for (const group of fullData.groups) {
+      assert.equal(
+        group.allItems.length,
+        group.totalCount,
+        `group ${group.id} must retain allItems (${group.totalCount}) for grouped directory rendering (#4163)`
+      );
       assert.ok(
         group.visibleItems.length <= 5,
         `group ${group.id} must show at most 5 links`
@@ -384,6 +389,11 @@ async function main() {
         assert.equal(group.overflowCount, 0);
       }
     }
+    assert.equal(
+      fullData.groups.reduce((sum, g) => sum + g.allItems.length, 0),
+      38,
+      'grouped directory allItems must cover all 38 canonical categories (#4163)'
+    );
     assert.equal(fullData.totalCount, 38);
     assert.equal(fullData.showExactCount, true);
 
@@ -443,12 +453,35 @@ async function main() {
       assert.ok(navHtml.includes('id="rate-nav-categories"'));
       assert.ok(navHtml.includes('aria-controls="rate-nav-categories"'));
       assert.ok(
+        navHtml.includes('role="region"'),
+        `${locale}: desktop categories panel must expose role="region" for W3C APG disclosure navigation`
+      );
+      assert.ok(
+        !navHtml.includes('aria-haspopup='),
+        `${locale}: W3C APG disclosure toggle must omit aria-haspopup="true" (which aliases menu)`
+      );
+      assert.ok(
         !navHtml.includes('rate-nav-mega-grid'),
         `${locale}: desktop mega menu content must not mount in closed SSR HTML`
       );
       assert.ok(
         navHtml.includes('rate-nav-mobile-categories'),
         `${locale}: mobile popular categories list must render in SSR`
+      );
+      assert.ok(
+        navHtml.includes('aria-controls="rate-nav-mobile-groups"'),
+        `${locale}: mobile drawer must render grouped directory disclosure toggle (#4163)`
+      );
+      const staticNavHtml = renderWithIntl(
+        locale,
+        React.createElement(NavbarDarkDynamic, {
+          links: [],
+        }),
+        '/faq'
+      );
+      assert.ok(
+        staticNavHtml.includes('aria-controls="rate-nav-mobile-groups"'),
+        `${locale}: static routes without populatedCategorySlugs must still get full grouped category navigation (#4163)`
       );
       assert.ok(
         navHtml.includes('href="/categories"'),
