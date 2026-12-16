@@ -112,6 +112,15 @@
   }
 }
 
+@media print {
+  .rate-phone-collapsible [hidden='until-found'],
+  .rate-fc [hidden='until-found'],
+  .rate-disclosure-panel[hidden='until-found'] {
+    content-visibility: visible !important;
+    contain-intrinsic-size: none !important;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   @supports (interpolate-size: allow-keywords) {
     details:where(:not(.rate-export-menu)),

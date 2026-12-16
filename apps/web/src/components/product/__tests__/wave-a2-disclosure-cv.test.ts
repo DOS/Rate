@@ -21,6 +21,7 @@ import {
 const here = dirname(fileURLToPath(import.meta.url));
 const webSrcDir = join(here, '../../..');
 const rootLayoutPath = join(webSrcDir, 'app/layout.tsx');
+const bootstrapScssPath = join(webSrcDir, 'app/style/scss/bootstrap.scss');
 const modernDisclosureCssPath = join(
   webSrcDir,
   'app/style/modern-disclosure.css'
@@ -41,6 +42,7 @@ interface FakeDomElement {
   readonly children: FakeDomElement[];
   rectTop: number;
   rectHeight: number;
+  rectWidth: number;
   getAttribute: (name: string) => string | null;
   setAttribute: (name: string, value: string) => void;
   removeAttribute: (name: string) => void;
@@ -58,6 +60,7 @@ function createFakeElement(
   options: {
     top?: number;
     height?: number;
+    width?: number;
     classes?: readonly string[];
   } = {}
 ): FakeDomElement {
@@ -80,6 +83,7 @@ function createFakeElement(
     },
     rectTop: options.top ?? 0,
     rectHeight: options.height ?? 100,
+    rectWidth: options.width ?? 320,
     getAttribute(name: string) {
       return attrs.has(name) ? (attrs.get(name) ?? null) : null;
     },
@@ -94,8 +98,8 @@ function createFakeElement(
         top: el.rectTop,
         bottom: el.rectTop + el.rectHeight,
         left: 0,
-        right: 320,
-        width: 320,
+        right: el.rectWidth,
+        width: el.rectWidth,
         height: el.rectHeight,
         x: 0,
         y: el.rectTop,
@@ -350,6 +354,59 @@ describe('Wave A2 modern disclosures, until-found search & content-visibility (D
 
     cleanup();
     assert.equal(changeListeners.size, 0);
+
+    // Sorting/reordering keyed children while collapsed (e.g. mobile review sort
+    // moving a previously stamped 4th card into slot 0) must clear stale stamps.
+    const sortedPanel = createFakeElement('DIV', {
+      classes: ['rate-phone-collapsible', 'is-collapsed'],
+    });
+    const cardA = createFakeElement('ARTICLE');
+    const cardB = createFakeElement('ARTICLE');
+    const cardC = createFakeElement('ARTICLE');
+    const cardD = createFakeElement('ARTICLE');
+    sortedPanel.children.push(cardA, cardB, cardC, cardD);
+
+    const cleanupInitialSort = bindUntilFoundCollapsible(
+      sortedPanel as unknown as HTMLElement,
+      {
+        mode: 'phone',
+        collapsible: true,
+        open: false,
+        onExpand: () => {},
+        targetWindow: fakeWindow,
+      }
+    );
+    assert.equal(cardD.getAttribute('hidden'), 'until-found');
+    assert.equal(cardA.getAttribute('hidden'), null);
+
+    // Simulate React effect re-run after child reorder [cardD, cardA, cardB, cardC].
+    cleanupInitialSort();
+    // Even if cardD retained a residual DOM stamp before re-sync, re-binding clears it.
+    cardD.setAttribute('hidden', 'until-found');
+    sortedPanel.children.length = 0;
+    sortedPanel.children.push(cardD, cardA, cardB, cardC);
+
+    const cleanupResorted = bindUntilFoundCollapsible(
+      sortedPanel as unknown as HTMLElement,
+      {
+        mode: 'phone',
+        collapsible: true,
+        open: false,
+        onExpand: () => {},
+        targetWindow: fakeWindow,
+      }
+    );
+    assert.equal(
+      cardD.getAttribute('hidden'),
+      null,
+      'promoted cardD in slot 0 must no longer carry hidden="until-found"'
+    );
+    assert.equal(
+      cardC.getAttribute('hidden'),
+      'until-found',
+      'demoted cardC in slot 3 must now carry hidden="until-found"'
+    );
+    cleanupResorted();
   });
 
   it('stamps hidden="until-found" only on items clipped below fade cutoffs (460px default, 172px compact) and expands on beforematch', () => {
@@ -427,7 +484,71 @@ describe('Wave A2 modern disclosures, until-found search & content-visibility (D
       compactPanel.children[3]!.getAttribute('hidden'),
       'until-found'
     );
+
     cleanupCompact();
+
+    // Widening across a responsive column breakpoint (e.g. 640px 1-col -> 2-col
+    // amenities) must refresh fade stamps via ResizeObserver so newly fitting
+    // items lose their stale hidden="until-found" attribute.
+    const responsivePanel = createFakeElement('DIV', {
+      top: 50,
+      height: FADE_COMPACT_CUTOFF_PX,
+      width: 360,
+    });
+    for (const offset of [0, 80, FADE_COMPACT_CUTOFF_PX, 240]) {
+      responsivePanel.children.push(
+        createFakeElement('DIV', { top: 50 + offset, height: 60 })
+      );
+    }
+    let resizeCallback: (() => void) | null = null;
+    let disconnected = false;
+    class FakeResizeObserver {
+      private readonly cb: () => void;
+      constructor(cb: () => void) {
+        this.cb = cb;
+        resizeCallback = cb;
+      }
+      observe() {}
+      disconnect() {
+        disconnected = true;
+      }
+    }
+    const cleanupResponsive = bindUntilFoundCollapsible(
+      responsivePanel as unknown as HTMLElement,
+      {
+        mode: 'fade',
+        fadeSize: 'compact',
+        collapsible: true,
+        open: false,
+        onExpand: () => {},
+        targetWindow: {
+          ResizeObserver: FakeResizeObserver,
+        },
+      }
+    );
+    assert.equal(
+      responsivePanel.children[2]!.getAttribute('hidden'),
+      'until-found'
+    );
+    // Widen container from 360px to 720px: 2-column reflow moves items 2 & 3
+    // up to offset 80px (inside the 172px compact preview window).
+    responsivePanel.rectWidth = 720;
+    responsivePanel.children[2]!.rectTop = 50 + 80;
+    responsivePanel.children[3]!.rectTop = 50 + 80;
+    assert.ok(resizeCallback, 'fade mode must register a ResizeObserver');
+    (resizeCallback as () => void)();
+    assert.equal(
+      responsivePanel.children[2]!.getAttribute('hidden'),
+      null,
+      'item 2 fitting inside widened 2-column preview must lose stale until-found'
+    );
+    assert.equal(
+      responsivePanel.children[3]!.getAttribute('hidden'),
+      null,
+      'item 3 fitting inside widened 2-column preview must lose stale until-found'
+    );
+    cleanupResponsive();
+    assert.equal(disconnected, true);
   });
 
   it('handles mode="panel", open=true residual cleanup, and hostile DOM environments safely', () => {
@@ -565,6 +686,15 @@ describe('Wave A2 modern disclosures, until-found search & content-visibility (D
       'app/layout.tsx must import ./style/modern-disclosure.css'
     );
 
+    // Layered [hidden] !important in bootstrap.scss must exclude until-found so
+    // @layer bootstrap-reboot never forces hidden="until-found" to display: none.
+    const bootstrapScssSrc = readFileSync(bootstrapScssPath, 'utf8');
+    assert.match(
+      bootstrapScssSrc,
+      /\[hidden\]:not\(\[hidden='until-found'\]\)\s*\{\s*display:\s*none\s*!important;\s*\}/,
+      "bootstrap.scss must scope [hidden] reset to :not([hidden='until-found'])"
+    );
+
     const rawCss = readFileSync(modernDisclosureCssPath, 'utf8');
     const cleanCss = stripCssComments(rawCss);
 
@@ -640,6 +770,19 @@ describe('Wave A2 modern disclosures, until-found search & content-visibility (D
       'content-visibility: auto must never leak outside @media screen into @media print'
     );
 
+    // 4. @media print must restore content-visibility: visible on stamped
+    // hidden="until-found" items so printing a collapsed page renders full content.
+    const printBlocks = extractAtRuleBlocks(cleanCss, /@media\s+print\b/);
+    assert.equal(
+      printBlocks.length,
+      1,
+      'modern-disclosure.css must declare @media print visibility restore for until-found items'
+    );
+    assert.match(
+      printBlocks[0]!,
+      /\.rate-phone-collapsible\s+\[hidden='until-found'\][\s\S]*\.rate-fc\s+\[hidden='until-found'\][\s\S]*\.rate-disclosure-panel\[hidden='until-found'\][\s\S]*content-visibility\s*:\s*visible\s*!important\s*;/
+    );
+
     for (const [selector, expectedHeight] of [
       ['.rate-cv-auto', '480px'],
       ['.rate-cv-auto-sm', '280px'],
@@ -675,6 +818,12 @@ describe('Wave A2 modern disclosures, until-found search & content-visibility (D
         `${name} must contain zero em-dashes or en-dashes`
       );
     }
+
+    assert.match(
+      phoneCollapsibleSrc,
+      /\[\s*mode\s*,\s*fadeSize\s*,\s*collapsible\s*,\s*open\s*,\s*children\s*\]/,
+      'PhoneCollapsible effect must depend on children so sorting/reordering re-syncs stamps'
+    );
 
     // Positive below-the-fold placements.
     assert.match(

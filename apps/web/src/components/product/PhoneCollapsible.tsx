@@ -24,8 +24,20 @@ export interface CollapsibleMediaQueryListLike {
   removeEventListener?: (type: string, listener: () => void) => void;
 }
 
+export interface CollapsibleResizeObserverLike {
+  observe: (target: Element) => void;
+  disconnect: () => void;
+}
+
+export type CollapsibleResizeObserverConstructor = new (
+  callback: () => void
+) => CollapsibleResizeObserverLike;
+
 export interface CollapsibleWindowLike {
   matchMedia?: (query: string) => CollapsibleMediaQueryListLike | null;
+  addEventListener?: (type: string, listener: () => void) => void;
+  removeEventListener?: (type: string, listener: () => void) => void;
+  ResizeObserver?: CollapsibleResizeObserverConstructor;
 }
 
 export interface BindUntilFoundOptions {
@@ -141,7 +153,7 @@ export function bindUntilFoundCollapsible(
     options.targetWindow !== undefined
       ? options.targetWindow
       : typeof window !== 'undefined'
-        ? window
+        ? (window as unknown as CollapsibleWindowLike)
         : null;
 
   let mql: CollapsibleMediaQueryListLike | null = null;
@@ -153,8 +165,12 @@ export function bindUntilFoundCollapsible(
     }
   }
 
+  let lastFadeWidth: number | null = null;
+
   const syncUntilFound = () => {
     clearStamped();
+    clearResidualUntilFound(panelEl);
+
     if (options.mode === 'panel') {
       stampNode(panelEl);
       return;
@@ -195,6 +211,9 @@ export function bindUntilFoundCollapsible(
         !Number.isFinite(panelRect.top)
       ) {
         return;
+      }
+      if (Number.isFinite(panelRect.width)) {
+        lastFadeWidth = Math.round(panelRect.width);
       }
       const cutoffPx =
         options.fadeSize === 'compact'
@@ -245,6 +264,54 @@ export function bindUntilFoundCollapsible(
     }
   }
 
+  // Refresh fade stamps when inline container width changes (e.g. 640px
+  // 1-col <-> 2-col amenities reflow or assistant sidebar push).
+  const handleFadeLayoutChange = () => {
+    try {
+      if (typeof panelEl.getBoundingClientRect === 'function') {
+        const rect = panelEl.getBoundingClientRect();
+        if (
+          rect &&
+          Number.isFinite(rect.width) &&
+          lastFadeWidth !== null &&
+          Math.round(rect.width) === lastFadeWidth
+        ) {
+          return;
+        }
+      }
+    } catch {
+      // Proceed with full re-sync on measurement error.
+    }
+    syncUntilFound();
+  };
+
+  let fadeResizeObserver: CollapsibleResizeObserverLike | null = null;
+  let attachedWindowResize = false;
+  if (options.mode === 'fade') {
+    const ResizeObserverCtor =
+      win?.ResizeObserver ??
+      (typeof ResizeObserver !== 'undefined'
+        ? (ResizeObserver as unknown as CollapsibleResizeObserverConstructor)
+        : undefined);
+    if (typeof ResizeObserverCtor === 'function') {
+      try {
+        const observer = new ResizeObserverCtor(handleFadeLayoutChange);
+        observer.observe(panelEl);
+        fadeResizeObserver = observer;
+      } catch {
+        fadeResizeObserver = null;
+      }
+    }
+    if (win && typeof win.addEventListener === 'function') {
+      try {
+        win.addEventListener('resize', syncUntilFound);
+        attachedWindowResize = true;
+      } catch {
+        attachedWindowResize = false;
+      }
+    }
+  }
+
   return () => {
     if (
       attachedBeforeMatch &&
@@ -265,6 +332,24 @@ export function bindUntilFoundCollapsible(
         mql.removeEventListener('change', syncUntilFound);
       } catch {
         // Ignore media listener cleanup errors.
+      }
+    }
+    if (fadeResizeObserver) {
+      try {
+        fadeResizeObserver.disconnect();
+      } catch {
+        // Ignore ResizeObserver disconnect errors.
+      }
+    }
+    if (
+      attachedWindowResize &&
+      win &&
+      typeof win.removeEventListener === 'function'
+    ) {
+      try {
+        win.removeEventListener('resize', syncUntilFound);
+      } catch {
+        // Ignore window resize cleanup errors.
       }
     }
     clearStamped();
@@ -340,7 +425,7 @@ export default function PhoneCollapsible({
       open,
       onExpand: () => setOpen(true),
     });
-  }, [mode, fadeSize, collapsible, open]);
+  }, [mode, fadeSize, collapsible, open, children]);
 
   useEffect(() => {
     if (!safeOpenOnHash) return;
