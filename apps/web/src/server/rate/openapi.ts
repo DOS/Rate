@@ -2155,6 +2155,210 @@ function buildBaseRateOpenApiSpec(
           },
         },
       },
+      '/api/v1/rate/watchlist/intent-parse': {
+        post: {
+          operationId: 'parseWatchlistShoppingIntent',
+          summary:
+            'Parse a natural-language shopping goal into deterministic typed criteria',
+          description:
+            'Deterministically parses a Vietnamese (`vi`), English (`en`), or Czech (`cs`) natural-language shopping goal (up to 300 characters) into typed `ShoppingIntentCriteria` and localized `summaryChips` at zero LLM token cost. Rate-limited to 60 requests per minute per client IP. Always responds with `Cache-Control: no-store`.',
+          tags: ['Comparison & Watchlist'],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['query'],
+                  properties: {
+                    query: {
+                      type: 'string',
+                      minLength: 1,
+                      maxLength: 300,
+                      description:
+                        'Natural-language shopping intent query in Vietnamese, English, or Czech.',
+                      example:
+                        'Tim laptop duoi 25 trieu, RAM it nhat 32GB, gian hang uy tin, gia giam that',
+                    },
+                    locale: {
+                      type: 'string',
+                      enum: ['vi', 'en', 'cs'],
+                      default: 'vi',
+                      description:
+                        'Locale used to format `summaryChips` labels (`vi`, `en`, or `cs`).',
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description:
+                'Parsed `ShoppingIntentCriteria` and localized summary chips (`Cache-Control: no-store`).',
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    required: ['query', 'locale', 'criteria', 'summaryChips'],
+                    properties: {
+                      query: { type: 'string' },
+                      locale: {
+                        type: 'string',
+                        enum: ['vi', 'en', 'cs'],
+                      },
+                      criteria: {
+                        $ref: '#/components/schemas/ShoppingIntentCriteria',
+                      },
+                      summaryChips: {
+                        type: 'array',
+                        items: {
+                          $ref: '#/components/schemas/ShoppingIntentSummaryChip',
+                        },
+                      },
+                    },
+                  },
+                },
+              }),
+            },
+            '400': errorResponse(
+              'Malformed JSON body, empty or overlong `query`, or unsupported `locale`.'
+            ),
+            '413': errorResponse(
+              'Request body exceeds 8,192 bytes (`code: "PAYLOAD_TOO_LARGE"`).'
+            ),
+            '429': rateLimitedResponse(
+              'More than 60 shopping intent parse requests per minute from this client IP.'
+            ),
+            '500': errorResponse(
+              'Internal error while parsing shopping intent.'
+            ),
+          },
+        },
+      },
+      '/api/v1/rate/watchlist/intent-match': {
+        post: {
+          operationId: 'matchWatchlistShoppingIntent',
+          summary:
+            'Match typed shopping intent criteria against the live Rate catalog at zero token cost',
+          description:
+            'Validates `ShoppingIntentCriteria` and executes zero-token live matching across Rate master products, 22-platform store offers, DOSafe merchant trust badges, and Deal Radar genuine-deal verdicts. Returns ranked matches with 5-star ratings (`ratingStars5`, `buyerStars5`, `expertStars5`), lowest verified price, canonical product URL, and real observation freshness in `X-Rate-Data-Freshness`. Rate-limited to 60 requests per minute per client IP. Always responds with `Cache-Control: no-store`.',
+          tags: ['Comparison & Watchlist'],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['criteria'],
+                  properties: {
+                    criteria: {
+                      $ref: '#/components/schemas/ShoppingIntentCriteriaInput',
+                    },
+                    locale: {
+                      type: 'string',
+                      enum: ['vi', 'en', 'cs'],
+                      default: 'vi',
+                      description:
+                        'Display locale for `displayName`, `summaryChips`, and `matchedTags`.',
+                    },
+                    limit: {
+                      type: 'integer',
+                      minimum: 1,
+                      maximum: 20,
+                      default: 8,
+                      description:
+                        'Maximum number of ranked matches to return.',
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description:
+                'Ranked live catalog matches with 5-star ratings, merchant trust metadata, and Deal Radar verdicts.',
+              headers: {
+                'X-Rate-Data-Freshness': {
+                  description:
+                    'ISO-8601 UTC timestamp of the newest observed product or offer record in the matched set, or `unknown` when empty.',
+                  schema: {
+                    type: 'string',
+                    example: '2026-12-16T05:30:00.000Z',
+                  },
+                },
+              },
+              content: jsonBody({
+                type: 'object',
+                required: ['ok', 'data'],
+                properties: {
+                  ok: { type: 'boolean', example: true },
+                  data: {
+                    type: 'object',
+                    required: [
+                      'locale',
+                      'criteria',
+                      'summaryChips',
+                      'totalCandidatesScanned',
+                      'count',
+                      'matches',
+                      'freshness',
+                    ],
+                    properties: {
+                      locale: {
+                        type: 'string',
+                        enum: ['vi', 'en', 'cs'],
+                      },
+                      criteria: {
+                        $ref: '#/components/schemas/ShoppingIntentCriteria',
+                      },
+                      summaryChips: {
+                        type: 'array',
+                        items: {
+                          $ref: '#/components/schemas/ShoppingIntentSummaryChip',
+                        },
+                      },
+                      totalCandidatesScanned: {
+                        type: 'integer',
+                        minimum: 0,
+                      },
+                      count: {
+                        type: 'integer',
+                        minimum: 0,
+                      },
+                      matches: {
+                        type: 'array',
+                        items: {
+                          $ref: '#/components/schemas/ShoppingIntentMatchItem',
+                        },
+                      },
+                      freshness: {
+                        type: 'string',
+                      },
+                    },
+                  },
+                },
+              }),
+            },
+            '400': errorResponse(
+              'Malformed JSON body, empty criteria object, out-of-range numeric bounds, or non-retail `categorySlug`.'
+            ),
+            '413': errorResponse(
+              'Request body exceeds 16,384 bytes (`code: "PAYLOAD_TOO_LARGE"`).'
+            ),
+            '429': rateLimitedResponse(
+              'More than 60 shopping intent match requests per minute from this client IP.'
+            ),
+            '500': errorResponse(
+              'Internal error while matching shopping intent against catalog.'
+            ),
+          },
+        },
+      },
       '/api/v1/rate/combo-cart': {
         get: {
           operationId: 'optimizeComboCart',
@@ -8696,6 +8900,261 @@ function withItemModelDocs(spec: RateOpenApiDocument): RateOpenApiDocument {
         type: 'array',
         items: { $ref: '#/components/schemas/ChainBranchSummary' },
       },
+    },
+  });
+  setOwnProperty(spec.components.schemas, 'ShoppingIntentCriteria', {
+    type: 'object',
+    description:
+      'Deterministic shopping intent criteria parsed from natural language or adjusted via interactive criteria chips.',
+    required: [
+      'categorySlug',
+      'minPriceVnd',
+      'maxPriceVnd',
+      'minRamGb',
+      'minStorageGb',
+      'brands',
+      'trustedMerchantsOnly',
+      'genuineDealsOnly',
+      'minStars5',
+      'keywords',
+    ],
+    properties: {
+      categorySlug: {
+        type: ['string', 'null'],
+        enum: [...DEAL_CATEGORY_SLUGS, null],
+      },
+      minPriceVnd: {
+        type: ['integer', 'null'],
+        minimum: 1000,
+        maximum: 50000000000,
+      },
+      maxPriceVnd: {
+        type: ['integer', 'null'],
+        minimum: 1000,
+        maximum: 50000000000,
+      },
+      minRamGb: {
+        type: ['integer', 'null'],
+        minimum: 1,
+        maximum: 2048,
+      },
+      minStorageGb: {
+        type: ['integer', 'null'],
+        minimum: 1,
+        maximum: 65536,
+      },
+      brands: {
+        type: 'array',
+        maxItems: 5,
+        items: { type: 'string', maxLength: 40 },
+      },
+      trustedMerchantsOnly: { type: 'boolean' },
+      genuineDealsOnly: { type: 'boolean' },
+      minStars5: {
+        type: ['number', 'null'],
+        minimum: 0.1,
+        maximum: 5,
+        description:
+          'Minimum product rating strictly on the 5-star scale (`0.1..5.0`), or `null` when unspecified.',
+      },
+      keywords: {
+        type: 'array',
+        maxItems: 8,
+        items: { type: 'string', maxLength: 40 },
+      },
+    },
+  });
+  setOwnProperty(spec.components.schemas, 'ShoppingIntentCriteriaInput', {
+    type: 'object',
+    minProperties: 1,
+    description:
+      'Partial or complete shopping intent criteria accepted by `POST /api/v1/rate/watchlist/intent-match` (at least one active filter field must be set).',
+    properties: {
+      categorySlug: {
+        type: ['string', 'null'],
+        enum: [...DEAL_CATEGORY_SLUGS, null],
+      },
+      minPriceVnd: {
+        type: ['integer', 'null'],
+        minimum: 1000,
+        maximum: 50000000000,
+      },
+      maxPriceVnd: {
+        type: ['integer', 'null'],
+        minimum: 1000,
+        maximum: 50000000000,
+      },
+      minRamGb: {
+        type: ['integer', 'null'],
+        minimum: 1,
+        maximum: 2048,
+      },
+      minStorageGb: {
+        type: ['integer', 'null'],
+        minimum: 1,
+        maximum: 65536,
+      },
+      brands: {
+        type: 'array',
+        maxItems: 5,
+        items: { type: 'string', maxLength: 40 },
+      },
+      trustedMerchantsOnly: { type: 'boolean' },
+      genuineDealsOnly: { type: 'boolean' },
+      minStars5: {
+        type: ['number', 'null'],
+        minimum: 0.1,
+        maximum: 5,
+        description:
+          'Minimum product rating strictly on the 5-star scale (`0.1..5.0`), or `null` when unspecified.',
+      },
+      keywords: {
+        type: 'array',
+        maxItems: 8,
+        items: { type: 'string', maxLength: 40 },
+      },
+    },
+  });
+  setOwnProperty(spec.components.schemas, 'ShoppingIntentSummaryChip', {
+    type: 'object',
+    description: 'Localized summary chip representing one active criterion.',
+    required: ['key', 'kind', 'label'],
+    properties: {
+      key: { type: 'string' },
+      kind: {
+        type: 'string',
+        enum: [
+          'category',
+          'budget',
+          'ram',
+          'storage',
+          'brand',
+          'trusted',
+          'deal',
+          'rating',
+          'keyword',
+        ],
+      },
+      label: { type: 'string' },
+    },
+  });
+  setOwnProperty(spec.components.schemas, 'ShoppingIntentBestOffer', {
+    type: 'object',
+    description:
+      'Lowest verified in-stock marketplace or retailer offer matching the intent criteria.',
+    required: [
+      'id',
+      'platform',
+      'merchantName',
+      'priceVnd',
+      'originalPriceVnd',
+      'isOfficialMall',
+      'isTrustedMerchant',
+      'verifiedSafe',
+      'trustScore',
+      'url',
+    ],
+    properties: {
+      id: { type: 'string' },
+      platform: { type: 'string' },
+      merchantName: { type: 'string' },
+      priceVnd: { type: 'integer', minimum: 1 },
+      originalPriceVnd: { type: ['integer', 'null'] },
+      isOfficialMall: { type: 'boolean' },
+      isTrustedMerchant: { type: 'boolean' },
+      verifiedSafe: { type: 'boolean' },
+      trustScore: { type: ['number', 'null'], minimum: 0, maximum: 100 },
+      url: { type: 'string' },
+    },
+  });
+  setOwnProperty(spec.components.schemas, 'ShoppingIntentMatchItem', {
+    type: 'object',
+    description:
+      'Ranked catalog product match with 5-star ratings, merchant trust signals, and Deal Radar verdict.',
+    required: [
+      'masterProductId',
+      'slug',
+      'name',
+      'displayName',
+      'brand',
+      'categorySlug',
+      'productHref',
+      'imageUrl',
+      'currency',
+      'lowestVerifiedPriceVnd',
+      'maxPriceVnd',
+      'ramGb',
+      'storageGb',
+      'ratingStars5',
+      'buyerStars5',
+      'reviewCount',
+      'expertStars5',
+      'merchantCount',
+      'platformCount',
+      'bestOffer',
+      'dealVerdict',
+      'savingsVsMedianPct',
+      'savingsVsMedianVnd',
+      'matchedTags',
+      'matchScore',
+      'observedAt',
+    ],
+    properties: {
+      masterProductId: { type: 'string' },
+      slug: { type: 'string' },
+      name: { type: 'string' },
+      displayName: DISPLAY_NAME_SCHEMA,
+      brand: { type: 'string' },
+      categorySlug: {
+        type: 'string',
+      },
+      productHref: { type: 'string' },
+      imageUrl: { type: ['string', 'null'] },
+      currency: PRICE_CURRENCY_SCHEMA,
+      lowestVerifiedPriceVnd: { type: 'number', minimum: 0 },
+      maxPriceVnd: { type: 'number', minimum: 0 },
+      ramGb: { type: ['integer', 'null'] },
+      storageGb: { type: ['integer', 'null'] },
+      ratingStars5: {
+        type: ['number', 'null'],
+        minimum: 0,
+        maximum: 5,
+        description: 'Effective 5-star product rating (`0..5`).',
+      },
+      buyerStars5: {
+        type: ['number', 'null'],
+        minimum: 0,
+        maximum: 5,
+        description: 'Authentic buyer 5-star rating (`0..5`).',
+      },
+      reviewCount: { type: ['integer', 'null'], minimum: 0 },
+      expertStars5: {
+        type: ['number', 'null'],
+        minimum: 0,
+        maximum: 5,
+        description:
+          'Expert consensus rating converted to 5-star scale (`0..5`).',
+      },
+      merchantCount: { type: 'integer', minimum: 0 },
+      platformCount: { type: 'integer', minimum: 0 },
+      bestOffer: {
+        anyOf: [
+          { $ref: '#/components/schemas/ShoppingIntentBestOffer' },
+          { type: 'null' },
+        ],
+      },
+      dealVerdict: {
+        type: 'string',
+        enum: ['all_time_low', 'genuine_deal', 'fake_sale_trap', 'none'],
+      },
+      savingsVsMedianPct: { type: ['number', 'null'] },
+      savingsVsMedianVnd: { type: ['number', 'null'] },
+      matchedTags: {
+        type: 'array',
+        items: { type: 'string' },
+      },
+      matchScore: { type: 'integer', minimum: 1, maximum: 100 },
+      observedAt: { type: ['string', 'null'] },
     },
   });
   return spec;
