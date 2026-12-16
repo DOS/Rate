@@ -12,6 +12,7 @@ import { contentLang } from '@/lib/content-lang';
 import { formatPlaceBrandLabel } from '@/lib/place-details';
 import {
   MAX_VALID_VND_PRICE,
+  isCanonicalCategorySlug,
   isOrganizationCategorySlug,
   isPlaceCategorySlug,
   isServiceCategorySlug,
@@ -34,6 +35,7 @@ import { localizeVariantLabel } from '@/lib/variant-label-locale';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import RatingRoleIcon from '@/components/elementary/RatingRoleIcon';
 import StarRating from '@/components/elementary/StarRating';
+import { expertScore10ToStars5 } from '@/lib/rating-display';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 
@@ -55,7 +57,15 @@ export interface ProductCardProps {
   readonly imageFallbacks?: readonly string[];
   /** Short facts shown after the brand, e.g. "8GB RAM", "120Hz". */
   readonly tags?: readonly string[];
-  /** Up to three key specs, one per line. */
+  /**
+   * Concise short summary (`rate.items.description`) clamped to 2 lines in body
+   * track 5 (DOS/Rate#4163). Falls back to a localized brand + category summary
+   * when null or empty.
+   */
+  readonly description?: string | null;
+  /** Optional localized category label override for the empty-description fallback. */
+  readonly categoryLabel?: string | null;
+  /** Deprecated legacy 3-line spec prop (ignored; kept for type compatibility). */
   readonly specs?: readonly ProductCardSpec[];
   readonly userScore: number | null;
   readonly reviewCount: number;
@@ -136,6 +146,39 @@ export function sanitizeProductCardScore(
 }
 
 const PRODUCT_CARD_CONTROL_CHARS_RE = /\p{Cc}+/gu;
+const PRODUCT_CARD_HTML_TAG_RE = /<[^>]*>/g;
+const PRODUCT_CARD_EM_EN_DASH_RE = /[\u2013\u2014]|&(?:m|n)dash;/gi;
+const PRODUCT_CARD_TEN_SCALE_RE = /\b(\d{1,2}(?:[.,]\d+)?)\s*\/\s*10\b/g;
+const PRODUCT_CARD_LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const MAX_PRODUCT_CARD_DESCRIPTION_LEN = 220;
+
+export function sanitizeProductCardDescription(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const bounded = value.length > 4_096 ? value.slice(0, 4_096) : value;
+  const cleaned = bounded
+    .replace(PRODUCT_CARD_LONE_SURROGATE_RE, '')
+    .replace(PRODUCT_CARD_HTML_TAG_RE, ' ')
+    .replace(PRODUCT_CARD_EM_EN_DASH_RE, '-')
+    .replace(PRODUCT_CARD_TEN_SCALE_RE, (_match, rawScore: string) => {
+      const numeric = Number(String(rawScore).replace(',', '.'));
+      if (!Number.isFinite(numeric) || numeric < 0 || numeric > 10) return '';
+      const stars5 = expertScore10ToStars5(numeric);
+      return stars5 !== null ? `★ ${stars5.toFixed(1)}` : '';
+    })
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(PRODUCT_CARD_CONTROL_CHARS_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  if (cleaned.length <= MAX_PRODUCT_CARD_DESCRIPTION_LEN) return cleaned;
+  const lastCode = cleaned.charCodeAt(MAX_PRODUCT_CARD_DESCRIPTION_LEN - 1);
+  const safeSlice =
+    lastCode >= 0xd800 && lastCode <= 0xdbff
+      ? cleaned.slice(0, MAX_PRODUCT_CARD_DESCRIPTION_LEN - 1)
+      : cleaned.slice(0, MAX_PRODUCT_CARD_DESCRIPTION_LEN);
+  return safeSlice.trim();
+}
 
 export function sanitizeProductCardSlug(value: unknown): string {
   if (typeof value !== 'string') return '';
@@ -150,8 +193,8 @@ export function sanitizeProductCardCount(value: unknown): number {
 
 /**
  * Product tile for the home grid and the category catalogs. Fixed regions
- * (media, meta, two-line title, scores, specs, price, actions) keep every
- * card in a row aligned whatever data a product has.
+ * (media, meta, two-line title, scores, radar badge, two-line description,
+ * price, actions) keep every card in a row aligned whatever data a product has.
  */
 export default function ProductCard({
   slug,
@@ -162,7 +205,8 @@ export default function ProductCard({
   thumbnail,
   imageFallbacks,
   tags = [],
-  specs = [],
+  description,
+  categoryLabel,
   userScore,
   reviewCount,
   expertScore,
@@ -181,6 +225,7 @@ export default function ProductCard({
   fetchPriority,
 }: ProductCardProps) {
   const t = useTranslations('productCard');
+  const tNav = useTranslations('rate.nav');
   const tSale = useTranslations('saleState');
   const locale = useLocale();
   const normalizedCategorySlug =
@@ -251,10 +296,83 @@ export default function ProductCard({
     normalizedCurrency && normalizedCurrency !== defaultCategoryCurrency
       ? normalizedCurrency
       : undefined;
-  const meta = [
-    formatPlaceBrandLabel(brand, locale),
-    ...(Array.isArray(tags) ? tags : []),
-  ].filter(Boolean);
+  const formattedBrand = formatPlaceBrandLabel(brand, locale);
+  const meta = [formattedBrand, ...(Array.isArray(tags) ? tags : [])].filter(
+    Boolean
+  );
+  const cleanDescription = sanitizeProductCardDescription(description);
+  const resolvedCategoryLabel =
+    sanitizeProductCardDescription(categoryLabel) ||
+    (isCanonicalCategorySlug(normalizedCategorySlug) &&
+    tNav.has(normalizedCategorySlug)
+      ? tNav(normalizedCategorySlug)
+      : '');
+  const cleanBrandLabel = formattedBrand.trim();
+  const brandLang = cleanBrandLabel
+    ? contentLang(cleanBrandLabel, locale)
+    : undefined;
+  const categoryLang = resolvedCategoryLabel
+    ? contentLang(resolvedCategoryLabel, locale)
+    : undefined;
+  const brandVal = (chunks: React.ReactNode): React.ReactNode =>
+    brandLang ? <span lang={brandLang}>{chunks}</span> : chunks;
+  const catVal = (chunks: React.ReactNode): React.ReactNode =>
+    categoryLang ? <span lang={categoryLang}>{chunks}</span> : chunks;
+  const fallbackDescription: React.ReactNode = isOrganization
+    ? resolvedCategoryLabel
+      ? t.rich('fallbackOrgCat', {
+          category: resolvedCategoryLabel,
+          catVal,
+        })
+      : t('fallbackGeneric')
+    : isPlace
+      ? cleanBrandLabel && resolvedCategoryLabel
+        ? t.rich('fallbackPlaceBrandCat', {
+            brand: cleanBrandLabel,
+            category: resolvedCategoryLabel,
+            brandVal,
+            catVal,
+          })
+        : resolvedCategoryLabel
+          ? t.rich('fallbackPlaceCat', {
+              category: resolvedCategoryLabel,
+              catVal,
+            })
+          : t('fallbackGeneric')
+      : isService
+        ? cleanBrandLabel && resolvedCategoryLabel
+          ? t.rich('fallbackServiceBrandCat', {
+              brand: cleanBrandLabel,
+              category: resolvedCategoryLabel,
+              brandVal,
+              catVal,
+            })
+          : resolvedCategoryLabel
+            ? t.rich('fallbackServiceCat', {
+                category: resolvedCategoryLabel,
+                catVal,
+              })
+            : t('fallbackGeneric')
+        : cleanBrandLabel && resolvedCategoryLabel
+          ? t.rich('fallbackProductBrandCat', {
+              brand: cleanBrandLabel,
+              category: resolvedCategoryLabel,
+              brandVal,
+              catVal,
+            })
+          : resolvedCategoryLabel
+            ? t.rich('fallbackProductCat', {
+                category: resolvedCategoryLabel,
+                catVal,
+              })
+            : cleanBrandLabel
+              ? t.rich('fallbackProductBrand', {
+                  brand: cleanBrandLabel,
+                  brandVal,
+                })
+              : t('fallbackGeneric');
+  const displayDescription: React.ReactNode =
+    cleanDescription || fallbackDescription;
 
   return (
     <article className="rate-card rate-product-card h-full">
@@ -344,25 +462,14 @@ export default function ProductCard({
 
         <RadarBadge signal={radarSignal} className="rate-product-card-radar" />
 
-        {Array.isArray(specs) && specs.length > 0 && (
-          <ul className="rate-product-card-specs">
-            {specs.slice(0, 3).map((spec) => (
-              <li
-                key={spec.key}
-                title={spec.label}
-                lang={contentLang(spec.label, locale)}
-              >
-                <span
-                  className="rate-product-card-spec-icon"
-                  aria-hidden="true"
-                >
-                  {spec.icon}
-                </span>
-                <span className="truncate rate-wrap-phone">{spec.label}</span>
-              </li>
-            ))}
-          </ul>
-        )}
+        <p
+          className="rate-product-card-desc"
+          {...(cleanDescription
+            ? { lang: contentLang(cleanDescription, locale) }
+            : {})}
+        >
+          {displayDescription}
+        </p>
 
         {sizeChips.length > 0 && (
           <ul

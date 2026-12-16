@@ -39,7 +39,13 @@ export type ItemCatalogRow = MasterProduct & {
 
 /** The Item fields grouping needs (a subset of `MasterItemLink`). */
 export interface ItemLinkInput {
-  item: { id: string; slug: string; name: string; merchant_count: number };
+  item: {
+    id: string;
+    slug: string;
+    name: string;
+    merchant_count: number;
+    description?: string | null;
+  };
   variants: readonly {
     id: string;
     variant_key: string;
@@ -344,6 +350,7 @@ export function groupRowsByItem<T extends MasterProduct>(
       byItem.set(itemId, out.length);
       const itemName = ownString(linkItem, 'name') || ownString(row, 'name');
       const itemSlug = ownString(linkItem, 'slug');
+      const itemDescription = ownString(linkItem, 'description').trim();
       const merchantCount = Math.max(
         nonNegativeCount(ownProp(linkItem, 'merchant_count')),
         nonNegativeCount(ownProp(row, 'merchant_count'))
@@ -351,6 +358,9 @@ export function groupRowsByItem<T extends MasterProduct>(
       const card = copyOwnPlainProps(row as Record<string, unknown>) as T &
         ItemCatalogRow;
       setOwnProperty(card, 'name', itemName);
+      if (itemDescription) {
+        setOwnProperty(card, 'description', itemDescription);
+      }
       setOwnProperty(card, 'min_price', min);
       setOwnProperty(card, 'max_price', max);
       setOwnProperty(card, 'merchant_count', merchantCount);
@@ -366,12 +376,23 @@ export function groupRowsByItem<T extends MasterProduct>(
     const card = out[at]!;
     const cardMin = positivePrice(ownProp(card, 'min_price'));
     const cardMax = Math.max(positivePrice(ownProp(card, 'max_price')), max);
+    const existingDesc = ownString(card, 'description').trim();
+    const incomingDesc =
+      ownString(linkItem, 'description').trim() ||
+      ownString(row, 'description').trim();
     if (min > 0 && (cardMin === 0 || min < cardMin)) {
       // The cheapest size stands for the Item: its slug is what compare and
       // the watchlist save, so the card's "from" price is that size's price.
       const replaced = copyOwnPlainProps(row as Record<string, unknown>) as T &
         ItemCatalogRow;
       setOwnProperty(replaced, 'name', ownString(card, 'name'));
+      const preferredDesc =
+        ownString(linkItem, 'description').trim() ||
+        ownString(replaced, 'description').trim() ||
+        existingDesc;
+      if (preferredDesc) {
+        setOwnProperty(replaced, 'description', preferredDesc);
+      }
       setOwnProperty(replaced, 'min_price', min);
       setOwnProperty(replaced, 'max_price', cardMax);
       setOwnProperty(
@@ -384,6 +405,9 @@ export function groupRowsByItem<T extends MasterProduct>(
       setOwnProperty(out, at, replaced);
     } else {
       setOwnProperty(card, 'max_price', cardMax);
+      if (!existingDesc && incomingDesc) {
+        setOwnProperty(card, 'description', incomingDesc);
+      }
     }
   }
   return out;

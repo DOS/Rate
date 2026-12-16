@@ -102,6 +102,7 @@ import {
   sanitizeAnPhatItemId,
   extractProductKeywordFromUrl,
   firstImageUrl,
+  productImageUrl,
   resolveCompareEffectiveUserRating,
   isPlaceCategorySlug,
 } from './rate-domain-core';
@@ -3947,6 +3948,8 @@ export interface RatePlatformStats {
     RateCategoryItem & {
       productCount: number;
       routeHref: string;
+      authenticReviewCount?: number;
+      sampleThumbnail?: string | null;
     }
   >;
   recentReviewsSample: Array<
@@ -3959,6 +3962,48 @@ export interface RatePlatformStats {
       masterRouteHref?: string | null;
     }
   >;
+}
+
+const CURATED_CATEGORY_STUDIO_THUMBNAILS: Readonly<Record<string, string>> = {
+  smartphones: '/img/devices/apple-iphone-16-pro-max-256gb.jpg',
+  laptops: '/img/devices/apple-macbook-pro-m4-pro-14-inch-512gb.jpg',
+  tablets: '/img/devices/apple-ipad-pro-m4-11-inch-256gb.jpg',
+  smartwatches: '/img/devices/apple-watch-ultra-2-64gb.jpg',
+  earbuds: '/img/devices/apple-airpods-pro-2-usb-c.jpg',
+};
+
+const PROMO_BANNER_IMAGE_RE =
+  /(?:^|[/_.-])(?:banner|promo|promotion|voucher|coupon|frame|badge|overlay|campaign|flash[-_]?sale)(?:[/_.-]|$)/i;
+
+export function isCleanCategorySampleImageUrl(
+  url: string | null | undefined
+): url is string {
+  if (typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (PROMO_BANNER_IMAGE_RE.test(trimmed)) return false;
+  return true;
+}
+
+export function resolveCategoryRepresentativeThumbnail(
+  categorySlug: string | null | undefined,
+  dbSampleThumbnail?: string | null
+): string | null {
+  const normalized =
+    typeof categorySlug === 'string'
+      ? categorySlug.trim().replace(/^\/+/, '').toLowerCase()
+      : '';
+  if (
+    normalized &&
+    Object.hasOwn(CURATED_CATEGORY_STUDIO_THUMBNAILS, normalized)
+  ) {
+    return CURATED_CATEGORY_STUDIO_THUMBNAILS[normalized] ?? null;
+  }
+  const candidate = productImageUrl({
+    thumbnail: typeof dbSampleThumbnail === 'string' ? dbSampleThumbnail : null,
+    images: null,
+  });
+  return isCleanCategorySampleImageUrl(candidate) ? candidate : null;
 }
 
 /**
@@ -5674,7 +5719,7 @@ export async function getRatePlatformStats(): Promise<RatePlatformStats> {
       supabase
         .from('master_products')
         .select(
-          'id, slug, name, brand, model, category_id, key_specs, metadata, specifications'
+          'id, slug, name, brand, model, category_id, thumbnail, images, authentic_review_count, key_specs, metadata, specifications'
         )
         .eq('status', 'published')
         .order('id')
@@ -5738,6 +5783,9 @@ export async function getRatePlatformStats(): Promise<RatePlatformStats> {
       brand?: string | null;
       model?: string | null;
       category_id: string | null;
+      thumbnail?: string | null;
+      images?: unknown[] | null;
+      authentic_review_count?: number | string | null;
       key_specs?: KeySpecs | null;
       metadata?: Record<string, unknown> | null;
       specifications?: Record<string, unknown> | null;
@@ -5786,6 +5834,8 @@ export async function getRatePlatformStats(): Promise<RatePlatformStats> {
     catIdBySlug
   );
   const countByCatId = new Map<string, number>();
+  const reviewCountByCatId = new Map<string, number>();
+  const bestThumbByCatId = new Map<string, { url: string; score: number }>();
   const masterSlugById = new Map<string, string>();
   const masterRouteById = new Map<string, string>();
   const masterById = new Map<
@@ -5806,6 +5856,35 @@ export async function getRatePlatformStats(): Promise<RatePlatformStats> {
         resolvedCatId,
         (countByCatId.get(resolvedCatId) || 0) + 1
       );
+      const authRevs = Math.trunc(toNonNegative(m.authentic_review_count));
+      if (authRevs > 0) {
+        reviewCountByCatId.set(
+          resolvedCatId,
+          (reviewCountByCatId.get(resolvedCatId) || 0) + authRevs
+        );
+      }
+      const rawCandidateImages = [
+        m.thumbnail,
+        ...(safeIsArray(m.images) ? m.images : []),
+      ];
+      let cleanThumb: string | null = null;
+      for (const rawUrl of rawCandidateImages) {
+        if (typeof rawUrl !== 'string') continue;
+        const checked = productImageUrl({ thumbnail: rawUrl, images: null });
+        if (isCleanCategorySampleImageUrl(checked)) {
+          cleanThumb = checked;
+          break;
+        }
+      }
+      if (cleanThumb) {
+        const score =
+          (/^\/img\/devices\//.test(cleanThumb) ? 1_000_000 : 10) +
+          Math.min(500_000, authRevs);
+        const prev = bestThumbByCatId.get(resolvedCatId);
+        if (!prev || score > prev.score) {
+          bestThumbByCatId.set(resolvedCatId, { url: cleanThumb, score });
+        }
+      }
     }
   }
   if (catalogEntriesByCatId) {
@@ -5972,11 +6051,20 @@ export async function getRatePlatformStats(): Promise<RatePlatformStats> {
     authenticReviewsCount: authenticCount,
     filteredSeedingCount: filteredCount,
     authenticRatioPct,
-    categoriesWithCounts: categories.map((cat) => ({
-      ...cat,
-      productCount: countByCatId.get(cat.id) || 0,
-      routeHref: getCategoryRouteHref(cat.slug),
-    })),
+    categoriesWithCounts: categories.map((cat) => {
+      const authenticReviewCount = reviewCountByCatId.get(cat.id) ?? 0;
+      const sampleThumbnail = resolveCategoryRepresentativeThumbnail(
+        cat.slug,
+        bestThumbByCatId.get(cat.id)?.url ?? null
+      );
+      return {
+        ...cat,
+        productCount: countByCatId.get(cat.id) || 0,
+        routeHref: getCategoryRouteHref(cat.slug),
+        ...(authenticReviewCount > 0 ? { authenticReviewCount } : {}),
+        ...(sampleThumbnail ? { sampleThumbnail } : {}),
+      };
+    }),
     recentReviewsSample: mappedReviews.slice(0, 6),
   };
 }
@@ -6685,6 +6773,7 @@ export interface RateItem {
   name: string;
   brand: string;
   model: string;
+  description?: string | null;
   category_id: string | null;
   default_variant_id: string | null;
   min_price: number;
@@ -6780,7 +6869,7 @@ function itemReadError(
 }
 
 const ITEM_SELECT =
-  'id, item_key, slug, name, brand, model, category_id, default_variant_id, min_price, max_price, price_variant_count, merchant_count, listing_count, unknown_variant_listing_count, updated_at, entity_type';
+  'id, item_key, slug, name, brand, model, description, category_id, default_variant_id, min_price, max_price, price_variant_count, merchant_count, listing_count, unknown_variant_listing_count, updated_at, entity_type';
 const ITEM_VARIANT_SELECT =
   'id, item_id, slug, name, variant_key, variant_name, sort_order, storage_gb, min_price, max_price, merchant_count';
 
@@ -6826,6 +6915,11 @@ function mapItemRow(raw: unknown): RateItem | null {
   const str = (v: unknown, maxLen = 512): string =>
     sanitizeBoundedText(v, maxLen);
   const rawBrand = str(safeGetOwn(raw, 'brand'), 200);
+  const rawDescription = safeGetOwn(raw, 'description');
+  const cleanDescription =
+    typeof rawDescription === 'string'
+      ? sanitizeBoundedText(rawDescription, 1024)
+      : '';
   const entityType = safeGetOwn(raw, 'entity_type');
   const updatedAtRaw = safeGetOwn(raw, 'updated_at');
   return {
@@ -6835,6 +6929,7 @@ function mapItemRow(raw: unknown): RateItem | null {
     name: str(safeGetOwn(raw, 'name'), 512),
     brand: entityType === 'place' ? displayPlaceBrand(rawBrand) : rawBrand,
     model: str(safeGetOwn(raw, 'model'), 256),
+    ...(cleanDescription ? { description: cleanDescription } : {}),
     category_id: sanitizeRateEntityId(safeGetOwn(raw, 'category_id')) || null,
     default_variant_id:
       sanitizeRateEntityId(safeGetOwn(raw, 'default_variant_id')) || null,
