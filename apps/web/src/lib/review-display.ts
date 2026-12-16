@@ -728,3 +728,146 @@ export function extractWriterReviewPoints(
   setOwnProperty(result, 'criterionPoints', criterionPoints);
   return result;
 }
+
+const CANONICAL_SIGN_IN_ORIGIN = 'https://rate.vn';
+const MAX_SIGN_IN_RETURN_TARGET_LEN = 512;
+const SIGN_IN_WHITESPACE_RE = /\s/;
+const SIGN_IN_SINGLE_CTRL_RE = /\p{Cc}/u;
+const SIGN_IN_SCHEME_PREFIX_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+const SIGN_IN_ENCODED_BACKSLASH_RE = /%5c/i;
+const SIGN_IN_ENCODED_PATH_SEPARATOR_RE = /%2f|%5c/i;
+const SIGN_IN_ENCODED_LEADING_SLASH_RE = /^\/(?:%2f|%5c)/i;
+const SIGN_IN_AUTH_ROUTE_RE =
+  /^\/(?:(?:vi|en|cs)\/)?(?:login|register|forgot-password|two-factor-auth)\/?$/i;
+const SIGN_IN_ANCHOR_RE = /^#[A-Za-z0-9_-]{1,80}$/;
+
+/**
+ * Builds a safe internal `/login?callbackUrl=...` href returning the reader to
+ * the active product page (including query parameters and `#jreviews-section`)
+ * after signing in with DOS ID, while blocking open-redirect and auth-loop paths.
+ */
+export function buildReviewSignInHref(
+  locationLike?: { pathname?: unknown; search?: unknown } | null,
+  anchor = '#jreviews-section'
+): string {
+  let rawPathname: unknown = undefined;
+  let rawSearch: unknown = undefined;
+  try {
+    const src =
+      locationLike !== undefined
+        ? locationLike
+        : typeof window !== 'undefined'
+          ? window.location
+          : null;
+    if (src && typeof src === 'object') {
+      rawPathname = (src as { pathname?: unknown }).pathname;
+      rawSearch = (src as { search?: unknown }).search;
+    }
+  } catch {
+    rawPathname = undefined;
+    rawSearch = undefined;
+  }
+
+  if (typeof rawPathname !== 'string' || rawPathname.length === 0) {
+    return '/login';
+  }
+  const cleanPath = sanitizeLoneSurrogates(rawPathname)
+    .replace(CTRL_CHARS_RE, '')
+    .trim();
+  const cleanSearch =
+    typeof rawSearch === 'string'
+      ? sanitizeLoneSurrogates(rawSearch).replace(CTRL_CHARS_RE, '').trim()
+      : '';
+  const cleanAnchor =
+    typeof anchor === 'string' && SIGN_IN_ANCHOR_RE.test(anchor.trim())
+      ? anchor.trim()
+      : '';
+
+  const pathWithoutHash = (cleanPath.split('#')[0] ?? '').trim();
+  const querySeparatorIdx = pathWithoutHash.indexOf('?');
+  const pathnameOnly =
+    querySeparatorIdx >= 0
+      ? pathWithoutHash.slice(0, querySeparatorIdx).trim()
+      : pathWithoutHash;
+  const inlineSearch =
+    querySeparatorIdx >= 0
+      ? pathWithoutHash.slice(querySeparatorIdx).trim()
+      : '';
+  const searchWithoutHash = (cleanSearch.split('#')[0] ?? '').trim();
+  const normalizedSearch =
+    searchWithoutHash.length > 0
+      ? searchWithoutHash.startsWith('?')
+        ? searchWithoutHash
+        : `?${searchWithoutHash}`
+      : inlineSearch;
+
+  const fullCandidate = `${pathnameOnly}${normalizedSearch}${cleanAnchor}`;
+  const candidate =
+    fullCandidate.length > MAX_SIGN_IN_RETURN_TARGET_LEN &&
+    normalizedSearch.length > 0
+      ? `${pathnameOnly}${cleanAnchor}`
+      : fullCandidate;
+  if (
+    !candidate ||
+    candidate.length > MAX_SIGN_IN_RETURN_TARGET_LEN ||
+    !candidate.startsWith('/') ||
+    candidate.startsWith('//') ||
+    candidate.startsWith('/\\') ||
+    candidate.includes('\\') ||
+    SIGN_IN_WHITESPACE_RE.test(candidate) ||
+    SIGN_IN_SCHEME_PREFIX_RE.test(candidate) ||
+    SIGN_IN_ENCODED_LEADING_SLASH_RE.test(candidate) ||
+    SIGN_IN_ENCODED_BACKSLASH_RE.test(candidate)
+  ) {
+    return '/login';
+  }
+
+  try {
+    const parsed = new URL(candidate, CANONICAL_SIGN_IN_ORIGIN);
+    if (
+      parsed.origin !== CANONICAL_SIGN_IN_ORIGIN ||
+      !parsed.pathname.startsWith('/') ||
+      parsed.pathname.startsWith('//') ||
+      parsed.pathname.includes('\\') ||
+      SIGN_IN_ENCODED_PATH_SEPARATOR_RE.test(parsed.pathname)
+    ) {
+      return '/login';
+    }
+    const decodedPathname = decodeURIComponent(parsed.pathname);
+    if (
+      !decodedPathname.startsWith('/') ||
+      decodedPathname.startsWith('//') ||
+      decodedPathname.includes('\\') ||
+      SIGN_IN_ENCODED_PATH_SEPARATOR_RE.test(decodedPathname) ||
+      SIGN_IN_SINGLE_CTRL_RE.test(decodedPathname) ||
+      SIGN_IN_WHITESPACE_RE.test(decodedPathname)
+    ) {
+      return '/login';
+    }
+    const collapsedPathname = new URL(
+      decodedPathname.replace(/\/+/g, '/'),
+      CANONICAL_SIGN_IN_ORIGIN
+    ).pathname;
+    if (
+      SIGN_IN_AUTH_ROUTE_RE.test(parsed.pathname) ||
+      SIGN_IN_AUTH_ROUTE_RE.test(collapsedPathname)
+    ) {
+      return '/login';
+    }
+    const fullSafeTarget = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    const safeTarget =
+      fullSafeTarget.length > MAX_SIGN_IN_RETURN_TARGET_LEN &&
+      parsed.search.length > 0
+        ? `${parsed.pathname}${parsed.hash}`
+        : fullSafeTarget;
+    if (
+      safeTarget === '/' ||
+      safeTarget.length > MAX_SIGN_IN_RETURN_TARGET_LEN
+    ) {
+      return '/login';
+    }
+    return `/login?callbackUrl=${encodeURIComponent(safeTarget)}`;
+  } catch {
+    return '/login';
+  }
+}
