@@ -81,6 +81,7 @@ import {
   AUTOMATED_BENCHMARK_METHODOLOGY_URL,
   isAutomatedBenchmarkSource,
   isRecordAutomatedBenchmarkOnly,
+  mergeExpertScoreOrigins,
   readExpertScoreOrigin,
   resolveExpertScoreOrigin,
   type ExpertCitationItem,
@@ -2562,10 +2563,10 @@ export function renderProductMarkdown(
     input.expertCitations,
     20
   );
-  const resolvedScoreOrigin =
-    (denseCitations.length > 0
-      ? resolveExpertScoreOrigin(denseCitations)
-      : null) ?? readExpertScoreOrigin(product);
+  const resolvedScoreOrigin = mergeExpertScoreOrigins(
+    denseCitations.length > 0 ? resolveExpertScoreOrigin(denseCitations) : null,
+    readExpertScoreOrigin(product)
+  );
   const isAutomatedOnlyProduct = resolvedScoreOrigin === 'automated_benchmark';
   const scoreSummaryLine = isAutomatedOnlyProduct
     ? `- ${formatAutomatedBenchmarkScoreLabel(locale)}: ${expertStars}${

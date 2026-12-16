@@ -21,6 +21,7 @@ import {
   resolveCompareExpertRating10,
 } from '@/lib/rate-domain';
 import {
+  mergeExpertScoreOrigins,
   readExpertScoreOrigin,
   resolveExpertScoreOrigin,
   toApiExpertCitation,
@@ -543,10 +544,13 @@ export async function GET(request: NextRequest, context: RouteContext) {
       ? EMPTY_RADAR_SIGNAL
       : computeProductRadarSignal(product, currentOffers);
 
-    const resolvedScoreOrigin =
-      resolveExpertScoreOrigin(expertCitations) ??
-      readExpertScoreOrigin(storedProduct) ??
-      readExpertScoreOrigin(product);
+    const resolvedScoreOrigin = mergeExpertScoreOrigins(
+      resolveExpertScoreOrigin(expertCitations),
+      mergeExpertScoreOrigins(
+        readExpertScoreOrigin(storedProduct),
+        readExpertScoreOrigin(product)
+      )
+    );
 
     const productRecord = Object.create(null) as Record<string, unknown>;
     copySafeOwnProperties(productRecord, product);

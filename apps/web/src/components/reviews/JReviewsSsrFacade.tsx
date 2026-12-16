@@ -24,6 +24,7 @@ import {
 import { contentLang } from '@/lib/content-lang';
 import {
   AUTOMATED_BENCHMARK_METHODOLOGY_PATH,
+  AUTOMATED_BENCHMARK_METHODOLOGY_URL,
   formatCitationMonthYear,
   isAutomatedBenchmarkSource,
   resolveExpertScoreOrigin,
@@ -540,7 +541,10 @@ export default function JReviewsSsrFacade({
   if (Array.isArray(expertCitations) && expertCitations.length > 0) {
     for (const citation of expertCitations) {
       if (!citation || typeof citation !== 'object') continue;
-      const safeUrl = sanitizeCitationUrl(citation.sourceUrl);
+      const isAutomated = isAutomatedBenchmarkSource(citation);
+      const safeUrl = isAutomated
+        ? AUTOMATED_BENCHMARK_METHODOLOGY_URL
+        : sanitizeCitationUrl(citation.sourceUrl);
       if (!safeUrl) continue;
       if (
         !Number.isFinite(citation.normalizedScore10) ||
@@ -556,8 +560,9 @@ export default function JReviewsSsrFacade({
     }
   }
   const effectiveAutomatedBenchmarkOnly =
-    isAutomatedBenchmarkOnly === true ||
-    resolveExpertScoreOrigin(safeExpertCitations) === 'automated_benchmark';
+    typeof isAutomatedBenchmarkOnly === 'boolean'
+      ? isAutomatedBenchmarkOnly
+      : resolveExpertScoreOrigin(safeExpertCitations) === 'automated_benchmark';
   const expertHeadingLabel = t(
     effectiveAutomatedBenchmarkOnly
       ? 'automatedBenchmarkScoreTitle'

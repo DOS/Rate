@@ -113,13 +113,13 @@ import {
 } from '@/lib/rating-display';
 import {
   AUTOMATED_BENCHMARK_METHODOLOGY_PATH,
+  AUTOMATED_BENCHMARK_METHODOLOGY_URL,
   formatCitationMonthYear,
   isAutomatedBenchmarkSource,
   resolveExpertScoreOrigin,
   sanitizeCitationUrl,
   type ExpertCitationItem,
 } from '@/lib/expert-citations';
-import { IntentLink } from '@/components/elementary/IntentLink';
 import {
   deleteOwnRecordKey,
   getOwnRecordValue,
@@ -1172,7 +1172,10 @@ export default function JReviewsSection({
     const out: ExpertCitationItem[] = [];
     for (const citation of expertCitations) {
       if (!citation || typeof citation !== 'object') continue;
-      const safeUrl = sanitizeCitationUrl(citation.sourceUrl);
+      const isAutomated = isAutomatedBenchmarkSource(citation);
+      const safeUrl = isAutomated
+        ? AUTOMATED_BENCHMARK_METHODOLOGY_URL
+        : sanitizeCitationUrl(citation.sourceUrl);
       if (!safeUrl) continue;
       if (
         !Number.isFinite(citation.normalizedScore10) ||
@@ -1189,8 +1192,9 @@ export default function JReviewsSection({
     return out;
   }, [expertCitations]);
   const effectiveAutomatedBenchmarkOnly =
-    isAutomatedBenchmarkOnly === true ||
-    resolveExpertScoreOrigin(safeExpertCitations) === 'automated_benchmark';
+    typeof isAutomatedBenchmarkOnly === 'boolean'
+      ? isAutomatedBenchmarkOnly
+      : resolveExpertScoreOrigin(safeExpertCitations) === 'automated_benchmark';
   const expertHeadingLabel = t(
     effectiveAutomatedBenchmarkOnly
       ? 'automatedBenchmarkScoreTitle'

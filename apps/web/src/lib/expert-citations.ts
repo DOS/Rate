@@ -560,14 +560,19 @@ export function normalizeExpertCitationRows(
       continue;
     }
 
-    const sanitizedUrl = sanitizeCitationUrl(ownProp(raw, 'source_url'));
-    if (!sanitizedUrl) continue;
-    const sourceUrl = isAutomatedBenchmarkSource({
+    const rawSourceUrl = ownProp(raw, 'source_url');
+    const isAutomatedBenchmark = isAutomatedBenchmarkSource({
       sourceKind: rawKind,
       domain: sourceDomain,
-    })
+      slug: sourceSlug,
+      sourceName,
+      sourceUrl: rawSourceUrl,
+    });
+    const sanitizedUrl = sanitizeCitationUrl(rawSourceUrl);
+    const sourceUrl = isAutomatedBenchmark
       ? AUTOMATED_BENCHMARK_METHODOLOGY_URL
       : sanitizedUrl;
+    if (!sourceUrl) continue;
 
     const rawScore = parsePositiveFiniteNumber(ownProp(raw, 'raw_score'));
     const rawScaleMax = parsePositiveFiniteNumber(
@@ -646,21 +651,26 @@ export function toApiExpertCitation(
   const testedVariantNote =
     typeof rawNote === 'string' ? cleanText(rawNote) || null : null;
 
+  const sourceSlug = cleanText(ownProp(citation, 'sourceSlug'));
+  const sourceName = cleanText(ownProp(citation, 'sourceName'));
   const sourceDomain = cleanText(ownProp(citation, 'sourceDomain'));
+  const rawSourceUrl = ownProp(citation, 'sourceUrl');
   const isAutomatedBenchmark = isAutomatedBenchmarkSource({
     sourceKind,
     domain: sourceDomain,
+    slug: sourceSlug,
+    sourceName,
+    sourceUrl: rawSourceUrl,
   });
-  const sanitizedUrl = sanitizeCitationUrl(ownProp(citation, 'sourceUrl'));
-  const sourceUrl =
-    isAutomatedBenchmark && sanitizedUrl
-      ? AUTOMATED_BENCHMARK_METHODOLOGY_URL
-      : (sanitizedUrl ?? '');
+  const sanitizedUrl = sanitizeCitationUrl(rawSourceUrl);
+  const sourceUrl = isAutomatedBenchmark
+    ? AUTOMATED_BENCHMARK_METHODOLOGY_URL
+    : (sanitizedUrl ?? '');
 
   return {
     id: cleanText(ownProp(citation, 'id')),
-    source_slug: cleanText(ownProp(citation, 'sourceSlug')),
-    source_name: cleanText(ownProp(citation, 'sourceName')),
+    source_slug: sourceSlug,
+    source_name: sourceName,
     source_domain: sourceDomain,
     source_kind: sourceKind,
     is_automated_benchmark: isAutomatedBenchmark,

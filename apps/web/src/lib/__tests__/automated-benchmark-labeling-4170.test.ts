@@ -1608,5 +1608,138 @@ describe('DOS/Rate#4170 automated benchmark labeling & JSON-LD compliance', () =
       sanitizeCitationUrl('/cs/methodology#automated-benchmark'),
       'https://rate.vn/methodology#automated-benchmark'
     );
+
+    // 6. Automated benchmark rows with missing or relative source_url are preserved and routed to /methodology#automated-benchmark
+    const nullUrlBenchmarkRows = normalizeExpertCitationRows([
+      {
+        id: 'cit-auto-null-url',
+        status: 'published',
+        source_url: null,
+        raw_score: 4.1,
+        raw_scale_max: 5,
+        normalized_score_5: 4.1,
+        published_at: '2026-12-01T00:00:00Z',
+        expert_sources: {
+          slug: 'rate-places-benchmark',
+          name: 'Rate Places Benchmark',
+          domain: 'rate.vn',
+          source_kind: 'public_telemetry',
+          is_active: true,
+        },
+      },
+      {
+        id: 'cit-ext-null-url',
+        status: 'published',
+        source_url: null,
+        raw_score: 8.4,
+        raw_scale_max: 10,
+        normalized_score_5: 4.2,
+        published_at: '2026-12-01T00:00:00Z',
+        expert_sources: {
+          slug: 'rtings',
+          name: 'RTINGS',
+          domain: 'rtings.com',
+          source_kind: 'lab_benchmark',
+          is_active: true,
+        },
+      },
+    ]);
+    assert.equal(
+      nullUrlBenchmarkRows.length,
+      1,
+      'automated benchmark row with null source_url must be kept while external row without URL is dropped'
+    );
+    assert.equal(
+      nullUrlBenchmarkRows[0]!.sourceUrl,
+      AUTOMATED_BENCHMARK_METHODOLOGY_URL
+    );
+    assert.equal(
+      resolveExpertScoreOrigin(nullUrlBenchmarkRows),
+      'automated_benchmark'
+    );
+    const apiNullUrlCit = toApiExpertCitation({
+      ...nullUrlBenchmarkRows[0]!,
+      sourceUrl: '',
+    });
+    assert.equal(apiNullUrlCit.is_automated_benchmark, true);
+    assert.equal(apiNullUrlCit.source_url, AUTOMATED_BENCHMARK_METHODOLOGY_URL);
+
+    // 7. Mixed product with truncated automated-only citation slice preserves expert summary provenance in Markdown and JReviewsSsrFacade
+    const mixedTruncatedMd = renderProductMarkdown({
+      locale: 'en',
+      observedAt: '2026-12-16T12:00:00Z',
+      product: makeMasterProduct({
+        id: '33333333-3333-4333-8333-333333334170',
+        slug: 'lg-c4-65-oled',
+        name: 'LG C4 65 OLED',
+        categorySlug: 'tvs',
+        expert_rating: 8.4,
+        expert_score_origin: 'mixed',
+      }),
+      categorySlug: 'tvs',
+      offers: [],
+      priceHistory: null,
+      reviewSummary: null,
+      radarSignal: EMPTY_RADAR_SIGNAL,
+      expertCitations: [
+        makeAutomatedCitation('rate-display-benchmark', {
+          sourceName: 'Rate Display Benchmark',
+          normalizedScore5: 4.0,
+          normalizedScore10: 8.0,
+        }),
+      ],
+    });
+    assert.ok(
+      mixedTruncatedMd.includes('- Expert Rating: ★ 4.2/5'),
+      'mixed product with truncated automated-only citation slice must keep Expert Rating summary in Markdown'
+    );
+    assert.ok(
+      mixedTruncatedMd.includes(
+        `Rate Display Benchmark (Automated benchmark score): ★ 4.0/5 - [View methodology](${AUTOMATED_BENCHMARK_METHODOLOGY_URL})`
+      )
+    );
+
+    const mixedTruncatedFacadeHtml = renderWithLocale(
+      'en',
+      React.createElement(JReviewsSsrFacade, {
+        categorySlug: 'tvs',
+        productSlug: 'lg-c4-65-oled',
+        productName: 'LG C4 65 OLED',
+        averageRating: 0,
+        userRatingWeighted: null,
+        authenticReviewCount: 0,
+        ignoredReviewCount: 0,
+        reviews: [],
+        summary: {
+          total_analyzed: 0,
+          authentic_pct: 0,
+          suspicious_pct: 0,
+          fake_pct: 0,
+          pros: [],
+          cons: [],
+          ai_summary: '',
+        },
+        expertRating: 8.4,
+        expertCitations: [
+          makeAutomatedCitation('rate-display-benchmark', {
+            sourceName: 'Rate Display Benchmark',
+            sourceUrl: '',
+          }),
+        ],
+        isAutomatedBenchmarkOnly: false,
+      })
+    );
+    assert.ok(
+      stripSvgMarkup(mixedTruncatedFacadeHtml).includes(
+        EXTERNAL_EXPERT_HEADINGS.en
+      ),
+      'explicit isAutomatedBenchmarkOnly=false must keep expert heading even when paginated citation slice is automated-only'
+    );
+    assert.ok(
+      mixedTruncatedFacadeHtml.includes(
+        `href="${AUTOMATED_BENCHMARK_METHODOLOGY_PATH}"`
+      ),
+      'automated benchmark citation with empty raw sourceUrl still renders methodology link in JReviewsSsrFacade'
+    );
   });
 });
