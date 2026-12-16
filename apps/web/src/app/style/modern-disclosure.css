@@ -1,0 +1,169 @@
+/* Wave A2 modern disclosure animations, hidden="until-found" box resets, and
+ * below-the-fold content-visibility utilities (DOS/Rate#4147).
+ *
+ * Kept in a dedicated stylesheet imported by app/layout.tsx to avoid conflicts
+ * with sibling stylesheets and keep print output 100% unclipped.
+ */
+
+@media screen {
+  /* Progressive intrinsic height animation for inline <details> disclosures
+   * and .rate-disclosure blocks. Excludes .rate-export-menu dropdown popovers
+   * whose menu body is absolutely positioned outside flow.
+   */
+  @supports (interpolate-size: allow-keywords) {
+    details:where(:not(.rate-export-menu)),
+    .rate-disclosure {
+      interpolate-size: allow-keywords;
+    }
+  }
+
+  @supports (interpolate-size: allow-keywords) and selector(::details-content) {
+    details:where(:not(.rate-export-menu))::details-content {
+      block-size: 0;
+      opacity: 0;
+      overflow: hidden;
+      transition-property: block-size, opacity, content-visibility;
+      transition-duration: 220ms;
+      transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+      transition-behavior: allow-discrete;
+    }
+
+    details:where(:not(.rate-export-menu))[open]::details-content {
+      block-size: auto;
+      opacity: 1;
+    }
+  }
+
+  .rate-fcb [data-slot='button'] svg,
+  .rate-phone-collapsible + [data-slot='button'] svg,
+  .rate-disclosure-panel + [data-slot='button'] svg {
+    transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  /* Full-panel until-found collapse mode: keep content-visibility: hidden
+   * searchable by browser Find-in-Page while collapsing box height to 0px.
+   */
+  .rate-disclosure-panel[hidden='until-found'] {
+    display: block !important;
+    content-visibility: hidden !important;
+    contain-intrinsic-size: 0px 0px !important;
+    block-size: 0 !important;
+    min-block-size: 0 !important;
+    max-block-size: 0 !important;
+    padding-block: 0 !important;
+    margin-block: 0 !important;
+    border-block-width: 0 !important;
+    overflow: hidden !important;
+  }
+
+  /* Below-the-fold layout/paint deferral utilities. Scoped strictly to
+   * @media screen so @media print always renders off-screen sections, and
+   * contain-intrinsic-inline-size: none prevents min-content grid overflow on
+   * narrow 320px viewports.
+   */
+  .rate-cv-auto,
+  .rate-cv-auto-sm,
+  .rate-cv-auto-md,
+  .rate-cv-auto-lg {
+    min-width: 0;
+  }
+
+  .rate-cv-auto {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 480px;
+    contain-intrinsic-inline-size: none;
+  }
+
+  .rate-cv-auto-sm {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 280px;
+    contain-intrinsic-inline-size: none;
+  }
+
+  .rate-cv-auto-md {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 520px;
+    contain-intrinsic-inline-size: none;
+  }
+
+  .rate-cv-auto-lg {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 840px;
+    contain-intrinsic-inline-size: none;
+  }
+}
+
+/* Desktop 2-column PDV layout (>= 1024px): defer lower left-column sections
+ * only when the right-hand scoreboard sidebar sits in its own grid column so
+ * scrolling to the mobile-stacked sidebar never shifts tap coordinates.
+ */
+@media screen and (min-width: 1024px) {
+  .rate-cv-auto-desktop-sm,
+  .rate-cv-auto-desktop-md {
+    min-width: 0;
+  }
+
+  .rate-cv-auto-desktop-sm {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 240px;
+    contain-intrinsic-inline-size: none;
+  }
+
+  .rate-cv-auto-desktop-md {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 520px;
+    contain-intrinsic-inline-size: none;
+  }
+}
+
+/* Override _product.scss display:none on hydrated phone-collapsed items so
+ * native Find-in-Page (Ctrl+F / Cmd+F) indexes hidden="until-found" cards
+ * and dispatches beforematch while keeping collapsed card height at 0px.
+ */
+@media screen and (max-width: 767.98px) {
+  .rate-phone-collapsible.is-collapsed > [hidden='until-found'] {
+    display: block !important;
+    content-visibility: hidden !important;
+    contain-intrinsic-size: 0px 0px !important;
+    block-size: 0 !important;
+    min-block-size: 0 !important;
+    max-block-size: 0 !important;
+    padding-block: 0 !important;
+    margin-block: 0 !important;
+    border-block-width: 0 !important;
+    overflow: hidden !important;
+  }
+}
+
+@media print {
+  .rate-phone-collapsible [hidden='until-found'],
+  .rate-fc [hidden='until-found'],
+  .rate-disclosure-panel[hidden='until-found'] {
+    content-visibility: visible !important;
+    contain-intrinsic-size: none !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  @supports (interpolate-size: allow-keywords) {
+    details:where(:not(.rate-export-menu)),
+    .rate-disclosure {
+      interpolate-size: numeric-only;
+    }
+  }
+
+  @supports selector(::details-content) {
+    details:where(:not(.rate-export-menu))::details-content {
+      transition: none !important;
+      transition-duration: 0s !important;
+    }
+  }
+
+  .rate-disclosure,
+  .rate-fcb [data-slot='button'] svg,
+  .rate-phone-collapsible + [data-slot='button'] svg,
+  .rate-disclosure-panel + [data-slot='button'] svg {
+    transition: none !important;
+    transition-duration: 0s !important;
+  }
+}

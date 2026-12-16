@@ -763,6 +763,18 @@ export function observeJReviewsFacadeInteraction(
     }
   };
 
+  const handleBeforeMatch = (e: Event) => {
+    const el = asElement(e.target);
+    if (!el) return;
+    if (
+      typeof el.closest === 'function' &&
+      el.closest('.rate-phone-collapsible')
+    ) {
+      pending.expandPhoneCollapsible = true;
+      onPreload();
+    }
+  };
+
   const containerListeners: ReadonlyArray<readonly [string, EventListener]> = [
     ['pointerenter', handlePointerEnter],
     ['pointerdown', handlePointerDown],
@@ -772,6 +784,7 @@ export function observeJReviewsFacadeInteraction(
     ['change', handleInputOrChange],
     ['keydown', handleKeyDown],
     ['click', handleClick],
+    ['beforematch', handleBeforeMatch],
   ];
 
   const attachedContainer: Array<readonly [string, EventListener]> = [];
