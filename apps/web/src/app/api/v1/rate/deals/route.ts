@@ -14,6 +14,14 @@ import {
   parseBoundedIntParam,
   parseBoundedStringParam,
 } from '@/server/rate/api-handler';
+import {
+  DATA_FRESHNESS_HEADER,
+  DATA_FRESHNESS_UNKNOWN,
+  classifyHttpOutcome,
+  extractRecordsFreshness,
+  extractRequestUserAgent,
+  recordPublicApiCallMetric,
+} from '@/server/rate/agent-telemetry';
 import { parseApiDisplayLocale } from '../display-name';
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
@@ -56,6 +64,7 @@ const VALID_PLATFORMS = SUPPORTED_PLATFORM_SLUGS;
 const PUBLIC_API_ERROR_HEADERS: Record<string, string> = {
   ...PUBLIC_API_CORS_HEADERS,
   'Cache-Control': 'no-store',
+  [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
 };
 
 function normalizeZero(value: number): number {
@@ -287,7 +296,7 @@ export async function OPTIONS() {
   });
 }
 
-export async function GET(request: Request) {
+async function handleDealsGet(request: Request): Promise<NextResponse> {
   try {
     const { searchParams: rawSearchParams } = new URL(request.url);
     const searchParams = sanitizeSearchParams(rawSearchParams);
@@ -365,6 +374,7 @@ export async function GET(request: Request) {
         headers: {
           ...PUBLIC_API_CORS_HEADERS,
           'Cache-Control': 'public, s-maxage=120, stale-while-revalidate=300',
+          [DATA_FRESHNESS_HEADER]: extractRecordsFreshness(radar),
         },
       }
     );
@@ -376,4 +386,20 @@ export async function GET(request: Request) {
       PUBLIC_API_ERROR_HEADERS
     );
   }
+}
+
+export async function GET(request: Request) {
+  const startedAt = Date.now();
+  const userAgent = extractRequestUserAgent(request);
+  const response = await handleDealsGet(request);
+  if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
+    response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+  }
+  recordPublicApiCallMetric({
+    endpoint: '/api/v1/rate/deals',
+    userAgent,
+    outcome: classifyHttpOutcome(response.status),
+    durationMs: Date.now() - startedAt,
+  });
+  return response;
 }

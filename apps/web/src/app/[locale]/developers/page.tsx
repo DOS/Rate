@@ -694,6 +694,95 @@ export default async function DevelopersPage({
           </div>
         </section>
 
+        {/* Commercial Data API & Freshness SLA (Early Access) */}
+        <section
+          id="commercial-api"
+          aria-labelledby="developers-commercial-heading"
+          className="border-t-[1px] border-solid border-border-subtle bg-surface py-[48px]!"
+        >
+          <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">
+            <div className="mb-[24px]">
+              <Badge variant="warning" className="mb-[8px]">
+                {t('commercialBadge')}
+              </Badge>
+              <h2
+                id="developers-commercial-heading"
+                className="mb-[6px]! text-[24px]! leading-tight! font-bold! text-fg-primary!"
+              >
+                {t('commercialTitle')}
+              </h2>
+              <p className="mb-[0px]! max-w-[820px] text-[15px] leading-[1.6]! text-fg-secondary!">
+                {t('commercialSubtitle')}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-[16px] lg:grid-cols-2">
+              <Card className="flex h-full flex-col justify-between p-[24px]">
+                <div>
+                  <div className="mb-[10px] flex flex-wrap items-center justify-between gap-[8px]">
+                    <Badge variant="success">{t('commercialFreeBadge')}</Badge>
+                    <code className="rounded-[4px] bg-elevated px-[8px] py-[2px] font-mono text-[12px] font-semibold text-ink-success">
+                      {t('commercialFreePrice')}
+                    </code>
+                  </div>
+                  <h3 className="mb-[6px]! text-[18px]! font-bold! text-fg-primary!">
+                    {t('commercialFreeTitle')}
+                  </h3>
+                  <p className="mb-[14px]! text-[13px] leading-[1.5]! text-fg-secondary!">
+                    {t('commercialFreeDesc')}
+                  </p>
+                  <ul className="mb-[20px] flex list-disc flex-col gap-[8px] pl-[18px] text-[13px] leading-[1.5] text-fg-secondary">
+                    <li>{t('commercialFreePoint1')}</li>
+                    <li>{t('commercialFreePoint2')}</li>
+                    <li>{t('commercialFreePoint3')}</li>
+                    <li>{t('commercialFreePoint4')}</li>
+                  </ul>
+                </div>
+                <div className="flex flex-wrap gap-[10px]">
+                  <Button variant="outline" wrap asChild>
+                    <a href="#playground">{t('commercialFreeCta')}</a>
+                  </Button>
+                </div>
+              </Card>
+
+              <Card className="flex h-full flex-col justify-between border-brand/40 p-[24px]">
+                <div>
+                  <div className="mb-[10px] flex flex-wrap items-center justify-between gap-[8px]">
+                    <Badge variant="brand">{t('commercialProBadge')}</Badge>
+                    <code className="rounded-[4px] bg-elevated px-[8px] py-[2px] font-mono text-[12px] font-semibold text-ink-primary">
+                      {t('commercialProPrice')}
+                    </code>
+                  </div>
+                  <h3 className="mb-[6px]! text-[18px]! font-bold! text-fg-primary!">
+                    {t('commercialProTitle')}
+                  </h3>
+                  <p className="mb-[14px]! text-[13px] leading-[1.5]! text-fg-secondary!">
+                    {t('commercialProDesc')}
+                  </p>
+                  <ul className="mb-[20px] flex list-disc flex-col gap-[8px] pl-[18px] text-[13px] leading-[1.5] text-fg-secondary">
+                    <li>{t('commercialProPoint1')}</li>
+                    <li>{t('commercialProPoint2')}</li>
+                    <li>{t('commercialProPoint3')}</li>
+                    <li>{t('commercialProPoint4')}</li>
+                  </ul>
+                </div>
+                <div className="flex flex-wrap gap-[10px]">
+                  <Button variant="primary" wrap asChild>
+                    <a href="mailto:security@rate.vn?subject=Rate.vn%20Commercial%20Data%20API%20Early%20Access">
+                      {t('commercialProCtaEmail')}
+                    </a>
+                  </Button>
+                  <Button variant="outline-primary" wrap asChild>
+                    <IntentLink href="/contact-us">
+                      {t('commercialProCtaContact')}
+                    </IntentLink>
+                  </Button>
+                </div>
+              </Card>
+            </div>
+          </div>
+        </section>
+
         {/* Endpoint Reference Table */}
         <section className="border-t-[1px] border-b-[1px] border-solid border-border-subtle bg-surface py-[48px]!">
           <div className="mx-auto w-full max-w-[1320px] px-[12px] sm:px-[16px]">

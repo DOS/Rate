@@ -1,5 +1,11 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import {
+  DATA_FRESHNESS_HEADER,
+  DATA_FRESHNESS_UNKNOWN,
+  extractRequestUserAgent,
+  recordMcpCallMetric,
+} from '@/server/rate/agent-telemetry';
+import {
   buildMcpCorsPreflightResponse,
   buildMcpMethodNotAllowedResponse,
   handleMcpHttpPost,
@@ -35,7 +41,13 @@ function buildSafeMcpHeaders(
     'Access-Control-Allow-Headers',
     'Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id, Authorization'
   );
+  setOwnProperty(
+    headers,
+    'Access-Control-Expose-Headers',
+    'Retry-After, MCP-Protocol-Version, X-Rate-Data-Freshness'
+  );
   setOwnProperty(headers, 'Cache-Control', 'no-store');
+  setOwnProperty(headers, DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
   if (extra) {
     let keys: string[];
     try {
@@ -120,10 +132,27 @@ export async function OPTIONS() {
   }
 }
 
-export async function GET() {
+export async function GET(request?: NextRequest) {
+  const startedAt = Date.now();
+  const userAgent = extractRequestUserAgent(request);
   try {
-    return buildMcpMethodNotAllowedResponse();
+    const res = buildMcpMethodNotAllowedResponse();
+    recordMcpCallMetric({
+      method: 'http_method_not_allowed',
+      tool: 'none',
+      userAgent,
+      outcome: 'client_error',
+      durationMs: Date.now() - startedAt,
+    });
+    return res;
   } catch {
+    recordMcpCallMetric({
+      method: 'http_method_not_allowed',
+      tool: 'none',
+      userAgent,
+      outcome: 'client_error',
+      durationMs: Date.now() - startedAt,
+    });
     return buildFallbackJsonRpcError(
       405,
       -32600,
@@ -133,10 +162,27 @@ export async function GET() {
   }
 }
 
-export async function DELETE() {
+export async function DELETE(request?: NextRequest) {
+  const startedAt = Date.now();
+  const userAgent = extractRequestUserAgent(request);
   try {
-    return buildMcpMethodNotAllowedResponse();
+    const res = buildMcpMethodNotAllowedResponse();
+    recordMcpCallMetric({
+      method: 'http_method_not_allowed',
+      tool: 'none',
+      userAgent,
+      outcome: 'client_error',
+      durationMs: Date.now() - startedAt,
+    });
+    return res;
   } catch {
+    recordMcpCallMetric({
+      method: 'http_method_not_allowed',
+      tool: 'none',
+      userAgent,
+      outcome: 'client_error',
+      durationMs: Date.now() - startedAt,
+    });
     return buildFallbackJsonRpcError(
       405,
       -32600,
@@ -147,14 +193,23 @@ export async function DELETE() {
 }
 
 export async function POST(request: NextRequest) {
+  const startedAt = Date.now();
   const headers = safeReadRequestHeaders(request);
   if (!headers) {
+    recordMcpCallMetric({
+      method: 'invalid_request',
+      tool: 'none',
+      userAgent: null,
+      outcome: 'client_error',
+      durationMs: Date.now() - startedAt,
+    });
     return buildFallbackJsonRpcError(
       400,
       -32600,
       'Invalid Request: malformed HTTP request'
     );
   }
+  const userAgent = safeHeaderGet(headers, 'user-agent');
 
   const rawProtocolVersion = safeHeaderGet(headers, 'mcp-protocol-version');
   if (rawProtocolVersion !== null) {
@@ -164,6 +219,13 @@ export async function POST(request: NextRequest) {
       HAS_LONE_SURROGATE_RE.test(trimmed) ||
       WS_OR_CTRL_RE.test(trimmed)
     ) {
+      recordMcpCallMetric({
+        method: 'invalid_request',
+        tool: 'none',
+        userAgent,
+        outcome: 'client_error',
+        durationMs: Date.now() - startedAt,
+      });
       return buildFallbackJsonRpcError(
         400,
         -32600,
@@ -181,6 +243,13 @@ export async function POST(request: NextRequest) {
         !CONTENT_LENGTH_RE.test(trimmedLen) ||
         !Number.isSafeInteger(Number.parseInt(trimmedLen, 10)))
     ) {
+      recordMcpCallMetric({
+        method: 'invalid_request',
+        tool: 'none',
+        userAgent,
+        outcome: 'client_error',
+        durationMs: Date.now() - startedAt,
+      });
       return buildFallbackJsonRpcError(
         400,
         -32600,
@@ -192,6 +261,13 @@ export async function POST(request: NextRequest) {
   try {
     return await handleMcpHttpPost(request);
   } catch {
+    recordMcpCallMetric({
+      method: 'invalid_request',
+      tool: 'none',
+      userAgent,
+      outcome: 'error',
+      durationMs: Date.now() - startedAt,
+    });
     return buildFallbackJsonRpcError(500, -32603, 'Internal error');
   }
 }

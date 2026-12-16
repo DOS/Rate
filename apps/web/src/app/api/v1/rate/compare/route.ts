@@ -35,6 +35,14 @@ import {
 } from '@/server/rate/item-route';
 import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
 import type { MasterProduct } from '@/lib/rate-api';
+import {
+  DATA_FRESHNESS_HEADER,
+  DATA_FRESHNESS_UNKNOWN,
+  classifyHttpOutcome,
+  extractRecordsFreshness,
+  extractRequestUserAgent,
+  recordPublicApiCallMetric,
+} from '@/server/rate/agent-telemetry';
 import { parseApiDisplayLocale, withApiDisplayName } from '../display-name';
 
 const ITEM_RESOLVER_SLUG_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,159}$/;
@@ -561,7 +569,7 @@ export async function OPTIONS() {
  * Returns side-by-side 10-Field-Groups comparison data for 2 to 4 Master Products
  * strictly locked to the same canonical category (Same-Category Comparison Lock).
  */
-export async function GET(request: NextRequest) {
+async function handleCompareGet(request: NextRequest): Promise<NextResponse> {
   try {
     const sp = safeGetSearchParams(request);
     const locale = safeParseDisplayLocale(request, sp);
@@ -760,6 +768,10 @@ export async function GET(request: NextRequest) {
       status: 200,
       headers: buildCorsHeaders({
         'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
+        [DATA_FRESHNESS_HEADER]: extractRecordsFreshness(
+          products,
+          offersByMasterId
+        ),
       }),
     });
   } catch (error) {
@@ -770,4 +782,20 @@ export async function GET(request: NextRequest) {
       buildCorsHeaders()
     );
   }
+}
+
+export async function GET(request: NextRequest) {
+  const startedAt = Date.now();
+  const userAgent = extractRequestUserAgent(request);
+  const response = await handleCompareGet(request);
+  if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
+    response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+  }
+  recordPublicApiCallMetric({
+    endpoint: '/api/v1/rate/compare',
+    userAgent,
+    outcome: classifyHttpOutcome(response.status),
+    durationMs: Date.now() - startedAt,
+  });
+  return response;
 }
