@@ -60,6 +60,9 @@ test('/compare uses unified 8px button radius and fits 320px', async ({
 }) => {
   await page.setViewportSize({ width: 320, height: 640 });
   expect((await page.goto('/compare'))?.status()).toBe(200);
+  await expect(
+    page.locator('[data-lazy-section="compare-hub"]')
+  ).toHaveAttribute('data-compare-hub-hydrated', 'true');
   await page.evaluate(() => document.fonts.ready);
   const scrollWidth = await page.evaluate(
     () => document.documentElement.scrollWidth
@@ -68,8 +71,8 @@ test('/compare uses unified 8px button radius and fits 320px', async ({
 
   const buttons = page.locator('main [data-slot="button"]');
   expect(await buttons.count()).toBeGreaterThan(3);
-  const radii = await buttons.evaluateAll((els) =>
-    els
+  const radii = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('main [data-slot="button"]'))
       .filter((el) => {
         const r = el.getBoundingClientRect();
         return r.width > 0 && r.height > 0;

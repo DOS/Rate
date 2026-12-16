@@ -23,17 +23,115 @@ env:
   NEXT_PUBLIC_SUPABASE_ANON_KEY: ci-placeholder-anon-key
   SUPABASE_URL: https://example.supabase.co
   SUPABASE_SECRET_KEY: ci-placeholder-secret-key
+  TURBO_CACHE_MAX_AGE: '7d'
+  TURBO_CACHE_MAX_SIZE: '200MB'
 
 jobs:
+  changes:
+    name: Classify changed paths
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    outputs:
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+    steps:
+      - name: Check out CI scripts and audited docs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout: |
+            /.github/
+            /scripts/ci/
+            /scripts/benchmark/ai-shopping-accuracy/
+            /Docs/Resources/CHANGELOG.md
+            /Docs/Resources/ROADMAP.md
+            /Docs/Proposals/2026-12-16-dai-tu-ui-ux-rate-modern-web.html
+            /Docs/Proposals/2026-12-16-pilot-ai-shopping-accuracy-benchmark.html
+            /CLAUDE.md
+            /DESIGN.md
+          sparse-checkout-cone-mode: false
+
+      - name: Test CI workflow guards and docs-only classifier
+        run: node --test scripts/ci/codeql-and-docs-gate.test.mjs
+
+      - name: Classify PR diff and verify docs invariants
+        id: classify
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_SHA: ${{ github.sha }}
+        run: node scripts/ci/classify-docs-only.mjs
+
+  # Required status check in branch rulesets `dev-main-light` and `main-release`.
+  # Reports `success` in seconds when `changes` proves a PR into `dev` is
+  # docs-only, and fails closed unless `verify-full`, `unit-web`,
+  # `unit-packages`, `db-core`, and `db-proposals` all succeeded on all other runs.
   verify:
     name: Typecheck & Build Monorepo
-    timeout-minutes: 40
+    needs: [changes, verify-full, unit-web, unit-packages, db-core, db-proposals]
+    if: always()
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report required status check
+        env:
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          FULL_RESULT: ${{ needs.verify-full.result }}
+          UNIT_WEB_RESULT: ${{ needs.unit-web.result }}
+          UNIT_PACKAGES_RESULT: ${{ needs.unit-packages.result }}
+          DB_CORE_RESULT: ${{ needs.db-core.result }}
+          DB_PROPOSALS_RESULT: ${{ needs.db-proposals.result }}
+        run: |
+          if [ "$DOCS_ONLY" = "true" ] && [ "$CHANGES_RESULT" = "success" ] && [ "$FULL_RESULT" = "skipped" ] && [ "$UNIT_WEB_RESULT" = "skipped" ] && [ "$UNIT_PACKAGES_RESULT" = "skipped" ] && [ "$DB_CORE_RESULT" = "skipped" ] && [ "$DB_PROPOSALS_RESULT" = "skipped" ]; then
+            echo "Docs-only PR verified by fast-path gate; skipped full monorepo build, unit tests, and DB replays."
+            exit 0
+          fi
+          if [ "$DOCS_ONLY" != "true" ] && [ "$CHANGES_RESULT" = "success" ] && [ "$FULL_RESULT" = "success" ] && [ "$UNIT_WEB_RESULT" = "success" ] && [ "$UNIT_PACKAGES_RESULT" = "success" ] && [ "$DB_CORE_RESULT" = "success" ] && [ "$DB_PROPOSALS_RESULT" = "success" ]; then
+            exit 0
+          fi
+          echo "::error::Typecheck & Build Monorepo gate failed (changes='$CHANGES_RESULT', docs_only='$DOCS_ONLY', full='$FULL_RESULT', unit-web='$UNIT_WEB_RESULT', unit-packages='$UNIT_PACKAGES_RESULT', db-core='$DB_CORE_RESULT', db-proposals='$DB_PROPOSALS_RESULT')."
+          exit 1
+
+  # Required status check in branch ruleset `dev-main-light`.
+  e2e:
+    name: E2E (Playwright)
+    needs: [changes, e2e-full]
+    if: always()
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report required status check
+        env:
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          FULL_RESULT: ${{ needs.e2e-full.result }}
+        run: |
+          if [ "$DOCS_ONLY" = "true" ] && [ "$CHANGES_RESULT" = "success" ] && [ "$FULL_RESULT" = "skipped" ]; then
+            echo "Docs-only PR verified by fast-path gate; skipped full Playwright E2E."
+            exit 0
+          fi
+          if [ "$DOCS_ONLY" != "true" ] && [ "$CHANGES_RESULT" = "success" ] && [ "$FULL_RESULT" = "success" ]; then
+            exit 0
+          fi
+          echo "::error::E2E (Playwright) gate failed (changes='$CHANGES_RESULT', docs_only='$DOCS_ONLY', full='$FULL_RESULT')."
+          exit 1
+
+  verify-full:
+    name: Typecheck & Build Monorepo (full)
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
+    timeout-minutes: 25
     runs-on: ubuntu-latest
     steps:
       - name: Check out code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -49,6 +147,18 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Cache Turborepo and Next.js compiler cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .turbo/cache
+            apps/web/.next/cache
+            !apps/web/.next/cache/fetch-cache
+          key: next-turbo-verify-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json', 'apps/web/next.config.mjs') }}-${{ github.sha }}
+          restore-keys: |
+            next-turbo-verify-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json', 'apps/web/next.config.mjs') }}-
+            next-turbo-verify-${{ runner.os }}-
+
       - name: Test the Vercel production build guard
         run: node --test scripts/vercel-production-guard.test.mjs
 
@@ -58,8 +168,8 @@ jobs:
       - name: Test the task-claim check
         run: node --test scripts/task-claim-check.test.mjs
 
-      - name: Test the E2E stale-stack pruning
-        run: node --test scripts/e2e/stale-stacks.test.mjs
+      - name: Test the E2E runner and stale-stack pruning
+        run: node --test scripts/e2e/run.test.mjs scripts/e2e/stale-stacks.test.mjs
 
       - name: Test the agent release scripts
         run: node --test scripts/ops/merge-when-green.test.mjs scripts/ops/board.test.mjs scripts/ops/promote.test.mjs scripts/ops/verify-live.test.mjs scripts/ops/incident-report.test.mjs scripts/ops/warm-sitemap.test.mjs scripts/ops/sitemap-audit.test.mjs scripts/ops/link-audit.test.mjs scripts/ops/rekey-dry-run.test.mjs scripts/ops/lighthouse-seo-benchmark.test.mjs
@@ -67,53 +177,54 @@ jobs:
       - name: Test the AI shopping accuracy benchmark scorer
         run: node --test scripts/benchmark/ai-shopping-accuracy/scorer.test.mjs
 
-      - name: Replay rate migrations on PostgreSQL 17 (Docker)
-        run: node scripts/test-migration-replay.mjs
-
-      - name: Replay the DOS-Me Item migration proposal (Docker)
-        run: node scripts/test-item-migration-proposal.mjs
-
-      - name: Replay the DOS-Me M0 seed re-key proposal (Docker)
-        run: node scripts/test-m0-seed-rekey-proposal.mjs
-
-      - name: Replay the DOS-Me Item RPC and M3/M4 proposals (Docker)
-        run: node scripts/test-m3-m4-item-rpcs-proposal.mjs
-
-      - name: Replay the DOS-Me advisor hardening proposal (Docker)
-        run: node scripts/test-advisor-hardening-proposal.mjs
-
-      - name: Replay the DOS-Me criteria ratings proposal (Docker)
-        run: node scripts/test-criteria-ratings-proposal.mjs
-
-      - name: Replay the DOS-Me review submission v2 proposal (Docker)
-        run: pnpm --filter @repo/shared-data build && node scripts/test-review-submission-v2-proposal.mjs
-
-      - name: Replay the DOS-Me search rating proposal (Docker)
-        run: node scripts/test-search-rating-score-proposal.mjs
-
-      - name: Replay the DOS-Me search rating zero-authentic proposal (Docker)
-        run: node scripts/test-search-rating-zero-authentic-proposal.mjs
-
-      - name: Replay the DOS-Me place google_place_id proposal (Docker)
-        run: node scripts/test-place-google-place-id-proposal.mjs
-
-      - name: Replay the DOS-Me review value proposal (Docker)
-        run: pnpm --filter @repo/shared-data build && node scripts/test-review-value-proposal.mjs
-
-      - name: Replay the DOS-Me review AI points proposal (Docker)
-        run: node scripts/test-review-ai-points-proposal.mjs
-
-      - name: Replay the DOS-Me extension observations proposal (Docker)
-        run: pnpm --filter @repo/shared-data build && node scripts/test-extension-observations-proposal.mjs
-
-      - name: Check generated rate schema types match the migrations
-        run: pnpm check:db-types
+      - name: Test the DB replay and schema helper scripts
+        run: node --test scripts/lib/rate-db.test.mjs scripts/lib/test-completion.test.mjs scripts/gen-db-types.test.mjs scripts/check-migration-drift.test.mjs
 
       - name: Build, Lint & Test @repo/shared-data (strict --max-warnings 0)
         run: |
+          node --test packages/shared-data/scripts/run-tests.test.mjs
           pnpm --filter @repo/shared-data lint
-          pnpm --filter @repo/shared-data build
-          pnpm --filter @repo/shared-data test
+          pnpm exec turbo run build --filter=@repo/shared-data --cache-dir=.turbo/cache --ui=stream
+          pnpm --filter @repo/shared-data test -- --if-missing
+
+      - name: Typecheck @repo/web
+        run: pnpm --filter @repo/web typecheck
+
+      - name: Lint @repo/web (strict --max-warnings 0)
+        run: pnpm --filter @repo/web lint
+
+      # Fonts come from local files (DOS/Rate#447): the build needs no network.
+      - name: Build @repo/web (Next.js 16)
+        run: pnpm exec turbo run build --filter=@repo/web --cache-dir=.turbo/cache --ui=stream
+
+  unit-packages:
+    name: Crawlers & Extension Build & Tests
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.34.5
+
+      - name: Setup Node.js environment
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build @repo/shared-data
+        run: pnpm --filter @repo/shared-data build
 
       - name: Build & Typecheck @repo/crawlers
         run: |
@@ -137,26 +248,17 @@ jobs:
       - name: Run @repo/extension E2E Pipeline Tests
         run: pnpm --filter @repo/extension test
 
-      - name: Typecheck @repo/web
-        run: pnpm --filter @repo/web typecheck
-
-      - name: Lint @repo/web (strict --max-warnings 0)
-        run: pnpm --filter @repo/web lint
-
-      - name: Run @repo/web Core Architecture Tests
-        run: pnpm --filter @repo/web test
-
-      # Fonts come from local files (DOS/Rate#447): the build needs no network.
-      - name: Build @repo/web (Next.js 16)
-        run: pnpm --filter @repo/web build
-
-  e2e:
-    name: E2E (Playwright)
+  unit-web:
+    name: Web Core Architecture Unit Tests
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
     timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
       - name: Check out code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -172,19 +274,82 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Run @repo/web Core Architecture Tests
+        run: pnpm --filter @repo/web test
+
+  e2e-full:
+    name: E2E (Playwright, shard ${{ matrix.shard }}/3)
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    env:
+      E2E_SUPABASE_PORT: '54321'
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.34.5
+
+      - name: Setup Node.js environment
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Cache Turborepo and Next.js compiler cache (shard 1)
+        if: matrix.shard == 1
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .turbo/cache
+            apps/web/.next/cache
+            !apps/web/.next/cache/fetch-cache
+          key: next-turbo-e2e-default-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json', 'apps/web/next.config.mjs', 'supabase/migrations/**', 'Docs/Proposals/*.sql', 'scripts/lib/rate-db.mjs', 'apps/web/e2e/seed.sql') }}-${{ github.sha }}
+          restore-keys: |
+            next-turbo-e2e-default-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json', 'apps/web/next.config.mjs', 'supabase/migrations/**', 'Docs/Proposals/*.sql', 'scripts/lib/rate-db.mjs', 'apps/web/e2e/seed.sql') }}-
+            next-turbo-e2e-default-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json', 'apps/web/next.config.mjs') }}-
+
+      - name: Restore Turborepo and Next.js compiler cache (shards 2-3)
+        if: matrix.shard != 1
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .turbo/cache
+            apps/web/.next/cache
+            !apps/web/.next/cache/fetch-cache
+          key: next-turbo-e2e-default-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json', 'apps/web/next.config.mjs', 'supabase/migrations/**', 'Docs/Proposals/*.sql', 'scripts/lib/rate-db.mjs', 'apps/web/e2e/seed.sql') }}-${{ github.sha }}
+          restore-keys: |
+            next-turbo-e2e-default-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json', 'apps/web/next.config.mjs', 'supabase/migrations/**', 'Docs/Proposals/*.sql', 'scripts/lib/rate-db.mjs', 'apps/web/e2e/seed.sql') }}-
+            next-turbo-e2e-default-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json', 'apps/web/next.config.mjs') }}-
+
       - name: Install Playwright Chromium
         uses: ./.github/actions/setup-playwright
 
       # PostgreSQL 17 + PostgREST in Docker, seeded catalog, production build;
       # no Supabase secret is involved (scripts/e2e/run.mjs).
-      - name: Run browser E2E against a throwaway database
-        run: pnpm test:e2e
+      - name: Run browser E2E shard against a throwaway database
+        env:
+          E2E_SHARD: ${{ matrix.shard }}
+        run: node scripts/e2e/run.mjs "--shard=${E2E_SHARD}/3"
 
       - name: Upload Playwright report
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-report
+          name: playwright-report-shard-${{ matrix.shard }}
           path: |
             playwright-report/
             test-results/e2e/
@@ -205,11 +370,17 @@ jobs:
   # the Item routes, redirects and canonicals. The default E2E job above stays flag-off.
   e2e-item-model:
     name: E2E (Playwright, Item model)
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
     timeout-minutes: 20
     runs-on: ubuntu-latest
+    env:
+      E2E_SUPABASE_PORT: '54321'
     steps:
       - name: Check out code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -224,6 +395,18 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Cache Turborepo and Next.js compiler cache (Item model)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .turbo/cache
+            apps/web/.next/cache
+            !apps/web/.next/cache/fetch-cache
+          key: next-turbo-e2e-item-model-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json', 'apps/web/next.config.mjs', 'supabase/migrations/**', 'Docs/Proposals/*.sql', 'scripts/lib/rate-db.mjs', 'apps/web/e2e/seed.sql', 'apps/web/e2e/item-model/seed.sql') }}-${{ github.sha }}
+          restore-keys: |
+            next-turbo-e2e-item-model-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json', 'apps/web/next.config.mjs', 'supabase/migrations/**', 'Docs/Proposals/*.sql', 'scripts/lib/rate-db.mjs', 'apps/web/e2e/seed.sql', 'apps/web/e2e/item-model/seed.sql') }}-
+            next-turbo-e2e-item-model-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json', 'apps/web/next.config.mjs') }}-
 
       - name: Install Playwright Chromium
         uses: ./.github/actions/setup-playwright
@@ -240,3 +423,128 @@ jobs:
             playwright-report-item-model/
             test-results/e2e-item-model/
           retention-days: 7
+
+  db-core:
+    name: DB Migration Replay & Schema Types
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.34.5
+
+      - name: Setup Node.js environment
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Replay rate migrations on PostgreSQL 17 (Docker)
+        run: node scripts/test-migration-replay.mjs
+
+      - name: Check generated rate schema types match the migrations
+        run: pnpm check:db-types
+
+  db-proposals:
+    name: DB Historical Proposal Replays
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Check whether DB proposal paths changed
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          should_run=false
+          if [ "${EVENT_NAME}" != "pull_request" ] || [ "${BASE_REF}" = "main" ]; then
+            should_run=true
+          elif ! git rev-parse --verify --quiet HEAD^2 >/dev/null; then
+            should_run=true
+          elif ! changed_files="$(git -c core.quotepath=false diff --no-renames --name-only HEAD^1 HEAD 2>/dev/null)"; then
+            should_run=true
+          else
+            while IFS= read -r file; do
+              case "$file" in
+                supabase/migrations/*|\
+                Docs/Proposals/*|\
+                packages/shared-data/*|\
+                packages/typescript-config/*|\
+                scripts/lib/rate-db.mjs|\
+                scripts/lib/rate-db.test.mjs|\
+                scripts/test-*-proposal.mjs|\
+                .github/workflows/ci.yml|\
+                package.json|\
+                pnpm-lock.yaml|\
+                pnpm-workspace.yaml)
+                  should_run=true
+                  break
+                  ;;
+              esac
+            done <<< "${changed_files}"
+          fi
+          echo "should_run=${should_run}"
+          echo "should_run=${should_run}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup pnpm
+        if: steps.filter.outputs.should_run == 'true'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.34.5
+
+      - name: Setup Node.js environment
+        if: steps.filter.outputs.should_run == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        if: steps.filter.outputs.should_run == 'true'
+        run: pnpm install --frozen-lockfile
+
+      - name: Build @repo/shared-data
+        if: steps.filter.outputs.should_run == 'true'
+        run: pnpm --filter @repo/shared-data build
+
+      - name: Replay DOS-Me historical migration proposals (Docker)
+        if: steps.filter.outputs.should_run == 'true'
+        run: |
+          set -euo pipefail
+          for script in \
+            scripts/test-item-migration-proposal.mjs \
+            scripts/test-m0-seed-rekey-proposal.mjs \
+            scripts/test-m3-m4-item-rpcs-proposal.mjs \
+            scripts/test-advisor-hardening-proposal.mjs \
+            scripts/test-criteria-ratings-proposal.mjs \
+            scripts/test-review-submission-v2-proposal.mjs \
+            scripts/test-search-rating-score-proposal.mjs \
+            scripts/test-search-rating-zero-authentic-proposal.mjs \
+            scripts/test-place-google-place-id-proposal.mjs \
+            scripts/test-review-value-proposal.mjs \
+            scripts/test-review-ai-points-proposal.mjs \
+            scripts/test-extension-observations-proposal.mjs; do
+            echo "::group::Replay ${script}"
+            node "$script"
+            echo "::endgroup::"
+          done

@@ -3,6 +3,10 @@ import {
   isNonRetailCategoryOrEntity,
   productRatingScore5,
 } from '@/lib/rate-domain';
+import {
+  filterExpertCriteriaScoresForOrigin,
+  readExpertScoreOrigin,
+} from '@/lib/expert-citations';
 import type { MerchantOffer } from '@/lib/rate-api';
 import {
   getCachedCompareMasterProducts,
@@ -727,6 +731,25 @@ async function handleCompareGet(request: NextRequest): Promise<NextResponse> {
         'rating_score_5',
         normalizeFiniteOrNull(productRatingScore5(p))
       );
+      const resolvedOrigin = readExpertScoreOrigin(p);
+      setOwnProperty(itemRecord, 'expert_score_origin', resolvedOrigin);
+      if (resolvedOrigin === 'automated_benchmark') {
+        const rawExpertCriteria = safeGetOwn(
+          itemRecord,
+          'expert_criteria_scores'
+        );
+        if (rawExpertCriteria !== undefined && rawExpertCriteria !== null) {
+          setOwnProperty(
+            itemRecord,
+            'expert_criteria_scores',
+            filterExpertCriteriaScoresForOrigin(
+              rawExpertCriteria,
+              categorySlug,
+              resolvedOrigin
+            )
+          );
+        }
+      }
       copySafeOwnProperties(itemRecord, {
         deal_radar: radarExportFields(radarSignal),
       });

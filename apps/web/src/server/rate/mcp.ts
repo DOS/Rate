@@ -146,6 +146,13 @@ import {
   reviewRiskScoreOrNull,
 } from '@/lib/merchant-risk-tone';
 import { type AggregateRatingJsonLdNode } from '@/lib/seo';
+import {
+  AUTOMATED_BENCHMARK_METHODOLOGY_URL,
+  isAutomatedBenchmarkSource,
+  readExpertScoreOrigin,
+  type ExpertCitationItem,
+  type ExpertScoreOrigin,
+} from '@/lib/expert-citations';
 import { expertScore10ToStars5, roundScore } from '@/lib/rating-display';
 import type { PublicReviewerProfile } from '@/lib/reviewer-profiles-shared';
 import { listingCountForSaleState, saleStateOfMaster } from '@/lib/sale-state';
@@ -179,6 +186,7 @@ import {
   getCachedItemBySlug,
   getCachedItemRelations,
   getCachedMasterProductBySlug,
+  getCachedMasterProductExpertCitations,
   getCachedMasterProductOffers,
   getCachedMasterProductPriceHistory,
   getCachedMasterProductReviewSummary,
@@ -2542,6 +2550,7 @@ export function buildRateCategoriesResourcePayload(): Record<string, unknown> {
       businesses: `${CANONICAL_RATE_ORIGIN}/businesses`,
       business_detail: `${CANONICAL_RATE_ORIGIN}/businesses/{slug}`,
       inspect: `${CANONICAL_RATE_ORIGIN}${RATE_ROUTES.INSPECT}`,
+      methodology: `${CANONICAL_RATE_ORIGIN}/methodology`,
       developers: `${CANONICAL_RATE_ORIGIN}${RATE_ROUTES.DEVELOPERS}`,
       rest_api_base: `${CANONICAL_RATE_ORIGIN}${RATE_API_V1_ENDPOINTS.BASE}`,
       openapi: `${CANONICAL_RATE_ORIGIN}${RATE_API_V1_ENDPOINTS.OPENAPI_JSON}`,
@@ -2562,12 +2571,13 @@ export function buildRateTrustModelMethodologyMarkdown(): string {
     [
       '# Rate.vn Review Trust Model v2 & Rating Methodology',
       '',
-      `> Canonical Reference: ${CANONICAL_RATE_ORIGIN}/faq | API & MCP Docs: ${CANONICAL_RATE_ORIGIN}/developers`,
+      `> Canonical Reference: ${CANONICAL_RATE_ORIGIN}/methodology | FAQ: ${CANONICAL_RATE_ORIGIN}/faq | API & MCP Docs: ${CANONICAL_RATE_ORIGIN}/developers`,
       '',
-      '## 1. Strict 5-Star Display Scale',
+      '## 1. Strict 5-Star Display Scale & Provenance Separation',
       '',
-      '- Every user-facing Rate.vn score (buyer rating, expert rating, category criteria, leaderboards, OG cards, and AI citations) MUST be presented on the 5-star scale formatted as `★ X.X/5` (for example `★ 4.8/5`).',
-      '- Expert evaluations are normalized to the same 5-star scale, rounded once to 1 decimal place, and clearly labeled as Expert Rating alongside Buyer Rating.',
+      '- Every user-facing Rate.vn score (buyer rating, expert rating, automated benchmark score, category criteria, leaderboards, OG cards, and AI citations) MUST be presented on the 5-star scale formatted as `★ X.X/5` (for example `★ 4.8/5`).',
+      '- Independent third-party publications, laboratories, and external regulator benchmarks (such as RTINGS, DXOMARK, NotebookCheck, and VNNIC i-Speed) are normalized to the 5-star scale, rounded once to 1 decimal place, and labeled as Expert Rating alongside Buyer Rating.',
+      `- First-party Rate.vn telemetry benchmarks (\`source_kind = 'public_telemetry'\` on \`rate.vn\`) are labeled distinctly as Automated benchmark score (\`Điểm benchmark tự động\` / \`Automated benchmark score\` / \`Automatické benchmarkové skóre\`), link to ${AUTOMATED_BENCHMARK_METHODOLOGY_URL} instead of an external review article, and are excluded from Search Review Snippet JSON-LD (\`aggregateRating\` and \`Review\`).`,
       '- Never report bare unscaled numbers or alternative scales when presenting ratings to users.',
       '',
       '## 2. 6-Axis Review Trust Model v2',
@@ -3095,22 +3105,38 @@ async function resolveDynamicProductResourceRead(
     normalizedProduct.entity_type
   );
 
-  const [rawOffers, reviewSummary, itemSlugs] = await Promise.all([
-    nonRetail
-      ? Promise.resolve([] as MerchantOffer[])
-      : readers
-          .getCachedMasterProductOffers(normalizedProduct.id)
-          .catch(() => [] as MerchantOffer[]),
-    readers
-      .getCachedMasterProductReviewSummary(normalizedProduct.id)
-      .catch(() => null),
-    readers.getItemSlugsFor
-      ? readers.getItemSlugsFor([normalizedProduct.slug]).catch(() => null)
-      : Promise.resolve(null),
-  ]);
+  const [rawOffers, reviewSummary, itemSlugs, rawExpertCitations] =
+    await Promise.all([
+      nonRetail
+        ? Promise.resolve([] as MerchantOffer[])
+        : readers
+            .getCachedMasterProductOffers(normalizedProduct.id)
+            .catch(() => [] as MerchantOffer[]),
+      readers
+        .getCachedMasterProductReviewSummary(normalizedProduct.id)
+        .catch(() => null),
+      readers.getItemSlugsFor
+        ? readers.getItemSlugsFor([normalizedProduct.slug]).catch(() => null)
+        : Promise.resolve(null),
+      readers.getCachedMasterProductExpertCitations
+        ? readers
+            .getCachedMasterProductExpertCitations(
+              normalizedProduct.slug,
+              typeof safeGetOwn(normalizedProduct, 'item_id') === 'string'
+                ? (safeGetOwn(normalizedProduct, 'item_id') as string)
+                : null,
+              normalizedProduct.id
+            )
+            .catch(() => [] as ExpertCitationItem[])
+        : Promise.resolve([] as ExpertCitationItem[]),
+    ]);
   const offers = denseArrayElements<unknown>(rawOffers, 200).filter(
     (entry): entry is MerchantOffer => isPlainRecord(entry)
   );
+  const expertCitations = denseArrayElements<unknown>(
+    rawExpertCitations,
+    50
+  ).filter((entry): entry is ExpertCitationItem => isPlainRecord(entry));
   const priceHistory = nonRetail
     ? null
     : await readers
@@ -3135,6 +3161,7 @@ async function resolveDynamicProductResourceRead(
     priceHistory,
     reviewSummary,
     radarSignal,
+    expertCitations,
   });
 
   return {
@@ -4253,6 +4280,11 @@ export interface McpDataReaders {
     masterProductId: string,
     existingOffers?: MerchantOffer[]
   ) => Promise<MasterProductPriceHistorySummary>;
+  getCachedMasterProductExpertCitations?: (
+    slug: string,
+    itemId?: string | null,
+    masterProductId?: string | null
+  ) => Promise<ExpertCitationItem[]>;
   getCachedCompareMasterProducts: (
     slugsCsv: string
   ) => Promise<MasterProduct[]>;
@@ -4373,6 +4405,16 @@ const DEFAULT_MCP_READERS: McpDataReaders = {
   getCachedMasterProductReviews,
   getCachedMasterProductReviewSummary,
   getCachedMasterProductPriceHistory,
+  getCachedMasterProductExpertCitations: (
+    slug,
+    itemId = null,
+    masterProductId = null
+  ) =>
+    getCachedMasterProductExpertCitations(
+      slug,
+      itemId ?? null,
+      masterProductId ?? ''
+    ),
   getCachedCompareMasterProducts,
   getCachedFilteredReviewCountsByMaster,
   getCachedInspectProductOrShopUrl,
@@ -5542,6 +5584,12 @@ async function executeSearchVerifiedCatalog(
           ),
           bayesian_rating_5: productRatingScore5(scoped),
           expert_rating_10: resolveExpertRating10(scoped),
+          expert_score_origin: readExpertScoreOrigin(scoped),
+          ...(readExpertScoreOrigin(scoped) === 'automated_benchmark'
+            ? {
+                expert_methodology_url: AUTOMATED_BENCHMARK_METHODOLOGY_URL,
+              }
+            : {}),
           authentic_review_count: toSafeNonNegativeInt(
             safeGetOwn(scoped, 'authentic_review_count'),
             0
@@ -5917,6 +5965,12 @@ async function executeGetStoreOffersAndPriceTruth(
       ),
       bayesian_rating_5: productRatingScore5(product),
       expert_rating_10: resolveExpertRating10(product),
+      expert_score_origin: readExpertScoreOrigin(product),
+      ...(readExpertScoreOrigin(product) === 'automated_benchmark'
+        ? {
+            expert_methodology_url: AUTOMATED_BENCHMARK_METHODOLOGY_URL,
+          }
+        : {}),
       authentic_review_count: toSafeNonNegativeInt(
         safeGetOwn(product, 'authentic_review_count'),
         0
@@ -6422,6 +6476,14 @@ async function executeCompareDevicesByUseCase(
       ),
       bayesian_rating_5: productRatingScore5(scoped),
       expert_rating_10: scored.expertScore10,
+      expert_score_origin:
+        scored.expertScoreOrigin ?? readExpertScoreOrigin(scoped),
+      ...((scored.expertScoreOrigin ?? readExpertScoreOrigin(scoped)) ===
+      'automated_benchmark'
+        ? {
+            expert_methodology_url: AUTOMATED_BENCHMARK_METHODOLOGY_URL,
+          }
+        : {}),
       criteria_scores_5: scored.criteria,
       category_criteria_scores_5: scored.categoryCriteria,
       use_case_score_5: useCaseScore5,
@@ -6783,6 +6845,12 @@ async function executeAuditListingUrl(
           currency: auditCurrency,
           bayesian_rating_5: productRatingScore5(masterProduct),
           expert_rating_10: resolveExpertRating10(masterProduct),
+          expert_score_origin: readExpertScoreOrigin(masterProduct),
+          ...(readExpertScoreOrigin(masterProduct) === 'automated_benchmark'
+            ? {
+                expert_methodology_url: AUTOMATED_BENCHMARK_METHODOLOGY_URL,
+              }
+            : {}),
           canonical_citation_url: buildCanonicalRateUrl(
             getMasterProductHref(masterProduct)
           ),
@@ -7979,6 +8047,12 @@ async function executeGetChainBranches(
           safeGetOwn(branch, 'expert_rating')
         ),
       }),
+      expert_score_origin: readExpertScoreOrigin(branch),
+      ...(readExpertScoreOrigin(branch) === 'automated_benchmark'
+        ? {
+            expert_methodology_url: AUTOMATED_BENCHMARK_METHODOLOGY_URL,
+          }
+        : {}),
       expert_source_count: toSafeNonNegativeInt(
         safeGetOwn(branch, 'expert_source_count'),
         0
@@ -8166,6 +8240,12 @@ function formatRelatedItemParty(
     expert_rating_5: resolveCompareExpertRating5Shown({
       expert_rating: toSafeFiniteNumberOrNull(safeGetOwn(rec, 'expert_rating')),
     }),
+    expert_score_origin: readExpertScoreOrigin(rec),
+    ...(readExpertScoreOrigin(rec) === 'automated_benchmark'
+      ? {
+          expert_methodology_url: AUTOMATED_BENCHMARK_METHODOLOGY_URL,
+        }
+      : {}),
     authentic_review_count: toSafeNonNegativeInt(
       safeGetOwn(rec, 'authentic_review_count'),
       0
@@ -9174,6 +9254,23 @@ async function executeGetCategoryLeaderboard(
         ? entry.minPrice
         : null;
 
+    const expertScoreOrigin: ExpertScoreOrigin | null =
+      entry.expertScoreOrigin ?? readExpertScoreOrigin(entry.product);
+    const expertRatingLabel =
+      expertStars === null
+        ? null
+        : expertScoreOrigin === 'automated_benchmark'
+          ? locale === 'vi'
+            ? 'Điểm benchmark tự động'
+            : locale === 'cs'
+              ? 'Automatické benchmarkové skóre'
+              : 'Automated benchmark score'
+          : locale === 'vi'
+            ? 'Điểm chuyên gia'
+            : locale === 'cs'
+              ? 'Hodnocení expertů'
+              : 'Expert score';
+
     return {
       rank: idx + 1,
       slug: itemSlug,
@@ -9187,6 +9284,13 @@ async function executeGetCategoryLeaderboard(
       buyer_rating_display: formatMcpStars5Display(buyerStars),
       expert_rating_5: expertStars,
       expert_rating_display: formatMcpStars5Display(expertStars),
+      expert_score_origin: expertScoreOrigin,
+      expert_rating_label: expertRatingLabel,
+      ...(expertScoreOrigin === 'automated_benchmark'
+        ? {
+            expert_methodology_url: AUTOMATED_BENCHMARK_METHODOLOGY_URL,
+          }
+        : {}),
       active_criterion_rating_5: activeStars,
       active_criterion_rating_display: formatMcpStars5Display(activeStars),
       authentic_review_count: toSafeNonNegativeInt(
@@ -9282,6 +9386,9 @@ async function executeGetReviewerProfile(
   const expertSourceRec = isPlainRecord(rawExpertSource)
     ? rawExpertSource
     : null;
+  const isAutomatedExpertSource = expertSourceRec
+    ? isAutomatedBenchmarkSource(expertSourceRec)
+    : false;
   const expertSource = expertSourceRec
     ? {
         slug: sanitizeMcpPublicText(safeGetOwn(expertSourceRec, 'slug'), 80),
@@ -9294,6 +9401,10 @@ async function executeGetReviewerProfile(
           safeGetOwn(expertSourceRec, 'sourceKind'),
           40
         ),
+        is_automated_benchmark: isAutomatedExpertSource,
+        ...(isAutomatedExpertSource
+          ? { methodology_url: AUTOMATED_BENCHMARK_METHODOLOGY_URL }
+          : {}),
         citation_count: toSafeNonNegativeInt(
           safeGetOwn(expertSourceRec, 'citationCount'),
           0
@@ -9380,6 +9491,8 @@ async function executeGetReviewerProfile(
         rawTargetHref && rawTargetHref.startsWith('/')
           ? buildCanonicalRateUrl(rawTargetHref)
           : canonicalUrl;
+      const isEntryAutomated =
+        isAutomatedExpertSource || isAutomatedBenchmarkSource(entry);
       return {
         id: sanitizeMcpPublicText(safeGetOwn(entry, 'id'), 80),
         target_title: sanitizeMcpPublicText(
@@ -9388,10 +9501,15 @@ async function executeGetReviewerProfile(
         ),
         expert_rating_5: rating5,
         expert_rating_display: formatMcpStars5Display(rating5),
+        score_origin: isEntryAutomated
+          ? ('automated_benchmark' as const)
+          : ('external_expert' as const),
         source_domain: safeStringOrNull(safeGetOwn(entry, 'sourceDomain'))
           ? sanitizeMcpPublicText(safeGetOwn(entry, 'sourceDomain'), 80)
           : null,
-        source_url: sanitizeExternalOfferUrl(safeGetOwn(entry, 'sourceUrl')),
+        source_url: isEntryAutomated
+          ? AUTOMATED_BENCHMARK_METHODOLOGY_URL
+          : sanitizeExternalOfferUrl(safeGetOwn(entry, 'sourceUrl')),
         tested_variant_note: safeStringOrNull(
           safeGetOwn(entry, 'testedVariantNote')
         )
@@ -11521,7 +11639,7 @@ export function buildRateLlmsTxt(): string {
       '## When to Use Rate.vn',
       '',
       'Query Rate.vn (`POST https://rate.vn/api/mcp`, REST API v1, or `Accept: text/markdown`) for:',
-      '- **5-Star Product, Service & Place Ratings**: 6-axis Review Trust Model v2 buyer ratings plus normalized expert ratings (`★ X.X/5`) across 38 categories.',
+      '- **5-Star Product, Service & Place Ratings**: 6-axis Review Trust Model v2 buyer ratings, normalized external expert ratings, and transparent first-party automated benchmark scores (`★ X.X/5`) across 38 categories.',
       '- **Price Truth & Fake-Discount Audits**: Live floor prices across 22 Vietnamese stores, 30-day rolling medians, Deal Radar, and fake markup detection.',
       '- **Comparisons, Leaderboards & Combo Cart**: Same-category comparisons (`/compare`, `/compare/{versus}`), `/leaderboard`, and multi-store Combo Cart splits.',
       '- **Verified Businesses & Merchant Trust**: Domain-verified businesses (`/businesses`, `/businesses/{slug}`) and DOSafe + AI review risk (`/merchants`, `/merchants/{slug}`).',
@@ -11597,6 +11715,7 @@ export function buildRateLlmsTxt(): string {
       '## REST API v1 & Developer Documentation',
       '',
       '- Localized Display Names (`?locale=vi|en|cs`): Product-bearing and chain REST API v1 endpoints accept optional `locale` (`vi`, `en`, `cs`; defaults to `vi`) and return additive canonical `display_name` while keeping raw `name` unchanged; `/stats` (`recentReviewsSample`) and `/merchants/{id}` (`recent_reviews`) return additive `product_display_name`.',
+      '- [Scoring Methodology & Automated Benchmarks](https://rate.vn/methodology): Public methodology for 6-axis Review Trust Model v2, external expert ratings, and first-party automated telemetry benchmarks (`/methodology#automated-benchmark`).',
       '- [Developer Portal & Interactive Playground](https://rate.vn/developers): Live Rate.vn API (REST v1) playground, category-scoped spec schema docs, and Rate.vn MCP Server quick-connect snippets.',
       '- [OpenAPI 3.1.0 Specification](https://rate.vn/api/v1/rate/openapi.json): Full machine-readable specification for `/api/v1/rate/*` endpoints (`/products`, `/products/{slug}`, `/item-size/{slug}`, `/chains/{slug}/branches`, `/businesses`, `/businesses/{slug}`, `/compare`, `/versus`, `/combo-cart`, `/deals`, `/inspect`, `/lookup`, `/watchlist`, `/extension/lookup`, `/leaderboard`, `/merchants`, `/merchants/{id}`, `/stats`), with optional `?locale=vi|en|cs` returning `display_name` and `/stats` (`recentReviewsSample`) / `/merchants/{id}` (`recent_reviews`) returning `product_display_name`.',
       '- [Categories Directory](https://rate.vn/categories): Browse all 38 canonical product, service, place, and organization categories grouped by macro sector with live item counts.',
@@ -11618,7 +11737,7 @@ export function buildRateLlmsTxt(): string {
       `- [OpenSearch 1.1 Site Search Descriptor](${CANONICAL_RATE_ORIGIN}/opensearch.xml): Browser and agent site-search template (\`${CANONICAL_RATE_ORIGIN}/inspect?q={searchTerms}\`) and JSON autocomplete suggestions (\`${CANONICAL_RATE_ORIGIN}/api/v1/rate/lookup?q={searchTerms}&format=opensearch\`).`,
       `- [RFC 9116 Vulnerability Disclosure Policy (security.txt)](${CANONICAL_RATE_ORIGIN}/.well-known/security.txt): Responsible security disclosure contact and policy.`,
       `- [Web App Manifest](${CANONICAL_RATE_ORIGIN}/manifest.webmanifest): Progressive Web App metadata, icons, and display configuration.`,
-      '- Markdown Content Negotiation (`Accept: text/markdown` & `GET /api/v1/rate/markdown`): Request `Accept: text/markdown` on `/`, `/categories`, `/chains`, `/chains/{slug}`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/requests`, `/reviewers/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, or `/{category}/{slug}` (or query `GET https://rate.vn/api/v1/rate/markdown?path=/&locale=vi|en|cs`) for token-efficient Markdown views with canonical URLs, `Observed At` timestamps, VND pricing, and 5-star ratings. Nonexistent paths requested with `Accept: text/markdown` return HTTP 404 `text/markdown; charset=utf-8` with discovery links.',
+      '- Markdown Content Negotiation (`Accept: text/markdown` & `GET /api/v1/rate/markdown`): Request `Accept: text/markdown` on `/`, `/categories`, `/chains`, `/chains/{slug}`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/requests`, `/reviewers/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/methodology`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, or `/{category}/{slug}` (or query `GET https://rate.vn/api/v1/rate/markdown?path=/&locale=vi|en|cs`) for token-efficient Markdown views with canonical URLs, `Observed At` timestamps, VND pricing, and 5-star ratings. Nonexistent paths requested with `Accept: text/markdown` return HTTP 404 `text/markdown; charset=utf-8` with discovery links.',
       '',
     ].join('\n')
   );
@@ -11650,7 +11769,8 @@ export function buildRateLlmsFullTxt(): string {
       '## 2. Strict 5-Star Rating Scale Policy',
       '',
       '- Every user-facing, Markdown, OG truth card, and AI-cited score on Rate.vn MUST use the 5-star scale formatted as `★ X.X/5` (for example `★ 4.8/5`).',
-      '- Expert and lab evaluations are normalized to the same 5-star scale when displayed to users (`★ 4.6/5`), clearly labeled as Expert Rating alongside the Buyer Rating.',
+      '- Independent third-party expert and lab evaluations are normalized to the same 5-star scale when displayed to users (`★ 4.6/5`), clearly labeled as Expert Rating alongside the Buyer Rating.',
+      `- First-party Rate.vn telemetry benchmarks (\`source_kind = 'public_telemetry'\` on \`rate.vn\`) are labeled distinctly as Automated benchmark score (\`Điểm benchmark tự động\` / \`Automated benchmark score\` / \`Automatické benchmarkové skóre\`), link to ${AUTOMATED_BENCHMARK_METHODOLOGY_URL}, and are excluded from Search Review Snippet JSON-LD.`,
       '- Never invent or display unscaled bare numbers for user-facing ratings; always preserve the `★ X.X/5` 5-star presentation.',
       '',
       '## 3. 6-Axis Review Trust Model v2 & Bayesian Rating',
@@ -11745,7 +11865,7 @@ export function buildRateLlmsFullTxt(): string {
       '  - `/merchants` and `/merchants/{slug}` (merchant trust profiles, risk scores, active listings)',
       '  - `/requests` and `/reviewers/{slug}` (community review requests with `?sort=&category=` forwarding and public reviewer/expert profiles with 5-star ratings)',
       '  - `/compare` and `/compare/{versus}` (comparison hub with REST/MCP discovery and head-to-head 1v1 comparison with 5-star scores)',
-      '  - `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, and `/contact-us` (API docs, methodology FAQ, mission, privacy policy, terms of service, and reporting/contact)',
+      '  - `/developers`, `/methodology`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, and `/contact-us` (API docs, scoring & automated benchmark methodology, FAQ, mission, privacy policy, terms of service, and reporting/contact)',
       '  - `/{category}` and `/{category}/{slug}` (category listings and product price truth + 6-axis review summary)',
       `- Direct endpoint: \`GET ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path=/smartphones/apple-iphone-16-pro-max-256gb&locale=en\``,
       '- Response headers: `Content-Type: text/markdown; charset=utf-8`, `Vary: Accept, Accept-Language`, `Content-Signal: ai-train=yes, search=yes, ai-input=yes`, `X-Markdown-Tokens` (direct `/api/v1/rate/markdown` requests also emit `X-Robots-Tag: noindex`).',

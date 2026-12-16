@@ -3,6 +3,7 @@ import React, { useId } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import { CatalogUiIcon } from '@/components/elementary/CatalogUiIcon';
 import ContentText from '@/components/elementary/ContentText';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import StarRating from '@/components/elementary/StarRating';
 import PhoneCollapsible from '@/components/product/PhoneCollapsible';
 import { ProductUiIcon } from '@/components/product/ProductUiIcon';
@@ -22,7 +23,15 @@ import {
 } from '@/lib/client-guards';
 import { contentLang } from '@/lib/content-lang';
 import {
+  AUTOMATED_BENCHMARK_METHODOLOGY_PATH,
+  AUTOMATED_BENCHMARK_METHODOLOGY_URL,
+  extractObjectiveAutomatedBenchmarkCriteria5,
   formatCitationMonthYear,
+  hasSubjectiveAutomatedBenchmarkCriteria,
+  isAutomatedBenchmarkSource,
+  isSubjectiveAutomatedBenchmarkCriterion,
+  readStoredCommunityCriterionScore5,
+  resolveExpertScoreOrigin,
   sanitizeCitationUrl,
   type ExpertCitationItem,
 } from '@/lib/expert-citations';
@@ -427,6 +436,9 @@ export default function JReviewsSsrFacade({
   expertRating,
   expertReviewSummary,
   expertCitations = [],
+  isAutomatedBenchmarkOnly,
+  expertCriteriaScores,
+  communityCriteriaScores,
   authenticReviewCount,
   ignoredReviewCount,
   reviews: initialReviews,
@@ -535,7 +547,10 @@ export default function JReviewsSsrFacade({
   if (Array.isArray(expertCitations) && expertCitations.length > 0) {
     for (const citation of expertCitations) {
       if (!citation || typeof citation !== 'object') continue;
-      const safeUrl = sanitizeCitationUrl(citation.sourceUrl);
+      const isAutomated = isAutomatedBenchmarkSource(citation);
+      const safeUrl = isAutomated
+        ? AUTOMATED_BENCHMARK_METHODOLOGY_URL
+        : sanitizeCitationUrl(citation.sourceUrl);
       if (!safeUrl) continue;
       if (
         !Number.isFinite(citation.normalizedScore10) ||
@@ -550,6 +565,15 @@ export default function JReviewsSsrFacade({
       });
     }
   }
+  const effectiveAutomatedBenchmarkOnly =
+    typeof isAutomatedBenchmarkOnly === 'boolean'
+      ? isAutomatedBenchmarkOnly
+      : resolveExpertScoreOrigin(safeExpertCitations) === 'automated_benchmark';
+  const expertHeadingLabel = t(
+    effectiveAutomatedBenchmarkOnly
+      ? 'automatedBenchmarkScoreTitle'
+      : 'expertLabScoreTitle'
+  );
 
   const v2Enabled = isReviewFormV2Enabled() || Boolean(useReviewFormV2);
   const canWriteReview =
@@ -663,6 +687,17 @@ export default function JReviewsSsrFacade({
     ),
   }));
 
+  const initialReviewsCount = Array.isArray(initialReviews)
+    ? initialReviews.length
+    : 0;
+  const canUseStoredCommunityFallback =
+    Boolean(initialNextCursor) ||
+    (typeof totalReviewCount === 'number' &&
+      Number.isFinite(totalReviewCount) &&
+      totalReviewCount > allReviews.length) ||
+    (initialReviewsCount === 0 &&
+      (safePositiveInt(authenticReviewCount) ?? 0) > 0);
+
   const criteriaAverages = shownCriteriaMeta.map((crit) => {
     let wSum = 0;
     let valSum = 0;
@@ -679,6 +714,20 @@ export default function JReviewsSsrFacade({
         score: (valSum / wSum) as number | null,
       };
     }
+    if (canUseStoredCommunityFallback) {
+      const storedCommunityScore = readStoredCommunityCriterionScore5(
+        communityCriteriaScores,
+        effectiveCategorySlug,
+        crit.key,
+        1
+      );
+      if (storedCommunityScore !== null) {
+        return {
+          ...crit,
+          score: storedCommunityScore as number | null,
+        };
+      }
+    }
     return {
       ...crit,
       score: null as number | null,
@@ -694,14 +743,47 @@ export default function JReviewsSsrFacade({
     counts.expert > 0 ? counts.expert : safeExpertCitations.length;
   const hasExpertData =
     displayRating(computedExpert) != null || safeExpertCitations.length > 0;
+  const showAutomatedSubjectiveCriteria =
+    effectiveAutomatedBenchmarkOnly &&
+    hasSubjectiveAutomatedBenchmarkCriteria(effectiveCategorySlug);
+  const objectiveAutomatedCriteria5 = effectiveAutomatedBenchmarkOnly
+    ? extractObjectiveAutomatedBenchmarkCriteria5(
+        expertCriteriaScores,
+        effectiveCategorySlug,
+        true
+      )
+    : {};
+  const automatedObjectiveCriteriaRows = effectiveAutomatedBenchmarkOnly
+    ? shownCriteriaMeta
+        .filter(
+          (crit) =>
+            !isSubjectiveAutomatedBenchmarkCriterion(
+              effectiveCategorySlug,
+              crit.key
+            ) && Object.hasOwn(objectiveAutomatedCriteria5, crit.key)
+        )
+        .map((crit) => ({
+          ...crit,
+          score: objectiveAutomatedCriteria5[crit.key]!,
+        }))
+    : [];
+  const summaryCriteria = criteriaAverages.filter(
+    (crit) =>
+      crit.score != null ||
+      availablePointCriteria.has(crit.key) ||
+      (showAutomatedSubjectiveCriteria &&
+        (isSubjectiveAutomatedBenchmarkCriterion(
+          effectiveCategorySlug,
+          crit.key
+        ) ||
+          !Object.hasOwn(objectiveAutomatedCriteria5, crit.key)))
+  );
   const hasSummaryData =
     overallStars != null ||
     displayRating(shownUserScore) != null ||
     hasExpertData ||
-    effectiveStarCounts.total > 0;
-  const summaryCriteria = criteriaAverages.filter(
-    (crit) => crit.score != null || availablePointCriteria.has(crit.key)
-  );
+    effectiveStarCounts.total > 0 ||
+    summaryCriteria.length > 0;
   const mostMentionedChips = buildMostMentionedChips({
     productPoints,
     criteriaLabels: shownCriteriaMeta,
@@ -1042,7 +1124,11 @@ export default function JReviewsSsrFacade({
                                   variant="single"
                                   value={crit.score}
                                   size="sm"
-                                  emptyLabel={t('notAvailableShort')}
+                                  emptyLabel={
+                                    showAutomatedSubjectiveCriteria
+                                      ? t('notRatedYet')
+                                      : t('notAvailableShort')
+                                  }
                                 />
                               </span>
                               <span
@@ -1090,7 +1176,7 @@ export default function JReviewsSsrFacade({
                   >
                     <div className="rate-rehub-col-head is-expert">
                       <span className="rate-rehub-col-title">
-                        {t('expertLabScoreTitle')}
+                        {expertHeadingLabel}
                       </span>
                       <StarRating
                         value={computedExpert}
@@ -1116,10 +1202,61 @@ export default function JReviewsSsrFacade({
                         </span>
                       </p>
                     )}
+                    {automatedObjectiveCriteriaRows.length > 0 && (
+                      <div
+                        className="rate-rv-criteria"
+                        data-testid="automated-benchmark-objective-criteria"
+                      >
+                        <div className={`rate-rv-criteria-grid ${styles.cg}`}>
+                          {automatedObjectiveCriteriaRows.map((crit) => {
+                            const pct = Math.min(
+                              100,
+                              Math.round((crit.score / 5) * 100)
+                            );
+                            const critTone =
+                              crit.score >= 4.5
+                                ? ' is-high'
+                                : crit.score >= 3.8
+                                  ? ' is-mid'
+                                  : ' is-low';
+                            return (
+                              <div
+                                key={crit.key}
+                                data-criterion-card={crit.key}
+                                className="rate-rv-crit"
+                              >
+                                <span className="rate-rv-crit-head">
+                                  <span className="rate-rv-crit-label">
+                                    {crit.label}
+                                  </span>
+                                  <StarRating
+                                    variant="single"
+                                    value={crit.score}
+                                    size="sm"
+                                    tone="expert"
+                                    className="rate-stars-expert"
+                                    emptyLabel={t('notRatedYet')}
+                                  />
+                                </span>
+                                <span
+                                  className="rate-rv-bar is-thin rate-rehub-crit-bar"
+                                  aria-hidden="true"
+                                >
+                                  <span
+                                    className={`rate-rv-bar-fill${critTone}`}
+                                    style={{ width: `${pct}%` }}
+                                  />
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                     {safeExpertCitations.length > 0 && (
                       <details className="rate-rv-sources">
                         <summary>
-                          <span>{t('expertLabScoreTitle')}</span>
+                          <span>{expertHeadingLabel}</span>
                           <span data-testid="expert-sources-count-badge">
                             {t('expertSourcesCountBadge', {
                               count: safeExpertCitations.length,
@@ -1134,6 +1271,8 @@ export default function JReviewsSsrFacade({
                             const monthYear = formatCitationMonthYear(
                               citation.publishedAt
                             );
+                            const isCitationAutomated =
+                              isAutomatedBenchmarkSource(citation);
                             return (
                               <li
                                 key={citation.id}
@@ -1143,6 +1282,12 @@ export default function JReviewsSsrFacade({
                                 <span className="truncate font-semibold">
                                   {citation.sourceName}
                                 </span>
+                                {!effectiveAutomatedBenchmarkOnly &&
+                                  isCitationAutomated && (
+                                    <span className="text-[11px] font-medium text-fg-secondary">
+                                      ({t('automatedBenchmarkBadge')})
+                                    </span>
+                                  )}
                                 {monthYear && (
                                   <span className="text-fg-secondary">
                                     {monthYear}
@@ -1156,17 +1301,29 @@ export default function JReviewsSsrFacade({
                                   tone="expert"
                                   className="rate-stars-expert"
                                 />
-                                <a
-                                  data-slot="link"
-                                  href={citation.sourceUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  aria-label={`${t('expertSourceLinkLabel')} - ${citation.sourceName}`}
-                                  className="font-medium text-ink-primary no-underline hover:underline"
-                                >
-                                  {t('expertSourceLinkLabel')}
-                                  <span aria-hidden="true"> ↗</span>
-                                </a>
+                                {isCitationAutomated ? (
+                                  <IntentLink
+                                    href={AUTOMATED_BENCHMARK_METHODOLOGY_PATH}
+                                    aria-label={`${t('automatedBenchmarkMethodologyLinkLabel')} - ${citation.sourceName}`}
+                                    className="font-medium text-ink-primary no-underline hover:underline"
+                                  >
+                                    {t(
+                                      'automatedBenchmarkMethodologyLinkLabel'
+                                    )}
+                                  </IntentLink>
+                                ) : (
+                                  <a
+                                    data-slot="link"
+                                    href={citation.sourceUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    aria-label={`${t('expertSourceLinkLabel')} - ${citation.sourceName}`}
+                                    className="font-medium text-ink-primary no-underline hover:underline"
+                                  >
+                                    {t('expertSourceLinkLabel')}
+                                    <span aria-hidden="true"> ↗</span>
+                                  </a>
+                                )}
                               </li>
                             );
                           })}
@@ -1216,9 +1373,17 @@ export default function JReviewsSsrFacade({
             </div>
             <p
               className="rate-rv-blend"
-              title={t(blendNoteKey(dualScore.blendMode))}
+              title={t(
+                blendNoteKey(dualScore.blendMode, {
+                  isAutomatedBenchmark: effectiveAutomatedBenchmarkOnly,
+                })
+              )}
             >
-              {t(blendNoteKey(dualScore.blendMode))}
+              {t(
+                blendNoteKey(dualScore.blendMode, {
+                  isAutomatedBenchmark: effectiveAutomatedBenchmarkOnly,
+                })
+              )}
             </p>
           </div>
         </section>

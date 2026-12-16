@@ -8,6 +8,7 @@ import {
   buildLeaderboardHubPreviews,
   filteredCountsForRows,
   getLeaderboardCategoryProducts,
+  getLeaderboardCategoryViewCounts,
   getLeaderboardFilteredCounts,
   parseLeaderboardCategory,
 } from '../leaderboard-rows';
@@ -915,5 +916,112 @@ test('buildLeaderboardHubPreviews omits empty/null optional fields and default/s
   assert.ok(
     slimBytes < legacyBytes * 0.78,
     `Expected >= 22% Flight JSON payload reduction across 190 hub items (slim=${slimBytes}B, legacy=${legacyBytes}B)`
+  );
+});
+
+test('getLeaderboardCategoryViewCounts reads total_views bigint strings and numbers from get_most_viewed_categories and orders hub previews by views', async () => {
+  let capturedArgs: Record<string, unknown> | null = null;
+  const counts = await getLeaderboardCategoryViewCounts({
+    days: 30,
+    limit: 50,
+    client: {
+      rpc: async (fn, args) => {
+        assert.equal(fn, 'get_most_viewed_categories');
+        capturedArgs = args;
+        return {
+          data: (() => {
+            const rows: Array<Record<string, unknown>> = [];
+            rows[0] = { category_slug: 'laptops', total_views: '4820' };
+            rows[2] = { category_slug: 'smartphones', total_views: 1950 };
+            rows[3] = { category_slug: 'earbuds', view_count: 310 };
+            rows[4] = { category_slug: 'tablets', views: '85' };
+            rows[5] = { category_slug: 'cafes', total_views: 0 };
+            rows[6] = { category_slug: 'hotels', total_views: true };
+            rows[7] = { category_slug: 'unknown-category', total_views: 9999 };
+            rows[8] = { category_slug: '__proto__', total_views: 9999 };
+            rows[9] = {
+              category_slug: 'smartwatches',
+              total_views: BigInt(640),
+            };
+            rows[10] = {
+              category_slug: 'restaurants',
+              total_views: BigInt(0),
+            };
+            rows[11] = {
+              category_slug: 'banks',
+              total_views: BigInt(-5),
+            };
+            rows[12] = {
+              category_slug: 'monitors',
+              total_views: BigInt(Number.MAX_SAFE_INTEGER) + BigInt(100),
+            };
+            return rows;
+          })(),
+          error: null,
+        };
+      },
+    },
+  });
+
+  assert.deepEqual(capturedArgs, { p_days: 30, p_limit: 50 });
+  assert.deepEqual(counts, {
+    laptops: 4820,
+    smartphones: 1950,
+    smartwatches: 640,
+    earbuds: 310,
+    tablets: 85,
+    monitors: Number.MAX_SAFE_INTEGER,
+  });
+
+  // Verify fail-open fallback on RPC error.
+  const failedCounts = await getLeaderboardCategoryViewCounts({
+    client: {
+      rpc: async () => ({
+        data: null,
+        error: { message: 'rpc failed' },
+      }),
+    },
+  });
+  assert.deepEqual(failedCounts, {});
+
+  // Verify buildLeaderboardHubPreviews sorts higher viewCount categories ahead of higher review activity.
+  const makeRow = (id: string, slug: string, reviews: number): MasterProduct =>
+    ({
+      id,
+      slug,
+      name: `Model ${slug}`,
+      brand: 'Acme',
+      entity_type: 'product',
+      images: [],
+      thumbnail: '',
+      min_price: 10_000_000,
+      rating_score: 4.5,
+      user_rating_weighted: 4.5,
+      average_rating: 4.5,
+      authentic_review_count: reviews,
+      total_reviews: reviews,
+      expert_rating: null,
+      metadata: {},
+    }) as unknown as MasterProduct;
+
+  // Index 0 = smartphones, Index 1 = tablets, Index 2 = laptops
+  const previews = buildLeaderboardHubPreviews(
+    [
+      [makeRow('00000000-0000-4000-8000-000000000001', 'phone-1', 500)],
+      [makeRow('00000000-0000-4000-8000-000000000002', 'tablet-1', 50)],
+      [makeRow('00000000-0000-4000-8000-000000000003', 'laptop-1', 10)],
+    ],
+    'vi',
+    {},
+    counts
+  );
+
+  assert.deepEqual(
+    previews.map((p) => ({ slug: p.slug, viewCount: p.viewCount })),
+    [
+      { slug: 'laptops', viewCount: 4820 },
+      { slug: 'smartphones', viewCount: 1950 },
+      { slug: 'tablets', viewCount: 85 },
+    ]
   );
 });

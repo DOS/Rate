@@ -13,6 +13,13 @@ import { sanitizeCurrencyPriceValue } from './locale-format';
 import type { ItemCatalogRow } from './item-directory';
 import { canonicalVersusOrder } from './item-compare';
 import { displayedScore5, roundScore } from './rating-display';
+import {
+  filterExpertCriteriaScoresForOrigin,
+  isRecordAutomatedBenchmarkOnly,
+  isSubjectiveAutomatedBenchmarkCriterion,
+  readExpertScoreOrigin,
+  type ExpertScoreOrigin,
+} from './expert-citations';
 import type { CanonicalCategorySlug, MasterProduct } from './rate-api';
 import type { ProductSpecifications } from '@repo/shared-data';
 import {
@@ -87,6 +94,7 @@ export interface ScoredLeaderboardItem {
   /** The one rating (D3): the stored `rating_score`, unrounded. */
   userScore5: number;
   expertScore10: number | null;
+  expertScoreOrigin?: ExpertScoreOrigin | null;
   /** The composite: it only breaks ties between equal ratings (D3). */
   combinedScore5: number;
   activeScore5: number;
@@ -719,7 +727,8 @@ function readCriterionScoreFromStores(
   community: unknown,
   expert: unknown,
   keys: readonly string[],
-  minWriters: number
+  minWriters: number,
+  expertScale10Only = false
 ): number | null {
   if (isPlainRecord(community)) {
     for (const k of keys) {
@@ -736,7 +745,7 @@ function readCriterionScoreFromStores(
     for (const k of keys) {
       const v = toSafePositiveNumber(ownEntry(expert, k));
       if (v > 0 && v <= 10) {
-        return clampScore5(v > 5 ? v / 2 : v);
+        return clampScore5(expertScale10Only ? v / 2 : v > 5 ? v / 2 : v);
       }
     }
   }
@@ -763,9 +772,6 @@ export function computeCategoryCriteriaScores(
   const community = safeItem
     ? ownEntry(safeItem, 'criteria_scores')
     : undefined;
-  const expert = safeItem
-    ? ownEntry(safeItem, 'expert_criteria_scores')
-    : undefined;
   const rawOverride =
     typeof categorySlugOverride === 'string' &&
     !HAS_LONE_SURROGATE_RE.test(categorySlugOverride)
@@ -778,6 +784,14 @@ export function computeCategoryCriteriaScores(
     rawOverride && !UNSAFE_OBJECT_KEYS.has(rawOverride)
       ? rawOverride
       : getMasterProductCategorySlug(toSafeProductSnapshot(safeItem));
+  const isAutomatedOnly = isRecordAutomatedBenchmarkOnly(safeItem);
+  const expert = safeItem
+    ? filterExpertCriteriaScoresForOrigin(
+        ownEntry(safeItem, 'expert_criteria_scores'),
+        categorySlug,
+        isAutomatedOnly
+      )
+    : undefined;
 
   const out: CategoryCriteriaBreakdown = {};
   const criteriaList = getRatingCriteria(categorySlug);
@@ -787,10 +801,21 @@ export function computeCategoryCriteriaScores(
       criterion.key,
       ...categoryCriterionAliases(categorySlug, criterion.key),
     ];
+    const effectiveExpert =
+      isAutomatedOnly &&
+      isSubjectiveAutomatedBenchmarkCriterion(categorySlug, criterion.key)
+        ? undefined
+        : expert;
     setOwnProperty(
       out,
       criterion.key,
-      readCriterionScoreFromStores(community, expert, keys, effectiveMinWriters)
+      readCriterionScoreFromStores(
+        community,
+        effectiveExpert,
+        keys,
+        effectiveMinWriters,
+        isAutomatedOnly
+      )
     );
   }
   return out;
@@ -801,15 +826,29 @@ function readJReviewsCriterion(
   community: unknown,
   expert: unknown,
   criterion: LeaderboardScoreCriterion,
-  effectiveMinWriters: number
+  effectiveMinWriters: number,
+  expertScale10Only = false
 ): number | null {
   if (!applies.has(criterion)) return null;
   return readCriterionScoreFromStores(
     community,
     expert,
     CRITERION_SCORE_KEYS[criterion],
-    effectiveMinWriters
+    effectiveMinWriters,
+    expertScale10Only
   );
+}
+
+function selectJReviewsExpertCriteriaStore(
+  expert: unknown,
+  isAutomatedOnly: boolean,
+  categorySlug: string,
+  criterion: LeaderboardScoreCriterion
+): unknown {
+  return isAutomatedOnly &&
+    isSubjectiveAutomatedBenchmarkCriterion(categorySlug, criterion)
+    ? undefined
+    : expert;
 }
 
 /**
@@ -836,50 +875,86 @@ export function computeJReviewsCriteriaScores(
   const community = safeItem
     ? ownEntry(safeItem, 'criteria_scores')
     : undefined;
+  const categorySlug = getMasterProductCategorySlug(
+    toSafeProductSnapshot(safeItem)
+  );
+  const isAutomatedOnly = isRecordAutomatedBenchmarkOnly(safeItem);
   const expert = safeItem
-    ? ownEntry(safeItem, 'expert_criteria_scores')
+    ? filterExpertCriteriaScoresForOrigin(
+        ownEntry(safeItem, 'expert_criteria_scores'),
+        categorySlug,
+        isAutomatedOnly
+      )
     : undefined;
   const applies = new Set<LeaderboardScoreCriterion>(
-    leaderboardCriteriaForCategory(
-      getMasterProductCategorySlug(toSafeProductSnapshot(safeItem))
-    )
+    leaderboardCriteriaForCategory(categorySlug)
   );
 
   return {
     screen: readJReviewsCriterion(
       applies,
       community,
-      expert,
+      selectJReviewsExpertCriteriaStore(
+        expert,
+        isAutomatedOnly,
+        categorySlug,
+        'screen'
+      ),
       'screen',
-      effectiveMinWriters
+      effectiveMinWriters,
+      isAutomatedOnly
     ),
     performance: readJReviewsCriterion(
       applies,
       community,
-      expert,
+      selectJReviewsExpertCriteriaStore(
+        expert,
+        isAutomatedOnly,
+        categorySlug,
+        'performance'
+      ),
       'performance',
-      effectiveMinWriters
+      effectiveMinWriters,
+      isAutomatedOnly
     ),
     camera: readJReviewsCriterion(
       applies,
       community,
-      expert,
+      selectJReviewsExpertCriteriaStore(
+        expert,
+        isAutomatedOnly,
+        categorySlug,
+        'camera'
+      ),
       'camera',
-      effectiveMinWriters
+      effectiveMinWriters,
+      isAutomatedOnly
     ),
     battery: readJReviewsCriterion(
       applies,
       community,
-      expert,
+      selectJReviewsExpertCriteriaStore(
+        expert,
+        isAutomatedOnly,
+        categorySlug,
+        'battery'
+      ),
       'battery',
-      effectiveMinWriters
+      effectiveMinWriters,
+      isAutomatedOnly
     ),
     value: readJReviewsCriterion(
       applies,
       community,
-      expert,
+      selectJReviewsExpertCriteriaStore(
+        expert,
+        isAutomatedOnly,
+        categorySlug,
+        'value'
+      ),
       'value',
-      effectiveMinWriters
+      effectiveMinWriters,
+      isAutomatedOnly
     ),
   };
 }
@@ -1035,6 +1110,8 @@ export function scoreMasterProductForLeaderboard(
     expertScore10 != null
       ? normalizeZero(roundScore(expertScore10 / 2, 2))
       : null;
+  const expertScoreOrigin: ExpertScoreOrigin | null =
+    expertScore10 != null ? readExpertScoreOrigin(safeItem) : null;
 
   // Only real criterion scores join the composite; a product without them
   // ranks on its user and expert scores alone (DOS/Rate#1143). Ranking reads
@@ -1154,6 +1231,7 @@ export function scoreMasterProductForLeaderboard(
     thumbnail,
     userScore5,
     expertScore10,
+    ...(expertScoreOrigin ? { expertScoreOrigin } : {}),
     combinedScore5: normalizeZero(combinedScore5),
     activeScore5: normalizeZero(activeScore5),
     activeScore10: normalizeZero(

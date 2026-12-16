@@ -36,6 +36,7 @@ import {
   resolveCategoryRepresentativeThumbnail,
   resolveRecentReviewProductTitle,
 } from '@/lib/rate-api';
+import { isRecordAutomatedBenchmarkOnly } from '@/lib/expert-citations';
 import {
   buildPopular1v1BattlesForCategory,
   rankMasterProductsForLeaderboard,
@@ -1740,6 +1741,9 @@ export default async function Home({
                           item.authentic_review_count || item.total_reviews || 0
                         )}
                         expertScore={expertScore}
+                        isAutomatedBenchmark={isRecordAutomatedBenchmarkOnly(
+                          item
+                        )}
                         radarSignal={getRadarSignal(radarIndex, item.slug)}
                         minPrice={cardPricing.minPrice}
                         maxPrice={cardPricing.maxPrice}

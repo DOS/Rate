@@ -13,6 +13,7 @@ import {
   ItemModelUnavailableError,
   type RateItemVariant,
 } from '@/lib/rate-api';
+import { isRecordAutomatedBenchmarkOnly } from '@/lib/expert-citations';
 import { freshItemGroupStats } from '@/lib/item-page';
 import { isValidOgSlug, parseOgVersusPair } from '@/lib/seo';
 import {
@@ -557,6 +558,7 @@ export async function defaultResolveProductTruthCard(
         ? normalizeZero(userScore5)
         : userScore5,
     expertScore10,
+    isAutomatedBenchmark: isRecordAutomatedBenchmarkOnly(product),
     authenticReviews,
     filteredReviews,
     radarKind: isNonRetail ? 'verified' : radarKind,
@@ -728,6 +730,7 @@ export async function defaultResolveVersusTruthCard(
       criterionWins: winsA,
       authenticReviews: resolveMasterAuthenticReviewsCount(prodA),
       expertScore10: resolveCompareExpertRating10(prodA),
+      isAutomatedBenchmark: isRecordAutomatedBenchmarkOnly(prodA),
     },
     itemB: {
       slug: sanitizeLoneSurrogates(prodB.slug),
@@ -760,6 +763,7 @@ export async function defaultResolveVersusTruthCard(
       criterionWins: winsB,
       authenticReviews: resolveMasterAuthenticReviewsCount(prodB),
       expertScore10: resolveCompareExpertRating10(prodB),
+      isAutomatedBenchmark: isRecordAutomatedBenchmarkOnly(prodB),
     },
     winnerSide: overall.tie ? 'tie' : overall.winnerSide,
     scoreDelta:

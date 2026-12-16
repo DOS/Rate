@@ -25,6 +25,10 @@ import {
 } from '@/lib/locale-format';
 import type { CanonicalCategorySlug } from '@/lib/rate-domain-core';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
+import {
+  isRecordAutomatedBenchmarkOnly,
+  type ExpertScoreOrigin,
+} from '@/lib/expert-citations';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import ProductImage from '@/components/elementary/ProductImage';
 import StarRating from '@/components/elementary/StarRating';
@@ -121,6 +125,7 @@ export type PublicBusinessListingWithMeta = PublicBusinessListing & {
   readonly currency?: string | null;
   readonly price_unit?: string | null;
   readonly expert_score_10?: number | null;
+  readonly expert_score_origin?: ExpertScoreOrigin | null;
 };
 
 export interface BusinessListingPriceInfo {
@@ -1863,6 +1868,9 @@ export default function BusinessListingsExplorer({
                                   score10={listing.expert_score_10}
                                   size="sm"
                                   showEmptyStars
+                                  isAutomatedBenchmark={isRecordAutomatedBenchmarkOnly(
+                                    listing
+                                  )}
                                 />
                               )}
                             </div>

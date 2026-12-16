@@ -37,6 +37,7 @@ const PAGES = [
   '/developers',
   '/rewards',
   '/about-us',
+  '/methodology',
   '/faq',
   '/privacy-policy',
   '/terms',

@@ -623,6 +623,9 @@ export default function LeaderboardHubSsrFacade({
                               size="sm"
                               variant="single"
                               compactLabel
+                              isAutomatedBenchmark={
+                                item.expertScoreOrigin === 'automated_benchmark'
+                              }
                             />
                           )}
                         </div>

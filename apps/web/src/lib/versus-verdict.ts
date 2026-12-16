@@ -1,3 +1,4 @@
+import { isRecordAutomatedBenchmarkOnly } from './expert-citations';
 import { toFormatLocale, type FormatLocale } from './locale-format';
 import {
   displayedScore5,
@@ -89,7 +90,20 @@ function sanitizeLocale(locale: unknown): string | null | undefined {
   return locale;
 }
 
-function expertSuffixLabelFor(locale: FormatLocale): string {
+function expertSuffixLabelFor(
+  locale: FormatLocale,
+  isAutomatedBenchmark = false
+): string {
+  if (isAutomatedBenchmark) {
+    switch (locale) {
+      case 'en':
+        return 'Automated benchmark score';
+      case 'cs':
+        return 'Automatické benchmarkové skóre';
+      default:
+        return 'Điểm benchmark tự động';
+    }
+  }
   switch (locale) {
     case 'en':
       return 'Expert';
@@ -118,6 +132,7 @@ export interface VersusVerdictInput {
   score: number;
   winnerName: string;
   winnerExpertScore10?: number | null;
+  winnerIsAutomatedBenchmark?: boolean;
   /** The weights' name, or null for the default weights. */
   weightsLabel: string | null;
 }
@@ -181,6 +196,8 @@ export function versusVerdictCopy(
   const winnerExpertScore10 = sanitizeFiniteNumber(
     safeOwnProp(input, 'winnerExpertScore10')
   );
+  const winnerIsAutomatedBenchmark =
+    safeOwnProp(input, 'winnerIsAutomatedBenchmark') === true;
   const expertStars =
     winnerExpertScore10 !== null
       ? formatExpertStarsText(winnerExpertScore10, safeLocale)
@@ -192,7 +209,7 @@ export function versusVerdictCopy(
       score,
       expertSuffix:
         expertStars != null
-          ? ` (${expertSuffixLabelFor(toFormatLocale(safeLocale))} ${expertStars})`
+          ? ` (${expertSuffixLabelFor(toFormatLocale(safeLocale), winnerIsAutomatedBenchmark)} ${expertStars})`
           : '',
     },
     weightsLabel,
@@ -216,7 +233,13 @@ export function versusVerdictFor(
     tie: boolean;
     finalA: number;
     finalB: number;
-    winner: { slug: string; name: string; expertScore10?: number | null };
+    winner: {
+      slug: string;
+      name: string;
+      expertScore10?: number | null;
+      expertScoreOrigin?: string | null;
+      product?: unknown;
+    };
   },
   slugA: string,
   persona: string,
@@ -244,6 +267,10 @@ export function versusVerdictFor(
   const winnerExpertScore10 = sanitizeFiniteNumber(
     safeOwnProp(winner, 'expertScore10')
   );
+  const winnerIsAutomatedBenchmark =
+    safeOwnProp(winner, 'expertScoreOrigin') === 'automated_benchmark' ||
+    isRecordAutomatedBenchmarkOnly(winner) ||
+    isRecordAutomatedBenchmarkOnly(safeOwnProp(winner, 'product'));
   const safeSlugA = sanitizeText(slugA);
 
   return versusVerdictCopy(
@@ -252,6 +279,7 @@ export function versusVerdictFor(
       score: tie || winnerSlug === safeSlugA ? finalA : finalB,
       winnerName,
       winnerExpertScore10,
+      winnerIsAutomatedBenchmark,
       weightsLabel,
     },
     safeLocale

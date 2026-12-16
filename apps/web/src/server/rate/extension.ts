@@ -24,6 +24,7 @@ import {
   getMerchantsList,
   getRateClient,
   getCategorySlugMap,
+  attachMasterProductsExpertScoreOrigins,
   normalizeMasterProductRow,
   parseEcommerceUrlOrQuery,
   RateDataUnavailableError,
@@ -701,6 +702,14 @@ function normalizeMasterProductRecord(raw: unknown): MasterProduct | null {
     'expert_rating',
     readFiniteNumberOrNull(ownProp(raw, 'expert_rating'))
   );
+  const rawExpertOrigin = ownProp(raw, 'expert_score_origin');
+  if (
+    rawExpertOrigin === 'external_expert' ||
+    rawExpertOrigin === 'automated_benchmark' ||
+    rawExpertOrigin === 'mixed'
+  ) {
+    setOwnProperty(out, 'expert_score_origin', rawExpertOrigin);
+  }
   setOwnProperty(out, 'item_id', rawItemId ?? undefined);
   setOwnProperty(out, 'images', rawImages);
   setOwnProperty(
@@ -2954,13 +2963,18 @@ export async function lookupExtensionProduct(
           ? ownProp(safeMasterRes, 'data')
           : undefined;
         if (isPlainRecord(masterRow)) {
-          matchedMaster = normalizeMasterProductRecord(
-            normalizeMasterProductRow(
-              masterRow as unknown as MasterProduct,
-              null,
-              await getCategorySlugMapFn()
-            )
+          const normalizedRow = normalizeMasterProductRow(
+            masterRow as unknown as MasterProduct,
+            null,
+            await getCategorySlugMapFn()
           );
+          const enrichedRow =
+            getRateClientFn === getRateClient
+              ? ((
+                  await attachMasterProductsExpertScoreOrigins([normalizedRow])
+                )[0] ?? normalizedRow)
+              : normalizedRow;
+          matchedMaster = normalizeMasterProductRecord(enrichedRow);
           if (matchedMaster) {
             matchStatus = 'exact_listing';
           } else {

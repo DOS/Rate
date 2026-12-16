@@ -3,6 +3,15 @@ import { formatPercent, formatPlainNumber } from './locale-format';
 export type ExpertSourceKind =
   'lab_benchmark' | 'editorial_publication' | 'public_telemetry';
 
+export type ExpertScoreOrigin =
+  'external_expert' | 'automated_benchmark' | 'mixed';
+
+export const AUTOMATED_BENCHMARK_METHODOLOGY_PATH =
+  '/methodology#automated-benchmark' as const;
+
+export const AUTOMATED_BENCHMARK_METHODOLOGY_URL =
+  'https://rate.vn/methodology#automated-benchmark' as const;
+
 export interface ExpertCitationItem {
   id: string;
   sourceSlug: string;
@@ -24,6 +33,7 @@ export interface ApiExpertCitation {
   source_name: string;
   source_domain: string;
   source_kind: ExpertSourceKind;
+  is_automated_benchmark: boolean;
   source_url: string;
   raw_score: number;
   raw_scale_max: number;
@@ -42,6 +52,13 @@ export const EXPERT_CITATION_PUBLIC_SELECT =
   'id, item_id, master_product_id, source_id, source_url, raw_score, raw_scale_max, normalized_score_5, tested_variant_note, published_at, status, expert_sources!inner(id, slug, name, domain, source_kind, is_active)';
 
 /**
+ * Minimal column projection for batch provenance checks across catalog cards,
+ * leaderboards, comparisons, branches, relations, and MCP responses.
+ */
+export const EXPERT_CITATION_ORIGIN_SELECT =
+  'id, item_id, master_product_id, status, expert_sources!inner(domain, source_kind, is_active)';
+
+/**
  * PostgreSQL and PostgREST error codes indicating the expert citation tables,
  * columns, or foreign-key relationship have not been migrated yet.
  */
@@ -52,6 +69,12 @@ const VALID_SOURCE_KINDS: ReadonlySet<ExpertSourceKind> = new Set([
   'lab_benchmark',
   'editorial_publication',
   'public_telemetry',
+]);
+
+const VALID_SCORE_ORIGINS: ReadonlySet<ExpertScoreOrigin> = new Set([
+  'external_expert',
+  'automated_benchmark',
+  'mixed',
 ]);
 
 const UNSAFE_KEYS: ReadonlySet<string> = new Set([
@@ -232,6 +255,145 @@ function ownFiniteNumber(obj: unknown, key: string, fallback: number): number {
     : fallback;
 }
 
+function normalizeSourceDomain(raw: unknown): string {
+  return cleanText(raw, 253)
+    .toLowerCase()
+    .replace(/\.+$/, '')
+    .replace(/^www\./, '');
+}
+
+/**
+ * True when a citation or `rate.expert_sources` record belongs to one of Rate's
+ * first-party automated benchmarks (`source_kind = 'public_telemetry'` on
+ * `rate.vn`). External telemetry such as `vnnic-ispeed` (`speedtest.vn`),
+ * independent labs (`rtings.com`, `dxomark.com`), and editorial publications
+ * (`gsmarena.com`, `techradar.com`) return `false`.
+ */
+export function isAutomatedBenchmarkSource(input: unknown): boolean {
+  if (!isPlainRecord(input)) return false;
+  const embedded =
+    ownProp(input, 'expert_sources') !== undefined
+      ? extractEmbeddedSource(input)
+      : null;
+  const target = embedded ?? input;
+  const rawKind =
+    ownProp(target, 'sourceKind') ?? ownProp(target, 'source_kind');
+  const rawDomain =
+    ownProp(target, 'domain') ??
+    ownProp(target, 'sourceDomain') ??
+    ownProp(target, 'source_domain');
+  const kind = cleanText(rawKind, 64).toLowerCase();
+  if (kind !== 'public_telemetry') return false;
+  const domain = normalizeSourceDomain(rawDomain);
+  return domain === 'rate.vn';
+}
+
+/**
+ * Classifies an item's citation list as `'external_expert'`,
+ * `'automated_benchmark'`, `'mixed'`, or `null` when no valid active published
+ * citations are present.
+ */
+export function resolveExpertScoreOrigin(
+  citations: unknown
+): ExpertScoreOrigin | null {
+  const rows = readOwnArrayItems(citations, 2000);
+  if (rows.length === 0) return null;
+
+  let hasAutomated = false;
+  let hasExternal = false;
+
+  for (let i = 0; i < rows.length; i += 1) {
+    const raw = rows[i];
+    if (!isPlainRecord(raw)) continue;
+
+    const rawStatus = ownProp(raw, 'status');
+    if (rawStatus !== undefined && rawStatus !== 'published') continue;
+
+    const hasEmbedded = ownProp(raw, 'expert_sources') !== undefined;
+    const source = hasEmbedded ? extractEmbeddedSource(raw) : raw;
+    if (!source) continue;
+
+    if (hasEmbedded && ownProp(source, 'is_active') !== true) continue;
+    if (!hasEmbedded) {
+      const explicitActive = ownProp(source, 'is_active');
+      if (explicitActive === false) continue;
+    }
+
+    const kind = cleanText(
+      ownProp(source, 'sourceKind') ?? ownProp(source, 'source_kind'),
+      64
+    ).toLowerCase() as ExpertSourceKind;
+    const domain = normalizeSourceDomain(
+      ownProp(source, 'domain') ??
+        ownProp(source, 'sourceDomain') ??
+        ownProp(source, 'source_domain')
+    );
+    if (!VALID_SOURCE_KINDS.has(kind) || !domain) continue;
+
+    if (kind === 'public_telemetry' && domain === 'rate.vn') {
+      hasAutomated = true;
+    } else {
+      hasExternal = true;
+    }
+    if (hasAutomated && hasExternal) return 'mixed';
+  }
+
+  if (hasAutomated && hasExternal) return 'mixed';
+  if (hasAutomated) return 'automated_benchmark';
+  if (hasExternal) return 'external_expert';
+  return null;
+}
+
+export function isAutomatedBenchmarkOnlyOrigin(origin: unknown): boolean {
+  return origin === 'automated_benchmark';
+}
+
+export function readExpertScoreOrigin(
+  record: unknown
+): ExpertScoreOrigin | null {
+  if (!isPlainRecord(record)) return null;
+  const candidate =
+    ownProp(record, 'expert_score_origin') ??
+    ownProp(record, 'expertScoreOrigin');
+  return typeof candidate === 'string' &&
+    VALID_SCORE_ORIGINS.has(candidate as ExpertScoreOrigin)
+    ? (candidate as ExpertScoreOrigin)
+    : null;
+}
+
+export function isRecordAutomatedBenchmarkOnly(record: unknown): boolean {
+  return readExpertScoreOrigin(record) === 'automated_benchmark';
+}
+
+export function mergeExpertScoreOrigins(
+  first: ExpertScoreOrigin | null | undefined,
+  second: ExpertScoreOrigin | null | undefined
+): ExpertScoreOrigin | null {
+  const validFirst =
+    typeof first === 'string' && VALID_SCORE_ORIGINS.has(first) ? first : null;
+  const validSecond =
+    typeof second === 'string' && VALID_SCORE_ORIGINS.has(second)
+      ? second
+      : null;
+  if (!validFirst) return validSecond;
+  if (!validSecond) return validFirst;
+  return validFirst === validSecond ? validFirst : 'mixed';
+}
+
+export function filterExternalExpertCitations<T>(
+  citations: readonly T[] | null | undefined
+): T[] {
+  const safeRows = readOwnArrayItems(citations);
+  const out: T[] = [];
+  for (let i = 0; i < safeRows.length; i += 1) {
+    const entry = safeRows[i];
+    if (!isPlainRecord(entry)) continue;
+    if (isAutomatedBenchmarkSource(entry)) continue;
+    appendItem(out, entry as T);
+  }
+  return out;
+}
+
 export function isExpertCitationsMissingSchemaError(
   error: { code?: unknown } | null | undefined
 ): boolean {
@@ -263,8 +425,11 @@ export function sanitizeCitationUrl(raw: unknown): string | null {
   if (!trimmed || trimmed.length > 2048 || CONTROL_CHAR_REGEX.test(trimmed)) {
     return null;
   }
+  const candidate = /^\/(?:(?:vi|en|cs)\/)?methodology(?:#|$)/i.test(trimmed)
+    ? `https://rate.vn${trimmed}`
+    : trimmed;
   try {
-    const parsed = new URL(trimmed);
+    const parsed = new URL(candidate);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
       return null;
     }
@@ -395,7 +560,18 @@ export function normalizeExpertCitationRows(
       continue;
     }
 
-    const sourceUrl = sanitizeCitationUrl(ownProp(raw, 'source_url'));
+    const rawSourceUrl = ownProp(raw, 'source_url');
+    const isAutomatedBenchmark = isAutomatedBenchmarkSource({
+      sourceKind: rawKind,
+      domain: sourceDomain,
+      slug: sourceSlug,
+      sourceName,
+      sourceUrl: rawSourceUrl,
+    });
+    const sanitizedUrl = sanitizeCitationUrl(rawSourceUrl);
+    const sourceUrl = isAutomatedBenchmark
+      ? AUTOMATED_BENCHMARK_METHODOLOGY_URL
+      : sanitizedUrl;
     if (!sourceUrl) continue;
 
     const rawScore = parsePositiveFiniteNumber(ownProp(raw, 'raw_score'));
@@ -475,13 +651,30 @@ export function toApiExpertCitation(
   const testedVariantNote =
     typeof rawNote === 'string' ? cleanText(rawNote) || null : null;
 
+  const sourceSlug = cleanText(ownProp(citation, 'sourceSlug'));
+  const sourceName = cleanText(ownProp(citation, 'sourceName'));
+  const sourceDomain = cleanText(ownProp(citation, 'sourceDomain'));
+  const rawSourceUrl = ownProp(citation, 'sourceUrl');
+  const isAutomatedBenchmark = isAutomatedBenchmarkSource({
+    sourceKind,
+    domain: sourceDomain,
+    slug: sourceSlug,
+    sourceName,
+    sourceUrl: rawSourceUrl,
+  });
+  const sanitizedUrl = sanitizeCitationUrl(rawSourceUrl);
+  const sourceUrl = isAutomatedBenchmark
+    ? AUTOMATED_BENCHMARK_METHODOLOGY_URL
+    : (sanitizedUrl ?? '');
+
   return {
     id: cleanText(ownProp(citation, 'id')),
-    source_slug: cleanText(ownProp(citation, 'sourceSlug')),
-    source_name: cleanText(ownProp(citation, 'sourceName')),
-    source_domain: cleanText(ownProp(citation, 'sourceDomain')),
+    source_slug: sourceSlug,
+    source_name: sourceName,
+    source_domain: sourceDomain,
     source_kind: sourceKind,
-    source_url: sanitizeCitationUrl(ownProp(citation, 'sourceUrl')) ?? '',
+    is_automated_benchmark: isAutomatedBenchmark,
+    source_url: sourceUrl,
     raw_score: ownFiniteNumber(citation, 'rawScore', 0),
     raw_scale_max: ownFiniteNumber(citation, 'rawScaleMax', 0),
     normalized_score_5: ownFiniteNumber(citation, 'normalizedScore5', 0),
@@ -489,4 +682,315 @@ export function toApiExpertCitation(
     tested_variant_note: testedVariantNote,
     published_at: cleanText(ownProp(citation, 'publishedAt')),
   };
+}
+
+/**
+ * Objective measurable criteria keys allowed from Rate's first-party automated
+ * place and chain benchmarks (matching DOS/Rate-Services#1771). Every other
+ * criterion on place, chain, and generic service categories represents
+ * subjective human experience (hygiene, staff attitude, teaching/medical
+ * expertise, ambiance, service quality, wait-time experience, etc.) and must
+ * display "Not rated yet" until rated by real users or verified external experts.
+ */
+export const OBJECTIVE_PLACE_BENCHMARK_CRITERIA_KEYS: ReadonlySet<string> =
+  new Set(['location', 'convenience']);
+
+export const OBJECTIVE_REAL_ESTATE_PROJECT_BENCHMARK_CRITERIA_KEYS: ReadonlySet<string> =
+  new Set(['location', 'legal_progress', 'amenities']);
+
+export const AUTOMATED_PLACE_AND_SERVICE_BENCHMARK_CATEGORIES: ReadonlySet<string> =
+  new Set([
+    'restaurants',
+    'cafes',
+    'hotels',
+    'homestays',
+    'dental-clinics',
+    'gyms-fitness',
+    'spas-aesthetics',
+    'english-centers',
+    'bank-branches',
+    'hospitals-clinics',
+    'schools',
+    'chains',
+    'services',
+  ]);
+
+/**
+ * Subjective human-care, hygiene, staff-attitude, and customer-support
+ * criteria keys that an automated telemetry/metadata formula cannot evaluate
+ * across any category when `expert_score_origin === 'automated_benchmark'`.
+ */
+export const UNIVERSAL_SUBJECTIVE_HUMAN_CRITERIA_KEYS: ReadonlySet<string> =
+  new Set([
+    'hygiene',
+    'cleanliness',
+    'security_hygiene',
+    'service_attitude',
+    'attitude',
+    'response_attitude',
+    'service_quality',
+    'service',
+    'support_quality',
+    'customer_service',
+    'after_sales',
+    'food_quality',
+    'room_quality',
+    'ambiance',
+    'handover_quality',
+  ]);
+
+const CATEGORIES_WITH_SUBJECTIVE_AUTOMATED_CRITERIA: ReadonlySet<string> =
+  new Set([
+    ...AUTOMATED_PLACE_AND_SERVICE_BENCHMARK_CATEGORIES,
+    'real-estate-projects',
+    'real-estate-developers',
+    'real-estate-contractors',
+    'property-management',
+    'banks',
+    'hosting-providers',
+    'telecom-providers',
+    'bank-savings',
+    'credit-cards',
+    'internet-telecom',
+    'vps-hosting',
+  ]);
+
+/**
+ * True when `categorySlug` contains one or more subjective human criteria that
+ * must render "Not rated yet" instead of formula scores on automated-benchmark-only
+ * items with zero user reviews.
+ */
+export function hasSubjectiveAutomatedBenchmarkCriteria(
+  categorySlug: unknown
+): boolean {
+  const cat = cleanText(categorySlug, 64).toLowerCase();
+  if (!cat) return false;
+  return CATEGORIES_WITH_SUBJECTIVE_AUTOMATED_CRITERIA.has(cat);
+}
+
+/**
+ * True when `criterionKey` on `categorySlug` represents subjective human
+ * judgment that must never display a formula-generated score on an
+ * automated-benchmark-only item (`expert_score_origin === 'automated_benchmark'`).
+ */
+export function isSubjectiveAutomatedBenchmarkCriterion(
+  categorySlug: unknown,
+  criterionKey: unknown
+): boolean {
+  const key = cleanText(criterionKey, 64);
+  if (!key) return false;
+  if (UNIVERSAL_SUBJECTIVE_HUMAN_CRITERIA_KEYS.has(key)) {
+    return true;
+  }
+  const cat = cleanText(categorySlug, 64).toLowerCase();
+  if (AUTOMATED_PLACE_AND_SERVICE_BENCHMARK_CATEGORIES.has(cat)) {
+    return !OBJECTIVE_PLACE_BENCHMARK_CRITERIA_KEYS.has(key);
+  }
+  if (cat === 'real-estate-projects') {
+    return !OBJECTIVE_REAL_ESTATE_PROJECT_BENCHMARK_CRITERIA_KEYS.has(key);
+  }
+  if (cat === 'real-estate-contractors') {
+    return (
+      key === 'structural_quality' ||
+      key === 'finishing_me' ||
+      key === 'warranty'
+    );
+  }
+  return false;
+}
+
+function resolveIsAutomatedOnlyFlag(originOrRecord: unknown): boolean {
+  if (typeof originOrRecord === 'boolean') return originOrRecord;
+  if (typeof originOrRecord === 'string') {
+    return isAutomatedBenchmarkOnlyOrigin(originOrRecord);
+  }
+  return isRecordAutomatedBenchmarkOnly(originOrRecord);
+}
+
+/**
+ * Strips formula-scored subjective criteria keys from `expert_criteria_scores`
+ * when an item's expert provenance is automated-benchmark-only
+ * (`'automated_benchmark'`). External expert (`'external_expert'`), `'mixed'`,
+ * and unannotated records return `rawScores` untouched.
+ */
+export function filterExpertCriteriaScoresForOrigin(
+  rawScores: unknown,
+  categorySlug: unknown,
+  originOrRecord: unknown
+): unknown {
+  if (!resolveIsAutomatedOnlyFlag(originOrRecord)) {
+    return rawScores;
+  }
+  if (!isPlainRecord(rawScores)) {
+    return {};
+  }
+  let rawKeys: string[];
+  try {
+    rawKeys = Object.keys(rawScores);
+  } catch {
+    return {};
+  }
+  const clean: Record<string, unknown> = {};
+  const limit = Math.min(rawKeys.length, 128);
+  for (let i = 0; i < limit; i += 1) {
+    const key = rawKeys[i]!;
+    if (UNSAFE_KEYS.has(key)) continue;
+    if (isSubjectiveAutomatedBenchmarkCriterion(categorySlug, key)) continue;
+    const val = ownProp(rawScores, key);
+    if (val === undefined) continue;
+    setOwnProperty(clean, key, val);
+  }
+  return clean;
+}
+
+/**
+ * Extracts objective automated benchmark criterion scores from stored 0-10
+ * `master_products.expert_criteria_scores` and normalizes them to the strict
+ * 5-star scale (`0 < stars <= 5`, deterministically converting 0-10 inputs via
+ * `score10 / 2`, so `5.0/10` becomes `2.5` stars). Preserves the unrounded 0-5
+ * value so display formatters round once (AGENTS.md 0.8). Subjective human
+ * criteria are always excluded.
+ */
+export function extractObjectiveAutomatedBenchmarkCriteria5(
+  rawScores: unknown,
+  categorySlug: unknown,
+  originOrRecord: unknown
+): Record<string, number> {
+  if (
+    !resolveIsAutomatedOnlyFlag(originOrRecord) ||
+    !isPlainRecord(rawScores)
+  ) {
+    return {};
+  }
+  let rawKeys: string[];
+  try {
+    rawKeys = Object.keys(rawScores);
+  } catch {
+    return {};
+  }
+  const out: Record<string, number> = {};
+  const limit = Math.min(rawKeys.length, 128);
+  for (let i = 0; i < limit; i += 1) {
+    const key = rawKeys[i]!;
+    if (UNSAFE_KEYS.has(key)) continue;
+    if (isSubjectiveAutomatedBenchmarkCriterion(categorySlug, key)) continue;
+    const num = parsePositiveFiniteNumber(ownProp(rawScores, key));
+    if (num === null || num > 10) continue;
+    const stars5 = Math.min(5, num / 2);
+    if (stars5 > 0) {
+      setOwnProperty(out, key, normalizeZero(stars5));
+    }
+  }
+  return out;
+}
+
+function communityCriterionAliases(
+  categorySlug: string,
+  key: string
+): readonly string[] {
+  switch (key) {
+    case 'display':
+      return categorySlug === 'earbuds' ? [] : ['screen', 'man_hinh'];
+    case 'sound':
+      return categorySlug === 'earbuds'
+        ? ['screen', 'audio', 'multimedia']
+        : ['audio', 'multimedia'];
+    case 'anc':
+      return categorySlug === 'earbuds' ? ['camera'] : [];
+    case 'health':
+      return categorySlug === 'smartwatches' ? ['sensors'] : [];
+    case 'apps':
+      return categorySlug === 'smartwatches' ? ['connectivity'] : [];
+    case 'performance':
+      return ['hardware', 'hieu_nang'];
+    case 'battery':
+      return ['pin', 'endurance'];
+    case 'value':
+      return ['price_value', 'dang_tien', 'price'];
+    case 'price':
+      return ['value', 'price_value', 'dang_tien'];
+    default:
+      return [];
+  }
+}
+
+/**
+ * Reads a stored 0-5 community criterion score from `product.criteria_scores`
+ * (either `{ score, writers }` entries or pre-flattened numbers), resolving
+ * canonical keys first and falling back to historical legacy key aliases.
+ */
+export function readStoredCommunityCriterionScore5(
+  rawCommunityScores: unknown,
+  categorySlug: unknown,
+  criterionKey: unknown,
+  minWriters = 1
+): number | null {
+  if (!isPlainRecord(rawCommunityScores)) return null;
+  const key = cleanText(criterionKey, 64);
+  if (!key || UNSAFE_KEYS.has(key)) return null;
+  const cat = cleanText(categorySlug, 64).toLowerCase();
+  const requiredWriters =
+    typeof minWriters === 'number' &&
+    Number.isFinite(minWriters) &&
+    minWriters > 0
+      ? minWriters
+      : 1;
+  const candidates = [key, ...communityCriterionAliases(cat, key)];
+  for (let i = 0; i < candidates.length; i += 1) {
+    const candidate = candidates[i]!;
+    if (UNSAFE_KEYS.has(candidate)) continue;
+    const entry = ownProp(rawCommunityScores, candidate);
+    if (entry === undefined || entry === null) continue;
+    if (typeof entry === 'number' || typeof entry === 'string') {
+      const score = parsePositiveFiniteNumber(entry);
+      if (score !== null && score <= 5) {
+        return normalizeZero(score);
+      }
+      continue;
+    }
+    if (isPlainRecord(entry)) {
+      const writersRaw = ownProp(entry, 'writers');
+      if (writersRaw !== undefined) {
+        const writers = parsePositiveFiniteNumber(writersRaw);
+        if (writers === null || writers < requiredWriters) continue;
+      }
+      const score = parsePositiveFiniteNumber(ownProp(entry, 'score'));
+      if (score !== null && score <= 5) {
+        return normalizeZero(score);
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Extracts a compact `Record<criterionKey, number>` map of stored 0-5
+ * community criterion scores for the given category's canonical keys.
+ */
+export function extractStoredCommunityCriteria5(
+  rawCommunityScores: unknown,
+  categorySlug: unknown,
+  criterionKeys: readonly string[],
+  minWriters = 1
+): Record<string, number> {
+  if (!isPlainRecord(rawCommunityScores) || !Array.isArray(criterionKeys)) {
+    return {};
+  }
+  const out: Record<string, number> = {};
+  const limit = Math.min(criterionKeys.length, 64);
+  for (let i = 0; i < limit; i += 1) {
+    const rawKey = criterionKeys[i];
+    const key = cleanText(rawKey, 64);
+    if (!key || UNSAFE_KEYS.has(key)) continue;
+    const score = readStoredCommunityCriterionScore5(
+      rawCommunityScores,
+      categorySlug,
+      key,
+      minWriters
+    );
+    if (score !== null) {
+      setOwnProperty(out, key, score);
+    }
+  }
+  return out;
 }

@@ -77,6 +77,19 @@ import type {
   ReviewRequestSort,
 } from '@/lib/review-requests-shared';
 import { computeBusinessAggregateRating } from '@/lib/business-seo';
+import {
+  AUTOMATED_BENCHMARK_METHODOLOGY_URL,
+  extractObjectiveAutomatedBenchmarkCriteria5,
+  hasSubjectiveAutomatedBenchmarkCriteria,
+  isAutomatedBenchmarkSource,
+  isRecordAutomatedBenchmarkOnly,
+  isSubjectiveAutomatedBenchmarkCriterion,
+  mergeExpertScoreOrigins,
+  readExpertScoreOrigin,
+  readStoredCommunityCriterionScore5,
+  resolveExpertScoreOrigin,
+  type ExpertCitationItem,
+} from '@/lib/expert-citations';
 import { safeExternalHttpUrl, type AggregateRatingJsonLdNode } from '@/lib/seo';
 import { listingCountForSaleState, saleStateOfMaster } from '@/lib/sale-state';
 import type {
@@ -344,6 +357,7 @@ const STATIC_NEGOTIABLE_PATHS = new Set([
   '/inspect',
   '/leaderboard',
   '/merchants',
+  '/methodology',
   '/requests',
   '/compare',
   '/developers',
@@ -422,7 +436,7 @@ export function isKnownHtmlOnlyPagePath(pathname: string): boolean {
  * Normalizes and validates whether a pathname supports Markdown content negotiation:
  * `/`, `/businesses`, `/businesses/{slug}`, `/categories`, `/deals`, `/inspect`, `/leaderboard`,
  * `/merchants`, `/merchants/{slug}`, `/requests`, `/reviewers/{slug}`, `/compare`, `/compare/{versus}`,
- * `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`,
+ * `/developers`, `/methodology`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`,
  * `/{category}`, `/{category}/{slug}`.
  */
 export function normalizeMarkdownPath(pathname: string): string | null {
@@ -1197,6 +1211,34 @@ function formatExpertMarkdownStars(
   return formatMarkdownStars5(stars, locale);
 }
 
+function formatAutomatedBenchmarkScoreLabel(
+  locale: SupportedRateLocale
+): string {
+  if (locale === 'vi') return 'Điểm benchmark tự động';
+  if (locale === 'cs') return 'Automatické benchmarkové skóre';
+  return 'Automated benchmark score';
+}
+
+function formatNotRatedYetMarkdownLabel(locale: SupportedRateLocale): string {
+  if (locale === 'vi') return 'Chưa có đánh giá';
+  if (locale === 'cs') return 'Zatím nehodnoceno';
+  return 'Not rated yet';
+}
+
+function formatAutomatedBenchmarkMethodologyLabel(
+  locale: SupportedRateLocale
+): string {
+  if (locale === 'vi') return 'Xem phương pháp chấm';
+  if (locale === 'cs') return 'Zobrazit metodiku';
+  return 'View methodology';
+}
+
+function formatExternalCitationLinkLabel(locale: SupportedRateLocale): string {
+  if (locale === 'vi') return 'Xem bài gốc';
+  if (locale === 'cs') return 'Původní recenze';
+  return 'Read review';
+}
+
 function finalizeMarkdown(lines: readonly string[]): string {
   const raw = `${stripLoneUtf16Surrogates(
     lines
@@ -1277,8 +1319,13 @@ export function renderHomeMarkdown(input: RenderHomeMarkdownInput): string {
         categorySlug: deal.categorySlug,
       });
       const stars = formatExpertMarkdownStars(deal.jreviewsScore10, locale);
+      const isAutoDeal =
+        ownProp(deal, 'expertScoreOrigin') === 'automated_benchmark';
+      const scorePrefix = isAutoDeal
+        ? formatAutomatedBenchmarkScoreLabel(locale)
+        : 'Expert';
       lines.push(
-        `- [${title}](${url}) - ${priceStr} (${escapeMarkdownText(deal.merchantName, 80)}, ${escapeMarkdownText(deal.platform, 32)}, Expert: ${stars})`
+        `- [${title}](${url}) - ${priceStr} (${escapeMarkdownText(deal.merchantName, 80)}, ${escapeMarkdownText(deal.platform, 32)}, ${scorePrefix}: ${stars})`
       );
     }
     lines.push('');
@@ -1442,8 +1489,26 @@ export function renderDealsMarkdown(input: RenderDealsMarkdownInput): string {
   if (deals.length === 0) {
     lines.push('No genuine deals matched the current filters.', '');
   } else {
+    const scoredDeals = deals.filter((d) => {
+      const score = finiteNumberOrNull(ownProp(d, 'jreviewsScore10'));
+      return score !== null && score > 0;
+    });
+    const hasAutoDeal = scoredDeals.some(
+      (d) => ownProp(d, 'expertScoreOrigin') === 'automated_benchmark'
+    );
+    const allAutoDeals =
+      scoredDeals.length > 0 &&
+      scoredDeals.every(
+        (d) => ownProp(d, 'expertScoreOrigin') === 'automated_benchmark'
+      );
+    const autoLabel = formatAutomatedBenchmarkScoreLabel(locale);
+    const dealScoreHeader = allAutoDeals
+      ? autoLabel
+      : hasAutoDeal
+        ? 'Expert / Benchmark Rating'
+        : 'Expert Rating';
     lines.push(
-      '| Product | Verdict | Platform | Seller | Current Price | Market Median | Savings | User Rating | Expert Rating |',
+      `| Product | Verdict | Platform | Seller | Current Price | Market Median | Savings | User Rating | ${dealScoreHeader} |`,
       '| --- | --- | --- | --- | --- | --- | --- | --- | --- |'
     );
     for (const deal of deals) {
@@ -1499,8 +1564,14 @@ export function renderDealsMarkdown(input: RenderDealsMarkdownInput): string {
         ownProp(deal, 'jreviewsScore10'),
         locale
       );
+      const isDealAuto =
+        ownProp(deal, 'expertScoreOrigin') === 'automated_benchmark';
+      const dealScoreCell =
+        !allAutoDeals && isDealAuto && expertStars !== 'N/A'
+          ? `${expertStars} (${autoLabel})`
+          : expertStars;
       lines.push(
-        `| [${title || 'Product'}](${url}) | ${verdict} | ${platform} | ${seller} | ${price} | ${median} | ${savings} | ${userStars} | ${expertStars} |`
+        `| [${title || 'Product'}](${url}) | ${verdict} | ${platform} | ${seller} | ${price} | ${median} | ${savings} | ${userStars} | ${dealScoreCell} |`
       );
     }
     lines.push('');
@@ -2105,8 +2176,22 @@ export function renderLeaderboardMarkdown(
   if (rows.length === 0) {
     lines.push('No published items ranked in this category yet.', '');
   } else {
+    const isRowAuto = (row: ScoredLeaderboardItem) =>
+      row.expertScoreOrigin === 'automated_benchmark' ||
+      isRecordAutomatedBenchmarkOnly(row.product);
+    const scoredRows = rows.filter(
+      (r) => typeof r.expertScore10 === 'number' && r.expertScore10 > 0
+    );
+    const hasAutoRow = scoredRows.some(isRowAuto);
+    const allAutoRows = scoredRows.length > 0 && scoredRows.every(isRowAuto);
+    const autoLabel = formatAutomatedBenchmarkScoreLabel(locale);
+    const scoreHeader = allAutoRows
+      ? autoLabel
+      : hasAutoRow
+        ? 'Expert / Benchmark Rating'
+        : 'Expert Rating';
     lines.push(
-      '| Rank | Item | User Rating | Expert Rating | Floor Price | Sellers |',
+      `| Rank | Item | User Rating | ${scoreHeader} | Floor Price | Sellers |`,
       '| --- | --- | --- | --- | --- | --- |'
     );
     for (const row of rows) {
@@ -2119,6 +2204,10 @@ export function renderLeaderboardMarkdown(
       const url = safeRateCanonicalUrl(row.productHref);
       const userStars = formatMarkdownStars5(row.userScore5, locale);
       const expertStars = formatExpertMarkdownStars(row.expertScore10, locale);
+      const expertCell =
+        !allAutoRows && isRowAuto(row) && expertStars !== 'N/A'
+          ? `${expertStars} (${autoLabel})`
+          : expertStars;
       const currency = resolveListingPriceCurrency({
         master: row.product,
         categorySlug: row.categorySlug,
@@ -2130,7 +2219,7 @@ export function renderLeaderboardMarkdown(
             })
           : 'N/A';
       lines.push(
-        `| ${row.rank} | [${displayName}](${url}) | ${userStars} | ${expertStars} | ${priceText} | ${row.merchantCount} |`
+        `| ${row.rank} | [${displayName}](${url}) | ${userStars} | ${expertCell} | ${priceText} | ${row.merchantCount} |`
       );
     }
     lines.push('');
@@ -2280,8 +2369,27 @@ export function renderCategoryMarkdown(
   if (dedupedItems.length === 0) {
     lines.push('No published items in this category yet.', '');
   } else {
+    const scoredCatItems = dedupedItems.filter(
+      ({ product }) =>
+        formatExpertMarkdownStars(ownProp(product, 'expert_rating'), locale) !==
+        'N/A'
+    );
+    const hasAutoItem = scoredCatItems.some(({ product }) =>
+      isRecordAutomatedBenchmarkOnly(product)
+    );
+    const allAutoItems =
+      scoredCatItems.length > 0 &&
+      scoredCatItems.every(({ product }) =>
+        isRecordAutomatedBenchmarkOnly(product)
+      );
+    const autoLabel = formatAutomatedBenchmarkScoreLabel(locale);
+    const catScoreHeader = allAutoItems
+      ? autoLabel
+      : hasAutoItem
+        ? 'Expert / Benchmark Rating'
+        : 'Expert Rating';
     lines.push(
-      '| Item | Brand | User Rating | Expert Rating | Floor Price | Sellers |',
+      `| Item | Brand | User Rating | ${catScoreHeader} | Floor Price | Sellers |`,
       '| --- | --- | --- | --- | --- | --- |'
     );
     for (const { product, targetSlug } of dedupedItems) {
@@ -2313,6 +2421,12 @@ export function renderCategoryMarkdown(
         ownProp(product, 'expert_rating'),
         locale
       );
+      const expertCell =
+        !allAutoItems &&
+        isRecordAutomatedBenchmarkOnly(product) &&
+        expertStars !== 'N/A'
+          ? `${expertStars} (${autoLabel})`
+          : expertStars;
       const currency = resolveListingPriceCurrency({
         master: product,
         categorySlug: catSlug,
@@ -2336,7 +2450,7 @@ export function renderCategoryMarkdown(
           ? Math.trunc(rawMerchantCount)
           : 0;
       lines.push(
-        `| [${displayName}](${url}) | ${escapeMarkdownText(ownProp(product, 'brand'), 48) || '-'} | ${userStars} | ${expertStars} | ${priceText} | ${formatRatingCount(merchantCountNum, locale)} |`
+        `| [${displayName}](${url}) | ${escapeMarkdownText(ownProp(product, 'brand'), 48) || '-'} | ${userStars} | ${expertCell} | ${priceText} | ${formatRatingCount(merchantCountNum, locale)} |`
       );
     }
     lines.push('');
@@ -2360,6 +2474,7 @@ export interface RenderProductMarkdownInput {
   placeDetail?: PlaceDetail | null;
   itemRelations?: ItemRelationsJsonLdInput;
   chainBranches?: ChainBranchesPayload | null;
+  expertCitations?: readonly ExpertCitationItem[] | null;
   variants?: ReadonlyArray<{
     slug: string;
     variantKey?: string | null;
@@ -2454,6 +2569,23 @@ export function renderProductMarkdown(
     );
   }
 
+  const denseCitations = safeDenseArray<ExpertCitationItem>(
+    input.expertCitations,
+    20
+  );
+  const resolvedScoreOrigin = mergeExpertScoreOrigins(
+    denseCitations.length > 0 ? resolveExpertScoreOrigin(denseCitations) : null,
+    readExpertScoreOrigin(product)
+  );
+  const isAutomatedOnlyProduct = resolvedScoreOrigin === 'automated_benchmark';
+  const scoreSummaryLine = isAutomatedOnlyProduct
+    ? `- ${formatAutomatedBenchmarkScoreLabel(locale)}: ${expertStars}${
+        expertStars !== 'N/A'
+          ? ` ([${formatAutomatedBenchmarkMethodologyLabel(locale)}](${AUTOMATED_BENCHMARK_METHODOLOGY_URL}))`
+          : ''
+      }`
+    : `- Expert Rating: ${expertStars}`;
+
   lines.push(
     `Locale: ${locale}`,
     `Observed At: ${observedAt}`,
@@ -2461,30 +2593,92 @@ export function renderProductMarkdown(
     '## Ratings (5-Star Scale)',
     '',
     `- Buyer Rating (Bayesian): ${userStars} (${formatRatingCount(authenticReviews, locale)} reviews)`,
-    `- Expert Rating: ${expertStars}`
+    scoreSummaryLine
   );
 
+  for (const cit of denseCitations) {
+    if (!isPlainRecord(cit)) continue;
+    const citName =
+      escapeMarkdownText(ownProp(cit, 'sourceName'), 80) ||
+      escapeMarkdownText(ownProp(cit, 'sourceSlug'), 80);
+    if (!citName) continue;
+    const rawCitScore5 = ownProp(cit, 'normalizedScore5');
+    const citStars =
+      typeof rawCitScore5 === 'number'
+        ? formatMarkdownStars5(rawCitScore5, locale)
+        : formatExpertMarkdownStars(ownProp(cit, 'normalizedScore10'), locale);
+    if (citStars === 'N/A') continue;
+    const citIsAuto = isAutomatedBenchmarkSource({
+      sourceKind: ownProp(cit, 'sourceKind') as string | null | undefined,
+      domain: ownProp(cit, 'sourceDomain') as string | null | undefined,
+      slug: ownProp(cit, 'sourceSlug') as string | null | undefined,
+      sourceUrl: ownProp(cit, 'sourceUrl') as string | null | undefined,
+    });
+    if (citIsAuto) {
+      lines.push(
+        `  - ${citName} (${formatAutomatedBenchmarkScoreLabel(locale)}): ${citStars} - [${formatAutomatedBenchmarkMethodologyLabel(locale)}](${AUTOMATED_BENCHMARK_METHODOLOGY_URL})`
+      );
+    } else {
+      const safeCitUrl = safeMarkdownExternalUrl(ownProp(cit, 'sourceUrl'));
+      const linkSuffix = safeCitUrl
+        ? ` - [${formatExternalCitationLinkLabel(locale)}](${safeCitUrl})`
+        : '';
+      lines.push(`  - ${citName}: ${citStars}${linkSuffix}`);
+    }
+  }
+
   const criteriaObj: unknown = ownProp(product, 'criteria_scores');
-  if (isPlainRecord(criteriaObj)) {
+
+  if (
+    isAutomatedOnlyProduct &&
+    hasSubjectiveAutomatedBenchmarkCriteria(categorySlug)
+  ) {
+    const criterionMeta = new Map(
+      getRatingCriteria(categorySlug).map((c) => [c.key, c.label[locale]])
+    );
+    const objectiveScores = extractObjectiveAutomatedBenchmarkCriteria5(
+      ownProp(product, 'expert_criteria_scores'),
+      categorySlug,
+      true
+    );
+    const activeKeys = categoryCriteriaForSlug(categorySlug);
+    const notRatedLabel = formatNotRatedYetMarkdownLabel(locale);
+    for (const key of activeKeys) {
+      const label = escapeMarkdownText(criterionMeta.get(key) ?? key, 48);
+      const userVal = readStoredCommunityCriterionScore5(
+        criteriaObj,
+        categorySlug,
+        key,
+        1
+      );
+      if (userVal !== null) {
+        lines.push(`- ${label}: ${formatMarkdownStars5(userVal, locale)}`);
+        continue;
+      }
+      const isSubj = isSubjectiveAutomatedBenchmarkCriterion(categorySlug, key);
+      if (!isSubj && Object.hasOwn(objectiveScores, key)) {
+        lines.push(
+          `- ${label}: ${formatMarkdownStars5(objectiveScores[key]!, locale)}`
+        );
+        continue;
+      }
+      lines.push(
+        `- ${label}: ${isSubj ? notRatedLabel : formatMarkdownStars5(null, locale)}`
+      );
+    }
+  } else if (isPlainRecord(criteriaObj)) {
     const criterionMeta = new Map(
       getRatingCriteria(categorySlug).map((c) => [c.key, c.label[locale]])
     );
     const activeKeys = categoryCriteriaForSlug(categorySlug);
     for (const key of activeKeys) {
-      const entry = ownProp(criteriaObj, key);
-      let rawScore = NaN;
-      if (typeof entry === 'number') {
-        rawScore = entry;
-      } else if (isPlainRecord(entry)) {
-        const ownScore = ownProp(entry, 'score');
-        rawScore =
-          typeof ownScore === 'number'
-            ? ownScore
-            : typeof ownScore === 'string' && ownScore.trim()
-              ? Number(ownScore)
-              : NaN;
-      }
-      if (Number.isFinite(rawScore) && rawScore > 0 && rawScore <= 5) {
+      const rawScore = readStoredCommunityCriterionScore5(
+        criteriaObj,
+        categorySlug,
+        key,
+        1
+      );
+      if (rawScore !== null) {
         const label = criterionMeta.get(key) ?? key;
         lines.push(
           `- ${escapeMarkdownText(label, 48)}: ${formatMarkdownStars5(rawScore, locale)}`
@@ -2748,6 +2942,37 @@ export function renderVersusMarkdown(input: RenderVersusMarkdownInput): string {
       ? formatListingPrice(scoreB.minPrice, curB, locale, { categorySlug })
       : 'N/A';
 
+  const expertStarsA = formatExpertMarkdownStars(scoreA.expertScore10, locale);
+  const expertStarsB = formatExpertMarkdownStars(scoreB.expertScore10, locale);
+  const hasExpertA = expertStarsA !== 'N/A';
+  const hasExpertB = expertStarsB !== 'N/A';
+  const isAutoA =
+    scoreA.expertScoreOrigin === 'automated_benchmark' ||
+    isRecordAutomatedBenchmarkOnly(productA);
+  const isAutoB =
+    scoreB.expertScoreOrigin === 'automated_benchmark' ||
+    isRecordAutomatedBenchmarkOnly(productB);
+  const allVersusAuto =
+    (hasExpertA || hasExpertB) &&
+    (!hasExpertA || isAutoA) &&
+    (!hasExpertB || isAutoB) &&
+    (isAutoA || isAutoB);
+  const hasVersusAuto = (hasExpertA && isAutoA) || (hasExpertB && isAutoB);
+  const autoLabel = formatAutomatedBenchmarkScoreLabel(locale);
+  const versusScoreRowLabel = allVersusAuto
+    ? autoLabel
+    : hasVersusAuto
+      ? 'Expert / Benchmark Rating'
+      : 'Expert Rating';
+  const versusScoreCellA =
+    !allVersusAuto && isAutoA && hasExpertA
+      ? `${expertStarsA} (${autoLabel})`
+      : expertStarsA;
+  const versusScoreCellB =
+    !allVersusAuto && isAutoB && hasExpertB
+      ? `${expertStarsB} (${autoLabel})`
+      : expertStarsB;
+
   const lines: string[] = [
     `# ${escapedA} vs ${escapedB}`,
     '',
@@ -2761,7 +2986,7 @@ export function renderVersusMarkdown(input: RenderVersusMarkdownInput): string {
     `| Metric | ${escapedA} | ${escapedB} |`,
     '| --- | --- | --- |',
     `| Buyer Rating | ${formatMarkdownStars5(scoreA.userScore5, locale)} | ${formatMarkdownStars5(scoreB.userScore5, locale)} |`,
-    `| Expert Rating | ${formatExpertMarkdownStars(scoreA.expertScore10, locale)} | ${formatExpertMarkdownStars(scoreB.expertScore10, locale)} |`,
+    `| ${versusScoreRowLabel} | ${versusScoreCellA} | ${versusScoreCellB} |`,
     `| Combined Score | ${formatMarkdownStars5(scoreA.combinedScore5, locale)} | ${formatMarkdownStars5(scoreB.combinedScore5, locale)} |`,
     `| Verified Floor Price | ${priceA} | ${priceB} |`,
     `| Verified Sellers | ${scoreA.merchantCount} | ${scoreB.merchantCount} |`,
@@ -2771,14 +2996,55 @@ export function renderVersusMarkdown(input: RenderVersusMarkdownInput): string {
   const criteriaMeta = new Map(
     getRatingCriteria(categorySlug).map((c) => [c.key, c.label[locale]])
   );
+  const showSubjectiveNotRatedRows =
+    (isAutoA || isAutoB) &&
+    hasSubjectiveAutomatedBenchmarkCriteria(categorySlug);
+  const criteriaObjA: unknown = ownProp(productA, 'criteria_scores');
+  const criteriaObjB: unknown = ownProp(productB, 'criteria_scores');
+  const notRatedLabel = formatNotRatedYetMarkdownLabel(locale);
   for (const key of categoryCriteriaForSlug(categorySlug)) {
-    const valA = scoreA.categoryCriteria[key] ?? null;
-    const valB = scoreB.categoryCriteria[key] ?? null;
-    if (valA !== null || valB !== null) {
+    const isSubj = isSubjectiveAutomatedBenchmarkCriterion(categorySlug, key);
+    const rawValA = scoreA.categoryCriteria[key] ?? null;
+    const rawValB = scoreB.categoryCriteria[key] ?? null;
+    const valA =
+      isAutoA && isSubj
+        ? (readStoredCommunityCriterionScore5(
+            criteriaObjA,
+            categorySlug,
+            key,
+            1
+          ) ??
+          (scoreA.expertScoreOrigin === 'automated_benchmark' ? rawValA : null))
+        : rawValA;
+    const valB =
+      isAutoB && isSubj
+        ? (readStoredCommunityCriterionScore5(
+            criteriaObjB,
+            categorySlug,
+            key,
+            1
+          ) ??
+          (scoreB.expertScoreOrigin === 'automated_benchmark' ? rawValB : null))
+        : rawValB;
+    if (
+      valA !== null ||
+      valB !== null ||
+      (showSubjectiveNotRatedRows && isSubj)
+    ) {
       const label = escapeMarkdownText(criteriaMeta.get(key) ?? key, 48);
-      lines.push(
-        `| ${label} | ${formatMarkdownStars5(valA, locale)} | ${formatMarkdownStars5(valB, locale)} |`
-      );
+      const cellA =
+        valA !== null
+          ? formatMarkdownStars5(valA, locale)
+          : isAutoA && isSubj
+            ? notRatedLabel
+            : formatMarkdownStars5(null, locale);
+      const cellB =
+        valB !== null
+          ? formatMarkdownStars5(valB, locale)
+          : isAutoB && isSubj
+            ? notRatedLabel
+            : formatMarkdownStars5(null, locale);
+      lines.push(`| ${label} | ${cellA} | ${cellB} |`);
     }
   }
 
@@ -2988,7 +3254,7 @@ export function renderDevelopersMarkdown(
     '',
     '## Content Negotiation & Localization',
     '',
-    '- HTTP Content Negotiation (`Accept: text/markdown`): Negotiable public routes (`/`, `/categories`, `/chains`, `/chains/{slug}`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/compare`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, `/{category}/{slug}`) serve `text/markdown; charset=utf-8` with `Vary: Accept, Accept-Language`, `Content-Signal`, `X-Markdown-Tokens`, and canonical `Link` headers (direct `/api/v1/rate/markdown` requests retain `X-Robots-Tag: noindex`). Nonexistent paths requested with `Accept: text/markdown` return HTTP 404 `text/markdown; charset=utf-8` with discovery links.',
+    '- HTTP Content Negotiation (`Accept: text/markdown`): Negotiable public routes (`/`, `/categories`, `/chains`, `/chains/{slug}`, `/businesses`, `/businesses/{slug}`, `/deals`, `/inspect`, `/leaderboard`, `/merchants`, `/merchants/{slug}`, `/methodology`, `/compare`, `/compare/{versus}`, `/developers`, `/faq`, `/about-us`, `/privacy-policy`, `/terms`, `/contact-us`, `/{category}`, `/{category}/{slug}`) serve `text/markdown; charset=utf-8` with `Vary: Accept, Accept-Language`, `Content-Signal`, `X-Markdown-Tokens`, and canonical `Link` headers (direct `/api/v1/rate/markdown` requests retain `X-Robots-Tag: noindex`). Nonexistent paths requested with `Accept: text/markdown` return HTTP 404 `text/markdown; charset=utf-8` with discovery links.',
     `- Direct Markdown Endpoint: ${CANONICAL_RATE_ORIGIN}/api/v1/rate/markdown?path={route}&locale=vi|en|cs`,
     '- Supported Locales: `?locale=vi|en|cs` (`vi` default, `en`, `cs`).',
     '',
@@ -3203,9 +3469,149 @@ export function renderAboutMarkdown(options: RenderAboutMarkdownInput): string {
   lines.push(
     '## Related Links',
     '',
+    `- [Scoring Methodology](${CANONICAL_RATE_ORIGIN}/methodology)`,
     `- [FAQ](${CANONICAL_RATE_ORIGIN}/faq)`,
     `- [Developers & REST API v1](${CANONICAL_RATE_ORIGIN}/developers)`,
     `- [Verified Merchants Directory](${CANONICAL_RATE_ORIGIN}/merchants)`,
+    ''
+  );
+
+  return finalizeMarkdown(lines);
+}
+
+export interface RenderMethodologyMarkdownTier {
+  title: string;
+  desc: string;
+}
+
+export interface RenderMethodologyMarkdownBenchmark {
+  slug: string;
+  title: string;
+  inputsLabel?: string;
+  inputs: string;
+}
+
+export interface RenderMethodologyMarkdownInput {
+  locale?: SupportedRateLocale | string | null;
+  observedAt: string;
+  title: string;
+  subtitle: string;
+  tiersTitle?: string;
+  tiers: readonly RenderMethodologyMarkdownTier[];
+  automatedTitle: string;
+  automatedSubtitle?: string;
+  automatedDisclaimer?: string;
+  benchmarks: readonly RenderMethodologyMarkdownBenchmark[];
+}
+
+export function renderMethodologyMarkdown(
+  options: RenderMethodologyMarkdownInput
+): string {
+  const safeOpts = isPlainRecord(options) ? options : null;
+  const rawLocale = safeOpts ? ownProp(safeOpts, 'locale') : undefined;
+  const locale = normalizeRateLocale(
+    typeof rawLocale === 'string' ? rawLocale : undefined
+  );
+  const observedAt = sanitizeMarkdownPlain(
+    safeOpts ? ownProp(safeOpts, 'observedAt') : '',
+    64
+  );
+  const title =
+    escapeMarkdownText(safeOpts ? ownProp(safeOpts, 'title') : '', 200) ||
+    'Rate.vn Scoring Methodology';
+  const subtitle = escapeMarkdownText(
+    safeOpts ? ownProp(safeOpts, 'subtitle') : '',
+    800
+  );
+  const tiersTitle =
+    escapeMarkdownText(safeOpts ? ownProp(safeOpts, 'tiersTitle') : '', 200) ||
+    'Three Distinct Score Sources';
+  const tiers = safeDenseArray<RenderMethodologyMarkdownTier>(
+    safeOpts ? ownProp(safeOpts, 'tiers') : undefined,
+    8
+  );
+  const automatedTitle =
+    escapeMarkdownText(
+      safeOpts ? ownProp(safeOpts, 'automatedTitle') : '',
+      200
+    ) || formatAutomatedBenchmarkScoreLabel(locale);
+  const automatedSubtitle = escapeMarkdownText(
+    safeOpts ? ownProp(safeOpts, 'automatedSubtitle') : '',
+    800
+  );
+  const automatedDisclaimer = escapeMarkdownText(
+    safeOpts ? ownProp(safeOpts, 'automatedDisclaimer') : '',
+    1200
+  );
+  const benchmarks = safeDenseArray<RenderMethodologyMarkdownBenchmark>(
+    safeOpts ? ownProp(safeOpts, 'benchmarks') : undefined,
+    16
+  );
+
+  const lines: string[] = [
+    `# ${title}`,
+    '',
+    `Canonical URL: ${CANONICAL_RATE_ORIGIN}/methodology`,
+    `Automated Benchmark Anchor: ${AUTOMATED_BENCHMARK_METHODOLOGY_URL}`,
+    `Locale: ${locale}`,
+    `Observed At: ${observedAt}`,
+    ...(subtitle ? ['', subtitle] : []),
+    '',
+    'All ratings across Rate.vn are displayed strictly on the 5-star scale (`★ X.X/5`).',
+    '',
+  ];
+
+  if (tiers.length > 0) {
+    lines.push(`## ${tiersTitle}`, '');
+    for (const tier of tiers) {
+      if (!isPlainRecord(tier)) continue;
+      const tierTitle = escapeMarkdownText(ownProp(tier, 'title'), 200);
+      const tierDesc = escapeMarkdownText(ownProp(tier, 'desc'), 1500);
+      if (!tierTitle && !tierDesc) continue;
+      lines.push(`### ${tierTitle}`, '', tierDesc, '');
+    }
+  }
+
+  lines.push(`## ${automatedTitle} (\`#automated-benchmark\`)`, '');
+  if (automatedSubtitle) {
+    lines.push(automatedSubtitle, '');
+  }
+  if (automatedDisclaimer) {
+    lines.push(`> ${automatedDisclaimer}`, '');
+  }
+
+  for (const bench of benchmarks) {
+    if (!isPlainRecord(bench)) continue;
+    const rawSlug = ownProp(bench, 'slug');
+    const cleanSlug =
+      typeof rawSlug === 'string' &&
+      isValidReviewerMarkdownSlug(rawSlug.trim().toLowerCase())
+        ? rawSlug.trim().toLowerCase()
+        : '';
+    const benchTitle = escapeMarkdownText(ownProp(bench, 'title'), 200);
+    const inputsLabel =
+      escapeMarkdownText(ownProp(bench, 'inputsLabel'), 80) ||
+      'Structured inputs:';
+    const benchInputs = escapeMarkdownText(ownProp(bench, 'inputs'), 1200);
+    if (!benchTitle && !benchInputs) continue;
+    lines.push(`### ${benchTitle}`, '');
+    if (cleanSlug) {
+      lines.push(
+        `- Source Profile: [\`${cleanSlug}\`](${safeRateCanonicalUrl(`/reviewers/${cleanSlug}`)})`
+      );
+    }
+    if (benchInputs) {
+      lines.push(`- ${inputsLabel} ${benchInputs}`);
+    }
+    lines.push('');
+  }
+
+  lines.push(
+    '## Related Links',
+    '',
+    `- [About Rate.vn](${CANONICAL_RATE_ORIGIN}/about-us)`,
+    `- [FAQ](${CANONICAL_RATE_ORIGIN}/faq)`,
+    `- [Developers & REST API v1](${CANONICAL_RATE_ORIGIN}/developers)`,
     ''
   );
 
@@ -3928,6 +4334,7 @@ function buildChainBranchesSummaryLines(
     userRating: number | null;
     reviewCount: number;
     expertRating: number | null;
+    isAutomated: boolean;
   }> = [];
   const seenBranchSlugs = new Set<string>();
   for (const entry of rawBranches) {
@@ -3977,6 +4384,7 @@ function buildChainBranchesSummaryLines(
       rawExpert > 0
         ? rawExpert
         : null;
+    const isAutomated = isRecordAutomatedBenchmarkOnly(entry);
     cleanBranches.push({
       slug: rawSlug,
       name,
@@ -3990,6 +4398,7 @@ function buildChainBranchesSummaryLines(
       userRating,
       reviewCount,
       expertRating,
+      isAutomated,
     });
     if (cleanBranches.length >= 15) break;
   }
@@ -4045,8 +4454,18 @@ function buildChainBranchesSummaryLines(
   ];
 
   if (cleanBranches.length > 0) {
+    const scoredBranches = cleanBranches.filter((b) => b.expertRating !== null);
+    const hasAutoBranch = scoredBranches.some((b) => b.isAutomated);
+    const allAutoBranches =
+      scoredBranches.length > 0 && scoredBranches.every((b) => b.isAutomated);
+    const autoLabel = formatAutomatedBenchmarkScoreLabel(locale);
+    const branchScoreHeader = allAutoBranches
+      ? autoLabel
+      : hasAutoBranch
+        ? 'Expert / Benchmark Rating'
+        : 'Expert Rating';
     lines.push(
-      '| Branch | Location | Buyer Rating | Expert Rating |',
+      `| Branch | Location | Buyer Rating | ${branchScoreHeader} |`,
       '| --- | --- | --- | --- |'
     );
     for (const branch of cleanBranches) {
@@ -4084,8 +4503,12 @@ function buildChainBranchesSummaryLines(
             })
           : null;
       const expertStars = formatMarkdownStars5(expertStars5, locale);
+      const expertCell =
+        !allAutoBranches && branch.isAutomated && expertStars !== 'N/A'
+          ? `${expertStars} (${autoLabel})`
+          : expertStars;
       lines.push(
-        `| ${branchLabel} | ${locationText} | ${userCell} | ${expertStars} |`
+        `| ${branchLabel} | ${locationText} | ${userCell} | ${expertCell} |`
       );
     }
     lines.push('');
@@ -4303,8 +4726,27 @@ export function renderChainsDirectoryMarkdown(
   if (dedupedChains.length === 0) {
     lines.push('No published brand chains yet.', '');
   } else {
+    const scoredChains = dedupedChains.filter(
+      ({ chain }) =>
+        formatExpertMarkdownStars(
+          ownProp(chain, 'expert_rating') as number | null | undefined,
+          locale
+        ) !== 'N/A'
+    );
+    const hasAutoChain = scoredChains.some(({ chain }) =>
+      isRecordAutomatedBenchmarkOnly(chain)
+    );
+    const allAutoChains =
+      scoredChains.length > 0 &&
+      scoredChains.every(({ chain }) => isRecordAutomatedBenchmarkOnly(chain));
+    const autoLabel = formatAutomatedBenchmarkScoreLabel(locale);
+    const chainScoreHeader = allAutoChains
+      ? autoLabel
+      : hasAutoChain
+        ? 'Expert / Benchmark Rating'
+        : 'Expert Rating';
     lines.push(
-      '| Chain | Branches | User Rating | Expert Rating | Canonical URL |',
+      `| Chain | Branches | User Rating | ${chainScoreHeader} | Canonical URL |`,
       '| --- | --- | --- | --- | --- |'
     );
     for (const { chain, targetSlug, branchCount } of dedupedChains) {
@@ -4335,10 +4777,16 @@ export function renderChainsDirectoryMarkdown(
         ownProp(chain, 'expert_rating') as number | null | undefined,
         locale
       );
+      const expertCell =
+        !allAutoChains &&
+        isRecordAutomatedBenchmarkOnly(chain) &&
+        expertStars !== 'N/A'
+          ? `${expertStars} (${autoLabel})`
+          : expertStars;
       const branchLabel =
         branchCount > 0 ? formatRatingCount(branchCount, locale) : '-';
       lines.push(
-        `| [${displayName}](${chainUrl}) | ${branchLabel} | ${userStars} | ${expertStars} | ${chainUrl} |`
+        `| [${displayName}](${chainUrl}) | ${branchLabel} | ${userStars} | ${expertCell} | ${chainUrl} |`
       );
     }
     lines.push('');
@@ -4427,6 +4875,7 @@ export function renderChainBranchesMarkdown(
     userRating: number | null;
     reviewCount: number;
     expertRating: number | null;
+    isAutomated: boolean;
   }> = [];
   const seenSlugs = new Set<string>();
   for (const entry of rawBranches) {
@@ -4472,6 +4921,7 @@ export function renderChainBranchesMarkdown(
       typeof rExpert === 'number' && Number.isFinite(rExpert) && rExpert > 0
         ? rExpert
         : null;
+    const isAutomated = isRecordAutomatedBenchmarkOnly(entry);
     cleanBranches.push({
       slug: bSlug,
       name: bName,
@@ -4485,6 +4935,7 @@ export function renderChainBranchesMarkdown(
       userRating,
       reviewCount,
       expertRating,
+      isAutomated,
     });
     if (cleanBranches.length >= 25) break;
   }
@@ -4559,8 +5010,21 @@ export function renderChainBranchesMarkdown(
   if (cleanBranches.length === 0) {
     lines.push('No published branches recorded for this chain yet.', '');
   } else {
+    const scoredDirBranches = cleanBranches.filter(
+      (b) => b.expertRating !== null
+    );
+    const hasAutoDirBranch = scoredDirBranches.some((b) => b.isAutomated);
+    const allAutoDirBranches =
+      scoredDirBranches.length > 0 &&
+      scoredDirBranches.every((b) => b.isAutomated);
+    const autoLabel = formatAutomatedBenchmarkScoreLabel(locale);
+    const dirScoreHeader = allAutoDirBranches
+      ? autoLabel
+      : hasAutoDirBranch
+        ? 'Expert / Benchmark Rating'
+        : 'Expert Rating';
     lines.push(
-      '| Branch | Location | Buyer Rating | Expert Rating |',
+      `| Branch | Location | Buyer Rating | ${dirScoreHeader} |`,
       '| --- | --- | --- | --- |'
     );
     for (const branch of cleanBranches) {
@@ -4597,8 +5061,12 @@ export function renderChainBranchesMarkdown(
             })
           : null;
       const expertStars = formatMarkdownStars5(expertStars5, locale);
+      const expertCell =
+        !allAutoDirBranches && branch.isAutomated && expertStars !== 'N/A'
+          ? `${expertStars} (${autoLabel})`
+          : expertStars;
       lines.push(
-        `| ${branchLink} | ${locationText} | ${userCell} | ${expertStars} |`
+        `| ${branchLink} | ${locationText} | ${userCell} | ${expertCell} |`
       );
     }
     lines.push('');
@@ -4976,8 +5444,23 @@ export function renderReviewerProfileMarkdown(
       : `/reviewers/${cleanSlug}`
   );
 
+  const rawExpertSource = profileRec
+    ? ownProp(profileRec, 'expertSource')
+    : null;
+  const isAutomatedSourceProfile =
+    isPlainRecord(rawExpertSource) &&
+    isAutomatedBenchmarkSource({
+      sourceKind: ownProp(rawExpertSource, 'sourceKind') as
+        string | null | undefined,
+      domain: ownProp(rawExpertSource, 'domain') as string | null | undefined,
+      slug: (ownProp(rawExpertSource, 'slug') ?? cleanSlug) as
+        string | null | undefined,
+    });
+
   const profileKindRaw = profileRec ? ownProp(profileRec, 'profileKind') : '';
-  const profileKindLabel = formatReviewerProfileKindLabel(profileKindRaw);
+  const profileKindLabel = isAutomatedSourceProfile
+    ? formatAutomatedBenchmarkScoreLabel(locale)
+    : formatReviewerProfileKindLabel(profileKindRaw);
   const tierLabel = formatReviewerTierLabel(
     profileRec ? ownProp(profileRec, 'rankTier') : 'bronze'
   );
@@ -5024,13 +5507,15 @@ export function renderReviewerProfileMarkdown(
   );
 
   const lines: string[] = [
-    `# ${displayName} - Rate.vn Reviewer Profile`,
+    isAutomatedSourceProfile
+      ? `# ${displayName} - ${formatAutomatedBenchmarkScoreLabel(locale)}`
+      : `# ${displayName} - Rate.vn Reviewer Profile`,
     '',
     `Canonical URL: ${canonicalUrl}`,
     `Locale: ${locale}`,
     `Observed At: ${observedAt}`,
     '',
-    '## Reviewer Summary',
+    isAutomatedSourceProfile ? '## Benchmark Summary' : '## Reviewer Summary',
     '',
     `- Profile Kind: ${escapeMarkdownText(profileKindLabel, 48)}`,
     `- Rank: ${escapeMarkdownText(tierLabel, 32)} (Level ${level})`,
@@ -5086,9 +5571,6 @@ export function renderReviewerProfileMarkdown(
     }
   }
 
-  const rawExpertSource = profileRec
-    ? ownProp(profileRec, 'expertSource')
-    : null;
   if (isPlainRecord(rawExpertSource)) {
     const sourceName = escapeMarkdownText(
       ownProp(rawExpertSource, 'name'),
@@ -5123,14 +5605,30 @@ export function renderReviewerProfileMarkdown(
       rawCatCount >= 0
         ? Math.trunc(rawCatCount)
         : 0;
-    lines.push('## Expert Publication Metadata', '');
-    if (sourceName) lines.push(`- Publication: ${sourceName}`);
+    lines.push(
+      isAutomatedSourceProfile
+        ? '## Automated Benchmark Metadata'
+        : '## Expert Publication Metadata',
+      ''
+    );
+    if (sourceName) {
+      lines.push(
+        isAutomatedSourceProfile
+          ? `- Benchmark Model: ${sourceName}`
+          : `- Publication: ${sourceName}`
+      );
+    }
     if (sourceDomain) lines.push(`- Verified Domain: ${sourceDomain}`);
     if (sourceKind) lines.push(`- Source Kind: ${sourceKind}`);
+    if (isAutomatedSourceProfile) {
+      lines.push(`- Methodology URL: ${AUTOMATED_BENCHMARK_METHODOLOGY_URL}`);
+    }
     lines.push(
-      `- Indexed Citations: ${formatRatingCount(citationCount, locale)}`
+      isAutomatedSourceProfile
+        ? `- Indexed Benchmark Scores: ${formatRatingCount(citationCount, locale)}`
+        : `- Indexed Citations: ${formatRatingCount(citationCount, locale)}`
     );
-    if (labWeight) {
+    if (labWeight && !isAutomatedSourceProfile) {
       lines.push(`- Lab Weight Multiplier: ${labWeight}x`);
     }
     if (categoryCount > 0) {
@@ -5275,18 +5773,25 @@ export function renderReviewerProfileMarkdown(
   }
 
   if (cleanExpertScores.length > 0) {
+    const autoColHeader = formatAutomatedBenchmarkScoreLabel(locale);
+    const autoLinkLabel = formatAutomatedBenchmarkMethodologyLabel(locale);
     lines.push(
-      '## Recent Expert Evaluations',
+      isAutomatedSourceProfile
+        ? '## Recent Automated Benchmark Scores'
+        : '## Recent Expert Evaluations',
       '',
-      '| Item | Expert Rating | Source | Variant / Note | Published |',
+      isAutomatedSourceProfile
+        ? `| Item | ${autoColHeader} | Methodology | Variant / Note | Published |`
+        : '| Item | Expert Rating | Source | Variant / Note | Published |',
       '| --- | --- | --- | --- | --- |'
     );
     for (const entry of cleanExpertScores) {
       const itemCell = entry.href
         ? `[${entry.title}](${entry.href})`
         : entry.title;
-      const sourceCell =
-        entry.sourceUrl && entry.sourceDomain
+      const sourceCell = isAutomatedSourceProfile
+        ? `[${autoLinkLabel}](${AUTOMATED_BENCHMARK_METHODOLOGY_URL})`
+        : entry.sourceUrl && entry.sourceDomain
           ? `[${entry.sourceDomain}](${entry.sourceUrl})`
           : entry.sourceUrl
             ? `[Source](${entry.sourceUrl})`

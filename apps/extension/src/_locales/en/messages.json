@@ -171,11 +171,22 @@
   "reviewExpertLabel": {
     "message": "Expert"
   },
+  "reviewAutomatedBenchmarkLabel": {
+    "message": "Automated benchmark score"
+  },
   "reviewExpertUnrated": {
     "message": "No reviews yet"
   },
   "reviewExpertAria": {
     "message": "Expert: $VALUE$ out of 5 stars",
+    "placeholders": {
+      "value": {
+        "content": "$1"
+      }
+    }
+  },
+  "reviewAutomatedBenchmarkAria": {
+    "message": "Automated benchmark score: $VALUE$ out of 5 stars",
     "placeholders": {
       "value": {
         "content": "$1"
@@ -296,6 +307,9 @@
   },
   "pillExpertLabel": {
     "message": "Expert"
+  },
+  "pillAutomatedBenchmarkLabel": {
+    "message": "Automated benchmark score"
   },
   "pillDismissAria": {
     "message": "Dismiss Rate.vn pill for this product"

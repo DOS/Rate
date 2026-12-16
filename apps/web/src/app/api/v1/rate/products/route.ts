@@ -12,6 +12,10 @@ import {
   getMasterProductCategorySlug,
   productRatingScore5,
 } from '@/lib/rate-domain';
+import {
+  filterExpertCriteriaScoresForOrigin,
+  readExpertScoreOrigin,
+} from '@/lib/expert-citations';
 import { applyCategorySpecTemplate } from '@repo/shared-data/rules';
 import { listingCountForSaleState, saleStateOfMaster } from '@/lib/sale-state';
 import {
@@ -916,6 +920,24 @@ async function handleProductsGet(request: NextRequest): Promise<NextResponse> {
         itemRecord,
         applyCategorySpecTemplate(pCategorySlug, p)
       );
+      const resolvedOrigin = readExpertScoreOrigin(p);
+      if (resolvedOrigin === 'automated_benchmark') {
+        const rawExpertCriteria = safeGetOwn(
+          itemRecord,
+          'expert_criteria_scores'
+        );
+        if (rawExpertCriteria !== undefined && rawExpertCriteria !== null) {
+          setOwnProperty(
+            itemRecord,
+            'expert_criteria_scores',
+            filterExpertCriteriaScoresForOrigin(
+              rawExpertCriteria,
+              pCategorySlug,
+              resolvedOrigin
+            )
+          );
+        }
+      }
       setOwnProperty(
         itemRecord,
         'rating_score_5',

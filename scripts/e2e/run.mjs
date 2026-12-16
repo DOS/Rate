@@ -9,11 +9,13 @@
 //   3. `next build` (unless --skip-build) and `next start` against that proxy.
 //   4. Playwright specs in apps/web/e2e.
 //
-// Usage: node scripts/e2e/run.mjs [--skip-build] [--serve] [--item-model] [-- <playwright args>]
+// Usage: node scripts/e2e/run.mjs [--skip-build] [--serve] [--item-model] [--shard=<i/N>] [-- <playwright args>]
 //   --serve keeps the stack up for manual debugging instead of running the specs.
 //   --item-model (DOS/Rate#1159) applies apps/web/e2e/item-model/seed.sql on top of the
 //     mirrored Item-model migrations from startRateDb, serves the app with
 //     RATE_ITEM_MODEL=nullable_variant, and runs only the specs in apps/web/e2e/item-model.
+//   --shard=<current>/<total> (or --shard <current>/<total>) runs one Playwright shard
+//     (1 <= current <= total <= 32, DOS/Rate#4181).
 // Needs Docker and a Playwright Chromium (`pnpm exec playwright install chromium`).
 
 import { spawn, spawnSync } from 'node:child_process';
@@ -42,6 +44,7 @@ const POS_INT_STR_RE = /^[1-9]\d*$/;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const ALLOWED_FLAGS = new Set(['--skip-build', '--serve', '--item-model']);
 const VALID_RUN_MODES = new Set(['default', 'item-model']);
+const MAX_SHARDS = 32;
 const MAX_TIMEOUT_MS = 600_000;
 const MAX_REQUEST_URL_LENGTH = 8_000;
 const RPC_LOG_LIMIT = 5_000;
@@ -160,6 +163,30 @@ export function parseTimeoutMs(raw, { min = 1, max = MAX_TIMEOUT_MS } = {}) {
   return raw;
 }
 
+export function parseShard(raw) {
+  if (typeof raw !== 'string' || hasControlOrLoneSurrogate(raw)) {
+    return null;
+  }
+  const trimmed = raw.replace(/^[ \t]+|[ \t]+$/g, '');
+  const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(trimmed);
+  if (!match) return null;
+  const current = Number(match[1]);
+  const total = Number(match[2]);
+  if (
+    !Number.isSafeInteger(current) ||
+    !Number.isSafeInteger(total) ||
+    current < 1 ||
+    total < 1 ||
+    total > MAX_SHARDS ||
+    current > total ||
+    String(current) !== match[1] ||
+    String(total) !== match[2]
+  ) {
+    return null;
+  }
+  return `${current}/${total}`;
+}
+
 export function parseCliArgs(argv) {
   if (!Array.isArray(argv)) {
     throw new TypeError('argv must be an array of strings');
@@ -170,15 +197,20 @@ export function parseCliArgs(argv) {
   }
   const clean = [];
   for (let i = 0; i < len; i += 1) {
-    if (!(i in argv) || typeof argv[i] !== 'string') {
+    const desc = Object.getOwnPropertyDescriptor(argv, i);
+    if (
+      !desc ||
+      !Object.prototype.hasOwnProperty.call(desc, 'value') ||
+      typeof desc.value !== 'string'
+    ) {
       throw new TypeError('argv entries must be strings');
     }
-    if (hasControlOrLoneSurrogate(argv[i])) {
+    if (hasControlOrLoneSurrogate(desc.value)) {
       throw new Error(
         'CLI arguments must not contain control characters or lone surrogates'
       );
     }
-    clean.push(argv[i]);
+    clean.push(desc.value);
   }
   const sepIndex = clean.indexOf('--');
   const ownArgs = sepIndex >= 0 ? clean.slice(0, sepIndex) : clean;
@@ -187,7 +219,32 @@ export function parseCliArgs(argv) {
   let skipBuild = false;
   let serveOnly = false;
   let itemModel = false;
-  for (const arg of ownArgs) {
+  let shard = null;
+  for (let i = 0; i < ownArgs.length; i += 1) {
+    const arg = ownArgs[i];
+    if (arg === '--shard' || arg.startsWith('--shard=')) {
+      let rawShard;
+      if (arg === '--shard') {
+        if (i + 1 >= ownArgs.length) {
+          throw new Error('--shard requires a <current>/<total> value');
+        }
+        i += 1;
+        rawShard = ownArgs[i];
+      } else {
+        rawShard = arg.slice('--shard='.length);
+      }
+      const parsed = parseShard(rawShard);
+      if (parsed === null) {
+        throw new Error(
+          `invalid --shard value: ${sanitizeLogText(rawShard)} (expected <current>/<total> with 1 <= current <= total <= ${MAX_SHARDS})`
+        );
+      }
+      if (shard !== null && shard !== parsed) {
+        throw new Error(`conflicting --shard values: ${shard} vs ${parsed}`);
+      }
+      shard = parsed;
+      continue;
+    }
     if (!ALLOWED_FLAGS.has(arg)) {
       throw new Error(`unknown argument: ${arg}`);
     }
@@ -195,7 +252,15 @@ export function parseCliArgs(argv) {
     else if (arg === '--serve') serveOnly = true;
     else if (arg === '--item-model') itemModel = true;
   }
-  return { skipBuild, serveOnly, itemModel, playwrightArgs };
+  if (shard !== null && serveOnly) {
+    throw new Error('--shard cannot be combined with --serve');
+  }
+  if (playwrightArgs.some((a) => a === '--shard' || a.startsWith('--shard='))) {
+    throw new Error(
+      'pass --shard=<current>/<total> before -- so the runner can validate it'
+    );
+  }
+  return { skipBuild, serveOnly, itemModel, shard, playwrightArgs };
 }
 
 export function parseBuiltMode(raw) {
@@ -374,10 +439,12 @@ export async function waitForHttp(
   const deadline = nowImpl() + safeTimeout;
   for (;;) {
     if (child?.spawnError) throw child.spawnError;
-    if (child && child.exitCode !== null)
-      throw new Error(
-        `${safeLabel} exited with ${child.exitCode} before it was ready`
-      );
+    if (child && (child.exitCode !== null || child.signalCode)) {
+      const reason = child.signalCode
+        ? `killed by ${sanitizeLogText(String(child.signalCode))}`
+        : `exited with ${child.exitCode}`;
+      throw new Error(`${safeLabel} ${reason} before it was ready`);
+    }
     try {
       const res = await fetchImpl(parsedUrl.toString(), {
         signal: AbortSignal.timeout(5_000),
@@ -485,9 +552,8 @@ export function filterProxyHeaders(rawHeaders, upstreamPort) {
 }
 
 async function main() {
-  const { skipBuild, serveOnly, itemModel, playwrightArgs } = parseCliArgs(
-    process.argv.slice(2)
-  );
+  const { skipBuild, serveOnly, itemModel, shard, playwrightArgs } =
+    parseCliArgs(process.argv.slice(2));
   const id = `rate-e2e-${process.pid}`;
   const network = id;
   const dbName = `${id}-db`;
@@ -504,7 +570,7 @@ async function main() {
   let proxyServer;
   function cleanup() {
     for (const child of children) {
-      if (child.exitCode !== null) continue;
+      if (child.exitCode !== null || child.signalCode !== null) continue;
       if (process.platform === 'win32')
         spawnSync('taskkill', ['/pid', String(child.pid), '/t', '/f']);
       else {
@@ -575,12 +641,14 @@ async function main() {
     return new Promise((resolve, reject) => {
       const child = start(command, commandArgs, env);
       child.on('error', reject);
-      child.on('exit', (code) =>
+      child.on('exit', (code, signal) =>
         code === 0
           ? resolve()
           : reject(
               new Error(
-                `${command} ${commandArgs.join(' ')} exited with ${code}`
+                `${command} ${commandArgs.join(' ')} ${
+                  signal ? `killed by ${signal}` : `exited with ${code}`
+                }`
               )
             )
       );
@@ -756,7 +824,15 @@ async function main() {
       // --ui=stream: turbo's TUI would take over the terminal from a detached child.
       await run(
         'pnpm',
-        ['exec', 'turbo', 'run', 'build', '--filter=@repo/web', '--ui=stream'],
+        [
+          'exec',
+          'turbo',
+          'run',
+          'build',
+          '--filter=@repo/web',
+          '--cache-dir=.turbo/cache',
+          '--ui=stream',
+        ],
         env
       ).catch((err) => {
         throw new Error(`next build failed: ${err.message}`);
@@ -808,6 +884,7 @@ async function main() {
         itemModel
           ? 'apps/web/e2e/item-model/playwright.config.ts'
           : 'apps/web/e2e/playwright.config.ts',
+        ...(shard ? [`--shard=${shard}`] : []),
         ...playwrightArgs,
       ],
       {

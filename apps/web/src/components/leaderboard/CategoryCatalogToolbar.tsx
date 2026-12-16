@@ -11,6 +11,10 @@ import { Card } from '@/components/ui/card';
 import { Select } from '@/components/ui/select';
 import { escapeCsvCell } from '@/lib/csv-safe';
 import {
+  isRecordAutomatedBenchmarkOnly,
+  readExpertScoreOrigin,
+} from '@/lib/expert-citations';
+import {
   formatListingPrice,
   formatNumber,
   sanitizeCurrencyPriceValue,
@@ -256,6 +260,7 @@ export function buildCatalogJsonProductEntry(
 ) {
   const rawUser = resolveCompareEffectiveUserRating(p);
   const expertScore10 = resolveCompareExpertRating10(p);
+  const expertScoreOrigin = readExpertScoreOrigin(p);
   const currency = resolveCatalogExportCurrency(p, fallbackCategorySlug);
   const minPrice = sanitizeCatalogPriceVnd(p.min_price, currency);
   return {
@@ -266,6 +271,7 @@ export function buildCatalogJsonProductEntry(
     userRating: rawUser > 0 ? rawUser : null,
     ratingScore5: rawUser > 0 ? displayedScore5(rawUser) : null,
     expertRating: expertScore10,
+    ...(expertScoreOrigin ? { expertScoreOrigin } : {}),
     currency,
     minPrice,
     minPriceVnd: minPrice,
@@ -377,7 +383,8 @@ export function resolveCatalogCsvCurrencyMode(
 }
 
 export function buildCatalogCsvHeaders(
-  currencyMode: CatalogExportCurrencyMode = 'VND'
+  currencyMode: CatalogExportCurrencyMode = 'VND',
+  options?: { readonly isAutomatedBenchmarkOnly?: boolean }
 ): string[] {
   const minPriceHeader =
     currencyMode === 'PCT'
@@ -398,7 +405,9 @@ export function buildCatalogCsvHeaders(
     'Brand',
     'Category',
     'UserRating5',
-    'ExpertRating5',
+    options?.isAutomatedBenchmarkOnly
+      ? 'AutomatedBenchmarkRating5'
+      : 'ExpertRating5',
     'AuthenticReviewCount',
     'MerchantCount',
     minPriceHeader,
@@ -446,6 +455,7 @@ export type CatalogMarkdownKey =
   | 'toolbar.mdColBrand'
   | 'toolbar.mdColUserRating'
   | 'toolbar.mdColExpertScore'
+  | 'toolbar.mdColAutomatedBenchmarkScore'
   | 'toolbar.mdColAuthenticReviews'
   | 'toolbar.mdColMinPrice'
   | 'toolbar.mdColPriceSignal'
@@ -486,6 +496,12 @@ export function buildCatalogMarkdown(
     sanitizeCatalogToolbarText(t('toolbar.mdColMinPrice'), 'Min price (VND)'),
     currencyMode
   );
+  const expertScoredRows = products.filter(
+    (p) => resolveCompareExpertRating10(p) != null
+  );
+  const allAutomatedBenchmark =
+    expertScoredRows.length > 0 &&
+    expertScoredRows.every((p) => isRecordAutomatedBenchmarkOnly(p));
   const headers = [
     '#',
     sanitizeCatalogToolbarText(t('toolbar.mdColModel'), 'Item'),
@@ -495,8 +511,12 @@ export function buildCatalogMarkdown(
       'User rating (/5.0)'
     ),
     sanitizeCatalogToolbarText(
-      t('toolbar.mdColExpertScore'),
-      'Expert score (5-star scale)'
+      allAutomatedBenchmark
+        ? t('toolbar.mdColAutomatedBenchmarkScore')
+        : t('toolbar.mdColExpertScore'),
+      allAutomatedBenchmark
+        ? 'Automated benchmark score (5-star scale)'
+        : 'Expert score (5-star scale)'
     ),
     sanitizeCatalogToolbarText(
       t('toolbar.mdColAuthenticReviews'),
@@ -655,8 +675,15 @@ export default function CategoryCatalogToolbar({
 
   const handleDownloadCatalogCsv = () => {
     if (typeof document === 'undefined' || products.length === 0) return;
+    const expertScored = products.filter(
+      (p) => resolveCompareExpertRating10(p) !== null
+    );
+    const allAutomated =
+      expertScored.length > 0 &&
+      expertScored.every((p) => isRecordAutomatedBenchmarkOnly(p));
     const headers = buildCatalogCsvHeaders(
-      resolveCatalogCsvCurrencyMode(products, safeCategorySlug)
+      resolveCatalogCsvCurrencyMode(products, safeCategorySlug),
+      { isAutomatedBenchmarkOnly: allAutomated }
     );
     const rows = products.map((p, idx) =>
       buildCatalogCsvRow(

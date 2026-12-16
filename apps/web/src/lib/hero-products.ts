@@ -13,6 +13,10 @@ import {
 } from './rate-domain-core';
 import { leaderboardSpecsOnly } from './leaderboard-engine';
 import {
+  filterExpertCriteriaScoresForOrigin,
+  isRecordAutomatedBenchmarkOnly,
+} from './expert-citations';
+import {
   localizedDealProductName,
   resolveDisplayTitleCategorySlug,
   type DisplayTitleCategory,
@@ -627,8 +631,25 @@ export function withoutSpecSheet<T extends MasterProduct>(
   const record = isPlainRecord(p) ? p : {};
   const rawKeySpecs = ownProp(record, 'key_specs') as T['key_specs'];
   const rawSpecs = ownProp(record, 'specifications');
+  const rawExpertCriteria = ownProp(record, 'expert_criteria_scores');
+  const shouldSanitizeExpertCriteria =
+    rawExpertCriteria !== undefined &&
+    rawExpertCriteria !== null &&
+    isRecordAutomatedBenchmarkOnly(record);
+  const resolvedCatSlug = shouldSanitizeExpertCriteria
+    ? getMasterProductCategorySlug(record as unknown as MasterProduct)
+    : null;
   return {
     ...(record as T),
+    ...(shouldSanitizeExpertCriteria
+      ? {
+          expert_criteria_scores: filterExpertCriteriaScoresForOrigin(
+            rawExpertCriteria,
+            resolvedCatSlug,
+            'automated_benchmark'
+          ) as T['expert_criteria_scores'],
+        }
+      : {}),
     key_specs: withoutPriceAudit(rawKeySpecs),
     // The lists that take these rows never show a row's timestamps; empty
     // values keep the row's type.
@@ -794,8 +815,22 @@ export function withDealRow<T extends MasterProduct>(p: T): T {
   const userRatingWeighted = ownProp(record, 'user_rating_weighted');
   const authenticReviews = ownProp(record, 'authentic_review_count');
   const expertRating = ownProp(record, 'expert_rating');
+  const rawExpertOrigin = ownProp(record, 'expert_score_origin');
+  const expertScoreOrigin =
+    rawExpertOrigin === 'external_expert' ||
+    rawExpertOrigin === 'automated_benchmark' ||
+    rawExpertOrigin === 'mixed'
+      ? rawExpertOrigin
+      : undefined;
+  const resolvedCategorySlug = getMasterProductCategorySlug(
+    record as unknown as MasterProduct
+  );
   const expertCriteriaScores = copyNonEmptyOwnRecord(
-    ownProp(record, 'expert_criteria_scores')
+    filterExpertCriteriaScoresForOrigin(
+      ownProp(record, 'expert_criteria_scores'),
+      resolvedCategorySlug,
+      expertScoreOrigin
+    )
   );
   const criteriaScores = copyNonEmptyOwnRecord(
     ownProp(record, 'criteria_scores')
@@ -839,6 +874,9 @@ export function withDealRow<T extends MasterProduct>(p: T): T {
       ? { authentic_review_count: authenticReviews }
       : {}),
     ...(expertRating !== undefined ? { expert_rating: expertRating } : {}),
+    ...(expertScoreOrigin !== undefined
+      ? { expert_score_origin: expertScoreOrigin }
+      : {}),
     ...(expertCriteriaScores
       ? { expert_criteria_scores: expertCriteriaScores }
       : {}),

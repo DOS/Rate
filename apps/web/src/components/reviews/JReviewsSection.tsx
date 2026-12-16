@@ -10,6 +10,7 @@ import React, {
 } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import ExportMenu from '@/components/elementary/ExportMenu';
+import { IntentLink } from '@/components/elementary/IntentLink';
 import PhoneCollapsible from '@/components/product/PhoneCollapsible';
 import StarRating from '@/components/elementary/StarRating';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
@@ -53,6 +54,7 @@ import {
 } from '@/lib/auth/access-token';
 import {
   blendNoteKey,
+  buildReviewSignInHref,
   buildReviewVoteRequestBody,
   isFilteredOutReview,
   mergeEditedReview,
@@ -110,7 +112,15 @@ import {
   roundScore,
 } from '@/lib/rating-display';
 import {
+  AUTOMATED_BENCHMARK_METHODOLOGY_PATH,
+  AUTOMATED_BENCHMARK_METHODOLOGY_URL,
+  extractObjectiveAutomatedBenchmarkCriteria5,
   formatCitationMonthYear,
+  hasSubjectiveAutomatedBenchmarkCriteria,
+  isAutomatedBenchmarkSource,
+  isSubjectiveAutomatedBenchmarkCriterion,
+  readStoredCommunityCriterionScore5,
+  resolveExpertScoreOrigin,
   sanitizeCitationUrl,
   type ExpertCitationItem,
 } from '@/lib/expert-citations';
@@ -285,7 +295,69 @@ export function buildPaginationItems(
 
 type VoteChoice = StoredVoteChoice;
 type FilterTab = 'all' | 'authentic' | 'expert';
-type SortMode = 'weight_desc' | 'newest' | 'rating_desc' | 'rating_asc';
+export type ReviewSortMode =
+  'weight_desc' | 'newest' | 'rating_desc' | 'rating_asc';
+type SortMode = ReviewSortMode;
+
+/**
+ * Orders filtered reviews for display. Under the default `weight_desc` sort,
+ * reviews owned by the signed-in or active-session writer (`myReviewIds` /
+ * `sessionOwnedReviewIds`) pin to the top so a newly submitted `unanalyzed`
+ * community review (`helpfulness_weight = 0`) stays visible on page 1 instead
+ * of sinking behind crawled reviews while awaiting moderation (#4176).
+ */
+export function orderFilteredReviewsForDisplay(
+  reviews: readonly ReviewItem[],
+  options: {
+    sortMode: ReviewSortMode;
+    myReviewIds?: ReadonlySet<string>;
+    sessionOwnedReviewIds?: ReadonlySet<string>;
+  }
+): ReviewItem[] {
+  const { sortMode, myReviewIds, sessionOwnedReviewIds } = options;
+  const normalizedOwnedIds = new Set<string>();
+  if (myReviewIds) {
+    for (const id of myReviewIds) {
+      if (typeof id === 'string' && id) {
+        normalizedOwnedIds.add(id.toLowerCase());
+      }
+    }
+  }
+  if (sessionOwnedReviewIds) {
+    for (const id of sessionOwnedReviewIds) {
+      if (typeof id === 'string' && id) {
+        normalizedOwnedIds.add(id.toLowerCase());
+      }
+    }
+  }
+  const isOwnedId = (rawId: unknown): boolean => {
+    if (typeof rawId !== 'string' || !rawId || normalizedOwnedIds.size === 0) {
+      return false;
+    }
+    return normalizedOwnedIds.has(rawId.toLowerCase());
+  };
+  return [...reviews].sort((a, b) => {
+    if (sortMode === 'weight_desc') {
+      const aOwned = isOwnedId(a.id);
+      const bOwned = isOwnedId(b.id);
+      if (aOwned !== bOwned) {
+        return aOwned ? -1 : 1;
+      }
+      // The public quality tier leads (DOS/Rate#1547, D7).
+      return compareByQuality(a, b, computeWilsonLowerBound);
+    }
+    if (sortMode === 'rating_desc') {
+      return b.rating_star - a.rating_star;
+    }
+    if (sortMode === 'rating_asc') {
+      return a.rating_star - b.rating_star;
+    }
+    return (
+      new Date(b.created_at || 0).getTime() -
+      new Date(a.created_at || 0).getTime()
+    );
+  });
+}
 
 function isVisibleReview(review: ReviewItem): boolean {
   if (review.reviewer_type === 'expert') {
@@ -326,6 +398,12 @@ export interface JReviewsSectionProps {
   expertRating: number | null;
   expertReviewSummary?: string | null;
   expertCitations?: readonly ExpertCitationItem[];
+  /** True when the score comes strictly from Rate's automated benchmark (DOS/Rate#4170). */
+  isAutomatedBenchmarkOnly?: boolean;
+  /** Raw 0-10 objective benchmark criteria scores (`master_products.expert_criteria_scores`, converted via `/ 2` inside JReviews) for automated-benchmark-only items (DOS/Rate#4175). */
+  expertCriteriaScores?: Record<string, unknown> | null;
+  /** Stored community criterion aggregates (`product.criteria_scores`) used when review pagination omits older pages (DOS/Rate#4175). */
+  communityCriteriaScores?: Record<string, unknown> | null;
   authenticReviewCount: number;
   ignoredReviewCount: number;
   reviews: ReviewItem[];
@@ -486,6 +564,165 @@ const LOCAL_REVIEWS_PREFIX = 'rate_community_reviews_v1_';
 const JREVIEWS_CONTROL_CHARS_RE = /\p{Cc}+/gu;
 
 export { cancelUnreadResponseBody };
+
+export interface ReviewVoteSuccessPayload {
+  readonly ok: true;
+  readonly upvotes: number;
+  readonly downvotes: number;
+  readonly reports: number;
+  readonly helpfulnessWeight: number;
+}
+
+export function isValidReviewVoteSuccessPayload(
+  payload: unknown
+): payload is ReviewVoteSuccessPayload {
+  if (
+    !payload ||
+    typeof payload !== 'object' ||
+    Array.isArray(payload) ||
+    (payload as { ok?: unknown }).ok !== true
+  ) {
+    return false;
+  }
+  const rec = payload as Record<string, unknown>;
+  return (
+    typeof rec.helpfulnessWeight === 'number' &&
+    Number.isFinite(rec.helpfulnessWeight) &&
+    typeof rec.upvotes === 'number' &&
+    Number.isFinite(rec.upvotes) &&
+    rec.upvotes >= 0 &&
+    typeof rec.downvotes === 'number' &&
+    Number.isFinite(rec.downvotes) &&
+    rec.downvotes >= 0 &&
+    typeof rec.reports === 'number' &&
+    Number.isFinite(rec.reports) &&
+    rec.reports >= 0
+  );
+}
+
+export function resolveReviewVoteTransition({
+  reviewId,
+  clickedVote,
+  userVotes,
+  guestSimulatedIds,
+  hasActiveSession,
+}: {
+  reviewId: string;
+  clickedVote: VoteChoice;
+  userVotes: Record<string, VoteChoice>;
+  guestSimulatedIds: ReadonlySet<string>;
+  hasActiveSession: boolean;
+}): {
+  displayedPrevVote: VoteChoice | null;
+  accountPrevVote: VoteChoice | null;
+  nextAction: VoteChoice | 'clear';
+  isPromotingGuestSimulation: boolean;
+} {
+  const displayedPrevVote: VoteChoice | null =
+    getOwnRecordValue(userVotes, reviewId) ?? null;
+  const isPromotingGuestSimulation = Boolean(
+    displayedPrevVote && guestSimulatedIds.has(reviewId) && hasActiveSession
+  );
+  const accountPrevVote: VoteChoice | null = isPromotingGuestSimulation
+    ? null
+    : displayedPrevVote;
+  const nextAction: VoteChoice | 'clear' =
+    accountPrevVote === clickedVote ? 'clear' : clickedVote;
+  return {
+    displayedPrevVote,
+    accountPrevVote,
+    nextAction,
+    isPromotingGuestSimulation,
+  };
+}
+
+export function applyOptimisticReviewVote(
+  r: ReviewItem,
+  displayedPrevVote: VoteChoice | null,
+  nextAction: VoteChoice | 'clear'
+): ReviewItem {
+  let u = r.upvotes;
+  let d = r.downvotes;
+  let rep = r.report_count;
+
+  if (displayedPrevVote === 'up') u = Math.max(0, u - 1);
+  if (displayedPrevVote === 'down') d = Math.max(0, d - 1);
+  if (displayedPrevVote === 'report') rep = Math.max(0, rep - 1);
+
+  if (nextAction === 'up') u += 1;
+  if (nextAction === 'down') d += 1;
+  if (nextAction === 'report') rep += 1;
+
+  const nextWeight = computeJReviewsWeight({
+    upvotes: u,
+    downvotes: d,
+    reports: rep,
+    flagCategory: r.flag_category,
+    verdict: r.verdict,
+    includeInRating: r.include_in_rating,
+  });
+  return {
+    ...r,
+    upvotes: u,
+    downvotes: d,
+    report_count: rep,
+    helpfulness_weight: nextWeight,
+  };
+}
+
+export function rollbackOptimisticReviewVote(
+  current: ReviewItem,
+  reviewBefore: ReviewItem | undefined,
+  isPromotingGuestSimulation: boolean,
+  displayedPrevVote: VoteChoice | null
+): ReviewItem {
+  if (!reviewBefore) return current;
+  const restoredUp =
+    isPromotingGuestSimulation && displayedPrevVote === 'up'
+      ? Math.max(0, reviewBefore.upvotes - 1)
+      : reviewBefore.upvotes;
+  const restoredDown =
+    isPromotingGuestSimulation && displayedPrevVote === 'down'
+      ? Math.max(0, reviewBefore.downvotes - 1)
+      : reviewBefore.downvotes;
+  const restoredRep =
+    isPromotingGuestSimulation && displayedPrevVote === 'report'
+      ? Math.max(0, reviewBefore.report_count - 1)
+      : reviewBefore.report_count;
+  const moderationChanged =
+    isPromotingGuestSimulation ||
+    current.flag_category !== reviewBefore.flag_category ||
+    current.verdict !== reviewBefore.verdict ||
+    current.include_in_rating !== reviewBefore.include_in_rating;
+  return {
+    ...current,
+    upvotes: restoredUp,
+    downvotes: restoredDown,
+    report_count: restoredRep,
+    helpfulness_weight: moderationChanged
+      ? computeJReviewsWeight({
+          upvotes: restoredUp,
+          downvotes: restoredDown,
+          reports: restoredRep,
+          flagCategory: current.flag_category,
+          verdict: current.verdict,
+          includeInRating: current.include_in_rating,
+        })
+      : reviewBefore.helpfulness_weight,
+  };
+}
+
+export function scrubVoteFromPersistedMap(
+  rawStoredJson: string | null,
+  reviewId: string,
+  restoredChoice: VoteChoice | null
+): Record<string, VoteChoice> {
+  const currentPersisted = parseStoredUserVotes(rawStoredJson);
+  if (restoredChoice && isSafeRecordKey(reviewId)) {
+    return { ...currentPersisted, [reviewId]: restoredChoice };
+  }
+  return deleteOwnRecordKey(currentPersisted, reviewId);
+}
 
 export async function readJsonOrCancelBody<T = unknown>(
   res: Response
@@ -748,6 +985,9 @@ export default function JReviewsSection({
   expertRating,
   expertReviewSummary,
   expertCitations = [],
+  isAutomatedBenchmarkOnly,
+  expertCriteriaScores,
+  communityCriteriaScores,
   authenticReviewCount,
   ignoredReviewCount,
   reviews: initialReviews,
@@ -892,6 +1132,8 @@ export default function JReviewsSection({
   const [sessionOwnedReviewIds, setSessionOwnedReviewIds] = useState<
     Set<string>
   >(() => new Set());
+  const [invalidatedFallbackCriteria, setInvalidatedFallbackCriteria] =
+    useState<ReadonlySet<string>>(() => new Set());
   const [editingReviewId, setEditingReviewId] = useState<string | null>(null);
   const [confirmDeleteReviewId, setConfirmDeleteReviewId] = useState<
     string | null
@@ -906,6 +1148,17 @@ export default function JReviewsSection({
   const [searchKeyword, setSearchKeyword] = useState('');
   const [starFilter, setStarFilter] = useState<StarFilter>('all');
   const [currentPage, setCurrentPage] = useState(1);
+  const activeTabRef = useRef<FilterTab>(activeTab);
+  activeTabRef.current = activeTab;
+  const starFilterRef = useRef<StarFilter>(starFilter);
+  starFilterRef.current = starFilter;
+  const pageNavigationEpochRef = useRef(0);
+  const guestSimulatedVotesRef = useRef<Set<string>>(new Set());
+
+  function goToPage(nextPage: number) {
+    pageNavigationEpochRef.current += 1;
+    setCurrentPage(nextPage);
+  }
   const [selectedPointCriterion, setSelectedPointCriterion] = useState<
     string | null
   >(null);
@@ -931,7 +1184,10 @@ export default function JReviewsSection({
     const out: ExpertCitationItem[] = [];
     for (const citation of expertCitations) {
       if (!citation || typeof citation !== 'object') continue;
-      const safeUrl = sanitizeCitationUrl(citation.sourceUrl);
+      const isAutomated = isAutomatedBenchmarkSource(citation);
+      const safeUrl = isAutomated
+        ? AUTOMATED_BENCHMARK_METHODOLOGY_URL
+        : sanitizeCitationUrl(citation.sourceUrl);
       if (!safeUrl) continue;
       if (
         !Number.isFinite(citation.normalizedScore10) ||
@@ -947,6 +1203,15 @@ export default function JReviewsSection({
     }
     return out;
   }, [expertCitations]);
+  const effectiveAutomatedBenchmarkOnly =
+    typeof isAutomatedBenchmarkOnly === 'boolean'
+      ? isAutomatedBenchmarkOnly
+      : resolveExpertScoreOrigin(safeExpertCitations) === 'automated_benchmark';
+  const expertHeadingLabel = t(
+    effectiveAutomatedBenchmarkOnly
+      ? 'automatedBenchmarkScoreTitle'
+      : 'expertLabScoreTitle'
+  );
 
   // 5-Criteria Write Review Form State
   const v2Enabled = isReviewFormV2Enabled() || Boolean(useReviewFormV2);
@@ -1182,6 +1447,18 @@ export default function JReviewsSection({
       ),
     }));
 
+    const initialReviewsCount = Array.isArray(initialReviews)
+      ? initialReviews.length
+      : 0;
+    const canUseStoredCommunityFallback =
+      Boolean(allNextCursor) ||
+      (typeof allKnownTotalCount === 'number' &&
+        allKnownTotalCount > allReviews.length) ||
+      (initialReviewsCount === 0 &&
+        typeof authenticReviewCount === 'number' &&
+        Number.isFinite(authenticReviewCount) &&
+        authenticReviewCount > 0);
+
     const criteriaAverages = shownCriteriaMeta.map((crit) => {
       let wSum = 0;
       let valSum = 0;
@@ -1198,6 +1475,23 @@ export default function JReviewsSection({
           // Unrounded: printed once, at one decimal (D3, DOS/Rate#1647).
           score: (valSum / wSum) as number | null,
         };
+      }
+      if (
+        canUseStoredCommunityFallback &&
+        !invalidatedFallbackCriteria.has(crit.key)
+      ) {
+        const storedCommunityScore = readStoredCommunityCriterionScore5(
+          communityCriteriaScores,
+          effectiveCategorySlug,
+          crit.key,
+          1
+        );
+        if (storedCommunityScore !== null) {
+          return {
+            ...crit,
+            score: storedCommunityScore as number | null,
+          };
+        }
       }
       return {
         ...crit,
@@ -1221,6 +1515,12 @@ export default function JReviewsSection({
     };
   }, [
     allReviews,
+    allNextCursor,
+    allKnownTotalCount,
+    authenticReviewCount,
+    communityCriteriaScores,
+    invalidatedFallbackCriteria,
+    initialReviews,
     averageRating,
     userRatingWeighted,
     ratingScore,
@@ -1312,21 +1612,10 @@ export default function JReviewsSection({
       return true;
     });
 
-    return [...filtered].sort((a, b) => {
-      if (sortMode === 'weight_desc') {
-        // The public quality tier leads (DOS/Rate#1547, D7).
-        return compareByQuality(a, b, computeWilsonLowerBound);
-      }
-      if (sortMode === 'rating_desc') {
-        return b.rating_star - a.rating_star;
-      }
-      if (sortMode === 'rating_asc') {
-        return a.rating_star - b.rating_star;
-      }
-      return (
-        new Date(b.created_at || 0).getTime() -
-        new Date(a.created_at || 0).getTime()
-      );
+    return orderFilteredReviewsForDisplay(filtered, {
+      sortMode,
+      myReviewIds,
+      sessionOwnedReviewIds,
     });
   }, [
     activeSourceReviews,
@@ -1378,7 +1667,47 @@ export default function JReviewsSection({
     };
   }, [reviewIdsKey]);
 
+  function invalidateStoredCriteriaForReviews(
+    candidates: readonly ReviewItem[]
+  ) {
+    const keysToInvalidate: string[] = [];
+    for (const candidate of candidates) {
+      const normalized = normalizeReviewCriteriaRatings(
+        effectiveCategorySlug,
+        candidate.criteria_ratings,
+        candidate.criteria_version
+      );
+      for (const k of Object.keys(normalized)) {
+        keysToInvalidate.push(k);
+      }
+    }
+    if (keysToInvalidate.length === 0) return;
+    setInvalidatedFallbackCriteria((prev) => {
+      if (keysToInvalidate.every((k) => prev.has(k))) return prev;
+      const next = new Set(prev);
+      for (const k of keysToInvalidate) {
+        next.add(k);
+      }
+      return next;
+    });
+  }
+
   function removeReviewAcrossLists(reviewId: string) {
+    const affected: ReviewItem[] = [];
+    for (const r of allReviews) {
+      if (r.id === reviewId) affected.push(r);
+    }
+    for (const r of sessionAddedReviews) {
+      if (r.id === reviewId) affected.push(r);
+    }
+    for (const tier of STAR_TIERS_DESC) {
+      const slice = starSlices[tier];
+      if (!slice) continue;
+      for (const r of slice.reviews) {
+        if (r.id === reviewId) affected.push(r);
+      }
+    }
+    invalidateStoredCriteriaForReviews(affected);
     setAllReviews((prevList) => prevList.filter((r) => r.id !== reviewId));
     setSessionAddedReviews((prevList) =>
       prevList.filter((r) => r.id !== reviewId)
@@ -1407,6 +1736,27 @@ export default function JReviewsSection({
     reviewId: string,
     updater: (r: ReviewItem) => ReviewItem
   ) {
+    const affected: ReviewItem[] = [];
+    for (const r of allReviews) {
+      if (r.id === reviewId) {
+        affected.push(r, updater(r));
+      }
+    }
+    for (const r of sessionAddedReviews) {
+      if (r.id === reviewId) {
+        affected.push(r, updater(r));
+      }
+    }
+    for (const tier of STAR_TIERS_DESC) {
+      const slice = starSlices[tier];
+      if (!slice) continue;
+      for (const r of slice.reviews) {
+        if (r.id === reviewId) {
+          affected.push(r, updater(r));
+        }
+      }
+    }
+    invalidateStoredCriteriaForReviews(affected);
     setAllReviews((prevList) =>
       prevList.map((r) => (r.id === reviewId ? updater(r) : r))
     );
@@ -1518,8 +1868,9 @@ export default function JReviewsSection({
     starFetchControllerRef.current?.abort();
     starFetchControllerRef.current = null;
     setStarFilterError(null);
+    starFilterRef.current = nextFilter;
     setStarFilter(nextFilter);
-    setCurrentPage(1);
+    goToPage(1);
 
     if (nextFilter === 'all') {
       setStarFilterLoading(false);
@@ -1546,14 +1897,26 @@ export default function JReviewsSection({
   ) {
     if (getOwnRecordValue(pendingIds, reviewId)) return;
 
-    const prevVote: VoteChoice | null =
-      getOwnRecordValue(userVotes, reviewId) ?? null;
-    const nextAction: VoteChoice | 'clear' =
-      prevVote === clickedVote ? 'clear' : clickedVote;
+    const hasActiveSession =
+      typeof document !== 'undefined' && hasSessionCookie(document.cookie);
+    const {
+      displayedPrevVote,
+      accountPrevVote,
+      nextAction,
+      isPromotingGuestSimulation,
+    } = resolveReviewVoteTransition({
+      reviewId,
+      clickedVote,
+      userVotes,
+      guestSimulatedIds: guestSimulatedVotesRef.current,
+      hasActiveSession,
+    });
+    guestSimulatedVotesRef.current.delete(reviewId);
 
     // Only this review's entry changes: votes on other reviews may be in
     // flight, so the map is never restored from a render-time copy
-    // (DOS/Rate#799).
+    // (DOS/Rate#799). Unpersisted 401 guest simulations never leak into
+    // localStorage so returning after sign-in casts a real vote (#4176).
     const setVoteFor = (choice: VoteChoice | null) => {
       setUserVotes((prev) => {
         let next: Record<string, VoteChoice>;
@@ -1565,7 +1928,15 @@ export default function JReviewsSection({
           if (next === prev) return prev;
         }
         try {
-          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+          let persisted = next;
+          if (guestSimulatedVotesRef.current.size > 0) {
+            for (const guestId of guestSimulatedVotesRef.current) {
+              if (guestId !== reviewId) {
+                persisted = deleteOwnRecordKey(persisted, guestId);
+              }
+            }
+          }
+          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(persisted));
         } catch {
           // Ignore storage errors
         }
@@ -1573,16 +1944,25 @@ export default function JReviewsSection({
       });
     };
 
-    // Kept to roll back the optimistic update when the server refuses the
-    // vote for a signed-in reader (DOS/Rate#790).
+    // Kept to roll back only this request's optimistic vote fields when the
+    // server refuses the vote or returns an invalid payload, without reverting
+    // concurrent review edits (DOS/Rate#790, #4176).
     const reviewBefore =
       allReviews.find((r) => r.id === reviewId) ??
       activeSourceReviews.find((r) => r.id === reviewId);
     const rollBack = (notice: string) => {
+      guestSimulatedVotesRef.current.delete(reviewId);
       if (reviewBefore) {
-        updateReviewAcrossLists(reviewId, () => reviewBefore);
+        updateReviewAcrossLists(reviewId, (current) =>
+          rollbackOptimisticReviewVote(
+            current,
+            reviewBefore,
+            isPromotingGuestSimulation,
+            displayedPrevVote
+          )
+        );
       }
-      setVoteFor(prevVote);
+      setVoteFor(accountPrevVote);
       setAuthNotice(notice);
     };
 
@@ -1595,35 +1975,9 @@ export default function JReviewsSection({
     setPendingIds((prev) =>
       isSafeRecordKey(reviewId) ? { ...prev, [reviewId]: true } : prev
     );
-    updateReviewAcrossLists(reviewId, (r) => {
-      let u = r.upvotes;
-      let d = r.downvotes;
-      let rep = r.report_count;
-
-      if (prevVote === 'up') u = Math.max(0, u - 1);
-      if (prevVote === 'down') d = Math.max(0, d - 1);
-      if (prevVote === 'report') rep = Math.max(0, rep - 1);
-
-      if (nextAction === 'up') u += 1;
-      if (nextAction === 'down') d += 1;
-      if (nextAction === 'report') rep += 1;
-
-      const nextWeight = computeJReviewsWeight({
-        upvotes: u,
-        downvotes: d,
-        reports: rep,
-        flagCategory: r.flag_category,
-        verdict: r.verdict,
-        includeInRating: r.include_in_rating,
-      });
-      return {
-        ...r,
-        upvotes: u,
-        downvotes: d,
-        report_count: rep,
-        helpfulness_weight: nextWeight,
-      };
-    });
+    updateReviewAcrossLists(reviewId, (r) =>
+      applyOptimisticReviewVote(r, displayedPrevVote, nextAction)
+    );
 
     setVoteFor(nextAction === 'clear' ? null : nextAction);
 
@@ -1649,20 +2003,39 @@ export default function JReviewsSection({
         ),
       });
       if (res.ok) {
-        const payload = await res.json();
-        setAuthNotice(null);
-        if (payload && typeof payload.helpfulnessWeight === 'number') {
+        const payload: unknown = await res.json().catch(() => null);
+        if (!isValidReviewVoteSuccessPayload(payload)) {
+          rollBack(t('voteFailedNotice'));
+        } else {
+          guestSimulatedVotesRef.current.delete(reviewId);
+          setAuthNotice(null);
           updateReviewAcrossLists(reviewId, (r) => ({
             ...r,
-            upvotes: Number(payload.upvotes ?? r.upvotes),
-            downvotes: Number(payload.downvotes ?? r.downvotes),
-            report_count: Number(payload.reports ?? r.report_count),
-            helpfulness_weight: Number(payload.helpfulnessWeight),
+            upvotes: payload.upvotes,
+            downvotes: payload.downvotes,
+            report_count: payload.reports,
+            helpfulness_weight: payload.helpfulnessWeight,
           }));
         }
       } else if (res.status === 401) {
         cancelUnreadResponseBody(res);
-        // Signed out: the vote stays as a browser-only simulation.
+        // Signed out: keep the vote as an in-memory browser simulation, but do
+        // not persist it into localStorage as an authenticated vote (#4176).
+        if (nextAction === 'clear') {
+          guestSimulatedVotesRef.current.delete(reviewId);
+        } else {
+          guestSimulatedVotesRef.current.add(reviewId);
+        }
+        try {
+          const scrubbed = scrubVoteFromPersistedMap(
+            window.localStorage.getItem(STORAGE_KEY),
+            reviewId,
+            null
+          );
+          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(scrubbed));
+        } catch {
+          // Ignore storage errors
+        }
         setAuthNotice(t('authVoteNotice'));
       } else {
         const payload = (await res.json().catch(() => null)) as {
@@ -1687,6 +2060,7 @@ export default function JReviewsSection({
   async function handleLoadMoreReviews(advanceToPage?: number) {
     const cursorToFetch = activeNextCursor;
     const targetFilter = starFilter;
+    const navEpoch = pageNavigationEpochRef.current;
     if (!cursorToFetch || loadingMore || (!masterProductId && !productSlug)) {
       return;
     }
@@ -1770,6 +2144,7 @@ export default function JReviewsSection({
         });
       }
       if (
+        pageNavigationEpochRef.current === navEpoch &&
         typeof advanceToPage === 'number' &&
         advanceToPage > 1 &&
         (payload.data?.length ?? 0) > 0
@@ -1854,6 +2229,18 @@ export default function JReviewsSection({
     });
     setAllKnownTotalCount((prev) => (prev !== null ? prev + 1 : null));
     setMutationError(null);
+    activeTabRef.current = 'all';
+    setActiveTab('all');
+    setSortMode('weight_desc');
+    const latestStarFilter = starFilterRef.current;
+    if (
+      typeof latestStarFilter === 'number' &&
+      Math.round(newRev.rating_star) !== latestStarFilter
+    ) {
+      handleSelectStarFilter('all');
+    }
+    setSearchKeyword('');
+    goToPage(1);
 
     try {
       const cacheKey = `${LOCAL_REVIEWS_PREFIX}${masterProductId || productSlug || productName}`;
@@ -1916,6 +2303,17 @@ export default function JReviewsSection({
     }
     setEditingReviewId(null);
     setMutationError(null);
+    if (!updatedRev.include_in_rating && activeTabRef.current === 'authentic') {
+      activeTabRef.current = 'all';
+      setActiveTab('all');
+    }
+    const latestStarFilter = starFilterRef.current;
+    if (
+      typeof latestStarFilter === 'number' &&
+      Math.round(updatedRev.rating_star) !== latestStarFilter
+    ) {
+      handleSelectStarFilter('all');
+    }
     setSubmitSuccess(t('editSuccessNotice'));
   }
 
@@ -2155,14 +2553,47 @@ export default function JReviewsSection({
     counts.expert > 0 ? counts.expert : safeExpertCitations.length;
   const hasExpertData =
     displayRating(liveScores.expert) != null || safeExpertCitations.length > 0;
+  const showAutomatedSubjectiveCriteria =
+    effectiveAutomatedBenchmarkOnly &&
+    hasSubjectiveAutomatedBenchmarkCriteria(effectiveCategorySlug);
+  const objectiveAutomatedCriteria5 = effectiveAutomatedBenchmarkOnly
+    ? extractObjectiveAutomatedBenchmarkCriteria5(
+        expertCriteriaScores,
+        effectiveCategorySlug,
+        true
+      )
+    : {};
+  const automatedObjectiveCriteriaRows = effectiveAutomatedBenchmarkOnly
+    ? shownCriteriaMeta
+        .filter(
+          (crit) =>
+            !isSubjectiveAutomatedBenchmarkCriterion(
+              effectiveCategorySlug,
+              crit.key
+            ) && Object.hasOwn(objectiveAutomatedCriteria5, crit.key)
+        )
+        .map((crit) => ({
+          ...crit,
+          score: objectiveAutomatedCriteria5[crit.key]!,
+        }))
+    : [];
+  const summaryCriteria = liveScores.criteriaAverages.filter(
+    (crit) =>
+      crit.score != null ||
+      availablePointCriteria.has(crit.key) ||
+      (showAutomatedSubjectiveCriteria &&
+        (isSubjectiveAutomatedBenchmarkCriterion(
+          effectiveCategorySlug,
+          crit.key
+        ) ||
+          !Object.hasOwn(objectiveAutomatedCriteria5, crit.key)))
+  );
   const hasSummaryData =
     overallStars != null ||
     displayRating(liveScores.bayesianUser) != null ||
     hasExpertData ||
-    effectiveStarCounts.total > 0;
-  const summaryCriteria = liveScores.criteriaAverages.filter(
-    (crit) => crit.score != null || availablePointCriteria.has(crit.key)
-  );
+    effectiveStarCounts.total > 0 ||
+    summaryCriteria.length > 0;
   const mostMentionedChips = useMemo(
     () =>
       buildMostMentionedChips({
@@ -2361,13 +2792,22 @@ export default function JReviewsSection({
           className="mb-[16px] flex items-center justify-between gap-[8px] rounded-[10px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg px-[12px] py-[8px] text-[13px] font-medium text-status-bad-fg"
           data-testid="review-mutation-error"
         >
-          <span className="flex items-center gap-[6px]">
+          <span className="flex flex-wrap items-center gap-[6px]">
             <ProductUiIcon
               name="exclamationTriangle"
               aria-hidden="true"
               className="shrink-0"
             />
-            {mutationError}
+            <span>{mutationError}</span>
+            {mutationError === t('errLoginRequired') && (
+              <IntentLink
+                href={buildReviewSignInHref()}
+                data-testid="review-signin-cta"
+                className="font-semibold text-status-bad-fg underline"
+              >
+                {t('signInToContinueCta')}
+              </IntentLink>
+            )}
           </span>
           <Button
             type="button"
@@ -2414,14 +2854,30 @@ export default function JReviewsSection({
             <Badge variant="brand">{t('aiModerationBadge')}</Badge>
           </div>
 
+          <p
+            data-testid="review-independent-disclosure"
+            className="mt-[0px]! mb-[12px]! rounded-[10px] border-[1px] border-solid border-border-subtle bg-surface px-[12px] py-[8px] text-[12px]! leading-[1.5]! text-fg-secondary!"
+          >
+            {t('independentDisclosureNote')}
+          </p>
+
           {submitError && (
-            <div className="mb-[12px] flex items-center gap-[8px] rounded-[10px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg px-[12px] py-[8px] text-[13px] font-medium text-status-bad-fg">
+            <div className="mb-[12px] flex flex-wrap items-center gap-[8px] rounded-[10px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg px-[12px] py-[8px] text-[13px] font-medium text-status-bad-fg">
               <ProductUiIcon
                 name="exclamationTriangle"
                 aria-hidden="true"
                 className="shrink-0"
               />
               <span>{submitError}</span>
+              {submitError === t('errLoginRequired') && (
+                <IntentLink
+                  href={buildReviewSignInHref()}
+                  data-testid="review-signin-cta"
+                  className="ml-auto shrink-0 font-semibold text-status-bad-fg underline"
+                >
+                  {t('signInToContinueCta')}
+                </IntentLink>
+              )}
             </div>
           )}
 
@@ -2559,13 +3015,22 @@ export default function JReviewsSection({
 
       {authNotice && (
         <div className="mb-[16px] flex items-center justify-between gap-[8px] rounded-[10px] border-[1px] border-solid border-status-info-fg/35 bg-status-info-bg px-[12px] py-[8px] text-[13px] font-medium text-status-info-fg">
-          <span className="flex items-center gap-[6px]">
+          <span className="flex flex-wrap items-center gap-[6px]">
             <ProductUiIcon
               name="infoCircle"
               aria-hidden="true"
               className="shrink-0"
             />
-            {authNotice}
+            <span>{authNotice}</span>
+            {authNotice === t('authVoteNotice') && (
+              <IntentLink
+                href={buildReviewSignInHref()}
+                data-testid="review-signin-cta"
+                className="font-semibold text-status-info-fg underline"
+              >
+                {t('signInToContinueCta')}
+              </IntentLink>
+            )}
           </span>
           <Button
             type="button"
@@ -2770,7 +3235,11 @@ export default function JReviewsSection({
                                   variant="single"
                                   value={crit.score}
                                   size="sm"
-                                  emptyLabel={t('notAvailableShort')}
+                                  emptyLabel={
+                                    showAutomatedSubjectiveCriteria
+                                      ? t('notRatedYet')
+                                      : t('notAvailableShort')
+                                  }
                                 />
                               </span>
                               <span
@@ -2823,7 +3292,7 @@ export default function JReviewsSection({
                   >
                     <div className="rate-rehub-col-head is-expert">
                       <span className="rate-rehub-col-title">
-                        {t('expertLabScoreTitle')}
+                        {expertHeadingLabel}
                       </span>
                       {/* The expert score is stored 0-10 and kept 0-5 here, so it
                           prints as stars like the buyer rating, never as x/10. */}
@@ -2851,10 +3320,61 @@ export default function JReviewsSection({
                         </span>
                       </p>
                     )}
+                    {automatedObjectiveCriteriaRows.length > 0 && (
+                      <div
+                        className="rate-rv-criteria"
+                        data-testid="automated-benchmark-objective-criteria"
+                      >
+                        <div className={`rate-rv-criteria-grid ${styles.cg}`}>
+                          {automatedObjectiveCriteriaRows.map((crit) => {
+                            const pct = Math.min(
+                              100,
+                              Math.round((crit.score / 5) * 100)
+                            );
+                            const critTone =
+                              crit.score >= 4.5
+                                ? ' is-high'
+                                : crit.score >= 3.8
+                                  ? ' is-mid'
+                                  : ' is-low';
+                            return (
+                              <div
+                                key={crit.key}
+                                data-criterion-card={crit.key}
+                                className="rate-rv-crit"
+                              >
+                                <span className="rate-rv-crit-head">
+                                  <span className="rate-rv-crit-label">
+                                    {crit.label}
+                                  </span>
+                                  <StarRating
+                                    variant="single"
+                                    value={crit.score}
+                                    size="sm"
+                                    tone="expert"
+                                    className="rate-stars-expert"
+                                    emptyLabel={t('notRatedYet')}
+                                  />
+                                </span>
+                                <span
+                                  className="rate-rv-bar is-thin rate-rehub-crit-bar"
+                                  aria-hidden="true"
+                                >
+                                  <span
+                                    className={`rate-rv-bar-fill${critTone}`}
+                                    style={{ width: `${pct}%` }}
+                                  />
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                     {safeExpertCitations.length > 0 && (
                       <details className="rate-rv-sources">
                         <summary>
-                          <span>{t('expertLabScoreTitle')}</span>
+                          <span>{expertHeadingLabel}</span>
                           <span data-testid="expert-sources-count-badge">
                             {t('expertSourcesCountBadge', {
                               count: safeExpertCitations.length,
@@ -2869,6 +3389,8 @@ export default function JReviewsSection({
                             const monthYear = formatCitationMonthYear(
                               citation.publishedAt
                             );
+                            const isCitationAutomated =
+                              isAutomatedBenchmarkSource(citation);
                             return (
                               <li
                                 key={citation.id}
@@ -2878,6 +3400,12 @@ export default function JReviewsSection({
                                 <span className="truncate font-semibold">
                                   {citation.sourceName}
                                 </span>
+                                {!effectiveAutomatedBenchmarkOnly &&
+                                  isCitationAutomated && (
+                                    <span className="text-[11px] font-medium text-fg-secondary">
+                                      ({t('automatedBenchmarkBadge')})
+                                    </span>
+                                  )}
                                 {monthYear && (
                                   <span className="text-fg-secondary">
                                     {monthYear}
@@ -2891,17 +3419,29 @@ export default function JReviewsSection({
                                   tone="expert"
                                   className="rate-stars-expert"
                                 />
-                                <a
-                                  data-slot="link"
-                                  href={citation.sourceUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  aria-label={`${t('expertSourceLinkLabel')} - ${citation.sourceName}`}
-                                  className="font-medium text-ink-primary no-underline hover:underline"
-                                >
-                                  {t('expertSourceLinkLabel')}
-                                  <span aria-hidden="true"> ↗</span>
-                                </a>
+                                {isCitationAutomated ? (
+                                  <IntentLink
+                                    href={AUTOMATED_BENCHMARK_METHODOLOGY_PATH}
+                                    aria-label={`${t('automatedBenchmarkMethodologyLinkLabel')} - ${citation.sourceName}`}
+                                    className="font-medium text-ink-primary no-underline hover:underline"
+                                  >
+                                    {t(
+                                      'automatedBenchmarkMethodologyLinkLabel'
+                                    )}
+                                  </IntentLink>
+                                ) : (
+                                  <a
+                                    data-slot="link"
+                                    href={citation.sourceUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    aria-label={`${t('expertSourceLinkLabel')} - ${citation.sourceName}`}
+                                    className="font-medium text-ink-primary no-underline hover:underline"
+                                  >
+                                    {t('expertSourceLinkLabel')}
+                                    <span aria-hidden="true"> ↗</span>
+                                  </a>
+                                )}
                               </li>
                             );
                           })}
@@ -2956,9 +3496,17 @@ export default function JReviewsSection({
             </div>
             <p
               className="rate-rv-blend"
-              title={t(blendNoteKey(liveScores.blendMode))}
+              title={t(
+                blendNoteKey(liveScores.blendMode, {
+                  isAutomatedBenchmark: effectiveAutomatedBenchmarkOnly,
+                })
+              )}
             >
-              {t(blendNoteKey(liveScores.blendMode))}
+              {t(
+                blendNoteKey(liveScores.blendMode, {
+                  isAutomatedBenchmark: effectiveAutomatedBenchmarkOnly,
+                })
+              )}
             </p>
           </div>
         </section>
@@ -3111,8 +3659,9 @@ export default function JReviewsSection({
                 type="button"
                 className={`${styles.tb}${effectiveTab === 'all' ? ` ${styles.tba}` : ''}`}
                 onClick={() => {
+                  activeTabRef.current = 'all';
                   setActiveTab('all');
-                  setCurrentPage(1);
+                  goToPage(1);
                 }}
                 aria-pressed={effectiveTab === 'all'}
               >
@@ -3122,8 +3671,9 @@ export default function JReviewsSection({
                 type="button"
                 className={`${styles.tb}${effectiveTab === 'authentic' ? ` ${styles.tba}` : ''}`}
                 onClick={() => {
+                  activeTabRef.current = 'authentic';
                   setActiveTab('authentic');
-                  setCurrentPage(1);
+                  goToPage(1);
                 }}
                 aria-pressed={effectiveTab === 'authentic'}
               >
@@ -3133,8 +3683,9 @@ export default function JReviewsSection({
                 type="button"
                 className={`${styles.tb}${effectiveTab === 'expert' ? ` ${styles.tba}` : ''}`}
                 onClick={() => {
+                  activeTabRef.current = 'expert';
                   setActiveTab('expert');
-                  setCurrentPage(1);
+                  goToPage(1);
                 }}
                 aria-pressed={effectiveTab === 'expert'}
               >
@@ -3149,7 +3700,7 @@ export default function JReviewsSection({
               value={searchKeyword}
               onChange={(e) => {
                 setSearchKeyword(e.target.value);
-                setCurrentPage(1);
+                goToPage(1);
               }}
               placeholder={t('searchReviewsPlaceholder')}
               className={`${styles.si} border-[1px] border-solid border-[var(--rate-input-border)] focus-visible:outline-2 focus-visible:outline-focus-ring`}
@@ -3161,7 +3712,7 @@ export default function JReviewsSection({
               value={sortMode}
               onChange={(e) => {
                 setSortMode(e.target.value as SortMode);
-                setCurrentPage(1);
+                goToPage(1);
               }}
               aria-label={t('sortByLabel')}
               className={`w-auto ${styles.ss}`}
@@ -3196,7 +3747,7 @@ export default function JReviewsSection({
                     className={`${styles.mc}${isActive ? ` ${styles.mca}` : ''}`}
                     onClick={() => {
                       setSearchKeyword(isActive ? '' : chip.keyword);
-                      setCurrentPage(1);
+                      goToPage(1);
                     }}
                   >
                     {chip.label}
@@ -3661,9 +4212,18 @@ export default function JReviewsSection({
                       {editV1Error && (
                         <div
                           role="alert"
-                          className="mb-[8px] rounded-[10px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg px-[8px] py-[4px] text-[13px] text-status-bad-fg"
+                          className="mb-[8px] flex flex-wrap items-center gap-[8px] rounded-[10px] border-[1px] border-solid border-status-bad-fg/35 bg-status-bad-bg px-[8px] py-[4px] text-[13px] text-status-bad-fg"
                         >
-                          {editV1Error}
+                          <span>{editV1Error}</span>
+                          {editV1Error === t('errLoginRequired') && (
+                            <IntentLink
+                              href={buildReviewSignInHref()}
+                              data-testid="review-signin-cta"
+                              className="ml-auto shrink-0 font-semibold text-status-bad-fg underline"
+                            >
+                              {t('signInToContinueCta')}
+                            </IntentLink>
+                          )}
                         </div>
                       )}
                       <div className="mb-[8px]">
@@ -4014,7 +4574,7 @@ export default function JReviewsSection({
                 className={styles.pg}
                 disabled={safePage <= 1}
                 aria-label={t('paginationPrev')}
-                onClick={() => setCurrentPage(Math.max(1, safePage - 1))}
+                onClick={() => goToPage(Math.max(1, safePage - 1))}
               >
                 ←
               </button>
@@ -4034,7 +4594,7 @@ export default function JReviewsSection({
                     className={`${styles.pg}${item === safePage ? ` ${styles.pga}` : ''}`}
                     aria-label={t('paginationPageAria', { page: item })}
                     aria-current={item === safePage ? 'page' : undefined}
-                    onClick={() => setCurrentPage(item)}
+                    onClick={() => goToPage(item)}
                   >
                     {item}
                   </button>
@@ -4049,7 +4609,7 @@ export default function JReviewsSection({
                 aria-label={t('paginationNext')}
                 onClick={() => {
                   if (safePage < totalPages) {
-                    setCurrentPage(safePage + 1);
+                    goToPage(safePage + 1);
                   } else if (activeNextCursor) {
                     void handleLoadMoreReviews(safePage + 1);
                   }

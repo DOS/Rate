@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server';
 import { getCategorySlugMap, getRateClient } from '@/lib/rate-api';
 import {
+  AUTOMATED_BENCHMARK_METHODOLOGY_URL,
   EXPERT_CITATIONS_MISSING_SCHEMA_CODES,
+  isAutomatedBenchmarkSource,
   type ExpertSourceKind,
 } from '@/lib/expert-citations';
 import type {
@@ -899,7 +901,8 @@ async function fetchExpertCitationsForSource(
   client: ReviewerQueryClient,
   sourceId: string,
   sourceDomain: string,
-  categorySlugMapOverride?: ReadonlyMap<string, string>
+  categorySlugMapOverride?: ReadonlyMap<string, string>,
+  isAutomatedSource = false
 ): Promise<{
   readonly items: readonly ReviewerExpertScoreItem[];
   readonly totalCount: number;
@@ -1003,7 +1006,9 @@ async function fetchExpertCitationsForSource(
         id,
         targetTitle,
         targetHref,
-        sourceUrl: sanitizeHttpsUrl(ownProp(row, 'source_url')),
+        sourceUrl: isAutomatedSource
+          ? AUTOMATED_BENCHMARK_METHODOLOGY_URL
+          : sanitizeHttpsUrl(ownProp(row, 'source_url')),
         sourceDomain,
         score10: Math.round(score5 * 2 * 10) / 10,
         testedVariantNote: variantNote,
@@ -1207,11 +1212,17 @@ export async function getPublicReviewerProfile(
       const domain =
         sanitizeText(ownProp(expertSourceRow, 'domain'), 120) ||
         `${rowSlug}.com`;
+      const isAutomated = isAutomatedBenchmarkSource({
+        slug: sanitizeText(ownProp(expertSourceRow, 'slug'), 80) || rowSlug,
+        domain,
+        sourceKind: sanitizeText(ownProp(expertSourceRow, 'source_kind'), 40),
+      });
       const citations = await fetchExpertCitationsForSource(
         client,
         sanitizeText(ownProp(expertSourceRow, 'id'), 80) || expertSourceId,
         domain,
-        deps?.categorySlugMap
+        deps?.categorySlugMap,
+        isAutomated
       );
       expertSource = buildExpertSourceMeta(
         expertSourceRow,
@@ -1273,11 +1284,17 @@ export async function getPublicReviewerProfile(
     return null;
   }
 
+  const isAutomatedFallback = isAutomatedBenchmarkSource({
+    slug: sourceSlug,
+    domain: sourceDomain,
+    sourceKind: sanitizeText(ownProp(sourceRow, 'source_kind'), 40),
+  });
   const citations = await fetchExpertCitationsForSource(
     client,
     sourceId,
     sourceDomain,
-    deps?.categorySlugMap
+    deps?.categorySlugMap,
+    isAutomatedFallback
   );
   const expertSource = buildExpertSourceMeta(sourceRow, citations.totalCount);
   const rankProgress = computeRankProgress(0);
@@ -1427,6 +1444,21 @@ export async function initiateExpertClaim(
       status: 400,
       code: 'NOT_EXPERT_PROFILE',
       error: 'Only external expert profiles can be claimed',
+    };
+  }
+
+  if (
+    isAutomatedBenchmarkSource({
+      slug: profile.expertSource?.slug ?? profile.slug,
+      domain: profile.expertSource?.domain,
+      sourceKind: profile.expertSource?.sourceKind,
+    })
+  ) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'NOT_EXPERT_PROFILE',
+      error: 'First-party automated benchmark sources cannot be claimed',
     };
   }
 

@@ -99,6 +99,7 @@ const EXACT_RATE_API_SUBPATHS: ReadonlySet<string> = new Set([
   'reviews/my-values',
   'rewards/summary',
   'stats',
+  'telemetry/item-view',
   'versus',
   'watchlist',
   'watchlist/intent-match',

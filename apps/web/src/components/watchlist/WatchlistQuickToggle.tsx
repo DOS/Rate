@@ -178,6 +178,15 @@ export default function WatchlistQuickToggle({
       resolvedCurrency
     );
     const rawThumbnail = readSafeOwnProp(item, 'thumbnail');
+    const rawOrigin =
+      readSafeOwnProp(item, 'expertScoreOrigin') ??
+      readSafeOwnProp(item, 'expert_score_origin');
+    const safeOrigin =
+      rawOrigin === 'external_expert' ||
+      rawOrigin === 'automated_benchmark' ||
+      rawOrigin === 'mixed'
+        ? rawOrigin
+        : undefined;
 
     try {
       upsertWatchlistItem({
@@ -193,6 +202,7 @@ export default function WatchlistQuickToggle({
         priceWhenAdded: basePrice,
         targetPrice: defaultTarget,
         addedAt: new Date().toISOString(),
+        ...(safeOrigin ? { expertScoreOrigin: safeOrigin } : {}),
       });
     } catch {
       // Ignore storage errors

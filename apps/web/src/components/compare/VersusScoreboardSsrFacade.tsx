@@ -13,6 +13,11 @@ import { Card } from '@/components/ui/card';
 import { CompareIcon } from './CompareIcon';
 import { buildWatchlistComboHref } from '@/lib/combo-cart-links';
 import {
+  hasSubjectiveAutomatedBenchmarkCriteria,
+  isRecordAutomatedBenchmarkOnly,
+  isSubjectiveAutomatedBenchmarkCriterion,
+} from '@/lib/expert-citations';
+import {
   CRITERION_RANK_WRITERS,
   sharedScoredCriteria,
 } from '@/lib/leaderboard-engine';
@@ -127,42 +132,87 @@ export default function VersusScoreboardSsrFacade({
   );
   const overallResult = versus.overall;
 
+  const isAutomatedSide = (sideItem: ScoredVersusItem): boolean =>
+    sideItem.expertScoreOrigin === 'automated_benchmark' ||
+    isRecordAutomatedBenchmarkOnly(sideItem.product);
+  const isAutomatedA = isAutomatedSide(scoreA);
+  const isAutomatedB = isAutomatedSide(scoreB);
+
   const expertSourceNote = (
     source: VersusOverallScoreSource | null,
-    name: string
+    name: string,
+    isAutomated: boolean
   ) =>
     source === 'expert_criteria'
-      ? t('overallSourceExpertNote', { name })
+      ? t(
+          isAutomated
+            ? 'overallSourceAutomatedBenchmarkNote'
+            : 'overallSourceExpertNote',
+          { name }
+        )
       : undefined;
 
   const expertSourceBadge = (
     source: VersusOverallScoreSource | null,
     name: string,
-    side: 'a' | 'b'
+    side: 'a' | 'b',
+    isAutomated: boolean
   ) =>
     source === 'expert_criteria' ? (
       <span
         className="rate-score-badge-expert"
-        title={t('overallSourceExpertNote', { name })}
+        title={t(
+          isAutomated
+            ? 'overallSourceAutomatedBenchmarkNote'
+            : 'overallSourceExpertNote',
+          { name }
+        )}
         data-testid={`versus-overall-source-${side}`}
       >
-        {t('overallSourceExpertBadge')}
+        {t(
+          isAutomated
+            ? 'overallSourceAutomatedBenchmarkBadge'
+            : 'overallSourceExpertBadge'
+        )}
       </span>
     ) : null;
 
-  const sourceSuffix = (source: VersusOverallScoreSource | null) =>
-    source === 'expert_criteria' ? ` (${t('overallSourceExpertBadge')})` : null;
+  const sourceSuffix = (
+    source: VersusOverallScoreSource | null,
+    isAutomated: boolean
+  ) =>
+    source === 'expert_criteria'
+      ? ` (${t(
+          isAutomated
+            ? 'overallSourceAutomatedBenchmarkBadge'
+            : 'overallSourceExpertBadge'
+        )})`
+      : null;
 
   const expertSourceNotes = [
-    { side: 'a', note: expertSourceNote(overallResult.sourceA, scoreA.name) },
-    { side: 'b', note: expertSourceNote(overallResult.sourceB, scoreB.name) },
+    {
+      side: 'a',
+      note: expertSourceNote(overallResult.sourceA, scoreA.name, isAutomatedA),
+    },
+    {
+      side: 'b',
+      note: expertSourceNote(overallResult.sourceB, scoreB.name, isAutomatedB),
+    },
   ].filter((entry): entry is { side: string; note: string } => !!entry.note);
 
-  const verdictExpertNames = (
+  const verdictFallbackEntries = (
     overallResult.tie
       ? [
-          { source: overallResult.sourceA, name: scoreA.name },
-          { source: overallResult.sourceB, name: scoreB.name },
+          {
+            source: overallResult.sourceA,
+            name: scoreA.name,
+            isAutomated: isAutomatedA,
+          },
+          {
+            source: overallResult.sourceB,
+            name: scoreB.name,
+            isAutomated: isAutomatedB,
+          },
         ]
       : [
           {
@@ -171,13 +221,20 @@ export default function VersusScoreboardSsrFacade({
                 ? overallResult.sourceA
                 : overallResult.sourceB,
             name: overallResult.winner.name,
+            isAutomated:
+              overallResult.winnerSide === 'A' ? isAutomatedA : isAutomatedB,
           },
         ]
-  )
-    .filter((entry) => entry.source === 'expert_criteria')
+  ).filter((entry) => entry.source === 'expert_criteria');
+  const verdictExpertNames = verdictFallbackEntries
+    .filter((entry) => !entry.isAutomated)
+    .map((entry) => entry.name);
+  const verdictAutomatedNames = verdictFallbackEntries
+    .filter((entry) => entry.isAutomated)
     .map((entry) => entry.name);
 
   const noData = t('criterionNoData');
+  const notRatedYet = t('notRatedYet');
 
   const categoryCriteriaRows = versusCategoryCriteriaHeadToHead(
     scoreA,
@@ -219,6 +276,10 @@ export default function VersusScoreboardSsrFacade({
   const hasAnyCriterionScore = categoryCriteriaRows.some(
     (row) => row.aVal != null || row.bVal != null
   );
+  const showAutomatedSubjectiveCriteriaRows =
+    (isAutomatedA || isAutomatedB) &&
+    hasSubjectiveAutomatedBenchmarkCriteria(catSlug) &&
+    categoryCriteriaRows.length > 0;
 
   const actionButtons = (
     <>
@@ -280,6 +341,8 @@ export default function VersusScoreboardSsrFacade({
           ` ${t('versusVerdictWeights', { weights: verdict.weightsLabel })}`}
         {verdictExpertNames.length > 0 &&
           ` ${t('versusVerdictExpertSource', { name: verdictExpertNames.join(', ') })}`}
+        {verdictAutomatedNames.length > 0 &&
+          ` ${t('versusVerdictAutomatedBenchmarkSource', { name: verdictAutomatedNames.join(', ') })}`}
       </p>
       <Card className="rate-scoreboard-dark p-[16px] text-[13px] md:p-[24px]">
         {/* Top Action & Category Use-Case Filter Strip */}
@@ -377,9 +440,9 @@ export default function VersusScoreboardSsrFacade({
           </div>
           <div className="rate-tabular font-bold text-ink-warning">
             {scoreA.name}: {summaryScore(overallResult.finalA)}
-            {sourceSuffix(overallResult.sourceA)} • {scoreB.name}:{' '}
+            {sourceSuffix(overallResult.sourceA, isAutomatedA)} • {scoreB.name}:{' '}
             {summaryScore(overallResult.finalB)}
-            {sourceSuffix(overallResult.sourceB)}
+            {sourceSuffix(overallResult.sourceB, isAutomatedB)}
           </div>
         </div>
 
@@ -398,12 +461,18 @@ export default function VersusScoreboardSsrFacade({
             </IntentLink>
             <div className="mt-[4px] flex flex-wrap gap-[8px]">
               <StarRating value={overallResult.finalA} variant="single" />
-              {expertSourceBadge(overallResult.sourceA, scoreA.name, 'a')}
+              {expertSourceBadge(
+                overallResult.sourceA,
+                scoreA.name,
+                'a',
+                isAutomatedA
+              )}
               <ExpertStarRating
                 score10={scoreA.expertScore10}
                 size="sm"
                 variant="single"
                 emptyLabel={t('labScorePending')}
+                isAutomatedBenchmark={isAutomatedA}
               />
             </div>
           </div>
@@ -422,12 +491,18 @@ export default function VersusScoreboardSsrFacade({
             </IntentLink>
             <div className="mt-[4px] flex flex-wrap justify-end gap-[8px]">
               <StarRating value={overallResult.finalB} variant="single" />
-              {expertSourceBadge(overallResult.sourceB, scoreB.name, 'b')}
+              {expertSourceBadge(
+                overallResult.sourceB,
+                scoreB.name,
+                'b',
+                isAutomatedB
+              )}
               <ExpertStarRating
                 score10={scoreB.expertScore10}
                 size="sm"
                 variant="single"
                 emptyLabel={t('labScorePending')}
+                isAutomatedBenchmark={isAutomatedB}
               />
             </div>
           </div>
@@ -445,7 +520,7 @@ export default function VersusScoreboardSsrFacade({
         )}
 
         {/* Category-Driven Criteria Dual Progress Bar Comparison Rows */}
-        {!hasAnyCriterionScore ? (
+        {!hasAnyCriterionScore && !showAutomatedSubjectiveCriteriaRows ? (
           <div
             data-testid="versus-criteria-empty"
             className="mt-[8px] rounded-[8px] border border-border-subtle bg-surface/40 px-[12px] py-[10px] text-[13px] text-fg-secondary"
@@ -459,6 +534,14 @@ export default function VersusScoreboardSsrFacade({
             </div>
             {categoryCriteriaRows.map((row) => {
               const { aWins, bWins } = row;
+              const isSubjRow = isSubjectiveAutomatedBenchmarkCriterion(
+                catSlug,
+                row.key
+              );
+              const emptyLabelA =
+                isAutomatedA && isSubjRow ? notRatedYet : noData;
+              const emptyLabelB =
+                isAutomatedB && isSubjRow ? notRatedYet : noData;
               const aPct = Math.min(
                 100,
                 Math.round(((row.aVal ?? 0) / 5) * 100)
@@ -483,7 +566,7 @@ export default function VersusScoreboardSsrFacade({
                           value={row.aVal}
                           size="sm"
                           variant="single"
-                          emptyLabel={noData}
+                          emptyLabel={emptyLabelA}
                         />
                         {aWins && (
                           <span aria-hidden="true" className="ml-[4px]">
@@ -537,7 +620,7 @@ export default function VersusScoreboardSsrFacade({
                           value={row.bVal}
                           size="sm"
                           variant="single"
-                          emptyLabel={noData}
+                          emptyLabel={emptyLabelB}
                         />
                       </span>
                     </div>

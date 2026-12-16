@@ -20,6 +20,10 @@ import {
   stripLoneSurrogates,
 } from '@/lib/client-guards';
 import {
+  isRecordAutomatedBenchmarkOnly,
+  readExpertScoreOrigin,
+} from '@/lib/expert-citations';
+import {
   formatListingPrice,
   formatNumber,
   formatPlainPercent,
@@ -240,6 +244,7 @@ export function buildDealJsonItem(
   const safeSlug =
     sanitizeDealFinderSlug(readSafeOwnProp(d, 'slug')) ??
     sanitizeInlineText(readSafeOwnProp(d, 'slug'), MAX_DEAL_SLUG_LEN, false);
+  const safeScoreOrigin = readExpertScoreOrigin(d);
 
   return {
     rank: sanitizeDealFinderCount(readSafeOwnProp(d, 'rank')),
@@ -253,6 +258,7 @@ export function buildDealJsonItem(
     userScore5: safeUserScore5,
     ratingScore5: safeUserScore5 > 0 ? displayedScore5(safeUserScore5) : null,
     expertScore10: safeExpert,
+    ...(safeScoreOrigin ? { expertScoreOrigin: safeScoreOrigin } : {}),
     minPrice: safeMinPrice,
     minPriceVnd: safeMinPrice,
     spreadSavingsVnd: safeSpread,
@@ -550,6 +556,12 @@ export function buildDealsMarkdown(params: {
       : fmtLocale === 'cs'
         ? 'Experti'
         : 'Expert';
+  const automatedPrefix =
+    fmtLocale === 'vi'
+      ? 'Điểm benchmark tự động'
+      : fmtLocale === 'cs'
+        ? 'Automatické benchmarkové skóre'
+        : 'Automated benchmark score';
   const safeUrl =
     sanitizeDealFinderExternalUrl(url) ?? sanitizeDealFinderPath(url) ?? '';
   const safeRanked: RankedDealRow[] = [];
@@ -618,7 +630,10 @@ export function buildDealsMarkdown(params: {
             : `-${formatNumber(dSpread, locale)} ₫`
           : t('samePrice');
       const expertText = formatExpertStarsText(dExpertScore, locale);
-      return `| #${dRank} | ${sanitizeDealFinderMarkdownCell(readSafeOwnProp(d, 'name'))} | ${sanitizeDealFinderMarkdownCell(readSafeOwnProp(d, 'brand'))} | **${personaStr ? `${personaStr}/5.0` : t('noScore')}** | ★ ${dUserScore5 > 0 ? formatScoreFixed(displayedScore5(dUserScore5), 1) : t('noScore')} (${expertText != null ? `${expertPrefix} ${expertText}` : t('labNoScore')}) | **${dPriceStr}** | ${dSpreadStr} | ${radarMarkdownCell(getRadarSignal(radarIndex, dSlug), locale)} |`;
+      const rowPrefix = isRecordAutomatedBenchmarkOnly(d)
+        ? automatedPrefix
+        : expertPrefix;
+      return `| #${dRank} | ${sanitizeDealFinderMarkdownCell(readSafeOwnProp(d, 'name'))} | ${sanitizeDealFinderMarkdownCell(readSafeOwnProp(d, 'brand'))} | **${personaStr ? `${personaStr}/5.0` : t('noScore')}** | ★ ${dUserScore5 > 0 ? formatScoreFixed(displayedScore5(dUserScore5), 1) : t('noScore')} (${expertText != null ? `${rowPrefix} ${expertText}` : t('labNoScore')}) | **${dPriceStr}** | ${dSpreadStr} | ${radarMarkdownCell(getRadarSignal(radarIndex, dSlug), locale)} |`;
     }),
   ];
   return lines.join('\n');
@@ -735,23 +750,20 @@ export function downloadRankedDealsCsv(params: {
   readonly radarIndex: RadarIndex;
 }): boolean {
   const { categoryFilter, persona, origin, rankedDeals, radarIndex } = params;
-  const headers = [
-    'Rank',
-    'Device',
-    'Brand',
-    'Category',
-    'Persona Score (/5.0)',
-    'User Score (/5.0)',
-    'Expert Score (/5.0)',
-    'Lowest Price (VND)',
-    'Spread Savings (VND)',
-    'Cost / Rate star (VND)',
-    'URL',
-    ...RADAR_CSV_HEADERS,
-  ];
+  let scoredCount = 0;
+  let automatedCount = 0;
   const rows: (string | number)[][] = [];
   forEachOwnArrayEntry(rankedDeals, MAX_DEAL_PRODUCTS_SCAN, (entry) => {
     if (!isPlainRecord(entry)) return;
+    if (
+      sanitizeDealFinderExpertScore(readSafeOwnProp(entry, 'expertScore10')) !=
+      null
+    ) {
+      scoredCount += 1;
+      if (isRecordAutomatedBenchmarkOnly(entry)) {
+        automatedCount += 1;
+      }
+    }
     const slug = sanitizeDealFinderSlug(readSafeOwnProp(entry, 'slug')) ?? '';
     rows.push(
       buildDealCsvRow(
@@ -762,6 +774,22 @@ export function downloadRankedDealsCsv(params: {
       )
     );
   });
+  const headers = [
+    'Rank',
+    'Device',
+    'Brand',
+    'Category',
+    'Persona Score (/5.0)',
+    'User Score (/5.0)',
+    scoredCount > 0 && automatedCount === scoredCount
+      ? 'Automated Benchmark Score (/5.0)'
+      : 'Expert Score (/5.0)',
+    'Lowest Price (VND)',
+    'Spread Savings (VND)',
+    'Cost / Rate star (VND)',
+    'URL',
+    ...RADAR_CSV_HEADERS,
+  ];
   const csvContent = `\uFEFF${[
     headers.map(escapeCsvCell).join(','),
     ...rows.map((r) => r.map(escapeCsvCell).join(',')),

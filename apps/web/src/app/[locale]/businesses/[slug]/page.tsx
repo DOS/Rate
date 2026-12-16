@@ -41,6 +41,7 @@ import {
   getPublicBusinessOrganizationRating,
 } from '@/server/rate/businesses';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
+import { isRecordAutomatedBenchmarkOnly } from '@/lib/expert-citations';
 import ProductImage from '@/components/elementary/ProductImage';
 import StarRating from '@/components/elementary/StarRating';
 import { Badge } from '@/components/ui/badge';
@@ -979,6 +980,9 @@ export default async function BusinessProfilePage({
                                       score10={listing.expert_score_10}
                                       size="sm"
                                       showEmptyStars
+                                      isAutomatedBenchmark={isRecordAutomatedBenchmarkOnly(
+                                        listing
+                                      )}
                                     />
                                   )}
                                 </div>

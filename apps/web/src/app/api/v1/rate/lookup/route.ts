@@ -7,6 +7,7 @@ import {
 } from '@/server/rate';
 import { resolveCompareEffectiveUserRating } from '@/lib/rate-domain-core';
 import { resolveCompareExpertRating5Shown } from '@/lib/rate-domain';
+import { isRecordAutomatedBenchmarkOnly } from '@/lib/expert-citations';
 import {
   displayedScore5,
   expertScore10ToStars5,
@@ -382,9 +383,20 @@ function buildOpenSearchProductDescription(
       expertStars = expertScore10ToStars5(rawExpert);
     }
     if (expertStars !== null && expertStars > 0) {
+      const scoreLabel = isRecordAutomatedBenchmarkOnly(product)
+        ? locale === 'vi'
+          ? 'Điểm benchmark tự động'
+          : locale === 'cs'
+            ? 'Automatické benchmarkové skóre'
+            : 'Automated benchmark score'
+        : locale === 'vi'
+          ? 'Chuyên gia'
+          : locale === 'cs'
+            ? 'Experti'
+            : 'Expert';
       appendItem(
         parts,
-        `Expert ★ ${formatRatingValue(expertStars, locale, 1)}/5`
+        `${scoreLabel} ★ ${formatRatingValue(expertStars, locale, 1)}/5`
       );
     }
   }

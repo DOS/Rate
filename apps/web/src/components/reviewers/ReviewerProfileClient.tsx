@@ -12,6 +12,10 @@ import { useLocale, useTranslations } from 'next-intl';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import StarRating from '@/components/elementary/StarRating';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
+import {
+  AUTOMATED_BENCHMARK_METHODOLOGY_PATH,
+  isAutomatedBenchmarkSource,
+} from '@/lib/expert-citations';
 import { safeExternalHttpUrl } from '@/lib/client-guards';
 import { cancelUnreadResponseBody } from '@/lib/fetch-response';
 import { formatDecimal, formatNumber } from '@/lib/locale-format';
@@ -698,6 +702,11 @@ export default function ReviewerProfileClient({
 
   if (isExpert) {
     const source = profile.expertSource;
+    const isAutomatedBenchmark = isAutomatedBenchmarkSource({
+      slug: source?.slug ?? profile.slug,
+      domain: source?.domain,
+      sourceKind: source?.sourceKind,
+    });
     const domain = source?.domain ?? `${profile.slug}.com`;
     const citationCount =
       source?.citationCount ?? profile.recentExpertScores.length;
@@ -723,17 +732,23 @@ export default function ReviewerProfileClient({
                 <div className={styles.heroBody}>
                   <div className={styles.badgeRow}>
                     <span className={`${styles.pill} ${styles.pillExpert}`}>
-                      {t(`sourceKind.${sourceKindKey}`)}
+                      {isAutomatedBenchmark
+                        ? t('sourceKindAutomatedBenchmark')
+                        : t(`sourceKind.${sourceKindKey}`)}
                     </span>
                     <span
                       className={`${styles.pill} ${
-                        isVerifiedExpert ? styles.pillGood : ''
+                        isVerifiedExpert || isAutomatedBenchmark
+                          ? styles.pillGood
+                          : ''
                       }`}
                       data-testid="expert-claim-status"
                     >
-                      {isVerifiedExpert
-                        ? t('expertStatusVerified')
-                        : t('expertStatusUnclaimed')}
+                      {isAutomatedBenchmark
+                        ? t('automatedBenchmarkStatusFirstParty')
+                        : isVerifiedExpert
+                          ? t('expertStatusVerified')
+                          : t('expertStatusUnclaimed')}
                     </span>
                   </div>
                   <h1 className={styles.displayName}>{profile.displayName}</h1>
@@ -741,7 +756,9 @@ export default function ReviewerProfileClient({
                     <p className={styles.bio}>{profile.bio}</p>
                   ) : (
                     <p className={styles.bio}>
-                      {t('expertDefaultBio', { domain })}
+                      {isAutomatedBenchmark
+                        ? t('automatedBenchmarkDefaultBio')
+                        : t('expertDefaultBio', { domain })}
                     </p>
                   )}
                 </div>
@@ -792,7 +809,13 @@ export default function ReviewerProfileClient({
                 ) : null}
               </div>
               {profile.recentExpertScores.length === 0 ? (
-                <p className={styles.emptyText}>{t('emptyExpertScores')}</p>
+                <p className={styles.emptyText}>
+                  {t(
+                    isAutomatedBenchmark
+                      ? 'emptyAutomatedBenchmarkScores'
+                      : 'emptyExpertScores'
+                  )}
+                </p>
               ) : (
                 <>
                   <div
@@ -881,7 +904,14 @@ export default function ReviewerProfileClient({
                               </strong>
                             )}
                             <div>
-                              {safeSourceUrl ? (
+                              {isAutomatedBenchmark ? (
+                                <IntentLink
+                                  href={AUTOMATED_BENCHMARK_METHODOLOGY_PATH}
+                                  className={styles.expertScoreDomain}
+                                >
+                                  {t('automatedBenchmarkMethodologyCta')}
+                                </IntentLink>
+                              ) : safeSourceUrl ? (
                                 <a
                                   href={safeSourceUrl}
                                   target="_blank"
@@ -902,6 +932,7 @@ export default function ReviewerProfileClient({
                             variant="single"
                             compactLabel
                             size="sm"
+                            isAutomatedBenchmark={isAutomatedBenchmark}
                           />
                         </div>
                       );
@@ -913,7 +944,30 @@ export default function ReviewerProfileClient({
           </div>
 
           <aside className={styles.sidebar}>
-            {isVerifiedExpert ? (
+            {isAutomatedBenchmark ? (
+              <section
+                className={`${styles.card} ${styles.cardExpertAccent}`}
+                data-testid="automated-benchmark-methodology-card"
+              >
+                <h2 className={styles.sbTitle}>
+                  <span>{t('sourceKindAutomatedBenchmark')}</span>
+                  <span className={`${styles.pill} ${styles.pillGood}`}>
+                    {t('automatedBenchmarkStatusFirstParty')}
+                  </span>
+                </h2>
+                <p className={styles.bio}>
+                  {t('automatedBenchmarkDefaultBio')}
+                </p>
+                <div className={styles.sidebarLinks}>
+                  <IntentLink
+                    href={AUTOMATED_BENCHMARK_METHODOLOGY_PATH}
+                    className={`${styles.btn} ${styles.btnPrimary} ${styles.btnFull}`}
+                  >
+                    {t('automatedBenchmarkMethodologyCta')}
+                  </IntentLink>
+                </div>
+              </section>
+            ) : isVerifiedExpert ? (
               <section
                 className={`${styles.card} ${styles.cardVerifiedAccent}`}
                 data-testid="expert-verified-card"

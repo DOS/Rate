@@ -8,6 +8,10 @@ import LazyReviewerProfileClient from '@/components/reviewers/LazyReviewerProfil
 import styles from '@/components/reviewers/ReviewerProfile.module.css';
 import type { ReviewerProfileClientProps } from '@/components/reviewers/ReviewerProfileClient';
 import JsonLd from '@/components/seo/JsonLd';
+import {
+  AUTOMATED_BENCHMARK_METHODOLOGY_PATH,
+  isAutomatedBenchmarkSource,
+} from '@/lib/expert-citations';
 import { formatDecimal, formatNumber } from '@/lib/locale-format';
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import {
@@ -340,6 +344,33 @@ function resolveExpertLabel(tStars: StarRatingTranslator | null): string {
   return 'Expert';
 }
 
+function resolveAutomatedBenchmarkLabel(
+  tStars: StarRatingTranslator | null
+): string {
+  if (tStars) {
+    try {
+      const translated = tStars('automatedBenchmarkLabel');
+      if (translated) return translated;
+    } catch {
+      // Fall back to default label if translation is unavailable.
+    }
+  }
+  return 'Automated benchmark score';
+}
+
+function isAutomatedBenchmarkReviewerProfile(
+  profile: PublicReviewerProfile
+): boolean {
+  return (
+    profile.profileKind !== 'rate_member' &&
+    isAutomatedBenchmarkSource({
+      slug: profile.expertSource?.slug ?? profile.slug,
+      domain: profile.expertSource?.domain,
+      sourceKind: profile.expertSource?.sourceKind,
+    })
+  );
+}
+
 function FacadeBuyerStarRating({
   value,
   locale,
@@ -390,15 +421,19 @@ function FacadeExpertStarRating({
   score10,
   locale,
   tStars,
+  isAutomatedBenchmark = false,
 }: {
   readonly score10: number | null | undefined;
   readonly locale: string;
   readonly tStars: StarRatingTranslator | null;
+  readonly isAutomatedBenchmark?: boolean;
 }) {
   const stars = expertScore10ToStars5(score10);
   if (stars == null) return null;
 
-  const expertLabel = resolveExpertLabel(tStars);
+  const expertLabel = isAutomatedBenchmark
+    ? resolveAutomatedBenchmarkLabel(tStars)
+    : resolveExpertLabel(tStars);
   const valueText = formatRatingValue(stars, locale, 1);
   const rawFill = ratingFillPercent(stars, 1);
   const fillPercent = Number.isFinite(rawFill)
@@ -406,7 +441,13 @@ function FacadeExpertStarRating({
     : 0;
 
   return (
-    <span className="rate-expert-stars" title={expertLabel || undefined}>
+    <span
+      className="rate-expert-stars"
+      title={expertLabel || undefined}
+      data-score-origin={
+        isAutomatedBenchmark ? 'automated-benchmark' : 'expert'
+      }
+    >
       <RatingRoleIcon kind="expert" />
       {expertLabel ? <span className="sr-only">{expertLabel}</span> : null}
       <span
@@ -483,6 +524,7 @@ function ReviewerProfileSsrFacade({
 
   if (isExpert) {
     const source = profile.expertSource;
+    const isAutomatedBenchmark = isAutomatedBenchmarkReviewerProfile(profile);
     const domain = source?.domain ?? `${profile.slug}.com`;
     const citationCount =
       source?.citationCount ?? profile.recentExpertScores.length;
@@ -510,17 +552,23 @@ function ReviewerProfileSsrFacade({
                 <div className={styles.heroBody}>
                   <div className={styles.badgeRow}>
                     <span className={`${styles.pill} ${styles.pillExpert}`}>
-                      {t(`sourceKind.${sourceKindKey}`)}
+                      {isAutomatedBenchmark
+                        ? t('sourceKindAutomatedBenchmark')
+                        : t(`sourceKind.${sourceKindKey}`)}
                     </span>
                     <span
                       className={`${styles.pill} ${
-                        isVerifiedExpert ? styles.pillGood : ''
+                        isVerifiedExpert || isAutomatedBenchmark
+                          ? styles.pillGood
+                          : ''
                       }`}
                       data-testid="expert-claim-status"
                     >
-                      {isVerifiedExpert
-                        ? t('expertStatusVerified')
-                        : t('expertStatusUnclaimed')}
+                      {isAutomatedBenchmark
+                        ? t('automatedBenchmarkStatusFirstParty')
+                        : isVerifiedExpert
+                          ? t('expertStatusVerified')
+                          : t('expertStatusUnclaimed')}
                     </span>
                   </div>
                   <h1 className={styles.displayName}>{profile.displayName}</h1>
@@ -528,7 +576,9 @@ function ReviewerProfileSsrFacade({
                     <p className={styles.bio}>{profile.bio}</p>
                   ) : (
                     <p className={styles.bio}>
-                      {t('expertDefaultBio', { domain })}
+                      {isAutomatedBenchmark
+                        ? t('automatedBenchmarkDefaultBio')
+                        : t('expertDefaultBio', { domain })}
                     </p>
                   )}
                 </div>
@@ -567,7 +617,13 @@ function ReviewerProfileSsrFacade({
                 </h2>
               </div>
               {defaultExpertScores.length === 0 ? (
-                <p className={styles.emptyText}>{t('emptyExpertScores')}</p>
+                <p className={styles.emptyText}>
+                  {t(
+                    isAutomatedBenchmark
+                      ? 'emptyAutomatedBenchmarkScores'
+                      : 'emptyExpertScores'
+                  )}
+                </p>
               ) : (
                 <>
                   <div
@@ -636,7 +692,14 @@ function ReviewerProfileSsrFacade({
                             </strong>
                           )}
                           <div>
-                            {safeSourceUrl ? (
+                            {isAutomatedBenchmark ? (
+                              <a
+                                href={AUTOMATED_BENCHMARK_METHODOLOGY_PATH}
+                                className={styles.expertScoreDomain}
+                              >
+                                {t('automatedBenchmarkMethodologyCta')}
+                              </a>
+                            ) : safeSourceUrl ? (
                               <a
                                 href={safeSourceUrl}
                                 target="_blank"
@@ -656,6 +719,7 @@ function ReviewerProfileSsrFacade({
                           score10={item.score10}
                           locale={locale}
                           tStars={tStars}
+                          isAutomatedBenchmark={isAutomatedBenchmark}
                         />
                       </div>
                     );
@@ -666,7 +730,30 @@ function ReviewerProfileSsrFacade({
           </div>
 
           <aside className={styles.sidebar}>
-            {isVerifiedExpert ? (
+            {isAutomatedBenchmark ? (
+              <section
+                className={`${styles.card} ${styles.cardExpertAccent}`}
+                data-testid="automated-benchmark-methodology-card"
+              >
+                <h2 className={styles.sbTitle}>
+                  <span>{t('sourceKindAutomatedBenchmark')}</span>
+                  <span className={`${styles.pill} ${styles.pillGood}`}>
+                    {t('automatedBenchmarkStatusFirstParty')}
+                  </span>
+                </h2>
+                <p className={styles.bio}>
+                  {t('automatedBenchmarkDefaultBio')}
+                </p>
+                <div className={styles.sidebarLinks}>
+                  <a
+                    href={AUTOMATED_BENCHMARK_METHODOLOGY_PATH}
+                    className={`${styles.btn} ${styles.btnPrimary} ${styles.btnFull}`}
+                  >
+                    {t('automatedBenchmarkMethodologyCta')}
+                  </a>
+                </div>
+              </section>
+            ) : isVerifiedExpert ? (
               <section
                 className={`${styles.card} ${styles.cardVerifiedAccent}`}
                 data-testid="expert-verified-card"
@@ -1209,23 +1296,28 @@ function buildReviewerSeoCopy(
   t: ReviewersTranslator
 ): { isExpert: boolean; title: string; description: string } {
   const isExpert = profile.profileKind !== 'rate_member';
+  const isAutomatedBenchmark = isAutomatedBenchmarkReviewerProfile(profile);
   const safeExpertDomainHost = isExpert
     ? resolveSafeExpertDomainHost(profile.expertSource?.domain)
     : null;
-  const title = isExpert
-    ? t('metaExpertTitle', { name: profile.displayName })
-    : t('metaMemberTitle', { name: profile.displayName });
+  const title = isAutomatedBenchmark
+    ? t('metaAutomatedBenchmarkTitle', { name: profile.displayName })
+    : isExpert
+      ? t('metaExpertTitle', { name: profile.displayName })
+      : t('metaMemberTitle', { name: profile.displayName });
   const cleanBio = cleanJsonLdText(profile.bio, 240);
   const description =
     cleanBio ||
-    (isExpert
-      ? safeExpertDomainHost
-        ? t('metaExpertDescription', {
-            name: profile.displayName,
-            domain: safeExpertDomainHost,
-          })
-        : t('metaExpertDescriptionNoDomain', { name: profile.displayName })
-      : t('metaMemberDescription', { name: profile.displayName }));
+    (isAutomatedBenchmark
+      ? t('metaAutomatedBenchmarkDescription', { name: profile.displayName })
+      : isExpert
+        ? safeExpertDomainHost
+          ? t('metaExpertDescription', {
+              name: profile.displayName,
+              domain: safeExpertDomainHost,
+            })
+          : t('metaExpertDescriptionNoDomain', { name: profile.displayName })
+        : t('metaMemberDescription', { name: profile.displayName }));
   return { isExpert, title, description };
 }
 
@@ -1314,8 +1406,9 @@ export default async function ReviewerProfilePage({
     notFound();
   }
 
+  const isAutomatedBenchmark = isAutomatedBenchmarkReviewerProfile(profile);
   const claimEnabled =
-    profile.profileKind === 'external_expert'
+    !isAutomatedBenchmark && profile.profileKind === 'external_expert'
       ? await isExpertClaimEnabled().catch(() => false)
       : false;
 

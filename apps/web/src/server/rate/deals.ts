@@ -773,6 +773,11 @@ function normalizeMasterProductRecord(
       ownProp(raw, 'authentic_review_count')
     ),
     expert_rating: readFiniteNumberOrNull(ownProp(raw, 'expert_rating')),
+    ...(ownProp(raw, 'expert_score_origin') === 'external_expert' ||
+    ownProp(raw, 'expert_score_origin') === 'automated_benchmark' ||
+    ownProp(raw, 'expert_score_origin') === 'mixed'
+      ? { expert_score_origin: ownProp(raw, 'expert_score_origin') }
+      : {}),
     screen_size_inch: readFiniteNumberOrNull(ownProp(raw, 'screen_size_inch')),
     ram_gb: readFiniteNumberOrNull(ownProp(raw, 'ram_gb')),
     storage_gb: readFiniteNumberOrNull(ownProp(raw, 'storage_gb')),

@@ -2013,7 +2013,7 @@ export function renderReviewCardHtml(
         Partial<
           Pick<
             NonNullable<ExtensionLookupData['masterProduct']>,
-            'expert_rating'
+            'expert_rating' | 'expert_score_origin'
           >
         >)
     | null,
@@ -2028,6 +2028,7 @@ export function renderReviewCardHtml(
     | 'average_rating'
   > | null = null;
   let rawExpertRating: unknown = undefined;
+  let isAutomatedBenchmark = false;
   if (isPlainRecord(master)) {
     const cleanMaster = Object.create(null) as Record<string, unknown>;
     setOwnProperty(
@@ -2052,6 +2053,8 @@ export function renderReviewCardHtml(
     );
     safeMaster = cleanMaster as unknown as NonNullable<typeof safeMaster>;
     rawExpertRating = safeGetOwn(master, 'expert_rating');
+    isAutomatedBenchmark =
+      safeGetOwn(master, 'expert_score_origin') === 'automated_benchmark';
   }
   let rawBuyerStars: number | null = null;
   try {
@@ -2141,10 +2144,16 @@ export function renderReviewCardHtml(
       0,
       Math.min(100, Math.round((expertStars5 / 5) * 100))
     );
+    const ratedLabelKey = isAutomatedBenchmark
+      ? 'reviewAutomatedBenchmarkLabel'
+      : 'reviewExpertLabel';
+    const ratedAriaKey = isAutomatedBenchmark
+      ? 'reviewAutomatedBenchmarkAria'
+      : 'reviewExpertAria';
     expertBoxHtml = `
-          <div class="stat-box" data-expert-rating="true" data-expert-rating-state="rated" data-expert-stars="${expertStars5.toFixed(1)}">
-            <div class="stat-label" aria-hidden="true">${escapeHtml(t('reviewExpertLabel'))}</div>
-            <div class="stat-val" role="img" aria-label="${escapeHtml(t('reviewExpertAria', [formattedExpertStars]))}" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;color:#a5b4fc;">
+          <div class="stat-box" data-expert-rating="true" data-expert-rating-state="rated" data-expert-stars="${expertStars5.toFixed(1)}"${isAutomatedBenchmark ? ' data-score-origin="automated_benchmark"' : ''}>
+            <div class="stat-label" aria-hidden="true">${escapeHtml(t(ratedLabelKey))}</div>
+            <div class="stat-val" role="img" aria-label="${escapeHtml(t(ratedAriaKey, [formattedExpertStars]))}" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;color:#a5b4fc;">
               <span aria-hidden="true" style="position:relative;display:inline-block;width:79px;height:14px;flex-shrink:0;line-height:0;">
                 ${EXPERT_STARS_TRACK_SVG}
                 <span data-expert-stars-fill="true" style="position:absolute;top:0;left:0;bottom:0;width:${fillPercent}%;overflow:hidden;">${EXPERT_STARS_FILL_SVG}</span>

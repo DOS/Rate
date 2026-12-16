@@ -13,6 +13,7 @@ import {
   parseEnvPort,
   parsePort,
   parseRecordedPort,
+  parseShard,
   parseTimeoutMs,
   quoteForCmd,
   resolveSupabasePort,
@@ -22,17 +23,19 @@ import {
   waitForHttp,
 } from './run.mjs';
 
-test('parseCliArgs parses runner flags and isolates passthrough playwright args', () => {
+test('parseCliArgs and parseShard parse runner flags, validate shard bounds, and isolate passthrough playwright args', () => {
   assert.deepEqual(parseCliArgs([]), {
     skipBuild: false,
     serveOnly: false,
     itemModel: false,
+    shard: null,
     playwrightArgs: [],
   });
   assert.deepEqual(
     parseCliArgs([
       '--skip-build',
       '--item-model',
+      '--shard=2/3',
       '--',
       '--serve',
       '--grep',
@@ -42,15 +45,95 @@ test('parseCliArgs parses runner flags and isolates passthrough playwright args'
       skipBuild: true,
       serveOnly: false,
       itemModel: true,
+      shard: '2/3',
       playwrightArgs: ['--serve', '--grep', 'home page'],
     }
   );
+  assert.deepEqual(parseCliArgs(['--shard', '1/3', '--shard=1/3']), {
+    skipBuild: false,
+    serveOnly: false,
+    itemModel: false,
+    shard: '1/3',
+    playwrightArgs: [],
+  });
+
+  assert.equal(parseShard('1/1'), '1/1');
+  assert.equal(parseShard(' 3/3 '), '3/3');
+  assert.equal(parseShard('32/32'), '32/32');
+  for (const badShard of [
+    '',
+    '1',
+    '0/3',
+    '1/0',
+    '4/3',
+    '-1/3',
+    '1/-3',
+    '01/3',
+    '1/03',
+    '1/33',
+    '1 / 3',
+    '1/3/4',
+    'a/b',
+    '1/3\u0000',
+    '1/3\uD800',
+    '1/3\n',
+    null,
+    undefined,
+    13,
+  ]) {
+    assert.equal(parseShard(badShard), null);
+  }
+
   assert.throws(() => parseCliArgs(null), TypeError);
   const sparse = [];
   sparse[1] = '--serve';
   assert.throws(() => parseCliArgs(sparse), TypeError);
+  const getterArgv = [];
+  Object.defineProperty(getterArgv, 0, {
+    enumerable: true,
+    get() {
+      return '--serve';
+    },
+  });
+  assert.throws(() => parseCliArgs(getterArgv), TypeError);
   assert.throws(() => parseCliArgs(['--unknown-flag']), /unknown argument/);
   assert.throws(() => parseCliArgs(['positional']), /unknown argument/);
+  assert.throws(
+    () => parseCliArgs(['--shard']),
+    /--shard requires a <current>\/<total> value/
+  );
+  assert.throws(
+    () => parseCliArgs(['--shard=']),
+    /invalid --shard value/
+  );
+  assert.throws(
+    () => parseCliArgs(['--shard=0/3']),
+    /invalid --shard value/
+  );
+  assert.throws(
+    () => parseCliArgs(['--shard', '4/3']),
+    /invalid --shard value/
+  );
+  assert.throws(
+    () => parseCliArgs(['--shard=1/33']),
+    /invalid --shard value/
+  );
+  assert.throws(
+    () => parseCliArgs(['--shard=1/3', '--shard=2/3']),
+    /conflicting --shard values/
+  );
+  assert.throws(
+    () => parseCliArgs(['--serve', '--shard=1/3']),
+    /--shard cannot be combined with --serve/
+  );
+  assert.throws(
+    () => parseCliArgs(['--shard=1/3', '--', '--shard=1/3']),
+    /pass --shard=<current>\/<total> before --/
+  );
+  assert.throws(
+    () => parseCliArgs(['--', '--shard=0/99']),
+    /pass --shard=<current>\/<total> before --/
+  );
   assert.throws(
     () => parseCliArgs(['--serve\u0000']),
     /control characters or lone surrogates/
@@ -365,6 +448,17 @@ test('waitForHttp validates inputs, retries until healthy, and fails fast on chi
       { sleepImpl: async () => {} }
     ),
     /next start exited with 1/
+  );
+
+  await assert.rejects(
+    waitForHttp(
+      'http://127.0.0.1:54321/api/health',
+      'next start',
+      5_000,
+      { exitCode: null, signalCode: 'SIGKILL' },
+      { sleepImpl: async () => {} }
+    ),
+    /next start killed by SIGKILL before it was ready/
   );
 
   let now = 0;

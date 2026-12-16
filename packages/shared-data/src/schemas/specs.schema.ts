@@ -472,6 +472,10 @@ export const MasterProductSchema = hardenObjectSchema(
     average_rating: z.number().finite().min(0).max(5).nullable().default(null),
     entity_type: EntityTypeSchema.default('product').optional(),
     expert_rating: z.number().finite().min(0).max(5).nullable().optional(),
+    expert_score_origin: z
+      .enum(['external_expert', 'automated_benchmark', 'mixed'])
+      .nullable()
+      .optional(),
     expert_review_summary: z
       .string()
       .max(10_000)

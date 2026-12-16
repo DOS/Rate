@@ -19,6 +19,8 @@ export interface ExpertStarRatingProps {
   readonly showEmptyStars?: boolean;
   /** Tooltip that keeps the longer meaning (how the score is computed). */
   readonly title?: string;
+  /** True when the score comes strictly from Rate's automated benchmark (DOS/Rate#4170). */
+  readonly isAutomatedBenchmark?: boolean;
   readonly className?: string;
   readonly testId?: string;
 }
@@ -70,6 +72,7 @@ export default function ExpertStarRating({
   emptyLabel,
   showEmptyStars = false,
   title,
+  isAutomatedBenchmark = false,
   className,
   testId,
 }: ExpertStarRatingProps) {
@@ -80,7 +83,9 @@ export default function ExpertStarRating({
   const safeTitle = sanitizeOptionalText(title);
   const safeClassName = sanitizeOptionalText(className);
   const safeTestId = sanitizeOptionalText(testId);
-  const expertLabel = sanitizeText(t('expertLabel'));
+  const expertLabel = sanitizeText(
+    t(isAutomatedBenchmark === true ? 'automatedBenchmarkLabel' : 'expertLabel')
+  );
   const classes = ['rate-expert-stars', safeClassName]
     .filter(Boolean)
     .join(' ');

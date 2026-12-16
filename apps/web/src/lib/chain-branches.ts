@@ -22,7 +22,12 @@ import {
   sanitizePlacePriceUnit,
   sanitizePlaceText,
 } from './place-details';
-import { getRateClient, RateDataUnavailableError } from './rate-api';
+import {
+  getRateClient,
+  RateDataUnavailableError,
+  resolveExpertScoreOriginsBatch,
+} from './rate-api';
+import { readExpertScoreOrigin } from './expert-citations';
 import { isImageUrl } from './rate-domain-shell';
 import {
   CHAIN_BRANCH_SORT_OPTIONS,
@@ -515,6 +520,11 @@ function normalizeBranchSummary(raw: unknown): ChainBranchSummary | null {
   const slug = sanitizeRelationSlug(ownProp(raw, 'slug'));
   const name = cleanPlaceText(ownProp(raw, 'name'), 200);
   if (!itemId || !slug || !name) return null;
+  const expertRating = parseNormalizedExpertRating(
+    ownProp(raw, 'expert_rating')
+  );
+  const expertScoreOrigin =
+    expertRating !== null ? readExpertScoreOrigin(raw) : null;
   return {
     item_id: itemId,
     slug,
@@ -530,7 +540,8 @@ function normalizeBranchSummary(raw: unknown): ChainBranchSummary | null {
       ownProp(raw, 'authentic_review_count'),
       0
     ),
-    expert_rating: parseNormalizedExpertRating(ownProp(raw, 'expert_rating')),
+    expert_rating: expertRating,
+    ...(expertScoreOrigin ? { expert_score_origin: expertScoreOrigin } : {}),
     expert_source_count: parseNonNegativeInt(
       ownProp(raw, 'expert_source_count'),
       0
@@ -721,7 +732,42 @@ export async function getChainBranches(
     );
   }
 
-  return normalizeChainBranchesPayload(data);
+  const normalized = normalizeChainBranchesPayload(data);
+  const hasInjectedClient =
+    isPlainRecord(deps) && ownProp(deps, 'client') !== undefined;
+  if (hasInjectedClient || normalized.branches.length === 0) {
+    return normalized;
+  }
+
+  const scoredBranchIds = normalized.branches
+    .filter(
+      (b) =>
+        b.expert_rating !== null &&
+        b.expert_rating > 0 &&
+        !b.expert_score_origin
+    )
+    .map((b) => b.item_id);
+  if (scoredBranchIds.length === 0) {
+    return normalized;
+  }
+
+  const { byItemId } = await resolveExpertScoreOriginsBatch({
+    itemIds: scoredBranchIds,
+  });
+  if (byItemId.size === 0) {
+    return normalized;
+  }
+
+  return {
+    ...normalized,
+    branches: normalized.branches.map((branch) => {
+      if (branch.expert_rating === null || branch.expert_score_origin) {
+        return branch;
+      }
+      const origin = byItemId.get(branch.item_id);
+      return origin ? { ...branch, expert_score_origin: origin } : branch;
+    }),
+  };
 }
 
 export async function getPlaceLocationFacets(

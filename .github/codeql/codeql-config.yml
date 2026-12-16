@@ -1,0 +1,10 @@
+name: 'Rate CodeQL config'
+
+# Exclude E2E specs, unit tests, and operational helper scripts from CodeQL
+# analysis to keep push and scheduled scans fast and focused on runtime code
+# (DOS/Rate#4179).
+paths-ignore:
+  - 'apps/**/e2e/**'
+  - '**/__tests__/**'
+  - '**/*.test.*'
+  - 'scripts/ops/**'

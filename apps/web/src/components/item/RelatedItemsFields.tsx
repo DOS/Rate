@@ -8,6 +8,10 @@ import { IntentLink } from '@/components/elementary/IntentLink';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
 import {
+  readExpertScoreOrigin,
+  type ExpertScoreOrigin,
+} from '@/lib/expert-citations';
+import {
   isCanonicalCategorySlug,
   normalizeCompareFiveStarRating,
   resolveCompareExpertRating10,
@@ -33,6 +37,7 @@ export interface SafeForwardRelation {
     readonly userStars: number;
     readonly expertScore10: number | null;
     readonly authentic_review_count: number | undefined;
+    readonly expert_score_origin?: ExpertScoreOrigin | null;
   };
 }
 
@@ -246,6 +251,7 @@ export function sanitizeForwardRelations(
     );
     const reviewCount =
       rawReviewCount !== null ? Math.trunc(rawReviewCount) : undefined;
+    const expertScoreOrigin = readExpertScoreOrigin(rawItem);
 
     const id =
       sanitizeRelationText(readOwnProp(entry, 'id'), 128) ||
@@ -274,6 +280,9 @@ export function sanitizeForwardRelations(
         userStars,
         expertScore10,
         authentic_review_count: reviewCount,
+        ...(expertScoreOrigin
+          ? { expert_score_origin: expertScoreOrigin }
+          : {}),
       },
     });
   }
@@ -421,6 +430,10 @@ export default function RelatedItemsFields({
                         <ExpertStarRating
                           score10={rel.item.expertScore10}
                           size="sm"
+                          isAutomatedBenchmark={
+                            rel.item.expert_score_origin ===
+                            'automated_benchmark'
+                          }
                         />
                       )}
                       <RouteUiIcon

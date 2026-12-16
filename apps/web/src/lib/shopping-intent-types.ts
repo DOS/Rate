@@ -1,4 +1,5 @@
 import type { CanonicalCategorySlug } from './rate-domain-shell';
+import type { ExpertScoreOrigin } from './expert-citations';
 
 export type ShoppingIntentSummaryKind =
   | 'category'
@@ -65,6 +66,7 @@ export interface ShoppingIntentMatchItem {
   readonly buyerStars5: number | null;
   readonly reviewCount: number | null;
   readonly expertStars5: number | null;
+  readonly expertScoreOrigin?: ExpertScoreOrigin | null;
   readonly merchantCount: number;
   readonly platformCount: number;
   readonly bestOffer: ShoppingIntentBestOffer | null;

@@ -77,6 +77,10 @@ import SpecText from '@/components/elementary/SpecText';
 import ExpertStarRating from '@/components/elementary/ExpertStarRating';
 import StarRating from '@/components/elementary/StarRating';
 import {
+  isAutomatedBenchmarkOnlyOrigin,
+  isSubjectiveAutomatedBenchmarkCriterion,
+} from '@/lib/expert-citations';
+import {
   formatListingPrice,
   formatPriceVnd,
   sanitizeCurrencyPriceValue,
@@ -110,6 +114,10 @@ import {
   normalizeCategorySearchText,
   type LeaderboardHubCategoryPreview,
 } from '@/lib/leaderboard-hub';
+import {
+  isRecordAutomatedBenchmarkOnly,
+  type ExpertScoreOrigin,
+} from '@/lib/expert-citations';
 import {
   mergeLeaderboardFiltersIntoSearch,
   parseLeaderboardBrandParam,
@@ -789,6 +797,7 @@ interface RankedProductEntry {
   thumbnail: string;
   userScore5: number;
   expertScore10: number | null;
+  expertScoreOrigin?: ExpertScoreOrigin | null;
   combinedScore5: number;
   authenticCount: number;
   ignoredCount: number;
@@ -952,6 +961,7 @@ function computeProductScores(
     thumbnail: scored.thumbnail,
     userScore5: scored.userScore5,
     expertScore10: scored.expertScore10,
+    expertScoreOrigin: scored.expertScoreOrigin ?? null,
     combinedScore5: scored.combinedScore5,
     authenticCount: scored.authenticReviewCount,
     ignoredCount: scored.filteredNoiseReviewCount,
@@ -1393,6 +1403,24 @@ export default function LeaderboardExplorer({
     []
   );
 
+  // Rows read the category's view of a product, like the product page: no
+  // RAM or storage pill for earbuds (DOS/Rate#1166).
+  const categoryProducts = useMemo(() => {
+    return products
+      .filter((p) => getMasterProductCategorySlug(p) === activeCategory)
+      .map((p) => applyCategorySpecTemplate(activeCategory, p));
+  }, [products, activeCategory]);
+
+  const isCategoryAutomatedBenchmarkOnly = useMemo(() => {
+    const expertScored = categoryProducts.filter((p) =>
+      hasFinitePositiveScore(p.expert_rating)
+    );
+    return (
+      expertScored.length > 0 &&
+      expertScored.every((p) => isRecordAutomatedBenchmarkOnly(p))
+    );
+  }, [categoryProducts]);
+
   const copy = useMemo(
     () => ({
       dirLabel: t('dirLabel'),
@@ -1468,7 +1496,9 @@ export default function LeaderboardExplorer({
       critLabels: {
         combined: t('critCombined'),
         user: t('critUser'),
-        expert: t('critExpert'),
+        expert: isCategoryAutomatedBenchmarkOnly
+          ? t('critAutomatedBenchmark')
+          : t('critExpert'),
         screen: t('critScreen'),
         performance: t('critPerformance'),
         // Earbuds score noise cancelling here (DOS/Rate#1250).
@@ -1483,7 +1513,7 @@ export default function LeaderboardExplorer({
         ),
       },
     }),
-    [t, activeCategory, locale]
+    [t, activeCategory, locale, isCategoryAutomatedBenchmarkOnly]
   );
 
   const categoryCounts = useMemo(() => {
@@ -1500,14 +1530,6 @@ export default function LeaderboardExplorer({
     }
     return map;
   }, [categoryCountsProp, products]);
-
-  // Rows read the category's view of a product, like the product page: no
-  // RAM or storage pill for earbuds (DOS/Rate#1166).
-  const categoryProducts = useMemo(() => {
-    return products
-      .filter((p) => getMasterProductCategorySlug(p) === activeCategory)
-      .map((p) => applyCategorySpecTemplate(activeCategory, p));
-  }, [products, activeCategory]);
 
   const activeCategoryCriteria = useMemo(
     () => getRatingCriteria(activeCategory),
@@ -2522,7 +2544,7 @@ export default function LeaderboardExplorer({
   const renderDualRatingBadges = (
     entry: Pick<
       RankedProductEntry,
-      'userScore5' | 'authenticCount' | 'expertScore10'
+      'userScore5' | 'authenticCount' | 'expertScore10' | 'expertScoreOrigin'
     >
   ) => {
     const hasAuthenticUser = hasAuthenticLeaderboardUserRating(
@@ -2530,6 +2552,7 @@ export default function LeaderboardExplorer({
       entry.authenticCount
     );
     const hasExpert = hasFinitePositiveScore(entry.expertScore10);
+    const isAutomatedExpert = entry.expertScoreOrigin === 'automated_benchmark';
     return (
       <div
         className={`${styles.dualBadgeGrid} ${
@@ -2576,13 +2599,16 @@ export default function LeaderboardExplorer({
             data-testid="dual-badge-expert"
           >
             <span className={styles.dualBadgeLabel} aria-hidden="true">
-              {t('dualBadgeExpertLabel')}
+              {isAutomatedExpert
+                ? t('dualBadgeAutomatedBenchmarkLabel')
+                : t('dualBadgeExpertLabel')}
             </span>
             <ExpertStarRating
               score10={entry.expertScore10}
               size="sm"
               variant="single"
               compactLabel
+              isAutomatedBenchmark={isAutomatedExpert}
               className={styles.dualBadgeExpertInner}
             />
           </div>
@@ -2795,6 +2821,10 @@ export default function LeaderboardExplorer({
                                   size="sm"
                                   variant="single"
                                   compactLabel
+                                  isAutomatedBenchmark={
+                                    item.expertScoreOrigin ===
+                                    'automated_benchmark'
+                                  }
                                 />
                               )}
                             </div>
@@ -3466,7 +3496,17 @@ export default function LeaderboardExplorer({
                                             digits={2}
                                             size="sm"
                                             variant="single"
-                                            emptyLabel={t('criterionNoData')}
+                                            emptyLabel={
+                                              isAutomatedBenchmarkOnlyOrigin(
+                                                entry.expertScoreOrigin
+                                              ) &&
+                                              isSubjectiveAutomatedBenchmarkCriterion(
+                                                entry.categorySlug,
+                                                criterion.key
+                                              )
+                                                ? t('notRatedYet')
+                                                : t('criterionNoData')
+                                            }
                                           />
                                         </div>
                                         {val != null && (
@@ -3865,7 +3905,17 @@ export default function LeaderboardExplorer({
                                       digits={2}
                                       size="sm"
                                       variant="single"
-                                      emptyLabel={t('criterionNoData')}
+                                      emptyLabel={
+                                        isAutomatedBenchmarkOnlyOrigin(
+                                          entry.expertScoreOrigin
+                                        ) &&
+                                        isSubjectiveAutomatedBenchmarkCriterion(
+                                          entry.categorySlug,
+                                          criterion.key
+                                        )
+                                          ? t('notRatedYet')
+                                          : t('criterionNoData')
+                                      }
                                     />
                                   </div>
                                 );

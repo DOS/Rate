@@ -160,6 +160,7 @@ export interface TrustPillViewModel {
   buyerRatingText: string;
   expertStars5: number | null;
   expertFillPercent: number;
+  isAutomatedBenchmark: boolean;
   expertLabel: string;
   expertFormattedStars: string;
   expertChipText: string;
@@ -192,6 +193,7 @@ export function buildTrustPillViewModel(
     | 'average_rating'
   > | null = null;
   let rawExpertRating: unknown = undefined;
+  let isAutomatedBenchmark = false;
   if (isPlainRecord(rawMasterProduct)) {
     const cleanMaster = Object.create(null) as Record<string, unknown>;
     setOwnProperty(
@@ -216,6 +218,9 @@ export function buildTrustPillViewModel(
     );
     safeMaster = cleanMaster as unknown as NonNullable<typeof safeMaster>;
     rawExpertRating = safeGetOwn(rawMasterProduct, 'expert_rating');
+    isAutomatedBenchmark =
+      safeGetOwn(rawMasterProduct, 'expert_score_origin') ===
+      'automated_benchmark';
   }
 
   const uiLocale = sanitizeShortLocale(locale) || t('langCode');
@@ -452,7 +457,14 @@ export function buildTrustPillViewModel(
     expertStars5 !== null
       ? Math.max(0, Math.min(100, Math.round((expertStars5 / 5) * 100)))
       : 0;
-  const expertLabel = expertStars5 !== null ? t('pillExpertLabel') : '';
+  const expertLabel =
+    expertStars5 !== null
+      ? t(
+          isAutomatedBenchmark
+            ? 'pillAutomatedBenchmarkLabel'
+            : 'pillExpertLabel'
+        )
+      : '';
   const expertFormattedStars =
     expertStars5 !== null
       ? formatSafeNumber(
@@ -470,7 +482,12 @@ export function buildTrustPillViewModel(
   const ariaScaleNotes = [
     buyerStars5 !== null ? t('reviewBuyerAria', [buyerFormattedStars]) : null,
     expertStars5 !== null
-      ? t('reviewExpertAria', [expertFormattedStars])
+      ? t(
+          isAutomatedBenchmark
+            ? 'reviewAutomatedBenchmarkAria'
+            : 'reviewExpertAria',
+          [expertFormattedStars]
+        )
       : null,
   ];
   const ariaLabel = buildPillAriaLabel(
@@ -491,6 +508,7 @@ export function buildTrustPillViewModel(
     buyerRatingText,
     expertStars5,
     expertFillPercent,
+    isAutomatedBenchmark,
     expertLabel,
     expertFormattedStars,
     expertChipText,
@@ -525,7 +543,7 @@ export function renderTrustPillShadowHtml(
 
   const expertChipHtml =
     view.expertStars5 !== null
-      ? `<span class="expert-chip" data-pill-expert-rating="true" data-pill-expert-stars="${view.expertStars5.toFixed(1)}"><span class="expert-label">${escapeHtml(view.expertLabel)}</span> <span class="stars-bar" aria-hidden="true">${EXPERT_STARS_TRACK_SVG}<span class="stars-fill" data-pill-expert-stars-fill="true" style="width:${view.expertFillPercent}%;">${EXPERT_STARS_FILL_SVG}</span></span> <span class="expert-value">${escapeHtml(view.expertFormattedStars)}</span></span>`
+      ? `<span class="expert-chip" data-pill-expert-rating="true" data-pill-expert-stars="${view.expertStars5.toFixed(1)}"${view.isAutomatedBenchmark ? ' data-score-origin="automated_benchmark"' : ''}><span class="expert-label">${escapeHtml(view.expertLabel)}</span> <span class="stars-bar" aria-hidden="true">${EXPERT_STARS_TRACK_SVG}<span class="stars-fill" data-pill-expert-stars-fill="true" style="width:${view.expertFillPercent}%;">${EXPERT_STARS_FILL_SVG}</span></span> <span class="expert-value">${escapeHtml(view.expertFormattedStars)}</span></span>`
       : '';
 
   return `

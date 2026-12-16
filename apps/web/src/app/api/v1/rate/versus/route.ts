@@ -10,6 +10,7 @@ import {
 import { EMPTY_RADAR_SIGNAL, radarExportFields } from '@/lib/deal-radar';
 import type { MerchantOffer } from '@/lib/rate-api';
 import { isNonRetailCategoryOrEntity } from '@/lib/rate-domain';
+import { readExpertScoreOrigin } from '@/lib/expert-citations';
 import { getCategoryFilterSchema } from '@/lib/category-filters';
 import {
   categoryCriteriaForSlug,
@@ -1056,6 +1057,8 @@ export async function GET(req: NextRequest) {
           // yet (its composite), as the page labels it (DOS/Rate#1663).
           overall_score_source: overall.sourceA,
           expert_score_10: scoreA.expertScore10,
+          expert_score_origin:
+            scoreA.expertScoreOrigin ?? readExpertScoreOrigin(scoreA.product),
           authentic_review_count: scoreA.authenticReviewCount,
           filtered_noise_review_count: scoreA.filteredNoiseReviewCount,
           criteria_scores: scoreA.criteria,
@@ -1089,6 +1092,8 @@ export async function GET(req: NextRequest) {
           overall_score_5: overallB5,
           overall_score_source: overall.sourceB,
           expert_score_10: scoreB.expertScore10,
+          expert_score_origin:
+            scoreB.expertScoreOrigin ?? readExpertScoreOrigin(scoreB.product),
           authentic_review_count: scoreB.authenticReviewCount,
           filtered_noise_review_count: scoreB.filteredNoiseReviewCount,
           criteria_scores: scoreB.criteria,

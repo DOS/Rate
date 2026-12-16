@@ -22,6 +22,11 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { buildWatchlistComboHref } from '@/lib/combo-cart-links';
 import {
+  hasSubjectiveAutomatedBenchmarkCriteria,
+  isRecordAutomatedBenchmarkOnly,
+  isSubjectiveAutomatedBenchmarkCriterion,
+} from '@/lib/expert-citations';
+import {
   MAX_VALID_VND_PRICE,
   resolveListingPriceCurrency,
 } from '@/lib/rate-domain-shell';
@@ -224,6 +229,8 @@ export function formatVersusWeightedMarkdown(
     mdRowTie: string;
     /** Tag after a score from experts/criteria (DOS/Rate#1663). */
     expertSourceTag?: string;
+    expertSourceTagA?: string;
+    expertSourceTagB?: string;
   }
 ): { summaryBullet: string; weightedScoreRow: string } {
   const shownA = displayedScore5(overallResult.finalA);
@@ -231,15 +238,16 @@ export function formatVersusWeightedMarkdown(
   const anyScored = shownA > 0 || shownB > 0;
   const leadScore = formatScoreFixed(Math.max(shownA, shownB), 1);
   // A model with no buyer rating keeps its composite, said so (#1663).
-  const sourceTag = (source: string | null) =>
-    source === 'expert_criteria' && copy.expertSourceTag
-      ? ` (${sanitizeVersusMarkdownCell(copy.expertSourceTag)})`
+  const sourceTag = (source: string | null, sideTag?: string) => {
+    const resolvedTag = sideTag ?? copy.expertSourceTag;
+    return source === 'expert_criteria' && resolvedTag
+      ? ` (${sanitizeVersusMarkdownCell(resolvedTag)})`
       : '';
-  const winnerTag = sourceTag(
+  };
+  const winnerTag =
     overallResult.winnerSide === 'A'
-      ? overallResult.sourceA
-      : overallResult.sourceB
-  );
+      ? sourceTag(overallResult.sourceA, copy.expertSourceTagA)
+      : sourceTag(overallResult.sourceB, copy.expertSourceTagB);
   const summaryBullet = overallResult.tie
     ? anyScored
       ? `- **${copy.tie1v1Badge}:** ${copy.mdTieLine(leadScore)}`
@@ -249,11 +257,11 @@ export function formatVersusWeightedMarkdown(
       : `- **${copy.mdLeadingDevice}:** **${safeWinnerName}** (${leadScore}/5.0${winnerTag})`;
   const cellA =
     shownA > 0
-      ? `**${formatScoreFixed(shownA, 1)}/5.0**${sourceTag(overallResult.sourceA)}`
+      ? `**${formatScoreFixed(shownA, 1)}/5.0**${sourceTag(overallResult.sourceA, copy.expertSourceTagA)}`
       : 'N/A';
   const cellB =
     shownB > 0
-      ? `**${formatScoreFixed(shownB, 1)}/5.0**${sourceTag(overallResult.sourceB)}`
+      ? `**${formatScoreFixed(shownB, 1)}/5.0**${sourceTag(overallResult.sourceB, copy.expertSourceTagB)}`
       : 'N/A';
   const advantage = !anyScored
     ? '-'
@@ -559,49 +567,101 @@ export default function VersusInteractiveScoreboard({
   const activePersona = versus.appliedPersona;
   const activeWeights = versus.appliedWeights;
 
+  const isAutomatedSide = (sideItem: ScoredVersusItem): boolean =>
+    sideItem.expertScoreOrigin === 'automated_benchmark' ||
+    isRecordAutomatedBenchmarkOnly(sideItem.product);
+  const isAutomatedA = isAutomatedSide(scoreA);
+  const isAutomatedB = isAutomatedSide(scoreB);
+
   // A model with no buyer rating yet keeps its composite (expert and/or
   // criterion scores) as its overall stars; wherever they show, they say so
   // (DOS/Rate#1663, JOY 2026-11-16).
-  const overallSourceLabel = (source: VersusOverallScoreSource | null) =>
+  const overallSourceLabel = (
+    source: VersusOverallScoreSource | null,
+    isAutomated: boolean
+  ) =>
     source === 'buyers'
       ? t('overallSourceBuyers')
       : source === 'expert_criteria'
-        ? t('overallSourceExpertBadge')
+        ? t(
+            isAutomated
+              ? 'overallSourceAutomatedBenchmarkBadge'
+              : 'overallSourceExpertBadge'
+          )
         : '';
   const expertSourceNote = (
     source: VersusOverallScoreSource | null,
-    name: string
+    name: string,
+    isAutomated: boolean
   ) =>
     source === 'expert_criteria'
-      ? t('overallSourceExpertNote', { name })
+      ? t(
+          isAutomated
+            ? 'overallSourceAutomatedBenchmarkNote'
+            : 'overallSourceExpertNote',
+          { name }
+        )
       : undefined;
   const expertSourceBadge = (
     source: VersusOverallScoreSource | null,
     name: string,
-    side: 'a' | 'b'
+    side: 'a' | 'b',
+    isAutomated: boolean
   ) =>
     source === 'expert_criteria' ? (
       <span
         className="rate-score-badge-expert"
-        title={t('overallSourceExpertNote', { name })}
+        title={t(
+          isAutomated
+            ? 'overallSourceAutomatedBenchmarkNote'
+            : 'overallSourceExpertNote',
+          { name }
+        )}
         data-testid={`versus-overall-source-${side}`}
       >
-        {t('overallSourceExpertBadge')}
+        {t(
+          isAutomated
+            ? 'overallSourceAutomatedBenchmarkBadge'
+            : 'overallSourceExpertBadge'
+        )}
       </span>
     ) : null;
-  const sourceSuffix = (source: VersusOverallScoreSource | null) =>
-    source === 'expert_criteria' ? ` (${t('overallSourceExpertBadge')})` : null;
+  const sourceSuffix = (
+    source: VersusOverallScoreSource | null,
+    isAutomated: boolean
+  ) =>
+    source === 'expert_criteria'
+      ? ` (${t(
+          isAutomated
+            ? 'overallSourceAutomatedBenchmarkBadge'
+            : 'overallSourceExpertBadge'
+        )})`
+      : null;
   const expertSourceNotes = [
-    { side: 'a', note: expertSourceNote(overallResult.sourceA, scoreA.name) },
-    { side: 'b', note: expertSourceNote(overallResult.sourceB, scoreB.name) },
+    {
+      side: 'a',
+      note: expertSourceNote(overallResult.sourceA, scoreA.name, isAutomatedA),
+    },
+    {
+      side: 'b',
+      note: expertSourceNote(overallResult.sourceB, scoreB.name, isAutomatedB),
+    },
   ].filter((entry): entry is { side: string; note: string } => !!entry.note);
   // The verdict quotes the leader's score, or the level score of both: it
-  // names the models whose stars come from experts/criteria.
-  const verdictExpertNames = (
+  // names the models whose stars come from experts/criteria or automated benchmarks.
+  const verdictFallbackEntries = (
     overallResult.tie
       ? [
-          { source: overallResult.sourceA, name: scoreA.name },
-          { source: overallResult.sourceB, name: scoreB.name },
+          {
+            source: overallResult.sourceA,
+            name: scoreA.name,
+            isAutomated: isAutomatedA,
+          },
+          {
+            source: overallResult.sourceB,
+            name: scoreB.name,
+            isAutomated: isAutomatedB,
+          },
         ]
       : [
           {
@@ -610,10 +670,16 @@ export default function VersusInteractiveScoreboard({
                 ? overallResult.sourceA
                 : overallResult.sourceB,
             name: overallResult.winner.name,
+            isAutomated:
+              overallResult.winnerSide === 'A' ? isAutomatedA : isAutomatedB,
           },
         ]
-  )
-    .filter((entry) => entry.source === 'expert_criteria')
+  ).filter((entry) => entry.source === 'expert_criteria');
+  const verdictExpertNames = verdictFallbackEntries
+    .filter((entry) => !entry.isAutomated)
+    .map((entry) => entry.name);
+  const verdictAutomatedNames = verdictFallbackEntries
+    .filter((entry) => entry.isAutomated)
     .map((entry) => entry.name);
 
   // The criteria of the pair's category (no screen for earbuds); a side
@@ -627,6 +693,7 @@ export default function VersusInteractiveScoreboard({
     value: t('criteriaValue'),
   };
   const noData = t('criterionNoData');
+  const notRatedYet = t('notRatedYet');
   // The same rows and criterion winners as the API, on the shown stars
   // (DOS/Rate#1647).
   const criteriaRows = versusCriteriaHeadToHead(scoreA, scoreB).map((row) => ({
@@ -662,8 +729,71 @@ export default function VersusInteractiveScoreboard({
     bWins: row.winner === 'B',
     compared: row.winner != null,
   }));
-  const criterionCell = (v: number | null) =>
-    v != null ? `${formatScoreFixed(v, 1)}/5.0` : noData;
+  const criterionCell = (
+    v: number | null,
+    isAutomatedSide = false,
+    criterionKey?: string
+  ) =>
+    v != null
+      ? formatStarsText(v, locale)
+      : isAutomatedSide &&
+          criterionKey &&
+          isSubjectiveAutomatedBenchmarkCriterion(catSlug, criterionKey)
+        ? notRatedYet
+        : noData;
+  const hasAnyCriterionScore = categoryCriteriaRows.some(
+    (row) => row.aVal != null || row.bVal != null
+  );
+  const showAutomatedSubjectiveCriteriaRows =
+    (isAutomatedA || isAutomatedB) &&
+    hasSubjectiveAutomatedBenchmarkCriteria(catSlug) &&
+    categoryCriteriaRows.length > 0;
+  const visibleCategoryCriteriaRows =
+    hasAnyCriterionScore || showAutomatedSubjectiveCriteriaRows
+      ? categoryCriteriaRows.map((r) => ({
+          key: r.key,
+          label: r.label,
+          weightPercent:
+            typeof r.weightPercent === 'number' &&
+            Number.isFinite(r.weightPercent)
+              ? r.weightPercent
+              : 0,
+          aVal: r.aVal,
+          bVal: r.bVal,
+          aWins: r.aWins,
+          bWins: r.bWins,
+          compared: r.compared,
+        }))
+      : [];
+  const legacyExportCriteriaRows = criteriaRows.some(
+    (r) => r.aVal != null || r.bVal != null
+  )
+    ? criteriaRows.map((r) => ({
+        key: r.key,
+        label: r.label,
+        weightPercent: activeWeights[r.key] ?? 0,
+        aVal: r.aVal,
+        bVal: r.bVal,
+        aWins: r.aWins,
+        bWins: r.bWins,
+        compared: r.compared,
+      }))
+    : [];
+  const exportCriteriaRows =
+    catSlug === 'smartphones'
+      ? criteriaRows.map((r) => ({
+          key: r.key,
+          label: r.label,
+          weightPercent: activeWeights[r.key] ?? 0,
+          aVal: r.aVal,
+          bVal: r.bVal,
+          aWins: r.aWins,
+          bWins: r.bWins,
+          compared: r.compared,
+        }))
+      : visibleCategoryCriteriaRows.length > 0
+        ? visibleCategoryCriteriaRows
+        : legacyExportCriteriaRows;
 
   const personaLabels: Partial<Record<PersonaPresetKey, string>> & {
     custom: string;
@@ -754,6 +884,16 @@ export default function VersusInteractiveScoreboard({
           mdRowWeightedScore: t('mdRowWeightedScore'),
           mdRowTie: t('mdRowTie'),
           expertSourceTag: t('overallSourceExpertBadge'),
+          expertSourceTagA: t(
+            isAutomatedA
+              ? 'overallSourceAutomatedBenchmarkBadge'
+              : 'overallSourceExpertBadge'
+          ),
+          expertSourceTagB: t(
+            isAutomatedB
+              ? 'overallSourceAutomatedBenchmarkBadge'
+              : 'overallSourceExpertBadge'
+          ),
         }
       );
       const customMdBullet = customWeightedPair
@@ -802,7 +942,7 @@ export default function VersusInteractiveScoreboard({
         `| ${t('mdColCriterion')} | ${safeNameA} | ${safeNameB} | ${t('mdColAdvantage')} |`,
         `| --- | --- | --- | --- |`,
         weightedScoreRow,
-        ...criteriaRows.map((r) => {
+        ...exportCriteriaRows.map((r) => {
           const winName = !r.compared
             ? '-'
             : r.aWins
@@ -810,7 +950,7 @@ export default function VersusInteractiveScoreboard({
               : r.bWins
                 ? safeNameB
                 : sanitizeVersusMarkdownCell(t('mdRowTie'));
-          return `| ${sanitizeVersusMarkdownCell(r.label)} | ${sanitizeVersusMarkdownCell(criterionCell(r.aVal))} | ${sanitizeVersusMarkdownCell(criterionCell(r.bVal))} | ${winName} |`;
+          return `| ${sanitizeVersusMarkdownCell(r.label)} | ${sanitizeVersusMarkdownCell(criterionCell(r.aVal, isAutomatedA, r.key))} | ${sanitizeVersusMarkdownCell(criterionCell(r.bVal, isAutomatedB, r.key))} | ${winName} |`;
         }),
         buildVersusMarkdownMinPriceRow(
           t('mdRowMinPrice'),
@@ -863,8 +1003,8 @@ export default function VersusInteractiveScoreboard({
       [
         t('csvRowOverallSource'),
         '-',
-        overallSourceLabel(overallResult.sourceA),
-        overallSourceLabel(overallResult.sourceB),
+        overallSourceLabel(overallResult.sourceA, isAutomatedA),
+        overallSourceLabel(overallResult.sourceB, isAutomatedB),
         '-',
       ],
       // The lead under the picked weights, apart from the overall row.
@@ -891,9 +1031,9 @@ export default function VersusInteractiveScoreboard({
               ],
             ]
           : []),
-      ...criteriaRows.map((r) => [
+      ...exportCriteriaRows.map((r) => [
         r.label,
-        activeWeights[r.key],
+        r.weightPercent,
         r.aVal != null ? formatScoreFixed(r.aVal, 1) : '',
         r.bVal != null ? formatScoreFixed(r.bVal, 1) : '',
         !r.compared
@@ -905,7 +1045,13 @@ export default function VersusInteractiveScoreboard({
               : t('mdRowTie'),
       ]),
       [
-        t('csvRowExpertScore10'),
+        t(
+          (expertStarsA != null || expertStarsB != null) &&
+            (expertStarsA == null || isAutomatedA) &&
+            (expertStarsB == null || isAutomatedB)
+            ? 'csvRowAutomatedBenchmarkScore'
+            : 'csvRowExpertScore10'
+        ),
         '-',
         expertStarsA != null ? formatScoreFixed(expertStarsA, 1) : '',
         expertStarsB != null ? formatScoreFixed(expertStarsB, 1) : '',
@@ -1012,6 +1158,9 @@ export default function VersusInteractiveScoreboard({
         overallScoreSource: overallResult.sourceA,
         currency: versusCurrency,
         expertScore10: scoreA.expertScore10,
+        ...(scoreA.expertScoreOrigin
+          ? { expertScoreOrigin: scoreA.expertScoreOrigin }
+          : {}),
         minPrice: safeMinPriceA,
         minPriceVnd: safeMinPriceA,
         dealRadar: radarExportFields(sigA),
@@ -1024,6 +1173,9 @@ export default function VersusInteractiveScoreboard({
         overallScoreSource: overallResult.sourceB,
         currency: versusCurrency,
         expertScore10: scoreB.expertScore10,
+        ...(scoreB.expertScoreOrigin
+          ? { expertScoreOrigin: scoreB.expertScoreOrigin }
+          : {}),
         minPrice: safeMinPriceB,
         minPriceVnd: safeMinPriceB,
         dealRadar: radarExportFields(sigB),
@@ -1046,6 +1198,31 @@ export default function VersusInteractiveScoreboard({
         scoreA: r.aVal,
         scoreB: r.bVal,
       })),
+      categoryCriteriaBreakdown: visibleCategoryCriteriaRows.map((r) => {
+        const isSubjRow = isSubjectiveAutomatedBenchmarkCriterion(
+          catSlug,
+          r.key
+        );
+        return {
+          key: r.key,
+          label: r.label,
+          weightPercent: r.weightPercent,
+          scoreA: r.aVal,
+          scoreB: r.bVal,
+          emptyStateA:
+            r.aVal != null
+              ? null
+              : isAutomatedA && isSubjRow
+                ? notRatedYet
+                : noData,
+          emptyStateB:
+            r.bVal != null
+              ? null
+              : isAutomatedB && isSubjRow
+                ? notRatedYet
+                : noData,
+        };
+      }),
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
       type: 'application/json;charset=utf-8;',
@@ -1081,10 +1258,6 @@ export default function VersusInteractiveScoreboard({
         minItems: 2,
       }),
     [scoreA.slug, scoreB.slug]
-  );
-
-  const hasAnyCriterionScore = categoryCriteriaRows.some(
-    (row) => row.aVal != null || row.bVal != null
   );
 
   const actionButtons = (
@@ -1165,6 +1338,8 @@ export default function VersusInteractiveScoreboard({
           ` ${t('versusVerdictWeights', { weights: verdict.weightsLabel })}`}
         {verdictExpertNames.length > 0 &&
           ` ${t('versusVerdictExpertSource', { name: verdictExpertNames.join(', ') })}`}
+        {verdictAutomatedNames.length > 0 &&
+          ` ${t('versusVerdictAutomatedBenchmarkSource', { name: verdictAutomatedNames.join(', ') })}`}
         {personaLead && !customWeightedPair && (
           <span className="mt-[4px] block" data-testid="versus-persona-lead">
             {t(personaLead.key, personaLead.values)}
@@ -1244,9 +1419,9 @@ export default function VersusInteractiveScoreboard({
           </div>
           <div className="rate-tabular font-bold text-ink-warning">
             {scoreA.name}: {summaryScore(overallResult.finalA)}
-            {sourceSuffix(overallResult.sourceA)} • {scoreB.name}:{' '}
+            {sourceSuffix(overallResult.sourceA, isAutomatedA)} • {scoreB.name}:{' '}
             {summaryScore(overallResult.finalB)}
-            {sourceSuffix(overallResult.sourceB)}
+            {sourceSuffix(overallResult.sourceB, isAutomatedB)}
           </div>
         </div>
 
@@ -1324,12 +1499,18 @@ export default function VersusInteractiveScoreboard({
             </IntentLink>
             <div className="mt-[4px] flex flex-wrap gap-[8px]">
               <StarRating value={overallResult.finalA} variant="single" />
-              {expertSourceBadge(overallResult.sourceA, scoreA.name, 'a')}
+              {expertSourceBadge(
+                overallResult.sourceA,
+                scoreA.name,
+                'a',
+                isAutomatedA
+              )}
               <ExpertStarRating
                 score10={scoreA.expertScore10}
                 size="sm"
                 variant="single"
                 emptyLabel={t('labScorePending')}
+                isAutomatedBenchmark={isAutomatedA}
               />
             </div>
           </div>
@@ -1348,12 +1529,18 @@ export default function VersusInteractiveScoreboard({
             </IntentLink>
             <div className="mt-[4px] flex flex-wrap justify-end gap-[8px]">
               <StarRating value={overallResult.finalB} variant="single" />
-              {expertSourceBadge(overallResult.sourceB, scoreB.name, 'b')}
+              {expertSourceBadge(
+                overallResult.sourceB,
+                scoreB.name,
+                'b',
+                isAutomatedB
+              )}
               <ExpertStarRating
                 score10={scoreB.expertScore10}
                 size="sm"
                 variant="single"
                 emptyLabel={t('labScorePending')}
+                isAutomatedBenchmark={isAutomatedB}
               />
             </div>
           </div>
@@ -1373,7 +1560,7 @@ export default function VersusInteractiveScoreboard({
         )}
 
         {/* Category-Driven Criteria Dual Progress Bar Comparison Rows */}
-        {!hasAnyCriterionScore ? (
+        {!hasAnyCriterionScore && !showAutomatedSubjectiveCriteriaRows ? (
           <div
             data-testid="versus-criteria-empty"
             className="mt-[8px] rounded-[8px] border border-border-subtle bg-surface/40 px-[12px] py-[10px] text-[13px] text-fg-secondary"
@@ -1387,6 +1574,14 @@ export default function VersusInteractiveScoreboard({
             </div>
             {categoryCriteriaRows.map((row) => {
               const { aWins, bWins } = row;
+              const isSubjRow = isSubjectiveAutomatedBenchmarkCriterion(
+                catSlug,
+                row.key
+              );
+              const emptyLabelA =
+                isAutomatedA && isSubjRow ? notRatedYet : noData;
+              const emptyLabelB =
+                isAutomatedB && isSubjRow ? notRatedYet : noData;
               const aPct = Math.min(
                 100,
                 Math.round(((row.aVal ?? 0) / 5) * 100)
@@ -1411,7 +1606,7 @@ export default function VersusInteractiveScoreboard({
                           value={row.aVal}
                           size="sm"
                           variant="single"
-                          emptyLabel={noData}
+                          emptyLabel={emptyLabelA}
                         />
                         {aWins && (
                           <span aria-hidden="true" className="ml-[4px]">
@@ -1465,7 +1660,7 @@ export default function VersusInteractiveScoreboard({
                           value={row.bVal}
                           size="sm"
                           variant="single"
-                          emptyLabel={noData}
+                          emptyLabel={emptyLabelB}
                         />
                       </span>
                     </div>

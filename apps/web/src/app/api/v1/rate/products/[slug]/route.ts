@@ -10,9 +10,10 @@ import {
 import { computeProductRadarSignal } from '@/server/rate/deals';
 import { EMPTY_RADAR_SIGNAL } from '@/lib/deal-radar';
 import { isOfferCurrent } from '@/lib/product-market-stats';
-import type {
-  MasterProductPriceHistorySummary,
-  MerchantOffer,
+import {
+  readRawExpertCriteriaScores,
+  type MasterProductPriceHistorySummary,
+  type MerchantOffer,
 } from '@/lib/rate-api';
 import {
   getMasterProductCategorySlug,
@@ -20,7 +21,13 @@ import {
   productRatingScore5,
   resolveCompareExpertRating10,
 } from '@/lib/rate-domain';
-import { toApiExpertCitation } from '@/lib/expert-citations';
+import {
+  filterExpertCriteriaScoresForOrigin,
+  mergeExpertScoreOrigins,
+  readExpertScoreOrigin,
+  resolveExpertScoreOrigin,
+  toApiExpertCitation,
+} from '@/lib/expert-citations';
 import { applyCategorySpecTemplate } from '@repo/shared-data/rules';
 import { listingCountForSaleState, saleStateOfMaster } from '@/lib/sale-state';
 import {
@@ -539,8 +546,34 @@ export async function GET(request: NextRequest, context: RouteContext) {
       ? EMPTY_RADAR_SIGNAL
       : computeProductRadarSignal(product, currentOffers);
 
+    const resolvedScoreOrigin = mergeExpertScoreOrigins(
+      resolveExpertScoreOrigin(expertCitations),
+      mergeExpertScoreOrigins(
+        readExpertScoreOrigin(storedProduct),
+        readExpertScoreOrigin(product)
+      )
+    );
+
     const productRecord = Object.create(null) as Record<string, unknown>;
     copySafeOwnProperties(productRecord, product);
+    setOwnProperty(productRecord, 'expert_score_origin', resolvedScoreOrigin);
+    const rawStoredExpertCriteria =
+      readRawExpertCriteriaScores(storedProduct) ??
+      safeGetOwn(productRecord, 'expert_criteria_scores');
+    if (
+      rawStoredExpertCriteria !== undefined &&
+      rawStoredExpertCriteria !== null
+    ) {
+      setOwnProperty(
+        productRecord,
+        'expert_criteria_scores',
+        filterExpertCriteriaScoresForOrigin(
+          rawStoredExpertCriteria,
+          categorySlug,
+          resolvedScoreOrigin
+        )
+      );
+    }
     setOwnProperty(
       productRecord,
       'rating_score_5',
@@ -586,6 +619,7 @@ export async function GET(request: NextRequest, context: RouteContext) {
       'expert_score_10',
       normalizeFiniteOrNull(resolveCompareExpertRating10(product))
     );
+    setOwnProperty(dataObj, 'expert_score_origin', resolvedScoreOrigin);
     setOwnProperty(dataObj, 'expert_citations', publicCitations);
 
     if (itemFields && isPlainRecord(itemFields)) {

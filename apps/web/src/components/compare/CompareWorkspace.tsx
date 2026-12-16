@@ -23,6 +23,10 @@ import { Input } from '@/components/ui/input';
 import { ListGroup, ListGroupItem } from '@/components/ui/list-group';
 import { TableContainer } from '@/components/ui/table';
 import { buildWatchlistComboHref } from '@/lib/combo-cart-links';
+import {
+  hasSubjectiveAutomatedBenchmarkCriteria,
+  isRecordAutomatedBenchmarkOnly,
+} from '@/lib/expert-citations';
 import { IntentLink } from '@/components/elementary/IntentLink';
 import type {
   KeySpecs,
@@ -403,6 +407,9 @@ export function buildCompareJsonProductEntry(
     userRating: u > 0 ? u : null,
     ratingScore5: u > 0 ? shownRating(p) : null,
     expertRating: e,
+    ...(p.expert_score_origin
+      ? { expertScoreOrigin: p.expert_score_origin }
+      : {}),
     currency,
     minPrice,
     minPriceVnd: minPrice,
@@ -506,6 +513,8 @@ export interface CompareWatchlistDraft {
   targetPrice: number;
   currency: 'VND' | 'PCT';
   addedAt: string;
+  expertScore10?: number;
+  expertScoreOrigin?: 'external_expert' | 'automated_benchmark' | 'mixed';
 }
 
 export function buildCompareWatchlistEntries(
@@ -526,6 +535,7 @@ export function buildCompareWatchlistEntries(
     const resolvedHref = getMasterProductHref(p);
     const resolvedCategoryPath =
       resolvedHref.replace(`/${p.slug}`, '') || '/smartphones';
+    const exp5Shown = resolveCompareExpertRating5Shown(p);
     entries.push({
       slug: p.slug,
       name: p.name,
@@ -536,6 +546,12 @@ export function buildCompareWatchlistEntries(
       targetPrice: targetP,
       currency: pCur,
       addedAt,
+      ...(exp5Shown !== null
+        ? { expertScore10: Math.round(exp5Shown * 2 * 10) / 10 }
+        : {}),
+      ...(p.expert_score_origin
+        ? { expertScoreOrigin: p.expert_score_origin }
+        : {}),
     });
   }
   return entries;
@@ -1677,7 +1693,8 @@ function withPlainValues(groups: SpecGroupDef[]): SpecGroupDef[] {
 
 export function buildSpecGroups(
   t: CompareTranslator,
-  locale?: string | null
+  locale?: string | null,
+  options?: { readonly isAutomatedBenchmarkOnly?: boolean }
 ): SpecGroupDef[] {
   const fmtLocale = toFormatLocale(locale);
   const expertPrefix =
@@ -1686,6 +1703,12 @@ export function buildSpecGroups(
       : fmtLocale === 'cs'
         ? 'Experti'
         : 'Expert';
+  const automatedPrefix =
+    fmtLocale === 'vi'
+      ? 'Điểm benchmark tự động'
+      : fmtLocale === 'cs'
+        ? 'Automatické benchmarkové skóre'
+        : 'Automated benchmark score';
   return withPlainValues([
     {
       id: 'market_trust',
@@ -1715,11 +1738,16 @@ export function buildSpecGroups(
         },
         {
           id: 'expert_rating',
-          label: t('rowExpertRating'),
+          label: options?.isAutomatedBenchmarkOnly
+            ? t('rowAutomatedBenchmarkRating')
+            : t('rowExpertRating'),
           renderValue: (p) => {
             const exp5 = resolveCompareExpertRating5Shown(p);
+            const prefix = isRecordAutomatedBenchmarkOnly(p)
+              ? automatedPrefix
+              : expertPrefix;
             return exp5 != null
-              ? `${expertPrefix} ${formatRatingAttr(exp5, locale, 1)} / ${formatDecimalMachine(5, locale, 1)}`
+              ? `${prefix} ${formatRatingAttr(exp5, locale, 1)} / ${formatDecimalMachine(5, locale, 1)}`
               : '-';
           },
           // On screen the cell is stars (rendered below); this text only
@@ -2587,9 +2615,14 @@ export default function CompareWorkspace({
       : fmtLocale === 'cs'
         ? 'Experti'
         : 'Expert';
+  const automatedPrefix =
+    fmtLocale === 'vi'
+      ? 'Điểm benchmark tự động'
+      : fmtLocale === 'cs'
+        ? 'Automatické benchmarkové skóre'
+        : 'Automated benchmark score';
   const specDict = useMemo(() => getSpecUiDictionary(locale), [locale]);
   const categoryTabs = useMemo(() => buildCategoryTabs(t), [t]);
-  const allSpecGroups = useMemo(() => buildSpecGroups(t, locale), [t, locale]);
   const [activeCategory, setActiveCategory] = useState<CanonicalCategorySlug>(
     () =>
       initialProducts.length > 0
@@ -2937,6 +2970,22 @@ export default function CompareWorkspace({
     clientItemSlugs,
     itemLookupRetryTick,
   ]);
+  const allExpertScoredAreAutomated = useMemo(() => {
+    const expertScored = products.filter(
+      (p) => resolveCompareExpertRating5Shown(p) != null
+    );
+    return (
+      expertScored.length > 0 &&
+      expertScored.every((p) => isRecordAutomatedBenchmarkOnly(p))
+    );
+  }, [products]);
+  const allSpecGroups = useMemo(
+    () =>
+      buildSpecGroups(t, locale, {
+        isAutomatedBenchmarkOnly: allExpertScoredAreAutomated,
+      }),
+    [t, locale, allExpertScoredAreAutomated]
+  );
   const specGroups = useMemo(() => {
     const baseGroups = filterSpecGroupsForCategory(
       allSpecGroups,
@@ -3826,11 +3875,18 @@ export default function CompareWorkspace({
               : t('unratedShort');
           })
           .join(' | ')} |`,
-        `| **${t('mdRowExpertRating')}** | ${products
+        `| **${t(
+          allExpertScoredAreAutomated
+            ? 'mdRowAutomatedBenchmarkRating'
+            : 'mdRowExpertRating'
+        )}** | ${products
           .map((p) => {
             const exp5 = resolveCompareExpertRating5Shown(p);
+            const prefix = isRecordAutomatedBenchmarkOnly(p)
+              ? automatedPrefix
+              : expertPrefix;
             return exp5 != null
-              ? `${expertPrefix} ${formatScoreFixed(exp5, 1)}/5.0`
+              ? `${prefix} ${formatScoreFixed(exp5, 1)}/5.0`
               : t('unratedShort');
           })
           .join(' | ')} |`,
@@ -5235,6 +5291,7 @@ export default function CompareWorkspace({
           userRating: getEffectiveRating(p),
           reviewCount: p.authentic_review_count || p.total_reviews || 0,
           expertRating10: expertShown5 != null ? expertShown5 * 2 : null,
+          isAutomatedBenchmark: isRecordAutomatedBenchmarkOnly(p),
         };
       }),
     [products, locale, versusSlugMap, t]
@@ -5623,6 +5680,9 @@ export default function CompareWorkspace({
                                       size="sm"
                                       variant="single"
                                       compactLabel
+                                      isAutomatedBenchmark={isRecordAutomatedBenchmarkOnly(
+                                        p
+                                      )}
                                     />
                                   )}
                                 </div>
@@ -5697,6 +5757,11 @@ export default function CompareWorkspace({
                                             size="sm"
                                             variant="single"
                                           />
+                                        ) : isRecordAutomatedBenchmarkOnly(p) &&
+                                          hasSubjectiveAutomatedBenchmarkCriteria(
+                                            activeCategory
+                                          ) ? (
+                                          t('notRatedYet')
                                         ) : (
                                           t('criterionNoData')
                                         )}
@@ -5757,6 +5822,11 @@ export default function CompareWorkspace({
                                   size="sm"
                                   variant="single"
                                 />
+                              ) : isRecordAutomatedBenchmarkOnly(p) &&
+                                hasSubjectiveAutomatedBenchmarkCriteria(
+                                  activeCategory
+                                ) ? (
+                                t('notRatedYet')
                               ) : (
                                 t('criterionNoData')
                               )}
@@ -5895,15 +5965,32 @@ export default function CompareWorkspace({
                                     buyer and the expert rating; exports keep
                                     renderValue (#1528, #2062). */}
                                       {row.id === 'expert_rating' ? (
-                                        <StarRating
-                                          value={resolveCompareExpertRating5Shown(
-                                            p
-                                          )}
-                                          size="sm"
-                                          variant="single"
-                                          tone="expert"
-                                          emptyLabel="-"
-                                        />
+                                        !allExpertScoredAreAutomated &&
+                                        isRecordAutomatedBenchmarkOnly(p) &&
+                                        resolveCompareExpertRating5Shown(p) !=
+                                          null ? (
+                                          <ExpertStarRating
+                                            score10={
+                                              (resolveCompareExpertRating5Shown(
+                                                p
+                                              ) ?? 0) * 2
+                                            }
+                                            size="sm"
+                                            variant="single"
+                                            compactLabel={false}
+                                            isAutomatedBenchmark
+                                          />
+                                        ) : (
+                                          <StarRating
+                                            value={resolveCompareExpertRating5Shown(
+                                              p
+                                            )}
+                                            size="sm"
+                                            variant="single"
+                                            tone="expert"
+                                            emptyLabel="-"
+                                          />
+                                        )
                                       ) : row.screenValue ? (
                                         row.screenValue(p)
                                       ) : row.id === 'rating_weighted' ? (
