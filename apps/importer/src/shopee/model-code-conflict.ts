@@ -842,9 +842,9 @@ function resolveAirpods4Variant(
   const combined = [primaryText, extraText ?? ''].filter(Boolean).join(' ');
   if (!combined) return null;
   const isGen4 =
-    (/\bair\s*pods?\s*(?:gen(?:eration)?\s*)?4\b/iu.test(combined) ||
+    (/\bair\s{0,2}pods?\s{0,2}(?:gen(?:eration)?\s{0,2})?4(?:[\s-]{0,3}anc)?\b/iu.test(combined) ||
       /\bmxp(?:63|93)(?:[a-z]{1,2}(?:\/a)?)?\b/iu.test(combined)) &&
-    !/\bair\s*pods?\s*(?:pro|max)\b/iu.test(combined);
+    !/\bair\s{0,2}pods?\s{0,2}(?:pro|max)\b/iu.test(combined);
   if (!isGen4) return null;
   return isAirpods4AncTitle(combined) ? 'airpods-4-anc' : 'airpods-4';
 }

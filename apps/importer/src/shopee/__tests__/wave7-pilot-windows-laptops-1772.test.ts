@@ -22,7 +22,9 @@ import { detectFuzzyIdentityConflict } from '../model-code-conflict.js';
 import {
   ProductNormalizer,
   detectCategorySlug,
+  hasOwnProduct5gToken,
   isAccessoryTitle,
+  isAirpods4AncTitle,
   type NormalizedProductCandidate,
 } from '../product-normalizer.js';
 import {
@@ -995,4 +997,195 @@ test('Review Item 6: AirPods 4 MXP63/MXP93 part-number precedence, call-noise is
   ]) {
     assert.equal(normalize(ancTitle).model_key, 'apple:airpods-4-anc:unknown', ancTitle);
   }
+});
+
+test('Follow-up Fix 1: AirPods 4 ANC Apple Vietnam synonyms and comparison clause exclusions', () => {
+  for (const ancTitle of [
+    'Tai nghe Apple AirPods 4 Chủ động khử tiếng ồn',
+    'AirPods 4 với Chủ động khử tiếng ồn Chính hãng',
+    'Tai nghe Apple AirPods 4 Khử tiếng ồn chủ động',
+    'Tai nghe Apple AirPods 4 Chủ động khử ồn',
+    'Tai nghe Apple AirPods 4 Khử ồn chủ động',
+    'Tai nghe Apple AirPods 4 chu dong khu tieng on',
+    'Tai nghe Apple AirPods 4 khu tieng on chu dong',
+    'Tai nghe Apple AirPods 4 Chủ động khử tiếng ồn và khử tiếng ồn đàm thoại',
+    'Apple AirPods 4 ANC (khác với bản thường)',
+    'Apple AirPods 4 ANC (khác bản thường)',
+    'Apple AirPods 4 ANC (khác bản không chống ồn)',
+    'Tai nghe Apple AirPods 4 Chủ động khử tiếng ồn (khác với bản thường)',
+    'Tai nghe Apple AirPods 4 không có tính năng chủ động khử tiếng ồn MXP93VN/A',
+  ]) {
+    assert.equal(isAirpods4AncTitle(ancTitle), true, `isAirpods4AncTitle(${ancTitle})`);
+    assert.equal(normalize(ancTitle).model_key, 'apple:airpods-4-anc:unknown', ancTitle);
+  }
+
+  for (const baseTitle of [
+    'Tai nghe Apple AirPods 4 Chủ động khử tiếng ồn MXP63VN/A',
+    'Tai nghe Apple AirPods 4 không có tính năng chủ động khử tiếng ồn',
+    'Tai nghe Apple AirPods 4 không chủ động khử tiếng ồn',
+    'Tai nghe Apple AirPods 4 không khử tiếng ồn chủ động',
+    'Tai nghe Apple AirPods 4 khong co tinh nang chu dong khu tieng on',
+    'Tai nghe Apple AirPods 4 không chống ồn',
+    'Tai nghe Apple AirPods 4 hỗ trợ khử tiếng ồn đàm thoại',
+    'Tai nghe Apple AirPods 4 chống ồn đàm thoại',
+    'Apple AirPods 4 (khác với bản chống ồn)',
+    'Apple AirPods 4 (khác bản chống ồn)',
+    'Apple AirPods 4 (khác với bản ANC)',
+    'Apple AirPods 4 (khác bản ANC)',
+    'Apple AirPods 4 (khác với bản chủ động khử tiếng ồn)',
+    'Apple AirPods 4 - khác với bản chống ồn',
+    'Tặng bao case chống ồn - Tai nghe Apple AirPods 4',
+  ]) {
+    assert.equal(isAirpods4AncTitle(baseTitle), false, `isAirpods4AncTitle(${baseTitle})`);
+    assert.equal(normalize(baseTitle).model_key, 'apple:airpods-4:unknown', baseTitle);
+  }
+});
+
+test('Follow-up Fix 2: Glued AirPods 4 and AirPods 4 ANC spellings without regressing other AirPods lines', () => {
+  for (const gluedBase of [
+    'Apple AirPods4',
+    'Apple AirPod4',
+    'Tai nghe Apple AirPods4 Chính hãng',
+    'Apple AirPods4 (khác với bản ANC)',
+    'Apple AirPods 4 Non-ANC',
+  ]) {
+    const normalized = normalize(gluedBase);
+    assert.equal(detectCategorySlug(gluedBase), 'earbuds', `category(${gluedBase})`);
+    assert.equal(normalized.category_slug, 'earbuds', `normalized.category_slug(${gluedBase})`);
+    assert.equal(normalized.model_key, 'apple:airpods-4:unknown', gluedBase);
+  }
+
+  for (const gluedAnc of [
+    'Apple Airpods4ANC',
+    'Apple AirPods 4ANC',
+    'Apple AirPod4ANC',
+    'Apple AirPod 4ANC',
+    'Apple Airpods4-ANC',
+    'Apple Airpods4ANC (khác với bản thường)',
+  ]) {
+    const normalized = normalize(gluedAnc);
+    assert.equal(detectCategorySlug(gluedAnc), 'earbuds', `category(${gluedAnc})`);
+    assert.equal(normalized.category_slug, 'earbuds', `normalized.category_slug(${gluedAnc})`);
+    assert.equal(isAirpods4AncTitle(gluedAnc), true, `isAirpods4AncTitle(${gluedAnc})`);
+    assert.equal(normalized.model_key, 'apple:airpods-4-anc:unknown', gluedAnc);
+  }
+
+  const regressions: ReadonlyArray<readonly [string, string]> = [
+    ['Apple AirPods Pro 2', 'apple:airpods-pro-2:unknown'],
+    ['Apple AirPods Pro', 'apple:airpods-pro:unknown'],
+    ['Apple AirPods Max', 'apple:airpods-max:unknown'],
+    ['Apple AirPods 2', 'apple:airpods-2:unknown'],
+    ['Apple AirPods 3', 'apple:airpods-3:unknown'],
+  ];
+  for (const [title, expectedKey] of regressions) {
+    assert.equal(normalize(title).model_key, expectedKey, title);
+  }
+
+  assert.equal(isAccessoryTitle('Bao case silicon cho Airpods4ANC', 'earbuds'), true);
+  assert.notEqual(
+    detectFuzzyIdentityConflict(
+      { title: 'Apple Airpods4ANC' },
+      { name: 'Apple AirPods 4', key: 'apple:airpods-4:unknown' }
+    ),
+    null
+  );
+  assert.equal(
+    detectFuzzyIdentityConflict(
+      { title: 'Apple Airpods4ANC' },
+      { name: 'Apple AirPods 4 ANC', key: 'apple:airpods-4-anc:unknown' }
+    ),
+    null
+  );
+});
+
+test('Follow-up Fix 3: Preserve (5G, 2 SIM) / (2 SIM, 5G) device specs while stripping SIM 5G promo gifts', () => {
+  const fiveGSpecCases: ReadonlyArray<readonly [string, string]> = [
+    [
+      'Điện thoại Xiaomi Redmi Note 14 (5G, 2 SIM) 8GB/256GB',
+      'xiaomi:redmi-note-14-5g:256gb',
+    ],
+    [
+      'Điện thoại Xiaomi Redmi Note 14 (2 SIM, 5G) 8GB/256GB',
+      'xiaomi:redmi-note-14-5g:256gb',
+    ],
+    [
+      'Điện thoại Xiaomi Redmi Note 14 (5G / 2 SIM) 8GB/256GB',
+      'xiaomi:redmi-note-14-5g:256gb',
+    ],
+    [
+      'Điện thoại Xiaomi Redmi Note 14 (Dual SIM, 5G) 8GB/256GB',
+      'xiaomi:redmi-note-14-5g:256gb',
+    ],
+    [
+      'Điện thoại Xiaomi Redmi Note 14 (2 SIM 5G) 8GB/256GB',
+      'xiaomi:redmi-note-14-5g:256gb',
+    ],
+    [
+      'Điện thoại Xiaomi Redmi Note 14 (5G, Nano SIM & eSIM) 8GB/256GB',
+      'xiaomi:redmi-note-14-5g:256gb',
+    ],
+    [
+      'Điện thoại Xiaomi Redmi Note 15 Pro (5G, 2 SIM) 8GB/256GB',
+      'xiaomi:redmi-note-15-pro-5g:256gb',
+    ],
+    [
+      '[Tặng SIM 5G] Điện thoại Xiaomi Redmi Note 14 5G 8GB/256GB',
+      'xiaomi:redmi-note-14-5g:256gb',
+    ],
+    [
+      'Tặng Sim 5G - Điện thoại Xiaomi Redmi Note 14 5G 8GB/256GB',
+      'xiaomi:redmi-note-14-5g:256gb',
+    ],
+    [
+      'Kèm SIM 5G - Điện thoại Xiaomi Redmi Note 14 5G 8GB/256GB',
+      'xiaomi:redmi-note-14-5g:256gb',
+    ],
+    [
+      'Ưu đãi Sim 5G - Điện thoại Xiaomi Redmi Note 14 5G 8GB/256GB',
+      'xiaomi:redmi-note-14-5g:256gb',
+    ],
+    [
+      'Điện thoại Xiaomi Redmi Note 14 (5G, 2 SIM) 8GB/256GB [Tặng SIM 5G]',
+      'xiaomi:redmi-note-14-5g:256gb',
+    ],
+  ];
+
+  for (const [title, expectedKey] of fiveGSpecCases) {
+    assert.equal(hasOwnProduct5gToken(title), true, `hasOwnProduct5gToken(${title})`);
+    const normalized = normalize(title);
+    assert.equal(normalized.model_key, expectedKey, title);
+    assert.equal(normalized.has_5g, true, `has_5g(${title})`);
+  }
+
+  for (const fourGPromoTitle of [
+    '[Tặng SIM 5G] Điện thoại Xiaomi Redmi Note 14 8GB/256GB',
+    '(Tặng SIM 5G) Điện thoại Xiaomi Redmi Note 14 8GB/256GB',
+    'Điện thoại Xiaomi Redmi Note 14 8GB/256GB [Tặng SIM 5G]',
+    'Điện thoại Xiaomi Redmi Note 14 8GB/256GB (Tặng SIM 5G)',
+    'Tặng Sim 5G - Điện thoại Xiaomi Redmi Note 14 8GB/256GB',
+    'Kèm SIM 5G - Điện thoại Xiaomi Redmi Note 14 8GB/256GB',
+    'Ưu đãi Sim 5G - Điện thoại Xiaomi Redmi Note 14 8GB/256GB',
+    'Tặng Sim 5G 120GB/tháng - Điện thoại Xiaomi Redmi Note 14 8GB/256GB',
+    'Điện thoại Xiaomi Redmi Note 14 8GB/256GB (SIM 5G Data)',
+    'Điện thoại Xiaomi Redmi Note 14 8GB/256GB [Sim 5G]',
+    'Điện thoại Xiaomi Redmi Note 14 (2 SIM) 8GB/256GB',
+    'Điện thoại Xiaomi Redmi Note 14 (4G, 2 SIM) 8GB/256GB',
+  ]) {
+    assert.equal(
+      hasOwnProduct5gToken(fourGPromoTitle),
+      false,
+      `hasOwnProduct5gToken(${fourGPromoTitle})`
+    );
+    const normalized = normalize(fourGPromoTitle);
+    assert.equal(normalized.model_key, 'xiaomi:redmi-note-14:256gb', fourGPromoTitle);
+    assert.equal(normalized.has_5g, null, `has_5g(${fourGPromoTitle})`);
+  }
+
+  assert.notEqual(
+    detectFuzzyIdentityConflict(
+      { title: 'Điện thoại Xiaomi Redmi Note 14 (5G, 2 SIM) 8GB/256GB' },
+      { name: 'Xiaomi Redmi Note 14', key: 'xiaomi:redmi-note-14:256gb' }
+    ),
+    null
+  );
 });
