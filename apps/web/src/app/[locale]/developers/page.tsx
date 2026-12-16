@@ -9,6 +9,7 @@ import {
 import { normalizeRateLocale } from '@/lib/rate-i18n';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { IntentLink } from '@/components/elementary/IntentLink';
+import ScrollReadingProgress from '@/components/elementary/ScrollReadingProgress';
 import PageShell from '../components/page-shell';
 import LazyApiPlaygroundClient from '@/components/developers/LazyApiPlaygroundClient';
 import { Badge } from '@/components/ui/badge';
@@ -447,6 +448,7 @@ export default async function DevelopersPage({
         locale={locale}
         populatedCategorySlugs={populatedCategorySlugs}
       >
+        <ScrollReadingProgress />
         <JsonLd
           data={developersWebApiJsonLd({
             locale: lang,

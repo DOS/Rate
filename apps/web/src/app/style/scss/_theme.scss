@@ -14,6 +14,7 @@
   --rate-bg-elevated: #181d29;
   --rate-border-subtle: rgba(255, 255, 255, 0.08);
   --rate-border-strong: rgba(255, 255, 255, 0.16);
+  --rate-card-hairline: color-mix(in oklab, #f8fafc 14%, transparent);
   --rate-input-border: #6b7586;
   --rate-fg-primary: #f8fafc;
   --rate-fg-secondary: #a3b0c2;
@@ -166,6 +167,7 @@
   --rate-bg-elevated: #f1f5f9;
   --rate-border-subtle: #e2e8f0;
   --rate-border-strong: #cbd5e1;
+  --rate-card-hairline: color-mix(in oklab, #ffffff 82%, #e2e8f0);
   --rate-input-border: #868e9c;
   --rate-fg-primary: #0f172a;
   --rate-fg-secondary: #475569;

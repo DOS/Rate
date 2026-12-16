@@ -66,6 +66,8 @@ import {
   sanitizeCurrencyPriceValue,
   toFormatLocale,
 } from '@/lib/locale-format';
+import { cn } from '@/lib/utils';
+import scrollStyles from '@/components/elementary/scroll-affordance.module.css';
 
 interface PriceHistorySectionProps {
   productName: string;
@@ -1786,7 +1788,7 @@ export default function PriceHistorySection({
           {/* Scrolls sideways on phones; focusable so keyboard users can scroll it
               (WCAG 2.1.1, axe scrollable-region-focusable). */}
           <div
-            className="overflow-x-auto"
+            className={cn(scrollStyles.scrollFadeX, 'overflow-x-auto')}
             // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a scrollable region must be focusable
             tabIndex={0}
             role="region"
@@ -2053,7 +2055,10 @@ export default function PriceHistorySection({
           </summary>
 
           <div
-            className="overflow-x-auto border-t-[1px] border-solid border-border-subtle"
+            className={cn(
+              scrollStyles.scrollFadeX,
+              'overflow-x-auto border-t-[1px] border-solid border-border-subtle'
+            )}
             // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a scrollable region must be focusable
             tabIndex={0}
             role="region"

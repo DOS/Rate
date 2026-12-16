@@ -43,6 +43,8 @@ import type {
   MerchantDirectoryExplorerPage,
 } from '@/components/merchants/MerchantDirectoryExplorer';
 import styles from '@/components/merchants/MerchantDirectoryExplorer.module.css';
+import scrollStyles from '@/components/elementary/scroll-affordance.module.css';
+import { cn } from '@/lib/utils';
 import {
   DEFAULT_MERCHANT_DIRECTORY_FILTERS,
   MERCHANT_INITIAL_SSR_SIZE,
@@ -561,7 +563,11 @@ export default async function MerchantsDirectoryPage({
                   {/* Real Marketplaces Only + Compact Trust Filters */}
                   <div className="mt-[12px] border-t-[1px] border-solid border-border-subtle pt-[12px]">
                     <div
-                      className="flex w-full flex-nowrap items-center gap-[8px] overflow-x-auto pb-[6px] [scrollbar-width:thin]"
+                      className={cn(
+                        scrollStyles.scrollFadeX,
+                        scrollStyles.scrollFadeRail,
+                        'flex w-full flex-nowrap items-center gap-[8px] overflow-x-auto pb-[6px] [scrollbar-width:thin]'
+                      )}
                       role="group"
                       aria-label={t('platformFilterAria')}
                       data-merchant-control="platform-group"

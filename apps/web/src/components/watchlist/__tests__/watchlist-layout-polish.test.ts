@@ -264,7 +264,7 @@ test('WatchlistComboOptimizer renders consistent disabled share variant, flex in
   // Quick-pick rail is 1-row horizontally scrollable with nowrap chips
   assert.match(
     disabledHtml,
-    /class="flex flex-nowrap gap-\[8px\] overflow-x-auto pb-\[4px\]"/
+    /class="[^"]*\bflex flex-nowrap gap-\[8px\] overflow-x-auto pb-\[4px\]"/
   );
   assert.match(
     disabledHtml,

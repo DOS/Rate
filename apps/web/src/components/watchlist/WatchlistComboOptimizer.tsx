@@ -22,6 +22,7 @@ import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { cn } from '@/lib/utils';
+import scrollStyles from '@/components/elementary/scroll-affordance.module.css';
 import {
   OG_COMBO_SHIPPING_PRESETS,
   SHARE_IMAGE,
@@ -1734,7 +1735,11 @@ export default function WatchlistComboOptimizer({
               {t('comboQuickPickLabel')}
             </div>
             <div
-              className="flex flex-nowrap gap-[8px] overflow-x-auto pb-[4px]"
+              className={cn(
+                scrollStyles.scrollFadeX,
+                scrollStyles.scrollFadeRail,
+                'flex flex-nowrap gap-[8px] overflow-x-auto pb-[4px]'
+              )}
               role="group"
               aria-label={t('comboQuickPickLabel')}
             >

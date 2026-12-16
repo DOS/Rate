@@ -11,6 +11,7 @@ import { normalizeRateLocale } from '@/lib/rate-i18n';
 import JsonLd from '@/components/seo/JsonLd';
 import { getTranslations, setRequestLocale } from 'next-intl/server';
 import { IntentLink } from '@/components/elementary/IntentLink';
+import ScrollReadingProgress from '@/components/elementary/ScrollReadingProgress';
 import PageShell from '../components/page-shell';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -95,6 +96,7 @@ export default async function FaqPage({
 
   return (
     <PageShell locale={locale}>
+      <ScrollReadingProgress />
       <JsonLd data={faqStructuredData} />
       <section className="hero-banner rate-surface-dark rate-ink-on-dark border-b-[1px] border-solid border-border-subtle py-[48px]! text-fg-primary sm:py-[60px]!">
         <div className="mx-auto w-full max-w-[1320px] px-[12px] text-center sm:px-[16px]">
