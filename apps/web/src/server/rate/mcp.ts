@@ -8,6 +8,7 @@ import {
   extractMcpPayloadFreshness,
   normalizeMcpMethodTag,
   normalizeMcpToolTag,
+  parseValidIsoTimestampMs,
   recordMcpCallMetric,
   resolveNewestFreshnessIso,
   type McpMethodTag,
@@ -58,6 +59,12 @@ import {
 } from '@/lib/rate-api';
 import { EMPTY_RADAR_SIGNAL, radarExportFields } from '@/lib/deal-radar';
 import { sanitizeMerchantLogoUrl } from '@/lib/merchant-logo';
+import {
+  buildAlphanumericSearchVariants,
+  extractMillimeterCaseSizeFallback,
+  filterOffersForMillimeterFallback,
+} from '@/lib/alphanumeric-search';
+import { rankModelCandidates } from '@/lib/model-match';
 import { getCategoryFilterSchema } from '@/lib/category-filters';
 import {
   compareTarget,
@@ -4733,12 +4740,8 @@ function buildSafeMerchantCitationUrl(
 }
 
 function resolveValidIsoTimestamp(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 64) return null;
-  const ms = Date.parse(trimmed);
-  if (!Number.isFinite(ms) || ms <= 0) return null;
-  return new Date(ms).toISOString();
+  const ms = parseValidIsoTimestampMs(raw);
+  return ms !== null ? new Date(ms).toISOString() : null;
 }
 
 function resolveProductObservedAt(
@@ -4755,6 +4758,70 @@ function resolveProductObservedAt(
     return { observedAt: fromProduct, freshnessSource: 'product_updated_at' };
   }
   return { observedAt: fallbackIso, freshnessSource: 'cache_snapshot' };
+}
+
+function resolveOfferVerificationObservedAt(
+  rawOffer: unknown,
+  historyPointIso?: string | null
+): string | null {
+  const record = isPlainRecord(rawOffer) ? rawOffer : null;
+  const newest = resolveNewestFreshnessIso([
+    historyPointIso,
+    record ? safeGetOwn(record, 'price_observed_at') : undefined,
+    record ? safeGetOwn(record, 'observed_at') : undefined,
+    record ? safeGetOwn(record, 'last_crawled_at') : undefined,
+    record ? safeGetOwn(record, 'updated_at') : undefined,
+  ]);
+  return newest !== DATA_FRESHNESS_UNKNOWN ? newest : null;
+}
+
+function collectLatestOfferHistoryTimestamps(
+  historyPointsInput: unknown,
+  plausibleOfferIdSet?: ReadonlySet<string>
+): {
+  byOfferId: Map<string, string>;
+  latestPlausiblePriceIso: string | null;
+} {
+  const byOfferId = new Map<string, string>();
+  let latestPlausiblePriceIso: string | null = null;
+  const historyPoints = denseArrayElements<unknown>(historyPointsInput);
+  for (let i = 0; i < historyPoints.length; i += 1) {
+    const pt = historyPoints[i];
+    if (!isPlainRecord(pt)) continue;
+    // Ignore synthetic live_listing fallback points (`id < 0`) so unrecorded offers
+    // never overwrite real crawl timestamps with `new Date()`.
+    const ptSource = safeGetOwn(pt, 'source');
+    const ptId = safeGetOwn(pt, 'id');
+    if (ptSource === 'live_listing' || (typeof ptId === 'number' && ptId < 0)) {
+      continue;
+    }
+    const iso = resolveValidIsoTimestamp(safeGetOwn(pt, 'recorded_at'));
+    if (!iso) continue;
+    const rawPtOfferId = safeStringOrEmpty(safeGetOwn(pt, 'product_id'));
+    const normPtOfferId = normalizeOfferId(rawPtOfferId);
+    if (rawPtOfferId) {
+      const existing = byOfferId.get(rawPtOfferId);
+      if (!existing || iso > existing) {
+        byOfferId.set(rawPtOfferId, iso);
+      }
+    }
+    if (normPtOfferId && normPtOfferId !== rawPtOfferId) {
+      const existingNorm = byOfferId.get(normPtOfferId);
+      if (!existingNorm || iso > existingNorm) {
+        byOfferId.set(normPtOfferId, iso);
+      }
+    }
+    if (
+      plausibleOfferIdSet &&
+      ((rawPtOfferId && plausibleOfferIdSet.has(rawPtOfferId)) ||
+        (normPtOfferId && plausibleOfferIdSet.has(normPtOfferId)))
+    ) {
+      if (!latestPlausiblePriceIso || iso > latestPlausiblePriceIso) {
+        latestPlausiblePriceIso = iso;
+      }
+    }
+  }
+  return { byOfferId, latestPlausiblePriceIso };
 }
 
 function computeMedianPrice(
@@ -4808,7 +4875,21 @@ function getPlausibleInStockMerchantOffers(offers: readonly MerchantOffer[]): {
   for (let i = 0; i < safeAll.length; i += 1) {
     const o = safeAll[i]!;
     try {
-      if (!isOfferCurrent(o)) continue;
+      const effectiveObservedAt =
+        resolveOfferVerificationObservedAt(o, null) ??
+        safeStringOrNull(safeGetOwn(o, 'observed_at'));
+      if (
+        !isOfferCurrent({
+          availability: safeGetOwn(
+            o,
+            'availability'
+          ) as MerchantOffer['availability'],
+          platform: safeStringOrNull(safeGetOwn(o, 'platform')),
+          observed_at: effectiveObservedAt,
+        })
+      ) {
+        continue;
+      }
       const price = parseFiniteDecimalInput(safeGetOwn(o, 'price_current'));
       if (Number.isFinite(price) && price > 0 && price <= MAX_VALID_VND_PRICE) {
         inStockOffers.push(o);
@@ -4963,6 +5044,7 @@ async function executeSearchVerifiedCatalog(
       max_limit: MAX_MCP_RESULT_ITEMS,
       canonical_citation_url: categoryUrl,
       observed_at: snapshotAt,
+      freshness_source: 'cache_snapshot',
       items: [],
     });
   }
@@ -4977,35 +5059,142 @@ async function executeSearchVerifiedCatalog(
     ? Math.min(MAX_SEARCH_PRICE_FILTER_CANDIDATES, Math.max(limit * 3, 24))
     : limit;
 
-  const products = await readers.getCachedMasterProducts({
-    categorySlug: rawArgs.category,
-    brands: rawArgs.brand ? [rawArgs.brand] : undefined,
-    ...(resolvedItemIds !== undefined ? { itemIds: resolvedItemIds } : {}),
-    search: rawArgs.query,
-    minPrice: rawArgs.minPriceVnd,
-    maxPrice: rawArgs.maxPriceVnd,
-    sort: rawArgs.sort,
-    limit: candidateLimit,
-  });
+  const queryMasterProducts = (
+    searchOverride: string | undefined,
+    limitOverride = candidateLimit
+  ) =>
+    readers.getCachedMasterProducts({
+      categorySlug: rawArgs.category,
+      brands: rawArgs.brand ? [rawArgs.brand] : undefined,
+      ...(resolvedItemIds !== undefined ? { itemIds: resolvedItemIds } : {}),
+      search: searchOverride,
+      minPrice: rawArgs.minPriceVnd,
+      maxPrice: rawArgs.maxPriceVnd,
+      sort: rawArgs.sort,
+      limit: limitOverride,
+    });
 
-  const boundedCandidates = denseArrayElements<unknown>(
+  const products = await queryMasterProducts(rawArgs.query);
+
+  let boundedCandidates = denseArrayElements<unknown>(
     products,
     candidateLimit
   ).filter((p): p is MasterProduct => isPlainRecord(p));
-  const offersList = await Promise.all(
-    boundedCandidates.map(async (p) => {
-      const pid = safeStringOrEmpty(safeGetOwn(p, 'id'));
-      if (!pid) return [] as MerchantOffer[];
-      try {
-        const res = await readers.getCachedMasterProductOffers(pid);
-        return denseArrayElements<unknown>(res).filter(
-          (o): o is MerchantOffer => isPlainRecord(o)
-        );
-      } catch {
-        return [] as MerchantOffer[];
+
+  const rawQueryText =
+    typeof rawArgs.query === 'string' ? rawArgs.query.trim() : '';
+
+  if (
+    boundedCandidates.length === 0 &&
+    rawQueryText.length > 0 &&
+    readers.getCachedMasterProducts !==
+      DEFAULT_MCP_READERS.getCachedMasterProducts
+  ) {
+    const variants = buildAlphanumericSearchVariants(rawQueryText);
+    for (let i = 1; i < variants.length; i += 1) {
+      const altProducts = await queryMasterProducts(variants[i]);
+      const altCandidates = denseArrayElements<unknown>(
+        altProducts,
+        candidateLimit
+      ).filter((p): p is MasterProduct => isPlainRecord(p));
+      if (altCandidates.length > 0) {
+        boundedCandidates =
+          rawArgs.sort === 'default' && altCandidates.length > 1
+            ? rankModelCandidates(rawQueryText, altCandidates).slice(
+                0,
+                candidateLimit
+              )
+            : altCandidates;
+        break;
       }
-    })
-  );
+    }
+  }
+
+  const loadOffersForCandidates = (candidates: readonly MasterProduct[]) =>
+    Promise.all(
+      candidates.map(async (p) => {
+        const pid = safeStringOrEmpty(safeGetOwn(p, 'id'));
+        if (!pid) return [] as MerchantOffer[];
+        try {
+          const res = await readers.getCachedMasterProductOffers(pid);
+          return denseArrayElements<unknown>(res).filter(
+            (o): o is MerchantOffer => isPlainRecord(o)
+          );
+        } catch {
+          return [] as MerchantOffer[];
+        }
+      })
+    );
+
+  let preloadedOffersList: MerchantOffer[][] | null = null;
+  if (boundedCandidates.length === 0 && rawQueryText.length > 0) {
+    const mmFallback = extractMillimeterCaseSizeFallback(rawQueryText);
+    if (mmFallback) {
+      const mmFetchLimit = Math.min(
+        MAX_SEARCH_PRICE_FILTER_CANDIDATES,
+        Math.max(candidateLimit, 10)
+      );
+      const baseVariants =
+        readers.getCachedMasterProducts !==
+        DEFAULT_MCP_READERS.getCachedMasterProducts
+          ? buildAlphanumericSearchVariants(mmFallback.baseQuery)
+          : [mmFallback.baseQuery];
+      let baseCandidates: MasterProduct[] = [];
+      for (let i = 0; i < baseVariants.length; i += 1) {
+        const altProducts = await queryMasterProducts(
+          baseVariants[i],
+          mmFetchLimit
+        );
+        const found = denseArrayElements<unknown>(
+          altProducts,
+          mmFetchLimit
+        ).filter((p): p is MasterProduct => isPlainRecord(p));
+        if (found.length > 0) {
+          baseCandidates =
+            rawArgs.sort === 'default' && found.length > 1
+              ? rankModelCandidates(mmFallback.baseQuery, found)
+              : found;
+          break;
+        }
+      }
+      if (baseCandidates.length > 0) {
+        const candidateOffers = await loadOffersForCandidates(baseCandidates);
+        const verifiedPairs: Array<{
+          product: MasterProduct;
+          offers: MerchantOffer[];
+        }> = [];
+        for (
+          let i = 0;
+          i < baseCandidates.length && verifiedPairs.length < candidateLimit;
+          i += 1
+        ) {
+          const candidate = baseCandidates[i]!;
+          const offers = candidateOffers[i] ?? [];
+          const { plausibleInStockOffers } =
+            getPlausibleInStockMerchantOffers(offers);
+          const mmFilter = filterOffersForMillimeterFallback({
+            fullQuery: rawQueryText,
+            baseQuery: mmFallback.baseQuery,
+            requiredMmSizes: mmFallback.requiredMmSizes,
+            product: candidate,
+            offers,
+            plausibleOffers: plausibleInStockOffers,
+          });
+          if (mmFilter.matches) {
+            verifiedPairs.push({
+              product: candidate,
+              offers: mmFilter.scopedOffers,
+            });
+          }
+        }
+        boundedCandidates = verifiedPairs.map((pair) => pair.product);
+        preloadedOffersList = verifiedPairs.map((pair) => pair.offers);
+      }
+    }
+  }
+
+  const offersList =
+    preloadedOffersList ?? (await loadOffersForCandidates(boundedCandidates));
 
   const computedItems = boundedCandidates
     .map((stored, idx) => {
@@ -5048,6 +5237,24 @@ async function executeSearchVerifiedCatalog(
           scoped,
           snapshotAt
         );
+        let newestItemOfferIso: string | null = null;
+        for (let i = 0; i < plausibleInStockOffers.length; i += 1) {
+          const crawlIso = resolveOfferVerificationObservedAt(
+            plausibleInStockOffers[i],
+            null
+          );
+          if (
+            crawlIso &&
+            (!newestItemOfferIso || crawlIso > newestItemOfferIso)
+          ) {
+            newestItemOfferIso = crawlIso;
+          }
+        }
+        const itemPriceObservedAt =
+          newestItemOfferIso ??
+          (freshnessSource === 'product_updated_at' ? observedAt : null);
+        const itemFreshnessSource =
+          newestItemOfferIso !== null ? 'offer_verification' : freshnessSource;
 
         return {
           slug: sanitizeMcpPublicText(safeGetOwn(scoped, 'slug'), 120),
@@ -5078,8 +5285,8 @@ async function executeSearchVerifiedCatalog(
           ),
           canonical_citation_url: buildCanonicalRateUrl(href),
           observed_at: observedAt,
-          price_observed_at: observedAt,
-          freshness_source: freshnessSource,
+          price_observed_at: itemPriceObservedAt,
+          freshness_source: itemFreshnessSource,
         };
       } catch {
         return null;
@@ -5136,6 +5343,7 @@ async function executeSearchVerifiedCatalog(
     max_limit: MAX_MCP_RESULT_ITEMS,
     canonical_citation_url: categoryUrl,
     observed_at: snapshotAt,
+    freshness_source: 'cache_snapshot',
     items,
   });
 }
@@ -5214,50 +5422,49 @@ async function executeGetStoreOffersAndPriceTruth(
     }
   }
 
-  const latestPointIsoByOfferId = new Map<string, string>();
-  let latestGlobalPriceIso: string | null = null;
-  const historyPoints = denseArrayElements<unknown>(
-    safeGetOwn(priceHistory, 'points')
+  const {
+    byOfferId: latestPointIsoByOfferId,
+    latestPlausiblePriceIso: latestGlobalPriceIso,
+  } = collectLatestOfferHistoryTimestamps(
+    safeGetOwn(priceHistory, 'points'),
+    plausibleOfferIdSet
   );
-  for (let i = 0; i < historyPoints.length; i += 1) {
-    const pt = historyPoints[i];
-    if (!isPlainRecord(pt)) continue;
-    // Ignore synthetic live_listing fallback points (`id < 0`) so unrecorded offers
-    // never overwrite real crawl timestamps with `new Date()`.
-    const ptSource = safeGetOwn(pt, 'source');
-    const ptId = safeGetOwn(pt, 'id');
-    if (ptSource === 'live_listing' || (typeof ptId === 'number' && ptId < 0)) {
-      continue;
-    }
-    const iso = resolveValidIsoTimestamp(safeGetOwn(pt, 'recorded_at'));
-    if (!iso) continue;
-    const rawPtOfferId = safeStringOrEmpty(safeGetOwn(pt, 'product_id'));
-    const normPtOfferId = normalizeOfferId(rawPtOfferId);
-    if (rawPtOfferId) {
-      const existing = latestPointIsoByOfferId.get(rawPtOfferId);
-      if (!existing || iso > existing) {
-        latestPointIsoByOfferId.set(rawPtOfferId, iso);
-      }
-    }
-    if (normPtOfferId && normPtOfferId !== rawPtOfferId) {
-      const existingNorm = latestPointIsoByOfferId.get(normPtOfferId);
-      if (!existingNorm || iso > existingNorm) {
-        latestPointIsoByOfferId.set(normPtOfferId, iso);
-      }
-    }
+
+  let latestGlobalOfferCrawlIso: string | null = null;
+  for (let i = 0; i < plausibleInStockOffers.length; i += 1) {
+    const crawlIso = resolveOfferVerificationObservedAt(
+      plausibleInStockOffers[i],
+      null
+    );
     if (
-      (rawPtOfferId && plausibleOfferIdSet.has(rawPtOfferId)) ||
-      (normPtOfferId && plausibleOfferIdSet.has(normPtOfferId))
+      crawlIso &&
+      (!latestGlobalOfferCrawlIso || crawlIso > latestGlobalOfferCrawlIso)
     ) {
-      if (!latestGlobalPriceIso || iso > latestGlobalPriceIso) {
-        latestGlobalPriceIso = iso;
-      }
+      latestGlobalOfferCrawlIso = crawlIso;
     }
   }
+  const newestPlausibleOfferRaw = resolveNewestFreshnessIso([
+    latestGlobalPriceIso,
+    latestGlobalOfferCrawlIso,
+  ]);
+  const newestPlausibleOfferIso =
+    newestPlausibleOfferRaw !== DATA_FRESHNESS_UNKNOWN
+      ? newestPlausibleOfferRaw
+      : null;
 
   const { observedAt: productObservedAt, freshnessSource } =
     resolveProductObservedAt(product, snapshotAt);
-  const productPriceObservedAt = latestGlobalPriceIso ?? productObservedAt;
+  const productPriceObservedAt =
+    newestPlausibleOfferIso ??
+    (freshnessSource === 'product_updated_at' ? productObservedAt : null);
+  const effectiveFreshnessSource =
+    newestPlausibleOfferIso !== null
+      ? latestGlobalOfferCrawlIso &&
+        (!latestGlobalPriceIso ||
+          latestGlobalOfferCrawlIso > latestGlobalPriceIso)
+        ? 'offer_verification'
+        : 'price_history'
+      : freshnessSource;
 
   const productCurrency = resolveListingPriceCurrency({
     categorySlug: category,
@@ -5345,10 +5552,14 @@ async function executeGetStoreOffersAndPriceTruth(
     const offerAnalysis = isPlainRecord(rawOfferAnalysis)
       ? rawOfferAnalysis
       : null;
-    const offerObservedAt =
+    const offerHistoryIso =
       latestPointIsoByOfferId.get(pubOfferId) ??
       (normOfferId ? latestPointIsoByOfferId.get(normOfferId) : undefined) ??
-      productPriceObservedAt;
+      null;
+    const offerObservedAt = resolveOfferVerificationObservedAt(
+      rawOffer,
+      offerHistoryIso
+    );
     const platformSlug = sanitizeMcpPublicText(
       safeStringOrEmpty(safeGetOwn(pubMerchant, 'platform')) ||
         safeStringOrEmpty(safeGetOwn(publicOffer, 'platform')) ||
@@ -5406,7 +5617,7 @@ async function executeGetStoreOffersAndPriceTruth(
     canonical_citation_url: productCitationUrl,
     observed_at: productObservedAt,
     price_observed_at: productPriceObservedAt,
-    freshness_source: latestGlobalPriceIso ? 'price_history' : freshnessSource,
+    freshness_source: effectiveFreshnessSource,
     product: {
       slug: sanitizeMcpPublicText(safeGetOwn(product, 'slug'), 120),
       name: sanitizeMcpPublicText(safeGetOwn(product, 'name'), 240),
@@ -5754,6 +5965,24 @@ async function executeCompareDevicesByUseCase(
       scoped,
       snapshotAt
     );
+    let newestDeviceOfferIso: string | null = null;
+    for (let i = 0; i < plausibleInStockOffers.length; i += 1) {
+      const crawlIso = resolveOfferVerificationObservedAt(
+        plausibleInStockOffers[i],
+        null
+      );
+      if (
+        crawlIso &&
+        (!newestDeviceOfferIso || crawlIso > newestDeviceOfferIso)
+      ) {
+        newestDeviceOfferIso = crawlIso;
+      }
+    }
+    const devicePriceObservedAt =
+      newestDeviceOfferIso ??
+      (freshnessSource === 'product_updated_at' ? observedAt : null);
+    const deviceFreshnessSource =
+      newestDeviceOfferIso !== null ? 'offer_verification' : freshnessSource;
 
     return {
       slug: sanitizeMcpPublicText(scoped.slug, 120),
@@ -5789,8 +6018,8 @@ async function executeCompareDevicesByUseCase(
       ),
       canonical_citation_url: buildCanonicalRateUrl(href),
       observed_at: observedAt,
-      price_observed_at: observedAt,
-      freshness_source: freshnessSource,
+      price_observed_at: devicePriceObservedAt,
+      freshness_source: deviceFreshnessSource,
     };
   });
 
@@ -5829,6 +6058,7 @@ async function executeCompareDevicesByUseCase(
     not_found_slugs: notFoundSlugs,
     canonical_citation_url: compareCitationUrl,
     observed_at: snapshotAt,
+    freshness_source: 'cache_snapshot',
     devices,
   });
 }
@@ -5956,10 +6186,8 @@ async function executeAuditListingUrl(
         inspectCitationUrl
       );
 
-  const { observedAt: productObservedAt } = resolveProductObservedAt(
-    masterProduct,
-    snapshotAt
-  );
+  const { observedAt: productObservedAt, freshnessSource } =
+    resolveProductObservedAt(masterProduct, snapshotAt);
 
   const matchedOfferPublic = inspection.matchedOffer
     ? withPublicOfferReviewRisk(inspection.matchedOffer)
@@ -5989,6 +6217,43 @@ async function executeAuditListingUrl(
         )
       : null;
 
+  const { byOfferId: latestAuditPointIsoByOfferId } =
+    collectLatestOfferHistoryTimestamps(
+      safeGetOwn(inspection.priceHistory, 'points')
+    );
+
+  const matchedOfferId = matchedOfferPublic
+    ? safeStringOrEmpty(matchedOfferPublic.id)
+    : '';
+  const matchedOfferNormId = normalizeOfferId(matchedOfferId);
+  const matchedOfferHistoryIso =
+    (matchedOfferId
+      ? latestAuditPointIsoByOfferId.get(matchedOfferId)
+      : undefined) ??
+    (matchedOfferNormId
+      ? latestAuditPointIsoByOfferId.get(matchedOfferNormId)
+      : undefined) ??
+    null;
+  const matchedOfferRawObservedAt = matchedOfferPublic
+    ? resolveOfferVerificationObservedAt(
+        matchedOfferPublic,
+        matchedOfferHistoryIso
+      )
+    : null;
+  const matchedOfferIsCurrent =
+    matchedOfferPublic !== null &&
+    matchedOfferPriceCurrent !== null &&
+    isOfferCurrent({
+      availability: matchedOfferPublic.availability,
+      platform: matchedOfferPublic.platform,
+      observed_at:
+        matchedOfferRawObservedAt ??
+        safeStringOrNull(safeGetOwn(matchedOfferPublic, 'observed_at')),
+    });
+  const matchedOfferObservedAt = matchedOfferIsCurrent
+    ? matchedOfferRawObservedAt
+    : null;
+
   const topCompetingOffers = [...plausibleInStockOffers]
     .sort(
       (a, b) =>
@@ -6000,6 +6265,16 @@ async function executeAuditListingUrl(
       const pub = withPublicOfferReviewRisk(offer);
       const offerCurrency = normalizePriceCurrency(
         pub.currency ?? auditCurrency
+      );
+      const pubId = safeStringOrEmpty(pub.id);
+      const pubNormId = normalizeOfferId(pubId);
+      const offerHistoryIso =
+        (pubId ? latestAuditPointIsoByOfferId.get(pubId) : undefined) ??
+        (pubNormId ? latestAuditPointIsoByOfferId.get(pubNormId) : undefined) ??
+        null;
+      const offerObservedAt = resolveOfferVerificationObservedAt(
+        pub,
+        offerHistoryIso
       );
       return {
         id: sanitizeMcpPublicText(pub.id, 128),
@@ -6020,15 +6295,16 @@ async function executeAuditListingUrl(
         review_risk_score: pub.merchant?.review_risk_score ?? null,
         offer_url: sanitizeExternalOfferUrl(pub.url),
         canonical_citation_url: primaryCitationUrl,
-        observed_at: productObservedAt,
-        price_observed_at: productObservedAt,
+        observed_at: offerObservedAt,
+        price_observed_at: offerObservedAt,
       };
     });
 
   const suggestions = safeSuggestions.slice(0, 5).map((s) => {
     const cat = getMasterProductCategorySlug(s);
     const scoped = applyCategorySpecTemplate(cat, s);
-    const { observedAt } = resolveProductObservedAt(scoped, snapshotAt);
+    const { observedAt, freshnessSource: suggestionFreshnessSource } =
+      resolveProductObservedAt(scoped, snapshotAt);
     return {
       slug: sanitizeMcpPublicText(scoped.slug, 120),
       name: sanitizeMcpPublicText(scoped.name, 240),
@@ -6039,8 +6315,21 @@ async function executeAuditListingUrl(
         getMasterProductHref(scoped)
       ),
       observed_at: observedAt,
+      freshness_source: suggestionFreshnessSource,
     };
   });
+
+  const newestAuditOfferRaw = resolveNewestFreshnessIso([
+    matchedOfferObservedAt,
+    ...topCompetingOffers.map((offer) => offer.price_observed_at),
+  ]);
+  const newestAuditOfferIso =
+    newestAuditOfferRaw !== DATA_FRESHNESS_UNKNOWN ? newestAuditOfferRaw : null;
+  const auditPriceObservedAt =
+    newestAuditOfferIso ??
+    (freshnessSource === 'product_updated_at' ? productObservedAt : null);
+  const auditFreshnessSource =
+    newestAuditOfferIso !== null ? 'offer_verification' : freshnessSource;
 
   return buildToolCallResult({
     ok: true,
@@ -6051,7 +6340,8 @@ async function executeAuditListingUrl(
     canonical_citation_url: primaryCitationUrl,
     inspect_citation_url: inspectCitationUrl,
     observed_at: productObservedAt,
-    price_observed_at: productObservedAt,
+    price_observed_at: auditPriceObservedAt,
+    freshness_source: auditFreshnessSource,
     gatekeeper: {
       is_accessory_or_part: gatekeeper.isAccessory,
       reason: gatekeeper.reason ?? null,
@@ -6076,6 +6366,7 @@ async function executeAuditListingUrl(
             getMasterProductHref(masterProduct)
           ),
           observed_at: productObservedAt,
+          freshness_source: freshnessSource,
         }
       : null,
     matched_offer: matchedOfferPublic
@@ -6092,8 +6383,8 @@ async function executeAuditListingUrl(
           availability: matchedOfferPublic.availability ?? null,
           is_unavailable: isOfferUnavailable(matchedOfferPublic),
           canonical_citation_url: primaryCitationUrl,
-          price_observed_at: productObservedAt,
-          observed_at: productObservedAt,
+          price_observed_at: matchedOfferObservedAt,
+          observed_at: matchedOfferObservedAt,
         }
       : null,
     merchant_risk_summary: merchantProfilePublic
@@ -6113,6 +6404,7 @@ async function executeAuditListingUrl(
             inspectCitationUrl
           ),
           observed_at: snapshotAt,
+          freshness_source: 'cache_snapshot',
         }
       : matchedOfferPublic?.merchant
         ? {
@@ -6133,6 +6425,7 @@ async function executeAuditListingUrl(
               inspectCitationUrl
             ),
             observed_at: snapshotAt,
+            freshness_source: 'cache_snapshot',
           }
         : null,
     excluded_unavailable_offer_count: excludedUnavailableCount,
@@ -6603,7 +6896,8 @@ async function executeOptimizeComboCart(
       deal_radar: item.dealRadar,
       canonical_citation_url: itemCitation,
       observed_at: observedAt,
-      price_observed_at: observedAt,
+      price_observed_at:
+        freshnessSource === 'product_updated_at' ? observedAt : null,
       freshness_source: freshnessSource,
     };
   });
@@ -6611,6 +6905,11 @@ async function executeOptimizeComboCart(
   const displayNameBySlug = new Map(
     safeDataItems.map((item) => [item.requestedSlug, item.display_name])
   );
+  const newestComboPriceRaw = resolveNewestFreshnessIso(
+    items.map((item) => item.price_observed_at)
+  );
+  const comboPriceObservedAt =
+    newestComboPriceRaw !== DATA_FRESHNESS_UNKNOWN ? newestComboPriceRaw : null;
 
   return buildToolCallResult({
     ok: true,
@@ -6625,7 +6924,9 @@ async function executeOptimizeComboCart(
     },
     canonical_citation_url: canonicalCitationUrl,
     observed_at: snapshotAt,
-    price_observed_at: snapshotAt,
+    price_observed_at: comboPriceObservedAt,
+    freshness_source:
+      comboPriceObservedAt !== null ? 'product_updated_at' : 'cache_snapshot',
     items,
     missing_slugs: data.missingSlugs,
     uncovered_slugs: data.uncoveredSlugs,
@@ -6678,9 +6979,19 @@ async function executeOptimizeComboCart(
 function formatSelectedEffectiveOffer(
   candidate: SelectedOfferCandidate<MerchantOffer>,
   productCitationUrl: string,
-  observedAt: string
+  latestPointIsoByOfferId?: ReadonlyMap<string, string>
 ) {
   const publicOffer = withPublicOfferReviewRisk(candidate.offer);
+  const pubId = safeStringOrEmpty(publicOffer.id);
+  const pubNormId = normalizeOfferId(pubId);
+  const offerHistoryIso =
+    (pubId ? latestPointIsoByOfferId?.get(pubId) : undefined) ??
+    (pubNormId ? latestPointIsoByOfferId?.get(pubNormId) : undefined) ??
+    null;
+  const offerObservedAt = resolveOfferVerificationObservedAt(
+    publicOffer,
+    offerHistoryIso
+  );
   const platformSlug = sanitizeMcpPublicText(
     publicOffer.merchant?.platform || publicOffer.platform || 'shopee',
     32
@@ -6704,8 +7015,8 @@ function formatSelectedEffectiveOffer(
     },
     offer_url: sanitizeExternalOfferUrl(publicOffer.url),
     canonical_citation_url: `${productCitationUrl}#offers-table`,
-    observed_at: observedAt,
-    price_observed_at: observedAt,
+    observed_at: offerObservedAt,
+    price_observed_at: offerObservedAt,
   };
 }
 
@@ -6774,7 +7085,7 @@ async function executeCalculateEffectivePrice(
         is_reference_estimate: true,
         canonical_citation_url: CANONICAL_RATE_ORIGIN,
         observed_at: snapshotAt,
-        price_observed_at: snapshotAt,
+        price_observed_at: null,
       },
       true
     );
@@ -6787,6 +7098,17 @@ async function executeCalculateEffectivePrice(
   const publicOffers = denseArrayElements<unknown>(rawOffers)
     .filter((o): o is MerchantOffer => isPlainRecord(o))
     .map(withPublicOfferReviewRisk);
+  const rawPriceHistory = readers.getCachedMasterProductPriceHistory
+    ? await Promise.resolve(
+        readers.getCachedMasterProductPriceHistory(productId, publicOffers)
+      ).catch(() => null)
+    : null;
+  const { byOfferId: latestEffPointIsoByOfferId } =
+    collectLatestOfferHistoryTimestamps(
+      isPlainRecord(rawPriceHistory)
+        ? safeGetOwn(rawPriceHistory, 'points')
+        : undefined
+    );
   const { excludedUnavailableCount, excludedBaitCount } =
     getPlausibleInStockMerchantOffers(publicOffers);
   const { observedAt: productObservedAt, freshnessSource } =
@@ -6810,7 +7132,8 @@ async function executeCalculateEffectivePrice(
         is_reference_estimate: true,
         canonical_citation_url: productCitationUrl,
         observed_at: productObservedAt,
-        price_observed_at: productObservedAt,
+        price_observed_at:
+          freshnessSource === 'product_updated_at' ? productObservedAt : null,
       },
       true
     );
@@ -6841,14 +7164,42 @@ async function executeCalculateEffectivePrice(
         })
       : null;
 
+  const formattedBestPlausibleOffer = selection.bestPlausibleOffer
+    ? formatSelectedEffectiveOffer(
+        selection.bestPlausibleOffer,
+        productCitationUrl,
+        latestEffPointIsoByOfferId
+      )
+    : null;
+  const formattedBestOfficialVnaOffer = selection.bestOfficialVnaOffer
+    ? formatSelectedEffectiveOffer(
+        selection.bestOfficialVnaOffer,
+        productCitationUrl,
+        latestEffPointIsoByOfferId
+      )
+    : null;
+  const newestSelectedOfferRaw = resolveNewestFreshnessIso([
+    formattedBestPlausibleOffer?.price_observed_at,
+    formattedBestOfficialVnaOffer?.price_observed_at,
+  ]);
+  const newestSelectedOfferIso =
+    newestSelectedOfferRaw !== DATA_FRESHNESS_UNKNOWN
+      ? newestSelectedOfferRaw
+      : null;
+  const effectivePriceObservedAt =
+    newestSelectedOfferIso ??
+    (freshnessSource === 'product_updated_at' ? productObservedAt : null);
+  const effectiveFreshnessSource =
+    newestSelectedOfferIso !== null ? 'offer_verification' : freshnessSource;
+
   return buildToolCallResult({
     ok: true,
     tool: 'calculate_effective_price',
     is_reference_estimate: true,
     canonical_citation_url: productCitationUrl,
     observed_at: productObservedAt,
-    price_observed_at: productObservedAt,
-    freshness_source: freshnessSource,
+    price_observed_at: effectivePriceObservedAt,
+    freshness_source: effectiveFreshnessSource,
     product: {
       slug: sanitizeMcpPublicText(product.slug, 120),
       name: sanitizeMcpPublicText(product.name, 240),
@@ -6875,20 +7226,8 @@ async function executeCalculateEffectivePrice(
       : 'catalog_min_price_fallback',
     excluded_unavailable_offer_count: excludedUnavailableCount,
     excluded_bait_offer_count: excludedBaitCount,
-    best_plausible_offer: selection.bestPlausibleOffer
-      ? formatSelectedEffectiveOffer(
-          selection.bestPlausibleOffer,
-          productCitationUrl,
-          productObservedAt
-        )
-      : null,
-    best_official_vna_offer: selection.bestOfficialVnaOffer
-      ? formatSelectedEffectiveOffer(
-          selection.bestOfficialVnaOffer,
-          productCitationUrl,
-          productObservedAt
-        )
-      : null,
+    best_plausible_offer: formattedBestPlausibleOffer,
+    best_official_vna_offer: formattedBestOfficialVnaOffer,
     best_plausible_effective_price:
       formatEffectivePriceResult(bestPlausibleCalc),
     best_official_vna_effective_price: bestOfficialVnaCalc

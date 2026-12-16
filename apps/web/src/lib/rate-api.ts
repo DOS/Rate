@@ -24,6 +24,10 @@ import {
 } from '@/lib/locale-format';
 import { timeStep } from '@/lib/server-timing';
 import { trimOuterChars } from './string-trim';
+import {
+  buildAlphanumericSearchVariants,
+  matchesAlphanumericSearchQuery,
+} from '@/lib/alphanumeric-search';
 import { rankModelCandidates } from '@/lib/model-match';
 import {
   extractWriterReviewPoints,
@@ -569,6 +573,12 @@ export interface MerchantOffer {
    * (DOS/Rate#2531, `isOfferStale`).
    */
   observed_at?: string | null;
+  /** Optional explicit price-observation timestamp from `price_history` or upstream feed projections. */
+  price_observed_at?: string | null;
+  /** Optional raw `rate.products.last_crawled_at` timestamp when preserved alongside or without `observed_at`. */
+  last_crawled_at?: string | null;
+  /** Optional raw `rate.products.updated_at` row timestamp from direct row projections or test fixtures. */
+  updated_at?: string | null;
   merchant: {
     id: string;
     name: string;
@@ -949,11 +959,15 @@ export async function getMasterProducts(
     // The slug map is read alongside the RPC, not after it: one round trip
     // less on a cold instance (DOS/Rate#1353). It never rejects.
     const categorySlugMapRead = timeStep('slug-map', getCategorySlugMap);
-    const { data: rpcRows, error: rpcErr } = await timeStep('search-rpc', () =>
+    const runSearchRpc = (
+      searchTerm: string | undefined,
+      limitArg = boundedLimit,
+      offsetArg = boundedOffset
+    ) =>
       supabase.rpc('search_master_products', {
         p_category_id: resolvedCategoryId ?? undefined,
         p_brands: brandList && brandList.length > 0 ? brandList : undefined,
-        p_search: cleanSearch || undefined,
+        p_search: searchTerm,
         p_min_price: minPrice,
         p_max_price: maxPrice,
         p_min_rating: minRating,
@@ -966,15 +980,50 @@ export async function getMasterProducts(
         p_has_nfc: hasNfc,
         p_max_screen_size_inch: maxScreenSizeInch,
         p_sort: sort,
-        p_limit: boundedLimit,
-        p_offset: boundedOffset,
-      })
+        p_limit: limitArg,
+        p_offset: offsetArg,
+      });
+    const { data: rpcRows, error: rpcErr } = await timeStep('search-rpc', () =>
+      runSearchRpc(cleanSearch || undefined)
     );
     if (!rpcErr && safeIsArray(rpcRows)) {
       const categorySlugById = await categorySlugMapRead;
-      return denseArrayValues<MasterProduct>(rpcRows).map((r) =>
+      let resolvedRows = denseArrayValues<MasterProduct>(rpcRows);
+      let usedVariantWindowFallback = false;
+      if (resolvedRows.length === 0 && cleanSearch.length > 0) {
+        const variants = buildAlphanumericSearchVariants(cleanSearch);
+        const useRankedWindow = sort === 'default';
+        const altLimit = useRankedWindow
+          ? Math.min(200, boundedOffset + Math.max(boundedLimit, 24))
+          : boundedLimit;
+        const altOffset = useRankedWindow ? 0 : boundedOffset;
+        for (let i = 1; i < variants.length; i += 1) {
+          const { data: altRows, error: altErr } = await timeStep(
+            'search-rpc-alphanumeric',
+            () => runSearchRpc(variants[i], altLimit, altOffset)
+          );
+          if (!altErr && safeIsArray(altRows)) {
+            const denseAlt = denseArrayValues<MasterProduct>(altRows);
+            const requiredCount = useRankedWindow ? boundedOffset + 1 : 1;
+            if (denseAlt.length >= requiredCount) {
+              resolvedRows = denseAlt;
+              usedVariantWindowFallback = useRankedWindow;
+              break;
+            }
+          }
+        }
+      }
+      const normalized = resolvedRows.map((r) =>
         normalizeMasterProductRow(r, categoryHint, categorySlugById)
       );
+      if (usedVariantWindowFallback && cleanSearch.length > 0) {
+        const ranked =
+          normalized.length > 1
+            ? rankModelCandidates(cleanSearch, normalized)
+            : normalized;
+        return ranked.slice(boundedOffset, boundedOffset + boundedLimit);
+      }
+      return normalized;
     }
     // The fallback reads every matching row in this process: say why, so a
     // slow catalogue is not blamed on the RPC when it never ran (#1353). Once
@@ -1119,12 +1168,10 @@ export async function getMasterProducts(
     );
   }
 
-  // Keyword search across combined brand + name + model + chipset + key_specs (supports multi-token queries like "Apple iPhone 16 Pro Max")
+  // Keyword search across combined brand + name + model + chipset + key_specs (supports multi-token and alphanumeric-boundary queries like "Samsung Galaxy Buds 3 Pro" <-> "Buds3")
   if (cleanSearch.length > 0) {
-    const q = cleanSearch.toLowerCase();
-    const tokens = q.split(/\s+/).filter((t) => t.length >= 2);
-    items = items.filter((item) => {
-      const combined = [
+    items = items.filter((item) =>
+      matchesAlphanumericSearchQuery(cleanSearch, [
         item.brand,
         item.name,
         item.model,
@@ -1132,13 +1179,8 @@ export async function getMasterProducts(
         item.variant_name || '',
         item.key_specs?.chip || '',
         item.specifications?.hardware?.chipset || '',
-      ]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase();
-      if (combined.includes(q)) return true;
-      return tokens.length > 0 && tokens.every((tok) => combined.includes(tok));
-    });
+      ])
+    );
   }
 
   // The rating every page shows (D3), as search_master_products reads it
@@ -2253,8 +2295,8 @@ function withOfferAvailability(
   const state = states.get(offer.id);
   return {
     ...offer,
-    availability: state?.availability ?? null,
-    observed_at: state?.observedAt ?? null,
+    availability: state?.availability ?? offer.availability ?? null,
+    observed_at: state?.observedAt ?? offer.observed_at ?? null,
   };
 }
 

@@ -559,6 +559,13 @@ export function extractMcpPayloadFreshness(
     return DATA_FRESHNESS_UNKNOWN;
   }
 
+  const rootFreshnessSource = safeGetOwn(structuredContent, 'freshness_source');
+  const rootObs = safeGetOwn(structuredContent, 'observed_at');
+  const rootSnapshotObservedAt =
+    rootFreshnessSource === 'cache_snapshot' && typeof rootObs === 'string'
+      ? rootObs
+      : null;
+
   const priceObservedCandidates: unknown[] = [];
   const observedCandidates: unknown[] = [];
 
@@ -588,13 +595,20 @@ export function extractMcpPayloadFreshness(
 
     if (!isPlainRecord(node)) continue;
 
-    const priceObs = safeGetOwn(node, 'price_observed_at');
-    if (typeof priceObs === 'string') {
-      priceObservedCandidates.push(priceObs);
-    }
-    const obs = safeGetOwn(node, 'observed_at');
-    if (typeof obs === 'string') {
-      observedCandidates.push(obs);
+    const isCacheSnapshotNode =
+      safeGetOwn(node, 'freshness_source') === 'cache_snapshot';
+    if (!isCacheSnapshotNode) {
+      const priceObs = safeGetOwn(node, 'price_observed_at');
+      if (typeof priceObs === 'string') {
+        priceObservedCandidates.push(priceObs);
+      }
+      const obs = safeGetOwn(node, 'observed_at');
+      if (
+        typeof obs === 'string' &&
+        (rootSnapshotObservedAt === null || obs !== rootSnapshotObservedAt)
+      ) {
+        observedCandidates.push(obs);
+      }
     }
 
     if (depth >= MAX_DEPTH) continue;
