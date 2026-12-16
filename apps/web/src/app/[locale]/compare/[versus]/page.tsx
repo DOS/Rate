@@ -49,6 +49,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Select } from '@/components/ui/select';
+import ScrollReadingProgress from '@/components/elementary/ScrollReadingProgress';
 import PageShell from '../../components/page-shell';
 import LazyCompareWorkspace from '@/components/compare/LazyCompareWorkspace';
 import CompareTrayBar from '@/components/compare/CompareTrayBar';
@@ -787,6 +788,7 @@ export default async function VersusComparePage({ params }: VersusPageProps) {
         locale={locale}
         populatedCategorySlugs={populatedCategorySlugs}
       >
+        <ScrollReadingProgress />
         <JsonLd data={structuredData} />
 
         {/* DESIGN.md v3.0 1v1 Head-to-Head Hero Scoreboard */}

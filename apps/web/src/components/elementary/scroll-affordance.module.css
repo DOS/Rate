@@ -1,0 +1,88 @@
+/* Pure-CSS horizontal scrollability fade hints (DOS/Rate#4148).
+   Base rule provides touch momentum, scroll chaining containment, and keyboard
+   focus clearance as a clean graceful fallback in browsers without CSS
+   Scroll-Driven Animations. Supporting browsers progressively enhance with a
+   scroll(self inline) mask-image that stays 100% opaque when content fits,
+   fades the right edge at scroll start, fades both edges mid-scroll, and clears
+   the right fade at scroll end so trailing items remain completely legible. */
+
+@property --rate-scroll-fade-l {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --rate-scroll-fade-r {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@layer components {
+  .scrollFadeX {
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+    scroll-padding-inline: 28px;
+  }
+
+  .scrollFadeRail {
+    padding-block: 4px;
+    padding-inline: 6px;
+  }
+
+  @supports (animation-timeline: scroll()) {
+    .scrollFadeX {
+      -webkit-mask-image: linear-gradient(
+        to right,
+        transparent 0px,
+        rgb(0 0 0) var(--rate-scroll-fade-l, 0px),
+        rgb(0 0 0) calc(100% - var(--rate-scroll-fade-r, 0px)),
+        transparent 100%
+      );
+      mask-image: linear-gradient(
+        to right,
+        transparent 0px,
+        rgb(0 0 0) var(--rate-scroll-fade-l, 0px),
+        rgb(0 0 0) calc(100% - var(--rate-scroll-fade-r, 0px)),
+        transparent 100%
+      );
+      animation-name: scrollFadeInline;
+      animation-duration: 1ms;
+      animation-timing-function: linear;
+      animation-fill-mode: both;
+      animation-timeline: scroll(self inline);
+    }
+  }
+
+  .scrollFadeX:focus-visible,
+  .scrollFadeX:has(:focus-visible) {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+
+  @media print {
+    .scrollFadeX {
+      -webkit-mask-image: none;
+      mask-image: none;
+      animation: none;
+    }
+  }
+}
+
+@keyframes scrollFadeInline {
+  0% {
+    --rate-scroll-fade-l: 0px;
+    --rate-scroll-fade-r: 24px;
+  }
+
+  8%,
+  92% {
+    --rate-scroll-fade-l: 24px;
+    --rate-scroll-fade-r: 24px;
+  }
+
+  100% {
+    --rate-scroll-fade-l: 24px;
+    --rate-scroll-fade-r: 0px;
+  }
+}

@@ -27,6 +27,7 @@ import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { RouteUiIcon } from '@/components/elementary/RouteUiIcon';
+import scrollStyles from '@/components/elementary/scroll-affordance.module.css';
 
 export interface ApiPresetEndpoint {
   id: string;
@@ -2349,7 +2350,11 @@ export default function ApiPlaygroundClient({
           </div>
           {/* The pressed preset is exposed, not only its colour (DOS/Rate#1069). */}
           <div
-            className="flex flex-nowrap gap-[8px] overflow-x-auto pb-[6px]"
+            className={cn(
+              scrollStyles.scrollFadeX,
+              scrollStyles.scrollFadeRail,
+              'flex flex-nowrap gap-[8px] overflow-x-auto pb-[6px]'
+            )}
             role="group"
             aria-labelledby={`${fieldId}-presets`}
           >

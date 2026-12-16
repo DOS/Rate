@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import { cn } from '@/lib/utils';
+import scrollStyles from '@/components/elementary/scroll-affordance.module.css';
 import styles from './table.module.css';
 
 export type TableContainerProps = React.ComponentProps<'div'> & {
@@ -19,7 +20,12 @@ function TableContainer({
       data-slot="table-container"
       tabIndex={tabIndex}
       role={role}
-      className={cn(styles.container, stacked && styles.stacked, className)}
+      className={cn(
+        styles.container,
+        !stacked && scrollStyles.scrollFadeX,
+        stacked && styles.stacked,
+        className
+      )}
       {...props}
     />
   );
