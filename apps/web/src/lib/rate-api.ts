@@ -1004,56 +1004,66 @@ export async function getMasterProducts(
       }
       rpcFailureError = rpcErr;
     } else {
-      const RPC_VARIANT_PAGE_SIZE = 500;
-      const MAX_RPC_VARIANT_SCAN = 5_000;
-      const variantOutcomes = await timeStep('search-rpc', () =>
-        Promise.all(
-          searchVariants.map(async (variant, variantIndex) => {
-            const collected: MasterProduct[] = [];
-            for (
-              let pageOffset = 0;
-              pageOffset < MAX_RPC_VARIANT_SCAN;
-              pageOffset += RPC_VARIANT_PAGE_SIZE
-            ) {
-              const { data: pageData, error: pageErr } = await runSearchRpc(
-                variant,
-                RPC_VARIANT_PAGE_SIZE,
-                pageOffset
-              );
-              if (pageErr || !safeIsArray(pageData)) {
-                return {
-                  ok: false as const,
-                  error: pageErr,
-                  variantIndex,
-                  rows: [] as MasterProduct[],
-                };
-              }
-              const chunk = denseArrayValues<MasterProduct>(pageData);
-              for (let c = 0; c < chunk.length; c += 1) {
-                collected.push(chunk[c]!);
-              }
-              if (chunk.length < RPC_VARIANT_PAGE_SIZE) {
-                break;
-              }
-            }
-            return {
-              ok: true as const,
-              error: null,
-              variantIndex,
-              rows: collected,
-            };
-          })
-        )
-      );
+      // Bound multi-variant search to ONE shared candidate window (300 total
+      // rows across all variants combined - smaller than a single 500-row RPC
+      // ceiling - with at most 1 RPC call per variant) so public catalog search
+      // stays deterministic across pages without multi-page RPC or memory
+      // amplification.
+      const SHARED_RPC_VARIANT_WINDOW = 300;
+      if (boundedOffset >= SHARED_RPC_VARIANT_WINDOW) {
+        return [];
+      }
 
-      const failedOutcome = variantOutcomes.find((o) => !o.ok);
-      if (!failedOutcome) {
+      const variantOutcomes: Array<{
+        variantIndex: number;
+        rows: MasterProduct[];
+      }> = [];
+      let variantRpcFailed: { message?: string; code?: string } | null = null;
+      let remainingWindowBudget = SHARED_RPC_VARIANT_WINDOW;
+
+      await timeStep('search-rpc', async () => {
+        for (
+          let variantIndex = 0;
+          variantIndex < searchVariants.length && remainingWindowBudget > 0;
+          variantIndex += 1
+        ) {
+          const variantsLeft = searchVariants.length - variantIndex;
+          const perVariantLimit = Math.max(
+            1,
+            Math.ceil(remainingWindowBudget / variantsLeft)
+          );
+          const { data: pageData, error: pageErr } = await runSearchRpc(
+            searchVariants[variantIndex],
+            perVariantLimit,
+            0
+          );
+          if (pageErr || !safeIsArray(pageData)) {
+            variantRpcFailed = pageErr ?? { message: 'no rows array' };
+            return;
+          }
+          const chunk = denseArrayValues<MasterProduct>(pageData).slice(
+            0,
+            perVariantLimit
+          );
+          remainingWindowBudget = Math.max(
+            0,
+            remainingWindowBudget - chunk.length
+          );
+          variantOutcomes.push({
+            variantIndex,
+            rows: chunk,
+          });
+        }
+      });
+
+      if (!variantRpcFailed) {
         const categorySlugById = await categorySlugMapRead;
         const seenRowKeys = new Set<string>();
         const mergedRows: MasterProduct[] = [];
         for (let v = 0; v < variantOutcomes.length; v += 1) {
           const outcome = variantOutcomes[v]!;
           for (let rIdx = 0; rIdx < outcome.rows.length; rIdx += 1) {
+            if (mergedRows.length >= SHARED_RPC_VARIANT_WINDOW) break;
             const row = outcome.rows[rIdx]!;
             if (
               outcome.variantIndex >= 1 &&
@@ -1146,7 +1156,7 @@ export async function getMasterProducts(
             : normalized;
         return ordered.slice(boundedOffset, boundedOffset + boundedLimit);
       }
-      rpcFailureError = failedOutcome.error;
+      rpcFailureError = variantRpcFailed;
     }
     // The fallback reads every matching row in this process: say why, so a
     // slow catalogue is not blamed on the RPC when it never ran (#1353). Once

@@ -23,7 +23,11 @@ import {
   DATA_FRESHNESS_UNKNOWN,
   extractMcpPayloadFreshness,
 } from '@/server/rate/agent-telemetry';
-import { BoundedSlidingWindowRateLimiter } from '@/server/rate/api-handler';
+import { NextRequest } from 'next/server';
+import {
+  BoundedSlidingWindowRateLimiter,
+  productsCatalogRateLimiter,
+} from '@/server/rate/api-handler';
 import { handleMcpHttpPost, type McpDataReaders } from '@/server/rate/mcp';
 
 function modelSlug(value: string): string {
@@ -550,6 +554,7 @@ describe('MCP pilot benchmark alphanumeric search tokenization & offer verificat
           matches: false,
           scopedOffers: [],
           requiresOfferVerification: false,
+          requiresScopePin: false,
         }
       );
     });
@@ -2377,7 +2382,7 @@ describe('MCP pilot benchmark alphanumeric search tokenization & offer verificat
     assert.equal(directMixedBody.result.structuredContent.items.length, 1);
     assert.equal(
       directMixedBody.result.structuredContent.items[0]!.slug,
-      'samsung-galaxy-watch8-44mm'
+      'samsung-galaxy-watch8-44mm@44mm'
     );
     assert.equal(
       directMixedBody.result.structuredContent.items[0]!.verified_min_price_vnd,
@@ -3593,6 +3598,706 @@ describe('MCP pilot benchmark alphanumeric search tokenization & offer verificat
         lensBody.result.structuredContent.items[0]!.verified_min_price_vnd,
         4_990_000
       );
+    }
+  });
+
+  test('size-bearing masters preserve @<mm>-gps connectivity pins across tools, and multi-variant catalog search enforces one 300-row shared window plus /api/v1/rate/products rate limiting', async () => {
+    const nowMs = Date.now();
+    const recentIso = new Date(nowMs - 20 * 60_000).toISOString();
+    const snapshotIso = new Date(nowMs).toISOString();
+
+    // 1. Master already carries "44mm" in its title/slug, with BOTH GPS (5.49M) and 5G/LTE (8.99M / 14.99M) offers.
+    const watch8SizeMaster = {
+      id: 'prod-watch8-44mm-mixed-conn',
+      slug: 'samsung-galaxy-watch8-44mm',
+      name: 'Samsung Galaxy Watch8 44mm',
+      brand: 'Samsung',
+      model: 'Galaxy Watch8 44mm',
+      model_key: modelSlug('samsung-galaxy-watch8-44mm'),
+      status: 'published',
+      category_id: 'cat-smartwatches',
+      min_price: 5_490_000,
+      max_price: 14_990_000,
+      merchant_count: 3,
+      rating_score: 4.7,
+      authentic_review_count: 14,
+      updated_at: recentIso,
+      metadata: { category_slug: 'smartwatches' },
+    };
+    const pureGpsMaster = {
+      id: 'prod-aw11-46mm-gps-pure',
+      slug: 'apple-watch-series-11-46mm-gps-64gb',
+      name: 'Apple Watch Series 11 46mm GPS',
+      brand: 'Apple',
+      model: 'Apple Watch Series 11 46mm GPS',
+      model_key: modelSlug('apple-watch-series-11-46mm-gps'),
+      status: 'published',
+      category_id: 'cat-smartwatches',
+      min_price: 11_490_000,
+      max_price: 11_490_000,
+      merchant_count: 1,
+      rating_score: 4.8,
+      authentic_review_count: 22,
+      updated_at: recentIso,
+      metadata: { category_slug: 'smartwatches' },
+    };
+    const cellularOnlySizeMaster = {
+      id: 'prod-watch8-44mm-only-5g',
+      slug: 'samsung-galaxy-watch8-44mm-5g-cluster',
+      name: 'Samsung Galaxy Watch8 44mm',
+      brand: 'Samsung',
+      model: 'Galaxy Watch8 44mm',
+      model_key: modelSlug('samsung-galaxy-watch8-44mm-5g-cluster'),
+      status: 'published',
+      category_id: 'cat-smartwatches',
+      min_price: 8_990_000,
+      max_price: 8_990_000,
+      merchant_count: 1,
+      rating_score: 4.5,
+      authentic_review_count: 6,
+      updated_at: recentIso,
+      metadata: { category_slug: 'smartwatches' },
+    };
+
+    const bySlug = new Map<string, typeof watch8SizeMaster>([
+      [watch8SizeMaster.slug, watch8SizeMaster],
+      [pureGpsMaster.slug, pureGpsMaster],
+      [cellularOnlySizeMaster.slug, cellularOnlySizeMaster],
+    ]);
+
+    const offersMap = new Map<string, Array<Record<string, unknown>>>([
+      [
+        watch8SizeMaster.id,
+        [
+          {
+            id: 'w8-44-gps-offer',
+            platform: 'cellphones',
+            title: 'Đồng hồ Samsung Galaxy Watch8 44mm GPS Chính hãng',
+            price_current: 5_490_000,
+            price_original: 6_490_000,
+            currency: 'VND',
+            stock: 5,
+            availability: 'in_stock',
+            last_crawled_at: recentIso,
+            url: 'https://cellphones.com.vn/watch8-44mm-gps.html',
+            merchant: {
+              id: 'm-cps-conn',
+              name: 'CellphoneS Official',
+              platform: 'cellphones',
+              is_official: true,
+              risk_score: 5,
+              dosafe_risk_score: 5,
+              review_risk_score: 5,
+              review_risk_breakdown: { total_reviews: 25 },
+            },
+          },
+          {
+            id: 'w8-44-5g-cheaper-promo',
+            platform: 'cellphones',
+            title: 'Đồng hồ Samsung Galaxy Watch8 44mm 5G Promo',
+            price_current: 5_190_000,
+            price_original: 8_990_000,
+            currency: 'VND',
+            stock: 4,
+            availability: 'in_stock',
+            last_crawled_at: recentIso,
+            url: 'https://cellphones.com.vn/watch8-44mm-5g.html',
+            merchant: {
+              id: 'm-cps-conn',
+              name: 'CellphoneS Official',
+              platform: 'cellphones',
+              is_official: true,
+              risk_score: 5,
+              dosafe_risk_score: 5,
+              review_risk_score: 5,
+              review_risk_breakdown: { total_reviews: 25 },
+            },
+          },
+          {
+            id: 'w8-44-lte-offer',
+            platform: 'fptshop',
+            title: 'Đồng hồ Samsung Galaxy Watch8 44mm LTE eSIM',
+            price_current: 8_990_000,
+            price_original: 9_990_000,
+            currency: 'VND',
+            stock: 3,
+            availability: 'in_stock',
+            last_crawled_at: recentIso,
+            url: 'https://fptshop.com.vn/watch8-44mm-lte',
+            merchant: {
+              id: 'm-fpt-conn',
+              name: 'FPT Shop',
+              platform: 'fptshop',
+              is_official: true,
+              risk_score: 5,
+              dosafe_risk_score: 5,
+              review_risk_score: 5,
+              review_risk_breakdown: { total_reviews: 20 },
+            },
+          },
+        ],
+      ],
+      [
+        pureGpsMaster.id,
+        [
+          {
+            id: 'aw11-46-pure-gps',
+            platform: 'cellphones',
+            title: 'Apple Watch Series 11 46mm GPS Aluminum',
+            price_current: 11_490_000,
+            price_original: 11_990_000,
+            currency: 'VND',
+            stock: 6,
+            availability: 'in_stock',
+            last_crawled_at: recentIso,
+            url: 'https://cellphones.com.vn/apple-watch-s11-46mm-gps.html',
+            merchant: {
+              id: 'm-cps-conn',
+              name: 'CellphoneS Official',
+              platform: 'cellphones',
+              is_official: true,
+              risk_score: 5,
+              dosafe_risk_score: 5,
+              review_risk_score: 5,
+              review_risk_breakdown: { total_reviews: 30 },
+            },
+          },
+        ],
+      ],
+      [
+        cellularOnlySizeMaster.id,
+        [
+          {
+            id: 'w8-44-only-5g',
+            platform: 'fptshop',
+            title: 'Samsung Galaxy Watch8 44mm 5G Cellular',
+            price_current: 8_990_000,
+            price_original: 9_490_000,
+            currency: 'VND',
+            stock: 4,
+            availability: 'in_stock',
+            last_crawled_at: recentIso,
+            url: 'https://fptshop.com.vn/watch8-44mm-only-5g',
+            merchant: {
+              id: 'm-fpt-conn',
+              name: 'FPT Shop',
+              platform: 'fptshop',
+              is_official: true,
+              risk_score: 5,
+              dosafe_risk_score: 5,
+              review_risk_score: 5,
+              review_risk_breakdown: { total_reviews: 18 },
+            },
+          },
+        ],
+      ],
+    ]);
+
+    const makeConnReaders = (
+      catalogRows: ReadonlyArray<typeof watch8SizeMaster>
+    ): McpDataReaders =>
+      ({
+        nowIso: () => snapshotIso,
+        resolveCompareTokenTarget: async (rawToken: string) => {
+          const atIdx = rawToken.indexOf('@');
+          const base = (atIdx === -1 ? rawToken : rawToken.slice(0, atIdx))
+            .trim()
+            .toLowerCase();
+          const hit = bySlug.get(base);
+          return hit
+            ? { variantSlug: hit.slug, itemId: `item-${hit.id}` }
+            : { variantSlug: null, itemId: null };
+        },
+        resolveWatchlistSlug: async (rawToken: string) => {
+          const atIdx = rawToken.indexOf('@');
+          const base = (atIdx === -1 ? rawToken : rawToken.slice(0, atIdx))
+            .trim()
+            .toLowerCase();
+          const hit = bySlug.get(base);
+          return hit
+            ? ({
+                itemId: `item-${hit.id}`,
+                itemSlug: hit.slug,
+                itemName: hit.name,
+                itemBrand: hit.brand,
+                itemCategoryId: hit.category_id,
+                variantId: hit.id,
+                variantSlug: hit.slug,
+                variantKey: '44mm',
+                variantName: hit.name,
+                sizeRequired: false,
+              } as never)
+            : null;
+        },
+        getCachedMasterProducts: async (params?: {
+          categorySlug?: string;
+          search?: string;
+        }) => {
+          const q = (params?.search ?? '').trim();
+          return catalogRows.filter((p) => {
+            if (!q) return true;
+            return matchesAlphanumericSearchQuery(q, [p.brand, p.name]);
+          }) as never;
+        },
+        getCachedMasterProductBySlug: async (s: string) =>
+          (bySlug.get(s.toLowerCase()) as never) ?? null,
+        getCachedCompareMasterProducts: async (csv: string) =>
+          csv
+            .split(',')
+            .map((s) => bySlug.get(s.trim().toLowerCase()))
+            .filter(Boolean) as never,
+        getCachedMasterProductOffers: async (id: string) =>
+          (offersMap.get(id) as never) ?? [],
+        getCachedMasterProductReviews: async () => [],
+        getCachedMasterProductReviewSummary: async () => null,
+        getCachedMasterProductPriceHistory: async () => ({
+          points: [],
+          byOffer: {},
+        }),
+        getCachedFilteredReviewCountsByMaster: async () => ({}),
+        getCachedInspectProductOrShopUrl: async () => null as never,
+        getCrossPlatformDealRadar: async () => null as never,
+      }) as unknown as McpDataReaders;
+
+    const limiter = new BoundedSlidingWindowRateLimiter({
+      maxRequests: 200,
+      windowMs: 60_000,
+    });
+    const auditLimiter = new BoundedSlidingWindowRateLimiter({
+      maxRequests: 200,
+      windowMs: 60_000,
+    });
+
+    // 1a. Searching "Samsung Galaxy Watch 8 44mm GPS" against a size-bearing master with GPS + 5G/LTE offers
+    // emits "samsung-galaxy-watch8-44mm@44mm-gps" (filtering out the cheaper 5.19M 5G promo & 8.99M LTE).
+    const connReaders = makeConnReaders([watch8SizeMaster, pureGpsMaster]);
+    const searchGpsRes = await handleMcpHttpPost(
+      makeMcpPostRequest({
+        jsonrpc: '2.0',
+        id: 'search-size-master-gps',
+        method: 'tools/call',
+        params: {
+          name: 'search_verified_catalog',
+          arguments: {
+            query: 'Samsung Galaxy Watch 8 44mm GPS',
+            category: 'smartwatches',
+          },
+        },
+      }),
+      {
+        readers: connReaders,
+        rateLimiter: limiter,
+        auditUrlRateLimiter: auditLimiter,
+      }
+    );
+    const searchGpsBody = (await searchGpsRes.json()) as {
+      result: {
+        structuredContent: {
+          ok: boolean;
+          items: Array<{
+            slug: string;
+            verified_min_price_vnd: number | null;
+            in_stock_offer_count: number;
+          }>;
+        };
+      };
+    };
+    assert.equal(searchGpsBody.result.structuredContent.ok, true);
+    assert.equal(searchGpsBody.result.structuredContent.items.length, 1);
+    const emittedGpsSlug =
+      searchGpsBody.result.structuredContent.items[0]!.slug;
+    assert.equal(emittedGpsSlug, 'samsung-galaxy-watch8-44mm@44mm-gps');
+    assert.equal(
+      searchGpsBody.result.structuredContent.items[0]!.verified_min_price_vnd,
+      5_490_000
+    );
+    assert.equal(
+      searchGpsBody.result.structuredContent.items[0]!.in_stock_offer_count,
+      1
+    );
+
+    // 1b. Passing emittedGpsSlug downstream to get_22_store_offers_and_price_truth,
+    // calculate_effective_price, and optimize_combo_cart keeps 5G/LTE excluded!
+    const storeGpsRes = await handleMcpHttpPost(
+      makeMcpPostRequest({
+        jsonrpc: '2.0',
+        id: 'store-size-master-gps',
+        method: 'tools/call',
+        params: {
+          name: 'get_22_store_offers_and_price_truth',
+          arguments: { slug: emittedGpsSlug, limit: 10 },
+        },
+      }),
+      {
+        readers: connReaders,
+        rateLimiter: limiter,
+        auditUrlRateLimiter: auditLimiter,
+      }
+    );
+    const storeGpsBody = (await storeGpsRes.json()) as {
+      result: {
+        structuredContent: {
+          ok: boolean;
+          returned_offer_count: number;
+          offers: Array<{ id: string; price_current_vnd: number }>;
+        };
+      };
+    };
+    assert.equal(storeGpsBody.result.structuredContent.ok, true);
+    assert.equal(storeGpsBody.result.structuredContent.returned_offer_count, 1);
+    assert.equal(
+      storeGpsBody.result.structuredContent.offers[0]!.id,
+      'w8-44-gps-offer'
+    );
+
+    const effGpsRes = await handleMcpHttpPost(
+      makeMcpPostRequest({
+        jsonrpc: '2.0',
+        id: 'eff-size-master-gps',
+        method: 'tools/call',
+        params: {
+          name: 'calculate_effective_price',
+          arguments: { slug: emittedGpsSlug },
+        },
+      }),
+      {
+        readers: connReaders,
+        rateLimiter: limiter,
+        auditUrlRateLimiter: auditLimiter,
+      }
+    );
+    const effGpsBody = (await effGpsRes.json()) as {
+      result: {
+        structuredContent: {
+          ok: boolean;
+          best_plausible_offer: {
+            id: string;
+            price_current_vnd: number;
+          } | null;
+        };
+      };
+    };
+    assert.equal(effGpsBody.result.structuredContent.ok, true);
+    assert.equal(
+      effGpsBody.result.structuredContent.best_plausible_offer?.id,
+      'w8-44-gps-offer'
+    );
+    assert.equal(
+      effGpsBody.result.structuredContent.best_plausible_offer
+        ?.price_current_vnd,
+      5_490_000
+    );
+
+    const comboGpsRes = await handleMcpHttpPost(
+      makeMcpPostRequest({
+        jsonrpc: '2.0',
+        id: 'combo-size-master-gps',
+        method: 'tools/call',
+        params: {
+          name: 'optimize_combo_cart',
+          arguments: { items: [emittedGpsSlug, pureGpsMaster.slug] },
+        },
+      }),
+      {
+        readers: connReaders,
+        rateLimiter: limiter,
+        auditUrlRateLimiter: auditLimiter,
+      }
+    );
+    const comboGpsBody = (await comboGpsRes.json()) as {
+      result: {
+        structuredContent: {
+          ok: boolean;
+          single_store_best: { items_subtotal_vnd: number } | null;
+        };
+      };
+    };
+    assert.equal(comboGpsBody.result.structuredContent.ok, true);
+    assert.equal(
+      comboGpsBody.result.structuredContent.single_store_best
+        ?.items_subtotal_vnd,
+      5_490_000 + 11_490_000
+    );
+
+    // 1c. Pure GPS master with only GPS offers stays unpinned ("apple-watch-series-11-46mm-gps-64gb"),
+    // while a size-bearing master whose offers are ALL 5G cellular is rejected on a GPS query.
+    const pureSearchRes = await handleMcpHttpPost(
+      makeMcpPostRequest({
+        jsonrpc: '2.0',
+        id: 'search-pure-gps-master',
+        method: 'tools/call',
+        params: {
+          name: 'search_verified_catalog',
+          arguments: {
+            query: 'Apple Watch Series 11 46mm GPS',
+            category: 'smartwatches',
+          },
+        },
+      }),
+      {
+        readers: connReaders,
+        rateLimiter: limiter,
+        auditUrlRateLimiter: auditLimiter,
+      }
+    );
+    const pureSearchBody = (await pureSearchRes.json()) as {
+      result: { structuredContent: { items: Array<{ slug: string }> } };
+    };
+    assert.deepEqual(
+      pureSearchBody.result.structuredContent.items.map((i) => i.slug),
+      ['apple-watch-series-11-46mm-gps-64gb']
+    );
+
+    const cellularOnlyReaders = makeConnReaders([cellularOnlySizeMaster]);
+    const rejectedGpsRes = await handleMcpHttpPost(
+      makeMcpPostRequest({
+        jsonrpc: '2.0',
+        id: 'search-reject-all-5g-on-gps',
+        method: 'tools/call',
+        params: {
+          name: 'search_verified_catalog',
+          arguments: {
+            query: 'Samsung Galaxy Watch 8 44mm GPS',
+            category: 'smartwatches',
+          },
+        },
+      }),
+      {
+        readers: cellularOnlyReaders,
+        rateLimiter: limiter,
+        auditUrlRateLimiter: auditLimiter,
+      }
+    );
+    const rejectedGpsBody = (await rejectedGpsRes.json()) as {
+      result: { structuredContent: { items: Array<{ slug: string }> } };
+    };
+    assert.deepEqual(rejectedGpsBody.result.structuredContent.items, []);
+
+    // 1d. Downstream symmetry: cellularOnlySizeMaster@44mm-gps answers not-found in
+    // get_22_store_offers_and_price_truth and lands in not_found_slugs in compare_devices_by_use_case,
+    // while compare_devices_by_use_case preserves @44mm on watch8SizeMaster when LTE offers were filtered out.
+    const rejectedStoreGpsRes = await handleMcpHttpPost(
+      makeMcpPostRequest({
+        jsonrpc: '2.0',
+        id: 'store-reject-all-5g-on-gps',
+        method: 'tools/call',
+        params: {
+          name: 'get_22_store_offers_and_price_truth',
+          arguments: {
+            slug: 'samsung-galaxy-watch8-44mm-5g-cluster@44mm-gps',
+            limit: 10,
+          },
+        },
+      }),
+      {
+        readers: cellularOnlyReaders,
+        rateLimiter: limiter,
+        auditUrlRateLimiter: auditLimiter,
+      }
+    );
+    const rejectedStoreGpsBody = (await rejectedStoreGpsRes.json()) as {
+      result: { structuredContent: { ok: boolean } };
+    };
+    assert.equal(rejectedStoreGpsBody.result.structuredContent.ok, false);
+
+    const cmpMixedAndCellularReaders = makeConnReaders([
+      watch8SizeMaster,
+      pureGpsMaster,
+      cellularOnlySizeMaster,
+    ]);
+    const cmpSymmetryRes = await handleMcpHttpPost(
+      makeMcpPostRequest({
+        jsonrpc: '2.0',
+        id: 'cmp-symmetry-size-master',
+        method: 'tools/call',
+        params: {
+          name: 'compare_devices_by_use_case',
+          arguments: {
+            slugs: [
+              'samsung-galaxy-watch8-44mm@44mm',
+              pureGpsMaster.slug,
+              'samsung-galaxy-watch8-44mm-5g-cluster@44mm-gps',
+            ],
+          },
+        },
+      }),
+      {
+        readers: cmpMixedAndCellularReaders,
+        rateLimiter: limiter,
+        auditUrlRateLimiter: auditLimiter,
+      }
+    );
+    const cmpSymmetryBody = (await cmpSymmetryRes.json()) as {
+      result: {
+        structuredContent: {
+          ok: boolean;
+          not_found_slugs: string[];
+          devices: Array<{ slug: string }>;
+        };
+      };
+    };
+    assert.equal(cmpSymmetryBody.result.structuredContent.ok, true);
+    assert.deepEqual(cmpSymmetryBody.result.structuredContent.not_found_slugs, [
+      'samsung-galaxy-watch8-44mm-5g-cluster@44mm-gps',
+    ]);
+    assert.ok(
+      cmpSymmetryBody.result.structuredContent.devices.some(
+        (d) => d.slug === 'samsung-galaxy-watch8-44mm@44mm'
+      )
+    );
+
+    // 2. Security: 6-variant adversarial search bounds total RPC calls <= 6 and total
+    // materialized rows <= 300 (one shared candidate window), 0 RPC calls for offset >= 300,
+    // and GET /api/v1/rate/products enforces 120 req/min per IP.
+    const origFetch = globalThis.fetch;
+    const origSupabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const origSupabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://pilot-sec.supabase.co';
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = 'anon-pilot-sec-key';
+    resetRateClientForTests();
+    productsCatalogRateLimiter.pruneExpired(Date.now() + 120_000);
+
+    let rpcCallCount = 0;
+    let totalRpcRowsMaterialized = 0;
+
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit
+    ) => {
+      const url =
+        typeof input === 'string'
+          ? new URL(input)
+          : input instanceof URL
+            ? input
+            : new URL(input.url);
+      if (url.pathname.endsWith('/rest/v1/categories')) {
+        return new Response(
+          JSON.stringify([{ id: 'cat-phones', slug: 'smartphones' }]),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      if (url.pathname.endsWith('/rest/v1/rpc/search_master_products')) {
+        rpcCallCount += 1;
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        const reqLimit = Number(body.p_limit ?? 200);
+        // Simulate a hostile DB match where every variant could return 5,000 rows if unbounded.
+        const simulatedCount = Math.min(reqLimit, 5_000);
+        totalRpcRowsMaterialized += simulatedCount;
+        const rows = Array.from({ length: simulatedCount }, (_, idx) => ({
+          id: `sec-prod-${rpcCallCount}-${idx}`,
+          slug: `samsung-tab-s10-plus-${rpcCallCount}-${idx}`,
+          name: `Samsung Tab S10+ Edition ${rpcCallCount}-${idx}`,
+          brand: 'Samsung',
+          model: 'Tab S10+',
+          model_key: modelSlug(`samsung-tab-s10-plus-${rpcCallCount}-${idx}`),
+          category_id: 'cat-phones',
+          status: 'published',
+          min_price: 15_990_000,
+          max_price: 16_990_000,
+          merchant_count: 2,
+          rating_score: 4.6,
+          created_at: '2026-12-01T00:00:00.000Z',
+          updated_at: recentIso,
+        }));
+        return new Response(JSON.stringify(rows), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (
+        url.pathname.endsWith('/rest/v1/v_products_with_merchant_trust') ||
+        url.pathname.endsWith('/rest/v1/products')
+      ) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    try {
+      const adversarialQuery = 'Samsung TabS10+';
+      const generatedVariants =
+        buildAlphanumericSearchVariants(adversarialQuery);
+      assert.ok(generatedVariants.length >= 4);
+
+      const singleItemPage = await getMasterProducts({
+        search: adversarialQuery,
+        limit: 1,
+        offset: 0,
+      });
+      assert.equal(singleItemPage.length, 1);
+      assert.ok(
+        rpcCallCount <= generatedVariants.length && rpcCallCount <= 6,
+        `expected <= 6 RPC calls, got ${rpcCallCount}`
+      );
+      assert.ok(
+        totalRpcRowsMaterialized <= 300,
+        `expected <= 300 total materialized rows across all variants, got ${totalRpcRowsMaterialized}`
+      );
+
+      rpcCallCount = 0;
+      const beyondSharedWindow = await getMasterProducts({
+        search: adversarialQuery,
+        limit: 10,
+        offset: 300,
+      });
+      assert.deepEqual(beyondSharedWindow, []);
+      assert.equal(rpcCallCount, 0);
+
+      // Verify /api/v1/rate/products enforces 120 req/min rate limit per client IP.
+      const productsRoute = await import('@/app/api/v1/rate/products/route');
+      const attackerIp = '203.0.113.199';
+      for (let reqIdx = 0; reqIdx < 120; reqIdx += 1) {
+        const okRes = await productsRoute.GET(
+          new NextRequest(
+            `https://rate.vn/api/v1/rate/products?category=smartphones&limit=1&q=TabS10+${reqIdx}`,
+            { headers: { 'x-forwarded-for': attackerIp } }
+          )
+        );
+        assert.equal(okRes.status, 200);
+      }
+      const throttledRes = await productsRoute.GET(
+        new NextRequest(
+          'https://rate.vn/api/v1/rate/products?category=smartphones&limit=1&q=TabS10+121',
+          { headers: { 'x-forwarded-for': attackerIp } }
+        )
+      );
+      assert.equal(throttledRes.status, 429);
+      assert.equal(throttledRes.headers.get('cache-control'), 'no-store');
+      assert.equal(
+        throttledRes.headers.get(DATA_FRESHNESS_HEADER),
+        DATA_FRESHNESS_UNKNOWN
+      );
+      assert.ok(
+        (
+          throttledRes.headers.get('access-control-expose-headers') ?? ''
+        ).includes(DATA_FRESHNESS_HEADER)
+      );
+      const throttledBody = (await throttledRes.json()) as {
+        ok: boolean;
+        code: string;
+      };
+      assert.equal(throttledBody.ok, false);
+      assert.equal(throttledBody.code, 'RATE_LIMIT_EXCEEDED');
+    } finally {
+      productsCatalogRateLimiter.pruneExpired(Date.now() + 120_000);
+      globalThis.fetch = origFetch;
+      if (origSupabaseUrl === undefined) {
+        delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+      } else {
+        process.env.NEXT_PUBLIC_SUPABASE_URL = origSupabaseUrl;
+      }
+      if (origSupabaseAnonKey === undefined) {
+        delete process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+      } else {
+        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = origSupabaseAnonKey;
+      }
+      resetRateClientForTests();
     }
   });
 });

@@ -16,6 +16,7 @@ import { applyCategorySpecTemplate } from '@repo/shared-data/rules';
 import { listingCountForSaleState, saleStateOfMaster } from '@/lib/sale-state';
 import {
   PUBLIC_API_CORS_HEADERS,
+  extractClientRateLimitKey,
   jsonApiError,
   parseBoundedIntParam,
   parseBoundedNumberParam,
@@ -24,6 +25,8 @@ import {
   hasCategoryScopedSpecFilter,
   parseCatalogLocationSectorFilters,
   parseProductsFilterBounds,
+  productsCatalogRateLimiter,
+  rateLimitExceededResponse,
   resolveCatalogLocationSectorItemIds,
   specFiltersOutsideCategory,
   type CatalogLocationSectorFilters,
@@ -629,6 +632,30 @@ const VALID_PRODUCT_SORTS = new Set<
  */
 async function handleProductsGet(request: NextRequest): Promise<NextResponse> {
   try {
+    let requestHeaders = new Headers();
+    try {
+      const rawHeaders = request.headers;
+      if (rawHeaders && typeof rawHeaders.get === 'function') {
+        requestHeaders = rawHeaders;
+      }
+    } catch {
+      // Fall back to empty headers for malformed or revoked request objects.
+    }
+    const rateLimitCheck = productsCatalogRateLimiter.check(
+      extractClientRateLimitKey(requestHeaders)
+    );
+    if (!rateLimitCheck.allowed) {
+      return rateLimitExceededResponse(
+        'Rate limit exceeded. Maximum 120 catalog requests per minute.',
+        buildCorsHeaders({
+          'Cache-Control': 'no-store',
+          [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
+        }),
+        60,
+        rateLimitCheck
+      );
+    }
+
     const sp = safeGetSearchParams(request);
     const locale = safeParseDisplayLocale(request, sp);
     const filterBounds = parseProductsFilterBounds(sp);
@@ -960,6 +987,13 @@ export async function GET(request: NextRequest) {
   const response = await handleProductsGet(request);
   if (!response.headers.has(DATA_FRESHNESS_HEADER)) {
     response.headers.set(DATA_FRESHNESS_HEADER, DATA_FRESHNESS_UNKNOWN);
+  }
+  const exposeHeaders = response.headers.get('Access-Control-Expose-Headers');
+  if (exposeHeaders && !exposeHeaders.includes(DATA_FRESHNESS_HEADER)) {
+    response.headers.set(
+      'Access-Control-Expose-Headers',
+      `${exposeHeaders}, ${DATA_FRESHNESS_HEADER}`
+    );
   }
   recordPublicApiCallMetric({
     endpoint: '/api/v1/rate/products',

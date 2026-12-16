@@ -5340,7 +5340,10 @@ async function executeSearchVerifiedCatalog(
           offers,
         });
         if (!mmFilter.matches) continue;
-        if (mmFilter.requiresOfferVerification) {
+        if (
+          mmFilter.requiresOfferVerification ||
+          mmFilter.scopedOffers.length < offers.length
+        ) {
           const { plausibleInStockOffers } = getPlausibleInStockMerchantOffers(
             mmFilter.scopedOffers
           );
@@ -5351,8 +5354,7 @@ async function executeSearchVerifiedCatalog(
         verified.push({
           product: candidate,
           offers: mmFilter.scopedOffers,
-          emitScopePin:
-            mmFilter.requiresOfferVerification && mmScopePinSuffix !== null,
+          emitScopePin: mmFilter.requiresScopePin && mmScopePinSuffix !== null,
         });
       }
       return verified;
@@ -6197,6 +6199,7 @@ async function executeCompareDevicesByUseCase(
     stored: MasterProduct;
     rawOffers: MerchantOffer[];
     mmPin: MillimeterScopePin | null;
+    filteredOutAnyOffer: boolean;
   }> = [];
   for (let idx = 0; idx < comparedProducts.length; idx += 1) {
     const stored = comparedProducts[idx]!;
@@ -6210,6 +6213,7 @@ async function executeCompareDevicesByUseCase(
         stored,
         rawOffers: unscopedOffers,
         mmPin: null,
+        filteredOutAnyOffer: false,
       });
       continue;
     }
@@ -6226,6 +6230,7 @@ async function executeCompareDevicesByUseCase(
       stored,
       rawOffers: mmScoped.scopedOffers,
       mmPin: pinEntry.mmPin,
+      filteredOutAnyOffer: mmScoped.scopedOffers.length < unscopedOffers.length,
     });
   }
 
@@ -6247,7 +6252,7 @@ async function executeCompareDevicesByUseCase(
   }
 
   const scoredEntries = scopedCompareInputs.map(
-    ({ stored, rawOffers, mmPin }) => {
+    ({ stored, rawOffers, mmPin, filteredOutAnyOffer }) => {
       const scoped = applyCategorySpecTemplate(lockedCategory, stored);
       const scored = scoreMasterProductForLeaderboard(
         scoped,
@@ -6259,6 +6264,7 @@ async function executeCompareDevicesByUseCase(
         scored,
         rawOffers,
         mmPin,
+        filteredOutAnyOffer,
       };
     }
   );
@@ -6318,131 +6324,137 @@ async function executeCompareDevicesByUseCase(
     }
   }
 
-  const devices = scoredEntries.map(({ scoped, scored, rawOffers, mmPin }) => {
-    const {
-      inStockOffers,
-      plausibleInStockOffers,
-      excludedUnavailableCount,
-      excludedBaitCount,
-    } = getPlausibleInStockMerchantOffers(rawOffers);
-    const deviceCurrency = resolveListingPriceCurrency({
-      categorySlug: lockedCategory,
-      master: scoped,
-      offers: plausibleInStockOffers,
-    });
-    const plausiblePrices: number[] = [];
-    for (let i = 0; i < plausibleInStockOffers.length; i += 1) {
-      const o = plausibleInStockOffers[i]!;
-      const offerCur =
-        safeStringOrNull(safeGetOwn(o, 'currency')) ?? deviceCurrency;
-      const p = sanitizeCurrencyPriceValue(
-        parseFiniteDecimalInput(safeGetOwn(o, 'price_current')),
-        offerCur
-      );
-      if (Number.isFinite(p) && p > 0 && p <= MAX_VALID_VND_PRICE) {
-        plausiblePrices.push(normalizeFiniteNumber(p));
+  const devices = scoredEntries.map(
+    ({ scoped, scored, rawOffers, mmPin, filteredOutAnyOffer }) => {
+      const {
+        inStockOffers,
+        plausibleInStockOffers,
+        excludedUnavailableCount,
+        excludedBaitCount,
+      } = getPlausibleInStockMerchantOffers(rawOffers);
+      const deviceCurrency = resolveListingPriceCurrency({
+        categorySlug: lockedCategory,
+        master: scoped,
+        offers: plausibleInStockOffers,
+      });
+      const plausiblePrices: number[] = [];
+      for (let i = 0; i < plausibleInStockOffers.length; i += 1) {
+        const o = plausibleInStockOffers[i]!;
+        const offerCur =
+          safeStringOrNull(safeGetOwn(o, 'currency')) ?? deviceCurrency;
+        const p = sanitizeCurrencyPriceValue(
+          parseFiniteDecimalInput(safeGetOwn(o, 'price_current')),
+          offerCur
+        );
+        if (Number.isFinite(p) && p > 0 && p <= MAX_VALID_VND_PRICE) {
+          plausiblePrices.push(normalizeFiniteNumber(p));
+        }
       }
-    }
-    const verifiedMinPrice = safeMinNumber(plausiblePrices);
-    const verifiedMaxPrice = safeMaxNumber(plausiblePrices);
+      const verifiedMinPrice = safeMinNumber(plausiblePrices);
+      const verifiedMaxPrice = safeMaxNumber(plausiblePrices);
 
-    // Blend unrounded userScore5 (or combinedScore5 when unrated by buyers) so rounding happens once (#1531 D3).
-    const unroundedBaseOverall5 =
-      scored.userScore5 > 0
-        ? scored.userScore5
-        : scored.combinedScore5 > 0
-          ? scored.combinedScore5
+      // Blend unrounded userScore5 (or combinedScore5 when unrated by buyers) so rounding happens once (#1531 D3).
+      const unroundedBaseOverall5 =
+        scored.userScore5 > 0
+          ? scored.userScore5
+          : scored.combinedScore5 > 0
+            ? scored.combinedScore5
+            : null;
+      const weightedCriteria5 =
+        sharedCriteria.length > 0
+          ? weightedCriteriaScore5(
+              scored.rankCategoryCriteria,
+              appliedWeightsPct,
+              sharedCriteria
+            )
           : null;
-    const weightedCriteria5 =
-      sharedCriteria.length > 0
-        ? weightedCriteriaScore5(
-            scored.rankCategoryCriteria,
-            appliedWeightsPct,
-            sharedCriteria
-          )
-        : null;
-    const useCaseScore5 =
-      unroundedBaseOverall5 != null && weightedCriteria5 != null
-        ? roundScore(unroundedBaseOverall5 * 0.35 + weightedCriteria5 * 0.65, 2)
-        : unroundedBaseOverall5 != null
-          ? roundScore(unroundedBaseOverall5, 2)
-          : weightedCriteria5;
-    const href = getMasterProductHref(scoped);
-    const { observedAt, freshnessSource } = resolveProductObservedAt(
-      scoped,
-      snapshotAt
-    );
-    let newestDeviceOfferIso: string | null = null;
-    for (let i = 0; i < plausibleInStockOffers.length; i += 1) {
-      const crawlIso = resolveOfferVerificationObservedAt(
-        plausibleInStockOffers[i],
-        null
-      );
-      if (
-        crawlIso &&
-        (!newestDeviceOfferIso || crawlIso > newestDeviceOfferIso)
-      ) {
-        newestDeviceOfferIso = crawlIso;
-      }
-    }
-    const devicePriceObservedAt =
-      newestDeviceOfferIso ??
-      (freshnessSource === 'product_updated_at' ? observedAt : null);
-    const deviceFreshnessSource =
-      newestDeviceOfferIso !== null ? 'offer_verification' : freshnessSource;
-
-    const baseDeviceSlug = sanitizeMcpPublicText(scoped.slug, 120);
-    const omitRedundantSizePin =
-      mmPin !== null &&
-      !mmPin.cellular &&
-      !mmPin.excludeCellular &&
-      slugCarriesMillimeterSize(baseDeviceSlug, mmPin.mmSize);
-    const emittedDeviceSlug =
-      mmPin &&
-      !omitRedundantSizePin &&
-      baseDeviceSlug &&
-      !baseDeviceSlug.includes('@')
-        ? sanitizeMcpPublicText(`${baseDeviceSlug}@${mmPin.pin}`, 185)
-        : baseDeviceSlug;
-
-    return {
-      slug: emittedDeviceSlug,
-      name: sanitizeMcpPublicText(scoped.name, 240),
-      display_name: sanitizeMcpDisplayName(scoped, locale, lockedCategory),
-      brand: sanitizeMcpPublicText(scoped.brand, 80),
-      category: lockedCategory,
-      currency: deviceCurrency,
-      verified_min_price_vnd: verifiedMinPrice,
-      verified_max_price_vnd: verifiedMaxPrice,
-      in_stock_offer_count: plausibleInStockOffers.length,
-      excluded_unavailable_offer_count: excludedUnavailableCount,
-      excluded_bait_offer_count: excludedBaitCount,
-      sale_state: saleStateOfMaster(
+      const useCaseScore5 =
+        unroundedBaseOverall5 != null && weightedCriteria5 != null
+          ? roundScore(
+              unroundedBaseOverall5 * 0.35 + weightedCriteria5 * 0.65,
+              2
+            )
+          : unroundedBaseOverall5 != null
+            ? roundScore(unroundedBaseOverall5, 2)
+            : weightedCriteria5;
+      const href = getMasterProductHref(scoped);
+      const { observedAt, freshnessSource } = resolveProductObservedAt(
         scoped,
-        listingCountForSaleState(rawOffers.length, inStockOffers.length)
-      ),
-      bayesian_rating_5: productRatingScore5(scoped),
-      expert_rating_10: scored.expertScore10,
-      criteria_scores_5: scored.criteria,
-      category_criteria_scores_5: scored.categoryCriteria,
-      use_case_score_5: useCaseScore5,
-      use_case_score_10:
-        useCaseScore5 != null
-          ? roundScore(displayedScore5(useCaseScore5) * 2, 1)
-          : null,
-      authentic_review_count: scored.authenticReviewCount,
-      filtered_noise_review_count: scored.filteredNoiseReviewCount,
-      key_specs: scoped.key_specs ?? {},
-      specifications: scoped.specifications ?? {},
-      deal_radar: radarExportFields(
-        computeProductRadarSignal(scoped, plausibleInStockOffers)
-      ),
-      canonical_citation_url: buildCanonicalRateUrl(href),
-      observed_at: observedAt,
-      price_observed_at: devicePriceObservedAt,
-      freshness_source: deviceFreshnessSource,
-    };
-  });
+        snapshotAt
+      );
+      let newestDeviceOfferIso: string | null = null;
+      for (let i = 0; i < plausibleInStockOffers.length; i += 1) {
+        const crawlIso = resolveOfferVerificationObservedAt(
+          plausibleInStockOffers[i],
+          null
+        );
+        if (
+          crawlIso &&
+          (!newestDeviceOfferIso || crawlIso > newestDeviceOfferIso)
+        ) {
+          newestDeviceOfferIso = crawlIso;
+        }
+      }
+      const devicePriceObservedAt =
+        newestDeviceOfferIso ??
+        (freshnessSource === 'product_updated_at' ? observedAt : null);
+      const deviceFreshnessSource =
+        newestDeviceOfferIso !== null ? 'offer_verification' : freshnessSource;
+
+      const baseDeviceSlug = sanitizeMcpPublicText(scoped.slug, 120);
+      const omitRedundantSizePin =
+        mmPin !== null &&
+        !mmPin.cellular &&
+        !mmPin.excludeCellular &&
+        !filteredOutAnyOffer &&
+        slugCarriesMillimeterSize(baseDeviceSlug, mmPin.mmSize);
+      const emittedDeviceSlug =
+        mmPin &&
+        !omitRedundantSizePin &&
+        baseDeviceSlug &&
+        !baseDeviceSlug.includes('@')
+          ? sanitizeMcpPublicText(`${baseDeviceSlug}@${mmPin.pin}`, 185)
+          : baseDeviceSlug;
+
+      return {
+        slug: emittedDeviceSlug,
+        name: sanitizeMcpPublicText(scoped.name, 240),
+        display_name: sanitizeMcpDisplayName(scoped, locale, lockedCategory),
+        brand: sanitizeMcpPublicText(scoped.brand, 80),
+        category: lockedCategory,
+        currency: deviceCurrency,
+        verified_min_price_vnd: verifiedMinPrice,
+        verified_max_price_vnd: verifiedMaxPrice,
+        in_stock_offer_count: plausibleInStockOffers.length,
+        excluded_unavailable_offer_count: excludedUnavailableCount,
+        excluded_bait_offer_count: excludedBaitCount,
+        sale_state: saleStateOfMaster(
+          scoped,
+          listingCountForSaleState(rawOffers.length, inStockOffers.length)
+        ),
+        bayesian_rating_5: productRatingScore5(scoped),
+        expert_rating_10: scored.expertScore10,
+        criteria_scores_5: scored.criteria,
+        category_criteria_scores_5: scored.categoryCriteria,
+        use_case_score_5: useCaseScore5,
+        use_case_score_10:
+          useCaseScore5 != null
+            ? roundScore(displayedScore5(useCaseScore5) * 2, 1)
+            : null,
+        authentic_review_count: scored.authenticReviewCount,
+        filtered_noise_review_count: scored.filteredNoiseReviewCount,
+        key_specs: scoped.key_specs ?? {},
+        specifications: scoped.specifications ?? {},
+        deal_radar: radarExportFields(
+          computeProductRadarSignal(scoped, plausibleInStockOffers)
+        ),
+        canonical_citation_url: buildCanonicalRateUrl(href),
+        observed_at: observedAt,
+        price_observed_at: devicePriceObservedAt,
+        freshness_source: deviceFreshnessSource,
+      };
+    }
+  );
 
   const scoredDevicesOnly = devices.filter((d) => d.use_case_score_5 !== null);
   const rankedByUseCase = [...scoredDevicesOnly].sort((a, b) => {

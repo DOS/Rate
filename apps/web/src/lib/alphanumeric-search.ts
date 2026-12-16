@@ -1228,6 +1228,7 @@ export function scopeOffersByMillimeterPin<T>(params: {
     params.pin.cellular && !productConnectivity.hasCellular;
 
   const scopedOffers: T[] = [];
+  let totalScannedOffers = 0;
   if (safeIsArray(params.offers)) {
     const maxOffers = Math.min(
       safeArrayLength(params.offers),
@@ -1241,6 +1242,7 @@ export function scopeOffersByMillimeterPin<T>(params: {
       } catch {
         continue;
       }
+      totalScannedOffers += 1;
       if (
         offerTitleMatchesRequestedMmVariant({
           offer,
@@ -1259,8 +1261,9 @@ export function scopeOffersByMillimeterPin<T>(params: {
   }
 
   if (
-    (requireExplicitMm || requireExplicitCellular) &&
-    scopedOffers.length === 0
+    ((requireExplicitMm || requireExplicitCellular) &&
+      scopedOffers.length === 0) ||
+    (totalScannedOffers > 0 && scopedOffers.length === 0)
   ) {
     return { matches: false, scopedOffers: [] };
   }
@@ -1287,6 +1290,7 @@ export function filterOffersForMillimeterFallback<T>(params: {
   matches: boolean;
   scopedOffers: T[];
   requiresOfferVerification: boolean;
+  requiresScopePin: boolean;
 } {
   const safeRequiredSizes = readSafeRequiredMmSizes(params.requiredMmSizes);
   if (!isPlainObject(params.product) || safeRequiredSizes.length === 0) {
@@ -1294,6 +1298,7 @@ export function filterOffersForMillimeterFallback<T>(params: {
       matches: false,
       scopedOffers: [],
       requiresOfferVerification: false,
+      requiresScopePin: false,
     };
   }
 
@@ -1310,6 +1315,7 @@ export function filterOffersForMillimeterFallback<T>(params: {
       matches: false,
       scopedOffers: [],
       requiresOfferVerification: false,
+      requiresScopePin: false,
     };
   }
 
@@ -1328,6 +1334,7 @@ export function filterOffersForMillimeterFallback<T>(params: {
       matches: false,
       scopedOffers: [],
       requiresOfferVerification: false,
+      requiresScopePin: false,
     };
   }
 
@@ -1345,6 +1352,7 @@ export function filterOffersForMillimeterFallback<T>(params: {
       matches: false,
       scopedOffers: [],
       requiresOfferVerification: false,
+      requiresScopePin: false,
     };
   }
 
@@ -1357,6 +1365,7 @@ export function filterOffersForMillimeterFallback<T>(params: {
       matches: false,
       scopedOffers: [],
       requiresOfferVerification: false,
+      requiresScopePin: false,
     };
   }
 
@@ -1376,6 +1385,7 @@ export function filterOffersForMillimeterFallback<T>(params: {
           matches: false,
           scopedOffers: [],
           requiresOfferVerification: false,
+          requiresScopePin: false,
         };
       }
     } else if (productConnectivity.hasStrictWatchCellular) {
@@ -1383,6 +1393,7 @@ export function filterOffersForMillimeterFallback<T>(params: {
         matches: false,
         scopedOffers: [],
         requiresOfferVerification: false,
+        requiresScopePin: false,
       };
     }
   } else if (
@@ -1393,6 +1404,7 @@ export function filterOffersForMillimeterFallback<T>(params: {
       matches: false,
       scopedOffers: [],
       requiresOfferVerification: false,
+      requiresScopePin: false,
     };
   }
 
@@ -1407,6 +1419,7 @@ export function filterOffersForMillimeterFallback<T>(params: {
         matches: false,
         scopedOffers: [],
         requiresOfferVerification: false,
+        requiresScopePin: false,
       };
     }
   }
@@ -1424,6 +1437,7 @@ export function filterOffersForMillimeterFallback<T>(params: {
         matches: false,
         scopedOffers: [],
         requiresOfferVerification,
+        requiresScopePin: false,
       };
     }
     const maxCheck = Math.min(
@@ -1460,11 +1474,13 @@ export function filterOffersForMillimeterFallback<T>(params: {
         matches: false,
         scopedOffers: [],
         requiresOfferVerification,
+        requiresScopePin: false,
       };
     }
   }
 
   const scopedOffers: T[] = [];
+  let totalScannedOffers = 0;
   if (safeIsArray(params.offers)) {
     const maxOffers = Math.min(
       safeArrayLength(params.offers),
@@ -1478,6 +1494,7 @@ export function filterOffersForMillimeterFallback<T>(params: {
       } catch {
         continue;
       }
+      totalScannedOffers += 1;
       if (
         offerTitleMatchesRequestedMmVariant({
           offer,
@@ -1495,7 +1512,27 @@ export function filterOffersForMillimeterFallback<T>(params: {
     }
   }
 
-  return { matches: true, scopedOffers, requiresOfferVerification };
+  if (totalScannedOffers > 0 && scopedOffers.length === 0) {
+    return {
+      matches: false,
+      scopedOffers: [],
+      requiresOfferVerification,
+      requiresScopePin: false,
+    };
+  }
+
+  const filteredOutAnyOffer = scopedOffers.length < totalScannedOffers;
+  const requiresScopePin =
+    requiresOfferVerification ||
+    (queryExcludesCellular && !productConnectivity.hasNonCellular) ||
+    filteredOutAnyOffer;
+
+  return {
+    matches: true,
+    scopedOffers,
+    requiresOfferVerification,
+    requiresScopePin,
+  };
 }
 
 /**
