@@ -1,6 +1,18 @@
 import 'server-only';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { NextResponse } from 'next/server';
+import {
+  DATA_FRESHNESS_HEADER,
+  DATA_FRESHNESS_UNKNOWN,
+  classifyHttpOutcome,
+  extractMcpPayloadFreshness,
+  normalizeMcpMethodTag,
+  normalizeMcpToolTag,
+  recordMcpCallMetric,
+  type McpMethodTag,
+  type McpToolTag,
+  type TelemetryOutcome,
+} from './agent-telemetry';
 import { z } from 'zod';
 import {
   EntityTypeSchema,
@@ -597,7 +609,8 @@ const MCP_CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
   'Access-Control-Allow-Headers':
     'Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id, Authorization',
-  'Access-Control-Expose-Headers': 'Retry-After, MCP-Protocol-Version',
+  'Access-Control-Expose-Headers':
+    'Retry-After, MCP-Protocol-Version, X-Rate-Data-Freshness',
 };
 
 export const MCP_DISCOVERY_CORS_HEADERS: Record<string, string> = {
@@ -8825,6 +8838,8 @@ function mcpResponseHeaders(
   return headers;
 }
 
+const mcpResponseOutcomeMap = new WeakMap<NextResponse, TelemetryOutcome>();
+
 function jsonRpcErrorResponse(
   httpStatus: number,
   id: string | number | null,
@@ -8834,7 +8849,11 @@ function jsonRpcErrorResponse(
   extraHeaders?: Record<string, string>,
   protocolVersion: string = MCP_LATEST_PROTOCOL_VERSION
 ): NextResponse {
-  return NextResponse.json(
+  const mergedExtra: Record<string, string> = {
+    [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
+    ...(isPlainRecord(extraHeaders) ? extraHeaders : {}),
+  };
+  const res = NextResponse.json(
     {
       jsonrpc: '2.0',
       id,
@@ -8846,17 +8865,31 @@ function jsonRpcErrorResponse(
     },
     {
       status: httpStatus,
-      headers: mcpResponseHeaders(protocolVersion, extraHeaders),
+      headers: mcpResponseHeaders(protocolVersion, mergedExtra),
     }
   );
+  const outcome: TelemetryOutcome =
+    httpStatus === 429
+      ? 'rate_limited'
+      : httpStatus >= 500 || code === -32603
+        ? 'error'
+        : 'client_error';
+  mcpResponseOutcomeMap.set(res, outcome);
+  return res;
 }
 
 function jsonRpcResultResponse(
   id: string | number,
   result: Record<string, unknown>,
-  protocolVersion: string = MCP_LATEST_PROTOCOL_VERSION
+  protocolVersion: string = MCP_LATEST_PROTOCOL_VERSION,
+  outcomeOverride?: TelemetryOutcome
 ): NextResponse {
-  return NextResponse.json(
+  const isToolError = safeGetOwn(result, 'isError') === true;
+  const freshness = extractMcpPayloadFreshness(
+    safeGetOwn(result, 'structuredContent'),
+    isToolError
+  );
+  const res = NextResponse.json(
     {
       jsonrpc: '2.0',
       id,
@@ -8864,9 +8897,16 @@ function jsonRpcResultResponse(
     },
     {
       status: 200,
-      headers: mcpResponseHeaders(protocolVersion),
+      headers: mcpResponseHeaders(protocolVersion, {
+        [DATA_FRESHNESS_HEADER]: freshness,
+      }),
     }
   );
+  mcpResponseOutcomeMap.set(
+    res,
+    outcomeOverride ?? (isToolError ? 'client_error' : 'success')
+  );
+  return res;
 }
 
 function isValidJsonContentType(rawHeader: string | null): boolean {
@@ -9325,432 +9365,375 @@ export async function handleMcpHttpPost(
   request: Request,
   options?: HandleMcpRequestOptions
 ): Promise<NextResponse> {
-  try {
-    const safeOptions = isPlainRecord(options) ? options : undefined;
-    const limiter = resolveLimiterCandidate(
-      safeGetOwn(safeOptions, 'rateLimiter'),
-      mcpRateLimiter
-    );
-    const internalLimiter = resolveLimiterCandidate(
-      safeGetOwn(safeOptions, 'internalRateLimiter'),
-      mcpInternalRateLimiter
-    );
-    const auditLimiter = resolveLimiterCandidate(
-      safeGetOwn(safeOptions, 'auditUrlRateLimiter'),
-      inspectRateLimiter
-    );
-    const isInternalCaller = isVerifiedInternalMcpCaller(
-      request,
-      safeGetOwn(safeOptions, 'internalToken')
-    );
-    let clientKey = 'anonymous';
+  const startedAt = Date.now();
+  const userAgent = safeGetRequestHeader(request, 'user-agent');
+  let telemetryMethod: McpMethodTag = 'invalid_request';
+  let telemetryTool: McpToolTag = 'none';
+
+  const execute = async (): Promise<NextResponse> => {
     try {
-      if (request && typeof request === 'object' && request.headers) {
-        clientKey = extractClientRateLimitKey(request.headers);
+      const safeOptions = isPlainRecord(options) ? options : undefined;
+      const limiter = resolveLimiterCandidate(
+        safeGetOwn(safeOptions, 'rateLimiter'),
+        mcpRateLimiter
+      );
+      const internalLimiter = resolveLimiterCandidate(
+        safeGetOwn(safeOptions, 'internalRateLimiter'),
+        mcpInternalRateLimiter
+      );
+      const auditLimiter = resolveLimiterCandidate(
+        safeGetOwn(safeOptions, 'auditUrlRateLimiter'),
+        inspectRateLimiter
+      );
+      const isInternalCaller = isVerifiedInternalMcpCaller(
+        request,
+        safeGetOwn(safeOptions, 'internalToken')
+      );
+      let clientKey = 'anonymous';
+      try {
+        if (request && typeof request === 'object' && request.headers) {
+          clientKey = extractClientRateLimitKey(request.headers);
+        }
+      } catch {
+        clientKey = 'anonymous';
       }
-    } catch {
-      clientKey = 'anonymous';
-    }
 
-    const rawHeaderVersion = safeGetRequestHeader(
-      request,
-      'mcp-protocol-version'
-    )?.trim();
-    if (
-      rawHeaderVersion &&
-      (rawHeaderVersion.length > 64 || /[\s\p{Cc}]/u.test(rawHeaderVersion))
-    ) {
-      return jsonRpcErrorResponse(
-        400,
-        null,
-        -32600,
-        'Invalid Request: malformed MCP-Protocol-Version header'
-      );
-    }
-    const headerVersionSupported = Boolean(
-      rawHeaderVersion &&
-      (SUPPORTED_MCP_PROTOCOL_VERSIONS as readonly string[]).includes(
-        rawHeaderVersion
-      )
-    );
-    const activeProtocolVersion = headerVersionSupported
-      ? rawHeaderVersion!
-      : MCP_LATEST_PROTOCOL_VERSION;
-
-    const activeLimiter = isInternalCaller ? internalLimiter : limiter;
-    const activeBucketKey = isInternalCaller
-      ? MCP_INTERNAL_BUCKET_KEY
-      : clientKey;
-    const activeRateLimitMax = isInternalCaller
-      ? MCP_INTERNAL_RATE_LIMIT_MAX_REQUESTS
-      : MCP_RATE_LIMIT_MAX_REQUESTS;
-
-    if (!activeLimiter.allow(activeBucketKey)) {
-      return jsonRpcErrorResponse(
-        429,
-        null,
-        -32029,
-        `Rate limit exceeded. Maximum ${activeRateLimitMax} MCP requests per minute.`,
-        {
-          code: 'RATE_LIMIT_EXCEEDED',
-          retryAfterSeconds: MCP_RETRY_AFTER_SECONDS,
-        },
-        { 'Retry-After': String(MCP_RETRY_AFTER_SECONDS) },
-        activeProtocolVersion
-      );
-    }
-
-    if (
-      !isValidJsonContentType(safeGetRequestHeader(request, 'content-type'))
-    ) {
-      return jsonRpcErrorResponse(
-        415,
-        null,
-        -32600,
-        'Unsupported Media Type: Content-Type must be application/json (UTF-8)',
-        undefined,
-        undefined,
-        activeProtocolVersion
-      );
-    }
-
-    if (!acceptsJsonResponse(safeGetRequestHeader(request, 'accept'))) {
-      return jsonRpcErrorResponse(
-        406,
-        null,
-        -32600,
-        'Not Acceptable: client must accept application/json',
-        undefined,
-        undefined,
-        activeProtocolVersion
-      );
-    }
-
-    const bodyOutcome = await readBoundedMcpJsonBody(
-      request,
-      MAX_MCP_BODY_BYTES
-    );
-    if (bodyOutcome.kind === 'too_large') {
-      return jsonRpcErrorResponse(
-        413,
-        null,
-        -32600,
-        `Request body exceeds ${MAX_MCP_BODY_BYTES} bytes limit`,
-        { code: 'PAYLOAD_TOO_LARGE', maxBytes: MAX_MCP_BODY_BYTES },
-        undefined,
-        activeProtocolVersion
-      );
-    }
-    if (bodyOutcome.kind === 'invalid_content_length') {
-      return jsonRpcErrorResponse(
-        400,
-        null,
-        -32600,
-        'Invalid Request: malformed Content-Length header',
-        undefined,
-        undefined,
-        activeProtocolVersion
-      );
-    }
-    if (bodyOutcome.kind === 'parse_error') {
-      return jsonRpcErrorResponse(
-        400,
-        null,
-        -32700,
-        bodyOutcome.message,
-        undefined,
-        undefined,
-        activeProtocolVersion
-      );
-    }
-    if (bodyOutcome.kind === 'guard_error') {
-      return jsonRpcErrorResponse(
-        400,
-        null,
-        bodyOutcome.rpcCode,
-        bodyOutcome.message,
-        undefined,
-        undefined,
-        activeProtocolVersion
-      );
-    }
-
-    const envelope = bodyOutcome.value;
-    if (!isPlainRecord(envelope)) {
-      return jsonRpcErrorResponse(
-        400,
-        null,
-        -32600,
-        'Invalid Request: JSON-RPC 2.0 message must be a JSON object',
-        undefined,
-        undefined,
-        activeProtocolVersion
-      );
-    }
-
-    const jsonrpcVersion = Object.hasOwn(envelope, 'jsonrpc')
-      ? envelope.jsonrpc
-      : undefined;
-    const rawMethod = Object.hasOwn(envelope, 'method')
-      ? envelope.method
-      : undefined;
-    const hasId = Object.hasOwn(envelope, 'id');
-    const rawId = hasId ? envelope.id : undefined;
-    const parsedId = hasId
-      ? extractValidRpcId(rawId, bodyOutcome.unsafeNumericId)
-      : { valid: false, id: null };
-
-    if (
-      jsonrpcVersion !== '2.0' ||
-      typeof rawMethod !== 'string' ||
-      !rawMethod.trim() ||
-      rawMethod.length > 128 ||
-      /\p{Cc}/u.test(rawMethod)
-    ) {
-      return jsonRpcErrorResponse(
-        400,
-        parsedId.valid ? parsedId.id : null,
-        -32600,
-        'Invalid Request: expected jsonrpc "2.0" and a valid method name',
-        undefined,
-        undefined,
-        activeProtocolVersion
-      );
-    }
-
-    const method = rawMethod.trim();
-
-    // Enforce supported MCP-Protocol-Version header only on post-initialize calls,
-    // allowing newer clients sending MCP-Protocol-Version on initialize to negotiate down.
-    if (
-      method !== 'initialize' &&
-      rawHeaderVersion &&
-      !headerVersionSupported
-    ) {
-      return jsonRpcErrorResponse(
-        400,
-        parsedId.valid ? parsedId.id : null,
-        -32600,
-        `Unsupported MCP-Protocol-Version header. Supported versions: ${SUPPORTED_MCP_PROTOCOL_VERSIONS.join(', ')}`
-      );
-    }
-
-    const hasParams = Object.hasOwn(envelope, 'params');
-    const rawParams = hasParams ? envelope.params : undefined;
-
-    // JSON-RPC 2.0 notifications omit `id`.
-    if (!hasId) {
+      const rawHeaderVersion = safeGetRequestHeader(
+        request,
+        'mcp-protocol-version'
+      )?.trim();
       if (
-        method === 'notifications/initialized' ||
-        method.startsWith('notifications/')
+        rawHeaderVersion &&
+        (rawHeaderVersion.length > 64 || /[\s\p{Cc}]/u.test(rawHeaderVersion))
       ) {
-        if (rawParams !== undefined && !isPlainRecord(rawParams)) {
+        return jsonRpcErrorResponse(
+          400,
+          null,
+          -32600,
+          'Invalid Request: malformed MCP-Protocol-Version header'
+        );
+      }
+      const headerVersionSupported = Boolean(
+        rawHeaderVersion &&
+        (SUPPORTED_MCP_PROTOCOL_VERSIONS as readonly string[]).includes(
+          rawHeaderVersion
+        )
+      );
+      const activeProtocolVersion = headerVersionSupported
+        ? rawHeaderVersion!
+        : MCP_LATEST_PROTOCOL_VERSION;
+
+      const activeLimiter = isInternalCaller ? internalLimiter : limiter;
+      const activeBucketKey = isInternalCaller
+        ? MCP_INTERNAL_BUCKET_KEY
+        : clientKey;
+      const activeRateLimitMax = isInternalCaller
+        ? MCP_INTERNAL_RATE_LIMIT_MAX_REQUESTS
+        : MCP_RATE_LIMIT_MAX_REQUESTS;
+
+      if (!activeLimiter.allow(activeBucketKey)) {
+        return jsonRpcErrorResponse(
+          429,
+          null,
+          -32029,
+          `Rate limit exceeded. Maximum ${activeRateLimitMax} MCP requests per minute.`,
+          {
+            code: 'RATE_LIMIT_EXCEEDED',
+            retryAfterSeconds: MCP_RETRY_AFTER_SECONDS,
+          },
+          { 'Retry-After': String(MCP_RETRY_AFTER_SECONDS) },
+          activeProtocolVersion
+        );
+      }
+
+      if (
+        !isValidJsonContentType(safeGetRequestHeader(request, 'content-type'))
+      ) {
+        return jsonRpcErrorResponse(
+          415,
+          null,
+          -32600,
+          'Unsupported Media Type: Content-Type must be application/json (UTF-8)',
+          undefined,
+          undefined,
+          activeProtocolVersion
+        );
+      }
+
+      if (!acceptsJsonResponse(safeGetRequestHeader(request, 'accept'))) {
+        return jsonRpcErrorResponse(
+          406,
+          null,
+          -32600,
+          'Not Acceptable: client must accept application/json',
+          undefined,
+          undefined,
+          activeProtocolVersion
+        );
+      }
+
+      const bodyOutcome = await readBoundedMcpJsonBody(
+        request,
+        MAX_MCP_BODY_BYTES
+      );
+      if (bodyOutcome.kind === 'too_large') {
+        return jsonRpcErrorResponse(
+          413,
+          null,
+          -32600,
+          `Request body exceeds ${MAX_MCP_BODY_BYTES} bytes limit`,
+          { code: 'PAYLOAD_TOO_LARGE', maxBytes: MAX_MCP_BODY_BYTES },
+          undefined,
+          activeProtocolVersion
+        );
+      }
+      if (bodyOutcome.kind === 'invalid_content_length') {
+        return jsonRpcErrorResponse(
+          400,
+          null,
+          -32600,
+          'Invalid Request: malformed Content-Length header',
+          undefined,
+          undefined,
+          activeProtocolVersion
+        );
+      }
+      if (bodyOutcome.kind === 'parse_error') {
+        return jsonRpcErrorResponse(
+          400,
+          null,
+          -32700,
+          bodyOutcome.message,
+          undefined,
+          undefined,
+          activeProtocolVersion
+        );
+      }
+      if (bodyOutcome.kind === 'guard_error') {
+        return jsonRpcErrorResponse(
+          400,
+          null,
+          bodyOutcome.rpcCode,
+          bodyOutcome.message,
+          undefined,
+          undefined,
+          activeProtocolVersion
+        );
+      }
+
+      const envelope = bodyOutcome.value;
+      if (!isPlainRecord(envelope)) {
+        return jsonRpcErrorResponse(
+          400,
+          null,
+          -32600,
+          'Invalid Request: JSON-RPC 2.0 message must be a JSON object',
+          undefined,
+          undefined,
+          activeProtocolVersion
+        );
+      }
+
+      const jsonrpcVersion = Object.hasOwn(envelope, 'jsonrpc')
+        ? envelope.jsonrpc
+        : undefined;
+      const rawMethod = Object.hasOwn(envelope, 'method')
+        ? envelope.method
+        : undefined;
+      const hasId = Object.hasOwn(envelope, 'id');
+      const rawId = hasId ? envelope.id : undefined;
+      const parsedId = hasId
+        ? extractValidRpcId(rawId, bodyOutcome.unsafeNumericId)
+        : { valid: false, id: null };
+
+      if (
+        jsonrpcVersion !== '2.0' ||
+        typeof rawMethod !== 'string' ||
+        !rawMethod.trim() ||
+        rawMethod.length > 128 ||
+        /\p{Cc}/u.test(rawMethod)
+      ) {
+        return jsonRpcErrorResponse(
+          400,
+          parsedId.valid ? parsedId.id : null,
+          -32600,
+          'Invalid Request: expected jsonrpc "2.0" and a valid method name',
+          undefined,
+          undefined,
+          activeProtocolVersion
+        );
+      }
+
+      const method = rawMethod.trim();
+      telemetryMethod = normalizeMcpMethodTag(method);
+
+      // Enforce supported MCP-Protocol-Version header only on post-initialize calls,
+      // allowing newer clients sending MCP-Protocol-Version on initialize to negotiate down.
+      if (
+        method !== 'initialize' &&
+        rawHeaderVersion &&
+        !headerVersionSupported
+      ) {
+        return jsonRpcErrorResponse(
+          400,
+          parsedId.valid ? parsedId.id : null,
+          -32600,
+          `Unsupported MCP-Protocol-Version header. Supported versions: ${SUPPORTED_MCP_PROTOCOL_VERSIONS.join(', ')}`
+        );
+      }
+
+      const hasParams = Object.hasOwn(envelope, 'params');
+      const rawParams = hasParams ? envelope.params : undefined;
+
+      // JSON-RPC 2.0 notifications omit `id`.
+      if (!hasId) {
+        if (
+          method === 'notifications/initialized' ||
+          method.startsWith('notifications/')
+        ) {
+          if (rawParams !== undefined && !isPlainRecord(rawParams)) {
+            return jsonRpcErrorResponse(
+              400,
+              null,
+              -32602,
+              'Invalid params: notification params must be an object when provided',
+              undefined,
+              undefined,
+              activeProtocolVersion
+            );
+          }
+          return new NextResponse(null, {
+            status: 202,
+            headers: mcpResponseHeaders(activeProtocolVersion, {
+              [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
+            }),
+          });
+        }
+        return jsonRpcErrorResponse(
+          400,
+          null,
+          -32600,
+          'Invalid Request: id is required for JSON-RPC request methods',
+          undefined,
+          undefined,
+          activeProtocolVersion
+        );
+      }
+
+      if (!parsedId.valid || parsedId.id === null) {
+        return jsonRpcErrorResponse(
+          400,
+          null,
+          -32600,
+          'Invalid Request: id must be a non-empty string (<= 256 chars) or safe integer',
+          undefined,
+          undefined,
+          activeProtocolVersion
+        );
+      }
+
+      const requestId = parsedId.id;
+      if (rawParams !== undefined && !isPlainRecord(rawParams)) {
+        return jsonRpcErrorResponse(
+          200,
+          requestId,
+          -32602,
+          'Invalid params: params must be a JSON object when provided',
+          undefined,
+          undefined,
+          activeProtocolVersion
+        );
+      }
+
+      const readers = resolveMcpReaders(safeGetOwn(safeOptions, 'readers'));
+
+      if (method === 'initialize') {
+        const parsedInit = InitializeParamsSchema.safeParse(rawParams ?? {});
+        if (!parsedInit.success) {
           return jsonRpcErrorResponse(
-            400,
-            null,
+            200,
+            requestId,
             -32602,
-            'Invalid params: notification params must be an object when provided',
-            undefined,
-            undefined,
-            activeProtocolVersion
+            'Invalid params for initialize'
           );
         }
-        return new NextResponse(null, {
-          status: 202,
-          headers: mcpResponseHeaders(activeProtocolVersion),
-        });
-      }
-      return jsonRpcErrorResponse(
-        400,
-        null,
-        -32600,
-        'Invalid Request: id is required for JSON-RPC request methods',
-        undefined,
-        undefined,
-        activeProtocolVersion
-      );
-    }
+        const requestedVersion = parsedInit.data.protocolVersion;
+        const negotiatedVersion =
+          requestedVersion &&
+          (SUPPORTED_MCP_PROTOCOL_VERSIONS as readonly string[]).includes(
+            requestedVersion
+          )
+            ? requestedVersion
+            : MCP_LATEST_PROTOCOL_VERSION;
 
-    if (!parsedId.valid || parsedId.id === null) {
-      return jsonRpcErrorResponse(
-        400,
-        null,
-        -32600,
-        'Invalid Request: id must be a non-empty string (<= 256 chars) or safe integer',
-        undefined,
-        undefined,
-        activeProtocolVersion
-      );
-    }
-
-    const requestId = parsedId.id;
-    if (rawParams !== undefined && !isPlainRecord(rawParams)) {
-      return jsonRpcErrorResponse(
-        200,
-        requestId,
-        -32602,
-        'Invalid params: params must be a JSON object when provided',
-        undefined,
-        undefined,
-        activeProtocolVersion
-      );
-    }
-
-    const readers = resolveMcpReaders(safeGetOwn(safeOptions, 'readers'));
-
-    if (method === 'initialize') {
-      const parsedInit = InitializeParamsSchema.safeParse(rawParams ?? {});
-      if (!parsedInit.success) {
-        return jsonRpcErrorResponse(
-          200,
+        return jsonRpcResultResponse(
           requestId,
-          -32602,
-          'Invalid params for initialize'
-        );
-      }
-      const requestedVersion = parsedInit.data.protocolVersion;
-      const negotiatedVersion =
-        requestedVersion &&
-        (SUPPORTED_MCP_PROTOCOL_VERSIONS as readonly string[]).includes(
-          requestedVersion
-        )
-          ? requestedVersion
-          : MCP_LATEST_PROTOCOL_VERSION;
-
-      return jsonRpcResultResponse(
-        requestId,
-        {
-          protocolVersion: negotiatedVersion,
-          capabilities: {
-            tools: {
-              listChanged: false,
+          {
+            protocolVersion: negotiatedVersion,
+            capabilities: {
+              tools: {
+                listChanged: false,
+              },
+              resources: {
+                subscribe: false,
+                listChanged: false,
+              },
+              prompts: {
+                listChanged: false,
+              },
             },
-            resources: {
-              subscribe: false,
-              listChanged: false,
-            },
-            prompts: {
-              listChanged: false,
-            },
+            serverInfo: MCP_SERVER_INFO,
+            instructions: MCP_SERVER_INSTRUCTIONS,
           },
-          serverInfo: MCP_SERVER_INFO,
-          instructions: MCP_SERVER_INSTRUCTIONS,
-        },
-        negotiatedVersion
-      );
-    }
-
-    if (method === 'notifications/initialized') {
-      return jsonRpcResultResponse(requestId, {}, activeProtocolVersion);
-    }
-
-    if (method === 'ping') {
-      return jsonRpcResultResponse(requestId, {}, activeProtocolVersion);
-    }
-
-    if (method === 'resources/list') {
-      if (
-        rawParams &&
-        Object.hasOwn(rawParams, 'cursor') &&
-        rawParams.cursor != null
-      ) {
-        return jsonRpcErrorResponse(
-          200,
-          requestId,
-          -32602,
-          'Invalid params: unknown pagination cursor',
-          undefined,
-          undefined,
-          activeProtocolVersion
+          negotiatedVersion
         );
       }
-      return jsonRpcResultResponse(
-        requestId,
-        {
-          resources: MCP_RESOURCE_DEFINITIONS,
-        },
-        activeProtocolVersion
-      );
-    }
 
-    if (method === 'resources/templates/list') {
-      if (
-        rawParams &&
-        Object.hasOwn(rawParams, 'cursor') &&
-        rawParams.cursor != null
-      ) {
-        return jsonRpcErrorResponse(
-          200,
-          requestId,
-          -32602,
-          'Invalid params: unknown pagination cursor',
-          undefined,
-          undefined,
-          activeProtocolVersion
-        );
+      if (method === 'notifications/initialized') {
+        return jsonRpcResultResponse(requestId, {}, activeProtocolVersion);
       }
-      return jsonRpcResultResponse(
-        requestId,
-        {
-          resourceTemplates: MCP_RESOURCE_TEMPLATE_DEFINITIONS,
-        },
-        activeProtocolVersion
-      );
-    }
 
-    if (method === 'resources/read') {
-      if (!rawParams) {
-        return jsonRpcErrorResponse(
-          200,
-          requestId,
-          -32602,
-          'Invalid params: resources/read requires params object with uri',
-          undefined,
-          undefined,
-          activeProtocolVersion
-        );
+      if (method === 'ping') {
+        return jsonRpcResultResponse(requestId, {}, activeProtocolVersion);
       }
-      const paramKeys = Object.keys(rawParams);
-      for (let i = 0; i < paramKeys.length; i += 1) {
-        const key = paramKeys[i]!;
+
+      if (method === 'resources/list') {
         if (
-          isUnsafeObjectKey(key) ||
-          !MCP_RESOURCE_READ_ALLOWED_PARAMS.has(key)
+          rawParams &&
+          Object.hasOwn(rawParams, 'cursor') &&
+          rawParams.cursor != null
         ) {
           return jsonRpcErrorResponse(
             200,
             requestId,
             -32602,
-            `Invalid params: unexpected resources/read parameter "${sanitizeMcpPublicText(key, 64)}"`,
+            'Invalid params: unknown pagination cursor',
             undefined,
             undefined,
             activeProtocolVersion
           );
         }
+        return jsonRpcResultResponse(
+          requestId,
+          {
+            resources: MCP_RESOURCE_DEFINITIONS,
+          },
+          activeProtocolVersion
+        );
       }
-      const rawUri = Object.hasOwn(rawParams, 'uri')
-        ? rawParams.uri
-        : undefined;
-      try {
-        const resourceOutcome = await resolveMcpResourceRead(rawUri, readers);
-        if (resourceOutcome.kind === 'invalid_params') {
+
+      if (method === 'resources/templates/list') {
+        if (
+          rawParams &&
+          Object.hasOwn(rawParams, 'cursor') &&
+          rawParams.cursor != null
+        ) {
           return jsonRpcErrorResponse(
             200,
             requestId,
             -32602,
-            resourceOutcome.message,
+            'Invalid params: unknown pagination cursor',
             undefined,
-            undefined,
-            activeProtocolVersion
-          );
-        }
-        if (resourceOutcome.kind === 'not_found') {
-          return jsonRpcErrorResponse(
-            200,
-            requestId,
-            -32002,
-            `Resource not found: ${sanitizeMcpPublicText(resourceOutcome.uri, 128)}`,
-            { uri: resourceOutcome.uri },
             undefined,
             activeProtocolVersion
           );
@@ -9758,601 +9741,700 @@ export async function handleMcpHttpPost(
         return jsonRpcResultResponse(
           requestId,
           {
-            contents: [resourceOutcome.content],
+            resourceTemplates: MCP_RESOURCE_TEMPLATE_DEFINITIONS,
           },
           activeProtocolVersion
         );
-      } catch {
-        return jsonRpcErrorResponse(
-          200,
-          requestId,
-          -32603,
-          'Temporary service error while reading verified resource. Please retry shortly.',
-          undefined,
-          undefined,
-          activeProtocolVersion
-        );
       }
-    }
 
-    if (method === 'prompts/list') {
-      if (
-        rawParams &&
-        Object.hasOwn(rawParams, 'cursor') &&
-        rawParams.cursor != null
-      ) {
-        return jsonRpcErrorResponse(
-          200,
-          requestId,
-          -32602,
-          'Invalid params: unknown pagination cursor',
-          undefined,
-          undefined,
-          activeProtocolVersion
-        );
-      }
-      return jsonRpcResultResponse(
-        requestId,
-        {
-          prompts: MCP_PROMPT_DEFINITIONS,
-        },
-        activeProtocolVersion
-      );
-    }
-
-    if (method === 'prompts/get') {
-      if (!rawParams) {
-        return jsonRpcErrorResponse(
-          200,
-          requestId,
-          -32602,
-          'Invalid params: prompts/get requires params object with prompt name',
-          undefined,
-          undefined,
-          activeProtocolVersion
-        );
-      }
-      const promptName = Object.hasOwn(rawParams, 'name')
-        ? rawParams.name
-        : undefined;
-      const rawPromptArgs = Object.hasOwn(rawParams, 'arguments')
-        ? rawParams.arguments
-        : undefined;
-      if (rawPromptArgs !== undefined && !isPlainRecord(rawPromptArgs)) {
-        return jsonRpcErrorResponse(
-          200,
-          requestId,
-          -32602,
-          'Invalid params: prompt arguments must be a JSON object',
-          undefined,
-          undefined,
-          activeProtocolVersion
-        );
-      }
-      const safePromptArgs =
-        rawPromptArgs ?? (Object.create(null) as Record<string, unknown>);
-      const promptOutcome = resolveMcpPromptGet(promptName, safePromptArgs);
-      if (promptOutcome.kind === 'invalid_params') {
-        return jsonRpcErrorResponse(
-          200,
-          requestId,
-          -32602,
-          promptOutcome.message,
-          undefined,
-          undefined,
-          activeProtocolVersion
-        );
-      }
-      return jsonRpcResultResponse(
-        requestId,
-        promptOutcome.result as unknown as Record<string, unknown>,
-        activeProtocolVersion
-      );
-    }
-
-    if (method === 'tools/list') {
-      if (
-        rawParams &&
-        Object.hasOwn(rawParams, 'cursor') &&
-        rawParams.cursor != null
-      ) {
-        return jsonRpcErrorResponse(
-          200,
-          requestId,
-          -32602,
-          'Invalid params: unknown pagination cursor',
-          undefined,
-          undefined,
-          activeProtocolVersion
-        );
-      }
-      return jsonRpcResultResponse(
-        requestId,
-        {
-          tools: MCP_TOOL_DEFINITIONS,
-        },
-        activeProtocolVersion
-      );
-    }
-
-    if (method === 'tools/call') {
-      if (!rawParams) {
-        return jsonRpcErrorResponse(
-          200,
-          requestId,
-          -32602,
-          'Invalid params: tools/call requires params object with tool name',
-          undefined,
-          undefined,
-          activeProtocolVersion
-        );
-      }
-      const toolName = Object.hasOwn(rawParams, 'name')
-        ? rawParams.name
-        : undefined;
-      const rawToolArgs = Object.hasOwn(rawParams, 'arguments')
-        ? rawParams.arguments
-        : {};
-      if (typeof toolName !== 'string' || !toolName.trim()) {
-        return jsonRpcErrorResponse(
-          200,
-          requestId,
-          -32602,
-          'Invalid params: tool name must be a non-empty string',
-          undefined,
-          undefined,
-          activeProtocolVersion
-        );
-      }
-      if (rawToolArgs !== undefined && !isPlainRecord(rawToolArgs)) {
-        return jsonRpcErrorResponse(
-          200,
-          requestId,
-          -32602,
-          'Invalid params: tool arguments must be a JSON object',
-          undefined,
-          undefined,
-          activeProtocolVersion
-        );
-      }
-      const safeToolArgs =
-        rawToolArgs ?? (Object.create(null) as Record<string, unknown>);
-
-      try {
-        switch (toolName) {
-          case 'search_verified_catalog': {
-            const parsed =
-              SearchVerifiedCatalogInputSchema.safeParse(safeToolArgs);
-            if (!parsed.success) {
-              return jsonRpcErrorResponse(
-                200,
-                requestId,
-                -32602,
-                formatZodIssuesForMcp(parsed.error.issues),
-                undefined,
-                undefined,
-                activeProtocolVersion
-              );
-            }
-            const result = await executeSearchVerifiedCatalog(
-              parsed.data,
-              readers
-            );
-            return jsonRpcResultResponse(
-              requestId,
-              result as unknown as Record<string, unknown>,
-              activeProtocolVersion
-            );
-          }
-
-          case 'get_22_store_offers_and_price_truth': {
-            const parsed =
-              GetStoreOffersAndPriceTruthInputSchema.safeParse(safeToolArgs);
-            if (!parsed.success) {
-              return jsonRpcErrorResponse(
-                200,
-                requestId,
-                -32602,
-                formatZodIssuesForMcp(parsed.error.issues),
-                undefined,
-                undefined,
-                activeProtocolVersion
-              );
-            }
-            const result = await executeGetStoreOffersAndPriceTruth(
-              parsed.data,
-              readers
-            );
-            return jsonRpcResultResponse(
-              requestId,
-              result as unknown as Record<string, unknown>,
-              activeProtocolVersion
-            );
-          }
-
-          case 'compare_devices_by_use_case': {
-            const parsed =
-              CompareDevicesByUseCaseInputSchema.safeParse(safeToolArgs);
-            if (!parsed.success) {
-              return jsonRpcErrorResponse(
-                200,
-                requestId,
-                -32602,
-                formatZodIssuesForMcp(parsed.error.issues),
-                undefined,
-                undefined,
-                activeProtocolVersion
-              );
-            }
-            const result = await executeCompareDevicesByUseCase(
-              parsed.data,
-              readers
-            );
-            return jsonRpcResultResponse(
-              requestId,
-              result as unknown as Record<string, unknown>,
-              activeProtocolVersion
-            );
-          }
-
-          case 'audit_listing_url': {
-            const parsed = AuditListingUrlInputSchema.safeParse(safeToolArgs);
-            if (!parsed.success) {
-              return jsonRpcErrorResponse(
-                200,
-                requestId,
-                -32602,
-                formatZodIssuesForMcp(parsed.error.issues),
-                undefined,
-                undefined,
-                activeProtocolVersion
-              );
-            }
-            if (!auditLimiter.allow(clientKey)) {
-              return jsonRpcErrorResponse(
-                429,
-                requestId,
-                -32029,
-                'Rate limit exceeded. Maximum 30 listing URL audits per minute.',
-                {
-                  code: 'RATE_LIMIT_EXCEEDED',
-                  retryAfterSeconds: MCP_RETRY_AFTER_SECONDS,
-                },
-                { 'Retry-After': String(MCP_RETRY_AFTER_SECONDS) },
-                activeProtocolVersion
-              );
-            }
-            const result = await executeAuditListingUrl(parsed.data, readers);
-            return jsonRpcResultResponse(
-              requestId,
-              result as unknown as Record<string, unknown>,
-              activeProtocolVersion
-            );
-          }
-
-          case 'get_genuine_deals': {
-            const parsed = GetGenuineDealsInputSchema.safeParse(safeToolArgs);
-            if (!parsed.success) {
-              return jsonRpcErrorResponse(
-                200,
-                requestId,
-                -32602,
-                formatZodIssuesForMcp(parsed.error.issues),
-                undefined,
-                undefined,
-                activeProtocolVersion
-              );
-            }
-            const result = await executeGetGenuineDeals(parsed.data, readers);
-            return jsonRpcResultResponse(
-              requestId,
-              result as unknown as Record<string, unknown>,
-              activeProtocolVersion
-            );
-          }
-
-          case 'optimize_combo_cart': {
-            const parsed = OptimizeComboCartInputSchema.safeParse(safeToolArgs);
-            if (!parsed.success) {
-              return jsonRpcErrorResponse(
-                200,
-                requestId,
-                -32602,
-                formatZodIssuesForMcp(parsed.error.issues),
-                undefined,
-                undefined,
-                activeProtocolVersion
-              );
-            }
-            const result = await executeOptimizeComboCart(parsed.data, readers);
-            return jsonRpcResultResponse(
-              requestId,
-              result as unknown as Record<string, unknown>,
-              activeProtocolVersion
-            );
-          }
-
-          case 'calculate_effective_price': {
-            const parsed =
-              CalculateEffectivePriceInputSchema.safeParse(safeToolArgs);
-            if (!parsed.success) {
-              return jsonRpcErrorResponse(
-                200,
-                requestId,
-                -32602,
-                formatZodIssuesForMcp(parsed.error.issues),
-                undefined,
-                undefined,
-                activeProtocolVersion
-              );
-            }
-            const result = await executeCalculateEffectivePrice(
-              parsed.data,
-              readers
-            );
-            return jsonRpcResultResponse(
-              requestId,
-              result as unknown as Record<string, unknown>,
-              activeProtocolVersion
-            );
-          }
-
-          case 'get_chain_branches': {
-            const parsed = GetChainBranchesInputSchema.safeParse(safeToolArgs);
-            if (!parsed.success) {
-              return jsonRpcErrorResponse(
-                200,
-                requestId,
-                -32602,
-                formatZodIssuesForMcp(parsed.error.issues),
-                undefined,
-                undefined,
-                activeProtocolVersion
-              );
-            }
-            const result = await executeGetChainBranches(parsed.data, readers);
-            return jsonRpcResultResponse(
-              requestId,
-              result as unknown as Record<string, unknown>,
-              activeProtocolVersion
-            );
-          }
-
-          case 'get_place_location_facets': {
-            const parsed =
-              GetPlaceLocationFacetsInputSchema.safeParse(safeToolArgs);
-            if (!parsed.success) {
-              return jsonRpcErrorResponse(
-                200,
-                requestId,
-                -32602,
-                formatZodIssuesForMcp(parsed.error.issues),
-                undefined,
-                undefined,
-                activeProtocolVersion
-              );
-            }
-            const result = await executeGetPlaceLocationFacets(
-              parsed.data,
-              readers
-            );
-            return jsonRpcResultResponse(
-              requestId,
-              result as unknown as Record<string, unknown>,
-              activeProtocolVersion
-            );
-          }
-
-          case 'get_item_relations': {
-            const parsed = GetItemRelationsInputSchema.safeParse(safeToolArgs);
-            if (!parsed.success) {
-              return jsonRpcErrorResponse(
-                200,
-                requestId,
-                -32602,
-                formatZodIssuesForMcp(parsed.error.issues),
-                undefined,
-                undefined,
-                activeProtocolVersion
-              );
-            }
-            const result = await executeGetItemRelations(parsed.data, readers);
-            return jsonRpcResultResponse(
-              requestId,
-              result as unknown as Record<string, unknown>,
-              activeProtocolVersion
-            );
-          }
-
-          case 'get_bank_type_facets': {
-            const parsed = GetBankTypeFacetsInputSchema.safeParse(safeToolArgs);
-            if (!parsed.success) {
-              return jsonRpcErrorResponse(
-                200,
-                requestId,
-                -32602,
-                formatZodIssuesForMcp(parsed.error.issues),
-                undefined,
-                undefined,
-                activeProtocolVersion
-              );
-            }
-            const result = await executeGetBankTypeFacets(readers);
-            return jsonRpcResultResponse(
-              requestId,
-              result as unknown as Record<string, unknown>,
-              activeProtocolVersion
-            );
-          }
-
-          case 'search_verified_businesses': {
-            const parsed =
-              SearchVerifiedBusinessesInputSchema.safeParse(safeToolArgs);
-            if (!parsed.success) {
-              return jsonRpcErrorResponse(
-                200,
-                requestId,
-                -32602,
-                formatZodIssuesForMcp(parsed.error.issues),
-                undefined,
-                undefined,
-                activeProtocolVersion
-              );
-            }
-            const result = await executeSearchVerifiedBusinesses(
-              parsed.data,
-              readers
-            );
-            return jsonRpcResultResponse(
-              requestId,
-              result as unknown as Record<string, unknown>,
-              activeProtocolVersion
-            );
-          }
-
-          case 'get_business_profile': {
-            const parsed =
-              GetBusinessProfileInputSchema.safeParse(safeToolArgs);
-            if (!parsed.success) {
-              return jsonRpcErrorResponse(
-                200,
-                requestId,
-                -32602,
-                formatZodIssuesForMcp(parsed.error.issues),
-                undefined,
-                undefined,
-                activeProtocolVersion
-              );
-            }
-            const result = await executeGetBusinessProfile(
-              parsed.data,
-              readers
-            );
-            return jsonRpcResultResponse(
-              requestId,
-              result as unknown as Record<string, unknown>,
-              activeProtocolVersion
-            );
-          }
-
-          case 'get_merchant_trust_profile': {
-            const parsed =
-              GetMerchantTrustProfileInputSchema.safeParse(safeToolArgs);
-            if (!parsed.success) {
-              return jsonRpcErrorResponse(
-                200,
-                requestId,
-                -32602,
-                formatZodIssuesForMcp(parsed.error.issues),
-                undefined,
-                undefined,
-                activeProtocolVersion
-              );
-            }
-            const result = await executeGetMerchantTrustProfile(
-              parsed.data,
-              readers
-            );
-            return jsonRpcResultResponse(
-              requestId,
-              result as unknown as Record<string, unknown>,
-              activeProtocolVersion
-            );
-          }
-
-          case 'get_category_leaderboard': {
-            const parsed =
-              GetCategoryLeaderboardInputSchema.safeParse(safeToolArgs);
-            if (!parsed.success) {
-              return jsonRpcErrorResponse(
-                200,
-                requestId,
-                -32602,
-                formatZodIssuesForMcp(parsed.error.issues),
-                undefined,
-                undefined,
-                activeProtocolVersion
-              );
-            }
-            const result = await executeGetCategoryLeaderboard(
-              parsed.data,
-              readers
-            );
-            return jsonRpcResultResponse(
-              requestId,
-              result as unknown as Record<string, unknown>,
-              activeProtocolVersion
-            );
-          }
-
-          case 'get_reviewer_profile': {
-            const parsed =
-              GetReviewerProfileInputSchema.safeParse(safeToolArgs);
-            if (!parsed.success) {
-              return jsonRpcErrorResponse(
-                200,
-                requestId,
-                -32602,
-                formatZodIssuesForMcp(parsed.error.issues),
-                undefined,
-                undefined,
-                activeProtocolVersion
-              );
-            }
-            const result = await executeGetReviewerProfile(
-              parsed.data,
-              readers
-            );
-            return jsonRpcResultResponse(
-              requestId,
-              result as unknown as Record<string, unknown>,
-              activeProtocolVersion
-            );
-          }
-
-          default:
+      if (method === 'resources/read') {
+        if (!rawParams) {
+          return jsonRpcErrorResponse(
+            200,
+            requestId,
+            -32602,
+            'Invalid params: resources/read requires params object with uri',
+            undefined,
+            undefined,
+            activeProtocolVersion
+          );
+        }
+        const paramKeys = Object.keys(rawParams);
+        for (let i = 0; i < paramKeys.length; i += 1) {
+          const key = paramKeys[i]!;
+          if (
+            isUnsafeObjectKey(key) ||
+            !MCP_RESOURCE_READ_ALLOWED_PARAMS.has(key)
+          ) {
             return jsonRpcErrorResponse(
               200,
               requestId,
               -32602,
-              `Unknown MCP tool: ${sanitizeMcpPublicText(toolName, 80)}`,
+              `Invalid params: unexpected resources/read parameter "${sanitizeMcpPublicText(key, 64)}"`,
               undefined,
               undefined,
               activeProtocolVersion
             );
+          }
         }
-      } catch {
-        const snapshotAt = safeNowIso(readers);
-        const safeErrorResult = buildToolCallResult(
-          {
-            ok: false,
-            error:
-              'Temporary service error while reading verified catalog data. Please retry shortly.',
-            canonical_citation_url: CANONICAL_RATE_ORIGIN,
-            observed_at: snapshotAt,
-          },
-          true
-        );
+        const rawUri = Object.hasOwn(rawParams, 'uri')
+          ? rawParams.uri
+          : undefined;
+        try {
+          const resourceOutcome = await resolveMcpResourceRead(rawUri, readers);
+          if (resourceOutcome.kind === 'invalid_params') {
+            return jsonRpcErrorResponse(
+              200,
+              requestId,
+              -32602,
+              resourceOutcome.message,
+              undefined,
+              undefined,
+              activeProtocolVersion
+            );
+          }
+          if (resourceOutcome.kind === 'not_found') {
+            return jsonRpcErrorResponse(
+              200,
+              requestId,
+              -32002,
+              `Resource not found: ${sanitizeMcpPublicText(resourceOutcome.uri, 128)}`,
+              { uri: resourceOutcome.uri },
+              undefined,
+              activeProtocolVersion
+            );
+          }
+          return jsonRpcResultResponse(
+            requestId,
+            {
+              contents: [resourceOutcome.content],
+            },
+            activeProtocolVersion
+          );
+        } catch {
+          return jsonRpcErrorResponse(
+            200,
+            requestId,
+            -32603,
+            'Temporary service error while reading verified resource. Please retry shortly.',
+            undefined,
+            undefined,
+            activeProtocolVersion
+          );
+        }
+      }
+
+      if (method === 'prompts/list') {
+        if (
+          rawParams &&
+          Object.hasOwn(rawParams, 'cursor') &&
+          rawParams.cursor != null
+        ) {
+          return jsonRpcErrorResponse(
+            200,
+            requestId,
+            -32602,
+            'Invalid params: unknown pagination cursor',
+            undefined,
+            undefined,
+            activeProtocolVersion
+          );
+        }
         return jsonRpcResultResponse(
           requestId,
-          safeErrorResult as unknown as Record<string, unknown>,
+          {
+            prompts: MCP_PROMPT_DEFINITIONS,
+          },
           activeProtocolVersion
         );
       }
-    }
 
-    return jsonRpcErrorResponse(
-      200,
-      requestId,
-      -32601,
-      `Method not found: ${sanitizeMcpPublicText(method, 80)}`,
-      undefined,
-      undefined,
-      activeProtocolVersion
-    );
-  } catch {
-    return jsonRpcErrorResponse(500, null, -32603, 'Internal MCP server error');
-  }
+      if (method === 'prompts/get') {
+        if (!rawParams) {
+          return jsonRpcErrorResponse(
+            200,
+            requestId,
+            -32602,
+            'Invalid params: prompts/get requires params object with prompt name',
+            undefined,
+            undefined,
+            activeProtocolVersion
+          );
+        }
+        const promptName = Object.hasOwn(rawParams, 'name')
+          ? rawParams.name
+          : undefined;
+        const rawPromptArgs = Object.hasOwn(rawParams, 'arguments')
+          ? rawParams.arguments
+          : undefined;
+        if (rawPromptArgs !== undefined && !isPlainRecord(rawPromptArgs)) {
+          return jsonRpcErrorResponse(
+            200,
+            requestId,
+            -32602,
+            'Invalid params: prompt arguments must be a JSON object',
+            undefined,
+            undefined,
+            activeProtocolVersion
+          );
+        }
+        const safePromptArgs =
+          rawPromptArgs ?? (Object.create(null) as Record<string, unknown>);
+        const promptOutcome = resolveMcpPromptGet(promptName, safePromptArgs);
+        if (promptOutcome.kind === 'invalid_params') {
+          return jsonRpcErrorResponse(
+            200,
+            requestId,
+            -32602,
+            promptOutcome.message,
+            undefined,
+            undefined,
+            activeProtocolVersion
+          );
+        }
+        return jsonRpcResultResponse(
+          requestId,
+          promptOutcome.result as unknown as Record<string, unknown>,
+          activeProtocolVersion
+        );
+      }
+
+      if (method === 'tools/list') {
+        if (
+          rawParams &&
+          Object.hasOwn(rawParams, 'cursor') &&
+          rawParams.cursor != null
+        ) {
+          return jsonRpcErrorResponse(
+            200,
+            requestId,
+            -32602,
+            'Invalid params: unknown pagination cursor',
+            undefined,
+            undefined,
+            activeProtocolVersion
+          );
+        }
+        return jsonRpcResultResponse(
+          requestId,
+          {
+            tools: MCP_TOOL_DEFINITIONS,
+          },
+          activeProtocolVersion
+        );
+      }
+
+      if (method === 'tools/call') {
+        if (!rawParams) {
+          return jsonRpcErrorResponse(
+            200,
+            requestId,
+            -32602,
+            'Invalid params: tools/call requires params object with tool name',
+            undefined,
+            undefined,
+            activeProtocolVersion
+          );
+        }
+        const toolName = Object.hasOwn(rawParams, 'name')
+          ? rawParams.name
+          : undefined;
+        telemetryTool = normalizeMcpToolTag(toolName, 'tools/call');
+        const rawToolArgs = Object.hasOwn(rawParams, 'arguments')
+          ? rawParams.arguments
+          : {};
+        if (typeof toolName !== 'string' || !toolName.trim()) {
+          return jsonRpcErrorResponse(
+            200,
+            requestId,
+            -32602,
+            'Invalid params: tool name must be a non-empty string',
+            undefined,
+            undefined,
+            activeProtocolVersion
+          );
+        }
+        if (rawToolArgs !== undefined && !isPlainRecord(rawToolArgs)) {
+          return jsonRpcErrorResponse(
+            200,
+            requestId,
+            -32602,
+            'Invalid params: tool arguments must be a JSON object',
+            undefined,
+            undefined,
+            activeProtocolVersion
+          );
+        }
+        const safeToolArgs =
+          rawToolArgs ?? (Object.create(null) as Record<string, unknown>);
+
+        try {
+          switch (toolName) {
+            case 'search_verified_catalog': {
+              const parsed =
+                SearchVerifiedCatalogInputSchema.safeParse(safeToolArgs);
+              if (!parsed.success) {
+                return jsonRpcErrorResponse(
+                  200,
+                  requestId,
+                  -32602,
+                  formatZodIssuesForMcp(parsed.error.issues),
+                  undefined,
+                  undefined,
+                  activeProtocolVersion
+                );
+              }
+              const result = await executeSearchVerifiedCatalog(
+                parsed.data,
+                readers
+              );
+              return jsonRpcResultResponse(
+                requestId,
+                result as unknown as Record<string, unknown>,
+                activeProtocolVersion
+              );
+            }
+
+            case 'get_22_store_offers_and_price_truth': {
+              const parsed =
+                GetStoreOffersAndPriceTruthInputSchema.safeParse(safeToolArgs);
+              if (!parsed.success) {
+                return jsonRpcErrorResponse(
+                  200,
+                  requestId,
+                  -32602,
+                  formatZodIssuesForMcp(parsed.error.issues),
+                  undefined,
+                  undefined,
+                  activeProtocolVersion
+                );
+              }
+              const result = await executeGetStoreOffersAndPriceTruth(
+                parsed.data,
+                readers
+              );
+              return jsonRpcResultResponse(
+                requestId,
+                result as unknown as Record<string, unknown>,
+                activeProtocolVersion
+              );
+            }
+
+            case 'compare_devices_by_use_case': {
+              const parsed =
+                CompareDevicesByUseCaseInputSchema.safeParse(safeToolArgs);
+              if (!parsed.success) {
+                return jsonRpcErrorResponse(
+                  200,
+                  requestId,
+                  -32602,
+                  formatZodIssuesForMcp(parsed.error.issues),
+                  undefined,
+                  undefined,
+                  activeProtocolVersion
+                );
+              }
+              const result = await executeCompareDevicesByUseCase(
+                parsed.data,
+                readers
+              );
+              return jsonRpcResultResponse(
+                requestId,
+                result as unknown as Record<string, unknown>,
+                activeProtocolVersion
+              );
+            }
+
+            case 'audit_listing_url': {
+              const parsed = AuditListingUrlInputSchema.safeParse(safeToolArgs);
+              if (!parsed.success) {
+                return jsonRpcErrorResponse(
+                  200,
+                  requestId,
+                  -32602,
+                  formatZodIssuesForMcp(parsed.error.issues),
+                  undefined,
+                  undefined,
+                  activeProtocolVersion
+                );
+              }
+              if (!auditLimiter.allow(clientKey)) {
+                return jsonRpcErrorResponse(
+                  429,
+                  requestId,
+                  -32029,
+                  'Rate limit exceeded. Maximum 30 listing URL audits per minute.',
+                  {
+                    code: 'RATE_LIMIT_EXCEEDED',
+                    retryAfterSeconds: MCP_RETRY_AFTER_SECONDS,
+                  },
+                  { 'Retry-After': String(MCP_RETRY_AFTER_SECONDS) },
+                  activeProtocolVersion
+                );
+              }
+              const result = await executeAuditListingUrl(parsed.data, readers);
+              return jsonRpcResultResponse(
+                requestId,
+                result as unknown as Record<string, unknown>,
+                activeProtocolVersion
+              );
+            }
+
+            case 'get_genuine_deals': {
+              const parsed = GetGenuineDealsInputSchema.safeParse(safeToolArgs);
+              if (!parsed.success) {
+                return jsonRpcErrorResponse(
+                  200,
+                  requestId,
+                  -32602,
+                  formatZodIssuesForMcp(parsed.error.issues),
+                  undefined,
+                  undefined,
+                  activeProtocolVersion
+                );
+              }
+              const result = await executeGetGenuineDeals(parsed.data, readers);
+              return jsonRpcResultResponse(
+                requestId,
+                result as unknown as Record<string, unknown>,
+                activeProtocolVersion
+              );
+            }
+
+            case 'optimize_combo_cart': {
+              const parsed =
+                OptimizeComboCartInputSchema.safeParse(safeToolArgs);
+              if (!parsed.success) {
+                return jsonRpcErrorResponse(
+                  200,
+                  requestId,
+                  -32602,
+                  formatZodIssuesForMcp(parsed.error.issues),
+                  undefined,
+                  undefined,
+                  activeProtocolVersion
+                );
+              }
+              const result = await executeOptimizeComboCart(
+                parsed.data,
+                readers
+              );
+              return jsonRpcResultResponse(
+                requestId,
+                result as unknown as Record<string, unknown>,
+                activeProtocolVersion
+              );
+            }
+
+            case 'calculate_effective_price': {
+              const parsed =
+                CalculateEffectivePriceInputSchema.safeParse(safeToolArgs);
+              if (!parsed.success) {
+                return jsonRpcErrorResponse(
+                  200,
+                  requestId,
+                  -32602,
+                  formatZodIssuesForMcp(parsed.error.issues),
+                  undefined,
+                  undefined,
+                  activeProtocolVersion
+                );
+              }
+              const result = await executeCalculateEffectivePrice(
+                parsed.data,
+                readers
+              );
+              return jsonRpcResultResponse(
+                requestId,
+                result as unknown as Record<string, unknown>,
+                activeProtocolVersion
+              );
+            }
+
+            case 'get_chain_branches': {
+              const parsed =
+                GetChainBranchesInputSchema.safeParse(safeToolArgs);
+              if (!parsed.success) {
+                return jsonRpcErrorResponse(
+                  200,
+                  requestId,
+                  -32602,
+                  formatZodIssuesForMcp(parsed.error.issues),
+                  undefined,
+                  undefined,
+                  activeProtocolVersion
+                );
+              }
+              const result = await executeGetChainBranches(
+                parsed.data,
+                readers
+              );
+              return jsonRpcResultResponse(
+                requestId,
+                result as unknown as Record<string, unknown>,
+                activeProtocolVersion
+              );
+            }
+
+            case 'get_place_location_facets': {
+              const parsed =
+                GetPlaceLocationFacetsInputSchema.safeParse(safeToolArgs);
+              if (!parsed.success) {
+                return jsonRpcErrorResponse(
+                  200,
+                  requestId,
+                  -32602,
+                  formatZodIssuesForMcp(parsed.error.issues),
+                  undefined,
+                  undefined,
+                  activeProtocolVersion
+                );
+              }
+              const result = await executeGetPlaceLocationFacets(
+                parsed.data,
+                readers
+              );
+              return jsonRpcResultResponse(
+                requestId,
+                result as unknown as Record<string, unknown>,
+                activeProtocolVersion
+              );
+            }
+
+            case 'get_item_relations': {
+              const parsed =
+                GetItemRelationsInputSchema.safeParse(safeToolArgs);
+              if (!parsed.success) {
+                return jsonRpcErrorResponse(
+                  200,
+                  requestId,
+                  -32602,
+                  formatZodIssuesForMcp(parsed.error.issues),
+                  undefined,
+                  undefined,
+                  activeProtocolVersion
+                );
+              }
+              const result = await executeGetItemRelations(
+                parsed.data,
+                readers
+              );
+              return jsonRpcResultResponse(
+                requestId,
+                result as unknown as Record<string, unknown>,
+                activeProtocolVersion
+              );
+            }
+
+            case 'get_bank_type_facets': {
+              const parsed =
+                GetBankTypeFacetsInputSchema.safeParse(safeToolArgs);
+              if (!parsed.success) {
+                return jsonRpcErrorResponse(
+                  200,
+                  requestId,
+                  -32602,
+                  formatZodIssuesForMcp(parsed.error.issues),
+                  undefined,
+                  undefined,
+                  activeProtocolVersion
+                );
+              }
+              const result = await executeGetBankTypeFacets(readers);
+              return jsonRpcResultResponse(
+                requestId,
+                result as unknown as Record<string, unknown>,
+                activeProtocolVersion
+              );
+            }
+
+            case 'search_verified_businesses': {
+              const parsed =
+                SearchVerifiedBusinessesInputSchema.safeParse(safeToolArgs);
+              if (!parsed.success) {
+                return jsonRpcErrorResponse(
+                  200,
+                  requestId,
+                  -32602,
+                  formatZodIssuesForMcp(parsed.error.issues),
+                  undefined,
+                  undefined,
+                  activeProtocolVersion
+                );
+              }
+              const result = await executeSearchVerifiedBusinesses(
+                parsed.data,
+                readers
+              );
+              return jsonRpcResultResponse(
+                requestId,
+                result as unknown as Record<string, unknown>,
+                activeProtocolVersion
+              );
+            }
+
+            case 'get_business_profile': {
+              const parsed =
+                GetBusinessProfileInputSchema.safeParse(safeToolArgs);
+              if (!parsed.success) {
+                return jsonRpcErrorResponse(
+                  200,
+                  requestId,
+                  -32602,
+                  formatZodIssuesForMcp(parsed.error.issues),
+                  undefined,
+                  undefined,
+                  activeProtocolVersion
+                );
+              }
+              const result = await executeGetBusinessProfile(
+                parsed.data,
+                readers
+              );
+              return jsonRpcResultResponse(
+                requestId,
+                result as unknown as Record<string, unknown>,
+                activeProtocolVersion
+              );
+            }
+
+            case 'get_merchant_trust_profile': {
+              const parsed =
+                GetMerchantTrustProfileInputSchema.safeParse(safeToolArgs);
+              if (!parsed.success) {
+                return jsonRpcErrorResponse(
+                  200,
+                  requestId,
+                  -32602,
+                  formatZodIssuesForMcp(parsed.error.issues),
+                  undefined,
+                  undefined,
+                  activeProtocolVersion
+                );
+              }
+              const result = await executeGetMerchantTrustProfile(
+                parsed.data,
+                readers
+              );
+              return jsonRpcResultResponse(
+                requestId,
+                result as unknown as Record<string, unknown>,
+                activeProtocolVersion
+              );
+            }
+
+            case 'get_category_leaderboard': {
+              const parsed =
+                GetCategoryLeaderboardInputSchema.safeParse(safeToolArgs);
+              if (!parsed.success) {
+                return jsonRpcErrorResponse(
+                  200,
+                  requestId,
+                  -32602,
+                  formatZodIssuesForMcp(parsed.error.issues),
+                  undefined,
+                  undefined,
+                  activeProtocolVersion
+                );
+              }
+              const result = await executeGetCategoryLeaderboard(
+                parsed.data,
+                readers
+              );
+              return jsonRpcResultResponse(
+                requestId,
+                result as unknown as Record<string, unknown>,
+                activeProtocolVersion
+              );
+            }
+
+            case 'get_reviewer_profile': {
+              const parsed =
+                GetReviewerProfileInputSchema.safeParse(safeToolArgs);
+              if (!parsed.success) {
+                return jsonRpcErrorResponse(
+                  200,
+                  requestId,
+                  -32602,
+                  formatZodIssuesForMcp(parsed.error.issues),
+                  undefined,
+                  undefined,
+                  activeProtocolVersion
+                );
+              }
+              const result = await executeGetReviewerProfile(
+                parsed.data,
+                readers
+              );
+              return jsonRpcResultResponse(
+                requestId,
+                result as unknown as Record<string, unknown>,
+                activeProtocolVersion
+              );
+            }
+
+            default:
+              return jsonRpcErrorResponse(
+                200,
+                requestId,
+                -32602,
+                `Unknown MCP tool: ${sanitizeMcpPublicText(toolName, 80)}`,
+                undefined,
+                undefined,
+                activeProtocolVersion
+              );
+          }
+        } catch {
+          const snapshotAt = safeNowIso(readers);
+          const safeErrorResult = buildToolCallResult(
+            {
+              ok: false,
+              error:
+                'Temporary service error while reading verified catalog data. Please retry shortly.',
+              canonical_citation_url: CANONICAL_RATE_ORIGIN,
+              observed_at: snapshotAt,
+            },
+            true
+          );
+          return jsonRpcResultResponse(
+            requestId,
+            safeErrorResult as unknown as Record<string, unknown>,
+            activeProtocolVersion,
+            'error'
+          );
+        }
+      }
+
+      return jsonRpcErrorResponse(
+        200,
+        requestId,
+        -32601,
+        `Method not found: ${sanitizeMcpPublicText(method, 80)}`,
+        undefined,
+        undefined,
+        activeProtocolVersion
+      );
+    } catch {
+      return jsonRpcErrorResponse(
+        500,
+        null,
+        -32603,
+        'Internal MCP server error'
+      );
+    }
+  };
+
+  const response = await execute();
+  const outcome =
+    mcpResponseOutcomeMap.get(response) ?? classifyHttpOutcome(response.status);
+  recordMcpCallMetric({
+    method: telemetryMethod,
+    tool: telemetryTool,
+    userAgent,
+    outcome,
+    durationMs: Date.now() - startedAt,
+  });
+  return response;
 }
 
 export function buildRateWellKnownMcpDescriptor(): Record<string, unknown> {

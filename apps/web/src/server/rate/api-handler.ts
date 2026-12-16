@@ -429,7 +429,7 @@ export const PUBLIC_API_CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Headers':
     'Content-Type, Authorization, X-Rate-Extension-Version',
   'Access-Control-Expose-Headers':
-    'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy',
+    'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, X-Rate-Data-Freshness',
   ...PUBLIC_API_RATE_LIMIT_HEADERS,
 };
 
