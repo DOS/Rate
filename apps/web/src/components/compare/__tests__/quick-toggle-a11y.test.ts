@@ -32,7 +32,9 @@ import CompareTrayBar, {
 import CompareTrayBarContent from '../CompareTrayBarContent';
 import CompareQuickToggle, {
   formatCompareQuickToggleAriaLabel,
+  readPersistedCompareSelected,
   resolveCompareQuickToggleA11y,
+  resolveOptimisticCompareOutcome,
 } from '../CompareQuickToggle';
 import WatchlistQuickToggle, {
   formatWatchlistQuickToggleAriaLabel,
@@ -892,5 +894,102 @@ assert.equal(
   true,
   'CompareTrayBarContent combo CTA must use compare.tray* namespace key'
 );
+
+// DOS/Rate#4226: CompareQuickToggle optimistic rollback on localStorage.setItem failure
+{
+  // Add failed (persisted: false) -> rolls back to persisted false
+  const addFailed = resolveOptimisticCompareOutcome(
+    false,
+    { added: false, limitReached: false, persisted: false },
+    false
+  );
+  assert.deepEqual(addFailed, {
+    nextSelected: false,
+    limitReached: false,
+    rolledBack: true,
+  });
+
+  // Remove failed (persisted: false) -> rolls back to persisted true
+  const removeFailed = resolveOptimisticCompareOutcome(
+    true,
+    { added: true, limitReached: false, persisted: false },
+    true
+  );
+  assert.deepEqual(removeFailed, {
+    nextSelected: true,
+    limitReached: false,
+    rolledBack: true,
+  });
+
+  // Null outcome (toggle threw) reconciles to persisted storage state
+  const threwOnAdd = resolveOptimisticCompareOutcome(false, null, false);
+  assert.deepEqual(threwOnAdd, {
+    nextSelected: false,
+    limitReached: false,
+    rolledBack: true,
+  });
+
+  // Limit reached rolls back while preserving limitReached flag
+  const limitHit = resolveOptimisticCompareOutcome(
+    false,
+    { added: false, limitReached: true, persisted: true },
+    false
+  );
+  assert.deepEqual(limitHit, {
+    nextSelected: false,
+    limitReached: true,
+    rolledBack: true,
+  });
+
+  // Successful persisted add does not roll back
+  const addOk = resolveOptimisticCompareOutcome(
+    false,
+    { added: true, limitReached: false, persisted: true },
+    true
+  );
+  assert.deepEqual(addOk, {
+    nextSelected: true,
+    limitReached: false,
+    rolledBack: false,
+  });
+
+  // readPersistedCompareSelected fails safe when localStorage.getItem throws
+  const originalWindowDesc = Object.getOwnPropertyDescriptor(
+    globalThis,
+    'window'
+  );
+  Object.defineProperty(globalThis, 'window', {
+    value: {
+      localStorage: {
+        getItem() {
+          throw new DOMException('Storage disabled', 'SecurityError');
+        },
+      },
+    },
+    configurable: true,
+    writable: true,
+  });
+  try {
+    assert.equal(readPersistedCompareSelected('iphone-16-pro'), false);
+  } finally {
+    if (originalWindowDesc) {
+      Object.defineProperty(globalThis, 'window', originalWindowDesc);
+    } else {
+      Reflect.deleteProperty(globalThis, 'window');
+    }
+  }
+
+  // Source guard: CompareQuickToggle reconciles both state and optimistic state on rollback
+  assert.match(
+    compareSrc,
+    /res === null \|\| res\.persisted === false \|\| res\.limitReached/,
+    'CompareQuickToggle must check persisted === false for storage rollback'
+  );
+  assert.match(
+    compareSrc,
+    /if \(outcome\.rolledBack\)\s*\{\s*setOptimisticSelected\(outcome\.nextSelected\);/,
+    'CompareQuickToggle must revert optimistic state on rollback'
+  );
+}
 
 console.log('✅ quick-toggle-a11y passed');

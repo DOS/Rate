@@ -609,8 +609,13 @@ export function getCompareTray(): CompareTrayItem[] {
   }
 }
 
-export function setCompareTray(items: CompareTrayItem[]): CompareTrayItem[] {
-  if (typeof window === 'undefined') return [];
+function writeCompareTray(items: CompareTrayItem[]): {
+  items: CompareTrayItem[];
+  persisted: boolean;
+} {
+  if (typeof window === 'undefined') {
+    return { items: [], persisted: false };
+  }
   const sameCategory = normalizeCompareTrayItems(items);
   const serialized = JSON.stringify(sameCategory);
   let persisted = false;
@@ -627,7 +632,8 @@ export function setCompareTray(items: CompareTrayItem[]): CompareTrayItem[] {
   } else {
     invalidateCompareTrayCache();
   }
-  const detailSnapshot = cloneCompareTrayItems(sameCategory);
+  const eventItems = persisted ? sameCategory : getCompareTray();
+  const detailSnapshot = cloneCompareTrayItems(eventItems);
   try {
     window.dispatchEvent(
       new CustomEvent(EVENT_NAME, { detail: detailSnapshot })
@@ -635,7 +641,14 @@ export function setCompareTray(items: CompareTrayItem[]): CompareTrayItem[] {
   } catch {
     // Ignore dispatch errors in restricted environments
   }
-  return cloneCompareTrayItems(sameCategory);
+  return {
+    items: cloneCompareTrayItems(sameCategory),
+    persisted,
+  };
+}
+
+export function setCompareTray(items: CompareTrayItem[]): CompareTrayItem[] {
+  return writeCompareTray(items).items;
 }
 
 export function toggleCompareTrayItem(item: CompareTrayItem): {
@@ -643,18 +656,38 @@ export function toggleCompareTrayItem(item: CompareTrayItem): {
   added: boolean;
   limitReached: boolean;
   categorySwitched?: boolean;
+  persisted?: boolean;
 } {
   const normalizedItem = normalizeTrayItem(item);
   const current = getCompareTray();
   if (!normalizedItem.slug || !normalizedItem.name) {
-    return { items: current, added: false, limitReached: false };
+    return {
+      items: current,
+      added: false,
+      limitReached: false,
+      persisted: false,
+    };
   }
   const exists = current.some((x) => x.slug === normalizedItem.slug);
   if (exists) {
-    const next = setCompareTray(
+    const { items: next, persisted } = writeCompareTray(
       current.filter((x) => x.slug !== normalizedItem.slug)
     );
-    return { items: next, added: false, limitReached: false };
+    if (!persisted) {
+      const persistedItems = getCompareTray();
+      return {
+        items: persistedItems,
+        added: persistedItems.some((x) => x.slug === normalizedItem.slug),
+        limitReached: false,
+        persisted: false,
+      };
+    }
+    return {
+      items: next,
+      added: false,
+      limitReached: false,
+      persisted: true,
+    };
   }
 
   // Never allow mixing different categories (e.g. Smartphone vs Earbuds).
@@ -665,20 +698,51 @@ export function toggleCompareTrayItem(item: CompareTrayItem): {
     normalizedItem.categorySlug &&
     current[0]!.categorySlug !== normalizedItem.categorySlug
   ) {
-    const next = setCompareTray([normalizedItem]);
+    const { items: next, persisted } = writeCompareTray([normalizedItem]);
+    if (!persisted) {
+      const persistedItems = getCompareTray();
+      return {
+        items: persistedItems,
+        added: persistedItems.some((x) => x.slug === normalizedItem.slug),
+        limitReached: false,
+        persisted: false,
+      };
+    }
     return {
       items: next,
       added: true,
       limitReached: false,
       categorySwitched: true,
+      persisted: true,
     };
   }
 
   if (current.length >= MAX_COMPARE_ITEMS) {
-    return { items: current, added: false, limitReached: true };
+    return {
+      items: current,
+      added: false,
+      limitReached: true,
+      persisted: false,
+    };
   }
-  const next = setCompareTray(current.concat([normalizedItem]));
-  return { items: next, added: true, limitReached: false };
+  const { items: next, persisted } = writeCompareTray(
+    current.concat([normalizedItem])
+  );
+  if (!persisted) {
+    const persistedItems = getCompareTray();
+    return {
+      items: persistedItems,
+      added: persistedItems.some((x) => x.slug === normalizedItem.slug),
+      limitReached: false,
+      persisted: false,
+    };
+  }
+  return {
+    items: next,
+    added: true,
+    limitReached: false,
+    persisted: true,
+  };
 }
 
 export function clearCompareTray(): void {

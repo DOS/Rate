@@ -67,30 +67,59 @@ export function normalizeQuickCompareSlug(value: unknown): string {
   return sanitizeTraySlug(value);
 }
 
+export function readPersistedCompareSelected(slug: string): boolean {
+  const safeSlug = sanitizeTraySlug(slug);
+  if (!safeSlug) return false;
+  try {
+    const tray = getCompareTray();
+    return (
+      safeIsArray(tray) &&
+      tray.some((x) => readSafeOwnProp(x, 'slug') === safeSlug)
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function resolveOptimisticCompareOutcome(
   currentSelected: boolean,
   outcome:
-    | { readonly added: boolean; readonly limitReached: boolean }
+    | {
+        readonly added: boolean;
+        readonly limitReached: boolean;
+        readonly persisted?: boolean;
+      }
     | null
-    | undefined
+    | undefined,
+  persistedSelected?: boolean
 ): {
   nextSelected: boolean;
   limitReached: boolean;
   rolledBack: boolean;
 } {
   const safeCurrent = Boolean(currentSelected);
+  const fallbackSelected =
+    typeof persistedSelected === 'boolean' ? persistedSelected : safeCurrent;
   if (!outcome || typeof outcome !== 'object') {
     return {
-      nextSelected: safeCurrent,
+      nextSelected: fallbackSelected,
       limitReached: false,
       rolledBack: true,
     };
   }
   if (outcome.limitReached) {
     return {
-      nextSelected: false,
+      nextSelected:
+        typeof persistedSelected === 'boolean' ? persistedSelected : false,
       limitReached: true,
       rolledBack: !safeCurrent,
+    };
+  }
+  if (outcome.persisted === false) {
+    return {
+      nextSelected: fallbackSelected,
+      limitReached: false,
+      rolledBack: true,
     };
   }
   const nextSelected = Boolean(outcome.added);
@@ -195,19 +224,7 @@ export default function CompareQuickToggle({
 
   useEffect(() => {
     const sync = () => {
-      if (!safeSlug) {
-        setSelected(false);
-        return;
-      }
-      try {
-        const tray = getCompareTray();
-        setSelected(
-          safeIsArray(tray) &&
-            tray.some((x) => readSafeOwnProp(x, 'slug') === safeSlug)
-        );
-      } catch {
-        setSelected(false);
-      }
+      setSelected(readPersistedCompareSelected(safeSlug));
     };
     sync();
     try {
@@ -230,8 +247,19 @@ export default function CompareQuickToggle({
       } catch {
         res = null;
       }
-      const outcome = resolveOptimisticCompareOutcome(selected, res);
+      const persistedSelected =
+        res === null || res.persisted === false || res.limitReached
+          ? readPersistedCompareSelected(safeSlug)
+          : undefined;
+      const outcome = resolveOptimisticCompareOutcome(
+        selected,
+        res,
+        persistedSelected
+      );
       setSelected(outcome.nextSelected);
+      if (outcome.rolledBack) {
+        setOptimisticSelected(outcome.nextSelected);
+      }
       if (outcome.limitReached) {
         setLimitAlert(true);
         if (limitTimerRef.current !== null) {

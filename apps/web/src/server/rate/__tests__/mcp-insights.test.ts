@@ -20,17 +20,28 @@ import {
   type McpDataReaders,
 } from '../mcp';
 import {
+  buildReviewHighlightsCacheTags,
   computePriceHistoryWindowSummary,
   computeReviewAuthenticityScore,
   executeGetItemReviewHighlights,
   executeGetPriceHistorySummary,
   formatStars5Badge,
+  getCachedMasterProductReviewHighlights,
+  isPlausibleHistoryPrice,
   queryMasterProductPriceHistoryWindow,
   queryMasterProductReviewHighlights,
+  resolvePriceHistoryPlausibilityBounds,
   sanitizeReviewHighlightText,
   selectVerifiedReviewHighlights,
   type McpInsightsDataReaders,
+  type SelectVerifiedReviewHighlightsResult,
 } from '../mcp-insights';
+import {
+  RATE_CACHE_TAGS,
+  masterReviewsCacheTag,
+  productCacheTag,
+  type withRateDataCache,
+} from '../cache-tags';
 
 const FIXED_NOW_ISO = '2026-12-17T06:00:00.000Z';
 const TEN_SCALE_FORBIDDEN_RE =
@@ -2716,6 +2727,997 @@ async function testWave58bPrePromoteHardening(): Promise<void> {
   assert.equal(baitPriceSummary.excluded_unavailable_offer_count, 1);
 }
 
+async function testIssue4226HardeningFixes(): Promise<void> {
+  // 1. Price history plausibility bounds & anomaly filtering
+  {
+    // Live offer anchors: 10M..11M -> median 10.5M, bounds [4.2M, 47.25M]
+    const liveBounds = resolvePriceHistoryPlausibilityBounds({
+      anchorPrices: [10_000_000, 10_500_000, 11_000_000],
+    });
+    assert.equal(liveBounds.minPlausible, 4_200_000);
+    assert.equal(liveBounds.maxPlausible, 47_250_000);
+    // Legitimate 45% flash sale is preserved
+    assert.equal(isPlausibleHistoryPrice(5_775_000, liveBounds), true);
+    // Clearance launch MSRP (e.g. 30M original, now 8M) stays intact via maxReferencePrices
+    const clearanceBounds = resolvePriceHistoryPlausibilityBounds({
+      anchorPrices: [8_000_000],
+      maxReferencePrices: [30_000_000, 999_000_000],
+    });
+    assert.equal(isPlausibleHistoryPrice(30_000_000, clearanceBounds), true);
+    assert.equal(isPlausibleHistoryPrice(120_000_000, clearanceBounds), false);
+    // Extreme crawl-spike anomalies are rejected
+    assert.equal(isPlausibleHistoryPrice(100_000, liveBounds), false);
+    assert.equal(isPlausibleHistoryPrice(999_000_000, liveBounds), false);
+    assert.equal(isPlausibleHistoryPrice(0, liveBounds), false);
+    assert.equal(isPlausibleHistoryPrice(-5_000, liveBounds), false);
+
+    // Self-anchor fallback when no live offers exist, requires >= 3 history points
+    const selfAnchored = resolvePriceHistoryPlausibilityBounds({
+      anchorPrices: [],
+      fallbackPrices: [100_000, 9_800_000, 10_000_000, 10_200_000, 999_000_000],
+    });
+    assert.equal(selfAnchored.minPlausible, 4_000_000);
+    assert.equal(selfAnchored.maxPlausible, 45_000_000);
+    assert.equal(isPlausibleHistoryPrice(100_000, selfAnchored), false);
+    assert.equal(isPlausibleHistoryPrice(999_000_000, selfAnchored), false);
+    assert.equal(isPlausibleHistoryPrice(6_500_000, selfAnchored), true);
+
+    // Sparse 1-2 point series without live anchors remain completely unfiltered
+    const sparseBounds = resolvePriceHistoryPlausibilityBounds({
+      anchorPrices: [],
+      fallbackPrices: [5_000_000, 12_000_000],
+    });
+    assert.equal(sparseBounds.minPlausible, null);
+    assert.equal(sparseBounds.maxPlausible, null);
+    assert.equal(isPlausibleHistoryPrice(5_000_000, sparseBounds), true);
+    assert.equal(isPlausibleHistoryPrice(12_000_000, sparseBounds), true);
+  }
+
+  // 2. queryMasterProductPriceHistoryWindow filters corrupted 100k floor and 999M spike
+  //    on a legitimate 10M offer while keeping genuine 6.5M sale and 12M launch high.
+  {
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const startIso = new Date(nowMs - 30 * 86_400_000).toISOString();
+    const day60Ago = new Date(nowMs - 60 * 86_400_000).toISOString();
+    const day45Ago = new Date(nowMs - 45 * 86_400_000).toISOString();
+    const day15Ago = new Date(nowMs - 15 * 86_400_000).toISOString();
+    const day10Ago = new Date(nowMs - 10 * 86_400_000).toISOString();
+    const day5Ago = new Date(nowMs - 5 * 86_400_000).toISOString();
+    const day2Ago = new Date(nowMs - 2 * 86_400_000).toISOString();
+
+    const rawHistoryRows = [
+      // Corrupted all-time low tick (100k VND) on an active 10M offer
+      {
+        id: 1,
+        product_id: 'off-legit-10m',
+        price: 100_000,
+        price_original: 10_000_000,
+        recorded_at: day60Ago,
+        source: 'crawl',
+      },
+      // Genuine launch high (12M VND)
+      {
+        id: 2,
+        product_id: 'off-legit-10m',
+        price: 12_000_000,
+        price_original: 12_500_000,
+        recorded_at: day45Ago,
+        source: 'crawl',
+      },
+      // Corrupted 999M crawl spike inside window
+      {
+        id: 3,
+        product_id: 'off-legit-10m',
+        price: 999_000_000,
+        price_original: 999_000_000,
+        recorded_at: day15Ago,
+        source: 'crawl',
+      },
+      // Legitimate promo floor (6.5M VND)
+      {
+        id: 4,
+        product_id: 'off-legit-10m',
+        price: 6_500_000,
+        price_original: 10_500_000,
+        recorded_at: day10Ago,
+        source: 'crawl',
+      },
+      // Normal recent tick
+      {
+        id: 5,
+        product_id: 'off-legit-10m',
+        price: 9_900_000,
+        price_original: 10_500_000,
+        recorded_at: day5Ago,
+        source: 'crawl',
+      },
+      {
+        id: 6,
+        product_id: 'off-legit-10m',
+        price: 10_000_000,
+        price_original: 10_500_000,
+        recorded_at: day2Ago,
+        source: 'crawl',
+      },
+    ];
+
+    const capturedExtremeQueries: Array<{
+      gtPrice: number | null;
+      ltePrice: number | null;
+      limit: number;
+    }> = [];
+
+    const spikeClient: Pick<RateSchemaClient, 'from'> = {
+      from: () => {
+        let ids: string[] = [];
+        let gtPrice: number | null = null;
+        let ltePrice: number | null = null;
+        let gteDate: string | null = null;
+        let lteDate: string | null = null;
+        let orderCol = 'recorded_at';
+        let orderAsc = true;
+
+        const runFilter = () => {
+          const idSet = new Set(ids);
+          const rows = rawHistoryRows.filter((r) => {
+            if (!idSet.has(r.product_id)) return false;
+            if (gtPrice !== null && !(r.price > gtPrice)) return false;
+            if (ltePrice !== null && !(r.price <= ltePrice)) return false;
+            if (gteDate !== null && r.recorded_at < gteDate) return false;
+            if (lteDate !== null && r.recorded_at > lteDate) return false;
+            return true;
+          });
+          rows.sort((a, b) => {
+            if (orderCol === 'price') {
+              return orderAsc ? a.price - b.price : b.price - a.price;
+            }
+            return orderAsc
+              ? a.recorded_at.localeCompare(b.recorded_at)
+              : b.recorded_at.localeCompare(a.recorded_at);
+          });
+          return rows;
+        };
+
+        const qb = {
+          select: () => qb,
+          in: (_col: string, nextIds: string[]) => {
+            ids = nextIds;
+            return qb;
+          },
+          gt: (col: string, val: number) => {
+            if (col === 'price') {
+              gtPrice = val;
+            }
+            return qb;
+          },
+          gte: (col: string, val: string) => {
+            if (col === 'recorded_at') gteDate = val;
+            return qb;
+          },
+          lte: (col: string, val: number | string) => {
+            if (col === 'price' && typeof val === 'number') {
+              ltePrice = val;
+            } else if (col === 'recorded_at' && typeof val === 'string') {
+              lteDate = val;
+            }
+            return qb;
+          },
+          order: (col: string, opts?: { ascending?: boolean }) => {
+            orderCol = col;
+            orderAsc = opts?.ascending !== false;
+            return qb;
+          },
+          limit: (n: number) => {
+            capturedExtremeQueries.push({ gtPrice, ltePrice, limit: n });
+            return Promise.resolve({
+              data: runFilter().slice(0, n),
+              error: null,
+            });
+          },
+          range: (from: number, to: number) =>
+            Promise.resolve({
+              data: runFilter().slice(from, to + 1),
+              error: null,
+            }),
+        };
+        return qb as unknown as ReturnType<RateSchemaClient['from']>;
+      },
+    };
+
+    const legitOffer = makeOffer({
+      id: 'off-legit-10m',
+      master_product_id: 'mp-spike-test',
+      price_current: 10_000_000,
+      price_original: 10_500_000,
+      observed_at: nowIso,
+      updated_at: nowIso,
+    });
+
+    const spikeWindow = await queryMasterProductPriceHistoryWindow(
+      'mp-spike-test',
+      [legitOffer],
+      startIso,
+      nowIso,
+      spikeClient
+    );
+
+    assert.equal(capturedExtremeQueries.length, 2);
+    for (const q of capturedExtremeQueries) {
+      assert.ok(
+        q.gtPrice !== null && q.gtPrice > 0,
+        'Extreme query must push a lower price plausibility bound via .gt("price", ...)'
+      );
+      assert.ok(
+        q.ltePrice !== null && q.ltePrice < 100_000_000,
+        'Extreme query must push an upper price plausibility bound via .lte("price", ...)'
+      );
+      assert.ok(
+        q.limit > 1,
+        'Extreme query must fetch bounded candidate rows instead of single-row limit(1)'
+      );
+    }
+    assert.equal(spikeWindow.lowestEverPrice, 6_500_000);
+    assert.equal(spikeWindow.lowestEverDate, day10Ago);
+    assert.equal(spikeWindow.highestEverPrice, 12_000_000);
+    assert.equal(
+      spikeWindow.points.some(
+        (p) => p.price === 100_000 || p.price === 999_000_000
+      ),
+      false,
+      'Window points must exclude both 100k floor and 999M spike anomalies'
+    );
+    assert.equal(
+      spikeWindow.points.some((p) => p.price === 6_500_000),
+      true,
+      'Legitimate 6.5M sale tick must remain in window points'
+    );
+
+    // 3. executeGetPriceHistorySummary sanitizes anomalous lowestEverPrice / highestEverPrice
+    //    returned from a legacy reader and suppresses stale lowest_ever_date.
+    const sanitizedSummaryRes = await executeGetPriceHistorySummary(
+      { slug: 'spike-test-phone', days: 30, locale: 'en' },
+      {
+        nowIso: () => nowIso,
+        getCachedMasterProductBySlug: async (slug) =>
+          slug === 'spike-test-phone'
+            ? makeMasterProduct({
+                id: 'mp-spike-test',
+                slug: 'spike-test-phone',
+                name: 'Spike Test Phone',
+                min_price: 10_000_000,
+                max_price: 11_000_000,
+              })
+            : null,
+        getCachedMasterProductOffers: async () => [legitOffer],
+        getCachedMasterProductReviews: async () => [],
+        getCachedMasterProductReviewSummary: async () => makeReviewSummary(),
+        getCachedMasterProductPriceHistory: async () =>
+          makeEmptyPriceHistory({
+            lowestEverPrice: 100_000,
+            lowestEverDate: day60Ago,
+            highestEverPrice: 999_000_000,
+            currentLowestPrice: 10_000_000,
+            points: [
+              {
+                price: 100_000,
+                recorded_at: day15Ago,
+                platform: 'tgdd',
+                offer_id: 'off-legit-10m',
+              },
+              {
+                price: 999_000_000,
+                recorded_at: day10Ago,
+                platform: 'tgdd',
+                offer_id: 'off-legit-10m',
+              },
+              {
+                price: 9_400_000,
+                recorded_at: day5Ago,
+                platform: 'tgdd',
+                offer_id: 'off-legit-10m',
+              },
+              {
+                price: 10_000_000,
+                recorded_at: day2Ago,
+                platform: 'tgdd',
+                offer_id: 'off-legit-10m',
+              },
+            ],
+          }),
+      }
+    );
+    assert.equal(sanitizedSummaryRes.structuredContent.ok, true);
+    const priceSummary = sanitizedSummaryRes.structuredContent
+      .price_summary as Record<string, unknown>;
+    assert.equal(priceSummary.min_price_vnd, 9_400_000);
+    assert.equal(priceSummary.max_price_vnd, 10_000_000);
+    assert.equal(priceSummary.lowest_ever_price_vnd, 9_400_000);
+    assert.equal(priceSummary.highest_ever_price_vnd, 10_000_000);
+    // Preserves the genuine window min date rather than stale 100k date or null
+    assert.equal(priceSummary.lowest_ever_date, day5Ago);
+
+    // 3a. When raw lowestEverPrice equals the window minPrice (9.4M) but raw
+    //     lowestEverDate is missing/invalid, fall back to summary.minPriceDateIso.
+    //     When raw lowestEverPrice is strictly lower (8.9M) with missing date,
+    //     keep lowest_ever_date null rather than misattributing the 9.4M date.
+    const dateFallbackProduct = makeMasterProduct({
+      id: 'mp-date-fallback',
+      slug: 'spike-test-phone',
+      name: 'Spike Test Phone',
+      min_price: 10_000_000,
+      max_price: 11_000_000,
+    });
+    const equalLowestMissingDateRes = await executeGetPriceHistorySummary(
+      { slug: 'spike-test-phone', days: 30, locale: 'en' },
+      {
+        nowIso: () => nowIso,
+        getCachedMasterProductBySlug: async (slug) =>
+          slug === 'spike-test-phone' ? dateFallbackProduct : null,
+        getCachedMasterProductOffers: async () => [legitOffer],
+        getCachedMasterProductReviews: async () => [],
+        getCachedMasterProductReviewSummary: async () => makeReviewSummary(),
+        getCachedMasterProductPriceHistory: async () =>
+          makeEmptyPriceHistory({
+            lowestEverPrice: 9_400_000,
+            lowestEverDate: null,
+            highestEverPrice: 10_000_000,
+            currentLowestPrice: 10_000_000,
+            points: [
+              {
+                price: 9_400_000,
+                recorded_at: day5Ago,
+                platform: 'tgdd',
+                offer_id: 'off-legit-10m',
+              },
+              {
+                price: 10_000_000,
+                recorded_at: day2Ago,
+                platform: 'tgdd',
+                offer_id: 'off-legit-10m',
+              },
+            ],
+          }),
+      }
+    );
+    assert.equal(equalLowestMissingDateRes.structuredContent.ok, true);
+    const equalLowestSummary = equalLowestMissingDateRes.structuredContent
+      .price_summary as Record<string, unknown>;
+    assert.equal(equalLowestSummary.lowest_ever_price_vnd, 9_400_000);
+    assert.equal(equalLowestSummary.lowest_ever_date, day5Ago);
+
+    const strictlyLowerMissingDateRes = await executeGetPriceHistorySummary(
+      { slug: 'spike-test-phone', days: 30, locale: 'en' },
+      {
+        nowIso: () => nowIso,
+        getCachedMasterProductBySlug: async (slug) =>
+          slug === 'spike-test-phone' ? dateFallbackProduct : null,
+        getCachedMasterProductOffers: async () => [legitOffer],
+        getCachedMasterProductReviews: async () => [],
+        getCachedMasterProductReviewSummary: async () => makeReviewSummary(),
+        getCachedMasterProductPriceHistory: async () =>
+          makeEmptyPriceHistory({
+            lowestEverPrice: 8_900_000,
+            lowestEverDate: null,
+            highestEverPrice: 10_000_000,
+            currentLowestPrice: 10_000_000,
+            points: [
+              {
+                price: 9_400_000,
+                recorded_at: day5Ago,
+                platform: 'tgdd',
+                offer_id: 'off-legit-10m',
+              },
+            ],
+          }),
+      }
+    );
+    assert.equal(strictlyLowerMissingDateRes.structuredContent.ok, true);
+    const strictlyLowerSummary = strictlyLowerMissingDateRes.structuredContent
+      .price_summary as Record<string, unknown>;
+    assert.equal(strictlyLowerSummary.lowest_ever_price_vnd, 8_900_000);
+    assert.equal(strictlyLowerSummary.lowest_ever_date, null);
+
+    // 3b. Out-of-stock listing with corrupted 100k price_current must NEVER anchor
+    //     or invert plausibility bounds; 2-phase self-anchored SQL extremes also skip
+    //     >10 corrupted 100k outliers to recover an older genuine 6.5M promotion.
+    const oosCorruptedOffer = makeOffer({
+      id: 'off-oos-corrupt',
+      master_product_id: 'mp-oos-2phase',
+      price_current: 100_000,
+      price_original: 100_000,
+      stock: 0,
+      availability: 'out_of_stock',
+      observed_at: day2Ago,
+      updated_at: day2Ago,
+    });
+    const oosRows = [
+      // 12 corrupted 100k outliers outside window (more than candidate limit 10)
+      ...Array.from({ length: 12 }, (_, idx) => ({
+        id: idx + 1,
+        product_id: 'off-oos-corrupt',
+        price: 100_000,
+        price_original: 100_000,
+        recorded_at: new Date(nowMs - (70 + idx) * 86_400_000).toISOString(),
+        source: 'crawl',
+      })),
+      // Genuine 6.5M promotion outside the 30-day window
+      {
+        id: 20,
+        product_id: 'off-oos-corrupt',
+        price: 6_500_000,
+        price_original: 10_000_000,
+        recorded_at: day45Ago,
+        source: 'crawl',
+      },
+      // Recent valid 10M observations inside window
+      {
+        id: 21,
+        product_id: 'off-oos-corrupt',
+        price: 9_900_000,
+        price_original: 10_500_000,
+        recorded_at: day15Ago,
+        source: 'crawl',
+      },
+      {
+        id: 22,
+        product_id: 'off-oos-corrupt',
+        price: 10_000_000,
+        price_original: 10_500_000,
+        recorded_at: day10Ago,
+        source: 'crawl',
+      },
+      {
+        id: 23,
+        product_id: 'off-oos-corrupt',
+        price: 10_100_000,
+        price_original: 10_500_000,
+        recorded_at: day5Ago,
+        source: 'crawl',
+      },
+      {
+        id: 24,
+        product_id: 'off-oos-corrupt',
+        price: 100_000,
+        price_original: 100_000,
+        recorded_at: day2Ago,
+        source: 'crawl',
+      },
+    ];
+    const oos2PhaseClient: Pick<RateSchemaClient, 'from'> = {
+      from: () => {
+        let gtPrice: number | null = null;
+        let ltePrice: number | null = null;
+        let gteDate: string | null = null;
+        let lteDate: string | null = null;
+        let orderCol = 'recorded_at';
+        let orderAsc = true;
+        const filterRows = () =>
+          oosRows
+            .filter((r) => {
+              if (gtPrice !== null && !(r.price > gtPrice)) return false;
+              if (ltePrice !== null && !(r.price <= ltePrice)) return false;
+              if (gteDate !== null && r.recorded_at < gteDate) return false;
+              if (lteDate !== null && r.recorded_at > lteDate) return false;
+              return true;
+            })
+            .sort((a, b) =>
+              orderCol === 'price'
+                ? orderAsc
+                  ? a.price - b.price
+                  : b.price - a.price
+                : orderAsc
+                  ? a.recorded_at.localeCompare(b.recorded_at)
+                  : b.recorded_at.localeCompare(a.recorded_at)
+            );
+        const qb = {
+          select: () => qb,
+          in: () => qb,
+          gt: (col: string, val: number) => {
+            if (col === 'price') gtPrice = val;
+            return qb;
+          },
+          gte: (col: string, val: string) => {
+            if (col === 'recorded_at') gteDate = val;
+            return qb;
+          },
+          lte: (col: string, val: number | string) => {
+            if (col === 'price' && typeof val === 'number') ltePrice = val;
+            if (col === 'recorded_at' && typeof val === 'string') lteDate = val;
+            return qb;
+          },
+          order: (col: string, opts?: { ascending?: boolean }) => {
+            orderCol = col;
+            orderAsc = opts?.ascending !== false;
+            return qb;
+          },
+          limit: (n: number) =>
+            Promise.resolve({ data: filterRows().slice(0, n), error: null }),
+          range: (from: number, to: number) =>
+            Promise.resolve({
+              data: filterRows().slice(from, to + 1),
+              error: null,
+            }),
+        };
+        return qb as unknown as ReturnType<RateSchemaClient['from']>;
+      },
+    };
+    const oosWindow = await queryMasterProductPriceHistoryWindow(
+      'mp-oos-2phase',
+      [oosCorruptedOffer],
+      startIso,
+      nowIso,
+      oos2PhaseClient
+    );
+    assert.equal(oosWindow.lowestEverPrice, 6_500_000);
+    assert.equal(oosWindow.lowestEverDate, day45Ago);
+    assert.equal(oosWindow.highestEverPrice, 10_100_000);
+    assert.equal(
+      oosWindow.points.some((p) => p.price === 100_000),
+      false,
+      'Corrupted out-of-stock 100k offer must not invert self-anchored history filtering'
+    );
+  }
+
+  // 4. executeGetItemReviewHighlights enforces watch connectivity on @42mm-lte pin
+  //    even when 42mm case size matches a GPS-only slug.
+  {
+    const gpsWatch = makeMasterProduct({
+      id: 'mp-aw11-42-gps',
+      slug: 'apple-watch-series-11-42mm-gps',
+      name: 'Apple Watch Series 11 42mm GPS',
+      categorySlug: 'smartwatches',
+      min_price: 10_490_000,
+      max_price: 11_490_000,
+    });
+    const conflictRes = await executeGetItemReviewHighlights(
+      { slug: 'apple-watch-series-11-42mm-gps@42mm-lte', limit: 3 },
+      {
+        nowIso: () => FIXED_NOW_ISO,
+        getCachedMasterProductBySlug: async (slug) =>
+          slug === 'apple-watch-series-11-42mm-gps' ? gpsWatch : null,
+        getCachedMasterProductOffers: async () => [
+          makeOffer({
+            id: 'aw11-42-gps-off',
+            master_product_id: gpsWatch.id,
+            title: 'Apple Watch Series 11 42mm GPS',
+            price_current: 10_490_000,
+          }),
+        ],
+        getCachedMasterProductReviews: async () => [],
+        getCachedMasterProductReviewSummary: async () => makeReviewSummary(),
+        getCachedMasterProductPriceHistory: async () => makeEmptyPriceHistory(),
+      }
+    );
+    assert.equal(conflictRes.isError, true);
+    assert.equal(conflictRes.structuredContent.ok, false);
+
+    // Non-conflicting neutral watch variant with storage (e.g. 64GB) MUST be preserved
+    // instead of falling back to the Item's default 32GB sibling when @42mm-lte is pinned.
+    const watch64 = makeMasterProduct({
+      id: 'mp-aw11-42-64gb',
+      slug: 'apple-watch-11-42mm-64gb',
+      name: 'Apple Watch Series 11 42mm 64GB',
+      categorySlug: 'smartwatches',
+      min_price: 13_490_000,
+      max_price: 13_990_000,
+    });
+    const watch32Default = makeMasterProduct({
+      id: 'mp-aw11-42-32gb',
+      slug: 'apple-watch-11-42mm-32gb',
+      name: 'Apple Watch Series 11 42mm 32GB',
+      categorySlug: 'smartwatches',
+      min_price: 10_490_000,
+      max_price: 10_990_000,
+    });
+    const preserved64Res = await executeGetPriceHistorySummary(
+      { slug: 'apple-watch-11-42mm-64gb@42mm-lte', days: 30, locale: 'en' },
+      {
+        nowIso: () => FIXED_NOW_ISO,
+        resolveCompareTokenTarget: async (token) => {
+          if (token === 'apple-watch-11-42mm-64gb') {
+            return {
+              variantSlug: 'apple-watch-11-42mm-64gb',
+              itemId: 'item-aw11',
+            };
+          }
+          // Combined pin falls back to Item's default 32GB variant if base check was skipped
+          return {
+            variantSlug: 'apple-watch-11-42mm-32gb',
+            itemId: 'item-aw11',
+          };
+        },
+        getCachedMasterProductBySlug: async (slug) =>
+          slug === 'apple-watch-11-42mm-64gb'
+            ? watch64
+            : slug === 'apple-watch-11-42mm-32gb'
+              ? watch32Default
+              : null,
+        getCachedMasterProductOffers: async (id) =>
+          id === watch64.id
+            ? [
+                makeOffer({
+                  id: 'off-64-lte',
+                  master_product_id: watch64.id,
+                  title: 'Apple Watch Series 11 42mm 64GB LTE',
+                  price_current: 13_490_000,
+                }),
+              ]
+            : [
+                makeOffer({
+                  id: 'off-32-lte',
+                  master_product_id: watch32Default.id,
+                  title: 'Apple Watch Series 11 42mm 32GB LTE',
+                  price_current: 10_490_000,
+                }),
+              ],
+        getCachedMasterProductReviews: async () => [],
+        getCachedMasterProductReviewSummary: async () => makeReviewSummary(),
+        getCachedMasterProductPriceHistory: async () => makeEmptyPriceHistory(),
+      }
+    );
+    assert.equal(preserved64Res.structuredContent.ok, true);
+    const preserved64Summary = preserved64Res.structuredContent
+      .price_summary as Record<string, unknown>;
+    assert.equal(
+      preserved64Summary.current_lowest_price_vnd,
+      13_490_000,
+      'Must preserve requested 64GB variant instead of falling back to 32GB default sibling'
+    );
+
+    // Bare `@42mm` pin stays symmetric across token resolution, offer scoping,
+    // and review highlights: if direct resolution returns an LTE variant slug,
+    // both executeGetPriceHistorySummary and executeGetItemReviewHighlights
+    // skip the conflicting LTE variant and fall through to the neutral base
+    // cluster scoped to 42mm non-LTE offers (never landing in not-found or
+    // returning unscoped LTE highlights).
+    const watchNeutralCluster = makeMasterProduct({
+      id: 'mp-aw11-neutral',
+      slug: 'apple-watch-series-11',
+      name: 'Apple Watch Series 11',
+      categorySlug: 'smartwatches',
+      min_price: 10_490_000,
+      max_price: 14_490_000,
+    });
+    const watchLteVariant = makeMasterProduct({
+      id: 'mp-aw11-42-lte',
+      slug: 'apple-watch-series-11-42mm-lte',
+      name: 'Apple Watch Series 11 42mm LTE',
+      categorySlug: 'smartwatches',
+      min_price: 13_990_000,
+      max_price: 14_490_000,
+    });
+    const bareMmReaders = {
+      nowIso: () => FIXED_NOW_ISO,
+      resolveCompareTokenTarget: async (token: string) => {
+        if (token === 'apple-watch-series-11@42mm') {
+          return {
+            variantSlug: 'apple-watch-series-11-42mm-lte',
+            itemId: 'item-aw11',
+          };
+        }
+        return {
+          variantSlug: 'apple-watch-series-11',
+          itemId: 'item-aw11',
+        };
+      },
+      getCachedMasterProductBySlug: async (slug: string) =>
+        slug === 'apple-watch-series-11'
+          ? watchNeutralCluster
+          : slug === 'apple-watch-series-11-42mm-lte'
+            ? watchLteVariant
+            : null,
+      getCachedMasterProductOffers: async (id: string) =>
+        id === watchNeutralCluster.id
+          ? [
+              makeOffer({
+                id: 'off-neutral-42-gps',
+                master_product_id: watchNeutralCluster.id,
+                title: 'Apple Watch Series 11 42mm GPS',
+                price_current: 10_490_000,
+              }),
+              makeOffer({
+                id: 'off-neutral-42-lte',
+                master_product_id: watchNeutralCluster.id,
+                title: 'Apple Watch Series 11 42mm LTE',
+                price_current: 13_990_000,
+              }),
+            ]
+          : [
+              makeOffer({
+                id: 'off-dedicated-42-lte',
+                master_product_id: watchLteVariant.id,
+                title: 'Apple Watch Series 11 42mm LTE',
+                price_current: 13_990_000,
+              }),
+            ],
+      getCachedMasterProductReviews: async () => [],
+      getCachedMasterProductReviewSummary: async () => makeReviewSummary(),
+      getCachedMasterProductPriceHistory: async () => makeEmptyPriceHistory(),
+    };
+    const bareMmHistoryRes = await executeGetPriceHistorySummary(
+      { slug: 'apple-watch-series-11@42mm', days: 30, locale: 'en' },
+      bareMmReaders
+    );
+    assert.equal(bareMmHistoryRes.structuredContent.ok, true);
+    const bareMmHistorySummary = bareMmHistoryRes.structuredContent
+      .price_summary as Record<string, unknown>;
+    assert.equal(bareMmHistorySummary.current_lowest_price_vnd, 10_490_000);
+    assert.equal(bareMmHistorySummary.active_offer_count, 1);
+
+    const bareMmReviewsRes = await executeGetItemReviewHighlights(
+      { slug: 'apple-watch-series-11@42mm', limit: 3 },
+      bareMmReaders
+    );
+    assert.equal(bareMmReviewsRes.structuredContent.ok, true);
+    const bareMmItem = bareMmReviewsRes.structuredContent.item as Record<
+      string,
+      unknown
+    >;
+    assert.equal(bareMmItem.slug, 'apple-watch-series-11@42mm');
+
+    // Direct LTE slug with bare `@42mm` is rejected symmetrically in both tools
+    const directLteBareHistory = await executeGetPriceHistorySummary(
+      { slug: 'apple-watch-series-11-42mm-lte@42mm', days: 30, locale: 'en' },
+      {
+        ...bareMmReaders,
+        resolveCompareTokenTarget: async () => ({
+          variantSlug: 'apple-watch-series-11-42mm-lte',
+          itemId: 'item-aw11',
+        }),
+      }
+    );
+    assert.equal(directLteBareHistory.structuredContent.ok, false);
+    const directLteBareReviews = await executeGetItemReviewHighlights(
+      { slug: 'apple-watch-series-11-42mm-lte@42mm', limit: 3 },
+      {
+        ...bareMmReaders,
+        resolveCompareTokenTarget: async () => ({
+          variantSlug: 'apple-watch-series-11-42mm-lte',
+          itemId: 'item-aw11',
+        }),
+      }
+    );
+    assert.equal(directLteBareReviews.structuredContent.ok, false);
+  }
+
+  // 5. Review highlights cache tags & warm-instance tag revalidation
+  {
+    const tagsWithSlug = buildReviewHighlightsCacheTags(
+      'mp-review-cache-1',
+      'Apple-iPhone-16-Pro-256GB'
+    );
+    assert.deepEqual(tagsWithSlug, [
+      RATE_CACHE_TAGS.REVIEWS,
+      masterReviewsCacheTag('mp-review-cache-1'),
+      productCacheTag('apple-iphone-16-pro-256gb'),
+    ]);
+    assert.deepEqual(buildReviewHighlightsCacheTags('mp-review-cache-1'), [
+      RATE_CACHE_TAGS.REVIEWS,
+      masterReviewsCacheTag('mp-review-cache-1'),
+    ]);
+
+    // Simulated Next.js tag-aware Data Cache verifying:
+    // (a) concurrent misses coalesce onto 1 DB call
+    // (b) repeated calls hit Data Cache without re-querying DB
+    // (c) invalidating masterReviewsCacheTag OR RATE_CACHE_TAGS.REVIEWS refreshes immediately
+    // (d) rejected DB query clears in-flight map so the next retry succeeds
+    const dataCache = new Map<
+      string,
+      { value: SelectVerifiedReviewHighlightsResult; tags: readonly string[] }
+    >();
+    const invalidateTag = (tag: string) => {
+      for (const [k, entry] of dataCache.entries()) {
+        if (entry.tags.includes(tag)) {
+          dataCache.delete(k);
+        }
+      }
+    };
+    const simulatedCacheWrapper = ((
+      fn: (...args: unknown[]) => Promise<unknown>,
+      keyParts?: string[],
+      options?: { revalidate?: number | false; tags?: string[] }
+    ) => {
+      const cacheKey = (keyParts ?? []).join('|');
+      const entryTags = options?.tags ?? [];
+      return async (...args: unknown[]) => {
+        const hit = dataCache.get(cacheKey);
+        if (hit) return hit.value;
+        const fresh = (await fn(
+          ...args
+        )) as SelectVerifiedReviewHighlightsResult;
+        dataCache.set(cacheKey, { value: fresh, tags: entryTags });
+        return fresh;
+      };
+    }) as unknown as typeof withRateDataCache;
+
+    const inFlightMap = new Map<
+      string,
+      Promise<SelectVerifiedReviewHighlightsResult>
+    >();
+    let dbCalls = 0;
+    let version = 1;
+    let shouldFailOnce = false;
+
+    const makeSnapshot = (v: number): SelectVerifiedReviewHighlightsResult => ({
+      highlights: [
+        {
+          id: `rev-v${v}`,
+          reviewer_type: 'user',
+          origin: 'community',
+          rating_5: 5,
+          rating_display: '★ 5.0/5',
+          authenticity_score: 0.95,
+          verified: true,
+          verdict: 'authentic',
+          trust_tier: 'high',
+          helpful_upvotes: v,
+          excerpt: `Version ${v} verified review highlight`,
+          writer_pros: [],
+          writer_cons: [],
+          variation: '256GB',
+          created_at: FIXED_NOW_ISO,
+          canonical_citation_url:
+            'https://rate.vn/smartphones/test-cache#jreviews-section',
+        },
+      ],
+      selectionTier: 'high_trust_verified',
+      eligibleVerifiedCount: v,
+      highTrustVerifiedCount: v,
+      latestReviewIso: FIXED_NOW_ISO,
+    });
+
+    const queryFn = async () => {
+      dbCalls += 1;
+      await new Promise((r) => setTimeout(r, 15));
+      if (shouldFailOnce) {
+        shouldFailOnce = false;
+        throw new Error('transient db timeout');
+      }
+      return makeSnapshot(version);
+    };
+
+    // (a) Concurrent misses coalesce onto 1 DB call
+    const [r1, r2] = await Promise.all([
+      getCachedMasterProductReviewHighlights('mp-tag-test', null, {
+        productSlug: 'test-cache',
+        cacheWrapper: simulatedCacheWrapper,
+        queryFn,
+        inFlightMap,
+      }),
+      getCachedMasterProductReviewHighlights('mp-tag-test', null, {
+        productSlug: 'test-cache',
+        cacheWrapper: simulatedCacheWrapper,
+        queryFn,
+        inFlightMap,
+      }),
+    ]);
+    assert.equal(dbCalls, 1);
+    assert.equal(r1.highlights[0]?.id, 'rev-v1');
+    assert.equal(r2.highlights[0]?.id, 'rev-v1');
+    assert.equal(
+      inFlightMap.size,
+      0,
+      'in-flight map must be empty after settlement'
+    );
+
+    // (b) Subsequent read hits Data Cache (still 1 DB call)
+    version = 2;
+    const cachedRead = await getCachedMasterProductReviewHighlights(
+      'mp-tag-test',
+      null,
+      {
+        productSlug: 'test-cache',
+        cacheWrapper: simulatedCacheWrapper,
+        queryFn,
+        inFlightMap,
+      }
+    );
+    assert.equal(dbCalls, 1);
+    assert.equal(cachedRead.highlights[0]?.id, 'rev-v1');
+
+    // (c1) Revalidating masterReviewsCacheTag immediately serves v2 on same warm process
+    invalidateTag(masterReviewsCacheTag('mp-tag-test'));
+    const afterMasterTag = await getCachedMasterProductReviewHighlights(
+      'mp-tag-test',
+      null,
+      {
+        productSlug: 'test-cache',
+        cacheWrapper: simulatedCacheWrapper,
+        queryFn,
+        inFlightMap,
+      }
+    );
+    assert.equal(dbCalls, 2);
+    assert.equal(afterMasterTag.highlights[0]?.id, 'rev-v2');
+
+    // (c2) Revalidating global RATE_CACHE_TAGS.REVIEWS immediately serves v3
+    version = 3;
+    invalidateTag(RATE_CACHE_TAGS.REVIEWS);
+    const afterGlobalTag = await getCachedMasterProductReviewHighlights(
+      'mp-tag-test',
+      null,
+      {
+        productSlug: 'test-cache',
+        cacheWrapper: simulatedCacheWrapper,
+        queryFn,
+        inFlightMap,
+      }
+    );
+    assert.equal(dbCalls, 3);
+    assert.equal(afterGlobalTag.highlights[0]?.id, 'rev-v3');
+
+    // (d) Rejected query clears in-flight map so next retry succeeds
+    version = 4;
+    shouldFailOnce = true;
+    invalidateTag(productCacheTag('test-cache'));
+    await assert.rejects(
+      () =>
+        getCachedMasterProductReviewHighlights('mp-tag-test', null, {
+          productSlug: 'test-cache',
+          cacheWrapper: simulatedCacheWrapper,
+          queryFn,
+          inFlightMap,
+        }),
+      /transient db timeout/
+    );
+    assert.equal(inFlightMap.size, 0);
+    const recovered = await getCachedMasterProductReviewHighlights(
+      'mp-tag-test',
+      null,
+      {
+        productSlug: 'test-cache',
+        cacheWrapper: simulatedCacheWrapper,
+        queryFn,
+        inFlightMap,
+      }
+    );
+    assert.equal(dbCalls, 5);
+    assert.equal(recovered.highlights[0]?.id, 'rev-v4');
+
+    // (e) End-to-end executeGetItemReviewHighlights threads productSlug into
+    //     getMasterProductReviewHighlights so productCacheTag(slug) is registered in production.
+    const threadedSlugs: Array<string | null | undefined> = [];
+    const threadedProduct = makeMasterProduct({
+      id: 'mp-thread-slug',
+      slug: 'apple-iphone-16-pro-256gb',
+      name: 'Apple iPhone 16 Pro 256GB',
+    });
+    const threadedRes = await executeGetItemReviewHighlights(
+      { slug: 'apple-iphone-16-pro-256gb', limit: 3 },
+      {
+        nowIso: () => FIXED_NOW_ISO,
+        getCachedMasterProductBySlug: async (s) =>
+          s === 'apple-iphone-16-pro-256gb' ? threadedProduct : null,
+        getCachedMasterProductOffers: async () => [],
+        getCachedMasterProductReviews: async () => [],
+        getCachedMasterProductReviewSummary: async () => makeReviewSummary(),
+        getCachedMasterProductPriceHistory: async () => makeEmptyPriceHistory(),
+        getMasterProductReviewHighlights: async (id, itemId, options) => {
+          threadedSlugs.push(options?.productSlug);
+          return getCachedMasterProductReviewHighlights(id, itemId, {
+            productSlug: options?.productSlug,
+            cacheWrapper: simulatedCacheWrapper,
+            queryFn: async () => makeSnapshot(9),
+            inFlightMap,
+          });
+        },
+      }
+    );
+    assert.equal(threadedRes.structuredContent.ok, true);
+    assert.deepEqual(threadedSlugs, ['apple-iphone-16-pro-256gb']);
+    const registeredEntry = dataCache.get(
+      'rate-mcp-review-highlights|mp-thread-slug|auto|apple-iphone-16-pro-256gb'
+    );
+    assert.ok(
+      registeredEntry?.tags.includes(
+        productCacheTag('apple-iphone-16-pro-256gb')
+      ),
+      'executeGetItemReviewHighlights must register productCacheTag(slug) on Data Cache entry'
+    );
+  }
+}
+
 async function main(): Promise<void> {
   await testPriceHistoryWindowMathAndSignals();
   await testGetPriceHistorySummaryEndToEnd();
@@ -2724,6 +3726,7 @@ async function main(): Promise<void> {
   await testPaginatedPriceHistoryWindowAndCompareTokenFallback();
   await testPaginatedReviewHighlightsBeyondFirstPage();
   await testWave58bPrePromoteHardening();
+  await testIssue4226HardeningFixes();
   console.log('✅ MCP insights unit tests passed');
 }
 
