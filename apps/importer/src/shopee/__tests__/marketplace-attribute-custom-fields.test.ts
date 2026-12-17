@@ -271,6 +271,12 @@ describe('extractMarketplaceAttributeCustomFields - Wave E categories (DOS/Rate#
         ]),
         {}
       );
+      assert.deepEqual(
+        extractMarketplaceAttributeCustomFields('washing-machines', [
+          { name: 'Khối lượng giặt', value: 'Từ 10 kg' },
+        ]),
+        {}
+      );
     });
   });
 
@@ -377,6 +383,7 @@ describe('extractMarketplaceAttributeCustomFields - Wave E categories (DOS/Rate#
       const sensorCases: ReadonlyArray<readonly [string, string]> = [
         ['Micro Four Thirds (MFT)', 'micro_four_thirds'],
         ['Medium Format 43.8 x 32.9mm', 'medium_format'],
+        ['CMOS 23.5 x 15.6mm', 'aps_c'],
         ['1 inch Exmor RS', '1_inch'],
         ['1/1.3 inch CMOS', '1_1_3_inch'],
         ['Super 35mm CMOS', 'aps_c'],
@@ -424,6 +431,12 @@ describe('extractMarketplaceAttributeCustomFields - Wave E categories (DOS/Rate#
       assert.deepEqual(
         extractMarketplaceAttributeCustomFields('cameras', [
           { name: 'Độ phân giải ảnh', value: '1200 x 800 x 500 mm' },
+        ]),
+        {}
+      );
+      assert.deepEqual(
+        extractMarketplaceAttributeCustomFields('cameras', [
+          { name: 'Độ phân giải ảnh', value: '6000 x 400000' },
         ]),
         {}
       );
@@ -590,6 +603,8 @@ describe('extractMarketplaceAttributeCustomFields - Wave E categories (DOS/Rate#
         'Đang cập nhật',
         'Khác',
         'Châu Âu',
+        'North Korea',
+        'Triều Tiên',
       ]) {
         assert.equal(
           originCountryFromMarketplaceValue(badOrigin),
@@ -671,6 +686,13 @@ describe('extractMarketplaceAttributeCustomFields - Wave E categories (DOS/Rate#
           { name: 'Hướng dẫn sử dụng', value: 'Take 2 capsules daily with water' },
         ]),
         { serving_size: '2 capsules daily' }
+      );
+
+      assert.deepEqual(
+        extractMarketplaceAttributeCustomFields('supplements', [
+          { name: 'Liều dùng', value: 'Uống 1-2 viên/lần sau bữa ăn' },
+        ]),
+        { serving_size: '1-2 viên/lần' }
       );
 
       // Pack count under Cách dùng or child-vs-adult split fails closed.
@@ -806,6 +828,43 @@ describe('planCustomFieldGapFill - marketplace-attribute consensus & precedence'
     assert.equal(plan.add.fridge_style, undefined);
     assert.equal(plan.add.capacity_liters, 322);
     assert.equal(plan.sources.capacity_liters, 'marketplace-attribute');
+  });
+
+  it('propagates within-listing conflicts across listings and blocks title/alias fallback on disputed keys', () => {
+    const withinConflict = planCustomFieldGapFill({
+      categorySlug: 'air-conditioners',
+      name: 'Điều hòa Daikin 1 chiều FTKB35',
+      listings: [
+        {
+          title: 'Điều hòa Daikin 1 chiều FTKB35',
+          attributes: [
+            { name: 'Loại máy', value: '1 chiều' },
+            { name: 'Chiều làm lạnh', value: '2 chiều' },
+            { name: 'Công nghệ Inverter', value: 'Inverter' },
+          ],
+        },
+        {
+          title: 'Điều hòa Daikin 1 chiều FTKB35',
+          attributes: [
+            { name: 'Loại máy', value: '1 chiều' },
+            { name: 'Công nghệ Inverter', value: 'Inverter' },
+          ],
+        },
+      ],
+    });
+
+    assert.equal(
+      withinConflict.add.two_way,
+      undefined,
+      'within-listing conflict in listing A must fail closed across listings'
+    );
+    assert.equal(
+      withinConflict.add.cooling_ways,
+      undefined,
+      'title alias must not override a marketplace conflict'
+    );
+    assert.equal(withinConflict.add.inverter, true);
+    assert.equal(withinConflict.sources.inverter, 'marketplace-attribute');
   });
 });
 

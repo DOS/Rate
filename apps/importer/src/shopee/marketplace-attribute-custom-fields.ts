@@ -12,6 +12,11 @@
 export type MarketplaceCustomFieldValue = string | number | boolean;
 export type MarketplaceCustomFields = Record<string, MarketplaceCustomFieldValue>;
 
+export interface MarketplaceAttributeExtractionResult {
+  readonly fields: MarketplaceCustomFields;
+  readonly conflictedKeys: ReadonlySet<string>;
+}
+
 const MAX_ATTRIBUTES = 200;
 const MAX_ATTR_NAME_LEN = 80;
 const MAX_ATTR_VALUE_LEN = 300;
@@ -171,14 +176,22 @@ class FieldAccumulator {
     }
   }
 
-  finalize(): MarketplaceCustomFields {
-    const out: MarketplaceCustomFields = {};
+  finalizeDetailed(): MarketplaceAttributeExtractionResult {
+    const fields: MarketplaceCustomFields = {};
+    const conflictedKeys = new Set<string>();
     for (const [key, slot] of this.slots.entries()) {
-      if (!slot.conflicted && !UNSAFE_KEYS.has(key)) {
-        out[key] = slot.value;
+      if (UNSAFE_KEYS.has(key)) continue;
+      if (slot.conflicted) {
+        conflictedKeys.add(key);
+      } else {
+        fields[key] = slot.value;
       }
     }
-    return out;
+    return { fields, conflictedKeys };
+  }
+
+  finalize(): MarketplaceCustomFields {
+    return this.finalizeDetailed().fields;
   }
 }
 
@@ -225,7 +238,7 @@ function parseInverterValue(foldedValue: string, allowBareYesNo: boolean): boole
 }
 
 const COMPARATOR_PREFIX_RE =
-  /(?:<=|>=|<|>|(?<![a-z0-9])(?:duoi|tren|toi\s{1,2}thieu|toi\s{1,2}da|tu\s{1,2}\d|hon)(?![a-z0-9]))/i;
+  /(?:<=|>=|<|>|(?<![a-z0-9])(?:duoi|tren|toi\s{1,2}thieu|toi\s{1,2}da|tu\s{1,2}\d{1,4}|hon)(?![a-z0-9]))/i;
 
 function formatBoundedVolumeOrWeight(rawNum: string, rawUnit: string): string | undefined {
   const unitLower = rawUnit.toLowerCase();
@@ -348,6 +361,10 @@ const MARKETPLACE_ORIGIN_COUNTRY_RULES: ReadonlyArray<readonly [RegExp, string]>
 // Exclude short Vietnamese false-positive phrases when checking a segment with extra words.
 const ORIGIN_FALSE_CONTEXT_RULES: ReadonlyArray<readonly [string, RegExp]> = [
   [
+    'South Korea',
+    /(?<![\p{L}\d])(?:north\s{1,2}korea|dprk|b[aắ]c\s{1,2}h[aà]n|tri[eề]u\s{1,2}ti[eê]n)(?![\p{L}\d])/iu,
+  ],
+  [
     'France',
     /(?<![\p{L}\d])(?:bi[eệ]n|gi[aả]i|ph[uư][oơ]ng|li[eệ]u|lu[aậ]t)\s{1,2}ph[aá]p(?![\p{L}\d])/iu,
   ],
@@ -462,7 +479,9 @@ const AC_COOLING_CAP_ATTR_NAMES: ReadonlySet<string> = new Set([
   'cong suat',
 ]);
 
-function extractAirConditionerAttributes(attrs: readonly NormalizedAttribute[]): MarketplaceCustomFields {
+function extractAirConditionerAttributes(
+  attrs: readonly NormalizedAttribute[]
+): MarketplaceAttributeExtractionResult {
   const acc = new FieldAccumulator();
   for (const attr of attrs) {
     if (AC_TYPE_ATTR_NAMES.has(attr.foldedName)) {
@@ -544,7 +563,7 @@ function extractAirConditionerAttributes(attrs: readonly NormalizedAttribute[]):
       }
     }
   }
-  return acc.finalize();
+  return acc.finalizeDetailed();
 }
 
 // ---------------------------------------------------------------------------
@@ -633,7 +652,9 @@ function parseFridgeCapacityLiters(foldedVal: string): number | undefined {
   return undefined;
 }
 
-function extractRefrigeratorAttributes(attrs: readonly NormalizedAttribute[]): MarketplaceCustomFields {
+function extractRefrigeratorAttributes(
+  attrs: readonly NormalizedAttribute[]
+): MarketplaceAttributeExtractionResult {
   const acc = new FieldAccumulator();
   for (const attr of attrs) {
     if (FRIDGE_STYLE_ATTR_NAMES.has(attr.foldedName)) {
@@ -660,7 +681,7 @@ function extractRefrigeratorAttributes(attrs: readonly NormalizedAttribute[]): M
       if (cap !== undefined) acc.record('capacity_liters', cap, 1);
     }
   }
-  return acc.finalize();
+  return acc.finalizeDetailed();
 }
 
 // ---------------------------------------------------------------------------
@@ -732,7 +753,7 @@ function parseWasherCapacityKg(foldedVal: string): number | undefined {
 
 function extractWashingMachineAttributes(
   attrs: readonly NormalizedAttribute[]
-): MarketplaceCustomFields {
+): MarketplaceAttributeExtractionResult {
   const acc = new FieldAccumulator();
   for (const attr of attrs) {
     if (WASHER_DRUM_ATTR_NAMES.has(attr.foldedName)) {
@@ -773,7 +794,7 @@ function extractWashingMachineAttributes(
       if (kg !== undefined) acc.record('capacity_kg', kg);
     }
   }
-  return acc.finalize();
+  return acc.finalizeDetailed();
 }
 
 // ---------------------------------------------------------------------------
@@ -865,7 +886,7 @@ function parsePurifierRoomAreaM2(foldedVal: string): number | undefined {
 
 function extractAirPurifierAttributes(
   attrs: readonly NormalizedAttribute[]
-): MarketplaceCustomFields {
+): MarketplaceAttributeExtractionResult {
   const acc = new FieldAccumulator();
   for (const attr of attrs) {
     if (PURIFIER_CADR_ATTR_NAMES.has(attr.foldedName)) {
@@ -895,7 +916,7 @@ function extractAirPurifierAttributes(
       }
     }
   }
-  return acc.finalize();
+  return acc.finalizeDetailed();
 }
 
 // ---------------------------------------------------------------------------
@@ -920,15 +941,15 @@ const CAMERA_STILL_RES_ATTR_NAMES: ReadonlySet<string> = new Set([
 
 const CAMERA_SENSOR_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [
-    /(?<![a-z0-9])(?:medium\s{1,2}format|43\.8\s{0,2}[x×]\s{0,2}32\.9|44\s{0,2}[x×]\s{0,2}33)(?![a-z0-9])/i,
+    /(?<![a-z0-9])(?:medium\s{1,2}format|(?:43\.8\s{0,2}[x×]\s{0,2}32\.9|44\s{0,2}[x×]\s{0,2}33)(?:\s{0,2}mm)?)(?![a-z0-9])/i,
     'medium_format',
   ],
   [
-    /(?<![a-z0-9])(?:full[\s-]{0,2}frame|(?<!super\s{1,2})35\s{0,2}mm|35\.9\s{0,2}[x×]\s{0,2}24|36\s{0,2}[x×]\s{0,2}24|35\.6\s{0,2}[x×]\s{0,2}23\.8)(?![a-z0-9])/i,
+    /(?<![a-z0-9])(?:full[\s-]{0,2}frame|(?<!super\s{1,2})35\s{0,2}mm|(?:35\.9\s{0,2}[x×]\s{0,2}24|36\s{0,2}[x×]\s{0,2}24|35\.6\s{0,2}[x×]\s{0,2}23\.8)(?:\s{0,2}mm)?)(?![a-z0-9])/i,
     'full_frame',
   ],
   [
-    /(?<![a-z0-9])(?:aps[\s-]{0,2}c|crop|super\s{1,2}35(?:mm)?|23\.5\s{0,2}[x×]\s{0,2}15\.6|22\.3\s{0,2}[x×]\s{0,2}14\.9)(?![a-z0-9])/i,
+    /(?<![a-z0-9])(?:aps[\s-]{0,2}c|crop|super\s{1,2}35(?:\s{0,2}mm)?|(?:23\.5\s{0,2}[x×]\s{0,2}15\.6|22\.3\s{0,2}[x×]\s{0,2}14\.9)(?:\s{0,2}mm)?)(?![a-z0-9])/i,
     'aps_c',
   ],
   [
@@ -974,7 +995,7 @@ function deriveCameraMegapixelsFromDimensions(foldedVal: string): number | undef
   }
   let maxMp: number | undefined;
   for (const m of foldedVal.matchAll(
-    /(?<![a-z0-9.])(\d{4,5})\s{0,2}[x×*]\s{0,2}(\d{4,5})(?!\s{0,2}(?:[x×*]\s{0,2}\d|mm|cm|m(?![a-z0-9])|inch|"))/gi
+    /(?<![a-z0-9.])(\d{4,5})\s{0,2}[x×*]\s{0,2}(\d{4,5})(?![a-z0-9.])(?!\s{0,2}(?:[x×*]\s{0,2}\d|mm|cm|m(?![a-z0-9])|inch|"))/gi
   )) {
     const w = Number.parseInt(m[1]!, 10);
     const h = Number.parseInt(m[2]!, 10);
@@ -996,7 +1017,9 @@ function deriveCameraMegapixelsFromDimensions(foldedVal: string): number | undef
   return maxMp;
 }
 
-function extractCameraAttributes(attrs: readonly NormalizedAttribute[]): MarketplaceCustomFields {
+function extractCameraAttributes(
+  attrs: readonly NormalizedAttribute[]
+): MarketplaceAttributeExtractionResult {
   const acc = new FieldAccumulator();
   for (const attr of attrs) {
     if (CAMERA_SENSOR_ATTR_NAMES.has(attr.foldedName)) {
@@ -1024,7 +1047,7 @@ function extractCameraAttributes(attrs: readonly NormalizedAttribute[]): Marketp
       }
     }
   }
-  return acc.finalize();
+  return acc.finalizeDetailed();
 }
 
 // ---------------------------------------------------------------------------
@@ -1079,7 +1102,7 @@ const TV_SPECIFIC_PANEL_RULES: ReadonlyArray<readonly [RegExp, string]> = [
 ];
 
 const REFRESH_COMPARATOR_RE =
-  /(?:<=|>=|<|>|(?<![a-z0-9])(?:duoi|tren|toi\s{1,2}thieu|tu\s{1,2}\d|hon)(?![a-z0-9]))/i;
+  /(?:<=|>=|<|>|(?<![a-z0-9])(?:duoi|tren|toi\s{1,2}thieu|tu\s{1,2}\d{1,4}|hon)(?![a-z0-9]))/i;
 
 function parseScreenSizeInches(
   rawValue: string,
@@ -1183,7 +1206,9 @@ function parseTvPanelTech(foldedVal: string): { value: string; priority: number 
   return undefined;
 }
 
-function extractTvAttributes(attrs: readonly NormalizedAttribute[]): MarketplaceCustomFields {
+function extractTvAttributes(
+  attrs: readonly NormalizedAttribute[]
+): MarketplaceAttributeExtractionResult {
   const acc = new FieldAccumulator();
   for (const attr of attrs) {
     if (TV_SIZE_ATTR_NAMES.has(attr.foldedName)) {
@@ -1215,7 +1240,7 @@ function extractTvAttributes(attrs: readonly NormalizedAttribute[]): Marketplace
       if (hz !== undefined) acc.record('refresh_rate_hz', hz);
     }
   }
-  return acc.finalize();
+  return acc.finalizeDetailed();
 }
 
 // ---------------------------------------------------------------------------
@@ -1295,7 +1320,9 @@ function parseMonitorPanelType(foldedVal: string): string | undefined {
   return [...hits][0];
 }
 
-function extractMonitorAttributes(attrs: readonly NormalizedAttribute[]): MarketplaceCustomFields {
+function extractMonitorAttributes(
+  attrs: readonly NormalizedAttribute[]
+): MarketplaceAttributeExtractionResult {
   const acc = new FieldAccumulator();
   for (const attr of attrs) {
     if (MONITOR_SIZE_ATTR_NAMES.has(attr.foldedName)) {
@@ -1329,7 +1356,7 @@ function extractMonitorAttributes(attrs: readonly NormalizedAttribute[]): Market
       if (panel) acc.record('panel_type', panel);
     }
   }
-  return acc.finalize();
+  return acc.finalizeDetailed();
 }
 
 // ---------------------------------------------------------------------------
@@ -1422,7 +1449,9 @@ function parseMotherBabySize(foldedValue: string): string | undefined {
   return [...hits][0];
 }
 
-function extractCosmeticsAttributes(attrs: readonly NormalizedAttribute[]): MarketplaceCustomFields {
+function extractCosmeticsAttributes(
+  attrs: readonly NormalizedAttribute[]
+): MarketplaceAttributeExtractionResult {
   const acc = new FieldAccumulator();
   for (const attr of attrs) {
     if (isOriginAttributeName(attr.foldedName)) {
@@ -1438,10 +1467,12 @@ function extractCosmeticsAttributes(attrs: readonly NormalizedAttribute[]): Mark
       if (vol) acc.record('volume_ml_g', vol);
     }
   }
-  return acc.finalize();
+  return acc.finalizeDetailed();
 }
 
-function extractMotherBabyAttributes(attrs: readonly NormalizedAttribute[]): MarketplaceCustomFields {
+function extractMotherBabyAttributes(
+  attrs: readonly NormalizedAttribute[]
+): MarketplaceAttributeExtractionResult {
   const acc = new FieldAccumulator();
   for (const attr of attrs) {
     if (isOriginAttributeName(attr.foldedName)) {
@@ -1464,7 +1495,7 @@ function extractMotherBabyAttributes(attrs: readonly NormalizedAttribute[]): Mar
       if (weight) acc.record('weight_or_size', weight);
     }
   }
-  return acc.finalize();
+  return acc.finalizeDetailed();
 }
 
 const SERVING_UNIT_PATTERN =
@@ -1489,6 +1520,11 @@ const SERVING_PREFIX_RANGE_RE = new RegExp(
 
 const SERVING_PREFIX_SINGLE_RE = new RegExp(
   `(?<![\\p{L}\\d])(?:ng[aà]y(?:\\s{1,2}(?:u[oố]ng|d[uù]ng))?|m[oỗ]i\\s{1,2}ng[aà]y(?:\\s{1,2}(?:u[oố]ng|d[uù]ng))?|li[eề]u\\s{1,2}d[uù]ng|serving\\s{1,2}size)\\s{0,2}[:=-]?\\s{0,2}(\\d{1,2})\\s{0,2}${SERVING_UNIT_PATTERN}(?![\\p{L}\\d])`,
+  'giu'
+);
+
+const SERVING_PER_DOSE_RANGE_RE = new RegExp(
+  `(?<![\\p{L}\\d.-])(\\d{1,2})\\s{0,2}[-\\u2013]\\s{0,2}(\\d{1,2})\\s{0,2}${SERVING_UNIT_PATTERN}\\s{0,2}\\/\\s{0,2}(?:l[aầ]n|dose)(?![\\p{L}\\d])`,
   'giu'
 );
 
@@ -1519,11 +1555,20 @@ function parseSupplementsServingSize(rawValue: string, foldedValue: string): str
     }
   }
 
-  // Strip range spans before scanning single-number matches so "1-2 viên/ngày" is not also
-  // matched as "2 viên/ngày".
+  for (const m of rawValue.matchAll(SERVING_PER_DOSE_RANGE_RE)) {
+    const a = Number.parseInt(m[1]!, 10);
+    const b = Number.parseInt(m[2]!, 10);
+    if (Number.isInteger(a) && Number.isInteger(b) && a >= 1 && a < b && b <= 20) {
+      hits.add(`${a}-${b} ${m[3]!.toLowerCase()}/lần`);
+    }
+  }
+
+  // Strip range spans before scanning single-number matches so "1-2 viên/ngày" or
+  // "1-2 viên/lần" is not also matched as "2 viên/...".
   const strippedRanges = rawValue
     .replace(SERVING_DAILY_RANGE_RE, ' ')
-    .replace(SERVING_PREFIX_RANGE_RE, ' ');
+    .replace(SERVING_PREFIX_RANGE_RE, ' ')
+    .replace(SERVING_PER_DOSE_RANGE_RE, ' ');
 
   for (const re of [SERVING_DAILY_SINGLE_RE, SERVING_PREFIX_SINGLE_RE]) {
     for (const m of strippedRanges.matchAll(re)) {
@@ -1548,7 +1593,7 @@ function parseSupplementsServingSize(rawValue: string, foldedValue: string): str
 
 function extractSupplementsAttributes(
   attrs: readonly NormalizedAttribute[]
-): MarketplaceCustomFields {
+): MarketplaceAttributeExtractionResult {
   const acc = new FieldAccumulator();
   for (const attr of attrs) {
     if (isOriginAttributeName(attr.foldedName)) {
@@ -1561,7 +1606,7 @@ function extractSupplementsAttributes(
       if (serving) acc.record('serving_size', serving);
     }
   }
-  return acc.finalize();
+  return acc.finalizeDetailed();
 }
 
 // ---------------------------------------------------------------------------
@@ -1569,7 +1614,7 @@ function extractSupplementsAttributes(
 // ---------------------------------------------------------------------------
 
 const CATEGORY_EXTRACTORS: Readonly<
-  Record<string, (attrs: readonly NormalizedAttribute[]) => MarketplaceCustomFields>
+  Record<string, (attrs: readonly NormalizedAttribute[]) => MarketplaceAttributeExtractionResult>
 > = {
   'air-conditioners': extractAirConditionerAttributes,
   refrigerators: extractRefrigeratorAttributes,
@@ -1583,6 +1628,30 @@ const CATEGORY_EXTRACTORS: Readonly<
   supplements: extractSupplementsAttributes,
 };
 
+const EMPTY_EXTRACTION_RESULT: MarketplaceAttributeExtractionResult = {
+  fields: {},
+  conflictedKeys: new Set<string>(),
+};
+
+/**
+ * Extracts canonical `custom_fields` along with any keys that had within-listing conflicts,
+ * allowing multi-listing consensus callers to fail closed on contradictory listings.
+ */
+export function extractMarketplaceAttributeCustomFieldsDetailed(
+  categorySlug: string,
+  attributes: unknown
+): MarketplaceAttributeExtractionResult {
+  if (typeof categorySlug !== 'string') return EMPTY_EXTRACTION_RESULT;
+  if (!Object.prototype.hasOwnProperty.call(CATEGORY_EXTRACTORS, categorySlug)) {
+    return EMPTY_EXTRACTION_RESULT;
+  }
+  const extractor = CATEGORY_EXTRACTORS[categorySlug];
+  if (!extractor) return EMPTY_EXTRACTION_RESULT;
+  const attrs = readNormalizedAttributes(attributes);
+  if (attrs.length === 0) return EMPTY_EXTRACTION_RESULT;
+  return extractor(attrs);
+}
+
 /**
  * Extracts canonical `custom_fields` from raw Vietnamese retailer attributes for any of the
  * 10 Wave E product categories. Returns an empty object for unknown categories, malformed
@@ -1592,15 +1661,7 @@ export function extractMarketplaceAttributeCustomFields(
   categorySlug: string,
   attributes: unknown
 ): MarketplaceCustomFields {
-  if (typeof categorySlug !== 'string') return {};
-  if (!Object.prototype.hasOwnProperty.call(CATEGORY_EXTRACTORS, categorySlug)) {
-    return {};
-  }
-  const extractor = CATEGORY_EXTRACTORS[categorySlug];
-  if (!extractor) return {};
-  const attrs = readNormalizedAttributes(attributes);
-  if (attrs.length === 0) return {};
-  return extractor(attrs);
+  return extractMarketplaceAttributeCustomFieldsDetailed(categorySlug, attributes).fields;
 }
 
 /**

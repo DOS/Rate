@@ -14,7 +14,7 @@
  * the category is never added, and nothing is invented: a key with no source stays out.
  */
 import { sanitizeCustomFields, type CustomFields } from '@repo/shared-data/rules';
-import { extractMarketplaceAttributeCustomFields } from './marketplace-attribute-custom-fields.js';
+import { extractMarketplaceAttributeCustomFieldsDetailed } from './marketplace-attribute-custom-fields.js';
 import {
   type CanonicalCategorySlug,
   extractConsumableCustomFields,
@@ -261,10 +261,16 @@ export function planCustomFieldGapFill(master: GapMaster): GapPlan {
   const stored = storedCustomFieldKeys(master.storedCustomFields);
   const add: Record<string, CustomFields[string]> = {};
   const sources: Record<string, GapSource> = {};
-  const offer = (fields: CustomFields, source: GapSource) => {
+  const offer = (
+    fields: CustomFields,
+    source: GapSource,
+    blocked: ReadonlySet<string> = new Set()
+  ) => {
     for (const key of allowed) {
       const names = keyNames(key);
-      if (names.some(name => stored.has(name) || Object.hasOwn(add, name))) continue;
+      if (names.some(name => stored.has(name) || Object.hasOwn(add, name) || blocked.has(name))) {
+        continue;
+      }
       const found = names.find(name => Object.hasOwn(fields, name));
       if (found === undefined) continue;
       add[found] = fields[found]!;
@@ -280,7 +286,7 @@ export function planCustomFieldGapFill(master: GapMaster): GapPlan {
   for (const l of listings) offer(attributeCustomFields(l.attributes), 'listing-attribute');
   const marketplaceConsensus = new Map<
     string,
-    { value: CustomFields[string]; conflicted: boolean }
+    { value: CustomFields[string] | undefined; conflicted: boolean }
   >();
   for (let i = 0; i < listings.length; i += 1) {
     if (!Object.hasOwn(listings, i)) continue;
@@ -297,9 +303,11 @@ export function planCustomFieldGapFill(master: GapMaster): GapPlan {
     } catch {
       continue;
     }
-    const extracted = ownCustomFields(
-      extractMarketplaceAttributeCustomFields(master.categorySlug, rawAttrs)
-    );
+    const detailed = extractMarketplaceAttributeCustomFieldsDetailed(master.categorySlug, rawAttrs);
+    for (const key of detailed.conflictedKeys) {
+      marketplaceConsensus.set(key, { value: undefined, conflicted: true });
+    }
+    const extracted = ownCustomFields(detailed.fields);
     for (const [key, value] of Object.entries(extracted)) {
       const prev = marketplaceConsensus.get(key);
       if (!prev) {
@@ -310,13 +318,20 @@ export function planCustomFieldGapFill(master: GapMaster): GapPlan {
     }
   }
   const agreedMarketplaceFields: Record<string, CustomFields[string]> = {};
+  const conflictedMarketplaceKeys = new Set<string>();
   for (const [key, slot] of marketplaceConsensus.entries()) {
-    if (!slot.conflicted) agreedMarketplaceFields[key] = slot.value;
+    if (slot.conflicted) {
+      for (const name of keyNames(key)) conflictedMarketplaceKeys.add(name);
+    } else if (slot.value !== undefined) {
+      agreedMarketplaceFields[key] = slot.value;
+    }
   }
   offer(agreedMarketplaceFields, 'marketplace-attribute');
   const titles = [master.name, ...listings.map(l => l.title ?? '')].filter(
     (t): t is string => typeof t === 'string' && t.trim().length > 0
   );
-  for (const title of titles) offer(titleCustomFields(master.categorySlug, title), 'title');
+  for (const title of titles) {
+    offer(titleCustomFields(master.categorySlug, title), 'title', conflictedMarketplaceKeys);
+  }
   return { add, sources };
 }
