@@ -10138,7 +10138,7 @@ export class ProductNormalizer {
             // (DOS/Rate-Services#1782).
             if (
               tokens.some(isMonitorModelCodeTok) &&
-              /^[(\[]/.test(normTok) &&
+              /^[([]/.test(normTok) &&
               !(normTok.startsWith('(') && normTok.endsWith(')') && isMonitorModelCodeTok(normTok))
             ) {
               break;
