@@ -4,6 +4,8 @@ import {
   extractTvScreenSizeFromModelCode,
   hasOwnProduct5gToken,
   isAirpods4AncTitle,
+  resolveRedmiPad2Variant,
+  resolveSamsungTabS10FeVariant,
 } from './product-normalizer.js';
 
 export interface FuzzyIdentityConflict {
@@ -878,6 +880,47 @@ function resolveDual4g5gVariant(
   return null;
 }
 
+function resolveSplitTabletVariant(
+  itemKey: string,
+  primaryText: string,
+  modelText?: string | null,
+  rawText?: string | null
+): { family: string; variant: string } | null {
+  if (itemKey) {
+    if (itemKey === 'samsung:galaxy-tab-s10-fe' || itemKey === 'samsung:galaxy-tab-s10-fe-5g') {
+      return { family: 'samsung:galaxy-tab-s10-fe', variant: itemKey };
+    }
+    if (
+      itemKey === 'xiaomi:redmi-pad-2' ||
+      itemKey === 'xiaomi:redmi-pad-2-wifi-6gb' ||
+      itemKey === 'xiaomi:redmi-pad-2-4g'
+    ) {
+      return { family: 'xiaomi:redmi-pad-2', variant: itemKey };
+    }
+    return null;
+  }
+  const text = rawText || [primaryText, modelText ?? ''].filter(Boolean).join(' ');
+  if (!text) return null;
+  const tabS10Fe = resolveSamsungTabS10FeVariant(text);
+  if (tabS10Fe !== null) {
+    return {
+      family: 'samsung:galaxy-tab-s10-fe',
+      variant: tabS10Fe === '5g' ? 'samsung:galaxy-tab-s10-fe-5g' : 'samsung:galaxy-tab-s10-fe',
+    };
+  }
+  const redmiPad2 = resolveRedmiPad2Variant(text);
+  if (redmiPad2 !== null) {
+    const variant =
+      redmiPad2 === '4g'
+        ? 'xiaomi:redmi-pad-2-4g'
+        : redmiPad2 === 'wifi-6gb'
+          ? 'xiaomi:redmi-pad-2-wifi-6gb'
+          : 'xiaomi:redmi-pad-2';
+    return { family: 'xiaomi:redmi-pad-2', variant };
+  }
+  return null;
+}
+
 /**
  * Detects whether a Tier 2 fuzzy match candidate provably conflicts on screen size or model code.
  * Returns `null` when either side lacks enough identity tokens or when all tokens are compatible.
@@ -930,6 +973,21 @@ export function detectFuzzyIdentityConflict(
       kind: 'model_code',
       candidateValue: candDual.is5g ? `${candDual.baseKey}-5g` : candDual.baseKey,
       matchValue: matchDual.is5g ? `${matchDual.baseKey}-5g` : matchDual.baseKey,
+    };
+  }
+
+  const candSplitTablet = resolveSplitTabletVariant(candItemKey, title, model, rawTitle);
+  const matchSplitTablet = resolveSplitTabletVariant(matchItemKey, matchName ?? '');
+  if (
+    candSplitTablet !== null &&
+    matchSplitTablet !== null &&
+    candSplitTablet.family === matchSplitTablet.family &&
+    candSplitTablet.variant !== matchSplitTablet.variant
+  ) {
+    return {
+      kind: 'model_code',
+      candidateValue: candSplitTablet.variant,
+      matchValue: matchSplitTablet.variant,
     };
   }
 

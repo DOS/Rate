@@ -69,7 +69,10 @@ const UNSOURCED_REGULATORY = ['fcc_approval', 'sar_head', 'sar_body', 'sar_simul
   field => `regulatory.${field}`
 );
 
-/** Apple publishes no RAM and no battery capacity in mAh; GPS model carries no cellular radio. */
+/**
+ * Apple publishes no RAM and no battery capacity in mAh; the Watch Series 11 42mm base key covers
+ * both GPS and GPS + Cellular listings, so cellular fields stay retracted.
+ */
 const WATCH_RETRACTIONS: readonly string[] = [
   ...CAMERA_FIELDS,
   ...CELLULAR_FIELDS,
@@ -109,7 +112,7 @@ function macbookProProled(input: ProledSeedInput): FlagshipDeviceSeed {
     input.adapterW === 140 ? '140W USB-C Power Adapter' : `${input.adapterW}W Power Adapter`;
   const chipLine = `${input.chipLabel} (${input.cpuShort} / ${input.gpuCores}-core GPU)`;
   const modelKey = `apple:macbook-pro-${input.chipKey}-${input.size}-proled${input.keySuffix}:${input.storageGb}gb`;
-  const slug = `apple-macbook-pro-${input.chipKey}-${input.size}-proled${input.keySuffix}-${input.storageGb}gb`;
+  const slug = `apple-macbook-pro-${input.chipKey}-${input.size}-proled${input.keySuffix}-${storage.toLowerCase()}`;
   const model = `MacBook Pro ${input.chipLabel} ${input.size} inch PROLED${input.modelSuffix}`;
   const name = `Apple MacBook Pro ${input.chipLabel} ${input.size} inch PROLED XDR${input.modelSuffix ? input.modelSuffix : ` ${input.ramGb}GB`} ${storage}`;
 
@@ -457,14 +460,16 @@ export const SOURCED_SEEDS_WAVE8_PILOT_PROLED: FlagshipDeviceSeed[] = [
     variant_name: '64GB',
     model_key: 'apple:watch-series-11-42mm:64gb',
     name: 'Apple Watch Series 11 42mm GPS 64GB',
-    slug: 'apple-watch-series-11-42mm-gps-64gb',
+    slug: 'apple-watch-series-11-42mm-64gb',
     description:
       'Apple Watch Series 11 42mm GPS vỏ nhôm: màn hình Always-On Retina OLED LTPO3 374 x 446 pixel sáng đến 2000 nits với mặt kính Ion-X chống trầy gấp 2 lần, chip Apple S10 và bộ nhớ 64GB, cảm biến nhịp tim quang học thế hệ 3, SpO2 và nhiệt độ cổ tay, pin đến 24 giờ, sạc nhanh 80% trong 30 phút, kháng nước 50 m và bụi IP6X.',
     ram_gb: null,
     storage_gb: 64,
     screen_size_inch: null,
     battery_mah: null,
-    has_5g: false,
+    // The base key accepts GPS and "GPS + Cellular" listings (5G RedCap on Cellular), so has_5g
+    // is left null while cellular stays empty.
+    has_5g: null,
     colors: ['Rose Gold', 'Silver', 'Space Gray', 'Jet Black'],
     images: ['https://cdsassets.apple.com/live/7WUAS350/images/tech-specs/apple-watch-series-11-hero.png'],
     key_specs: {
@@ -483,7 +488,8 @@ export const SOURCED_SEEDS_WAVE8_PILOT_PROLED: FlagshipDeviceSeed[] = [
         dimensions: '42 x 36 x 9.7 mm',
         weight_g: 30.3,
         materials: '100% recycled aluminum case with Ion-X front glass (2x scratch resistance)',
-        build: 'Aluminum 42 mm GPS case: 30.3 g. Fits 130-200 mm wrists',
+        build:
+          'Weight: aluminum 30.3 g (GPS) or 29.7 g (GPS + Cellular); titanium 34.6 g. Fits 130-200 mm wrists',
         resistance: 'Water resistant 50 m (ISO 22810:2010, swimproof), IP6X dust resistant',
         keys: 'Digital Crown with haptic feedback, side button, band release button',
         colors: ['Rose Gold', 'Silver', 'Space Gray', 'Jet Black'],

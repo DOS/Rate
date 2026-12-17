@@ -16,6 +16,7 @@ import { FLAGSHIP_DEVICES_TO_SEED, flagshipSeedsByItem } from '../flagship-seed-
 import { SOURCED_SEEDS_WAVE8_PILOT_PROLED as SEEDS } from '../flagship-seed-sourced-wave8-pilot-proled.js';
 import { auditedSpecGroups, seedMasterSpecUpdate } from '../jobs/backfill-specs.js';
 import { publishBlockers } from '../jobs/publish-masters.js';
+import { detectFuzzyIdentityConflict } from '../model-code-conflict.js';
 import { ProductNormalizer, detectCategorySlug } from '../product-normalizer.js';
 import {
   SOURCED_SEED_SETS,
@@ -165,11 +166,17 @@ test('every Wave 8 seed parses schemas, cites official manufacturer https URLs, 
 test('publish-masters seed mode and crawled publish predicate accept Wave 8 drafts', () => {
   const categoryId = '11111111-1111-4111-8111-111111111111';
   for (const seed of SEEDS) {
+    const normalized = normalize(seed.name);
+    assert.equal(
+      normalized.slug,
+      seed.slug,
+      `${seed.model_key}: normalizer slug "${normalized.slug}" must match seed.slug "${seed.slug}"`
+    );
     const update = seedMasterSpecUpdate(null, seed);
     const row = {
       id: 'draft-id',
       model_key: seed.model_key,
-      slug: seed.slug,
+      slug: normalized.slug,
       status: 'draft',
       category_id: categoryId,
       images: [...seed.images],
@@ -252,11 +259,19 @@ test('Part A: Samsung Galaxy Tab S10 FE 5G keys apart from Wi-Fi while gift SIM 
   ]) {
     assert.equal(splitModelKey(key(title))?.itemKey, 'samsung:galaxy-tab-s10-fe-plus', title);
   }
+  // A phone bundled with a gifted Tab S10 FE keeps the phone's own key and category.
+  assert.equal(
+    key('Samsung Galaxy S25 5G 256GB + Galaxy Tab S10 FE'),
+    'samsung:galaxy-s25:256gb'
+  );
+  assert.equal(detectCategorySlug('Samsung Galaxy S25 5G 256GB + Galaxy Tab S10 FE'), 'smartphones');
 });
 
-test('Part A: Xiaomi Redmi Pad 2 splits 4G, WiFi 6GB, and base while excluding Pro/SE/9.7 and gift SIMs', () => {
+test('Part A: Xiaomi Redmi Pad 2 splits 4G, WiFi 6GB, and base while excluding Pro/SE/9.7, RAM shorthand, bundles, and gift SIMs', () => {
   for (const title of [
     'Xiaomi Redmi Pad 2 4G 4GB/128GB',
+    'Xiaomi Redmi Pad 2 4G - 128GB',
+    'Xiaomi Redmi Pad 2 4G 4G/128GB',
     'Máy tính bảng Xiaomi Redmi Pad 2 4G 6GB/128GB',
     'Redmi Pad 2 LTE 4GB 128GB',
   ]) {
@@ -269,6 +284,8 @@ test('Part A: Xiaomi Redmi Pad 2 splits 4G, WiFi 6GB, and base while excluding P
     'Xiaomi Redmi Pad 2 Wi-Fi 6+128GB',
     'Xiaomi Redmi Pad 2 WiFi 6GB/128GB - Tặng Sim 4G',
     'Xiaomi Redmi Pad 2 WiFi 6GB/128GB (Ưu đãi Sim 4G)',
+    'Xiaomi Redmi Pad 2 WiFi 6GB/128GB [SIM 4G]',
+    'Xiaomi Redmi Pad 2 Wi-Fi 6GB/128GB (Sim 4G)',
     '[Sim 4G] Xiaomi Redmi Pad 2 Wi-Fi 6GB/128GB',
   ]) {
     assert.equal(key(title), 'xiaomi:redmi-pad-2-wifi-6gb:128gb', title);
@@ -276,8 +293,14 @@ test('Part A: Xiaomi Redmi Pad 2 splits 4G, WiFi 6GB, and base while excluding P
   for (const title of [
     'Xiaomi Redmi Pad 2 WiFi 4GB/128GB',
     'Xiaomi Redmi Pad 2 Wi-Fi 4GB 128GB',
+    'Xiaomi Redmi Pad 2 WiFi 4G/128GB',
+    'Xiaomi Redmi Pad 2 WiFi 4G+128GB',
+    'Redmi Pad 2 (4G/128G)',
+    'Redmi Pad 2 4G-128GB',
+    'Redmi Pad 2 RAM 4G 128GB',
     'Máy tính bảng Xiaomi Redmi Pad 2 128GB',
     'Xiaomi Redmi Pad 2 4GB/128GB - Tặng Sim 4G',
+    'Xiaomi Redmi Pad 2 4GB/128GB [SIM 4G]',
   ]) {
     assert.equal(key(title), 'xiaomi:redmi-pad-2:128gb', title);
   }
@@ -286,14 +309,129 @@ test('Part A: Xiaomi Redmi Pad 2 splits 4G, WiFi 6GB, and base while excluding P
   // Sibling models must not collapse into Redmi Pad 2.
   assert.equal(key('Máy tính bảng Redmi Pad 2 Pro 5G 6GB/128GB'), 'xiaomi:redmi-pad-2-pro:128gb');
   assert.equal(key('Xiaomi Redmi Pad 2 Pro WiFi 6GB/128GB'), 'xiaomi:redmi-pad-2-pro:128gb');
-  assert.notEqual(splitModelKey(key('Xiaomi Redmi Pad 2 SE 6GB/128GB'))?.itemKey, 'xiaomi:redmi-pad-2-wifi-6gb');
   assert.notEqual(
-    splitModelKey(key('Xiaomi Redmi Pad 2 9.7 inch 6GB/128GB'))?.itemKey,
+    splitModelKey(key('Xiaomi Redmi Pad 2 SE 6GB/128GB'))?.itemKey,
     'xiaomi:redmi-pad-2-wifi-6gb'
   );
+  for (const compactTitle of [
+    'Xiaomi Redmi Pad 2 9.7 inch 6GB/128GB',
+    'Xiaomi Redmi Pad 2 9,7 inch 6GB/128GB',
+    'Xiaomi Redmi Pad 2 9.7inch 4G 4GB/128GB',
+    'Xiaomi Redmi Pad 2 (9.7") 4G 128GB',
+    'Xiaomi Redmi Pad 2 4G 9.7 inch 4GB/128GB',
+  ]) {
+    const itemKey = splitModelKey(key(compactTitle))?.itemKey;
+    assert.notEqual(itemKey, 'xiaomi:redmi-pad-2-wifi-6gb', compactTitle);
+    assert.notEqual(itemKey, 'xiaomi:redmi-pad-2-4g', compactTitle);
+    assert.notEqual(itemKey, 'xiaomi:redmi-pad-2', compactTitle);
+  }
+
+  // Primary products bundled with a gifted Redmi Pad 2 stay on the primary product's key.
+  assert.equal(
+    key('Xiaomi Redmi Note 14 4G 128GB + Redmi Pad 2'),
+    'xiaomi:redmi-note-14:128gb'
+  );
+  assert.equal(detectCategorySlug('Xiaomi Redmi Note 14 4G 128GB + Redmi Pad 2'), 'smartphones');
+  assert.equal(
+    splitModelKey(key('Xiaomi Pad 7 8GB 256GB tặng Redmi Pad 2 6GB 128GB'))?.itemKey,
+    'xiaomi:pad-7'
+  );
+});
+
+test('Part A: Tier 2 fuzzy identity conflict blocks cross-variant Tab S10 FE and Redmi Pad 2 merges', () => {
+  // Key-backed conflicts (EntityMatcher.fuzzyMatchItem path when only the sibling Item exists).
   assert.notEqual(
-    splitModelKey(key('Xiaomi Redmi Pad 2 9,7 inch 6GB/128GB'))?.itemKey,
-    'xiaomi:redmi-pad-2-wifi-6gb'
+    detectFuzzyIdentityConflict(
+      {
+        title: 'Samsung Galaxy Tab S10 FE 5G 128GB',
+        model: 'Galaxy Tab S10 FE 5G',
+        modelKey: 'samsung:galaxy-tab-s10-fe-5g:128gb',
+        categorySlug: 'tablets',
+      },
+      { name: 'Samsung Galaxy Tab S10 FE', key: 'samsung:galaxy-tab-s10-fe' }
+    ),
+    null
+  );
+  assert.notEqual(
+    detectFuzzyIdentityConflict(
+      {
+        title: 'Xiaomi Redmi Pad 2 WiFi 6GB 128GB',
+        model: 'Redmi Pad 2 WiFi 6GB',
+        modelKey: 'xiaomi:redmi-pad-2-wifi-6gb:128gb',
+        categorySlug: 'tablets',
+      },
+      { name: 'Xiaomi Redmi Pad 2', key: 'xiaomi:redmi-pad-2' }
+    ),
+    null
+  );
+  assert.notEqual(
+    detectFuzzyIdentityConflict(
+      {
+        title: 'Xiaomi Redmi Pad 2 4G 128GB',
+        model: 'Redmi Pad 2 4G',
+        modelKey: 'xiaomi:redmi-pad-2-4g:128gb',
+        categorySlug: 'tablets',
+      },
+      { name: 'Xiaomi Redmi Pad 2', key: 'xiaomi:redmi-pad-2' }
+    ),
+    null
+  );
+  assert.notEqual(
+    detectFuzzyIdentityConflict(
+      {
+        title: 'Xiaomi Redmi Pad 2 4G 128GB',
+        model: 'Redmi Pad 2 4G',
+        modelKey: 'xiaomi:redmi-pad-2-4g:128gb',
+        categorySlug: 'tablets',
+      },
+      { name: 'Xiaomi Redmi Pad 2 WiFi 6GB', key: 'xiaomi:redmi-pad-2-wifi-6gb' }
+    ),
+    null
+  );
+
+  // Name-only conflicts (without pre-resolved keys).
+  assert.notEqual(
+    detectFuzzyIdentityConflict(
+      { title: 'Samsung Galaxy Tab S10 FE 5G 8GB/128GB' },
+      { name: 'Samsung Galaxy Tab S10 FE WiFi 128GB' }
+    ),
+    null
+  );
+  assert.notEqual(
+    detectFuzzyIdentityConflict(
+      { title: 'Xiaomi Redmi Pad 2 WiFi 6GB/128GB' },
+      { name: 'Xiaomi Redmi Pad 2 WiFi 4G/128GB' }
+    ),
+    null
+  );
+
+  // Same-variant pairs remain compatible (including gifted SIMs and 4G/128GB RAM shorthand).
+  assert.equal(
+    detectFuzzyIdentityConflict(
+      {
+        title: 'Samsung Galaxy Tab S10 FE Wifi 128GB - Tặng Sim 5G',
+        modelKey: 'samsung:galaxy-tab-s10-fe:128gb',
+      },
+      { name: 'Samsung Galaxy Tab S10 FE', key: 'samsung:galaxy-tab-s10-fe' }
+    ),
+    null
+  );
+  assert.equal(
+    detectFuzzyIdentityConflict(
+      { title: 'Xiaomi Redmi Pad 2 WiFi 4G/128GB' },
+      { name: 'Xiaomi Redmi Pad 2 WiFi 4GB/128GB' }
+    ),
+    null
+  );
+  assert.equal(
+    detectFuzzyIdentityConflict(
+      {
+        title: 'Xiaomi Redmi Pad 2 Wi-Fi 6GB/128GB',
+        modelKey: 'xiaomi:redmi-pad-2-wifi-6gb:128gb',
+      },
+      { name: 'Xiaomi Redmi Pad 2 WiFi 6GB', key: 'xiaomi:redmi-pad-2-wifi-6gb' }
+    ),
+    null
   );
 });
 
@@ -357,6 +495,19 @@ test('Part C: Asus 90LM/90LA monitor factory MPNs and post-code brackets stay ou
   assert.equal(
     monitor('Màn hình ASUS ProArt Display PA329CRV (90LA08Q0-B01370) (31.5 inch/4K/IPS)'),
     'asus:proart-pa329crv:unknown'
+  );
+  // MPN-only Asus listings (no separate monitor model code) retain their distinct MPN keys.
+  assert.equal(
+    monitor('Màn hình Asus TUF Gaming 90LMBG0-B01921 27 inch'),
+    'asus:90lmbg0-b01921:unknown'
+  );
+  assert.equal(
+    monitor('Màn hình Asus TUF Gaming 90LM08Q0-B01370 27 inch'),
+    'asus:90lm08q0-b01370:unknown'
+  );
+  assert.equal(
+    monitor('Màn hình Asus TUF Gaming 90LMBG0-B01921 27inch'),
+    'asus:90lmbg0-b01921:unknown'
   );
   // Closed single-token parenthesised model codes stay preserved.
   assert.equal(monitor('Xiaomi A27Qi 2026 (ELA6568EU)'), 'xiaomi:a27qi-2026-ela6568eu:unknown');

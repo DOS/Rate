@@ -795,6 +795,65 @@ export function hasOwnProduct5gToken(title: string): boolean {
   return true;
 }
 
+const SAMSUNG_TAB_S10_FE_OWN_RE = /galaxy\s*tab\s*s10\s*fe(?![\p{L}\d+])(?!\s*(?:\+|plus))/iu;
+const SAMSUNG_TAB_S10_FE_5G_SKU_RE = /(?<![\p{L}\d])(?:sm-?)?x526[a-z0-9]*(?![\p{L}\d])/iu;
+
+export type SamsungTabS10FeVariant = 'wifi' | '5g';
+
+/**
+ * Classifies a Samsung Galaxy Tab S10 FE title into `'5g'` vs `'wifi'` (excluding Tab S10 FE+ /
+ * Plus and bundled titles where Tab S10 FE appears only as a gift after `+` / `tặng` / `kèm`).
+ * Shared between ProductNormalizer and Tier 2 fuzzy-match conflict detection
+ * (DOS/Rate-Services#1782).
+ */
+export function resolveSamsungTabS10FeVariant(title: string): SamsungTabS10FeVariant | null {
+  const own = ownProductPart(title).normalize('NFC');
+  if (!SAMSUNG_TAB_S10_FE_OWN_RE.test(own)) return null;
+  if (hasOwnProduct5gToken(title) || SAMSUNG_TAB_S10_FE_5G_SKU_RE.test(own)) {
+    return '5g';
+  }
+  return 'wifi';
+}
+
+const REDMI_PAD_2_OWN_RE =
+  /redmi\s*pad\s*2(?![\p{L}\d.])(?!\s*(?:pro|se)(?![\p{L}\d]))/iu;
+const REDMI_PAD_2_COMPACT_97_RE = /(?<![\p{L}\d])9[.,]7(?![\d])/u;
+const STANDALONE_SIM_4G_BRACKET_RE =
+  /[([【]\s*(?:(?:thẻ|the)\s+)?(?:e-?sim|sim)(?:\s+(?:4g|5g|data|viettel|vina(?:phone)?|mobi(?:fone)?)){1,3}\s*[)\]】]/giu;
+const REDMI_PAD_2_RAM_4G_RE = /(?<![\p{L}\d])ram\s*[:=-]?\s*4\s*g(?![\p{L}\d])/giu;
+const REDMI_PAD_2_CELLULAR_4G_RE =
+  /(?<![\p{L}\d])(?:4g(?!(?:\s*[/+]\s*|-)\d{2,4}(?:\s*gb?)?(?![\p{L}\d]))|lte)(?![\p{L}\d])/iu;
+const REDMI_PAD_2_WIFI_6GB_RE =
+  /(?<![\p{L}\d])(?:6\s*gb|ram\s*[:=-]?\s*6\s*gb?|6\s*g?(?:\s*[/+]\s*|-)128(?:\s*gb?)?)(?![\p{L}\d])/iu;
+
+export type RedmiPad2Variant = '4g' | 'wifi-6gb' | 'base';
+
+/**
+ * Classifies an 11-inch Xiaomi Redmi Pad 2 title into `'4g'`, `'wifi-6gb'`, or `'base'`
+ * (excluding Redmi Pad 2 Pro / SE / 9.7" compact models, bundled gifts, promo SIM clauses, and
+ * `4G/128GB` / `RAM 4G` memory shorthand). Shared between ProductNormalizer and Tier 2
+ * fuzzy-match conflict detection (DOS/Rate-Services#1782).
+ */
+export function resolveRedmiPad2Variant(title: string): RedmiPad2Variant | null {
+  const own = ownProductPart(title).normalize('NFC');
+  if (!REDMI_PAD_2_OWN_RE.test(own) || REDMI_PAD_2_COMPACT_97_RE.test(own)) return null;
+  const base = stripLeadingPromoSimPrefix(own)
+    .replace(PROMO_SIM_BRACKET_RE, bracket => (isPromoSimBracket(bracket) ? ' ' : bracket))
+    .replace(STANDALONE_SIM_4G_BRACKET_RE, ' ');
+  const giftSim = TRAILING_GIFT_SIM_TRIGGER_RE.exec(base);
+  const cleaned = (giftSim && giftSim.index > 0 ? base.slice(0, giftSim.index) : base).replace(
+    REDMI_PAD_2_RAM_4G_RE,
+    ' '
+  );
+  if (REDMI_PAD_2_CELLULAR_4G_RE.test(cleaned)) {
+    return '4g';
+  }
+  if (REDMI_PAD_2_WIFI_6GB_RE.test(cleaned)) {
+    return 'wifi-6gb';
+  }
+  return 'base';
+}
+
 /** True when the text names a product: an Apple family, a phone brand or a category. */
 function namesProduct(text: string): boolean {
   return (
@@ -9792,9 +9851,8 @@ export class ProductNormalizer {
       model = 'Galaxy Tab A11 Wi-Fi';
     } else if (
       brand === 'Samsung' &&
-      /galaxy\s*tab\s*s10\s*fe(?![\p{L}\d+])(?!\s*(?:\+|plus))/iu.test(modelTitle) &&
-      (hasOwnProduct5gToken(modelTitle) ||
-        /(?<![\p{L}\d])(?:sm-?)?x526[a-z0-9]*(?![\p{L}\d])/iu.test(ownProductPart(modelTitle)))
+      categorySlug === 'tablets' &&
+      resolveSamsungTabS10FeVariant(modelTitle) === '5g'
     ) {
       // The Tab S10 FE sells as a Wi-Fi model (SM-X520) and a 5G model (SM-X526) at distinct
       // prices and weights (497 g vs 500 g); the Wi-Fi master already exists as
@@ -9802,24 +9860,15 @@ export class ProductNormalizer {
       model = 'Galaxy Tab S10 FE 5G';
     } else if (
       brand === 'Xiaomi' &&
-      /redmi\s*pad\s*2(?![\p{L}\d.])(?!\s*(?:pro|se|9[.,]7)(?![\p{L}\d]))/iu.test(modelTitle)
+      categorySlug === 'tablets' &&
+      resolveRedmiPad2Variant(modelTitle) !== null
     ) {
       // Redmi Pad 2 sells in Vietnam as Wi-Fi 4GB/128GB (base), Wi-Fi 6GB/128GB, and 4G 128GB
-      // at distinct prices (DOS/Rate-Services#1782). Strip promo/gift SIM clauses before testing
-      // for 4G/LTE so a Wi-Fi bundle with a gifted 4G SIM never keys to the 4G master.
-      const ownPad2Base = stripLeadingPromoSimPrefix(
-        ownProductPart(modelTitle).normalize('NFC')
-      ).replace(PROMO_SIM_BRACKET_RE, bracket => (isPromoSimBracket(bracket) ? ' ' : bracket));
-      const pad2GiftSim = TRAILING_GIFT_SIM_TRIGGER_RE.exec(ownPad2Base);
-      const ownPad2 =
-        pad2GiftSim && pad2GiftSim.index > 0 ? ownPad2Base.slice(0, pad2GiftSim.index) : ownPad2Base;
-      if (/(?<![\p{L}\d])(?:4g|lte)(?![\p{L}\d])/iu.test(ownPad2)) {
+      // at distinct prices (DOS/Rate-Services#1782).
+      const pad2Variant = resolveRedmiPad2Variant(modelTitle);
+      if (pad2Variant === '4g') {
         model = 'Redmi Pad 2 4G';
-      } else if (
-        /(?<![\p{L}\d])6\s*gb(?![\p{L}\d])|(?<![\p{L}\d])6\s*g?\s*[/+-]\s*128\s*gb?(?![\p{L}\d])/iu.test(
-          ownPad2
-        )
-      ) {
+      } else if (pad2Variant === 'wifi-6gb') {
         model = 'Redmi Pad 2 WiFi 6GB';
       } else {
         model = 'Redmi Pad 2';
@@ -9967,25 +10016,6 @@ export class ProductNormalizer {
           // The list may nest one parenthesis ("1ms (MPRT)") and a colour in parentheses is no
           // part of the model (DOS/Rate#3688).
           .replace(/\(\s*(?:đen|trắng|bạc|xám|black|white|silver|grey|gray)\s*\)/giu, ' ');
-        if (brand === 'Asus') {
-          // Strip Asus monitor factory MPNs (`90LM...`, `90LA...`), parenthesised or bare
-          // hyphenated, so retail titles like `VG27AQM5A (90LMBG0-B01921)` key on the model code
-          // (DOS/Rate-Services#1782).
-          cleanedE6 = cleanedE6
-            .replace(/\(\s*90l[ma][a-z0-9-]{4,}\s*\)/giu, ' ')
-            .replace(/(?<![\p{L}\d])90l[ma][a-z0-9]{2,}-[a-z0-9]{4,}(?![\p{L}\d])/giu, ' ');
-        }
-        cleanedE6 = cleanedE6
-          .replace(/ {2,}/g, ' ')
-          .replace(
-            /^(?:(?:màn\s*hình|man\s*hinh)(?:\s+(?:máy\s*tính|may\s*tinh|vi\s*tính|vi\s*tinh|pc|gaming|cong|phẳng|đồ\s*họa|đồ\s*hoạ|văn\s*phòng|rời|di\s*động|chuyên\s*đồ\s*họa|chơi\s*game|led|lcd|ips|oled|va|mini\s*led|ultrawide)){0,3}|(?:gaming|ultrawide|computer|pc|curved|oled|4k|2k|portable|ips)\s+monitors?)\s+/iu,
-            ''
-          )
-          .replace(/^(?:[24-8]k|gaming|ultrawide|curved|portable)\s+monitors?\s+/iu, '')
-          .replace(/^[-:|/,\s]+/, '')
-          .trim();
-        const tokens: string[] = [];
-        const rawTokens = cleanedE6.split(/\s+/).filter(Boolean);
         const isMonitorSizeTok = (val: string, nextVal?: string): boolean =>
           /^\d{2}(?:[.,]\d{1,2})?(?:"|''|″|-?inch(?:es)?)?$/i.test(val) &&
           (/(?:"|''|″|-?inch(?:es)?)$/i.test(val) ||
@@ -10002,6 +10032,34 @@ export class ProductNormalizer {
             !/^(?:hdr\d*|[248]k\d*hz|(?:fhd|qhd|uhd|hd)\d+hz|\d{3,4}p)$/iu.test(bare)
           );
         };
+        if (brand === 'Asus') {
+          // Strip Asus monitor factory MPNs (`90LM...`, `90LA...`), parenthesised or bare
+          // hyphenated, only when another monitor model code remains so MPN-only listings keep
+          // distinct MPN keys instead of collapsing into `asus:tuf-gaming:unknown`
+          // (DOS/Rate-Services#1782).
+          const withoutAsusMpn = cleanedE6
+            .replace(/\(\s*90l[ma][a-z0-9-]{4,}\s*\)/giu, ' ')
+            .replace(/(?<![\p{L}\d])90l[ma][a-z0-9]{2,}-[a-z0-9]{4,}(?![\p{L}\d])/giu, ' ');
+          if (
+            withoutAsusMpn
+              .split(/\s+/)
+              .filter(Boolean)
+              .some(tok => !isMonitorSizeTok(tok) && isMonitorModelCodeTok(tok))
+          ) {
+            cleanedE6 = withoutAsusMpn;
+          }
+        }
+        cleanedE6 = cleanedE6
+          .replace(/ {2,}/g, ' ')
+          .replace(
+            /^(?:(?:màn\s*hình|man\s*hinh)(?:\s+(?:máy\s*tính|may\s*tinh|vi\s*tính|vi\s*tinh|pc|gaming|cong|phẳng|đồ\s*họa|đồ\s*hoạ|văn\s*phòng|rời|di\s*động|chuyên\s*đồ\s*họa|chơi\s*game|led|lcd|ips|oled|va|mini\s*led|ultrawide)){0,3}|(?:gaming|ultrawide|computer|pc|curved|oled|4k|2k|portable|ips)\s+monitors?)\s+/iu,
+            ''
+          )
+          .replace(/^(?:[24-8]k|gaming|ultrawide|curved|portable)\s+monitors?\s+/iu, '')
+          .replace(/^[-:|/,\s]+/, '')
+          .trim();
+        const tokens: string[] = [];
+        const rawTokens = cleanedE6.split(/\s+/).filter(Boolean);
         const hasMonitorModelCodeSoon = (startIdx: number): boolean => {
           for (let j = startIdx; j < Math.min(rawTokens.length, startIdx + 4); j += 1) {
             const look = rawTokens[j]!.normalize('NFC');
