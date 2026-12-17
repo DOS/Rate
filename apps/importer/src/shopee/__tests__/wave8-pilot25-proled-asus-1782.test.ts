@@ -297,13 +297,15 @@ test('Part A: Xiaomi Redmi Pad 2 splits 4G, WiFi 6GB, and base while excluding P
     'Xiaomi Redmi Pad 2 WiFi 4G+128GB',
     'Redmi Pad 2 (4G/128G)',
     'Redmi Pad 2 4G-128GB',
-    'Redmi Pad 2 RAM 4G 128GB',
+    'Redmi Pad 2 RAM 4G ROM 128GB',
+    'Redmi Pad 2 4G RAM 128GB',
     'Máy tính bảng Xiaomi Redmi Pad 2 128GB',
     'Xiaomi Redmi Pad 2 4GB/128GB - Tặng Sim 4G',
     'Xiaomi Redmi Pad 2 4GB/128GB [SIM 4G]',
   ]) {
     assert.equal(key(title), 'xiaomi:redmi-pad-2:128gb', title);
   }
+  assert.equal(splitModelKey(key('Redmi Pad 2 RAM 4G 128GB'))?.itemKey, 'xiaomi:redmi-pad-2');
   assert.equal(key('Xiaomi Redmi Pad 2 8GB/256GB'), 'xiaomi:redmi-pad-2:256gb');
 
   // Sibling models must not collapse into Redmi Pad 2.

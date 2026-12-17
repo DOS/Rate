@@ -415,7 +415,7 @@ export const SOURCED_SEEDS_WAVE8_PILOT_PROLED: FlagshipDeviceSeed[] = [
         bands_4g:
           'FDD-LTE B1, B2, B3, B4, B5, B7, B8, B12, B13, B17, B20, B25, B26, B28, B32, B66; TDD-LTE B38, B40, B41',
         bands_5g:
-          'FDD Sub6 N1, N3, N5, N7, N8, N20, N26, N28, N66, N71; TDD Sub6 N38, N40, N41, N77, N78',
+          'FDD Sub6 n1, n3, n5, n7, n8, n20, n26, n28, n66, n71; TDD Sub6 n38, n40, n41, n77, n78',
       },
       regulatory: {
         certifications: 'Samsung Vietnam page SKU SM-X526BZAAXXV (5G)',
@@ -439,6 +439,7 @@ export const SOURCED_SEEDS_WAVE8_PILOT_PROLED: FlagshipDeviceSeed[] = [
       camera: VN_S10FE_5G,
       connectivity: VN_S10FE_5G,
       cellular: VN_S10FE_5G,
+      'cellular.bands_5g': VN_S10FE_5G,
       regulatory: VN_S10FE_5G,
       multimedia: NEWS_S10FE,
     },

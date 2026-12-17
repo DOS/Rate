@@ -820,11 +820,12 @@ const REDMI_PAD_2_OWN_RE =
 const REDMI_PAD_2_COMPACT_97_RE = /(?<![\p{L}\d])9[.,]7(?![\d])/u;
 const STANDALONE_SIM_4G_BRACKET_RE =
   /[([【]\s*(?:(?:thẻ|the)\s+)?(?:e-?sim|sim)(?:\s+(?:4g|5g|data|viettel|vina(?:phone)?|mobi(?:fone)?)){1,3}\s*[)\]】]/giu;
-const REDMI_PAD_2_RAM_4G_RE = /(?<![\p{L}\d])ram\s*[:=-]?\s*4\s*g(?![\p{L}\d])/giu;
+const REDMI_PAD_2_RAM_4G_RE =
+  /(?<![\p{L}\d])(?:ram\s*[:=-]?\s*4\s*g|4\s*g\s*ram)(?![\p{L}\d])/giu;
 const REDMI_PAD_2_CELLULAR_4G_RE =
   /(?<![\p{L}\d])(?:4g(?!(?:\s*[/+]\s*|-)\d{2,4}(?:\s*gb?)?(?![\p{L}\d]))|lte)(?![\p{L}\d])/iu;
 const REDMI_PAD_2_WIFI_6GB_RE =
-  /(?<![\p{L}\d])(?:6\s*gb|ram\s*[:=-]?\s*6\s*gb?|6\s*g?(?:\s*[/+]\s*|-)128(?:\s*gb?)?)(?![\p{L}\d])/iu;
+  /(?<![\p{L}\d])(?:6\s*gb|ram\s*[:=-]?\s*6\s*gb?|6\s*gb?\s*ram|6\s*g?(?:\s*[/+]\s*|-)128(?:\s*gb?)?)(?![\p{L}\d])/iu;
 
 export type RedmiPad2Variant = '4g' | 'wifi-6gb' | 'base';
 
