@@ -1,6 +1,7 @@
 import './product-card.css';
 import React from 'react';
 import { useLocale, useTranslations } from 'next-intl';
+import { buildProductMediaViewTransitionName } from '@/lib/view-transition';
 import { SpriteIcon } from '@/components/elementary/IconSprite';
 import type { EntityType } from '@repo/shared-data';
 import { saleStateLabelKey, type SaleState } from '@/lib/sale-state';
@@ -274,6 +275,7 @@ export default function ProductCard({
   const safeReviewCount = sanitizeProductCardCount(reviewCount);
   const safeMerchantCount = sanitizeProductCardCount(merchantCount);
   const safeSlug = sanitizeProductCardSlug(slug);
+  const mediaTransitionName = buildProductMediaViewTransitionName(safeSlug);
   const safeImageFallbacks =
     Array.isArray(imageFallbacks) && imageFallbacks.length > 0
       ? imageFallbacks
@@ -377,41 +379,46 @@ export default function ProductCard({
   const displayDescription: React.ReactNode =
     cleanDescription || fallbackDescription;
 
+  const mediaLinkNode = (
+    <IntentLink
+      href={href}
+      className="rate-product-card-media-link"
+      tabIndex={-1}
+      aria-hidden="true"
+      style={
+        mediaTransitionName
+          ? ({ '--rate-vt-media': mediaTransitionName } as React.CSSProperties)
+          : undefined
+      }
+    >
+      {thumbnail ? (
+        // Pre-sized WebP for local device photos; .rate-product-card-media
+        // caps the image box at 152 px tall on phones and 176 px on
+        // tablet/desktop (DOS/Rate#1332, #3924). loading, fetchPriority,
+        // srcSet and sizes come before src, so an image React creates never
+        // starts the JPEG (#1413). A dropped store image gives way to the
+        // next stored one, then to the category tile (#2197).
+        <ProductImage
+          loading={safeImageLoading}
+          {...(safeFetchPriority ? { fetchPriority: safeFetchPriority } : {})}
+          srcSet={deviceImageSrcSet(thumbnail) ?? undefined}
+          {...(cardSizes ? { sizes: cardSizes } : {})}
+          src={thumbnail}
+          {...(safeImageFallbacks ? { fallbackSrcs: safeImageFallbacks } : {})}
+          alt=""
+          fallbackCategory={categoryPath}
+          {...(entityType ? { fallbackEntityType: entityType } : {})}
+        />
+      ) : (
+        <ImagePlaceholder category={categoryPath} entityType={entityType} />
+      )}
+    </IntentLink>
+  );
+
   return (
     <article className="rate-card rate-product-card h-full">
       <div className="rate-product-card-media">
-        <IntentLink
-          href={href}
-          className="rate-product-card-media-link"
-          tabIndex={-1}
-          aria-hidden="true"
-        >
-          {thumbnail ? (
-            // Pre-sized WebP for local device photos; .rate-product-card-media
-            // caps the image box at 152 px tall on phones and 176 px on
-            // tablet/desktop (DOS/Rate#1332, #3924). loading, fetchPriority,
-            // srcSet and sizes come before src, so an image React creates never
-            // starts the JPEG (#1413). A dropped store image gives way to the
-            // next stored one, then to the category tile (#2197).
-            <ProductImage
-              loading={safeImageLoading}
-              {...(safeFetchPriority
-                ? { fetchPriority: safeFetchPriority }
-                : {})}
-              srcSet={deviceImageSrcSet(thumbnail) ?? undefined}
-              {...(cardSizes ? { sizes: cardSizes } : {})}
-              src={thumbnail}
-              {...(safeImageFallbacks
-                ? { fallbackSrcs: safeImageFallbacks }
-                : {})}
-              alt=""
-              fallbackCategory={categoryPath}
-              {...(entityType ? { fallbackEntityType: entityType } : {})}
-            />
-          ) : (
-            <ImagePlaceholder category={categoryPath} entityType={entityType} />
-          )}
-        </IntentLink>
+        {mediaLinkNode}
         <div className="rate-product-card-actions">
           <CompareQuickToggle
             compact

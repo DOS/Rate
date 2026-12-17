@@ -690,7 +690,7 @@ async function runMcpTestSuite() {
   const listJson = (await listRes.json()) as {
     result: { tools: typeof MCP_TOOL_DEFINITIONS };
   };
-  assert.equal(listJson.result.tools.length, 16);
+  assert.equal(listJson.result.tools.length, 18);
   assert.deepEqual(
     listJson.result.tools.map((t) => t.name),
     [
@@ -710,6 +710,8 @@ async function runMcpTestSuite() {
       'get_merchant_trust_profile',
       'get_category_leaderboard',
       'get_reviewer_profile',
+      'get_price_history_summary',
+      'get_item_review_highlights',
     ]
   );
   for (const tool of listJson.result.tools) {
@@ -1636,6 +1638,8 @@ async function runMcpTestSuite() {
     'get_merchant_trust_profile',
     'get_category_leaderboard',
     'get_reviewer_profile',
+    'get_price_history_summary',
+    'get_item_review_highlights',
     'rate://product/{category}/{slug}',
     'rate://merchant/{id}',
     'rate://business/{slug}',
@@ -1656,7 +1660,7 @@ async function runMcpTestSuite() {
     'cellular',
     'multimedia',
     'regulatory',
-    '11 localized tools',
+    '13 localized tools',
     '/requests',
     '/reviewers/{slug}',
     'display_name',
@@ -2140,7 +2144,7 @@ async function runMcpTestSuite() {
     'https://rate.vn/api/mcp',
   ]);
   assert.equal(wkJson.endpoints.transport, 'streamable-http');
-  assert.equal(wkJson.tools.length, 16);
+  assert.equal(wkJson.tools.length, 18);
   assert.deepEqual(
     wkJson.tools.map((t) => t.name),
     [
@@ -2160,6 +2164,8 @@ async function runMcpTestSuite() {
       'get_merchant_trust_profile',
       'get_category_leaderboard',
       'get_reviewer_profile',
+      'get_price_history_summary',
+      'get_item_review_highlights',
     ]
   );
 
@@ -6964,7 +6970,7 @@ async function runMcpTestSuite() {
     }
   };
 
-  assert.equal(MCP_TOOL_DEFINITIONS.length, 16);
+  assert.equal(MCP_TOOL_DEFINITIONS.length, 18);
   for (const tool of MCP_TOOL_DEFINITIONS) {
     assert.equal(
       tool.inputSchema.type,

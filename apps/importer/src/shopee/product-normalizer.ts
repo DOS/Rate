@@ -655,8 +655,7 @@ const GIFT_SIZE_THEN_ITEM_RE = new RegExp(
  * also after a gift ("Xiaomi 15T tặng ốp lưng 256GB"), still counts. Length is kept (blanks, not
  * cuts) so token positions stay valid (DOS/Rate#3574).
  */
-const GLUED_AIRPODS_4_ANC_RE =
-  /(?<![\p{L}\d])air\s{0,2}pods?\s{0,2}4[\s-]{0,3}anc(?![\p{L}\d])/giu;
+const GLUED_AIRPODS_4_ANC_RE = /(?<![\p{L}\d])air\s{0,2}pods?\s{0,2}4[\s-]{0,3}anc(?![\p{L}\d])/giu;
 const GLUED_AIRPODS_4_RE = /(?<![\p{L}\d])air\s{0,2}pods?\s{0,2}4(?![\p{L}\d])/giu;
 
 function normalizeAirpods4Spelling(text: string): string {
@@ -710,8 +709,7 @@ const BARE_SIZE_MODEL_STOP_RE = /^(?:(?:8|12|16|24|32|48|64|128|256|512)G|[12]T)
 const PROMO_SIM_BRACKET_RE = /\[[^[\]]{0,160}\]|\([^()]{0,160}\)|【[^】]{0,160}】/gu;
 const PROMO_GIFT_MARKER_IN_BRACKET_RE =
   /(?<![\p{L}\d])(?:tặng|tang|kèm|kem|ưu\s{0,2}đãi|uu\s{0,2}dai|quà|qua(?:\s{1,2}tang)?|khuyến\s{0,2}mãi|khuyen\s{0,2}mai|km|voucher|free|miễn\s{0,2}phí|mien\s{0,2}phi)(?![\p{L}\d])/iu;
-const PROMO_SIM_OR_DATA_TOKEN_RE =
-  /(?<![\p{L}\d])(?:e-?sim|sim|data|gói|goi)(?![\p{L}\d])/iu;
+const PROMO_SIM_OR_DATA_TOKEN_RE = /(?<![\p{L}\d])(?:e-?sim|sim|data|gói|goi)(?![\p{L}\d])/iu;
 const PROMO_TELECOM_PLAN_IN_BRACKET_RE =
   /(?<![\p{L}\d])(?:gói\s{0,2}cước|goi\s{0,2}cuoc)(?![\p{L}\d])/iu;
 const PROMO_SIM_CARRIER_SRC =
@@ -732,10 +730,7 @@ const STANDALONE_PROMO_SIM_BRACKET_RE = new RegExp(
 
 function isPromoSimBracket(bracket: string): boolean {
   if (PROMO_TELECOM_PLAN_IN_BRACKET_RE.test(bracket)) return true;
-  if (
-    PROMO_GIFT_MARKER_IN_BRACKET_RE.test(bracket) &&
-    PROMO_SIM_OR_DATA_TOKEN_RE.test(bracket)
-  ) {
+  if (PROMO_GIFT_MARKER_IN_BRACKET_RE.test(bracket) && PROMO_SIM_OR_DATA_TOKEN_RE.test(bracket)) {
     return true;
   }
   return STANDALONE_PROMO_SIM_BRACKET_RE.test(bracket);
@@ -744,7 +739,9 @@ function isPromoSimBracket(bracket: string): boolean {
 function withoutGiftSizes(title: string): string {
   const blank = (whole: string): string => ' '.repeat(whole.length);
   return blankLeadingPromoSimPrefix(title)
-    .replace(PROMO_SIM_BRACKET_RE, bracket => (isPromoSimBracket(bracket) ? blank(bracket) : bracket))
+    .replace(PROMO_SIM_BRACKET_RE, bracket =>
+      isPromoSimBracket(bracket) ? blank(bracket) : bracket
+    )
     .replace(GIFT_ITEM_THEN_SIZE_RE, blank)
     .replace(GIFT_SIZE_THEN_ITEM_RE, blank);
 }
@@ -793,6 +790,77 @@ export function hasOwnProduct5gToken(title: string): boolean {
     return false;
   }
   return true;
+}
+
+const SAMSUNG_TAB_S10_FE_OWN_RE = /galaxy\s*tab\s*s10\s*fe(?![\p{L}\d+])(?!\s*(?:\+|plus))/iu;
+const SAMSUNG_TAB_S10_FE_5G_SKU_RE = /(?<![\p{L}\d])(?:sm-?)?x526[a-z0-9]*(?![\p{L}\d])/iu;
+
+export type SamsungTabS10FeVariant = 'wifi' | '5g';
+
+/**
+ * Classifies a Samsung Galaxy Tab S10 FE title into `'5g'` vs `'wifi'` (excluding Tab S10 FE+ /
+ * Plus and bundled titles where Tab S10 FE appears only as a gift after `+` / `tặng` / `kèm`).
+ * Shared between ProductNormalizer and Tier 2 fuzzy-match conflict detection
+ * (DOS/Rate-Services#1782).
+ */
+export function resolveSamsungTabS10FeVariant(title: string): SamsungTabS10FeVariant | null {
+  // Normalize glued `FE+` before `ownProductPart` so `GIFT_CUT`'s ` ?\+ ` never truncates
+  // `Tab S10 FE+ <rest>` into `Tab S10 FE` (keeping spaced `FE + <gift>` bundles intact).
+  const normalized = title.normalize('NFC').replace(/(galaxy\s*tab\s*s10\s*fe)\+/giu, '$1 Plus');
+  const own = ownProductPart(normalized);
+  if (!SAMSUNG_TAB_S10_FE_OWN_RE.test(own)) return null;
+  if (hasOwnProduct5gToken(normalized) || SAMSUNG_TAB_S10_FE_5G_SKU_RE.test(own)) {
+    return '5g';
+  }
+  return 'wifi';
+}
+
+const REDMI_PAD_2_OWN_RE =
+  /redmi\s*pad\s*2(?![\p{L}\d.])(?!\s*(?:pro|se)(?![\p{L}\d]))/iu;
+const REDMI_PAD_2_COMPACT_97_RE = /(?<![\p{L}\d])9[.,]7(?![\d])/u;
+const REDMI_PAD_2_SPACED_RAM_ROM_PLUS_RE =
+  /(?<![\p{L}\d])([46]\s*(?:gb?)?)\s*\+\s*(\d{2,4}(?:\s*gb?)?)(?![\p{L}\d])/giu;
+const STANDALONE_SIM_4G_BRACKET_RE =
+  /[([【]\s*(?:(?:thẻ|the)\s+)?(?:e-?sim|sim)(?:\s+(?:4g|5g|data|viettel|vina(?:phone)?|mobi(?:fone)?)){1,3}\s*[)\]】]/giu;
+const REDMI_PAD_2_RAM_4G_RE =
+  /(?<![\p{L}\d])(?:ram\s*[:=-]?\s*4\s*g|4\s*g\s*ram)(?![\p{L}\d])/giu;
+const REDMI_PAD_2_CELLULAR_4G_RE =
+  /(?<![\p{L}\d])(?:4g(?!(?:\s*[/+]\s*|-)\d{2,4}(?:\s*gb?)?(?![\p{L}\d]))|lte)(?![\p{L}\d])/iu;
+const REDMI_PAD_2_FIRST_RAM_RE =
+  /(?<![\p{L}\d])(?:([468])\s*gb|ram\s*[:=-]?\s*([468])\s*gb?|([468])\s*gb?\s*ram|([468])\s*g?(?:\s*[/+]\s*|-)128(?:\s*gb?)?)(?![\p{L}\d])/iu;
+
+export type RedmiPad2Variant = '4g' | 'wifi-6gb' | 'base';
+
+/**
+ * Classifies an 11-inch Xiaomi Redmi Pad 2 title into `'4g'`, `'wifi-6gb'`, or `'base'`
+ * (excluding Redmi Pad 2 Pro / SE / 9.7" compact models, bundled gifts, promo SIM clauses, and
+ * `4G/128GB` / `RAM 4G` memory shorthand). Shared between ProductNormalizer and Tier 2
+ * fuzzy-match conflict detection (DOS/Rate-Services#1782).
+ */
+export function resolveRedmiPad2Variant(title: string): RedmiPad2Variant | null {
+  // Normalize spaced RAM + ROM pairs (`4G + 128GB`, `6 + 128GB`) before `ownProductPart` so
+  // `GIFT_CUT`'s ` ?\+ ` never splits the memory shorthand into a trailing `4G` or bare `6`.
+  const normalized = title
+    .normalize('NFC')
+    .replace(REDMI_PAD_2_SPACED_RAM_ROM_PLUS_RE, '$1/$2');
+  const own = ownProductPart(normalized);
+  if (!REDMI_PAD_2_OWN_RE.test(own) || REDMI_PAD_2_COMPACT_97_RE.test(own)) return null;
+  const base = stripLeadingPromoSimPrefix(own)
+    .replace(PROMO_SIM_BRACKET_RE, bracket => (isPromoSimBracket(bracket) ? ' ' : bracket))
+    .replace(STANDALONE_SIM_4G_BRACKET_RE, ' ');
+  const giftSim = TRAILING_GIFT_SIM_TRIGGER_RE.exec(base);
+  const cleaned = (giftSim && giftSim.index > 0 ? base.slice(0, giftSim.index) : base).replace(
+    REDMI_PAD_2_RAM_4G_RE,
+    ' 4GB '
+  );
+  if (REDMI_PAD_2_CELLULAR_4G_RE.test(cleaned)) {
+    return '4g';
+  }
+  const firstRam = REDMI_PAD_2_FIRST_RAM_RE.exec(cleaned);
+  if ((firstRam?.[1] ?? firstRam?.[2] ?? firstRam?.[3] ?? firstRam?.[4]) === '6') {
+    return 'wifi-6gb';
+  }
+  return 'base';
 }
 
 /** True when the text names a product: an Apple family, a phone brand or a category. */
@@ -1695,10 +1763,8 @@ function hasLoqLaptopMention(text: string): boolean {
   ) {
     return false;
   }
-  return (
-    /\b(?:lenovo|laptop|ultrabook)\b|máy\s*tính\s*xách\s*tay|may\s*tinh\s*xach\s*tay|\bloq\s+(?:1[456][a-z]{2,4}\d{1,2}[a-z]?|1[56]\b|essential\b)/iu.test(
-      text
-    )
+  return /\b(?:lenovo|laptop|ultrabook)\b|máy\s*tính\s*xách\s*tay|may\s*tinh\s*xach\s*tay|\bloq\s+(?:1[456][a-z]{2,4}\d{1,2}[a-z]?|1[56]\b|essential\b)/iu.test(
+    text
   );
 }
 
@@ -1721,10 +1787,8 @@ function hasAspireLaptopMention(text: string): boolean {
   ) {
     return false;
   }
-  return (
-    /\b(?:acer|laptop|ultrabook)\b|máy\s*tính\s*xách\s*tay|may\s*tinh\s*xach\s*tay|\baspire\s+(?:[1357](?!\s*(?:ml|ohm|w)\b)\b|1[456]\b|lite\b|go\b|vero\b|spin\b|es1\b|e[15]\b|f15\b|vx?\d{1,2}\b|a[1357]\d{2}(?:-\d{2}[a-z]{0,2})?\b|al1[456]\b|ag1[45]\b)/iu.test(
-      text
-    )
+  return /\b(?:acer|laptop|ultrabook)\b|máy\s*tính\s*xách\s*tay|may\s*tinh\s*xach\s*tay|\baspire\s+(?:[1357](?!\s*(?:ml|ohm|w)\b)\b|1[456]\b|lite\b|go\b|vero\b|spin\b|es1\b|e[15]\b|f15\b|vx?\d{1,2}\b|a[1357]\d{2}(?:-\d{2}[a-z]{0,2})?\b|al1[456]\b|ag1[45]\b)/iu.test(
+    text
   );
 }
 
@@ -1742,10 +1806,8 @@ function hasMsiModernLaptopMention(text: string): boolean {
   ) {
     return false;
   }
-  return (
-    /\b(?:msi|laptop|ultrabook)\b|máy\s*tính\s*xách\s*tay|may\s*tinh\s*xach\s*tay|\bmodern\s+1[3-7](?:\s+h)?\s+[a-df-z]\d{1,2}[a-z]{1,4}(?:-[a-z0-9]{3,8})?\b/iu.test(
-      text
-    )
+  return /\b(?:msi|laptop|ultrabook)\b|máy\s*tính\s*xách\s*tay|may\s*tinh\s*xach\s*tay|\bmodern\s+1[3-7](?:\s+h)?\s+[a-df-z]\d{1,2}[a-z]{1,4}(?:-[a-z0-9]{3,8})?\b/iu.test(
+    text
   );
 }
 
@@ -1754,10 +1816,8 @@ const NON_LAPTOP_PRESTIGE_RE =
 
 function hasMsiPrestigeLaptopMention(text: string): boolean {
   if (!/\bprestige\b/i.test(text) || NON_LAPTOP_PRESTIGE_RE.test(text)) return false;
-  return (
-    /\b(?:msi|laptop|ultrabook)\b|máy\s*tính\s*xách\s*tay|may\s*tinh\s*xach\s*tay|\bprestige\s+(?:1[346]\b|a1[46]\b)/iu.test(
-      text
-    )
+  return /\b(?:msi|laptop|ultrabook)\b|máy\s*tính\s*xách\s*tay|may\s*tinh\s*xach\s*tay|\bprestige\s+(?:1[346]\b|a1[46]\b)/iu.test(
+    text
   );
 }
 
@@ -1770,10 +1830,8 @@ const NON_LAPTOP_YOGA_RE =
 function hasLenovoYogaLaptopMention(text: string): boolean {
   if (!/\byoga\b/i.test(text)) return false;
   if (YOGA_TABLET_EXCLUSION_RE.test(text) || NON_LAPTOP_YOGA_RE.test(text)) return false;
-  return (
-    /\b(?:lenovo|thinkpad|laptop|ultrabook)\b|máy\s*tính\s*xách\s*tay|may\s*tinh\s*xach\s*tay|\byoga\s+(?:slim\s+\d|pro\s+[79]\b|book\s+9i?\b|[679]i?\s+(?:2-in-1\b|gen\s+\d|\d{2}[a-z]{2,4}\d))/iu.test(
-      text
-    )
+  return /\b(?:lenovo|thinkpad|laptop|ultrabook)\b|máy\s*tính\s*xách\s*tay|may\s*tinh\s*xach\s*tay|\byoga\s+(?:slim\s+\d|pro\s+[79]\b|book\s+9i?\b|[679]i?\s+(?:2-in-1\b|gen\s+\d|\d{2}[a-z]{2,4}\d))/iu.test(
+    text
   );
 }
 
@@ -1869,10 +1927,7 @@ function normalizeWindowsLaptopCleanedTitle(
   } else if (brand === 'HP') {
     out = out.replace(/\b(1[3-7])(?:\s+-\s+|\s+)([a-z]{2}\d{4}[a-z]{2})\b/gi, '$1-$2');
   } else if (brand === 'MSI') {
-    out = out.replace(
-      /\b([A-Z]\d{1,2}[A-Z]{1,4})\s+-\s+(\d{3,4}[A-Z]{0,3})\b/gi,
-      '$1-$2'
-    );
+    out = out.replace(/\b([A-Z]\d{1,2}[A-Z]{1,4})\s+-\s+(\d{3,4}[A-Z]{0,3})\b/gi, '$1-$2');
   }
   out = out
     // Non-line "Gaming" descriptor before a laptop line ("Acer Gaming Aspire 7 ...",
@@ -1917,10 +1972,7 @@ function normalizeWindowsLaptopCleanedTitle(
     // "Vivobook S14 OLED S3407VA-LY147W") otherwise stops model token collection before the SKU.
     .replace(/\bOLED\s+(?=\(?\s*[A-Z]{1,4}\d{2,4}[A-Z]{0,3}-[A-Z0-9-]{3,12}\b)/gi, '');
   if (brand === 'Acer') {
-    out = out.replace(
-      /\bNitro(?:\s+V)?(?:\s+15)?(?:\s+ProPanel)?\s+(?=ANV15-)/gi,
-      'Nitro V 15 '
-    );
+    out = out.replace(/\bNitro(?:\s+V)?(?:\s+15)?(?:\s+ProPanel)?\s+(?=ANV15-)/gi, 'Nitro V 15 ');
   } else if (brand === 'HP') {
     out = out
       .replace(
@@ -2749,26 +2801,40 @@ const CANONICAL_PHONE_REGISTRY: Record<
     ip_rating: 'IP68/IP69 dust/water resistant (high-pressure water jets; immersible up to 2m)',
   },
   'xiaomi:17-pro-max': {
-    screen_size_inch: 6.85,
-    battery_mah: 6200,
-    ram_gb: 16,
-    chipset: 'Qualcomm Snapdragon 8 Elite (3 nm)',
-    cpu: 'Octa-core (2x4.32 GHz Oryon V2 + 6x3.53 GHz Oryon V2)',
-    gpu: 'Adreno 830',
-    os: 'Android 16, HyperOS 3',
-    weight_g: 222,
-    dimensions: '162.5 x 76.8 x 8.3 mm',
-    resolution: '1440 x 3200 pixels (~512 ppi) + Rear Secondary Display',
-    screen_type: 'LTPO AMOLED, 120Hz, Dolby Vision, HDR10+, 3200 nits (peak)',
+    // Sourced with wave 6d (flagship-seed-sourced-wave6d-xiaomi.ts, DOS/Rate#2646) from
+    // mi.com/prod/xiaomi-17-pro-max/specs and mi.com/shop/buy/detail?product_id=21936:
+    // Xiaomi sells 12GB+512GB, 16GB+512GB and 16GB+1TB, so 512GB has no single default RAM.
+    screen_size_inch: 6.9,
+    battery_mah: 7500,
+    ram_by_storage_gb: { 1024: 16 },
+    storages_gb: [512, 1024],
+    chipset: 'Snapdragon 8 Elite Gen 5 Mobile Platform (3 nm)',
+    cpu: 'Qualcomm Oryon 3rd-gen, up to 4.60GHz',
+    gpu: 'Adreno GPU',
+    os: 'Xiaomi HyperOS 3',
+    weight_g: 219,
+    dimensions: '162.9 x 77.6 x 8.0 mm',
+    resolution: '2608 x 1200 pixels',
+    screen_type:
+      'AMOLED, 120Hz, P3, HDR10+, HDR Vivid, Dolby Vision, 3500 nits (peak) + 2.9" AMOLED rear display',
     refresh_rate_hz: 120,
-    rear_camera: '50 MP, f/1.6, 23mm (wide), Light Fusion 900, dual pixel PDAF, OIS',
-    second_camera: '50 MP, f/2.6, 115mm (periscope telephoto), PDAF, OIS, 5x optical zoom',
-    third_camera: '50 MP, f/2.2, 14mm (ultrawide), PDAF',
-    front_camera: '32 MP, f/2.0, 22mm (wide), 4K@60fps',
+    rear_camera: '50 MP Leica, Light Hunter 950L, f/1.67, 23mm, OIS, QPD',
+    second_camera:
+      '50 MP Leica periscope telephoto, 1/2", f/2.6, 5x optical zoom, 30cm telemacro, OIS',
+    third_camera: '50 MP Leica ultrawide, f/2.4, 17mm, 102° FOV, 5cm macro, AF',
+    front_camera: '50 MP, f/2.2, 90° FOV, AF, 4K@30/60fps',
     charging_w: 100,
     has_5g: true,
-    release_date: 'September 2025',
-    ip_rating: 'IP68 dust/water resistant (up to 1.5m for 30 min)',
+    release_date: '',
+    ip_rating: 'IP68 (IEC 60529: up to 6 m for 30 min)',
+    bluetooth: '5.4',
+    wlan: 'Wi-Fi 7, Wi-Fi 6 Enhanced, 2.4GHz + 5GHz, MLO, 2x2 MIMO',
+    usb: 'USB Type-C, USB 3.2 Gen 1',
+    nfc: true,
+    headphone_jack_35mm: false,
+    loudspeaker: 'Dual stereo speakers, 4-mic array',
+    flash: 'Rear LED flash',
+    sim_type: 'Dual Nano-SIM (5G + 5G)',
   },
   'apple:iphone-18-pro-max': {
     // Sourced with the seeds (flagship-seed-sourced-2026.ts); Apple and
@@ -8894,7 +8960,9 @@ export class ProductNormalizer {
         : undefined);
     const title =
       typeof safeRaw.title === 'string'
-        ? normalizeAirpods4Spelling(foldLookalikes(stripControlChars(safeRaw.title)).normalize('NFC'))
+        ? normalizeAirpods4Spelling(
+            foldLookalikes(stripControlChars(safeRaw.title)).normalize('NFC')
+          )
             .replace(/\s+/g, ' ')
             .trim()
             .slice(0, 1000)
@@ -9790,6 +9858,30 @@ export class ProductNormalizer {
       // prices and weights; the LTE master already exists as `galaxy-tab-a11`, so the Wi-Fi
       // one keys apart (DOS/Rate#3514). Other tablets keep one key for both (DOS/Rate#2027).
       model = 'Galaxy Tab A11 Wi-Fi';
+    } else if (
+      brand === 'Samsung' &&
+      categorySlug === 'tablets' &&
+      resolveSamsungTabS10FeVariant(modelTitle) === '5g'
+    ) {
+      // The Tab S10 FE sells as a Wi-Fi model (SM-X520) and a 5G model (SM-X526) at distinct
+      // prices and weights (497 g vs 500 g); the Wi-Fi master already exists as
+      // `samsung:galaxy-tab-s10-fe:128gb`, so the 5G model keys apart (DOS/Rate-Services#1782).
+      model = 'Galaxy Tab S10 FE 5G';
+    } else if (
+      brand === 'Xiaomi' &&
+      categorySlug === 'tablets' &&
+      resolveRedmiPad2Variant(modelTitle) !== null
+    ) {
+      // Redmi Pad 2 sells in Vietnam as Wi-Fi 4GB/128GB (base), Wi-Fi 6GB/128GB, and 4G 128GB
+      // at distinct prices (DOS/Rate-Services#1782).
+      const pad2Variant = resolveRedmiPad2Variant(modelTitle);
+      if (pad2Variant === '4g') {
+        model = 'Redmi Pad 2 4G';
+      } else if (pad2Variant === 'wifi-6gb') {
+        model = 'Redmi Pad 2 WiFi 6GB';
+      } else {
+        model = 'Redmi Pad 2';
+      }
     } else if (brand === 'Xiaomi' && /pad\s*6s\s*pro/i.test(modelTitle)) {
       model = 'Pad 6S Pro';
     } else if (brand === 'Xiaomi' && /pad\s*7\s*pro/i.test(modelTitle)) {
@@ -9932,17 +10024,7 @@ export class ProductNormalizer {
           )
           // The list may nest one parenthesis ("1ms (MPRT)") and a colour in parentheses is no
           // part of the model (DOS/Rate#3688).
-          .replace(/\(\s*(?:đen|trắng|bạc|xám|black|white|silver|grey|gray)\s*\)/giu, ' ')
-          .replace(/ {2,}/g, ' ')
-          .replace(
-            /^(?:(?:màn\s*hình|man\s*hinh)(?:\s+(?:máy\s*tính|may\s*tinh|vi\s*tính|vi\s*tinh|pc|gaming|cong|phẳng|đồ\s*họa|đồ\s*hoạ|văn\s*phòng|rời|di\s*động|chuyên\s*đồ\s*họa|chơi\s*game|led|lcd|ips|oled|va|mini\s*led|ultrawide)){0,3}|(?:gaming|ultrawide|computer|pc|curved|oled|4k|2k|portable|ips)\s+monitors?)\s+/iu,
-            ''
-          )
-          .replace(/^(?:[24-8]k|gaming|ultrawide|curved|portable)\s+monitors?\s+/iu, '')
-          .replace(/^[-:|/,\s]+/, '')
-          .trim();
-        const tokens: string[] = [];
-        const rawTokens = cleanedE6.split(/\s+/).filter(Boolean);
+          .replace(/\(\s*(?:đen|trắng|bạc|xám|black|white|silver|grey|gray)\s*\)/giu, ' ');
         const isMonitorSizeTok = (val: string, nextVal?: string): boolean =>
           /^\d{2}(?:[.,]\d{1,2})?(?:"|''|″|-?inch(?:es)?)?$/i.test(val) &&
           (/(?:"|''|″|-?inch(?:es)?)$/i.test(val) ||
@@ -9959,99 +10041,146 @@ export class ProductNormalizer {
             !/^(?:hdr\d*|[248]k\d*hz|(?:fhd|qhd|uhd|hd)\d+hz|\d{3,4}p)$/iu.test(bare)
           );
         };
-        const hasMonitorModelCodeSoon = (startIdx: number): boolean => {
-          for (let j = startIdx; j < Math.min(rawTokens.length, startIdx + 4); j += 1) {
-            const look = rawTokens[j]!.normalize('NFC');
-            if (isMonitorModelCodeTok(look)) return true;
-            const bare = look.replace(/^[([]+|[)\],;]+$/g, '');
-            if (
-              !MONITOR_SPEC_SKIP_RE.test(bare) &&
-              !isMonitorSizeTok(look, rawTokens[j + 1]) &&
-              !/^(?:inch(?:es)?|in)$/iu.test(bare)
-            ) {
-              return false;
+        const collectMonitorTokens = (src: string): string[] => {
+          const cleanedSrc = src
+            .replace(/ {2,}/g, ' ')
+            .replace(
+              /^(?:(?:màn\s*hình|man\s*hinh)(?:\s+(?:máy\s*tính|may\s*tinh|vi\s*tính|vi\s*tinh|pc|gaming|cong|phẳng|đồ\s*họa|đồ\s*hoạ|văn\s*phòng|rời|di\s*động|chuyên\s*đồ\s*họa|chơi\s*game|led|lcd|ips|oled|va|mini\s*led|ultrawide)){0,3}|(?:gaming|ultrawide|computer|pc|curved|oled|4k|2k|portable|ips)\s+monitors?)\s+/iu,
+              ''
+            )
+            .replace(/^(?:[24-8]k|gaming|ultrawide|curved|portable)\s+monitors?\s+/iu, '')
+            .replace(/^[-:|/,\s]+/, '')
+            .trim();
+          const collected: string[] = [];
+          const rawTokens = cleanedSrc.split(/\s+/).filter(Boolean);
+          const hasMonitorModelCodeSoon = (startIdx: number): boolean => {
+            for (let j = startIdx; j < Math.min(rawTokens.length, startIdx + 4); j += 1) {
+              const look = rawTokens[j]!.normalize('NFC');
+              if (isMonitorModelCodeTok(look)) return true;
+              const bare = look.replace(/^[([]+|[)\],;]+$/g, '');
+              if (
+                !MONITOR_SPEC_SKIP_RE.test(bare) &&
+                !isMonitorSizeTok(look, rawTokens[j + 1]) &&
+                !/^(?:inch(?:es)?|in)$/iu.test(bare)
+              ) {
+                return false;
+              }
             }
+            return false;
+          };
+          const hasUpcomingMonitorModelCode = (startIdx: number): boolean => {
+            for (let j = startIdx; j < rawTokens.length; j += 1) {
+              const look = rawTokens[j]!.normalize('NFC');
+              if (/^(?:chính|bảo|tặng|kèm|\+|\(|\[|-)$/iu.test(look)) break;
+              if (isMonitorSizeTok(look, rawTokens[j + 1])) continue;
+              if (/^(?:inch|in|4k|2k|5k|8k|\d+hz|\d+(?:[.,]\d+)?ms|\d+w|\d+bit)$/iu.test(look)) {
+                continue;
+              }
+              if (/\d/.test(look)) return true;
+            }
+            return false;
+          };
+          for (let idx = 0; idx < rawTokens.length; idx += 1) {
+            const tok = rawTokens[idx]!;
+            const normTok = tok.normalize('NFC');
+            if (collected.length >= 6) break;
+            if (collected.length === 0) {
+              // Skip leading bare screen size before model code ("27 inch P2725H", "27-inch U2724D").
+              if (idx + 1 < rawTokens.length && isMonitorSizeTok(normTok, rawTokens[idx + 1])) {
+                if (/^(?:inch(?:es)?|in)$/i.test(rawTokens[idx + 1]!)) idx += 1;
+                continue;
+              }
+              if (/^(?:inch|in)$/i.test(normTok)) continue;
+            } else {
+              // A size or a panel spec between the series and the model code ("Dell Pro 21.5"
+              // E2225HM", "Odyssey G4 G40H FHD LS27HG400EEXXV") is skipped, so a title that
+              // states the same model in another order keys the same (DOS/Rate#3688).
+              const specTok = normTok.replace(/^[([]+|[)\],;]+$/g, '');
+              if (
+                !collected.some(isMonitorModelCodeTok) &&
+                (isMonitorSizeTok(normTok, rawTokens[idx + 1]) ||
+                  MONITOR_SPEC_SKIP_RE.test(specTok)) &&
+                hasMonitorModelCodeSoon(idx + 1)
+              ) {
+                if (/^(?:inch(?:es)?|in)$/i.test(rawTokens[idx + 1] ?? '')) idx += 1;
+                continue;
+              }
+              if (isMonitorSizeTok(normTok, rawTokens[idx + 1])) {
+                break;
+              }
+              // Once the model code is in, a size glued to a separator ('27"|DisplayPort') ends it.
+              if (
+                collected.some(isMonitorModelCodeTok) &&
+                (/\|/.test(normTok) || /^\d{2}(?:[.,]\d{1,2})?(?:"|''|″)/.test(normTok))
+              ) {
+                break;
+              }
+              if (
+                /^(?:oled|qd-?oled|w-?oled|mini-?led|qled)$/iu.test(normTok) &&
+                !/\d/.test(collected.join('')) &&
+                hasUpcomingMonitorModelCode(idx + 1)
+              ) {
+                const cleanPanelTok = trimTrailingCharSet(tok, ',;()[]').replace(/^[([ ]+/g, '');
+                if (cleanPanelTok) collected.push(cleanPanelTok);
+                continue;
+              }
+              // Once a monitor model code has been collected, a parenthesised or bracketed group
+              // (e.g. "(Chân xoay)", "(2560x1440/Fast IPS/300Hz)", "[Tặng cáp]") ends the model,
+              // unless it is a closed parenthesised model code like "(ELA6568EU)" or model year
+              // like "(2026)" (DOS/Rate-Services#1782).
+              const trimmedParenTok = trimTrailingCharSet(normTok, ',;');
+              if (
+                collected.some(isMonitorModelCodeTok) &&
+                /^[([]/.test(trimmedParenTok) &&
+                !(
+                  trimmedParenTok.startsWith('(') &&
+                  trimmedParenTok.endsWith(')') &&
+                  (isMonitorModelCodeTok(trimmedParenTok) || /^\(20\d{2}\)$/.test(trimmedParenTok))
+                )
+              ) {
+                break;
+              }
+              if (
+                /^(?:inch|ips|va|tn|oled|qd-?oled|w-?oled|mini-?led|qled|fhd|full|hd|qhd|wqhd|uwqhd|dqhd|uhd|4k|2k|5k|6k|8k|\d+hz|\d+(?:[.,]\d+)?ms|led|wled|lcd|hdmi|displayport|type-?c|usb-?c|đen|trắng|bạc|xám|chính|bảo|tặng|kèm|\+|\(|\[|\||-)$/iu.test(
+                  normTok.replace(/^[([]+|[)\],;]+$/g, '') || normTok
+                ) ||
+                (/^mini$/iu.test(normTok) && /^led$/iu.test(rawTokens[idx + 1] ?? ''))
+              ) {
+                break;
+              }
+            }
+            const cleanTok = trimTrailingCharSet(tok, ',;()[]').replace(/^[([ ]+/g, '');
+            // "LS27D300GAEXXV/27inch": the code ends at the slash.
+            const slashAt = cleanTok.indexOf('/');
+            // Only a size after the slash ends it: "27E1N1300AE/74" is one Philips code.
+            if (
+              slashAt > 0 &&
+              isMonitorModelCodeTok(cleanTok.slice(0, slashAt)) &&
+              /^\d{2}(?:[.,]\d{1,2})?(?:-?inch(?:es)?|in|"|''|″)$/iu.test(
+                cleanTok.slice(slashAt + 1)
+              )
+            ) {
+              collected.push(cleanTok.slice(0, slashAt));
+              break;
+            }
+            if (cleanTok) collected.push(cleanTok);
           }
-          return false;
+          return collected;
         };
-        const hasUpcomingMonitorModelCode = (startIdx: number): boolean => {
-          for (let j = startIdx; j < rawTokens.length; j += 1) {
-            const look = rawTokens[j]!.normalize('NFC');
-            if (/^(?:chính|bảo|tặng|kèm|\+|\(|\[|-)$/iu.test(look)) break;
-            if (isMonitorSizeTok(look, rawTokens[j + 1])) continue;
-            if (/^(?:inch|in|4k|2k|5k|8k|\d+hz|\d+(?:[.,]\d+)?ms|\d+w|\d+bit)$/iu.test(look)) {
-              continue;
-            }
-            if (/\d/.test(look)) return true;
-          }
-          return false;
-        };
-        for (let idx = 0; idx < rawTokens.length; idx += 1) {
-          const tok = rawTokens[idx]!;
-          const normTok = tok.normalize('NFC');
-          if (tokens.length >= 6) break;
-          if (tokens.length === 0) {
-            // Skip leading bare screen size before model code ("27 inch P2725H", "27-inch U2724D").
-            if (idx + 1 < rawTokens.length && isMonitorSizeTok(normTok, rawTokens[idx + 1])) {
-              if (/^(?:inch(?:es)?|in)$/i.test(rawTokens[idx + 1]!)) idx += 1;
-              continue;
-            }
-            if (/^(?:inch|in)$/i.test(normTok)) continue;
-          } else {
-            // A size or a panel spec between the series and the model code ("Dell Pro 21.5"
-            // E2225HM", "Odyssey G4 G40H FHD LS27HG400EEXXV") is skipped, so a title that
-            // states the same model in another order keys the same (DOS/Rate#3688).
-            const specTok = normTok.replace(/^[([]+|[)\],;]+$/g, '');
-            if (
-              !tokens.some(isMonitorModelCodeTok) &&
-              (isMonitorSizeTok(normTok, rawTokens[idx + 1]) ||
-                MONITOR_SPEC_SKIP_RE.test(specTok)) &&
-              hasMonitorModelCodeSoon(idx + 1)
-            ) {
-              if (/^(?:inch(?:es)?|in)$/i.test(rawTokens[idx + 1] ?? '')) idx += 1;
-              continue;
-            }
-            if (isMonitorSizeTok(normTok, rawTokens[idx + 1])) {
-              break;
-            }
-            // Once the model code is in, a size glued to a separator ('27"|DisplayPort') ends it.
-            if (
-              tokens.some(isMonitorModelCodeTok) &&
-              (/\|/.test(normTok) || /^\d{2}(?:[.,]\d{1,2})?(?:"|''|″)/.test(normTok))
-            ) {
-              break;
-            }
-            if (
-              /^(?:oled|qd-?oled|w-?oled|mini-?led|qled)$/iu.test(normTok) &&
-              !/\d/.test(tokens.join('')) &&
-              hasUpcomingMonitorModelCode(idx + 1)
-            ) {
-              const cleanPanelTok = trimTrailingCharSet(tok, ',;()[]').replace(/^[([ ]+/g, '');
-              if (cleanPanelTok) tokens.push(cleanPanelTok);
-              continue;
-            }
-            if (
-              /^(?:inch|ips|va|tn|oled|qd-?oled|w-?oled|mini-?led|qled|fhd|full|hd|qhd|wqhd|uwqhd|dqhd|uhd|4k|2k|5k|6k|8k|\d+hz|\d+(?:[.,]\d+)?ms|led|wled|lcd|hdmi|displayport|type-?c|usb-?c|đen|trắng|bạc|xám|chính|bảo|tặng|kèm|\+|\(|\[|\||-)$/iu.test(
-                normTok.replace(/^[([]+|[)\],;]+$/g, '') || normTok
-              ) ||
-              (/^mini$/iu.test(normTok) && /^led$/iu.test(rawTokens[idx + 1] ?? ''))
-            ) {
-              break;
+        let tokens = collectMonitorTokens(cleanedE6);
+        if (brand === 'Asus') {
+          // Strip Asus monitor factory MPNs (`90LM...`, `90LA...`), parenthesised or bare
+          // hyphenated, only when the collector still retains another monitor model code so
+          // MPN-only listings keep distinct MPN keys (DOS/Rate-Services#1782).
+          const withoutAsusMpn = cleanedE6
+            .replace(/\(\s*90l[ma][a-z0-9-]{4,}\s*\)/giu, ' ')
+            .replace(/(?<![\p{L}\d])90l[ma][a-z0-9]{2,}-[a-z0-9]{4,}(?![\p{L}\d])/giu, ' ');
+          if (withoutAsusMpn !== cleanedE6) {
+            const strippedTokens = collectMonitorTokens(withoutAsusMpn);
+            if (strippedTokens.some(isMonitorModelCodeTok)) {
+              tokens = strippedTokens;
             }
           }
-          const cleanTok = trimTrailingCharSet(tok, ',;()[]').replace(/^[([ ]+/g, '');
-          // "LS27D300GAEXXV/27inch": the code ends at the slash.
-          const slashAt = cleanTok.indexOf('/');
-          // Only a size after the slash ends it: "27E1N1300AE/74" is one Philips code.
-          if (
-            slashAt > 0 &&
-            isMonitorModelCodeTok(cleanTok.slice(0, slashAt)) &&
-            /^\d{2}(?:[.,]\d{1,2})?(?:-?inch(?:es)?|in|"|''|″)$/iu.test(cleanTok.slice(slashAt + 1))
-          ) {
-            tokens.push(cleanTok.slice(0, slashAt));
-            break;
-          }
-          if (cleanTok) tokens.push(cleanTok);
         }
         // Asus titles state the series or leave it out for one monitor ("TUF Gaming VG27AQM5A",
         // "TUF VG27AQM5A", "VG27AQM5A"; "ProArt Display PA329CRV", "ProArt PA329CRV"): the model

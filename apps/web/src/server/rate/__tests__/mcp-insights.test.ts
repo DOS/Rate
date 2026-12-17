@@ -1,0 +1,2162 @@
+import assert from 'node:assert/strict';
+import { NextRequest } from 'next/server';
+import type {
+  MasterProduct,
+  MasterProductPriceHistorySummary,
+  MerchantOffer,
+  RateSchemaClient,
+  ReviewAnalysisSummary,
+  ReviewItem,
+} from '@/lib/rate-api';
+import { evaluateReviewTrustAssessment } from '@/lib/review-scoring';
+import { BoundedSlidingWindowRateLimiter } from '../api-handler';
+import {
+  MCP_TOOL_DEFINITIONS,
+  buildRateLlmsFullTxt,
+  buildRateLlmsTxt,
+  buildRateWellKnownMcpDescriptor,
+  handleMcpHttpPost,
+  type HandleMcpRequestOptions,
+  type McpDataReaders,
+} from '../mcp';
+import {
+  computePriceHistoryWindowSummary,
+  computeReviewAuthenticityScore,
+  executeGetItemReviewHighlights,
+  executeGetPriceHistorySummary,
+  formatStars5Badge,
+  queryMasterProductPriceHistoryWindow,
+  queryMasterProductReviewHighlights,
+  sanitizeReviewHighlightText,
+  selectVerifiedReviewHighlights,
+  type McpInsightsDataReaders,
+} from '../mcp-insights';
+
+const FIXED_NOW_ISO = '2026-12-17T06:00:00.000Z';
+const TEN_SCALE_FORBIDDEN_RE =
+  /(?:\/\s?10(?:\.0)?\b|\bout of 10\b|\b10[- ]point\b|\bthang (?:điểm )?10\b|\/\s*5\s+stars?\b)/i;
+
+function makeMcpRequest(body: unknown): NextRequest {
+  const payload = typeof body === 'string' ? body : JSON.stringify(body);
+  return new NextRequest('https://rate.vn/api/mcp', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      accept: 'application/json',
+      'x-forwarded-for': '198.51.100.77',
+    },
+    body: payload,
+  });
+}
+
+function makeMasterProduct(
+  overrides: Partial<MasterProduct> & {
+    id: string;
+    slug: string;
+    name: string;
+    categorySlug?: string;
+  }
+): MasterProduct {
+  const { categorySlug = 'smartphones', ...rest } = overrides;
+  return {
+    brand: 'Apple',
+    model: rest.name,
+    model_key: rest.slug,
+    category_id: categorySlug,
+    entity_type: 'product',
+    images: [],
+    specifications: { storage_gb: 256, ram_gb: 8 },
+    metadata: { category_slug: categorySlug },
+    min_price: 29_990_000,
+    max_price: 33_490_000,
+    merchant_count: 3,
+    average_rating: 4.8,
+    total_reviews: 28,
+    authentic_review_count: 25,
+    user_rating_weighted: 4.8,
+    rating_score: 4.82,
+    expert_rating: 9.2,
+    expert_score_origin: 'external_expert',
+    updated_at: '2026-12-16T10:00:00.000Z',
+    ...rest,
+  } as MasterProduct;
+}
+
+function makeOffer(
+  overrides?: Partial<MerchantOffer> & Record<string, unknown>
+): MerchantOffer {
+  return {
+    id: 'offer-tgdd-1',
+    master_product_id: 'mp-iphone-16-pro-max',
+    merchant_id: 'merchant-tgdd',
+    platform: 'tgdd',
+    platform_item_id: 'tgdd-16pm',
+    merchant_name: 'Thế Giới Di Động',
+    merchant_slug: 'the-gioi-di-dong',
+    merchant_is_official: true,
+    merchant_dosafe_risk_score: 4,
+    merchant_dosafe_risk_known: true,
+    merchant_review_risk_score: 6,
+    merchant_rating_star: 4.9,
+    title: 'Apple iPhone 16 Pro Max 256GB Chính hãng VN/A',
+    price_current: 29_990_000,
+    price_original: 34_990_000,
+    stock: 15,
+    availability: 'in_stock',
+    url: 'https://www.thegioididong.com/dtdd/iphone-16-pro-max',
+    rating_star: 4.9,
+    rating_count: 85,
+    updated_at: '2026-12-17T05:30:00.000Z',
+    ...overrides,
+  } as MerchantOffer;
+}
+
+function makeReview(
+  overrides?: Partial<ReviewItem> & Record<string, unknown>
+): ReviewItem {
+  return {
+    id: 'rev-1',
+    master_product_id: 'mp-iphone-16-pro-max',
+    platform: 'cellphones',
+    reviewer_name: 'Minh Nguyen',
+    reviewer_type: 'user',
+    origin: 'community',
+    rating_star: 5,
+    comment:
+      'Màn hình OLED 120Hz rất mượt, pin dùng thực tế gần 2 ngày và camera zoom 5x chụp đêm cực kỳ sắc nét sau 3 tuần sử dụng.',
+    created_at: '2026-12-10T08:00:00.000Z',
+    authenticity_score: 0.91,
+    include_in_rating: true,
+    verified_purchase: true,
+    verdict: 'authentic',
+    upvotes: 14,
+    downvotes: 0,
+    variation: '256GB Titan Tự Nhiên',
+    ...overrides,
+  } as unknown as ReviewItem;
+}
+
+function makeReviewSummary(
+  overrides?: Record<string, unknown>
+): ReviewAnalysisSummary {
+  return {
+    total_analyzed: 0,
+    authentic_pct: 0,
+    suspicious_pct: 0,
+    fake_pct: 0,
+    pros: [],
+    cons: [],
+    ai_summary: null,
+    ...overrides,
+  } as unknown as ReviewAnalysisSummary;
+}
+
+function makeEmptyPriceHistory(
+  overrides?: Record<string, unknown>
+): MasterProductPriceHistorySummary {
+  return {
+    lowestEverPrice: null,
+    lowestEverDate: null,
+    lowestEverMerchant: null,
+    highestEverPrice: null,
+    currentLowestPrice: null,
+    currentMinPrice: null,
+    byOffer: {},
+    points: [],
+    ...overrides,
+  } as unknown as MasterProductPriceHistorySummary;
+}
+
+function makeOpts(readers: Partial<McpDataReaders>): HandleMcpRequestOptions {
+  return {
+    readers,
+    rateLimiter: new BoundedSlidingWindowRateLimiter({
+      windowMs: 60_000,
+      maxRequests: 1_000,
+    }),
+    auditUrlRateLimiter: new BoundedSlidingWindowRateLimiter({
+      windowMs: 60_000,
+      maxRequests: 1_000,
+    }),
+    priceHistoryRateLimiter: new BoundedSlidingWindowRateLimiter({
+      windowMs: 60_000,
+      maxRequests: 1_000,
+    }),
+    reviewHighlightsRateLimiter: new BoundedSlidingWindowRateLimiter({
+      windowMs: 60_000,
+      maxRequests: 1_000,
+    }),
+  };
+}
+
+async function testPriceHistoryWindowMathAndSignals(): Promise<void> {
+  const basePoints = [
+    {
+      price: 30_500_000,
+      recorded_at: '2026-12-01T00:00:00.000Z',
+      platform: 'tgdd',
+      offer_id: 'off-tgdd',
+    },
+    {
+      price: 31_000_000,
+      recorded_at: '2026-12-05T00:00:00.000Z',
+      platform: 'fptshop',
+      offer_id: 'off-fpt',
+    },
+    {
+      price: 31_500_000,
+      recorded_at: '2026-12-09T00:00:00.000Z',
+      platform: 'cellphones',
+      offer_id: 'off-cps',
+    },
+    {
+      price: 32_500_000,
+      recorded_at: '2026-12-12T00:00:00.000Z',
+      platform: 'hoangha',
+      offer_id: 'off-hh',
+    },
+    {
+      price: 33_000_000,
+      recorded_at: '2026-12-15T00:00:00.000Z',
+      platform: 'shopdunk',
+      offer_id: 'off-sd',
+    },
+    // Synthetic live_listing point must be ignored so historical points stay clean.
+    {
+      price: 25_000_000,
+      recorded_at: '2026-12-16T00:00:00.000Z',
+      platform: 'live_listing',
+      source: 'live_listing',
+    },
+    // Bait offer point excluded via baitOfferIds.
+    {
+      price: 99_000,
+      recorded_at: '2026-12-14T00:00:00.000Z',
+      platform: 'shopee',
+      offer_id: 'off-bait',
+    },
+    // Older 75-day point included in 90d window, excluded from 30d window.
+    {
+      price: 34_900_000,
+      recorded_at: '2026-10-03T00:00:00.000Z',
+      platform: 'tgdd',
+      offer_id: 'off-tgdd',
+    },
+  ];
+
+  const baitIds = new Set(['off-bait']);
+
+  // 1. 30d_floor when current lowest offer <= min 30d price
+  const floorSummary = computePriceHistoryWindowSummary({
+    days: 30,
+    snapshotIso: FIXED_NOW_ISO,
+    currency: 'VND',
+    historyPoints: basePoints,
+    plausibleInStockOffers: [
+      makeOffer({ id: 'off-tgdd', price_current: 29_990_000 }),
+    ],
+    baitOfferIds: baitIds,
+  });
+  assert.equal(floorSummary.historyPointCount, 5);
+  assert.equal(floorSummary.minPrice, 29_990_000);
+  assert.equal(floorSummary.maxPrice, 33_000_000);
+  assert.equal(floorSummary.currentPricePercentile, 0);
+  assert.equal(floorSummary.priceSignal, '30d_floor');
+
+  // 2. near_floor when percentile <= 25 (strictly above min)
+  const nearFloorSummary = computePriceHistoryWindowSummary({
+    days: 30,
+    snapshotIso: FIXED_NOW_ISO,
+    currency: 'VND',
+    historyPoints: basePoints,
+    plausibleInStockOffers: [
+      makeOffer({ id: 'off-tgdd', price_current: 30_800_000 }),
+    ],
+    baitOfferIds: baitIds,
+  });
+  assert.equal(nearFloorSummary.priceSignal, 'near_floor');
+  assert.ok(
+    nearFloorSummary.currentPricePercentile !== null &&
+      nearFloorSummary.currentPricePercentile > 0 &&
+      nearFloorSummary.currentPricePercentile <= 25
+  );
+
+  // 3. typical when 25 < percentile <= 75
+  const typicalSummary = computePriceHistoryWindowSummary({
+    days: 30,
+    snapshotIso: FIXED_NOW_ISO,
+    currency: 'VND',
+    historyPoints: basePoints,
+    plausibleInStockOffers: [
+      makeOffer({ id: 'off-cps', price_current: 31_600_000 }),
+    ],
+    baitOfferIds: baitIds,
+  });
+  assert.equal(typicalSummary.priceSignal, 'typical');
+  assert.ok(
+    typicalSummary.currentPricePercentile !== null &&
+      typicalSummary.currentPricePercentile > 25 &&
+      typicalSummary.currentPricePercentile <= 75
+  );
+
+  // 4. elevated when percentile > 75
+  const elevatedSummary = computePriceHistoryWindowSummary({
+    days: 30,
+    snapshotIso: FIXED_NOW_ISO,
+    currency: 'VND',
+    historyPoints: basePoints,
+    plausibleInStockOffers: [
+      makeOffer({ id: 'off-sd', price_current: 32_900_000 }),
+    ],
+    baitOfferIds: baitIds,
+  });
+  assert.equal(elevatedSummary.priceSignal, 'elevated');
+  assert.ok(
+    elevatedSummary.currentPricePercentile !== null &&
+      elevatedSummary.currentPricePercentile >= 75
+  );
+
+  // 5. 90d window includes the 75-day point (34,900,000 VND) and reports `90d_floor` at the 90-day floor
+  const ninetyDaySummary = computePriceHistoryWindowSummary({
+    days: 90,
+    snapshotIso: FIXED_NOW_ISO,
+    currency: 'VND',
+    historyPoints: basePoints,
+    plausibleInStockOffers: [
+      makeOffer({ id: 'off-cps', price_current: 31_500_000 }),
+    ],
+    baitOfferIds: baitIds,
+  });
+  assert.equal(ninetyDaySummary.historyPointCount, 6);
+  assert.equal(ninetyDaySummary.maxPrice, 34_900_000);
+
+  const ninetyDayFloorSummary = computePriceHistoryWindowSummary({
+    days: 90,
+    snapshotIso: FIXED_NOW_ISO,
+    currency: 'VND',
+    historyPoints: basePoints,
+    plausibleInStockOffers: [
+      makeOffer({ id: 'off-tgdd', price_current: 29_900_000 }),
+    ],
+    baitOfferIds: baitIds,
+  });
+  assert.equal(ninetyDayFloorSummary.priceSignal, '90d_floor');
+  assert.equal(ninetyDayFloorSummary.currentPricePercentile, 0);
+
+  // 6. insufficient_data when zero historical points exist
+  const insufficientSummary = computePriceHistoryWindowSummary({
+    days: 30,
+    snapshotIso: FIXED_NOW_ISO,
+    currency: 'VND',
+    historyPoints: [],
+    plausibleInStockOffers: [
+      makeOffer({ id: 'off-tgdd', price_current: 30_500_000 }),
+    ],
+    baitOfferIds: baitIds,
+  });
+  assert.equal(insufficientSummary.priceSignal, 'insufficient_data');
+}
+
+async function testGetPriceHistorySummaryEndToEnd(): Promise<void> {
+  const product = makeMasterProduct({
+    id: 'mp-iphone-16-pro-max',
+    slug: 'apple-iphone-16-pro-max-256gb',
+    name: 'Apple iPhone 16 Pro Max 256GB',
+    categorySlug: 'smartphones',
+  });
+  const watch42 = makeMasterProduct({
+    id: 'mp-watch-s10',
+    slug: 'apple-watch-series-10-42mm',
+    name: 'Apple Watch Series 10 42mm GPS',
+    categorySlug: 'smartwatches',
+    min_price: 9_690_000,
+    max_price: 11_990_000,
+  });
+  const savingsProduct = makeMasterProduct({
+    id: 'mp-vcb-12m',
+    slug: 'vietcombank-online-savings-12m',
+    name: 'Tiết kiệm trực tuyến Vietcombank 12 tháng',
+    brand: 'Vietcombank',
+    categorySlug: 'bank-savings',
+    min_price: 4.7,
+    max_price: 4.8,
+    metadata: { category_slug: 'bank-savings', price_currency: 'PCT' },
+  });
+
+  const readers: Partial<McpDataReaders> = {
+    nowIso: () => FIXED_NOW_ISO,
+    resolveCompareTokenTarget: async (token) => {
+      if (token === 'apple-iphone-16-pro-max@256gb') {
+        return {
+          variantSlug: 'apple-iphone-16-pro-max-256gb',
+          itemId: 'item-iphone-16-pro-max',
+        };
+      }
+      return { variantSlug: token, itemId: null };
+    },
+    getCachedMasterProductBySlug: async (slug) => {
+      if (slug === 'apple-iphone-16-pro-max-256gb') return product;
+      if (slug === 'apple-watch-series-10-42mm') return watch42;
+      if (slug === 'vietcombank-online-savings-12m') return savingsProduct;
+      return null;
+    },
+    getCachedMasterProductOffers: async (id) => {
+      if (id === 'mp-iphone-16-pro-max') {
+        return [
+          makeOffer({
+            id: 'off-1',
+            merchant_id: 'merchant-tgdd',
+            platform: 'tgdd',
+            price_current: 29_990_000,
+            price_observed_at: '2026-12-17T05:50:00.000Z',
+          }),
+          makeOffer({
+            id: 'off-2',
+            merchant_id: 'merchant-cps',
+            platform: 'cellphones',
+            merchant_name: 'CellphoneS',
+            price_current: 30_490_000,
+            price_observed_at: '2026-12-17T05:20:00.000Z',
+          }),
+          // Sold-out listing excluded from active store_count & floor
+          makeOffer({
+            id: 'off-soldout',
+            merchant_id: 'merchant-shopee-soldout',
+            platform: 'shopee',
+            price_current: 28_000_000,
+            stock: 0,
+            availability: 'out_of_stock',
+          }),
+          // Bait phone-case listing excluded by plausibleOffers
+          makeOffer({
+            id: 'off-bait',
+            merchant_id: 'merchant-lazada-bait',
+            platform: 'lazada',
+            title: 'Ốp lưng silicon iPhone 16 Pro Max',
+            price_current: 120_000,
+          }),
+        ];
+      }
+      if (id === 'mp-watch-s10') {
+        return [
+          makeOffer({
+            id: 'watch-42',
+            master_product_id: 'mp-watch-s10',
+            merchant_id: 'merchant-tgdd',
+            platform: 'tgdd',
+            title: 'Apple Watch Series 10 42mm Viền Nhôm',
+            price_current: 9_690_000,
+            price_observed_at: '2026-12-17T04:00:00.000Z',
+          }),
+          makeOffer({
+            id: 'watch-46',
+            master_product_id: 'mp-watch-s10',
+            merchant_id: 'merchant-fpt',
+            platform: 'fptshop',
+            title: 'Apple Watch Series 10 46mm Viền Nhôm',
+            price_current: 10_990_000,
+            price_observed_at: '2026-12-17T04:00:00.000Z',
+          }),
+        ];
+      }
+      if (id === 'mp-vcb-12m') {
+        return [
+          makeOffer({
+            id: 'vcb-offer',
+            master_product_id: 'mp-vcb-12m',
+            merchant_id: 'merchant-vcb',
+            platform: 'tgdd',
+            title: 'Vietcombank Online 12M',
+            price_current: 4.7,
+            currency: 'PCT',
+            price_observed_at: '2026-12-17T03:00:00.000Z',
+          }),
+        ];
+      }
+      return [];
+    },
+    getCachedMasterProductPriceHistory: async (id) => {
+      if (id === 'mp-iphone-16-pro-max') {
+        return makeEmptyPriceHistory({
+          lowestEverPrice: 29_890_000,
+          highestEverPrice: 34_990_000,
+          currentLowestPrice: 29_990_000,
+          points: [
+            {
+              price: 30_290_000,
+              recorded_at: '2026-12-02T00:00:00.000Z',
+              platform: 'tgdd',
+              offer_id: 'off-1',
+            },
+            {
+              price: 31_490_000,
+              recorded_at: '2026-12-08T00:00:00.000Z',
+              platform: 'cellphones',
+              offer_id: 'off-2',
+            },
+            {
+              price: 32_490_000,
+              recorded_at: '2026-12-14T00:00:00.000Z',
+              platform: 'fptshop',
+              offer_id: 'off-3',
+            },
+          ],
+        });
+      }
+      if (id === 'mp-watch-s10') {
+        return makeEmptyPriceHistory({
+          lowestEverPrice: 9_490_000,
+          highestEverPrice: 11_990_000,
+          currentLowestPrice: 9_690_000,
+          points: [
+            {
+              price: 9_890_000,
+              recorded_at: '2026-12-05T00:00:00.000Z',
+              platform: 'tgdd',
+              offer_id: 'watch-42',
+            },
+            {
+              price: 10_290_000,
+              recorded_at: '2026-12-10T00:00:00.000Z',
+              platform: 'tgdd',
+              offer_id: 'watch-42',
+            },
+            {
+              price: 11_590_000,
+              recorded_at: '2026-12-11T00:00:00.000Z',
+              platform: 'fptshop',
+              offer_id: 'watch-46',
+            },
+          ],
+        });
+      }
+      return makeEmptyPriceHistory({
+        lowestEverPrice: 4.6,
+        highestEverPrice: 4.9,
+        currentLowestPrice: 4.7,
+        points: [
+          {
+            price: 4.6,
+            recorded_at: '2026-12-01T00:00:00.000Z',
+            platform: 'tgdd',
+          },
+          {
+            price: 4.8,
+            recorded_at: '2026-12-12T00:00:00.000Z',
+            platform: 'tgdd',
+          },
+        ],
+      });
+    },
+    getCachedMasterProductReviews: async () => [],
+    getCachedMasterProductReviewSummary: async () => makeReviewSummary(),
+  };
+
+  const opts = makeOpts(readers);
+
+  // Happy-path JSON-RPC POST /api/mcp with variant-pinned slug & default days=30
+  const res = await handleMcpHttpPost(
+    makeMcpRequest({
+      jsonrpc: '2.0',
+      id: 'phs-1',
+      method: 'tools/call',
+      params: {
+        name: 'get_price_history_summary',
+        arguments: {
+          slug: 'Apple-iPhone-16-Pro-Max@256GB',
+          locale: 'en',
+        },
+      },
+    }),
+    opts
+  );
+  assert.equal(res.status, 200);
+  assert.equal(
+    res.headers.get('X-Rate-Data-Freshness'),
+    '2026-12-17T05:50:00.000Z'
+  );
+  const json = (await res.json()) as {
+    result: {
+      isError?: boolean;
+      structuredContent: Record<string, unknown>;
+    };
+  };
+  assert.equal(json.result.isError, undefined);
+  const sc = json.result.structuredContent;
+  assert.equal(sc.ok, true);
+  assert.equal(sc.tool, 'get_price_history_summary');
+  assert.equal(
+    sc.canonical_citation_url,
+    'https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb'
+  );
+  assert.equal(sc.price_observed_at, '2026-12-17T05:50:00.000Z');
+  const summary = sc.price_summary as Record<string, unknown>;
+  assert.equal(summary.window_days, 30);
+  assert.equal(summary.currency, 'VND');
+  assert.equal(summary.store_count, 2);
+  assert.equal(summary.platform_count, 2);
+  assert.equal(summary.current_lowest_price, 29_990_000);
+  assert.equal(summary.min_price, 29_990_000);
+  assert.equal(summary.max_price, 32_490_000);
+  assert.equal(summary.current_lowest_price_vnd, 29_990_000);
+  assert.equal(summary.min_price_vnd, 29_990_000);
+  assert.equal(summary.max_price_vnd, 32_490_000);
+  assert.equal(summary.price_signal, '30d_floor');
+  assert.equal(summary.current_price_percentile, 0);
+  assert.equal(summary.excluded_unavailable_offer_count, 1);
+  assert.equal(summary.excluded_bait_offer_count, 1);
+  assert.equal(TEN_SCALE_FORBIDDEN_RE.test(JSON.stringify(sc)), false);
+  assert.equal(/[\u2013\u2014]/.test(JSON.stringify(sc)), false);
+
+  const insightsReaders = readers as unknown as McpInsightsDataReaders;
+
+  // Millimeter pin scoping on 42mm watch excludes 46mm offer & history point
+  const watchResult = await executeGetPriceHistorySummary(
+    { slug: 'apple-watch-series-10@42mm', days: 30, locale: 'vi' },
+    {
+      ...insightsReaders,
+      resolveCompareTokenTarget: async () => ({
+        variantSlug: 'apple-watch-series-10-42mm',
+        itemId: 'item-watch-s10',
+      }),
+    }
+  );
+  assert.equal(watchResult.structuredContent.ok, true);
+  const watchSummary = watchResult.structuredContent.price_summary as Record<
+    string,
+    unknown
+  >;
+  assert.equal(watchSummary.store_count, 1);
+  assert.equal(watchSummary.max_price_vnd, 10_290_000);
+
+  // bank-savings PCT currency test: currency-neutral *_price carries PCT rates while *_price_vnd is null
+  const pctResult = await executeGetPriceHistorySummary(
+    { slug: 'vietcombank-online-savings-12m', days: 90, locale: 'en' },
+    insightsReaders
+  );
+  assert.equal(pctResult.structuredContent.ok, true);
+  const pctSummary = pctResult.structuredContent.price_summary as Record<
+    string,
+    unknown
+  >;
+  assert.equal(pctSummary.currency, 'PCT');
+  assert.equal(pctSummary.window_days, 90);
+  assert.equal(pctSummary.current_lowest_price, 4.7);
+  assert.equal(pctSummary.min_price, 4.6);
+  assert.equal(pctSummary.max_price, 4.8);
+  assert.equal(pctSummary.lowest_ever_price, 4.6);
+  assert.equal(pctSummary.highest_ever_price, 4.9);
+  assert.equal(pctSummary.current_lowest_price_vnd, null);
+  assert.equal(pctSummary.min_price_vnd, null);
+  assert.equal(pctSummary.median_price_vnd, null);
+  assert.equal(pctSummary.max_price_vnd, null);
+  assert.equal(pctSummary.lowest_ever_price_vnd, null);
+  assert.equal(pctSummary.highest_ever_price_vnd, null);
+
+  // Unknown slug returns ok: false, isError: true
+  const missingRes = await handleMcpHttpPost(
+    makeMcpRequest({
+      jsonrpc: '2.0',
+      id: 'phs-404',
+      method: 'tools/call',
+      params: {
+        name: 'get_price_history_summary',
+        arguments: { slug: 'nonexistent-phone-999' },
+      },
+    }),
+    opts
+  );
+  const missingJson = (await missingRes.json()) as {
+    result: { isError?: boolean; structuredContent: Record<string, unknown> };
+  };
+  assert.equal(missingJson.result.isError, true);
+  assert.equal(missingJson.result.structuredContent.ok, false);
+
+  // Invalid days (60), extra strictObject keys, and prototype keys return JSON-RPC -32602
+  for (const badArgs of [
+    { slug: 'apple-iphone-16-pro-max-256gb', days: 60 },
+    { slug: 'apple-iphone-16-pro-max-256gb', unexpected: true },
+    { slug: '__proto__' },
+  ]) {
+    const invalidRes = await handleMcpHttpPost(
+      makeMcpRequest({
+        jsonrpc: '2.0',
+        id: 'phs-invalid',
+        method: 'tools/call',
+        params: {
+          name: 'get_price_history_summary',
+          arguments: badArgs,
+        },
+      }),
+      opts
+    );
+    const invalidJson = (await invalidRes.json()) as {
+      error?: { code: number };
+    };
+    assert.equal(invalidJson.error?.code, -32602);
+  }
+}
+
+async function testGetItemReviewHighlightsEndToEnd(): Promise<void> {
+  // Sanitizer strips PII (emails + VN phone numbers) and replaces em/en-dashes
+  const cleaned = sanitizeReviewHighlightText(
+    'Liên hệ user@example.com hoặc 0912 345 678 \u2014 máy rất mượt \u2013 pin trâu!'
+  );
+  assert.equal(cleaned.includes('user@example.com'), false);
+  assert.equal(cleaned.includes('0912 345 678'), false);
+  assert.equal(/[\u2013\u2014]/.test(cleaned), false);
+  assert.ok(cleaned.includes('[redacted]'));
+
+  assert.equal(formatStars5Badge(4.82), '★ 4.8/5');
+  assert.equal(formatStars5Badge(null), null);
+
+  // Direct Tier 1 (authenticity >= 0.7) vs Tier 2 fallback vs gated fake exclusion
+  const highTrustReview = makeReview({
+    id: 'rev-high',
+    rating_star: 5,
+    authenticity_score: 0.92,
+    verified_purchase: true,
+    verdict: 'authentic',
+    comment:
+      'Camera chụp thiếu sáng chi tiết tốt, màn hình chống chói hiệu quả ngoài trời nắng gắt, loa ngoài âm lượng lớn và rõ.',
+  });
+  const mediumVerifiedReview = makeReview({
+    id: 'rev-med',
+    rating_star: 4,
+    authenticity_score: 0.62,
+    verified_purchase: true,
+    verdict: 'authentic',
+    comment:
+      'Máy hoàn thiện chắc chắn, hiệu năng ổn định khi chỉnh ảnh RAW nhưng sạc có dây vẫn giới hạn công suất trung bình.',
+  });
+  const fakeSeedingReview = makeReview({
+    id: 'rev-fake',
+    rating_star: 5,
+    authenticity_score: 0.12,
+    include_in_rating: false,
+    verified_purchase: false,
+    verdict: 'fake',
+    comment: 'Ok ok',
+  });
+
+  const unverifiedHighScoreReview = makeReview({
+    id: 'rev-unverified-high',
+    rating_star: 5,
+    authenticity_score: 0.94,
+    verified_purchase: false,
+    verdict: 'authentic',
+    comment:
+      'Bài viết cộng đồng chưa xác thực mua hàng nhưng mô tả khá dài về thiết kế, màn hình và cảm giác cầm nắm hằng ngày.',
+  });
+  const suspiciousVerifiedReview = makeReview({
+    id: 'rev-suspicious-verified',
+    rating_star: 5,
+    authenticity_score: 0.78,
+    verified_purchase: true,
+    verdict: 'suspicious',
+    comment:
+      'Sản phẩm tuyệt vời đóng gói kỹ giao hàng nhanh shop tư vấn nhiệt tình sẽ ủng hộ shop dài lâu trong thời gian tới.',
+  });
+
+  const highTrustAssessment = evaluateReviewTrustAssessment(highTrustReview);
+  assert.ok(
+    computeReviewAuthenticityScore(highTrustReview, highTrustAssessment) >= 0.7
+  );
+
+  const tier1Selection = selectVerifiedReviewHighlights(
+    [
+      fakeSeedingReview,
+      unverifiedHighScoreReview,
+      suspiciousVerifiedReview,
+      mediumVerifiedReview,
+      highTrustReview,
+    ],
+    {
+      limit: 5,
+      citationUrl: 'https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb',
+    }
+  );
+  assert.equal(tier1Selection.selectionTier, 'high_trust_verified');
+  assert.equal(tier1Selection.eligibleVerifiedCount, 2);
+  assert.equal(tier1Selection.highTrustVerifiedCount, 1);
+  assert.equal(tier1Selection.highlights.length, 1);
+  assert.equal(tier1Selection.highlights[0]?.id, 'rev-high');
+  assert.equal(tier1Selection.highlights[0]?.verified, true);
+  assert.equal(tier1Selection.highlights[0]?.rating_display, '★ 5.0/5');
+
+  const tier2Fallback = selectVerifiedReviewHighlights(
+    [
+      fakeSeedingReview,
+      unverifiedHighScoreReview,
+      suspiciousVerifiedReview,
+      mediumVerifiedReview,
+    ],
+    {
+      limit: 5,
+      citationUrl: 'https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb',
+    }
+  );
+  assert.equal(tier2Fallback.selectionTier, 'verified_fallback');
+  assert.equal(tier2Fallback.eligibleVerifiedCount, 1);
+  assert.equal(tier2Fallback.highlights.length, 1);
+  assert.equal(tier2Fallback.highlights[0]?.id, 'rev-med');
+  assert.equal(tier2Fallback.highlights[0]?.verified, true);
+  assert.equal(tier2Fallback.highlights[0]?.rating_display, '★ 4.0/5');
+
+  const emptyWhenOnlyUnverifiedOrSuspicious = selectVerifiedReviewHighlights(
+    [fakeSeedingReview, unverifiedHighScoreReview, suspiciousVerifiedReview],
+    {
+      limit: 5,
+      citationUrl: 'https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb',
+    }
+  );
+  assert.equal(emptyWhenOnlyUnverifiedOrSuspicious.selectionTier, 'none');
+  assert.equal(emptyWhenOnlyUnverifiedOrSuspicious.eligibleVerifiedCount, 0);
+  assert.equal(emptyWhenOnlyUnverifiedOrSuspicious.highlights.length, 0);
+
+  const product = makeMasterProduct({
+    id: 'mp-iphone-16-pro-max',
+    slug: 'apple-iphone-16-pro-max-256gb',
+    name: 'Apple iPhone 16 Pro Max 256GB',
+    categorySlug: 'smartphones',
+    rating_score: 4.82,
+    expert_rating: 9.2,
+    expert_score_origin: 'external_expert',
+  });
+  const benchmarkService = makeMasterProduct({
+    id: 'mp-vps-1',
+    slug: 'vietnix-nvme-vps-4gb',
+    name: 'Vietnix NVMe VPS 4GB',
+    brand: 'Vietnix',
+    categorySlug: 'vps-hosting',
+    rating_score: 4.5,
+    expert_rating: 8.8,
+    expert_score_origin: 'automated_benchmark',
+  });
+
+  const readers: Partial<McpDataReaders> = {
+    nowIso: () => FIXED_NOW_ISO,
+    getCachedMasterProductBySlug: async (slug) => {
+      if (slug === 'apple-iphone-16-pro-max-256gb') return product;
+      if (slug === 'vietnix-nvme-vps-4gb') return benchmarkService;
+      return null;
+    },
+    getCachedMasterProductOffers: async () => [],
+    getCachedMasterProductPriceHistory: async () => makeEmptyPriceHistory(),
+    getCachedMasterProductPoints: async (id) => {
+      if (id === 'mp-iphone-16-pro-max') {
+        return {
+          reviewCount: 28,
+          rows: [
+            {
+              id: 'pt-pro-1',
+              criterion_key: 'battery',
+              kind: 'pro',
+              label: 'Thời lượng pin thực tế vượt 1,5 ngày sử dụng hỗn hợp',
+              support: 18.5,
+              reviewer_count: 19,
+              has_expert: true,
+              has_own_words: true,
+              method: 'ai',
+              updated_at: '2026-12-17T04:15:00.000Z',
+            },
+            {
+              id: 'pt-con-1',
+              criterion_key: 'design',
+              kind: 'con',
+              label: 'Trọng lượng 227g hơi đầm tay khi cầm một tay lâu',
+              support: 7.2,
+              reviewer_count: 8,
+              has_expert: false,
+              has_own_words: true,
+              method: 'ai',
+              updated_at: '2026-12-17T04:15:00.000Z',
+            },
+          ],
+        };
+      }
+      return { rows: [], reviewCount: 0 };
+    },
+    getCachedMasterProductReviews: async (id) => {
+      if (id === 'mp-iphone-16-pro-max') {
+        return [highTrustReview, mediumVerifiedReview, fakeSeedingReview];
+      }
+      if (id === 'mp-vps-1') {
+        return [mediumVerifiedReview];
+      }
+      return [];
+    },
+    getCachedMasterProductReviewSummary: async (id) => {
+      if (id === 'mp-iphone-16-pro-max') {
+        return makeReviewSummary({
+          total_analyzed: 30,
+          authentic_pct: 83.3,
+          suspicious_pct: 10,
+          fake_pct: 6.7,
+        });
+      }
+      return makeReviewSummary({
+        total_analyzed: 6,
+        authentic_pct: 83.3,
+        suspicious_pct: 16.7,
+        fake_pct: 0,
+        pros: ['Uptime ổn định trên 99.95%'],
+        cons: ['Bảng điều khiển backup hơi ít tùy chọn lịch tự động'],
+      });
+    },
+  };
+
+  const opts = makeOpts(readers);
+  const res = await handleMcpHttpPost(
+    makeMcpRequest({
+      jsonrpc: '2.0',
+      id: 'irh-1',
+      method: 'tools/call',
+      params: {
+        name: 'get_item_review_highlights',
+        arguments: {
+          slug: 'apple-iphone-16-pro-max-256gb',
+          limit: 3,
+          locale: 'en',
+        },
+      },
+    }),
+    opts
+  );
+  assert.equal(res.status, 200);
+  assert.equal(
+    res.headers.get('X-Rate-Data-Freshness'),
+    '2026-12-17T04:15:00.000Z'
+  );
+  const json = (await res.json()) as {
+    result: {
+      isError?: boolean;
+      structuredContent: Record<string, unknown>;
+    };
+  };
+  assert.equal(json.result.isError, undefined);
+  const sc = json.result.structuredContent;
+  assert.equal(sc.ok, true);
+  assert.equal(sc.tool, 'get_item_review_highlights');
+  assert.equal(
+    sc.canonical_citation_url,
+    'https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb'
+  );
+  const itemBlock = sc.item as Record<string, unknown>;
+  assert.equal(itemBlock.buyer_rating_5, 4.8);
+  assert.equal(itemBlock.buyer_rating_display, '★ 4.8/5');
+  assert.equal(itemBlock.expert_rating_5, 4.6);
+  assert.equal(itemBlock.expert_rating_display, '★ 4.6/5');
+
+  const pointsBlock = sc.clustered_points as Record<string, unknown>;
+  assert.equal(pointsBlock.source, 'product_points');
+  assert.equal(pointsBlock.method, 'ai');
+  const pros = pointsBlock.pros as Array<Record<string, unknown>>;
+  const cons = pointsBlock.cons as Array<Record<string, unknown>>;
+  assert.equal(pros.length, 1);
+  assert.equal(
+    pros[0]?.label,
+    'Thời lượng pin thực tế vượt 1,5 ngày sử dụng hỗn hợp'
+  );
+  assert.equal(pros[0]?.reviewer_count, 19);
+  assert.equal(cons.length, 1);
+  assert.equal(
+    cons[0]?.label,
+    'Trọng lượng 227g hơi đầm tay khi cầm một tay lâu'
+  );
+
+  const highlightsBlock = sc.review_highlights as Record<string, unknown>;
+  assert.equal(highlightsBlock.selection_tier, 'high_trust_verified');
+  const items = highlightsBlock.items as Array<Record<string, unknown>>;
+  assert.equal(items.length, 1);
+  assert.equal(items[0]?.id, 'rev-high');
+  assert.equal(items[0]?.rating_5, 5);
+  assert.equal(items[0]?.rating_display, '★ 5.0/5');
+  assert.ok(
+    String(items[0]?.canonical_citation_url).startsWith(
+      'https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb'
+    )
+  );
+
+  const serialized = JSON.stringify(sc);
+  assert.equal(
+    TEN_SCALE_FORBIDDEN_RE.test(serialized),
+    false,
+    'Must never expose /10 ratings in review highlights output'
+  );
+  assert.equal(
+    /[\u2013\u2014]/.test(serialized),
+    false,
+    'Must never emit em-dashes or en-dashes'
+  );
+
+  // Fallback to reviewSummary pros/cons + Tier 2 verified review fallback + automated benchmark labeling
+  const fallbackResult = await executeGetItemReviewHighlights(
+    { slug: 'vietnix-nvme-vps-4gb', limit: 5, locale: 'vi' },
+    readers as unknown as McpInsightsDataReaders
+  );
+  assert.equal(fallbackResult.structuredContent.ok, true);
+  const fbPoints = fallbackResult.structuredContent.clustered_points as Record<
+    string,
+    unknown
+  >;
+  assert.equal(fbPoints.source, 'review_summary_fallback');
+  const fbHighlights = fallbackResult.structuredContent
+    .review_highlights as Record<string, unknown>;
+  assert.equal(fbHighlights.selection_tier, 'verified_fallback');
+  const fbItem = fallbackResult.structuredContent.item as Record<
+    string,
+    unknown
+  >;
+  assert.equal(fbItem.expert_rating_5, 4.4);
+  assert.equal(fbItem.expert_rating_display, '★ 4.4/5');
+  assert.equal(
+    fbItem.expert_methodology_url,
+    'https://rate.vn/methodology#automated-benchmark'
+  );
+  assert.equal(
+    TEN_SCALE_FORBIDDEN_RE.test(
+      JSON.stringify(fallbackResult.structuredContent)
+    ),
+    false
+  );
+
+  // Invalid limit (0 or 11) returns JSON-RPC -32602
+  for (const badLimit of [0, 11]) {
+    const badRes = await handleMcpHttpPost(
+      makeMcpRequest({
+        jsonrpc: '2.0',
+        id: 'irh-bad',
+        method: 'tools/call',
+        params: {
+          name: 'get_item_review_highlights',
+          arguments: {
+            slug: 'apple-iphone-16-pro-max-256gb',
+            limit: badLimit,
+          },
+        },
+      }),
+      opts
+    );
+    const badJson = (await badRes.json()) as { error?: { code: number } };
+    assert.equal(badJson.error?.code, -32602);
+  }
+}
+
+function testRegistryAndDiscoveryParity(): void {
+  assert.equal(MCP_TOOL_DEFINITIONS.length, 18);
+  const names = MCP_TOOL_DEFINITIONS.map((t) => t.name);
+  assert.ok(names.includes('get_price_history_summary'));
+  assert.ok(names.includes('get_item_review_highlights'));
+
+  const descriptor = buildRateWellKnownMcpDescriptor();
+  const tools = descriptor.tools as ReadonlyArray<{ name: string }>;
+  assert.equal(tools.length, 18);
+
+  const llmsTxt = buildRateLlmsTxt();
+  const llmsFullTxt = buildRateLlmsFullTxt();
+  for (const doc of [llmsTxt, llmsFullTxt]) {
+    assert.ok(doc.includes('get_price_history_summary'));
+    assert.ok(doc.includes('get_item_review_highlights'));
+    assert.ok(doc.includes('13 localized tools'));
+    assert.equal(TEN_SCALE_FORBIDDEN_RE.test(doc), false);
+    assert.equal(/[\u2013\u2014]/.test(doc), false);
+  }
+}
+
+async function testPaginatedPriceHistoryWindowAndCompareTokenFallback(): Promise<void> {
+  // 1. Paginated 90-day window reader: 2,400 in-window rows across 3 PostgREST pages (1000 + 1000 + 400)
+  // where row #12 (day 82) holds the 90-day floor (24,990,000 VND) and an older row outside the 90-day
+  // window holds the all-time low (23,490,000 VND). Ensures zero 1,000-row truncation.
+  const nowMs = Date.parse(FIXED_NOW_ISO);
+  const dayMs = 86_400_000;
+  const windowStartIso = new Date(nowMs - 90 * dayMs).toISOString();
+  const windowEndIso = FIXED_NOW_ISO;
+
+  interface MockHistoryRow {
+    id: number;
+    product_id: string;
+    price: number;
+    price_original: number | null;
+    recorded_at: string;
+    source: string;
+  }
+
+  const allDbRows: MockHistoryRow[] = [
+    // Outside the 90-day window (140 days ago): all-time low
+    {
+      id: 1,
+      product_id: 'off-dense-1',
+      price: 23_490_000,
+      price_original: 28_990_000,
+      recorded_at: new Date(nowMs - 140 * dayMs).toISOString(),
+      source: 'crawler',
+    },
+    // Outside the 90-day window (120 days ago): all-time high
+    {
+      id: 2,
+      product_id: 'off-dense-1',
+      price: 35_990_000,
+      price_original: null,
+      recorded_at: new Date(nowMs - 120 * dayMs).toISOString(),
+      source: 'crawler',
+    },
+  ];
+
+  // 2,400 rows inside [now - 85d, now - 1h], ordered chronologically.
+  // Early row idx=11 (~84.6d ago, on page 1 when ascending, which a 1,000-newest-row query would drop!)
+  // carries the 90-day minimum 24,990,000 VND; later rows oscillate between 26.99M and 29.99M VND.
+  const start85dMs = nowMs - 85 * dayMs;
+  const stepMs = Math.floor((84 * dayMs) / 2_400);
+  for (let idx = 0; idx < 2_400; idx += 1) {
+    const price = idx === 11 ? 24_990_000 : 26_990_000 + (idx % 4) * 1_000_000;
+    allDbRows.push({
+      id: 100 + idx,
+      product_id: idx % 2 === 0 ? 'off-dense-1' : 'off-dense-2',
+      price,
+      price_original: 31_990_000,
+      recorded_at: new Date(start85dMs + idx * stepMs).toISOString(),
+      source: 'crawler',
+    });
+  }
+
+  let pagedRangeCalls = 0;
+  const mockClient: Pick<RateSchemaClient, 'from'> = {
+    from: (table: string) => {
+      assert.equal(table, 'price_history');
+      let productFilter: string[] = [];
+      let gteIso: string | null = null;
+      let lteIso: string | null = null;
+      let wantsCount = false;
+      const orderings: Array<{ col: string; ascending: boolean }> = [];
+      let rangeBounds: { from: number; to: number } | null = null;
+      let limitCount: number | null = null;
+
+      const execute = () => {
+        let filtered = allDbRows.filter(
+          (r) =>
+            productFilter.includes(r.product_id) &&
+            r.price > 0 &&
+            (gteIso === null || r.recorded_at >= gteIso) &&
+            (lteIso === null || r.recorded_at <= lteIso)
+        );
+        filtered = [...filtered].sort((a, b) => {
+          for (const ord of orderings) {
+            const av = a[ord.col as keyof MockHistoryRow] ?? '';
+            const bv = b[ord.col as keyof MockHistoryRow] ?? '';
+            if (av < bv) return ord.ascending ? -1 : 1;
+            if (av > bv) return ord.ascending ? 1 : -1;
+          }
+          return 0;
+        });
+        const total = filtered.length;
+        if (rangeBounds) {
+          pagedRangeCalls += 1;
+          // Enforce PostgREST 1,000-row max_rows ceiling per page
+          const hardTo = Math.min(rangeBounds.to, rangeBounds.from + 999);
+          const sliced = filtered.slice(rangeBounds.from, hardTo + 1);
+          return {
+            data: sliced,
+            error: null,
+            ...(wantsCount ? { count: total } : {}),
+          };
+        }
+        if (limitCount !== null) {
+          return {
+            data: filtered.slice(0, limitCount),
+            error: null,
+          };
+        }
+        return { data: filtered.slice(0, 1000), error: null };
+      };
+
+      const builder = {
+        select: (_cols: string, opts?: { count?: string }) => {
+          wantsCount = opts?.count === 'exact';
+          return builder;
+        },
+        in: (_col: string, vals: string[]) => {
+          productFilter = vals;
+          return builder;
+        },
+        gte: (_col: string, iso: string) => {
+          gteIso = iso;
+          return builder;
+        },
+        lte: (col: string, val: string | number) => {
+          if (col === 'recorded_at' && typeof val === 'string') {
+            lteIso = val;
+          }
+          return builder;
+        },
+        gt: () => builder,
+        order: (col: string, opts?: { ascending?: boolean }) => {
+          orderings.push({ col, ascending: opts?.ascending !== false });
+          return builder;
+        },
+        range: (from: number, to: number) => {
+          rangeBounds = { from, to };
+          return Promise.resolve(execute());
+        },
+        limit: (n: number) => {
+          limitCount = n;
+          return Promise.resolve(execute());
+        },
+      };
+      return builder as unknown as ReturnType<RateSchemaClient['from']>;
+    },
+  };
+
+  const denseOffers: MerchantOffer[] = [
+    makeOffer({
+      id: 'off-dense-1',
+      merchant_id: 'merchant-tgdd',
+      platform: 'tgdd',
+      price_current: 27_490_000,
+      price_observed_at: '2026-12-17T05:30:00.000Z',
+    }),
+    makeOffer({
+      id: 'off-dense-2',
+      merchant_id: 'merchant-cps',
+      platform: 'cellphones',
+      merchant_name: 'CellphoneS',
+      price_current: 27_990_000,
+      price_observed_at: '2026-12-17T05:15:00.000Z',
+    }),
+  ];
+
+  const pagedHistory = await queryMasterProductPriceHistoryWindow(
+    'mp-dense-phone',
+    denseOffers,
+    windowStartIso,
+    windowEndIso,
+    mockClient
+  );
+  assert.equal(pagedRangeCalls, 3, 'Expected 3 PostgREST pages for 2,400 rows');
+  assert.equal(pagedHistory.points.length, 2_400);
+  assert.equal(pagedHistory.lowestEverPrice, 23_490_000);
+  assert.equal(pagedHistory.highestEverPrice, 35_990_000);
+
+  const denseProduct = makeMasterProduct({
+    id: 'mp-dense-phone',
+    slug: 'dense-flagship-phone-256gb',
+    name: 'Dense Flagship Phone 256GB',
+    categorySlug: 'smartphones',
+    min_price: 27_490_000,
+    max_price: 29_990_000,
+  });
+
+  // 2. End-to-end via `getMasterProductPriceHistoryWindow` + resilient fallback when `resolveCompareTokenTarget` rejects
+  const resilientReaders: McpInsightsDataReaders = {
+    nowIso: () => FIXED_NOW_ISO,
+    resolveCompareTokenTarget: async () => {
+      throw new Error('transient compare token resolver outage');
+    },
+    getCachedMasterProductBySlug: async (slug) =>
+      slug === 'dense-flagship-phone-256gb' ? denseProduct : null,
+    getCachedMasterProductOffers: async () => denseOffers,
+    getCachedMasterProductPriceHistory: async () =>
+      makeEmptyPriceHistory({
+        points: pagedHistory.points.slice(-1000),
+      }),
+    getMasterProductPriceHistoryWindow: (id, offers, startIso, endIso) =>
+      queryMasterProductPriceHistoryWindow(
+        id,
+        offers,
+        startIso,
+        endIso,
+        mockClient
+      ),
+    getCachedMasterProductPoints: async () => ({ rows: [], reviewCount: 0 }),
+    getCachedMasterProductReviews: async () => [],
+    getCachedMasterProductReviewSummary: async () => makeReviewSummary(),
+  };
+
+  const denseResult = await executeGetPriceHistorySummary(
+    { slug: 'dense-flagship-phone-256gb', days: 90, locale: 'en' },
+    resilientReaders
+  );
+  assert.equal(denseResult.structuredContent.ok, true);
+  const denseSummary = denseResult.structuredContent.price_summary as Record<
+    string,
+    unknown
+  >;
+  assert.equal(denseSummary.history_point_count, 2_400);
+  assert.equal(denseSummary.window_truncated, false);
+  // Proves day-82 minimum (24,990,000 VND) was preserved instead of being truncated at 1,000 newest rows (26,990,000 VND)
+  assert.equal(denseSummary.min_price_vnd, 24_990_000);
+  assert.equal(denseSummary.lowest_ever_price_vnd, 23_490_000);
+  assert.equal(denseSummary.highest_ever_price_vnd, 35_990_000);
+
+  // 3. Window cap truncation invariant: when a window exceeds `maxRowsCap` (tested at 1,500),
+  // descending pagination retains the NEWEST 1,500 observations (preserving latest freshness)
+  // while flagging `window_truncated: true` and downgrading `price_signal` to `'insufficient_data'`.
+  const cappedHistory = await queryMasterProductPriceHistoryWindow(
+    'mp-dense-phone',
+    denseOffers,
+    windowStartIso,
+    windowEndIso,
+    mockClient,
+    1_500
+  );
+  assert.equal(cappedHistory.points.length, 1_500);
+  assert.equal(cappedHistory.windowTruncated, true);
+  assert.equal(
+    cappedHistory.points[cappedHistory.points.length - 1]?.recorded_at,
+    pagedHistory.points[pagedHistory.points.length - 1]?.recorded_at
+  );
+
+  const cappedResult = await executeGetPriceHistorySummary(
+    { slug: 'dense-flagship-phone-256gb', days: 90, locale: 'en' },
+    {
+      ...resilientReaders,
+      getMasterProductPriceHistoryWindow: (id, offers, startIso, endIso) =>
+        queryMasterProductPriceHistoryWindow(
+          id,
+          offers,
+          startIso,
+          endIso,
+          mockClient,
+          1_500
+        ),
+    }
+  );
+  const cappedSummary = cappedResult.structuredContent.price_summary as Record<
+    string,
+    unknown
+  >;
+  assert.equal(cappedSummary.window_truncated, true);
+  assert.equal(cappedSummary.price_signal, 'insufficient_data');
+  assert.equal(cappedSummary.current_price_percentile, null);
+
+  // 4. Legacy 1,000-row custom reader fallback (`getCachedMasterProductPriceHistory` without
+  // `getMasterProductPriceHistoryWindow`): when 1,000 newest rows do not reach `windowStartIso`
+  // for `days: 90`, `adaptLegacyPriceHistoryToWindow` marks `window_truncated: true` and
+  // downgrades `price_signal` to `'insufficient_data'`.
+  const legacyCappedRes = await handleMcpHttpPost(
+    makeMcpRequest({
+      jsonrpc: '2.0',
+      id: 'phs-legacy-capped',
+      method: 'tools/call',
+      params: {
+        name: 'get_price_history_summary',
+        arguments: {
+          slug: 'dense-flagship-phone-256gb',
+          days: 90,
+          locale: 'en',
+        },
+      },
+    }),
+    makeOpts({
+      nowIso: () => FIXED_NOW_ISO,
+      getCachedMasterProductBySlug: async (slug) =>
+        slug === 'dense-flagship-phone-256gb' ? denseProduct : null,
+      getCachedMasterProductOffers: async () => denseOffers,
+      getCachedMasterProductPriceHistory: async () =>
+        makeEmptyPriceHistory({
+          lowestEverPrice: 23_490_000,
+          highestEverPrice: 35_990_000,
+          currentLowestPrice: 27_490_000,
+          points: pagedHistory.points.slice(-1000),
+        }),
+    })
+  );
+  const legacyCappedJson = (await legacyCappedRes.json()) as {
+    result: { structuredContent: Record<string, unknown> };
+  };
+  const legacyCappedSummary = legacyCappedJson.result.structuredContent
+    .price_summary as Record<string, unknown>;
+  assert.equal(legacyCappedSummary.window_truncated, true);
+  assert.equal(legacyCappedSummary.price_signal, 'insufficient_data');
+  assert.equal(legacyCappedSummary.current_price_percentile, null);
+
+  const resilientHighlights = await executeGetItemReviewHighlights(
+    { slug: 'dense-flagship-phone-256gb', limit: 3, locale: 'en' },
+    resilientReaders
+  );
+  assert.equal(resilientHighlights.structuredContent.ok, true);
+
+  // 5. Large-window median regression (>5,000 samples): 5,000 samples at 1,000,000 VND
+  // followed by 5,001 samples at 2,000,000 VND must yield median 2,000,000 VND (never
+  // silently capping median computation at the first 5,000 elements).
+  const largeMedianPoints = Array.from({ length: 10_001 }, (_, idx) => ({
+    id: idx + 1,
+    product_id: 'off-dense-1',
+    price: idx < 5_000 ? 1_000_000 : 2_000_000,
+    recorded_at: new Date(
+      start85dMs + idx * Math.floor((80 * dayMs) / 10_001)
+    ).toISOString(),
+    source: 'crawler',
+  }));
+  const largeMedianSummary = computePriceHistoryWindowSummary({
+    days: 90,
+    snapshotIso: FIXED_NOW_ISO,
+    currency: 'VND',
+    historyPoints: largeMedianPoints,
+    plausibleInStockOffers: [
+      makeOffer({
+        id: 'off-dense-1',
+        price_current: 2_000_000,
+        price_observed_at: FIXED_NOW_ISO,
+      }),
+    ],
+  });
+  assert.equal(largeMedianSummary.windowTruncated, false);
+  assert.equal(largeMedianSummary.sampleCount, 10_001);
+  assert.equal(largeMedianSummary.minPrice, 1_000_000);
+  assert.equal(largeMedianSummary.medianPrice, 2_000_000);
+  assert.equal(largeMedianSummary.maxPrice, 2_000_000);
+
+  // 6. Multi-chunk global row cap (>150 offers across 2 chunks): total rows fetched across
+  // all chunks combined must be bounded by `maxWindowRowsOverride` (1,200), not `1,200 * 2`.
+  const multiChunkOffers: MerchantOffer[] = Array.from(
+    { length: 160 },
+    (_, idx) =>
+      makeOffer({
+        id: `off-chunk-${idx + 1}`,
+        merchant_id: `merchant-chunk-${idx + 1}`,
+        platform: 'shopee',
+        price_current: 20_000_000 + (idx % 5) * 100_000,
+        price_observed_at: FIXED_NOW_ISO,
+      })
+  );
+  const multiChunkRows: MockHistoryRow[] = [];
+  for (let i = 0; i < 900; i += 1) {
+    multiChunkRows.push({
+      id: 10_000 + i,
+      product_id: 'off-chunk-1',
+      price: 20_000_000,
+      price_original: null,
+      recorded_at: new Date(start85dMs + i * 60_000).toISOString(),
+      source: 'crawler',
+    });
+    multiChunkRows.push({
+      id: 20_000 + i,
+      product_id: 'off-chunk-155',
+      price: 20_500_000,
+      price_original: null,
+      recorded_at: new Date(start85dMs + (900 + i) * 60_000).toISOString(),
+      source: 'crawler',
+    });
+  }
+  let totalMultiChunkRowsReturned = 0;
+  const multiChunkClient: Pick<RateSchemaClient, 'from'> = {
+    from: () => {
+      let filterIds: string[] = [];
+      let gteVal: string | null = null;
+      let lteVal: string | null = null;
+      let wantsCount = false;
+      let rangeBounds: { from: number; to: number } | null = null;
+      let limitVal: number | null = null;
+      const run = () => {
+        const matched = multiChunkRows.filter(
+          (r) =>
+            filterIds.includes(r.product_id) &&
+            (gteVal === null || r.recorded_at >= gteVal) &&
+            (lteVal === null || r.recorded_at <= lteVal)
+        );
+        if (rangeBounds) {
+          const hardTo = Math.min(rangeBounds.to, rangeBounds.from + 999);
+          const sliced = matched.slice(rangeBounds.from, hardTo + 1);
+          totalMultiChunkRowsReturned += sliced.length;
+          return {
+            data: sliced,
+            error: null,
+            ...(wantsCount ? { count: matched.length } : {}),
+          };
+        }
+        return {
+          data: matched.slice(0, limitVal ?? 1),
+          error: null,
+        };
+      };
+      const b = {
+        select: (_c: string, opts?: { count?: string }) => {
+          wantsCount = opts?.count === 'exact';
+          return b;
+        },
+        in: (_c: string, vals: string[]) => {
+          filterIds = vals;
+          return b;
+        },
+        gte: (_c: string, iso: string) => {
+          gteVal = iso;
+          return b;
+        },
+        lte: (col: string, val: string | number) => {
+          if (col === 'recorded_at' && typeof val === 'string') lteVal = val;
+          return b;
+        },
+        gt: () => b,
+        order: () => b,
+        range: (from: number, to: number) => {
+          rangeBounds = { from, to };
+          return Promise.resolve(run());
+        },
+        limit: (n: number) => {
+          limitVal = n;
+          return Promise.resolve(run());
+        },
+      };
+      return b as unknown as ReturnType<RateSchemaClient['from']>;
+    },
+  };
+  const multiChunkHistory = await queryMasterProductPriceHistoryWindow(
+    'mp-multi-chunk',
+    multiChunkOffers,
+    windowStartIso,
+    windowEndIso,
+    multiChunkClient,
+    1_200
+  );
+  assert.equal(multiChunkHistory.windowTruncated, true);
+  assert.equal(multiChunkHistory.points.length, 1_200);
+  assert.equal(
+    totalMultiChunkRowsReturned,
+    1_200,
+    'Expected global cap of 1,200 rows across both 150-offer chunks combined'
+  );
+
+  // 7. Dedicated public per-tool rate limit for `get_price_history_summary` (bypassed for internal token).
+  const tightHistoryLimiter = new BoundedSlidingWindowRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 2,
+    maxBuckets: 10,
+  });
+  const baseLimitOpts: HandleMcpRequestOptions = {
+    ...makeOpts({
+      nowIso: () => FIXED_NOW_ISO,
+      getCachedMasterProductBySlug: async (slug) =>
+        slug === 'dense-flagship-phone-256gb' ? denseProduct : null,
+      getCachedMasterProductOffers: async () => denseOffers,
+      getMasterProductPriceHistoryWindow: async () => pagedHistory,
+    }),
+    priceHistoryRateLimiter: tightHistoryLimiter,
+    internalToken: 'internal-secret-token-for-test-001',
+  };
+  const makeHistoryCall = (extraHeaders?: Record<string, string>) =>
+    new NextRequest('https://rate.vn/api/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json',
+        'x-forwarded-for': '203.0.113.55',
+        ...extraHeaders,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'phs-rl',
+        method: 'tools/call',
+        params: {
+          name: 'get_price_history_summary',
+          arguments: { slug: 'dense-flagship-phone-256gb', days: 30 },
+        },
+      }),
+    });
+  assert.equal(
+    (await handleMcpHttpPost(makeHistoryCall(), baseLimitOpts)).status,
+    200
+  );
+  assert.equal(
+    (await handleMcpHttpPost(makeHistoryCall(), baseLimitOpts)).status,
+    200
+  );
+  const limitedPublicRes = await handleMcpHttpPost(
+    makeHistoryCall(),
+    baseLimitOpts
+  );
+  assert.equal(limitedPublicRes.status, 429);
+  const internalBypassRes = await handleMcpHttpPost(
+    makeHistoryCall({
+      authorization: 'Bearer internal-secret-token-for-test-001',
+    }),
+    baseLimitOpts
+  );
+  assert.equal(internalBypassRes.status, 200);
+
+  // 8. Exact multiple of 1,000 matching `chunkCap` (`maxWindowRowsOverride = 1_000`) must NOT
+  // falsely mark `windowTruncated = true` when exact row count equals `chunkCap`.
+  const exactThousandRows = Array.from({ length: 1_000 }, (_, i) => ({
+    id: 50_000 + i,
+    product_id: 'off-dense-1',
+    price: 27_490_000,
+    price_original: null,
+    recorded_at: new Date(start85dMs + i * 60_000).toISOString(),
+    source: 'crawler',
+  }));
+  const exactCapClient: Pick<RateSchemaClient, 'from'> = {
+    from: () => {
+      let wantsCount = false;
+      let rangeBounds: { from: number; to: number } | null = null;
+      let limitVal: number | null = null;
+      const run = () => {
+        if (rangeBounds) {
+          const hardTo = Math.min(rangeBounds.to, rangeBounds.from + 999);
+          return {
+            data: exactThousandRows.slice(rangeBounds.from, hardTo + 1),
+            error: null,
+            ...(wantsCount ? { count: exactThousandRows.length } : {}),
+          };
+        }
+        return {
+          data: exactThousandRows.slice(0, limitVal ?? 1),
+          error: null,
+        };
+      };
+      const b = {
+        select: (_c: string, opts?: { count?: string }) => {
+          wantsCount = opts?.count === 'exact';
+          return b;
+        },
+        in: () => b,
+        gte: () => b,
+        lte: () => b,
+        gt: () => b,
+        order: () => b,
+        range: (from: number, to: number) => {
+          rangeBounds = { from, to };
+          return Promise.resolve(run());
+        },
+        limit: (n: number) => {
+          limitVal = n;
+          return Promise.resolve(run());
+        },
+      };
+      return b as unknown as ReturnType<RateSchemaClient['from']>;
+    },
+  };
+  const exactCapHistory = await queryMasterProductPriceHistoryWindow(
+    'mp-dense-phone',
+    denseOffers,
+    windowStartIso,
+    windowEndIso,
+    exactCapClient,
+    1_000
+  );
+  assert.equal(exactCapHistory.points.length, 1_000);
+  assert.equal(
+    exactCapHistory.windowTruncated,
+    false,
+    'Exact 1,000 rows matching maxWindowRowsOverride=1,000 must not report windowTruncated=true'
+  );
+}
+
+async function testPaginatedReviewHighlightsBeyondFirstPage(): Promise<void> {
+  const ITEM_UUID = '11111111-2222-4333-8444-555555555555';
+
+  interface MockDbReviewRow {
+    id: string;
+    cluster_id: string | null;
+    product_id: string | null;
+    item_id: string | null;
+    rating_star: number;
+    rating_exact: number | null;
+    comment: string;
+    variation: string | null;
+    created_at: string;
+    edited_at: string | null;
+    origin: string;
+    reviewer_type: string;
+    upvotes: number;
+    downvotes: number;
+    report_count: number;
+    helpfulness_weight: number | null;
+    verdict: string | null;
+    review_flags: Record<string, unknown> | null;
+    review_points: Array<Record<string, unknown>>;
+  }
+
+  function createReviewHighlightsMockClient(
+    allDbReviews: readonly MockDbReviewRow[],
+    itemIdByMaster: Readonly<Record<string, string>> = {}
+  ): {
+    client: Pick<RateSchemaClient, 'from'>;
+    getRangeCalls: () => number;
+  } {
+    let rangeCalls = 0;
+    const client: Pick<RateSchemaClient, 'from'> = {
+      from: (table: string) => {
+        if (table === 'master_products') {
+          let masterId = '';
+          const mb = {
+            select: () => mb,
+            eq: (_col: string, val: string) => {
+              masterId = val;
+              return mb;
+            },
+            maybeSingle: () =>
+              Promise.resolve({
+                data: itemIdByMaster[masterId]
+                  ? { item_id: itemIdByMaster[masterId] }
+                  : null,
+                error: null,
+              }),
+          };
+          return mb as unknown as ReturnType<RateSchemaClient['from']>;
+        }
+
+        let selectStr = '';
+        let wantsCount = false;
+        let clusterIdFilter: string | null = null;
+        let reviewerTypeFilter: string | null = null;
+        let productIdNullOnly = false;
+        let itemIdFilter: string | null = null;
+        let excludeRatingFalse = false;
+        let weightPositiveOrNull = false;
+
+        const rb = {
+          select: (cols: string, opts?: { count?: string }) => {
+            selectStr = cols;
+            wantsCount = opts?.count === 'exact';
+            return rb;
+          },
+          eq: (col: string, val: unknown) => {
+            if (col === 'products.cluster_id' && typeof val === 'string') {
+              clusterIdFilter = val;
+            } else if (col === 'reviewer_type' && typeof val === 'string') {
+              reviewerTypeFilter = val;
+            }
+            return rb;
+          },
+          not: (col: string, op: string, val: unknown) => {
+            if (
+              col === 'review_flags.include_in_rating' &&
+              op === 'is' &&
+              val === false
+            ) {
+              excludeRatingFalse = true;
+            }
+            return rb;
+          },
+          is: (col: string, val: unknown) => {
+            if (col === 'product_id' && val === null) {
+              productIdNullOnly = true;
+            }
+            return rb;
+          },
+          filter: (col: string, op: string, val: unknown) => {
+            if (col === 'item_id' && op === 'eq' && typeof val === 'string') {
+              itemIdFilter = val;
+            }
+            return rb;
+          },
+          or: (expr: string) => {
+            if (expr.includes('helpfulness_weight.gt.0')) {
+              weightPositiveOrNull = true;
+            }
+            return rb;
+          },
+          order: () => rb,
+          range: (from: number, to: number) => {
+            rangeCalls += 1;
+            const requireInnerFlags = selectStr.includes('review_flags!inner');
+            const requireInnerProducts = selectStr.includes('products!inner');
+            const matched = allDbReviews
+              .filter((r) => {
+                if (requireInnerProducts && r.product_id === null) return false;
+                if (
+                  clusterIdFilter !== null &&
+                  r.cluster_id !== clusterIdFilter
+                ) {
+                  return false;
+                }
+                if (productIdNullOnly && r.product_id !== null) return false;
+                if (itemIdFilter !== null && r.item_id !== itemIdFilter) {
+                  return false;
+                }
+                if (
+                  reviewerTypeFilter !== null &&
+                  r.reviewer_type !== reviewerTypeFilter
+                ) {
+                  return false;
+                }
+                if (requireInnerFlags && !r.review_flags) return false;
+                if (
+                  excludeRatingFalse &&
+                  r.review_flags &&
+                  r.review_flags.include_in_rating === false
+                ) {
+                  return false;
+                }
+                if (
+                  weightPositiveOrNull &&
+                  r.helpfulness_weight !== null &&
+                  !(r.helpfulness_weight > 0)
+                ) {
+                  return false;
+                }
+                return true;
+              })
+              .sort((a, b) => {
+                const wa = a.helpfulness_weight ?? -1;
+                const wb = b.helpfulness_weight ?? -1;
+                if (wb !== wa) return wb - wa;
+                if (b.upvotes !== a.upvotes) return b.upvotes - a.upvotes;
+                return b.created_at.localeCompare(a.created_at);
+              });
+            const hardTo = Math.min(to, from + 999);
+            const sliced = matched.slice(from, hardTo + 1);
+            return Promise.resolve({
+              data: sliced,
+              error: null,
+              ...(wantsCount ? { count: matched.length } : {}),
+            });
+          },
+        };
+        return rb as unknown as ReturnType<RateSchemaClient['from']>;
+      },
+    };
+    return { client, getRangeCalls: () => rangeCalls };
+  }
+
+  // Case 1: 120 reviews where the newest 60 (covering the entire 50-row default page 1)
+  // are unanalyzed/fake/unverified noise, while older reviews #61..#65 are high-trust
+  // verified buyer reviews plus 1 item-direct expert review without a `review_flags` row.
+  const baseNewestMs = Date.parse('2026-12-16T12:00:00.000Z');
+  const dbRowsCase1: MockDbReviewRow[] = [];
+  for (let i = 0; i < 60; i += 1) {
+    const isFake = i % 2 === 0;
+    dbRowsCase1.push({
+      id: `rev-noise-${i + 1}`,
+      cluster_id: 'mp-paged-reviews',
+      product_id: 'prod-listing-1',
+      item_id: null,
+      rating_star: 5,
+      rating_exact: null,
+      comment: isFake
+        ? 'Shop giao nhanh đóng gói kỹ sẽ ủng hộ tiếp lần sau'
+        : 'Mới đặt hàng chờ dùng thử thêm vài hôm nữa',
+      variation: '256GB',
+      created_at: new Date(baseNewestMs - i * 60_000).toISOString(),
+      edited_at: null,
+      origin: isFake ? 'crawl' : 'community',
+      reviewer_type: 'user',
+      upvotes: 0,
+      downvotes: 0,
+      report_count: 0,
+      helpfulness_weight: 0,
+      verdict: null,
+      review_flags: isFake
+        ? {
+            verdict: 'fake',
+            fake_probability: 0.94,
+            flag_category: 'seeding_fake',
+            include_in_rating: false,
+            signals: { verified_purchase: false },
+          }
+        : {
+            verdict: 'unanalyzed',
+            fake_probability: null,
+            flag_category: 'authentic',
+            include_in_rating: false,
+            signals: null,
+          },
+      review_points: [],
+    });
+  }
+  for (let i = 0; i < 5; i += 1) {
+    dbRowsCase1.push({
+      id: `rev-older-verified-${61 + i}`,
+      cluster_id: 'mp-paged-reviews',
+      product_id: 'prod-listing-1',
+      item_id: null,
+      rating_star: 5,
+      rating_exact: 4.8,
+      comment:
+        'Đã dùng thực tế 3 tháng: pin onscreen liên tục đạt hơn 9 tiếng, camera chụp đêm rất sạch nhiễu và màn hình chống chói ngoài trời cực tốt.',
+      variation: '256GB Titan Tự Nhiên',
+      created_at: new Date(baseNewestMs - (90 + i) * 86_400_000).toISOString(),
+      edited_at: null,
+      origin: 'crawl',
+      reviewer_type: 'user',
+      upvotes: 12 - i,
+      downvotes: 0,
+      report_count: 0,
+      helpfulness_weight: 1.85 - i * 0.05,
+      verdict: null,
+      review_flags: {
+        verdict: 'authentic',
+        fake_probability: 0.05,
+        flag_category: 'authentic',
+        include_in_rating: true,
+        signals: { verified_purchase: true, authenticity_score: 0.94 },
+      },
+      review_points: [
+        {
+          kind: 'pro',
+          criterion_key: 'battery',
+          body: 'Pin onscreen thực tế hơn 9 tiếng',
+          method: 'writer',
+        },
+      ],
+    });
+  }
+  dbRowsCase1.push({
+    id: 'rev-older-item-direct-expert',
+    cluster_id: null,
+    product_id: null,
+    item_id: ITEM_UUID,
+    rating_star: 5,
+    rating_exact: 4.9,
+    comment:
+      'Đo lab sau 60 ngày sử dụng: độ sáng HDR đỉnh đạt 1850 nits, nhiệt độ mặt lưng dưới 39 độ C khi quay 4K60 liên tục 25 phút.',
+    variation: null,
+    created_at: new Date(baseNewestMs - 120 * 86_400_000).toISOString(),
+    edited_at: null,
+    origin: 'community',
+    reviewer_type: 'expert',
+    upvotes: 24,
+    downvotes: 0,
+    report_count: 0,
+    helpfulness_weight: 2.35,
+    verdict: 'Pin và tản nhiệt dẫn đầu phân khúc flagship năm nay',
+    review_flags: null,
+    review_points: [],
+  });
+
+  const mockCase1 = createReviewHighlightsMockClient(dbRowsCase1, {
+    'mp-paged-reviews': ITEM_UUID,
+  });
+
+  // Simulate `getCachedMasterProductReviews` returning ONLY the newest 50 noise reviews
+  const newest50Only: ReviewItem[] = dbRowsCase1.slice(0, 50).map((r) => ({
+    id: r.id,
+    author_name: 'Buyer',
+    rating_star: r.rating_star,
+    rating_exact: r.rating_exact,
+    comment: r.comment,
+    variation: r.variation,
+    created_at: r.created_at,
+    edited_at: null,
+    seller_reply: null,
+    seller_reply_at: null,
+    origin: 'crawl',
+    reviewer_type: 'user',
+    upvotes: 0,
+    downvotes: 0,
+    report_count: 0,
+    helpfulness_weight: 0,
+    include_in_rating: false,
+    criteria_ratings: {},
+    criteria_version: null,
+    verdict: 'fake',
+    fake_probability: 0.94,
+    flag_category: 'seeding_fake',
+    reason: null,
+    signals: { verified_purchase: false },
+    images: [],
+    value_tier: null,
+  }));
+
+  const pagedProduct = makeMasterProduct({
+    id: 'mp-paged-reviews',
+    slug: 'paged-flagship-phone-256gb',
+    name: 'Paged Flagship Phone 256GB',
+    categorySlug: 'smartphones',
+  });
+
+  const case1Res = await handleMcpHttpPost(
+    makeMcpRequest({
+      jsonrpc: '2.0',
+      id: 'irh-paged-1',
+      method: 'tools/call',
+      params: {
+        name: 'get_item_review_highlights',
+        arguments: {
+          slug: 'paged-flagship-phone-256gb',
+          limit: 4,
+          locale: 'en',
+        },
+      },
+    }),
+    makeOpts({
+      nowIso: () => FIXED_NOW_ISO,
+      getCachedMasterProductBySlug: async (slug) =>
+        slug === 'paged-flagship-phone-256gb' ? pagedProduct : null,
+      getCachedMasterProductReviews: async () => newest50Only,
+      getMasterProductReviewHighlights: (id, itemId) =>
+        queryMasterProductReviewHighlights(id, itemId, mockCase1.client),
+      getCachedMasterProductReviewSummary: async () =>
+        makeReviewSummary({ total_analyzed: 120, authentic_pct: 65 }),
+    })
+  );
+  assert.equal(case1Res.status, 200);
+  const case1Json = (await case1Res.json()) as {
+    result: { structuredContent: Record<string, unknown> };
+  };
+  const case1Highlights = case1Json.result.structuredContent
+    .review_highlights as Record<string, unknown>;
+  assert.equal(
+    case1Highlights.selection_tier,
+    'high_trust_verified',
+    'Must discover older high-trust verified reviews beyond the newest 50 noise reviews'
+  );
+  assert.equal(case1Highlights.eligible_verified_count, 6);
+  assert.equal(case1Highlights.high_trust_verified_count, 6);
+  assert.equal(case1Highlights.returned_count, 4);
+  const case1Items = case1Highlights.items as Array<Record<string, unknown>>;
+  assert.equal(case1Items[0]?.id, 'rev-older-item-direct-expert');
+  assert.equal(
+    case1Items[0]?.canonical_citation_url,
+    'https://rate.vn/smartphones/paged-flagship-phone-256gb#reviews'
+  );
+
+  // Case 2: Tier upgrade beyond page 1 AND >1,000 eligible rows multi-page PostgREST scan.
+  // Page 1 (newest 50) + first 1,100 eligible rows contain only `verified_fallback` reviews
+  // (`authenticity_score: 0.55 < 0.7`), while row #1,150 (PostgREST page 2) is an older
+  // `high_trust_verified` review (`authenticity_score: 0.93 >= 0.7`).
+  const dbRowsCase2: MockDbReviewRow[] = [];
+  for (let i = 0; i < 1_150; i += 1) {
+    dbRowsCase2.push({
+      id: `rev-fallback-${i + 1}`,
+      cluster_id: 'mp-tier-upgrade',
+      product_id: 'prod-listing-2',
+      item_id: null,
+      rating_star: 4,
+      rating_exact: null,
+      comment:
+        'Máy dùng ổn định cho công việc văn phòng, pin đủ một ngày làm việc cơ bản.',
+      variation: '128GB',
+      created_at: new Date(baseNewestMs - i * 60_000).toISOString(),
+      edited_at: null,
+      origin: 'crawl',
+      reviewer_type: 'user',
+      upvotes: 2,
+      downvotes: 0,
+      report_count: 0,
+      helpfulness_weight: 1.49,
+      verdict: null,
+      review_flags: {
+        verdict: 'authentic',
+        fake_probability: 0.45,
+        flag_category: 'authentic',
+        include_in_rating: true,
+        signals: { verified_purchase: true, authenticity_score: 0.55 },
+      },
+      review_points: [],
+    });
+  }
+  dbRowsCase2.push({
+    id: 'rev-page2-high-trust',
+    cluster_id: 'mp-tier-upgrade',
+    product_id: 'prod-listing-2',
+    item_id: null,
+    rating_star: 5,
+    rating_exact: 4.7,
+    comment:
+      'Đánh giá chi tiết sau 4 tháng: loa kép âm lượng lớn không rè, màn hình 120Hz mượt mà và sạc nhanh 45W đầy 70% trong đúng 30 phút.',
+    variation: '256GB',
+    created_at: new Date(baseNewestMs - 180 * 86_400_000).toISOString(),
+    edited_at: null,
+    origin: 'crawl',
+    reviewer_type: 'user',
+    upvotes: 0,
+    downvotes: 0,
+    report_count: 0,
+    helpfulness_weight: 1.0,
+    verdict: null,
+    review_flags: {
+      verdict: 'authentic',
+      fake_probability: 0.06,
+      flag_category: 'authentic',
+      include_in_rating: true,
+      signals: { verified_purchase: true, authenticity_score: 0.93 },
+    },
+    review_points: [],
+  });
+
+  const mockCase2 = createReviewHighlightsMockClient(dbRowsCase2);
+  const case2Snapshot = await queryMasterProductReviewHighlights(
+    'mp-tier-upgrade',
+    null,
+    mockCase2.client
+  );
+  assert.ok(
+    mockCase2.getRangeCalls() >= 3,
+    'Expected multi-page PostgREST scan across >1,000 eligible review rows'
+  );
+  assert.equal(
+    case2Snapshot.selectionTier,
+    'high_trust_verified',
+    'Must upgrade from verified_fallback to high_trust_verified using older page-2 high-trust review'
+  );
+  assert.equal(case2Snapshot.eligibleVerifiedCount, 1_151);
+  assert.equal(case2Snapshot.highTrustVerifiedCount, 1);
+  assert.equal(case2Snapshot.highlights[0]?.id, 'rev-page2-high-trust');
+
+  // Case 3: Dedicated public per-tool rate limit for `get_item_review_highlights` (bypassed for internal token).
+  const tightReviewsLimiter = new BoundedSlidingWindowRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 2,
+    maxBuckets: 10,
+  });
+  const reviewLimitOpts: HandleMcpRequestOptions = {
+    ...makeOpts({
+      nowIso: () => FIXED_NOW_ISO,
+      getCachedMasterProductBySlug: async (slug) =>
+        slug === 'paged-flagship-phone-256gb' ? pagedProduct : null,
+      getCachedMasterProductReviews: async () => [],
+      getMasterProductReviewHighlights: async () => case2Snapshot,
+      getCachedMasterProductReviewSummary: async () => makeReviewSummary(),
+    }),
+    reviewHighlightsRateLimiter: tightReviewsLimiter,
+    internalToken: 'internal-secret-token-for-test-002',
+  };
+  const makeHighlightsCall = (extraHeaders?: Record<string, string>) =>
+    new NextRequest('https://rate.vn/api/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json',
+        'x-forwarded-for': '203.0.113.88',
+        ...extraHeaders,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'irh-rl',
+        method: 'tools/call',
+        params: {
+          name: 'get_item_review_highlights',
+          arguments: { slug: 'paged-flagship-phone-256gb', limit: 3 },
+        },
+      }),
+    });
+  assert.equal(
+    (await handleMcpHttpPost(makeHighlightsCall(), reviewLimitOpts)).status,
+    200
+  );
+  assert.equal(
+    (await handleMcpHttpPost(makeHighlightsCall(), reviewLimitOpts)).status,
+    200
+  );
+  assert.equal(
+    (await handleMcpHttpPost(makeHighlightsCall(), reviewLimitOpts)).status,
+    429
+  );
+  assert.equal(
+    (
+      await handleMcpHttpPost(
+        makeHighlightsCall({
+          authorization: 'Bearer internal-secret-token-for-test-002',
+        }),
+        reviewLimitOpts
+      )
+    ).status,
+    200
+  );
+}
+
+async function main(): Promise<void> {
+  await testPriceHistoryWindowMathAndSignals();
+  await testGetPriceHistorySummaryEndToEnd();
+  await testGetItemReviewHighlightsEndToEnd();
+  testRegistryAndDiscoveryParity();
+  await testPaginatedPriceHistoryWindowAndCompareTokenFallback();
+  await testPaginatedReviewHighlightsBeyondFirstPage();
+  console.log('✅ MCP insights unit tests passed');
+}
+
+void main().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});

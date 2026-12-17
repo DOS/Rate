@@ -5,6 +5,7 @@ import FooterDynamic from './footer/FooterDynamic';
 import BackToTop from './back-to-top';
 import CompareTraySkipLink from '@/components/compare/CompareTraySkipLink';
 import LazyAssistantHost from '@/components/assistant/LazyAssistantHost';
+import CommandPaletteHost from '@/components/command/CommandPaletteHost';
 import {
   HAS_CONTROL_CHAR_RE,
   HAS_LONE_SURROGATE_RE,
@@ -192,6 +193,7 @@ export default async function PageShell({
         />
         <BackToTop />
       </div>
+      <CommandPaletteHost />
       <LazyAssistantHost />
     </>
   );
