@@ -1414,7 +1414,17 @@
     "intentViewProductBtn": "View details →",
     "intentOpenOfferBtn": "View offer ↗",
     "intentPinPriceAlertBtn": "Pin to price alert (-5%)",
-    "intentPinnedPriceAlertBtn": "Pinned to watchlist"
+    "intentPinnedPriceAlertBtn": "Pinned to watchlist",
+    "intentCheckAllBtn": "Check all",
+    "intentCheckingAllBtn": "Checking...",
+    "intentAlertsOnBtn": "Alerts on",
+    "intentAlertsOffBtn": "Alerts paused",
+    "intentAlertsToggleAria": "Toggle automatic new-deal checks for saved intent: {query}",
+    "intentNewMatchesBadge": "{count, plural, one {+# new match} other {+# new matches}}",
+    "intentPriceDropsBadge": "{count, plural, one {# new price drop} other {# new price drops}}",
+    "intentNoNewDealsBadge": "No new changes",
+    "intentCardNewMatchBadge": "New match",
+    "intentCardPriceDropBadge": "Dropped {amount}"
   },
   "deals": {
     "metaTitle": "Best-value deals, checked across 22 stores | Rate.vn",

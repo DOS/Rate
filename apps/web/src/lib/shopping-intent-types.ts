@@ -95,6 +95,38 @@ export interface ShoppingIntentMatchPayload {
   readonly freshness: string;
 }
 
+export interface ShoppingIntentCheckRequestItem {
+  readonly id?: string;
+  readonly criteria: ShoppingIntentCriteria;
+}
+
+export interface ShoppingIntentCheckResultItem {
+  readonly id: string;
+  readonly criteria: ShoppingIntentCriteria;
+  readonly summaryChips: ShoppingIntentSummaryChip[];
+  readonly totalCandidatesScanned: number;
+  readonly count: number;
+  readonly matches: ShoppingIntentMatchItem[];
+  readonly dealSignature: string;
+  readonly freshness: string;
+}
+
+export interface ShoppingIntentCheckPayload {
+  readonly locale: 'vi' | 'en' | 'cs';
+  readonly count: number;
+  readonly checkedAt: string;
+  readonly results: ShoppingIntentCheckResultItem[];
+  readonly freshness: string;
+}
+
+export interface ShoppingIntentDiffSummary {
+  readonly newMatchesCount: number;
+  readonly newPriceDropsCount: number;
+  readonly newMatchProductIds: string[];
+  readonly priceDropsByProductId: Record<string, number>;
+  readonly nextPricesByProductId: Record<string, number>;
+}
+
 export interface SavedShoppingIntent {
   readonly id: string;
   readonly query: string;
@@ -102,4 +134,7 @@ export interface SavedShoppingIntent {
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly syncState?: 'local_only' | 'synced';
+  readonly alertsEnabled?: boolean;
+  readonly lastCheckedAt?: string | null;
+  readonly lastSeenPricesByProductId?: Readonly<Record<string, number>>;
 }

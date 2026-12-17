@@ -49,6 +49,8 @@ import {
 } from '@/lib/rating-display';
 import type {
   ShoppingIntentBestOffer,
+  ShoppingIntentCheckPayload,
+  ShoppingIntentCheckResultItem,
   ShoppingIntentCriteria,
   ShoppingIntentDealVerdict,
   ShoppingIntentMatchItem,
@@ -76,9 +78,15 @@ export const MAX_SHOPPING_INTENT_BRANDS = 5;
 export const MAX_SHOPPING_INTENT_KEYWORDS = 8;
 export const DEFAULT_SHOPPING_INTENT_MATCH_LIMIT = 8;
 export const MAX_SHOPPING_INTENT_MATCH_LIMIT = 20;
+export const MAX_SHOPPING_INTENT_CHECK_BATCH = 5;
+export const DEFAULT_SHOPPING_INTENT_CHECK_LIMIT = 6;
+export const MAX_SHOPPING_INTENT_CHECK_LIMIT = 8;
+export const INTENT_CHECK_BATCH_CONCURRENCY = 2;
 export const INTENT_MATCH_CLIENT_LIMIT_PER_MIN = 20;
 export const INTENT_MATCH_DEPLOYMENT_LIMIT_PER_MIN = 240;
 export const INTENT_MATCH_DEGRADED_INSTANCE_LIMIT_PER_MIN = 60;
+
+const SAFE_INTENT_CHECK_ID_RE = /^[a-zA-Z0-9._:-]{1,64}$/;
 
 const MAX_RAM_GB = 2048;
 const MAX_STORAGE_GB = 65536;
@@ -2130,6 +2138,108 @@ export function validateIntentMatchRequest(rawBody: unknown): {
   return { criteria, locale, limit };
 }
 
+export interface ValidatedIntentCheckItem {
+  readonly id: string;
+  readonly criteria: ShoppingIntentCriteria;
+}
+
+export function validateIntentCheckRequest(rawBody: unknown): {
+  readonly intents: ValidatedIntentCheckItem[];
+  readonly locale: SupportedRateLocale;
+  readonly limit: number;
+} {
+  if (!isPlainRecord(rawBody)) {
+    throw new PublicApiError('Request body must be a JSON object');
+  }
+  const locale = parseStrictSupportedLocale(ownProp(rawBody, 'locale'), true);
+  const rawLimit = ownProp(rawBody, 'limit');
+  let limit = DEFAULT_SHOPPING_INTENT_CHECK_LIMIT;
+  if (rawLimit !== undefined && rawLimit !== null) {
+    const parsedLimit = parseStrictOptionalBoundedInt(
+      rawLimit,
+      'limit',
+      1,
+      MAX_SHOPPING_INTENT_CHECK_LIMIT
+    );
+    if (parsedLimit !== null) {
+      limit = parsedLimit;
+    }
+  }
+
+  const rawIntents = ownProp(rawBody, 'intents');
+  if (!safeIsArray(rawIntents)) {
+    throw new PublicApiError('Field "intents" must be an array');
+  }
+  let rawLen = 0;
+  try {
+    rawLen = rawIntents.length;
+  } catch {
+    throw new PublicApiError('Field "intents" must be an array');
+  }
+  if (!Number.isSafeInteger(rawLen) || rawLen < 1) {
+    throw new PublicApiError(
+      `Field "intents" must contain between 1 and ${MAX_SHOPPING_INTENT_CHECK_BATCH} items`
+    );
+  }
+  if (rawLen > MAX_SHOPPING_INTENT_CHECK_BATCH) {
+    throw new PublicApiError(
+      `Field "intents" exceeds maximum batch size of ${MAX_SHOPPING_INTENT_CHECK_BATCH}`
+    );
+  }
+
+  const intents: ValidatedIntentCheckItem[] = [];
+  const seenIds = new Set<string>();
+
+  for (let idx = 0; idx < rawLen; idx += 1) {
+    let entry: unknown;
+    try {
+      if (!Object.hasOwn(rawIntents, idx)) {
+        throw new PublicApiError(
+          'Each item in "intents" must be a JSON object'
+        );
+      }
+      entry = rawIntents[idx];
+    } catch (err) {
+      if (err instanceof PublicApiError) throw err;
+      throw new PublicApiError('Each item in "intents" must be a JSON object');
+    }
+    if (!isPlainRecord(entry)) {
+      throw new PublicApiError('Each item in "intents" must be a JSON object');
+    }
+
+    const rawId = ownProp(entry, 'id');
+    let id: string;
+    if (rawId === undefined || rawId === null || rawId === '') {
+      id = `intent-${idx + 1}`;
+    } else {
+      if (typeof rawId !== 'string') {
+        throw new PublicApiError('Field "intents[].id" must be a string');
+      }
+      const cleanedId = cleanText(rawId);
+      if (!SAFE_INTENT_CHECK_ID_RE.test(cleanedId) || isUnsafeKey(cleanedId)) {
+        throw new PublicApiError(
+          'Field "intents[].id" must be 1 to 64 safe ASCII identifier characters'
+        );
+      }
+      id = cleanedId;
+    }
+
+    if (seenIds.has(id)) {
+      throw new PublicApiError('Field "intents" contains duplicate intent id');
+    }
+    seenIds.add(id);
+
+    const nestedCriteria = ownProp(entry, 'criteria');
+    const criteriaSource =
+      nestedCriteria !== undefined ? nestedCriteria : entry;
+    const criteria = validateShoppingIntentCriteria(criteriaSource);
+
+    appendItem(intents, { id, criteria });
+  }
+
+  return { intents, locale, limit };
+}
+
 export interface ShoppingIntentMatchDeps {
   readonly nowMs?: number;
   readonly getMasterProducts?: (
@@ -2937,6 +3047,11 @@ export interface IntentQuotaCacheStore {
     key: string,
     options?: { readonly ttl?: number; readonly name?: string }
   ): Promise<number>;
+  incrementBy?(
+    key: string,
+    delta: number,
+    options?: { readonly ttl?: number; readonly name?: string }
+  ): Promise<number>;
 }
 
 export interface IntentMatchQuotaCheckResult extends RateLimitCheckResult {
@@ -3021,31 +3136,116 @@ function resolveVercelIntentQuotaStore(): IntentQuotaCacheStore | null {
   }
 }
 
+function extractStoredQuotaCount(existing: unknown): number | null {
+  if (
+    typeof existing === 'number' &&
+    Number.isSafeInteger(existing) &&
+    existing >= 0
+  ) {
+    return existing;
+  }
+  if (isPlainRecord(existing)) {
+    const rawCount = ownProp(existing, 'count');
+    if (
+      typeof rawCount === 'number' &&
+      Number.isSafeInteger(rawCount) &&
+      rawCount >= 0
+    ) {
+      return rawCount;
+    }
+  }
+  return null;
+}
+
+async function peekSharedQuotaCountSafe(
+  store: IntentQuotaCacheStore,
+  key: string
+): Promise<number | null> {
+  if (typeof store.get !== 'function') return null;
+  try {
+    return extractStoredQuotaCount(await store.get(key));
+  } catch {
+    return null;
+  }
+}
+
 async function incrementSharedWindowCounter(
   store: IntentQuotaCacheStore,
   key: string,
-  ttlSeconds: number
+  ttlSeconds: number,
+  cost = 1,
+  maxLimit = Number.MAX_SAFE_INTEGER
 ): Promise<number | null> {
+  const safeCost =
+    typeof cost === 'number' &&
+    Number.isInteger(cost) &&
+    cost >= 1 &&
+    cost <= MAX_SHOPPING_INTENT_CHECK_BATCH
+      ? cost
+      : 1;
+  const safeMaxLimit =
+    typeof maxLimit === 'number' &&
+    Number.isSafeInteger(maxLimit) &&
+    maxLimit >= 1
+      ? maxLimit
+      : Number.MAX_SAFE_INTEGER;
+
   try {
-    if (typeof store.increment === 'function') {
-      const next = await store.increment(key, {
-        ttl: ttlSeconds,
-        name: 'shopping-intent-match-quota',
-      });
-      return typeof next === 'number' && Number.isSafeInteger(next) && next >= 1
-        ? next
-        : null;
-    }
     return await withPerKeyQuotaLock(key, async () => {
+      if (typeof store.incrementBy === 'function') {
+        const peeked = await peekSharedQuotaCountSafe(store, key);
+        if (peeked !== null && peeked + safeCost > safeMaxLimit) {
+          return peeked + safeCost;
+        }
+        const next = await store.incrementBy(key, safeCost, {
+          ttl: ttlSeconds,
+          name: 'shopping-intent-match-quota',
+        });
+        if (
+          typeof next !== 'number' ||
+          !Number.isSafeInteger(next) ||
+          next < safeCost
+        ) {
+          return null;
+        }
+        return next;
+      }
+
+      if (typeof store.increment === 'function') {
+        if (safeCost > 1) {
+          const peeked = await peekSharedQuotaCountSafe(store, key);
+          if (peeked !== null && peeked + safeCost > safeMaxLimit) {
+            return peeked + safeCost;
+          }
+        }
+        let latest: number | null = null;
+        for (let step = 0; step < safeCost; step += 1) {
+          const next = await store.increment(key, {
+            ttl: ttlSeconds,
+            name: 'shopping-intent-match-quota',
+          });
+          if (
+            typeof next !== 'number' ||
+            !Number.isSafeInteger(next) ||
+            next < 1
+          ) {
+            return null;
+          }
+          const projectedFinal = next + (safeCost - 1 - step);
+          if (projectedFinal > safeMaxLimit) {
+            return projectedFinal;
+          }
+          latest = next;
+        }
+        return latest;
+      }
+
       const existing = await store.get(key);
-      const prevCount =
-        isPlainRecord(existing) &&
-        typeof ownProp(existing, 'count') === 'number' &&
-        Number.isSafeInteger(ownProp(existing, 'count')) &&
-        (ownProp(existing, 'count') as number) >= 0
-          ? (ownProp(existing, 'count') as number)
-          : 0;
-      const nextCount = prevCount + 1;
+      const prevCount = extractStoredQuotaCount(existing) ?? 0;
+      const nextCount = prevCount + safeCost;
+      if (nextCount > safeMaxLimit) {
+        return nextCount;
+      }
       await store.set(
         key,
         { count: nextCount },
@@ -3061,9 +3261,11 @@ async function incrementSharedWindowCounter(
 /**
  * Enforces a per-client quota (`20/min`) and a deployment budget (`240/min` when
  * a shared quota store is attached, or `60/min` degraded single-instance budget
- * when unconfigured locally) before `matchShoppingIntent` runs:
+ * when unconfigured locally) before `matchShoppingIntent` or `checkShoppingIntents` runs:
  * - Uses atomic `store.increment` when provided, or per-key isolate-serialized
  *   Vercel Runtime Cache (`@vercel/functions` `getCache`) `get`+`set` counters.
+ * - Charges `options.cost` quota units (`1..5`, default `1`) so batch intent
+ *   checks account for every evaluated intent against the shared quota.
  * - Fails closed (`allowed: false, quotaStoreUnavailable: true`) whenever a
  *   configured shared quota store fails so multi-worker bursts never bypass the
  *   shared quota by falling back to `240/min` per worker.
@@ -3072,6 +3274,7 @@ export async function checkIntentMatchDeploymentQuota(
   clientKey: string,
   options?: {
     readonly nowMs?: number;
+    readonly cost?: number;
     readonly sharedStore?: IntentQuotaCacheStore | null;
     readonly clientLimiter?: BoundedSlidingWindowRateLimiter;
     readonly deploymentLimiter?: BoundedSlidingWindowRateLimiter;
@@ -3081,6 +3284,13 @@ export async function checkIntentMatchDeploymentQuota(
     typeof options?.nowMs === 'number' && Number.isFinite(options.nowMs)
       ? options.nowMs
       : Date.now();
+  const safeCost =
+    typeof options?.cost === 'number' &&
+    Number.isInteger(options.cost) &&
+    options.cost >= 1 &&
+    options.cost <= MAX_SHOPPING_INTENT_CHECK_BATCH
+      ? options.cost
+      : 1;
   const windowMs = 60_000;
   const windowSlot = Math.floor(nowMs / windowMs);
   const resetAtMs = (windowSlot + 1) * windowMs;
@@ -3104,12 +3314,16 @@ export async function checkIntentMatchDeploymentQuota(
       ? localIntentMatchDeploymentLimiter
       : localIntentMatchDegradedDeploymentLimiter);
 
-  const localClient = clientLimiter.check(clientKey, nowMs);
+  const localClient = clientLimiter.check(clientKey, nowMs, safeCost);
   if (!localClient.allowed) {
     return localClient;
   }
 
-  const localDeployment = deploymentLimiter.check('__deployment__', nowMs);
+  const localDeployment = deploymentLimiter.check(
+    '__deployment__',
+    nowMs,
+    safeCost
+  );
   if (!localDeployment.allowed) {
     return {
       allowed: false,
@@ -3142,20 +3356,14 @@ export async function checkIntentMatchDeploymentQuota(
     .slice(0, 24);
   const ttlSeconds = Math.max(5, retryAfterSec + 5);
 
-  const [sharedClientCount, sharedGlobalCount] = await Promise.all([
-    incrementSharedWindowCounter(
-      sharedStore,
-      `client:${windowSlot}:${clientHash}`,
-      ttlSeconds
-    ),
-    incrementSharedWindowCounter(
-      sharedStore,
-      `global:${windowSlot}`,
-      ttlSeconds
-    ),
-  ]);
-
-  if (sharedClientCount === null || sharedGlobalCount === null) {
+  const sharedClientCount = await incrementSharedWindowCounter(
+    sharedStore,
+    `client:${windowSlot}:${clientHash}`,
+    ttlSeconds,
+    safeCost,
+    INTENT_MATCH_CLIENT_LIMIT_PER_MIN
+  );
+  if (sharedClientCount === null) {
     return {
       allowed: false,
       limit: INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
@@ -3164,7 +3372,6 @@ export async function checkIntentMatchDeploymentQuota(
       quotaStoreUnavailable: true,
     };
   }
-
   if (sharedClientCount > INTENT_MATCH_CLIENT_LIMIT_PER_MIN) {
     return {
       allowed: false,
@@ -3174,6 +3381,22 @@ export async function checkIntentMatchDeploymentQuota(
     };
   }
 
+  const sharedGlobalCount = await incrementSharedWindowCounter(
+    sharedStore,
+    `global:${windowSlot}`,
+    ttlSeconds,
+    safeCost,
+    INTENT_MATCH_DEPLOYMENT_LIMIT_PER_MIN
+  );
+  if (sharedGlobalCount === null) {
+    return {
+      allowed: false,
+      limit: INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
+      remaining: 0,
+      resetSeconds: retryAfterSec,
+      quotaStoreUnavailable: true,
+    };
+  }
   if (sharedGlobalCount > INTENT_MATCH_DEPLOYMENT_LIMIT_PER_MIN) {
     return {
       allowed: false,
@@ -3833,6 +4056,234 @@ export async function matchShoppingIntent(
     totalCandidatesScanned,
     count: topMatches.length,
     matches: topMatches,
+    freshness,
+  };
+}
+
+/**
+ * Computes a deterministic `v1:<24-hex>` deal signature across the matched
+ * product set, incorporating each product ID, verified in-stock price, and
+ * Deal Radar verdict so new matches or price drops change the signature.
+ */
+export function buildShoppingIntentDealSignature(
+  matches: readonly ShoppingIntentMatchItem[]
+): string {
+  const safeMatches = denseOwnElements<ShoppingIntentMatchItem>(
+    matches,
+    MAX_SHOPPING_INTENT_MATCH_LIMIT
+  );
+  const tuples: string[] = [];
+  for (let i = 0; i < safeMatches.length; i += 1) {
+    const item = safeMatches[i];
+    if (!isPlainRecord(item)) continue;
+    const rawId = cleanText(ownProp(item, 'masterProductId'));
+    const rawPrice = ownProp(item, 'lowestVerifiedPriceVnd');
+    const rawVerdict = cleanText(ownProp(item, 'dealVerdict')) || 'none';
+    if (
+      !rawId ||
+      isUnsafeKey(rawId) ||
+      typeof rawPrice !== 'number' ||
+      !Number.isFinite(rawPrice) ||
+      rawPrice <= 0
+    ) {
+      continue;
+    }
+    appendItem(tuples, `${rawId}:${Math.round(rawPrice)}:${rawVerdict}`);
+  }
+  tuples.sort();
+  const digest = createHash('sha256')
+    .update(tuples.join('|'))
+    .digest('hex')
+    .slice(0, 24);
+  return `v1:${digest}`;
+}
+
+function createBatchMemoizedMatchDeps(
+  deps?: ShoppingIntentMatchDeps
+): ShoppingIntentMatchDeps {
+  const baseMasterProducts =
+    typeof deps?.getMasterProducts === 'function'
+      ? deps.getMasterProducts
+      : getCachedMasterProducts;
+  const baseCategorySlugById =
+    typeof deps?.getCategorySlugById === 'function'
+      ? deps.getCategorySlugById
+      : getCachedCategorySlugById;
+  const baseItemLinks =
+    typeof deps?.getItemLinksForMasters === 'function'
+      ? deps.getItemLinksForMasters
+      : getCachedItemLinksForMasters;
+  const customOffersBatch =
+    typeof deps?.getMasterProductOffersBatch === 'function'
+      ? deps.getMasterProductOffersBatch
+      : null;
+
+  const masterProductsByFilterKey = new Map<string, Promise<MasterProduct[]>>();
+  let categoryMapPromise: Promise<ReadonlyMap<string, string>> | null = null;
+  const resolvedItemLinksByMasterId = new Map<string, MasterItemLink | null>();
+  const resolvedOffersByMasterId = new Map<string, MerchantOffer[]>();
+
+  return {
+    nowMs: deps?.nowMs,
+    getCategorySlugById: () => {
+      if (!categoryMapPromise) {
+        categoryMapPromise = baseCategorySlugById().catch((err) => {
+          categoryMapPromise = null;
+          throw err;
+        });
+      }
+      return categoryMapPromise;
+    },
+    getMasterProducts: (params?: MasterProductFilterParams) => {
+      const filterKey = JSON.stringify([
+        params?.categorySlug ?? 'all',
+        params?.minPrice ?? null,
+        params?.sort ?? null,
+        params?.limit ?? null,
+        params?.search ?? null,
+      ]);
+      const cached = masterProductsByFilterKey.get(filterKey);
+      if (cached) return cached;
+      const promise = baseMasterProducts(params).catch((err) => {
+        masterProductsByFilterKey.delete(filterKey);
+        throw err;
+      });
+      masterProductsByFilterKey.set(filterKey, promise);
+      return promise;
+    },
+    getItemLinksForMasters: async (masterIds: readonly string[]) => {
+      const missingIds = masterIds.filter(
+        (id) => !resolvedItemLinksByMasterId.has(id)
+      );
+      if (missingIds.length > 0) {
+        const fetched = await baseItemLinks(missingIds);
+        for (let i = 0; i < missingIds.length; i += 1) {
+          const id = missingIds[i]!;
+          resolvedItemLinksByMasterId.set(
+            id,
+            fetched instanceof Map ? (fetched.get(id) ?? null) : null
+          );
+        }
+      }
+      const out = new Map<string, MasterItemLink>();
+      for (let i = 0; i < masterIds.length; i += 1) {
+        const id = masterIds[i]!;
+        const link = resolvedItemLinksByMasterId.get(id);
+        if (link) {
+          out.set(id, link);
+        }
+      }
+      return out;
+    },
+    ...(customOffersBatch
+      ? {
+          getMasterProductOffersBatch: async (masterIds: readonly string[]) => {
+            const missingIds = masterIds.filter(
+              (id) => !resolvedOffersByMasterId.has(id)
+            );
+            if (missingIds.length > 0) {
+              const fetched = await customOffersBatch(missingIds);
+              for (let i = 0; i < missingIds.length; i += 1) {
+                const id = missingIds[i]!;
+                resolvedOffersByMasterId.set(
+                  id,
+                  fetched instanceof Map ? (fetched.get(id) ?? []) : []
+                );
+              }
+            }
+            const out = new Map<string, MerchantOffer[]>();
+            for (let i = 0; i < masterIds.length; i += 1) {
+              const id = masterIds[i]!;
+              out.set(id, resolvedOffersByMasterId.get(id) ?? []);
+            }
+            return out;
+          },
+        }
+      : {}),
+  };
+}
+
+/**
+ * Evaluates up to `MAX_SHOPPING_INTENT_CHECK_BATCH` (`5`) saved shopping intents
+ * in one bounded batch request at zero LLM token cost, reusing `matchShoppingIntent`
+ * with shared per-request memoized catalog reads and bounded concurrency (`2`).
+ */
+export async function checkShoppingIntents(
+  input: {
+    readonly intents: ReadonlyArray<{
+      readonly id?: string;
+      readonly criteria: ShoppingIntentCriteria;
+    }>;
+    readonly locale?: SupportedRateLocale;
+    readonly limit?: number;
+  },
+  deps?: ShoppingIntentMatchDeps
+): Promise<ShoppingIntentCheckPayload> {
+  const validated = validateIntentCheckRequest(input);
+  const memoizedDeps = createBatchMemoizedMatchDeps(deps);
+  const results = new Array<ShoppingIntentCheckResultItem>(
+    validated.intents.length
+  );
+
+  let cursor = 0;
+  const workerCount = Math.min(
+    INTENT_CHECK_BATCH_CONCURRENCY,
+    validated.intents.length
+  );
+
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      for (;;) {
+        const index = cursor;
+        cursor += 1;
+        if (index >= validated.intents.length) break;
+        const item = validated.intents[index]!;
+        const matched = await matchShoppingIntent(
+          {
+            criteria: item.criteria,
+            locale: validated.locale,
+            limit: validated.limit,
+          },
+          memoizedDeps
+        );
+        setOwnProperty(results, index, {
+          id: item.id,
+          criteria: matched.criteria,
+          summaryChips: matched.summaryChips,
+          totalCandidatesScanned: matched.totalCandidatesScanned,
+          count: matched.count,
+          matches: matched.matches,
+          dealSignature: buildShoppingIntentDealSignature(matched.matches),
+          freshness: matched.freshness,
+        });
+      }
+    })
+  );
+
+  const safeNowMs =
+    typeof deps?.nowMs === 'number' && Number.isFinite(deps.nowMs)
+      ? deps.nowMs
+      : Date.now();
+  const checkedAt = new Date(safeNowMs).toISOString();
+
+  const batchFreshnessIsos: string[] = [];
+  for (let i = 0; i < results.length; i += 1) {
+    const f = results[i]?.freshness;
+    if (typeof f === 'string' && f !== '' && f !== DATA_FRESHNESS_UNKNOWN) {
+      appendItem(batchFreshnessIsos, f);
+    }
+  }
+
+  const freshness =
+    batchFreshnessIsos.length > 0
+      ? resolveNewestFreshnessIso(batchFreshnessIsos)
+      : DATA_FRESHNESS_UNKNOWN;
+
+  return {
+    locale: validated.locale,
+    count: results.length,
+    checkedAt,
+    results,
     freshness,
   };
 }
