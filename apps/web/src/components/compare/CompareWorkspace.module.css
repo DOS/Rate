@@ -557,33 +557,33 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 34px;
-    height: 34px;
+    width: 40px;
+    height: 40px;
     flex-shrink: 0;
     border-radius: 8px;
     border: 1px solid var(--rate-border-subtle);
     background: var(--rate-bg-surface);
-    padding: 3px;
+    padding: 4px;
   }
 
   .floatingThumbImg {
     width: auto;
     height: auto;
-    max-width: 28px;
-    max-height: 28px;
+    max-width: 32px;
+    max-height: 32px;
     object-fit: contain;
   }
 
-  @media (min-width: 640px) {
+  @media (max-width: 639.98px) {
     .floatingThumb {
-      width: 40px;
-      height: 40px;
-      padding: 4px;
+      width: 34px;
+      height: 34px;
+      padding: 3px;
     }
 
     .floatingThumbImg {
-      max-width: 32px;
-      max-height: 32px;
+      max-width: 28px;
+      max-height: 28px;
     }
   }
 
