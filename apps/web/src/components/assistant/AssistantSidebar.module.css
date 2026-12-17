@@ -457,3 +457,16 @@
   line-height: 1.35;
   color: var(--rate-fg-secondary);
 }
+
+.disclaimerLink {
+  color: var(--rate-ink-primary);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  white-space: nowrap;
+}
+
+.disclaimerLink:focus-visible {
+  outline: 2px solid var(--rate-focus-ring);
+  outline-offset: 2px;
+}

@@ -66,6 +66,8 @@ export default async function PrivacyPolicyPage({
     { key: 's3', title: t('privacyS3Title'), desc: t('privacyS3Desc') },
     { key: 's4', title: t('privacyS4Title'), desc: t('privacyS4Desc') },
     { key: 's5', title: t('privacyS5Title'), desc: t('privacyS5Desc') },
+    { key: 's6', title: t('privacyS6Title'), desc: t('privacyS6Desc') },
+    { key: 's7', title: t('privacyS7Title'), desc: t('privacyS7Desc') },
   ] as const;
 
   return (

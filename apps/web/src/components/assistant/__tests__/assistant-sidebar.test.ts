@@ -866,11 +866,21 @@ function testSidebarSsrAndStaticGuards(): void {
       locale,
       React.createElement(AssistantSidebar, { onClose: () => {} })
     );
+    const assistantCopy = messagesForLocale(locale).rate.assistant as Record<
+      string,
+      string
+    >;
     assert.match(html, /data-testid="assistant-sidebar"/);
     assert.match(html, /data-testid="assistant-context-bar"/);
     assert.match(html, /data-testid="assistant-quick-prompts"/);
     assert.match(html, /data-testid="assistant-close-btn"/);
     assert.match(html, /data-testid="assistant-send-btn"/);
+    assert.match(html, /data-testid="assistant-privacy-link"/);
+    assert.match(html, /href="\/privacy-policy"/);
+    assert.ok(
+      html.includes(assistantCopy.privacy!),
+      `AssistantSidebar (${locale}) must render localized privacy link text`
+    );
     assert.doesNotMatch(html, /[\u2013\u2014]/);
   }
 
@@ -941,6 +951,7 @@ function testSidebarSsrAndStaticGuards(): void {
   assert.match(cssSrc, /z-index:\s*1000002/);
   // WCAG AA light/dark contrast tokens on muted footer copy and accent links.
   assert.match(cssSrc, /\.disclaimer\s*\{[^}]*var\(--rate-fg-secondary\)/);
+  assert.match(cssSrc, /\.disclaimerLink\s*\{[^}]*var\(--rate-ink-primary\)/);
   assert.match(cssSrc, /\.markdownLink\s*\{[^}]*var\(--rate-ink-primary\)/);
   assert.match(cssSrc, /\.stopBtn\s*\{[^}]*var\(--rate-ink-primary\)/);
   // Balanced composer textarea vertical padding & line-height inside 44px min-height (DOS/Rate#4113).

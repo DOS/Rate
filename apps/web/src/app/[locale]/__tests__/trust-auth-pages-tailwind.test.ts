@@ -606,6 +606,8 @@ async function main() {
       }
       assert.ok(privacyHtml.includes(msgs.privacyS1Title));
       assert.ok(privacyHtml.includes(msgs.privacyS5Title));
+      assert.ok(privacyHtml.includes(msgs.privacyS6Title));
+      assert.ok(privacyHtml.includes(msgs.privacyS7Title));
       assert.ok(privacyHtml.includes('data-slot="badge"'));
       assert.ok(privacyHtml.includes('data-slot="button"'));
       assert.ok(privacyHtml.includes('data-slot="card"'));
