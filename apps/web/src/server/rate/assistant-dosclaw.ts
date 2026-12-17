@@ -3788,15 +3788,15 @@ export async function handleAssistantSendMessage(
             )
           );
         }
-        const minutePeek = limiters.guestMinuteIp.peek?.(
+        const minuteCheck = limiters.guestMinuteIp.check(
           `ip:${caller.ipKey}`,
           nowMs
         );
-        if (minutePeek && !minutePeek.allowed) {
+        if (!minuteCheck.allowed) {
           return finishWithMetric(
             'rate_limited_minute',
             buildQuotaExceededResponse(
-              minutePeek,
+              minuteCheck,
               'Too many messages per minute. Sign in with DOS.Me for higher limits.'
             )
           );
@@ -3829,20 +3829,6 @@ export async function handleAssistantSendMessage(
               buildGuestGlobalQuotaExceededResponse(guestGlobalPeekRes)
             );
           }
-        }
-
-        const minuteCheck = limiters.guestMinuteIp.check(
-          `ip:${caller.ipKey}`,
-          nowMs
-        );
-        if (!minuteCheck.allowed) {
-          return finishWithMetric(
-            'rate_limited_minute',
-            buildQuotaExceededResponse(
-              minuteCheck,
-              'Too many messages per minute. Sign in with DOS.Me for higher limits.'
-            )
-          );
         }
 
         const guestDailyRes = await consumeDurableDailyBucket(
@@ -3975,15 +3961,15 @@ export async function handleAssistantSendMessage(
             )
           );
         }
-        const minutePeek = limiters.userMinute.peek?.(
+        const minuteCheck = limiters.userMinute.check(
           caller.externalUser,
           nowMs
         );
-        if (minutePeek && !minutePeek.allowed) {
+        if (!minuteCheck.allowed) {
           return finishWithMetric(
             'rate_limited_minute',
             buildQuotaExceededResponse(
-              minutePeek,
+              minuteCheck,
               'Too many messages per minute. Please wait a moment.'
             )
           );
@@ -4000,20 +3986,6 @@ export async function handleAssistantSendMessage(
           return finishWithMetric(
             'rate_limited_global_day',
             buildGlobalQuotaExceededResponse(userGlobalPeekRes)
-          );
-        }
-
-        const minuteCheck = limiters.userMinute.check(
-          caller.externalUser,
-          nowMs
-        );
-        if (!minuteCheck.allowed) {
-          return finishWithMetric(
-            'rate_limited_minute',
-            buildQuotaExceededResponse(
-              minuteCheck,
-              'Too many messages per minute. Please wait a moment.'
-            )
           );
         }
 

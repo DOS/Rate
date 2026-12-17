@@ -645,6 +645,14 @@ export async function executeShoppingIntentMultiBatchCheck(input: {
       }
     }
     if (liveChunk.length === 0) {
+      latestSavedIntents = [...currentList];
+      input.onChunkSuccess?.({
+        checked: checkedCount,
+        total: totalCount,
+        diffsById: {},
+        resultsById: {},
+        updatedSavedIntents: latestSavedIntents,
+      });
       continue;
     }
 
@@ -692,6 +700,17 @@ export async function executeShoppingIntentMultiBatchCheck(input: {
       }
       const snap = checkedSnapshotsById[item.id]!;
       if (item.lastCheckedAt === snap.checkedAt) {
+        return item;
+      }
+      const itemCheckedMs = item.lastCheckedAt
+        ? Date.parse(item.lastCheckedAt)
+        : Number.NEGATIVE_INFINITY;
+      const snapCheckedMs = Date.parse(snap.checkedAt);
+      if (
+        Number.isFinite(itemCheckedMs) &&
+        Number.isFinite(snapCheckedMs) &&
+        itemCheckedMs >= snapCheckedMs
+      ) {
         return item;
       }
       return {
@@ -1060,9 +1079,13 @@ export default function ShoppingIntentPanel({
 
   useEffect(() => {
     if (initialSavedIntents !== undefined) return;
-    setSavedIntents(getSavedShoppingIntents());
+    const loaded = getSavedShoppingIntents();
+    savedIntentsRef.current = loaded;
+    setSavedIntents(loaded);
     return subscribeShoppingIntents(() => {
-      setSavedIntents(getSavedShoppingIntents());
+      const updated = getSavedShoppingIntents();
+      savedIntentsRef.current = updated;
+      setSavedIntents(updated);
     });
   }, [initialSavedIntents]);
 

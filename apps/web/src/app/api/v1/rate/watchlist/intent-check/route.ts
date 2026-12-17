@@ -5,6 +5,7 @@ import {
   DATA_FRESHNESS_UNKNOWN,
 } from '@/server/rate/agent-telemetry';
 import {
+  BoundedSlidingWindowRateLimiter,
   PublicApiError,
   buildPublicPolicyRateLimitHeaders,
   buildRateLimitHeaders,
@@ -24,6 +25,13 @@ import {
 } from '@/server/rate/shopping-intent';
 
 export const MAX_INTENT_CHECK_BODY_BYTES = 32_768;
+export const INTENT_CHECK_INGRESS_LIMIT_PER_MIN = 60;
+
+const intentCheckIngressRateLimiter = new BoundedSlidingWindowRateLimiter({
+  windowMs: 60_000,
+  maxRequests: INTENT_CHECK_INGRESS_LIMIT_PER_MIN,
+  maxBuckets: 5_000,
+});
 
 const EXPOSED_INTENT_CHECK_HEADERS =
   'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, Retry-After, X-Rate-Data-Freshness';
@@ -183,6 +191,22 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const clientKey = extractClientRateLimitKey(safeRequestHeaders(request));
+    const ingressCheck = intentCheckIngressRateLimiter.check(clientKey);
+    if (!ingressCheck.allowed) {
+      return ensureFreshnessHeader(
+        rateLimitExceededResponse(
+          `Rate limit exceeded. Maximum ${INTENT_CHECK_INGRESS_LIMIT_PER_MIN} shopping intent check requests per minute.`,
+          {
+            ...baseNoStoreHeaders,
+            [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
+          },
+          60,
+          ingressCheck
+        )
+      );
+    }
+
     const unconsumedErrorHeaders: Record<string, string> = {
       ...baseNoStoreHeaders,
       ...buildPublicPolicyRateLimitHeaders(
@@ -214,7 +238,6 @@ export async function POST(request: NextRequest) {
 
     const validated = validateIntentCheckRequest(bodyRead.value);
 
-    const clientKey = extractClientRateLimitKey(safeRequestHeaders(request));
     rateLimitCheck = await checkIntentMatchDeploymentQuota(clientKey, {
       cost: validated.intents.length,
     });

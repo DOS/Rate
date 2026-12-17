@@ -29,6 +29,7 @@ import viMessages from '../../../../locales/vi.json';
 import { pickClientMessages } from '../../../lib/client-messages';
 import { proxy } from '../../../proxy';
 import {
+  INTENT_CHECK_INGRESS_LIMIT_PER_MIN,
   MAX_INTENT_CHECK_BODY_BYTES,
   OPTIONS as intentCheckOptions,
   POST as intentCheckPost,
@@ -801,6 +802,37 @@ describe('Shopping Intent Watch Phase 2 - batch check API, diff store, and watch
       postMalformedQuota.remaining,
       15,
       '25 malformed 400 requests on intent-check must consume 0 quota units'
+    );
+
+    // Pre-body per-IP ingress guard still caps abusive malformed floods (>60/min) with 429
+    const floodIp = '203.0.113.93';
+    for (let i = 0; i < INTENT_CHECK_INGRESS_LIMIT_PER_MIN; i += 1) {
+      const r = await intentCheckPost(
+        new NextRequest('https://rate.vn/api/v1/rate/watchlist/intent-check', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-forwarded-for': floodIp,
+          },
+          body: '{bad-json',
+        })
+      );
+      assert.equal(r.status, 400);
+    }
+    const floodBlockedRes = await intentCheckPost(
+      new NextRequest('https://rate.vn/api/v1/rate/watchlist/intent-check', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-forwarded-for': floodIp,
+        },
+        body: '{bad-json',
+      })
+    );
+    assert.equal(
+      floodBlockedRes.status,
+      429,
+      'Pre-body ingress limiter must block >60/min malformed floods'
     );
   });
 
@@ -1696,6 +1728,110 @@ describe('Shopping Intent Watch Phase 2 - batch check API, diff store, and watch
       );
       assert.equal(cancelOutcome.checkedCount, 5);
       assert.equal(Object.keys(cancelOutcome.diffsById).length, 5);
+
+      // Inter-chunk newer individual refresh is preserved when later chunks complete!
+      const chunk1TargetId = orderedAllSeven[0]!.id;
+      let chunkIdx = 0;
+      const newerRefreshOutcome = await executeShoppingIntentMultiBatchCheck({
+        intents: orderedAllSeven,
+        locale: 'en',
+        signal: new AbortController().signal,
+        fetchImpl: (async (url, init) => {
+          chunkIdx += 1;
+          if (chunkIdx === 2) {
+            recordShoppingIntentCheckSnapshots([
+              {
+                id: chunk1TargetId,
+                checkedAt: '2026-12-17T03:10:00.000Z',
+                matches: [
+                  makeMatchItem({
+                    masterProductId: `mp-${chunk1TargetId}`,
+                    slug: `slug-${chunk1TargetId}`,
+                    lowestVerifiedPriceVnd: 17_500_000,
+                  }),
+                ],
+              },
+            ]);
+          }
+          return multiBatchFetch(url, init);
+        }) as typeof fetch,
+      });
+      assert.equal(newerRefreshOutcome.ok, true);
+      const refreshedTarget: SavedShoppingIntent | undefined =
+        newerRefreshOutcome.updatedSavedIntents.find(
+          (savedItem: SavedShoppingIntent) => savedItem.id === chunk1TargetId
+        );
+      assert.equal(
+        refreshedTarget?.lastCheckedAt,
+        '2026-12-17T03:10:00.000Z',
+        'Later chunk reconciliation must preserve a newer inter-chunk refresh snapshot'
+      );
+      assert.equal(
+        refreshedTarget?.lastSeenPricesByProductId?.[`mp-${chunk1TargetId}`],
+        17_500_000
+      );
+
+      // Cancel mid-await on run #1 then immediately restart run #2: delayed run #1 completion never clobbers run #2!
+      let activeControllerRef: AbortController | null = new AbortController();
+      const run1Controller = activeControllerRef;
+      let releaseRun1Fetch: (() => void) | null = null;
+      const run1FetchBarrier = new Promise<void>((resolve) => {
+        releaseRun1Fetch = resolve;
+      });
+      const committedRuns: string[] = [];
+
+      const run1Promise = executeShoppingIntentMultiBatchCheck({
+        intents: orderedAllSeven,
+        locale: 'en',
+        signal: run1Controller.signal,
+        fetchImpl: (async (url, init) => {
+          await run1FetchBarrier;
+          return multiBatchFetch(url, init);
+        }) as typeof fetch,
+        onChunkSuccess: () => {
+          if (
+            activeControllerRef !== run1Controller ||
+            run1Controller.signal.aborted
+          ) {
+            return;
+          }
+          committedRuns.push('run1');
+        },
+      });
+
+      // User clicks Cancel on run #1 and immediately restarts Check all (run #2)
+      activeControllerRef = null;
+      run1Controller.abort();
+      const run2Controller = new AbortController();
+      activeControllerRef = run2Controller;
+
+      const run2Promise = executeShoppingIntentMultiBatchCheck({
+        intents: orderedAllSeven,
+        locale: 'en',
+        signal: run2Controller.signal,
+        fetchImpl: multiBatchFetch,
+        onChunkSuccess: (p) => {
+          if (
+            activeControllerRef !== run2Controller ||
+            run2Controller.signal.aborted
+          ) {
+            return;
+          }
+          committedRuns.push(`run2:${p.checked}/${p.total}`);
+        },
+      });
+
+      (releaseRun1Fetch as unknown as () => void)();
+      const [run1Result, run2Result] = await Promise.all([
+        run1Promise,
+        run2Promise,
+      ]);
+      assert.equal(run1Result.ok, false);
+      if (!run1Result.ok) {
+        assert.equal(run1Result.aborted, true);
+      }
+      assert.equal(run2Result.ok, true);
+      assert.deepEqual(committedRuns, ['run2:5/7', 'run2:7/7']);
     } finally {
       (globalThis as unknown as { window: typeof originalWindow }).window =
         originalWindow;
