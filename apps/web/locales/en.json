@@ -89,10 +89,10 @@
       "cmdGroupCatalog": "Products",
       "cmdGroupCategories": "Categories",
       "cmdGroupShortcuts": "Shortcuts & AI",
-      "cmdDealsLabel": "Real deal radar",
+      "cmdDealsLabel": "Verified price drops",
       "cmdIntentWatch": "Shopping intent & price watch",
       "cmdAskAi": "Ask Rate AI",
-      "cmdSearchInspectQuery": "Deep search \"{query}\" in Link Inspector",
+      "cmdSearchInspectQuery": "Deep search \"{query}\" in link check",
       "cmdSearching": "Searching...",
       "cmdEmpty": "No direct matches. Try another keyword or paste a product URL.",
       "cmdFooterHint": "↑↓ navigate · Enter open · Esc close"

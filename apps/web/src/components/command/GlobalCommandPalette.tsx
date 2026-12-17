@@ -16,6 +16,7 @@ import {
   type SpriteIconName,
 } from '@/components/elementary/IconSprite';
 import {
+  isAssistantShortcutEvent,
   isRateAssistantEnabled,
   openAssistant,
 } from '@/components/assistant/LazyAssistantHost';
@@ -122,6 +123,8 @@ export interface CommandPaletteCategoryEntry {
   readonly href: string;
 }
 
+export type CommandPaletteRatingSource = 'buyer' | 'expert';
+
 export interface CommandPaletteProductEntry {
   readonly slug: string;
   readonly name: string;
@@ -131,6 +134,7 @@ export interface CommandPaletteProductEntry {
   readonly priceLabel: string | null;
   readonly starsText: string | null;
   readonly stars5: number | null;
+  readonly ratingSource: CommandPaletteRatingSource | null;
 }
 
 export type CommandPaletteGroupKind =
@@ -340,7 +344,8 @@ export function filterCommandPaletteCategories(
 export function parseCommandPaletteProductsPayload(
   payload: unknown,
   locale: string,
-  limit = MAX_CATALOG_RESULTS
+  limit = MAX_CATALOG_RESULTS,
+  expertLabel?: string
 ): CommandPaletteProductEntry[] {
   if (!isPlainRecord(payload)) return [];
   const rawData = readSafeOwnProp(payload, 'data');
@@ -463,14 +468,25 @@ export function parseCommandPaletteProductsPayload(
       readSafeOwnProp(entry, 'expert_rating') ??
         readSafeOwnProp(entry, 'expert_score')
     );
-    const stars5 =
-      buyerStars5 > 0
-        ? buyerStars5
-        : expertStars5 !== null && expertStars5 > 0
-          ? expertStars5
-          : null;
-    const starsText =
+    const hasBuyerStars = buyerStars5 > 0;
+    const hasExpertStars = expertStars5 !== null && expertStars5 > 0;
+    const stars5 = hasBuyerStars
+      ? buyerStars5
+      : hasExpertStars
+        ? expertStars5
+        : null;
+    const ratingSource: CommandPaletteRatingSource | null = hasBuyerStars
+      ? 'buyer'
+      : hasExpertStars
+        ? 'expert'
+        : null;
+    const cleanExpertPrefix = sanitizeInlineText(expertLabel, 48, true);
+    const rawStarsText =
       stars5 !== null ? formatStarsText(stars5, locale, 1) : null;
+    const starsText =
+      rawStarsText !== null && ratingSource === 'expert' && cleanExpertPrefix
+        ? `${cleanExpertPrefix} ${rawStarsText}`
+        : rawStarsText;
 
     out.push({
       slug: rawSlug,
@@ -481,6 +497,7 @@ export function parseCommandPaletteProductsPayload(
       priceLabel,
       starsText,
       stars5,
+      ratingSource,
     });
   });
 
@@ -606,7 +623,7 @@ export function buildCommandPaletteOptions({
       title: copy.dealsLabel,
       href: '/deals',
       icon: 'graphUpArrow',
-      keywords: 'deals radar sale discount khuyen mai slevy',
+      keywords: 'deals sale discount khuyen mai slevy',
     },
     {
       id: 'shortcut-compare',
@@ -635,7 +652,7 @@ export function buildCommandPaletteOptions({
       title: copy.inspectLabel,
       href: '/inspect',
       icon: 'shieldCheck',
-      keywords: 'inspect link url audit check kiem tra link kontrola',
+      keywords: 'inspect link url check kiem tra link kontrola',
     },
   ];
 
@@ -711,6 +728,7 @@ export default function GlobalCommandPalette({
   onClose,
 }: GlobalCommandPaletteProps) {
   const tNav = useTranslations('rate.nav');
+  const tStar = useTranslations('starRating');
   const locale = useLocale();
   const router = useRouter();
   const baseId = useId();
@@ -726,9 +744,10 @@ export default function GlobalCommandPalette({
     sanitizeInlineText(initialQuery, 500, true)
   );
   const [activeIndex, setActiveIndex] = useState(0);
-  const [products, setProducts] = useState<
-    readonly CommandPaletteProductEntry[]
-  >([]);
+  const [catalogResults, setCatalogResults] = useState<{
+    readonly query: string;
+    readonly items: readonly CommandPaletteProductEntry[];
+  }>({ query: '', items: [] });
   const [isSearching, setIsSearching] = useState(false);
 
   const isFirstInitialQuerySyncRef = useRef(true);
@@ -741,21 +760,34 @@ export default function GlobalCommandPalette({
     setActiveIndex(0);
   }, [initialQuery]);
 
-  // Open native Top-Layer <dialog> on mount via showModal() and restore focus on unmount.
+  const onCloseRef = useRef(onClose);
   useEffect(() => {
-    returnFocusRef.current = consumeCommandPaletteReturnFocus();
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  // Open native Top-Layer <dialog> on mount via showModal() and restore focus on unmount.
+  // Only overwrite returnFocusRef when consumeCommandPaletteReturnFocus() returns a non-null
+  // element so React Strict Mode double-mount never clobbers the saved trigger element.
+  useEffect(() => {
+    const consumed = consumeCommandPaletteReturnFocus();
+    if (consumed) {
+      returnFocusRef.current = consumed;
+    }
     const dialog = dialogRef.current;
     if (dialog && !dialog.open && typeof dialog.showModal === 'function') {
-      try {
-        dialog.showModal();
-      } catch {
-        // Ignore non-connected dialog errors in synthetic test environments.
+      if (dialog.isConnected) {
+        try {
+          dialog.showModal();
+        } catch {
+          onCloseRef.current();
+          return;
+        }
       }
     }
     inputRef.current?.focus({ preventScroll: true });
 
     const handleNativeClose = () => {
-      onClose();
+      onCloseRef.current();
     };
     dialog?.addEventListener('close', handleNativeClose);
 
@@ -779,7 +811,7 @@ export default function GlobalCommandPalette({
         }
       }
     };
-  }, [onClose]);
+  }, []);
 
   const detectedUrl = useMemo(
     () => detectCommandPaletteRetailUrl(query),
@@ -812,10 +844,12 @@ export default function GlobalCommandPalette({
     [query]
   );
 
+  const expertBadgeLabel = tStar('expertLabel');
+
   // Abortable debounced live catalog query against /api/v1/rate/products
   useEffect(() => {
     if (trimmedQuery.length < MIN_CATALOG_QUERY_LEN || detectedUrl?.isPureUrl) {
-      setProducts([]);
+      setCatalogResults({ query: '', items: [] });
       setIsSearching(false);
       return;
     }
@@ -836,26 +870,33 @@ export default function GlobalCommandPalette({
           {
             method: 'GET',
             headers: { Accept: 'application/json' },
+            redirect: 'error',
             signal: controller.signal,
           }
         );
         if (!response.ok) {
           cancelUnreadResponseBody(response);
           if (!controller.signal.aborted) {
-            setProducts([]);
+            setCatalogResults({ query: trimmedQuery, items: [] });
             setIsSearching(false);
           }
           return;
         }
         const json: unknown = await response.json();
         if (controller.signal.aborted) return;
-        setProducts(
-          parseCommandPaletteProductsPayload(json, locale, MAX_CATALOG_RESULTS)
-        );
+        setCatalogResults({
+          query: trimmedQuery,
+          items: parseCommandPaletteProductsPayload(
+            json,
+            locale,
+            MAX_CATALOG_RESULTS,
+            expertBadgeLabel
+          ),
+        });
         setIsSearching(false);
       } catch {
         if (!controller.signal.aborted) {
-          setProducts([]);
+          setCatalogResults({ query: trimmedQuery, items: [] });
           setIsSearching(false);
         }
       }
@@ -865,16 +906,20 @@ export default function GlobalCommandPalette({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [trimmedQuery, detectedUrl?.isPureUrl, locale]);
+  }, [trimmedQuery, detectedUrl?.isPureUrl, locale, expertBadgeLabel]);
 
   const assistantEnabled = isRateAssistantEnabled();
+  const activeProducts = useMemo<readonly CommandPaletteProductEntry[]>(
+    () => (catalogResults.query === trimmedQuery ? catalogResults.items : []),
+    [catalogResults, trimmedQuery]
+  );
 
   const options = useMemo(
     () =>
       buildCommandPaletteOptions({
         query,
         detectedUrl,
-        products,
+        products: activeProducts,
         categories: filteredCategories,
         categoryLabelsBySlug,
         assistantEnabled,
@@ -894,7 +939,7 @@ export default function GlobalCommandPalette({
     [
       query,
       detectedUrl,
-      products,
+      activeProducts,
       filteredCategories,
       categoryLabelsBySlug,
       assistantEnabled,
@@ -945,6 +990,14 @@ export default function GlobalCommandPalette({
 
   const handleInputKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing) return;
+    if (assistantEnabled && isAssistantShortcutEvent(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+      skipFocusRestoreRef.current = true;
+      onClose();
+      openAssistant();
+      return;
+    }
     if (
       event.key === 'ArrowDown' ||
       event.key === 'ArrowUp' ||
@@ -1088,7 +1141,7 @@ export default function GlobalCommandPalette({
           data-testid="cmd-palette-listbox"
           className={styles.list}
         >
-          {isSearching && products.length === 0 ? (
+          {isSearching && activeProducts.length === 0 ? (
             <li role="presentation" className={styles.statusMsg}>
               {tNav('cmdSearching')}
             </li>
@@ -1097,7 +1150,7 @@ export default function GlobalCommandPalette({
           {!isSearching &&
           trimmedQuery.length >= MIN_CATALOG_QUERY_LEN &&
           !detectedUrl &&
-          products.length === 0 &&
+          activeProducts.length === 0 &&
           filteredCategories.length === 0 ? (
             <li role="presentation" className={styles.statusMsg}>
               {tNav('cmdEmpty')}

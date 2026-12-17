@@ -3,8 +3,6 @@
 import { Suspense, lazy, useEffect, useSyncExternalStore } from 'react';
 import { useTranslations } from 'next-intl';
 import {
-  HAS_CONTROL_CHAR_RE,
-  HAS_LONE_SURROGATE_RE,
   isPlainRecord,
   readSafeOwnProp,
   sanitizeInlineText,
@@ -50,9 +48,6 @@ function captureCurrentActiveElement(): void {
 
 export function sanitizeCommandPaletteInitialQuery(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  if (HAS_LONE_SURROGATE_RE.test(raw) || HAS_CONTROL_CHAR_RE.test(raw)) {
-    return sanitizeInlineText(raw, MAX_INITIAL_QUERY_LEN, true);
-  }
   return sanitizeInlineText(raw, MAX_INITIAL_QUERY_LEN, true);
 }
 
@@ -212,21 +207,15 @@ export function CommandPaletteTrigger({
     <button
       type="button"
       data-testid="cmd-palette-trigger"
-      aria-label={t('cmdTriggerAria')}
       onClick={handleClick}
       className={
         className ??
-        'inline-flex h-[36px] min-h-[36px] cursor-pointer items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-strong bg-surface px-[10px] py-[4px] text-[13px] font-semibold whitespace-nowrap text-fg-secondary transition-colors hover:border-[var(--rate-crimson-text)] hover:bg-[var(--rate-bg-elevated)] hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring'
+        'inline-flex h-[36px] min-h-[36px] cursor-pointer items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-border-strong bg-surface px-[10px] py-[4px] text-[13px] font-semibold whitespace-nowrap text-fg-primary transition-colors hover:border-[var(--rate-crimson-text)] hover:bg-[var(--rate-bg-elevated)] hover:text-crimson focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring'
       }
     >
       {searchGlyph}
-      <span className="min-[992px]:hidden min-[1280px]:inline">
-        {t('cmdTriggerBtn')}
-      </span>
-      <kbd
-        aria-hidden="true"
-        className="hidden rounded-[4px] border-[1px] border-solid border-border-subtle bg-[var(--rate-bg-elevated)] px-[5px] py-[1px] font-mono text-[11px] leading-[1.2] font-semibold text-fg-muted min-[992px]:inline-block"
-      >
+      <span>{t('cmdTriggerBtn')}</span>
+      <kbd className="inline-block rounded-[4px] border-[1px] border-solid border-border-strong bg-surface px-[5px] py-[1px] font-mono text-[11px] leading-[1.2] font-semibold text-fg-primary">
         ⌘K
       </kbd>
     </button>

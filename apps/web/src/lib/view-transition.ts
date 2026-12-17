@@ -20,6 +20,18 @@ const DISALLOWED_CSS_CUSTOM_IDENTS = new Set([
 export const PRODUCT_MEDIA_VT_SHARE_CLASS = 'rate-vt-morph';
 const PRODUCT_MEDIA_VT_PREFIX = 'rate-item-media-';
 
+function trimAsciiDashes(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) === 45) {
+    start += 1;
+  }
+  while (end > start && value.charCodeAt(end - 1) === 45) {
+    end -= 1;
+  }
+  return start === 0 && end === value.length ? value : value.slice(start, end);
+}
+
 /**
  * Normalizes an item/product slug into a safe CSS `<custom-ident>` for
  * `view-transition-name` and React `<ViewTransition name={...}>` (DOS/Rate#4213).
@@ -43,12 +55,10 @@ export function buildProductMediaViewTransitionName(
   if (!trimmed || UNSAFE_OBJECT_KEYS.has(trimmed)) {
     return undefined;
   }
-  const slugIdent = trimmed
-    .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/-{2,}/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, MAX_IDENT_SLUG_LENGTH)
-    .replace(/-+$/g, '');
+  const collapsed = trimAsciiDashes(
+    trimmed.replace(/[^a-z0-9-]+/g, '-').replace(/-{2,}/g, '-')
+  );
+  const slugIdent = trimAsciiDashes(collapsed.slice(0, MAX_IDENT_SLUG_LENGTH));
 
   if (
     !slugIdent ||

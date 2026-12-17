@@ -970,7 +970,7 @@ export function NavbarDarkDynamic({
               })()}
 
               <ul className="nav-menu nav-menu-social align-to-right mb-[0px]! flex! flex-wrap items-center gap-[8px] min-[992px]:flex-nowrap">
-                <li className="flex items-center">
+                <li className="flex items-center min-[992px]:hidden! min-[1200px]:flex!">
                   <CommandPaletteTrigger onActivated={() => setToggle(false)} />
                 </li>
                 <li className="flex items-center">

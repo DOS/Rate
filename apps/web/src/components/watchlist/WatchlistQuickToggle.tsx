@@ -182,9 +182,11 @@ export default function WatchlistQuickToggle({
       if (currentlyWatched) {
         let persistedHasSlug: boolean | null = null;
         try {
-          const next = removeWatchlistItem(safeSlug);
+          removeWatchlistItem(safeSlug);
+          const stored = getWatchlist();
           persistedHasSlug =
-            Array.isArray(next) && next.some((x) => x && x.slug === safeSlug);
+            Array.isArray(stored) &&
+            stored.some((x) => x && x.slug === safeSlug);
         } catch {
           persistedHasSlug = null;
         }
@@ -236,7 +238,7 @@ export default function WatchlistQuickToggle({
 
       let persistedHasSlug: boolean | null = null;
       try {
-        const next = upsertWatchlistItem({
+        upsertWatchlistItem({
           slug: safeSlug,
           name: safeName,
           brand: cleanQuickToggleText(readSafeOwnProp(item, 'brand'), 128),
@@ -251,8 +253,9 @@ export default function WatchlistQuickToggle({
           addedAt: new Date().toISOString(),
           ...(safeOrigin ? { expertScoreOrigin: safeOrigin } : {}),
         });
+        const stored = getWatchlist();
         persistedHasSlug =
-          Array.isArray(next) && next.some((x) => x && x.slug === safeSlug);
+          Array.isArray(stored) && stored.some((x) => x && x.slug === safeSlug);
       } catch {
         persistedHasSlug = null;
       }

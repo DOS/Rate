@@ -1904,7 +1904,7 @@ export default function JReviewsSection({
     void fetchStarSlice(nextFilter);
   }
 
-  function handleVote(
+  async function handleVote(
     reviewId: string,
     clickedVote: VoteChoice,
     reportReason?: ReviewReportReason
@@ -1914,7 +1914,7 @@ export default function JReviewsSection({
       inFlightVoteIdsRef.current.has(reviewId) ||
       getOwnRecordValue(pendingIds, reviewId)
     ) {
-      return Promise.resolve();
+      return;
     }
     inFlightVoteIdsRef.current.add(reviewId);
 
@@ -1989,7 +1989,9 @@ export default function JReviewsSection({
       setAuthNotice(notice);
     };
 
-    // Optimistic state update using React 19 useOptimistic + canonical JReviews weight formula
+    // Synchronous optimistic commit (< 16ms) paired with React 19 useOptimistic.
+    // Network settlement runs outside startVoteTransition so overlapping votes
+    // on distinct reviews never entangle their rollback lanes (#799, #4213).
     setSessionInteractedIds((prev) =>
       getOwnRecordValue(prev, reviewId) ? prev : { ...prev, [reviewId]: true }
     );
@@ -1998,91 +2000,85 @@ export default function JReviewsSection({
       applyOptimisticReviewVote(r, displayedPrevVote, nextAction)
     );
     setVoteFor(optimisticChoice);
-
-    return new Promise<void>((resolve) => {
-      startVoteTransition(async () => {
-        dispatchOptimisticUserVote({ reviewId, choice: optimisticChoice });
-        try {
-          const bearerToken = await getBrowserAccessToken();
-
-          const headers: Record<string, string> = {
-            'Content-Type': 'application/json',
-          };
-          if (bearerToken) {
-            headers.Authorization = `Bearer ${bearerToken}`;
-          }
-
-          const res = await fetch(`/api/reviews/${reviewId}/vote`, {
-            method: 'POST',
-            headers,
-            redirect: 'error',
-            body: JSON.stringify(
-              buildReviewVoteRequestBody(
-                nextAction,
-                nextAction === 'report' ? reportReason : undefined
-              )
-            ),
-          });
-          if (res.ok) {
-            const payload: unknown = await res.json().catch(() => null);
-            if (!isValidReviewVoteSuccessPayload(payload)) {
-              rollBack(t('voteFailedNotice'));
-            } else {
-              guestSimulatedVotesRef.current.delete(reviewId);
-              setAuthNotice(null);
-              updateReviewAcrossLists(reviewId, (r) => ({
-                ...r,
-                upvotes: payload.upvotes,
-                downvotes: payload.downvotes,
-                report_count: payload.reports,
-                helpfulness_weight: payload.helpfulnessWeight,
-              }));
-            }
-          } else if (res.status === 401) {
-            cancelUnreadResponseBody(res);
-            // Signed out: keep the vote as an in-memory browser simulation, but do
-            // not persist it into localStorage as an authenticated vote (#4176).
-            if (nextAction === 'clear') {
-              guestSimulatedVotesRef.current.delete(reviewId);
-            } else {
-              guestSimulatedVotesRef.current.add(reviewId);
-            }
-            try {
-              const scrubbed = scrubVoteFromPersistedMap(
-                window.localStorage.getItem(STORAGE_KEY),
-                reviewId,
-                null
-              );
-              window.localStorage.setItem(
-                STORAGE_KEY,
-                JSON.stringify(scrubbed)
-              );
-            } catch {
-              // Ignore storage errors
-            }
-            setAuthNotice(t('authVoteNotice'));
-          } else {
-            const payload = (await res.json().catch(() => null)) as {
-              code?: string;
-            } | null;
-            rollBack(
-              payload?.code === 'VOTER_NOT_ELIGIBLE'
-                ? t('voteNotEligibleNotice')
-                : payload?.code === 'RATE_LIMIT_EXCEEDED' || res.status === 429
-                  ? t('voteRateLimitNotice')
-                  : t('voteFailedNotice')
-            );
-          }
-        } catch (err) {
-          console.error('Failed to sync review vote:', err);
-          rollBack(t('voteFailedNotice'));
-        } finally {
-          inFlightVoteIdsRef.current.delete(reviewId);
-          setPendingIds((prev) => deleteOwnRecordKey(prev, reviewId));
-          resolve();
-        }
-      });
+    startVoteTransition(() => {
+      dispatchOptimisticUserVote({ reviewId, choice: optimisticChoice });
     });
+
+    try {
+      const bearerToken = await getBrowserAccessToken();
+
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      if (bearerToken) {
+        headers.Authorization = `Bearer ${bearerToken}`;
+      }
+
+      const res = await fetch(`/api/reviews/${reviewId}/vote`, {
+        method: 'POST',
+        headers,
+        redirect: 'error',
+        body: JSON.stringify(
+          buildReviewVoteRequestBody(
+            nextAction,
+            nextAction === 'report' ? reportReason : undefined
+          )
+        ),
+      });
+      if (res.ok) {
+        const payload: unknown = await res.json().catch(() => null);
+        if (!isValidReviewVoteSuccessPayload(payload)) {
+          rollBack(t('voteFailedNotice'));
+        } else {
+          guestSimulatedVotesRef.current.delete(reviewId);
+          setAuthNotice(null);
+          updateReviewAcrossLists(reviewId, (r) => ({
+            ...r,
+            upvotes: payload.upvotes,
+            downvotes: payload.downvotes,
+            report_count: payload.reports,
+            helpfulness_weight: payload.helpfulnessWeight,
+          }));
+        }
+      } else if (res.status === 401) {
+        cancelUnreadResponseBody(res);
+        // Signed out: keep the vote as an in-memory browser simulation, but do
+        // not persist it into localStorage as an authenticated vote (#4176).
+        if (nextAction === 'clear') {
+          guestSimulatedVotesRef.current.delete(reviewId);
+        } else {
+          guestSimulatedVotesRef.current.add(reviewId);
+        }
+        try {
+          const scrubbed = scrubVoteFromPersistedMap(
+            window.localStorage.getItem(STORAGE_KEY),
+            reviewId,
+            null
+          );
+          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(scrubbed));
+        } catch {
+          // Ignore storage errors
+        }
+        setAuthNotice(t('authVoteNotice'));
+      } else {
+        const payload = (await res.json().catch(() => null)) as {
+          code?: string;
+        } | null;
+        rollBack(
+          payload?.code === 'VOTER_NOT_ELIGIBLE'
+            ? t('voteNotEligibleNotice')
+            : payload?.code === 'RATE_LIMIT_EXCEEDED' || res.status === 429
+              ? t('voteRateLimitNotice')
+              : t('voteFailedNotice')
+        );
+      }
+    } catch (err) {
+      console.error('Failed to sync review vote:', err);
+      rollBack(t('voteFailedNotice'));
+    } finally {
+      inFlightVoteIdsRef.current.delete(reviewId);
+      setPendingIds((prev) => deleteOwnRecordKey(prev, reviewId));
+    }
   }
 
   async function handleLoadMoreReviews(advanceToPage?: number) {
@@ -4520,6 +4516,7 @@ export default function JReviewsSection({
                       type="button"
                       variant={myVote === 'up' ? 'success' : 'outline'}
                       size="sm"
+                      disabled={isPending}
                       aria-busy={isPending || undefined}
                       onClick={() => void handleVote(rev.id, 'up')}
                       aria-pressed={myVote === 'up'}
@@ -4535,6 +4532,7 @@ export default function JReviewsSection({
                       type="button"
                       variant={myVote === 'down' ? 'warning' : 'outline'}
                       size="sm"
+                      disabled={isPending}
                       aria-busy={isPending || undefined}
                       onClick={() => void handleVote(rev.id, 'down')}
                       aria-pressed={myVote === 'down'}
@@ -4557,6 +4555,7 @@ export default function JReviewsSection({
                         myVote === 'report' ? 'primary' : 'outline-primary'
                       }
                       size="sm"
+                      disabled={isPending}
                       aria-busy={isPending || undefined}
                       onClick={() => {
                         if (myVote === 'report') {

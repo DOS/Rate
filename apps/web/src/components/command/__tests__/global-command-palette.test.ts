@@ -240,6 +240,16 @@ describe('GlobalCommandPalette & Modern Web Wave B (DOS/Rate#4213)', () => {
       assert.match(standardHtml, /data-testid="cmd-palette-trigger"/);
       assert.doesNotMatch(
         standardHtml,
+        /aria-label=/,
+        `${locale}: standard trigger must compute accessible name directly from visible label + ⌘K to avoid axe label-content-name-mismatch`
+      );
+      assert.doesNotMatch(
+        standardHtml,
+        /text-fg-muted/,
+        `${locale}: trigger <kbd> must use high-contrast text-fg-primary instead of text-fg-muted`
+      );
+      assert.doesNotMatch(
+        standardHtml,
         /aria-haspopup=/,
         `${locale}: trigger must omit aria-haspopup to preserve navbar W3C APG disclosure guards`
       );
@@ -262,6 +272,7 @@ describe('GlobalCommandPalette & Modern Web Wave B (DOS/Rate#4213)', () => {
         React.createElement(CommandPaletteTrigger, { compact: true })
       );
       assert.match(compactHtml, /data-testid="cmd-palette-trigger-compact"/);
+      assert.match(compactHtml, /aria-label=/);
       assert.doesNotMatch(compactHtml, /aria-haspopup=/);
       assert.doesNotMatch(compactHtml, /aria-expanded=/);
     }
@@ -510,18 +521,22 @@ describe('GlobalCommandPalette & Modern Web Wave B (DOS/Rate#4213)', () => {
           },
         ],
       },
-      'vi'
+      'vi',
+      5,
+      'Chuyên gia'
     );
 
     assert.equal(parsedVi.length, 3);
     assert.equal(parsedVi[0]?.href, '/smartphones/apple-iphone-16-pro');
     assert.equal(parsedVi[0]?.stars5, 4.8);
+    assert.equal(parsedVi[0]?.ratingSource, 'buyer');
     assert.equal(parsedVi[0]?.starsText, '★ 4,8');
     assert.match(parsedVi[0]?.priceLabel ?? '', /25\.990\.000/);
 
     assert.equal(parsedVi[1]?.href, '/earbuds/sony-wh-1000xm5');
     assert.equal(parsedVi[1]?.stars5, 4.3);
-    assert.equal(parsedVi[1]?.starsText, '★ 4,3');
+    assert.equal(parsedVi[1]?.ratingSource, 'expert');
+    assert.equal(parsedVi[1]?.starsText, 'Chuyên gia ★ 4,3');
     assert.doesNotMatch(parsedVi[1]?.starsText ?? '', /\/10/);
 
     assert.equal(parsedVi[2]?.categorySlug, 'banks');
@@ -746,12 +761,18 @@ describe('GlobalCommandPalette & Modern Web Wave B (DOS/Rate#4213)', () => {
       join(webRoot, 'src/app/style/tailwind.css'),
       'utf8'
     );
+    const tailwindCssNoComments = tailwindCss.replace(/\/\*[\s\S]*?\*\//g, '');
     assert.match(
-      tailwindCss,
-      /@media\s*\(prefers-reduced-motion:\s*no-preference\)\s*\{[\s\S]*?@view-transition\s*\{\s*navigation:\s*auto;\s*\}/
+      tailwindCssNoComments,
+      /@media\s*\(prefers-reduced-motion:\s*no-preference\)\s*\{[\s\S]*?\.rate-pdv-hero-vt\s*\{[\s\S]*?view-transition-name:\s*var\(--rate-vt-media,\s*none\);/
+    );
+    assert.doesNotMatch(
+      tailwindCssNoComments,
+      /@view-transition\b/,
+      'cross-document MPA @view-transition opt-in must stay disabled so 404 navigations never emit InvalidStateError page errors'
     );
     assert.match(
-      tailwindCss,
+      tailwindCssNoComments,
       /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?view-transition-name:\s*none\s*!important;[\s\S]*?::view-transition-group\(\*\)/
     );
 
@@ -793,6 +814,21 @@ describe('GlobalCommandPalette & Modern Web Wave B (DOS/Rate#4213)', () => {
     );
     assert.match(reviewsSrc, /inFlightVoteIdsRef/);
     assert.match(reviewsSrc, /aria-busy=\{isPending \|\| undefined\}/);
+
+    const paletteSrc = readFileSync(
+      join(commandDir, 'GlobalCommandPalette.tsx'),
+      'utf8'
+    );
+    assert.match(
+      paletteSrc,
+      /const consumed = consumeCommandPaletteReturnFocus\(\);\s*if \(consumed\) \{\s*returnFocusRef\.current = consumed;\s*\}/,
+      'Strict Mode double-mount must not overwrite returnFocusRef with null'
+    );
+    assert.match(
+      paletteSrc,
+      /dialog\.showModal\(\);\s*\} catch \{\s*onCloseRef\.current\(\);/,
+      'Connected dialog.showModal() failures must close the store state cleanly'
+    );
   });
 
   it('enforces CSS module, token, bundle, and zero-dash hygiene across Wave B files', () => {
