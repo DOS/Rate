@@ -1,5 +1,6 @@
 import {
   MAX_SHOPPING_INTENT_QUERY_LENGTH,
+  buildCriteriaSignature,
   getSavedShoppingIntents,
   hasActiveShoppingIntentCriteria,
   sanitizeShoppingIntentCriteriaClient,
@@ -38,7 +39,23 @@ const MAX_PREVIEW_SUMMARY_CHIPS = 16;
 const MAX_PARSE_RESPONSE_CHARS = 65_536;
 const MIN_SHOPPING_QUERY_ALNUM_LEN = 3;
 const STRICT_POSITIVE_INT_RE = /^[1-9]\d{0,11}$/;
+const STRICT_STARS_RE = /^[0-5](?:\.\d)?$/;
 const COMBINING_MARKS_RE = /\p{M}+/gu;
+
+export const WATCHLIST_INTENT_HANDOFF_QUERY_KEYS = [
+  'intent',
+  'edited',
+  'cat',
+  'minPrice',
+  'maxPrice',
+  'ram',
+  'storage',
+  'brands',
+  'trusted',
+  'genuine',
+  'stars',
+  'kw',
+] as const;
 const EDGE_PUNCT_RE = /^[\s.,!?;:'"`~()[\]{}<>-]+|[\s.,!?;:'"`~()[\]{}<>-]+$/g;
 const VALID_CHIP_KINDS: ReadonlySet<ShoppingIntentSummaryKind> = new Set([
   'category',
@@ -90,6 +107,7 @@ const NON_SHOPPING_GREETINGS: ReadonlySet<string> = new Set([
 
 export interface AssistantIntentWatchHandoffParams {
   readonly query: string;
+  readonly criteria?: ShoppingIntentCriteria;
   readonly maxPriceVnd?: number;
   readonly trustedMerchantsOnly?: boolean;
   readonly genuineDealsOnly?: boolean;
@@ -140,7 +158,6 @@ export interface AssistantIntentCopy {
   readonly guestSaveLocalBtn: string;
   readonly openWatchlistBtn: string;
   readonly guestOpenWatchlistBtn: string;
-  readonly guestSignInCta: string;
   readonly guestHint: string;
   readonly savedBanner: string;
   readonly savedDuplicateBanner: string;
@@ -174,16 +191,15 @@ const ASSISTANT_INTENT_COPY: Readonly<
     budgetSet20MBtn: '<= 20 triệu',
     trustedToggleBtn: 'Gian hàng uy tín',
     genuineToggleBtn: 'Giá giảm thật',
-    saveBtn: 'Lưu theo dõi săn deal',
+    saveBtn: 'Lưu trên trình duyệt',
     savingBtn: 'Đang lưu...',
     guestSaveLocalBtn: 'Lưu trên trình duyệt',
     openWatchlistBtn: 'Mở Watchlist',
     guestOpenWatchlistBtn: 'Mở theo dõi trên Watchlist',
-    guestSignInCta: 'Đăng nhập để đồng bộ',
     guestHint:
       'Mở trực tiếp trên Watchlist hoặc lưu trên trình duyệt này, không cần đăng nhập.',
-    savedBanner: 'Đã lưu theo dõi săn deal trên Watchlist.',
-    savedDuplicateBanner: 'Đã cập nhật theo dõi săn deal trên Watchlist.',
+    savedBanner: 'Đã lưu theo dõi săn deal trên trình duyệt này.',
+    savedDuplicateBanner: 'Đã cập nhật theo dõi săn deal trên trình duyệt này.',
     savedWatchlistLink: 'Xem trên Watchlist ->',
     storageFallbackError:
       'Trình duyệt đang chặn lưu cục bộ. Mở Watchlist để giữ nguyên tiêu chí.',
@@ -214,16 +230,15 @@ const ASSISTANT_INTENT_COPY: Readonly<
     budgetSet20MBtn: '<= 20M VND',
     trustedToggleBtn: 'Verified stores',
     genuineToggleBtn: 'Genuine deals',
-    saveBtn: 'Save shopping watch',
+    saveBtn: 'Save in browser',
     savingBtn: 'Saving...',
     guestSaveLocalBtn: 'Save in browser',
     openWatchlistBtn: 'Open Watchlist',
     guestOpenWatchlistBtn: 'Open watch in Watchlist',
-    guestSignInCta: 'Sign in to sync',
     guestHint:
       'Open directly in Watchlist or save in this browser with no sign-in required.',
-    savedBanner: 'Shopping watch saved to Watchlist.',
-    savedDuplicateBanner: 'Shopping watch updated in Watchlist.',
+    savedBanner: 'Deal watch saved in this browser.',
+    savedDuplicateBanner: 'Deal watch updated in this browser.',
     savedWatchlistLink: 'Open Watchlist ->',
     storageFallbackError:
       'Browser storage is blocked. Open Watchlist directly to carry your criteria.',
@@ -254,16 +269,15 @@ const ASSISTANT_INTENT_COPY: Readonly<
     budgetSet20MBtn: '<= 20 mil. ₫',
     trustedToggleBtn: 'Ověřené obchody',
     genuineToggleBtn: 'Reálné slevy',
-    saveBtn: 'Uložit hlídání slev',
+    saveBtn: 'Uložit v prohlížeči',
     savingBtn: 'Ukládám...',
     guestSaveLocalBtn: 'Uložit v prohlížeči',
     openWatchlistBtn: 'Otevřít sledování',
     guestOpenWatchlistBtn: 'Otevřít hlídání ve sledování',
-    guestSignInCta: 'Přihlásit se k synchronizaci',
     guestHint:
       'Otevřete přímo ve sledování cen nebo uložte v tomto prohlížeči bez přihlášení.',
-    savedBanner: 'Hlídání slev uloženo do sledování cen.',
-    savedDuplicateBanner: 'Hlídání slev aktualizováno ve sledování cen.',
+    savedBanner: 'Hlídání slev uloženo v tomto prohlížeči.',
+    savedDuplicateBanner: 'Hlídání slev aktualizováno v tomto prohlížeči.',
     savedWatchlistLink: 'Přejít na sledování ->',
     storageFallbackError:
       'Úložiště prohlížeče je blokováno. Otevřete sledování přímo se zadanými kritérii.',
@@ -339,9 +353,51 @@ export function extractLatestAssistantShoppingQuery(
   return null;
 }
 
+function parseStrictPositiveIntParam(
+  raw: string | null,
+  min: number,
+  max: number
+): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!STRICT_POSITIVE_INT_RE.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
+    return null;
+  }
+  return parsed;
+}
+
+function parseStrictBooleanParam(raw: string | null): boolean | undefined {
+  if (!raw) return undefined;
+  const clean = raw.trim().toLowerCase();
+  if (clean === '1' || clean === 'true') return true;
+  if (clean === '0' || clean === 'false') return false;
+  return undefined;
+}
+
+function parseStrictStarsParam(raw: string | null): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!STRICT_STARS_RE.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed < 0.1 || parsed > 5) return null;
+  return Math.round(parsed * 10) / 10;
+}
+
+function parseCommaListParam(raw: string | null): string[] {
+  if (!raw) return [];
+  return raw
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
 /**
  * Builds a safe relative `/watchlist` handoff URL carrying `?intent=<encoded>`
- * and optional bounded criteria overrides when edited inline.
+ * and, when edited inline, the complete sanitized criteria payload (`edited=1`)
+ * so Watchlist preserves removed chips and toggled-off filters without
+ * re-parsing stale text.
  */
 export function buildWatchlistIntentHandoffHref(input: {
   readonly query: unknown;
@@ -356,20 +412,33 @@ export function buildWatchlistIntentHandoffHref(input: {
 
   if (input.criteriaEdited && input.criteria) {
     const safeCriteria = sanitizeShoppingIntentCriteriaClient(input.criteria);
-    if (safeCriteria) {
-      if (
-        safeCriteria.maxPriceVnd !== null &&
-        Number.isSafeInteger(safeCriteria.maxPriceVnd) &&
-        safeCriteria.maxPriceVnd >= 1_000 &&
-        safeCriteria.maxPriceVnd <= MAX_VALID_VND_PRICE
-      ) {
+    if (safeCriteria && hasActiveShoppingIntentCriteria(safeCriteria)) {
+      params.set('edited', '1');
+      if (safeCriteria.categorySlug !== null) {
+        params.set('cat', safeCriteria.categorySlug);
+      }
+      if (safeCriteria.minPriceVnd !== null) {
+        params.set('minPrice', String(safeCriteria.minPriceVnd));
+      }
+      if (safeCriteria.maxPriceVnd !== null) {
         params.set('maxPrice', String(safeCriteria.maxPriceVnd));
       }
-      if (safeCriteria.trustedMerchantsOnly) {
-        params.set('trusted', '1');
+      if (safeCriteria.minRamGb !== null) {
+        params.set('ram', String(safeCriteria.minRamGb));
       }
-      if (safeCriteria.genuineDealsOnly) {
-        params.set('genuine', '1');
+      if (safeCriteria.minStorageGb !== null) {
+        params.set('storage', String(safeCriteria.minStorageGb));
+      }
+      if (safeCriteria.brands.length > 0) {
+        params.set('brands', safeCriteria.brands.join(','));
+      }
+      params.set('trusted', safeCriteria.trustedMerchantsOnly ? '1' : '0');
+      params.set('genuine', safeCriteria.genuineDealsOnly ? '1' : '0');
+      if (safeCriteria.minStars5 !== null) {
+        params.set('stars', String(safeCriteria.minStars5));
+      }
+      if (safeCriteria.keywords.length > 0) {
+        params.set('kw', safeCriteria.keywords.join(','));
       }
     }
   }
@@ -378,8 +447,9 @@ export function buildWatchlistIntentHandoffHref(input: {
 }
 
 /**
- * Parses and sanitizes `?intent=` (and optional `maxPrice`, `trusted`,
- * `genuine`) query parameters on `/watchlist`.
+ * Parses and sanitizes `?intent=` and optional criteria parameters on
+ * `/watchlist`. When `edited=1` is present, reconstructs and validates the
+ * full edited criteria through `sanitizeShoppingIntentCriteriaClient`.
  */
 export function parseWatchlistIntentHandoffParams(
   search: unknown
@@ -397,32 +467,58 @@ export function parseWatchlistIntentHandoffParams(
   const query = sanitizeAssistantIntentQuery(params.get('intent'));
   if (!query) return null;
 
-  const rawMaxPrice = (params.get('maxPrice') ?? '').trim();
-  let maxPriceVnd: number | undefined;
-  if (rawMaxPrice && STRICT_POSITIVE_INT_RE.test(rawMaxPrice)) {
-    const parsed = Number(rawMaxPrice);
+  const isEdited = parseStrictBooleanParam(params.get('edited')) === true;
+  if (isEdited) {
+    const candidateCriteria = sanitizeShoppingIntentCriteriaClient({
+      categorySlug: params.get('cat'),
+      minPriceVnd: parseStrictPositiveIntParam(
+        params.get('minPrice'),
+        1_000,
+        MAX_VALID_VND_PRICE
+      ),
+      maxPriceVnd: parseStrictPositiveIntParam(
+        params.get('maxPrice'),
+        1_000,
+        MAX_VALID_VND_PRICE
+      ),
+      minRamGb: parseStrictPositiveIntParam(params.get('ram'), 1, 512),
+      minStorageGb: parseStrictPositiveIntParam(
+        params.get('storage'),
+        16,
+        32_768
+      ),
+      brands: parseCommaListParam(params.get('brands')),
+      trustedMerchantsOnly:
+        parseStrictBooleanParam(params.get('trusted')) === true,
+      genuineDealsOnly: parseStrictBooleanParam(params.get('genuine')) === true,
+      minStars5: parseStrictStarsParam(params.get('stars')),
+      keywords: parseCommaListParam(params.get('kw')),
+    });
     if (
-      Number.isSafeInteger(parsed) &&
-      parsed >= 1_000 &&
-      parsed <= MAX_VALID_VND_PRICE
+      candidateCriteria &&
+      hasActiveShoppingIntentCriteria(candidateCriteria)
     ) {
-      maxPriceVnd = parsed;
+      return {
+        query,
+        criteria: candidateCriteria,
+      };
     }
   }
 
-  const rawTrusted = (params.get('trusted') ?? '').trim().toLowerCase();
-  const trustedMerchantsOnly =
-    rawTrusted === '1' || rawTrusted === 'true' ? true : undefined;
-
-  const rawGenuine = (params.get('genuine') ?? '').trim().toLowerCase();
-  const genuineDealsOnly =
-    rawGenuine === '1' || rawGenuine === 'true' ? true : undefined;
+  const maxPriceVnd =
+    parseStrictPositiveIntParam(
+      params.get('maxPrice'),
+      1_000,
+      MAX_VALID_VND_PRICE
+    ) ?? undefined;
+  const trustedMerchantsOnly = parseStrictBooleanParam(params.get('trusted'));
+  const genuineDealsOnly = parseStrictBooleanParam(params.get('genuine'));
 
   return {
     query,
     ...(maxPriceVnd !== undefined ? { maxPriceVnd } : {}),
-    ...(trustedMerchantsOnly ? { trustedMerchantsOnly: true } : {}),
-    ...(genuineDealsOnly ? { genuineDealsOnly: true } : {}),
+    ...(trustedMerchantsOnly !== undefined ? { trustedMerchantsOnly } : {}),
+    ...(genuineDealsOnly !== undefined ? { genuineDealsOnly } : {}),
   };
 }
 
@@ -431,8 +527,8 @@ export function hasWatchlistIntentQueryParam(search: unknown): boolean {
 }
 
 /**
- * Applies bounded URL handoff overrides on top of parsed criteria from
- * `/api/v1/rate/watchlist/intent-parse`.
+ * Applies bounded URL handoff criteria or partial overrides on top of parsed
+ * criteria from `/api/v1/rate/watchlist/intent-parse`.
  */
 export function applyWatchlistIntentHandoffOverrides(
   criteria: ShoppingIntentCriteria,
@@ -444,6 +540,19 @@ export function applyWatchlistIntentHandoffOverrides(
   if (!handoff) {
     return { criteria, modified: false };
   }
+
+  if (handoff.criteria) {
+    const validated = sanitizeShoppingIntentCriteriaClient(handoff.criteria);
+    if (validated && hasActiveShoppingIntentCriteria(validated)) {
+      const modified =
+        buildCriteriaSignature(validated) !== buildCriteriaSignature(criteria);
+      return {
+        criteria: validated,
+        modified,
+      };
+    }
+  }
+
   let nextMax = criteria.maxPriceVnd;
   let nextMin = criteria.minPriceVnd;
   let modified = false;
@@ -463,15 +572,17 @@ export function applyWatchlistIntentHandoffOverrides(
   }
 
   const nextTrusted =
-    handoff.trustedMerchantsOnly === true
-      ? true
+    typeof handoff.trustedMerchantsOnly === 'boolean'
+      ? handoff.trustedMerchantsOnly
       : criteria.trustedMerchantsOnly;
   if (nextTrusted !== criteria.trustedMerchantsOnly) {
     modified = true;
   }
 
   const nextGenuine =
-    handoff.genuineDealsOnly === true ? true : criteria.genuineDealsOnly;
+    typeof handoff.genuineDealsOnly === 'boolean'
+      ? handoff.genuineDealsOnly
+      : criteria.genuineDealsOnly;
   if (nextGenuine !== criteria.genuineDealsOnly) {
     modified = true;
   }
@@ -874,25 +985,11 @@ export async function parseAssistantShoppingIntent(input: {
   }
 }
 
-function buildCriteriaKey(criteria: ShoppingIntentCriteria): string {
-  return JSON.stringify([
-    criteria.categorySlug,
-    criteria.minPriceVnd,
-    criteria.maxPriceVnd,
-    criteria.minRamGb,
-    criteria.minStorageGb,
-    [...criteria.brands].map((b) => b.toLowerCase()).sort(),
-    criteria.trustedMerchantsOnly,
-    criteria.genuineDealsOnly,
-    criteria.minStars5,
-    [...criteria.keywords].sort(),
-  ]);
-}
-
 /**
  * Persists a validated Shopping Intent Watch into the shared browser store
  * (`rate_shopping_intents_v1`, zero DB migrations, zero 401s) and returns the
- * safe `/watchlist?intent=...` handoff URL.
+ * safe `/watchlist?intent=...` handoff URL matching the saved query and
+ * criteria.
  */
 export function saveAssistantShoppingIntent(input: {
   readonly query: string;
@@ -902,15 +999,6 @@ export function saveAssistantShoppingIntent(input: {
 }): AssistantIntentSaveResult {
   const cleanQuery = sanitizeAssistantIntentQuery(input.query);
   const safeCriteria = sanitizeShoppingIntentCriteriaClient(input.criteria);
-  const handoffHref = buildWatchlistIntentHandoffHref({
-    query: cleanQuery,
-    criteria: safeCriteria,
-    criteriaEdited: input.criteriaEdited,
-  });
-
-  if (!safeCriteria || !hasActiveShoppingIntentCriteria(safeCriteria)) {
-    return { ok: false, reason: 'invalid', handoffHref };
-  }
 
   const chipSummary = (input.summaryChips ?? [])
     .map((chip) => sanitizeInlineText(chip.label, 80, true))
@@ -921,23 +1009,33 @@ export function saveAssistantShoppingIntent(input: {
       ? chipSummary
       : cleanQuery || chipSummary
   );
+
+  const handoffHref = buildWatchlistIntentHandoffHref({
+    query: preferredQuery || cleanQuery,
+    criteria: safeCriteria,
+    criteriaEdited: Boolean(input.criteriaEdited),
+  });
+
+  if (!safeCriteria || !hasActiveShoppingIntentCriteria(safeCriteria)) {
+    return { ok: false, reason: 'invalid', handoffHref };
+  }
+
   if (!preferredQuery) {
     return { ok: false, reason: 'invalid', handoffHref };
   }
 
-  const targetSig = buildCriteriaKey(safeCriteria);
+  const targetSig = buildCriteriaSignature(safeCriteria);
   const normQuery = preferredQuery.toLowerCase();
   const existingBefore = getSavedShoppingIntents();
   const duplicate = existingBefore.some(
     (entry) =>
       entry.query.toLowerCase() === normQuery &&
-      buildCriteriaKey(entry.criteria) === targetSig
+      buildCriteriaSignature(entry.criteria) === targetSig
   );
 
   const writeResult = saveShoppingIntent({
     query: preferredQuery,
     criteria: safeCriteria,
-    alertsEnabled: true,
   });
 
   if (!writeResult.persisted || !writeResult.items[0]) {

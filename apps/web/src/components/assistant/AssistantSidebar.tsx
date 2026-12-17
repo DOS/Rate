@@ -2571,7 +2571,6 @@ export default function AssistantSidebar({
     criteria: intentCriteria,
     criteriaEdited: intentCriteriaEdited,
   });
-  const intentGuestLoginHref = `/login?callbackUrl=${encodeURIComponent(intentHandoffHref)}`;
   const isGuestTier = callerTier === 'guest';
   const hasValidIntentCriteria =
     intentCriteria !== null && hasActiveShoppingIntentCriteria(intentCriteria);
@@ -3529,15 +3528,6 @@ export default function AssistantSidebar({
                             ? intentCopy.savingBtn
                             : intentCopy.guestSaveLocalBtn}
                         </button>
-                        <IntentLink
-                          href={intentGuestLoginHref}
-                          data-slot="link"
-                          data-testid="assistant-intent-signin-cta"
-                          className={styles.intentSecondaryBtn}
-                          onClick={closeSidebarOnMobileNav}
-                        >
-                          {intentCopy.guestSignInCta}
-                        </IntentLink>
                       </div>
                     </>
                   ) : (

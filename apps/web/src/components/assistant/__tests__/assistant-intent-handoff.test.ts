@@ -21,6 +21,7 @@ import type {
 import ShoppingIntentPanel from '../../watchlist/ShoppingIntentPanel';
 import {
   getSavedShoppingIntents,
+  setShoppingIntentAlertsEnabled,
   SHOPPING_INTENT_STORAGE_KEY,
 } from '../../watchlist/shopping-intent-store';
 import AssistantSidebar, {
@@ -235,14 +236,15 @@ describe('assistant-intent-handoff pure helpers', () => {
     );
     assert.deepEqual(parsedPlain, { query });
 
-    // When inline criteria are edited, bounded overrides travel safely in URL
+    // When inline criteria are edited, full sanitized criteria travel safely via edited=1
+    const editedCriteria = makeSampleCriteria({
+      maxPriceVnd: 20_000_000,
+      trustedMerchantsOnly: true,
+      genuineDealsOnly: true,
+    });
     const editedHref = buildWatchlistIntentHandoffHref({
       query,
-      criteria: makeSampleCriteria({
-        maxPriceVnd: 20_000_000,
-        trustedMerchantsOnly: true,
-        genuineDealsOnly: true,
-      }),
+      criteria: editedCriteria,
       criteriaEdited: true,
     });
     const parsedEdited = parseWatchlistIntentHandoffParams(
@@ -250,10 +252,52 @@ describe('assistant-intent-handoff pure helpers', () => {
     );
     assert.deepEqual(parsedEdited, {
       query,
-      maxPriceVnd: 20_000_000,
-      trustedMerchantsOnly: true,
-      genuineDealsOnly: true,
+      criteria: editedCriteria,
     });
+
+    // Regression: removing chips (budget, RAM, brand, keyword) and turning off
+    // trusted/genuine toggles survives URL round-trip and overrides server parse
+    const originalParsed = makeSampleCriteria();
+    let stripped = removeAssistantIntentChip(originalParsed, {
+      key: 'budget',
+      kind: 'budget',
+      label: 'Dưới 25.000.000 ₫',
+    });
+    stripped = removeAssistantIntentChip(stripped, {
+      key: 'ram:32',
+      kind: 'ram',
+      label: 'RAM >= 32GB',
+    });
+    stripped = removeAssistantIntentChip(stripped, {
+      key: 'brand:lenovo',
+      kind: 'brand',
+      label: 'Lenovo',
+    });
+    stripped = {
+      ...stripped,
+      trustedMerchantsOnly: false,
+      genuineDealsOnly: false,
+    };
+    const strippedHref = buildWatchlistIntentHandoffHref({
+      query,
+      criteria: stripped,
+      criteriaEdited: true,
+    });
+    const parsedStripped = parseWatchlistIntentHandoffParams(
+      strippedHref.slice(strippedHref.indexOf('?'))
+    );
+    assert.ok(parsedStripped?.criteria);
+    const applied = applyWatchlistIntentHandoffOverrides(
+      originalParsed,
+      parsedStripped
+    );
+    assert.equal(applied.modified, true);
+    assert.equal(applied.criteria.maxPriceVnd, null);
+    assert.equal(applied.criteria.minRamGb, null);
+    assert.deepEqual(applied.criteria.brands, []);
+    assert.equal(applied.criteria.trustedMerchantsOnly, false);
+    assert.equal(applied.criteria.genuineDealsOnly, false);
+    assert.equal(applied.criteria.categorySlug, 'laptops');
 
     // Empty query falls back to /watchlist
     assert.equal(
@@ -266,10 +310,11 @@ describe('assistant-intent-handoff pure helpers', () => {
 
     // Hostile maxPrice values are stripped while preserving valid intent query
     const hostile = parseWatchlistIntentHandoffParams(
-      '?intent=Laptop+20M&maxPrice=99999999999999&trusted=yes&genuine=1'
+      '?intent=Laptop+20M&maxPrice=99999999999999&trusted=0&genuine=1'
     );
     assert.deepEqual(hostile, {
       query: 'Laptop 20M',
+      trustedMerchantsOnly: false,
       genuineDealsOnly: true,
     });
   });
@@ -503,22 +548,31 @@ describe('saveAssistantShoppingIntent persistence & idempotency', () => {
       }
       assert.equal(getSavedShoppingIntents().length, 1);
 
-      // Re-saving identical intent is idempotent (still 1 item, duplicate: true)
+      // Pause alerts on the saved intent, then re-save with mixed-case keyword:
+      // must detect duplicate via shared store signature AND preserve alertsEnabled: false
+      const savedId = first.ok ? first.saved.id : '';
+      assert.ok(savedId);
+      setShoppingIntentAlertsEnabled(savedId, false);
+
       const second = saveAssistantShoppingIntent({
         query: 'Laptop dưới 25 triệu RAM 32GB',
-        criteria,
+        criteria: makeSampleCriteria({ keywords: ['ThinkPad'] }),
         summaryChips: makeSampleChips(),
       });
       assert.equal(second.ok, true);
       if (second.ok) {
         assert.equal(second.duplicate, true);
+        assert.equal(second.saved.alertsEnabled, false);
       }
       assert.equal(getSavedShoppingIntents().length, 1);
 
-      // Edited criteria carry overrides in handoffHref
+      // Edited criteria carry preferredQuery + edited=1 full criteria in handoffHref
       const edited = saveAssistantShoppingIntent({
         query: 'Laptop dưới 25 triệu RAM 32GB',
-        criteria: makeSampleCriteria({ maxPriceVnd: 20_000_000 }),
+        criteria: makeSampleCriteria({
+          maxPriceVnd: 20_000_000,
+          trustedMerchantsOnly: false,
+        }),
         criteriaEdited: true,
         summaryChips: [
           { key: 'category:laptops', kind: 'category', label: 'Laptop' },
@@ -527,8 +581,16 @@ describe('saveAssistantShoppingIntent persistence & idempotency', () => {
       });
       assert.equal(edited.ok, true);
       if (edited.ok) {
+        assert.match(edited.handoffHref, /edited=1/);
         assert.match(edited.handoffHref, /maxPrice=20000000/);
+        assert.match(edited.handoffHref, /trusted=0/);
         assert.equal(edited.saved.query, 'Laptop, Dưới 20.000.000 ₫');
+        const roundTripped = parseWatchlistIntentHandoffParams(
+          edited.handoffHref.slice(edited.handoffHref.indexOf('?'))
+        );
+        assert.equal(roundTripped?.query, edited.saved.query);
+        assert.equal(roundTripped?.criteria?.maxPriceVnd, 20_000_000);
+        assert.equal(roundTripped?.criteria?.trustedMerchantsOnly, false);
       }
 
       // Invalid empty criteria rejected without corrupting storage
@@ -665,7 +727,7 @@ describe('AssistantSidebar & ShoppingIntentPanel SSR integration', () => {
     assert.doesNotMatch(html, /[\u2013\u2014]/);
   });
 
-  it('renders zero-401 guest handoff flow with /watchlist?intent= CTA and sign-in return link', () => {
+  it('renders zero-401 guest handoff flow with /watchlist?intent= CTA and edited criteria', () => {
     const html = renderWithIntl(
       'en',
       'shared',
@@ -690,9 +752,9 @@ describe('AssistantSidebar & ShoppingIntentPanel SSR integration', () => {
     );
     assert.match(html, /data-testid="assistant-intent-guest-hint"/);
     assert.match(html, /data-testid="assistant-intent-watchlist-cta"/);
-    assert.match(html, /data-testid="assistant-intent-signin-cta"/);
+    assert.match(html, /data-testid="assistant-intent-save-btn"/);
     assert.match(html, /href="\/watchlist\?intent=/);
-    assert.match(html, /href="\/login\?callbackUrl=%2Fwatchlist%3Fintent%3D/);
+    assert.match(html, /edited=1/);
     assert.doesNotMatch(html, /[\u2013\u2014]/);
   });
 

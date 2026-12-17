@@ -1504,6 +1504,7 @@ export default function ShoppingIntentPanel({
     }
     const sig = JSON.stringify([
       handoffIntent.query,
+      handoffIntent.criteria ?? null,
       handoffIntent.maxPriceVnd ?? null,
       handoffIntent.trustedMerchantsOnly ?? null,
       handoffIntent.genuineDealsOnly ?? null,
@@ -1514,9 +1515,17 @@ export default function ShoppingIntentPanel({
     consumedHandoffSigRef.current = sig;
     setQuery(handoffIntent.query);
     setHandoffNotice(true);
-    void runParseAndMatch(handoffIntent.query, handoffIntent);
+    if (
+      handoffIntent.criteria &&
+      hasActiveShoppingIntentCriteria(handoffIntent.criteria)
+    ) {
+      setMatchedQuery(normalizeGoalQueryText(handoffIntent.query));
+      void runMatchForCriteria(handoffIntent.criteria);
+    } else {
+      void runParseAndMatch(handoffIntent.query, handoffIntent);
+    }
     onHandoffConsumed?.();
-  }, [handoffIntent, onHandoffConsumed, runParseAndMatch]);
+  }, [handoffIntent, onHandoffConsumed, runMatchForCriteria, runParseAndMatch]);
 
   const handleSubmitForm = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();

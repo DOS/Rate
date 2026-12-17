@@ -103,6 +103,7 @@ import type {
   ComboCartQueryState,
 } from './WatchlistComboOptimizer';
 import {
+  WATCHLIST_INTENT_HANDOFF_QUERY_KEYS,
   parseWatchlistIntentHandoffParams,
   type AssistantIntentWatchHandoffParams,
 } from '@/components/assistant/assistant-intent-handoff';
@@ -2228,7 +2229,7 @@ export default function WatchlistWorkspace({
     try {
       const now = new URL(window.location.href);
       let changed = false;
-      for (const key of ['intent', 'maxPrice', 'trusted', 'genuine']) {
+      for (const key of WATCHLIST_INTENT_HANDOFF_QUERY_KEYS) {
         if (now.searchParams.has(key)) {
           now.searchParams.delete(key);
           changed = true;
