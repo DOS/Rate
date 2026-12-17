@@ -47,14 +47,25 @@ import AssistantSidebar, {
   applyAssistantViewportOffset,
   classifyAssistantHttpError,
   extractAssistantCallerTier,
+  extractAssistantCitedCatalogItems,
   extractAssistantSessionId,
+  isAssistantWatchPriceEligible,
   parseAssistantHistoryEvents,
   parseAssistantSseChunk,
   reduceAssistantSseEvent,
+  resolveAssistantCitedVersusHref,
+  saveAssistantCustomWatchlistTarget,
   sendAssistantChatMessage,
+  toggleAssistantCitedCompareItem,
+  toggleAssistantCitedWatchlistItem,
   type AssistantChatMessage,
   type AssistantNoticeKind,
 } from '../AssistantSidebar';
+import { clearCompareTray, getCompareTray } from '../../compare/compare-tray';
+import {
+  getWatchlist,
+  removeWatchlistItem,
+} from '../../watchlist/watchlist-store';
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const assistantDir = join(testDir, '..');
@@ -1737,10 +1748,511 @@ async function main(): Promise<void> {
   testSafeMarkdownAndLinkSanitizer();
   testSseParserAndErrorClassifier();
   testSidebarSsrAndStaticGuards();
+  await testCitationInlineActionChips();
   await testStaleSessionAutoRecovery();
   await testDraftPreservationAndOrphanBubbleCleanup();
   await testStreamInterruptOnStopNewChatCloseAndUnmount();
   console.log('✅ assistant sidebar suite passed');
+}
+
+async function testCitationInlineActionChips(): Promise<void> {
+  // 1. Extract canonical catalog item citations from Markdown links & bare rate.vn URLs
+  // while rejecting code blocks, external domains, non-catalog paths, and prototype keys.
+  const sampleMarkdown = [
+    'Gợi ý 2 flagship đáng mua nhất hiện nay:',
+    '- [**Apple iPhone 16 Pro Max 256GB**](https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb) - giá đáy 29.990.000 ₫ (★ 4.8/5)',
+    '- Xem thêm tại https://rate.vn/vi/smartphones/samsung-galaxy-s24-ultra-256gb.',
+    '- Laptop tham khảo: [MacBook Air M3](https://www.rate.vn/en/laptops/apple-macbook-air-13-m3-16gb-256gb)',
+    '- Không phải sản phẩm: [Bảng deal](https://rate.vn/deals), [So sánh](https://rate.vn/compare/a-vs-b), [Shopee](https://shopee.vn/smartphones/fake-slug), [Proto](https://rate.vn/smartphones/__proto__)',
+    '```md',
+    '[Code Block Link](https://rate.vn/smartphones/should-not-extract)',
+    '```',
+    '`https://rate.vn/smartphones/inline-code-ignored`',
+  ].join('\n');
+
+  const cited = extractAssistantCitedCatalogItems(sampleMarkdown);
+  assert.equal(cited.length, 3);
+  assert.deepEqual(
+    cited.map((item) => ({
+      slug: item.slug,
+      name: item.name,
+      categorySlug: item.categorySlug,
+      href: item.href,
+    })),
+    [
+      {
+        slug: 'apple-iphone-16-pro-max-256gb',
+        name: 'Apple iPhone 16 Pro Max 256GB',
+        categorySlug: 'smartphones',
+        href: '/smartphones/apple-iphone-16-pro-max-256gb',
+      },
+      {
+        slug: 'samsung-galaxy-s24-ultra-256gb',
+        name: 'Samsung Galaxy S24 Ultra 256GB',
+        categorySlug: 'smartphones',
+        href: '/smartphones/samsung-galaxy-s24-ultra-256gb',
+      },
+      {
+        slug: 'apple-macbook-air-13-m3-16gb-256gb',
+        name: 'MacBook Air M3',
+        categorySlug: 'laptops',
+        href: '/laptops/apple-macbook-air-13-m3-16gb-256gb',
+      },
+    ]
+  );
+
+  // Preserves clean `?v=` variant query parameters on Item URLs.
+  const variantCited = extractAssistantCitedCatalogItems(
+    'Xem bản 512GB tại [iPhone 17 Pro 512GB](https://rate.vn/smartphones/iphone-17-pro?v=512GB)'
+  );
+  assert.equal(variantCited.length, 1);
+  assert.equal(variantCited[0]?.variantKey, '512gb');
+  assert.equal(variantCited[0]?.href, '/smartphones/iphone-17-pro?v=512gb');
+
+  // Deduplicates when bare URL appears before a labeled Markdown link and upgrades display name.
+  const upgraded = extractAssistantCitedCatalogItems(
+    'https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb và [iPhone 16 Pro Max Chính hãng](https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb)'
+  );
+  assert.equal(upgraded.length, 1);
+  assert.equal(upgraded[0]?.name, 'iPhone 16 Pro Max Chính hãng');
+
+  // 2. 1v1 versus target resolves first same-category pair in canonical sorted order.
+  const versus = resolveAssistantCitedVersusHref(cited);
+  assert.ok(versus);
+  assert.equal(versus.categorySlug, 'smartphones');
+  assert.equal(
+    versus.href,
+    '/compare/apple-iphone-16-pro-max-256gb-vs-samsung-galaxy-s24-ultra-256gb'
+  );
+
+  // Cross-category pair (1 smartphone + 1 laptop) must NOT emit a 1v1 versus link.
+  assert.equal(resolveAssistantCitedVersusHref([cited[0]!, cited[2]!]), null);
+
+  // Slugs containing `-vs-` safely fall back to `/compare?cat=...&ids=...`.
+  const dashVsFallback = resolveAssistantCitedVersusHref([
+    {
+      slug: 'special-vs-edition-phone',
+      name: 'Special Edition',
+      categorySlug: 'smartphones',
+      categoryPath: '/smartphones',
+      href: '/smartphones/special-vs-edition-phone',
+    },
+    cited[0]!,
+  ]);
+  assert.ok(dashVsFallback);
+  assert.equal(
+    dashVsFallback.href,
+    '/compare?cat=smartphones&ids=special-vs-edition-phone%2Capple-iphone-16-pro-max-256gb'
+  );
+
+  // Non-retail place and organization categories are excluded from Watch Price eligibility.
+  assert.equal(isAssistantWatchPriceEligible(cited[0]!), true);
+  assert.equal(
+    isAssistantWatchPriceEligible({
+      slug: 'pizza-4ps-ben-thanh',
+      name: 'Pizza 4Ps',
+      categorySlug: 'restaurants',
+      categoryPath: '/restaurants',
+      href: '/restaurants/pizza-4ps-ben-thanh',
+    }),
+    false
+  );
+  assert.equal(
+    isAssistantWatchPriceEligible({
+      slug: 'vietcombank',
+      name: 'Vietcombank',
+      categorySlug: 'banks',
+      categoryPath: '/banks',
+      href: '/banks/vietcombank',
+    }),
+    false
+  );
+
+  // 3. Compare tray & Watchlist store toggle wiring with mocked window.localStorage and live-price fetch.
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const storageMap = new Map<string, string>();
+  const mockLocalStorage = {
+    getItem: (k: string) => (storageMap.has(k) ? storageMap.get(k)! : null),
+    setItem: (k: string, v: string) => {
+      storageMap.set(k, String(v));
+    },
+    removeItem: (k: string) => {
+      storageMap.delete(k);
+    },
+    clear: () => {
+      storageMap.clear();
+    },
+  };
+  (globalThis as { window?: unknown }).window = {
+    localStorage: mockLocalStorage,
+    dispatchEvent: () => true,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+
+  const fetchedUrls: string[] = [];
+  const mockWatchFetch: typeof fetch = async (input) => {
+    const url = String(input);
+    fetchedUrls.push(url);
+    if (url.includes('/products/apple-iphone-16-pro-max-256gb')) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          data: {
+            product: {
+              slug: 'apple-iphone-16-pro-max-256gb',
+              name: 'Apple iPhone 16 Pro Max 256GB',
+              display_name: 'Apple iPhone 16 Pro Max 256GB',
+              brand: 'Apple',
+              min_price: 29_990_000,
+              rating_score_5: 4.8,
+              positive_review_count: 42,
+              metadata: { category_slug: 'smartphones' },
+            },
+            expert_score_origin: 'external_expert',
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('/products/sony-wf-1000xm5')) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          data: {
+            product: {
+              slug: 'sony-wf-1000xm5',
+              name: 'Sony WF-1000XM5',
+              brand: 'Sony',
+              min_price: 4_490_000,
+              metadata: { category_slug: 'earbuds' },
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('/products/vcb-12m-online')) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          data: {
+            product: {
+              slug: 'vcb-12m-online',
+              name: 'Vietcombank 12M Online',
+              brand: 'Vietcombank',
+              min_price: 4.7,
+              metadata: { category_slug: 'bank-savings', currency: 'PCT' },
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('/products/iphone-17-pro') && url.includes('v=512gb')) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          data: {
+            product: {
+              slug: 'iphone-17-pro-512gb',
+              name: 'Apple iPhone 17 Pro 512GB',
+              brand: 'Apple',
+              min_price: 34_990_000,
+              metadata: { category_slug: 'smartphones' },
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('/products/coming-soon-phone')) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          data: {
+            product: {
+              slug: 'coming-soon-phone',
+              name: 'Coming Soon Phone',
+              brand: 'TestBrand',
+              min_price: 0,
+              metadata: { category_slug: 'smartphones' },
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    return new Response(JSON.stringify({ ok: false, error: 'Not found' }), {
+      status: 404,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  try {
+    clearCompareTray();
+    mockLocalStorage.clear();
+
+    const addCmp = toggleAssistantCitedCompareItem(cited[0]!);
+    assert.deepEqual(addCmp, { added: true, limitReached: false });
+    assert.equal(getCompareTray().length, 1);
+    assert.equal(getCompareTray()[0]?.slug, 'apple-iphone-16-pro-max-256gb');
+
+    // Fill tray to 4 items and verify 5th item triggers limitReached: true
+    for (const extraSlug of ['phone-2', 'phone-3', 'phone-4']) {
+      toggleAssistantCitedCompareItem({
+        slug: extraSlug,
+        name: extraSlug,
+        categorySlug: 'smartphones',
+        categoryPath: '/smartphones',
+        href: `/smartphones/${extraSlug}`,
+      });
+    }
+    assert.equal(getCompareTray().length, 4);
+    const fifthCmp = toggleAssistantCitedCompareItem({
+      slug: 'phone-5',
+      name: 'Phone 5',
+      categorySlug: 'smartphones',
+      categoryPath: '/smartphones',
+      href: '/smartphones/phone-5',
+    });
+    assert.deepEqual(fifthCmp, { added: false, limitReached: true });
+
+    // Toggling an already-selected item removes it cleanly
+    const removeCmp = toggleAssistantCitedCompareItem(cited[0]!);
+    assert.deepEqual(removeCmp, { added: false, limitReached: false });
+    assert.equal(getCompareTray().length, 3);
+
+    // Watchlist toggle fetches live min_price (29,990,000 VND) and computes real -5% target (28,500,000 VND)
+    const watchOn = await toggleAssistantCitedWatchlistItem(cited[0]!, {
+      fetchImpl: mockWatchFetch,
+      locale: 'vi',
+    });
+    assert.deepEqual(watchOn, { watched: true });
+    assert.equal(getWatchlist().length, 1);
+    const iphoneWatch = getWatchlist()[0]!;
+    assert.equal(iphoneWatch.currency, 'VND');
+    assert.equal(iphoneWatch.brand, 'Apple');
+    assert.equal(iphoneWatch.priceWhenAdded, 29_990_000);
+    assert.equal(iphoneWatch.targetPrice, 28_500_000);
+    assert.ok(iphoneWatch.targetPrice < iphoneWatch.priceWhenAdded);
+
+    // Sub-10M VND earbuds compute target below 4,490,000 VND (never bogus 10,000,000 VND!)
+    const earbudsWatch = await toggleAssistantCitedWatchlistItem(
+      {
+        slug: 'sony-wf-1000xm5',
+        name: 'Sony WF-1000XM5',
+        categorySlug: 'earbuds',
+        categoryPath: '/earbuds',
+        href: '/earbuds/sony-wf-1000xm5',
+      },
+      { fetchImpl: mockWatchFetch, locale: 'en' }
+    );
+    assert.deepEqual(earbudsWatch, { watched: true });
+    const savedEarbuds = getWatchlist().find(
+      (w) => w.slug === 'sony-wf-1000xm5'
+    )!;
+    assert.equal(savedEarbuds.priceWhenAdded, 4_490_000);
+    assert.equal(savedEarbuds.targetPrice, 4_300_000);
+    assert.ok(savedEarbuds.targetPrice < savedEarbuds.priceWhenAdded);
+
+    // bank-savings uses PCT currency and real 4.7 -> 4.47 target
+    const savingsWatch = await toggleAssistantCitedWatchlistItem(
+      {
+        slug: 'vcb-12m-online',
+        name: 'Vietcombank 12M',
+        categorySlug: 'bank-savings',
+        categoryPath: '/bank-savings',
+        href: '/bank-savings/vcb-12m-online',
+      },
+      { fetchImpl: mockWatchFetch, locale: 'vi' }
+    );
+    assert.deepEqual(savingsWatch, { watched: true });
+    const savedSavings = getWatchlist().find(
+      (w) => w.slug === 'vcb-12m-online'
+    )!;
+    assert.equal(savedSavings.currency, 'PCT');
+    assert.equal(savedSavings.priceWhenAdded, 4.7);
+    assert.equal(savedSavings.targetPrice, 4.47);
+
+    // Forwards `?v=512gb` variant query parameter to `/api/v1/rate/products/[slug]`
+    const variantWatch = await toggleAssistantCitedWatchlistItem(
+      variantCited[0]!,
+      {
+        fetchImpl: mockWatchFetch,
+        locale: 'vi',
+      }
+    );
+    assert.deepEqual(variantWatch, { watched: true });
+    assert.ok(
+      fetchedUrls.some((u) => u.includes('iphone-17-pro?locale=vi&v=512gb'))
+    );
+
+    // Missing live price (`min_price: 0` or `404`) NEVER writes bogus `10,000,000` default;
+    // instead returns `needsCustomTarget: true` with draft metadata for inline target popover.
+    const countBeforeUnpriced = getWatchlist().length;
+    const unpricedRes = await toggleAssistantCitedWatchlistItem(
+      {
+        slug: 'coming-soon-phone',
+        name: 'Coming Soon Phone',
+        categorySlug: 'smartphones',
+        categoryPath: '/smartphones',
+        href: '/smartphones/coming-soon-phone',
+      },
+      { fetchImpl: mockWatchFetch, locale: 'en' }
+    );
+    assert.equal(unpricedRes.watched, false);
+    assert.equal(unpricedRes.needsCustomTarget, true);
+    assert.ok(unpricedRes.draft);
+    assert.equal(getWatchlist().length, countBeforeUnpriced);
+
+    // Invalid custom targets (0, negative, < 10,000 VND, garbage) are rejected without saving
+    assert.equal(
+      saveAssistantCustomWatchlistTarget(unpricedRes.draft!, '0'),
+      false
+    );
+    assert.equal(
+      saveAssistantCustomWatchlistTarget(unpricedRes.draft!, '-50000'),
+      false
+    );
+    assert.equal(
+      saveAssistantCustomWatchlistTarget(unpricedRes.draft!, '500'),
+      false
+    );
+    assert.equal(
+      saveAssistantCustomWatchlistTarget(unpricedRes.draft!, 'not-a-price'),
+      false
+    );
+    assert.equal(getWatchlist().length, countBeforeUnpriced);
+
+    // Valid custom target saves exact user-specified targetPrice
+    assert.equal(
+      saveAssistantCustomWatchlistTarget(unpricedRes.draft!, '18500000'),
+      true
+    );
+    const savedCustom = getWatchlist().find(
+      (w) => w.slug === 'coming-soon-phone'
+    )!;
+    assert.equal(savedCustom.priceWhenAdded, 0);
+    assert.equal(savedCustom.targetPrice, 18_500_000);
+
+    // Non-retail place citation does not fetch or write to watchlist
+    const fetchedBeforePlace = fetchedUrls.length;
+    const placeRes = await toggleAssistantCitedWatchlistItem(
+      {
+        slug: 'pizza-4ps-ben-thanh',
+        name: 'Pizza 4Ps',
+        categorySlug: 'restaurants',
+        categoryPath: '/restaurants',
+        href: '/restaurants/pizza-4ps-ben-thanh',
+      },
+      { fetchImpl: mockWatchFetch, locale: 'vi' }
+    );
+    assert.deepEqual(placeRes, { watched: false });
+    assert.equal(fetchedUrls.length, fetchedBeforePlace);
+
+    // Toggling an already-watched item removes it synchronously without network fetch
+    const fetchedBeforeUnwatch = fetchedUrls.length;
+    const unwatchCustom = await toggleAssistantCitedWatchlistItem(
+      {
+        slug: 'coming-soon-phone',
+        name: 'Coming Soon Phone',
+        categorySlug: 'smartphones',
+        categoryPath: '/smartphones',
+        href: '/smartphones/coming-soon-phone',
+      },
+      { fetchImpl: mockWatchFetch, locale: 'en' }
+    );
+    assert.deepEqual(unwatchCustom, { watched: false });
+    assert.equal(fetchedUrls.length, fetchedBeforeUnwatch);
+    assert.equal(
+      getWatchlist().some((w) => w.slug === 'coming-soon-phone'),
+      false
+    );
+
+    // 4. SSR render across vi, en, cs verifies action chips, active state, 1v1 link,
+    // inline custom target popover, non-retail watch chip suppression, & WCAG 2.5.3 aria-labels.
+    clearCompareTray();
+    toggleAssistantCitedCompareItem(cited[0]!);
+
+    const seededMessages: AssistantChatMessage[] = [
+      {
+        id: 'u1',
+        role: 'user',
+        content: 'So sánh iPhone 16 Pro Max và Galaxy S24 Ultra',
+      },
+      {
+        id: 'a1',
+        role: 'assistant',
+        content: `${sampleMarkdown}\n- Quán ăn: [Pizza 4Ps Bến Thành](https://rate.vn/restaurants/pizza-4ps-ben-thanh)\n- Sắp mở bán: [Coming Soon Phone](https://rate.vn/smartphones/coming-soon-phone)`,
+      },
+    ];
+
+    const expectedVersusLabels = {
+      vi: 'So sánh 1v1',
+      en: 'Compare 1v1',
+      cs: 'Porovnat 1v1',
+    } as const;
+
+    for (const locale of LOCALES) {
+      const html = renderWithIntl(
+        locale,
+        React.createElement(AssistantSidebar, {
+          onClose: () => {},
+          initialContext: {
+            pageType: 'home',
+            pathname: '/',
+            locale,
+          },
+          initialMessages: seededMessages,
+          initialCustomWatchDraft: unpricedRes.draft!,
+        })
+      );
+      assert.match(html, /data-testid="assistant-citation-actions"/);
+      assert.match(html, /data-testid="assistant-citation-compare-btn"/);
+      assert.match(html, /data-testid="assistant-citation-watch-btn"/);
+      assert.match(html, /data-testid="assistant-citation-versus-link"/);
+      assert.match(html, /data-testid="assistant-citation-target-popover"/);
+      // 5 cited items total (3 retail products + 1 restaurant + 1 coming-soon phone),
+      // but only the 4 retail items render `assistant-citation-watch-btn` (restaurant omits Watch Price).
+      const compareBtnMatches =
+        html.match(/data-testid="assistant-citation-compare-btn"/g) ?? [];
+      const watchBtnMatches =
+        html.match(/data-testid="assistant-citation-watch-btn"/g) ?? [];
+      assert.equal(compareBtnMatches.length, 5);
+      assert.equal(watchBtnMatches.length, 4);
+      assert.match(
+        html,
+        /href="\/compare\/apple-iphone-16-pro-max-256gb-vs-samsung-galaxy-s24-ultra-256gb"/
+      );
+      assert.ok(
+        html.includes(expectedVersusLabels[locale]),
+        `Missing localized Compare 1v1 label for ${locale}`
+      );
+      // Selected state from compare tray + watched state from watchlist store
+      assert.match(html, /data-selected="true"/);
+      assert.match(html, /data-watched="true"/);
+      // WCAG 2.5.3: Compare 1v1 aria-label starts with exact visible label
+      assert.ok(
+        html.includes(
+          `aria-label="${expectedVersusLabels[locale]}: Apple iPhone 16 Pro Max 256GB vs Samsung Galaxy S24 Ultra 256GB"`
+        ),
+        `WCAG 2.5.3 aria-label mismatch for ${locale}`
+      );
+    }
+
+    clearCompareTray();
+    for (const w of getWatchlist()) {
+      removeWatchlistItem(w.slug);
+    }
+    mockLocalStorage.clear();
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
+  }
 }
 
 void main().catch((err) => {

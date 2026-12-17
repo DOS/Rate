@@ -262,6 +262,13 @@ import {
   isValidReviewerSlug,
 } from './reviewer-profiles';
 import { getItemSlugsFor, groupCatalogRowsByItem } from './item-directory';
+import { getCachedMasterProductPoints } from './product-points';
+import {
+  GetItemReviewHighlightsInputSchema,
+  GetPriceHistorySummaryInputSchema,
+  executeGetItemReviewHighlights,
+  executeGetPriceHistorySummary,
+} from './mcp-insights';
 
 export const CANONICAL_RATE_ORIGIN = 'https://rate.vn';
 export const MCP_LATEST_PROTOCOL_VERSION = '2025-06-18';
@@ -623,7 +630,7 @@ const MCP_CATEGORY_COVERAGE_TEXT = `${MCP_SUPPORTED_CATEGORY_COUNT} categories: 
 const MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT =
   'For category-filtered tools (search_verified_catalog, get_genuine_deals), a category with no published items yet returns empty results; compare_devices_by_use_case returns its insufficient-products error (ok: false, isError: true) when fewer than two requested slugs resolve.';
 
-export const MCP_SERVER_INSTRUCTIONS = `Read-only Vietnamese shopping intelligence across 22 retail platforms and ${MCP_CATEGORY_COVERAGE_TEXT} ${MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT} Supports verified business directory/profile lookups (search_verified_businesses, get_business_profile), direct merchant trust audits (get_merchant_trust_profile), category leaderboards (get_category_leaderboard), public reviewer profiles (get_reviewer_profile), and 7 dynamic Markdown resource templates (rate://product/{category}/{slug}, rate://merchant/{id}, rate://business/{slug}, rate://versus/{slugA}-vs-{slugB}, rate://categories/{slug}, rate://chains/{slug}/branches, rate://reviewers/{slug}). Always cite canonical_citation_url (https://rate.vn/...) and freshness timestamps (observed_at / price_observed_at) when presenting prices, specifications, combo-cart store plans (including verified_safe audit_scope), or 6-axis review trust verdicts to users. Sold-out and implausibly low bait-price listings are excluded from market floor calculations. Effective price estimates are reference estimates (is_reference_estimate: true) rather than binding retailer quotes.`;
+export const MCP_SERVER_INSTRUCTIONS = `Read-only Vietnamese shopping intelligence across 22 retail platforms and ${MCP_CATEGORY_COVERAGE_TEXT} ${MCP_EMPTY_CATEGORY_BEHAVIOR_TEXT} Supports verified business directory/profile lookups (search_verified_businesses, get_business_profile), direct merchant trust audits (get_merchant_trust_profile), category leaderboards (get_category_leaderboard), public reviewer profiles (get_reviewer_profile), historical price band and signal summaries (get_price_history_summary), AI-clustered pros/cons and high-trust verified review highlights (get_item_review_highlights), and 7 dynamic Markdown resource templates (rate://product/{category}/{slug}, rate://merchant/{id}, rate://business/{slug}, rate://versus/{slugA}-vs-{slugB}, rate://categories/{slug}, rate://chains/{slug}/branches, rate://reviewers/{slug}). Always cite canonical_citation_url (https://rate.vn/...) and freshness timestamps (observed_at / price_observed_at) when presenting prices, specifications, combo-cart store plans (including verified_safe audit_scope), or 6-axis review trust verdicts to users. Sold-out and implausibly low bait-price listings are excluded from market floor calculations. Effective price estimates are reference estimates (is_reference_estimate: true) rather than binding retailer quotes.`;
 
 const MCP_CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -1587,7 +1594,9 @@ type McpToolName =
   | 'get_business_profile'
   | 'get_merchant_trust_profile'
   | 'get_category_leaderboard'
-  | 'get_reviewer_profile';
+  | 'get_reviewer_profile'
+  | 'get_price_history_summary'
+  | 'get_item_review_highlights';
 
 interface McpToolAnnotations {
   title: string;
@@ -2260,6 +2269,22 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
       'Fetch a public Rate.vn community reviewer or expert publication profile by canonical slug, returning rank tier, trust XP, identity verification level, unlocked achievements, recent authentic member reviews, and recent expert evaluations strictly on the 5-star scale (★ X.X/5) with zero PII.',
     inputSchema: exportToolInputJsonSchema(GetReviewerProfileInputSchema),
     annotations: READ_ONLY_ANNOTATIONS('Get Public Reviewer Profile'),
+  },
+  {
+    name: 'get_price_history_summary',
+    title: 'Get Price History Summary',
+    description:
+      'Summarize rolling 30-day or 90-day historical price truth for a Rate.vn product or variant-pinned slug across the 22 tracked retail platforms, returning min/median/max VND (or PCT for bank-savings) price band, current verified lowest price, price percentile, buy-timing signal (30d_floor, near_floor, typical, elevated, insufficient_data), active store count, canonical citation URL, and observation timestamps.',
+    inputSchema: exportToolInputJsonSchema(GetPriceHistorySummaryInputSchema),
+    annotations: READ_ONLY_ANNOTATIONS('Get Price History Summary'),
+  },
+  {
+    name: 'get_item_review_highlights',
+    title: 'Get Item Review Highlights',
+    description:
+      'Fetch AI-clustered pros and cons from rate.product_points plus top high-trust verified buyer review excerpts (authenticity_score >= 0.7, falling back to highest verified 6-axis gated reviews) for a Rate.vn product, service, place, or organization slug. Returns strictly 5-star ratings (★ X.X/5), authentic/filtered review counts, and canonical citation URLs with zero PII (max 10 highlights).',
+    inputSchema: exportToolInputJsonSchema(GetItemReviewHighlightsInputSchema),
+    annotations: READ_ONLY_ANNOTATIONS('Get Item Review Highlights'),
   },
 ] as const;
 
@@ -4343,6 +4368,7 @@ export interface McpDataReaders {
   getPublicReviewerProfile?: (
     slug: string
   ) => Promise<PublicReviewerProfile | null>;
+  getCachedMasterProductPoints?: typeof getCachedMasterProductPoints;
   groupCatalogRowsByItem?: (
     rows: readonly MasterProduct[]
   ) => Promise<MasterProduct[]>;
@@ -4439,6 +4465,7 @@ const DEFAULT_MCP_READERS: McpDataReaders = {
   getPublicBusinessDetail,
   getPublicBusinessOrganizationRating,
   getPublicReviewerProfile,
+  getCachedMasterProductPoints,
   groupCatalogRowsByItem: (rows) => groupCatalogRowsByItem(rows),
   getItemSlugsFor: (slugs) => getItemSlugsFor(slugs),
   nowIso: () => new Date().toISOString(),
@@ -10199,6 +10226,7 @@ function resolveMcpReaders(customReaders: unknown): McpDataReaders {
     'getPublicBusinessDetail',
     'getPublicBusinessOrganizationRating',
     'getPublicReviewerProfile',
+    'getCachedMasterProductPoints',
     'groupCatalogRowsByItem',
     'getItemSlugsFor',
     'nowIso',
@@ -10374,6 +10402,15 @@ function resolveMcpReaders(customReaders: unknown): McpDataReaders {
       'function'
     ) {
       setOwnProperty(readers, 'getPublicReviewerProfile', async () => null);
+    }
+    if (
+      typeof safeGetOwn(customReaders, 'getCachedMasterProductPoints') !==
+      'function'
+    ) {
+      setOwnProperty(readers, 'getCachedMasterProductPoints', async () => ({
+        rows: [],
+        reviewCount: 0,
+      }));
     }
     if (
       typeof safeGetOwn(customReaders, 'groupCatalogRowsByItem') !== 'function'
@@ -11420,6 +11457,56 @@ export async function handleMcpHttpPost(
               );
             }
 
+            case 'get_price_history_summary': {
+              const parsed =
+                GetPriceHistorySummaryInputSchema.safeParse(safeToolArgs);
+              if (!parsed.success) {
+                return jsonRpcErrorResponse(
+                  200,
+                  requestId,
+                  -32602,
+                  formatZodIssuesForMcp(parsed.error.issues),
+                  undefined,
+                  undefined,
+                  activeProtocolVersion
+                );
+              }
+              const result = await executeGetPriceHistorySummary(
+                parsed.data,
+                readers
+              );
+              return jsonRpcResultResponse(
+                requestId,
+                result as unknown as Record<string, unknown>,
+                activeProtocolVersion
+              );
+            }
+
+            case 'get_item_review_highlights': {
+              const parsed =
+                GetItemReviewHighlightsInputSchema.safeParse(safeToolArgs);
+              if (!parsed.success) {
+                return jsonRpcErrorResponse(
+                  200,
+                  requestId,
+                  -32602,
+                  formatZodIssuesForMcp(parsed.error.issues),
+                  undefined,
+                  undefined,
+                  activeProtocolVersion
+                );
+              }
+              const result = await executeGetItemReviewHighlights(
+                parsed.data,
+                readers
+              );
+              return jsonRpcResultResponse(
+                requestId,
+                result as unknown as Record<string, unknown>,
+                activeProtocolVersion
+              );
+            }
+
             default:
               return jsonRpcErrorResponse(
                 200,
@@ -11654,7 +11741,7 @@ export function buildRateLlmsTxt(): string {
       '',
       '### Read-Only MCP Tools (`POST /api/mcp`)',
       '',
-      'The 11 localized tools (`search_verified_catalog`, `get_22_store_offers_and_price_truth`, `compare_devices_by_use_case`, `audit_listing_url`, `get_genuine_deals`, `optimize_combo_cart`, `calculate_effective_price`, `get_chain_branches`, `get_item_relations`, `get_merchant_trust_profile`, `get_category_leaderboard`) accept optional `locale` (`vi`, `en`, `cs`; defaults to `vi`) and return an additive canonical `display_name` while keeping raw `name` unchanged.',
+      'The 13 localized tools (`search_verified_catalog`, `get_22_store_offers_and_price_truth`, `compare_devices_by_use_case`, `audit_listing_url`, `get_genuine_deals`, `optimize_combo_cart`, `calculate_effective_price`, `get_chain_branches`, `get_item_relations`, `get_merchant_trust_profile`, `get_category_leaderboard`, `get_price_history_summary`, `get_item_review_highlights`) accept optional `locale` (`vi`, `en`, `cs`; defaults to `vi`) and return an additive canonical `display_name` while keeping raw `name` unchanged.',
       '',
       '1. `search_verified_catalog`: Search normalized products and items across all 38 category slugs (see "38 Canonical Categories" below) with brand, price floor/ceiling (VND, or PCT rates for `bank-savings`), place location (`province`, `district`), chain `sector`, `bankType`, and rating sort (`limit <= 10`). Excludes sold-out and implausibly low bait-price listings. A category with no published items yet returns empty results.',
       '2. `get_22_store_offers_and_price_truth`: Fetch verified in-stock offers across all 22 Vietnamese retail platforms, historical floor/median price truth, Deal Radar fake-sale flags, Bayesian rating (`k = 3`, prior `4.2`), and 6-axis Review Trust Model v2 summary for a product slug (`limit <= 10`).',
@@ -11672,6 +11759,8 @@ export function buildRateLlmsTxt(): string {
       '14. `get_merchant_trust_profile`: Merchant trust lookup by `id` or `slug` with DOSafe scam risk, AI review risk (`null` if unanalyzed), and 5-star store rating.',
       '15. `get_category_leaderboard`: Category leaderboard rankings (`category`, `criterion`, `priceSegment`, `brand`, `query`, `limit` 1..10, `locale`) with 5-star buyer/expert/combined ratings and verified floor prices.',
       '16. `get_reviewer_profile`: Public community reviewer or expert publication profile by `slug` with rank tier, identity verification, recent authentic reviews, and 5-star expert evaluations (zero PII).',
+      '17. `get_price_history_summary`: Rolling 30-day or 90-day historical min/median/max VND (or PCT) price band, current verified floor, price percentile, buy-timing signal (`30d_floor`, `near_floor`, `typical`, `elevated`, `insufficient_data`), store count, and freshness timestamps by `slug`.',
+      '18. `get_item_review_highlights`: AI-clustered pros/cons (`rate.product_points`) and top high-trust verified review excerpts (`authenticity_score >= 0.7`, fallback to highest verified) with 5-star ratings and canonical citation URLs (`limit` 1..10, zero PII).',
       '',
       '### Read-Only MCP Resources (`resources/list`, `resources/read`)',
       '',
@@ -11800,7 +11889,7 @@ export function buildRateLlmsFullTxt(): string {
       `- Descriptor: ${CANONICAL_RATE_ORIGIN}/.well-known/mcp.json`,
       `- Supported Protocol Versions: ${SUPPORTED_MCP_PROTOCOL_VERSIONS.map((v) => `\`${v}\``).join(', ')}`,
       `- Limits: Public read-only, no API key required, body <= ${MAX_MCP_BODY_BYTES} bytes, max ${MAX_MCP_RESULT_ITEMS} items per call, ${MCP_RATE_LIMIT_MAX_REQUESTS} req/min per IP.`,
-      '- Localization: The 11 localized tools accept optional `locale` (`vi`, `en`, `cs`; defaults to `vi`) and add localized `display_name` while preserving raw `name`.',
+      '- Localization: The 13 localized tools accept optional `locale` (`vi`, `en`, `cs`; defaults to `vi`) and add localized `display_name` while preserving raw `name`.',
       '',
       ...toolDetails,
       '',

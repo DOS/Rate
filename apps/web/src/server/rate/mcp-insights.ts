@@ -1,0 +1,2005 @@
+import 'server-only';
+import { z } from 'zod';
+import {
+  applyCategorySpecTemplate,
+  normalizeOfferId,
+  plausibleOffers,
+} from '@repo/shared-data/rules';
+import {
+  MAX_VALID_VND_PRICE,
+  getMasterProductCategorySlug,
+  getMasterProductHref,
+  type CanonicalCategorySlug,
+  type MasterProduct,
+  type MasterProductPriceHistorySummary,
+  type MerchantOffer,
+  type ReviewAnalysisSummary,
+  type ReviewItem,
+} from '@/lib/rate-api';
+import {
+  parseMillimeterScopePin,
+  scopeOffersByMillimeterPin,
+  slugCarriesMillimeterSize,
+  type MillimeterScopePin,
+} from '@/lib/alphanumeric-search';
+import { isOfferCurrent } from '@/lib/product-market-stats';
+import {
+  normalizePriceCurrency,
+  sanitizeCurrencyPriceValue,
+} from '@/lib/locale-format';
+import {
+  formatProductDisplayTitle,
+  type ProductDisplayTitleInput,
+} from '@/lib/product-display-title';
+import { normalizeRateLocale, type SupportedRateLocale } from '@/lib/rate-i18n';
+import {
+  productRatingScore5,
+  resolveCompareExpertRating5Shown,
+  resolveListingPriceCurrency,
+} from '@/lib/rate-domain';
+import {
+  displayedScore5,
+  expertScore10ToStars5,
+  roundScore,
+} from '@/lib/rating-display';
+import {
+  evaluateReviewTrustAssessment,
+  toSafeNonNegativeVoteCount,
+  type ReviewTrustAssessment,
+} from '@/lib/review-scoring';
+import {
+  selectProductPoints,
+  type StoredProductPointRow,
+} from '@/lib/product-points-display';
+import {
+  DATA_FRESHNESS_UNKNOWN,
+  parseValidIsoTimestampMs,
+  resolveNewestFreshnessIso,
+} from './agent-telemetry';
+import type { MasterProductPointsData } from './product-points';
+
+const CANONICAL_RATE_ORIGIN = 'https://rate.vn';
+const AUTOMATED_BENCHMARK_METHODOLOGY_URL =
+  'https://rate.vn/methodology#automated-benchmark';
+const MAX_MCP_HIGHLIGHT_ITEMS = 10;
+const DEFAULT_MCP_HIGHLIGHT_ITEMS = 5;
+const DAY_MS = 86_400_000;
+const HIGH_TRUST_AUTHENTICITY_THRESHOLD = 0.7;
+const ARRAY_INDEX_KEY_RE = /^(?:0|[1-9]\d*)$/;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+const EMAIL_PII_RE = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
+const PHONE_PII_RE = /(?<!\d)(?:\+?84|0)(?:[\s.-]*\d){8,10}(?!\d)/g;
+
+const UNSAFE_OBJECT_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+]);
+
+const DISALLOWED_IDENTIFIER_TOKENS = new Set([
+  'null',
+  'undefined',
+  'nan',
+  'none',
+  'infinity',
+  '-infinity',
+  'true',
+  'false',
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+export type PriceHistorySignal =
+  '30d_floor' | 'near_floor' | 'typical' | 'elevated' | 'insufficient_data';
+
+export type ReviewHighlightSelectionTier =
+  'high_trust_verified' | 'verified_fallback' | 'none';
+
+export interface McpInsightsToolCallResult {
+  content: Array<{ type: 'text'; text: string }>;
+  structuredContent: Record<string, unknown>;
+  isError?: boolean;
+}
+
+export interface McpInsightsResolvedCompareTarget {
+  variantSlug: string | null;
+  itemId: string | null;
+}
+
+export interface McpInsightsDataReaders {
+  getCachedMasterProductBySlug: (slug: string) => Promise<MasterProduct | null>;
+  getCachedMasterProductOffers: (
+    masterProductId: string
+  ) => Promise<MerchantOffer[]>;
+  getCachedMasterProductReviews: (
+    masterProductId: string
+  ) => Promise<ReviewItem[]>;
+  getCachedMasterProductReviewSummary: (
+    masterProductId: string,
+    existingReviews?: ReviewItem[]
+  ) => Promise<ReviewAnalysisSummary>;
+  getCachedMasterProductPriceHistory: (
+    masterProductId: string,
+    existingOffers?: MerchantOffer[]
+  ) => Promise<MasterProductPriceHistorySummary>;
+  getCachedMasterProductPoints?: (
+    masterProductId: string,
+    productSlug?: string | null,
+    categorySlug?: string | null,
+    itemId?: string | null
+  ) => Promise<MasterProductPointsData>;
+  resolveCompareTokenTarget?: (
+    rawToken: string
+  ) => Promise<McpInsightsResolvedCompareTarget>;
+  nowIso?: () => string;
+}
+
+function isUnsafeObjectKey(key: string): boolean {
+  return typeof key !== 'string' || UNSAFE_OBJECT_KEYS.has(key.toLowerCase());
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function safeGetOwn(record: unknown, key: string): unknown {
+  if (!isPlainRecord(record) || isUnsafeObjectKey(key)) return undefined;
+  try {
+    return Object.hasOwn(record, key) ? record[key] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function setOwnProperty(
+  target: Record<string, unknown>,
+  key: string,
+  value: unknown
+): void {
+  if (isUnsafeObjectKey(key)) return;
+  const desc = Object.create(null) as PropertyDescriptor;
+  desc.value = value;
+  desc.writable = true;
+  desc.enumerable = true;
+  desc.configurable = true;
+  Object.defineProperty(target, key, desc);
+}
+
+function normalizeFiniteNumber(value: number): number {
+  return Object.is(value, -0) ? 0 : value;
+}
+
+function toWellFormedString(raw: string): string {
+  const maybe = (raw as unknown as { toWellFormed?: () => string })
+    .toWellFormed;
+  if (typeof maybe === 'function') {
+    return maybe.call(raw);
+  }
+  return raw.replace(LONE_SURROGATE_RE, '\uFFFD');
+}
+
+function stripLoneSurrogates(raw: string): string {
+  return raw.replace(LONE_SURROGATE_RE, '');
+}
+
+function sliceUtf16Safe(value: string, maxUnits: number): string {
+  if (maxUnits <= 0 || value.length === 0) return '';
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  const lastCode = value.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return end > 0 ? value.slice(0, end) : '';
+}
+
+function replaceTypographicDashes(value: string): string {
+  return value.replace(/\s*[\u2013\u2014]+\s*/g, ' - ');
+}
+
+function sanitizePublicText(raw: unknown, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
+  const bounded = sliceUtf16Safe(raw, Math.max(maxLen * 3, 512));
+  const cleaned = replaceTypographicDashes(stripLoneSurrogates(bounded))
+    .replace(/\p{Cc}+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return sliceUtf16Safe(cleaned, maxLen);
+}
+
+export function sanitizeReviewHighlightText(
+  raw: unknown,
+  maxLen = 320
+): string {
+  const base = sanitizePublicText(raw, maxLen * 2);
+  if (!base) return '';
+  const redacted = base
+    .replace(EMAIL_PII_RE, '[redacted]')
+    .replace(PHONE_PII_RE, '[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (redacted.length <= maxLen) return redacted;
+  const truncated = sliceUtf16Safe(redacted, Math.max(1, maxLen - 3)).trimEnd();
+  return `${truncated}...`;
+}
+
+function denseArrayElements<T>(raw: unknown, maxItems = 5_000): T[] {
+  if (!safeIsArray(raw)) return [];
+  let len: number;
+  try {
+    len = raw.length;
+  } catch {
+    return [];
+  }
+  if (!Number.isSafeInteger(len) || len <= 0) return [];
+  let keys: string[];
+  try {
+    keys = Object.keys(raw);
+  } catch {
+    return [];
+  }
+  const indices: number[] = [];
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (!ARRAY_INDEX_KEY_RE.test(key)) continue;
+    const idx = Number(key);
+    if (Number.isSafeInteger(idx) && idx >= 0 && idx < len) {
+      indices.push(idx);
+    }
+  }
+  indices.sort((a, b) => a - b);
+  const cap =
+    typeof maxItems === 'number' && Number.isFinite(maxItems) && maxItems >= 0
+      ? Math.floor(maxItems)
+      : indices.length;
+  const out: T[] = [];
+  for (let i = 0; i < indices.length && out.length < cap; i += 1) {
+    const idx = indices[i]!;
+    const key = String(idx);
+    try {
+      if (!Object.hasOwn(raw, key)) continue;
+      out.push(raw[idx] as T);
+    } catch {
+      // Ignore throwing getters on sparse or hostile arrays.
+    }
+  }
+  return out;
+}
+
+function deepSanitizeWellFormed<T>(value: T, depth = 0): T {
+  if (depth > 20 || value === null || value === undefined) {
+    return value;
+  }
+  if (typeof value === 'string') {
+    return toWellFormedString(value) as unknown as T;
+  }
+  if (typeof value === 'number') {
+    return (Number.isFinite(value)
+      ? normalizeFiniteNumber(value)
+      : null) as unknown as T;
+  }
+  if (typeof value !== 'object') {
+    return value;
+  }
+  if (safeIsArray(value)) {
+    const dense = denseArrayElements<unknown>(value);
+    return dense.map((item) =>
+      deepSanitizeWellFormed(item, depth + 1)
+    ) as unknown as T;
+  }
+  if (!isPlainRecord(value)) {
+    return {} as unknown as T;
+  }
+  const out: Record<string, unknown> = {};
+  let keys: string[];
+  try {
+    keys = Object.keys(value);
+  } catch {
+    return out as unknown as T;
+  }
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!;
+    if (isUnsafeObjectKey(key)) continue;
+    const rawVal = safeGetOwn(value, key);
+    if (rawVal === undefined) continue;
+    setOwnProperty(
+      out,
+      toWellFormedString(key),
+      deepSanitizeWellFormed(rawVal, depth + 1)
+    );
+  }
+  return out as unknown as T;
+}
+
+function buildInsightsToolResult(
+  payload: Record<string, unknown>,
+  isError = false
+): McpInsightsToolCallResult {
+  const sanitized = deepSanitizeWellFormed(payload);
+  return {
+    content: [{ type: 'text', text: JSON.stringify(sanitized) }],
+    structuredContent: sanitized,
+    ...(isError ? { isError: true } : {}),
+  };
+}
+
+function resolveValidIsoTimestamp(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 64) return null;
+  const ms = parseValidIsoTimestampMs(trimmed);
+  return ms !== null ? new Date(ms).toISOString() : null;
+}
+
+function safeNowIso(readers?: McpInsightsDataReaders | null): string {
+  try {
+    if (typeof readers?.nowIso === 'function') {
+      const candidate = resolveValidIsoTimestamp(readers.nowIso());
+      if (candidate) return candidate;
+    }
+  } catch {
+    // Fall back to system wall clock.
+  }
+  return new Date().toISOString();
+}
+
+function safeStringOrEmpty(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+function safeStringOrNull(value: unknown): string | null {
+  return typeof value === 'string' ? value : null;
+}
+
+function safeBoolean(value: unknown): boolean {
+  return Boolean(value);
+}
+
+function parseFiniteDecimalInput(raw: unknown): number {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? normalizeFiniteNumber(raw) : Number.NaN;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 64 || /^[+-]?0[xbo]/i.test(trimmed)) {
+      return Number.NaN;
+    }
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? normalizeFiniteNumber(parsed) : Number.NaN;
+  }
+  return Number.NaN;
+}
+
+function toSafeFiniteNumberOrNull(raw: unknown): number | null {
+  const parsed = parseFiniteDecimalInput(raw);
+  return Number.isFinite(parsed) ? normalizeFiniteNumber(parsed) : null;
+}
+
+function toSafeNonNegativeInt(raw: unknown, fallback = 0): number {
+  const parsed = parseFiniteDecimalInput(raw);
+  if (!Number.isFinite(parsed) || parsed < 0) return fallback;
+  return normalizeFiniteNumber(
+    Math.min(Number.MAX_SAFE_INTEGER, Math.floor(parsed))
+  );
+}
+
+function safeMinNumber(values: readonly number[]): number | null {
+  let min: number | null = null;
+  for (let i = 0; i < values.length; i += 1) {
+    const v = values[i]!;
+    if (typeof v !== 'number' || !Number.isFinite(v)) continue;
+    const norm = normalizeFiniteNumber(v);
+    if (min === null || norm < min) min = norm;
+  }
+  return min;
+}
+
+function safeMaxNumber(values: readonly number[]): number | null {
+  let max: number | null = null;
+  for (let i = 0; i < values.length; i += 1) {
+    const v = values[i]!;
+    if (typeof v !== 'number' || !Number.isFinite(v)) continue;
+    const norm = normalizeFiniteNumber(v);
+    if (max === null || norm > max) max = norm;
+  }
+  return max;
+}
+
+function computeMedianPrice(
+  prices: readonly number[],
+  currency?: string | null
+): number | null {
+  const dense = denseArrayElements<unknown>(prices);
+  const valid: number[] = [];
+  for (let i = 0; i < dense.length; i += 1) {
+    const v = dense[i];
+    if (
+      typeof v === 'number' &&
+      Number.isFinite(v) &&
+      v > 0 &&
+      v <= MAX_VALID_VND_PRICE
+    ) {
+      valid.push(normalizeFiniteNumber(v));
+    }
+  }
+  valid.sort((a, b) => a - b);
+  if (valid.length === 0) return null;
+  const mid = Math.floor(valid.length / 2);
+  if (valid.length % 2 === 1) {
+    const val = sanitizeCurrencyPriceValue(valid[mid]!, currency);
+    return val > 0 ? normalizeFiniteNumber(val) : null;
+  }
+  const avg = (valid[mid - 1]! + valid[mid]!) / 2;
+  if (normalizePriceCurrency(currency) === 'PCT') {
+    const roundedPct = Math.round(avg * 100) / 100;
+    return roundedPct > 0 ? normalizeFiniteNumber(roundedPct) : null;
+  }
+  const rounded = Math.round(avg);
+  return rounded > 0 ? normalizeFiniteNumber(rounded) : null;
+}
+
+function isValidSlugToken(raw: string, maxLength = 120): boolean {
+  if (typeof raw !== 'string') return false;
+  const lower = raw.toLowerCase();
+  return (
+    raw.length >= 1 &&
+    raw.length <= maxLength &&
+    /^[a-zA-Z0-9._-]+$/.test(raw) &&
+    /[a-zA-Z0-9]/.test(raw) &&
+    !/^0+$/.test(raw) &&
+    !Object.prototype.hasOwnProperty.call(Object.prototype, raw) &&
+    !Object.prototype.hasOwnProperty.call(Object.prototype, lower) &&
+    !DISALLOWED_IDENTIFIER_TOKENS.has(lower) &&
+    !raw.startsWith('.') &&
+    !raw.endsWith('.') &&
+    !raw.includes('..')
+  );
+}
+
+function isValidCatalogSlugOrPin(token: string): boolean {
+  if (typeof token !== 'string') return false;
+  const atIdx = token.indexOf('@');
+  if (atIdx === -1) {
+    return isValidSlugToken(token, 120);
+  }
+  if (token.indexOf('@', atIdx + 1) !== -1) return false;
+  const slugPart = token.slice(0, atIdx);
+  const variantPart = token.slice(atIdx + 1);
+  return (
+    isValidSlugToken(slugPart, 120) &&
+    variantPart.length >= 1 &&
+    variantPart.length <= 64 &&
+    /^[a-zA-Z0-9_-]+$/.test(variantPart) &&
+    /[a-zA-Z0-9]/.test(variantPart) &&
+    !DISALLOWED_IDENTIFIER_TOKENS.has(variantPart.toLowerCase())
+  );
+}
+
+const MCP_INSIGHTS_LOCALE_FIELD = z
+  .string()
+  .trim()
+  .max(32)
+  .optional()
+  .describe(
+    'Optional display language (`vi`, `en`, or `cs`; defaults to `vi`) for the additive `display_name` field while keeping raw `name` unchanged.'
+  );
+
+export const GetPriceHistorySummaryInputSchema = z.strictObject({
+  slug: z
+    .string()
+    .trim()
+    .min(1)
+    .max(185)
+    .transform((v) => v.toLowerCase())
+    .refine(isValidCatalogSlugOrPin, 'Invalid product slug')
+    .describe(
+      'Canonical Rate.vn product or Item slug (or variant-pinned token such as "apple-iphone-16-pro-max@256gb").'
+    ),
+  days: z
+    .union([z.literal(30), z.literal(90)])
+    .default(30)
+    .describe(
+      'Rolling historical lookback window in days (30 or 90; defaults to 30).'
+    ),
+  locale: MCP_INSIGHTS_LOCALE_FIELD,
+});
+
+export const GetItemReviewHighlightsInputSchema = z.strictObject({
+  slug: z
+    .string()
+    .trim()
+    .min(1)
+    .max(185)
+    .transform((v) => v.toLowerCase())
+    .refine(isValidCatalogSlugOrPin, 'Invalid item slug')
+    .describe(
+      'Canonical Rate.vn product, service, place, or organization slug (for example "apple-iphone-16-pro-max-256gb").'
+    ),
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(MAX_MCP_HIGHLIGHT_ITEMS)
+    .default(DEFAULT_MCP_HIGHLIGHT_ITEMS)
+    .describe(
+      'Maximum number of high-trust verified review excerpts to return (1 to 10; defaults to 5).'
+    ),
+  locale: MCP_INSIGHTS_LOCALE_FIELD,
+});
+
+function buildCanonicalRateUrl(pathname: string): string {
+  const cleanPath = pathname.startsWith('/') ? pathname : `/${pathname}`;
+  if (cleanPath.includes('..') || cleanPath.includes('//')) {
+    return CANONICAL_RATE_ORIGIN;
+  }
+  return `${CANONICAL_RATE_ORIGIN}${cleanPath}`;
+}
+
+function sanitizeMcpDisplayName(
+  product: unknown,
+  locale: SupportedRateLocale,
+  categoryOverride?: CanonicalCategorySlug | null
+): string {
+  const rec = isPlainRecord(product) ? product : null;
+  if (!rec) return '';
+  const fallbackName = sanitizePublicText(safeGetOwn(rec, 'name'), 240);
+  const titleInput: ProductDisplayTitleInput = {
+    slug: safeStringOrNull(safeGetOwn(rec, 'slug')),
+    name: safeStringOrNull(safeGetOwn(rec, 'name')),
+    brand: safeStringOrNull(safeGetOwn(rec, 'brand')),
+    model: safeStringOrNull(safeGetOwn(rec, 'model')),
+    storage_gb: toSafeFiniteNumberOrNull(safeGetOwn(rec, 'storage_gb')),
+    category_slug: categoryOverride ?? null,
+    specifications: isPlainRecord(safeGetOwn(rec, 'specifications'))
+      ? (safeGetOwn(rec, 'specifications') as Record<string, unknown>)
+      : null,
+    metadata: isPlainRecord(safeGetOwn(rec, 'metadata'))
+      ? (safeGetOwn(rec, 'metadata') as Record<string, unknown>)
+      : null,
+  };
+  const formatted = sanitizePublicText(
+    formatProductDisplayTitle(titleInput, locale),
+    240
+  );
+  return formatted || fallbackName;
+}
+
+function readExpertScoreOrigin(
+  product: unknown
+): 'external_expert' | 'automated_benchmark' | 'mixed' | null {
+  const rec = isPlainRecord(product) ? product : null;
+  const raw = rec ? safeGetOwn(rec, 'expert_score_origin') : null;
+  if (
+    raw === 'external_expert' ||
+    raw === 'automated_benchmark' ||
+    raw === 'mixed'
+  ) {
+    return raw;
+  }
+  return null;
+}
+
+function resolveFiveStarDisplayValue(rawRating5: unknown): number | null {
+  const n = toSafeFiniteNumberOrNull(rawRating5);
+  if (n === null || n <= 0) return null;
+  const shown = displayedScore5(Math.min(5, n));
+  return shown > 0 ? normalizeFiniteNumber(shown) : null;
+}
+
+export function formatStars5Badge(rating5: number | null): string | null {
+  if (
+    typeof rating5 !== 'number' ||
+    !Number.isFinite(rating5) ||
+    rating5 <= 0
+  ) {
+    return null;
+  }
+  const shown = displayedScore5(Math.min(5, rating5));
+  if (shown <= 0) return null;
+  return `★ ${shown.toFixed(1)}/5`;
+}
+
+async function resolveCatalogSlugTarget(
+  rawSlug: string,
+  readers: McpInsightsDataReaders
+): Promise<{
+  resolvedSlug: string;
+  resolvedItemId: string | null;
+  mmPin: MillimeterScopePin | null;
+  unresolvedVariantPin: boolean;
+}> {
+  const parsedPin = rawSlug.includes('@')
+    ? parseMillimeterScopePin(rawSlug)
+    : null;
+
+  if (parsedPin) {
+    if (readers.resolveCompareTokenTarget) {
+      const directResolved = await readers.resolveCompareTokenTarget(rawSlug);
+      const directVariant = safeStringOrNull(
+        safeGetOwn(directResolved, 'variantSlug')
+      );
+      const directItemId = safeStringOrNull(
+        safeGetOwn(directResolved, 'itemId')
+      );
+      if (
+        directVariant &&
+        !directVariant.includes('@') &&
+        slugCarriesMillimeterSize(directVariant, parsedPin.mmSize)
+      ) {
+        return {
+          resolvedSlug: directVariant,
+          resolvedItemId: directItemId,
+          mmPin: parsedPin,
+          unresolvedVariantPin: false,
+        };
+      }
+      const baseResolved = await readers.resolveCompareTokenTarget(
+        parsedPin.baseSlug
+      );
+      const baseVariant = safeStringOrNull(
+        safeGetOwn(baseResolved, 'variantSlug')
+      );
+      const baseItemId = safeStringOrNull(safeGetOwn(baseResolved, 'itemId'));
+      return {
+        resolvedSlug:
+          baseVariant && !baseVariant.includes('@')
+            ? baseVariant
+            : parsedPin.baseSlug,
+        resolvedItemId: baseItemId ?? directItemId,
+        mmPin: parsedPin,
+        unresolvedVariantPin: false,
+      };
+    }
+    return {
+      resolvedSlug: parsedPin.baseSlug,
+      resolvedItemId: null,
+      mmPin: parsedPin,
+      unresolvedVariantPin: false,
+    };
+  }
+
+  if (readers.resolveCompareTokenTarget) {
+    const resolved = await readers.resolveCompareTokenTarget(rawSlug);
+    const variantSlug = safeStringOrNull(safeGetOwn(resolved, 'variantSlug'));
+    const itemId = safeStringOrNull(safeGetOwn(resolved, 'itemId'));
+    if (variantSlug && !variantSlug.includes('@')) {
+      return {
+        resolvedSlug: variantSlug,
+        resolvedItemId: itemId,
+        mmPin: null,
+        unresolvedVariantPin: false,
+      };
+    }
+    if (rawSlug.includes('@')) {
+      return {
+        resolvedSlug: rawSlug,
+        resolvedItemId: itemId,
+        mmPin: null,
+        unresolvedVariantPin: true,
+      };
+    }
+    return {
+      resolvedSlug: rawSlug,
+      resolvedItemId: itemId,
+      mmPin: null,
+      unresolvedVariantPin: false,
+    };
+  }
+
+  if (rawSlug.includes('@')) {
+    return {
+      resolvedSlug: rawSlug,
+      resolvedItemId: null,
+      mmPin: null,
+      unresolvedVariantPin: true,
+    };
+  }
+
+  return {
+    resolvedSlug: rawSlug,
+    resolvedItemId: null,
+    mmPin: null,
+    unresolvedVariantPin: false,
+  };
+}
+
+function resolveProductObservedAt(
+  product: MasterProduct,
+  fallbackIso: string
+): {
+  observedAt: string;
+  freshnessSource: 'product_updated_at' | 'cache_snapshot';
+} {
+  const fromProduct = resolveValidIsoTimestamp(
+    safeGetOwn(product, 'updated_at')
+  );
+  if (fromProduct) {
+    return { observedAt: fromProduct, freshnessSource: 'product_updated_at' };
+  }
+  return { observedAt: fallbackIso, freshnessSource: 'cache_snapshot' };
+}
+
+function resolveOfferCrawlObservedAt(rawOffer: unknown): string | null {
+  const record = isPlainRecord(rawOffer) ? rawOffer : null;
+  if (!record) return null;
+  const newest = resolveNewestFreshnessIso([
+    safeGetOwn(record, 'price_observed_at'),
+    safeGetOwn(record, 'observed_at'),
+    safeGetOwn(record, 'last_crawled_at'),
+  ]);
+  if (newest !== DATA_FRESHNESS_UNKNOWN) return newest;
+  return (
+    safeStringOrNull(safeGetOwn(record, 'observed_at')) ??
+    safeStringOrNull(safeGetOwn(record, 'price_observed_at')) ??
+    safeStringOrNull(safeGetOwn(record, 'last_crawled_at'))
+  );
+}
+
+function resolveOfferVerificationObservedAt(
+  rawOffer: unknown,
+  historyPointIso?: string | null
+): string | null {
+  const record = isPlainRecord(rawOffer) ? rawOffer : null;
+  const explicitObservation = resolveNewestFreshnessIso([
+    historyPointIso,
+    record ? safeGetOwn(record, 'price_observed_at') : undefined,
+    record ? safeGetOwn(record, 'observed_at') : undefined,
+    record ? safeGetOwn(record, 'last_crawled_at') : undefined,
+  ]);
+  if (explicitObservation !== DATA_FRESHNESS_UNKNOWN) {
+    return explicitObservation;
+  }
+  const fallbackUpdated = resolveNewestFreshnessIso([
+    record ? safeGetOwn(record, 'updated_at') : undefined,
+  ]);
+  return fallbackUpdated !== DATA_FRESHNESS_UNKNOWN ? fallbackUpdated : null;
+}
+
+function partitionMerchantOffers(offers: readonly MerchantOffer[]): {
+  safeOffers: MerchantOffer[];
+  inStockOffers: MerchantOffer[];
+  plausibleInStockOffers: MerchantOffer[];
+  excludedUnavailableCount: number;
+  excludedBaitCount: number;
+  baitOfferIds: Set<string>;
+} {
+  const dense = denseArrayElements<unknown>(offers);
+  const safeOffers: MerchantOffer[] = [];
+  for (let i = 0; i < dense.length; i += 1) {
+    const item = dense[i];
+    if (isPlainRecord(item)) {
+      safeOffers.push(item as unknown as MerchantOffer);
+    }
+  }
+  const inStockOffers: MerchantOffer[] = [];
+  for (let i = 0; i < safeOffers.length; i += 1) {
+    const o = safeOffers[i]!;
+    try {
+      const crawlObservedAt = resolveOfferCrawlObservedAt(o);
+      if (
+        !isOfferCurrent({
+          availability: safeGetOwn(
+            o,
+            'availability'
+          ) as MerchantOffer['availability'],
+          platform: safeStringOrNull(safeGetOwn(o, 'platform')),
+          observed_at: crawlObservedAt,
+        })
+      ) {
+        continue;
+      }
+      const price = parseFiniteDecimalInput(safeGetOwn(o, 'price_current'));
+      if (Number.isFinite(price) && price > 0 && price <= MAX_VALID_VND_PRICE) {
+        inStockOffers.push(o);
+      }
+    } catch {
+      continue;
+    }
+  }
+
+  let plausibleInStockOffers: MerchantOffer[];
+  try {
+    plausibleInStockOffers = plausibleOffers(inStockOffers);
+  } catch {
+    plausibleInStockOffers = [];
+  }
+
+  const plausibleSet = new Set<MerchantOffer>(plausibleInStockOffers);
+  const baitOfferIds = new Set<string>();
+  const registerOfferId = (target: Set<string>, rawId: string): void => {
+    if (!rawId) return;
+    target.add(rawId);
+    const norm = normalizeOfferId(rawId);
+    if (norm) target.add(norm);
+  };
+
+  for (let i = 0; i < inStockOffers.length; i += 1) {
+    const off = inStockOffers[i]!;
+    if (!plausibleSet.has(off)) {
+      registerOfferId(baitOfferIds, safeStringOrEmpty(safeGetOwn(off, 'id')));
+    }
+  }
+  for (let i = 0; i < safeOffers.length; i += 1) {
+    const off = safeOffers[i]!;
+    const merchant = safeGetOwn(off, 'merchant');
+    if (safeBoolean(safeGetOwn(merchant, 'bait_price_warning'))) {
+      registerOfferId(baitOfferIds, safeStringOrEmpty(safeGetOwn(off, 'id')));
+    }
+  }
+
+  return {
+    safeOffers,
+    inStockOffers,
+    plausibleInStockOffers,
+    excludedUnavailableCount: Math.max(
+      0,
+      safeOffers.length - inStockOffers.length
+    ),
+    excludedBaitCount: Math.max(
+      0,
+      inStockOffers.length - plausibleInStockOffers.length
+    ),
+    baitOfferIds,
+  };
+}
+
+export interface PriceHistoryWindowComputationInput {
+  readonly days: 30 | 90;
+  readonly snapshotIso: string;
+  readonly currency: 'VND' | 'PCT';
+  readonly historyPoints: unknown;
+  readonly plausibleInStockOffers: readonly MerchantOffer[];
+  readonly baitOfferIds?: ReadonlySet<string>;
+  readonly allowedScopedOfferIds?: ReadonlySet<string> | null;
+}
+
+export interface PriceHistoryWindowComputationResult {
+  readonly windowDays: 30 | 90;
+  readonly windowStartIso: string;
+  readonly windowEndIso: string;
+  readonly currentLowestPrice: number | null;
+  readonly minPrice: number | null;
+  readonly medianPrice: number | null;
+  readonly maxPrice: number | null;
+  readonly currentPricePercentile: number | null;
+  readonly priceSignal: PriceHistorySignal;
+  readonly storeCount: number;
+  readonly platformCount: number;
+  readonly activeOfferCount: number;
+  readonly historyPointCount: number;
+  readonly sampleCount: number;
+  readonly latestPriceObservedIso: string | null;
+  readonly latestHistoryIso: string | null;
+  readonly latestOfferCrawlIso: string | null;
+}
+
+export function computePriceHistoryWindowSummary(
+  input: PriceHistoryWindowComputationInput
+): PriceHistoryWindowComputationResult {
+  const days: 30 | 90 = input.days === 90 ? 90 : 30;
+  const snapshotMs = parseValidIsoTimestampMs(input.snapshotIso) ?? Date.now();
+  const cutoffMs = snapshotMs - days * DAY_MS;
+  const windowStartIso = new Date(cutoffMs).toISOString();
+  const windowEndIso = new Date(snapshotMs).toISOString();
+  const currency = normalizePriceCurrency(input.currency);
+
+  const distinctStores = new Set<string>();
+  const distinctPlatforms = new Set<string>();
+  const livePrices: number[] = [];
+  const liveOfferEntries: Array<{
+    offerId: string;
+    normId: string;
+    price: number;
+  }> = [];
+
+  let latestOfferCrawlIso: string | null = null;
+  const offers = denseArrayElements<MerchantOffer>(
+    input.plausibleInStockOffers
+  );
+  for (let i = 0; i < offers.length; i += 1) {
+    const off = offers[i];
+    if (!isPlainRecord(off)) continue;
+    const offCur = normalizePriceCurrency(
+      safeStringOrNull(safeGetOwn(off, 'currency')) ?? currency
+    );
+    const sanitizedPrice = sanitizeCurrencyPriceValue(
+      parseFiniteDecimalInput(safeGetOwn(off, 'price_current')),
+      offCur
+    );
+    const validPrice =
+      Number.isFinite(sanitizedPrice) &&
+      sanitizedPrice > 0 &&
+      sanitizedPrice <= MAX_VALID_VND_PRICE
+        ? normalizeFiniteNumber(sanitizedPrice)
+        : null;
+    if (validPrice === null) continue;
+
+    livePrices.push(validPrice);
+    const offerId = safeStringOrEmpty(safeGetOwn(off, 'id'));
+    const normId = normalizeOfferId(offerId);
+    liveOfferEntries.push({ offerId, normId, price: validPrice });
+
+    const merchant = safeGetOwn(off, 'merchant');
+    const platformRaw =
+      safeStringOrEmpty(safeGetOwn(merchant, 'platform')) ||
+      safeStringOrEmpty(safeGetOwn(off, 'platform'));
+    const platformKey = sanitizePublicText(platformRaw, 32).toLowerCase();
+    if (platformKey) {
+      distinctPlatforms.add(platformKey);
+    }
+    const merchantId = sanitizePublicText(
+      safeGetOwn(merchant, 'id'),
+      128
+    ).toLowerCase();
+    const merchantName = sanitizePublicText(
+      safeGetOwn(merchant, 'name'),
+      160
+    ).toLowerCase();
+    const storeKey =
+      merchantId ||
+      (platformKey && merchantName ? `${platformKey}:${merchantName}` : '') ||
+      offerId ||
+      `offer_${i}`;
+    distinctStores.add(storeKey);
+
+    const crawlIso = resolveOfferVerificationObservedAt(off, null);
+    if (crawlIso && (!latestOfferCrawlIso || crawlIso > latestOfferCrawlIso)) {
+      latestOfferCrawlIso = crawlIso;
+    }
+  }
+
+  const currentLowestPrice = safeMinNumber(livePrices);
+
+  const rawPoints = denseArrayElements<unknown>(input.historyPoints, 20_000);
+  const windowHistoryPrices: number[] = [];
+  const latestWindowPointByOffer = new Map<
+    string,
+    { recordedMs: number; price: number }
+  >();
+  let latestHistoryIso: string | null = null;
+
+  for (let i = 0; i < rawPoints.length; i += 1) {
+    const pt = rawPoints[i];
+    if (!isPlainRecord(pt)) continue;
+    const ptSource = safeGetOwn(pt, 'source');
+    const ptPlatform = safeGetOwn(pt, 'platform');
+    const ptId = safeGetOwn(pt, 'id');
+    if (
+      ptSource === 'live_listing' ||
+      ptPlatform === 'live_listing' ||
+      (typeof ptId === 'number' && ptId < 0)
+    ) {
+      continue;
+    }
+    const rawOfferId =
+      safeStringOrEmpty(safeGetOwn(pt, 'product_id')) ||
+      safeStringOrEmpty(safeGetOwn(pt, 'offer_id'));
+    const normOfferId = normalizeOfferId(rawOfferId);
+    if (
+      input.baitOfferIds &&
+      ((rawOfferId && input.baitOfferIds.has(rawOfferId)) ||
+        (normOfferId && input.baitOfferIds.has(normOfferId)))
+    ) {
+      continue;
+    }
+    if (input.allowedScopedOfferIds) {
+      const matchesAllowed =
+        (rawOfferId && input.allowedScopedOfferIds.has(rawOfferId)) ||
+        (normOfferId && input.allowedScopedOfferIds.has(normOfferId));
+      if (!matchesAllowed) continue;
+    }
+
+    const recordedIso = resolveValidIsoTimestamp(safeGetOwn(pt, 'recorded_at'));
+    if (!recordedIso) continue;
+    const recordedMs = parseValidIsoTimestampMs(recordedIso);
+    if (recordedMs === null) continue;
+
+    const ptCurrency = normalizePriceCurrency(
+      safeStringOrNull(safeGetOwn(pt, 'currency')) ?? currency
+    );
+    const ptPrice = sanitizeCurrencyPriceValue(
+      parseFiniteDecimalInput(safeGetOwn(pt, 'price')),
+      ptCurrency
+    );
+    if (
+      !Number.isFinite(ptPrice) ||
+      ptPrice <= 0 ||
+      ptPrice > MAX_VALID_VND_PRICE
+    ) {
+      continue;
+    }
+    const cleanPrice = normalizeFiniteNumber(ptPrice);
+
+    if (!latestHistoryIso || recordedIso > latestHistoryIso) {
+      latestHistoryIso = recordedIso;
+    }
+
+    if (recordedMs < cutoffMs) {
+      continue;
+    }
+
+    windowHistoryPrices.push(cleanPrice);
+    const trackLatest = (key: string): void => {
+      if (!key) return;
+      const prev = latestWindowPointByOffer.get(key);
+      if (!prev || recordedMs >= prev.recordedMs) {
+        latestWindowPointByOffer.set(key, { recordedMs, price: cleanPrice });
+      }
+    };
+    trackLatest(rawOfferId);
+    if (normOfferId && normOfferId !== rawOfferId) {
+      trackLatest(normOfferId);
+    }
+  }
+
+  // Combine recorded window history points with each current plausible offer price
+  // (when not already equal to that offer's latest recorded window point, matching
+  // `getMasterProductPriceHistory` in `rate-api.ts`) so the window band always
+  // bounds `currentLowestPrice`.
+  const windowSamples = [...windowHistoryPrices];
+  for (let i = 0; i < liveOfferEntries.length; i += 1) {
+    const entry = liveOfferEntries[i]!;
+    const latestForOffer =
+      (entry.offerId
+        ? latestWindowPointByOffer.get(entry.offerId)
+        : undefined) ??
+      (entry.normId ? latestWindowPointByOffer.get(entry.normId) : undefined);
+    if (!latestForOffer || latestForOffer.price !== entry.price) {
+      windowSamples.push(entry.price);
+    }
+  }
+
+  const minPrice = safeMinNumber(windowSamples);
+  const maxPrice = safeMaxNumber(windowSamples);
+  const medianPrice = computeMedianPrice(windowSamples, currency);
+
+  let currentPricePercentile: number | null = null;
+  let priceSignal: PriceHistorySignal = 'insufficient_data';
+
+  if (
+    currentLowestPrice !== null &&
+    windowHistoryPrices.length >= 1 &&
+    windowSamples.length >= 2 &&
+    minPrice !== null &&
+    maxPrice !== null &&
+    medianPrice !== null
+  ) {
+    if (minPrice === maxPrice) {
+      currentPricePercentile = 50;
+      priceSignal = 'typical';
+    } else {
+      if (currentLowestPrice <= minPrice) {
+        currentPricePercentile = 0;
+      } else if (currentLowestPrice >= maxPrice) {
+        currentPricePercentile = 100;
+      } else {
+        let belowCount = 0;
+        let equalCount = 0;
+        for (let i = 0; i < windowSamples.length; i += 1) {
+          const sample = windowSamples[i]!;
+          if (sample < currentLowestPrice) {
+            belowCount += 1;
+          } else if (sample === currentLowestPrice) {
+            equalCount += 1;
+          }
+        }
+        const rawPct =
+          ((belowCount + 0.5 * equalCount) / windowSamples.length) * 100;
+        currentPricePercentile = normalizeFiniteNumber(
+          Math.max(0, Math.min(100, Math.round(rawPct * 10) / 10))
+        );
+      }
+
+      if (currentLowestPrice <= minPrice) {
+        priceSignal = '30d_floor';
+      } else if (
+        currentLowestPrice < medianPrice &&
+        (currentPricePercentile <= 25 || currentLowestPrice <= minPrice * 1.03)
+      ) {
+        priceSignal = 'near_floor';
+      } else if (
+        currentLowestPrice > medianPrice &&
+        (currentPricePercentile >= 75 ||
+          currentLowestPrice >= medianPrice * 1.05)
+      ) {
+        priceSignal = 'elevated';
+      } else {
+        priceSignal = 'typical';
+      }
+    }
+  }
+
+  const newestPriceRaw = resolveNewestFreshnessIso([
+    latestHistoryIso,
+    latestOfferCrawlIso,
+  ]);
+  const latestPriceObservedIso =
+    newestPriceRaw !== DATA_FRESHNESS_UNKNOWN ? newestPriceRaw : null;
+
+  return {
+    windowDays: days,
+    windowStartIso,
+    windowEndIso,
+    currentLowestPrice,
+    minPrice,
+    medianPrice,
+    maxPrice,
+    currentPricePercentile,
+    priceSignal,
+    storeCount: distinctStores.size,
+    platformCount: distinctPlatforms.size,
+    activeOfferCount: liveOfferEntries.length,
+    historyPointCount: windowHistoryPrices.length,
+    sampleCount: windowSamples.length,
+    latestPriceObservedIso,
+    latestHistoryIso,
+    latestOfferCrawlIso,
+  };
+}
+
+function buildPublicProductHeader(
+  product: MasterProduct,
+  category: CanonicalCategorySlug,
+  locale: SupportedRateLocale,
+  productCitationUrl: string
+): Record<string, unknown> {
+  const buyerRating5 = resolveFiveStarDisplayValue(
+    productRatingScore5(product)
+  );
+  const expertRating5 = resolveFiveStarDisplayValue(
+    resolveCompareExpertRating5Shown(product)
+  );
+  const expertScoreOrigin = readExpertScoreOrigin(product);
+
+  return {
+    slug: sanitizePublicText(safeGetOwn(product, 'slug'), 120),
+    name: sanitizePublicText(safeGetOwn(product, 'name'), 240),
+    display_name: sanitizeMcpDisplayName(product, locale, category),
+    brand: sanitizePublicText(safeGetOwn(product, 'brand'), 80),
+    category,
+    buyer_rating_5: buyerRating5,
+    buyer_rating_display: formatStars5Badge(buyerRating5),
+    expert_rating_5: expertRating5,
+    expert_rating_display: formatStars5Badge(expertRating5),
+    expert_score_origin: expertScoreOrigin,
+    ...(expertScoreOrigin === 'automated_benchmark'
+      ? {
+          expert_methodology_url: AUTOMATED_BENCHMARK_METHODOLOGY_URL,
+        }
+      : {}),
+    authentic_review_count: toSafeNonNegativeInt(
+      safeGetOwn(product, 'authentic_review_count'),
+      0
+    ),
+    canonical_citation_url: productCitationUrl,
+  };
+}
+
+export async function executeGetPriceHistorySummary(
+  rawArgs: z.infer<typeof GetPriceHistorySummaryInputSchema>,
+  readers: McpInsightsDataReaders
+): Promise<McpInsightsToolCallResult> {
+  const locale = normalizeRateLocale(rawArgs.locale);
+  const snapshotAt = safeNowIso(readers);
+  const days: 30 | 90 = rawArgs.days === 90 ? 90 : 30;
+
+  const { resolvedSlug, mmPin, unresolvedVariantPin } =
+    await resolveCatalogSlugTarget(rawArgs.slug, readers);
+
+  const rawStoredProduct = unresolvedVariantPin
+    ? null
+    : await readers.getCachedMasterProductBySlug(resolvedSlug);
+  const storedProduct = isPlainRecord(rawStoredProduct)
+    ? (rawStoredProduct as unknown as MasterProduct)
+    : null;
+  if (!storedProduct) {
+    return buildInsightsToolResult(
+      {
+        ok: false,
+        tool: 'get_price_history_summary',
+        error: 'Product not found in Rate.vn verified catalog',
+        requested_slug: rawArgs.slug,
+        canonical_citation_url: CANONICAL_RATE_ORIGIN,
+        observed_at: snapshotAt,
+      },
+      true
+    );
+  }
+
+  const category = getMasterProductCategorySlug(storedProduct);
+  const product = applyCategorySpecTemplate(category, storedProduct);
+  const productId = safeStringOrEmpty(safeGetOwn(product, 'id'));
+
+  const fetchedOffers = await readers.getCachedMasterProductOffers(productId);
+  const unscopedRawOffers = denseArrayElements<unknown>(fetchedOffers).filter(
+    (o): o is MerchantOffer => isPlainRecord(o)
+  );
+
+  let rawOffers = unscopedRawOffers;
+  let allowedScopedOfferIds: Set<string> | null = null;
+  if (mmPin) {
+    const mmScoped = scopeOffersByMillimeterPin({
+      product,
+      offers: unscopedRawOffers,
+      pin: mmPin,
+    });
+    if (!mmScoped.matches) {
+      return buildInsightsToolResult(
+        {
+          ok: false,
+          tool: 'get_price_history_summary',
+          error: 'Product not found in Rate.vn verified catalog',
+          requested_slug: rawArgs.slug,
+          canonical_citation_url: CANONICAL_RATE_ORIGIN,
+          observed_at: snapshotAt,
+        },
+        true
+      );
+    }
+    rawOffers = mmScoped.scopedOffers;
+    allowedScopedOfferIds = new Set<string>();
+    for (let i = 0; i < rawOffers.length; i += 1) {
+      const id = safeStringOrEmpty(safeGetOwn(rawOffers[i], 'id'));
+      if (id) {
+        allowedScopedOfferIds.add(id);
+        const norm = normalizeOfferId(id);
+        if (norm) allowedScopedOfferIds.add(norm);
+      }
+    }
+  }
+
+  const rawPriceHistory = await readers.getCachedMasterProductPriceHistory(
+    productId,
+    rawOffers
+  );
+  const priceHistory = isPlainRecord(rawPriceHistory)
+    ? (rawPriceHistory as unknown as MasterProductPriceHistorySummary)
+    : null;
+
+  const {
+    plausibleInStockOffers,
+    excludedUnavailableCount,
+    excludedBaitCount,
+    baitOfferIds,
+  } = partitionMerchantOffers(rawOffers);
+
+  const productCurrency = resolveListingPriceCurrency({
+    categorySlug: category,
+    master: product,
+    offers: plausibleInStockOffers,
+  });
+
+  const summary = computePriceHistoryWindowSummary({
+    days,
+    snapshotIso: snapshotAt,
+    currency: productCurrency,
+    historyPoints: safeGetOwn(priceHistory, 'points'),
+    plausibleInStockOffers,
+    baitOfferIds,
+    allowedScopedOfferIds,
+  });
+
+  const { observedAt: productObservedAt, freshnessSource } =
+    resolveProductObservedAt(product, snapshotAt);
+  const effectiveFreshnessSource =
+    summary.latestPriceObservedIso !== null
+      ? summary.latestOfferCrawlIso &&
+        (!summary.latestHistoryIso ||
+          summary.latestOfferCrawlIso > summary.latestHistoryIso)
+        ? 'offer_verification'
+        : 'price_history'
+      : freshnessSource;
+  const effectiveObservedAt =
+    resolveNewestFreshnessIso([
+      summary.latestPriceObservedIso,
+      freshnessSource !== 'cache_snapshot' ? productObservedAt : null,
+    ]) !== DATA_FRESHNESS_UNKNOWN
+      ? resolveNewestFreshnessIso([
+          summary.latestPriceObservedIso,
+          freshnessSource !== 'cache_snapshot' ? productObservedAt : null,
+        ])
+      : productObservedAt;
+
+  const productHref = getMasterProductHref(product);
+  const productCitationUrl = buildCanonicalRateUrl(productHref);
+
+  const rawLowestEver = toSafeFiniteNumberOrNull(
+    safeGetOwn(priceHistory, 'lowestEverPrice')
+  );
+  const lowestEverPrice =
+    rawLowestEver !== null &&
+    rawLowestEver > 0 &&
+    rawLowestEver <= MAX_VALID_VND_PRICE
+      ? normalizeFiniteNumber(
+          sanitizeCurrencyPriceValue(rawLowestEver, productCurrency)
+        )
+      : summary.minPrice;
+
+  const rawHighestEver = toSafeFiniteNumberOrNull(
+    safeGetOwn(priceHistory, 'highestEverPrice')
+  );
+  const highestEverPrice =
+    rawHighestEver !== null &&
+    rawHighestEver > 0 &&
+    rawHighestEver <= MAX_VALID_VND_PRICE
+      ? normalizeFiniteNumber(
+          sanitizeCurrencyPriceValue(rawHighestEver, productCurrency)
+        )
+      : summary.maxPrice;
+
+  const isVndCurrency = productCurrency === 'VND';
+
+  return buildInsightsToolResult({
+    ok: true,
+    tool: 'get_price_history_summary',
+    canonical_citation_url: productCitationUrl,
+    observed_at: effectiveObservedAt,
+    price_observed_at: summary.latestPriceObservedIso,
+    freshness_source: effectiveFreshnessSource,
+    product: buildPublicProductHeader(
+      product,
+      category,
+      locale,
+      productCitationUrl
+    ),
+    price_summary: {
+      window_days: summary.windowDays,
+      currency: productCurrency,
+      current_lowest_price: summary.currentLowestPrice,
+      min_price: summary.minPrice,
+      median_price: summary.medianPrice,
+      max_price: summary.maxPrice,
+      lowest_ever_price: lowestEverPrice,
+      highest_ever_price: highestEverPrice,
+      current_lowest_price_vnd: isVndCurrency
+        ? summary.currentLowestPrice
+        : null,
+      min_price_vnd: isVndCurrency ? summary.minPrice : null,
+      median_price_vnd: isVndCurrency ? summary.medianPrice : null,
+      max_price_vnd: isVndCurrency ? summary.maxPrice : null,
+      current_price_percentile: summary.currentPricePercentile,
+      price_signal: summary.priceSignal,
+      store_count: summary.storeCount,
+      platform_count: summary.platformCount,
+      active_offer_count: summary.activeOfferCount,
+      history_point_count: summary.historyPointCount,
+      sample_count: summary.sampleCount,
+      lowest_ever_price_vnd: isVndCurrency ? lowestEverPrice : null,
+      lowest_ever_date: resolveValidIsoTimestamp(
+        safeGetOwn(priceHistory, 'lowestEverDate')
+      ),
+      highest_ever_price_vnd: isVndCurrency ? highestEverPrice : null,
+      excluded_unavailable_offer_count: excludedUnavailableCount,
+      excluded_bait_offer_count: excludedBaitCount,
+      window_start_at: summary.windowStartIso,
+      window_end_at: summary.windowEndIso,
+      price_observed_at: summary.latestPriceObservedIso,
+      observed_at: effectiveObservedAt,
+    },
+  });
+}
+
+function normalizeUnitScore(raw: unknown): number | null {
+  const parsed = parseFiniteDecimalInput(raw);
+  if (!Number.isFinite(parsed) || parsed < 0) return null;
+  if (parsed <= 1) return normalizeFiniteNumber(parsed);
+  if (parsed <= 100) return normalizeFiniteNumber(parsed / 100);
+  return null;
+}
+
+export function computeReviewAuthenticityScore(
+  review: unknown,
+  trust: ReviewTrustAssessment
+): number {
+  const rec = isPlainRecord(review) ? review : null;
+  const breakdownAuth =
+    typeof trust?.breakdown?.authenticity === 'number' &&
+    Number.isFinite(trust.breakdown.authenticity)
+      ? Math.max(0, Math.min(1, trust.breakdown.authenticity))
+      : 0;
+  const breakdownIndep =
+    typeof trust?.breakdown?.independence === 'number' &&
+    Number.isFinite(trust.breakdown.independence)
+      ? Math.max(0, Math.min(1, trust.breakdown.independence))
+      : 1;
+  if (trust?.breakdown?.gate === 0 || breakdownAuth <= 0) {
+    return 0;
+  }
+
+  const signals = rec ? safeGetOwn(rec, 'signals') : null;
+  const explicitAuth =
+    normalizeUnitScore(rec ? safeGetOwn(rec, 'authenticity_score') : null) ??
+    normalizeUnitScore(
+      isPlainRecord(signals) ? safeGetOwn(signals, 'authenticity_score') : null
+    );
+  if (explicitAuth !== null) {
+    return normalizeFiniteNumber(
+      Math.round(Math.min(explicitAuth, breakdownAuth) * 1000) / 1000
+    );
+  }
+
+  const fakeProb =
+    normalizeUnitScore(rec ? safeGetOwn(rec, 'fake_probability') : null) ??
+    normalizeUnitScore(
+      isPlainRecord(signals) ? safeGetOwn(signals, 'fake_probability') : null
+    );
+  if (fakeProb !== null) {
+    const fromFakeProb = Math.max(0, 1 - fakeProb);
+    return normalizeFiniteNumber(
+      Math.round(Math.min(fromFakeProb, breakdownAuth) * 1000) / 1000
+    );
+  }
+
+  return normalizeFiniteNumber(
+    Math.round(breakdownAuth * breakdownIndep * 1000) / 1000
+  );
+}
+
+function resolveReviewFiveStarRating(
+  review: Record<string, unknown>
+): number | null {
+  const rawExact = toSafeFiniteNumberOrNull(safeGetOwn(review, 'rating_exact'));
+  const rawStar = toSafeFiniteNumberOrNull(safeGetOwn(review, 'rating_star'));
+  const candidate = rawExact !== null && rawExact > 0 ? rawExact : rawStar;
+  if (candidate === null || candidate <= 0) return null;
+  if (candidate > 5 && candidate <= 10) {
+    return expertScore10ToStars5(candidate);
+  }
+  if (candidate > 10 && candidate <= 100) {
+    return expertScore10ToStars5(candidate / 10);
+  }
+  const shown = displayedScore5(Math.min(5, candidate));
+  return shown > 0 ? normalizeFiniteNumber(shown) : null;
+}
+
+function isExplicitlyVerifiedReview(review: Record<string, unknown>): boolean {
+  if (safeGetOwn(review, 'reviewer_type') === 'expert') return true;
+  const topVerifiedPurchase = safeGetOwn(review, 'verified_purchase');
+  if (topVerifiedPurchase === true) return true;
+  const signals = safeGetOwn(review, 'signals');
+  if (isPlainRecord(signals)) {
+    if (
+      safeBoolean(safeGetOwn(signals, 'verified_purchase')) ||
+      safeBoolean(safeGetOwn(signals, 'is_verified')) ||
+      safeBoolean(safeGetOwn(signals, 'order_verified'))
+    ) {
+      return true;
+    }
+    if (
+      safeGetOwn(signals, 'verified_purchase') === false ||
+      safeGetOwn(signals, 'is_verified') === false ||
+      safeGetOwn(signals, 'order_verified') === false
+    ) {
+      return false;
+    }
+  }
+  if (topVerifiedPurchase === false) return false;
+  return safeGetOwn(review, 'verdict') === 'authentic';
+}
+
+export interface FormattedReviewHighlight {
+  readonly id: string;
+  readonly reviewer_type: 'user' | 'expert';
+  readonly origin: 'crawl' | 'community' | null;
+  readonly rating_5: number;
+  readonly rating_display: string;
+  readonly authenticity_score: number;
+  readonly verified: boolean;
+  readonly verdict: 'authentic' | 'suspicious' | 'unanalyzed';
+  readonly trust_tier: 'high' | 'standard' | 'low';
+  readonly helpful_upvotes: number;
+  readonly excerpt: string;
+  readonly writer_pros: string[];
+  readonly writer_cons: string[];
+  readonly variation: string | null;
+  readonly created_at: string | null;
+  readonly canonical_citation_url: string;
+}
+
+export interface SelectVerifiedReviewHighlightsResult {
+  readonly selectionTier: ReviewHighlightSelectionTier;
+  readonly eligibleVerifiedCount: number;
+  readonly highTrustVerifiedCount: number;
+  readonly latestReviewIso: string | null;
+  readonly highlights: FormattedReviewHighlight[];
+}
+
+interface CandidateReviewHighlight {
+  readonly formatted: FormattedReviewHighlight;
+  readonly verifiedRank: number;
+  readonly nonSuspiciousRank: number;
+  readonly authenticityScore: number;
+  readonly trustWeight: number;
+  readonly upvotes: number;
+  readonly createdMs: number;
+}
+
+export function selectVerifiedReviewHighlights(
+  rawReviewsInput: unknown,
+  options: {
+    readonly limit: number;
+    readonly citationUrl: string;
+  }
+): SelectVerifiedReviewHighlightsResult {
+  const boundedLimit = Math.max(
+    1,
+    Math.min(MAX_MCP_HIGHLIGHT_ITEMS, Math.floor(options.limit || 5))
+  );
+  const reviewAnchorUrl = `${options.citationUrl}#reviews`;
+  const rawList = denseArrayElements<unknown>(rawReviewsInput, 2_000);
+  const candidates: CandidateReviewHighlight[] = [];
+  let latestReviewIso: string | null = null;
+
+  for (let i = 0; i < rawList.length; i += 1) {
+    const entry = rawList[i];
+    if (!isPlainRecord(entry)) continue;
+    if (safeGetOwn(entry, 'include_in_rating') === false) continue;
+    const rawVerdict =
+      safeGetOwn(entry, 'verdict') ?? safeGetOwn(entry, 'ai_verdict');
+    if (rawVerdict === 'fake') continue;
+
+    const rating5 = resolveReviewFiveStarRating(entry);
+    const ratingDisplay = formatStars5Badge(rating5);
+    if (rating5 === null || !ratingDisplay) continue;
+
+    const writerPros = denseArrayElements<unknown>(
+      safeGetOwn(entry, 'writer_pros'),
+      6
+    )
+      .map((p) => sanitizeReviewHighlightText(p, 140))
+      .filter(Boolean);
+    const writerCons = denseArrayElements<unknown>(
+      safeGetOwn(entry, 'writer_cons'),
+      6
+    )
+      .map((c) => sanitizeReviewHighlightText(c, 140))
+      .filter(Boolean);
+    const writerVerdict = sanitizeReviewHighlightText(
+      safeGetOwn(entry, 'writer_verdict'),
+      200
+    );
+    const commentText = sanitizeReviewHighlightText(
+      safeGetOwn(entry, 'comment'),
+      320
+    );
+    const excerpt =
+      commentText ||
+      writerVerdict ||
+      [...writerPros, ...writerCons].slice(0, 2).join('; ');
+    if (!excerpt) continue;
+
+    const existingTrust = safeGetOwn(entry, 'trust_assessment');
+    let trust: ReviewTrustAssessment;
+    if (
+      isPlainRecord(existingTrust) &&
+      isPlainRecord(safeGetOwn(existingTrust, 'breakdown'))
+    ) {
+      trust = existingTrust as unknown as ReviewTrustAssessment;
+    } else {
+      trust = evaluateReviewTrustAssessment(entry as unknown as ReviewItem, {
+        verdict: safeGetOwn(entry, 'writer_verdict'),
+        points: [...writerPros, ...writerCons],
+      });
+    }
+
+    if (
+      trust.breakdown.gate !== 1 ||
+      !(trust.breakdown.weight > 0) ||
+      !(trust.breakdown.authenticity > 0)
+    ) {
+      continue;
+    }
+
+    const authenticityScore = computeReviewAuthenticityScore(entry, trust);
+    if (!(authenticityScore > 0)) continue;
+
+    const explicitlyVerified = isExplicitlyVerifiedReview(entry);
+    const normalizedVerdict: 'authentic' | 'suspicious' | 'unanalyzed' =
+      rawVerdict === 'suspicious'
+        ? 'suspicious'
+        : rawVerdict === 'authentic'
+          ? 'authentic'
+          : trust.authenticity === 'doubtful'
+            ? 'suspicious'
+            : 'unanalyzed';
+    const reviewerType: 'user' | 'expert' =
+      safeGetOwn(entry, 'reviewer_type') === 'expert' ? 'expert' : 'user';
+    const rawOrigin = safeGetOwn(entry, 'origin');
+    const origin: 'crawl' | 'community' | null =
+      rawOrigin === 'crawl' || rawOrigin === 'community' ? rawOrigin : null;
+    const upvotes = toSafeNonNegativeVoteCount(safeGetOwn(entry, 'upvotes'));
+    const createdIso = resolveValidIsoTimestamp(
+      safeGetOwn(entry, 'created_at')
+    );
+    const editedIso = resolveValidIsoTimestamp(safeGetOwn(entry, 'edited_at'));
+    const freshestReviewIso =
+      resolveNewestFreshnessIso([editedIso, createdIso]) !==
+      DATA_FRESHNESS_UNKNOWN
+        ? resolveNewestFreshnessIso([editedIso, createdIso])
+        : null;
+    if (
+      freshestReviewIso &&
+      (!latestReviewIso || freshestReviewIso > latestReviewIso)
+    ) {
+      latestReviewIso = freshestReviewIso;
+    }
+    const createdMs = createdIso
+      ? (parseValidIsoTimestampMs(createdIso) ?? 0)
+      : 0;
+    const storedWeight = toSafeFiniteNumberOrNull(
+      safeGetOwn(entry, 'helpfulness_weight')
+    );
+    const trustWeight =
+      storedWeight !== null && storedWeight > 0
+        ? storedWeight
+        : trust.breakdown.weight;
+    const rawVariation = sanitizeReviewHighlightText(
+      safeGetOwn(entry, 'variation'),
+      120
+    );
+    const trustTier: 'high' | 'standard' | 'low' =
+      authenticityScore >= HIGH_TRUST_AUTHENTICITY_THRESHOLD &&
+      trustWeight >= 0.6
+        ? 'high'
+        : trustWeight >= 0.3
+          ? 'standard'
+          : 'low';
+
+    candidates.push({
+      formatted: {
+        id:
+          sanitizePublicText(safeGetOwn(entry, 'id'), 80) ||
+          `review_${candidates.length + 1}`,
+        reviewer_type: reviewerType,
+        origin,
+        rating_5: rating5,
+        rating_display: ratingDisplay,
+        authenticity_score: authenticityScore,
+        verified: explicitlyVerified,
+        verdict: normalizedVerdict,
+        trust_tier: trustTier,
+        helpful_upvotes: upvotes,
+        excerpt,
+        writer_pros: writerPros,
+        writer_cons: writerCons,
+        variation: rawVariation || null,
+        created_at: createdIso,
+        canonical_citation_url: reviewAnchorUrl,
+      },
+      verifiedRank: explicitlyVerified ? 1 : 0,
+      nonSuspiciousRank: normalizedVerdict === 'suspicious' ? 0 : 1,
+      authenticityScore,
+      trustWeight,
+      upvotes,
+      createdMs,
+    });
+  }
+
+  const compareCandidates = (
+    a: CandidateReviewHighlight,
+    b: CandidateReviewHighlight
+  ): number => {
+    if (b.nonSuspiciousRank !== a.nonSuspiciousRank) {
+      return b.nonSuspiciousRank - a.nonSuspiciousRank;
+    }
+    if (b.verifiedRank !== a.verifiedRank) {
+      return b.verifiedRank - a.verifiedRank;
+    }
+    if (b.authenticityScore !== a.authenticityScore) {
+      return b.authenticityScore - a.authenticityScore;
+    }
+    if (b.trustWeight !== a.trustWeight) {
+      return b.trustWeight - a.trustWeight;
+    }
+    if (b.upvotes !== a.upvotes) {
+      return b.upvotes - a.upvotes;
+    }
+    return b.createdMs - a.createdMs;
+  };
+
+  candidates.sort(compareCandidates);
+
+  const verifiedNonSuspicious = candidates.filter(
+    (c) => c.verifiedRank === 1 && c.nonSuspiciousRank === 1
+  );
+  const highTrustVerified = verifiedNonSuspicious.filter(
+    (c) => c.authenticityScore >= HIGH_TRUST_AUTHENTICITY_THRESHOLD
+  );
+  if (highTrustVerified.length > 0) {
+    return {
+      selectionTier: 'high_trust_verified',
+      eligibleVerifiedCount: verifiedNonSuspicious.length,
+      highTrustVerifiedCount: highTrustVerified.length,
+      latestReviewIso,
+      highlights: highTrustVerified
+        .slice(0, boundedLimit)
+        .map((c) => c.formatted),
+    };
+  }
+
+  if (verifiedNonSuspicious.length > 0) {
+    return {
+      selectionTier: 'verified_fallback',
+      eligibleVerifiedCount: verifiedNonSuspicious.length,
+      highTrustVerifiedCount: 0,
+      latestReviewIso,
+      highlights: verifiedNonSuspicious
+        .slice(0, boundedLimit)
+        .map((c) => c.formatted),
+    };
+  }
+
+  return {
+    selectionTier: 'none',
+    eligibleVerifiedCount: 0,
+    highTrustVerifiedCount: 0,
+    latestReviewIso,
+    highlights: [],
+  };
+}
+
+export async function executeGetItemReviewHighlights(
+  rawArgs: z.infer<typeof GetItemReviewHighlightsInputSchema>,
+  readers: McpInsightsDataReaders
+): Promise<McpInsightsToolCallResult> {
+  const locale = normalizeRateLocale(rawArgs.locale);
+  const snapshotAt = safeNowIso(readers);
+  const limit = Math.max(1, Math.min(MAX_MCP_HIGHLIGHT_ITEMS, rawArgs.limit));
+
+  const { resolvedSlug, resolvedItemId, unresolvedVariantPin } =
+    await resolveCatalogSlugTarget(rawArgs.slug, readers);
+
+  const rawStoredProduct = unresolvedVariantPin
+    ? null
+    : await readers.getCachedMasterProductBySlug(resolvedSlug);
+  const storedProduct = isPlainRecord(rawStoredProduct)
+    ? (rawStoredProduct as unknown as MasterProduct)
+    : null;
+  if (!storedProduct) {
+    return buildInsightsToolResult(
+      {
+        ok: false,
+        tool: 'get_item_review_highlights',
+        error: 'Item not found in Rate.vn verified catalog',
+        requested_slug: rawArgs.slug,
+        canonical_citation_url: CANONICAL_RATE_ORIGIN,
+        observed_at: snapshotAt,
+      },
+      true
+    );
+  }
+
+  const category = getMasterProductCategorySlug(storedProduct);
+  const product = applyCategorySpecTemplate(category, storedProduct);
+  const productId = safeStringOrEmpty(safeGetOwn(product, 'id'));
+  const productSlug = safeStringOrEmpty(safeGetOwn(product, 'slug'));
+  const itemId =
+    resolvedItemId ?? safeStringOrNull(safeGetOwn(product, 'item_id'));
+
+  const readPoints = readers.getCachedMasterProductPoints;
+  const [fetchedReviews, rawPointsData] = await Promise.all([
+    readers.getCachedMasterProductReviews(productId),
+    typeof readPoints === 'function'
+      ? readPoints(productId, productSlug, category, itemId)
+      : Promise.resolve({ rows: [], reviewCount: 0 }),
+  ]);
+
+  const rawReviews = denseArrayElements<unknown>(fetchedReviews).filter(
+    (r): r is ReviewItem => isPlainRecord(r)
+  );
+  const rawReviewSummary = await readers.getCachedMasterProductReviewSummary(
+    productId,
+    rawReviews
+  );
+  const reviewSummary = isPlainRecord(rawReviewSummary)
+    ? (rawReviewSummary as unknown as ReviewAnalysisSummary)
+    : null;
+
+  const pointsRec = isPlainRecord(rawPointsData) ? rawPointsData : null;
+  const storedPointRows = denseArrayElements<StoredProductPointRow>(
+    pointsRec ? safeGetOwn(pointsRec, 'rows') : []
+  );
+  const storedPointReviewCount = toSafeNonNegativeInt(
+    pointsRec ? safeGetOwn(pointsRec, 'reviewCount') : 0,
+    0
+  );
+
+  const pointsSelection = selectProductPoints(storedPointRows, {
+    categorySlug: category,
+    pointsReviewCount: storedPointReviewCount,
+  });
+
+  const productHref = getMasterProductHref(product);
+  const productCitationUrl = buildCanonicalRateUrl(productHref);
+  const reviewsCitationUrl = `${productCitationUrl}#reviews`;
+
+  let pointsSource: 'product_points' | 'review_summary_fallback' | 'none' =
+    'none';
+  let pointsMethod: 'ai' | 'code' | 'review_summary' | null = null;
+  let pointsUpdatedAt: string | null = null;
+  let pointsBackingReviewCount = 0;
+  let pros: Array<Record<string, unknown>> = [];
+  let cons: Array<Record<string, unknown>> = [];
+
+  if (
+    pointsSelection &&
+    (pointsSelection.pros.length > 0 || pointsSelection.cons.length > 0)
+  ) {
+    pointsSource = 'product_points';
+    pointsMethod = pointsSelection.method;
+    pointsUpdatedAt = resolveValidIsoTimestamp(pointsSelection.updatedAt);
+    pointsBackingReviewCount = toSafeNonNegativeInt(
+      pointsSelection.reviewCount,
+      0
+    );
+    pros = pointsSelection.pros.map((pt) => ({
+      id: sanitizePublicText(pt.id, 80),
+      label: sanitizeReviewHighlightText(pt.label, 200),
+      criterion_key: pt.criterionKey
+        ? sanitizePublicText(pt.criterionKey, 64)
+        : null,
+      reviewer_count: toSafeNonNegativeInt(pt.reviewerCount, 1),
+      support_weight: normalizeFiniteNumber(roundScore(pt.support, 2)),
+      has_expert: Boolean(pt.hasExpert),
+      method: pt.method,
+      canonical_citation_url: reviewsCitationUrl,
+    }));
+    cons = pointsSelection.cons.map((pt) => ({
+      id: sanitizePublicText(pt.id, 80),
+      label: sanitizeReviewHighlightText(pt.label, 200),
+      criterion_key: pt.criterionKey
+        ? sanitizePublicText(pt.criterionKey, 64)
+        : null,
+      reviewer_count: toSafeNonNegativeInt(pt.reviewerCount, 1),
+      support_weight: normalizeFiniteNumber(roundScore(pt.support, 2)),
+      has_expert: Boolean(pt.hasExpert),
+      method: pt.method,
+      canonical_citation_url: reviewsCitationUrl,
+    }));
+  } else {
+    const fallbackPros = denseArrayElements<unknown>(
+      safeGetOwn(reviewSummary, 'pros'),
+      6
+    )
+      .map((s) => sanitizeReviewHighlightText(s, 200))
+      .filter(Boolean);
+    const fallbackCons = denseArrayElements<unknown>(
+      safeGetOwn(reviewSummary, 'cons'),
+      6
+    )
+      .map((s) => sanitizeReviewHighlightText(s, 200))
+      .filter(Boolean);
+    if (fallbackPros.length > 0 || fallbackCons.length > 0) {
+      pointsSource = 'review_summary_fallback';
+      pointsMethod = 'review_summary';
+      pointsBackingReviewCount = toSafeNonNegativeInt(
+        safeGetOwn(reviewSummary, 'total_analyzed'),
+        0
+      );
+      pros = fallbackPros.map((label, idx) => ({
+        id: `summary_pro_${idx + 1}`,
+        label,
+        criterion_key: null,
+        reviewer_count: null,
+        support_weight: null,
+        has_expert: false,
+        method: 'review_summary',
+        canonical_citation_url: reviewsCitationUrl,
+      }));
+      cons = fallbackCons.map((label, idx) => ({
+        id: `summary_con_${idx + 1}`,
+        label,
+        criterion_key: null,
+        reviewer_count: null,
+        support_weight: null,
+        has_expert: false,
+        method: 'review_summary',
+        canonical_citation_url: reviewsCitationUrl,
+      }));
+    }
+  }
+
+  const selectedReviews = selectVerifiedReviewHighlights(rawReviews, {
+    limit,
+    citationUrl: productCitationUrl,
+  });
+
+  const { observedAt: productObservedAt, freshnessSource: baseFreshness } =
+    resolveProductObservedAt(product, snapshotAt);
+  const newestEvidenceRaw = resolveNewestFreshnessIso([
+    pointsUpdatedAt,
+    selectedReviews.latestReviewIso,
+    baseFreshness !== 'cache_snapshot' ? productObservedAt : null,
+  ]);
+  const hasRealFreshness = newestEvidenceRaw !== DATA_FRESHNESS_UNKNOWN;
+  const effectiveObservedAt = hasRealFreshness
+    ? newestEvidenceRaw
+    : productObservedAt;
+  const effectiveFreshnessSource =
+    pointsUpdatedAt && pointsUpdatedAt === newestEvidenceRaw
+      ? 'product_points'
+      : selectedReviews.latestReviewIso &&
+          selectedReviews.latestReviewIso === newestEvidenceRaw
+        ? 'reviews'
+        : baseFreshness;
+
+  const rawAiSummary = safeGetOwn(reviewSummary, 'ai_summary');
+
+  return buildInsightsToolResult({
+    ok: true,
+    tool: 'get_item_review_highlights',
+    canonical_citation_url: productCitationUrl,
+    observed_at: effectiveObservedAt,
+    freshness_source: effectiveFreshnessSource,
+    item: buildPublicProductHeader(
+      product,
+      category,
+      locale,
+      productCitationUrl
+    ),
+    clustered_points: {
+      source: pointsSource,
+      method: pointsMethod,
+      backing_review_count: pointsBackingReviewCount,
+      available_criteria: pointsSelection
+        ? pointsSelection.availableCriteria
+        : [],
+      updated_at: pointsUpdatedAt,
+      pros,
+      cons,
+      canonical_citation_url: reviewsCitationUrl,
+    },
+    trust_summary: {
+      trust_model: 'review_trust_v2_6_axis',
+      authenticity_threshold: HIGH_TRUST_AUTHENTICITY_THRESHOLD,
+      total_analyzed: toSafeNonNegativeInt(
+        safeGetOwn(reviewSummary, 'total_analyzed'),
+        rawReviews.length
+      ),
+      authentic_pct:
+        toSafeFiniteNumberOrNull(safeGetOwn(reviewSummary, 'authentic_pct')) ??
+        0,
+      suspicious_pct:
+        toSafeFiniteNumberOrNull(safeGetOwn(reviewSummary, 'suspicious_pct')) ??
+        0,
+      fake_pct:
+        toSafeFiniteNumberOrNull(safeGetOwn(reviewSummary, 'fake_pct')) ?? 0,
+      ai_summary: rawAiSummary
+        ? sanitizeReviewHighlightText(rawAiSummary, 500)
+        : null,
+    },
+    review_highlights: {
+      selection_tier: selectedReviews.selectionTier,
+      eligible_verified_count: selectedReviews.eligibleVerifiedCount,
+      high_trust_verified_count: selectedReviews.highTrustVerifiedCount,
+      returned_count: selectedReviews.highlights.length,
+      max_limit: limit,
+      items: selectedReviews.highlights,
+      canonical_citation_url: reviewsCitationUrl,
+    },
+  });
+}
