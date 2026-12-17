@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -29,10 +29,14 @@ const productDir = join(here, '..');
 const webSrcDir = join(here, '..', '..', '..');
 const webRoot = join(webSrcDir, '..');
 
-const jumpBarCssPath = join(productDir, 'ProductDetailJumpBar.module.css');
+const deletedJumpBarCssPath = join(
+  productDir,
+  'ProductDetailJumpBar.module.css'
+);
 const jumpBarTsxPath = join(productDir, 'ProductDetailJumpBar.tsx');
-const dockCssPath = join(productDir, 'MobileQuickDock.module.css');
+const deletedDockCssPath = join(productDir, 'MobileQuickDock.module.css');
 const dockTsxPath = join(productDir, 'MobileQuickDock.tsx');
+const productPartialPath = join(webSrcDir, 'app/style/scss/_product.scss');
 const pdvPagePath = join(webSrcDir, 'app/[locale]/smartphones/[slug]/page.tsx');
 const homePagePath = join(webSrcDir, 'app/[locale]/page.tsx');
 const pageShellPath = join(webSrcDir, 'app/[locale]/components/page-shell.tsx');
@@ -167,17 +171,24 @@ describe('Wave C: PDP Sticky Jump Bar (DOS/Rate#4225)', () => {
     );
     assert.equal(emptyHtml, '');
 
-    const css = readFileSync(jumpBarCssPath, 'utf8');
-    const strippedCss = css.replace(/\/\*[\s\S]*?\*\//g, '');
-    assert.match(css, /position:\s*sticky/);
-    assert.match(css, /@container\s+scroll-state\(stuck:\s*top\)/);
-    assert.match(css, /height:\s*36px/);
-    assert.match(css, /border-radius:\s*6px/);
-    assert.match(css, /text-transform:\s*none/);
-    assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
-    assert.doesNotMatch(strippedCss, /#[0-9a-f]{3,8}\b/i);
-    assert.doesNotMatch(strippedCss, /\b100vw\b/);
-    assert.doesNotMatch(strippedCss, /color-mix\(\s*in\s+oklch\b/i);
+    assert.equal(
+      existsSync(deletedJumpBarCssPath),
+      false,
+      'ProductDetailJumpBar.module.css must stay deleted to keep PDP under the 36 KB Production CSS budget (DOS/Rate#4230)'
+    );
+
+    const productScss = readFileSync(productPartialPath, 'utf8');
+    const jumpTsx = readFileSync(jumpBarTsxPath, 'utf8');
+    assert.match(html, /\bsticky\b/);
+    assert.match(html, /\bh-\[36px\]/);
+    assert.match(html, /\brounded-\[6px\]/);
+    assert.match(html, /text-transform:none/);
+    assert.match(html, /motion-reduce:transition-none/);
+    assert.match(productScss, /@container\s+scroll-state\(stuck:\s*top\)/);
+    assert.match(productScss, /top:\s*var\(--rate-pdv-jump-top,\s*74px\)/);
+    assert.match(productScss, /top:\s*var\(--rate-pdv-jump-top,\s*64px\)/);
+    assert.doesNotMatch(jumpTsx, /\b100vw\b/);
+    assert.doesNotMatch(jumpTsx, /color-mix\(\s*in\s+oklch\b/i);
   });
 });
 
@@ -293,18 +304,19 @@ describe('Wave C: Mobile Thumb-Zone Quick Dock (DOS/Rate#4225)', () => {
       }
     }
 
-    const css = readFileSync(dockCssPath, 'utf8');
-    const strippedCss = css.replace(/\/\*[\s\S]*?\*\//g, '');
-    assert.match(css, /env\(safe-area-inset-bottom,\s*0px\)/);
-    assert.match(
-      css,
-      /@media\s*\(min-width:\s*768px\)\s*\{\s*\.dock\s*\{\s*display:\s*none\s*!important;/
+    assert.equal(
+      existsSync(deletedDockCssPath),
+      false,
+      'MobileQuickDock.module.css must stay deleted to keep PDP under the 36 KB Production CSS budget (DOS/Rate#4230)'
     );
-    assert.match(css, /min-height:\s*44px/);
-    assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
-    assert.doesNotMatch(strippedCss, /#[0-9a-f]{3,8}\b/i);
-    assert.doesNotMatch(strippedCss, /\b100vw\b/);
-    assert.doesNotMatch(strippedCss, /color-mix\(\s*in\s+oklch\b/i);
+
+    const dockTsx = readFileSync(dockTsxPath, 'utf8');
+    assert.match(dockTsx, /env\(safe-area-inset-bottom,\s*0px\)/);
+    assert.match(dockTsx, /\bmd:hidden\b/);
+    assert.match(dockTsx, /\bmin-h-\[44px\]/);
+    assert.match(dockTsx, /motion-reduce:transition-none/);
+    assert.doesNotMatch(dockTsx, /\b100vw\b/);
+    assert.doesNotMatch(dockTsx, /color-mix\(\s*in\s+oklch\b/i);
   });
 });
 
@@ -354,12 +366,7 @@ describe('Wave C: Homepage 0 B JS budget, CSS budget, PDP adoption, and i18n par
     }
 
     // Zero em/en-dashes in all new Wave C source files.
-    for (const filePath of [
-      jumpBarTsxPath,
-      jumpBarCssPath,
-      dockTsxPath,
-      dockCssPath,
-    ]) {
+    for (const filePath of [jumpBarTsxPath, dockTsxPath]) {
       const content = readFileSync(filePath, 'utf8');
       assert.equal(
         /[\u2013\u2014]|&[mn]dash;/i.test(content),
@@ -477,18 +484,13 @@ describe('Wave C: Homepage 0 B JS budget, CSS budget, PDP adoption, and i18n par
 
     // Dock must stay below navbar stacking context (z-index: 1030) and never
     // attach a subtree childList MutationObserver to document.body.
-    const dockCss = readFileSync(dockCssPath, 'utf8').replace(
-      /\/\*[\s\S]*?\*\//g,
-      ''
-    );
-    const zMatch = dockCss.match(/z-index:\s*(\d+)/);
-    assert.ok(zMatch, 'MobileQuickDock must declare explicit z-index');
+    const dockTsx = readFileSync(dockTsxPath, 'utf8');
+    const zMatch = dockTsx.match(/zIndex:\s*(\d+)/);
+    assert.ok(zMatch, 'MobileQuickDock must declare explicit zIndex');
     assert.ok(
       Number(zMatch[1]) < 1030,
-      `MobileQuickDock z-index (${zMatch[1]}) must be < 1030 so mobile nav drawer paints above it`
+      `MobileQuickDock zIndex (${zMatch[1]}) must be < 1030 so mobile nav drawer paints above it`
     );
-
-    const dockTsx = readFileSync(dockTsxPath, 'utf8');
     assert.doesNotMatch(dockTsx, /\bchildList\s*:\s*true\b/);
 
     // PDV page must pass hero-aligned showWatchPrice={showHeroWatchlist},

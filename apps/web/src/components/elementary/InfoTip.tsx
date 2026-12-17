@@ -11,7 +11,6 @@ import {
 } from 'react';
 import { CatalogUiIcon } from '@/components/elementary/CatalogUiIcon';
 import { cn } from '@/lib/utils';
-import styles from './InfoTip.module.css';
 
 /**
  * Lightweight accessible info (i) button powered by the native HTML Top-Layer
@@ -227,6 +226,8 @@ export default function InfoTip({
         },
         { width: window.innerWidth, height: window.innerHeight }
       );
+      bubble.style.top = `${next.top}px`;
+      bubble.style.left = `${next.left}px`;
       setFallbackCoords(next);
     } catch {
       // Ignore layout measurement failures in restricted DOM environments.
@@ -236,6 +237,9 @@ export default function InfoTip({
   const showTip = useCallback(() => {
     const bubble = bubbleRef.current;
     if (!bubble) return;
+    // Compute fallback coords synchronously before entering top layer so
+    // browsers without CSS Anchor Positioning never flash at (0, 0).
+    syncFallbackPosition();
     if (supportsNativePopover(bubble)) {
       try {
         if (!bubble.matches(':popover-open')) {
@@ -249,7 +253,7 @@ export default function InfoTip({
       setFallbackPopover(true);
       setOpen(true);
     }
-  }, []);
+  }, [syncFallbackPosition]);
 
   const hideTip = useCallback(() => {
     clearCloseTimer();
@@ -302,6 +306,11 @@ export default function InfoTip({
       setFallbackPopover(true);
       return;
     }
+    const onBeforeToggle = (event: Event) => {
+      if ((event as Event & { newState?: string }).newState === 'open') {
+        syncFallbackPosition();
+      }
+    };
     const onToggle = (event: Event) => {
       const nextOpen =
         (event as Event & { newState?: string }).newState === 'open' ||
@@ -314,8 +323,10 @@ export default function InfoTip({
         hoverOpenedRef.current = false;
       }
     };
+    bubble.addEventListener('beforetoggle', onBeforeToggle);
     bubble.addEventListener('toggle', onToggle);
     return () => {
+      bubble.removeEventListener('beforetoggle', onBeforeToggle);
       bubble.removeEventListener('toggle', onToggle);
     };
   }, [syncFallbackPosition]);
@@ -352,12 +363,15 @@ export default function InfoTip({
     document.addEventListener('keydown', onKeyDown, true);
     document.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('resize', onViewportChange, { passive: true });
-    window.addEventListener('scroll', onViewportChange, { passive: true });
+    window.addEventListener('scroll', onViewportChange, {
+      capture: true,
+      passive: true,
+    });
     return () => {
       document.removeEventListener('keydown', onKeyDown, true);
       document.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('resize', onViewportChange);
-      window.removeEventListener('scroll', onViewportChange);
+      window.removeEventListener('scroll', onViewportChange, true);
     };
   }, [open, fallbackPopover, hideTip, syncFallbackPosition]);
 
@@ -407,9 +421,28 @@ export default function InfoTip({
     ? sanitizeInfoTipText(testId) || undefined
     : undefined;
 
-  const triggerStyle: AnchorStyle = { anchorName: anchorIdent };
+  const triggerStyle: AnchorStyle = {
+    anchorName: anchorIdent,
+    marginBlock: '-4px',
+    cursor: 'help',
+    border: 0,
+  };
   const popoverStyle: AnchorStyle = {
     positionAnchor: anchorIdent,
+    inset: 'auto',
+    width: 'max-content',
+    maxWidth: 'min(296px, calc(100% - 24px))',
+    boxShadow: '0 14px 32px -12px rgb(15 23 42 / 0.38)',
+    textWrap: 'pretty',
+    letterSpacing: 'normal',
+    textTransform: 'none',
+    ...(fallbackPopover
+      ? {
+          display: open ? 'block' : 'none',
+          zIndex: 1060,
+          ...(open ? { opacity: 1, transform: 'none' } : {}),
+        }
+      : {}),
     ...(fallbackCoords
       ? { top: `${fallbackCoords.top}px`, left: `${fallbackCoords.left}px` }
       : {}),
@@ -418,13 +451,19 @@ export default function InfoTip({
   return (
     <span
       ref={rootRef}
-      className={cn('rate-infotip', styles.root, className)}
+      className={cn(
+        'rate-infotip relative inline-flex items-center',
+        className
+      )}
       data-testid={safeTestId}
     >
       <button
         ref={btnRef}
         type="button"
-        className={cn('rate-infotip-btn', styles.trigger)}
+        className={cn(
+          'rate-infotip-btn inline-flex h-[24px] w-[24px] items-center justify-center rounded-full bg-transparent p-[0px] text-[15px] leading-none text-fg-secondary transition-colors hover:text-fg-primary focus-visible:text-fg-primary motion-reduce:transition-none',
+          open && 'text-fg-primary'
+        )}
         style={triggerStyle}
         aria-label={safeLabel}
         aria-describedby={tipId}
@@ -492,7 +531,7 @@ export default function InfoTip({
         role="tooltip"
         popover="auto"
         data-infotip-popover="true"
-        className={cn('rate-infotip-bubble', styles.popover)}
+        className="rate-infotip-bubble rt-tip fixed m-[0px] rounded-[10px] border border-border-strong bg-surface px-[12px] py-[9px] text-left text-[13px] leading-[1.45] font-medium break-words whitespace-normal text-fg-primary"
         style={popoverStyle}
         data-popover-fallback={fallbackPopover ? 'true' : undefined}
         data-open={open ? 'true' : undefined}

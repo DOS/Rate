@@ -16,7 +16,6 @@ import {
   sanitizeInlineText,
 } from '@/lib/client-guards';
 import scrollStyles from '@/components/elementary/scroll-affordance.module.css';
-import styles from './ProductDetailJumpBar.module.css';
 
 const SAFE_DOM_ID_RE = /^[a-zA-Z][a-zA-Z0-9_-]{0,95}$/;
 const MAX_JUMP_ITEMS = 12;
@@ -561,7 +560,11 @@ export default function ProductDetailJumpBar({
   return (
     <div
       ref={shellRef}
-      className={cn(styles.stickyShell, className)}
+      className={cn(
+        'rate-pdv-jump-shell rt-jbar sticky max-w-full min-w-0 print:static',
+        className
+      )}
+      style={{ zIndex: 30 }}
       data-stuck={stuck ? 'true' : undefined}
       data-slot="pdv-jump-shell"
     >
@@ -571,10 +574,23 @@ export default function ProductDetailJumpBar({
         data-testid={safeTestId}
         aria-label={safeAriaLabel}
         className={cn(
-          'rate-pdv-jumpnav mb-[0px]',
-          scrollStyles.scrollFadeX,
-          styles.nav
+          'rate-pdv-jumpnav rate-pdv-jump-nav rt-jnav mb-[0px] inline-flex max-w-full items-center gap-[4px] overflow-x-auto rounded-[10px] border bg-surface p-[4px] transition-colors motion-reduce:transition-none',
+          stuck ? 'border-border-strong' : 'border-border-subtle',
+          scrollStyles.scrollFadeX
         )}
+        style={{
+          overscrollBehaviorX: 'contain',
+          scrollbarWidth: 'none',
+          ...(stuck
+            ? {
+                backgroundColor:
+                  'color-mix(in oklab, var(--rate-bg-surface) 92%, transparent)',
+                boxShadow: '0 10px 24px -14px rgb(15 23 42 / 0.34)',
+                backdropFilter: 'blur(10px)',
+                WebkitBackdropFilter: 'blur(10px)',
+              }
+            : {}),
+        }}
       >
         {safeItems.map((item) => {
           const isActive = activeId === item.id;
@@ -593,9 +609,28 @@ export default function ProductDetailJumpBar({
               aria-current={isActive ? 'location' : undefined}
               data-active={isActive ? 'true' : undefined}
               onClick={(event) => handleJumpClick(event, item.id)}
-              className={cn(styles.link, isActive && styles.linkActive)}
+              className={cn(
+                'rate-pdv-jump-link relative inline-flex h-[36px] shrink-0 items-center justify-center rounded-[6px] px-[14px] text-[13px] leading-none font-semibold whitespace-nowrap text-fg-primary no-underline transition-colors motion-reduce:transition-none',
+                isActive
+                  ? 'bg-brand-bg text-ink-primary'
+                  : 'hover:bg-elevated hover:text-fg-primary'
+              )}
+              style={{ textTransform: 'none' }}
             >
               {item.label}
+              {isActive ? (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute rounded-full"
+                  style={{
+                    left: 10,
+                    right: 10,
+                    bottom: 2,
+                    height: 2,
+                    backgroundColor: 'var(--rate-ink-primary)',
+                  }}
+                />
+              ) : null}
             </a>
           );
         })}
