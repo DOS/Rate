@@ -5498,6 +5498,7 @@ async function executeSearchVerifiedCatalog(
     (parsedSearchQuery !== null &&
       (parsedSearchQuery.ramGb !== null ||
         parsedSearchQuery.storageGb !== null ||
+        parsedSearchQuery.flexibleCapacityGb !== null ||
         parsedSearchQuery.mmSizes.length > 0 ||
         parsedSearchQuery.screenInch !== null ||
         parsedSearchQuery.mtmHyphenGroups.length > 0 ||

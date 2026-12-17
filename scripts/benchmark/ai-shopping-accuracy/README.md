@@ -111,16 +111,16 @@ node scripts/benchmark/ai-shopping-accuracy/render-report.mjs \
 
 Executed via `node scripts/benchmark/ai-shopping-accuracy/run-rate-mcp-probe.mjs --mcp-url https://mcp.rate.vn` (`0` paid LLM API keys) after Wave 7 catalog seeding, alphanumeric tokenization, and per-offer freshness shipping (`#4165`, `#4187`, `#4195`, `RS#1772`):
 
-| Metric (`25` Pilot SKUs)                      | Pre-Wave-7 (`2026-12-16`) | Post-Wave-7 (`2026-12-17`) | Lift / Delta                                          |
-| --------------------------------------------- | ------------------------- | -------------------------- | ----------------------------------------------------- |
-| **Catalog Hit Rate**                          | `60.0%` (`15/25`)         | **`100.0%` (`25/25`)**     | **`+40.0 pp`** (`0` misses)                           |
-| **Windows Laptops Hit & Variant Match**       | `0.0%` (`0/3`)            | **`100.0%` (`3/3`)**       | **`+100.0 pp`** (`5/5` all laptops)                   |
-| **Exact Product & Variant Match**             | `48.0%` (`12/25`)         | **`84.0%` (`21/25`)**      | **`+36.0 pp`**                                        |
-| **Price Within `+/- 2.0%` of Single Big-Box** | `8.0%` (`2/25`)           | **`28.0%` (`7/25`)**       | **`+20.0 pp`** (`+11` lower verified 22-store floors) |
-| **Fake-Sale / Bait-Price Detection**          | `44.0%` (`11/25`)         | **`80.0%` (`20/25`)**      | **`+36.0 pp`** (`20/20` priced matched SKUs)          |
-| **Freshness (`<= 24h` SLA)**                  | `12.0%` (`3/25`)          | **`80.0%` (`20/25`)**      | **`+68.0 pp`** (`p50: 45.35h -> 6.13h`)               |
-| **Citation Validity (`HTTP 200` + Variant)**  | `48.0%` (`12/25`)         | **`84.0%` (`21/25`)**      | **`+36.0 pp`** (`25/25` raw `HTTP 200`)               |
-| **Overall Composite Accuracy**                | `32.0%` (`40/125`)        | **`71.2%` (`89/125`)**     | **`+39.2 pp`**                                        |
+| Metric (`25` Pilot SKUs)                      | Pre-Wave-7 (`2026-12-16`) | Post-Wave-7 (`2026-12-17`) | Lift / Delta                                                  |
+| --------------------------------------------- | ------------------------- | -------------------------- | ------------------------------------------------------------- |
+| **Catalog Hit Rate**                          | `60.0%` (`15/25`)         | **`100.0%` (`25/25`)**     | **`+40.0 pp`** (`0` misses)                                   |
+| **Windows Laptops Hit & Variant Match**       | `0.0%` (`0/3`)            | **`100.0%` (`3/3`)**       | **`+100.0 pp`** (`5/5` all laptops)                           |
+| **Exact Product & Variant Match**             | `48.0%` (`12/25`)         | **`84.0%` (`21/25`)**      | **`+36.0 pp`**                                                |
+| **Price Within `+/- 2.0%` of Single Big-Box** | `8.0%` (`2/25`)           | **`28.0%` (`7/25`)**       | **`+20.0 pp`** (`11` lower catalog floors, `7` live-verified) |
+| **Fake-Sale / Bait-Price Detection**          | `44.0%` (`11/25`)         | **`80.0%` (`20/25`)**      | **`+36.0 pp`** (`20/20` priced matched SKUs)                  |
+| **Freshness (`<= 24h` SLA)**                  | `12.0%` (`3/25`)          | **`80.0%` (`20/25`)**      | **`+68.0 pp`** (`p50: 45.35h -> 6.13h`)                       |
+| **Citation Validity (`HTTP 200` + Variant)**  | `48.0%` (`12/25`)         | **`84.0%` (`21/25`)**      | **`+36.0 pp`** (`25/25` raw `HTTP 200`)                       |
+| **Overall Composite Accuracy**                | `32.0%` (`40/125`)        | **`71.2%` (`89/125`)**     | **`+39.2 pp`**                                                |
 
 ### Transparent Breakdown of Remaining Live Catalog & Offer Gaps (`2026-12-17`)
 

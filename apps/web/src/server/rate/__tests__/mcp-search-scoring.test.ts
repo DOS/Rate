@@ -23,6 +23,8 @@ import {
   parseMcpSearchSpecQualifiers,
   parseMcpSpecScopePin,
   scopeOffersByMcpSpecPin,
+  slugHasExplicitConflictWithSpecPin,
+  slugMatchesStorageFallbackForSpecPin,
   slugSatisfiesMcpSpecPin,
   stripSearchCategoryNoise,
 } from '@/server/rate/mcp-search-scoring';
@@ -3859,5 +3861,356 @@ describe('MCP soft spec-token search recall and variant conflict-guard scoring (
       }
     );
     assert.equal(note14_4gWith5gPin.ok, false);
+  });
+
+  test('resolves flexibleCapacityGb against product/offer evidence, distinguishes Wi-Fi 6/6E/7 from Wi-Fi-only SKUs, and excludes zero/invalid-priced offers from variant evidence', async () => {
+    const observedIso = '2026-12-17T09:30:00.000Z';
+
+    // 1. Flexible capacity (`MacBook Pro M4 Max 64GB` -> `flexibleCapacityGb: 64`):
+    //    - Multi-RAM parent (`48GB` @ 84.99M + `64GB` @ 94.99M) scopes strictly to 64GB,
+    //      emits `@ram-64gb`, and defers `minPriceVnd` in SQL until after 64GB scoping.
+    //    - Single unlabeled `64GB` offer title (`"MacBook Pro 16 M4 Max 64GB"`) also
+    //      scopes cleanly and round-trips through `@ram-64gb`.
+    //    - 48GB-only parent and unlabeled parent without 64GB evidence are rejected.
+    const mbpMultiRamParent = makeMasterProduct({
+      id: 'lp-mbp-m4-max-multi',
+      slug: 'apple-macbook-pro-16-m4-max-1tb',
+      name: 'Apple MacBook Pro 16 M4 Max 1TB',
+      brand: 'Apple',
+      model: 'MacBook Pro 16 M4 Max',
+      category_id: 'laptops',
+      storage_gb: 1024,
+      min_price: 84_990_000,
+      max_price: 94_990_000,
+    });
+    const mbp48OnlyParent = makeMasterProduct({
+      id: 'lp-mbp-m4-max-48only',
+      slug: 'apple-macbook-pro-16-m4-max-48-parent',
+      name: 'Apple MacBook Pro 16 M4 Max 1TB',
+      brand: 'Apple',
+      model: 'MacBook Pro 16 M4 Max',
+      category_id: 'laptops',
+      storage_gb: 1024,
+      min_price: 84_990_000,
+      max_price: 85_990_000,
+    });
+    const mbpUnlabeledParent = makeMasterProduct({
+      id: 'lp-mbp-m4-max-unlabeled',
+      slug: 'apple-macbook-pro-16-m4-max-unlabeled',
+      name: 'Apple MacBook Pro 16 M4 Max 1TB',
+      brand: 'Apple',
+      model: 'MacBook Pro 16 M4 Max',
+      category_id: 'laptops',
+      storage_gb: 1024,
+      min_price: 82_990_000,
+      max_price: 82_990_000,
+    });
+
+    const mbpMultiOffers = [
+      makeActiveOffer({
+        id: 'off-mbp-48',
+        masterId: mbpMultiRamParent.id,
+        title: 'Apple MacBook Pro 16 M4 Max 48GB 1TB Chính hãng',
+        priceCurrent: 84_990_000,
+        observedIso,
+      }),
+      makeActiveOffer({
+        id: 'off-mbp-64',
+        masterId: mbpMultiRamParent.id,
+        title: 'Apple MacBook Pro 16 M4 Max 64GB Chính hãng',
+        priceCurrent: 94_990_000,
+        merchantId: 'fptshop.com.vn',
+        observedIso,
+      }),
+    ];
+    const mbp48Offers = [
+      makeActiveOffer({
+        id: 'off-mbp-48-only',
+        masterId: mbp48OnlyParent.id,
+        title: 'Apple MacBook Pro 16 M4 Max 48GB 1TB Chính hãng',
+        priceCurrent: 84_990_000,
+        observedIso,
+      }),
+    ];
+    const mbpUnlabeledOffers = [
+      makeActiveOffer({
+        id: 'off-mbp-unlabeled',
+        masterId: mbpUnlabeledParent.id,
+        title: 'Apple MacBook Pro 16 M4 Max 1TB Chính hãng',
+        priceCurrent: 82_990_000,
+        observedIso,
+      }),
+    ];
+
+    const rankedMbp64 = filterAndRankMcpSearchCandidates({
+      query: 'MacBook Pro M4 Max 64GB',
+      category: 'laptops',
+      candidates: [mbp48OnlyParent, mbpUnlabeledParent, mbpMultiRamParent],
+      offersList: [mbp48Offers, mbpUnlabeledOffers, mbpMultiOffers],
+    });
+    assert.equal(rankedMbp64.length, 1);
+    assert.equal(rankedMbp64[0]!.product.slug, mbpMultiRamParent.slug);
+    assert.equal(rankedMbp64[0]!.specScopePin, 'ram-64gb');
+    assert.deepEqual(
+      rankedMbp64[0]!.offers.map((o) => o.id),
+      ['off-mbp-64']
+    );
+
+    const parsedRam64Pin = parseMcpSpecScopePin(
+      'apple-macbook-pro-16-m4-max-1tb@ram-64gb'
+    );
+    assert.ok(parsedRam64Pin);
+    const scopedRam64 = scopeOffersByMcpSpecPin({
+      product: mbpMultiRamParent,
+      offers: mbpMultiOffers,
+      pin: parsedRam64Pin,
+    });
+    assert.equal(scopedRam64.matches, true);
+    assert.deepEqual(
+      scopedRam64.scopedOffers.map((o) => o.id),
+      ['off-mbp-64']
+    );
+
+    // 2. Wi-Fi 6 / Wi-Fi 6E / Wi-Fi 7 vs plain Wi-Fi:
+    //    - Master labeled `iPad A16 Wi-Fi 6 128GB` is NOT classified as `wifi_only`,
+    //      so a `5G` search inspects its offers, keeps the 5G offer, and emits `@5g`.
+    //    - Plain `iPad A16 Wi-Fi 128GB` remains `wifi_only` and is rejected on `5G`.
+    const ipadWifi6NeutralMaster = makeMasterProduct({
+      id: 'tb-ipad-a16-wifi6-parent',
+      slug: 'apple-ipad-a16-wi-fi-6-128gb',
+      name: 'Apple iPad A16 Wi-Fi 6 128GB',
+      brand: 'Apple',
+      model: 'iPad A16',
+      category_id: 'tablets',
+      storage_gb: 128,
+      min_price: 9_490_000,
+      max_price: 13_490_000,
+    });
+    const ipadWifiOnlyMaster = makeMasterProduct({
+      id: 'tb-ipad-a16-wifionly',
+      slug: 'apple-ipad-a16-wi-fi-128gb',
+      name: 'Apple iPad A16 Wi-Fi 128GB',
+      brand: 'Apple',
+      model: 'iPad A16',
+      category_id: 'tablets',
+      storage_gb: 128,
+      min_price: 9_490_000,
+      max_price: 9_990_000,
+    });
+    const ipadWifi6Offers = [
+      makeActiveOffer({
+        id: 'off-ipad-wifi',
+        masterId: ipadWifi6NeutralMaster.id,
+        title: 'Apple iPad A16 Wi-Fi 128GB Chính hãng',
+        priceCurrent: 9_490_000,
+        observedIso,
+      }),
+      makeActiveOffer({
+        id: 'off-ipad-5g',
+        masterId: ipadWifi6NeutralMaster.id,
+        title: 'Apple iPad A16 5G 128GB Chính hãng',
+        priceCurrent: 13_490_000,
+        merchantId: 'fptshop.com.vn',
+        observedIso,
+      }),
+    ];
+
+    assert.equal(
+      hasDefinitiveProductLevelConflict(
+        parseMcpSearchSpecQualifiers('iPad A16 5G 128GB', 'tablets'),
+        ipadWifi6NeutralMaster
+      ),
+      false
+    );
+    assert.equal(
+      hasDefinitiveProductLevelConflict(
+        parseMcpSearchSpecQualifiers('iPad A16 5G 128GB', 'tablets'),
+        ipadWifiOnlyMaster
+      ),
+      true
+    );
+
+    const rankedIpad5g = filterAndRankMcpSearchCandidates({
+      query: 'iPad A16 5G 128GB',
+      category: 'tablets',
+      candidates: [ipadWifiOnlyMaster, ipadWifi6NeutralMaster],
+      offersList: [ipadWifi6Offers, ipadWifi6Offers],
+    });
+    assert.equal(rankedIpad5g.length, 1);
+    assert.equal(rankedIpad5g[0]!.product.slug, ipadWifi6NeutralMaster.slug);
+    assert.equal(rankedIpad5g[0]!.specScopePin, '5g');
+    assert.deepEqual(
+      rankedIpad5g[0]!.offers.map((o) => o.id),
+      ['off-ipad-5g']
+    );
+
+    const pin5g = parseMcpSpecScopePin('apple-ipad-a16-wi-fi-6@5g');
+    const pinWifi = parseMcpSpecScopePin('apple-ipad-a16-wi-fi-6@wifi');
+    const pinRom256And5g = parseMcpSpecScopePin(
+      'apple-ipad-a16-wi-fi-6@rom-256gb-5g'
+    );
+    assert.ok(pin5g && pinWifi && pinRom256And5g);
+    assert.equal(
+      slugHasExplicitConflictWithSpecPin('apple-ipad-a16-wi-fi-6-128gb', pin5g),
+      false
+    );
+    assert.equal(
+      slugHasExplicitConflictWithSpecPin('apple-ipad-a16-wifi-6e-128gb', pin5g),
+      false
+    );
+    assert.equal(
+      slugHasExplicitConflictWithSpecPin('apple-ipad-a16-wifi-7-128gb', pin5g),
+      false
+    );
+    assert.equal(
+      slugHasExplicitConflictWithSpecPin('apple-ipad-a16-wi-fi-128gb', pin5g),
+      true
+    );
+    assert.equal(
+      slugSatisfiesMcpSpecPin('apple-ipad-a16-wi-fi-128gb', pinWifi),
+      true
+    );
+    assert.equal(
+      slugSatisfiesMcpSpecPin('apple-ipad-a16-wi-fi-6-128gb', pinWifi),
+      false
+    );
+    assert.equal(
+      slugMatchesStorageFallbackForSpecPin(
+        'apple-ipad-a16-wi-fi-6-256gb',
+        '256gb',
+        pinRom256And5g
+      ),
+      true
+    );
+    assert.equal(
+      slugMatchesStorageFallbackForSpecPin(
+        'apple-ipad-a16-wi-fi-256gb',
+        '256gb',
+        pinRom256And5g
+      ),
+      false
+    );
+
+    // 3. Zero-priced / invalid-priced offers cannot confirm a variant:
+    const note15Parent = makeMasterProduct({
+      id: 'sp-note15-zero-price-test',
+      slug: 'xiaomi-redmi-note-15-pro-5g-256gb',
+      name: 'Xiaomi Redmi Note 15 Pro 5G 256GB',
+      brand: 'Xiaomi',
+      model: 'Redmi Note 15 Pro 5G',
+      category_id: 'smartphones',
+      storage_gb: 256,
+      min_price: 8_490_000,
+      max_price: 8_490_000,
+    });
+    const note15OffersWithZero12Gb: MerchantOffer[] = [
+      makeActiveOffer({
+        id: 'off-note15-8gb-priced',
+        masterId: note15Parent.id,
+        title: 'Xiaomi Redmi Note 15 Pro 5G 8GB 256GB',
+        priceCurrent: 8_490_000,
+        observedIso,
+      }),
+      makeActiveOffer({
+        id: 'off-note15-12gb-zero',
+        masterId: note15Parent.id,
+        title: 'Xiaomi Redmi Note 15 Pro 5G 12GB 256GB',
+        priceCurrent: 0,
+        merchantId: 'fptshop.com.vn',
+        observedIso,
+      }),
+      {
+        ...makeActiveOffer({
+          id: 'off-note15-12gb-invalid',
+          masterId: note15Parent.id,
+          title: 'Xiaomi Redmi Note 15 Pro 5G 12GB 256GB',
+          priceCurrent: 9_290_000,
+          merchantId: 'hoanghamobile.com',
+          observedIso,
+        }),
+        price_current: Number.NaN,
+      } as unknown as MerchantOffer,
+    ];
+
+    const rankedZero12Gb = filterAndRankMcpSearchCandidates({
+      query: 'Xiaomi Redmi Note 15 Pro 5G 12GB 256GB',
+      category: 'smartphones',
+      candidates: [note15Parent],
+      offersList: [note15OffersWithZero12Gb],
+    });
+    assert.equal(rankedZero12Gb.length, 0);
+
+    const pin12Gb = parseMcpSpecScopePin(
+      'xiaomi-redmi-note-15-pro-5g-256gb@ram-12gb'
+    );
+    assert.ok(pin12Gb);
+    const scopedZero12Gb = scopeOffersByMcpSpecPin({
+      product: note15Parent,
+      offers: note15OffersWithZero12Gb,
+      pin: pin12Gb,
+    });
+    assert.equal(scopedZero12Gb.matches, false);
+
+    // 4. End-to-end MCP `search_verified_catalog` verifies `deferSqlMinPrice`
+    //    for `flexibleCapacityGb` (`minPriceVnd: 90_000_000` does NOT drop the
+    //    `min_price: 84_990_000` multi-RAM parent before scoping to 94_990_000).
+    let capturedSqlMinPrice: number | undefined;
+    const flexReaders: Partial<McpDataReaders> = {
+      getCachedMasterProducts: async (params) => {
+        capturedSqlMinPrice = params?.minPrice;
+        if (
+          typeof params?.minPrice === 'number' &&
+          typeof mbpMultiRamParent.min_price === 'number' &&
+          mbpMultiRamParent.min_price < params.minPrice
+        ) {
+          return [];
+        }
+        return [mbpMultiRamParent];
+      },
+      getCachedMasterProductOffers: async () => mbpMultiOffers,
+    };
+    const flexLimiter = new BoundedSlidingWindowRateLimiter({
+      maxRequests: 120,
+      windowMs: 60_000,
+    });
+    const flexAuditLimiter = new BoundedSlidingWindowRateLimiter({
+      maxRequests: 120,
+      windowMs: 60_000,
+    });
+
+    const mcpRes = await handleMcpHttpPost(
+      makeMcpPostRequest({
+        jsonrpc: '2.0',
+        id: 'flex-64gb-minprice',
+        method: 'tools/call',
+        params: {
+          name: 'search_verified_catalog',
+          arguments: {
+            query: 'MacBook Pro M4 Max 64GB',
+            category: 'laptops',
+            minPriceVnd: 90_000_000,
+            limit: 5,
+          },
+        },
+      }),
+      {
+        readers: flexReaders as McpDataReaders,
+        rateLimiter: flexLimiter,
+        auditUrlRateLimiter: flexAuditLimiter,
+      }
+    );
+    const mcpJson = (await mcpRes.json()) as {
+      result?: { structuredContent?: Record<string, unknown> };
+    };
+    const payload = mcpJson.result?.structuredContent ?? {};
+    assert.equal(capturedSqlMinPrice, undefined);
+    assert.equal(payload.ok, true);
+    const items = payload.items as Array<{
+      slug: string;
+      verified_min_price_vnd: number;
+    }>;
+    assert.equal(items.length, 1);
+    assert.equal(items[0]!.slug, 'apple-macbook-pro-16-m4-max-1tb@ram-64gb');
+    assert.equal(items[0]!.verified_min_price_vnd, 94_990_000);
   });
 });

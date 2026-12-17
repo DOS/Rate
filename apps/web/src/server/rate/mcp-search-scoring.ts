@@ -6,6 +6,7 @@ import {
 } from '@/lib/alphanumeric-search';
 import { isOfferCurrent, isOfferUnavailable } from '@/lib/product-market-stats';
 import {
+  MAX_VALID_VND_PRICE,
   getMasterProductCategorySlug,
   type MasterProduct,
   type MerchantOffer,
@@ -375,6 +376,8 @@ const APPLE_SILICON_CHIP_WORDS = new Set<string>([
   'm4',
   'm5',
 ]);
+
+const WIFI_WLAN_STANDARD_GENERATIONS = new Set<string>(['6', '6e', '7']);
 
 const VALID_NOMINAL_SCREEN_INCHES = new Set<number>([
   10, 11, 12, 13, 14, 15, 16, 17, 18,
@@ -1746,10 +1749,9 @@ export function parseMcpSearchSpecQualifiers(
     // 6. Connectivity qualifiers ("WiFi", "Wi-Fi", "5G", "4G", "LTE", "Cellular", "eSIM", "GPS", "Bluetooth").
     if (w === 'wifi' || (w === 'wi' && next === 'fi')) {
       const step = w === 'wi' ? 2 : 1;
-      const afterWifi = i + step < words.length ? words[i + step] : '';
       // "Wi-Fi 6" / "Wi-Fi 6E" / "Wi-Fi 7" denotes IEEE 802.11 WLAN standard,
       // not a tablet Wi-Fi-only SKU selector or model number "6"/"7".
-      if (afterWifi === '6' || afterWifi === '6e' || afterWifi === '7') {
+      if (isWifiWlanStandardGenerationAt(words, i + step)) {
         i += step + 1;
         continue;
       }
@@ -2249,6 +2251,7 @@ interface ExtractedCandidateProfile {
   tierCounts: Map<string, number>;
   ramGbs: Set<number>;
   storageGbs: Set<number>;
+  flexibleCaps: Set<number>;
   screenInches: Set<number>;
   mmSizes: Set<string>;
   hasExplicit5g: boolean;
@@ -2256,6 +2259,41 @@ interface ExtractedCandidateProfile {
   hasExplicit4gOrLte: boolean;
   hasExplicitCellularIdentity: boolean;
   hasExplicitWifiOnlyIdentity: boolean;
+}
+
+function isWifiWlanStandardGenerationAt(
+  words: readonly string[],
+  afterIdx: number
+): boolean {
+  if (afterIdx >= words.length) return false;
+  const afterWifi = words[afterIdx]!;
+  if (!WIFI_WLAN_STANDARD_GENERATIONS.has(afterWifi)) {
+    return false;
+  }
+  const afterNext =
+    afterIdx + 1 < words.length ? words[afterIdx + 1] : undefined;
+  if (parseCapacityTokenGb(afterWifi, afterNext) !== null) {
+    return false;
+  }
+  return true;
+}
+
+function hasStandaloneWifiQualifierToken(words: readonly string[]): boolean {
+  let i = 0;
+  while (i < words.length) {
+    const w = words[i]!;
+    const next = i + 1 < words.length ? words[i + 1] : undefined;
+    if (w === 'wifi' || (w === 'wi' && next === 'fi')) {
+      const step = w === 'wi' ? 2 : 1;
+      if (!isWifiWlanStandardGenerationAt(words, i + step)) {
+        return true;
+      }
+      i += step + 1;
+      continue;
+    }
+    i += 1;
+  }
+  return false;
 }
 
 function countTierWordsInText(text: string): Map<string, number> {
@@ -2411,6 +2449,7 @@ function extractCandidateProfile(
     MAX_FIELD_LEN
   );
   const titleCaps: number[] = [];
+  const consumedTitleLabelIndices = new Set<number>();
   for (let i = 0; i < titleWords.length; i += 1) {
     const w = titleWords[i]!;
     const prev = i >= 1 ? titleWords[i - 1] : undefined;
@@ -2426,37 +2465,70 @@ function extractCandidateProfile(
     }
     if (!isGpuVramContext(titleWords, i)) {
       const cap = parseCapacityTokenGb(w, next);
-      if (cap && !titleCaps.includes(cap.gb)) {
-        titleCaps.push(cap.gb);
+      if (cap) {
+        const role = classifyLabeledCapacityRole(
+          titleWords,
+          i,
+          cap.consumed,
+          cap.gb,
+          consumedTitleLabelIndices
+        );
+        if (role === 'ram') {
+          if (ramGbs.size === 0) ramGbs.add(cap.gb);
+        } else if (role === 'storage') {
+          if (storageGbs.size === 0) storageGbs.add(cap.gb);
+        } else if (!titleCaps.includes(cap.gb)) {
+          titleCaps.push(cap.gb);
+        }
       }
     }
   }
 
-  if (storageGbs.size === 0 && titleCaps.length > 0) {
+  const flexibleCaps = new Set<number>();
+  if (storageGbs.size === 0 && ramGbs.size === 0 && titleCaps.length > 0) {
     const sortedCaps = [...titleCaps].sort((a, b) => a - b);
     if (category === 'smartwatches') {
       storageGbs.add(sortedCaps[sortedCaps.length - 1]!);
     } else if (sortedCaps.length >= 2) {
       const low = sortedCaps[0]!;
       const high = sortedCaps[sortedCaps.length - 1]!;
-      if (low <= 64 && high >= 64 && low < high) {
-        if (ramGbs.size === 0) ramGbs.add(low);
+      if (low <= 128 && high >= 64 && low < high) {
+        ramGbs.add(low);
         storageGbs.add(high);
       } else {
         storageGbs.add(high);
       }
-    } else if (sortedCaps[0]! >= 64) {
-      storageGbs.add(sortedCaps[0]!);
-    } else if (category === 'laptops' && ramGbs.size === 0) {
-      ramGbs.add(sortedCaps[0]!);
+    } else {
+      const single = sortedCaps[0]!;
+      if (category === 'laptops') {
+        if (single >= 128) {
+          storageGbs.add(single);
+        } else if (single <= 48) {
+          ramGbs.add(single);
+        } else {
+          flexibleCaps.add(single);
+        }
+      } else if (single >= 64) {
+        storageGbs.add(single);
+      } else if (single <= 24) {
+        ramGbs.add(single);
+      } else {
+        flexibleCaps.add(single);
+      }
     }
-  } else if (ramGbs.size === 0 && titleCaps.length >= 2) {
-    const sortedCaps = [...titleCaps].sort((a, b) => a - b);
-    if (
-      sortedCaps[0]! <= 64 &&
-      sortedCaps[0]! < sortedCaps[sortedCaps.length - 1]!
-    ) {
-      ramGbs.add(sortedCaps[0]!);
+  } else if (storageGbs.size === 0 && ramGbs.size > 0 && titleCaps.length > 0) {
+    const maxRam = Math.max(...ramGbs);
+    const higher = titleCaps.filter((c) => c > maxRam).sort((a, b) => a - b);
+    if (higher.length > 0) {
+      storageGbs.add(higher[higher.length - 1]!);
+    }
+  } else if (ramGbs.size === 0 && storageGbs.size > 0 && titleCaps.length > 0) {
+    const minStorage = Math.min(...storageGbs);
+    const lower = titleCaps
+      .filter((c) => c <= 128 && c < minStorage)
+      .sort((a, b) => a - b);
+    if (lower.length > 0) {
+      ramGbs.add(lower[0]!);
     }
   }
 
@@ -2529,9 +2601,18 @@ function extractCandidateProfile(
     idWordSet.has('lte') ||
     idWordSet.has('cellular') ||
     idWordSet.has('esim');
+  const wifiIdentitySources = [
+    name,
+    slug.replace(/@.*$/, ''),
+    variantName,
+  ].filter(Boolean);
+  const hasStandaloneWifiOnProduct = wifiIdentitySources.some((src) =>
+    hasStandaloneWifiQualifierToken(
+      foldToAsciiWordsAndMeta(src, MAX_FIELD_LEN).words
+    )
+  );
   const hasExplicitWifiOnlyIdentity =
-    !hasExplicitCellularIdentity &&
-    (idWordSet.has('wifi') || (idWordSet.has('wi') && idWordSet.has('fi')));
+    !hasExplicitCellularIdentity && hasStandaloneWifiOnProduct;
 
   return {
     category,
@@ -2539,6 +2620,7 @@ function extractCandidateProfile(
     tierCounts,
     ramGbs,
     storageGbs,
+    flexibleCaps,
     screenInches,
     mmSizes,
     hasExplicit5g,
@@ -2554,6 +2636,7 @@ interface OfferSpecSignals {
   terms: Set<string>;
   ramGbs: Set<number>;
   storageGbs: Set<number>;
+  flexibleCaps: Set<number>;
   screenInches: Set<number>;
   mmSizes: Set<string>;
   has5g: boolean;
@@ -2729,10 +2812,11 @@ function inspectOfferTitleSignals(
     }
     if (w === 'wifi' || (w === 'wi' && next === 'fi')) {
       const step = w === 'wi' ? 2 : 1;
-      const afterWifi = i + step < words.length ? words[i + step] : '';
-      if (afterWifi !== '6' && afterWifi !== '6e' && afterWifi !== '7') {
-        hasWifi = true;
+      if (isWifiWlanStandardGenerationAt(words, i + step)) {
+        i += step + 1;
+        continue;
       }
+      hasWifi = true;
       i += step;
       continue;
     }
@@ -2782,6 +2866,7 @@ function inspectOfferTitleSignals(
       unlabeledCaps[0] = sorted[0]!;
     }
   }
+  const flexibleCaps = new Set<number>();
   if (unlabeledCaps.length === 1) {
     const single = unlabeledCaps[0]!;
     if (
@@ -2798,10 +2883,20 @@ function inspectOfferTitleSignals(
       ramGbs.add(single);
     } else if (category === 'smartwatches') {
       storageGbs.add(single);
+    } else if (category === 'laptops') {
+      if (single >= 128) {
+        storageGbs.add(single);
+      } else if (single <= 48) {
+        ramGbs.add(single);
+      } else {
+        flexibleCaps.add(single);
+      }
     } else if (single >= 64) {
       storageGbs.add(single);
-    } else if (single <= 48) {
+    } else if (single <= 24) {
       ramGbs.add(single);
+    } else {
+      flexibleCaps.add(single);
     }
   }
 
@@ -2817,6 +2912,7 @@ function inspectOfferTitleSignals(
     terms,
     ramGbs,
     storageGbs,
+    flexibleCaps,
     screenInches,
     mmSizes,
     has5g,
@@ -2925,6 +3021,18 @@ export function hasDefinitiveProductLevelConflict(
     return true;
   }
 
+  // 4b. Flexible capacity conflict when both RAM and storage are fixed on the
+  //     master product and neither matches `flexibleCapacityGb`.
+  if (
+    parsedQuery.flexibleCapacityGb !== null &&
+    profile.ramGbs.size > 0 &&
+    !profile.ramGbs.has(parsedQuery.flexibleCapacityGb) &&
+    profile.storageGbs.size > 0 &&
+    !profile.storageGbs.has(parsedQuery.flexibleCapacityGb)
+  ) {
+    return true;
+  }
+
   // 5. Explicit screen-size conflict (e.g. MacBook Air 13 vs 15-inch, iPad Air 11 vs 13-inch).
   if (
     parsedQuery.screenInch !== null &&
@@ -2978,6 +3086,26 @@ export function hasDefinitiveProductLevelConflict(
   return false;
 }
 
+function hasValidPositiveOfferPrice(offer: MerchantOffer): boolean {
+  const raw = safeGetOwn(offer, 'price_current');
+  let n = NaN;
+  if (typeof raw === 'number') {
+    n = raw;
+  } else if (typeof raw === 'string') {
+    if (raw.length <= 64 && !/\p{Cc}/u.test(raw)) {
+      const trimmed = raw.trim();
+      if (
+        trimmed.length > 0 &&
+        trimmed.length <= 32 &&
+        !/^[+-]?0[xbo]/i.test(trimmed)
+      ) {
+        n = Number(trimmed);
+      }
+    }
+  }
+  return Number.isFinite(n) && n > 0 && n <= MAX_VALID_VND_PRICE;
+}
+
 function getPlausibleActiveOffers(
   rawOffers: readonly MerchantOffer[]
 ): MerchantOffer[] {
@@ -2985,7 +3113,13 @@ function getPlausibleActiveOffers(
   for (let i = 0; i < rawOffers.length && i < MAX_OFFERS_PER_PRODUCT; i += 1) {
     const offer = rawOffers[i]!;
     if (!isPlainRecord(offer)) continue;
-    if (isOfferUnavailable(offer) || !isOfferCurrent(offer)) continue;
+    if (
+      isOfferUnavailable(offer) ||
+      !isOfferCurrent(offer) ||
+      !hasValidPositiveOfferPrice(offer)
+    ) {
+      continue;
+    }
     inStock.push(offer);
   }
   if (inStock.length === 0) return [];
@@ -3356,7 +3490,7 @@ export function slugSatisfiesMcpSpecPin(
   }
   if (
     pin.connectivity === 'wifi_only' &&
-    (!wordSet.has('wifi') ||
+    (!hasStandaloneWifiQualifierToken(words) ||
       wordSet.has('5g') ||
       wordSet.has('4g') ||
       wordSet.has('lte') ||
@@ -3442,6 +3576,7 @@ export function slugHasExplicitConflictWithSpecPin(
     }
   }
 
+  const hasStandaloneWifiInSlug = hasStandaloneWifiQualifierToken(words);
   if (
     pin.connectivity === 'wifi_only' &&
     (wordSet.has('5g') ||
@@ -3453,7 +3588,7 @@ export function slugHasExplicitConflictWithSpecPin(
   }
   if (
     pin.connectivity === '5g' &&
-    (wordSet.has('wifi') ||
+    (hasStandaloneWifiInSlug ||
       wordSet.has('gps') ||
       (wordSet.has('4g') && !wordSet.has('5g')))
   ) {
@@ -3461,13 +3596,13 @@ export function slugHasExplicitConflictWithSpecPin(
   }
   if (
     pin.connectivity === '4g_only' &&
-    (wordSet.has('wifi') || wordSet.has('5g'))
+    (hasStandaloneWifiInSlug || wordSet.has('5g'))
   ) {
     return true;
   }
   if (
     pin.connectivity === 'cellular_lte' &&
-    (wordSet.has('wifi') ||
+    (hasStandaloneWifiInSlug ||
       (wordSet.has('gps') &&
         !wordSet.has('lte') &&
         !wordSet.has('cellular') &&
@@ -3580,11 +3715,32 @@ function scopeProductOffersForSpecConstraints(params: {
   }
 
   // 1. Product-level fixed conflicts against the requested spec constraints.
-  if (
+  const profileHasRam =
+    ramGb !== null &&
+    (profile.ramGbs.has(ramGb) ||
+      (profile.ramGbs.size === 0 &&
+        profile.flexibleCaps.has(ramGb) &&
+        storageGb !== ramGb));
+  const profileHasStorage =
     storageGb !== null &&
-    profile.storageGbs.size > 0 &&
-    !profile.storageGbs.has(storageGb)
-  ) {
+    (profile.storageGbs.has(storageGb) ||
+      (profile.storageGbs.size === 0 &&
+        profile.flexibleCaps.has(storageGb) &&
+        ramGb !== storageGb));
+  const profileHasFixedRam =
+    profile.ramGbs.size > 0 ||
+    (profile.category === 'laptops' &&
+      profile.storageGbs.size === 0 &&
+      profile.flexibleCaps.size > 0 &&
+      (storageGb === null || !profile.flexibleCaps.has(storageGb)));
+  const profileHasFixedStorage =
+    profile.storageGbs.size > 0 ||
+    (profile.category !== 'laptops' &&
+      profile.ramGbs.size === 0 &&
+      profile.flexibleCaps.size > 0 &&
+      (ramGb === null || !profile.flexibleCaps.has(ramGb)));
+
+  if (storageGb !== null && profileHasFixedStorage && !profileHasStorage) {
     return {
       matches: false,
       scopedOffers: [],
@@ -3592,7 +3748,7 @@ function scopeProductOffersForSpecConstraints(params: {
       hasConfirmed5g: false,
     };
   }
-  if (ramGb !== null && profile.ramGbs.size > 0 && !profile.ramGbs.has(ramGb)) {
+  if (ramGb !== null && profileHasFixedRam && !profileHasRam) {
     return {
       matches: false,
       scopedOffers: [],
@@ -3711,6 +3867,44 @@ function scopeProductOffersForSpecConstraints(params: {
     unmatchedPartTerms.length > 0 ||
     connectivity !== 'neutral';
 
+  const offerMatchesRam = (sig: OfferSpecSignals, targetRam: number): boolean =>
+    sig.ramGbs.has(targetRam) ||
+    (sig.ramGbs.size === 0 &&
+      sig.flexibleCaps.has(targetRam) &&
+      (storageGb !== targetRam || sig.storageGbs.size > 0));
+  const offerConflictsRam = (
+    sig: OfferSpecSignals,
+    targetRam: number
+  ): boolean =>
+    (sig.ramGbs.size > 0 && !sig.ramGbs.has(targetRam)) ||
+    (sig.ramGbs.size === 0 &&
+      profile.category === 'laptops' &&
+      sig.flexibleCaps.size > 0 &&
+      !sig.flexibleCaps.has(targetRam) &&
+      !Array.from(sig.flexibleCaps).some(
+        (c) => c === storageGb || profile.storageGbs.has(c)
+      ));
+  const offerMatchesStorage = (
+    sig: OfferSpecSignals,
+    targetStorage: number
+  ): boolean =>
+    sig.storageGbs.has(targetStorage) ||
+    (sig.storageGbs.size === 0 &&
+      sig.flexibleCaps.has(targetStorage) &&
+      (ramGb !== targetStorage || sig.ramGbs.size > 0));
+  const offerConflictsStorage = (
+    sig: OfferSpecSignals,
+    targetStorage: number
+  ): boolean =>
+    (sig.storageGbs.size > 0 && !sig.storageGbs.has(targetStorage)) ||
+    (sig.storageGbs.size === 0 &&
+      profile.category !== 'laptops' &&
+      sig.flexibleCaps.size > 0 &&
+      !sig.flexibleCaps.has(targetStorage) &&
+      !Array.from(sig.flexibleCaps).some(
+        (c) => c === ramGb || profile.ramGbs.has(c)
+      ));
+
   const activeOffers = getPlausibleActiveOffers(rawOffers);
   const activeSignals = activeOffers.map((o) =>
     inspectOfferTitleSignals(safeText(safeGetOwn(o, 'title')), profile.category)
@@ -3720,9 +3914,7 @@ function scopeProductOffersForSpecConstraints(params: {
   ).length;
   const anyConflictingActiveRam =
     ramGb !== null &&
-    activeSignals.some(
-      (s) => !s.isAccessory && s.ramGbs.size > 0 && !s.ramGbs.has(ramGb)
-    );
+    activeSignals.some((s) => !s.isAccessory && offerConflictsRam(s, ramGb));
   const anyConflictingActiveScreen =
     screenInch !== null &&
     activeSignals.some(
@@ -3770,15 +3962,11 @@ function scopeProductOffersForSpecConstraints(params: {
       filteredOutAccessory = true;
       continue;
     }
-    if (ramGb !== null && sig.ramGbs.size > 0 && !sig.ramGbs.has(ramGb)) {
+    if (ramGb !== null && offerConflictsRam(sig, ramGb)) {
       filteredOutByRam = true;
       continue;
     }
-    if (
-      storageGb !== null &&
-      sig.storageGbs.size > 0 &&
-      !sig.storageGbs.has(storageGb)
-    ) {
+    if (storageGb !== null && offerConflictsStorage(sig, storageGb)) {
       filteredOutByStorage = true;
       continue;
     }
@@ -3891,10 +4079,10 @@ function scopeProductOffersForSpecConstraints(params: {
   for (let s = 0; s < preNarrowSignals.length; s += 1) {
     const sig = preNarrowSignals[s]!;
     if (sig.isAccessory) continue;
-    if (ramGb !== null && sig.ramGbs.has(ramGb)) {
+    if (ramGb !== null && offerMatchesRam(sig, ramGb)) {
       matchingActiveRamCount += 1;
     }
-    if (storageGb !== null && sig.storageGbs.has(storageGb)) {
+    if (storageGb !== null && offerMatchesStorage(sig, storageGb)) {
       matchingActiveStorageCount += 1;
     }
     if (mmSizes.length > 0 && mmSizes.some((mm) => sig.mmSizes.has(mm))) {
@@ -3936,7 +4124,7 @@ function scopeProductOffersForSpecConstraints(params: {
   }
   if (
     storageGb !== null &&
-    profile.storageGbs.size === 0 &&
+    !profileHasStorage &&
     (nonAccessoryActiveCount > 0 || strictPin) &&
     matchingActiveStorageCount === 0
   ) {
@@ -3947,7 +4135,7 @@ function scopeProductOffersForSpecConstraints(params: {
       hasConfirmed5g: false,
     };
   }
-  if (ramGb !== null && profile.ramGbs.size === 0) {
+  if (ramGb !== null && !profileHasRam) {
     if (strictPin && matchingActiveRamCount === 0) {
       return {
         matches: false,
@@ -3956,7 +4144,11 @@ function scopeProductOffersForSpecConstraints(params: {
         hasConfirmed5g: false,
       };
     }
-    if (!strictPin && matchingActiveRamCount === 0 && anyConflictingActiveRam) {
+    if (
+      !strictPin &&
+      matchingActiveRamCount === 0 &&
+      (anyConflictingActiveRam || filteredOutByRam)
+    ) {
       return {
         matches: false,
         scopedOffers: [],
@@ -3977,7 +4169,7 @@ function scopeProductOffersForSpecConstraints(params: {
     if (
       !strictPin &&
       matchingActiveScreenCount === 0 &&
-      anyConflictingActiveScreen
+      (anyConflictingActiveScreen || filteredOutByScreen)
     ) {
       return {
         matches: false,
@@ -4046,23 +4238,21 @@ function scopeProductOffersForSpecConstraints(params: {
   let narrowedEntries = filteredEntries;
   if (
     storageGb !== null &&
-    profile.storageGbs.size === 0 &&
+    !profileHasStorage &&
     matchingActiveStorageCount > 0
   ) {
     const nextEntries = narrowedEntries.filter((e) =>
-      e.sig.storageGbs.has(storageGb)
+      offerMatchesStorage(e.sig, storageGb)
     );
     if (nextEntries.length < narrowedEntries.length) {
       filteredOutByStorage = true;
     }
     narrowedEntries = nextEntries;
   }
-  if (
-    ramGb !== null &&
-    profile.ramGbs.size === 0 &&
-    matchingActiveRamCount > 0
-  ) {
-    const nextEntries = narrowedEntries.filter((e) => e.sig.ramGbs.has(ramGb));
+  if (ramGb !== null && !profileHasRam && matchingActiveRamCount > 0) {
+    const nextEntries = narrowedEntries.filter((e) =>
+      offerMatchesRam(e.sig, ramGb)
+    );
     if (nextEntries.length < narrowedEntries.length) {
       filteredOutByRam = true;
     }
@@ -4153,13 +4343,13 @@ function scopeProductOffersForSpecConstraints(params: {
     let pinRam: number | null =
       filteredOutByRam &&
       ramGb !== null &&
-      (matchingActiveRamCount > 0 || profile.ramGbs.has(ramGb))
+      (matchingActiveRamCount > 0 || profileHasRam)
         ? ramGb
         : null;
     let pinStorage: number | null =
       filteredOutByStorage &&
       storageGb !== null &&
-      (matchingActiveStorageCount > 0 || profile.storageGbs.has(storageGb))
+      (matchingActiveStorageCount > 0 || profileHasStorage)
         ? storageGb
         : null;
     let pinMm: string | null =
@@ -4209,12 +4399,12 @@ function scopeProductOffersForSpecConstraints(params: {
         pinPartTerms = unmatchedPartTerms;
       } else if (
         ramGb !== null &&
-        (profile.ramGbs.has(ramGb) || matchingActiveRamCount > 0)
+        (profileHasRam || matchingActiveRamCount > 0)
       ) {
         pinRam = ramGb;
       } else if (
         storageGb !== null &&
-        (profile.storageGbs.has(storageGb) || matchingActiveStorageCount > 0)
+        (profileHasStorage || matchingActiveStorageCount > 0)
       ) {
         pinStorage = storageGb;
       } else if (
@@ -4259,6 +4449,112 @@ function scopeProductOffersForSpecConstraints(params: {
     specScopePin,
     hasConfirmed5g,
   };
+}
+
+function resolveFlexibleCapacityConstraint(
+  cap: number,
+  profile: ExtractedCandidateProfile,
+  activeSignals: readonly OfferSpecSignals[]
+): {
+  matches: boolean;
+  ramGb: number | null;
+  storageGb: number | null;
+} {
+  if (profile.ramGbs.has(cap) && !profile.storageGbs.has(cap)) {
+    return { matches: true, ramGb: cap, storageGb: null };
+  }
+  if (profile.storageGbs.has(cap) && !profile.ramGbs.has(cap)) {
+    return { matches: true, ramGb: null, storageGb: cap };
+  }
+  if (profile.ramGbs.has(cap) && profile.storageGbs.has(cap)) {
+    const hasRamOffer = activeSignals.some(
+      (s) => !s.isAccessory && s.ramGbs.has(cap)
+    );
+    const hasStorageOffer = activeSignals.some(
+      (s) => !s.isAccessory && s.storageGbs.has(cap)
+    );
+    if (hasStorageOffer && !hasRamOffer) {
+      return { matches: true, ramGb: null, storageGb: cap };
+    }
+    return { matches: true, ramGb: cap, storageGb: null };
+  }
+  if (profile.flexibleCaps.has(cap)) {
+    const hasRamOffer = activeSignals.some(
+      (s) => !s.isAccessory && s.ramGbs.has(cap)
+    );
+    const hasStorageOffer = activeSignals.some(
+      (s) => !s.isAccessory && s.storageGbs.has(cap)
+    );
+    if (profile.category === 'laptops') {
+      if (
+        profile.ramGbs.size > 0 ||
+        (hasStorageOffer && !hasRamOffer && profile.storageGbs.size === 0)
+      ) {
+        return { matches: true, ramGb: null, storageGb: cap };
+      }
+      return { matches: true, ramGb: cap, storageGb: null };
+    }
+    if (
+      profile.storageGbs.size > 0 ||
+      (hasRamOffer && !hasStorageOffer && profile.ramGbs.size === 0)
+    ) {
+      return { matches: true, ramGb: cap, storageGb: null };
+    }
+    return { matches: true, ramGb: null, storageGb: cap };
+  }
+
+  const canBeRam =
+    profile.ramGbs.size === 0 &&
+    !(
+      profile.category === 'laptops' &&
+      profile.storageGbs.size === 0 &&
+      profile.flexibleCaps.size > 0
+    );
+  const canBeStorage =
+    profile.storageGbs.size === 0 &&
+    !(
+      profile.category !== 'laptops' &&
+      profile.ramGbs.size === 0 &&
+      profile.flexibleCaps.size > 0
+    );
+  if (!canBeRam && !canBeStorage) {
+    return { matches: false, ramGb: null, storageGb: null };
+  }
+
+  const hasRamOffer =
+    canBeRam &&
+    activeSignals.some(
+      (s) =>
+        !s.isAccessory &&
+        (s.ramGbs.has(cap) ||
+          (s.ramGbs.size === 0 &&
+            s.flexibleCaps.has(cap) &&
+            (profile.category === 'laptops' || !canBeStorage)))
+    );
+  const hasStorageOffer =
+    canBeStorage &&
+    activeSignals.some(
+      (s) =>
+        !s.isAccessory &&
+        (s.storageGbs.has(cap) ||
+          (s.storageGbs.size === 0 &&
+            s.flexibleCaps.has(cap) &&
+            (profile.category !== 'laptops' || !canBeRam)))
+    );
+
+  if (hasRamOffer && !hasStorageOffer) {
+    return { matches: true, ramGb: cap, storageGb: null };
+  }
+  if (hasStorageOffer && !hasRamOffer) {
+    return { matches: true, ramGb: null, storageGb: cap };
+  }
+  if (hasRamOffer && hasStorageOffer) {
+    return profile.category === 'laptops'
+      ? { matches: true, ramGb: cap, storageGb: null }
+      : { matches: true, ramGb: null, storageGb: cap };
+  }
+
+  return { matches: false, ramGb: null, storageGb: null };
 }
 
 /**
@@ -4397,17 +4693,27 @@ export function filterAndRankMcpSearchCandidates(params: {
       continue;
     }
 
-    // Verify flexible capacity (for example standalone 64GB on a laptop).
-    if (parsedQuery.flexibleCapacityGb !== null) {
-      const cap = parsedQuery.flexibleCapacityGb;
-      const productConflicts =
-        profile.ramGbs.size > 0 &&
-        !profile.ramGbs.has(cap) &&
-        profile.storageGbs.size > 0 &&
-        !profile.storageGbs.has(cap);
-      if (productConflicts) {
+    let effectiveRamGb = parsedQuery.ramGb;
+    let effectiveStorageGb = parsedQuery.storageGb;
+
+    // Resolve flexible capacity (for example standalone 64GB on a laptop or
+    // standalone 32GB/48GB on a tablet/phone) against product + offer evidence
+    // so multi-variant parents scope offers and emit variant pins properly.
+    if (
+      parsedQuery.flexibleCapacityGb !== null &&
+      effectiveRamGb === null &&
+      effectiveStorageGb === null
+    ) {
+      const resolvedCap = resolveFlexibleCapacityConstraint(
+        parsedQuery.flexibleCapacityGb,
+        profile,
+        activeSignals
+      );
+      if (!resolvedCap.matches) {
         continue;
       }
+      effectiveRamGb = resolvedCap.ramGb;
+      effectiveStorageGb = resolvedCap.storageGb;
     }
 
     // Scope `rawOffers` and verify offer-dependent variant requirements
@@ -4420,8 +4726,8 @@ export function filterAndRankMcpSearchCandidates(params: {
     const scopedVariant = scopeProductOffersForSpecConstraints({
       profile,
       rawOffers,
-      ramGb: parsedQuery.ramGb,
-      storageGb: parsedQuery.storageGb,
+      ramGb: effectiveRamGb,
+      storageGb: effectiveStorageGb,
       mmSizes: parsedQuery.mmSizes,
       screenInch: parsedQuery.screenInch,
       partTerms: requiredOfferPartTerms,
@@ -4478,13 +4784,18 @@ export function filterAndRankMcpSearchCandidates(params: {
     }
 
     // 4. Storage match boost.
-    if (parsedQuery.storageGb !== null) {
-      if (profile.storageGbs.has(parsedQuery.storageGb)) {
+    if (effectiveStorageGb !== null) {
+      if (
+        profile.storageGbs.has(effectiveStorageGb) ||
+        profile.flexibleCaps.has(effectiveStorageGb)
+      ) {
         score += 95;
       } else if (
         survivingSignals.some(
           (sig) =>
-            !sig.isAccessory && sig.storageGbs.has(parsedQuery.storageGb!)
+            !sig.isAccessory &&
+            (sig.storageGbs.has(effectiveStorageGb!) ||
+              sig.flexibleCaps.has(effectiveStorageGb!))
         )
       ) {
         score += 65;
@@ -4492,12 +4803,18 @@ export function filterAndRankMcpSearchCandidates(params: {
     }
 
     // 5. RAM match boost.
-    if (parsedQuery.ramGb !== null) {
-      if (profile.ramGbs.has(parsedQuery.ramGb)) {
+    if (effectiveRamGb !== null) {
+      if (
+        profile.ramGbs.has(effectiveRamGb) ||
+        profile.flexibleCaps.has(effectiveRamGb)
+      ) {
         score += 80;
       } else if (
         survivingSignals.some(
-          (sig) => !sig.isAccessory && sig.ramGbs.has(parsedQuery.ramGb!)
+          (sig) =>
+            !sig.isAccessory &&
+            (sig.ramGbs.has(effectiveRamGb!) ||
+              sig.flexibleCaps.has(effectiveRamGb!))
         )
       ) {
         score += 55;
