@@ -598,9 +598,14 @@ export function getPlacePhotosReadClient(): PlacePhotosAdminClient | null {
   return cachedReadClient;
 }
 
-export function getPlacePhotosAdminClient(): PlacePhotosAdminClient | null {
+export function getPlacePhotosAdminClient(options?: {
+  allowProcessEnv?: boolean;
+}): PlacePhotosAdminClient | null {
   if (testOverrides && 'adminClient' in testOverrides) {
     return testOverrides.adminClient ?? null;
+  }
+  if (options?.allowProcessEnv === false) {
+    return null;
   }
   if (cachedAdminClient) return cachedAdminClient;
 

@@ -26,9 +26,11 @@ import {
 } from '@/components/assistant/AssistantSidebar';
 import {
   ASSISTANT_GLOBAL_DAILY_QUOTA_KEY,
+  ASSISTANT_GUEST_GLOBAL_DAILY_QUOTA_KEY,
   ASSISTANT_MESSAGES_METRIC,
   ASSISTANT_SESSION_TOKEN_HEADER,
   DEFAULT_ASSISTANT_GLOBAL_DAILY_LIMIT,
+  DEFAULT_ASSISTANT_GUEST_GLOBAL_DAILY_LIMIT,
   MAX_ASSISTANT_GLOBAL_DAILY_LIMIT,
   MIN_ASSISTANT_GLOBAL_DAILY_LIMIT,
   RATE_AI_ANON_COOKIE,
@@ -43,6 +45,7 @@ import {
   handleAssistantSendMessage,
   resolveAssistantConfig,
   resolveAssistantGlobalDailyLimit,
+  resolveAssistantGuestGlobalDailyLimit,
   sanitizePageContext,
   signAnonVisitorCookie,
   signAssistantSessionToken,
@@ -50,6 +53,11 @@ import {
   type AssistantQuotaAdminClient,
   type AssistantRuntimeDeps,
 } from '@/server/rate/assistant-dosclaw';
+import {
+  resetPlacePhotosTestOverrides,
+  setPlacePhotosTestOverrides,
+  type PlacePhotosAdminClient,
+} from '@/server/rate/place-photos';
 
 const TEST_API_KEY = 'dos_ag_super_secret_test_key_4089';
 const TEST_AGENT_ID = 'agent_rate_shopping_01';
@@ -2799,6 +2807,29 @@ function createSimulatedPostgresQuotaAdminClient(getNowMs: () => number): {
         error: null,
       };
     },
+    from: (table) => {
+      assert.equal(table, 'api_rate_limits');
+      return {
+        select: () => ({
+          eq: (_col, key) => ({
+            maybeSingle: async () => {
+              const existing = rows.get(key);
+              if (!existing) {
+                return { data: null, error: null };
+              }
+              return {
+                data: {
+                  hits: existing.hits,
+                  expires_at: new Date(existing.expiresAtMs).toISOString(),
+                  blocked_until: null,
+                },
+                error: null,
+              };
+            },
+          }),
+        }),
+      };
+    },
   };
 
   return { adminClient, rpcCalls, rows };
@@ -2878,6 +2909,73 @@ async function testGlobalDailyLimitEnvParsingAndClamping() {
       `Expected ${huge} to clamp to MAX_ASSISTANT_GLOBAL_DAILY_LIMIT`
     );
   }
+
+  // Partitioned guest global daily sub-cap defaults to 60% of global limit and clamps to [1, globalDailyLimit] (DOS/Rate#4198).
+  assert.equal(DEFAULT_ASSISTANT_GUEST_GLOBAL_DAILY_LIMIT, 1_200);
+  assert.equal(resolveAssistantGuestGlobalDailyLimit({}), 1_200);
+  assert.equal(
+    resolveAssistantGuestGlobalDailyLimit({
+      RATE_ASSISTANT_GLOBAL_DAILY_LIMIT: '100',
+    }),
+    60
+  );
+  assert.equal(
+    resolveAssistantGuestGlobalDailyLimit({
+      RATE_ASSISTANT_GLOBAL_DAILY_LIMIT: '5',
+    }),
+    3
+  );
+  assert.equal(
+    resolveAssistantGuestGlobalDailyLimit({
+      RATE_ASSISTANT_GLOBAL_DAILY_LIMIT: '1',
+    }),
+    1
+  );
+  for (const malformed of [
+    '',
+    '   ',
+    'abc',
+    '12.5',
+    '1e3',
+    '10\u0000',
+    '9'.repeat(600),
+  ]) {
+    assert.equal(
+      resolveAssistantGuestGlobalDailyLimit({
+        RATE_ASSISTANT_GLOBAL_DAILY_LIMIT: '500',
+        RATE_ASSISTANT_GUEST_GLOBAL_DAILY_LIMIT: malformed,
+      }),
+      300,
+      `Expected malformed guest sub-cap ${JSON.stringify(malformed)} to fall back to 60% of global limit`
+    );
+  }
+  for (const nonPositive of ['0', '00', '-1', '-999']) {
+    assert.equal(
+      resolveAssistantGuestGlobalDailyLimit({
+        RATE_ASSISTANT_GLOBAL_DAILY_LIMIT: '500',
+        RATE_ASSISTANT_GUEST_GLOBAL_DAILY_LIMIT: nonPositive,
+      }),
+      1,
+      `Expected non-positive guest sub-cap ${nonPositive} to clamp to 1`
+    );
+  }
+  assert.equal(
+    resolveAssistantGuestGlobalDailyLimit({
+      RATE_ASSISTANT_GLOBAL_DAILY_LIMIT: '100',
+      RATE_ASSISTANT_GUEST_GLOBAL_DAILY_LIMIT: '  45  ',
+    }),
+    45
+  );
+  for (const overGlobal of ['101', '5000', '9999999999999']) {
+    assert.equal(
+      resolveAssistantGuestGlobalDailyLimit({
+        RATE_ASSISTANT_GLOBAL_DAILY_LIMIT: '100',
+        RATE_ASSISTANT_GUEST_GLOBAL_DAILY_LIMIT: overGlobal,
+      }),
+      100,
+      `Expected guest sub-cap ${overGlobal} above globalDailyLimit to clamp to globalDailyLimit`
+    );
+  }
 }
 
 async function testDurableCrossInstancePostgresDailyAndGlobalQuotas() {
@@ -2931,7 +3029,7 @@ async function testDurableCrossInstancePostgresDailyAndGlobalQuotas() {
     assert.equal(res.status, 200, `Guest message #${i + 1} should pass`);
   }
   assert.equal(upstreamCalls, 10);
-  assert.equal(simGuest.rpcCalls.length, 30);
+  assert.equal(simGuest.rpcCalls.length, 40);
 
   for (const call of simGuest.rpcCalls) {
     assert.equal(call.fn, 'consume_api_rate_limit');
@@ -2965,6 +3063,10 @@ async function testDurableCrossInstancePostgresDailyAndGlobalQuotas() {
   );
   assert.equal(simGuest.rows.get(expectedGuestDayKey)?.hits, 10);
   assert.equal(simGuest.rows.get(expectedGuestNetKey)?.hits, 10);
+  assert.equal(
+    simGuest.rows.get(ASSISTANT_GUEST_GLOBAL_DAILY_QUOTA_KEY)?.hits,
+    10
+  );
   assert.equal(simGuest.rows.get(ASSISTANT_GLOBAL_DAILY_QUOTA_KEY)?.hits, 10);
 
   // 11th request on a brand-new cold-start instance (bypassing L1 exhaustion cache via fresh store wrapper)
@@ -3003,6 +3105,11 @@ async function testDurableCrossInstancePostgresDailyAndGlobalQuotas() {
     simGuest.rows.get(expectedGuestNetKey)?.hits,
     10,
     'Actor daily rejection must NOT increment network daily counter'
+  );
+  assert.equal(
+    simGuest.rows.get(ASSISTANT_GUEST_GLOBAL_DAILY_QUOTA_KEY)?.hits,
+    10,
+    'Actor daily rejection must NOT increment shared guest global counter'
   );
   assert.equal(
     simGuest.rows.get(ASSISTANT_GLOBAL_DAILY_QUOTA_KEY)?.hits,
@@ -3086,6 +3193,11 @@ async function testDurableCrossInstancePostgresDailyAndGlobalQuotas() {
   );
   assert.equal(net51st.status, 429);
   assertPrivateNoStore(net51st, 'durable guest network 429');
+  assert.equal(
+    simNet.rows.get(ASSISTANT_GUEST_GLOBAL_DAILY_QUOTA_KEY)?.hits,
+    50,
+    'Guest network daily rejection must NOT increment shared guest global counter'
+  );
   assert.equal(
     simNet.rows.get(ASSISTANT_GLOBAL_DAILY_QUOTA_KEY)?.hits,
     50,
@@ -3484,6 +3596,408 @@ async function testDurableCrossInstancePostgresDailyAndGlobalQuotas() {
   );
   assert.equal(afterResetRes.status, 200);
   assert.equal(globalUpstreamCalls, 6);
+
+  // 5. Partitioned guest global daily sub-cap (DOS/Rate#4198):
+  // With RATE_ASSISTANT_GLOBAL_DAILY_LIMIT=5 (default guest sub-cap = floor(5 * 0.6) = 3),
+  // 3 distinct guests consume the 3-slot guest pool; the 4th guest gets 429 GUEST_GLOBAL_QUOTA_EXCEEDED
+  // (with DOS.Me sign-in CTA metadata and 0-RPC L1 storm absorption), while signed-in DOS.Me members
+  // bypass the guest sub-cap and use the remaining 2 reserved slots up to globalDailyLimit=5!
+  let partitionNowMs = 1_783_500_000_000;
+  const simPartition = createSimulatedPostgresQuotaAdminClient(
+    () => partitionNowMs
+  );
+  const partitionEnv = {
+    ...BASE_ENV,
+    RATE_ASSISTANT_GLOBAL_DAILY_LIMIT: '5',
+  };
+  let partitionUpstreamCalls = 0;
+  const partitionFetch: typeof fetch = async () => {
+    partitionUpstreamCalls += 1;
+    return new Response(JSON.stringify({ ok: true, text: 'Partition OK' }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+  const partitionMetrics: Array<{
+    name: string;
+    value: number;
+    attributes?: Record<string, string>;
+  }> = [];
+
+  for (let g = 0; g < 3; g += 1) {
+    partitionNowMs += 1_000;
+    const guestHex = `a${g}${'bc'.repeat(15)}`;
+    const guestCookieHeader = `${RATE_AI_ANON_COOKIE}=${signAnonVisitorCookie(guestHex, config.hmacKey)}`;
+    const guestTok = signAssistantSessionToken(
+      TEST_SESSION_ID,
+      `anon:${guestHex}`,
+      config.hmacKey
+    );
+    const gRes = await handleAssistantSendMessage(
+      new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+        method: 'POST',
+        headers: {
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+          Cookie: guestCookieHeader,
+          'x-forwarded-for': `198.51.100.${10 + g}`,
+        },
+        body: JSON.stringify({
+          sessionId: TEST_SESSION_ID,
+          sessionToken: guestTok,
+          message: `Guest sub-cap message ${g + 1}`,
+        }),
+      }),
+      makeDeps({
+        env: partitionEnv,
+        now: () => partitionNowMs,
+        limiters: createAssistantQuotaLimiters(),
+        getAdminClient: () => simPartition.adminClient,
+        fetchImpl: partitionFetch,
+      })
+    );
+    assert.equal(gRes.status, 200);
+    assert.equal(gRes.headers.get('ratelimit-limit'), '10');
+    assert.equal(gRes.headers.get('ratelimit-remaining'), String(2 - g));
+  }
+  assert.equal(partitionUpstreamCalls, 3);
+  assert.equal(
+    simPartition.rows.get(ASSISTANT_GUEST_GLOBAL_DAILY_QUOTA_KEY)?.hits,
+    3
+  );
+  assert.equal(
+    simPartition.rows.get(ASSISTANT_GLOBAL_DAILY_QUOTA_KEY)?.hits,
+    3
+  );
+
+  // 4th guest on a warm instance (L1 exhaustion cached from 3rd guest hitting remaining=0)
+  // AND on a cold instance (fresh store wrapper) both receive 429 GUEST_GLOBAL_QUOTA_EXCEEDED
+  // without touching rate:assistant:global-day:all!
+  const fourthGuestHex = `b4${'de'.repeat(15)}`;
+  const fourthGuestCookie = `${RATE_AI_ANON_COOKIE}=${signAnonVisitorCookie(fourthGuestHex, config.hmacKey)}`;
+  const fourthGuestTok = signAssistantSessionToken(
+    TEST_SESSION_ID,
+    `anon:${fourthGuestHex}`,
+    config.hmacKey
+  );
+  const fourthGuestKey = buildAssistantDurableQuotaKey(
+    'guest-day',
+    `anon:${fourthGuestHex}`,
+    config.hmacKey
+  );
+  const rpcBeforeWarmGuestSubCap = simPartition.rpcCalls.length;
+  for (let retry = 0; retry < 5; retry += 1) {
+    const warmGuest429 = await handleAssistantSendMessage(
+      new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+        method: 'POST',
+        headers: {
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+          Cookie: fourthGuestCookie,
+          'x-forwarded-for': '198.51.100.77',
+        },
+        body: JSON.stringify({
+          sessionId: TEST_SESSION_ID,
+          sessionToken: fourthGuestTok,
+          message: `Warm guest sub-cap blocked ${retry}`,
+        }),
+      }),
+      makeDeps({
+        env: partitionEnv,
+        now: () => partitionNowMs,
+        limiters: createAssistantQuotaLimiters(),
+        getAdminClient: () => simPartition.adminClient,
+        fetchImpl: partitionFetch,
+        emitMetric: (name, value, attributes) => {
+          partitionMetrics.push({ name, value, attributes });
+        },
+      })
+    );
+    assert.equal(warmGuest429.status, 429);
+    assertPrivateNoStore(warmGuest429, 'guest global sub-cap 429');
+    assert.equal(warmGuest429.headers.get('ratelimit-limit'), '10');
+    assert.equal(warmGuest429.headers.get('ratelimit-remaining'), '0');
+    const warmBody = (await warmGuest429.json()) as {
+      ok: boolean;
+      error: {
+        code: string;
+        tier: string;
+        quotaScope?: string;
+        limitPerDay: number;
+        loginUnlocksDailyLimit?: number;
+        retryAfterSeconds: number;
+      };
+    };
+    assert.equal(warmBody.ok, false);
+    assert.equal(warmBody.error.code, 'GUEST_GLOBAL_QUOTA_EXCEEDED');
+    assert.equal(warmBody.error.tier, 'guest');
+    assert.equal(warmBody.error.quotaScope, 'guest_global_daily');
+    assert.equal(warmBody.error.limitPerDay, 10);
+    assert.equal(warmBody.error.loginUnlocksDailyLimit, 50);
+    assert.equal(
+      classifyAssistantHttpError(429, warmBody),
+      'guest_global_quota'
+    );
+  }
+  assert.equal(
+    simPartition.rpcCalls.length,
+    rpcBeforeWarmGuestSubCap,
+    'Cached guest global sub-cap exhaustion must short-circuit with 0 DB RPCs'
+  );
+  assert.equal(
+    simPartition.rows.get(fourthGuestKey)?.hits ?? 0,
+    0,
+    'Cached guest global sub-cap exhaustion must not burn guest actor quota'
+  );
+  assert.ok(
+    partitionMetrics.some(
+      (m) =>
+        m.name === ASSISTANT_MESSAGES_METRIC &&
+        m.attributes?.outcome === 'rate_limited_guest_global_day' &&
+        m.attributes?.tier === 'guest'
+    )
+  );
+
+  // Cold instance also rejects guest #5 at guest-global-day:all without incrementing global-day:all!
+  const fifthGuestHex = `c5${'fa'.repeat(15)}`;
+  const fifthGuestCookie = `${RATE_AI_ANON_COOKIE}=${signAnonVisitorCookie(fifthGuestHex, config.hmacKey)}`;
+  const fifthGuestTok = signAssistantSessionToken(
+    TEST_SESSION_ID,
+    `anon:${fifthGuestHex}`,
+    config.hmacKey
+  );
+  const coldPartitionStore = createAssistantPostgresQuotaStore({
+    rpc: (fn, args) => simPartition.adminClient.rpc!(fn, args),
+    from: (table) => simPartition.adminClient.from!(table),
+  })!;
+  const coldGuest429 = await handleAssistantSendMessage(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+        Cookie: fifthGuestCookie,
+        'x-forwarded-for': '198.51.100.78',
+      },
+      body: JSON.stringify({
+        sessionId: TEST_SESSION_ID,
+        sessionToken: fifthGuestTok,
+        message: 'Cold instance guest sub-cap blocked',
+      }),
+    }),
+    makeDeps({
+      env: partitionEnv,
+      now: () => partitionNowMs,
+      limiters: createAssistantQuotaLimiters(),
+      durableQuotaStore: coldPartitionStore,
+      fetchImpl: partitionFetch,
+    })
+  );
+  assert.equal(coldGuest429.status, 429);
+  const coldGuestBody = (await coldGuest429.json()) as {
+    error: { code: string; quotaScope?: string };
+  };
+  assert.equal(coldGuestBody.error.code, 'GUEST_GLOBAL_QUOTA_EXCEEDED');
+  assert.equal(coldGuestBody.error.quotaScope, 'guest_global_daily');
+  assert.equal(
+    simPartition.rows.get(ASSISTANT_GLOBAL_DAILY_QUOTA_KEY)?.hits,
+    3,
+    'Guest sub-cap rejection on cold instance must NOT increment site-wide global counter'
+  );
+
+  // Signed-in DOS.Me members bypass the exhausted guest sub-cap and use the remaining 2 reserved slots!
+  for (let m = 0; m < 2; m += 1) {
+    partitionNowMs += 1_000;
+    const memberUid = `reserved-member-${m + 1}`;
+    const memberSid = `ses_01JRateReservedMember0${m + 1}`;
+    const memberTok = signAssistantSessionToken(
+      memberSid,
+      `uid:${memberUid}`,
+      config.hmacKey
+    );
+    const memberRes = await handleAssistantSendMessage(
+      new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+        method: 'POST',
+        headers: {
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          sessionId: memberSid,
+          sessionToken: memberTok,
+          message: `Reserved DOS.Me member message ${m + 1}`,
+        }),
+      }),
+      makeDeps({
+        env: partitionEnv,
+        now: () => partitionNowMs,
+        limiters: createAssistantQuotaLimiters(),
+        getAdminClient: () => simPartition.adminClient,
+        resolveAuthenticatedUserId: async () => memberUid,
+        fetchImpl: partitionFetch,
+      })
+    );
+    assert.equal(
+      memberRes.status,
+      200,
+      `Signed-in DOS.Me member #${m + 1} must bypass exhausted guest sub-cap`
+    );
+  }
+  assert.equal(partitionUpstreamCalls, 5);
+
+  // Once all 5 site-wide slots are exhausted, both members and guests receive GLOBAL_QUOTA_EXCEEDED
+  // (not GUEST_GLOBAL_QUOTA_EXCEEDED) on warm isolates, cold isolates, AND >60s after L1 cache expiry!
+  const postExhaustGuest = await handleAssistantSendMessage(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+        Cookie: fourthGuestCookie,
+        'x-forwarded-for': '198.51.100.77',
+      },
+      body: JSON.stringify({
+        sessionId: TEST_SESSION_ID,
+        sessionToken: fourthGuestTok,
+        message: 'Guest after site-wide global exhaustion (warm)',
+      }),
+    }),
+    makeDeps({
+      env: partitionEnv,
+      now: () => partitionNowMs,
+      limiters: createAssistantQuotaLimiters(),
+      getAdminClient: () => simPartition.adminClient,
+      fetchImpl: partitionFetch,
+    })
+  );
+  assert.equal(postExhaustGuest.status, 429);
+  assert.equal(
+    ((await postExhaustGuest.json()) as { error: { code: string } }).error.code,
+    'GLOBAL_QUOTA_EXCEEDED'
+  );
+
+  // Cold isolate AND +61s after L1 cache expiry still classify as GLOBAL_QUOTA_EXCEEDED without incrementing global-day:all!
+  partitionNowMs += 61_000;
+  const freshColdPostExhaustStore = createAssistantPostgresQuotaStore({
+    rpc: (fn, args) => simPartition.adminClient.rpc!(fn, args),
+    from: (table) => simPartition.adminClient.from!(table),
+  })!;
+  for (const storeForGuest of [
+    freshColdPostExhaustStore,
+    createAssistantPostgresQuotaStore(simPartition.adminClient)!,
+  ]) {
+    const postTtlGuestRes = await handleAssistantSendMessage(
+      new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+        method: 'POST',
+        headers: {
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+          Cookie: fourthGuestCookie,
+          'x-forwarded-for': '198.51.100.77',
+        },
+        body: JSON.stringify({
+          sessionId: TEST_SESSION_ID,
+          sessionToken: fourthGuestTok,
+          message: 'Guest after site-wide global exhaustion (cold / post-60s)',
+        }),
+      }),
+      makeDeps({
+        env: partitionEnv,
+        now: () => partitionNowMs,
+        limiters: createAssistantQuotaLimiters(),
+        durableQuotaStore: storeForGuest,
+        fetchImpl: partitionFetch,
+      })
+    );
+    assert.equal(postTtlGuestRes.status, 429);
+    const postTtlBody = (await postTtlGuestRes.json()) as {
+      error: { code: string };
+    };
+    assert.equal(
+      postTtlBody.error.code,
+      'GLOBAL_QUOTA_EXCEEDED',
+      'Guest hitting exhausted global pool on cold isolate or after 60s L1 TTL must receive GLOBAL_QUOTA_EXCEEDED (no misleading sign-in CTA)'
+    );
+  }
+  assert.equal(
+    simPartition.rows.get(ASSISTANT_GLOBAL_DAILY_QUOTA_KEY)?.hits,
+    5,
+    'Non-consuming global peek must never increment site-wide global counter'
+  );
+
+  // When RATE_ASSISTANT_GUEST_GLOBAL_DAILY_LIMIT === RATE_ASSISTANT_GLOBAL_DAILY_LIMIT (0 reserved member slots),
+  // guest sub-cap RPC is skipped and exhaustion returns GLOBAL_QUOTA_EXCEEDED even on a cold isolate.
+  const equalCapNowMs = 1_783_800_000_000;
+  const simEqualCap = createSimulatedPostgresQuotaAdminClient(
+    () => equalCapNowMs
+  );
+  const equalCapEnv = {
+    ...BASE_ENV,
+    RATE_ASSISTANT_GLOBAL_DAILY_LIMIT: '1',
+  };
+  const equalGuest1Res = await handleAssistantSendMessage(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+        Cookie: fourthGuestCookie,
+        'x-forwarded-for': '198.51.100.81',
+      },
+      body: JSON.stringify({
+        sessionId: TEST_SESSION_ID,
+        sessionToken: fourthGuestTok,
+        message: 'Single global=1 guest slot',
+      }),
+    }),
+    makeDeps({
+      env: equalCapEnv,
+      now: () => equalCapNowMs,
+      limiters: createAssistantQuotaLimiters(),
+      getAdminClient: () => simEqualCap.adminClient,
+      fetchImpl: partitionFetch,
+    })
+  );
+  assert.equal(equalGuest1Res.status, 200);
+  assert.equal(
+    simEqualCap.rows.has(ASSISTANT_GUEST_GLOBAL_DAILY_QUOTA_KEY),
+    false,
+    'When guestGlobalDailyLimit === globalDailyLimit, redundant guest-global-day RPC must be skipped'
+  );
+  const coldEqualCapGuest2Res = await handleAssistantSendMessage(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+        Cookie: fifthGuestCookie,
+        'x-forwarded-for': '198.51.100.82',
+      },
+      body: JSON.stringify({
+        sessionId: TEST_SESSION_ID,
+        sessionToken: fifthGuestTok,
+        message: 'Second guest when global=1 on cold isolate',
+      }),
+    }),
+    makeDeps({
+      env: equalCapEnv,
+      now: () => equalCapNowMs,
+      limiters: createAssistantQuotaLimiters(),
+      durableQuotaStore: createAssistantPostgresQuotaStore({
+        rpc: (fn, args) => simEqualCap.adminClient.rpc!(fn, args),
+      }),
+      fetchImpl: partitionFetch,
+    })
+  );
+  assert.equal(coldEqualCapGuest2Res.status, 429);
+  assert.equal(
+    (
+      (await coldEqualCapGuest2Res.json()) as {
+        error: { code: string };
+      }
+    ).error.code,
+    'GLOBAL_QUOTA_EXCEEDED'
+  );
 }
 
 async function testQuotaOrderingTokenHygieneAndNonConsumingPeek() {
@@ -3600,7 +4114,7 @@ async function testQuotaOrderingTokenHygieneAndNonConsumingPeek() {
     assert.equal(res.status, 200);
   }
   const callsAfterFiveAllowed = sim.rpcCalls.length;
-  assert.equal(callsAfterFiveAllowed, 15);
+  assert.equal(callsAfterFiveAllowed, 20);
 
   const burst6th = await handleAssistantSendMessage(
     new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
@@ -3978,7 +4492,7 @@ async function testFailClosedProductionAndQuotaStoreErrors() {
     };
     assert.equal(body.ok, false);
     assert.equal(body.error.code, 'QUOTA_STORE_UNAVAILABLE');
-    assert.equal(classifyAssistantHttpError(503, body), 'restarting');
+    assert.equal(classifyAssistantHttpError(503, body), 'quota_unavailable');
   }
   assert.equal(
     upstreamCalled,
@@ -3986,14 +4500,102 @@ async function testFailClosedProductionAndQuotaStoreErrors() {
     'Fail-closed quota store failures must never invoke upstream DOS Claw'
   );
 
-  // 2. Production (NODE_ENV=production) and Vercel (VERCEL=1) runtimes without a durable store MUST fail closed!
+  // Guest RPC failing specifically on guest-global-day:all also fails closed with 503 QUOTA_STORE_UNAVAILABLE.
+  const guestFailAnon = 'dddddddddddddddddddddddddddddddd';
+  const guestFailCookie = `${RATE_AI_ANON_COOKIE}=${signAnonVisitorCookie(guestFailAnon, config.hmacKey)}`;
+  const guestFailTok = signAssistantSessionToken(
+    TEST_SESSION_ID,
+    `anon:${guestFailAnon}`,
+    config.hmacKey
+  );
+  const guestSubCapFailRes = await handleAssistantSendMessage(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+        Cookie: guestFailCookie,
+      },
+      body: JSON.stringify({
+        sessionId: TEST_SESSION_ID,
+        sessionToken: guestFailTok,
+        message: 'Guest fails closed when guest-global-day RPC fails',
+      }),
+    }),
+    makeDeps({
+      getAdminClient: () => ({
+        rpc: async (_fn, args) => {
+          if (args.p_key === ASSISTANT_GUEST_GLOBAL_DAILY_QUOTA_KEY) {
+            return {
+              data: null,
+              error: { message: 'guest global lock error', code: '55P03' },
+            };
+          }
+          return {
+            data: {
+              totalHits: 1,
+              timeToExpire: 86_400,
+              isBlocked: false,
+              timeToBlockExpire: 0,
+            },
+            error: null,
+          };
+        },
+      }),
+      fetchImpl: forbiddenFetch,
+    })
+  );
+  assert.equal(guestSubCapFailRes.status, 503);
+  const guestSubCapFailBody = (await guestSubCapFailRes.json()) as {
+    error: { code: string };
+  };
+  assert.equal(guestSubCapFailBody.error.code, 'QUOTA_STORE_UNAVAILABLE');
+  assert.equal(
+    classifyAssistantHttpError(503, guestSubCapFailBody),
+    'quota_unavailable'
+  );
+
+  // 2. Production (VERCEL_ENV=production or NODE_ENV=production without VERCEL_ENV) MUST fail closed!
   for (const prodEnv of [
+    {
+      ...BASE_ENV,
+      VERCEL: '1',
+      VERCEL_ENV: 'production',
+      NODE_ENV: 'production',
+    },
+    { ...BASE_ENV, VERCEL_ENV: 'production' },
     { ...BASE_ENV, NODE_ENV: 'production' },
     { ...BASE_ENV, VERCEL: '1' },
     {
       ...BASE_ENV,
+      VERCEL: '1',
+      VERCEL_ENV: 'unknown-tier',
+      NODE_ENV: 'production',
+    },
+    {
+      ...BASE_ENV,
       NODE_ENV: 'production',
       NEXT_PUBLIC_SUPABASE_URL: 'http://insecure.example.com',
+    },
+    {
+      ...BASE_ENV,
+      VERCEL: '1',
+      VERCEL_ENV: 'preview',
+      NODE_ENV: 'production',
+      NEXT_PUBLIC_SUPABASE_URL: 'http://127.0.0.1:54321',
+    },
+    {
+      ...BASE_ENV,
+      VERCEL: '1',
+      VERCEL_ENV: 'preview',
+      NODE_ENV: 'production',
+      NEXT_PUBLIC_SUPABASE_URL: 'https://127.0.0.1:54321',
+    },
+    {
+      ...BASE_ENV,
+      VERCEL: '1',
+      VERCEL_ENV: 'preview',
+      NODE_ENV: 'production\u0000',
     },
   ]) {
     const prodRes = await handleAssistantSendMessage(
@@ -4014,7 +4616,12 @@ async function testFailClosedProductionAndQuotaStoreErrors() {
   const nullStoreProdRes = await handleAssistantSendMessage(
     makeValidUserRequest(),
     makeDeps({
-      env: { ...BASE_ENV, NODE_ENV: 'production' },
+      env: {
+        ...BASE_ENV,
+        VERCEL: '1',
+        VERCEL_ENV: 'production',
+        NODE_ENV: 'production',
+      },
       durableQuotaStore: null,
       resolveAuthenticatedUserId: async () => uid,
       fetchImpl: forbiddenFetch,
@@ -4026,6 +4633,140 @@ async function testFailClosedProductionAndQuotaStoreErrors() {
     'QUOTA_STORE_UNAVAILABLE'
   );
   assert.equal(upstreamCalled, false);
+
+  // 3. Vercel Preview (VERCEL=1, VERCEL_ENV=preview, NODE_ENV=production) and development (VERCEL_ENV=development)
+  // fall back cleanly to in-memory quotas (including guest global sub-cap!) when no Supabase admin client is configured,
+  // while STILL using durable Postgres whenever Supabase admin credentials ARE configured (DOS/Rate#4198).
+  try {
+    setPlacePhotosTestOverrides({ adminClient: null });
+    let previewUpstreamCalls = 0;
+    const previewFetch: typeof fetch = async () => {
+      previewUpstreamCalls += 1;
+      return new Response(JSON.stringify({ ok: true, text: 'Preview OK' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+    const sharedPreviewLimiters = createAssistantQuotaLimiters();
+    const previewEnv = {
+      ...BASE_ENV,
+      VERCEL: '1',
+      VERCEL_ENV: 'preview',
+      NODE_ENV: 'production',
+      NEXT_PUBLIC_SUPABASE_URL: 'https://preview.supabase.co',
+      RATE_ASSISTANT_GLOBAL_DAILY_LIMIT: '3',
+      RATE_ASSISTANT_GUEST_GLOBAL_DAILY_LIMIT: '1',
+    };
+
+    // Guest #1 succeeds in Preview fallback mode (consumes 1/1 in-memory guestGlobalDaily).
+    const previewGuest1Res = await handleAssistantSendMessage(
+      new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+        method: 'POST',
+        headers: {
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+          Cookie: guestFailCookie,
+          'x-forwarded-for': '198.51.100.201',
+        },
+        body: JSON.stringify({
+          sessionId: TEST_SESSION_ID,
+          sessionToken: guestFailTok,
+          message: 'Preview guest message 1',
+        }),
+      }),
+      makeDeps({
+        env: previewEnv,
+        limiters: sharedPreviewLimiters,
+        fetchImpl: previewFetch,
+      })
+    );
+    assert.equal(previewGuest1Res.status, 200);
+
+    // Guest #2 hits in-memory guest global sub-cap (1/1) while member capacity remains (1/3).
+    const previewGuest2Anon = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
+    const previewGuest2Cookie = `${RATE_AI_ANON_COOKIE}=${signAnonVisitorCookie(previewGuest2Anon, config.hmacKey)}`;
+    const previewGuest2Tok = signAssistantSessionToken(
+      TEST_SESSION_ID,
+      `anon:${previewGuest2Anon}`,
+      config.hmacKey
+    );
+    const previewGuest2Res = await handleAssistantSendMessage(
+      new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+        method: 'POST',
+        headers: {
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+          Cookie: previewGuest2Cookie,
+          'x-forwarded-for': '198.51.100.202',
+        },
+        body: JSON.stringify({
+          sessionId: TEST_SESSION_ID,
+          sessionToken: previewGuest2Tok,
+          message: 'Preview guest message 2 (hits guest sub-cap)',
+        }),
+      }),
+      makeDeps({
+        env: previewEnv,
+        limiters: sharedPreviewLimiters,
+        fetchImpl: previewFetch,
+      })
+    );
+    assert.equal(previewGuest2Res.status, 429);
+    assert.equal(
+      ((await previewGuest2Res.json()) as { error: { code: string } }).error
+        .code,
+      'GUEST_GLOBAL_QUOTA_EXCEEDED'
+    );
+
+    // Signed-in DOS.Me member succeeds on Preview (bypasses guest sub-cap) AND VERCEL_ENV=development also succeeds!
+    for (const nonProdVercelEnv of [
+      previewEnv,
+      {
+        ...BASE_ENV,
+        VERCEL: '1',
+        VERCEL_ENV: 'development',
+        NODE_ENV: 'production',
+      },
+    ]) {
+      const nonProdUserRes = await handleAssistantSendMessage(
+        makeValidUserRequest(),
+        makeDeps({
+          env: nonProdVercelEnv,
+          limiters: sharedPreviewLimiters,
+          resolveAuthenticatedUserId: async () => uid,
+          fetchImpl: previewFetch,
+        })
+      );
+      assert.equal(nonProdUserRes.status, 200);
+    }
+    assert.equal(previewUpstreamCalls, 3);
+
+    // When Supabase admin credentials ARE configured on Preview, resolveAssistantDurableQuotaBackend uses durable Postgres!
+    const simPreviewDurable = createSimulatedPostgresQuotaAdminClient(
+      () => 1_785_000_000_000
+    );
+    setPlacePhotosTestOverrides({
+      adminClient:
+        simPreviewDurable.adminClient as unknown as PlacePhotosAdminClient,
+    });
+    const previewDurableRes = await handleAssistantSendMessage(
+      makeValidUserRequest(),
+      makeDeps({
+        env: previewEnv,
+        limiters: createAssistantQuotaLimiters(),
+        resolveAuthenticatedUserId: async () => uid,
+        fetchImpl: previewFetch,
+      })
+    );
+    assert.equal(previewDurableRes.status, 200);
+    assert.equal(
+      simPreviewDurable.rpcCalls.length,
+      2,
+      'Preview with configured Supabase admin client must use durable Postgres quota RPCs'
+    );
+  } finally {
+    resetPlacePhotosTestOverrides();
+  }
 }
 
 async function main() {
