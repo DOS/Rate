@@ -143,13 +143,13 @@ export default function CatalogSortDropdown({
           size="sm"
           wrap
           id="shortfilter"
-          className="group inline-flex cursor-pointer items-center justify-between gap-1.5 border font-semibold text-left transition-colors select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+          className="group inline-flex min-h-[44px] cursor-pointer items-center justify-between gap-1.5 border font-semibold text-left transition-colors select-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:min-h-9"
         >
           <span>{safeLabel}</span>
           <SpriteIcon
             name="chevronDown"
             aria-hidden="true"
-            className="shrink-0 text-[10px] opacity-80 transition-transform duration-150 group-aria-expanded:rotate-180"
+            className="shrink-0 text-[10px] opacity-80 transition-transform duration-150 group-aria-expanded:rotate-180 motion-reduce:transition-none"
           />
         </Button>
       </DropdownMenuTrigger>

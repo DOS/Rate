@@ -1473,12 +1473,12 @@ export async function CategoryCatalogContent({
               <div className="rate-catalog-results">
                 {/* Active Filter Chips */}
                 {activeChips.length > 0 && (
-                  <div className="mb-[24px] flex flex-wrap items-center justify-start gap-[8px]">
+                  <div className="mb-[24px] flex flex-nowrap items-center justify-start gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]">
                     {activeChips.map((chip) => (
                       <Badge
                         key={chip.id}
                         variant="secondary"
-                        className="relative py-[5px] pr-[28px] pl-[10px] font-medium text-fg-primary"
+                        className="relative shrink-0 snap-start py-[5px] pr-[28px] pl-[10px] font-medium text-fg-primary"
                       >
                         <span>{chip.label}</span>
                         <IntentLink
@@ -1501,7 +1501,7 @@ export async function CategoryCatalogContent({
                     <IntentLink
                       href={clearFiltersHref}
                       data-slot="link"
-                      className="ml-[8px] inline-flex min-h-[24px] items-center text-[14px] font-medium text-ink-primary no-underline hover:underline"
+                      className="ml-[8px] inline-flex min-h-[44px] shrink-0 snap-start items-center rounded-[4px] text-[14px] font-medium text-ink-primary no-underline hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-[24px]"
                     >
                       {t('page.clearAllBtn')}
                     </IntentLink>
@@ -1613,12 +1613,13 @@ export async function CategoryCatalogContent({
 
                 {isChainCatalog && sectorFacets.length > 0 && (
                   <div
-                    className="mb-[24px] flex flex-wrap items-center gap-[8px]"
+                    className="mb-[24px] flex flex-nowrap items-center gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
                     data-testid="chains-sector-strip"
                   >
                     <Button
                       size="sm"
                       variant={!activeSector ? 'primary' : 'outline'}
+                      className="min-h-[44px] shrink-0 snap-start sm:min-h-9"
                       asChild
                     >
                       <IntentLink
@@ -1641,6 +1642,7 @@ export async function CategoryCatalogContent({
                           key={sector.sector_slug}
                           size="sm"
                           variant={active ? 'primary' : 'outline'}
+                          className="min-h-[44px] shrink-0 snap-start sm:min-h-9"
                           asChild
                         >
                           <IntentLink
@@ -1659,12 +1661,13 @@ export async function CategoryCatalogContent({
 
                 {isBankCatalog && bankTypeFacets.length > 0 && (
                   <div
-                    className="mb-[24px] flex flex-wrap items-center gap-[8px]"
+                    className="mb-[24px] flex flex-nowrap items-center gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
                     data-testid="banks-type-strip"
                   >
                     <Button
                       size="sm"
                       variant={!activeBankType ? 'primary' : 'outline'}
+                      className="min-h-[44px] shrink-0 snap-start sm:min-h-9"
                       asChild
                     >
                       <IntentLink
@@ -1685,6 +1688,7 @@ export async function CategoryCatalogContent({
                           key={facet.bank_type}
                           size="sm"
                           variant={active ? 'primary' : 'outline'}
+                          className="min-h-[44px] shrink-0 snap-start sm:min-h-9"
                           asChild
                         >
                           <IntentLink
@@ -1703,7 +1707,7 @@ export async function CategoryCatalogContent({
                 {isHostingProviderCatalog &&
                   hostingProviderTypeFacets.length > 0 && (
                     <div
-                      className="mb-[24px] flex flex-wrap items-center gap-[8px]"
+                      className="mb-[24px] flex flex-nowrap items-center gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
                       data-testid="hosting-providers-type-strip"
                     >
                       <Button
@@ -1711,6 +1715,7 @@ export async function CategoryCatalogContent({
                         variant={
                           !activeHostingProviderType ? 'primary' : 'outline'
                         }
+                        className="min-h-[44px] shrink-0 snap-start sm:min-h-9"
                         asChild
                       >
                         <IntentLink
@@ -1735,6 +1740,7 @@ export async function CategoryCatalogContent({
                             key={facet.hosting_provider_type}
                             size="sm"
                             variant={active ? 'primary' : 'outline'}
+                            className="min-h-[44px] shrink-0 snap-start sm:min-h-9"
                             asChild
                           >
                             <IntentLink
@@ -1756,7 +1762,7 @@ export async function CategoryCatalogContent({
                 {isTelecomProviderCatalog &&
                   telecomProviderTypeFacets.length > 0 && (
                     <div
-                      className="mb-[24px] flex flex-wrap items-center gap-[8px]"
+                      className="mb-[24px] flex flex-nowrap items-center gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
                       data-testid="telecom-providers-type-strip"
                     >
                       <Button
@@ -1764,6 +1770,7 @@ export async function CategoryCatalogContent({
                         variant={
                           !activeTelecomProviderType ? 'primary' : 'outline'
                         }
+                        className="min-h-[44px] shrink-0 snap-start sm:min-h-9"
                         asChild
                       >
                         <IntentLink
@@ -1788,6 +1795,7 @@ export async function CategoryCatalogContent({
                             key={facet.telecom_provider_type}
                             size="sm"
                             variant={active ? 'primary' : 'outline'}
+                            className="min-h-[44px] shrink-0 snap-start sm:min-h-9"
                             asChild
                           >
                             <IntentLink

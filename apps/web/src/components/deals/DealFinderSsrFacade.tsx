@@ -472,6 +472,7 @@ export default function DealFinderSsrFacade({
             >
               <option value="best_value">{t('sortBestValue')}</option>
               <option value="price_asc">{t('sortPriceAsc')}</option>
+              <option value="price_desc">{t('sortPriceDesc')}</option>
               <option value="spread_desc">{t('sortSpreadDesc')}</option>
               <option value="rating_desc">{t('sortRatingDesc')}</option>
             </select>
@@ -488,7 +489,6 @@ export default function DealFinderSsrFacade({
               data-testid="deals-filter-sheet-trigger"
               aria-haspopup="dialog"
               aria-expanded={false}
-              aria-controls="dealsFilterSheet"
               className="min-h-[44px] whitespace-nowrap sm:min-h-9"
             >
               <svg

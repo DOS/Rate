@@ -1472,6 +1472,7 @@
     "sortLabel": "Řadit podle",
     "sortBestValue": "Nejlepší poměr ceny",
     "sortPriceAsc": "Cena: od nejnižší",
+    "sortPriceDesc": "Cena: od nejvyšší",
     "sortSpreadDesc": "Největší úspora",
     "sortRatingDesc": "Nejlépe hodnocené",
     "categoriesShowMore": "+{count} dalších kategorií",

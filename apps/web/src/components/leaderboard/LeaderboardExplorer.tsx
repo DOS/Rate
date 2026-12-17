@@ -2921,6 +2921,7 @@ export default function LeaderboardExplorer({
                   variant="outline"
                   size="sm"
                   wrap
+                  className="min-h-[44px] sm:min-h-9"
                   onPointerEnter={preloadLeaderboardExport}
                   onFocus={preloadLeaderboardExport}
                   onClick={handleCopyLeaderboardMarkdown}
@@ -2935,6 +2936,7 @@ export default function LeaderboardExplorer({
                   variant="outline"
                   size="sm"
                   wrap
+                  className="min-h-[44px] sm:min-h-9"
                   onPointerEnter={preloadLeaderboardExport}
                   onFocus={preloadLeaderboardExport}
                   onClick={handleDownloadLeaderboardCsv}
@@ -2947,6 +2949,7 @@ export default function LeaderboardExplorer({
                   variant="outline"
                   size="sm"
                   wrap
+                  className="min-h-[44px] sm:min-h-9"
                   onPointerEnter={preloadLeaderboardExport}
                   onFocus={preloadLeaderboardExport}
                   onClick={handleDownloadLeaderboardJson}
@@ -2955,7 +2958,13 @@ export default function LeaderboardExplorer({
                   JSON
                 </Button>
                 {top3Compare.length >= 2 && (
-                  <Button variant="primary" size="sm" wrap asChild>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    wrap
+                    className="min-h-[44px] sm:min-h-9"
+                    asChild
+                  >
                     <IntentLink
                       href={leaderboardCompareHref(
                         top3Compare,
@@ -3014,7 +3023,7 @@ export default function LeaderboardExplorer({
                 {copy.chooseCriterion}
               </div>
               <div
-                className="flex flex-wrap gap-[8px]"
+                className="flex flex-nowrap gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
                 role="group"
                 aria-labelledby="leaderboard-criterion-label"
               >
@@ -3037,8 +3046,8 @@ export default function LeaderboardExplorer({
                       }}
                       className={
                         isSelected && !hasActivePersonaWeights
-                          ? 'shadow-xs'
-                          : undefined
+                          ? 'min-h-[44px] shrink-0 snap-start shadow-xs sm:min-h-9'
+                          : 'min-h-[44px] shrink-0 snap-start sm:min-h-9'
                       }
                     >
                       {opt.icon}
@@ -3108,7 +3117,7 @@ export default function LeaderboardExplorer({
               {!activeEntityFlags.isNonRetail && (
                 <div className="lg:col-span-5">
                   <div
-                    className="flex flex-wrap gap-[4px]"
+                    className="flex flex-nowrap gap-[6px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
                     role="group"
                     aria-label={copy.priceSegmentAria}
                   >
@@ -3130,7 +3139,7 @@ export default function LeaderboardExplorer({
                         aria-pressed={priceSegment === seg.id}
                         onClick={() => handleSelectPriceSegment(seg.id)}
                         data-testid={`leaderboard-segment-${seg.id}`}
-                        className="whitespace-nowrap px-2.5"
+                        className="min-h-[44px] shrink-0 snap-start whitespace-nowrap px-2.5 sm:min-h-9"
                       >
                         {seg.label}
                       </Button>

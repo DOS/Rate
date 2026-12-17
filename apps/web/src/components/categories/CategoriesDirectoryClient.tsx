@@ -346,7 +346,7 @@ export default function CategoriesDirectoryClient({
         <div
           role="group"
           aria-label={copy.filterGroupAria}
-          className="mt-[12px] flex flex-wrap gap-[8px]"
+          className="mt-[12px] flex flex-nowrap gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
         >
           <button
             type="button"
@@ -355,8 +355,8 @@ export default function CategoriesDirectoryClient({
             onClick={() => selectGroup('all')}
             className={
               activeGroup === 'all'
-                ? 'inline-flex min-h-[34px] cursor-pointer items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-brand)] bg-[var(--rate-brand)] px-[12px] py-[6px] text-[13px] font-semibold text-[var(--rate-brand-fg)] transition-colors'
-                : 'inline-flex min-h-[34px] cursor-pointer items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-border-subtle)] bg-[var(--rate-bg-elevated)] px-[12px] py-[6px] text-[13px] font-semibold text-fg-primary transition-colors hover:border-[var(--rate-border-strong)]'
+                ? 'inline-flex min-h-[44px] shrink-0 snap-start cursor-pointer items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-brand)] bg-[var(--rate-brand)] px-[12px] py-[6px] text-[13px] font-semibold text-[var(--rate-brand-fg)] transition-colors focus-visible:outline-[2px] focus-visible:outline-offset-[2px] focus-visible:outline-[var(--rate-focus-ring)] motion-reduce:transition-none sm:min-h-[36px]'
+                : 'inline-flex min-h-[44px] shrink-0 snap-start cursor-pointer items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-border-subtle)] bg-[var(--rate-bg-elevated)] px-[12px] py-[6px] text-[13px] font-semibold text-fg-primary transition-colors hover:border-[var(--rate-border-strong)] focus-visible:outline-[2px] focus-visible:outline-offset-[2px] focus-visible:outline-[var(--rate-focus-ring)] motion-reduce:transition-none sm:min-h-[36px]'
             }
           >
             <span>{copy.filterAll}</span>
@@ -384,8 +384,8 @@ export default function CategoriesDirectoryClient({
                 onClick={() => selectGroup(group.id)}
                 className={
                   isSelected
-                    ? 'inline-flex min-h-[34px] cursor-pointer items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-brand)] bg-[var(--rate-brand)] px-[12px] py-[6px] text-[13px] font-semibold text-[var(--rate-brand-fg)] transition-colors'
-                    : 'inline-flex min-h-[34px] cursor-pointer items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-border-subtle)] bg-[var(--rate-bg-elevated)] px-[12px] py-[6px] text-[13px] font-semibold text-fg-primary transition-colors hover:border-[var(--rate-border-strong)]'
+                    ? 'inline-flex min-h-[44px] shrink-0 snap-start cursor-pointer items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-brand)] bg-[var(--rate-brand)] px-[12px] py-[6px] text-[13px] font-semibold text-[var(--rate-brand-fg)] transition-colors focus-visible:outline-[2px] focus-visible:outline-offset-[2px] focus-visible:outline-[var(--rate-focus-ring)] motion-reduce:transition-none sm:min-h-[36px]'
+                    : 'inline-flex min-h-[44px] shrink-0 snap-start cursor-pointer items-center gap-[6px] rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-border-subtle)] bg-[var(--rate-bg-elevated)] px-[12px] py-[6px] text-[13px] font-semibold text-fg-primary transition-colors hover:border-[var(--rate-border-strong)] focus-visible:outline-[2px] focus-visible:outline-offset-[2px] focus-visible:outline-[var(--rate-focus-ring)] motion-reduce:transition-none sm:min-h-[36px]'
                 }
               >
                 <CategoryGroupIcon groupId={group.id} />

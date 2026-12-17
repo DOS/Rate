@@ -196,6 +196,13 @@
     text-overflow: ellipsis;
   }
 
+  .hubThumbLink:focus-visible,
+  .hubItemLink:focus-visible {
+    outline: 2px solid var(--rate-focus-ring);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+
   .hubItemLink:hover {
     color: var(--rate-ink-primary);
     text-decoration: underline;
@@ -580,5 +587,16 @@
   .podiumCard :global(.rate-tap-link),
   .rankedRow :global(.rate-tap-link) {
     padding-block: 0.25rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hubCard,
+  .podiumCard {
+    transition: none;
+  }
+
+  .podiumRank1 {
+    transform: none;
   }
 }
