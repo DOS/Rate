@@ -73,10 +73,7 @@ const groupsOf = (seed: (typeof SEEDS)[number]) =>
 
 test('Wave 8 holds all 7 expected model_keys, unique across FLAGSHIP_DEVICES_TO_SEED', () => {
   assert.equal(SEEDS.length, 7);
-  assert.deepEqual(
-    SEEDS.map(s => s.model_key).sort(),
-    [...EXPECTED_WAVE8_KEYS].sort()
-  );
+  assert.deepEqual(SEEDS.map(s => s.model_key).sort(), [...EXPECTED_WAVE8_KEYS].sort());
   const allKeys = FLAGSHIP_DEVICES_TO_SEED.map(s => s.model_key);
   const allSlugs = FLAGSHIP_DEVICES_TO_SEED.map(s => s.slug);
   assert.equal(new Set(allKeys).size, allKeys.length, 'duplicate model_key in flagship seeds');
@@ -119,7 +116,11 @@ test('every Wave 8 seed parses schemas, cites official manufacturer https URLs, 
     const sources = seed.sources ?? {};
     for (const [path, url] of Object.entries(sources)) {
       assert.match(url, /^https:\/\/\S+$/, `${where}: ${path}`);
-      assert.match(url, OFFICIAL_MAKER_HOST_RE, `${where}: non-manufacturer URL on ${path}: ${url}`);
+      assert.match(
+        url,
+        OFFICIAL_MAKER_HOST_RE,
+        `${where}: non-manufacturer URL on ${path}: ${url}`
+      );
       assert.ok(
         groupsOf(seed).includes(path.split('.')[0]!),
         `${where}: stray source path ${path}`
@@ -283,11 +284,11 @@ test('Part A: Samsung Galaxy Tab S10 FE 5G keys apart from Wi-Fi while gift SIM 
     leading5gFePlus
   );
   // A phone bundled with a gifted Tab S10 FE keeps the phone's own key and category.
+  assert.equal(key('Samsung Galaxy S25 5G 256GB + Galaxy Tab S10 FE'), 'samsung:galaxy-s25:256gb');
   assert.equal(
-    key('Samsung Galaxy S25 5G 256GB + Galaxy Tab S10 FE'),
-    'samsung:galaxy-s25:256gb'
+    detectCategorySlug('Samsung Galaxy S25 5G 256GB + Galaxy Tab S10 FE'),
+    'smartphones'
   );
-  assert.equal(detectCategorySlug('Samsung Galaxy S25 5G 256GB + Galaxy Tab S10 FE'), 'smartphones');
 });
 
 test('Part A: Xiaomi Redmi Pad 2 splits 4G, WiFi 6GB, and base while excluding Pro/SE/9.7, RAM shorthand, bundles, and gift SIMs', () => {
@@ -336,10 +337,7 @@ test('Part A: Xiaomi Redmi Pad 2 splits 4G, WiFi 6GB, and base while excluding P
   // Multi-variant titles follow the first RAM pair (matching ProductNormalizer's ram_gb parser).
   assert.equal(resolveRedmiPad2Variant('Xiaomi Redmi Pad 2 WiFi 4GB/128GB/6GB/128GB'), 'base');
   assert.equal(resolveRedmiPad2Variant('Xiaomi Redmi Pad 2 WiFi 6GB/128GB/4GB/128GB'), 'wifi-6gb');
-  assert.equal(
-    key('Xiaomi Redmi Pad 2 WiFi 4GB/128GB/6GB/128GB'),
-    'xiaomi:redmi-pad-2:128gb'
-  );
+  assert.equal(key('Xiaomi Redmi Pad 2 WiFi 4GB/128GB/6GB/128GB'), 'xiaomi:redmi-pad-2:128gb');
   assert.equal(splitModelKey(key('Redmi Pad 2 RAM 4G 128GB'))?.itemKey, 'xiaomi:redmi-pad-2');
   assert.equal(splitModelKey(key('Redmi Pad 2 4G RAM 128GB'))?.itemKey, 'xiaomi:redmi-pad-2');
   assert.equal(key('Xiaomi Redmi Pad 2 8GB/256GB'), 'xiaomi:redmi-pad-2:256gb');
@@ -365,10 +363,7 @@ test('Part A: Xiaomi Redmi Pad 2 splits 4G, WiFi 6GB, and base while excluding P
   }
 
   // Primary products bundled with a gifted Redmi Pad 2 stay on the primary product's key.
-  assert.equal(
-    key('Xiaomi Redmi Note 14 4G 128GB + Redmi Pad 2'),
-    'xiaomi:redmi-note-14:128gb'
-  );
+  assert.equal(key('Xiaomi Redmi Note 14 4G 128GB + Redmi Pad 2'), 'xiaomi:redmi-note-14:128gb');
   assert.equal(detectCategorySlug('Xiaomi Redmi Note 14 4G 128GB + Redmi Pad 2'), 'smartphones');
   assert.equal(
     splitModelKey(key('Xiaomi Pad 7 8GB 256GB tặng Redmi Pad 2 6GB 128GB'))?.itemKey,
@@ -514,10 +509,7 @@ test('Part B: live retail MacBook Pro M5 Pro / M5 Max PROLED XDR titles normaliz
     'apple:macbook-pro-m5-max-16-proled:2048gb'
   );
   // Non-PROLED titles keep their non-PROLED keys.
-  assert.equal(
-    key('MacBook Pro 14 inch M5 Pro 24GB/1TB'),
-    'apple:macbook-pro-m5-pro-14:1024gb'
-  );
+  assert.equal(key('MacBook Pro 14 inch M5 Pro 24GB/1TB'), 'apple:macbook-pro-m5-pro-14:1024gb');
 });
 
 test('Part C: Asus 90LM/90LA monitor factory MPNs and post-code brackets stay out of monitor keys', () => {
@@ -559,4 +551,15 @@ test('Part C: Asus 90LM/90LA monitor factory MPNs and post-code brackets stay ou
     monitor('Màn hình Dell UltraSharp 24 (U2424H) - (23.8"/FHD/IPS/120Hz)'),
     'dell:ultrasharp-24-u2424h:unknown'
   );
+});
+
+test('CodeQL #163: resolveRedmiPad2Variant stays linear-time on repeated whitespace and keeps spaced RAM+ROM pairs', () => {
+  assert.equal(resolveRedmiPad2Variant('Xiaomi Redmi Pad 2 WiFi 4G + 128GB'), 'base');
+  assert.equal(resolveRedmiPad2Variant('Xiaomi Redmi Pad 2 WiFi 4 GB + 128 GB'), 'base');
+  assert.equal(resolveRedmiPad2Variant('Xiaomi Redmi Pad 2 WiFi 6 + 128GB'), 'wifi-6gb');
+  assert.equal(resolveRedmiPad2Variant('Xiaomi Redmi Pad 2 WiFi 6GB + 128GB'), 'wifi-6gb');
+  const adversarial = `Xiaomi Redmi Pad 2 4${'\t'.repeat(5000)}!`;
+  const startedAt = performance.now();
+  assert.equal(resolveRedmiPad2Variant(adversarial), 'base');
+  assert.ok(performance.now() - startedAt < 500, 'expected linear-time regex evaluation');
 });
