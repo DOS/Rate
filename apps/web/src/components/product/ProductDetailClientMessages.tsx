@@ -70,6 +70,8 @@ const LAZY_SIZES_EXACT: ReadonlySet<string> = new Set([
   'sizePanelLoadFailed',
   'sizePanelLoading',
   'sizePanelRetry',
+  'verifiedPriceInfo',
+  'verifiedPriceInfoLabel',
 ]);
 
 const REVERSE_RELATIONS_PREFIXES = [

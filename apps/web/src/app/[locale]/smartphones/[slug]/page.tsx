@@ -132,7 +132,10 @@ import {
   PriceStripRow,
   PriceStripValue,
 } from '@/components/ui/card';
-import { NavTabLink, NavTabs } from '@/components/ui/tabs';
+import ProductDetailJumpBar, {
+  type ProductDetailJumpItem,
+} from '@/components/product/ProductDetailJumpBar';
+import MobileQuickDock from '@/components/product/MobileQuickDock';
 import {
   absoluteUrl,
   buildChainBranchesItemListJsonLd,
@@ -1538,7 +1541,16 @@ export async function ProductDetailView({
         <PriceStripHeader>
           {v.stats.sellerCount > 0 && (
             <PriceStripLabel className="min-h-[40px] leading-[20px] sm:min-h-0">
-              {t('priceReferenceLabel', { count: v.stats.sellerCount })}
+              <span className="inline-flex flex-wrap items-center gap-[6px]">
+                <span>
+                  {t('priceReferenceLabel', { count: v.stats.sellerCount })}
+                </span>
+                <InfoTip
+                  label={t('verifiedPriceInfoLabel')}
+                  text={t('verifiedPriceInfo')}
+                  testId="pdv-verified-price-info"
+                />
+              </span>
             </PriceStripLabel>
           )}
           <PriceStripRow>
@@ -2155,6 +2167,64 @@ export async function ProductDetailView({
     useReviewFormV2: forceReviewFormV2,
   };
 
+  const jumpNavItems: ProductDetailJumpItem[] = [];
+  if (
+    (!isPlace || showPlaceDetails) &&
+    (!isOrganization || totalSpecGroups > 0)
+  ) {
+    jumpNavItems.push({
+      id: isPlace ? 'place-details-section' : 'specs-section',
+      label: isPlace
+        ? t('jumpNavPlaceDetails')
+        : isOrganization
+          ? t('jumpNavOrgProfile')
+          : t('jumpNavSpecs'),
+    });
+  }
+  if (uniqueReversePortfolioCount > 0) {
+    jumpNavItems.push({
+      id: 'related-portfolio-section',
+      label: isBankEntity
+        ? tBank('jumpNavBankProducts', {
+            count: uniqueReversePortfolioCount,
+          })
+        : isHostingProviderEntity || isTelecomProviderEntity
+          ? tBank('jumpNavServicePlans', {
+              count: uniqueReversePortfolioCount,
+            })
+          : t('jumpNavRelatedPortfolio', {
+              count: uniqueReversePortfolioCount,
+            }),
+    });
+  }
+  if (
+    (isChainEntity || isBankEntity) &&
+    (chainBranches.total > 0 || chainBranches.branches.length > 0)
+  ) {
+    jumpNavItems.push({
+      id: 'chain-branches-section',
+      label: t('jumpNavChainBranches', {
+        count: Math.max(chainBranches.total, chainBranches.branches.length),
+      }),
+    });
+  }
+  jumpNavItems.push({
+    id: 'jreviews-section',
+    label: t('jumpNavReviews', { count: authenticCount }),
+  });
+  if (!isNonRetailEntity) {
+    jumpNavItems.push({
+      id: 'pdv-price-history',
+      label: t('jumpNavPriceHistory'),
+    });
+  }
+  if (!isNonRetailEntity || (!isOrganization && offers.length > 0)) {
+    jumpNavItems.push({
+      id: 'offers-table',
+      label: t('jumpNavOffers', { count: heroSellerCount }),
+    });
+  }
+
   return (
     <ProductDetailClientMessages
       scope={
@@ -2189,7 +2259,7 @@ export async function ProductDetailView({
             __html: serializeSafeJsonLd(structuredDataGraph),
           }}
         />
-        <div className="mx-auto w-full max-w-[1320px] px-[12px] py-[16px] sm:px-[16px] md:py-[48px]">
+        <div className="mx-auto w-full max-w-[1320px] px-[12px] pt-[16px] pb-[calc(76px+env(safe-area-inset-bottom,0px))] sm:px-[16px] md:py-[48px]">
           {/* Breadcrumb */}
           <nav
             aria-label={t('breadcrumbAriaLabel')}
@@ -2684,65 +2754,12 @@ export async function ProductDetailView({
                 </div>
               </section>
 
-              {/* Section Jump Nav */}
-              <NavTabs
-                className="rate-pdv-jumpnav mb-[0px]"
-                aria-label={t('jumpNavAria')}
-                data-testid="pdv-jump-nav"
-              >
-                {(!isPlace || showPlaceDetails) &&
-                  (!isOrganization || totalSpecGroups > 0) && (
-                    <NavTabLink
-                      href={
-                        isPlace ? '#place-details-section' : '#specs-section'
-                      }
-                    >
-                      {isOrganization
-                        ? t('jumpNavOrgProfile')
-                        : t('jumpNavSpecs')}
-                    </NavTabLink>
-                  )}
-                {uniqueReversePortfolioCount > 0 && (
-                  <NavTabLink href="#related-portfolio-section">
-                    {isBankEntity
-                      ? tBank('jumpNavBankProducts', {
-                          count: uniqueReversePortfolioCount,
-                        })
-                      : isHostingProviderEntity || isTelecomProviderEntity
-                        ? tBank('jumpNavServicePlans', {
-                            count: uniqueReversePortfolioCount,
-                          })
-                        : t('jumpNavRelatedPortfolio', {
-                            count: uniqueReversePortfolioCount,
-                          })}
-                  </NavTabLink>
-                )}
-                {(isChainEntity || isBankEntity) &&
-                  (chainBranches.total > 0 ||
-                    chainBranches.branches.length > 0) && (
-                    <NavTabLink href="#chain-branches-section">
-                      {t('jumpNavChainBranches', {
-                        count: Math.max(
-                          chainBranches.total,
-                          chainBranches.branches.length
-                        ),
-                      })}
-                    </NavTabLink>
-                  )}
-                <NavTabLink href="#jreviews-section">
-                  {t('jumpNavReviews', { count: authenticCount })}
-                </NavTabLink>
-                {!isNonRetailEntity && (
-                  <NavTabLink href="#pdv-price-history">
-                    {t('jumpNavPriceHistory')}
-                  </NavTabLink>
-                )}
-                {!isNonRetailEntity && (
-                  <NavTabLink href="#offers-table">
-                    {t('jumpNavOffers', { count: heroSellerCount })}
-                  </NavTabLink>
-                )}
-              </NavTabs>
+              {/* Sticky Section Jump Bar (DOS/Rate#4225) */}
+              <ProductDetailJumpBar
+                items={jumpNavItems}
+                ariaLabel={t('jumpNavAria')}
+                testId="pdv-jump-nav"
+              />
 
               {itemRelations.forward.length > 0 && (
                 <Card className="mb-[24px] px-[24px] pt-[4px] pb-[16px]">
@@ -3430,6 +3447,19 @@ export async function ProductDetailView({
                             ? 'sidebarAutomatedBenchmarkRoleLabel'
                             : 'sidebarExpertRoleLabel'
                         )}
+                        <InfoTip
+                          label={t(
+                            isAutomatedBenchmarkOnly
+                              ? 'automatedBenchmarkInfoLabel'
+                              : 'expertScoreInfoLabel'
+                          )}
+                          text={t(
+                            isAutomatedBenchmarkOnly
+                              ? 'automatedBenchmarkInfo'
+                              : 'expertScoreInfo'
+                          )}
+                          testId="pdv-expert-score-info"
+                        />
                       </span>
                       <StarRating
                         value={expertScore10ToStars5(expertRating10)}
@@ -3459,7 +3489,10 @@ export async function ProductDetailView({
                       </>
                     )}
                   </span>
-                  <span data-testid="pdv-bayesian-confidence">
+                  <span
+                    data-testid="pdv-bayesian-confidence"
+                    className="inline-flex items-center gap-[4px]"
+                  >
                     <Badge
                       variant={confidenceBadgeVariant}
                       className={`rate-pdv-tag is-${bayesianSummary.confidenceTier}`}
@@ -3478,6 +3511,22 @@ export async function ProductDetailView({
                     >
                       {t(bayesianTierKey(bayesianSummary))}
                     </Badge>
+                    <InfoTip
+                      label={t('bayesianConfidenceInfoLabel')}
+                      text={
+                        bayesianSummary.effectiveWeightSum > 0
+                          ? t('bayesianConfidenceInfoWithPct', {
+                              pct: formatPercent(
+                                Math.round(
+                                  bayesianSummary.confidenceRatio * 100
+                                ),
+                                locale
+                              ),
+                            })
+                          : t('bayesianConfidenceInfo')
+                      }
+                      testId="pdv-bayesian-info"
+                    />
                   </span>
                 </div>
 
@@ -3849,6 +3898,68 @@ export async function ProductDetailView({
             </aside>
           </div>
         </div>
+        <MobileQuickDock
+          item={{
+            slug: product.slug,
+            name: formattedProductName,
+            brand: product.brand,
+            thumbnail: productImageUrl(product),
+            min_price: currentMinPrice,
+            currency: effectiveCurrency,
+            categoryPath: categoryBasePath,
+            ...(expertScoreOrigin ? { expertScoreOrigin } : {}),
+          }}
+          {...(isItemGroup && itemVariants.length > 1
+            ? {
+                defaultVariantKey,
+                variantItems: Object.fromEntries(
+                  itemVariants.map((v) => {
+                    const vStats = freshMarketStats(
+                      productMarketStats(v.product),
+                      v.offers
+                    );
+                    const vPrice =
+                      vStats.minPrice > 0
+                        ? vStats.minPrice
+                        : Number(v.product.min_price ?? 0);
+                    const vCurrency = resolveListingPriceCurrency({
+                      categorySlug,
+                      offers: v.offers,
+                      currency: effectiveCurrency,
+                    });
+                    const vDisplayProduct = withFormattedDisplayName(
+                      v.product,
+                      locale,
+                      { categorySlug }
+                    );
+                    return [
+                      v.variant.variant_key,
+                      {
+                        slug: v.variant.slug,
+                        name: vDisplayProduct.name,
+                        brand: v.product.brand,
+                        thumbnail: productImageUrl(v.product),
+                        min_price: vPrice,
+                        currency: vCurrency,
+                        categoryPath: categoryBasePath,
+                        ...(expertScoreOrigin ? { expertScoreOrigin } : {}),
+                      },
+                    ];
+                  })
+                ),
+              }
+            : {})}
+          showWatchPrice={showHeroWatchlist}
+          labels={{
+            dockAria: t('mobileDockAria'),
+            compare: t('mobileDockCompare'),
+            compared: t('mobileDockCompared'),
+            compareLimit: t('mobileDockCompareLimit'),
+            watchPrice: t('mobileDockWatch'),
+            watchingPrice: t('mobileDockWatched'),
+            askAi: t('mobileDockAskAi'),
+          }}
+        />
         <CompareTrayBar />
         {expertCitationItemId && isCanonicalCategorySlug(categorySlug) ? (
           <ItemViewBeacon

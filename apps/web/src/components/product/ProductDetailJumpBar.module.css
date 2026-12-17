@@ -1,0 +1,130 @@
+/* Sticky PDP Jump Bar (DOS/Rate#4225).
+   Coordinates sticky offset below the fixed navbar, progressively enhances
+   stuck-state styling via CSS scroll-state queries with an IntersectionObserver
+   fallback, and preserves exact 36px height / 6px radius tab geometry. */
+
+.stickyShell {
+  position: sticky;
+  top: var(--rate-pdv-jump-top, 64px);
+  z-index: 30;
+  min-width: 0;
+  max-width: 100%;
+}
+
+@media (min-width: 992px) {
+  .stickyShell {
+    top: var(--rate-pdv-jump-top, 74px);
+  }
+}
+
+.nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  padding: 4px;
+  border: 1px solid var(--rate-border-subtle);
+  border-radius: 10px;
+  background-color: var(--rate-bg-surface);
+  scrollbar-width: none;
+  transition:
+    box-shadow 0.18s ease,
+    border-color 0.18s ease,
+    background-color 0.18s ease;
+}
+
+.nav::-webkit-scrollbar {
+  display: none;
+}
+
+.stickyShell[data-stuck='true'] .nav {
+  border-color: var(--rate-border-strong);
+  background-color: color-mix(in oklab, var(--rate-bg-surface) 92%, transparent);
+  box-shadow: 0 10px 24px -14px rgb(15 23 42 / 0.34);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+@supports (container-type: scroll-state) {
+  .stickyShell {
+    container-type: scroll-state;
+  }
+
+  @container scroll-state(stuck: top) {
+    .nav {
+      border-color: var(--rate-border-strong);
+      background-color: color-mix(
+        in oklab,
+        var(--rate-bg-surface) 92%,
+        transparent
+      );
+      box-shadow: 0 10px 24px -14px rgb(15 23 42 / 0.34);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+    }
+  }
+}
+
+.link {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  height: 36px;
+  padding: 0 0.875rem;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  text-transform: none;
+  text-decoration: none;
+  color: var(--rate-fg-primary);
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.link:hover {
+  background-color: var(--rate-bg-elevated);
+  color: var(--rate-fg-primary);
+}
+
+.link:focus-visible {
+  outline: 2px solid var(--rate-focus-ring);
+  outline-offset: 2px;
+}
+
+.linkActive,
+.link[aria-current='location'] {
+  background-color: var(--rate-brand-bg);
+  color: var(--rate-ink-primary);
+}
+
+.linkActive::after,
+.link[aria-current='location']::after {
+  content: '';
+  position: absolute;
+  right: 10px;
+  bottom: 2px;
+  left: 10px;
+  height: 2px;
+  border-radius: 9999px;
+  background-color: var(--rate-ink-primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nav,
+  .link {
+    transition: none !important;
+  }
+}
+
+@media print {
+  .stickyShell {
+    position: static;
+  }
+}
