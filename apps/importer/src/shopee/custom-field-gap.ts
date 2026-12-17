@@ -6,16 +6,17 @@
  * new master, but a master created earlier, or one whose later listings state more, never
  * got them: the matcher does not rewrite the specs of an existing master. The facts are still
  * on the master's `metadata`, on its listings' `metadata.custom_fields` and `custom:*`
- * attributes, in the listing titles and (Tiki) in the marketplace "Made in" attribute.
+ * attributes, in raw Vietnamese marketplace attributes across Wave E categories (DOS/Rate#4240),
+ * and in the listing titles.
  *
  * Pure planning only: no I/O. `jobs/backfill-custom-fields.ts` reads the rows and writes the
  * plan. A value already stored is never replaced, a key the product page does not show for
  * the category is never added, and nothing is invented: a key with no source stays out.
  */
 import { sanitizeCustomFields, type CustomFields } from '@repo/shared-data/rules';
+import { extractMarketplaceAttributeCustomFieldsDetailed } from './marketplace-attribute-custom-fields.js';
 import {
   type CanonicalCategorySlug,
-  extractConsumableAttributeCustomFields,
   extractConsumableCustomFields,
   extractHardwareCustomFields,
   extractWaveE1CustomFields,
@@ -249,9 +250,10 @@ function titleCustomFields(categorySlug: string, title: string): CustomFields {
 /**
  * The custom fields to add to a master so its page shows the facts its own sources state.
  * Precedence for one key: stored value (kept), master metadata, listing metadata, listing
- * `custom:*` attribute, marketplace "Made in" attribute, then the title of the master and
- * of its listings. Only keys the page shows for the category are planned, under the name the
- * source states (`coverage_m2` for the page's `room_area_m2`); a stored alias counts as stored.
+ * `custom:*` attribute, consensus marketplace attributes across listings (DOS/Rate#4240),
+ * then the title of the master and of its listings. Only keys the page shows for the category
+ * are planned, under the name the source states (`coverage_m2` for the page's `room_area_m2`);
+ * a stored alias counts as stored.
  */
 export function planCustomFieldGapFill(master: GapMaster): GapPlan {
   const allowed = GAP_FILL_KEYS_BY_CATEGORY[master.categorySlug];
@@ -259,10 +261,16 @@ export function planCustomFieldGapFill(master: GapMaster): GapPlan {
   const stored = storedCustomFieldKeys(master.storedCustomFields);
   const add: Record<string, CustomFields[string]> = {};
   const sources: Record<string, GapSource> = {};
-  const offer = (fields: CustomFields, source: GapSource) => {
+  const offer = (
+    fields: CustomFields,
+    source: GapSource,
+    blocked: ReadonlySet<string> = new Set()
+  ) => {
     for (const key of allowed) {
       const names = keyNames(key);
-      if (names.some(name => stored.has(name) || Object.hasOwn(add, name))) continue;
+      if (names.some(name => stored.has(name) || Object.hasOwn(add, name) || blocked.has(name))) {
+        continue;
+      }
       const found = names.find(name => Object.hasOwn(fields, name));
       if (found === undefined) continue;
       add[found] = fields[found]!;
@@ -276,17 +284,54 @@ export function planCustomFieldGapFill(master: GapMaster): GapPlan {
     offer(ownCustomFields(meta), 'listing-metadata');
   }
   for (const l of listings) offer(attributeCustomFields(l.attributes), 'listing-attribute');
-  if (WAVE_E3_CATEGORIES.has(master.categorySlug)) {
-    for (const l of listings) {
-      offer(
-        ownCustomFields(extractConsumableAttributeCustomFields(l.attributes)),
-        'marketplace-attribute'
-      );
+  const marketplaceConsensus = new Map<
+    string,
+    { value: CustomFields[string] | undefined; conflicted: boolean }
+  >();
+  for (let i = 0; i < listings.length; i += 1) {
+    if (!Object.hasOwn(listings, i)) continue;
+    let l: unknown;
+    try {
+      l = listings[i];
+    } catch {
+      continue;
+    }
+    if (!isRecord(l)) continue;
+    let rawAttrs: unknown;
+    try {
+      rawAttrs = Object.hasOwn(l, 'attributes') ? l.attributes : undefined;
+    } catch {
+      continue;
+    }
+    const detailed = extractMarketplaceAttributeCustomFieldsDetailed(master.categorySlug, rawAttrs);
+    for (const key of detailed.conflictedKeys) {
+      marketplaceConsensus.set(key, { value: undefined, conflicted: true });
+    }
+    const extracted = ownCustomFields(detailed.fields);
+    for (const [key, value] of Object.entries(extracted)) {
+      const prev = marketplaceConsensus.get(key);
+      if (!prev) {
+        marketplaceConsensus.set(key, { value, conflicted: false });
+      } else if (!prev.conflicted && !Object.is(prev.value, value)) {
+        prev.conflicted = true;
+      }
     }
   }
+  const agreedMarketplaceFields: Record<string, CustomFields[string]> = {};
+  const conflictedMarketplaceKeys = new Set<string>();
+  for (const [key, slot] of marketplaceConsensus.entries()) {
+    if (slot.conflicted) {
+      for (const name of keyNames(key)) conflictedMarketplaceKeys.add(name);
+    } else if (slot.value !== undefined) {
+      agreedMarketplaceFields[key] = slot.value;
+    }
+  }
+  offer(agreedMarketplaceFields, 'marketplace-attribute');
   const titles = [master.name, ...listings.map(l => l.title ?? '')].filter(
     (t): t is string => typeof t === 'string' && t.trim().length > 0
   );
-  for (const title of titles) offer(titleCustomFields(master.categorySlug, title), 'title');
+  for (const title of titles) {
+    offer(titleCustomFields(master.categorySlug, title), 'title', conflictedMarketplaceKeys);
+  }
   return { add, sources };
 }

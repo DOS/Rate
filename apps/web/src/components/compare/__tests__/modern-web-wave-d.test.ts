@@ -89,10 +89,12 @@ describe('Modern Web Wave D - filter sheets & sticky compare header (DOS/Rate#42
     );
 
     const rich = new URLSearchParams(
-      'q=oled&brands=Apple,Samsung&minPrice=5000000&maxPrice=25000000&rating=4&ram=8,12&storage=256&province=01&district=001&has5g=1&hasNfc=1&rel_chip=snapdragon-8-elite,apple-a18'
+      'q=oled&brands=Apple,Samsung&minPrice=5000000&maxPrice=25000000&rating=4&ram=8,12&storage=256&province=ha-noi&district=ba-dinh&has5g=1&hasNfc=1&rel_part_of_chain=highlands-coffee,phuc-long'
     );
-    // q(1) + brands(2) + price range(1) + rating(1) + ram(2) + storage(1) + province(1) + district(1) + has5g(1) + hasNfc(1) + rel_chip(2) = 14
-    assert.equal(countSidebarActiveFilters(rich), 14);
+    // On place catalogs (restaurants): q(1) + brands(2) + price range(1) + rating(1) + ram(2) + storage(1) + province(1) + district(1) + has5g(1) + hasNfc(1) + rel_part_of_chain(2) = 14
+    assert.equal(countSidebarActiveFilters(rich, 'restaurants'), 14);
+    // On non-place catalogs (smartphones): province & district are excluded -> 12
+    assert.equal(countSidebarActiveFilters(rich, 'smartphones'), 12);
 
     // Caps oversized brand lists at sidebar brand cap (25) and total active count at 99.
     const manyBrands = Array.from({ length: 120 }, (_, i) => `Brand${i}`).join(
@@ -103,13 +105,22 @@ describe('Modern Web Wave D - filter sheets & sticky compare header (DOS/Rate#42
       25
     );
     const hugeRelParams = new URLSearchParams(`brands=${manyBrands}`);
-    for (let g = 0; g < 12; g += 1) {
-      const vals = Array.from({ length: 10 }, (_, j) => `slug-${g}-${j}`).join(
-        ','
-      );
-      hugeRelParams.set(`rel_group_${g}`, vals);
+    for (const relType of [
+      'developed_by',
+      'built_by',
+      'managed_by',
+      'issued_by',
+      'part_of_chain',
+      'made_by',
+      'provided_by',
+    ]) {
+      const vals = Array.from(
+        { length: 20 },
+        (_, j) => `slug-${relType}-${j}`
+      ).join(',');
+      hugeRelParams.set(`rel_${relType}`, vals);
     }
-    assert.equal(countSidebarActiveFilters(hugeRelParams), 99);
+    assert.equal(countSidebarActiveFilters(hugeRelParams, 'smartphones'), 99);
 
     // Survives hostile/throwing searchParams wrappers.
     const hostile = {

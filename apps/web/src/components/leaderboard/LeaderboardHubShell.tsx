@@ -822,7 +822,13 @@ export default function LeaderboardHubShell(props: LeaderboardHubShellProps) {
           </div>
           {hubHeaderCompare && (
             <div className={styles.hubHeaderAction}>
-              <Button variant="primary" size="sm" wrap asChild>
+              <Button
+                variant="primary"
+                size="sm"
+                wrap
+                className="min-h-[44px] sm:min-h-9"
+                asChild
+              >
                 <IntentLink
                   href={buildHubCompareHref(
                     hubHeaderCompare.entries,

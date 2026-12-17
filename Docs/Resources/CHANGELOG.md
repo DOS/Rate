@@ -1,9 +1,9 @@
 # 📜 Rate Platform Changelog - Nhật Ký Hoàn Thành Chi Tiết (Phases 1 -> 7)
 
-> **Cập nhật lần cuối:** 12/11/2026  
+> **Last updated:** 2026-12-17  
 > **Lộ trình kiến trúc & các hạng mục tiếp theo (Phase 6 & 7):** Xem [`Docs/Resources/ROADMAP.md`](./ROADMAP.md)  
 > **GitHub Project Board (Multi-Agent Queue):** [https://github.com/orgs/DOS/projects/9](https://github.com/orgs/DOS/projects/9)  
-> **Trạng thái:** Lưu trữ toàn bộ lịch sử triển khai chi tiết các hạng mục đã hoàn thành từ Phase 1 đến Phase 5 (`4.1 -> 4.78` & `5.1 -> 5.20`), plus Phase 6 & 7 entries `6.1 -> 6.20` up to 2026-11-12. CHANGELOG numbers are their own and do not match ROADMAP item numbers.
+> **Status:** Complete historical implementation log for Phases 1 to 5 (`4.1 -> 4.78` & `5.1 -> 5.20`), Phase 6 & 7 entries `6.1 -> 6.20` (up to `2026-11-12`), and December 2026 Phase 7 milestones `7.1 -> 7.3` (Waves 58B-58D, promoted to `main` `25378184`). CHANGELOG numbers are their own and do not match ROADMAP item numbers.
 
 ---
 
@@ -377,3 +377,23 @@ Hệ thống **Rate Platform (`rate.vn`)** vận hành trên kiến trúc **4 T�
   - Product Owner workflow skill for Rate and the rule that a PO session loads it first (#1104, #1115); one page of decisions waiting on JOY (#1494).
   - DOS-Me drift migrations mirrored (#1169, #1612).
   - Next.js 16.3.8 -> 16.4.1 (#728); **merged to dev, awaiting promotion:** Next.js 16.4.5 (#1338), `@swc/core` 1.16.20 with the matching win32 pin (#1337, #1629), the `pnpm-lock.yaml` repair after Dependabot merges (#1622), and two minor tooling bumps (#1335, #1336).
+
+### Phase 7 Milestones: December 2026 (Waves 58B-58D, Promoted to `main` `25378184`)
+
+> Promoted to Production (`main` `25378184`, `2026-12-17`) across promotion PRs `#4222`, `#4229`, `#4232`, `#4239`, and `#4244`. For earlier Phase 7 milestones between `2026-11-12` and Wave 58A (38 canonical categories, 22 Vietnamese retail platforms, Ask Rate AI DOS Claw, Shopping Intent Watch Phases 1-2, dedicated `api.rate.vn` / `mcp.rate.vn`, Modern Web Wave A, and sub-5-minute warm PR CI), see [`Docs/Resources/ROADMAP.md`](./ROADMAP.md).
+
+- [x] **7.1. Wave 58B - 100% Sourced Electronics Seeds, Modern Web Wave B, MCP 18 Tools & 25-SKU Re-Probe (Promoted via PR #4222, `38204f65`):**
+  - **100% Sourced Electronics Catalog (PR #4214, Refs #2646; PR #4218; PR #4224, Refs #4223):** Converted the last unsourced electronics hand seed (`xiaomi:17-pro-max:512gb`) into a brand-sourced Wave 6d seed (`mi.com`, bringing `seed_not_sourced` electronics to `0`), added Wave 8 pilot 25/25 exact-variant and PROLED XDR seeds plus an Asus monitor MPN guard, and eliminated a polynomial ReDoS pattern in the Redmi Pad 2 RAM/ROM regex.
+  - **Modern Web UI/UX Wave B (PR #4215, Refs #4213):** Shipped the `Cmd+K` Top-Layer `<dialog>` `GlobalCommandPalette`, React 19.3 `<ViewTransition>` morphing between product cards and detail views, and `useOptimistic` watch/compare toggles.
+  - **MCP Server Expansion & 1-Tap Sidebar Citations (PR #4219, Refs #4211):** Expanded Rate Shopping MCP Server (`v1.1.0`) to 18 read-only tools by adding `get_price_history_summary` and `get_item_review_highlights`, and wired 1-tap Watch and Compare citation actions inside the Ask Rate AI (`DOS Claw`) sidebar.
+  - **MCP Soft-Spec Recall & `$0` 25-SKU Live Re-Probe (PR #4217, Refs #4212):** Hardened soft spec-token search recall and sibling-tier conflict guards (`mcp-search-scoring.ts`) and committed `scripts/benchmark/ai-shopping-accuracy/pilot-results.2026-12-17.json` (`100.0%` catalog hit `25/25`, `100.0%` Windows laptops `3/3`, `84.0%` exact variant match `21/25`, `80.0%` `<= 24h` freshness SLA with `p50 = 6.13h`, and `71.2%` overall composite accuracy `89/125`).
+  - **Wave 58B Pre-Promote Hardening (PR #4221, Refs #4220):** Resolved 8 P1 findings across `GlobalCommandPalette` (scale-aware 5-star expert rating resolution, protocol-relative href guard, Strict Mode close guard), `AssistantSidebar` (`?v=` variant verification on watch creation), `mcp-insights` (VN phone PII redaction, `reviews.is_verified_buyer` propagation, sold-out/bait listing exclusion from price history, `#jreviews-section` anchors), and `mcp-search-scoring`.
+- [x] **7.2. Wave 58C - Modern Web Wave C, MCP Reliability Hardening & PDP CSS Perf Budget (Promoted via PR #4229 `dfbf0f1f` & PR #4232 `fb418638`):**
+  - **Modern Web UI/UX Wave C (PR #4228, Refs #4225):** Added the sticky `ProductDetailJumpBar`, thumb-zone `MobileQuickDock`, and native Top-Layer Popover `InfoTip` on product detail pages (following Dependabot `actions/setup-python` `7.0.0 -> 7.1.0` in PR #4216).
+  - **MCP Insights, Watch Connectivity & Compare Rollback Hardening (PR #4227, Refs #4226):** Filtered historical crawl-spike outlier prices out of MCP price-history extremes and window summaries, enforced smartwatch GPS vs LTE/Cellular/eSIM connectivity isolation, switched review highlights to immediate Next.js cache-tag revalidation, and fixed `CompareQuickToggle` optimistic rollback on `localStorage` write errors.
+  - **PDP CSS Production Perf Budget Hardening (PR #4231, Refs #4230):** Consolidated the 3 Wave C CSS Module chunks (`InfoTip`, `ProductDetailJumpBar`, `MobileQuickDock`) into Tailwind v4 utilities and minimal route-scoped `_product.scss` rules (`-3,387 B` gzip / `-2,545 B` brotli, 3 fewer HTTP/2 CSS chunks), keeping PDP transferred CSS under the `36 KB` Production budget ceiling (`Production perf budget` 4/4 green).
+- [x] **7.3. Wave 58D - Modern Web Wave D Filter Sheets, Sticky Compare Header & Roadmap Refresh (Promoted via PR #4239 `1748a6c9` & PR #4244 `25378184`):**
+  - **Modern Web UI/UX Wave D (PR #4238, Refs #4233):** Upgraded the shared native `<dialog>` `Sheet` primitive with sticky header/footer, `overscroll-contain`, and safe-area-inset-bottom padding; added a live active filter count badge and sticky thumb-zone Apply/Reset footer to the category mobile filter drawer; added a native modal Filter Sheet on `/deals` (bottom sheet on mobile, right drawer on desktop) with SSR facade trigger replay and live match count; and upgraded `/compare` and `/compare/[versus]` floating sticky headers with scroll-state elevation, a 2px matrix reading progress hairline, compact mobile meta strip, and horizontal snap.
+  - **Hero Compare Toggle Variant Sync & Persisted Tray Fallback (PR #4237, Refs #4234):** Synchronized the PDP hero `CompareQuickToggle` with the active `?v=` variant slug to match `MobileQuickDock`, and updated `setCompareTray` to return the actual persisted `localStorage` tray on storage write failure.
+  - **Roadmap Refresh (PR #4236, Refs #4235):** Refreshed `Docs/Resources/ROADMAP.md` to December 17, 2026 milestones across Waves 50-58C.
+  - **Sticky Compare Header Subpixel Height Drift Fix (PR #4242, Refs #4241):** Switched `compareStickyReveal` keyframes to opacity-only so mounting `.floatingStickyDock` never projects fixed `44x44px` touch targets through fractional `translateY` transforms, and pinned integer `line-height: 18px` on `.floatingMobileMeta`.

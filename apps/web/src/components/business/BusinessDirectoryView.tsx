@@ -542,7 +542,7 @@ export default function BusinessDirectoryView({
                     autoCapitalize="none"
                     spellCheck={false}
                     enterKeyHint="search"
-                    className="pr-[40px]"
+                    className="min-h-[44px] pr-[44px] sm:min-h-10 sm:pr-[40px]"
                     data-testid="business-directory-search-input"
                   />
                   {query.trim().length > 0 && (
@@ -550,7 +550,7 @@ export default function BusinessDirectoryView({
                       type="button"
                       onClick={handleClearQuery}
                       aria-label={copy.clearSearchAria}
-                      className="absolute right-[8px] inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-[6px] bg-[transparent] text-fg-secondary hover:bg-elevated hover:text-fg-primary"
+                      className="absolute right-[4px] inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-[6px] bg-[transparent] text-fg-secondary hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:right-[8px] sm:h-7 sm:w-7"
                     >
                       <BusinessIcon name="x" aria-hidden="true" size={18} />
                     </button>
@@ -561,6 +561,7 @@ export default function BusinessDirectoryView({
                 type="submit"
                 variant="primary"
                 disabled={loading}
+                className="min-h-[44px] sm:min-h-10"
                 data-testid="business-directory-search-submit"
               >
                 <BusinessIcon name="search" aria-hidden="true" />
@@ -571,7 +572,7 @@ export default function BusinessDirectoryView({
 
           {/* Role filter pills */}
           <div
-            className="flex flex-wrap items-center gap-[8px]"
+            className="flex flex-nowrap items-center gap-[8px] overflow-x-auto pb-[4px] snap-x snap-proximity [scrollbar-width:thin] sm:flex-wrap sm:overflow-visible sm:pb-[0px]"
             role="group"
             aria-label={copy.eyebrow}
             data-testid="business-directory-role-filters"
@@ -586,6 +587,7 @@ export default function BusinessDirectoryView({
                   variant={active ? 'primary' : 'outline'}
                   aria-pressed={active}
                   onClick={() => handleSelectGroup(group.key)}
+                  className="min-h-[44px] shrink-0 snap-start sm:min-h-9"
                   data-testid={`business-role-filter-${group.key}`}
                 >
                   {copy.filterLabels[group.key]}
@@ -687,7 +689,7 @@ export default function BusinessDirectoryView({
             return (
               <Card
                 key={biz.id}
-                className={`flex flex-col border-[1px] border-solid border-border-subtle transition-colors hover:border-border-strong ${cardContainmentClass}`}
+                className={`flex flex-col border-[1px] border-solid border-border-subtle transition-colors hover:border-border-strong motion-reduce:transition-none ${cardContainmentClass}`}
                 data-testid={`business-card-${biz.slug}`}
               >
                 <CardContent className="flex flex-1 flex-col justify-between gap-[14px] p-[18px]">
@@ -732,7 +734,7 @@ export default function BusinessDirectoryView({
                         <h2 className="m-[0px] text-[1.0625rem] leading-[1.3] font-bold text-fg-primary">
                           <IntentLink
                             href={`/businesses/${encodeURIComponent(biz.slug)}`}
-                            className="text-fg-primary no-underline hover:underline"
+                            className="rounded-[4px] text-fg-primary no-underline hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
                           >
                             {biz.name}
                           </IntentLink>
@@ -770,7 +772,7 @@ export default function BusinessDirectoryView({
                     <IntentLink
                       href={`/businesses/${encodeURIComponent(biz.slug)}`}
                       aria-label={copy.viewProfileCtaAria(biz.name)}
-                      className="inline-flex items-center gap-[5px] text-[13px] font-semibold text-ink-primary no-underline hover:underline"
+                      className="inline-flex min-h-[44px] items-center gap-[5px] rounded-[4px] text-[13px] font-semibold text-ink-primary no-underline hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-[24px]"
                     >
                       <span>{copy.viewProfileCta}</span>
                       <BusinessIcon name="arrowRight" aria-hidden="true" />

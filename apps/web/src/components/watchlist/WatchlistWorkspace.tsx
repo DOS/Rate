@@ -102,6 +102,11 @@ import type {
   ComboCartApiPayload,
   ComboCartQueryState,
 } from './WatchlistComboOptimizer';
+import {
+  WATCHLIST_INTENT_HANDOFF_QUERY_KEYS,
+  parseWatchlistIntentHandoffParams,
+  type AssistantIntentWatchHandoffParams,
+} from '@/components/assistant/assistant-intent-handoff';
 import ThumbImage from '@/components/elementary/ThumbImage';
 
 const LazyWatchlistComboOptimizer = React.lazy(
@@ -167,6 +172,40 @@ function WatchlistComboUrlMountWatcher({
       onComboQueryDetected();
     }
   }, [hasCombo, onComboQueryDetected]);
+
+  return null;
+}
+
+/**
+ * Reacts to `/watchlist?intent=<encoded>` (both initial load and Next.js soft
+ * navigations from the Rate AI sidebar) so `LazyShoppingIntentPanel` mounts
+ * immediately and pre-populates the shopping intent query without waiting for
+ * scroll (DOS/Rate#4246). Rendered inside `<Suspense fallback={null}>` so ISR
+ * caching stays intact.
+ */
+function WatchlistIntentUrlWatcher({
+  onIntentQueryDetected,
+}: {
+  readonly onIntentQueryDetected: (
+    handoff: AssistantIntentWatchHandoffParams
+  ) => void;
+}) {
+  const searchParams = useSearchParams();
+  const rawSearch = searchParams?.toString() ?? '';
+  const lastHandledSearchRef = useRef<string>('');
+
+  useEffect(() => {
+    const parsed = parseWatchlistIntentHandoffParams(rawSearch);
+    if (!parsed) {
+      lastHandledSearchRef.current = '';
+      return;
+    }
+    if (lastHandledSearchRef.current === rawSearch) {
+      return;
+    }
+    lastHandledSearchRef.current = rawSearch;
+    onIntentQueryDetected(parsed);
+  }, [rawSearch, onIntentQueryDetected]);
 
   return null;
 }
@@ -2171,13 +2210,53 @@ export default function WatchlistWorkspace({
 
   const [shoppingIntentMounted, setShoppingIntentMounted] =
     useState<boolean>(false);
+  const [pendingIntentHandoff, setPendingIntentHandoff] =
+    useState<AssistantIntentWatchHandoffParams | null>(null);
   const shoppingIntentSentinelRef = useRef<HTMLDivElement | null>(null);
   const handleMountShoppingIntent = useCallback(() => {
     setShoppingIntentMounted(true);
   }, []);
+  const handleIntentHandoffDetected = useCallback(
+    (handoff: AssistantIntentWatchHandoffParams) => {
+      setPendingIntentHandoff(handoff);
+      setShoppingIntentMounted(true);
+    },
+    []
+  );
+  const handleIntentHandoffConsumed = useCallback(() => {
+    setPendingIntentHandoff(null);
+    if (typeof window === 'undefined') return;
+    try {
+      const now = new URL(window.location.href);
+      let changed = false;
+      for (const key of WATCHLIST_INTENT_HANDOFF_QUERY_KEYS) {
+        if (now.searchParams.has(key)) {
+          now.searchParams.delete(key);
+          changed = true;
+        }
+      }
+      if (changed) {
+        window.history.replaceState(
+          window.history.state,
+          '',
+          `${now.pathname}${now.search}${now.hash}`
+        );
+      }
+    } catch {
+      // Ignore URL/history errors in restricted environments.
+    }
+  }, []);
 
   useEffect(() => {
     if (shoppingIntentMounted) return;
+    const urlIntentHandoff = parseWatchlistIntentHandoffParams(
+      readSafeWindowSearch()
+    );
+    if (urlIntentHandoff) {
+      setPendingIntentHandoff(urlIntentHandoff);
+      setShoppingIntentMounted(true);
+      return;
+    }
     try {
       const rawSavedIntents =
         typeof window !== 'undefined' && window.localStorage
@@ -2780,18 +2859,31 @@ export default function WatchlistWorkspace({
     URL.revokeObjectURL(url);
   };
 
-  const shoppingIntentSection = shoppingIntentMounted ? (
-    <Suspense fallback={SHOPPING_INTENT_FALLBACK}>
-      <LazyShoppingIntentPanel locale={locale || 'vi'} />
-    </Suspense>
-  ) : (
-    <div
-      ref={shoppingIntentSentinelRef}
-      className="rate-scoreboard-dark rate-surface-dark mb-[24px] min-h-[540px] p-[16px] sm:min-h-[450px] md:p-[24px] lg:min-h-[410px]"
-      aria-busy="true"
-      data-testid="watchlist-shopping-intent"
-      data-lazy-section="watchlist-shopping-intent"
-    />
+  const shoppingIntentSection = (
+    <>
+      <Suspense fallback={null}>
+        <WatchlistIntentUrlWatcher
+          onIntentQueryDetected={handleIntentHandoffDetected}
+        />
+      </Suspense>
+      {shoppingIntentMounted ? (
+        <Suspense fallback={SHOPPING_INTENT_FALLBACK}>
+          <LazyShoppingIntentPanel
+            locale={locale || 'vi'}
+            handoffIntent={pendingIntentHandoff}
+            onHandoffConsumed={handleIntentHandoffConsumed}
+          />
+        </Suspense>
+      ) : (
+        <div
+          ref={shoppingIntentSentinelRef}
+          className="rate-scoreboard-dark rate-surface-dark mb-[24px] min-h-[540px] p-[16px] sm:min-h-[450px] md:p-[24px] lg:min-h-[410px]"
+          aria-busy="true"
+          data-testid="watchlist-shopping-intent"
+          data-lazy-section="watchlist-shopping-intent"
+        />
+      )}
+    </>
   );
 
   const comboOptimizerSection = shouldMountComboOptimizer ? (

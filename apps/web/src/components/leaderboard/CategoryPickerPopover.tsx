@@ -176,6 +176,7 @@ export default function CategoryPickerPopover({
           size="sm"
           aria-pressed={activeCategory === null}
           onClick={handleChooseHub}
+          className="min-h-[44px] sm:min-h-9"
           data-testid="category-picker-inline-hub"
         >
           <LeaderboardIcon name="grid" aria-hidden="true" />
@@ -195,6 +196,7 @@ export default function CategoryPickerPopover({
             onClick={() => handleChooseCategory(item.slug)}
             onPointerEnter={() => onPrefetchCategory?.(item.slug)}
             onFocus={() => onPrefetchCategory?.(item.slug)}
+            className="min-h-[44px] sm:min-h-9"
             data-testid={`category-quick-${item.slug}`}
           >
             <LeaderboardIcon name={item.iconName} aria-hidden="true" />
@@ -211,7 +213,7 @@ export default function CategoryPickerPopover({
         aria-expanded={isOpen}
         aria-controls={popoverId}
         onClick={() => setIsOpen((prev) => !prev)}
-        className={styles.trigger}
+        className={`${styles.trigger} min-h-[44px] sm:min-h-9`}
         data-testid="category-picker-trigger"
       >
         <span className={styles.triggerLabel}>{copy.triggerLabel}</span>
@@ -269,6 +271,7 @@ export default function CategoryPickerPopover({
                   setIsOpen(false);
                   triggerRef.current?.focus();
                 }}
+                className="min-h-[44px] min-w-[44px] sm:min-h-9 sm:min-w-9"
                 data-testid="category-picker-close"
               >
                 <LeaderboardIcon name="x" aria-hidden="true" />

@@ -28,6 +28,7 @@ import {
   formatPercent,
 } from '@/lib/locale-format';
 import { MAX_VALID_VND_PRICE } from '@/lib/rate-domain-shell';
+import { buildShoppingIntentSummary } from '@/lib/shopping-intent-summary';
 import type {
   SavedShoppingIntent,
   ShoppingIntentCheckPayload,
@@ -57,6 +58,10 @@ import {
   subscribeShoppingIntents,
 } from './shopping-intent-store';
 import {
+  applyWatchlistIntentHandoffOverrides,
+  type AssistantIntentWatchHandoffParams,
+} from '@/components/assistant/assistant-intent-handoff';
+import {
   computeWatchlistTargetPrice,
   getWatchlist,
   subscribeWatchlist,
@@ -81,6 +86,8 @@ export interface ShoppingIntentPanelProps {
     readonly checked: number;
     readonly total: number;
   } | null;
+  readonly handoffIntent?: AssistantIntentWatchHandoffParams | null;
+  readonly onHandoffConsumed?: () => void;
 }
 
 export type IntentErrorKind = 'none' | 'invalid' | 'rate_limit' | 'generic';
@@ -980,6 +987,45 @@ export async function promoteShoppingIntentMatchToWatchlist(input: {
   };
 }
 
+export type ShoppingIntentHandoffAction =
+  | {
+      readonly mode: 'criteria';
+      readonly query: string;
+      readonly matchedQuery: string;
+      readonly criteria: ShoppingIntentCriteria;
+      readonly summaryChips: ShoppingIntentSummaryChip[];
+      readonly criteriaModifiedFromQuery: boolean;
+    }
+  | {
+      readonly mode: 'parse';
+      readonly query: string;
+      readonly handoffOverrides: AssistantIntentWatchHandoffParams;
+    };
+
+export function resolveShoppingIntentHandoffAction(
+  handoffIntent: AssistantIntentWatchHandoffParams,
+  locale: 'vi' | 'en' | 'cs'
+): ShoppingIntentHandoffAction {
+  if (
+    handoffIntent.criteria &&
+    hasActiveShoppingIntentCriteria(handoffIntent.criteria)
+  ) {
+    return {
+      mode: 'criteria',
+      query: handoffIntent.query,
+      matchedQuery: normalizeGoalQueryText(handoffIntent.query),
+      criteria: handoffIntent.criteria,
+      summaryChips: buildShoppingIntentSummary(handoffIntent.criteria, locale),
+      criteriaModifiedFromQuery: Boolean(handoffIntent.edited),
+    };
+  }
+  return {
+    mode: 'parse',
+    query: handoffIntent.query,
+    handoffOverrides: handoffIntent,
+  };
+}
+
 export default function ShoppingIntentPanel({
   locale: localeProp,
   initialQuery = '',
@@ -993,23 +1039,45 @@ export default function ShoppingIntentPanel({
   initialIntentDiffsById,
   initialIsBatchChecking = false,
   initialBatchCheckProgress = null,
+  handoffIntent = null,
+  onHandoffConsumed,
 }: ShoppingIntentPanelProps) {
   const intlLocale = useLocale();
   const resolvedLocale = normalizeResolvedLocale(localeProp ?? intlLocale);
   const t = useTranslations('watchlist');
   const sectionId = useId();
 
-  const [query, setQuery] = useState<string>(initialQuery);
+  const initialHandoffAction =
+    !initialCriteria && !initialMatchResult && handoffIntent
+      ? resolveShoppingIntentHandoffAction(handoffIntent, resolvedLocale)
+      : null;
+  const initialHandoffCriteriaAction =
+    initialHandoffAction?.mode === 'criteria' ? initialHandoffAction : null;
+
+  const [query, setQuery] = useState<string>(
+    initialQuery || handoffIntent?.query || ''
+  );
   const [matchedQuery, setMatchedQuery] = useState<string>(() =>
-    normalizeGoalQueryText(initialMatchedQuery ?? initialQuery)
+    normalizeGoalQueryText(
+      initialMatchedQuery ??
+        (initialQuery || initialHandoffCriteriaAction?.matchedQuery || '')
+    )
   );
   const [activeCriteria, setActiveCriteria] =
     useState<ShoppingIntentCriteria | null>(
-      initialCriteria ?? initialMatchResult?.criteria ?? null
+      initialCriteria ??
+        initialMatchResult?.criteria ??
+        initialHandoffCriteriaAction?.criteria ??
+        null
     );
   const [summaryChips, setSummaryChips] = useState<
     readonly ShoppingIntentSummaryChip[]
-  >(initialSummaryChips ?? initialMatchResult?.summaryChips ?? []);
+  >(
+    initialSummaryChips ??
+      initialMatchResult?.summaryChips ??
+      initialHandoffCriteriaAction?.summaryChips ??
+      []
+  );
   const [matchResult, setMatchResult] =
     useState<ShoppingIntentMatchPayload | null>(initialMatchResult);
   const [savedIntents, setSavedIntents] = useState<
@@ -1036,10 +1104,16 @@ export default function ShoppingIntentPanel({
   );
   const [errorKind, setErrorKind] = useState<IntentErrorKind>('none');
   const [savedFeedback, setSavedFeedback] = useState<boolean>(false);
+  const [handoffNotice, setHandoffNotice] = useState<boolean>(
+    Boolean(handoffIntent)
+  );
   const [criteriaModifiedFromQuery, setCriteriaModifiedFromQuery] =
-    useState<boolean>(false);
+    useState<boolean>(
+      initialHandoffCriteriaAction?.criteriaModifiedFromQuery ?? false
+    );
 
   const abortRef = useRef<AbortController | null>(null);
+  const consumedHandoffSigRef = useRef<string | null>(null);
   const batchAbortRef = useRef<AbortController | null>(null);
   const promoAbortControllersRef = useRef<Set<AbortController>>(new Set());
   const batchResultsByIdRef = useRef<
@@ -1324,11 +1398,14 @@ export default function ShoppingIntentPanel({
       options?: {
         readonly fromSaved?: boolean;
         readonly savedIntent?: SavedShoppingIntent;
+        readonly criteriaModified?: boolean;
       }
     ) => {
       abortRef.current?.abort();
       setSavedFeedback(false);
-      setCriteriaModifiedFromQuery(!options?.fromSaved);
+      setCriteriaModifiedFromQuery(
+        options?.criteriaModified ?? !options?.fromSaved
+      );
       const targetSavedIntent = options?.fromSaved
         ? options.savedIntent
         : undefined;
@@ -1347,7 +1424,7 @@ export default function ShoppingIntentPanel({
       const controller = new AbortController();
       abortRef.current = controller;
       setActiveCriteria(nextCriteria);
-      setSummaryChips([]);
+      setSummaryChips(buildShoppingIntentSummary(nextCriteria, resolvedLocale));
       setMatchResult(null);
       setIsMatching(true);
       setErrorKind('none');
@@ -1368,11 +1445,14 @@ export default function ShoppingIntentPanel({
         }
       }
     },
-    [executeMatchRequest]
+    [executeMatchRequest, resolvedLocale]
   );
 
   const runParseAndMatch = useCallback(
-    async (rawGoal: string) => {
+    async (
+      rawGoal: string,
+      handoffOverrides?: AssistantIntentWatchHandoffParams | null
+    ) => {
       const trimmed = rawGoal
         .replace(/\s+/g, ' ')
         .trim()
@@ -1440,7 +1520,11 @@ export default function ShoppingIntentPanel({
           return;
         }
 
-        const nextCriteria = parsedJson.data.criteria;
+        const overridden = applyWatchlistIntentHandoffOverrides(
+          parsedJson.data.criteria,
+          handoffOverrides
+        );
+        const nextCriteria = overridden.criteria;
         if (!hasActiveShoppingIntentCriteria(nextCriteria)) {
           setActiveCriteria(null);
           setSummaryChips([]);
@@ -1452,7 +1536,14 @@ export default function ShoppingIntentPanel({
 
         setMatchedQuery(trimmed);
         setActiveCriteria(nextCriteria);
-        setSummaryChips(parsedJson.data.summaryChips);
+        if (overridden.modified) {
+          setCriteriaModifiedFromQuery(true);
+          setSummaryChips(
+            buildShoppingIntentSummary(nextCriteria, resolvedLocale)
+          );
+        } else {
+          setSummaryChips(parsedJson.data.summaryChips);
+        }
 
         await executeMatchRequest(nextCriteria, controller);
       } catch (err) {
@@ -1472,12 +1563,56 @@ export default function ShoppingIntentPanel({
     [executeMatchRequest, resolvedLocale]
   );
 
+  useEffect(() => {
+    if (!handoffIntent) {
+      consumedHandoffSigRef.current = null;
+      return;
+    }
+    const sig = JSON.stringify([
+      handoffIntent.query,
+      Boolean(handoffIntent.edited),
+      handoffIntent.criteria ?? null,
+      handoffIntent.maxPriceVnd ?? null,
+      handoffIntent.trustedMerchantsOnly ?? null,
+      handoffIntent.genuineDealsOnly ?? null,
+    ]);
+    if (consumedHandoffSigRef.current === sig) {
+      return;
+    }
+    consumedHandoffSigRef.current = sig;
+    const action = resolveShoppingIntentHandoffAction(
+      handoffIntent,
+      resolvedLocale
+    );
+    setQuery(action.query);
+    setHandoffNotice(true);
+    if (action.mode === 'criteria') {
+      setMatchedQuery(action.matchedQuery);
+      setSummaryChips(action.summaryChips);
+      setCriteriaModifiedFromQuery(action.criteriaModifiedFromQuery);
+      void runMatchForCriteria(action.criteria, {
+        criteriaModified: action.criteriaModifiedFromQuery,
+      });
+    } else {
+      void runParseAndMatch(action.query, action.handoffOverrides);
+    }
+    onHandoffConsumed?.();
+  }, [
+    handoffIntent,
+    onHandoffConsumed,
+    resolvedLocale,
+    runMatchForCriteria,
+    runParseAndMatch,
+  ]);
+
   const handleSubmitForm = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    setHandoffNotice(false);
     void runParseAndMatch(query);
   };
 
   const handleSelectExample = (preset: string) => {
+    setHandoffNotice(false);
     setQuery(preset);
     void runParseAndMatch(preset);
   };
@@ -1493,6 +1628,7 @@ export default function ShoppingIntentPanel({
     setIsMatching(false);
     setErrorKind('none');
     setSavedFeedback(false);
+    setHandoffNotice(false);
     setCriteriaModifiedFromQuery(false);
   };
 
@@ -1545,6 +1681,7 @@ export default function ShoppingIntentPanel({
     }
 
     setErrorKind('none');
+    setHandoffNotice(false);
     setSavedFeedback(true);
     if (feedbackTimerRef.current !== null) {
       clearTimeout(feedbackTimerRef.current);
@@ -1760,6 +1897,17 @@ export default function ShoppingIntentPanel({
             {isMatching ? t('intentMatchingBtn') : t('intentMatchBtn')}
           </Button>
         </form>
+
+        {handoffNotice && (
+          <div
+            role="status"
+            className="mt-[8px] flex items-center gap-[6px] text-[13px] font-medium text-ink-info"
+            data-testid="shopping-intent-handoff-notice"
+          >
+            <CatalogUiIcon name="bell" aria-hidden="true" />
+            {t('intentFromAssistantNotice')}
+          </div>
+        )}
 
         {savedFeedback && (
           <div

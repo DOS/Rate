@@ -54,9 +54,17 @@ import {
   formatPlaceBrandLabel,
   formatVietnamDistrictLabel,
   formatVietnamProvinceLabel,
+  sanitizePlaceAdminCode,
 } from '@/lib/place-display';
+import {
+  parseActiveRelationFilters,
+  sanitizeRelationCategorySlug,
+} from '@/lib/item-relations-filters';
 import type { RateCategoryItem } from '@/lib/rate-domain';
-import { isCanonicalCategorySlug } from '@/lib/rate-domain-shell';
+import {
+  isCanonicalCategorySlug,
+  isPlaceCategorySlug,
+} from '@/lib/rate-domain-shell';
 import {
   isRelationTypeCode,
   relationFilterParamName,
@@ -614,13 +622,25 @@ const SIDEBAR_FEATURE_FLAG_KEYS = [
 /**
  * Counts the live number of active filter selections represented in catalog
  * URL search params, aligned with `activeChips` on category pages and capped
- * at 99 for compact badge rendering (DOS/Rate#4233).
+ * at 99 for compact badge rendering (DOS/Rate#4233, #4245).
  */
 export function countSidebarActiveFilters(
-  searchParams: SearchParamsLike
+  searchParams: SearchParamsLike,
+  categorySlug: string = 'smartphones'
 ): number {
   if (!searchParams) return 0;
   let total = 0;
+
+  const normalizedCategory =
+    typeof categorySlug === 'string'
+      ? sanitizeInlineText(categorySlug, 64).trim().toLowerCase() ||
+        'smartphones'
+      : 'smartphones';
+  const isPlaceCatalog = isPlaceCategorySlug(normalizedCategory);
+  const isChainCatalog = normalizedCategory === 'chains';
+  const isBankCatalog = normalizedCategory === 'banks';
+  const isHostingProviderCatalog = normalizedCategory === 'hosting-providers';
+  const isTelecomProviderCatalog = normalizedCategory === 'telecom-providers';
 
   if (sanitizeSidebarKeyword(safeGetSearchParam(searchParams, 'q'))) {
     total += 1;
@@ -657,27 +677,37 @@ export function countSidebarActiveFilters(
     }
   }
 
-  const province = sanitizeSidebarAdminCode(
-    safeGetSearchParam(searchParams, 'province')
-  );
-  if (province) {
-    total += 1;
-    if (
-      sanitizeSidebarAdminCode(safeGetSearchParam(searchParams, 'district'))
-    ) {
+  if (isPlaceCatalog) {
+    const rawProvince = safeGetSearchParam(searchParams, 'province');
+    const province = sanitizePlaceAdminCode(
+      typeof rawProvince === 'string' ? rawProvince.trim().toLowerCase() : null
+    );
+    if (province) {
       total += 1;
+      const rawDistrict = safeGetSearchParam(searchParams, 'district');
+      const district = sanitizePlaceAdminCode(
+        typeof rawDistrict === 'string'
+          ? rawDistrict.trim().toLowerCase()
+          : null
+      );
+      if (district) {
+        total += 1;
+      }
     }
   }
 
-  if (sanitizeSidebarAdminCode(safeGetSearchParam(searchParams, 'sector'))) {
+  if (
+    isChainCatalog &&
+    sanitizeRelationCategorySlug(safeGetSearchParam(searchParams, 'sector'))
+  ) {
     total += 1;
   }
 
   const rawType = safeGetSearchParam(searchParams, 'type');
   if (
-    sanitizeBankType(rawType) ||
-    sanitizeHostingProviderType(rawType) ||
-    sanitizeTelecomProviderType(rawType)
+    (isBankCatalog && sanitizeBankType(rawType)) ||
+    (isHostingProviderCatalog && sanitizeHostingProviderType(rawType)) ||
+    (isTelecomProviderCatalog && sanitizeTelecomProviderType(rawType))
   ) {
     total += 1;
   }
@@ -686,11 +716,21 @@ export function countSidebarActiveFilters(
     const rawQs = safeSearchParamsString(searchParams);
     if (rawQs.includes('rel_')) {
       const parsed = new URLSearchParams(rawQs);
-      const seenRelKeys = new Set<string>();
-      for (const [key] of parsed.entries()) {
-        if (!key.startsWith('rel_') || seenRelKeys.has(key)) continue;
-        seenRelKeys.add(key);
-        total += sanitizeSidebarRelationValues(parsed.get(key)).length;
+      const rawRelationSearch: Record<string, string[]> = Object.create(null);
+      for (const [key, value] of parsed.entries()) {
+        if (!key.startsWith('rel_')) continue;
+        const existing = rawRelationSearch[key];
+        if (existing) {
+          existing.push(value);
+        } else {
+          rawRelationSearch[key] = [value];
+        }
+      }
+      const activeRelations = parseActiveRelationFilters(rawRelationSearch);
+      for (const values of Object.values(activeRelations)) {
+        if (Array.isArray(values)) {
+          total += values.length;
+        }
       }
     }
   } catch {
@@ -866,7 +906,10 @@ export default function ListSidebarOne({
   const shouldOpenDrawerInitially = initialDrawerOpen === true;
   const [hasClientFilterMutation, setHasClientFilterMutation] = useState(false);
   const urlQueryString = safeSearchParamsString(searchParams);
-  const liveActiveFilterCount = countSidebarActiveFilters(searchParams);
+  const liveActiveFilterCount = countSidebarActiveFilters(
+    searchParams,
+    safeCategorySlug
+  );
   const safeActiveFilterCount = hasClientFilterMutation
     ? liveActiveFilterCount
     : urlQueryString.length > 0

@@ -762,7 +762,29 @@ export function observeDealsFacadeInteraction(
 
   const handleKeyDown = (event: Event) => {
     const el = asElement(event.target);
-    if (!isFacadeEvent(el) || !isInsideInteractiveControl(el)) return;
+    if (!el || !isFacadeEvent(el) || !isInsideInteractiveControl(el)) return;
+    const keyEvent = event as KeyboardEvent;
+    const key = typeof keyEvent.key === 'string' ? keyEvent.key : '';
+    const code = typeof keyEvent.code === 'string' ? keyEvent.code : '';
+    const isSpaceKey = key === ' ' || key === 'Spacebar' || code === 'Space';
+    if (
+      isSpaceKey &&
+      !keyEvent.altKey &&
+      !keyEvent.ctrlKey &&
+      !keyEvent.metaKey &&
+      !keyEvent.shiftKey &&
+      !keyEvent.repeat &&
+      el.closest('[data-testid="deals-filter-sheet-trigger"]')
+    ) {
+      if (typeof keyEvent.preventDefault === 'function') {
+        keyEvent.preventDefault();
+      }
+      pending.openFilterSheet = true;
+      pending.focusKind = 'filter-sheet';
+      pending.focusKey = null;
+      onMount();
+      return;
+    }
     captureFocusTarget(el);
     onMount();
   };
