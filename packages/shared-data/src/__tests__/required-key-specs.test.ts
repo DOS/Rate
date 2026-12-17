@@ -135,6 +135,32 @@ function testExceptionsForWhatTheMakerDoesNotState(): void {
   assert.deepEqual(
     missingRequiredKeySpecs({
       categorySlug: 'smartphones',
+      brand: 'Xiaomi',
+      modelKey: 'xiaomi:17-pro-max:512gb',
+      keySpecs: {
+        chip: 'Snapdragon 8 Elite Gen 5',
+        storage: '512GB',
+        battery: '7500 mAh',
+      },
+    }),
+    []
+  );
+  assert.deepEqual(
+    missingRequiredKeySpecs({
+      categorySlug: 'smartphones',
+      brand: 'Xiaomi',
+      modelKey: 'xiaomi:17-pro-max:1024gb',
+      keySpecs: {
+        chip: 'Snapdragon 8 Elite Gen 5',
+        storage: '1TB',
+        battery: '7500 mAh',
+      },
+    }),
+    ['ram']
+  );
+  assert.deepEqual(
+    missingRequiredKeySpecs({
+      categorySlug: 'smartphones',
       brand: 'Honor',
       keySpecs: noRam,
     }),

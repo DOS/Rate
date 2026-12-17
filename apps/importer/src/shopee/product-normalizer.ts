@@ -655,8 +655,7 @@ const GIFT_SIZE_THEN_ITEM_RE = new RegExp(
  * also after a gift ("Xiaomi 15T tặng ốp lưng 256GB"), still counts. Length is kept (blanks, not
  * cuts) so token positions stay valid (DOS/Rate#3574).
  */
-const GLUED_AIRPODS_4_ANC_RE =
-  /(?<![\p{L}\d])air\s{0,2}pods?\s{0,2}4[\s-]{0,3}anc(?![\p{L}\d])/giu;
+const GLUED_AIRPODS_4_ANC_RE = /(?<![\p{L}\d])air\s{0,2}pods?\s{0,2}4[\s-]{0,3}anc(?![\p{L}\d])/giu;
 const GLUED_AIRPODS_4_RE = /(?<![\p{L}\d])air\s{0,2}pods?\s{0,2}4(?![\p{L}\d])/giu;
 
 function normalizeAirpods4Spelling(text: string): string {
@@ -710,8 +709,7 @@ const BARE_SIZE_MODEL_STOP_RE = /^(?:(?:8|12|16|24|32|48|64|128|256|512)G|[12]T)
 const PROMO_SIM_BRACKET_RE = /\[[^[\]]{0,160}\]|\([^()]{0,160}\)|【[^】]{0,160}】/gu;
 const PROMO_GIFT_MARKER_IN_BRACKET_RE =
   /(?<![\p{L}\d])(?:tặng|tang|kèm|kem|ưu\s{0,2}đãi|uu\s{0,2}dai|quà|qua(?:\s{1,2}tang)?|khuyến\s{0,2}mãi|khuyen\s{0,2}mai|km|voucher|free|miễn\s{0,2}phí|mien\s{0,2}phi)(?![\p{L}\d])/iu;
-const PROMO_SIM_OR_DATA_TOKEN_RE =
-  /(?<![\p{L}\d])(?:e-?sim|sim|data|gói|goi)(?![\p{L}\d])/iu;
+const PROMO_SIM_OR_DATA_TOKEN_RE = /(?<![\p{L}\d])(?:e-?sim|sim|data|gói|goi)(?![\p{L}\d])/iu;
 const PROMO_TELECOM_PLAN_IN_BRACKET_RE =
   /(?<![\p{L}\d])(?:gói\s{0,2}cước|goi\s{0,2}cuoc)(?![\p{L}\d])/iu;
 const PROMO_SIM_CARRIER_SRC =
@@ -732,10 +730,7 @@ const STANDALONE_PROMO_SIM_BRACKET_RE = new RegExp(
 
 function isPromoSimBracket(bracket: string): boolean {
   if (PROMO_TELECOM_PLAN_IN_BRACKET_RE.test(bracket)) return true;
-  if (
-    PROMO_GIFT_MARKER_IN_BRACKET_RE.test(bracket) &&
-    PROMO_SIM_OR_DATA_TOKEN_RE.test(bracket)
-  ) {
+  if (PROMO_GIFT_MARKER_IN_BRACKET_RE.test(bracket) && PROMO_SIM_OR_DATA_TOKEN_RE.test(bracket)) {
     return true;
   }
   return STANDALONE_PROMO_SIM_BRACKET_RE.test(bracket);
@@ -744,7 +739,9 @@ function isPromoSimBracket(bracket: string): boolean {
 function withoutGiftSizes(title: string): string {
   const blank = (whole: string): string => ' '.repeat(whole.length);
   return blankLeadingPromoSimPrefix(title)
-    .replace(PROMO_SIM_BRACKET_RE, bracket => (isPromoSimBracket(bracket) ? blank(bracket) : bracket))
+    .replace(PROMO_SIM_BRACKET_RE, bracket =>
+      isPromoSimBracket(bracket) ? blank(bracket) : bracket
+    )
     .replace(GIFT_ITEM_THEN_SIZE_RE, blank)
     .replace(GIFT_SIZE_THEN_ITEM_RE, blank);
 }
@@ -1695,10 +1692,8 @@ function hasLoqLaptopMention(text: string): boolean {
   ) {
     return false;
   }
-  return (
-    /\b(?:lenovo|laptop|ultrabook)\b|máy\s*tính\s*xách\s*tay|may\s*tinh\s*xach\s*tay|\bloq\s+(?:1[456][a-z]{2,4}\d{1,2}[a-z]?|1[56]\b|essential\b)/iu.test(
-      text
-    )
+  return /\b(?:lenovo|laptop|ultrabook)\b|máy\s*tính\s*xách\s*tay|may\s*tinh\s*xach\s*tay|\bloq\s+(?:1[456][a-z]{2,4}\d{1,2}[a-z]?|1[56]\b|essential\b)/iu.test(
+    text
   );
 }
 
@@ -1721,10 +1716,8 @@ function hasAspireLaptopMention(text: string): boolean {
   ) {
     return false;
   }
-  return (
-    /\b(?:acer|laptop|ultrabook)\b|máy\s*tính\s*xách\s*tay|may\s*tinh\s*xach\s*tay|\baspire\s+(?:[1357](?!\s*(?:ml|ohm|w)\b)\b|1[456]\b|lite\b|go\b|vero\b|spin\b|es1\b|e[15]\b|f15\b|vx?\d{1,2}\b|a[1357]\d{2}(?:-\d{2}[a-z]{0,2})?\b|al1[456]\b|ag1[45]\b)/iu.test(
-      text
-    )
+  return /\b(?:acer|laptop|ultrabook)\b|máy\s*tính\s*xách\s*tay|may\s*tinh\s*xach\s*tay|\baspire\s+(?:[1357](?!\s*(?:ml|ohm|w)\b)\b|1[456]\b|lite\b|go\b|vero\b|spin\b|es1\b|e[15]\b|f15\b|vx?\d{1,2}\b|a[1357]\d{2}(?:-\d{2}[a-z]{0,2})?\b|al1[456]\b|ag1[45]\b)/iu.test(
+    text
   );
 }
 
@@ -1742,10 +1735,8 @@ function hasMsiModernLaptopMention(text: string): boolean {
   ) {
     return false;
   }
-  return (
-    /\b(?:msi|laptop|ultrabook)\b|máy\s*tính\s*xách\s*tay|may\s*tinh\s*xach\s*tay|\bmodern\s+1[3-7](?:\s+h)?\s+[a-df-z]\d{1,2}[a-z]{1,4}(?:-[a-z0-9]{3,8})?\b/iu.test(
-      text
-    )
+  return /\b(?:msi|laptop|ultrabook)\b|máy\s*tính\s*xách\s*tay|may\s*tinh\s*xach\s*tay|\bmodern\s+1[3-7](?:\s+h)?\s+[a-df-z]\d{1,2}[a-z]{1,4}(?:-[a-z0-9]{3,8})?\b/iu.test(
+    text
   );
 }
 
@@ -1754,10 +1745,8 @@ const NON_LAPTOP_PRESTIGE_RE =
 
 function hasMsiPrestigeLaptopMention(text: string): boolean {
   if (!/\bprestige\b/i.test(text) || NON_LAPTOP_PRESTIGE_RE.test(text)) return false;
-  return (
-    /\b(?:msi|laptop|ultrabook)\b|máy\s*tính\s*xách\s*tay|may\s*tinh\s*xach\s*tay|\bprestige\s+(?:1[346]\b|a1[46]\b)/iu.test(
-      text
-    )
+  return /\b(?:msi|laptop|ultrabook)\b|máy\s*tính\s*xách\s*tay|may\s*tinh\s*xach\s*tay|\bprestige\s+(?:1[346]\b|a1[46]\b)/iu.test(
+    text
   );
 }
 
@@ -1770,10 +1759,8 @@ const NON_LAPTOP_YOGA_RE =
 function hasLenovoYogaLaptopMention(text: string): boolean {
   if (!/\byoga\b/i.test(text)) return false;
   if (YOGA_TABLET_EXCLUSION_RE.test(text) || NON_LAPTOP_YOGA_RE.test(text)) return false;
-  return (
-    /\b(?:lenovo|thinkpad|laptop|ultrabook)\b|máy\s*tính\s*xách\s*tay|may\s*tinh\s*xach\s*tay|\byoga\s+(?:slim\s+\d|pro\s+[79]\b|book\s+9i?\b|[679]i?\s+(?:2-in-1\b|gen\s+\d|\d{2}[a-z]{2,4}\d))/iu.test(
-      text
-    )
+  return /\b(?:lenovo|thinkpad|laptop|ultrabook)\b|máy\s*tính\s*xách\s*tay|may\s*tinh\s*xach\s*tay|\byoga\s+(?:slim\s+\d|pro\s+[79]\b|book\s+9i?\b|[679]i?\s+(?:2-in-1\b|gen\s+\d|\d{2}[a-z]{2,4}\d))/iu.test(
+    text
   );
 }
 
@@ -1869,10 +1856,7 @@ function normalizeWindowsLaptopCleanedTitle(
   } else if (brand === 'HP') {
     out = out.replace(/\b(1[3-7])(?:\s+-\s+|\s+)([a-z]{2}\d{4}[a-z]{2})\b/gi, '$1-$2');
   } else if (brand === 'MSI') {
-    out = out.replace(
-      /\b([A-Z]\d{1,2}[A-Z]{1,4})\s+-\s+(\d{3,4}[A-Z]{0,3})\b/gi,
-      '$1-$2'
-    );
+    out = out.replace(/\b([A-Z]\d{1,2}[A-Z]{1,4})\s+-\s+(\d{3,4}[A-Z]{0,3})\b/gi, '$1-$2');
   }
   out = out
     // Non-line "Gaming" descriptor before a laptop line ("Acer Gaming Aspire 7 ...",
@@ -1917,10 +1901,7 @@ function normalizeWindowsLaptopCleanedTitle(
     // "Vivobook S14 OLED S3407VA-LY147W") otherwise stops model token collection before the SKU.
     .replace(/\bOLED\s+(?=\(?\s*[A-Z]{1,4}\d{2,4}[A-Z]{0,3}-[A-Z0-9-]{3,12}\b)/gi, '');
   if (brand === 'Acer') {
-    out = out.replace(
-      /\bNitro(?:\s+V)?(?:\s+15)?(?:\s+ProPanel)?\s+(?=ANV15-)/gi,
-      'Nitro V 15 '
-    );
+    out = out.replace(/\bNitro(?:\s+V)?(?:\s+15)?(?:\s+ProPanel)?\s+(?=ANV15-)/gi, 'Nitro V 15 ');
   } else if (brand === 'HP') {
     out = out
       .replace(
@@ -2749,26 +2730,40 @@ const CANONICAL_PHONE_REGISTRY: Record<
     ip_rating: 'IP68/IP69 dust/water resistant (high-pressure water jets; immersible up to 2m)',
   },
   'xiaomi:17-pro-max': {
-    screen_size_inch: 6.85,
-    battery_mah: 6200,
-    ram_gb: 16,
-    chipset: 'Qualcomm Snapdragon 8 Elite (3 nm)',
-    cpu: 'Octa-core (2x4.32 GHz Oryon V2 + 6x3.53 GHz Oryon V2)',
-    gpu: 'Adreno 830',
-    os: 'Android 16, HyperOS 3',
-    weight_g: 222,
-    dimensions: '162.5 x 76.8 x 8.3 mm',
-    resolution: '1440 x 3200 pixels (~512 ppi) + Rear Secondary Display',
-    screen_type: 'LTPO AMOLED, 120Hz, Dolby Vision, HDR10+, 3200 nits (peak)',
+    // Sourced with wave 6d (flagship-seed-sourced-wave6d-xiaomi.ts, DOS/Rate#2646) from
+    // mi.com/prod/xiaomi-17-pro-max/specs and mi.com/shop/buy/detail?product_id=21936:
+    // Xiaomi sells 12GB+512GB, 16GB+512GB and 16GB+1TB, so 512GB has no single default RAM.
+    screen_size_inch: 6.9,
+    battery_mah: 7500,
+    ram_by_storage_gb: { 1024: 16 },
+    storages_gb: [512, 1024],
+    chipset: 'Snapdragon 8 Elite Gen 5 Mobile Platform (3 nm)',
+    cpu: 'Qualcomm Oryon 3rd-gen, up to 4.60GHz',
+    gpu: 'Adreno GPU',
+    os: 'Xiaomi HyperOS 3',
+    weight_g: 219,
+    dimensions: '162.9 x 77.6 x 8.0 mm',
+    resolution: '2608 x 1200 pixels',
+    screen_type:
+      'AMOLED, 120Hz, P3, HDR10+, HDR Vivid, Dolby Vision, 3500 nits (peak) + 2.9" AMOLED rear display',
     refresh_rate_hz: 120,
-    rear_camera: '50 MP, f/1.6, 23mm (wide), Light Fusion 900, dual pixel PDAF, OIS',
-    second_camera: '50 MP, f/2.6, 115mm (periscope telephoto), PDAF, OIS, 5x optical zoom',
-    third_camera: '50 MP, f/2.2, 14mm (ultrawide), PDAF',
-    front_camera: '32 MP, f/2.0, 22mm (wide), 4K@60fps',
+    rear_camera: '50 MP Leica, Light Hunter 950L, f/1.67, 23mm, OIS, QPD',
+    second_camera:
+      '50 MP Leica periscope telephoto, 1/2", f/2.6, 5x optical zoom, 30cm telemacro, OIS',
+    third_camera: '50 MP Leica ultrawide, f/2.4, 17mm, 102° FOV, 5cm macro, AF',
+    front_camera: '50 MP, f/2.2, 90° FOV, AF, 4K@30/60fps',
     charging_w: 100,
     has_5g: true,
-    release_date: 'September 2025',
-    ip_rating: 'IP68 dust/water resistant (up to 1.5m for 30 min)',
+    release_date: '',
+    ip_rating: 'IP68 (IEC 60529: up to 6 m for 30 min)',
+    bluetooth: '5.4',
+    wlan: 'Wi-Fi 7, Wi-Fi 6 Enhanced, 2.4GHz + 5GHz, MLO, 2x2 MIMO',
+    usb: 'USB Type-C, USB 3.2 Gen 1',
+    nfc: true,
+    headphone_jack_35mm: false,
+    loudspeaker: 'Dual stereo speakers, 4-mic array',
+    flash: 'Rear LED flash',
+    sim_type: 'Dual Nano-SIM (5G + 5G)',
   },
   'apple:iphone-18-pro-max': {
     // Sourced with the seeds (flagship-seed-sourced-2026.ts); Apple and
@@ -8894,7 +8889,9 @@ export class ProductNormalizer {
         : undefined);
     const title =
       typeof safeRaw.title === 'string'
-        ? normalizeAirpods4Spelling(foldLookalikes(stripControlChars(safeRaw.title)).normalize('NFC'))
+        ? normalizeAirpods4Spelling(
+            foldLookalikes(stripControlChars(safeRaw.title)).normalize('NFC')
+          )
             .replace(/\s+/g, ' ')
             .trim()
             .slice(0, 1000)

@@ -49,10 +49,9 @@ const RAM_SOLD_IN_SEVERAL_SIZES: Readonly<Record<string, string>> = {
     'Samsung Vietnam sells SM-A276B in 6GB/128GB and 8GB/128GB',
   'samsung:galaxy-a37:128gb':
     'samsung.com/vn lists 128GB with 6GB and with 8GB',
-  'xiaomi:redmi-note-14:128gb':
-    'mi.com/vn lists 6GB+128GB and 8GB+128GB',
-  'xiaomi:redmi-note-15-pro:256gb':
-    'mi.com/vn lists 8GB+256GB and 12GB+256GB',
+  'xiaomi:17-pro-max:512gb': 'mi.com sells 12GB+512GB and 16GB+512GB',
+  'xiaomi:redmi-note-14:128gb': 'mi.com/vn lists 6GB+128GB and 8GB+128GB',
+  'xiaomi:redmi-note-15-pro:256gb': 'mi.com/vn lists 8GB+256GB and 12GB+256GB',
   'xiaomi:redmi-note-15-pro-5g:256gb':
     'mi.com/vn lists 8GB+256GB and 12GB+256GB',
   'xiaomi:redmi-note-17-pro:256gb':
