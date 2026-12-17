@@ -30,6 +30,7 @@ import { SOURCED_SEEDS_WAVE6B_APPLE } from './flagship-seed-sourced-wave6b-apple
 import { SOURCED_SEEDS_WAVE6B_SAMSUNG_OPPO_LENOVO } from './flagship-seed-sourced-wave6b-samsung-oppo-lenovo.js';
 import { SOURCED_SEEDS_WAVE6B_XIAOMI } from './flagship-seed-sourced-wave6b-xiaomi.js';
 import { SOURCED_SEEDS_WAVE6C_SAMSUNG } from './flagship-seed-sourced-wave6c-samsung.js';
+import { SOURCED_SEEDS_WAVE6D_XIAOMI } from './flagship-seed-sourced-wave6d-xiaomi.js';
 import { SOURCED_SEEDS_3491_APPLE } from './flagship-seed-sourced-3491-apple.js';
 import { SOURCED_SEEDS_3491_HONOR } from './flagship-seed-sourced-3491-honor.js';
 import { SOURCED_SEEDS_3491_SONY } from './flagship-seed-sourced-3491-sony.js';
@@ -1118,111 +1119,6 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
       'key_specs.ram',
     ],
   },
-  {
-    categorySlug: 'smartphones',
-    brand: 'Xiaomi',
-    model: '17 Pro Max',
-    variant_name: '16GB/512GB',
-    model_key: 'xiaomi:17-pro-max:512gb',
-    name: 'Xiaomi 17 Pro Max 512GB',
-    slug: 'xiaomi-17-pro-max-512gb',
-    description:
-      'Flagship Xiaomi 17 Pro Max 512GB với vi xử lý Snapdragon 8 Elite Gen 5 (3nm), màn hình LTPO AMOLED 6.9 inch kèm màn hình phụ thông minh mặt lưng, cụm 3 camera 50MP Leica Summilux và pin Silicon-Carbon 7500mAh sạc nhanh 100W.',
-    ram_gb: 16,
-    storage_gb: 512,
-    screen_size_inch: 6.9,
-    battery_mah: 7500,
-    has_5g: true,
-    colors: ['Đen Titan', 'Trắng Sứ', 'Xanh Rêu Leica'],
-    images: ['/img/devices/xiaomi-17-pro-max-512gb.jpg'],
-    key_specs: {
-      screen: '6.9" LTPO AMOLED 120Hz (3500 nits) + Màn phụ mặt lưng',
-      chip: 'Snapdragon 8 Elite Gen 5 (3 nm)',
-      ram: '16GB LPDDR5X',
-      storage: '512GB UFS 4.1',
-      camera: '3x 50MP Leica Summilux (Chính Light Fusion 900 + Periscope 5x + Ultrawide)',
-      battery: '7500 mAh Si/C, Sạc 100W HyperCharge & 50W không dây',
-    },
-    specifications: {
-      display: {
-        size_inch: 6.9,
-        type: 'LTPO AMOLED, 68B colors, 120Hz, Dolby Vision, HDR10+, 3500 nits (peak) + Rear secondary display',
-        resolution: '1200 x 2608 pixels (~416 ppi)',
-        refresh_rate_hz: 120,
-        ppi: 416,
-        protection: 'Xiaomi Shield Glass 2.0',
-        features: 'Dolby Vision, HDR10+, DC/PWM dimming, Rear interactive secondary display',
-      },
-      hardware: {
-        chipset: 'Qualcomm SM8850-AC Snapdragon 8 Elite Gen 5 (3 nm)',
-        cpu: 'Octa-core (2x4.60 GHz Oryon V2 Phoenix L + 6x3.62 GHz Oryon V2 Phoenix M)',
-        gpu: 'Adreno 840',
-        ram_gb: 16,
-        storage_gb: 512,
-        storage_expansion: 'No (UFS 4.1)',
-        os: 'Android 16, HyperOS 3',
-      },
-      camera: {
-        rear_setup: 'Triple Camera (3 ống kính 50MP Leica Summilux)',
-        main_camera:
-          '50 MP, f/1.6, 23mm (wide), 1/1.31" Light Fusion 900, 1.2µm, Dual Pixel PDAF, OIS',
-        second_camera: '50 MP, f/2.2, 14mm, 115˚ (ultrawide), PDAF',
-        third_camera:
-          '50 MP, f/2.6, 115mm (periscope telephoto), 5x optical zoom, PDAF, OIS, telemacro',
-        video_recording: '8K@24/30fps, 4K@24/30/60fps, Dolby Vision HDR 10-bit, gyro-EIS',
-        front_camera: '32 MP, f/2.0, 22mm (wide), 4K@60fps',
-        flash: 'LED flash, HDR, panorama, Leica lens',
-      },
-      battery: {
-        capacity_mah: 7500,
-        type: 'Si/C Li-Ion 7500 mAh, non-removable',
-        charging: '100W wired HyperCharge, 50W wireless HyperCharge, 18W reverse wireless',
-        fast_charging_w: 100,
-        reverse_charging: true,
-      },
-      design: {
-        dimensions: '162.5 x 77.2 x 8.4 mm',
-        weight_g: 221,
-        materials: 'Glass front (Xiaomi Shield Glass 2.0), glass back, aluminum frame',
-        resistance: 'IP68 dust tight and water resistant (immersible up to 1.5m for 30 min)',
-        biometrics: 'Under-display ultrasonic fingerprint, Face Unlock',
-        colors: ['Đen Titan', 'Trắng Sứ', 'Xanh Rêu Leica'],
-      },
-      cellular: {
-        has_5g: true,
-        bands_5g: '1, 3, 5, 7, 8, 20, 28, 38, 40, 41, 66, 77, 78 SA/NSA/Sub6',
-        data_speed: 'HSPA, LTE-A, 5G',
-        technology: 'GSM / HSPA / LTE / 5G',
-      },
-      connectivity: {
-        wlan: 'Wi-Fi 802.11 a/b/g/n/ac/6e/7, dual-band or tri-band',
-        usb: 'USB Type-C 3.2 Gen 2, DisplayPort, OTG',
-        nfc: true,
-        location: 'GPS (L1+L5), GLONASS, BDS, GALILEO, QZSS',
-        sensors:
-          'Fingerprint (under display, ultrasonic), accelerometer, proximity, gyro, compass, barometer, Infrared port',
-      },
-      multimedia: {
-        loudspeaker: 'Yes, with stereo speakers (Dolby Atmos)',
-        headphone_jack_35mm: false,
-      },
-      availability: {
-        announced: '2025, September 25',
-        status: 'Available. Released 2025, October',
-        prices_msrp: '26.990.000 ₫ (16GB/512GB)',
-      },
-      regulatory: {
-        sar_head: '0.99 W/kg',
-        sar_body: '1.08 W/kg',
-      },
-    },
-    retract_spec_fields: [
-      'cellular.sim_type',
-      'connectivity.bluetooth',
-      'multimedia.audio_features',
-      'regulatory.certifications',
-    ],
-  },
   // 29. Apple iPad Pro M5 11 inch 256GB (2025/2026 Flagship Tablet)
   {
     model_key: 'apple:ipad-pro-m5-11:256gb',
@@ -1695,6 +1591,9 @@ export const FLAGSHIP_DEVICES_TO_SEED: FlagshipDeviceSeed[] = [
   // Wave 6c: the Galaxy A55 256GB hand seed, sourced (flagship-seed-sourced-wave6c-samsung.ts,
   // DOS/Rate#2646).
   ...SOURCED_SEEDS_WAVE6C_SAMSUNG,
+  // Wave 6d: the Xiaomi 17 Pro Max 512GB hand seed, sourced from mi.com/prod/xiaomi-17-pro-max/specs
+  // (flagship-seed-sourced-wave6d-xiaomi.ts, DOS/Rate#2646).
+  ...SOURCED_SEEDS_WAVE6D_XIAOMI,
   // DOS/Rate#3491: sourced seeds for drafts that had listings and no sourced seed
   // (flagship-seed-sourced-3491-*.ts); they replace the hand seeds of the same product.
   ...SOURCED_SEEDS_3491_APPLE,
