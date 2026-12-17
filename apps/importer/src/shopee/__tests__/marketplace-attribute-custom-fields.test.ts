@@ -856,34 +856,37 @@ describe('security & resilience guards', () => {
     const prevValue = Object.getOwnPropertyDescriptor(Object.prototype, 'value');
     const prevIdx0 = Object.getOwnPropertyDescriptor(Array.prototype, 0);
 
+    const throwingAttr: Record<string, unknown> = { name: 'Xuất xứ' };
+    Object.defineProperty(throwingAttr, 'value', {
+      enumerable: true,
+      get() {
+        throw new Error('getter exploded');
+      },
+    });
+
     try {
-      Object.defineProperty(Object.prototype, 'name', {
-        value: 'Xuất xứ (Made in)',
-        configurable: true,
-        writable: true,
-      });
-      Object.defineProperty(Object.prototype, 'value', {
-        value: 'Nhật Bản',
-        configurable: true,
-        writable: true,
-      });
-      Object.defineProperty(Array.prototype, 0, {
-        value: { name: 'Xuất xứ (Made in)', value: 'Pháp' },
-        configurable: true,
-        writable: true,
-      });
+      const nameDesc = Object.create(null) as PropertyDescriptor;
+      nameDesc.value = 'Xuất xứ (Made in)';
+      nameDesc.configurable = true;
+      nameDesc.writable = true;
+      Object.defineProperty(Object.prototype, 'name', nameDesc);
+
+      const valueDesc = Object.create(null) as PropertyDescriptor;
+      valueDesc.value = 'Nhật Bản';
+      valueDesc.configurable = true;
+      valueDesc.writable = true;
+      Object.defineProperty(Object.prototype, 'value', valueDesc);
+
+      const idx0Desc = Object.create(null) as PropertyDescriptor;
+      idx0Desc.value = { name: 'Xuất xứ (Made in)', value: 'Pháp' };
+      idx0Desc.configurable = true;
+      idx0Desc.writable = true;
+      Object.defineProperty(Array.prototype, 0, idx0Desc);
 
       // Sparse array with empty slot 0 and empty object inheriting prototype properties.
       const sparse = new Array<unknown>(4);
       sparse[1] = {};
       sparse[2] = new Date();
-      const throwingAttr: Record<string, unknown> = { name: 'Xuất xứ' };
-      Object.defineProperty(throwingAttr, 'value', {
-        enumerable: true,
-        get() {
-          throw new Error('getter exploded');
-        },
-      });
       sparse[3] = throwingAttr;
 
       assert.deepEqual(extractMarketplaceAttributeCustomFields('cosmetics', sparse), {});
