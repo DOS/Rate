@@ -815,15 +815,13 @@ export function resolveSamsungTabS10FeVariant(title: string): SamsungTabS10FeVar
   return 'wifi';
 }
 
-const REDMI_PAD_2_OWN_RE =
-  /redmi\s*pad\s*2(?![\p{L}\d.])(?!\s*(?:pro|se)(?![\p{L}\d]))/iu;
+const REDMI_PAD_2_OWN_RE = /redmi\s*pad\s*2(?![\p{L}\d.])(?!\s*(?:pro|se)(?![\p{L}\d]))/iu;
 const REDMI_PAD_2_COMPACT_97_RE = /(?<![\p{L}\d])9[.,]7(?![\d])/u;
 const REDMI_PAD_2_SPACED_RAM_ROM_PLUS_RE =
-  /(?<![\p{L}\d])([46]\s*(?:gb?)?)\s*\+\s*(\d{2,4}(?:\s*gb?)?)(?![\p{L}\d])/giu;
+  /(?<![\p{L}\d])([46](?:\s{0,2}gb?)?)\s{0,3}\+\s{0,3}(\d{2,4}(?:\s{0,2}gb?)?)(?![\p{L}\d])/giu;
 const STANDALONE_SIM_4G_BRACKET_RE =
   /[([【]\s*(?:(?:thẻ|the)\s+)?(?:e-?sim|sim)(?:\s+(?:4g|5g|data|viettel|vina(?:phone)?|mobi(?:fone)?)){1,3}\s*[)\]】]/giu;
-const REDMI_PAD_2_RAM_4G_RE =
-  /(?<![\p{L}\d])(?:ram\s*[:=-]?\s*4\s*g|4\s*g\s*ram)(?![\p{L}\d])/giu;
+const REDMI_PAD_2_RAM_4G_RE = /(?<![\p{L}\d])(?:ram\s*[:=-]?\s*4\s*g|4\s*g\s*ram)(?![\p{L}\d])/giu;
 const REDMI_PAD_2_CELLULAR_4G_RE =
   /(?<![\p{L}\d])(?:4g(?!(?:\s*[/+]\s*|-)\d{2,4}(?:\s*gb?)?(?![\p{L}\d]))|lte)(?![\p{L}\d])/iu;
 const REDMI_PAD_2_FIRST_RAM_RE =
@@ -840,9 +838,7 @@ export type RedmiPad2Variant = '4g' | 'wifi-6gb' | 'base';
 export function resolveRedmiPad2Variant(title: string): RedmiPad2Variant | null {
   // Normalize spaced RAM + ROM pairs (`4G + 128GB`, `6 + 128GB`) before `ownProductPart` so
   // `GIFT_CUT`'s ` ?\+ ` never splits the memory shorthand into a trailing `4G` or bare `6`.
-  const normalized = title
-    .normalize('NFC')
-    .replace(REDMI_PAD_2_SPACED_RAM_ROM_PLUS_RE, '$1/$2');
+  const normalized = title.normalize('NFC').replace(REDMI_PAD_2_SPACED_RAM_ROM_PLUS_RE, '$1/$2');
   const own = ownProductPart(normalized);
   if (!REDMI_PAD_2_OWN_RE.test(own) || REDMI_PAD_2_COMPACT_97_RE.test(own)) return null;
   const base = stripLeadingPromoSimPrefix(own)
