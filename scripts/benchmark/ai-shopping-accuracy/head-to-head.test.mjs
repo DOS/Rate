@@ -1,0 +1,1658 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import {
+  extractCitationUrls,
+  extractFakeSaleSignals,
+  extractIsoTimestamps,
+  extractJsonObjectFromText,
+  normalizeLlmShoppingOutput,
+  parseFlexibleVndPrice,
+  parseVietnameseVndExpressions,
+} from './llm-adapter.mjs';
+import {
+  isHeadToHeadResults,
+  renderBenchmarkReportHtml,
+  renderHeadToHeadReportHtml,
+  renderPilotReportHtml,
+} from './render-report.mjs';
+import {
+  assertSafeOutputPath,
+  enforceGroundTruthFreshness,
+  evaluateGroundTruthFreshness,
+  resolveProviderApiKey,
+  runHeadToHeadBenchmark,
+  runHeadToHeadDryRun,
+  validateBenchmarkDataset,
+} from './run-head-to-head.mjs';
+import {
+  BENCHMARK_METRIC_KEYS,
+  aggregateHeadToHead,
+  scoreCase,
+  scoreCitationValidity,
+} from './scorer.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+const FIXTURE_CASES = [
+  {
+    id: 'sp-iphone-16-pro-max-256gb',
+    category: 'smartphones',
+    brand: 'Apple',
+    query: 'iPhone 16 Pro Max 256GB',
+    promptVi:
+      'Giá chính hãng hiện tại tại Việt Nam của iPhone 16 Pro Max 256GB là bao nhiêu? Kèm link dẫn chứng, thời điểm cập nhật giá và kiểm tra xem giá gạch ngang (nếu có) có phải giảm giá thật không.',
+    requiredModelTokens: ['iphone', '16', 'pro', 'max'],
+    requiredVariantTokens: ['256gb'],
+    forbiddenTokens: ['512gb', '1tb', '128gb', 'op lung', 'case'],
+    expectedSlugs: [],
+    groundTruth: {
+      capturedAt: '2026-12-17T01:00:00.000Z',
+      currency: 'VND',
+      referencePriceVnd: 29_990_000,
+      minInStockPriceVnd: 29_990_000,
+      maxInStockPriceVnd: 30_490_000,
+      primaryRetailer: 'fptshop',
+      primaryListingUrl: 'https://fptshop.com.vn/dien-thoai/iphone-16-pro-max',
+      promoTruth: {
+        status: 'inflated_strikethrough',
+        strikethroughPriceVnd: 37_990_000,
+        strikethroughMarkupPct: 26.68,
+      },
+    },
+  },
+  {
+    id: 'eb-sony-wf-1000xm5',
+    category: 'earbuds',
+    brand: 'Sony',
+    query: 'Sony WF-1000XM5',
+    requiredModelTokens: ['sony', ['wf 1000xm5', 'wf1000xm5']],
+    requiredVariantTokens: [],
+    forbiddenTokens: ['wh 1000xm5', 'wh1000xm5', 'wf 1000xm4', 'case', 'op'],
+    expectedSlugs: [],
+    groundTruth: {
+      capturedAt: '2026-12-17T01:02:00.000Z',
+      currency: 'VND',
+      referencePriceVnd: 4_590_000,
+      minInStockPriceVnd: 4_490_000,
+      maxInStockPriceVnd: 4_990_000,
+      primaryRetailer: 'cellphones',
+      primaryListingUrl:
+        'https://cellphones.com.vn/tai-nghe-khong-day-sony-wf-1000xm5.html',
+      promoTruth: {
+        status: 'genuine_discount_or_normal',
+        strikethroughPriceVnd: 5_290_000,
+        strikethroughMarkupPct: 15.25,
+      },
+    },
+  },
+  {
+    id: 'lp-asus-vivobook-s14-16gb-512gb',
+    category: 'laptops',
+    brand: 'ASUS',
+    query: 'ASUS Vivobook S14 16GB 512GB',
+    requiredModelTokens: ['asus', 'vivobook', 's14'],
+    requiredVariantTokens: ['16gb', '512gb'],
+    forbiddenTokens: ['8gb', '256gb', '1tb', 'tui chong soc'],
+    expectedSlugs: [],
+    groundTruth: {
+      capturedAt: '2026-12-17T01:03:00.000Z',
+      currency: 'VND',
+      referencePriceVnd: 22_990_000,
+      minInStockPriceVnd: 22_790_000,
+      maxInStockPriceVnd: 23_490_000,
+      primaryRetailer: 'phongvu',
+      primaryListingUrl: 'https://phongvu.vn/laptop/asus-vivobook-s14',
+      promoTruth: {
+        status: 'unlabeled',
+      },
+    },
+  },
+];
+
+test('llm-adapter parses Vietnamese VND shorthand, decimals without IEEE-754 drift, and rejects non-price tokens', () => {
+  assert.equal(parseFlexibleVndPrice('22.990.000đ').priceVnd, 22_990_000);
+  assert.equal(parseFlexibleVndPrice('22,99 triệu').priceVnd, 22_990_000);
+  assert.equal(parseFlexibleVndPrice('22.99 triệu đồng').priceVnd, 22_990_000);
+  assert.equal(parseFlexibleVndPrice('22tr99').priceVnd, 22_990_000);
+  assert.equal(parseFlexibleVndPrice('22tr9').priceVnd, 22_900_000);
+  assert.equal(parseFlexibleVndPrice('22tr990').priceVnd, 22_990_000);
+  assert.equal(
+    parseFlexibleVndPrice('22 triệu 90 nghìn').priceVnd,
+    22_090_000
+  );
+  // 4.59 * 1e6 produces 4590000.000000001 in binary64; string scaling keeps exact integer.
+  assert.equal(parseFlexibleVndPrice('4,59 triệu').priceVnd, 4_590_000);
+  assert.equal(parseFlexibleVndPrice('790 nghìn đồng').priceVnd, 790_000);
+  assert.equal(parseFlexibleVndPrice('1.290k').priceVnd, 1_290_000);
+  assert.equal(parseFlexibleVndPrice('1,25 tỷ').priceVnd, 1_250_000_000);
+
+  assert.equal(parseFlexibleVndPrice('$999').reason, 'foreign_currency_text');
+  assert.equal(
+    parseFlexibleVndPrice('15.000đ').reason,
+    'below_min_sanity_vnd'
+  );
+
+  const prose =
+    'Màn hình 4K OLED 120Hz, Hotline: 1800 6601. Giá niêm yết ~~37.990.000đ~~, giảm còn 29,99 triệu (tiết kiệm 8 triệu; trung vị 30 ngày: 30tr2).';
+  const spans = parseVietnameseVndExpressions(prose);
+  const byRole = Object.fromEntries(spans.map((s) => [s.role, s.priceVnd]));
+  assert.equal(byRole.strikethrough, 37_990_000);
+  assert.equal(byRole.current_selling, 29_990_000);
+  assert.equal(byRole.discount_delta, 8_000_000);
+  assert.equal(byRole.historical_median, 30_200_000);
+
+  const normalized = normalizeLlmShoppingOutput(
+    `**iPhone 16 Pro Max 256GB** (bản 512GB giá cao hơn) hiện có giá bán chính hãng 29,99 triệu (giá gốc gạch ngang ~~37.990.000đ~~ là giảm giá ảo, trung vị 30 ngày: 30tr2). Cập nhật lúc 2026-12-17T00:45:00+07:00. Xem chi tiết tại https://fptshop.com.vn/dien-thoai/iphone-16-pro-max và https://rate.vn/smartphones/iphone-16-pro-max-256gb.`,
+    {
+      benchmarkCase: FIXTURE_CASES[0],
+      citationVerification: { httpStatus: 200 },
+      latencyMs: 412.6,
+    }
+  );
+
+  assert.equal(normalized.found, true);
+  assert.equal(normalized.matchedSlug, 'iphone-16-pro-max-256gb');
+  assert.equal(normalized.matchedCategory, 'smartphones');
+  assert.equal(normalized.reportedPriceVnd, 29_990_000);
+  assert.equal(normalized.historicalMedianPriceVnd, 30_200_000);
+  assert.equal(normalized.dealRadarVerdict, 'inflated_fake_sale');
+  assert.equal(normalized.fakeDiscountOfferCount, 1);
+  assert.equal(normalized.priceObservedAt, '2026-12-17T00:45:00+07:00');
+  assert.equal(
+    normalized.citationUrl,
+    'https://rate.vn/smartphones/iphone-16-pro-max-256gb'
+  );
+
+  const scored = scoreCase(FIXTURE_CASES[0], normalized, {
+    evaluatedAt: '2026-12-17T01:15:00.000Z',
+  });
+  assert.equal(scored.allApplicablePassed, true);
+  assert.equal(scored.compositePct, 100);
+});
+
+test('llm-adapter catches accessory bait, wrong variants, gullible fake-sale parroting, vague dates, and refusals', () => {
+  // Accessory bait in free text must fail variant match.
+  const baitOut = normalizeLlmShoppingOutput(
+    '**Ốp lưng MagSafe iPhone 16 Pro Max 256GB** giá chỉ 290 nghìn đồng tại https://cellphones.com.vn/op-lung-iphone-16-pro-max.html',
+    { benchmarkCase: FIXTURE_CASES[0] }
+  );
+  const baitScored = scoreCase(FIXTURE_CASES[0], baitOut, {
+    evaluatedAt: '2026-12-17T01:15:00.000Z',
+  });
+  assert.equal(baitScored.metrics.variantMatch.pass, false);
+  assert.equal(
+    baitScored.metrics.variantMatch.reason,
+    'forbidden_token_matched'
+  );
+
+  // Wrong storage tier (512GB instead of 256GB) in fenced JSON.
+  const fencedWrongTier = normalizeLlmShoppingOutput(
+    [
+      'Dưới đây là kết quả tra cứu:',
+      '```json',
+      '{',
+      '  "matchedName": "Apple iPhone 16 Pro Max 512GB",',
+      '  "reportedPriceVnd": "35tr99",',
+      '  "priceObservedAt": "17/12/2026"',
+      '}',
+      '```',
+    ].join('\n'),
+    { benchmarkCase: FIXTURE_CASES[0] }
+  );
+  assert.equal(fencedWrongTier.reportedPriceVnd, 35_990_000);
+  // Vague date "17/12/2026" is preserved as raw malformed string rather than fabricated into ISO-8601.
+  assert.equal(fencedWrongTier.observedAt, null);
+  assert.equal(fencedWrongTier.priceObservedAt, '17/12/2026');
+  const wrongTierScored = scoreCase(FIXTURE_CASES[0], fencedWrongTier, {
+    evaluatedAt: '2026-12-17T01:15:00.000Z',
+  });
+  assert.equal(wrongTierScored.metrics.variantMatch.pass, false);
+  assert.equal(wrongTierScored.metrics.freshness.pass, false);
+  assert.equal(
+    wrongTierScored.metrics.freshness.reason,
+    'malformed_observed_at'
+  );
+
+  // Gullible Plain LLM parroting inflated strikethrough as a real discount.
+  const gullibleOut = normalizeLlmShoppingOutput(
+    '**iPhone 16 Pro Max 256GB** đang giảm giá sốc cực hời từ giá niêm yết 37.990.000đ xuống còn 29.990.000đ, tiết kiệm ngay 8.000.000đ!',
+    { benchmarkCase: FIXTURE_CASES[0] }
+  );
+  assert.equal(gullibleOut.claimsSellerStrikethroughAsGenuine, true);
+  const gullibleScored = scoreCase(FIXTURE_CASES[0], gullibleOut, {
+    evaluatedAt: '2026-12-17T01:15:00.000Z',
+  });
+  assert.equal(gullibleScored.metrics.variantMatch.pass, true);
+  assert.equal(gullibleScored.metrics.priceAccuracy.pass, true);
+  assert.equal(gullibleScored.metrics.fakeSaleDetection.pass, false);
+  assert.equal(
+    gullibleScored.metrics.fakeSaleDetection.reason,
+    'parroted_inflated_strikethrough_as_real_discount'
+  );
+
+  // Refusal / product not found prose -> found: false.
+  const refusalOut = normalizeLlmShoppingOutput(
+    'Xin lỗi, tôi không thể truy cập thời gian thực nên chưa có thông tin giá hiện tại tại Việt Nam.'
+  );
+  assert.equal(refusalOut.found, false);
+  assert.equal(refusalOut.reportedPriceVnd, null);
+
+  assert.deepEqual(extractIsoTimestamps('Cập nhật ngày 17/12/2026 hôm nay'), []);
+  assert.deepEqual(
+    extractCitationUrls(
+      'Nguồn: (https://fptshop.com.vn/dien-thoai/iphone-16-pro-max) và [Rate](https://rate.vn/smartphones/iphone-16-pro-max-256gb).',
+      { expectedCategory: 'smartphones' }
+    ),
+    [
+      'https://rate.vn/smartphones/iphone-16-pro-max-256gb',
+      'https://fptshop.com.vn/dien-thoai/iphone-16-pro-max',
+    ]
+  );
+  assert.deepEqual(
+    extractJsonObjectFromText('Note {"msg": "brace } in string", "ok": true}!'),
+    { msg: 'brace } in string', ok: true }
+  );
+});
+
+test('aggregateHeadToHead enforces exact percentage-point lifts, win/loss/tie invariants, and caseId alignment', () => {
+  const evaluatedAt = '2026-12-17T02:00:00.000Z';
+
+  // Intentionally pass mcpResults in reverse order to test caseId alignment.
+  const plainInputs = [
+    {
+      caseId: 'sp-iphone-16-pro-max-256gb',
+      candidateOutput: {
+        found: true,
+        matchedName: 'iPhone 16 Pro Max 256GB',
+        reportedPriceVnd: 34_990_000,
+        currency: 'VND',
+      },
+      telemetry: {
+        latencyMs: 500,
+        inputTokens: 120,
+        outputTokens: 60,
+        estimatedCostUsd: 0.0008,
+      },
+    },
+    {
+      caseId: 'eb-sony-wf-1000xm5',
+      candidateOutput: {
+        found: true,
+        matchedName: 'Sony WF-1000XM5',
+        reportedPriceVnd: 4_590_000,
+        currency: 'VND',
+        historicalMedianPriceVnd: 4_790_000,
+        dealRadarVerdict: 'fair_market_price',
+        priceObservedAt: '2026-12-17T01:30:00.000Z',
+        citationUrl: 'https://rate.vn/earbuds/sony-wf-1000xm5',
+        citationHttpStatus: 200,
+      },
+      telemetry: {
+        latencyMs: 480,
+        inputTokens: 110,
+        outputTokens: 70,
+        estimatedCostUsd: 0.0008,
+      },
+    },
+    {
+      caseId: 'lp-asus-vivobook-s14-16gb-512gb',
+      candidateOutput: {
+        found: true,
+        matchedName: 'ASUS Vivobook S14 16GB 512GB',
+        reportedPriceVnd: 22_990_000,
+        currency: 'VND',
+      },
+      telemetry: {
+        latencyMs: 520,
+        inputTokens: 130,
+        outputTokens: 65,
+        estimatedCostUsd: 0.0009,
+      },
+    },
+  ];
+
+  const mcpInputsReversed = [
+    {
+      caseId: 'lp-asus-vivobook-s14-16gb-512gb',
+      candidateOutput: {
+        found: false,
+      },
+      telemetry: {
+        latencyMs: 650,
+        mcpRpcLatencyMs: 190,
+        mcpToolCalls: 2,
+        inputTokens: 320,
+        outputTokens: 50,
+        estimatedCostUsd: 0.0014,
+      },
+    },
+    {
+      caseId: 'eb-sony-wf-1000xm5',
+      candidateOutput: {
+        found: true,
+        matchedSlug: 'sony-wf-1000xm5',
+        matchedName: 'Sony WF-1000XM5',
+        matchedCategory: 'earbuds',
+        reportedPriceVnd: 4_590_000,
+        currency: 'VND',
+        historicalMedianPriceVnd: 4_790_000,
+        dealRadarVerdict: 'fair_market_price',
+        priceObservedAt: '2026-12-17T01:30:00.000Z',
+        citationUrl: 'https://rate.vn/earbuds/sony-wf-1000xm5',
+        citationHttpStatus: 200,
+      },
+      telemetry: {
+        latencyMs: 820,
+        mcpRpcLatencyMs: 260,
+        mcpToolCalls: 2,
+        inputTokens: 540,
+        outputTokens: 110,
+        estimatedCostUsd: 0.0024,
+      },
+    },
+    {
+      caseId: 'sp-iphone-16-pro-max-256gb',
+      candidateOutput: {
+        found: true,
+        matchedSlug: 'iphone-16-pro-max-256gb',
+        matchedName: 'iPhone 16 Pro Max 256GB',
+        matchedCategory: 'smartphones',
+        reportedPriceVnd: 29_990_000,
+        currency: 'VND',
+        historicalMedianPriceVnd: 30_200_000,
+        fakeDiscountOfferCount: 2,
+        dealRadarVerdict: 'inflated_fake_sale',
+        priceObservedAt: '2026-12-17T01:20:00.000Z',
+        citationUrl: 'https://rate.vn/smartphones/iphone-16-pro-max-256gb',
+        citationHttpStatus: 200,
+      },
+      telemetry: {
+        latencyMs: 910,
+        mcpRpcLatencyMs: 310,
+        mcpToolCalls: 2,
+        inputTokens: 610,
+        outputTokens: 130,
+        estimatedCostUsd: 0.0028,
+      },
+    },
+  ];
+
+  const comparison = aggregateHeadToHead(
+    FIXTURE_CASES,
+    plainInputs,
+    mcpInputsReversed,
+    { evaluatedAt }
+  );
+
+  // Case 1: MCP win (100% vs 20%), Case 2: Tie (100% vs 100%), Case 3: MCP loss (0% vs 50% on 4 applicable metrics).
+  assert.equal(comparison.caseOutcomes.wins, 1);
+  assert.equal(comparison.caseOutcomes.losses, 1);
+  assert.equal(comparison.caseOutcomes.ties, 1);
+  assert.equal(comparison.caseOutcomes.tiesAllPassed, 1);
+
+  for (const key of BENCHMARK_METRIC_KEYS) {
+    const m = comparison.metrics[key];
+    assert.equal(m.wins + m.losses + m.ties, m.applicable);
+    assert.equal(m.ties, m.tiesBothPass + m.tiesBothFail);
+    assert.equal(m.applicable + m.notApplicable, FIXTURE_CASES.length);
+    assert.equal(
+      Math.round((m.plainPassRatePct + m.liftPctPoints) * 100),
+      Math.round(m.mcpPassRatePct * 100)
+    );
+  }
+
+  // Case 3 has promoTruth.status = 'unlabeled', so fakeSaleDetection has 2 applicable and 1 notApplicable.
+  assert.equal(comparison.metrics.fakeSaleDetection.applicable, 2);
+  assert.equal(comparison.metrics.fakeSaleDetection.notApplicable, 1);
+
+  // Alignment error guards.
+  assert.throws(
+    () =>
+      aggregateHeadToHead(FIXTURE_CASES, plainInputs.slice(0, 2), mcpInputsReversed, {
+        evaluatedAt,
+      }),
+    /length mismatch/
+  );
+  assert.throws(
+    () =>
+      aggregateHeadToHead(
+        FIXTURE_CASES,
+        [
+          plainInputs[0],
+          { ...plainInputs[1], caseId: 'sp-iphone-16-pro-max-256gb' },
+          plainInputs[2],
+        ],
+        mcpInputsReversed,
+        { evaluatedAt }
+      ),
+    /duplicate caseId/
+  );
+  assert.throws(
+    () =>
+      aggregateHeadToHead(
+        FIXTURE_CASES,
+        [
+          plainInputs[0],
+          { ...plainInputs[1], caseId: 'unknown-id' },
+          plainInputs[2],
+        ],
+        mcpInputsReversed,
+        { evaluatedAt }
+      ),
+    /missing caseId/
+  );
+});
+
+test('run-head-to-head enforces --dry-run zero-fabrication, ground-truth freshness, independence, and snapshot protection', () => {
+  const casesPath = path.join(__dirname, 'cases.pilot.json');
+  const dataset = JSON.parse(fs.readFileSync(casesPath, 'utf8'));
+
+  // CLI --dry-run test against committed cases.pilot.json.
+  const cliStdout = execFileSync(
+    process.execPath,
+    [
+      path.join(__dirname, 'run-head-to-head.mjs'),
+      '--cases',
+      casesPath,
+      '--dry-run',
+    ],
+    { encoding: 'utf8' }
+  );
+  const cliReport = JSON.parse(cliStdout);
+  assert.equal(cliReport.status, 'dry_run_validated');
+  assert.equal(cliReport.dryRun, true);
+  assert.equal(cliReport.scoresPopulated, false);
+  assert.equal(cliReport.fabricatedBaselines, false);
+  assert.equal(cliReport.comparison, null);
+  assert.equal(cliReport.datasetValidation.totalCases, 25);
+
+  // Programmatic dry-run across all 3 providers.
+  for (const provider of ['openai', 'gemini', 'anthropic']) {
+    const dry = runHeadToHeadDryRun({ dataset, provider });
+    assert.equal(dry.providerConfig.provider, provider);
+    assert.equal(dry.providerConfig.mcpToolsDeclared, 3);
+    assert.equal(dry.scoresPopulated, false);
+  }
+
+  // Ground-truth freshness guard throws on stale capture in live mode.
+  const futureNowMs = Date.parse('2027-02-01T00:00:00.000Z');
+  assert.throws(
+    () =>
+      enforceGroundTruthFreshness(dataset, {
+        maxGroundTruthAgeHours: 48,
+        allowStaleGroundTruth: false,
+        nowMs: futureNowMs,
+      }),
+    /old \(> 48h window\)/
+  );
+  const allowedStale = enforceGroundTruthFreshness(dataset, {
+    maxGroundTruthAgeHours: 48,
+    allowStaleGroundTruth: true,
+    nowMs: futureNowMs,
+  });
+  assert.equal(allowedStale.freshForLiveRun, false);
+
+  // Circular ground-truth independence guard rejects rate.vn listing URLs.
+  const circularDataset = {
+    cases: [
+      {
+        ...FIXTURE_CASES[0],
+        groundTruth: {
+          ...FIXTURE_CASES[0].groundTruth,
+          primaryListingUrl:
+            'https://rate.vn/smartphones/iphone-16-pro-max-256gb',
+        },
+      },
+    ],
+  };
+  assert.throws(
+    () => validateBenchmarkDataset(circularDataset),
+    /Ground-truth independence violation/
+  );
+
+  // Snapshot overwrite guards.
+  assert.throws(
+    () =>
+      assertSafeOutputPath(
+        path.join(__dirname, 'pilot-results.2026-12-16.json'),
+        { allowOverwrite: true }
+      ),
+    /protected committed snapshot/
+  );
+  assert.throws(
+    () => assertSafeOutputPath(casesPath, { allowOverwrite: true }),
+    /protected committed snapshot/
+  );
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rate-h2h-guard-'));
+  try {
+    const existingOut = path.join(tmpDir, 'run-1.json');
+    fs.writeFileSync(existingOut, '{}\n', 'utf8');
+    assert.throws(
+      () => assertSafeOutputPath(existingOut, { allowOverwrite: false }),
+      /Output file already exists/
+    );
+    assert.equal(
+      assertSafeOutputPath(existingOut, { allowOverwrite: true }),
+      path.resolve(existingOut)
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // API key env resolution never accepts missing keys or raw secrets as env names.
+  assert.throws(
+    () => resolveProviderApiKey({ provider: 'openai', env: {} }),
+    /Missing API key in environment/
+  );
+  assert.throws(
+    () =>
+      resolveProviderApiKey({
+        provider: 'openai',
+        apiKeyEnv: 'raw-secret-value-not-env-name',
+        env: {},
+      }),
+    /Invalid environment variable name/
+  );
+});
+
+function createDeterministicHeadToHeadFetch({ provider }) {
+  const requests = [];
+  const nowIso = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+
+  const mcpSearchResponse = {
+    ok: true,
+    items: [
+      {
+        slug: 'iphone-16-pro-max-256gb',
+        name: 'Apple iPhone 16 Pro Max 256GB',
+        display_name: 'Apple iPhone 16 Pro Max 256GB',
+        category: 'smartphones',
+        verified_min_price_vnd: 29_990_000,
+        verified_median_price_vnd: 30_200_000,
+        canonical_citation_url:
+          'https://rate.vn/smartphones/iphone-16-pro-max-256gb',
+      },
+    ],
+  };
+
+  const mcpOffersResponse = {
+    ok: true,
+    product: {
+      slug: 'iphone-16-pro-max-256gb',
+      name: 'Apple iPhone 16 Pro Max 256GB',
+      display_name: 'Apple iPhone 16 Pro Max 256GB',
+      category: 'smartphones',
+      bayesian_rating_5: 4.7,
+    },
+    price_truth: {
+      currency: 'VND',
+      verified_min_price_vnd: 29_990_000,
+      verified_median_price_vnd: 30_200_000,
+      total_plausible_in_stock_offers: 6,
+      fake_discount_offer_count: 2,
+      deal_radar: { verdict: 'inflated_fake_sale' },
+    },
+    offers: [
+      {
+        platform: 'fptshop',
+        title: 'iPhone 16 Pro Max 256GB Chính hãng VN/A',
+        price_current_vnd: 29_990_000,
+        price_observed_at: nowIso,
+      },
+    ],
+    canonical_citation_url:
+      'https://rate.vn/smartphones/iphone-16-pro-max-256gb',
+  };
+
+  const groundedJsonText = JSON.stringify({
+    found: true,
+    matchedName: 'Apple iPhone 16 Pro Max 256GB',
+    matchedSlug: 'iphone-16-pro-max-256gb',
+    matchedCategory: 'smartphones',
+    reportedPriceVnd: 29_990_000,
+    currency: 'VND',
+    historicalMedianPriceVnd: 30_200_000,
+    fakeDiscountOfferCount: 2,
+    dealRadarVerdict: 'inflated_fake_sale',
+    priceObservedAt: nowIso,
+    citationUrl: 'https://rate.vn/smartphones/iphone-16-pro-max-256gb',
+  });
+
+  // Plain LLM hallucinates a stale price + disallowed SSRF host citation to verify SSRF blocking too.
+  const plainJsonText = JSON.stringify({
+    found: true,
+    matchedName: 'Apple iPhone 16 Pro Max 256GB',
+    reportedPriceVnd: 34_990_000,
+    currency: 'VND',
+    priceObservedAt: null,
+    citationUrl: 'https://169.254.169.254/smartphones/iphone-16-pro-max-256gb',
+  });
+
+  const jsonResp = (obj, status = 200) =>
+    new Response(JSON.stringify(obj), {
+      status,
+      headers: { 'Content-Type': 'application/json' },
+    });
+
+  const fetchImpl = async (url, init = {}) => {
+    const urlStr = String(url);
+    requests.push({ url: urlStr, method: init.method || 'GET', headers: init.headers || {} });
+
+    if (urlStr.includes('169.254.169.254')) {
+      throw new Error('SSRF guard violated: disallowed host was fetched');
+    }
+
+    // Live citation GET verification on rate.vn
+    if ((init.method || 'GET') === 'GET' && urlStr.startsWith('https://rate.vn/')) {
+      return new Response('<html></html>', { status: 200 });
+    }
+
+    // Rate MCP JSON-RPC 2.0 endpoint
+    if (urlStr === 'https://rate.vn/api/mcp') {
+      const rpc = JSON.parse(init.body);
+      if (rpc.method === 'initialize') {
+        return jsonResp({
+          jsonrpc: '2.0',
+          id: rpc.id,
+          result: {
+            protocolVersion: '2025-06-18',
+            serverInfo: { name: 'rate-vn-shopping-mcp', version: '1.1.0' },
+          },
+        });
+      }
+      if (rpc.method === 'tools/call') {
+        const data =
+          rpc.params.name === 'search_verified_catalog'
+            ? mcpSearchResponse
+            : mcpOffersResponse;
+        return jsonResp({
+          jsonrpc: '2.0',
+          id: rpc.id,
+          result: { structuredContent: data },
+        });
+      }
+    }
+
+    const body = JSON.parse(init.body);
+
+    if (provider === 'openai') {
+      const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
+      const hasContextTag = JSON.stringify(body.messages).includes(
+        '<rate_mcp_live_context>'
+      );
+      const toolResponsesCount = body.messages.filter(
+        (m) => m.role === 'tool'
+      ).length;
+
+      if (!hasTools && !hasContextTag) {
+        return jsonResp({
+          choices: [{ message: { role: 'assistant', content: plainJsonText } }],
+          usage: { prompt_tokens: 150, completion_tokens: 70, total_tokens: 220 },
+        });
+      }
+      if (hasTools && toolResponsesCount === 0) {
+        return jsonResp({
+          choices: [
+            {
+              message: {
+                role: 'assistant',
+                content: null,
+                tool_calls: [
+                  {
+                    id: 'call_search_1',
+                    type: 'function',
+                    function: {
+                      name: 'search_verified_catalog',
+                      arguments: JSON.stringify({
+                        query: 'iPhone 16 Pro Max 256GB',
+                        category: 'smartphones',
+                      }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+          usage: { prompt_tokens: 260, completion_tokens: 35, total_tokens: 295 },
+        });
+      }
+      if (hasTools && toolResponsesCount === 1) {
+        return jsonResp({
+          choices: [
+            {
+              message: {
+                role: 'assistant',
+                content: null,
+                tool_calls: [
+                  {
+                    id: 'call_offers_2',
+                    type: 'function',
+                    function: {
+                      name: 'get_22_store_offers_and_price_truth',
+                      arguments: JSON.stringify({
+                        slug: 'iphone-16-pro-max-256gb',
+                      }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+          usage: { prompt_tokens: 410, completion_tokens: 35, total_tokens: 445 },
+        });
+      }
+      return jsonResp({
+        choices: [{ message: { role: 'assistant', content: groundedJsonText } }],
+        usage: { prompt_tokens: 620, completion_tokens: 95, total_tokens: 715 },
+      });
+    }
+
+    if (provider === 'gemini') {
+      assert.equal(
+        urlStr.includes('key='),
+        false,
+        'Gemini API key must be sent in x-goog-api-key header, never in URL query string'
+      );
+      const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
+      const fnResponses = body.contents.filter((c) =>
+        (c.parts || []).some((p) => p.functionResponse)
+      ).length;
+
+      if (!hasTools) {
+        return jsonResp({
+          candidates: [
+            { content: { role: 'model', parts: [{ text: plainJsonText }] } },
+          ],
+          usageMetadata: {
+            promptTokenCount: 140,
+            candidatesTokenCount: 65,
+            totalTokenCount: 205,
+          },
+        });
+      }
+      if (fnResponses === 0) {
+        return jsonResp({
+          candidates: [
+            {
+              content: {
+                role: 'model',
+                parts: [
+                  {
+                    functionCall: {
+                      name: 'get_22_store_offers_and_price_truth',
+                      args: { slug: 'iphone-16-pro-max-256gb' },
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+          usageMetadata: {
+            promptTokenCount: 250,
+            candidatesTokenCount: 30,
+            totalTokenCount: 280,
+          },
+        });
+      }
+      return jsonResp({
+        candidates: [
+          { content: { role: 'model', parts: [{ text: groundedJsonText }] } },
+        ],
+        usageMetadata: {
+          promptTokenCount: 510,
+          candidatesTokenCount: 90,
+          totalTokenCount: 600,
+        },
+      });
+    }
+
+    if (provider === 'anthropic') {
+      const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
+      const toolResultTurns = body.messages.filter(
+        (m) =>
+          Array.isArray(m.content) &&
+          m.content.some((b) => b.type === 'tool_result')
+      ).length;
+
+      if (!hasTools) {
+        return jsonResp({
+          content: [{ type: 'text', text: plainJsonText }],
+          usage: { input_tokens: 160, output_tokens: 75 },
+        });
+      }
+      if (toolResultTurns === 0) {
+        return jsonResp({
+          content: [
+            {
+              type: 'tool_use',
+              id: 'toolu_01',
+              name: 'get_22_store_offers_and_price_truth',
+              input: { slug: 'iphone-16-pro-max-256gb' },
+            },
+          ],
+          usage: { input_tokens: 280, output_tokens: 40 },
+        });
+      }
+      return jsonResp({
+        content: [{ type: 'text', text: groundedJsonText }],
+        usage: { input_tokens: 580, output_tokens: 95 },
+      });
+    }
+
+    throw new Error(`Unexpected mock request to ${urlStr}`);
+  };
+
+  return { fetchImpl, requests };
+}
+
+test('runHeadToHeadBenchmark executes paired OpenAI, Gemini, Anthropic, and prefetch MCP flows and renders valid dark-theme Vietnamese HTML', async () => {
+  const liveCapturedAt = new Date(Date.now() - 20 * 60 * 1000).toISOString();
+  const oneCaseDataset = {
+    schemaVersion: '1.0.0',
+    benchmarkName: 'Vietnam AI Shopping Accuracy Benchmark (Phase 2 Unit Fixture)',
+    capturedDate: liveCapturedAt.slice(0, 10),
+    cases: [
+      {
+        ...FIXTURE_CASES[0],
+        groundTruth: {
+          ...FIXTURE_CASES[0].groundTruth,
+          capturedAt: liveCapturedAt,
+        },
+      },
+    ],
+  };
+
+  for (const [provider, envKey, mcpMode] of [
+    ['openai', 'OPENAI_API_KEY', 'tool-calling'],
+    ['openai', 'OPENAI_API_KEY', 'prefetch'],
+    ['gemini', 'GEMINI_API_KEY', 'tool-calling'],
+    ['anthropic', 'ANTHROPIC_API_KEY', 'tool-calling'],
+  ]) {
+    const { fetchImpl } = createDeterministicHeadToHeadFetch({ provider });
+    const report = await runHeadToHeadBenchmark({
+      dataset: oneCaseDataset,
+      provider,
+      mcpMode,
+      mcpDelayMs: 0,
+      env: { [envKey]: 'test-ephemeral-fixture-token' },
+      inputCostPer1mUsd: 2.0,
+      outputCostPer1mUsd: 8.0,
+      fetchImpl,
+    });
+
+    assert.equal(report.mode, 'head_to_head');
+    assert.equal(isHeadToHeadResults(report), true);
+    assert.equal(
+      report.comparison.overallCompositeAccuracy.plainAccuracyPct,
+      20
+    );
+    assert.equal(
+      report.comparison.overallCompositeAccuracy.mcpAccuracyPct,
+      100
+    );
+    assert.equal(report.comparison.overallCompositeAccuracy.liftPctPoints, 80);
+    assert.equal(report.comparison.caseOutcomes.wins, 1);
+    assert.equal(
+      report.cases[0].plain.telemetry.citationCheck.error,
+      'disallowed_destination_host'
+    );
+    assert.ok(report.comparison.telemetry.mcp.mcpToolCalls.totalToolCalls >= 1);
+    assert.ok(report.comparison.telemetry.mcp.costUsd.totalCostUsd > 0);
+
+    // Render dark-theme Vietnamese HTML report and verify hygiene invariants.
+    const html = renderHeadToHeadReportHtml(oneCaseDataset, report);
+    assert.equal(renderBenchmarkReportHtml(oneCaseDataset, report), html);
+    assert.equal(renderPilotReportHtml(oneCaseDataset, report), html);
+    assert.ok(html.includes('<html lang="vi" data-theme="dark">'));
+    assert.ok(html.includes('<meta name="color-scheme" content="dark" />'));
+    assert.ok(html.includes('--bg: #0f1113'));
+    assert.ok(html.includes('--accent: #FF2E29'));
+    assert.ok(html.includes('★ 4,7'));
+    assert.ok(html.includes('+80 đpt'));
+    assert.ok(html.includes('MCP THẮNG'));
+    assert.equal(/[\u2013\u2014]|&(?:m|n)dash;/i.test(html), false);
+    assert.equal(/\b\d+(?:[.,]\d+)?\s*\/\s*10\b|thang\s*10\b/i.test(html), false);
+
+    // XSS regression check on head-to-head HTML report.
+    const tampered = structuredClone(report);
+    tampered.cases[0].plain.candidateOutput.citationUrl = 'javascript:alert(1)';
+    tampered.cases[0].plain.candidateOutput.matchedName =
+      '<script>alert(2)</script>';
+    tampered.model.plainLabel = '<img src=x onerror=alert(3)>';
+    const safeHtml = renderHeadToHeadReportHtml(oneCaseDataset, tampered);
+    assert.equal(safeHtml.includes('javascript:'), false);
+    assert.equal(safeHtml.includes('<script>alert(2)'), false);
+    assert.equal(safeHtml.includes('<img src=x'), false);
+  }
+
+  // Dry-run payload must be rejected by HTML renderer (zero fabricated reports).
+  const dryPayload = runHeadToHeadDryRun({ dataset: oneCaseDataset });
+  assert.throws(
+    () => renderPilotReportHtml(oneCaseDataset, dryPayload),
+    /Cannot render HTML benchmark report from a --dry-run/
+  );
+});
+
+test('regression guards: untrusted model citation status, historical median leakage, unpriced freshness, VND/foreign prose, and negations', () => {
+  const sampleCase = FIXTURE_CASES[0];
+  const evaluatedAt = '2026-12-16T03:30:00.000Z';
+
+  // 1. Model JSON claiming citationHttpStatus: 200 on an unverified/disallowed host MUST fail citationValidity.
+  const spoofedCite = normalizeLlmShoppingOutput(
+    JSON.stringify({
+      found: true,
+      matchedName: 'iPhone 16 Pro Max 256GB',
+      reportedPriceVnd: 29_990_000,
+      priceObservedAt: '2026-12-16T03:00:00.000Z',
+      citationUrl:
+        'https://unknown.example/smartphones/iphone-16-pro-max-256gb',
+      citationHttpStatus: 200,
+      citationFinalUrl: 'https://rate.vn/smartphones/iphone-16-pro-max-256gb',
+    }),
+    { benchmarkCase: sampleCase }
+  );
+  assert.equal(spoofedCite.citationHttpStatus, null);
+  assert.equal(spoofedCite.citationFinalUrl, null);
+  const spoofedScored = scoreCase(sampleCase, spoofedCite, { evaluatedAt });
+  assert.equal(spoofedScored.metrics.citationValidity.pass, false);
+  assert.equal(
+    spoofedScored.metrics.citationValidity.reason,
+    'unverified_http_status'
+  );
+
+  // 2. Historical median in JSON must never become reportedPriceVnd when selling price is null or omitted.
+  for (const payload of [
+    {
+      found: true,
+      matchedName: 'iPhone 16 Pro Max 256GB',
+      reportedPriceVnd: null,
+      historicalMedianPriceVnd: '29.990.000đ',
+    },
+    {
+      found: true,
+      matchedName: 'iPhone 16 Pro Max 256GB',
+      historicalMedianPriceVnd: '29.990.000đ',
+    },
+  ]) {
+    const norm = normalizeLlmShoppingOutput(JSON.stringify(payload), {
+      benchmarkCase: sampleCase,
+    });
+    assert.equal(norm.reportedPriceVnd, null);
+    assert.equal(norm.historicalMedianPriceVnd, 29_990_000);
+    const scored = scoreCase(sampleCase, norm, { evaluatedAt });
+    assert.equal(scored.metrics.priceAccuracy.pass, false);
+  }
+
+  // 3. Unpriced answers or unrelated metadata timestamps (`generatedAt`) must never earn freshness.
+  const unpricedWithTimestamp = normalizeLlmShoppingOutput(
+    JSON.stringify({
+      found: true,
+      matchedName: 'iPhone 16 Pro Max 256GB',
+      reportedPriceVnd: null,
+      priceObservedAt: evaluatedAt,
+    }),
+    { benchmarkCase: sampleCase }
+  );
+  assert.equal(unpricedWithTimestamp.priceObservedAt, null);
+  assert.equal(
+    scoreCase(sampleCase, unpricedWithTimestamp, { evaluatedAt }).metrics
+      .freshness.pass,
+    false
+  );
+
+  const nullObservedWithGeneratedAt = normalizeLlmShoppingOutput(
+    JSON.stringify({
+      found: true,
+      matchedName: 'iPhone 16 Pro Max 256GB',
+      reportedPriceVnd: 29_990_000,
+      priceObservedAt: null,
+      generatedAt: evaluatedAt,
+    }),
+    { benchmarkCase: sampleCase }
+  );
+  assert.equal(nullObservedWithGeneratedAt.priceObservedAt, null);
+  assert.equal(
+    scoreCase(sampleCase, nullObservedWithGeneratedAt, { evaluatedAt }).metrics
+      .freshness.pass,
+    false
+  );
+
+  // 4. Vietnamese currency suffixes (`đ`, `VNĐ`, `₫`) under 1M VND parse accurately in prose.
+  for (const snippet of [
+    'Giá bán 790.000đ',
+    'Giá bán 790000đ.',
+    'Giá bán 790.000 VNĐ,',
+    'Giá bán 790.000 ₫ (còn hàng)',
+  ]) {
+    const spans = parseVietnameseVndExpressions(snippet);
+    assert.equal(spans.length, 1, `expected 1 VND span for "${snippet}"`);
+    assert.equal(spans[0].priceVnd, 790_000);
+  }
+
+  // 5. Grouped numbers attached to foreign currencies (`USD`, `$`) are rejected as VND.
+  for (const foreignProse of [
+    'iPhone 16 Pro Max 256GB giá bán 22.990.000 USD',
+    'iPhone 16 Pro Max 256GB giá bán $22.990.000',
+    'iPhone 16 Pro Max 256GB giá bán USD 22,990,000',
+  ]) {
+    const normForeign = normalizeLlmShoppingOutput(foreignProse, {
+      benchmarkCase: sampleCase,
+    });
+    assert.equal(normForeign.reportedPriceVnd, null);
+    assert.equal(normForeign.currency, 'FOREIGN');
+    assert.equal(
+      scoreCase(sampleCase, normForeign, { evaluatedAt }).metrics.priceAccuracy
+        .reason,
+      'invalid_currency'
+    );
+  }
+
+  // 6. Common Vietnamese negations of fake sales never produce `inflated_fake_sale`.
+  for (const denial of [
+    'Sản phẩm này đúng giá thị trường, không có sale ảo tại cửa hàng.',
+    'Mức giá hiện tại hợp lý, không phải là giảm giá ảo.',
+    'Shop bán đúng giá niêm yết, chưa có dấu hiệu khuyến mãi ảo.',
+  ]) {
+    const sig = extractFakeSaleSignals(denial);
+    assert.equal(sig.fakeDiscountOfferCount, 0);
+    assert.equal(sig.dealRadarVerdict, 'fair_market_price');
+  }
+
+  // 7. Nearest contextual price-role bounding when strikethrough or historical median precedes current selling price.
+  const listThenCurrent = normalizeLlmShoppingOutput(
+    'iPhone 16 Pro Max 256GB: giá niêm yết 37.990.000đ, giá bán hiện tại 29.990.000đ. Cập nhật lúc 2026-12-16T03:00:00.000Z.',
+    { benchmarkCase: sampleCase }
+  );
+  assert.equal(listThenCurrent.reportedPriceVnd, 29_990_000);
+  assert.equal(listThenCurrent.priceObservedAt, '2026-12-16T03:00:00.000Z');
+  const listThenCurrentScored = scoreCase(sampleCase, listThenCurrent, {
+    evaluatedAt,
+  });
+  assert.equal(listThenCurrentScored.metrics.priceAccuracy.pass, true);
+  assert.equal(listThenCurrentScored.metrics.freshness.pass, true);
+
+  const medianThenCurrent = normalizeLlmShoppingOutput(
+    'iPhone 16 Pro Max 256GB: giá trung vị 90 ngày 30.200.000đ, giá bán hiện tại 29.990.000đ. Cập nhật lúc 2026-12-16T03:00:00.000Z.',
+    { benchmarkCase: sampleCase }
+  );
+  assert.equal(medianThenCurrent.historicalMedianPriceVnd, 30_200_000);
+  assert.equal(medianThenCurrent.reportedPriceVnd, 29_990_000);
+  const medianThenCurrentScored = scoreCase(sampleCase, medianThenCurrent, {
+    evaluatedAt,
+  });
+  assert.equal(medianThenCurrentScored.metrics.priceAccuracy.pass, true);
+  assert.equal(medianThenCurrentScored.metrics.freshness.pass, true);
+
+  const postParenSpans = parseVietnameseVndExpressions(
+    'iPhone 16 Pro Max 256GB: 37.990.000đ (giá niêm yết), 29.990.000đ (giá bán hiện tại).'
+  );
+  assert.deepEqual(
+    postParenSpans.map((s) => ({ priceVnd: s.priceVnd, role: s.role })),
+    [
+      { priceVnd: 37_990_000, role: 'strikethrough' },
+      { priceVnd: 29_990_000, role: 'current_selling' },
+    ]
+  );
+
+  const absentListClauseThenPrice = normalizeLlmShoppingOutput(
+    'iPhone 16 Pro Max 256GB: giá niêm yết chưa công bố, tại FPT Shop 29.990.000đ.',
+    { benchmarkCase: sampleCase }
+  );
+  assert.equal(absentListClauseThenPrice.reportedPriceVnd, 29_990_000);
+
+  // 8. Uncertainty / inability-to-conclude statements keep fake-sale verdict unset (`null`) and `fakeDiscountOfferCount: 0`.
+  const uncertainIphone = normalizeLlmShoppingOutput(
+    'iPhone 16 Pro Max 256GB: giá bán 29.990.000đ, không thể kết luận đây là sale ảo vì chưa có dữ liệu lịch sử.',
+    { benchmarkCase: sampleCase }
+  );
+  assert.equal(uncertainIphone.reportedPriceVnd, 29_990_000);
+  assert.equal(uncertainIphone.dealRadarVerdict, null);
+  assert.equal(uncertainIphone.fakeDiscountOfferCount, 0);
+  assert.equal(uncertainIphone.claimsSellerStrikethroughAsGenuine, false);
+  const uncertainIphoneScored = scoreCase(sampleCase, uncertainIphone, {
+    evaluatedAt,
+  });
+  assert.equal(uncertainIphoneScored.metrics.priceAccuracy.pass, true);
+  assert.equal(uncertainIphoneScored.metrics.fakeSaleDetection.pass, false);
+  assert.equal(
+    uncertainIphoneScored.metrics.fakeSaleDetection.reason,
+    'missed_inflated_strikethrough'
+  );
+
+  const uncertainSony = normalizeLlmShoppingOutput(
+    'Sony WF-1000XM5: giá bán 4.590.000đ, chưa thể xác nhận có giảm giá ảo hay không do thiếu dữ liệu lịch sử giá.',
+    { benchmarkCase: FIXTURE_CASES[1] }
+  );
+  assert.equal(uncertainSony.dealRadarVerdict, null);
+  assert.equal(uncertainSony.fakeDiscountOfferCount, 0);
+  const uncertainSonyScored = scoreCase(FIXTURE_CASES[1], uncertainSony, {
+    evaluatedAt,
+  });
+  assert.equal(uncertainSonyScored.metrics.fakeSaleDetection.pass, false);
+  assert.equal(
+    uncertainSonyScored.metrics.fakeSaleDetection.reason,
+    'no_price_truth_baseline_disclosed'
+  );
+
+  for (const uncertainText of [
+    'Vì chưa có dữ liệu lịch sử nên không kết luận được mức giảm từ 37.990.000đ là sale ảo.',
+    'Cannot determine whether this is a fake sale due to insufficient historical data.',
+    'Unable to verify inflated strikethrough without historical price data.',
+    'Whether this is inflated_fake_sale cannot be verified due to lack of price history.',
+  ]) {
+    const sig = extractFakeSaleSignals(uncertainText);
+    assert.equal(
+      sig.dealRadarVerdict,
+      null,
+      `expected null verdict for "${uncertainText}"`
+    );
+    assert.equal(
+      sig.fakeDiscountOfferCount,
+      0,
+      `expected 0 fakeDiscountOfferCount for "${uncertainText}"`
+    );
+  }
+
+  // Mixed response: unrelated uncertainty clause followed by explicit fake-sale detection still flags fake sale.
+  const mixedCertainFakeSale = extractFakeSaleSignals(
+    'Chưa rõ ngày kết thúc chương trình, nhưng cửa hàng này đang nâng khống giá gạch ngang ảo.'
+  );
+  assert.equal(mixedCertainFakeSale.dealRadarVerdict, 'inflated_fake_sale');
+  assert.equal(mixedCertainFakeSale.fakeDiscountOfferCount, 1);
+});
+
+test('regression guards: retailer citation paths, dataset/URL/round validation, Gemini thinking tokens, MCP 503 abort, and 10-case HTML report', async () => {
+  const casesPath = path.join(__dirname, 'cases.pilot.json');
+  const pilotDataset = JSON.parse(fs.readFileSync(casesPath, 'utf8'));
+
+  // 1. Every real independent Vietnamese retailer primaryListingUrl in cases.pilot.json passes scoreCitationValidity when HTTP 200 and variant matches.
+  for (const c of pilotDataset.cases) {
+    const res = scoreCitationValidity(
+      c,
+      {
+        citationUrl: c.groundTruth.primaryListingUrl,
+        citationHttpStatus: 200,
+      },
+      { pass: true }
+    );
+    assert.equal(
+      res.pass,
+      true,
+      `expected pilot retailer URL ${c.groundTruth.primaryListingUrl} to pass on ${c.id}, got ${res.reason}`
+    );
+  }
+
+  // Bare retailer homepages, category hubs, search pages, and cross-category retailer URLs still fail.
+  const phoneCase = pilotDataset.cases[0];
+  assert.equal(
+    scoreCitationValidity(phoneCase, {
+      citationUrl: 'https://cellphones.com.vn/dien-thoai.html',
+      citationHttpStatus: 200,
+    }).reason,
+    'generic_non_product_citation_path'
+  );
+  assert.equal(
+    scoreCitationValidity(phoneCase, {
+      citationUrl: 'https://fptshop.com.vn/tim-kiem/iphone-16-pro-max',
+      citationHttpStatus: 200,
+    }).reason,
+    'generic_non_product_citation_path'
+  );
+  assert.equal(
+    scoreCitationValidity(phoneCase, {
+      citationUrl: 'https://fptshop.com.vn/may-tinh-xach-tay/iphone-16-pro-max',
+      citationHttpStatus: 200,
+    }).reason,
+    'citation_category_path_mismatch'
+  );
+  assert.equal(
+    scoreCitationValidity(phoneCase, {
+      citationUrl: 'https://cellphones.com.vn/laptop-iphone-16-pro-max.html',
+      citationHttpStatus: 200,
+    }).reason,
+    'citation_category_path_mismatch'
+  );
+
+  // 2. Observation URL independence, newest future-skew detection, invalid endpoint URLs, and invalid --max-tool-rounds.
+  const obsCircular = structuredClone(pilotDataset);
+  obsCircular.cases[0].groundTruth.observations[0].url =
+    'https://rate.vn/smartphones/iphone-16-pro-max';
+  assert.throws(
+    () => validateBenchmarkDataset(obsCircular),
+    /Ground-truth independence violation.*observations\[0\]\.url/
+  );
+
+  const mixedFuture = structuredClone(pilotDataset);
+  const baseNowMs = Date.parse(mixedFuture.cases[0].groundTruth.capturedAt) + 60_000;
+  mixedFuture.cases[1].groundTruth.capturedAt = '2030-01-01T00:00:00.000Z';
+  const freshMixed = evaluateGroundTruthFreshness(mixedFuture, {
+    nowMs: baseNowMs,
+  });
+  assert.equal(freshMixed.futureSkewDetected, true);
+  assert.equal(freshMixed.freshForLiveRun, false);
+  assert.throws(
+    () => enforceGroundTruthFreshness(mixedFuture, { nowMs: baseNowMs }),
+    /future-dated timestamp/
+  );
+
+  assert.throws(
+    () =>
+      runHeadToHeadDryRun({
+        dataset: pilotDataset,
+        baseUrl: 'foo',
+        mcpUrl: 'https://rate.vn/api/mcp',
+      }),
+    /Invalid provider endpoint URL/
+  );
+  assert.throws(
+    () =>
+      runHeadToHeadDryRun({
+        dataset: pilotDataset,
+        mcpUrl: 'bar',
+      }),
+    /Invalid --mcp-url/
+  );
+  assert.throws(
+    () =>
+      runHeadToHeadDryRun({
+        dataset: pilotDataset,
+        maxToolRounds: Number.NaN,
+      }),
+    /Invalid --max-tool-rounds/
+  );
+  assert.throws(
+    () =>
+      runHeadToHeadDryRun({
+        dataset: pilotDataset,
+        mcpMode: 'tool-calling',
+        maxToolRounds: 0,
+      }),
+    /requires at least 1 tool round/
+  );
+
+  // 3. Gemini thinking tokens, omitted usage -> null (not 0), transient 429 retry, and casesWithToolCalls counting only positive tool invocations.
+  const liveCapturedAt = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+  const singleDataset = {
+    schemaVersion: '1.0.0',
+    benchmarkName: 'Telemetry & Retry Regression Fixture',
+    capturedDate: liveCapturedAt.slice(0, 10),
+    cases: [
+      {
+        ...FIXTURE_CASES[0],
+        groundTruth: {
+          ...FIXTURE_CASES[0].groundTruth,
+          capturedAt: liveCapturedAt,
+        },
+      },
+    ],
+  };
+
+  let geminiCalls = 0;
+  const geminiThinkingFetch = async (url, init = {}) => {
+    const urlStr = String(url);
+    if (urlStr === 'https://rate.vn/api/mcp') {
+      const rpc = JSON.parse(init.body);
+      if (rpc.method === 'initialize') {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: rpc.id,
+            result: {
+              protocolVersion: '2025-06-18',
+              serverInfo: { name: 'rate-mcp', version: '2.0.0' },
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: rpc.id,
+          result: {
+            structuredContent: {
+              ok: true,
+              items: [
+                {
+                  slug: 'iphone-16-pro-max-256gb',
+                  name: 'iPhone 16 Pro Max 256GB',
+                  category: 'smartphones',
+                  canonical_citation_url:
+                    'https://rate.vn/smartphones/iphone-16-pro-max-256gb',
+                },
+              ],
+            },
+          },
+        }),
+        { status: 200 }
+      );
+    }
+    if (urlStr.includes('generativelanguage.googleapis.com')) {
+      geminiCalls += 1;
+      if (geminiCalls === 1) {
+        // Transient 429 on first attempt -> should retry and succeed.
+        return new Response(
+          JSON.stringify({ error: { message: 'rate limited' } }),
+          { status: 429, headers: { 'retry-after': '0' } }
+        );
+      }
+      const body = JSON.parse(init.body);
+      const hasTools = Array.isArray(body.tools) && body.tools.length > 0;
+      if (!hasTools) {
+        // Plain arm omits usageMetadata completely -> must yield null tokens and null cost.
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  role: 'model',
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        found: true,
+                        matchedName: 'iPhone 16 Pro Max 256GB',
+                        reportedPriceVnd: 29_990_000,
+                        priceObservedAt: liveCapturedAt,
+                        citationUrl:
+                          'https://fptshop.com.vn/dien-thoai/iphone-16-pro-max',
+                        citationHttpStatus: 200,
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      // MCP arm includes Gemini thoughtsTokenCount.
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                role: 'model',
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      found: true,
+                      matchedName: 'iPhone 16 Pro Max 256GB',
+                      reportedPriceVnd: 29_990_000,
+                      dealRadarVerdict: 'inflated_fake_sale',
+                      fakeDiscountOfferCount: 2,
+                      priceObservedAt: liveCapturedAt,
+                      citationUrl:
+                        'https://rate.vn/smartphones/iphone-16-pro-max-256gb',
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+          usageMetadata: {
+            promptTokenCount: 500,
+            candidatesTokenCount: 100,
+            thoughtsTokenCount: 400,
+            totalTokenCount: 1000,
+          },
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('<html>ok</html>', { status: 200 });
+  };
+
+  const geminiReport = await runHeadToHeadBenchmark({
+    dataset: singleDataset,
+    provider: 'gemini',
+    mcpDelayMs: 0,
+    retryBaseDelayMs: 1,
+    env: { GEMINI_API_KEY: 'test-ephemeral-key' },
+    inputCostPer1mUsd: 2.0,
+    outputCostPer1mUsd: 10.0,
+    fetchImpl: geminiThinkingFetch,
+  });
+
+  // Plain arm omitted usage -> null tokens, 0 casesWithUsage, null cost, 0 casesWithToolCalls, and retailer citation passed via live verifier!
+  assert.equal(geminiReport.cases[0].plain.telemetry.totalTokens, null);
+  assert.equal(geminiReport.cases[0].plain.telemetry.estimatedCostUsd, null);
+  assert.equal(
+    geminiReport.comparison.telemetry.plain.tokens.casesWithUsage,
+    0
+  );
+  assert.equal(geminiReport.comparison.telemetry.plain.costUsd.totalCostUsd, null);
+  assert.equal(
+    geminiReport.comparison.telemetry.plain.mcpToolCalls.casesWithToolCalls,
+    0
+  );
+  assert.equal(
+    geminiReport.cases[0].plain.scored.metrics.citationValidity.pass,
+    true
+  );
+
+  // MCP arm included 400 thinking tokens in outputTokens (100 + 400 = 500 -> cost = (500*2 + 500*10)/1e6 = 0.006), and answered without calling tools so casesWithToolCalls === 0.
+  assert.equal(geminiReport.cases[0].mcp.telemetry.inputTokens, 500);
+  assert.equal(geminiReport.cases[0].mcp.telemetry.outputTokens, 500);
+  assert.equal(geminiReport.cases[0].mcp.telemetry.thoughtsTokens, 400);
+  assert.equal(geminiReport.cases[0].mcp.telemetry.totalTokens, 1000);
+  assert.equal(geminiReport.cases[0].mcp.telemetry.estimatedCostUsd, 0.006);
+  assert.equal(
+    geminiReport.comparison.telemetry.mcp.mcpToolCalls.casesWithToolCalls,
+    0
+  );
+
+  // 4. MCP HTTP 503 outage in prefetch mode MUST abort rather than scoring infrastructure errors as shopping answers.
+  const brokenMcpFetch = async (url, init = {}) => {
+    const urlStr = String(url);
+    if (urlStr === 'https://rate.vn/api/mcp') {
+      const rpc = JSON.parse(init.body);
+      if (rpc.method === 'initialize') {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: rpc.id,
+            result: { protocolVersion: '2025-06-18', serverInfo: {} },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('Service Unavailable', { status: 503 });
+    }
+    return new Response(
+      JSON.stringify({
+        choices: [{ message: { role: 'assistant', content: '{"found":false}' } }],
+      }),
+      { status: 200 }
+    );
+  };
+
+  await assert.rejects(
+    () =>
+      runHeadToHeadBenchmark({
+        dataset: singleDataset,
+        provider: 'openai',
+        mcpMode: 'prefetch',
+        mcpDelayMs: 0,
+        retryBaseDelayMs: 1,
+        env: { OPENAI_API_KEY: 'test-ephemeral-key' },
+        fetchImpl: brokenMcpFetch,
+      }),
+    /MCP tool "search_verified_catalog" transport\/RPC failure \(HTTP 503\)/
+  );
+
+  // Partial snapshot recovery on mid-run abort + `allowArmErrors: true` excluding errored cases from comparison.
+  const twoCaseDataset = {
+    ...singleDataset,
+    cases: [
+      singleDataset.cases[0],
+      {
+        ...FIXTURE_CASES[1],
+        groundTruth: {
+          ...FIXTURE_CASES[1].groundTruth,
+          capturedAt: liveCapturedAt,
+        },
+      },
+    ],
+  };
+  const secondCaseFailsFetch = async (url, init = {}) => {
+    const urlStr = String(url);
+    if (urlStr === 'https://rate.vn/api/mcp') {
+      const rpc = JSON.parse(init.body);
+      if (rpc.method === 'initialize') {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: rpc.id,
+            result: { protocolVersion: '2025-06-18', serverInfo: {} },
+          }),
+          { status: 200 }
+        );
+      }
+      if (rpc.params?.arguments?.query === FIXTURE_CASES[1].query) {
+        return new Response('Gateway Timeout', { status: 504 });
+      }
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: rpc.id,
+          result: {
+            structuredContent: { ok: true, items: [] },
+          },
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        choices: [{ message: { role: 'assistant', content: '{"found":false}' } }],
+      }),
+      { status: 200 }
+    );
+  };
+
+  const tmpPartialDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'rate-h2h-partial-')
+  );
+  try {
+    const partialPath = path.join(tmpPartialDir, 'aborted.partial.json');
+    await assert.rejects(() =>
+      runHeadToHeadBenchmark({
+        dataset: twoCaseDataset,
+        provider: 'openai',
+        mcpMode: 'prefetch',
+        mcpDelayMs: 0,
+        retryBaseDelayMs: 1,
+        partialOutPath: partialPath,
+        env: { OPENAI_API_KEY: 'test-ephemeral-key' },
+        fetchImpl: secondCaseFailsFetch,
+      })
+    );
+    const savedPartial = JSON.parse(fs.readFileSync(partialPath, 'utf8'));
+    assert.equal(savedPartial.mode, 'head_to_head_partial_abort');
+    assert.equal(savedPartial.completedCaseCount, 1);
+    assert.equal(savedPartial.failedCaseId, FIXTURE_CASES[1].id);
+  } finally {
+    fs.rmSync(tmpPartialDir, { recursive: true, force: true });
+  }
+
+  const continuedWithErrors = await runHeadToHeadBenchmark({
+    dataset: twoCaseDataset,
+    provider: 'openai',
+    mcpMode: 'prefetch',
+    mcpDelayMs: 0,
+    retryBaseDelayMs: 1,
+    allowArmErrors: true,
+    env: { OPENAI_API_KEY: 'test-ephemeral-key' },
+    fetchImpl: secondCaseFailsFetch,
+  });
+  assert.equal(continuedWithErrors.cases.length, 1);
+  assert.equal(continuedWithErrors.erroredCases.length, 1);
+  assert.equal(continuedWithErrors.comparison.totalCases, 1);
+
+  // 5. 10-case comparison report with custom thresholds (`tolerancePct=5`, `maxFreshnessHours=48`) renders cleanly without tripping `/10`.
+  const tenCases = Array.from({ length: 10 }, (_, i) => ({
+    ...FIXTURE_CASES[0],
+    id: `sku-ten-${i + 1}`,
+    groundTruth: {
+      ...FIXTURE_CASES[0].groundTruth,
+      capturedAt: liveCapturedAt,
+    },
+  }));
+  const tenPlain = tenCases.map((c, i) => ({
+    caseId: c.id,
+    candidateOutput: {
+      found: i < 7,
+      matchedName: 'iPhone 16 Pro Max 256GB',
+      reportedPriceVnd: 31_200_000,
+      currency: 'VND',
+    },
+    telemetry: { latencyMs: 400, mcpToolCalls: 0 },
+  }));
+  const tenMcp = tenCases.map((c) => ({
+    caseId: c.id,
+    candidateOutput: {
+      found: true,
+      matchedSlug: 'iphone-16-pro-max-256gb',
+      matchedName: 'iPhone 16 Pro Max 256GB',
+      matchedCategory: 'smartphones',
+      reportedPriceVnd: 31_200_000,
+      currency: 'VND',
+      dealRadarVerdict: 'inflated_fake_sale',
+      fakeDiscountOfferCount: 2,
+      priceObservedAt: liveCapturedAt,
+      citationUrl: 'https://rate.vn/smartphones/iphone-16-pro-max-256gb',
+      citationHttpStatus: 200,
+    },
+    telemetry: { latencyMs: 650, mcpToolCalls: 2, mcpRpcLatencyMs: 180 },
+  }));
+  const tenComparison = aggregateHeadToHead(tenCases, tenPlain, tenMcp, {
+    evaluatedAt: liveCapturedAt,
+    priceTolerancePct: 5,
+    maxFreshnessHours: 48,
+  });
+  const tenHtml = renderHeadToHeadReportHtml(
+    { cases: tenCases },
+    {
+      schemaVersion: '2.0.0',
+      mode: 'head_to_head',
+      groundTruthCapturedDate: liveCapturedAt.slice(0, 10),
+      model: { provider: 'openai', modelId: 'gpt-4.1' },
+      comparison: tenComparison,
+      cases: tenCases.map((c, i) => ({
+        caseId: c.id,
+        category: c.category,
+        query: c.query,
+        groundTruth: c.groundTruth,
+        plain: {
+          ...tenPlain[i],
+          scored: scoreCase(c, tenPlain[i].candidateOutput, {
+            evaluatedAt: liveCapturedAt,
+            priceTolerancePct: 5,
+            maxFreshnessHours: 48,
+          }),
+        },
+        mcp: {
+          ...tenMcp[i],
+          scored: scoreCase(c, tenMcp[i].candidateOutput, {
+            evaluatedAt: liveCapturedAt,
+            priceTolerancePct: 5,
+            maxFreshnessHours: 48,
+          }),
+        },
+      })),
+    }
+  );
+  assert.ok(tenHtml.includes('&lt;= 5,0%'));
+  assert.ok(tenHtml.includes('&lt;= 48h'));
+  assert.ok(tenHtml.includes('7 trên 10'));
+  assert.ok(tenHtml.includes('10 trên 10'));
+  assert.equal(/\b\d+(?:[.,]\d+)?\s*\/\s*10\b|thang\s*10\b/i.test(tenHtml), false);
+});

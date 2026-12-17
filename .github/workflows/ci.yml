@@ -175,7 +175,7 @@ jobs:
         run: node --test scripts/ops/merge-when-green.test.mjs scripts/ops/board.test.mjs scripts/ops/promote.test.mjs scripts/ops/verify-live.test.mjs scripts/ops/incident-report.test.mjs scripts/ops/warm-sitemap.test.mjs scripts/ops/sitemap-audit.test.mjs scripts/ops/link-audit.test.mjs scripts/ops/rekey-dry-run.test.mjs scripts/ops/lighthouse-seo-benchmark.test.mjs
 
       - name: Test the AI shopping accuracy benchmark scorer
-        run: node --test scripts/benchmark/ai-shopping-accuracy/scorer.test.mjs
+        run: node --test scripts/benchmark/ai-shopping-accuracy/scorer.test.mjs scripts/benchmark/ai-shopping-accuracy/head-to-head.test.mjs
 
       - name: Test the DB replay and schema helper scripts
         run: node --test scripts/lib/rate-db.test.mjs scripts/lib/test-completion.test.mjs scripts/gen-db-types.test.mjs scripts/check-migration-drift.test.mjs

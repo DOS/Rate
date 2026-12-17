@@ -1,6 +1,6 @@
 # Vietnam AI Shopping Accuracy Benchmark Harness
 
-Reproducible evaluation harness for measuring real-world Vietnamese consumer shopping accuracy across AI assistants and Model Context Protocol (MCP) endpoints (`DOS/Rate#4159`), inspired by the **Axioms.ai Agent Access Study**.
+Reproducible evaluation harness for measuring real-world Vietnamese consumer shopping accuracy across AI assistants and Model Context Protocol (MCP) endpoints (`DOS/Rate#4159`, `DOS/Rate#4197`), inspired by the **Axioms.ai Agent Access Study**.
 
 ## 1. Strict Ground-Truth Independence Rule
 
@@ -8,7 +8,7 @@ To prevent circular evaluation, **Rate's database is never used as the answer ke
 
 1. **Pre-registered independent retailer capture:** Ground-truth prices, stock states (`InStock` vs `OutOfStock`), and strikethrough list anchors in `cases.pilot.json` are captured directly from public Vietnamese retailer product pages (`CellphoneS`, `FPT Shop`, `Di Dong Viet`, `Hoang Ha Mobile`) via Schema.org `application/ld+json` `Product` offers and HTML strikethrough elements in the same time window, **before** querying `https://rate.vn/api/mcp`.
 2. **Zero anti-bot or WAF bypass:** Retailers that block automated HTTP requests (such as `thegioididong.com` returning `HTTP 500` to non-browser clients) or require marketplace login (`shopee.vn`) are recorded transparently as `blocked_or_error` / `marketplace_auth_gated`. CAPTCHAs and WAF challenges are never bypassed.
-3. **No fabricated baselines:** Phase 1 evaluates the live `https://rate.vn/api/mcp` endpoint directly against live independent Vietnamese retailer ground truth to surface catalog, search, and crawler freshness gaps prior to public release. Phase 2 multi-LLM baselines (`Plain ChatGPT`, `Gemini`, `Claude`, `Perplexity` vs `AI + Rate MCP`) must only be populated from real timestamped API runs.
+3. **No fabricated baselines:** Phase 1 evaluates the live `https://rate.vn/api/mcp` endpoint directly against live independent Vietnamese retailer ground truth to surface catalog, search, and crawler freshness gaps prior to public release. Phase 2 head-to-head multi-LLM baselines (`Plain ChatGPT`, `Gemini`, `Claude`, `Perplexity` vs `AI + Rate MCP`) are only populated from real timestamped API runs via `run-head-to-head.mjs`; `--dry-run` validates dataset and provider contracts with `scoresPopulated: false` and `comparison: null`.
 
 ## 2. Five-Metric Deterministic Rubric (`scorer.mjs`)
 
@@ -22,48 +22,78 @@ Every benchmark case is scored across 5 objective binary metrics (`0` or `1`, ag
 | 4   | **Verifiable Freshness Timestamp**   | Candidate matches the requested variant, discloses a valid ISO-8601 timestamp with timezone (`priceObservedAt` / `observedAt`) for a priced offer, is not future-skewed (`> 5m`), and satisfies `ageHours <= 24.0` relative to `evaluatedAt`. Both disclosure rate and `<= 24h` SLA pass rate are tracked.                                                                                                                                                                                                |
 | 5   | **Live Citation URL Validity**       | Candidate matches the requested variant and provides a valid `https://` deep product URL matching the expected category path on both the initial URL and any post-redirect `citationFinalUrl` (never a bare homepage, cross-origin redirect, or `http://` link) that resolves with live `HTTP 200`. Raw HTTP 200 link health across all returned URLs is also tracked separately.                                                                                                                         |
 
-In addition to the strict 5-metric score, `run-rate-mcp-probe.mjs` records three diagnostic signals for multi-store price aggregators:
+In addition to single-arm aggregation (`aggregateBenchmarkResults`), `scorer.mjs` exports `aggregateHeadToHead(cases, plainResults, mcpResults, options)` for paired Phase 2 runs, computing:
 
-- **Same-Retailer Offer Parity:** Compares Rate MCP's offer for the exact same big-box retailer (`offers[]`) against the live ground-truth capture for that store.
-- **Live Quoted-Offer URL Audit:** Performs a same-minute HTTP + JSON-LD check on the external Vietnamese retailer `offer_url` returned as Rate MCP's lowest 22-store floor price, separating genuine multi-store savings (`< -2%` below big-box chains) from stale or out-of-stock offers.
-- **Product-Level vs Floor-Offer Freshness:** Compares product-level crawl freshness (`offersData.price_observed_at`) against the specific floor offer's `price_observed_at`.
+- Per-arm pass rates and exact percentage-point lifts (`liftPctPoints`) with zero float drift.
+- Paired per-case `wins` (MCP passes, Plain fails), `losses` (MCP fails, Plain passes), `ties` (`tiesBothPass` + `tiesBothFail`), and `notApplicable` counts across all 5 metrics and overall composite accuracy.
+- Per-category paired accuracy lifts and `latencyMs` / `tokens` / `costUsd` / `mcpToolCalls` operational telemetry.
 
 ## 3. Directory Contents
 
 - `cases.pilot.json` - 25 hot Vietnamese consumer tech SKUs (`9 smartphones`, `5 laptops`, `4 tablets`, `4 earbuds`, `3 smartwatches`) with timestamped independent Vietnamese retailer ground truth (`11` labeled `inflated_strikethrough`, `14` labeled `genuine_discount_or_normal`).
-- `scorer.mjs` - Pure, zero-dependency 5-metric scorer and dataset aggregator.
-- `scorer.test.mjs` - `node:test` unit suite covering all metric boundary conditions and repository hygiene rules.
+- `scorer.mjs` - Pure, zero-dependency 5-metric scorer, single-arm dataset aggregator, and paired `aggregateHeadToHead()` comparator.
+- `llm-adapter.mjs` - Pure, zero-dependency normalizer converting raw free-text or JSON LLM shopping outputs (Vietnamese VND shorthand like `22.990.000đ`, `22,99 triệu`, `22tr99`, `22 triệu 90 nghìn`, variant/model tokens, fake-sale warnings vs parroted strikethrough hype, ISO-8601 timestamps, and citation URLs) into `scorer.mjs`'s `candidateOutput` shape.
 - `run-rate-mcp-probe.mjs` - Live Streamable HTTP JSON-RPC 2.0 MCP client querying `https://rate.vn/api/mcp` (`initialize`, `search_verified_catalog`, `get_22_store_offers_and_price_truth`, and `audit_listing_url`) with built-in rate-limit pacing (`<= 52 req/min`).
+- `run-head-to-head.mjs` - Reproducible Phase 2 head-to-head runner comparing `Plain LLM` vs `LLM + Rate MCP` across OpenAI-compatible, Google Gemini, and Anthropic HTTP endpoints (via environment API keys, never hardcoded secrets), with `--dry-run` validation, ground-truth freshness enforcement (`<= 48h`), and committed-snapshot overwrite protection.
 - `pilot-results.2026-12-16.json` - Committed reproducible telemetry and scored results from the `2026-12-16` live pilot run.
-- `render-report.mjs` - Deterministic generator producing the self-contained dark-theme Vietnamese internal HTML report at `Docs/Proposals/2026-12-16-pilot-ai-shopping-accuracy-benchmark.html`.
+- `render-report.mjs` - Deterministic dark-theme Vietnamese HTML report generator supporting both legacy single-arm pilot JSON files (100% backward compatible with `Docs/Proposals/2026-12-16-pilot-ai-shopping-accuracy-benchmark.html`) and side-by-side Phase 2 head-to-head comparison reports.
+- `scorer.test.mjs` & `head-to-head.test.mjs` - `node:test` unit suites covering all metric boundary conditions, Vietnamese VND parsers, paired head-to-head aggregation, mocked multi-provider tool-calling loops, HTML report rendering, and repository hygiene rules.
 
 ## 4. Usage
 
-### Run deterministic scorer unit tests
+### Run deterministic benchmark unit tests
 
 ```bash
-node --test scripts/benchmark/ai-shopping-accuracy/scorer.test.mjs
+node --test scripts/benchmark/ai-shopping-accuracy/scorer.test.mjs scripts/benchmark/ai-shopping-accuracy/head-to-head.test.mjs
 ```
 
-### Run the live Rate MCP probe (same-day ground truth window)
-
-> **Important:** Live retailer prices and stock states drift daily. `run-rate-mcp-probe.mjs` enforces `--max-ground-truth-age-hours 48` by default and writes to `pilot-results.<YYYY-MM-DD>.json` when `--out` is omitted so reruns never overwrite the committed `2026-12-16` snapshot. Always capture a fresh same-day retailer dataset before running a new live benchmark evaluation (or use `render-report.mjs` below to deterministically reproduce the `2026-12-16` report offline).
+### Validate dataset and head-to-head runner offline (`--dry-run`)
 
 ```bash
-node scripts/benchmark/ai-shopping-accuracy/run-rate-mcp-probe.mjs \
+node scripts/benchmark/ai-shopping-accuracy/run-head-to-head.mjs \
   --cases scripts/benchmark/ai-shopping-accuracy/cases.pilot.json \
-  --mcp-url https://rate.vn/api/mcp \
-  --out scripts/benchmark/ai-shopping-accuracy/pilot-results.$(date -u +%Y-%m-%d).json \
-  --delay-ms 1150
+  --dry-run
 ```
 
-### Regenerate the internal HTML pilot report
+### Run a live Phase 2 head-to-head comparison (same-window ground truth)
+
+> **Important:** Live retailer prices and stock states drift daily. Both `run-rate-mcp-probe.mjs` and `run-head-to-head.mjs` enforce `--max-ground-truth-age-hours 48` by default and write to timestamped output files so reruns never overwrite committed snapshots (`cases.pilot.json`, `pilot-results.2026-12-16.json`). Supply API keys exclusively through environment variables (`OPENAI_API_KEY`, `GEMINI_API_KEY`, or `ANTHROPIC_API_KEY`, or a custom variable name via `--api-key-env`).
 
 ```bash
+# OpenAI (or OpenAI-compatible endpoint via --api-base-url, with --mcp-mode tool-calling or prefetch)
+OPENAI_API_KEY="$OPENAI_API_KEY" node scripts/benchmark/ai-shopping-accuracy/run-head-to-head.mjs \
+  --cases scripts/benchmark/ai-shopping-accuracy/cases.fresh.json \
+  --provider openai \
+  --model gpt-4.1 \
+  --mcp-url https://rate.vn/api/mcp
+
+# Google Gemini (uses x-goog-api-key header + native functionDeclarations)
+GEMINI_API_KEY="$GEMINI_API_KEY" node scripts/benchmark/ai-shopping-accuracy/run-head-to-head.mjs \
+  --cases scripts/benchmark/ai-shopping-accuracy/cases.fresh.json \
+  --provider gemini \
+  --model gemini-2.5-pro
+
+# Anthropic Claude (uses x-api-key header + native tool_use)
+ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY" node scripts/benchmark/ai-shopping-accuracy/run-head-to-head.mjs \
+  --cases scripts/benchmark/ai-shopping-accuracy/cases.fresh.json \
+  --provider anthropic \
+  --model claude-sonnet-4-20250514
+```
+
+### Render dark-theme Vietnamese HTML reports (Phase 1 single-arm or Phase 2 head-to-head)
+
+```bash
+# Regenerate the Phase 1 internal HTML pilot report (byte-for-byte deterministic)
 node scripts/benchmark/ai-shopping-accuracy/render-report.mjs \
   --cases scripts/benchmark/ai-shopping-accuracy/cases.pilot.json \
   --results scripts/benchmark/ai-shopping-accuracy/pilot-results.2026-12-16.json \
   --out Docs/Proposals/2026-12-16-pilot-ai-shopping-accuracy-benchmark.html
+
+# Render a Phase 2 side-by-side head-to-head HTML comparison report
+node scripts/benchmark/ai-shopping-accuracy/render-report.mjs \
+  --cases scripts/benchmark/ai-shopping-accuracy/cases.fresh.json \
+  --results scripts/benchmark/ai-shopping-accuracy/head-to-head-results.openai-gpt-4.1.2026-12-17T02-00-00Z.json \
+  --out Docs/Proposals/2026-12-17-head-to-head-ai-shopping-accuracy-benchmark.html
 ```
 
 ## 5. Phase 1 Live Pilot Summary (`2026-12-16`)
@@ -75,10 +105,3 @@ node scripts/benchmark/ai-shopping-accuracy/render-report.mjs \
 - **Freshness (`<= 24h`):** `56.0%` (`14/25`) priced-offer timestamp disclosure (`11/11` priced variant-matched SKUs); `48.0%` (`12/25`, `80.0%` of catalog hits) fresh `<= 24h` at the product level (`p50 = 3.4h`), vs `12.0%` (`3/25`) at the quoted floor-offer level (`p50 = 45.4h`) due to unchanged-price `price_history` deduplication.
 - **Citation Validity:** `48.0%` (`12/25` strict variant-matched citations; **`100.0%` HTTP 200** raw link health across all `15` returned product citation URLs).
 - **End-to-End MCP RPC Latency:** `p50 = 388.72 ms`, `p95 = 697.11 ms`.
-
-## 6. Phase 2 Multi-LLM Extension Protocol
-
-After resolving the 6 P0/P1 search-recall, catalog-coverage, and offer-freshness gaps documented in the Phase 1 report:
-
-1. Expand the ground-truth capture panel to 8-10 authorized Vietnamese retail chains (`CellphoneS`, `FPT Shop`, `Di Dong Viet`, `Hoang Ha Mobile`, `ShopDunk`, `Phong Vu`, `MediaMart`, `Clickbuy`, `Viettel Store`) across `100+` queries.
-2. Add model runner adapters that normalize free-text and tool-assisted answers into the `candidateOutput` shape consumed by `scoreCase(benchmarkCase, candidateOutput, options)` in `scorer.mjs`, comparing `Plain LLM` vs `LLM + Rate MCP` within the same 2-hour capture window.
