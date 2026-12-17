@@ -3107,11 +3107,18 @@ export async function executeGetPriceHistorySummary(
       ? Math.min(sanitizedRawLowest, summary.minPrice)
       : sanitizedRawLowest
     : summary.minPrice;
+  const rawLowestEverDate = resolveValidIsoTimestamp(
+    safeGetOwn(priceHistory, 'lowestEverDate')
+  );
   const lowestEverDate =
     acceptedRawLowest &&
-    (summary.minPrice === null || sanitizedRawLowest <= summary.minPrice)
-      ? resolveValidIsoTimestamp(safeGetOwn(priceHistory, 'lowestEverDate'))
-      : summary.minPriceDateIso;
+    (summary.minPrice === null || sanitizedRawLowest < summary.minPrice)
+      ? rawLowestEverDate
+      : acceptedRawLowest &&
+          summary.minPrice !== null &&
+          sanitizedRawLowest === summary.minPrice
+        ? (rawLowestEverDate ?? summary.minPriceDateIso)
+        : summary.minPriceDateIso;
 
   const rawHighestEver = toSafeFiniteNumberOrNull(
     safeGetOwn(priceHistory, 'highestEverPrice')

@@ -12,6 +12,7 @@ import {
 } from '@/lib/rate-api';
 import {
   parseMillimeterScopePin,
+  scopeOffersByMillimeterPin,
   slugHasMillimeterPinConnectivityConflict,
   slugSatisfiesMillimeterPin,
 } from '@/lib/alphanumeric-search';
@@ -4604,13 +4605,18 @@ describe('MCP soft spec-token search recall and variant conflict-guard scoring (
       'Non-connectivity watch query must not invent LTE/GPS recall tokens'
     );
 
-    // 2. Millimeter pin helpers enforce connectivity even when mm size matches
+    // 2. Millimeter pin helpers enforce connectivity symmetry with
+    //    `scopeOffersByMillimeterPin`: explicit `@42mm-lte` rejects GPS,
+    //    explicit `@42mm-gps` rejects LTE/4G/5G, and bare `@42mm` excludes
+    //    strict watch cellular (`lte`/`esim`/`cellular`) while accepting
+    //    standard/GPS variants and leaving non-strict `5g` tokens unaffected.
     const pin42Lte = parseMillimeterScopePin('apple-watch-series-11@42mm-lte')!;
+    const pin42Gps = parseMillimeterScopePin('apple-watch-series-11@42mm-gps')!;
     const pin44Gps = parseMillimeterScopePin(
       'samsung-galaxy-watch-8@44mm-gps'
     )!;
     const pin42Plain = parseMillimeterScopePin('apple-watch-series-11@42mm')!;
-    assert.ok(pin42Lte && pin44Gps && pin42Plain);
+    assert.ok(pin42Lte && pin42Gps && pin44Gps && pin42Plain);
     assert.equal(
       slugHasMillimeterPinConnectivityConflict(
         'apple-watch-series-11-42mm-gps',
@@ -4620,8 +4626,50 @@ describe('MCP soft spec-token search recall and variant conflict-guard scoring (
     );
     assert.equal(
       slugHasMillimeterPinConnectivityConflict(
+        'apple-watch-series-11-42mm-lte',
+        pin42Gps
+      ),
+      true
+    );
+    assert.equal(
+      slugHasMillimeterPinConnectivityConflict(
         'samsung-galaxy-watch-8-44mm-lte',
         pin44Gps
+      ),
+      true
+    );
+    assert.equal(
+      slugHasMillimeterPinConnectivityConflict(
+        'apple-watch-series-11-42mm-lte',
+        pin42Plain
+      ),
+      true
+    );
+    assert.equal(
+      slugHasMillimeterPinConnectivityConflict(
+        'apple-watch-series-11-42mm-cellular',
+        pin42Plain
+      ),
+      true
+    );
+    assert.equal(
+      slugHasMillimeterPinConnectivityConflict(
+        'apple-watch-series-11-42mm-gps',
+        pin42Plain
+      ),
+      false
+    );
+    assert.equal(
+      slugHasMillimeterPinConnectivityConflict(
+        'apple-watch-series-11-42mm-5g',
+        pin42Plain
+      ),
+      false
+    );
+    assert.equal(
+      slugHasMillimeterPinConnectivityConflict(
+        'apple-watch-series-11-42mm-5g',
+        pin42Gps
       ),
       true
     );
@@ -4638,8 +4686,57 @@ describe('MCP soft spec-token search recall and variant conflict-guard scoring (
       true
     );
     assert.equal(
+      slugSatisfiesMillimeterPin('apple-watch-series-11-42mm-lte', pin42Gps),
+      false
+    );
+    assert.equal(
+      slugSatisfiesMillimeterPin('apple-watch-series-11-42mm-gps', pin42Gps),
+      true
+    );
+    assert.equal(
       slugSatisfiesMillimeterPin('apple-watch-series-11-42mm', pin42Plain),
       true
+    );
+    assert.equal(
+      slugSatisfiesMillimeterPin('apple-watch-series-11-42mm-gps', pin42Plain),
+      true
+    );
+    assert.equal(
+      slugSatisfiesMillimeterPin('apple-watch-series-11-42mm-lte', pin42Plain),
+      false
+    );
+    assert.equal(
+      slugSatisfiesMillimeterPin(
+        'apple-watch-series-11-42mm-cellular',
+        pin42Plain
+      ),
+      false
+    );
+    assert.equal(
+      scopeOffersByMillimeterPin({
+        product: {
+          brand: 'Apple',
+          name: 'Apple Watch Series 11 42mm LTE',
+          slug: 'apple-watch-series-11-42mm-lte',
+        },
+        offers: [{ title: 'Apple Watch Series 11 42mm LTE' }],
+        pin: pin42Plain,
+      }).matches,
+      false,
+      'scopeOffersByMillimeterPin must agree with slug helpers on bare @42mm vs -42mm-lte'
+    );
+    assert.equal(
+      scopeOffersByMillimeterPin({
+        product: {
+          brand: 'Apple',
+          name: 'Apple Watch Series 11 42mm GPS',
+          slug: 'apple-watch-series-11-42mm-gps',
+        },
+        offers: [{ title: 'Apple Watch Series 11 42mm GPS' }],
+        pin: pin42Plain,
+      }).matches,
+      true,
+      'scopeOffersByMillimeterPin must agree with slug helpers on bare @42mm vs -42mm-gps'
     );
 
     // 3. Spec pin parsing & conflict checks for esim / cellular / bluetooth / gps

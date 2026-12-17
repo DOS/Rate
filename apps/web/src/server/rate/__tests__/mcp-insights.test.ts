@@ -3037,6 +3037,87 @@ async function testIssue4226HardeningFixes(): Promise<void> {
     // Preserves the genuine window min date rather than stale 100k date or null
     assert.equal(priceSummary.lowest_ever_date, day5Ago);
 
+    // 3a. When raw lowestEverPrice equals the window minPrice (9.4M) but raw
+    //     lowestEverDate is missing/invalid, fall back to summary.minPriceDateIso.
+    //     When raw lowestEverPrice is strictly lower (8.9M) with missing date,
+    //     keep lowest_ever_date null rather than misattributing the 9.4M date.
+    const dateFallbackProduct = makeMasterProduct({
+      id: 'mp-date-fallback',
+      slug: 'spike-test-phone',
+      name: 'Spike Test Phone',
+      min_price: 10_000_000,
+      max_price: 11_000_000,
+    });
+    const equalLowestMissingDateRes = await executeGetPriceHistorySummary(
+      { slug: 'spike-test-phone', days: 30, locale: 'en' },
+      {
+        nowIso: () => nowIso,
+        getCachedMasterProductBySlug: async (slug) =>
+          slug === 'spike-test-phone' ? dateFallbackProduct : null,
+        getCachedMasterProductOffers: async () => [legitOffer],
+        getCachedMasterProductReviews: async () => [],
+        getCachedMasterProductReviewSummary: async () => makeReviewSummary(),
+        getCachedMasterProductPriceHistory: async () =>
+          makeEmptyPriceHistory({
+            lowestEverPrice: 9_400_000,
+            lowestEverDate: null,
+            highestEverPrice: 10_000_000,
+            currentLowestPrice: 10_000_000,
+            points: [
+              {
+                price: 9_400_000,
+                recorded_at: day5Ago,
+                platform: 'tgdd',
+                offer_id: 'off-legit-10m',
+              },
+              {
+                price: 10_000_000,
+                recorded_at: day2Ago,
+                platform: 'tgdd',
+                offer_id: 'off-legit-10m',
+              },
+            ],
+          }),
+      }
+    );
+    assert.equal(equalLowestMissingDateRes.structuredContent.ok, true);
+    const equalLowestSummary = equalLowestMissingDateRes.structuredContent
+      .price_summary as Record<string, unknown>;
+    assert.equal(equalLowestSummary.lowest_ever_price_vnd, 9_400_000);
+    assert.equal(equalLowestSummary.lowest_ever_date, day5Ago);
+
+    const strictlyLowerMissingDateRes = await executeGetPriceHistorySummary(
+      { slug: 'spike-test-phone', days: 30, locale: 'en' },
+      {
+        nowIso: () => nowIso,
+        getCachedMasterProductBySlug: async (slug) =>
+          slug === 'spike-test-phone' ? dateFallbackProduct : null,
+        getCachedMasterProductOffers: async () => [legitOffer],
+        getCachedMasterProductReviews: async () => [],
+        getCachedMasterProductReviewSummary: async () => makeReviewSummary(),
+        getCachedMasterProductPriceHistory: async () =>
+          makeEmptyPriceHistory({
+            lowestEverPrice: 8_900_000,
+            lowestEverDate: null,
+            highestEverPrice: 10_000_000,
+            currentLowestPrice: 10_000_000,
+            points: [
+              {
+                price: 9_400_000,
+                recorded_at: day5Ago,
+                platform: 'tgdd',
+                offer_id: 'off-legit-10m',
+              },
+            ],
+          }),
+      }
+    );
+    assert.equal(strictlyLowerMissingDateRes.structuredContent.ok, true);
+    const strictlyLowerSummary = strictlyLowerMissingDateRes.structuredContent
+      .price_summary as Record<string, unknown>;
+    assert.equal(strictlyLowerSummary.lowest_ever_price_vnd, 8_900_000);
+    assert.equal(strictlyLowerSummary.lowest_ever_date, null);
+
     // 3b. Out-of-stock listing with corrupted 100k price_current must NEVER anchor
     //     or invert plausibility bounds; 2-phase self-anchored SQL extremes also skip
     //     >10 corrupted 100k outliers to recover an older genuine 6.5M promotion.
@@ -3283,6 +3364,121 @@ async function testIssue4226HardeningFixes(): Promise<void> {
       13_490_000,
       'Must preserve requested 64GB variant instead of falling back to 32GB default sibling'
     );
+
+    // Bare `@42mm` pin stays symmetric across token resolution, offer scoping,
+    // and review highlights: if direct resolution returns an LTE variant slug,
+    // both executeGetPriceHistorySummary and executeGetItemReviewHighlights
+    // skip the conflicting LTE variant and fall through to the neutral base
+    // cluster scoped to 42mm non-LTE offers (never landing in not-found or
+    // returning unscoped LTE highlights).
+    const watchNeutralCluster = makeMasterProduct({
+      id: 'mp-aw11-neutral',
+      slug: 'apple-watch-series-11',
+      name: 'Apple Watch Series 11',
+      categorySlug: 'smartwatches',
+      min_price: 10_490_000,
+      max_price: 14_490_000,
+    });
+    const watchLteVariant = makeMasterProduct({
+      id: 'mp-aw11-42-lte',
+      slug: 'apple-watch-series-11-42mm-lte',
+      name: 'Apple Watch Series 11 42mm LTE',
+      categorySlug: 'smartwatches',
+      min_price: 13_990_000,
+      max_price: 14_490_000,
+    });
+    const bareMmReaders = {
+      nowIso: () => FIXED_NOW_ISO,
+      resolveCompareTokenTarget: async (token: string) => {
+        if (token === 'apple-watch-series-11@42mm') {
+          return {
+            variantSlug: 'apple-watch-series-11-42mm-lte',
+            itemId: 'item-aw11',
+          };
+        }
+        return {
+          variantSlug: 'apple-watch-series-11',
+          itemId: 'item-aw11',
+        };
+      },
+      getCachedMasterProductBySlug: async (slug: string) =>
+        slug === 'apple-watch-series-11'
+          ? watchNeutralCluster
+          : slug === 'apple-watch-series-11-42mm-lte'
+            ? watchLteVariant
+            : null,
+      getCachedMasterProductOffers: async (id: string) =>
+        id === watchNeutralCluster.id
+          ? [
+              makeOffer({
+                id: 'off-neutral-42-gps',
+                master_product_id: watchNeutralCluster.id,
+                title: 'Apple Watch Series 11 42mm GPS',
+                price_current: 10_490_000,
+              }),
+              makeOffer({
+                id: 'off-neutral-42-lte',
+                master_product_id: watchNeutralCluster.id,
+                title: 'Apple Watch Series 11 42mm LTE',
+                price_current: 13_990_000,
+              }),
+            ]
+          : [
+              makeOffer({
+                id: 'off-dedicated-42-lte',
+                master_product_id: watchLteVariant.id,
+                title: 'Apple Watch Series 11 42mm LTE',
+                price_current: 13_990_000,
+              }),
+            ],
+      getCachedMasterProductReviews: async () => [],
+      getCachedMasterProductReviewSummary: async () => makeReviewSummary(),
+      getCachedMasterProductPriceHistory: async () => makeEmptyPriceHistory(),
+    };
+    const bareMmHistoryRes = await executeGetPriceHistorySummary(
+      { slug: 'apple-watch-series-11@42mm', days: 30, locale: 'en' },
+      bareMmReaders
+    );
+    assert.equal(bareMmHistoryRes.structuredContent.ok, true);
+    const bareMmHistorySummary = bareMmHistoryRes.structuredContent
+      .price_summary as Record<string, unknown>;
+    assert.equal(bareMmHistorySummary.current_lowest_price_vnd, 10_490_000);
+    assert.equal(bareMmHistorySummary.active_offer_count, 1);
+
+    const bareMmReviewsRes = await executeGetItemReviewHighlights(
+      { slug: 'apple-watch-series-11@42mm', limit: 3 },
+      bareMmReaders
+    );
+    assert.equal(bareMmReviewsRes.structuredContent.ok, true);
+    const bareMmItem = bareMmReviewsRes.structuredContent.item as Record<
+      string,
+      unknown
+    >;
+    assert.equal(bareMmItem.slug, 'apple-watch-series-11@42mm');
+
+    // Direct LTE slug with bare `@42mm` is rejected symmetrically in both tools
+    const directLteBareHistory = await executeGetPriceHistorySummary(
+      { slug: 'apple-watch-series-11-42mm-lte@42mm', days: 30, locale: 'en' },
+      {
+        ...bareMmReaders,
+        resolveCompareTokenTarget: async () => ({
+          variantSlug: 'apple-watch-series-11-42mm-lte',
+          itemId: 'item-aw11',
+        }),
+      }
+    );
+    assert.equal(directLteBareHistory.structuredContent.ok, false);
+    const directLteBareReviews = await executeGetItemReviewHighlights(
+      { slug: 'apple-watch-series-11-42mm-lte@42mm', limit: 3 },
+      {
+        ...bareMmReaders,
+        resolveCompareTokenTarget: async () => ({
+          variantSlug: 'apple-watch-series-11-42mm-lte',
+          itemId: 'item-aw11',
+        }),
+      }
+    );
+    assert.equal(directLteBareReviews.structuredContent.ok, false);
   }
 
   // 5. Review highlights cache tags & warm-instance tag revalidation

@@ -1207,6 +1207,9 @@ export function slugHasMillimeterPinConnectivityConflict(
   if (pin.excludeCellular) {
     return conn.hasCellular;
   }
+  // Keep slug resolution symmetric with `scopeOffersByMillimeterPin` and
+  // `filterOffersForMillimeterFallback`: bare `@<mm>` pins exclude strict watch
+  // cellular tiers (`lte`/`esim`/`cellular`) while leaving `4g`/`5g` untouched.
   return conn.hasStrictWatchCellular;
 }
 
@@ -1232,6 +1235,8 @@ export function slugSatisfiesMillimeterPin(
   if (pin.excludeCellular) {
     return conn.hasNonCellular && !conn.hasCellular;
   }
+  // Mirror `scopeOffersByMillimeterPin`: bare `@<mm>` pins never bypass offer
+  // scoping on strict watch cellular (`lte`/`esim`/`cellular`) product slugs.
   return !conn.hasStrictWatchCellular;
 }
 
