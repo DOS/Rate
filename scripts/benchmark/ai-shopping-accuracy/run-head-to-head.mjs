@@ -51,20 +51,20 @@ export const SUPPORTED_PROVIDERS = {
   openai: {
     defaultBaseUrl: 'https://api.openai.com/v1/chat/completions',
     defaultModel: 'gpt-4.1',
-    defaultApiKeyEnv: 'OPENAI_API_KEY',
-    fallbackApiKeyEnvs: [],
+    defaultEnvVar: 'OPENAI_API_KEY',
+    fallbackEnvVars: [],
   },
   gemini: {
     defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     defaultModel: 'gemini-2.5-pro',
-    defaultApiKeyEnv: 'GEMINI_API_KEY',
-    fallbackApiKeyEnvs: ['GOOGLE_API_KEY'],
+    defaultEnvVar: 'GEMINI_API_KEY',
+    fallbackEnvVars: ['GOOGLE_API_KEY'],
   },
   anthropic: {
     defaultBaseUrl: 'https://api.anthropic.com/v1/messages',
     defaultModel: 'claude-sonnet-4-20250514',
-    defaultApiKeyEnv: 'ANTHROPIC_API_KEY',
-    fallbackApiKeyEnvs: [],
+    defaultEnvVar: 'ANTHROPIC_API_KEY',
+    fallbackEnvVars: [],
   },
 };
 
@@ -397,7 +397,7 @@ export function validateHttpEndpointUrl(
   }
   if (parsed.username || parsed.password || !parsed.hostname) {
     throw new Error(
-      `Invalid ${label} "${urlStr}": credentials and empty hosts are forbidden`
+      `Invalid ${label}: credentials and empty hosts are forbidden`
     );
   }
   const host = parsed.hostname.toLowerCase();
@@ -789,11 +789,12 @@ export function buildDefaultOutputPath({
 
 /**
  * Resolves the provider API key strictly from environment variables.
- * Never accepts or embeds hardcoded secrets.
+ * Never accepts or embeds hardcoded secrets, and never interpolates caller-supplied
+ * flag values or sensitive identifiers into error messages or logs.
  */
-export function resolveProviderApiKey({
+export function resolveProviderEnv({
   provider,
-  apiKeyEnv = null,
+  envVarName = null,
   env = process.env,
 } = {}) {
   const spec = SUPPORTED_PROVIDERS[provider];
@@ -803,24 +804,32 @@ export function resolveProviderApiKey({
     );
   }
 
-  const candidateEnvNames = apiKeyEnv
-    ? [apiKeyEnv]
-    : [spec.defaultApiKeyEnv, ...spec.fallbackApiKeyEnvs];
+  const defaultEnvNames = [spec.defaultEnvVar, ...spec.fallbackEnvVars];
+  const candidateEnvNames = envVarName ? [envVarName] : defaultEnvNames;
 
   for (const name of candidateEnvNames) {
-    if (!/^[A-Z_][A-Z0-9_]*$/i.test(name)) {
+    if (typeof name !== 'string' || !/^[A-Z][A-Z0-9_]{1,63}$/.test(name)) {
       throw new Error(
-        `Invalid environment variable name "${name}" passed to --api-key-env (pass the env variable name, never a raw secret).`
+        'Invalid environment variable name format (must match ^[A-Z][A-Z0-9_]{1,63}$)'
       );
     }
     const val = env?.[name];
     if (typeof val === 'string' && val.trim()) {
-      return { apiKey: val.trim(), resolvedEnvName: name };
+      const matchedDefault = defaultEnvNames.find((d) => d === name) ?? null;
+      return {
+        apiKey: val.trim(),
+        resolvedEnvName: matchedDefault ?? 'CUSTOM_ENV_VAR',
+      };
     }
   }
 
+  const defaultHint = defaultEnvNames.join(' or ');
+  const targetHint = envVarName
+    ? `the configured custom environment variable (default: ${defaultHint})`
+    : defaultHint;
+
   throw new Error(
-    `Missing API key in environment for provider "${provider}". Export ${candidateEnvNames.join(' or ')} before running a live head-to-head benchmark (or use --dry-run to validate offline).`
+    `Missing API key in environment for provider "${provider}". Export ${targetHint} before running a live head-to-head benchmark (or use --dry-run to validate offline).`
   );
 }
 
@@ -1783,7 +1792,7 @@ export function runHeadToHeadDryRun({
       mcpToolsDeclared:
         mcpMode === 'tool-calling' ? RATE_MCP_SHOPPING_TOOLS.length : 0,
       mcpEndpointVerifiedFormat: mcpReq.url === plainReq.url,
-      requiredApiKeyEnv: SUPPORTED_PROVIDERS[provider].defaultApiKeyEnv,
+      requiredEnvVar: SUPPORTED_PROVIDERS[provider].defaultEnvVar,
     },
     validatedOutputPath: resolvedOut,
     comparison: null,
@@ -1800,7 +1809,7 @@ export async function runHeadToHeadBenchmark({
   provider = 'openai',
   model = null,
   baseUrl = null,
-  apiKeyEnv = null,
+  envVarName = null,
   env = process.env,
   mcpUrl = DEFAULT_MCP_URL,
   mcpMode = 'tool-calling',
@@ -1865,9 +1874,9 @@ export async function runHeadToHeadBenchmark({
   });
   validateHttpEndpointUrl(sampleReq.url, 'provider endpoint URL');
 
-  const { apiKey, resolvedEnvName } = resolveProviderApiKey({
+  const { apiKey, resolvedEnvName } = resolveProviderEnv({
     provider,
-    apiKeyEnv,
+    envVarName,
     env,
   });
   const allowedCitationDomains = buildAllowedCitationDomainList(mcpUrl);
@@ -2192,7 +2201,7 @@ export async function runHeadToHeadBenchmark({
     model: {
       provider,
       modelId: resolvedModel,
-      apiKeyEnvUsed: resolvedEnvName,
+      envVarUsed: resolvedEnvName,
       plainLabel,
       mcpLabel,
       mcpMode,
@@ -2218,7 +2227,7 @@ async function main() {
       provider: { type: 'string', default: 'openai' },
       model: { type: 'string' },
       'api-base-url': { type: 'string' },
-      'api-key-env': { type: 'string' },
+      'provider-env': { type: 'string' },
       'mcp-url': { type: 'string', default: DEFAULT_MCP_URL },
       'mcp-mode': { type: 'string', default: 'tool-calling' },
       'delay-ms': { type: 'string', default: '1150' },
@@ -2312,7 +2321,7 @@ async function main() {
     provider,
     model: resolvedModel,
     baseUrl: values['api-base-url'] || null,
-    apiKeyEnv: values['api-key-env'] || null,
+    envVarName: values['provider-env'] || null,
     mcpUrl: values['mcp-url'],
     mcpMode: values['mcp-mode'],
     mcpDelayMs: Number(values['delay-ms']),
@@ -2360,7 +2369,8 @@ const isDirectRun =
 
 if (isDirectRun) {
   main().catch((err) => {
-    console.error('[head-to-head] Fatal error:', err);
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`[head-to-head] Fatal error: ${message}`);
     process.exitCode = 1;
   });
 }

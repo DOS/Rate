@@ -25,7 +25,7 @@ import {
   assertSafeOutputPath,
   enforceGroundTruthFreshness,
   evaluateGroundTruthFreshness,
-  resolveProviderApiKey,
+  resolveProviderEnv,
   runHeadToHeadBenchmark,
   runHeadToHeadDryRun,
   validateBenchmarkDataset,
@@ -473,9 +473,14 @@ test('run-head-to-head enforces --dry-run zero-fabrication, ground-truth freshne
   assert.equal(cliReport.datasetValidation.totalCases, 25);
 
   // Programmatic dry-run across all 3 providers.
-  for (const provider of ['openai', 'gemini', 'anthropic']) {
+  for (const [provider, expectedEnv] of [
+    ['openai', 'OPENAI_API_KEY'],
+    ['gemini', 'GEMINI_API_KEY'],
+    ['anthropic', 'ANTHROPIC_API_KEY'],
+  ]) {
     const dry = runHeadToHeadDryRun({ dataset, provider });
     assert.equal(dry.providerConfig.provider, provider);
+    assert.equal(dry.providerConfig.requiredEnvVar, expectedEnv);
     assert.equal(dry.providerConfig.mcpToolsDeclared, 3);
     assert.equal(dry.scoresPopulated, false);
   }
@@ -546,20 +551,30 @@ test('run-head-to-head enforces --dry-run zero-fabrication, ground-truth freshne
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 
-  // API key env resolution never accepts missing keys or raw secrets as env names.
+  // Provider env resolution never accepts missing keys or raw secrets as env names, and never echoes raw input in errors.
   assert.throws(
-    () => resolveProviderApiKey({ provider: 'openai', env: {} }),
+    () => resolveProviderEnv({ provider: 'openai', env: {} }),
     /Missing API key in environment/
   );
   assert.throws(
     () =>
-      resolveProviderApiKey({
+      resolveProviderEnv({
         provider: 'openai',
-        apiKeyEnv: 'raw-secret-value-not-env-name',
+        envVarName: 'raw-secret-value-not-env-name',
         env: {},
       }),
-    /Invalid environment variable name/
+    (err) =>
+      err instanceof Error &&
+      /Invalid environment variable name format/.test(err.message) &&
+      !err.message.includes('raw-secret-value-not-env-name')
   );
+  const customResolved = resolveProviderEnv({
+    provider: 'openai',
+    envVarName: 'MY_CUSTOM_PROVIDER_ENV',
+    env: { MY_CUSTOM_PROVIDER_ENV: 'ephemeral-value' },
+  });
+  assert.equal(customResolved.apiKey, 'ephemeral-value');
+  assert.equal(customResolved.resolvedEnvName, 'CUSTOM_ENV_VAR');
 });
 
 function createDeterministicHeadToHeadFetch({ provider }) {
