@@ -5,6 +5,7 @@ import {
   DATA_FRESHNESS_UNKNOWN,
 } from '@/server/rate/agent-telemetry';
 import {
+  BoundedSlidingWindowRateLimiter,
   PublicApiError,
   buildPublicPolicyRateLimitHeaders,
   buildRateLimitHeaders,
@@ -24,6 +25,13 @@ import {
 } from '@/server/rate/shopping-intent';
 
 export const MAX_INTENT_CHECK_BODY_BYTES = 32_768;
+export const INTENT_CHECK_INGRESS_LIMIT_PER_MIN = 60;
+
+const intentCheckIngressRateLimiter = new BoundedSlidingWindowRateLimiter({
+  windowMs: 60_000,
+  maxRequests: INTENT_CHECK_INGRESS_LIMIT_PER_MIN,
+  maxBuckets: 5_000,
+});
 
 const EXPOSED_INTENT_CHECK_HEADERS =
   'RateLimit-Limit, RateLimit-Remaining, RateLimit-Reset, RateLimit-Policy, Retry-After, X-Rate-Data-Freshness';
@@ -184,20 +192,27 @@ export async function POST(request: NextRequest) {
     }
 
     const clientKey = extractClientRateLimitKey(safeRequestHeaders(request));
-    rateLimitCheck = await checkIntentMatchDeploymentQuota(clientKey, {
-      cost: 1,
-    });
-    if (!rateLimitCheck.allowed) {
-      if (rateLimitCheck.quotaStoreUnavailable) {
-        return quotaUnavailableResponse(baseNoStoreHeaders, rateLimitCheck);
-      }
-      return quotaExceededResponse(baseNoStoreHeaders, rateLimitCheck);
+    const ingressCheck = intentCheckIngressRateLimiter.check(clientKey);
+    if (!ingressCheck.allowed) {
+      return ensureFreshnessHeader(
+        rateLimitExceededResponse(
+          `Rate limit exceeded. Maximum ${INTENT_CHECK_INGRESS_LIMIT_PER_MIN} shopping intent check requests per minute.`,
+          {
+            ...baseNoStoreHeaders,
+            [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
+          },
+          60,
+          ingressCheck
+        )
+      );
     }
 
-    let rlHeaders = buildRateLimitHeaders(rateLimitCheck);
-    const errorBaseHeaders: Record<string, string> = {
+    const unconsumedErrorHeaders: Record<string, string> = {
       ...baseNoStoreHeaders,
-      ...rlHeaders,
+      ...buildPublicPolicyRateLimitHeaders(
+        INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
+        60
+      ),
       [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
     };
 
@@ -206,7 +221,9 @@ export async function POST(request: NextRequest) {
       MAX_INTENT_CHECK_BODY_BYTES
     );
     if (bodyRead.tooLarge) {
-      return ensureFreshnessHeader(payloadTooLargeResponse(errorBaseHeaders));
+      return ensureFreshnessHeader(
+        payloadTooLargeResponse(unconsumedErrorHeaders)
+      );
     }
     if (bodyRead.value === null) {
       return ensureFreshnessHeader(
@@ -214,25 +231,24 @@ export async function POST(request: NextRequest) {
           400,
           'Invalid JSON request body',
           undefined,
-          errorBaseHeaders
+          unconsumedErrorHeaders
         )
       );
     }
 
     const validated = validateIntentCheckRequest(bodyRead.value);
 
-    if (validated.intents.length > 1) {
-      rateLimitCheck = await checkIntentMatchDeploymentQuota(clientKey, {
-        cost: validated.intents.length - 1,
-      });
-      if (!rateLimitCheck.allowed) {
-        if (rateLimitCheck.quotaStoreUnavailable) {
-          return quotaUnavailableResponse(baseNoStoreHeaders, rateLimitCheck);
-        }
-        return quotaExceededResponse(baseNoStoreHeaders, rateLimitCheck);
+    rateLimitCheck = await checkIntentMatchDeploymentQuota(clientKey, {
+      cost: validated.intents.length,
+    });
+    if (!rateLimitCheck.allowed) {
+      if (rateLimitCheck.quotaStoreUnavailable) {
+        return quotaUnavailableResponse(baseNoStoreHeaders, rateLimitCheck);
       }
-      rlHeaders = buildRateLimitHeaders(rateLimitCheck);
+      return quotaExceededResponse(baseNoStoreHeaders, rateLimitCheck);
     }
+
+    const rlHeaders = buildRateLimitHeaders(rateLimitCheck);
 
     const result = await checkShoppingIntents(validated);
     const freshness =

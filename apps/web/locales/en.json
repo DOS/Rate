@@ -1418,6 +1418,7 @@
     "intentPinnedPriceAlertBtn": "Pinned to watchlist",
     "intentCheckAllBtn": "Check all",
     "intentCheckingAllBtn": "Checking...",
+    "intentCancelCheckBtn": "Cancel",
     "intentAlertsOnBtn": "Alerts on",
     "intentAlertsOffBtn": "Alerts paused",
     "intentAlertsToggleAria": "Toggle automatic new-deal checks for saved intent: {query}",

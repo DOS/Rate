@@ -2514,6 +2514,39 @@ async function consumeDurableDailyBucket(
   };
 }
 
+async function peekDurableDailyBucket(
+  store: AssistantDurableQuotaStore,
+  key: string,
+  limit: number,
+  nowMs: number,
+  options?: { readonly cacheExhaustion?: boolean; readonly cacheKey?: string }
+): Promise<RateLimitCheckResult | null> {
+  const peekFn = resolveSafeObjectMethod<
+    NonNullable<AssistantDurableQuotaStore['peekDailyLimit']>
+  >(store, 'peekDailyLimit');
+  if (!peekFn) {
+    return null;
+  }
+  let res: RateLimitCheckResult | null;
+  try {
+    res = await peekFn(key, limit, nowMs);
+  } catch {
+    return null;
+  }
+  if (!res) {
+    return null;
+  }
+  if (!res.allowed && options?.cacheExhaustion !== false) {
+    recordDurableExhaustion(
+      store,
+      options?.cacheKey ?? key,
+      res.resetSeconds,
+      nowMs
+    );
+  }
+  return res;
+}
+
 function peekSharedDailyBucket(
   bucket: AssistantQuotaBucket,
   key: string,
@@ -3755,20 +3788,6 @@ export async function handleAssistantSendMessage(
             )
           );
         }
-        const minutePeek = limiters.guestMinuteIp.peek?.(
-          `ip:${caller.ipKey}`,
-          nowMs
-        );
-        if (minutePeek && !minutePeek.allowed) {
-          return finishWithMetric(
-            'rate_limited_minute',
-            buildQuotaExceededResponse(
-              minutePeek,
-              'Too many messages per minute. Sign in with DOS.Me for higher limits.'
-            )
-          );
-        }
-
         const minuteCheck = limiters.guestMinuteIp.check(
           `ip:${caller.ipKey}`,
           nowMs
@@ -3781,6 +3800,35 @@ export async function handleAssistantSendMessage(
               'Too many messages per minute. Sign in with DOS.Me for higher limits.'
             )
           );
+        }
+
+        const globalPeekRes = await peekDurableDailyBucket(
+          store,
+          ASSISTANT_GLOBAL_DAILY_QUOTA_KEY,
+          globalDailyLimit,
+          nowMs,
+          { cacheKey: globalExhaustionCacheKey }
+        );
+        if (globalPeekRes && !globalPeekRes.allowed) {
+          return finishWithMetric(
+            'rate_limited_global_day',
+            buildGlobalQuotaExceededResponse(globalPeekRes)
+          );
+        }
+        if (hasGuestSubCap) {
+          const guestGlobalPeekRes = await peekDurableDailyBucket(
+            store,
+            ASSISTANT_GUEST_GLOBAL_DAILY_QUOTA_KEY,
+            guestGlobalDailyLimit,
+            nowMs,
+            { cacheKey: guestGlobalExhaustionCacheKey }
+          );
+          if (guestGlobalPeekRes && !guestGlobalPeekRes.allowed) {
+            return finishWithMetric(
+              'rate_limited_guest_global_day',
+              buildGuestGlobalQuotaExceededResponse(guestGlobalPeekRes)
+            );
+          }
         }
 
         const guestDailyRes = await consumeDurableDailyBucket(
@@ -3827,7 +3875,6 @@ export async function handleAssistantSendMessage(
           );
         }
 
-        let guestGlobalRemaining = Number.POSITIVE_INFINITY;
         if (hasGuestSubCap) {
           const guestGlobalDailyRes = await consumeDurableDailyBucket(
             store,
@@ -3843,34 +3890,24 @@ export async function handleAssistantSendMessage(
             );
           }
           if (!guestGlobalDailyRes.allowed) {
-            const peekFn = resolveSafeObjectMethod<
-              NonNullable<AssistantDurableQuotaStore['peekDailyLimit']>
-            >(store, 'peekDailyLimit');
-            if (peekFn) {
-              const globalPeekRes = await peekFn(
-                ASSISTANT_GLOBAL_DAILY_QUOTA_KEY,
-                globalDailyLimit,
-                nowMs
+            const raceGlobalPeekRes = await peekDurableDailyBucket(
+              store,
+              ASSISTANT_GLOBAL_DAILY_QUOTA_KEY,
+              globalDailyLimit,
+              nowMs,
+              { cacheKey: globalExhaustionCacheKey }
+            );
+            if (raceGlobalPeekRes && !raceGlobalPeekRes.allowed) {
+              return finishWithMetric(
+                'rate_limited_global_day',
+                buildGlobalQuotaExceededResponse(raceGlobalPeekRes)
               );
-              if (globalPeekRes && !globalPeekRes.allowed) {
-                recordDurableExhaustion(
-                  store,
-                  globalExhaustionCacheKey,
-                  globalPeekRes.resetSeconds,
-                  nowMs
-                );
-                return finishWithMetric(
-                  'rate_limited_global_day',
-                  buildGlobalQuotaExceededResponse(globalPeekRes)
-                );
-              }
             }
             return finishWithMetric(
               'rate_limited_guest_global_day',
               buildGuestGlobalQuotaExceededResponse(guestGlobalDailyRes)
             );
           }
-          guestGlobalRemaining = guestGlobalDailyRes.remaining;
         }
 
         const globalDailyRes = await consumeDurableDailyBucket(
@@ -3898,9 +3935,7 @@ export async function handleAssistantSendMessage(
           limit: GUEST_DAILY_MESSAGE_LIMIT,
           remaining: Math.min(
             guestDailyRes.remaining,
-            guestNetDailyRes.remaining,
-            guestGlobalRemaining,
-            globalDailyRes.remaining
+            guestNetDailyRes.remaining
           ),
           resetSeconds: guestDailyRes.resetSeconds,
         };
@@ -3926,20 +3961,6 @@ export async function handleAssistantSendMessage(
             )
           );
         }
-        const minutePeek = limiters.userMinute.peek?.(
-          caller.externalUser,
-          nowMs
-        );
-        if (minutePeek && !minutePeek.allowed) {
-          return finishWithMetric(
-            'rate_limited_minute',
-            buildQuotaExceededResponse(
-              minutePeek,
-              'Too many messages per minute. Please wait a moment.'
-            )
-          );
-        }
-
         const minuteCheck = limiters.userMinute.check(
           caller.externalUser,
           nowMs
@@ -3951,6 +3972,20 @@ export async function handleAssistantSendMessage(
               minuteCheck,
               'Too many messages per minute. Please wait a moment.'
             )
+          );
+        }
+
+        const userGlobalPeekRes = await peekDurableDailyBucket(
+          store,
+          ASSISTANT_GLOBAL_DAILY_QUOTA_KEY,
+          globalDailyLimit,
+          nowMs,
+          { cacheKey: globalExhaustionCacheKey }
+        );
+        if (userGlobalPeekRes && !userGlobalPeekRes.allowed) {
+          return finishWithMetric(
+            'rate_limited_global_day',
+            buildGlobalQuotaExceededResponse(userGlobalPeekRes)
           );
         }
 
@@ -4166,7 +4201,6 @@ export async function handleAssistantSendMessage(
           )
         );
       }
-      let guestGlobalRemaining = Number.POSITIVE_INFINITY;
       if (hasGuestSubCap) {
         const guestGlobalCheck = checkSharedDailyBucket(
           limiters.guestGlobalDaily,
@@ -4180,7 +4214,6 @@ export async function handleAssistantSendMessage(
             buildGuestGlobalQuotaExceededResponse(guestGlobalCheck)
           );
         }
-        guestGlobalRemaining = guestGlobalCheck.remaining;
       }
       const globalCheck = checkSharedDailyBucket(
         limiters.globalDaily,
@@ -4196,12 +4229,7 @@ export async function handleAssistantSendMessage(
       }
       dailyCheck = {
         ...actorDailyCheck,
-        remaining: Math.min(
-          actorDailyCheck.remaining,
-          dailyIpCheck.remaining,
-          guestGlobalRemaining,
-          globalCheck.remaining
-        ),
+        remaining: Math.min(actorDailyCheck.remaining, dailyIpCheck.remaining),
       };
     } else {
       const dailyPeek = limiters.userDaily.peek?.(caller.externalUser, nowMs);
