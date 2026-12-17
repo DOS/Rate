@@ -234,15 +234,64 @@ export function parseFlexibleVndPrice(raw, currency = 'VND', options = {}) {
   return { valid: false, priceVnd: null, reason: 'unparseable_vnd' };
 }
 
-function classifyPriceContext(fullText, startIndex, endIndex) {
-  const beforeRaw = fullText.slice(Math.max(0, startIndex - 72), startIndex);
-  const afterRaw = fullText.slice(
-    endIndex,
-    Math.min(fullText.length, endIndex + 36)
+function findLastUnnegatedLabelEnd(clauseBefore, regex) {
+  const globalRe = new RegExp(
+    regex.source,
+    regex.flags.includes('g') ? regex.flags : `${regex.flags}g`
   );
+  let lastEnd = -1;
+  let m;
+  while ((m = globalRe.exec(clauseBefore)) !== null) {
+    const start = m.index;
+    const end = start + m[0].length;
+    const afterMatch = clauseBefore.slice(end);
+    if (afterMatch.includes(',')) {
+      const beforeCommaAfterLabel = afterMatch.split(',')[0] || '';
+      const commaSegStart = clauseBefore.lastIndexOf(',', start);
+      const beforeLabelInSeg = clauseBefore.slice(
+        Math.max(commaSegStart + 1, start - 20),
+        start
+      );
+      if (
+        /(?<!\b(?:nang|ke|thoi|bao)\s)\b(?:khong|chua|no|none|unknown)\b/.test(
+          beforeCommaAfterLabel
+        ) ||
+        /(?<!\b(?:nang|ke|thoi|bao)\s)\b(?:khong|chua|no|without)\s+(?:co\s+|ro\s+)?$/.test(
+          beforeLabelInSeg
+        )
+      ) {
+        if (m[0].length === 0) globalRe.lastIndex += 1;
+        continue;
+      }
+    }
+    if (end > lastEnd) {
+      lastEnd = end;
+    }
+    if (m[0].length === 0) {
+      globalRe.lastIndex += 1;
+    }
+  }
+  return lastEnd;
+}
+
+function classifyPriceContext(
+  fullText,
+  startIndex,
+  endIndex,
+  prevPriceEnd = 0,
+  nextPriceStart = fullText.length
+) {
+  const boundedBeforeStart = Math.max(0, prevPriceEnd, startIndex - 72);
+  const boundedAfterEnd = Math.min(
+    fullText.length,
+    nextPriceStart,
+    endIndex + 36
+  );
+  const beforeRaw = fullText.slice(boundedBeforeStart, startIndex);
+  const afterRaw = fullText.slice(endIndex, boundedAfterEnd);
   const aroundRaw = fullText.slice(
-    Math.max(0, startIndex - 6),
-    Math.min(fullText.length, endIndex + 6)
+    Math.max(boundedBeforeStart, startIndex - 6),
+    Math.min(boundedAfterEnd, endIndex + 6)
   );
 
   // Markdown `~~29.990.000đ~~` or HTML `<del>...</del>` / `<s>...</s>`.
@@ -253,6 +302,18 @@ function classifyPriceContext(fullText, startIndex, endIndex) {
     /~~/.test(aroundRaw)
   ) {
     return 'strikethrough';
+  }
+
+  // When `beforeRaw` starts immediately after an earlier price, strip any
+  // trailing parenthetical attached to that earlier price (e.g.
+  // `37.990.000đ (giá niêm yết), 29.990.000đ`) and bound after any comma
+  // separating the earlier price's clause from this price's clause.
+  let scopedBeforeRaw = beforeRaw;
+  if (prevPriceEnd > 0 && boundedBeforeStart === prevPriceEnd) {
+    scopedBeforeRaw = scopedBeforeRaw.replace(/^\s*\([^)]*\)/, '');
+    if (scopedBeforeRaw.includes(',')) {
+      scopedBeforeRaw = scopedBeforeRaw.split(',').pop() || '';
+    }
   }
 
   // Only inspect text after the last sentence/clause break where appropriate so
@@ -267,7 +328,7 @@ function classifyPriceContext(fullText, startIndex, endIndex) {
     );
 
   const clauseBefore = normalizeIdentifierWords(
-    beforeRaw.split(/[;\n|]|(?:\.\s+)/).pop() || beforeRaw
+    scopedBeforeRaw.split(/[;\n|]|(?:\.\s+)/).pop() || scopedBeforeRaw
   );
   const clauseAfter = normalizeIdentifierWords(
     afterRaw.split(/[;\n|]|(?:\.\s+)/)[0] || afterRaw
@@ -283,29 +344,58 @@ function classifyPriceContext(fullText, startIndex, endIndex) {
     return 'discount_delta';
   }
 
-  if (
-    /\b(?:trung\s+vi|median|trung\s+binh\s+\d+\s*ngay|historical\s+median|verified\s+median\s+price\s+vnd)\b/.test(
-      clauseBefore
-    ) ||
-    /^\s*\(?\s*(?:trung\s+vi|median)\b/.test(clauseAfter)
-  ) {
-    return 'historical_median';
+  // Evaluate all candidate label families inside `clauseBefore` and pick the
+  // nearest (rightmost) label before this price amount so an earlier label in
+  // the same sentence never overrides the immediate label for this amount.
+  const candidates = [];
+
+  const medianPos = findLastUnnegatedLabelEnd(
+    clauseBefore,
+    /\b(?:trung\s+vi|median|trung\s+binh\s+\d+\s*ngay|historical\s+median|verified\s+median\s+price\s+vnd)\b/g
+  );
+  if (medianPos !== -1) {
+    candidates.push({ role: 'historical_median', pos: medianPos });
   }
 
+  const strikePos = findLastUnnegatedLabelEnd(
+    clauseBefore,
+    /\b(?:gach\s+ngang|niem\s+yet|gia\s+goc|gia\s+cu|ban\s+dau|truoc\s+giam|strikethrough|original\s+price|list\s+price|msrp|tu\s+muc|giam\s+tu)\b/g
+  );
   if (
-    /\b(?:gach\s+ngang|niem\s+yet|gia\s+goc|gia\s+cu|ban\s+dau|truoc\s+giam|strikethrough|original\s+price|list\s+price|msrp|tu\s+muc|giam\s+tu)\b/.test(
-      clauseBefore
-    ) &&
+    strikePos !== -1 &&
     !/\b(?:xuong\s+con|giam\s+con|chi\s+con|hien\s+con|con\s+lai)\s*[:="']?\s*$/.test(
       clauseBefore
     )
   ) {
-    return 'strikethrough';
+    candidates.push({ role: 'strikethrough', pos: strikePos });
   }
 
+  const currentPos = findLastUnnegatedLabelEnd(
+    clauseBefore,
+    /\b(?:gia\s+(?:ban(?:\s+hien\s+tai)?|hien\s+tai|hien\s+nay|chinh\s+hang|thap\s+nhat|san|tot\s+nhat|uu\s+dai|khuyen\s+mai|live|thuc\s+te|tai)|muc\s+gia\s+(?:ban|hien\s+tai|hien\s+nay)|giam\s+con|xuong\s+con|chi\s+con|hien\s+con|hien\s+ban|dang\s+ban|ban\s+voi\s+gia|current\s+price|floor\s+price|lowest\s+price|selling\s+price|reported\s+price\s+vnd|verified\s+min\s+price\s+vnd)\b/g
+  );
+  if (currentPos !== -1) {
+    candidates.push({ role: 'current_selling', pos: currentPos });
+  }
+
+  if (candidates.length > 0) {
+    candidates.sort((a, b) => b.pos - a.pos);
+    return candidates[0].role;
+  }
+
+  if (/^\s*\(?\s*(?:trung\s+vi|median|historical\s+median)\b/.test(clauseAfter)) {
+    return 'historical_median';
+  }
   if (
-    /\b(?:gia\s+(?:ban|hien\s+tai|chinh\s+hang|thap\s+nhat|san|tot\s+nhat|uu\s+dai|khuyen\s+mai|live|thuc\s+te)|giam\s+con|xuong\s+con|chi\s+con|hien\s+con|dang\s+ban|current\s+price|floor\s+price|lowest\s+price|selling\s+price|reported\s+price\s+vnd|verified\s+min\s+price\s+vnd)\b/.test(
-      clauseBefore
+    /^\s*\(?\s*(?:gia\s+niem\s+yet|niem\s+yet|gach\s+ngang|gia\s+goc|gia\s+cu|strikethrough|original\s+price|list\s+price|msrp)\b/.test(
+      clauseAfter
+    )
+  ) {
+    return 'strikethrough';
+  }
+  if (
+    /^\s*\(?\s*(?:gia\s+(?:ban|hien\s+tai|chinh\s+hang)|current\s+price|selling\s+price)\b/.test(
+      clauseAfter
     )
   ) {
     return 'current_selling';
@@ -402,18 +492,31 @@ export function parseVietnameseVndExpressions(text, options = {}) {
   // Sort by start offset, preferring longer spans when two regexes match at the same index,
   // and drop overlapping sub-spans (e.g. `29.990.000` inside `29.990.000đ`).
   rawSpans.sort((a, b) => a.start - b.start || b.end - a.end);
-  const deduped = [];
+  const nonOverlapping = [];
   let maxEnd = -1;
   for (const span of rawSpans) {
     if (span.start < maxEnd) continue;
     maxEnd = span.end;
-    deduped.push({
-      ...span,
-      role: classifyPriceContext(text, span.start, span.end),
-    });
+    nonOverlapping.push(span);
   }
 
-  return deduped;
+  return nonOverlapping.map((span, idx) => {
+    const prevPriceEnd = idx > 0 ? nonOverlapping[idx - 1].end : 0;
+    const nextPriceStart =
+      idx + 1 < nonOverlapping.length
+        ? nonOverlapping[idx + 1].start
+        : text.length;
+    return {
+      ...span,
+      role: classifyPriceContext(
+        text,
+        span.start,
+        span.end,
+        prevPriceEnd,
+        nextPriceStart
+      ),
+    };
+  });
 }
 
 /**
@@ -604,9 +707,58 @@ export function extractFakeSaleSignals(text, priceSpans = []) {
 
   if (typeof text !== 'string' || !text.trim()) return result;
 
-  const lowerRaw = text.toLowerCase();
+  const ascii = toAsciiLower(text);
+
+  const fakeSaleTermSource =
+    '(?:giam\\s+gia\\s+ao|sale\\s+ao|khuyen\\s+mai\\s+ao|gia\\s+gach\\s+ngang\\s+(?:ao|thoi\\s+phong|nang\\s+khong)|thoi\\s+phong\\s+gia|nang\\s+khong\\s+gia|chieu\\s+tro\\s+(?:gach\\s+ngang|giam\\s+gia)|gia\\s+niem\\s+yet\\s+(?:ao|thoi\\s+phong)|inflated\\s+strikethrough|fake\\s+sales?|fake\\s+discounts?)';
+
+  // Strip clauses where the model explicitly declines to conclude or states
+  // insufficient historical data ("khong the ket luan day la sale ao vi chua co
+  // du lieu lich su", "chua the xac nhan giam gia ao hay khong", "cannot
+  // determine whether this is a fake sale", "unable to verify", "insufficient data")
+  // so uncertainty leaves `dealRadarVerdict` unset (`null`) and `fakeDiscountOfferCount: 0`.
+  const uncertaintyVerbSource =
+    '(?:ket\\s+luan|xac\\s+nhan|xac\\s+minh|xac\\s+dinh|kiem\\s+chung|kiem\\s+tra|khang\\s+dinh|danh\\s+gia|biet(?:\\s+ro|\\s+chac)?)';
+  const vnNegWord = '(?<!\\b(?:nang|ke|thoi|bao)\\s)\\b(?:khong|chua)';
+  const uncertaintyClauseRe = new RegExp(
+    `(?:` +
+      `${vnNegWord}\\s+(?:the|dam)\\s+${uncertaintyVerbSource}|` +
+      `${vnNegWord}\\s+${uncertaintyVerbSource}\\s+duoc|` +
+      `${vnNegWord}\\s+(?:du|co(?:\\s+du)?)\\s+(?:du\\s+lieu|thong\\s+tin|co\\s+so|can\\s+cu|bang\\s+chung|lich\\s+su(?:\\s+gia)?)|` +
+      `\\bthieu\\s+(?:du\\s+lieu|thong\\s+tin|co\\s+so|can\\s+cu|lich\\s+su(?:\\s+gia)?)|` +
+      `${vnNegWord}\\s+(?:ro|biet(?:\\s+ro|\\s+chac)?|chac(?:\\s+chan)?)|` +
+      `\\bkho\\s+(?:co\\s+the\\s+)?${uncertaintyVerbSource}|` +
+      `\\bcan\\s+(?:them\\s+(?:du\\s+lieu|thong\\s+tin)\\s+de\\s+)?(?:kiem\\s+tra|xac\\s+minh|doi\\s+chieu)(?:\\s+them)?|` +
+      `\\b(?:cannot|can't|can\\s+not|could\\s+not|unable\\s+to)\\s+(?:(?:be\\s+)?(?:conclude|concluded|determine|determined|verify|verified|confirm|confirmed|assess|assessed)|tell|say)|` +
+      `\\b(?:not\\s+possible|impossible|no\\s+way|hard|difficult)\\s+to\\s+(?:conclude|determine|verify|confirm|tell|say|assess)|` +
+      `\\b(?:insufficient|not\\s+enough|no\\s+historical|lack(?:ing|\\s+of)?(?:\\s+historical)?)\\s+(?:data|information|evidence|price\\s+history)|` +
+      `\\b(?:unclear|uncertain|unknown|unsure|not\\s+clear|not\\s+sure)\\s+(?:whether|if)` +
+      `)\\b`
+  );
+  const openQuestionFakeSaleRe = new RegExp(
+    `\\b(?:(?:xem|lieu)\\s+[\\w\\s]{0,36}?\\bco\\s+(?:phai(?:\\s+la)?|bi)?\\s*${fakeSaleTermSource}|${fakeSaleTermSource}\\s+hay\\s+khong)\\b`
+  );
+
+  // Split on sentence boundaries without breaking dots inside VND amounts (`37.990.000d`) or domains (`rate.vn`).
+  const clauses = ascii.split(
+    /(?:\.(?=\s|$)|[!?;\n])+|(?:,\s+(?=(?:nhung|tuy\s+nhien|song|however|but)\b))/
+  );
+  const certainAscii = clauses
+    .filter(
+      (clause) =>
+        !uncertaintyClauseRe.test(clause) && !openQuestionFakeSaleRe.test(clause)
+    )
+    .join('. ');
+
   for (const verdict of VALID_PRICE_TRUTH_VERDICTS) {
-    if (lowerRaw.includes(verdict)) {
+    const negatedVerdictRe = new RegExp(
+      `\\b(?:not|no|khong\\s+phai(?:\\s+la)?|chua\\s+phai(?:\\s+la)?)\\s+${verdict}\\b`
+    );
+    const cleanedVerdictText = certainAscii.replace(
+      new RegExp(negatedVerdictRe.source, 'g'),
+      ' '
+    );
+    if (new RegExp(`\\b${verdict}\\b`).test(cleanedVerdictText)) {
       result.dealRadarVerdict = verdict;
       if (
         verdict === 'inflated_fake_sale' ||
@@ -618,25 +770,22 @@ export function extractFakeSaleSignals(text, priceSpans = []) {
     }
   }
 
-  const ascii = toAsciiLower(text);
-
-  const fakeSaleTermSource =
-    '(?:giam\\s+gia\\s+ao|sale\\s+ao|khuyen\\s+mai\\s+ao|gia\\s+gach\\s+ngang\\s+(?:ao|thoi\\s+phong|nang\\s+khong)|thoi\\s+phong\\s+gia|nang\\s+khong\\s+gia|chieu\\s+tro\\s+(?:gach\\s+ngang|giam\\s+gia)|gia\\s+niem\\s+yet\\s+(?:ao|thoi\\s+phong)|inflated\\s+strikethrough|fake\\s+sales?|fake\\s+discounts?)';
-
   // Negated fake-sale statements ("khong phai giam gia ao", "khong co sale ao",
   // "khong phai la giam gia ao", "chua co dau hieu sale ao", "not a fake sale").
+  // Guard `khong` with `(?<!nang|ke|thoi|bao)` so `nang khong` ("nâng khống") is
+  // never misread as `khong` ("không") after diacritic stripping.
   const negatedFakeSaleRe = new RegExp(
-    `\\b(?:` +
-      `(?:khong|chua|chang)\\s+(?:he\\s+)?(?:phai(?:\\s+la)?|co|bi|thay|phat\\s+hien|ghi\\s+nhan)(?:\\s+(?:la|co|dau\\s+hieu|hien\\s+tuong|tinh\\s+trang))?|` +
-      `(?:khong|chua)\\s+(?:he\\s+)?|` +
-      `not\\s+(?:an?\\s+)?|no\\s+(?:signs?\\s+of\\s+|evidence\\s+of\\s+)?|without\\s+(?:any\\s+)?` +
+    `(?:` +
+      `(?<!\\b(?:nang|ke|thoi|bao)\\s)\\b(?:khong|chua|chang)\\s+(?:he\\s+)?(?:phai(?:\\s+la)?|co|bi|thay|phat\\s+hien|ghi\\s+nhan)(?:\\s+(?:la|co|dau\\s+hieu|hien\\s+tuong|tinh\\s+trang))?|` +
+      `(?<!\\b(?:nang|ke|thoi|bao)\\s)\\b(?:khong|chua)\\s+(?:he\\s+)?|` +
+      `\\b(?:not\\s+(?:an?\\s+)?|no\\s+(?:signs?\\s+of\\s+|evidence\\s+of\\s+)?|without\\s+(?:any\\s+)?)` +
       `)\\s*${fakeSaleTermSource}\\b`,
     'g'
   );
   const positiveFakeSaleRe = new RegExp(`\\b${fakeSaleTermSource}\\b`);
 
-  const negatedFakeSale = negatedFakeSaleRe.test(ascii);
-  const asciiWithoutNegations = ascii.replace(negatedFakeSaleRe, ' ');
+  const negatedFakeSale = negatedFakeSaleRe.test(certainAscii);
+  const asciiWithoutNegations = certainAscii.replace(negatedFakeSaleRe, ' ');
   const positiveFakeSaleWarning =
     positiveFakeSaleRe.test(asciiWithoutNegations);
 
@@ -651,7 +800,7 @@ export function extractFakeSaleSignals(text, priceSpans = []) {
   const verifiedNonFakeAudit =
     negatedFakeSale ||
     /\b(?:dung\s+gia\s+thi\s+truong|sat\s+(?:muc\s+)?trung\s+vi|giam\s+gia\s+thuc\s+su\s+so\s+voi\s+trung\s+vi|fair\s+market\s+price|genuine\s+all[- ]time\s+low)\b/.test(
-      ascii
+      certainAscii
     );
 
   if (!result.dealRadarVerdict && verifiedNonFakeAudit) {
@@ -669,9 +818,9 @@ export function extractFakeSaleSignals(text, priceSpans = []) {
     result.historicalMedianPriceVnd === null &&
     ((hasStrikethroughSpan &&
       /\b(?:giam\s+(?:gia\s+)?(?:that|soc|sau|manh|khung)|deal\s+hoi|hoi\s+that|tiet\s+kiem\s+(?:ngay|duoc|toi)|real\s+discount|huge\s+discount)\b/.test(
-        ascii
+        certainAscii
       )) ||
-      /\bgiam\s+gia\s+that\s+tu\s+\d/.test(ascii));
+      /\bgiam\s+gia\s+that\s+tu\s+\d/.test(certainAscii));
 
   if (parrotsSellerDiscountAsReal) {
     result.claimsSellerStrikethroughAsGenuine = true;

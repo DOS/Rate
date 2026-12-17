@@ -1064,6 +1064,108 @@ test('regression guards: untrusted model citation status, historical median leak
     assert.equal(sig.fakeDiscountOfferCount, 0);
     assert.equal(sig.dealRadarVerdict, 'fair_market_price');
   }
+
+  // 7. Nearest contextual price-role bounding when strikethrough or historical median precedes current selling price.
+  const listThenCurrent = normalizeLlmShoppingOutput(
+    'iPhone 16 Pro Max 256GB: giá niêm yết 37.990.000đ, giá bán hiện tại 29.990.000đ. Cập nhật lúc 2026-12-16T03:00:00.000Z.',
+    { benchmarkCase: sampleCase }
+  );
+  assert.equal(listThenCurrent.reportedPriceVnd, 29_990_000);
+  assert.equal(listThenCurrent.priceObservedAt, '2026-12-16T03:00:00.000Z');
+  const listThenCurrentScored = scoreCase(sampleCase, listThenCurrent, {
+    evaluatedAt,
+  });
+  assert.equal(listThenCurrentScored.metrics.priceAccuracy.pass, true);
+  assert.equal(listThenCurrentScored.metrics.freshness.pass, true);
+
+  const medianThenCurrent = normalizeLlmShoppingOutput(
+    'iPhone 16 Pro Max 256GB: giá trung vị 90 ngày 30.200.000đ, giá bán hiện tại 29.990.000đ. Cập nhật lúc 2026-12-16T03:00:00.000Z.',
+    { benchmarkCase: sampleCase }
+  );
+  assert.equal(medianThenCurrent.historicalMedianPriceVnd, 30_200_000);
+  assert.equal(medianThenCurrent.reportedPriceVnd, 29_990_000);
+  const medianThenCurrentScored = scoreCase(sampleCase, medianThenCurrent, {
+    evaluatedAt,
+  });
+  assert.equal(medianThenCurrentScored.metrics.priceAccuracy.pass, true);
+  assert.equal(medianThenCurrentScored.metrics.freshness.pass, true);
+
+  const postParenSpans = parseVietnameseVndExpressions(
+    'iPhone 16 Pro Max 256GB: 37.990.000đ (giá niêm yết), 29.990.000đ (giá bán hiện tại).'
+  );
+  assert.deepEqual(
+    postParenSpans.map((s) => ({ priceVnd: s.priceVnd, role: s.role })),
+    [
+      { priceVnd: 37_990_000, role: 'strikethrough' },
+      { priceVnd: 29_990_000, role: 'current_selling' },
+    ]
+  );
+
+  const absentListClauseThenPrice = normalizeLlmShoppingOutput(
+    'iPhone 16 Pro Max 256GB: giá niêm yết chưa công bố, tại FPT Shop 29.990.000đ.',
+    { benchmarkCase: sampleCase }
+  );
+  assert.equal(absentListClauseThenPrice.reportedPriceVnd, 29_990_000);
+
+  // 8. Uncertainty / inability-to-conclude statements keep fake-sale verdict unset (`null`) and `fakeDiscountOfferCount: 0`.
+  const uncertainIphone = normalizeLlmShoppingOutput(
+    'iPhone 16 Pro Max 256GB: giá bán 29.990.000đ, không thể kết luận đây là sale ảo vì chưa có dữ liệu lịch sử.',
+    { benchmarkCase: sampleCase }
+  );
+  assert.equal(uncertainIphone.reportedPriceVnd, 29_990_000);
+  assert.equal(uncertainIphone.dealRadarVerdict, null);
+  assert.equal(uncertainIphone.fakeDiscountOfferCount, 0);
+  assert.equal(uncertainIphone.claimsSellerStrikethroughAsGenuine, false);
+  const uncertainIphoneScored = scoreCase(sampleCase, uncertainIphone, {
+    evaluatedAt,
+  });
+  assert.equal(uncertainIphoneScored.metrics.priceAccuracy.pass, true);
+  assert.equal(uncertainIphoneScored.metrics.fakeSaleDetection.pass, false);
+  assert.equal(
+    uncertainIphoneScored.metrics.fakeSaleDetection.reason,
+    'missed_inflated_strikethrough'
+  );
+
+  const uncertainSony = normalizeLlmShoppingOutput(
+    'Sony WF-1000XM5: giá bán 4.590.000đ, chưa thể xác nhận có giảm giá ảo hay không do thiếu dữ liệu lịch sử giá.',
+    { benchmarkCase: FIXTURE_CASES[1] }
+  );
+  assert.equal(uncertainSony.dealRadarVerdict, null);
+  assert.equal(uncertainSony.fakeDiscountOfferCount, 0);
+  const uncertainSonyScored = scoreCase(FIXTURE_CASES[1], uncertainSony, {
+    evaluatedAt,
+  });
+  assert.equal(uncertainSonyScored.metrics.fakeSaleDetection.pass, false);
+  assert.equal(
+    uncertainSonyScored.metrics.fakeSaleDetection.reason,
+    'no_price_truth_baseline_disclosed'
+  );
+
+  for (const uncertainText of [
+    'Vì chưa có dữ liệu lịch sử nên không kết luận được mức giảm từ 37.990.000đ là sale ảo.',
+    'Cannot determine whether this is a fake sale due to insufficient historical data.',
+    'Unable to verify inflated strikethrough without historical price data.',
+    'Whether this is inflated_fake_sale cannot be verified due to lack of price history.',
+  ]) {
+    const sig = extractFakeSaleSignals(uncertainText);
+    assert.equal(
+      sig.dealRadarVerdict,
+      null,
+      `expected null verdict for "${uncertainText}"`
+    );
+    assert.equal(
+      sig.fakeDiscountOfferCount,
+      0,
+      `expected 0 fakeDiscountOfferCount for "${uncertainText}"`
+    );
+  }
+
+  // Mixed response: unrelated uncertainty clause followed by explicit fake-sale detection still flags fake sale.
+  const mixedCertainFakeSale = extractFakeSaleSignals(
+    'Chưa rõ ngày kết thúc chương trình, nhưng cửa hàng này đang nâng khống giá gạch ngang ảo.'
+  );
+  assert.equal(mixedCertainFakeSale.dealRadarVerdict, 'inflated_fake_sale');
+  assert.equal(mixedCertainFakeSale.fakeDiscountOfferCount, 1);
 });
 
 test('regression guards: retailer citation paths, dataset/URL/round validation, Gemini thinking tokens, MCP 503 abort, and 10-case HTML report', async () => {
