@@ -67,6 +67,8 @@ import {
   parseMillimeterScopePin,
   scopeOffersByMillimeterPin,
   slugCarriesMillimeterSize,
+  slugHasMillimeterPinConnectivityConflict,
+  slugSatisfiesMillimeterPin,
   type MillimeterScopePin,
 } from '@/lib/alphanumeric-search';
 import { rankModelCandidates } from '@/lib/model-match';
@@ -5025,7 +5027,7 @@ async function resolveSlugWithOptionalMillimeterPin(
 
   if (parsedPin) {
     if (readers.resolveCompareTokenTarget) {
-      if (slugCarriesMillimeterSize(parsedPin.baseSlug, parsedPin.mmSize)) {
+      if (slugSatisfiesMillimeterPin(parsedPin.baseSlug, parsedPin)) {
         const baseFirstResolved = await readers.resolveCompareTokenTarget(
           parsedPin.baseSlug
         );
@@ -5037,7 +5039,7 @@ async function resolveSlugWithOptionalMillimeterPin(
           !baseFirstVariant.includes('@') &&
           (baseFirstVariant.toLowerCase() ===
             parsedPin.baseSlug.toLowerCase() ||
-            slugCarriesMillimeterSize(baseFirstVariant, parsedPin.mmSize))
+            slugSatisfiesMillimeterPin(baseFirstVariant, parsedPin))
         ) {
           return {
             resolvedSlug: baseFirstVariant,
@@ -5054,7 +5056,8 @@ async function resolveSlugWithOptionalMillimeterPin(
       if (
         directVariant &&
         !directVariant.includes('@') &&
-        slugCarriesMillimeterSize(directVariant, parsedPin.mmSize)
+        slugCarriesMillimeterSize(directVariant, parsedPin.mmSize) &&
+        !slugHasMillimeterPinConnectivityConflict(directVariant, parsedPin)
       ) {
         return {
           resolvedSlug: directVariant,
@@ -6512,7 +6515,7 @@ async function executeCompareDevicesByUseCase(
           ? parseMcpSpecScopePin(requested)
           : null;
       if (mmPin) {
-        if (slugCarriesMillimeterSize(mmPin.baseSlug, mmPin.mmSize)) {
+        if (slugSatisfiesMillimeterPin(mmPin.baseSlug, mmPin)) {
           const baseFirstTarget = await resolveToken(mmPin.baseSlug);
           const baseFirstVariantSlug =
             safeStringOrNull(safeGetOwn(baseFirstTarget, 'variantSlug')) ??
@@ -6522,7 +6525,7 @@ async function executeCompareDevicesByUseCase(
             !baseFirstVariantSlug.includes('@') &&
             (baseFirstVariantSlug.toLowerCase() ===
               mmPin.baseSlug.toLowerCase() ||
-              slugCarriesMillimeterSize(baseFirstVariantSlug, mmPin.mmSize))
+              slugSatisfiesMillimeterPin(baseFirstVariantSlug, mmPin))
           ) {
             return {
               requested,
@@ -6542,7 +6545,8 @@ async function executeCompareDevicesByUseCase(
         if (
           directVariantSlug &&
           !directVariantSlug.includes('@') &&
-          slugCarriesMillimeterSize(directVariantSlug, mmPin.mmSize)
+          slugCarriesMillimeterSize(directVariantSlug, mmPin.mmSize) &&
+          !slugHasMillimeterPinConnectivityConflict(directVariantSlug, mmPin)
         ) {
           return {
             requested,

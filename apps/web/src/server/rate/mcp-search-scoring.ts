@@ -2083,6 +2083,7 @@ export function buildSoftSpecRecallQueries(
   // relative appearance order, without soft RAM/WiFi/wrapper words).
   const { words } = foldToAsciiWordsAndMeta(parsed.rawText, MAX_QUERY_LEN);
   const orderedModelAndTiers: string[] = [];
+  const orderedWithSeriesConnectors: string[] = [];
   const orderedWithoutMtmTail: string[] = [];
   const mtmTailParts = new Set<string>();
   for (let g = 0; g < parsed.mtmHyphenGroups.length; g += 1) {
@@ -2179,7 +2180,14 @@ export function buildSoftSpecRecallQueries(
       idx += 2;
       continue;
     }
-    if (SINGLE_WORD_NOISE.has(w) || SOFT_MODEL_CONNECTOR_WORDS.has(w)) {
+    if (SINGLE_WORD_NOISE.has(w)) {
+      idx += 1;
+      continue;
+    }
+    if (SOFT_MODEL_CONNECTOR_WORDS.has(w)) {
+      if (w === 'series' || w === 'gen') {
+        orderedWithSeriesConnectors.push(w);
+      }
       idx += 1;
       continue;
     }
@@ -2196,6 +2204,7 @@ export function buildSoftSpecRecallQueries(
     }
 
     orderedModelAndTiers.push(w);
+    orderedWithSeriesConnectors.push(w);
     if (!mtmTailParts.has(w)) {
       orderedWithoutMtmTail.push(w);
     }
@@ -2214,9 +2223,17 @@ export function buildSoftSpecRecallQueries(
     }
   }
   const spacedBase = orderedModelAndTiers.join(' ');
+  const seriesConnectorBase = orderedWithSeriesConnectors.join(' ');
   const storageSuffix =
     parsed.storageGb !== null ? ` ${formatStorageLabel(parsed.storageGb)}` : '';
   const fiveGSuffix = parsed.connectivity === '5g' ? ' 5G' : '';
+  const mmSuffix = parsed.mmSizes.length === 1 ? ` ${parsed.mmSizes[0]}mm` : '';
+  const watchConnSuffix =
+    parsed.connectivity === 'cellular_lte'
+      ? ' LTE'
+      : parsed.connectivity === 'gps_only'
+        ? ' GPS'
+        : '';
 
   // 1. Apple `<Model> <Chip> <Size> inch <Storage>` canonical layout
   //    (for example "MacBook Air M4 13 inch 256GB", "iPad Air M4 11 inch 128GB").
@@ -2232,6 +2249,26 @@ export function buildSoftSpecRecallQueries(
       `${applePrefix} ${parsed.screenInch}-inch${fiveGSuffix}${storageSuffix}`
     );
     pushCandidate(`${applePrefix}${fiveGSuffix}`);
+  }
+
+  // 1b. Smartwatch millimeter + connectivity recall queries so queries such as
+  //     "Apple Watch Series 11 42mm eSIM" or "Galaxy Watch 8 44mm GPS" recall
+  //     dedicated mm/connectivity rows (preserving "Series"/"Gen" for ILIKE
+  //     matches) before falling back to the base family.
+  const watchRecallBase = seriesConnectorBase || hyphenatedBase;
+  if (watchRecallBase && (mmSuffix || watchConnSuffix)) {
+    if (mmSuffix && watchConnSuffix) {
+      pushCandidate(`${watchRecallBase}${mmSuffix}${watchConnSuffix}`);
+    }
+    if (mmSuffix) {
+      pushCandidate(`${watchRecallBase}${mmSuffix}`);
+    }
+    if (watchConnSuffix) {
+      pushCandidate(`${watchRecallBase}${watchConnSuffix}`);
+    }
+    if (seriesConnectorBase && seriesConnectorBase !== hyphenatedBase) {
+      pushCandidate(seriesConnectorBase);
+    }
   }
 
   // 2. Soft-spec stripped query retaining 5G + Storage (e.g. "iPad A16 128GB",
@@ -2327,6 +2364,7 @@ interface ExtractedCandidateProfile {
   hasExplicit4gOrLte: boolean;
   hasExplicitCellularIdentity: boolean;
   hasExplicitWifiOnlyIdentity: boolean;
+  hasExplicitGpsOnlyIdentity: boolean;
 }
 
 function isWifiWlanStandardGenerationAt(
@@ -2681,6 +2719,9 @@ function extractCandidateProfile(
   );
   const hasExplicitWifiOnlyIdentity =
     !hasExplicitCellularIdentity && hasStandaloneWifiOnProduct;
+  const hasExplicitGpsOnlyIdentity =
+    !hasExplicitCellularIdentity &&
+    (idWordSet.has('gps') || idWordSet.has('bluetooth'));
 
   return {
     category,
@@ -2696,6 +2737,7 @@ function extractCandidateProfile(
     hasExplicit4gOrLte,
     hasExplicitCellularIdentity,
     hasExplicitWifiOnlyIdentity,
+    hasExplicitGpsOnlyIdentity,
   };
 }
 
@@ -3153,9 +3195,11 @@ export function hasDefinitiveProductLevelConflict(
 
   // 7. Definitive product-level connectivity conflicts:
   //    - WiFi-only query on tablet/watch rejects explicit cellular master ("5G", "LTE", "Cellular", "4G").
-  //    - 4G-only query rejects explicit 5G master ("Redmi Note 15 Pro 4G" vs "Redmi Note 15 Pro 5G").
+  //    - 4G-only query rejects explicit 5G, WiFi-only, or GPS-only watch master.
   //    - GPS-only watch query rejects explicit cellular master ("Watch 44mm GPS" vs "Watch 44mm LTE").
-  //    - 5G query rejects master whose own title explicitly declares WiFi-only or 4G-only.
+  //    - Cellular/LTE/eSIM query rejects explicit WiFi-only or GPS/Bluetooth-only watch master
+  //      even when millimeter case size already matches ("Watch 42mm LTE" vs "Watch 42mm GPS").
+  //    - 5G query rejects master whose own title explicitly declares WiFi-only, 4G-only, or GPS-only watch.
   if (
     parsedQuery.connectivity === 'wifi_only' &&
     (profile.category === 'tablets' || profile.category === 'smartwatches') &&
@@ -3163,7 +3207,13 @@ export function hasDefinitiveProductLevelConflict(
   ) {
     return true;
   }
-  if (parsedQuery.connectivity === '4g_only' && profile.hasExplicit5g) {
+  if (
+    parsedQuery.connectivity === '4g_only' &&
+    (profile.hasExplicit5g ||
+      profile.hasExplicitWifiOnlyIdentity ||
+      (profile.category === 'smartwatches' &&
+        profile.hasExplicitGpsOnlyIdentity))
+  ) {
     return true;
   }
   if (
@@ -3174,9 +3224,20 @@ export function hasDefinitiveProductLevelConflict(
     return true;
   }
   if (
+    parsedQuery.connectivity === 'cellular_lte' &&
+    (profile.hasExplicitWifiOnlyIdentity ||
+      (profile.category === 'smartwatches' &&
+        profile.hasExplicitGpsOnlyIdentity))
+  ) {
+    return true;
+  }
+  if (
     parsedQuery.connectivity === '5g' &&
     (profile.hasExplicitWifiOnlyIdentity ||
-      (profile.category === 'smartphones' && profile.hasExplicit4gOnlyIdentity))
+      (profile.category === 'smartphones' &&
+        profile.hasExplicit4gOnlyIdentity) ||
+      (profile.category === 'smartwatches' &&
+        profile.hasExplicitGpsOnlyIdentity))
   ) {
     return true;
   }
@@ -3265,8 +3326,11 @@ function pinSegmentToConnectivity(
     case '4g':
       return '4g_only';
     case 'lte':
+    case 'cellular':
+    case 'esim':
       return 'cellular_lte';
     case 'gps':
+    case 'bluetooth':
       return 'gps_only';
     default:
       return null;
@@ -3581,6 +3645,7 @@ export function slugSatisfiesMcpSpecPin(
     pin.connectivity === 'cellular_lte' &&
     !wordSet.has('lte') &&
     !wordSet.has('cellular') &&
+    !wordSet.has('esim') &&
     !wordSet.has('5g') &&
     !wordSet.has('4g')
   ) {
@@ -3592,15 +3657,18 @@ export function slugSatisfiesMcpSpecPin(
       wordSet.has('5g') ||
       wordSet.has('4g') ||
       wordSet.has('lte') ||
-      wordSet.has('cellular'))
+      wordSet.has('cellular') ||
+      wordSet.has('esim'))
   ) {
     return false;
   }
   if (
     pin.connectivity === 'gps_only' &&
-    (!wordSet.has('gps') ||
+    ((!wordSet.has('gps') && !wordSet.has('bluetooth')) ||
       wordSet.has('lte') ||
       wordSet.has('cellular') ||
+      wordSet.has('esim') ||
+      wordSet.has('4g') ||
       wordSet.has('5g'))
   ) {
     return false;
@@ -3675,47 +3743,41 @@ export function slugHasExplicitConflictWithSpecPin(
   }
 
   const hasStandaloneWifiInSlug = hasStandaloneWifiQualifierToken(words);
-  if (
-    pin.connectivity === 'wifi_only' &&
-    (wordSet.has('5g') ||
-      wordSet.has('4g') ||
-      wordSet.has('lte') ||
-      wordSet.has('cellular'))
-  ) {
+  const hasExplicitCellularInSlug =
+    wordSet.has('5g') ||
+    wordSet.has('4g') ||
+    wordSet.has('lte') ||
+    wordSet.has('cellular') ||
+    wordSet.has('esim');
+  const hasExplicitGpsOrBtOnlyInSlug =
+    (wordSet.has('gps') || wordSet.has('bluetooth')) &&
+    !hasExplicitCellularInSlug;
+  if (pin.connectivity === 'wifi_only' && hasExplicitCellularInSlug) {
     return true;
   }
   if (
     pin.connectivity === '5g' &&
     (hasStandaloneWifiInSlug ||
-      wordSet.has('gps') ||
+      hasExplicitGpsOrBtOnlyInSlug ||
       (wordSet.has('4g') && !wordSet.has('5g')))
   ) {
     return true;
   }
   if (
     pin.connectivity === '4g_only' &&
-    (hasStandaloneWifiInSlug || wordSet.has('5g'))
+    (hasStandaloneWifiInSlug ||
+      hasExplicitGpsOrBtOnlyInSlug ||
+      wordSet.has('5g'))
   ) {
     return true;
   }
   if (
     pin.connectivity === 'cellular_lte' &&
-    (hasStandaloneWifiInSlug ||
-      (wordSet.has('gps') &&
-        !wordSet.has('lte') &&
-        !wordSet.has('cellular') &&
-        !wordSet.has('5g') &&
-        !wordSet.has('4g')))
+    (hasStandaloneWifiInSlug || hasExplicitGpsOrBtOnlyInSlug)
   ) {
     return true;
   }
-  if (
-    pin.connectivity === 'gps_only' &&
-    (wordSet.has('5g') ||
-      wordSet.has('4g') ||
-      wordSet.has('lte') ||
-      wordSet.has('cellular'))
-  ) {
+  if (pin.connectivity === 'gps_only' && hasExplicitCellularInSlug) {
     return true;
   }
 
@@ -3903,7 +3965,13 @@ function scopeProductOffersForSpecConstraints(params: {
         hasConfirmed5g: false,
       };
     }
-  } else if (connectivity === '4g_only' && profile.hasExplicit5g) {
+  } else if (
+    connectivity === '4g_only' &&
+    (profile.hasExplicit5g ||
+      profile.hasExplicitWifiOnlyIdentity ||
+      (profile.category === 'smartwatches' &&
+        profile.hasExplicitGpsOnlyIdentity))
+  ) {
     return {
       matches: false,
       scopedOffers: [],
@@ -3933,7 +4001,10 @@ function scopeProductOffersForSpecConstraints(params: {
   } else if (
     connectivity === '5g' &&
     (profile.hasExplicitWifiOnlyIdentity ||
-      (profile.category === 'smartphones' && profile.hasExplicit4gOnlyIdentity))
+      (profile.category === 'smartphones' &&
+        profile.hasExplicit4gOnlyIdentity) ||
+      (profile.category === 'smartwatches' &&
+        profile.hasExplicitGpsOnlyIdentity))
   ) {
     return {
       matches: false,
@@ -3943,7 +4014,9 @@ function scopeProductOffersForSpecConstraints(params: {
     };
   } else if (
     connectivity === 'cellular_lte' &&
-    profile.hasExplicitWifiOnlyIdentity
+    (profile.hasExplicitWifiOnlyIdentity ||
+      (profile.category === 'smartwatches' &&
+        profile.hasExplicitGpsOnlyIdentity))
   ) {
     return {
       matches: false,
@@ -4134,6 +4207,14 @@ function scopeProductOffersForSpecConstraints(params: {
         filteredOutByConnectivity = true;
         continue;
       }
+      if (
+        profile.category === 'smartwatches' &&
+        (sig.hasWifi || sig.hasGpsOrBt) &&
+        !sig.hasCellular
+      ) {
+        filteredOutByConnectivity = true;
+        continue;
+      }
     } else if (
       connectivity === 'gps_only' &&
       (strictPin || profile.category === 'smartwatches')
@@ -4173,6 +4254,7 @@ function scopeProductOffersForSpecConstraints(params: {
   let matchingActiveScreenCount = 0;
   let matchingActivePartCount = 0;
   let matchingActive5gCount = 0;
+  let matchingActive4gOrLteCount = 0;
   let matchingActiveCellularCount = 0;
   for (let s = 0; s < preNarrowSignals.length; s += 1) {
     const sig = preNarrowSignals[s]!;
@@ -4197,6 +4279,9 @@ function scopeProductOffersForSpecConstraints(params: {
     }
     if (sig.has5g) {
       matchingActive5gCount += 1;
+    }
+    if (sig.has4gOrLte) {
+      matchingActive4gOrLteCount += 1;
     }
     if (sig.hasCellular) {
       matchingActiveCellularCount += 1;
@@ -4303,6 +4388,19 @@ function scopeProductOffersForSpecConstraints(params: {
     };
   }
   if (
+    connectivity === '4g_only' &&
+    profile.category !== 'smartphones' &&
+    !profile.hasExplicit4gOrLte &&
+    matchingActive4gOrLteCount === 0
+  ) {
+    return {
+      matches: false,
+      scopedOffers: [],
+      specScopePin: null,
+      hasConfirmed5g: false,
+    };
+  }
+  if (
     connectivity === 'cellular_lte' &&
     !profile.hasExplicitCellularIdentity &&
     !profile.hasExplicit4gOrLte &&
@@ -4319,7 +4417,7 @@ function scopeProductOffersForSpecConstraints(params: {
     strictPin &&
     rawOffers.length === 0 &&
     ((connectivity === 'wifi_only' && !profile.hasExplicitWifiOnlyIdentity) ||
-      connectivity === 'gps_only' ||
+      (connectivity === 'gps_only' && !profile.hasExplicitGpsOnlyIdentity) ||
       (connectivity === '4g_only' && !profile.hasExplicit4gOnlyIdentity) ||
       (connectivity === '5g' && !profile.hasExplicit5g))
   ) {
@@ -4956,13 +5054,32 @@ export function filterAndRankMcpSearchCandidates(params: {
         : !profile.hasExplicitCellularIdentity
           ? 55
           : 0;
-    } else if (
-      parsedQuery.connectivity === '4g_only' ||
-      parsedQuery.connectivity === 'cellular_lte'
-    ) {
-      score += profile.hasExplicit4gOrLte ? 70 : 45;
+    } else if (parsedQuery.connectivity === 'cellular_lte') {
+      const hasSurvivingCellular = survivingSignals.some(
+        (sig) => !sig.isAccessory && sig.hasCellular
+      );
+      score +=
+        profile.hasExplicitCellularIdentity || profile.hasExplicit4gOrLte
+          ? 85
+          : hasSurvivingCellular
+            ? 65
+            : 35;
+    } else if (parsedQuery.connectivity === '4g_only') {
+      const hasSurviving4g = survivingSignals.some(
+        (sig) => !sig.isAccessory && sig.has4gOrLte
+      );
+      score += profile.hasExplicit4gOrLte ? 80 : hasSurviving4g ? 60 : 40;
     } else if (parsedQuery.connectivity === 'gps_only') {
-      score += !profile.hasExplicitCellularIdentity ? 60 : 0;
+      const hasSurvivingGpsOrBt = survivingSignals.some(
+        (sig) => !sig.isAccessory && sig.hasGpsOrBt && !sig.hasCellular
+      );
+      score += profile.hasExplicitGpsOnlyIdentity
+        ? 85
+        : !profile.hasExplicitCellularIdentity
+          ? hasSurvivingGpsOrBt
+            ? 65
+            : 45
+          : 0;
     }
 
     // 8. Prefer in-stock priced products among equally well-matched variants,

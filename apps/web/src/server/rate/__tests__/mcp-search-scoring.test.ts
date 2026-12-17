@@ -10,6 +10,11 @@ import {
   type MasterProduct,
   type MerchantOffer,
 } from '@/lib/rate-api';
+import {
+  parseMillimeterScopePin,
+  slugHasMillimeterPinConnectivityConflict,
+  slugSatisfiesMillimeterPin,
+} from '@/lib/alphanumeric-search';
 import { BoundedSlidingWindowRateLimiter } from '@/server/rate/api-handler';
 import { handleMcpHttpPost, type McpDataReaders } from '@/server/rate/mcp';
 import {
@@ -4560,5 +4565,291 @@ describe('MCP soft spec-token search recall and variant conflict-guard scoring (
       rankedRedmi2g32g[0]!.offers.map((o) => o.id),
       ['off-redmi-2g-32g']
     );
+  });
+
+  test('enforces smartwatch connectivity recall and GPS vs LTE isolation even when millimeter size matches (DOS/Rate#4226)', () => {
+    const observedIso = new Date().toISOString();
+
+    // 1. Soft spec recall queries emit mm + watch connectivity variants for smartwatches,
+    //    while keeping non-connectivity watch queries untouched.
+    const aw11EsimRecall = buildSoftSpecRecallQueries(
+      'Apple Watch Series 11 42mm eSIM',
+      { category: 'smartwatches' }
+    ).map((q) => q.toLowerCase());
+    assert.ok(
+      aw11EsimRecall.includes('apple watch series 11 42mm lte'),
+      `Expected 42mm lte recall in ${JSON.stringify(aw11EsimRecall)}`
+    );
+    assert.ok(
+      aw11EsimRecall.includes('apple watch series 11 42mm'),
+      `Expected 42mm recall in ${JSON.stringify(aw11EsimRecall)}`
+    );
+
+    const gw8GpsRecall = buildSoftSpecRecallQueries(
+      'Samsung Galaxy Watch 8 44mm GPS',
+      { category: 'smartwatches' }
+    ).map((q) => q.toLowerCase());
+    assert.ok(
+      gw8GpsRecall.includes('samsung galaxy watch 8 44mm'),
+      `Expected 44mm fallback recall in ${JSON.stringify(gw8GpsRecall)}`
+    );
+
+    const neutralWatchRecall = buildSoftSpecRecallQueries(
+      'Apple Watch Series 11 42mm',
+      { category: 'smartwatches' }
+    ).map((q) => q.toLowerCase());
+    assert.equal(
+      neutralWatchRecall.some((q) => /\b(lte|gps)\b/.test(q)),
+      false,
+      'Non-connectivity watch query must not invent LTE/GPS recall tokens'
+    );
+
+    // 2. Millimeter pin helpers enforce connectivity even when mm size matches
+    const pin42Lte = parseMillimeterScopePin('apple-watch-series-11@42mm-lte')!;
+    const pin44Gps = parseMillimeterScopePin(
+      'samsung-galaxy-watch-8@44mm-gps'
+    )!;
+    const pin42Plain = parseMillimeterScopePin('apple-watch-series-11@42mm')!;
+    assert.ok(pin42Lte && pin44Gps && pin42Plain);
+    assert.equal(
+      slugHasMillimeterPinConnectivityConflict(
+        'apple-watch-series-11-42mm-gps',
+        pin42Lte
+      ),
+      true
+    );
+    assert.equal(
+      slugHasMillimeterPinConnectivityConflict(
+        'samsung-galaxy-watch-8-44mm-lte',
+        pin44Gps
+      ),
+      true
+    );
+    assert.equal(
+      slugSatisfiesMillimeterPin('apple-watch-series-11-42mm-gps', pin42Lte),
+      false
+    );
+    assert.equal(
+      slugSatisfiesMillimeterPin('apple-watch-series-11-42mm', pin42Lte),
+      false
+    );
+    assert.equal(
+      slugSatisfiesMillimeterPin('apple-watch-series-11-42mm-lte', pin42Lte),
+      true
+    );
+    assert.equal(
+      slugSatisfiesMillimeterPin('apple-watch-series-11-42mm', pin42Plain),
+      true
+    );
+
+    // 3. Spec pin parsing & conflict checks for esim / cellular / bluetooth / gps
+    const esimPin = parseMcpSpecScopePin('apple-watch-series-11-42mm@esim');
+    assert.equal(esimPin?.connectivity, 'cellular_lte');
+    const cellularPin = parseMcpSpecScopePin(
+      'apple-watch-series-11-42mm@cellular'
+    );
+    assert.equal(cellularPin?.connectivity, 'cellular_lte');
+    const btPin = parseMcpSpecScopePin('galaxy-watch-8-44mm@bluetooth');
+    assert.equal(btPin?.connectivity, 'gps_only');
+
+    assert.equal(
+      slugHasExplicitConflictWithSpecPin(
+        'apple-watch-series-11-42mm-gps',
+        esimPin!
+      ),
+      true
+    );
+    assert.equal(
+      slugSatisfiesMcpSpecPin('apple-watch-series-11-42mm-lte', esimPin!),
+      true
+    );
+    assert.equal(
+      slugHasExplicitConflictWithSpecPin('galaxy-watch-8-44mm-lte', btPin!),
+      true
+    );
+    assert.equal(
+      slugSatisfiesMcpSpecPin('galaxy-watch-8-44mm-gps', btPin!),
+      true
+    );
+
+    // 4. Smartwatch GPS vs LTE isolation when millimeter case size already matches
+    const aw11Gps = makeMasterProduct({
+      id: 'aw11-42-gps',
+      slug: 'apple-watch-series-11-42mm-gps',
+      name: 'Apple Watch Series 11 42mm GPS',
+      brand: 'Apple',
+      model: 'Watch Series 11 42mm GPS',
+      category_id: 'smartwatches',
+      min_price: 10_490_000,
+      max_price: 10_990_000,
+    });
+    const aw11Lte = makeMasterProduct({
+      id: 'aw11-42-lte',
+      slug: 'apple-watch-series-11-42mm-lte',
+      name: 'Apple Watch Series 11 42mm LTE',
+      brand: 'Apple',
+      model: 'Watch Series 11 42mm LTE',
+      category_id: 'smartwatches',
+      min_price: 12_990_000,
+      max_price: 13_490_000,
+    });
+    const aw11Neutral = makeMasterProduct({
+      id: 'aw11-42-neutral',
+      slug: 'apple-watch-series-11-42mm',
+      name: 'Apple Watch Series 11 42mm',
+      brand: 'Apple',
+      model: 'Watch Series 11 42mm',
+      category_id: 'smartwatches',
+      min_price: 10_490_000,
+      max_price: 13_490_000,
+    });
+
+    // GPS query rejects LTE product and ranks explicit GPS above neutral
+    const gpsRanked = filterAndRankMcpSearchCandidates({
+      query: 'Apple Watch Series 11 42mm GPS',
+      category: 'smartwatches',
+      candidates: [aw11Lte, aw11Neutral, aw11Gps],
+      offersList: [
+        [
+          makeActiveOffer({
+            id: 'off-aw11-lte',
+            masterId: aw11Lte.id,
+            title: 'Apple Watch Series 11 42mm LTE',
+            priceCurrent: 12_990_000,
+            observedIso,
+          }),
+        ],
+        [
+          makeActiveOffer({
+            id: 'off-aw11-neutral-gps',
+            masterId: aw11Neutral.id,
+            title: 'Apple Watch Series 11 42mm',
+            priceCurrent: 10_490_000,
+            observedIso,
+          }),
+        ],
+        [
+          makeActiveOffer({
+            id: 'off-aw11-gps',
+            masterId: aw11Gps.id,
+            title: 'Apple Watch Series 11 42mm GPS',
+            priceCurrent: 10_490_000,
+            observedIso,
+          }),
+        ],
+      ],
+    });
+    assert.deepEqual(
+      gpsRanked.map((r) => r.product.slug),
+      ['apple-watch-series-11-42mm-gps', 'apple-watch-series-11-42mm']
+    );
+
+    // LTE / Cellular / eSIM query rejects GPS-only watch even though 42mm matches
+    for (const lteQuery of [
+      'Apple Watch Series 11 42mm LTE',
+      'Apple Watch Series 11 42mm Cellular',
+      'Apple Watch Series 11 42mm eSIM',
+    ]) {
+      const parsedLte = parseMcpSearchSpecQualifiers(lteQuery, 'smartwatches');
+      assert.equal(
+        hasDefinitiveProductLevelConflict(parsedLte, aw11Gps),
+        true,
+        `${lteQuery} must reject explicit GPS watch`
+      );
+      const lteOnlyGps = filterAndRankMcpSearchCandidates({
+        query: lteQuery,
+        category: 'smartwatches',
+        candidates: [aw11Gps],
+        offersList: [
+          [
+            makeActiveOffer({
+              id: 'off-aw11-gps-only',
+              masterId: aw11Gps.id,
+              title: 'Apple Watch Series 11 42mm GPS',
+              priceCurrent: 10_490_000,
+              observedIso,
+            }),
+          ],
+        ],
+      });
+      assert.equal(
+        lteOnlyGps.length,
+        0,
+        `${lteQuery} must not return GPS-only watch when only GPS exists`
+      );
+    }
+
+    // Neutral 44mm watch cluster queried for LTE:
+    // - Rejected if it only has GPS or unlabeled offers
+    // - Accepted and scoped strictly to LTE offer when an LTE offer exists
+    const gw8Neutral = makeMasterProduct({
+      id: 'gw8-44-neutral',
+      slug: 'samsung-galaxy-watch-8-44mm',
+      name: 'Samsung Galaxy Watch 8 44mm',
+      brand: 'Samsung',
+      model: 'Galaxy Watch 8 44mm',
+      category_id: 'smartwatches',
+      min_price: 7_990_000,
+      max_price: 9_490_000,
+    });
+    const gw8BtOnly = filterAndRankMcpSearchCandidates({
+      query: 'Samsung Galaxy Watch 8 44mm LTE',
+      category: 'smartwatches',
+      candidates: [gw8Neutral],
+      offersList: [
+        [
+          makeActiveOffer({
+            id: 'off-gw8-bt',
+            masterId: gw8Neutral.id,
+            title: 'Samsung Galaxy Watch 8 44mm Bluetooth GPS',
+            priceCurrent: 7_990_000,
+            observedIso,
+          }),
+        ],
+      ],
+    });
+    assert.equal(
+      gw8BtOnly.length,
+      0,
+      'LTE watch query must reject neutral 44mm cluster with only Bluetooth/GPS offers'
+    );
+
+    const gw8Mixed = filterAndRankMcpSearchCandidates({
+      query: 'Samsung Galaxy Watch 8 44mm LTE',
+      category: 'smartwatches',
+      candidates: [gw8Neutral],
+      offersList: [
+        [
+          makeActiveOffer({
+            id: 'off-gw8-bt',
+            masterId: gw8Neutral.id,
+            title: 'Samsung Galaxy Watch 8 44mm Bluetooth',
+            priceCurrent: 7_990_000,
+            observedIso,
+          }),
+          makeActiveOffer({
+            id: 'off-gw8-lte',
+            masterId: gw8Neutral.id,
+            title: 'Samsung Galaxy Watch 8 44mm LTE eSIM',
+            priceCurrent: 9_490_000,
+            observedIso,
+          }),
+        ],
+      ],
+    });
+    assert.equal(gw8Mixed.length, 1);
+    assert.deepEqual(
+      gw8Mixed[0]!.offers.map((o) => o.id),
+      ['off-gw8-lte']
+    );
+
+    // Normal non-connectivity query ("Apple Watch Series 11 42mm") keeps all 42mm variants
+    const neutralRanked = filterAndRankMcpSearchCandidates({
+      query: 'Apple Watch Series 11 42mm',
+      category: 'smartwatches',
+      candidates: [aw11Gps, aw11Lte, aw11Neutral],
+      offersList: [[], [], []],
+    });
+    assert.equal(neutralRanked.length, 3);
   });
 });

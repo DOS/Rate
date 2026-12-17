@@ -1186,6 +1186,56 @@ export function slugCarriesMillimeterSize(
 }
 
 /**
+ * Checks whether a resolved slug token explicitly encodes a watch connectivity
+ * tier that contradicts a parsed `MillimeterScopePin` (for example GPS/BT-only
+ * against `@44mm-lte`, or LTE/eSIM/Cellular against `@44mm-gps`).
+ */
+export function slugHasMillimeterPinConnectivityConflict(
+  rawSlug: unknown,
+  pin: Pick<MillimeterScopePin, 'cellular' | 'excludeCellular'>
+): boolean {
+  if (typeof rawSlug !== 'string' || !rawSlug) return false;
+  const normalized = normalizeAlphanumericSearchText(
+    rawSlug,
+    MAX_ALPHANUMERIC_SEARCH_LEN
+  );
+  if (!normalized) return false;
+  const conn = inspectWatchConnectivityTokens(normalized);
+  if (pin.cellular) {
+    return conn.hasNonCellular && !conn.hasCellular;
+  }
+  if (pin.excludeCellular) {
+    return conn.hasCellular;
+  }
+  return conn.hasStrictWatchCellular;
+}
+
+/**
+ * Checks whether a resolved slug token already encodes both the millimeter case
+ * size and the connectivity tier requested by a parsed `MillimeterScopePin`.
+ */
+export function slugSatisfiesMillimeterPin(
+  rawSlug: unknown,
+  pin: Pick<MillimeterScopePin, 'mmSize' | 'cellular' | 'excludeCellular'>
+): boolean {
+  if (!slugCarriesMillimeterSize(rawSlug, pin.mmSize)) {
+    return false;
+  }
+  const normalized = normalizeAlphanumericSearchText(
+    rawSlug as string,
+    MAX_ALPHANUMERIC_SEARCH_LEN
+  );
+  const conn = inspectWatchConnectivityTokens(normalized);
+  if (pin.cellular) {
+    return conn.hasCellular;
+  }
+  if (pin.excludeCellular) {
+    return conn.hasNonCellular && !conn.hasCellular;
+  }
+  return !conn.hasStrictWatchCellular;
+}
+
+/**
  * Scopes a master product's offers to a parsed `@<digits>mm[-lte|-gps]` variant pin,
  * verifying that either the product identity itself or at least one matching
  * offer represents the requested case size and connectivity tier.
