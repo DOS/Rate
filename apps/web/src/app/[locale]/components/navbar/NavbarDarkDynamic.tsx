@@ -32,6 +32,7 @@ import {
   AssistantTrigger,
   isRateAssistantEnabled,
 } from '@/components/assistant/LazyAssistantHost';
+import { CommandPaletteTrigger } from '@/components/command/CommandPaletteHost';
 
 export interface NavbarLinkItem {
   readonly id?: string | number;
@@ -602,6 +603,12 @@ export function NavbarDarkDynamic({
                       <SpriteIcon name="codeSlash" aria-hidden="true" />
                     </IntentLink>
                   </li>
+                  <li className="hidden! min-[576px]:block!">
+                    <CommandPaletteTrigger
+                      compact
+                      onActivated={() => setToggle(false)}
+                    />
+                  </li>
                   {isRateAssistantEnabled() ? (
                     <li className="hidden! min-[576px]:block!">
                       <AssistantTrigger
@@ -963,6 +970,9 @@ export function NavbarDarkDynamic({
               })()}
 
               <ul className="nav-menu nav-menu-social align-to-right mb-[0px]! flex! flex-wrap items-center gap-[8px] min-[992px]:flex-nowrap">
+                <li className="flex items-center">
+                  <CommandPaletteTrigger onActivated={() => setToggle(false)} />
+                </li>
                 <li className="flex items-center">
                   {/* One icon on desktop, three named choices in the phone
                   menu (DOS/Rate#1435). */}

@@ -984,3 +984,56 @@
     }
   }
 }
+
+/* Progressive View Transitions & shared-element card->PDP morphing (DOS/Rate#4213):
+   keep the overlay pointer-transparent so taps during transitions are never swallowed,
+   activate @view-transition + view-transition-name strictly under prefers-reduced-motion:
+   no-preference, and bind card view-transition-name only on the interacted card to
+   avoid duplicate-ident collisions when a featured item appears in multiple sections. */
+::view-transition {
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @view-transition {
+    navigation: auto;
+  }
+
+  .rate-pdv-hero-vt {
+    view-transition-name: var(--rate-vt-media, none);
+    view-transition-class: rate-vt-morph;
+  }
+
+  .rate-product-card:is(:hover, :focus-within, :active)
+    .rate-product-card-media-link {
+    view-transition-name: var(--rate-vt-media, none);
+    view-transition-class: rate-vt-morph;
+  }
+
+  ::view-transition-group(.rate-vt-morph) {
+    animation-duration: 240ms;
+    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  ::view-transition-old(.rate-vt-morph),
+  ::view-transition-new(.rate-vt-morph) {
+    animation-duration: 180ms;
+    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+    height: 100%;
+    overflow: clip;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rate-pdv-hero-vt,
+  .rate-product-card-media-link {
+    view-transition-name: none !important;
+  }
+
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation-duration: 0s !important;
+    animation-delay: 0s !important;
+  }
+}

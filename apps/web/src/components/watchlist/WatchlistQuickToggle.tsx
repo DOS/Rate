@@ -1,6 +1,11 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, {
+  useEffect,
+  useOptimistic,
+  useState,
+  useTransition,
+} from 'react';
 import { useTranslations } from 'next-intl';
 import { SpriteIcon } from '@/components/elementary/IconSprite';
 import {
@@ -22,6 +27,28 @@ const cleanQuickToggleText = (value: unknown, maxLen = 300): string =>
 
 export function normalizeQuickWatchlistSlug(value: unknown): string {
   return sanitizeWatchlistSlug(value);
+}
+
+export function resolveOptimisticWatchlistOutcome(
+  currentWatched: boolean,
+  desiredWatched: boolean,
+  persistedHasSlug: boolean | null
+): {
+  nextWatched: boolean;
+  rolledBack: boolean;
+} {
+  const safeCurrent = Boolean(currentWatched);
+  const safeDesired = Boolean(desiredWatched);
+  if (typeof persistedHasSlug !== 'boolean') {
+    return {
+      nextWatched: safeCurrent,
+      rolledBack: true,
+    };
+  }
+  return {
+    nextWatched: persistedHasSlug,
+    rolledBack: persistedHasSlug !== safeDesired,
+  };
 }
 
 export type WatchlistQuickToggleTranslate = (
@@ -115,6 +142,11 @@ export default function WatchlistQuickToggle({
 }: WatchlistQuickToggleProps) {
   const t = useTranslations('watchlist');
   const [watched, setWatched] = useState(false);
+  const [optimisticWatched, setOptimisticWatched] = useOptimistic(
+    watched,
+    (_current: boolean, next: boolean) => next
+  );
+  const [, startWatchTransition] = useTransition();
   const safeSlug = normalizeQuickWatchlistSlug(readSafeOwnProp(item, 'slug'));
   const safeName = cleanQuickToggleText(readSafeOwnProp(item, 'name'));
 
@@ -142,72 +174,98 @@ export default function WatchlistQuickToggle({
     e.stopPropagation();
     if (!safeSlug) return;
 
-    if (watched) {
-      try {
-        removeWatchlistItem(safeSlug);
-      } catch {
-        // Ignore storage errors
+    const currentlyWatched = optimisticWatched;
+    const desiredWatched = !currentlyWatched;
+
+    startWatchTransition(() => {
+      setOptimisticWatched(desiredWatched);
+      if (currentlyWatched) {
+        let persistedHasSlug: boolean | null = null;
+        try {
+          const next = removeWatchlistItem(safeSlug);
+          persistedHasSlug =
+            Array.isArray(next) && next.some((x) => x && x.slug === safeSlug);
+        } catch {
+          persistedHasSlug = null;
+        }
+        const outcome = resolveOptimisticWatchlistOutcome(
+          watched,
+          desiredWatched,
+          persistedHasSlug
+        );
+        setWatched(outcome.nextWatched);
+        return;
       }
-      return;
-    }
 
-    const rawCategoryPath = cleanQuickToggleText(
-      readSafeOwnProp(item, 'categoryPath'),
-      256
-    );
-    const rawCurrency = cleanQuickToggleText(
-      readSafeOwnProp(item, 'currency'),
-      16
-    );
-    const resolvedCurrency = resolveListingPriceCurrency({
-      categorySlug: rawCategoryPath
-        ? rawCategoryPath.replace(/^\/+/, '').split('/')[0]
-        : undefined,
-      currency:
-        rawCurrency === 'PCT' || rawCurrency === 'VND'
-          ? rawCurrency
+      const rawCategoryPath = cleanQuickToggleText(
+        readSafeOwnProp(item, 'categoryPath'),
+        256
+      );
+      const rawCurrency = cleanQuickToggleText(
+        readSafeOwnProp(item, 'currency'),
+        16
+      );
+      const resolvedCurrency = resolveListingPriceCurrency({
+        categorySlug: rawCategoryPath
+          ? rawCategoryPath.replace(/^\/+/, '').split('/')[0]
           : undefined,
-    });
-    const basePrice = sanitizeWatchlistPrice(
-      readSafeOwnProp(item, 'min_price'),
-      resolvedCurrency
-    );
-    const defaultTarget = computeWatchlistTargetPrice(
-      basePrice,
-      5,
-      resolvedCurrency
-    );
-    const rawThumbnail = readSafeOwnProp(item, 'thumbnail');
-    const rawOrigin =
-      readSafeOwnProp(item, 'expertScoreOrigin') ??
-      readSafeOwnProp(item, 'expert_score_origin');
-    const safeOrigin =
-      rawOrigin === 'external_expert' ||
-      rawOrigin === 'automated_benchmark' ||
-      rawOrigin === 'mixed'
-        ? rawOrigin
-        : undefined;
-
-    try {
-      upsertWatchlistItem({
-        slug: safeSlug,
-        name: safeName,
-        brand: cleanQuickToggleText(readSafeOwnProp(item, 'brand'), 128),
-        categoryPath: rawCategoryPath || '/smartphones',
-        currency: resolvedCurrency,
-        thumbnail:
-          typeof rawThumbnail === 'string'
-            ? cleanQuickToggleText(rawThumbnail, 2_048) || null
-            : null,
-        priceWhenAdded: basePrice,
-        targetPrice: defaultTarget,
-        addedAt: new Date().toISOString(),
-        ...(safeOrigin ? { expertScoreOrigin: safeOrigin } : {}),
+        currency:
+          rawCurrency === 'PCT' || rawCurrency === 'VND'
+            ? rawCurrency
+            : undefined,
       });
-    } catch {
-      // Ignore storage errors
-    }
+      const basePrice = sanitizeWatchlistPrice(
+        readSafeOwnProp(item, 'min_price'),
+        resolvedCurrency
+      );
+      const defaultTarget = computeWatchlistTargetPrice(
+        basePrice,
+        5,
+        resolvedCurrency
+      );
+      const rawThumbnail = readSafeOwnProp(item, 'thumbnail');
+      const rawOrigin =
+        readSafeOwnProp(item, 'expertScoreOrigin') ??
+        readSafeOwnProp(item, 'expert_score_origin');
+      const safeOrigin =
+        rawOrigin === 'external_expert' ||
+        rawOrigin === 'automated_benchmark' ||
+        rawOrigin === 'mixed'
+          ? rawOrigin
+          : undefined;
+
+      let persistedHasSlug: boolean | null = null;
+      try {
+        const next = upsertWatchlistItem({
+          slug: safeSlug,
+          name: safeName,
+          brand: cleanQuickToggleText(readSafeOwnProp(item, 'brand'), 128),
+          categoryPath: rawCategoryPath || '/smartphones',
+          currency: resolvedCurrency,
+          thumbnail:
+            typeof rawThumbnail === 'string'
+              ? cleanQuickToggleText(rawThumbnail, 2_048) || null
+              : null,
+          priceWhenAdded: basePrice,
+          targetPrice: defaultTarget,
+          addedAt: new Date().toISOString(),
+          ...(safeOrigin ? { expertScoreOrigin: safeOrigin } : {}),
+        });
+        persistedHasSlug =
+          Array.isArray(next) && next.some((x) => x && x.slug === safeSlug);
+      } catch {
+        persistedHasSlug = null;
+      }
+      const outcome = resolveOptimisticWatchlistOutcome(
+        watched,
+        desiredWatched,
+        persistedHasSlug
+      );
+      setWatched(outcome.nextWatched);
+    });
   };
+
+  const activeWatched = optimisticWatched;
 
   if (compact) {
     const {
@@ -216,17 +274,17 @@ export default function WatchlistQuickToggle({
       ariaPressed,
     } = resolveWatchlistQuickToggleA11y(t, {
       compact: true,
-      watched,
+      watched: activeWatched,
       itemName: safeName,
     });
     return (
       <Button
         type="button"
-        variant={watched ? 'outline-primary' : 'outline'}
+        variant={activeWatched ? 'outline-primary' : 'outline'}
         size="sm"
         onClick={handleToggle}
         title={
-          watched
+          activeWatched
             ? t('quickToggleTitleWatched')
             : t('quickToggleTitleUnwatched')
         }
@@ -234,11 +292,11 @@ export default function WatchlistQuickToggle({
         aria-pressed={ariaPressed}
         className={cn(
           'rate-chip-btn',
-          watched && 'is-active bg-brand-bg dark:bg-brand-bg',
+          activeWatched && 'is-active bg-brand-bg dark:bg-brand-bg',
           className
         )}
       >
-        {watched ? (
+        {activeWatched ? (
           <SpriteIcon name="bellFill" aria-hidden="true" />
         ) : (
           <SpriteIcon name="bell" aria-hidden="true" />
@@ -254,18 +312,20 @@ export default function WatchlistQuickToggle({
     ariaPressed,
   } = resolveWatchlistQuickToggleA11y(t, {
     compact: false,
-    watched,
+    watched: activeWatched,
     itemName: safeName,
   });
 
   return (
     <Button
       type="button"
-      variant={watched ? 'success' : 'outline'}
+      variant={activeWatched ? 'success' : 'outline'}
       size={size === 'sm' ? 'sm' : 'default'}
       onClick={handleToggle}
       title={
-        watched ? t('quickToggleTitleWatched') : t('quickToggleTitleUnwatched')
+        activeWatched
+          ? t('quickToggleTitleWatched')
+          : t('quickToggleTitleUnwatched')
       }
       aria-label={ariaLabel}
       aria-pressed={ariaPressed}

@@ -5,8 +5,10 @@ import React, {
   useEffect,
   useId,
   useMemo,
+  useOptimistic,
   useRef,
   useState,
+  useTransition,
 } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import ExportMenu from '@/components/elementary/ExportMenu';
@@ -1110,6 +1112,18 @@ export default function JReviewsSection({
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [userVotes, setUserVotes] = useState<Record<string, VoteChoice>>({});
+  const [optimisticUserVotes, dispatchOptimisticUserVote] = useOptimistic<
+    Record<string, VoteChoice>,
+    { readonly reviewId: string; readonly choice: VoteChoice | null }
+  >(userVotes, (current, action) => {
+    if (!isSafeRecordKey(action.reviewId)) return current;
+    if (action.choice) {
+      return { ...current, [action.reviewId]: action.choice };
+    }
+    return deleteOwnRecordKey(current, action.reviewId);
+  });
+  const [, startVoteTransition] = useTransition();
+  const inFlightVoteIdsRef = useRef<Set<string>>(new Set());
   const [pendingIds, setPendingIds] = useState<Record<string, boolean>>({});
   // Keep reviews the reader interacted with in this session mounted so
   // reporting/downvoting a borderline card preserves focus restore and undo.
@@ -1890,12 +1904,19 @@ export default function JReviewsSection({
     void fetchStarSlice(nextFilter);
   }
 
-  async function handleVote(
+  function handleVote(
     reviewId: string,
     clickedVote: VoteChoice,
     reportReason?: ReviewReportReason
-  ) {
-    if (getOwnRecordValue(pendingIds, reviewId)) return;
+  ): Promise<void> {
+    if (
+      !isSafeRecordKey(reviewId) ||
+      inFlightVoteIdsRef.current.has(reviewId) ||
+      getOwnRecordValue(pendingIds, reviewId)
+    ) {
+      return Promise.resolve();
+    }
+    inFlightVoteIdsRef.current.add(reviewId);
 
     const hasActiveSession =
       typeof document !== 'undefined' && hasSessionCookie(document.cookie);
@@ -1911,6 +1932,8 @@ export default function JReviewsSection({
       guestSimulatedIds: guestSimulatedVotesRef.current,
       hasActiveSession,
     });
+    const optimisticChoice: VoteChoice | null =
+      nextAction === 'clear' ? null : nextAction;
     guestSimulatedVotesRef.current.delete(reviewId);
 
     // Only this review's entry changes: votes on other reviews may be in
@@ -1966,95 +1989,100 @@ export default function JReviewsSection({
       setAuthNotice(notice);
     };
 
-    // Optimistic state update using the canonical SQL/Importer JReviews weight formula
-    if (isSafeRecordKey(reviewId)) {
-      setSessionInteractedIds((prev) =>
-        getOwnRecordValue(prev, reviewId) ? prev : { ...prev, [reviewId]: true }
-      );
-    }
-    setPendingIds((prev) =>
-      isSafeRecordKey(reviewId) ? { ...prev, [reviewId]: true } : prev
+    // Optimistic state update using React 19 useOptimistic + canonical JReviews weight formula
+    setSessionInteractedIds((prev) =>
+      getOwnRecordValue(prev, reviewId) ? prev : { ...prev, [reviewId]: true }
     );
+    setPendingIds((prev) => ({ ...prev, [reviewId]: true }));
     updateReviewAcrossLists(reviewId, (r) =>
       applyOptimisticReviewVote(r, displayedPrevVote, nextAction)
     );
+    setVoteFor(optimisticChoice);
 
-    setVoteFor(nextAction === 'clear' ? null : nextAction);
-
-    try {
-      const bearerToken = await getBrowserAccessToken();
-
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-      };
-      if (bearerToken) {
-        headers.Authorization = `Bearer ${bearerToken}`;
-      }
-
-      const res = await fetch(`/api/reviews/${reviewId}/vote`, {
-        method: 'POST',
-        headers,
-        redirect: 'error',
-        body: JSON.stringify(
-          buildReviewVoteRequestBody(
-            nextAction,
-            nextAction === 'report' ? reportReason : undefined
-          )
-        ),
-      });
-      if (res.ok) {
-        const payload: unknown = await res.json().catch(() => null);
-        if (!isValidReviewVoteSuccessPayload(payload)) {
-          rollBack(t('voteFailedNotice'));
-        } else {
-          guestSimulatedVotesRef.current.delete(reviewId);
-          setAuthNotice(null);
-          updateReviewAcrossLists(reviewId, (r) => ({
-            ...r,
-            upvotes: payload.upvotes,
-            downvotes: payload.downvotes,
-            report_count: payload.reports,
-            helpfulness_weight: payload.helpfulnessWeight,
-          }));
-        }
-      } else if (res.status === 401) {
-        cancelUnreadResponseBody(res);
-        // Signed out: keep the vote as an in-memory browser simulation, but do
-        // not persist it into localStorage as an authenticated vote (#4176).
-        if (nextAction === 'clear') {
-          guestSimulatedVotesRef.current.delete(reviewId);
-        } else {
-          guestSimulatedVotesRef.current.add(reviewId);
-        }
+    return new Promise<void>((resolve) => {
+      startVoteTransition(async () => {
+        dispatchOptimisticUserVote({ reviewId, choice: optimisticChoice });
         try {
-          const scrubbed = scrubVoteFromPersistedMap(
-            window.localStorage.getItem(STORAGE_KEY),
-            reviewId,
-            null
-          );
-          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(scrubbed));
-        } catch {
-          // Ignore storage errors
+          const bearerToken = await getBrowserAccessToken();
+
+          const headers: Record<string, string> = {
+            'Content-Type': 'application/json',
+          };
+          if (bearerToken) {
+            headers.Authorization = `Bearer ${bearerToken}`;
+          }
+
+          const res = await fetch(`/api/reviews/${reviewId}/vote`, {
+            method: 'POST',
+            headers,
+            redirect: 'error',
+            body: JSON.stringify(
+              buildReviewVoteRequestBody(
+                nextAction,
+                nextAction === 'report' ? reportReason : undefined
+              )
+            ),
+          });
+          if (res.ok) {
+            const payload: unknown = await res.json().catch(() => null);
+            if (!isValidReviewVoteSuccessPayload(payload)) {
+              rollBack(t('voteFailedNotice'));
+            } else {
+              guestSimulatedVotesRef.current.delete(reviewId);
+              setAuthNotice(null);
+              updateReviewAcrossLists(reviewId, (r) => ({
+                ...r,
+                upvotes: payload.upvotes,
+                downvotes: payload.downvotes,
+                report_count: payload.reports,
+                helpfulness_weight: payload.helpfulnessWeight,
+              }));
+            }
+          } else if (res.status === 401) {
+            cancelUnreadResponseBody(res);
+            // Signed out: keep the vote as an in-memory browser simulation, but do
+            // not persist it into localStorage as an authenticated vote (#4176).
+            if (nextAction === 'clear') {
+              guestSimulatedVotesRef.current.delete(reviewId);
+            } else {
+              guestSimulatedVotesRef.current.add(reviewId);
+            }
+            try {
+              const scrubbed = scrubVoteFromPersistedMap(
+                window.localStorage.getItem(STORAGE_KEY),
+                reviewId,
+                null
+              );
+              window.localStorage.setItem(
+                STORAGE_KEY,
+                JSON.stringify(scrubbed)
+              );
+            } catch {
+              // Ignore storage errors
+            }
+            setAuthNotice(t('authVoteNotice'));
+          } else {
+            const payload = (await res.json().catch(() => null)) as {
+              code?: string;
+            } | null;
+            rollBack(
+              payload?.code === 'VOTER_NOT_ELIGIBLE'
+                ? t('voteNotEligibleNotice')
+                : payload?.code === 'RATE_LIMIT_EXCEEDED' || res.status === 429
+                  ? t('voteRateLimitNotice')
+                  : t('voteFailedNotice')
+            );
+          }
+        } catch (err) {
+          console.error('Failed to sync review vote:', err);
+          rollBack(t('voteFailedNotice'));
+        } finally {
+          inFlightVoteIdsRef.current.delete(reviewId);
+          setPendingIds((prev) => deleteOwnRecordKey(prev, reviewId));
+          resolve();
         }
-        setAuthNotice(t('authVoteNotice'));
-      } else {
-        const payload = (await res.json().catch(() => null)) as {
-          code?: string;
-        } | null;
-        rollBack(
-          payload?.code === 'VOTER_NOT_ELIGIBLE'
-            ? t('voteNotEligibleNotice')
-            : payload?.code === 'RATE_LIMIT_EXCEEDED' || res.status === 429
-              ? t('voteRateLimitNotice')
-              : t('voteFailedNotice')
-        );
-      }
-    } catch (err) {
-      console.error('Failed to sync review vote:', err);
-      rollBack(t('voteFailedNotice'));
-    } finally {
-      setPendingIds((prev) => deleteOwnRecordKey(prev, reviewId));
-    }
+      });
+    });
   }
 
   async function handleLoadMoreReviews(advanceToPage?: number) {
@@ -3897,7 +3925,8 @@ export default function JReviewsSection({
               'key' in weightCopy
                 ? t(weightCopy.key, weightCopy.values)
                 : weightCopy.text;
-            const myVote = getOwnRecordValue(userVotes, rev.id) ?? null;
+            const myVote =
+              getOwnRecordValue(optimisticUserVotes, rev.id) ?? null;
             const isPending = Boolean(getOwnRecordValue(pendingIds, rev.id));
             const isZeroWeight =
               !rev.include_in_rating || rev.helpfulness_weight <= 0;
@@ -4491,8 +4520,8 @@ export default function JReviewsSection({
                       type="button"
                       variant={myVote === 'up' ? 'success' : 'outline'}
                       size="sm"
-                      disabled={isPending}
-                      onClick={() => handleVote(rev.id, 'up')}
+                      aria-busy={isPending || undefined}
+                      onClick={() => void handleVote(rev.id, 'up')}
                       aria-pressed={myVote === 'up'}
                       title={t('upvoteTitle')}
                     >
@@ -4506,8 +4535,8 @@ export default function JReviewsSection({
                       type="button"
                       variant={myVote === 'down' ? 'warning' : 'outline'}
                       size="sm"
-                      disabled={isPending}
-                      onClick={() => handleVote(rev.id, 'down')}
+                      aria-busy={isPending || undefined}
+                      onClick={() => void handleVote(rev.id, 'down')}
                       aria-pressed={myVote === 'down'}
                       title={t('downvoteTitle')}
                     >
@@ -4528,7 +4557,7 @@ export default function JReviewsSection({
                         myVote === 'report' ? 'primary' : 'outline-primary'
                       }
                       size="sm"
-                      disabled={isPending}
+                      aria-busy={isPending || undefined}
                       onClick={() => {
                         if (myVote === 'report') {
                           void handleVote(rev.id, 'report');

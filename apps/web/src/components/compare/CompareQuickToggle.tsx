@@ -1,6 +1,12 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, {
+  useEffect,
+  useOptimistic,
+  useRef,
+  useState,
+  useTransition,
+} from 'react';
 import { useTranslations } from 'next-intl';
 import { SpriteIcon } from '@/components/elementary/IconSprite';
 import {
@@ -59,6 +65,40 @@ export function extractSafeQuickToggleItem(
 
 export function normalizeQuickCompareSlug(value: unknown): string {
   return sanitizeTraySlug(value);
+}
+
+export function resolveOptimisticCompareOutcome(
+  currentSelected: boolean,
+  outcome:
+    | { readonly added: boolean; readonly limitReached: boolean }
+    | null
+    | undefined
+): {
+  nextSelected: boolean;
+  limitReached: boolean;
+  rolledBack: boolean;
+} {
+  const safeCurrent = Boolean(currentSelected);
+  if (!outcome || typeof outcome !== 'object') {
+    return {
+      nextSelected: safeCurrent,
+      limitReached: false,
+      rolledBack: true,
+    };
+  }
+  if (outcome.limitReached) {
+    return {
+      nextSelected: false,
+      limitReached: true,
+      rolledBack: !safeCurrent,
+    };
+  }
+  const nextSelected = Boolean(outcome.added);
+  return {
+    nextSelected,
+    limitReached: false,
+    rolledBack: nextSelected === safeCurrent,
+  };
 }
 
 export type CompareQuickToggleTranslate = (
@@ -134,6 +174,11 @@ export default function CompareQuickToggle({
 }: CompareQuickToggleProps) {
   const t = useTranslations('compare');
   const [selected, setSelected] = useState(false);
+  const [optimisticSelected, setOptimisticSelected] = useOptimistic(
+    selected,
+    (_current: boolean, next: boolean) => next
+  );
+  const [, startToggleTransition] = useTransition();
   const [limitAlert, setLimitAlert] = useState(false);
   const limitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const safeItem = extractSafeQuickToggleItem(item);
@@ -176,28 +221,36 @@ export default function CompareQuickToggle({
     e.preventDefault();
     e.stopPropagation();
     if (!safeSlug) return;
-    let res: ReturnType<typeof toggleCompareTrayItem>;
-    try {
-      res = toggleCompareTrayItem(safeItem);
-    } catch {
-      return;
-    }
-    if (res.limitReached) {
-      setLimitAlert(true);
-      if (limitTimerRef.current !== null) {
-        clearTimeout(limitTimerRef.current);
+    const desiredNext = !optimisticSelected;
+    startToggleTransition(() => {
+      setOptimisticSelected(desiredNext);
+      let res: ReturnType<typeof toggleCompareTrayItem> | null = null;
+      try {
+        res = toggleCompareTrayItem(safeItem);
+      } catch {
+        res = null;
       }
-      limitTimerRef.current = setTimeout(() => {
-        limitTimerRef.current = null;
-        setLimitAlert(false);
-      }, 2200);
-    }
+      const outcome = resolveOptimisticCompareOutcome(selected, res);
+      setSelected(outcome.nextSelected);
+      if (outcome.limitReached) {
+        setLimitAlert(true);
+        if (limitTimerRef.current !== null) {
+          clearTimeout(limitTimerRef.current);
+        }
+        limitTimerRef.current = setTimeout(() => {
+          limitTimerRef.current = null;
+          setLimitAlert(false);
+        }, 2200);
+      }
+    });
   };
+
+  const activeSelected = optimisticSelected;
 
   if (compact) {
     const title = limitAlert
       ? t('quickToggleLimitTitle')
-      : selected
+      : activeSelected
         ? t('quickToggleRemoveTitle')
         : t('quickToggleAddTitle');
     const {
@@ -206,7 +259,7 @@ export default function CompareQuickToggle({
       ariaPressed,
     } = resolveCompareQuickToggleA11y(t, {
       compact: true,
-      selected,
+      selected: activeSelected,
       limitAlert,
       itemName: safeItem.name,
     });
@@ -228,7 +281,7 @@ export default function CompareQuickToggle({
         )}
         <Button
           type="button"
-          variant={selected ? 'outline-primary' : 'outline'}
+          variant={activeSelected ? 'outline-primary' : 'outline'}
           size="sm"
           onClick={handleToggle}
           title={title}
@@ -236,12 +289,12 @@ export default function CompareQuickToggle({
           aria-pressed={ariaPressed}
           className={cn(
             'rate-chip-btn',
-            selected && 'is-active bg-brand-bg dark:bg-brand-bg',
+            activeSelected && 'is-active bg-brand-bg dark:bg-brand-bg',
             limitAlert &&
               'is-warning border-status-warn-fg/40 bg-status-warn-bg text-status-warn-fg hover:bg-status-warn-bg hover:text-status-warn-fg'
           )}
         >
-          {selected ? (
+          {activeSelected ? (
             <SpriteIcon name="checkLg" aria-hidden="true" />
           ) : (
             <SpriteIcon name="plusLg" aria-hidden="true" />
@@ -258,7 +311,7 @@ export default function CompareQuickToggle({
     ariaPressed,
   } = resolveCompareQuickToggleA11y(t, {
     compact: false,
-    selected,
+    selected: activeSelected,
     limitAlert,
     itemName: safeItem.name,
   });
@@ -281,13 +334,13 @@ export default function CompareQuickToggle({
       )}
       <Button
         type="button"
-        variant={selected ? 'primary' : 'outline'}
+        variant={activeSelected ? 'primary' : 'outline'}
         size={size === 'sm' ? 'sm' : 'default'}
         onClick={handleToggle}
         title={
           limitAlert
             ? t('quickToggleLimitTitle')
-            : selected
+            : activeSelected
               ? t('quickToggleRemoveTitle')
               : t('quickToggleAddTitle')
         }
