@@ -2039,7 +2039,15 @@ describe('API route guardrails for intent-parse and intent-match (DOS/Rate#4166)
           }
         >;
       };
-      paths: Record<string, { post?: { responses?: Record<string, unknown> } }>;
+      paths: Record<
+        string,
+        {
+          post?: {
+            operationId?: string;
+            responses?: Record<string, unknown>;
+          };
+        }
+      >;
     };
 
     const criteriaSchema = spec.components.schemas.ShoppingIntentCriteria!;
@@ -2069,6 +2077,22 @@ describe('API route guardrails for intent-parse and intent-match (DOS/Rate#4166)
     const matchResponses =
       spec.paths['/api/v1/rate/watchlist/intent-match']?.post?.responses ?? {};
     assert.ok(matchResponses['503']);
+
+    const checkOp = spec.paths['/api/v1/rate/watchlist/intent-check']?.post;
+    assert.ok(
+      checkOp,
+      'OpenAPI spec must document /api/v1/rate/watchlist/intent-check'
+    );
+    assert.equal(checkOp.operationId, 'checkWatchlistShoppingIntents');
+    const checkResponses = checkOp.responses ?? {};
+    assert.ok(checkResponses['200']);
+    assert.ok(checkResponses['400']);
+    assert.ok(checkResponses['403']);
+    assert.ok(checkResponses['413']);
+    assert.ok(checkResponses['429']);
+    assert.ok(checkResponses['503']);
+    assert.ok(spec.components.schemas.ShoppingIntentCheckItemInput);
+    assert.ok(spec.components.schemas.ShoppingIntentCheckResultItem);
   });
 });
 
@@ -2502,6 +2526,7 @@ describe('Shopping Intent localStorage store and SSR UI panel (DOS/Rate#4166)', 
       'server/rate/shopping-intent.ts',
       'app/api/v1/rate/watchlist/intent-parse/route.ts',
       'app/api/v1/rate/watchlist/intent-match/route.ts',
+      'app/api/v1/rate/watchlist/intent-check/route.ts',
     ]) {
       const src = readFileSync(join(webSrcDir, relPath), 'utf8');
       assert.doesNotMatch(

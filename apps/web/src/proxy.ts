@@ -102,6 +102,7 @@ const EXACT_RATE_API_SUBPATHS: ReadonlySet<string> = new Set([
   'telemetry/item-view',
   'versus',
   'watchlist',
+  'watchlist/intent-check',
   'watchlist/intent-match',
   'watchlist/intent-parse',
   'watchlist/unsubscribe',

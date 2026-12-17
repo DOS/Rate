@@ -1412,7 +1412,17 @@
     "intentViewProductBtn": "Xem chi tiết →",
     "intentOpenOfferBtn": "Mở nơi bán ↗",
     "intentPinPriceAlertBtn": "Ghim báo giá (-5%)",
-    "intentPinnedPriceAlertBtn": "Đã ghim báo giá"
+    "intentPinnedPriceAlertBtn": "Đã ghim báo giá",
+    "intentCheckAllBtn": "Kiểm tra tất cả",
+    "intentCheckingAllBtn": "Đang kiểm tra...",
+    "intentAlertsOnBtn": "Báo deal: bật",
+    "intentAlertsOffBtn": "Báo deal: tắt",
+    "intentAlertsToggleAria": "Bật hoặc tắt tự động kiểm tra deal mới cho nhu cầu: {query}",
+    "intentNewMatchesBadge": "+{count} sản phẩm khớp mới",
+    "intentPriceDropsBadge": "{count} đợt giảm giá mới",
+    "intentNoNewDealsBadge": "Chưa có biến động mới",
+    "intentCardNewMatchBadge": "Mới khớp tiêu chí",
+    "intentCardPriceDropBadge": "Giảm thêm {amount}"
   },
   "deals": {
     "metaTitle": "Deal đáng tiền đã kiểm tra trên 22 sàn | Rate.vn",

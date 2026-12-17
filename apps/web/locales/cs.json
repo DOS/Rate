@@ -1412,7 +1412,17 @@
     "intentViewProductBtn": "Zobrazit detail →",
     "intentOpenOfferBtn": "Zobrazit nabídku ↗",
     "intentPinPriceAlertBtn": "Hlídat cenu (-5 %)",
-    "intentPinnedPriceAlertBtn": "Hlídání ceny aktivní"
+    "intentPinnedPriceAlertBtn": "Hlídání ceny aktivní",
+    "intentCheckAllBtn": "Zkontrolovat vše",
+    "intentCheckingAllBtn": "Kontroluji...",
+    "intentAlertsOnBtn": "Upozornění zapnuta",
+    "intentAlertsOffBtn": "Upozornění vypnuta",
+    "intentAlertsToggleAria": "Přepnout automatickou kontrolu nových nabídek pro záměr: {query}",
+    "intentNewMatchesBadge": "{count, plural, one {+# nová shoda} few {+# nové shody} other {+# nových shod}}",
+    "intentPriceDropsBadge": "{count, plural, one {# nový pokles ceny} few {# nové poklesy ceny} other {# nových poklesů ceny}}",
+    "intentNoNewDealsBadge": "Žádné nové změny",
+    "intentCardNewMatchBadge": "Nová shoda",
+    "intentCardPriceDropBadge": "Zlevněno o {amount}"
   },
   "deals": {
     "metaTitle": "Výhodné nabídky ověřené ve 22 obchodech | Rate.vn",

@@ -1441,9 +1441,20 @@ export class BoundedSlidingWindowRateLimiter {
     }
   }
 
-  public check(clientKey: string, now = Date.now()): RateLimitCheckResult {
+  public check(
+    clientKey: string,
+    now = Date.now(),
+    cost = 1
+  ): RateLimitCheckResult {
     const safeNow =
       typeof now === 'number' && Number.isFinite(now) ? now : Date.now();
+    const safeCost =
+      typeof cost === 'number' &&
+      Number.isInteger(cost) &&
+      cost >= 1 &&
+      cost <= 100_000
+        ? cost
+        : 1;
     const normalizedKey =
       (typeof clientKey === 'string'
         ? stripLoneSurrogates(clientKey)
@@ -1457,7 +1468,7 @@ export class BoundedSlidingWindowRateLimiter {
         1,
         Math.ceil((existing.windowResetAt - safeNow) / 1000)
       );
-      if (existing.count >= this.maxRequests) {
+      if (existing.count + safeCost > this.maxRequests) {
         return {
           allowed: false,
           limit: this.maxRequests,
@@ -1465,7 +1476,7 @@ export class BoundedSlidingWindowRateLimiter {
           resetSeconds,
         };
       }
-      existing.count += 1;
+      existing.count += safeCost;
       this.buckets.delete(normalizedKey);
       this.buckets.set(normalizedKey, existing);
       return {
@@ -1480,6 +1491,15 @@ export class BoundedSlidingWindowRateLimiter {
       this.buckets.delete(normalizedKey);
     }
 
+    if (safeCost > this.maxRequests) {
+      return {
+        allowed: false,
+        limit: this.maxRequests,
+        remaining: 0,
+        resetSeconds: Math.max(1, Math.ceil(this.windowMs / 1000)),
+      };
+    }
+
     if (this.buckets.size >= this.maxBuckets) {
       this.pruneExpired(safeNow);
       while (this.buckets.size >= this.maxBuckets) {
@@ -1490,13 +1510,13 @@ export class BoundedSlidingWindowRateLimiter {
     }
 
     this.buckets.set(normalizedKey, {
-      count: 1,
+      count: safeCost,
       windowResetAt: safeNow + this.windowMs,
     });
     return {
       allowed: true,
       limit: this.maxRequests,
-      remaining: Math.max(0, this.maxRequests - 1),
+      remaining: Math.max(0, this.maxRequests - safeCost),
       resetSeconds: Math.max(1, Math.ceil(this.windowMs / 1000)),
     };
   }
