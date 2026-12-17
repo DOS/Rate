@@ -865,7 +865,14 @@ function canonicalizeModelWordSequence(words: readonly string[]): string[] {
     ) {
       const prefix = w.slice(0, letterPrefixLen);
       const rest = w.slice(letterPrefixLen);
-      if (prefix !== 'wifi') {
+      if (
+        prefix !== 'wifi' &&
+        prefix !== 'ddr' &&
+        prefix !== 'lpddr' &&
+        prefix !== 'gddr' &&
+        prefix !== 'ufs' &&
+        (!VARIANT_TIER_WORDS.has(prefix) || /^\d{1,2}i?$/.test(rest))
+      ) {
         out.push(prefix, rest);
         continue;
       }
@@ -1330,14 +1337,6 @@ export function parseMcpSearchSpecQualifiers(
       continue;
     }
 
-    // 8. Variant-family tier words ("pro", "plus", "max", "ultra", "fe", "mini", "air", "se", "anc", "music", ...),
-    //    excluding CPU sub-family tokens like "Core Ultra" or "Snapdragon X Plus".
-    if (VARIANT_TIER_WORDS.has(w) && !isCpuSubfamilyTierToken(words, i)) {
-      tierCounts.set(w, (tierCounts.get(w) ?? 0) + 1);
-      i += 1;
-      continue;
-    }
-
     nonSpecModelWords.push(w);
     i += 1;
   }
@@ -1388,12 +1387,29 @@ export function parseMcpSearchSpecQualifiers(
     }
   }
 
+  // Canonicalize model/tier tokens FIRST so glued tokens like "Flip6" / "Fold6" /
+  // "Mini7" / "SE3" produce identical tierCounts and coreTerms as spaced "Flip 6" /
+  // "Fold 6", and never collapse adjacent single-letter prefixes across a tier
+  // ("Z Flip 6" keeps "z" and "6" separate rather than merging into "z6").
+  const canonicalAllModelWords =
+    canonicalizeModelWordSequence(nonSpecModelWords);
+  const canonicalRawModelWords: string[] = [];
+  for (let k = 0; k < canonicalAllModelWords.length; k += 1) {
+    const token = canonicalAllModelWords[k]!;
+    if (
+      VARIANT_TIER_WORDS.has(token) &&
+      !isCpuSubfamilyTierToken(canonicalAllModelWords, k)
+    ) {
+      tierCounts.set(token, (tierCounts.get(token) ?? 0) + 1);
+      continue;
+    }
+    canonicalRawModelWords.push(token);
+  }
+
   // Detect bare Apple MacBook / iPad Air / iPad Pro screen-size tokens
   // (for example "MacBook Air 13 M4", "MacBook Pro 14 M4", "iPad Air 11 M4",
   // "iPad Pro 13 M4") where "11"/"13"/"14"/"15"/"16" is a screen diagonal
   // rather than a generation number.
-  const canonicalRawModelWords =
-    canonicalizeModelWordSequence(nonSpecModelWords);
   const hasMacbook = canonicalRawModelWords.includes('macbook');
   const hasIpadAirOrPro =
     canonicalRawModelWords.includes('ipad') &&
@@ -1705,6 +1721,11 @@ export function buildSoftSpecRecallQueries(
   if (spacedBase && spacedBase !== hyphenatedBase) {
     pushCandidate(`${spacedBase}${fiveGSuffix}${storageSuffix}`);
   }
+  // 2b. Also emit base + storage without 5G (e.g. "iPhone 16 128GB" from
+  //     "iPhone 16 5G 128GB") because most smartphone catalog titles omit "5G".
+  if (fiveGSuffix && storageSuffix && hyphenatedBase) {
+    pushCandidate(`${hyphenatedBase}${storageSuffix}`);
+  }
 
   // 3. Base model + 5G without storage.
   if (fiveGSuffix && hyphenatedBase) {
@@ -1780,6 +1801,7 @@ interface ExtractedCandidateProfile {
   screenInches: Set<number>;
   mmSizes: Set<string>;
   hasExplicit5g: boolean;
+  hasExplicit4gOnlyIdentity: boolean;
   hasExplicit4gOrLte: boolean;
   hasExplicitCellularIdentity: boolean;
   hasExplicitWifiOnlyIdentity: boolean;
@@ -1788,7 +1810,8 @@ interface ExtractedCandidateProfile {
 function countTierWordsInText(text: string): Map<string, number> {
   const counts = new Map<string, number>();
   if (!text) return counts;
-  const { words } = foldToAsciiWordsAndMeta(text, MAX_FIELD_LEN);
+  const { words: rawWords } = foldToAsciiWordsAndMeta(text, MAX_FIELD_LEN);
+  const words = canonicalizeModelWordSequence(rawWords);
   let i = 0;
   while (i < words.length) {
     const w = words[i]!;
@@ -2019,9 +2042,19 @@ function extractCandidateProfile(
   const has5gFlag =
     safeBoolean(safeGetOwn(product, 'has_5g')) === true ||
     safeBoolean(safeGetOwn(specCellular, 'has_5g')) === true;
+  const hasExplicitNo5gFlag =
+    safeBoolean(safeGetOwn(product, 'has_5g')) === false ||
+    safeBoolean(safeGetOwn(specCellular, 'has_5g')) === false;
 
   const hasExplicit5g =
     has5gFlag || idWordSet.has('5g') || connWordSet.has('5g');
+  const hasExplicit4gOnlyIdentity =
+    !hasExplicit5g &&
+    (hasExplicitNo5gFlag ||
+      idWordSet.has('4g') ||
+      idWordSet.has('lte') ||
+      connWordSet.has('4g') ||
+      connWordSet.has('lte'));
   const hasExplicit4gOrLte =
     idWordSet.has('4g') ||
     idWordSet.has('lte') ||
@@ -2049,6 +2082,7 @@ function extractCandidateProfile(
     screenInches,
     mmSizes,
     hasExplicit5g,
+    hasExplicit4gOnlyIdentity,
     hasExplicit4gOrLte,
     hasExplicitCellularIdentity,
     hasExplicitWifiOnlyIdentity,
@@ -2357,7 +2391,8 @@ export function hasDefinitiveProductLevelConflict(
   }
   if (
     parsedQuery.connectivity === '5g' &&
-    profile.hasExplicitWifiOnlyIdentity
+    (profile.hasExplicitWifiOnlyIdentity ||
+      (profile.category === 'smartphones' && profile.hasExplicit4gOnlyIdentity))
   ) {
     return true;
   }
@@ -2422,8 +2457,13 @@ export function filterAndRankMcpSearchCandidates(params: {
     }));
   }
 
-  const results: Array<RankedMcpSearchCandidate & { originalIndex: number }> =
-    [];
+  const results: Array<
+    RankedMcpSearchCandidate & {
+      originalIndex: number;
+      isCoreTech: boolean;
+      hasConfirmed5g: boolean;
+    }
+  > = [];
 
   for (let idx = 0; idx < candidates.length; idx += 1) {
     const product = candidates[idx]!;
@@ -2442,6 +2482,8 @@ export function filterAndRankMcpSearchCandidates(params: {
         offers: rawOffers,
         score: 0,
         originalIndex: idx,
+        isCoreTech: false,
+        hasConfirmed5g: false,
       });
       continue;
     }
@@ -2479,16 +2521,24 @@ export function filterAndRankMcpSearchCandidates(params: {
     }
 
     // Verify connectivity requirements that depend on product + offer evidence:
-    // - `5g`: product OR at least one non-accessory active offer must confirm 5G.
-    //   (Rejects Wi-Fi-only "Samsung Galaxy Tab S10 FE 128GB" when "5G" is queried!)
+    // - `5g`: for non-smartphone tech categories (tablets, smartwatches, laptops,
+    //   earbuds), unlabeled SKUs default to Wi-Fi / Bluetooth, so product OR at
+    //   least one non-accessory active offer must confirm 5G (rejecting Wi-Fi-only
+    //   "Samsung Galaxy Tab S10 FE 128GB"). Most modern smartphones ("iPhone 16",
+    //   "Galaxy S25") omit "5G" from titles, so smartphones are only rejected on
+    //   explicit anti-5G evidence (4G/LTE-only, Wi-Fi-only, has_5g=false) or when
+    //   an explicit-5G sibling candidate matches the same specific model query.
     // - `cellular_lte`: product OR at least one non-accessory active offer must confirm cellular.
-    if (parsedQuery.connectivity === '5g' && !profile.hasExplicit5g) {
-      const has5gOffer = activeSignals.some(
-        (sig) => !sig.isAccessory && sig.has5g
-      );
-      if (!has5gOffer) {
-        continue;
-      }
+    const has5gActiveOffer = activeSignals.some(
+      (sig) => !sig.isAccessory && sig.has5g
+    );
+    if (
+      parsedQuery.connectivity === '5g' &&
+      profile.category !== 'smartphones' &&
+      !profile.hasExplicit5g &&
+      !has5gActiveOffer
+    ) {
+      continue;
     }
     if (
       parsedQuery.connectivity === 'cellular_lte' &&
@@ -2586,11 +2636,24 @@ export function filterAndRankMcpSearchCandidates(params: {
             }
           }
           if (parsedQuery.connectivity === '5g') {
-            if (!profile.hasExplicit5g && !sig.has5g) {
-              continue;
-            }
-            if ((sig.hasWifi || sig.has4gExplicit) && !sig.has5g) {
-              continue;
+            if (profile.category !== 'smartphones') {
+              if (!profile.hasExplicit5g && !sig.has5g) {
+                continue;
+              }
+              if ((sig.hasWifi || sig.has4gExplicit) && !sig.has5g) {
+                continue;
+              }
+            } else {
+              // On smartphones, reject explicit 4G/LTE offers (without 5G), and
+              // when a connectivity-neutral parent cluster has both 5G-labeled and
+              // unlabeled offers, scope to the 5G-labeled offers; otherwise keep
+              // unlabeled offers (e.g. "Apple iPhone 16 128GB VN/A").
+              if (sig.has4gExplicit && !sig.has5g) {
+                continue;
+              }
+              if (!profile.hasExplicit5g && has5gActiveOffer && !sig.has5g) {
+                continue;
+              }
             }
           } else if (
             parsedQuery.connectivity === 'wifi_only' &&
@@ -2770,8 +2833,9 @@ export function filterAndRankMcpSearchCandidates(params: {
     }
 
     // 7. Connectivity match boost.
+    const hasConfirmed5g = profile.hasExplicit5g || has5gActiveOffer;
     if (parsedQuery.connectivity === '5g') {
-      score += profile.hasExplicit5g ? 75 : 50;
+      score += profile.hasExplicit5g ? 85 : has5gActiveOffer ? 60 : 20;
     } else if (parsedQuery.connectivity === 'wifi_only') {
       score += profile.hasExplicitWifiOnlyIdentity
         ? 75
@@ -2800,18 +2864,34 @@ export function filterAndRankMcpSearchCandidates(params: {
       offers: scopedOffers,
       score,
       originalIndex: idx,
+      isCoreTech: true,
+      hasConfirmed5g,
     });
   }
 
+  // When a specific smartphone model query requests `5g` and at least one
+  // matching candidate explicitly confirms 5G (e.g. "Redmi Note 15 Pro 5G" vs
+  // unlabeled 4G "Redmi Note 15 Pro"), drop the unconfirmed sibling while still
+  // preserving implicit-5G smartphones ("iPhone 16", "Galaxy S25") that have no
+  // separate 5G-titled row.
+  let finalResults = results;
+  if (
+    parsedQuery.connectivity === '5g' &&
+    parsedQuery.hasSpecificModelIdentifier &&
+    results.some((r) => r.isCoreTech && r.hasConfirmed5g)
+  ) {
+    finalResults = results.filter((r) => !r.isCoreTech || r.hasConfirmed5g);
+  }
+
   const sortMode = params.sort ?? 'default';
-  if (sortMode === 'default' && results.length > 1) {
-    results.sort((a, b) => {
+  if (sortMode === 'default' && finalResults.length > 1) {
+    finalResults.sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
       return a.originalIndex - b.originalIndex;
     });
   }
 
-  return results.map(({ product, offers, score }) => ({
+  return finalResults.map(({ product, offers, score }) => ({
     product,
     offers,
     score,

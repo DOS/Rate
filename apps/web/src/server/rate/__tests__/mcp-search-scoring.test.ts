@@ -1232,6 +1232,18 @@ describe('MCP soft spec-token search recall and variant conflict-guard scoring (
       appleM4BrowseItems.map((i) => i.slug),
       ['apple-macbook-air-m4-13-inch-256gb']
     );
+
+    // Smartphone "5G" query recalls "Apple iPhone 16 128GB" even when product & offer omit "5G"
+    const ip16With5gItems = await callSearch({
+      query: 'iPhone 16 5G 128GB',
+      category: 'smartphones',
+      limit: 1,
+    });
+    assert.deepEqual(
+      ip16With5gItems.map((i) => i.slug),
+      ['apple-iphone-16-128gb']
+    );
+    assert.equal(ip16With5gItems[0]!.verified_min_price_vnd, 18_990_000);
   });
 
   test('regression coverage: trailing RAM/ROM labels, cross-tier chipset searches, Wi-Fi + Cellular exclusion, second-pass recall window, and surrogate-pair truncation', async () => {
@@ -1549,6 +1561,155 @@ describe('MCP soft spec-token search recall and variant conflict-guard scoring (
       ],
     });
     assert.equal(emojiRanked.length, 1);
+
+    // 6. Glued tier+digit tokens ("Z Flip6" <-> "Z Flip 6", "Z Fold6" <-> "Z Fold 6")
+    //    count tiers symmetrically in both directions without merging "Z" + "6" into "z6".
+    const zFlip6Glued = makeMasterProduct({
+      id: 'z-flip6-glued',
+      slug: 'samsung-galaxy-z-flip6-256gb',
+      name: 'Samsung Galaxy Z Flip6 256GB',
+      brand: 'Samsung',
+      category_id: 'cat-smartphones',
+      storage_gb: 256,
+    } as never);
+    const zFlip6Spaced = makeMasterProduct({
+      id: 'z-flip6-spaced',
+      slug: 'samsung-galaxy-z-flip-6-256gb',
+      name: 'Samsung Galaxy Z Flip 6 256GB',
+      brand: 'Samsung',
+      category_id: 'cat-smartphones',
+      storage_gb: 256,
+    } as never);
+    const zFold6Glued = makeMasterProduct({
+      id: 'z-fold6-glued',
+      slug: 'samsung-galaxy-z-fold6-256gb',
+      name: 'Samsung Galaxy Z Fold6 256GB',
+      brand: 'Samsung',
+      category_id: 'cat-smartphones',
+      storage_gb: 256,
+    } as never);
+
+    assert.deepEqual(
+      filterAndRankMcpSearchCandidates({
+        query: 'Samsung Galaxy Z Flip 6 256GB',
+        category: 'smartphones',
+        candidates: [zFold6Glued, zFlip6Glued],
+        offersList: [[], []],
+      }).map((r) => r.product.slug),
+      ['samsung-galaxy-z-flip6-256gb']
+    );
+    assert.deepEqual(
+      filterAndRankMcpSearchCandidates({
+        query: 'Samsung Galaxy Z Flip6 256GB',
+        category: 'smartphones',
+        candidates: [zFold6Glued, zFlip6Spaced],
+        offersList: [[], []],
+      }).map((r) => r.product.slug),
+      ['samsung-galaxy-z-flip-6-256gb']
+    );
+
+    // HP factory MTM code "14-fe0015TU" must never falsely trigger "fe" tier count
+    const hpPavilionMtm = makeMasterProduct({
+      id: 'hp-pavilion-fe0015tu',
+      slug: 'hp-pavilion-14-fe0015tu-512gb',
+      name: 'HP Pavilion 14-fe0015TU 512GB',
+      brand: 'HP',
+      category_id: 'cat-laptops',
+      storage_gb: 512,
+    } as never);
+    assert.deepEqual(
+      filterAndRankMcpSearchCandidates({
+        query: 'HP Pavilion 512GB',
+        category: 'laptops',
+        candidates: [hpPavilionMtm],
+        offersList: [[]],
+      }).map((r) => r.product.slug),
+      ['hp-pavilion-14-fe0015tu-512gb']
+    );
+
+    // 7. Smartphone 5G queries preserve unlabeled 5G flagships ("iPhone 16 128GB"),
+    //    reject 4G-only phones/offers, and drop unlabeled 4G siblings when an explicit
+    //    5G sibling matches.
+    const iphone16Unlabeled5g = makeMasterProduct({
+      id: 'ip16-unlabeled-5g',
+      slug: 'apple-iphone-16-128gb',
+      name: 'Apple iPhone 16 128GB',
+      brand: 'Apple',
+      category_id: 'cat-smartphones',
+      storage_gb: 128,
+    } as never);
+    const ip16RankedOn5g = filterAndRankMcpSearchCandidates({
+      query: 'iPhone 16 5G 128GB',
+      category: 'smartphones',
+      candidates: [iphone16Unlabeled5g],
+      offersList: [
+        [
+          makeActiveOffer({
+            id: 'ip16-vna',
+            masterId: iphone16Unlabeled5g.id,
+            title: 'Apple iPhone 16 128GB Chính hãng VN/A',
+            priceCurrent: 18_990_000,
+          }),
+        ],
+      ],
+    });
+    assert.equal(ip16RankedOn5g.length, 1);
+    assert.equal(ip16RankedOn5g[0]!.offers.length, 1);
+
+    // Explicit 4G offer on neutral phone is rejected on 5G query
+    const redmi14Neutral = makeMasterProduct({
+      id: 'rn14-4g-offers',
+      slug: 'xiaomi-redmi-note-14-128gb',
+      name: 'Xiaomi Redmi Note 14 128GB',
+      brand: 'Xiaomi',
+      category_id: 'cat-smartphones',
+      storage_gb: 128,
+    } as never);
+    assert.equal(
+      filterAndRankMcpSearchCandidates({
+        query: 'Xiaomi Redmi Note 14 5G 128GB',
+        category: 'smartphones',
+        candidates: [redmi14Neutral],
+        offersList: [
+          [
+            makeActiveOffer({
+              id: 'rn14-4g-off',
+              masterId: redmi14Neutral.id,
+              title: 'Xiaomi Redmi Note 14 4G 8GB 128GB',
+              priceCurrent: 4_790_000,
+            }),
+          ],
+        ],
+      }).length,
+      0
+    );
+
+    // Unlabeled 4G sibling is dropped when explicit 5G sibling matches
+    const rn15Pro4gUnlabeled = makeMasterProduct({
+      id: 'rn15-pro-unlabeled-4g',
+      slug: 'xiaomi-redmi-note-15-pro-256gb',
+      name: 'Xiaomi Redmi Note 15 Pro 256GB',
+      brand: 'Xiaomi',
+      category_id: 'cat-smartphones',
+      storage_gb: 256,
+    } as never);
+    const rn15Pro5gExplicit = makeMasterProduct({
+      id: 'rn15-pro-explicit-5g',
+      slug: 'xiaomi-redmi-note-15-pro-5g-256gb',
+      name: 'Xiaomi Redmi Note 15 Pro 5G 256GB',
+      brand: 'Xiaomi',
+      category_id: 'cat-smartphones',
+      storage_gb: 256,
+    } as never);
+    assert.deepEqual(
+      filterAndRankMcpSearchCandidates({
+        query: 'Xiaomi Redmi Note 15 Pro 5G 256GB',
+        category: 'smartphones',
+        candidates: [rn15Pro4gUnlabeled, rn15Pro5gExplicit],
+        offersList: [[], []],
+      }).map((r) => r.product.slug),
+      ['xiaomi-redmi-note-15-pro-5g-256gb']
+    );
   });
 
   test('linear O(n) runtime on long inputs and isolation against hostile/revoked objects', () => {
