@@ -585,11 +585,16 @@ test('cases.pilot.json and generated report respect dataset schema, no em/en-das
     __dirname,
     'pilot-results.2026-12-16.json'
   );
+  const postWave7ResultsPath = path.join(
+    __dirname,
+    'pilot-results.2026-12-17.json'
+  );
 
   const filesToCheck = [
     path.join(__dirname, 'scorer.mjs'),
     path.join(__dirname, 'llm-adapter.mjs'),
     path.join(__dirname, 'cases.pilot.json'),
+    postWave7ResultsPath,
     path.join(__dirname, 'run-rate-mcp-probe.mjs'),
     path.join(__dirname, 'run-head-to-head.mjs'),
     path.join(__dirname, 'render-report.mjs'),

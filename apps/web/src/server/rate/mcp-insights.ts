@@ -31,6 +31,14 @@ import {
   slugCarriesMillimeterSize,
   type MillimeterScopePin,
 } from '@/lib/alphanumeric-search';
+import {
+  parseMcpSpecScopePin,
+  scopeOffersByMcpSpecPin,
+  shouldPreferDirectBaseVariantForSpecPin,
+  slugMatchesStorageFallbackForSpecPin,
+  slugSatisfiesMcpSpecPin,
+  type McpSpecScopePin,
+} from './mcp-search-scoring';
 import { isOfferCurrent } from '@/lib/product-market-stats';
 import {
   normalizePriceCurrency,
@@ -664,6 +672,7 @@ async function resolveCatalogSlugTarget(
   resolvedSlug: string;
   resolvedItemId: string | null;
   mmPin: MillimeterScopePin | null;
+  specPin: McpSpecScopePin | null;
   unresolvedVariantPin: boolean;
 }> {
   const parsedPin = rawSlug.includes('@')
@@ -672,6 +681,32 @@ async function resolveCatalogSlugTarget(
 
   if (parsedPin) {
     if (readers.resolveCompareTokenTarget) {
+      if (slugCarriesMillimeterSize(parsedPin.baseSlug, parsedPin.mmSize)) {
+        const baseFirstResolved = await readers
+          .resolveCompareTokenTarget(parsedPin.baseSlug)
+          .catch(() => ({ variantSlug: null, itemId: null }));
+        const baseFirstVariant = safeStringOrNull(
+          safeGetOwn(baseFirstResolved, 'variantSlug')
+        );
+        const baseFirstItemId = safeStringOrNull(
+          safeGetOwn(baseFirstResolved, 'itemId')
+        );
+        if (
+          baseFirstVariant &&
+          !baseFirstVariant.includes('@') &&
+          (baseFirstVariant.toLowerCase() ===
+            parsedPin.baseSlug.toLowerCase() ||
+            slugCarriesMillimeterSize(baseFirstVariant, parsedPin.mmSize))
+        ) {
+          return {
+            resolvedSlug: baseFirstVariant,
+            resolvedItemId: baseFirstItemId,
+            mmPin: parsedPin,
+            specPin: null,
+            unresolvedVariantPin: false,
+          };
+        }
+      }
       const directResolved = await readers
         .resolveCompareTokenTarget(rawSlug)
         .catch(() => ({ variantSlug: null, itemId: null }));
@@ -690,6 +725,7 @@ async function resolveCatalogSlugTarget(
           resolvedSlug: directVariant,
           resolvedItemId: directItemId,
           mmPin: parsedPin,
+          specPin: null,
           unresolvedVariantPin: false,
         };
       }
@@ -707,6 +743,7 @@ async function resolveCatalogSlugTarget(
             : parsedPin.baseSlug,
         resolvedItemId: baseItemId ?? directItemId,
         mmPin: parsedPin,
+        specPin: null,
         unresolvedVariantPin: false,
       };
     }
@@ -714,6 +751,132 @@ async function resolveCatalogSlugTarget(
       resolvedSlug: parsedPin.baseSlug,
       resolvedItemId: null,
       mmPin: parsedPin,
+      specPin: null,
+      unresolvedVariantPin: false,
+    };
+  }
+
+  const parsedSpecPin = rawSlug.includes('@')
+    ? parseMcpSpecScopePin(rawSlug)
+    : null;
+
+  if (parsedSpecPin) {
+    if (readers.resolveCompareTokenTarget) {
+      const baseResolved = await readers
+        .resolveCompareTokenTarget(parsedSpecPin.baseSlug)
+        .catch(() => ({ variantSlug: null, itemId: null }));
+      const baseVariant = safeStringOrNull(
+        safeGetOwn(baseResolved, 'variantSlug')
+      );
+      const baseItemId = safeStringOrNull(safeGetOwn(baseResolved, 'itemId'));
+      if (
+        baseVariant &&
+        shouldPreferDirectBaseVariantForSpecPin(
+          parsedSpecPin.baseSlug,
+          baseVariant,
+          parsedSpecPin
+        )
+      ) {
+        return {
+          resolvedSlug: baseVariant,
+          resolvedItemId: baseItemId,
+          mmPin: null,
+          specPin: parsedSpecPin,
+          unresolvedVariantPin: false,
+        };
+      }
+      const directResolved = await readers
+        .resolveCompareTokenTarget(rawSlug)
+        .catch(() => ({ variantSlug: null, itemId: null }));
+      const directVariant = safeStringOrNull(
+        safeGetOwn(directResolved, 'variantSlug')
+      );
+      const directItemId = safeStringOrNull(
+        safeGetOwn(directResolved, 'itemId')
+      );
+      if (
+        directVariant &&
+        !directVariant.includes('@') &&
+        slugSatisfiesMcpSpecPin(directVariant, parsedSpecPin)
+      ) {
+        return {
+          resolvedSlug: directVariant,
+          resolvedItemId: directItemId ?? baseItemId,
+          mmPin: null,
+          specPin: parsedSpecPin,
+          unresolvedVariantPin: false,
+        };
+      }
+      if (parsedSpecPin.storageGb !== null) {
+        const storageKey =
+          parsedSpecPin.storageGb >= 1024 &&
+          parsedSpecPin.storageGb % 1024 === 0
+            ? `${parsedSpecPin.storageGb / 1024}tb`
+            : `${parsedSpecPin.storageGb}gb`;
+        const storageResolved = await readers
+          .resolveCompareTokenTarget(`${parsedSpecPin.baseSlug}@${storageKey}`)
+          .catch(() => ({ variantSlug: null, itemId: null }));
+        const storageVariant = safeStringOrNull(
+          safeGetOwn(storageResolved, 'variantSlug')
+        );
+        const storageItemId = safeStringOrNull(
+          safeGetOwn(storageResolved, 'itemId')
+        );
+        if (
+          storageVariant &&
+          slugMatchesStorageFallbackForSpecPin(
+            storageVariant,
+            storageKey,
+            parsedSpecPin
+          )
+        ) {
+          return {
+            resolvedSlug: storageVariant,
+            resolvedItemId: storageItemId ?? baseItemId,
+            mmPin: null,
+            specPin: parsedSpecPin,
+            unresolvedVariantPin: false,
+          };
+        }
+      }
+      if (parsedSpecPin.mmSize !== null) {
+        const mmKey = `${parsedSpecPin.mmSize}mm`;
+        const mmResolved = await readers
+          .resolveCompareTokenTarget(`${parsedSpecPin.baseSlug}@${mmKey}`)
+          .catch(() => ({ variantSlug: null, itemId: null }));
+        const mmVariant = safeStringOrNull(
+          safeGetOwn(mmResolved, 'variantSlug')
+        );
+        const mmItemId = safeStringOrNull(safeGetOwn(mmResolved, 'itemId'));
+        if (
+          mmVariant &&
+          slugMatchesStorageFallbackForSpecPin(mmVariant, mmKey, parsedSpecPin)
+        ) {
+          return {
+            resolvedSlug: mmVariant,
+            resolvedItemId: mmItemId ?? baseItemId,
+            mmPin: null,
+            specPin: parsedSpecPin,
+            unresolvedVariantPin: false,
+          };
+        }
+      }
+      return {
+        resolvedSlug:
+          baseVariant && !baseVariant.includes('@')
+            ? baseVariant
+            : parsedSpecPin.baseSlug,
+        resolvedItemId: baseItemId ?? directItemId,
+        mmPin: null,
+        specPin: parsedSpecPin,
+        unresolvedVariantPin: false,
+      };
+    }
+    return {
+      resolvedSlug: parsedSpecPin.baseSlug,
+      resolvedItemId: null,
+      mmPin: null,
+      specPin: parsedSpecPin,
       unresolvedVariantPin: false,
     };
   }
@@ -729,6 +892,7 @@ async function resolveCatalogSlugTarget(
         resolvedSlug: variantSlug,
         resolvedItemId: itemId,
         mmPin: null,
+        specPin: null,
         unresolvedVariantPin: false,
       };
     }
@@ -737,6 +901,7 @@ async function resolveCatalogSlugTarget(
         resolvedSlug: rawSlug,
         resolvedItemId: itemId,
         mmPin: null,
+        specPin: null,
         unresolvedVariantPin: true,
       };
     }
@@ -744,6 +909,7 @@ async function resolveCatalogSlugTarget(
       resolvedSlug: rawSlug,
       resolvedItemId: itemId,
       mmPin: null,
+      specPin: null,
       unresolvedVariantPin: false,
     };
   }
@@ -753,6 +919,7 @@ async function resolveCatalogSlugTarget(
       resolvedSlug: rawSlug,
       resolvedItemId: null,
       mmPin: null,
+      specPin: null,
       unresolvedVariantPin: true,
     };
   }
@@ -761,6 +928,7 @@ async function resolveCatalogSlugTarget(
     resolvedSlug: rawSlug,
     resolvedItemId: null,
     mmPin: null,
+    specPin: null,
     unresolvedVariantPin: false,
   };
 }
@@ -1235,7 +1403,8 @@ function buildPublicProductHeader(
   product: MasterProduct,
   category: CanonicalCategorySlug,
   locale: SupportedRateLocale,
-  productCitationUrl: string
+  productCitationUrl: string,
+  activePin?: string | null
 ): Record<string, unknown> {
   const buyerRating5 = resolveFiveStarDisplayValue(
     productRatingScore5(product)
@@ -1244,9 +1413,14 @@ function buildPublicProductHeader(
     resolveCompareExpertRating5Shown(product)
   );
   const expertScoreOrigin = readExpertScoreOrigin(product);
+  const baseSlug = sanitizePublicText(safeGetOwn(product, 'slug'), 120);
+  const emittedSlug =
+    activePin && baseSlug && !baseSlug.includes('@')
+      ? sanitizePublicText(`${baseSlug}@${activePin}`, 185)
+      : baseSlug;
 
   return {
-    slug: sanitizePublicText(safeGetOwn(product, 'slug'), 120),
+    slug: emittedSlug,
     name: sanitizePublicText(safeGetOwn(product, 'name'), 240),
     display_name: sanitizeMcpDisplayName(product, locale, category),
     brand: sanitizePublicText(safeGetOwn(product, 'brand'), 80),
@@ -1970,7 +2144,7 @@ export async function executeGetPriceHistorySummary(
   const snapshotAt = safeNowIso(readers);
   const days: 30 | 90 = rawArgs.days === 90 ? 90 : 30;
 
-  const { resolvedSlug, mmPin, unresolvedVariantPin } =
+  const { resolvedSlug, mmPin, specPin, unresolvedVariantPin } =
     await resolveCatalogSlugTarget(rawArgs.slug, readers);
 
   const rawStoredProduct = unresolvedVariantPin
@@ -2024,6 +2198,35 @@ export async function executeGetPriceHistorySummary(
       );
     }
     rawOffers = mmScoped.scopedOffers;
+    allowedScopedOfferIds = new Set<string>();
+    for (let i = 0; i < rawOffers.length; i += 1) {
+      const id = safeStringOrEmpty(safeGetOwn(rawOffers[i], 'id'));
+      if (id) {
+        allowedScopedOfferIds.add(id);
+        const norm = normalizeOfferId(id);
+        if (norm) allowedScopedOfferIds.add(norm);
+      }
+    }
+  } else if (specPin) {
+    const specScoped = scopeOffersByMcpSpecPin({
+      product,
+      offers: unscopedRawOffers,
+      pin: specPin,
+    });
+    if (!specScoped.matches) {
+      return buildInsightsToolResult(
+        {
+          ok: false,
+          tool: 'get_price_history_summary',
+          error: 'Product not found in Rate.vn verified catalog',
+          requested_slug: rawArgs.slug,
+          canonical_citation_url: CANONICAL_RATE_ORIGIN,
+          observed_at: snapshotAt,
+        },
+        true
+      );
+    }
+    rawOffers = specScoped.scopedOffers;
     allowedScopedOfferIds = new Set<string>();
     for (let i = 0; i < rawOffers.length; i += 1) {
       const id = safeStringOrEmpty(safeGetOwn(rawOffers[i], 'id'));
@@ -2144,7 +2347,8 @@ export async function executeGetPriceHistorySummary(
       product,
       category,
       locale,
-      productCitationUrl
+      productCitationUrl,
+      mmPin?.pin ?? specPin?.pin ?? null
     ),
     price_summary: {
       window_days: summary.windowDays,
@@ -3181,7 +3385,7 @@ export async function executeGetItemReviewHighlights(
   const snapshotAt = safeNowIso(readers);
   const limit = Math.max(1, Math.min(MAX_MCP_HIGHLIGHT_ITEMS, rawArgs.limit));
 
-  const { resolvedSlug, resolvedItemId, unresolvedVariantPin } =
+  const { resolvedSlug, resolvedItemId, mmPin, specPin, unresolvedVariantPin } =
     await resolveCatalogSlugTarget(rawArgs.slug, readers);
 
   const rawStoredProduct = unresolvedVariantPin
@@ -3208,6 +3412,45 @@ export async function executeGetItemReviewHighlights(
   const product = applyCategorySpecTemplate(category, storedProduct);
   const productId = safeStringOrEmpty(safeGetOwn(product, 'id'));
   const productSlug = safeStringOrEmpty(safeGetOwn(product, 'slug'));
+  if (
+    typeof readers.getCachedMasterProductOffers === 'function' &&
+    ((mmPin !== null &&
+      !slugCarriesMillimeterSize(productSlug, mmPin.mmSize)) ||
+      (specPin !== null && !slugSatisfiesMcpSpecPin(productSlug, specPin)))
+  ) {
+    const fetchedPinOffers =
+      await readers.getCachedMasterProductOffers(productId);
+    const unscopedPinOffers = denseArrayElements<unknown>(
+      fetchedPinOffers
+    ).filter((o): o is MerchantOffer => isPlainRecord(o));
+    const pinMatches =
+      mmPin !== null
+        ? scopeOffersByMillimeterPin({
+            product,
+            offers: unscopedPinOffers,
+            pin: mmPin,
+          }).matches
+        : specPin !== null
+          ? scopeOffersByMcpSpecPin({
+              product,
+              offers: unscopedPinOffers,
+              pin: specPin,
+            }).matches
+          : true;
+    if (!pinMatches) {
+      return buildInsightsToolResult(
+        {
+          ok: false,
+          tool: 'get_item_review_highlights',
+          error: 'Item not found in Rate.vn verified catalog',
+          requested_slug: rawArgs.slug,
+          canonical_citation_url: CANONICAL_RATE_ORIGIN,
+          observed_at: snapshotAt,
+        },
+        true
+      );
+    }
+  }
   const itemId =
     resolvedItemId ?? safeStringOrNull(safeGetOwn(product, 'item_id'));
 
@@ -3381,7 +3624,8 @@ export async function executeGetItemReviewHighlights(
       product,
       category,
       locale,
-      productCitationUrl
+      productCitationUrl,
+      mmPin?.pin ?? specPin?.pin ?? null
     ),
     clustered_points: {
       source: pointsSource,

@@ -17,6 +17,14 @@ import {
   type MillimeterScopePin,
 } from '@/lib/alphanumeric-search';
 import {
+  parseMcpSpecScopePin,
+  scopeOffersByMcpSpecPin,
+  shouldPreferDirectBaseVariantForSpecPin,
+  slugMatchesStorageFallbackForSpecPin,
+  slugSatisfiesMcpSpecPin,
+  type McpSpecScopePin,
+} from './mcp-search-scoring';
+import {
   DATA_FRESHNESS_UNKNOWN,
   resolveNewestFreshnessIso,
 } from '@/server/rate/agent-telemetry';
@@ -74,7 +82,10 @@ import {
   withPublicOfferReviewRisk,
 } from '@/server/rate/api-handler';
 import { FAKE_MARKUP_THRESHOLD_PCT } from '@/server/rate/deals';
-import { resolveWatchlistSlug } from '@/server/rate/item-compare';
+import {
+  resolveCompareTargets,
+  resolveWatchlistSlug,
+} from '@/server/rate/item-compare';
 import { getCachedCategorySlugById } from '@/server/rate/item-route';
 
 const VALID_ITEM_SLUG_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/;
@@ -453,10 +464,14 @@ export function isSafeComboSlugToken(token: string): boolean {
     return true;
   }
   const mmPin = parseMillimeterScopePin(token);
-  if (!mmPin) {
-    return false;
+  if (mmPin) {
+    return isSafeBaseComboSlugToken(mmPin.baseSlug);
   }
-  return isSafeBaseComboSlugToken(mmPin.baseSlug);
+  const specPin = parseMcpSpecScopePin(token);
+  if (specPin) {
+    return isSafeBaseComboSlugToken(specPin.baseSlug);
+  }
+  return false;
 }
 
 export function deduplicateComboSlugs(rawSlugs: readonly string[]): string[] {
@@ -738,6 +753,9 @@ interface WatchlistSlugTarget {
 
 export interface ComboCartDataReaders {
   resolveWatchlistSlug?: (slug: string) => Promise<WatchlistSlugTarget | null>;
+  resolveCompareTokenTarget?: (
+    rawToken: string
+  ) => Promise<{ variantSlug: string | null; itemId: string | null } | null>;
   getCachedMasterProductBySlug?: (
     slug: string
   ) => Promise<MasterProduct | null>;
@@ -1771,10 +1789,63 @@ export async function executeComboCartOptimization(
     locale,
   } = normalized.value;
 
+  const injectedResolveWatchlistSlug = resolveObjectMethod<
+    NonNullable<ComboCartDataReaders['resolveWatchlistSlug']>
+  >(readers, 'resolveWatchlistSlug');
+  const injectedResolveCompareTokenTarget = resolveObjectMethod<
+    NonNullable<ComboCartDataReaders['resolveCompareTokenTarget']>
+  >(readers, 'resolveCompareTokenTarget');
   const resolveWatchlistSlugFn =
-    resolveObjectMethod<
-      NonNullable<ComboCartDataReaders['resolveWatchlistSlug']>
-    >(readers, 'resolveWatchlistSlug') ?? resolveWatchlistSlug;
+    injectedResolveWatchlistSlug ?? resolveWatchlistSlug;
+  const defaultResolveComparePinFn = async (
+    rawToken: string
+  ): Promise<{ variantSlug: string | null; itemId: string | null } | null> => {
+    const resolved = await resolveCompareTargets([rawToken]);
+    return resolved && resolved.length > 0 ? (resolved[0] ?? null) : null;
+  };
+  const resolveComparePinFn =
+    injectedResolveCompareTokenTarget ??
+    (injectedResolveWatchlistSlug ? null : defaultResolveComparePinFn);
+  const resolvePinnedWatchlistTarget = async (
+    pinnedToken: string
+  ): Promise<WatchlistSlugTarget | null> => {
+    const directWatchlist = normalizeWatchlistSlugTarget(
+      await resolveWatchlistSlugFn(pinnedToken)
+    );
+    if (directWatchlist !== null) {
+      return directWatchlist;
+    }
+    if (!resolveComparePinFn) {
+      return null;
+    }
+    let pinResolved: unknown = null;
+    try {
+      pinResolved = await resolveComparePinFn(pinnedToken);
+    } catch {
+      pinResolved = null;
+    }
+    if (!isPlainRecord(pinResolved)) {
+      return null;
+    }
+    const resolvedVariantSlug = readSafeMasterSlug(
+      ownProp(pinResolved, 'variantSlug')
+    );
+    if (!resolvedVariantSlug || resolvedVariantSlug.includes('@')) {
+      return null;
+    }
+    const watchlistForVariant = normalizeWatchlistSlugTarget(
+      await resolveWatchlistSlugFn(resolvedVariantSlug)
+    );
+    if (watchlistForVariant !== null) {
+      return watchlistForVariant;
+    }
+    return {
+      variantSlug: resolvedVariantSlug,
+      itemSlug: resolvedVariantSlug,
+      itemCategoryId: null,
+      sizeRequired: false,
+    };
+  };
   const getMasterBySlugFn =
     resolveObjectMethod<
       NonNullable<ComboCartDataReaders['getCachedMasterProductBySlug']>
@@ -1802,19 +1873,52 @@ export async function executeComboCartOptimization(
       const mmPin: MillimeterScopePin | null = requestedSlug.includes('@')
         ? parseMillimeterScopePin(requestedSlug)
         : null;
+      const specPin: McpSpecScopePin | null =
+        !mmPin && requestedSlug.includes('@')
+          ? parseMcpSpecScopePin(requestedSlug)
+          : null;
       if (mmPin) {
-        const directTarget = normalizeWatchlistSlugTarget(
-          await resolveWatchlistSlugFn(requestedSlug)
-        );
-        const directCarriesMm =
-          directTarget !== null &&
-          slugCarriesMillimeterSize(directTarget.variantSlug, mmPin.mmSize);
-        const target = directCarriesMm
-          ? directTarget
-          : normalizeWatchlistSlugTarget(
-              await resolveWatchlistSlugFn(mmPin.baseSlug)
-            );
         const lookupSlug = mmPin.baseSlug;
+        const baseCarriesMm = slugCarriesMillimeterSize(
+          lookupSlug,
+          mmPin.mmSize
+        );
+        const baseTarget = baseCarriesMm
+          ? normalizeWatchlistSlugTarget(
+              await resolveWatchlistSlugFn(lookupSlug)
+            )
+          : null;
+        const baseMatchesExactOrMm =
+          baseTarget !== null &&
+          (baseTarget.variantSlug.toLowerCase() === lookupSlug.toLowerCase() ||
+            (baseTarget.itemSlug.toLowerCase() === lookupSlug.toLowerCase() &&
+              slugCarriesMillimeterSize(baseTarget.variantSlug, mmPin.mmSize)));
+        let directCarriesMm = false;
+        let target = baseMatchesExactOrMm ? baseTarget : null;
+        if (!target) {
+          const fallbackBaseTarget =
+            baseTarget ??
+            normalizeWatchlistSlugTarget(
+              await resolveWatchlistSlugFn(lookupSlug)
+            );
+          const canResolvePinAgainstItem =
+            fallbackBaseTarget === null ||
+            fallbackBaseTarget.itemSlug.toLowerCase() ===
+              lookupSlug.toLowerCase();
+          if (canResolvePinAgainstItem) {
+            const directTarget =
+              await resolvePinnedWatchlistTarget(requestedSlug);
+            directCarriesMm =
+              directTarget !== null &&
+              slugCarriesMillimeterSize(directTarget.variantSlug, mmPin.mmSize);
+            if (directCarriesMm) {
+              target = directTarget;
+            }
+          }
+          if (!target) {
+            target = fallbackBaseTarget;
+          }
+        }
         const isRetiredVariantSubstitution =
           target !== null &&
           target.sizeRequired &&
@@ -1829,15 +1933,109 @@ export async function executeComboCartOptimization(
         return {
           requestedSlug,
           mmPin,
+          specPin: null,
           target,
           isRetiredVariantSubstitution,
           master,
         };
       }
-      const directTarget = normalizeWatchlistSlugTarget(
-        await resolveWatchlistSlugFn(requestedSlug)
-      );
-      const lookupSlug = requestedSlug;
+      if (specPin) {
+        const lookupSlug = specPin.baseSlug;
+        const baseTarget = normalizeWatchlistSlugTarget(
+          await resolveWatchlistSlugFn(lookupSlug)
+        );
+        const baseMatchesExactOrSpec =
+          baseTarget !== null &&
+          shouldPreferDirectBaseVariantForSpecPin(
+            lookupSlug,
+            baseTarget.variantSlug,
+            specPin
+          );
+        let matchedPinVariant = false;
+        let target = baseMatchesExactOrSpec ? baseTarget : null;
+        const canResolvePinAgainstItem =
+          baseTarget === null ||
+          baseTarget.itemSlug.toLowerCase() === lookupSlug.toLowerCase();
+        if (!target && canResolvePinAgainstItem) {
+          const directTarget =
+            await resolvePinnedWatchlistTarget(requestedSlug);
+          if (
+            directTarget !== null &&
+            slugSatisfiesMcpSpecPin(directTarget.variantSlug, specPin)
+          ) {
+            target = directTarget;
+            matchedPinVariant = true;
+          }
+          if (!target && specPin.storageGb !== null) {
+            const storageKey =
+              specPin.storageGb >= 1024 && specPin.storageGb % 1024 === 0
+                ? `${specPin.storageGb / 1024}tb`
+                : `${specPin.storageGb}gb`;
+            const storageTarget = await resolvePinnedWatchlistTarget(
+              `${lookupSlug}@${storageKey}`
+            );
+            if (
+              storageTarget !== null &&
+              slugMatchesStorageFallbackForSpecPin(
+                storageTarget.variantSlug,
+                storageKey,
+                specPin
+              )
+            ) {
+              target = storageTarget;
+              matchedPinVariant = true;
+            }
+          }
+          if (!target && specPin.mmSize !== null) {
+            const mmKey = `${specPin.mmSize}mm`;
+            const mmTarget = await resolvePinnedWatchlistTarget(
+              `${lookupSlug}@${mmKey}`
+            );
+            if (
+              mmTarget !== null &&
+              slugMatchesStorageFallbackForSpecPin(
+                mmTarget.variantSlug,
+                mmKey,
+                specPin
+              )
+            ) {
+              target = mmTarget;
+              matchedPinVariant = true;
+            }
+          }
+        }
+        if (!target) {
+          target = baseTarget;
+        }
+        const isRetiredVariantSubstitution =
+          target !== null &&
+          target.sizeRequired &&
+          target.itemSlug.toLowerCase() !== lookupSlug.toLowerCase() &&
+          target.variantSlug.toLowerCase() !== lookupSlug.toLowerCase() &&
+          !matchedPinVariant;
+        const master = isRetiredVariantSubstitution
+          ? null
+          : normalizeMasterProductRecord(
+              await getMasterBySlugFn(target?.variantSlug ?? lookupSlug)
+            );
+        return {
+          requestedSlug,
+          mmPin: null,
+          specPin,
+          target,
+          isRetiredVariantSubstitution,
+          master,
+        };
+      }
+      const isLegacyAtPin = requestedSlug.includes('@');
+      const directTarget = isLegacyAtPin
+        ? await resolvePinnedWatchlistTarget(requestedSlug)
+        : normalizeWatchlistSlugTarget(
+            await resolveWatchlistSlugFn(requestedSlug)
+          );
+      const lookupSlug = isLegacyAtPin
+        ? requestedSlug.slice(0, requestedSlug.indexOf('@'))
+        : requestedSlug;
       const target = directTarget;
       // Never substitute another live variant's offers for a retired variant
       // slug; require explicit size selection instead while preserving Item
@@ -1855,6 +2053,7 @@ export async function executeComboCartOptimization(
       return {
         requestedSlug,
         mmPin: null,
+        specPin: null,
         target,
         isRetiredVariantSubstitution,
         master,
@@ -1995,6 +2194,42 @@ export async function executeComboCartOptimization(
         continue;
       }
       rawOffers = mmScoped.scopedOffers;
+    } else if (entry.specPin) {
+      const specScoped = scopeOffersByMcpSpecPin({
+        product: master,
+        offers: unscopedOffers,
+        pin: entry.specPin,
+      });
+      if (!specScoped.matches) {
+        missingSlugs.push(entry.requestedSlug);
+        displayNameByRequestedSlug.set(
+          entry.requestedSlug,
+          entry.requestedSlug
+        );
+        optimizerItems.push({
+          slug: entry.requestedSlug,
+          name: entry.requestedSlug,
+          offers: [],
+        });
+        itemSummaries.push({
+          requestedSlug: entry.requestedSlug,
+          resolvedSlug: null,
+          itemSlug: entry.target?.itemSlug ?? null,
+          masterProductId: null,
+          name: entry.requestedSlug,
+          display_name: entry.requestedSlug,
+          brand: null,
+          categorySlug: null,
+          productHref: null,
+          sizeRequired: false,
+          retiredVariant: false,
+          found: false,
+          offerCount: 0,
+          dealRadar: null,
+        });
+        continue;
+      }
+      rawOffers = specScoped.scopedOffers;
     }
     const categorySlug = getMasterProductCategorySlug(
       master,

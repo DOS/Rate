@@ -45,6 +45,7 @@ const STRICT_ISO_WITH_TZ_RE =
 const PROTECTED_SNAPSHOT_BASENAMES = new Set([
   'cases.pilot.json',
   'pilot-results.2026-12-16.json',
+  'pilot-results.2026-12-17.json',
 ]);
 
 export const SUPPORTED_PROVIDERS = {
