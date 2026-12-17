@@ -87,8 +87,39 @@ const REQUIRED_ASSISTANT_TOKENS = [
   'api.dos.ai',
   'rate_ai_anon',
   'rate_ai_sid',
-  'consume_api_rate_limit',
   'rate.vn/contact-us',
+] as const;
+
+// Mirrors apps/web/e2e/static-pages-copy.spec.ts so shopper-facing static
+// pages stay free of internal database/engine jargon.
+const FORBIDDEN_STATIC_PAGE_JARGON = [
+  'jreviews',
+  'open-core',
+  'dual risk',
+  'kiểm toán',
+  'audit',
+  'seeding',
+  'rate.master_products',
+  'rate.price_history',
+  'rate.merchants',
+  'rate.review_votes',
+  'pg_trgm',
+  'voter_hash',
+  'supabase',
+  'postgresql',
+  'security definer',
+  'trust_score',
+  'user_rating_weighted',
+  'row-level security',
+  '(rls)',
+  'sha-256',
+  'localstorage',
+  '(pii)',
+  'schema',
+  'dedupe',
+  'low_value_coin_spam',
+  'seeding_fake',
+  'kiểm định',
 ] as const;
 
 function unescapeMarkdownPunctuation(markdown: string): string {
@@ -262,12 +293,10 @@ async function main(): Promise<void> {
     join(webSrcDir, 'app/[locale]/layout.tsx'),
     'utf8'
   );
-  const gaPresent =
-    /<GoogleAnalytics\b/.test(layoutSrc) ||
-    existsSync(join(webSrcDir, 'components/analytics/GoogleAnalytics.tsx'));
-  const assistantPresent =
-    existsSync(join(webSrcDir, 'components/assistant/AssistantSidebar.tsx')) ||
-    existsSync(join(webSrcDir, 'server/rate/assistant-dosclaw.ts'));
+  const gaPresent = /<GoogleAnalytics\b/.test(layoutSrc);
+  const assistantPresent = existsSync(
+    join(webSrcDir, 'components/assistant/AssistantSidebar.tsx')
+  );
 
   assert.equal(gaPresent, true);
   assert.equal(assistantPresent, true);
@@ -420,6 +449,14 @@ async function main(): Promise<void> {
           /[\u2013\u2014]/,
           `${locale}.staticPages.${key} must not contain em/en-dashes`
         );
+        const lowerText = text.toLowerCase();
+        for (const term of FORBIDDEN_STATIC_PAGE_JARGON) {
+          assert.equal(
+            lowerText.includes(term),
+            false,
+            `${locale}.staticPages.${key} must not contain jargon "${term}"`
+          );
+        }
       }
 
       renderedPolicyByLocale[locale] = await renderPage(
