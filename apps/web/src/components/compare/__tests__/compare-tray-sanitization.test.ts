@@ -768,6 +768,51 @@ function withJsonParseCounter<T>(fn: (getCount: () => number) => T): T {
       failedSwitch.items.map((x) => x.slug),
       ['iphone-16-pro']
     );
+
+    // (d) Direct setCompareTray failure returns the persisted storage state matching the event
+    //     rather than the unsaved in-memory array (DOS/Rate#4234)
+    const mutatingListener = (ev: Event) => {
+      const detail = (ev as CustomEvent<CompareTrayItem[]>).detail;
+      if (Array.isArray(detail) && detail[0]) {
+        detail[0].name = 'MUTATED_EVENT_DETAIL';
+        detail.push(earbudB);
+      }
+    };
+    mockWindow.addEventListener('rate:compare-tray-change', mutatingListener);
+    try {
+      const failedSet = setCompareTray([earbudB]);
+      assert.deepEqual(
+        failedSet.map((x) => x.slug),
+        ['iphone-16-pro']
+      );
+      assert.equal(
+        failedSet[0]?.name,
+        'iPhone 16 Pro',
+        'returned items must be cloned independently from dispatched event detail'
+      );
+      assert.deepEqual(
+        getCompareTray().map((x) => x.slug),
+        ['iphone-16-pro']
+      );
+
+      // Clearing when localStorage.setItem throws also returns the persisted list
+      const failedClear = setCompareTray([]);
+      assert.deepEqual(
+        failedClear.map((x) => x.slug),
+        ['iphone-16-pro']
+      );
+    } finally {
+      mockWindow.removeEventListener(
+        'rate:compare-tray-change',
+        mutatingListener
+      );
+    }
+
+    // (e) Direct setCompareTray failure on empty storage returns []
+    store.clear();
+    const failedSetEmpty = setCompareTray([phoneA]);
+    assert.deepEqual(failedSetEmpty, []);
+    assert.deepEqual(dispatchedDetails.at(-1), []);
   } finally {
     if (originalWindowDesc) {
       Object.defineProperty(globalThis, 'window', originalWindowDesc);

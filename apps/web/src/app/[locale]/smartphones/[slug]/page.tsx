@@ -2067,6 +2067,57 @@ export async function ProductDetailView({
     !isNonRetailEntity &&
     !isServiceEntity &&
     !isPlaceCategorySlug(categorySlug);
+  const quickActionItem = {
+    slug: product.slug,
+    name: formattedProductName,
+    brand: product.brand,
+    thumbnail: productImageUrl(product),
+    min_price: currentMinPrice,
+    currency: effectiveCurrency,
+    categoryPath: categoryBasePath,
+    ...(expertScoreOrigin ? { expertScoreOrigin } : {}),
+  };
+  const quickActionVariantProps =
+    isItemGroup && itemVariants.length > 1
+      ? {
+          defaultVariantKey,
+          variantItems: Object.fromEntries(
+            itemVariants.map((v) => {
+              const vStats = freshMarketStats(
+                productMarketStats(v.product),
+                v.offers
+              );
+              const vPrice =
+                vStats.minPrice > 0
+                  ? vStats.minPrice
+                  : Number(v.product.min_price ?? 0);
+              const vCurrency = resolveListingPriceCurrency({
+                categorySlug,
+                offers: v.offers,
+                currency: effectiveCurrency,
+              });
+              const vDisplayProduct = withFormattedDisplayName(
+                v.product,
+                locale,
+                { categorySlug }
+              );
+              return [
+                v.variant.variant_key,
+                {
+                  slug: v.variant.slug,
+                  name: vDisplayProduct.name,
+                  brand: v.product.brand,
+                  thumbnail: productImageUrl(v.product),
+                  min_price: vPrice,
+                  currency: vCurrency,
+                  categoryPath: categoryBasePath,
+                  ...(expertScoreOrigin ? { expertScoreOrigin } : {}),
+                },
+              ];
+            })
+          ),
+        }
+      : {};
   const compactProductPoints = compactProductPointsForClient(
     productPointsData.rows
   );
@@ -2389,15 +2440,8 @@ export async function ProductDetailView({
                           compact
                           className="flex-wrap gap-[6px]"
                           includeWatchlist={showHeroWatchlist}
-                          item={{
-                            slug: product.slug,
-                            name: formattedProductName,
-                            brand: product.brand,
-                            thumbnail: productImageUrl(product),
-                            min_price: currentMinPrice,
-                            currency: effectiveCurrency,
-                            categoryPath: categoryBasePath,
-                          }}
+                          item={quickActionItem}
+                          {...quickActionVariantProps}
                         />
                       </div>
                       {heroGalleryImages.length > 0 && (
@@ -3899,56 +3943,8 @@ export async function ProductDetailView({
           </div>
         </div>
         <MobileQuickDock
-          item={{
-            slug: product.slug,
-            name: formattedProductName,
-            brand: product.brand,
-            thumbnail: productImageUrl(product),
-            min_price: currentMinPrice,
-            currency: effectiveCurrency,
-            categoryPath: categoryBasePath,
-            ...(expertScoreOrigin ? { expertScoreOrigin } : {}),
-          }}
-          {...(isItemGroup && itemVariants.length > 1
-            ? {
-                defaultVariantKey,
-                variantItems: Object.fromEntries(
-                  itemVariants.map((v) => {
-                    const vStats = freshMarketStats(
-                      productMarketStats(v.product),
-                      v.offers
-                    );
-                    const vPrice =
-                      vStats.minPrice > 0
-                        ? vStats.minPrice
-                        : Number(v.product.min_price ?? 0);
-                    const vCurrency = resolveListingPriceCurrency({
-                      categorySlug,
-                      offers: v.offers,
-                      currency: effectiveCurrency,
-                    });
-                    const vDisplayProduct = withFormattedDisplayName(
-                      v.product,
-                      locale,
-                      { categorySlug }
-                    );
-                    return [
-                      v.variant.variant_key,
-                      {
-                        slug: v.variant.slug,
-                        name: vDisplayProduct.name,
-                        brand: v.product.brand,
-                        thumbnail: productImageUrl(v.product),
-                        min_price: vPrice,
-                        currency: vCurrency,
-                        categoryPath: categoryBasePath,
-                        ...(expertScoreOrigin ? { expertScoreOrigin } : {}),
-                      },
-                    ];
-                  })
-                ),
-              }
-            : {})}
+          item={quickActionItem}
+          {...quickActionVariantProps}
           showWatchPrice={showHeroWatchlist}
           labels={{
             dockAria: t('mobileDockAria'),

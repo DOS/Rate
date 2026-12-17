@@ -23,6 +23,7 @@ import MobileQuickDock, {
   resolveMobileDockColumns,
   shouldHideMobileQuickDock,
 } from '../MobileQuickDock';
+import { resolveActiveCompareToggleItem } from '../../compare/CompareQuickToggle';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const productDir = join(here, '..');
@@ -477,8 +478,21 @@ describe('Wave C: Homepage 0 B JS budget, CSS budget, PDP adoption, and i18n par
     );
     assert.equal(picked.slug, 'iphone-16-pro-max-512gb');
     assert.equal(picked.min_price, 34_990_000);
+    assert.deepEqual(
+      resolveActiveCompareToggleItem(
+        baseItem,
+        { '256gb': baseItem, '512gb': variant512 },
+        '512gb'
+      ),
+      picked
+    );
     assert.equal(
       resolveActiveDockItem(baseItem, { '256gb': baseItem }, 'unknown').slug,
+      baseItem.slug
+    );
+    assert.equal(
+      resolveActiveCompareToggleItem(baseItem, { '256gb': baseItem }, 'unknown')
+        .slug,
       baseItem.slug
     );
 
@@ -494,10 +508,19 @@ describe('Wave C: Homepage 0 B JS budget, CSS budget, PDP adoption, and i18n par
     assert.doesNotMatch(dockTsx, /\bchildList\s*:\s*true\b/);
 
     // PDV page must pass hero-aligned showWatchPrice={showHeroWatchlist},
-    // variantItems, and distinct automatedBenchmarkInfoLabel.
+    // shared variantItems to both Hero CompareQuickToggle and MobileQuickDock,
+    // and distinct automatedBenchmarkInfoLabel.
     const pageSrc = readFileSync(pdvPagePath, 'utf8');
     assert.match(pageSrc, /showWatchPrice=\{showHeroWatchlist\}/);
     assert.match(pageSrc, /variantItems:/);
+    assert.match(
+      pageSrc,
+      /<CompareQuickToggle[\s\S]*?\{\.\.\.quickActionVariantProps\}/
+    );
+    assert.match(
+      pageSrc,
+      /<MobileQuickDock[\s\S]*?\{\.\.\.quickActionVariantProps\}/
+    );
     assert.match(pageSrc, /automatedBenchmarkInfoLabel/);
 
     // Lazy size panels must preserve the verified-price InfoTip and client keys.
