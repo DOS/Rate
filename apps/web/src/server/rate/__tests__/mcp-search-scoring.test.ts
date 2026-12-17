@@ -13,12 +13,17 @@ import {
 import { BoundedSlidingWindowRateLimiter } from '@/server/rate/api-handler';
 import { handleMcpHttpPost, type McpDataReaders } from '@/server/rate/mcp';
 import {
+  buildMcpSpecScopePinSuffix,
   buildSoftSpecRecallQueries,
   filterAndRankMcpSearchCandidates,
   hasDefinitiveProductLevelConflict,
+  inferExplicitTechCategoryFromQuery,
   isCoreTechDeviceCategory,
   isTechDeviceSearchCategory,
   parseMcpSearchSpecQualifiers,
+  parseMcpSpecScopePin,
+  scopeOffersByMcpSpecPin,
+  slugSatisfiesMcpSpecPin,
   stripSearchCategoryNoise,
 } from '@/server/rate/mcp-search-scoring';
 
@@ -103,7 +108,7 @@ describe('MCP soft spec-token search recall and variant conflict-guard scoring (
       'mcp-search-scoring.ts must not contain en-dash or em-dash characters'
     );
     assert.equal(
-      src.includes('&mdash;') || src.includes('&ndash;'),
+      src.includes(`&${'mdash'};`) || src.includes(`&${'ndash'};`),
       false,
       'mcp-search-scoring.ts must not contain HTML dash entities'
     );
@@ -1088,7 +1093,8 @@ describe('MCP soft spec-token search recall and variant conflict-guard scoring (
       ['apple-iphone-16-128gb']
     );
 
-    // Multi-RAM parent recalls via soft 12GB token AND scopes out cheaper 8GB offer
+    // Multi-RAM parent recalls via soft 12GB token, scopes out cheaper 8GB offer,
+    // and emits canonical @ram-12gb pin so downstream MCP tools preserve the scope
     const rn15Items = await callSearch({
       query: 'Xiaomi Redmi Note 15 Pro 5G 12GB 256GB',
       category: 'smartphones',
@@ -1096,7 +1102,7 @@ describe('MCP soft spec-token search recall and variant conflict-guard scoring (
     });
     assert.deepEqual(
       rn15Items.map((i) => i.slug),
-      ['xiaomi-redmi-note-15-pro-5g-256gb']
+      ['xiaomi-redmi-note-15-pro-5g-256gb@ram-12gb']
     );
     assert.equal(rn15Items[0]!.verified_min_price_vnd, 10_490_000);
 
@@ -1210,7 +1216,7 @@ describe('MCP soft spec-token search recall and variant conflict-guard scoring (
     });
     assert.deepEqual(
       rn15MinPricePass.map((i) => i.slug),
-      ['xiaomi-redmi-note-15-pro-5g-256gb']
+      ['xiaomi-redmi-note-15-pro-5g-256gb@ram-12gb']
     );
     assert.equal(rn15MinPricePass[0]!.verified_min_price_vnd, 10_490_000);
 
@@ -1775,6 +1781,1478 @@ describe('MCP soft spec-token search recall and variant conflict-guard scoring (
     assert.deepEqual(
       ranked.map((r) => r.product.slug),
       ['apple-macbook-air-m4-13-inch-256gb']
+    );
+  });
+
+  test('regression coverage: bundled-gift offer scoping, device component phrases, post-scope 5G credit, and end-to-end @<spec-pin> propagation across MCP tools', async () => {
+    // 1. Disjoint canonical @<spec-pin> parser & helpers
+    assert.equal(
+      buildMcpSpecScopePinSuffix({
+        ramGb: 12,
+        storageGb: 256,
+        connectivity: '5g',
+      }),
+      'ram-12gb-rom-256gb-5g'
+    );
+    assert.equal(parseMcpSpecScopePin('iphone-16-pro-max@256gb'), null);
+    assert.equal(parseMcpSpecScopePin('samsung-galaxy-watch8-32gb@44mm'), null);
+    assert.equal(parseMcpSpecScopePin('__proto__@ram-12gb'), null);
+    assert.equal(parseMcpSpecScopePin('apple-iphone-16@__proto__'), null);
+
+    const parsedRamPin = parseMcpSpecScopePin(
+      'xiaomi-redmi-note-15-pro-5g-256gb@ram-12gb'
+    );
+    assert.deepEqual(parsedRamPin, {
+      baseSlug: 'xiaomi-redmi-note-15-pro-5g-256gb',
+      pin: 'ram-12gb',
+      ramGb: 12,
+      storageGb: null,
+      mmSize: null,
+      screenInch: null,
+      partTerms: [],
+      connectivity: 'neutral',
+    });
+    assert.equal(
+      slugSatisfiesMcpSpecPin(
+        'xiaomi-redmi-note-15-pro-5g-12gb-256gb',
+        parsedRamPin!
+      ),
+      true
+    );
+    assert.equal(
+      slugSatisfiesMcpSpecPin(
+        'xiaomi-redmi-note-15-pro-5g-256gb',
+        parsedRamPin!
+      ),
+      false
+    );
+
+    // 2. Bundled accessory gifts ("tặng ốp lưng", "kèm bao da", "free case") MUST undergo
+    //    variant checks (never bypass RAM/storage/connectivity scoping), while standalone
+    //    accessory listings are excluded and device component words ("Charging Case",
+    //    "Aluminum Case with Sport Band") are preserved as genuine device offers.
+    const rn15GiftParent = makeMasterProduct({
+      id: 'rn15-gift-parent',
+      slug: 'xiaomi-redmi-note-15-pro-5g-256gb',
+      name: 'Xiaomi Redmi Note 15 Pro 5G 256GB',
+      brand: 'Xiaomi',
+      category_id: 'cat-smartphones',
+      storage_gb: 256,
+      min_price: 8_490_000,
+      max_price: 10_490_000,
+      metadata: { category_slug: 'smartphones' },
+    } as never);
+
+    const rn15GiftScoped = filterAndRankMcpSearchCandidates({
+      query: 'Xiaomi Redmi Note 15 Pro 5G 12GB 256GB',
+      category: 'smartphones',
+      candidates: [rn15GiftParent],
+      offersList: [
+        [
+          makeActiveOffer({
+            id: 'rn15-8gb-bundled-case',
+            masterId: rn15GiftParent.id,
+            title:
+              'Xiaomi Redmi Note 15 Pro 5G 8GB 256GB tặng ốp lưng chính hãng',
+            priceCurrent: 8_490_000,
+          }),
+          makeActiveOffer({
+            id: 'rn15-8gb-free-case-en',
+            masterId: rn15GiftParent.id,
+            title: 'Xiaomi Redmi Note 15 Pro 5G 8GB 256GB with free case',
+            priceCurrent: 8_590_000,
+          }),
+          makeActiveOffer({
+            id: 'rn15-standalone-case',
+            masterId: rn15GiftParent.id,
+            title: 'Ốp lưng Xiaomi Redmi Note 15 Pro 5G chống sốc trong suốt',
+            priceCurrent: 190_000,
+          }),
+          makeActiveOffer({
+            id: 'rn15-promo-standalone-case',
+            masterId: rn15GiftParent.id,
+            title: 'Mua 1 tặng 1 ốp lưng Xiaomi Redmi Note 15 Pro 5G 12GB',
+            priceCurrent: 250_000,
+          }),
+          makeActiveOffer({
+            id: 'rn15-12gb-bundled-leather',
+            masterId: rn15GiftParent.id,
+            title: 'Xiaomi Redmi Note 15 Pro 5G 12GB 256GB kèm bao da cao cấp',
+            priceCurrent: 10_490_000,
+          }),
+        ],
+      ],
+    });
+    assert.equal(rn15GiftScoped.length, 1);
+    assert.equal(rn15GiftScoped[0]!.specScopePin, 'ram-12gb');
+    assert.deepEqual(
+      rn15GiftScoped[0]!.offers.map((o) => o.id),
+      ['rn15-12gb-bundled-leather']
+    );
+
+    const airpods4Product = makeMasterProduct({
+      id: 'airpods-4-usb-c',
+      slug: 'apple-airpods-4',
+      name: 'Apple AirPods 4',
+      brand: 'Apple',
+      category_id: 'cat-earbuds',
+      metadata: { category_slug: 'earbuds' },
+    } as never);
+    const airpodsScoped = filterAndRankMcpSearchCandidates({
+      query: 'Apple AirPods 4',
+      category: 'earbuds',
+      candidates: [airpods4Product],
+      offersList: [
+        [
+          makeActiveOffer({
+            id: 'ap4-charging-case-device',
+            masterId: airpods4Product.id,
+            title: 'Apple AirPods 4 with USB-C Charging Case VN/A',
+            priceCurrent: 3_490_000,
+          }),
+          makeActiveOffer({
+            id: 'ap4-silicone-cover',
+            masterId: airpods4Product.id,
+            title: 'Bao case silicone cho Apple AirPods 4',
+            priceCurrent: 150_000,
+          }),
+        ],
+      ],
+    });
+    assert.equal(airpodsScoped.length, 1);
+
+    const watch11Product = makeMasterProduct({
+      id: 'watch-s11-42',
+      slug: 'apple-watch-series-11-42mm',
+      name: 'Apple Watch Series 11 42mm',
+      brand: 'Apple',
+      category_id: 'cat-smartwatches',
+      metadata: { category_slug: 'smartwatches' },
+    } as never);
+    const watch11Scoped = filterAndRankMcpSearchCandidates({
+      query: 'Apple Watch Series 11 42mm GPS',
+      category: 'smartwatches',
+      candidates: [watch11Product],
+      offersList: [
+        [
+          makeActiveOffer({
+            id: 'w11-aluminum-case-band',
+            masterId: watch11Product.id,
+            title:
+              'Apple Watch Series 11 42mm GPS Aluminum Case with Sport Band',
+            priceCurrent: 9_990_000,
+          }),
+          makeActiveOffer({
+            id: 'w11-standalone-strap',
+            masterId: watch11Product.id,
+            title: 'Dây đeo thay thế cho Apple Watch Series 11 42mm',
+            priceCurrent: 290_000,
+          }),
+        ],
+      ],
+    });
+    assert.equal(watch11Scoped.length, 1);
+    assert.deepEqual(
+      watch11Scoped[0]!.offers.map((o) => o.id),
+      ['w11-aluminum-case-band']
+    );
+
+    // 3. `hasConfirmed5g` is evaluated strictly from surviving offers AFTER RAM scoping:
+    //    an 8GB 5G offer on Candidate A must NOT give Candidate A 5G credit on a 12GB 5G query.
+    const mixed5gOn8gbOnly = makeMasterProduct({
+      id: 'phone-a-5g-on-8gb',
+      slug: 'acme-nova-x-256gb',
+      name: 'Acme Nova X 256GB',
+      brand: 'Acme',
+      category_id: 'cat-smartphones',
+      storage_gb: 256,
+      metadata: { category_slug: 'smartphones' },
+    } as never);
+    const confirmed5gOn12gb = makeMasterProduct({
+      id: 'phone-b-5g-on-12gb',
+      slug: 'acme-nova-x-5g-edition-256gb',
+      name: 'Acme Nova X 256GB',
+      brand: 'Acme',
+      category_id: 'cat-smartphones',
+      storage_gb: 256,
+      metadata: { category_slug: 'smartphones' },
+    } as never);
+    const postScope5gRanked = filterAndRankMcpSearchCandidates({
+      query: 'Acme Nova X 5G 12GB 256GB',
+      category: 'smartphones',
+      candidates: [mixed5gOn8gbOnly, confirmed5gOn12gb],
+      offersList: [
+        [
+          makeActiveOffer({
+            id: 'nova-a-8gb-5g',
+            masterId: mixed5gOn8gbOnly.id,
+            title: 'Acme Nova X 5G 8GB 256GB',
+            priceCurrent: 7_990_000,
+          }),
+          makeActiveOffer({
+            id: 'nova-a-12gb-unlabeled',
+            masterId: mixed5gOn8gbOnly.id,
+            title: 'Acme Nova X 12GB 256GB',
+            priceCurrent: 8_990_000,
+          }),
+        ],
+        [
+          makeActiveOffer({
+            id: 'nova-b-12gb-5g',
+            masterId: confirmed5gOn12gb.id,
+            title: 'Acme Nova X 5G 12GB 256GB',
+            priceCurrent: 9_190_000,
+          }),
+        ],
+      ],
+    });
+    // Candidate A had 5G only on its filtered-out 8GB offer, so Candidate B (with surviving 12GB 5G) wins
+    assert.deepEqual(
+      postScope5gRanked.map((r) => r.product.slug),
+      ['acme-nova-x-5g-edition-256gb']
+    );
+
+    // 4. End-to-end multi-tool propagation with production @-splitting resolvers:
+    //    `search_verified_catalog` -> `get_22_store_offers_and_price_truth`,
+    //    `compare_devices_by_use_case`, `calculate_effective_price`, and `optimize_combo_cart`.
+    const snapshotIso = new Date().toISOString();
+    const trustedMerchant = {
+      id: '00000000-0000-4000-8000-000000004212',
+      name: 'CellphoneS Official',
+      platform: 'cellphones',
+      is_official: true,
+      rating_star: 4.9,
+      follower_count: 120_000,
+      location: 'TP.HCM',
+      risk_score: 4,
+      dosafe_risk_score: 4,
+      review_risk_score: 4,
+      review_risk_breakdown: { total_reviews: 45 },
+    };
+
+    const multiRamPhone = {
+      ...rn15GiftParent,
+      id: 'e2e-rn15-pro-5g',
+      rating_score: 4.7,
+      authentic_review_count: 24,
+      expert_score_10: 8.4,
+    } as unknown as MasterProduct;
+    const peerPhone = makeMasterProduct({
+      id: 'e2e-galaxy-a56',
+      slug: 'samsung-galaxy-a56-5g-256gb',
+      name: 'Samsung Galaxy A56 5G 256GB',
+      brand: 'Samsung',
+      category_id: 'cat-smartphones',
+      storage_gb: 256,
+      min_price: 9_690_000,
+      max_price: 9_690_000,
+      rating_score: 4.6,
+      metadata: { category_slug: 'smartphones' },
+    } as never);
+    const mixedConnIpad = makeMasterProduct({
+      id: 'e2e-ipad-a16-mixed',
+      slug: 'apple-ipad-a16-128gb',
+      name: 'Apple iPad A16 11 inch 128GB',
+      brand: 'Apple',
+      category_id: 'cat-tablets',
+      storage_gb: 128,
+      min_price: 8_790_000,
+      max_price: 12_490_000,
+      rating_score: 4.8,
+      metadata: { category_slug: 'tablets' },
+    } as never);
+
+    const e2eCatalog = [multiRamPhone, peerPhone, mixedConnIpad];
+    const bySlug = new Map(e2eCatalog.map((p) => [p.slug.toLowerCase(), p]));
+    const offersById = new Map<string, MerchantOffer[]>([
+      [
+        multiRamPhone.id,
+        [
+          {
+            ...makeActiveOffer({
+              id: 'e2e-rn15-8gb-gift',
+              masterId: multiRamPhone.id,
+              title: 'Xiaomi Redmi Note 15 Pro 5G 8GB 256GB tặng ốp lưng',
+              priceCurrent: 8_490_000,
+              observedIso: snapshotIso,
+            }),
+            platform: 'cellphones',
+            availability: 'in_stock',
+            stock: 10,
+            observed_at: snapshotIso,
+            merchant: trustedMerchant,
+          } as unknown as MerchantOffer,
+          {
+            ...makeActiveOffer({
+              id: 'e2e-rn15-unlabeled',
+              masterId: multiRamPhone.id,
+              title: 'Xiaomi Redmi Note 15 Pro 5G 256GB Chính hãng',
+              priceCurrent: 8_590_000,
+              observedIso: snapshotIso,
+            }),
+            platform: 'cellphones',
+            availability: 'in_stock',
+            stock: 10,
+            observed_at: snapshotIso,
+            merchant: trustedMerchant,
+          } as unknown as MerchantOffer,
+          {
+            ...makeActiveOffer({
+              id: 'e2e-rn15-12gb',
+              masterId: multiRamPhone.id,
+              title: 'Xiaomi Redmi Note 15 Pro 5G 12GB 256GB Chính hãng',
+              priceCurrent: 10_490_000,
+              observedIso: snapshotIso,
+            }),
+            platform: 'cellphones',
+            availability: 'in_stock',
+            stock: 10,
+            observed_at: snapshotIso,
+            merchant: trustedMerchant,
+          } as unknown as MerchantOffer,
+        ],
+      ],
+      [
+        peerPhone.id,
+        [
+          {
+            ...makeActiveOffer({
+              id: 'e2e-a56-256gb',
+              masterId: peerPhone.id,
+              title: 'Samsung Galaxy A56 5G 8GB 256GB Chính hãng',
+              priceCurrent: 9_690_000,
+              observedIso: snapshotIso,
+            }),
+            platform: 'cellphones',
+            availability: 'in_stock',
+            stock: 10,
+            observed_at: snapshotIso,
+            merchant: trustedMerchant,
+          } as unknown as MerchantOffer,
+        ],
+      ],
+      [
+        mixedConnIpad.id,
+        [
+          {
+            ...makeActiveOffer({
+              id: 'e2e-ipad-wifi',
+              masterId: mixedConnIpad.id,
+              title: 'Apple iPad A16 11 inch Wi-Fi 128GB Chính hãng',
+              priceCurrent: 8_790_000,
+              observedIso: snapshotIso,
+            }),
+            platform: 'cellphones',
+            availability: 'in_stock',
+            stock: 8,
+            observed_at: snapshotIso,
+            merchant: trustedMerchant,
+          } as unknown as MerchantOffer,
+          {
+            ...makeActiveOffer({
+              id: 'e2e-ipad-5g',
+              masterId: mixedConnIpad.id,
+              title: 'Apple iPad A16 11 inch Wi-Fi + 5G 128GB Chính hãng',
+              priceCurrent: 12_490_000,
+              observedIso: snapshotIso,
+            }),
+            platform: 'cellphones',
+            availability: 'in_stock',
+            stock: 8,
+            observed_at: snapshotIso,
+            merchant: trustedMerchant,
+          } as unknown as MerchantOffer,
+        ],
+      ],
+    ]);
+
+    // Bogus @ram-16gb pin must return matches=false even when an unlabeled offer exists
+    const bogus16Pin = parseMcpSpecScopePin(
+      'xiaomi-redmi-note-15-pro-5g-256gb@ram-16gb'
+    );
+    assert.ok(bogus16Pin);
+    assert.equal(
+      scopeOffersByMcpSpecPin({
+        product: multiRamPhone,
+        offers: offersById.get(multiRamPhone.id)!,
+        pin: bogus16Pin,
+      }).matches,
+      false
+    );
+
+    const prodSplitReaders = {
+      nowIso: () => snapshotIso,
+      resolveCompareTokenTarget: async (rawToken: string) => {
+        const atIdx = rawToken.indexOf('@');
+        const base = (atIdx === -1 ? rawToken : rawToken.slice(0, atIdx))
+          .trim()
+          .toLowerCase();
+        const hit = bySlug.get(base);
+        return hit
+          ? { variantSlug: hit.slug, itemId: `item-${hit.id}` }
+          : { variantSlug: null, itemId: null };
+      },
+      resolveWatchlistSlug: async (rawToken: string) => {
+        const atIdx = rawToken.indexOf('@');
+        const base = (atIdx === -1 ? rawToken : rawToken.slice(0, atIdx))
+          .trim()
+          .toLowerCase();
+        const hit = bySlug.get(base);
+        return hit
+          ? ({
+              itemId: `item-${hit.id}`,
+              itemSlug: hit.slug,
+              itemName: hit.name,
+              itemBrand: hit.brand,
+              itemCategoryId: hit.category_id,
+              variantId: hit.id,
+              variantSlug: hit.slug,
+              variantKey: '256gb',
+              variantName: hit.name,
+              sizeRequired: false,
+            } as never)
+          : null;
+      },
+      getCachedMasterProducts: async (params?: {
+        categorySlug?: string;
+        search?: string;
+      }) => {
+        const q = (params?.search ?? '').trim().toLowerCase();
+        return e2eCatalog.filter((p) => {
+          const cat = getMasterProductCategorySlug(p);
+          if (
+            params?.categorySlug &&
+            params.categorySlug !== 'all' &&
+            cat !== params.categorySlug
+          ) {
+            return false;
+          }
+          if (!q) return true;
+          const hay = `${p.brand ?? ''} ${p.name}`.toLowerCase();
+          return q
+            .split(/\s+/)
+            .filter(Boolean)
+            .every((tok) => hay.includes(tok));
+        }) as never;
+      },
+      getCachedMasterProductBySlug: async (s: string) =>
+        (bySlug.get(s.toLowerCase()) as never) ?? null,
+      getCachedCompareMasterProducts: async (csv: string) =>
+        csv
+          .split(',')
+          .map((s) => bySlug.get(s.trim().toLowerCase()))
+          .filter(Boolean) as never,
+      getCachedMasterProductOffers: async (id: string) =>
+        (offersById.get(id) as never) ?? [],
+      getMasterProductOffersBatch: async (ids: readonly string[]) => {
+        const m = new Map<string, MerchantOffer[]>();
+        for (const id of ids) {
+          m.set(id, offersById.get(id) ?? []);
+        }
+        return m;
+      },
+      getCachedMasterProductReviews: async () => [],
+      getCachedMasterProductReviewSummary: async () => null,
+      getCachedMasterProductPriceHistory: async () => ({
+        points: [],
+        byOffer: {},
+      }),
+      getCachedFilteredReviewCountsByMaster: async () => ({}),
+      getCachedInspectProductOrShopUrl: async () => null as never,
+      getCrossPlatformDealRadar: async () => null as never,
+    } as unknown as McpDataReaders;
+
+    const limiter = new BoundedSlidingWindowRateLimiter({
+      maxRequests: 200,
+      windowMs: 60_000,
+    });
+    const auditLimiter = new BoundedSlidingWindowRateLimiter({
+      maxRequests: 200,
+      windowMs: 60_000,
+    });
+    const callTool = async (name: string, args: Record<string, unknown>) => {
+      const res = await handleMcpHttpPost(
+        makeMcpPostRequest({
+          jsonrpc: '2.0',
+          id: `e2e-${name}`,
+          method: 'tools/call',
+          params: { name, arguments: args },
+        }),
+        {
+          readers: prodSplitReaders,
+          rateLimiter: limiter,
+          auditUrlRateLimiter: auditLimiter,
+        }
+      );
+      const json = (await res.json()) as {
+        result: { structuredContent: Record<string, unknown> };
+      };
+      return json.result.structuredContent;
+    };
+
+    // 4a. Search emits @ram-12gb for multi-RAM Redmi Note 15 Pro 5G and @wifi for mixed iPad A16
+    const searchRn15 = await callTool('search_verified_catalog', {
+      query: 'Xiaomi Redmi Note 15 Pro 5G 12GB 256GB',
+      category: 'smartphones',
+      limit: 5,
+    });
+    assert.equal(searchRn15.ok, true);
+    const emittedRn15Slug = (
+      searchRn15.items as Array<{
+        slug: string;
+        verified_min_price_vnd: number;
+      }>
+    )[0]!;
+    assert.equal(
+      emittedRn15Slug.slug,
+      'xiaomi-redmi-note-15-pro-5g-256gb@ram-12gb'
+    );
+    assert.equal(emittedRn15Slug.verified_min_price_vnd, 10_490_000);
+
+    const searchIpadWifi = await callTool('search_verified_catalog', {
+      query: 'iPad A16 WiFi 128GB',
+      category: 'tablets',
+      limit: 5,
+    });
+    assert.equal(searchIpadWifi.ok, true);
+    const emittedIpadWifi = (
+      searchIpadWifi.items as Array<{
+        slug: string;
+        verified_min_price_vnd: number;
+      }>
+    )[0]!;
+    assert.equal(emittedIpadWifi.slug, 'apple-ipad-a16-128gb@wifi');
+    assert.equal(emittedIpadWifi.verified_min_price_vnd, 8_790_000);
+
+    // 4b. get_22_store_offers_and_price_truth preserves @ram-12gb (10.49M, never 8.49M) and @wifi (8.79M, never 12.49M)
+    const offersRn15 = await callTool('get_22_store_offers_and_price_truth', {
+      slug: emittedRn15Slug.slug,
+      limit: 10,
+    });
+    assert.equal(offersRn15.ok, true);
+    assert.equal(
+      (offersRn15.product as { slug: string }).slug,
+      'xiaomi-redmi-note-15-pro-5g-256gb@ram-12gb'
+    );
+    assert.equal(
+      String(offersRn15.canonical_citation_url).includes('@'),
+      false
+    );
+    assert.deepEqual(
+      (
+        offersRn15.offers as Array<{ id: string; price_current_vnd: number }>
+      ).map((o) => ({ id: o.id, price: o.price_current_vnd })),
+      [{ id: 'e2e-rn15-12gb', price: 10_490_000 }]
+    );
+
+    const offersIpadWifi = await callTool(
+      'get_22_store_offers_and_price_truth',
+      {
+        slug: emittedIpadWifi.slug,
+        limit: 10,
+      }
+    );
+    assert.equal(offersIpadWifi.ok, true);
+    assert.deepEqual(
+      (
+        offersIpadWifi.offers as Array<{
+          id: string;
+          price_current_vnd: number;
+        }>
+      ).map((o) => ({ id: o.id, price: o.price_current_vnd })),
+      [{ id: 'e2e-ipad-wifi', price: 8_790_000 }]
+    );
+
+    const offersBogus16 = await callTool(
+      'get_22_store_offers_and_price_truth',
+      {
+        slug: 'xiaomi-redmi-note-15-pro-5g-256gb@ram-16gb',
+        limit: 10,
+      }
+    );
+    assert.equal(offersBogus16.ok, false);
+
+    // 4c. compare_devices_by_use_case preserves @ram-12gb floor (10.49M) and emits pinned slug
+    const cmpRn15 = await callTool('compare_devices_by_use_case', {
+      slugs: [emittedRn15Slug.slug, 'samsung-galaxy-a56-5g-256gb'],
+    });
+    assert.equal(cmpRn15.ok, true);
+    const cmpRn15Device = (
+      cmpRn15.devices as Array<{
+        slug: string;
+        verified_min_price_vnd: number | null;
+      }>
+    ).find((d) => d.slug.startsWith('xiaomi-redmi-note-15-pro-5g-256gb'));
+    assert.ok(cmpRn15Device);
+    assert.equal(
+      cmpRn15Device.slug,
+      'xiaomi-redmi-note-15-pro-5g-256gb@ram-12gb'
+    );
+    assert.equal(cmpRn15Device.verified_min_price_vnd, 10_490_000);
+
+    // 4d. calculate_effective_price preserves @ram-12gb (10.49M) and rejects bogus @ram-16gb without leaking min_price=8.49M
+    const effRn15 = await callTool('calculate_effective_price', {
+      slug: emittedRn15Slug.slug,
+    });
+    assert.equal(effRn15.ok, true);
+    assert.equal(
+      (effRn15.product as { slug: string }).slug,
+      'xiaomi-redmi-note-15-pro-5g-256gb@ram-12gb'
+    );
+    assert.equal(String(effRn15.canonical_citation_url).includes('@'), false);
+    assert.equal(
+      (
+        effRn15.best_plausible_offer as {
+          id: string;
+          price_current_vnd: number;
+        }
+      ).price_current_vnd,
+      10_490_000
+    );
+
+    const effBogus16 = await callTool('calculate_effective_price', {
+      slug: 'xiaomi-redmi-note-15-pro-5g-256gb@ram-16gb',
+    });
+    assert.equal(effBogus16.ok, false);
+
+    // 4e. optimize_combo_cart preserves @ram-12gb + @wifi (10.49M + 8.79M) and strips @ pins from canonical_citation_url
+    const comboRes = await callTool('optimize_combo_cart', {
+      items: [emittedRn15Slug.slug, emittedIpadWifi.slug],
+    });
+    assert.equal(comboRes.ok, true);
+    assert.equal(
+      (comboRes.single_store_best as { items_subtotal_vnd: number })
+        .items_subtotal_vnd,
+      10_490_000 + 8_790_000
+    );
+    assert.equal(
+      comboRes.canonical_citation_url,
+      'https://rate.vn/watchlist?items=xiaomi-redmi-note-15-pro-5g-256gb,apple-ipad-a16-128gb'
+    );
+  });
+
+  test('spec-pin baseSlug preservation, >96 offer scans, glued series stems, @part / @inch pins, bracketed cellular qualifiers, and category=all tech inference', async () => {
+    const snapshotIso = new Date().toISOString();
+    const trustedMerchant = {
+      id: '00000000-0000-4000-8000-000000004213',
+      name: 'FPT Shop Official',
+      platform: 'fptshop',
+      is_official: true,
+      rating_star: 4.9,
+      follower_count: 150_000,
+      location: 'Ha Noi',
+      risk_score: 3,
+      dosafe_risk_score: 3,
+      review_risk_score: 3,
+      review_risk_breakdown: { total_reviews: 60 },
+    };
+    const mkTrustedOffer = (params: {
+      id: string;
+      masterId: string;
+      title: string;
+      priceCurrent: number;
+    }): MerchantOffer =>
+      ({
+        ...makeActiveOffer({ ...params, observedIso: snapshotIso }),
+        platform: 'fptshop',
+        availability: 'in_stock',
+        stock: 10,
+        observed_at: snapshotIso,
+        merchant: trustedMerchant,
+      }) as unknown as MerchantOffer;
+
+    // 1. >96 offer scan: 120 cheaper 8GB offers followed by 1 12GB offer at index 120.
+    const highOfferCountPhone = makeMasterProduct({
+      id: 'p-rn15-121-offers',
+      slug: 'xiaomi-redmi-note-15-pro-5g-256gb',
+      name: 'Xiaomi Redmi Note 15 Pro 5G 256GB',
+      brand: 'Xiaomi',
+      category_id: 'cat-smartphones',
+      storage_gb: 256,
+      min_price: 8_490_000,
+      max_price: 10_490_000,
+      metadata: { category_slug: 'smartphones' },
+    } as never);
+    const manyOffers: MerchantOffer[] = [];
+    for (let idx = 0; idx < 120; idx += 1) {
+      manyOffers.push(
+        mkTrustedOffer({
+          id: `off-8gb-${idx}`,
+          masterId: highOfferCountPhone.id,
+          title: `Xiaomi Redmi Note 15 Pro 5G 8GB 256GB Store #${idx}`,
+          priceCurrent: 8_490_000 + idx * 1_000,
+        })
+      );
+    }
+    manyOffers.push(
+      mkTrustedOffer({
+        id: 'off-12gb-120',
+        masterId: highOfferCountPhone.id,
+        title: 'Xiaomi Redmi Note 15 Pro 5G 12GB 256GB Flagship Store',
+        priceCurrent: 10_490_000,
+      })
+    );
+    const ranked121 = filterAndRankMcpSearchCandidates({
+      query: 'Xiaomi Redmi Note 15 Pro 5G 12GB 256GB',
+      category: 'smartphones',
+      candidates: [highOfferCountPhone],
+      offersList: [manyOffers],
+    });
+    assert.equal(ranked121.length, 1);
+    assert.equal(ranked121[0]!.specScopePin, 'ram-12gb');
+    assert.deepEqual(
+      ranked121[0]!.offers.map((o) => o.id),
+      ['off-12gb-120']
+    );
+
+    // 2. Glued series stems: TabA9, FindX8, MateX6, WatchGT5 match spaced catalog titles and reject wrong generations.
+    const gluedCases: Array<{
+      query: string;
+      category: string;
+      goodSlug: string;
+      goodName: string;
+      badSlug: string;
+      badName: string;
+    }> = [
+      {
+        query: 'Samsung Galaxy TabA9 128GB',
+        category: 'tablets',
+        goodSlug: 'samsung-galaxy-tab-a9-128gb',
+        goodName: 'Samsung Galaxy Tab A9 WiFi 128GB',
+        badSlug: 'samsung-galaxy-tab-a8-128gb',
+        badName: 'Samsung Galaxy Tab A8 WiFi 128GB',
+      },
+      {
+        query: 'OPPO FindX8 256GB',
+        category: 'smartphones',
+        goodSlug: 'oppo-find-x8-256gb',
+        goodName: 'OPPO Find X8 5G 256GB',
+        badSlug: 'oppo-find-x7-256gb',
+        badName: 'OPPO Find X7 5G 256GB',
+      },
+      {
+        query: 'Huawei MateX6 512GB',
+        category: 'smartphones',
+        goodSlug: 'huawei-mate-x6-512gb',
+        goodName: 'Huawei Mate X6 512GB',
+        badSlug: 'huawei-mate-x5-512gb',
+        badName: 'Huawei Mate X5 512GB',
+      },
+      {
+        query: 'Huawei WatchGT5 46mm',
+        category: 'smartwatches',
+        goodSlug: 'huawei-watch-gt-5-46mm',
+        goodName: 'Huawei Watch GT 5 46mm',
+        badSlug: 'huawei-watch-gt-4-46mm',
+        badName: 'Huawei Watch GT 4 46mm',
+      },
+    ];
+    for (const tc of gluedCases) {
+      const goodProd = makeMasterProduct({
+        id: `good-${tc.goodSlug}`,
+        slug: tc.goodSlug,
+        name: tc.goodName,
+        category_id: `cat-${tc.category}`,
+        metadata: { category_slug: tc.category },
+      } as never);
+      const badProd = makeMasterProduct({
+        id: `bad-${tc.badSlug}`,
+        slug: tc.badSlug,
+        name: tc.badName,
+        category_id: `cat-${tc.category}`,
+        metadata: { category_slug: tc.category },
+      } as never);
+      const res = filterAndRankMcpSearchCandidates({
+        query: tc.query,
+        category: tc.category,
+        candidates: [badProd, goodProd],
+        offersList: [
+          [
+            mkTrustedOffer({
+              id: `o-${tc.badSlug}`,
+              masterId: badProd.id,
+              title: tc.badName,
+              priceCurrent: 6_990_000,
+            }),
+          ],
+          [
+            mkTrustedOffer({
+              id: `o-${tc.goodSlug}`,
+              masterId: goodProd.id,
+              title: tc.goodName,
+              priceCurrent: 7_990_000,
+            }),
+          ],
+        ],
+      });
+      assert.deepEqual(
+        res.map((r) => r.product.slug),
+        [tc.goodSlug],
+        `glued stem query "${tc.query}" must recall only ${tc.goodSlug}`
+      );
+    }
+
+    // 3. Bracketed connectivity qualifiers vs promo SIM gift brackets on Wi-Fi-only tablet searches.
+    const bracketIpad = makeMasterProduct({
+      id: 'p-ipad-brackets',
+      slug: 'apple-ipad-a16-128gb',
+      name: 'Apple iPad A16 11 inch 128GB',
+      brand: 'Apple',
+      category_id: 'cat-tablets',
+      storage_gb: 128,
+      metadata: { category_slug: 'tablets' },
+    } as never);
+    const bracketOffers: MerchantOffer[] = [
+      mkTrustedOffer({
+        id: 'off-cellular-parens',
+        masterId: bracketIpad.id,
+        title: 'Apple iPad A16 11 inch 128GB (Wi-Fi + Cellular, eSIM)',
+        priceCurrent: 8_190_000,
+      }),
+      mkTrustedOffer({
+        id: 'off-5g-parens',
+        masterId: bracketIpad.id,
+        title: 'Apple iPad A16 11 inch 128GB (5G eSIM)',
+        priceCurrent: 8_290_000,
+      }),
+      mkTrustedOffer({
+        id: 'off-wifi-promo-sim',
+        masterId: bracketIpad.id,
+        title:
+          'Apple iPad A16 11 inch Wi-Fi 128GB [Tặng SIM 5G data] (Kèm eSIM du lịch)',
+        priceCurrent: 8_990_000,
+      }),
+    ];
+    const rankedBrackets = filterAndRankMcpSearchCandidates({
+      query: 'iPad A16 WiFi 128GB',
+      category: 'tablets',
+      candidates: [bracketIpad],
+      offersList: [bracketOffers],
+    });
+    assert.equal(rankedBrackets.length, 1);
+    assert.equal(rankedBrackets[0]!.specScopePin, 'wifi');
+    assert.deepEqual(
+      rankedBrackets[0]!.offers.map((o) => o.id),
+      ['off-wifi-promo-sim']
+    );
+
+    // 4. Bare Apple screen inch conflict guard ("Apple MacBook Air M4 15 256GB" and 15-inch-only offer rejected on 13-inch query).
+    const bare15Mac = makeMasterProduct({
+      id: 'p-mba-m4-bare-15',
+      slug: 'apple-macbook-air-m4-15-256gb',
+      name: 'Apple MacBook Air M4 15 256GB',
+      brand: 'Apple',
+      category_id: 'cat-laptops',
+      storage_gb: 256,
+      metadata: { category_slug: 'laptops' },
+    } as never);
+    const neutral15OnlyMac = makeMasterProduct({
+      id: 'p-mba-m4-neutral-15-only',
+      slug: 'apple-macbook-air-m4-256gb',
+      name: 'Apple MacBook Air M4 256GB',
+      brand: 'Apple',
+      category_id: 'cat-laptops',
+      storage_gb: 256,
+      metadata: { category_slug: 'laptops' },
+    } as never);
+    const ranked13Check = filterAndRankMcpSearchCandidates({
+      query: 'MacBook Air 13 M4 16GB 256GB',
+      category: 'laptops',
+      candidates: [bare15Mac, neutral15OnlyMac],
+      offersList: [
+        [
+          mkTrustedOffer({
+            id: 'off-bare-15',
+            masterId: bare15Mac.id,
+            title: 'Apple MacBook Air M4 15 16GB 256GB',
+            priceCurrent: 31_490_000,
+          }),
+        ],
+        [
+          mkTrustedOffer({
+            id: 'off-neutral-15-inch',
+            masterId: neutral15OnlyMac.id,
+            title: 'Apple MacBook Air M4 15 inch 16GB 256GB',
+            priceCurrent: 31_490_000,
+          }),
+        ],
+      ],
+    });
+    assert.equal(ranked13Check.length, 0);
+
+    // 5. End-to-end MCP verification for:
+    //    - Item-fallback @-splitting resolver preserving 256GB on `samsung-galaxy-tab-s10-fe-5g-256gb@5g`
+    //      and resolving `<itemSlug>@rom-256gb` (`samsung-galaxy-tab-s10-fe-5g@rom-256gb`)
+    //    - Neutral MTM parent `lenovo-loq-15irh11e-512gb@part-83y9003vvn` + `minPriceVnd` deferral
+    //    - Neutral MacBook parent `apple-macbook-air-m4-256gb@inch-15` + `minPriceVnd` deferral
+    //    - Explicit tech category inference on `category: 'all'` ("Laptop Apple") + batch offer reader
+    assert.equal(inferExplicitTechCategoryFromQuery('Laptop Apple'), 'laptops');
+    assert.equal(
+      inferExplicitTechCategoryFromQuery('Máy tính bảng Xiaomi'),
+      'tablets'
+    );
+    assert.equal(
+      inferExplicitTechCategoryFromQuery('Ốp lưng cho điện thoại iPhone'),
+      null
+    );
+
+    const tab128 = makeMasterProduct({
+      id: 'm-tab-s10-fe-5g-128',
+      slug: 'samsung-galaxy-tab-s10-fe-5g-128gb',
+      name: 'Samsung Galaxy Tab S10 FE 5G 128GB',
+      brand: 'Samsung',
+      category_id: 'cat-tablets',
+      storage_gb: 128,
+      min_price: 11_490_000,
+      max_price: 11_490_000,
+      metadata: { category_slug: 'tablets' },
+    } as never);
+    const tab256 = makeMasterProduct({
+      id: 'm-tab-s10-fe-5g-256',
+      slug: 'samsung-galaxy-tab-s10-fe-5g-256gb',
+      name: 'Samsung Galaxy Tab S10 FE 5G 256GB',
+      brand: 'Samsung',
+      category_id: 'cat-tablets',
+      storage_gb: 256,
+      min_price: 11_490_000,
+      max_price: 13_490_000,
+      metadata: { category_slug: 'tablets' },
+    } as never);
+    const peerTablet = makeMasterProduct({
+      id: 'm-ipad-air-m3-128',
+      slug: 'apple-ipad-air-m3-11-inch-wifi-128gb',
+      name: 'Apple iPad Air M3 11 inch WiFi 128GB',
+      brand: 'Apple',
+      category_id: 'cat-tablets',
+      storage_gb: 128,
+      min_price: 16_490_000,
+      max_price: 16_490_000,
+      metadata: { category_slug: 'tablets' },
+    } as never);
+    const loqParent = makeMasterProduct({
+      id: 'm-lenovo-loq-parent',
+      slug: 'lenovo-loq-15irh11e-512gb',
+      name: 'Lenovo LOQ 15IRH11E 16GB 512GB',
+      brand: 'Lenovo',
+      category_id: 'cat-laptops',
+      ram_gb: 16,
+      storage_gb: 512,
+      min_price: 19_990_000,
+      max_price: 22_490_000,
+      metadata: { category_slug: 'laptops' },
+    } as never);
+    const mbaMixedInch = makeMasterProduct({
+      id: 'm-mba-m4-mixed-inch',
+      slug: 'apple-macbook-air-m4-256gb',
+      name: 'Apple MacBook Air M4 16GB 256GB',
+      brand: 'Apple',
+      category_id: 'cat-laptops',
+      ram_gb: 16,
+      storage_gb: 256,
+      min_price: 26_990_000,
+      max_price: 31_990_000,
+      metadata: { category_slug: 'laptops' },
+    } as never);
+    const iphoneDecoy = makeMasterProduct({
+      id: 'm-iphone-16-decoy',
+      slug: 'apple-iphone-16-128gb',
+      name: 'Apple iPhone 16 128GB',
+      brand: 'Apple',
+      category_id: 'cat-smartphones',
+      storage_gb: 128,
+      min_price: 18_990_000,
+      max_price: 18_990_000,
+      metadata: { category_slug: 'smartphones' },
+    } as never);
+    const airpodsDecoy = makeMasterProduct({
+      id: 'm-airpods-4-decoy',
+      slug: 'apple-airpods-4',
+      name: 'Apple AirPods 4',
+      brand: 'Apple',
+      category_id: 'cat-earbuds',
+      min_price: 3_490_000,
+      max_price: 3_490_000,
+      metadata: { category_slug: 'earbuds' },
+    } as never);
+
+    const catalog = [
+      iphoneDecoy,
+      airpodsDecoy,
+      tab128,
+      tab256,
+      peerTablet,
+      loqParent,
+      mbaMixedInch,
+    ];
+    const bySlug = new Map(catalog.map((p) => [p.slug.toLowerCase(), p]));
+    const offersMap = new Map<string, MerchantOffer[]>([
+      [
+        tab128.id,
+        [
+          mkTrustedOffer({
+            id: 'off-tab-128-5g',
+            masterId: tab128.id,
+            title: 'Samsung Galaxy Tab S10 FE 5G 128GB',
+            priceCurrent: 11_490_000,
+          }),
+        ],
+      ],
+      [
+        tab256.id,
+        [
+          mkTrustedOffer({
+            id: 'off-tab-256-wifi-mislinked',
+            masterId: tab256.id,
+            title: 'Samsung Galaxy Tab S10 FE Wi-Fi 256GB',
+            priceCurrent: 11_490_000,
+          }),
+          mkTrustedOffer({
+            id: 'off-tab-256-5g',
+            masterId: tab256.id,
+            title: 'Samsung Galaxy Tab S10 FE 5G 256GB',
+            priceCurrent: 13_490_000,
+          }),
+        ],
+      ],
+      [
+        peerTablet.id,
+        [
+          mkTrustedOffer({
+            id: 'off-ipad-air-m3',
+            masterId: peerTablet.id,
+            title: 'Apple iPad Air M3 11 inch Wi-Fi 128GB',
+            priceCurrent: 16_490_000,
+          }),
+        ],
+      ],
+      [
+        loqParent.id,
+        [
+          mkTrustedOffer({
+            id: 'off-loq-004vvn',
+            masterId: loqParent.id,
+            title: 'Laptop Lenovo LOQ 15IRH11E 83Y9004VVN i5 16GB 512GB',
+            priceCurrent: 19_990_000,
+          }),
+          mkTrustedOffer({
+            id: 'off-loq-003vvn',
+            masterId: loqParent.id,
+            title: 'Laptop Lenovo LOQ 15IRH11E 83Y9003VVN i7 16GB 512GB',
+            priceCurrent: 22_490_000,
+          }),
+        ],
+      ],
+      [
+        mbaMixedInch.id,
+        [
+          mkTrustedOffer({
+            id: 'off-mba-13',
+            masterId: mbaMixedInch.id,
+            title: 'Apple MacBook Air M4 13 inch 16GB 256GB',
+            priceCurrent: 26_990_000,
+          }),
+          mkTrustedOffer({
+            id: 'off-mba-15',
+            masterId: mbaMixedInch.id,
+            title: 'Apple MacBook Air M4 15 inch 16GB 256GB',
+            priceCurrent: 31_990_000,
+          }),
+        ],
+      ],
+      [
+        iphoneDecoy.id,
+        [
+          mkTrustedOffer({
+            id: 'off-iphone-16',
+            masterId: iphoneDecoy.id,
+            title: 'Apple iPhone 16 128GB VN/A',
+            priceCurrent: 18_990_000,
+          }),
+        ],
+      ],
+      [
+        airpodsDecoy.id,
+        [
+          mkTrustedOffer({
+            id: 'off-airpods-4',
+            masterId: airpodsDecoy.id,
+            title: 'Apple AirPods 4 Chính hãng',
+            priceCurrent: 3_490_000,
+          }),
+        ],
+      ],
+    ]);
+
+    // Simulate production `compareTarget` / `resolveWatchlistSlug` behavior on a multi-variant Item:
+    // - Item slug: `samsung-galaxy-tab-s10-fe-5g` with variants `128gb` (default) and `256gb`.
+    // - Whenever ANY `@<key>` is passed that isn't `'256gb'`, the Item resolver ignores `256gb`
+    //   on the base variant and falls back to the default `128gb` variant!
+    const resolveTabItem = (rawToken: string) => {
+      const atIdx = rawToken.indexOf('@');
+      const base = (atIdx === -1 ? rawToken : rawToken.slice(0, atIdx))
+        .trim()
+        .toLowerCase();
+      const key =
+        atIdx === -1
+          ? null
+          : rawToken
+              .slice(atIdx + 1)
+              .trim()
+              .toLowerCase();
+      const isTabFamily =
+        base === 'samsung-galaxy-tab-s10-fe-5g' ||
+        base === tab128.slug ||
+        base === tab256.slug;
+      if (isTabFamily) {
+        if (key !== null) {
+          const picked = key === '256gb' ? tab256 : tab128;
+          return {
+            itemId: 'item-tab-s10-fe-5g',
+            itemSlug: 'samsung-galaxy-tab-s10-fe-5g',
+            variantSlug: picked.slug,
+            variantId: picked.id,
+            variantKey: picked === tab256 ? '256gb' : '128gb',
+            categoryId: 'cat-tablets',
+          };
+        }
+        const picked = base === tab256.slug ? tab256 : tab128;
+        return {
+          itemId: 'item-tab-s10-fe-5g',
+          itemSlug: 'samsung-galaxy-tab-s10-fe-5g',
+          variantSlug: picked.slug,
+          variantId: picked.id,
+          variantKey: picked === tab256 ? '256gb' : '128gb',
+          categoryId: 'cat-tablets',
+        };
+      }
+      const hit = bySlug.get(base);
+      if (!hit) return null;
+      return {
+        itemId: `item-${hit.id}`,
+        itemSlug: hit.slug,
+        variantSlug: hit.slug,
+        variantId: hit.id,
+        variantKey: 'default',
+        categoryId: hit.category_id,
+      };
+    };
+
+    const recordedProductQueries: Array<{
+      categorySlug?: string;
+      search?: string;
+    }> = [];
+    let batchOfferCalls = 0;
+
+    const itemFallbackReaders = {
+      nowIso: () => snapshotIso,
+      resolveCompareTokenTarget: async (rawToken: string) => {
+        const res = resolveTabItem(rawToken);
+        return res
+          ? { variantSlug: res.variantSlug, itemId: res.itemId }
+          : { variantSlug: null, itemId: null };
+      },
+      resolveWatchlistSlug: async (rawToken: string) => {
+        const res = resolveTabItem(rawToken);
+        if (!res) return null;
+        const master = bySlug.get(res.variantSlug);
+        return {
+          itemId: res.itemId,
+          itemSlug: res.itemSlug,
+          itemName: master?.name ?? res.variantSlug,
+          itemBrand: master?.brand ?? 'Test',
+          itemCategoryId: res.categoryId,
+          variantId: res.variantId,
+          variantSlug: res.variantSlug,
+          variantKey: res.variantKey,
+          variantName: master?.name ?? res.variantSlug,
+          sizeRequired: true,
+        } as never;
+      },
+      getCachedMasterProducts: async (params?: {
+        categorySlug?: string;
+        search?: string;
+        minPrice?: number;
+      }) => {
+        recordedProductQueries.push({
+          categorySlug: params?.categorySlug,
+          search: params?.search,
+        });
+        const q = (params?.search ?? '').trim().toLowerCase();
+        return catalog.filter((p) => {
+          const cat = getMasterProductCategorySlug(p);
+          if (
+            params?.categorySlug &&
+            params.categorySlug !== 'all' &&
+            cat !== params.categorySlug
+          ) {
+            return false;
+          }
+          if (
+            typeof params?.minPrice === 'number' &&
+            (p.min_price ?? 0) < params.minPrice
+          ) {
+            return false;
+          }
+          if (!q) return true;
+          const hay = `${p.brand ?? ''} ${p.name}`.toLowerCase();
+          return q
+            .split(/\s+/)
+            .filter(Boolean)
+            .every((tok) => hay.includes(tok));
+        }) as never;
+      },
+      getCachedMasterProductBySlug: async (s: string) =>
+        (bySlug.get(s.toLowerCase()) as never) ?? null,
+      getCachedCompareMasterProducts: async (csv: string) =>
+        csv
+          .split(',')
+          .map((s) => bySlug.get(s.trim().toLowerCase()))
+          .filter(Boolean) as never,
+      getCachedMasterProductOffers: async (id: string) =>
+        (offersMap.get(id) as never) ?? [],
+      getMasterProductOffersBatch: async (ids: readonly string[]) => {
+        batchOfferCalls += 1;
+        const m = new Map<string, MerchantOffer[]>();
+        for (const id of ids) {
+          m.set(id, offersMap.get(id) ?? []);
+        }
+        return m;
+      },
+      getCachedMasterProductReviews: async () => [],
+      getCachedMasterProductReviewSummary: async () => null,
+      getCachedMasterProductPriceHistory: async () => ({
+        points: [],
+        byOffer: {},
+      }),
+      getCachedFilteredReviewCountsByMaster: async () => ({}),
+      getCachedInspectProductOrShopUrl: async () => null as never,
+      getCrossPlatformDealRadar: async () => null as never,
+      getCachedMerchantProfileById: async () => null,
+      getCachedCategorySlugById: async () =>
+        new Map([
+          ['cat-tablets', 'tablets'],
+          ['cat-laptops', 'laptops'],
+          ['cat-smartphones', 'smartphones'],
+          ['cat-earbuds', 'earbuds'],
+        ]),
+      getCategorySlugByIdUncached: async (cid: string) =>
+        cid.replace(/^cat-/, ''),
+    } as unknown as McpDataReaders;
+
+    const limiter = new BoundedSlidingWindowRateLimiter({
+      maxRequests: 200,
+      windowMs: 60_000,
+    });
+    const auditLimiter = new BoundedSlidingWindowRateLimiter({
+      maxRequests: 200,
+      windowMs: 60_000,
+    });
+    const callTool = async (name: string, args: Record<string, unknown>) => {
+      const res = await handleMcpHttpPost(
+        makeMcpPostRequest({
+          jsonrpc: '2.0',
+          id: `reg-${name}`,
+          method: 'tools/call',
+          params: { name, arguments: args },
+        }),
+        {
+          readers: itemFallbackReaders,
+          rateLimiter: limiter,
+          auditUrlRateLimiter: auditLimiter,
+        }
+      );
+      const json = (await res.json()) as {
+        result: { structuredContent: Record<string, unknown> };
+      };
+      return json.result.structuredContent;
+    };
+
+    // 5a. `samsung-galaxy-tab-s10-fe-5g-256gb@5g` preserves 256GB (13.49M, never falling back to 128GB 11.49M!)
+    const tabSearch = await callTool('search_verified_catalog', {
+      query: 'Samsung Galaxy Tab S10 FE 5G 256GB',
+      category: 'tablets',
+      limit: 5,
+    });
+    assert.equal(tabSearch.ok, true);
+    const tabHit = (
+      tabSearch.items as Array<{ slug: string; verified_min_price_vnd: number }>
+    )[0]!;
+    assert.equal(tabHit.slug, 'samsung-galaxy-tab-s10-fe-5g-256gb@5g');
+    assert.equal(tabHit.verified_min_price_vnd, 13_490_000);
+
+    const tabOffers = await callTool('get_22_store_offers_and_price_truth', {
+      slug: tabHit.slug,
+      limit: 10,
+    });
+    assert.equal(tabOffers.ok, true);
+    assert.equal(
+      (tabOffers.product as { slug: string }).slug,
+      'samsung-galaxy-tab-s10-fe-5g-256gb@5g'
+    );
+    assert.deepEqual(
+      (
+        tabOffers.offers as Array<{ id: string; price_current_vnd: number }>
+      ).map((o) => ({ id: o.id, price: o.price_current_vnd })),
+      [{ id: 'off-tab-256-5g', price: 13_490_000 }]
+    );
+
+    const tabItemRomOffers = await callTool(
+      'get_22_store_offers_and_price_truth',
+      {
+        slug: 'samsung-galaxy-tab-s10-fe-5g@rom-256gb-5g',
+        limit: 10,
+      }
+    );
+    assert.equal(tabItemRomOffers.ok, true);
+    assert.equal(
+      (tabItemRomOffers.product as { slug: string }).slug,
+      'samsung-galaxy-tab-s10-fe-5g-256gb@rom-256gb-5g'
+    );
+
+    const tabCompare = await callTool('compare_devices_by_use_case', {
+      slugs: [tabHit.slug, peerTablet.slug],
+    });
+    assert.equal(tabCompare.ok, true);
+    const tabCompared = (
+      tabCompare.devices as Array<{
+        slug: string;
+        verified_min_price_vnd: number;
+      }>
+    ).find((d) => d.slug.startsWith('samsung-galaxy-tab-s10-fe-5g'));
+    assert.ok(tabCompared);
+    assert.equal(tabCompared.slug, 'samsung-galaxy-tab-s10-fe-5g-256gb@5g');
+    assert.equal(tabCompared.verified_min_price_vnd, 13_490_000);
+
+    const tabEff = await callTool('calculate_effective_price', {
+      slug: tabHit.slug,
+    });
+    assert.equal(tabEff.ok, true);
+    assert.equal(
+      (tabEff.best_plausible_offer as { price_current_vnd: number })
+        .price_current_vnd,
+      13_490_000
+    );
+
+    const tabCombo = await callTool('optimize_combo_cart', {
+      items: [tabHit.slug, peerTablet.slug],
+    });
+    assert.equal(tabCombo.ok, true);
+    assert.equal(
+      (tabCombo.single_store_best as { items_subtotal_vnd: number })
+        .items_subtotal_vnd,
+      13_490_000 + 16_490_000
+    );
+
+    // 5b. Neutral MTM parent `lenovo-loq-15irh11e-512gb` with `minPriceVnd: 21_000_000` defers SQL min_price,
+    //     emits `@part-83y9003vvn` (22.49M, never 19.99M), and propagates across downstream tools.
+    const loqSearch = await callTool('search_verified_catalog', {
+      query: 'Lenovo LOQ 15IRH11E-83Y9003VVN',
+      category: 'laptops',
+      minPriceVnd: 21_000_000,
+      limit: 5,
+    });
+    assert.equal(loqSearch.ok, true);
+    const loqHit = (
+      loqSearch.items as Array<{ slug: string; verified_min_price_vnd: number }>
+    )[0]!;
+    assert.equal(loqHit.slug, 'lenovo-loq-15irh11e-512gb@part-83y9003vvn');
+    assert.equal(loqHit.verified_min_price_vnd, 22_490_000);
+
+    const loqOffers = await callTool('get_22_store_offers_and_price_truth', {
+      slug: loqHit.slug,
+      limit: 10,
+    });
+    assert.equal(loqOffers.ok, true);
+    assert.deepEqual(
+      (
+        loqOffers.offers as Array<{ id: string; price_current_vnd: number }>
+      ).map((o) => ({ id: o.id, price: o.price_current_vnd })),
+      [{ id: 'off-loq-003vvn', price: 22_490_000 }]
+    );
+
+    const loqBogusPart = await callTool('get_22_store_offers_and_price_truth', {
+      slug: 'lenovo-loq-15irh11e-512gb@part-83y9999vvn',
+      limit: 10,
+    });
+    assert.equal(loqBogusPart.ok, false);
+
+    // 5c. Neutral MacBook parent with 13-inch (26.99M) + 15-inch (31.99M) offers + `minPriceVnd: 30_000_000`
+    //     emits `apple-macbook-air-m4-256gb@inch-15` and preserves 31.99M across compare & combo cart.
+    const mba15Search = await callTool('search_verified_catalog', {
+      query: 'MacBook Air 15 M4 16GB 256GB',
+      category: 'laptops',
+      minPriceVnd: 30_000_000,
+      limit: 5,
+    });
+    assert.equal(mba15Search.ok, true);
+    const mba15Hit = (
+      mba15Search.items as Array<{
+        slug: string;
+        verified_min_price_vnd: number;
+      }>
+    )[0]!;
+    assert.equal(mba15Hit.slug, 'apple-macbook-air-m4-256gb@inch-15');
+    assert.equal(mba15Hit.verified_min_price_vnd, 31_990_000);
+
+    const laptopCmp = await callTool('compare_devices_by_use_case', {
+      slugs: [loqHit.slug, mba15Hit.slug],
+    });
+    assert.equal(laptopCmp.ok, true);
+    assert.deepEqual(
+      (
+        laptopCmp.devices as Array<{
+          slug: string;
+          verified_min_price_vnd: number;
+        }>
+      ).map((d) => ({ slug: d.slug, min: d.verified_min_price_vnd })),
+      [
+        {
+          slug: 'lenovo-loq-15irh11e-512gb@part-83y9003vvn',
+          min: 22_490_000,
+        },
+        {
+          slug: 'apple-macbook-air-m4-256gb@inch-15',
+          min: 31_990_000,
+        },
+      ]
+    );
+
+    const laptopCombo = await callTool('optimize_combo_cart', {
+      items: [loqHit.slug, mba15Hit.slug],
+    });
+    assert.equal(laptopCombo.ok, true);
+    assert.equal(
+      (laptopCombo.single_store_best as { items_subtotal_vnd: number })
+        .items_subtotal_vnd,
+      22_490_000 + 31_990_000
+    );
+
+    // 5d. `category: 'all'` with explicit category noun "Laptop Apple" infers `laptops` on recall,
+    //     rejects iPhone + AirPods decoys, and invokes `getMasterProductOffersBatch`.
+    recordedProductQueries.length = 0;
+    const beforeBatchCalls = batchOfferCalls;
+    const laptopAllSearch = await callTool('search_verified_catalog', {
+      query: 'Laptop Apple',
+      category: 'all',
+      limit: 5,
+    });
+    assert.equal(laptopAllSearch.ok, true);
+    assert.deepEqual(
+      (laptopAllSearch.items as Array<{ slug: string }>).map((i) => i.slug),
+      ['apple-macbook-air-m4-256gb']
+    );
+    assert.equal(
+      recordedProductQueries.some(
+        (q) =>
+          q.categorySlug === 'laptops' && q.search?.toLowerCase() === 'apple'
+      ),
+      true,
+      'recall query after stripping "Laptop" must scope getCachedMasterProducts to inferred category "laptops"'
+    );
+    assert.equal(
+      batchOfferCalls > beforeBatchCalls,
+      true,
+      'executeSearchVerifiedCatalog must use getMasterProductOffersBatch when configured'
     );
   });
 });

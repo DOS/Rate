@@ -15,7 +15,7 @@ const MAX_QUERY_LEN = 256;
 const MAX_FIELD_LEN = 1024;
 const MAX_WORDS = 64;
 const MAX_CANDIDATES = 64;
-const MAX_OFFERS_PER_PRODUCT = 96;
+const MAX_OFFERS_PER_PRODUCT = 5_000;
 const DEFAULT_MAX_RECALL_QUERIES = 4;
 
 const TECH_DEVICE_CATEGORIES = new Set<string>([
@@ -405,13 +405,91 @@ const ACCESSORY_SINGLE_WORDS = new Set<string>([
   'pouch',
 ]);
 
+const NON_ACCESSORY_CASE_PREFIX_WORDS = new Set<string>([
+  'charging',
+  'aluminum',
+  'aluminium',
+  'titanium',
+  'steel',
+  'stainless',
+  'ceramic',
+  'metal',
+  'alloy',
+]);
+
+const NON_ACCESSORY_BAND_PREFIX_WORDS = new Set<string>([
+  'dual',
+  'tri',
+  'multi',
+  'quad',
+  'wide',
+  'ultra',
+  'smart',
+  'mi',
+  'fitness',
+]);
+
+const PROMO_GIFT_INTRODUCER_WORDS = new Set<string>([
+  'tang',
+  'qua',
+  'free',
+  'gift',
+  'gifts',
+  'bonus',
+]);
+
+const BOX_INCLUSION_INTRODUCER_WORDS = new Set<string>([
+  'kem',
+  'with',
+  'including',
+  'includes',
+  'included',
+]);
+
+const PROMO_PREAMBLE_FILLER_WORDS = new Set<string>([
+  'mua',
+  'combo',
+  'bo',
+  'set',
+  'phu',
+  'kien',
+  'gia',
+  're',
+  'sale',
+  'hot',
+  'deal',
+  'giam',
+  'sieu',
+  'soc',
+  'chinh',
+  'hang',
+  'moi',
+  'fullbox',
+  'ngay',
+]);
+
+export type McpTechDeviceCategorySlug =
+  'smartphones' | 'tablets' | 'laptops' | 'smartwatches' | 'earbuds';
+
 export type McpConnectivityRequirement =
   'neutral' | '5g' | '4g_only' | 'cellular_lte' | 'wifi_only' | 'gps_only';
+
+export interface McpSpecScopePin {
+  baseSlug: string;
+  pin: string;
+  ramGb: number | null;
+  storageGb: number | null;
+  mmSize: string | null;
+  screenInch: number | null;
+  partTerms: string[];
+  connectivity: McpConnectivityRequirement;
+}
 
 export interface ParsedMcpSearchQuery {
   rawText: string;
   hasReplacementChar: boolean;
   categoryHint: string;
+  inferredTechCategory: McpTechDeviceCategorySlug | null;
   coreTerms: string[];
   softTerms: string[];
   mtmHyphenGroups: string[][];
@@ -431,6 +509,7 @@ export interface RankedMcpSearchCandidate {
   product: MasterProduct;
   offers: MerchantOffer[];
   score: number;
+  specScopePin?: string | null;
 }
 
 function safeIsArray(value: unknown): value is readonly unknown[] {
@@ -634,11 +713,15 @@ function foldToAsciiWordsAndMeta(
       const closeIdx = folded.indexOf(closeCh, pos + 1);
       if (closeIdx !== -1 && closeIdx - pos <= 160) {
         const inner = folded.slice(pos + 1, closeIdx);
-        if (
-          /\b(?:tang|kem|qua|voucher|uu\s+dai|khuyen\s+mai|sim|esim)\b/.test(
+        const isPromoBracket =
+          !/\b(?:wi[-\s]?fi\s*\+|cellular|gps\s*\+)\b/.test(inner) &&
+          (/\b(?:tang|qua|voucher|uu\s+dai|khuyen\s+mai|gift|gifts|bonus)\b/.test(
             inner
-          )
-        ) {
+          ) ||
+            /\b(?:kem|free)\s+(?:sim|esim|data|qua|voucher|op|bao|day|sac)\b/.test(
+              inner
+            ));
+        if (isPromoBracket) {
           unbracketedChars.push(' ');
           pos = closeIdx + 1;
           continue;
@@ -752,6 +835,9 @@ function parseCapacityTokenGb(
   return null;
 }
 
+const MIN_SMARTWATCH_MM = 28;
+const MAX_SMARTWATCH_MM = 59;
+
 function parseMmToken(
   word: string,
   prevWord?: string,
@@ -763,14 +849,14 @@ function parseMmToken(
     const numStr = word.slice(0, -2);
     if (isPureDigits(numStr)) {
       const val = Number(numStr);
-      if (val >= 28 && val <= 59) {
+      if (val >= MIN_SMARTWATCH_MM && val <= MAX_SMARTWATCH_MM) {
         return { mm: String(val), consumed: 1 };
       }
     }
   }
   if (nextWord === 'mm' && isPureDigits(word)) {
     const val = Number(word);
-    if (val >= 28 && val <= 59) {
+    if (val >= MIN_SMARTWATCH_MM && val <= MAX_SMARTWATCH_MM) {
       return { mm: String(val), consumed: 2 };
     }
   }
@@ -814,11 +900,78 @@ function parseExplicitInchToken(
   return null;
 }
 
+const NON_SCREEN_AFTER_WORDS = new Set<string>([
+  'gb',
+  'tb',
+  'mm',
+  'core',
+  'cores',
+  'nhan',
+  'cpu',
+  'gpu',
+  'thang',
+  'trieu',
+  'ngay',
+  'nam',
+]);
+
+/**
+ * Extracts bare Apple MacBook (`13|14|15|16`) and iPad Air / iPad Pro (`11|13`)
+ * screen diagonals when `"inch"` is omitted (e.g. `"Apple MacBook Air M4 15 256GB"`,
+ * `"MacBook Air 13 M4"`, `"iPad Air 11 M4"`, `"iPad Pro M4 13 256GB"`).
+ */
+function extractBareAppleScreenInches(words: readonly string[]): number[] {
+  let hasMacbook = false;
+  let hasIpad = false;
+  let hasAirOrPro = false;
+  for (let i = 0; i < words.length; i += 1) {
+    const w = words[i]!;
+    if (w === 'macbook') hasMacbook = true;
+    else if (w === 'ipad') hasIpad = true;
+    else if (w === 'air' || w === 'pro') hasAirOrPro = true;
+  }
+  const hasIpadAirOrPro = hasIpad && hasAirOrPro;
+  if (!hasMacbook && !hasIpadAirOrPro) return [];
+
+  const found: number[] = [];
+  for (let i = 0; i < words.length; i += 1) {
+    const w = words[i]!;
+    if (!/^\d{2}(?:\.\d)?$/.test(w)) continue;
+    const prev = i >= 1 ? words[i - 1]! : '';
+    const next = i + 1 < words.length ? words[i + 1]! : '';
+    if (NON_SCREEN_AFTER_WORDS.has(next)) continue;
+    const isValidAppleScreenPosition =
+      prev === 'macbook' ||
+      prev === 'air' ||
+      prev === 'pro' ||
+      APPLE_SILICON_CHIP_WORDS.has(prev) ||
+      (APPLE_SILICON_CHIP_WORDS.has(next) &&
+        prev !== 'gen' &&
+        prev !== 'he' &&
+        prev !== 'giam' &&
+        prev !== 'ios' &&
+        prev !== 'ipados' &&
+        prev !== 'macos');
+    if (!isValidAppleScreenPosition) continue;
+    const norm = normalizeNominalScreenInch(Number(w));
+    if (norm === null) continue;
+    const valid =
+      (hasMacbook &&
+        (norm === 13 || norm === 14 || norm === 15 || norm === 16)) ||
+      (hasIpadAirOrPro && (norm === 11 || norm === 13));
+    if (valid && !found.includes(norm)) {
+      found.push(norm);
+    }
+  }
+  return found;
+}
+
 /**
  * Canonicalizes alphanumeric model words so "Buds 3" == "Buds3",
- * "Watch 8" == "Watch8", "TabS10" == "Tab S10", "A 56" == "A56", and
- * "WF1000XM5" == "WF-1000XM5", while strictly preserving digit-first suffixes
- * ("16" != "16e", "14" != "14t", "3" != "32").
+ * "Watch 8" == "Watch8", "TabS10" == "Tab S10", "TabA9" == "Tab A9",
+ * "FindX8" == "Find X8", "MateX6" == "Mate X6", "WatchGT5" == "Watch GT 5",
+ * "A 56" == "A56", and "WF1000XM5" == "WF-1000XM5", while strictly preserving
+ * digit-first suffixes ("16" != "16e", "14" != "14t", "3" != "32").
  */
 function canonicalizeModelWordSequence(words: readonly string[]): string[] {
   const out: string[] = [];
@@ -839,10 +992,60 @@ function canonicalizeModelWordSequence(words: readonly string[]): string[] {
       continue;
     }
 
-    // "tabs10" -> ["tab", "s10"], "tabs9" -> ["tab", "s9"].
-    if (w.startsWith('tabs') && w.length >= 5 && isPureDigits(w.slice(4))) {
-      out.push('tab', w.slice(3));
-      continue;
+    // Glued series stems aligned with `GLUED_SERIES_STEMS` in `alphanumeric-search.ts`:
+    // 1. "tabs10" / "taba9" (or "tabs" + "10" / "taba" + "9") -> ["tab", "s10" / "a9"]
+    if (w.startsWith('tabs') || w.startsWith('taba')) {
+      const rest = w.slice(4);
+      if (rest.length > 0 && /^\d/.test(rest)) {
+        out.push('tab', w.slice(3));
+        continue;
+      }
+      if (
+        rest.length === 0 &&
+        i + 1 < words.length &&
+        isPureDigits(words[i + 1]!)
+      ) {
+        out.push('tab', `${w.slice(3)}${words[i + 1]!}`);
+        i += 1;
+        continue;
+      }
+    }
+
+    // 2. "findx8" / "matex6" (or "findx" + "8" / "matex" + "6") -> ["find" / "mate", "x8" / "x6"]
+    if (w.startsWith('findx') || w.startsWith('matex')) {
+      const stem = w.slice(0, 4);
+      const rest = w.slice(5);
+      if (rest.length > 0 && /^\d/.test(rest)) {
+        out.push(stem, `x${rest}`);
+        continue;
+      }
+      if (
+        rest.length === 0 &&
+        i + 1 < words.length &&
+        isPureDigits(words[i + 1]!)
+      ) {
+        out.push(stem, `x${words[i + 1]!}`);
+        i += 1;
+        continue;
+      }
+    }
+
+    // 3. "watchgt5" (or "watchgt" + "5") -> ["watch", "gt", "5"]
+    if (w.startsWith('watchgt')) {
+      const rest = w.slice(7);
+      if (rest.length > 0 && /^\d/.test(rest)) {
+        out.push('watch', 'gt', rest);
+        continue;
+      }
+      if (
+        rest.length === 0 &&
+        i + 1 < words.length &&
+        isPureDigits(words[i + 1]!)
+      ) {
+        out.push('watch', 'gt', words[i + 1]!);
+        i += 1;
+        continue;
+      }
     }
 
     // Multi-letter series word glued directly to digits ("buds3" -> ["buds", "3"],
@@ -1126,6 +1329,112 @@ export function stripSearchCategoryNoise(rawQuery: unknown): string {
 }
 
 /**
+ * Infers an unambiguous core tech category (`'laptops' | 'tablets' | 'smartphones'
+ * | 'smartwatches' | 'earbuds'`) when a query explicitly names a single device
+ * category noun before any gift/compatibility preposition (e.g. `"Laptop Apple"`,
+ * `"Máy tính bảng Xiaomi"`, `"Điện thoại Samsung 256GB"`). Returns `null` when
+ * zero or multiple categories are named.
+ */
+export function inferExplicitTechCategoryFromQuery(
+  rawQuery: unknown
+): McpTechDeviceCategorySlug | null {
+  if (hasIllFormedOrReplacementChar(rawQuery)) return null;
+  const clean = sanitizeBoundedSearchText(rawQuery, MAX_QUERY_LEN);
+  if (!clean) return null;
+  const { words } = foldToAsciiWordsAndMeta(clean, MAX_QUERY_LEN);
+  if (words.length === 0) return null;
+
+  const matched = new Set<McpTechDeviceCategorySlug>();
+  let idx = 0;
+  while (idx < words.length) {
+    const w = words[idx]!;
+    if (
+      idx > 0 &&
+      (PROMO_GIFT_INTRODUCER_WORDS.has(w) ||
+        BOX_INCLUSION_INTRODUCER_WORDS.has(w) ||
+        w === 'cho' ||
+        w === 'for')
+    ) {
+      break;
+    }
+    const phonePhraseLen = matchPhraseAt(words, idx, [
+      ['dien', 'thoai', 'di', 'dong'],
+      ['dien', 'thoai'],
+    ]);
+    if (phonePhraseLen > 0) {
+      matched.add('smartphones');
+      idx += phonePhraseLen;
+      continue;
+    }
+    const laptopPhraseLen = matchPhraseAt(words, idx, [
+      ['may', 'tinh', 'xach', 'tay'],
+    ]);
+    if (laptopPhraseLen > 0) {
+      matched.add('laptops');
+      idx += laptopPhraseLen;
+      continue;
+    }
+    const tabletPhraseLen = matchPhraseAt(words, idx, [
+      ['may', 'tinh', 'bang'],
+    ]);
+    if (tabletPhraseLen > 0) {
+      matched.add('tablets');
+      idx += tabletPhraseLen;
+      continue;
+    }
+    const watchPhraseLen = matchPhraseAt(words, idx, [
+      ['dong', 'ho', 'thong', 'minh'],
+    ]);
+    if (watchPhraseLen > 0) {
+      matched.add('smartwatches');
+      idx += watchPhraseLen;
+      continue;
+    }
+    const earbudPhraseLen = matchPhraseAt(words, idx, [
+      ['tai', 'nghe', 'khong', 'day'],
+      ['tai', 'nghe', 'bluetooth'],
+      ['tai', 'nghe'],
+    ]);
+    if (earbudPhraseLen > 0) {
+      matched.add('earbuds');
+      idx += earbudPhraseLen;
+      continue;
+    }
+    if (
+      w === 'laptop' ||
+      w === 'laptops' ||
+      w === 'notebook' ||
+      w === 'notebooks'
+    ) {
+      matched.add('laptops');
+    } else if (w === 'tablet' || w === 'tablets') {
+      matched.add('tablets');
+    } else if (
+      w === 'smartphone' ||
+      w === 'smartphones' ||
+      w === 'phone' ||
+      w === 'phones'
+    ) {
+      matched.add('smartphones');
+    } else if (w === 'smartwatch' || w === 'smartwatches') {
+      matched.add('smartwatches');
+    } else if (
+      w === 'earbud' ||
+      w === 'earbuds' ||
+      w === 'headphone' ||
+      w === 'headphones' ||
+      w === 'tws'
+    ) {
+      matched.add('earbuds');
+    }
+    idx += 1;
+  }
+
+  if (matched.size !== 1) return null;
+  return [...matched][0]!;
+}
+
+/**
  * Parses a natural-language Vietnamese or English shopping query into:
  * - core model terms (required on matching candidates)
  * - strict variant-family tier counts ("pro", "plus", "max", "ultra", "fe",
@@ -1143,11 +1452,17 @@ export function parseMcpSearchSpecQualifiers(
     typeof categoryHint === 'string'
       ? categoryHint.trim().toLowerCase()
       : 'all';
+  const inferredTechCategory =
+    normalizedCategory === 'all'
+      ? inferExplicitTechCategoryFromQuery(rawQuery)
+      : null;
+  const effectiveCategory = inferredTechCategory ?? normalizedCategory;
 
   const emptyResult: ParsedMcpSearchQuery = {
     rawText,
     hasReplacementChar,
     categoryHint: normalizedCategory,
+    inferredTechCategory,
     coreTerms: [],
     softTerms: [],
     mtmHyphenGroups: [],
@@ -1368,9 +1683,9 @@ export function parseMcpSearchSpecQualifiers(
       storageGb = singleCap;
     } else if (storageGb !== null && ramGb === null && singleCap < storageGb) {
       ramGb = singleCap;
-    } else if (normalizedCategory === 'smartwatches') {
+    } else if (effectiveCategory === 'smartwatches') {
       if (storageGb === null) storageGb = singleCap;
-    } else if (normalizedCategory === 'laptops') {
+    } else if (effectiveCategory === 'laptops') {
       if (singleCap >= 128) {
         if (storageGb === null) storageGb = singleCap;
       } else if (singleCap <= 48) {
@@ -1409,12 +1724,17 @@ export function parseMcpSearchSpecQualifiers(
   // Detect bare Apple MacBook / iPad Air / iPad Pro screen-size tokens
   // (for example "MacBook Air 13 M4", "MacBook Pro 14 M4", "iPad Air 11 M4",
   // "iPad Pro 13 M4") where "11"/"13"/"14"/"15"/"16" is a screen diagonal
-  // rather than a generation number.
-  const hasMacbook = canonicalRawModelWords.includes('macbook');
-  const hasIpadAirOrPro =
-    canonicalRawModelWords.includes('ipad') &&
-    ((tierCounts.get('air') ?? 0) > 0 || (tierCounts.get('pro') ?? 0) > 0);
+  // rather than a generation or CPU-core number.
   const hasGenConnector = softTerms.includes('gen');
+  const bareQueryAppleInches =
+    screenInch === null && !hasGenConnector
+      ? extractBareAppleScreenInches(canonicalAllModelWords)
+      : [];
+  const detectedBareAppleInch =
+    bareQueryAppleInches.length > 0 ? bareQueryAppleInches[0]! : null;
+  if (screenInch === null && detectedBareAppleInch !== null) {
+    screenInch = detectedBareAppleInch;
+  }
 
   let appleChipWord: string | null = null;
   for (let k = 0; k < canonicalRawModelWords.length; k += 1) {
@@ -1424,27 +1744,18 @@ export function parseMcpSearchSpecQualifiers(
     }
   }
 
+  let consumedBareAppleInch = false;
   const coreTerms: string[] = [];
   for (let k = 0; k < canonicalRawModelWords.length; k += 1) {
     const term = canonicalRawModelWords[k]!;
     if (
-      screenInch === null &&
-      !hasGenConnector &&
-      (hasMacbook || hasIpadAirOrPro) &&
-      (term === '11' ||
-        term === '13' ||
-        term === '14' ||
-        term === '15' ||
-        term === '16')
+      !consumedBareAppleInch &&
+      detectedBareAppleInch !== null &&
+      /^\d{2}(?:\.\d)?$/.test(term) &&
+      normalizeNominalScreenInch(Number(term)) === detectedBareAppleInch
     ) {
-      const validAppleSize =
-        (hasMacbook &&
-          (term === '13' || term === '14' || term === '15' || term === '16')) ||
-        (hasIpadAirOrPro && (term === '11' || term === '13'));
-      if (validAppleSize) {
-        screenInch = Number(term);
-        continue;
-      }
+      consumedBareAppleInch = true;
+      continue;
     }
     if (!coreTerms.includes(term)) {
       coreTerms.push(term);
@@ -1488,6 +1799,7 @@ export function parseMcpSearchSpecQualifiers(
     rawText,
     hasReplacementChar,
     categoryHint: normalizedCategory,
+    inferredTechCategory,
     coreTerms,
     softTerms,
     mtmHyphenGroups,
@@ -1667,7 +1979,9 @@ export function buildSoftSpecRecallQueries(
     // Skip bare Apple screen size here; we emit canonical `<chip> <size> inch` below.
     if (
       parsed.screenInch !== null &&
-      String(parsed.screenInch) === w &&
+      /^\d{2}(?:\.\d)?$/.test(w) &&
+      normalizeNominalScreenInch(Number(w)) === parsed.screenInch &&
+      !NON_SCREEN_AFTER_WORDS.has(next ?? '') &&
       (words.includes('macbook') || words.includes('ipad'))
     ) {
       idx += 1;
@@ -2009,8 +2323,17 @@ function extractCandidateProfile(
     }
   }
 
-  // Only fall back to numeric `screen_size_inch` when the title/slug did not
-  // explicitly state an inch class (for example "13 inch", "11-inch").
+  // Also recognize bare Apple MacBook / iPad Air / iPad Pro screen diagonals
+  // (for example "Apple MacBook Air M4 15 256GB") before falling back to
+  // numeric `screen_size_inch`.
+  if (screenInches.size === 0) {
+    const bareAppleInches = extractBareAppleScreenInches(
+      canonicalizeModelWordSequence(titleWords)
+    );
+    for (let b = 0; b < bareAppleInches.length; b += 1) {
+      screenInches.add(bareAppleInches[b]!);
+    }
+  }
   if (screenInches.size === 0) {
     const directDiagonal =
       safePositiveNumber(safeGetOwn(product, 'screen_size_inch')) ??
@@ -2094,6 +2417,7 @@ interface OfferSpecSignals {
   terms: Set<string>;
   ramGbs: Set<number>;
   storageGbs: Set<number>;
+  screenInches: Set<number>;
   mmSizes: Set<string>;
   has5g: boolean;
   has4gExplicit: boolean;
@@ -2103,25 +2427,121 @@ interface OfferSpecSignals {
   hasGpsOrBt: boolean;
 }
 
+function isAccessoryTokenMatchAt(
+  words: readonly string[],
+  idx: number,
+  category: string
+): number {
+  const phraseLen = matchPhraseAt(words, idx, ACCESSORY_NOISE_PHRASES);
+  if (phraseLen > 0) {
+    return phraseLen;
+  }
+  const word = words[idx]!;
+  if (!ACCESSORY_SINGLE_WORDS.has(word)) {
+    return 0;
+  }
+  const prev = idx >= 1 ? words[idx - 1]! : '';
+  const prev2 = idx >= 2 ? words[idx - 2] : undefined;
+  const next = idx + 1 < words.length ? words[idx + 1]! : '';
+
+  if (word === 'case') {
+    if (NON_ACCESSORY_CASE_PREFIX_WORDS.has(prev)) {
+      return 0;
+    }
+    if (idx >= 1 && parseMmToken(prev, prev2, word) !== null) {
+      return 0;
+    }
+    if (
+      category === 'earbuds' &&
+      prev === 'magsafe' &&
+      next !== 'for' &&
+      next !== 'cho' &&
+      words.slice(0, idx).includes('airpods')
+    ) {
+      return 0;
+    }
+  } else if (word === 'band') {
+    if (NON_ACCESSORY_BAND_PREFIX_WORDS.has(prev)) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+/**
+ * Classifies whether an offer title represents a standalone accessory listing
+ * (e.g. "Op lung Xiaomi Redmi Note 15 Pro", "Case for iPhone 16", "Day deo Watch8")
+ * rather than a primary device offer mentioning bundled gifts or in-box components
+ * (e.g. "Xiaomi Redmi Note 15 Pro 5G 8GB 256GB tang op lung",
+ * "iPad A16 WiFi 128GB kem bao da", "AirPods 4 USB-C Charging Case",
+ * "Apple Watch Series 11 42mm Aluminum Case with Sport Band").
+ */
+function isStandaloneAccessoryOfferTitle(
+  words: readonly string[],
+  category: string
+): boolean {
+  let hasSubstantiveDeviceToken = false;
+  let activeGiftClauseStart = -1;
+  let activeInclusionClauseStart = -1;
+
+  for (let i = 0; i < words.length; i += 1) {
+    const w = words[i]!;
+    const next = i + 1 < words.length ? words[i + 1] : '';
+
+    if (hasSubstantiveDeviceToken) {
+      if (
+        PROMO_GIFT_INTRODUCER_WORDS.has(w) ||
+        (w === 'khuyen' && next === 'mai')
+      ) {
+        if (activeGiftClauseStart === -1) {
+          activeGiftClauseStart = i;
+        }
+      } else if (BOX_INCLUSION_INTRODUCER_WORDS.has(w)) {
+        activeInclusionClauseStart = i;
+      }
+    }
+
+    const accLen = isAccessoryTokenMatchAt(words, i, category);
+    if (accLen > 0) {
+      const coveredByPromoGift =
+        activeGiftClauseStart !== -1 && i > activeGiftClauseStart;
+      const coveredByInclusion =
+        activeInclusionClauseStart !== -1 &&
+        i > activeInclusionClauseStart &&
+        i - activeInclusionClauseStart <= 6;
+      if (!coveredByPromoGift && !coveredByInclusion) {
+        return true;
+      }
+      i += accLen - 1;
+      continue;
+    }
+
+    if (
+      !hasSubstantiveDeviceToken &&
+      !PROMO_PREAMBLE_FILLER_WORDS.has(w) &&
+      !PROMO_GIFT_INTRODUCER_WORDS.has(w) &&
+      !BOX_INCLUSION_INTRODUCER_WORDS.has(w) &&
+      !(isPureDigits(w) && w.length <= 2)
+    ) {
+      hasSubstantiveDeviceToken = true;
+    }
+  }
+
+  return false;
+}
+
 function inspectOfferTitleSignals(
   rawTitle: string,
   category: string
 ): OfferSpecSignals {
   const { words } = foldToAsciiWordsAndMeta(rawTitle, MAX_FIELD_LEN);
-  let isAccessory = false;
-  for (let i = 0; i < words.length; i += 1) {
-    if (
-      ACCESSORY_SINGLE_WORDS.has(words[i]!) ||
-      matchPhraseAt(words, i, ACCESSORY_NOISE_PHRASES) > 0
-    ) {
-      isAccessory = true;
-      break;
-    }
-  }
+  const isAccessory = isStandaloneAccessoryOfferTitle(words, category);
 
-  const terms = new Set<string>(canonicalizeModelWordSequence(words));
+  const canonicalWords = canonicalizeModelWordSequence(words);
+  const terms = new Set<string>(canonicalWords);
   const ramGbs = new Set<number>();
   const storageGbs = new Set<number>();
+  const screenInches = new Set<number>();
   const unlabeledCaps: number[] = [];
   const consumedLabelIndices = new Set<number>();
   const mmSizes = new Set<string>();
@@ -2141,6 +2561,12 @@ function inspectOfferTitleSignals(
     if (mm) {
       mmSizes.add(mm.mm);
       i += mm.consumed;
+      continue;
+    }
+    const inch = parseExplicitInchToken(w, next);
+    if (inch) {
+      screenInches.add(inch.inch);
+      i += inch.consumed;
       continue;
     }
     if (!isGpuVramContext(words, i)) {
@@ -2242,11 +2668,19 @@ function inspectOfferTitleSignals(
     }
   }
 
+  if (screenInches.size === 0) {
+    const bareAppleInches = extractBareAppleScreenInches(canonicalWords);
+    for (let b = 0; b < bareAppleInches.length; b += 1) {
+      screenInches.add(bareAppleInches[b]!);
+    }
+  }
+
   return {
     isAccessory,
     terms,
     ramGbs,
     storageGbs,
+    screenInches,
     mmSizes,
     has5g,
     has4gExplicit,
@@ -2303,6 +2737,13 @@ export function hasDefinitiveProductLevelConflict(
   const profile = extractCandidateProfile(product);
   if (!TECH_DEVICE_CATEGORIES.has(profile.category)) {
     return false;
+  }
+  if (
+    parsedQuery.categoryHint === 'all' &&
+    parsedQuery.inferredTechCategory !== null &&
+    profile.category !== parsedQuery.inferredTechCategory
+  ) {
+    return true;
   }
 
   // 1. Strict variant-family tier conflict ("Pro" vs base, "ANC" vs base, etc.).
@@ -2418,6 +2859,1137 @@ function getPlausibleActiveOffers(
   }
 }
 
+interface ScopedProductSpecOffersResult {
+  matches: boolean;
+  scopedOffers: MerchantOffer[];
+  specScopePin: string | null;
+  hasConfirmed5g: boolean;
+}
+
+function connectivityToPinSegment(
+  connectivity: McpConnectivityRequirement
+): string | null {
+  switch (connectivity) {
+    case 'wifi_only':
+      return 'wifi';
+    case '5g':
+      return '5g';
+    case '4g_only':
+      return '4g';
+    case 'cellular_lte':
+      return 'lte';
+    case 'gps_only':
+      return 'gps';
+    default:
+      return null;
+  }
+}
+
+function pinSegmentToConnectivity(
+  token: string
+): McpConnectivityRequirement | null {
+  switch (token) {
+    case 'wifi':
+      return 'wifi_only';
+    case '5g':
+      return '5g';
+    case '4g':
+      return '4g_only';
+    case 'lte':
+      return 'cellular_lte';
+    case 'gps':
+      return 'gps_only';
+    default:
+      return null;
+  }
+}
+
+/**
+ * Formats a canonical `@<spec-pin>` suffix (e.g. `ram-12gb`, `rom-256gb`,
+ * `wifi`, `ram-8gb-rom-256gb-wifi`) for multi-variant parent products whose
+ * offers were disambiguated by RAM, storage, millimeter size, or connectivity.
+ */
+export function buildMcpSpecScopePinSuffix(params: {
+  ramGb?: number | null;
+  storageGb?: number | null;
+  mmSize?: string | null;
+  screenInch?: number | null;
+  partTerms?: readonly string[];
+  connectivity?: McpConnectivityRequirement;
+}): string | null {
+  const segments: string[] = [];
+  const ramGb = params.ramGb ?? null;
+  if (
+    typeof ramGb === 'number' &&
+    ramGb <= 128 &&
+    STANDARD_CAPACITY_GB_TIERS.has(ramGb)
+  ) {
+    segments.push(`ram-${ramGb}gb`);
+  }
+  const storageGb = params.storageGb ?? null;
+  if (
+    typeof storageGb === 'number' &&
+    STANDARD_CAPACITY_GB_TIERS.has(storageGb)
+  ) {
+    segments.push(`rom-${storageGb}gb`);
+  }
+  const mmSize = params.mmSize ?? null;
+  if (typeof mmSize === 'string' && /^\d{2}$/.test(mmSize)) {
+    const mmNum = Number(mmSize);
+    if (mmNum >= MIN_SMARTWATCH_MM && mmNum <= MAX_SMARTWATCH_MM) {
+      segments.push(`mm-${mmSize}`);
+    }
+  }
+  const screenInch = params.screenInch ?? null;
+  if (
+    typeof screenInch === 'number' &&
+    VALID_NOMINAL_SCREEN_INCHES.has(screenInch)
+  ) {
+    segments.push(`inch-${screenInch}`);
+  }
+  const connSeg = connectivityToPinSegment(params.connectivity ?? 'neutral');
+  const reservedConnLen = connSeg ? connSeg.length + 1 : 0;
+  const reservedConnParts = connSeg ? 1 : 0;
+  let hyphenPartCount = segments.reduce(
+    (sum, seg) => sum + seg.split('-').length,
+    0
+  );
+  let currentLen =
+    segments.reduce((sum, seg) => sum + seg.length, 0) +
+    Math.max(0, segments.length - 1);
+
+  if (params.partTerms && params.partTerms.length > 0) {
+    const seenParts = new Set<string>();
+    for (let p = 0; p < params.partTerms.length && seenParts.size < 4; p += 1) {
+      const cleanPart = params.partTerms[p]!.trim().toLowerCase();
+      if (
+        /^[a-z0-9]{2,24}$/.test(cleanPart) &&
+        !UNSAFE_PROP_KEYS.has(cleanPart) &&
+        !seenParts.has(cleanPart)
+      ) {
+        const candidateSeg = `part-${cleanPart}`;
+        const addLen = (segments.length > 0 ? 1 : 0) + candidateSeg.length;
+        if (
+          hyphenPartCount + 2 + reservedConnParts > 12 ||
+          currentLen + addLen + reservedConnLen > 64
+        ) {
+          break;
+        }
+        seenParts.add(cleanPart);
+        segments.push(candidateSeg);
+        hyphenPartCount += 2;
+        currentLen += addLen;
+      }
+    }
+  }
+  if (connSeg) {
+    segments.push(connSeg);
+  }
+  if (segments.length === 0) return null;
+  const joined = segments.join('-');
+  return joined.length >= 2 && joined.length <= 64 ? joined : null;
+}
+
+/**
+ * Parses a `<baseSlug>@<specPin>` identifier emitted by `search_verified_catalog`
+ * (e.g. `xiaomi-redmi-note-15-pro-5g-256gb@ram-12gb`, `apple-ipad-a16-128gb@wifi`,
+ * or `lenovo-loq-15irh11e-512gb@part-83y9003vvn`).
+ * Returns `null` for bare Item storage pins (`iphone-16-pro-max@256gb`),
+ * smartwatch millimeter pins (`samsung-galaxy-watch8-32gb@44mm`), or unknown pins.
+ */
+export function parseMcpSpecScopePin(
+  rawToken: unknown
+): McpSpecScopePin | null {
+  if (typeof rawToken !== 'string') return null;
+  const trimmed = rawToken.trim();
+  if (!trimmed || trimmed.length > 185) return null;
+  const atIdx = trimmed.indexOf('@');
+  if (atIdx <= 0 || trimmed.indexOf('@', atIdx + 1) !== -1) return null;
+
+  const baseSlug = trimmed.slice(0, atIdx);
+  const rawPin = trimmed.slice(atIdx + 1);
+  if (
+    baseSlug.length > 120 ||
+    rawPin.length < 2 ||
+    rawPin.length > 64 ||
+    UNSAFE_PROP_KEYS.has(baseSlug.toLowerCase()) ||
+    UNSAFE_PROP_KEYS.has(rawPin.toLowerCase()) ||
+    !/^[a-zA-Z0-9._-]+$/.test(baseSlug) ||
+    !/^[a-zA-Z0-9-]+$/.test(rawPin)
+  ) {
+    return null;
+  }
+
+  const parts = rawPin
+    .toLowerCase()
+    .split('-')
+    .filter((p) => p.length > 0);
+  if (parts.length === 0 || parts.length > 12) return null;
+
+  let ramGb: number | null = null;
+  let storageGb: number | null = null;
+  let mmSize: string | null = null;
+  let screenInch: number | null = null;
+  const partTerms: string[] = [];
+  let connectivity: McpConnectivityRequirement = 'neutral';
+
+  let i = 0;
+  while (i < parts.length) {
+    const part = parts[i]!;
+    const next = i + 1 < parts.length ? parts[i + 1]! : '';
+
+    if (part === 'ram' || (part.startsWith('ram') && part.length > 3)) {
+      if (ramGb !== null) return null;
+      const valToken = part === 'ram' ? next : part.slice(3);
+      const step = part === 'ram' ? 2 : 1;
+      if (step === 2 && !next) return null;
+      if (!valToken.endsWith('gb')) return null;
+      const numStr = valToken.slice(0, -2);
+      if (!isPureDigits(numStr)) return null;
+      const gb = Number(numStr);
+      if (!STANDARD_CAPACITY_GB_TIERS.has(gb) || gb > 128) return null;
+      ramGb = gb;
+      i += step;
+      continue;
+    }
+
+    if (part === 'rom' || (part.startsWith('rom') && part.length > 3)) {
+      if (storageGb !== null) return null;
+      const valToken = part === 'rom' ? next : part.slice(3);
+      const step = part === 'rom' ? 2 : 1;
+      if (step === 2 && !next) return null;
+      let gb = NaN;
+      if (valToken.endsWith('gb')) {
+        const numStr = valToken.slice(0, -2);
+        if (isPureDigits(numStr)) gb = Number(numStr);
+      } else if (valToken.endsWith('tb')) {
+        const numStr = valToken.slice(0, -2);
+        if (isPureDigits(numStr)) gb = Number(numStr) * 1024;
+      }
+      if (!STANDARD_CAPACITY_GB_TIERS.has(gb)) return null;
+      storageGb = gb;
+      i += step;
+      continue;
+    }
+
+    if (part === 'mm' || (part.startsWith('mm') && part.length > 2)) {
+      if (mmSize !== null) return null;
+      const valToken = part === 'mm' ? next : part.slice(2);
+      const step = part === 'mm' ? 2 : 1;
+      if (step === 2 && !next) return null;
+      if (!/^\d{2}$/.test(valToken)) return null;
+      const mmNum = Number(valToken);
+      if (mmNum < MIN_SMARTWATCH_MM || mmNum > MAX_SMARTWATCH_MM) return null;
+      mmSize = valToken;
+      i += step;
+      continue;
+    }
+
+    if (part === 'inch' || (part.startsWith('inch') && part.length > 4)) {
+      if (screenInch !== null) return null;
+      const valToken = part === 'inch' ? next : part.slice(4);
+      const step = part === 'inch' ? 2 : 1;
+      if (step === 2 && !next) return null;
+      if (!/^\d{2}$/.test(valToken)) return null;
+      const inchNum = Number(valToken);
+      if (!VALID_NOMINAL_SCREEN_INCHES.has(inchNum)) return null;
+      screenInch = inchNum;
+      i += step;
+      continue;
+    }
+
+    if (part === 'part') {
+      if (
+        !next ||
+        partTerms.length >= 4 ||
+        !/^[a-z0-9]{2,24}$/.test(next) ||
+        UNSAFE_PROP_KEYS.has(next)
+      ) {
+        return null;
+      }
+      if (!partTerms.includes(next)) {
+        partTerms.push(next);
+      }
+      i += 2;
+      continue;
+    }
+
+    const conn = pinSegmentToConnectivity(part);
+    if (conn !== null) {
+      if (connectivity !== 'neutral') return null;
+      connectivity = conn;
+      i += 1;
+      continue;
+    }
+
+    return null;
+  }
+
+  const canonicalPin = buildMcpSpecScopePinSuffix({
+    ramGb,
+    storageGb,
+    mmSize,
+    screenInch,
+    partTerms,
+    connectivity,
+  });
+  if (!canonicalPin) return null;
+
+  return {
+    baseSlug,
+    pin: canonicalPin,
+    ramGb,
+    storageGb,
+    mmSize,
+    screenInch,
+    partTerms,
+    connectivity,
+  };
+}
+
+/**
+ * Checks whether a directly resolved variant slug already encodes every
+ * qualifier requested by `pin` (mirroring `slugCarriesMillimeterSize`).
+ */
+export function slugSatisfiesMcpSpecPin(
+  variantSlug: string,
+  pin: McpSpecScopePin
+): boolean {
+  if (typeof variantSlug !== 'string' || !variantSlug) return false;
+  const { words } = foldToAsciiWordsAndMeta(variantSlug, 160);
+  const canonicalWords = canonicalizeModelWordSequence(words);
+  const wordSet = new Set<string>(words);
+  const canonicalWordSet = new Set<string>(canonicalWords);
+  if (pin.ramGb !== null && !wordSet.has(`${pin.ramGb}gb`)) {
+    return false;
+  }
+  if (pin.storageGb !== null) {
+    const hasGb = wordSet.has(`${pin.storageGb}gb`);
+    const hasTb =
+      pin.storageGb >= 1024 &&
+      pin.storageGb % 1024 === 0 &&
+      wordSet.has(`${pin.storageGb / 1024}tb`);
+    if (!hasGb && !hasTb) return false;
+  }
+  if (
+    pin.mmSize !== null &&
+    !wordSet.has(`${pin.mmSize}mm`) &&
+    !wordSet.has(pin.mmSize)
+  ) {
+    return false;
+  }
+  if (pin.screenInch !== null) {
+    const slugInches = new Set<number>();
+    for (let i = 0; i < words.length; i += 1) {
+      const explicitInch = parseExplicitInchToken(
+        words[i]!,
+        i + 1 < words.length ? words[i + 1] : undefined
+      );
+      if (explicitInch) slugInches.add(explicitInch.inch);
+    }
+    if (slugInches.size === 0) {
+      for (const bareInch of extractBareAppleScreenInches(canonicalWords)) {
+        slugInches.add(bareInch);
+      }
+    }
+    if (!slugInches.has(pin.screenInch)) {
+      return false;
+    }
+  }
+  for (let p = 0; p < pin.partTerms.length; p += 1) {
+    if (!canonicalWordSet.has(pin.partTerms[p]!)) {
+      return false;
+    }
+  }
+  if (pin.connectivity === '5g' && !wordSet.has('5g')) return false;
+  if (
+    pin.connectivity === '4g_only' &&
+    (!wordSet.has('4g') || wordSet.has('5g'))
+  ) {
+    return false;
+  }
+  if (
+    pin.connectivity === 'cellular_lte' &&
+    !wordSet.has('lte') &&
+    !wordSet.has('cellular') &&
+    !wordSet.has('5g') &&
+    !wordSet.has('4g')
+  ) {
+    return false;
+  }
+  if (
+    pin.connectivity === 'wifi_only' &&
+    (!wordSet.has('wifi') ||
+      wordSet.has('5g') ||
+      wordSet.has('4g') ||
+      wordSet.has('lte') ||
+      wordSet.has('cellular'))
+  ) {
+    return false;
+  }
+  if (
+    pin.connectivity === 'gps_only' &&
+    (!wordSet.has('gps') ||
+      wordSet.has('lte') ||
+      wordSet.has('cellular') ||
+      wordSet.has('5g'))
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function scopeProductOffersForSpecConstraints(params: {
+  profile: ExtractedCandidateProfile;
+  rawOffers: readonly MerchantOffer[];
+  ramGb: number | null;
+  storageGb: number | null;
+  mmSizes: readonly string[];
+  screenInch: number | null;
+  partTerms: readonly string[];
+  connectivity: McpConnectivityRequirement;
+  strictPin: boolean;
+}): ScopedProductSpecOffersResult {
+  const {
+    profile,
+    rawOffers,
+    ramGb,
+    storageGb,
+    mmSizes,
+    screenInch,
+    partTerms,
+    connectivity,
+    strictPin,
+  } = params;
+
+  if (!TECH_DEVICE_CATEGORIES.has(profile.category)) {
+    return {
+      matches: false,
+      scopedOffers: [],
+      specScopePin: null,
+      hasConfirmed5g: false,
+    };
+  }
+
+  // 1. Product-level fixed conflicts against the requested spec constraints.
+  if (
+    storageGb !== null &&
+    profile.storageGbs.size > 0 &&
+    !profile.storageGbs.has(storageGb)
+  ) {
+    return {
+      matches: false,
+      scopedOffers: [],
+      specScopePin: null,
+      hasConfirmed5g: false,
+    };
+  }
+  if (ramGb !== null && profile.ramGbs.size > 0 && !profile.ramGbs.has(ramGb)) {
+    return {
+      matches: false,
+      scopedOffers: [],
+      specScopePin: null,
+      hasConfirmed5g: false,
+    };
+  }
+  if (
+    screenInch !== null &&
+    profile.screenInches.size > 0 &&
+    !profile.screenInches.has(screenInch)
+  ) {
+    return {
+      matches: false,
+      scopedOffers: [],
+      specScopePin: null,
+      hasConfirmed5g: false,
+    };
+  }
+  if (
+    mmSizes.length > 0 &&
+    profile.mmSizes.size > 0 &&
+    !mmSizes.some((mm) => profile.mmSizes.has(mm))
+  ) {
+    return {
+      matches: false,
+      scopedOffers: [],
+      specScopePin: null,
+      hasConfirmed5g: false,
+    };
+  }
+  if (connectivity === 'wifi_only') {
+    if (
+      strictPin &&
+      ((profile.category !== 'tablets' &&
+        profile.category !== 'smartwatches') ||
+        profile.hasExplicitCellularIdentity)
+    ) {
+      return {
+        matches: false,
+        scopedOffers: [],
+        specScopePin: null,
+        hasConfirmed5g: false,
+      };
+    }
+    if (
+      (profile.category === 'tablets' || profile.category === 'smartwatches') &&
+      profile.hasExplicitCellularIdentity
+    ) {
+      return {
+        matches: false,
+        scopedOffers: [],
+        specScopePin: null,
+        hasConfirmed5g: false,
+      };
+    }
+  } else if (connectivity === '4g_only' && profile.hasExplicit5g) {
+    return {
+      matches: false,
+      scopedOffers: [],
+      specScopePin: null,
+      hasConfirmed5g: false,
+    };
+  } else if (connectivity === 'gps_only') {
+    if (strictPin && profile.category !== 'smartwatches') {
+      return {
+        matches: false,
+        scopedOffers: [],
+        specScopePin: null,
+        hasConfirmed5g: false,
+      };
+    }
+    if (
+      profile.category === 'smartwatches' &&
+      profile.hasExplicitCellularIdentity
+    ) {
+      return {
+        matches: false,
+        scopedOffers: [],
+        specScopePin: null,
+        hasConfirmed5g: false,
+      };
+    }
+  } else if (
+    connectivity === '5g' &&
+    (profile.hasExplicitWifiOnlyIdentity ||
+      (profile.category === 'smartphones' && profile.hasExplicit4gOnlyIdentity))
+  ) {
+    return {
+      matches: false,
+      scopedOffers: [],
+      specScopePin: null,
+      hasConfirmed5g: false,
+    };
+  } else if (
+    connectivity === 'cellular_lte' &&
+    profile.hasExplicitWifiOnlyIdentity
+  ) {
+    return {
+      matches: false,
+      scopedOffers: [],
+      specScopePin: null,
+      hasConfirmed5g: false,
+    };
+  }
+
+  const unmatchedPartTerms = partTerms
+    .map((pt) => pt.trim().toLowerCase())
+    .filter((pt) => pt.length > 0 && !profile.modelTermSet.has(pt));
+
+  const hasAnySpecConstraint =
+    ramGb !== null ||
+    storageGb !== null ||
+    mmSizes.length > 0 ||
+    screenInch !== null ||
+    unmatchedPartTerms.length > 0 ||
+    connectivity !== 'neutral';
+
+  const activeOffers = getPlausibleActiveOffers(rawOffers);
+  const activeSignals = activeOffers.map((o) =>
+    inspectOfferTitleSignals(safeText(safeGetOwn(o, 'title')), profile.category)
+  );
+  const nonAccessoryActiveCount = activeSignals.filter(
+    (s) => !s.isAccessory
+  ).length;
+  const anyConflictingActiveRam =
+    ramGb !== null &&
+    activeSignals.some(
+      (s) => !s.isAccessory && s.ramGbs.size > 0 && !s.ramGbs.has(ramGb)
+    );
+  const anyConflictingActiveScreen =
+    screenInch !== null &&
+    activeSignals.some(
+      (s) =>
+        !s.isAccessory &&
+        s.screenInches.size > 0 &&
+        !s.screenInches.has(screenInch)
+    );
+
+  if (!hasAnySpecConstraint) {
+    const hasConfirmed5g =
+      profile.hasExplicit5g ||
+      activeSignals.some((s) => !s.isAccessory && s.has5g);
+    return {
+      matches: true,
+      scopedOffers: [...rawOffers],
+      specScopePin: null,
+      hasConfirmed5g,
+    };
+  }
+
+  // 2. Per-offer filtering: standalone accessory listings are excluded from
+  //    `scopedOffers`, while device listings (including those with bundled
+  //    promo gifts like "tang op lung") undergo all variant checks.
+  const filteredEntries: Array<{
+    offer: MerchantOffer;
+    sig: OfferSpecSignals;
+  }> = [];
+  let filteredOutByRam = false;
+  let filteredOutByStorage = false;
+  let filteredOutByMm = false;
+  let filteredOutByScreen = false;
+  let filteredOutByPartCode = false;
+  let filteredOutByConnectivity = false;
+  let filteredOutAccessory = false;
+
+  for (let k = 0; k < rawOffers.length; k += 1) {
+    const offer = rawOffers[k]!;
+    if (!isPlainRecord(offer)) continue;
+    const sig = inspectOfferTitleSignals(
+      safeText(safeGetOwn(offer, 'title')),
+      profile.category
+    );
+    if (sig.isAccessory) {
+      filteredOutAccessory = true;
+      continue;
+    }
+    if (ramGb !== null && sig.ramGbs.size > 0 && !sig.ramGbs.has(ramGb)) {
+      filteredOutByRam = true;
+      continue;
+    }
+    if (
+      storageGb !== null &&
+      sig.storageGbs.size > 0 &&
+      !sig.storageGbs.has(storageGb)
+    ) {
+      filteredOutByStorage = true;
+      continue;
+    }
+    if (
+      screenInch !== null &&
+      sig.screenInches.size > 0 &&
+      !sig.screenInches.has(screenInch)
+    ) {
+      filteredOutByScreen = true;
+      continue;
+    }
+    if (
+      unmatchedPartTerms.length > 0 &&
+      !unmatchedPartTerms.every((pt) => sig.terms.has(pt))
+    ) {
+      filteredOutByPartCode = true;
+      continue;
+    }
+    if (mmSizes.length > 0) {
+      if (profile.mmSizes.size === 0) {
+        if (!mmSizes.some((mm) => sig.mmSizes.has(mm))) {
+          filteredOutByMm = true;
+          continue;
+        }
+      } else if (
+        sig.mmSizes.size > 0 &&
+        !mmSizes.some((mm) => sig.mmSizes.has(mm))
+      ) {
+        filteredOutByMm = true;
+        continue;
+      }
+    }
+    if (connectivity === '5g') {
+      if (profile.category !== 'smartphones') {
+        if (!profile.hasExplicit5g && !sig.has5g) {
+          filteredOutByConnectivity = true;
+          continue;
+        }
+        if ((sig.hasWifi || sig.has4gExplicit) && !sig.has5g) {
+          filteredOutByConnectivity = true;
+          continue;
+        }
+      } else if (sig.has4gExplicit && !sig.has5g) {
+        filteredOutByConnectivity = true;
+        continue;
+      }
+    } else if (
+      connectivity === 'wifi_only' &&
+      (strictPin ||
+        profile.category === 'tablets' ||
+        profile.category === 'smartwatches')
+    ) {
+      if (sig.hasCellular) {
+        filteredOutByConnectivity = true;
+        continue;
+      }
+    } else if (connectivity === '4g_only') {
+      if (sig.has5g) {
+        filteredOutByConnectivity = true;
+        continue;
+      }
+      if (
+        profile.category !== 'smartphones' &&
+        !profile.hasExplicit4gOrLte &&
+        !sig.has4gOrLte
+      ) {
+        filteredOutByConnectivity = true;
+        continue;
+      }
+    } else if (
+      connectivity === 'gps_only' &&
+      (strictPin || profile.category === 'smartwatches')
+    ) {
+      if (sig.hasCellular) {
+        filteredOutByConnectivity = true;
+        continue;
+      }
+    } else if (connectivity === 'cellular_lte') {
+      if (
+        !profile.hasExplicitCellularIdentity &&
+        !profile.hasExplicit4gOrLte &&
+        !sig.hasCellular
+      ) {
+        filteredOutByConnectivity = true;
+        continue;
+      }
+      if ((sig.hasWifi || sig.hasGpsOrBt) && !sig.hasCellular) {
+        filteredOutByConnectivity = true;
+        continue;
+      }
+    }
+
+    filteredEntries.push({ offer, sig });
+  }
+
+  const preNarrowPlausible = getPlausibleActiveOffers(
+    filteredEntries.map((e) => e.offer)
+  );
+  const preNarrowSignals = preNarrowPlausible.map((o) =>
+    inspectOfferTitleSignals(safeText(safeGetOwn(o, 'title')), profile.category)
+  );
+
+  let matchingActiveRamCount = 0;
+  let matchingActiveStorageCount = 0;
+  let matchingActiveMmCount = 0;
+  let matchingActiveScreenCount = 0;
+  let matchingActivePartCount = 0;
+  let matchingActive5gCount = 0;
+  let matchingActiveCellularCount = 0;
+  for (let s = 0; s < preNarrowSignals.length; s += 1) {
+    const sig = preNarrowSignals[s]!;
+    if (sig.isAccessory) continue;
+    if (ramGb !== null && sig.ramGbs.has(ramGb)) {
+      matchingActiveRamCount += 1;
+    }
+    if (storageGb !== null && sig.storageGbs.has(storageGb)) {
+      matchingActiveStorageCount += 1;
+    }
+    if (mmSizes.length > 0 && mmSizes.some((mm) => sig.mmSizes.has(mm))) {
+      matchingActiveMmCount += 1;
+    }
+    if (screenInch !== null && sig.screenInches.has(screenInch)) {
+      matchingActiveScreenCount += 1;
+    }
+    if (
+      unmatchedPartTerms.length > 0 &&
+      unmatchedPartTerms.every((pt) => sig.terms.has(pt))
+    ) {
+      matchingActivePartCount += 1;
+    }
+    if (sig.has5g) {
+      matchingActive5gCount += 1;
+    }
+    if (sig.hasCellular) {
+      matchingActiveCellularCount += 1;
+    }
+  }
+
+  // 3. Reject when offer evidence contradicts or fails required unfixed qualifiers.
+  if (nonAccessoryActiveCount > 0 && preNarrowPlausible.length === 0) {
+    return {
+      matches: false,
+      scopedOffers: [],
+      specScopePin: null,
+      hasConfirmed5g: false,
+    };
+  }
+  if (unmatchedPartTerms.length > 0 && matchingActivePartCount === 0) {
+    return {
+      matches: false,
+      scopedOffers: [],
+      specScopePin: null,
+      hasConfirmed5g: false,
+    };
+  }
+  if (
+    storageGb !== null &&
+    profile.storageGbs.size === 0 &&
+    (nonAccessoryActiveCount > 0 || strictPin) &&
+    matchingActiveStorageCount === 0
+  ) {
+    return {
+      matches: false,
+      scopedOffers: [],
+      specScopePin: null,
+      hasConfirmed5g: false,
+    };
+  }
+  if (ramGb !== null && profile.ramGbs.size === 0) {
+    if (strictPin && matchingActiveRamCount === 0) {
+      return {
+        matches: false,
+        scopedOffers: [],
+        specScopePin: null,
+        hasConfirmed5g: false,
+      };
+    }
+    if (!strictPin && matchingActiveRamCount === 0 && anyConflictingActiveRam) {
+      return {
+        matches: false,
+        scopedOffers: [],
+        specScopePin: null,
+        hasConfirmed5g: false,
+      };
+    }
+  }
+  if (screenInch !== null && profile.screenInches.size === 0) {
+    if (strictPin && matchingActiveScreenCount === 0) {
+      return {
+        matches: false,
+        scopedOffers: [],
+        specScopePin: null,
+        hasConfirmed5g: false,
+      };
+    }
+    if (
+      !strictPin &&
+      matchingActiveScreenCount === 0 &&
+      anyConflictingActiveScreen
+    ) {
+      return {
+        matches: false,
+        scopedOffers: [],
+        specScopePin: null,
+        hasConfirmed5g: false,
+      };
+    }
+  }
+  if (
+    mmSizes.length > 0 &&
+    profile.mmSizes.size === 0 &&
+    matchingActiveMmCount === 0
+  ) {
+    return {
+      matches: false,
+      scopedOffers: [],
+      specScopePin: null,
+      hasConfirmed5g: false,
+    };
+  }
+  if (
+    connectivity === '5g' &&
+    profile.category !== 'smartphones' &&
+    !profile.hasExplicit5g &&
+    matchingActive5gCount === 0
+  ) {
+    return {
+      matches: false,
+      scopedOffers: [],
+      specScopePin: null,
+      hasConfirmed5g: false,
+    };
+  }
+  if (
+    connectivity === 'cellular_lte' &&
+    !profile.hasExplicitCellularIdentity &&
+    !profile.hasExplicit4gOrLte &&
+    matchingActiveCellularCount === 0
+  ) {
+    return {
+      matches: false,
+      scopedOffers: [],
+      specScopePin: null,
+      hasConfirmed5g: false,
+    };
+  }
+  if (
+    strictPin &&
+    rawOffers.length === 0 &&
+    ((connectivity === 'wifi_only' && !profile.hasExplicitWifiOnlyIdentity) ||
+      connectivity === 'gps_only' ||
+      (connectivity === '4g_only' && !profile.hasExplicit4gOnlyIdentity) ||
+      (connectivity === '5g' && !profile.hasExplicit5g))
+  ) {
+    return {
+      matches: false,
+      scopedOffers: [],
+      specScopePin: null,
+      hasConfirmed5g: false,
+    };
+  }
+
+  // 4. Narrow unlabeled sibling offers on neutral parent profiles when positive
+  //    labeled matches exist so cheaper unlabeled offers cannot undercut the floor.
+  let narrowedEntries = filteredEntries;
+  if (
+    storageGb !== null &&
+    profile.storageGbs.size === 0 &&
+    matchingActiveStorageCount > 0
+  ) {
+    const nextEntries = narrowedEntries.filter((e) =>
+      e.sig.storageGbs.has(storageGb)
+    );
+    if (nextEntries.length < narrowedEntries.length) {
+      filteredOutByStorage = true;
+    }
+    narrowedEntries = nextEntries;
+  }
+  if (
+    ramGb !== null &&
+    profile.ramGbs.size === 0 &&
+    matchingActiveRamCount > 0
+  ) {
+    const nextEntries = narrowedEntries.filter((e) => e.sig.ramGbs.has(ramGb));
+    if (nextEntries.length < narrowedEntries.length) {
+      filteredOutByRam = true;
+    }
+    narrowedEntries = nextEntries;
+  }
+  if (
+    screenInch !== null &&
+    profile.screenInches.size === 0 &&
+    matchingActiveScreenCount > 0
+  ) {
+    const nextEntries = narrowedEntries.filter((e) =>
+      e.sig.screenInches.has(screenInch)
+    );
+    if (nextEntries.length < narrowedEntries.length) {
+      filteredOutByScreen = true;
+    }
+    narrowedEntries = nextEntries;
+  }
+
+  let finalOffers = narrowedEntries.map((e) => e.offer);
+  let finalPlausible = getPlausibleActiveOffers(finalOffers);
+
+  // On connectivity-neutral smartphones queried with `5g`, narrow to explicit
+  // 5G-labeled offers only when at least one RAM/storage-matched active offer
+  // explicitly confirms 5G (otherwise keep unlabeled offers like "iPhone 16 128GB").
+  if (
+    connectivity === '5g' &&
+    profile.category === 'smartphones' &&
+    !profile.hasExplicit5g
+  ) {
+    const has5gInFinalPlausible = finalPlausible.some(
+      (o) =>
+        inspectOfferTitleSignals(
+          safeText(safeGetOwn(o, 'title')),
+          profile.category
+        ).has5g
+    );
+    if (has5gInFinalPlausible) {
+      const nextEntries = narrowedEntries.filter((e) => e.sig.has5g);
+      if (nextEntries.length < narrowedEntries.length) {
+        filteredOutByConnectivity = true;
+      }
+      narrowedEntries = nextEntries;
+      finalOffers = narrowedEntries.map((e) => e.offer);
+      finalPlausible = getPlausibleActiveOffers(finalOffers);
+    }
+  }
+
+  if (nonAccessoryActiveCount > 0 && finalPlausible.length === 0) {
+    return {
+      matches: false,
+      scopedOffers: [],
+      specScopePin: null,
+      hasConfirmed5g: false,
+    };
+  }
+
+  const has5gSurvivingOffer = finalPlausible.some(
+    (o) =>
+      inspectOfferTitleSignals(
+        safeText(safeGetOwn(o, 'title')),
+        profile.category
+      ).has5g
+  );
+  const hasConfirmed5g = profile.hasExplicit5g || has5gSurvivingOffer;
+
+  // 5. Emit a canonical `@<spec-pin>` suffix whenever offer scoping disambiguated
+  //    a multi-variant or neutral parent product so downstream MCP tools
+  //    (`get_22_store_offers_and_price_truth`, `compare_devices_by_use_case`,
+  //    `calculate_effective_price`, `optimize_combo_cart`) preserve the exact scope.
+  const anyOfferExcluded =
+    filteredOutByRam ||
+    filteredOutByStorage ||
+    filteredOutByMm ||
+    filteredOutByScreen ||
+    filteredOutByPartCode ||
+    filteredOutByConnectivity ||
+    filteredOutAccessory;
+
+  let specScopePin: string | null = null;
+  if (finalPlausible.length > 0 && anyOfferExcluded) {
+    const matchedMm =
+      mmSizes.find(
+        (mm) =>
+          profile.mmSizes.has(mm) ||
+          preNarrowSignals.some((s) => !s.isAccessory && s.mmSizes.has(mm))
+      ) ?? null;
+    let pinRam: number | null =
+      filteredOutByRam &&
+      ramGb !== null &&
+      (matchingActiveRamCount > 0 || profile.ramGbs.has(ramGb))
+        ? ramGb
+        : null;
+    let pinStorage: number | null =
+      filteredOutByStorage &&
+      storageGb !== null &&
+      (matchingActiveStorageCount > 0 || profile.storageGbs.has(storageGb))
+        ? storageGb
+        : null;
+    let pinMm: string | null =
+      filteredOutByMm && matchedMm !== null ? matchedMm : null;
+    let pinScreenInch: number | null =
+      filteredOutByScreen &&
+      screenInch !== null &&
+      (matchingActiveScreenCount > 0 || profile.screenInches.has(screenInch))
+        ? screenInch
+        : null;
+    let pinPartTerms: string[] =
+      filteredOutByPartCode && unmatchedPartTerms.length > 0
+        ? unmatchedPartTerms
+        : [];
+    let pinConnectivity: McpConnectivityRequirement = 'neutral';
+    if (
+      filteredOutByConnectivity &&
+      connectivity === 'wifi_only' &&
+      (profile.category === 'tablets' || profile.category === 'smartwatches')
+    ) {
+      pinConnectivity = 'wifi_only';
+    } else if (
+      filteredOutByConnectivity &&
+      connectivity === 'gps_only' &&
+      profile.category === 'smartwatches'
+    ) {
+      pinConnectivity = 'gps_only';
+    } else if (
+      filteredOutByConnectivity &&
+      (connectivity === '5g' ||
+        connectivity === '4g_only' ||
+        connectivity === 'cellular_lte')
+    ) {
+      pinConnectivity = connectivity;
+    }
+
+    if (
+      filteredOutAccessory &&
+      pinRam === null &&
+      pinStorage === null &&
+      pinMm === null &&
+      pinScreenInch === null &&
+      pinPartTerms.length === 0 &&
+      pinConnectivity === 'neutral'
+    ) {
+      if (unmatchedPartTerms.length > 0) {
+        pinPartTerms = unmatchedPartTerms;
+      } else if (
+        ramGb !== null &&
+        (profile.ramGbs.has(ramGb) || matchingActiveRamCount > 0)
+      ) {
+        pinRam = ramGb;
+      } else if (
+        storageGb !== null &&
+        (profile.storageGbs.has(storageGb) || matchingActiveStorageCount > 0)
+      ) {
+        pinStorage = storageGb;
+      } else if (
+        screenInch !== null &&
+        (profile.screenInches.has(screenInch) || matchingActiveScreenCount > 0)
+      ) {
+        pinScreenInch = screenInch;
+      } else if (matchedMm !== null) {
+        pinMm = matchedMm;
+      } else if (
+        connectivity === 'wifi_only' &&
+        (profile.category === 'tablets' || profile.category === 'smartwatches')
+      ) {
+        pinConnectivity = 'wifi_only';
+      } else if (
+        connectivity === 'gps_only' &&
+        profile.category === 'smartwatches'
+      ) {
+        pinConnectivity = 'gps_only';
+      } else if (
+        connectivity === '5g' ||
+        connectivity === '4g_only' ||
+        connectivity === 'cellular_lte'
+      ) {
+        pinConnectivity = connectivity;
+      }
+    }
+
+    specScopePin = buildMcpSpecScopePinSuffix({
+      ramGb: pinRam,
+      storageGb: pinStorage,
+      mmSize: pinMm,
+      screenInch: pinScreenInch,
+      partTerms: pinPartTerms,
+      connectivity: pinConnectivity,
+    });
+  }
+
+  return {
+    matches: true,
+    scopedOffers: finalOffers,
+    specScopePin,
+    hasConfirmed5g,
+  };
+}
+
+/**
+ * Re-applies a parsed `@<spec-pin>` (`ram-*`, `rom-*`, `mm-*`, `wifi|5g|4g|lte|gps`)
+ * to a product and its raw merchant offers inside downstream MCP tools.
+ */
+export function scopeOffersByMcpSpecPin(params: {
+  product: MasterProduct;
+  offers: readonly MerchantOffer[];
+  pin: McpSpecScopePin;
+}): {
+  matches: boolean;
+  scopedOffers: MerchantOffer[];
+} {
+  if (!isPlainRecord(params.product)) {
+    return { matches: false, scopedOffers: [] };
+  }
+  const profile = extractCandidateProfile(params.product);
+  const rawOffers = safeDenseArray<MerchantOffer>(
+    params.offers,
+    MAX_OFFERS_PER_PRODUCT
+  );
+  const res = scopeProductOffersForSpecConstraints({
+    profile,
+    rawOffers,
+    ramGb: params.pin.ramGb,
+    storageGb: params.pin.storageGb,
+    mmSizes: params.pin.mmSize ? [params.pin.mmSize] : [],
+    screenInch: params.pin.screenInch,
+    partTerms: params.pin.partTerms,
+    connectivity: params.pin.connectivity,
+    strictPin: true,
+  });
+  return {
+    matches: res.matches,
+    scopedOffers: res.scopedOffers,
+  };
+}
+
 /**
  * Offer-aware conflict filtering, variant offer scoping, and deterministic
  * soft spec-token relevance ranking for `search_verified_catalog`.
@@ -2499,9 +4071,6 @@ export function filterAndRankMcpSearchCandidates(params: {
         profile.category
       )
     );
-    const nonAccessoryActiveCount = activeSignals.filter(
-      (s) => !s.isAccessory
-    ).length;
 
     // Verify any trailing MTM sub-codes across product terms + non-accessory offer titles.
     let missingCoreOrMtmTerm = false;
@@ -2520,51 +4089,6 @@ export function filterAndRankMcpSearchCandidates(params: {
       continue;
     }
 
-    // Verify connectivity requirements that depend on product + offer evidence:
-    // - `5g`: for non-smartphone tech categories (tablets, smartwatches, laptops,
-    //   earbuds), unlabeled SKUs default to Wi-Fi / Bluetooth, so product OR at
-    //   least one non-accessory active offer must confirm 5G (rejecting Wi-Fi-only
-    //   "Samsung Galaxy Tab S10 FE 128GB"). Most modern smartphones ("iPhone 16",
-    //   "Galaxy S25") omit "5G" from titles, so smartphones are only rejected on
-    //   explicit anti-5G evidence (4G/LTE-only, Wi-Fi-only, has_5g=false) or when
-    //   an explicit-5G sibling candidate matches the same specific model query.
-    // - `cellular_lte`: product OR at least one non-accessory active offer must confirm cellular.
-    const has5gActiveOffer = activeSignals.some(
-      (sig) => !sig.isAccessory && sig.has5g
-    );
-    if (
-      parsedQuery.connectivity === '5g' &&
-      profile.category !== 'smartphones' &&
-      !profile.hasExplicit5g &&
-      !has5gActiveOffer
-    ) {
-      continue;
-    }
-    if (
-      parsedQuery.connectivity === 'cellular_lte' &&
-      !profile.hasExplicitCellularIdentity &&
-      !profile.hasExplicit4gOrLte
-    ) {
-      const hasCellularOffer = activeSignals.some(
-        (sig) => !sig.isAccessory && sig.hasCellular
-      );
-      if (!hasCellularOffer) {
-        continue;
-      }
-    }
-
-    // Verify millimeter case-size requirement when product itself is size-neutral.
-    if (parsedQuery.mmSizes.length > 0 && profile.mmSizes.size === 0) {
-      const hasMatchingMmOffer = activeSignals.some(
-        (sig) =>
-          !sig.isAccessory &&
-          parsedQuery.mmSizes.some((mm) => sig.mmSizes.has(mm))
-      );
-      if (!hasMatchingMmOffer) {
-        continue;
-      }
-    }
-
     // Verify flexible capacity (for example standalone 64GB on a laptop).
     if (parsedQuery.flexibleCapacityGb !== null) {
       const cap = parsedQuery.flexibleCapacityGb;
@@ -2578,175 +4102,36 @@ export function filterAndRankMcpSearchCandidates(params: {
       }
     }
 
-    // Scope `rawOffers` when the product is a multi-variant parent cluster
-    // (neutral RAM, neutral storage, or mixed Wi-Fi/cellular offers) so floor
-    // prices never leak from a conflicting sibling offer (for example an 8GB
-    // offer on a 6GB query, or a 5G offer on a Wi-Fi tablet query).
-    const shouldScopeOffers =
-      rawOffers.length > 0 &&
-      (parsedQuery.ramGb !== null ||
-        parsedQuery.storageGb !== null ||
-        parsedQuery.mmSizes.length > 0 ||
-        parsedQuery.connectivity !== 'neutral');
-
-    let scopedOffers = rawOffers;
-    if (shouldScopeOffers) {
-      const filtered: MerchantOffer[] = [];
-      let keptPlausibleActiveCount = 0;
-      let matchingActiveRamCount = 0;
-      let matchingActiveStorageCount = 0;
-
-      for (let k = 0; k < rawOffers.length; k += 1) {
-        const offer = rawOffers[k]!;
-        if (!isPlainRecord(offer)) continue;
-        const sig = inspectOfferTitleSignals(
-          safeText(safeGetOwn(offer, 'title')),
-          profile.category
-        );
-
-        // Keep unavailable/bait rows untouched only if they don't violate variant
-        // rules? No: excluding variant-conflicting rows from `scopedOffers` keeps
-        // both `verified_min_price_vnd` and `in_stock_offer_count` variant-pure.
-        if (!sig.isAccessory) {
-          if (
-            parsedQuery.ramGb !== null &&
-            sig.ramGbs.size > 0 &&
-            !sig.ramGbs.has(parsedQuery.ramGb)
-          ) {
-            continue;
-          }
-          if (
-            parsedQuery.storageGb !== null &&
-            sig.storageGbs.size > 0 &&
-            !sig.storageGbs.has(parsedQuery.storageGb)
-          ) {
-            continue;
-          }
-          if (parsedQuery.mmSizes.length > 0) {
-            if (profile.mmSizes.size === 0) {
-              const hitMm = parsedQuery.mmSizes.some((mm) =>
-                sig.mmSizes.has(mm)
-              );
-              if (!hitMm) continue;
-            } else if (
-              sig.mmSizes.size > 0 &&
-              !parsedQuery.mmSizes.some((mm) => sig.mmSizes.has(mm))
-            ) {
-              continue;
-            }
-          }
-          if (parsedQuery.connectivity === '5g') {
-            if (profile.category !== 'smartphones') {
-              if (!profile.hasExplicit5g && !sig.has5g) {
-                continue;
-              }
-              if ((sig.hasWifi || sig.has4gExplicit) && !sig.has5g) {
-                continue;
-              }
-            } else {
-              // On smartphones, reject explicit 4G/LTE offers (without 5G), and
-              // when a connectivity-neutral parent cluster has both 5G-labeled and
-              // unlabeled offers, scope to the 5G-labeled offers; otherwise keep
-              // unlabeled offers (e.g. "Apple iPhone 16 128GB VN/A").
-              if (sig.has4gExplicit && !sig.has5g) {
-                continue;
-              }
-              if (!profile.hasExplicit5g && has5gActiveOffer && !sig.has5g) {
-                continue;
-              }
-            }
-          } else if (
-            parsedQuery.connectivity === 'wifi_only' &&
-            (profile.category === 'tablets' ||
-              profile.category === 'smartwatches')
-          ) {
-            if (sig.hasCellular) {
-              continue;
-            }
-          } else if (parsedQuery.connectivity === '4g_only') {
-            if (sig.has5g) {
-              continue;
-            }
-          } else if (
-            parsedQuery.connectivity === 'gps_only' &&
-            profile.category === 'smartwatches'
-          ) {
-            if (sig.hasCellular) {
-              continue;
-            }
-          } else if (parsedQuery.connectivity === 'cellular_lte') {
-            if (!profile.hasExplicitCellularIdentity && !sig.hasCellular) {
-              continue;
-            }
-            if ((sig.hasWifi || sig.hasGpsOrBt) && !sig.hasCellular) {
-              continue;
-            }
-          }
-        }
-
-        filtered.push(offer);
-        if (
-          !sig.isAccessory &&
-          !isOfferUnavailable(offer) &&
-          isOfferCurrent(offer)
-        ) {
-          keptPlausibleActiveCount += 1;
-          if (parsedQuery.ramGb !== null && sig.ramGbs.has(parsedQuery.ramGb)) {
-            matchingActiveRamCount += 1;
-          }
-          if (
-            parsedQuery.storageGb !== null &&
-            sig.storageGbs.has(parsedQuery.storageGb)
-          ) {
-            matchingActiveStorageCount += 1;
-          }
-        }
-      }
-
-      // If the candidate had active non-accessory offers, but EVERY single one
-      // conflicted with the requested RAM / storage / connectivity (for example
-      // a RAM-neutral master whose only active offer is 8GB when 6GB was queried),
-      // reject the candidate rather than returning a wrong-variant or empty shell.
-      if (nonAccessoryActiveCount > 0 && keptPlausibleActiveCount === 0) {
-        continue;
-      }
-      if (
-        parsedQuery.storageGb !== null &&
-        profile.storageGbs.size === 0 &&
-        nonAccessoryActiveCount > 0 &&
-        matchingActiveStorageCount === 0
-      ) {
-        continue;
-      }
-      let narrowed = filtered;
-      if (
-        parsedQuery.storageGb !== null &&
-        profile.storageGbs.size === 0 &&
-        matchingActiveStorageCount > 0
-      ) {
-        narrowed = narrowed.filter((offer) => {
-          const sig = inspectOfferTitleSignals(
-            safeText(safeGetOwn(offer, 'title')),
-            profile.category
-          );
-          return sig.isAccessory || sig.storageGbs.has(parsedQuery.storageGb!);
-        });
-      }
-      if (
-        parsedQuery.ramGb !== null &&
-        profile.ramGbs.size === 0 &&
-        matchingActiveRamCount > 0
-      ) {
-        narrowed = narrowed.filter((offer) => {
-          const sig = inspectOfferTitleSignals(
-            safeText(safeGetOwn(offer, 'title')),
-            profile.category
-          );
-          return sig.isAccessory || sig.ramGbs.has(parsedQuery.ramGb!);
-        });
-      }
-      scopedOffers = narrowed;
+    // Scope `rawOffers` and verify offer-dependent variant requirements
+    // (RAM, storage, millimeter case size, screen size, MTM part codes, connectivity)
+    // via the shared spec-scoping engine so `search_verified_catalog` and
+    // downstream MCP tools enforce identical variant isolation.
+    const requiredOfferPartTerms = parsedQuery.coreTerms.filter(
+      (term) => !profile.modelTermSet.has(term)
+    );
+    const scopedVariant = scopeProductOffersForSpecConstraints({
+      profile,
+      rawOffers,
+      ramGb: parsedQuery.ramGb,
+      storageGb: parsedQuery.storageGb,
+      mmSizes: parsedQuery.mmSizes,
+      screenInch: parsedQuery.screenInch,
+      partTerms: requiredOfferPartTerms,
+      connectivity: parsedQuery.connectivity,
+      strictPin: false,
+    });
+    if (!scopedVariant.matches) {
+      continue;
     }
+    const scopedOffers = scopedVariant.scopedOffers;
+    const survivingPlausible = getPlausibleActiveOffers(scopedOffers);
+    const survivingSignals = survivingPlausible.map((o) =>
+      inspectOfferTitleSignals(
+        safeText(safeGetOwn(o, 'title')),
+        profile.category
+      )
+    );
+    const hasConfirmed5g = scopedVariant.hasConfirmed5g;
 
     // Compute deterministic soft spec-token relevance score.
     let score = 0;
@@ -2789,7 +4174,7 @@ export function filterAndRankMcpSearchCandidates(params: {
       if (profile.storageGbs.has(parsedQuery.storageGb)) {
         score += 95;
       } else if (
-        activeSignals.some(
+        survivingSignals.some(
           (sig) =>
             !sig.isAccessory && sig.storageGbs.has(parsedQuery.storageGb!)
         )
@@ -2803,7 +4188,7 @@ export function filterAndRankMcpSearchCandidates(params: {
       if (profile.ramGbs.has(parsedQuery.ramGb)) {
         score += 80;
       } else if (
-        activeSignals.some(
+        survivingSignals.some(
           (sig) => !sig.isAccessory && sig.ramGbs.has(parsedQuery.ramGb!)
         )
       ) {
@@ -2812,17 +4197,23 @@ export function filterAndRankMcpSearchCandidates(params: {
     }
 
     // 6. Screen-size & millimeter case-size match boost.
-    if (
-      parsedQuery.screenInch !== null &&
-      profile.screenInches.has(parsedQuery.screenInch)
-    ) {
-      score += 75;
+    if (parsedQuery.screenInch !== null) {
+      if (profile.screenInches.has(parsedQuery.screenInch)) {
+        score += 75;
+      } else if (
+        survivingSignals.some(
+          (sig) =>
+            !sig.isAccessory && sig.screenInches.has(parsedQuery.screenInch!)
+        )
+      ) {
+        score += 55;
+      }
     }
     if (parsedQuery.mmSizes.length > 0) {
       if (parsedQuery.mmSizes.some((mm) => profile.mmSizes.has(mm))) {
         score += 75;
       } else if (
-        activeSignals.some(
+        survivingSignals.some(
           (sig) =>
             !sig.isAccessory &&
             parsedQuery.mmSizes.some((mm) => sig.mmSizes.has(mm))
@@ -2832,10 +4223,9 @@ export function filterAndRankMcpSearchCandidates(params: {
       }
     }
 
-    // 7. Connectivity match boost.
-    const hasConfirmed5g = profile.hasExplicit5g || has5gActiveOffer;
+    // 7. Connectivity match boost (evaluated strictly on surviving scoped offers).
     if (parsedQuery.connectivity === '5g') {
-      score += profile.hasExplicit5g ? 85 : has5gActiveOffer ? 60 : 20;
+      score += profile.hasExplicit5g ? 85 : hasConfirmed5g ? 60 : 20;
     } else if (parsedQuery.connectivity === 'wifi_only') {
       score += profile.hasExplicitWifiOnlyIdentity
         ? 75
@@ -2853,7 +4243,6 @@ export function filterAndRankMcpSearchCandidates(params: {
 
     // 8. Prefer in-stock priced products among equally well-matched variants,
     //    and slightly prefer more concise model titles over wordier sub-editions.
-    const survivingPlausible = getPlausibleActiveOffers(scopedOffers);
     if (survivingPlausible.length > 0) {
       score += 20;
     }
@@ -2863,6 +4252,7 @@ export function filterAndRankMcpSearchCandidates(params: {
       product,
       offers: scopedOffers,
       score,
+      specScopePin: scopedVariant.specScopePin,
       originalIndex: idx,
       isCoreTech: true,
       hasConfirmed5g,
@@ -2891,9 +4281,10 @@ export function filterAndRankMcpSearchCandidates(params: {
     });
   }
 
-  return finalResults.map(({ product, offers, score }) => ({
+  return finalResults.map(({ product, offers, score, specScopePin }) => ({
     product,
     offers,
     score,
+    ...(specScopePin ? { specScopePin } : {}),
   }));
 }
