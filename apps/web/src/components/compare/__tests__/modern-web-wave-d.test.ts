@@ -504,6 +504,19 @@ describe('Modern Web Wave D - filter sheets & sticky compare header (DOS/Rate#42
     assert.match(compareCss, /background: var\(--rate-bg-surface\);/);
     assert.match(compareCss, /\.floatingStickyProgressFill/);
     assert.match(compareCss, /\.floatingMobileMeta/);
+    assert.match(
+      compareCss,
+      /\.floatingMobileMeta\s*\{[^}]*min-height:\s*18px;[^}]*line-height:\s*18px;/s
+    );
+    const revealMatch = compareCss.match(
+      /@keyframes\s+compareStickyReveal\s*\{\s*from\s*\{[^}]*\}\s*to\s*\{[^}]*\}\s*\}/
+    );
+    assert.ok(revealMatch, 'compareStickyReveal keyframes must exist');
+    assert.doesNotMatch(
+      revealMatch[0],
+      /transform|translate/,
+      'compareStickyReveal must stay opacity-only to prevent float32 subpixel height drift (DOS/Rate#4241)'
+    );
     assert.match(compareCss, /scroll-snap-type: x proximity;/);
     assert.match(compareCss, /@media \(prefers-reduced-motion: reduce\)/);
 
