@@ -372,7 +372,9 @@ export function hasActiveShoppingIntentCriteria(
   );
 }
 
-function buildCriteriaSignature(criteria: ShoppingIntentCriteria): string {
+export function buildCriteriaSignature(
+  criteria: ShoppingIntentCriteria
+): string {
   return JSON.stringify([
     criteria.categorySlug,
     criteria.minPriceVnd,

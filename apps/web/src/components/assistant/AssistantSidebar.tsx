@@ -7,6 +7,7 @@ import {
   useState,
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
 } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
 import { IntentLink } from '@/components/elementary/IntentLink';
@@ -60,6 +61,29 @@ import {
   isNonRetailCategoryOrEntity,
   resolveListingPriceCurrency,
 } from '@/lib/rate-domain-shell';
+import { hasActiveShoppingIntentCriteria } from '@/components/watchlist/shopping-intent-store';
+import type {
+  ShoppingIntentCriteria,
+  ShoppingIntentSummaryChip,
+} from '@/lib/shopping-intent-types';
+import {
+  ASSISTANT_INTENT_BUDGET_STEP_VND,
+  ASSISTANT_INTENT_MIN_BUDGET_VND,
+  MAX_ASSISTANT_INTENT_QUERY_LEN,
+  adjustAssistantIntentBudget,
+  buildWatchlistIntentHandoffHref,
+  extractLatestAssistantShoppingQuery,
+  getAssistantIntentCopy,
+  normalizeAssistantIntentLocale,
+  parseAssistantShoppingIntent,
+  removeAssistantIntentChip,
+  sanitizeAssistantIntentQuery,
+  saveAssistantShoppingIntent,
+  syncAssistantIntentPreviewChips,
+  type AssistantIntentCallerTier,
+  type AssistantIntentParseErrorKind,
+  type AssistantIntentParseResult,
+} from './assistant-intent-handoff';
 import {
   extractAssistantPageContext,
   getAssistantContextLabel,
@@ -603,11 +627,25 @@ function restoreTriggerFocus(previousFocus: HTMLElement | null): void {
   }
 }
 
+export interface AssistantIntentPreviewFixture {
+  readonly query: string;
+  readonly criteria: ShoppingIntentCriteria;
+  readonly summaryChips: readonly ShoppingIntentSummaryChip[];
+  readonly criteriaEdited?: boolean;
+}
+
 export interface AssistantSidebarProps {
   readonly onClose: () => void;
   readonly initialContext?: AssistantPageContext;
   readonly initialMessages?: readonly AssistantChatMessage[];
   readonly initialCustomWatchDraft?: AssistantWatchlistDraftMeta | null;
+  readonly initialCallerTier?: AssistantIntentCallerTier;
+  readonly initialIntentPreviewOpen?: boolean;
+  readonly initialIntentPreview?: AssistantIntentPreviewFixture | null;
+  readonly initialIntentSaved?: {
+    readonly handoffHref: string;
+    readonly duplicate?: boolean;
+  } | null;
 }
 
 export type CanonicalCitedCategorySlug = NonNullable<
@@ -1664,6 +1702,7 @@ export interface SendAssistantChatMessageOptions {
       | AssistantChatMessage[]
       | ((prev: AssistantChatMessage[]) => AssistantChatMessage[])
   ) => void;
+  readonly setCallerTier?: (tier: AssistantIntentCallerTier) => void;
   readonly fetchImpl?: typeof fetch;
 }
 
@@ -1683,6 +1722,7 @@ export async function sendAssistantChatMessage(
     setDraft,
     setStreaming,
     setMessages,
+    setCallerTier,
     fetchImpl = fetch,
   } = options;
 
@@ -1758,6 +1798,7 @@ export async function sendAssistantChatMessage(
     const createdTier = extractAssistantCallerTier(sessionBody);
     if (createdTier) {
       callerTierRef.current = createdTier;
+      setCallerTier?.(createdTier);
     }
     const nextSid = extractAssistantSessionId(sessionBody);
     if (!nextSid) {
@@ -1802,6 +1843,7 @@ export async function sendAssistantChatMessage(
       cancelUnreadResponseBody(msgRes);
       persistSessionId(null);
       callerTierRef.current = null;
+      setCallerTier?.(null);
       sid = await createFreshSession();
       if (!sid || isStale()) return;
       msgRes = await postAssistantMessage(sid);
@@ -1814,6 +1856,7 @@ export async function sendAssistantChatMessage(
       if (msgRes.status === 404 || msgRes.status === 403) {
         persistSessionId(null);
         callerTierRef.current = null;
+        setCallerTier?.(null);
       }
       rollbackZeroOutputSend();
       setNotice(
@@ -1936,6 +1979,10 @@ export default function AssistantSidebar({
   initialContext,
   initialMessages,
   initialCustomWatchDraft = null,
+  initialCallerTier = null,
+  initialIntentPreviewOpen = false,
+  initialIntentPreview = null,
+  initialIntentSaved = null,
 }: AssistantSidebarProps) {
   const t = useTranslations('rate.assistant');
   const tCompare = useTranslations('compare');
@@ -1991,6 +2038,43 @@ export default function AssistantSidebar({
       : null
   );
   const [limitAlertSlug, setLimitAlertSlug] = useState<string | null>(null);
+  const [callerTier, setCallerTier] =
+    useState<AssistantIntentCallerTier>(initialCallerTier);
+  const [intentPreviewOpen, setIntentPreviewOpen] = useState<boolean>(
+    initialIntentPreviewOpen
+  );
+  const [intentQueryDraft, setIntentQueryDraft] = useState<string>(
+    initialIntentPreview?.query ?? ''
+  );
+  const [intentParsedQuery, setIntentParsedQuery] = useState<string>(
+    initialIntentPreview?.query ?? ''
+  );
+  const [intentCriteria, setIntentCriteria] =
+    useState<ShoppingIntentCriteria | null>(
+      initialIntentPreview?.criteria ?? null
+    );
+  const [intentChips, setIntentChips] = useState<
+    readonly ShoppingIntentSummaryChip[]
+  >(initialIntentPreview?.summaryChips ?? []);
+  const [intentCriteriaEdited, setIntentCriteriaEdited] = useState<boolean>(
+    Boolean(initialIntentPreview?.criteriaEdited)
+  );
+  const [intentParsing, setIntentParsing] = useState<boolean>(false);
+  const [intentSaving, setIntentSaving] = useState<boolean>(false);
+  const [intentError, setIntentError] = useState<
+    AssistantIntentParseErrorKind | 'storage' | null
+  >(null);
+  const [intentSaved, setIntentSaved] = useState<{
+    readonly handoffHref: string;
+    readonly duplicate: boolean;
+  } | null>(() =>
+    initialIntentSaved
+      ? {
+          handoffHref: initialIntentSaved.handoffHref,
+          duplicate: Boolean(initialIntentSaved.duplicate),
+        }
+      : null
+  );
 
   const panelRef = useRef<HTMLElement>(null);
   const backdropRef = useRef<HTMLButtonElement>(null);
@@ -1999,10 +2083,13 @@ export default function AssistantSidebar({
   const abortRef = useRef<AbortController | null>(null);
   const sessionIdRef = useRef<string | null>(null);
   const activeRunIdRef = useRef<string | null>(null);
-  const callerTierRef = useRef<'guest' | 'user' | null>(null);
+  const callerTierRef = useRef<'guest' | 'user' | null>(initialCallerTier);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const limitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const watchAbortMapRef = useRef<Map<string, AbortController>>(new Map());
+  const intentParseAbortRef = useRef<AbortController | null>(null);
+  const intentSavingRef = useRef<boolean>(false);
+  const intentTriggerBtnRef = useRef<HTMLButtonElement | null>(null);
 
   // Restore saved session id and history lazily after open (never touched on initial page load).
   useEffect(() => {
@@ -2036,6 +2123,7 @@ export default function AssistantSidebar({
           if (sessionIdRef.current === saved) {
             sessionIdRef.current = null;
             callerTierRef.current = null;
+            setCallerTier(null);
             try {
               window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
             } catch {
@@ -2050,6 +2138,7 @@ export default function AssistantSidebar({
         const restoredTier = extractAssistantCallerTier(payload);
         if (restoredTier) {
           callerTierRef.current = restoredTier;
+          setCallerTier(restoredTier);
         }
         const restored = parseAssistantHistoryEvents(payload);
         if (restored.length > 0) {
@@ -2146,6 +2235,8 @@ export default function AssistantSidebar({
         controller.abort();
       }
       watchAbortMap.clear();
+      intentParseAbortRef.current?.abort();
+      intentParseAbortRef.current = null;
     };
   }, []);
 
@@ -2216,18 +2307,34 @@ export default function AssistantSidebar({
     };
   }, [abortActiveStreamAndInterrupt]);
 
-  // Close cleanly on Escape.
+  // Close inline overlays first, then the sidebar, cleanly on Escape.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       event.preventDefault();
+      if (intentPreviewOpen) {
+        intentParseAbortRef.current?.abort();
+        intentParseAbortRef.current = null;
+        setIntentParsing(false);
+        setIntentPreviewOpen(false);
+        try {
+          intentTriggerBtnRef.current?.focus({ preventScroll: true });
+        } catch {
+          // Ignore focus errors in headless environments.
+        }
+        return;
+      }
+      if (customWatchDraft) {
+        setCustomWatchDraft(null);
+        return;
+      }
       handleClose();
     };
     document.addEventListener('keydown', onKeyDown);
     return () => {
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [handleClose]);
+  }, [customWatchDraft, handleClose, intentPreviewOpen]);
 
   // Keep latest streamed reply visible.
   useEffect(() => {
@@ -2263,9 +2370,20 @@ export default function AssistantSidebar({
 
   const handleNewChat = useCallback(() => {
     abortActiveStreamAndInterrupt();
+    intentParseAbortRef.current?.abort();
+    intentParseAbortRef.current = null;
     setStreaming(false);
     setMessages([]);
     setNotice(null);
+    setIntentPreviewOpen(false);
+    setIntentQueryDraft('');
+    setIntentParsedQuery('');
+    setIntentCriteria(null);
+    setIntentChips([]);
+    setIntentCriteriaEdited(false);
+    setIntentParsing(false);
+    setIntentError(null);
+    setIntentSaved(null);
     persistSessionId(null);
     try {
       inputRef.current?.focus({ preventScroll: true });
@@ -2291,6 +2409,7 @@ export default function AssistantSidebar({
         setDraft,
         setStreaming,
         setMessages,
+        setCallerTier,
       });
     },
     [initialContext, locale, persistSessionId]
@@ -2440,6 +2559,206 @@ export default function AssistantSidebar({
       }
     },
     [customWatchDraft]
+  );
+
+  const normalizedLocale = normalizeAssistantIntentLocale(locale);
+  const intentCopy = getAssistantIntentCopy(normalizedLocale);
+  const latestShoppingQuery = extractLatestAssistantShoppingQuery(messages);
+  const activeIntentQuery =
+    sanitizeAssistantIntentQuery(intentQueryDraft) || latestShoppingQuery || '';
+  const intentHandoffHref = buildWatchlistIntentHandoffHref({
+    query: activeIntentQuery,
+    criteria: intentCriteria,
+    criteriaEdited: intentCriteriaEdited,
+  });
+  const isGuestTier = callerTier === 'guest';
+  const hasValidIntentCriteria =
+    intentCriteria !== null && hasActiveShoppingIntentCriteria(intentCriteria);
+
+  const runIntentParse = useCallback(
+    async (rawQuery: string): Promise<AssistantIntentParseResult> => {
+      intentParseAbortRef.current?.abort();
+      const controller = new AbortController();
+      intentParseAbortRef.current = controller;
+      setIntentParsing(true);
+      setIntentError(null);
+      setIntentSaved(null);
+
+      try {
+        const res = await parseAssistantShoppingIntent({
+          query: rawQuery,
+          locale: normalizedLocale,
+          signal: controller.signal,
+        });
+        if (
+          intentParseAbortRef.current !== controller ||
+          controller.signal.aborted
+        ) {
+          return { ok: false, aborted: true, errorKind: 'generic' };
+        }
+        if (res.ok) {
+          setIntentParsedQuery(res.query);
+          setIntentCriteria(res.criteria);
+          setIntentChips(res.summaryChips);
+          setIntentCriteriaEdited(false);
+          setIntentError(null);
+        } else if (!res.aborted) {
+          setIntentCriteria(null);
+          setIntentChips([]);
+          setIntentError(res.errorKind);
+        }
+        return res;
+      } finally {
+        if (intentParseAbortRef.current === controller) {
+          intentParseAbortRef.current = null;
+          setIntentParsing(false);
+        }
+      }
+    },
+    [normalizedLocale]
+  );
+
+  const handleToggleIntentPreview = useCallback(() => {
+    if (intentPreviewOpen) {
+      intentParseAbortRef.current?.abort();
+      intentParseAbortRef.current = null;
+      setIntentParsing(false);
+      setIntentPreviewOpen(false);
+      return;
+    }
+    if (!latestShoppingQuery) return;
+    setIntentPreviewOpen(true);
+    setIntentError(null);
+    setIntentSaved(null);
+    setIntentQueryDraft(latestShoppingQuery);
+    if (
+      intentCriteria &&
+      hasActiveShoppingIntentCriteria(intentCriteria) &&
+      intentParsedQuery === latestShoppingQuery
+    ) {
+      return;
+    }
+    void runIntentParse(latestShoppingQuery);
+  }, [
+    intentCriteria,
+    intentParsedQuery,
+    intentPreviewOpen,
+    latestShoppingQuery,
+    runIntentParse,
+  ]);
+
+  const handleIntentPreviewParseSubmit = useCallback(
+    (event: FormEvent<HTMLFormElement>) => {
+      event.preventDefault();
+      const nextQuery = sanitizeAssistantIntentQuery(intentQueryDraft);
+      if (!nextQuery) {
+        setIntentError('invalid');
+        return;
+      }
+      void runIntentParse(nextQuery);
+    },
+    [intentQueryDraft, runIntentParse]
+  );
+
+  const applyInlineIntentCriteriaEdit = useCallback(
+    (updater: (prev: ShoppingIntentCriteria) => ShoppingIntentCriteria) => {
+      if (!intentCriteria) return;
+      const next = updater(intentCriteria);
+      setIntentCriteria(next);
+      setIntentChips((prevChips) =>
+        syncAssistantIntentPreviewChips(next, prevChips, normalizedLocale)
+      );
+      setIntentCriteriaEdited(true);
+      setIntentSaved(null);
+      setIntentError(null);
+    },
+    [intentCriteria, normalizedLocale]
+  );
+
+  const handleSaveIntentWatch = useCallback(async () => {
+    if (intentSavingRef.current) return;
+    intentSavingRef.current = true;
+    setIntentSaving(true);
+    setIntentError(null);
+
+    try {
+      const cleanDraft =
+        sanitizeAssistantIntentQuery(intentQueryDraft) ||
+        latestShoppingQuery ||
+        '';
+      if (!cleanDraft) {
+        setIntentError('invalid');
+        return;
+      }
+
+      let targetQuery = intentParsedQuery || cleanDraft;
+      let targetCriteria = intentCriteria;
+      let targetChips = intentChips;
+      let targetEdited = intentCriteriaEdited;
+
+      if (cleanDraft !== intentParsedQuery || !targetCriteria) {
+        const parsed = await runIntentParse(cleanDraft);
+        if (!parsed.ok) {
+          return;
+        }
+        targetQuery = parsed.query;
+        targetCriteria = parsed.criteria;
+        targetChips = parsed.summaryChips;
+        targetEdited = false;
+      }
+
+      if (!targetCriteria || !hasActiveShoppingIntentCriteria(targetCriteria)) {
+        setIntentError('invalid');
+        return;
+      }
+
+      const saveRes = saveAssistantShoppingIntent({
+        query: targetQuery,
+        criteria: targetCriteria,
+        criteriaEdited: targetEdited,
+        summaryChips: targetChips,
+      });
+
+      if (!saveRes.ok) {
+        setIntentError(
+          saveRes.reason === 'storage_unavailable' ? 'storage' : 'invalid'
+        );
+        return;
+      }
+
+      setIntentSaved({
+        handoffHref: saveRes.handoffHref,
+        duplicate: saveRes.duplicate,
+      });
+    } finally {
+      intentSavingRef.current = false;
+      setIntentSaving(false);
+    }
+  }, [
+    intentChips,
+    intentCriteria,
+    intentCriteriaEdited,
+    intentParsedQuery,
+    intentQueryDraft,
+    latestShoppingQuery,
+    runIntentParse,
+  ]);
+
+  const closeSidebarOnMobileNav = useCallback(
+    (event: ReactMouseEvent<HTMLAnchorElement>) => {
+      if (
+        !isDesktop &&
+        !event.defaultPrevented &&
+        event.button === 0 &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.shiftKey &&
+        !event.altKey
+      ) {
+        handleClose();
+      }
+    },
+    [handleClose, isDesktop]
   );
 
   const contextLabel = getAssistantContextLabel(context);
@@ -2931,6 +3250,321 @@ export default function AssistantSidebar({
         </div>
 
         <div className={styles.footer}>
+          {latestShoppingQuery ? (
+            <div
+              className={styles.intentWatchBar}
+              data-testid="assistant-intent-watch-bar"
+            >
+              <button
+                ref={intentTriggerBtnRef}
+                type="button"
+                aria-expanded={intentPreviewOpen}
+                aria-controls="assistant-intent-preview-panel"
+                aria-label={intentCopy.triggerAria}
+                data-testid="assistant-intent-trigger-btn"
+                className={`${styles.intentTriggerBtn} ${
+                  intentPreviewOpen ? styles.intentTriggerBtnActive : ''
+                }`}
+                onClick={handleToggleIntentPreview}
+              >
+                <SpriteIcon name="bell" aria-hidden="true" />
+                <span>{intentCopy.triggerBtn}</span>
+              </button>
+
+              {intentPreviewOpen ? (
+                <section
+                  id="assistant-intent-preview-panel"
+                  aria-label={intentCopy.previewRegionAria}
+                  data-testid="assistant-intent-preview"
+                  className={styles.intentPreview}
+                >
+                  <div className={styles.intentPreviewHeader}>
+                    <span className={styles.intentPreviewTitle}>
+                      {intentCopy.previewTitle}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={t('closeAria')}
+                      data-testid="assistant-intent-close-btn"
+                      className={styles.intentPreviewCloseBtn}
+                      onClick={handleToggleIntentPreview}
+                    >
+                      <span aria-hidden="true">✕</span>
+                    </button>
+                  </div>
+
+                  <form
+                    className={styles.intentPreviewForm}
+                    onSubmit={handleIntentPreviewParseSubmit}
+                  >
+                    <input
+                      type="text"
+                      value={intentQueryDraft}
+                      onChange={(e) => {
+                        setIntentQueryDraft(e.target.value);
+                        setIntentSaved(null);
+                      }}
+                      maxLength={MAX_ASSISTANT_INTENT_QUERY_LEN}
+                      placeholder={intentCopy.queryPlaceholder}
+                      aria-label={intentCopy.queryInputAria}
+                      data-testid="assistant-intent-query-input"
+                      className={styles.intentPreviewInput}
+                    />
+                    <button
+                      type="submit"
+                      disabled={intentParsing || !intentQueryDraft.trim()}
+                      data-testid="assistant-intent-parse-btn"
+                      className={styles.intentPreviewParseBtn}
+                    >
+                      {intentCopy.parseBtn}
+                    </button>
+                  </form>
+
+                  {intentParsing ? (
+                    <div
+                      role="status"
+                      data-testid="assistant-intent-parsing"
+                      className={styles.intentStatusText}
+                    >
+                      {intentCopy.parsingStatus}
+                    </div>
+                  ) : null}
+
+                  {intentChips.length > 0 && intentCriteria ? (
+                    <div
+                      className={styles.intentPreviewChips}
+                      data-testid="assistant-intent-chips"
+                    >
+                      {intentChips.map((chip) => (
+                        <span
+                          key={chip.key}
+                          className={styles.intentPreviewChip}
+                          data-testid={`assistant-intent-chip-${chip.kind}`}
+                        >
+                          <span>{chip.label}</span>
+                          <button
+                            type="button"
+                            aria-label={`${intentCopy.removeChipAriaPrefix} ${chip.label}`}
+                            className={styles.intentPreviewChipRemove}
+                            onClick={() =>
+                              applyInlineIntentCriteriaEdit((prev) =>
+                                removeAssistantIntentChip(prev, chip)
+                              )
+                            }
+                          >
+                            <span aria-hidden="true">✕</span>
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+
+                  {intentCriteria ? (
+                    <div
+                      className={styles.intentPreviewControls}
+                      data-testid="assistant-intent-controls"
+                    >
+                      {intentCriteria.maxPriceVnd !== null ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={
+                              intentCriteria.maxPriceVnd <=
+                              ASSISTANT_INTENT_MIN_BUDGET_VND
+                            }
+                            data-testid="assistant-intent-budget-down"
+                            className={styles.intentToggleBtn}
+                            onClick={() =>
+                              applyInlineIntentCriteriaEdit((prev) =>
+                                adjustAssistantIntentBudget(
+                                  prev,
+                                  -ASSISTANT_INTENT_BUDGET_STEP_VND
+                                )
+                              )
+                            }
+                          >
+                            {intentCopy.budgetDownBtn}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="assistant-intent-budget-up"
+                            className={styles.intentToggleBtn}
+                            onClick={() =>
+                              applyInlineIntentCriteriaEdit((prev) =>
+                                adjustAssistantIntentBudget(
+                                  prev,
+                                  ASSISTANT_INTENT_BUDGET_STEP_VND
+                                )
+                              )
+                            }
+                          >
+                            {intentCopy.budgetUpBtn}
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          data-testid="assistant-intent-budget-set"
+                          className={styles.intentToggleBtn}
+                          onClick={() =>
+                            applyInlineIntentCriteriaEdit((prev) =>
+                              adjustAssistantIntentBudget(prev, 0)
+                            )
+                          }
+                        >
+                          {intentCopy.budgetSet20MBtn}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        aria-pressed={intentCriteria.trustedMerchantsOnly}
+                        data-testid="assistant-intent-trusted-toggle"
+                        className={`${styles.intentToggleBtn} ${
+                          intentCriteria.trustedMerchantsOnly
+                            ? styles.intentToggleBtnActive
+                            : ''
+                        }`}
+                        onClick={() =>
+                          applyInlineIntentCriteriaEdit((prev) => ({
+                            ...prev,
+                            trustedMerchantsOnly: !prev.trustedMerchantsOnly,
+                          }))
+                        }
+                      >
+                        {intentCopy.trustedToggleBtn}
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={intentCriteria.genuineDealsOnly}
+                        data-testid="assistant-intent-genuine-toggle"
+                        className={`${styles.intentToggleBtn} ${
+                          intentCriteria.genuineDealsOnly
+                            ? styles.intentToggleBtnActive
+                            : ''
+                        }`}
+                        onClick={() =>
+                          applyInlineIntentCriteriaEdit((prev) => ({
+                            ...prev,
+                            genuineDealsOnly: !prev.genuineDealsOnly,
+                          }))
+                        }
+                      >
+                        {intentCopy.genuineToggleBtn}
+                      </button>
+                    </div>
+                  ) : null}
+
+                  {intentError ? (
+                    <div
+                      role="alert"
+                      data-testid="assistant-intent-error"
+                      className={styles.intentErrorBanner}
+                    >
+                      {intentError === 'rate_limit'
+                        ? intentCopy.errorRateLimit
+                        : intentError === 'invalid'
+                          ? intentCopy.errorInvalid
+                          : intentError === 'storage'
+                            ? intentCopy.storageFallbackError
+                            : intentCopy.errorGeneric}
+                    </div>
+                  ) : null}
+
+                  {intentSaved ? (
+                    <div
+                      role="status"
+                      data-testid="assistant-intent-saved-banner"
+                      className={styles.intentSavedBanner}
+                    >
+                      <span>
+                        {intentSaved.duplicate
+                          ? intentCopy.savedDuplicateBanner
+                          : intentCopy.savedBanner}
+                      </span>
+                      <IntentLink
+                        href={intentSaved.handoffHref}
+                        data-slot="link"
+                        data-testid="assistant-intent-saved-link"
+                        className={styles.intentSavedLink}
+                        onClick={closeSidebarOnMobileNav}
+                      >
+                        {intentCopy.savedWatchlistLink}
+                      </IntentLink>
+                    </div>
+                  ) : null}
+
+                  {isGuestTier ? (
+                    <>
+                      <p
+                        className={styles.intentGuestHint}
+                        data-testid="assistant-intent-guest-hint"
+                      >
+                        {intentCopy.guestHint}
+                      </p>
+                      <div className={styles.intentPreviewActions}>
+                        <IntentLink
+                          href={intentHandoffHref}
+                          data-slot="link"
+                          data-testid="assistant-intent-watchlist-cta"
+                          className={styles.intentPrimaryBtn}
+                          onClick={closeSidebarOnMobileNav}
+                        >
+                          {intentCopy.guestOpenWatchlistBtn}
+                        </IntentLink>
+                        <button
+                          type="button"
+                          disabled={
+                            intentSaving ||
+                            intentParsing ||
+                            !activeIntentQuery ||
+                            (intentCriteria !== null && !hasValidIntentCriteria)
+                          }
+                          aria-busy={intentSaving ? 'true' : undefined}
+                          data-testid="assistant-intent-save-btn"
+                          className={styles.intentSecondaryBtn}
+                          onClick={() => void handleSaveIntentWatch()}
+                        >
+                          {intentSaving
+                            ? intentCopy.savingBtn
+                            : intentCopy.guestSaveLocalBtn}
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <div className={styles.intentPreviewActions}>
+                      <button
+                        type="button"
+                        disabled={
+                          intentSaving ||
+                          intentParsing ||
+                          !activeIntentQuery ||
+                          (intentCriteria !== null && !hasValidIntentCriteria)
+                        }
+                        aria-busy={intentSaving ? 'true' : undefined}
+                        data-testid="assistant-intent-save-btn"
+                        className={styles.intentPrimaryBtn}
+                        onClick={() => void handleSaveIntentWatch()}
+                      >
+                        {intentSaving
+                          ? intentCopy.savingBtn
+                          : intentCopy.saveBtn}
+                      </button>
+                      <IntentLink
+                        href={intentHandoffHref}
+                        data-slot="link"
+                        data-testid="assistant-intent-watchlist-cta"
+                        className={styles.intentSecondaryBtn}
+                        onClick={closeSidebarOnMobileNav}
+                      >
+                        {intentCopy.openWatchlistBtn}
+                      </IntentLink>
+                    </div>
+                  )}
+                </section>
+              ) : null}
+            </div>
+          ) : null}
+
           <form className={styles.composer} onSubmit={handleSubmit}>
             <textarea
               ref={inputRef}

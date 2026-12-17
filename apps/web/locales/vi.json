@@ -1395,6 +1395,7 @@
     "intentMatchingBtn": "Đang đối chiếu...",
     "intentSaveBtn": "Lưu nhu cầu này",
     "intentSavedFeedback": "Đã lưu vào danh sách nhu cầu trên trình duyệt",
+    "intentFromAssistantNotice": "Đã điền sẵn nhu cầu từ trợ lý Rate AI. Bạn có thể tinh chỉnh rồi lưu theo dõi săn deal.",
     "intentClearBtn": "Xóa bộ lọc",
     "intentExamplesLabel": "Gợi ý thử nhanh:",
     "intentExample1": "Tìm laptop dưới 25 triệu, RAM ít nhất 32GB, gian hàng uy tín, giá giảm thật",
