@@ -73,6 +73,7 @@ import { Input } from '@/components/ui/input';
 import {
   Sheet,
   SheetBody,
+  SheetFooter,
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet';
@@ -573,25 +574,130 @@ export function sanitizeSidebarLocationFacets(
   return { provinces, districts };
 }
 
+type SearchParamsLike = {
+  get?: (name: string) => string | null;
+  toString?: () => string;
+} | null;
+
 function safeGetSearchParam(
-  searchParams: ReturnType<typeof useSearchParams>,
+  searchParams: SearchParamsLike,
   key: string
 ): string | null {
   try {
-    return searchParams?.get(key) ?? null;
+    return typeof searchParams?.get === 'function'
+      ? (searchParams.get(key) ?? null)
+      : null;
   } catch {
     return null;
   }
 }
 
-function safeSearchParamsString(
-  searchParams: ReturnType<typeof useSearchParams>
-): string {
+function safeSearchParamsString(searchParams: SearchParamsLike): string {
   try {
-    return searchParams?.toString() || '';
+    return typeof searchParams?.toString === 'function'
+      ? searchParams.toString() || ''
+      : '';
   } catch {
     return '';
   }
+}
+
+const SIDEBAR_FEATURE_FLAG_KEYS = [
+  'has5g',
+  'highRefresh',
+  'bigBattery',
+  'fastCharge',
+  'hasNfc',
+  'compactScreen',
+] as const;
+
+/**
+ * Counts the live number of active filter selections represented in catalog
+ * URL search params, aligned with `activeChips` on category pages and capped
+ * at 99 for compact badge rendering (DOS/Rate#4233).
+ */
+export function countSidebarActiveFilters(
+  searchParams: SearchParamsLike
+): number {
+  if (!searchParams) return 0;
+  let total = 0;
+
+  if (sanitizeSidebarKeyword(safeGetSearchParam(searchParams, 'q'))) {
+    total += 1;
+  }
+  total += resolveSidebarActiveBrands(
+    safeGetSearchParam(searchParams, 'brands'),
+    safeGetSearchParam(searchParams, 'brand')
+  ).length;
+
+  if (sanitizeSidebarRating(safeGetSearchParam(searchParams, 'rating')) > 0) {
+    total += 1;
+  }
+
+  const minPrice =
+    parseSafeDecimalNumber(safeGetSearchParam(searchParams, 'minPrice')) ?? 0;
+  const maxPrice =
+    parseSafeDecimalNumber(safeGetSearchParam(searchParams, 'maxPrice')) ?? 0;
+  if (minPrice > 0 || maxPrice > 0) {
+    total += 1;
+  }
+
+  total += sanitizeSidebarPositiveInts(
+    safeGetSearchParam(searchParams, 'ram'),
+    1024
+  ).length;
+  total += sanitizeSidebarPositiveInts(
+    safeGetSearchParam(searchParams, 'storage'),
+    16_384
+  ).length;
+
+  for (const key of SIDEBAR_FEATURE_FLAG_KEYS) {
+    if (safeGetSearchParam(searchParams, key) === '1') {
+      total += 1;
+    }
+  }
+
+  const province = sanitizeSidebarAdminCode(
+    safeGetSearchParam(searchParams, 'province')
+  );
+  if (province) {
+    total += 1;
+    if (
+      sanitizeSidebarAdminCode(safeGetSearchParam(searchParams, 'district'))
+    ) {
+      total += 1;
+    }
+  }
+
+  if (sanitizeSidebarAdminCode(safeGetSearchParam(searchParams, 'sector'))) {
+    total += 1;
+  }
+
+  const rawType = safeGetSearchParam(searchParams, 'type');
+  if (
+    sanitizeBankType(rawType) ||
+    sanitizeHostingProviderType(rawType) ||
+    sanitizeTelecomProviderType(rawType)
+  ) {
+    total += 1;
+  }
+
+  try {
+    const rawQs = safeSearchParamsString(searchParams);
+    if (rawQs.includes('rel_')) {
+      const parsed = new URLSearchParams(rawQs);
+      const seenRelKeys = new Set<string>();
+      for (const [key] of parsed.entries()) {
+        if (!key.startsWith('rel_') || seenRelKeys.has(key)) continue;
+        seenRelKeys.add(key);
+        total += sanitizeSidebarRelationValues(parsed.get(key)).length;
+      }
+    }
+  } catch {
+    // Ignore malformed query strings.
+  }
+
+  return Math.min(99, Math.max(0, total));
 }
 
 function FilterChip({
@@ -755,13 +861,19 @@ export default function ListSidebarOne({
     setPriceRange([urlMinMillion, urlMaxMillion]);
   }, [urlMinMillion, urlMaxMillion]);
 
-  // Mobile filter drawer backed by native <dialog> Sheet (DOS/Rate#3580).
+  // Mobile filter drawer backed by native <dialog> Sheet (DOS/Rate#3580, #4233).
   // From 992px the sidebar renders inline without opening a modal dialog.
   const shouldOpenDrawerInitially = initialDrawerOpen === true;
-  const safeActiveFilterCount = Math.min(
-    99,
-    sanitizeNonNegativeInt(initialActiveFilterCount)
-  );
+  const [hasClientFilterMutation, setHasClientFilterMutation] = useState(false);
+  const urlQueryString = safeSearchParamsString(searchParams);
+  const liveActiveFilterCount = countSidebarActiveFilters(searchParams);
+  const safeActiveFilterCount = hasClientFilterMutation
+    ? liveActiveFilterCount
+    : urlQueryString.length > 0
+      ? liveActiveFilterCount
+      : Math.min(99, sanitizeNonNegativeInt(initialActiveFilterCount));
+  const hasAnyActiveFilter =
+    safeActiveFilterCount > 0 || urlQueryString.length > 0;
   const [drawerOpen, setDrawerOpen] = useState(() => {
     if (!shouldOpenDrawerInitially || typeof window === 'undefined') {
       return false;
@@ -773,6 +885,7 @@ export default function ListSidebarOne({
     }
   });
   const drawerTriggerRef = useRef<HTMLAnchorElement>(null);
+  const drawerApplyBtnRef = useRef<HTMLButtonElement | null>(null);
   const openDrawer = () => {
     try {
       if (window.matchMedia('(min-width: 992px)')?.matches) return;
@@ -895,6 +1008,7 @@ export default function ListSidebarOne({
   }, [drawerOpen]);
 
   const updateUrlParams = (updater: (params: URLSearchParams) => void) => {
+    setHasClientFilterMutation(true);
     try {
       const nextParams = new URLSearchParams(
         safeSearchParamsString(searchParams)
@@ -1086,9 +1200,13 @@ export default function ListSidebarOne({
         params.delete('maxPrice');
       }
     });
+    if (drawerOpen) {
+      closeDrawer();
+    }
   };
 
   const handleResetAll = () => {
+    setHasClientFilterMutation(true);
     setKeyword('');
     setPriceRange([sliderMin, sliderMax]);
     startTransition(() => {
@@ -1098,10 +1216,21 @@ export default function ListSidebarOne({
         // Ignore router navigation failures.
       }
     });
+    if (drawerOpen) {
+      try {
+        drawerApplyBtnRef.current?.focus();
+      } catch {
+        // Ignore focus errors if button is detached.
+      }
+    }
   };
 
   const filterFormContent = (
-    <form className={styles.form} onSubmit={handleApplyForm}>
+    <form
+      id="filterSliderForm"
+      className={styles.form}
+      onSubmit={handleApplyForm}
+    >
       {/* 1. Keyword Search Box */}
       <div>
         {/* Wraps in the 280px sidebar: the badge drops under the
@@ -1689,29 +1818,33 @@ export default function ListSidebarOne({
         </div>
       )}
 
-      {/* 9. Submit / Reset Actions */}
-      <div className="grid gap-[8px]">
-        <Button
-          type="submit"
-          variant="primary"
-          size="default"
-          className="w-full"
-          disabled={isPending}
-        >
-          {isPending ? t('sidebar.filteringBtn') : t('sidebar.applyFiltersBtn')}
-        </Button>
-        {safeSearchParamsString(searchParams).length > 0 && (
+      {/* 9. Submit / Reset Actions (inline on desktop; pinned inside SheetFooter on mobile drawer) */}
+      {!drawerOpen && (
+        <div className="grid gap-[8px]">
           <Button
-            type="button"
-            variant="outline"
+            type="submit"
+            variant="primary"
             size="default"
-            onClick={handleResetAll}
             className="w-full"
+            disabled={isPending}
           >
-            {t('sidebar.clearAllFiltersBtn')}
+            {isPending
+              ? t('sidebar.filteringBtn')
+              : t('sidebar.applyFiltersBtn')}
           </Button>
-        )}
-      </div>
+          {hasAnyActiveFilter && (
+            <Button
+              type="button"
+              variant="outline"
+              size="default"
+              onClick={handleResetAll}
+              className="w-full"
+            >
+              {t('sidebar.clearAllFiltersBtn')}
+            </Button>
+          )}
+        </div>
+      )}
     </form>
   );
 
@@ -1728,12 +1861,24 @@ export default function ListSidebarOne({
             aria-labelledby="filterSliderTitle"
           >
             <SheetHeader className="flex-row items-center justify-between gap-[8px] px-[16px] py-[12px]">
-              <SheetTitle
-                id="filterSliderTitle"
-                className="mb-[0px]! text-[18px]! leading-[1.3]! font-bold! text-fg-primary!"
-              >
-                {t('sidebar.filterTitle')}
-              </SheetTitle>
+              <div className="flex min-w-0 items-center gap-[8px]">
+                <SheetTitle
+                  id="filterSliderTitle"
+                  className="mb-[0px]! truncate text-[18px]! leading-[1.3]! font-bold! text-fg-primary!"
+                >
+                  {t('sidebar.filterTitle')}
+                </SheetTitle>
+                {safeActiveFilterCount > 0 && (
+                  <span
+                    data-testid="filter-sheet-active-count"
+                    className="rate-tabular inline-flex shrink-0 items-center justify-center rounded-[999px] bg-brand px-[8px] py-[2px] text-[12px] leading-[1.3] font-bold text-brand-fg"
+                  >
+                    {t('sidebar.activeFiltersBadge', {
+                      count: safeActiveFilterCount,
+                    })}
+                  </span>
+                )}
+              </div>
               <Button
                 type="button"
                 variant="ghost"
@@ -1750,7 +1895,39 @@ export default function ListSidebarOne({
                 />
               </Button>
             </SheetHeader>
-            <SheetBody id="filterSliderLabel">{filterFormContent}</SheetBody>
+            <SheetBody id="filterSliderLabel" className="px-[16px] py-[16px]">
+              {filterFormContent}
+            </SheetBody>
+            <SheetFooter
+              data-testid="filter-drawer-footer"
+              className="flex-nowrap gap-[8px] px-[16px] pt-[12px] pb-[calc(12px+env(safe-area-inset-bottom,0px))]"
+            >
+              <Button
+                type="button"
+                variant="outline"
+                size="default"
+                data-testid="filter-drawer-reset"
+                onClick={handleResetAll}
+                disabled={!hasAnyActiveFilter || isPending}
+                className="min-h-[44px] flex-1"
+              >
+                {t('sidebar.clearAllFiltersBtn')}
+              </Button>
+              <Button
+                ref={drawerApplyBtnRef}
+                type="submit"
+                form="filterSliderForm"
+                variant="primary"
+                size="default"
+                data-testid="filter-drawer-apply"
+                className="min-h-[44px] flex-[2]"
+                disabled={isPending}
+              >
+                {isPending
+                  ? t('sidebar.filteringBtn')
+                  : t('sidebar.applyFiltersBtn')}
+              </Button>
+            </SheetFooter>
           </Sheet>
         ) : (
           <div id="filterSlider" data-open="false" className={styles.drawer}>

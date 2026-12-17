@@ -361,23 +361,75 @@
     left: 0;
     right: 0;
     z-index: 40;
-    border-bottom: 1px solid var(--rate-border-strong);
+    border-bottom: 1px solid var(--rate-border-subtle);
     background: var(--rate-bg-surface);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
     animation: compareStickyReveal 160ms ease-out;
+    transition:
+      box-shadow 180ms ease,
+      border-color 180ms ease;
+  }
+
+  .floatingStickyDock[data-elevated='true'] {
+    border-bottom-color: var(--rate-border-strong);
+    box-shadow:
+      0 10px 28px rgba(0, 0, 0, 0.16),
+      0 2px 6px rgba(0, 0, 0, 0.08);
+  }
+
+  .floatingStickyProgressTrack {
+    position: absolute;
+    inset: auto 0 0;
+    height: 2px;
+    overflow: hidden;
+    pointer-events: none;
+    background: var(--rate-border-subtle);
+  }
+
+  .floatingStickyProgressFill {
+    display: block;
+    width: 100%;
+    height: 100%;
+    background: var(--rate-brand);
+    transform-origin: left center;
+    transform: scaleX(0);
+    transition: transform 120ms linear;
+    will-change: transform;
   }
 
   .floatingStickyInner {
     width: 100%;
     max-width: 1320px;
     margin: 0 auto;
-    padding: 8px 12px;
+    padding: 6px 12px 8px;
   }
 
-  @media (min-width: 640px) {
-    .floatingStickyInner {
-      padding: 10px 16px;
-    }
+  .floatingMobileMeta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 4px;
+    min-height: 18px;
+  }
+
+  .floatingMobileCat {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--rate-fg-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .floatingMobileCount {
+    flex-shrink: 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--rate-fg-primary);
+    font-variant-numeric: tabular-nums;
   }
 
   .floatingStickyScroll {
@@ -385,6 +437,8 @@
     overflow-x: auto;
     scrollbar-width: thin;
     -webkit-overflow-scrolling: touch;
+    scroll-snap-type: x proximity;
+    scroll-padding-inline: 12px;
   }
 
   .floatingStickyGrid {
@@ -415,15 +469,36 @@
   .floatingStickyCol {
     position: relative;
     display: flex;
-    flex: 0 0 264px;
+    flex: 0 0 228px;
     align-items: center;
     gap: 8px;
-    min-width: 264px;
-    min-height: 68px;
+    min-width: 228px;
+    min-height: 60px;
     padding: 6px 40px 6px 8px;
     border: 1px solid var(--rate-border-subtle);
     border-radius: 10px;
     background: var(--rate-bg-elevated);
+    scroll-snap-align: start;
+    transition:
+      border-color 150ms ease,
+      background-color 150ms ease;
+  }
+
+  .floatingStickyCol:hover,
+  .floatingStickyCol:focus-within {
+    border-color: var(--rate-border-strong);
+  }
+
+  @media (min-width: 640px) {
+    .floatingStickyInner {
+      padding: 10px 16px;
+    }
+
+    .floatingStickyCol {
+      flex: 0 0 264px;
+      min-width: 264px;
+      min-height: 68px;
+    }
   }
 
   @media (min-width: 992px) {
@@ -431,15 +506,20 @@
       padding: 10px 40px;
     }
 
+    .floatingMobileMeta {
+      display: none;
+    }
+
     .floatingStickyScroll {
       overflow-x: auto;
+      scroll-snap-type: none;
     }
 
     .floatingStickyGrid {
       display: grid;
       grid-template-columns: 185px repeat(3, minmax(220px, 1fr));
       align-items: center;
-      gap: 10px;
+      gap: 8px;
       width: 100%;
     }
 
@@ -477,21 +557,34 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 40px;
-    height: 40px;
+    width: 34px;
+    height: 34px;
     flex-shrink: 0;
     border-radius: 8px;
     border: 1px solid var(--rate-border-subtle);
     background: var(--rate-bg-surface);
-    padding: 4px;
+    padding: 3px;
   }
 
   .floatingThumbImg {
     width: auto;
     height: auto;
-    max-width: 32px;
-    max-height: 32px;
+    max-width: 28px;
+    max-height: 28px;
     object-fit: contain;
+  }
+
+  @media (min-width: 640px) {
+    .floatingThumb {
+      width: 40px;
+      height: 40px;
+      padding: 4px;
+    }
+
+    .floatingThumbImg {
+      max-width: 32px;
+      max-height: 32px;
+    }
   }
 
   .floatingColBody {
@@ -679,8 +772,12 @@
   @media (prefers-reduced-motion: reduce) {
     .floatingStickyDock {
       animation: none;
+      transition: none;
     }
 
+    .floatingStickyCol,
+    .floatingStickyProgressFill,
+    .floatingRemoveIcon,
     .specCollapseChevron {
       transition: none;
     }

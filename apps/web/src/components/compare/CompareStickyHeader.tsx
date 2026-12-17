@@ -29,6 +29,9 @@ export interface CompareStickyHeaderItem {
 
 export interface CompareStickyHeaderProps {
   readonly visible: boolean;
+  readonly elevated?: boolean;
+  readonly progressPercent?: number;
+  readonly progressBarRef?: React.RefObject<HTMLSpanElement | null>;
   readonly topOffsetPx: number;
   readonly categoryLabel: string;
   readonly comparingCountLabel: string;
@@ -44,13 +47,16 @@ export interface CompareStickyHeaderProps {
 }
 
 /**
- * Compact (~104px) floating sticky comparison header (DOS/Rate#3723).
+ * Compact (~104px) floating sticky comparison header (DOS/Rate#3723, #4233).
  * Renders only while the visitor has scrolled past the matrix header and is
  * still viewing the comparison table, preventing layout shift and duplicate
  * controls in the initial accessibility tree.
  */
 export default function CompareStickyHeader({
   visible,
+  elevated = false,
+  progressPercent = 0,
+  progressBarRef,
   topOffsetPx,
   categoryLabel,
   comparingCountLabel,
@@ -73,15 +79,31 @@ export default function CompareStickyHeader({
       ? Math.round(topOffsetPx)
       : 73;
 
+  const clampedProgress =
+    typeof progressPercent === 'number' && Number.isFinite(progressPercent)
+      ? Math.min(100, Math.max(0, Math.round(progressPercent)))
+      : 0;
+  const progressScale = Number((clampedProgress / 100).toFixed(4));
+
   return (
     <div
       role="region"
       aria-label={ariaLabel}
       data-testid="compare-sticky-header"
+      data-elevated={elevated ? 'true' : 'false'}
       className={styles.floatingStickyDock}
       style={{ top: `${safeTop}px` }}
     >
       <div className={styles.floatingStickyInner}>
+        <div
+          data-testid="compare-sticky-mobile-meta"
+          className={styles.floatingMobileMeta}
+        >
+          <span className={styles.floatingMobileCat}>{categoryLabel}</span>
+          <span className={styles.floatingMobileCount}>
+            {comparingCountLabel}
+          </span>
+        </div>
         <div
           ref={scrollRef}
           onScroll={onScroll}
@@ -177,6 +199,17 @@ export default function CompareStickyHeader({
             ))}
           </div>
         </div>
+      </div>
+      <div
+        aria-hidden="true"
+        data-testid="compare-sticky-progress"
+        className={styles.floatingStickyProgressTrack}
+      >
+        <span
+          ref={progressBarRef}
+          className={styles.floatingStickyProgressFill}
+          style={{ transform: `scaleX(${progressScale})` }}
+        />
       </div>
     </div>
   );

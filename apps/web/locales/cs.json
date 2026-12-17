@@ -1584,7 +1584,13 @@
     "campaignEmptyTraps": "Ve zvolených filtrech nebyly zjištěny žádné uměle navýšené přeškrtnuté ceny.",
     "campaignResetBtn": "Zobrazit všechny produkty",
     "campaignCardTrapNote": "Varování na {platform}: přeškrtnutá cena {claimed} (+{pct} % nad mediánem) - nakupte v nejlevnějším ověřeném obchodě",
-    "campaignCardGenuineNote": "Pod mediánem na {platform}: úspora {savings} (-{pct} % oproti mediánu obchodů)"
+    "campaignCardGenuineNote": "Pod mediánem na {platform}: úspora {savings} (-{pct} % oproti mediánu obchodů)",
+    "filterSheetOpenBtn": "Filtry",
+    "filterSheetTitle": "Filtrovat nabídky",
+    "filterSheetCloseAria": "Zavřít filtry nabídek",
+    "filterSheetActiveBadge": "{count, plural, one {# aktivní} few {# aktivní} other {# aktivních}}",
+    "filterSheetResetBtn": "Obnovit",
+    "filterSheetApplyBtn": "Zobrazit {count, plural, one {# nabídku} few {# nabídky} other {# nabídek}}"
   },
   "inspect": {
     "metaTitle": "Kontrola odkazu na produkt a falešných slev | Rate.vn",
@@ -3624,6 +3630,7 @@
       "minPriceAria": "Minimální cena",
       "maxPriceAria": "Maximální cena",
       "closeAria": "Zavřít filtry",
+      "activeFiltersBadge": "{count, plural, one {# aktivní} few {# aktivní} other {# aktivních}}",
       "priceMillionUnit": "mil. ₫",
       "priceMillionSpoken": "milionů VND",
       "organizationHeader": "Organizace",

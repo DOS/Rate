@@ -361,6 +361,7 @@ export interface PendingDealsInteraction {
   campaignChipTestId: string | null;
   radarStoreChipTestId: string | null;
   openExportMenu: 'deals' | 'radar' | null;
+  openFilterSheet: boolean;
   cardActions: PendingDealCardAction[];
   emptyReset: boolean;
   showMore: boolean;
@@ -375,6 +376,7 @@ export interface PendingDealsInteraction {
     | 'radar-store'
     | 'deals-export'
     | 'radar-export'
+    | 'filter-sheet'
     | 'show-more'
     | 'card-action'
     | 'empty-reset'
@@ -395,6 +397,7 @@ export function createEmptyPendingDealsInteraction(): PendingDealsInteraction {
     campaignChipTestId: null,
     radarStoreChipTestId: null,
     openExportMenu: null,
+    openFilterSheet: false,
     cardActions: [],
     emptyReset: false,
     showMore: false,
@@ -619,6 +622,12 @@ export function observeDealsFacadeInteraction(
         pending.focusKind = 'radar-store';
         pending.focusKey = tid;
       }
+      return;
+    }
+
+    if (el.closest('[data-testid="deals-filter-sheet-trigger"]')) {
+      pending.focusKind = 'filter-sheet';
+      pending.focusKey = null;
       return;
     }
 
@@ -894,6 +903,15 @@ export function observeDealsFacadeInteraction(
         ) {
           pending.cardActions.push({ rank, action });
         }
+        shouldTriggerMount = true;
+        return;
+      }
+
+      // 7b. Filter sheet trigger button
+      if (el.closest('[data-testid="deals-filter-sheet-trigger"]')) {
+        pending.openFilterSheet = true;
+        pending.focusKind = 'filter-sheet';
+        pending.focusKey = null;
         shouldTriggerMount = true;
         return;
       }
@@ -1215,6 +1233,14 @@ export function replayPendingDealsInteraction(
     });
   }
 
+  if (snapshot.openFilterSheet) {
+    actions.push(() => {
+      clickElement(
+        container.querySelector('[data-testid="deals-filter-sheet-trigger"]')
+      );
+    });
+  }
+
   if (snapshot.openExportMenu === 'deals') {
     actions.push(() => {
       clickElement(
@@ -1270,11 +1296,12 @@ export function replayPendingDealsInteraction(
     scheduleNext(0);
   }
 
-  // Never override focus when showMore or emptyReset was replayed, because
-  // DealFinderWorkspace shifts focus to the first newly revealed card link.
+  // Never override focus when showMore, emptyReset, or openFilterSheet was replayed,
+  // because DealFinderWorkspace manages focus into the new card or native modal Sheet.
   if (
     !snapshot.showMore &&
     !snapshot.emptyReset &&
+    !snapshot.openFilterSheet &&
     snapshot.focusKind &&
     typeof document !== 'undefined'
   ) {
@@ -1330,6 +1357,10 @@ export function replayPendingDealsInteraction(
       ) {
         targetEl = container.querySelector<HTMLElement>(
           `[data-testid="${snapshot.focusKey}"]`
+        );
+      } else if (snapshot.focusKind === 'filter-sheet') {
+        targetEl = container.querySelector<HTMLElement>(
+          '[data-testid="deals-filter-sheet-trigger"]'
         );
       } else if (snapshot.focusKind === 'deals-export') {
         targetEl = container.querySelector<HTMLElement>(

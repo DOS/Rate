@@ -6,6 +6,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -32,6 +33,14 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
+import {
+  Sheet,
+  SheetBody,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+  type SheetSide,
+} from '@/components/ui/sheet';
 import {
   DEALS_BUDGET_STEP_VND,
   DEALS_MAX_BUDGET_VND,
@@ -80,6 +89,7 @@ import StarRating from '@/components/elementary/StarRating';
 import ThumbImage from '@/components/elementary/ThumbImage';
 import {
   availableDealPersonas,
+  countDealsActiveFilters,
   countSeasonalSaleCampaignDeals,
   filterValidRadarDeals,
   filterValidRadarSpreads,
@@ -119,6 +129,7 @@ import styles from './DealFinderWorkspace.module.css';
 
 export {
   availableDealPersonas,
+  countDealsActiveFilters,
   filterValidRadarDeals,
   filterValidRadarSpreads,
   formatDealPersonaScore,
@@ -255,6 +266,27 @@ function FiltersFromUrl({
   }, [searchStr, onSearchChange]);
 
   return null;
+}
+
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+const DEALS_SHEET_DESKTOP_QUERY = '(min-width: 768px)';
+
+function resolveDealsSheetSide(): SheetSide {
+  if (
+    typeof window === 'undefined' ||
+    typeof window.matchMedia !== 'function'
+  ) {
+    return 'bottom';
+  }
+  try {
+    return window.matchMedia(DEALS_SHEET_DESKTOP_QUERY)?.matches
+      ? 'right'
+      : 'bottom';
+  } catch {
+    return 'bottom';
+  }
 }
 
 export default function DealFinderWorkspace({
@@ -937,6 +969,248 @@ export default function DealFinderWorkspace({
         )
       : -1;
 
+  // Deals Filter Sheet (DOS/Rate#4233): native <dialog> bottom sheet on mobile,
+  // right drawer on tablet/desktop, with sticky header, active filter count
+  // badge, live draft match preview, and thumb-zone Apply/Reset footer.
+  const activeFilterCount = countDealsActiveFilters({
+    categoryFilter,
+    persona,
+    availablePersonas,
+    campaignFilter,
+    maxBudgetVnd,
+    sortBy,
+  });
+  const filterSheetTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const filterSheetApplyBtnRef = useRef<HTMLButtonElement | null>(null);
+  const filterSheetFocusRafRef = useRef<number | null>(null);
+  const [filterSheetOpen, setFilterSheetOpen] = useState(false);
+  const [filterSheetSide, setFilterSheetSide] = useState<SheetSide>('bottom');
+  const [draftCategory, setDraftCategory] = useState<
+    CanonicalCategorySlug | 'all'
+  >(categoryFilter);
+  const [draftPersona, setDraftPersona] = useState<PersonaKey>(chosenPersona);
+  const [draftCampaign, setDraftCampaign] =
+    useState<SeasonalSaleFilterMode>(campaignFilter);
+  const [draftMaxBudget, setDraftMaxBudget] = useState<number>(maxBudgetVnd);
+  const [draftSort, setDraftSort] = useState<DealsSortOption>(sortBy);
+
+  useEffect(() => {
+    return () => {
+      if (filterSheetFocusRafRef.current !== null) {
+        try {
+          window.cancelAnimationFrame(filterSheetFocusRafRef.current);
+        } catch {
+          // Ignore cancelAnimationFrame errors on unmount.
+        }
+        filterSheetFocusRafRef.current = null;
+      }
+    };
+  }, []);
+
+  const openFilterSheet = useCallback(() => {
+    setDraftCategory(categoryFilter);
+    setDraftPersona(chosenPersona);
+    setDraftCampaign(campaignFilter);
+    setDraftMaxBudget(maxBudgetVnd);
+    setDraftSort(sortBy);
+    setFilterSheetSide(resolveDealsSheetSide());
+    setFilterSheetOpen(true);
+  }, [categoryFilter, chosenPersona, campaignFilter, maxBudgetVnd, sortBy]);
+
+  const closeFilterSheet = useCallback(() => {
+    setFilterSheetOpen(false);
+    try {
+      if (filterSheetFocusRafRef.current !== null) {
+        window.cancelAnimationFrame(filterSheetFocusRafRef.current);
+      }
+      filterSheetFocusRafRef.current = window.requestAnimationFrame(() => {
+        filterSheetFocusRafRef.current = null;
+        try {
+          filterSheetTriggerRef.current?.focus();
+        } catch {
+          // Ignore focus errors if trigger is detached.
+        }
+      });
+    } catch {
+      // Ignore if requestAnimationFrame is unavailable.
+    }
+  }, []);
+
+  const handleFilterSheetOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      if (nextOpen) {
+        openFilterSheet();
+      } else {
+        closeFilterSheet();
+      }
+    },
+    [openFilterSheet, closeFilterSheet]
+  );
+
+  useIsomorphicLayoutEffect(() => {
+    if (!filterSheetOpen || typeof document === 'undefined') return;
+    let attachedDialog: HTMLDialogElement | null = null;
+    const handleEarlyClose = () => {
+      closeFilterSheet();
+    };
+    try {
+      const dialog = document.getElementById('dealsFilterSheet');
+      if (
+        dialog &&
+        dialog.isConnected &&
+        typeof HTMLDialogElement !== 'undefined' &&
+        dialog instanceof HTMLDialogElement
+      ) {
+        attachedDialog = dialog;
+        dialog.addEventListener('close', handleEarlyClose);
+        if (!dialog.open && typeof dialog.showModal === 'function') {
+          if (
+            filterSheetTriggerRef.current &&
+            (!document.activeElement ||
+              document.activeElement === document.body)
+          ) {
+            try {
+              filterSheetTriggerRef.current.focus({ preventScroll: true });
+            } catch {
+              // Ignore focus errors if trigger is not focusable.
+            }
+          }
+          dialog.showModal();
+        }
+      }
+    } catch {
+      // Fall through to Sheet's useNativeModalDialog effect if showModal fails.
+    }
+    return () => {
+      try {
+        attachedDialog?.removeEventListener('close', handleEarlyClose);
+      } catch {
+        // Ignore listener cleanup errors if dialog is detached.
+      }
+    };
+  }, [filterSheetOpen, closeFilterSheet]);
+
+  useEffect(() => {
+    if (!filterSheetOpen || typeof window === 'undefined') return;
+    let mql: MediaQueryList | null = null;
+    try {
+      mql = window.matchMedia(DEALS_SHEET_DESKTOP_QUERY);
+    } catch {
+      mql = null;
+    }
+    if (!mql) return;
+    const syncSide = () => {
+      setFilterSheetSide(mql?.matches ? 'right' : 'bottom');
+    };
+    syncSide();
+    try {
+      mql.addEventListener('change', syncSide);
+    } catch {
+      // Ignore listener registration errors.
+    }
+    return () => {
+      try {
+        mql?.removeEventListener('change', syncSide);
+      } catch {
+        // Ignore listener cleanup errors.
+      }
+    };
+  }, [filterSheetOpen]);
+
+  const draftAvailablePersonas = useMemo(
+    () =>
+      filterSheetOpen
+        ? availableDealPersonas(products, draftCategory)
+        : availablePersonas,
+    [filterSheetOpen, products, draftCategory, availablePersonas]
+  );
+  const effectiveDraftPersona: PersonaKey = draftAvailablePersonas.includes(
+    draftPersona
+  )
+    ? draftPersona
+    : 'default';
+  const draftActiveFilterCount = filterSheetOpen
+    ? countDealsActiveFilters({
+        categoryFilter: draftCategory,
+        persona: effectiveDraftPersona,
+        availablePersonas: draftAvailablePersonas,
+        campaignFilter: draftCampaign,
+        maxBudgetVnd: draftMaxBudget,
+        sortBy: draftSort,
+      })
+    : activeFilterCount;
+
+  const draftBaseRankedDeals = useMemo(() => {
+    if (!filterSheetOpen) return baseRankedDeals;
+    return rankProductsForDealFinder(products, {
+      categoryFilter: draftCategory,
+      persona: effectiveDraftPersona,
+      maxBudgetVnd: draftMaxBudget,
+      searchQuery,
+    });
+  }, [
+    filterSheetOpen,
+    baseRankedDeals,
+    products,
+    draftCategory,
+    effectiveDraftPersona,
+    draftMaxBudget,
+    searchQuery,
+  ]);
+
+  const draftSeasonalCampaignCounts = useMemo(() => {
+    if (!filterSheetOpen) return seasonalCampaignCounts;
+    return countSeasonalSaleCampaignDeals(draftBaseRankedDeals, (slug) =>
+      getRadarSignal(radarIndex, slug)
+    );
+  }, [
+    filterSheetOpen,
+    seasonalCampaignCounts,
+    draftBaseRankedDeals,
+    radarIndex,
+  ]);
+
+  const draftMatchCount = useMemo(() => {
+    if (!filterSheetOpen) return rankedDeals.length;
+    if (draftCampaign === 'all') return draftBaseRankedDeals.length;
+    return draftBaseRankedDeals.filter((d) =>
+      matchesSeasonalSaleFilter(
+        getRadarSignal(radarIndex, d.slug),
+        draftCampaign
+      )
+    ).length;
+  }, [
+    filterSheetOpen,
+    rankedDeals.length,
+    draftBaseRankedDeals,
+    draftCampaign,
+    radarIndex,
+  ]);
+
+  const handleResetFilterSheet = () => {
+    setDraftCategory(DEFAULT_DEALS_URL_STATE.cat);
+    setDraftPersona(DEFAULT_DEALS_URL_STATE.persona);
+    setDraftCampaign(DEFAULT_DEALS_URL_STATE.saleMode);
+    setDraftMaxBudget(DEFAULT_DEALS_MAX_BUDGET_VND);
+    setDraftSort(DEFAULT_DEALS_URL_STATE.sort);
+    try {
+      filterSheetApplyBtnRef.current?.focus();
+    } catch {
+      // Ignore focus errors if button is detached.
+    }
+  };
+
+  const handleApplyFilterSheet = () => {
+    pendingUrlApplyKeyRef.current = null;
+    setCategoryFilter(draftCategory);
+    setPersona(effectiveDraftPersona);
+    setCampaignFilter(draftCampaign);
+    setMaxBudgetVnd(draftMaxBudget);
+    setSortBy(draftSort);
+    setPage(1);
+    closeFilterSheet();
+  };
+
   return (
     <div>
       <Suspense fallback={null}>
@@ -977,6 +1251,40 @@ export default function DealFinderWorkspace({
                 count: rankedDeals.length,
               })}
             </strong>
+            <Button
+              ref={filterSheetTriggerRef}
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="deals-filter-sheet-trigger"
+              aria-haspopup="dialog"
+              aria-expanded={filterSheetOpen}
+              aria-controls="dealsFilterSheet"
+              className="min-h-[44px] whitespace-nowrap sm:min-h-9"
+              onClick={openFilterSheet}
+            >
+              <svg
+                stroke="currentColor"
+                fill="currentColor"
+                strokeWidth="0"
+                viewBox="0 0 16 16"
+                width="1em"
+                height="1em"
+                className="shrink-0"
+                aria-hidden="true"
+              >
+                <path d="M1.5 1.5A.5.5 0 0 1 2 1h12a.5.5 0 0 1 .5.5v2a.5.5 0 0 1-.128.334L10 8.692V13.5a.5.5 0 0 1-.342.474l-3 1A.5.5 0 0 1 6 14.5V8.692L1.628 3.834A.5.5 0 0 1 1.5 3.5zm1 .5v1.308l4.372 4.858A.5.5 0 0 1 7 8.5v5.306l2-.666V8.5a.5.5 0 0 1 .128-.334L13.5 3.308V2z" />
+              </svg>
+              <span>{t('filterSheetOpenBtn')}</span>
+              {activeFilterCount > 0 && (
+                <span
+                  data-testid="deals-filter-active-count"
+                  className="rate-tabular inline-flex min-w-[20px] items-center justify-center rounded-[999px] bg-brand px-[6px] py-[1px] text-[12px] leading-[1.3] font-bold text-brand-fg"
+                >
+                  {activeFilterCount}
+                </span>
+              )}
+            </Button>
             <DropdownMenu data-testid="deals-export-menu">
               <DropdownMenuTrigger
                 onPointerEnter={preloadDealsExport}
@@ -1937,6 +2245,240 @@ export default function DealFinderWorkspace({
             </div>
           )}
         </>
+      )}
+
+      {filterSheetOpen && (
+        <Sheet
+          open={filterSheetOpen}
+          onOpenChange={handleFilterSheetOpenChange}
+          side={filterSheetSide}
+          id="dealsFilterSheet"
+          data-open="true"
+          data-testid="deals-filter-sheet"
+          aria-labelledby="dealsFilterSheetTitle"
+        >
+          <SheetHeader className="flex-row items-center justify-between gap-[8px] px-[16px] py-[12px]">
+            <div className="flex min-w-0 items-center gap-[8px]">
+              <SheetTitle
+                id="dealsFilterSheetTitle"
+                className="mb-[0px]! truncate text-[18px]! leading-[1.3]! font-bold! text-fg-primary!"
+              >
+                {t('filterSheetTitle')}
+              </SheetTitle>
+              {draftActiveFilterCount > 0 && (
+                <span
+                  data-testid="deals-filter-sheet-active-count"
+                  className="rate-tabular inline-flex shrink-0 items-center justify-center rounded-[999px] bg-brand px-[8px] py-[2px] text-[12px] leading-[1.3] font-bold text-brand-fg"
+                >
+                  {t('filterSheetActiveBadge', {
+                    count: draftActiveFilterCount,
+                  })}
+                </span>
+              )}
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              data-testid="deals-filter-sheet-close"
+              className="h-[44px] w-[44px] shrink-0"
+              aria-label={t('filterSheetCloseAria')}
+              onClick={closeFilterSheet}
+            >
+              <svg
+                stroke="currentColor"
+                fill="currentColor"
+                strokeWidth="0"
+                viewBox="0 0 16 16"
+                width="16"
+                height="16"
+                aria-hidden="true"
+              >
+                <path d="M2.146 2.854a.5.5 0 1 1 .708-.708L8 7.293l5.146-5.147a.5.5 0 0 1 .708.708L8.707 8l5.147 5.146a.5.5 0 0 1-.708.708L8 8.707l-5.146 5.147a.5.5 0 0 1-.708-.708L7.293 8z" />
+              </svg>
+            </Button>
+          </SheetHeader>
+
+          <SheetBody className="flex flex-col gap-[20px] px-[16px] py-[16px]">
+            <div>
+              <label
+                htmlFor="deals-sheet-sort-select"
+                className="mb-[8px] block text-[13px] font-semibold text-fg-secondary"
+              >
+                {t('sortLabel')}
+              </label>
+              <select
+                id="deals-sheet-sort-select"
+                data-testid="deals-sheet-sort"
+                value={draftSort}
+                onChange={(e) =>
+                  setDraftSort(e.target.value as DealsSortOption)
+                }
+                className="min-h-[44px] w-full rounded-[var(--rate-radius-btn)] border-[1px] border-solid border-[var(--rate-input-border)] bg-surface px-[10px] text-[14px] font-medium text-fg-primary"
+              >
+                <option value="best_value">{t('sortBestValue')}</option>
+                <option value="price_asc">{t('sortPriceAsc')}</option>
+                <option value="spread_desc">{t('sortSpreadDesc')}</option>
+                <option value="rating_desc">{t('sortRatingDesc')}</option>
+              </select>
+            </div>
+
+            <div>
+              <div className="mb-[6px] flex items-center justify-between gap-[8px] text-[13px]">
+                <label
+                  htmlFor="deals-sheet-budget-input"
+                  className="font-semibold text-fg-secondary"
+                >
+                  {t('maxBudgetLabel')}
+                </label>
+                <strong className="rate-tabular font-bold text-ink-danger">
+                  ≤ {formatPriceVnd(draftMaxBudget, locale)}
+                </strong>
+              </div>
+              <input
+                id="deals-sheet-budget-input"
+                type="range"
+                min={DEALS_MIN_BUDGET_VND}
+                max={DEALS_MAX_BUDGET_VND}
+                step={DEALS_BUDGET_STEP_VND}
+                value={draftMaxBudget}
+                onChange={(e) => setDraftMaxBudget(Number(e.target.value))}
+                className="h-11 w-full cursor-pointer accent-brand"
+                aria-label={t('maxBudgetAria')}
+                data-testid="deals-sheet-budget-slider"
+              />
+            </div>
+
+            <div>
+              <span className="mb-[8px] block text-[13px] font-semibold text-fg-secondary">
+                {t('campaignFilterLabel')}
+              </span>
+              <div
+                className="flex flex-wrap items-center gap-[8px]"
+                role="group"
+                aria-label={t('campaignFilterLabel')}
+              >
+                {(
+                  [
+                    { key: 'all', label: t('campaignAll') },
+                    {
+                      key: 'genuine_sale_drops',
+                      label: t('campaignGenuineDrops', {
+                        count: draftSeasonalCampaignCounts.genuineSaleCount,
+                      }),
+                    },
+                    {
+                      key: 'inflated_presale_warnings',
+                      label: t('campaignInflatedTraps', {
+                        count: draftSeasonalCampaignCounts.inflatedWarningCount,
+                      }),
+                    },
+                  ] as const
+                ).map((chip) => (
+                  <Button
+                    key={`sheet-campaign-${chip.key}`}
+                    type="button"
+                    variant={draftCampaign === chip.key ? 'primary' : 'outline'}
+                    size="sm"
+                    wrap
+                    className="min-h-[44px]"
+                    aria-pressed={draftCampaign === chip.key}
+                    onClick={() => setDraftCampaign(chip.key)}
+                  >
+                    {chip.label}
+                  </Button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <span className="mb-[8px] block text-[13px] font-semibold text-fg-secondary">
+                {t('categoryLabel')}
+              </span>
+              <div
+                className="flex flex-wrap items-center gap-[8px]"
+                role="group"
+                aria-label={t('categoryLabel')}
+              >
+                {visibleCategoryOptions.map((opt) => (
+                  <Button
+                    key={`sheet-cat-${opt.slug}`}
+                    type="button"
+                    variant={draftCategory === opt.slug ? 'primary' : 'outline'}
+                    size="sm"
+                    className="min-h-[44px] whitespace-nowrap"
+                    aria-pressed={draftCategory === opt.slug}
+                    onClick={() => setDraftCategory(opt.slug)}
+                  >
+                    {opt.label}
+                  </Button>
+                ))}
+              </div>
+            </div>
+
+            {draftAvailablePersonas.length > 1 && (
+              <div>
+                <span className="mb-[8px] block text-[13px] font-semibold text-fg-secondary">
+                  {t('personaLabel')}
+                </span>
+                <div
+                  className="flex flex-wrap items-center gap-[8px]"
+                  role="group"
+                  aria-label={t('personaLabel')}
+                >
+                  {personaOptions
+                    .filter((p) => draftAvailablePersonas.includes(p.key))
+                    .map((p) => (
+                      <Button
+                        key={`sheet-persona-${p.key}`}
+                        type="button"
+                        variant={
+                          effectiveDraftPersona === p.key
+                            ? 'primary'
+                            : 'outline'
+                        }
+                        size="sm"
+                        wrap
+                        className="min-h-[44px]"
+                        aria-pressed={effectiveDraftPersona === p.key}
+                        onClick={() => setDraftPersona(p.key)}
+                      >
+                        {p.label}
+                      </Button>
+                    ))}
+                </div>
+              </div>
+            )}
+          </SheetBody>
+
+          <SheetFooter
+            data-testid="deals-filter-sheet-footer"
+            className="flex-nowrap gap-[8px] px-[16px] pt-[12px] pb-[calc(12px+env(safe-area-inset-bottom,0px))]"
+          >
+            <Button
+              type="button"
+              variant="outline"
+              size="default"
+              data-testid="deals-filter-sheet-reset"
+              className="min-h-[44px] flex-1"
+              disabled={draftActiveFilterCount === 0}
+              onClick={handleResetFilterSheet}
+            >
+              {t('filterSheetResetBtn')}
+            </Button>
+            <Button
+              ref={filterSheetApplyBtnRef}
+              type="button"
+              variant="primary"
+              size="default"
+              data-testid="deals-filter-sheet-apply"
+              className="min-h-[44px] flex-[2]"
+              onClick={handleApplyFilterSheet}
+            >
+              {t('filterSheetApplyBtn', { count: draftMatchCount })}
+            </Button>
+          </SheetFooter>
+        </Sheet>
       )}
     </div>
   );
