@@ -49,6 +49,7 @@ import AssistantSidebar, {
   extractAssistantCallerTier,
   extractAssistantCitedCatalogItems,
   extractAssistantSessionId,
+  getAssistantCitationCompareSlug,
   getAssistantCitationWatchKey,
   isAssistantWatchPriceEligible,
   parseAssistantHistoryEvents,
@@ -1802,13 +1803,37 @@ async function testCitationInlineActionChips(): Promise<void> {
     ]
   );
 
-  // Preserves clean `?v=` variant query parameters on Item URLs.
+  // Preserves clean `?v=` variant query parameters on Item URLs, keeps distinct variants
+  // of the same Item separate, and formats compare pins as `slug@variantKey`.
   const variantCited = extractAssistantCitedCatalogItems(
-    'Xem bản 512GB tại [iPhone 17 Pro 512GB](https://rate.vn/smartphones/iphone-17-pro?v=512GB)'
+    'Xem bản 512GB tại [iPhone 17 Pro 512GB](https://rate.vn/smartphones/iphone-17-pro?v=512GB) hoặc [iPhone 17 Pro 256GB](https://rate.vn/smartphones/iphone-17-pro?v=256GB)'
   );
-  assert.equal(variantCited.length, 1);
+  assert.equal(variantCited.length, 2);
   assert.equal(variantCited[0]?.variantKey, '512gb');
   assert.equal(variantCited[0]?.href, '/smartphones/iphone-17-pro?v=512gb');
+  assert.equal(
+    getAssistantCitationCompareSlug(variantCited[0]!),
+    'iphone-17-pro@512gb'
+  );
+  assert.equal(variantCited[1]?.variantKey, '256gb');
+  assert.equal(
+    getAssistantCitationCompareSlug(variantCited[1]!),
+    'iphone-17-pro@256gb'
+  );
+  // Two variants of the same Item must NOT emit a self-versus link, while a pinned
+  // variant paired with another Item preserves `slug@variantKey` in `/compare?cat=...&ids=...`.
+  assert.equal(resolveAssistantCitedVersusHref(variantCited), null);
+  const pinnedVersus = resolveAssistantCitedVersusHref([
+    variantCited[0]!,
+    cited[1]!,
+  ]);
+  assert.ok(pinnedVersus);
+  assert.equal(pinnedVersus.slugA, 'iphone-17-pro@512gb');
+  assert.equal(pinnedVersus.slugB, 'samsung-galaxy-s24-ultra-256gb');
+  assert.equal(
+    pinnedVersus.href,
+    '/compare?cat=smartphones&ids=iphone-17-pro%40512gb%2Csamsung-galaxy-s24-ultra-256gb'
+  );
 
   // Deduplicates when bare URL appears before a labeled Markdown link and upgrades display name.
   const upgraded = extractAssistantCitedCatalogItems(
@@ -2040,6 +2065,101 @@ async function testCitationInlineActionChips(): Promise<void> {
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
     }
+    if (url.includes('/products/stale-min-fresh-higher-phone')) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          data: {
+            product: {
+              slug: 'stale-min-fresh-higher-phone',
+              name: 'Stale Min Fresh Higher Phone',
+              brand: 'TestBrand',
+              min_price: 19_990_000,
+              metadata: { category_slug: 'smartphones' },
+            },
+            priceHistory: {
+              currentMinPrice: 24_990_000,
+              points: [],
+            },
+            offers: [
+              {
+                price_current: 19_990_000,
+                availability: 'in_stock',
+                platform: 'shopee',
+                observed_at: '2025-01-01T00:00:00.000Z',
+              },
+              {
+                price_current: 24_990_000,
+                availability: 'in_stock',
+                platform: 'tgdd',
+                observed_at: new Date().toISOString(),
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('/products/all-stale-listings-phone')) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          data: {
+            product: {
+              slug: 'all-stale-listings-phone',
+              name: 'All Stale Listings Phone',
+              brand: 'TestBrand',
+              min_price: 19_990_000,
+              metadata: { category_slug: 'smartphones' },
+            },
+            priceHistory: {
+              currentMinPrice: null,
+              points: [],
+            },
+            offers: [
+              {
+                price_current: 19_990_000,
+                availability: 'in_stock',
+                platform: 'shopee',
+                observed_at: '2025-01-01T00:00:00.000Z',
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    if (url.includes('/products/offers-only-freshness-phone')) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          data: {
+            product: {
+              slug: 'offers-only-freshness-phone',
+              name: 'Offers Only Freshness Phone',
+              brand: 'TestBrand',
+              min_price: 18_490_000,
+              metadata: { category_slug: 'smartphones' },
+            },
+            offers: [
+              {
+                price_current: 18_490_000,
+                availability: 'in_stock',
+                platform: 'lazada',
+                observed_at: '2025-01-01T00:00:00.000Z',
+              },
+              {
+                price_current: 23_490_000,
+                availability: 'in_stock',
+                platform: 'cellphones',
+                observed_at: new Date().toISOString(),
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
     return new Response(JSON.stringify({ ok: false, error: 'Not found' }), {
       status: 404,
       headers: { 'Content-Type': 'application/json' },
@@ -2079,6 +2199,16 @@ async function testCitationInlineActionChips(): Promise<void> {
     const removeCmp = toggleAssistantCitedCompareItem(cited[0]!);
     assert.deepEqual(removeCmp, { added: false, limitReached: false });
     assert.equal(getCompareTray().length, 3);
+
+    // Variant citation `?v=512gb` stores `iphone-17-pro@512gb` in the compare tray
+    const addPinnedCmp = toggleAssistantCitedCompareItem(variantCited[0]!);
+    assert.deepEqual(addPinnedCmp, { added: true, limitReached: false });
+    assert.equal(
+      getCompareTray().some((entry) => entry.slug === 'iphone-17-pro@512gb'),
+      true
+    );
+    const removePinnedCmp = toggleAssistantCitedCompareItem(variantCited[0]!);
+    assert.deepEqual(removePinnedCmp, { added: false, limitReached: false });
 
     // Watchlist toggle fetches live min_price (29,990,000 VND) and computes real -5% target (28,500,000 VND)
     const watchOn = await toggleAssistantCitedWatchlistItem(cited[0]!, {
@@ -2245,6 +2375,66 @@ async function testCitationInlineActionChips(): Promise<void> {
     assert.equal(savedLargeLaptop.priceWhenAdded, 25_990_000);
     assert.ok(savedLargeLaptop.targetPrice < savedLargeLaptop.priceWhenAdded);
 
+    // Stale `product.min_price` (19.99M) is ignored when `priceHistory.currentMinPrice`
+    // reflects the lowest current fresh listing (24.99M), and `offers` fallback filters
+    // out stale `observed_at` timestamps via `isOfferCurrent`.
+    const staleMinFreshHigherWatch = await toggleAssistantCitedWatchlistItem(
+      {
+        slug: 'stale-min-fresh-higher-phone',
+        name: 'Stale Min Fresh Higher Phone',
+        categorySlug: 'smartphones',
+        categoryPath: '/smartphones',
+        href: '/smartphones/stale-min-fresh-higher-phone',
+      },
+      { fetchImpl: mockWatchFetch, locale: 'vi' }
+    );
+    assert.deepEqual(staleMinFreshHigherWatch, {
+      watched: true,
+      resolvedSlug: 'stale-min-fresh-higher-phone',
+    });
+    const savedStaleMinPhone = getWatchlist().find(
+      (w) => w.slug === 'stale-min-fresh-higher-phone'
+    )!;
+    assert.equal(savedStaleMinPhone.priceWhenAdded, 24_990_000);
+    assert.ok(savedStaleMinPhone.targetPrice > 19_990_000);
+
+    const offersOnlyFreshWatch = await toggleAssistantCitedWatchlistItem(
+      {
+        slug: 'offers-only-freshness-phone',
+        name: 'Offers Only Freshness Phone',
+        categorySlug: 'smartphones',
+        categoryPath: '/smartphones',
+        href: '/smartphones/offers-only-freshness-phone',
+      },
+      { fetchImpl: mockWatchFetch, locale: 'vi' }
+    );
+    assert.deepEqual(offersOnlyFreshWatch, {
+      watched: true,
+      resolvedSlug: 'offers-only-freshness-phone',
+    });
+    const savedOffersOnlyPhone = getWatchlist().find(
+      (w) => w.slug === 'offers-only-freshness-phone'
+    )!;
+    assert.equal(savedOffersOnlyPhone.priceWhenAdded, 23_490_000);
+
+    // When ALL listings are stale (`priceHistory.currentMinPrice === null` and zero
+    // current offers), stored `product.min_price` MUST NOT be used for an automatic target;
+    // instead open the custom-target editor (`needsCustomTarget: true`).
+    const countBeforeAllStale = getWatchlist().length;
+    const allStaleRes = await toggleAssistantCitedWatchlistItem(
+      {
+        slug: 'all-stale-listings-phone',
+        name: 'All Stale Listings Phone',
+        categorySlug: 'smartphones',
+        categoryPath: '/smartphones',
+        href: '/smartphones/all-stale-listings-phone',
+      },
+      { fetchImpl: mockWatchFetch, locale: 'en' }
+    );
+    assert.equal(allStaleRes.watched, false);
+    assert.equal(allStaleRes.needsCustomTarget, true);
+    assert.equal(getWatchlist().length, countBeforeAllStale);
+
     // Missing live price (`min_price: 0` or `404`) NEVER writes bogus `10,000,000` default;
     // instead returns `needsCustomTarget: true` with draft metadata for inline target popover.
     const countBeforeUnpriced = getWatchlist().length;
@@ -2402,8 +2592,10 @@ async function testCitationInlineActionChips(): Promise<void> {
       );
     }
 
-    // Verify variant-pinned citation (`?v=512gb`) reflects watched state from `iphone-17-pro-512gb`
-    // AND PCT custom-target input uses `step="0.01"` so decimal rates like `4.5` / `4.7` / `5` validate cleanly.
+    // Verify variant-pinned citation (`?v=512gb`) reflects both pinned compare tray selection
+    // (`iphone-17-pro@512gb`) AND watched state (`iphone-17-pro-512gb`), while PCT custom-target
+    // input uses `step="0.01"` so decimal rates like `4.5` / `4.7` / `5` validate cleanly.
+    toggleAssistantCitedCompareItem(variantCited[0]!);
     const variantAndPctHtml = renderWithIntl(
       'en',
       React.createElement(AssistantSidebar, {
@@ -2434,7 +2626,7 @@ async function testCitationInlineActionChips(): Promise<void> {
     );
     assert.match(
       variantAndPctHtml,
-      /data-slug="iphone-17-pro"[\s\S]*?data-testid="assistant-citation-watch-btn"\s+data-watched="true"/
+      /data-slug="iphone-17-pro"[\s\S]*?data-testid="assistant-citation-compare-btn"\s+data-selected="true"[\s\S]*?data-testid="assistant-citation-watch-btn"\s+data-watched="true"/
     );
     assert.match(variantAndPctHtml, /min="0\.01"/);
     assert.match(variantAndPctHtml, /step="0\.01"/);

@@ -50,6 +50,10 @@ import {
   isParseableVersusPair,
   versusHref,
 } from '@/lib/item-compare';
+import {
+  isOfferCurrent,
+  toOfferAvailability,
+} from '@/lib/product-market-stats';
 import { usePathname } from '@/lib/navigation';
 import {
   MAX_VALID_VND_PRICE,
@@ -727,6 +731,8 @@ function cleanCitationLinkLabel(rawLabel: string): string | null {
 }
 
 const SAFE_CITED_VARIANT_KEY_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+const COMPARE_PIN_VARIANT_KEY_RE = /^[a-z0-9][a-z0-9-]{0,40}$/i;
+const MAX_COMPARE_TRAY_SLUG_LEN = 160;
 const MAX_WATCHLIST_QUERY_TARGET_PCT = 100;
 
 function parseCitedCatalogPath(rawTarget: string): {
@@ -817,7 +823,7 @@ export function extractAssistantCitedCatalogItems(
   );
   const scrubbed = stripMarkdownCodeRegions(bounded);
 
-  const bySlug = new Map<
+  const byCitationKey = new Map<
     string,
     { item: AssistantCitedCatalogItem; hasExplicitLabel: boolean }
   >();
@@ -831,19 +837,22 @@ export function extractAssistantCitedCatalogItems(
       }
       const parsed = parseCitedCatalogPath(mdTarget);
       if (!parsed) continue;
+      const citationKey = parsed.variantKey
+        ? `${parsed.slug}?v=${parsed.variantKey}`
+        : parsed.slug;
       const explicitLabel = cleanCitationLinkLabel(match[1] ?? '');
-      const existing = bySlug.get(parsed.slug);
+      const existing = byCitationKey.get(citationKey);
       if (existing) {
         if (!existing.hasExplicitLabel && explicitLabel) {
-          bySlug.set(parsed.slug, {
+          byCitationKey.set(citationKey, {
             item: { ...existing.item, name: explicitLabel },
             hasExplicitLabel: true,
           });
         }
         continue;
       }
-      if (bySlug.size >= cap) continue;
-      bySlug.set(parsed.slug, {
+      if (byCitationKey.size >= cap) continue;
+      byCitationKey.set(citationKey, {
         item: {
           ...parsed,
           name: explicitLabel ?? humanizeCitedCatalogSlug(parsed.slug),
@@ -857,9 +866,13 @@ export function extractAssistantCitedCatalogItems(
     if (typeof bareUrl === 'string' && bareUrl.length > 0) {
       const cleanedBare = bareUrl.replace(/[).,;:!?]+$/, '');
       const parsed = parseCitedCatalogPath(cleanedBare);
-      if (!parsed || bySlug.has(parsed.slug)) continue;
-      if (bySlug.size >= cap) continue;
-      bySlug.set(parsed.slug, {
+      if (!parsed) continue;
+      const citationKey = parsed.variantKey
+        ? `${parsed.slug}?v=${parsed.variantKey}`
+        : parsed.slug;
+      if (byCitationKey.has(citationKey)) continue;
+      if (byCitationKey.size >= cap) continue;
+      byCitationKey.set(citationKey, {
         item: {
           ...parsed,
           name: humanizeCitedCatalogSlug(parsed.slug),
@@ -869,13 +882,39 @@ export function extractAssistantCitedCatalogItems(
     }
   }
 
-  return Array.from(bySlug.values(), (entry) => entry.item);
+  return Array.from(byCitationKey.values(), (entry) => entry.item);
+}
+
+/**
+ * Computes the compare-tray / `/compare?ids=...` token for a cited catalog item,
+ * preserving `?v=<variantKey>` pins as `slug@variantKey` whenever the pin matches
+ * `PIN_REGEX` in `@/lib/item-compare` and fits within the 160-char tray slug cap.
+ */
+export function getAssistantCitationCompareSlug(
+  item: AssistantCitedCatalogItem
+): string {
+  if (!isPlainRecord(item)) return '';
+  const slug = sanitizeTraySlug(readSafeOwnProp(item, 'slug'));
+  if (!slug) return '';
+  const rawVariantKey = readSafeOwnProp(item, 'variantKey');
+  if (typeof rawVariantKey === 'string') {
+    const trimmedVariant = rawVariantKey.trim().toLowerCase();
+    if (
+      COMPARE_PIN_VARIANT_KEY_RE.test(trimmedVariant) &&
+      slug.length + 1 + trimmedVariant.length <= MAX_COMPARE_TRAY_SLUG_LEN
+    ) {
+      const pinned = sanitizeTraySlug(`${slug}@${trimmedVariant}`);
+      if (pinned) return pinned;
+    }
+  }
+  return slug;
 }
 
 /**
  * Resolves a 1-tap `Compare 1v1` destination when an assistant reply cites at least
  * two distinct items in the same canonical category. Falls back to `/compare?cat=...&ids=...`
- * whenever either slug contains `-vs-` or cannot round-trip through `/compare/{a}-vs-{b}`.
+ * whenever either item carries a `?v=` variant pin (`slug@variantKey`), contains `-vs-`,
+ * or cannot round-trip through `/compare/{a}-vs-{b}`.
  */
 export function resolveAssistantCitedVersusHref(
   items: readonly AssistantCitedCatalogItem[]
@@ -896,6 +935,12 @@ export function resolveAssistantCitedVersusHref(
     ) {
       continue;
     }
+    const rawVariantKey = readSafeOwnProp(entry, 'variantKey');
+    const safeVariantKey =
+      typeof rawVariantKey === 'string' &&
+      SAFE_CITED_VARIANT_KEY_RE.test(rawVariantKey.trim())
+        ? rawVariantKey.trim().toLowerCase()
+        : undefined;
     const name =
       sanitizeInlineText(readSafeOwnProp(entry, 'name'), 140, true) ||
       humanizeCitedCatalogSlug(slug);
@@ -904,7 +949,10 @@ export function resolveAssistantCitedVersusHref(
       name,
       categorySlug: rawCat,
       categoryPath: `/${rawCat}`,
-      href: `/${rawCat}/${slug}`,
+      href: safeVariantKey
+        ? `/${rawCat}/${slug}?v=${encodeURIComponent(safeVariantKey)}`
+        : `/${rawCat}/${slug}`,
+      ...(safeVariantKey ? { variantKey: safeVariantKey } : {}),
     };
     const previous = firstByCategory.get(rawCat);
     if (!previous) {
@@ -914,22 +962,26 @@ export function resolveAssistantCitedVersusHref(
     if (previous.slug === normalized.slug) {
       continue;
     }
+    const tokenA = getAssistantCitationCompareSlug(previous);
+    const tokenB = getAssistantCitationCompareSlug(normalized);
+    const hasVariantPin = tokenA.includes('@') || tokenB.includes('@');
     const [firstSlug, secondSlug] = canonicalVersusOrder(
       previous.slug,
       normalized.slug
     );
     const canUseVersusRoute =
+      !hasVariantPin &&
       !firstSlug.toLowerCase().includes('-vs-') &&
       !secondSlug.toLowerCase().includes('-vs-') &&
       isParseableVersusPair(firstSlug, secondSlug);
     const href = canUseVersusRoute
       ? versusHref(previous.slug, normalized.slug)
-      : `/compare?cat=${encodeURIComponent(rawCat)}&ids=${encodeURIComponent(`${previous.slug},${normalized.slug}`)}`;
+      : `/compare?cat=${encodeURIComponent(rawCat)}&ids=${encodeURIComponent(`${tokenA},${tokenB}`)}`;
     return {
       href,
       categorySlug: rawCat,
-      slugA: previous.slug,
-      slugB: normalized.slug,
+      slugA: tokenA,
+      slugB: tokenB,
       nameA: previous.name,
       nameB: normalized.name,
     };
@@ -943,10 +995,12 @@ export function toggleAssistantCitedCompareItem(
   if (!isPlainRecord(item)) {
     return { added: false, limitReached: false };
   }
-  const slug = sanitizeTraySlug(readSafeOwnProp(item, 'slug'));
+  const baseSlug = sanitizeTraySlug(readSafeOwnProp(item, 'slug'));
+  const compareSlug = getAssistantCitationCompareSlug(item);
   const rawCat = readSafeOwnProp(item, 'categorySlug');
   if (
-    !slug ||
+    !baseSlug ||
+    !compareSlug ||
     typeof rawCat !== 'string' ||
     !isCanonicalTrayCategorySlug(rawCat)
   ) {
@@ -954,10 +1008,10 @@ export function toggleAssistantCitedCompareItem(
   }
   const name =
     sanitizeInlineText(readSafeOwnProp(item, 'name'), 140, true) ||
-    humanizeCitedCatalogSlug(slug);
+    humanizeCitedCatalogSlug(baseSlug);
   try {
     const res = toggleCompareTrayItem({
-      slug,
+      slug: compareSlug,
       name,
       brand: '',
       thumbnail: null,
@@ -992,24 +1046,44 @@ export function isAssistantWatchPriceEligible(
 
 function resolveLowestCurrentOfferPrice(
   rawOffers: unknown,
-  currency: 'VND' | 'PCT'
+  currency: 'VND' | 'PCT',
+  nowMs: number = Date.now()
 ): number {
   if (!safeIsArray(rawOffers)) return 0;
   let lowest = 0;
   for (const entry of rawOffers) {
     if (!isPlainRecord(entry)) continue;
-    const availability = readSafeOwnProp(entry, 'availability');
+    if (readSafeOwnProp(entry, 'is_bait_price') === true) {
+      continue;
+    }
+    const merchant = readSafeOwnProp(entry, 'merchant');
+    const rawPlatform =
+      readSafeOwnProp(entry, 'platform') ??
+      (isPlainRecord(merchant)
+        ? readSafeOwnProp(merchant, 'platform')
+        : undefined);
+    const rawObserved =
+      readSafeOwnProp(entry, 'observed_at') ??
+      readSafeOwnProp(entry, 'price_observed_at') ??
+      readSafeOwnProp(entry, 'last_crawled_at');
     if (
-      availability === 'out_of_stock' ||
-      availability === 'discontinued' ||
-      readSafeOwnProp(entry, 'is_bait_price') === true
+      !isOfferCurrent(
+        {
+          availability: toOfferAvailability(
+            readSafeOwnProp(entry, 'availability')
+          ),
+          platform: typeof rawPlatform === 'string' ? rawPlatform : null,
+          observed_at: typeof rawObserved === 'string' ? rawObserved : null,
+        },
+        nowMs
+      )
     ) {
       continue;
     }
-    const candidate = sanitizeWatchlistPrice(
-      readSafeOwnProp(entry, 'price'),
-      currency
-    );
+    const rawOfferPrice =
+      readSafeOwnProp(entry, 'price_current') ??
+      readSafeOwnProp(entry, 'price');
+    const candidate = sanitizeWatchlistPrice(rawOfferPrice, currency);
     if (candidate > 0 && (lowest === 0 || candidate < lowest)) {
       lowest = candidate;
     }
@@ -1253,24 +1327,34 @@ export async function toggleAssistantCitedWatchlistItem(
           const priceHistory = isPlainRecord(data)
             ? readSafeOwnProp(data, 'priceHistory')
             : null;
-          const historyMin = isPlainRecord(priceHistory)
+          const hasAuthoritativeHistoryMin =
+            isPlainRecord(priceHistory) &&
+            Object.hasOwn(priceHistory, 'currentMinPrice');
+          const rawOffers = isPlainRecord(data)
+            ? readSafeOwnProp(data, 'offers')
+            : undefined;
+          const hasOffersArray = safeIsArray(rawOffers);
+          const historyMin = hasAuthoritativeHistoryMin
             ? sanitizeWatchlistPrice(
                 readSafeOwnProp(priceHistory, 'currentMinPrice'),
                 currency
               )
             : 0;
-          const offerMin = isPlainRecord(data)
-            ? resolveLowestCurrentOfferPrice(
-                readSafeOwnProp(data, 'offers'),
-                currency
-              )
+          const offerMin = hasOffersArray
+            ? resolveLowestCurrentOfferPrice(rawOffers, currency)
             : 0;
-          basePrice =
-            productMin > 0
-              ? productMin
-              : historyMin > 0
-                ? historyMin
-                : offerMin;
+          // Prefer freshness-validated `priceHistory.currentMinPrice` and current
+          // offers over stored `product.min_price` so stale listings never inflate
+          // or fabricate automatic watchlist targets (DOS/Rate#2531).
+          basePrice = hasAuthoritativeHistoryMin
+            ? historyMin > 0
+              ? historyMin
+              : hasOffersArray
+                ? offerMin
+                : 0
+            : hasOffersArray
+              ? offerMin
+              : productMin;
         }
       }
     } catch {
@@ -2178,18 +2262,19 @@ export default function AssistantSidebar({
 
   const handleCitationCompareClick = useCallback(
     (item: AssistantCitedCatalogItem) => {
+      const compareSlug = getAssistantCitationCompareSlug(item) || item.slug;
       const res = toggleAssistantCitedCompareItem(item);
       setSelectedCompareSlugs(readCompareTraySlugSet());
       if (res.limitReached) {
-        setLimitAlertSlug(item.slug);
+        setLimitAlertSlug(compareSlug);
         if (limitTimerRef.current !== null) {
           clearTimeout(limitTimerRef.current);
         }
         limitTimerRef.current = setTimeout(() => {
           limitTimerRef.current = null;
-          setLimitAlertSlug((prev) => (prev === item.slug ? null : prev));
+          setLimitAlertSlug((prev) => (prev === compareSlug ? null : prev));
         }, 2200);
-      } else if (limitAlertSlug === item.slug) {
+      } else if (limitAlertSlug === compareSlug) {
         setLimitAlertSlug(null);
       }
     },
@@ -2450,11 +2535,13 @@ export default function AssistantSidebar({
                               {citedItems.map((item) => {
                                 const watchKey =
                                   getAssistantCitationWatchKey(item);
-                                const isSelected = selectedCompareSlugs.has(
-                                  item.slug
-                                );
+                                const compareSlug =
+                                  getAssistantCitationCompareSlug(item) ||
+                                  item.slug;
+                                const isSelected =
+                                  selectedCompareSlugs.has(compareSlug);
                                 const isLimitAlert =
-                                  limitAlertSlug === item.slug;
+                                  limitAlertSlug === compareSlug;
                                 const activeWatchedSlug =
                                   resolveCitationWatchedSlug(
                                     item,
@@ -2500,7 +2587,7 @@ export default function AssistantSidebar({
 
                                 return (
                                   <div
-                                    key={item.slug}
+                                    key={watchKey || item.slug}
                                     className={styles.citationItemRow}
                                     data-testid="assistant-citation-item"
                                     data-slug={item.slug}

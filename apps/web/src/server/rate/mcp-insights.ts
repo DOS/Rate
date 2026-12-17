@@ -1,4 +1,5 @@
 import 'server-only';
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import {
   applyCategorySpecTemplate,
@@ -61,6 +62,7 @@ import {
   parseValidIsoTimestampMs,
   resolveNewestFreshnessIso,
 } from './agent-telemetry';
+import { RATE_CACHE_TAGS, withRateDataCache } from './cache-tags';
 import type { MasterProductPointsData } from './product-points';
 
 const CANONICAL_RATE_ORIGIN = 'https://rate.vn';
@@ -453,7 +455,7 @@ function computeMedianPrice(
   prices: readonly number[],
   currency?: string | null
 ): number | null {
-  const dense = denseArrayElements<unknown>(prices);
+  const dense = denseArrayElements<unknown>(prices, 500_000);
   const valid: number[] = [];
   for (let i = 0; i < dense.length; i += 1) {
     const v = dense[i];
@@ -1079,11 +1081,11 @@ export function computePriceHistoryWindowSummary(
 
   let windowTruncated = Boolean(input.windowTruncated);
   let activeWindowEntries = parsedWindowEntries;
-  if (parsedWindowEntries.length > MAX_PRICE_HISTORY_WINDOW_ROWS) {
+  if (parsedWindowEntries.length > MAX_COMPUTE_WINDOW_SAMPLES) {
     windowTruncated = true;
     activeWindowEntries = [...parsedWindowEntries]
       .sort((a, b) => a.recordedMs - b.recordedMs)
-      .slice(-MAX_PRICE_HISTORY_WINDOW_ROWS);
+      .slice(-MAX_COMPUTE_WINDOW_SAMPLES);
   }
 
   const windowHistoryPrices: number[] = [];
@@ -1256,8 +1258,13 @@ function buildPublicProductHeader(
 }
 
 const PRICE_HISTORY_IN_CHUNK_SIZE = 150;
-const MAX_PRICE_HISTORY_WINDOW_ROWS = 20_000;
+const MAX_PRICE_HISTORY_OFFER_CHUNKS = 4;
+const MAX_PRICE_HISTORY_WINDOW_ROWS = 5_000;
+const MAX_COMPUTE_WINDOW_SAMPLES = 20_000;
 const LEGACY_PRICE_HISTORY_ROW_CAP = 1_000;
+const PRICE_HISTORY_WINDOW_CACHE_BUCKET_MS = 300_000;
+const PRICE_HISTORY_WINDOW_CACHE_TTL_MS = 300_000;
+const MAX_PRICE_HISTORY_WINDOW_MEMORY_CACHE_ENTRIES = 256;
 const SAFE_ENTITY_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9:._-]{0,127}$/;
 
 interface RawPriceHistoryWindowRow {
@@ -1403,10 +1410,36 @@ export async function queryMasterProductPriceHistoryWindow(
     return EMPTY_PRICE_HISTORY_WINDOW_SUMMARY;
   }
 
+  const plausibleIds = new Set<string>();
+  for (let i = 0; i < plausibleInStockOffers.length; i += 1) {
+    const rawId = safeStringOrEmpty(
+      safeGetOwn(plausibleInStockOffers[i], 'id')
+    );
+    if (!rawId) continue;
+    plausibleIds.add(rawId);
+    const norm = normalizeOfferId(rawId);
+    if (norm) plausibleIds.add(norm);
+  }
+
+  // Prioritize active in-stock plausible offers first so chunk 0 always covers
+  // live buyable listings before historical/out-of-stock offer IDs.
+  const orderedOffers = [...nonBaitOffers].sort((a, b) => {
+    const idA = safeStringOrEmpty(safeGetOwn(a, 'id'));
+    const idB = safeStringOrEmpty(safeGetOwn(b, 'id'));
+    const activeA =
+      plausibleIds.has(idA) ||
+      (Boolean(idA) && plausibleIds.has(normalizeOfferId(idA)));
+    const activeB =
+      plausibleIds.has(idB) ||
+      (Boolean(idB) && plausibleIds.has(normalizeOfferId(idB)));
+    if (activeA === activeB) return 0;
+    return activeA ? -1 : 1;
+  });
+
   const offerMap = new Map<string, MerchantOffer>();
   const productIdSet = new Set<string>();
-  for (let i = 0; i < nonBaitOffers.length; i += 1) {
-    const off = nonBaitOffers[i]!;
+  for (let i = 0; i < orderedOffers.length; i += 1) {
+    const off = orderedOffers[i]!;
     const rawId = safeStringOrEmpty(safeGetOwn(off, 'id'));
     if (!rawId) continue;
     offerMap.set(rawId, off);
@@ -1434,14 +1467,28 @@ export async function queryMasterProductPriceHistoryWindow(
   const boundedEndIso = new Date(safeEndMs).toISOString();
 
   const supabase = clientOverride ?? getRateClient();
-  const chunks: string[][] = [];
+  const allChunks: string[][] = [];
   for (
     let offset = 0;
     offset < productIds.length;
     offset += PRICE_HISTORY_IN_CHUNK_SIZE
   ) {
-    chunks.push(productIds.slice(offset, offset + PRICE_HISTORY_IN_CHUNK_SIZE));
+    allChunks.push(
+      productIds.slice(offset, offset + PRICE_HISTORY_IN_CHUNK_SIZE)
+    );
   }
+
+  const maxRowsCap =
+    typeof maxWindowRowsOverride === 'number' &&
+    Number.isFinite(maxWindowRowsOverride) &&
+    maxWindowRowsOverride >= 1
+      ? Math.min(
+          MAX_PRICE_HISTORY_WINDOW_ROWS,
+          Math.floor(maxWindowRowsOverride)
+        )
+      : MAX_PRICE_HISTORY_WINDOW_ROWS;
+  let windowTruncated = allChunks.length > MAX_PRICE_HISTORY_OFFER_CHUNKS;
+  const activeChunks = allChunks.slice(0, MAX_PRICE_HISTORY_OFFER_CHUNKS);
 
   const queryExtremeForChunk = async (
     chunk: readonly string[],
@@ -1462,58 +1509,96 @@ export async function queryMasterProductPriceHistoryWindow(
     return denseArrayElements<RawPriceHistoryWindowRow>(data);
   };
 
-  const maxRowsCap =
-    typeof maxWindowRowsOverride === 'number' &&
-    Number.isFinite(maxWindowRowsOverride) &&
-    maxWindowRowsOverride >= 1
-      ? Math.min(
-          MAX_PRICE_HISTORY_WINDOW_ROWS,
-          Math.floor(maxWindowRowsOverride)
-        )
-      : MAX_PRICE_HISTORY_WINDOW_ROWS;
-  let windowTruncated = false;
+  // Enforce `maxRowsCap` globally across all offer chunks sequentially so a
+  // product with >150 offers never multiplies row reads across concurrent chunks.
+  const fetchBoundedWindowAcrossChunks = async (): Promise<
+    RawPriceHistoryWindowRow[][]
+  > => {
+    const lists: RawPriceHistoryWindowRow[][] = [];
+    let remainingGlobalRows = maxRowsCap;
+    for (let c = 0; c < activeChunks.length; c += 1) {
+      const chunk = activeChunks[c]!;
+      if (remainingGlobalRows <= 0) {
+        if (windowTruncated) {
+          break;
+        }
+        const peekRes = await supabase
+          .from('price_history')
+          .select('id, product_id, price, price_original, recorded_at, source')
+          .in('product_id', chunk)
+          .gte('recorded_at', boundedStartIso)
+          .lte('recorded_at', boundedEndIso)
+          .gt('price', 0)
+          .lte('price', MAX_VALID_VND_PRICE)
+          .order('recorded_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(0, 0);
+        if (peekRes.error) {
+          throw new Error(
+            peekRes.error.message || 'mcp price history window peek failed'
+          );
+        }
+        const peekRows = denseArrayElements<RawPriceHistoryWindowRow>(
+          peekRes.data
+        );
+        if (peekRows.length > 0) {
+          windowTruncated = true;
+          break;
+        }
+        continue;
+      }
+
+      const chunkCap = remainingGlobalRows;
+      const chunkRows = await fetchAllRows<RawPriceHistoryWindowRow>(
+        'mcp price history window',
+        async (from, to) => {
+          if (from >= chunkCap) {
+            windowTruncated = true;
+            return { data: [], error: null };
+          }
+          const cappedTo = Math.min(to, chunkCap - 1);
+          // Order descending so that if a window ever exceeds `maxRowsCap`,
+          // the newest observations (latestHistoryIso & latestWindowPointByOffer)
+          // are always retained rather than dropped.
+          const pageRes = await supabase
+            .from('price_history')
+            .select(
+              'id, product_id, price, price_original, recorded_at, source',
+              { count: 'exact' }
+            )
+            .in('product_id', chunk)
+            .gte('recorded_at', boundedStartIso)
+            .lte('recorded_at', boundedEndIso)
+            .gt('price', 0)
+            .lte('price', MAX_VALID_VND_PRICE)
+            .order('recorded_at', { ascending: false })
+            .order('id', { ascending: false })
+            .range(from, cappedTo);
+          if (typeof pageRes.count === 'number' && pageRes.count > chunkCap) {
+            windowTruncated = true;
+          }
+          return pageRes;
+        }
+      );
+      const boundedChunkRows =
+        chunkRows.length > chunkCap
+          ? ((windowTruncated = true), chunkRows.slice(0, chunkCap))
+          : chunkRows;
+      lists.push(boundedChunkRows);
+      remainingGlobalRows = Math.max(
+        0,
+        remainingGlobalRows - boundedChunkRows.length
+      );
+    }
+    return lists;
+  };
 
   const [chunkWindowLists, chunkLowLists, chunkHighLists] = await Promise.all([
+    fetchBoundedWindowAcrossChunks(),
+    Promise.all(activeChunks.map((chunk) => queryExtremeForChunk(chunk, true))),
     Promise.all(
-      chunks.map((chunk) =>
-        fetchAllRows<RawPriceHistoryWindowRow>(
-          'mcp price history window',
-          async (from, to) => {
-            if (from >= maxRowsCap) {
-              windowTruncated = true;
-              return { data: [], error: null };
-            }
-            const cappedTo = Math.min(to, maxRowsCap - 1);
-            // Order descending so that if a window ever exceeds `maxRowsCap`,
-            // the newest observations (latestHistoryIso & latestWindowPointByOffer)
-            // are always retained rather than dropped.
-            const pageRes = await supabase
-              .from('price_history')
-              .select(
-                'id, product_id, price, price_original, recorded_at, source',
-                { count: 'exact' }
-              )
-              .in('product_id', chunk)
-              .gte('recorded_at', boundedStartIso)
-              .lte('recorded_at', boundedEndIso)
-              .gt('price', 0)
-              .lte('price', MAX_VALID_VND_PRICE)
-              .order('recorded_at', { ascending: false })
-              .order('id', { ascending: false })
-              .range(from, cappedTo);
-            if (
-              typeof pageRes.count === 'number' &&
-              pageRes.count > maxRowsCap
-            ) {
-              windowTruncated = true;
-            }
-            return pageRes;
-          }
-        )
-      )
+      activeChunks.map((chunk) => queryExtremeForChunk(chunk, false))
     ),
-    Promise.all(chunks.map((chunk) => queryExtremeForChunk(chunk, true))),
-    Promise.all(chunks.map((chunk) => queryExtremeForChunk(chunk, false))),
   ]);
 
   const points: PriceHistoryPoint[] = [];
@@ -1649,17 +1734,17 @@ export async function queryMasterProductPriceHistoryWindow(
       parseFiniteDecimalInput(safeGetOwn(off, 'price_current')),
       offerCur
     );
-    if (
-      Number.isFinite(price) &&
-      price > 0 &&
-      price <= MAX_VALID_VND_PRICE &&
-      (currentMinPrice === null || price < currentMinPrice)
-    ) {
-      currentMinPrice = normalizeFiniteNumber(price);
+    if (Number.isFinite(price) && price > 0 && price <= MAX_VALID_VND_PRICE) {
+      const normPrice = normalizeFiniteNumber(price);
+      if (currentMinPrice === null || normPrice < currentMinPrice) {
+        currentMinPrice = normPrice;
+      }
+      inspectCandidate(
+        normPrice,
+        resolveOfferVerificationObservedAt(off, null),
+        resolveOfferMerchantName(off)
+      );
     }
-  }
-  if (currentMinPrice !== null) {
-    inspectCandidate(currentMinPrice, boundedEndIso, null);
   }
 
   return {
@@ -1674,6 +1759,161 @@ export async function queryMasterProductPriceHistoryWindow(
     genuineDealCount: 0,
     windowTruncated,
   };
+}
+
+interface PriceHistoryWindowMemoryCacheEntry {
+  expiresAtMs: number;
+  value?: MasterProductPriceHistoryWindowResult;
+  inFlight?: Promise<MasterProductPriceHistoryWindowResult>;
+}
+
+const priceHistoryWindowMemoryCache = new Map<
+  string,
+  PriceHistoryWindowMemoryCacheEntry
+>();
+
+function buildOffersWindowCacheFingerprint(
+  offers: readonly MerchantOffer[]
+): string {
+  if (offers.length === 0) return 'offers:0';
+  const parts: string[] = [];
+  for (let i = 0; i < offers.length && i < 600; i += 1) {
+    const off = offers[i];
+    if (!isPlainRecord(off)) continue;
+    const id = sanitizeWindowEntityId(safeGetOwn(off, 'id'));
+    const cur = normalizePriceCurrency(
+      safeStringOrNull(safeGetOwn(off, 'currency'))
+    );
+    const price = sanitizeCurrencyPriceValue(
+      parseFiniteDecimalInput(safeGetOwn(off, 'price_current')),
+      cur
+    );
+    const avail = safeStringOrEmpty(safeGetOwn(off, 'availability'));
+    const obs =
+      safeStringOrEmpty(safeGetOwn(off, 'price_observed_at')) ||
+      safeStringOrEmpty(safeGetOwn(off, 'observed_at')) ||
+      safeStringOrEmpty(safeGetOwn(off, 'last_crawled_at'));
+    parts.push(
+      `${id}:${cur}:${Number.isFinite(price) ? price : 0}:${avail}:${obs}`
+    );
+  }
+  const digest = createHash('sha256')
+    .update(parts.join('|'), 'utf8')
+    .digest('hex')
+    .slice(0, 16);
+  return `offers:${offers.length}:${digest}`;
+}
+
+function prunePriceHistoryWindowMemoryCache(nowMs: number): void {
+  for (const [k, entry] of priceHistoryWindowMemoryCache) {
+    if (!entry.inFlight && entry.expiresAtMs <= nowMs) {
+      priceHistoryWindowMemoryCache.delete(k);
+    }
+  }
+  while (
+    priceHistoryWindowMemoryCache.size >=
+    MAX_PRICE_HISTORY_WINDOW_MEMORY_CACHE_ENTRIES
+  ) {
+    const oldestKey = priceHistoryWindowMemoryCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    priceHistoryWindowMemoryCache.delete(oldestKey);
+  }
+}
+
+/**
+ * Dual-layer cached wrapper for `queryMasterProductPriceHistoryWindow`:
+ * buckets `[windowStartIso, windowEndIso]` to 5-minute UTC boundaries (returning a
+ * superset that `computePriceHistoryWindowSummary` filters to exact `[cutoffMs, snapshotMs]`),
+ * deduplicating concurrent/repeated unauthenticated MCP calls via both a bounded
+ * 5-minute in-memory TTL cache and Next.js `withRateDataCache` (`rate:price-history`).
+ */
+export async function getCachedMasterProductPriceHistoryWindow(
+  masterProductId: string,
+  existingOffers: MerchantOffer[],
+  windowStartIso: string,
+  windowEndIso: string
+): Promise<MasterProductPriceHistoryWindowResult> {
+  const cleanMasterId = sanitizeWindowEntityId(masterProductId);
+  if (!cleanMasterId) {
+    return EMPTY_PRICE_HISTORY_WINDOW_SUMMARY;
+  }
+  const safeOffers = safeIsArray(existingOffers)
+    ? denseArrayElements<MerchantOffer>(existingOffers, 1_000).filter(
+        (o): o is MerchantOffer => isPlainRecord(o)
+      )
+    : [];
+  const safeEndMs = parseValidIsoTimestampMs(windowEndIso) ?? Date.now();
+  const safeStartMs = Math.min(
+    safeEndMs,
+    parseValidIsoTimestampMs(windowStartIso) ?? safeEndMs - 30 * DAY_MS
+  );
+  const bucketedStartIso = new Date(
+    Math.floor(safeStartMs / PRICE_HISTORY_WINDOW_CACHE_BUCKET_MS) *
+      PRICE_HISTORY_WINDOW_CACHE_BUCKET_MS
+  ).toISOString();
+  const bucketedEndIso = new Date(
+    Math.ceil(safeEndMs / PRICE_HISTORY_WINDOW_CACHE_BUCKET_MS) *
+      PRICE_HISTORY_WINDOW_CACHE_BUCKET_MS
+  ).toISOString();
+  const offersFingerprint = buildOffersWindowCacheFingerprint(safeOffers);
+  const memoryKey = `${cleanMasterId}|${offersFingerprint}|${bucketedStartIso}|${bucketedEndIso}`;
+  const nowMs = Date.now();
+
+  const existing = priceHistoryWindowMemoryCache.get(memoryKey);
+  if (existing) {
+    if (existing.value && existing.expiresAtMs > nowMs) {
+      priceHistoryWindowMemoryCache.delete(memoryKey);
+      priceHistoryWindowMemoryCache.set(memoryKey, existing);
+      return existing.value;
+    }
+    if (existing.inFlight) {
+      return existing.inFlight;
+    }
+    priceHistoryWindowMemoryCache.delete(memoryKey);
+  }
+
+  const runCachedQuery = withRateDataCache(
+    async () =>
+      queryMasterProductPriceHistoryWindow(
+        cleanMasterId,
+        safeOffers,
+        bucketedStartIso,
+        bucketedEndIso
+      ),
+    [
+      'rate-mcp-price-history-window',
+      cleanMasterId,
+      offersFingerprint,
+      bucketedStartIso,
+      bucketedEndIso,
+    ],
+    {
+      revalidate: 300,
+      tags: [RATE_CACHE_TAGS.PRICE_HISTORY, RATE_CACHE_TAGS.OFFERS],
+    }
+  );
+
+  const inFlight = runCachedQuery()
+    .then((result) => {
+      prunePriceHistoryWindowMemoryCache(Date.now());
+      priceHistoryWindowMemoryCache.set(memoryKey, {
+        expiresAtMs: Date.now() + PRICE_HISTORY_WINDOW_CACHE_TTL_MS,
+        value: result,
+      });
+      return result;
+    })
+    .catch((err) => {
+      priceHistoryWindowMemoryCache.delete(memoryKey);
+      throw err;
+    });
+
+  prunePriceHistoryWindowMemoryCache(nowMs);
+  priceHistoryWindowMemoryCache.set(memoryKey, {
+    expiresAtMs: nowMs + PRICE_HISTORY_WINDOW_CACHE_TTL_MS,
+    inFlight,
+  });
+
+  return inFlight;
 }
 
 export async function executeGetPriceHistorySummary(

@@ -1366,6 +1366,204 @@ async function testPaginatedPriceHistoryWindowAndCompareTokenFallback(): Promise
     resilientReaders
   );
   assert.equal(resilientHighlights.structuredContent.ok, true);
+
+  // 5. Large-window median regression (>5,000 samples): 5,000 samples at 1,000,000 VND
+  // followed by 5,001 samples at 2,000,000 VND must yield median 2,000,000 VND (never
+  // silently capping median computation at the first 5,000 elements).
+  const largeMedianPoints = Array.from({ length: 10_001 }, (_, idx) => ({
+    id: idx + 1,
+    product_id: 'off-dense-1',
+    price: idx < 5_000 ? 1_000_000 : 2_000_000,
+    recorded_at: new Date(
+      start85dMs + idx * Math.floor((80 * dayMs) / 10_001)
+    ).toISOString(),
+    source: 'crawler',
+  }));
+  const largeMedianSummary = computePriceHistoryWindowSummary({
+    days: 90,
+    snapshotIso: FIXED_NOW_ISO,
+    currency: 'VND',
+    historyPoints: largeMedianPoints,
+    plausibleInStockOffers: [
+      makeOffer({
+        id: 'off-dense-1',
+        price_current: 2_000_000,
+        price_observed_at: FIXED_NOW_ISO,
+      }),
+    ],
+  });
+  assert.equal(largeMedianSummary.windowTruncated, false);
+  assert.equal(largeMedianSummary.sampleCount, 10_001);
+  assert.equal(largeMedianSummary.minPrice, 1_000_000);
+  assert.equal(largeMedianSummary.medianPrice, 2_000_000);
+  assert.equal(largeMedianSummary.maxPrice, 2_000_000);
+
+  // 6. Multi-chunk global row cap (>150 offers across 2 chunks): total rows fetched across
+  // all chunks combined must be bounded by `maxWindowRowsOverride` (1,200), not `1,200 * 2`.
+  const multiChunkOffers: MerchantOffer[] = Array.from(
+    { length: 160 },
+    (_, idx) =>
+      makeOffer({
+        id: `off-chunk-${idx + 1}`,
+        merchant_id: `merchant-chunk-${idx + 1}`,
+        platform: 'shopee',
+        price_current: 20_000_000 + (idx % 5) * 100_000,
+        price_observed_at: FIXED_NOW_ISO,
+      })
+  );
+  const multiChunkRows: MockHistoryRow[] = [];
+  for (let i = 0; i < 900; i += 1) {
+    multiChunkRows.push({
+      id: 10_000 + i,
+      product_id: 'off-chunk-1',
+      price: 20_000_000,
+      price_original: null,
+      recorded_at: new Date(start85dMs + i * 60_000).toISOString(),
+      source: 'crawler',
+    });
+    multiChunkRows.push({
+      id: 20_000 + i,
+      product_id: 'off-chunk-155',
+      price: 20_500_000,
+      price_original: null,
+      recorded_at: new Date(start85dMs + (900 + i) * 60_000).toISOString(),
+      source: 'crawler',
+    });
+  }
+  let totalMultiChunkRowsReturned = 0;
+  const multiChunkClient: Pick<RateSchemaClient, 'from'> = {
+    from: () => {
+      let filterIds: string[] = [];
+      let gteVal: string | null = null;
+      let lteVal: string | null = null;
+      let wantsCount = false;
+      let rangeBounds: { from: number; to: number } | null = null;
+      let limitVal: number | null = null;
+      const run = () => {
+        const matched = multiChunkRows.filter(
+          (r) =>
+            filterIds.includes(r.product_id) &&
+            (gteVal === null || r.recorded_at >= gteVal) &&
+            (lteVal === null || r.recorded_at <= lteVal)
+        );
+        if (rangeBounds) {
+          const hardTo = Math.min(rangeBounds.to, rangeBounds.from + 999);
+          const sliced = matched.slice(rangeBounds.from, hardTo + 1);
+          totalMultiChunkRowsReturned += sliced.length;
+          return {
+            data: sliced,
+            error: null,
+            ...(wantsCount ? { count: matched.length } : {}),
+          };
+        }
+        return {
+          data: matched.slice(0, limitVal ?? 1),
+          error: null,
+        };
+      };
+      const b = {
+        select: (_c: string, opts?: { count?: string }) => {
+          wantsCount = opts?.count === 'exact';
+          return b;
+        },
+        in: (_c: string, vals: string[]) => {
+          filterIds = vals;
+          return b;
+        },
+        gte: (_c: string, iso: string) => {
+          gteVal = iso;
+          return b;
+        },
+        lte: (col: string, val: string | number) => {
+          if (col === 'recorded_at' && typeof val === 'string') lteVal = val;
+          return b;
+        },
+        gt: () => b,
+        order: () => b,
+        range: (from: number, to: number) => {
+          rangeBounds = { from, to };
+          return Promise.resolve(run());
+        },
+        limit: (n: number) => {
+          limitVal = n;
+          return Promise.resolve(run());
+        },
+      };
+      return b as unknown as ReturnType<RateSchemaClient['from']>;
+    },
+  };
+  const multiChunkHistory = await queryMasterProductPriceHistoryWindow(
+    'mp-multi-chunk',
+    multiChunkOffers,
+    windowStartIso,
+    windowEndIso,
+    multiChunkClient,
+    1_200
+  );
+  assert.equal(multiChunkHistory.windowTruncated, true);
+  assert.equal(multiChunkHistory.points.length, 1_200);
+  assert.equal(
+    totalMultiChunkRowsReturned,
+    1_200,
+    'Expected global cap of 1,200 rows across both 150-offer chunks combined'
+  );
+
+  // 7. Dedicated public per-tool rate limit for `get_price_history_summary` (bypassed for internal token).
+  const tightHistoryLimiter = new BoundedSlidingWindowRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 2,
+    maxBuckets: 10,
+  });
+  const baseLimitOpts: HandleMcpRequestOptions = {
+    ...makeOpts({
+      nowIso: () => FIXED_NOW_ISO,
+      getCachedMasterProductBySlug: async (slug) =>
+        slug === 'dense-flagship-phone-256gb' ? denseProduct : null,
+      getCachedMasterProductOffers: async () => denseOffers,
+      getMasterProductPriceHistoryWindow: async () => pagedHistory,
+    }),
+    priceHistoryRateLimiter: tightHistoryLimiter,
+    internalToken: 'internal-secret-token-for-test-001',
+  };
+  const makeHistoryCall = (extraHeaders?: Record<string, string>) =>
+    new NextRequest('https://rate.vn/api/mcp', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        accept: 'application/json',
+        'x-forwarded-for': '203.0.113.55',
+        ...extraHeaders,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'phs-rl',
+        method: 'tools/call',
+        params: {
+          name: 'get_price_history_summary',
+          arguments: { slug: 'dense-flagship-phone-256gb', days: 30 },
+        },
+      }),
+    });
+  assert.equal(
+    (await handleMcpHttpPost(makeHistoryCall(), baseLimitOpts)).status,
+    200
+  );
+  assert.equal(
+    (await handleMcpHttpPost(makeHistoryCall(), baseLimitOpts)).status,
+    200
+  );
+  const limitedPublicRes = await handleMcpHttpPost(
+    makeHistoryCall(),
+    baseLimitOpts
+  );
+  assert.equal(limitedPublicRes.status, 429);
+  const internalBypassRes = await handleMcpHttpPost(
+    makeHistoryCall({
+      authorization: 'Bearer internal-secret-token-for-test-001',
+    }),
+    baseLimitOpts
+  );
+  assert.equal(internalBypassRes.status, 200);
 }
 
 async function main(): Promise<void> {
