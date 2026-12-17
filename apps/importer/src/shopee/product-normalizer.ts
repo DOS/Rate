@@ -16,6 +16,11 @@ import {
 } from '@repo/shared-data/rules';
 import { SELLER_CLAIM_RE } from './display-name-cleanup.js';
 import { foldLookalikes } from './lookalike-fold.js';
+import {
+  extractConsumableAttributeCustomFields,
+  extractMarketplaceAttributeCustomFields,
+  originCountryFromMarketplaceValue,
+} from './marketplace-attribute-custom-fields.js';
 import type { ShopeeProduct } from './types.js';
 import {
   namesCeramicCase,
@@ -35,7 +40,27 @@ import {
   readSamsungWatchVariant,
 } from './variant-attributes.js';
 
-export { detectProductOrigin, type ProductOrigin };
+export {
+  detectProductOrigin,
+  extractConsumableAttributeCustomFields,
+  extractMarketplaceAttributeCustomFields,
+  originCountryFromMarketplaceValue,
+  type ProductOrigin,
+};
+
+const WAVE_E_CUSTOM_FIELD_ALIASES: Readonly<Record<string, string>> = {
+  btu: 'capacity_btu',
+  cooling_ways: 'two_way',
+  fridge_style: 'door_style',
+  coverage_m2: 'room_area_m2',
+  hepa_grade: 'filter_grades',
+};
+
+function canonicalWaveECustomFieldKey(key: string): string {
+  return Object.hasOwn(WAVE_E_CUSTOM_FIELD_ALIASES, key)
+    ? WAVE_E_CUSTOM_FIELD_ALIASES[key]!
+    : key;
+}
 
 export const MAX_VALID_RAM_GB = 2048;
 export const MAX_VALID_STORAGE_GB = 65536;
@@ -6228,43 +6253,6 @@ const CONSUMABLE_ORIGIN_COUNTRY_RULES: ReadonlyArray<readonly [RegExp, string]> 
   ],
 ];
 
-/**
- * The country a marketplace "Made in" attribute value names (`Việt Nam`, `Nhật Bản`, `Pháp`),
- * in the English name `custom_fields.origin_country` stores, or undefined for a value that
- * names no known country (`Đang cập nhật`, `Khác`). Reads the value alone, never a title.
- */
-export function originCountryFromMarketplaceValue(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const text = value.normalize('NFC').replace(/\s+/g, ' ').trim().slice(0, 80);
-  if (!text) return undefined;
-  return extractConsumableOriginCountry(text);
-}
-
-const MARKETPLACE_MADE_IN_NAME_RE = /^xu[aấ]t\s{1,2}x[uứ]\s{0,2}\(\s{0,2}made\s{1,2}in\s{0,2}\)$/iu;
-
-/**
- * The `custom_fields` a listing's marketplace attributes state for a consumable category:
- * today `origin_country` from the Tiki "Xuất xứ (Made in)" attribute. The brand's own
- * country (`Xuất xứ thương hiệu`) is not the product's origin and is never read
- * (DOS/Rate#2870). Attribute entries are `{ name, value }` pairs.
- */
-export function extractConsumableAttributeCustomFields(
-  attributes: unknown
-): Record<string, string> {
-  const fields: Record<string, string> = {};
-  if (!Array.isArray(attributes)) return fields;
-  for (const attr of attributes.slice(0, 200)) {
-    if (!attr || typeof attr !== 'object') continue;
-    const { name, value } = attr as { name?: unknown; value?: unknown };
-    if (typeof name !== 'string' || !MARKETPLACE_MADE_IN_NAME_RE.test(name.trim().slice(0, 60))) {
-      continue;
-    }
-    const country = originCountryFromMarketplaceValue(value);
-    if (country && fields.origin_country === undefined) fields.origin_country = country;
-  }
-  return fields;
-}
-
 function extractConsumableOriginCountry(title: string): string | undefined {
   const direct = matchFirstRule(title, CONSUMABLE_ORIGIN_COUNTRY_RULES);
   if (direct) return direct;
@@ -11826,20 +11814,39 @@ export class ProductNormalizer {
             : undefined
         )
       : specCustomFields;
-    // A marketplace "Made in" attribute states the origin outright, so it outranks the
-    // title guess for the same key (DOS/Rate#2870).
-    const attributeCustomFields = isWaveE3
-      ? extractConsumableAttributeCustomFields(safeRaw.attributes)
-      : undefined;
-    const sourcedCustomFields =
-      extractedTitleCustomFields ||
-      (attributeCustomFields && Object.keys(attributeCustomFields).length > 0)
-        ? { ...extractedTitleCustomFields, ...attributeCustomFields }
+    // Marketplace retailer attributes (Wave E1/E3/E6) state specs explicitly, so they outrank
+    // title guesses for the same canonical fact (DOS/Rate#2870, DOS/Rate#4240).
+    const attributeCustomFields =
+      isWaveE1 || isWaveE3 || isWaveE6Product
+        ? extractMarketplaceAttributeCustomFields(categorySlug, safeRaw.attributes)
         : undefined;
+    const hasAttributeCustomFields =
+      Boolean(attributeCustomFields) && Object.keys(attributeCustomFields!).length > 0;
+    const attrCanonicalKeys = hasAttributeCustomFields
+      ? new Set(Object.keys(attributeCustomFields!).map(canonicalWaveECustomFieldKey))
+      : undefined;
+    const filteredTitleCustomFields =
+      extractedTitleCustomFields && attrCanonicalKeys
+        ? Object.fromEntries(
+            Object.entries(extractedTitleCustomFields).filter(
+              ([key]) => !attrCanonicalKeys.has(canonicalWaveECustomFieldKey(key))
+            )
+          )
+        : extractedTitleCustomFields;
+    const sourcedCustomFields =
+      filteredTitleCustomFields || hasAttributeCustomFields
+        ? { ...filteredTitleCustomFields, ...attributeCustomFields }
+        : undefined;
+    const preservedCanonicalKeys = preservedCustomFields
+      ? new Set(Object.keys(preservedCustomFields).map(canonicalWaveECustomFieldKey))
+      : undefined;
     const missingExtractedFields = sourcedCustomFields
       ? Object.fromEntries(
           Object.entries(sourcedCustomFields).filter(
-            ([key]) => !preservedCustomFields || !Object.hasOwn(preservedCustomFields, key)
+            ([key]) =>
+              !preservedCustomFields ||
+              (!Object.hasOwn(preservedCustomFields, key) &&
+                !preservedCanonicalKeys!.has(canonicalWaveECustomFieldKey(key)))
           )
         )
       : undefined;
