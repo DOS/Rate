@@ -1418,6 +1418,7 @@
     "intentPinnedPriceAlertBtn": "Đã ghim báo giá",
     "intentCheckAllBtn": "Kiểm tra tất cả",
     "intentCheckingAllBtn": "Đang kiểm tra...",
+    "intentCancelCheckBtn": "Hủy",
     "intentAlertsOnBtn": "Báo deal: bật",
     "intentAlertsOffBtn": "Báo deal: tắt",
     "intentAlertsToggleAria": "Bật hoặc tắt tự động kiểm tra deal mới cho nhu cầu: {query}",

@@ -183,21 +183,12 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const clientKey = extractClientRateLimitKey(safeRequestHeaders(request));
-    rateLimitCheck = await checkIntentMatchDeploymentQuota(clientKey, {
-      cost: 1,
-    });
-    if (!rateLimitCheck.allowed) {
-      if (rateLimitCheck.quotaStoreUnavailable) {
-        return quotaUnavailableResponse(baseNoStoreHeaders, rateLimitCheck);
-      }
-      return quotaExceededResponse(baseNoStoreHeaders, rateLimitCheck);
-    }
-
-    let rlHeaders = buildRateLimitHeaders(rateLimitCheck);
-    const errorBaseHeaders: Record<string, string> = {
+    const unconsumedErrorHeaders: Record<string, string> = {
       ...baseNoStoreHeaders,
-      ...rlHeaders,
+      ...buildPublicPolicyRateLimitHeaders(
+        INTENT_MATCH_CLIENT_LIMIT_PER_MIN,
+        60
+      ),
       [DATA_FRESHNESS_HEADER]: DATA_FRESHNESS_UNKNOWN,
     };
 
@@ -206,7 +197,9 @@ export async function POST(request: NextRequest) {
       MAX_INTENT_CHECK_BODY_BYTES
     );
     if (bodyRead.tooLarge) {
-      return ensureFreshnessHeader(payloadTooLargeResponse(errorBaseHeaders));
+      return ensureFreshnessHeader(
+        payloadTooLargeResponse(unconsumedErrorHeaders)
+      );
     }
     if (bodyRead.value === null) {
       return ensureFreshnessHeader(
@@ -214,25 +207,25 @@ export async function POST(request: NextRequest) {
           400,
           'Invalid JSON request body',
           undefined,
-          errorBaseHeaders
+          unconsumedErrorHeaders
         )
       );
     }
 
     const validated = validateIntentCheckRequest(bodyRead.value);
 
-    if (validated.intents.length > 1) {
-      rateLimitCheck = await checkIntentMatchDeploymentQuota(clientKey, {
-        cost: validated.intents.length - 1,
-      });
-      if (!rateLimitCheck.allowed) {
-        if (rateLimitCheck.quotaStoreUnavailable) {
-          return quotaUnavailableResponse(baseNoStoreHeaders, rateLimitCheck);
-        }
-        return quotaExceededResponse(baseNoStoreHeaders, rateLimitCheck);
+    const clientKey = extractClientRateLimitKey(safeRequestHeaders(request));
+    rateLimitCheck = await checkIntentMatchDeploymentQuota(clientKey, {
+      cost: validated.intents.length,
+    });
+    if (!rateLimitCheck.allowed) {
+      if (rateLimitCheck.quotaStoreUnavailable) {
+        return quotaUnavailableResponse(baseNoStoreHeaders, rateLimitCheck);
       }
-      rlHeaders = buildRateLimitHeaders(rateLimitCheck);
+      return quotaExceededResponse(baseNoStoreHeaders, rateLimitCheck);
     }
+
+    const rlHeaders = buildRateLimitHeaders(rateLimitCheck);
 
     const result = await checkShoppingIntents(validated);
     const freshness =

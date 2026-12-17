@@ -51,6 +51,7 @@ import {
 } from '../../../server/rate/shopping-intent';
 import ShoppingIntentPanel, {
   executeShoppingIntentBatchCheck,
+  executeShoppingIntentMultiBatchCheck,
   promoteShoppingIntentMatchToWatchlist,
   reconcileSavedIntentSingleRefresh,
   scheduleShoppingIntentAutoCheck,
@@ -66,6 +67,7 @@ import {
   removeShoppingIntent,
   sanitizeLastSeenPricesMap,
   saveShoppingIntent,
+  selectAllIntentsForManualCheck,
   selectIntentsForBackgroundCheck,
   setShoppingIntentAlertsEnabled,
 } from '../shopping-intent-store';
@@ -725,6 +727,80 @@ describe('Shopping Intent Watch Phase 2 - batch check API, diff store, and watch
     assert.equal(
       batchExceedingRemaining.headers.get(DATA_FRESHNESS_HEADER),
       'unknown'
+    );
+    // Single-step weighted quota admission after validation:
+    // the rejected cost=5 batch MUST NOT consume 1 unit, leaving all 2 remaining units intact!
+    const retryExceedingRemaining = await intentCheckPost(
+      new NextRequest('https://rate.vn/api/v1/rate/watchlist/intent-check', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-forwarded-for': sharedIp,
+        },
+        body: JSON.stringify({
+          intents: Array.from({ length: 5 }, (_, idx) => ({
+            id: `intent-retry-${idx + 1}`,
+            criteria: baseCriteria,
+          })),
+        }),
+      })
+    );
+    assert.equal(retryExceedingRemaining.status, 429);
+
+    const remainingTwoUnitsCheck = await checkIntentMatchDeploymentQuota(
+      sharedIp,
+      { cost: 2 }
+    );
+    assert.equal(
+      remainingTwoUnitsCheck.allowed,
+      true,
+      'Rejected multi-intent 429s must not burn partial 1-unit quota from remaining 2 units'
+    );
+    assert.equal(remainingTwoUnitsCheck.remaining, 0);
+
+    // Malformed 400 requests on intent-check (invalid JSON, empty intents, >5 intents, empty criteria)
+    // run validation BEFORE quota consumption and burn 0 units even across 25 consecutive 400s!
+    const malformedIp = '203.0.113.92';
+    const malformedPayloads = [
+      '{bad-json',
+      JSON.stringify({ intents: [] }),
+      JSON.stringify({
+        intents: Array.from({ length: 6 }, (_, idx) => ({
+          id: `over-${idx + 1}`,
+          criteria: baseCriteria,
+        })),
+      }),
+      JSON.stringify({
+        intents: [{ id: 'empty-crit', criteria: {} }],
+      }),
+    ];
+    for (let i = 0; i < 25; i += 1) {
+      const badRes = await intentCheckPost(
+        new NextRequest('https://rate.vn/api/v1/rate/watchlist/intent-check', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-forwarded-for': malformedIp,
+          },
+          body: malformedPayloads[i % malformedPayloads.length]!,
+        })
+      );
+      assert.equal(
+        badRes.status,
+        400,
+        `Malformed request #${i + 1} must return 400 without draining quota into 429`
+      );
+      assert.equal(badRes.headers.get('ratelimit-limit'), '20');
+    }
+    const postMalformedQuota = await checkIntentMatchDeploymentQuota(
+      malformedIp,
+      { cost: 5 }
+    );
+    assert.equal(postMalformedQuota.allowed, true);
+    assert.equal(
+      postMalformedQuota.remaining,
+      15,
+      '25 malformed 400 requests on intent-check must consume 0 quota units'
     );
   });
 
@@ -1490,6 +1566,136 @@ describe('Shopping Intent Watch Phase 2 - batch check API, diff store, and watch
         )?.lastSeenPricesByProductId?.['mp-rebound'],
         21_000_000
       );
+
+      // 8. Multi-batch Check all (> 5 saved intents, e.g. 7 intents) sequentially processes chunks of [5, 2]
+      // with incremental progress, in-flight deletion reconciliation, and mid-run AbortController cancel support.
+      backing.clear();
+      for (let i = 1; i <= 7; i += 1) {
+        saveShoppingIntent({
+          id: `intent-multi-${i}`,
+          query: `Multi-batch laptop goal #${i}`,
+          criteria: {
+            ...baseCriteria,
+            maxPriceVnd: 18_000_000 + i * 1_000_000,
+          },
+          alertsEnabled: i % 2 === 1,
+          lastCheckedAt:
+            i === 7 ? null : new Date(FIXED_NOW_MS - i * 120_000).toISOString(),
+          lastSeenPricesByProductId: { [`mp-multi-${i}`]: 24_000_000 },
+        });
+      }
+      const sevenSaved = getSavedShoppingIntents();
+      assert.equal(sevenSaved.length, 7);
+
+      const orderedAllSeven = selectAllIntentsForManualCheck(sevenSaved);
+      assert.equal(orderedAllSeven.length, 7);
+      assert.equal(
+        orderedAllSeven[0]?.id,
+        'intent-multi-7',
+        'Never-checked intent #7 must be prioritized first in full manual Check all queue'
+      );
+      assert.equal(orderedAllSeven[1]?.id, 'intent-multi-6');
+
+      const postedBatches: string[][] = [];
+      const progressEvents: Array<{ checked: number; total: number }> = [];
+      const multiBatchFetch: typeof fetch = (async (_url, init) => {
+        const parsedBody = JSON.parse(String(init?.body ?? '{}')) as {
+          intents: Array<{ id: string; criteria: ShoppingIntentCriteria }>;
+        };
+        const batchIds = parsedBody.intents.map((it) => it.id);
+        postedBatches.push(batchIds);
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              locale: 'en',
+              count: parsedBody.intents.length,
+              checkedAt: '2026-12-17T03:00:00.000Z',
+              freshness: '2026-12-17T02:58:00.000Z',
+              results: parsedBody.intents.map((it, idx) => ({
+                id: it.id,
+                criteria: it.criteria,
+                summaryChips: buildShoppingIntentSummary(it.criteria, 'en'),
+                totalCandidatesScanned: 6,
+                count: 1,
+                matches: [
+                  makeMatchItem({
+                    masterProductId: `mp-${it.id}`,
+                    slug: `slug-${it.id}`,
+                    lowestVerifiedPriceVnd: 19_000_000 + idx * 100_000,
+                  }),
+                ],
+                dealSignature: 'v1:fedcba9876543210fedcba98',
+                freshness: '2026-12-17T02:58:00.000Z',
+              })),
+            },
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }
+        );
+      }) as typeof fetch;
+
+      const fullMultiOutcome = await executeShoppingIntentMultiBatchCheck({
+        intents: orderedAllSeven,
+        locale: 'en',
+        signal: new AbortController().signal,
+        fetchImpl: multiBatchFetch,
+        onChunkSuccess: (p) => {
+          progressEvents.push({ checked: p.checked, total: p.total });
+        },
+      });
+      assert.equal(fullMultiOutcome.ok, true);
+      assert.deepEqual(
+        postedBatches.map((b) => b.length),
+        [5, 2],
+        '7 saved intents must be checked sequentially in chunks of 5 and 2 without dropping intents 6+'
+      );
+      assert.deepEqual(progressEvents, [
+        { checked: 5, total: 7 },
+        { checked: 7, total: 7 },
+      ]);
+      assert.equal(Object.keys(fullMultiOutcome.diffsById).length, 7);
+      assert.equal(Object.keys(fullMultiOutcome.resultsById).length, 7);
+      for (let i = 1; i <= 7; i += 1) {
+        const persisted: SavedShoppingIntent | undefined =
+          fullMultiOutcome.updatedSavedIntents.find(
+            (savedItem: SavedShoppingIntent) =>
+              savedItem.id === `intent-multi-${i}`
+          );
+        assert.equal(persisted?.lastCheckedAt, '2026-12-17T03:00:00.000Z');
+      }
+
+      // Mid-run cancel after chunk 1 aborts before chunk 2 while preserving chunk 1 snapshots & diffs!
+      const cancelController = new AbortController();
+      const cancelledBatches: string[][] = [];
+      const cancelOutcome = await executeShoppingIntentMultiBatchCheck({
+        intents: orderedAllSeven,
+        locale: 'en',
+        signal: cancelController.signal,
+        fetchImpl: (async (url, init) => {
+          const parsedBody = JSON.parse(String(init?.body ?? '{}')) as {
+            intents: Array<{ id: string }>;
+          };
+          cancelledBatches.push(parsedBody.intents.map((it) => it.id));
+          return multiBatchFetch(url, init);
+        }) as typeof fetch,
+        onChunkSuccess: () => {
+          cancelController.abort();
+        },
+      });
+      assert.equal(cancelOutcome.ok, false);
+      if (!cancelOutcome.ok) {
+        assert.equal(cancelOutcome.aborted, true);
+      }
+      assert.equal(
+        cancelledBatches.length,
+        1,
+        'Aborting after chunk 1 must prevent chunk 2 from issuing a network request'
+      );
+      assert.equal(cancelOutcome.checkedCount, 5);
+      assert.equal(Object.keys(cancelOutcome.diffsById).length, 5);
     } finally {
       (globalThis as unknown as { window: typeof originalWindow }).window =
         originalWindow;
@@ -1618,6 +1824,29 @@ describe('Shopping Intent Watch Phase 2 - batch check API, diff store, and watch
       assert.ok(buyerIdx > 0 && expertIdx > buyerIdx);
       assert.doesNotMatch(html, /\b\d+(?:[.,]\d+)?\s*\/\s*10(?![\d/])/);
       assert.doesNotMatch(html, /[\u2013\u2014]/);
+
+      const checkingHtml = renderToStaticMarkup(
+        React.createElement(
+          AppRouterContext.Provider,
+          { value: mockRouter },
+          React.createElement(
+            IntlProvider,
+            { locale, timeZone: 'Asia/Ho_Chi_Minh', messages: wsMessages },
+            React.createElement(ShoppingIntentPanel, {
+              locale,
+              initialSavedIntents: savedIntents,
+              initialWatchedSlugs: [],
+              initialIsBatchChecking: true,
+              initialBatchCheckProgress: { checked: 5, total: 7 },
+            })
+          )
+        )
+      );
+      assert.ok(checkingHtml.includes('(5/7)'));
+      assert.ok(
+        checkingHtml.includes('data-testid="shopping-intent-cancel-check-btn"')
+      );
+      assert.doesNotMatch(checkingHtml, /[\u2013\u2014]/);
     }
 
     // Static fetch & dash hygiene audit on ShoppingIntentPanel.tsx, shopping-intent-store.ts, and intent-check/route.ts

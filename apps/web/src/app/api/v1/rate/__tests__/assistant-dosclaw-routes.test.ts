@@ -3658,7 +3658,11 @@ async function testDurableCrossInstancePostgresDailyAndGlobalQuotas() {
     );
     assert.equal(gRes.status, 200);
     assert.equal(gRes.headers.get('ratelimit-limit'), '10');
-    assert.equal(gRes.headers.get('ratelimit-remaining'), String(2 - g));
+    assert.equal(
+      gRes.headers.get('ratelimit-remaining'),
+      '9',
+      'Guest RateLimit-Remaining must reflect only personal/network counters and never leak shared guest pool capacity'
+    );
   }
   assert.equal(partitionUpstreamCalls, 3);
   assert.equal(
@@ -3799,6 +3803,31 @@ async function testDurableCrossInstancePostgresDailyAndGlobalQuotas() {
   };
   assert.equal(coldGuestBody.error.code, 'GUEST_GLOBAL_QUOTA_EXCEEDED');
   assert.equal(coldGuestBody.error.quotaScope, 'guest_global_daily');
+  const fifthGuestDayKey = buildAssistantDurableQuotaKey(
+    'guest-day',
+    `anon:${fifthGuestHex}`,
+    config.hmacKey
+  );
+  const fifthGuestNetKey = buildAssistantDurableQuotaKey(
+    'guest-net-day',
+    '198.51.100.78',
+    config.hmacKey
+  );
+  assert.equal(
+    simPartition.rows.get(fifthGuestDayKey)?.hits ?? 0,
+    0,
+    'Cold-isolate guest sub-cap rejection must NOT burn guest personal counter'
+  );
+  assert.equal(
+    simPartition.rows.get(fifthGuestNetKey)?.hits ?? 0,
+    0,
+    'Cold-isolate guest sub-cap rejection must NOT burn guest network counter'
+  );
+  assert.equal(
+    simPartition.rows.get(ASSISTANT_GUEST_GLOBAL_DAILY_QUOTA_KEY)?.hits,
+    3,
+    'Cold-isolate guest sub-cap rejection must NOT increment exhausted guest-global counter'
+  );
   assert.equal(
     simPartition.rows.get(ASSISTANT_GLOBAL_DAILY_QUOTA_KEY)?.hits,
     3,
@@ -3924,6 +3953,128 @@ async function testDurableCrossInstancePostgresDailyAndGlobalQuotas() {
     5,
     'Non-consuming global peek must never increment site-wide global counter'
   );
+  const fourthGuestNetKey = buildAssistantDurableQuotaKey(
+    'guest-net-day',
+    '198.51.100.77',
+    config.hmacKey
+  );
+  assert.equal(
+    simPartition.rows.get(fourthGuestKey)?.hits ?? 0,
+    0,
+    'Cold/post-TTL global exhaustion must NOT burn guest personal counter'
+  );
+  assert.equal(
+    simPartition.rows.get(fourthGuestNetKey)?.hits ?? 0,
+    0,
+    'Cold/post-TTL global exhaustion must NOT burn guest network counter'
+  );
+  assert.equal(
+    simPartition.rows.get(ASSISTANT_GUEST_GLOBAL_DAILY_QUOTA_KEY)?.hits,
+    3,
+    'Cold/post-TTL global exhaustion must NOT increment guest-global counter'
+  );
+
+  // When global-day:all is exhausted (5/5 via 1 guest + 4 members) while guest-global-day:all still has room (1/3),
+  // a cold-isolate guest request peeks global-day:all FIRST and returns 429 GLOBAL_QUOTA_EXCEEDED without burning
+  // guest-day, guest-net-day, OR guest-global-day:all! Also verify in-memory guest RateLimit-Remaining hygiene.
+  const memberHeavyNowMs = 1_783_750_000_000;
+  const simMemberHeavy = createSimulatedPostgresQuotaAdminClient(
+    () => memberHeavyNowMs
+  );
+  simMemberHeavy.rows.set(ASSISTANT_GUEST_GLOBAL_DAILY_QUOTA_KEY, {
+    hits: 1,
+    expiresAtMs: memberHeavyNowMs + 86_400_000,
+  });
+  simMemberHeavy.rows.set(ASSISTANT_GLOBAL_DAILY_QUOTA_KEY, {
+    hits: 5,
+    expiresAtMs: memberHeavyNowMs + 86_400_000,
+  });
+  const sixthGuestHex = `d6${'ab'.repeat(15)}`;
+  const sixthGuestCookie = `${RATE_AI_ANON_COOKIE}=${signAnonVisitorCookie(sixthGuestHex, config.hmacKey)}`;
+  const sixthGuestTok = signAssistantSessionToken(
+    TEST_SESSION_ID,
+    `anon:${sixthGuestHex}`,
+    config.hmacKey
+  );
+  const sixthGuestDayKey = buildAssistantDurableQuotaKey(
+    'guest-day',
+    `anon:${sixthGuestHex}`,
+    config.hmacKey
+  );
+  const sixthGuestNetKey = buildAssistantDurableQuotaKey(
+    'guest-net-day',
+    '198.51.100.88',
+    config.hmacKey
+  );
+  const memberHeavyGuestRes = await handleAssistantSendMessage(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+        Cookie: sixthGuestCookie,
+        'x-forwarded-for': '198.51.100.88',
+      },
+      body: JSON.stringify({
+        sessionId: TEST_SESSION_ID,
+        sessionToken: sixthGuestTok,
+        message: 'Guest when global=5/5 and guest-global=1/3',
+      }),
+    }),
+    makeDeps({
+      env: partitionEnv,
+      now: () => memberHeavyNowMs,
+      limiters: createAssistantQuotaLimiters(),
+      getAdminClient: () => simMemberHeavy.adminClient,
+      fetchImpl: partitionFetch,
+    })
+  );
+  assert.equal(memberHeavyGuestRes.status, 429);
+  assert.equal(
+    ((await memberHeavyGuestRes.json()) as { error: { code: string } }).error
+      .code,
+    'GLOBAL_QUOTA_EXCEEDED'
+  );
+  assert.equal(
+    simMemberHeavy.rpcCalls.length,
+    0,
+    'Exhausted global-day:all peek must short-circuit with 0 consume RPCs'
+  );
+  assert.equal(simMemberHeavy.rows.get(sixthGuestDayKey)?.hits ?? 0, 0);
+  assert.equal(simMemberHeavy.rows.get(sixthGuestNetKey)?.hits ?? 0, 0);
+  assert.equal(
+    simMemberHeavy.rows.get(ASSISTANT_GUEST_GLOBAL_DAILY_QUOTA_KEY)?.hits,
+    1,
+    'Exhausted global-day:all must NOT burn remaining guest-global-day:all slot'
+  );
+
+  // In-memory fallback guest RateLimit-Remaining also reflects strictly personal/network counters (9, never 2).
+  const inMemoryGuestRes = await handleAssistantSendMessage(
+    new NextRequest(`${ORIGIN}/api/v1/rate/assistant/messages`, {
+      method: 'POST',
+      headers: {
+        Origin: ORIGIN,
+        'Content-Type': 'application/json',
+        Cookie: sixthGuestCookie,
+        'x-forwarded-for': '198.51.100.89',
+      },
+      body: JSON.stringify({
+        sessionId: TEST_SESSION_ID,
+        sessionToken: sixthGuestTok,
+        message: 'In-memory guest header hygiene check',
+      }),
+    }),
+    makeDeps({
+      env: partitionEnv,
+      now: () => memberHeavyNowMs,
+      limiters: createAssistantQuotaLimiters(),
+      durableQuotaStore: null,
+      fetchImpl: partitionFetch,
+    })
+  );
+  assert.equal(inMemoryGuestRes.status, 200);
+  assert.equal(inMemoryGuestRes.headers.get('ratelimit-limit'), '10');
+  assert.equal(inMemoryGuestRes.headers.get('ratelimit-remaining'), '9');
 
   // When RATE_ASSISTANT_GUEST_GLOBAL_DAILY_LIMIT === RATE_ASSISTANT_GLOBAL_DAILY_LIMIT (0 reserved member slots),
   // guest sub-cap RPC is skipped and exhaustion returns GLOBAL_QUOTA_EXCEEDED even on a cold isolate.

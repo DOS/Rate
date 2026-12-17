@@ -671,6 +671,44 @@ export function selectIntentsForBackgroundCheck(
   return candidates.slice(0, maxBatch).map((c) => c.item);
 }
 
+export function selectAllIntentsForManualCheck(
+  intents: readonly SavedShoppingIntent[]
+): SavedShoppingIntent[] {
+  const candidates: Array<{
+    readonly item: SavedShoppingIntent;
+    readonly checkedMs: number;
+    readonly index: number;
+  }> = [];
+  const seenIds = new Set<string>();
+  let idx = 0;
+
+  iterateDenseOwnArray(intents, MAX_SAVED_SHOPPING_INTENTS, (entry) => {
+    const item = sanitizeSavedIntentRecord(entry);
+    if (!item || seenIds.has(item.id)) return;
+    seenIds.add(item.id);
+    const checkedMs = item.lastCheckedAt
+      ? Date.parse(item.lastCheckedAt)
+      : Number.NEGATIVE_INFINITY;
+    appendItem(candidates, {
+      item,
+      checkedMs: Number.isFinite(checkedMs)
+        ? checkedMs
+        : Number.NEGATIVE_INFINITY,
+      index: idx,
+    });
+    idx += 1;
+  });
+
+  candidates.sort((a, b) => {
+    if (a.checkedMs !== b.checkedMs) {
+      return a.checkedMs - b.checkedMs;
+    }
+    return a.index - b.index;
+  });
+
+  return candidates.map((c) => c.item);
+}
+
 function sanitizeSavedIntentRecord(raw: unknown): SavedShoppingIntent | null {
   if (!isPlainRecord(raw)) return null;
   const rawId = cleanBoundedText(ownProp(raw, 'id'), 64);

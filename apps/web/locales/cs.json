@@ -1418,6 +1418,7 @@
     "intentPinnedPriceAlertBtn": "Hlídání ceny aktivní",
     "intentCheckAllBtn": "Zkontrolovat vše",
     "intentCheckingAllBtn": "Kontroluji...",
+    "intentCancelCheckBtn": "Zrušit",
     "intentAlertsOnBtn": "Upozornění zapnuta",
     "intentAlertsOffBtn": "Upozornění vypnuta",
     "intentAlertsToggleAria": "Přepnout automatickou kontrolu nových nabídek pro záměr: {query}",
