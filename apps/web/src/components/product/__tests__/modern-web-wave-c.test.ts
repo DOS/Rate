@@ -1,0 +1,437 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import * as sass from 'sass';
+import ProductDetailJumpBar, {
+  computeJumpScrollTop,
+  computeJumpTabHorizontalScroll,
+  resolveActiveJumpSection,
+  resolveJumpScrollBehavior,
+  sanitizeJumpBarItems,
+} from '../ProductDetailJumpBar';
+import MobileQuickDock, {
+  MOBILE_DOCK_OFFSET_CSS_VAR,
+  formatMobileDockAriaLabel,
+  hasActiveOpenDialog,
+  resolveMobileDockColumns,
+  shouldHideMobileQuickDock,
+} from '../MobileQuickDock';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const productDir = join(here, '..');
+const webSrcDir = join(here, '..', '..', '..');
+const webRoot = join(webSrcDir, '..');
+
+const jumpBarCssPath = join(productDir, 'ProductDetailJumpBar.module.css');
+const jumpBarTsxPath = join(productDir, 'ProductDetailJumpBar.tsx');
+const dockCssPath = join(productDir, 'MobileQuickDock.module.css');
+const dockTsxPath = join(productDir, 'MobileQuickDock.tsx');
+const pdvPagePath = join(webSrcDir, 'app/[locale]/smartphones/[slug]/page.tsx');
+const homePagePath = join(webSrcDir, 'app/[locale]/page.tsx');
+const pageShellPath = join(webSrcDir, 'app/[locale]/components/page-shell.tsx');
+const styleScssPath = join(webSrcDir, 'app/style/scss/style.scss');
+
+const SAMPLE_DOCK_LABELS = {
+  dockAria: 'Quick product actions',
+  compare: 'Compare',
+  compared: 'Compared',
+  compareLimit: 'Tray full',
+  watchPrice: 'Watch price',
+  watchingPrice: 'Watching',
+  askAi: 'Ask Rate AI',
+} as const;
+
+const SAMPLE_ITEM = {
+  slug: 'iphone-16-pro-max-256gb',
+  name: 'iPhone 16 Pro Max 256GB',
+  brand: 'Apple',
+  thumbnail: 'https://cdn.rate.vn/phones/iphone-16-pm.webp',
+  min_price: 29_990_000,
+  currency: 'VND' as const,
+  categoryPath: '/smartphones',
+};
+
+describe('Wave C: PDP Sticky Jump Bar (DOS/Rate#4225)', () => {
+  it('sanitizes jump items, deduplicates IDs, and blocks unsafe keys', () => {
+    const cleaned = sanitizeJumpBarItems([
+      { id: '#specs-section', label: 'Specs' },
+      { id: 'specs-section', label: 'Duplicate' },
+      { id: '__proto__', label: 'Blocked' },
+      { id: 'bad id!', label: 'Invalid' },
+      { id: 'jreviews-section', label: '  Reviews (12)  ' },
+      { id: 'offers-table', label: '' },
+    ]);
+    assert.deepEqual(cleaned, [
+      { id: 'specs-section', label: 'Specs' },
+      { id: 'jreviews-section', label: 'Reviews (12)' },
+    ]);
+  });
+
+  it('resolves active section across intersecting, scrolled-past, and top-of-page states', () => {
+    const order = [
+      'specs-section',
+      'jreviews-section',
+      'pdv-price-history',
+      'offers-table',
+    ];
+
+    // Prefers intersecting section closest to the reading threshold.
+    assert.equal(
+      resolveActiveJumpSection(
+        [
+          { id: 'specs-section', isIntersecting: true, top: -220 },
+          { id: 'jreviews-section', isIntersecting: true, top: 132 },
+          { id: 'pdv-price-history', isIntersecting: false, top: 920 },
+        ],
+        order,
+        'specs-section',
+        140
+      ),
+      'jreviews-section'
+    );
+
+    // Falls back to the last passed section when inside a long gap between observer bands.
+    assert.equal(
+      resolveActiveJumpSection(
+        [
+          { id: 'specs-section', isIntersecting: false, top: -900 },
+          { id: 'jreviews-section', isIntersecting: false, top: -180 },
+          { id: 'pdv-price-history', isIntersecting: false, top: 640 },
+        ],
+        order,
+        'specs-section',
+        140
+      ),
+      'jreviews-section'
+    );
+
+    // Keeps current active ID when all sections remain below the threshold.
+    assert.equal(
+      resolveActiveJumpSection(
+        [{ id: 'specs-section', isIntersecting: false, top: 420 }],
+        order,
+        'specs-section',
+        140
+      ),
+      'specs-section'
+    );
+
+    assert.equal(resolveActiveJumpSection([], [], null), null);
+  });
+
+  it('computes clamped jump scroll targets, reduced-motion scroll behavior, and horizontal tab centering', () => {
+    assert.equal(computeJumpScrollTop(520, 300, 136), 684);
+    assert.equal(computeJumpScrollTop(40, 20, 136), 0);
+    assert.equal(resolveJumpScrollBehavior(true), 'auto');
+    assert.equal(resolveJumpScrollBehavior(false), 'smooth');
+    // Already visible tab returns null.
+    assert.equal(computeJumpTabHorizontalScroll(40, 90, 0, 320), null);
+    // Off-screen right tab centers cleanly inside nav container.
+    assert.equal(computeJumpTabHorizontalScroll(340, 100, 0, 320), 230);
+  });
+
+  it('renders accessible SSR markup with aria-current="location" and preserves CSS contracts', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(ProductDetailJumpBar, {
+        ariaLabel: 'Jump to a section',
+        testId: 'pdv-jump-nav',
+        items: [
+          { id: 'specs-section', label: 'Specs' },
+          { id: 'jreviews-section', label: 'Reviews (12)' },
+          { id: 'pdv-price-history', label: 'Price history' },
+          { id: 'offers-table', label: 'Where to buy (3)' },
+        ],
+      })
+    );
+
+    assert.match(html, /<nav\b[^>]*data-testid="pdv-jump-nav"/);
+    assert.match(html, /aria-label="Jump to a section"/);
+    assert.match(html, /href="#specs-section"[^>]*aria-current="location"/);
+    assert.match(html, /href="#jreviews-section"/);
+    assert.match(html, /href="#pdv-price-history"/);
+    assert.match(html, /href="#offers-table"/);
+
+    // Renders nothing when no valid sections exist.
+    const emptyHtml = renderToStaticMarkup(
+      React.createElement(ProductDetailJumpBar, {
+        ariaLabel: 'Jump to a section',
+        items: [],
+      })
+    );
+    assert.equal(emptyHtml, '');
+
+    const css = readFileSync(jumpBarCssPath, 'utf8');
+    const strippedCss = css.replace(/\/\*[\s\S]*?\*\//g, '');
+    assert.match(css, /position:\s*sticky/);
+    assert.match(css, /@container\s+scroll-state\(stuck:\s*top\)/);
+    assert.match(css, /height:\s*36px/);
+    assert.match(css, /border-radius:\s*6px/);
+    assert.match(css, /text-transform:\s*none/);
+    assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
+    assert.doesNotMatch(strippedCss, /#[0-9a-f]{3,8}\b/i);
+    assert.doesNotMatch(strippedCss, /\b100vw\b/);
+    assert.doesNotMatch(strippedCss, /color-mix\(\s*in\s+oklch\b/i);
+  });
+});
+
+describe('Wave C: Mobile Thumb-Zone Quick Dock (DOS/Rate#4225)', () => {
+  it('yields cleanly whenever Ask Rate AI, Cmd+K, or any native <dialog open> is active', () => {
+    assert.equal(
+      shouldHideMobileQuickDock({
+        assistantOpen: false,
+        commandPaletteOpen: false,
+        hasOpenModalDialog: false,
+      }),
+      false
+    );
+    assert.equal(
+      shouldHideMobileQuickDock({
+        assistantOpen: true,
+        commandPaletteOpen: false,
+        hasOpenModalDialog: false,
+      }),
+      true
+    );
+    assert.equal(
+      shouldHideMobileQuickDock({
+        assistantOpen: false,
+        commandPaletteOpen: true,
+        hasOpenModalDialog: false,
+      }),
+      true
+    );
+    assert.equal(
+      shouldHideMobileQuickDock({
+        assistantOpen: false,
+        commandPaletteOpen: false,
+        hasOpenModalDialog: true,
+      }),
+      true
+    );
+
+    assert.equal(hasActiveOpenDialog(null), false);
+    assert.equal(
+      hasActiveOpenDialog({
+        querySelector: (selector: string) =>
+          selector === 'dialog[open]' ? ({} as Element) : null,
+      }),
+      true
+    );
+    assert.equal(hasActiveOpenDialog({ querySelector: () => null }), false);
+  });
+
+  it('formats WCAG 2.5.3 label-in-name aria-labels and adapts column count per entity capability', () => {
+    assert.equal(
+      formatMobileDockAriaLabel('Compare', 'iPhone 16 Pro Max'),
+      'Compare: iPhone 16 Pro Max'
+    );
+    assert.equal(formatMobileDockAriaLabel('Watch price', ''), 'Watch price');
+    assert.equal(
+      resolveMobileDockColumns({ showWatchPrice: true, showAskAi: true }),
+      3
+    );
+    assert.equal(
+      resolveMobileDockColumns({ showWatchPrice: false, showAskAi: true }),
+      2
+    );
+    assert.equal(
+      resolveMobileDockColumns({ showWatchPrice: true, showAskAi: false }),
+      2
+    );
+    assert.equal(
+      resolveMobileDockColumns({ showWatchPrice: false, showAskAi: false }),
+      1
+    );
+    assert.equal(MOBILE_DOCK_OFFSET_CSS_VAR, '--rate-mobile-dock-offset');
+  });
+
+  it('renders accessible SSR dock controls with safe-area styling and respects assistant feature flag', () => {
+    const prevFlag = process.env.NEXT_PUBLIC_RATE_ASSISTANT_ENABLED;
+    try {
+      process.env.NEXT_PUBLIC_RATE_ASSISTANT_ENABLED = 'true';
+      const fullHtml = renderToStaticMarkup(
+        React.createElement(MobileQuickDock, {
+          item: SAMPLE_ITEM,
+          showWatchPrice: true,
+          labels: SAMPLE_DOCK_LABELS,
+        })
+      );
+      assert.match(fullHtml, /role="region"/);
+      assert.match(fullHtml, /data-testid="pdv-mobile-quick-dock"/);
+      assert.match(fullHtml, /data-testid="mobile-dock-compare"/);
+      assert.match(fullHtml, /data-testid="mobile-dock-watch"/);
+      assert.match(fullHtml, /data-testid="mobile-dock-ask-ai"/);
+      assert.match(fullHtml, /aria-controls="rate-assistant-sidebar"/);
+      assert.match(fullHtml, /--rate-dock-cols:3/);
+      // Never collides with hero .rate-chip-btn selector counts.
+      assert.equal(fullHtml.includes('rate-chip-btn'), false);
+
+      delete process.env.NEXT_PUBLIC_RATE_ASSISTANT_ENABLED;
+      const noAiHtml = renderToStaticMarkup(
+        React.createElement(MobileQuickDock, {
+          item: SAMPLE_ITEM,
+          showWatchPrice: false,
+          labels: SAMPLE_DOCK_LABELS,
+        })
+      );
+      assert.match(noAiHtml, /data-testid="mobile-dock-compare"/);
+      assert.equal(noAiHtml.includes('mobile-dock-watch'), false);
+      assert.equal(noAiHtml.includes('mobile-dock-ask-ai'), false);
+      assert.match(noAiHtml, /--rate-dock-cols:1/);
+    } finally {
+      if (prevFlag === undefined) {
+        delete process.env.NEXT_PUBLIC_RATE_ASSISTANT_ENABLED;
+      } else {
+        process.env.NEXT_PUBLIC_RATE_ASSISTANT_ENABLED = prevFlag;
+      }
+    }
+
+    const css = readFileSync(dockCssPath, 'utf8');
+    const strippedCss = css.replace(/\/\*[\s\S]*?\*\//g, '');
+    assert.match(css, /env\(safe-area-inset-bottom,\s*0px\)/);
+    assert.match(
+      css,
+      /@media\s*\(min-width:\s*768px\)\s*\{\s*\.dock\s*\{\s*display:\s*none\s*!important;/
+    );
+    assert.match(css, /min-height:\s*44px/);
+    assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
+    assert.doesNotMatch(strippedCss, /#[0-9a-f]{3,8}\b/i);
+    assert.doesNotMatch(strippedCss, /\b100vw\b/);
+    assert.doesNotMatch(strippedCss, /color-mix\(\s*in\s+oklch\b/i);
+  });
+});
+
+describe('Wave C: Homepage 0 B JS budget, CSS budget, PDP adoption, and i18n parity', () => {
+  it('keeps Wave C components off homepage and shared PageShell, and keeps style.scss <= 22,500 B', () => {
+    const homeSrc = readFileSync(homePagePath, 'utf8');
+    const shellSrc = readFileSync(pageShellPath, 'utf8');
+    for (const symbol of [
+      'ProductDetailJumpBar',
+      'MobileQuickDock',
+      'InfoTip',
+    ]) {
+      assert.equal(
+        homeSrc.includes(symbol),
+        false,
+        `Homepage must not import ${symbol}`
+      );
+      assert.equal(
+        shellSrc.includes(symbol),
+        false,
+        `PageShell must not import ${symbol}`
+      );
+    }
+
+    const compiledStyleCss = sass.compile(styleScssPath, {
+      style: 'compressed',
+    }).css;
+    const styleBytes = Buffer.byteLength(compiledStyleCss, 'utf8');
+    assert.ok(
+      styleBytes <= 22_500,
+      `Compiled style.scss (${styleBytes} B) must stay <= 22,500 B`
+    );
+
+    const pdvSrc = readFileSync(pdvPagePath, 'utf8');
+    for (const marker of [
+      'ProductDetailJumpBar',
+      'MobileQuickDock',
+      'testId="pdv-score-filter-info"',
+      'testId="pdv-expert-score-info"',
+      'testId="pdv-bayesian-info"',
+      'testId="pdv-verified-price-info"',
+    ]) {
+      assert.ok(
+        pdvSrc.includes(marker),
+        `ProductDetailView must wire ${marker}`
+      );
+    }
+
+    // Zero em/en-dashes in all new Wave C source files.
+    for (const filePath of [
+      jumpBarTsxPath,
+      jumpBarCssPath,
+      dockTsxPath,
+      dockCssPath,
+    ]) {
+      const content = readFileSync(filePath, 'utf8');
+      assert.equal(
+        /[\u2013\u2014]|&[mn]dash;/i.test(content),
+        false,
+        `${filePath} must not contain em/en-dashes`
+      );
+    }
+  });
+
+  it('maintains complete vi/en/cs i18n parity with zero /10 strings and zero em/en-dashes', () => {
+    const waveCKeys = [
+      'jumpNavPlaceDetails',
+      'expertScoreInfoLabel',
+      'expertScoreInfo',
+      'automatedBenchmarkInfo',
+      'bayesianConfidenceInfoLabel',
+      'bayesianConfidenceInfo',
+      'bayesianConfidenceInfoWithPct',
+      'verifiedPriceInfoLabel',
+      'verifiedPriceInfo',
+      'mobileDockAria',
+      'mobileDockCompare',
+      'mobileDockCompared',
+      'mobileDockCompareLimit',
+      'mobileDockWatch',
+      'mobileDockWatched',
+      'mobileDockAskAi',
+    ] as const;
+
+    const catalogs = {
+      vi: JSON.parse(
+        readFileSync(join(webRoot, 'locales/vi.json'), 'utf8')
+      ) as {
+        productDetail: Record<string, string>;
+      },
+      en: JSON.parse(
+        readFileSync(join(webRoot, 'locales/en.json'), 'utf8')
+      ) as {
+        productDetail: Record<string, string>;
+      },
+      cs: JSON.parse(
+        readFileSync(join(webRoot, 'locales/cs.json'), 'utf8')
+      ) as {
+        productDetail: Record<string, string>;
+      },
+    };
+
+    for (const key of waveCKeys) {
+      const viVal = catalogs.vi.productDetail[key];
+      const enVal = catalogs.en.productDetail[key];
+      const csVal = catalogs.cs.productDetail[key];
+      assert.ok(viVal && viVal.trim().length > 0, `vi.productDetail.${key}`);
+      assert.ok(enVal && enVal.trim().length > 0, `en.productDetail.${key}`);
+      assert.ok(csVal && csVal.trim().length > 0, `cs.productDetail.${key}`);
+      assert.notEqual(
+        csVal,
+        enVal,
+        `cs.productDetail.${key} must be translated into Czech`
+      );
+      for (const [loc, val] of [
+        ['vi', viVal],
+        ['en', enVal],
+        ['cs', csVal],
+      ] as const) {
+        assert.equal(
+          /[\u2013\u2014]|&[mn]dash;/i.test(val),
+          false,
+          `${loc}.productDetail.${key} must not contain em/en-dashes`
+        );
+        assert.equal(
+          /\/\s*10\b|thang\s+10|10[- ]point|out\s+of\s+10|10bod/i.test(val),
+          false,
+          `${loc}.productDetail.${key} must obey 5-star UI rule`
+        );
+      }
+    }
+  });
+});

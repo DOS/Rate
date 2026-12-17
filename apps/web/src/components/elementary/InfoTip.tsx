@@ -1,88 +1,375 @@
 'use client';
 
-import { useEffect, useId, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import { CatalogUiIcon } from '@/components/elementary/CatalogUiIcon';
+import { cn } from '@/lib/utils';
+import styles from './InfoTip.module.css';
 
 /**
- * A small info (i) button with a short explanation (DOS/Rate#1946). The text
- * shows on hover and on keyboard focus (CSS), and a tap or click pins it open
- * until the next tap, a press outside or Escape, so it also works on touch
- * screens. Escape also hides a bubble opened by hover or focus (WCAG 1.4.13)
- * until the pointer or focus leaves. The button's accessible name is `label`
- * and the text is its description, so screen readers read it without opening
- * anything.
+ * Lightweight accessible info (i) button powered by the native HTML Top-Layer
+ * Popover API (`popover="auto"`, DOS/Rate#1946, #4225).
  *
- * The bubble is positioned against the nearest positioned ancestor, so the
- * caller decides how wide it may grow (the scoreboard uses the score label).
+ * - Tap/click uses native `popoverTarget` + `popoverTargetAction="toggle"` with
+ *   built-in light-dismiss and Escape handling, escaping `overflow: hidden`
+ *   ancestors cleanly in the Top Layer.
+ * - Mouse hover and keyboard `:focus-visible` open the tooltip per WCAG 1.4.13
+ *   (hoverable, persistent, Escape-dismissible until pointer/focus leaves).
+ * - Positions via progressive CSS Anchor Positioning (`anchor-name` +
+ *   `position-area: block-end span-all` + `position-try-fallbacks: flip-block`)
+ *   with a viewport-clamped `position: fixed` fallback for runtimes without
+ *   CSS Anchor Positioning.
  */
 const UNSAFE_TEXT_RE = /[\p{Cc}\p{Cs}]+/gu;
+const ANCHOR_STRIP_RE = /[^a-zA-Z0-9_-]+/g;
+const HOVER_CLOSE_DELAY_MS = 90;
+const FALLBACK_GAP_PX = 6;
+const FALLBACK_VIEWPORT_MARGIN_PX = 12;
 
 export const sanitizeInfoTipText = (value: unknown): string =>
   typeof value === 'string' ? value.replace(UNSAFE_TEXT_RE, '').trim() : '';
+
+export function buildInfoTipAnchorName(rawId: unknown): string {
+  const cleaned =
+    typeof rawId === 'string'
+      ? rawId.replace(ANCHOR_STRIP_RE, '').slice(0, 48)
+      : '';
+  return `--rate-tip-${cleaned || 'anchor'}`;
+}
+
+export interface InfoTipRectLike {
+  readonly top: number;
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface InfoTipFallbackPosition {
+  readonly top: number;
+  readonly left: number;
+  readonly placement: 'bottom' | 'top';
+}
+
+/**
+ * Pure viewport-clamped positioner used when CSS Anchor Positioning is
+ * unavailable (e.g., Firefox / older Safari). Guarantees the tooltip stays
+ * within `[marginPx, viewport.width - bubble.width - marginPx]` horizontally
+ * and flips above the trigger when insufficient vertical space remains below.
+ */
+export function computeInfoTipFallbackPosition(
+  triggerRect: InfoTipRectLike,
+  bubbleSize: { readonly width: number; readonly height: number },
+  viewport: { readonly width: number; readonly height: number },
+  options?: { readonly gapPx?: number; readonly marginPx?: number }
+): InfoTipFallbackPosition {
+  const gap = Math.max(0, options?.gapPx ?? FALLBACK_GAP_PX);
+  const margin = Math.max(0, options?.marginPx ?? FALLBACK_VIEWPORT_MARGIN_PX);
+  const safeVw =
+    Number.isFinite(viewport.width) && viewport.width > 0
+      ? viewport.width
+      : 390;
+  const safeVh =
+    Number.isFinite(viewport.height) && viewport.height > 0
+      ? viewport.height
+      : 844;
+  const safeW =
+    Number.isFinite(bubbleSize.width) && bubbleSize.width > 0
+      ? Math.min(bubbleSize.width, Math.max(0, safeVw - margin * 2))
+      : 0;
+  const safeH =
+    Number.isFinite(bubbleSize.height) && bubbleSize.height > 0
+      ? bubbleSize.height
+      : 0;
+
+  const triggerCenterX = triggerRect.left + triggerRect.width / 2;
+  const maxLeft = Math.max(margin, safeVw - safeW - margin);
+  const idealLeft = triggerCenterX - safeW / 2;
+  const clampedLeft = Math.round(
+    Math.min(maxLeft, Math.max(margin, idealLeft))
+  );
+
+  const spaceBelow = safeVh - triggerRect.bottom - gap - margin;
+  const spaceAbove = triggerRect.top - gap - margin;
+  const placeTop = safeH > 0 && spaceBelow < safeH && spaceAbove >= spaceBelow;
+
+  const rawTop = placeTop
+    ? triggerRect.top - gap - safeH
+    : triggerRect.bottom + gap;
+  const maxTop = Math.max(margin, safeVh - safeH - margin);
+  const clampedTop = Math.round(Math.min(maxTop, Math.max(margin, rawTop)));
+
+  return {
+    top: clampedTop,
+    left: clampedLeft,
+    placement: placeTop ? 'top' : 'bottom',
+  };
+}
+
+function supportsNativePopover(el: HTMLElement | null): boolean {
+  return Boolean(
+    el &&
+    typeof el.showPopover === 'function' &&
+    typeof el.hidePopover === 'function'
+  );
+}
+
+function supportsCssAnchorPositioning(): boolean {
+  if (typeof CSS === 'undefined' || typeof CSS.supports !== 'function') {
+    return false;
+  }
+  try {
+    return (
+      CSS.supports('anchor-name', '--a') &&
+      CSS.supports('position-area', 'block-end')
+    );
+  } catch {
+    return false;
+  }
+}
+
+type AnchorStyle = CSSProperties & {
+  anchorName?: string;
+  positionAnchor?: string;
+};
+
+export interface InfoTipProps {
+  readonly label: string;
+  readonly text: string;
+  readonly testId?: string;
+  readonly className?: string;
+}
 
 export default function InfoTip({
   label,
   text,
   testId,
-}: {
-  label: string;
-  text: string;
-  testId?: string;
-}) {
-  const [pinned, setPinned] = useState(false);
-  const [hovered, setHovered] = useState(false);
-  const [dismissed, setDismissed] = useState(false);
+  className,
+}: InfoTipProps) {
+  const [open, setOpen] = useState(false);
+  const [fallbackPopover, setFallbackPopover] = useState(false);
+  const [fallbackCoords, setFallbackCoords] =
+    useState<InfoTipFallbackPosition | null>(null);
+
   const rootRef = useRef<HTMLSpanElement>(null);
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const bubbleRef = useRef<HTMLSpanElement>(null);
+  const pinnedRef = useRef(false);
+  const hoverInsideTriggerRef = useRef(false);
+  const hoverInsideBubbleRef = useRef(false);
+  const hoverOpenedRef = useRef(false);
+  const dismissedRef = useRef(false);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const tipId = useId();
+  const anchorIdent = buildInfoTipAnchorName(tipId);
 
-  useEffect(() => {
-    if (!pinned) return;
-    const onPointerDown = (e: PointerEvent) => {
-      if (!rootRef.current?.contains(e.target as Node)) setPinned(false);
-    };
-    document.addEventListener('pointerdown', onPointerDown);
-    return () => document.removeEventListener('pointerdown', onPointerDown);
-  }, [pinned]);
-
-  // Track the pointer so a hover-only bubble can be dismissed and a bubble
-  // hidden with Escape comes back on the next hover.
-  useEffect(() => {
-    const root = rootRef.current;
-    if (!root) return;
-    const onMouseEnter = () => setHovered(true);
-    const onMouseLeave = () => {
-      setHovered(false);
-      setDismissed(false);
-    };
-    root.addEventListener('mouseenter', onMouseEnter);
-    root.addEventListener('mouseleave', onMouseLeave);
-    return () => {
-      root.removeEventListener('mouseenter', onMouseEnter);
-      root.removeEventListener('mouseleave', onMouseLeave);
-    };
+  const clearCloseTimer = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
   }, []);
 
-  // Escape closes the bubble wherever focus is, also when it shows only
-  // because of hover (WCAG 1.4.13).
+  const syncFallbackPosition = useCallback(() => {
+    if (supportsCssAnchorPositioning()) {
+      setFallbackCoords(null);
+      return;
+    }
+    const btn = btnRef.current;
+    const bubble = bubbleRef.current;
+    if (!btn || !bubble || typeof window === 'undefined') return;
+    try {
+      const triggerRect = btn.getBoundingClientRect();
+      const bubbleRect = bubble.getBoundingClientRect();
+      const next = computeInfoTipFallbackPosition(
+        triggerRect,
+        {
+          width: bubbleRect.width || bubble.offsetWidth || 260,
+          height: bubbleRect.height || bubble.offsetHeight || 64,
+        },
+        { width: window.innerWidth, height: window.innerHeight }
+      );
+      setFallbackCoords(next);
+    } catch {
+      // Ignore layout measurement failures in restricted DOM environments.
+    }
+  }, []);
+
+  const showTip = useCallback(() => {
+    const bubble = bubbleRef.current;
+    if (!bubble) return;
+    if (supportsNativePopover(bubble)) {
+      try {
+        if (!bubble.matches(':popover-open')) {
+          bubble.showPopover();
+        }
+      } catch {
+        setFallbackPopover(true);
+        setOpen(true);
+      }
+    } else {
+      setFallbackPopover(true);
+      setOpen(true);
+    }
+  }, []);
+
+  const hideTip = useCallback(() => {
+    clearCloseTimer();
+    const bubble = bubbleRef.current;
+    pinnedRef.current = false;
+    hoverOpenedRef.current = false;
+    if (!bubble) {
+      setOpen(false);
+      return;
+    }
+    if (supportsNativePopover(bubble)) {
+      try {
+        if (bubble.matches(':popover-open')) {
+          bubble.hidePopover();
+        }
+      } catch {
+        setOpen(false);
+      }
+    } else {
+      setOpen(false);
+    }
+  }, [clearCloseTimer]);
+
+  const scheduleHoverClose = useCallback(() => {
+    clearCloseTimer();
+    closeTimerRef.current = setTimeout(() => {
+      closeTimerRef.current = null;
+      if (
+        !pinnedRef.current &&
+        !hoverInsideTriggerRef.current &&
+        !hoverInsideBubbleRef.current
+      ) {
+        hideTip();
+      }
+    }, HOVER_CLOSE_DELAY_MS);
+  }, [clearCloseTimer, hideTip]);
+
   useEffect(() => {
-    if (dismissed || !(pinned || hovered)) return;
+    return () => {
+      clearCloseTimer();
+    };
+  }, [clearCloseTimer]);
+
+  // Listen to native popover `toggle` events to stay synchronized with
+  // light-dismiss, Escape, and `popoverTarget` click/tap toggles.
+  useEffect(() => {
+    const bubble = bubbleRef.current;
+    if (!bubble) return;
+    if (!supportsNativePopover(bubble)) {
+      setFallbackPopover(true);
+      return;
+    }
+    const onToggle = (event: Event) => {
+      const nextOpen =
+        (event as Event & { newState?: string }).newState === 'open' ||
+        bubble.matches(':popover-open');
+      setOpen(nextOpen);
+      if (nextOpen) {
+        syncFallbackPosition();
+      } else {
+        pinnedRef.current = false;
+        hoverOpenedRef.current = false;
+      }
+    };
+    bubble.addEventListener('toggle', onToggle);
+    return () => {
+      bubble.removeEventListener('toggle', onToggle);
+    };
+  }, [syncFallbackPosition]);
+
+  // Keep fallback-positioned popovers aligned on resize/scroll and handle
+  // Escape dismissal cleanly (WCAG 1.4.13) across hover/focus/pinned states.
+  useEffect(() => {
+    if (!open) return;
+    syncFallbackPosition();
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return;
-      e.preventDefault();
-      setPinned(false);
-      setDismissed(true);
+      dismissedRef.current = true;
+      pinnedRef.current = false;
+      hoverOpenedRef.current = false;
+      if (fallbackPopover) {
+        e.preventDefault();
+        setOpen(false);
+      }
     };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [dismissed, pinned, hovered]);
+    const onPointerDown = (e: PointerEvent) => {
+      if (!fallbackPopover) return;
+      const target = e.target as Node | null;
+      if (
+        target &&
+        !rootRef.current?.contains(target) &&
+        !bubbleRef.current?.contains(target)
+      ) {
+        hideTip();
+      }
+    };
+    const onViewportChange = () => {
+      syncFallbackPosition();
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    document.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('resize', onViewportChange, { passive: true });
+    window.addEventListener('scroll', onViewportChange, { passive: true });
+    return () => {
+      document.removeEventListener('keydown', onKeyDown, true);
+      document.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('resize', onViewportChange);
+      window.removeEventListener('scroll', onViewportChange);
+    };
+  }, [open, fallbackPopover, hideTip, syncFallbackPosition]);
 
-  const classes = [
-    'rate-infotip',
-    pinned && 'is-open',
-    dismissed && 'is-dismissed',
-  ]
-    .filter(Boolean)
-    .join(' ');
+  const handleTriggerPointerEnter = (
+    e: ReactPointerEvent<HTMLButtonElement>
+  ) => {
+    if (e.pointerType === 'touch') return;
+    hoverInsideTriggerRef.current = true;
+    clearCloseTimer();
+    if (dismissedRef.current || open) return;
+    hoverOpenedRef.current = true;
+    showTip();
+  };
+
+  const handleTriggerPointerLeave = (
+    e: ReactPointerEvent<HTMLButtonElement>
+  ) => {
+    if (e.pointerType === 'touch') return;
+    hoverInsideTriggerRef.current = false;
+    dismissedRef.current = false;
+    if (!pinnedRef.current) {
+      scheduleHoverClose();
+    }
+  };
+
+  const handleBubblePointerEnter = (e: ReactPointerEvent<HTMLSpanElement>) => {
+    if (e.pointerType === 'touch') return;
+    hoverInsideBubbleRef.current = true;
+    clearCloseTimer();
+  };
+
+  const handleBubblePointerLeave = (e: ReactPointerEvent<HTMLSpanElement>) => {
+    if (e.pointerType === 'touch') return;
+    hoverInsideBubbleRef.current = false;
+    if (!hoverInsideTriggerRef.current) {
+      dismissedRef.current = false;
+    }
+    if (!pinnedRef.current) {
+      scheduleHoverClose();
+    }
+  };
 
   const safeLabel = sanitizeInfoTipText(label);
   const safeText = sanitizeInfoTipText(text);
@@ -90,30 +377,95 @@ export default function InfoTip({
     ? sanitizeInfoTipText(testId) || undefined
     : undefined;
 
+  const triggerStyle: AnchorStyle = { anchorName: anchorIdent };
+  const popoverStyle: AnchorStyle = {
+    positionAnchor: anchorIdent,
+    ...(fallbackCoords
+      ? { top: `${fallbackCoords.top}px`, left: `${fallbackCoords.left}px` }
+      : {}),
+  };
+
   return (
-    <span ref={rootRef} className={classes} data-testid={safeTestId}>
+    <span
+      ref={rootRef}
+      className={cn('rate-infotip', styles.root, className)}
+      data-testid={safeTestId}
+    >
       <button
+        ref={btnRef}
         type="button"
-        className="rate-infotip-btn"
+        className={cn('rate-infotip-btn', styles.trigger)}
+        style={triggerStyle}
         aria-label={safeLabel}
         aria-describedby={tipId}
-        onKeyDown={(e) => {
-          if (e.key !== 'Escape' || dismissed) return;
-          e.preventDefault();
-          setPinned(false);
-          setDismissed(true);
+        popoverTarget={tipId}
+        popoverTargetAction="toggle"
+        data-open={open ? 'true' : undefined}
+        onPointerEnter={handleTriggerPointerEnter}
+        onPointerLeave={handleTriggerPointerLeave}
+        onFocus={() => {
+          let isKeyboardFocus = false;
+          try {
+            isKeyboardFocus = Boolean(
+              btnRef.current?.matches(':focus-visible')
+            );
+          } catch {
+            isKeyboardFocus = false;
+          }
+          if (!isKeyboardFocus || dismissedRef.current || open) return;
+          showTip();
         }}
         onBlur={() => {
-          if (!hovered) setDismissed(false);
+          if (!hoverInsideTriggerRef.current && !hoverInsideBubbleRef.current) {
+            dismissedRef.current = false;
+          }
+          if (
+            !pinnedRef.current &&
+            !hoverInsideTriggerRef.current &&
+            !hoverInsideBubbleRef.current
+          ) {
+            hideTip();
+          }
         }}
-        onClick={() => {
-          setDismissed(false);
-          setPinned((open) => !open);
+        onClick={(e) => {
+          dismissedRef.current = false;
+          const bubble = bubbleRef.current;
+          if (!supportsNativePopover(bubble)) {
+            if (open) {
+              hideTip();
+            } else {
+              pinnedRef.current = true;
+              showTip();
+            }
+            return;
+          }
+          // If mouse hover opened the popover and the user clicks to pin it,
+          // keep it open instead of letting native toggle immediately hide it.
+          if (hoverOpenedRef.current && !pinnedRef.current && open) {
+            e.preventDefault();
+            pinnedRef.current = true;
+            hoverOpenedRef.current = false;
+            return;
+          }
+          // Native `popoverTarget` toggles open <-> closed; mirror pin state.
+          pinnedRef.current = !open;
+          hoverOpenedRef.current = false;
         }}
       >
         <CatalogUiIcon name="infoCircle" aria-hidden="true" />
       </button>
-      <span id={tipId} role="tooltip" className="rate-infotip-bubble">
+      <span
+        ref={bubbleRef}
+        id={tipId}
+        role="tooltip"
+        popover="auto"
+        className={cn('rate-infotip-bubble', styles.popover)}
+        style={popoverStyle}
+        data-popover-fallback={fallbackPopover ? 'true' : undefined}
+        data-open={open ? 'true' : undefined}
+        onPointerEnter={handleBubblePointerEnter}
+        onPointerLeave={handleBubblePointerLeave}
+      >
         {safeText}
       </span>
     </span>

@@ -901,96 +901,11 @@
   gap: 0.375rem;
 }
 
-// InfoTip (components/elementary/InfoTip.tsx, DOS/Rate#1946): an (i) button
-// whose bubble shows on hover, on keyboard focus and while pinned by a tap.
+// InfoTip (components/elementary/InfoTip.tsx, DOS/Rate#1946, #4225):
+// Top-Layer popover & CSS Anchor Positioning rules live in InfoTip.module.css;
+// keep the route-scoped inline wrapper hook here.
 .rate-infotip {
   display: inline-flex;
-}
-
-.rate-infotip-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  // 24x24 target (WCAG 2.5.8) without growing the label line.
-  width: 1.5rem;
-  height: 1.5rem;
-  margin: -0.25rem 0;
-  padding: 0;
-  font-size: 0.9375rem;
-  line-height: 1;
-  color: var(--rate-fg-secondary);
-  background: none;
-  border: 0;
-  border-radius: 50%;
-  cursor: help;
-
-  &:hover,
-  &:focus-visible,
-  .rate-infotip.is-open & {
-    color: var(--rate-fg-primary);
-  }
-}
-
-.rate-infotip-bubble {
-  position: absolute;
-  top: calc(100% + 0.25rem);
-  right: 0;
-  left: 0;
-  z-index: 20;
-  padding: 0.5rem 0.75rem;
-  font-size: 0.8125rem;
-  font-weight: 500;
-  line-height: 1.45;
-  white-space: normal;
-  color: var(--rate-fg-primary);
-  text-transform: none;
-  letter-spacing: normal;
-  background-color: var(--rate-bg-surface);
-  border: 1px solid var(--rate-border-strong);
-  border-radius: 8px;
-  box-shadow: 0 12px 28px -10px rgba(15, 23, 42, 0.35);
-  visibility: hidden;
-  opacity: 0;
-  transition:
-    opacity 0.12s ease,
-    visibility 0.12s ease;
-
-  // Bridges the gap to the button so the pointer can move onto the bubble.
-  &::before {
-    position: absolute;
-    right: 0;
-    bottom: 100%;
-    left: 0;
-    height: 0.5rem;
-    content: '';
-  }
-}
-
-.rate-infotip-btn:focus-visible + .rate-infotip-bubble,
-.rate-infotip.is-open .rate-infotip-bubble {
-  visibility: visible;
-  opacity: 1;
-}
-
-// Only real hover: a tap leaves :hover stuck on touch screens, which would
-// keep the bubble up after a second tap unpins it.
-@media (hover: hover) {
-  .rate-infotip:hover .rate-infotip-bubble {
-    visibility: visible;
-    opacity: 1;
-  }
-}
-
-// Escape hides it until the pointer or focus leaves (WCAG 1.4.13).
-.rate-infotip.is-dismissed .rate-infotip-bubble {
-  visibility: hidden;
-  opacity: 0;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .rate-infotip-bubble {
-    transition: none;
-  }
 }
 
 // Consolidated responsive and forced-colors overrides (cascade-preserving).
