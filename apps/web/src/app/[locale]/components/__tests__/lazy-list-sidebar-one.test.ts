@@ -249,7 +249,7 @@ describe('LazyListSidebarOne code-splitting & SSR facade (DOS/Rate#3974)', () =>
     );
     assert.match(
       sidebarSrc,
-      /^import\s+\{\s*isCanonicalCategorySlug\s*\}\s+from\s+['"]@\/lib\/rate-domain-shell['"];/m,
+      /^import\s+\{[^}]*\bisCanonicalCategorySlug\b[^}]*\}\s+from\s+['"]@\/lib\/rate-domain-shell['"];/m,
       'list-sidebar-one.tsx must import runtime isCanonicalCategorySlug from @/lib/rate-domain-shell'
     );
     assert.match(

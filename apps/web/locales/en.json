@@ -1472,6 +1472,7 @@
     "sortLabel": "Sort by",
     "sortBestValue": "Best value",
     "sortPriceAsc": "Price: low to high",
+    "sortPriceDesc": "Price: high to low",
     "sortSpreadDesc": "Biggest savings",
     "sortRatingDesc": "Highest rated",
     "categoriesShowMore": "+{count} more categories",

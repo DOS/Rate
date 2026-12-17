@@ -342,6 +342,23 @@ export default function DealFinderWorkspace({
     resolvedInitialState.q
   );
   const [page, setPage] = useState<number>(resolvedInitialState.page);
+  const [filterSheetOpen, setFilterSheetOpen] = useState(false);
+  const [filterSheetSide, setFilterSheetSide] = useState<SheetSide>('bottom');
+  const [draftCategory, setDraftCategory] = useState<
+    CanonicalCategorySlug | 'all'
+  >(resolvedInitialState.cat);
+  const [draftPersona, setDraftPersona] = useState<PersonaKey>(
+    resolvedInitialState.persona
+  );
+  const [draftCampaign, setDraftCampaign] = useState<SeasonalSaleFilterMode>(
+    resolvedInitialState.saleMode
+  );
+  const [draftMaxBudget, setDraftMaxBudget] = useState<number>(
+    resolvedInitialState.budget
+  );
+  const [draftSort, setDraftSort] = useState<DealsSortOption>(
+    resolvedInitialState.sort
+  );
   const [categoriesExpanded, setCategoriesExpanded] = useState<boolean>(false);
   const [copiedMarkdown, setCopiedMarkdown] = useState<boolean>(false);
   const [copiedRadarMd, setCopiedRadarMd] = useState<boolean>(false);
@@ -422,6 +439,12 @@ export default function DealFinderWorkspace({
     setMaxBudgetVnd(next.budget);
     setSearchQuery(next.q);
     setPage(next.page);
+    // Keep open filter sheet draft state reconciled with externally accepted URL changes (DOS/Rate#4245).
+    setDraftCategory(next.cat);
+    setDraftPersona(next.persona);
+    setDraftCampaign(next.saleMode);
+    setDraftMaxBudget(next.budget);
+    setDraftSort(next.sort);
   }, []);
 
   const handleUrlSearchChange = useCallback(
@@ -983,16 +1006,6 @@ export default function DealFinderWorkspace({
   const filterSheetTriggerRef = useRef<HTMLButtonElement | null>(null);
   const filterSheetApplyBtnRef = useRef<HTMLButtonElement | null>(null);
   const filterSheetFocusRafRef = useRef<number | null>(null);
-  const [filterSheetOpen, setFilterSheetOpen] = useState(false);
-  const [filterSheetSide, setFilterSheetSide] = useState<SheetSide>('bottom');
-  const [draftCategory, setDraftCategory] = useState<
-    CanonicalCategorySlug | 'all'
-  >(categoryFilter);
-  const [draftPersona, setDraftPersona] = useState<PersonaKey>(chosenPersona);
-  const [draftCampaign, setDraftCampaign] =
-    useState<SeasonalSaleFilterMode>(campaignFilter);
-  const [draftMaxBudget, setDraftMaxBudget] = useState<number>(maxBudgetVnd);
-  const [draftSort, setDraftSort] = useState<DealsSortOption>(sortBy);
 
   useEffect(() => {
     return () => {
@@ -1203,7 +1216,8 @@ export default function DealFinderWorkspace({
   const handleApplyFilterSheet = () => {
     pendingUrlApplyKeyRef.current = null;
     setCategoryFilter(draftCategory);
-    setPersona(effectiveDraftPersona);
+    // Preserve the saved draftPersona (render-time fallback handles preview/live ranking; DOS/Rate#4245).
+    setPersona(draftPersona);
     setCampaignFilter(draftCampaign);
     setMaxBudgetVnd(draftMaxBudget);
     setSortBy(draftSort);
@@ -1242,6 +1256,7 @@ export default function DealFinderWorkspace({
             >
               <option value="best_value">{t('sortBestValue')}</option>
               <option value="price_asc">{t('sortPriceAsc')}</option>
+              <option value="price_desc">{t('sortPriceDesc')}</option>
               <option value="spread_desc">{t('sortSpreadDesc')}</option>
               <option value="rating_desc">{t('sortRatingDesc')}</option>
             </select>
@@ -1259,7 +1274,7 @@ export default function DealFinderWorkspace({
               data-testid="deals-filter-sheet-trigger"
               aria-haspopup="dialog"
               aria-expanded={filterSheetOpen}
-              aria-controls="dealsFilterSheet"
+              aria-controls={filterSheetOpen ? 'dealsFilterSheet' : undefined}
               className="min-h-[44px] whitespace-nowrap sm:min-h-9"
               onClick={openFilterSheet}
             >
@@ -2318,6 +2333,7 @@ export default function DealFinderWorkspace({
               >
                 <option value="best_value">{t('sortBestValue')}</option>
                 <option value="price_asc">{t('sortPriceAsc')}</option>
+                <option value="price_desc">{t('sortPriceDesc')}</option>
                 <option value="spread_desc">{t('sortSpreadDesc')}</option>
                 <option value="rating_desc">{t('sortRatingDesc')}</option>
               </select>

@@ -5,7 +5,6 @@ import {
   RELATION_TYPES_CATALOG,
   getRelationTypeDefinition,
   isRelationTypeCode,
-  parseRelationFilterParamName,
   type CategoryRelationFacet,
   type CategoryRelationFacetTarget,
   type ForwardItemRelation,
@@ -26,6 +25,19 @@ import {
   readExpertScoreOrigin,
   type ExpertScoreOrigin,
 } from './expert-citations';
+import {
+  parseActiveRelationFilters,
+  sanitizeRelationCategorySlug,
+  sanitizeRelationSlug,
+  sanitizeRelationUuid,
+} from './item-relations-filters';
+
+export {
+  parseActiveRelationFilters,
+  sanitizeRelationCategorySlug,
+  sanitizeRelationSlug,
+  sanitizeRelationUuid,
+};
 
 const log = createLogger('lib.item-relations');
 
@@ -50,11 +62,11 @@ const MAX_ENTRIES_SCAN = 512;
 const MAX_TEXT_INPUT_LEN = 16_384;
 const MAX_ERROR_MESSAGE_LEN = 512;
 const MAX_SOURCE_URL_LEN = 2_048;
-const MAX_FILTER_TOKENS_SCAN = 200;
 const LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const CONTROL_CHAR_REPLACE_RE = /\p{Cc}+/gu;
 
 function safeIsArray(value: unknown): value is readonly unknown[] {
   try {
@@ -285,12 +297,7 @@ export const EMPTY_ITEM_RELATIONS: ItemRelationsPayload = Object.freeze({
   reverse_stats: [],
 });
 
-const UUID_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const SAFE_SLUG_REGEX = /^[a-z0-9][a-z0-9._-]{0,119}$/;
-const SAFE_CATEGORY_SLUG_REGEX = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const CONTROL_CHAR_REGEX = /\p{Cc}/u;
-const CONTROL_CHAR_REPLACE_RE = /\p{Cc}+/gu;
 const VALID_ENTITY_TYPES: ReadonlySet<EntityType> = new Set([
   'product',
   'service',
@@ -300,41 +307,6 @@ const VALID_ENTITY_TYPES: ReadonlySet<EntityType> = new Set([
 const RELATION_QUERY_CHUNK_SIZE = 100;
 const RELATION_PAGE_SIZE = 1000;
 const RELATION_MAX_PAGES = 20;
-
-export function sanitizeRelationUuid(raw: unknown): string {
-  if (typeof raw !== 'string' || HAS_LONE_SURROGATE_RE.test(raw)) return '';
-  const cleaned = raw.replace(CONTROL_CHAR_REPLACE_RE, '').trim().toLowerCase();
-  if (!UUID_REGEX.test(cleaned)) return '';
-  if (/^0+$/.test(cleaned.replace(/-/g, ''))) return '';
-  return cleaned;
-}
-
-export function sanitizeRelationSlug(raw: unknown): string {
-  if (typeof raw !== 'string' || HAS_LONE_SURROGATE_RE.test(raw)) return '';
-  const cleaned = raw
-    .replace(CONTROL_CHAR_REPLACE_RE, '')
-    .trim()
-    .toLowerCase()
-    .slice(0, 120);
-  if (
-    !SAFE_SLUG_REGEX.test(cleaned) ||
-    cleaned.includes('..') ||
-    cleaned.endsWith('.')
-  ) {
-    return '';
-  }
-  return cleaned;
-}
-
-export function sanitizeRelationCategorySlug(raw: unknown): string {
-  if (typeof raw !== 'string' || HAS_LONE_SURROGATE_RE.test(raw)) return '';
-  const cleaned = raw
-    .replace(CONTROL_CHAR_REPLACE_RE, '')
-    .trim()
-    .toLowerCase()
-    .slice(0, 64);
-  return SAFE_CATEGORY_SLUG_REGEX.test(cleaned) ? cleaned : '';
-}
 
 export function sanitizeRelationSourceUrl(raw: unknown): string | null {
   if (typeof raw !== 'string' || HAS_LONE_SURROGATE_RE.test(raw)) return null;
@@ -737,50 +709,6 @@ export function normalizeCategoryRelationFacets(
 
   out.sort((a, b) => a.display_order - b.display_order);
   return out;
-}
-
-/**
- * Extracts active `rel_<relation_type>` filter values (slugs or UUIDs) from
- * URL search params. Returns an empty object when no valid relation filter is active.
- */
-export function parseActiveRelationFilters(
-  rawSearch: Record<string, string | string[] | undefined>
-): Partial<Record<RelationTypeCode, string[]>> {
-  const result: Partial<Record<RelationTypeCode, string[]>> = {};
-  if (!isPlainRecord(rawSearch)) return result;
-
-  const entries = readOwnEntries(rawSearch);
-  for (let i = 0; i < entries.length; i += 1) {
-    const [paramName, rawValue] = entries[i]!;
-    const relationType = parseRelationFilterParamName(paramName);
-    if (!relationType) continue;
-    const rawList: unknown[] = safeIsArray(rawValue)
-      ? readOwnArrayItems(rawValue)
-      : typeof rawValue === 'string'
-        ? [rawValue]
-        : [];
-    const values: string[] = [];
-    const seen = new Set<string>();
-    for (let j = 0; j < rawList.length; j += 1) {
-      const chunk = rawList[j];
-      if (typeof chunk !== 'string') continue;
-      const tokens = chunk.split(',', MAX_FILTER_TOKENS_SCAN);
-      for (let k = 0; k < tokens.length; k += 1) {
-        const token = tokens[k]!;
-        const cleaned =
-          sanitizeRelationUuid(token) || sanitizeRelationSlug(token);
-        if (!cleaned || seen.has(cleaned)) continue;
-        seen.add(cleaned);
-        appendItem(values, cleaned);
-        if (values.length >= 20) break;
-      }
-      if (values.length >= 20) break;
-    }
-    if (values.length > 0) {
-      setOwnProperty(result, relationType, values);
-    }
-  }
-  return result;
 }
 
 interface UntypedRelationQuery {

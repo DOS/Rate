@@ -387,6 +387,7 @@ export default function LeaderboardHubSsrFacade({
                 variant="primary"
                 size="sm"
                 aria-pressed={true}
+                className="min-h-[44px] sm:min-h-9"
                 data-testid="category-picker-inline-hub"
               >
                 <LeaderboardIcon name="grid" aria-hidden="true" />
@@ -400,6 +401,7 @@ export default function LeaderboardHubSsrFacade({
                   variant="outline"
                   size="sm"
                   aria-pressed={false}
+                  className="min-h-[44px] sm:min-h-9"
                   data-testid={`category-quick-${item.slug}`}
                 >
                   <LeaderboardIcon name={item.iconName} aria-hidden="true" />
@@ -413,7 +415,7 @@ export default function LeaderboardHubSsrFacade({
                 size="sm"
                 aria-expanded={false}
                 aria-controls={popoverId}
-                className={pickerStyles.trigger}
+                className={`${pickerStyles.trigger} min-h-[44px] sm:min-h-9`}
                 data-testid="category-picker-trigger"
               >
                 <span className={pickerStyles.triggerLabel}>
@@ -476,7 +478,13 @@ export default function LeaderboardHubSsrFacade({
           </div>
           {hubHeaderCompare && (
             <div className={styles.hubHeaderAction}>
-              <Button variant="primary" size="sm" wrap asChild>
+              <Button
+                variant="primary"
+                size="sm"
+                wrap
+                className="min-h-[44px] sm:min-h-9"
+                asChild
+              >
                 <IntentLink
                   href={buildHubCompareHref(
                     hubHeaderCompare.entries,

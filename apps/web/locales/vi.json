@@ -1472,6 +1472,7 @@
     "sortLabel": "Sắp xếp",
     "sortBestValue": "Đáng mua nhất",
     "sortPriceAsc": "Giá thấp đến cao",
+    "sortPriceDesc": "Giá cao đến thấp",
     "sortSpreadDesc": "Tiết kiệm nhiều nhất",
     "sortRatingDesc": "Đánh giá cao nhất",
     "categoriesShowMore": "+{count} ngành khác",

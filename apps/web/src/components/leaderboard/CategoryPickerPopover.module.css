@@ -150,6 +150,26 @@
     font-size: 12.5px;
   }
 
+  @media (max-width: 639.98px) {
+    .hotList {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      padding-bottom: 4px;
+      scroll-snap-type: x proximity;
+      scrollbar-width: thin;
+    }
+
+    .hotBtn {
+      flex-shrink: 0;
+      min-height: 44px;
+      scroll-snap-align: start;
+    }
+
+    .optionBtn {
+      min-height: 44px;
+    }
+  }
+
   .hotViews {
     font-size: 11px;
     opacity: 0.75;
@@ -221,6 +241,15 @@
     padding: 18px 8px;
     font-size: 13px;
     color: var(--rate-fg-secondary);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .trigger,
+    .hotBtn,
+    .optionBtn,
+    .popover {
+      transition: none;
+    }
   }
 }
 
