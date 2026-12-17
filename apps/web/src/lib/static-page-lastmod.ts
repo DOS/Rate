@@ -18,7 +18,7 @@ const STATIC_PAGE_ENTRIES: readonly (readonly [string, string])[] = [
   ['/about-us', '2026-12-04'],
   ['/methodology', '2026-12-16'],
   ['/faq', '2026-12-04'],
-  ['/privacy-policy', '2026-12-04'],
+  ['/privacy-policy', '2026-12-17'],
   ['/terms', '2026-12-08'],
   ['/contact-us', '2026-12-04'],
 ];

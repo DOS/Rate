@@ -1137,6 +1137,8 @@ export async function GET(request: NextRequest) {
             { title: tStatic.privacyS3Title, desc: tStatic.privacyS3Desc },
             { title: tStatic.privacyS4Title, desc: tStatic.privacyS4Desc },
             { title: tStatic.privacyS5Title, desc: tStatic.privacyS5Desc },
+            { title: tStatic.privacyS6Title, desc: tStatic.privacyS6Desc },
+            { title: tStatic.privacyS7Title, desc: tStatic.privacyS7Desc },
           ],
           notes: [
             {

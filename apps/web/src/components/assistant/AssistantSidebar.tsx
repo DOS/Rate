@@ -1458,7 +1458,30 @@ export default function AssistantSidebar({
               </button>
             )}
           </form>
-          <p className={styles.disclaimer}>{t('disclaimer')}</p>
+          <p className={styles.disclaimer}>
+            <span>{t('disclaimer')}</span>{' '}
+            <IntentLink
+              href="/privacy-policy"
+              data-slot="link"
+              data-testid="assistant-privacy-link"
+              className={styles.disclaimerLink}
+              onClick={(event) => {
+                if (
+                  !isDesktop &&
+                  !event.defaultPrevented &&
+                  event.button === 0 &&
+                  !event.metaKey &&
+                  !event.ctrlKey &&
+                  !event.shiftKey &&
+                  !event.altKey
+                ) {
+                  handleClose();
+                }
+              }}
+            >
+              {t('privacy')}
+            </IntentLink>
+          </p>
         </div>
       </aside>
     </>
