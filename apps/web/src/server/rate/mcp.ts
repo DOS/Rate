@@ -70,6 +70,15 @@ import {
   type MillimeterScopePin,
 } from '@/lib/alphanumeric-search';
 import { rankModelCandidates } from '@/lib/model-match';
+import {
+  buildSoftSpecRecallQueries,
+  filterAndRankMcpSearchCandidates,
+  hasDefinitiveProductLevelConflict,
+  isCoreTechDeviceCategory,
+  isTechDeviceSearchCategory,
+  parseMcpSearchSpecQualifiers,
+  stripSearchCategoryNoise,
+} from './mcp-search-scoring';
 import { getCategoryFilterSchema } from '@/lib/category-filters';
 import {
   compareTarget,
@@ -5259,12 +5268,20 @@ async function executeSearchVerifiedCatalog(
 
   const rawQueryText =
     typeof rawArgs.query === 'string' ? rawArgs.query.trim() : '';
+  const isTechSearch =
+    rawQueryText.length > 0 && isTechDeviceSearchCategory(rawArgs.category);
+  const usesCustomProductsReader =
+    readers.getCachedMasterProducts !==
+    DEFAULT_MCP_READERS.getCachedMasterProducts;
   const canUseSmartwatchMmFallback =
     rawArgs.category === 'smartwatches' || rawArgs.category === 'all';
   const mmFallback =
     canUseSmartwatchMmFallback && rawQueryText.length > 0
       ? extractMillimeterCaseSizeFallback(rawQueryText)
       : null;
+  const effectiveMmBaseQuery = mmFallback
+    ? stripSearchCategoryNoise(mmFallback.baseQuery) || mmFallback.baseQuery
+    : '';
   const mmScopePinSuffix = mmFallback
     ? buildMillimeterScopePinSuffix(mmFallback.requiredMmSizes, rawQueryText)
     : null;
@@ -5279,6 +5296,13 @@ async function executeSearchVerifiedCatalog(
   const candidateLimit = needsVerifiedPriceFilteringOrSorting
     ? Math.min(MAX_SEARCH_PRICE_FILTER_CANDIDATES, Math.max(limit * 3, 24))
     : limit;
+  const queryFetchLimit =
+    isTechSearch && !mmFallback
+      ? Math.min(
+          MAX_SEARCH_PRICE_FILTER_CANDIDATES,
+          Math.max(candidateLimit, 20)
+        )
+      : candidateLimit;
 
   // Defer SQL min_price/max_price pre-filtering when millimeter variant scoping
   // is active so mixed-size parent clusters (e.g. 40mm min_price 4.79M with
@@ -5299,25 +5323,28 @@ async function executeSearchVerifiedCatalog(
       limit: limitOverride,
     });
 
-  const products = await queryMasterProducts(rawArgs.query);
+  const products = await queryMasterProducts(rawArgs.query, queryFetchLimit);
 
   let boundedCandidates = denseArrayElements<unknown>(
     products,
-    candidateLimit
+    queryFetchLimit
   ).filter((p): p is MasterProduct => isPlainRecord(p));
 
   if (
     boundedCandidates.length === 0 &&
     rawQueryText.length > 0 &&
-    readers.getCachedMasterProducts !==
-      DEFAULT_MCP_READERS.getCachedMasterProducts
+    usesCustomProductsReader &&
+    (!isTechSearch || mmFallback !== null)
   ) {
     const variants = buildAlphanumericSearchVariants(rawQueryText);
     for (let i = 1; i < variants.length; i += 1) {
-      const altProducts = await queryMasterProducts(variants[i]);
+      const altProducts = await queryMasterProducts(
+        variants[i],
+        queryFetchLimit
+      );
       const altCandidates = denseArrayElements<unknown>(
         altProducts,
-        candidateLimit
+        queryFetchLimit
       ).filter((p): p is MasterProduct => isPlainRecord(p));
       if (altCandidates.length > 0) {
         boundedCandidates =
@@ -5381,7 +5408,7 @@ async function executeSearchVerifiedCatalog(
         }
         const mmFilter = filterOffersForMillimeterFallback({
           fullQuery: rawQueryText,
-          baseQuery: mmFallback.baseQuery,
+          baseQuery: effectiveMmBaseQuery,
           requiredMmSizes: mmFallback.requiredMmSizes,
           product: candidate,
           offers,
@@ -5449,11 +5476,27 @@ async function executeSearchVerifiedCatalog(
         MAX_SEARCH_PRICE_FILTER_CANDIDATES,
         Math.max(candidateLimit, 10)
       );
-      const baseVariants =
-        readers.getCachedMasterProducts !==
-        DEFAULT_MCP_READERS.getCachedMasterProducts
-          ? buildAlphanumericSearchVariants(mmFallback.baseQuery)
-          : [mmFallback.baseQuery];
+      const rawMmVariants = [
+        mmFallback.baseQuery,
+        effectiveMmBaseQuery,
+        ...(usesCustomProductsReader
+          ? buildAlphanumericSearchVariants(effectiveMmBaseQuery)
+          : []),
+        ...buildSoftSpecRecallQueries(effectiveMmBaseQuery, {
+          category: 'smartwatches',
+          includeAlphanumericVariants: usesCustomProductsReader,
+        }),
+      ];
+      const seenMmQueries = new Set<string>();
+      const baseVariants: string[] = [];
+      for (let v = 0; v < rawMmVariants.length; v += 1) {
+        const trimmed = rawMmVariants[v]!.trim();
+        if (!trimmed) continue;
+        const key = trimmed.toLowerCase();
+        if (seenMmQueries.has(key)) continue;
+        seenMmQueries.add(key);
+        baseVariants.push(trimmed);
+      }
       let baseCandidates: MasterProduct[] = [];
       for (let i = 0; i < baseVariants.length; i += 1) {
         const altProducts = await queryMasterProducts(
@@ -5468,7 +5511,7 @@ async function executeSearchVerifiedCatalog(
         if (found.length > 0) {
           baseCandidates =
             rawArgs.sort === 'default' && found.length > 1
-              ? rankModelCandidates(mmFallback.baseQuery, found)
+              ? rankModelCandidates(effectiveMmBaseQuery, found)
               : found;
           break;
         }
@@ -5492,6 +5535,103 @@ async function executeSearchVerifiedCatalog(
     boundedCandidates = verifiedPairs.map((pair) => pair.product);
     preloadedOffersList = verifiedPairs.map((pair) => pair.offers);
     emitScopePinFlags = verifiedPairs.map((pair) => pair.emitScopePin);
+  } else if (isTechSearch) {
+    const parsedSearchQuery = parseMcpSearchSpecQualifiers(
+      rawQueryText,
+      rawArgs.category
+    );
+    const candidatePool: MasterProduct[] = [];
+    const seenIds = new Set<string>();
+    const seenSlugs = new Set<string>();
+    const appendCandidates = (
+      rows: readonly MasterProduct[],
+      requireCoreTechCategory: boolean
+    ): void => {
+      for (let i = 0; i < rows.length; i += 1) {
+        const row = rows[i]!;
+        if (
+          requireCoreTechCategory &&
+          !isCoreTechDeviceCategory(getMasterProductCategorySlug(row))
+        ) {
+          continue;
+        }
+        const pid = safeStringOrEmpty(safeGetOwn(row, 'id'));
+        const pslug = safeStringOrEmpty(safeGetOwn(row, 'slug')).toLowerCase();
+        if (
+          (pid.length > 0 && seenIds.has(pid)) ||
+          (pslug.length > 0 && seenSlugs.has(pslug))
+        ) {
+          continue;
+        }
+        if (pid) seenIds.add(pid);
+        if (pslug) seenSlugs.add(pslug);
+        candidatePool.push(row);
+      }
+    };
+
+    appendCandidates(boundedCandidates, false);
+
+    const hasViableCandidate = (): boolean =>
+      candidatePool.some(
+        (p) => !hasDefinitiveProductLevelConflict(parsedSearchQuery, p)
+      );
+
+    let ranRecall = false;
+    const runRecallLoopOnce = async (stopOnFirstViable: boolean) => {
+      if (ranRecall) return;
+      ranRecall = true;
+      const recallQueries = buildSoftSpecRecallQueries(rawQueryText, {
+        category: rawArgs.category,
+        maxQueries: 4,
+        includeAlphanumericVariants: usesCustomProductsReader,
+      });
+      for (let i = 0; i < recallQueries.length; i += 1) {
+        const altProducts = await queryMasterProducts(
+          recallQueries[i],
+          queryFetchLimit
+        );
+        const altCandidates = denseArrayElements<unknown>(
+          altProducts,
+          queryFetchLimit
+        ).filter((p): p is MasterProduct => isPlainRecord(p));
+        appendCandidates(altCandidates, rawArgs.category === 'all');
+        if (stopOnFirstViable && hasViableCandidate()) {
+          break;
+        }
+      }
+    };
+
+    const rankPoolWithOffers = async () => {
+      const preFilteredCandidates = candidatePool
+        .filter((p) => !hasDefinitiveProductLevelConflict(parsedSearchQuery, p))
+        .slice(0, queryFetchLimit);
+      if (preFilteredCandidates.length === 0) return [];
+      const rawLoadedOffers = await loadOffersForCandidates(
+        preFilteredCandidates
+      );
+      return filterAndRankMcpSearchCandidates({
+        query: rawQueryText,
+        category: rawArgs.category,
+        sort: rawArgs.sort,
+        candidates: preFilteredCandidates,
+        offersList: rawLoadedOffers,
+      }).slice(0, candidateLimit);
+    };
+
+    if (!hasViableCandidate()) {
+      await runRecallLoopOnce(true);
+    }
+
+    let ranked = await rankPoolWithOffers();
+    if (ranked.length === 0 && !ranRecall) {
+      const poolSizeBeforeRecall = candidatePool.length;
+      await runRecallLoopOnce(false);
+      if (candidatePool.length > poolSizeBeforeRecall) {
+        ranked = await rankPoolWithOffers();
+      }
+    }
+    boundedCandidates = ranked.map((r) => r.product);
+    preloadedOffersList = ranked.map((r) => r.offers);
   }
 
   const offersList =

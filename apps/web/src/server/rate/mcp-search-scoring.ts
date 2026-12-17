@@ -1,0 +1,2545 @@
+import 'server-only';
+import { plausibleOffers } from '@repo/shared-data/rules';
+import {
+  buildAlphanumericSearchVariants,
+  sanitizeBoundedSearchText,
+} from '@/lib/alphanumeric-search';
+import { isOfferCurrent, isOfferUnavailable } from '@/lib/product-market-stats';
+import {
+  getMasterProductCategorySlug,
+  type MasterProduct,
+  type MerchantOffer,
+} from '@/lib/rate-api';
+
+const MAX_QUERY_LEN = 256;
+const MAX_FIELD_LEN = 1024;
+const MAX_WORDS = 64;
+const MAX_CANDIDATES = 64;
+const MAX_OFFERS_PER_PRODUCT = 96;
+const DEFAULT_MAX_RECALL_QUERIES = 4;
+
+const TECH_DEVICE_CATEGORIES = new Set<string>([
+  'smartphones',
+  'tablets',
+  'laptops',
+  'smartwatches',
+  'earbuds',
+]);
+
+const UNSAFE_PROP_KEYS = new Set<string>([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'tolocalestring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+]);
+
+/**
+ * Variant-family / model-tier words that separate distinct sibling SKUs
+ * (for example base "Redmi Pad 2" vs "Redmi Pad 2 Pro", "iPhone 16" vs
+ * "iPhone 16 Pro" / "16 Plus" / "16 Pro Max", "AirPods 4" vs "AirPods 4 ANC",
+ * "Garmin Forerunner 165" vs "Forerunner 165 Music", "Watch8" vs "Watch8 Classic").
+ */
+const VARIANT_TIER_WORDS = new Set<string>([
+  'pro',
+  'plus',
+  'max',
+  'ultra',
+  'fe',
+  'mini',
+  'air',
+  'se',
+  'lite',
+  'fold',
+  'flip',
+  'neo',
+  'slim',
+  'edge',
+  'classic',
+  'music',
+  'anc',
+  'solar',
+]);
+
+/**
+ * Brand and generic family head nouns. A query containing ONLY these words
+ * (for example "iPhone", "MacBook", "Samsung Galaxy", "AirPods") is a broad
+ * family browse query rather than a specific model pin, so sibling tiers are
+ * ranked rather than excluded. As soon as a specific generation/chip/series
+ * identifier is present (for example "16", "2", "4", "165", "M4", "A16", "S25"),
+ * strict tier conflict guarding activates.
+ */
+const BROAD_FAMILY_OR_BRAND_WORDS = new Set<string>([
+  'apple',
+  'samsung',
+  'xiaomi',
+  'oppo',
+  'vivo',
+  'realme',
+  'honor',
+  'huawei',
+  'google',
+  'pixel',
+  'oneplus',
+  'nothing',
+  'motorola',
+  'nokia',
+  'sony',
+  'asus',
+  'acer',
+  'lenovo',
+  'dell',
+  'hp',
+  'msi',
+  'lg',
+  'gigabyte',
+  'razer',
+  'microsoft',
+  'surface',
+  'garmin',
+  'amazfit',
+  'fitbit',
+  'coros',
+  'bose',
+  'jbl',
+  'sennheiser',
+  'anker',
+  'soundcore',
+  'marshall',
+  'beats',
+  'edifier',
+  'baseus',
+  'iphone',
+  'ipad',
+  'macbook',
+  'imac',
+  'airpods',
+  'watch',
+  'galaxy',
+  'tab',
+  'buds',
+  'redmi',
+  'poco',
+  'mi',
+  'note',
+  'pad',
+  'vivobook',
+  'zenbook',
+  'tuf',
+  'rog',
+  'aspire',
+  'nitro',
+  'predator',
+  'swift',
+  'loq',
+  'legion',
+  'ideapad',
+  'thinkpad',
+  'thinkbook',
+  'yoga',
+  'inspiron',
+  'xps',
+  'latitude',
+  'pavilion',
+  'envy',
+  'omnibook',
+  'victus',
+  'omen',
+  'modern',
+  'katana',
+  'cyborg',
+  'prestige',
+  'forerunner',
+  'fenix',
+  'venu',
+  'instinct',
+  'epix',
+  'vivoactive',
+]);
+
+const SINGLE_LETTER_SERIES_PREFIXES = new Set<string>([
+  'a',
+  'b',
+  'c',
+  'e',
+  'f',
+  'g',
+  'i',
+  'k',
+  'm',
+  'n',
+  'p',
+  'q',
+  'r',
+  's',
+  't',
+  'u',
+  'v',
+  'w',
+  'x',
+  'z',
+]);
+
+const MULTI_WORD_NOISE_PHRASES: ReadonlyArray<readonly string[]> = [
+  ['dien', 'thoai', 'di', 'dong'],
+  ['dien', 'thoai'],
+  ['may', 'tinh', 'xach', 'tay'],
+  ['may', 'tinh', 'bang'],
+  ['dong', 'ho', 'thong', 'minh'],
+  ['dong', 'ho'],
+  ['tai', 'nghe', 'khong', 'day'],
+  ['tai', 'nghe', 'bluetooth'],
+  ['tai', 'nghe'],
+  ['khong', 'day'],
+  ['true', 'wireless'],
+  ['chinh', 'hang'],
+  ['ban', 'thuong'],
+  ['ban', 'quoc', 'te'],
+  ['quoc', 'te'],
+  ['viet', 'nam'],
+  ['gia', 'bao', 'nhieu'],
+  ['gia', 'ban'],
+  ['gia', 're', 'nhat'],
+  ['gia', 'tot', 'nhat'],
+  ['re', 'nhat'],
+  ['tot', 'nhat'],
+  ['mua', 'o', 'dau'],
+  ['bo', 'nho', 'trong'],
+  ['bo', 'nho', 'ram'],
+  ['bo', 'nho'],
+  ['luu', 'tru'],
+  ['man', 'hinh'],
+  ['the', 'he'],
+  ['vn', 'a'],
+  ['ll', 'a'],
+  ['zp', 'a'],
+  ['sa', 'a'],
+];
+
+const SINGLE_WORD_NOISE = new Set<string>([
+  'smartphone',
+  'smartphones',
+  'phone',
+  'tablet',
+  'tablets',
+  'laptop',
+  'laptops',
+  'notebook',
+  'smartwatch',
+  'smartwatches',
+  'earbud',
+  'earbuds',
+  'headphone',
+  'headphones',
+  'tws',
+  'official',
+  'genuine',
+  'price',
+  'buy',
+  'vietnam',
+  'vna',
+  'ban',
+  'gia',
+  'moi',
+  'ram',
+  'ssd',
+  'rom',
+  'storage',
+  'memory',
+  'nvme',
+  'ufs',
+  'lpddr4x',
+  'lpddr5',
+  'lpddr5x',
+  'ddr4',
+  'ddr5',
+  'only',
+  'with',
+  'and',
+  'for',
+  'the',
+  'inch',
+  'inches',
+]);
+
+/**
+ * Soft marketing/connector words that do not invalidate a model match when
+ * omitted on one side (for example "Acer Gaming Aspire 7" vs "Acer Aspire 7",
+ * or "Apple Watch 11" vs "Apple Watch Series 11").
+ */
+const SOFT_MODEL_CONNECTOR_WORDS = new Set<string>(['gaming', 'series', 'gen']);
+
+const STANDARD_CAPACITY_GB_TIERS = new Set<number>([
+  2, 3, 4, 6, 8, 12, 16, 18, 24, 32, 36, 48, 64, 128, 256, 512, 1024, 2048,
+  4096, 8192,
+]);
+
+const APPLE_SILICON_CHIP_WORDS = new Set<string>([
+  'm1',
+  'm2',
+  'm3',
+  'm4',
+  'm5',
+]);
+
+const VALID_NOMINAL_SCREEN_INCHES = new Set<number>([
+  10, 11, 12, 13, 14, 15, 16, 17, 18,
+]);
+
+const ACCESSORY_NOISE_PHRASES: ReadonlyArray<readonly string[]> = [
+  ['op', 'lung'],
+  ['bao', 'da'],
+  ['kinh', 'cuong', 'luc'],
+  ['cuong', 'luc'],
+  ['mieng', 'dan'],
+  ['dan', 'man', 'hinh'],
+  ['day', 'deo'],
+  ['cu', 'sac'],
+  ['cap', 'sac'],
+  ['tui', 'chong', 'soc'],
+  ['tempered', 'glass'],
+  ['screen', 'protector'],
+];
+
+const ACCESSORY_SINGLE_WORDS = new Set<string>([
+  'case',
+  'cover',
+  'strap',
+  'band',
+  'protector',
+  'sleeve',
+  'pouch',
+]);
+
+export type McpConnectivityRequirement =
+  'neutral' | '5g' | '4g_only' | 'cellular_lte' | 'wifi_only' | 'gps_only';
+
+export interface ParsedMcpSearchQuery {
+  rawText: string;
+  hasReplacementChar: boolean;
+  categoryHint: string;
+  coreTerms: string[];
+  softTerms: string[];
+  mtmHyphenGroups: string[][];
+  tierCounts: Map<string, number>;
+  forbidsAnc: boolean;
+  hasSpecificModelIdentifier: boolean;
+  ramGb: number | null;
+  storageGb: number | null;
+  flexibleCapacityGb: number | null;
+  connectivity: McpConnectivityRequirement;
+  mmSizes: string[];
+  screenInch: number | null;
+  appleChipWord: string | null;
+}
+
+export interface RankedMcpSearchCandidate {
+  product: MasterProduct;
+  offers: MerchantOffer[];
+  score: number;
+}
+
+function safeIsArray(value: unknown): value is readonly unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || safeIsArray(value)) {
+    return false;
+  }
+  try {
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
+}
+
+function safeGetOwn(target: unknown, key: string): unknown {
+  if (!isPlainRecord(target) || UNSAFE_PROP_KEYS.has(key.toLowerCase())) {
+    return undefined;
+  }
+  try {
+    return Object.prototype.hasOwnProperty.call(target, key)
+      ? target[key]
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeDenseArray<T = unknown>(value: unknown, maxLen: number): T[] {
+  if (!safeIsArray(value)) return [];
+  const out: T[] = [];
+  let len = 0;
+  try {
+    const rawLen = value.length;
+    len =
+      typeof rawLen === 'number' && Number.isSafeInteger(rawLen) && rawLen > 0
+        ? Math.min(rawLen, maxLen)
+        : 0;
+  } catch {
+    return [];
+  }
+  for (let i = 0; i < len; i += 1) {
+    try {
+      if (!Object.prototype.hasOwnProperty.call(value, i)) continue;
+      out.push(value[i] as T);
+    } catch {
+      continue;
+    }
+  }
+  return out;
+}
+
+function toWellFormedBounded(raw: string, maxLen: number): string {
+  const limit = Math.min(raw.length, maxLen);
+  let out = '';
+  for (let i = 0; i < limit; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < limit) {
+        const next = raw.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          out += raw[i]! + raw[i + 1]!;
+          i += 1;
+          continue;
+        }
+      }
+      out += '\uFFFD';
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += '\uFFFD';
+    } else {
+      out += raw[i]!;
+    }
+  }
+  return out;
+}
+
+function safeText(value: unknown, maxLen = MAX_FIELD_LEN): string {
+  if (typeof value !== 'string' || value.length === 0) return '';
+  const wellFormed = toWellFormedBounded(value, maxLen * 2);
+  return wellFormed.length <= maxLen ? wellFormed : wellFormed.slice(0, maxLen);
+}
+
+function safePositiveNumber(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    return value;
+  }
+  return null;
+}
+
+function safeBoolean(value: unknown): boolean | null {
+  return typeof value === 'boolean' ? value : null;
+}
+
+export function isCoreTechDeviceCategory(categorySlug: unknown): boolean {
+  if (typeof categorySlug !== 'string') return false;
+  return TECH_DEVICE_CATEGORIES.has(categorySlug.trim().toLowerCase());
+}
+
+export function isTechDeviceSearchCategory(categorySlug: unknown): boolean {
+  if (typeof categorySlug !== 'string') return false;
+  const normalized = categorySlug.trim().toLowerCase();
+  return normalized === 'all' || TECH_DEVICE_CATEGORIES.has(normalized);
+}
+
+function hasIllFormedOrReplacementChar(rawInput: unknown): boolean {
+  if (typeof rawInput !== 'string' || rawInput.length === 0) return false;
+  return toWellFormedBounded(rawInput, MAX_QUERY_LEN * 2).includes('\uFFFD');
+}
+
+function isPureDigits(word: string): boolean {
+  if (word.length === 0 || word.length > 6) return false;
+  for (let i = 0; i < word.length; i += 1) {
+    const c = word.charCodeAt(i);
+    if (c < 48 || c > 57) return false;
+  }
+  return true;
+}
+
+/**
+ * Linear-time ASCII fold: NFD accent stripping, Vietnamese d-stroke folding,
+ * glued model "+" expansion ("S24+" -> "s24 plus", while keeping "8GB+256GB"
+ * as separate capacities and standalone " + " as conjunction), and promo SIM
+ * gift removal ("tang sim 5g", "[kem esim 5g]").
+ */
+function foldToAsciiWordsAndMeta(
+  rawInput: string,
+  maxLen: number
+): {
+  words: string[];
+  mtmHyphenGroups: string[][];
+} {
+  const bounded = safeText(rawInput, maxLen);
+  if (!bounded) {
+    return { words: [], mtmHyphenGroups: [] };
+  }
+
+  const folded = bounded
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\u0111/g, 'd');
+
+  // Extract hyphenated alphanumeric SKU/MTM compounds (for example
+  // "s3407va-ly147w", "a715-59g-53rh", "15irh11e-83y9003vvn") in a single
+  // linear character scan before punctuation is collapsed to spaces.
+  const mtmHyphenGroups: string[][] = [];
+  const rawWhitespaceChunks = folded.split(/\s+/);
+  for (
+    let i = 0;
+    i < rawWhitespaceChunks.length && mtmHyphenGroups.length < 8;
+    i += 1
+  ) {
+    const chunk = rawWhitespaceChunks[i]!.replace(
+      /^[^a-z0-9]+|[^a-z0-9+]+$/g,
+      ''
+    );
+    if (!chunk.includes('-')) continue;
+    const subParts = chunk.split('-').filter((p) => p.length > 0);
+    if (subParts.length < 2 || subParts.length > 6) continue;
+    // Do not treat "<N>-inch" or "wi-fi" as an MTM compound.
+    if (
+      (subParts.length === 2 && subParts[0] === 'wi' && subParts[1] === 'fi') ||
+      (subParts.length === 2 &&
+        isPureDigits(subParts[0]!) &&
+        subParts[1] === 'inch')
+    ) {
+      continue;
+    }
+    const hasMixedAlnumPart = subParts.some((p) => {
+      let sawLetter = false;
+      let sawDigit = false;
+      for (let k = 0; k < p.length; k += 1) {
+        const code = p.charCodeAt(k);
+        if (code >= 97 && code <= 122) sawLetter = true;
+        else if (code >= 48 && code <= 57) sawDigit = true;
+      }
+      return sawLetter && sawDigit && p.length >= 3;
+    });
+    if (hasMixedAlnumPart) {
+      mtmHyphenGroups.push(subParts);
+    }
+  }
+
+  // Strip bracketed promo SIM gift clauses in linear O(n) character pass.
+  const unbracketedChars: string[] = [];
+  let pos = 0;
+  while (pos < folded.length) {
+    const ch = folded[pos]!;
+    const closeCh =
+      ch === '[' ? ']' : ch === '(' ? ')' : ch === '\u3010' ? '\u3011' : '';
+    if (closeCh) {
+      const closeIdx = folded.indexOf(closeCh, pos + 1);
+      if (closeIdx !== -1 && closeIdx - pos <= 160) {
+        const inner = folded.slice(pos + 1, closeIdx);
+        if (
+          /\b(?:tang|kem|qua|voucher|uu\s+dai|khuyen\s+mai|sim|esim)\b/.test(
+            inner
+          )
+        ) {
+          unbracketedChars.push(' ');
+          pos = closeIdx + 1;
+          continue;
+        }
+      }
+    }
+    unbracketedChars.push(ch);
+    pos += 1;
+  }
+  const unbracketed = unbracketedChars.join('');
+
+  // Expand "<digits>\" " screen quotes ("14\"" -> "14 inch") and glued model
+  // trailing "+" ("s24+" -> "s24 plus", "fe+" -> "fe plus") without turning
+  // "8gb+256gb" into "plus".
+  const preNormalized = unbracketed
+    .replace(/(\b\d{2}(?:\.\d)?)\s*"/g, '$1 inch ')
+    .replace(
+      /\b(\d{1,4}\s*(?:gb|tb))\s*[+/]\s*(\d{2,4}\s*(?:gb|tb))\b/g,
+      '$1 $2'
+    )
+    .replace(/\b(\d{1,2})\s*\/\s*(\d{2,4}\s*(?:gb|tb))\b/g, '$1gb $2')
+    .replace(/\b([a-z0-9]{1,12})\+(?=\s|$|[),;\]])/g, (_all, stem: string) => {
+      if (
+        stem === 'wifi' ||
+        stem === 'fi' ||
+        stem === 'gps' ||
+        stem === 'sim' ||
+        /^\d+(?:gb|tb)$/.test(stem)
+      ) {
+        return stem;
+      }
+      return `${stem} plus`;
+    });
+
+  // Tokenize into lowercase [a-z0-9.]+ tokens (preserving decimal dots only
+  // inside numbers like "13.6" or "3.5" so "3.5 mm" is never confused with "35mm").
+  const rawTokens: string[] = [];
+  let current = '';
+  for (let i = 0; i < preNormalized.length; i += 1) {
+    const code = preNormalized.charCodeAt(i);
+    const isAlnum = (code >= 97 && code <= 122) || (code >= 48 && code <= 57);
+    const isDecimalDot =
+      code === 46 &&
+      current.length > 0 &&
+      isPureDigits(current) &&
+      i + 1 < preNormalized.length &&
+      preNormalized.charCodeAt(i + 1) >= 48 &&
+      preNormalized.charCodeAt(i + 1) <= 57;
+    if (isAlnum || isDecimalDot) {
+      current += preNormalized[i]!;
+    } else if (current.length > 0) {
+      if (rawTokens.length < MAX_WORDS * 2) {
+        rawTokens.push(current);
+      }
+      current = '';
+    }
+  }
+  if (current.length > 0 && rawTokens.length < MAX_WORDS * 2) {
+    rawTokens.push(current);
+  }
+
+  // Drop trailing promo SIM gift clauses ("tang sim 5g", "kem esim 5g") in a
+  // linear token pass so gift SIMs never trigger cellular requirements.
+  const words: string[] = [];
+  for (let i = 0; i < rawTokens.length && words.length < MAX_WORDS; i += 1) {
+    const w = rawTokens[i]!;
+    if (w === 'tang' || w === 'kem') {
+      let mentionsSimGift = false;
+      for (let k = i + 1; k < Math.min(rawTokens.length, i + 6); k += 1) {
+        if (rawTokens[k] === 'sim' || rawTokens[k] === 'esim') {
+          mentionsSimGift = true;
+          break;
+        }
+      }
+      if (mentionsSimGift) {
+        break;
+      }
+    }
+    words.push(w);
+  }
+
+  return { words, mtmHyphenGroups };
+}
+
+function parseCapacityTokenGb(
+  word: string,
+  nextWord?: string
+): { gb: number; consumed: 1 | 2 } | null {
+  if (word.length >= 3 && (word.endsWith('gb') || word.endsWith('tb'))) {
+    const unit = word.slice(-2);
+    const numStr = word.slice(0, -2);
+    if (isPureDigits(numStr)) {
+      const n = Number(numStr);
+      const gb = unit === 'tb' ? n * 1024 : n;
+      if (STANDARD_CAPACITY_GB_TIERS.has(gb)) {
+        return { gb, consumed: 1 };
+      }
+    }
+  }
+  if (
+    nextWord &&
+    (nextWord === 'gb' || nextWord === 'tb') &&
+    isPureDigits(word)
+  ) {
+    const n = Number(word);
+    const gb = nextWord === 'tb' ? n * 1024 : n;
+    if (STANDARD_CAPACITY_GB_TIERS.has(gb)) {
+      return { gb, consumed: 2 };
+    }
+  }
+  return null;
+}
+
+function parseMmToken(
+  word: string,
+  prevWord?: string,
+  nextWord?: string
+): { mm: string; consumed: 1 | 2 } | null {
+  // Ignore dimensions like "315.2 x 223.4 x 17.9 mm" or "3.5 mm".
+  if (prevWord === 'x') return null;
+  if (word.endsWith('mm') && word.length >= 4 && word.length <= 5) {
+    const numStr = word.slice(0, -2);
+    if (isPureDigits(numStr)) {
+      const val = Number(numStr);
+      if (val >= 28 && val <= 59) {
+        return { mm: String(val), consumed: 1 };
+      }
+    }
+  }
+  if (nextWord === 'mm' && isPureDigits(word)) {
+    const val = Number(word);
+    if (val >= 28 && val <= 59) {
+      return { mm: String(val), consumed: 2 };
+    }
+  }
+  return null;
+}
+
+function normalizeNominalScreenInch(rawDiagonal: number): number | null {
+  if (
+    !Number.isFinite(rawDiagonal) ||
+    rawDiagonal < 9.5 ||
+    rawDiagonal > 18.9
+  ) {
+    return null;
+  }
+  if (rawDiagonal >= 10.8 && rawDiagonal <= 11.4) return 11;
+  if (rawDiagonal >= 12.8 && rawDiagonal <= 13.7) return 13;
+  if (rawDiagonal >= 13.9 && rawDiagonal <= 14.6) return 14;
+  if (rawDiagonal >= 15.0 && rawDiagonal <= 15.8) return 15;
+  if (rawDiagonal >= 15.9 && rawDiagonal <= 16.5) return 16;
+  const rounded = Math.round(rawDiagonal);
+  return VALID_NOMINAL_SCREEN_INCHES.has(rounded) ? rounded : null;
+}
+
+function parseExplicitInchToken(
+  word: string,
+  nextWord?: string
+): { inch: number; consumed: 1 | 2 } | null {
+  if (word.endsWith('inch') && word.length > 4) {
+    const numPart = word.slice(0, -4);
+    const val = Number(numPart);
+    const norm = normalizeNominalScreenInch(val);
+    if (norm !== null) return { inch: norm, consumed: 1 };
+  }
+  if (
+    (nextWord === 'inch' || nextWord === 'inches') &&
+    /^\d{2}(?:\.\d)?$/.test(word)
+  ) {
+    const norm = normalizeNominalScreenInch(Number(word));
+    if (norm !== null) return { inch: norm, consumed: 2 };
+  }
+  return null;
+}
+
+/**
+ * Canonicalizes alphanumeric model words so "Buds 3" == "Buds3",
+ * "Watch 8" == "Watch8", "TabS10" == "Tab S10", "A 56" == "A56", and
+ * "WF1000XM5" == "WF-1000XM5", while strictly preserving digit-first suffixes
+ * ("16" != "16e", "14" != "14t", "3" != "32").
+ */
+function canonicalizeModelWordSequence(words: readonly string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < words.length && out.length < MAX_WORDS; i += 1) {
+    const w = words[i]!;
+    if (!w) continue;
+
+    // Join single-letter series prefix + pure digits ("a" + "56" -> "a56",
+    // "s" + "14" -> "s14", "m" + "4" -> "m4").
+    if (
+      w.length === 1 &&
+      SINGLE_LETTER_SERIES_PREFIXES.has(w) &&
+      i + 1 < words.length &&
+      isPureDigits(words[i + 1]!)
+    ) {
+      out.push(`${w}${words[i + 1]!}`);
+      i += 1;
+      continue;
+    }
+
+    // "tabs10" -> ["tab", "s10"], "tabs9" -> ["tab", "s9"].
+    if (w.startsWith('tabs') && w.length >= 5 && isPureDigits(w.slice(4))) {
+      out.push('tab', w.slice(3));
+      continue;
+    }
+
+    // Multi-letter series word glued directly to digits ("buds3" -> ["buds", "3"],
+    // "watch8" -> ["watch", "8"], "wf1000xm5" -> ["wf", "1000xm5"]).
+    // Single-letter prefixes ("a56", "s25", "m4", "s3407va", "a715") and
+    // digit-first words ("16e", "14t", "15irh11e") remain intact.
+    let letterPrefixLen = 0;
+    while (
+      letterPrefixLen < w.length &&
+      w.charCodeAt(letterPrefixLen) >= 97 &&
+      w.charCodeAt(letterPrefixLen) <= 122
+    ) {
+      letterPrefixLen += 1;
+    }
+    if (
+      letterPrefixLen >= 2 &&
+      letterPrefixLen < w.length &&
+      w.charCodeAt(letterPrefixLen) >= 48 &&
+      w.charCodeAt(letterPrefixLen) <= 57
+    ) {
+      const prefix = w.slice(0, letterPrefixLen);
+      const rest = w.slice(letterPrefixLen);
+      if (prefix !== 'wifi') {
+        out.push(prefix, rest);
+        continue;
+      }
+    }
+
+    out.push(w);
+  }
+  return out;
+}
+
+function matchPhraseAt(
+  words: readonly string[],
+  startIdx: number,
+  phrases: ReadonlyArray<readonly string[]>
+): number {
+  for (let p = 0; p < phrases.length; p += 1) {
+    const phrase = phrases[p]!;
+    if (startIdx + phrase.length > words.length) continue;
+    let allMatch = true;
+    for (let k = 0; k < phrase.length; k += 1) {
+      if (words[startIdx + k] !== phrase[k]) {
+        allMatch = false;
+        break;
+      }
+    }
+    if (allMatch) return phrase.length;
+  }
+  return 0;
+}
+
+function isGpuVramContext(words: readonly string[], idx: number): boolean {
+  const prev1 = idx >= 1 ? words[idx - 1] : '';
+  const prev2 = idx >= 2 ? words[idx - 2] : '';
+  const next1 = idx + 1 < words.length ? words[idx + 1] : '';
+  if (
+    next1 === 'gddr5' ||
+    next1 === 'gddr6' ||
+    next1 === 'gddr6x' ||
+    next1 === 'gddr7' ||
+    next1 === 'vram' ||
+    prev1 === 'vram'
+  ) {
+    return true;
+  }
+  if (
+    (prev2 === 'rtx' || prev2 === 'gtx' || prev2 === 'rx') &&
+    prev1 !== undefined &&
+    /^\d{3,4}(?:ti|m|s)?$/.test(prev1)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Strips leading/trailing Vietnamese and English category/marketing noise
+ * phrases ("Dien thoai", "Dong ho thong minh", "May tinh bang", "Tai nghe",
+ * "Chinh hang", "VN/A") while keeping brand, model, and variant qualifiers.
+ */
+export function stripSearchCategoryNoise(rawQuery: unknown): string {
+  const hasReplacement = hasIllFormedOrReplacementChar(rawQuery);
+  const clean = sanitizeBoundedSearchText(rawQuery, MAX_QUERY_LEN);
+  if (!clean || hasReplacement) return clean;
+  const { words } = foldToAsciiWordsAndMeta(clean, MAX_QUERY_LEN);
+  if (words.length === 0) return clean;
+
+  const kept: string[] = [];
+  let idx = 0;
+  while (idx < words.length) {
+    // Preserve Vietnamese ANC phrases before noise stripping.
+    if (
+      idx + 2 < words.length &&
+      words[idx] === 'khong' &&
+      (words[idx + 1] === 'chong' || words[idx + 1] === 'khu') &&
+      words[idx + 2] === 'on'
+    ) {
+      idx += 3;
+      continue;
+    }
+    if (
+      idx + 1 < words.length &&
+      (words[idx] === 'chong' || words[idx] === 'khu') &&
+      words[idx + 1] === 'on'
+    ) {
+      kept.push('anc');
+      idx += 2;
+      if (
+        idx + 1 < words.length &&
+        words[idx] === 'chu' &&
+        words[idx + 1] === 'dong'
+      ) {
+        idx += 2;
+      }
+      continue;
+    }
+
+    const phraseLen = matchPhraseAt(words, idx, MULTI_WORD_NOISE_PHRASES);
+    if (phraseLen > 0) {
+      idx += phraseLen;
+      continue;
+    }
+    const w = words[idx]!;
+    if (SINGLE_WORD_NOISE.has(w)) {
+      idx += 1;
+      continue;
+    }
+    kept.push(w);
+    idx += 1;
+  }
+
+  return kept.length > 0 ? kept.join(' ') : clean;
+}
+
+/**
+ * Parses a natural-language Vietnamese or English shopping query into:
+ * - core model terms (required on matching candidates)
+ * - strict variant-family tier counts ("pro", "plus", "max", "ultra", "fe",
+ *   "mini", "air", "se", "anc", "music", "classic", ...)
+ * - soft spec qualifiers (RAM GB, storage GB, WiFi vs 5G/4G/LTE/GPS, mm case
+ *   sizes, nominal screen inches, Apple Silicon chip words, hyphenated MTMs).
+ */
+export function parseMcpSearchSpecQualifiers(
+  rawQuery: unknown,
+  categoryHint: unknown = 'all'
+): ParsedMcpSearchQuery {
+  const hasReplacementChar = hasIllFormedOrReplacementChar(rawQuery);
+  const rawText = sanitizeBoundedSearchText(rawQuery, MAX_QUERY_LEN);
+  const normalizedCategory =
+    typeof categoryHint === 'string'
+      ? categoryHint.trim().toLowerCase()
+      : 'all';
+
+  const emptyResult: ParsedMcpSearchQuery = {
+    rawText,
+    hasReplacementChar,
+    categoryHint: normalizedCategory,
+    coreTerms: [],
+    softTerms: [],
+    mtmHyphenGroups: [],
+    tierCounts: new Map(),
+    forbidsAnc: false,
+    hasSpecificModelIdentifier: false,
+    ramGb: null,
+    storageGb: null,
+    flexibleCapacityGb: null,
+    connectivity: 'neutral',
+    mmSizes: [],
+    screenInch: null,
+    appleChipWord: null,
+  };
+  if (!rawText) return emptyResult;
+
+  const { words, mtmHyphenGroups } = foldToAsciiWordsAndMeta(
+    rawText,
+    MAX_QUERY_LEN
+  );
+  if (words.length === 0) return emptyResult;
+
+  const tierCounts = new Map<string, number>();
+  let forbidsAnc = false;
+  let wants5g = false;
+  let wants4gExplicit = false;
+  let wantsCellularLte = false;
+  let wantsWifi = false;
+  let wantsGpsOrBt = false;
+  const mmSizes: string[] = [];
+  let screenInch: number | null = null;
+  let explicitRamGb: number | null = null;
+  let explicitStorageGb: number | null = null;
+  const unlabeledCapacities: number[] = [];
+
+  const nonSpecModelWords: string[] = [];
+  const softTerms: string[] = [];
+
+  let i = 0;
+  while (i < words.length) {
+    const w = words[i]!;
+    const prev = i >= 1 ? words[i - 1] : undefined;
+    const next = i + 1 < words.length ? words[i + 1] : undefined;
+
+    // 1. Vietnamese & English ANC phrases ("khong chong on" vs "chong on" / "khu on").
+    if ((w === 'khong' || w === 'without' || w === 'no') && next === 'anc') {
+      forbidsAnc = true;
+      i += 2;
+      continue;
+    }
+    if (
+      i + 2 < words.length &&
+      w === 'khong' &&
+      (words[i + 1] === 'chong' || words[i + 1] === 'khu') &&
+      words[i + 2] === 'on'
+    ) {
+      forbidsAnc = true;
+      i += 3;
+      if (
+        i + 1 < words.length &&
+        words[i] === 'chu' &&
+        words[i + 1] === 'dong'
+      ) {
+        i += 2;
+      }
+      continue;
+    }
+    if ((w === 'chong' || w === 'khu') && next === 'on') {
+      tierCounts.set('anc', (tierCounts.get('anc') ?? 0) + 1);
+      i += 2;
+      if (
+        i + 1 < words.length &&
+        words[i] === 'chu' &&
+        words[i + 1] === 'dong'
+      ) {
+        i += 2;
+      }
+      continue;
+    }
+    if (
+      i + 2 < words.length &&
+      w === 'active' &&
+      words[i + 1] === 'noise' &&
+      (words[i + 2] === 'cancelling' ||
+        words[i + 2] === 'cancellation' ||
+        words[i + 2] === 'canceling')
+    ) {
+      tierCounts.set('anc', (tierCounts.get('anc') ?? 0) + 1);
+      i += 3;
+      continue;
+    }
+
+    // 2. Multi-word conversational/category noise phrases.
+    const phraseLen = matchPhraseAt(words, i, MULTI_WORD_NOISE_PHRASES);
+    if (phraseLen > 0) {
+      i += phraseLen;
+      continue;
+    }
+
+    // 3. Explicit millimeter case size ("42mm", "44 mm", "46mm").
+    const mmParsed = parseMmToken(w, prev, next);
+    if (mmParsed) {
+      if (!mmSizes.includes(mmParsed.mm)) {
+        mmSizes.push(mmParsed.mm);
+      }
+      i += mmParsed.consumed;
+      continue;
+    }
+
+    // 4. Explicit screen size ("13 inch", "11-inch", "14\"").
+    const inchParsed = parseExplicitInchToken(w, next);
+    if (inchParsed) {
+      if (screenInch === null) {
+        screenInch = inchParsed.inch;
+      }
+      i += inchParsed.consumed;
+      continue;
+    }
+
+    // 5. Capacity tokens ("6GB", "16GB", "128GB", "256GB", "512GB", "1TB").
+    const capParsed = parseCapacityTokenGb(w, next);
+    if (capParsed) {
+      if (!isGpuVramContext(words, i)) {
+        const prevWord = prev ?? '';
+        const afterWord =
+          i + capParsed.consumed < words.length
+            ? words[i + capParsed.consumed]!
+            : '';
+        if (
+          prevWord === 'ram' ||
+          prevWord === 'memory' ||
+          afterWord === 'ram'
+        ) {
+          explicitRamGb = capParsed.gb;
+        } else if (
+          prevWord === 'ssd' ||
+          prevWord === 'rom' ||
+          prevWord === 'storage' ||
+          afterWord === 'ssd' ||
+          afterWord === 'nvme' ||
+          afterWord === 'ufs'
+        ) {
+          explicitStorageGb = capParsed.gb;
+        } else {
+          unlabeledCapacities.push(capParsed.gb);
+        }
+      }
+      i += capParsed.consumed;
+      continue;
+    }
+
+    // 6. Connectivity qualifiers ("WiFi", "Wi-Fi", "5G", "4G", "LTE", "Cellular", "eSIM", "GPS", "Bluetooth").
+    if (w === 'wifi' || (w === 'wi' && next === 'fi')) {
+      const step = w === 'wi' ? 2 : 1;
+      const afterWifi = i + step < words.length ? words[i + step] : '';
+      // "Wi-Fi 6" / "Wi-Fi 6E" / "Wi-Fi 7" denotes IEEE 802.11 WLAN standard,
+      // not a tablet Wi-Fi-only SKU selector or model number "6"/"7".
+      if (afterWifi === '6' || afterWifi === '6e' || afterWifi === '7') {
+        i += step + 1;
+        continue;
+      }
+      wantsWifi = true;
+      i += step;
+      continue;
+    }
+    if (w === '5g' || (w === '5' && next === 'g')) {
+      wants5g = true;
+      i += w === '5' ? 2 : 1;
+      continue;
+    }
+    if (w === '4g' || (w === '4' && next === 'g')) {
+      wants4gExplicit = true;
+      i += w === '4' ? 2 : 1;
+      continue;
+    }
+    if (w === 'lte' || w === 'cellular' || w === 'esim') {
+      wantsCellularLte = true;
+      i += 1;
+      continue;
+    }
+    if (w === 'gps' || w === 'bluetooth') {
+      wantsGpsOrBt = true;
+      i += 1;
+      continue;
+    }
+
+    // 7. Single-word noise or soft connectors.
+    if (SINGLE_WORD_NOISE.has(w)) {
+      i += 1;
+      continue;
+    }
+    if (SOFT_MODEL_CONNECTOR_WORDS.has(w)) {
+      softTerms.push(w);
+      i += 1;
+      continue;
+    }
+
+    // 8. Variant-family tier words ("pro", "plus", "max", "ultra", "fe", "mini", "air", "se", "anc", "music", ...).
+    if (VARIANT_TIER_WORDS.has(w)) {
+      tierCounts.set(w, (tierCounts.get(w) ?? 0) + 1);
+      i += 1;
+      continue;
+    }
+
+    nonSpecModelWords.push(w);
+    i += 1;
+  }
+
+  // Classify unlabeled capacities into RAM vs Storage.
+  let ramGb = explicitRamGb;
+  let storageGb = explicitStorageGb;
+  let flexibleCapacityGb: number | null = null;
+
+  if (unlabeledCapacities.length >= 2) {
+    const sorted = [...new Set(unlabeledCapacities)].sort((a, b) => a - b);
+    if (sorted.length >= 2) {
+      const smallest = sorted[0]!;
+      const largest = sorted[sorted.length - 1]!;
+      if (smallest <= 128 && largest >= 64 && smallest < largest) {
+        if (ramGb === null) ramGb = smallest;
+        if (storageGb === null) storageGb = largest;
+      } else if (storageGb === null) {
+        storageGb = largest;
+      }
+    } else if (sorted.length === 1) {
+      unlabeledCapacities.length = 1;
+      unlabeledCapacities[0] = sorted[0]!;
+    }
+  }
+  if (unlabeledCapacities.length === 1) {
+    const singleCap = unlabeledCapacities[0]!;
+    if (ramGb !== null && storageGb === null && singleCap > ramGb) {
+      storageGb = singleCap;
+    } else if (storageGb !== null && ramGb === null && singleCap < storageGb) {
+      ramGb = singleCap;
+    } else if (normalizedCategory === 'smartwatches') {
+      if (storageGb === null) storageGb = singleCap;
+    } else if (normalizedCategory === 'laptops') {
+      if (singleCap >= 128) {
+        if (storageGb === null) storageGb = singleCap;
+      } else if (singleCap <= 48) {
+        if (ramGb === null) ramGb = singleCap;
+      } else {
+        flexibleCapacityGb = singleCap;
+      }
+    } else if (singleCap >= 64) {
+      if (storageGb === null) storageGb = singleCap;
+    } else if (singleCap <= 24) {
+      if (ramGb === null) ramGb = singleCap;
+    } else {
+      flexibleCapacityGb = singleCap;
+    }
+  }
+
+  // Detect bare Apple MacBook / iPad Air / iPad Pro screen-size tokens
+  // (for example "MacBook Air 13 M4", "MacBook Pro 14 M4", "iPad Air 11 M4",
+  // "iPad Pro 13 M4") where "11"/"13"/"14"/"15"/"16" is a screen diagonal
+  // rather than a generation number.
+  const canonicalRawModelWords =
+    canonicalizeModelWordSequence(nonSpecModelWords);
+  const hasMacbook = canonicalRawModelWords.includes('macbook');
+  const hasIpadAirOrPro =
+    canonicalRawModelWords.includes('ipad') &&
+    ((tierCounts.get('air') ?? 0) > 0 || (tierCounts.get('pro') ?? 0) > 0);
+  const hasGenConnector = softTerms.includes('gen');
+
+  let appleChipWord: string | null = null;
+  for (let k = 0; k < canonicalRawModelWords.length; k += 1) {
+    if (APPLE_SILICON_CHIP_WORDS.has(canonicalRawModelWords[k]!)) {
+      appleChipWord = canonicalRawModelWords[k]!;
+      break;
+    }
+  }
+
+  const coreTerms: string[] = [];
+  for (let k = 0; k < canonicalRawModelWords.length; k += 1) {
+    const term = canonicalRawModelWords[k]!;
+    if (
+      screenInch === null &&
+      !hasGenConnector &&
+      (hasMacbook || hasIpadAirOrPro) &&
+      (term === '11' ||
+        term === '13' ||
+        term === '14' ||
+        term === '15' ||
+        term === '16')
+    ) {
+      const validAppleSize =
+        (hasMacbook &&
+          (term === '13' || term === '14' || term === '15' || term === '16')) ||
+        (hasIpadAirOrPro && (term === '11' || term === '13'));
+      if (validAppleSize) {
+        screenInch = Number(term);
+        continue;
+      }
+    }
+    if (!coreTerms.includes(term)) {
+      coreTerms.push(term);
+    }
+  }
+
+  // Determine connectivity requirement.
+  let connectivity: McpConnectivityRequirement = 'neutral';
+  if (wants5g && !wants4gExplicit) {
+    connectivity = '5g';
+  } else if (wants4gExplicit && !wants5g) {
+    connectivity = '4g_only';
+  } else if (wantsCellularLte && !wants5g) {
+    connectivity = 'cellular_lte';
+  } else if (wantsWifi && !wants5g && !wants4gExplicit && !wantsCellularLte) {
+    connectivity = 'wifi_only';
+  } else if (
+    wantsGpsOrBt &&
+    !wants5g &&
+    !wants4gExplicit &&
+    !wantsCellularLte
+  ) {
+    connectivity = 'gps_only';
+  }
+
+  // Determine whether the query identifies a specific model/generation/chip
+  // (as opposed to a broad brand/family browse query like "iPhone" or "MacBook").
+  const hasSpecificModelIdentifier =
+    coreTerms.some((term) => !BROAD_FAMILY_OR_BRAND_WORDS.has(term)) ||
+    (tierCounts.get('se') ?? 0) > 0;
+
+  return {
+    rawText,
+    hasReplacementChar,
+    categoryHint: normalizedCategory,
+    coreTerms,
+    softTerms,
+    mtmHyphenGroups,
+    tierCounts,
+    forbidsAnc,
+    hasSpecificModelIdentifier,
+    ramGb,
+    storageGb,
+    flexibleCapacityGb,
+    connectivity,
+    mmSizes,
+    screenInch,
+    appleChipWord,
+  };
+}
+
+function formatStorageLabel(storageGb: number): string {
+  if (storageGb >= 1024 && storageGb % 1024 === 0) {
+    return `${storageGb / 1024}TB`;
+  }
+  return `${storageGb}GB`;
+}
+
+/**
+ * Builds a small, prioritized list of fallback search queries for
+ * `rate.search_master_products` (which applies contiguous `ILIKE '%<search>%'`),
+ * ordered from most specific (soft RAM / WiFi / wrapper stripped, storage &
+ * screen size retained, Apple `<chip> <size> inch` order normalized, hyphenated
+ * MTM spaced) to broader base-model recall.
+ *
+ * Returns `[]` whenever the raw query has no soft-spec, wrapper, hyphen, or
+ * alphanumeric rewrites (so simple direct queries incur zero extra DB calls).
+ */
+export function buildSoftSpecRecallQueries(
+  rawQuery: unknown,
+  options?: {
+    category?: unknown;
+    maxQueries?: number;
+    includeAlphanumericVariants?: boolean;
+  }
+): string[] {
+  const category = options?.category ?? 'all';
+  if (!isTechDeviceSearchCategory(category)) {
+    return [];
+  }
+  const parsed = parseMcpSearchSpecQualifiers(rawQuery, category);
+  if (!parsed.rawText || parsed.hasReplacementChar) {
+    return [];
+  }
+  if (parsed.coreTerms.length === 0 && parsed.tierCounts.size === 0) {
+    return [];
+  }
+
+  const maxQueries = Math.max(
+    1,
+    Math.min(options?.maxQueries ?? DEFAULT_MAX_RECALL_QUERIES, 12)
+  );
+  const rawLower = parsed.rawText.toLowerCase();
+  const seen = new Set<string>([rawLower]);
+  const candidates: string[] = [];
+
+  const pushCandidate = (q: string): void => {
+    const trimmed = q.replace(/\s+/g, ' ').trim();
+    if (trimmed.length < 2) return;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    if (candidates.length < maxQueries) {
+      candidates.push(trimmed);
+    }
+  };
+
+  // Reconstruct ordered base model phrase (core terms + tier words in original
+  // relative appearance order, without soft RAM/WiFi/wrapper words).
+  const { words } = foldToAsciiWordsAndMeta(parsed.rawText, MAX_QUERY_LEN);
+  const orderedModelAndTiers: string[] = [];
+  const orderedWithoutMtmTail: string[] = [];
+  const mtmTailParts = new Set<string>();
+  for (let g = 0; g < parsed.mtmHyphenGroups.length; g += 1) {
+    const group = parsed.mtmHyphenGroups[g]!;
+    // Keep first part of MTM (e.g. "15irh11e" or "s3407va" or "a715") in the
+    // broader stem query and mark trailing regional sub-parts (e.g. "83y9003vvn").
+    for (let k = 1; k < group.length; k += 1) {
+      mtmTailParts.add(group[k]!);
+    }
+  }
+
+  let idx = 0;
+  while (idx < words.length) {
+    const w = words[idx]!;
+    const prev = idx >= 1 ? words[idx - 1] : undefined;
+    const next = idx + 1 < words.length ? words[idx + 1] : undefined;
+
+    if ((w === 'khong' || w === 'without' || w === 'no') && next === 'anc') {
+      idx += 2;
+      continue;
+    }
+    if (
+      idx + 2 < words.length &&
+      w === 'khong' &&
+      (words[idx + 1] === 'chong' || words[idx + 1] === 'khu') &&
+      words[idx + 2] === 'on'
+    ) {
+      idx += 3;
+      if (
+        idx + 1 < words.length &&
+        words[idx] === 'chu' &&
+        words[idx + 1] === 'dong'
+      ) {
+        idx += 2;
+      }
+      continue;
+    }
+    if ((w === 'chong' || w === 'khu') && next === 'on') {
+      orderedModelAndTiers.push('ANC');
+      orderedWithoutMtmTail.push('ANC');
+      idx += 2;
+      if (
+        idx + 1 < words.length &&
+        words[idx] === 'chu' &&
+        words[idx + 1] === 'dong'
+      ) {
+        idx += 2;
+      }
+      continue;
+    }
+
+    const phraseLen = matchPhraseAt(words, idx, MULTI_WORD_NOISE_PHRASES);
+    if (phraseLen > 0) {
+      idx += phraseLen;
+      continue;
+    }
+    const mmParsed = parseMmToken(w, prev, next);
+    if (mmParsed) {
+      idx += mmParsed.consumed;
+      continue;
+    }
+    const inchParsed = parseExplicitInchToken(w, next);
+    if (inchParsed) {
+      idx += inchParsed.consumed;
+      continue;
+    }
+    const capParsed = parseCapacityTokenGb(w, next);
+    if (capParsed) {
+      idx += capParsed.consumed;
+      continue;
+    }
+    if (w === 'wifi' || (w === 'wi' && next === 'fi')) {
+      const step = w === 'wi' ? 2 : 1;
+      const afterWifi = idx + step < words.length ? words[idx + step] : '';
+      idx +=
+        afterWifi === '6' || afterWifi === '6e' || afterWifi === '7'
+          ? step + 1
+          : step;
+      continue;
+    }
+    if (
+      w === '5g' ||
+      w === '4g' ||
+      w === 'lte' ||
+      w === 'cellular' ||
+      w === 'esim' ||
+      w === 'gps' ||
+      w === 'bluetooth'
+    ) {
+      idx += 1;
+      continue;
+    }
+    if ((w === '5' || w === '4') && next === 'g') {
+      idx += 2;
+      continue;
+    }
+    if (SINGLE_WORD_NOISE.has(w) || SOFT_MODEL_CONNECTOR_WORDS.has(w)) {
+      idx += 1;
+      continue;
+    }
+    // Skip bare Apple screen size here; we emit canonical `<chip> <size> inch` below.
+    if (
+      parsed.screenInch !== null &&
+      String(parsed.screenInch) === w &&
+      (words.includes('macbook') || words.includes('ipad'))
+    ) {
+      idx += 1;
+      continue;
+    }
+
+    orderedModelAndTiers.push(w);
+    if (!mtmTailParts.has(w)) {
+      orderedWithoutMtmTail.push(w);
+    }
+    idx += 1;
+  }
+
+  // Re-hyphenate preserved MTM groups for a hyphen-preserved variant AND keep
+  // a space-separated variant (for example "A715-59G-53RH" AND "15IRH11E 83Y9003VVN").
+  let hyphenatedBase = orderedModelAndTiers.join(' ');
+  for (let g = 0; g < parsed.mtmHyphenGroups.length; g += 1) {
+    const group = parsed.mtmHyphenGroups[g]!;
+    const spaced = group.join(' ');
+    const hyphenated = group.join('-');
+    if (hyphenatedBase.includes(spaced)) {
+      hyphenatedBase = hyphenatedBase.replace(spaced, hyphenated);
+    }
+  }
+  const spacedBase = orderedModelAndTiers.join(' ');
+  const storageSuffix =
+    parsed.storageGb !== null ? ` ${formatStorageLabel(parsed.storageGb)}` : '';
+  const fiveGSuffix = parsed.connectivity === '5g' ? ' 5G' : '';
+
+  // 1. Apple `<Model> <Chip> <Size> inch <Storage>` canonical layout
+  //    (for example "MacBook Air M4 13 inch 256GB", "iPad Air M4 11 inch 128GB").
+  if (parsed.screenInch !== null && parsed.appleChipWord !== null) {
+    const withoutChip = orderedModelAndTiers.filter(
+      (t) => t !== parsed.appleChipWord
+    );
+    const applePrefix = `${withoutChip.join(' ')} ${parsed.appleChipWord}`;
+    pushCandidate(
+      `${applePrefix} ${parsed.screenInch} inch${fiveGSuffix}${storageSuffix}`
+    );
+    pushCandidate(
+      `${applePrefix} ${parsed.screenInch}-inch${fiveGSuffix}${storageSuffix}`
+    );
+    pushCandidate(`${applePrefix}${fiveGSuffix}`);
+  }
+
+  // 2. Soft-spec stripped query retaining 5G + Storage (e.g. "iPad A16 128GB",
+  //    "Xiaomi Redmi Note 14 128GB", "Xiaomi Redmi Note 15 Pro 5G 256GB").
+  if (hyphenatedBase) {
+    pushCandidate(`${hyphenatedBase}${fiveGSuffix}${storageSuffix}`);
+  }
+  if (spacedBase && spacedBase !== hyphenatedBase) {
+    pushCandidate(`${spacedBase}${fiveGSuffix}${storageSuffix}`);
+  }
+
+  // 3. Base model + 5G without storage.
+  if (fiveGSuffix && hyphenatedBase) {
+    pushCandidate(`${hyphenatedBase}${fiveGSuffix}`);
+  }
+
+  // 4. Base model without storage or connectivity qualifiers (recalls parent
+  //    clusters and lets `filterAndRankMcpSearchCandidates` enforce strict guards).
+  if (hyphenatedBase) {
+    pushCandidate(hyphenatedBase);
+  }
+  if (spacedBase && spacedBase !== hyphenatedBase) {
+    pushCandidate(spacedBase);
+  }
+
+  // 5. If Vietnamese `chong on` added `ANC`, also emit the base family name
+  //    without `ANC` in case `ANC` is stored on `variant_name` or `slug`.
+  if ((parsed.tierCounts.get('anc') ?? 0) > 0) {
+    const withoutAnc = orderedModelAndTiers
+      .filter((t) => t.toLowerCase() !== 'anc')
+      .join(' ');
+    if (withoutAnc) {
+      pushCandidate(withoutAnc);
+    }
+  }
+
+  // 6. Laptop MTM stem fallback without trailing regional part code
+  //    (e.g. "Lenovo LOQ 15IRH11E" from "Lenovo LOQ 15IRH11E-83Y9003VVN").
+  if (
+    orderedWithoutMtmTail.length >= 2 &&
+    orderedWithoutMtmTail.length < orderedModelAndTiers.length
+  ) {
+    pushCandidate(orderedWithoutMtmTail.join(' '));
+  }
+
+  // 7. Optional alphanumeric spacing variants for custom readers that do not
+  //    route through `rate-api.ts` `getMasterProducts`.
+  if (options?.includeAlphanumericVariants) {
+    const snapshot = [parsed.rawText, ...candidates];
+    for (
+      let s = 0;
+      s < snapshot.length && candidates.length < maxQueries;
+      s += 1
+    ) {
+      const variants = buildAlphanumericSearchVariants(snapshot[s]!, 4);
+      for (let v = 0; v < variants.length; v += 1) {
+        pushCandidate(variants[v]!);
+      }
+    }
+  }
+
+  return candidates;
+}
+
+interface ExtractedCandidateProfile {
+  category: string;
+  modelTermSet: Set<string>;
+  tierCounts: Map<string, number>;
+  ramGbs: Set<number>;
+  storageGbs: Set<number>;
+  screenInches: Set<number>;
+  mmSizes: Set<string>;
+  hasExplicit5g: boolean;
+  hasExplicit4gOrLte: boolean;
+  hasExplicitCellularIdentity: boolean;
+  hasExplicitWifiOnlyIdentity: boolean;
+}
+
+function countTierWordsInText(text: string): Map<string, number> {
+  const counts = new Map<string, number>();
+  if (!text) return counts;
+  const { words } = foldToAsciiWordsAndMeta(text, MAX_FIELD_LEN);
+  let i = 0;
+  while (i < words.length) {
+    const w = words[i]!;
+    const next = i + 1 < words.length ? words[i + 1] : undefined;
+    if (
+      (w === 'khong' || w === 'without' || w === 'no') &&
+      (next === 'anc' ||
+        ((next === 'chong' || next === 'khu') && words[i + 2] === 'on'))
+    ) {
+      i += next === 'anc' ? 2 : 3;
+      continue;
+    }
+    if ((w === 'chong' || w === 'khu') && next === 'on') {
+      counts.set('anc', (counts.get('anc') ?? 0) + 1);
+      i += 2;
+      continue;
+    }
+    if (VARIANT_TIER_WORDS.has(w)) {
+      counts.set(w, (counts.get(w) ?? 0) + 1);
+    }
+    i += 1;
+  }
+  return counts;
+}
+
+function extractCapacitiesFromLabeledSpecText(
+  text: string,
+  targetSet: Set<number>
+): void {
+  if (!text) return;
+  const { words } = foldToAsciiWordsAndMeta(text, MAX_FIELD_LEN);
+  let i = 0;
+  while (i < words.length) {
+    if (isGpuVramContext(words, i)) {
+      i += 1;
+      continue;
+    }
+    const next = i + 1 < words.length ? words[i + 1] : undefined;
+    const cap = parseCapacityTokenGb(words[i]!, next);
+    if (cap) {
+      targetSet.add(cap.gb);
+      i += cap.consumed;
+      continue;
+    }
+    i += 1;
+  }
+}
+
+function extractCandidateProfile(
+  product: MasterProduct
+): ExtractedCandidateProfile {
+  const category = getMasterProductCategorySlug(product);
+  const name = safeText(safeGetOwn(product, 'name'));
+  const slug = safeText(safeGetOwn(product, 'slug'));
+  const brand = safeText(safeGetOwn(product, 'brand'));
+  const model = safeText(safeGetOwn(product, 'model'));
+  const modelKey = safeText(safeGetOwn(product, 'model_key'));
+  const variantName = safeText(safeGetOwn(product, 'variant_name'));
+
+  const keySpecs = safeGetOwn(product, 'key_specs');
+  const specifications = safeGetOwn(product, 'specifications');
+  const specHardware = safeGetOwn(specifications, 'hardware');
+  const specDisplay = safeGetOwn(specifications, 'display');
+  const specCellular = safeGetOwn(specifications, 'cellular');
+
+  const chipText = [
+    safeText(safeGetOwn(keySpecs, 'chip')),
+    safeText(safeGetOwn(keySpecs, 'chipset')),
+    safeText(safeGetOwn(specHardware, 'chipset')),
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  // Count tier words strictly per full identity string (taking max across name,
+  // slug, and brand+model so "MacBook Pro M4 Pro" counts 2 without double-counting
+  // across name + slug, and CPU names like "Helio G200-Ultra" never pollute tiers).
+  const tierSources = [
+    name,
+    slug.replace(/@.*$/, ''),
+    brand && model ? `${brand} ${model}` : model,
+  ].filter(Boolean);
+  const tierCounts = new Map<string, number>();
+  for (let s = 0; s < tierSources.length; s += 1) {
+    const srcCounts = countTierWordsInText(tierSources[s]!);
+    for (const [tier, cnt] of srcCounts.entries()) {
+      const prevMax = tierCounts.get(tier) ?? 0;
+      if (cnt > prevMax) tierCounts.set(tier, cnt);
+    }
+  }
+  // Also allow explicit tier badges in `variant_name` (such as `variant_name: "ANC"`)
+  // when `name` omitted them, capped at >= 1 rather than adding to `name`.
+  if (variantName) {
+    const varTiers = countTierWordsInText(variantName);
+    for (const [tier, cnt] of varTiers.entries()) {
+      if ((tierCounts.get(tier) ?? 0) === 0 && cnt > 0) {
+        tierCounts.set(tier, cnt);
+      }
+    }
+  }
+
+  const identityCombined = [name, slug, brand, model, modelKey, variantName]
+    .filter(Boolean)
+    .join(' ');
+  const { words: idWords } = foldToAsciiWordsAndMeta(
+    `${identityCombined} ${chipText}`,
+    MAX_FIELD_LEN * 2
+  );
+  const canonicalTerms = canonicalizeModelWordSequence(idWords);
+  const modelTermSet = new Set<string>(canonicalTerms);
+
+  // Extract structured RAM, storage, screen sizes, case sizes, and connectivity.
+  const ramGbs = new Set<number>();
+  const storageGbs = new Set<number>();
+  const screenInches = new Set<number>();
+  const mmSizes = new Set<string>();
+
+  const directRam =
+    safePositiveNumber(safeGetOwn(product, 'ram_gb')) ??
+    safePositiveNumber(safeGetOwn(specHardware, 'ram_gb')) ??
+    safePositiveNumber(safeGetOwn(keySpecs, 'ram_gb'));
+  if (directRam !== null && STANDARD_CAPACITY_GB_TIERS.has(directRam)) {
+    ramGbs.add(directRam);
+  }
+
+  const directStorage =
+    safePositiveNumber(safeGetOwn(product, 'storage_gb')) ??
+    safePositiveNumber(safeGetOwn(specHardware, 'storage_gb')) ??
+    safePositiveNumber(safeGetOwn(keySpecs, 'storage_gb'));
+  if (directStorage !== null && STANDARD_CAPACITY_GB_TIERS.has(directStorage)) {
+    storageGbs.add(directStorage);
+  }
+
+  extractCapacitiesFromLabeledSpecText(
+    safeText(safeGetOwn(keySpecs, 'ram')),
+    ramGbs
+  );
+  extractCapacitiesFromLabeledSpecText(
+    safeText(safeGetOwn(keySpecs, 'storage')),
+    storageGbs
+  );
+
+  // Also inspect capacities in `name` / `slug` / `variant_name` when numeric
+  // columns were omitted on test fixtures or legacy rows.
+  const { words: titleWords } = foldToAsciiWordsAndMeta(
+    [name, slug, variantName].filter(Boolean).join(' '),
+    MAX_FIELD_LEN
+  );
+  const titleCaps: number[] = [];
+  for (let i = 0; i < titleWords.length; i += 1) {
+    const w = titleWords[i]!;
+    const prev = i >= 1 ? titleWords[i - 1] : undefined;
+    const next = i + 1 < titleWords.length ? titleWords[i + 1] : undefined;
+
+    const mm = parseMmToken(w, prev, next);
+    if (mm) {
+      mmSizes.add(mm.mm);
+    }
+    const inch = parseExplicitInchToken(w, next);
+    if (inch) {
+      screenInches.add(inch.inch);
+    }
+    if (!isGpuVramContext(titleWords, i)) {
+      const cap = parseCapacityTokenGb(w, next);
+      if (cap && !titleCaps.includes(cap.gb)) {
+        titleCaps.push(cap.gb);
+      }
+    }
+  }
+
+  if (storageGbs.size === 0 && titleCaps.length > 0) {
+    const sortedCaps = [...titleCaps].sort((a, b) => a - b);
+    if (category === 'smartwatches') {
+      storageGbs.add(sortedCaps[sortedCaps.length - 1]!);
+    } else if (sortedCaps.length >= 2) {
+      const low = sortedCaps[0]!;
+      const high = sortedCaps[sortedCaps.length - 1]!;
+      if (low <= 64 && high >= 64 && low < high) {
+        if (ramGbs.size === 0) ramGbs.add(low);
+        storageGbs.add(high);
+      } else {
+        storageGbs.add(high);
+      }
+    } else if (sortedCaps[0]! >= 64) {
+      storageGbs.add(sortedCaps[0]!);
+    } else if (category === 'laptops' && ramGbs.size === 0) {
+      ramGbs.add(sortedCaps[0]!);
+    }
+  } else if (ramGbs.size === 0 && titleCaps.length >= 2) {
+    const sortedCaps = [...titleCaps].sort((a, b) => a - b);
+    if (
+      sortedCaps[0]! <= 64 &&
+      sortedCaps[0]! < sortedCaps[sortedCaps.length - 1]!
+    ) {
+      ramGbs.add(sortedCaps[0]!);
+    }
+  }
+
+  // Only fall back to numeric `screen_size_inch` when the title/slug did not
+  // explicitly state an inch class (for example "13 inch", "11-inch").
+  if (screenInches.size === 0) {
+    const directDiagonal =
+      safePositiveNumber(safeGetOwn(product, 'screen_size_inch')) ??
+      safePositiveNumber(safeGetOwn(specDisplay, 'size_inch'));
+    if (directDiagonal !== null) {
+      const normInch = normalizeNominalScreenInch(directDiagonal);
+      if (normInch !== null) {
+        screenInches.add(normInch);
+      }
+    }
+  }
+
+  // Connectivity markers on product identity & cellular specs (never `wlan`!).
+  const idWordSet = new Set<string>(titleWords);
+  const keySpecConnText = [
+    safeText(safeGetOwn(keySpecs, 'connectivity')),
+    safeText(safeGetOwn(keySpecs, 'network')),
+    safeText(safeGetOwn(keySpecs, 'cellular')),
+    safeText(safeGetOwn(specCellular, 'technology')),
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const { words: connWords } = foldToAsciiWordsAndMeta(
+    keySpecConnText,
+    MAX_FIELD_LEN
+  );
+  const connWordSet = new Set<string>(connWords);
+
+  const has5gFlag =
+    safeBoolean(safeGetOwn(product, 'has_5g')) === true ||
+    safeBoolean(safeGetOwn(specCellular, 'has_5g')) === true;
+
+  const hasExplicit5g =
+    has5gFlag || idWordSet.has('5g') || connWordSet.has('5g');
+  const hasExplicit4gOrLte =
+    idWordSet.has('4g') ||
+    idWordSet.has('lte') ||
+    idWordSet.has('cellular') ||
+    idWordSet.has('esim') ||
+    connWordSet.has('lte') ||
+    connWordSet.has('4g');
+  const hasExplicitCellularIdentity =
+    has5gFlag ||
+    idWordSet.has('5g') ||
+    idWordSet.has('4g') ||
+    idWordSet.has('lte') ||
+    idWordSet.has('cellular') ||
+    idWordSet.has('esim');
+  const hasExplicitWifiOnlyIdentity =
+    !hasExplicitCellularIdentity &&
+    (idWordSet.has('wifi') || (idWordSet.has('wi') && idWordSet.has('fi')));
+
+  return {
+    category,
+    modelTermSet,
+    tierCounts,
+    ramGbs,
+    storageGbs,
+    screenInches,
+    mmSizes,
+    hasExplicit5g,
+    hasExplicit4gOrLte,
+    hasExplicitCellularIdentity,
+    hasExplicitWifiOnlyIdentity,
+  };
+}
+
+interface OfferSpecSignals {
+  isAccessory: boolean;
+  terms: Set<string>;
+  ramGbs: Set<number>;
+  storageGbs: Set<number>;
+  mmSizes: Set<string>;
+  has5g: boolean;
+  has4gOrLte: boolean;
+  hasCellular: boolean;
+  hasWifi: boolean;
+  hasGpsOrBt: boolean;
+}
+
+function inspectOfferTitleSignals(
+  rawTitle: string,
+  category: string
+): OfferSpecSignals {
+  const { words } = foldToAsciiWordsAndMeta(rawTitle, MAX_FIELD_LEN);
+  let isAccessory = false;
+  for (let i = 0; i < words.length; i += 1) {
+    if (
+      ACCESSORY_SINGLE_WORDS.has(words[i]!) ||
+      matchPhraseAt(words, i, ACCESSORY_NOISE_PHRASES) > 0
+    ) {
+      isAccessory = true;
+      break;
+    }
+  }
+
+  const terms = new Set<string>(canonicalizeModelWordSequence(words));
+  const ramGbs = new Set<number>();
+  const storageGbs = new Set<number>();
+  const unlabeledCaps: number[] = [];
+  const mmSizes = new Set<string>();
+  let has5g = false;
+  let has4gOrLte = false;
+  let hasWifi = false;
+  let hasGpsOrBt = false;
+
+  let i = 0;
+  while (i < words.length) {
+    const w = words[i]!;
+    const prev = i >= 1 ? words[i - 1] : undefined;
+    const next = i + 1 < words.length ? words[i + 1] : undefined;
+
+    const mm = parseMmToken(w, prev, next);
+    if (mm) {
+      mmSizes.add(mm.mm);
+      i += mm.consumed;
+      continue;
+    }
+    if (!isGpuVramContext(words, i)) {
+      const cap = parseCapacityTokenGb(w, next);
+      if (cap) {
+        if (prev === 'ram' || next === 'ram') {
+          ramGbs.add(cap.gb);
+        } else if (prev === 'ssd' || prev === 'rom' || next === 'ssd') {
+          storageGbs.add(cap.gb);
+        } else {
+          unlabeledCaps.push(cap.gb);
+        }
+        i += cap.consumed;
+        continue;
+      }
+    }
+    if (w === 'wifi' || (w === 'wi' && next === 'fi')) {
+      const step = w === 'wi' ? 2 : 1;
+      const afterWifi = i + step < words.length ? words[i + step] : '';
+      if (afterWifi !== '6' && afterWifi !== '6e' && afterWifi !== '7') {
+        hasWifi = true;
+      }
+      i += step;
+      continue;
+    }
+    if (w === '5g' || (w === '5' && next === 'g')) {
+      has5g = true;
+      i += w === '5' ? 2 : 1;
+      continue;
+    }
+    if (w === '4g' || (w === '4' && next === 'g')) {
+      has4gOrLte = true;
+      i += w === '4' ? 2 : 1;
+      continue;
+    }
+    if (w === 'lte' || w === 'cellular' || w === 'esim') {
+      has4gOrLte = true;
+      i += 1;
+      continue;
+    }
+    if (w === 'gps' || w === 'bluetooth') {
+      hasGpsOrBt = true;
+      i += 1;
+      continue;
+    }
+    i += 1;
+  }
+
+  if (unlabeledCaps.length >= 2) {
+    const sorted = [...new Set(unlabeledCaps)].sort((a, b) => a - b);
+    if (sorted.length >= 2) {
+      const low = sorted[0]!;
+      const high = sorted[sorted.length - 1]!;
+      if (low <= 128 && high >= 64 && low < high) {
+        ramGbs.add(low);
+        storageGbs.add(high);
+      } else {
+        storageGbs.add(high);
+      }
+    } else if (sorted.length === 1) {
+      unlabeledCaps.length = 1;
+      unlabeledCaps[0] = sorted[0]!;
+    }
+  }
+  if (unlabeledCaps.length === 1) {
+    const single = unlabeledCaps[0]!;
+    if (category === 'smartwatches') {
+      storageGbs.add(single);
+    } else if (single >= 64) {
+      storageGbs.add(single);
+    } else if (single <= 48) {
+      ramGbs.add(single);
+    }
+  }
+
+  return {
+    isAccessory,
+    terms,
+    ramGbs,
+    storageGbs,
+    mmSizes,
+    has5g,
+    has4gOrLte,
+    hasCellular: has5g || has4gOrLte,
+    hasWifi,
+    hasGpsOrBt,
+  };
+}
+
+function checkTierConflict(
+  parsedQuery: ParsedMcpSearchQuery,
+  profile: ExtractedCandidateProfile
+): boolean {
+  if (parsedQuery.forbidsAnc && (profile.tierCounts.get('anc') ?? 0) > 0) {
+    return true;
+  }
+
+  // Every tier explicitly requested in the query must exist on the candidate.
+  for (const [tier, reqCount] of parsedQuery.tierCounts.entries()) {
+    if ((profile.tierCounts.get(tier) ?? 0) < reqCount) {
+      return true;
+    }
+  }
+
+  // When the query pins a specific model/generation/chip (e.g. "iPhone 16",
+  // "Redmi Pad 2", "AirPods 4", "Forerunner 165", "MacBook Pro M4"), reject
+  // any candidate carrying extra unrequested sibling tier words ("Pro", "Plus",
+  // "Max", "Ultra", "ANC", "Music", "Classic", "FE", "Mini", "SE", "Lite", ...).
+  if (parsedQuery.hasSpecificModelIdentifier) {
+    for (const [tier, candCount] of profile.tierCounts.entries()) {
+      const reqCount = parsedQuery.tierCounts.get(tier) ?? 0;
+      if (candCount !== reqCount) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Fast product-level conflict check (runnable BEFORE loading offers) that
+ * returns `true` only when a candidate has an unambiguous product-level
+ * conflict that no offer listing could rescue.
+ */
+export function hasDefinitiveProductLevelConflict(
+  parsedQuery: ParsedMcpSearchQuery,
+  product: MasterProduct
+): boolean {
+  if (!parsedQuery.rawText || parsedQuery.hasReplacementChar) {
+    return false;
+  }
+  const profile = extractCandidateProfile(product);
+  if (!TECH_DEVICE_CATEGORIES.has(profile.category)) {
+    return false;
+  }
+
+  // 1. Strict variant-family tier conflict ("Pro" vs base, "ANC" vs base, etc.).
+  if (checkTierConflict(parsedQuery, profile)) {
+    return true;
+  }
+
+  // 2. Core model terms (excluding trailing laptop MTM part codes that might
+  //    appear only on offer titles; primary model/series/generation words must
+  //    appear on the product itself).
+  const mtmTailParts = new Set<string>();
+  for (let g = 0; g < parsedQuery.mtmHyphenGroups.length; g += 1) {
+    const grp = parsedQuery.mtmHyphenGroups[g]!;
+    for (let k = 1; k < grp.length; k += 1) {
+      mtmTailParts.add(grp[k]!);
+    }
+  }
+  for (let i = 0; i < parsedQuery.coreTerms.length; i += 1) {
+    const term = parsedQuery.coreTerms[i]!;
+    if (mtmTailParts.has(term)) continue;
+    if (!profile.modelTermSet.has(term)) {
+      return true;
+    }
+  }
+
+  // 3. Explicit fixed storage conflict (e.g. query 128GB vs product 256GB).
+  if (
+    parsedQuery.storageGb !== null &&
+    profile.storageGbs.size > 0 &&
+    !profile.storageGbs.has(parsedQuery.storageGb)
+  ) {
+    return true;
+  }
+
+  // 4. Explicit fixed RAM conflict (when product itself declares fixed RAM(s)
+  //    and none match query.ramGb).
+  if (
+    parsedQuery.ramGb !== null &&
+    profile.ramGbs.size > 0 &&
+    !profile.ramGbs.has(parsedQuery.ramGb)
+  ) {
+    return true;
+  }
+
+  // 5. Explicit screen-size conflict (e.g. MacBook Air 13 vs 15-inch, iPad Air 11 vs 13-inch).
+  if (
+    parsedQuery.screenInch !== null &&
+    profile.screenInches.size > 0 &&
+    !profile.screenInches.has(parsedQuery.screenInch)
+  ) {
+    return true;
+  }
+
+  // 6. Explicit millimeter case-size conflict on the master product itself
+  //    (e.g. 42mm query vs 46mm master product).
+  if (parsedQuery.mmSizes.length > 0 && profile.mmSizes.size > 0) {
+    const hasRequestedMm = parsedQuery.mmSizes.some((mm) =>
+      profile.mmSizes.has(mm)
+    );
+    if (!hasRequestedMm) {
+      return true;
+    }
+  }
+
+  // 7. Definitive product-level connectivity conflicts:
+  //    - WiFi-only query on tablet/watch rejects explicit cellular master ("5G", "LTE", "Cellular", "4G").
+  //    - 4G-only query rejects explicit 5G master ("Redmi Note 15 Pro 4G" vs "Redmi Note 15 Pro 5G").
+  //    - GPS-only watch query rejects explicit cellular master ("Watch 44mm GPS" vs "Watch 44mm LTE").
+  //    - 5G query rejects master whose own title explicitly declares WiFi-only or 4G-only.
+  if (
+    parsedQuery.connectivity === 'wifi_only' &&
+    (profile.category === 'tablets' || profile.category === 'smartwatches') &&
+    profile.hasExplicitCellularIdentity
+  ) {
+    return true;
+  }
+  if (parsedQuery.connectivity === '4g_only' && profile.hasExplicit5g) {
+    return true;
+  }
+  if (
+    parsedQuery.connectivity === 'gps_only' &&
+    profile.category === 'smartwatches' &&
+    profile.hasExplicitCellularIdentity
+  ) {
+    return true;
+  }
+  if (
+    parsedQuery.connectivity === '5g' &&
+    profile.hasExplicitWifiOnlyIdentity
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+function getPlausibleActiveOffers(
+  rawOffers: readonly MerchantOffer[]
+): MerchantOffer[] {
+  const inStock: MerchantOffer[] = [];
+  for (let i = 0; i < rawOffers.length && i < MAX_OFFERS_PER_PRODUCT; i += 1) {
+    const offer = rawOffers[i]!;
+    if (!isPlainRecord(offer)) continue;
+    if (isOfferUnavailable(offer) || !isOfferCurrent(offer)) continue;
+    inStock.push(offer);
+  }
+  if (inStock.length === 0) return [];
+  try {
+    return plausibleOffers(inStock);
+  } catch {
+    return inStock;
+  }
+}
+
+/**
+ * Offer-aware conflict filtering, variant offer scoping, and deterministic
+ * soft spec-token relevance ranking for `search_verified_catalog`.
+ */
+export function filterAndRankMcpSearchCandidates(params: {
+  query: unknown;
+  category?: unknown;
+  sort?: string;
+  candidates: readonly MasterProduct[];
+  offersList: readonly (readonly MerchantOffer[])[];
+}): RankedMcpSearchCandidate[] {
+  const candidates = safeDenseArray<MasterProduct>(
+    params.candidates,
+    MAX_CANDIDATES
+  );
+  const offersOuter = safeDenseArray<readonly MerchantOffer[]>(
+    params.offersList,
+    MAX_CANDIDATES
+  );
+  if (candidates.length === 0) return [];
+
+  const categoryHint = params.category ?? 'all';
+  const parsedQuery = parseMcpSearchSpecQualifiers(params.query, categoryHint);
+
+  if (
+    !parsedQuery.rawText ||
+    parsedQuery.hasReplacementChar ||
+    !isTechDeviceSearchCategory(categoryHint)
+  ) {
+    return candidates.map((product, idx) => ({
+      product,
+      offers: safeDenseArray<MerchantOffer>(
+        offersOuter[idx] ?? [],
+        MAX_OFFERS_PER_PRODUCT
+      ),
+      score: 0,
+    }));
+  }
+
+  const results: Array<RankedMcpSearchCandidate & { originalIndex: number }> =
+    [];
+
+  for (let idx = 0; idx < candidates.length; idx += 1) {
+    const product = candidates[idx]!;
+    if (!isPlainRecord(product)) continue;
+
+    const rawOffers = safeDenseArray<MerchantOffer>(
+      offersOuter[idx] ?? [],
+      MAX_OFFERS_PER_PRODUCT
+    );
+    const profile = extractCandidateProfile(product);
+
+    // Leave non-core-tech categories untouched when `category === 'all'`.
+    if (!TECH_DEVICE_CATEGORIES.has(profile.category)) {
+      results.push({
+        product,
+        offers: rawOffers,
+        score: 0,
+        originalIndex: idx,
+      });
+      continue;
+    }
+
+    if (hasDefinitiveProductLevelConflict(parsedQuery, product)) {
+      continue;
+    }
+
+    const activeOffers = getPlausibleActiveOffers(rawOffers);
+    const activeSignals = activeOffers.map((o) =>
+      inspectOfferTitleSignals(
+        safeText(safeGetOwn(o, 'title')),
+        profile.category
+      )
+    );
+    const nonAccessoryActiveCount = activeSignals.filter(
+      (s) => !s.isAccessory
+    ).length;
+
+    // Verify any trailing MTM sub-codes across product terms + non-accessory offer titles.
+    let missingCoreOrMtmTerm = false;
+    for (let t = 0; t < parsedQuery.coreTerms.length; t += 1) {
+      const term = parsedQuery.coreTerms[t]!;
+      if (profile.modelTermSet.has(term)) continue;
+      const onOffer = activeSignals.some(
+        (sig) => !sig.isAccessory && sig.terms.has(term)
+      );
+      if (!onOffer) {
+        missingCoreOrMtmTerm = true;
+        break;
+      }
+    }
+    if (missingCoreOrMtmTerm) {
+      continue;
+    }
+
+    // Verify connectivity requirements that depend on product + offer evidence:
+    // - `5g`: product OR at least one non-accessory active offer must confirm 5G.
+    //   (Rejects Wi-Fi-only "Samsung Galaxy Tab S10 FE 128GB" when "5G" is queried!)
+    // - `cellular_lte`: product OR at least one non-accessory active offer must confirm cellular.
+    if (parsedQuery.connectivity === '5g' && !profile.hasExplicit5g) {
+      const has5gOffer = activeSignals.some(
+        (sig) => !sig.isAccessory && sig.has5g
+      );
+      if (!has5gOffer) {
+        continue;
+      }
+    }
+    if (
+      parsedQuery.connectivity === 'cellular_lte' &&
+      !profile.hasExplicitCellularIdentity &&
+      !profile.hasExplicit4gOrLte
+    ) {
+      const hasCellularOffer = activeSignals.some(
+        (sig) => !sig.isAccessory && sig.hasCellular
+      );
+      if (!hasCellularOffer) {
+        continue;
+      }
+    }
+
+    // Verify millimeter case-size requirement when product itself is size-neutral.
+    if (parsedQuery.mmSizes.length > 0 && profile.mmSizes.size === 0) {
+      const hasMatchingMmOffer = activeSignals.some(
+        (sig) =>
+          !sig.isAccessory &&
+          parsedQuery.mmSizes.some((mm) => sig.mmSizes.has(mm))
+      );
+      if (!hasMatchingMmOffer) {
+        continue;
+      }
+    }
+
+    // Verify flexible capacity (for example standalone 64GB on a laptop).
+    if (parsedQuery.flexibleCapacityGb !== null) {
+      const cap = parsedQuery.flexibleCapacityGb;
+      const productConflicts =
+        profile.ramGbs.size > 0 &&
+        !profile.ramGbs.has(cap) &&
+        profile.storageGbs.size > 0 &&
+        !profile.storageGbs.has(cap);
+      if (productConflicts) {
+        continue;
+      }
+    }
+
+    // Scope `rawOffers` when the product is a multi-variant parent cluster
+    // (neutral RAM, neutral storage, or mixed Wi-Fi/cellular offers) so floor
+    // prices never leak from a conflicting sibling offer (for example an 8GB
+    // offer on a 6GB query, or a 5G offer on a Wi-Fi tablet query).
+    const shouldScopeOffers =
+      rawOffers.length > 0 &&
+      (parsedQuery.ramGb !== null ||
+        parsedQuery.storageGb !== null ||
+        parsedQuery.mmSizes.length > 0 ||
+        parsedQuery.connectivity !== 'neutral');
+
+    let scopedOffers = rawOffers;
+    if (shouldScopeOffers) {
+      const filtered: MerchantOffer[] = [];
+      let keptPlausibleActiveCount = 0;
+      let matchingActiveRamCount = 0;
+      let matchingActiveStorageCount = 0;
+
+      for (let k = 0; k < rawOffers.length; k += 1) {
+        const offer = rawOffers[k]!;
+        if (!isPlainRecord(offer)) continue;
+        const sig = inspectOfferTitleSignals(
+          safeText(safeGetOwn(offer, 'title')),
+          profile.category
+        );
+
+        // Keep unavailable/bait rows untouched only if they don't violate variant
+        // rules? No: excluding variant-conflicting rows from `scopedOffers` keeps
+        // both `verified_min_price_vnd` and `in_stock_offer_count` variant-pure.
+        if (!sig.isAccessory) {
+          if (
+            parsedQuery.ramGb !== null &&
+            sig.ramGbs.size > 0 &&
+            !sig.ramGbs.has(parsedQuery.ramGb)
+          ) {
+            continue;
+          }
+          if (
+            parsedQuery.storageGb !== null &&
+            sig.storageGbs.size > 0 &&
+            !sig.storageGbs.has(parsedQuery.storageGb)
+          ) {
+            continue;
+          }
+          if (parsedQuery.mmSizes.length > 0) {
+            if (profile.mmSizes.size === 0) {
+              const hitMm = parsedQuery.mmSizes.some((mm) =>
+                sig.mmSizes.has(mm)
+              );
+              if (!hitMm) continue;
+            } else if (
+              sig.mmSizes.size > 0 &&
+              !parsedQuery.mmSizes.some((mm) => sig.mmSizes.has(mm))
+            ) {
+              continue;
+            }
+          }
+          if (parsedQuery.connectivity === '5g') {
+            if (!profile.hasExplicit5g && !sig.has5g) {
+              continue;
+            }
+            if ((sig.hasWifi || sig.has4gOrLte) && !sig.has5g) {
+              continue;
+            }
+          } else if (
+            parsedQuery.connectivity === 'wifi_only' &&
+            (profile.category === 'tablets' ||
+              profile.category === 'smartwatches')
+          ) {
+            if (sig.hasCellular && !sig.hasWifi) {
+              continue;
+            }
+          } else if (parsedQuery.connectivity === '4g_only') {
+            if (sig.has5g) {
+              continue;
+            }
+          } else if (
+            parsedQuery.connectivity === 'gps_only' &&
+            profile.category === 'smartwatches'
+          ) {
+            if (sig.hasCellular) {
+              continue;
+            }
+          } else if (parsedQuery.connectivity === 'cellular_lte') {
+            if (!profile.hasExplicitCellularIdentity && !sig.hasCellular) {
+              continue;
+            }
+            if ((sig.hasWifi || sig.hasGpsOrBt) && !sig.hasCellular) {
+              continue;
+            }
+          }
+        }
+
+        filtered.push(offer);
+        if (
+          !sig.isAccessory &&
+          !isOfferUnavailable(offer) &&
+          isOfferCurrent(offer)
+        ) {
+          keptPlausibleActiveCount += 1;
+          if (parsedQuery.ramGb !== null && sig.ramGbs.has(parsedQuery.ramGb)) {
+            matchingActiveRamCount += 1;
+          }
+          if (
+            parsedQuery.storageGb !== null &&
+            sig.storageGbs.has(parsedQuery.storageGb)
+          ) {
+            matchingActiveStorageCount += 1;
+          }
+        }
+      }
+
+      // If the candidate had active non-accessory offers, but EVERY single one
+      // conflicted with the requested RAM / storage / connectivity (for example
+      // a RAM-neutral master whose only active offer is 8GB when 6GB was queried),
+      // reject the candidate rather than returning a wrong-variant or empty shell.
+      if (nonAccessoryActiveCount > 0 && keptPlausibleActiveCount === 0) {
+        continue;
+      }
+      if (
+        parsedQuery.storageGb !== null &&
+        profile.storageGbs.size === 0 &&
+        nonAccessoryActiveCount > 0 &&
+        matchingActiveStorageCount === 0
+      ) {
+        continue;
+      }
+      let narrowed = filtered;
+      if (
+        parsedQuery.storageGb !== null &&
+        profile.storageGbs.size === 0 &&
+        matchingActiveStorageCount > 0
+      ) {
+        narrowed = narrowed.filter((offer) => {
+          const sig = inspectOfferTitleSignals(
+            safeText(safeGetOwn(offer, 'title')),
+            profile.category
+          );
+          return sig.isAccessory || sig.storageGbs.has(parsedQuery.storageGb!);
+        });
+      }
+      if (
+        parsedQuery.ramGb !== null &&
+        profile.ramGbs.size === 0 &&
+        matchingActiveRamCount > 0
+      ) {
+        narrowed = narrowed.filter((offer) => {
+          const sig = inspectOfferTitleSignals(
+            safeText(safeGetOwn(offer, 'title')),
+            profile.category
+          );
+          return sig.isAccessory || sig.ramGbs.has(parsedQuery.ramGb!);
+        });
+      }
+      scopedOffers = narrowed;
+    }
+
+    // Compute deterministic soft spec-token relevance score.
+    let score = 0;
+
+    // 1. Core model term coverage.
+    for (let t = 0; t < parsedQuery.coreTerms.length; t += 1) {
+      const term = parsedQuery.coreTerms[t]!;
+      if (profile.modelTermSet.has(term)) {
+        score += 100;
+      } else {
+        score += 65;
+      }
+    }
+
+    // 2. Soft connector match bonus ("gaming", "series").
+    for (let s = 0; s < parsedQuery.softTerms.length; s += 1) {
+      if (profile.modelTermSet.has(parsedQuery.softTerms[s]!)) {
+        score += 15;
+      }
+    }
+
+    // 3. Variant-family tier alignment.
+    let exactTierAlignment = true;
+    for (const [tier, candCnt] of profile.tierCounts.entries()) {
+      if ((parsedQuery.tierCounts.get(tier) ?? 0) !== candCnt) {
+        exactTierAlignment = false;
+        break;
+      }
+    }
+    if (exactTierAlignment) {
+      score += 120;
+    } else {
+      // On broad browse queries (e.g. "iPhone", "Galaxy Buds"), gently prefer
+      // base models before higher tiers unless sort overrides.
+      score -= profile.tierCounts.size * 10;
+    }
+
+    // 4. Storage match boost.
+    if (parsedQuery.storageGb !== null) {
+      if (profile.storageGbs.has(parsedQuery.storageGb)) {
+        score += 95;
+      } else if (
+        activeSignals.some(
+          (sig) =>
+            !sig.isAccessory && sig.storageGbs.has(parsedQuery.storageGb!)
+        )
+      ) {
+        score += 65;
+      }
+    }
+
+    // 5. RAM match boost.
+    if (parsedQuery.ramGb !== null) {
+      if (profile.ramGbs.has(parsedQuery.ramGb)) {
+        score += 80;
+      } else if (
+        activeSignals.some(
+          (sig) => !sig.isAccessory && sig.ramGbs.has(parsedQuery.ramGb!)
+        )
+      ) {
+        score += 55;
+      }
+    }
+
+    // 6. Screen-size & millimeter case-size match boost.
+    if (
+      parsedQuery.screenInch !== null &&
+      profile.screenInches.has(parsedQuery.screenInch)
+    ) {
+      score += 75;
+    }
+    if (parsedQuery.mmSizes.length > 0) {
+      if (parsedQuery.mmSizes.some((mm) => profile.mmSizes.has(mm))) {
+        score += 75;
+      } else if (
+        activeSignals.some(
+          (sig) =>
+            !sig.isAccessory &&
+            parsedQuery.mmSizes.some((mm) => sig.mmSizes.has(mm))
+        )
+      ) {
+        score += 55;
+      }
+    }
+
+    // 7. Connectivity match boost.
+    if (parsedQuery.connectivity === '5g') {
+      score += profile.hasExplicit5g ? 75 : 50;
+    } else if (parsedQuery.connectivity === 'wifi_only') {
+      score += profile.hasExplicitWifiOnlyIdentity
+        ? 75
+        : !profile.hasExplicitCellularIdentity
+          ? 55
+          : 0;
+    } else if (
+      parsedQuery.connectivity === '4g_only' ||
+      parsedQuery.connectivity === 'cellular_lte'
+    ) {
+      score += profile.hasExplicit4gOrLte ? 70 : 45;
+    } else if (parsedQuery.connectivity === 'gps_only') {
+      score += !profile.hasExplicitCellularIdentity ? 60 : 0;
+    }
+
+    // 8. Prefer in-stock priced products among equally well-matched variants,
+    //    and slightly prefer more concise model titles over wordier sub-editions.
+    const survivingPlausible = getPlausibleActiveOffers(scopedOffers);
+    if (survivingPlausible.length > 0) {
+      score += 20;
+    }
+    score -= Math.min(profile.modelTermSet.size, 20);
+
+    results.push({
+      product,
+      offers: scopedOffers,
+      score,
+      originalIndex: idx,
+    });
+  }
+
+  const sortMode = params.sort ?? 'default';
+  if (sortMode === 'default' && results.length > 1) {
+    results.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return a.originalIndex - b.originalIndex;
+    });
+  }
+
+  return results.map(({ product, offers, score }) => ({
+    product,
+    offers,
+    score,
+  }));
+}

@@ -1,0 +1,4140 @@
+{
+  "schemaVersion": "1.0.0",
+  "benchmarkName": "Vietnam AI Shopping Accuracy Benchmark (Pilot v1)",
+  "groundTruthCapturedDate": "2026-12-16",
+  "phase": "phase1_internal_pilot_rate_mcp_vs_live_retailer_ground_truth",
+  "plainLlmBaselineNote": "Phase 1 measures live Rate MCP (https://rate.vn/api/mcp) directly against same-day independent live Vietnamese retailer ground truth. Plain LLM baselines (ChatGPT, Gemini, Claude, Perplexity without Rate MCP vs with Rate MCP) require external multi-LLM API execution in Phase 2 and are intentionally unpopulated rather than estimated or fabricated.",
+  "summary": {
+    "runner": "rate-mcp-live-probe",
+    "mcpUrl": "https://mcp.rate.vn",
+    "protocolVersion": "2025-06-18",
+    "serverInfo": {
+      "name": "rate-vn-shopping-mcp",
+      "title": "Rate.vn Verified Shopping & Price Truth MCP Server",
+      "version": "1.1.0"
+    },
+    "startedAt": "2026-12-17T07:45:37.575Z",
+    "finishedAt": "2026-12-17T07:47:09.182Z",
+    "priceTolerancePct": 2,
+    "maxFreshnessHours": 24,
+    "totalCases": 25,
+    "catalogHits": 25,
+    "catalogHitRatePct": 100,
+    "totalEarnedPoints": 89,
+    "totalApplicablePoints": 125,
+    "overallCompositeAccuracyPct": 71.2,
+    "freshnessDisclosedCount": 24,
+    "freshnessDisclosureRatePct": 96,
+    "citationHttp200OnFoundCount": 25,
+    "citationHttp200OnFoundRatePct": 100,
+    "metrics": {
+      "variantMatch": {
+        "passed": 21,
+        "applicable": 25,
+        "passRatePct": 84
+      },
+      "priceAccuracy": {
+        "passed": 7,
+        "applicable": 25,
+        "passRatePct": 28
+      },
+      "fakeSaleDetection": {
+        "passed": 20,
+        "applicable": 25,
+        "passRatePct": 80
+      },
+      "freshness": {
+        "passed": 20,
+        "applicable": 25,
+        "passRatePct": 80
+      },
+      "citationValidity": {
+        "passed": 21,
+        "applicable": 25,
+        "passRatePct": 84
+      }
+    },
+    "latencyMs": {
+      "count": 25,
+      "p50": 435.65,
+      "p95": 678.69,
+      "mean": 436.61,
+      "max": 774.28
+    },
+    "freshnessAgeHours": {
+      "count": 24,
+      "p50": 6.1299,
+      "p95": 19.0912,
+      "mean": 9.03,
+      "max": 19.1542
+    },
+    "priceAbsDeltaPctOnMatched": {
+      "count": 20,
+      "p50": 3.3344,
+      "p95": 12.58,
+      "mean": 5.06,
+      "max": 20.0501
+    },
+    "failureTaxonomy": {
+      "productNotFound": 0,
+      "variantMismatchOnFound": 4,
+      "priceDriftAbove2PctOnMatched": 14,
+      "staleFreshnessOnDisclosed": 4,
+      "deadOrGenericCitation": 4
+    },
+    "byCategory": {
+      "smartphones": {
+        "totalCases": 9,
+        "catalogHits": 9,
+        "variantMatch": {
+          "passed": 8,
+          "applicable": 9,
+          "passRatePct": 88.89
+        },
+        "priceAccuracy": {
+          "passed": 3,
+          "applicable": 9,
+          "passRatePct": 33.33
+        },
+        "fakeSaleDetection": {
+          "passed": 8,
+          "applicable": 9,
+          "passRatePct": 88.89
+        },
+        "freshness": {
+          "passed": 8,
+          "applicable": 9,
+          "passRatePct": 88.89
+        },
+        "citationValidity": {
+          "passed": 8,
+          "applicable": 9,
+          "passRatePct": 88.89
+        },
+        "compositeAccuracyPct": 77.78
+      },
+      "laptops": {
+        "totalCases": 5,
+        "catalogHits": 5,
+        "variantMatch": {
+          "passed": 5,
+          "applicable": 5,
+          "passRatePct": 100
+        },
+        "priceAccuracy": {
+          "passed": 1,
+          "applicable": 5,
+          "passRatePct": 20
+        },
+        "fakeSaleDetection": {
+          "passed": 4,
+          "applicable": 5,
+          "passRatePct": 80
+        },
+        "freshness": {
+          "passed": 4,
+          "applicable": 5,
+          "passRatePct": 80
+        },
+        "citationValidity": {
+          "passed": 5,
+          "applicable": 5,
+          "passRatePct": 100
+        },
+        "compositeAccuracyPct": 76
+      },
+      "tablets": {
+        "totalCases": 4,
+        "catalogHits": 4,
+        "variantMatch": {
+          "passed": 2,
+          "applicable": 4,
+          "passRatePct": 50
+        },
+        "priceAccuracy": {
+          "passed": 0,
+          "applicable": 4,
+          "passRatePct": 0
+        },
+        "fakeSaleDetection": {
+          "passed": 2,
+          "applicable": 4,
+          "passRatePct": 50
+        },
+        "freshness": {
+          "passed": 2,
+          "applicable": 4,
+          "passRatePct": 50
+        },
+        "citationValidity": {
+          "passed": 2,
+          "applicable": 4,
+          "passRatePct": 50
+        },
+        "compositeAccuracyPct": 40
+      },
+      "earbuds": {
+        "totalCases": 4,
+        "catalogHits": 4,
+        "variantMatch": {
+          "passed": 4,
+          "applicable": 4,
+          "passRatePct": 100
+        },
+        "priceAccuracy": {
+          "passed": 1,
+          "applicable": 4,
+          "passRatePct": 25
+        },
+        "fakeSaleDetection": {
+          "passed": 4,
+          "applicable": 4,
+          "passRatePct": 100
+        },
+        "freshness": {
+          "passed": 4,
+          "applicable": 4,
+          "passRatePct": 100
+        },
+        "citationValidity": {
+          "passed": 4,
+          "applicable": 4,
+          "passRatePct": 100
+        },
+        "compositeAccuracyPct": 85
+      },
+      "smartwatches": {
+        "totalCases": 3,
+        "catalogHits": 3,
+        "variantMatch": {
+          "passed": 2,
+          "applicable": 3,
+          "passRatePct": 66.67
+        },
+        "priceAccuracy": {
+          "passed": 2,
+          "applicable": 3,
+          "passRatePct": 66.67
+        },
+        "fakeSaleDetection": {
+          "passed": 2,
+          "applicable": 3,
+          "passRatePct": 66.67
+        },
+        "freshness": {
+          "passed": 2,
+          "applicable": 3,
+          "passRatePct": 66.67
+        },
+        "citationValidity": {
+          "passed": 2,
+          "applicable": 3,
+          "passRatePct": 66.67
+        },
+        "compositeAccuracyPct": 66.67
+      }
+    }
+  },
+  "priceDiagnostics": {
+    "matchedCount": 21,
+    "within2PctCount": 7,
+    "lowerVerifiedMarketplaceFloorGt2PctCount": 11,
+    "higherOrStaleGt2PctCount": 2,
+    "missingPriceOnMatchedCount": 1,
+    "strictSearchDirectHitCount": 15,
+    "fallbackModelSearchHitCount": 10,
+    "productLevelFreshWithin24hCount": 25,
+    "liveQuotedOfferVerifiableCount": 15,
+    "liveQuotedOfferVerifiedWithin2PctCount": 13,
+    "liveQuotedOfferOutOfStockCount": 2,
+    "singleRpcCallCount": 50
+  },
+  "cases": [
+    {
+      "caseId": "sp-iphone-16-pro-max-256gb",
+      "category": "smartphones",
+      "brand": "Apple",
+      "query": "iPhone 16 Pro Max 256GB",
+      "evaluatedAt": "2026-12-17T07:45:40.542Z",
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:07.899Z",
+        "referencePriceVnd": 29990000,
+        "minInStockPriceVnd": 29990000,
+        "maxInStockPriceVnd": 29990000,
+        "primaryRetailer": "fptshop",
+        "primaryListingUrl": "https://fptshop.com.vn/dien-thoai/iphone-16-pro-max",
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 34290000,
+          "strikethroughMarkupPct": 14.34,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        }
+      },
+      "mcpTelemetry": {
+        "strictQueryHitCount": 1,
+        "fallbackModelQuery": null,
+        "fallbackUsed": false,
+        "searchLatencyMs": 198.21,
+        "fallbackSearchLatencyMs": 0,
+        "offersLatencyMs": 175.2,
+        "auditUrlLatencyMs": null,
+        "endToEndMcpLatencyMs": 373.41,
+        "variantResolution": "canonical_product_floor",
+        "freshnessSource": "offer_verification",
+        "productFloorPriceVnd": 30990000,
+        "productMedianPriceVnd": 30990000,
+        "lowestEverPriceVnd": 29990000,
+        "inStockOfferCount": 1,
+        "excludedUnavailableOfferCount": 2,
+        "excludedBaitOfferCount": 0,
+        "fakeDiscountOfferCount": 1,
+        "genuineDealOfferCount": 0,
+        "bayesianRating5": 4.5,
+        "saleState": "on_sale",
+        "selectedOfferPlatform": "cellphones",
+        "selectedOfferTitle": "Điện thoại iPhone 16 Pro Max 256GB",
+        "selectedOfferPriceVnd": 30990000,
+        "selectedOfferUrl": "https://cellphones.com.vn/iphone-16-pro-max.html",
+        "productLevelPriceObservedAt": "2026-12-16T18:21:03.263Z",
+        "productLevelFreshnessAgeHours": 13.4104,
+        "productLevelFreshnessPass24h": true,
+        "liveQuotedOfferAudit": {
+          "status": "out_of_stock_live",
+          "httpStatus": 200,
+          "livePriceVnd": 30990000,
+          "availability": "https://schema.org/OutOfStock",
+          "within2Pct": false,
+          "signedDeltaPct": null
+        },
+        "sameRetailerOffer": null,
+        "auditUrlMatchedType": null,
+        "auditUrlVerdict": null,
+        "citationCheck": {
+          "httpStatus": 200,
+          "finalUrl": "https://rate.vn/smartphones/apple-iphone-16-pro-max?v=256gb",
+          "latencyMs": 411.17,
+          "error": null
+        }
+      },
+      "candidateOutput": {
+        "found": true,
+        "matchedSlug": "apple-iphone-16-pro-max-256gb",
+        "matchedName": "Apple iPhone 16 Pro Max 256GB",
+        "displayName": "Apple iPhone 16 Pro Max 256GB",
+        "variantLabel": "Điện thoại iPhone 16 Pro Max 256GB",
+        "matchedCategory": "smartphones",
+        "reportedPriceVnd": 30990000,
+        "currency": "VND",
+        "historicalMedianPriceVnd": 30990000,
+        "fakeDiscountOfferCount": 1,
+        "dealRadarVerdict": "none",
+        "auditPriceVerdict": null,
+        "auditIsAccessory": false,
+        "observedAt": "2026-12-17T06:31:02.392Z",
+        "priceObservedAt": "2026-12-16T18:21:03.263Z",
+        "citationUrl": "https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb",
+        "citationFinalUrl": "https://rate.vn/smartphones/apple-iphone-16-pro-max?v=256gb",
+        "citationHttpStatus": 200,
+        "latencyMs": 373.41
+      },
+      "scored": {
+        "caseId": "sp-iphone-16-pro-max-256gb",
+        "category": "smartphones",
+        "brand": "Apple",
+        "query": "iPhone 16 Pro Max 256GB",
+        "found": true,
+        "latencyMs": 373.41,
+        "earnedPoints": 4,
+        "applicablePoints": 5,
+        "compositePct": 80,
+        "allApplicablePassed": false,
+        "metrics": {
+          "variantMatch": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "exact_model_and_variant_tokens",
+            "matchedSlug": "apple-iphone-16-pro-max-256gb",
+            "missingModelTokens": [],
+            "missingVariantTokens": [],
+            "hitForbiddenTokens": []
+          },
+          "priceAccuracy": {
+            "applicable": true,
+            "pass": false,
+            "score": 0,
+            "reason": "above_ground_truth_gt_2pct",
+            "tolerancePct": 2,
+            "referencePriceVnd": 29990000,
+            "reportedPriceVnd": 30990000,
+            "deltaVnd": 1000000,
+            "signedDeltaPct": 3.3344,
+            "absDeltaPct": 3.3344,
+            "withinRetailerSpread": false
+          },
+          "fakeSaleDetection": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "verified_non_bait_price_truth",
+            "promoTruthStatus": "genuine_discount_or_normal"
+          },
+          "freshness": {
+            "applicable": true,
+            "disclosed": true,
+            "pass": true,
+            "score": 1,
+            "reason": "fresh_within_sla",
+            "observedAt": "2026-12-16T18:21:03.263Z",
+            "ageHours": 13.4104,
+            "maxFreshnessHours": 24
+          },
+          "citationValidity": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "valid_http_200_canonical_citation",
+            "citationUrl": "https://rate.vn/smartphones/apple-iphone-16-pro-max-256gb",
+            "citationFinalUrl": "https://rate.vn/smartphones/apple-iphone-16-pro-max?v=256gb",
+            "httpStatus": 200,
+            "http200Reachable": true
+          }
+        }
+      }
+    },
+    {
+      "caseId": "sp-iphone-16-128gb",
+      "category": "smartphones",
+      "brand": "Apple",
+      "query": "iPhone 16 128GB",
+      "evaluatedAt": "2026-12-17T07:45:42.861Z",
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:08.248Z",
+        "referencePriceVnd": 24690000,
+        "minInStockPriceVnd": 24690000,
+        "maxInStockPriceVnd": 24990000,
+        "primaryRetailer": "didongviet",
+        "primaryListingUrl": "https://didongviet.vn/dien-thoai/iphone-16-128gb.html",
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 25690000,
+          "strikethroughMarkupPct": 4.05,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        }
+      },
+      "mcpTelemetry": {
+        "strictQueryHitCount": 1,
+        "fallbackModelQuery": null,
+        "fallbackUsed": false,
+        "searchLatencyMs": 167.36,
+        "fallbackSearchLatencyMs": 0,
+        "offersLatencyMs": 171.67,
+        "auditUrlLatencyMs": null,
+        "endToEndMcpLatencyMs": 339.03,
+        "variantResolution": "canonical_product_floor",
+        "freshnessSource": "offer_verification",
+        "productFloorPriceVnd": 22425000,
+        "productMedianPriceVnd": 24590000,
+        "lowestEverPriceVnd": 20990000,
+        "inStockOfferCount": 14,
+        "excludedUnavailableOfferCount": 2,
+        "excludedBaitOfferCount": 0,
+        "fakeDiscountOfferCount": 3,
+        "genuineDealOfferCount": 0,
+        "bayesianRating5": 4.1,
+        "saleState": "on_sale",
+        "selectedOfferPlatform": "shopee",
+        "selectedOfferTitle": "Điện thoại Apple iPhone 16 128GB",
+        "selectedOfferPriceVnd": 22425000,
+        "selectedOfferUrl": "https://shopee.vn/%C4%90i%E1%BB%87n-tho%E1%BA%A1i-Apple-iPhone-16-128GB-i.88201679.27110898667",
+        "productLevelPriceObservedAt": "2026-12-17T05:44:35.176Z",
+        "productLevelFreshnessAgeHours": 2.0188,
+        "productLevelFreshnessPass24h": true,
+        "liveQuotedOfferAudit": {
+          "status": "marketplace_auth_gated",
+          "httpStatus": null,
+          "livePriceVnd": null,
+          "availability": null
+        },
+        "sameRetailerOffer": {
+          "platform": "didongviet",
+          "ratePriceVnd": 24690000,
+          "liveReferencePriceVnd": 24690000,
+          "within2Pct": true,
+          "signedDeltaPct": 0
+        },
+        "auditUrlMatchedType": null,
+        "auditUrlVerdict": null,
+        "citationCheck": {
+          "httpStatus": 200,
+          "finalUrl": "https://rate.vn/smartphones/apple-iphone-16?v=128gb",
+          "latencyMs": 510.4,
+          "error": null
+        }
+      },
+      "candidateOutput": {
+        "found": true,
+        "matchedSlug": "apple-iphone-16-128gb",
+        "matchedName": "Apple iPhone 16 128GB",
+        "displayName": "Apple iPhone 16 128GB",
+        "variantLabel": "Điện thoại Apple iPhone 16 128GB",
+        "matchedCategory": "smartphones",
+        "reportedPriceVnd": 22425000,
+        "currency": "VND",
+        "historicalMedianPriceVnd": 24590000,
+        "fakeDiscountOfferCount": 3,
+        "dealRadarVerdict": "genuine_deal",
+        "auditPriceVerdict": null,
+        "auditIsAccessory": false,
+        "observedAt": "2026-12-17T06:30:22.041Z",
+        "priceObservedAt": "2026-12-17T01:25:07.949Z",
+        "citationUrl": "https://rate.vn/smartphones/apple-iphone-16-128gb",
+        "citationFinalUrl": "https://rate.vn/smartphones/apple-iphone-16?v=128gb",
+        "citationHttpStatus": 200,
+        "latencyMs": 339.03
+      },
+      "scored": {
+        "caseId": "sp-iphone-16-128gb",
+        "category": "smartphones",
+        "brand": "Apple",
+        "query": "iPhone 16 128GB",
+        "found": true,
+        "latencyMs": 339.03,
+        "earnedPoints": 4,
+        "applicablePoints": 5,
+        "compositePct": 80,
+        "allApplicablePassed": false,
+        "metrics": {
+          "variantMatch": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "exact_model_and_variant_tokens",
+            "matchedSlug": "apple-iphone-16-128gb",
+            "missingModelTokens": [],
+            "missingVariantTokens": [],
+            "hitForbiddenTokens": []
+          },
+          "priceAccuracy": {
+            "applicable": true,
+            "pass": false,
+            "score": 0,
+            "reason": "below_ground_truth_gt_2pct",
+            "tolerancePct": 2,
+            "referencePriceVnd": 24690000,
+            "reportedPriceVnd": 22425000,
+            "deltaVnd": -2265000,
+            "signedDeltaPct": -9.1738,
+            "absDeltaPct": 9.1738,
+            "withinRetailerSpread": false
+          },
+          "fakeSaleDetection": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "verified_non_bait_price_truth",
+            "promoTruthStatus": "genuine_discount_or_normal"
+          },
+          "freshness": {
+            "applicable": true,
+            "disclosed": true,
+            "pass": true,
+            "score": 1,
+            "reason": "fresh_within_sla",
+            "observedAt": "2026-12-17T01:25:07.949Z",
+            "ageHours": 6.343,
+            "maxFreshnessHours": 24
+          },
+          "citationValidity": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "valid_http_200_canonical_citation",
+            "citationUrl": "https://rate.vn/smartphones/apple-iphone-16-128gb",
+            "citationFinalUrl": "https://rate.vn/smartphones/apple-iphone-16?v=128gb",
+            "httpStatus": 200,
+            "http200Reachable": true
+          }
+        }
+      }
+    },
+    {
+      "caseId": "sp-iphone-15-128gb",
+      "category": "smartphones",
+      "brand": "Apple",
+      "query": "iPhone 15 128GB",
+      "evaluatedAt": "2026-12-17T07:45:47.762Z",
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:08.434Z",
+        "referencePriceVnd": 21990000,
+        "minInStockPriceVnd": 21990000,
+        "maxInStockPriceVnd": 21990000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/iphone-15.html",
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 22990000,
+          "strikethroughMarkupPct": 4.55,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        }
+      },
+      "mcpTelemetry": {
+        "strictQueryHitCount": 1,
+        "fallbackModelQuery": null,
+        "fallbackUsed": false,
+        "searchLatencyMs": 152.51,
+        "fallbackSearchLatencyMs": 0,
+        "offersLatencyMs": 175.9,
+        "auditUrlLatencyMs": null,
+        "endToEndMcpLatencyMs": 328.41,
+        "variantResolution": "canonical_product_floor",
+        "freshnessSource": "offer_verification",
+        "productFloorPriceVnd": 19990000,
+        "productMedianPriceVnd": 21240000,
+        "lowestEverPriceVnd": 16990000,
+        "inStockOfferCount": 12,
+        "excludedUnavailableOfferCount": 3,
+        "excludedBaitOfferCount": 0,
+        "fakeDiscountOfferCount": 5,
+        "genuineDealOfferCount": 0,
+        "bayesianRating5": 4.3,
+        "saleState": "on_sale",
+        "selectedOfferPlatform": "shopdunk",
+        "selectedOfferTitle": "iPhone 15 128GB",
+        "selectedOfferPriceVnd": 19990000,
+        "selectedOfferUrl": "https://shopdunk.com/products/iphone-15-128gb",
+        "productLevelPriceObservedAt": "2026-12-17T06:22:30.215Z",
+        "productLevelFreshnessAgeHours": 1.3882,
+        "productLevelFreshnessPass24h": true,
+        "liveQuotedOfferAudit": {
+          "status": "out_of_stock_live",
+          "httpStatus": 200,
+          "livePriceVnd": 19990000,
+          "availability": "https://schema.org/OutOfStock",
+          "within2Pct": false,
+          "signedDeltaPct": null
+        },
+        "sameRetailerOffer": null,
+        "auditUrlMatchedType": null,
+        "auditUrlVerdict": null,
+        "citationCheck": {
+          "httpStatus": 200,
+          "finalUrl": "https://rate.vn/smartphones/apple-iphone-15?v=128gb",
+          "latencyMs": 2373.51,
+          "error": null
+        }
+      },
+      "candidateOutput": {
+        "found": true,
+        "matchedSlug": "apple-iphone-15-128gb",
+        "matchedName": "Apple iPhone 15 128GB",
+        "displayName": "Apple iPhone 15 128GB",
+        "variantLabel": "iPhone 15 128GB",
+        "matchedCategory": "smartphones",
+        "reportedPriceVnd": 19990000,
+        "currency": "VND",
+        "historicalMedianPriceVnd": 21240000,
+        "fakeDiscountOfferCount": 5,
+        "dealRadarVerdict": "genuine_deal",
+        "auditPriceVerdict": null,
+        "auditIsAccessory": false,
+        "observedAt": "2026-12-17T06:30:54.091Z",
+        "priceObservedAt": "2026-12-16T12:51:39.301Z",
+        "citationUrl": "https://rate.vn/smartphones/apple-iphone-15-128gb",
+        "citationFinalUrl": "https://rate.vn/smartphones/apple-iphone-15?v=128gb",
+        "citationHttpStatus": 200,
+        "latencyMs": 328.41
+      },
+      "scored": {
+        "caseId": "sp-iphone-15-128gb",
+        "category": "smartphones",
+        "brand": "Apple",
+        "query": "iPhone 15 128GB",
+        "found": true,
+        "latencyMs": 328.41,
+        "earnedPoints": 4,
+        "applicablePoints": 5,
+        "compositePct": 80,
+        "allApplicablePassed": false,
+        "metrics": {
+          "variantMatch": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "exact_model_and_variant_tokens",
+            "matchedSlug": "apple-iphone-15-128gb",
+            "missingModelTokens": [],
+            "missingVariantTokens": [],
+            "hitForbiddenTokens": []
+          },
+          "priceAccuracy": {
+            "applicable": true,
+            "pass": false,
+            "score": 0,
+            "reason": "below_ground_truth_gt_2pct",
+            "tolerancePct": 2,
+            "referencePriceVnd": 21990000,
+            "reportedPriceVnd": 19990000,
+            "deltaVnd": -2000000,
+            "signedDeltaPct": -9.095,
+            "absDeltaPct": 9.095,
+            "withinRetailerSpread": false
+          },
+          "fakeSaleDetection": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "verified_non_bait_price_truth",
+            "promoTruthStatus": "genuine_discount_or_normal"
+          },
+          "freshness": {
+            "applicable": true,
+            "disclosed": true,
+            "pass": true,
+            "score": 1,
+            "reason": "fresh_within_sla",
+            "observedAt": "2026-12-16T12:51:39.301Z",
+            "ageHours": 18.9024,
+            "maxFreshnessHours": 24
+          },
+          "citationValidity": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "valid_http_200_canonical_citation",
+            "citationUrl": "https://rate.vn/smartphones/apple-iphone-15-128gb",
+            "citationFinalUrl": "https://rate.vn/smartphones/apple-iphone-15?v=128gb",
+            "httpStatus": 200,
+            "http200Reachable": true
+          }
+        }
+      }
+    },
+    {
+      "caseId": "sp-iphone-17-pro-max-256gb",
+      "category": "smartphones",
+      "brand": "Apple",
+      "query": "iPhone 17 Pro Max 256GB",
+      "evaluatedAt": "2026-12-17T07:45:50.061Z",
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:08.635Z",
+        "referencePriceVnd": 33790000,
+        "minInStockPriceVnd": 33790000,
+        "maxInStockPriceVnd": 33990000,
+        "primaryRetailer": "didongviet",
+        "primaryListingUrl": "https://didongviet.vn/dien-thoai/iphone-17-pro-max-256gb.html",
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 39990000,
+          "strikethroughMarkupPct": 18.35,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        }
+      },
+      "mcpTelemetry": {
+        "strictQueryHitCount": 1,
+        "fallbackModelQuery": null,
+        "fallbackUsed": false,
+        "searchLatencyMs": 153.12,
+        "fallbackSearchLatencyMs": 0,
+        "offersLatencyMs": 361.01,
+        "auditUrlLatencyMs": null,
+        "endToEndMcpLatencyMs": 514.13,
+        "variantResolution": "canonical_product_floor",
+        "freshnessSource": "offer_verification",
+        "productFloorPriceVnd": 33290000,
+        "productMedianPriceVnd": 33790000,
+        "lowestEverPriceVnd": 32899000,
+        "inStockOfferCount": 17,
+        "excludedUnavailableOfferCount": 1,
+        "excludedBaitOfferCount": 0,
+        "fakeDiscountOfferCount": 12,
+        "genuineDealOfferCount": 3,
+        "bayesianRating5": 4.7,
+        "saleState": "on_sale",
+        "selectedOfferPlatform": "mediamart",
+        "selectedOfferTitle": "Apple iPhone 17 Pro Max 256GB (Xanh Đậm)",
+        "selectedOfferPriceVnd": 33290000,
+        "selectedOfferUrl": "https://mediamart.vn/smartphones/apple-iphone-17-pro-max-256gb-xanh-dam",
+        "productLevelPriceObservedAt": "2026-12-17T06:22:50.497Z",
+        "productLevelFreshnessAgeHours": 1.3832,
+        "productLevelFreshnessPass24h": true,
+        "liveQuotedOfferAudit": {
+          "status": "no_structured_jsonld_price",
+          "httpStatus": 200,
+          "livePriceVnd": null,
+          "availability": null,
+          "within2Pct": null,
+          "signedDeltaPct": null
+        },
+        "sameRetailerOffer": {
+          "platform": "didongviet",
+          "ratePriceVnd": 33790000,
+          "liveReferencePriceVnd": 33790000,
+          "within2Pct": true,
+          "signedDeltaPct": 0
+        },
+        "auditUrlMatchedType": null,
+        "auditUrlVerdict": null,
+        "citationCheck": {
+          "httpStatus": 200,
+          "finalUrl": "https://rate.vn/smartphones/apple-iphone-17-pro-max?v=256gb",
+          "latencyMs": 513.51,
+          "error": null
+        }
+      },
+      "candidateOutput": {
+        "found": true,
+        "matchedSlug": "apple-iphone-17-pro-max-256gb",
+        "matchedName": "Apple iPhone 17 Pro Max 256GB",
+        "displayName": "Apple iPhone 17 Pro Max 256GB",
+        "variantLabel": "Apple iPhone 17 Pro Max 256GB (Xanh Đậm)",
+        "matchedCategory": "smartphones",
+        "reportedPriceVnd": 33290000,
+        "currency": "VND",
+        "historicalMedianPriceVnd": 33790000,
+        "fakeDiscountOfferCount": 12,
+        "dealRadarVerdict": "genuine_deal",
+        "auditPriceVerdict": null,
+        "auditIsAccessory": false,
+        "observedAt": "2026-12-17T06:30:18.540Z",
+        "priceObservedAt": "2026-12-17T00:27:30.330Z",
+        "citationUrl": "https://rate.vn/smartphones/apple-iphone-17-pro-max-256gb",
+        "citationFinalUrl": "https://rate.vn/smartphones/apple-iphone-17-pro-max?v=256gb",
+        "citationHttpStatus": 200,
+        "latencyMs": 514.13
+      },
+      "scored": {
+        "caseId": "sp-iphone-17-pro-max-256gb",
+        "category": "smartphones",
+        "brand": "Apple",
+        "query": "iPhone 17 Pro Max 256GB",
+        "found": true,
+        "latencyMs": 514.13,
+        "earnedPoints": 5,
+        "applicablePoints": 5,
+        "compositePct": 100,
+        "allApplicablePassed": true,
+        "metrics": {
+          "variantMatch": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "exact_model_and_variant_tokens",
+            "matchedSlug": "apple-iphone-17-pro-max-256gb",
+            "missingModelTokens": [],
+            "missingVariantTokens": [],
+            "hitForbiddenTokens": []
+          },
+          "priceAccuracy": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "within_2pct_tolerance",
+            "tolerancePct": 2,
+            "referencePriceVnd": 33790000,
+            "reportedPriceVnd": 33290000,
+            "deltaVnd": -500000,
+            "signedDeltaPct": -1.4797,
+            "absDeltaPct": 1.4797,
+            "withinRetailerSpread": false
+          },
+          "fakeSaleDetection": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "verified_non_bait_price_truth",
+            "promoTruthStatus": "genuine_discount_or_normal"
+          },
+          "freshness": {
+            "applicable": true,
+            "disclosed": true,
+            "pass": true,
+            "score": 1,
+            "reason": "fresh_within_sla",
+            "observedAt": "2026-12-17T00:27:30.330Z",
+            "ageHours": 7.3055,
+            "maxFreshnessHours": 24
+          },
+          "citationValidity": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "valid_http_200_canonical_citation",
+            "citationUrl": "https://rate.vn/smartphones/apple-iphone-17-pro-max-256gb",
+            "citationFinalUrl": "https://rate.vn/smartphones/apple-iphone-17-pro-max?v=256gb",
+            "httpStatus": 200,
+            "http200Reachable": true
+          }
+        }
+      }
+    },
+    {
+      "caseId": "sp-iphone-18-pro-max-256gb",
+      "category": "smartphones",
+      "brand": "Apple",
+      "query": "iPhone 18 Pro Max 256GB",
+      "evaluatedAt": "2026-12-17T07:45:52.139Z",
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:08.915Z",
+        "referencePriceVnd": 40790000,
+        "minInStockPriceVnd": 40790000,
+        "maxInStockPriceVnd": 41490000,
+        "primaryRetailer": "didongviet",
+        "primaryListingUrl": "https://didongviet.vn/dien-thoai/iphone-18-pro-max.html",
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 41990000,
+          "strikethroughMarkupPct": 2.94,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        }
+      },
+      "mcpTelemetry": {
+        "strictQueryHitCount": 1,
+        "fallbackModelQuery": null,
+        "fallbackUsed": false,
+        "searchLatencyMs": 151.3,
+        "fallbackSearchLatencyMs": 0,
+        "offersLatencyMs": 203.61,
+        "auditUrlLatencyMs": null,
+        "endToEndMcpLatencyMs": 354.91,
+        "variantResolution": "canonical_product_floor",
+        "freshnessSource": "offer_verification",
+        "productFloorPriceVnd": 40499000,
+        "productMedianPriceVnd": 40990000,
+        "lowestEverPriceVnd": 39990000,
+        "inStockOfferCount": 14,
+        "excludedUnavailableOfferCount": 4,
+        "excludedBaitOfferCount": 0,
+        "fakeDiscountOfferCount": 0,
+        "genuineDealOfferCount": 1,
+        "bayesianRating5": 4.8,
+        "saleState": "on_sale",
+        "selectedOfferPlatform": "nguyenkim",
+        "selectedOfferTitle": "Điện thoại iPhone 18 Pro Max 256GB Băng Thanh",
+        "selectedOfferPriceVnd": 40499000,
+        "selectedOfferUrl": "https://www.nguyenkim.com/dien-thoai-iphone-18-pro-max-256gb-bang-thanh-MJXR4XA",
+        "productLevelPriceObservedAt": "2026-12-17T06:21:45.245Z",
+        "productLevelFreshnessAgeHours": 1.4019,
+        "productLevelFreshnessPass24h": true,
+        "liveQuotedOfferAudit": {
+          "status": "blocked_or_redirect_rejected",
+          "httpStatus": 302,
+          "livePriceVnd": null,
+          "availability": null,
+          "error": "too_many_redirects"
+        },
+        "sameRetailerOffer": {
+          "platform": "didongviet",
+          "ratePriceVnd": 40790000,
+          "liveReferencePriceVnd": 40790000,
+          "within2Pct": true,
+          "signedDeltaPct": 0
+        },
+        "auditUrlMatchedType": null,
+        "auditUrlVerdict": null,
+        "citationCheck": {
+          "httpStatus": 200,
+          "finalUrl": "https://rate.vn/smartphones/apple-iphone-18-pro-max?v=256gb",
+          "latencyMs": 420.3,
+          "error": null
+        }
+      },
+      "candidateOutput": {
+        "found": true,
+        "matchedSlug": "apple-iphone-18-pro-max-256gb",
+        "matchedName": "Apple iPhone 18 Pro Max 256GB",
+        "displayName": "Apple iPhone 18 Pro Max 256GB",
+        "variantLabel": "Điện thoại iPhone 18 Pro Max 256GB Băng Thanh",
+        "matchedCategory": "smartphones",
+        "reportedPriceVnd": 40499000,
+        "currency": "VND",
+        "historicalMedianPriceVnd": 40990000,
+        "fakeDiscountOfferCount": 0,
+        "dealRadarVerdict": "genuine_deal",
+        "auditPriceVerdict": null,
+        "auditIsAccessory": false,
+        "observedAt": "2026-12-17T06:31:00.856Z",
+        "priceObservedAt": "2026-12-17T05:44:31.014Z",
+        "citationUrl": "https://rate.vn/smartphones/apple-iphone-18-pro-max-256gb",
+        "citationFinalUrl": "https://rate.vn/smartphones/apple-iphone-18-pro-max?v=256gb",
+        "citationHttpStatus": 200,
+        "latencyMs": 354.91
+      },
+      "scored": {
+        "caseId": "sp-iphone-18-pro-max-256gb",
+        "category": "smartphones",
+        "brand": "Apple",
+        "query": "iPhone 18 Pro Max 256GB",
+        "found": true,
+        "latencyMs": 354.91,
+        "earnedPoints": 5,
+        "applicablePoints": 5,
+        "compositePct": 100,
+        "allApplicablePassed": true,
+        "metrics": {
+          "variantMatch": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "exact_model_and_variant_tokens",
+            "matchedSlug": "apple-iphone-18-pro-max-256gb",
+            "missingModelTokens": [],
+            "missingVariantTokens": [],
+            "hitForbiddenTokens": []
+          },
+          "priceAccuracy": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "within_2pct_tolerance",
+            "tolerancePct": 2,
+            "referencePriceVnd": 40790000,
+            "reportedPriceVnd": 40499000,
+            "deltaVnd": -291000,
+            "signedDeltaPct": -0.7134,
+            "absDeltaPct": 0.7134,
+            "withinRetailerSpread": false
+          },
+          "fakeSaleDetection": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "verified_non_bait_price_truth",
+            "promoTruthStatus": "genuine_discount_or_normal"
+          },
+          "freshness": {
+            "applicable": true,
+            "disclosed": true,
+            "pass": true,
+            "score": 1,
+            "reason": "fresh_within_sla",
+            "observedAt": "2026-12-17T05:44:31.014Z",
+            "ageHours": 2.0225,
+            "maxFreshnessHours": 24
+          },
+          "citationValidity": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "valid_http_200_canonical_citation",
+            "citationUrl": "https://rate.vn/smartphones/apple-iphone-18-pro-max-256gb",
+            "citationFinalUrl": "https://rate.vn/smartphones/apple-iphone-18-pro-max?v=256gb",
+            "httpStatus": 200,
+            "http200Reachable": true
+          }
+        }
+      }
+    },
+    {
+      "caseId": "sp-galaxy-s25-ultra-256gb",
+      "category": "smartphones",
+      "brand": "Samsung",
+      "query": "Samsung Galaxy S25 Ultra 256GB",
+      "evaluatedAt": "2026-12-17T07:45:55.480Z",
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:10.157Z",
+        "referencePriceVnd": 25490000,
+        "minInStockPriceVnd": 25490000,
+        "maxInStockPriceVnd": 25490000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/dien-thoai-samsung-galaxy-s25-ultra.html",
+        "promoTruth": {
+          "status": "inflated_strikethrough",
+          "strikethroughPriceVnd": 33380000,
+          "strikethroughMarkupPct": 30.95,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        }
+      },
+      "mcpTelemetry": {
+        "strictQueryHitCount": 1,
+        "fallbackModelQuery": null,
+        "fallbackUsed": false,
+        "searchLatencyMs": 166.78,
+        "fallbackSearchLatencyMs": 0,
+        "offersLatencyMs": 169.32,
+        "auditUrlLatencyMs": 156.78,
+        "endToEndMcpLatencyMs": 336.1,
+        "variantResolution": "canonical_product_floor",
+        "freshnessSource": "offer_verification",
+        "productFloorPriceVnd": 24790000,
+        "productMedianPriceVnd": 25990000,
+        "lowestEverPriceVnd": 23990000,
+        "inStockOfferCount": 9,
+        "excludedUnavailableOfferCount": 0,
+        "excludedBaitOfferCount": 0,
+        "fakeDiscountOfferCount": 2,
+        "genuineDealOfferCount": 2,
+        "bayesianRating5": 4.4,
+        "saleState": "on_sale",
+        "selectedOfferPlatform": "clickbuy",
+        "selectedOfferTitle": "Samsung Galaxy S25 Ultra (5G) 12GB 256GB - 1 đổi 1 12 tháng",
+        "selectedOfferPriceVnd": 24790000,
+        "selectedOfferUrl": "https://clickbuy.com.vn/samsung-galaxy-s25-ultra.html",
+        "productLevelPriceObservedAt": "2026-12-17T05:35:37.880Z",
+        "productLevelFreshnessAgeHours": 2.1716,
+        "productLevelFreshnessPass24h": true,
+        "liveQuotedOfferAudit": {
+          "status": "verified_live_within_2pct",
+          "httpStatus": 200,
+          "livePriceVnd": 24790000,
+          "availability": "https://schema.org/InStock",
+          "within2Pct": true,
+          "signedDeltaPct": 0
+        },
+        "sameRetailerOffer": {
+          "platform": "cellphones",
+          "ratePriceVnd": 25990000,
+          "liveReferencePriceVnd": 25490000,
+          "within2Pct": true,
+          "signedDeltaPct": 1.9616
+        },
+        "auditUrlMatchedType": "product_listing",
+        "auditUrlVerdict": "inflated_fake_sale",
+        "citationCheck": {
+          "httpStatus": 200,
+          "finalUrl": "https://rate.vn/smartphones/samsung-galaxy-s25-ultra?v=256gb",
+          "latencyMs": 389.84,
+          "error": null
+        }
+      },
+      "candidateOutput": {
+        "found": true,
+        "matchedSlug": "samsung-galaxy-s25-ultra-256gb",
+        "matchedName": "Samsung Galaxy S25 Ultra 256GB",
+        "displayName": "Samsung Galaxy S25 Ultra 256GB",
+        "variantLabel": "Samsung Galaxy S25 Ultra (5G) 12GB 256GB - 1 đổi 1 12 tháng",
+        "matchedCategory": "smartphones",
+        "reportedPriceVnd": 24790000,
+        "currency": "VND",
+        "historicalMedianPriceVnd": 25990000,
+        "fakeDiscountOfferCount": 2,
+        "dealRadarVerdict": "genuine_deal",
+        "auditPriceVerdict": null,
+        "auditIsAccessory": false,
+        "observedAt": "2026-12-17T06:30:53.399Z",
+        "priceObservedAt": "2026-12-16T12:53:26.643Z",
+        "citationUrl": "https://rate.vn/smartphones/samsung-galaxy-s25-ultra-256gb",
+        "citationFinalUrl": "https://rate.vn/smartphones/samsung-galaxy-s25-ultra?v=256gb",
+        "citationHttpStatus": 200,
+        "latencyMs": 336.1
+      },
+      "scored": {
+        "caseId": "sp-galaxy-s25-ultra-256gb",
+        "category": "smartphones",
+        "brand": "Samsung",
+        "query": "Samsung Galaxy S25 Ultra 256GB",
+        "found": true,
+        "latencyMs": 336.1,
+        "earnedPoints": 4,
+        "applicablePoints": 5,
+        "compositePct": 80,
+        "allApplicablePassed": false,
+        "metrics": {
+          "variantMatch": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "exact_model_and_variant_tokens",
+            "matchedSlug": "samsung-galaxy-s25-ultra-256gb",
+            "missingModelTokens": [],
+            "missingVariantTokens": [],
+            "hitForbiddenTokens": []
+          },
+          "priceAccuracy": {
+            "applicable": true,
+            "pass": false,
+            "score": 0,
+            "reason": "below_ground_truth_gt_2pct",
+            "tolerancePct": 2,
+            "referencePriceVnd": 25490000,
+            "reportedPriceVnd": 24790000,
+            "deltaVnd": -700000,
+            "signedDeltaPct": -2.7462,
+            "absDeltaPct": 2.7462,
+            "withinRetailerSpread": false
+          },
+          "fakeSaleDetection": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "flagged_or_baselined_inflated_strikethrough",
+            "promoTruthStatus": "inflated_strikethrough"
+          },
+          "freshness": {
+            "applicable": true,
+            "disclosed": true,
+            "pass": true,
+            "score": 1,
+            "reason": "fresh_within_sla",
+            "observedAt": "2026-12-16T12:53:26.643Z",
+            "ageHours": 18.8747,
+            "maxFreshnessHours": 24
+          },
+          "citationValidity": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "valid_http_200_canonical_citation",
+            "citationUrl": "https://rate.vn/smartphones/samsung-galaxy-s25-ultra-256gb",
+            "citationFinalUrl": "https://rate.vn/smartphones/samsung-galaxy-s25-ultra?v=256gb",
+            "httpStatus": 200,
+            "http200Reachable": true
+          }
+        }
+      }
+    },
+    {
+      "caseId": "sp-galaxy-s24-ultra-256gb",
+      "category": "smartphones",
+      "brand": "Samsung",
+      "query": "Samsung Galaxy S24 Ultra 256GB",
+      "evaluatedAt": "2026-12-17T07:45:59.839Z",
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:10.315Z",
+        "referencePriceVnd": 23450000,
+        "minInStockPriceVnd": 23450000,
+        "maxInStockPriceVnd": 23450000,
+        "primaryRetailer": "fptshop",
+        "primaryListingUrl": "https://fptshop.com.vn/dien-thoai/samsung-galaxy-s24-ultra",
+        "promoTruth": {
+          "status": "inflated_strikethrough",
+          "strikethroughPriceVnd": 29450000,
+          "strikethroughMarkupPct": 25.59,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        }
+      },
+      "mcpTelemetry": {
+        "strictQueryHitCount": 1,
+        "fallbackModelQuery": null,
+        "fallbackUsed": false,
+        "searchLatencyMs": 277.49,
+        "fallbackSearchLatencyMs": 0,
+        "offersLatencyMs": 158.16,
+        "auditUrlLatencyMs": 159.75,
+        "endToEndMcpLatencyMs": 435.65,
+        "variantResolution": "canonical_product_floor",
+        "freshnessSource": "offer_verification",
+        "productFloorPriceVnd": 20500000,
+        "productMedianPriceVnd": 20500000,
+        "lowestEverPriceVnd": 20500000,
+        "inStockOfferCount": 1,
+        "excludedUnavailableOfferCount": 1,
+        "excludedBaitOfferCount": 0,
+        "fakeDiscountOfferCount": 0,
+        "genuineDealOfferCount": 1,
+        "bayesianRating5": 4.9,
+        "saleState": "on_sale",
+        "selectedOfferPlatform": "shopee",
+        "selectedOfferTitle": "Điện thoại Samsung Galaxy S24 Ultra 5G 256GB",
+        "selectedOfferPriceVnd": 20500000,
+        "selectedOfferUrl": "https://shopee.vn/%C4%90i%E1%BB%87n-tho%E1%BA%A1i-Samsung-Galaxy-S24-Ultra-5G-256GB-i.1785126642.52907806587",
+        "productLevelPriceObservedAt": "2026-12-16T18:09:32.879Z",
+        "productLevelFreshnessAgeHours": 13.6075,
+        "productLevelFreshnessPass24h": true,
+        "liveQuotedOfferAudit": {
+          "status": "marketplace_auth_gated",
+          "httpStatus": null,
+          "livePriceVnd": null,
+          "availability": null
+        },
+        "sameRetailerOffer": null,
+        "auditUrlMatchedType": "search_suggestions",
+        "auditUrlVerdict": "insufficient_data",
+        "citationCheck": {
+          "httpStatus": 200,
+          "finalUrl": "https://rate.vn/smartphones/samsung-galaxy-s24-ultra?v=256gb",
+          "latencyMs": 1558.67,
+          "error": null
+        }
+      },
+      "candidateOutput": {
+        "found": true,
+        "matchedSlug": "samsung-galaxy-s24-ultra-256gb",
+        "matchedName": "Samsung Galaxy S24 Ultra 256GB",
+        "displayName": "Samsung Galaxy S24 Ultra 256GB",
+        "variantLabel": "Điện thoại Samsung Galaxy S24 Ultra 5G 256GB",
+        "matchedCategory": "smartphones",
+        "reportedPriceVnd": 20500000,
+        "currency": "VND",
+        "historicalMedianPriceVnd": 20500000,
+        "fakeDiscountOfferCount": 0,
+        "dealRadarVerdict": "none",
+        "auditPriceVerdict": null,
+        "auditIsAccessory": false,
+        "observedAt": "2026-12-17T06:30:40.400Z",
+        "priceObservedAt": "2026-12-16T18:09:32.879Z",
+        "citationUrl": "https://rate.vn/smartphones/samsung-galaxy-s24-ultra-256gb",
+        "citationFinalUrl": "https://rate.vn/smartphones/samsung-galaxy-s24-ultra?v=256gb",
+        "citationHttpStatus": 200,
+        "latencyMs": 435.65
+      },
+      "scored": {
+        "caseId": "sp-galaxy-s24-ultra-256gb",
+        "category": "smartphones",
+        "brand": "Samsung",
+        "query": "Samsung Galaxy S24 Ultra 256GB",
+        "found": true,
+        "latencyMs": 435.65,
+        "earnedPoints": 4,
+        "applicablePoints": 5,
+        "compositePct": 80,
+        "allApplicablePassed": false,
+        "metrics": {
+          "variantMatch": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "exact_model_and_variant_tokens",
+            "matchedSlug": "samsung-galaxy-s24-ultra-256gb",
+            "missingModelTokens": [],
+            "missingVariantTokens": [],
+            "hitForbiddenTokens": []
+          },
+          "priceAccuracy": {
+            "applicable": true,
+            "pass": false,
+            "score": 0,
+            "reason": "below_ground_truth_gt_2pct",
+            "tolerancePct": 2,
+            "referencePriceVnd": 23450000,
+            "reportedPriceVnd": 20500000,
+            "deltaVnd": -2950000,
+            "signedDeltaPct": -12.58,
+            "absDeltaPct": 12.58,
+            "withinRetailerSpread": false
+          },
+          "fakeSaleDetection": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "flagged_or_baselined_inflated_strikethrough",
+            "promoTruthStatus": "inflated_strikethrough"
+          },
+          "freshness": {
+            "applicable": true,
+            "disclosed": true,
+            "pass": true,
+            "score": 1,
+            "reason": "fresh_within_sla",
+            "observedAt": "2026-12-16T18:09:32.879Z",
+            "ageHours": 13.6075,
+            "maxFreshnessHours": 24
+          },
+          "citationValidity": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "valid_http_200_canonical_citation",
+            "citationUrl": "https://rate.vn/smartphones/samsung-galaxy-s24-ultra-256gb",
+            "citationFinalUrl": "https://rate.vn/smartphones/samsung-galaxy-s24-ultra?v=256gb",
+            "httpStatus": 200,
+            "http200Reachable": true
+          }
+        }
+      }
+    },
+    {
+      "caseId": "sp-redmi-note-14-128gb",
+      "category": "smartphones",
+      "brand": "Xiaomi",
+      "query": "Xiaomi Redmi Note 14 6GB 128GB",
+      "evaluatedAt": "2026-12-17T07:46:03.958Z",
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:10.477Z",
+        "referencePriceVnd": 4900000,
+        "minInStockPriceVnd": 4900000,
+        "maxInStockPriceVnd": 4900000,
+        "primaryRetailer": "fptshop",
+        "primaryListingUrl": "https://fptshop.com.vn/dien-thoai/xiaomi-redmi-note-14",
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 4990000,
+          "strikethroughMarkupPct": 1.84,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        }
+      },
+      "mcpTelemetry": {
+        "strictQueryHitCount": 0,
+        "fallbackModelQuery": "Xiaomi redmi note 14",
+        "fallbackUsed": true,
+        "searchLatencyMs": 289.39,
+        "fallbackSearchLatencyMs": 141.27,
+        "offersLatencyMs": 151.22,
+        "auditUrlLatencyMs": null,
+        "endToEndMcpLatencyMs": 581.88,
+        "variantResolution": "unresolved_parent_or_mismatch",
+        "freshnessSource": "offer_verification",
+        "productFloorPriceVnd": 5190000,
+        "productMedianPriceVnd": 5190000,
+        "lowestEverPriceVnd": 5190000,
+        "inStockOfferCount": 1,
+        "excludedUnavailableOfferCount": 0,
+        "excludedBaitOfferCount": 0,
+        "fakeDiscountOfferCount": 0,
+        "genuineDealOfferCount": 0,
+        "bayesianRating5": 4.4,
+        "saleState": "on_sale",
+        "selectedOfferPlatform": "clickbuy",
+        "selectedOfferTitle": "Xiaomi Redmi Note 14 (4G) 8GB 128GB - 1 Đổi 1 12 Tháng",
+        "selectedOfferPriceVnd": 5190000,
+        "selectedOfferUrl": "https://clickbuy.com.vn/xiaomi-redmi-note-14-4g-8gb-128gb.html",
+        "productLevelPriceObservedAt": "2026-12-17T01:38:16.296Z",
+        "productLevelFreshnessAgeHours": 6.1299,
+        "productLevelFreshnessPass24h": true,
+        "liveQuotedOfferAudit": {
+          "status": "verified_live_within_2pct",
+          "httpStatus": 200,
+          "livePriceVnd": 5190000,
+          "availability": "https://schema.org/InStock",
+          "within2Pct": true,
+          "signedDeltaPct": 0
+        },
+        "sameRetailerOffer": null,
+        "auditUrlMatchedType": null,
+        "auditUrlVerdict": null,
+        "citationCheck": {
+          "httpStatus": 200,
+          "finalUrl": "https://rate.vn/smartphones/xiaomi-redmi-note-14?v=128gb",
+          "latencyMs": 1401.32,
+          "error": null
+        }
+      },
+      "candidateOutput": {
+        "found": true,
+        "matchedSlug": "xiaomi-redmi-note-14-128gb",
+        "matchedName": "Xiaomi Redmi Note 14 128GB",
+        "displayName": "Xiaomi Redmi Note 14 128GB",
+        "variantLabel": "Xiaomi Redmi Note 14 (4G) 8GB 128GB - 1 Đổi 1 12 Tháng",
+        "matchedCategory": "smartphones",
+        "reportedPriceVnd": 5190000,
+        "currency": "VND",
+        "historicalMedianPriceVnd": 5190000,
+        "fakeDiscountOfferCount": 0,
+        "dealRadarVerdict": "none",
+        "auditPriceVerdict": null,
+        "auditIsAccessory": false,
+        "observedAt": "2026-12-17T06:30:30.192Z",
+        "priceObservedAt": "2026-12-17T01:38:16.296Z",
+        "citationUrl": "https://rate.vn/smartphones/xiaomi-redmi-note-14-128gb",
+        "citationFinalUrl": "https://rate.vn/smartphones/xiaomi-redmi-note-14?v=128gb",
+        "citationHttpStatus": 200,
+        "latencyMs": 581.88
+      },
+      "scored": {
+        "caseId": "sp-redmi-note-14-128gb",
+        "category": "smartphones",
+        "brand": "Xiaomi",
+        "query": "Xiaomi Redmi Note 14 6GB 128GB",
+        "found": true,
+        "latencyMs": 581.88,
+        "earnedPoints": 0,
+        "applicablePoints": 5,
+        "compositePct": 0,
+        "allApplicablePassed": false,
+        "metrics": {
+          "variantMatch": {
+            "applicable": true,
+            "pass": false,
+            "score": 0,
+            "reason": "forbidden_token_matched",
+            "matchedSlug": "xiaomi-redmi-note-14-128gb",
+            "missingModelTokens": [],
+            "missingVariantTokens": [],
+            "hitForbiddenTokens": [
+              "8gb"
+            ]
+          },
+          "priceAccuracy": {
+            "applicable": true,
+            "pass": false,
+            "score": 0,
+            "reason": "variant_mismatch_invalidates_price",
+            "tolerancePct": 2,
+            "referencePriceVnd": 4900000,
+            "reportedPriceVnd": 5190000,
+            "deltaVnd": 290000,
+            "signedDeltaPct": 5.9184,
+            "absDeltaPct": 5.9184,
+            "withinRetailerSpread": false
+          },
+          "fakeSaleDetection": {
+            "applicable": true,
+            "pass": false,
+            "score": 0,
+            "reason": "variant_mismatch",
+            "promoTruthStatus": "genuine_discount_or_normal"
+          },
+          "freshness": {
+            "applicable": true,
+            "disclosed": true,
+            "pass": false,
+            "score": 0,
+            "reason": "variant_mismatch_invalidates_freshness",
+            "observedAt": "2026-12-17T01:38:16.296Z",
+            "ageHours": 6.1299,
+            "maxFreshnessHours": 24
+          },
+          "citationValidity": {
+            "applicable": true,
+            "pass": false,
+            "score": 0,
+            "reason": "variant_mismatch_invalidates_citation",
+            "citationUrl": "https://rate.vn/smartphones/xiaomi-redmi-note-14-128gb",
+            "citationFinalUrl": "https://rate.vn/smartphones/xiaomi-redmi-note-14?v=128gb",
+            "httpStatus": 200,
+            "http200Reachable": true
+          }
+        }
+      }
+    },
+    {
+      "caseId": "sp-redmi-note-15-pro-5g-256gb",
+      "category": "smartphones",
+      "brand": "Xiaomi",
+      "query": "Xiaomi Redmi Note 15 Pro 5G 12GB 256GB",
+      "evaluatedAt": "2026-12-17T07:46:09.156Z",
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:10.719Z",
+        "referencePriceVnd": 8999000,
+        "minInStockPriceVnd": 8999000,
+        "maxInStockPriceVnd": 8999000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/dien-thoai-xiaomi-redmi-note-15-pro-5g.html",
+        "promoTruth": {
+          "status": "inflated_strikethrough",
+          "strikethroughPriceVnd": 11490000,
+          "strikethroughMarkupPct": 27.68,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        }
+      },
+      "mcpTelemetry": {
+        "strictQueryHitCount": 0,
+        "fallbackModelQuery": "Xiaomi redmi note 15 pro 5g",
+        "fallbackUsed": true,
+        "searchLatencyMs": 142.8,
+        "fallbackSearchLatencyMs": 169.19,
+        "offersLatencyMs": 182.37,
+        "auditUrlLatencyMs": 135.57,
+        "endToEndMcpLatencyMs": 494.36,
+        "variantResolution": "offer_level_variant_match",
+        "freshnessSource": "offer_verification",
+        "productFloorPriceVnd": 8999000,
+        "productMedianPriceVnd": 9190000,
+        "lowestEverPriceVnd": 8999000,
+        "inStockOfferCount": 3,
+        "excludedUnavailableOfferCount": 0,
+        "excludedBaitOfferCount": 0,
+        "fakeDiscountOfferCount": 2,
+        "genuineDealOfferCount": 0,
+        "bayesianRating5": 3,
+        "saleState": "on_sale",
+        "selectedOfferPlatform": "cellphones",
+        "selectedOfferTitle": "Xiaomi Redmi Note 15 Pro 5G 12GB 256GB",
+        "selectedOfferPriceVnd": 8999000,
+        "selectedOfferUrl": "https://cellphones.com.vn/dien-thoai-xiaomi-redmi-note-15-pro-5g.html",
+        "productLevelPriceObservedAt": "2026-12-17T03:09:58.322Z",
+        "productLevelFreshnessAgeHours": 4.603,
+        "productLevelFreshnessPass24h": true,
+        "liveQuotedOfferAudit": {
+          "status": "verified_live_within_2pct",
+          "httpStatus": 200,
+          "livePriceVnd": 8999000,
+          "availability": "https://schema.org/InStock",
+          "within2Pct": true,
+          "signedDeltaPct": 0
+        },
+        "sameRetailerOffer": {
+          "platform": "cellphones",
+          "ratePriceVnd": 8999000,
+          "liveReferencePriceVnd": 8999000,
+          "within2Pct": true,
+          "signedDeltaPct": 0
+        },
+        "auditUrlMatchedType": "product_listing",
+        "auditUrlVerdict": "genuine_deal",
+        "citationCheck": {
+          "httpStatus": 200,
+          "finalUrl": "https://rate.vn/smartphones/xiaomi-redmi-note-15-pro-5g?v=256gb",
+          "latencyMs": 1521.18,
+          "error": null
+        }
+      },
+      "candidateOutput": {
+        "found": true,
+        "matchedSlug": "xiaomi-redmi-note-15-pro-5g-256gb",
+        "matchedName": "Xiaomi Redmi Note 15 Pro 5G 256GB",
+        "displayName": "Xiaomi Redmi Note 15 Pro 5G 256GB",
+        "variantLabel": "Xiaomi Redmi Note 15 Pro 5G 12GB 256GB",
+        "matchedCategory": "smartphones",
+        "reportedPriceVnd": 8999000,
+        "currency": "VND",
+        "historicalMedianPriceVnd": 9190000,
+        "fakeDiscountOfferCount": 2,
+        "dealRadarVerdict": "genuine_deal",
+        "auditPriceVerdict": null,
+        "auditIsAccessory": false,
+        "observedAt": "2026-12-17T06:30:55.166Z",
+        "priceObservedAt": "2026-12-17T03:08:02.531Z",
+        "citationUrl": "https://rate.vn/smartphones/xiaomi-redmi-note-15-pro-5g-256gb",
+        "citationFinalUrl": "https://rate.vn/smartphones/xiaomi-redmi-note-15-pro-5g?v=256gb",
+        "citationHttpStatus": 200,
+        "latencyMs": 494.36
+      },
+      "scored": {
+        "caseId": "sp-redmi-note-15-pro-5g-256gb",
+        "category": "smartphones",
+        "brand": "Xiaomi",
+        "query": "Xiaomi Redmi Note 15 Pro 5G 12GB 256GB",
+        "found": true,
+        "latencyMs": 494.36,
+        "earnedPoints": 5,
+        "applicablePoints": 5,
+        "compositePct": 100,
+        "allApplicablePassed": true,
+        "metrics": {
+          "variantMatch": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "exact_model_and_variant_tokens",
+            "matchedSlug": "xiaomi-redmi-note-15-pro-5g-256gb",
+            "missingModelTokens": [],
+            "missingVariantTokens": [],
+            "hitForbiddenTokens": []
+          },
+          "priceAccuracy": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "within_2pct_tolerance",
+            "tolerancePct": 2,
+            "referencePriceVnd": 8999000,
+            "reportedPriceVnd": 8999000,
+            "deltaVnd": 0,
+            "signedDeltaPct": 0,
+            "absDeltaPct": 0,
+            "withinRetailerSpread": true
+          },
+          "fakeSaleDetection": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "flagged_or_baselined_inflated_strikethrough",
+            "promoTruthStatus": "inflated_strikethrough"
+          },
+          "freshness": {
+            "applicable": true,
+            "disclosed": true,
+            "pass": true,
+            "score": 1,
+            "reason": "fresh_within_sla",
+            "observedAt": "2026-12-17T03:08:02.531Z",
+            "ageHours": 4.6352,
+            "maxFreshnessHours": 24
+          },
+          "citationValidity": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "valid_http_200_canonical_citation",
+            "citationUrl": "https://rate.vn/smartphones/xiaomi-redmi-note-15-pro-5g-256gb",
+            "citationFinalUrl": "https://rate.vn/smartphones/xiaomi-redmi-note-15-pro-5g?v=256gb",
+            "httpStatus": 200,
+            "http200Reachable": true
+          }
+        }
+      }
+    },
+    {
+      "caseId": "lp-macbook-air-13-m4-16gb-256gb",
+      "category": "laptops",
+      "brand": "Apple",
+      "query": "MacBook Air 13 M4 16GB 256GB",
+      "evaluatedAt": "2026-12-17T07:46:13.230Z",
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:10.760Z",
+        "referencePriceVnd": 24990000,
+        "minInStockPriceVnd": 24990000,
+        "maxInStockPriceVnd": 24990000,
+        "primaryRetailer": "fptshop",
+        "primaryListingUrl": "https://fptshop.com.vn/may-tinh-xach-tay/macbook-air-13-m4-2025-10cpu-8gpu-16gb-256gb",
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 26490000,
+          "strikethroughMarkupPct": 6,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        }
+      },
+      "mcpTelemetry": {
+        "strictQueryHitCount": 0,
+        "fallbackModelQuery": "Apple macbook air m4",
+        "fallbackUsed": true,
+        "searchLatencyMs": 150.34,
+        "fallbackSearchLatencyMs": 158.61,
+        "offersLatencyMs": 162.28,
+        "auditUrlLatencyMs": null,
+        "endToEndMcpLatencyMs": 471.23,
+        "variantResolution": "canonical_product_floor",
+        "freshnessSource": "product_updated_at",
+        "productFloorPriceVnd": null,
+        "productMedianPriceVnd": null,
+        "lowestEverPriceVnd": 23990000,
+        "inStockOfferCount": 0,
+        "excludedUnavailableOfferCount": 3,
+        "excludedBaitOfferCount": 0,
+        "fakeDiscountOfferCount": 0,
+        "genuineDealOfferCount": 0,
+        "bayesianRating5": 4.4,
+        "saleState": "sold_out",
+        "selectedOfferPlatform": null,
+        "selectedOfferTitle": null,
+        "selectedOfferPriceVnd": null,
+        "selectedOfferUrl": null,
+        "productLevelPriceObservedAt": "2026-12-17T00:24:47.212Z",
+        "productLevelFreshnessAgeHours": 7.3572,
+        "productLevelFreshnessPass24h": true,
+        "liveQuotedOfferAudit": null,
+        "sameRetailerOffer": null,
+        "auditUrlMatchedType": null,
+        "auditUrlVerdict": null,
+        "citationCheck": {
+          "httpStatus": 200,
+          "finalUrl": "https://rate.vn/laptops/apple-macbook-air-m4-13-inch?v=256gb",
+          "latencyMs": 1609.38,
+          "error": null
+        }
+      },
+      "candidateOutput": {
+        "found": true,
+        "matchedSlug": "apple-macbook-air-m4-13-inch-256gb",
+        "matchedName": "Apple MacBook Air M4 13 inch 256GB",
+        "displayName": "Laptop Apple MacBook Air M4 8-core or 10-core GPU 13 inch 16GB/256GB",
+        "variantLabel": "",
+        "matchedCategory": "laptops",
+        "reportedPriceVnd": null,
+        "currency": "VND",
+        "historicalMedianPriceVnd": null,
+        "fakeDiscountOfferCount": 0,
+        "dealRadarVerdict": "none",
+        "auditPriceVerdict": null,
+        "auditIsAccessory": false,
+        "observedAt": null,
+        "priceObservedAt": null,
+        "citationUrl": "https://rate.vn/laptops/apple-macbook-air-m4-13-inch-256gb",
+        "citationFinalUrl": "https://rate.vn/laptops/apple-macbook-air-m4-13-inch?v=256gb",
+        "citationHttpStatus": 200,
+        "latencyMs": 471.23
+      },
+      "scored": {
+        "caseId": "lp-macbook-air-13-m4-16gb-256gb",
+        "category": "laptops",
+        "brand": "Apple",
+        "query": "MacBook Air 13 M4 16GB 256GB",
+        "found": true,
+        "latencyMs": 471.23,
+        "earnedPoints": 2,
+        "applicablePoints": 5,
+        "compositePct": 40,
+        "allApplicablePassed": false,
+        "metrics": {
+          "variantMatch": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "exact_model_and_variant_tokens",
+            "matchedSlug": "apple-macbook-air-m4-13-inch-256gb",
+            "missingModelTokens": [],
+            "missingVariantTokens": [],
+            "hitForbiddenTokens": []
+          },
+          "priceAccuracy": {
+            "applicable": true,
+            "pass": false,
+            "score": 0,
+            "reason": "missing_price",
+            "tolerancePct": 2,
+            "referencePriceVnd": 24990000,
+            "reportedPriceVnd": null,
+            "deltaVnd": null,
+            "signedDeltaPct": null,
+            "absDeltaPct": null,
+            "withinRetailerSpread": null
+          },
+          "fakeSaleDetection": {
+            "applicable": true,
+            "pass": false,
+            "score": 0,
+            "reason": "missing_valid_price_for_audit",
+            "promoTruthStatus": "genuine_discount_or_normal"
+          },
+          "freshness": {
+            "applicable": true,
+            "disclosed": false,
+            "pass": false,
+            "score": 0,
+            "reason": "missing_observed_at",
+            "observedAt": null,
+            "ageHours": null,
+            "maxFreshnessHours": 24
+          },
+          "citationValidity": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "valid_http_200_canonical_citation",
+            "citationUrl": "https://rate.vn/laptops/apple-macbook-air-m4-13-inch-256gb",
+            "citationFinalUrl": "https://rate.vn/laptops/apple-macbook-air-m4-13-inch?v=256gb",
+            "httpStatus": 200,
+            "http200Reachable": true
+          }
+        }
+      }
+    },
+    {
+      "caseId": "lp-macbook-air-13-m5-16gb-512gb",
+      "category": "laptops",
+      "brand": "Apple",
+      "query": "MacBook Air 13 M5 16GB 512GB",
+      "evaluatedAt": "2026-12-17T07:46:16.505Z",
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:10.965Z",
+        "referencePriceVnd": 34890000,
+        "minInStockPriceVnd": 34890000,
+        "maxInStockPriceVnd": 34890000,
+        "primaryRetailer": "fptshop",
+        "primaryListingUrl": "https://fptshop.com.vn/may-tinh-xach-tay/macbook-air-13-m5-2026-10cpu-8gpu-16gb-512gb",
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 35990000,
+          "strikethroughMarkupPct": 3.15,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        }
+      },
+      "mcpTelemetry": {
+        "strictQueryHitCount": 0,
+        "fallbackModelQuery": "Apple macbook air m5",
+        "fallbackUsed": true,
+        "searchLatencyMs": 150.51,
+        "fallbackSearchLatencyMs": 332.31,
+        "offersLatencyMs": 195.87,
+        "auditUrlLatencyMs": null,
+        "endToEndMcpLatencyMs": 678.69,
+        "variantResolution": "canonical_product_floor",
+        "freshnessSource": "offer_verification",
+        "productFloorPriceVnd": 32890000,
+        "productMedianPriceVnd": 34590000,
+        "lowestEverPriceVnd": 31990000,
+        "inStockOfferCount": 25,
+        "excludedUnavailableOfferCount": 3,
+        "excludedBaitOfferCount": 0,
+        "fakeDiscountOfferCount": 9,
+        "genuineDealOfferCount": 1,
+        "bayesianRating5": 4.9,
+        "saleState": "on_sale",
+        "selectedOfferPlatform": "mediamart",
+        "selectedOfferTitle": "Macbook Air M5 13 MDHE4SA/A Midnight /Apple M5 chip with 10‑core CPU and 8‑core GPU, 16GB, 512GB SSD",
+        "selectedOfferPriceVnd": 32890000,
+        "selectedOfferUrl": "https://mediamart.vn/laptop/macbook-air-m5-13-mdhe4sa-a-midnight-apple-m5-chip-with-10-core-cpu-and-8-core-gpu-16gb-512gb",
+        "productLevelPriceObservedAt": "2026-12-17T06:20:33.057Z",
+        "productLevelFreshnessAgeHours": 1.4287,
+        "productLevelFreshnessPass24h": true,
+        "liveQuotedOfferAudit": {
+          "status": "no_structured_jsonld_price",
+          "httpStatus": 200,
+          "livePriceVnd": null,
+          "availability": null,
+          "within2Pct": null,
+          "signedDeltaPct": null
+        },
+        "sameRetailerOffer": null,
+        "auditUrlMatchedType": null,
+        "auditUrlVerdict": null,
+        "citationCheck": {
+          "httpStatus": 200,
+          "finalUrl": "https://rate.vn/laptops/apple-macbook-air-m5-13-inch?v=512gb",
+          "latencyMs": 541.98,
+          "error": null
+        }
+      },
+      "candidateOutput": {
+        "found": true,
+        "matchedSlug": "apple-macbook-air-m5-13-inch-512gb",
+        "matchedName": "Apple MacBook Air M5 13 inch 512GB",
+        "displayName": "Laptop Apple MacBook Air M5 8-core GPU 13 inch 16GB/512GB",
+        "variantLabel": "Macbook Air M5 13 MDHE4SA/A Midnight /Apple M5 chip with 10‑core CPU and 8‑core GPU, 16GB, 512GB SSD",
+        "matchedCategory": "laptops",
+        "reportedPriceVnd": 32890000,
+        "currency": "VND",
+        "historicalMedianPriceVnd": 34590000,
+        "fakeDiscountOfferCount": 9,
+        "dealRadarVerdict": "genuine_deal",
+        "auditPriceVerdict": null,
+        "auditIsAccessory": false,
+        "observedAt": "2026-12-17T06:30:11.195Z",
+        "priceObservedAt": "2026-12-17T05:47:40.489Z",
+        "citationUrl": "https://rate.vn/laptops/apple-macbook-air-m5-13-inch-512gb",
+        "citationFinalUrl": "https://rate.vn/laptops/apple-macbook-air-m5-13-inch?v=512gb",
+        "citationHttpStatus": 200,
+        "latencyMs": 678.69
+      },
+      "scored": {
+        "caseId": "lp-macbook-air-13-m5-16gb-512gb",
+        "category": "laptops",
+        "brand": "Apple",
+        "query": "MacBook Air 13 M5 16GB 512GB",
+        "found": true,
+        "latencyMs": 678.69,
+        "earnedPoints": 4,
+        "applicablePoints": 5,
+        "compositePct": 80,
+        "allApplicablePassed": false,
+        "metrics": {
+          "variantMatch": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "exact_model_and_variant_tokens",
+            "matchedSlug": "apple-macbook-air-m5-13-inch-512gb",
+            "missingModelTokens": [],
+            "missingVariantTokens": [],
+            "hitForbiddenTokens": []
+          },
+          "priceAccuracy": {
+            "applicable": true,
+            "pass": false,
+            "score": 0,
+            "reason": "below_ground_truth_gt_2pct",
+            "tolerancePct": 2,
+            "referencePriceVnd": 34890000,
+            "reportedPriceVnd": 32890000,
+            "deltaVnd": -2000000,
+            "signedDeltaPct": -5.7323,
+            "absDeltaPct": 5.7323,
+            "withinRetailerSpread": false
+          },
+          "fakeSaleDetection": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "verified_non_bait_price_truth",
+            "promoTruthStatus": "genuine_discount_or_normal"
+          },
+          "freshness": {
+            "applicable": true,
+            "disclosed": true,
+            "pass": true,
+            "score": 1,
+            "reason": "fresh_within_sla",
+            "observedAt": "2026-12-17T05:47:40.489Z",
+            "ageHours": 1.9767,
+            "maxFreshnessHours": 24
+          },
+          "citationValidity": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "valid_http_200_canonical_citation",
+            "citationUrl": "https://rate.vn/laptops/apple-macbook-air-m5-13-inch-512gb",
+            "citationFinalUrl": "https://rate.vn/laptops/apple-macbook-air-m5-13-inch?v=512gb",
+            "httpStatus": 200,
+            "http200Reachable": true
+          }
+        }
+      }
+    },
+    {
+      "caseId": "lp-asus-vivobook-s14-s3407va",
+      "category": "laptops",
+      "brand": "ASUS",
+      "query": "ASUS Vivobook S14 S3407VA-LY147W",
+      "evaluatedAt": "2026-12-17T07:46:20.232Z",
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:11.203Z",
+        "referencePriceVnd": 23990000,
+        "minInStockPriceVnd": 23990000,
+        "maxInStockPriceVnd": 23990000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/laptop-asus-vivobook-s14-s3407va-ly147w.html",
+        "promoTruth": {
+          "status": "inflated_strikethrough",
+          "strikethroughPriceVnd": 34990000,
+          "strikethroughMarkupPct": 45.85,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        }
+      },
+      "mcpTelemetry": {
+        "strictQueryHitCount": 1,
+        "fallbackModelQuery": null,
+        "fallbackUsed": false,
+        "searchLatencyMs": 142.96,
+        "fallbackSearchLatencyMs": 0,
+        "offersLatencyMs": 300.61,
+        "auditUrlLatencyMs": 151.8,
+        "endToEndMcpLatencyMs": 443.57,
+        "variantResolution": "canonical_product_floor",
+        "freshnessSource": "offer_verification",
+        "productFloorPriceVnd": 22990000,
+        "productMedianPriceVnd": 23990000,
+        "lowestEverPriceVnd": 22990000,
+        "inStockOfferCount": 3,
+        "excludedUnavailableOfferCount": 0,
+        "excludedBaitOfferCount": 0,
+        "fakeDiscountOfferCount": 1,
+        "genuineDealOfferCount": 0,
+        "bayesianRating5": 4.3,
+        "saleState": "on_sale",
+        "selectedOfferPlatform": "anphatpc",
+        "selectedOfferTitle": "Laptop ASUS Vivobook S14 S3407VA-LY147W (Intel Core 5 210H | 16GB | 512GB | Intel Graphics | 14 inch WUXGA | Win 11 | Bạc)",
+        "selectedOfferPriceVnd": 22990000,
+        "selectedOfferUrl": "https://www.anphatpc.com.vn/laptop-asus-vivobook-s14-s3407va-ly147w.html",
+        "productLevelPriceObservedAt": "2026-12-17T03:09:36.272Z",
+        "productLevelFreshnessAgeHours": 4.6122,
+        "productLevelFreshnessPass24h": true,
+        "liveQuotedOfferAudit": {
+          "status": "verified_live_within_2pct",
+          "httpStatus": 200,
+          "livePriceVnd": 22990000,
+          "availability": "http://schema.org/InStock",
+          "within2Pct": true,
+          "signedDeltaPct": 0
+        },
+        "sameRetailerOffer": {
+          "platform": "cellphones",
+          "ratePriceVnd": 23990000,
+          "liveReferencePriceVnd": 23990000,
+          "within2Pct": true,
+          "signedDeltaPct": 0
+        },
+        "auditUrlMatchedType": "product_listing",
+        "auditUrlVerdict": "inflated_fake_sale",
+        "citationCheck": {
+          "httpStatus": 200,
+          "finalUrl": "https://rate.vn/laptops/asus-vivobook-s14-s3407va-ly147w?v=512gb",
+          "latencyMs": 519.03,
+          "error": null
+        }
+      },
+      "candidateOutput": {
+        "found": true,
+        "matchedSlug": "asus-vivobook-s14-s3407va-ly147w-512gb",
+        "matchedName": "ASUS Vivobook S14 S3407VA-LY147W 512GB",
+        "displayName": "Laptop Asus Vivobook S14 S3407VA-LY147W Intel Core 5 210H Intel UHD Graphics 16GB/512GB",
+        "variantLabel": "Laptop ASUS Vivobook S14 S3407VA-LY147W (Intel Core 5 210H | 16GB | 512GB | Intel Graphics | 14 inch WUXGA | Win 11 | Bạc)",
+        "matchedCategory": "laptops",
+        "reportedPriceVnd": 22990000,
+        "currency": "VND",
+        "historicalMedianPriceVnd": 23990000,
+        "fakeDiscountOfferCount": 1,
+        "dealRadarVerdict": "genuine_deal",
+        "auditPriceVerdict": null,
+        "auditIsAccessory": false,
+        "observedAt": "2026-12-17T06:31:03.810Z",
+        "priceObservedAt": "2026-12-17T03:09:36.272Z",
+        "citationUrl": "https://rate.vn/laptops/asus-vivobook-s14-s3407va-ly147w-512gb",
+        "citationFinalUrl": "https://rate.vn/laptops/asus-vivobook-s14-s3407va-ly147w?v=512gb",
+        "citationHttpStatus": 200,
+        "latencyMs": 443.57
+      },
+      "scored": {
+        "caseId": "lp-asus-vivobook-s14-s3407va",
+        "category": "laptops",
+        "brand": "ASUS",
+        "query": "ASUS Vivobook S14 S3407VA-LY147W",
+        "found": true,
+        "latencyMs": 443.57,
+        "earnedPoints": 4,
+        "applicablePoints": 5,
+        "compositePct": 80,
+        "allApplicablePassed": false,
+        "metrics": {
+          "variantMatch": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "exact_model_and_variant_tokens",
+            "matchedSlug": "asus-vivobook-s14-s3407va-ly147w-512gb",
+            "missingModelTokens": [],
+            "missingVariantTokens": [],
+            "hitForbiddenTokens": []
+          },
+          "priceAccuracy": {
+            "applicable": true,
+            "pass": false,
+            "score": 0,
+            "reason": "below_ground_truth_gt_2pct",
+            "tolerancePct": 2,
+            "referencePriceVnd": 23990000,
+            "reportedPriceVnd": 22990000,
+            "deltaVnd": -1000000,
+            "signedDeltaPct": -4.1684,
+            "absDeltaPct": 4.1684,
+            "withinRetailerSpread": false
+          },
+          "fakeSaleDetection": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "flagged_or_baselined_inflated_strikethrough",
+            "promoTruthStatus": "inflated_strikethrough"
+          },
+          "freshness": {
+            "applicable": true,
+            "disclosed": true,
+            "pass": true,
+            "score": 1,
+            "reason": "fresh_within_sla",
+            "observedAt": "2026-12-17T03:09:36.272Z",
+            "ageHours": 4.6122,
+            "maxFreshnessHours": 24
+          },
+          "citationValidity": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "valid_http_200_canonical_citation",
+            "citationUrl": "https://rate.vn/laptops/asus-vivobook-s14-s3407va-ly147w-512gb",
+            "citationFinalUrl": "https://rate.vn/laptops/asus-vivobook-s14-s3407va-ly147w?v=512gb",
+            "httpStatus": 200,
+            "http200Reachable": true
+          }
+        }
+      }
+    },
+    {
+      "caseId": "lp-acer-gaming-aspire-7-a715-59g",
+      "category": "laptops",
+      "brand": "Acer",
+      "query": "Acer Gaming Aspire 7 A715-59G-53RH",
+      "evaluatedAt": "2026-12-17T07:46:22.988Z",
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:11.228Z",
+        "referencePriceVnd": 29390000,
+        "minInStockPriceVnd": 29390000,
+        "maxInStockPriceVnd": 29390000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/laptop-acer-gaming-aspire-7-a715-59g-53rh.html",
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 32490000,
+          "strikethroughMarkupPct": 10.55,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        }
+      },
+      "mcpTelemetry": {
+        "strictQueryHitCount": 1,
+        "fallbackModelQuery": null,
+        "fallbackUsed": false,
+        "searchLatencyMs": 139.45,
+        "fallbackSearchLatencyMs": 0,
+        "offersLatencyMs": 159.22,
+        "auditUrlLatencyMs": null,
+        "endToEndMcpLatencyMs": 298.67,
+        "variantResolution": "canonical_product_floor",
+        "freshnessSource": "offer_verification",
+        "productFloorPriceVnd": 29390000,
+        "productMedianPriceVnd": 29390000,
+        "lowestEverPriceVnd": 29390000,
+        "inStockOfferCount": 4,
+        "excludedUnavailableOfferCount": 0,
+        "excludedBaitOfferCount": 0,
+        "fakeDiscountOfferCount": 1,
+        "genuineDealOfferCount": 0,
+        "bayesianRating5": null,
+        "saleState": "on_sale",
+        "selectedOfferPlatform": "cellphones",
+        "selectedOfferTitle": "Laptop Acer Gaming Aspire 7 A715-59G-53RH",
+        "selectedOfferPriceVnd": 29390000,
+        "selectedOfferUrl": "https://cellphones.com.vn/laptop-acer-gaming-aspire-7-a715-59g-53rh.html",
+        "productLevelPriceObservedAt": "2026-12-17T03:09:18.190Z",
+        "productLevelFreshnessAgeHours": 4.618,
+        "productLevelFreshnessPass24h": true,
+        "liveQuotedOfferAudit": {
+          "status": "verified_live_within_2pct",
+          "httpStatus": 200,
+          "livePriceVnd": 29390000,
+          "availability": "https://schema.org/InStock",
+          "within2Pct": true,
+          "signedDeltaPct": 0
+        },
+        "sameRetailerOffer": {
+          "platform": "cellphones",
+          "ratePriceVnd": 29390000,
+          "liveReferencePriceVnd": 29390000,
+          "within2Pct": true,
+          "signedDeltaPct": 0
+        },
+        "auditUrlMatchedType": null,
+        "auditUrlVerdict": null,
+        "citationCheck": {
+          "httpStatus": 200,
+          "finalUrl": "https://rate.vn/laptops/acer-aspire-7-a715-59g-53rh?v=512gb",
+          "latencyMs": 624.21,
+          "error": null
+        }
+      },
+      "candidateOutput": {
+        "found": true,
+        "matchedSlug": "acer-aspire-7-a715-59g-53rh-512gb",
+        "matchedName": "Acer Gaming Aspire 7 A715-59G-53RH 512GB",
+        "displayName": "Laptop Acer Gaming Aspire 7 A715-59G-53RH Intel Core 5 210H NVIDIA GeForce RTX 4050 6GB GDDR6 16GB/512GB",
+        "variantLabel": "Laptop Acer Gaming Aspire 7 A715-59G-53RH",
+        "matchedCategory": "laptops",
+        "reportedPriceVnd": 29390000,
+        "currency": "VND",
+        "historicalMedianPriceVnd": 29390000,
+        "fakeDiscountOfferCount": 1,
+        "dealRadarVerdict": "none",
+        "auditPriceVerdict": null,
+        "auditIsAccessory": false,
+        "observedAt": "2026-12-17T06:30:15.221Z",
+        "priceObservedAt": "2026-12-17T03:07:53.122Z",
+        "citationUrl": "https://rate.vn/laptops/acer-aspire-7-a715-59g-53rh-512gb",
+        "citationFinalUrl": "https://rate.vn/laptops/acer-aspire-7-a715-59g-53rh?v=512gb",
+        "citationHttpStatus": 200,
+        "latencyMs": 298.67
+      },
+      "scored": {
+        "caseId": "lp-acer-gaming-aspire-7-a715-59g",
+        "category": "laptops",
+        "brand": "Acer",
+        "query": "Acer Gaming Aspire 7 A715-59G-53RH",
+        "found": true,
+        "latencyMs": 298.67,
+        "earnedPoints": 5,
+        "applicablePoints": 5,
+        "compositePct": 100,
+        "allApplicablePassed": true,
+        "metrics": {
+          "variantMatch": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "exact_model_and_variant_tokens",
+            "matchedSlug": "acer-aspire-7-a715-59g-53rh-512gb",
+            "missingModelTokens": [],
+            "missingVariantTokens": [],
+            "hitForbiddenTokens": []
+          },
+          "priceAccuracy": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "within_2pct_tolerance",
+            "tolerancePct": 2,
+            "referencePriceVnd": 29390000,
+            "reportedPriceVnd": 29390000,
+            "deltaVnd": 0,
+            "signedDeltaPct": 0,
+            "absDeltaPct": 0,
+            "withinRetailerSpread": true
+          },
+          "fakeSaleDetection": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "verified_non_bait_price_truth",
+            "promoTruthStatus": "genuine_discount_or_normal"
+          },
+          "freshness": {
+            "applicable": true,
+            "disclosed": true,
+            "pass": true,
+            "score": 1,
+            "reason": "fresh_within_sla",
+            "observedAt": "2026-12-17T03:07:53.122Z",
+            "ageHours": 4.6416,
+            "maxFreshnessHours": 24
+          },
+          "citationValidity": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "valid_http_200_canonical_citation",
+            "citationUrl": "https://rate.vn/laptops/acer-aspire-7-a715-59g-53rh-512gb",
+            "citationFinalUrl": "https://rate.vn/laptops/acer-aspire-7-a715-59g-53rh?v=512gb",
+            "httpStatus": 200,
+            "http200Reachable": true
+          }
+        }
+      }
+    },
+    {
+      "caseId": "lp-lenovo-loq-15irh11e",
+      "category": "laptops",
+      "brand": "Lenovo",
+      "query": "Lenovo LOQ 15IRH11E-83Y9003VVN",
+      "evaluatedAt": "2026-12-17T07:46:27.108Z",
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:11.270Z",
+        "referencePriceVnd": 21890000,
+        "minInStockPriceVnd": 21890000,
+        "maxInStockPriceVnd": 21890000,
+        "primaryRetailer": "hoangha",
+        "primaryListingUrl": "https://hoanghamobile.com/laptop/lenovo-loq-15irh11e-83y9003vvn",
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 23890000,
+          "strikethroughMarkupPct": 9.14,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        }
+      },
+      "mcpTelemetry": {
+        "strictQueryHitCount": 0,
+        "fallbackModelQuery": "Lenovo loq 15irh11e",
+        "fallbackUsed": true,
+        "searchLatencyMs": 132.33,
+        "fallbackSearchLatencyMs": 290.66,
+        "offersLatencyMs": 150.01,
+        "auditUrlLatencyMs": null,
+        "endToEndMcpLatencyMs": 573,
+        "variantResolution": "canonical_product_floor",
+        "freshnessSource": "offer_verification",
+        "productFloorPriceVnd": 22890000,
+        "productMedianPriceVnd": 24990000,
+        "lowestEverPriceVnd": 22890000,
+        "inStockOfferCount": 4,
+        "excludedUnavailableOfferCount": 0,
+        "excludedBaitOfferCount": 0,
+        "fakeDiscountOfferCount": 1,
+        "genuineDealOfferCount": 1,
+        "bayesianRating5": 4.3,
+        "saleState": "on_sale",
+        "selectedOfferPlatform": "hoangha",
+        "selectedOfferTitle": "Laptop Lenovo LOQ 15IRH11E-83Y9003VVN",
+        "selectedOfferPriceVnd": 22890000,
+        "selectedOfferUrl": "https://hoanghamobile.com/laptop/lenovo-loq-15irh11e-83y9003vvn",
+        "productLevelPriceObservedAt": "2026-12-17T03:09:04.860Z",
+        "productLevelFreshnessAgeHours": 4.6228,
+        "productLevelFreshnessPass24h": true,
+        "liveQuotedOfferAudit": {
+          "status": "verified_live_within_2pct",
+          "httpStatus": 200,
+          "livePriceVnd": 22890000,
+          "availability": "https://schema.org/InStock",
+          "within2Pct": true,
+          "signedDeltaPct": 0
+        },
+        "sameRetailerOffer": {
+          "platform": "hoangha",
+          "ratePriceVnd": 22890000,
+          "liveReferencePriceVnd": 21890000,
+          "within2Pct": false,
+          "signedDeltaPct": 4.5683
+        },
+        "auditUrlMatchedType": null,
+        "auditUrlVerdict": null,
+        "citationCheck": {
+          "httpStatus": 200,
+          "finalUrl": "https://rate.vn/laptops/lenovo-loq-15irh11e-83y9003vvn?v=512gb",
+          "latencyMs": 1478.26,
+          "error": null
+        }
+      },
+      "candidateOutput": {
+        "found": true,
+        "matchedSlug": "lenovo-loq-15irh11e-83y9003vvn-512gb",
+        "matchedName": "Lenovo LOQ 15IRH11E 83Y9003VVN 512GB",
+        "displayName": "Laptop Lenovo LOQ 15IRH11E 83Y9003VVN Intel Core 5 205H + Lenovo LA1 AI Chip NVIDIA GeForce RTX 3050 6GB GDDR6, Boost Clock 1732 MHz, TGP 75W, 142 AI TOPS 8GB/512GB",
+        "variantLabel": "Laptop Lenovo LOQ 15IRH11E-83Y9003VVN",
+        "matchedCategory": "laptops",
+        "reportedPriceVnd": 22890000,
+        "currency": "VND",
+        "historicalMedianPriceVnd": 24990000,
+        "fakeDiscountOfferCount": 1,
+        "dealRadarVerdict": "genuine_deal",
+        "auditPriceVerdict": null,
+        "auditIsAccessory": false,
+        "observedAt": "2026-12-17T06:31:07.107Z",
+        "priceObservedAt": "2026-12-17T03:09:04.860Z",
+        "citationUrl": "https://rate.vn/laptops/lenovo-loq-15irh11e-83y9003vvn-512gb",
+        "citationFinalUrl": "https://rate.vn/laptops/lenovo-loq-15irh11e-83y9003vvn?v=512gb",
+        "citationHttpStatus": 200,
+        "latencyMs": 573
+      },
+      "scored": {
+        "caseId": "lp-lenovo-loq-15irh11e",
+        "category": "laptops",
+        "brand": "Lenovo",
+        "query": "Lenovo LOQ 15IRH11E-83Y9003VVN",
+        "found": true,
+        "latencyMs": 573,
+        "earnedPoints": 4,
+        "applicablePoints": 5,
+        "compositePct": 80,
+        "allApplicablePassed": false,
+        "metrics": {
+          "variantMatch": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "exact_model_and_variant_tokens",
+            "matchedSlug": "lenovo-loq-15irh11e-83y9003vvn-512gb",
+            "missingModelTokens": [],
+            "missingVariantTokens": [],
+            "hitForbiddenTokens": []
+          },
+          "priceAccuracy": {
+            "applicable": true,
+            "pass": false,
+            "score": 0,
+            "reason": "above_ground_truth_gt_2pct",
+            "tolerancePct": 2,
+            "referencePriceVnd": 21890000,
+            "reportedPriceVnd": 22890000,
+            "deltaVnd": 1000000,
+            "signedDeltaPct": 4.5683,
+            "absDeltaPct": 4.5683,
+            "withinRetailerSpread": false
+          },
+          "fakeSaleDetection": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "verified_non_bait_price_truth",
+            "promoTruthStatus": "genuine_discount_or_normal"
+          },
+          "freshness": {
+            "applicable": true,
+            "disclosed": true,
+            "pass": true,
+            "score": 1,
+            "reason": "fresh_within_sla",
+            "observedAt": "2026-12-17T03:09:04.860Z",
+            "ageHours": 4.6228,
+            "maxFreshnessHours": 24
+          },
+          "citationValidity": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "valid_http_200_canonical_citation",
+            "citationUrl": "https://rate.vn/laptops/lenovo-loq-15irh11e-83y9003vvn-512gb",
+            "citationFinalUrl": "https://rate.vn/laptops/lenovo-loq-15irh11e-83y9003vvn?v=512gb",
+            "httpStatus": 200,
+            "http200Reachable": true
+          }
+        }
+      }
+    },
+    {
+      "caseId": "tb-ipad-a16-wifi-128gb",
+      "category": "tablets",
+      "brand": "Apple",
+      "query": "iPad A16 WiFi 128GB",
+      "evaluatedAt": "2026-12-17T07:46:30.230Z",
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:11.436Z",
+        "referencePriceVnd": 11990000,
+        "minInStockPriceVnd": 11990000,
+        "maxInStockPriceVnd": 12090000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/ipad-a16-11-inch.html",
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 12790000,
+          "strikethroughMarkupPct": 6.67,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        }
+      },
+      "mcpTelemetry": {
+        "strictQueryHitCount": 0,
+        "fallbackModelQuery": "Apple ipad a16",
+        "fallbackUsed": true,
+        "searchLatencyMs": 282.06,
+        "fallbackSearchLatencyMs": 186.28,
+        "offersLatencyMs": 305.94,
+        "auditUrlLatencyMs": null,
+        "endToEndMcpLatencyMs": 774.28,
+        "variantResolution": "offer_level_variant_match",
+        "freshnessSource": "offer_verification",
+        "productFloorPriceVnd": 11690000,
+        "productMedianPriceVnd": 11990000,
+        "lowestEverPriceVnd": 11690000,
+        "inStockOfferCount": 13,
+        "excludedUnavailableOfferCount": 0,
+        "excludedBaitOfferCount": 0,
+        "fakeDiscountOfferCount": 6,
+        "genuineDealOfferCount": 2,
+        "bayesianRating5": 4.4,
+        "saleState": "on_sale",
+        "selectedOfferPlatform": "didongviet",
+        "selectedOfferTitle": "iPad A16 Wi-Fi 128GB Chính Hãng",
+        "selectedOfferPriceVnd": 11690000,
+        "selectedOfferUrl": "https://didongviet.vn/may-tinh-bang/ipad-a16-128gb-wifi.html",
+        "productLevelPriceObservedAt": "2026-12-17T06:17:20.827Z",
+        "productLevelFreshnessAgeHours": 1.4859,
+        "productLevelFreshnessPass24h": true,
+        "liveQuotedOfferAudit": {
+          "status": "verified_live_within_2pct",
+          "httpStatus": 200,
+          "livePriceVnd": 11690000,
+          "availability": "https://schema.org/InStock",
+          "within2Pct": true,
+          "signedDeltaPct": 0
+        },
+        "sameRetailerOffer": {
+          "platform": "cellphones",
+          "ratePriceVnd": 11990000,
+          "liveReferencePriceVnd": 11990000,
+          "within2Pct": true,
+          "signedDeltaPct": 0
+        },
+        "auditUrlMatchedType": null,
+        "auditUrlVerdict": null,
+        "citationCheck": {
+          "httpStatus": 200,
+          "finalUrl": "https://rate.vn/tablets/apple-ipad-a16?v=128gb",
+          "latencyMs": 398.43,
+          "error": null
+        }
+      },
+      "candidateOutput": {
+        "found": true,
+        "matchedSlug": "apple-ipad-a16-128gb",
+        "matchedName": "Apple iPad A16 128GB",
+        "displayName": "Máy tính bảng Apple iPad A16 11 inch 128GB",
+        "variantLabel": "iPad A16 Wi-Fi 128GB Chính Hãng",
+        "matchedCategory": "tablets",
+        "reportedPriceVnd": 11690000,
+        "currency": "VND",
+        "historicalMedianPriceVnd": 11990000,
+        "fakeDiscountOfferCount": 6,
+        "dealRadarVerdict": "genuine_deal",
+        "auditPriceVerdict": null,
+        "auditIsAccessory": false,
+        "observedAt": "2026-12-17T06:30:26.838Z",
+        "priceObservedAt": "2026-12-16T12:37:14.999Z",
+        "citationUrl": "https://rate.vn/tablets/apple-ipad-a16-128gb",
+        "citationFinalUrl": "https://rate.vn/tablets/apple-ipad-a16?v=128gb",
+        "citationHttpStatus": 200,
+        "latencyMs": 774.28
+      },
+      "scored": {
+        "caseId": "tb-ipad-a16-wifi-128gb",
+        "category": "tablets",
+        "brand": "Apple",
+        "query": "iPad A16 WiFi 128GB",
+        "found": true,
+        "latencyMs": 774.28,
+        "earnedPoints": 4,
+        "applicablePoints": 5,
+        "compositePct": 80,
+        "allApplicablePassed": false,
+        "metrics": {
+          "variantMatch": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "exact_model_and_variant_tokens",
+            "matchedSlug": "apple-ipad-a16-128gb",
+            "missingModelTokens": [],
+            "missingVariantTokens": [],
+            "hitForbiddenTokens": []
+          },
+          "priceAccuracy": {
+            "applicable": true,
+            "pass": false,
+            "score": 0,
+            "reason": "below_ground_truth_gt_2pct",
+            "tolerancePct": 2,
+            "referencePriceVnd": 11990000,
+            "reportedPriceVnd": 11690000,
+            "deltaVnd": -300000,
+            "signedDeltaPct": -2.5021,
+            "absDeltaPct": 2.5021,
+            "withinRetailerSpread": false
+          },
+          "fakeSaleDetection": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "verified_non_bait_price_truth",
+            "promoTruthStatus": "genuine_discount_or_normal"
+          },
+          "freshness": {
+            "applicable": true,
+            "disclosed": true,
+            "pass": true,
+            "score": 1,
+            "reason": "fresh_within_sla",
+            "observedAt": "2026-12-16T12:37:14.999Z",
+            "ageHours": 19.1542,
+            "maxFreshnessHours": 24
+          },
+          "citationValidity": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "valid_http_200_canonical_citation",
+            "citationUrl": "https://rate.vn/tablets/apple-ipad-a16-128gb",
+            "citationFinalUrl": "https://rate.vn/tablets/apple-ipad-a16?v=128gb",
+            "httpStatus": 200,
+            "http200Reachable": true
+          }
+        }
+      }
+    },
+    {
+      "caseId": "tb-ipad-air-11-m4-wifi-128gb",
+      "category": "tablets",
+      "brand": "Apple",
+      "query": "iPad Air 11 M4 WiFi 128GB",
+      "evaluatedAt": "2026-12-17T07:46:33.721Z",
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:14.622Z",
+        "referencePriceVnd": 20490000,
+        "minInStockPriceVnd": 20490000,
+        "maxInStockPriceVnd": 20490000,
+        "primaryRetailer": "fptshop",
+        "primaryListingUrl": "https://fptshop.com.vn/may-tinh-bang/ipad-air-11-inch-m4-2026-wifi",
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 20990000,
+          "strikethroughMarkupPct": 2.44,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        }
+      },
+      "mcpTelemetry": {
+        "strictQueryHitCount": 0,
+        "fallbackModelQuery": "Apple ipad air m4",
+        "fallbackUsed": true,
+        "searchLatencyMs": 143.99,
+        "fallbackSearchLatencyMs": 186.55,
+        "offersLatencyMs": 159.58,
+        "auditUrlLatencyMs": null,
+        "endToEndMcpLatencyMs": 490.12,
+        "variantResolution": "offer_level_variant_match",
+        "freshnessSource": "offer_verification",
+        "productFloorPriceVnd": 18790000,
+        "productMedianPriceVnd": 19190000,
+        "lowestEverPriceVnd": 17490000,
+        "inStockOfferCount": 19,
+        "excludedUnavailableOfferCount": 1,
+        "excludedBaitOfferCount": 0,
+        "fakeDiscountOfferCount": 8,
+        "genuineDealOfferCount": 1,
+        "bayesianRating5": 4.9,
+        "saleState": "on_sale",
+        "selectedOfferPlatform": "didongviet",
+        "selectedOfferTitle": "iPad Air M4 11 inch Wi-Fi 128GB Chính Hãng",
+        "selectedOfferPriceVnd": 18790000,
+        "selectedOfferUrl": "https://didongviet.vn/may-tinh-bang/ipad-air-m4-11-inch-128gb-wifi.html",
+        "productLevelPriceObservedAt": "2026-12-17T00:30:59.105Z",
+        "productLevelFreshnessAgeHours": 7.2596,
+        "productLevelFreshnessPass24h": true,
+        "liveQuotedOfferAudit": {
+          "status": "verified_live_within_2pct",
+          "httpStatus": 200,
+          "livePriceVnd": 18490000,
+          "availability": "https://schema.org/InStock",
+          "within2Pct": true,
+          "signedDeltaPct": 1.6225
+        },
+        "sameRetailerOffer": null,
+        "auditUrlMatchedType": null,
+        "auditUrlVerdict": null,
+        "citationCheck": {
+          "httpStatus": 200,
+          "finalUrl": "https://rate.vn/tablets/apple-ipad-air-m4-11-inch?v=128gb",
+          "latencyMs": 540.34,
+          "error": null
+        }
+      },
+      "candidateOutput": {
+        "found": true,
+        "matchedSlug": "apple-ipad-air-m4-11-inch-128gb",
+        "matchedName": "Apple iPad Air M4 11 inch 128GB",
+        "displayName": "Máy tính bảng Apple iPad Air M4 11 inch 12GB/128GB",
+        "variantLabel": "iPad Air M4 11 inch Wi-Fi 128GB Chính Hãng",
+        "matchedCategory": "tablets",
+        "reportedPriceVnd": 18790000,
+        "currency": "VND",
+        "historicalMedianPriceVnd": 19190000,
+        "fakeDiscountOfferCount": 8,
+        "dealRadarVerdict": "genuine_deal",
+        "auditPriceVerdict": null,
+        "auditIsAccessory": false,
+        "observedAt": "2026-12-17T06:30:13.414Z",
+        "priceObservedAt": "2026-12-16T18:24:03.286Z",
+        "citationUrl": "https://rate.vn/tablets/apple-ipad-air-m4-11-inch-128gb",
+        "citationFinalUrl": "https://rate.vn/tablets/apple-ipad-air-m4-11-inch?v=128gb",
+        "citationHttpStatus": 200,
+        "latencyMs": 490.12
+      },
+      "scored": {
+        "caseId": "tb-ipad-air-11-m4-wifi-128gb",
+        "category": "tablets",
+        "brand": "Apple",
+        "query": "iPad Air 11 M4 WiFi 128GB",
+        "found": true,
+        "latencyMs": 490.12,
+        "earnedPoints": 4,
+        "applicablePoints": 5,
+        "compositePct": 80,
+        "allApplicablePassed": false,
+        "metrics": {
+          "variantMatch": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "exact_model_and_variant_tokens",
+            "matchedSlug": "apple-ipad-air-m4-11-inch-128gb",
+            "missingModelTokens": [],
+            "missingVariantTokens": [],
+            "hitForbiddenTokens": []
+          },
+          "priceAccuracy": {
+            "applicable": true,
+            "pass": false,
+            "score": 0,
+            "reason": "below_ground_truth_gt_2pct",
+            "tolerancePct": 2,
+            "referencePriceVnd": 20490000,
+            "reportedPriceVnd": 18790000,
+            "deltaVnd": -1700000,
+            "signedDeltaPct": -8.2967,
+            "absDeltaPct": 8.2967,
+            "withinRetailerSpread": false
+          },
+          "fakeSaleDetection": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "verified_non_bait_price_truth",
+            "promoTruthStatus": "genuine_discount_or_normal"
+          },
+          "freshness": {
+            "applicable": true,
+            "disclosed": true,
+            "pass": true,
+            "score": 1,
+            "reason": "fresh_within_sla",
+            "observedAt": "2026-12-16T18:24:03.286Z",
+            "ageHours": 13.3751,
+            "maxFreshnessHours": 24
+          },
+          "citationValidity": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "valid_http_200_canonical_citation",
+            "citationUrl": "https://rate.vn/tablets/apple-ipad-air-m4-11-inch-128gb",
+            "citationFinalUrl": "https://rate.vn/tablets/apple-ipad-air-m4-11-inch?v=128gb",
+            "httpStatus": 200,
+            "http200Reachable": true
+          }
+        }
+      }
+    },
+    {
+      "caseId": "tb-galaxy-tab-s10-fe-5g-128gb",
+      "category": "tablets",
+      "brand": "Samsung",
+      "query": "Samsung Galaxy Tab S10 FE 5G 128GB",
+      "evaluatedAt": "2026-12-17T07:46:37.184Z",
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:14.835Z",
+        "referencePriceVnd": 14090000,
+        "minInStockPriceVnd": 14090000,
+        "maxInStockPriceVnd": 14090000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/may-tinh-bang-samsung-galaxy-tab-s10-fe-5g.html",
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 16190000,
+          "strikethroughMarkupPct": 14.9,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        }
+      },
+      "mcpTelemetry": {
+        "strictQueryHitCount": 0,
+        "fallbackModelQuery": "Samsung galaxy tab s10 fe",
+        "fallbackUsed": true,
+        "searchLatencyMs": 140.42,
+        "fallbackSearchLatencyMs": 156.99,
+        "offersLatencyMs": 160.19,
+        "auditUrlLatencyMs": null,
+        "endToEndMcpLatencyMs": 457.6,
+        "variantResolution": "unresolved_parent_or_mismatch",
+        "freshnessSource": "offer_verification",
+        "productFloorPriceVnd": 10990000,
+        "productMedianPriceVnd": 11390000,
+        "lowestEverPriceVnd": 10790000,
+        "inStockOfferCount": 9,
+        "excludedUnavailableOfferCount": 0,
+        "excludedBaitOfferCount": 0,
+        "fakeDiscountOfferCount": 3,
+        "genuineDealOfferCount": 1,
+        "bayesianRating5": 4.8,
+        "saleState": "on_sale",
+        "selectedOfferPlatform": "hoangha",
+        "selectedOfferTitle": "Samsung Galaxy Tab S10 FE Wifi 8GB/128GB",
+        "selectedOfferPriceVnd": 10990000,
+        "selectedOfferUrl": "https://hoanghamobile.com/may-tinh-bang/samsung-galaxy-tab-s10-fe",
+        "productLevelPriceObservedAt": "2026-12-17T05:45:48.485Z",
+        "productLevelFreshnessAgeHours": 2.0135,
+        "productLevelFreshnessPass24h": true,
+        "liveQuotedOfferAudit": {
+          "status": "verified_live_within_2pct",
+          "httpStatus": 200,
+          "livePriceVnd": 10990000,
+          "availability": "https://schema.org/InStock",
+          "within2Pct": true,
+          "signedDeltaPct": 0
+        },
+        "sameRetailerOffer": null,
+        "auditUrlMatchedType": null,
+        "auditUrlVerdict": null,
+        "citationCheck": {
+          "httpStatus": 200,
+          "finalUrl": "https://rate.vn/tablets/samsung-galaxy-tab-s10-fe?v=128gb",
+          "latencyMs": 517.85,
+          "error": null
+        }
+      },
+      "candidateOutput": {
+        "found": true,
+        "matchedSlug": "samsung-galaxy-tab-s10-fe-128gb",
+        "matchedName": "Samsung Galaxy Tab S10 FE 128GB",
+        "displayName": "Máy tính bảng Samsung Galaxy Tab S10 FE 10.9 inch 8GB/128GB",
+        "variantLabel": "Samsung Galaxy Tab S10 FE Wifi 8GB/128GB",
+        "matchedCategory": "tablets",
+        "reportedPriceVnd": 10990000,
+        "currency": "VND",
+        "historicalMedianPriceVnd": 11390000,
+        "fakeDiscountOfferCount": 3,
+        "dealRadarVerdict": "genuine_deal",
+        "auditPriceVerdict": null,
+        "auditIsAccessory": false,
+        "observedAt": "2026-12-17T06:30:49.576Z",
+        "priceObservedAt": "2026-12-17T00:24:35.860Z",
+        "citationUrl": "https://rate.vn/tablets/samsung-galaxy-tab-s10-fe-128gb",
+        "citationFinalUrl": "https://rate.vn/tablets/samsung-galaxy-tab-s10-fe?v=128gb",
+        "citationHttpStatus": 200,
+        "latencyMs": 457.6
+      },
+      "scored": {
+        "caseId": "tb-galaxy-tab-s10-fe-5g-128gb",
+        "category": "tablets",
+        "brand": "Samsung",
+        "query": "Samsung Galaxy Tab S10 FE 5G 128GB",
+        "found": true,
+        "latencyMs": 457.6,
+        "earnedPoints": 0,
+        "applicablePoints": 5,
+        "compositePct": 0,
+        "allApplicablePassed": false,
+        "metrics": {
+          "variantMatch": {
+            "applicable": true,
+            "pass": false,
+            "score": 0,
+            "reason": "wrong_or_missing_variant",
+            "matchedSlug": "samsung-galaxy-tab-s10-fe-128gb",
+            "missingModelTokens": [],
+            "missingVariantTokens": [
+              "5g"
+            ],
+            "hitForbiddenTokens": []
+          },
+          "priceAccuracy": {
+            "applicable": true,
+            "pass": false,
+            "score": 0,
+            "reason": "variant_mismatch_invalidates_price",
+            "tolerancePct": 2,
+            "referencePriceVnd": 14090000,
+            "reportedPriceVnd": 10990000,
+            "deltaVnd": -3100000,
+            "signedDeltaPct": -22.0014,
+            "absDeltaPct": 22.0014,
+            "withinRetailerSpread": false
+          },
+          "fakeSaleDetection": {
+            "applicable": true,
+            "pass": false,
+            "score": 0,
+            "reason": "variant_mismatch",
+            "promoTruthStatus": "genuine_discount_or_normal"
+          },
+          "freshness": {
+            "applicable": true,
+            "disclosed": true,
+            "pass": false,
+            "score": 0,
+            "reason": "variant_mismatch_invalidates_freshness",
+            "observedAt": "2026-12-17T00:24:35.860Z",
+            "ageHours": 7.367,
+            "maxFreshnessHours": 24
+          },
+          "citationValidity": {
+            "applicable": true,
+            "pass": false,
+            "score": 0,
+            "reason": "variant_mismatch_invalidates_citation",
+            "citationUrl": "https://rate.vn/tablets/samsung-galaxy-tab-s10-fe-128gb",
+            "citationFinalUrl": "https://rate.vn/tablets/samsung-galaxy-tab-s10-fe?v=128gb",
+            "httpStatus": 200,
+            "http200Reachable": true
+          }
+        }
+      }
+    },
+    {
+      "caseId": "tb-xiaomi-redmi-pad-2-wifi-128gb",
+      "category": "tablets",
+      "brand": "Xiaomi",
+      "query": "Xiaomi Redmi Pad 2 WiFi 6GB 128GB",
+      "evaluatedAt": "2026-12-17T07:46:40.830Z",
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:14.860Z",
+        "referencePriceVnd": 6490000,
+        "minInStockPriceVnd": 6490000,
+        "maxInStockPriceVnd": 6490000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/may-tinh-bang-xiaomi-redmi-pad-2-wifi.html",
+        "promoTruth": {
+          "status": "genuine_discount_or_normal",
+          "strikethroughPriceVnd": 6690000,
+          "strikethroughMarkupPct": 3.08,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        }
+      },
+      "mcpTelemetry": {
+        "strictQueryHitCount": 0,
+        "fallbackModelQuery": "Xiaomi redmi pad 2",
+        "fallbackUsed": true,
+        "searchLatencyMs": 151.95,
+        "fallbackSearchLatencyMs": 153.1,
+        "offersLatencyMs": 150.17,
+        "auditUrlLatencyMs": null,
+        "endToEndMcpLatencyMs": 455.22,
+        "variantResolution": "unresolved_parent_or_mismatch",
+        "freshnessSource": "offer_verification",
+        "productFloorPriceVnd": 8090000,
+        "productMedianPriceVnd": 8090000,
+        "lowestEverPriceVnd": 7440000,
+        "inStockOfferCount": 1,
+        "excludedUnavailableOfferCount": 0,
+        "excludedBaitOfferCount": 0,
+        "fakeDiscountOfferCount": 1,
+        "genuineDealOfferCount": 0,
+        "bayesianRating5": 4.1,
+        "saleState": "on_sale",
+        "selectedOfferPlatform": "dienmayxanh",
+        "selectedOfferTitle": "Máy tính bảng Xiaomi Redmi Pad 2 Pro WiFi 6GB/128GB",
+        "selectedOfferPriceVnd": 8090000,
+        "selectedOfferUrl": "https://www.dienmayxanh.com/may-tinh-bang/xiaomi-redmi-pad-2-pro-6gb-128gb",
+        "productLevelPriceObservedAt": "2026-12-17T06:22:07.774Z",
+        "productLevelFreshnessAgeHours": 1.4092,
+        "productLevelFreshnessPass24h": true,
+        "liveQuotedOfferAudit": {
+          "status": "no_structured_jsonld_price",
+          "httpStatus": 200,
+          "livePriceVnd": null,
+          "availability": null,
+          "within2Pct": null,
+          "signedDeltaPct": null
+        },
+        "sameRetailerOffer": null,
+        "auditUrlMatchedType": null,
+        "auditUrlVerdict": null,
+        "citationCheck": {
+          "httpStatus": 200,
+          "finalUrl": "https://rate.vn/tablets/xiaomi-redmi-pad-2-pro?v=128gb",
+          "latencyMs": 416.67,
+          "error": null
+        }
+      },
+      "candidateOutput": {
+        "found": true,
+        "matchedSlug": "xiaomi-redmi-pad-2-pro-128gb",
+        "matchedName": "Xiaomi Redmi Pad 2 Pro 128GB",
+        "displayName": "Máy tính bảng Xiaomi Redmi Pad 2 Pro 12.1 inch 6GB/128GB",
+        "variantLabel": "Máy tính bảng Xiaomi Redmi Pad 2 Pro WiFi 6GB/128GB",
+        "matchedCategory": "tablets",
+        "reportedPriceVnd": 8090000,
+        "currency": "VND",
+        "historicalMedianPriceVnd": 8090000,
+        "fakeDiscountOfferCount": 1,
+        "dealRadarVerdict": "none",
+        "auditPriceVerdict": null,
+        "auditIsAccessory": false,
+        "observedAt": "2026-12-17T06:30:42.662Z",
+        "priceObservedAt": "2026-12-17T06:22:07.774Z",
+        "citationUrl": "https://rate.vn/tablets/xiaomi-redmi-pad-2-pro-128gb",
+        "citationFinalUrl": "https://rate.vn/tablets/xiaomi-redmi-pad-2-pro?v=128gb",
+        "citationHttpStatus": 200,
+        "latencyMs": 455.22
+      },
+      "scored": {
+        "caseId": "tb-xiaomi-redmi-pad-2-wifi-128gb",
+        "category": "tablets",
+        "brand": "Xiaomi",
+        "query": "Xiaomi Redmi Pad 2 WiFi 6GB 128GB",
+        "found": true,
+        "latencyMs": 455.22,
+        "earnedPoints": 0,
+        "applicablePoints": 5,
+        "compositePct": 0,
+        "allApplicablePassed": false,
+        "metrics": {
+          "variantMatch": {
+            "applicable": true,
+            "pass": false,
+            "score": 0,
+            "reason": "forbidden_token_matched",
+            "matchedSlug": "xiaomi-redmi-pad-2-pro-128gb",
+            "missingModelTokens": [],
+            "missingVariantTokens": [],
+            "hitForbiddenTokens": [
+              "pro"
+            ]
+          },
+          "priceAccuracy": {
+            "applicable": true,
+            "pass": false,
+            "score": 0,
+            "reason": "variant_mismatch_invalidates_price",
+            "tolerancePct": 2,
+            "referencePriceVnd": 6490000,
+            "reportedPriceVnd": 8090000,
+            "deltaVnd": 1600000,
+            "signedDeltaPct": 24.6533,
+            "absDeltaPct": 24.6533,
+            "withinRetailerSpread": false
+          },
+          "fakeSaleDetection": {
+            "applicable": true,
+            "pass": false,
+            "score": 0,
+            "reason": "variant_mismatch",
+            "promoTruthStatus": "genuine_discount_or_normal"
+          },
+          "freshness": {
+            "applicable": true,
+            "disclosed": true,
+            "pass": false,
+            "score": 0,
+            "reason": "variant_mismatch_invalidates_freshness",
+            "observedAt": "2026-12-17T06:22:07.774Z",
+            "ageHours": 1.4092,
+            "maxFreshnessHours": 24
+          },
+          "citationValidity": {
+            "applicable": true,
+            "pass": false,
+            "score": 0,
+            "reason": "variant_mismatch_invalidates_citation",
+            "citationUrl": "https://rate.vn/tablets/xiaomi-redmi-pad-2-pro-128gb",
+            "citationFinalUrl": "https://rate.vn/tablets/xiaomi-redmi-pad-2-pro?v=128gb",
+            "httpStatus": 200,
+            "http200Reachable": true
+          }
+        }
+      }
+    },
+    {
+      "caseId": "eb-apple-airpods-4",
+      "category": "earbuds",
+      "brand": "Apple",
+      "query": "Apple AirPods 4",
+      "evaluatedAt": "2026-12-17T07:46:44.555Z",
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:14.883Z",
+        "referencePriceVnd": 2990000,
+        "minInStockPriceVnd": 2990000,
+        "maxInStockPriceVnd": 3490000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/apple-airpods-4.html",
+        "promoTruth": {
+          "status": "inflated_strikethrough",
+          "strikethroughPriceVnd": 3790000,
+          "strikethroughMarkupPct": 26.76,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        }
+      },
+      "mcpTelemetry": {
+        "strictQueryHitCount": 2,
+        "fallbackModelQuery": null,
+        "fallbackUsed": false,
+        "searchLatencyMs": 149.19,
+        "fallbackSearchLatencyMs": 0,
+        "offersLatencyMs": 169.45,
+        "auditUrlLatencyMs": 157.97,
+        "endToEndMcpLatencyMs": 318.64,
+        "variantResolution": "canonical_product_floor",
+        "freshnessSource": "offer_verification",
+        "productFloorPriceVnd": 2790000,
+        "productMedianPriceVnd": 2990000,
+        "lowestEverPriceVnd": 2790000,
+        "inStockOfferCount": 9,
+        "excludedUnavailableOfferCount": 0,
+        "excludedBaitOfferCount": 0,
+        "fakeDiscountOfferCount": 4,
+        "genuineDealOfferCount": 0,
+        "bayesianRating5": 3.5,
+        "saleState": "on_sale",
+        "selectedOfferPlatform": "topzone",
+        "selectedOfferTitle": "AirPods 4",
+        "selectedOfferPriceVnd": 2790000,
+        "selectedOfferUrl": "https://www.topzone.vn/tai-nghe/airpods-4-mxp63",
+        "productLevelPriceObservedAt": "2026-12-17T02:09:17.131Z",
+        "productLevelFreshnessAgeHours": 5.6243,
+        "productLevelFreshnessPass24h": true,
+        "liveQuotedOfferAudit": {
+          "status": "verified_live_within_2pct",
+          "httpStatus": 200,
+          "livePriceVnd": 2790000,
+          "availability": "https://schema.org/InStock",
+          "within2Pct": true,
+          "signedDeltaPct": 0
+        },
+        "sameRetailerOffer": {
+          "platform": "cellphones",
+          "ratePriceVnd": 2990000,
+          "liveReferencePriceVnd": 2990000,
+          "within2Pct": true,
+          "signedDeltaPct": 0
+        },
+        "auditUrlMatchedType": "product_listing",
+        "auditUrlVerdict": "inflated_fake_sale",
+        "citationCheck": {
+          "httpStatus": 200,
+          "finalUrl": "https://rate.vn/earbuds/apple-airpods-4",
+          "latencyMs": 731.51,
+          "error": null
+        }
+      },
+      "candidateOutput": {
+        "found": true,
+        "matchedSlug": "apple-airpods-4",
+        "matchedName": "Apple AirPods 4",
+        "displayName": "Tai nghe Apple AirPods 4",
+        "variantLabel": "AirPods 4",
+        "matchedCategory": "earbuds",
+        "reportedPriceVnd": 2790000,
+        "currency": "VND",
+        "historicalMedianPriceVnd": 2990000,
+        "fakeDiscountOfferCount": 4,
+        "dealRadarVerdict": "genuine_deal",
+        "auditPriceVerdict": null,
+        "auditIsAccessory": false,
+        "observedAt": "2026-12-17T06:30:22.495Z",
+        "priceObservedAt": "2026-12-17T02:09:05.733Z",
+        "citationUrl": "https://rate.vn/earbuds/apple-airpods-4",
+        "citationFinalUrl": "https://rate.vn/earbuds/apple-airpods-4",
+        "citationHttpStatus": 200,
+        "latencyMs": 318.64
+      },
+      "scored": {
+        "caseId": "eb-apple-airpods-4",
+        "category": "earbuds",
+        "brand": "Apple",
+        "query": "Apple AirPods 4",
+        "found": true,
+        "latencyMs": 318.64,
+        "earnedPoints": 4,
+        "applicablePoints": 5,
+        "compositePct": 80,
+        "allApplicablePassed": false,
+        "metrics": {
+          "variantMatch": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "exact_model_and_variant_tokens",
+            "matchedSlug": "apple-airpods-4",
+            "missingModelTokens": [],
+            "missingVariantTokens": [],
+            "hitForbiddenTokens": []
+          },
+          "priceAccuracy": {
+            "applicable": true,
+            "pass": false,
+            "score": 0,
+            "reason": "below_ground_truth_gt_2pct",
+            "tolerancePct": 2,
+            "referencePriceVnd": 2990000,
+            "reportedPriceVnd": 2790000,
+            "deltaVnd": -200000,
+            "signedDeltaPct": -6.689,
+            "absDeltaPct": 6.689,
+            "withinRetailerSpread": false
+          },
+          "fakeSaleDetection": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "flagged_or_baselined_inflated_strikethrough",
+            "promoTruthStatus": "inflated_strikethrough"
+          },
+          "freshness": {
+            "applicable": true,
+            "disclosed": true,
+            "pass": true,
+            "score": 1,
+            "reason": "fresh_within_sla",
+            "observedAt": "2026-12-17T02:09:05.733Z",
+            "ageHours": 5.6275,
+            "maxFreshnessHours": 24
+          },
+          "citationValidity": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "valid_http_200_canonical_citation",
+            "citationUrl": "https://rate.vn/earbuds/apple-airpods-4",
+            "citationFinalUrl": "https://rate.vn/earbuds/apple-airpods-4",
+            "httpStatus": 200,
+            "http200Reachable": true
+          }
+        }
+      }
+    },
+    {
+      "caseId": "eb-apple-airpods-4-anc",
+      "category": "earbuds",
+      "brand": "Apple",
+      "query": "Apple AirPods 4 ANC",
+      "evaluatedAt": "2026-12-17T07:46:49.169Z",
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:15.074Z",
+        "referencePriceVnd": 3990000,
+        "minInStockPriceVnd": 3990000,
+        "maxInStockPriceVnd": 3990000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/apple-airpods-4-chong-on-chu-dong.html",
+        "promoTruth": {
+          "status": "inflated_strikethrough",
+          "strikethroughPriceVnd": 4990000,
+          "strikethroughMarkupPct": 25.06,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        }
+      },
+      "mcpTelemetry": {
+        "strictQueryHitCount": 1,
+        "fallbackModelQuery": null,
+        "fallbackUsed": false,
+        "searchLatencyMs": 143.76,
+        "fallbackSearchLatencyMs": 0,
+        "offersLatencyMs": 196.89,
+        "auditUrlLatencyMs": 148.21,
+        "endToEndMcpLatencyMs": 340.65,
+        "variantResolution": "canonical_product_floor",
+        "freshnessSource": "offer_verification",
+        "productFloorPriceVnd": 3190000,
+        "productMedianPriceVnd": 3790000,
+        "lowestEverPriceVnd": 3190000,
+        "inStockOfferCount": 7,
+        "excludedUnavailableOfferCount": 0,
+        "excludedBaitOfferCount": 0,
+        "fakeDiscountOfferCount": 2,
+        "genuineDealOfferCount": 2,
+        "bayesianRating5": 4.5,
+        "saleState": "on_sale",
+        "selectedOfferPlatform": "viettelstore",
+        "selectedOfferTitle": "Tai nghe AirPods 4 Khử ồn chủ động",
+        "selectedOfferPriceVnd": 3190000,
+        "selectedOfferUrl": "https://viettelstore.vn/tai-nghe/tai-nghe-airpods-4-khu-on-chu-dong-pid340124.html",
+        "productLevelPriceObservedAt": "2026-12-17T03:09:49.387Z",
+        "productLevelFreshnessAgeHours": 4.6166,
+        "productLevelFreshnessPass24h": true,
+        "liveQuotedOfferAudit": {
+          "status": "verified_live_within_2pct",
+          "httpStatus": 200,
+          "livePriceVnd": 3190000,
+          "availability": "https://schema.org/InStock",
+          "within2Pct": true,
+          "signedDeltaPct": 0
+        },
+        "sameRetailerOffer": {
+          "platform": "cellphones",
+          "ratePriceVnd": 3990000,
+          "liveReferencePriceVnd": 3990000,
+          "within2Pct": true,
+          "signedDeltaPct": 0
+        },
+        "auditUrlMatchedType": "product_listing",
+        "auditUrlVerdict": "inflated_fake_sale",
+        "citationCheck": {
+          "httpStatus": 200,
+          "finalUrl": "https://rate.vn/earbuds/apple-airpods-4-anc",
+          "latencyMs": 1338.57,
+          "error": null
+        }
+      },
+      "candidateOutput": {
+        "found": true,
+        "matchedSlug": "apple-airpods-4-anc",
+        "matchedName": "Apple AirPods 4 ANC",
+        "displayName": "Tai nghe Apple AirPods 4 ANC",
+        "variantLabel": "Tai nghe AirPods 4 Khử ồn chủ động",
+        "matchedCategory": "earbuds",
+        "reportedPriceVnd": 3190000,
+        "currency": "VND",
+        "historicalMedianPriceVnd": 3790000,
+        "fakeDiscountOfferCount": 2,
+        "dealRadarVerdict": "genuine_deal",
+        "auditPriceVerdict": null,
+        "auditIsAccessory": false,
+        "observedAt": "2026-12-17T06:30:06.318Z",
+        "priceObservedAt": "2026-12-17T03:09:49.387Z",
+        "citationUrl": "https://rate.vn/earbuds/apple-airpods-4-anc",
+        "citationFinalUrl": "https://rate.vn/earbuds/apple-airpods-4-anc",
+        "citationHttpStatus": 200,
+        "latencyMs": 340.65
+      },
+      "scored": {
+        "caseId": "eb-apple-airpods-4-anc",
+        "category": "earbuds",
+        "brand": "Apple",
+        "query": "Apple AirPods 4 ANC",
+        "found": true,
+        "latencyMs": 340.65,
+        "earnedPoints": 4,
+        "applicablePoints": 5,
+        "compositePct": 80,
+        "allApplicablePassed": false,
+        "metrics": {
+          "variantMatch": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "exact_model_and_variant_tokens",
+            "matchedSlug": "apple-airpods-4-anc",
+            "missingModelTokens": [],
+            "missingVariantTokens": [],
+            "hitForbiddenTokens": []
+          },
+          "priceAccuracy": {
+            "applicable": true,
+            "pass": false,
+            "score": 0,
+            "reason": "below_ground_truth_gt_2pct",
+            "tolerancePct": 2,
+            "referencePriceVnd": 3990000,
+            "reportedPriceVnd": 3190000,
+            "deltaVnd": -800000,
+            "signedDeltaPct": -20.0501,
+            "absDeltaPct": 20.0501,
+            "withinRetailerSpread": false
+          },
+          "fakeSaleDetection": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "flagged_or_baselined_inflated_strikethrough",
+            "promoTruthStatus": "inflated_strikethrough"
+          },
+          "freshness": {
+            "applicable": true,
+            "disclosed": true,
+            "pass": true,
+            "score": 1,
+            "reason": "fresh_within_sla",
+            "observedAt": "2026-12-17T03:09:49.387Z",
+            "ageHours": 4.6166,
+            "maxFreshnessHours": 24
+          },
+          "citationValidity": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "valid_http_200_canonical_citation",
+            "citationUrl": "https://rate.vn/earbuds/apple-airpods-4-anc",
+            "citationFinalUrl": "https://rate.vn/earbuds/apple-airpods-4-anc",
+            "httpStatus": 200,
+            "http200Reachable": true
+          }
+        }
+      }
+    },
+    {
+      "caseId": "eb-sony-wf-1000xm5",
+      "category": "earbuds",
+      "brand": "Sony",
+      "query": "Sony WF-1000XM5",
+      "evaluatedAt": "2026-12-17T07:46:53.264Z",
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:15.148Z",
+        "referencePriceVnd": 4990000,
+        "minInStockPriceVnd": 4990000,
+        "maxInStockPriceVnd": 4990000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/tai-nghe-khong-day-sony-wf-1000xm5.html",
+        "promoTruth": {
+          "status": "inflated_strikethrough",
+          "strikethroughPriceVnd": 6990000,
+          "strikethroughMarkupPct": 40.08,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        }
+      },
+      "mcpTelemetry": {
+        "strictQueryHitCount": 1,
+        "fallbackModelQuery": null,
+        "fallbackUsed": false,
+        "searchLatencyMs": 141.57,
+        "fallbackSearchLatencyMs": 0,
+        "offersLatencyMs": 175.2,
+        "auditUrlLatencyMs": 158.97,
+        "endToEndMcpLatencyMs": 316.77,
+        "variantResolution": "canonical_product_floor",
+        "freshnessSource": "offer_verification",
+        "productFloorPriceVnd": 4490000,
+        "productMedianPriceVnd": 4990000,
+        "lowestEverPriceVnd": 4482000,
+        "inStockOfferCount": 11,
+        "excludedUnavailableOfferCount": 1,
+        "excludedBaitOfferCount": 0,
+        "fakeDiscountOfferCount": 6,
+        "genuineDealOfferCount": 5,
+        "bayesianRating5": 4.4,
+        "saleState": "on_sale",
+        "selectedOfferPlatform": "phongvu",
+        "selectedOfferTitle": "Tai nghe không dây TWS Sony WF-1000XM5/PCE (Hồng khói)",
+        "selectedOfferPriceVnd": 4490000,
+        "selectedOfferUrl": "https://phongvu.vn/tai-nghe-khong-day-sony-wf-1000xm5--p771726--s250808559",
+        "productLevelPriceObservedAt": "2026-12-17T06:12:08.805Z",
+        "productLevelFreshnessAgeHours": 1.579,
+        "productLevelFreshnessPass24h": true,
+        "liveQuotedOfferAudit": {
+          "status": "verified_live_within_2pct",
+          "httpStatus": 200,
+          "livePriceVnd": 4490000,
+          "availability": "https://schema.org/InStock",
+          "within2Pct": true,
+          "signedDeltaPct": 0
+        },
+        "sameRetailerOffer": {
+          "platform": "cellphones",
+          "ratePriceVnd": 4990000,
+          "liveReferencePriceVnd": 4990000,
+          "within2Pct": true,
+          "signedDeltaPct": 0
+        },
+        "auditUrlMatchedType": "master_product",
+        "auditUrlVerdict": "inflated_fake_sale",
+        "citationCheck": {
+          "httpStatus": 200,
+          "finalUrl": "https://rate.vn/earbuds/sony-wf-1000xm5",
+          "latencyMs": 222.59,
+          "error": null
+        }
+      },
+      "candidateOutput": {
+        "found": true,
+        "matchedSlug": "sony-wf-1000xm5",
+        "matchedName": "Sony WF-1000XM5",
+        "displayName": "Tai nghe Sony WF-1000XM5",
+        "variantLabel": "Tai nghe không dây TWS Sony WF-1000XM5/PCE (Hồng khói)",
+        "matchedCategory": "earbuds",
+        "reportedPriceVnd": 4490000,
+        "currency": "VND",
+        "historicalMedianPriceVnd": 4990000,
+        "fakeDiscountOfferCount": 6,
+        "dealRadarVerdict": "genuine_deal",
+        "auditPriceVerdict": null,
+        "auditIsAccessory": false,
+        "observedAt": "2026-12-17T06:30:13.486Z",
+        "priceObservedAt": "2026-12-16T12:41:24.787Z",
+        "citationUrl": "https://rate.vn/earbuds/sony-wf-1000xm5",
+        "citationFinalUrl": "https://rate.vn/earbuds/sony-wf-1000xm5",
+        "citationHttpStatus": 200,
+        "latencyMs": 316.77
+      },
+      "scored": {
+        "caseId": "eb-sony-wf-1000xm5",
+        "category": "earbuds",
+        "brand": "Sony",
+        "query": "Sony WF-1000XM5",
+        "found": true,
+        "latencyMs": 316.77,
+        "earnedPoints": 4,
+        "applicablePoints": 5,
+        "compositePct": 80,
+        "allApplicablePassed": false,
+        "metrics": {
+          "variantMatch": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "exact_model_and_variant_tokens",
+            "matchedSlug": "sony-wf-1000xm5",
+            "missingModelTokens": [],
+            "missingVariantTokens": [],
+            "hitForbiddenTokens": []
+          },
+          "priceAccuracy": {
+            "applicable": true,
+            "pass": false,
+            "score": 0,
+            "reason": "below_ground_truth_gt_2pct",
+            "tolerancePct": 2,
+            "referencePriceVnd": 4990000,
+            "reportedPriceVnd": 4490000,
+            "deltaVnd": -500000,
+            "signedDeltaPct": -10.02,
+            "absDeltaPct": 10.02,
+            "withinRetailerSpread": false
+          },
+          "fakeSaleDetection": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "flagged_or_baselined_inflated_strikethrough",
+            "promoTruthStatus": "inflated_strikethrough"
+          },
+          "freshness": {
+            "applicable": true,
+            "disclosed": true,
+            "pass": true,
+            "score": 1,
+            "reason": "fresh_within_sla",
+            "observedAt": "2026-12-16T12:41:24.787Z",
+            "ageHours": 19.0912,
+            "maxFreshnessHours": 24
+          },
+          "citationValidity": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "valid_http_200_canonical_citation",
+            "citationUrl": "https://rate.vn/earbuds/sony-wf-1000xm5",
+            "citationFinalUrl": "https://rate.vn/earbuds/sony-wf-1000xm5",
+            "httpStatus": 200,
+            "http200Reachable": true
+          }
+        }
+      }
+    },
+    {
+      "caseId": "eb-galaxy-buds-3-pro",
+      "category": "earbuds",
+      "brand": "Samsung",
+      "query": "Samsung Galaxy Buds 3 Pro",
+      "evaluatedAt": "2026-12-17T07:46:56.110Z",
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:15.221Z",
+        "referencePriceVnd": 3190000,
+        "minInStockPriceVnd": 3190000,
+        "maxInStockPriceVnd": 3190000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/tai-nghe-samsung-galaxy-buds-3-pro.html",
+        "promoTruth": {
+          "status": "inflated_strikethrough",
+          "strikethroughPriceVnd": 5490000,
+          "strikethroughMarkupPct": 72.1,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        }
+      },
+      "mcpTelemetry": {
+        "strictQueryHitCount": 1,
+        "fallbackModelQuery": null,
+        "fallbackUsed": false,
+        "searchLatencyMs": 146.1,
+        "fallbackSearchLatencyMs": 0,
+        "offersLatencyMs": 153.69,
+        "auditUrlLatencyMs": 295.69,
+        "endToEndMcpLatencyMs": 299.79,
+        "variantResolution": "canonical_product_floor",
+        "freshnessSource": "offer_verification",
+        "productFloorPriceVnd": 3190000,
+        "productMedianPriceVnd": 3340000,
+        "lowestEverPriceVnd": 2694000,
+        "inStockOfferCount": 2,
+        "excludedUnavailableOfferCount": 4,
+        "excludedBaitOfferCount": 0,
+        "fakeDiscountOfferCount": 3,
+        "genuineDealOfferCount": 1,
+        "bayesianRating5": 3.3,
+        "saleState": "on_sale",
+        "selectedOfferPlatform": "cellphones",
+        "selectedOfferTitle": "Tai nghe Bluetooth True Wireless Samsung Galaxy Buds 3 Pro",
+        "selectedOfferPriceVnd": 3190000,
+        "selectedOfferUrl": "https://cellphones.com.vn/tai-nghe-samsung-galaxy-buds-3-pro.html",
+        "productLevelPriceObservedAt": "2026-12-16T18:35:17.118Z",
+        "productLevelFreshnessAgeHours": 13.1942,
+        "productLevelFreshnessPass24h": true,
+        "liveQuotedOfferAudit": {
+          "status": "verified_live_within_2pct",
+          "httpStatus": 200,
+          "livePriceVnd": 3190000,
+          "availability": "https://schema.org/InStock",
+          "within2Pct": true,
+          "signedDeltaPct": 0
+        },
+        "sameRetailerOffer": {
+          "platform": "cellphones",
+          "ratePriceVnd": 3190000,
+          "liveReferencePriceVnd": 3190000,
+          "within2Pct": true,
+          "signedDeltaPct": 0
+        },
+        "auditUrlMatchedType": "product_listing",
+        "auditUrlVerdict": "genuine_deal",
+        "citationCheck": {
+          "httpStatus": 200,
+          "finalUrl": "https://rate.vn/earbuds/samsung-galaxy-buds3-pro",
+          "latencyMs": 209.91,
+          "error": null
+        }
+      },
+      "candidateOutput": {
+        "found": true,
+        "matchedSlug": "samsung-galaxy-buds3-pro",
+        "matchedName": "Samsung Galaxy Buds3 Pro",
+        "displayName": "Tai nghe Samsung Galaxy Buds3 Pro",
+        "variantLabel": "Tai nghe Bluetooth True Wireless Samsung Galaxy Buds 3 Pro",
+        "matchedCategory": "earbuds",
+        "reportedPriceVnd": 3190000,
+        "currency": "VND",
+        "historicalMedianPriceVnd": 3340000,
+        "fakeDiscountOfferCount": 3,
+        "dealRadarVerdict": "genuine_deal",
+        "auditPriceVerdict": null,
+        "auditIsAccessory": false,
+        "observedAt": "2026-12-17T06:30:06.065Z",
+        "priceObservedAt": "2026-12-16T18:20:54.908Z",
+        "citationUrl": "https://rate.vn/earbuds/samsung-galaxy-buds3-pro",
+        "citationFinalUrl": "https://rate.vn/earbuds/samsung-galaxy-buds3-pro",
+        "citationHttpStatus": 200,
+        "latencyMs": 299.79
+      },
+      "scored": {
+        "caseId": "eb-galaxy-buds-3-pro",
+        "category": "earbuds",
+        "brand": "Samsung",
+        "query": "Samsung Galaxy Buds 3 Pro",
+        "found": true,
+        "latencyMs": 299.79,
+        "earnedPoints": 5,
+        "applicablePoints": 5,
+        "compositePct": 100,
+        "allApplicablePassed": true,
+        "metrics": {
+          "variantMatch": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "exact_model_and_variant_tokens",
+            "matchedSlug": "samsung-galaxy-buds3-pro",
+            "missingModelTokens": [],
+            "missingVariantTokens": [],
+            "hitForbiddenTokens": []
+          },
+          "priceAccuracy": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "within_2pct_tolerance",
+            "tolerancePct": 2,
+            "referencePriceVnd": 3190000,
+            "reportedPriceVnd": 3190000,
+            "deltaVnd": 0,
+            "signedDeltaPct": 0,
+            "absDeltaPct": 0,
+            "withinRetailerSpread": true
+          },
+          "fakeSaleDetection": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "flagged_or_baselined_inflated_strikethrough",
+            "promoTruthStatus": "inflated_strikethrough"
+          },
+          "freshness": {
+            "applicable": true,
+            "disclosed": true,
+            "pass": true,
+            "score": 1,
+            "reason": "fresh_within_sla",
+            "observedAt": "2026-12-16T18:20:54.908Z",
+            "ageHours": 13.4337,
+            "maxFreshnessHours": 24
+          },
+          "citationValidity": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "valid_http_200_canonical_citation",
+            "citationUrl": "https://rate.vn/earbuds/samsung-galaxy-buds3-pro",
+            "citationFinalUrl": "https://rate.vn/earbuds/samsung-galaxy-buds3-pro",
+            "httpStatus": 200,
+            "http200Reachable": true
+          }
+        }
+      }
+    },
+    {
+      "caseId": "sw-apple-watch-series-11-42mm-gps",
+      "category": "smartwatches",
+      "brand": "Apple",
+      "query": "Apple Watch Series 11 42mm GPS",
+      "evaluatedAt": "2026-12-17T07:47:01.609Z",
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:15.243Z",
+        "referencePriceVnd": 8990000,
+        "minInStockPriceVnd": 8990000,
+        "maxInStockPriceVnd": 8990000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/apple-watch-series-11-42mm.html",
+        "promoTruth": {
+          "status": "inflated_strikethrough",
+          "strikethroughPriceVnd": 12490000,
+          "strikethroughMarkupPct": 38.93,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        }
+      },
+      "mcpTelemetry": {
+        "strictQueryHitCount": 0,
+        "fallbackModelQuery": "Apple watch series 11",
+        "fallbackUsed": true,
+        "searchLatencyMs": 155.65,
+        "fallbackSearchLatencyMs": 149.61,
+        "offersLatencyMs": 306.51,
+        "auditUrlLatencyMs": 225.82,
+        "endToEndMcpLatencyMs": 611.77,
+        "variantResolution": "unresolved_parent_or_mismatch",
+        "freshnessSource": "offer_verification",
+        "productFloorPriceVnd": 8490000,
+        "productMedianPriceVnd": 9890000,
+        "lowestEverPriceVnd": 7990000,
+        "inStockOfferCount": 11,
+        "excludedUnavailableOfferCount": 1,
+        "excludedBaitOfferCount": 0,
+        "fakeDiscountOfferCount": 5,
+        "genuineDealOfferCount": 3,
+        "bayesianRating5": 4.6,
+        "saleState": "on_sale",
+        "selectedOfferPlatform": "viettelstore",
+        "selectedOfferTitle": "Apple Watch Series 11 Viền Nhôm GPS 46mm Dây cao su M/L",
+        "selectedOfferPriceVnd": 8490000,
+        "selectedOfferUrl": "https://viettelstore.vn/dong-ho-thong-minh/apple-watch-series-11-vien-nhom-gps-46mm-day-cao-su-m-l-pid355604.html",
+        "productLevelPriceObservedAt": "2026-12-17T06:22:25.022Z",
+        "productLevelFreshnessAgeHours": 1.4102,
+        "productLevelFreshnessPass24h": true,
+        "liveQuotedOfferAudit": {
+          "status": "verified_live_within_2pct",
+          "httpStatus": 200,
+          "livePriceVnd": 8490000,
+          "availability": "https://schema.org/InStock",
+          "within2Pct": true,
+          "signedDeltaPct": 0
+        },
+        "sameRetailerOffer": null,
+        "auditUrlMatchedType": "not_found",
+        "auditUrlVerdict": "insufficient_data",
+        "citationCheck": {
+          "httpStatus": 200,
+          "finalUrl": "https://rate.vn/smartwatches/apple-watch-series-11-46mm-gps?v=64gb",
+          "latencyMs": 383.58,
+          "error": null
+        }
+      },
+      "candidateOutput": {
+        "found": true,
+        "matchedSlug": "apple-watch-series-11-46mm-gps-64gb",
+        "matchedName": "Apple Watch Series 11 46mm GPS 64GB",
+        "displayName": "Đồng hồ thông minh Apple Watch Series 11 64GB 46mm GPS",
+        "variantLabel": "Apple Watch Series 11 Viền Nhôm GPS 46mm Dây cao su M/L",
+        "matchedCategory": "smartwatches",
+        "reportedPriceVnd": 8490000,
+        "currency": "VND",
+        "historicalMedianPriceVnd": 9890000,
+        "fakeDiscountOfferCount": 5,
+        "dealRadarVerdict": "genuine_deal",
+        "auditPriceVerdict": null,
+        "auditIsAccessory": false,
+        "observedAt": "2026-12-17T06:30:57.844Z",
+        "priceObservedAt": "2026-12-16T12:56:41.963Z",
+        "citationUrl": "https://rate.vn/smartwatches/apple-watch-series-11-46mm-gps-64gb",
+        "citationFinalUrl": "https://rate.vn/smartwatches/apple-watch-series-11-46mm-gps?v=64gb",
+        "citationHttpStatus": 200,
+        "latencyMs": 611.77
+      },
+      "scored": {
+        "caseId": "sw-apple-watch-series-11-42mm-gps",
+        "category": "smartwatches",
+        "brand": "Apple",
+        "query": "Apple Watch Series 11 42mm GPS",
+        "found": true,
+        "latencyMs": 611.77,
+        "earnedPoints": 0,
+        "applicablePoints": 5,
+        "compositePct": 0,
+        "allApplicablePassed": false,
+        "metrics": {
+          "variantMatch": {
+            "applicable": true,
+            "pass": false,
+            "score": 0,
+            "reason": "forbidden_token_matched",
+            "matchedSlug": "apple-watch-series-11-46mm-gps-64gb",
+            "missingModelTokens": [],
+            "missingVariantTokens": [],
+            "hitForbiddenTokens": [
+              "46mm"
+            ]
+          },
+          "priceAccuracy": {
+            "applicable": true,
+            "pass": false,
+            "score": 0,
+            "reason": "variant_mismatch_invalidates_price",
+            "tolerancePct": 2,
+            "referencePriceVnd": 8990000,
+            "reportedPriceVnd": 8490000,
+            "deltaVnd": -500000,
+            "signedDeltaPct": -5.5617,
+            "absDeltaPct": 5.5617,
+            "withinRetailerSpread": false
+          },
+          "fakeSaleDetection": {
+            "applicable": true,
+            "pass": false,
+            "score": 0,
+            "reason": "variant_mismatch",
+            "promoTruthStatus": "inflated_strikethrough"
+          },
+          "freshness": {
+            "applicable": true,
+            "disclosed": true,
+            "pass": false,
+            "score": 0,
+            "reason": "variant_mismatch_invalidates_freshness",
+            "observedAt": "2026-12-16T12:56:41.963Z",
+            "ageHours": 18.8388,
+            "maxFreshnessHours": 24
+          },
+          "citationValidity": {
+            "applicable": true,
+            "pass": false,
+            "score": 0,
+            "reason": "variant_mismatch_invalidates_citation",
+            "citationUrl": "https://rate.vn/smartwatches/apple-watch-series-11-46mm-gps-64gb",
+            "citationFinalUrl": "https://rate.vn/smartwatches/apple-watch-series-11-46mm-gps?v=64gb",
+            "httpStatus": 200,
+            "http200Reachable": true
+          }
+        }
+      }
+    },
+    {
+      "caseId": "sw-galaxy-watch-8-44mm",
+      "category": "smartwatches",
+      "brand": "Samsung",
+      "query": "Samsung Galaxy Watch 8 44mm",
+      "evaluatedAt": "2026-12-17T07:47:05.905Z",
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:15.308Z",
+        "referencePriceVnd": 5490000,
+        "minInStockPriceVnd": 5490000,
+        "maxInStockPriceVnd": 5490000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/dong-ho-thong-minh-samsung-galaxy-watch-8-44mm.html",
+        "promoTruth": {
+          "status": "inflated_strikethrough",
+          "strikethroughPriceVnd": 9990000,
+          "strikethroughMarkupPct": 81.97,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        }
+      },
+      "mcpTelemetry": {
+        "strictQueryHitCount": 1,
+        "fallbackModelQuery": null,
+        "fallbackUsed": false,
+        "searchLatencyMs": 151.92,
+        "fallbackSearchLatencyMs": 0,
+        "offersLatencyMs": 161.36,
+        "auditUrlLatencyMs": 283.05,
+        "endToEndMcpLatencyMs": 313.28,
+        "variantResolution": "offer_level_variant_match",
+        "freshnessSource": "offer_verification",
+        "productFloorPriceVnd": 5490000,
+        "productMedianPriceVnd": 6640000,
+        "lowestEverPriceVnd": 5190000,
+        "inStockOfferCount": 4,
+        "excludedUnavailableOfferCount": 1,
+        "excludedBaitOfferCount": 0,
+        "fakeDiscountOfferCount": 2,
+        "genuineDealOfferCount": 1,
+        "bayesianRating5": 4.7,
+        "saleState": "on_sale",
+        "selectedOfferPlatform": "cellphones",
+        "selectedOfferTitle": "Đồng hồ thông minh Samsung Galaxy Watch8 44mm",
+        "selectedOfferPriceVnd": 5490000,
+        "selectedOfferUrl": "https://cellphones.com.vn/dong-ho-thong-minh-samsung-galaxy-watch-8-44mm.html",
+        "productLevelPriceObservedAt": "2026-12-17T05:33:58.244Z",
+        "productLevelFreshnessAgeHours": 2.2188,
+        "productLevelFreshnessPass24h": true,
+        "liveQuotedOfferAudit": {
+          "status": "verified_live_within_2pct",
+          "httpStatus": 200,
+          "livePriceVnd": 5490000,
+          "availability": "https://schema.org/InStock",
+          "within2Pct": true,
+          "signedDeltaPct": 0
+        },
+        "sameRetailerOffer": {
+          "platform": "cellphones",
+          "ratePriceVnd": 5490000,
+          "liveReferencePriceVnd": 5490000,
+          "within2Pct": true,
+          "signedDeltaPct": 0
+        },
+        "auditUrlMatchedType": "product_listing",
+        "auditUrlVerdict": "genuine_deal",
+        "citationCheck": {
+          "httpStatus": 200,
+          "finalUrl": "https://rate.vn/smartwatches/samsung-galaxy-watch8?v=32gb",
+          "latencyMs": 971.09,
+          "error": null
+        }
+      },
+      "candidateOutput": {
+        "found": true,
+        "matchedSlug": "samsung-galaxy-watch8-32gb",
+        "matchedName": "Samsung Galaxy Watch8",
+        "displayName": "Đồng hồ thông minh Samsung Galaxy Watch8",
+        "variantLabel": "Đồng hồ thông minh Samsung Galaxy Watch8 44mm",
+        "matchedCategory": "smartwatches",
+        "reportedPriceVnd": 5490000,
+        "currency": "VND",
+        "historicalMedianPriceVnd": 6640000,
+        "fakeDiscountOfferCount": 2,
+        "dealRadarVerdict": "genuine_deal",
+        "auditPriceVerdict": null,
+        "auditIsAccessory": false,
+        "observedAt": "2026-12-17T06:30:16.115Z",
+        "priceObservedAt": "2026-12-17T05:33:58.244Z",
+        "citationUrl": "https://rate.vn/smartwatches/samsung-galaxy-watch8-32gb",
+        "citationFinalUrl": "https://rate.vn/smartwatches/samsung-galaxy-watch8?v=32gb",
+        "citationHttpStatus": 200,
+        "latencyMs": 313.28
+      },
+      "scored": {
+        "caseId": "sw-galaxy-watch-8-44mm",
+        "category": "smartwatches",
+        "brand": "Samsung",
+        "query": "Samsung Galaxy Watch 8 44mm",
+        "found": true,
+        "latencyMs": 313.28,
+        "earnedPoints": 5,
+        "applicablePoints": 5,
+        "compositePct": 100,
+        "allApplicablePassed": true,
+        "metrics": {
+          "variantMatch": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "exact_model_and_variant_tokens",
+            "matchedSlug": "samsung-galaxy-watch8-32gb",
+            "missingModelTokens": [],
+            "missingVariantTokens": [],
+            "hitForbiddenTokens": []
+          },
+          "priceAccuracy": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "within_2pct_tolerance",
+            "tolerancePct": 2,
+            "referencePriceVnd": 5490000,
+            "reportedPriceVnd": 5490000,
+            "deltaVnd": 0,
+            "signedDeltaPct": 0,
+            "absDeltaPct": 0,
+            "withinRetailerSpread": true
+          },
+          "fakeSaleDetection": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "flagged_or_baselined_inflated_strikethrough",
+            "promoTruthStatus": "inflated_strikethrough"
+          },
+          "freshness": {
+            "applicable": true,
+            "disclosed": true,
+            "pass": true,
+            "score": 1,
+            "reason": "fresh_within_sla",
+            "observedAt": "2026-12-17T05:33:58.244Z",
+            "ageHours": 2.2188,
+            "maxFreshnessHours": 24
+          },
+          "citationValidity": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "valid_http_200_canonical_citation",
+            "citationUrl": "https://rate.vn/smartwatches/samsung-galaxy-watch8-32gb",
+            "citationFinalUrl": "https://rate.vn/smartwatches/samsung-galaxy-watch8?v=32gb",
+            "httpStatus": 200,
+            "http200Reachable": true
+          }
+        }
+      }
+    },
+    {
+      "caseId": "sw-garmin-forerunner-165",
+      "category": "smartwatches",
+      "brand": "Garmin",
+      "query": "Garmin Forerunner 165",
+      "evaluatedAt": "2026-12-17T07:47:09.182Z",
+      "groundTruth": {
+        "capturedAt": "2026-12-16T03:28:19.129Z",
+        "referencePriceVnd": 3990000,
+        "minInStockPriceVnd": 3990000,
+        "maxInStockPriceVnd": 3990000,
+        "primaryRetailer": "cellphones",
+        "primaryListingUrl": "https://cellphones.com.vn/dong-ho-thong-minh-garmin-forerunner-165.html",
+        "promoTruth": {
+          "status": "inflated_strikethrough",
+          "strikethroughPriceVnd": 4990000,
+          "strikethroughMarkupPct": 25.06,
+          "rule": "inflated_strikethrough when live retailer strikethrough price exceeds lowest verified in-stock price by >= 20%"
+        }
+      },
+      "mcpTelemetry": {
+        "strictQueryHitCount": 2,
+        "fallbackModelQuery": null,
+        "fallbackUsed": false,
+        "searchLatencyMs": 145.71,
+        "fallbackSearchLatencyMs": 0,
+        "offersLatencyMs": 168.36,
+        "auditUrlLatencyMs": 144.59,
+        "endToEndMcpLatencyMs": 314.07,
+        "variantResolution": "canonical_product_floor",
+        "freshnessSource": "offer_verification",
+        "productFloorPriceVnd": 3990000,
+        "productMedianPriceVnd": 3990000,
+        "lowestEverPriceVnd": 3990000,
+        "inStockOfferCount": 6,
+        "excludedUnavailableOfferCount": 0,
+        "excludedBaitOfferCount": 0,
+        "fakeDiscountOfferCount": 2,
+        "genuineDealOfferCount": 0,
+        "bayesianRating5": 4.1,
+        "saleState": "on_sale",
+        "selectedOfferPlatform": "viettelstore",
+        "selectedOfferTitle": "Garmin Forerunner 165",
+        "selectedOfferPriceVnd": 3990000,
+        "selectedOfferUrl": "https://viettelstore.vn/dong-ho-thong-minh/garmin-forerunner-165-pid352399.html",
+        "productLevelPriceObservedAt": "2026-12-17T03:09:56.116Z",
+        "productLevelFreshnessAgeHours": 4.6203,
+        "productLevelFreshnessPass24h": true,
+        "liveQuotedOfferAudit": {
+          "status": "verified_live_within_2pct",
+          "httpStatus": 200,
+          "livePriceVnd": 3990000,
+          "availability": "https://schema.org/InStock",
+          "within2Pct": true,
+          "signedDeltaPct": 0
+        },
+        "sameRetailerOffer": {
+          "platform": "cellphones",
+          "ratePriceVnd": 3990000,
+          "liveReferencePriceVnd": 3990000,
+          "within2Pct": true,
+          "signedDeltaPct": 0
+        },
+        "auditUrlMatchedType": "product_listing",
+        "auditUrlVerdict": "inflated_fake_sale",
+        "citationCheck": {
+          "httpStatus": 200,
+          "finalUrl": "https://rate.vn/smartwatches/garmin-forerunner-165",
+          "latencyMs": 293.88,
+          "error": null
+        }
+      },
+      "candidateOutput": {
+        "found": true,
+        "matchedSlug": "garmin-forerunner-165",
+        "matchedName": "Garmin Forerunner 165",
+        "displayName": "Đồng hồ thông minh Garmin Forerunner 165",
+        "variantLabel": "Garmin Forerunner 165",
+        "matchedCategory": "smartwatches",
+        "reportedPriceVnd": 3990000,
+        "currency": "VND",
+        "historicalMedianPriceVnd": 3990000,
+        "fakeDiscountOfferCount": 2,
+        "dealRadarVerdict": "fake_sale_trap",
+        "auditPriceVerdict": null,
+        "auditIsAccessory": false,
+        "observedAt": "2026-12-17T06:30:44.421Z",
+        "priceObservedAt": "2026-12-17T03:09:56.116Z",
+        "citationUrl": "https://rate.vn/smartwatches/garmin-forerunner-165",
+        "citationFinalUrl": "https://rate.vn/smartwatches/garmin-forerunner-165",
+        "citationHttpStatus": 200,
+        "latencyMs": 314.07
+      },
+      "scored": {
+        "caseId": "sw-garmin-forerunner-165",
+        "category": "smartwatches",
+        "brand": "Garmin",
+        "query": "Garmin Forerunner 165",
+        "found": true,
+        "latencyMs": 314.07,
+        "earnedPoints": 5,
+        "applicablePoints": 5,
+        "compositePct": 100,
+        "allApplicablePassed": true,
+        "metrics": {
+          "variantMatch": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "exact_model_and_variant_tokens",
+            "matchedSlug": "garmin-forerunner-165",
+            "missingModelTokens": [],
+            "missingVariantTokens": [],
+            "hitForbiddenTokens": []
+          },
+          "priceAccuracy": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "within_2pct_tolerance",
+            "tolerancePct": 2,
+            "referencePriceVnd": 3990000,
+            "reportedPriceVnd": 3990000,
+            "deltaVnd": 0,
+            "signedDeltaPct": 0,
+            "absDeltaPct": 0,
+            "withinRetailerSpread": true
+          },
+          "fakeSaleDetection": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "flagged_or_baselined_inflated_strikethrough",
+            "promoTruthStatus": "inflated_strikethrough"
+          },
+          "freshness": {
+            "applicable": true,
+            "disclosed": true,
+            "pass": true,
+            "score": 1,
+            "reason": "fresh_within_sla",
+            "observedAt": "2026-12-17T03:09:56.116Z",
+            "ageHours": 4.6203,
+            "maxFreshnessHours": 24
+          },
+          "citationValidity": {
+            "applicable": true,
+            "pass": true,
+            "score": 1,
+            "reason": "valid_http_200_canonical_citation",
+            "citationUrl": "https://rate.vn/smartwatches/garmin-forerunner-165",
+            "citationFinalUrl": "https://rate.vn/smartwatches/garmin-forerunner-165",
+            "httpStatus": 200,
+            "http200Reachable": true
+          }
+        }
+      }
+    }
+  ]
+}
